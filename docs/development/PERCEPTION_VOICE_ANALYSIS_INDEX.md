@@ -11,7 +11,7 @@
 
 ### 1. Quick Start - Начните здесь! ⭐
 
-**[PERCEPTION_VOICE_REVIEW_SUMMARY.md](./PERCEPTION_VOICE_REVIEW_SUMMARY.md)** (12KB)
+**[PERCEPTION_VOICE_REVIEW_SUMMARY.md](archive/PERCEPTION_VOICE_REVIEW_SUMMARY.md)** (12KB)
 - 📄 Краткое executive summary
 - 🎯 Основные выводы и рекомендации
 - 📊 Выявленные проблемы (краткий список)
@@ -25,7 +25,7 @@
 
 ### 2. Визуализация - Понять архитектуру
 
-**[PERCEPTION_ARCHITECTURE_DIAGRAM.md](./PERCEPTION_ARCHITECTURE_DIAGRAM.md)** (19KB)
+**[PERCEPTION_ARCHITECTURE_DIAGRAM.md](archive/PERCEPTION_ARCHITECTURE_DIAGRAM.md)** (19KB)
 - 🏗️ Текущая архитектура vs Новая архитектура
 - 📊 Сравнение PerceptionEvent (До vs После)
 - 🔄 Примеры использования (До vs После)
@@ -39,7 +39,7 @@
 
 ### 3. Детальный анализ - Полное погружение
 
-**[PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md](./PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md)** (52KB)
+**[PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md](archive/PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md)** (52KB)
 - 🔍 Полный анализ всех компонентов
 - 🌐 Best practices из индустрии (с ссылками на исследования)
 - 🚨 13 выявленных проблем (детальное описание)
@@ -61,7 +61,7 @@
 
 ### 4. Руководство по реализации - Как внедрить
 
-**[PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md](./PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md)** (18KB)
+**[PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md](archive/PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md)** (18KB)
 - 📦 Описание созданных компонентов
 - 🔧 Пошаговая интеграция в существующие ноды
 - 🧪 Тестовые сценарии
@@ -280,20 +280,20 @@
 
 ### Для разработчиков
 
-1. **Прочитать:** [PERCEPTION_VOICE_REVIEW_SUMMARY.md](./PERCEPTION_VOICE_REVIEW_SUMMARY.md) (5 минут)
-2. **Посмотреть:** [PERCEPTION_ARCHITECTURE_DIAGRAM.md](./PERCEPTION_ARCHITECTURE_DIAGRAM.md) (10 минут)
-3. **Изучить:** [PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md](./PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md) (20 минут)
+1. **Прочитать:** [PERCEPTION_VOICE_REVIEW_SUMMARY.md](archive/PERCEPTION_VOICE_REVIEW_SUMMARY.md) (5 минут)
+2. **Посмотреть:** [PERCEPTION_ARCHITECTURE_DIAGRAM.md](archive/PERCEPTION_ARCHITECTURE_DIAGRAM.md) (10 минут)
+3. **Изучить:** [PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md](archive/PERCEPTION_VOICE_IMPROVEMENTS_IMPLEMENTATION.md) (20 минут)
 4. **Начать интеграцию:** Следовать руководству из п.3
 
 ### Для Product Managers
 
-1. **Прочитать:** [PERCEPTION_VOICE_REVIEW_SUMMARY.md](./PERCEPTION_VOICE_REVIEW_SUMMARY.md)
+1. **Прочитать:** [PERCEPTION_VOICE_REVIEW_SUMMARY.md](archive/PERCEPTION_VOICE_REVIEW_SUMMARY.md)
 2. **Оценить:** Приоритеты этапов (Stage 1-4)
 3. **Обсудить:** с командой в issue на GitHub
 
 ### Для Architects
 
-1. **Прочитать:** [PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md](./PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md)
+1. **Прочитать:** [PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md](archive/PERCEPTION_VOICE_COMPREHENSIVE_REVIEW.md)
 2. **Проверить:** Соответствие best practices
 3. **Предложить:** Дополнительные улучшения (если есть)
 

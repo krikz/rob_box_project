@@ -287,8 +287,8 @@ def test_software_aec_drops_everything_while_speaking_and_keeps_the_window(clock
     clock.at(5.0)
     assert window.admit(duration_s=5.5).verdict == ew.DROP_SPEAKING
     _script(
-        window, clock, [(6.0, "speech", False), (6.5, "vad", True), (7.0, "vad", False)]
-    )
+        window, clock, [(6.0, "speech", False), (6.2, "vad", True), (7.0, "vad", False)]
+    )  # голос в хвосте эха; начатый позже хвоста — человек (#6111)
     clock.at(10.0)
     assert window.admit(duration_s=4.0).verdict == ew.STOP_ONLY
 
@@ -304,7 +304,7 @@ def test_open_burst_at_delivery_belongs_to_the_next_phrase(window, clock):
         [
             (0.0, "speech", True),
             (4.0, "speech", False),
-            (4.5, "vad", True),
+            (4.2, "vad", True),  # в хвосте эха (#6111)
             (5.0, "vad", False),
         ],
     )
@@ -326,7 +326,7 @@ def test_chunks_of_one_long_phrase_share_its_places(window, clock):
         [
             (0.0, "speech", True),
             (4.0, "speech", False),
-            (4.5, "vad", True),
+            (4.2, "vad", True),  # в хвосте эха (#6111): кусок берёт и места, и начало фразы
             (6.4, "vad", False),
         ],
     )

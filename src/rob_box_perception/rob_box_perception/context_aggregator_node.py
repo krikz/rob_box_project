@@ -6,7 +6,7 @@ Perception Context Aggregator node.
 Собирает данные со всех источников → публикует unified события.
 
 Архитектура:
-  [Sensors] → Context Aggregator → [PerceptionEvent] → dialogue_node
+  [Sensors] → Context Aggregator → [PerceptionEvent] → dialog_node
 
 НЕ думает, НЕ принимает решений - только сбор и публикация.
 
@@ -21,7 +21,7 @@ Perception Context Aggregator node.
 - /voice/speech/request (ответы робота: реплики агента personality, dialog v2)
 - /voice/command/intent (intent команд)
 - /voice/command/feedback (feedback команд)
-- /dynamic_joint_states (joint battery, интерфейс voltage)
+- /battery_state (напряжение батареи, 2 Гц; публикует battery_state_publisher того же контейнера)
 
 Публикует:
 - /perception/context_update (PerceptionEvent) - агрегированный контекст
@@ -32,8 +32,6 @@ import json
 import time
 from typing import Dict, List, Optional
 
-from control_msgs.msg import DynamicJointState
-
 from geometry_msgs.msg import Pose, PoseWithCovarianceStamped
 
 from nav_msgs.msg import Odometry
@@ -43,11 +41,16 @@ from rcl_interfaces.msg import Log
 import rclpy
 from rclpy.node import Node
 
-from rob_box_perception.battery_state import extract_battery_voltage
+from rob_box_perception.battery_state import voltage_from_battery_state
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.apriltag_view import VisibleTags
 from rob_box_perception.core.robot_speech import SPEECH_REQUEST_TOPIC, robot_said
 from rob_box_perception.motion_state import MotionEstimator
 from rob_box_perception.rtabmap_mode import RtabmapModeProbe
+from rob_box_perception.rtabmap_pose_covariance import (
+    covariance_unavailable_reason,
+    health_line,
+)
 from rob_box_perception.utils.internet_monitor import (
     InternetConnectivityMonitor,
 )
@@ -57,8 +60,10 @@ from rob_box_perception.vision_hailo_loader import (
     VISION_EVENT_FIELDS,
     is_stub_event,
 )
+from rob_box_perception.vision_window import first_and_freshest_per_object
 
 from rob_box_dialog_msgs.msg import SpeechRequest, Utterance
+from sensor_msgs.msg import BatteryState
 from std_msgs.msg import String
 
 # Custom messages
@@ -120,6 +125,9 @@ class ContextAggregatorNode(Node):
         # (берётся из msg.pose.pose в on_robot_pose), чтобы PerceptionEvent.pose
         # оставался типом Pose.
         self.current_pose: Optional[Pose] = None
+        # #5161: вердикт ковариации последней позы. None - позы ещё не было,
+        # строка health не пишется (нет позы - не «ковариация недоступна»).
+        self._pose_covariance_reason: Optional[str] = None
         self.current_odom: Optional[Odometry] = None
         self.motion = MotionEstimator()
         self.current_sensors: Dict = {}
@@ -193,11 +201,13 @@ class ContextAggregatorNode(Node):
         #     10
         # )
 
-        # Battery monitoring from ros2_control
-        self.joint_states_sub = self.create_subscription(
-            DynamicJointState,
-            '/dynamic_joint_states',
-            self.on_joint_states,
+        # Батарея - из /battery_state (2 Гц), а не из потока ros2_control
+        # /dynamic_joint_states: там 50 сообщений в секунду, и их разбор в Python
+        # стоил узлу около 9 % ядра Main Pi ради одного числа (#5301).
+        self.battery_sub = self.create_subscription(
+            BatteryState,
+            '/battery_state',
+            self.on_battery_state,
             10
         )
 
@@ -361,6 +371,11 @@ class ContextAggregatorNode(Node):
         (``geometry_msgs/Pose`` в rob_box_perception_msgs/msg/PerceptionEvent.msg).
         """
         self.current_pose = msg.pose.pose
+        # #5161: единица и 9999 - не измеренная дисперсия. Вердикт, не лог:
+        # лог на каждый колбэк повторил бы спам rtabmap (~1 Гц).
+        self._pose_covariance_reason = covariance_unavailable_reason(
+            msg.pose.covariance
+        )
         x = msg.pose.pose.position.x
         y = msg.pose.pose.position.y
         self.get_logger().debug(f'📍 Pose: ({x:.2f}, {y:.2f})')
@@ -414,9 +429,9 @@ class ContextAggregatorNode(Node):
             if len(self.recent_warnings) > 5:
                 self.recent_warnings.pop(0)
 
-    def on_joint_states(self, msg: DynamicJointState):
-        """Напряжение батареи: joint ``battery``, интерфейс ``voltage`` (#4001)."""
-        volts = extract_battery_voltage(msg.joint_names, msg.interface_values)
+    def on_battery_state(self, msg: BatteryState):
+        """Напряжение батареи из ``/battery_state`` (#4001, #5301); «нет данных» прошлое не стирает."""
+        volts = voltage_from_battery_state(msg.present, msg.voltage)
         if volts is not None:
             self.current_sensors['battery'] = volts
 
@@ -565,9 +580,10 @@ class ContextAggregatorNode(Node):
         # Что в кадре, строит из vision_events_json perception_projection в rob_box_mcp_tools.
 
         # ============ ADR-0089 Phase 1: AI HAT+ structured events ============
-        # Публикуем последние VisionEvent в JSON. vision_event_count
-        # — это cache hint для downstream-консьюмеров (mcp_server.py),
-        # которые могут пропустить парсинг если ничего не изменилось.
+        # Публикуем VisionEvent окна в JSON - первое и самое свежее событие
+        # каждого объекта (см. ниже, issue #5727). vision_event_count - длина этого списка:
+        # cache hint для downstream-консьюмеров (mcp_server.py), которые
+        # могут пропустить парсинг если ничего не изменилось.
         #
         # Приватность (ADR-0089 §2.2, issue #2532): PerceptionEvent — это
         # граница, за которой начинается контекст Личности. StubHEFLoader
@@ -580,10 +596,13 @@ class ContextAggregatorNode(Node):
         # здесь, единственным способом — is_stub_event (маркер из #2583),
         # НЕ самодельным сравнением строк (см. docstring is_stub_event).
         self._prune_hailo_events()
-        hailo_payload = [
+        # В сообщение идёт не всё окно, а первое и самое свежее событие каждого объекта
+        # (issue #5727): 367 детекций одного человека за минуту - это 161 КБ дважды в секунду
+        # каждому подписчику, а проекция Личности по такому списку та же (vision_window).
+        hailo_payload = first_and_freshest_per_object([
             item['event'] for item in self._hailo_events
             if not is_stub_event(item['event'])
-        ]
+        ])
         event.vision_event_count = len(hailo_payload)
         event.vision_events_json = json.dumps(
             hailo_payload, ensure_ascii=False
@@ -653,8 +672,8 @@ class ContextAggregatorNode(Node):
         issues = []
 
         # Проверка ошибок
-        recent_error_count = len(
-            [e for e in self.recent_errors if time.time() - e['time'] < 30]
+        recent_error_count = sum(
+            1 for e in self.recent_errors if time.time() - e['time'] < 30
         )
         if recent_error_count >= 5:
             issues.append(f'Много ошибок: {recent_error_count} за 30 сек')
@@ -681,6 +700,8 @@ class ContextAggregatorNode(Node):
             issues.append('Одометрия: нет данных, движение неизвестно')
         if self.apriltag_sub is None:
             issues.append('AprilTag: нет apriltag_msgs, метки не видны')
+        # #5161: None не добавляется. Ветки нет: CC check_system_health уже на пределе.
+        issues.extend(health_line(self._pose_covariance_reason))
 
         # Проверка интернета (добавлено)
         if not self.internet_monitor.get_status()['is_online']:
@@ -708,7 +729,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

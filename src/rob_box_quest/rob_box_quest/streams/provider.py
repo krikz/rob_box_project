@@ -182,6 +182,16 @@ class CameraProvider:
         self._callback: Optional[FrameCallback] = None
         self._threads: list[threading.Thread] = []
         self._stop_event = threading.Event()
+        # issue #5752: камеры, чей источник не открылся, — у их потоков на консоли нет источника.
+        self._failed: set[str] = set()
+
+    @property
+    def ui_names(self) -> tuple[str, ...]:
+        return tuple(cfg.ui_name for cfg in self._configs)
+
+    def failed(self, ui_name: str) -> bool:
+        """Открытие камеры провалилось (до попытки — нет: отказ до попытки был бы догадкой)."""
+        return ui_name in self._failed
 
     def set_callback(self, callback: FrameCallback) -> None:
         self._callback = callback
@@ -215,6 +225,7 @@ class CameraProvider:
         period_s = 1.0 / max(cfg.fps, 0.1)
         source = self._make_source(cfg.source_id)
         if not source.open():
+            self._failed.add(cfg.ui_name)
             log.warning("camera %s unavailable — thread exits", cfg.ui_name)
             return
         log.info("camera %s started (source=%s, fps=%.1f)", cfg.ui_name, cfg.source_id, cfg.fps)

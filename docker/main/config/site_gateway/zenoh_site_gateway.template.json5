@@ -1,0 +1,88 @@
+{
+  // Роутер-шлюз «робот — площадка» (ADR-0178 §2.2). Отдельный контейнер zenohd на Main Pi.
+  //
+  // Зачем отдельный. Правила доступа и потери при заторе живут только здесь. Роутер платы
+  // (docker/common/config/zenoh_router_config.json5) не меняется и не перезапускается; ошибка в правилах
+  // отрезает площадку, а не ломает робота.
+  //
+  // Этот файл — шаблон. Блок access_control в него вставляет scripts/quest/render_site_gateway.py из
+  // whitelist.yaml; адреса при старте подставляет docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh:
+  //   ZENOH_LISTEN_IP      адрес роутера этой платы
+  //   ZENOH_SITE_ENDPOINT  адрес роутера площадки, протокол не tcp (ws/<адрес>:7448)
+  mode: "router",
+
+  // Оба соединения исходящие. Шлюз повторяет подключение без предела: площадка недоступна — робот работает.
+  connect: {
+    timeout_ms: { router: -1, peer: -1, client: 0 },
+    endpoints: ["tcp/${ZENOH_LISTEN_IP}:7447", "${ZENOH_SITE_ENDPOINT}"],
+    exit_on_failure: { router: false, peer: false, client: true },
+    retry: { period_init_ms: 1000, period_max_ms: 4000, period_increase_factor: 2 },
+  },
+
+  // Шлюз никого не принимает: слушает только петлевой адрес.
+  listen: { endpoints: ["tcp/127.0.0.1:7449"] },
+  scouting: { multicast: { enabled: false } },
+
+  // Потери при заторе (ADR-0178 §2.4). Всё, что публикуется в линк к площадке, при заторе теряется, а не ждёт:
+  // иначе издатель RELIABLE + KEEP_ALL на роботе стоит в publish(), пока линк не освободится.
+  //
+  // Голос для шлема (#5692). У каждого класса приоритета zenoh своя очередь пакетов, и линк шлёт их по старшинству.
+  // В общем классе data голос делил два пакета с камерами и лидаром и на занятом линке терялся: сообщению в режиме
+  // drop zenoh ждёт свободный пакет 1 мс, всем его кускам — не больше 50 мс. Поэтому у голоса свои классы, все старше
+  // общего потока, в том порядке, в каком сообщения нужны консоли: запрос и описание звука, затем звук, затем
+  // событие «договорил». Режим прежний, drop: шлюз никого не ждёт.
+  //
+  // Правила применяются все, по порядку, и поле пишет последнее подходящее (zenoh 1.10.2, проверено на стенде).
+  // Голосовые правила называют режим сами: от порядка правил он не зависит.
+  qos: {
+    network: [
+      { id: "site-lossy", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["**"], overwrite: { congestion_control: "drop" } },
+      { id: "site-voice-head", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["robots/*/0/voice/speech/request/*/*", "robots/*/0/avatar/tts/audio_meta/*/*"],
+        overwrite: { priority: "interactive_high", congestion_control: "drop" } },
+      { id: "site-voice-audio", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["robots/*/0/avatar/tts/audio/*/*", "robots/*/0/avatar/preview_voice/audio/*/*"],
+        overwrite: { priority: "interactive_low", congestion_control: "drop" } },
+      { id: "site-voice-tail", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["robots/*/0/voice/speech/event/*/*"],
+        overwrite: { priority: "data_high", congestion_control: "drop" } },
+    ],
+  },
+
+  // Очереди линка: сколько пакетов по 64 кБ ждёт отправки в каждом классе. 16 — предел: с большим числом
+  // zenohd 1.10.2 не стартует. В классах, которых здесь нет, очередь по умолчанию, 2 пакета.
+  //
+  // control (#5772) — объявления: службы, подписки и токены графа ROS всего робота. После каждого подключения к
+  // площадке шлюз отдаёт их одной пачкой (на стенде 1263 объявления). В два пакета пачка не помещалась: поток
+  // шлюза ждал места 5 с (wait_before_close) и сам закрывал только что открытую связь — «Unable to push non
+  // droppable network message … Closing transport!». Переподключался он за 14 мс и объявления больше не повторял:
+  // у площадки пропадали все службы робота, мостик оставался без руля и без цели, пока узлы робота не перезапустят.
+  // Стенд, 30 перезапусков ворот: с очередью 2 шлюз закрыл связь 9 раз, с очередью 16 — ни разу (ADR-0178 §7.5).
+  //
+  // interactive_low (#5688) — звук для шлема: около 1 МБ, полминуты речи одним сообщением или 16 кусков нарезки,
+  // пока линк занят.
+  transport: { link: { tx: { queue: { size: { control: 16, interactive_low: 16 } } } } },
+
+  // Прореживание (#5711). Потолочная камера — вторичный вид над головой оператора — занимала в линке к площадке
+  // больше всех: 15 кадров/с по ~54 кБ, около 6 Мбит/с из 12,5. До площадки идёт каждый третий кадр, 5 кадров/с.
+  // Правило стоит только на выходе в ws: на роботе тема остаётся целой.
+  //
+  // freq — порог, а не число кадров: сообщение проходит, если от предыдущего пропущенного прошло не меньше
+  // 1/freq секунды. Порог обязан лежать между кратными периода камеры: кадр на самой границе то проходит, то нет.
+  // Стенд (ADR-0178 §7.4), камера 15 кадров/с, шаг кадра гуляет на ±8 мс: freq 5.0 (порог 200 мс — ровно три периода)
+  // дал 4,1 кадра/с рывками, шаг то три, то четыре кадра; freq 6.0 (порог 167 мс — посередине между двумя и тремя
+  // периодами) — ровно каждый третий кадр. Частоту камеры тест читает из её конфига и порог сверяет.
+  //
+  // В zenoh 1.10.2 messages здесь — put, delete, query, reply. С другим словом или полем zenohd не стартует.
+  downsampling: [
+    { id: "site-ceiling-camera", link_protocols: ["ws"], flows: ["egress"], messages: ["put"],
+      rules: [{ key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*", freq: 6.0 }] },
+  ],
+
+  // @@ACCESS_CONTROL@@
+
+  // Состояние шлюза читает healthcheck: http://127.0.0.1:8001/@/local/router
+  adminspace: { enabled: true, permissions: { read: true, write: false } },
+  plugins: { rest: { http_port: "127.0.0.1:8001" } },
+}

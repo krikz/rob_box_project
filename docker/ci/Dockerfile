@@ -22,9 +22,8 @@
 #         - run: colcon test ...
 # ────────────────────────────────────────────────────────────────────────
 
-# Lyrical (Ubuntu 24.04 / noble). Humble CI жил на 22.04; пакеты ros-lyrical-*
-# в jammy нет, поэтому база здесь noble, а не silent rollback на humble.
-FROM ubuntu:24.04
+# ros-lyrical-ros-base публикуется для Ubuntu Resolute.
+FROM ubuntu:26.04
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 

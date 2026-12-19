@@ -30,7 +30,7 @@ echo ""
 
 echo "6. Проверка публикации (5 секунд):"
 echo "   Проверяем /oak/rgb/image_raw/compressed..."
-timeout 5 docker exec oak-d bash -c 'source /opt/ros/lyrical/setup.bash && ros2 topic hz /oak/rgb/image_raw/compressed' 2>&1 || echo "   НЕТ ДАННЫХ или TIMEOUT"
+docker exec oak-d /ros_scripts/ros_tool.sh -t 5 ros2 topic hz /oak/rgb/image_raw/compressed 2>&1 || echo "   НЕТ ДАННЫХ или TIMEOUT"
 echo ""
 
 echo "7. Нагрузка системы:"

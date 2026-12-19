@@ -111,9 +111,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: colcon-test-ws.tgz
-          key: colcon-lyrical-v5-unit-${{ runner.os }}-${{ hashFiles('src/*_msgs/**', 'src/*/package.xml', 'src/*/CMakeLists.txt', 'src/*/setup.py') }}
+          key: colcon-lyrical-v6-unit-${{ runner.os }}-${{ hashFiles('src/*_msgs/**', 'src/*/package.xml', 'src/*/CMakeLists.txt', 'src/*/setup.py') }}
           restore-keys: |
-            colcon-lyrical-v5-unit-${{ runner.os }}-
+            colcon-lyrical-v6-unit-${{ runner.os }}-
+
+      - name: Dialog core from the Dockerfile pin
+        # #4932 шаг 1: ядро диалога - пакетом по тегу из Dockerfile голоса, как в образе voice-assistant, а не
+        # копией src/ (её colcon больше не собирает, тесты ядра идут в CI krikz/rob_box_dialog_core).
+        run: bash scripts/testing/install_dialog_core.sh
 
       - name: Build workspace
         env:
@@ -135,7 +140,13 @@ jobs:
           # tests can resolve paths like ``../../docker/vision/...`` relative
           # to repo root when the tests are copied into test_ws/src/.
           mkdir -p ${{ github.workspace }}/test_ws/src
-          rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' src/ ${{ github.workspace }}/test_ws/src/
+          # Копию ядра диалога в рабочее пространство не кладём (#4932 шаг 1): ядро уже стоит пакетом пина (шаг
+          # выше), у пакетов робота оно только exec_depend. Колкон, увидев копию, собрал бы её (или, с
+          # --packages-skip, потребовал бы её install/), и собранная копия перекрыла бы пакет пина.
+          rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' \
+            --exclude='/rob_box_core/' --exclude='/rob_box_dialog/' --exclude='/rob_box_dialog_host/' \
+            --exclude='/rob_box_llm/' --exclude='/rob_box_harness/' --exclude='/rob_box_music/' \
+            src/ ${{ github.workspace }}/test_ws/src/
           # Из сабмодуля ros2leds берём только led_matrix_effects: чистый numpy, лицо (rob_box_animations)
           # импортирует из него холст, фоны, импульсы, спецсигналы и темы фар.
           rsync -a src/ros2leds/led_matrix_effects/ ${{ github.workspace }}/test_ws/src/led_matrix_effects/
@@ -150,10 +161,14 @@ jobs:
           # 20+ PRs). tools is here for tools/gen_tool_catalog.py, imported by
           # src/rob_box_harness/test/test_skill_catalog.py — without it those
           # tests silently SKIP (skipif(not _GENERATOR.exists())), masking a
-          # real contract regression as a green CI. Guard against the next
+          # real contract regression as a green CI.
+          # sound_pack is here for sound_pack/chimera (#5152): the voice
+          # test walks up to the package, and parents[N] inside test_ws
+          # misses the checkout. Without this copy: FileNotFoundError.
+          # Guard against the next
           # occurrence:
           #   python3 scripts/ci/validate_test_ws_dirs.py
-          for d in docker migrations docs .github scripts tools; do
+          for d in docker migrations docs .github scripts tools sound_pack; do
             [ -d "$d" ] && rsync -av "$d" ${{ github.workspace }}/test_ws/
           done
 
@@ -186,7 +201,7 @@ jobs:
           fi
 
           colcon build --symlink-install \
-            --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_core rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
+            --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_nav_common rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
             --cmake-args -DCMAKE_BUILD_TYPE=Release
 
       - name: Pack colcon build cache
@@ -211,7 +226,7 @@ jobs:
           cd ${{ github.workspace }}/test_ws
 
           # Force pip pytest 9.x (container has both apt 6.2.5 + pip 9.x)
-          export PYTHONPATH="/usr/local/lib/python3.12/dist-packages:$PYTHONPATH"
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
 
           # Anchor for tests that walk up the directory tree to find the repo
           # root (e.g. test_sclang_resyncs_after_scsynth_restart.py and friends
@@ -238,7 +253,7 @@ jobs:
           python3 -c "import requests, yaml, pytz"
 
           # ── Параллельный прогон (#3937) ─────────────────────────────────────
-          # voice/music/animations — xdist -n $XDIST_N; telegram/quest — процесс на файл,
+          # voice/animations — xdist -n $XDIST_N; telegram/quest — процесс на файл,
           # 4 сразу (pf_run/pf_rc из хелперов).  Шаг run: ≤ ~21000 байт, не раздувать.
           XDIST_N=4
           source "${{ github.workspace }}/test_ws/scripts/testing/parallel_pytest_helpers.sh"
@@ -344,6 +359,19 @@ jobs:
               "$TELEOP_DIR/test/" ) || { echo "❌ rob_box_teleop tests FAILED"; exit 1; }
           echo "✅ rob_box_teleop passed"
 
+          # rob_box_nav_common (#4932): остановка FollowPath, ворота подписки, адаптер tf2 — переехали из
+          # rob_box_core. Чистый Python без ROS на уровне импорта; сборка — как зависимость rob_box_teleop.
+          echo "=== pytest: rob_box_nav_common (#4932) ==="
+          NAV_COMMON_DIR="${{ github.workspace }}/test_ws/src/rob_box_nav_common"
+          ( cd "$NAV_COMMON_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
+              -p no:launch_testing \
+              -p no:ament_flake8 -p no:ament_pep257 \
+              -p no:ament_copyright -p no:ament_xmllint \
+              -p no:ament_lint -p no:colcon_core \
+              --tb=short --no-header \
+              "$NAV_COMMON_DIR/test/" ) || { echo "❌ rob_box_nav_common tests FAILED"; exit 1; }
+          echo "✅ rob_box_nav_common passed"
+
           # rob_box_core / rob_box_quest / rob_box_supervisor: pytest only
           # (issue #2232). Ранее CI их не запускал, из-за чего:
           #   * молча скипались/падали тесты сторожа против дрейфа трёх копий
@@ -361,37 +389,13 @@ jobs:
           # (#3929). Если упало — образ откатился, смотреть B: Build CI Image.
           python3 -c "import msgpack, aiohttp"
 
-          CORE_DIR="${{ github.workspace }}/test_ws/src/rob_box_core"
+          # Тесты ядра диалога (rob_box_core, rob_box_dialog, rob_box_dialog_host) здесь больше не идут (#4932
+          # шаг 1): ядро - пакет пина, его тесты гоняет CI krikz/rob_box_dialog_core с наложенным чекаутом робота.
           QUEST_DIR="${{ github.workspace }}/test_ws/src/rob_box_quest"
           SUP_DIR="${{ github.workspace }}/test_ws/src/rob_box_supervisor"
 
-          echo "=== pytest: rob_box_core (timeout 240s) ==="
-          ( cd "$CORE_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              --tb=short --no-header -q \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_core/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_core FAILED"; exit 1; }
-          echo "✅ rob_box_core passed"
-
-          # rob_box_music (ADR-0149 PR-1): чистый Python-пакет модели музыки, без ROS/renardo/сети.
-          # pytest only, по образцу rob_box_core.
-          MUSIC_DIR="${{ github.workspace }}/test_ws/src/rob_box_music"
-          echo "=== pytest: rob_box_music (timeout 240s) ==="
-          ( cd "$MUSIC_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              -n "$XDIST_N" \
-              --tb=short --no-header -q \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_music/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_music FAILED"; exit 1; }
-          echo "✅ rob_box_music passed"
+          # rob_box_music (ADR-0149 PR-1) здесь не идёт: это чистый Python, его тесты гоняет задание
+          # music-unit-tests ниже (#5628). Собирается он по-прежнему - как зависимость rob_box_voice.
 
           # rob_box_animations (ADR-0150 PR-3a #3689): FaceDirector и face_node — чистый
           # Python + numpy, ROS-заглушки в conftest. Раньше тестов кроме ament-линтеров не было.
@@ -408,37 +412,6 @@ jobs:
               test/ ) \
             || { echo "❌ rob_box_animations FAILED"; exit 1; }
           echo "✅ rob_box_animations passed"
-
-          # rob_box_dialog (ADR-0150 PR-1): чистое ядро диалога v2 — знание, сверка слов; без ROS/сети/LLM.
-          # pytest only, по образцу rob_box_core / rob_box_music. Собирается colcon'ом как зависимость
-          # rob_box_voice/rob_box_harness (--packages-up-to выше).
-          DIALOG_DIR="${{ github.workspace }}/test_ws/src/rob_box_dialog"
-          echo "=== pytest: rob_box_dialog (timeout 240s) ==="
-          ( cd "$DIALOG_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              --tb=short --no-header -v \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_dialog/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_dialog FAILED"; exit 1; }
-          echo "✅ rob_box_dialog passed"
-
-          # rob_box_dialog_host (ADR-0167 Ш1г): связка хода ядра без ROS - мост команд, порты, память. Тесты
-          # переезда (псевдонимы старых путей rob_box_voice); тесты самих модулей пока в rob_box_voice/test.
-          HOST_DIR="${{ github.workspace }}/test_ws/src/rob_box_dialog_host"
-          echo "=== pytest: rob_box_dialog_host (timeout 120s) ==="
-          ( cd "$HOST_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              --tb=short --no-header -v \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_dialog_host/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_dialog_host FAILED"; exit 1; }
-          echo "✅ rob_box_dialog_host passed"
 
           # rob_box_supervisor: тесты в test/unit/ (issue #2232: conftest.py
           # ставит mock-rclpy + std_srvs; без rclpy CI-окружения тесты
@@ -543,23 +516,6 @@ jobs:
             --pytest-args ' -m' 'not linter' \
             || { echo "❌ rob_box_perception FAILED (rc=$?)"; exit 1; }
 
-      # Шаг 1 сима (docs/research/2026-11-04-gazebo-sim-navigation.md §6):
-      # rob_box.xacro получил аргумент sim. Тест сверяет URDF робота (sim:=false)
-      # с эталоном src/rob_box_description/test/golden/rob_box_real.urdf и
-      # проверяет сим-ветку. В образе rob-box-ci нет xacro — ставим здесь;
-      # без xacro тест молча скипнулся бы (skipif), отсюда проверка which.
-      - name: URDF sim-arg test (rob_box_description)
-        run: |
-          set -eo pipefail
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ros-lyrical-xacro
-          source /opt/ros/lyrical/setup.bash
-          command -v xacro
-          export PYTHONPATH="/usr/local/lib/python3.12/dist-packages:$PYTHONPATH"
-          echo "=== pytest: rob_box_description (xacro sim arg) ==="
-          timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -o addopts= \
-            src/rob_box_description/test/
-
       - name: Display test results
         if: always()
         run: |
@@ -593,6 +549,38 @@ jobs:
             ${{ github.workspace }}/test_ws/build/*/coverage.xml
             ${{ github.workspace }}/test_ws/build/*/htmlcov/
           retention-days: 30
+
+  # URDF sim-arg (docs/research/2026-11-04-gazebo-sim-navigation.md §6).
+  # Отдельный job: apt-get ros-lyrical-xacro внутри unit-tests съел остаток
+  # timeout-minutes 15 и убил job после зелёных тестов (run 44476445101).
+  urdf-sim-arg:
+    name: URDF sim-arg (rob_box_description)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/krikz/rob-box-ci:lyrical
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Install xacro and run golden URDF test
+        run: |
+          set -eo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ros-lyrical-xacro
+          source /opt/ros/lyrical/setup.bash
+          command -v xacro
+          # apt launch_testing собран под pytest 6 и падает на pytest 9
+          # (run 44480562216: unknown hook pytest_launch_collect_makemodule).
+          # -p no:launch_testing его не глушит — только удаление, как в unit-tests.
+          pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
+          python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
+          timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -o addopts= \
+            src/rob_box_description/test/
 
   # ============================================================================
   # Integration Tests (optional, only on develop/main)
@@ -642,7 +630,7 @@ jobs:
           # (scripts/voice_bench/score.py, test_voice_bench_scoring.py).
           # tools is here for the same reason as in unit-tests above
           # (tools/gen_tool_catalog.py, test_skill_catalog.py).
-          for d in docker migrations docs .github scripts tools; do
+          for d in docker migrations docs .github scripts tools sound_pack; do
             [ -d "$d" ] && rsync -av "$d" ${{ github.workspace }}/test_ws/
           done
           cd ${{ github.workspace }}/test_ws
@@ -659,7 +647,7 @@ jobs:
           cd ${{ github.workspace }}/test_ws
 
           # Force pip pytest 9.x (container has both apt 6.2.5 + pip 9.x)
-          export PYTHONPATH="/usr/local/lib/python3.12/dist-packages:$PYTHONPATH"
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
 
           # Anchor for tests that walk up the directory tree to find the repo
           # root (e.g. test_sclang_resyncs_after_scsynth_restart.py and friends
@@ -835,11 +823,15 @@ jobs:
           ros2 pkg prefix nav2_msgs
           python3 -c "import httpx, openai, msgpack, aiohttp, requests, yaml, pytz"
 
+      - name: Dialog core from the Dockerfile pin
+        # #4932 шаг 1: ядро диалога - пакетом пина, как в образе; скрипт тестов копию src/ в PYTHONPATH не кладёт.
+        run: bash scripts/testing/install_dialog_core.sh
+
       - name: Run rob_box_mcp_tools tests
         run: |
           set -eo pipefail
           source /opt/ros/lyrical/setup.bash
-          export PYTHONPATH="/usr/local/lib/python3.12/dist-packages:$PYTHONPATH"
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
           export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
           # launch_testing из apt собран под pytest 6 и роняет pytest 9.
           # Удалять ТОЛЬКО после source setup.bash: пакет лежит в
@@ -859,39 +851,81 @@ jobs:
           retention-days: 14
 
   # ============================================================================
+  # rob_box_music unit tests
+  # ============================================================================
+  # Отдельное задание, а не блок в unit-tests: пакет - чистый Python (ADR-0149), colcon build ему не
+  # нужен. До 13.12.2026 его тесты шли внутри «Unit Tests (ROS2 Humble)»: 107 с из 253 с шага тестов, и
+  # то задание было самым долгим в PR - 373 с при 257 с у следующего (#5628). Из соседей тестам нужны
+  # исходники rob_box_mcp_tools (их подключает test_theme.py) и ядро - пакетом по пину (#4932 шаг 1).
+  # ROS-окружение здесь не подключается: без него нет и плагинов pytest из apt-пакетов ROS. Вся логика -
+  # в scripts/testing/run_music_unit_tests.sh, локально запускается тем же скриптом.
+  # Что задание есть, а в unit-tests пакет второй раз не идёт, сверяет
+  # tests/unit/test_music_tests_have_their_own_job.py.
+  music-unit-tests:
+    name: Unit Tests (rob_box_music)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    container:
+      image: ghcr.io/krikz/rob-box-ci:lyrical
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Dialog core from the Dockerfile pin
+        # #4932 шаг 1: rob_box_music и rob_box_core - пакеты ядра; код - пакет пина, тесты - из чекаута.
+        run: bash scripts/testing/install_dialog_core.sh
+
+      - name: Run rob_box_music tests
+        run: |
+          set -eo pipefail
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
+          # Ничего не ставим: pytest 9 и pytest-xdist запечены в образ rob-box-ci:lyrical. Если шаг упал
+          # на этой строке - образ откатился, смотреть B: Build CI Image.
+          python3 -c "import pytest, xdist; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
+          bash scripts/testing/run_music_unit_tests.sh "${{ github.workspace }}/music_junit"
+
+      - name: Upload junitxml
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: music-junit
+          path: ${{ github.workspace }}/music_junit/
+          retention-days: 14
+
+  # ============================================================================
   # Test Summary
   # ============================================================================
+  # #5116: сводка не выдаёт skipped Integration Tests за пройденные.
+  # Интеграция воротами PR не становится (решение Шифу 22.11.2026): условие
+  # джобы по ref не трогаем. На PR она skipped, и skipped не красит прогон.
+  # В needs она есть, чтобы на push (develop/main) сводка видела реальный
+  # result, а не писала «не запускались» про уже прогнанную джобу.
+  # Текст строит scripts/ci/test_summary.py.
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, mcp-tools-unit-tests, e2e-contract-guards]
+    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, integration-tests]
     if: always()
 
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
       - name: Generate summary
         run: |
-          echo "## 🧪 Test Results Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Test Suite | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|------------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Unit Tests | ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Unit Tests (rob_box_mcp_tools) | ${{ needs.mcp-tools-unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| E2E Contract Guards | ${{ needs.e2e-contract-guards.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          if [ "${{ needs.unit-tests.result }}" != "success" ] \
-             || [ "${{ needs.mcp-tools-unit-tests.result }}" != "success" ] \
-             || [ "${{ needs.e2e-contract-guards.result }}" != "success" ]; then
-            echo "⚠️ **Tests failed!** Check logs above for details." >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "### 🔧 Quick Debug" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
-            echo "# Run tests locally" >> $GITHUB_STEP_SUMMARY
-            echo "cd ~/voice_ws" >> $GITHUB_STEP_SUMMARY
-            echo "colcon test --packages-select rob_box_voice" >> $GITHUB_STEP_SUMMARY
-            echo "colcon test-result --verbose" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "✅ All tests passed!" >> $GITHUB_STEP_SUMMARY
-          fi
+          set -eo pipefail
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
+          python3 scripts/ci/test_summary.py \
+            --event "${{ github.event_name }}" \
+            --suite "Unit Tests=${{ needs.unit-tests.result }}" \
+            --suite "Unit Tests (rob_box_mcp_tools)=${{ needs.mcp-tools-unit-tests.result }}" \
+            --suite "Unit Tests (rob_box_music)=${{ needs.music-unit-tests.result }}" \
+            --suite "E2E Contract Guards=${{ needs.e2e-contract-guards.result }}" \
+            --suite "URDF sim-arg=${{ needs.urdf-sim-arg.result }}" \
+            --integration-result "${{ needs.integration-tests.result }}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

@@ -21,6 +21,7 @@ EXPECTED_JSON_COMMANDS = {
     "teleop_twist",
     "teleop_heartbeat",
     "stop_emergency",
+    "reset_emergency",
     "voice_ptt_start",
     "voice_ptt_stop",
     "voice_mode",
@@ -43,6 +44,14 @@ EXPECTED_JSON_COMMANDS = {
     # issue #3151 — Captain Bridge волна 2: nav-цель из VR.
     "nav_goal",
     "nav_cancel",
+    # issues #5539, #5579 — сводка клиента об отрисовке и связи.
+    "client_report",
+    # issue #5672 — журнал страницы клиента.
+    "client_journal",
+    # ADR-0135 / #6033 — экран «ЛИЦА»: список и снимок у владельца лиц; #6051 — склейка дублей «ОБЪЕДИНИТЬ».
+    "face_list",
+    "face_photo",
+    "face_merge",
 }
 
 

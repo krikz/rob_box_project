@@ -29,10 +29,21 @@ LIVE = (
     "matrix",
     "plasma",
     "rain",
+    "snow",
+    "stars",
+    "aurora",
+    "scanline",
+    "heartbeat",
+    "equalizer",
     "slash",
     "glitch",
     "boot",
     "power_down",
+    "shockwave",
+    "flash",
+    "sparkle",
+    "wipe",
+    "charge",
 )
 
 

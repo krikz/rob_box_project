@@ -250,5 +250,5 @@ docker/main/
 ## 📚 См. также
 
 - [twist_mux конфигурация](../../docker/main/config/twist_mux/twist_mux.yaml)
-- [Docker deployment](../../docs/DEPLOYMENT_WORKFLOW.md)
+- [Docker deployment](../../docs/deployment/DEPLOYMENT_WORKFLOW.md)
 - [ROS 2 joy package](https://github.com/ros-drivers/joystick_drivers)

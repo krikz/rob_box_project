@@ -23,6 +23,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
+from rob_box_nav_common.localization_guard_status import STATE_LOST
+
 #: Поза надёжна: за поездку ни потерь одометрии сверх допуска, ни скачков карты.
 LOC_CONFIDENT = "confident"
 #: Сигналов за поездку не пришло (поездка короче кадра одометрии или топики не дошли): не проверено.
@@ -84,6 +86,21 @@ class LocalizationTrack:
         self._max_jump_m = 0.0
         self._max_jump_deg = 0.0
         self._jumps = 0
+        #: Сторож локализации (#5379): последнее его состояние за поездку и причина, если он был закрыт хоть раз.
+        self._guard_state: Optional[str] = None
+        self._guard_lost_reason: Optional[str] = None
+
+    def on_guard(self, state: str, reason: str = "") -> None:
+        """Состояние сторожа локализации (``/navigation/localization_guard``): ``lost`` | ``alive`` и причина."""
+        with self._lock:
+            self._guard_state = state
+            if state == STATE_LOST:
+                self._guard_lost_reason = reason or "unknown"
+
+    def guard_lost_reason(self) -> Optional[str]:
+        """Почему сторож был закрыт за поездку (``start`` | ``odom`` | ``localization_pose``); не был — ``None``."""
+        with self._lock:
+            return self._guard_lost_reason
 
     def on_odom_covariance(self, covariance_xx: float) -> None:
         """Кадр ICP-одометрии: ``pose.covariance[0]`` из ``/odom``."""
@@ -123,6 +140,10 @@ class LocalizationTrack:
                 "max_map_jump_m": round(self._max_jump_m, 3),
                 "max_map_jump_deg": round(self._max_jump_deg, 1),
             }
+            if self._guard_state is not None:
+                detail["guard"] = self._guard_state
+            if self._guard_lost_reason is not None:
+                detail["guard_lost_reason"] = self._guard_lost_reason
             if self._odom_frames == 0 and self._last_map_to_odom is None:
                 return LocalizationVerdict(LOC_UNCHECKED, detail)
             if self._odom_lost():

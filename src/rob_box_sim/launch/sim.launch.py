@@ -16,12 +16,21 @@
 сервис robot-state-publisher, а /cmd_vel → /diff_drive_controller/cmd_vel_unstamped
 ведёт боевой twist_mux. Временный relay шага 1 удалён.
 
+Камера в HIL (``hil:=true camera:=true``, шаг 2b плана HIL): сырой кадр Gazebo мост пишет в частную тему
+песочницы, а наружу rob_box_sim.camera_stream отдаёт только JPEG в тему настоящей OAK-D — её ждёт консоль шлема.
+
 HIL (``hil:=true``, docker/sim/compose.hil.yaml, эпик #4371): Gazebo кормит стек
 настоящего робота. Тогда launch сам поднимает RSP с сим-URDF под именем
 ``/sim/robot_state_publisher`` (``/tf`` и ``/tf_static`` → ``/sim/...``), а плагин
 gz_ros2_control и spawn берут URDF у него, а не у ``/robot_state_publisher`` Main Pi
 (боевой URDF с VESC). Имена — rob_box_sim.hil. /clock Gazebo (1 кГц) прореживает rob_box_sim.clock_relay
 до ``clock_hz`` (100 Гц sim): мост пишет в /sim/clock_raw, робот видит только /clock реле.
+
+Потолочная камера (``ceiling_camera:=true``, #5877): мост кадра и camera_info под именами usb_cam робота
+(``/ceiling_camera/image_raw``, ``/ceiling_camera/camera_info``) — метки AprilTag на потолке мира стенда.
+
+Съёмка (#5773): при ``SIM_CHASE_CAMERA=true`` в окружении (оверлей docker/sim/compose.stage.yaml) в сим-URDF есть
+камера за роботом, и launch держит подписчика на её тему - без него сенсор не рендерит и кадров не пишет.
 
 Пример (внутри compose-профиля):
   ros2 launch rob_box_sim sim.launch.py
@@ -50,6 +59,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 from rob_box_sim.clock_relay import RAW_TOPIC as CLOCK_RAW_TOPIC
+from rob_box_sim.stage_camera import CHASE_CAMERA_TOPIC, chase_camera_enabled
 from rob_box_sim.hil import (
     SIM_NAMESPACE,
     SIM_ROBOT_DESCRIPTION_TOPIC,
@@ -126,6 +136,70 @@ def generate_launch_description():
         condition=UnlessCondition(hil),
     )
 
+    # Камера OAK-D (#4346): мост сырой картинки и camera_info под боевыми именами — только при camera:=true
+    # и не в HIL. В HIL сырой кадр под боевым именем пошёл бы на робота по сети; там камера идёт своим путём
+    # (bridge_camera_hil и camera_stream ниже).
+    bridge_camera = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="camera_bridge",
+        output="screen",
+        parameters=[{"config_file": os.path.join(sim_share, "config", "bridge_camera.yaml"), "use_sim_time": True}],
+        condition=IfCondition(PythonExpression([
+            "'", LaunchConfiguration("camera"), "' == 'true' and '", hil, "' != 'true'",
+        ])),
+    )
+
+    # Камера в HIL (шаг 2b плана HIL): сырой кадр — в частную тему песочницы, наружу — только JPEG в тему
+    # настоящей OAK-D, не чаще camera_stream_hz кадров в секунду sim-времени и только при зрителе.
+    hil_camera = IfCondition(PythonExpression([
+        "'", LaunchConfiguration("camera"), "' == 'true' and '", hil, "' == 'true'",
+    ]))
+    bridge_camera_hil = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="camera_bridge",
+        namespace=SIM_NAMESPACE,
+        output="screen",
+        parameters=[{
+            "config_file": os.path.join(sim_share, "config", "bridge_camera_hil.yaml"),
+            "use_sim_time": False,
+        }],
+        condition=hil_camera,
+    )
+    camera_stream = ExecuteProcess(
+        cmd=[
+            "python3", "-m", "rob_box_sim.camera_stream",
+            "--hz", LaunchConfiguration("camera_stream_hz"),
+            "--quality", LaunchConfiguration("camera_stream_quality"),
+        ],
+        output="screen",
+        condition=hil_camera,
+    )
+
+    # Потолочная камера (#5877): кадр и camera_info под именами usb_cam робота — и в HIL, и без него. В HIL кадр
+    # mono8 640×480 идёт на Vision Pi как есть (0.3 МБ на кадр): там его берёт кормушка меток потолка
+    # (ceiling-camera в режиме CEILING_CAMERA_SOURCE=sim, scripts/hil/hil.sh). Часы моста — не sim time: он только
+    # перекладывает сообщения, штампы кадров ставит Gazebo.
+    bridge_ceiling_camera = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="ceiling_camera_bridge",
+        output="screen",
+        parameters=[{
+            "config_file": os.path.join(sim_share, "config", "bridge_ceiling_camera.yaml"),
+            "use_sim_time": False,
+        }],
+        condition=IfCondition(LaunchConfiguration("ceiling_camera")),
+    )
+    # Раскладка меток потолка мира темой /ceiling_tags/layout для консоли и шлема (#5888). Файла рядом с миром нет —
+    # процесс пишет строку и выходит.
+    ceiling_tags_layout = ExecuteProcess(
+        cmd=["python3", "-m", "rob_box_sim.ceiling_tags_layout", "--world", world],
+        output="screen",
+        condition=IfCondition(LaunchConfiguration("ceiling_camera")),
+    )
+
     # HIL: сырой /clock Gazebo (1 кГц) уходит в /sim/clock_raw, а в /clock — только
     # прореженный clock_relay (по умолчанию 100 Гц sim). Мосту sim time не нужен: иначе его
     # собственные часы подписались бы на тот же сырой поток.
@@ -137,8 +211,9 @@ def generate_launch_description():
         remappings=[("/clock", CLOCK_RAW_TOPIC)],
         condition=IfCondition(hil),
     )
+    # Он же - «замок HIL» для мостика: /hil/state раз в 2 с с именем мира (ADR-0178 §4, Э2).
     clock_relay = ExecuteProcess(
-        cmd=["python3", "-m", "rob_box_sim.clock_relay", "--hz", LaunchConfiguration("clock_hz")],
+        cmd=["python3", "-m", "rob_box_sim.clock_relay", "--hz", LaunchConfiguration("clock_hz"), "--world", world],
         output="screen",
         condition=IfCondition(hil),
     )
@@ -166,6 +241,20 @@ def generate_launch_description():
         remappings=list(SIM_TF_REMAPS),
         condition=IfCondition(hil),
     )
+
+    # Съёмка (#5773): камера за роботом рендерит и пишет кадр, только пока на её тему кто-то подписан. Подписчик
+    # нужен с первой секунды мира: сенсор Fortress считает кадры от нуля sim-времени, и поздняя подписка заставляет
+    # его догонять счёт - sim-время стоит, пока не отрендерены все «пропущенные» кадры (замер 14.12.2026: подписка
+    # на 11-й секунде, шесть камер по 2 кадра в секунду - sim-время стояло 4-5 с). Данные подписчик выбрасывает.
+    # Убитый подписчик поднимается сам через секунду: на стенде его убил шаг, гасивший подписчиков старых камер, и
+    # за 134 с молчания набежало 1340 кадров - sim-время стенда стояло 48 с (14.12.2026).
+    chase_subscriber = ExecuteProcess(
+        cmd=["bash", "-c", f"exec ign topic -e -t {CHASE_CAMERA_TOPIC} > /dev/null"],
+        output="log",
+        respawn=True,
+        respawn_delay=1.0,
+    )
+    chase_actions = [chase_subscriber] if chase_camera_enabled(os.environ) else []
 
     def spawner(name):
         return Node(
@@ -210,6 +299,26 @@ def generate_launch_description():
             default_value="100",
             description="HIL: частота /clock для робота по sim-времени, Гц (Gazebo даёт 1 кГц)",
         ),
+        DeclareLaunchArgument(
+            "camera",
+            default_value="false",
+            description="true — мост камеры OAK-D (сенсор в URDF включает SIM_CAMERA=true у RSP)",
+        ),
+        DeclareLaunchArgument(
+            "camera_stream_hz",
+            default_value="5",
+            description="HIL: наибольшая частота JPEG-кадров камеры наружу по sim-времени, Гц",
+        ),
+        DeclareLaunchArgument(
+            "camera_stream_quality",
+            default_value="70",
+            description="HIL: качество JPEG кадров камеры, 1–100",
+        ),
+        DeclareLaunchArgument(
+            "ceiling_camera",
+            default_value="false",
+            description="true — мост потолочной камеры (сенсор в URDF включает SIM_CEILING_CAMERA=true у RSP), #5877",
+        ),
         DeclareLaunchArgument("x", default_value="0.0"),
         DeclareLaunchArgument("y", default_value="0.0"),
         DeclareLaunchArgument("yaw", default_value="0.0"),
@@ -218,9 +327,15 @@ def generate_launch_description():
         gz_headless_rendering,
         gz_plain,
         bridge,
+        bridge_camera,
+        bridge_camera_hil,
+        camera_stream,
+        bridge_ceiling_camera,
+        ceiling_tags_layout,
         bridge_hil,
         clock_relay,
         sim_rsp,
+        *chase_actions,
         spawn,
         RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=[jsb])),
         RegisterEventHandler(OnProcessExit(target_action=jsb, on_exit=[ddc])),

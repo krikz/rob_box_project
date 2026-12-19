@@ -38,6 +38,8 @@ DEFAULT_HEARTBEAT_PATH = "/tmp/oak_frame_heartbeat"
 DEFAULT_STARTED_PATH = "/tmp/oak_watchdog_started"
 DEFAULT_XLINK_PATH = "/tmp/oak_xlink_error"
 DEFAULT_DRIVER_LOG = "/tmp/oak_driver.log"
+#: Причина отказа rcl, когда контекст уже закрыл обработчик сигнала (``RCL_RET_ALREADY_SHUTDOWN``).
+ALREADY_SHUT_DOWN = "rcl_shutdown already called"
 # Строка, которую depthai_ros_driver пишет каждую секунду на мёртвом XLink (issue #4532).
 X_LINK_ERROR = "X_LINK_ERROR"
 
@@ -122,6 +124,26 @@ def _touch(path: str) -> None:
         os.utime(path, None)
 
 
+def recovery_step(
+    now: float,
+    last_frame: Optional[float],
+    started: Optional[float],
+    stale_sec: float = DEFAULT_STALE_SEC,
+    grace_sec: float = DEFAULT_GRACE_SEC,
+    xlink_error_at: Optional[float] = None,
+    restarts: int = 0,
+) -> tuple[str, int]:
+    """Один шаг хода unplug/replug: вердикт и счётчик рестартов (ADR-0148).
+
+    ``stale`` — кадр старше порога или отметка ``X_LINK_ERROR`` этого запуска:
+    сторож выходит, ``restart: unless-stopped`` поднимает контейнер, счётчик растёт.
+    ``starting`` — льготный срок после рестарта, кадров ещё нет, счётчик не растёт.
+    ``ok`` — кадр свежий и XLink жив: рестарты прекратились, счётчик не растёт.
+    """
+    state = verdict(now, last_frame, started, stale_sec, grace_sec, xlink_error_at)
+    return state, restarts + (1 if state == STALE else 0)
+
+
 def note_xlink_error(log_path: str, offset: int, marker_path: str) -> int:
     """Прочитать новый хвост лога драйвера. Если там ``X_LINK_ERROR`` — поставить отметку.
 
@@ -145,8 +167,27 @@ def note_xlink_error(log_path: str, offset: int, marker_path: str) -> int:
     return offset + len(chunk)
 
 
+def close_ros(rclpy_module, node) -> None:
+    """Погасить узел и контекст rclpy в конце ``run``.
+
+    На ``docker stop`` (SIGTERM от start_oak_d.sh) контекст уже погасил обработчик сигнала rclpy - отсюда
+    ``ExternalShutdownException`` в ``spin_once``. Второй ``rclpy.shutdown()`` падал ``RCLError: rcl_shutdown already
+    called`` трассой в журнале контейнера (остановка 16.12.2026 22:26:56Z; тот же разбег, что у узлов голоса, #6050).
+    ``try_shutdown`` гасит только живой контекст, но и он не закрывает гонку целиком: на ``ok()`` контекст жив, к
+    ``shutdown()`` его закрыл поток обработчика (rmw_zenoh закрывает сессию не мгновенно) - отказ ровно с этой причиной
+    тоже штатная остановка (как ``rob_box_mcp_tools.ros_exit``; в образе oak-d пакета инструментов нет).
+    """
+    node.destroy_node()
+    try:
+        rclpy_module.try_shutdown()
+    except Exception as exc:  # noqa: BLE001 - тип RCLError лежит в приватном rclpy._rclpy_pybind11
+        if ALREADY_SHUT_DOWN not in str(exc):
+            raise
+
+
 def run() -> int:  # pragma: no cover - нужен rclpy и камера
     import rclpy
+    from rclpy.executors import ExternalShutdownException
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo
 
@@ -192,9 +233,10 @@ def run() -> int:  # pragma: no cover - нужен rclpy и камера
             if state == STALE:
                 node.get_logger().error("кадр старше порога или X_LINK_ERROR — выходим, контейнер перезапустится")
                 return 1
+    except (KeyboardInterrupt, ExternalShutdownException):
+        return 0  # остановка контейнера: сигнал уже погасил контекст, это не сбой камеры
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        close_ros(rclpy, node)
     return 0
 
 

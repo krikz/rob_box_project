@@ -4,6 +4,7 @@
 //   y ≤ 0.025  bridge_floor.glb — декоративный пол мостика. Это НЕ ноль:
 //              у плит есть толщина, мировой bbox пола — y ∈ [−0.025, 0.025];
 //   y = 0.05   карта (map_2d, 0x1103) — реальная решётка занятости;
+//   y = 0.06   локальный костмап Nav2 (costmap_overlay.ts, issue #5660);
 //   y = 0.07   логотип — эмблема на палубе, всегда поверх карты;
 //   y = 0.4765 плоскость луча лидара (lidar_overlay.ts).
 //
@@ -30,6 +31,10 @@
 // 105/255) притемняли низ экрана-стены и палубу — карта читалась как грязь,
 // а не как голограмма.
 //
+// Крылья ТАРС из этого правила выведены (#5913): на них текст, и пол за
+// крылом читать мешал. Они рисуются после слоёв пола и закрывают их
+// (scene/wing_render_order.ts), так что порядок слоёв пола держать ниже 15.
+//
 // Логотип — декорация и живёт иначе: с depth-тестом (подиум и голо-
 // проекторы его закрывают), полупрозрачный и позади подиума. Раньше он
 // лежал под ногами поверх всего, 3.2 м шириной, и при взгляде вниз
@@ -38,9 +43,22 @@
 // Ориентация. Робот стоит в начале координат сцены и смотрит в −Z (туда же
 // смотрит фронтальная камера на экране-стене). Карта доворачивается под
 // курс робота — см. `mapPlaneTransform` в map_payload.ts.
+//
+// Шейдер. Материалы карты и эмблемы с первого кадра стоят в сцене с
+// прозрачной заглушкой 1×1 вместо картинки (issue #5579). three.js собирает
+// программу при первом показе материала с новым набором признаков — и ждёт
+// её прямо в кадре. Без заглушки это приходилось на первую карту с робота,
+// то есть на первые секунды сеанса: на ПК 0,2 с главного потока, в шлеме
+// больше, а пауза дольше 0,5 с — это остановка робота под рулём, дольше
+// 1,5 с — ещё и разрыв соединения (сторож сеанса). Теперь программа
+// собирается вместе со всей сценой, до входа в консоль, а с приходом
+// картинки у материала меняется только текстура. Оба материала рисуются
+// в один проход (`forceSinglePass`):
+// плоскость сама себя не перекрывает, а два прохода — это две программы.
 
 import * as THREE from "three";
 import { parseMapFrame, mapPlaneTransform, type MapFrame } from "./map_payload";
+import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
 
 /** Высота плоскости карты: выше верхней грани плит палубы (0.025). */
 export const MAP_Y = 0.05;
@@ -60,6 +78,41 @@ export const LOGO_OPACITY = 0.35;
 /** Растр SVG по ширине. 2048 px на 3.2 м ≈ 640 px/м — читаемо вблизи. */
 const LOGO_RASTER_PX = 2048;
 
+/**
+ * Прозрачная точка 1×1 в том же цветовом пространстве, что карта и эмблема.
+ * С ней материал сразу собран в варианте «с текстурой» (см. шапку модуля).
+ */
+export function transparentPixel(): THREE.DataTexture {
+  const texture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  texture.name = "pixel";
+  texture.colorSpace = THREE.SRGBColorSpace;
+  // Заливка — в начале ближайшего кадра, до отрисовки (#5539).
+  markTextureDirty(texture);
+  return texture;
+}
+
+/**
+ * Отпечаток PNG карты: длина и два независимых 32-битных хеша по байтам.
+ *
+ * Узел консоли шлёт PNG заново раз в несколько секунд, даже если карта не менялась, — так её получает новый
+ * зритель. Одинаковый отпечаток — та же картинка: декодировать её и заливать на GPU второй раз незачем
+ * (issue #5779). Одного 32-битного хеша мало: совпадение у двух разных карт оставило бы на полу старую.
+ */
+export function pngFingerprint(png: Uint8Array): string {
+  let fnv = 0x811c9dc5;
+  let djb = 5381;
+  for (let index = 0; index < png.length; index += 1) {
+    const byte = png[index];
+    fnv = Math.imul(fnv ^ byte, 0x01000193);
+    djb = (Math.imul(djb, 33) + byte) | 0;
+  }
+  return `${png.length}:${(fnv >>> 0).toString(16)}:${(djb >>> 0).toString(16)}`;
+}
+
+/** Решётка, которой принадлежит картинка карты: по ней панель «КАРТА» знает, где у картинки какой метр. */
+export type MapTextureGrid = Pick<MapFrame, "resolution" | "width" | "height" | "originX" | "originY">;
+export type MapTextureListener = (texture: THREE.Texture | null, grid: MapTextureGrid | null) => void;
+
 export interface FloorOverlayHandle {
   /** Корень оверлея — добавляется в сцену. */
   object: THREE.Group;
@@ -72,6 +125,12 @@ export interface FloorOverlayHandle {
   lastMapFrame(): MapFrame | null;
   /** Виден ли сейчас слой карты. */
   isMapVisible(): boolean;
+  /**
+   * Слушатель картинки карты — для панели «КАРТА» (issue #5766): она показывает ту же текстуру, что лежит на
+   * полу, второй заливки на GPU нет. Зовётся в начале кадра, вместе с заливкой новой картинки; `grid` — решётка,
+   * которой эта картинка принадлежит. `null` — карты нет. Возвращает отписку.
+   */
+  onMapTexture(listener: MapTextureListener): () => void;
   /**
    * Подгрузить логотип на пол. Ошибка загрузки не фатальна — мостик
    * работает и без эмблемы, поэтому промис резолвится в `false`.
@@ -88,7 +147,10 @@ export function createFloorOverlay(): FloorOverlayHandle {
   // центра решётки относительно робота. Разделение не косметическое:
   // поворот и сдвиг заданы в разных кадрах (см. mapPlaneTransform).
   const mapGroup = new THREE.Group();
+  // До первой карты — прозрачная заглушка: аддитивно она не добавляет ничего.
+  let mapTexture: THREE.Texture = transparentPixel();
   const mapMaterial = new THREE.MeshBasicMaterial({
+    map: mapTexture,
     transparent: true,
     depthTest: false, // поверх геометрии комнаты — см. шапку модуля
     depthWrite: false,
@@ -97,7 +159,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     fog: false, // туман сцены 6→16 м, карта достаёт дальше
     toneMapped: false,
     side: THREE.DoubleSide,
-    visible: false
+    forceSinglePass: true
   });
   const mapMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mapMaterial);
   mapMesh.rotation.x = -Math.PI / 2;
@@ -106,10 +168,20 @@ export function createFloorOverlay(): FloorOverlayHandle {
   mapGroup.add(mapMesh);
   object.add(mapGroup);
 
-  let mapTexture: THREE.Texture | null = null;
+  /** Показана ли карта с робота (а не заглушка). */
+  let mapShown = false;
+  /** На материале картинка с робота: её можно показать снова, не заливая заново. */
+  let mapLoaded = false;
+  let disposed = false;
   let lastFrame: MapFrame | null = null;
   let pendingImageUrl: string | null = null;
+  /** Отпечаток картинки, что лежит на полу, и той, что принята последней (декодируется или ждёт заливки). */
+  let shownPrint: string | null = null;
+  let requestedPrint: string | null = null;
   let mapGeomSize = { x: 0, z: 0 };
+  const textureListeners = new Set<MapTextureListener>();
+  /** Что сейчас лежит на полу: картинка с робота и её решётка. */
+  let shownGrid: MapTextureGrid | null = null;
 
   function applyTransform(frame: MapFrame): boolean {
     const t = mapPlaneTransform(frame);
@@ -124,34 +196,59 @@ export function createFloorOverlay(): FloorOverlayHandle {
     return true;
   }
 
-  function applyPng(png: Uint8Array): void {
+  function applyPng(png: Uint8Array, grid: MapTextureGrid): void {
+    // Та же картинка, что уже на полу или на пути к нему: узел шлёт PNG заново раз в несколько секунд, и без
+    // этой проверки неизменённая карта каждый раз декодировалась и заливалась целиком, с мипмапами (#5779).
+    const print = pngFingerprint(png);
+    if (print === requestedPrint) return;
     // Drop-oldest: пока предыдущий PNG декодируется, новый не начинаем.
     // Карта приходит раз в несколько секунд, очередь тут не нужна.
     if (pendingImageUrl !== null) return;
+    requestedPrint = print;
     const blob = new Blob([png as BlobPart], { type: "image/png" });
     const url = URL.createObjectURL(blob);
     pendingImageUrl = url;
     const img = new Image();
     img.onload = () => {
       const tex = new THREE.Texture(img);
+      tex.name = "floor-grid";
       tex.colorSpace = THREE.SRGBColorSpace;
       // Решётка — данные, а не фото: NearestFilter показывает клетки как
       // клетки, а не как размытое пятно на масштабе 5 см/клетку.
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
-      tex.needsUpdate = true;
-      mapTexture?.dispose();
-      mapTexture = tex;
-      mapMaterial.map = tex;
-      mapMaterial.visible = true;
-      mapMaterial.needsUpdate = true;
+      // Карту у материала меняем в начале кадра, вместе с заливкой (#5539):
+      // иначе кадр до заливки рисовался бы с пустой текстурой.
+      requestTextureUpload(tex, img.width * img.height * 4, () => {
+        if (disposed) {
+          tex.dispose();
+          return false;
+        }
+        // Меняется только картинка: шейдер у материала тот же, что с
+        // заглушкой, пересобирать его не нужно (см. шапку модуля).
+        mapTexture.dispose();
+        mapTexture = tex;
+        mapMaterial.map = tex;
+        mapLoaded = true;
+        shownPrint = print;
+        shownGrid = grid;
+        // Панель «КАРТА» берёт новую картинку в тот же миг: старая уже освобождена.
+        for (const listener of textureListeners) listener(tex, grid);
+        // Карту показываем, только если её есть куда класть: пока картинка декодировалась, мог прийти кадр без позы.
+        const placed = lastFrame !== null && mapPlaneTransform(lastFrame) !== null;
+        mapMaterial.visible = placed;
+        mapShown = placed;
+        return true;
+      });
       URL.revokeObjectURL(url);
       pendingImageUrl = null;
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
       pendingImageUrl = null;
+      // Картинка не декодировалась: тот же PNG со следующим кадром пробуем снова.
+      if (requestedPrint === print) requestedPrint = shownPrint;
     };
     img.src = url;
   }
@@ -163,14 +260,32 @@ export function createFloorOverlay(): FloorOverlayHandle {
     if (!applyTransform(frame)) {
       // Позы нет — карту показывать некуда.
       mapMaterial.visible = false;
+      mapShown = false;
       return false;
     }
-    if (frame.png) applyPng(frame.png);
+    // Поза есть: карта, что уже на GPU, снова на полу. Ждать ради этого следующий PNG нельзя — тот же PNG
+    // теперь не заливается (#5779).
+    if (mapLoaded) {
+      mapMaterial.visible = true;
+      mapShown = true;
+    }
+    if (frame.png) {
+      applyPng(frame.png, {
+        resolution: frame.resolution,
+        width: frame.width,
+        height: frame.height,
+        originX: frame.originX,
+        originY: frame.originY
+      });
+    }
     return true;
   }
 
   // ── Логотип ─────────────────────────────────────────────────────────
+  // До загрузки эмблемы — та же прозрачная заглушка, что у карты.
+  let logoTexture: THREE.Texture = transparentPixel();
   const logoMaterial = new THREE.MeshBasicMaterial({
+    map: logoTexture,
     transparent: true,
     opacity: LOGO_OPACITY,
     // С depth-тестом: подиум и голо-проекторы закрывают эмблему, она не
@@ -180,7 +295,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     fog: false,
     toneMapped: false,
     side: THREE.DoubleSide,
-    visible: false
+    forceSinglePass: true
   });
   const logoMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), logoMaterial);
   // Лицом вверх и «низом» к корме: читается, когда оператор развернулся назад.
@@ -190,8 +305,6 @@ export function createFloorOverlay(): FloorOverlayHandle {
   // так что эмблема ложится на палубу, а не под подсветку карты.
   logoMesh.renderOrder = 6;
   object.add(logoMesh);
-
-  let logoTexture: THREE.CanvasTexture | null = null;
 
   async function loadLogo(url = "logo.svg"): Promise<boolean> {
     try {
@@ -208,17 +321,18 @@ export function createFloorOverlay(): FloorOverlayHandle {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       const tex = new THREE.CanvasTexture(canvas);
+      tex.name = "floor-map";
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
-      tex.needsUpdate = true;
-      logoTexture?.dispose();
+      logoTexture.dispose();
       logoTexture = tex;
       logoMesh.geometry.dispose();
       logoMesh.geometry = new THREE.PlaneGeometry(LOGO_WIDTH_M, LOGO_WIDTH_M / aspect);
+      // Шейдер тот же, что с заглушкой: меняется только картинка.
       logoMaterial.map = tex;
-      logoMaterial.visible = true;
-      logoMaterial.needsUpdate = true;
+      // Заливка — в начале ближайшего кадра (#5539).
+      markTextureDirty(tex);
       return true;
     } catch {
       // Логотип — декорация: мостик обязан подняться и без него.
@@ -229,12 +343,16 @@ export function createFloorOverlay(): FloorOverlayHandle {
   }
 
   function dispose(): void {
+    disposed = true;
+    // Текстура карты освобождается ниже: панель «КАРТА» перестаёт на неё ссылаться.
+    for (const listener of textureListeners) listener(null, null);
+    textureListeners.clear();
     mapMesh.geometry.dispose();
     mapMaterial.dispose();
-    mapTexture?.dispose();
+    mapTexture.dispose();
     logoMesh.geometry.dispose();
     logoMaterial.dispose();
-    logoTexture?.dispose();
+    logoTexture.dispose();
     if (pendingImageUrl) URL.revokeObjectURL(pendingImageUrl);
   }
 
@@ -242,7 +360,13 @@ export function createFloorOverlay(): FloorOverlayHandle {
     object,
     ingestMapPayload,
     lastMapFrame: () => lastFrame,
-    isMapVisible: () => mapMaterial.visible,
+    isMapVisible: () => mapShown && mapMaterial.visible,
+    onMapTexture(listener) {
+      textureListeners.add(listener);
+      // Карта уже на полу — новый слушатель получает её сразу.
+      if (mapLoaded && shownGrid) listener(mapTexture, shownGrid);
+      return () => textureListeners.delete(listener);
+    },
     loadLogo,
     dispose
   };

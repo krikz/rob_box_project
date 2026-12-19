@@ -22,6 +22,9 @@
 
 Ошибки: в дереве нет цепочки target ← source → :class:`NoTransform`;
 цепочка есть, данных на нужный момент нет → :class:`TransformStale`.
+
+:func:`stop_listening` снимает подписки ``tf2_ros.TransformListener``, когда узлу TF
+больше не нужен: Python-узел со слушателем разбирает каждое сообщение ``/tf``.
 """
 
 from __future__ import annotations
@@ -32,6 +35,27 @@ from typing import Any, Callable, Optional, Sequence, Tuple
 
 Vec3 = Tuple[float, float, float]
 Quat = Tuple[float, float, float, float]  # x, y, z, w
+
+
+#: Подписки ``tf2_ros.TransformListener`` (rclpy): динамический и статический топики.
+LISTENER_SUBSCRIPTIONS = ("tf_sub", "tf_static_sub")
+
+
+def stop_listening(node: Any, listener: Any) -> int:
+    """Снять подписки слушателя TF с узла; сколько снято.
+
+    На роботе ``/tf`` — 109 сообщений в секунду (#5301), и Python-узел со слушателем
+    разбирает каждое: около десятой доли ядра Main Pi, пока слушатель жив, даже если
+    нужное преобразование давно получено. Буфер остаётся как есть: что в нём лежит,
+    читается и дальше, новое не приходит.
+    """
+    dropped = 0
+    for name in LISTENER_SUBSCRIPTIONS:
+        subscription = getattr(listener, name, None)
+        if subscription is not None:
+            node.destroy_subscription(subscription)
+            dropped += 1
+    return dropped
 
 
 class NoTransform(Exception):

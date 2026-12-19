@@ -31,7 +31,7 @@ bt_navigator:
     - nav2_smooth_path_action_bt_node
     - nav2_follow_path_action_bt_node
     - nav2_spin_action_bt_node
-    # #4475: WouldSpinOnStall — угол разворота до свободного курса (free_spin).
+    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
     - rob_box_would_spin_on_stall_bt_node
     - nav2_wait_action_bt_node
     - nav2_back_up_action_bt_node
@@ -81,9 +81,12 @@ controller_server:
     min_y_velocity_threshold: 0.001
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.3
+    # Ускоренный stuck проверяет сдвиг по здоровой scan-одометрии /odom, препятствие — по local costmap.
+    stuck_progress_frame: icp_odom
     progress_checker_plugin: "progress_checker"
     goal_checker_plugins: ["general_goal_checker"]
-    controller_plugins: ["FollowPath"]
+    # FollowPathBackUp — тот же DWB без штрафа за ход назад, для пути позади без разворота (#5444, блок ниже).
+    controller_plugins: ["FollowPath", "FollowPathBackUp"]
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.08  # Increased from 0.05 - more relaxed progress check
@@ -97,7 +100,10 @@ controller_server:
       stateful: false
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.25  # Increased from 0.15 - don't overshoot trying to be too precise
-      yaw_goal_tolerance: 0.20  # Increased from 0.15 (~11 deg) - smoother final rotation
+      # 0.22, не 0.30: чекер останавливает по своей оценке, а истина = оценка + дрейф.
+      # Планка по истине 0.35 рад (d-20261120-depot-gt-032-035), наблюдаемый дрейф курса
+      # до 0.11 рад (Gate 2, 60 целей): 0.22 + 0.11 ≈ 0.33 < 0.35. xy не сужаем.
+      yaw_goal_tolerance: 0.22
     FollowPath:
       plugin: "dwb_core::DWBLocalPlanner"
       debug_trajectory_details: true
@@ -119,11 +125,38 @@ controller_server:
       decel_lim_theta: -1.0  # Symmetric with angular acceleration for cleaner curves
       vx_samples: 20
       vy_samples: 0  # Differential drive cannot move sideways
-      vtheta_samples: 40  # More samples for better trajectory selection
+      # #5971: 40 -> 22. HIL 16.12.2026: one DWB control cycle evaluates vx_samples x vtheta_samples trajectories, and with
+      # 800 of them controller_server took 43 % of a core and missed 4.5-5.3 % of the 20 Hz cycles (Depot, 13 goals,
+      # localization); with 400 — 29 % and 0.3 %, same goals, recoveries and route time. Floor route with 22 (24 goals,
+      # 1.0 m doors): 24 of 24, 0 recoveries, 31 % of a core, 0.3 % missed cycles (10.3 % on 09.12). The count is even
+      # and not 20 on purpose: the samples span -0.6..+0.6 rad/s, the smallest turn is 0.6 / (N - 1) = 0.029 rad/s, still
+      # under the command threshold of stuck_against (CMD_EPS 0.03, #5551); with 20 it would be 0.032 and count as a command.
+      vtheta_samples: 22
       sim_time: 1.5  # Increased from 1.2 - plan smoother trajectories
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.5  # Increased from 0.3 - tolerate ICP latency
+      # Отрезок пути, который DWB отдаёт критикам (dwb_local_planner.cpp, transformGlobalPlan, Nav2 1.1.20):
+      # начало — первая точка ближе prune_distance, конец — первая ОТ НАЧАЛА точка дальше
+      # forward_prune_distance. При умолчаниях 2.0 / 2.0 начало лежит ровно на пороге, и зубец пути в
+      # 1–2 см обрывает отрезок на первой же точке: критики получают одну точку в 2 м позади робота, DWB
+      # выбирает ход назад, а Oscillation после смены знака v запирает ход вперёд. HIL turn90 08.12 (#5276):
+      # при 2.0 / 2.0 — 7 из 15 прогонов с командой «назад» через 2 м после поворота, 2 провала;
+      # при 1.0 / 2.0 — 0 из 8, все восемь чисто.
+      # Конец отрезка — ещё и точка, до которой GoalDist и GoalAlign считают расстояние, и считают его по клеткам
+      # local costmap: |Δx| + |Δy| в кадре odom, стены не в счёт (dwb_critics map_grid.cpp). Траектория DWB при
+      # 0.15 м/с и sim_time 1.5 с — три-четыре клетки. При 2.0 м конец отрезка у двери лежит уже за углом в
+      # коридоре, и ход в дверь это расстояние не уменьшает: «стоять» 43.2, «вперёд» 43.4, «назад» 43.7 (HIL 08.12,
+      # этаж, выезд из библиотеки) — DWB стоит и пятится, Oscillation запирает ход вперёд, цель отказана 3 раза
+      # из 3. Те же образцы с концом отрезка в 1.25 м: «вперёд» 22.0, «стоять» 23.8, «назад» 26.7. HIL с 1.25 и
+      # разворотом лицом к двери (turn_in_place.turn_before_follow): 5 выездов из 5 без срыва FollowPath.
+      # Начало 0.5 м: хвост позади робота критикам не нужен, запас до конца 0.75 м зубцу не достать. С коротким
+      # началом DWB сам «проматывает» старый путь только на ~3 м (шесть тактов по prune_distance до
+      # failure_tolerance) — дальше выручает пересчёт пути в дереве (#5292), без него порог не уменьшать.
+      # Копия правил и запись такта — tests/unit/docker/test_dwb_plan_window.py; разбор —
+      # docs/research/2026-11-05-nav2-hil-tuning.md §15.3.
+      prune_distance: 0.5
+      forward_prune_distance: 1.25
       xy_goal_tolerance: 0.25  # Match general_goal_checker
       trans_stopped_velocity: 0.03  # Don't classify slow arc motion as a full stop
       short_circuit_trajectory_evaluation: true
@@ -131,7 +164,7 @@ controller_server:
       # ObstacleFootprint вместо BaseObstacle: BaseObstacle смотрит одну клетку под
       # центром (с прямоугольником это вписанный радиус 0.30 — углы 0.43 не видит),
       # ObstacleFootprint — все клетки контура габарита по траектории.
-      critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist", "PreferForward"]
       # 0.04 (было 0.02): стоимость клеток под контуром заметнее — держит корпус по центру проёма.
       ObstacleFootprint.scale: 0.04
       RotateToGoal.scale: 8.0  # Keep final alignment, but stop dominating normal path following
@@ -142,18 +175,113 @@ controller_server:
       # траектории. 1.0 с (> 0 по решению Шифу 04.11) — внутри горизонта sim_time 1.5 с.
       RotateToGoal.lookahead_time: 1.0
       Oscillation.scale: 0.5  # Reduced from default (1.0) - less strict oscillation detection
+      # Запрет Oscillation снимается и по времени. Умолчание Nav2 −1: только сдвигом корпуса на 0.05 м или
+      # поворотом на 0.2 рад. У дверного проёма один такт с vx < 0 запрещал ход вперёд целиком, пока корпус не
+      # сдвинется: робот стоял до срыва «stuck against obstacle», а когда срыва не было — ходил взад-вперёд, пока
+      # цель не отменят по времени (80 смен знака vx за 163 с; проверке прогресса хватало 0.08 м).
+      # Одна эта строка не лечит: ничья оценок остаётся (см. PreferForward ниже), и робот качается раз в 1–2 с.
+      # Работает в паре с PreferForward: тот решает ничью вперёд, а эта не даёт случайному ходу назад — когда
+      # ObstacleFootprint на такт отверг весь ход вперёд — запереть робота. Числа HIL — у PreferForward.
+      # В первые полсекунды после смены знака возврат к прежнему знаку отвергается, как раньше.
+      # На «сдай назад» сам по себе не влияет: back_up стенда разворотов 6.9 с против 6.7 с (HIL 11.12).
+      # Копия правил критика, сверенная с записью тактов, — tests/unit/docker/test_oscillation_reset_time.py;
+      # разбор — docs/research/2026-11-05-nav2-hil-tuning.md §16.
+      Oscillation.oscillation_reset_time: 0.5
       # Курс по пути перед проёмом (HIL 05.11): при 24 / 0.15 DWB подводил корпус к проёму
       # 0.8–0.9 м наискось (до 21°), защита стопила по косяку. 48 / 0.325 (дефолт Nav2) —
       # точка на пути дальше носа, корпус входит по оси.
       # forward_point_distance 0.325 → 0.20 (Г1, решение Шифу 10.11): «нос» PathAlign
       # (конец траектории + 0.20) уходит внутрь допуска цели 0.25 и барьер стоянки у
-      # черты 0.325 исчезает (HIL 10.11, research/2026-11-05 §13).
+      # черты 0.325 исчезает (было 1–51 с, HIL 10.11, research/2026-11-05 §13).
       # Риск входа в проём наискось проверен регрессом polygon/dead_end/turn90 в HIL.
       PathAlign.scale: 48.0
       PathAlign.forward_point_distance: 0.20
       GoalAlign.scale: 12.0  # Avoid in-place pre-alignment far away from the goal
       GoalDist.scale: 20.0
       PathDist.scale: 32.0  # было 25: ближе к линии пути (она идёт по центру проёма)
+      # PreferForward решает ничью оценок не в пользу хода назад (#4475). DWB берёт образец с наименьшим итогом,
+      # при равенстве — первый по порядку, а порядок идёт от хода назад (dwb_local_planner.cpp). У проёма итоги
+      # сеточных критиков совпадают до десятой (§15.3): из десяти записанных тактов срыва в двух «назад» и «вперёд»
+      # равны до тысячной, ещё в двух «назад» равен повороту на месте, ещё в трёх «вперёд» хуже не больше чем
+      # на 0.5 — и каждый раз выбран ход назад.
+      # Штраф scale × penalty получают ход назад и ход медленнее strafe_x 0.10 м/с при |wz| < strafe_theta 0.2;
+      # поворот на месте и ход от 0.10 м/с — нет. strafe_x 0 (штраф только ходу назад) — робот не пятится, но
+      # стоит и ползёт медленнее 0.05 м/с, а настоящее шасси на такой скорости не идёт (min_speed_xy выше).
+      # theta_scale 0: умолчание Nav2 (10) штрафует любой поворот, и ход назад снова выигрывает.
+      # Вес 2.0 — между двумя записями (tests/unit/docker/test_dwb_prefer_forward.py). Критик не знает, куда ведёт
+      # путь: тот же штраф получает ход назад к цели в 0.8 м позади с тем же курсом («сдай назад»,
+      # turn_before_follow там не разворачивает). На двадцати записанных тактах такого хода он лучше любого образца
+      # без штрафа на 1.5 в одном и на 2.2–5.9 в остальных; у двери в девяти тактах срыва из десяти ход назад был
+      # лучше на 0–1.6. Двери важнее: вес взят под них, «сдай назад» платит.
+      # HIL 10–11.12.2026, этаж здания, полный маршрут 12 кабинетов, оба ключа вместе (этот и сброс запрета
+      # Oscillation выше), срывы FollowPath («Failed to make progress») на 24 этапа: боевая — 24 и 2 отказа цели;
+      # вес 1.5 — 3; вес 2.0 — 0; вес 3.0 — 0. Один сброс запрета без PreferForward: 12 на 48 этапов.
+      # Приёмка выкаченного (11.12, челнок room_207 ↔ room_202, 24 этапа): один этап с двумя срывами и стопом
+      # защиты, цели достигнуты все; у боевой на том же челноке — 47 восстановлений и 2 отказа цели на 36 этапов.
+      # HIL 11.12.2026, стенд разворотов, back_up (0.8 м назад): без критика 6.7 с; вес 1.5 — 10.4 с;
+      #   вес 2.0 — 13.6, 15.5, 8.6 и 14.3 с, без восстановлений (7–17 смен знака vx за прогон);
+      #   вес 3.0 — 25.9 и 35.7 с и восстановление в каждом (33 и 23 смены знака vx: робот топчется).
+      # Цена веса 2.0 на «сдай назад» — эпизоды «такт вперёд, затем Oscillation полсекунды держит запрет на ход
+      # назад, робот крутится на месте». Поэтому путь позади, перед которым дерево не разворачивает, ведёт второй
+      # экземпляр DWB без этого критика — FollowPathBackUp ниже (#5444).
+      # Ход назад не запрещён (min_vel_x −0.1): он дороже, а не невозможен.
+      PreferForward.scale: 2.0
+      PreferForward.penalty: 1.0
+      PreferForward.strafe_x: 0.1
+      PreferForward.strafe_theta: 0.2
+      PreferForward.theta_scale: 0.0
+    # Второй экземпляр DWB — для хода назад (#5444). Те же параметры, что у FollowPath выше, без критика
+    # PreferForward: тот штрафует любой ход назад и не знает, куда ведёт путь. Когда путь уходит назад, а
+    # разворота не будет («сдай назад», тупик), узел дерева WouldSpinOnStall отдаёт FollowPath этому контроллеру
+    # (turn_in_place.path_behind; имя — в navigate_to_pose_w_replanning.xml). Стенд разворотов, 0.8 м назад:
+    # с критиком 8.6–16.9 с и 6–17 смен знака скорости (11–12.12.2026), этим контроллером — 6.7–6.9 с и ни одной
+    # в четырёх прогонах из четырёх (12.12.2026); turn90, door_turn и маршрут 12 кабинетов — без изменений.
+    # Разбор — docs/research/2026-11-05-nav2-hil-tuning.md §16.8.
+    # Блок не настраивают отдельно: меняешь FollowPath — меняй и здесь. Равенство всех ключей, кроме критика,
+    # держит tests/unit/docker/test_nav2_backup_controller.py; пояснения к числам — у FollowPath.
+    # Якорей YAML здесь нет: разборщик параметров ROS 2 (rcl_yaml_param_parser) их не понимает.
+    FollowPathBackUp:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: true
+      min_vel_x: -0.1
+      min_vel_y: 0.0
+      max_vel_x: 0.15
+      max_vel_y: 0.0
+      max_vel_theta: 0.6
+      min_speed_xy: 0.05
+      max_speed_xy: 0.15
+      min_speed_theta: 0.0
+      acc_lim_x: 0.15
+      acc_lim_y: 0.0
+      acc_lim_theta: 1.0
+      decel_lim_x: -0.15
+      decel_lim_y: 0.0
+      decel_lim_theta: -1.0
+      vx_samples: 20
+      vy_samples: 0
+      vtheta_samples: 22  # как у FollowPath (#5971)
+      sim_time: 1.5
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.5
+      prune_distance: 0.5
+      forward_prune_distance: 1.25
+      xy_goal_tolerance: 0.25
+      trans_stopped_velocity: 0.03
+      short_circuit_trajectory_evaluation: true
+      stateful: true
+      critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      ObstacleFootprint.scale: 0.04
+      RotateToGoal.scale: 8.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: 1.0
+      Oscillation.scale: 0.5
+      Oscillation.oscillation_reset_time: 0.5
+      PathAlign.scale: 48.0
+      PathAlign.forward_point_distance: 0.20
+      GoalAlign.scale: 12.0
+      GoalDist.scale: 20.0
+      PathDist.scale: 32.0
 
 local_costmap:
   local_costmap:
@@ -167,8 +295,15 @@ local_costmap:
       width: 5
       height: 5
       resolution: 0.05
-      transform_tolerance: 1.0  # Increased from 0.5 — LiDAR scans can be ~0.83s behind TF after restart
-      tf_buffer_duration: 30.0  # Keep TF history 30s — prevents drops when TF buffer is fresh after restart
+      transform_tolerance: 1.0  # #5151: таймаут MessageFilter costmap (obstacle_layer.cpp, 7-й аргумент), не кэш TF.
+      # Живой замер 23.11: лаг дропа min 1.00027 с при этом значении; скан отстаёт на 5–10 мс.
+      # Поднимать без новой гистограммы нельзя: 1.0 уже сидит на границе таймаута.
+      # #5151: ключ мёртвый. Costmap2DROS пина a0970867 объявляет только transform_tolerance
+      # (costmap_2d_ros.cpp:98,150) и строит буфер без cache_time (costmap_2d_ros.cpp:181) —
+      # дефолт tf2 humble, 10 с (buffer_core.hpp). ros2 param get → Parameter not set.
+      # Поддержку в код не добавлять (решение Шифу 23.11). Ключ оставлен: его удаление
+      # yaml «для порядка» дроп не чинит, дроп сидит на transform_tolerance.
+      tf_buffer_duration: 30.0
       # Габарит — прямоугольник по замеру рулеткой (Шифу 04.11): 0.61 м вдоль хода,
       # 0.605 м поперёк. Совпадает с мешем base_link.stl (x −0.3036…+0.3064,
       # y ±0.303): центр корпуса смещён от base_footprint вперёд на 1.4 мм.
@@ -224,7 +359,14 @@ global_costmap:
   global_costmap:
     ros__parameters:
       update_frequency: 1.0
-      publish_frequency: 1.0
+      # 0 — карта не публикуется (costmap_2d_ros.cpp: publish_cycle_ < 0). Окно 120 x 120 м — это 5.76 МБ в
+      # /global_costmap/costmap_raw каждую секунду надёжным потоком, а читает его один smoother_server, которого
+      # дерево не зовёт. HIL Depot 09.12, второй проход: получатель не успел, planner_server встал в publish() на
+      # 5 с («Unable to push non droppable network message … Closing transport!»), пульс bond не ушёл 4 с, и
+      # lifecycle_manager сбросил весь Nav2 посреди цели: одна цель сорвана, две отвергнуты. Планировщик и
+      # IsPathValid берут карту из памяти planner_server, топик им не нужен. Диагностике, которой он нужен
+      # (planwatch.py, bag повтора M1), — оверлей publish_frequency: 1.0.
+      publish_frequency: 0.0
       global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: false
@@ -232,15 +374,39 @@ global_costmap:
       footprint: "[[0.3064, 0.3025], [0.3064, -0.3025], [-0.3036, -0.3025], [-0.3036, 0.3025]]"
       footprint_padding: 0.03  # как у local_costmap
       resolution: 0.05
-      transform_tolerance: 1.0  # Increased from 0.5 — LiDAR scans can be ~0.83s behind TF after restart
-      tf_buffer_duration: 30.0  # Keep TF history 30s — prevents drops when TF buffer is fresh after restart
+      transform_tolerance: 1.0  # #5151: таймаут MessageFilter costmap (obstacle_layer.cpp, 7-й аргумент), не кэш TF.
+      # Живой замер 23.11: лаг дропа min 1.00027 с при этом значении; скан отстаёт на 5–10 мс.
+      # Поднимать без новой гистограммы нельзя: 1.0 уже сидит на границе таймаута.
+      # #5151: ключ мёртвый. Costmap2DROS пина a0970867 объявляет только transform_tolerance
+      # (costmap_2d_ros.cpp:98,150) и строит буфер без cache_time (costmap_2d_ros.cpp:181) —
+      # дефолт tf2 humble, 10 с (buffer_core.hpp). ros2 param get → Parameter not set.
+      # Поддержку в код не добавлять (решение Шифу 23.11). Ключ оставлен: его удаление
+      # yaml «для порядка» дроп не чинит, дроп сидит на transform_tolerance.
+      tf_buffer_duration: 30.0
       track_unknown_space: true
-      # Rolling window mode для работы без статической карты
-      # Размер 50x50м покрывает типичную область работы робота
+      # Планировщик читает карту rtabmap (#4468). Без неё за стеной, которую лидар сейчас не видит (дальше
+      # 2.5 м), для планировщика пусто: на снятой карте этажа 58 x 15 м — 0 целей из 4 (HIL 08.12), путь
+      # шёл сквозь стены в соседнюю аудиторию.
+      # Окно едет за роботом (решение Шифу 03.11 для сима, src/rob_box_sim/config/nav2/global_static.yaml):
+      # при съёмке карта растёт по ходу, и с размером окна по карте цель за её краем планировщик отверг бы.
+      # 120 м, а не 50: цель дальше половины окна — «off the global costmap» (HIL 08.12: 26 м — отказ за
+      # 34 с). Цена на Main Pi в HIL (docs/research/2026-11-05-nav2-hil-tuning.md §15.7): planner_server
+      # 19 % ядра на ходу против 11 %, первый план цели 60–180 мс (NavFn заново заполняет массивы под всё
+      # окно, «Planner loop missed» раз на цель), «Control loop missed» 144–155 строк в минуту против 91–98.
+      # Времена целей на Depot те же; такт самой карты не пропущен ни разу.
+      # Чего это стоит: StaticLayer без карты не «current», и планировщик ждёт её (planner_server.cpp,
+      # waitForCostmap) — как уже ждёт TF map. Дверь, закрытая при съёмке, для планировщика стена, пока
+      # карту не переснимут.
       rolling_window: true
-      width: 50
-      height: 50
-      plugins: ["obstacle_layer", "inflation_layer"]
+      width: 120
+      height: 120
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        enabled: true
+        map_topic: /rtabmap/map
+        map_subscribe_transient_local: true
+        subscribe_to_updates: false
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -259,11 +425,14 @@ global_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
         # Считается от препятствия до центра робота: ближе вписанного радиуса
-        # 0.3225 (0.3025 + padding) — INSCRIBED, дальше спад до 0.57.
-        # 0.57 = описанный радиус 0.459 (с padding) + ~0.10 м — тот же запас, что
-        # был у круга (0.45 + 0.10): стоимость не обрывается раньше угла корпуса
-        # при развороте. В проёме 0.9 м по оси (0.45 от стен) — ~177 из 252.
-        inflation_radius: 0.57
+        # 0.3225 (0.3025 + padding) — INSCRIBED, дальше спад.
+        # 1.5 м (было 0.57, как у local_costmap): уклон стоимости доходит до оси коридора. С 0.57 в коридоре
+        # 2.3 м середина — плато без уклона, путь NavFn идёт по его краю и режет угол в дверь наискось:
+        # к проёму 0.95 м робот подходил с курсом 116–130° при оси 90° и цеплял косяк (HIL 09.12, этаж,
+        # въезд в кафедру: 0, 4 и 8 восстановлений на трёх заездах). С 1.5 путь идёт по оси коридора и
+        # поворачивает в дверь раньше: 4 заезда из 4 без восстановлений, по 72 с. Вписанный радиус тот же:
+        # где робот проходит, от радиуса инфляции не зависит. local_costmap остаётся с 0.57.
+        inflation_radius: 1.5
       always_send_full_costmap: true
 
 planner_server:
@@ -273,12 +442,11 @@ planner_server:
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
-      tolerance: 0.5
+      # R4 Depot: смещение конца пути на 0.15 м позволило завершить цель в 0.34 м от запроса.
+      tolerance: 0.0  # NavFn строит путь до запрошенных XY или сообщает об отказе.
       use_astar: true
-      # true остаётся: false в Humble NavFn режет unknown как lethal и не
-      # дотягивает цель внутри tolerance, если вокруг неё ещё нет свободной
-      # клетки — робот не стартует в ещё не виденное. Сквозь стену, которую
-      # лидар уже пометил (хвост в 255 за cost≥253, или lethal), план не
+      # allow_unknown разрешает план к цели на ещё не обследованной клетке.
+      # Сквозь отмеченную лидаром стену (хвост в 255 за cost≥253, или lethal) план не
       # отдаётся: NavfnPlanner::pathTailBlocked кидает отказ, action ABORT,
       # /plan не публикуется (#4694). track_unknown_space карты не выключать.
       allow_unknown: true
@@ -324,6 +492,12 @@ behavior_server:
     # и ICP. Ложных отказов больше не станет: симуляция обрезается остатком угла
     # (Spin) или пути (BackUp), отказ = столкновение в пределах самой команды.
     simulate_ahead_time: 2.0
+    # #5003: копия costmap_raw публикуется на 2 Гц (local_costmap.publish_frequency),
+    # а BackUp тикает на 10 Гц. Тик в десятки миллисекунд после очистки читал
+    # копию со стеной и отменял BackUp строкой «Collision Ahead». Копия старше
+    # этого допуска не решает столкновение: тик пропускается (до 3 раз), дальше
+    # проверка закрывается отказом. Число живёт здесь, код его читает (ADR-0148).
+    costmap_freshness_tolerance: 0.6
     max_rotational_vel: 0.6  # Original value from e367f09
     min_rotational_vel: 0.2  # Allow slow spins
     rotational_acc_lim: 0.6  # Original value from e367f09, match DWB
@@ -339,19 +513,37 @@ waypoint_follower:
       enabled: true
       waypoint_pause_duration: 200
 
+# В цепочке команды на роботе с #5455 (решение владельца 11.12.2026; NAV2_SMOOTH_CMD_VEL=true в compose):
+# controller_server и behavior_server → cmd_vel_nav → velocity_smoother → cmd_vel (twist_mux).
+# Зачем. DWB берёт команду из окна, достижимого за весь sim_time (1.5 с), и меняет её скачком: на стенде HIL
+# 11.12.2026 — 414–475 скачков курса за проход 12 кабинетов. До колёс скачок не доходит (ограничитель
+# diff_drive_controller), но колёсная одометрия open_loop интегрирует команду до ограничителя и уходит от корпуса —
+# до 7.6° за 0.3 с; icp_odometry берёт её начальным приближением. Со сглаживателем: скачков нет, 99-й процентиль
+# расхождения 0.78°, время прохода то же.
+# Все пределы обязаны быть не ниже пределов самого DWB (иначе робот не выполняет траекторию, которую контроллер
+# посчитал) и не выше ограничителя шасси (иначе одометрия снова интегрирует команду, которой колёса не
+# выполняют). Это и мёртвую зону проверяет tests/unit/docker/test_nav2_velocity_smoother_chain.py.
 velocity_smoother:
   ros__parameters:
     use_sim_time: false
     smoothing_frequency: 20.0
     scale_velocities: false
+    # OPEN_LOOP: отсчёт от своей прошлой команды, а не от одометрии. С CLOSED_LOOP шаг разгона за такт
+    # (0.2 м/с² · 0.05 с = 0.01 м/с) меньше мёртвой зоны, и робот с места не тронулся бы.
     feedback: "OPEN_LOOP"
-    max_velocity: [0.2, 0.0, 0.8]  # не в цепочке на роботе (NAV2_SMOOTH_CMD_VEL=false)
-    min_velocity: [-0.15, 0.0, -0.8]  # Symmetric limits
-    max_accel: [0.2, 0.0, 1.0]  # Match DWB acceleration limits
-    max_decel: [-0.2, 0.0, -1.0]  # Match DWB deceleration limits
+    # Потолки шире скоростей DWB (0.15 м/с, 0.6 рад/с) и Spin (0.6 рад/с): скорость сглаживатель не режет.
+    max_velocity: [0.2, 0.0, 0.8]
+    min_velocity: [-0.15, 0.0, -0.8]
+    # Разгон: 0.2 м/с² и 1.0 рад/с² — с ними шёл стенд 11.12.
+    max_accel: [0.2, 0.0, 1.0]
+    # Торможение по курсу — как разгон. Линейное круче: по нулю контроллера (цель принята, отмена, «стой»)
+    # робот встаёт с 0.15 м/с за 0.3 с и 2.3 см пути, а не за 0.75 с и 5.6 см.
+    max_decel: [-0.5, 0.0, -1.0]
     odom_topic: "odom"
     odom_duration: 0.1
-    deadband_velocity: [0.02, 0.0, 0.05]  # Small deadband: linear 2cm/s, angular ~3deg/s
+    # Команда ниже мёртвой зоны обнуляется: 2 см/с и ~3°/с. BackUp дерева идёт на 2.5 см/с, Spin не медленнее
+    # 0.2 рад/с — оба выше.
+    deadband_velocity: [0.02, 0.0, 0.05]
     velocity_timeout: 1.0
 
 lifecycle_manager_navigation:

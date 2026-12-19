@@ -15,8 +15,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -215,15 +213,8 @@ def test_generator_accepts_the_current_assignment() -> None:
     assert all(e["skill"] or not e["llm_visible"] for e in entries)
 
 
-@pytest.mark.skipif(not _GENERATOR.exists(), reason="генератор не найден")
-def test_generated_catalog_is_current() -> None:
-    """Задача 1.6 — поле аддитивно, дрейф каталога не появился."""
-    result = subprocess.run(
-        [sys.executable, str(_GENERATOR), "--check"],
-        capture_output=True,
-        text=True,
-        cwd=str(_REPO_ROOT),
-        encoding="utf-8",
-        errors="replace",
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+# Сверка «каталог = рендер тулов» (бывший ``test_generated_catalog_is_current``) снята (rob_box_project#4932 шаг 3, PR 3):
+# каталог тулов - данные робота (``docker/sound/config/tool_catalog.json``, его сверяет ``test_tool_catalog_sync`` в CI
+# робота с копией ядра = тегом пина). Здесь, на наложенном чекауте робота, генератор робота читал словари ядра из
+# ветки (``KNOWN_ANIMATIONS``) и сравнивал с JSON develop робота - любая правка словаря в ядре (core#127, «Гипножаба»)
+# роняла CI ядра до пина, а пин невозможен без релиза ядра. Каталог пакета ядра - умолчание продуктов без своего файла.

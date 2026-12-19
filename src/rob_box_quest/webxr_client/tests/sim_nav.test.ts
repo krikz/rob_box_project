@@ -13,9 +13,11 @@ import {
   MockSession,
   mapPngDue,
   parseMaxHz,
+  parseMaxWidth,
   subscriptionPeriodMs,
   type MockSubscription
 } from "../src/dev/mock_robot";
+import { fittedSize } from "../src/dev/sim_camera";
 import { decodeFrame, encodeJsonFrame, FrameType } from "../src/wire/protocol";
 import { parseNavPath } from "../src/nav/nav_path_payload";
 import { parseMapFrame } from "../src/scene/map_payload";
@@ -99,6 +101,7 @@ describe("mock SUBSCRIBE.max_hz (#3150)", () => {
       quality: "high",
       request: {},
       maxHz,
+      maxWidth: null,
       nextDueMs: 0,
       busy: false,
       memo: {}
@@ -127,6 +130,91 @@ describe("mock SUBSCRIBE.max_hz (#3150)", () => {
     h.run(3000);
     const free = h.rx.frames.slice(before).filter((f) => f.streamId === sid).length;
     expect(free).toBeGreaterThanOrEqual(28); // 10 Гц × 3 с
+  });
+});
+
+// ────────────────────────── max_width ──────────────────────────
+
+describe("mock SUBSCRIBE.max_width (#5788)", () => {
+  it("parseMaxWidth mirrors stream_size.parse_max_width", () => {
+    expect(parseMaxWidth(800)).toBe(800);
+    expect(parseMaxWidth(800.9)).toBe(800);
+    expect(parseMaxWidth(160)).toBe(160);
+    expect(parseMaxWidth(4096)).toBe(4096);
+    expect(parseMaxWidth(undefined)).toBeNull();
+    expect(parseMaxWidth(true)).toBeNull();
+    expect(parseMaxWidth("800")).toBeNull();
+    expect(parseMaxWidth(159)).toBeNull();
+    expect(parseMaxWidth(4097)).toBeNull();
+    expect(parseMaxWidth(Number.NaN)).toBeNull();
+    expect(parseMaxWidth(Number.POSITIVE_INFINITY)).toBeNull();
+  });
+
+  it("fittedSize mirrors stream_size.fitted_size", () => {
+    expect(fittedSize(1280, 720, 800)).toEqual([800, 450]);
+    expect(fittedSize(1280, 720, 801)).toEqual([800, 450]);
+    expect(fittedSize(640, 360, 320)).toEqual([320, 180]);
+    expect(fittedSize(640, 360, 640)).toBeNull();
+    expect(fittedSize(640, 360, 800)).toBeNull();
+    expect(fittedSize(640, 360, null)).toBeNull();
+  });
+
+  it("ack echoes max_width for a camera, a repeated SUBSCRIBE without it lifts the width", () => {
+    const h = harness();
+    h.send(FrameType.SUBSCRIBE, { topic: "camera_rear", max_width: 320, max_hz: 5 });
+    h.send(FrameType.SUBSCRIBE, { topic: "camera_rear", max_hz: 5 });
+    h.send(FrameType.SUBSCRIBE, { topic: "camera_rear", max_width: "wide" });
+    const acks = h.rx.events.filter((e) => e.type === "subscribe_ack");
+    expect(acks[0].max_width).toBe(320);
+    expect(acks[0].max_hz).toBe(5);
+    expect("max_width" in acks[1]).toBe(false);
+    expect(acks[1].stream_id).toBe(acks[0].stream_id);
+    expect("max_width" in acks[2]).toBe(false);
+  });
+
+  it("a stream without pictures has no width", () => {
+    const h = harness();
+    h.send(FrameType.SUBSCRIBE, { topic: "lidar_2d", max_width: 320 });
+    const ack = h.rx.events.find((e) => e.type === "subscribe_ack")!;
+    expect("max_width" in ack).toBe(false);
+  });
+
+  it("the camera is asked for a frame of the subscribed width", async () => {
+    let t = 1_000_000;
+    const asked: Array<number | null | undefined> = [];
+    const robot = new MockRobot({
+      now: () => t,
+      cameraRenderer: async (ctx) => {
+        asked.push(ctx.maxWidth);
+        return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+      }
+    });
+    const session = new MockSession(
+      robot,
+      () => undefined,
+      () => undefined
+    );
+    robot.attach(session);
+    const send = (type: FrameType, obj: unknown): void => session.handleFrame(encodeJsonFrame(type, 0, obj));
+    send(FrameType.HELLO, { session_pin: "000000", client_version: "test" });
+    // Камера симулятора рисует кадр асинхронно: между тактами даём промису кадра завершиться.
+    const run = async (ticks: number): Promise<void> => {
+      for (let k = 0; k < ticks; k += 1) {
+        t += 20;
+        robot.tick();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      }
+    };
+    send(FrameType.SUBSCRIBE, { topic: "camera_rear", max_width: 320 });
+    await run(20);
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked)).toEqual(new Set([320]));
+
+    asked.length = 0;
+    send(FrameType.SUBSCRIBE, { topic: "camera_rear" });
+    await run(20);
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked)).toEqual(new Set([null]));
   });
 });
 

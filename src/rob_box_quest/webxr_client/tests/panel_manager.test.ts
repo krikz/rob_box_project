@@ -1,5 +1,12 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { PanelManager, DEFAULT_VIDEO_TOPICS } from "../src/scene/panel_manager";
+
+// Сцена мостика (three.js и все панели) грузится долго: под нагрузкой CI первый `await import` внутри теста не
+// укладывался в 5 с срока теста и тест падал по таймауту, хотя проверка верна. Грузим заранее, со своим сроком —
+// в тестах импорт берётся из кэша.
+beforeAll(async () => {
+  await import("../src/scene/captain_bridge");
+}, 60_000);
 
 describe("PanelManager", () => {
   let mgr: PanelManager;
@@ -44,13 +51,6 @@ describe("PanelManager", () => {
     expect(mgr.get(ids[0])).toBeUndefined();
   });
 
-  it("switchStream changes topic of existing panel", () => {
-    const [id] = mgr.resetLayout();
-    const ok = mgr.switchStream(id, "camera_ceiling");
-    expect(ok).toBe(true);
-    expect(mgr.get(id)?.topic).toBe("camera_ceiling");
-  });
-
   it("move updates position and re-orients facing", () => {
     const [id] = mgr.resetLayout();
     mgr.move(id, 1, -1);
@@ -79,9 +79,18 @@ describe("PanelManager", () => {
     expect(mgr.close("nope")).toBe(false);
   });
 
-  it("returns false on move/switch of unknown id", () => {
+  it("returns false on move of unknown id", () => {
     expect(mgr.move("nope", 0, 0)).toBe(false);
-    expect(mgr.switchStream("nope", "x")).toBe(false);
+  });
+
+  it("у панели свой поток: перестановка и размер его не меняют, сменить поток нечем (#5750)", () => {
+    const [id] = mgr.resetLayout();
+    const topic = mgr.get(id)!.topic;
+    mgr.move(id, 1, -1, 1.2);
+    mgr.resize(id, 0.9, 0.6);
+    mgr.select(id);
+    expect(mgr.get(id)!.topic).toBe(topic);
+    expect("switchStream" in mgr).toBe(false);
   });
 
   it("list() returns defensive copies", () => {

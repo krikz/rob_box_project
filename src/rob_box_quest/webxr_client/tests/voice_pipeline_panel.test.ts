@@ -1,7 +1,7 @@
 // voice_pipeline_panel: pure-логика (без Three.js).
 // Формат-разбор, геометрия раскладки и hit-test — детерминированные
 // функции; render/WebGL не тестируем (jsdom не даёт WebGL, как в
-// supervisor_panel.test.ts и status_hud.test.ts).
+// status_hud.test.ts).
 
 import { describe, it, expect } from "vitest";
 import {
@@ -13,7 +13,9 @@ import {
   LLM_TARGET_ID,
   PRESET_ORDER,
   STYLE_OFF_TARGET_ID,
+  PIPELINE_DESIGN_CANVAS_H,
   PIPELINE_DRAG_TARGET_ID,
+  PIPELINE_FONT_PX,
   STT_TARGET_ID,
   TTS_TARGET_ID,
   computePipelineLayout,
@@ -25,10 +27,9 @@ import {
   renderHud,
   VOICE_PIPELINE_ANGLE_DEG,
   VOICE_PIPELINE_H_M,
-  VOICE_PIPELINE_RADIUS_M,
-  VOICE_PIPELINE_W_M,
-  VOICE_PIPELINE_Y_M
+  VOICE_PIPELINE_W_M
 } from "../src/scene/voice_pipeline_panel";
+import { CONSOLE_DISTANCE_M, CONSOLE_HEIGHT_M, consolePose, dmm, sightAngles } from "../src/scene/console_layout";
 import type { VoiceLanguage, VoicePreset } from "../src/wire/messages";
 
 describe("renderHud", () => {
@@ -74,15 +75,15 @@ describe("parsePipelineTargetId", () => {
 });
 
 describe("FALLBACK_PRESETS", () => {
-  it("7 пресетов с русскими именами", () => {
-    expect(FALLBACK_PRESETS).toHaveLength(7);
+  it("6 стилей с русскими именами", () => {
+    expect(FALLBACK_PRESETS).toHaveLength(6);
     expect(FALLBACK_PRESETS.map((p) => p.id)).toEqual([...PRESET_ORDER]);
     expect(FALLBACK_PRESETS.find((p) => p.id === "lenin")?.name).toBe("Ленин");
   });
 
-  it("«Перевод» идёт первым: чаще всего нужен именно он", () => {
-    expect(PRESET_ORDER[0]).toBe("translate");
-    expect(FALLBACK_PRESETS[0]).toEqual({ id: "translate", name: "Перевод" });
+  it("перевода среди стилей нет: это выбор языка (issue #5680)", () => {
+    expect(PRESET_ORDER).not.toContain("translate");
+    expect(FALLBACK_PRESETS.map((p) => p.name)).not.toContain("Перевод");
   });
 });
 
@@ -100,8 +101,8 @@ describe("языки вывода", () => {
 describe("computePipelineLayout", () => {
   const layout = computePipelineLayout(CANVAS_W);
 
-  it("7 чипов пресетов + 6 языков", () => {
-    expect(layout.presetChips).toHaveLength(7);
+  it("6 чипов стилей + 6 языков", () => {
+    expect(layout.presetChips).toHaveLength(6);
     expect(layout.langButtons).toHaveLength(6);
   });
 
@@ -168,6 +169,72 @@ describe("computePipelineLayout", () => {
   });
 });
 
+describe("нормы пульта: размер текста и целей (issue #5550)", () => {
+  const layout = computePipelineLayout(CANVAS_W);
+  /** Сколько dmm в одном пикселе канваса: пульт в 1,2 м от глаз. */
+  const dmmPerPx = dmm(VOICE_PIPELINE_H_M / CANVAS_H, CONSOLE_DISTANCE_M);
+  const buttons: Array<[string, { x: number; y: number; w: number; h: number }]> = [
+    ["stt", layout.stt],
+    ["llm", layout.llm],
+    ["tts", layout.tts],
+    ["style_off", layout.noStyle.rect],
+    ...layout.presetChips.map((c): [string, typeof c.rect] => [c.buttonId, c.rect]),
+    ...layout.langButtons.map((b): [string, typeof b.rect] => [b.buttonId, b.rect])
+  ];
+
+  it("канвас 512×640: один пиксель — около 1,08 dmm", () => {
+    expect(CANVAS_W).toBe(512);
+    expect(CANVAS_H).toBe(PIPELINE_DESIGN_CANVAS_H);
+    expect(CANVAS_H).toBe(640);
+    expect(dmmPerPx).toBeCloseTo(1.076, 2);
+  });
+
+  it("каждая кнопка — цель для луча не меньше 64 dmm по высоте и по ширине", () => {
+    // Было: ряды по 40–44 px на канвасе 744 px — 37–41 dmm.
+    for (const [name, r] of buttons) {
+      expect(r.h * dmmPerPx, `${name}: высота`).toBeGreaterThanOrEqual(64);
+      expect(r.w * dmmPerPx, `${name}: ширина`).toBeGreaterThanOrEqual(64);
+    }
+  });
+
+  it("весь текст — не мельче 20 dmm", () => {
+    // Было: подписи 15 dmm, подсказки 11 dmm.
+    for (const [name, px] of Object.entries(PIPELINE_FONT_PX)) {
+      expect(px * dmmPerPx, name).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it("STT и LLM стоят в одном ряду в порядке пути реплики, выбор голоса — строкой ниже", () => {
+    expect(layout.stt.y).toBe(layout.llm.y);
+    expect(layout.stt.x).toBeLessThan(layout.llm.x);
+    expect(layout.tts.y).toBeGreaterThanOrEqual(layout.stt.y + layout.stt.h);
+    expect(layout.tts.w).toBeGreaterThan(layout.stt.w * 2);
+  });
+
+  it("«Без стиля» — первая ячейка сетки стилей, того же размера, что и стили", () => {
+    const first = layout.presetChips[0].rect;
+    expect(layout.noStyle.rect.y).toBe(first.y);
+    expect(layout.noStyle.rect.x).toBeLessThan(first.x);
+    expect(layout.noStyle.rect.w).toBeCloseTo(first.w, 6);
+    expect(layout.noStyle.rect.h).toBe(first.h);
+    // «Без стиля» и 6 стилей — три строки по три ячейки, в последней строке одна ячейка.
+    const rows = new Set([layout.noStyle.rect.y, ...layout.presetChips.map((c) => c.rect.y)]);
+    expect(rows.size).toBe(3);
+  });
+
+  it("языки стоят одним рядом под сеткой стилей", () => {
+    const rowY = layout.langButtons[0].rect.y;
+    for (const b of layout.langButtons) expect(b.rect.y).toBe(rowY);
+    const gridBottom = Math.max(...layout.presetChips.map((c) => c.rect.y + c.rect.h));
+    expect(rowY).toBeGreaterThanOrEqual(gridBottom);
+  });
+
+  it("строка «Загрузка пресетов…» не занимает своего ряда: она справа от заголовка секции", () => {
+    expect(layout.loading.y).toBe(layout.sectionLabel.y);
+    expect(layout.loading.x).toBeGreaterThanOrEqual(layout.sectionLabel.x + layout.sectionLabel.w);
+  });
+});
+
 describe("hitTest", () => {
   const layout = computePipelineLayout(CANVAS_W);
 
@@ -199,7 +266,7 @@ describe("hitTest", () => {
   });
 
   it("кнопка языка", () => {
-    const b = layout.langButtons[4]; // zh — второй ряд
+    const b = layout.langButtons[4]; // zh
     const [x, y] = center(b.rect);
     expect(hitTest(x / CANVAS_W, y / CANVAS_H, layout, CANVAS_W, CANVAS_H)).toBe(b.id);
   });
@@ -221,12 +288,19 @@ describe("hitTest", () => {
 });
 
 describe("геометрия панели", () => {
-  it("панель на левом фланге (−100°, рядом с крылом TARS1) и не в нуле", () => {
+  it("левый пульт спереди-внизу, под крылом TARS1 (issue #5550)", () => {
+    // Было −100°: за пределом удобного поворота головы.
     expect(VOICE_PIPELINE_ANGLE_DEG).toBeLessThan(0);
-    expect(VOICE_PIPELINE_RADIUS_M).toBeGreaterThan(0);
-    expect(VOICE_PIPELINE_Y_M).toBeGreaterThan(0);
-    expect(VOICE_PIPELINE_W_M).toBeGreaterThan(0);
-    expect(VOICE_PIPELINE_H_M).toBeGreaterThan(0);
+    expect(VOICE_PIPELINE_ANGLE_DEG).toBeGreaterThanOrEqual(-45);
+    const pose = consolePose(VOICE_PIPELINE_ANGLE_DEG);
+    expect(pose.position.x).toBeLessThan(0);
+    expect(pose.position.z).toBeLessThan(0);
+    expect(sightAngles(pose.position).elevationDeg).toBeLessThan(-20);
+  });
+
+  it("высота — высота пульта, ширина — в аспекте канваса (hit-test не промахивается)", () => {
+    expect(VOICE_PIPELINE_H_M).toBe(CONSOLE_HEIGHT_M);
+    expect(VOICE_PIPELINE_W_M / VOICE_PIPELINE_H_M).toBeCloseTo(CANVAS_W / CANVAS_H, 6);
   });
 });
 

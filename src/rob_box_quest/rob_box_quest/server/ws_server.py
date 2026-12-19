@@ -21,14 +21,14 @@ import os
 import secrets
 import threading
 import time
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Dict, Optional, Protocol
 
 from ..core.avatar_arbiter import (
     FLOOR_HELD_RATE_LIMIT_S,
     AcquireResult,
     LocalAvatarArbiterClient,
 )
-from ..core.floor import AvatarFloorSnapshot, AvatarStateFloorCache, FloorViewUpdate
+from ..core.floor import ArbiterFloorView, AvatarFloorSnapshot, AvatarStateFloorCache, FloorViewUpdate
 from ..core.nav_goal import (
     NACK_FLOOR_HELD,
     NACK_NAV2_UNAVAILABLE,
@@ -37,15 +37,33 @@ from ..core.nav_goal import (
 )
 from ..protocol.frame import FrameType, decode_frame, encode_frame
 from ..streams.registry import STREAM_CATALOG, get_stream
+from ..streams.voice_picker import voice_agent
+from .arbiter_watch import (
+    accept_arbiter_snapshot,
+    arbiter_grants_floor,
+    floor_refusal_reason,
+    log_arbiter_gaps,
+    note_arbiter_silence,
+    refuse_floor_while_arbiter_silent,
+)
+from .audio_slots import prune_audio_slots
+from .client_journal import json_cmd_client_journal
+from .client_report import json_cmd_client_report
+from .faces_cmd import json_cmd_face_list, json_cmd_face_merge, json_cmd_face_photo
+from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
     HEARTBEAT_INTERVAL_S,
     SUPPORTED_SUBPROTOCOLS_V2,
+    WATCHDOG_CHECK_PERIOD_S,
     WATCHDOG_TIMEOUT_S,
     ClientSession,
     generate_pin,
 )
+from .static_build import normalize_build, welcome_build_note, with_client_build
 from .stream_rate import StreamRateLimiter, parse_max_hz
+from .stream_size import DEFAULT_RESIZE_JPEG_QUALITY, StreamSizer
+from .stream_sources import no_source_nack, with_sources
 from .voice_floor import FloorHolder, FloorState, VoiceFloorCache
 
 # AV-28 §P7 (issue #1920): whitelist voice-preset ID и языков вывода.
@@ -124,6 +142,11 @@ async def _dispatch_subscribe(self, ws, session, payload) -> bool:
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         await self._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"bad SUBSCRIBE json: {e}")
         return True
+    # issue #5752: у потока нет источника на этой консоли — честный отказ, а не ack без кадров.
+    nack = no_source_nack(self, session, payload_obj)
+    if nack is not None:
+        await self._send(ws, FrameType.JSON_EVENT, 0, nack)
+        return True
     await self._on_subscribe(ws, session, payload_obj)
     return True
 
@@ -152,6 +175,10 @@ async def _dispatch_json_cmd(self, ws, session, payload) -> bool:
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         await self._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"bad JSON_CMD json: {e}")
         return True
+    if payload_obj.get("cmd") in SUPERVISOR_JSON_CMDS:
+        # Команда ждёт ответ супервизора: вне цикла приёма, чтобы ping этого сеанса не стоял в очереди (#5594).
+        _run_supervisor_command(self, ws, session, self._on_json_cmd(ws, session, payload_obj))
+        return True
     await self._on_json_cmd(ws, session, payload_obj)
     return True
 
@@ -176,7 +203,8 @@ async def _dispatch_supervisor(self, ws, session, ftype, payload) -> bool:
     # Supervisor-API (§3 + §11 + AV-16). Только v2-сессии; v1 присылает
     # 0x30..0x32 → ERROR{PROTOCOL_VERSION} (возвращается из самого
     # _handle_supervisor_command).
-    await self._handle_supervisor_command(ws, session, ftype, payload)
+    # Вне цикла приёма: команда ждёт ответ супервизора, а ping этого сеанса не должен стоять в очереди (#5594).
+    _run_supervisor_command(self, ws, session, self._handle_supervisor_command(ws, session, ftype, payload))
     return True
 
 
@@ -188,12 +216,14 @@ async def _dispatch_hello(self, ws, session, payload) -> bool:
         return True
     if not await self._on_hello(ws, session, payload_obj):
         # AUTH_FAIL → закрыть сокет после отправки ERROR.
+        session.mark_closing("auth_fail")
         await ws.close(code=4001, message=b"auth_fail")
         return False
     return True
 
 
-async def _dispatch_goodbye(self, ws) -> bool:
+async def _dispatch_goodbye(ws, session) -> bool:
+    session.mark_closing("goodbye")
     await ws.close(code=1000, message=b"goodbye")
     return False
 
@@ -214,13 +244,120 @@ async def _dispatch_unknown(self, ws, ftype) -> bool:
     return True
 
 
+# Команды JSON_CMD, которые ждут ответ супервизора (руль, режим). Их обработчики приём кадров сеанса не ждёт.
+SUPERVISOR_JSON_CMDS: frozenset = frozenset(
+    {
+        "avatar_set_mode",
+        "avatar_acquire_floor",
+        "avatar_release_floor",
+        "supervisor_set_mode",
+        "supervisor_acquire_floor",
+        "supervisor_release_floor",
+    }
+)
+
+
+async def _call_bridge(bridge_call: Any, *args: Any) -> Any:
+    """Выполнить блокирующий вызов моста в рабочем потоке, не занимая цикл сервера.
+
+    Команды супервизора ждут ответ сервиса ROS (``supervisor_call.SUPERVISOR_EXECUTE_TIMEOUT_S``). В цикле сервера
+    такое ожидание останавливало бы кадры видео и ответы на ping всем сеансам (#5594).
+    """
+    return await asyncio.get_running_loop().run_in_executor(None, bridge_call, *args)
+
+
+def _run_supervisor_command(server: "WSSServer", ws, session: ClientSession, handling: Any) -> None:
+    """Выполнить обработчик команды супервизора отдельной задачей (``SessionCommandRunner``).
+
+    Ошибка обработчика не теряется вместе с задачей: строка в журнал и ``ERROR{INTERNAL}`` клиенту.
+    """
+
+    async def report_crash(exc: Exception) -> None:
+        log.error(
+            "quest: команда супервизора упала session_id=%s: %s: %s",
+            session.session_id,
+            type(exc).__name__,
+            exc,
+            exc_info=exc,
+        )
+        if session.is_open():
+            await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor command: {type(exc).__name__}: {exc}")
+
+    task = server._supervisor_commands.spawn(session.session_id, handling, report_crash)
+    # Сокет мог закрыться, пока шёл отчёт об ошибке: такое исключение задачи никому не нужно.
+    task.add_done_callback(_consume_future_exception)
+
+
+def _floor_holder_at_hello(server: "WSSServer", session: ClientSession) -> Optional[str]:
+    """Запись руля в узле при входе сеанса: за кем она теперь. ``None`` — записи нет.
+
+    Консоль на роботе записывает руль за первым вошедшим сеансом (``LocalAvatarArbiterClient``); если он уже
+    записан за другим — вход не отклоняется, но команды движения этого сеанса шлюз не пропустит.
+
+    Консоль площадки (#5621, срок свежести снимка арбитра включён) записи не ведёт вовсе: руль выдаёт только
+    арбитр робота, а до него может не быть связи. Запись за вошедшим сеансом показывала оператору «руль наш»
+    при лежащем линке.
+    """
+    if server._arbiter_floor.requires_arbiter:
+        return None
+    acquire = server._avatar_arbiter.try_acquire_floor(session.session_id)
+    if not acquire.granted:
+        log.info(
+            "quest: HELLO session_id=%s teleop_floor held_by=%s — режим %s",
+            session.session_id,
+            acquire.held_by,
+            "read_only" if server._require_teleop_floor else "silent_gate",
+        )
+    return acquire.held_by
+
+
+def _supervisor_state_payload(server: "WSSServer") -> Optional[bytes]:
+    """Последний снимок арбитра как тело кадра ``STATE_UPDATE``; ``None`` — рассылать нечего.
+
+    Снимок берётся у моста: кадром msgpack (настоящий мост) или словарём (``NoOpBridge``). Нечего рассылать, пока
+    мост не получил ни одного ``/avatar/state`` — и пока арбитр молчит (#5621): снимок в кэше устарел, а для
+    клиента ``STATE_UPDATE`` и есть знак, что арбитр слышен. До #5621 последний снимок («руль наш») уходил
+    клиенту раз в секунду, сколько бы ему ни было.
+    """
+    if note_arbiter_silence(server):
+        return None
+    snapshot = server.bridge.supervisor_state()
+    if isinstance(snapshot, (bytes, bytearray)):
+        return bytes(snapshot)
+    if isinstance(snapshot, dict):
+        return _pack_msgpack({"state": snapshot})
+    return None
+
+
+def apply_arbiter_state(
+    server: "WSSServer", state_payload: bytes, snapshot: "AvatarFloorSnapshot"
+) -> "FloorViewUpdate":
+    """Принять очередной ``/avatar/state``: зеркало руля, извещение потерявшему руль, рассылка состояния.
+
+    Порядок кадров важен. ``floor_lost`` не говорит, свободен ли руль, и клиент после него считает руль
+    «неизвестным». Поэтому событие идёт ДО ``STATE_UPDATE``: в обратном порядке оно стирало ответ «свободен»
+    из только что присланного состояния, и до следующего тика арбитра клик стика отклонялся (#5594).
+
+    Извещение получает прежний держатель по арбитру — и когда руль освободился (отпущен, снят сторожем),
+    и когда его отдали другому.
+    """
+    diff = server.update_floor_cache(snapshot)
+    if diff.prev_teleop_holder and (diff.teleop_lost or diff.teleop_replaced):
+        server.notify_floor_lost_external(
+            diff.prev_teleop_holder,
+            reason="avatar_supervisor_released_or_replaced",
+        )
+    server.broadcast_state_update(state_payload)
+    return diff
+
+
 FRAME_HANDLERS: dict = {
     FrameType.SUBSCRIBE: _dispatch_subscribe,
     FrameType.UNSUBSCRIBE: _dispatch_unsubscribe,
     FrameType.JSON_EVENT: _dispatch_json_event,
     FrameType.JSON_CMD: _dispatch_json_cmd,
     FrameType.HELLO: _dispatch_hello,
-    FrameType.GOODBYE: lambda self, ws, session, payload: _dispatch_goodbye(ws),
+    FrameType.GOODBYE: lambda self, ws, session, payload: _dispatch_goodbye(ws, session),
     FrameType.STATE_UPDATE: lambda self, ws, session, payload: _dispatch_state_update(
         ws
     ),
@@ -333,7 +470,7 @@ class Bridge(Protocol):
         ...
 
     def reset(self) -> None:
-        """Новый HELLO / operator ack — снять emergency lock и edge-флаги."""
+        """Снять блокировку после явного подтверждения или сбросить сторож при входе без ручного стопа."""
         ...
 
     def emergency_stop(self) -> None:
@@ -426,8 +563,8 @@ class Bridge(Protocol):
     # ── TTS picker (AV-27 / issue #1919) ─────────────────────────────────
     # Эти методы вызываются из JSON_CMD-хэндлеров. Контракт:
     # - list_voices: вернуть (sync) последний кэш /voice/tts/voices + active provider/voice;
-    #   если кэш пуст — значит tts_node ещё ни разу не опубликовал latched-топик
-    #   (см. design t_5b9d5d0c §128-150), отдаём честно пустой список.
+    #   списка нет (tts_node ещё ни разу не опубликовал latched-топик или его издатель пропал) —
+    #   отдаём честно пустой список и ``error`` с причиной (issue #5831).
     # - set_voice: синхронная валидация по текущему активному провайдеру (tts_node
     #   уже держит его в кэше). Если валидно — публикуем запрос в /avatar/set_voice
     #   и шлём ack; финальное подтверждение (или rollback) придёт через
@@ -436,15 +573,16 @@ class Bridge(Protocol):
     #   и публикует результат в /avatar/preview_voice/result + /avatar/preview_voice/audio.
     # См. docs/architecture/tts-picker-ros-path.md.
     def list_voices_snapshot(self) -> dict[str, Any]:
-        """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice, ts_ms}.
+        """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice[, error]}.
 
-        QuestBridge сам решает, протух ли кэш (voices_cache_ttl_sec). WS-сервер
-        только форвардит: ни валидации, ни TTL тут нет.
+        QuestBridge сам решает, в силе ли кэш (жив ли издатель темы, voices_cache_ttl_sec). WS-сервер
+        только форвардит: ни валидации, ни TTL тут нет. ``error`` есть, только когда списка нет не из-за
+        провайдера (issue #5831).
         """
         ...
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         """Sync-валидация + публикация /avatar/set_voice.
 
@@ -473,7 +611,7 @@ class Bridge(Protocol):
         """Шаг 4б (issue #1989): опубликовать конфиг пайплайна грипа в /avatar/voice_pipeline.
 
         Отдельный канал от AV-28 set_voice_preset/language: те меняют
-        voice_preset на dialogue_node (личность), а этот меняет _pipeline_*
+        voice_preset на dialog_node (личность), а этот меняет _pipeline_*
         на СУПЕРВИЗОРЕ (грип-трансформация, см. supervisor_node.py:2634).
         Если ``llm_enabled=False`` или ``preset=""`` — грип произносит
         дословно (0 вызовов LLM). Сервер уже провалидировал whitelist (см.
@@ -675,7 +813,7 @@ class NoOpBridge:
         }
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         # Тестовая среда не публикует ничего; возвращаем nack чтобы WS-тесты
         # видели честный «no-op без моста».
@@ -790,6 +928,10 @@ _AUDIO_STREAMS: frozenset[str] = frozenset({"preview", "operator_tts"})
 # Один и тот же потолок для preview и operator_tts — на Quest один оператор.
 _AUDIO_PENDING_STALE_S: float = 60.0
 
+# Стримы, где новая регистрация на тот же ws снимает прежние: реплика ТАРС в шлем — новая вытесняет прежнюю
+# (``server/audio_slots.py``). Лимит VOICE_PREVIEW_MAX_CONCURRENT для них считает шлемы, а не вытесненные реплики.
+_SUPERSEDING_AUDIO_STREAMS: frozenset[str] = frozenset({"operator_tts"})
+
 # ADR-0087 (2026-09-09, вариант (a)): AV-28 set_voice_style cmd удалён
 # вместе с `_json_cmd_set_voice_style`. rate-limit-слот остался и теперь
 # обслуживает voice_pipeline — единственный путь смены стиля/языка
@@ -819,11 +961,19 @@ class WSSServer:
         avatar_arbiter: Optional[LocalAvatarArbiterClient] = None,
         floor_cache: Optional[AvatarStateFloorCache] = None,
         voice_cache: Optional[VoiceFloorCache] = None,
+        arbiter_state_max_age_s: float = 0.0,
+        static_build: Optional[str] = None,
+        resize_jpeg_quality: int = DEFAULT_RESIZE_JPEG_QUALITY,
     ) -> None:
         self.bridge = bridge
         self.pin = pin or ACTIVE_PIN
+        # #5721: имя сборки клиента, которую отдаёт консоль (static_build.read_static_build). None — не знаем:
+        # WELCOME поле client_build не несёт, страницам сверять свою сборку не с чем.
+        self._static_build: Optional[str] = normalize_build(static_build)
         # Текущие сессии (session_id → ClientSession) для отладки/healthcheck.
         self._sessions: dict[str, ClientSession] = {}
+        # #5812. Only explicit operator stops persist across HELLO. Watchdog stops are separate.
+        self._operator_stop = OperatorStop()
         # session_id → активный ws (для broadcast_frame из capture-loops).
         # Хранится ОТДЕЛЬНО от ClientSession чтобы можно было отвязать
         # (без race на is_open() во время unregister).
@@ -836,6 +986,10 @@ class WSSServer:
         # issue #3150: session_id → лимитер частоты кадров (SUBSCRIBE.max_hz).
         # Отдельно от ClientSession: offer() зовётся из ROS-потоков.
         self._rate_limiters: dict[str, StreamRateLimiter] = {}
+        # issue #5788: ширина кадра камеры по сессиям (SUBSCRIBE.max_width). Кадр шире
+        # уменьшается до отправки: шлем заливает в текстуру столько точек, сколько
+        # панель занимает в кадре, а не весь 1280×720.
+        self._stream_sizer = StreamSizer(quality=resize_jpeg_quality, emit=log.info)
         # AV-27 / issue #1919 — state для preview_voice + rate-limit.
         # ADR-0055 / issue #1993: общий per-stream реестр активных audio-запросов.
         # Внутри: stream → {request_id: (ws, opened_at)}. Два стрима
@@ -889,6 +1043,12 @@ class WSSServer:
         # чтобы один клиент не получал > 1 ошибки в FLOOR_HELD_RATE_LIMIT_S
         # даже если в ws_server прилетают разные teleop_twist-ы).
         self._floor_held_warned_session: dict[str, float] = {}
+        # Команды супервизора (руль, режим) ждут его ответ: они выполняются вне цикла приёма кадров сеанса.
+        self._supervisor_commands = SessionCommandRunner()
+        # Руль по снимкам арбитра (/avatar/state) — отдельно от _floor_cache, куда пишет и местная заглушка.
+        # arbiter_state_max_age_s > 0 — консоль площадки (#5621): арбитр слышен только через линк до робота,
+        # снимок старше срока знанием не считается, и местная заглушка руль не выдаёт. 0 — консоль на роботе.
+        self._arbiter_floor = ArbiterFloorView(max_age_s=arbiter_state_max_age_s)
         # issue #1992 observability: счётчики приёма VOICE_AUDIO по
         # stream_id (1=ptt/radio, 2=wake). См. _note_voice_audio_rx().
         self._voice_audio_rx_count: dict[int, int] = {}
@@ -1030,15 +1190,15 @@ class WSSServer:
                 )
                 return False
             # Чистим зависшие (старше _AUDIO_PENDING_STALE_S) — на случай
-            # если supervisor упал. Per-stream чистка (preview/operator_tts
-            # не делят слот, но «зависшие» друг друга не касаются).
+            # если supervisor упал — и вытесненные реплики ТАРС того же шлема.
+            # Per-stream чистка (preview/operator_tts не делят слот).
             now = time.monotonic()
-            stale = [
-                k for k, (_, t) in per_stream.items()
-                if now - t > _AUDIO_PENDING_STALE_S
-            ]
-            for k in stale:
-                per_stream.pop(k, None)
+            prune_audio_slots(
+                per_stream,
+                now=now,
+                stale_s=_AUDIO_PENDING_STALE_S,
+                superseded_by=ws if stream in _SUPERSEDING_AUDIO_STREAMS else None,
+            )
             if len(per_stream) >= VOICE_PREVIEW_MAX_CONCURRENT:
                 return False
             per_stream[request_id] = (ws, now)
@@ -1385,8 +1545,12 @@ class WSSServer:
 
         Метод вызывается из aiohttp-loop (см. ``_dispatch_state_update``),
         поэтому single-thread инвариант кеша соблюдён.
+
+        Разница считается между двумя снимками **арбитра** (``ArbiterFloorView``), а не по общему кэшу:
+        в кэш пишет ещё и местная заглушка, и по нему каждый вход выглядел потерей руля (#5594).
         """
-        return self._floor_cache.update(snapshot)
+        self._floor_cache.update(snapshot)
+        return accept_arbiter_snapshot(self._arbiter_floor, snapshot)
 
     def notify_floor_lost_external(self, client_id: str, reason: str) -> None:
         """Шлёт ``JSON_EVENT{floor_lost}`` в сокет указанного client_id.
@@ -1527,6 +1691,8 @@ class WSSServer:
         if not self._sessions:
             return 0
         count = 0
+        # issue #5788: сессия с max_width получает кадр своего размера, без него — как есть.
+        sized = self._stream_sizer.frame(ui_name, payload)
         for sid, session in list(self._sessions.items()):
             if not session.is_open():
                 continue
@@ -1536,7 +1702,7 @@ class WSSServer:
             ws = self._ws_by_session.get(sid)
             if ws is None:
                 continue
-            frame = encode_frame(FrameType.BINARY_FRAME, stream_id, payload)
+            frame = encode_frame(FrameType.BINARY_FRAME, stream_id, sized.for_session(sid))
             # ws.send_bytes — coroutine. Из aiohttp-loop — await напрямую;
             # из другого потока — call_soon_threadsafe (Phase 1.5).
             # issue #3150: SUBSCRIBE.max_hz — ранний кадр в слот ожидания.
@@ -1735,6 +1901,7 @@ class WSSServer:
         self._sessions[session.session_id] = session
         self._ws_by_session[session.session_id] = ws
         self._rate_limiters[session.session_id] = StreamRateLimiter()
+        self._stream_sizer.open_session(session.session_id)
 
     def _unregister_session(self, session: ClientSession) -> None:
         # Освободить stream_id'ы этой сессии.
@@ -1768,6 +1935,8 @@ class WSSServer:
         self._sessions.pop(session.session_id, None)
         self._ws_by_session.pop(session.session_id, None)
         self._rate_limiters.pop(session.session_id, None)
+        self._stream_sizer.close_session(session.session_id)
+        self._supervisor_commands.forget(session.session_id)
 
     async def _on_hello(
         self,
@@ -1792,9 +1961,8 @@ class WSSServer:
             capabilities = []
         session.mark_authenticated(client_version, capabilities)
 
-        # Новый HELLO: снять emergency lock от прошлой сессии / stop_emergency
-        # и взвести bridge-watchdog (дальше его кормит клиентский ping).
-        self.bridge.reset()
+        # HELLO может снять блокировку сторожа, но никогда — стоп оператора.
+        self._operator_stop.on_hello(self.bridge)
         self.bridge.feed_client_alive()
 
         # AV-19: попытаться взять teleop_floor от имени новой сессии.
@@ -1808,34 +1976,32 @@ class WSSServer:
         # перехватить), но помечаем сессию «не держит» — teleop_twist
         # гейт не пройдёт и шлёт ERROR{FLOOR_HELD} rate-limited
         # (см. _on_json_cmd).
-        acquire = self._avatar_arbiter.try_acquire_floor(session.session_id)
-        if not acquire.granted:
-            log.info(
-                "quest: HELLO session_id=%s teleop_floor held_by=%s — режим %s",
-                session.session_id,
-                acquire.held_by,
-                "read_only" if self._require_teleop_floor else "silent_gate",
-            )
+        local_holder = _floor_holder_at_hello(self, session)
+        arbiter_silent = note_arbiter_silence(self)
 
-        await self._send(
-            ws,
-            FrameType.WELCOME,
-            0,
-            {
-                "server_version": "0.1.0",
-                "session_id": session.session_id,
-                "server_time_ms": int(time.time() * 1000),
-                # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
-                # чтобы сразу отрисовать «возьми руль» без ожидания
-                # первого FLOOR_HELD).
-                "teleop_floor_held_by": acquire.held_by,
-            },
-        )
+        welcome: dict[str, Any] = {
+            "server_version": "0.1.0",
+            "session_id": session.session_id,
+            "server_time_ms": int(time.time() * 1000),
+            # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
+            # чтобы сразу отрисовать «возьми руль» без ожидания
+            # первого FLOOR_HELD). Отвечает арбитр, если его снимок
+            # уже есть (ArbiterFloorView.holder_hint).
+            "teleop_floor_held_by": self._arbiter_floor.holder_hint(local_holder),
+            # #5621: арбитр молчит — держателя назвать некому, руль неизвестен (а не «свободен»).
+            # На роботе всегда false: срока свежести там нет.
+            "arbiter_silent": arbiter_silent,
+        }
+        # #5721: страница сверит имя сборки со своим; не совпало — она открыта до замены консоли и устарела.
+        await self._send(ws, FrameType.WELCOME, 0, with_client_build(welcome, self._static_build))
+        await self._operator_stop.sync_session(self, ws)
         log.info(
-            "quest: WELCOME session_id=%s client=%s caps=%s",
+            "quest: WELCOME session_id=%s client=%s caps=%s %s",
             session.session_id,
             client_version,
             capabilities,
+            # #5721: какая сборка страницы вошла; чужое имя из HELLO в журнал идёт только проверенным.
+            welcome_build_note(normalize_build(payload_obj.get("build")), self._static_build),
         )
         return True
 
@@ -1885,6 +2051,9 @@ class WSSServer:
         }
         if max_hz is not None:
             ack["max_hz"] = max_hz
+        # issue #5788: max_width — тоже необязательный и тоже обновляется повторным
+        # SUBSCRIBE; в ack он есть, только когда кадр этого потока уменьшается.
+        ack.update(self._stream_sizer.subscribe(session.session_id, topic, payload_obj.get("max_width")))
         await self._send(ws, FrameType.JSON_EVENT, 0, ack)
         # voice_state: эмитим актуальный snapshot floor-а сразу при подписке
         # (а не ждём первого события) — UI должен сразу показать «робот
@@ -1951,6 +2120,7 @@ class WSSServer:
         limiter = self._rate_limiters.get(session.session_id)
         if limiter is not None:
             limiter.remove(topic)
+        self._stream_sizer.unsubscribe(session.session_id, topic)
 
     async def _on_json_event(
         self,
@@ -2034,6 +2204,7 @@ class WSSServer:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            session.mark_closing("error")
             log.exception("quest: ws_handler crashed: %s", e)
             try:
                 await self._send_error(ws, 0, ErrorCode.INTERNAL, str(e))
@@ -2049,6 +2220,10 @@ class WSSServer:
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
             self._unregister_session(session)
+            # Журнал сеанса (issue #5579): чем кончился и как жил.
+            log.info("quest: %s", session.journal_line(ws.close_code))
+            # #5621: у консоли площадки — ещё и насколько ровно шли снимки арбитра.
+            log_arbiter_gaps(self)
         return ws
 
     async def _handle_frame(
@@ -2129,6 +2304,8 @@ class WSSServer:
                 await asyncio.sleep(HEARTBEAT_INTERVAL_S)
                 if not session.is_open():
                     return
+                # #5621: тот же тик следит за сроком свежести снимка арбитра (на роботе — ничего не делает).
+                note_arbiter_silence(self)
                 await self._send(
                     ws,
                     FrameType.JSON_EVENT,
@@ -2143,16 +2320,31 @@ class WSSServer:
 
     async def _watchdog_loop(self, ws, session: ClientSession) -> None:
         """Проверяет last_ping_monotonic; > WATCHDOG_TIMEOUT_S → close."""
+        period_s = WATCHDOG_CHECK_PERIOD_S
         try:
             while session.is_open():
-                await asyncio.sleep(WATCHDOG_TIMEOUT_S / 2.0)
+                asleep_at = time.monotonic()
+                await asyncio.sleep(period_s)
+                # Проснулись позже срока — цикл событий был занят и сокет не
+                # читал: в журнале сеанса это отличает тишину клиента от
+                # занятости самого сервера (issue #5579).
+                session.note_loop_lag(time.monotonic() - asleep_at - period_s)
                 if session.watchdog_tripped():
+                    session.mark_closing("watchdog")
                     log.warning(
-                        "quest: watchdog trip session=%s",
+                        "quest: watchdog trip session=%s silent=%.2fs limit=%.1fs "
+                        "pings=%d max_ping_gap=%.2fs loop_lag_max=%.2fs",
                         session.session_id,
+                        session.silent_for(),
+                        WATCHDOG_TIMEOUT_S,
+                        session.ping_count,
+                        session.max_ping_gap_s,
+                        session.max_loop_lag_s,
                     )
                     try:
-                        await ws.close(code=4002, message=b"watchdog_timeout")
+                        await ws.close(
+                            code=WATCHDOG_CLOSE_CODE, message=WATCHDOG_CLOSE_MESSAGE
+                        )
                     finally:
                         session.close()
                     return
@@ -2177,18 +2369,9 @@ class WSSServer:
                 if session.protocol_version != 2:
                     # v1 — намеренно молчим: STATE_UPDATE в v1 не поддержан.
                     continue
-                snapshot = self.bridge.supervisor_state()
-                if snapshot is None:
-                    # Мост ещё не подключился к /avatar/state — снапшота нет.
-                    continue
-                # snapshot может быть dict (decoded) или bytes (raw msgpack).
-                # Bytes-форма предпочтительна (минуем re-pack overhead), но
-                # для совместимости с NoOpBridge (даёт dict) пакуем сами.
-                if isinstance(snapshot, (bytes, bytearray)):
-                    payload = bytes(snapshot)
-                elif isinstance(snapshot, dict):
-                    payload = _pack_msgpack({"state": snapshot})
-                else:
+                # Снимка нет (мост ещё не слышал /avatar/state) или он устарел (#5621) — слать нечего.
+                payload = _supervisor_state_payload(self)
+                if payload is None:
                     continue
                 frame = encode_frame(FrameType.STATE_UPDATE, 0, payload)
                 try:
@@ -2320,15 +2503,9 @@ class WSSServer:
         шлём, клиент дождётся следующего STATE_UPDATE (1 Hz keep-alive или
         следующая успешная supervisor-команда).
         """
-        snapshot = self.bridge.supervisor_state()
-        if snapshot is None:
-            # мост ещё не подключился — клиент пусть ждёт keep-alive.
-            return
-        if isinstance(snapshot, (bytes, bytearray)):
-            payload_bytes = bytes(snapshot)
-        elif isinstance(snapshot, dict):
-            payload_bytes = _pack_msgpack({"state": snapshot})
-        else:
+        payload_bytes = _supervisor_state_payload(self)
+        if payload_bytes is None:
+            # мост ещё не подключился или арбитр молчит (#5621) — клиент пусть ждёт keep-alive.
             return
         await ws.send_bytes(encode_frame(FrameType.STATE_UPDATE, 0, payload_bytes))
 
@@ -2370,7 +2547,7 @@ async def _handle_set_mode(
         )
         return
     try:
-        body = server.bridge.supervisor_set_mode(client_id, mode)
+        body = await _call_bridge(server.bridge.supervisor_set_mode, client_id, mode)
     except Exception as exc:  # noqa: BLE001
         # Мост не должен валить event-loop; если падает — это баг
         # реализации Bridge и его надо исправлять, но клиент получит
@@ -2407,6 +2584,8 @@ async def _handle_acquire_floor(
     Контракт: granted/applied=False → FLOOR_HELD (с held_by если есть);
     иначе → успех → STATE_UPDATE со свежим снапшотом.
     """
+    if await refuse_floor_while_arbiter_silent(server, ws):
+        return
     await _handle_floor_op(
         server,
         ws,
@@ -2464,7 +2643,7 @@ async def _handle_floor_op(
         )
         return
     try:
-        body = bridge_call(client_id, floor)
+        body = await _call_bridge(bridge_call, client_id, floor)
     except Exception as exc:  # noqa: BLE001
         log.exception("supervisor_floor bridge crashed: %s", exc)
         await server._send_error(
@@ -2539,7 +2718,8 @@ async def _json_cmd_stream_list(server, ws, session, payload):
         ws,
         FrameType.JSON_EVENT,
         0,
-        {"type": "stream_list", "items": list(server.bridge.available_streams())},
+        # issue #5752: у каждого потока — есть ли у него источник на этой консоли.
+        {"type": "stream_list", "items": with_sources(server, server.bridge.available_streams())},
     )
 
 
@@ -2578,16 +2758,10 @@ async def _json_cmd_teleop_twist(server, ws, session, payload):
     # а не session_id — единый формат «quest:<uuid>» во всех точках
     # (gate/heartbeat/release/STATE_UPDATE). Это «внешнее имя» сессии,
     # которое видит avatar_supervisor.
-    if server._require_teleop_floor and server._avatar_arbiter.floor_holder != (
-        session.server_client_id
-    ):
-        if server._should_send_floor_held_error(session.session_id):
-            await server._send_error(
-                ws,
-                0,
-                ErrorCode.FLOOR_HELD,
-                f"teleop_floor held by {server._avatar_arbiter.floor_holder!r}",
-            )
+    if not _session_holds_teleop_floor(server, session):
+        reason = floor_refusal_reason(server, session)
+        if reason is not None and server._should_send_floor_held_error(session.session_id):
+            await server._send_error(ws, 0, ErrorCode.FLOOR_HELD, reason)
         server.bridge.feed_client_alive()
         return
     server.bridge.publish_quest(linear, angular)
@@ -2605,9 +2779,7 @@ async def _json_cmd_teleop_twist(server, ws, session, payload):
 async def _json_cmd_teleop_heartbeat(server, ws, session, payload):
     ts_ms, seq = _json_cmd_ts_seq(payload)
     # AV-19 (issue #2190): сравниваем с server_client_id (как в gate twist).
-    if server._require_teleop_floor and server._avatar_arbiter.floor_holder != (
-        session.server_client_id
-    ):
+    if not _session_holds_teleop_floor(server, session):
         # Тем не менее feed_client_alive — watchdog WSS-сессии
         # крутится по любой живости клиента.
         server.bridge.feed_client_alive()
@@ -2633,9 +2805,63 @@ def _json_cmd_ts_seq(payload: dict[str, Any]) -> tuple[int, int]:
     return ts_ms, seq
 
 
+class OperatorStop:
+    """Ручной стоп принадлежит сеансу. Каждое нажатие делает старые кнопки сброса недействительными."""
+
+    def __init__(self) -> None:
+        self.stop_id: str | None = None
+        self.owner: str | None = None
+
+    def on_hello(self, bridge) -> None:
+        if self.stop_id is None:
+            bridge.reset()
+
+    def event(self) -> dict:
+        return {
+            "type": "emergency_lock",
+            "active": self.stop_id is not None,
+            "stop_id": self.stop_id or "",
+            "owner": self.owner or "",
+        }
+
+    async def sync_session(self, server, ws) -> None:
+        if self.stop_id is not None:
+            await server._send(ws, FrameType.JSON_EVENT, 0, self.event())
+
+    def engage(self, session: ClientSession) -> None:
+        if self.stop_id is None:
+            self.owner = session.server_client_id
+        self.stop_id = secrets.token_hex(12)
+
+    def reset_error(self, server, session: ClientSession, stop_id: object) -> str | None:
+        if self.stop_id is None or stop_id != self.stop_id:
+            return "stale"
+        client = session.server_client_id
+        # Не используем _session_holds_teleop_floor: тот может сам взять свободный руль.
+        # Как в WELCOME: реальный арбитр имеет приоритет над первой локальной сессией.
+        holder = server._arbiter_floor.holder_hint(server._avatar_arbiter.floor_holder)
+        if not client or client not in (self.owner, holder):
+            return "forbidden"
+        return None
+
+
 async def _json_cmd_stop_emergency(server, ws, session, payload):
+    server._operator_stop.engage(session)
     server.bridge.publish_emergency()
     server.bridge.emergency_stop()
+    server.broadcast_json_event(server._operator_stop.event())
+
+
+async def _json_cmd_reset_emergency(server, ws, session, payload):
+    lock = server._operator_stop
+    reason = lock.reset_error(server, session, payload.get("stop_id"))
+    if reason:
+        await server._send(ws, FrameType.JSON_EVENT, 0, {**lock.event(), "reason": reason})
+        return
+    server.bridge.reset()
+    server.bridge.feed_client_alive()
+    server._operator_stop = OperatorStop()
+    server.broadcast_json_event(server._operator_stop.event())
 
 
 async def _json_cmd_voice_ptt_start(server, ws, session, payload):
@@ -2767,8 +2993,28 @@ async def _json_cmd_supervisor(server, ws, session, payload):
         ws,
         FrameType.JSON_EVENT,
         0,
-        {"type": "supervisor_state", "state": server.bridge.supervisor_state(), "ts_ms": int(time.time() * 1000)},
+        {
+            "type": "supervisor_state",
+            "state": _supervisor_state_for_json(server.bridge.supervisor_state()),
+            "ts_ms": int(time.time() * 1000),
+        },
     )
+
+
+def _supervisor_state_for_json(snapshot: Any) -> Any:
+    """Снимок супервизора для ``JSON_EVENT{supervisor_state}``.
+
+    Настоящий мост отдаёт снимок кадром msgpack (``bytes``) — так он уходит в ``STATE_UPDATE``. В JSON байты
+    не кладутся: ответ на удавшуюся команду падал на ``json.dumps`` (#5594; с заглушкой моста, отдающей dict,
+    этого не видно). Кадр разворачивается в dict; неразборчивый кадр — ``None``, команда при этом исполнена.
+    """
+    if isinstance(snapshot, (bytes, bytearray)):
+        try:
+            return _unpack_msgpack(bytes(snapshot))
+        except Exception as exc:  # noqa: BLE001 — ответ на команду важнее снимка
+            log.warning("quest: снимок супервизора не разобран для JSON_EVENT: %s", exc)
+            return None
+    return snapshot
 
 
 async def _json_cmd_supervisor_get_state(server, ws) -> None:
@@ -2785,7 +3031,7 @@ async def _json_cmd_supervisor_set_mode(server, ws, client_id, payload) -> bool:
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"mode must be one of {list(VALID_MODES_V2)}; got {mode!r}")
         return False
     try:
-        body = server.bridge.supervisor_set_mode(client_id, mode)
+        body = await _call_bridge(server.bridge.supervisor_set_mode, client_id, mode)
     except Exception as exc:  # noqa: BLE001
         log.exception("supervisor_set_mode bridge crashed: %s", exc)
         await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor_set_mode: {exc}")
@@ -2802,9 +3048,11 @@ async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"floor must be one of {list(VALID_FLOORS_V2)}; got {floor!r}")
         return False
     cmd = payload.get("cmd")
+    if cmd == "supervisor_acquire_floor" and await refuse_floor_while_arbiter_silent(server, ws):
+        return False
     try:
         method = server.bridge.supervisor_acquire_floor if cmd == "supervisor_acquire_floor" else server.bridge.supervisor_release_floor
-        body = method(client_id, floor)
+        body = await _call_bridge(method, client_id, floor)
     except Exception as exc:  # noqa: BLE001
         log.exception("supervisor_floor bridge crashed: %s", exc)
         await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor floor: {exc}")
@@ -2820,12 +3068,14 @@ async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
 async def _json_cmd_list_voices(server, ws, session, payload):
     server._voice_rate_limit_check(ws, "list_voices", VOICE_LIST_MIN_INTERVAL_S)
     snap = server.bridge.list_voices_snapshot()
-    await server._send(
-        ws,
-        FrameType.JSON_EVENT,
-        0,
-        {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)},
-    )
+    event = {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)}
+    # Голос ТАРС (#5827): поле есть — робот различает голоса агентов, шлем делит меню переключателем.
+    if "operator_voice" in snap:
+        event["operator_voice"] = snap["operator_voice"]
+    # Списка нет не из-за провайдера (робот его не прислал, источник пропал) — узел называет причину (issue #5831).
+    if snap.get("error"):
+        event["error"] = str(snap["error"])
+    await server._send(ws, FrameType.JSON_EVENT, 0, event)
 
 
 async def _json_cmd_set_voice(server, ws, session, payload):
@@ -2844,8 +3094,11 @@ async def _json_cmd_set_voice(server, ws, session, payload):
 async def _json_cmd_set_voice_provider(server, ws, payload):
     voice_id = payload.get("voice_id")
     preset = payload.get("preset")
+    # Чей голос (#5827, ядро 0.7.84): "operator" — ТАРС; нет поля — личность. Эхо — в ack/nack.
+    agent, agent_error = voice_agent(payload)
+    echo = {} if agent is None else {"agent": agent}
     if not server._voice_rate_limit_check(ws, "set_voice", VOICE_SET_MIN_INTERVAL_S):
-        await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_nack", "voice_id": voice_id if isinstance(voice_id, str) else "", "reason": "rate_limited", "ts_ms": int(time.time() * 1000)})
+        await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_nack", "voice_id": voice_id if isinstance(voice_id, str) else "", "reason": "rate_limited", **echo, "ts_ms": int(time.time() * 1000)})
         return
     if not isinstance(voice_id, str) or not voice_id:
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, "set_voice: voice_id required")
@@ -2853,14 +3106,19 @@ async def _json_cmd_set_voice_provider(server, ws, payload):
     if preset is not None and not isinstance(preset, str):
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, "set_voice: preset must be string")
         return
-    ok, applied_voice, reason, available = server.bridge.set_voice(voice_id, preset)
+    if agent_error is not None:
+        await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, agent_error)
+        return
+    # Без агента — прежний вызов: мост старой сигнатуры (и подставные мосты тестов) о нём не знают.
+    call = server.bridge.set_voice(voice_id, preset) if agent is None else server.bridge.set_voice(voice_id, preset, agent)
+    ok, applied_voice, reason, available = call
     if not ok:
-        err = {"type": "voice_set_nack", "voice_id": voice_id, "reason": reason or "unknown", "ts_ms": int(time.time() * 1000)}
+        err = {"type": "voice_set_nack", "voice_id": voice_id, "reason": reason or "unknown", **echo, "ts_ms": int(time.time() * 1000)}
         if available:
             err["available"] = available
         await server._send(ws, FrameType.JSON_EVENT, 0, err)
         return
-    await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_ack", "voice_id": applied_voice or voice_id, "preset": preset or "standard", "ts_ms": int(time.time() * 1000)})
+    await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_ack", "voice_id": applied_voice or voice_id, "preset": preset or "standard", **echo, "ts_ms": int(time.time() * 1000)})
 
 
 async def _json_cmd_voice_pipeline(server, ws, session, payload):
@@ -2900,6 +3158,7 @@ JSON_CMD_HANDLERS.update(
         "teleop_twist": _json_cmd_teleop_twist,
         "teleop_heartbeat": _json_cmd_teleop_heartbeat,
         "stop_emergency": _json_cmd_stop_emergency,
+        "reset_emergency": _json_cmd_reset_emergency,
         "voice_ptt_start": _json_cmd_voice_ptt_start,
         "voice_ptt_stop": _json_cmd_voice_ptt_stop,
         "voice_mode": _json_cmd_voice_mode,
@@ -2933,9 +3192,22 @@ JSON_CMD_HANDLERS.update(
 
 
 def _session_holds_teleop_floor(server, session) -> bool:
-    """Гейт teleop_floor в той же форме, что в ``_json_cmd_teleop_twist``."""
+    """Гейт teleop_floor: руль в узле записан за этим сеансом. Один и тот же для twist, heartbeat и nav_goal.
+
+    Запись выдаётся при ``HELLO`` первому сеансу. Если она свободна — прежний сеанс-держатель закрылся, — её
+    получает сеанс, пришедший с командой. Раньше свободную запись не получал никто: сеанс, вошедший при живом
+    держателе, не мог вести робота и после его ухода — сервер молча отбрасывал его twist и heartbeat, арбитр
+    не видел heartbeat и через 0,5 с снимал только что выданный руль (#5594).
+
+    Консоль площадки (#5621, срок свежести снимка арбитра включён): записи в узле нет, шлюз пропускает того, кого
+    называет держателем свежий снимок арбитра (``arbiter_watch.arbiter_grants_floor``).
+    """
     if not server._require_teleop_floor:
         return True
+    if server._arbiter_floor.requires_arbiter:
+        return arbiter_grants_floor(server, session)
+    if server._avatar_arbiter.floor_holder is None:
+        server._avatar_arbiter.try_acquire_floor(session.session_id)
     return server._avatar_arbiter.floor_holder == session.server_client_id
 
 
@@ -3006,6 +3278,14 @@ JSON_CMD_HANDLERS.update(
     {
         "nav_goal": _json_cmd_nav_goal,
         "nav_cancel": _json_cmd_nav_cancel,
+        # Сводка клиента об отрисовке и связи — строкой в журнал (issues #5539, #5579).
+        "client_report": json_cmd_client_report,
+        # Журнал страницы клиента — строками в журнал (issue #5672).
+        "client_journal": json_cmd_client_journal,
+        # Экран «ЛИЦА» (ADR-0135, #6033): список и снимок у владельца лиц, ответ — событием, когда придёт.
+        "face_list": json_cmd_face_list,
+        "face_photo": json_cmd_face_photo,
+        "face_merge": json_cmd_face_merge,
     }
 )
 
@@ -3023,18 +3303,80 @@ def _import_aiohttp_web():
     return web
 
 
-def build_app(server: WSSServer):
-    """Собрать aiohttp Application: /healthz + /quest WS endpoint."""
+# Чем сторож закрывает сокет: один код и для сторожа сеанса, и для сторожа моста.
+WATCHDOG_CLOSE_CODE = 4002
+WATCHDOG_CLOSE_MESSAGE = b"watchdog_timeout"
+
+
+def _swallow_result(future) -> None:
+    """Забрать исход закрытия сокета: сокет мог закрыться сам, это не ошибка."""
+    if not future.cancelled():
+        future.exception()
+
+
+def close_sessions_on_client_silence(server: "WSSServer") -> int:
+    """Сторож моста сработал — закрыть сеансы молчащих клиентов. Зовётся из потока ROS.
+
+    Сторож моста (стоп робота и блокировка руля) и сторож сеанса (закрытие
+    сокета) следят за одной и той же тишиной, но каждый по своему таймеру:
+    мост проверяет раз в 0,1 с, сеанс — раз в 0,3 с. Тишину чуть дольше
+    порога мост замечал, а сторож сеанса мог пропустить: оператор оставался
+    подключён с заблокированным рулём, а блокировку снимает только новый
+    HELLO (issue #5579; сеанс 12.12.2026 в 19:12Z при пороге 0,6 с — тишина
+    0,73 с, руль заблокирован, сеанс жив ещё минуту). Теперь срабатывание
+    моста закрывает сеанс тем же кодом 4002: клиент входит заново, HELLO
+    снимает блокировку.
+
+    Закрываются только сеансы, от которых нет ping дольше порога. Возвращает,
+    сколько закрытий назначено.
+    """
+    loop = server._send_loop
+    if loop is None or loop.is_closed():
+        return 0
+    scheduled = 0
+    for session_id, ws in list(server._ws_by_session.items()):
+        session = server._sessions.get(session_id)
+        if session is None or not session.watchdog_tripped():
+            continue
+        log.warning(
+            "quest: watchdog trip session=%s silent=%.2fs limit=%.1fs "
+            "pings=%d max_ping_gap=%.2fs loop_lag_max=%.2fs (сторож моста)",
+            session.session_id,
+            session.silent_for(),
+            WATCHDOG_TIMEOUT_S,
+            session.ping_count,
+            session.max_ping_gap_s,
+            session.max_loop_lag_s,
+        )
+        session.mark_closing("watchdog")
+        # Состояние «закрыт» — сразу: циклы сеанса (heartbeat, сторож) выходят
+        # сами и не пишут срабатывание второй раз, пока закрывается сокет.
+        session.close()
+        closing = asyncio.run_coroutine_threadsafe(
+            ws.close(code=WATCHDOG_CLOSE_CODE, message=WATCHDOG_CLOSE_MESSAGE), loop
+        )
+        closing.add_done_callback(_swallow_result)
+        scheduled += 1
+    return scheduled
+
+
+def build_app(server: WSSServer, robot_health: Optional[Callable[[], Dict[str, Any]]] = None):
+    """Собрать aiohttp Application: /healthz + /quest WS endpoint.
+
+    ``robot_health`` — поле ``robot`` ответа ``/healthz``: как давно слышен робот и видна ли служба руля
+    (``StatusAggregator.link_health``). По нему сторож площадки решает, перезапускать ли ворота (#5847).
+    """
     web = _import_aiohttp_web()
 
     async def healthz(_request):
-        return web.json_response(
-            {
-                "status": "ok",
-                "sessions_active": server.get_active_sessions(),
-                "server_version": "0.1.0",
-            }
-        )
+        body: Dict[str, Any] = {
+            "status": "ok",
+            "sessions_active": server.get_active_sessions(),
+            "server_version": "0.1.0",
+        }
+        if robot_health is not None:
+            body["robot"] = robot_health()
+        return web.json_response(body)
 
     async def quest_ws(request):
         # Передаём управление в server._ws_handler, но в нём уже
@@ -3053,5 +3395,6 @@ __all__ = [
     "NoOpBridge",
     "WSSServer",
     "build_app",
+    "close_sessions_on_client_silence",
     "ACTIVE_PIN",
 ]

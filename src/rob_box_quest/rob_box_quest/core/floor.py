@@ -45,9 +45,10 @@ ADR-0051 §2.2 (issue #1999) — единственный владелец floor
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Callable, Optional
 
 
 # Клиент-id, который считается «quest-сессией» по умолчанию для
@@ -253,6 +254,137 @@ class FloorViewUpdate:
         )
 
 
+@dataclass(frozen=True)
+class ArbiterSilence:
+    """Арбитр замолчал: срок свежести его последнего снимка истёк (#5621).
+
+    Attributes:
+        holder: кого последний снимок называл держателем руля; ``None`` — руль был свободен.
+        silent_s: сколько секунд прошло с последнего снимка, когда молчание замечено.
+    """
+
+    holder: Optional[str]
+    silent_s: float
+
+
+class ArbiterFloorView:
+    """Руль, каким его называет арбитр: последний снимок ``/avatar/state`` и разница с предыдущим.
+
+    Общий :class:`AvatarStateFloorCache` для этого не годится: в него пишет ещё и местная заглушка
+    ``LocalAvatarArbiterClient`` — при ``HELLO`` она записывает руль на новый сеанс. Арбитр про эту запись
+    не знает, и первый же его снимок («руль свободен») давал по общему кэшу разницу «был у сеанса — стал
+    ничей»: клиент при каждом входе получал ``floor_lost`` за руль, которого у арбитра не брал (#5594).
+    Здесь сравниваются только снимки арбитра.
+
+    Срок свежести (#5621). Консоль площадки слышит арбитр только через линк до робота (ADR-0178), и право
+    руля выдаёт арбитр. С ``max_age_s > 0`` снимок старше срока знанием не считается: арбитр «молчит», руль
+    неизвестен до следующего снимка, а без единого снимка руль неизвестен с самого начала. С ``max_age_s = 0``
+    (консоль на роботе: арбитр на той же плате) срока нет и вид ведёт себя как до #5621.
+    """
+
+    __slots__ = ("_snapshot", "_seen_at", "_max_age_s", "_silence_taken", "_now", "_gap_count", "_gap_max_s")
+
+    def __init__(self, max_age_s: float = 0.0, now_fn: Optional[Callable[[], float]] = None) -> None:
+        self._snapshot: Optional[AvatarFloorSnapshot] = None
+        # Монотонное время последнего снимка; None — снимков не было.
+        self._seen_at: Optional[float] = None
+        self._max_age_s: float = max(0.0, float(max_age_s))
+        # О нынешнем молчании уже сообщено (take_silence): второй раз о нём не сообщают.
+        self._silence_taken: bool = False
+        self._now: Callable[[], float] = now_fn if now_fn is not None else time.monotonic
+        # Промежутки между соседними снимками: по ним в журнале видно, какой запас у срока свежести.
+        self._gap_count: int = 0
+        self._gap_max_s: float = 0.0
+
+    @property
+    def requires_arbiter(self) -> bool:
+        """Срок свежести включён: без свежего снимка арбитра руль неизвестен."""
+        return self._max_age_s > 0.0
+
+    @property
+    def max_age_s(self) -> float:
+        return self._max_age_s
+
+    def update(self, snapshot: AvatarFloorSnapshot) -> "FloorViewUpdate":
+        """Принять снимок арбитра и вернуть разницу с его прежним снимком.
+
+        Первый снимок сравнивать не с чем: потери руля в нём нет, кого бы он ни называл держателем. То же после
+        молчания: прежний снимок забыт (take_silence), держатель о потере уже извещён.
+        """
+        now = self._now()
+        if self._seen_at is not None:
+            self._gap_count += 1
+            self._gap_max_s = max(self._gap_max_s, now - self._seen_at)
+        previous = self._snapshot if self._snapshot is not None else snapshot
+        self._snapshot = snapshot
+        self._seen_at = now
+        self._silence_taken = False
+        return FloorViewUpdate.from_diff(prev=previous, next_snapshot=snapshot)
+
+    def seen_ago_s(self) -> Optional[float]:
+        """Сколько секунд назад пришёл последний снимок; ``None`` — снимков не было."""
+        if self._seen_at is None:
+            return None
+        return self._now() - self._seen_at
+
+    def is_silent(self) -> bool:
+        """Арбитр молчит: срок свежести включён, а снимка нет или он старше срока."""
+        if not self.requires_arbiter:
+            return False
+        age = self.seen_ago_s()
+        return age is None or age > self._max_age_s
+
+    def take_silence(self) -> Optional[ArbiterSilence]:
+        """Заметить, что арбитр замолчал. Не ``None`` — ровно один раз на каждое молчание.
+
+        Молчание без единого снимка событием не считается: знания о руле не было, терять нечего
+        (:py:meth:`is_silent` при этом ``True``). Устаревший снимок забывается: держатель из него больше ничего
+        не значит, а первый снимок после молчания не должен сравниваться с ним.
+        """
+        if not self.requires_arbiter or self._silence_taken:
+            return None
+        age = self.seen_ago_s()
+        if age is None or age <= self._max_age_s:
+            return None
+        holder = self._snapshot.teleop_holder if self._snapshot is not None else None
+        self._snapshot = None
+        self._silence_taken = True
+        return ArbiterSilence(holder=holder, silent_s=age)
+
+    def holds(self, client_id: Optional[str]) -> bool:
+        """Свежий снимок арбитра называет ``client_id`` держателем руля."""
+        if not client_id or self._snapshot is None or self.is_silent():
+            return False
+        return self._snapshot.teleop_holder == client_id
+
+    def holder(self) -> Optional[str]:
+        """Держатель руля по снимку арбитра; ``None`` — руль свободен, снимка нет или арбитр молчит."""
+        if self._snapshot is None or self.is_silent():
+            return None
+        return self._snapshot.teleop_holder
+
+    def holder_hint(self, local_holder: Optional[str]) -> Optional[str]:
+        """Кто держит руль — для ``WELCOME.teleop_floor_held_by``.
+
+        Есть снимок арбитра — отвечает он: клиент по этому полю решает, слать ли заявку на руль. Снимков ещё
+        не было (узел без арбитра, стенд) — держатель по местной заглушке ``local_holder``, как до #5594.
+        Со сроком свежести местная заглушка не отвечает никогда: арбитр молчит — держателя назвать некому
+        (о молчании ``WELCOME`` говорит отдельным полем).
+        """
+        if self.requires_arbiter:
+            return self.holder()
+        if self._snapshot is None:
+            return local_holder
+        return self._snapshot.teleop_holder
+
+    def take_gap_stats(self) -> tuple[int, float]:
+        """Сколько промежутков между снимками набралось и наибольший из них, с; счёт начинается заново."""
+        stats = (self._gap_count, self._gap_max_s)
+        self._gap_count = 0
+        self._gap_max_s = 0.0
+        return stats
+
+
 # === Voice floor (read-only cache) =============================================
 # Раньше жил в ``server/voice_floor.py`` вместе с mutex-логикой. После
 # ADR-0051 §2.2 muteх ушёл в avatar_arbiter, и ``VoiceFloorCache``
@@ -377,6 +509,8 @@ class VoiceFloorCache:
 
 
 __all__ = [
+    "ArbiterFloorView",
+    "ArbiterSilence",
     "AvatarStateFloorCache",
     "AvatarFloorSnapshot",
     "QUEST_DEFAULT_CLIENT_ID",

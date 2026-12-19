@@ -16,6 +16,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIM = REPO_ROOT / "docker" / "sim"
 MAIN = REPO_ROOT / "docker" / "main"
+HIL_CONF = REPO_ROOT / "scripts" / "hil" / "hil.conf"
 
 NAV_SERVICES = ("robot-state-publisher", "twist-mux", "rtabmap", "imu-filter", "nav2")
 
@@ -96,6 +97,62 @@ def test_hil_publishes_under_robot_id_not_sim():
     assert _env(SIM_HIL["zenoh-router"])["ZENOH_CONNECT_ENDPOINTS"].startswith("${HIL_ZENOH_CONNECT:?")
 
 
+def test_sim_router_runs_the_stock_zenoh_of_the_robot_version():
+    """Роутер сима наследует сервис Main Pi, но не его образ: у платы это образ arm64 из реестра площадки
+    (ADR-0179), а сим — amd64. У сима один роутер, памяти он не копит: образ штатный, той же версии zenoh."""
+    image = SIM_BASE["zenoh-router"]["image"]
+    assert image.startswith("eclipse/zenoh:"), image
+    version = image.split(":", 1)[1]
+    robot_image = MAIN_BASE["zenoh-router"]["image"]
+    assert re.search(rf":zenoh-router-{re.escape(version)}-pr\d+$", robot_image), (image, robot_image)
+
+
+def test_sandbox_router_in_hil_runs_the_fixed_zenoh_of_the_robot():
+    """В HIL роутер песочницы подключён к роутерам робота, и узлы стенда рождаются у него. Со штатным роутером
+    каждый такой узел оставляет память в роутерах и узлах робота (ADR-0179 §4, опыт Э6). Поэтому оверлей ставит
+    образ с тем же исправлением и той же версии zenoh, что у плат; имя — одно в оверлее и в hil.conf."""
+    image = SIM_HIL["zenoh-router"]["image"]
+    default = re.fullmatch(r"\$\{HIL_ROUTER_IMAGE:-(rob_box_zenoh_router:(\d+\.\d+\.\d+-pr\d+))\}", image)
+    assert default, image
+    robot_image = MAIN_BASE["zenoh-router"]["image"]
+    assert robot_image.endswith(f":zenoh-router-{default.group(2)}"), (image, robot_image)
+    in_conf = re.search(r'^: "\$\{HIL_ROUTER_IMAGE:=([^}]+)\}"$', HIL_CONF.read_text(encoding="utf-8"), re.M)
+    assert in_conf, "в scripts/hil/hil.conf нет умолчания HIL_ROUTER_IMAGE"
+    assert in_conf.group(1) == default.group(1)
+
+
+def test_hil_camera_of_the_sim_is_one_switch_for_the_sensor_and_the_stream():
+    """Камера сима в HIL (шаг 2b плана HIL): один выключатель SIM_CAMERA включает и сенсор в URDF (окружение
+    контейнера gazebo, его читает rob_box.xacro), и мост с JPEG-потоком (аргумент launch). По умолчанию выключена."""
+    env = _merged_env(SIM_BASE["gazebo"], SIM_HIL["gazebo"])
+    assert env["SIM_CAMERA"] == "${SIM_CAMERA:-false}"
+    command = SIM_HIL["gazebo"]["command"]
+    assert "camera:=${SIM_CAMERA:-false}" in command
+    assert "camera_stream_hz:=${SIM_CAMERA_STREAM_HZ:-5}" in command
+    assert "camera_stream_quality:=${SIM_CAMERA_STREAM_QUALITY:-70}" in command
+    # Аргументы идут после world:= — их получает hil_run.sh и отдаёт ros2 launch как есть.
+    assert command.index("camera:=${SIM_CAMERA:-false}") > command.index("/hil_run.sh")
+
+
+def test_camera_sensor_size_and_rate_reach_the_urdf_with_its_own_defaults():
+    """Частоту и размер кадра сенсора xacro читает из окружения контейнера: compose их туда кладёт, умолчания —
+    те же числа, что в rob_box.xacro; в hil.conf — те же (иначе «выключено» и «включено без настройки» разошлись бы)."""
+    xacro = (REPO_ROOT / "src" / "rob_box_description" / "urdf" / "rob_box.xacro").read_text(encoding="utf-8")
+    conf = HIL_CONF.read_text(encoding="utf-8")
+    env = _env(SIM_BASE["gazebo"])
+    for name, hil_name in (
+        ("SIM_CAMERA_HZ", "HIL_SIM_CAMERA_HZ"),
+        ("SIM_CAMERA_WIDTH", "HIL_SIM_CAMERA_WIDTH"),
+        ("SIM_CAMERA_HEIGHT", "HIL_SIM_CAMERA_HEIGHT"),
+    ):
+        in_xacro = re.search(rf"\$\(optenv {name} (\d+)\)", xacro)
+        assert in_xacro, name
+        assert env[name] == f"${{{name}:-{in_xacro.group(1)}}}", name
+        in_conf = re.search(rf'^: "\$\{{{hil_name}:=(\d+)\}}"$', conf, re.M)
+        assert in_conf and in_conf.group(1) == in_xacro.group(1), hil_name
+    assert re.search(r'^: "\$\{HIL_SIM_CAMERA:=false\}"$', conf, re.M)
+
+
 def test_base_sim_mode_stays_isolated():
     # Боевой режим сима не меняется: ID sim, сети нет.
     assert _env(SIM_BASE["zenoh-router"])["ROBOT_ID"] == "sim"
@@ -129,8 +186,12 @@ def test_main_overlay_touches_only_nav_loop():
         assert _env(svc)["USE_SIM_TIME"] == "true", name
         allowed = {"USE_SIM_TIME"} | ({"RTABMAP_START_MODE"} if name == "rtabmap" else set())
         allowed |= {"HIL_GUARD_SOUND"} if name == "proximity-guard" else set()
+        # + robot-state-publisher (#5790): наклон камеры в URDF робота на время HIL - тот же, что у камеры сима.
+        allowed |= {"CAMERA_TILT_UP_DEG"} if name == "robot-state-publisher" else set()
         if name == "proximity-guard":
             assert _env(svc)["HIL_GUARD_SOUND"] == "${HIL_GUARD_SOUND:-off}"
+        if name == "robot-state-publisher":
+            assert _env(svc)["CAMERA_TILT_UP_DEG"] == "${HIL_CAMERA_TILT_UP_DEG:-0}"
         assert set(_env(svc)) == allowed, name
 
 
@@ -153,3 +214,18 @@ def test_main_rtabmap_mapping_only_with_sim_time():
     env = _merged_env(MAIN_BASE["rtabmap"], MAIN_HIL["rtabmap"])
     assert env["RTABMAP_START_MODE"] == "${HIL_RTABMAP_MODE:-mapping}"
     assert env["USE_SIM_TIME"] == "true"
+
+
+def test_camera_extra_tilt_defaults_to_zero_and_never_reaches_the_robot():
+    """#5790: проставка 15° — в rob_box.xacro у всех; добавочный наклон для опытов — 0 в симе и на стенде, у боевого
+    robot-state-publisher переменной нет."""
+    sim_env = _load(SIM / "compose.yaml")["x-sim-env"]
+    assert sim_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
+    assert _env(SIM_BASE["gazebo"])["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
+    # В HIL тоже 0: hil.sh до #5790 угол не передаёт, робот тогда без добавки - сим должен быть тоже.
+    hil_env = _merged_env(SIM_BASE["gazebo"], SIM_HIL["gazebo"])
+    assert hil_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
+    assert "CAMERA_TILT_UP_DEG" not in _env(MAIN_BASE["robot-state-publisher"])
+    assert "CAMERA_TILT_UP_DEG" not in (MAIN / "docker-compose.yaml").read_text(encoding="utf-8")
+    conf = HIL_CONF.read_text(encoding="utf-8")
+    assert re.search(r'^: "\$\{HIL_CAMERA_TILT_UP_DEG:=0\}"$', conf, flags=re.MULTILINE)

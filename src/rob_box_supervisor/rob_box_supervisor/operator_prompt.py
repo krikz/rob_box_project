@@ -25,6 +25,13 @@ METRICS_TOOL = "show_metrics"
 #: Заголовок сгенерированного раздела (по нему тест находит раздел).
 TOOLS_HEADER = "Инструменты (список строит код из реестра оператора):"
 CONFIRM_RULE = "Об итоге действия скажет код по результату инструмента — сам «выполнено»/«не вышло» не пиши."
+#: Когда ТАРС говорит динамиками робота. Стенд 16.12.2026 15:36-15:39Z: шлем слышал речь робота, искажённые обрывки
+#: («бутерброды крови это и еда это уважение», «собственной персоной год бегемота») шли ТАРС как слова оператора, и ТАРС
+#: пять раз ответил на них голосом робота - «Бутерброды — это еда…», «С днём рождения!», «Год Бегемота!»; оператор
+#: в шлеме слов не услышал (ответ ушёл в динамики, а не в шлем).
+ALOUD_ONLY_ASKED = ("только когда оператор прямо просит сказать людям через робота («скажи им», «объяви», «передай "
+                    "вслух»). Оператору отвечай словами ответа, не этим инструментом. Реплика, похожая на речь робота, "
+                    "или обрывок без смысла — не просьба: переспроси оператора и ничего не делай.")
 
 
 def _first_sentence(text: str) -> str:
@@ -49,8 +56,8 @@ def tools_section(entries: Iterable[ToolCatalogEntry]) -> str:
     lines += [f"- {e.name} — {_first_sentence(e.description)}." for e in sorted(own, key=lambda e: e.name)]
     lines += _common_line(common)
     if aloud:
-        lines.append(f"Сказать вслух людям рядом — {aloud[0]} (голос робота; личность на это время молчит); "
-                     f"{', '.join(kn.SPEECH_CHANNEL_TOOLS)} — инструмент личности, его не вызывай.")
+        lines.append(f"Сказать вслух людям рядом — {aloud[0]} (голос робота; личность на это время молчит): "
+                     f"{ALOUD_ONLY_ASKED} {', '.join(kn.SPEECH_CHANNEL_TOOLS)} — инструмент личности, его не вызывай.")
     if METRICS_TOOL in names:
         lines.append(f"{METRICS_TOOL}: в запрос — имя из словаря, PromQL сам не пиши: {metric_dictionary_text()}.")
     lines.append(CONFIRM_RULE)
@@ -69,4 +76,4 @@ def operator_prompt(rules: str, entries: Tuple[ToolCatalogEntry, ...] = (),
     return f"{rules.strip()}\n\n{tools_section(registry)}"
 
 
-__all__ = ["CONFIRM_RULE", "METRICS_TOOL", "TOOLS_HEADER", "operator_prompt", "tools_section"]
+__all__ = ["ALOUD_ONLY_ASKED", "CONFIRM_RULE", "METRICS_TOOL", "TOOLS_HEADER", "operator_prompt", "tools_section"]

@@ -6,10 +6,23 @@
 // зеркалит tts_node при приходе `/avatar/tts/request` (mirror-only, чтобы
 // не было «TARS говорит одно, экран показывает другое»).
 //
-// Архитектура (как VideoPanel, но без JPEG):
-//   PlaneGeometry + CanvasTexture. Текст рендерится в `<canvas>` шрифтом
-//   monospace, dark theme, с авто-прокруткой (кольцевой буфер последних
-//   N строк). При приходе новой порции старые строки уходят вверх.
+// Архитектура — слои (issue #5539). Раньше вся панель была одним canvas
+// 1280×720, и любая мелочь — мигание курсора, «дыхание» персонажа, один
+// напечатанный символ — перерисовывала и заливала на GPU все 3,7 МБ:
+// 4 раза в секунду в покое и в каждом кадре, пока шла печать реплики.
+// Теперь меняется только то, что изменилось:
+//   основа    — canvas 1280×720: рамка, заголовок, «служебное» и «контекст».
+//               Перерисовывается, когда сменились строки справа.
+//   персонаж  — четыре прямоугольника-меша; поза и яркость — геометрией,
+//               без текстур.
+//   подпись   — узкая текстура под персонажем (ЖДЁТ / ДУМАЕТ / …).
+//   консоль   — по одной узкой текстуре на видимую строку. Реплика ТАРС
+//               раскладывается сразу целиком и рисуется в строку один раз;
+//               печать открывает строку слева направо шириной меша, без
+//               перерисовки (#5977). При сдвиге строки едут мешами.
+//   курсор    — меш; мигает видимостью.
+// Слои — дочерние меши основы: позу и масштаб панели задаёт вызывающий код
+// у `mesh`, слои едут вместе с ним.
 //
 // API (минимальный, под wire):
 //   append(text: string)        — дописать текст (стрим: чанки могут быть
@@ -23,6 +36,7 @@
 // canvas-рендер и базовые стили.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { tarsActivityView, type TarsActivity } from "../state/tars_activity";
 import { TARS_SEGMENTS, tarsFigurePose } from "../state/tars_figure";
 import {
@@ -31,14 +45,24 @@ import {
   plainReplyText,
   type ConsoleLineKind
 } from "../state/tars_console_lines";
+import { ReplyEcho, echoKey } from "../state/reply_echo";
 import {
   INFO_DASH,
+  INFO_LABEL_SAMPLE,
   buildInfoRows,
+  fitToWidth,
   computeTars1Layout,
   type InfoRow,
   type Rect,
   type Tars1Info
 } from "../state/tars1_layout";
+
+/** Слои лежат на волос перед основой, м: без борьбы за глубину. */
+const LAYER_Z = 0.002;
+/** Запас над текстом строки консоли, px: свечение букв не режется краем. */
+const ROW_TOP_PAD = 3;
+/** Запас справа от последней открытой буквы, px: свечение буквы (shadowBlur 4) не режется краем строки. */
+const REVEAL_GLOW_PX = 6;
 
 export interface Tars1TextPanelOptions {
   /** Ширина canvas в пикселях (default 1280 — 16:9 как у основного экрана). */
@@ -73,18 +97,24 @@ export interface Tars1TextPanelHandle {
   appendLine(kind: ConsoleLineKind, text: string): void;
   clear(): void;
   setStreaming(streaming: boolean): void;
+  /**
+   * Ход ТАРС закончен (tars_state idle, конец озвучки). Если голос сказал только начало ответа «≡», это начало
+   * печатается строкой «>»; повтор ответа целиком не печатается (#3296).
+   */
+  endReply(): void;
   /** Состояние ТАРС для строки статуса на консоли (СЛУШАЕТ/ДУМАЕТ/ГОВОРИТ). */
   setActivity(activity: TarsActivity): void;
   /**
-   * Служебная информация для правой колонки рамки (связь, floor, PTT, …).
+   * Служебная информация для правой колонки рамки (связь, права, режим, микрофон, …).
    * Незаданные/пустые поля рисуются прочерком «—». Перерисовка — по общему
    * бюджету tick(), не на каждый вызов.
    */
   setInfo(info: Tars1Info): void;
   /**
-   * Шаг анимации (печать, курсор, статус). Зовётся каждый кадр; canvas
-   * перерисовывается только при изменении: 4 Гц в покое («дыхание»), ~11 Гц (≤ 12) пока ТАРС
-   * не idle или печатает.
+   * Шаг анимации (печать, курсор, персонаж). Зовётся каждый кадр. Персонаж
+   * и курсор двигаются без заливок текстур; строка консоли перерисовывается
+   * только когда в ней сменился текст, основа — когда сменились строки
+   * «служебное» / «контекст» (issue #5539).
    */
   tick(nowMs: number): void;
   getStats(): { lineCount: number; streaming: boolean; pending: number };
@@ -104,7 +134,7 @@ export function createTars1TextPanel(
   const canvasWidth = opts.canvasWidth ?? 1280;
   const canvasHeight = opts.canvasHeight ?? 720;
   const maxLines = opts.maxLines ?? 32;
-  const fontSize = opts.fontSize ?? 22;
+  const fontSize = opts.fontSize ?? 25;
   const typewriterCps = opts.typewriterCps ?? 0;
 
   const canvas = document.createElement("canvas");
@@ -116,6 +146,7 @@ export function createTars1TextPanel(
   }
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "tars1";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -145,6 +176,8 @@ export function createTars1TextPanel(
   // чтобы setStreaming индикатор рисовался корректно даже до первого
   // append.
   const buffer = new ConsoleBuffer(maxLines);
+  // Голос, повторяющий строку «≡» слово в слово, второй раз не печатается (#3296).
+  const echo = new ReplyEcho();
   let streaming = false;
 
   // Хакерская палитра: зелёный/циановый фосфор на почти чёрном.
@@ -156,21 +189,166 @@ export function createTars1TextPanel(
   const layout = computeTars1Layout(canvasWidth, canvasHeight);
   let info: Tars1Info = {};
   let infoKey = "{}";
+  /** Какие строки справа сейчас нарисованы в основе. */
+  let drawnInfoKey = "";
   let activity: TarsActivity = "idle";
   let lastNowMs = 0;
-  let lastFrameKey = "";
   let lastTickMs = 0;
   // Хвост печати: символы, ещё не «выведенные» на консоль.
   let pending = "";
 
-  function render(nowMs: number = lastNowMs): void {
+  // ── Слои ────────────────────────────────────────────────────────────
+  //
+  // Прямоугольник canvas (px) → дочерний меш основы. Основа — единичный
+  // план: x и y от −0.5 до 0.5; z — метры (у основы scale.z = 1).
+  function placeLayer(object: THREE.Object3D, rect: Rect, z: number): void {
+    object.position.set(
+      (rect.x + rect.w / 2) / canvasWidth - 0.5,
+      0.5 - (rect.y + rect.h / 2) / canvasHeight,
+      z
+    );
+    object.scale.set(rect.w / canvasWidth, rect.h / canvasHeight, 1);
+  }
+
+  /** Сканлайны: тёмная полоса через 4 px, в фазе с основой. */
+  function drawScanlines(c: CanvasRenderingContext2D, originY: number, w: number, h: number): void {
+    c.fillStyle = "rgba(0,0,0,0.22)";
+    const first = (((1 - originY) % 4) + 4) % 4;
+    for (let y = first; y < h; y += 4) c.fillRect(0, y, w, 1);
+  }
+
+  // В служебной колонке должна остаться последняя строка со словами вызова ТАРС.
+  const small = Math.min(15, Math.round(fontSize * 0.7));
+  const pad = layout.console.x;
+  // Шаг кратен периоду сканлайнов: при прокрутке не меняется фаза уже загруженных строк.
+  const lineHeight = 4 * Math.ceil((fontSize * 1.25) / 4);
+  const consoleFont = `${fontSize}px monospace`;
+  const unitPlane = new THREE.PlaneGeometry(1, 1);
+
+  // Персонаж: четыре монолита. Геометрия позы — та же, что рисовалась в canvas.
+  const L = layout.left;
+  const labelFont = Math.round(small * 1.3);
+  const labelH = labelFont + 10;
+  const figH = Math.round((L.h - labelH - 6) * 0.8);
+  const segW = Math.max(6, Math.round(Math.min(L.w / 9, figH / 4)));
+  const segGap = Math.round(segW * 0.55);
+  const figTotalW = TARS_SEGMENTS * segW + (TARS_SEGMENTS - 1) * segGap;
+  const figX = L.x + Math.round((L.w - figTotalW) / 2);
+  const figCy = L.y + Math.round((L.h - labelH - 6) / 2);
+  const segmentMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < TARS_SEGMENTS; i += 1) {
+    const segment = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ toneMapped: false }));
+    segment.name = `tars1-segment-${i}`;
+    segmentMeshes.push(segment);
+    mesh.add(segment);
+  }
+
+  // Подпись состояния под персонажем.
+  const badgeRect: Rect = { x: L.x, y: L.y + L.h - labelFont - 8, w: L.w, h: labelFont + 14 };
+  const badgeCanvas = document.createElement("canvas");
+  badgeCanvas.width = Math.max(1, badgeRect.w);
+  badgeCanvas.height = Math.max(1, badgeRect.h);
+  const badgeCtx = badgeCanvas.getContext("2d");
+  const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
+  badgeTexture.name = "tars1-badge";
+  badgeTexture.minFilter = THREE.LinearFilter;
+  badgeTexture.magFilter = THREE.LinearFilter;
+  badgeTexture.colorSpace = THREE.SRGBColorSpace;
+  const badgeMaterial = new THREE.MeshBasicMaterial({ map: badgeTexture, toneMapped: false });
+  const badgeMesh = new THREE.Mesh(unitPlane, badgeMaterial);
+  badgeMesh.name = "tars1-badge";
+  placeLayer(badgeMesh, badgeRect, LAYER_Z);
+  mesh.add(badgeMesh);
+  let badgeKey = "";
+
+  // «ДУМАЕТ» — три точки-меша за подписью, яркая бежит по кругу. Подпись при этом не перерисовывается: раньше каждый
+  // кадр спиннера («| / - \») перерисовывал и заливал её — до 8 раз в секунду, пока ТАРС думал (#5977).
+  const SPINNER_DOTS = 3;
+  const spinnerDot = Math.max(3, Math.round(labelFont * 0.22));
+  const spinnerGap = Math.round(spinnerDot * 0.9);
+  const spinnerW = SPINNER_DOTS * spinnerDot + (SPINNER_DOTS - 1) * spinnerGap;
+  const spinnerDots: THREE.Mesh[] = [];
+  for (let i = 0; i < SPINNER_DOTS; i += 1) {
+    const dot = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ toneMapped: false }));
+    dot.name = `tars1-spinner-${i}`;
+    dot.visible = false;
+    mesh.add(dot);
+    spinnerDots.push(dot);
+  }
+  /** Где начинаются точки, пиксели основы; ставит отрисовка подписи. */
+  let spinnerOrigin = { x: 0, y: 0 };
+
+  // Консоль: строка = узкая текстура. Полоса на ROW_TOP_PAD px выше текста,
+  // чтобы свечение букв не обрезалось верхним краем.
+  const cons = layout.console;
+  const consoleStartY = cons.y + 4;
+  const rowCapacity = Math.max(1, Math.floor((cons.y + cons.h - consoleStartY) / lineHeight));
+  /**
+   * Слот консоли: узкая текстура с одной строкой экрана. Слот держит свою строку (`rowId`), пока она видна: при
+   * сдвиге консоли слот едет мешем вверх, а не перерисовывается (#5977).
+   */
+  interface ConsoleRow {
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D | null;
+    texture: THREE.CanvasTexture;
+    mesh: THREE.Mesh;
+    /** Что нарисовано: вид, префикс, текст, фаза сканлайнов. */
+    key: string;
+    /** Какая строка экрана в слоте (`VisualRow.id`); null — слот свободен. */
+    rowId: string | null;
+  }
+  const consoleRows: ConsoleRow[] = [];
+  for (let i = 0; i < rowCapacity; i += 1) {
+    const rowCanvas = document.createElement("canvas");
+    rowCanvas.width = canvasWidth;
+    rowCanvas.height = lineHeight;
+    const rowTexture = new THREE.CanvasTexture(rowCanvas);
+    rowTexture.name = "tars1-row";
+    rowTexture.minFilter = THREE.LinearFilter;
+    rowTexture.magFilter = THREE.LinearFilter;
+    rowTexture.colorSpace = THREE.SRGBColorSpace;
+    const rowMesh = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ map: rowTexture, toneMapped: false }));
+    const originY = consoleStartY + i * lineHeight - ROW_TOP_PAD;
+    placeLayer(rowMesh, { x: 0, y: originY, w: canvasWidth, h: lineHeight }, LAYER_Z);
+    rowMesh.name = `tars1-row-${i}`;
+    rowMesh.visible = false;
+    mesh.add(rowMesh);
+    consoleRows.push({ canvas: rowCanvas, ctx: rowCanvas.getContext("2d"), texture: rowTexture, mesh: rowMesh, key: "", rowId: null });
+  }
+
+  // Курсор — меш поверх строк; мигает видимостью, без заливок.
+  const cursorMesh = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ color: FG, toneMapped: false }));
+  cursorMesh.name = "tars1-cursor";
+  mesh.add(cursorMesh);
+  const cursorW = Math.round(fontSize * 0.55);
+
+  /**
+   * Строка экрана: кусок строки буфера после переноса по ширине консоли. Раскладывается весь текст вместе с
+   * недопечатанным хвостом реплики, поэтому слова не прыгают на следующую строку во время печати.
+   */
+  interface VisualRow {
+    /** Номер строки буфера и куска: та же строка экрана после сдвига консоли. */
+    id: string;
+    text: string;
+    first: boolean;
+    kind: ConsoleLineKind;
+    prefixW: number;
+    /** Номер первого знака строки в потоке консоли (знаки строк буфера подряд, без переводов строк). */
+    start: number;
+  }
+  /** Раскладка всего текста консоли, вместе с недопечатанным хвостом. */
+  let fullRows: VisualRow[] = [];
+  /** Сколько знаков в потоке консоли (с хвостом). */
+  let fullChars = 0;
+  let layoutDirty = true;
+  /** Сколько знаков было открыто при последней сверке слотов; −1 — ещё не сверялись. */
+  let shownRevealed = -1;
+
+  // ── Основа: рамка, заголовок, «служебное» и «контекст» ───────────────
+  function renderBase(): void {
     const c = ctx!;
     c.fillStyle = BG;
     c.fillRect(0, 0, canvasWidth, canvasHeight);
-
-    const view = tarsActivityView(activity, nowMs);
-    const small = Math.round(fontSize * 0.7);
-    const pad = layout.console.x;
 
     // ── Рамка `╭─ TARS ─╮` ────────────────────────────────────────────
     const f = layout.frame;
@@ -205,42 +383,6 @@ export function createTars1TextPanel(
     c.fillText(title, titleX, f.y - Math.round(small * 0.6));
     c.shadowBlur = 0;
 
-    // ── Левая колонка: персонаж + подпись состояния ──────────────────
-    const L = layout.left;
-    const labelFont = Math.round(small * 1.3);
-    const labelH = labelFont + 10;
-    const figH = Math.round((L.h - labelH - 6) * 0.8);
-    const segW = Math.max(6, Math.round(Math.min(L.w / 9, figH / 4)));
-    const gap = Math.round(segW * 0.55);
-    const totalW = TARS_SEGMENTS * segW + (TARS_SEGMENTS - 1) * gap;
-    const figX = L.x + Math.round((L.w - totalW) / 2);
-    const figCy = L.y + Math.round((L.h - labelH - 6) / 2);
-    const pose = tarsFigurePose(activity, nowMs);
-    c.fillStyle = view.color;
-    c.shadowColor = view.color;
-    for (let i = 0; i < pose.length; i += 1) {
-      const s = pose[i];
-      const sh = Math.max(4, Math.round(figH * s.h));
-      const sx = Math.round(figX + i * (segW + gap) + s.dx * segW);
-      const sy = Math.round(figCy - sh / 2 + s.dy * figH);
-      c.globalAlpha = 0.2 + 0.8 * s.glow;
-      c.shadowBlur = 4 + Math.round(12 * s.glow);
-      c.fillRect(sx, sy, segW, sh);
-    }
-    c.shadowBlur = 0;
-    c.globalAlpha = 1;
-    // Подпись состояния цветом из tarsActivityView.
-    const badge = `${view.label}${view.glyph ? " " + view.glyph : ""}`;
-    c.font = `bold ${labelFont}px monospace`;
-    const badgeW = c.measureText(badge).width;
-    c.fillStyle = view.color;
-    c.globalAlpha = view.pulse;
-    c.shadowColor = view.color;
-    c.shadowBlur = 8;
-    c.fillText(badge, L.x + Math.round((L.w - badgeW) / 2), L.y + L.h - labelFont - 2);
-    c.shadowBlur = 0;
-    c.globalAlpha = 1;
-
     // ── Правая колонка: служебное / контекст ────────────────────────
     const rows = buildInfoRows(info);
     const rowFont = Math.round(small * 1.05);
@@ -250,7 +392,8 @@ export function createTars1TextPanel(
       c.fillStyle = CYAN;
       c.fillText(head, r.x, r.y);
       c.font = `${rowFont}px monospace`;
-      const labelW = c.measureText("реплика ").width + 6;
+      // Колонка значений начинается за самой длинной подписью — одна на оба блока.
+      const labelW = c.measureText(INFO_LABEL_SAMPLE).width + 6;
       for (let i = 0; i < items.length; i += 1) {
         const y = r.y + (i + 1) * rowH + 2;
         if (y + rowFont > r.y + r.h + 2) break;
@@ -259,94 +402,251 @@ export function createTars1TextPanel(
         const dash = items[i].value === INFO_DASH;
         c.fillStyle = dash ? FG_DIM : FG;
         c.globalAlpha = dash ? 0.6 : 1;
-        c.fillText(items[i].value, r.x + labelW, y);
+        // Значение не шире колонки: длинный список слов вызова выходил за рамку экрана (issue #5837).
+        const value = fitToWidth(items[i].value, r.w - labelW, (s) => c.measureText(s).width);
+        c.fillText(value, r.x + labelW, y);
         c.globalAlpha = 1;
       }
     };
     drawBlock(layout.service, "СЛУЖЕБНОЕ", rows.service);
     drawBlock(layout.context, "КОНТЕКСТ", rows.context);
 
-    // ── Консоль: нижняя часть canvas, под рамкой ─────────────────────
-    const cons = layout.console;
-    c.font = `${fontSize}px monospace`;
-    const lineHeight = Math.round(fontSize * 1.25);
-    const startY = cons.y + 4;
-    // Каждая логическая строка → wrap; первая визуальная строка получает
-    // префикс своего вида («> » / «you> » / «· »), продолжения — отступ.
-    const crows: { text: string; first: boolean; kind: ConsoleLineKind; prefixW: number }[] = [];
-    for (const row of buffer.lines) {
-      const style = CONSOLE_STYLES[row.kind];
-      const pw = c.measureText(style.prefix).width;
-      const wrapped = wrapLine(row.text, c, cons.w - pw);
-      wrapped.forEach((t, k) =>
-        crows.push({ text: t, first: k === 0 && !row.cont, kind: row.kind, prefixW: pw })
-      );
+    drawScanlines(c, 0, canvasWidth, canvasHeight);
+    drawnInfoKey = infoKey;
+    markTextureDirty(texture);
+  }
+
+  // ── Персонаж и подпись: каждый кадр, без заливок (кроме смены подписи) ──
+  function updateFigure(nowMs: number): void {
+    const view = tarsActivityView(activity, nowMs);
+    const pose = tarsFigurePose(activity, nowMs);
+    for (let i = 0; i < segmentMeshes.length; i += 1) {
+      const s = pose[i];
+      const sh = Math.max(4, Math.round(figH * s.h));
+      const sx = Math.round(figX + i * (segW + segGap) + s.dx * segW);
+      const sy = Math.round(figCy - sh / 2 + s.dy * figH);
+      placeLayer(segmentMeshes[i], { x: sx, y: sy, w: segW, h: sh }, LAYER_Z);
+      // Яркость — цветом: на почти чёрном фоне это то же, что прозрачность,
+      // но без смешивания.
+      const material = segmentMeshes[i].material as THREE.MeshBasicMaterial;
+      material.color.set(view.color).multiplyScalar(0.2 + 0.8 * s.glow);
     }
-    const capacity = Math.max(1, Math.floor((cons.y + cons.h - startY) / lineHeight));
-    const tail = crows.slice(-capacity);
-    c.shadowBlur = 4;
-    for (let i = 0; i < tail.length; i += 1) {
-      const y = startY + i * lineHeight;
-      const style = CONSOLE_STYLES[tail[i].kind];
-      c.shadowColor = style.textColor;
-      if (tail[i].first) {
-        c.fillStyle = style.prefixColor;
-        c.fillText(style.prefix, pad, y);
-      }
-      c.fillStyle = style.textColor;
-      c.fillText(tail[i].text, pad + tail[i].prefixW, y);
-    }
+    // Пульс подписи — множителем цвета материала; текстура меняется только
+    // вместе с текстом (ЖДЁТ → ДУМАЕТ); спиннер — точки-меши.
+    badgeMaterial.color.setScalar(view.pulse);
+    const spinning = view.glyph !== "";
+    drawBadge(view.label, view.color, spinning);
+    updateSpinner(spinning, nowMs, view.color);
+  }
+
+  /** Подпись состояния; перерисовка — только при смене слова, цвета или появлении точек. */
+  function drawBadge(label: string, color: string, spinning: boolean): void {
+    const key = `${label}|${color}|${spinning ? 1 : 0}`;
+    if (key === badgeKey || !badgeCtx) return;
+    badgeKey = key;
+    const c = badgeCtx;
+    c.fillStyle = BG;
+    c.fillRect(0, 0, badgeCanvas.width, badgeCanvas.height);
+    c.font = `bold ${labelFont}px monospace`;
+    c.textBaseline = "top";
+    const textW = c.measureText(label).width;
+    // Подпись с точками — по центру вместе: место под точки оставлено справа от слова.
+    const total = textW + (spinning ? spinnerGap * 2 + spinnerW : 0);
+    const x0 = Math.round((badgeCanvas.width - total) / 2);
+    c.fillStyle = color;
+    c.shadowColor = color;
+    c.shadowBlur = 8;
+    c.fillText(label, x0, 6);
     c.shadowBlur = 0;
+    drawScanlines(c, badgeRect.y, badgeCanvas.width, badgeCanvas.height);
+    markTextureDirty(badgeTexture);
+    spinnerOrigin = {
+      x: badgeRect.x + x0 + textW + spinnerGap * 2,
+      y: badgeRect.y + 6 + Math.round(labelFont * 0.62) - Math.round(spinnerDot / 2)
+    };
+  }
 
-    // Курсор: за последней строкой; при печати горит постоянно, иначе мигает.
-    const typing = pending.length > 0;
-    const blinkOn = typing || Math.floor(nowMs / 530) % 2 === 0;
-    if (blinkOn) {
-      const lastRow = tail.length > 0 ? tail[tail.length - 1] : null;
-      const cy = startY + Math.max(0, tail.length - 1) * lineHeight;
-      const cx =
-        pad +
-        (lastRow ? lastRow.prefixW : c.measureText(CONSOLE_STYLES.tars.prefix).width) +
-        c.measureText(lastRow ? lastRow.text : "").width +
-        2;
-      c.fillStyle = FG;
-      c.fillRect(cx, cy + 2, Math.round(fontSize * 0.55), lineHeight - 6);
+  /** Точки «ДУМАЕТ»: яркая бежит раз в 150 мс — цветом материала, без заливок. */
+  function updateSpinner(spinning: boolean, nowMs: number, color: string): void {
+    const active = Math.floor(nowMs / 150) % SPINNER_DOTS;
+    spinnerDots.forEach((dot, i) => {
+      dot.visible = spinning;
+      if (!spinning) return;
+      placeLayer(
+        dot,
+        { x: spinnerOrigin.x + i * (spinnerDot + spinnerGap), y: spinnerOrigin.y, w: spinnerDot, h: spinnerDot },
+        LAYER_Z * 2
+      );
+      (dot.material as THREE.MeshBasicMaterial).color.set(color).multiplyScalar(i === active ? 1 : 0.3);
+    });
+  }
+
+  // ── Консоль ─────────────────────────────────────────────────────────
+  /** Весь текст консоли с недопечатанным хвостом → строки экрана (перенос по ширине консоли). */
+  function layoutConsole(): void {
+    const c = ctx!;
+    c.font = consoleFont;
+    const rows: VisualRow[] = [];
+    let offset = 0;
+    for (const line of buffer.preview(pending)) {
+      const style = CONSOLE_STYLES[line.kind];
+      const prefixW = c.measureText(style.prefix).width;
+      const pieces = wrapLineWithOffsets(line.text, c, cons.w - prefixW);
+      pieces.forEach((piece, k) =>
+        rows.push({
+          id: `${line.id ?? "?"}:${k}`,
+          text: piece.text,
+          first: k === 0 && !line.cont,
+          kind: line.kind,
+          prefixW,
+          start: offset + piece.offset
+        })
+      );
+      offset += line.text.length;
     }
+    fullRows = rows;
+    fullChars = offset;
+    layoutDirty = false;
+  }
 
-    // Сканлайны: тонкие тёмные полосы через 4 px — дёшево (~180 rect).
-    c.fillStyle = "rgba(0,0,0,0.22)";
-    for (let y = 1; y < canvasHeight; y += 4) c.fillRect(0, y, canvasWidth, 1);
+  /** Сколько знаков потока уже напечатано: хвост печати — в конце потока (переводы строк знаками не считаются). */
+  function revealedChars(): number {
+    return Math.max(0, fullChars - pending.replace(/\n/g, "").length);
+  }
 
-    texture.needsUpdate = true;
+  /** Сколько знаков строки открыто. */
+  function shownChars(row: VisualRow, revealed: number): number {
+    return Math.min(row.text.length, Math.max(0, revealed - row.start));
+  }
+
+  /** Видна ли строка: открыт хоть один её знак; пустая — когда напечатано всё до неё. */
+  function rowShown(row: VisualRow, revealed: number): boolean {
+    return row.start < revealed || (row.text.length === 0 && row.start <= revealed);
+  }
+
+  /** Строки экрана, которые сейчас в консоли: до последней открытой, не больше вместимости. */
+  function consoleWindow(revealed: number): VisualRow[] {
+    let last = -1;
+    for (let i = 0; i < fullRows.length; i += 1) {
+      if (rowShown(fullRows[i], revealed)) last = i;
+    }
+    return fullRows.slice(Math.max(0, last + 1 - rowCapacity), last + 1);
+  }
+
+  /**
+   * Свести слоты с консолью. Слот, чья строка ещё видна, оставляет её себе и только едет на новое место; новая
+   * строка занимает освободившийся слот и рисуется один раз. Открытая часть строки — ширина меша и
+   * `texture.repeat`: печать не перерисовывает и не заливает текстуру (#5977).
+   */
+  function syncConsole(): void {
+    if (layoutDirty) layoutConsole();
+    const revealed = revealedChars();
+    const window = consoleWindow(revealed);
+    const wanted = new Set(window.map((row) => row.id));
+    for (const slot of consoleRows) {
+      if (slot.rowId !== null && !wanted.has(slot.rowId)) slot.rowId = null;
+    }
+    window.forEach((row, i) => {
+      const slot = consoleRows.find((item) => item.rowId === row.id) ?? consoleRows.find((item) => item.rowId === null);
+      if (!slot) return;
+      slot.rowId = row.id;
+      const originY = consoleStartY + i * lineHeight - ROW_TOP_PAD;
+      drawConsoleRow(slot, row, originY);
+      revealConsoleRow(slot, row, revealed, originY);
+    });
+    for (const slot of consoleRows) slot.mesh.visible = slot.rowId !== null;
+    placeCursor(window, revealed);
+    shownRevealed = revealed;
+  }
+
+  /** Нарисовать строку в слот, если в нём нарисовано другое. */
+  function drawConsoleRow(slot: ConsoleRow, row: VisualRow, originY: number): void {
+    // Сканлайны строки — в фазе с основой: фаза зависит от места строки.
+    const key = `${row.kind}|${row.first ? 1 : 0}|${row.text}|${(((1 - originY) % 4) + 4) % 4}`;
+    if (key === slot.key || !slot.ctx) return;
+    slot.key = key;
+    const c = slot.ctx;
+    const style = CONSOLE_STYLES[row.kind];
+    c.fillStyle = BG;
+    c.fillRect(0, 0, slot.canvas.width, slot.canvas.height);
+    c.font = consoleFont;
+    c.textBaseline = "top";
+    c.shadowBlur = 4;
+    c.shadowColor = style.textColor;
+    if (row.first) {
+      c.fillStyle = style.prefixColor;
+      c.fillText(style.prefix, pad, ROW_TOP_PAD);
+    }
+    c.fillStyle = style.textColor;
+    c.fillText(row.text, pad + row.prefixW, ROW_TOP_PAD);
+    c.shadowBlur = 0;
+    drawScanlines(c, originY, slot.canvas.width, slot.canvas.height);
+    markTextureDirty(slot.texture);
+  }
+
+  /** Показать открытую часть строки: меш и выборка текстуры по ширину последней открытой буквы. */
+  function revealConsoleRow(slot: ConsoleRow, row: VisualRow, revealed: number, originY: number): void {
+    const shown = shownChars(row, revealed);
+    let width = canvasWidth;
+    if (shown < row.text.length) {
+      const c = ctx!;
+      c.font = consoleFont;
+      const textW = c.measureText(row.text.slice(0, shown)).width;
+      width = Math.min(canvasWidth, Math.ceil(pad + row.prefixW + textW + REVEAL_GLOW_PX));
+    }
+    placeLayer(slot.mesh, { x: 0, y: originY, w: width, h: lineHeight }, LAYER_Z);
+    slot.texture.repeat.set(width / canvasWidth, 1);
+  }
+
+  /** Курсор — за последней открытой буквой. */
+  function placeCursor(window: VisualRow[], revealed: number): void {
+    const c = ctx!;
+    c.font = consoleFont;
+    const lastRow = window.length > 0 ? window[window.length - 1] : null;
+    const cy = consoleStartY + Math.max(0, window.length - 1) * lineHeight;
+    const typed = lastRow ? lastRow.text.slice(0, shownChars(lastRow, revealed)) : "";
+    const cx =
+      pad +
+      (lastRow ? lastRow.prefixW : c.measureText(CONSOLE_STYLES.tars.prefix).width) +
+      c.measureText(typed).width +
+      2;
+    placeLayer(cursorMesh, { x: cx, y: cy + 2, w: cursorW, h: lineHeight - 6 }, LAYER_Z * 2);
+  }
+
+  /** При печати курсор горит постоянно, иначе мигает. */
+  function updateCursor(nowMs: number): void {
+    cursorMesh.visible = pending.length > 0 || Math.floor(nowMs / 530) % 2 === 0;
+  }
+
+  /** Текст консоли изменился; `now` — свести слоты сразу, иначе — в ближайшем кадре. */
+  function invalidateConsole(now: boolean): void {
+    layoutDirty = true;
+    if (now) syncConsole();
   }
 
   function tick(nowMs: number): void {
     lastNowMs = nowMs;
     const dt = lastTickMs > 0 ? Math.max(0, nowMs - lastTickMs) : 0;
     lastTickMs = nowMs;
-    let dirty = false;
     if (pending.length > 0) {
       // Догоняем при большом хвосте, чтобы длинная реплика не печаталась минуту.
       const boost = 1 + pending.length / 200;
       const n = Math.max(1, Math.round((typewriterCps * dt * boost) / 1000));
-      commit(pending.slice(0, n));
+      buffer.appendTars(pending.slice(0, n));
       pending = pending.slice(n);
-      dirty = true;
     }
-    // Кадр анимации: ~11 Гц (≤ 12) пока что-то живое, иначе 4 Гц («дыхание» + курсор).
-    const busy = activity !== "idle" || pending.length > 0 || streaming;
-    const key = busy ? `f${Math.floor(nowMs / 90)}` : `i${Math.floor(nowMs / 250)}`;
-    if (dirty || key !== lastFrameKey) {
-      lastFrameKey = key;
-      render(nowMs);
-    }
+    // Печать посимвольно в каждом кадре — без заливок: раскладка та же (весь текст с хвостом), меняется только,
+    // сколько знаков открыто. Слоты сводятся, когда изменились текст или открытая часть.
+    if (layoutDirty || revealedChars() !== shownRevealed) syncConsole();
+    if (infoKey !== drawnInfoKey) renderBase();
+    updateFigure(nowMs);
+    updateCursor(nowMs);
   }
 
   function setActivity(next: TarsActivity): void {
     if (next === activity) return;
     activity = next;
-    lastFrameKey = "";
-    render();
+    updateFigure(lastNowMs);
   }
 
   function setInfo(next: Tars1Info): void {
@@ -359,8 +659,16 @@ export function createTars1TextPanel(
 
   function append(text: string): void {
     if (!text) return;
+    print(echo.feed(text));
+  }
+
+  /** Реплика ТАРС на консоль: typewriter или сразу. */
+  function print(text: string): void {
+    if (!text) return;
     if (typewriterCps > 0) {
       pending += text;
+      // Раскладка — сразу с хвостом: в ближайшем кадре строка рисуется целиком и дальше только открывается.
+      layoutDirty = true;
       return;
     }
     commit(text);
@@ -368,7 +676,7 @@ export function createTars1TextPanel(
 
   function commit(text: string): void {
     buffer.appendTars(text);
-    if (typewriterCps <= 0) render();
+    invalidateConsole(true);
   }
 
   function appendLine(kind: ConsoleLineKind, text: string): void {
@@ -376,12 +684,20 @@ export function createTars1TextPanel(
       // Ответ ТАРС многострочный: переводы строк сохраняем (#3296).
       const lines = plainReplyText(text);
       if (lines.length === 0) return;
+      const reply = lines.join("\n");
+      // Голос пришёл раньше ответа и уже напечатал тот же текст — второй строки не нужно.
+      if (echoKey(spokenTail()) === echoKey(reply)) {
+        echo.reset();
+        return;
+      }
+      print(echo.finish());
       if (pending.length > 0) {
         buffer.appendTars(pending);
         pending = "";
       }
-      buffer.pushBlock("reply", lines.join("\n"));
-      render();
+      buffer.pushBlock("reply", reply);
+      echo.noteReply(reply);
+      invalidateConsole(true);
       return;
     }
     const clean = text.replace(/\s+/g, " ").trim();
@@ -390,26 +706,44 @@ export function createTars1TextPanel(
       append(clean);
       return;
     }
+    // Новая фраза оператора: начало прошлого ответа, сказанное вслух и придержанное, — на консоль, эхо забыто.
+    if (kind === "operator") {
+      print(echo.finish());
+      echo.reset();
+    }
     // Фраза оператора — сразу: недопечатанный хвост ТАРС дописываем мгновенно.
     if (pending.length > 0) {
       buffer.appendTars(pending);
       pending = "";
     }
     buffer.pushLine(kind, clean);
-    render();
+    invalidateConsole(true);
+  }
+
+  /** Реплика ТАРС после последней строки другого вида, вместе с недопечатанным хвостом. */
+  function spokenTail(): string {
+    const rows = buffer.lines;
+    let start = rows.length;
+    while (start > 0 && rows[start - 1].kind === "tars") start -= 1;
+    return rows.slice(start).map((row) => row.text).join(" ") + pending;
   }
 
   function clear(): void {
     buffer.clear();
+    echo.reset();
     pending = "";
     streaming = false;
-    render();
+    invalidateConsole(true);
   }
 
   function setStreaming(value: boolean): void {
-    if (streaming === value) return;
+    // На картинку не влияет: признак «ТАРС ещё говорит» читает getStats().
     streaming = value;
-    render();
+  }
+
+  function endReply(): void {
+    // Голос замолчал, сказав только начало ответа «≡», — это начало печатается строкой «>» (#3296).
+    print(echo.finish());
   }
 
   function getStats(): { lineCount: number; streaming: boolean; pending: number } {
@@ -420,10 +754,23 @@ export function createTars1TextPanel(
     (mesh.geometry as THREE.BufferGeometry).dispose();
     (mesh.material as THREE.Material).dispose();
     texture.dispose();
+    unitPlane.dispose();
+    for (const segment of segmentMeshes) (segment.material as THREE.Material).dispose();
+    badgeMaterial.dispose();
+    badgeTexture.dispose();
+    for (const dot of spinnerDots) (dot.material as THREE.Material).dispose();
+    for (const row of consoleRows) {
+      (row.mesh.material as THREE.Material).dispose();
+      row.texture.dispose();
+    }
+    (cursorMesh.material as THREE.Material).dispose();
   }
 
   // Первый рендер — пустая панель с заголовком.
-  render();
+  renderBase();
+  syncConsole();
+  updateFigure(0);
+  updateCursor(0);
 
   return {
     mesh,
@@ -431,6 +778,7 @@ export function createTars1TextPanel(
     appendLine,
     clear,
     setStreaming,
+    endReply,
     setActivity,
     setInfo,
     tick,
@@ -505,4 +853,22 @@ function wrapLine(line: string, ctx: CanvasRenderingContext2D, maxWidth: number)
   }
   if (current) out.push(current);
   return out.length > 0 ? out : [""];
+}
+
+/**
+ * Перенос по словам (`wrapLine`) и где каждый кусок начинается в исходной строке: по этому номеру печать знает,
+ * сколько знаков куска уже открыто. Пробел на месте переноса ни одному куску не принадлежит.
+ */
+function wrapLineWithOffsets(
+  line: string,
+  ctx: CanvasRenderingContext2D,
+  maxWidth: number
+): { text: string; offset: number }[] {
+  let cursor = 0;
+  return wrapLine(line, ctx, maxWidth).map((text) => {
+    const found = text ? line.indexOf(text, cursor) : -1;
+    const offset = found < 0 ? cursor : found;
+    cursor = offset + text.length;
+    return { text, offset };
+  });
 }

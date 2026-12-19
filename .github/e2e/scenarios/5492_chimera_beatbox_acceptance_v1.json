@@ -1,0 +1,15 @@
+{
+  "name": "5492_chimera_beatbox_acceptance_v1",
+  "schema_version": 1,
+  "issue": 5492,
+  "gate": "ADR-0022 GATE-1",
+  "_comment": [
+    "Сценарий «Битбокс Химеры на слух» (#5492): минимум окна — модель зовёт chimera_perform.",
+    "Какой клип сыграла нода звука и какой формой шёл ход, шаги судят по своим паттернам:",
+    "«Играю: beatbox_…_16k.wav», «форма команды: … пение=семья:beatbox»."
+  ],
+  "expected_tool_calls": [
+    "chimera_perform"
+  ],
+  "must_not_call": []
+}

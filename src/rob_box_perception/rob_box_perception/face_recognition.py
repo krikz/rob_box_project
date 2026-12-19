@@ -120,11 +120,14 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from rob_box_perception.face_embedding import (
+    aligned_detail,
     crop_brightness_contrast,
     crop_face,
     encode_jpeg,
     sharpness,
 )
+from rob_box_perception.face_look import remark_events
+from rob_box_perception.face_quality import PASSED, CropSamples, judge, measure_detail
 
 try:
     # align_face — issue #2773, пишет параллельно другой агент в этом же
@@ -143,7 +146,9 @@ except ImportError:
 
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
-from rob_box_perception.face_frontality import encounter_gate, estimate_pose
+from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
+from rob_box_perception.face_store import look_fields_of
+from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
 #: Запас вокруг bbox'а лица при кропе (ADR-0123 §4.2: «40 % по краям,
@@ -236,6 +241,15 @@ DEFAULT_MAX_TOP_CLIP_FRAC = 0.05
 #: не пропускать явную мазню.
 DEFAULT_MIN_SHARPNESS = 50.0
 
+#: Второй взгляд ворот по «детали» выровненного входа сети (#5828 шаг 4, ``face_embedding.aligned_detail``): кроп,
+#: отбитый одной резкостью (лапласиан ниже ``DEFAULT_MIN_SHARPNESS``), годный, если «деталь» не ниже этого порога.
+#: Робот 15-16.12.2026 (сводка ``[лицо] кроп``, 711 минут): ночная сцена, отбитая резкостью (579 выборок), -
+#: «деталь» 3,2-3,6 - отказ остаётся; 6 из 9 дневных отказов у порога резкости (36-47) - «деталь» 5,7-49,4 -
+#: возвращаются; из 133 годных порог 5 отбил бы 5, но здесь он новых отказов не даёт - смотрит только отбитое.
+#: Опыт на ПК 15.12: «деталь» отделяет годный вектор от негодного с площадью под ROC 0,90, лапласиан - 0,58.
+#: 0 - второго взгляда нет (мера всё равно идёт в сводку).
+DEFAULT_MIN_DETAIL = 5.0
+
 #: Окно, внутри которого голосовое опознание считается относящимся к
 #: лицу в кадре (ADR-0123 §6 «в окне встречи»). Шире — и робот привяжет
 #: имя к тому, кто зашёл следом.
@@ -266,6 +280,16 @@ DEFAULT_VOICE_MERGE_WINDOW_SEC = 6.0
 DEFAULT_MAX_EMBEDS_PER_FRAME = 4
 
 
+
+def _with_remarks(detections: Optional[List[Dict[str, Any]]],
+                  remarks: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """Детекции кадра и маркеры реплик о перемене (#6101) — тем же списком, что пришёл: нода публикует его как есть."""
+    if not remarks:
+        return detections
+    out = detections if detections is not None else []
+    out.extend(remarks)
+    return out
+
 class FaceRecognizer:
     """Оркестратор узнавания: детекции → Встреча → имя.
 
@@ -292,12 +316,18 @@ class FaceRecognizer:
             (variance-of-Laplacian); НЕ путать со слагаемым скоринга
             лучшего кадра трека в ``face_tracker`` (issue #2774, см.
             ``DEFAULT_MIN_SHARPNESS``).
+        min_detail: второй взгляд ворот по «детали» выровненного входа для кропа, отбитого резкостью (#5828,
+            ``DEFAULT_MIN_DETAIL``); 0 - второго взгляда нет.
         voice_merge_window_sec: окно слияния с голосом (ADR-0123 §6).
         voice_merge_min_frames / voice_merge_min_mouth_spread / voice_merge_confirmations: доказательство
             «говорит это лицо» (issue #4357, :mod:`face_voice_binding`).
         store_snapshots: писать ли снимок встречи. Решение «лечь ли ему
             на диск» всё равно принимает ``FaceStore`` по режиму — здесь
             только экономия на JPEG-кодировании в ``strict``.
+        refine_templates: уточнять ли эталон записи лучшим кадром трека после Встречи (issue #5802,
+            :mod:`face_refine`). Работает с настоящим ``FaceStore``; ``False`` - эталон остаётся вектором
+            кадра Встречи. Вместе с вектором меняется снимок этой встречи, если узнавание снимки пишет
+            (``store_snapshots``).
         log_fn: ``callable(level: str, msg: str)`` для логов ноды.
     """
 
@@ -314,6 +344,7 @@ class FaceRecognizer:
         min_crop_coverage: float = DEFAULT_MIN_CROP_COVERAGE,
         max_top_clip_frac: float = DEFAULT_MAX_TOP_CLIP_FRAC,
         min_sharpness: float = DEFAULT_MIN_SHARPNESS,
+        min_detail: float = DEFAULT_MIN_DETAIL,
         voice_merge_window_sec: float = DEFAULT_VOICE_MERGE_WINDOW_SEC,
         voice_merge_min_frames: int = fvb.DEFAULT_MIN_FRAMES,
         voice_merge_min_mouth_spread: float = fvb.DEFAULT_MIN_MOUTH_SPREAD,
@@ -321,6 +352,7 @@ class FaceRecognizer:
         max_embeds_per_frame: int = DEFAULT_MAX_EMBEDS_PER_FRAME,
         store_snapshots: bool = True,
         namer: Any = NO_NAMER,
+        refine_templates: bool = True,
         log_fn: Optional[Any] = None,
     ) -> None:
         self._embedder = embedder
@@ -333,12 +365,20 @@ class FaceRecognizer:
         self._min_crop_coverage = float(min_crop_coverage)
         self._max_top_clip_frac = float(max_top_clip_frac)
         self._min_sharpness = float(min_sharpness)
+        self._min_detail = float(min_detail)
         self._voice_merge_window_sec = float(voice_merge_window_sec)
         self._max_embeds_per_frame = max(1, int(max_embeds_per_frame))
         self._store_snapshots = bool(store_snapshots)
         # Кличка записи (ADR-0164 этап 6, :mod:`face_epithet`). ``NO_NAMER`` — новым кличек не выдаём.
         self._namer = namer
+        #: Камера последних детекций — источник маркера реплики о перемене (#6101), у которого своей рамки нет.
+        self._last_camera = ''
         self._log_fn = log_fn
+        # Эталон по лучшему кадру трека, а не по кадру порога Встречи (issue #5802).
+        self._refiner = TrackRefiner(
+            self._tracker, refine_for(store, refine_templates),
+            resnap=resnap_for(store, refine_templates, self._store_snapshots), log_fn=self._log,
+        )
 
         # Кадры окна фразы и счёт подтверждений «голос — лицо» (issue #4357): одно лицо в ПОСЛЕДНЕМ кадре
         # отдало имя Дэнчика фото на кресле, доказательство теперь копит face_voice_binding.
@@ -372,6 +412,8 @@ class FaceRecognizer:
         #: Лица у края кадра, спасённые воротами по точкам (issue #4544): bbox+запас
         #: вылез за кадр, но все 5 точек внутри — глаза на месте. Не отказ.
         self._crop_kept_by_landmarks = 0
+        #: Что ворота качества измерили у последнего годного и последнего отброшенного кропа (``face_quality``).
+        self._crop_samples = CropSamples()
         self._crop_rejected_by_reason: Dict[str, int] = {
             'dark': 0,      # средняя яркость ниже min_crop_mean (issue #2749)
             'flat': 0,      # контраст p95-p5 ниже min_crop_contrast (issue #2749)
@@ -428,6 +470,7 @@ class FaceRecognizer:
             ``attributes_json`` заполнены там, где узнавание получилось.
         """
         ts = time.monotonic() if now is None else float(now)
+        remarks, self._last_camera = remark_events(self._namer, detections, self._last_camera)
 
         if not detections or image is None or self._embedder is None:
             # Нет кадра или узнавание выключено — треки всё равно надо
@@ -435,7 +478,7 @@ class FaceRecognizer:
             # и следующая Встреча не поднимется.
             self._tracker.expire(ts)
             self._binding.note_frame(ts, [])
-            return detections
+            return _with_remarks(detections, remarks)
 
         frame_h, frame_w = int(image.shape[0]), int(image.shape[1])
 
@@ -454,7 +497,7 @@ class FaceRecognizer:
         )
 
         # 1. Кто в кадре — на каждом кадре, только чтение.
-        person_ids = self._annotate_identities(detections, embeddings)
+        person_ids = self._annotate_identities(detections, embeddings, frame_w, frame_h)
         self._binding.note_frame(ts, person_ids, [
             fvb.mouth_ratio(det.get('landmarks'), frame_w, frame_h) for det in detections
         ])
@@ -465,9 +508,11 @@ class FaceRecognizer:
         self._tracker.expire(ts)
         for encounter in promoted:
             self._on_encounter(encounter, detections, snapshot_crops)
+        # 3. У кого лучший кадр трека стал заметно лучше записанного - уточнить эталон (issue #5802).
+        self._refiner.step()
         _stamp_track_ids(detections, observations)
 
-        return detections
+        return _with_remarks(detections, remarks)
 
     # ------------------------------------------------------------------
     # Шаги конвейера
@@ -558,7 +603,10 @@ class FaceRecognizer:
                 snapshot_crops.append(None)
                 continue
 
-            reason = self._pixel_quality_reject_reason(snap)
+            landmarks = detections[idx].get('landmarks')
+            # Кроп, отбитый одной резкостью, - второй взгляд по «детали» выровненного входа (#5828 шаг 4).
+            reason = _second_look(self._crop_samples, self._pixel_quality_reject_reason(snap), image, landmarks,
+                                  self._min_detail)
             if reason is not None:
                 # Ворота качества (issue #2749/#2774): кроп живой, но
                 # почти чёрный/плоский/смазанный — не эмбеддим и не
@@ -570,8 +618,9 @@ class FaceRecognizer:
                 continue
 
             snapshot_crops.append(snap)
-            landmarks = detections[idx].get('landmarks')
-            embed_crops.append(self._align_or_fallback(image, landmarks, snap))
+            embed = self._align_or_fallback(image, landmarks, snap)
+            _passed_detail(self._crop_samples, embed, snap)
+            embed_crops.append(embed)
 
         return embed_crops, snapshot_crops, face_px_list
 
@@ -626,13 +675,12 @@ class FaceRecognizer:
         if metrics is None:
             return None
         mean, contrast = metrics
-        if mean < self._min_crop_mean:
-            return 'dark'
-        if contrast < self._min_crop_contrast:
-            return 'flat'
-        if sharpness(crop) < self._min_sharpness:
-            return 'blurry'
-        return None
+        # Сами проверки - ``face_quality.judge`` (тот же порядок: темно -> плоско -> смазано); ``sharpness``
+        # берётся из этого модуля в момент вызова. Что ворота измерили, уходит в сводку ноды.
+        sample = judge(crop, mean, contrast, self._min_crop_mean, self._min_crop_contrast, self._min_sharpness,
+                       sharpness)
+        self._crop_samples.note(sample)
+        return sample.reason
 
     def _align_or_fallback(
         self,
@@ -748,11 +796,15 @@ class FaceRecognizer:
         self,
         detections: List[Dict[str, Any]],
         embeddings: List[Any],
+        frame_w: int = 0,
+        frame_h: int = 0,
     ) -> List[Optional[str]]:
         """Заполнить ``embedding_id``/``display_name`` — только чтение.
 
         Хранилище здесь НЕ пишет: запись — событие уровня Встречи
-        (ADR-0123 §3), а не кадра.
+        (ADR-0123 §3), а не кадра. Лицо не анфас называем только при сходстве
+        от ``face_frontality.MIN_NONFRONTAL_SIMILARITY`` (#5803: профиль чужого
+        человека совпал с профильными векторами знакомого на 0,64).
         """
         person_ids: List[Optional[str]] = []
         for idx, det in enumerate(detections):
@@ -761,7 +813,7 @@ class FaceRecognizer:
                 person_ids.append(None)
                 continue
             try:
-                match = self._store.identify(emb)
+                match = frame_identity(self._store.identify(emb), det.get('landmarks'), frame_w, frame_h)
             except Exception as exc:  # noqa: BLE001
                 self._log('warn', f'FaceStore.identify failed: {exc!r}')
                 person_ids.append(None)
@@ -821,6 +873,7 @@ class FaceRecognizer:
 
         # Новой записи — кличка сразу (ADR-0164 В2); известной — её кличка. Ошибки ловит сам неймер.
         epithet = self._namer.on_encounter(match, encounter, snapshot)
+        self._refiner.started(encounter, match)
         if match.is_new:
             self._new_people_total += 1
         else:
@@ -880,7 +933,7 @@ class FaceRecognizer:
 
         Маркер едет в ``attributes_json`` — отдельного топика и msg под
         Встречу нет и не будет (ADR-0105: «ни ноды, ни msg, ни топика»).
-        Потребитель (``dialogue_node``) реагирует ИМЕННО на маркер, а не
+        Потребитель (``dialog_node``) реагирует ИМЕННО на маркер, а не
         на каждое ``event_type="face"``, иначе робот поздоровается пять
         раз в секунду.
         """
@@ -902,6 +955,9 @@ class FaceRecognizer:
                 'privacy_mode': getattr(self._store, 'mode', ''),
                 # ADR-0164 §4.1: кличка — метка для рассказа о человеке другим, не обращение к нему.
                 'epithet': epithet,
+                # Приметы записи (раздел «внешность» описания персонажа) — чтобы описать человека без имени
+                # (слово владельца 18.12.2026); описаны до этой Встречи, новая кличка их обновит позже.
+                **look_fields_of(self._store, match.person_id),
             },
             ensure_ascii=False,
         )
@@ -1030,17 +1086,50 @@ class FaceRecognizer:
             # Issue #2774 — разбивка причин, тем же аргументом, что и
             # voice_merge_skip_* выше: «отклонено=N» не говорит, ПОЧЕМУ.
             'crop_rejected_by_reason': dict(self._crop_rejected_by_reason),
+            # Issue #5828 шаг 4 — отбитые резкостью, но годные по «детали» выровненного входа.
+            'crop_rescued_by_detail': self._crop_samples.rescued_total,
             # Issue #4544 — лица у края кадра, пропущенные по точкам (глаза в кадре).
             'crop_kept_by_landmarks': self._crop_kept_by_landmarks,
+            # Измеренные яркость, контраст и резкость последнего годного и последнего отброшенного кропа.
+            'crop_samples': self._crop_samples.view(),
             # Issue #2773 — как часто эмбеддер получил выровненный по
             # landmarks вход против фолбека на crop_face.
             'align_used_total': self._align_used_total,
             'align_fallback_total': self._align_fallback_total,
+            # Issue #5802 — эталоны, уточнённые лучшим кадром трека, и отказы хранилища.
+            **self._refiner.stats(),
             'active_tracks': self._tracker.active_track_count(),
             'store': store_stats,
             # ADR-0164 этап 6: клички новых лиц — словарные, по внешности, отказы и пропуски.
             'epithet': self._namer.stats(),
         }
+
+
+def _passed_detail(samples: CropSamples, embed_crop: Any, snapshot_crop: Any) -> None:
+    """Кроп годный: «деталь» его выровненного входа сети - в выборку сводки (#5828, только измерение).
+    Выравнивания не было (вход сети - тот же прямоугольный кроп, что в снимке) - мерить нечего."""
+    measure_detail(samples, PASSED, None if embed_crop is snapshot_crop else embed_crop, aligned_detail)
+
+
+def _second_look(samples: CropSamples, reason: Optional[str], image: Any, landmarks: Any,
+                 min_detail: float) -> Optional[str]:
+    """Кроп, отбитый резкостью, - второй взгляд по «детали» его выровненного входа сети (#5828 шаг 4): «деталь» не
+    ниже ``min_detail`` - кроп годный (:meth:`CropSamples.rescue`: отметка в сводке и счётчик), иначе отказ
+    остаётся. Мера уходит в выборку сводки в любом случае. Отказ по яркости и контрасту не смотрится (до резкости
+    дело не дошло), без точек лица выравнивать нечем, ``min_detail`` 0 - второго взгляда нет. Битые точки лица кадр
+    не роняют: остаётся решение ворот. Спасённый кроп путь годного выравнивает заново (редко, кроп 112x112)."""
+    if reason != 'blurry' or landmarks is None or align_face is None:
+        return reason
+    try:
+        aligned = align_face(image, landmarks)
+    except Exception:  # noqa: BLE001 - битые точки лица: без меры, ворота уже решили
+        return reason
+    measured = None if aligned is None else aligned_detail(aligned)
+    samples.detail(reason, measured)
+    if min_detail <= 0 or measured is None or measured[0] < min_detail:
+        return reason
+    samples.rescue(reason)
+    return None
 
 
 def _json_with_track(raw: Any, track_id: int) -> Optional[str]:

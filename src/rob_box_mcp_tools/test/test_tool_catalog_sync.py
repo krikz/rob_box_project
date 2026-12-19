@@ -42,6 +42,11 @@ ENGINE_TOOLS = TOOLS_DIR.parent / "engine" / "engine_tools.py"
 #: должна (ADR-0051 §6, #2001/#2113).
 _TARS_ONLY_HIDDEN_TOOLS: frozenset[str] = frozenset({"show_metrics"})
 
+#: Тулы, которых ядро диалога ещё не знает (класс действия, владелец, фразы исхода - пин rob_box_dialog_core):
+#: зарегистрированы на mcp_server и исполняются по /mcp/execute (стенд HIL), личности скрыты ``llm_visible=False``
+#: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``.
+_AWAITING_CORE_TOOLS: frozenset[str] = frozenset()  # face_group (#6270) открыт с ядром 0.7.169, observe - 0.7.133
+
 pytestmark = pytest.mark.skipif(
     not GENERATOR.exists() or not MCP_SERVER.exists(),
     reason="running outside a source checkout (installed package): sources unavailable",
@@ -73,19 +78,36 @@ def generator():
 
 
 def test_tool_catalog_is_current(generator) -> None:
-    """``_tool_catalog_data.py`` must match what the tool classes declare.
+    """The product catalog (``docker/sound/config/tool_catalog.json``) must match what the tool classes declare.
 
     This is what makes the tool class the single source of truth: change a
     description, a parameter or an enum and this test fails until the
     catalog is regenerated, so the LLM-facing schema can never quietly fall
-    behind the code that executes it.
+    behind the code that executes it. Compared byte for byte: a CRLF file from a
+    Windows checkout would ship to ``/config`` as is.
     """
     rendered = generator.render(generator.extract_tools())
-    committed = generator.OUT_FILE.read_text(encoding="utf-8")
+    committed = generator.OUT_FILE.read_bytes().decode("utf-8")
     assert committed == rendered, (
-        "src/rob_box_core/rob_box_core/_tool_catalog_data.py is stale — "
+        "docker/sound/config/tool_catalog.json is stale — "
         "run `python tools/gen_tool_catalog.py` and commit the result"
     )
+
+
+def test_tests_check_the_product_catalog_not_the_package_one(generator) -> None:
+    """Каталог тулов - данные продукта (#4932 шаг 3): тесты робота смотрят в тот же файл, что хосты на роботе.
+
+    conftest ставит env ``ROB_BOX_TOOL_CATALOG`` на файл чекаута, ядро читает его на импорте. Без этого сверки ниже
+    сравнивали бы классы тулов с каталогом пакета пина - старым до следующего релиза ядра.
+    """
+    from rob_box_core import tool_catalog
+
+    assert tool_catalog.CATALOG_FORMAT == generator.CATALOG_FORMAT
+    assert tool_catalog.CATALOG_SOURCE != tool_catalog.PACKAGE_SOURCE, (
+        f"каталог взят из пакета ядра, а не из {generator.OUT_FILE}: env {tool_catalog.CATALOG_ENV} не задан"
+    )
+    assert pathlib.Path(tool_catalog.CATALOG_SOURCE).resolve() == generator.OUT_FILE.resolve()
+    assert tool_catalog.load_catalog_file(generator.OUT_FILE)
 
 
 # ---------------------------------------------------------------------------
@@ -248,13 +270,13 @@ def test_say_is_operator_visible_and_hidden_from_personality(catalog) -> None:
 
 
 def test_telegram_visible_tools_are_registered_and_hidden_from_personality(catalog) -> None:
-    """telegram_visible (``say_aloud``, PR-12b; пульт по лицам, #4469) - «чат-только»: зарегистрирован на сервере,
-    личности не виден."""
+    """telegram_visible (``say_aloud``, PR-12b; пульт по лицам, #4469; задание личности из чата, 17.12.2026) - «чат»:
+    зарегистрирован на сервере, личности не виден."""
     chat_only = {entry.name for entry in catalog if entry.telegram_visible}
     assert chat_only == {
         "say_aloud", "people_list", "person_photo", "name_person", "find_similar", "merge_people",
         "read_logs", "ros2_node_status", "container_status", "show_metrics", "ros_list", "topic_echo", "topic_stats",
-        "topic_publish", "vesc_telemetry"}
+        "topic_publish", "vesc_telemetry", "personality_task"}
     assert chat_only <= _registered_tool_names()
     assert not [entry.name for entry in catalog if entry.telegram_visible and entry.llm_visible]
 
@@ -277,7 +299,7 @@ def test_registered_tools_are_not_hidden_from_the_llm(catalog) -> None:
         if not by_name[name].llm_visible
         and not by_name[name].operator_visible
         and not by_name[name].telegram_visible
-        and name not in _TARS_ONLY_HIDDEN_TOOLS
+        and name not in _TARS_ONLY_HIDDEN_TOOLS | _AWAITING_CORE_TOOLS
     )
     assert not hidden, (
         "registered tools hidden from the LLM without an explicit reason: "

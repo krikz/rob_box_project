@@ -11,6 +11,9 @@ dialog_node:
     # Профиль продукта робота (ADR-0167 Ш1б): docker/sound/config/assistant.yaml → вейки wake_words.yaml и персона
     # persona.txt рядом; промпт Личности - основа ядра (rob_box_dialog.prompts) с этой персоной, файла промпта нет.
     profile_path: "/config/assistant.yaml"
+    # Каталог файлов режима «отвечай звуками» (ADR-0175 §1.2). На роботе живой yaml
+    # (docker/sound/config/voice_assistant/) указывает на /ws/sound_pack/sound_answer.
+    sound_answer_clip_dir: ""
     temperature: 0.0
     max_tokens: 0
     # Телеграм-агент (ADR-0150 §9.2, PR-12a #3706): своя цепочка и персона чата; бывшие мёртвые llm_* из
@@ -25,8 +28,13 @@ dialog_node:
     sqlite_db_path: /data/harness_voice.db
     # Стартовая фраза (#1003, перенос v1 #3912): через N с после старта, если робот не занят; 0 — выключено.
     # Пустой startup_greeting_text — случайная из phrases/ru.yaml startup.greeting.
+    # Тихий старт (#5725): пока жива отметка /data/quiet_start.json (срок и загрузка платы; пишет выкатка), на этот
+    # старт молчат и оба сигнала, и фраза, а знакомого по лицу робот не приветствует. Правило — core/quiet_start.py.
     startup_greeting_sec: 12.0
     startup_greeting_text: ""
+    # Память встреч лицом: когда робот видел знакомых (время стены). Переживает перезапуск контейнера — иначе
+    # каждый перезапуск давал знакомому «Сколько лет, сколько зим» (15.12.2026: Денчику 4 раза за день).
+    meeting_seen_file: /data/meeting_seen.json
     # e2e: текст ходов пишется только при непустом пути ВНЕ /data (ставит харнесс через ros2 param set; #3904 —
     # отдельного e2e_mode у dialog_node нет, режим e2e робота один: /speaker_id_node e2e_mode).
     e2e_db_path: ""

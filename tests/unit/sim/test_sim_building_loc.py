@@ -126,8 +126,13 @@ def test_evaluate_blocks():
     lines, samples = synthetic_run()
     events, goals = br.parse_events(lines), br.parse_goal_ends(lines)
     v = {x.block: x for x in br.evaluate(events, goals, samples)}
-    assert list(v) == ["map", "registry", "route", "drift", "restart", "global_loc", "similar", "kidnap", "voice"]
+    assert list(v) == [
+        "map", "map_drift", "map_cover", "registry", "route", "drift", "restart", "global_loc", "similar", "kidnap",
+        "voice",
+    ]  # fmt: skip
     assert v["map"].status == br.PASS
+    assert v["map_drift"].status == br.PASS and "макс 0.0 м" in v["map_drift"].line()
+    assert v["map_cover"].status == br.NOT_TRIGGERED  # снимка карты в синтетике нет — «не проверено», не PASS
     assert v["registry"].status == br.NOT_TRIGGERED
     assert v["route"].status == br.FAIL and "FALSE_SUCCESS: room_201" in v["route"].line()
     assert v["drift"].status == br.PASS and "макс 0.3 м" in v["drift"].line()
@@ -136,6 +141,25 @@ def test_evaluate_blocks():
     assert v["kidnap"].status == br.FAIL and "kidnap_similar: WRONG" in v["kidnap"].line()
     assert v["voice"].status == br.PASS
     assert v["similar"].status == br.PASS  # телепорт и рестарт не скачки
+
+
+def test_start_without_teleport_is_not_counted_as_found():
+    """Шаг teleport упал — робота не переносили, искать ему было нечего. Блок loc 09.12 записал такому старту
+    «FOUND … затем library:ARRIVED»: честный итог — отрезок не проверен, блок не PASS."""
+    lines, samples = synthetic_run()
+    no_teleport = [x for x in lines if not ("TELEPORT" in x and "x=40.000" in x)]
+    assert len(no_teleport) == len(lines) - 1
+    v = {x.block: x for x in br.evaluate(br.parse_events(no_teleport), br.parse_goal_ends(no_teleport), samples)}
+    assert v["global_loc"].status == br.FAIL
+    assert "нашёл себя 0/1" in v["global_loc"].line()
+    assert "start_1 @(40.000,0.000) похожее: NO_TELEPORT" in v["global_loc"].line()
+    assert "FOUND" not in v["global_loc"].line()
+    # телепорт был, но не удался (ok=0) — то же самое
+    failed = [x.replace("ok=1", "ok=0") if ("TELEPORT" in x and "x=40.000" in x) else x for x in lines]
+    v = {x.block: x for x in br.evaluate(br.parse_events(failed), br.parse_goal_ends(failed), samples)}
+    assert "start_1 @(40.000,0.000) похожее: NO_TELEPORT" in v["global_loc"].line()
+    # рестарту на месте телепорт не нужен
+    assert v["restart"].status == br.PASS
 
 
 def write_run(tmp_path: Path):
@@ -170,7 +194,7 @@ def test_report_script_writes_verdicts_md_and_gif(tmp_path):
     assert rep.main([str(out), "--frames", "3"]) == 0
     verdicts = (out / "verdicts.txt").read_text(encoding="utf-8").splitlines()
     assert verdicts[0].startswith("VERDICT - preflight PASS")  # предусловия сохранены
-    assert sum(x.startswith("VERDICT #4468 ") for x in verdicts) == 9
+    assert sum(x.startswith("VERDICT #4468 ") for x in verdicts) == 11
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "| start_1 | start |" in md
     gifs = sorted(p.name for p in (out / "anim").glob("*.gif"))
@@ -178,3 +202,25 @@ def test_report_script_writes_verdicts_md_and_gif(tmp_path):
         f"{n}.gif" for n in ("map", "restart_after_map", "route", "start_1", "kidnap_similar", "voice_1")
     )
     assert all((out / "anim" / g).stat().st_size > 0 for g in gifs)
+
+
+def restart_run(*ready_events):
+    """Один отрезок рестарта: событие шага wait_loc (или без него) и оценка, совпадающая с истиной."""
+    lines = [
+        ev("SEG_START", 30.0, name="restart_here", kind="restart"),
+        ev("MARK", 35.0, name="restart_end"),
+        *ready_events,
+        ev("SEG_END", 200.0, name="restart_here"),
+    ]
+    events = br.parse_events(x + "\n" for x in lines)
+    return br.fix_verdict("restart", br.segments(events, []), line_samples(30, 200, 5.6, 5.6))
+
+
+def test_restart_verdict_tells_when_rtabmap_gave_its_first_update():
+    """Шаг wait_loc пишет ``LOC_READY``: вердикт называет, через сколько секунд после рестарта rtabmap ожил."""
+    ready = restart_run(ev("LOC_READY", 41.5, ok=1, wait_s=5.2))
+    assert ready.status == br.PASS and "rtabmap_ready_s=6.5" in ready.line()
+    silent = restart_run(ev("LOC_READY", 155.0, ok=0, wait_s=119.6))
+    assert "rtabmap не дал обновления за 120 с" in silent.line()
+    # прогоны до шага wait_loc: события нет — в вердикте о готовности ни слова
+    assert "rtabmap" not in restart_run().line()

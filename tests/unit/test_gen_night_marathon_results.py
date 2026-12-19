@@ -23,6 +23,8 @@ from typing import Any, Dict, List
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "e2e"))
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci" / "e2e"))
@@ -149,7 +151,10 @@ def test_every_music_action_step_has_a_result_marker():
     for label in ACTION_LABELS:
         step = steps[label]
         pats = step["patterns"]
-        assert any(p.startswith("✅ Инструмент ") and p.endswith(" выполнен успешно") for p in pats), label
+        # n702 (#5092): фоновый заказ ещё не исполнен — маркер «принят, готовится», не «выполнен успешно»
+        done = any(p.startswith("✅ Инструмент ") and p.endswith(" выполнен успешно") for p in pats)
+        accepted = any(p.startswith("⏳ Инструмент ") and "принят, готовится" in p for p in pats)
+        assert done or accepted, label
         # n709 (#4020, марафон-6): ход законно закрыт фразой кода (`code_closes`) -- конец хода `finished|done`
         assert gen.TURN_DONE in pats or gen.TURN_WITH_LLM in pats or gen.TURN_CLOSED_BY_CODE in pats, label
         assert gen.TURN_TIMEOUT in step["acceptance"]["must_not_call"], label
@@ -527,8 +532,6 @@ def test_n811_stops_speech_and_keeps_music():
 
 
 @pytest.mark.parametrize("label,ok,bad", [
-    ("n409_speed_down", [_param("minimax_speed", "0.8")], [_param("minimax_speed", "1.2"),
-                                                           "✅ Инструмент set_speed выполнен успешно"]),
     ("n411_pitch_bass", [_param("pitch_shift", "0.8")], [_param("pitch_shift", "1.2"),
                                                          "✅ Инструмент set_pitch выполнен успешно"]),
 ])
@@ -538,6 +541,22 @@ def test_prosody_steps_judge_the_effect_not_the_call(label, ok, bad):
         assert _verdict(label, "\n".join([line, DONE]))["pass"], (label, line)
     for line in bad:
         assert not _verdict(label, "\n".join([line, DONE]))["pass"], (label, line)
+
+
+def test_n409_needs_the_effect_and_a_real_set_speed_call():
+    """#4039: ось ниже нормы, не имя тула. #5007 (run 44890078495): actions=[] и «говорю медленнее» прошли приёмку,
+    потому что expected_tool_calls был пуст -- паттерн поймал PATTERN_MISS, acceptance сказал «all checks passed».
+    Теперь нужны оба: ось ниже нормы И маркер реального вызова set_speed (имя в списке тулов хода вызовом не считается)."""
+    axis = _param("minimax_speed", "0.8")
+    called = "✅ Инструмент set_speed выполнен успешно"
+    assert _verdict("n409_speed_down", "\n".join([axis, called, DONE]))["pass"]
+    for bad in (
+        "\n".join([axis, DONE]),                                          # эффект есть, вызова нет
+        "\n".join([called, DONE]),                                        # вызов есть, оси ниже нормы нет
+        "\n".join([_param("minimax_speed", "1.2"), called, DONE]),        # ось не ниже нормы (#4039)
+        "\n".join([axis, "tools(3): set_speed, set_pitch, set_volume", DONE]),  # имя в списке тулов - не вызов
+    ):
+        assert not _verdict("n409_speed_down", bad)["pass"], bad
 
 
 def _speed_said(provider: str, param: str, said: str) -> str:
@@ -655,6 +674,24 @@ def test_no_song_rule_marks_the_steps_about_this_runs_song_and_n710_ask_binds_tr
         assert not re.search(gen.NO_SONG_LOG, fine), fine
 
 
+def test_n702_does_not_pass_an_order_that_never_became_a_song():
+    """#5092: «выполнен успешно» про фоновый заказ — не PASS. PASS — «принят, готовится»; песни при этом нет."""
+    step = _steps()["n702_generate_raccoon"]
+    assert gen.tool_accepted("generate_music") in step["patterns"]
+    assert gen.tool_done("generate_music") not in step["patterns"]
+    route = ("🎚️ [source] asked=[generated,vocal,robot_voice] genre=— кандидаты=['generate:robot_song:V6'] → "
+             "generate:robot_song:V6 (code) gen=ok")
+    asked = "📥 Запрос выполнения: generate_music с параметрами {}"
+    accepted = "\n".join([route, asked, "⏳ Инструмент generate_music принят, готовится: song",
+                          TURN_LINE % ("done", "finished")])
+    assert _verdict("n702_generate_raccoon", accepted)["pass"]
+    # акт 7 марафона №3: тул сказал «успех», через 14 мс студия отвергла текст, песни нет
+    lied = "\n".join([route, asked, "✅ Инструмент generate_music выполнен успешно",
+                      "🎤 [song] не вышло: lyrics: строк мало: нужно от 6, есть 1",
+                      TURN_LINE % ("done", "finished")])
+    assert not _verdict("n702_generate_raccoon", lied)["pass"]
+
+
 def test_n702_asks_the_generate_robot_song_cell_of_the_fork_not_a_live_performance():
     """Вилка Шифу 27.10 (#4070/#4079): «сгенерируй песню своим голосом» -- generate:robot_song; пение вживую -- ошибка."""
     step = _steps()["n702_generate_raccoon"]
@@ -662,7 +699,8 @@ def test_n702_asks_the_generate_robot_song_cell_of_the_fork_not_a_live_performan
     assert gen.ROUTE_GENERATE_ROBOT_SONG in step["patterns"]
     assert gen.PERFORM_STARTED_MARK in step["acceptance"]["must_not_call"]
     ok = "\n".join(["🎚️ [source] asked=[generated,vocal,robot_voice] genre=— кандидаты=['generate:robot_song:V6'] → "
-                    "generate:robot_song:V6 (code) gen=ok", "✅ Инструмент generate_music выполнен успешно", DONE])
+                    "generate:robot_song:V6 (code) gen=ok", "📥 Запрос выполнения: generate_music с параметрами {}",
+                    "⏳ Инструмент generate_music принят, готовится: song", DONE])
     assert _verdict("n702_generate_raccoon", ok)["pass"]
     live = "\n".join(["🎚️ [source] пение song слова=— кандидаты=[live:song] → live:song (code)",
                       "🧭 [turn-v2] выступление старт kind=song backing=none segments=3", DONE])
@@ -700,7 +738,8 @@ def test_delete_markers_are_lines_of_the_container_log_not_python_info_logger():
 
 
 def _src(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    """Исходник по пути от корня репо; код ядра - из пакета по пину (#4932): им робот и говорит."""
+    return core_source(rel).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("rel,fragment", [
@@ -731,8 +770,9 @@ def _src(rel: str) -> str:
     ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/player_owner.py", 'f"🎵 [music] stop track_id={last} reason={reason}"'),
     ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/gen/cover.py", 'f"🎼 [cover] баланс KIE: {value if value is not None'),
     ("src/rob_box_mcp_tools/rob_box_mcp_tools/base.py", 'self.node.get_logger().info(f"[{self.name}] {message}")'),
-    ("src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py",
-     'f"❌ Инструмент {tool_name} завершился с ошибкой: {result.error}"'),
+    # #5092: строку исхода строит tool_outcome.tool_outcome_line, mcp_server только печатает её
+    ("src/rob_box_mcp_tools/rob_box_mcp_tools/tool_outcome.py",
+     'return f"❌ Инструмент {tool_name} завершился с ошибкой: {error}"'),
     # #4062: текст вопроса - одна фраза каталога (её берут и тул через media_phrases, и диалог v2 по причине)
     ("src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml",
      'music.library_fail.needs_confirmation: ["Удалить {name}? Скажи «да, удаляй»."]'),

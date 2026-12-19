@@ -1,7 +1,7 @@
 // Указатель мостика: луч → наведение, клик, перетаскивание.
 //
 // Один слой на всех потребителей (B2 в аудите фич): панели тянутся и
-// переключаются, панель режимов супервизора нажимается, по карте
+// переключаются, кнопки пультов нажимаются, по карте
 // кликается цель навигации. Поэтому здесь нет ничего про панели —
 // только «луч попал в объект X», «нажали», «тянут», «отпустили».
 //
@@ -26,8 +26,13 @@ import {
 export interface PointerTarget {
   id: string;
   object: THREE.Object3D;
-  /** Можно ли тащить. Кнопки панели режимов — нет, видео-панели — да. */
+  /** Можно ли тащить. Кнопки пультов — нет, видео-панели — да. */
   draggable?: boolean;
+  /**
+   * Нижний предел высоты при перетаскивании, м над полом. По умолчанию
+   * PANEL_MIN_Y (видеопанели); пульт стоит ниже и задаёт свой.
+   */
+  minY?: number;
   /**
    * Всплывающее меню (выбор стрима, TTS picker). Пока такая цель
    * зарегистрирована и видна, попадание в неё выигрывает у любых
@@ -109,8 +114,10 @@ export class PointerSystem {
   private dragging = false;
   private resizing = false;
   private dragRadius = 2;
+  private dragMinY: number | undefined = undefined;
   private wasPressed = false;
   private lastHit: PointerHit = { id: null, distanceM: null, point: null, pressed: false };
+  private worldPosition = new THREE.Vector3();
 
   constructor(opts: PointerSystemOptions = {}) {
     this.center = opts.center ?? DEFAULT_CENTER;
@@ -187,10 +194,19 @@ export class PointerSystem {
     this.wasPressed = ray.pressed;
 
     if (justPressed && hitId) {
+      const pressed = this.targets.find((t) => t.id === hitId);
       this.pressedId = hitId;
-      this.pressOrigin = this.rayPoint(ray);
-      this.pressCorner = pick?.corner ?? null;
+      // Угол — ручка изменения размера только у того, что можно двигать
+      // (видеопанели). У кнопки угол — часть кнопки: раньше нажатие в угол
+      // (12 % × 12 % с каждого края) уходило в «resize» и клик пропадал.
+      this.pressCorner = pressed?.draggable ? (pick?.corner ?? null) : null;
+      // Радиус и предел высоты — до первой точки на сфере: порог «клик или
+      // драг» считается по той же сфере, по которой потом поедет цель.
+      // Раньше первая точка бралась на сфере прошлого захвата, и нажатие на
+      // панель с другим радиусом сразу считалось перетаскиванием.
       this.dragRadius = this.radiusOf(hitId);
+      this.dragMinY = pressed?.minY;
+      this.pressOrigin = this.rayPoint(ray);
       // Угловой «зажим» начинается сразу как resize (без CLICK_SLOP_M):
       // оператор целился в угол, ждать порог — только мешать.
       if (this.pressCorner !== null) {
@@ -213,10 +229,7 @@ export class PointerSystem {
         this.handlers.onDragStart?.(this.pressedId);
       }
       if (this.dragging) {
-        this.handlers.onDrag?.(
-          this.pressedId,
-          dragTargetPosition(ray.origin, ray.direction, this.center, this.dragRadius)
-        );
+        this.handlers.onDrag?.(this.pressedId, point);
       }
       return;
     }
@@ -242,8 +255,8 @@ export class PointerSystem {
     // по дистанции (равной или меньшей) и клик прокликивается в панель.
     for (const modalOnly of [true, false]) {
       for (const hit of hits) {
-        // Raycaster three.js видимость не проверяет: скрытая панель (M —
-        // режимы, P — потоки) иначе ловила бы луч невидимыми кнопками.
+        // Raycaster three.js видимость не проверяет: скрытая панель (P —
+        // потоки, «СКРЫТЬ» на пульте) иначе ловила бы луч невидимыми кнопками.
         if (!visibleInTree(hit.object)) continue;
         const id = this.ownerOf(hit.object);
         if (!id) continue;
@@ -284,7 +297,10 @@ export class PointerSystem {
   private radiusOf(id: string): number {
     const target = this.targets.find((t) => t.id === id);
     if (!target) return 2;
-    const p = target.object.position;
+    // Мировая позиция, а не `object.position`: пульты стоят в группе,
+    // которая ездит по высоте за глазами оператора (console_layout.ts), и
+    // локальная позиция дала бы радиус от другой точки.
+    const p = target.object.getWorldPosition(this.worldPosition);
     return length({
       x: p.x - this.center.x,
       y: p.y - this.center.y,
@@ -294,7 +310,7 @@ export class PointerSystem {
 
   /** Точка на сфере, куда сейчас светит луч — база для клик/драг порога. */
   private rayPoint(ray: PointerRay): Vec3 {
-    return dragTargetPosition(ray.origin, ray.direction, this.center, this.dragRadius);
+    return dragTargetPosition(ray.origin, ray.direction, this.center, this.dragRadius, this.dragMinY);
   }
 
   private finishPress(hitId: string | null): void {

@@ -74,9 +74,6 @@ Animation and graphics tools
 
 # Validate configuration
 ./scripts/testing/validate_dockerfiles.sh
-
-# Start robot GUI
-./scripts/utils/start_robot_gui.sh
 ```
 
 ## 📚 Related Documentation

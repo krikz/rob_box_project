@@ -1,0 +1,23 @@
+# Журналы контейнеров после обрыва питания (issue #5384).
+#
+# Обрыв питания оставляет в конце json-журнала контейнера нули или оборванную запись; dockerd после
+# включения дописывает строки следом, и `docker logs` на этом месте молча останавливается: чтение целиком
+# и `--since` видят только то, что было до выключения. Скрипт до старта docker обрезает повреждённый хвост
+# до последней целой записи. Чинится только текущий файл контейнера (`<id>-json.log`): обрыв бьёт по нему.
+# Архивные файлы ротации (`-json.log.1` … `.3`) и повреждения из прошлого в глубине файла не трогаются —
+# они уходят с пересозданием контейнера. Подробности — в /usr/local/sbin/robbox-docker-log-repair
+# (host/common/docker-logs/robbox-docker-log-repair.py).
+[Unit]
+Description=ROBBOX: repair container logs torn by a power cut (issue 5384)
+After=local-fs.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/robbox-docker-log-repair
+# Порядок без зависимости: сбой или срок починки старту docker не мешают.
+TimeoutStartSec=60
+
+[Install]
+# Перед каждым стартом docker, не только при загрузке: после остановки dockerd журналы никто не пишет.
+WantedBy=docker.service

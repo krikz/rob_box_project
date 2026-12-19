@@ -30,7 +30,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
 
 from rob_box_core import speech_client
 from rob_box_dialog import knowledge as kn
@@ -49,6 +49,9 @@ LOG_MARK = "💬 [tg-agent]"
 PROGRESS_KIND = "progress"
 #: ``DialogOutput.kind`` снимка лица для чата (#4469): ``text`` - JSON ``{"path", "caption"}``, файл читает бот Telegram.
 PHOTO_KIND = "photo"
+#: ``DialogOutput.kind`` ролика наблюдения для чата (rob_box_project#6158, бот - #6168 ``vector2``): ``text`` - JSON
+#: ``{"id", "caption"}``; ролик (mp4, нет - мозаику) бот берёт по ``id`` сервисом ``/perception/observe/clip``.
+VIDEO_KIND = "video"
 #: ``DialogOutput.channel_ref`` чата: ``telegram:<chat_id>``.
 CHANNEL_PREFIX = "telegram:"
 #: ``Send(channel_ref, text, speech_id)`` — публикация ``DialogOutput`` хостом; реплика героя (ADR-0160 §2.3) — с
@@ -166,6 +169,22 @@ def step_outcome(tool: str, status: str) -> Optional[str]:
     return phrases.text(key, step=step_label(tool).rstrip("…").rstrip())
 
 
+def observation_videos(results: Any) -> List[str]:
+    """Выводы ``kind=video`` по исполненным наблюдениям (``knowledge.OBSERVE_TOOL`` со своим ``id``,
+    rob_box_project#6158): подпись - вопрос и ответ словами («Курит ли человек? — да»,
+    ``knowledge.OBSERVE_ANSWER_WORDS``). Отказ и итог без ``id`` ролика не дают - об отказе говорит модель по данным."""
+    out: List[str] = []
+    for result in results if isinstance(results, (list, tuple)) else ():
+        if not isinstance(result, ActionResult) or result.tool != kn.OBSERVE_TOOL or result.status != "done":
+            continue
+        video_id = str(result.data.get("id") or "")
+        answer = kn.OBSERVE_ANSWER_WORDS.get(str(result.data.get("answer") or ""), "")
+        caption = " — ".join(part for part in (str(result.data.get("question") or "").strip(), answer) if part)
+        if video_id:
+            out.append(json.dumps({"id": video_id, "caption": caption}, ensure_ascii=False))
+    return out
+
+
 class ChatPorts:
     """Порты хода одного чата: LLM и исполнение — общие порты хоста (``base``), речь — текст в чат, действия на роботе
     — пульт хоста (``robot``): выступление и ответ лицом исполняет робот, в чат — фраза кода об исполнении.
@@ -208,6 +227,8 @@ class ChatPorts:
         results = await self._execute(actions, snapshot, turn_id)
         self._steps_finished(results)
         self._send_photos(results)
+        for payload in observation_videos(results):
+            self._send(self._ref, payload, uuid.uuid4().hex, kind=VIDEO_KIND)
         return results
 
     def _send_photos(self, results: Any) -> None:
@@ -371,6 +392,14 @@ class ChatTurns:
                 return said
         return ""
 
+    def action_ended(self, ref: str, status: str, reason: Optional[str] = None) -> bool:
+        """Действие на роботе, что шло по просьбе чата (клип Химеры), кончилось - событие его владельца с запросом
+        ``ref``: запись «идёт» закрывается в окне того чата, что его просил (``turn_log.action_ended``,
+        rob_box_project#5748). Просил не чат - ``False``."""
+        from rob_box_dialog.turn_log import action_ended  # noqa: PLC0415
+
+        return any([action_ended(engine.log, ref, status, reason) for engine in self._engaged()])
+
     def _engaged(self) -> list:
         """Движки чатов копией: ``set_music`` и ``performance_ended`` зовут ROS-колбэки музыки и ``block_end``, а
         :meth:`engine` добавляет чат из колбэка реплик — при многопоточном исполнителе обход самого словаря упал бы
@@ -422,4 +451,4 @@ class ChatTurns:
 
 
 __all__ = ["CHANNEL_PREFIX", "ChatPorts", "ChatTurns", "LOG_MARK", "Robot", "channel_ref", "chat_of", "face_words", "step_label", "step_outcome",
-           "perform_phrase", "quote", "robot_face", "show_phrase"]
+           "perform_phrase", "quote", "robot_face", "show_phrase", "VIDEO_KIND", "observation_videos"]

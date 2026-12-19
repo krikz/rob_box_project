@@ -15,8 +15,8 @@ MCP-подобная система инструментов для интегр
 **Решение**: Разбиение на модули <300 LOC с четким разделением ответственности
 
 **Документация**:
-- [Архитектура Vibe Coding](../../docs/development/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
-- [План рефакторинга MCP Tools](../../docs/development/REFACTORING_PLAN_MCP_TOOLS.md) - Детальный план
+- [Архитектура Vibe Coding](../../docs/development/archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
+- [План рефакторинга MCP Tools](../../docs/development/archive/REFACTORING_PLAN_MCP_TOOLS.md) - Детальный план
 - [Quick Reference для AI](../../docs/development/VIBE_CODING_QUICK_REF.md) - Быстрый справочник
 
 **Целевая структура**:
@@ -127,7 +127,7 @@ MCP Server автоматически:
 3. Слушает запросы на выполнение в `/mcp/execute`
 4. Публикует результаты в `/mcp/result`
 
-### Интеграция с dialogue_node
+### Интеграция с dialog_node
 
 Схемы инструментов LLM берёт **не из топика**, а из общего каталога
 `rob_box_core.tool_catalog`. Каталог генерируется из самих классов
@@ -140,7 +140,7 @@ from rob_box_core.tool_catalog import llm_visible_tools
 tools = [entry.to_openai_tool() for entry in llm_visible_tools()]
 ```
 
-`dialogue_node` делает это через
+`dialog_node` делает это через
 `rob_box_harness.core.tool_registry.ToolRegistry`, а вызовы отправляет в
 `/mcp/execute` через `LLMToolCallAdapter`:
 
@@ -252,6 +252,12 @@ self.registry.register(MyCustomTool(self))
 }
 ```
 
+Тул движения (ставит цель Nav2: `navigate_to_*`, `move_direction`, `approach_person`, `find_person`, `follow_*`) от
+скрипта (подпись `harness`: стенд HIL, e2e, живые проверки) при живой поездке голоса, ТАРС или агента Telegram
+получает отказ `data.reason = "motion_busy"` (кто едет и сколько) — чтобы скрипт не снял чужую цель (запись шлема
+18.12.2026, `motion_owner.py`). Осознанный перехват — `"takeover": true` на верхнем уровне запроса; `stop_navigation`
+проходит всегда.
+
 Формат ответа:
 ```json
 {
@@ -283,7 +289,7 @@ ros2 topic echo /mcp/result --once
 
 ## 🔗 Связанные компоненты
 
-- `rob_box_voice` - Голосовой ассистент (dialogue_node, command_node)
+- `rob_box_voice` - Голосовой ассистент (dialog_node, command_node)
 - `rob_box_perception` - Система восприятия (context_aggregator, reflection_node)
 - `nav2` - Навигационный стек
 - `rtabmap` - SLAM и картографирование

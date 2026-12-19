@@ -1,0 +1,18 @@
+# ros_gz_bridge потолочной камеры сима (#5877): только при sim.launch.py ceiling_camera:=true (в compose -
+# SIM_CEILING_CAMERA=true; тот же флаг включает сенсор ceiling_camera_sensor в rob_box.xacro).
+# Имена ROS - как у usb_cam робота (docker/vision/config/ceiling-camera/camera_params.yaml, пространство
+# /ceiling_camera): их читает кормушка меток ceiling_tag_feed (docker/vision/scripts/ceiling-camera/). В HIL кадр
+# уходит на Vision Pi: mono8 640x480 - 0.3 МБ на кадр, 5 Гц - 1.5 МБ/с по проводу стенда; JPEG здесь не нужен.
+# camera_info Gazebo Fortress публикует рядом с картинкой: <каталог топика>/camera_info.
+---
+- ros_topic_name: /ceiling_camera/image_raw
+  gz_topic_name: /ceiling_camera/image_raw
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: ignition.msgs.Image
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /ceiling_camera/camera_info
+  gz_topic_name: /ceiling_camera/camera_info
+  ros_type_name: sensor_msgs/msg/CameraInfo
+  gz_type_name: ignition.msgs.CameraInfo
+  direction: GZ_TO_ROS

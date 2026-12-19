@@ -23,6 +23,7 @@ from typing import Optional
 
 import grpc
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from audio_common_msgs.msg import AudioData
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -178,7 +179,7 @@ def _minimax_http_timeout():
     стадиями (pool + connect + write + read), поэтому предел сторожа считается от них (``STTNode._provider_policies``,
     ревью PR #4140): живой MiniMax отвечает ошибкой/таймаутом за 7-20 с и не «завис».
     """
-    from rob_box_voice.stt_providers.minimax_provider import DEFAULT_TIMEOUT  # noqa: PLC0415 - httpx лениво
+    from rob_box_llm.stt_providers.minimax_provider import DEFAULT_TIMEOUT  # noqa: PLC0415 - httpx лениво
 
     return DEFAULT_TIMEOUT
 
@@ -231,10 +232,10 @@ def _maybe_emit_tars_sample(
 # Issue #1160 — Prometheus metrics (этап 1 observability).
 # ``prometheus_client`` — optional dep; если её нет, всё превращается в
 # no-op и старт сервера тихо возвращает ``False``.
-# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing в __init__,
+# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing_logged в __init__,
 # ``start_span`` — span ``stt.recognize`` вокруг распознавания.
 from rob_box_voice.observability import (
-    init_tracing,
+    init_tracing_logged,
     is_metrics_enabled,
     record_stt_recognize,
     start_metrics_server,
@@ -304,11 +305,16 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 # Вейк-слова — одна таблица rob_box_dialog (ADR-0150 PR-1/PR-5): адресация решает address, своих копий нет.
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
-from rob_box_voice.core.dialogue_text import has_wake_word, strip_wake_word  # noqa: E402
+from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
+from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 
 
-def _run_recognition(node, audio_bytes: bytes, *, yandex_language=None, minimax_language=None, only=None):
-    """Прогон цепочки. Язык подменяется на вызов и возвращается."""
+def _run_recognition(
+    node, audio_bytes: bytes, *, yandex_language=None, minimax_language=None, only=None, fallback_on_empty=True
+):
+    """Прогон цепочки. Язык подменяется на вызов и возвращается. ``fallback_on_empty`` — звать ли фолбек после
+    пустого ответа провайдера (``stt_fallback.select_recognition``): микрофон диалога передаёт параметр ноды,
+    грип шлема (``grip_stt_language``) — прежнее поведение."""
     providers = node._build_provider_chain()
     if only is not None:
         allowed = set(only)
@@ -336,6 +342,7 @@ def _run_recognition(node, audio_bytes: bytes, *, yandex_language=None, minimax_
             dead_cache=node._provider_dead_cache,
             max_total_s=node.stt_phrase_budget_s,
             guard=node._hang_guard,
+            fallback_on_empty=fallback_on_empty,
         )
     finally:
         node.yandex_language = saved_yandex
@@ -370,7 +377,8 @@ def reask_for_rejected(admission: echo_window.Admission, reply_open: bool, text:
     Факт строит код, не LLM (ADR-0148) и не регекс по тексту STT. Окно приветствия — то же
     ``EchoWindow.reply_open`` (#4509). Голос в тишине вне окна и причина гейта ``short`` —
     реплика не принята. ``filler`` / ``foreign`` и шум окна молчат; ``REPLY_AFTER``
-    переспрашивает как раньше.
+    переспрашивает как раньше. Короткая латиница («Go.» от фолбека на звук без слов) —
+    ``foreign``: людей, что говорили не с роботом, он не переспрашивает (#5742).
     """
     if admission.verdict == echo_window.REPLY_AFTER:
         return True
@@ -403,6 +411,28 @@ def _handle_nonempty_rejected(node, admission: echo_window.Admission, text: str)
         node.get_logger().info("🔇 [issue 4695] Непустой rejected — не доказана адресованная речь, молчу")
 
 
+def _dialog_text(node, text: str, admission: echo_window.Admission) -> str:
+    """Текст фразы ReSpeaker, каким он уходит в диалог: без слов робота перед вейком (#5522).
+
+    Человек перебил речь робота — микрофон склеил её хвост с его фразой («восемь девять робот и после каждого числа
+    добавляй слово шаг»), и модель принимала счёт робота за слова человека. Что срезать, решает эхо-окно по журналу
+    речи (``Admission.for_dialog``); строка ``✅ ПРИНЯТО`` выше остаётся с полным текстом STT.
+    """
+    try:
+        cut = admission.for_dialog(text, node.wake_words)
+    except Exception as exc:  # noqa: BLE001 — срез необязателен: фраза человека важнее, она идёт целиком
+        node.get_logger().warning(
+            f"⚠️ [echo #5522] срез слов перед вейком не сработал ({type(exc).__name__}: {exc}) — фраза идёт целиком"
+        )
+        return text
+    if cut.cut:
+        node.get_logger().info(
+            f"✂️ [echo #5522] перед вейком — слова робота {cut.cut!r} (speech_id={cut.speech_id}); "
+            f"в диалог: {cut.text!r}"
+        )
+    return cut.text
+
+
 class STTNode(Node):
     """Нода для распознавания речи: Yandex STT gRPC v3 (primary) + Vosk (fallback)."""
 
@@ -422,8 +452,8 @@ class STTNode(Node):
         # Issue #1234 — OpenTelemetry traces (этап 2). STT-нода не создаёт
         # httpx-клиентов (Yandex gRPC + Vosk offline), но нам нужен
         # корневой span ``stt.recognize``. Если opentelemetry-пакетов нет —
-        # no-op (см. observability.tracing).
-        init_tracing("stt_node")
+        # no-op (см. observability.tracing). Итог — строкой в журнал узла (#5413).
+        init_tracing_logged("stt_node", self.get_logger())
 
         # Параметры Vosk (fallback)
         self.declare_parameter("model_path", "/models/vosk-model-small-ru-0.22")
@@ -472,6 +502,10 @@ class STTNode(Node):
         self.declare_parameter("yandex_max_retries", DEFAULT_YANDEX_MAX_RETRIES)
         self.declare_parameter("retry_backoff_s", 1.0)
         self.declare_parameter("min_text_chars", DEFAULT_MIN_TEXT_CHARS)
+        # Пустой ответ провайдера (речи не услышал) — не отказ: фолбек на нём только тратит квоту MiniMax и
+        # секунды фразы и даёт мусор («You.», эхо робота) в бэклог (stt_fallback._heard_nothing). Отказ (таймаут,
+        # ошибка, квота) идёт следующему провайдеру как прежде. True — звать фолбек и на пустом ответе.
+        self.declare_parameter("stt_fallback_on_empty", False)
 
         # ===== Цепочка STT-провайдеров (issue #2365 Phase 2, ADR-0124) =====
         # Порядок = приоритет. [0] — primary, дальше фолбеки. Vosk
@@ -549,6 +583,8 @@ class STTNode(Node):
         _profile = robot_profile.load(str(self.get_parameter("profile_path").value or ""))
         self.wake_words: list = list(_profile.wake_personality)
         self.operator_wake_words: list = list(_profile.wake_operator)
+        # #5891: до какого момента (monotonic) фраза шлема идёт ТАРС без слова вызова - после одиночного «тарс».
+        self._operator_followup_until: float = 0.0
         # #1990 — источник текущей обрабатываемой фразы (для barge-гейтов).
         self._active_source: str = _SRC_RESPEAKER
         # ADR-0076: последние STT-попытки (используется side-channel-сборщиком
@@ -558,6 +594,7 @@ class STTNode(Node):
         self.yandex_max_retries: int = int(self.get_parameter("yandex_max_retries").value)
         self.retry_backoff_s: float = float(self.get_parameter("retry_backoff_s").value)
         self.min_text_chars: int = int(self.get_parameter("min_text_chars").value)
+        self.stt_fallback_on_empty: bool = bool(self.get_parameter("stt_fallback_on_empty").value)
         # ── Issue #2365 Phase 2: цепочка провайдеров + кэш «мёртвых» ──
         # Вынесено в хелпер: ADR-0021 держит __init__ в CC-бюджете 20,
         # а одних только `or`-дефолтов у цепочки набирается на полтора
@@ -666,7 +703,7 @@ class STTNode(Node):
             self.interrupt_pub.publish,
             InterruptRequest,
             lambda: self.wake_words,
-            lambda: self._doa.during(*self._phrase_window),
+            lambda: self._doa.during(*self._phrase_window),  # DoaReading: угол и уверенность, не голый градус
         )
 
         # Publishers
@@ -680,9 +717,13 @@ class STTNode(Node):
         # (source/client_id/text/ts_ms, как /avatar/command).
         self.avatar_ptt_result_pub = self.create_publisher(String, "/avatar/ptt/result", 10)
         self.avatar_stt_result_pub = self.create_publisher(String, "/avatar/stt/result", 10)
+        # #5972: режим «наедине» ТАРС - защёлкнутая тема супервизора; в режиме фраза шлема идёт ТАРС без «тарс»
+        operator_wake.watch_alone_mode(self)
+        # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
+        speech_chunks.watch(self, String)
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
-        # /voice/stt/speaker читал только dialogue_node v1 — снят (#4354 A2).
+        # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).
         # Фраза «не расслышал» (issue #979) — клиентом речи (ADR-0150 PR-3).
         speech_client.prepare(self, "request")
         # Ранний сигнал «услышал» больше не звук stt_node: сегмент с вейком уходит в /dialog/interrupt_request,
@@ -1032,11 +1073,13 @@ class STTNode(Node):
                 # /audio/speech_audio — id совпадёт без координации нод.
                 # ADR-0150 PR-2: id едет в том же Utterance, что и текст, гонки
                 # двух топиков (#2862) больше нет.
-                self.publish_result(
-                    text,
-                    utterance_id=self._active_utterance_id,
-                    duration_s=duration,
-                    provider=final_provider(attempts),
+                # #6125: кусок длинной речи ждёт её конца, последний отдаёт всю речь одной репликой
+                speech_chunks.publish(
+                    self,
+                    _dialog_text(self, text, admission),
+                    self._active_utterance_id,
+                    duration,
+                    final_provider(attempts),
                 )
                 self.publish_state("ready")
             elif source == _SRC_PTT:
@@ -1045,10 +1088,11 @@ class STTNode(Node):
                 self._publish_ptt_result(text)
                 self.publish_state("ready")
             else:  # wake
-                self._route_wake_result(text)
+                self._route_wake_result(text, duration)
             self._active_source = _SRC_RESPEAKER
         else:
-            self._handle_rejected_text(text, source, duration, admission)
+            # #6125: кусок идущей речи без слов молчит, последний отдаёт накопленное
+            speech_chunks.rejected(self, text, source, duration, admission)
 
     def _handle_rejected_text(self, text: str, source: str, duration: float, admission: echo_window.Admission) -> None:
         """Ветка «текста нет / текст слишком короткий»: лог + решение молчать.
@@ -1128,7 +1172,7 @@ class STTNode(Node):
         self.avatar_ptt_result_pub.publish(msg)
         self.get_logger().info(f"📤 [ptt] /avatar/ptt/result: {text}")
 
-    def _route_wake_result(self, text: str) -> None:
+    def _route_wake_result(self, text: str, duration: float = 0.0) -> None:
         """Wake-ветка: оператор-вейк («ТАРС») → /avatar/stt/result, иначе drop.
 
         Проверяем operator-namespace (не personality — «роббокс» из микрофона
@@ -1137,11 +1181,17 @@ class STTNode(Node):
         /avatar/command (source/client_id/text/ts_ms): обработчик супервизора
         на /avatar/stt/result — тот же, что на /avatar/command (04a §3.5).
         client_id сессии шлема stt_node не знает — привяжет шаг 5а/quest-слой.
+        Одиночное «тарс» команды не шлёт: следующая фраза шлема идёт ТАРС и без
+        слова вызова (``core.operator_wake``, #5891).
         """
-        # ADR-0076: site-channel для эмпирического сбора STT-семплов
-        # шлема. Никак не меняет маршрутизацию ниже — это side-channel.
-        text_lower = text.lower()
-        if not has_wake_word(text_lower, self.operator_wake_words):
+        spoken = self._echo.journal.sounded(operator_wake.FOLLOWUP_S)  # речь робота, что мог услышать шлем
+        during = operator_wake.heard_during(  # речь робота во время самой фразы (#5972)
+            self._echo.journal, getattr(self, "_phrase_started_at", 0), duration, time.monotonic())
+        began = operator_wake.phrase_began(getattr(self, "_phrase_started_at", 0), duration)  # окно — по голосу (#6116)
+        routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time(), during=during, began=began)
+        if routed.command is None:
+            # ADR-0076: side-channel для эмпирического сбора STT-семплов
+            # шлема. Никак не меняет маршрутизацию — это side-channel.
             # Длительность сегмента: пишем «от последней фразы до текущего
             # момента». self._phrase_started_at обнуляется между сегментами
             # в ``_process_audio`` (инициализируется при старте каждой
@@ -1150,22 +1200,18 @@ class STTNode(Node):
             _duration = (time.monotonic() - _started) if _started > 0 else 0.0
             _maybe_emit_tars_sample(
                 raw_text=text,
-                has_operator_wake=False,
+                has_operator_wake=routed.woke,
                 duration_s=_duration,
                 attempts=getattr(self, "_last_attempts", None),
                 operator_wake_words=self.operator_wake_words,
             )
-            self.get_logger().info(f"🔇 [wake] Нет operator-вейка в {text[:40]!r} — не маршрутизирую")
+            self.get_logger().info(routed.line)
             return
-        # Вейк найден — это НЕ семпл «не сработало», а нормальная публикация.
-        # В ADR §2.2 нет требования писать и успешные wake: для текущей задачи
-        # интересны «арс расскажи анекдот», а не «тарс расскажи анекдот».
-        stripped = strip_wake_word(text, self.operator_wake_words)
         payload = json.dumps(
             {
                 "source": "quest",
                 "client_id": "",
-                "text": stripped,
+                "text": routed.command,
                 "ts_ms": int(time.time() * 1000),
             },
             ensure_ascii=False,
@@ -1173,7 +1219,7 @@ class STTNode(Node):
         msg = String()
         msg.data = payload
         self.avatar_stt_result_pub.publish(msg)
-        self.get_logger().info(f"🎯 [wake] Operator wake → /avatar/stt/result: {stripped!r}" f" (was {text[:40]!r})")
+        self.get_logger().info(f"🎯 [wake] Operator wake → /avatar/stt/result: {routed.command!r} {routed.line}")
 
     def _maybe_speak_unclear(self) -> None:
         """Проговорить «Не расслышал, скажи ещё раз» при неясном результате.
@@ -1292,7 +1338,7 @@ class STTNode(Node):
             if not self.minimax_stt_enabled or not self.minimax_stt_api_key:
                 return None
             try:
-                from rob_box_voice.stt_providers.minimax_provider import MiniMaxSTTProvider
+                from rob_box_llm.stt_providers.minimax_provider import MiniMaxSTTProvider
 
                 self._minimax_stt_provider = MiniMaxSTTProvider(
                     base_url=self.minimax_stt_base_url,
@@ -1324,7 +1370,7 @@ class STTNode(Node):
         provider = self._ensure_minimax_provider()
         if provider is None:
             return None
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTAuthError,
             MiniMaxSTTQuotaError,
             MiniMaxSTTUnavailableError,
@@ -1431,9 +1477,11 @@ class STTNode(Node):
         vosk, issue #2866), бюджеты — из ``_provider_policies``, пропуск лежащих
         облаков — через кэш «мёртвых».
 
+        Пустой ответ провайдера фолбеку не отдаётся, если ``stt_fallback_on_empty`` выключен (по умолчанию).
+
         Возвращает ``(text, attempts)``.
         """
-        return _run_recognition(self, audio_bytes)
+        return _run_recognition(self, audio_bytes, fallback_on_empty=getattr(self, "stt_fallback_on_empty", False))
 
     # ── Issue #2365 Phase 2: фактический провайдер + персистентный кэш ────
 
@@ -1866,6 +1914,7 @@ class STTNode(Node):
         pub = self.utterance_pub
         self._offer_interrupt(text)
 
+        reading = self._doa.during(*self._phrase_window)
         pub.publish(
             fill_respeaker_utterance(
                 Utterance(),
@@ -1876,6 +1925,8 @@ class STTNode(Node):
                 speaker_tag=self._last_speaker_tag or "",
                 provider=provider,
                 hypotheses=phrase_hypotheses(provider, self._last_hypotheses),
+                doa_deg=reading.doa_deg,
+                doa_conf=reading.doa_conf,
             )
         )
         self.get_logger().info(f"📤 Опубликовал результат: {text}")
@@ -1897,7 +1948,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

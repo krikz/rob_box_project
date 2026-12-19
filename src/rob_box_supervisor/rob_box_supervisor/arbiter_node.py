@@ -101,6 +101,12 @@ from rclpy.node import Node
 from std_msgs.msg import Bool as RosBool
 from std_msgs.msg import String as RosString
 
+from rob_box_supervisor.arbiter_answers import (
+    fill_acquire_floor_response,
+    fill_release_floor_response,
+    fill_set_avatar_mode_response,
+    survives_handler_error,
+)
 from rob_box_supervisor.core.state import (
     AvatarState,
     StateTransportError,
@@ -109,6 +115,7 @@ from rob_box_supervisor.core.state import (
 )
 from rob_box_supervisor.core.fsm import Mode  # noqa: WPS433 — для статической таблицы переходов в _floors_to_release_after_transition
 from rob_box_supervisor.core.locks import Floor  # noqa: WPS433 — для статической таблицы release в _floors_to_release_after_transition
+from rob_box_supervisor.ros_exit import shutdown_rclpy
 
 
 # AV-14 (issue #1906) — ``/avatar/state`` wire format lives in
@@ -578,8 +585,8 @@ class AvatarArbiter(Node):
 
         self._register_services()
 
-        # Периодическая публикация /avatar/state — 1 Hz достаточно для
-        # monitor (Phase 2 увеличит частоту / сделает event-driven).
+        # Периодическая публикация /avatar/state — 1 Гц. Перемены (руль выдан, отпущен, снят сторожем, сменён
+        # режим) публикуются сразу, вне очереди: см. обработчики сервисов и _check_floor_expiry.
         self._timer = self.create_timer(1.0, self._publish_avatar_state)
 
         self._log_startup_diagnostics()
@@ -719,12 +726,13 @@ class AvatarArbiter(Node):
                 self._publish_avatar_state_inline()
 
     def _publish_avatar_state_inline(self) -> None:
-        """Внеочередная публикация ``/avatar/state`` после dead-man trip.
+        """Внеочередная публикация ``/avatar/state`` сразу после перемены.
 
         Отличие от 1 Гц-таймера только в том, кто её инициировал: тик
         публикует по расписанию, а сюда приходят из
-        :py:meth:`_check_floor_expiry`, когда floor реально сняли и
-        клиентам надо узнать об этом сразу, а не через секунду.
+        :py:meth:`_check_floor_expiry` (floor сняли по dead-man) и из
+        обработчиков сервисов (floor выдали, отпустили или сменили
+        режим): клиентам надо узнать об этом сразу, а не через секунду.
 
         Кодек — тот же :func:`encode_for_ros_string` (AV-14 #1906):
         второй путь сериализации здесь недопустим, ровно на нём
@@ -899,6 +907,8 @@ class AvatarArbiter(Node):
         rate-limited WARN, чтобы не молча проглатывать (issue #1906).
         """
         try:
+            # Сначала сторож: сборка состояния читает holder(), а тот снимает истёкший руль молча (#5594).
+            self._check_floor_expiry()
             state = self._build_published_avatar_state()
             payload_str = encode_for_ros_string(state)
         except (StateTransportError, StateVersionError) as exc:
@@ -958,6 +968,11 @@ class AvatarArbiter(Node):
         from rob_box_supervisor.core import Floor  # noqa: PLC0415
 
         try:
+            # Истёкший руль снимает один путь — сторож: он считает срабатывание и публикует /avatar/state вне
+            # очереди. holder() ниже тоже снимает истёкший руль, но молча. Этот таймер идёт вдвое чаще сторожа
+            # и на стенде в четырёх случаях из шести успевал первым: клиент узнавал о снятом руле только на тике
+            # 1 Гц, через 0,7–1,5 с вместо 0,6 с, а срабатывание не попадало ни в журнал, ни в счётчик (#5594).
+            self._check_floor_expiry()
             teleop_holder = self._lock_manager.holder(Floor.TELEOP)
         except Exception as exc:  # noqa: BLE001 — не валить таймер
             self._log.warning(
@@ -1037,7 +1052,7 @@ class AvatarArbiter(Node):
         (S12). В ``active`` — реально дёргаем :class:`LockManager`.
 
         Возвращает dict, который адаптер ``_fill_floor_response`` /
-        ``_fill_acquire_floor_response`` разливает по полям response.
+        ``arbiter_answers.fill_acquire_floor_response`` разливает по полям response.
 
         Поля dict-а (типизированный IDL / Trigger fallback одинаковы):
 
@@ -1117,7 +1132,7 @@ class AvatarArbiter(Node):
     ) -> dict:
         """Чистая логика ``ReleaseFloor`` (тестируется без rclpy).
 
-        Возвращает dict для адаптера ``_fill_release_floor_response``.
+        Возвращает dict для адаптера ``arbiter_answers.fill_release_floor_response``.
 
         Поля (типизированный IDL / Trigger fallback одинаковы):
 
@@ -1162,6 +1177,11 @@ class AvatarArbiter(Node):
             "reason": REASON_RELEASED,
         }
 
+    # Перемена (руль выдан, отпущен, режим сменён) публикуется в /avatar/state сразу, не на тике 1 Гц. Руль без
+    # heartbeat живёт dead_man_timeout_ms (500 мс), а клиент шлёт heartbeat только после того, как увидел себя
+    # держателем: при публикации раз в секунду заявка, пришедшая в начале секунды, истекала раньше, чем клиент
+    # узнавал, что руль выдан (#5594). В monitor логика ничего не выдаёт и не применяет — публикации нет.
+    @survives_handler_error("AcquireFloor")
     def _on_acquire_floor(self, request: Any, response: Any) -> Any:
         """``AcquireFloor`` (типизированный IDL, ADR-0028 §4.3, AV-12)."""
         client_id, floor = self._extract_floor_request(request)
@@ -1170,8 +1190,11 @@ class AvatarArbiter(Node):
             f"AcquireFloor: client_id={client_id} floor={floor} mode={self._mode} "
             f"granted={body['granted']} held_by={body['held_by']!r} reason={body['reason']}"
         )
-        return self._fill_acquire_floor_response(response, body)
+        if body["granted"]:
+            self._publish_avatar_state_inline()
+        return fill_acquire_floor_response(response, body)
 
+    @survives_handler_error("ReleaseFloor")
     def _on_release_floor(self, request: Any, response: Any) -> Any:
         """``ReleaseFloor`` (типизированный IDL, ADR-0028 §4.3, AV-12)."""
         client_id, floor = self._extract_floor_request(request)
@@ -1180,7 +1203,9 @@ class AvatarArbiter(Node):
             f"ReleaseFloor: client_id={client_id} floor={floor} mode={self._mode} "
             f"applied={body['applied']} reason={body['reason']}"
         )
-        return self._fill_release_floor_response(response, body)
+        if body["applied"]:
+            self._publish_avatar_state_inline()
+        return fill_release_floor_response(response, body)
 
     @staticmethod
     def _extract_avatar_mode_request(
@@ -1249,7 +1274,7 @@ class AvatarArbiter(Node):
         client_id (состояния разошлись) — это отдельный инцидент,
         не валим переход.
 
-        Возвращает dict для адаптера ``_fill_set_avatar_mode_response``:
+        Возвращает dict для адаптера ``arbiter_answers.fill_set_avatar_mode_response``:
 
         - ``success``: bool
         - ``applied``: bool (false в monitor / при отказе)
@@ -1393,6 +1418,7 @@ class AvatarArbiter(Node):
         if self._known_floor_holders.get(floor) == client_id:
             self._known_floor_holders[floor] = None
 
+    @survives_handler_error("SetAvatarMode")
     def _on_set_avatar_mode(self, request: Any, response: Any) -> Any:
         """``SetAvatarMode`` (типизированный IDL, ADR-0028 §4.3, AV-12)."""
         target_mode, client_id = self._extract_avatar_mode_request(request)
@@ -1401,36 +1427,11 @@ class AvatarArbiter(Node):
             f"SetAvatarMode: target={target_mode} client_id={client_id} mode={self._mode} "
             f"applied={body['applied']} avatar_mode={body['mode']} reason={body['reason']}"
         )
-        return self._fill_set_avatar_mode_response(response, body)
+        if body["applied"]:
+            self._publish_avatar_state_inline()
+        return fill_set_avatar_mode_response(response, body)
 
-    # ── typed response adapters (типизированный IDL) ─────────────────
-    def _fill_acquire_floor_response(self, response: Any, body: dict) -> Any:
-        """Заполнить типизированный ответ ``AcquireFloorResponse``.
-
-        Поля ``success`` (bool), ``granted`` (bool), ``held_by`` (string),
-        ``reason`` (string), ``applied`` (bool) копируются как есть.
-        """
-        response.success = bool(body["success"])
-        response.granted = bool(body["granted"])
-        response.held_by = str(body.get("held_by", ""))
-        response.reason = str(body.get("reason", ""))
-        response.applied = bool(body.get("applied", False))
-        return response
-
-    def _fill_release_floor_response(self, response: Any, body: dict) -> Any:
-        """Заполнить типизированный ответ ``ReleaseFloorResponse``."""
-        response.success = bool(body["success"])
-        response.reason = str(body.get("reason", ""))
-        response.applied = bool(body.get("applied", False))
-        return response
-
-    def _fill_set_avatar_mode_response(self, response: Any, body: dict) -> Any:
-        """Заполнить типизированный ответ ``SetAvatarModeResponse``."""
-        response.success = bool(body["success"])
-        response.mode = str(body.get("mode", ""))
-        response.reason = str(body.get("reason", ""))
-        response.applied = bool(body.get("applied", False))
-        return response
+    # Типизированные ответы заполняют функции arbiter_answers (поля — ровно как в .srv).
 
     # ── fallback (std_srvs/Trigger) callbacks (W3-2/W3-4 legacy) ────
     # Используются только если rob_box_supervisor_msgs недоступен (CI mock-rclpy
@@ -1480,7 +1481,7 @@ class AvatarArbiter(Node):
         fallback-callback-а используют этот метод для единого JSON-конверта.
 
         В коде не вызывается на типизированном пути (там используются
-        ``_fill_acquire_floor_response`` и т.д.) — оставлен для симметрии
+        ``arbiter_answers.fill_acquire_floor_response`` и т.д.) — оставлен для симметрии
         API и для backwards-compatible тестов, которые могут ещё
         использовать ``Trigger`` mock.
         """
@@ -1501,8 +1502,7 @@ def main(args: Optional[list] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 
 
 if __name__ == "__main__":

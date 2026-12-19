@@ -67,6 +67,138 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'destructive': True,
         'idempotent': False,
         'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'approach_person',
+        'description': 'Подъехать к человеку, которого робот видит передней камерой, и '
+                       'встать к нему лицом. Звать на «подъедь ко мне», «подъезжай к '
+                       'человеку», «подойди к Маше». name - имя или кличка знакомого '
+                       'человека; «ко мне», «к человеку», «к нему» - без имени: тогда '
+                       'ближайший в кадре. Человека не видно - тул так и скажет, сам '
+                       'не ищет.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже '
+                                                                       '(«Маша», а не '
+                                                                       '«Маше»). Пусто '
+                                                                       '- ближайший '
+                                                                       'человек в '
+                                                                       'кадре.',
+                                                        'default': ''},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'от '
+                                                                           'человека '
+                                                                           'остановиться, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ('navigation',)},
+    {   'llm_visible': True,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'inproc:chimera-host',
+        'name': 'chimera_perform',
+        'description': 'Разовое выступление Химерой. action берётся из поставки: '
+                       'сейчас это call — короткий вызов существа, creature и call из '
+                       'того же списка. Речь, пение, игра по названию эта поставка не '
+                       'обещает и в список действий не входит. «Сказал» — только после '
+                       'конца проигрывания, не после старта. Произвольный русский '
+                       'текст не поддержан.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'action': {   'type': 'string',
+                                                          'description': 'Что сделать '
+                                                                         'Химерой',
+                                                          'enum': ['call']},
+                                            'creature': {   'type': 'string',
+                                                            'description': 'Существо '
+                                                                           'для '
+                                                                           'action=call',
+                                                            'enum': [   'птица',
+                                                                        'тюлень',
+                                                                        'слон',
+                                                                        'аллигатор',
+                                                                        'битбокс']},
+                                            'call': {   'type': 'string',
+                                                        'description': 'Вызов существа '
+                                                                       'для '
+                                                                       'action=call. '
+                                                                       'Пары существо '
+                                                                       '— вызовы: '
+                                                                       'птица — щебет, '
+                                                                       'жужжание; '
+                                                                       'тюлень — писк; '
+                                                                       'слон — писк; '
+                                                                       'аллигатор — '
+                                                                       'рык; битбокс — '
+                                                                       'бутсы и кошки, '
+                                                                       'качающий, '
+                                                                       'быстрый',
+                                                        'enum': [   'щебет',
+                                                                    'писк',
+                                                                    'рык',
+                                                                    'жужжание',
+                                                                    'бутсы и кошки',
+                                                                    'качающий',
+                                                                    'быстрый']},
+                                            'phrase_id': {   'type': 'string',
+                                                             'description': 'Id '
+                                                                            'подготовленной '
+                                                                            'фразы для '
+                                                                            'action=speak'},
+                                            'timbre': {   'type': 'string',
+                                                          'description': 'Человеческий '
+                                                                         'тембр речи '
+                                                                         'или пения',
+                                                          'enum': [   'male',
+                                                                      'female',
+                                                                      'child']},
+                                            'title': {   'type': 'string',
+                                                         'description': 'Название '
+                                                                        'пьесы для '
+                                                                        'sing или '
+                                                                        'play'},
+                                            'syllables': {   'type': 'string',
+                                                             'description': 'Слоги '
+                                                                            'пения; '
+                                                                            'без них '
+                                                                            'sing поёт '
+                                                                            'вокализ'}},
+                          'required': ['action'],
+                          'additionalProperties': False},
+        'signature': {   'params': [   'action',
+                                       'creature',
+                                       'call',
+                                       'phrase_id',
+                                       'timbre',
+                                       'title',
+                                       'syllables'],
+                         'required': ['action'],
+                         'accepts_kwargs': False},
+        'skill': ('expression',)},
+    {   'llm_visible': True,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
         'execution_type': 'instant',
         'event_source': 'inproc:waypoint_store',
         'name': 'clear_waypoints',
@@ -131,8 +263,8 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'event_source': 'inproc:waypoint_store',
         'name': 'delete_map',
         'description': 'Забыть (удалить) карту по имени: «удали карту офис», «забудь '
-                       'карту». Карту, что сейчас в базе, удалить нельзя — её можно '
-                       'только перезаписать новым картографированием.',
+                       'карту». Карту, что загружена сейчас, удалить нельзя — сначала '
+                       'загрузи или запиши другую.',
         'parameters': {   'type': 'object',
                           'properties': {   'map_name': {   'type': 'string',
                                                             'description': 'Название '
@@ -352,6 +484,46 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['text'],
                          'accepts_kwargs': False},
         'skill': ('voice-tts',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'face_group',
+        'description': 'Повернуться на месте к людям рядом - к группе гостей, к '
+                       'собеседникам сзади или сбоку: робот находит людей лидаром и '
+                       'разворачивается к середине группы; людей не видно - разворот '
+                       'на 180°. Звать после приезда к месту экскурсии и на встрече '
+                       'гостей. expected - сколько людей ждём (тогда к ближайшим). '
+                       'turn=false - только посчитать людей вокруг, не поворачиваясь.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'expected': {   'type': 'integer',
+                                                            'description': 'Сколько '
+                                                                           'людей ждём '
+                                                                           'рядом '
+                                                                           '(необязательно): '
+                                                                           'повернуться '
+                                                                           'к стольким '
+                                                                           'ближайшим.',
+                                                            'minimum': 1,
+                                                            'maximum': 10},
+                                            'turn': {   'type': 'boolean',
+                                                        'description': 'Поворачиваться '
+                                                                       '(по умолчанию '
+                                                                       'да); false - '
+                                                                       'только '
+                                                                       'посчитать '
+                                                                       'людей вокруг.',
+                                                        'default': True}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['expected', 'turn'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': True,
@@ -386,6 +558,63 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['query'],
                          'accepts_kwargs': False},
         'skill': ('knowledge',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'find_person',
+        'description': 'Найти знакомого человека по имени и подъехать к нему. Звать на '
+                       '«найди Максима», «где Маша?», «поищи Петра Сергеевича», '
+                       '«привези меня к Ольге». Сначала смотрит в кадр; нет - едет '
+                       'туда, где встречал этого человека раньше (журнал встреч), '
+                       'начиная с самого вероятного места, и смотрит там. Не нашёл - '
+                       'скажет, когда и где видел его последний раз. Человек уже перед '
+                       'роботом («подъедь к Маше») - approach_person.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже '
+                                                                       '(«Максим», а '
+                                                                       'не '
+                                                                       '«Максима»).'},
+                                            'places': {   'type': 'integer',
+                                                          'description': 'Сколько мест '
+                                                                         'из журнала '
+                                                                         'встреч '
+                                                                         'объехать, '
+                                                                         'самое '
+                                                                         'вероятное '
+                                                                         'первым (по '
+                                                                         'умолчанию '
+                                                                         '3).',
+                                                          'default': 3,
+                                                          'minimum': 1,
+                                                          'maximum': 5},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'от '
+                                                                           'человека '
+                                                                           'остановиться, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': ['name'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'places', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': False,
         'operator_visible': False,
         'read_only': True,
@@ -437,6 +666,87 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                           'additionalProperties': False},
         'signature': {'params': ['map_name'], 'required': [], 'accepts_kwargs': False},
         'skill': ('mapping',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'follow_object',
+        'description': 'Ехать за предметом, который робот видит передней камерой (мяч, '
+                       'мишка, собака…), держа дистанцию, пока не скажут «стой» или '
+                       'предмет не пропадёт из кадра. Звать на «езжай за мячом», «следуй '
+                       'за собакой». what - предмет словом из реплики, в любом падеже.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'what': {   'type': 'string',
+                                                        'description': 'Предмет словом '
+                                                                       'из реплики, в '
+                                                                       'любом падеже: '
+                                                                       '«мяч», «мишку», '
+                                                                       '«за собакой».'},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'держаться '
+                                                                           'за '
+                                                                           'предметом, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': ['what'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['what', 'distance'],
+                         'required': ['what'],
+                         'accepts_kwargs': False},
+        'skill': ()},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'follow_person',
+        'description': 'Ехать за человеком, которого робот видит передней камерой, '
+                       'держа дистанцию, пока не скажут «стой» или человек не пропадёт '
+                       'из кадра. Звать на «за мной», «иди за мной», «езжай за Машей». '
+                       'name - имя или кличка знакомого в именительном падеже; «за '
+                       'мной» - без имени: ближайший в кадре.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже. Пусто '
+                                                                       '- ближайший '
+                                                                       'человек в '
+                                                                       'кадре.',
+                                                        'default': ''},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'держаться '
+                                                                           'за '
+                                                                           'человеком, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
@@ -661,8 +971,9 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'event_source': 'inproc:waypoint_store',
         'name': 'list_maps',
         'description': 'Какие карты помещений робот хранит: «какие карты знаешь», «на '
-                       'какой ты карте». Отвечай по данным тула: база карт одна, '
-                       'остальные имена — старые карты без геометрии.',
+                       'какой ты карте». Отвечай по данным тула: какая карта загружена '
+                       'сейчас, какие ещё можно загрузить, какие названия остались без '
+                       'карты.',
         'parameters': {   'type': 'object',
                           'properties': {},
                           'required': [],
@@ -691,15 +1002,17 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            '(«yandex» '
                                                                            '| '
                                                                            '«minimax» '
+                                                                           '| «silero» '
                                                                            '| '
-                                                                           '«silero»). '
+                                                                           '«chimera»). '
                                                                            'Без '
                                                                            'аргумента '
                                                                            '— активный '
                                                                            'провайдер.',
                                                             'enum': [   'yandex',
                                                                         'minimax',
-                                                                        'silero']}},
+                                                                        'silero',
+                                                                        'chimera']}},
                           'required': [],
                           'additionalProperties': False},
         'signature': {'params': ['provider'], 'required': [], 'accepts_kwargs': False},
@@ -765,10 +1078,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'long',
         'event_source': 'srv:/rtabmap/rtabmap/load_database',
         'name': 'load_map',
-        'description': 'Перезагрузить карту из базы и перейти в режим локализации '
-                       '(навигации). База карт у робота одна: загрузить можно только '
-                       'карту, что в ней сейчас; про карту с другим именем тул честно '
-                       'ответит, что её нет.',
+        'description': 'Загрузить сохранённую карту по имени и перейти в режим '
+                       'локализации (навигации); без имени — перезагрузить текущую. У '
+                       'каждой карты свой файл. Если карты с таким именем нет или она '
+                       'не сохранилась, тул честно ответит отказом.',
         'parameters': {   'type': 'object',
                           'properties': {   'map_name': {   'type': 'string',
                                                             'description': 'Название '
@@ -982,7 +1295,8 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                        'только что сохранил через memory_save — включая в этом же '
                        'разговоре, сразу после сохранения. Возвращает и факты, и '
                        'фрагменты прошлых разговоров, помечая каждый результат полем '
-                       "kind: 'fact' | 'turn'.",
+                       "kind: 'fact' | 'turn'. Если ни факт, ни реплика не совпали, в "
+                       'результатах каталог фактов говорящего с source="fact_browse".',
         'parameters': {   'type': 'object',
                           'properties': {   'query': {   'type': 'string',
                                                          'description': 'Поисковый '
@@ -1116,8 +1430,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'long',
         'event_source': 'action:/navigate_to_pose',
         'name': 'move_direction',
-        'description': 'Движение робота в указанном направлении. Используй для команд '
-                       "'вперёд', 'назад', 'поверни налево'.",
+        'description': 'Движение робота: вперёд/назад на N метров или поворот на месте '
+                       'налево/направо на N градусов (по умолчанию 90). Используй для '
+                       "команд 'вперёд', 'назад', 'поверни налево', 'повернись направо "
+                       "на 45 градусов'.",
         'parameters': {   'type': 'object',
                           'properties': {   'direction': {   'type': 'string',
                                                              'description': 'Направление '
@@ -1135,10 +1451,25 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'Только для '
                                                                            'движения '
                                                                            'вперёд/назад.',
-                                                            'default': 1.0}},
+                                                            'default': 1.0},
+                                            'angle': {   'type': 'number',
+                                                         'description': 'Угол поворота '
+                                                                        'в градусах '
+                                                                        '(по умолчанию '
+                                                                        '90, от 5 до '
+                                                                        '180). Только '
+                                                                        'для '
+                                                                        'налево/направо: '
+                                                                        '«повернись '
+                                                                        'налево на 45 '
+                                                                        'градусов» - '
+                                                                        '45, '
+                                                                        '«развернись» '
+                                                                        '- 180.',
+                                                         'default': 90.0}},
                           'required': ['direction'],
                           'additionalProperties': False},
-        'signature': {   'params': ['direction', 'distance'],
+        'signature': {   'params': ['direction', 'distance', 'angle'],
                          'required': ['direction'],
                          'accepts_kwargs': False},
         'skill': ('navigation',)},
@@ -1394,6 +1725,56 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['waypoint'],
                          'accepts_kwargs': False},
         'skill': ('navigation',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'topic:/perception/observe/result',
+        'name': 'observe',
+        'description': 'Понаблюдать за человеком или местом перед роботом и ответить '
+                       'на вопрос по увиденному: курит ли человек, упал ли, открыто ли '
+                       'окно, есть ли мусор. Робот стоит и смотрит до seconds секунд '
+                       '(по умолчанию 45), серию кадров разбирает визуальная модель, '
+                       'ролик наблюдения сохраняется. who - имя знакомого (смотреть на '
+                       'него); пусто - ближайший человек или то, что перед роботом.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'question': {   'type': 'string',
+                                                            'description': 'Закрытый '
+                                                                           'вопрос по '
+                                                                           'увиденному: '
+                                                                           '«Курит ли '
+                                                                           'человек?», '
+                                                                           '«Лежит ли '
+                                                                           'кто-то на '
+                                                                           'полу?».'},
+                                            'who': {   'type': 'string',
+                                                       'description': 'Имя или кличка '
+                                                                      'знакомого в '
+                                                                      'именительном '
+                                                                      'падеже; пусто - '
+                                                                      'ближайший '
+                                                                      'человек или '
+                                                                      'место.',
+                                                       'default': ''},
+                                            'seconds': {   'type': 'number',
+                                                           'description': 'Сколько '
+                                                                          'наблюдать, '
+                                                                          'секунд (по '
+                                                                          'умолчанию '
+                                                                          '45, от 10 '
+                                                                          'до 90).',
+                                                           'default': 45.0,
+                                                           'minimum': 10.0,
+                                                           'maximum': 90.0}},
+                          'required': ['question'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['question', 'who', 'seconds'],
+                         'required': ['question'],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
@@ -1471,6 +1852,73 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                           'additionalProperties': False},
         'signature': {'params': ['id'], 'required': ['id'], 'accepts_kwargs': False},
         'skill': ()},
+    {   'llm_visible': False,
+        'operator_visible': True,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'medium',
+        'event_source': '',
+        'name': 'personality_task',
+        'telegram_visible': True,
+        'description': 'Поставить задание личности робота: личность сама построит план '
+                       'и выполнит его у людей рядом с роботом - поездки по точкам по '
+                       'порядку, что сказать или сделать на каждой остановке, шутки, '
+                       'продажи, музыка, звуки, битбокс. Звать на «выдай / поставь '
+                       'задание личности», «давай обсудим задание для личности». '
+                       'Исполняет задание личность - отдельный агент со своим именем и '
+                       'голосом, ты в её репликах не участвуешь: реплики для людей '
+                       'пиши от её лица (нужно представиться - пусть назовёт своё '
+                       'имя), своё имя и свою роль ей не вкладывай. Пиши задание '
+                       'подробно и по шагам: куда ехать по порядку, что говорить на '
+                       'каждой остановке (найденные шутки и факты - прямо в тексте), '
+                       'когда включать звуки и музыку, ждать ли ответа людей. Без '
+                       'confirm тул только показывает черновик оператору и спрашивает '
+                       '«Отправляю?»; правки оператора - новый вызов с исправленным '
+                       'заданием целиком. Фразу «Отправил …» говорит код по факту: не '
+                       'пиши «отправил» сам.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'task': {   'type': 'string',
+                                                        'description': 'Задание '
+                                                                       'личности '
+                                                                       'целиком, '
+                                                                       'подробно и по '
+                                                                       'шагам (до 2000 '
+                                                                       'знаков), '
+                                                                       'по-русски, от '
+                                                                       'второго лица '
+                                                                       '(«проедь…, в '
+                                                                       'каждом '
+                                                                       'кабинете…»); '
+                                                                       'реплики для '
+                                                                       'людей - от '
+                                                                       'лица личности, '
+                                                                       'без твоего '
+                                                                       'имени.'},
+                                            'confirm': {   'type': 'boolean',
+                                                           'description': 'true - '
+                                                                          'только '
+                                                                          'после того, '
+                                                                          'как '
+                                                                          'оператор '
+                                                                          'ответил '
+                                                                          '«да» на '
+                                                                          'вопрос '
+                                                                          '«Отправляю '
+                                                                          'личности '
+                                                                          'задание …?» '
+                                                                          '(его задаёт '
+                                                                          'сам тул '
+                                                                          'ответом '
+                                                                          'needs_task_confirmation).',
+                                                           'default': False}},
+                          'required': ['task'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['task', 'confirm'],
+                         'required': ['task'],
+                         'accepts_kwargs': True},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
@@ -1510,6 +1958,7 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                          'error',
                                                                          'fire_truck',
                                                                          'happy',
+                                                                         'hypnotoad',
                                                                          'idle',
                                                                          'low_battery',
                                                                          'police_lights',
@@ -1574,8 +2023,29 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                        'эмбиент, без '
                                                                        'повода; rain - '
                                                                        'грусть, дождь, '
-                                                                       'тихая погода. '
-                                                                       'fx (разовый '
+                                                                       'тихая погода; '
+                                                                       'snow - '
+                                                                       'снегопад, '
+                                                                       'мороз, Новый '
+                                                                       'год; stars - '
+                                                                       'мерцание '
+                                                                       'звёзд, ночь, '
+                                                                       'космос; aurora '
+                                                                       '- северное '
+                                                                       'сияние, '
+                                                                       'спокойствие; '
+                                                                       'scanline - '
+                                                                       'бегущая строка '
+                                                                       'развёртки, '
+                                                                       'сканирование; '
+                                                                       'heartbeat - '
+                                                                       'сердцебиение, '
+                                                                       'волнение; '
+                                                                       'equalizer - '
+                                                                       'столбики звука '
+                                                                       'на всех '
+                                                                       'панелях. fx '
+                                                                       '(разовый '
                                                                        'импульс в '
                                                                        'начале сцены): '
                                                                        'slash - резкое '
@@ -1589,15 +2059,59 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                        'включился; '
                                                                        'power_down - '
                                                                        'засыпаю, '
-                                                                       'выключаюсь. '
-                                                                       'feat (замена '
-                                                                       'черт): '
+                                                                       'выключаюсь; '
+                                                                       'shockwave - '
+                                                                       'волна от '
+                                                                       'центра рта, '
+                                                                       'дроп; flash - '
+                                                                       'одиночная '
+                                                                       'вспышка '
+                                                                       'фотоаппарата; '
+                                                                       'sparkle - '
+                                                                       'искры, '
+                                                                       'получилось; '
+                                                                       'wipe - шторка, '
+                                                                       'переход; '
+                                                                       'charge - коплю '
+                                                                       'энергию. feat '
+                                                                       '(замена черт): '
                                                                        'loading_eyes - '
                                                                        'долгое '
                                                                        'ожидание, '
-                                                                       'загрузка. '
+                                                                       'загрузка; '
+                                                                       'pixel_eyes - '
+                                                                       'пиксельный '
+                                                                       'взгляд, ретро; '
+                                                                       'spiral_eyes - '
+                                                                       'спирали, '
+                                                                       'голова кругом; '
+                                                                       'heart_eyes - '
+                                                                       'сердечки, '
+                                                                       'симпатия; '
+                                                                       'star_eyes - '
+                                                                       'звёздочки, '
+                                                                       'восторг; '
+                                                                       'dollar_eyes - '
+                                                                       'доллары, шутка '
+                                                                       'о цене; tear - '
+                                                                       'катится слеза. '
                                                                        'tint=rainbow - '
-                                                                       'тоже праздник.',
+                                                                       'тоже праздник. '
+                                                                       'feedback '
+                                                                       'только при '
+                                                                       'прямой оценке '
+                                                                       'робота '
+                                                                       'собеседником: '
+                                                                       'praise - '
+                                                                       'похвалили, '
+                                                                       'blame - '
+                                                                       'отругали.'
+                                                                       ' vibe - анимация фоном на минуты, когда её просят держать: '
+                                                                       '«на постоянку», «как основную», «включи вайб …» (hypnotoad, '
+                                                                       'police_lights, fire_truck, ambulance, road_service, '
+                                                                       'roadworks_beacon, happy, sad, angry, victory); off - снять, '
+                                                                       'когда просят обычное лицо или убрать эту анимацию. Показать '
+                                                                       'на время - без vibe.',
                                                         'properties': {   'eyes': {   'type': 'string',
                                                                                       'description': 'Слот '
                                                                                                      'лица '
@@ -1678,7 +2192,13 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                                                 'fire',
                                                                                                 'matrix',
                                                                                                 'plasma',
-                                                                                                'rain']},
+                                                                                                'rain',
+                                                                                                'snow',
+                                                                                                'stars',
+                                                                                                'aurora',
+                                                                                                'scanline',
+                                                                                                'heartbeat',
+                                                                                                'equalizer']},
                                                                           'fx': {   'type': 'string',
                                                                                     'description': 'Слот '
                                                                                                    'лица '
@@ -1686,12 +2206,44 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                                     'enum': [   'slash',
                                                                                                 'glitch',
                                                                                                 'boot',
-                                                                                                'power_down']},
+                                                                                                'power_down',
+                                                                                                'shockwave',
+                                                                                                'flash',
+                                                                                                'sparkle',
+                                                                                                'wipe',
+                                                                                                'charge']},
                                                                           'feat': {   'type': 'string',
                                                                                       'description': 'Слот '
                                                                                                      'лица '
                                                                                                      '«feat»',
-                                                                                      'enum': [   'loading_eyes']},
+                                                                                      'enum': [   'loading_eyes',
+                                                                                                  'pixel_eyes',
+                                                                                                  'spiral_eyes',
+                                                                                                  'heart_eyes',
+                                                                                                  'star_eyes',
+                                                                                                  'dollar_eyes',
+                                                                                                  'tear']},
+                                                                          'feedback': {   'type': 'string',
+                                                                                          'description': 'Слот '
+                                                                                                         'лица '
+                                                                                                         '«feedback»',
+                                                                                          'enum': [   'praise',
+                                                                                                      'blame']},
+                                                                          'vibe': {   'type': 'string',
+                                                                                      'description': 'Слот '
+                                                                                                     'лица '
+                                                                                                     '«vibe»',
+                                                                                      'enum': [   'off',
+                                                                                                      'hypnotoad',
+                                                                                                      'police_lights',
+                                                                                                      'fire_truck',
+                                                                                                      'ambulance',
+                                                                                                      'road_service',
+                                                                                                      'roadworks_beacon',
+                                                                                                      'happy',
+                                                                                                      'sad',
+                                                                                                      'angry',
+                                                                                                      'victory']},
                                                                           'duration_s': {   'type': 'number',
                                                                                             'description': 'Сколько '
                                                                                                            'держать '
@@ -2352,22 +2904,24 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'event_source': '/voice/speech/event',
         'name': 'set_tts_provider',
         'description': 'Переключить активного TTS-провайдера (yandex ↔ minimax ↔ '
-                       'silero). Используй когда юзер просит СМЕНИТЬ ПРОВАЙДЕРА '
-                       'целиком: «давай говорить Яндексом», «переключись на MiniMax», '
-                       '«через Silero — без интернета». Голос будет дефолтным для '
-                       'нового провайдера. Для смены голоса внутри текущего провайдера '
-                       '— используй set_voice(voice=...).',
+                       'silero ↔ chimera). Используй когда юзер просит СМЕНИТЬ '
+                       'ПРОВАЙДЕРА целиком: «давай говорить Яндексом», «переключись на '
+                       'MiniMax», «через Silero — без интернета», «говори Химерой». '
+                       'Голос будет дефолтным для нового провайдера. Для смены голоса '
+                       'внутри текущего провайдера — используй set_voice(voice=...).',
         'parameters': {   'type': 'object',
                           'properties': {   'provider': {   'type': 'string',
                                                             'description': 'Имя '
                                                                            'TTS-провайдера: '
                                                                            '«yandex» | '
                                                                            '«minimax» '
+                                                                           '| «silero» '
                                                                            '| '
-                                                                           '«silero».',
+                                                                           '«chimera».',
                                                             'enum': [   'yandex',
                                                                         'minimax',
-                                                                        'silero']}},
+                                                                        'silero',
+                                                                        'chimera']}},
                           'required': ['provider'],
                           'additionalProperties': False},
         'signature': {   'params': ['provider'],
@@ -2388,11 +2942,13 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                        'голосом X» — передай voice=X; (2) «верни обычный голос» — '
                        'передай voice=default (провайдера и голос подставит код); (3) '
                        'юзер просит голос с КОНКРЕТНОГО провайдера («Яндекс Артём», '
-                       "«Yandex anton») — передай voice=... И provider='yandex'. "
-                       'Доступные голоса перечислены в контексте: [TTS] voices=... '
-                       'Голоса персонажей сказки — параметр voice у speak_text (только '
-                       'эта реплика), не set_voice. Фразу о смене голоса робот говорит '
-                       'сам.',
+                       "«Yandex anton») — передай voice=... И provider='yandex'; (4) "
+                       '«говори химерой» — Химера, свой голосовой движок робота: '
+                       'voice=chimera_male (или chimera_female, chimera_child) И '
+                       "provider='chimera'. Доступные голоса перечислены в контексте: "
+                       '[TTS] voices=... Голоса персонажей сказки — параметр voice у '
+                       'speak_text (только эта реплика), не set_voice. Фразу о смене '
+                       'голоса робот говорит сам.',
         'parameters': {   'type': 'object',
                           'properties': {   'voice': {   'type': 'string',
                                                          'description': 'Имя голоса '
@@ -2408,15 +2964,20 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                         'Russian_BrightHeroine '
                                                                         '(MiniMax); '
                                                                         'aidar, baya '
-                                                                        '(Silero).'},
+                                                                        '(Silero); '
+                                                                        'chimera_male, '
+                                                                        'chimera_female, '
+                                                                        'chimera_child '
+                                                                        '(Химера).'},
                                             'provider': {   'type': 'string',
                                                             'description': 'Опциональный '
                                                                            'TTS-провайдер '
                                                                            '(«yandex» '
                                                                            '| '
                                                                            '«minimax» '
+                                                                           '| «silero» '
                                                                            '| '
-                                                                           '«silero»). '
+                                                                           '«chimera»). '
                                                                            'Если задан '
                                                                            '— бот '
                                                                            'СНАЧАЛА '
@@ -2449,7 +3010,8 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'провайдер.',
                                                             'enum': [   'yandex',
                                                                         'minimax',
-                                                                        'silero']}},
+                                                                        'silero',
+                                                                        'chimera']}},
                           'required': ['voice'],
                           'additionalProperties': False},
         'signature': {   'params': ['voice', 'provider'],
@@ -2664,6 +3226,7 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                          'error',
                                                                          'fire_truck',
                                                                          'happy',
+                                                                         'hypnotoad',
                                                                          'idle',
                                                                          'low_battery',
                                                                          'police_lights',
@@ -2701,8 +3264,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                        'играет в ролевую игру, просит провести экскурсию, упоминает '
                        'место в разговоре, просит рассказать о чём-то, даёт тебе роль '
                        'или персонажа. Если передан map_name — new_location '
-                       'автоматически True (новая карта с нуля). Если говорит '
-                       "'продолжить картирование' — передай new_location=false.",
+                       'автоматически True (новая карта с нуля). У каждой карты свой '
+                       'файл: новая карта не стирает остальные, карта с тем же именем '
+                       "записывается заново. Если говорит 'продолжить картирование' — "
+                       'передай new_location=false.',
         'parameters': {   'type': 'object',
                           'properties': {   'map_name': {   'type': 'string',
                                                             'description': 'Название '
@@ -2718,15 +3283,25 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'new_location=True.'},
                                             'new_location': {   'type': 'boolean',
                                                                 'description': 'True — '
-                                                                               'стереть '
-                                                                               'базу и '
-                                                                               'начать '
-                                                                               'с '
-                                                                               'нуля. '
+                                                                               'новая '
+                                                                               'карта '
+                                                                               'с нуля '
+                                                                               'в '
+                                                                               'своём '
+                                                                               'файле '
+                                                                               '(карта '
+                                                                               'с тем '
+                                                                               'же '
+                                                                               'именем '
+                                                                               'записывается '
+                                                                               'заново, '
+                                                                               'остальные '
+                                                                               'не '
+                                                                               'трогаются). '
                                                                                'False '
                                                                                '— '
                                                                                'продолжить '
-                                                                               'текущую '
+                                                                               'загруженную '
                                                                                'карту. '
                                                                                'Если '
                                                                                'не '

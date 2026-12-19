@@ -19,8 +19,10 @@ export interface CameraFrameContext {
   topic: string;
   kind: SimCameraKind;
   nowMs: number;
-  /** Строка режима для HUD (idle / teleop / emergency_stop). */
+  /** Строка режима для HUD (idle / teleop / emergency). */
   mode: string;
+  /** SUBSCRIBE.max_width (issue #5788): кадр шире уменьшается; `null` или нет поля — как есть. */
+  maxWidth?: number | null;
 }
 
 /** Рендерит кадр и отдаёт JPEG-байты (`null` — не вышло). */
@@ -82,12 +84,14 @@ function rgb(color: number, k: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-/** Шкала «turbo»-подобная для глубины: близко — тёплое, далеко — холодное. */
+/**
+ * Шкала глубины как у консоли (#5785, `streams/depth.py`): JET по метрам — 0,3 м и ближе синий, 5 м и дальше
+ * красный; «нет данных» — чёрный (фон выше горизонта).
+ */
 function depthColor(d: number): string {
-  const t = Math.max(0, Math.min(1, d / DEPTH_MAX_M));
-  const hue = 10 + t * 230;
-  const light = 55 - t * 25;
-  return `hsl(${hue.toFixed(0)},90%,${light.toFixed(0)}%)`;
+  const t = Math.max(0, Math.min(1, (d - 0.3) / (5 - 0.3)));
+  const hue = 240 - t * 240;
+  return `hsl(${hue.toFixed(0)},100%,50%)`;
 }
 
 interface Hit {
@@ -96,16 +100,15 @@ interface Hit {
   segIndex: number;
 }
 
-function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext): void {
+function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext, hfov: number): void {
   const { world, robot } = f;
   const depth = f.kind === "depth";
-  const hfov = depth ? HFOV_DEPTH : HFOV_COLOR;
   const focal = w / 2 / Math.tan(hfov / 2);
   const horizon = h / 2;
 
   // Пол и потолок.
   if (depth) {
-    c.fillStyle = "#05070a";
+    c.fillStyle = "#000000";
     c.fillRect(0, 0, w, h);
     const g = c.createLinearGradient(0, horizon, 0, h);
     g.addColorStop(0, depthColor(DEPTH_MAX_M));
@@ -209,7 +212,7 @@ function drawCeiling(c: Ctx2D, w: number, h: number, f: CameraFrameContext): voi
   c.restore();
 }
 
-function drawHud(c: Ctx2D, w: number, h: number, f: CameraFrameContext): void {
+function drawHud(c: Ctx2D, w: number, h: number, f: CameraFrameContext, watermarkOnly: boolean): void {
   const { robot } = f;
   // SIM-водяной знак.
   c.save();
@@ -220,6 +223,7 @@ function drawHud(c: Ctx2D, w: number, h: number, f: CameraFrameContext): void {
   c.textBaseline = "middle";
   c.fillText("SIM", w / 2, h / 2);
   c.restore();
+  if (watermarkOnly) return;
 
   const fs = Math.max(10, Math.round(h / 20));
   c.font = `${fs}px monospace`;
@@ -235,8 +239,8 @@ function drawHud(c: Ctx2D, w: number, h: number, f: CameraFrameContext): void {
   c.fillText(time, w - fs * 0.5, fs * 0.3);
   c.textAlign = "left";
   const yawDeg = ((robot.yaw * 180) / Math.PI).toFixed(0);
-  c.fillStyle = f.mode === "emergency_stop" ? "#ff6b6b" : robot.bumped ? "#ffd24a" : "#cfd8e3";
-  const status = f.mode === "emergency_stop" ? "E-STOP" : robot.bumped ? "BUMP" : f.mode;
+  c.fillStyle = f.mode === "emergency" ? "#ff6b6b" : robot.bumped ? "#ffd24a" : "#cfd8e3";
+  const status = f.mode === "emergency" ? "E-STOP" : robot.bumped ? "BUMP" : f.mode;
   c.fillText(
     `x ${robot.x.toFixed(2)}  y ${robot.y.toFixed(2)}  θ ${yawDeg}°  v ${robot.v.toFixed(2)}  ω ${robot.w.toFixed(2)}  ${status}`,
     fs * 0.5,
@@ -261,26 +265,61 @@ const SIZES: Record<SimCameraKind, [number, number]> = {
   ceiling: [400, 300]
 };
 
+/** Совмещённые потоки должны иметь одну проекцию и одну строку телеметрии. Знак SIM остаётся на обоих. */
+export function simCameraLayout(kind: SimCameraKind, alignDepth = false) {
+  const aligned = kind === "depth" && alignDepth;
+  return {
+    size: SIZES[aligned ? "color" : kind],
+    hfov: kind === "depth" && !aligned ? HFOV_DEPTH : HFOV_COLOR,
+    watermarkOnly: aligned
+  };
+}
+
 /**
  * Canvas-рендерер камер. `null`, если canvas недоступен (jsdom/воркер без
  * OffscreenCanvas) — вызывающий обязан это пережить.
  */
-export function createCanvasCameraRenderer(): CameraRenderer | null {
+export function createCanvasCameraRenderer({ alignDepth = false } = {}): CameraRenderer | null {
   const canvases = new Map<SimCameraKind, { canvas: AnyCanvas; ctx: Ctx2D }>();
   for (const kind of Object.keys(SIZES) as SimCameraKind[]) {
-    const [w, h] = SIZES[kind];
+    const [w, h] = simCameraLayout(kind, alignDepth).size;
     const made = makeCanvas(w, h);
     if (!made) return null;
     canvases.set(kind, made);
   }
+  // Уменьшенные кадры (SUBSCRIBE.max_width) — свой canvas на каждый размер.
+  const scaled = new Map<string, { canvas: AnyCanvas; ctx: Ctx2D }>();
   return async (f) => {
     const entry = canvases.get(f.kind);
     if (!entry) return null;
-    const [w, h] = SIZES[f.kind];
+    const { size: [w, h], hfov, watermarkOnly } = simCameraLayout(f.kind, alignDepth);
     const { canvas, ctx } = entry;
     if (f.kind === "ceiling") drawCeiling(ctx, w, h, f);
-    else drawForward(ctx, w, h, f);
-    drawHud(ctx, w, h, f);
-    return toJpeg(canvas, 0.72);
+    else drawForward(ctx, w, h, f, hfov);
+    drawHud(ctx, w, h, f, watermarkOnly);
+    const fitted = fittedSize(w, h, f.maxWidth ?? null);
+    if (fitted === null) return toJpeg(canvas, 0.72);
+    const key = `${fitted[0]}x${fitted[1]}`;
+    let small = scaled.get(key);
+    if (!small) {
+      const made = makeCanvas(fitted[0], fitted[1]);
+      if (!made) return toJpeg(canvas, 0.72);
+      small = made;
+      scaled.set(key, small);
+    }
+    small.ctx.drawImage(canvas as CanvasImageSource, 0, 0, fitted[0], fitted[1]);
+    return toJpeg(small.canvas, 0.72);
   };
+}
+
+/**
+ * Размер кадра, вписанного в `maxWidth` с сохранением пропорций (чётные числа) — зеркало stream_size.py
+ * fitted_size. `null` — кадр и так не шире: уменьшать нечего.
+ */
+export function fittedSize(width: number, height: number, maxWidth: number | null): [number, number] | null {
+  if (maxWidth === null || !(width > 0) || !(height > 0) || width <= maxWidth) return null;
+  const targetWidth = Math.max(2, maxWidth - (maxWidth % 2));
+  let targetHeight = Math.max(2, Math.round((height * targetWidth) / width));
+  targetHeight -= targetHeight % 2;
+  return [targetWidth, Math.max(2, targetHeight)];
 }

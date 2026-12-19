@@ -13,9 +13,10 @@ codes BATTERY_LOW / WIFI_WEAK / ROBOT_STUCK), ``docs/adr/0027-meta-quest-ar-cont
   - отсутствие данных (``battery_pct < 0``, ``wifi_rssi == 0``, ``odom``
     не приходил) → алёрт НЕ выдумываем (см. ``streams/battery.py``: тот
     же принцип, чтобы HUD показывал «—» а не «0%»);
-  - пороги заданы как ROS-параметры (``ThresholdDict``) и
-    дублируются дефолтами из ``status_hud.ts`` (BATTERY_LOW_PCT=20,
-    WIFI_WEAK_DBM=-75). В PR будут обе стороны рядом для сверки.
+  - пороги заданы как ROS-параметры (``ThresholdDict``). Порог заряда
+    дублируется на клиенте (``status_cells.ts``: BATTERY_LOW_PCT=20) — по
+    нему красится ячейка «ЗАРЯД»; сверку держит тест. Порог Wi-Fi живёт
+    только здесь: ячейки Wi-Fi на мостике нет (#5768).
 
 Тестируется без rclpy, как и остальные ``streams/*`` модули.
 """

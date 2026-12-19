@@ -29,7 +29,7 @@ from typing import Any, Callable, Iterable, List, Mapping, Optional, Sequence, T
 from rob_box_core import expression_client, speech_client
 from rob_box_core.utterance import Sink, Utterance
 from rob_box_dialog import knowledge as kn
-from rob_box_dialog.command import Busy, Expression, Result, ToolCall as CommandCall
+from rob_box_dialog.command import Busy, Expression, Result, ToolCall as CommandCall, current_form
 from rob_box_dialog.context import measure
 from rob_box_dialog.deadline import ProviderFailed
 from rob_box_dialog.execute import ActionRequest, Executor, owner_event
@@ -146,9 +146,19 @@ def to_message(message: Any) -> LLMMessage:
 
 
 def tool_schema(entry: Any) -> Mapping[str, Any]:
-    """Запись каталога (``ToolCatalogEntry``) → OpenAI-схема тула для провайдера."""
-    return {"type": "function", "function": {"name": entry.name, "description": entry.description,
-                                             "parameters": dict(entry.parameters)}}
+    """Запись каталога (``ToolCatalogEntry``) → OpenAI-схема тула для провайдера.
+
+    Семья ``chimera`` сужает ``action`` до действия формы той же функцией, что валидатор (#5074, #5152).
+    Остальные тулы отдают параметры записи как есть: подмена каталогом ломала бы заглушку теста.
+    """
+    parameters = entry.parameters
+    description = entry.description
+    if entry.name == kn.CHIMERA_TOOL:
+        parameters = kn.chimera_model_schema(entry.parameters, current_form().sing_form)
+        actions = ((parameters.get("properties") or {}).get("action") or {}).get("enum") or ()
+        description = kn.chimera_offer_description(actions)
+    return {"type": "function", "function": {"name": entry.name, "description": description,
+                                             "parameters": dict(parameters)}}
 
 
 def follow_for(result: Result) -> Callable[[str], Sequence[Any]]:
@@ -175,8 +185,16 @@ class V2Ports:
                  log: Callable[[str], None] = lambda line: None, epoch: Optional[Callable[[], int]] = None,
                  performer: Callable[[], Any] = lambda: None,
                  later: Callable[[float, Callable[[], None]], Any] = _call_later,
-                 on_ask: Callable[..., None] = lambda provider, *, ok, duration_s: None) -> None:
+                 on_ask: Callable[..., None] = lambda provider, *, ok, duration_s: None,
+                 waypoints: Callable[[], Optional[Sequence[str]]] = lambda: None,
+                 people: Callable[[], Optional[Sequence[str]]] = lambda: None) -> None:
         self._node = node
+        #: Имена точек активной карты (хост: тема ``/navigation/waypoints``, ``waypoint_registry``);
+        #: ``None`` - не знает.
+        self._waypoints = waypoints
+        #: Имена и клички знакомых лиц (хост: тема ``/perception/people/names``, ``people_registry``);
+        #: ``None`` - не знает.
+        self._people = people
         #: Таймер очереди лица (#4083): ``later(через_с, fire) -> handle.cancel()``; тест подменяет его своим.
         self._later = later
         #: Итог вызова цепочки LLM (провайдер, ok, задержка) - хост ставит метрики (#4328); ядро без prometheus.
@@ -194,12 +212,20 @@ class V2Ports:
         self._performer = performer
         #: Хост агента (чат Telegram) берёт поздний итог ``pending``-действия: «Озвучил (12 с)» по SpeechEvent.
         self.on_late: Optional[Callable[[ActionResult], None]] = None
-        self.executor = Executor(self._send, on_late=self._late, epoch=epoch)
+        #: Хост берёт и поздний итог, о котором не говорят (свой стоп поездки, исход прошлой эпохи): журналу хода,
+        #: без слов (rob_box_project#5824).
+        self.on_quiet: Optional[Callable[[ActionResult], None]] = None
+        self.executor = Executor(self._send, on_late=self._late, epoch=epoch, on_quiet=self._quiet)
 
     def provider(self) -> str:
-        """Провайдер, к которому идёт вызов сейчас: цепочка ставит ``answered_by`` ДО вызова (фразы потолка, В31).
-        Без цепочки — «» (имя обёртки ``health-aware-fallback`` человеку ничего не говорит)."""
-        return str(getattr(self._llm, "answered_by", None) or "")
+        """Провайдер, к которому идёт вызов сейчас (фразы потолка и отказа, В31).
+
+        Цепочка с фолбеком ставит ``answered_by`` до вызова. Один провайдер — не цепочка, ``answered_by`` у него нет,
+        и имя берётся так же, как у успешного ответа (:func:`answering_provider`): ``name`` провайдера, которое
+        обёртки моста и счётчика пробрасывают с внутреннего. Имя обёртки ``health-aware-fallback`` человеку ничего не
+        говорит — его нет."""
+        name = answering_provider(self._llm)
+        return "" if name == "health-aware-fallback" else name
 
     async def ask(self, messages: Sequence[Any], tools: Sequence[Any], timeout_s: float) -> Answer:
         """Один ответ LLM (с повтором моста по нарушениям); потолок ставит ход снаружи. Провайдер не жив (цепочка
@@ -221,6 +247,21 @@ class V2Ports:
                   f"view=v2 tools={len(schemas)}")
         result = result_of(response)
         return Answer(result, provider, max(1, self._counter.calls - before), tokens, follow_for(result))
+
+    def waypoints(self) -> Optional[Sequence[str]]:
+        """Имена точек активной карты для сверки поездок (``turn.known_waypoints``, rob_box_project#6159) или ``None`` -
+        хост не знает (темы нет, молчит, карты нет): ход тогда точки не сверяет."""
+        return self._waypoints()
+
+    def people(self) -> Optional[Sequence[str]]:
+        """Имена и клички знакомых лиц для сверки поиска человека (``turn.known_people``, rob_box_project#6159) или
+        ``None`` - хост не знает: ход тогда имена не сверяет."""
+        return self._people()
+
+    def trips_in_flight(self) -> Sequence[ActionRequest]:
+        """Поездки этого агента в пути (``Executor.trips``): по ним ход открывает стоп поездки при любых словах и
+        пишет в снимок, куда робот едет (rob_box_project#5524)."""
+        return self.executor.trips()
 
     async def execute(self, actions: Sequence[CommandCall], snapshot: SessionSnapshot,
                       turn_id: str) -> List[ActionResult]:
@@ -245,6 +286,12 @@ class V2Ports:
         self._log(f"🧭 [turn-v2] поздний исход {result.tool} {result.turn_id}: {result.status} {result.reason}")
         if self.on_late is not None:
             self.on_late(result)
+
+    def _quiet(self, result: ActionResult) -> None:
+        self._log(f"🧭 [turn-v2] поздний исход без слов {result.tool} {result.turn_id}: {result.status} "
+                  f"{result.reason} - журналу хода")
+        if self.on_quiet is not None:
+            self.on_quiet(result)
 
     def say(self, turn_id: str, epoch: int, text: str, voice: Optional[str] = None,
             emotion: Optional[str] = None, boundary: str = "none") -> str:
@@ -341,6 +388,7 @@ class V2Ports:
             return False
         owns = bool(host.owns_backing) and not keep_backing
         stopped = host.halt(keep_backing=keep_backing) if how == "halt" else host.stop(keep_backing=keep_backing)
+        _stop_chimera(self._node)  # побочный обрыв клипа: ответ про бит не меняет (interrupt.stops_music)
         return bool(stopped) and owns
 
     def perform(self, turn_id: str, epoch: int, perf: Any, edit: bool) -> Optional[Mapping[str, Any]]:
@@ -359,6 +407,18 @@ class V2Ports:
 
         stop = MotionCommand(intent=IntentType.STOP, text="", entities={}, confidence=1.0)
         self._intent_pub.publish(fill_intent(Intent(), stop, epoch=epoch, turn_id=turn_id))
+
+
+def _stop_chimera(node: Any) -> bool:
+    """Оборвать клип Химеры тем же стопом, что гасит выступление.
+
+    Химера играет в процессе тулов, не в этом: нода диалога публикует обрыв, звук его исполняет. Нет издателя —
+    ``False`` (нечего обрывать), не выдуманный успех. Ответ ``stop_perform`` про бит от этого не зависит.
+    """
+    publish = getattr(node, "publish_chimera_abort", None)
+    if publish is None:
+        return False
+    return bool(publish())
 
 
 def assemble_llm(chain: Sequence[str], counter: CallCounter, *, prompt: str,

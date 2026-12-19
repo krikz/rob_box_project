@@ -40,7 +40,7 @@ ruler:
     local:
       directory: /tmp/loki/rules
 
-# Limit log retention to save disk space on Raspberry Pi
+# Срок хранения журналов — 7 суток. Сам срок только записан здесь; удаляет старое compactor (ниже).
 limits_config:
   retention_period: 168h  # 7 days
   ingestion_rate_mb: 4
@@ -54,3 +54,16 @@ chunk_store_config:
 table_manager:
   retention_deletes_enabled: true
   retention_period: 168h
+
+# Удаление по сроку хранения (#4375). Индекс здесь tsdb: для него table_manager выше ничего не удаляет,
+# а без compactor.retention_enabled Loki хранит всё бессрочно. Замер 10.12.2026 на сборочной машине:
+# /config показывал retention_enabled: false, метрика
+# loki_boltdb_shipper_apply_retention_last_successful_run_timestamp_seconds была 0, за 36 суток работы
+# записано 4,46 ГБ чанков и не удалено ничего. Диск машины в это время был занят на 99-100 %.
+compactor:
+  working_directory: /tmp/loki/compactor
+  shared_store: filesystem
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 150

@@ -1,90 +1,70 @@
 name: L-Diagnose Runner Network
 
+# Что раннер видит в сети: платы робота, реестр образов, мониторинг (issue #5411).
+#
+# С 10.12.2026 раннеры стоят в сети площадки, а платы робота — за роутером робота (#4375).
+# Прежняя версия подключала раннер к Wi-Fi робота (`nmcli connection up ROS2`) и пинговала адреса
+# 10.1.1.x. В новой сети это отрезало бы сборочную машину от площадки, а на ping отвечает роутер,
+# а не плата. Этот workflow сеть не меняет: он читает адреса раннера и проверяет те же цели,
+# которыми ходят `L: Deploy and Verify`, `F: Update Robot` и `L: E2E Voice Test`.
+#
+# Красный запуск: не отвечает обязательная цель (ssh платы, REST zenoh Main Pi или реестр).
+# Какая именно и что проверить — в таблице шага и в сводке запуска.
+
 on:
   workflow_dispatch:
     inputs:
-      auto_connect:
-        description: "Попробовать подключить раннер к ROS2 wifi"
+      runner:
+        description: "Раннер: rob-box — деплой и обновление робота; e2e — голосовой тест"
         required: false
-        default: "true"
+        type: choice
+        options:
+          - rob-box
+          - e2e
+        default: rob-box
 
 permissions:
   contents: read
 
 jobs:
   diagnose:
-    runs-on: [self-hosted, rob-box]
+    runs-on: ${{ fromJSON(inputs.runner == 'e2e' && '["e2e"]' || '["self-hosted", "rob-box"]') }}
+    timeout-minutes: 10
     steps:
-      - name: "Сетевая диагностика"
-        shell: bash
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🔍 RUNNER NETWORK DIAGNOSTIC"
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "HOSTNAME: $(hostname)"
-          echo ""
-          echo "--- ip addr ---"
-          ip -4 addr show 2>/dev/null | grep -E 'inet |^[0-9]+:' || echo "(нет прав/ip)"
-          echo ""
-          echo "--- ip route ---"
-          ip route 2>/dev/null || echo "(нет прав)"
-          echo ""
-          echo "--- активный wifi ---"
-          nmcli -t -f ACTIVE,SSID,SIGNAL device wifi 2>/dev/null | grep '^yes' || echo "(nmcli недоступен)"
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          clean: true
 
-      - name: "Список wifi сетей"
+      - name: Адреса и маршрут раннера
         shell: bash
         run: |
-          echo "--- wifi list (nmcli) ---"
-          nmcli -f SSID,SIGNAL device wifi list --rescan yes 2>/dev/null | head -15 || echo "(nmcli недоступен)"
-          echo ""
-          echo "--- сохранённые коннекшены ---"
-          nmcli -f NAME,TYPE connection show 2>/dev/null | grep -iE 'wifi|ros2|krikz' | head -10 || echo "(nmcli недоступен)"
-
-      - name: "Пинг ROS2-сети (до подключения)"
-        shell: bash
-        run: |
-          for ip in 10.1.1.1 10.1.1.21 10.1.1.22 10.1.1.10 10.1.1.11 10.1.1.12; do
-            if ping -c 1 -W 2 $ip >/dev/null 2>&1; then
-              echo "✅ $ip ALIVE"
-            else
-              echo "❌ $ip dead"
+          # В образе раннера команды ip нет (прогон 48667199279), поэтому читаем hostname и /proc.
+          # Печатаются только адреса сетей площадки и робота (192.168.x, 10.x): остальные адреса
+          # машины журналу публичного репозитория не нужны.
+          echo "раннер: $(hostname)"
+          echo "--- адреса в сетях площадки и робота ---"
+          hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^(192\.168\.|10\.)' \
+            || echo "(адресов 192.168.x и 10.x нет или hostname -I не работает)"
+          echo "--- маршрут по умолчанию ---"
+          found=0
+          while read -r iface destination gateway _; do
+            if [ "$destination" = "00000000" ]; then
+              printf 'через %d.%d.%d.%d, интерфейс %s\n' \
+                "0x${gateway:6:2}" "0x${gateway:4:2}" "0x${gateway:2:2}" "0x${gateway:0:2}" "$iface"
+              found=1
             fi
-          done
+          done < /proc/net/route
+          [ "$found" = 1 ] || echo "(маршрута по умолчанию нет)"
 
-      - name: "Попытка подключения к ROS2 wifi"
-        if: ${{ inputs.auto_connect == 'true' }}
+      - name: Переменные раннера с адресами
         shell: bash
         run: |
-          echo "--- пробую ROS2 / ROS2HIVE коннекшены ---"
-          for CONN in ROS2 ROS2HIVE; do
-            echo ">>> nmcli connection up $CONN"
-            OUT=$(nmcli connection up "$CONN" 2>&1)
-            RC=$?
-            echo "$OUT" | tail -2
-            echo "RC=$RC"
-            if [ $RC -eq 0 ]; then
-              echo "✅ Подключился к $CONN"
-              break
-            fi
-          done
+          # Адреса и порты — не секреты: это частные адреса площадки, они названы в docs/runbooks.
+          env | grep -E '^(ROBBOX_[A-Z_]*(HOST|PORT)|E2E_HOST|MONITORING_HOST)=' | sort \
+            || echo "переменных нет — действуют умолчания из scripts/ci/diagnose_runner_network.sh"
 
-      - name: "Пинг ROS2-сети (после подключения)"
-        if: ${{ inputs.auto_connect == 'true' }}
+      - name: Цели раннера
         shell: bash
-        run: |
-          sleep 5
-          echo "--- ip после ---"
-          ip -4 addr show 2>/dev/null | grep 'inet ' | head -5
-          echo "--- пинг ---"
-          for ip in 10.1.1.1 10.1.1.21 10.1.1.22 10.1.1.249; do
-            if ping -c 1 -W 2 $ip >/dev/null 2>&1; then
-              echo "✅ $ip ALIVE"
-            else
-              echo "❌ $ip dead"
-            fi
-          done
-          echo ""
-          echo "📋 РЕЗЮМЕ:"
-          nmcli -t -f ACTIVE,SSID,SIGNAL device wifi 2>/dev/null | grep '^yes' || echo "wifi not connected"
-          ip route | head -3
+        run: bash scripts/ci/diagnose_runner_network.sh

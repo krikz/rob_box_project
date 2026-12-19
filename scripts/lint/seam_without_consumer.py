@@ -20,8 +20,8 @@ Docs: docs/plans/2026-09-05-operator-agent-architecture-handoff.md §4.1.
 
 3. Действие без источника события (ADR-0150 §5.2, PR-7 #3698). Тул класса
    ``action.*`` (``rob_box_dialog.knowledge.TOOL_CLASSES``) обязан нести
-   ``event_source`` в каталоге (``rob_box_core/_tool_catalog_data.py``):
-   иначе фразу об успехе нечем подтвердить. Явное исключение — секция
+   ``event_source`` в каталоге продукта (``docker/sound/config/tool_catalog.json``,
+   #4932 шаг 3): иначе фразу об успехе нечем подтвердить. Явное исключение — секция
    ``action_tools_without_event_source`` allow-list с причиной.
 
 Конвенция подключения — как у ``scripts/lint/cc_budget.py`` (ADR-0021):
@@ -67,8 +67,28 @@ BASELINE_FILE = REPO_ROOT / "scripts" / "lint" / "seam_baseline.json"
 ALLOWLIST_FILE = REPO_ROOT / "scripts" / "lint" / "seam_allowlist.json"
 
 DEFAULT_TARGETS: tuple[Path, ...] = (REPO_ROOT / "src",)
-KNOWLEDGE_FILE = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
-CATALOG_DATA_FILE = REPO_ROOT / "src" / "rob_box_core" / "rob_box_core" / "_tool_catalog_data.py"
+
+
+def _core_file(package: str, *parts: str) -> Path:
+    """Исходник модуля ядра диалога: копия ``src/<пакет>/<пакет>/…`` (= тег пина), пока она есть, иначе - файл
+    поставленного пакета ``rob-box-dialog-core`` (#4932 шаг 3: копия уходит). Ни того ни другого - путь копии: гард
+    упадёт на чтении с понятным путём."""
+    copy = REPO_ROOT / "src" / package / package / Path(*parts)
+    if copy.exists():
+        return copy
+    import importlib.util  # noqa: PLC0415 - нужен только без копии
+
+    spec = importlib.util.find_spec(package)
+    for location in list(spec.submodule_search_locations or []) if spec else []:
+        candidate = Path(location).joinpath(*parts)
+        if candidate.exists():
+            return candidate
+    return copy
+
+
+KNOWLEDGE_FILE = _core_file("rob_box_dialog", "knowledge.py")
+#: Каталог тулов продукта робота (пишет ``tools/gen_tool_catalog.py``; формат ``rob_box_core.tool_catalog``).
+CATALOG_FILE = REPO_ROOT / "docker" / "sound" / "config" / "tool_catalog.json"
 #: Формы ``event_source`` (``MCPTool.event_source``): топик, сервис, действие ROS или владелец в процессе.
 EVENT_SOURCE_FORMS: tuple[str, ...] = ("/", "srv:/", "action:/", "inproc:")
 _ACTION_ALLOW = "action_tools_without_event_source"
@@ -1200,7 +1220,7 @@ def cmd_check_action_event_sources(allowlist: dict) -> int:
     """Инвариант 3 — уровня репозитория (каталог и ``knowledge``), не зависит от сканируемых файлов."""
     print("\n== Action tools: owner event source (ADR-0150 §5.2, #3698) ==")
     tool_classes = dict(_load_module(KNOWLEDGE_FILE, "_seam_knowledge").TOOL_CLASSES)
-    catalog = _load_module(CATALOG_DATA_FILE, "_seam_tool_catalog").TOOL_CATALOG_DATA
+    catalog = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))["tools"]
     allowed = allowlist.get(_ACTION_ALLOW, {})
     problems = action_tools_without_event_source(tool_classes, catalog, allowed)
     for tool, reason in sorted(allowed.items()):

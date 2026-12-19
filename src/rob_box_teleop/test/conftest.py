@@ -80,11 +80,19 @@ class FakeNode:
     def create_publisher(self, msg_type, topic, depth):
         pub = FakePublisher(topic)
         self.publishers.append((topic, pub))
+        # QoS издателя: тесты защёлкнутых тем (#5379) проверяют, как издатель создан.
+        self.__dict__.setdefault("publisher_qos", {})[topic] = depth
         return pub
 
     def create_subscription(self, msg_type, topic, callback, *args, **kwargs):
         self.__dict__.setdefault("subscriptions", []).append((topic, callback))
+        # QoS и группа обратных вызовов: тесты ворот (#5301) проверяют, как подписка создана.
+        self.__dict__.setdefault("subscription_options", {})[topic] = (args, kwargs)
         return MagicMock()
+
+    def destroy_subscription(self, subscription):
+        self.__dict__.setdefault("destroyed_subscriptions", []).append(subscription)
+        return True
 
     def create_timer(self, period, callback):
         self.__dict__.setdefault("timers", []).append((period, callback))
@@ -95,6 +103,11 @@ class FakeNode:
 
     def create_client(self, *args, **kwargs):
         return MagicMock()
+
+    def get_subscriptions_info_by_topic(self, topic):
+        # Граф: кто подписан на тему. Тест кладёт имена узлов в node.graph_subscribers[topic] (#5455).
+        names = self.__dict__.get("graph_subscribers", {}).get(topic, [])
+        return [types.SimpleNamespace(node_name=name) for name in names]
 
     def get_name(self):
         return self._name
@@ -118,6 +131,13 @@ class FakeBool:
         self.data = False
 
 
+class FakeString:
+    """std_msgs/String with a real data attribute: each message is its own object."""
+
+    def __init__(self):
+        self.data = ""
+
+
 def _install_ros_mocks():
     mock_rclpy = MagicMock()
     mock_rclpy_node = MagicMock()
@@ -135,6 +155,7 @@ def _install_ros_mocks():
     mock_std_msgs = MagicMock()
     mock_std_msgs_msg = MagicMock()
     mock_std_msgs_msg.Bool = FakeBool
+    mock_std_msgs_msg.String = FakeString
 
     # Tf2Lookup(buffer) в yaw_at_goal_node импортирует rclpy.time / rclpy.duration.
     # Без модулей в sys.modules конструктор падает в юнит-тесте, и #4788 подсунул
@@ -153,6 +174,14 @@ def _install_ros_mocks():
             self.nanoseconds = nanoseconds
 
     duration_mod.Duration = Duration
+    # База групп обратных вызовов: от неё наследуют ворота rob_box_nav_common.message_gate (#5301).
+    callback_groups_mod = types.ModuleType("rclpy.callback_groups")
+
+    class CallbackGroup:
+        def __init__(self):
+            self.entities = set()
+
+    callback_groups_mod.CallbackGroup = CallbackGroup
     tf2_mod = MagicMock()
 
     class _Tf2LookupExc(Exception):
@@ -174,6 +203,7 @@ def _install_ros_mocks():
         "rclpy.qos": mock_rclpy.qos,
         "rclpy.time": time_mod,
         "rclpy.duration": duration_mod,
+        "rclpy.callback_groups": callback_groups_mod,
         "sensor_msgs": mock_sensor_msgs,
         "sensor_msgs.msg": mock_sensor_msgs_msg,
         "geometry_msgs": mock_geometry_msgs,

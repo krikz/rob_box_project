@@ -274,7 +274,7 @@
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_link"/>
-    <origin rpy="0 0 0" xyz="-0.115772 -0.000238 0.4595"/>
+    <origin rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4567"/>
   </joint>
   <!-- camera (intermediate frame - используется depthai_ros_driver) -->
   <link name="camera"/>

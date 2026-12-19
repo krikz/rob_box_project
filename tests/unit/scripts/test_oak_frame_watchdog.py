@@ -138,3 +138,98 @@ def test_compose_healthcheck_uses_frames_and_covers_grace() -> None:
     # Выход сторожа обязан ронять контейнер, иначе restart policy не сработает.
     start = (OAK / "start_oak_d.sh").read_text(encoding="utf-8")
     assert "oak_frame_watchdog.py run" in start and "wait -n" in start
+
+
+def test_unplug_replug_recovery_course() -> None:
+    """Ход #4532: кадры идут → кабель вынут (X_LINK_ERROR) → рестарт → кадры вернулись → рестарты встали.
+
+    Архивный эпизод 07.11: health оставался зелёным, restarts=0, hailo/face крутились
+    (restarts=30/28), пока оператор не сделал docker restart руками. Код должен сам:
+    стать stale в момент потери XLink, посчитать рестарт, а после возврата кадров
+    остановиться на ok и больше рестартов не набирать.
+    """
+    restarts = 0
+
+    # 1. Кадры идут — здоров, рестартов нет.
+    state, restarts = wd.recovery_step(T0 + 200, last_frame=T0 + 199, started=T0, restarts=restarts)
+    assert state == wd.OK and restarts == 0
+
+    # 2. Кабель вынут: драйвер записал X_LINK_ERROR, кадр ещё свежий — всё равно stale,
+    #    и это рестарт, а не «healthy, restarts=0».
+    state, restarts = wd.recovery_step(
+        T0 + 210, last_frame=T0 + 209, started=T0, xlink_error_at=T0 + 205, restarts=restarts
+    )
+    assert state == wd.STALE and restarts == 1
+
+    # 3. Кадры пропали и без отметки XLink (лог не дочитан) — тоже stale и рестарт.
+    state, restarts = wd.recovery_step(
+        T0 + 300, last_frame=T0 + 300 - STALE - 1, started=T0, restarts=restarts
+    )
+    assert state == wd.STALE and restarts == 2
+
+    # 4. Контейнер поднялся заново: старые отметки не считаются, идёт льготный срок.
+    state, restarts = wd.recovery_step(T0 + 1005, last_frame=None, started=T0 + 1000, restarts=restarts)
+    assert state == wd.STARTING and restarts == 2, "льгота после рестарта рестарт не добавляет"
+
+    # 5. Кабель воткнут, кадры вернулись — ok, рестарты прекратились.
+    state, restarts = wd.recovery_step(
+        T0 + 1100, last_frame=T0 + 1099, started=T0 + 1000, restarts=restarts
+    )
+    assert state == wd.OK and restarts == 2
+
+    # 6. Кадры идут дальше — счётчик рестартов стоит.
+    state, restarts = wd.recovery_step(
+        T0 + 1200, last_frame=T0 + 1199, started=T0 + 1000, restarts=restarts
+    )
+    assert state == wd.OK and restarts == 2, "после возврата кадров рестарты не растут"
+
+
+class _StoppedRos:
+    """rclpy с уже погашенным контекстом - так его оставляет обработчик сигнала на ``docker stop``."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def shutdown(self) -> None:
+        raise RuntimeError("failed to shutdown: rcl_shutdown already called on the given context")
+
+    def try_shutdown(self) -> None:
+        self.calls.append("try_shutdown")
+
+
+class _Node:
+    def __init__(self) -> None:
+        self.destroyed = False
+
+    def destroy_node(self) -> None:
+        self.destroyed = True
+
+
+def test_close_after_docker_stop_does_not_shut_the_context_down_twice() -> None:
+    """Остановка oak-d 16.12.2026 22:26:56Z: сигнал погасил контекст, второй ``rclpy.shutdown()`` - трасса
+    ``RCLError: rcl_shutdown already called`` в журнале (тот же разбег, что у голоса, #6050)."""
+    ros, node = _StoppedRos(), _Node()
+    wd.close_ros(ros, node)
+    assert node.destroyed and ros.calls == ["try_shutdown"]
+
+
+class _RacedRos(_StoppedRos):
+    """``try_shutdown`` застал контекст живым, а к ``shutdown()`` его закрыл поток обработчика сигнала."""
+
+    def try_shutdown(self) -> None:
+        self.calls.append("try_shutdown")
+        raise RuntimeError(f"failed to shutdown: {wd.ALREADY_SHUT_DOWN} on the given context")
+
+
+def test_close_survives_the_race_inside_try_shutdown() -> None:
+    ros, node = _RacedRos(), _Node()
+    wd.close_ros(ros, node)
+    assert node.destroyed and ros.calls == ["try_shutdown"]
+
+
+def test_run_ends_quietly_when_the_signal_stopped_ros() -> None:
+    """``run`` без rclpy не запустить - сверка исходника: внешний останов ловится, контекст гасит ``close_ros``."""
+    source = (OAK / "oak_frame_watchdog.py").read_text(encoding="utf-8")
+    run_source = source[source.index("def run()"):source.index("def main(")]
+    assert "except (KeyboardInterrupt, ExternalShutdownException):" in run_source
+    assert "close_ros(rclpy, node)" in run_source and "rclpy.shutdown()" not in run_source

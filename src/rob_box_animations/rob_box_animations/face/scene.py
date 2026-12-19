@@ -39,10 +39,15 @@ class FaceContext:
     mood: str = 'neutral'
     #: RGB multiplier of eyes and mouth (DSL tint, PR-3c); None = palette as drawn
     tint: Optional[Tuple[float, float, float]] = None
+    #: имя слота ``tint`` из директора (``warm``, ``purple``); None = оттенка нет.
+    #: Радуга меняет RGB каждый кадр — лог смотрит на слот, не на множитель (#5143).
+    tint_slot: Optional[str] = None
     #: rear lights when the scene does not draw them (rear.THEMES)
     rear_theme: str = 'default'
     #: slots of the LLM face scene (``face_scene.FaceScene.slots()``) for ``dsl.face_scene``
     face: Optional[Mapping[str, str]] = None
+    #: доля уровня фона 0..1 — волна темы вайба (#6099, шаг 3); None — фон в полную силу
+    bg_gain: Optional[float] = None
 
 
 IDLE = FaceContext()
@@ -89,7 +94,10 @@ def finish(f: Frame, t: float, ctx: FaceContext) -> Frame:
     if ctx.tint is not None:
         k = np.asarray(ctx.tint, dtype=float)
         f.eye_l, f.eye_r, f.mouth = f.eye_l * k, f.eye_r * k, f.mouth * k
-    return E.layers(f, t, ctx.face)
+    beats = ctx.beat_phase
+    if beats is None and ctx.bpm:
+        beats = t * ctx.bpm / 60.0
+    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain)
 
 
 class Scene:

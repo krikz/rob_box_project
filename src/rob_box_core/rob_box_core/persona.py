@@ -41,6 +41,32 @@ SECTION_BEHAVIOR = "behavior"
 
 #: Причина в ``epithet_history``: кличка выведена из описания персонажа (LLM предложила, код проверил).
 REASON_PERSONA = "persona"
+#: Та же, но описание опиралось на дела и слова человека (реплики, факты памяти), а не только на снимок.
+REASON_PERSONA_DEEDS = "persona_deeds"
+
+# ── «Отжиг» клички ───────────────────────────────────────────────────────────
+# Слово владельца 18.12.2026: кличка «не должна меняться рандомно, а запекаться по смыслу взаимодействия —
+# что говорит, что делает»; «запекать — как отжиг: в начале она не сильно определена, потом уходит в свой
+# локальный минимум, и всё зависит от поведения человека и внешнего вида». Детерминированный вариант отжига —
+# принятие по порогу (threshold accepting, Dueck & Scheuer, 1990): смена принимается, если «ухудшение» не
+# больше порога, а порог остывает с каждой встречей. Случайности нет: одна история — одна кличка.
+
+#: Энергия клички по причине её последней смены — насколько кличка не обоснована: по делам и словам 0,
+#: по внешности 1, прочее (словарная, без истории) — :data:`EPITHET_ENERGY_UNGROUNDED`. Кличку, которую дал
+#: человек (``user_override``), модель не меняет никогда.
+EPITHET_ENERGY: Dict[str, float] = {
+    REASON_PERSONA_DEEDS: 0.0,
+    REASON_PERSONA: 1.0,
+    epithets.REASON_USER_OVERRIDE: float("-inf"),
+}
+EPITHET_ENERGY_UNGROUNDED = 2.0
+#: Цена самой смены: к кличке привыкают, поэтому равноценная замена (та же энергия) — «ухудшение» на эту величину.
+EPITHET_CHANGE_COST = 0.5
+#: Порог на n-й встрече — ``ANNEAL_T0 * ANNEAL_COOLING ** (n - 1)``: 1,0; 0,75; 0,56; 0,42… Равноценная смена
+#: проходит на 1–3-й встрече и не проходит с 4-й; более обоснованная (описание вместо словарной, дела вместо
+#: внешности: −0,5) — на любой; менее обоснованная (внешность вместо дел: 1,5) — никогда.
+ANNEAL_T0 = 1.0
+ANNEAL_COOLING = 0.75
 
 #: Длина раздела описания от модели. Длиннее — отказ, а не обрезка: обрывок описания хуже его отсутствия.
 SECTION_MAX_LEN = 240
@@ -206,21 +232,33 @@ class PersonaDescription:
 def build_proposal_prompt(material: PersonaMaterial, *, current_epithet: Optional[str] = None) -> str:
     """Запрос к (vision-)LLM: описание по поданному материалу и кличка из него, ответ — JSON по схеме."""
     speech = "\n".join(f"- {line}" for line in material.speech_lines()) or "(нет)"
+    # Стенд HIL 18.12.2026 (№83, vector4 на карточке «кто перед роботом»): в приметах было «Крупный план лица:»,
+    # «лицо снято вполоборота», «Руки в кадр не попали» - о снимке, а не о человеке; «что в руках» звало это само.
     photo = (
-        "К запросу приложен снимок лица. Опиши, как человек выглядит: лицо, причёска, очки, борода, одежда, "
-        "что в руках."
+        "К запросу приложен снимок лица. Опиши приметы человека: лицо, причёска, усы и борода, очки, одежда, "
+        "что в руках, если это видно. Только о человеке, не о снимке: без «крупный план», ракурса и того, что "
+        "в кадр не попало."
         if material.has_snapshot
         else f"Снимка нет — поле «{SECTION_APPEARANCE}» оставь пустой строкой."
     )
     current = f"Нынешняя кличка: {current_epithet}.\n" if current_epithet else ""
+    # Слово владельца 18.12.2026: кличка «по смыслу взаимодействия — что говорит, что делает». На стенде 18.12 модель
+    # получила дело («курил в санузле»), но поле речи оставила пустым и кличку по внешности не тронула.
+    deeds = (
+        "Если из списка видно, чем человек выделяется — что он делает, какая у него привычка, — кличка опирается на "
+        "это: дела говорят о человеке больше внешности. Нынешнюю кличку оставь, только если она уже про это.\n"
+        if material.has_speech
+        else ""
+    )
     return (
         "Ты составляешь для робота ВНУТРЕННЕЕ описание человека и кличку из него. Кличка нужна, чтобы различать "
         "людей; человеку в лицо её не говорят.\n\n"
         f"{photo}\n"
-        f"Что человек говорил и что о нём известно:\n{speech}\n"
+        f"Что человек говорил, что делал и что о нём известно:\n{speech}\n"
         f"{current}\n"
-        "Пиши только то, что видно на снимке или есть в списке выше; если речи нет — поле "
-        f"«{SECTION_SPEECH}» оставь пустой строкой. Каждое поле — до {SECTION_MAX_LEN} знаков.\n"
+        f"Пиши только то, что видно на снимке или есть в списке выше. Поле «{SECTION_SPEECH}» — что человек говорил "
+        f"и что делал по этому списку; если список пуст — пустая строка. Каждое поле — до {SECTION_MAX_LEN} знаков.\n"
+        f"{deeds}"
         f"Кличка — прозвище из {epithets.SHORT_EPITHET_MAX_WORDS} слов или одно слово, до "
         f"{epithets.SHORT_EPITHET_MAX_LEN} знаков, образное, а не перечень примет; первое слово с большой буквы. "
         "Примеры: «Странник», «Очкарик», «Тёмный странник», «Бородач». "
@@ -401,6 +439,52 @@ def _reject_note(verdict: Optional[ProposalVerdict]) -> str:
     return f"кандидат отклонён: {verdict.reject_reason}{detail}"
 
 
+def has_deeds(material: PersonaMaterial) -> bool:
+    """В материале есть дела и слова человека (реплики, факты памяти), а не только снимок и счётчик встреч."""
+    return bool(material.utterances or material.facts)
+
+
+def epithet_energy(reason: Optional[str]) -> float:
+    """Насколько кличка не обоснована — по причине её последней смены (:data:`EPITHET_ENERGY`)."""
+    return EPITHET_ENERGY.get(reason or "", EPITHET_ENERGY_UNGROUNDED)
+
+
+def anneal_threshold(encounter_count: int) -> float:
+    """Порог «ухудшения» на встрече номер ``encounter_count`` (1 — первая); остывает с каждой встречей."""
+    return ANNEAL_T0 * ANNEAL_COOLING ** max(0, int(encounter_count or 0) - 1)
+
+
+def change_cost(current_reason: Optional[str], candidate_reason: str) -> float:
+    """«Ухудшение» от смены клички: разница энергий плюс цена самой смены (:data:`EPITHET_CHANGE_COST`)."""
+    return epithet_energy(candidate_reason) - epithet_energy(current_reason) + EPITHET_CHANGE_COST
+
+
+def _candidate_reason(material: PersonaMaterial, anneal: bool) -> str:
+    """Причина смены для ``epithet_history``: дела и слова в материале — только при отжиге (без него — прежняя)."""
+    return REASON_PERSONA_DEEDS if anneal and has_deeds(material) else REASON_PERSONA
+
+
+def _held_by_anneal(
+    material: PersonaMaterial,
+    verdict: ProposalVerdict,
+    previous: Optional[str],
+    current_reason: Optional[str],
+    reason: str,
+) -> Optional[EpithetDecision]:
+    """Отжиг не пускает смену — прежняя кличка с пояснением и свежим описанием; ``None`` — смена проходит."""
+    cost = change_cost(current_reason, reason)
+    threshold = anneal_threshold(material.encounter_count)
+    if not previous or cost <= threshold:
+        return None
+    return EpithetDecision(
+        epithet=previous, reason=None, description=verdict.description, previous=previous,
+        note=(
+            f"кличка остыла: «{verdict.epithet}» не беру (встреча {material.encounter_count}, "
+            f"цена смены {cost:.2f} > порога {threshold:.2f})"
+        ),
+    )
+
+
 def decide(
     material: PersonaMaterial,
     verdict: Optional[ProposalVerdict],
@@ -408,18 +492,29 @@ def decide(
     current: Optional[str] = None,
     taken: Iterable[str] = (),
     unavailable: str = "",
+    anneal: bool = False,
+    current_reason: Optional[str] = None,
 ) -> EpithetDecision:
     """Принятая кличка из описания → она; иначе прежняя; иначе словарная (ADR-0164 §4.1 п.4).
 
     ``verdict=None`` — модель не спрашивали (нет облака, режим, потолок): причину кладёт ``unavailable``, она
     уходит в лог честно, без тихой деградации. Плейсхолдер «Незнакомец» за прежнюю кличку не считается.
+
+    ``anneal`` — «отжиг» (слово владельца 18.12.2026): принятая кличка заменяет прежнюю, только если
+    :func:`change_cost` от причины прежней (``current_reason``) не больше :func:`anneal_threshold` на этой
+    встрече (``material.encounter_count``); иначе прежняя остаётся, обновляется только описание. Кличка по делам
+    и словам уходит в историю с причиной :data:`REASON_PERSONA_DEEDS`; без ``anneal`` причина и правило прежние.
     """
     description = verdict.description if verdict else None
     previous = current if _usable(current) else None
     if verdict and verdict.epithet:
         same = previous and epithets.normalize_epithet(previous) == epithets.normalize_epithet(verdict.epithet)
+        reason = _candidate_reason(material, anneal)
+        held = _held_by_anneal(material, verdict, previous, current_reason, reason) if anneal and not same else None
+        if held:
+            return held
         return EpithetDecision(
-            epithet=verdict.epithet, reason=None if same else REASON_PERSONA,
+            epithet=verdict.epithet, reason=None if same else reason,
             description=description, note="по описанию", previous=previous,
         )
     note = unavailable or _reject_note(verdict)
@@ -479,7 +574,12 @@ class CallBudget:
 
 
 __all__ = [
+    "ANNEAL_COOLING",
+    "ANNEAL_T0",
     "CallBudget",
+    "EPITHET_CHANGE_COST",
+    "EPITHET_ENERGY",
+    "EPITHET_ENERGY_UNGROUNDED",
     "EpithetDecision",
     "HOUR_SEC",
     "PROPOSAL_SCHEMA",
@@ -487,6 +587,7 @@ __all__ = [
     "PersonaMaterial",
     "ProposalVerdict",
     "REASON_PERSONA",
+    "REASON_PERSONA_DEEDS",
     "REJECT_DESCRIPTION_EMPTY",
     "REJECT_SCHEMA",
     "REJECT_SECTION_LENGTH",
@@ -496,13 +597,17 @@ __all__ = [
     "SECTION_MAX_LEN",
     "SECTION_SPEECH",
     "VISION_CALLS_PER_HOUR",
+    "anneal_threshold",
     "build_proposal_prompt",
+    "change_cost",
     "check_proposal",
     "collect_material",
     "decide",
     "decision_log_line",
     "describe_behavior",
+    "epithet_energy",
     "fallback_epithet",
+    "has_deeds",
     "history_entry",
     "parse_proposal",
     "preview_raw",

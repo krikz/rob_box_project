@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-11-10",
-  "base_sha": "b81672e27239726afbc15b7b65da692e281e0036",
+  "created": "2026-12-17",
+  "base_sha": "b11155e3bf2433335c1d5046ed62d7a006614f1a",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -28,7 +28,7 @@
       "methods": 17
     },
     "src/rob_box_perception/rob_box_perception/face_recognition.py:FaceRecognizer": {
-      "wmc": 85,
+      "wmc": 82,
       "methods": 15
     },
     "src/rob_box_perception/rob_box_perception/face_store.py:FaceStore": {
@@ -36,7 +36,7 @@
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 175,
+      "wmc": 161,
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
@@ -44,27 +44,27 @@
       "methods": 35
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
-      "wmc": 220,
+      "wmc": 212,
       "methods": 54
     },
     "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py:AvatarArbiter": {
       "wmc": 92,
-      "methods": 33
+      "methods": 30
     },
     "src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py:AvatarSupervisor": {
-      "wmc": 278,
-      "methods": 57
+      "wmc": 264,
+      "methods": 54
     },
     "src/rob_box_telegram/rob_box_telegram/supervisor_client.py:SupervisorClient": {
       "wmc": 133,
       "methods": 31
     },
     "src/rob_box_voice/rob_box_voice/audio_node.py:AudioNode": {
-      "wmc": 125,
+      "wmc": 124,
       "methods": 24
     },
     "src/rob_box_voice/rob_box_voice/speaker_id_node.py:SpeakerIdNode": {
-      "wmc": 152,
+      "wmc": 141,
       "methods": 32
     },
     "src/rob_box_voice/rob_box_voice/stt_node.py:STTNode": {
@@ -72,7 +72,7 @@
       "methods": 37
     },
     "src/rob_box_voice/rob_box_voice/tts_node.py:TTSNode": {
-      "wmc": 498,
+      "wmc": 493,
       "methods": 88
     },
     "src/rob_box_voice/rob_box_voice/utils/speaker_embeddings.py:SpeakerDatabase": {

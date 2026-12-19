@@ -1,4 +1,4 @@
-# Профиль «sim»: РОББОКС в Gazebo Fortress с боевым стеком навигации Main Pi (amd64).
+# Профиль «sim»: РОББОКС в Gazebo Jetty с боевым стеком навигации Main Pi (amd64).
 #
 # План: docs/research/2026-11-04-gazebo-sim-navigation.md §6, шаг 2.
 #
@@ -24,7 +24,15 @@
 #
 # Запуск из корня репо (песочница 10.1.1.250, Intel iGPU — card1):
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
+# Образ пересобирается после правки плагина дерева Nav2 (docker/main/nav2/): с образом из других исходников
+# сервис nav2 не стартует и называет причину (nav2_plugin_fresh.sh, #5484).
 #   SIM_DRI_CARD=/dev/dri/card1 docker compose -f docker/sim/compose.yaml up -d --no-build
+#
+# Контрольный прогон P0 (#5180) — N стартов, штатный healthcheck трёх узлов,
+# чистое down: scripts/hil/stand/run_p0_stand.sh. Ступень B (боевой arm64 nav2
+# в той же сети) — оверлей docker/sim/compose.prod-nav2.yaml, образ задаётся
+# NAV2_IMAGE=тег@sha256, не плавающим тегом. Стенд x86_64; SIGILL на нём не
+# доказывается и не опровергается.
 #
 # Переменные (все необязательные):
 #   SIM_IMAGE          тег образа                  (rob_box_sim:local)
@@ -33,8 +41,22 @@
 #   SIM_DRI_CARD       DRM-карта для EGL Gazebo    (/dev/dri/card0)
 #   SIM_DRI_RENDER     render-node                 (/dev/dri/renderD128)
 #   SIM_WORLD          мир из src/rob_box_sim/worlds без .sdf (polygon):
-#                      polygon | turn90 | corridor | low_obstacle | dead_end | building |
+#                      polygon | polygon_tags | turn90 | corridor | low_obstacle | dead_end | building |
 #                      local/<мир из карты робота>
+#   SIM_SPAWN_X/_Y/_YAW поза спавна робота в мире (0 0 0)
+#   SIM_CAMERA         true — камера OAK-D в URDF и мост картинки (false: рендер дорог, RTF)
+#   SIM_CAMERA_YAW_ERROR  поворот оси камеры относительно URDF, рад (0) — гипотеза калибровки, #4346
+#   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
+#   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
+#   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
+#   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
+#   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
+#   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
+#   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с плагином дерева, собранным из других исходников (#5484)
+#
+# Теги (#4346): мир polygon_tags + SIM_CAMERA=true + профиль tags (apriltag_node):
+#   SIM_WORLD=polygon_tags SIM_CAMERA=true docker compose -f docker/sim/compose.yaml --profile tags up -d
+# Стенд локализации после перезапуска — docker/sim/run_loc_bench.sh.
 #
 # rtabmap, как на роботе, стартует в localization (start_rtabmap.sh).
 # SIM_RTABMAP_MODE=mapping — старт сразу в картографии с пустой базой (видео
@@ -52,6 +74,19 @@ x-sim-env: &sim_env
   # В симе IMU включён явно (боевой compose по умолчанию его выключает, 04.11).
   # Пусто в окружении compose (RTABMAP_IMU_TOPIC=) — прогон без IMU.
   RTABMAP_IMU_TOPIC: ${RTABMAP_IMU_TOPIC-/imu/data}
+  # Камера OAK-D в сим-URDF (rob_box.xacro читает их через $(optenv ...)), #4346.
+  SIM_CAMERA: ${SIM_CAMERA:-false}
+  SIM_CAMERA_YAW_ERROR: ${SIM_CAMERA_YAW_ERROR:-0}
+  # Добавочный наклон камеры вверх к проставке 15° (#5790): проставка уже в rob_box.xacro, как на роботе. Переменная —
+  # для опытов: rob_box.xacro поворачивает camera_link ещё на этот угол, и датчик, и TF. Робот её не получает.
+  CAMERA_TILT_UP_DEG: ${SIM_CAMERA_TILT_UP_DEG:-0}
+  # Частота и размер кадра сенсора камеры (те же умолчания, что в rob_box.xacro).
+  SIM_CAMERA_HZ: ${SIM_CAMERA_HZ:-5}
+  SIM_CAMERA_WIDTH: ${SIM_CAMERA_WIDTH:-640}
+  SIM_CAMERA_HEIGHT: ${SIM_CAMERA_HEIGHT:-360}
+  # Потолочная камера в сим-URDF (#5877): сенсор ceiling_camera_sensor, кадр в /ceiling_camera/image_raw.
+  SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
+  SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}
   # Образы робота — aarch64; в amd64-образе каталог библиотек x86_64-linux-gnu.
   LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/lib
 
@@ -65,10 +100,11 @@ services:
     extends:
       file: ../main/docker-compose.yaml
       service: zenoh-router
-    # Боевой compose пинит eclipse/zenoh:1.6.2 под humble rmw 0.1.8.
-    # Сим на lyrical: ros-lyrical-rmw-zenoh-cpp 0.10.6 тянет zenoh-c 1.8.0,
-    # клиент 1.8.0 с роутером 1.6.2 не стыкуется (rmw_zenoh#1031).
-    image: eclipse/zenoh:1.8.0
+    # Образ назван здесь, а не унаследован. Роутер платы работает на своём образе arm64 из реестра площадки
+    # (ADR-0179); сим — amd64. У сима один роутер, памяти он не копит: образ штатный, той же версии zenoh.
+    # В режиме HIL образ роутера заменяет оверлей compose.hil.yaml. Версию сверяет
+    # tests/unit/docker/test_hil_compose.py.
+    image: eclipse/zenoh:1.10.2
     container_name: ${SIM_PREFIX:-rob-box-sim}-zenoh-router
     network_mode: none
     restart: "no"
@@ -110,6 +146,11 @@ services:
       - rob_box_sim
       - sim.launch.py
       - world:=/sim_worlds/${SIM_WORLD:-polygon}.sdf
+      - camera:=${SIM_CAMERA:-false}
+      - ceiling_camera:=${SIM_CEILING_CAMERA:-false}
+      - x:=${SIM_SPAWN_X:-0.0}
+      - y:=${SIM_SPAWN_Y:-0.0}
+      - yaw:=${SIM_SPAWN_YAW:-0.0}
     depends_on:
       - zenoh-router
       - robot-state-publisher
@@ -144,6 +185,10 @@ services:
       # mapping — start_rtabmap.sh стартует с localization:=false и пустой базой
       # (--delete_db_on_start), как StartMapping с new_location; только при USE_SIM_TIME=true.
       RTABMAP_START_MODE: ${SIM_RTABMAP_MODE:-localization}
+      # Вес тега-ориентира (#4346): пусто — как на роботе (0.0001).
+      RTABMAP_SIM_TAG_LINEAR_VARIANCE: ${SIM_TAG_LINEAR_VARIANCE:-}
+      # Вес ориентации тега (#5729): по умолчанию как на роботе (0.03); 9999 — умолчание rtabmap.launch.py.
+      RTABMAP_TAG_ANGULAR_VARIANCE: ${SIM_TAG_ANGULAR_VARIANCE:-0.03}
     volumes:
       - sim-maps:/maps
 
@@ -178,11 +223,20 @@ services:
         /sim_nav2/planner_${SIM_PLANNER:-navfn}.yaml
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
+      # #5484: дерево поведения приходит из чекаута, плагин дерева — из образа сима. Боевой скрипт запуска перед
+      # узлами зовёт эту проверку: образ, собранный из других исходников плагина, nav2 не запускает и пишет,
+      # что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
+      NAV2_BT_PLUGIN_CHECK: /sim_checks/nav2_plugin_fresh.sh
+      #   SIM_STALE_NAV2_PLUGIN  allow — стартовать с несвежим плагином (опыт с деревом под старый плагин)
+      SIM_STALE_NAV2_PLUGIN: ${SIM_STALE_NAV2_PLUGIN:-}
     volumes:
       - sim-maps:/maps:ro
       - ../../src/rob_box_sim/config/nav2:/sim_nav2:ro
       # extends заменяет volumes целиком: том #4475 из main сюда не переезжает.
       - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
+      # #5484: проверка свежести плагина дерева и исходники, с которыми она сверяет отметку образа.
+      - ./nav2_plugin_fresh.sh:/sim_checks/nav2_plugin_fresh.sh:ro
+      - ../main/nav2:/checkout_nav2:ro
     # У робота nav2 ждёт ещё ros2-control и lslidar; в симе их заменяет gazebo.
     depends_on: !override
       - zenoh-router
@@ -190,6 +244,55 @@ services:
       - rtabmap
       - imu-filter
       - twist-mux
+      - gazebo
+
+  # AprilTag, как в контейнере oak-d робота (docker/vision/config/oak-d/launch/
+  # oakd_with_apriltag.launch.py): тот же узел apriltag_node, тот же apriltag_config.yaml,
+  # выход /detections → rtabmap (tag_topic:=/detections). Отличия сима — только аргументами:
+  #   * image_transport raw: картинка Gazebo несжатая (на роботе — compressed по Zenoh);
+  #   * detector.decimate 1.0: кадр 640×360 вдвое меньше боевого 1280×720, где decimate 2.0, —
+  #     детектор видит столько же пикселей;
+  #   * size — SIM_APRILTAG_SIZE (0.119, как на роботе).
+  # Профиль tags: нужен мир с тегами (polygon_tags) и SIM_CAMERA=true.
+  apriltag:
+    <<: *sim_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-apriltag
+    profiles: ["tags"]
+    environment:
+      <<: *sim_env
+      RMW_IMPLEMENTATION: rmw_zenoh_cpp
+      ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../vision/config/apriltag:/vision_config/apriltag:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - ros2
+      - run
+      - apriltag_ros
+      - apriltag_node
+      - --ros-args
+      - -r
+      - __node:=apriltag
+      - --params-file
+      - /vision_config/apriltag/apriltag_config.yaml
+      - -p
+      - image_transport:=raw
+      - -p
+      - detector.decimate:=1.0
+      - -p
+      - size:=${SIM_APRILTAG_SIZE:-0.119}
+      - -p
+      - use_sim_time:=true
+      - -r
+      - image_rect:=/camera/camera/color/image_raw
+      - -r
+      - camera_info:=/camera/camera/color/camera_info
+      - -r
+      - detections:=/detections
+    depends_on:
       - gazebo
 
   # Стенд сценариев навигации (rob_box_sim.nav_bench), шаг 4 плана. Не стартует

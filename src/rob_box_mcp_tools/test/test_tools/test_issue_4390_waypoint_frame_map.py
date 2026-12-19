@@ -23,10 +23,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rob_box_core.tf_lookup import NoTransform, RigidTransform, TransformStale
 from rob_box_mcp_tools import map_pose as mp
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.waypoint_store import WaypointStore
+from rob_box_nav_common.tf_lookup import NoTransform, RigidTransform, TransformStale
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
 

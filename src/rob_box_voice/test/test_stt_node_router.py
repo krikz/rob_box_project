@@ -222,12 +222,64 @@ class TestRespeakerRoute:
         """
         node = _make_node()
         _run_route(node, "respeaker", "тарс поверни камеру")
-        # личность получает фразу как есть (дальше dialogue_node сам решит —
+        # личность получает фразу как есть (дальше dialog_node сам решит —
         # там вейк-список только personality, «тарс» не адресует)
         node.publish_result.assert_called_once()
         assert node.publish_result.call_args.args[0] == "тарс поверни камеру"
         node.avatar_stt_result_pub.publish.assert_not_called()
         node.avatar_ptt_result_pub.publish.assert_not_called()
+
+
+class TestEchoBeforeWake:
+    """#5522: человек перебил счёт робота — в диалог фраза уходит без слов робота перед вейком."""
+
+    COUNT = "Шесть. Семь. Восемь. Девять. Десять."
+
+    def _counting_node(self):
+        """Робот говорит сегмент счёта, голос фразы звучит поверх него (hardware-AEC пропускает такую фразу)."""
+        from rob_box_core import speech_client
+        from rob_box_voice.core.echo_window import EchoWindow
+
+        node = _make_node(aec_mode="hardware")
+        echo = EchoWindow(node.tts_grace_s, "hardware")
+        echo.journal.on_request(SimpleNamespace(speech_id="seg2", text=self.COUNT, commit=True))
+        started = SimpleNamespace(kind=speech_client.KIND_STARTED, speech_id="seg2", agent="personality")
+        echo.on_speech(echo.journal.on_event(started))
+        echo.on_vad(True)
+        echo.on_vad(False)
+        node._echo = echo
+        return node
+
+    def test_robot_count_before_the_wake_does_not_reach_the_dialog(self):
+        node = self._counting_node()
+        _run_route(node, "respeaker", "девять десять десять робот и после каждого числа добавляй слово шаг")
+        node.publish_result.assert_called_once()
+        assert node.publish_result.call_args.args[0] == "робот и после каждого числа добавляй слово шаг"
+
+    def test_human_words_before_the_wake_reach_the_dialog(self):
+        node = self._counting_node()
+        _run_route(node, "respeaker", "подожди робот расскажи про марс")
+        assert node.publish_result.call_args.args[0] == "подожди робот расскажи про марс"
+
+    def test_stop_over_the_count_reaches_the_dialog_whole(self):
+        node = self._counting_node()
+        heard = "семь восемь восемь робот стоп лучше скажи сколько будет семью восемь"
+        _run_route(node, "respeaker", heard)
+        assert node.publish_result.call_args.args[0] == heard
+
+    def test_broken_cut_never_loses_the_phrase(self, monkeypatch):
+        """Срез необязателен: упал — фраза человека уходит в диалог целиком."""
+        from rob_box_voice.core import echo_window
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("grammar is down")
+
+        monkeypatch.setattr(echo_window, "echo_before_wake", broken)
+        node = self._counting_node()
+        heard = "девять десять робот и после каждого числа добавляй слово шаг"
+        _run_route(node, "respeaker", heard)
+        node.publish_result.assert_called_once()
+        assert node.publish_result.call_args.args[0] == heard
 
 
 class TestPttRoute:
@@ -305,13 +357,130 @@ class TestWakeRoute:
         ],
     )
     def test_wake_stt_distortions_do_not_match_today(self, misrecognition):
-        """На сегодняшнем wake-листе (``тарс``, ``tars``) STT-искажения
-        из микрофона шлема НЕ адресуют агента. Этот тест — freeze
-        baseline; если он упадёт, значит кто-то расширил wake-список
-        без эмпирической сводки (см. ADR-0076 §2.6) или изменил
-        has_wake_word (целевая §7.1)."""
+        """На голом wake-листе (``тарс``, ``tars``) STT-искажения
+        из микрофона шлема НЕ адресуют агента: роутер не угадывает
+        похожие слова сам. Искажения, найденные в логах шлема (сводка
+        #5891: «старс», «дарс», «тарас», «чарс», «торс»), живут в профиле
+        робота (``wake_words.yaml``), а не в роутере — их проверяет
+        ``test_issue_5891_operator_wake_slips.py``. Если этот тест упадёт,
+        значит изменили has_wake_word (целевая §7.1)."""
         node = _make_node()
         node._route_wake_result(misrecognition)
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+
+class TestWakeOnlyThenCommand:
+    """#5891: «тарс» отдельной фразой — пустую команду супервизору не шлём, а следующая фраза шлема идёт ТАРС.
+
+    Сеанс владельца 15.12.2026 15:51Z: «тарс» (0,66 с) → супервизор ``malformed_input: missing 'text' field``,
+    команда после паузы терялась — владелец повторял её со словом вызова через 7–8 с.
+    """
+
+    @staticmethod
+    def _clock(monkeypatch, t):
+        from rob_box_voice import stt_node as stt_node_module
+
+        monkeypatch.setattr(stt_node_module.time, "monotonic", lambda: t[0])
+
+    def test_wake_alone_sends_no_empty_command(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+    def test_phrase_after_wake_alone_goes_to_tars_without_the_wake(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        t[0] = 105.0
+        node._route_wake_result("покажи текущие задачи")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "покажи текущие задачи" and payload["source"] == "quest"
+
+    def test_only_one_phrase_follows_the_wake(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        node._route_wake_result("покажи логи")
+        node._route_wake_result("а это уже разговор рядом")
+        assert node.avatar_stt_result_pub.publish.call_count == 1
+
+    def test_window_after_wake_alone_expires(self, monkeypatch):
+        from rob_box_voice.core import operator_wake
+
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        t[0] = 100.0 + operator_wake.FOLLOWUP_S + 0.1
+        node._route_wake_result("покажи логи")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+    def test_full_command_after_wake_alone_is_one_command(self, monkeypatch):
+        """Владелец повторил со словом вызова — одна команда, без слова вызова в тексте."""
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        node._route_wake_result("тарс покажи текущие задачи")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "покажи текущие задачи"
+        node._route_wake_result("и ещё одно")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+
+    def test_robot_speech_in_the_window_is_not_sent_to_tars(self, monkeypatch):
+        """Шлем рядом с роботом слышит его динамик: эта фраза - не команда ТАРС, окно ждёт команду дальше."""
+        from rob_box_core import speech_client
+
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        said = "Понял, битбокс зачитаю прямо в аудитории, когда доедем."
+        node._echo.journal.on_request(SimpleNamespace(speech_id="sp7", text=said, commit=True))
+        node._echo.journal.on_event(SimpleNamespace(kind=speech_client.KIND_STARTED, speech_id="sp7", agent="personality"))
+        node._route_wake_result("тарс")
+        node._route_wake_result("понял битбокс сочетаю прямо в аудитории когда доедем")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+        node._route_wake_result("покажи текущие задачи")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "покажи текущие задачи"
+
+    def test_no_window_without_the_wake(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("робокс")
+        node._route_wake_result("покажи логи")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+    def test_long_task_started_inside_the_window_goes_to_tars(self, monkeypatch):
+        """#6116, стенд 17.12 10:49Z: «чарс» — и задание на 8,78 с, начатое через 0,6 с; распознано, когда окно 8 с
+        уже истекло. Окно сверяется с началом голоса (приход сегмента минус его длина), задание уходит ТАРС."""
+        t = [100.116]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс", 0.5)
+        node._phrase_started_at = 109.504  # сегмент задания пришёл через 9,4 с
+        t[0] = 112.270  # и распознан ещё через 2,77 с
+        node._route_wake_result("выдай задание личности посетить аудиторию сто один", 8.78)
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "выдай задание личности посетить аудиторию сто один"
+
+    def test_phrase_whose_voice_started_after_the_window_is_not_sent(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс", 0.5)
+        node._phrase_started_at = 110.0
+        t[0] = 111.0
+        node._route_wake_result("разговор рядом", 1.5)  # голос с 108,5 — окно кончилось в 108,0
         node.avatar_stt_result_pub.publish.assert_not_called()
 
 

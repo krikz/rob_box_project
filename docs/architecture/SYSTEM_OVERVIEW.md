@@ -7,7 +7,7 @@
 </div>
 
 > **📝 Последние обновления:**
-> - **24 августа 2026** — добавлена секция §5.4 Avatar Supervisor (см. [ADR-0028](adr/0028-avatar-supervisor.md)); Quest-аватар и Telegram-бот становятся клиентами единого координатора режимов (Phase 2, дизайн)
+> - **24 августа 2026** — добавлена секция §5.4 Avatar Supervisor (см. [ADR-0028](../adr/0028-avatar-supervisor.md)); Quest-аватар и Telegram-бот становятся клиентами единого координатора режимов (Phase 2, дизайн)
 > - 24 октября 2025 — Perception и LSLIDAR перемещены с Vision Pi на Main Pi
 > - 24 октября 2025 — Добавлена система мониторинга (Grafana, Prometheus, Loki)
 > - 24 октября 2025 — Исправлены TF трансформации (robot-state-publisher с Zenoh wrapper)
@@ -320,7 +320,7 @@ graph TD
 - **Nav2 Stack**: Глобальное и локальное планирование траектории
 - **Animation Manager**: Управление LED анимациями и эмоциями
 - **Behavior Trees** (future): Высокоуровневое управление поведением
-- **Avatar Supervisor** (Phase 2, [ADR-0028](adr/0028-avatar-supervisor.md)): координатор режимов аватара и единственная точка, через которую внешние клиенты (Quest WebXR, Telegram-бот) получают `teleop_floor` и `voice_floor`
+- **Avatar Supervisor** (Phase 2, [ADR-0028](../adr/0028-avatar-supervisor.md)): координатор режимов аватара и единственная точка, через которую внешние клиенты (Quest WebXR, Telegram-бот) получают `teleop_floor` и `voice_floor`
 
 #### Middleware Layer
 - **Zenoh Router**: Маршрутизация сообщений между узлами
@@ -426,7 +426,7 @@ Sound Pi (10.1.1.12)
 | `/map` | nav_msgs/OccupancyGrid | rtabmap | nav2, rviz | 1 Hz | 2D карта |
 | `/apriltag/detections` | apriltag_msgs/AprilTagDetectionArray | apriltag_node | nav2 | 5 Hz | Детекции маркеров |
 | `/sensors/data` | std_msgs/String (JSON) | perception_bridge (Sound Pi) | — (потребитель решается при подключении хаба, ADR-0159 §2.4) | 1 Hz | Сенсоры ESP32; хаб пока не подключён |
-| `/avatar/state` | std_msgs/String (msgpack) | avatar_supervisor | rob_box_quest, rob_box_telegram, admin UI | 1 Hz (latched, transient_local) | FSM режимов аватара: `mode`, `teleop_floor`, `voice_floor`, `last_event`, `since_ms` (см. [ADR-0028 §4.3](adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)) |
+| `/avatar/state` | std_msgs/String (`b64:` + base64 от msgpack) | avatar_supervisor | rob_box_quest, rob_box_telegram, admin UI | 1 Hz (latched, transient_local) | FSM режимов аватара: `mode`, `teleop_floor`, `voice_floor`, `last_event`, `since_ms` (см. [ADR-0028 §4.3](../adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)) |
 | `/voice/dialogue/state` | std_msgs/String | dialogue_node | rob_box_quest, avatar_supervisor | event | FSM голосового пайплайна (idle/listening/speaking) |
 
 ---
@@ -434,10 +434,10 @@ Sound Pi (10.1.1.12)
 ### 5.4. Avatar Supervisor — координатор режимов аватара
 
 > **Статус:** Proposed (дизайн-фаза, реализация отложена на Phase 2 #1576).
-> Полное решение — [ADR-0028](adr/0028-avatar-supervisor.md).
+> Полное решение — [ADR-0028](../adr/0028-avatar-supervisor.md).
 
 Sound Pi (до ADR-0159 PR-7 — Vision Pi) обслуживает **внешних клиентов** аватара — Quest WebXR-оператор
-(см. [ADR-0027](adr/0027-meta-quest-ar-control.md)) и Telegram-бот
+(см. [ADR-0027](../adr/0027-meta-quest-ar-control.md)) и Telegram-бот
 (`rob_box_telegram`). Без общей state-машины эти клиенты публикуют
 `cmd_vel_*` и TTS-команды параллельно, что приводит к race conditions
 (см. ADR-0028 §1.2).
@@ -465,13 +465,13 @@ Sound Pi (до ADR-0159 PR-7 — Vision Pi) обслуживает **внешн�
 
 | Зона ответственности | Конкретно |
 |---|---|
-| FSM режимов | `off` / `telegram_active` / `avatar_present` / `teleop_only` / `voice_only` / `mixed` ([§4.1](adr/0028-avatar-supervisor.md#41-режимы-аватара-fsm)) |
-| Lock-менеджер | `teleop_floor` и `voice_floor` — только один клиент держит «право руля» и «право голоса» ([§4.2](adr/0028-avatar-supervisor.md#42-lock-менеджер-floors)) |
-| Голосовые режимы | Единственная точка, которая меняет параметр `voice_input_mode` на `dialogue_node` ([ADR-0027 §3.4](adr/0027-meta-quest-ar-control.md#34-voice-modes-phase-2)) |
+| FSM режимов | `off` / `telegram_active` / `avatar_present` / `teleop_only` / `voice_only` / `mixed` ([§4.1](../adr/0028-avatar-supervisor.md#41-режимы-аватара-fsm)) |
+| Lock-менеджер | `teleop_floor` и `voice_floor` — только один клиент держит «право руля» и «право голоса» ([§4.2](../adr/0028-avatar-supervisor.md#42-lock-менеджер-floors)) |
+| Голосовые режимы | Единственная точка, которая меняет параметр `voice_input_mode` на `dialogue_node` ([ADR-0027 §3.4](../adr/0027-meta-quest-ar-control.md#34-voice-modes-phase-2)) |
 | Переживание рестарта клиента | Если Quest упал, `avatar_present` снимается, Telegram (если был активен) продолжает без ручного переключения (S8) |
 | Dead-man | Клиент без heartbeat > 500 мс → `teleop_floor` снимается (S10) |
 
-**Что НЕ делает супервизор** (см. [ADR-0021 R1](adr/0021-dialogue-node-discipline.md)):
+**Что НЕ делает супервизор** (см. [ADR-0021 R1](../adr/0021-dialogue-node-decomposition-discipline.md)):
 
 - ❌ Не обрабатывает голос (STT/LLM/TTS) — это `dialogue_node`
 - ❌ Не публикует `cmd_vel_*` напрямую — это делает `twist_mux` (через inputs `quest` и `telegram`)
@@ -482,17 +482,17 @@ Sound Pi (до ADR-0159 PR-7 — Vision Pi) обслуживает **внешн�
 `dialogue_node` параметры. Это позволяет задеплоить ноду до рефакторинга
 клиентов и без blast radius. Phase 2 — `mode:=active`, полная маршрутизация.
 
-**ROS-контракт** (полный — [ADR-0028 §4.3](adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)):
+**ROS-контракт** (полный — [ADR-0028 §4.3](../adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)):
 
-- Публикует: `/avatar/state` (latched, transient_local, msgpack в `std_msgs/String`)
+- Публикует: `/avatar/state` (latched, transient_local, msgpack в `std_msgs/String` — как `b64:` + base64, ADR-0028 §4.7)
 - Подписывается на heartbeat-топики клиентов, `/odom`, `/device/snapshot`
 - Сервисы: `AcquireFloor` / `ReleaseFloor` / `SetAvatarMode` / `SetVoiceMode`
 
 **Связанные документы:**
 
-- [ADR-0028](adr/0028-avatar-supervisor.md) — основное решение
-- [ADR-0027](adr/0027-meta-quest-ar-control.md) — Quest / WebXR, voice modes
-- [ADR-0021](adr/0021-dialogue-node-discipline.md) — граница владения голосом
+- [ADR-0028](../adr/0028-avatar-supervisor.md) — основное решение
+- [ADR-0027](../adr/0027-meta-quest-ar-control.md) — Quest / WebXR, voice modes
+- [ADR-0021](../adr/0021-dialogue-node-decomposition-discipline.md) — граница владения голосом
 - [meta-quest-api.md](meta-quest-api.md) — wire-протокол Quest, расширяется frame-типами `0x30–0x33` для клиентского API супервизора
 
 ---
@@ -569,7 +569,7 @@ docker/
 | `cadvisor-vision` *(profile: monitoring)* | Container metrics → Prometheus | — |
 | `promtail-vision` *(profile: monitoring)* | Log shipping → Loki | — |
 
-> **Sound Pi (ADR-0159):** голосовой стек (`voice-assistant`, `supercollider`, `voice-action-server`), ТАРС (`supervisor`) и, с волны 2 (PR-7, решение Шифу 20.10), `avatar-arbiter`, `rob-box-quest`, `telegram-bot` живут в `docker/sound` (см. `docker/sound/README.md`). Строки `supercollider`/`voice-assistant` в таблице выше — прежнее место до PR-2b, будут переписаны вместе с остальным обзором.
+> **Sound Pi (ADR-0159):** голосовой стек (`voice-assistant`, `supercollider`, `voice-action-server`), ТАРС (`supervisor`) и, с волны 2 (PR-7, решение Шифу 20.10), `avatar-arbiter`, `telegram-bot` живут в `docker/sound` (см. `docker/sound/README.md`). Консоль Quest (`rob-box-quest`) жила здесь до 15.12.2026; теперь она — сервис площадки на katana, `docker/site` (ADR-0178 Э3, #5848). Строки `supercollider`/`voice-assistant` в таблице выше — прежнее место до PR-2b, будут переписаны вместе с остальным обзором.
 
 > **Примечание**: `docker/vision/apriltag/` — orphaned директория. AprilTag detection работает **внутри `oak-d` контейнера**. Отдельного `apriltag` сервиса нет.
 

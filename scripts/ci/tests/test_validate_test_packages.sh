@@ -60,9 +60,9 @@ echo "  ✅ returned non-zero + mentions rob_box_quest"
 
 cp "$BACKUP" "$WORKFLOW"
 
-# Case 2: pre-fix state (remove === pytest: rob_box_core === header)
-echo "--- Case 2: rob_box_core missing pytest header ---"
-sed -i '/=== pytest: rob_box_core/d' "$WORKFLOW"
+# Case 2: pre-fix state (remove === pytest: rob_box_supervisor === header)
+echo "--- Case 2: rob_box_supervisor missing pytest header ---"
+sed -i '/=== pytest: rob_box_supervisor/d' "$WORKFLOW"
 set +e
 "$SCRIPT" >/dev/null 2>"$ERR_FILE"
 rc=$?
@@ -70,10 +70,27 @@ set -e
 if [ "$rc" -eq 0 ]; then
     echo "❌ expected non-zero exit, got 0"; cat "$ERR_FILE"; exit 1
 fi
-if ! grep -q "rob_box_core" "$ERR_FILE"; then
-    echo "❌ stderr doesn't mention rob_box_core"; cat "$ERR_FILE"; exit 1
+if ! grep -q "rob_box_supervisor" "$ERR_FILE"; then
+    echo "❌ stderr doesn't mention rob_box_supervisor"; cat "$ERR_FILE"; exit 1
 fi
-echo "  ✅ returned non-zero + mentions rob_box_core"
+echo "  ✅ returned non-zero + mentions rob_box_supervisor"
+
+cp "$BACKUP" "$WORKFLOW"
+
+# Case 2b: копия ядра снова попадает в test_ws (#4932 шаг 1) - rob_box_dialog выпал из исключений rsync
+echo "--- Case 2b: rob_box_dialog copied into test_ws ---"
+sed -i "s|--exclude='/rob_box_dialog/' ||" "$WORKFLOW"
+set +e
+"$SCRIPT" >/dev/null 2>"$ERR_FILE"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+    echo "❌ expected non-zero exit, got 0"; cat "$ERR_FILE"; exit 1
+fi
+if ! grep -q "rob_box_dialog" "$ERR_FILE"; then
+    echo "❌ stderr doesn't mention rob_box_dialog"; cat "$ERR_FILE"; exit 1
+fi
+echo "  ✅ returned non-zero + mentions rob_box_dialog"
 
 cp "$BACKUP" "$WORKFLOW"
 

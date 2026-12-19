@@ -252,15 +252,22 @@ def _load_mcp_server_module(monkeypatch):
 
 
 class _FakeRuntime:
-    """``RenardoRuntime`` без Renardo: запоминает стартовый уровень и логгер."""
+    """``RenardoRuntime`` без Renardo: запоминает стартовый уровень, логгер и то, как его поднимали."""
 
-    def __init__(self, master_gain=None, **_kw):
+    def __init__(self, master_gain=None, boot=True, **_kw):
         self.gain = master_gain
         self.master_gain = master_gain
         self.logger = None
+        self.boot_in_constructor = boot
+        self.background_boots = 0
+        self.logger_at_boot = None
 
     def attach_logger(self, logger):
         self.logger = logger
+
+    def boot_in_background(self):
+        self.background_boots += 1
+        self.logger_at_boot = self.logger
 
 
 @pytest.mark.unit
@@ -283,27 +290,204 @@ def test_register_tools_registers_music_tools_without_track_library(monkeypatch)
     assert {"stop_music", "get_music_state", "set_music_volume"} <= set(server.registry.tools)
     assert "execute_music_code" not in server.registry.tools  # #3614: старый путь удалён
     assert server._renardo_runtime.gain == 0.7 and server._renardo_runtime.logger is server.get_logger()
+    # #5636: Renardo поднимается в фоне (31 с на роботе), регистрация тулов и каталог его не ждут; логгер подключён
+    # до подъёма - строки подъёма идут в журнал ноды
+    runtime = server._renardo_runtime
+    assert runtime.boot_in_constructor is False and runtime.background_boots == 1
+    assert runtime.logger_at_boot is server.get_logger()
     assert not hasattr(module, "TrackLibrary")  # #3614: SQLite-медиатека треков с готовым Renardo-кодом удалена
     assert "lookup_melody" in server.registry.tools  # ноты — только из RTTTL-архива
     assert server.gen_library_registered  # раньше падение TrackLibrary обрывало регистрацию до gen_*
 
 
 @pytest.mark.unit
-def test_recommended_executor_threads_never_returns_less_than_two(monkeypatch):
+@pytest.mark.parametrize("cpus", [1, 2, 4])
+def test_recommended_executor_threads_never_returns_less_than_the_floor(monkeypatch, cpus):
+    """#5891: на Sound Pi (4 ядра) было 4 потока - три ``show_metrics`` разом прождали срок 8 с."""
     module = _load_mcp_server_module(monkeypatch)
 
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(cpus)), raising=False)
 
-    assert module._recommended_executor_threads() == 2
+    assert module._recommended_executor_threads() == module.MIN_EXECUTOR_THREADS == 12
 
 
 @pytest.mark.unit
-def test_recommended_executor_threads_uses_affinity_when_available(monkeypatch):
+def test_recommended_executor_threads_is_two_per_cpu_on_bigger_hosts(monkeypatch):
     module = _load_mcp_server_module(monkeypatch)
 
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
-    assert module._recommended_executor_threads() == 4
+    assert module._recommended_executor_threads() == 16
+
+
+@pytest.mark.unit
+def test_recommended_executor_threads_falls_back_to_cpu_count(monkeypatch):
+    module = _load_mcp_server_module(monkeypatch)
+
+    def no_affinity(pid):
+        raise OSError("no affinity on this platform")
+
+    monkeypatch.setattr(os, "sched_getaffinity", no_affinity, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 10)
+
+    assert module._recommended_executor_threads() == 20
+
+
+# ---------------------------------------------------------------------------
+# Issue #5631 — подписка, снятая на ходу, не роняет сервер тулов
+# ---------------------------------------------------------------------------
+
+
+class _InvalidHandle(RuntimeError):
+    """Как ``rclpy.exceptions.InvalidHandle`` в Humble: наследник ``RuntimeError`` из pybind-модуля."""
+
+
+class _SpinningExecutor:
+    """``spin()`` бросает заготовленное по очереди, потом возвращается — как при остановке контекста."""
+
+    def __init__(self, raised):
+        self.raised = list(raised)
+        self.spins = 0
+
+    def spin(self):
+        self.spins += 1
+        if self.raised:
+            raise self.raised.pop(0)
+
+
+def _ticking_clock(step_s):
+    """Часы, которые уходят вперёд на ``step_s`` с каждым вызовом."""
+    state = {"now": 0.0}
+
+    def clock():
+        state["now"] += step_s
+        return state["now"]
+
+    return clock
+
+
+@pytest.mark.unit
+def test_spin_survives_a_subscription_destroyed_under_the_executor(monkeypatch):
+    """Стенд HIL 13.12.2026: ``InvalidHandle`` из ``_take_subscription`` после ``save_waypoint`` — сервер крутится дальше."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    message = "cannot use Destroyable because destruction was requested"
+    executor = _SpinningExecutor([_InvalidHandle(message), _InvalidHandle(message)])
+
+    survived = module._spin_through_destroyed_entities(
+        executor, logger, lambda: True, _InvalidHandle, _ticking_clock(60.0)
+    )
+
+    assert survived == 2
+    assert executor.spins == 3  # два оборота с исключением и третий, который вернулся сам
+    assert len(logger.warning_messages) == 2 and all("#5631" in text for text in logger.warning_messages)
+    assert message in logger.warning_messages[0]
+    assert logger.error_messages == []
+
+
+class _RCLError(RuntimeError):
+    """Как ``rclpy._rclpy_pybind11.RCLError`` в Humble."""
+
+
+@pytest.mark.unit
+def test_spin_survives_an_action_client_destroyed_under_the_executor(monkeypatch):
+    """Стенд HIL 19.12.2026 02:28Z: клиент действия планировщика снят из потока тула, исполнитель бросил ``RCLError``
+    «action client pointer is invalid» из ``take_status`` — сервер крутится дальше, как при снятой подписке."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    message = "Failed to take status with an action client: action client pointer is invalid, at action_client.c:470"
+    executor = _SpinningExecutor([_RCLError(message)])
+
+    survived = module._spin_through_destroyed_entities(
+        executor,
+        logger,
+        lambda: True,
+        (_InvalidHandle, _RCLError),
+        _ticking_clock(60.0),
+        survivable=lambda exc: isinstance(exc, _InvalidHandle) or module._destroyed_entity(exc),
+    )
+
+    assert survived == 1 and executor.spins == 2
+    assert "#5631" in logger.warning_messages[0] and "pointer is invalid" in logger.warning_messages[0]
+
+
+@pytest.mark.unit
+def test_spin_does_not_survive_other_rcl_errors(monkeypatch):
+    """``RCLError`` не о снятой сущности - не гонка: исполнитель не переживает его."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    executor = _SpinningExecutor([_RCLError("Failed to get number of ready entities for action client: wait set is invalid")])
+
+    with pytest.raises(_RCLError):
+        module._spin_through_destroyed_entities(
+            executor,
+            logger,
+            lambda: True,
+            (_InvalidHandle, _RCLError),
+            _ticking_clock(1.0),
+            survivable=lambda exc: isinstance(exc, _InvalidHandle) or module._destroyed_entity(exc),
+        )
+
+    assert executor.spins == 1 and logger.warning_messages == []
+
+
+@pytest.mark.unit
+def test_spin_does_not_swallow_other_errors(monkeypatch):
+    """Ловится только снятая сущность: любая другая ошибка исполнителя роняет сервер, как раньше."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    executor = _SpinningExecutor([RuntimeError("другая беда")])
+
+    with pytest.raises(RuntimeError, match="другая беда"):
+        module._spin_through_destroyed_entities(executor, logger, lambda: True, _InvalidHandle, _ticking_clock(1.0))
+
+    assert executor.spins == 1 and logger.warning_messages == []
+
+
+@pytest.mark.unit
+def test_spin_stops_when_the_context_is_down(monkeypatch):
+    """Контекст остановлен, пока исполнитель бросал исключение, — новый оборот не начинается."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    executor = _SpinningExecutor([_InvalidHandle("снята")])
+    alive = iter([True, False])
+
+    survived = module._spin_through_destroyed_entities(
+        executor, logger, lambda: next(alive), _InvalidHandle, _ticking_clock(1.0)
+    )
+
+    assert survived == 1 and executor.spins == 1
+
+
+@pytest.mark.unit
+def test_spin_gives_up_on_a_burst_of_destroyed_entities(monkeypatch):
+    """Одиннадцать случаев за две секунды — не гонка одного тула, а петля: исключение уходит наверх."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    burst = module._DESTROYED_ENTITY_BURST
+    executor = _SpinningExecutor([_InvalidHandle("снята")] * (burst + 5))
+
+    with pytest.raises(_InvalidHandle):
+        module._spin_through_destroyed_entities(executor, logger, lambda: True, _InvalidHandle, _ticking_clock(0.01))
+
+    assert executor.spins == burst + 1
+    assert len(logger.warning_messages) == burst
+    assert len(logger.error_messages) == 1 and "не гонка" in logger.error_messages[0]
+
+
+@pytest.mark.unit
+def test_spin_counts_the_burst_inside_the_window_only(monkeypatch):
+    """Те же случаи, но реже окна: каждый — отдельная гонка, сервер переживает все."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    burst = module._DESTROYED_ENTITY_BURST
+    executor = _SpinningExecutor([_InvalidHandle("снята")] * (burst + 5))
+
+    survived = module._spin_through_destroyed_entities(
+        executor, logger, lambda: True, _InvalidHandle, _ticking_clock(module._DESTROYED_ENTITY_WINDOW_S + 0.1)
+    )
+
+    assert survived == burst + 5 and logger.error_messages == []
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +508,24 @@ def test_tts_provider_state_updates_actual_provider(monkeypatch):
     module.MCPServer._on_tts_provider_state(server, msg)
 
     assert server.actual_tts_provider == "yandex"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("payload,voice", [
+    # реплика ТАРС своим голосом (голоса по агенту): голос робота - выбор владельца, не голос последней реплики
+    ('{"provider": "minimax", "voice": "Russian_ReliableMan", "robot_voice": "English_Jovialman", '
+     '"reason": "synthesis_ok"}', "English_Jovialman"),
+    # старый tts_node без robot_voice - как раньше, по voice
+    ('{"provider": "yandex", "voice": "anton", "reason": "startup"}', "anton"),
+])
+def test_tts_provider_state_takes_the_robot_voice(monkeypatch, payload, voice):
+    """Песня личности и проверка «голос и так обычный» (``actual_tts_voice``) - голосом робота, а не ТАРС."""
+    module = _load_mcp_server_module(monkeypatch)
+    server = _FakeServer()
+    msg = module.String()
+    msg.data = payload
+    module.MCPServer._on_tts_provider_state(server, msg)
+    assert server.actual_tts_voice == voice
 
 
 @pytest.mark.unit

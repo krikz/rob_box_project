@@ -20,9 +20,11 @@ import {
   PANEL_MIN_HEIGHT_M,
   PANEL_MIN_WIDTH_M,
   parseLayout,
+  restrictPanelTopics,
   serializeLayout,
   type LayoutStorage,
-  type PersistedLayout
+  type PersistedLayout,
+  type PersistedPanel
 } from "../src/scene/panel_layout_store";
 import type { PanelState } from "../src/scene/panel_manager";
 
@@ -354,5 +356,72 @@ describe("panel_layout_store — debounced saver", () => {
     saver.cancel();
     vi.advanceTimersByTime(1000);
     expect(store.peek(PANEL_LAYOUT_STORAGE_KEY)).toBeNull();
+  });
+});
+
+// issue #5750: у боковой панели свой поток, меню выбора убрано. В сохранённой раскладке мог остаться другой.
+describe("panel_layout_store — restrictPanelTopics", () => {
+  const stored = (over: Partial<PersistedPanel> = {}): PersistedPanel => ({
+    id: "p1",
+    topic: "camera_oak_depth",
+    angleDeg: 95,
+    heightM: 1.4,
+    widthM: 1.5,
+    heightPanelM: 0.9,
+    ...over
+  });
+  const SIDE = ["camera_oak_depth"];
+
+  it("панель со своим потоком остаётся тем же объектом", () => {
+    const panel = stored();
+    const result = restrictPanelTopics([panel], SIDE);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBe(panel);
+  });
+
+  it.each(["camera_rear", "camera_front", "camera_oak_color", "camera_ceiling"])(
+    "панель с потоком %s получает свой поток, место и размер прежние",
+    (topic) => {
+      const result = restrictPanelTopics([stored({ topic })], SIDE);
+      expect(result).toEqual([stored({ topic: "camera_oak_depth" })]);
+    }
+  );
+
+  it("свой поток занимает панель, у которой он записан, даже если она в списке позже чужой", () => {
+    const foreign = stored({ id: "p1", topic: "camera_rear", angleDeg: 60 });
+    const own = stored({ id: "p2", topic: "camera_oak_depth", angleDeg: 110 });
+    expect(restrictPanelTopics([foreign, own], SIDE)).toEqual([own]);
+  });
+
+  it("двух панелей с одним потоком не бывает: вторая отбрасывается", () => {
+    const first = stored({ id: "p1", angleDeg: 100 });
+    const second = stored({ id: "p2", angleDeg: 120 });
+    expect(restrictPanelTopics([first, second], SIDE)).toEqual([first]);
+  });
+
+  it("несколько боковых потоков раздаются чужим панелям по порядку, порядок панелей прежний", () => {
+    const a = stored({ id: "a", topic: "camera_rear" });
+    const b = stored({ id: "b", topic: "side_2" });
+    const c = stored({ id: "c", topic: "camera_front" });
+    const d = stored({ id: "d", topic: "camera_ceiling" });
+    const result = restrictPanelTopics([a, b, c, d], ["side_1", "side_2", "side_3"]);
+    expect(result.map((p) => [p.id, p.topic])).toEqual([
+      ["a", "side_1"],
+      ["b", "side_2"],
+      ["c", "side_3"]
+    ]);
+  });
+
+  it("пустая раскладка и пустой список потоков — пусто", () => {
+    expect(restrictPanelTopics([], SIDE)).toEqual([]);
+    expect(restrictPanelTopics([stored()], [])).toEqual([]);
+  });
+
+  it("исходные панели и список потоков не меняются", () => {
+    const panels = [stored({ topic: "camera_rear" })];
+    const allowed = ["camera_oak_depth"];
+    restrictPanelTopics(panels, allowed);
+    expect(panels[0].topic).toBe("camera_rear");
+    expect(allowed).toEqual(["camera_oak_depth"]);
   });
 });

@@ -149,11 +149,8 @@ RUN echo "Building with ros2leds SHA: ${ROS2LEDS_SHA}" && \
 
 # 1. Копируем package.xml (метаданные зависимостей) - изменяются редко
 # ADR-0150 PR-2 (#3687) / PR-3a (#3689): типы диалога v2 и лицо (face_node).
-# PR-15 15-0b (#3711): rob_box_core (чистый Python, только stdlib) — лицо берёт «говорит» по SpeechEvent
-# у SpeakingWatch (rob_box_core.speech_client) вместо старого String-топика состояния TTS; образец —
-# docker/sound/quest/Dockerfile (rob_box_core рядом с rob_box_dialog_msgs в сборке).
-COPY src/rob_box_core/package.xml /ws/src/rob_box_core/
-COPY src/rob_box_dialog/package.xml /ws/src/rob_box_dialog/
+# Ядро диалога (rob_box_core, rob_box_dialog) colcon здесь не собирает: оно ставится pip'ом по пину в конце
+# builder-стадии (#4932 шаг 2), см. «Ядро диалога» ниже.
 COPY src/rob_box_animations/package.xml /ws/src/rob_box_animations/
 COPY src/ros2leds/led_matrix_driver/package.xml /ws/src/led_matrix_driver/
 COPY src/ros2leds/led_matrix_compositor/package.xml /ws/src/led_matrix_compositor/
@@ -180,8 +177,6 @@ COPY src/ros2leds/led_matrix_compositor/setup.py /ws/src/led_matrix_compositor/
 COPY src/ros2leds/led_matrix_effects/setup.py /ws/src/led_matrix_effects/
 
 # 4. Только ТЕПЕРЬ копируем весь исходный код (изменяется часто)
-COPY src/rob_box_core /ws/src/rob_box_core
-COPY src/rob_box_dialog /ws/src/rob_box_dialog
 COPY src/rob_box_animations /ws/src/rob_box_animations
 COPY src/ros2leds/led_matrix_driver /ws/src/led_matrix_driver
 COPY src/ros2leds/led_matrix_compositor /ws/src/led_matrix_compositor
@@ -208,11 +203,33 @@ COPY src/ros2leds/led_matrix_effects /ws/src/led_matrix_effects
 # не нужен.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     colcon build \
-    --packages-select rob_box_core rob_box_dialog led_matrix_driver led_matrix_compositor led_matrix_effects \
-      rob_box_animations \
+    --packages-select led_matrix_driver led_matrix_compositor led_matrix_effects rob_box_animations \
     --cmake-args \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+# 6. Ядро диалога из публичного пакета по пину (#4932 шаг 2, ADR-0167 Ш3) — тот же тег, что у voice-assistant и
+# telegram-bot (равенство пинов во всех Dockerfile сверяет CI). Лицо берёт из ядра rob_box_core.speech_client
+# (SpeakingWatch: «говорит» по SpeechEvent), rob_box_core.msg_stub и знание rob_box_dialog (knowledge,
+# expression, face_scene, vibe) — до #4932 это были копии src/ монорепо, собранные colcon'ом здесь же.
+# --no-deps: этим модулям хватает stdlib, а зависимости пакета (openai, httpx, pydantic) образу лица не нужны —
+# импорт ниже это и проверяет: новый тег, которому понадобится зависимость, уронит сборку, а не лицо на роботе.
+# pip здесь — уже обновлённый шагом pi5neo (apt pip 22.0.2 не читает PEP 621 ядра, #4940). Отдельный слой в
+# конце стадии: подъём пина не пересобирает spidev и colcon. Раскладка /pyinstall нормализуется так же, как выше.
+RUN pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.175" && \
+    if [ -d /pyinstall/local ]; then \
+        cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
+    fi && \
+    for d in /pyinstall/lib/python3*; do \
+        if [ -d "$d/site-packages" ]; then \
+            mkdir -p "$d/dist-packages" && \
+            cp -a "$d/site-packages/." "$d/dist-packages/" && \
+            rm -r "$d/site-packages"; \
+        fi; \
+    done && \
+    cd / && PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c \
+        "import rob_box_core.speech_client, rob_box_core.msg_stub, rob_box_dialog.knowledge, rob_box_dialog.expression, rob_box_dialog.face_scene, rob_box_dialog.vibe, rob_box_dialog; assert rob_box_dialog.__file__.startswith('/pyinstall/'), rob_box_dialog.__file__"
 
 # ============================================================
 # Stage 2: runtime — та же база, БЕЗ build-essential/python3-dev/libffi-dev
@@ -267,9 +284,9 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # pip site-packages из builder-стадии — уже собранные .so/.py (pi5neo, spidev,
-# numpy), ABI совпадает (обе стадии — один и тот же BASE_IMAGE, одна версия
-# Python/glibc). Копируем нормализованный /pyinstall — см. предупреждение
-# в шапке файла про раскладку pip.
+# numpy) и ядро диалога (rob_box_core, rob_box_dialog по пину), ABI совпадает
+# (обе стадии — один и тот же BASE_IMAGE, одна версия Python/glibc). Копируем
+# нормализованный /pyinstall — см. предупреждение в шапке файла про раскладку pip.
 COPY --from=builder /pyinstall /usr/local
 
 # colcon workspace из builder-стадии — единственный продукт сборки, который
@@ -288,9 +305,9 @@ ENV RUST_LOG=zenoh=info
 ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ENV ZENOH_CONFIG=/config/shared/zenoh_session_config.json5
 
-# Проверка доступности SPI устройства
+# Точные имена процессов в Linux comm, ограниченном 15 символами.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD ros2 node list | grep -q led_matrix || exit 1
+    CMD pgrep -x led_matrix_driv >/dev/null && pgrep -x led_matrix_comp >/dev/null
 
 # Точка входа - source ROS и запуск через startup script
 ENTRYPOINT ["/bin/bash", "-c", "source /ws/install/setup.bash && exec \"$@\"", "--"]

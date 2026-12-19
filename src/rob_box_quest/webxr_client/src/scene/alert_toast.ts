@@ -13,6 +13,7 @@
 // алёрт из активных; toast (если ещё висит) дозакрывается по авто-таймеру.
 
 import type { ErrorOverlay } from "../ui/error_overlay";
+import { LOCALIZATION_LOST_CODE, localizationLostText } from "../state/localization_guard";
 
 /** Один алёрт, как приходит от сервера. */
 export interface RobotAlert {
@@ -37,7 +38,9 @@ const ALERT_TEXT: Record<string, (args: Record<string, unknown>) => string> = {
       return "Робот не едет — возможно застрял";
     }
     return `Робот не едет (команда ${cmdLinear.toFixed(2)} м/с, ${cmdAngular.toFixed(2)} рад/с) — возможно застрял`;
-  }
+  },
+  // Сторож локализации закрыл поездки (#5379): событие консоли localization_guard → тревога (state/localization_guard.ts).
+  [LOCALIZATION_LOST_CODE]: (args) => localizationLostText(args)
 };
 
 /** Чистая функция: текст алёрта на русском. Неизвестный код → сам код. */

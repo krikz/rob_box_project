@@ -70,20 +70,22 @@ if command -v ros2 &> /dev/null; then
     if ros2 topic list 2>/dev/null | grep -q "oak"; then
         echo "✓ Топики OAK-D найдены"
         
+        # Срок — SIGKILL: от SIGTERM команда ros2 под rmw_zenoh не выходит, и `timeout 3 ros2 …` ждёт без срока
+        # (#5516). PYTHONUNBUFFERED: строки замера уходят в конвейер до остановки.
         # FPS RGB
-        RGB_HZ=$(timeout 3 ros2 topic hz /oak/rgb/image_raw/compressed 2>/dev/null | grep "average rate" | awk '{print $3}')
+        RGB_HZ=$(PYTHONUNBUFFERED=1 timeout -s KILL 3 ros2 topic hz /oak/rgb/image_raw/compressed 2>/dev/null | grep "average rate" | awk '{print $3}')
         if [ ! -z "$RGB_HZ" ]; then
             echo "  RGB FPS: $RGB_HZ Hz"
         fi
         
         # FPS Depth
-        DEPTH_HZ=$(timeout 3 ros2 topic hz /oak/stereo/image_raw/compressedDepth 2>/dev/null | grep "average rate" | awk '{print $3}')
+        DEPTH_HZ=$(PYTHONUNBUFFERED=1 timeout -s KILL 3 ros2 topic hz /oak/stereo/image_raw/compressedDepth 2>/dev/null | grep "average rate" | awk '{print $3}')
         if [ ! -z "$DEPTH_HZ" ]; then
             echo "  Depth FPS: $DEPTH_HZ Hz"
         fi
         
         # Bandwidth
-        RGB_BW=$(timeout 3 ros2 topic bw /oak/rgb/image_raw/compressed 2>/dev/null | grep "average" | awk '{print $2, $3}')
+        RGB_BW=$(PYTHONUNBUFFERED=1 timeout -s KILL 3 ros2 topic bw /oak/rgb/image_raw/compressed 2>/dev/null | grep "average" | awk '{print $2, $3}')
         if [ ! -z "$RGB_BW" ]; then
             echo "  RGB Bandwidth: $RGB_BW"
         fi

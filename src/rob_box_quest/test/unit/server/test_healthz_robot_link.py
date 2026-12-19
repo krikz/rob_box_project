@@ -1,0 +1,48 @@
+"""/healthz консоли отдаёт связь с роботом — по ней сторож площадки решает, перезапускать ли ворота (#5847).
+
+Сторож (``docker/site/scripts/site_gate_watchdog.py``) не опрашивает админку роутера: опрос таблиц zenohd 1.10 во время
+объявлений вешает роутер (eclipse-zenoh/zenoh#2581, 15.12.2026 — 19 минут на площадке). Слышен ли робот и видна ли
+служба руля, он спрашивает у консоли — она это знает сама (одометрия робота, ``ServiceWatch`` из #5817).
+
+Запуск:
+    PYTHONPATH=src/rob_box_quest pytest src/rob_box_quest/test/unit/server/test_healthz_robot_link.py -v
+"""
+
+from __future__ import annotations
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from rob_box_quest.server.ws_server import NoOpBridge, WSSServer, build_app
+from rob_box_quest.streams.status import StatusAggregator
+
+PIN = "246810"
+
+
+@pytest.mark.asyncio
+async def test_healthz_reports_the_robot_link_from_the_status_aggregator():
+    status = StatusAggregator()
+    status.update_velocity(0.1, 0.0, now_monotonic=100.0)
+    status.set_supervisor_service("missing")
+    server = WSSServer(bridge=NoOpBridge(), pin=PIN)
+    app = build_app(server, robot_health=lambda: status.link_health(now_monotonic=102.5))
+    async with TestClient(TestServer(app)) as client:
+        response = await client.get("/healthz")
+        body = await response.json()
+    assert response.status == 200
+    assert body["status"] == "ok"
+    assert body["robot"] == {"age_ms": 2500, "supervisor_service": "missing"}
+
+
+@pytest.mark.asyncio
+async def test_healthz_without_a_source_keeps_its_old_shape():
+    server = WSSServer(bridge=NoOpBridge(), pin=PIN)
+    async with TestClient(TestServer(build_app(server))) as client:
+        body = await (await client.get("/healthz")).json()
+    assert body["status"] == "ok"
+    assert "robot" not in body
+
+
+def test_link_health_before_any_odometry_says_the_robot_was_never_heard():
+    status = StatusAggregator()
+    assert status.link_health(now_monotonic=5.0) == {"age_ms": -1, "supervisor_service": "unknown"}

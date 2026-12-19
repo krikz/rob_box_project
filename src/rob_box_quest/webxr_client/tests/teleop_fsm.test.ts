@@ -179,6 +179,23 @@ describe("TeleopFSM (AV-19 floor gate + heartbeat)", () => {
     expect(hb2!.seq).toBe(2);
   });
 
+  it("руль у пульта без взвода (holdingFloor): heartbeat 10 Гц без twist; без руля — нет (#6123, сторож арбитра 0,5 с)", () => {
+    expect(fsm.getState()).toBe("idle");
+    const t0 = 5000;
+    const hb1 = fsm.heartbeatCmd(t0, true);
+    expect(hb1).toMatchObject({ cmd: "teleop_heartbeat", seq: 1 });
+    expect(fsm.heartbeatCmd(t0 + HEARTBEAT_INTERVAL_MS - 1, true)).toBeNull();
+    expect(fsm.heartbeatCmd(t0 + HEARTBEAT_INTERVAL_MS, true)).toMatchObject({ seq: 2 });
+    // Twist без взвода не уходит: пульт только держит руль.
+    expect(fsm.tick(t0 + HEARTBEAT_INTERVAL_MS, true)).toBeNull();
+    // Руль ушёл — heartbeat больше нет, даже если пульт ещё считает руль своим.
+    fsm.setHasFloor(false);
+    expect(fsm.heartbeatCmd(t0 + 10 * HEARTBEAT_INTERVAL_MS, true)).toBeNull();
+    // Без флага всё как прежде: в idle heartbeat нет.
+    fsm.setHasFloor(true);
+    expect(fsm.heartbeatCmd(t0 + 20 * HEARTBEAT_INTERVAL_MS)).toBeNull();
+  });
+
   it("forceDisarm сбрасывает state и deadman", () => {
     fsm.setLinear(0.5);
     fsm.setDeadman(true);

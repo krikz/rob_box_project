@@ -25,13 +25,18 @@ stt_node:
     yandex_max_retries: 1
     retry_backoff_s: 1.0
     min_text_chars: 3
+    # Пустой ответ провайдера (речи не услышал) - не отказ: фолбек на нём не зовём. Сутки 17-18.12.2026: 185 фраз
+    # yandex:empty, MiniMax после них «распознал» 38 - все мусор (You., Thank you., ролик рядом, эхо робота), квота
+    # MiniMax (429) и секунды фразы впустую. Таймаут, ошибка и квота по-прежнему идут фолбеку
+    # (stt_fallback._heard_nothing).
+    stt_fallback_on_empty: false
     unclear_phrase: Не расслышал, скажи ещё раз
     unclear_cooldown_s: 5.0
     # tts_grace_s (эхо-окно после речи робота, #989/#4072): дефолт — knowledge.IDENTITY_MIC_GRACE_S, здесь не дублируется.
     # ADR-0150 PR-3b (#3690): раннего «булька» stt_node больше нет - сегмент с вейком уходит в
     # /dialog/interrupt_request, по нему диалог включает рефлекс addressed (лицо, кольцо, earcon «услышал»).
     # ADR-0150 PR-5 (#3694): речь stt_node не глушит — на сегмент с вейком
-    # публикует /dialog/interrupt_request, решает dialogue_node.
+    # публикует /dialog/interrupt_request, решает dialog_node.
     # ===== Цепочка STT-провайдеров (issue #2365 Phase 2, ADR-0124) =====
     # Порядок = приоритет: первый — primary, остальные — фолбеки.
     # Vosk принудительно переносится в конец (_normalize_provider_chain):

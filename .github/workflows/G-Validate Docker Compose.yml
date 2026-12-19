@@ -56,10 +56,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      # alpine — через зеркало Docker Hub mirror.gcr.io: 16.12.2026 с 20:28Z анонимный pull `alpine` с раннеров GitHub
+      # получал 429 Too Many Requests от auth.docker.io («authentication required»), и проверка падала до разбора YAML.
       - name: Validate YAML syntax (${{ matrix.title }})
         run: |
           echo "📋 Проверка синтаксиса YAML для $PI..."
-          docker run --rm -v "$PWD:/workspace" -w /workspace -e COMPOSE_FILE_PATH alpine sh -c '
+          docker run --rm -v "$PWD:/workspace" -w /workspace -e COMPOSE_FILE_PATH mirror.gcr.io/library/alpine:latest sh -c '
             apk add --no-cache python3 py3-yaml
             python3 -c "import os, yaml; yaml.safe_load(open(os.environ[\"COMPOSE_FILE_PATH\"]))"
           '
@@ -199,8 +201,9 @@ jobs:
         run: |
           echo "📁 Проверка структуры директорий сервисов..."
 
-          # Каталоги сборки сервисов: <pi>/<каталог>. zenoh-router — образ
-          # eclipse/zenoh из compose, своего Dockerfile нет (ADR-0159 PR-2a);
+          # Каталоги сборки сервисов: <pi>/<каталог>. zenoh-router — общий для
+          # трёх плат образ, его рецепт лежит в docker/common/zenoh-router
+          # (ADR-0179), сторож — tests/unit/docker/test_zenoh_router_image.py;
           # apriltag удалён (интегрирован в oak-d). Голосовой стек и supervisor
           # собираются для Sound Pi из docker/sound (ADR-0159 PR-3). Полную
           # сверку всех Dockerfile манифеста с диском делает

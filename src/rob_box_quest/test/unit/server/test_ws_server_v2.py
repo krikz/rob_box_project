@@ -669,7 +669,7 @@ async def test_v2_state_update_keepalive_at_1hz(v2_client, fixed_pin):
 
 
 async def _keepalive_ping(ws):
-    """Шлёт JSON_EVENT ping каждые 100мс (под WATCHDOG_TIMEOUT_S=0.6с)."""
+    """Шлёт JSON_EVENT ping каждые 100 мс — заведомо чаще WATCHDOG_TIMEOUT_S."""
     body = json.dumps({"type": "ping", "ts_ms": 0}).encode("utf-8")
     while True:
         try:

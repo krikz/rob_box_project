@@ -1,0 +1,90 @@
+{
+  "package": "chimera-calls",
+  "version": "0.2.0",
+  "source_sha": "caf270abf893bdc63f6342059d4468f754edf5c6",
+  "source_issue": 5026,
+  "rate_hz": 16000,
+  "channels": 1,
+  "sample_width": 2,
+  "calls": [
+    {
+      "creature": "птица",
+      "call": "щебет",
+      "file": "bird_chirps_16k_notail.wav",
+      "sha256": "bc3dddb760272139646f0fb65153d1f06049b85dc1e0ea80d0a43e2f43e6bd0c",
+      "frames": 11280,
+      "duration_s": 0.705
+    },
+    {
+      "creature": "тюлень",
+      "call": "писк",
+      "file": "seal_zap_16k_notail.wav",
+      "sha256": "fac1baf26afa3134d2abc8eaddc2cb794c3218c110bac96ed78b918b7ae0c2c2",
+      "frames": 2720,
+      "duration_s": 0.17
+    },
+    {
+      "creature": "слон",
+      "call": "писк",
+      "file": "elephant_squeak_16k_notail.wav",
+      "sha256": "f6f1f89c2454acae3a584dcd598013f7ac7e1b9b95ef871c8417580afb93c640",
+      "frames": 8000,
+      "duration_s": 0.5
+    },
+    {
+      "creature": "аллигатор",
+      "call": "рык",
+      "file": "alligator_growl_16k_notail.wav",
+      "sha256": "f7d4bf50e4c33751662f52d187f7ada0b3584268672ffe2d36969812b1dae7b9",
+      "frames": 9600,
+      "duration_s": 0.6
+    },
+    {
+      "creature": "птица",
+      "call": "жужжание",
+      "file": "bird_buzz_16k_notail.wav",
+      "sha256": "64ad61f392f959d1ccbf12d0919c44d32ca7493fc74bdbd2170ff41436e71589",
+      "frames": 9680,
+      "duration_s": 0.605
+    },
+    {
+      "creature": "битбокс",
+      "call": "бутсы и кошки",
+      "file": "beatbox_boots_and_cats_16k.wav",
+      "sha256": "741d3122fc363e9f0a3cc1adfd60ee0d81688f5ae1903faea03c4c10d66f90ad",
+      "frames": 104000,
+      "duration_s": 6.5,
+      "pattern": "Boots and cats",
+      "body": "male",
+      "bpm": 120,
+      "bars": 3,
+      "issue": 5492
+    },
+    {
+      "creature": "битбокс",
+      "call": "качающий",
+      "file": "beatbox_groove_16k.wav",
+      "sha256": "3e8dc015c812e2e0a17150adcc743fe6766ab605da1050ee54b5b29ad1860fde",
+      "frames": 123200,
+      "duration_s": 7.7,
+      "pattern": "B . t . Pf . t . B B t . Pf . t tss",
+      "body": "male",
+      "bpm": 100,
+      "bars": 3,
+      "issue": 5492
+    },
+    {
+      "creature": "битбокс",
+      "call": "быстрый",
+      "file": "beatbox_fast_16k.wav",
+      "sha256": "90e0eefc73ac9c9a4eae83d8b47d90831d558f91715dd622483751dc5e37ad1a",
+      "frames": 90286,
+      "duration_s": 5.643,
+      "pattern": "B . t t Pf . t . B t B . Pf . t tss",
+      "body": "male",
+      "bpm": 140,
+      "bars": 3,
+      "issue": 5492
+    }
+  ]
+}

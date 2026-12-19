@@ -25,6 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.core_source import core_source
+
 np = pytest.importorskip("numpy")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -55,6 +57,7 @@ GOLDEN = {  # name: (sha1 frame t=1.0 seed default, sha1 whole pass)
     'sad': ('4a04b077a93b5ebc9942d08c0239f382d6747e7b', '20a556ce761fd92b5c6d5cd0b7fa2d5d68947e46'),
     'angry': ('697c52b28e6bd01dab22768ce3929b4220d3a8cd', '825fdda540f8607645f13de145ea982615606770'),
     'surprised': ('9e638315df9e0b9e39c80b3f76140b7c5fa3500b', '3ff702a3b9a14437b8ef7fd03f4822567a0f06e8'),
+    'hypnotoad': ('b45cfbfafe132c83447c0a39488b688890f4408d', '45a6ef001c67bd508d667368401d7a6774e872c2'),
     'victory': ('30d17f82dbf6adc0714faef6ecf9d5ec1a4f242a', '080fba8fba1f6023595a2b11cadeec97e3e80547'),
     'music_groove': ('3aa32fa4296689e454269e38727aa8c5788916b8', '672ca39793b73ebb94a5de72a28111d7267ecf74'),
     'music_shades': ('a65c62f71bca77e1a85af49787a71c8b73551531', '8066c3ed801990dc4c18bca1a1c543721bcabfbf'),
@@ -117,6 +120,39 @@ def test_scene_lit_current_stays_under_one_amp(name):
     assert lit <= SCENE_LIT_LIMIT_MA, f"{name}: {lit:.0f} mA lit at brightness 25"
 
 
+def test_hypnotoad_warps_both_pupils_independently():
+    spec = S.SCENES["hypnotoad"]
+    frames = clip(spec)
+    for side in ("eye_l", "eye_r"):
+        eyes = np.array([to_wire(getattr(f, side)) for f in frames])
+        assert not eyes[:, 3:5, 3:5].any()  # dark centre, no blink
+        pupils = (eyes == 0).all(axis=-1)
+        assert len({mask.tobytes() for mask in pupils}) > 10
+    assert any(not np.array_equal(f.eye_l, f.eye_r) for f in frames)
+    assert wire_bytes(Scene(spec).raw(spec.period)) == wire_bytes(frames[0])
+
+
+def test_hypnotoad_lips_flutter_and_close_between_bursts():
+    mouths = np.array([to_wire(f.mouth) for f in clip(S.SCENES["hypnotoad"])])
+    centre = mouths[:, :, 12].any(axis=-1)
+    opened = ~centre[:, 2]
+    assert np.all(centre[opened, 0] & centre[opened, 4])
+    assert np.count_nonzero(opened & ~np.roll(opened, 1)) >= 12
+    assert np.flatnonzero(centre[:, 0])[0] < np.flatnonzero(centre[:, 4])[0]
+    assert any(not pause.any() for pause in np.lib.stride_tricks.sliding_window_view(opened, 10))
+
+
+def test_hypnotoad_rainbow_flows_outwards_across_both_lips():
+    frames = clip(S.SCENES["hypnotoad"], T=2.0)  # one colour cycle
+    mouths = np.array([to_wire(f.mouth) for f in frames])
+    assert np.array_equal(mouths, mouths[:, :, ::-1])
+    # Sum over the lip motion. Blue reaches the centre before the corners.
+    rgb = mouths[:, :, [14, 21]].astype(int).sum(axis=1)
+    assert (rgb.max(axis=0) > 0).all()
+    blue = rgb[:, :, 2] - rgb[:, :, 0] - rgb[:, :, 1]
+    assert blue[:, 0].argmax() < blue[:, 1].argmax()
+
+
 def test_wire_level_survives_driver_brightness():
     levels = np.arange(26, dtype=float)
     assert ((to_wire(levels).astype(int) * 25 // 255) == levels).all()
@@ -158,9 +194,9 @@ def test_side_frame_marks_every_board():
 
 def _known_animations():
     """Словарь тула ``play_animation`` - один источник ``rob_box_dialog.knowledge.KNOWN_ANIMATIONS`` (#4103; тулы
-    берут его через ``rob_box_mcp_tools.animations``). Литерал читается без импорта пакета: в офлайн-джобе
-    ``rob_box_dialog`` не на пути."""
-    path = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
+    берут его через ``rob_box_mcp_tools.animations``). Литерал читается без импорта пакета; файл - из пакета ядра
+    по пину (#4932), без пакета - из копии в чекауте."""
+    path = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py")
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "KNOWN_ANIMATIONS":
             return ast.literal_eval(node.value)

@@ -183,8 +183,26 @@ def parse_post(path: Path) -> Post:
     )
 
 
+#: Имя файла очереди: номер из трёх и более цифр, дефис, слаг. Студия нумерует свои посты с 900 и потолка
+#: не имеет (channel_studio._queue_number), поэтому после 999-… идёт 1000-… — это тоже файл очереди (#5319).
+_QUEUE_FILE = re.compile(r"^(\d{3,})-.+\.md$")
+
+
+def queue_number(name: str) -> Optional[int]:
+    """Номер поста из имени файла очереди. None — файл не из очереди (README.md, 12-заметка.md)."""
+    match = _QUEUE_FILE.match(name)
+    return int(match.group(1)) if match else None
+
+
 def load_queue(queue_dir: Path) -> list:
-    return [parse_post(p) for p in sorted(queue_dir.glob("[0-9][0-9][0-9]-*.md"))]
+    """Посты очереди по возрастанию номера.
+
+    Порядок — по номеру, а не по имени: по алфавиту «1000-…» стоит раньше «900-…», и публикатор взял бы
+    тысячный пост вперёд девятисотого.
+    """
+    numbered = [(queue_number(path.name), path) for path in queue_dir.glob("[0-9]*-*.md")]
+    in_queue = sorted((item for item in numbered if item[0] is not None), key=lambda item: (item[0], item[1].name))
+    return [parse_post(path) for _, path in in_queue]
 
 
 def last_posted_at(posts: list) -> Optional[datetime]:
@@ -192,18 +210,79 @@ def last_posted_at(posts: list) -> Optional[datetime]:
     return max(times) if times else None
 
 
+# Почему публикатор сейчас ничего не публикует (NextPost.reason). Пустая строка — пост выбран.
+SKIP_NO_APPROVED = "no_approved"  # в очереди нет ни одного одобренного поста
+SKIP_NOT_DUE = "not_due"  # одобренный пост есть, но его not_before ещё не наступил
+SKIP_GAP = "gap"  # одобренный пост с наступившим сроком есть, но с прошлой публикации не прошло min_gap
+SKIP_NOT_DUE_AND_GAP = "not_due_and_gap"  # мешают оба ограничения сразу
+
+
+@dataclass(frozen=True)
+class NextPost:
+    """Решение публикатора: что публиковать или почему пропуск. Пост и причина — из одного разбора очереди."""
+
+    post: Optional[Post] = None  # пост к публикации; None — сейчас не публикуем
+    reason: str = ""  # SKIP_* — почему не публикуем; пусто, когда пост выбран
+    waiting: Optional[Post] = None  # одобренный пост, который выйдет первым, когда ограничения снимутся
+    last: Optional[datetime] = None  # прошлая публикация (None — публикаций ещё не было)
+    gap_until: Optional[datetime] = None  # когда истекает пауза между постами; None — пауза выдержана
+
+
+def next_post(posts: list, now: datetime, min_gap: timedelta = MIN_GAP) -> NextPost:
+    """Что публиковать сейчас: первый по номеру approved с наступившим not_before, если выдержана пауза.
+
+    Разбор 27.11 (#5251): причину пропуска сообщение публикатора склеивало из двух — «нет approved-поста
+    с наступившим not_before» и «нужно ≥ 48 ч» шли вместе, какое бы из ограничений ни сработало. Здесь
+    причина берётся из тех же данных, что и выбор поста.
+    """
+    last = last_posted_at(posts)
+    gap_until = last + min_gap if last is not None and now - last < min_gap else None
+    approved = [post for post in posts if post.status == "approved"]  # posts отсортированы по номеру
+    if not approved:
+        return NextPost(reason=SKIP_NO_APPROVED, last=last, gap_until=gap_until)
+    due = [post for post in approved if post.not_before <= now]
+    if due and gap_until is None:
+        return NextPost(post=due[0], last=last)
+    if due:
+        return NextPost(reason=SKIP_GAP, waiting=due[0], last=last, gap_until=gap_until)
+    # Срок не наступил ни у одного: первым выйдет пост с самым ранним not_before (при равных — по номеру).
+    waiting = min(approved, key=lambda post: post.not_before)
+    reason = SKIP_NOT_DUE if gap_until is None else SKIP_NOT_DUE_AND_GAP
+    return NextPost(reason=reason, waiting=waiting, last=last, gap_until=gap_until)
+
+
 def pick_next(posts: list, now: datetime, min_gap: timedelta = MIN_GAP) -> Optional[Post]:
     """Следующий пост: первый по номеру со статусом approved и наступившим not_before.
 
-    Если с прошлой публикации прошло меньше min_gap — None (не чаще раза в 48 ч).
+    Если с прошлой публикации прошло меньше min_gap — None (не чаще раза в 48 ч). Причину пропуска
+    отдаёт ``next_post``.
     """
-    last = last_posted_at(posts)
-    if last is not None and now - last < min_gap:
-        return None
-    for post in posts:  # posts уже отсортированы по имени файла (номеру)
-        if post.status == "approved" and post.not_before <= now:
-            return post
-    return None
+    return next_post(posts, now, min_gap).post
+
+
+def skip_text(choice: NextPost, now: datetime, min_gap: timedelta = MIN_GAP) -> str:
+    """Причина пропуска словами — её читает Шифу (вывод крона) и журнал. Время — по GMT+1 (slot_text)."""
+    if choice.reason == SKIP_NO_APPROVED:
+        tail = f" Последняя публикация — {slot_text(choice.last)}." if choice.last else ""
+        return "Публиковать нечего: в очереди нет одобренных постов (status: approved)." + tail
+    if choice.reason not in (SKIP_NOT_DUE, SKIP_GAP, SKIP_NOT_DUE_AND_GAP):
+        raise ValueError(f"нет причины пропуска: {choice.reason!r}")
+    name = choice.waiting.name
+    if choice.reason == SKIP_NOT_DUE:
+        return f"Публиковать рано: одобренный пост {name} выйдет не раньше {slot_text(choice.waiting.not_before)}."
+    # Оба оставшихся случая — про паузу: прошлая публикация есть, и с неё прошло меньше min_gap.
+    passed = f"{int((now - choice.last).total_seconds() // 3600)} ч из {int(min_gap.total_seconds() // 3600)}"
+    if choice.reason == SKIP_GAP:
+        return (
+            f"Публиковать рано: одобренный пост {name} готов, но с прошлой публикации "
+            f"({slot_text(choice.last)}) прошло {passed} — выйдет не раньше {slot_text(choice.gap_until)}."
+        )
+    earliest = max(choice.waiting.not_before, choice.gap_until)
+    return (
+        f"Публиковать рано: срок одобренного поста {name} ({slot_text(choice.waiting.not_before)}) ещё не "
+        f"наступил, и с прошлой публикации ({slot_text(choice.last)}) прошло {passed} — "
+        f"выйдет не раньше {slot_text(earliest)}."
+    )
 
 
 def visible_length(html_text: str) -> int:
@@ -548,7 +627,11 @@ def make_transport(kind: str = "robot", robot: str = "ros2@10.1.1.22", token: Op
 
 
 def number_of(post: Post) -> int:
-    return int(post.name[:3])
+    """Номер поста по имени его файла. Все ведущие цифры, а не первые три: у «1000-…» номер 1000, не 100."""
+    number = queue_number(post.name)
+    if number is None:
+        raise ValueError(f"{post.name}: имя файла не начинается с номера поста")
+    return number
 
 
 def set_front_matter(path: Path, **updates) -> None:

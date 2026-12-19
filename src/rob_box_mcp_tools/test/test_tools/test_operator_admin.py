@@ -2,8 +2,8 @@
 test_operator_admin.py - Unit тесты для operator.admin среза (ADR-0051 §6, issue #2001).
 
 Покрывает:
-- Ros2NodeStatusTool: локальный кеш monitor'а, fallback при отсутствии,
-  фильтр по ``nodes``, явные категории active/missing/failed.
+- Ros2NodeStatusTool: граф ноды-владельца, отказ при непрочитанном графе,
+  фильтр по ``nodes``, явные категории active/missing.
 - ReadLogsTool: чтение /rosout (через mock health_monitor), loki-путь
   с моком HTTP, санитизация Authorization через redact_upstream_body.
 - ContainerStatusTool: парсинг PromQL-ответов, частичный успех,
@@ -99,13 +99,6 @@ from rob_box_mcp_tools.tools.operator_admin import (  # noqa: E402
 # ----------------------------------------------------------------------------
 
 
-class FakeMonitor:
-    """Подделка NodeAvailabilityMonitor — хранит ``node_status`` как dict."""
-
-    def __init__(self, statuses: Dict[str, Dict[str, Any]]) -> None:
-        self.node_status = statuses
-
-
 class FakeHealthMonitor:
     """Подделка HealthMonitor — атрибуты errors/warnings как list."""
 
@@ -136,63 +129,48 @@ class TestRos2NodeStatusTool:
         names = [p.name for p in tool.parameters]
         assert names == ["nodes"]
 
-    def test_fallback_uses_monitor_when_rclpy_missing(self, mock_node, monkeypatch):
-        """Нет rclpy — должны использовать monitor, иначе честный missing.
+    def test_unreadable_graph_is_a_refusal_not_all_missing(self, mock_node):
+        """Графа нет — отказ «граф не прочитан», а не «все ноды missing» (#5528).
 
-        ``sys.modules["rclpy"] = None`` forces ``import rclpy`` to raise
-        ``ImportError`` for the duration of this test regardless of what
-        another test file left behind. Without this, a MagicMock stub
-        leaked into ``sys.modules`` by an unrelated file (e.g.
-        test_arranger.py's module-level
-        ``sys.modules.setdefault("rclpy", MagicMock())``, never cleaned
-        up) makes ``_probe_ros_node_names`` return ``[]`` instead of
-        ``None`` — ``Ros2NodeStatusTool.execute`` then takes the
-        "real rclpy" branch, whose summary dict has no ``source`` key,
-        and the assertion below fails with ``KeyError: 'source'``.
-        ``monkeypatch`` restores the previous ``sys.modules`` entry (or
-        removes it) automatically at teardown.
+        У ``MockNode`` нет ``get_node_names_and_namespaces``: проба возвращает ``None``.
+        До правки тул отвечал ``success=True``, ``active=0``, ``missing=N``,
+        ``source=monitor_unavailable``: оператор слышал «все ноды пропали».
         """
-        monkeypatch.setitem(sys.modules, "rclpy", None)
-        monitor = FakeMonitor({
-            "/audio_node": {"status": "active", "last_seen": 0},
-            "/stt_node": {"status": "failed", "last_seen": 0},
-            "/tts_node": {"status": "missing", "last_seen": None},
-        })
-        mock_node._node_availability_monitor = monitor
+        result = Ros2NodeStatusTool(mock_node).execute(nodes=["/audio_node", "/stt_node"])
 
-        tool = Ros2NodeStatusTool(mock_node)
-        # Передаём только те 3 ноды, что зарегистрированы в мониторе
-        result = tool.execute(nodes=["/audio_node", "/stt_node", "/tts_node"])
+        assert result.success is False
+        assert "не прочитан" in result.error
+        assert result.data == {"graph_unavailable": True}
+        assert result.message is None
 
-        assert result.success is True
-        data = result.data
-        assert data["source"] == "node_availability_monitor"
-        assert data["active_list"] == ["/audio_node"]
-        assert data["failed_list"] == ["/stt_node"]
-        assert "/tts_node" in data["missing_list"]
-        assert data["total"] == 3
+    def test_failed_graph_call_is_the_same_refusal(self, mock_node):
+        """Вызов графа упал (контекст закрыт) — тот же отказ, списков нод в ответе нет."""
 
-    def test_fallback_monitor_unavailable_returns_empty_active(self, mock_node, monkeypatch):
-        """Monitor не зарегистрирован → все ноды missing + source=monitor_unavailable.
+        def broken():
+            raise RuntimeError("context is shut down")
 
-        Same forced-ImportError guard as
-        ``test_fallback_uses_monitor_when_rclpy_missing`` above — see its
-        docstring for why a leaked ``rclpy`` stub from another test file
-        would otherwise route this through the "real rclpy" branch.
+        mock_node.get_node_names_and_namespaces = broken
+
+        result = Ros2NodeStatusTool(mock_node).execute()
+
+        assert result.success is False
+        assert result.data == {"graph_unavailable": True}
+
+    def test_node_cache_attribute_does_not_stand_in_for_the_graph(self, mock_node):
+        """Кеш ``_node_availability_monitor`` тул не читает: в продукте этот атрибут никто не ставит.
+
+        До правки запасная ветка брала из него статусы и отвечала ``success=True``. Чужой устаревший
+        кеш вместо графа — тот же неверный ответ, только с именами.
         """
-        monkeypatch.setitem(sys.modules, "rclpy", None)
-        tool = Ros2NodeStatusTool(mock_node)
-        result = tool.execute(nodes=["/audio_node"])
+        mock_node._node_availability_monitor = Mock(node_status={"/audio_node": {"status": "active"}})
 
-        assert result.success is True
-        data = result.data
-        assert data["source"] == "monitor_unavailable"
-        assert data["active"] == 0
-        assert data["missing_list"] == ["/audio_node"]
-        assert data["failed"] == 0
+        result = Ros2NodeStatusTool(mock_node).execute(nodes=["/audio_node"])
+
+        assert result.success is False
+        assert "active_list" not in result.data
 
     def test_rclpy_path_marks_active_and_missing(self, mock_node):
-        """rclpy доступен → rclpy.get_node_names() определяет live-список."""
+        """Проба отдала live-список → по нему считаются active и missing."""
         with patch(
             "rob_box_mcp_tools.tools.operator_admin._probe_ros_node_names",
             return_value=["/audio_node", "/stt_node"],
@@ -234,6 +212,72 @@ class TestRos2NodeStatusTool:
 
         assert result.data["missing_list"] == ["/custom_node"]
 
+    # --- #5528: проба исполняется, подменяется только граф ноды -----------------
+
+    #: Граф, каким его отдаёт ``Node.get_node_names_and_namespaces()``: (имя, пространство имён).
+    _GRAPH = [
+        ("audio_node", "/"),
+        ("stt_node", "/"),
+        ("tts_node", "/"),
+        ("dialog_node", "/"),
+        ("context_aggregator", "/"),
+        ("camera", "/camera"),
+        ("lslidar_driver_node", "/"),
+        ("rtabmap", "/rtabmap"),
+        ("icp_odometry", "/rtabmap"),
+    ]
+
+    def test_probe_reads_full_names_from_the_node_graph(self, mock_node):
+        """Полное имя - как в ``ros2 node list``: пространство имён входит в имя."""
+        pairs = [("camera", "/camera"), ("dialog_node", "/"), ("deep", "/a/b/")]
+        mock_node.get_node_names_and_namespaces = lambda: pairs
+
+        assert _probe_ros_node_names(mock_node) == ["/camera/camera", "/dialog_node", "/a/b/deep"]
+
+    def test_tool_reports_live_nodes_without_patching_the_probe(self, mock_node):
+        """До #5528 проба звала ``rclpy.get_node_names`` (такой функции нет) и тул всегда отвечал «все missing»."""
+        mock_node.get_node_names_and_namespaces = lambda: list(self._GRAPH)
+
+        result = Ros2NodeStatusTool(mock_node).execute()
+
+        assert result.success is True
+        assert result.data["active"] == result.data["total"] == len(_DEFAULT_EXPECTED_NODES)
+        assert result.data["missing_list"] == []
+        assert "source" not in result.data and "graph_unavailable" not in result.data
+
+    def test_tool_names_the_node_that_left_the_graph(self, mock_node):
+        mock_node.get_node_names_and_namespaces = lambda: [pair for pair in self._GRAPH if pair[0] != "camera"]
+
+        result = Ros2NodeStatusTool(mock_node).execute()
+
+        assert result.data["missing_list"] == ["/camera/camera"]
+        assert result.data["active"] == len(_DEFAULT_EXPECTED_NODES) - 1
+
+    def test_probe_returns_none_without_a_graph(self, mock_node):
+        """Нет ноды, нет метода, метод упал - ``None``: тул отвечает отказом «граф не прочитан»."""
+        assert _probe_ros_node_names(None) is None
+        assert _probe_ros_node_names(mock_node) is None  # у MockNode метода нет
+
+        def broken():
+            raise RuntimeError("context is shut down")
+
+        mock_node.get_node_names_and_namespaces = broken
+        assert _probe_ros_node_names(mock_node) is None
+
+    def test_default_expected_nodes_match_the_node_monitor(self):
+        """Список по умолчанию - тот же, что у ``NodeAvailabilityMonitor`` (до #5528 здесь стояло ``/camera``)."""
+        monitor_path = (
+            Path(__file__).resolve().parents[3]
+            / "rob_box_perception" / "rob_box_perception" / "utils" / "node_monitor.py"
+        )
+        if not monitor_path.is_file():
+            pytest.skip("нет исходника rob_box_perception рядом с пакетом")
+        spec = importlib.util.spec_from_file_location("_node_monitor_for_5528", monitor_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        assert module.NodeAvailabilityMonitor(Mock()).expected_nodes == _DEFAULT_EXPECTED_NODES
+
 
 # ----------------------------------------------------------------------------
 # ReadLogsTool
@@ -249,7 +293,7 @@ class TestReadLogsTool:
         assert tool.name == "read_logs"
         assert tool.read_only is True
         names = [p.name for p in tool.parameters]
-        assert names == ["node", "source", "limit"]
+        assert names == ["node", "source", "limit", "minutes", "contains"]
         source_param = next(p for p in tool.parameters if p.name == "source")
         assert source_param.enum == ["rosout", "loki"]
 
@@ -553,7 +597,8 @@ class TestReadLogsForOperator:
         seen = []
 
         def fake_http(url, params=None):
-            seen.append(params["query"])
+            if "query" in params:  # запросы строк; список контейнеров (пустой ответ) запроса не несёт
+                seen.append(params["query"])
             return _loki([])
 
         with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake_http):
@@ -567,6 +612,95 @@ class TestReadLogsForOperator:
 
         monkeypatch.setitem(sys.modules, "rob_box_voice.utils.redact", None)  # import → ImportError
         assert oa._sanitize_text("SSHPASS=hunter2") == oa.LOG_REDACTION_UNAVAILABLE
+
+
+
+# ----------------------------------------------------------------------------
+# read_logs: окно, поиск по словам, ROS-нода и список контейнеров (владелец 16.12.2026, TG 15:07Z «дать доступ к
+# логам тарсу»: утром ТАРС спросил «personality» и получил «0 строк», окно было жёстко 5 минут, поиска не было)
+# ----------------------------------------------------------------------------
+
+
+def _loki_http(by_query=None, containers=None):
+    """Фейк Loki: ``query_range`` - строки по подстроке запроса (иначе пусто), список контейнеров - ``containers``."""
+    seen = []
+
+    def fake_http(url, params=None):
+        if url.endswith("/label/container/values"):
+            return {"status": "success", "data": list(containers)} if containers is not None else None
+        seen.append(params)
+        for needle, lines in (by_query or {}).items():
+            if needle in params["query"]:
+                return _loki(lines)
+        return _loki([])
+
+    return fake_http, seen
+
+
+@pytest.mark.unit
+class TestReadLogsWindowAndSearch:
+    def test_window_defaults_to_five_minutes_and_is_capped_at_an_hour(self, mock_node):
+        from rob_box_mcp_tools.tools import operator_admin as oa
+
+        fake, seen = _loki_http(by_query={"voice": ["x"]})
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            default = ReadLogsTool(mock_node).execute(node="voice-assistant")
+            capped = ReadLogsTool(mock_node).execute(node="voice-assistant", minutes=500)
+            junk = ReadLogsTool(mock_node).execute(node="voice-assistant", minutes="много")
+        spans = [(int(p["end"]) - int(p["start"])) // 1_000_000_000 for p in seen]
+        assert spans == [oa.LOG_WINDOW_MIN_DEFAULT * 60, oa.LOG_WINDOW_MIN_MAX * 60, oa.LOG_WINDOW_MIN_DEFAULT * 60]
+        assert (default.data["minutes"], capped.data["minutes"], junk.data["minutes"]) == (5, 60, 5)
+        assert "за 60 мин" in capped.message
+
+    def test_contains_filters_lines_by_every_word_ignoring_case(self, mock_node):
+        fake, seen = _loki_http(by_query={"voice": ["🔇 [wake] Нет operator-вейка в 'ларс давай'"]})
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="voice-assistant", contains="нет  operator-вейка", minutes=15)
+        assert seen[0]["query"] == '{container=~".*voice-assistant.*"} |~ `(?i)нет` |~ `(?i)operator-вейка`'
+        assert result.success and result.data["contains"] == "нет operator-вейка"
+        assert "со словами «нет operator-вейка»" in result.message
+
+    def test_contains_cannot_inject_logql(self, mock_node):
+        """Слово ищется буквально: метасимволы RE2 экранированы, обратных кавычек (конец сырой строки) нет."""
+        fake, seen = _loki_http()
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            ReadLogsTool(mock_node).execute(node="nav2", contains='a.b x`} |= `y "q"')
+        query = seen[0]["query"]
+        assert query == '{container=~".*nav2.*"} |~ `(?i)a\\.b` |~ `(?i)x\\}` |~ `(?i)\\|=` |~ `(?i)y` |~ `(?i)"q"`'
+        assert query.count("`") == 10  # пять слов - пять пар кавычек, ни одной лишней
+
+    def test_ros_node_name_is_found_in_lines_of_all_containers(self, mock_node):
+        line = "[stt_node-5] [stt_node]: 🔇 [wake] Нет operator-вейка в 'да раз' — не маршрутизирую"
+        fake, seen = _loki_http(by_query={'|= "[stt_node"': [line]}, containers=["nav2", "voice-assistant"])
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="stt_node", contains="вейка")
+        assert [p["query"] for p in seen] == [
+            '{container=~".*stt_node.*"} |~ `(?i)вейка`',
+            '{container=~".+"} |= "[stt_node" |~ `(?i)вейка`',
+        ]
+        assert result.success and result.data["matched"] == "node" and result.data["count"] == 1
+
+    def test_unknown_name_is_a_refusal_with_the_containers_to_retry(self, mock_node):
+        fake, _seen = _loki_http(containers=["voice-assistant", "avatar-supervisor"])
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="personality")
+        assert result.success is False
+        assert result.data["known_containers"] == ["avatar-supervisor", "voice-assistant"]
+        assert "«personality»" in result.error and "voice-assistant" in result.error
+
+    def test_existing_container_without_lines_is_an_empty_answer(self, mock_node):
+        """Контейнер есть, строк в окне нет - «0 строк», а не отказ и не поиск ноды."""
+        fake, seen = _loki_http(containers=["nav2", "voice-assistant"])
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="nav2", contains="zzz")
+        assert result.success and result.data["count"] == 0 and "known_containers" not in result.data
+        assert len(seen) == 1
+
+    def test_container_list_unavailable_keeps_the_empty_answer(self, mock_node):
+        fake, seen = _loki_http(containers=None)
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="stt_node")
+        assert result.success and result.data["count"] == 0 and len(seen) == 1
 
 
 # ----------------------------------------------------------------------------
@@ -589,15 +723,12 @@ class TestSanitizationHelpers:
 class TestHttpHelpers:
     """Helpers _http_get_json + _probe_ros_node_names."""
 
-    def test_probe_ros_node_names_returns_none_when_rclpy_missing(self, mock_node):
-        # Удаляем rclpy из sys.modules на время теста, чтобы import внутри
-        # _probe_ros_node_names упал с ImportError → wrapper вернул None.
-        saved_rclpy = sys.modules.pop("rclpy", None)
-        try:
-            assert _probe_ros_node_names(mock_node) is None
-        finally:
-            if saved_rclpy is not None:
-                sys.modules["rclpy"] = saved_rclpy
+    def test_probe_ros_node_names_does_not_need_the_rclpy_module(self, mock_node, monkeypatch):
+        """Проба читает граф у ноды: без модуля ``rclpy`` она отвечает так же (#5528)."""
+        monkeypatch.setitem(sys.modules, "rclpy", None)
+        mock_node.get_node_names_and_namespaces = lambda: [("dialog_node", "/")]
+
+        assert _probe_ros_node_names(mock_node) == ["/dialog_node"]
 
     def test_http_get_json_returns_none_on_network_error(self):
         """URL error → None (а не raise)."""

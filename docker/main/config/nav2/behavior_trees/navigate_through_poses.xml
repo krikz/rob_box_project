@@ -1,40 +1,87 @@
 <!--
-  Behavior Tree для следования через несколько точек (waypoints)
-  Navigate Through Poses with Replanning
+  Behavior Tree для следования через несколько точек (waypoints) одной целью NavigateThroughPoses.
+  Им ходит обход покрытием (#4560): полоса уходит одной целью (scripts/hil/video/route.py, run_lane).
 
+  С 15.12.2026 (#5620) всё, кроме плана, устроено как в navigate_to_pose_w_replanning.xml:
+    - внешние восстановления — та же лестница из трёх RecoveryNode (#5570): на каждой цели отъезд, Spin,
+      отъезд, Wait, отъезд, Spin, отъезд; восьмой срыв навигации — отказ цели. До этого здесь был один
+      RecoveryNode на один повтор с RoundRobin (очистка карт, Spin, Wait): круг помнил место между целями,
+      каждой полосе доставалось одно восстановление — то, на котором остановилась прошлая, — и отъезда
+      не было вовсе;
+    - разворот до курса перед FollowPath и выбор контроллера (TurnThenFollow, #4475, #5444);
+    - перед повтором FollowPath путь считается заново от текущей позы (ClearThenReplan, #5292).
+  Почему каждое устроено так — комментарии и записи стендов в navigate_to_pose_w_replanning.xml и
+  tests/unit/docker/test_recovery_order.py. Совпадение этих веток с деревом NavigateToPose сверяет
+  tests/unit/docker/test_through_poses_tree.py: правят одно дерево — тест требует править и второе.
+
+  Отличается план.
   RemovePassedGoals (как в дефолтном дереве Nav2): пройденная точка (ближе radius) уходит из списка,
   иначе перепланирование раз в секунду ведёт путь через уже пройденные точки и робот возвращается
-  к ним. Нужен обходу покрытием (#4560): полоса уходит одной целью NavigateThroughPoses.
-  radius 0.35 > xy_goal_tolerance 0.25; последнюю точку узел не убирает.
+  к ним. radius 0.35 > xy_goal_tolerance 0.25; последнюю точку узел не убирает.
+  План здесь раз в секунду, а не «только если путь не годен» (#4682): число оставшихся точек
+  (number_of_poses_remaining в обратной связи; по нему route.py считает пройденные точки полосы)
+  уменьшает только RemovePassedGoals, а он стоит перед планом. Перед повтором FollowPath — тот же
+  RemovePassedGoals и ComputePathThroughPoses: свежий путь от робота через оставшиеся точки.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="1" name="NavigateRecovery">
-      <PipelineSequence name="NavigateWithReplanning">
-        <RateController hz="1.0">
-          <RecoveryNode number_of_retries="1" name="ComputePathThroughPoses">
-            <ReactiveSequence>
-              <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.35" robot_base_frame="base_footprint"/>
-              <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
-            </ReactiveSequence>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
-          </RecoveryNode>
-        </RateController>
-        <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="FollowPath"/>
-          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+      <RecoveryNode number_of_retries="1" name="NavigateElseSpin">
+        <RecoveryNode number_of_retries="1" name="NavigateElseEscape">
+          <PipelineSequence name="NavigateWithReplanning">
+            <RateController hz="1.0">
+              <RecoveryNode number_of_retries="1" name="ComputePathThroughPoses">
+                <ReactiveSequence>
+                  <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.35" robot_base_frame="base_footprint"/>
+                  <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+                </ReactiveSequence>
+                <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+              </RecoveryNode>
+            </RateController>
+            <!-- Разворот до курса и выбор контроллера — как в NavigateToPose (#4475, #5444). Узлы читают
+                 только {path}: конец пути — последняя оставшаяся точка полосы. -->
+            <RecoveryNode number_of_retries="1" name="FollowPath">
+              <Sequence name="TurnThenFollow">
+                <Fallback name="PublishTurnAngle">
+                  <WouldSpinOnStall path="{path}" turn_spin_dist="{turn_spin_dist}"
+                                    forward_controller="FollowPath" back_up_controller="FollowPathBackUp"
+                                    controller_id="{follow_controller}"/>
+                  <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
+                </Fallback>
+                <TurnSpin spin_dist="{turn_spin_dist}"/>
+                <FollowPath path="{path}" controller_id="{follow_controller}"/>
+              </Sequence>
+              <!-- #5292: повтор FollowPath — по свежему пути от робота через оставшиеся точки, а не по
+                   прежнему, который начинается у места старта (DWB его окно не находит). -->
+              <Sequence name="ClearThenReplan">
+                <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+                <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.35" robot_base_frame="base_footprint"/>
+                <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+              </Sequence>
+            </RecoveryNode>
+          </PipelineSequence>
+          <!-- Отъезд от препятствия: назад, не пустила проверка столкновения — вперёд (#5570, #5593). -->
+          <ReactiveFallback name="EscapeFallback">
+            <GoalUpdated/>
+            <Sequence name="ClearThenEscape">
+              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+              <Wait name="CostmapRefills" wait_duration="1"/>
+              <Fallback name="BackUpElseForward">
+                <BackUp backup_dist="0.15" backup_speed="0.025"/>
+                <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10"/>
+              </Fallback>
+            </Sequence>
+          </ReactiveFallback>
         </RecoveryNode>
-      </PipelineSequence>
-      <ReactiveFallback name="RecoveryFallback">
-        <GoalUpdated/>
-        <RoundRobin name="RecoveryActions">
-          <Sequence name="ClearingActions">
-            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-          </Sequence>
+        <ReactiveFallback name="SpinFallback">
+          <GoalUpdated/>
           <Spin spin_dist="1.57"/>
-          <Wait wait_duration="5"/>
-        </RoundRobin>
+        </ReactiveFallback>
+      </RecoveryNode>
+      <ReactiveFallback name="WaitFallback">
+        <GoalUpdated/>
+        <Wait wait_duration="5"/>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>

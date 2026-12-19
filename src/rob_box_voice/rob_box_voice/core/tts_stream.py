@@ -14,13 +14,18 @@
 * :class:`PcmStream` - буфер реплики: продюсер (вечный TTS-loop) кладёт куски mono float32 в частоте вывода,
   плеер (``AudioPlaybackManager.play_stream``) забирает кадры; без ROS и звука - тестируется сам.
 * :func:`open_for_playback` - запуск потока из ``TTSNode._sap_synthesize_minimax``: ждёт предбуфер или
-  отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP).
+  отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP). Отказ, о котором
+  сказал сам провайдер, поднимается его же исключением: по типу узел решает, сколько провайдеру отдыхать и что
+  сказать человеку (#5800). Первый звук ждёт свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
 * :func:`play_local` - воспроизведение из ``TTSNode._sap_local_playback``: ``started`` перед первым
   кадром, огибающая рта по каждому куску, длительность реплики - когда поток кончился.
 
 Обрыв потока ПОСЛЕ начала звука честно закрывает реплику ошибкой ``minimax_stream_broken`` (не ``finished``):
 хвост фразы не прозвучал, и молча делать вид, что прозвучал, нельзя (capability-honest, tts-extension-points).
 Одну фразу оператору из этого факта говорит ``tts_cut`` (ADR-0148), не текст LLM.
+
+В шлем (#5710) идёт тот же поток: :func:`open_for_headset` ждёт первый звук, затем ``headset_audio.publish_stream``
+отдаёт куски оператору, пока синтез ещё идёт. В топик динамика этот звук не попадает.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ import time
 from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
+
+from rob_box_llm.errors import TTSTimeoutError
 
 #: Сколько речи (после срезки начальной тишины) накопить до старта: второй кусок приходит через 0.1-0.6 с
 #: после первого, а первый - 0.35 с (почти вся - тишина). С 0.5 с запас до опустошения буфера по спайку
@@ -45,6 +52,22 @@ LEAD_WINDOW_S = 0.02
 LEAD_SILENCE_RMS = 0.01
 #: Ошибка реплики, когда поток оборвался после начала звука.
 BROKEN = "minimax_stream_broken"
+#: Сколько ждать первый звук потока, пока узел не задал своё ``minimax_first_audio_s`` (#5749). Робот, 07-14.12.2026,
+#: 684 реплики потоком: первый звук - медиана 1,13 с, 95 % до 3,1 с; у 4,2 % он пришёл через 4-10 с, у 3,1 % не пришёл
+#: за весь облачный срок (8,4-10 с). Медленные идут полосами: после такой реплики следующая в пределах двух минут
+#: медленная в половине случаев. Ждать весь срок незачем: остаток достаётся запасному облачному провайдеру.
+FIRST_AUDIO_WAIT_S = 4.0
+
+
+class NoFirstAudio(TTSTimeoutError):
+    """Поток не дал звука к сроку, и сам провайдер об отказе не сообщил: класс отказа - ``timeout``, а не ``down``."""
+
+
+def first_audio_wait(node: Any, left_s: float) -> float:
+    """Сколько ждать первый звук: остаток срока ``left_s``, но не дольше ``minimax_first_audio_s`` узла
+    (ноль и меньше - ждать весь остаток, как до #5749)."""
+    limit = float(getattr(node, "minimax_first_audio_s", FIRST_AUDIO_WAIT_S))
+    return min(left_s, limit) if limit > 0 else left_s
 
 
 class PcmStream:
@@ -121,6 +144,17 @@ class PcmStream:
                     return
                 self._cond.wait(left)
 
+    def wait_more(self, seen: int, timeout_s: float) -> bool:
+        """Ждать куски после первых ``seen``, конец потока или отмену; ``False`` - за ``timeout_s`` ничего не пришло."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._cond:
+            while not (len(self._pieces) > seen or self.done or self.cancelled):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cond.wait(left)
+            return True
+
     def read(self, frames: int) -> np.ndarray:
         """До ``frames`` следующих кадров (меньше - больше пока нет), не блокирует."""
         out: List[np.ndarray] = []
@@ -151,6 +185,15 @@ class PcmStream:
     def duration_s(self) -> float:
         return self._frames / self.sample_rate if self.sample_rate else 0.0
 
+    @property
+    def pending_s(self) -> float:
+        """Сколько положенного плеер ещё не забрал (с): по нему продюсер видит, что буфер кончается."""
+        with self._cond:
+            taken = self._frames
+            if self._read_piece < len(self._pieces):
+                taken = self._offsets[self._read_piece] + self._read_pos
+            return (self._frames - taken) / self.sample_rate if self.sample_rate else 0.0
+
     def __len__(self) -> int:
         return self._frames
 
@@ -159,25 +202,65 @@ def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[fl
     """Запустить поток MiniMax на вечном TTS-loop и дождаться предбуфера.
 
     Возвращает результат синтеза для ``ctx`` (``audio_np`` - сам :class:`PcmStream`). Ни одного кадра к
-    сроку (``deadline`` облачного бюджета, иначе ``minimax_timeout``) или отказ до первого звука -
-    исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
+    сроку первого звука (:func:`first_audio_wait`: не дольше остатка ``deadline`` облачного бюджета, без него -
+    ``minimax_timeout``) или отказ до первого звука - исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
     """
+    stream = _start(node, text, settings, deadline, node._publish_audio)
+    return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
+
+
+def open_for_headset(node: Any, text: str, settings: Any, deadline: Optional[float], speech_id: Optional[str]) -> dict:
+    """Поток MiniMax в шлем (#5710): первый звук к сроку (иначе исключение, как у динамика), затем куски
+    оператору по мере синтеза. Возвращает реплику целиком и уже отданной: дальше она идёт как синтезированная."""
+    from . import headset_audio  # noqa: PLC0415 - владелец речи внутри тянет сообщения диалога
+
+    started = time.monotonic()
+    stream = _start(node, text, settings, deadline, None)
+    audio = headset_audio.publish_stream(node, stream, speech_id, started=started)
+    return {"audio_np": audio, "sample_rate": stream.sample_rate, "already_published": True}
+
+
+def open_for_sink(node: Any, sink: str, text: str, settings: Any, deadline: Optional[float],
+                  speech_id: Optional[str] = None) -> dict:
+    """Поток MiniMax туда, куда идёт реплика: в шлем - куски оператору, иначе - в динамик."""
+    if sink == "headset":
+        return open_for_headset(node, text, settings, deadline, speech_id)
+    return open_for_playback(node, text, settings, deadline)
+
+
+def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
+           publish: Optional[Callable[[np.ndarray], None]]) -> PcmStream:
+    """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение.
+
+    Срок первого звука короче облачного (:func:`first_audio_wait`, #5749): зависший поток не съедает время запасного
+    провайдера. Молчание к сроку - :class:`NoFirstAudio`. Отказ, о котором сказал сам провайдер, - его же исключение,
+    а не текст о нём (#5800): робот, 09-11.12.2026, пять отказов «2056 Token Plan usage limit» в потоке ушли в узел
+    обычным ``Exception`` - провайдер отдыхал 30 с вместо 300 и через полминуты получал тот же отказ, а человеку
+    звучало «ошибка» вместо «кончились деньги». Поток, кончившийся без звука и без отказа, - обычное исключение."""
     from rob_box_voice.tts_node import _ensure_tts_loop  # noqa: PLC0415 - tts_node импортирует этот модуль
 
     stream = PcmStream(node.audio_output_sample_rate)
     provider = node._ensure_minimax_provider()
-    stream.future = asyncio.run_coroutine_threadsafe(_produce(node, provider, text, settings, stream),
-                                                     _ensure_tts_loop())
-    timeout_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
+    failure: List[BaseException] = []
+    stream.future = asyncio.run_coroutine_threadsafe(
+        _produce(node, provider, text, settings, stream, publish, failure), _ensure_tts_loop())
+    left_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
+    timeout_s = first_audio_wait(node, left_s)
     stream.wait_ready(timeout_s)
-    if not len(stream):
-        stream.cancel()
-        raise Exception(f"MiniMax stream: нет звука ({stream.error or f'не уложился в {timeout_s:.1f} с'})")
-    return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
+    if len(stream):
+        return stream
+    stream.cancel()
+    if failure:
+        raise failure[0]
+    if stream.error or stream.done:
+        raise Exception(f"MiniMax stream: нет звука ({stream.error or 'поток кончился без звука'})")
+    raise NoFirstAudio(f"MiniMax stream: нет звука (не уложился в {timeout_s:.1f} с)", provider="minimax")
 
 
-async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream) -> None:
-    """Куски провайдера -> топик ``/voice/audio/speech`` (как раньше) и буфер реплики."""
+async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream,
+                   publish: Optional[Callable[[np.ndarray], None]], failure: List[BaseException]) -> None:
+    """Куски провайдера -> буфер реплики и, для динамика, топик ``/voice/audio/speech`` (``publish``).
+    Исключение провайдера кладётся в ``failure`` как есть: до первого звука его поднимает :func:`_start`."""
     chunks = provider.stream(text, settings=settings)
     try:
         async for chunk in chunks:
@@ -187,11 +270,13 @@ async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: P
             if chunk.samples:
                 audio, rate = node._decode_minimax_audio(chunk.samples, chunk.format, chunk.sample_rate)
                 audio = node._prepare_audio_for_topic(audio, rate)  # уже 16 кГц - без ресэмпла
-                node._publish_audio(audio)
+                if publish is not None:
+                    publish(audio)
                 if not stream.put(audio):
                     return
         stream.finish()
     except Exception as exc:  # noqa: BLE001 - до первого кадра это отказ провайдера, после - обрыв
+        failure.append(exc)
         stream.finish(f"{type(exc).__name__}: {exc}")
     finally:
         await chunks.aclose()
@@ -239,6 +324,12 @@ def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: flo
 def allowed(node: Any, sink: str) -> bool:
     """Можно ли реплику играть потоком: только в динамик и без бурундука (он ресэмплит реплику целиком)."""
     return sink == "speaker" and not getattr(node, "chipmunk_mode", False)
+
+
+def wanted(node: Any, ctx: dict, sink: str) -> bool:
+    """Синтезировать ли MiniMax потоком: в динамик - когда реплику можно играть по мере синтеза (``stream_ok``),
+    в шлем - всегда (#5710): куски уходят оператору, пока синтез ещё идёт."""
+    return bool(getattr(node, "minimax_streaming", False)) and bool(ctx.get("stream_ok") or sink == "headset")
 
 
 def drop(audio: Any) -> None:

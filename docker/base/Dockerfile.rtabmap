@@ -1,11 +1,11 @@
 # Базовый образ для RTAB-Map SLAM
 # Наследуется от официального образа RTAB-Map и добавляет Zenoh
-FROM introlab3it/rtabmap_ros:lyrical-latest
+# #5255. Зафиксирован индекс linux/arm64 + linux/amd64 от 05.12.2026.
+FROM introlab3it/rtabmap_ros:lyrical-latest@sha256:978f5e765520bbe72d57dddede174b9cfe509010f14c4e9da535ed7b5b85f610
 
 # Build arguments
 #   APT_PROXY — адрес apt-cacher-ng (опциональный)
-# Humble pin rmw_zenoh 0.1.8 (jammy .deb) на lyrical-базу не переносится:
-# ставим ros-lyrical-rmw-zenoh-cpp из apt дистрибутива.
+# Для Resolute используем пакет ros-lyrical-rmw-zenoh-cpp из ROS APT.
 ARG APT_PROXY=""
 
 # Настройка APT прокси если указан и доступен

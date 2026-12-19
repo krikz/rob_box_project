@@ -13,7 +13,10 @@
 //   help.hide();
 //   help.dispose();
 //
-// API:
+import { DEFAULT_BINDINGS } from "../input/teleop_config";
+
+const grip = (hand: string) => `${hand === "left" ? "L" : "R"} grip`;
+
 export interface HelpOverlay {
   show(): void;
   hide(): void;
@@ -38,22 +41,23 @@ export interface HotkeyEntry {
 export const DEFAULT_HOTKEYS: ReadonlyArray<HotkeyEntry> = Object.freeze([
   { key: "Клик", description: "Захватить мышь: осмотреться, прицел по центру (клик = выбор панели)", category: "Desktop" },
   { key: "W A S D", description: "Ходить по мостику (Shift — бегом)", category: "Desktop" },
-  { key: "Space + ← ↑ → ↓", description: "Вести робота (Space — deadman, без него стрелки не едут)", category: "Desktop" },
-  { key: "E", description: "Emergency stop (desktop)", category: "Desktop" },
-  { key: "M", description: "Показать / скрыть 3D-панель режима аватара", category: "Desktop" },
-  { key: "R", description: "Сброс раскладки панелей к default", category: "Desktop" },
-  { key: "V", description: "TTS picker: выбор голоса робота", category: "Desktop" },
+  { key: "Space + ← ↑ → ↓", description: "Удерживайте Space и ведите робота стрелками", category: "Desktop" },
+  { key: "E", description: "Аварийный стоп. Возобновление движения требует сброса на роботе", category: "Desktop" },
+  { key: "R", description: "Вернуть панели на исходные места", category: "Desktop" },
+  { key: "V", description: "Выбрать голос робота", category: "Desktop" },
   { key: "G", description: "Nav-цель: взвести прицел → ЛКМ по полу, потянуть — курс, отпустить — цель уходит в Nav2", category: "Desktop" },
   { key: "Shift + G", description: "Отменить nav-цель (или кнопка «✕ ОТМЕНА НАВ»)", category: "Desktop" },
   { key: "P", description: "Показать / скрыть панель «ПОТОКИ» (подписки, частоты, трафик)", category: "Desktop" },
-  { key: "L", description: "Left stick forward/back/strafe", category: "WebXR" },
-  { key: "R stick click", description: "Arm / disarm teleop (toggle)", category: "WebXR" },
-  { key: "L grip", description: "Voice mode: passthrough (рация)", category: "WebXR" },
-  { key: "R grip", description: "Voice mode: robot_voice (STT→LLM→TTS)", category: "WebXR" },
-  { key: "B / Y", description: "Emergency stop (controller)", category: "WebXR" },
+  { key: "K", description: "План этажа на экране-стене: точка или место на плане → «ЕХАТЬ» (в шлеме — вкладка «ПЛАН ЭТАЖА»)", category: "Desktop" },
+  { key: "U", description: "Экран «ГОЛОВА» / графики на крыле ТАРС 2 (в русской раскладке — Г): услышал → кому → решил → делает → говорит (в шлеме — вкладка в углу крыла)", category: "Desktop" },
+  { key: "L", description: "Стик вперёд и назад — ход, в стороны — поворот", category: "WebXR" },
+  { key: "R stick click", description: "Включить или выключить управление", category: "WebXR" },
+  { key: grip(DEFAULT_BINDINGS.robotPttHandedness), description: "Через голос робота (с обработкой речи)", category: "WebXR" },
+  { key: grip(DEFAULT_BINDINGS.pttHandedness), description: "Прямая передача голоса (рация)", category: "WebXR" },
+  { key: "B / Y", description: "Аварийный стоп", category: "WebXR" },
   { key: "A / X", description: "Nav-цель: взвести прицел, курок по полу (потянуть — курс)", category: "WebXR" },
-  { key: "H", description: "Показать / скрыть эту подсказку", category: "Global" },
-  { key: "Esc", description: "Отпустить мышь / закрыть overlay / exit VR", category: "Global" }
+  { key: "H", description: "Справка (в русской раскладке — Р). Останавливает ручное управление", category: "Global" },
+  { key: "Esc", description: "Отпустить мышь или закрыть справку", category: "Global" }
 ]);
 
 export function createHelpOverlay(
@@ -77,7 +81,7 @@ export function createHelpOverlay(
 
   const hint = document.createElement("p");
   hint.className = "help-overlay__hint";
-  hint.textContent = "Нажмите H или Esc чтобы закрыть.";
+  hint.textContent = "Чтобы закрыть справку, нажмите H или Esc.";
 
   const table = document.createElement("dl");
   table.className = "help-overlay__hotkeys";
@@ -156,7 +160,8 @@ export function createHelpOverlay(
     if (tag === "input" || tag === "textarea" || target?.isContentEditable) {
       return;
     }
-    if (ev.key === "h" || ev.key === "H") {
+    if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.code === "KeyH" || (!ev.code && ev.key.toLowerCase() === "h")) {
       ev.preventDefault();
       toggle();
     } else if (ev.key === "Escape" && visible) {

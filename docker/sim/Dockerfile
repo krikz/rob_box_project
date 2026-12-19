@@ -1,4 +1,4 @@
-# Dockerfile симуляции РОББОКСА: Gazebo Fortress + ros_gz + gz_ros2_control
+# Dockerfile симуляции РОББОКСА: Gazebo Jetty + ros_gz + gz_ros2_control
 # и боевой стек навигации Main Pi (amd64).
 #
 # План: docs/research/2026-11-04-gazebo-sim-navigation.md §6.
@@ -10,14 +10,13 @@
 #
 # Сборка из корня репо:
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
+# Пересобирать после правки плагина дерева Nav2 (docker/main/nav2/*.cpp, *.hpp): nav2 в симе с образом,
+# собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484).
 #
 # Отличия от образов робота (arm64, ghcr.io/krikz/rob_box_base:*):
 #   * rtabmap — бинарь ros-lyrical-rtabmap-ros из репозитория ROS, а не
 #     introlab3it/rtabmap_ros:lyrical-latest (docker/base/Dockerfile.rtabmap);
-#   * rmw_zenoh_cpp — ros-lyrical-rmw-zenoh-cpp из apt (0.10.6, zenoh-c 1.8.0).
-#     Humble-пин 0.1.8 (jammy .deb, zenoh 1.6.2) на resolute не ставится и
-#     не совпадает с клиентом lyrical. Роутер сима — eclipse/zenoh:1.8.0
-#     (docker/sim/compose.yaml), не 1.6.2 боевого compose.
+#   * rmw_zenoh_cpp — пакет Lyrical из ROS APT.
 FROM ros:lyrical-ros-base
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -32,7 +31,7 @@ RUN printf '%s\n' \
         'Acquire::http::Pipeline-Depth "0";' \
         > /etc/apt/apt.conf.d/99retries
 
-# Gazebo Fortress + ros2_control (шаг 1). robot_state_publisher и xacro нужны
+# Gazebo Jetty + ros2_control (шаг 1). robot_state_publisher и xacro нужны
 # боевому скрипту start_robot_state_publisher.sh (сервис robot-state-publisher).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-lyrical-ros-gz \
@@ -66,6 +65,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ffmpeg — склейка кадров камер-сенсоров в mp4/gif (docker/sim/record_video.sh).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg     && rm -rf /var/lib/apt/lists/*
 
+# apriltag_ros — тот же apriltag_node, что в контейнере oak-d робота (стенд локализации #4346:
+# тег в мире, детекции в /detections → rtabmap). Отдельный слой: кэш слоёв выше не сбрасывается.
+RUN apt-get update && apt-get install -y --no-install-recommends ros-lyrical-apriltag-ros \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /ws
 COPY src/rob_box_description /ws/src/rob_box_description
 COPY src/rob_box_sim /ws/src/rob_box_sim
@@ -86,12 +90,21 @@ ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp
 # -I/usr/include/python3.12 → Python.h: No such file).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
+        python3-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# Патч Ogre2 для Fortress #5003 не применяется к Jetty. Проверить края сканов в Gazebo (#6302).
+
+# #5484: дерево поведения приходит из чекаута (том /config), плагин — из образа. Образ старше дерева —
+# bt_navigator не загружает дерево с узлом, которого в плагине нет, и молча не активируется. Поэтому рядом с .so
+# лежит отметка: sha256 исходников, из которых он собран. Её сверяет docker/sim/nav2_plugin_fresh.sh перед
+# стартом nav2 в симе. Список файлов в отметке — тот же, что в COPY (tests/unit/docker/test_sim_nav2_plugin_fresh.py).
+# Nav2 1.5 uses C++20 requires and LifecycleNode. Check dlopen with the ROS environment.
 COPY docker/main/nav2/would_spin_on_stall.cpp docker/main/nav2/turn_in_place_py.hpp /tmp/turn-bt/
-# ros:lyrical-ros-base — Ubuntu 26.04, Python 3.14, не 3.10 humble.
-# behaviortree_cpp_v3 в lyrical переименован в behaviortree_cpp (см. docker/main/nav2/Dockerfile).
+RUN mkdir -p /opt/rob_box && cd /tmp/turn-bt \
+    && sha256sum would_spin_on_stall.cpp turn_in_place_py.hpp > /opt/rob_box/nav2_bt_plugin.sha256
 RUN /bin/bash -c "source /opt/ros/lyrical/setup.bash && cd /tmp/turn-bt && \
-    g++ -std=c++17 -fPIC -shared -DBT_PLUGIN_EXPORT \
+    g++ -std=c++20 -fPIC -shared -DBT_PLUGIN_EXPORT \
       -I/opt/ros/lyrical/include \
       \$(for d in /opt/ros/lyrical/include/*/; do printf ' -I%s' \"\$d\"; done) \
       -I/tmp/turn-bt -I/usr/include/python3.14 \
@@ -99,10 +112,12 @@ RUN /bin/bash -c "source /opt/ros/lyrical/setup.bash && cd /tmp/turn-bt && \
       would_spin_on_stall.cpp \
       -L/opt/ros/lyrical/lib -Wl,-rpath,/opt/ros/lyrical/lib \
       -Wl,--no-as-needed \
-      -lbehaviortree_cpp -lrclcpp -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
+      -lbehaviortree_cpp -lrclcpp -lrclcpp_lifecycle -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
       -lnav_msgs__rosidl_typesupport_cpp -lsensor_msgs__rosidl_typesupport_cpp \
-      -lgeometry_msgs__rosidl_typesupport_cpp -ltf2_msgs__rosidl_typesupport_cpp" \
+      -lgeometry_msgs__rosidl_typesupport_cpp -ltf2_msgs__rosidl_typesupport_cpp \
+      -lrclcpp_action -lnav2_msgs__rosidl_typesupport_cpp -laction_msgs__rosidl_typesupport_cpp" \
     && rm -rf /tmp/turn-bt
+RUN . /opt/ros/lyrical/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("librob_box_would_spin_on_stall_bt_node.so")'
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

@@ -67,6 +67,7 @@ except ImportError:
 # Ollama embeddings (lazy, gracefully degrades)
 # ---------------------------------------------------------------------------
 
+
 def query_words(query: str) -> List[str]:
     """Слова запроса: casefold + только буквы/цифры (#3890).
 
@@ -75,6 +76,132 @@ def query_words(query: str) -> List[str]:
     правило токенизации для поиска по фактам и по FTS5-репликам.
     """
     return re.findall(r"\w+", query.casefold())
+
+
+def _yo_fold(word: str) -> str:
+    """``ё`` → ``е``: «пьёт» и «пьет» — одна форма (#4956)."""
+    return word.replace("ё", "е")
+
+
+#: Замкнутые словоизменительные семьи (#4956). Суффиксный стеммер их не
+#: сводит: «еда»/«ест» и «пить»/«пьёт» — супплетивные корни, а на роботе
+#: нет Ollama (``vec=no``), так что векторный fallback мёртв. Семья — точное
+#: равенство формы, не префикс: «если» не «есть», «письмо» не «пить».
+#: Расширять только вместе с тестом на ложного соседа.
+_EAT_FORMS = frozenset(
+    _yo_fold(w)
+    for w in (
+        "еда еды еде еду едой едою едам едами едах есть ест ем ешь едят едите ешьте ел ела ело ели"
+    ).split()
+)
+_DRINK_FORMS = frozenset(
+    _yo_fold(w)
+    for w in (
+        "пить пью пьешь пьёт пьет пьем пьём пьете пьёте пьют пей пейте пил пила пило пили"
+    ).split()
+)
+_INFLECTION_FAMILIES = (_EAT_FORMS, _DRINK_FORMS)
+
+
+def same_inflection(left: str, right: str) -> bool:
+    """Одна замкнутая семья форм (#4956), иначе False.
+
+    Не стеммер: «пицца»/«пиццу» по-прежнему разные (#3890), «чай» находится
+    подстрокой как раньше. Сравниваются уже нормализованные токены
+    (``query_words`` / ``casefold``).
+    """
+    a, b = _yo_fold(left), _yo_fold(right)
+    return any(a in family and b in family for family in _INFLECTION_FAMILIES)
+
+
+# Подстрока короче этого — не обобщение, а шум («а» внутри «жареный»).
+# Целая подстрока токена и семьи форм этот порог не используют.
+# Окончания не снимаются: «пицца» и «пиццу» — разные слова (#3890).
+_MIN_SUBSTRING_CHARS = 3
+
+
+def fact_overlap_score(fact: str, tokens: List[str]) -> float:
+    """Сила совпадения запроса с фактом без вектора (#4956). 0 — промах.
+
+    Приоритет, сверху вниз, векторный путь не участвует:
+
+    * 1.0 — токен равен слову факта («чай» = «чай») или та же замкнутая
+      семья форм (``same_inflection``: «еда»↔«ест»). Другая форма того же
+      слова сюда не входит: «пицца» не «пиццу» (#3890);
+    * 0.5 — слово факта содержит токен запроса целиком и длиннее его
+      («лук» внутри «луковицу»). Обратное направление не считается:
+      «луковица» не находит «лук», иначе «кухне» находила бы «не».
+
+    Сравнение — по целым словам после casefold и ``ё``→``е``, не по куску
+    внутри другого корня: «если» не находит «есть», «письмо» не находит
+    «пить». Токен короче ``_MIN_SUBSTRING_CHARS`` в подстроку не идёт.
+    Несколько токенов складываются (``fact_match_strength``) и режутся
+    потолком 1.0.
+    """
+    return min(fact_match_strength(fact, tokens), 1.0)
+
+
+def fact_match_strength(fact: str, tokens: List[str]) -> float:
+    """Сумма совпадений слов запроса с фактом, без потолка: по ней факты
+    идут в выдаче (``rank_fact_rows``).
+
+    Счёт ``fact_overlap_score`` режется потолком 1.0, и по нему факт с обоими
+    словами запроса «аудитория 101» не отличался от факта с одним
+    «аудитория» - первыми шли более свежие записи про аудиторию 102
+    (rob_box_project#5756: записи записной книжки маршрута код ищет по
+    имени точки). Слово считается так же, как в ``fact_overlap_score``:
+    1.0 - целое слово или семья форм, 0.5 - подстрока.
+    """
+    if not tokens:
+        return 0.0
+    fact_words = [_yo_fold(word) for word in query_words(fact)]
+    total = 0.0
+    for token in tokens:
+        folded = _yo_fold(token)
+        if len(folded) < _MIN_SUBSTRING_CHARS:
+            continue
+        if folded in fact_words or any(
+            same_inflection(folded, word) for word in fact_words
+        ):
+            total += 1.0
+        elif any(folded in word and folded != word for word in fact_words):
+            total += 0.5
+    return total
+
+
+def rank_fact_rows(
+    rows: Sequence[sqlite3.Row], tokens: List[str], limit: int
+) -> List[Dict]:
+    """Совпавшие факты по убыванию ``fact_match_strength``, не больше ``limit``.
+
+    Факт, где нашлось больше слов запроса, идёт выше (#5756); счёт в выдаче -
+    прежний ``fact_overlap_score`` с потолком 1.0. При равной силе побеждает
+    более свежий: ``rows`` уже идут ``ORDER BY updated_at DESC``, стабильная
+    сортировка это сохраняет. ``source`` остаётся ``"fact"`` — это поиск, не
+    каталог (``fact_browse``). Вектор сюда не подмешивается.
+    """
+    if limit <= 0 or not tokens:
+        return []
+    ranked = [(fact_match_strength(row["fact"], tokens), row) for row in rows]
+    ranked = [(strength, row) for strength, row in ranked if strength > 0.0]
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [_fact_hit(row, min(strength, 1.0)) for strength, row in ranked[:limit]]
+
+
+def _fact_hit(row: sqlite3.Row, score: float) -> Dict:
+    """Строка ``voice_facts`` в контракт ``search()``."""
+    return {
+        "id": row["id"],
+        "role": "fact",
+        "content": row["fact"],
+        "session_id": None,
+        "speaker_id": row["speaker_id"],
+        "category": row["category"],
+        "timestamp": row["updated_at"],
+        "score": score,
+        "source": "fact",
+        "kind": "fact",
+    }
 
 
 class OllamaEmbedder:
@@ -153,9 +280,88 @@ class OllamaEmbedder:
         return self._available is True
 
 
+def _catalog_when_search_empty(
+    memory: "VoiceMemory",
+    fact_hits: List[Dict],
+    turn_hits: List[Dict],
+    limit: int,
+    speaker_id: Optional[str],
+    browse_when_empty: bool,
+) -> List[Dict]:
+    """Каталог фактов, только если поиск пуст и его попросили (#4956).
+
+    Семьи форм («еда»↔«ест», «пить»↔«пьёт») сводит ``same_inflection``
+    в ``_fact_search``: на стенде Ollama нет (``vec=no``), вектор мёртв.
+    Каталог — последний fallback для запроса, которого нет ни в факте, ни в
+    реплике, и только по флагу: иначе он вытеснил бы найденные реплики.
+    Дефолт False, чтобы прямой search() не ломал контракт #3890 (ложный
+    запрос → []). Каталог просит memory_search (browse_when_empty=True).
+    """
+    if browse_when_empty and not fact_hits and not turn_hits:
+        return _browse_facts(memory, limit, speaker_id=speaker_id)
+    return fact_hits + turn_hits
+
+
+def _browse_facts(
+    memory: "VoiceMemory",
+    limit: int,
+    speaker_id: Optional[str] = None,
+) -> List[Dict]:
+    """Каталог фактов говорящего, свежие сверху (#4956).
+
+    Детерминированный fallback без эмбеддингов (ADR-0148): вызывается
+    из ``search()`` только когда и ``_fact_search``, и ``_search_turns``
+    вернули пусто. Тот же скоуп спикера, что у ``get_facts``: запрошенный
+    ``speaker_id`` плюс legacy-строки с ``speaker_id IS NULL``;
+    ``speaker_id=None`` — все строки. ``score`` = 0.0, чтобы модель
+    отличала каталог от подстрочного попадания (``source="fact"``, 1.0).
+    """
+    if limit <= 0:
+        return []
+
+    where = ""
+    params: List[Any] = []
+    if speaker_id:
+        where = "WHERE (speaker_id = ? OR speaker_id IS NULL)"
+        params.append(speaker_id)
+    params.append(limit)
+
+    try:
+        with memory.lock:
+            rows = memory.conn.execute(
+                f"""
+                SELECT id, fact, category, speaker_id, updated_at
+                FROM voice_facts
+                {where}
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+    return [
+        {
+            "id": r["id"],
+            "role": "fact",
+            "content": r["fact"],
+            "session_id": None,
+            "speaker_id": r["speaker_id"],
+            "category": r["category"],
+            "timestamp": r["updated_at"],
+            "score": 0.0,
+            "source": "fact_browse",
+            "kind": "fact",
+        }
+        for r in rows
+    ]
+
+
 # ---------------------------------------------------------------------------
 # VoiceMemory
 # ---------------------------------------------------------------------------
+
 
 class VoiceMemory:
     """
@@ -232,9 +438,8 @@ class VoiceMemory:
         self._vec_loaded = self._load_vec_extension()
 
         # Embedder (lazy -- will try on first save_turn call)
-        base_url = (
-            ollama_base_url
-            or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+        base_url = ollama_base_url or os.getenv(
+            "OLLAMA_BASE_URL", "http://localhost:11434"
         )
         self.embedder = OllamaEmbedder(
             base_url=base_url,
@@ -587,6 +792,7 @@ class VoiceMemory:
         query: str,
         limit: int = 5,
         speaker_id: Optional[str] = None,
+        browse_when_empty: bool = False,
     ) -> List[Dict]:
         """
         Search stored user facts AND conversation turns (issue #2793).
@@ -614,6 +820,11 @@ class VoiceMemory:
                         ``speaker_id`` OR legacy global rows (NULL).
                         ``None`` returns all rows regardless of speaker
                         (used by the LLM with no current biometric context).
+            browse_when_empty: If True and both fact and turn searches are
+                        empty, return the speaker's fact catalog
+                        (``source="fact_browse"``, #4956) instead of ``[]``.
+                        Default False keeps the #3890 contract for direct
+                        callers.
 
         Returns:
             List of dicts: {id, session_id, role, content, timestamp,
@@ -622,7 +833,8 @@ class VoiceMemory:
             (``MemorySearchTool``) can tell a saved fact apart from a
             historical conversation line instead of presenting both as an
             undifferentiated "turn". ``source`` = "fact" | "fts" | "vec" |
-            "hybrid".
+            "hybrid" | "fact_browse" (только при ``browse_when_empty=True``
+            и пустом поиске, #4956).
         """
         if not query or not query.strip() or limit <= 0:
             return []
@@ -638,7 +850,16 @@ class VoiceMemory:
         for hit in turn_hits:
             hit.setdefault("kind", "turn")
 
-        return fact_hits + turn_hits
+        # #4956: решение о каталоге — в _catalog_when_search_empty, не в этом
+        # методе: ветка здесь подняла бы WMC класса выше baseline (ADR-0145).
+        return _catalog_when_search_empty(
+            self,
+            fact_hits,
+            turn_hits,
+            limit,
+            speaker_id,
+            browse_when_empty=browse_when_empty,
+        )
 
     def _search_turns(
         self,
@@ -658,10 +879,7 @@ class VoiceMemory:
         fts_results = self._fts_search(query, limit, speaker_id=speaker_id)
 
         # Supplement with vector search if results are sparse
-        if (
-            len(fts_results) < self.FTS_MIN_RESULTS
-            and self.embedder.is_available()
-        ):
+        if len(fts_results) < self.FTS_MIN_RESULTS and self.embedder.is_available():
             vec_results = self._vector_search(query, limit, speaker_id=speaker_id)
             merged = self._merge_results(fts_results, vec_results, limit)
             return merged
@@ -681,10 +899,12 @@ class VoiceMemory:
         with ``str.casefold`` rather than SQL ``LIKE``/``LOWER`` -- SQLite's
         built-in ``LOWER()`` only folds ASCII, so a raw SQL ``LOWER(fact)
         LIKE ?`` silently never matches Cyrillic (the primary language
-        here). Any token matching is enough, mirroring the OR-of-tokens
-        behaviour of ``_fts_search`` above. Respects the same speaker
-        scoping rule as ``save_fact``/``get_facts``: ``speaker_id`` OR
-        legacy NULL rows.
+        here). Matching and rank live in ``rank_fact_rows`` (#4956): whole
+        token or inflection family first, then a word-level substring
+        fallback. That fallback does not replace the vector path of
+        ``_search_turns`` — facts have no embedding index, and on the robot
+        Ollama is down (``vec=no``). Respects the same speaker scoping rule
+        as ``save_fact``/``get_facts``: ``speaker_id`` OR legacy NULL rows.
         """
         if limit <= 0:
             return []
@@ -713,25 +933,7 @@ class VoiceMemory:
         except sqlite3.OperationalError:
             return []
 
-        matches = [
-            r for r in rows if any(t in r["fact"].casefold() for t in tokens)
-        ]
-
-        return [
-            {
-                "id": r["id"],
-                "role": "fact",
-                "content": r["fact"],
-                "session_id": None,
-                "speaker_id": r["speaker_id"],
-                "category": r["category"],
-                "timestamp": r["updated_at"],
-                "score": 1.0,
-                "source": "fact",
-                "kind": "fact",
-            }
-            for r in matches[:limit]
-        ]
+        return rank_fact_rows(rows, tokens, limit)
 
     def _speaker_clause(self, speaker_id: Optional[str]) -> Tuple[str, list]:
         """
@@ -990,11 +1192,15 @@ class VoiceMemory:
     def get_stats(self) -> Dict:
         """Return memory statistics."""
         with self.lock:
-            turn_count = self.conn.execute("SELECT COUNT(*) FROM voice_turns").fetchone()[0]
+            turn_count = self.conn.execute(
+                "SELECT COUNT(*) FROM voice_turns"
+            ).fetchone()[0]
             session_count = self.conn.execute(
                 "SELECT COUNT(DISTINCT session_id) FROM voice_turns"
             ).fetchone()[0]
-            fact_count = self.conn.execute("SELECT COUNT(*) FROM voice_facts").fetchone()[0]
+            fact_count = self.conn.execute(
+                "SELECT COUNT(*) FROM voice_facts"
+            ).fetchone()[0]
 
         vec_count = 0
         if self._has_vec_table():
@@ -1043,18 +1249,32 @@ class VoiceMemory:
             Dict: {indexed, skipped, total, dim}
         """
         if not self.embedder.is_available():
-            return {"indexed": 0, "skipped": 0, "total": 0, "dim": None, "error": "Ollama not available"}
+            return {
+                "indexed": 0,
+                "skipped": 0,
+                "total": 0,
+                "dim": None,
+                "error": "Ollama not available",
+            }
 
         # Probe dimension
         probe = self.embedder.embed("probe")
         if probe is None:
-            return {"indexed": 0, "skipped": 0, "total": 0, "dim": None, "error": "Failed to get embedding"}
+            return {
+                "indexed": 0,
+                "skipped": 0,
+                "total": 0,
+                "dim": None,
+                "error": "Failed to get embedding",
+            }
 
         dim = len(probe)
         self._ensure_vec_table(dim)
 
         with self.lock:
-            turns = self.conn.execute("SELECT id, content FROM voice_turns ORDER BY id").fetchall()
+            turns = self.conn.execute(
+                "SELECT id, content FROM voice_turns ORDER BY id"
+            ).fetchall()
 
         total = len(turns)
         indexed = 0

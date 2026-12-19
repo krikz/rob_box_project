@@ -67,9 +67,12 @@ RUN apt-get update && apt-get install -y \
 # (том compose, PYTHONPATH в start_nav2_direct.sh) — тот файл, что проверяет pytest.
 # doTransform<PoseStamped> в tf2_geometry_msgs.hpp зовёт KDL. Без -lorocos-kdl
 # dlopen падает на KDL::Rotation::Quaternion, хотя getTimestamp уже свой.
+# В том же .so узел TurnSpin (разворот на угол с доски): клиент действия Spin —
+# rclcpp_action и типы nav2_msgs / action_msgs.
+# Nav2 1.5 uses C++20 requires and LifecycleNode. Check dlopen with the ROS environment.
 COPY would_spin_on_stall.cpp turn_in_place_py.hpp /tmp/turn-bt/
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt && \
-    g++ -std=c++17 -fPIC -shared -DBT_PLUGIN_EXPORT \
+    g++ -std=c++20 -fPIC -shared -DBT_PLUGIN_EXPORT \
       -I/opt/ros/${ROS_DISTRO}/include \
       \$(for d in /opt/ros/${ROS_DISTRO}/include/*/; do printf ' -I%s' \"\$d\"; done) \
       -I/tmp/turn-bt -I/usr/include/python3.14 \
@@ -77,10 +80,12 @@ RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt &&
       would_spin_on_stall.cpp \
       -L/opt/ros/${ROS_DISTRO}/lib -Wl,-rpath,/opt/ros/${ROS_DISTRO}/lib \
       -Wl,--no-as-needed \
-      -lbehaviortree_cpp -lrclcpp -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
+      -lbehaviortree_cpp -lrclcpp -lrclcpp_lifecycle -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
       -lnav_msgs__rosidl_typesupport_cpp -lsensor_msgs__rosidl_typesupport_cpp \
-      -lgeometry_msgs__rosidl_typesupport_cpp -ltf2_msgs__rosidl_typesupport_cpp" \
+      -lgeometry_msgs__rosidl_typesupport_cpp -ltf2_msgs__rosidl_typesupport_cpp \
+      -lrclcpp_action -lnav2_msgs__rosidl_typesupport_cpp -laction_msgs__rosidl_typesupport_cpp" \
     && rm -rf /tmp/turn-bt
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("librob_box_would_spin_on_stall_bt_node.so")'
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
 # Создание рабочих директорий
@@ -88,9 +93,13 @@ RUN mkdir -p /maps /config/nav2
 
 WORKDIR /workspace
 
-# Health check - проверка Nav2 lifecycle узлов
-HEALTHCHECK --interval=15s --timeout=10s --start-period=60s --retries=3 \
-    CMD ros2 node list | grep -q "bt_navigator\|controller_server\|planner_server" || exit 1
+# Health check. На роботе этот блок перекрыт healthcheck в docker-compose.yaml
+# (том ./scripts/nav2 → /scripts), поэтому доезжает только со сборкой образа.
+# Числа — healthcheck_budget.py (#5150): Timeout 10s не поднимаем (решение
+# Шифу 23.11), Interval 15s, StartPeriod 90s. Старый node-list зеленел при
+# мёртвом controller_server (#5043).
+HEALTHCHECK --interval=15s --timeout=10s --start-period=90s --retries=3 \
+    CMD bash /scripts/healthcheck.sh
 
 # Точка входа - ROS2 setup
 ENTRYPOINT ["/bin/bash", "-c", "source /opt/ros/${ROS_DISTRO}/setup.bash && exec \"$@\"", "--"]

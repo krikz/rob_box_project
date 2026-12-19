@@ -191,3 +191,91 @@ def test_rendered_params_match_the_dicts(tmp_path):
     for key, value in module.ICP_ODOMETRY_PARAMS.items():
         literal = module.render_param_value(value)
         assert f'"{key}": {literal}' in icp and f'"{key}"' not in rtabmap, key
+
+
+# #5161: эти ключи не ставим. Optimizer/Strategy=1 и GravitySigma=0 - решение HIL
+# (docs/research/2026-11-05-nav2-hil-tuning.md §9.6): без замера не менять.
+# RGBD/ProximityBySpace=false в том же замере дал 0 proximity-связей. DetectionRate,
+# NeighborLinkRefining, OptimizeFromGraphEnd апстрим не ставит, и молчаливый ретюнинг
+# «чтобы заткнуть has hessian not valid» тест должен поймать.
+_NOT_OURS = (
+    "RGBD/ProximityBySpace",
+    "Rtabmap/DetectionRate",
+    "RGBD/NeighborLinkRefining",
+    "RGBD/OptimizeFromGraphEnd",
+)
+
+# #5307: шаг узлов задан явно, но только умолчанием апстрима. Узел на старте берёт из базы карты каждый
+# параметр, которого нет в запуске (стенд HIL 10.12.2026: боевой запуск на карте, снятой с шагом 0.3, -
+# `ros2 param get /rtabmap/rtabmap RGBD/LinearUpdate` ответил 0.3). Явное значение от карты не зависит.
+# Ретюнинг шага (#5161) тест ловит как раньше: любое значение, кроме умолчания, - красный.
+_PINNED_TO_UPSTREAM_DEFAULT = {
+    "RGBD/LinearUpdate": "0.1",
+    "RGBD/AngularUpdate": "0.1",
+}
+
+
+def test_dropped_frames_are_not_written_to_the_database(tmp_path):
+    """#5462: кадр, который узел отбросил, в базу карты не пишется.
+
+    В съёмке кадр до порога сдвига в граф не идёт, но с умолчанием rtabmap (Mem/NotLinkedNodesKept=true)
+    ложился в базу строкой Node с весом -9, со сканом и сеткой: живой робот 11.12.2026, 380 с стоянки -
+    347 таких строк при 2 узлах графа, 0.93 МБ в минуту. Параметр стоит явным параметром узла rtabmap,
+    значит от базы не зависит (узел берёт из базы только то, чего нет в запуске).
+    """
+    module = load_module()
+    assert module.RTABMAP_PARAMS["Mem/NotLinkedNodesKept"] == "false"
+    assert "Mem/NotLinkedNodesKept" not in module.ICP_ODOMETRY_PARAMS
+
+    launch_file = tmp_path / "rtabmap.launch.py"
+    launch_file.write_text(_ICP_AND_RTABMAP_NODES, encoding="utf-8")
+    module.LAUNCH_FILE = str(launch_file)
+    assert module.patch() is True
+
+    patched = launch_file.read_text(encoding="utf-8")
+    rtabmap_node = patched[patched.index("executable='rtabmap'") :]
+    assert rtabmap_node.count('"Mem/NotLinkedNodesKept": "false",') == 1
+    assert '"Mem/NotLinkedNodesKept"' not in _icp_block(patched)
+    # Launch сам ставит Mem/IncrementalMemory после наших параметров: порядок прежний.
+    assert rtabmap_node.index('"Mem/NotLinkedNodesKept"') < rtabmap_node.index('"Mem/IncrementalMemory"')
+
+
+def test_measured_optimizer_params_are_locked_and_not_duplicated():
+    """#5161: Strategy=1, GravitySigma=0, Force3DoF=true - ровно один раз, в узле rtabmap.
+
+    Compose этих ключей не держит (docker/main/docker-compose.yaml, комментарий у сервиса
+    rtabmap: параметры живут только здесь). Дубль ключа в launch - мёртвый параметр.
+    """
+    module = load_module()
+    locked = {
+        "Optimizer/Strategy": "1",
+        "Optimizer/GravitySigma": "0",
+        "Reg/Force3DoF": "true",
+    }
+    for key, value in locked.items():
+        assert module.RTABMAP_PARAMS[key] == value
+        assert key not in module.ICP_ODOMETRY_PARAMS
+
+    for key in _NOT_OURS:
+        assert key not in module.RTABMAP_PARAMS, key
+        assert key not in module.ICP_ODOMETRY_PARAMS, key
+
+    for key, upstream_default in _PINNED_TO_UPSTREAM_DEFAULT.items():
+        assert module.RTABMAP_PARAMS[key] == upstream_default, key
+        assert key not in module.ICP_ODOMETRY_PARAMS, key
+
+    keys = list(module.RTABMAP_PARAMS)
+    assert len(keys) == len(set(keys))
+
+
+def test_proximity_max_paths_is_the_measured_value():
+    """#5307: один путь близости на обновление — значение замера, а не умолчание rtabmap (3).
+
+    Стенд HIL 16.12.2026, Depot, съёмка двумя проходами по 13 целей, второй — по уже снятому (512 → 1019 узлов):
+    обновление rtabmap 172 мс (медиана) против 1067 мс с умолчанием, промахи такта контроллера 6.9 % против 19.6 %,
+    ошибка оценки против истины та же (docs/research/2026-12-09-nav-operating-envelope.md §3.2). Ключ стоит явным
+    параметром узла rtabmap, иначе узел возьмёт значение из базы карты. Вернуть 3 — только с новым замером.
+    """
+    module = load_module()
+    assert module.RTABMAP_PARAMS["RGBD/ProximityMaxPaths"] == "1"
+    assert "RGBD/ProximityMaxPaths" not in module.ICP_ODOMETRY_PARAMS

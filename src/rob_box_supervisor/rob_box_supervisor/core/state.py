@@ -30,25 +30,37 @@ Typical payload budget:
     serialize to <=200 bytes (1 Hz publication leaves headroom under the
     ROS2 default 1 KB/s introspection budget). See ``test_state.py::5``.
 
-Why msgpack in a ``std_msgs/String`` (and not base64 / custom IDL):
-    ``std_msgs/String`` carries UTF-8. Arbitrary bytes must be hidden in
-    text — we use ``latin-1`` because its 256 code points map 1:1 onto
-    bytes (0x00..0xFF each become one char), giving us a lossless
-    round-trip for any msgpack bytes; on the consumer side we just
-    ``.encode("latin-1")`` back to bytes. base64 was an option but would
-    inflate 1 Hz monitoring traffic by 33 %; introducing a custom IDL
-    (``.msg`` + rosidl generation) for a single high-frequency topic is
-    overkill until Phase 2 — the codec lives entirely in Python anyway.
+Вид в строке: ``b64:`` + base64 от msgpack (issue #5559).
+    ``std_msgs/String`` — не контейнер для байтов. rclpy переводит строку в
+    C-строку и при публикации, и при приёме: всё после первого нулевого
+    байта теряется. В msgpack-кадре состояния нулевые байты есть всегда
+    (``since_ms`` — время эпохи в мс — пишется как ``cf 00 00 01 …``).
+
+    До #5559 кодек клал msgpack в строку как latin-1 (байт → символ).
+    Тесты гоняли строку через ``encode("utf-8").decode("utf-8")`` и считали
+    это путём ROS, а на роботе кадр из 76 символов доходил обрезанным до 59,
+    и разобрать его не мог ни один потребитель: ни Telegram, ни консоль
+    Quest. Проверка в образе ``quest`` (``serialize_message`` →
+    ``deserialize_message``): ``"ab\x00cd"`` возвращается как ``"ab"``.
+
+    base64 даёт строку из ASCII без нулевых байтов; +33 % к размеру —
+    104 символа вместо 76 раз в секунду. Свой IDL (``.msg`` + rosidl) под
+    одну тему — по-прежнему лишнее до Phase 2.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Optional, cast
 
 import msgpack
 
 SCHEMA_VERSION: int = 1
+
+#: Метка вида в строке ``/avatar/state``: за ней base64 от msgpack-кадра.
+WIRE_PREFIX: str = "b64:"
 
 
 class StateVersionError(ValueError):
@@ -184,21 +196,32 @@ def unpack(data: bytes) -> AvatarState:
 class StateTransportError(ValueError):
     """Raised by :func:`decode_from_ros_string` for malformed / unsupportable payloads.
 
-    Distinguishes wire-level problems (latin-1 decode failure, missing
-    msgpack dependency, non-dict payload) from schema-level
-    :class:`StateVersionError`. Callers in production code (e.g.
-    ``supervisor_client``) should catch this AND log at WARN (rate-limited),
-    not silently swallow — silent failure is exactly what issue #1906 was.
+    Distinguishes wire-level problems (no ``b64:`` prefix, broken base64,
+    non-dict payload) from schema-level :class:`StateVersionError`. Callers
+    in production code (``supervisor_client``, ``quest_node``) should catch
+    this AND log at WARN (rate-limited), not silently swallow — silent
+    failure is exactly what issues #1906 and #5559 were.
     """
+
+
+def ros_string_as_delivered(text: str) -> str:
+    """Строка такой, какой её получит подписчик ``std_msgs/String`` через rclpy.
+
+    rclpy переводит ``str`` в UTF-8 и дальше работает с ним как с C-строкой:
+    конец строки — первый нулевой байт. Функция нужна тестам кодека и его
+    потребителей вместо ``encode("utf-8").decode("utf-8")``, который нулевых
+    байтов не замечает (issue #5559).
+    """
+    return text.encode("utf-8").split(b"\x00", 1)[0].decode("utf-8", "replace")
 
 
 def encode_for_ros_string(state: AvatarState) -> str:
     """Serialize ``state`` to the on-wire string carried by ``std_msgs/String``.
 
-    Pipeline: ``AvatarState`` → msgpack bytes → ``decode("latin-1")``. The
-    reverse trip is :func:`decode_from_ros_string`. This is the **only**
+    Pipeline: ``AvatarState`` → msgpack bytes → base64 → ``"b64:" + text``.
+    The reverse trip is :func:`decode_from_ros_string`. This is the **only**
     sanctioned way to put an ``AvatarState`` on the wire — see the module
-    docstring for rationale (issue #1906, audit G3).
+    docstring for rationale (issues #1906 and #5559).
 
     Raises:
         msgpack.exceptions.PackException: if the state is not serializable
@@ -206,32 +229,18 @@ def encode_for_ros_string(state: AvatarState) -> str:
             immediately so the publisher can decide whether to skip the
             tick or fall back — see :func:`is_ros_string_safe`).
     """
-    raw_bytes: bytes = pack(state)
-    # latin-1 is byte-for-byte identity (0x00..0xFF → same single char), so
-    # no character ever falls outside the 256 code points. The string then
-    # travels through std_msgs/String which is UTF-8 by spec, but latin-1
-    # round-trips losslessly through UTF-8 because every byte 0x00..0xFF
-    # encodes as itself in latin-1 *and* is a valid single-byte UTF-8 token
-    # (msgpack never produces invalid UTF-8 sequences).
-    return raw_bytes.decode("latin-1")
+    return WIRE_PREFIX + base64.b64encode(pack(state)).decode("ascii")
 
 
-def decode_from_ros_string(data: str) -> AvatarState:
-    """Parse the on-wire string from ``/avatar/state`` into an ``AvatarState``.
+def payload_from_ros_string(data: str) -> bytes:
+    """msgpack-кадр из строки ``/avatar/state``.
 
-    Pipeline: ``str`` → ``encode("latin-1")`` → msgpack bytes →
-    :func:`unpack` → :class:`AvatarState`. Symmetric inverse of
-    :func:`encode_for_ros_string`.
+    Нужен потребителю, который пересылает состояние дальше как есть (консоль
+    Quest кладёт кадр в STATE_UPDATE). Остальным — :func:`decode_from_ros_string`.
 
-    This function does **not** fall back to JSON or any other encoding — if
-    the bytes are not a valid msgpack frame, :class:`StateTransportError`
-    is raised (or :class:`StateVersionError` if the message itself is a
-    msgpack frame we cannot interpret by version policy).
-
-    Each call goes through ``latin-1`` then msgpack. A more permissive
-    variant that first tries msgpack and only then falls back could be
-    added later — but the constraint is "one codec, one place", and silent
-    fallback on the consumer side is exactly the bug we are fixing.
+    Raises:
+        StateTransportError: не строка, пустая строка, строка без метки
+            ``b64:`` (старый вид latin-1 или мусор) или битый base64.
     """
     if not isinstance(data, str):
         raise StateTransportError(f"avatar/state: expected str, got {type(data).__name__}")
@@ -241,31 +250,54 @@ def decode_from_ros_string(data: str) -> AvatarState:
         # consumer counter can categorise it instead of catching the bare
         # msgpack ValueError downstream.
         raise StateTransportError("avatar/state: empty payload (no msgpack frame)")
-    try:
-        payload_bytes = data.encode("latin-1")
-    except UnicodeEncodeError as exc:
+    if not data.startswith(WIRE_PREFIX):
         raise StateTransportError(
-            f"avatar/state: latin-1 encode of {len(data)}-char string "
-            f"failed at pos {exc.start} (non-latin-1 codepoint) — wire format "
-            f"contract violation, refusing to interpret"
-        ) from exc
+            f"avatar/state: строка без метки {WIRE_PREFIX!r} ({len(data)} симв.): издатель старой версии "
+            "(msgpack как latin-1, до #5559) или мусор — через std_msgs/String такой кадр доходит "
+            "обрезанным по первому нулевому байту"
+        )
+    try:
+        return base64.b64decode(data.removeprefix(WIRE_PREFIX), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise StateTransportError(f"avatar/state: битый base64 ({exc})") from exc
+
+
+def decode_from_ros_string(data: str) -> AvatarState:
+    """Parse the on-wire string from ``/avatar/state`` into an ``AvatarState``.
+
+    Pipeline: ``str`` → :func:`payload_from_ros_string` → msgpack bytes →
+    :func:`unpack` → :class:`AvatarState`. Symmetric inverse of
+    :func:`encode_for_ros_string`.
+
+    This function does **not** fall back to JSON, latin-1 or any other
+    encoding — the constraint is "one codec, one place", and a silent
+    fallback on the consumer side is exactly the bug of #1906. If the
+    string is not ``b64:`` + a valid msgpack frame,
+    :class:`StateTransportError` is raised (or :class:`StateVersionError`
+    if the frame is one we cannot interpret by version policy).
+    """
+    payload_bytes = payload_from_ros_string(data)
     try:
         return unpack(payload_bytes)
-    except (StateVersionError, ValueError, msgpack.exceptions.UnpackException):
-        # Schema-level and wire-level errors propagate so the caller can
-        # rate-limit its WARN log without silently dropping the payload.
+    except StateVersionError:
         raise
+    except (ValueError, msgpack.exceptions.UnpackException) as exc:
+        # Кадр не msgpack или обрезан: одна ошибка одного типа, чтобы
+        # потребитель считал её отказом транспорта.
+        raise StateTransportError(f"avatar/state: кадр не разбирается как msgpack ({exc})") from exc
 
 
 def is_ros_string_safe(state: AvatarState) -> bool:
     """Quick gate for callers that prefer to skip a publication rather than raise.
 
-    Returns True iff :func:`encode_for_ros_string` would round-trip the
-    given state cleanly. Used by supervisors that publish at 1 Hz and
-    would rather skip the tick than crash the publisher callback.
+    Returns True iff the state survives the trip through ``std_msgs/String``
+    as rclpy delivers it (:func:`ros_string_as_delivered`). Used by
+    supervisors that publish at 1 Hz and would rather skip the tick than
+    crash the publisher callback.
     """
     try:
-        roundtrip = decode_from_ros_string(encode_for_ros_string(state))
+        delivered = ros_string_as_delivered(encode_for_ros_string(state))
+        roundtrip = decode_from_ros_string(delivered)
     except (StateTransportError, StateVersionError, msgpack.exceptions.PackException):
         return False
     return roundtrip == state
@@ -280,7 +312,10 @@ __all__ = (
     "AvatarState",
     "pack",
     "unpack",
+    "WIRE_PREFIX",
     "encode_for_ros_string",
+    "payload_from_ros_string",
     "decode_from_ros_string",
+    "ros_string_as_delivered",
     "is_ros_string_safe",
 )

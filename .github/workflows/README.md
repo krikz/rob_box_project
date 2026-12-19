@@ -98,7 +98,7 @@ gh workflow run "L-Deploy and Verify.yml" \
 
 ## Documentation
 
-- **[Deployment Workflow Guide](../../docs/DEPLOYMENT_WORKFLOW.md)** - Complete deployment workflow documentation
+- **[Deployment Workflow Guide](../../docs/deployment/DEPLOYMENT_WORKFLOW.md)** - Complete deployment workflow documentation
 - **[CI/CD Pipeline](../../docs/CI_CD_PIPELINE.md)** - Overall CI/CD architecture
 - **[Docker Standards](../../docs/development/DOCKER_STANDARDS.md)** - Docker best practices
 - **[Agent Guide](../../docs/development/AGENT_GUIDE.md)** - Development guide

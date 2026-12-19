@@ -30,6 +30,7 @@ Touchpoints:
 """
 
 from launch import LaunchDescription
+from launch_ros.actions import Node
 
 from rob_box_perception.launch_factory import make_hailo_node_launch
 
@@ -90,8 +91,8 @@ FACE_RECOGNITION_PARAMS = {
 
 
 def generate_launch_description() -> LaunchDescription:
-    """Сформировать launch-описание vision_face_node."""
-    return make_hailo_node_launch(
+    """Сформировать launch-описание vision_face_node и узла наблюдения (#6158)."""
+    description = make_hailo_node_launch(
         executable='vision_face',
         confidence_threshold_default='0.6',
         include_nms_iou=True,
@@ -99,3 +100,11 @@ def generate_launch_description() -> LaunchDescription:
         preflight_prefix='vision_face',
         extra_params=FACE_RECOGNITION_PARAMS,
     )
+    # #6158: «понаблюдай» - камера и детектор только на время наблюдения, модель - та же vision-LLM, что у кличек.
+    description.add_action(Node(
+        package='rob_box_perception',
+        executable='observe_node',
+        name='observe_node',
+        output='screen',
+    ))
+    return description

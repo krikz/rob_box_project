@@ -11,6 +11,7 @@
 # Группировка сервис-варианта: у тега вида
 #   voice-assistant-humble-dev-8c1090b9
 # отбрасывается sha-суффикс → группа voice-assistant-humble-dev.
+# У тега с платформой (quest-humble-dev-2fb4209-amd64) группа — quest-humble-dev-amd64.
 # Внутри группы сортируем по времени создания образа (created из image
 # config), оставляем N самых свежих, остальные удаляем. Теги без
 # sha-суффикса (rolling: voice-assistant-humble-dev, supercollider-local,
@@ -22,6 +23,17 @@
 # digest, что и старый sha-тег. Поэтому манифест, чей digest держит любой
 # тег, не попавший в кандидаты на удаление, НЕ удаляется
 # (лог "skip: digest держит тег X").
+#
+# Защита релиза канала (#4375): подписанный release.yaml называет образы по
+# digest, а не по тегу. Указатель канала (тег dev/test/stable в репозитории
+# krikz/rob_box/release) двигает только полная сборка L: Build All Services,
+# а sha-теги сервиса плодит и L: Build Single Service. После N сборок одного
+# сервиса образ из релиза канала стал бы N+1-м и был бы удалён: указатель и
+# подпись на месте, а скачать релиз нельзя. Поэтому манифест, чей digest
+# назван в release.yaml под указателем канала, НЕ удаляется
+# (лог "skip: ... образ релиза канала dev → <релиз>"). Указатель не читается
+# (реестр ответил ошибкой) — в этом запуске не удаляется ничего.
+# RELEASE_REPO и RELEASE_CHANNELS переопределяют репозиторий и список каналов.
 
 set -euo pipefail
 
@@ -153,7 +165,10 @@ tags = [t.strip() for t in sys.stdin.read().splitlines() if t.strip()]
 if not tags:
     sys.exit(0)
 
-sha_re = re.compile(r"^(.*)-([0-9a-f]{7,40})$")
+# sha-версия: <группа>-<sha> или <группа>-<sha>-<платформа>. Второй вид — образы amd64 (консоль площадки
+# quest-humble-dev-<sha>-amd64): раньше суффикс -amd64 делал тег «плавающим», и чистка их не трогала
+# (16.12.2026: 43 тега). Группа второго вида — <группа>-<платформа>: amd64 и arm64 считаются отдельно.
+sha_re = re.compile(r"^(.*)-([0-9a-f]{7,40})(-(?:amd64|arm64))?$")
 
 HEAD_ACCEPTS = (
     # тот же Accept, что у curl -I ниже в bash (по нему считается digest при DELETE)
@@ -207,6 +222,54 @@ def created_for_digest(digest):
         return ""
     return b.get("created") or ""
 
+RELEASE_REPO = os.environ.get("RELEASE_REPO", "krikz/rob_box/release")
+RELEASE_CHANNELS = os.environ.get("RELEASE_CHANNELS", "dev test stable").split()
+MT_RELEASE = "application/vnd.robbox.release.manifest.v1+yaml"
+PINNED_RE = re.compile(r"@(sha256:[0-9a-f]{64})")
+
+def fetch_bytes(path):
+    """Тело ответа; "MISSING" при 404; None, если реестр не ответил по делу."""
+    req = urllib.request.Request(
+        base + path, headers={"Accept": "application/vnd.oci.image.manifest.v1+json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read()
+    except HTTPError as e:
+        return "MISSING" if e.code == 404 else None
+    except Exception:
+        return None
+
+def channel_release_digests():
+    """digest образа -> "канал → релиз" для релизов под указателями каналов (#4375).
+
+    None — указатель есть, но прочитать релиз не удалось: что защищать, неизвестно.
+    """
+    held = {}
+    for channel in RELEASE_CHANNELS:
+        raw = fetch_bytes(f"/v2/{RELEASE_REPO}/manifests/{channel}")
+        if raw == "MISSING":
+            continue  # такого канала в реестре ещё нет
+        if raw is None:
+            return None
+        try:
+            layers = json.loads(raw).get("layers") or []
+        except ValueError:
+            return None
+        layer = next((l for l in layers if l.get("mediaType") == MT_RELEASE), None)
+        if layer is None:
+            return None  # под именем канала лежит не релиз — не гадаем
+        blob = layer.get("digest") or ""
+        body = fetch_bytes(f"/v2/{RELEASE_REPO}/blobs/{blob}")
+        if not isinstance(body, bytes):
+            return None
+        text = body.decode("utf-8", "replace")
+        name = re.search(r"(?m)^release:\s*[\x22\x27]?([^\x22\x27\s]+)", text)
+        label = f"{channel} → {name.group(1) if name else chr(63)}"
+        for digest in PINNED_RE.findall(text):
+            held.setdefault(digest, label)
+    return held
+
 if delete_all:
     for t in sorted(tags):
         print(t)
@@ -217,7 +280,7 @@ groups = defaultdict(list)
 for t in tags:
     m = sha_re.match(t)
     if m:
-        groups[m.group(1)].append(t)
+        groups[m.group(1) + (m.group(3) or "")].append(t)
 
 out = []
 for prefix, group in sorted(groups.items()):
@@ -254,15 +317,31 @@ for t in tags:
     for d in ds:
         protected.setdefault(d, t)
 
+# Защита релиза канала (#4375): релиз читается, только когда есть что удалять.
+release_held = channel_release_digests() if out else {}
+if release_held is None:
+    print(
+        f"WARN: {repo}: релиз под указателем канала не прочитан — в этом запуске ничего не удаляю",
+        file=sys.stderr,
+    )
+    sys.exit(0)
+
 final = []
 for t in sorted(out):
     holder = None
+    release = None
     for d in digests_for(t):
         if d in protected:
             holder = protected[d]
             break
+        if d in release_held:
+            release = release_held[d]
+            break
     if holder:
         print(f"   skip: digest {t} держит тег {holder} (не удаляю)", file=sys.stderr)
+        continue
+    if release:
+        print(f"   skip: {t} — образ релиза канала {release} (не удаляю)", file=sys.stderr)
         continue
     final.append(t)
 
@@ -295,13 +374,125 @@ for t in final:
     echo ""
 done
 
+# Сборка мусора (#5938).
+#
+# 1. Реестр на время сборки мусора остановлен. На работающем реестре сборка мусора удаляет слои образа, который
+#    заливают в эту минуту: манифеста ещё нет, слои ни на что не «помечены». Сухой прогон 16.12.2026 в 01:18Z
+#    поймал ровно это (заливка образа консоли во время прогона). Остановленный реестр заливку отклоняет —
+#    сборка падает явно и перезапускается, а не получает молча битый образ.
+# 2. Если за GC_QUIET_MINUTES в реестр писали (идёт сборка), сборка мусора ждёт тишины до GC_WAIT_MINUTES, проверяя
+#    раз в GC_QUIET_MINUTES; тишины не дождалась — пропускается до следующего запуска. 18.12.2026 сборка мусора так
+#    пропала на сутки: в 04:00 МСК шла заливка, через несколько минут реестр был бы свободен.
+# 3. --delete-untagged убирает прежние версии плавающих тегов (*-buildcache, *-humble-dev): без него они копятся
+#    вечно (16.12.2026: 3361 манифест, ~98 ГБ из 135 ГБ). Флаг включается, только если registry_gc_guard.py не
+#    нашёл, что он удалит зря (дети индекса, образы релизов по digest). GC_DELETE_UNTAGGED=never выключает его.
+# 4. Полный вывод — в GC_LOG; в журнал cron — итог и свободное место до/после.
+GC_LOG="${GC_LOG:-/tmp/cleanup_registry_gc.log}"
+GC_QUIET_MINUTES="${GC_QUIET_MINUTES:-10}"
+GC_WAIT_MINUTES="${GC_WAIT_MINUTES:-60}"
+#: пауза между проверками тишины; тесты ставят 0
+GC_RETRY_SECONDS="${GC_RETRY_SECONDS:-$((GC_QUIET_MINUTES * 60))}"
+GC_DELETE_UNTAGGED="${GC_DELETE_UNTAGGED:-auto}"
+
+registry_storage() {
+    # каталог docker/registry/v2 на хосте — из точки монтирования /var/lib/registry
+    local data_dir
+    data_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/registry"}}{{.Source}}{{end}}{{end}}' \
+        "$REGISTRY_CONTAINER" 2>/dev/null || true)
+    [ -n "$data_dir" ] && echo "$data_dir/docker/registry/v2"
+}
+
+free_gb() {
+    df -B1 --output=avail "$1" 2>/dev/null | tail -n 1 | awk '{printf "%.1f", $1 / 1e9}'
+}
+
+registry_gc_preview() {
+    local storage
+    storage=$(registry_storage) || true
+    if [ -z "$storage" ]; then
+        echo "   ⚠️  контейнер $REGISTRY_CONTAINER не найден — проверку --delete-untagged пропускаю"
+        return 0
+    fi
+    python3 "$SCRIPT_DIR/registry_gc_guard.py" "$storage" 2>&1 | sed 's/^/   /' || true
+}
+
+registry_writes() {
+    # запросы записи в реестр (заливка образа) за последние GC_QUIET_MINUTES минут
+    docker logs --since "${GC_QUIET_MINUTES}m" "$REGISTRY_CONTAINER" 2>&1 | grep -cE '"(PUT|PATCH|POST) /v2/' || true
+}
+
+registry_gc() {
+    if ! docker inspect "$REGISTRY_CONTAINER" > /dev/null 2>&1; then
+        echo "   ⚠️  контейнер $REGISTRY_CONTAINER не найден — сборку мусора пропускаю"
+        return 0
+    fi
+    local writes waited=0
+    writes=$(registry_writes)
+    while [ "${writes:-0}" -gt 0 ] && [ "$waited" -lt "$GC_WAIT_MINUTES" ]; do
+        echo "   ⏳ за $GC_QUIET_MINUTES мин в реестр писали ($writes запросов) — идёт сборка, жду тишины" \
+            "(прошло $waited из $GC_WAIT_MINUTES мин)"
+        sleep "$GC_RETRY_SECONDS"
+        waited=$((waited + GC_QUIET_MINUTES))
+        writes=$(registry_writes)
+    done
+    if [ "${writes:-0}" -gt 0 ]; then
+        echo "   ⚠️  за $GC_QUIET_MINUTES мин в реестр писали ($writes запросов) — тишины за $GC_WAIT_MINUTES мин не было," \
+            "сборку мусора пропускаю до следующего запуска"
+        return 0
+    fi
+    local image storage free_before
+    image=$(docker inspect -f '{{.Config.Image}}' "$REGISTRY_CONTAINER")
+    storage=$(registry_storage) || true
+    free_before=$(free_gb "${storage:-/}")
+    local -a gc_args=()
+
+    echo "   ⏸  реестр остановлен на время сборки мусора"
+    docker stop "$REGISTRY_CONTAINER" > /dev/null
+    trap 'docker start "$REGISTRY_CONTAINER" > /dev/null 2>&1 || true' EXIT
+
+    if [ "$GC_DELETE_UNTAGGED" = "auto" ] && [ -n "$storage" ]; then
+        if python3 "$SCRIPT_DIR/registry_gc_guard.py" "$storage" 2>&1 | sed 's/^/   /'; then
+            gc_args+=(--delete-untagged)
+        else
+            echo "   ⚠️  --delete-untagged не включаю (причины выше)"
+        fi
+    fi
+    echo "   garbage-collect ${gc_args[*]:-без --delete-untagged}; полный вывод — $GC_LOG"
+    if docker run --rm --volumes-from "$REGISTRY_CONTAINER" "$image" \
+        garbage-collect ${gc_args[@]+"${gc_args[@]}"} /etc/docker/registry/config.yml > "$GC_LOG" 2>&1; then
+        echo "   удалено манифестов: $(grep -c 'manifest eligible for deletion' "$GC_LOG" || true)," \
+            "блобов: $(grep -c 'blob eligible for deletion' "$GC_LOG" || true)"
+    else
+        echo "   ⚠️  garbage-collect failed (continue): $(tail -n 1 "$GC_LOG")"
+    fi
+
+    docker start "$REGISTRY_CONTAINER" > /dev/null
+    trap - EXIT
+    local attempt
+    for attempt in $(seq 1 30); do
+        curl -sf "$REGISTRY_URL/v2/" > /dev/null 2>&1 && break
+        sleep 2
+    done
+    if curl -sf "$REGISTRY_URL/v2/" > /dev/null 2>&1; then
+        echo "   ▶  реестр снова отвечает (попытка $attempt)"
+    else
+        echo "   ❌ реестр не ответил после запуска — проверьте: docker ps --filter name=$REGISTRY_CONTAINER"
+    fi
+    echo "   свободно на диске: $free_before → $(free_gb "${storage:-/}") ГБ"
+}
+
 if [ "$DRY_RUN" = true ]; then
     echo "🔍 DRY RUN — nothing deleted (preview only)"
-elif [ "$DELETE_ALL" = true ] || [ "$DELETED" -gt 0 ]; then
-    echo "🔄 Running garbage collection..."
-    docker exec "$REGISTRY_CONTAINER" bin/registry garbage-collect /etc/docker/registry/config.yml > /dev/null 2>&1 || \
-        echo "   ⚠️  garbage-collect failed (continue)"
-    echo "✅ Deleted $DELETED tag(s), GC done"
+    echo "🔎 --delete-untagged при сборке мусора:"
+    registry_gc_preview
 else
-    echo "ℹ️  Nothing deleted (all groups are within keep=$KEEP_N)"
+    if [ "$DELETE_ALL" = true ] || [ "$DELETED" -gt 0 ]; then
+        echo "✅ Deleted $DELETED tag(s)"
+    else
+        echo "ℹ️  Nothing deleted (all groups are within keep=$KEEP_N)"
+    fi
+    # Сборка мусора — каждый запуск: прежние версии плавающих тегов появляются с каждой сборкой.
+    echo "🔄 Running garbage collection..."
+    registry_gc
+    echo "✅ GC done"
 fi

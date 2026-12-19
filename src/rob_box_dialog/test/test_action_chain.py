@@ -44,6 +44,22 @@ def outcomes(ch, *statuses, notes=()):
 # --- §12 п. 1: путь по оценке времени и тип задачи ---------------------------------------------------------------
 
 
+def test_describe_shows_each_step_with_its_place_and_words():
+    """Строка лога начала вереницы видит план целиком (стенд 19.12.2026 06:02Z: в логе ответа LLM - обрывок)."""
+    note = "Повернись к гостям, посчитай их и расскажи о столовой: здесь обедают студенты и сотрудники"
+    ch = chain(
+        ToolCall("approach_person", {}, then="Поздоровайся с гостями."),
+        ToolCall("navigate_to_waypoint", {"waypoint": "столовая"}, then=note),
+        ToolCall("navigate_to_waypoint", {"waypoint": "холл"}, say="Мы вернулись!"),
+    )
+    assert ac.describe(ch) == [
+        "approach_person+пометка«Поздоровайся с гостями.»",
+        f"navigate_to_waypoint(столовая)+пометка«{note[:kn.CHAIN_LOG_WORDS_CHARS]}»",
+        "navigate_to_waypoint(холл)+реплика«Мы вернулись!»",
+    ]
+    assert len(note) > kn.CHAIN_LOG_WORDS_CHARS
+
+
 def test_one_delete_is_a_short_command():
     ch = chain(delete("хил-один"))
     assert ch.estimate_s == kn.ACTION_CLASSES["action.local"].timeout_s and not ch.long

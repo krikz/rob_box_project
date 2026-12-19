@@ -156,14 +156,19 @@ export class TeleopFSM {
     return this.seq;
   }
 
-  /**
+/**
    * Вернуть teleop_heartbeat cmd для отправки на сервер (AV-19).
    * Throttle — HEARTBEAT_INTERVAL_MS (10 Гц). Возвращает null если
    * throttle не прошёл или FSM не в active-состоянии (idle/armed_no_floor
    * / stopping).
+   *
+   * ``holdingFloor`` — руль у клиента и без взвода: пульт ``?desk=1`` держит руль кнопкой «Взять руль», а взвод
+   * ставит только на время нажатой стрелки. Арбитр робота снимает руль, если 0,5 с нет heartbeat (сторож
+   * ``dead_man_trip``, стенд 17.12.2026 18:48Z), поэтому пульт шлёт heartbeat, пока держит руль, — как шлем во
+   * взводе. Без руля (``hasFloor`` ложно) heartbeat не уходит и так.
    */
-  heartbeatCmd(nowMs: number): TeleopHeartbeatCmd | null {
-    if (this.state !== "armed") return null;
+  heartbeatCmd(nowMs: number, holdingFloor = false): TeleopHeartbeatCmd | null {
+    if (this.state !== "armed" && !(holdingFloor && this._hasFloor)) return null;
     if (nowMs - this.lastHeartbeatTsMs < HEARTBEAT_INTERVAL_MS) return null;
     this.heartbeatSeq += 1;
     this.lastHeartbeatTsMs = nowMs;

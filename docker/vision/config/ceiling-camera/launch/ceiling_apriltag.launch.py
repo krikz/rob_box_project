@@ -1,4 +1,4 @@
-"""AprilTag на потолочной камере: кормушка (5 Гц, mono8) + apriltag_node.
+"""AprilTag на потолочной камере: кормушка (5 Гц, mono8) + apriltag_node + «вижу сейчас» (#5888).
 
 Запускается из start_ceiling_camera.sh, только когда CEILING_APRILTAG_ENABLED=true
 (docker/vision/docker-compose.yaml, по умолчанию выключено).
@@ -44,6 +44,13 @@ def generate_launch_description():
                     ("detections", f"{NS}/detections"),
                     ("/tf", f"{NS}/tf"),
                 ],
+            ),
+            Node(
+                # #5888: какие метки видно сейчас — строкой /ceiling_tags/seen для консоли и шлема.
+                executable="python3",
+                arguments=["/scripts/ceiling_tags_seen.py"],
+                name="ceiling_tags_seen",
+                output="screen",
             ),
         ]
     )

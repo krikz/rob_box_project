@@ -6,12 +6,36 @@
 #
 # Волна 2 (ADR-0159 PR-7, решение Шифу 20.10 — В9): сюда же переехали avatar-arbiter,
 # quest и telegram-bot — им не нужны устройства Vision Pi (только топики), а Vision
-# оставляет за собой тяжёлое: камеры и распознавание лиц.
+# оставляет за собой тяжёлое: камеры и распознавание лиц. Консоль quest с 15.12.2026
+# живёт только на площадке (ADR-0178 Э3, #5848).
 #
 # Общие шаблоны конфигов и скрипты лежат в docker/common; узел отличается
 # только ZENOH_LISTEN_IP (здесь) и ZENOH_CONNECT_ENDPOINTS (сервис zenoh-router).
 # Дефолт = адрес eth0 этого Pi; переопределение — в .env.
 x-zenoh-listen-ip: &zenoh_listen_ip "ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-10.1.1.12}"
+
+# Журнал контейнера ограничен (#4375): драйвер json-file без max-size пишет в один файл, пока контейнер
+# не пересоздадут. До этой настройки журналы обнулял только деплой; у робота вне сети и у сборочной
+# машины деплоев нет неделями. Потолок на контейнер — max-size x max-file = 200 МБ.
+# Promtail читает журналы через API docker (docker_sd_configs), ротация ему не мешает.
+x-container-logs: &container-logs
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "4"
+
+# Остановка контейнера (#5340). `docker stop` и `compose down` шлют сигнал только PID 1 контейнера, а PID 1
+# получает лишь те сигналы, на которые сам поставил обработчик. `ros2 launch`, `ros2 run`, python-скрипты и
+# zenohd обработчика SIGTERM не ставят: контейнер стоял до таймаута и получал SIGKILL (замер 09.12.2026,
+# деплой 48428607848: 23 контейнера из 29, шаг остановки 42-63 с на плату). Узел rclpy на rmw_zenoh по
+# SIGTERM к тому же не выходит, по SIGINT выходит штатно. Поэтому сервис получает одно из трёх:
+#   init: true                        PID 1 - docker-init, сигнал доходит до процесса (zenohd, python-скрипт);
+#   stop_signal: SIGINT               `ros2 launch`: гасит свои узлы сам и ждёт их;
+#   init + SIGINT + группа процессов  `ros2 run`: обёртка сигнал узлу не передаёт, поэтому SIGINT получают
+#                                     обёртка и узел вместе, как по Ctrl-C в терминале.
+# Сервис, у которого SIGTERM ловит стартовый скрипт или сам узел, этих строк не получает.
+# Сторож: tests/unit/docker/test_container_stop.py.
+x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
 
 services:
   # Zenoh Router Sound Pi. Вариант Б (ADR-0159 §2.2, решение Шифу В3): прямой
@@ -20,8 +44,13 @@ services:
   # остаётся через Main. Откат на «звезду» (вариант А) — убрать второй адрес.
   # Namespace НЕ используется здесь - он добавляется только на Main Pi при отправке в облако
   zenoh-router:
-    image: eclipse/zenoh:1.6.2
+    # Свой образ: штатный eclipse/zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179, #5242). Его собирает
+    # workflow "L: Build Zenoh Router" из docker/common/zenoh-router. Тег постоянный: пина в .image-versions нет.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835
     container_name: zenoh-router-sound
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     # См. комментарий у zenoh-router в docker/vision/docker-compose.yaml:
     # compose при `up -d` без сети не должен рефетчить уже лежащий образ.
     pull_policy: if_not_present
@@ -80,6 +109,9 @@ services:
   supercollider:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supercollider-${IMAGE_TAG:-local}
     container_name: supercollider
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 179 MB RSS замер, даём 512 MB
@@ -146,6 +178,9 @@ services:
     # Format: VOICE_ASSISTANT_TAG=env-gitsha (e.g. test-abc1234) → immutable, pinned to specific build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:voice-assistant-${ROS_DISTRO:-lyrical}-${VOICE_ASSISTANT_TAG:-${IMAGE_TAG}}
     container_name: voice-assistant
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     privileged: true  # Для доступа к USB audio и ReSpeaker
@@ -168,6 +203,8 @@ services:
       - TTS_CACHE_DIR=/cache/tts
       # Python для audio
       - PYTHONUNBUFFERED=1
+      # Каталог тулов продукта (#4932 шаг 3): пишет tools/gen_tool_catalog.py, ядро читает на импорте (rob_box_core.tool_catalog).
+      - ROB_BOX_TOOL_CATALOG=/config/tool_catalog.json
       # VoiceMemory + Ollama
       # ollama остался на Vision Pi (profile ai); с Sound Pi — по адресу узла.
       # Переопределение — OLLAMA_HOST_URL в .env (ADR-0159 §2.3).
@@ -207,10 +244,13 @@ services:
       # http://prometheus:9090 с робота не резолвились (из-за чего молча не
       # работали operator.admin-тулзы container_status / read_logs(loki) /
       # show_metrics). Задаём адрес явно.
-      - MONITORING_HOST=${MONITORING_HOST:-10.1.1.249}
-      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-10.1.1.249}:9090}
-      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-10.1.1.249}:3100}
-      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-10.1.1.249}:3000}
+      - MONITORING_HOST=${MONITORING_HOST:-192.168.2.122}
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-192.168.2.122}:9090}
+      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-192.168.2.122}:3100}
+      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-192.168.2.122}:3000}
+      # #4375: трассы голосовых узлов идут в otel-collector на той же машине мониторинга. Адрес задан здесь,
+      # потому что умолчание в образе (rob_box_voice/observability/tracing.py) меняется только пересборкой.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://${MONITORING_HOST:-192.168.2.122}:4317}
     env_file:
       - .env.secrets  # API keys: MIMO_API_KEY, DEEPSEEK_API_KEY (для fallback), YANDEX_API_KEY, YANDEX_FOLDER_ID, KIE_API (ADR-0158, генерация музыки)
     volumes:
@@ -345,6 +385,10 @@ services:
     # supervisor-образ тегируется по IMAGE_TAG (манифест: image_versions: false)
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supervisor-${ROS_DISTRO:-lyrical}-${SUPERVISOR_TAG:-${IMAGE_TAG}}
     container_name: avatar-supervisor
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 253 MB RSS замер, даём 512 MB
@@ -370,14 +414,17 @@ services:
       # Каталог пресетов стиля - профиль робота рядом с assistant.yaml (ADR-0167 Ш1а-2): белый список моста и промпты
       # пайплайна грипа (grip_pipeline). Без env стилей нет: грип говорит дословно.
       - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
+      # Каталог тулов продукта (#4932 шаг 3): пишет tools/gen_tool_catalog.py, ядро читает на импорте (rob_box_core.tool_catalog).
+      - ROB_BOX_TOOL_CATALOG=/config/tool_catalog.json
       # issue #2184 — TarsPanelDispatcher ходит за метриками сам (Prometheus
       # /api/v1/query_range, Loki /loki/api/v1/query_range) и публикует ряды
       # точек в /avatar/tars/panel_data. Стек мониторинга живёт на katana,
       # не в этой compose-сети — адрес задаём явно (см. metrics_source.py).
-      - MONITORING_HOST=${MONITORING_HOST:-10.1.1.249}
-      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-10.1.1.249}:9090}
-      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-10.1.1.249}:3100}
-      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-10.1.1.249}:3000}
+      - MONITORING_HOST=${MONITORING_HOST:-192.168.2.122}
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-192.168.2.122}:9090}
+      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-192.168.2.122}:3100}
+      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-192.168.2.122}:3000}
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     # issue #2111 — БЕЗ ЭТОГО У ТАРС НЕТ LLM ВООБЩЕ.
     # avatar_supervisor._build_operator_llm строит провайдеров из ключей в
     # окружении (MINIMAX_API_KEY / DEEPSEEK_API_KEY). У сервиса не было
@@ -408,7 +455,9 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'supervisor_node' || exit 1"]
+      # Шаблон со скобкой и с путём исполняемого файла узла (#5561): `pgrep -f supervisor_node` находил оболочку
+      # самой проверки (`sh -c "..."`) и обёртку `ros2 run`, проверка не могла отказать.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_supervisor/supervisor_node' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -430,6 +479,10 @@ services:
   avatar-arbiter:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supervisor-${ROS_DISTRO:-lyrical}-${SUPERVISOR_TAG:-${IMAGE_TAG}}
     container_name: avatar-arbiter
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 230 MB RSS замер, даём 512 MB
@@ -449,6 +502,7 @@ services:
       # Арбитр по умолчанию в active-режиме — это его единственная роль
       # (он не monitor-нода). Захват/освобождение floor + FSM работают.
       - AVATAR_ARBITER_MODE=active
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -460,7 +514,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'avatar_arbiter' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_supervisor/avatar_arbiter' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -468,84 +522,9 @@ services:
     labels:
       logging: "promtail"
 
-  # ============ Meta Quest WebXR-консоль (Phase 1.6, ADR-0027) — Sound Pi с волны 2 (ADR-0159 В9) ============
-  # Лёгкий лёгкий сервис (caddy:2-alpine + aiohttp): статика WebXR-клиента +
-  # reverse_proxy на rob_box_quest. Self-signed TLS, без certbot.
-  #
-  # Адрес для шлема сменился с 10.1.1.11 на 10.1.1.12 (eth0 Sound Pi): DNS-запись
-  # quest.rob_box.local на роутере надо перевести на новый адрес. Порты host-сети
-  # (443, 8443, 8766) на Sound Pi свободны (ss -ltn, 20.10); 8765 тоже свободен (сайдкар action-сервера удалён, ADR-0150 PR-7c ч.4в).
-  # Видео не сырое: quest подписывается на *compressed* топики камер (JPEG/PNG, по запросу
-  # шлема, см. rob_box_quest/streams/ros_demand.py) — с Vision Pi это идёт по Zenoh-линку Sound↔Vision.
-  #
-  # Build context: docker/sound/quest/Dockerfile — multi-stage:
-  #   node:20-alpine (Vite build) → caddy:2-alpine (runtime + pip aiohttp).
-  # Не использует voice-assistant image (нет тяги pytorch/Renardo, ~10GB).
-  #
-  # Зависимость: webxr_client/ (Phase 1.5) должен быть merged в текущую
-  # ветку ДО сборки образа. Если его нет — COPY в Dockerfile упадёт
-  # (явная ошибка зависимости, не silent degradation).
-  quest:
-    # Tag tracked in docker/sound/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:quest-${ROS_DISTRO:-lyrical}-${QUEST_TAG:-${IMAGE_TAG}}
-    container_name: rob-box-quest
-    pull_policy: if_not_present
-    network_mode: host
-    # mem_limit ADR-0111 (issue #2621): 266 MB RSS замер, даём 512 MB
-    mem_limit: 512m
-    memswap_limit: 512m
-    build:
-      context: .
-      dockerfile: docker/sound/quest/Dockerfile
-    environment:
-      - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=lyrical
-      - RMW_IMPLEMENTATION=rmw_zenoh_cpp
-      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-      - ROBOT_ID=${ROBOT_ID}
-      - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
-      - *zenoh_listen_ip  # адрес локального роутера для session config
-      - ZENOH_ROUTER_CHECK_ATTEMPTS=10
-      - PYTHONUNBUFFERED=1
-      # Каталог пресетов стиля - профиль робота рядом с assistant.yaml (ADR-0167 Ш1а-2); без env белый список моста
-      # пуст и ws_server отвечает voice_pipeline_nack на любой стиль.
-      - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
-      - QUEST_HOST=${QUEST_HOST:-quest.rob_box.local}
-      # IP в SAN самоподписанного сертификата (start_quest.sh): адрес eth0 Sound Pi.
-      # Сертификат из тома quest-certs НЕ пересоздаётся, если файл уже есть.
-      - QUEST_IP=${QUEST_IP:-10.1.1.12}
-      - CERT_DAYS=${QUEST_CERT_DAYS:-365}
-      # WS_PORT=8766: исторически 8765 занимал сайдкар action-сервера (EADDRINUSE →
-      # Caddy 404 на /quest, Phase 1.6); сайдкар удалён (ADR-0150 PR-7c ч.4в), порт quest не меняем.
-      - WS_PORT=${QUEST_WS_PORT:-8766}
-      # Фиксированный PIN для dev-сессий. Если задан — используется вместо
-      # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
-      # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).
-      - QUEST_PIN=${QUEST_PIN:-103856}
-    volumes:
-      # certs persist between restarts; монтируем именованный путь,
-      # чтобы self-signed не пересоздавался на каждом redeploy
-      - quest-certs:/certs
-      # Конфиги Zenoh + scripts (DOCKER_STANDARDS: нет COPY config/scripts)
-      - ./config:/config:ro
-      - ../common/scripts:/ros_scripts:ro
-      - ../common/config:/common_config:ro
-      - ./scripts/quest:/scripts:ro
-    command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
-    depends_on:
-      zenoh-router:
-        condition: service_healthy
-    restart: unless-stopped
-    healthcheck:
-      # pgrep проверяет оба ключевых процесса — Caddy + quest_node.
-      # Если один упал, healthcheck fail → compose restart.
-      test: ["CMD-SHELL", "pgrep -f 'caddy run' >/dev/null && pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1"]
-      interval: 15s
-      timeout: 5s
-      start_period: 30s
-      retries: 3
-    labels:
-      logging: "promtail"
+  # Консоли Meta Quest (WebXR) на роботе больше нет: она — сервис площадки, docker/site/compose.site.yaml
+  # (ADR-0178, этап Э3; владелец 15.12.2026: «убираем, зачем она на нём, если мы вывели её на билдовую», #5848).
+  # Образ консоли собирается из docker/sound/quest/Dockerfile, её скрипт — docker/sound/scripts/quest/start_quest.sh.
 
   # ============ Telegram Bot — Sound Pi с волны 2 (ADR-0159 В9) ============
   # Операторский интерфейс через Telegram
@@ -557,6 +536,10 @@ services:
     # Tag tracked in docker/sound/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-lyrical}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
     container_name: telegram-bot
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     environment:
@@ -569,6 +552,9 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - PYTHONUNBUFFERED=1
+      # Каталог тулов продукта (#4932 шаг 3): пишет tools/gen_tool_catalog.py, ядро читает на импорте (rob_box_core.tool_catalog).
+      - ROB_BOX_TOOL_CATALOG=/config/tool_catalog.json
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     env_file:
       - .env.secrets  # TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, DEEPSEEK_API_KEY, YANDEX_API_KEY, etc.
     volumes:
@@ -586,13 +572,9 @@ services:
       # Без тома бот стартует, но Vosk-фолбэк недоступен: STT остаётся на
       # одном Yandex, и об этом есть строка в логе (не молчаливая деградация).
       - /opt/rob_box/models:/models:ro
-      # issue #3025: том лицевой базы, пишет её vision-face (Vision Pi, без :ro).
-      # :ro гарантирует, что telegram-bot только ЧИТАЕТ (ADR-0123 §4: FaceStore
-      # пишет только в своём контейнере).
-      # НА SOUND PI это КОПИЯ-СНИМОК (cutover 19.10), а не живая база: пока нет
-      # синхронизации Vision→Sound (карточка #3655), команды бота /faces и карточки
-      # лиц показывают галерею на момент копирования и отстают от vision-face.
-      - ./data/faces:/data/faces:ro
+      # issue #3655: ``/faces`` берёт список у владельца ``/perception/people``
+      # (vision-face на Vision Pi). Том ``./data/faces`` боту не монтируем —
+      # копия-снимок отставала от живой галереи и врала «лиц нет».
     mem_limit: 512m
     memswap_limit: 640m
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_telegram_bot.sh"]
@@ -600,7 +582,7 @@ services:
       - zenoh-router
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f telegram_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_telegram/telegram_node' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -609,24 +591,35 @@ services:
       logging: "promtail"
 
   # ============ Sensor hub (ADR-0159 §2.4, решения Шифу В6/В7) ============
-  # perception_bridge из образа perception (его же собирает Main Pi) читает
-  # serial ESP32-сенсорхаба через TTL-USB конвертер и публикует /sensors/data.
-  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — по умолчанию НЕ
-  # стартует: хаб пока не подключён. Включить: `docker compose --profile
-  # sensors up -d sensor-bridge` (когда подключат ESP32 — отдельная задача:
-  # снять perception_bridge с Main Pi, решить, кто слушает /sensors/data).
-  # /dev/sensor_hub создаёт udev-правило из scripts/setup/setup_node.sh (роль sound).
+  # perception_bridge из образа perception (его же собирает Main Pi) читает поток платы
+  # датчиков (модуль YD-RP2040, krikz/robot_sensor_hub) с её USB и публикует /sensors/data.
+  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — на
+  # машине разработчика сам не стартует. На роботе его поднимает деплой (#5611); руками —
+  # `docker compose --profile sensors up -d sensor-bridge`. Плата может быть не воткнута: мост
+  # ждёт имя /dev/sensor_hub и начинает обмен, когда оно появилось; перетыкание переживает.
+  # /dev/sensor_hub создаёт udev-правило host/sound/udev/99-robbox-sensor-hub.rules: первый раз
+  # его ставит scripts/setup/setup_node.sh (роль sound), дальше держит scripts/deploy/sync_host_files.sh.
   sensor-bridge:
     # Tag tracked in docker/sound/.image-versions.{env} — PERCEPTION_TAG пишет та же сборка, что и для Main Pi
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-lyrical}-${PERCEPTION_TAG:-${IMAGE_TAG}}
     container_name: sensor-bridge
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     profiles: ["sensors"]
     pull_policy: if_not_present
     network_mode: host
     mem_limit: 128m
     memswap_limit: 128m
-    devices:
-      - /dev/sensor_hub:/dev/sensor_hub
+    # Живой /dev платы вместо `devices:` (#5611). `devices:` запоминает номер устройства при создании
+    # контейнера: без платы контейнер не создать, а после перетыкания (плата стала ttyACM1) старый
+    # контейнер её не видит. Здесь каталог /dev виден целиком и только на чтение, а открыть в нём
+    # можно лишь последовательные устройства USB — это задают правила ниже (остальным устройствам
+    # контейнер по-прежнему чужой: он не привилегированный).
+    device_cgroup_rules:
+      - 'c 166:* rmw'  # ttyACM*: модуль YD-RP2040, конвертер CH343
+      - 'c 188:* rmw'  # ttyUSB*: конвертеры CP210x, CH340, FT232, PL2303
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_DISTRO=lyrical
@@ -640,7 +633,9 @@ services:
       - PYTHONUNBUFFERED=1
       - SENSOR_UART_PORT=/dev/sensor_hub
       - SENSOR_UART_BAUD=115200
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
+      - /dev:/dev:ro
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
     # Образ perception сам workspace не source'ит (это делает start_perception.sh),
@@ -676,6 +671,7 @@ services:
   cadvisor:
     image: ghcr.io/google/cadvisor:v0.60.6  # #4332: 0.52.1 не видит docker с containerd snapshotter (нужен >=0.54.0, google/cadvisor#3709); в gcr.io выше 0.52.1 нет
     container_name: cadvisor-sound
+    logging: *container-logs
     profiles: ["monitoring"]
     pull_policy: if_not_present
     network_mode: host
@@ -694,23 +690,103 @@ services:
       - '--housekeeping_interval=30s'
       - '--docker_only=true'
       - '--store_container_labels=false'
+      # Без метрики disk. На хранилище образов containerd cAdvisor ради неё обходит корень каждого контейнера со
+      # всеми слоями образа: 9–13 % ядра и сотни МиБ кеша ядра на плате (#5595). Остальной список — значение
+      # по умолчанию cAdvisor v0.60.6: задать ключ значит заменить список целиком.
+      - '--disable_metrics=advtcp,cpu_topology,cpuset,disk,hugetlb,memory_numa,process,referenced_memory,resctrl,sched,tcp,udp'
     restart: unless-stopped
+
+  # Агент здоровья узла (#5261): отдаёт сторожу на Sound Pi состояние контейнеров этой Pi
+  # (GET http://<узел>:9108/containers). Читает docker.sock, только GET.
+  # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется —
+  # агент обязан отвечать и тогда, когда роутер красный.
+  health-agent:
+    # Образ telegram-bot — ради python3: он уже стоит на Sound Pi, своего образа агенту не нужно.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-lyrical}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    container_name: health-agent-sound
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
+    pull_policy: if_not_present
+    network_mode: host
+    # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      - HEALTH_AGENT_HOST=sound
+      - HEALTH_AGENT_PROJECT=sound  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/health', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    labels:
+      logging: "promtail"
+
+  # Сторож контейнеров (#5261): раз в 30 с опрашивает агентов здоровья трёх Pi и пишет владельцу в Telegram,
+  # когда контейнер красный дольше пяти минут, и когда он вернулся. Пороги и правила «без спама» —
+  # docker/common/scripts/health/alert_rules.py. Пишет напрямую в Bot API, не через telegram-bot:
+  # сообщение о красном telegram-bot должно уйти и тогда, когда красный он сам.
+  # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется.
+  health-alert:
+    # Образ telegram-bot — ради python3: он уже стоит на Sound Pi, своего образа сторожу не нужно.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-lyrical}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    container_name: health-alert
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
+    pull_policy: if_not_present
+    network_mode: host
+    # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      # Агенты трёх Pi (узел=url через запятую).
+      - HEALTH_AGENTS=${HEALTH_AGENTS:-main=http://10.1.1.10:9108,vision=http://10.1.1.21:9108,sound=http://10.1.1.22:9108}
+      # Чат владельца. Пусто — сторож красный: сообщать некому.
+      - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
+      - HEALTH_ALERT_STATE=/state/alert_state.json
+    env_file:
+      - .env.secrets  # TELEGRAM_BOT_TOKEN
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      # Состояние сторожа: перезапуск посреди случая не должен давать второе сообщение.
+      - health-alert-state:/state
+    entrypoint: ["python3", "/ros_scripts/health/container_alert.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 /ros_scripts/health/container_alert.py --check"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    labels:
+      logging: "promtail"
 
   # non-ROS service: Loki log shipper (profile: monitoring).
   # Не использует ROS/Zenoh, depends_on: zenoh-router не требуется.
   promtail:
     image: grafana/promtail:3.6.11  # #3659: клиент Docker API согласуется с демоном (2.9.2 жёстко 1.42 < min 1.44 на Docker 29)
     container_name: promtail-sound
+    logging: *container-logs
     profiles: ["monitoring"]
     pull_policy: if_not_present
     network_mode: host
     environment:
-      - LOKI_HOST=${LOKI_HOST:-10.1.1.249}
+      - LOKI_HOST=${LOKI_HOST:-192.168.2.122}
     volumes:
       - ./config/monitoring/promtail-config.yaml:/etc/promtail/config.yml:ro
       - /var/log:/var/log:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Позиции чтения — на томе: пересоздание контейнера не начинает чтение журналов заново (#5409).
+      - promtail-positions:/var/lib/promtail
     command: -config.file=/etc/promtail/config.yml -config.expand-env=true
     restart: unless-stopped
 
@@ -720,13 +796,8 @@ volumes:
   # and supercollider (scsynth reads them). Without this, scsynth can't find SynthDefs by name
   # → "bassguitar.scsyndef could not be opened" + negative node IDs (issue 986).
   sc_synthdefs:
-  # Self-signed TLS-сертификат для rob_box_quest (Phase 1.6, ADR-0027 §4.1).
-  # Без named-volume cert пересоздавался бы при каждом redeploy → пришлось
-  # бы заново импортировать его в Meta Quest.
-  # ВНИМАНИЕ (переезд с Vision Pi, ADR-0159 PR-7): на Sound Pi том называется
-  # sound_quest-certs и стартует ПУСТЫМ — start_quest.sh сгенерирует новый
-  # сертификат (SAN: quest.rob_box.local + QUEST_IP), и шлему придётся принять его
-  # заново. Чтобы сохранить доверие шлема, до первого старта quest скопировать
-  # содержимое vision_quest-certs в sound_quest-certs (команды — в описании PR-7)
-  # и перевести DNS quest.rob_box.local на 10.1.1.12.
-  quest-certs:
+  # Состояние сторожа контейнеров (#5261): какие случаи уже сообщены владельцу.
+  health-alert-state:
+  # Позиции чтения promtail (#5409). Раньше они лежали в /tmp контейнера и пропадали при каждом деплое:
+  # promtail перечитывал /var/log с начала и слал в Loki сотни тысяч старых строк с временем деплоя.
+  promtail-positions:

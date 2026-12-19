@@ -6,7 +6,7 @@
   живут ``LockManager``/``ModeManager``/агрегатор и сервисы
   ``/avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}``.
 - Здесь (``AvatarSupervisor``) остаются:
-  * voice-управление ``dialogue_node``/``tts_node``: ``/avatar/set_voice_mode``,
+  * voice-управление ``dialog_node``/``tts_node``: ``/avatar/set_voice_mode``,
     ``/avatar/set_voice``, ``/avatar/preview_voice*`` (ADR-0028 S5, AV-27);
     AV-28 ``set_voice_preset|language`` удалены по ADR-0087 (живой путь
     смены стиля/языка — ``/avatar/voice_pipeline`` ниже);
@@ -35,7 +35,6 @@ rmw_zenoh_cpp автоматически — нам читать её вручн
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import os
@@ -79,6 +78,13 @@ from rob_box_core.bridge_protocol import (  # noqa: E402,F401
 )
 # issue #3253 (Ш2) — стадии ТАРС-в-шлем (thinking/idle) в /avatar/tars/stage.
 from rob_box_supervisor import headset_speech  # noqa: E402
+from rob_box_supervisor.arbiter_proxy import (  # noqa: E402
+    ARBITER_TIMEOUT_REASON,
+    arbiter_reply_fields,
+    reentrant_client_group,
+    wait_for_arbiter_reply,
+)
+from rob_box_supervisor.ros_exit import shutdown_rclpy  # noqa: E402
 from rob_box_supervisor.spoken_text import to_spoken  # noqa: E402
 from rob_box_supervisor.tars_stage import TarsStagePublisher  # noqa: E402
 # ADR-0150 PR-13 (#3708) — ТАРС на общем движке rob_box_dialog (путь v1 AgentCore удалён, #4354 A3).
@@ -103,6 +109,18 @@ from rob_box_core.bridge_protocol import (  # noqa: E402,F401 — re-export SoT
 # имён ``yandex_voice``/``minimax_voice``/``silero_speaker``) — это
 # явный шов ADR-0080 §2.7, теперь закрыт.
 SET_TTS_VOICE_TOPIC: str = "/voice/tts/set_voice"
+#: Чей голос меняет ``/avatar/set_voice`` (поле ``agent`` команды шлема, каталог ядра 0.7.84): личность - голос
+#: робота, ``operator`` - голос ТАРС. Чужое значение не передаём: tts_node поменял бы голос робота.
+VOICE_AGENTS: tuple[str, ...] = ("personality", "operator")
+
+
+def set_voice_body(voice_id: str, provider: str, agent: str | None = None) -> dict:
+    """JSON ``/voice/tts/set_voice``: голос, провайдер и - если назван и известен - чей голос (меню голоса шлема
+    «ЛИЧНОСТЬ | ТАРС»; tts_node отдаёт голос ТАРС владельцу голоса)."""
+    body = {"voice_id": voice_id, "provider": provider, "source": "set_voice"}
+    if agent in VOICE_AGENTS:
+        body["agent"] = agent
+    return body
 
 
 # AV-14 (issue #1906) — ``/avatar/state`` wire format lives in
@@ -137,7 +155,7 @@ REASON_APPLIED = "applied"
 # отказывает клиенту. Стандартное behaviour: applied=false, reason=MONITOR_MODE_REASON.
 REASON_MONITOR = MONITOR_MODE_REASON
 
-# ADR-0066 — после merge §6 dialogue_node больше НЕ принимает параметр
+# ADR-0066 — после merge §6 dialog_node больше НЕ принимает параметр
 # ``voice_input_mode``. Управление личностью идёт через топик
 # ``/dialogue/control`` (String JSON, action: pause|resume). Внешний
 # контракт ``/avatar/set_voice_mode`` остаётся для обратной совместимости
@@ -148,8 +166,8 @@ REASON_MONITOR = MONITOR_MODE_REASON
 SET_VOICE_MODE_TOPIC: str = "/avatar/set_voice_mode"
 
 # ADR-0066 §2.1 — единый канал «оператор → личность» (pause/resume).
-# Publisher — супервизор (AvatarSupervisor), subscriber — dialogue_node.
-# QoS — RELIABLE, KEEP_LAST depth=10 (синхронизировано с dialogue_node,
+# Publisher — супервизор (AvatarSupervisor), subscriber — dialog_node.
+# QoS — RELIABLE, KEEP_LAST depth=10 (синхронизировано с dialog_node,
 # см. dialogue_node.py:200). Payload: JSON
 # ``{"action": "pause"|"resume", "reason": str, "ts_s": float}``.
 # Допустимые ``action``-значения (ADR-0066 §2.1, _on_dialogue_control
@@ -262,7 +280,7 @@ EXEC_REASON_ARBITER_UNAVAILABLE: str = "arbiter_unavailable"
 # Phase 2 (issue #2002): arbiter-клиент создан, но вызов упал по timeout /
 # exception (rclpy ServiceNotAvailable, future.result() timeout). Клиент
 # видит ``applied=False`` + reason — обычно retry-safe.
-EXEC_REASON_ARBITER_TIMEOUT: str = "arbiter_timeout"
+EXEC_REASON_ARBITER_TIMEOUT: str = ARBITER_TIMEOUT_REASON
 
 # Имена arbiter-сервисов (фaсадируются через execute). Импорт ленивый:
 # arbiter_node не импортируется в supervisor_node (разные ноды, разные
@@ -453,7 +471,7 @@ AGENT_COMMAND_TIMEOUT_S: float = 30.0
 # ленивая загрузка rob_box_supervisor_msgs больше НЕ живут здесь: всё это
 # переехало в rob_box_supervisor/arbiter_node.py (AvatarArbiter), который
 # владеет LockManager/FSM и /avatar/state. Этот модуль (AvatarSupervisor)
-# остаётся за голосом (voice-параметры dialogue_node/tts_node) и
+# остаётся за голосом (voice-параметры dialog_node/tts_node) и
 # супервизор-агентом ТАРС (/avatar/command + /avatar/stt/result → AgentCore).
 
 
@@ -497,7 +515,7 @@ class AvatarSupervisor(Node):
         # ADR-0028 S5 (обновлено в ADR-0066 §6.7) — супервизор управляет
         # личностью через топик ``/dialogue/control`` (String JSON,
         # action: pause|resume). Phase 1 транспорт — топик (см.
-        # SET_VOICE_MODE_TOPIC). dialogue_node ack-ает на
+        # SET_VOICE_MODE_TOPIC). dialog_node ack-ает на
         # ``/dialogue/control_ack`` (sub для будущей телеметрии).
         self.create_subscription(
             RosString, SET_VOICE_MODE_TOPIC, self._on_set_voice_mode, 10
@@ -554,7 +572,7 @@ class AvatarSupervisor(Node):
         # «pause личности на время обработки команды» теперь жёстко
         # зашито в ``_dialogue_control_swap`` (см. ниже).
         # ── LLM / tools / память оператора (issue #1988) ─────────────
-        # Issue #2111: default chain должен совпадать с dialogue_node
+        # Issue #2111: default chain должен совпадать с dialog_node
         # (`minimax,deepseek`) — иначе supervisor поднимается с одним
         # провайдером без API-ключа и agent не отвечает. Полный
         # health-fallback chain — отдельная карточка позже.
@@ -603,6 +621,9 @@ class AvatarSupervisor(Node):
         # ADR-0150 PR-13 (#3708): ТАРС — общий движок rob_box_dialog (operator_turns); путь v1 AgentCore удалён
         # (#4354 A3).
         self._agent_builder, self._agent_runner = operator_turns.agent_path(self)
+        # Доска задач Личности - со старта, а не при сборке ТАРС на первой команде: иначе первая команда шла без
+        # раздела robot_tasks (#5917, проба на роботе 16.12.2026 00:40Z). Подписка дешёвая и при agent_enabled=false.
+        operator_turns.watch_robot_tasks(self)
         # Журнал ТАРС (§5.4) — тоже лениво, персист по journal_path.
         self._operator_journal: Any = None
         # Метрики супервизор-агента (issue #2232). РАНЬШЕ здесь стояла
@@ -763,6 +784,9 @@ class AvatarSupervisor(Node):
         self._arbiter_release_client: Any = None
         self._arbiter_set_mode_client: Any = None
         self._arbiter_srv_types: dict[str, Any] = {}
+        # В active клиенты создаются сразу: первой заявке на руль не приходится ждать, пока новый клиент найдёт
+        # сервис арбитра (#5594). В monitor вызов ничего не делает; ленивый путь в execute() остаётся.
+        self._ensure_arbiter_clients()
 
         self._log_startup_diagnostics()
 
@@ -823,15 +847,18 @@ class AvatarSupervisor(Node):
         for key, srv_type in types_map.items():
             if not (hasattr(srv_type, "Request") and hasattr(srv_type, "Response")):
                 return False
+        # Клиенты — в своей реентерабельной группе: иначе ответ арбитра не разбирается, пока обработчик
+        # ``/supervisor/execute`` его ждёт (arbiter_proxy.reentrant_client_group, #5594).
+        group = reentrant_client_group()
         try:
             self._arbiter_acquire_client = self.create_client(
-                types_map["acquire"], ARBITER_ACQUIRE_FLOOR
+                types_map["acquire"], ARBITER_ACQUIRE_FLOOR, **group
             )
             self._arbiter_release_client = self.create_client(
-                types_map["release"], ARBITER_RELEASE_FLOOR
+                types_map["release"], ARBITER_RELEASE_FLOOR, **group
             )
             self._arbiter_set_mode_client = self.create_client(
-                types_map["set_mode"], ARBITER_SET_AVATAR_MODE
+                types_map["set_mode"], ARBITER_SET_AVATAR_MODE, **group
             )
         except Exception:  # noqa: BLE001 — rclpy недоступен
             self._arbiter_acquire_client = None
@@ -853,23 +880,18 @@ class AvatarSupervisor(Node):
         Стратегия вызова:
 
         * ``client.call_async(req)`` → ``Future``.
-        * Ждём ответ через ``rclpy.Future`` (НЕ блокирующий wait — мы в
-          callback-контексте сервиса ``/supervisor/execute``, и крутить
-          executor вложенно нельзя: deadlock).
-        * Реальный паттерн для ROS 2: rclpy spin-once в отдельном
-          ``SingleThreadedExecutor`` — но это лишний boilerplate. Вместо
-          этого supervisor делает sync future.wait() через
-          ``_arbiter_wait_for_future`` helper, который спит polling-цикл
-          и периодически вызывает ``rclpy.spin_once(node, timeout_sec=0)``,
-          чтобы callbacks пришли. На mock-rclpy (CI) ``spin_once`` — no-op,
-          а Future резолвится внешним кодом (тесты).
-        * Если arbiter-сервиса нет (CI/dev) — client.service_is_ready()
-          вернёт ``False``, и мы отдаём ``reason="arbiter_unavailable"``.
+        * Ответ ждёт ``arbiter_proxy.wait_for_arbiter_reply``: событие, которое
+          ставит обратный вызов готовности запроса, не дольше
+          ``ARBITER_REPLY_TIMEOUT_S``. Мы в обработчике сервиса
+          ``/supervisor/execute``; ответ арбитра в это время разбирает другой
+          поток ``MultiThreadedExecutor`` (ADR-0113) — клиенты арбитра для этого
+          созданы в реентерабельной группе (``_ensure_arbiter_clients``).
+        * Нет ответа за срок — ``reason="arbiter_timeout"``.
 
-        Маппинг ответа (issue #2002 ADR):
+        Маппинг ответа — ``arbiter_proxy.arbiter_reply_fields``:
 
         * ACQUIRE_FLOOR: arbiter.AcquireFloorResponse
-          ``{success, granted, held_by, reason, applied}`` →
+          ``{granted, held_by, reason, applied}`` →
           ``Response{accepted=applied AND granted, applied, reason,
           held_by, actual_mode="", contacted_service=ARBITER_ACQUIRE_FLOOR}``
         * RELEASE_FLOOR: ``{success, reason, applied}`` →
@@ -878,9 +900,6 @@ class AvatarSupervisor(Node):
         * SET_AVATAR_MODE: ``{success, mode, reason, applied}`` →
           ``Response{accepted=applied, applied, reason, actual_mode=mode,
           contacted_service=ARBITER_SET_AVATAR_MODE}``
-
-        В Phase 2 (issue #2002) это сделано для 3 команд × 3 путей =
-        9 unit-тестов в :file:`test_execute_command.py::TestExecuteArbiterProxy`.
         """
         client_id = str(getattr(command, "client_id", "") or "")
         if kind == KIND_ACQUIRE_FLOOR:
@@ -888,14 +907,14 @@ class AvatarSupervisor(Node):
             srv_name = ARBITER_ACQUIRE_FLOOR
             floor = str(getattr(command, "floor", "") or "")
             return self._call_arbiter_floor(
-                client, srv_name, command, client_id=client_id, floor=floor
+                client, srv_name, command, client_id=client_id, floor=floor, kind_hint="acquire"
             )
         if kind == KIND_RELEASE_FLOOR:
             client = self._arbiter_release_client
             srv_name = ARBITER_RELEASE_FLOOR
             floor = str(getattr(command, "floor", "") or "")
             return self._call_arbiter_floor(
-                client, srv_name, command, client_id=client_id, floor=floor
+                client, srv_name, command, client_id=client_id, floor=floor, kind_hint="release"
             )
         if kind == KIND_SET_AVATAR_MODE:
             client = self._arbiter_set_mode_client
@@ -919,8 +938,12 @@ class AvatarSupervisor(Node):
         *,
         client_id: str,
         floor: str,
+        kind_hint: str,
     ) -> Any:
         """Проксировать ACQUIRE/RELEASE_FLOOR в avatar_arbiter.
+
+        ``kind_hint`` — ``"acquire"`` или ``"release"``: ответы этих сервисов разные (у отпускания нет поля
+        ``granted``), и разбирает их :py:meth:`_arbiter_response_to_response`.
 
         ``floor`` валидируется против wire-контракта (только ``"teleop"``
         и ``"voice"``; пустая строка → ``bad_request``). arbiter уже
@@ -960,7 +983,7 @@ class AvatarSupervisor(Node):
             client,
             srv_name,
             request_obj,
-            kind_hint="floor",
+            kind_hint=kind_hint,
             client_id=client_id,
         )
 
@@ -1036,7 +1059,7 @@ class AvatarSupervisor(Node):
                 contacted_service=srv_name,
             )
         try:
-            response = self._arbiter_wait_for_future(future, srv_name)
+            response = wait_for_arbiter_reply(client, future, srv_name)
         except Exception as exc:  # noqa: BLE001
             self._log.warning(
                 f"_dispatch_arbiter_call[{srv_name}]: wait failed: {exc}"
@@ -1048,90 +1071,8 @@ class AvatarSupervisor(Node):
                 held_by=client_id,
                 contacted_service=srv_name,
             )
-        return self._arbiter_response_to_response(
-            response, srv_name, kind_hint=kind_hint, client_id=client_id
-        )
-
-    @staticmethod
-    def _arbiter_wait_for_future(future: Any, srv_name: str) -> Any:
-        """Дождаться ``future.result()`` с таймаутом 50 мс.
-
-        50 мс — запас над обычным ROS round-trip (avatar_arbiter
-        отвечает синхронно, без I/O, ~1 мс на mock-стенде). Если arbiter
-        отвечает дольше — клиент supervisor'а сам переподнимет (call_async
-        → future.result() — sync wait не блокирует executor, мы
-        находимся в callback-контексте).
-        """
-        timeout_s = 0.05
-        try:
-            # rclpy.Future имеет .result(timeout=...) в новых версиях; на
-            # mock-rclpy (CI) это MagicMock с .return_value. Используем
-            # .result(timeout=...) если доступно, иначе fallback на
-            # ``return_value``.
-            result_method = getattr(future, "result", None)
-            if result_method is None:
-                raise RuntimeError(f"future {future!r} has no .result()")
-            try:
-                return result_method(timeout=timeout_s)
-            except TypeError:
-                # Future.result() без аргументов (mock-стенд).
-                return result_method()
-        except Exception:  # noqa: BLE001
-            raise
-
-    @staticmethod
-    def _arbiter_response_to_response(
-        response: Any,
-        srv_name: str,
-        *,
-        kind_hint: str,
-        client_id: str,
-    ) -> Any:
-        """Маппинг arbiter-ответа в :class:`Response` фасада.
-
-        kind_hint:
-
-        * ``"floor"`` — ACQUIRE/RELEASE_FLOOR (поля granted/held_by)
-        * ``"set_mode"`` — SET_AVATAR_MODE (поле mode → actual_mode)
-        * ``"heartbeat"`` — зарезервировано на Phase 3, пока не используется
-        """
-        if response is None:
-            return _make_execute_response(
-                accepted=False,
-                applied=False,
-                reason=EXEC_REASON_ARBITER_TIMEOUT,
-                held_by=client_id,
-                contacted_service=srv_name,
-            )
-        # response может быть mock-rclpy с .granted/.held_by/.applied/.reason
-        # или типизированным IDL — getattr нормально работает в обоих.
-        granted = bool(getattr(response, "granted", False))
-        held_by_raw = getattr(response, "held_by", "")
-        # str()-оборачиваем только реальные строки; MagicMock truthy
-        # на mock-стенде и приведёт к str(MagicMock) вместо "".
-        held_by = str(held_by_raw) if isinstance(held_by_raw, str) else ""
-        mode_raw = getattr(response, "mode", "")
-        mode = str(mode_raw) if isinstance(mode_raw, str) else ""
-        applied = bool(getattr(response, "applied", False))
-        reason_raw = getattr(response, "reason", "")
-        reason = str(reason_raw) if isinstance(reason_raw, str) else ""
-        if kind_hint == "set_mode":
-            accepted = applied
-            return _make_execute_response(
-                accepted=accepted,
-                applied=applied,
-                reason=reason,
-                actual_mode=mode,
-                contacted_service=srv_name,
-            )
-        # floor (acquire/release)
-        accepted = applied and (granted or kind_hint == "release")
         return _make_execute_response(
-            accepted=accepted,
-            applied=applied,
-            reason=reason,
-            held_by=held_by or client_id,
-            contacted_service=srv_name,
+            **arbiter_reply_fields(response, srv_name, kind_hint=kind_hint, client_id=client_id)
         )
 
     def _on_execute_command(
@@ -1269,7 +1210,7 @@ class AvatarSupervisor(Node):
         """Legacy-контракт ``/avatar/set_voice_mode`` через ``/dialogue/control``.
 
         После удаления ``voice_input_mode`` (ADR-0066 §6) супервизор больше
-        НЕ ставит параметр на dialogue_node — только публикует action в
+        НЕ ставит параметр на dialog_node — только публикует action в
         ``/dialogue/control``. Маппинг (ADR-0066 §6.7):
 
         * ``respeaker`` → ``resume`` (вернуть личность к активной работе)
@@ -1517,14 +1458,16 @@ class AvatarSupervisor(Node):
             self._log.warning(f"SetVoice: missing voice_id (raw={raw!r})")
             return
         provider_hint = data.get("provider") if isinstance(data, dict) else None
-        applied, reason = self._apply_set_voice(voice_id, provider_hint=provider_hint)
+        agent = data.get("agent")  # data - словарь: иначе выше не нашлось бы voice_id
+        applied, reason = self._apply_set_voice(voice_id, provider_hint=provider_hint, agent=agent)
         # f-string: RcutilsLogger принимает ОДИН один (issue #1644).
         self._log.info(
-            f"SetVoice: voice_id={voice_id} provider={provider_hint} applied={applied} reason={reason}"
+            f"SetVoice: voice_id={voice_id} provider={provider_hint} agent={agent} "
+            f"applied={applied} reason={reason}"
         )
 
     def _apply_set_voice(
-        self, voice_id: str, provider_hint: str | None = None
+        self, voice_id: str, provider_hint: str | None = None, agent: str | None = None
     ) -> tuple[bool, str]:
         """Чистая логика применения set_voice (тестируется без rclpy).
 
@@ -1561,9 +1504,7 @@ class AvatarSupervisor(Node):
         # принимает, валидирует, обновляет атрибут и логирует. Никаких
         # write-side в чужие ROS-параметры в supervisor_node больше нет
         # (DoD-критерий: «supervisor не пишет в чужие ROS-параметры»).
-        payload = json.dumps(
-            {"voice_id": voice_id, "provider": provider, "source": "set_voice"}
-        )
+        payload = json.dumps(set_voice_body(voice_id, provider, agent))
         self._set_voice_tts_pub.publish(RosString(data=payload))
         self._log.info(
             f"SetVoice: published voice_id={voice_id} provider={provider} "
@@ -1785,9 +1726,9 @@ class AvatarSupervisor(Node):
     # работает по новой схеме: на входе публикуем ``pause`` в
     # ``/dialogue/control``, в ``finally`` (включая путь с исключением)
     # публикуем ``resume``. Snapshot предыдущего состояния личности НЕ
-    # нужен: dialogue_node уже идемпотентно хранит своё состояние и
+    # нужен: dialog_node уже идемпотентно хранит своё состояние и
     # ack-ает на ``/dialogue/control_ack``. Если супервизор стартует, а
-    # личность уже в SILENCED — повторный pause no-op'ит в dialogue_node
+    # личность уже в SILENCED — повторный pause no-op'ит в dialog_node
     # (см. ``_apply_operator_pause``, dialogue_node.py:2200).
     #
     # try/finally сохранён для AC #8: даже если LLM бросит исключение
@@ -1802,14 +1743,14 @@ class AvatarSupervisor(Node):
         ADR-0066 §6.7: на входе публикуем ``pause`` в ``/dialogue/control``,
         в ``finally`` (включая путь с исключением) — ``resume``. Поле
         ``prev_mode``/``_capture_current_voice_mode`` больше не нужны:
-        dialogue_node сам знает свой FSM-стейт и ack-ает, супервизор лишь
+        dialog_node сам знает свой FSM-стейт и ack-ает, супервизор лишь
         дёргает переходы pause↔resume.
 
         В monitor-режиме ``_publish_dialogue_control`` всё равно публикует
-        (мы не знаем, опубликовал ли кто-то до нас) — dialogue_node всё
+        (мы не знаем, опубликовал ли кто-то до нас) — dialog_node всё
         равно идемпотентен, но в логе будет видна попытка apply даже в
         monitor. Тест-инвариант: в monitor поведение **не проверяется** на
-        идемпотентность dialogue_node (мы лишь тестируем, что swap шлёт
+        идемпотентность dialog_node (мы лишь тестируем, что swap шлёт
         две команды).
         """
         # Входим в режим «оператор работает».
@@ -1830,7 +1771,7 @@ class AvatarSupervisor(Node):
             yield
         finally:
             # Восстанавливаем личность — ВСЕГДА, включая путь с исключением
-            # (AC #8). resume из не-paused состояния в dialogue_node —
+            # (AC #8). resume из не-paused состояния в dialog_node —
             # no-op + ack с текущим состоянием (§2.5 ADR-0066), так что
             # безопасно даже если pause не дошёл.
             applied_out = self._publish_dialogue_control(
@@ -1955,13 +1896,16 @@ class AvatarSupervisor(Node):
                 ROSMCPToolProvider,
                 adapt_tool_provider,
             )
+            from rob_box_dialog.execute import transport_timeouts  # noqa: PLC0415
             from rob_box_mcp_tools.llm_adapter import LLMToolCallAdapter  # noqa: PLC0415
         except ImportError as exc:
             self._log.warning(f"_build_operator_tools: MCP import failed: {exc}")
             return None
         try:
             bridge = LLMToolCallAdapter(self)
-            provider = ROSMCPToolProvider(bridge)
+            # Итог тула транспорт ждёт столько же, сколько исполнитель хода (#5632): по умолчанию он ждал
+            # 10 с любой тул, и поездка дольше 10 с у оператора кончалась «Не могу поехать», пока робот ехал.
+            provider = ROSMCPToolProvider(bridge, tool_timeouts=transport_timeouts())
             registry = ToolRegistry(for_operator=True)
             # Issue #2113 (quest #2112) — TARS 2 tool: ``show_metrics``.
             # Регистрируется ДО ``provider.update_tools``, чтобы у LLM
@@ -2188,7 +2132,7 @@ class AvatarSupervisor(Node):
         # (см. _capture_current_voice_mode), в active-режиме Phase 2
         # заменит на настоящий GetParameters.
         #
-        # ADR-0066 §6.7 — snapshot больше не нужен: dialogue_node сам
+        # ADR-0066 §6.7 — snapshot больше не нужен: dialog_node сам
         # знает свой FSM-стейт. Swap публикует ``pause`` на входе и
         # ``resume`` в finally без предварительного capture.
 
@@ -2448,10 +2392,11 @@ class AvatarSupervisor(Node):
         ошибка, пустой или байт-в-байт идентичный ответ) — вызывающий код
         тогда уходит в дословный TTS. ``tool_calls`` ответа игнорируются: у
         этого пути нет ToolProvider (инвариант 6c), и ``complete`` вызывается
-        с ``tools=()``.
+        с ``tools=()`` и сроком сверху (``grip_pipeline.complete_once``).
         """
         from rob_box_supervisor.grip_pipeline import (  # noqa: PLC0415
             build_messages,
+            complete_once,
             language_label,
             language_prompt_section,
             load_voice_presets,
@@ -2485,7 +2430,8 @@ class AvatarSupervisor(Node):
         mode = "translate" if preset_key == "translate" else "style"
         self._record_grip_llm_call(mode)
         try:
-            response = asyncio.run(self._grip_complete_once(llm, messages))
+            # Живой цикл грипа, а не новый на каждую реплику: клиент провайдера держит соединения между вызовами.
+            response = complete_once(llm, messages)
         except Exception as exc:  # noqa: BLE001 — LLM не должен валить ноду
             self._log.warning(f"GripPipeline: LLM call failed ({exc!r}) — direct TTS")
             return None
@@ -2494,17 +2440,6 @@ class AvatarSupervisor(Node):
             self._log.info("GripPipeline: empty/identical LLM result — direct TTS")
             return None
         return rewritten
-
-    async def _grip_complete_once(self, llm: Any, messages: list[Any]) -> Any:
-        """Один вызов LLM грипа: ``tools=()`` (нет ToolProvider) + таймаут.
-
-        Отдельная async-обёртка, чтобы ``_grip_transform_once`` был простым и
-        таймаут висел сверху над сетью, не блокируя ROS-callback навсегда.
-        """
-        timeout_s = 30.0
-        return await asyncio.wait_for(
-            llm.complete(messages, tools=()), timeout=timeout_s
-        )
 
     def _publish_grip_tts(
         self, text: str, language: Optional[str] = None
@@ -2644,8 +2579,7 @@ def main(args: Optional[list] = None) -> None:
     finally:
         executor.shutdown()
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 
 
 if __name__ == "__main__":

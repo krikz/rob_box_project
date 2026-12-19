@@ -20,7 +20,10 @@
 * **речь длиннее, чем звучит** (#4137, решение Шифу 28.10) — единственное нарушение ``VIOLATION_SPEECH_TOO_LONG``
   (``command.overlong_only``): тот же повтор, но своим счётом ``knowledge.SPEECH_COMPACT_TURNS`` — ход компактнее
   есть, даже когда повтор потрачен на другое; и после него длинно — речь ужимает код (``command.fit_speech``), строка
-  лога :data:`COMPACT_LOG_MARK`.
+  лога :data:`COMPACT_LOG_MARK`;
+* **поездка вне среза** (rob_box_project#6159) — ответ, все нарушения которого ``tool_not_available`` по поездке к цели,
+  в ходе, где форма это разрешает (``Form.trip_offer``), не повторяется: команда уходит ходу с пометкой
+  ``Command.unasked`` (:func:`trip_offer`), ход спросит «Поехать: …?» и поедет после «да».
 
 ``"passed": false`` / ``args: ""`` MiniMax нормализует ``command.parse`` (PR-7 #3698). Каждый ответ — строка лога
 :data:`COMMAND_LOG_MARK` (A14 по провайдерам).
@@ -35,10 +38,12 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from rob_box_dialog import action_chain
 from rob_box_dialog import knowledge as kn
-from rob_box_dialog.command import (NOT_RUN, Busy, Command, Expression, Invalid, Result, explain, fit_speech,
-                                    form_schema, is_empty, is_query_data, loud_actions, overlong_only, parse, to_args,
-                                    validate, words_only)
+from rob_box_dialog.agents import agent_spec, tools_for
+from rob_box_dialog.command import (NOT_RUN, Busy, Command, Expression, Invalid, Result, current_form, explain,
+                                    fit_speech, form_schema, is_empty, is_query_data, loud_actions, overlong_only,
+                                    parse, plans_trip, to_args, validate, words_only)
 from rob_box_dialog.command import ToolCall as CommandCall
 from rob_box_dialog.degrade import CommandMode, select_mode
 from rob_box_dialog.speech_channel import FieldChannel, ModeRequest
@@ -95,8 +100,17 @@ def _schemas(names: Iterable[str]) -> List[Mapping[str, Any]]:
     """OpenAI-схемы тулов каталога (как их строит порт хода)."""
     from rob_box_core.tool_catalog import get_tool  # noqa: PLC0415
 
-    return [{"type": "function", "function": {"name": t.name, "description": t.description,
-                                              "parameters": dict(t.parameters)}} for t in map(get_tool, names)]
+    out = []
+    for t in map(get_tool, names):
+        if t.name == kn.CHIMERA_TOOL:
+            parameters = kn.chimera_model_schema(t.parameters, current_form().sing_form)
+            actions = ((parameters.get("properties") or {}).get("action") or {}).get("enum") or ()
+            description = kn.chimera_offer_description(actions)
+        else:
+            parameters, description = t.parameters, t.description
+        out.append({"type": "function", "function": {"name": t.name, "description": description,
+                                                     "parameters": dict(parameters)}})
+    return out
 
 
 def mode_note(mode: CommandMode, request: ModeRequest, schema: Mapping[str, Any] | None = None) -> str:
@@ -159,6 +173,33 @@ def judge(response: LLMResponse, available: Iterable[str], busy: Busy = Busy(), 
     if isinstance(checked, Command) and is_empty(checked):
         return Invalid(kn.VIOLATION_EMPTY_COMMAND, "нет speech, ask, actions, perform и passed")
     return checked
+
+
+def trip_offer(response: LLMResponse, result: Result, available: Iterable[str], busy: Busy = Busy(),
+               agent: str = kn.AGENTS[0], owners: Optional[Sequence[str]] = None) -> Result:
+    """Поездка вне среза - предложение, а не повтор (rob_box_project#6159). Все нарушения ответа -
+    ``tool_not_available`` по поездке к цели (:func:`unasked_trips`): ответ проверяется ещё раз со срезом плюс эти тулы,
+    и валидная команда уходит ходу с пометкой ``Command.unasked`` - ход спросит «Поехать: …?» и поедет после «да»
+    (``trip_ask``). Без этого повтор с нарушением давал «ехать не могу» (стенд HIL 17.12.2026 18:25Z: «из санузла
+    сигаретами тянет - разберись и доложи начальнику»). Иначе - ответ как был."""
+    missing = unasked_trips(result, agent, owners)
+    if not missing:
+        return result
+    widened = judge(response, frozenset(available) | frozenset(missing), busy, agent)
+    return replace(widened, unasked=missing) if isinstance(widened, Command) else result
+
+
+def unasked_trips(result: Result, agent: str = kn.AGENTS[0], owners: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
+    """Поездки к цели вне среза, которые ход может предложить: форма хода это разрешает (``Form.trip_offer`` -
+    адресованная реплика Личности, не остановка маршрута и не подхват), каждое нарушение ответа -
+    ``tool_not_available``, а тул - поездка к цели (``knowledge.TRIP_ASK_TOOLS``) из реестра агента. Иначе ``()``."""
+    if not isinstance(result, Invalid) or not current_form().trip_offer:
+        return ()
+    if any(v.reason != "tool_not_available" for v in result.all):
+        return ()
+    own = set(tools_for(agent_spec(agent), owners)) & set(kn.TRIP_ASK_TOOLS)
+    missing = tuple(dict.fromkeys(v.detail for v in result.all))
+    return missing if set(missing) <= own else ()
 
 
 def query_done(messages: Iterable[LLMMessage]) -> bool:
@@ -268,7 +309,8 @@ def model_call(result: Result) -> Optional[ToolCall]:
     if isinstance(result, Invalid):
         if result.reason == EMPTY:
             return None
-        args: Mapping[str, Any] = ({"actions": [{"tool": a.tool, "args": dict(a.args)} for a in result.salvage]}
+        # действия - в той же форме, что у валидной команды: реплика остановки идёт тулом речи за своим действием
+        args: Mapping[str, Any] = ({"actions": to_args(Command(actions=result.salvage))["actions"]}
                                    if result.salvage else {})
     elif result.passed:
         args = {"passed": result.passed}
@@ -279,19 +321,41 @@ def model_call(result: Result) -> Optional[ToolCall]:
     return ToolCall(id=f"{CALL_ID_PREFIX}{uuid.uuid4().hex[:12]}", name=kn.COMMAND_TOOL, arguments=dict(args))
 
 
+def _dropped_speech(cmd: Optional[Command], actions: Sequence[str]) -> str:
+    """Речь команды, которая не прозвучит: рядом громкое действие (с тихим ``QUIET_WITH_SPEECH_TOOLS`` она звучит,
+    #4320), и команда не вереница - речь вереницы звучит планом до шагов (ADR-0165 §3; стенд 14.12.2026: строка лога
+    писала ``speech_dropped=1`` про план «Объеду три точки…», который робот сказал) - и не план одной поездки
+    (``command.plans_trip``, rob_box_project#5789). Иначе - пусто."""
+    if cmd is None or not cmd.speech or not actions or not loud_actions(cmd):
+        return ""
+    return "" if action_chain.runs_as_chain(cmd.actions) or plans_trip(cmd) else cmd.speech
+
+
+def _stops_note(cmd: Optional[Command]) -> str:
+    """Сколько действий команды несут реплику остановки (``ToolCall.say``, rob_box_project#5756) и поручение по
+    приезде (``ToolCall.then``, шаг 2) - для строки лога; ни одного - пусто."""
+    stops = sum(1 for a in cmd.actions if a.say) if cmd is not None else 0
+    briefs = sum(1 for a in cmd.actions if a.then) if cmd is not None else 0
+    return (f" stop_speech={stops}" if stops else "") + (f" stop_brief={briefs}" if briefs else "")
+
+
+def _unasked_note(cmd: Optional[Command]) -> str:
+    """Поездки вне среза, которые ход предложит вопросом (``Command.unasked``, #6159), - для строки лога; иначе «»."""
+    return f" unasked={list(cmd.unasked)}" if cmd is not None and cmd.unasked else ""
+
+
 def log_line(provider: str, mode: CommandMode, result: Result, verdict: str) -> str:
     """Строка лога ответа: провайдер, режим, исход, действия команды, поправки разбора (слоты лица переложены в
     ``expression.face``, лишние поля отброшены — #3698) и речь, которая не прозвучит (при действиях ``speech`` не
     озвучивается, §4.1: она остаётся только здесь — текстового канала мимо TTS у v1 нет)."""
     cmd = result if isinstance(result, Command) else None
     actions = [a.tool for a in cmd.actions if a.tool not in kn.SPEECH_CHANNEL_TOOLS] if cmd is not None else []
-    # отброшена речь только при громком действии: рядом с тихим (``QUIET_WITH_SPEECH_TOOLS``) она звучит (#4320)
-    dropped = cmd.speech if cmd is not None and cmd.speech and loud_actions(cmd) and actions else ""
+    dropped = _dropped_speech(cmd, actions)
     detail = getattr(result, "detail", "") if isinstance(result, Invalid) else ""
     fixes = (("fields_moved", cmd.moved), ("fields_dropped", cmd.dropped)) if cmd is not None else ()
     fixed = "".join(f" {name}={list(fields)}" for name, fields in fixes if fields)
     return (f"{COMMAND_LOG_MARK} provider={provider} mode={mode} verdict={verdict} "
-            f"actions={actions} speech_dropped={int(bool(dropped))}" + fixed
+            f"actions={actions}{_stops_note(cmd)}{_unasked_note(cmd)} speech_dropped={int(bool(dropped))}" + fixed
             + (f" speech={dropped[:120]!r}" if dropped else "") + (f" detail={detail[:120]!r}" if detail else ""))
 
 
@@ -326,10 +390,11 @@ class CommandModeLLM(LLMProvider):
               settings: LLMSettings | None) -> Tuple[List[LLMMessage], List[Mapping[str, Any]], LLMSettings]:
         """Запрос в режиме адаптера: тул/формат от ``FieldChannel``, свои тулы без тула речи, добавка к промпту. Схема —
         в форме команды хода (``command.form_schema``, #4021: на адресованную реплику нет ``passed``, без просьбы о
-        голосе нет ``voice``)."""
+        голосе нет ``voice``). Голос реплики в enum — каталог провайдера (``Busy.line_voices``), не каталог ролей:
+        иначе модель не видит голос, который валидатор принимает (#5103)."""
         tools = list(tools)
         offered = kn.with_tool_enum(kn.command_schema("json"), (_tool_name(t) for t in tools))
-        schema = form_schema(kn.with_voices(offered, self._busy().voices))
+        schema = form_schema(kn.with_voices(offered, self._busy().line_voices()))
         request = FieldChannel(schema).build_request(self.mode)
         native = [t for t in tools if _tool_name(t) not in kn.SPEECH_CHANNEL_TOOLS]
         base = settings or LLMSettings()
@@ -352,8 +417,8 @@ class CommandModeLLM(LLMProvider):
         response = without_reasoning(await ask(msgs))
         result = self._judged(response, available)
         if widen and isinstance(result, Invalid):
-            names = widen_for([v.detail for v in result.all if v.reason == "tool_not_available"], self._agent,
-                              sorted(available), self._owners)
+            names = widen_for([v.detail for v in result.all if v.reason == "tool_not_available"]
+                              + unseen_promise_tools(result, available), self._agent, sorted(available), self._owners)
             if names:
                 raise _Widen(names)
         left = {False: kn.COMMAND_RETRIES_MAX, True: kn.SPEECH_COMPACT_TURNS}  # счёт повторов: общий и на длину
@@ -392,7 +457,9 @@ class CommandModeLLM(LLMProvider):
         return fitted
 
     def _judged(self, response: LLMResponse, available: Iterable[str]) -> Result:
-        result = judge(response, available, self._busy(), self._agent)
+        """Проверка ответа (:func:`judge`); поездка вне среза - предложение, а не нарушение (:func:`trip_offer`)."""
+        judged = judge(response, available, self._busy(), self._agent)
+        result = trip_offer(response, judged, available, self._busy(), self._agent, self._owners)
         self._log(log_line(self.name, self.mode, result, verdict(result)))
         return result
 
@@ -418,6 +485,16 @@ class CommandModeLLM(LLMProvider):
         await self._inner.aclose()
 
 
+def unseen_promise_tools(invalid: Invalid, available: Iterable[str]) -> List[str]:
+    """Тулы, которыми модель могла бы сдержать обещание музыки, когда НИ ОДНОГО из них в срезе хода не было
+    (rob_box_project#5485: «врубай токкату Баха» - группа музыки словами не открылась, модель сказала «врубаю»).
+    Обещала то, чего не видела, - то же, что позвала тул вне среза: запрос повторяется с его группой
+    (``widen_for``), а не с подсказкой «позови тул», которого у неё нет. Хоть один был в срезе - пусто: обычный повтор."""
+    seen = set(available)
+    keeps = [tool for v in invalid.all if v.reason == kn.VIOLATION_MUSIC_PROMISE for tool in v.allowed]
+    return [] if seen & set(keeps) else keeps[:1]
+
+
 def wrapper_for(log: Log = _no_log, busy: Callable[[], Busy] = Busy,
                 agent: str = kn.AGENTS[0], owners: Optional[Sequence[str]] = None) -> Callable[[Any], Any]:
     """Обёртка провайдера для ``AgentSpec.wrap_provider``: каждый провайдер цепочки — в режим команд (v2 отвечает
@@ -435,5 +512,5 @@ def wrapper_for(log: Log = _no_log, busy: Callable[[], Busy] = Busy,
 __all__ = [
     "CALL_ID_PREFIX", "COMMAND_LOG_MARK", "COMPACT_LOG_MARK", "CommandModeLLM", "CommandResponse", "EMPTY",
     "for_turn", "judge", "log_line", "mode_note", "model_call", "query_done", "reply_command", "retry_messages",
-    "verdict", "wrapper_for",
+    "trip_offer", "unasked_trips", "verdict", "wrapper_for",
 ]

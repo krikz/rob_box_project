@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Прогон «большая карта здания» в HIL (#4468, шаг 2): картография этажа, маршрут по кабинетам по сохранённой карте,
-# локализация (рестарт стека, случайные старты, похищения), по желанию — голосом. Runbook: docs/runbooks/hil-building.md.
+# Прогон «большая карта здания» в HIL (#4468, шаг 2): съёмка и сохранение карты этажа, маршрут по кабинетам по
+# сохранённой карте, локализация (рестарт стека, случайные старты, похищения), по желанию — голосом.
+# Порядок — решение Шифу 08.12.2026: карту сначала снимают и сохраняют, цели Nav2 — только после этого.
+# Runbook: docs/runbooks/hil-building.md.
 #
 #   BUILDING_OWNER=<первое слово stand.lock> scripts/hil/building/run_building.sh full    prep + hil.sh on + all + off
 #   scripts/hil/building/run_building.sh plan          порядок объезда, старты, похищения, оценка времени (без стенда)
 #   scripts/hil/building/run_building.sh prep          копия частей репо на песочнице (без Depot), CRLF
 #   BUILDING_OWNER=… scripts/hil/building/run_building.sh all    map route loc [voice] report — HIL уже включён
 #   BUILDING_OWNER=… scripts/hil/building/run_building.sh map|route|loc|voice   один блок
-#   scripts/hil/building/run_building.sh stop          остановить рекордер поз и скачать raw (после map|route|loc)
+#   scripts/hil/building/run_building.sh stop          остановить рекордер поз и сервер шагов, скачать raw (после map|route|loc)
 #   scripts/hil/building/run_building.sh report [OUT]  вердикты и анимации по скачанному каталогу
 #
-# Что решает код (rob_box_sim.building_run): порядок целей, старты, похищения и вердикты «доехал / нашёл себя /
-# ложный скачок». Скрипт только исполняет шаги и собирает raw: шаги в контейнере gazebo песочницы
-# (scripts/hil/video/building_step.py через building_remote.sh), рестарт стека — hil.sh restart на Main Pi,
+# Что решает код (rob_box_sim.building_run и building_survey): маршрут съёмки и руление «оператора», порядок целей,
+# старты, похищения и вердикты «съёмка пройдена / карта покрывает точки / доехал / нашёл себя / ложный скачок».
+# Скрипт только исполняет шаги и собирает raw: шаги в контейнере gazebo песочницы
+# (scripts/hil/video/building_step.py через building_remote.sh; по умолчанию — один процесс-сервер на блок, #5317:
+# процесс ROS на каждый шаг задерживал сканы у робота на 0.2–0.75 с), рестарт стека — hil.sh restart на Main Pi,
 # карта и точки в HIL-реестре — тулы start_mapping / finish_mapping / save_waypoint напрямую, мимо LLM
 # (scripts/music/live_check_mcp_call.py, sender harness) на Sound Pi.
 #
@@ -39,10 +43,13 @@ fi
 : "${BUILDING_SEED:=4468}"
 : "${BUILDING_REGISTRY:=1}"            # 1 — карта и точки-кабинеты в HIL-реестре тулами; 0 — без реестра
 : "${BUILDING_MAP_NAME:=здание}"
+: "${BUILDING_MAP_DRIVE:=survey}"      # survey — проезд-съёмка «оператором» через /cmd_vel_web, без целей Nav2;
+                                       # goals — прежний объезд целями Nav2 по ещё не снятой карте (для сравнения)
 : "${BUILDING_RESTART:=rtabmap}"       # что перезапускать как «рестарт стека» (сервисы контура HIL)
 : "${BUILDING_VOICE:=0}"               # 1 — голосовой сценарий (нужен BUILDING_REGISTRY=1 на route)
 : "${BUILDING_VOICE_TARGETS:=dean=Робот, поезжай в деканат.|canteen=Робот, поезжай в столовую.|room_205=Робот, поезжай в аудиторию двести пять.}"
 : "${BUILDING_STEP_TIMEOUT_S:=7200}"   # потолок ожидания одного шага, с стены
+: "${BUILDING_STEP_MODE:=server}"      # server — шаги исполняет один процесс ROS на блок (#5317); process — процесс на шаг
 : "${PY:=python}"
 
 OUT="$BUILDING_OUT"
@@ -50,6 +57,13 @@ D="$BUILDING_SANDBOX_DIR"
 GZ="$HIL_SIM_PREFIX-gazebo"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 LABEL_N=0
+# Метка шага: <прогон>_<запуск>_<номер>_<имя>. Прогон — имя каталога BUILDING_OUT: блоки одного прогона идут
+# отдельными запусками (map, потом route, loc), и номер каждого запуска начинался с 001 — route затирал журналы
+# шагов map. Каталог шагов на песочнице общий для всех прогонов, и fetch уносил чужие журналы прежних прогонов:
+# у них своё sim-время (каждый hil.sh on — с нуля), и отрезки отчёта склеивались. Теперь fetch берёт только свой
+# прогон, а время запуска держит журналы блоков в порядке их запуска.
+RUN_ID=$(basename "$OUT" | tr -c '0-9A-Za-z_.\n-' '_')
+RUN_STAMP=$(date -u +%H%M%S)
 
 log() { printf '[building %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "$OUT/run.log" >&2; }
 die() { printf '❌ %s\n' "$*" | tee -a "$OUT/run.log" >&2; exit 3; }
@@ -61,16 +75,19 @@ pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else pri
 PYSEP=":"
 if command -v cygpath >/dev/null 2>&1; then PYSEP=";"; fi  # Windows-python: разделитель PYTHONPATH — «;»
 br() {  # br <аргументы rob_box_sim.building_run>: план и вердикты считает код
+    # tr: python под Windows печатает CRLF, а read оставляет \r в последнем поле. Курс «-24.5\r» шаг teleport
+    # читал как ключ argparse и падал: три старта из шести блока loc 09.12 прошли без телепорта.
     PYTHONPATH="$(pypath "$REPO_ROOT/src/rob_box_sim")${PYTHONPATH:+$PYSEP$PYTHONPATH}" "$PY" -X utf8 \
-        -m rob_box_sim.building_run "$@"
+        -m rob_box_sim.building_run "$@" | tr -d '\r'
 }
-remote() { rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh $*"; }
+remote() { rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ BUILDING_STEP_MODE=$BUILDING_STEP_MODE bash $D/building_remote.sh $*"; }
 
-# step <метка> <аргументы building_step.py>: шаг в фоне на песочнице (обрыв ssh его не убивает), ждём .rc
+# step <метка> <аргументы building_step.py>: шаг в фоне на песочнице (обрыв ssh его не убивает), ждём .rc.
+# В режиме server шаг — команда серверу шагов в контейнере; SIGINT по таймауту прерывает шаг, сервер живёт дальше.
 step() {
     local label t0=$SECONDS t_end rc
     LABEL_N=$((LABEL_N + 1))
-    label=$(printf '%03d_%s' "$LABEL_N" "$1")
+    label=$(printf '%s_%s_%03d_%s' "$RUN_ID" "$RUN_STAMP" "$LABEL_N" "$1")
     shift
     remote start "$label" "$@" >>"$OUT/run.log" 2>&1 || die "шаг $label не запустился на песочнице"
     t_end=$((SECONDS + BUILDING_STEP_TIMEOUT_S))
@@ -95,7 +112,7 @@ tool() {
     b64=$(printf '%s' "$2" | base64 | tr -d '\n')
     {
         printf '%s TOOL %s %s\n' "$(date -u +%FT%TZ)" "$1" "$2"
-        ssh "${SSH_OPTS[@]}" "$HIL_SOUND_HOST" "docker exec -i voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - $1 $b64 90'" \
+        ssh "${SSH_OPTS[@]}" "$HIL_SOUND_HOST" "docker exec -i voice-assistant /ros_scripts/ros_tool.sh bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - $1 $b64 90'" \
             <"$REPO_ROOT/scripts/music/live_check_mcp_call.py" 2>&1 || echo "TOOL_FAILED $1 rc=$?"
     } >>"$OUT/tools.log"
 }
@@ -105,11 +122,14 @@ restart_stack() {  # restart_stack <метка>: рестарт стека в р
     HIL_RTABMAP_MODE=localization bash "$REPO_ROOT/scripts/hil/hil.sh" restart $BUILDING_RESTART >>"$OUT/restart.log" 2>&1 \
         || log "⚠️  hil.sh restart $BUILDING_RESTART: ошибка (restart.log)"
     mark restart_end "seg=$1"
+    # hil.sh возвращается, когда контейнер запущен, а rtabmap ещё грузит базу. Позу из базы узел привязывает к
+    # первому кадру: поворот шага probe до него остаётся ошибкой курса (l03b 10.12.2026: 24°, маршрут 1/24).
+    step wait_loc wait_loc
 }
 
 fetch() {
     mkdir -p "$OUT"
-    rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh pack" | tar xf - -C "$OUT" \
+    rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh pack $RUN_ID" | tar xf - -C "$OUT" \
         || log "⚠️  не скачан out/building с песочницы"
     if [ -d "$OUT/container" ]; then
         cp -r "$OUT/container/." "$OUT/" && rm -rf "$OUT/container"
@@ -119,7 +139,7 @@ fetch() {
 # ── предусловия ─────────────────────────────────────────────────────────────────────────────
 
 preflight() {  # preflight <ждём режим rtabmap: mapping|localization|any>
-    local d="$OUT/preflight" fmt line world mode
+    local d="$OUT/preflight" fmt line world mode host before remote
     need_loc_metrics
     mkdir -p "$d"
     if [ -f "$STAND_LOCK" ]; then cat "$STAND_LOCK" >"$d/stand_lock.txt"; else : >"$d/stand_lock.txt"; fi
@@ -130,12 +150,13 @@ preflight() {  # preflight <ждём режим rtabmap: mapping|localization|an
         rsh "$HIL_SOUND_HOST" "docker inspect -f '$fmt' voice-assistant 2>&1"
         rsh "$HIL_SANDBOX_HOST" "docker inspect -f '$fmt' $GZ 2>&1"
     } >"$d/inspect.txt" || true
-    {
-        echo "local $(date +%s.%N)"
-        for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
-            echo "$host $(rsh "$host" 'date +%s.%N' || echo nan)"
-        done
-    } >"$d/clock.txt"
+    # Смещение часов лежит между «время платы минус отметка после» и «время платы минус отметка до» вызова ssh
+    # (verdicts.py). С одной отметкой до первого вызова к смещению прибавлялось время всех предыдущих ssh.
+    for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
+        before=$(date +%s.%N)
+        remote=$(rsh "$host" 'date +%s.%N' || echo nan)
+        echo "$host $remote $before $(date +%s.%N)"
+    done >"$d/clock.txt"
     line=$("$PY" -X utf8 "$(pypath "$REPO_ROOT/scripts/hil/checks/verdicts.py")" preflight "$(pypath "$d")" \
         --owner "$BUILDING_OWNER" --need "nav2 twist-mux proximity-guard rtabmap voice-assistant $GZ" || true)
     echo "$line" | tee -a "$OUT/run.log"
@@ -156,13 +177,22 @@ preflight() {  # preflight <ждём режим rtabmap: mapping|localization|an
 
 block_map() {
     local tour
-    tour=$(br tour)
-    log "картография: объезд ($(wc -w <<<"$tour") целей): $tour"
+    case "$BUILDING_MAP_DRIVE" in
+        survey | goals) ;;
+        *) die "BUILDING_MAP_DRIVE='$BUILDING_MAP_DRIVE': нужно survey или goals" ;;
+    esac
     remote maprec_start maprec_map 1
     if [ "$BUILDING_REGISTRY" = 1 ]; then tool start_mapping "{\"map_name\": \"$BUILDING_MAP_NAME\"}"; fi
     seg_start map map
-    # shellcheck disable=SC2086
-    step explore goto $tour
+    if [ "$BUILDING_MAP_DRIVE" = survey ]; then
+        log "картография: проезд-съёмка «оператором» (/cmd_vel_web, без целей Nav2): $(br survey)"
+        step survey survey
+    else
+        tour=$(br tour)
+        log "картография: объезд целями Nav2 ($(wc -w <<<"$tour") целей): $tour"
+        # shellcheck disable=SC2086
+        step explore goto $tour
+    fi
     seg_end map
     if [ "$BUILDING_REGISTRY" = 1 ]; then tool finish_mapping "{\"map_name\": \"$BUILDING_MAP_NAME\"}"; fi
     remote maprec_stop
@@ -172,6 +202,8 @@ block_map() {
     restart_stack restart_after_map
     step probe probe
     seg_end restart_after_map
+    # карта из сохранённой базы, как её отдаёт rtabmap после перезапуска: её судит вердикт map_cover
+    step mapshot mapshot saved_map
     rsh "$HIL_MAIN_HOST" "ls -l --time-style=+%FT%T \$(sed -n 's/.* maps=\\([^ ]*\\).*/\\1/p' $HIL_LOCK)" >"$OUT/map_files.txt" 2>&1 || true
     fetch
 }
@@ -271,6 +303,7 @@ cmd_all() {
     block_loc
     block_voice
     remote maprec_stop
+    remote server_down
     fetch
     block_report
 }
@@ -296,7 +329,7 @@ case "${1:-}" in
     route) preflight localization; block_route ;;
     loc) preflight localization; block_loc ;;
     voice) preflight localization; BUILDING_VOICE=1 block_voice ;;
-    stop) remote maprec_stop; fetch ;;
+    stop) remote maprec_stop; remote server_down; fetch ;;
     report) block_report "${2:-$OUT}" ;;
     *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

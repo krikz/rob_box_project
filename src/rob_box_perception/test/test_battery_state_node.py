@@ -3,7 +3,8 @@
 Как и test_context_aggregator.py, ставит минимальные стабы ``rclpy`` /
 ``control_msgs`` / ``sensor_msgs`` (conftest откатывает их после сбора),
 поэтому гоняется обычным ``pytest`` без ROS 2. Реальный rclpy-запуск узла
-здесь НЕ проверяется - только логика on_joint_states / publish_state.
+здесь НЕ проверяется - только логика on_joint_states / publish_state и то,
+что подписка на 50 Гц поток стоит за воротами (#5301).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ class _FakeNode:
         self._params = {}
         self.publishers = {}
         self.subs = {}
+        self.sub_options = {}
         self.timers = []
 
     def get_logger(self):
@@ -34,8 +36,9 @@ class _FakeNode:
     def get_parameter(self, name):
         return SimpleNamespace(value=self._params.get(name))
 
-    def create_subscription(self, msg_type, topic, callback, qos):
+    def create_subscription(self, msg_type, topic, callback, qos, callback_group=None):
         self.subs[topic] = callback
+        self.sub_options[topic] = (qos, callback_group)
 
     def create_publisher(self, msg_type, topic, depth):
         pub = MagicMock()
@@ -72,9 +75,17 @@ def _module(name, **attrs):
     return mod
 
 
+class _CallbackGroup:
+    """База групп обратных вызовов rclpy: узлу от неё нужен только ``add_entity``."""
+
+    def __init__(self):
+        self.entities = set()
+
+
 _noop = lambda *a, **k: None  # noqa: E731
 _module('rclpy', init=_noop, shutdown=_noop, spin=_noop)
 _module('rclpy.node', Node=_FakeNode)
+_module('rclpy.callback_groups', CallbackGroup=_CallbackGroup)
 _module('control_msgs')
 _module('control_msgs.msg', DynamicJointState=type('DynamicJointState', (), {}))
 _module('sensor_msgs')
@@ -109,6 +120,55 @@ def test_wiring(node):
     assert '/dynamic_joint_states' in node.subs
     assert '/battery_state' in node.publishers
     assert node.timers and node.timers[0][0] == pytest.approx(0.5)
+
+
+def _take_one(node, msg):
+    """Исполнитель rclpy: берёт сообщение, только если ворота пускают. True - узел разбудили."""
+    _, gate = node.sub_options['/dynamic_joint_states']
+    if not (gate.can_execute(None) and gate.beginning_execution(None)):
+        return False
+    node.on_joint_states(msg)
+    gate.ending_execution(None)
+    return True
+
+
+def test_fast_topic_is_behind_a_gate_with_a_queue_of_one(node):
+    """#5301: 50 Гц поток не будит узел на каждое сообщение; в очереди - только свежее."""
+    depth, gate = node.sub_options['/dynamic_joint_states']
+    assert depth == 1
+    assert isinstance(gate, _CallbackGroup)
+    assert gate is node._joint_states_gate
+
+
+def test_first_sample_is_taken_without_waiting_for_a_publish(node):
+    """Ворота открыты со старта: первая публикация уже с напряжением."""
+    assert _take_one(node, _joint_state([('battery', [('voltage', 41.0)])])) is True
+    node.publish_state()
+    assert _last(node).present is True and _last(node).voltage == 41.0
+
+
+def test_one_sample_per_publish(node):
+    """Между публикациями поток 50 Гц узел не будит; каждая публикация пускает одно сообщение."""
+    stream = [_joint_state([('battery', [('voltage', 40.0 + 0.01 * i)])]) for i in range(100)]
+    taken = sum(_take_one(node, msg) for msg in stream[:25])
+    assert taken == 1
+    node.publish_state()
+    taken = sum(_take_one(node, msg) for msg in stream[25:50])
+    assert taken == 1
+    node.publish_state()
+    assert _last(node).voltage == pytest.approx(40.25)
+
+
+def test_no_messages_keeps_the_gate_open_and_ages_into_not_present(node):
+    """Поток встал: ворота ждут открытыми, а замер стареет до present=False, как раньше."""
+    assert _take_one(node, _joint_state([('battery', [('voltage', 41.0)])])) is True
+    for _ in range(11):
+        node.clock['t'] += 0.5
+        node.publish_state()
+    assert _last(node).present is False
+    assert _take_one(node, _joint_state([('battery', [('voltage', 36.0)])])) is True
+    node.publish_state()
+    assert _last(node).present is True and _last(node).voltage == 36.0
 
 
 def test_publishes_voltage_and_fraction_when_fresh(node):

@@ -5,6 +5,8 @@ HIL 04.11 21:45 (raw в #4344): поездка 35,7 с - через 10,0 с тр
 (raw в #3789): ``stop_navigation`` без активной цели - тул ответил ``no_active_goal``, робот сказал «Приехал.».
 
 Время в тестах исполнителя сжато (:data:`SCALE`): сроки класса и транспорта - те же, что в проде, умноженные на SCALE.
+Поездка к цели дольше окна старта закрывает ожидание хода обещанием (rob_box_project#5632): её итог здесь - поздний
+исход (``on_late``), фраза кода строится по нему же.
 """
 
 import asyncio
@@ -34,7 +36,9 @@ CANCELED = {"outcome": "canceled", "reason": "canceled", "target": "хилтес
 
 def _drive(tool, takes_s, status, data, transport_s=None):
     """Ход с одним тулом движения: транспорт ждёт итог ``transport_s`` (по умолчанию - :func:`transport_timeouts`),
-    тул отвечает через ``takes_s``; всё время умножено на :data:`SCALE`. Итог - фраза кода по результату хода."""
+    тул отвечает через ``takes_s``; всё время умножено на :data:`SCALE`. Итог - фраза кода по результату: хода, а у
+    поездки, что закрыла ход обещанием, - по её позднему исходу."""
+    late = []
 
     async def send(request: ActionRequest):
         wait = transport_s if transport_s is not None else transport_timeouts()[request.tool] / SCALE
@@ -45,14 +49,22 @@ def _drive(tool, takes_s, status, data, transport_s=None):
         await asyncio.sleep(takes_s * SCALE)
         ex.on_event(OwnerEvent(request.turn_id, status, data.get("reason"), {**dict(request.args), **data}))
 
-    ex = Executor(send)
-    [res] = asyncio.run(ex.run([ToolCall(tool, {"waypoint": "хилтест"})], SNAP, "t4344"))
+    async def outcome():
+        [res] = await ex.run([ToolCall(tool, {"waypoint": "хилтест"})], SNAP, "t4344")
+        while res.status == "pending" and not late:  # обещание поездки: итог придёт поздним исходом
+            await asyncio.sleep(SCALE)
+        return late[0] if late else res
+
+    ex = Executor(send, on_late=late.append)
+    res = asyncio.run(outcome())
     return res, respond.phrase_from_result(res).text
 
 
 @pytest.fixture
 def scaled(monkeypatch):
     monkeypatch.setattr(execute, "deadline_s", lambda cls: _REAL_DEADLINE(cls) * SCALE)
+    monkeypatch.setattr(kn, "TRIP_START_WINDOW_S", kn.TRIP_START_WINDOW_S * SCALE)
+    monkeypatch.setattr(kn, "TRIP_WAIT_S", kn.TRIP_WAIT_S * SCALE)
 
 
 def test_old_ten_second_transport_reproduces_the_hil_lie(scaled):
@@ -86,8 +98,14 @@ def test_trip_canceled_after_ten_seconds_says_canceled(scaled):
 
 def test_no_outcome_within_class_deadline_is_honest_timeout_not_cannot_go(scaled):
     """Тул молчит дольше срока класса (120 с): честное «время вышло», а не «Не могу поехать.»."""
-    res, text = _drive("navigate_to_waypoint", 300.0, "done", ARRIVED)
+    res, text = _drive("move_direction", 300.0, "done", {"outcome": "succeeded"})
     assert (res.status, text) == ("timeout", "Не доехал — время вышло.")
+
+
+def test_trip_longer_than_the_class_deadline_still_arrives(scaled):
+    """Поездка 300 с (rob_box_project#5632): срок класса её больше не рвёт - итог «Приехал на точку …»."""
+    res, text = _drive("navigate_to_waypoint", 300.0, "done", ARRIVED)
+    assert (res.status, text) == ("done", "Приехал на точку хилтест.")
 
 
 def test_transport_waits_at_least_the_class_deadline_for_every_tool_with_one():

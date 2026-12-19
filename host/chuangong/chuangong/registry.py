@@ -93,6 +93,18 @@ class Registry:
         except ValueError as exc:
             raise RegistryError(f"манифест {repo}:{ref}: не JSON") from exc
 
+    def manifest_exists(self, repo: str, ref: str) -> bool:
+        """Лежит ли манифест в реестре. 404 — нет; любой другой ответ, кроме 200, — RegistryError.
+
+        HEAD: тело не качается. Этим пульт проверяет, что образы релиза не вычищены из реестра (#4375).
+        """
+        resp = self._open("HEAD", self._url(repo, "manifests", ref), {"Accept": MANIFEST_ACCEPT})
+        if resp.status == 200:
+            return True
+        if resp.status == 404:
+            return False
+        raise RegistryError(f"манифест {repo}:{ref}: HTTP {resp.status}")
+
     def platform_manifest(self, repo: str, ref: str, arch: str = "arm64") -> dict[str, Any]:
         """Манифест образа под архитектуру (раскрывает index/manifest list)."""
         _, m = self.get_manifest(repo, ref)

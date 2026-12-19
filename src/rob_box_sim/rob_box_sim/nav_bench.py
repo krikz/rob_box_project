@@ -37,6 +37,7 @@ import yaml
 from rob_box_sim import map_check
 from rob_box_sim.geometry2d import Pose2D
 from rob_box_sim.nav_metrics import GoalRecord, goal_metrics, summary_markdown
+from rob_box_sim.ros_exit import shutdown_rclpy
 from rob_box_sim.world_sdf import load_world_boxes
 
 DEFAULT_SCENARIOS = "/ws/install/rob_box_sim/share/rob_box_sim/scenarios/baseline.yaml"
@@ -361,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     })
     print("\n" + summary_markdown(rows), flush=True)
     nav.destroy_node()
-    rclpy.shutdown()
+    shutdown_rclpy(rclpy)
     return 0
 
 

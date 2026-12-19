@@ -1,10 +1,27 @@
 # Vision Pi (10.1.1.21) — пошаговое восстановление после «No route to host / ARP FAILED»
 
+> **Сеть с 10.12.2026 (#4375, #5411).** Сборочная машина katana и машина оператора стоят в сети площадки
+> `192.168.2.0/24`. Робот стоит за своим роутером (`192.168.2.121`). Адреса `10.1.1.x` из сети площадки не видны.
+> Машины builder `10.1.1.156` в этой схеме нет.
+>
+> - Команды, которые обращаются к адресам `10.1.1.x` (`ping`, `ip neigh`, `arp`), выполняйте **на другой плате робота**.
+> - Вход на платы с katana — через пробросы портов на роутере робота (`docs/runbooks/katana-address-move.md`, §9.1):
+>   Main Pi — `ssh -p 2220 ros2@192.168.2.121`, Vision Pi — порт `2221`, Sound Pi — порт `2222`.
+> - Проброс `2221` ведёт на **проводной** адрес Vision Pi (`10.1.1.11`). Если вход по нему работает, плата жива,
+>   а отказал только её Wi-Fi (`10.1.1.21`).
+> - **`ping 10.1.1.21` с другой платы не проверяет Wi-Fi.** Обе сетевые карты Vision Pi стоят в одной подсети,
+>   и на запрос по адресу Wi-Fi отвечает проводная карта, пока подключён кабель. Замер 10.12.2026 с Main Pi:
+>   `ip neigh show 10.1.1.21` → `dev eth0 lladdr 2c:cf:67:84:ca:95`. Это MAC карты `eth0` Vision Pi; у `wlan0` —
+>   `2c:cf:67:84:ca:96`. Состояние Wi-Fi смотрите на самой плате: `ip -br addr show wlan0`.
+> - Что раннер видит в сети целиком, показывает workflow `L-Diagnose Runner Network`.
+>
+> Шаги 1–4 и 6 (индикаторы, питание, проверка на самой плате) от сети не зависят и остались прежними.
+
 > **Назначение**: операционный runbook для on-call инженера, который **физически
 > подходит** к Vision Pi, когда ночной тик и/или e2e-процесс подтвердили, что
 > хост 10.1.1.21 недоступен по WiFi (`ping` 100% loss, `ip neigh` = `FAILED`
-> или `<incomplete>`), а сеть ROS2 при этом жива (Main Pi `10.1.1.10/20`,
-> host builder `10.1.1.156`, ROS2-Katana `10.1.1.249` — все отвечают).
+> или `<incomplete>`), а сеть ROS2 при этом жива (Main Pi `10.1.1.10/20`
+> и Sound Pi `10.1.1.12/22` отвечают).
 >
 > **Контекст инцидента, который инициировал этот runbook**:
 > issue #2648 (2026-09-16, ночной тик, `priority:high`). Vision Pi
@@ -21,12 +38,12 @@
 ## TL;DR
 
 ```text
-1. (опц.) с builder/249: arp/ping/tail-логи — собрать удалённый baseline.
+1. (опц.) с Main Pi: arp/ping — собрать удалённый baseline.
 2. Подойти к Vision Pi. Безопасно снять питание.
 3. Пауза 30 с (конденсаторы, watchdog reset).
 4. Включить питание. Ждать ~60 с (boot + NetworkManager + ROS2).
 5. С самого Pi: scripts/vision_pi_healthcheck.sh --local.
-6. С builder: arp/ping/ssh — подтвердить, что Pi вернулся.
+6. С Main Pi и с katana: arp/ping/ssh — подтвердить, что Pi вернулся.
 7. Если Pi не отвечает > 5 мин — диагностика SD/swap/журнала.
 8. Если WiFi не поднимается — fallback на ethernet (eth0=10.1.1.11).
 9. Если > 10 мин без прогресса — ЭСККАЛАЦИЯ Шифу (правило ниже).
@@ -50,20 +67,22 @@
 ## Шаг 0 — Удалённый baseline (опционально, до подхода)
 
 > Цель: зафиксировать «до», чтобы потом корректно подтвердить «после».
-> Делается с builder (`10.1.1.156`) или с ROS2-Katana (`10.1.1.249`).
+> Делается с Main Pi (вход с katana: `ssh -p 2220 ros2@192.168.2.121`).
 > **Не пытаться** чинить удалённо (правило 13.08).
 
 ```bash
-# Хост: builder (156) или 249
-HOST=156
-TARGET=10.1.1.21
+# Хост: Main Pi. Команды смотрят на оба адреса Vision Pi: Wi-Fi и кабель.
+HOST=main
+for TARGET in 10.1.1.21 10.1.1.11; do
+  echo "== ${TARGET}: ping ==";     ping -c 5 -W 2 "${TARGET}" || true
+  echo "== ${TARGET}: ip neigh =="; ip neigh show "${TARGET}" || true
+done
+```
 
-echo "== arp ==";   arp -n | grep -E "${TARGET//./\\.}" || true
-echo "== ping ==";  ping -c 5 -W 2 "${TARGET}" || true
-echo "== ip neigh =="; ip neigh show "${TARGET}" || true
-echo "== iw station =="; iw dev wlp1s0 station dump 2>/dev/null | grep -E "${TARGET//./\\.}|SSID" || true
-echo "== orchestrator tail =="
-tail -n 80 /var/log/e2e-orchestrator.log 2>/dev/null | grep -E "${TARGET}|vision-pi" || true
+С katana проверьте проброс на проводной адрес платы:
+
+```bash
+timeout 5 bash -c '</dev/tcp/192.168.2.121/2221' && echo "порт 2221 открыт" || echo "порт 2221 не отвечает"
 ```
 
 Сохранить вывод в `/tmp/vision-pi-baseline-${HOST}-$(date -u +%FT%H%MZ).log`
@@ -183,14 +202,16 @@ ssh ros2@10.1.1.21 'bash -s' < scripts/vision_pi_healthcheck.sh --local
 независимых машин (это тот же baseline, что и в issue #2648):
 
 ```bash
-# С builder
+# С Main Pi (вход с katana: ssh -p 2220 ros2@192.168.2.121)
 ping -c 3 -W 2 10.1.1.21
 ip neigh show 10.1.1.21 | grep -v FAILED
-ssh -o ConnectTimeout=5 ros2@10.1.1.21 'echo OK; uname -a'
 
-# С ROS2-Katana (249)
-ssh builder@10.1.1.249 'ping -c 3 -W 2 10.1.1.21; ip neigh show 10.1.1.21'
+# С katana: вход на сам Vision Pi через проброс (проводной адрес платы)
+ssh -p 2221 -o ConnectTimeout=5 ros2@192.168.2.121 'echo OK; uname -a; ip -br addr show wlan0'
 ```
+
+В выводе второй команды ожидайте `wlan0 UP 10.1.1.21/24`: Wi-Fi платы поднялся. Ответ на `ping 10.1.1.21`
+этого не доказывает: он идёт по кабелю (см. блок про сеть в начале).
 
 Если все три зелёные — Vision Pi в строю. Закрыть issue #2648
 (комментарий со ссылкой на этот runbook + raw-вывод Шага 0 + Шага 5).
@@ -271,18 +292,18 @@ backlog; **не** лезть сюда без согласования с Шиф�
 
 ---
 
-## Шесть параллельных команд с builder (156)
+## Пять команд после восстановления
 
 Эти команды нужны **сразу** после того как Pi начнёт отвечать, чтобы
 быстро подтвердить, что восстановление полное (не только Pi жив, но и
-все зависимые сервисы):
+все зависимые сервисы). Первые четыре — на Main Pi (вход с katana:
+`ssh -p 2220 ros2@192.168.2.121`), пятая — с katana:
 
 ```bash
-HOST=builder
 TARGET=10.1.1.21
 
-echo "== 1. arp (было FAILED) =="
-arp -n | grep -E "${TARGET//./\\.}" || ip neigh show "${TARGET}"
+echo "== 1. сосед (было FAILED) =="
+ip neigh show "${TARGET}"
 
 echo "== 2. ping 5x =="
 ping -c 5 -W 2 "${TARGET}"
@@ -290,18 +311,21 @@ ping -c 5 -W 2 "${TARGET}"
 echo "== 3. ping роутер (10.1.1.1) =="
 ping -c 3 -W 2 10.1.1.1
 
-echo "== 4. ping Main Pi (10.1.1.20) — sanity что WiFi общий живой =="
-ping -c 3 -W 2 10.1.1.20
-
-echo "== 5. ssh на Pi, проверка docker =="
-ssh ros2@10.1.1.21 'docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "voice-assistant|hailort|zenoh|oak-d"'
-
-echo "== 6. orchestrator tail (последний ночной тик) =="
-tail -n 50 /var/log/e2e-orchestrator.log 2>/dev/null | grep -iE 'vision-pi|10\.1\.1\.21' || true
+echo "== 4. ping Sound Pi (10.1.1.22) — sanity что WiFi общий живой =="
+ping -c 3 -W 2 10.1.1.22
 ```
 
-Если все шесть зелёные → Vision Pi в строю, ночной тик можно перезапустить
-вручную (`/var/log/e2e-orchestrator.log` будет видно, что подвисло).
+```bash
+echo "== 5. с katana: ssh на Vision Pi через проброс, проверка docker =="
+ssh -p 2221 ros2@192.168.2.121 'docker ps --format "table {{.Names}}\t{{.Status}}"'
+```
+
+В пятой команде ожидайте девять контейнеров Vision Pi (замер 10.12.2026), слов `unhealthy` и `Restarting` нет.
+Под стендом HIL (на Main Pi есть `/tmp/hil.lock`) контейнеров пять: `oak-d`, `ceiling-camera`, `vision-hailo`
+и `vision-face` стенд останавливает сам. Это не отказ.
+Голосового стека на Vision Pi нет с 19.10.2026: он на Sound Pi (ADR-0159).
+
+Если все пять зелёные → Vision Pi в строю.
 
 ---
 

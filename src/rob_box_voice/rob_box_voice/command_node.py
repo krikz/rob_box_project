@@ -6,7 +6,7 @@ CommandNode - распознавание голосовых команд для 
 Action Clients: NavigateToPose, FollowPath
 
 Реплики сам не читает и не разбирает (ADR-0150 PR-5 #3694): адресацию, тишину и Tier-1 решает
-dialogue_node, сюда приходит только команда движения/статуса после допуска (``stop_motion``, ``move``…).
+dialog_node, сюда приходит только команда движения/статуса после допуска (``stop_motion``, ``move``…).
 
 The in-process cancel bridge that used to live here was removed by
 ADR-0086 (2026-09-09). ``handle_stop()`` cancels Nav2 goals via
@@ -17,6 +17,7 @@ ADR-0086 (2026-09-09). ``handle_stop()`` cancels Nav2 goals via
 from typing import Optional, Dict, List
 
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
 from rob_box_dialog_msgs.msg import Intent
@@ -373,7 +374,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == '__main__':

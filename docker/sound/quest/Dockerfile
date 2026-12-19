@@ -6,8 +6,9 @@
 #   - Stage 1.5: caddy:2-alpine даёт бинарь caddy (~45 MB, offline-safe).
 #   - Stage 2 (runtime): rob_box_base:ros2-zenoh-humble + apt ros-* пакеты
 #     (ament_cmake/rosidl/audio_common_msgs/std/sensor/geometry/nav-msgs)
-#     + pip aiohttp/msgpack/opencv-python-headless + colcon build
-#     rob_box_supervisor_msgs + rob_box_core + rob_box_quest.
+#     + pip aiohttp/msgpack/opencv-python-headless + pip ядро диалога
+#     rob-box-dialog-core по пину (rob_box_core, #4932) + colcon build
+#     rob_box_supervisor + rob_box_quest.
 #
 # ARCH-quest (#2278): ранее наследовались от voice-assistant-humble-...
 # (RUNTIME_IMAGE). Это тянуло ~10 GB pytorch/Renardo/vosk в образ,
@@ -184,6 +185,18 @@ RUN pip3 install --break-system-packages --no-cache-dir --retries 5 --timeout 30
       "msgpack>=1.0.0" \
       "opencv-python-headless>=4.8.0"
 
+# Ядро диалога из публичного пакета (ADR-0167 Ш3, #4932 шаг 2): rob_box_core ставится pip'ом по тегу — тем же, что у
+# voice-assistant и telegram-bot (равенство пинов сверяет tests/unit/docker/test_dialog_core_pin_agreement.py), — а не
+# colcon'ом из копии src/rob_box_core. Модули ложатся в site-packages; quest_node и кодек супервизора берут оттуда
+# bridge_protocol, speech_segmentation, speech_client, voice_state, avatar_command, speaker_wire. Подъём пина — одной
+# строкой во всех Dockerfile сразу; кеш слоя сбрасывает сама смена строки.
+#
+# apt python3-pip базы ros2-zenoh (Ubuntu 22.04) — pip 22.0.2: имя из PEP 621-метаданных ядра он не читает и
+# отбрасывает direct-URL («metadata has 'unknown'», #4940). Как в telegram-bot — сначала свежий pip, отдельным слоем.
+RUN pip3 install --no-cache-dir --upgrade pip
+RUN pip3 install --no-cache-dir \
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.175"
+
 # IDL-пакеты rob_box_supervisor_msgs и rob_box_dialog_msgs — готовые из общего
 # образа msgs (stage `msgs` в шапке), а не компиляцией здесь. Нужны оба:
 # #2089 — quest_node импортирует ExecuteCommand/Command, без них restart loop;
@@ -209,25 +222,12 @@ WORKDIR /ws
 RUN mkdir -p \
       src/rob_box_supervisor_msgs \
       src/rob_box_dialog_msgs \
-      src/rob_box_core \
+      src/rob_box_supervisor \
       src/rob_box_quest
 
-# Issue #2081 (регрессия quest: ModuleNotFoundError rob_box_core.avatar_command):
-# --packages-select был только rob_box_quest → rob_box_core брался из
-# закешированного слоя базового voice-assistant image. Когда avatar_command.py
-# добавили в rob_box_core, voice-assistant пересобрали ПОЗЖЕ quest → quest
-# унаследовал старый rob_box_core без avatar_command.py → restart loop на
-# /ws/install/rob_box_core/lib/.../avatar_command.py.
-#
-# Лечение:
-#   1) COPY src/rob_box_core/* в /ws/src/rob_box_core/* (согласовано с
-#      voice-assistant/Dockerfile шаги 1+3+8) — инвалидирует кеш слоя
-#      при изменениях в rob_box_core.
-#   2) colcon build теперь собирает rob_box_core + rob_box_quest.
-#
-# rob_box_core — лёгкий pure-Python (нет torch/Renardo), его пересборка
-# в quest image НЕ инвалидирует тяжёлый кеш pytorch (тот остался в
-# voice-assistant, а не в нашей базе).
+# Issue #2081 (регрессия quest: ModuleNotFoundError rob_box_core.avatar_command): rob_box_core брался из
+# закешированного слоя чужого образа и отставал от кода. С #4932 ядро — пакет пина (pip выше), тот же тег, что у
+# voice-assistant: копии src/rob_box_core в образе нет, и отстать ей не от чего.
 #
 # Issue #2089 (регрессия quest restart loop v2: ModuleNotFoundError
 # rob_box_supervisor_msgs): rob_box_quest.quest_node импортирует
@@ -246,38 +246,38 @@ COPY src/rob_box_quest/package.xml /ws/src/rob_box_quest/
 COPY src/rob_box_quest/setup.py   /ws/src/rob_box_quest/
 COPY src/rob_box_quest/setup.cfg  /ws/src/rob_box_quest/
 
-# Issue #2081: rob_box_core package.xml/setup.py тоже нужны на этом слое,
-# чтобы следующий COPY ресурсов нашёл директорию и setup.py.
-COPY src/rob_box_core/package.xml /ws/src/rob_box_core/
-COPY src/rob_box_core/setup.py   /ws/src/rob_box_core/
-# Issue #2250: rob_box_core/setup.py data_files включает config/speech_segmentation.yaml
-# (issue #2199, PR #2211 voice-vr 14). Без COPY всей директории setup.py падает
-# при install с "error: can't copy 'config/speech_segmentation.yaml': doesn't exist".
-# Копируем директорию целиком (glob-стиль), а не конкретный файл — иначе любое
-# новое config/* сломает билд тем же путём (issue #2250, ретро #2211).
-COPY src/rob_box_core/config /ws/src/rob_box_core/config
+# Issue #5559: quest_node читает /avatar/state кодеком супервизора
+#   from rob_box_supervisor.core.state import payload_from_ros_string, unpack
+# (единственный кодек, AV-14). Пакета в образе не было: импорт стоял внутри
+# try/except с журналом уровня DEBUG, состояние молча отбрасывалось, и шлем не
+# получал ни режима, ни владельцев руля и голоса — панель режимов была
+# заблокирована. Пакет — чистый Python (кодек тянет только msgpack, он в базе).
+# Паттерн COPY — как в docker/sound/telegram_bot/Dockerfile (#5053).
+COPY src/rob_box_supervisor/package.xml /ws/src/rob_box_supervisor/
+COPY src/rob_box_supervisor/setup.py   /ws/src/rob_box_supervisor/
+COPY src/rob_box_supervisor/setup.cfg  /ws/src/rob_box_supervisor/
+COPY src/rob_box_supervisor/resource   /ws/src/rob_box_supervisor/resource
 
 # Шаг 2: ament_index marker. setup.py ищет ФАЙЛ 'resource/<package_name>'
 # (data_files copy), не директорию (raw-evidence #32900725289 step:25:
 # error: can't copy 'resource/rob_box_quest': doesn't exist or not a regular file).
 # Образец — src/rob_box_supervisor/resource/rob_box_supervisor (0 байт).
 COPY src/rob_box_quest/resource/rob_box_quest /ws/src/rob_box_quest/resource/rob_box_quest
-COPY src/rob_box_core/resource/rob_box_core   /ws/src/rob_box_core/resource/rob_box_core
 
 # Шаг 3: исходный код Python (самый горячий слой, последний)
 COPY src/rob_box_quest/rob_box_quest /ws/src/rob_box_quest/rob_box_quest
-# Issue #2081: rob_box_core — иначе avatar_command.py не попадёт в образ.
-COPY src/rob_box_core/rob_box_core /ws/src/rob_box_core/rob_box_core
+# Issue #5559: кодек /avatar/state.
+COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_box_supervisor
 
-# Шаг 4: сборка rob_box_core + rob_box_quest. IDL-пакеты лежат в
-# /ws/install (Шаг 0), но не в src — окружение для них даёт source.
+# Шаг 4: сборка rob_box_supervisor + rob_box_quest. IDL-пакеты лежат в /ws/install (Шаг 0), но не в src —
+# окружение для них даёт source; ядро (rob_box_core) — пакет пина в site-packages, colcon его не собирает.
 # ARCH-quest (#2278): лёгкая сборка поверх ros2-zenoh (~250 MB base), без
 # тяжёлого pytorch/renardo/vosk-слоя — только pure-Python, ~30-60 сек.
 # WORKDIR=/ws обязателен — colcon ищет пакеты в $PWD/src.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && . /ws/install/setup.sh \
  && colcon build \
-        --packages-select rob_box_core rob_box_quest \
+        --packages-select rob_box_supervisor rob_box_quest \
         --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 # Caddyfile + entry-script

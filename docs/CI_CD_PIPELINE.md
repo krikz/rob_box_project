@@ -4,7 +4,7 @@
 
 ## Документация
 
-- **[Deployment Workflow Guide](DEPLOYMENT_WORKFLOW.md)** - Подробное руководство по automated deployment
+- **[Deployment Workflow Guide](deployment/DEPLOYMENT_WORKFLOW.md)** - Подробное руководство по automated deployment
 - Этот документ - Overview CI/CD системы
 
 ## Архитектура Pipeline
@@ -218,7 +218,7 @@ push:
 
 **Inputs:**
 - `branch` (string, required) - ветка для сборки (например, `main`, `develop`, `feature/xyz`)
-- `pi_type` (choice, required) - тип Pi: `main`, `vision`, или `base`
+- `pi_type` (choice, required) - тип Pi: `main`, `sound`, `vision` или `base`
 - `service` (string, required) - название сервиса для сборки
 - `push_to_registry` (boolean, default: `true`) - публиковать ли в локальный registry
 - `create_issue_on_failure` (boolean, default: `true`) - создавать GitHub issue при ошибке сборки
@@ -257,6 +257,12 @@ Base images:
 - Идеально для итеративной разработки и быстрого тестирования изменений
 - Экономит время: сборка одного сервиса занимает 1-5 минут вместо 30-60 минут для всех сервисов
 - Автоматически создает GitHub issue при ошибке сборки с детальной информацией
+- При `push_to_registry: true` закрепляет собранный образ: кладёт в реестр тег `<docker_tag>-<sha>` и коммитит его
+  в `docker/*/.image-versions.<docker_tag>` той ветки, из которой шла сборка (`ci: <образ> SHA tag → <тег>`).
+  Следующий деплой ставит именно этот образ. Имя поля берётся из `docker/build-manifest.yaml`; базовые образы и
+  сервисы без поля (`image_versions: false`) в `.image-versions` не пишутся. До #5264 этот шаг не выполнялся,
+  и одиночная сборка до робота не доезжала
+- Запускать с `--ref` той же ветки, что и вход `branch`: тег называется по коммиту запуска
 
 **Пример использования:**
 1. Открыть GitHub Actions в репозитории
@@ -300,7 +306,7 @@ Base images:
 - Критические ошибки → @krikz (label: `bug`, `critical`, `deployment`)
 - Предупреждения → @krikz (label: `bug`, `deployment`)
 
-**Подробная документация:** См. [DEPLOYMENT_WORKFLOW.md](DEPLOYMENT_WORKFLOW.md)
+**Подробная документация:** См. [DEPLOYMENT_WORKFLOW.md](deployment/DEPLOYMENT_WORKFLOW.md)
 
 ## Docker Image Tags
 
@@ -668,12 +674,24 @@ make audit                             # G-Architecture Audit (статичес�
 make ci WF="G-Run Tests" JOB=unit-tests
 make lint CI_FLAGS="-j python-lint --step 'CC-budget'"
 make lint CI_FLAGS="--with-install"    # выполнить и шаги Install … (по умолчанию SKIP)
+make lint CI_FLAGS="-j unit-tree-tests"                        # каталог tests/unit: четыре доли подряд
+make lint CI_FLAGS="-j unit-tree-tests --step 'доля 2 из 4'"   # одна доля каталога
 ```
 
 Раннер печатает по каждому шагу PASS / FAIL / WARN (continue-on-error) / SKIP.
 SKIP — это не «прошло»: `uses:`-шаги, шаги с `${{ }}` и `Install …` не
 выполняются и так и помечаются. Self-hosted job'ы (сборка, деплой, робот)
 раннер не трогает — для сборки есть `build.py`.
+
+Job со `strategy.matrix` раннер исполняет по разу на каждое сочетание значений, по очереди:
+`${{ matrix.<ключ> }}` в имени, `env:` и теле шага заменяется значением, сочетание названо в итоге
+(`unit-tree-tests[shard=2]`). В CI такие job'ы идут разом, локально — подряд. Матрицу с `include`,
+`exclude` или из выражения раннер не разворачивает: её шаги остаются SKIP.
+
+Каталог `tests/unit` в CI идёт четырьмя долями (`pytest tests/unit --shard K/4`, ключ даёт
+`tests/unit/conftest.py`). Целиком, без долей: `python -m pytest tests/unit -o addopts=""`.
+Доля файла считается от его пути; по времени доли выравнивает добавка `SHARD_SALT` в том же файле.
+Подобрать её заново по журналам заданий долей: `python scripts/ci/unit_shard_balance.py <id заданий>`.
 
 `act` по-прежнему можно запускать для проверки логики workflow (общий `.actrc`
 удалён по ADR-0166: он ссылался на несуществующий workflow), но для повседневной

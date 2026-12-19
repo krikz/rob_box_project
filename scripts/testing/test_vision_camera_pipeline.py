@@ -29,6 +29,9 @@ def main() -> int:
     assert color_params["i_output_isp"] is True
     assert color_params["i_isp_num"] == 2
     assert color_params["i_isp_den"] == 3
+    # #5729: фокус зафиксирован — автофокус в темноте перенастраивается раз в ~105 с и ломает позу метки.
+    assert color_params["r_set_man_focus"] is True
+    assert 0 <= color_params["r_focus"] <= 255
 
     print("Vision camera pipeline configuration is valid.")
     return 0

@@ -4,25 +4,25 @@ name: "G: Bridge Protocol TS Drift"
 # (``rob_box_core.bridge_protocol``) and the TS mirror
 # (``webxr_client/src/wire/protocol_generated.ts``).
 #
+# #4932 (ядро диалога — пакетом по пину, копию src/rob_box_core из монорепо убирают): каталог и YAML сегментации —
+# из пакета rob-box-dialog-core по тегу из docker/sound/voice_assistant/Dockerfile, как у робота. Смена пина
+# запускает сверку: зеркало перегенерируют в том же PR. Тест самого каталога (test_bridge_protocol.py) идёт в CI
+# ядра (krikz/rob_box_dialog_core), здесь его нет.
+#
 # Why a separate workflow:
 #   * ``G-Run Tests.yml`` boots ROS 2 + colcon to test ROS-side packages.
 #     The drift check is a pure-Python import (it loads
 #     ``bridge_protocol``, which has no ROS2 deps) — running it through
 #     colcon would add ~3-5 min of overhead per CI run for no signal gain.
-#   * The same matrix (``pytest src/rob_box_core/test``) is run by
-#     ``G-Run Tests.yml`` anyway, so we don't need a separate Python
-#     install — the workflow only needs the drift detector itself.
 #   * Path filter keeps PRs that don't touch the wire contract (UI,
 #     tests, refactors) fast.
 #
 # What we actually verify:
 #   1. ``tools/gen_bridge_protocol_ts.py --check`` — the on-disk
-#      ``protocol_generated.ts`` matches what the catalog would emit.
-#   2. ``pytest src/rob_box_core/test/test_bridge_protocol.py`` — the
-#      catalog itself is internally consistent (no duplicate cmd/event
-#      names apart from known collisions, all payload shapes valid,
-#      discriminant fields match entry names, AV-27/AV-28 contract
-#      invariants hold).
+#      ``protocol_generated.ts`` matches what the catalog of the pinned
+#      core package would emit.
+#   2. ``rob_box_core.tools.check_ts_sync`` — the TS segmentation constants
+#      match ``speech_segmentation.yaml`` of the pinned core tag.
 #   3. ``messages.ts`` actually imports from the generated layer
 #      (otherwise the drift detector is theatre).
 #
@@ -38,11 +38,15 @@ on:
       - main
       - 'feature/**'
     paths:
-      - 'src/rob_box_core/rob_box_core/bridge_protocol.py'
+      # Пин ядра: новый тег может принести другой каталог или YAML сегментации (#4932).
+      - 'docker/sound/voice_assistant/Dockerfile'
+      - 'scripts/testing/install_dialog_core.sh'
+      # Белый список стилей зеркала — каталог пресетов профиля робота (ADR-0167 Ш1а-2).
+      - 'docker/sound/config/voice_presets.yaml'
       - 'src/rob_box_quest/webxr_client/src/wire/protocol_generated.ts'
       - 'src/rob_box_quest/webxr_client/src/wire/messages.ts'
+      - 'src/rob_box_quest/webxr_client/src/input/voice_segmentation_constants.ts'
       - 'tools/gen_bridge_protocol_ts.py'
-      - 'src/rob_box_core/test/test_bridge_protocol.py'
       - '.github/workflows/G-Bridge-Protocol-Drift.yml'
   push:
     branches:
@@ -50,11 +54,13 @@ on:
       - main
       - 'feature/**'
     paths:
-      - src/rob_box_core/rob_box_core/bridge_protocol.py
+      - docker/sound/voice_assistant/Dockerfile
+      - scripts/testing/install_dialog_core.sh
+      - docker/sound/config/voice_presets.yaml
       - src/rob_box_quest/webxr_client/src/wire/protocol_generated.ts
       - src/rob_box_quest/webxr_client/src/wire/messages.ts
+      - src/rob_box_quest/webxr_client/src/input/voice_segmentation_constants.ts
       - tools/gen_bridge_protocol_ts.py
-      - src/rob_box_core/test/test_bridge_protocol.py
       - .github/workflows/G-Bridge-Protocol-Drift.yml
   workflow_dispatch:
 
@@ -75,31 +81,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install rob_box_core (catalog runtime)
-        working-directory: src/rob_box_core
+      - name: Dialog core from the Dockerfile pin
+        # #4932: каталог - из пакета ядра по тегу из Dockerfile голоса, как у робота, а не из копии src/rob_box_core.
+        # Скрипт сам проверяет, что ядро импортируется из пакета пина, а не из чекаута.
         run: |
           python -m pip install --upgrade pip
-          # Plain install (no ``.[dev]`` needed — the catalog has zero
-          # install_requires beyond setuptools; the drift test pulls
-          # in pytest via the global pip cache below).
-          pip install -e .
-
-      - name: Install pytest
-        run: python3 -m pip install --quiet --no-cache-dir pytest
-
-      - name: Run catalog structural tests
-        # test_bridge_protocol.py guards the catalog itself: every
-        # entry has the required fields, no surprise cmd/event name
-        # collisions, payload grammar is closed over real values, AV-27
-        # optional voice_id in voice_set_nack, etc. ``--check`` below
-        # is a different layer — catalog ↔ TS mirror parity.
-        working-directory: src/rob_box_core
-        run: |
-          PYTHONPATH=. python3 -m pytest \
-            test/test_bridge_protocol.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
+          bash scripts/testing/install_dialog_core.sh
 
       - name: Regenerate and compare (drift detection)
         # The whole point of this workflow: if the catalog changes but
@@ -125,9 +112,15 @@ jobs:
         # in by ``rob_box_core`` install_requires. Paths are relative
         # to repo root (matches ``python3 -m`` default behaviour).
         # Exit codes: 0 = OK, 1 = drift, 2 = missing files.
+        #
+        # #4932: YAML - из тега пина (в пакет ядра он не входит), сверка - инструментом из пакета пина.
         run: |
           echo "--- segmentation drift check (YAML ↔ TS mirror) ---"
-          PYTHONPATH=src/rob_box_core python3 -m rob_box_core.tools.check_ts_sync
+          PIN="$(grep -oE "rob_box_dialog_core@[A-Za-z0-9._-]+" docker/sound/voice_assistant/Dockerfile | head -1 | cut -d@ -f2)"
+          test -n "$PIN"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/speech_segmentation.yaml" \
+            "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${PIN}/src/rob_box_core/config/speech_segmentation.yaml"
+          python3 -m rob_box_core.tools.check_ts_sync --yaml "$RUNNER_TEMP/speech_segmentation.yaml"
 
       - name: Verify TS mirror is consumed by messages.ts
         # Belt-and-braces: the generated file is only useful if the
@@ -165,15 +158,16 @@ jobs:
         run: |
           echo "::error::Bridge protocol drift detected."
           echo ""
-          echo "Самая частая причина: ты изменил src/rob_box_core/rob_box_core/bridge_protocol.py"
-          echo "(добавил/удалил cmd или event, поправил payload) и забыл перегенерировать TS-зеркало."
+          echo "Самая частая причина: сменился пин ядра (docker/sound/voice_assistant/Dockerfile, #4932) — новый тег"
+          echo "rob-box-dialog-core принёс другой каталог bridge_protocol, а TS-зеркало не перегенерировано."
           echo ""
-          echo "Лечение:"
+          echo "Лечение (локально — в venv):"
+          echo "    bash scripts/testing/install_dialog_core.sh"
           echo "    python3 tools/gen_bridge_protocol_ts.py"
           echo "    git add src/rob_box_quest/webxr_client/src/wire/protocol_generated.ts"
           echo "    git commit -m 'feat(bridge): regenerate protocol_generated.ts'"
           echo ""
-          echo "Если ты РЕДАКТИРОВАЛ protocol_generated.ts руками — это ошибка: правь каталог,"
-          echo "а не сгенерированный файл (ADR-0080 §2.2)."
+          echo "Если ты РЕДАКТИРОВАЛ protocol_generated.ts руками — это ошибка: правь каталог в ядре"
+          echo "(krikz/rob_box_dialog_core), выпускай тег и поднимай пин (ADR-0080 §2.2)."
           echo ""
           echo "См. voice-vr 08 / docs/adr/0080 для контекста."

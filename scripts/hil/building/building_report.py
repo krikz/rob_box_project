@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-anim", action="store_true")
     a = ap.parse_args(argv)
     events, goals, samples, tools = br.load_run(a.out)
-    verdicts = br.evaluate(events, goals, samples, tool_results=tools)
+    verdicts = br.evaluate(events, goals, samples, tool_results=tools, map_grid=br.load_map_grid(a.out))
     old = a.out / "verdicts.txt"
     keep = [x for x in old.read_text(encoding="utf-8").splitlines() if " preflight " in x] if old.is_file() else []
     lines = keep + [v.line() for v in verdicts]

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import os
 import shutil
 import statistics
@@ -55,7 +56,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -346,6 +347,69 @@ def _gallery_cohesion(embeddings: List[np.ndarray]) -> Optional[float]:
     return float(np.median(sims))
 
 
+#: Две группы векторов одной галереи, похожие друг на друга меньше этого (медиана сходства между группами), - похоже,
+#: разные люди (issue #5803). Прежнее правило - минимум попарного сходства ниже 0,5 - путало разброс поз со смешением:
+#: на снимках встреч 15.12.2026 в галереях «Михаила» и «Виктора» по одному человеку, а минимумы 0,01 и 0,17 давали
+#: профиль и запрокинутая голова. Галерея робота 15.12.2026: группа профиля против группы анфаса у «Михаила» - 0,36,
+#: одиночные позы у «Виктора» против основной группы - 0,36-0,47; склейка галерей двух разных людей той же базы -
+#: от -0,05 до 0,14.
+FOREIGN_GROUPS_CEILING = 0.2
+#: Связь внутри группы при разбиении галереи (средняя связь): группы сливаются, пока среднее сходство между ними
+#: не ниже этого. Тот же порог группы давал разбор #5803: «Михаил» - 9 и 7 векторов, «Виктор» - 8 и два одиночных.
+GALLERY_GROUP_LINK = 0.45
+#: Меньше скольких векторов группа в счёт не идёт: один вектор не отличить от редкой позы того же человека.
+MIN_FOREIGN_GROUP = 2
+
+
+def gallery_groups(embeddings: Sequence[np.ndarray]) -> List[List[int]]:
+    """Индексы векторов галереи по группам (средняя связь, average linkage): две группы сливаются, пока среднее
+    попарное сходство между ними не ниже :data:`GALLERY_GROUP_LINK`. Галерея - до ``max_embeddings`` векторов,
+    перебор пар дешёвый. Пустая галерея - пустой список."""
+    if not len(embeddings):
+        return []
+    matrix = np.stack([_normalize(np.asarray(vector, dtype=np.float32)) for vector in embeddings]).astype(np.float64)
+    similarity = matrix @ matrix.T
+    groups: List[List[int]] = [[index] for index in range(len(matrix))]
+    while len(groups) > 1:
+        link, first, second = max(
+            (float(similarity[np.ix_(groups[a], groups[b])].mean()), a, b)
+            for a in range(len(groups))
+            for b in range(a + 1, len(groups))
+        )
+        if link < GALLERY_GROUP_LINK:
+            break
+        groups[first] = groups[first] + groups.pop(second)
+    return groups
+
+
+def foreign_groups_similarity(embeddings: Sequence[np.ndarray]) -> Optional[float]:
+    """Медиана сходства между двумя самыми непохожими группами галереи (:func:`gallery_groups`) по
+    :data:`MIN_FOREIGN_GROUP` векторов и больше; таких групп меньше двух - ``None``: смешение не видно."""
+    groups = [group for group in gallery_groups(embeddings) if len(group) >= MIN_FOREIGN_GROUP]
+    if len(groups) < 2:
+        return None
+    matrix = np.stack([_normalize(np.asarray(vector, dtype=np.float32)) for vector in embeddings]).astype(np.float64)
+    return min(
+        float(np.median(matrix[groups[a]] @ matrix[groups[b]].T))
+        for a in range(len(groups))
+        for b in range(a + 1, len(groups))
+    )
+
+
+def mixed_named(store: Any, ceiling: float = FOREIGN_GROUPS_CEILING) -> List[Tuple[str, str, float, int]]:
+    """Записи С ИМЕНЕМ, в чьей галерее две группы векторов похожи друг на друга меньше ``ceiling`` (:func:
+    `foreign_groups_similarity`), - похоже, в записи не один человек: ``(person_id, имя, сходство групп, векторов)``,
+    худшая первой. Только именованные: по ним робот называет человека вслух, ложное имя хуже ложного «незнакомца».
+    Читает хранилище его же публичными ``people()`` и ``gallery()`` - функция модуля, а не метод: класс хранилища на
+    пороге бюджета (``class_budget``)."""
+    rows = []
+    for person in store.people():
+        between = foreign_groups_similarity(store.gallery(person['person_id'])) if person['name'] else None
+        if between is not None and between < ceiling:
+            rows.append((person['person_id'], person['name'], between, person['embeddings']))
+    return sorted(rows, key=lambda row: row[2])
+
+
 def _fold_into_centroid(rec: _Record, emb: np.ndarray) -> None:
     """``strict``: схлопнуть галерею в один вектор — скользящее среднее
     по числу встреч, а не простое ``(old+new)/2`` (иначе поздние
@@ -377,6 +441,78 @@ def _epithet_fields(data: Dict[str, Any]) -> Dict[str, Any]:
         'epithet_history': list(data.get('epithet_history') or []),
         'persona': raw_persona if isinstance(raw_persona, dict) else None,
     }
+
+
+def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
+    """Причина последней смены клички из ``epithet_history`` (``None`` — клички не меняли)."""
+    return next((entry.get('reason') for entry in reversed(history or []) if isinstance(entry, dict)), None)
+
+
+#: Приметы лица для чужих глаз (слово владельца 18.12.2026: «описать его, как он выглядит: приметы, во что одет,
+#: усы, причёска»): раздел «внешность» описания персонажа (``persona``), который даёт кличке vision-LLM. Он и так не
+#: длиннее ``persona.SECTION_MAX_LEN`` (длиннее - отказ модели, а не обрезка); здесь - тот же потолок на старые записи.
+LOOK_MAX_LEN = persona.SECTION_MAX_LEN
+
+
+#: Слова о снимке, а не о человеке. Мостик 18.12.2026 (стенд №83): «Крупный план лица…», «лицо снято вполоборота»,
+#: «Руки в кадр не попали» съедали половину двух строк примет на карточке шлема. Предложение примет с ними выпадает.
+_SHOT_SENTENCE = re.compile(
+    r'крупн\w*\s+план|ракурс|вполоборота|в\s+три\s+четверти|в\s+профиль|анфас|лиц\w*\s+снят'
+    r'|(?:рук|кист|ног)\w*[^.;!?,]*\bне\s+(?:вид|попал)|не\s+попал\w*\s+в\s+кадр|в\s+кадр\w*\s+не\s+попал'
+    r'|за\s+кадром|кра\w*\s+кадра|обрез\w*\s+(?:кадр|снимк)',
+    re.IGNORECASE,
+)
+#: «Крупный план лица: короткие волосы…» - приставка о снимке перед самими приметами.
+_SHOT_PREFIX = re.compile(r'^\s*крупн\w*\s+план\w*(?:\s+лица)?\s*:\s*', re.IGNORECASE)
+
+
+def _without_shot(sentence: str, starts: bool) -> str:
+    """Часть примет (до точки или точки с запятой) без кусков о снимке (куски - через запятую); не осталось ничего -
+    ''. ``starts`` - часть начинает предложение: тогда первый оставшийся кусок с прописной буквы."""
+    end = sentence[-1] if sentence[-1:] in '.;!?' else ''
+    parts = [part.strip() for part in sentence.rstrip('.;!?').split(',')]
+    kept = [part for part in parts if part and not _SHOT_SENTENCE.search(part)]
+    if not kept:
+        return ''
+    text = ", ".join(kept)
+    if starts and kept[0] != parts[0]:
+        text = text[:1].upper() + text[1:]
+    return text + end
+
+
+def clean_look(text: str) -> str:
+    """Приметы без слов о снимке: приставка «Крупный план…:», куски о кадре, ракурсе и руках вне кадра."""
+    body = _SHOT_PREFIX.sub('', " ".join(str(text or "").split()))
+    body = body[:1].upper() + body[1:]
+    kept: List[str] = []
+    for part in (piece.strip() for piece in re.findall(r'[^.;!?]+[.;!?]?', body)):
+        starts = not kept or kept[-1][-1:] in '.!?'
+        cleaned = _without_shot(part, starts) if part else ''
+        if cleaned:
+            kept.append(cleaned)
+    look = " ".join(kept)
+    return look[:-1] + '.' if look.endswith(';') else look
+
+
+def persona_look(persona_meta: Optional[Dict[str, Any]]) -> Tuple[Optional[str], float]:
+    """Приметы из описания персонажа записи: (раздел ``appearance`` одной строкой без слов о снимке (:func:`clean_look`)
+    или ``None``, когда описано)."""
+    if not isinstance(persona_meta, dict):
+        return None, 0.0
+    raw = " ".join(str(persona_meta.get(persona.SECTION_APPEARANCE) or "").split())
+    look = clean_look(raw) if len(raw) <= LOOK_MAX_LEN else ''
+    if not look:
+        return None, 0.0
+    try:
+        return look, float(persona_meta.get("ts") or 0.0)
+    except (TypeError, ValueError):
+        return look, 0.0
+
+
+def look_fields(persona_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Поля примет для строки лица: ``look`` (или ``None``) и ``look_ts`` (0.0 - когда, неизвестно)."""
+    look, ts = persona_look(persona_meta)
+    return {'look': look, 'look_ts': ts}
 
 
 def _apply_epithet(
@@ -513,7 +649,10 @@ class FaceStore:
         #2775): у живой отравленной записи «Деньчика» он был 0.302,
         должен быть ~0.9. ``enroll_rejected_total`` — счётчик встреч,
         которые назвали имя, но не расширили галерею (issue #2772,
-        см. докстринг конструктора)."""
+        см. докстринг конструктора). ``mixed_named`` — записи с именем,
+        в чьей галерее смешаны разные лица (:func:`mixed_named`, #5803);
+        считается до замка: функция читает хранилище публичными методами."""
+        mixed = mixed_named(self)
         with self._lock:
             named = sum(1 for r in self._records.values() if r.name is not None)
             strangers = len(self._records) - named
@@ -541,6 +680,7 @@ class FaceStore:
                 'strangers': strangers,
                 'embeddings': embeddings,
                 'gallery_cohesion': gallery_cohesion,
+                'mixed_named': mixed,
                 'enroll_rejected_total': self._enroll_rejected_total,
                 'enroll_warmup_total': self._enroll_warmup_total,
                 'disambig_named_total': self._disambig_named_total,
@@ -1272,6 +1412,10 @@ class FaceStore:
                     'last_encounter_ts': rec.last_encounter_ts,
                     'has_snapshot': rec.has_reference_snapshot,
                     'epithet': rec.epithet,
+                    # Причина последней смены клички — для её «отжига» (persona.change_cost, слово владельца 18.12).
+                    'epithet_reason': last_epithet_reason(rec.epithet_history),
+                    # Приметы (раздел «внешность» описания персонажа) и когда описан — для рассказа о человеке.
+                    **look_fields(rec.persona),
                     'is_stranger': rec.name is None,
                     'persisted': rec.persisted,
                     'embeddings': len(rec.embeddings),
@@ -1357,6 +1501,18 @@ class FaceStore:
                 self._persist_record(rec)
 
 
+def look_fields_of(store: Any, person_id: str) -> Dict[str, Any]:
+    """Приметы записи ``person_id`` для маркера Встречи (:func:`look_fields`); примет нет, записи нет или это не
+    хранилище лиц (подставное в тестах) - ``{}``. Функция модуля, как :func:`best_snapshot_bytes`: класс не растёт."""
+    records, lock = getattr(store, '_records', None), getattr(store, '_lock', None)
+    if not isinstance(records, dict) or lock is None:
+        return {}
+    with lock:
+        rec = records.get(person_id)
+        fields = look_fields(rec.persona) if rec is not None else {}
+    return fields if fields.get('look') else {}
+
+
 def best_snapshot_bytes(store: FaceStore, person_id: str) -> Optional[bytes]:
     """Байты лучшего снимка лица записи или ``None`` (issue #4469).
 
@@ -1383,6 +1539,141 @@ def best_snapshot_bytes(store: FaceStore, person_id: str) -> Optional[bytes]:
         return None
 
 
+def card_snapshot_bytes(store: FaceStore, person_id: str) -> List[bytes]:
+    """Байты снимков карточки одного лица: эталон, затем встречи по порядку (issue #3655).
+
+    Читает только каталог этой записи. Кадров тела нет: карточка ``/face`` показывает лицо.
+    Битый или пропавший файл пропускается, а не роняет ответ. Пустой список — снимков нет.
+    Функция модуля, а не метод: класс ``FaceStore`` и так на пределе бюджета.
+    """
+    with store._lock:
+        rec = store._records.get(person_id)
+        if rec is None:
+            return []
+        paths: List[Path] = []
+        if rec.has_reference_snapshot:
+            paths.append(store._person_dir(person_id) / _REFERENCE_FILENAME)
+        enc = store._encounters_dir(person_id)
+        paths += [enc / e['face_snapshot'] for e in rec.encounters if e.get('face_snapshot')]
+    found: List[bytes] = []
+    for path in paths:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if data:
+            found.append(data)
+    return found
+
+
+#: Исходы :func:`refine_gallery` (issue #5802).
+REFINE_REPLACED = 'replaced'                # вектор трека заменён вектором лучшего кадра того же трека
+REFINE_ENROLLED = 'enrolled'                # вектора трека в галерее не было — дописан по правилам дозаписи
+REFINE_NOT_THIS_PERSON = 'not_this_person'  # лучший кадр не узнан как эта запись — галерея не тронута
+REFINE_NOT_ENROLLED = 'not_enrolled'        # узнан, но правила дозаписи не прошёл — галерея не тронута
+REFINE_NO_GALLERY = 'no_gallery'            # записи нет, галерея пуста или режим ``strict`` (один центроид)
+
+
+def refine_gallery(
+    store: FaceStore, person_id: str, embedding: Any, *, replaces: Any = None,
+) -> Tuple[str, float]:
+    """Уточнить эталон записи вектором лучшего кадра ТОГО ЖЕ трека (issue #5802).
+
+    Встреча пишет вектор в момент, когда лицо едва доросло до порога (стенд 14.12.2026: у десяти новых людей
+    48-54 px, рядом с ними - 70-87 px), и до следующей Встречи этот вектор у человека единственный. Трек живёт
+    дальше; когда в нём появился кадр заметно лучше, ``face_refine.TrackRefiner`` приносит его вектор сюда.
+
+    Правила - те же, что у повторной Встречи; имени и счётчику встреч это не событие:
+
+    1. ``replaces`` - вектор, который этот же трек положил раньше (на Встрече или прошлым уточнением). Он в
+       галерее - заменяется на месте: один трек даёт галерее один вектор, лучший, и прогрев не забивается кадрами
+       одной встречи. Его там нет (не прошёл дозапись на Встрече, уже вытеснен) - вектор дописывается.
+    2. Вектор обязан быть узнан как ЭТА запись: победитель по всем галереям (после ``_disambiguate``) -
+       ``person_id``, и сходство с тем, что запись знала ДО этого трека (галерея без ``replaces``; у записи,
+       рождённой этим треком, - с её единственным вектором), проходит ``identify_threshold``. Чистый кадр судит
+       строже кадра порога: трек перескочил на соседнее лицо либо Встреча узнала человека ошибочно - тогда
+       ``REFINE_NOT_THIS_PERSON``, галерея не тронута, и ошибка не закрепляется вектором получше.
+    3. Вектор обязан пройти ``_should_enroll`` (прогрев либо двойное согласие ``enroll_threshold``), иначе
+       ``REFINE_NOT_ENROLLED``. В прогреве решение считается в ``enroll_warmup_total``, как любая дозапись.
+
+    ``strict`` хранит один центроид, а не галерею: ``REFINE_NO_GALLERY``, как и для записи, которой уже нет.
+
+    Returns:
+        ``(исход, сходство вектора с прежней галереей записи)``; сходство 0.0, когда сравнивать не с чем.
+
+    Функция модуля, а не метод: пишет под замком хранилища, но класс не растёт (ADR-0145, class_budget).
+    """
+    emb = store._prepare_embedding(embedding)
+    old = None if replaces is None else store._prepare_embedding(replaces)
+    with store._lock:
+        rec = store._records.get(person_id)
+        if rec is None or not rec.embeddings or store._mode == MODE_STRICT:
+            return REFINE_NO_GALLERY, 0.0
+        slot = _vector_slot(rec.embeddings, old)
+        own = _similarity_known_before(rec.embeddings, slot, emb)
+        scored = store._score_all(emb)
+        winner = scored[store._disambiguate(scored)[0]][0]
+        if own < store._identify_threshold or winner != person_id:
+            return REFINE_NOT_THIS_PERSON, own
+        if not store._should_enroll(rec, emb, own):
+            return REFINE_NOT_ENROLLED, own
+        if slot is None:
+            rec.embeddings.append(emb)
+            store._evict_most_distant_from_medoid(rec)
+        else:
+            rec.embeddings[slot] = emb
+        if rec.persisted:
+            store._persist_record(rec)
+        return (REFINE_ENROLLED if slot is None else REFINE_REPLACED), own
+
+
+def refine_snapshot(
+    store: FaceStore, person_id: str, encounter_no: int, snapshot: Optional[bytes], face_px: float,
+) -> bool:
+    """Заменить снимок встречи ``encounter_no`` кадром получше из того же трека (issue #5802).
+
+    Встреча кладёт на диск кроп кадра порога - лицо 48 px, и карточка человека в Telegram показывает его. Когда
+    эталон записи уточнён лучшим кадром (:func:`refine_gallery`), тот же кадр становится и снимком этой встречи; у
+    записи, рождённой этой встречей (№ 1), - ещё и эталонным снимком: ``reference.jpg`` иначе навсегда остался бы
+    кадром порога. В журнал встречи пишется размер лица нового кадра.
+
+    Только замена того, что уже лежит: снимка этой встречи на диске нет (режим его не писал, встреча ушла ротацией,
+    запись забыта или слита) - ничего не создаётся, ``False``; пустой снимок (кадр не стал JPEG) - тоже. Поэтому
+    режимы приватности тут не перечисляются: файл, которого режим не писал, заменой не появится (``strict`` при
+    переходе стирает и файлы, и журнал встреч).
+
+    Функция модуля, а не метод: пишет под замком хранилища, но класс не растёт (ADR-0145, class_budget).
+    """
+    name = f'{int(encounter_no):06d}_face.jpg'
+    with store._lock:
+        rec = store._records.get(person_id)
+        entry = next((e for e in rec.encounters if e.get('face_snapshot') == name), None) if rec else None
+        if not snapshot or entry is None:
+            return False
+        path = store._encounters_dir(person_id) / name
+        if not path.exists():
+            return False
+        _atomic_write_bytes(path, snapshot)
+        entry.setdefault('meta', {})['max_face_px'] = float(face_px)
+        if int(encounter_no) == 1 and rec.has_reference_snapshot:
+            _atomic_write_bytes(store._person_dir(person_id) / _REFERENCE_FILENAME, snapshot)
+        store._persist_record(rec)
+        return True
+
+
+def _similarity_known_before(gallery: List[np.ndarray], slot: Optional[int], emb: np.ndarray) -> float:
+    """Лучшее сходство вектора с тем, что галерея знала до трека: без места ``slot``, куда трек положил свой
+    вектор. Галерея из одного этого места (запись рождена треком) сравнивается с ним самим."""
+    known_before = [vec for index, vec in enumerate(gallery) if index != slot] or gallery
+    return max(_cosine(emb, vec) for vec in known_before)
+
+
+def _vector_slot(gallery: List[np.ndarray], vector: Optional[np.ndarray]) -> Optional[int]:
+    """Место вектора в галерее (точное равенство) или ``None``: его там уже нет либо вектора не дали (``None`` не
+    равен ни одному вектору галереи)."""
+    return next((index for index, kept in enumerate(gallery) if np.array_equal(kept, vector)), None)
+
+
 __all__ = [
     'MODE_WORKSHOP',
     'MODE_EXHIBITION',
@@ -1395,5 +1686,42 @@ __all__ = [
     'EPITHET_POLICY_VISION',
     'FaceMatch',
     'FaceStore',
+    'REFINE_ENROLLED',
+    'REFINE_NOT_ENROLLED',
+    'REFINE_NOT_THIS_PERSON',
+    'REFINE_NO_GALLERY',
+    'REFINE_REPLACED',
     'best_snapshot_bytes',
+    'card_snapshot_bytes',
+    'record_dir',
+    'refine_gallery',
+    'refine_snapshot',
 ]
+
+
+def previous_face_snapshot(store: "FaceStore", person_id: str, before_ts: float) -> Optional[Tuple[float, bytes]]:
+    """Снимок лица последней встречи записи не позже ``before_ts``: ``(время, JPEG)`` или ``None``.
+
+    Для реплики о перемене во внешности (rob_box_project#6101): «было» — прошлая встреча, достаточно давняя, чтобы было
+    чему меняться. Ротация (``keep_encounters``) могла его уже удалить — тогда ``None``. Функция модуля, а не метод:
+    класс хранилища не растёт (ADR-0145).
+    """
+    with store._lock:
+        rec = store._records.get(person_id)
+        entries = list(rec.encounters) if rec is not None else []
+    for entry in reversed(entries):
+        name = entry.get('face_snapshot')
+        ts = float(entry.get('ts') or 0.0)
+        if not name or ts <= 0.0 or ts > before_ts:
+            continue
+        try:
+            return ts, (store._encounters_dir(person_id) / name).read_bytes()
+        except OSError:
+            return None
+    return None
+
+
+def record_dir(store: "FaceStore", person_id: str) -> Path:
+    """Папка записи лица на диске (файл дел ``face_deeds.DEEDS_FILE`` живёт в ней). Функция модуля, а не метод:
+    класс хранилища не растёт (ADR-0145). Записи может не быть на диске (не сохранена) — папки тогда нет."""
+    return store._person_dir(person_id)

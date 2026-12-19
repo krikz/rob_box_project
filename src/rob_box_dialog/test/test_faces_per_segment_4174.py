@@ -9,6 +9,7 @@
 import pytest
 
 from rob_box_core.tool_catalog import TOOL_CATALOG
+from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Command, Invalid, parse, validate
 
 ALL = [t.name for t in TOOL_CATALOG]
@@ -73,7 +74,12 @@ def test_4174_fitted_command_survives_a_second_validation_unchanged():
     assert isinstance(again, Command) and again.perform == first.perform and again.dropped == first.dropped
 
 
-@pytest.mark.parametrize("segments", [[], ["один"], ["а"] * 13, ["куплет", ""]])
+#: Куплетов больше предела, и склеить их нельзя (#6125: короткие лишние склеивает код): каждый длиннее половины
+#: предела.
+WIDE = ["а" * (kn.SEGMENT_MAX_CHARS // 2 + 1)] * (kn.SEGMENTS_MAX + 1)
+
+
+@pytest.mark.parametrize("segments", [[], ["один"], WIDE, ["куплет", ""]])
 def test_4174_bad_segments_still_reject_whatever_the_faces(segments):
     res = _check({"segments": segments, "expression_per_segment": _faces("happy", "sad", "angry")})
     assert isinstance(res, Invalid) and res.reason == "bad_segments", res

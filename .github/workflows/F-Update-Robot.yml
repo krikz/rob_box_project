@@ -6,6 +6,11 @@ name: "F: Update Robot"
 # update/rollback/cancel при валидных полях — not_wired (job exit != 0), не зелёный «успех без дела».
 # Команда и отчёт — один operation_id (= github.run_id). Ни ssh, ни cron/push/PR.
 # status — чтение отчётов chuangong через zenoh REST. Cancel на Pi — host/chuangong cancel.
+# status заодно читает указатель канала в реестре и сверяет его с отчётами плат: одна команда проверяет
+# весь путь доставки (сборка → реестр → три платы → пульт). Запущенная с раннера вне сети робота, она же —
+# приёмка фазы A (#4375). Адреса берутся из переменных раннера ROBBOX_MAIN_HOST / ROBBOX_REGISTRY_HOST.
+# Там же status проверяет, что образы релиза под указателем лежат в реестре: чистка реестра считает образы
+# по тегам, релиз называет их по digest, и подписанный релиз без образов не скачать.
 # Живой прогон update не делался.
 
 on:
@@ -35,9 +40,17 @@ on:
         type: number
         default: 6
       zenoh_url:
-        description: "REST zenoh-роутера Main Pi. Временно адрес; фаза A — имя main.<robot_id>.in.robbox.tech"
+        description: "REST zenoh-роутера Main Pi. Пусто — http://$ROBBOX_MAIN_HOST:8000 раннера (без переменной 10.1.1.10); фаза A — имя main.<robot_id>.in.robbox.tech"
         type: string
-        default: "http://10.1.1.10:8000"
+        default: ""
+      registry_url:
+        description: "Реестр площадки для сверки указателя канала. Пусто — http://$ROBBOX_REGISTRY_HOST раннера (без переменной 192.168.2.122:5000)"
+        type: string
+        default: ""
+      channel:
+        description: "Канал робота, чей указатель сверять с отчётами плат"
+        type: string
+        default: "dev"
 
 permissions:
   contents: read
@@ -87,11 +100,28 @@ jobs:
     runs-on: [self-hosted, rob-box]
     timeout-minutes: 30
     steps:
+      # Свой каталог, а не общий рабочий каталог раннера: sparse-checkout делает частичный клон (filter blob:none),
+      # и в общем каталоге он оставался для всех следующих заданий этого раннера. Сборки на раннерах 1–7 жили в
+      # частичном клоне: git докачивал блобы с GitHub посреди rebase, и обрыв связи 19.12.2026 05:15Z уронил шаг тегов
+      # сборки (прогон 50447153056, «could not fetch … from promisor remote»).
       - name: Checkout (только агент)
         uses: actions/checkout@v7
         with:
+          path: .chuangong-checkout
           sparse-checkout: host/chuangong
           sparse-checkout-cone-mode: true
+
+      # Зависимости chuangong status: PyYAML (release.yaml) и cryptography (подпись minisign на Ed25519).
+      # На плате их ставит host/chuangong/install.sh из apt. Раннер — контейнер: после его пересоздания
+      # пакетов в нём нет (10.12.2026, run 48534502238: ModuleNotFoundError: No module named 'yaml').
+      # Первая команда pip отказывает на Python с PEP 668 — тогда вторая, как в L: Build All Services.
+      - name: Ensure PyYAML and cryptography (зависимости chuangong status)
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml, cryptography" 2>/dev/null \
+            || python3 -m pip install --quiet --no-cache-dir --user pyyaml cryptography \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml cryptography
+          python3 -c "import yaml, cryptography; print('PyYAML', yaml.__version__, 'cryptography', cryptography.__version__)"
 
       - name: Status from zenoh (read-only)
         env:
@@ -99,13 +129,19 @@ jobs:
           RELEASE: ${{ inputs.release }}
           TIMEOUT_MIN: ${{ inputs.timeout_min }}
           ZENOH_URL: ${{ inputs.zenoh_url }}
+          REGISTRY_URL: ${{ inputs.registry_url }}
+          CHANNEL: ${{ inputs.channel }}
           OPERATION_ID: ${{ needs.validate.outputs.operation_id }}
-        working-directory: host/chuangong
+        working-directory: .chuangong-checkout/host/chuangong
         run: |
           set -euo pipefail
           export PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1
           # timeout_min — number в dispatch: допускает дробное (0.5), bash-arithmetic с float упал бы.
           WAIT_S="$(python3 -c 'import sys; print(int(float(sys.argv[1]) * 60))' "$TIMEOUT_MIN")"
+          # Адреса — из переменных раннера, как в L: Deploy and Verify (#4375): смена топологии без правки
+          # workflow. Без переменных остаются нынешние адреса.
+          ZENOH_URL="${ZENOH_URL:-http://${ROBBOX_MAIN_HOST:-10.1.1.10}:8000}"
+          REGISTRY_URL="${REGISTRY_URL:-http://${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000}}"
           {
             echo "### operation_id"
             echo ""
@@ -115,6 +151,8 @@ jobs:
           python3 -m chuangong status \
             --robot-id "$ROBOT_ID" \
             --zenoh "$ZENOH_URL" \
+            --registry "$REGISTRY_URL" \
+            --channel "${CHANNEL:-dev}" \
             --release "$RELEASE" \
             --wait-s "$WAIT_S" \
             --summary "$GITHUB_STEP_SUMMARY"

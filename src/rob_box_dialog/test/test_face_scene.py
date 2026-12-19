@@ -1,7 +1,6 @@
 """FaceScene: проверка кодом, одна схема на тул и команду (ADR-0150 §5.5.9, PR-3c #3691)."""
 
 import json
-import pathlib
 import random
 
 import pytest
@@ -9,7 +8,7 @@ import pytest
 from rob_box_dialog import command, face_scene as fs
 from rob_box_dialog import knowledge as kn
 
-CASES = json.loads((pathlib.Path(__file__).parent / "face_scene_cases.json").read_text(encoding="utf-8"))
+CASES = json.loads(fs.CASES_FILE.read_text(encoding="utf-8"))
 
 
 def test_twenty_cases_validate_and_keep_their_slots():
@@ -23,6 +22,18 @@ def test_twenty_cases_validate_and_keep_their_slots():
 
 def test_cases_reach_every_slot():
     used = {slot for case in CASES for slot in case["face"]}
+    # Feedback describes the speaker's judgement, outside the 20 visual requests.
+    for value in ("praise", "blame"):
+        face, why = fs.validate({"feedback": value, "feat": "heart_eyes", "fx": "sparkle", "bg": "aurora"})
+        assert not why and face.slots()["feedback"] == value
+        assert fs.validate(face.to_dict())[0] == face
+        used.add("feedback")
+    assert fs.validate({"feedback": "anything"})[0] is None
+    # Vibe holds an animation for minutes (#6099), outside the 20 visual requests too.
+    for value in kn.FACE_SCENE_SLOTS["vibe"]:
+        face, why = fs.validate({"vibe": value})
+        assert not why and face.slots() == {"vibe": value}
+        used.add("vibe")
     assert used >= set(kn.FACE_SCENE_SLOTS)
 
 
@@ -106,3 +117,24 @@ def test_face_effect_hint_covers_every_effect_value_from_one_source():
             assert when.strip()
             assert value in kn.FACE_SCENE_HINT and when in kn.FACE_SCENE_HINT
     assert fs.schema()["description"] == kn.FACE_SCENE_HINT
+
+
+
+def test_vibe_slot_holds_known_animations_and_off():
+    """#6099: «гипножабу на постоянку» — слот ``vibe``; значения — анимации словаря тула и ``off``."""
+    assert kn.FACE_SCENE_SLOTS["vibe"] == (kn.VIBE_OFF, *kn.VIBE_ANIMATIONS)
+    assert set(kn.VIBE_ANIMATIONS) <= set(kn.KNOWN_ANIMATIONS)
+    assert "hypnotoad" in kn.VIBE_ANIMATIONS
+    for transient in ("turn_left", "braking", "sleep", "wakeup", "error", "idle", "talking", "thinking"):
+        assert transient not in kn.VIBE_ANIMATIONS, transient
+    scene, why = fs.validate({"vibe": "hypnotoad", "duration_s": 8})
+    assert why == "" and scene.vibe == "hypnotoad" and scene.to_dict() == {"vibe": "hypnotoad", "duration_s": 8}
+    assert fs.validate({"vibe": "sleep"}) == (None, "vibe=sleep")
+    assert fs.schema()["properties"]["vibe"]["enum"] == list(kn.FACE_SCENE_SLOTS["vibe"])
+
+
+def test_vibe_hint_says_when_to_hold_and_how_to_take_off():
+    hint = kn.FACE_SCENE_HINT
+    assert "vibe" in hint and "на постоянку" in hint and "как основную" in hint
+    assert "off" in hint and "обычное лицо" in hint
+    assert all(name in hint for name in kn.VIBE_ANIMATIONS)

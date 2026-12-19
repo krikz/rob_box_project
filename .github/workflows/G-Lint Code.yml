@@ -75,10 +75,13 @@ jobs:
 
       # ADR-0166: протухшие пути в живых документах. Пути scripts/ docker/ src/ .github/ в docs/**/*.md и README*.md
       # обязаны существовать; docs/adr, docs/research, датированные планы и файлы с меткой stale-paths: ignore-file
-      # не проверяются. Hard gate.
+      # не проверяются. С 13.12.2026 тот же гард сверяет относительные ссылки markdown: путь считается от каталога
+      # документа и обязан существовать (#5606: 82 ссылки вели в никуда). Hard gate.
+      # Самопроверка гарда до этой правки не шла ни в одном workflow (класс ADR-0057).
       - name: Doc paths guard
         run: |
           python -X utf8 scripts/lint/doc_paths_check.py
+          python -X utf8 -m unittest scripts.lint.test_doc_paths_check -v
 
       # issue #2232: сторож против повторения дыры «пакет с тестами есть,
       # в CI не запускается». Сверяет, что каждый src/rob_box_*/test/
@@ -193,22 +196,22 @@ jobs:
         run: |
           python -m unittest scripts.lint.test_temp_adr0148_check -v
 
-      # ADR-0150 PR-0 (#3684): скрипты метрик/аудита честности по логу робота и эталонный набор фраз.
-      - name: Dialog metrics scripts self-tests
-        run: |
-          python -m pytest -q -o addopts= tests/unit/dialog
+      # #4932 шаг 1: здесь шли повторно, на копии ядра src/, файлы каталога tests/unit, которые трогают ядро -
+      # tests/unit/dialog (скрипты метрик ADR-0150 PR-0), scene set (ADR-0144), акты марафона #2865 и #2890.
+      # Каталог tests/unit целиком идёт долями в задании unit-tree-tests - на ядре по пину, без копии.
 
       # ADR-0150 PR-1b (#3686): контракт адаптеров LLM. Тесты тянут rob_box_llm (openai/httpx/respx), поэтому лежат в
       # tests/dialog_adapters (отдельный каталог: ни TTS-job rob_box_llm, ни G-Run Tests его не собирают; зависимостей pyyaml/rob_box_llm в лёгком tests/unit/dialog быть не должно). Чистые тесты пакета rob_box_dialog (в т.ч. test_degrade)
       # гоняет G-Run Tests (шаг pytest: rob_box_dialog) — здесь их нет, чтобы не дублировать.
+      # #4932 шаг 1: rob_box_llm, rob_box_dialog, rob_box_core - пакет ядра по пину Dockerfile голоса, а не копия src/;
+      # test_provider_capabilities_3686.py - тест самого ядра, его гоняет CI krikz/rob_box_dialog_core.
       - name: Dialog adapter contract tests (ADR-0150)
         run: |
           pip install httpx openai respx pytest-asyncio
-          PYTHONPATH="src/rob_box_dialog:src/rob_box_llm:src/rob_box_core" \
+          bash scripts/testing/install_dialog_core.sh
           python -m pytest -v -o addopts= -p no:cacheprovider \
             tests/dialog_adapters/test_llm_adapter_contract.py \
-            tests/dialog_adapters/test_adapter_benchmark.py \
-            src/rob_box_llm/test/test_provider_capabilities_3686.py
+            tests/dialog_adapters/test_adapter_benchmark.py
 
       - name: Class-size budget self-tests
         run: |
@@ -260,9 +263,50 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
+      # G: Auto-merge to Main: отказ `gh pr create` «No commits between main and develop» — не поломка
+      # (PR develop→main влили, пока шёл запуск). Скрипт шага исполняется как есть, gh — фейк в PATH.
+      - name: Auto-merge to Main step self-test
+        run: |
+          python -m pytest scripts/ci/tests/test_auto_merge_to_main_step.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
       # ADR-0168 (#4375): релиз как артефакт (scripts/build/release.py) и агент chuangong (host/chuangong), фаза B.
       # Без сети и Docker: реестр, docker и zenoh — фейки. minisign из apt нужен только тесту совместимости
       # подписи с настоящей утилитой; не поставился — тест пропускается с причиной в выводе -v.
+      # test_registry_name_one_source.py — адрес реестра в пути доставки один (источник — docker/<роль>/.env).
+      # test_deploy_host_override.py лежал в репо с 19.11 и не был назван ни в одном workflow (класс ADR-0057).
+      # test_set_katana_address.py — перевод платы на новый адрес katana (daemon.json, chuangong.env, прокси apt):
+      # скрипт идёт через bash на копии файлов с плат, systemctl/docker/curl — фейки в PATH.
+      # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
+      # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
+      # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
+      # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
+      # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
+      # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
+      # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
+      # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
+      # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
+      # test_main_can_overlays.py — чистая карта Main Pi получает оверлеи CAN-шилда и после них перезагрузку
+      # (#5369): скрипты host/main идут через bash на снимках config.txt с плат, systemctl и ip — фейки в PATH.
+      # test_main_piboot_layout.py — Main Pi на Ubuntu 26.04 (piboot-try, #5369): новое ядро принимается только
+      # с сетевой картой и двумя шинами CAN; оверлеи CAN находятся в config.txt после переезда раскладки.
+      # test_diagnose_runner_network.py — диагностика сети раннера проверяет цели деплоя и сеть не меняет (#5411):
+      # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
+      # Закрепление деплоя на коммит запуска (#5459): scripts/deploy/pin_checkout.sh идёт через bash на настоящих
+      # репозиториях git во временном каталоге; «команда до платы» — фейк. Там же — шаги деплоя, которые его зовут.
+      # test_build_site_image.py — образ консоли под машину площадки, linux/amd64 (#5573): реестр — сервер на
+      # 127.0.0.1, git — настоящий, во временном каталоге; сборка и проверка образа через docker подставные.
+      # test_quiet_start_marker.py — отметка тихого старта для узлов голоса (#5725): скрипт идёт через bash,
+      # docker и sudo подставные; test_deploy_quiet_start_step.py — шаги деплоя, которые её ставят и о ней
+      # отчитываются, исполняются как написаны в workflow, с подставным sshpass.
+      # test_deploy_prepare_before_stop.py — подготовка и Pull всех трёх Pi до первой остановки контейнеров (#3660).
+      # test_plan_recreate.py — выкатка пересоздаёт только изменившиеся контейнеры (plan_recreate.py, up_changed.sh):
+      # docker подставной, git настоящий во временном каталоге; test_deploy_restart_scope_step.py — шаги остановки и
+      # старта с ключом restart_scope исполняются как написаны в workflow, с подставными sshpass и скриптами платы.
+      # test_site_gateway_follow.py — шлюз площадки следует за чекаутом (#6207): скрипт идёт через bash, docker
+      # подставной, стартовый скрипт шлюза и его конфиг настоящие; test_deploy_site_gateway_step.py — шаг деплоя.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -270,8 +314,32 @@ jobs:
           pip install cryptography
           python -m pytest scripts/build/tests/test_release.py host/chuangong/tests \
             scripts/setup/tests/test_setup_node_wifi_psk.py \
+            scripts/setup/tests/test_set_katana_address.py \
+            scripts/setup/tests/test_setup_needrestart.py \
+            scripts/setup/tests/test_setup_sound_udev.py \
+            scripts/setup/tests/test_setup_memory_cgroup.py \
+            scripts/setup/tests/test_main_can_overlays.py \
+            scripts/setup/tests/test_main_piboot_layout.py \
+            scripts/deploy/tests/test_sync_host_files.py \
+            scripts/deploy/tests/test_pin_checkout.py \
+            scripts/deploy/tests/test_plan_recreate.py \
+            scripts/ci/tests/test_deploy_restart_scope_step.py \
+            scripts/deploy/tests/test_site_gateway_follow.py \
+            scripts/ci/tests/test_deploy_site_gateway_step.py \
+            scripts/deploy/tests/test_quiet_start_marker.py \
+            scripts/ci/tests/test_deploy_quiet_start_step.py \
+            scripts/ci/tests/test_deploy_host_files_step.py \
+            scripts/ci/tests/test_deploy_prepare_before_stop.py \
+            scripts/ci/tests/test_deploy_sensor_bridge_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
+            scripts/ci/tests/test_registry_name_one_source.py \
+            scripts/ci/tests/test_architecture_audit_board_targets.py \
+            scripts/ci/tests/test_deploy_host_override.py \
+            scripts/ci/tests/test_build_checkout_lag.py \
+            scripts/ci/tests/test_diagnose_runner_network.py \
+            scripts/ci/tests/test_build_site_image.py \
+            scripts/robot_dev/tests/test_deploy_gate.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -360,6 +428,22 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
+      # Предпроверки деплоя, которые идут до первого ssh на плату.
+      # Первый файл (#5286) — образ собран из тех же исходников, что лежат в выкатываемом чекауте (поле
+      # sources манифеста, scripts/ci/check_image_sources.py). Репозитории — настоящий git во временном
+      # каталоге, мелкий чекаут — настоящий `git clone --depth 1`, GitHub — http.server на 127.0.0.1:
+      # сеть не нужна.
+      # Второй (#5110) — пины .image-versions.* есть в реестре. Файл лежал в репо с 23.11 и не был назван
+      # ни в одном workflow (класс ADR-0057); реестр в нём — тоже http.server.
+      # Имена файлов в комментарии не повторены: см. шаг «scripts/ci tests no workflow named».
+      - name: Deploy preflight guards (#5110, #5286)
+        run: |
+          python -m pytest scripts/ci/tests/test_check_image_sources.py \
+            scripts/ci/tests/test_verify_prod_local_tags.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
       # issue #3013: парсер closing-keywords и логика авто-закрытия issues
       # после merge в develop ("G-Auto-close Issues on Develop Merge.yml").
       # gh подменён в тестах — сеть не нужна.
@@ -382,15 +466,14 @@ jobs:
             -p no:cacheprovider
 
       # Issue #2846: вердикт шага E2E-харнесса по исходу register_speaker.
-      # Тот же класс дефекта (ADR-0057 "тест написан, но не в CI"):
-      # tests/unit/e2e_scripts/ не гоняется ни одним workflow, а этот тест
+      # Тот же класс дефекта (ADR-0057 "тест написан, но не в CI"): тогда
+      # tests/unit/e2e_scripts/ не гонял ни один workflow. Тест
       # исполняет НАСТОЯЩИЕ check_acceptance и scenario-цикл из
       # e2e_voice_test.sh на фикстурах лога робота (прогон 35875477264 —
       # шаг OK при отклонённой регистрации). Нужны только bash + python3,
-      # ни ssh, ни робота. Каталог целиком сюда НЕ подключён: в контейнере
-      # python:3.11-slim в нём 29 тестов красные уже на develop f9b826d
-      # (test_e2e_voice_test_gate1, test_wake_gate_preflight) — подключать
-      # каталог надо отдельной задачей, разобрав их.
+      # ни ssh, ни робота. Каталог tests/unit/e2e_scripts целиком идёт в
+      # задании unit-tree-tests (на ubuntu-latest все его тесты зелёные);
+      # этот шаг запускает один файл каталога второй раз.
       - name: E2E harness registration verdict (issue #2846)
         run: |
           python -m pytest tests/unit/e2e_scripts/test_issue_2846_registration_verdict.py \
@@ -437,6 +520,33 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
+      # Каталоги tests/unit/scripts и tests/unit/e2e_scripts идут целиком в задании unit-tree-tests
+      # (каталог tests/unit долями, ниже): новый test_*.py в них подключается сам, называть его в workflow не
+      # нужно. До 13.12.2026 здесь стоял шаг «G: Scripts Tests» со списком из 144 файлов этих каталогов
+      # (#5176, #5179): он запускал 2556 тестов второй раз, 203 с на каждый PR (#5628).
+
+      # scripts/ci/tests подключается поштучно, и эти два файла не называл ни один workflow (класс ADR-0057):
+      # деплой обновляет сабмодули после каждого reset --hard (#4579); сводка G: Run Tests не выдаёт skipped
+      # интеграцию за пройденную (#5116). Оба читают только файлы репозитория.
+      # Имена файлов здесь нарочно не повторены: сторож подключения ниже ищет имя в тексте workflow и не
+      # отличает комментарий от команды — имя в комментарии скрыло бы от него удаление строки pytest.
+      - name: scripts/ci tests no workflow named (ADR-0057 class)
+        run: |
+          python -m pytest scripts/ci/tests/test_deploy_updates_submodules.py \
+            scripts/ci/tests/test_test_summary.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
+      # Issue #5176: новый test_*.py в scripts/ci/tests обязан быть назван в каком-нибудь workflow или в
+      # allowlist с непустой причиной: этот каталог целиком не идёт нигде. Hard gate.
+      # tests/unit/scripts и tests/unit/e2e_scripts сторож больше не судит (#5628): каталог tests/unit идёт
+      # целиком, это сверяет tests/unit/test_ci_covers_unit_dirs.py.
+      - name: Script-test wiring guard (issue #5176)
+        run: |
+          python scripts/lint/script_test_wiring.py --ref origin/develop
+          python -m unittest scripts.lint.test_script_test_wiring -v
+
       # ADR-0057 («тест написан, но не в CI»), закрытие класса целиком для
       # tests/unit/: 34 из 57 файлов не гонял ни один workflow (pytest.ini
       # сужает testpaths до src/rob_box_harness/test, а шаги выше и
@@ -444,61 +554,13 @@ jobs:
       # покраснели test_post_merge_build.py (#1625), test_image_versions_sha_contract.py
       # (#2726), test_e2e_process_worktree_cleanup.py (#2329) — исправлены
       # в этом же PR. Гоняем КАТАЛОГ: новый test_*.py подключается сам;
-      # исключения — только явно, с причиной. Файлы, уже подключённые
-      # поштучными шагами выше, здесь прогоняются повторно (секунды) —
-      # поштучные шаги можно убрать отдельным PR.
+      # исключения — только явно, с причиной. Файлы tests/unit, названные
+      # шагами этого задания, идут второй раз (вместе около 13 с) —
+      # эти шаги можно убрать отдельным PR.
       # tests/unit/core/test_tool_provider.py: async-тесты + импорт
       # rob_box_core → pytest-asyncio и PYTHONPATH (только на этот шаг).
-      - name: tests/unit offline tests (ADR-0057 class)
-        run: |
-          pip install pytest-asyncio
-          EXCLUDE=(
-            # Исключения — только явно, с причиной (--deselect=<nodeid>).
-            # gate1-тесты харнесса герметичны на фейк-роботе
-            # tests/unit/e2e_scripts/fake_robot_ssh.sh (PR #3214).
-          )
-          PYTHONPATH="src/rob_box_core" \
-          python -m pytest tests/unit \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider \
-            ${EXCLUDE[@]+"${EXCLUDE[@]}"}  # пустой массив безопасен и под set -u
-
-      # ADR-0144: набор размеченных сцен — разбор scene.yaml, атрибуция и
-      # метрики «2.0 лучше 1.1». Каталог tests/unit/maintenance/ не гонялся
-      # ни одним workflow (тот же дефект ADR-0057); подключены ТОЛЬКО файлы
-      # scene_set: остальные тесты каталога (setup_chrony, measure_load,
-      # measure_doa) на ubuntu-latest не проверялись — подключать отдельно.
-      # Нужны pytest + PyYAML (ставятся выше), ни ROS, ни робота.
-      - name: Scene set parser, metrics, conductor, replay isolation (ADR-0144)
-        run: |
-          python -m pytest tests/unit/maintenance/test_scene_set_spec_metrics.py \
-            tests/unit/maintenance/test_scene_set_replay_conductor.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Issue #2865: проверка #2793 (memory_search по voice_facts) в акте 2
-      # марафона не должна снова стать тавтологией — вопрос только после
-      # сброса сессии, ключ не из вопроса, паттерн «поиск вернул хиты»
-      # сверяется с НАСТОЯЩЕЙ строкой лога MemorySearchTool. Только stdlib.
-      - name: E2E act 2 memory_search after reset (issue #2865)
-        run: |
-          python -m pytest tests/unit/e2e_scripts/test_issue_2865_memory_search_after_reset.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Issue #2890: изоляция акта E2E — сброс окна диалога dialog_node и
-      # e2e-памяти фактов в начале каждого акта. Тест исполняет НАСТОЯЩИЙ
-      # isolate_act_start из e2e_voice_test.sh против фейкового робота
-      # (состояние параметров узлов — файлы). Нужны только bash + python3.
-      - name: E2E act isolation (issue #2890)
-        run: |
-          python -m pytest tests/unit/e2e_scripts/test_issue_2890_act_isolation.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
+      # Сам прогон каталога - в задании unit-tree-tests ниже: четыре доли идут разом (13.12.2026 этот шаг
+      # занимал 712 с из 1126 с задания, и задание шло дольше всех остальных проверок PR).
 
       # Issue #2890: e2e-изоляция voice_memory у mcp_server (#2781) + защита
       # боевой /data/voice_memory.db от стирания. Весь src/rob_box_mcp_tools/test/
@@ -508,7 +570,8 @@ jobs:
       - name: mcp_server voice_memory e2e isolation (issue #2781/#2890)
         run: |
           pip install httpx openai
-          PYTHONPATH="src/rob_box_harness:src/rob_box_llm:src/rob_box_core:src/rob_box_voice:src/rob_box_mcp_tools:src/rob_box_music:src/rob_box_dialog:src/rob_box_dialog_host" \
+          bash scripts/testing/install_dialog_core.sh  # #4932 шаг 1: ядро - пакет пина, не копия src/
+          PYTHONPATH="src/rob_box_nav_common:src/rob_box_voice:src/rob_box_mcp_tools" \
           python -m pytest src/rob_box_mcp_tools/test/test_issue_2781_voice_memory_e2e_isolation.py \
             -v \
             -o addopts="" \
@@ -552,7 +615,8 @@ jobs:
       - name: scripts/music + scripts/dialog/rap_sync offline tests (ADR-0166)
         run: |
           pip install scipy soundfile librosa music21
-          PYTHONPATH="src/rob_box_music:src/rob_box_core:src/rob_box_dialog:src/rob_box_mcp_tools" \
+          bash scripts/testing/install_dialog_core.sh  # #4932 шаг 1: rob_box_music/core/dialog - пакет пина
+          PYTHONPATH="src/rob_box_nav_common:src/rob_box_mcp_tools" \
           python -m pytest \
             scripts/music/test_loudness_nrt_v2.py \
             scripts/music/test_pdmx_batch.py \
@@ -579,6 +643,82 @@ jobs:
   # ADR-namespace guard сам делает `git fetch origin develop` внутри шага
   # (он последний в job'е), отдельный fetch не нужен.
   # ============================================================================
+  # ============================================================================
+  # tests/unit целиком, четырьмя долями разом (ADR-0057: каталог, а не список файлов).
+  #
+  # До 13.12.2026 каталог проходил один процесс pytest в задании «Offline Unit Tests»: 712 с из 1126 с задания,
+  # каждый PR ждал 19 минут. Теперь каждая доля - своё задание. Делит ключ --shard K/N из tests/unit/conftest.py:
+  # pytest собирает весь каталог (новый test_*.py подключается сам, файл с ошибкой импорта - отказ каждой доли)
+  # и оставляет тесты файлов своей доли; доля файла считается от его пути. Тесты одного файла идут вместе.
+  # Число долей стоит в двух местах: в matrix.shard и в ключе --shard "${SHARD}/4"; их равенство сверяет
+  # tests/unit/test_ci_covers_unit_dirs.py - иначе часть файлов не запустила бы ни одна доля.
+  #
+  # Ключ -rs: причины пропусков названы в конце журнала доли (пропуск файла целиком виден в каждой доле).
+  # Исключения - только явно, с причиной (--deselect=<nodeid>). Сейчас их нет: gate1-тесты харнесса
+  # герметичны на фейк-роботе tests/unit/e2e_scripts/fake_robot_ssh.sh (PR #3214).
+  # tests/unit/core/test_tool_provider.py: async-тесты → pytest-asyncio.
+  # #4932 шаг 1: ядро диалога (rob_box_core, _llm, _harness, _dialog, _dialog_host, _music) - пакет по пину
+  # Dockerfile голоса, а не копия src/: копию из чекаута доли убирают до прогона, иначе вставки src/<пакет> в
+  # sys.path в тестах молча брали бы её.
+  # В имени задания есть «Unit Tests» - см. замечание про DRIFT-regex в начале файла.
+  # ============================================================================
+  unit-tree-tests:
+    name: Offline Unit Tests — tests/unit ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    # Задания долей идут 211, 223, 248 и 257 с (13.12.2026, PR #5655). До выравнивания долей по времени
+    # (SHARD_SALT в tests/unit/conftest.py) они шли 347, 254, 238 и 80 с. Срок - чтобы замедление каталога
+    # стало красным заданием, а не тихими минутами: с 12.12.2026 восемь тестов по 30 с добавляли прогону
+    # 4 минуты и оставались зелёными (#5624). Доли снова разошлись - scripts/ci/unit_shard_balance.py.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'  # ROS Humble uses Python 3.10
+          cache: 'pip'
+
+      # Окружение - то же, в каком каталог шёл внутри unit-offline-tests: к его шагу там уже стояли пакеты
+      # шагов «Install linting tools», «Dialog adapter contract tests» и «Release delivery self-tests».
+      # Без пакета тест с importorskip пропускается молча, красного задания не будет:
+      # openai - девять файлов tests/unit/dialog (сухой стенд зовёт настоящий мост команд);
+      # numpy - tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689);
+      # pillow - tests/unit/sim/test_sim_coverage_anim.py и tests/unit/scripts/test_telegram_*.py.
+      # Набор сверяет tests/unit/test_ci_covers_unit_dirs.py.
+      - name: Install test tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy pillow
+          pip install httpx openai respx pytest-asyncio
+          pip install cryptography
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
+            || echo "::warning::minisign не поставился"
+
+      - name: Dialog core from the Dockerfile pin, without the src/ copy (#4932)
+        run: |
+          bash scripts/testing/install_dialog_core.sh
+          rm -rf src/rob_box_core src/rob_box_llm src/rob_box_harness src/rob_box_dialog src/rob_box_dialog_host \
+            src/rob_box_music
+
+      - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python -m pytest tests/unit --shard "${SHARD}/4" \
+            -v \
+            -rs \
+            --durations=20 \
+            -o addopts="" \
+            -p no:cacheprovider
+
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
@@ -751,10 +891,12 @@ jobs:
       # ADR-0159 PR-3: два per-Pi workflow стали одним "L-Build Pi Services.yml"
       # (вход `pi`); в область добавлен его вызывающий "L-Build-All-Services.yml" —
       # actionlint сверяет `with:` трёх вызовов с inputs вызываемого workflow.
+      # Образ — через зеркало Docker Hub mirror.gcr.io (тот же digest sha256:887a259a…): 16.12.2026 с 20:28Z
+      # анонимный pull с раннеров GitHub получал 429 Too Many Requests от auth.docker.io, и шаг падал до проверки.
       - name: actionlint (build workflows, hard gate)
         run: |
           echo "::group::actionlint"
-          docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:1.7.7 -color \
+          docker run --rm -v "${PWD}:/repo" -w /repo mirror.gcr.io/rhysd/actionlint:1.7.7 -color \
             ".github/workflows/L-Build Pi Services.yml" \
             ".github/workflows/L-Build-All-Services.yml" \
             ".github/workflows/L-Build Single Service.yml" \
@@ -817,6 +959,90 @@ jobs:
         run: |
           bash scripts/deploy/tests/test_preflight_pull_images.sh
 
+      # Issue #5045: деплой Main Pi убирает мёртвый mapping_state.json из тома
+      # карт (не читается с 4f5baba18) и не трогает rtabmap.db.
+      - name: Deploy removes dead mapping_state.json (issue #5045)
+        run: |
+          bash scripts/deploy/tests/test_remove_dead_mapping_state.sh
+
+      # Issue #5089: `docker image prune -af` на борту снял теги образов, на
+      # которые ссылались запущенные контейнеры (деплой №8, run 44991405421).
+      # Фейковый docker в PATH: in-use теги целы, мусор удалён, --dry-run
+      # ничего не меняет, пропавший тег восстановлен из Image контейнера.
+      - name: Deploy image cleanup keeps in-use tags (issue #5089)
+        run: |
+          bash scripts/deploy/tests/test_docker_prune_safe.sh
+
+      # Issue #5340: docker молча убивает контейнер, который не вышел по сигналу остановки.
+      # Деплой останавливает стек через stop_report.sh: тот по журналу dockerd называет
+      # убитых поимённо. Фейковые docker и journalctl в PATH.
+      - name: Deploy stop report names killed containers (issue #5340)
+        run: |
+          bash scripts/deploy/tests/test_stop_report.sh
+          shellcheck scripts/deploy/stop_report.sh scripts/deploy/tests/test_stop_report.sh
+          # restart_scope=changed: up_changed.sh идёт на плате под stop_report.sh — замечание shellcheck блокирует.
+          shellcheck scripts/deploy/up_changed.sh
+          # #6207: шлюз площадки пересоздаётся на Main Pi из шага деплоя — замечание shellcheck блокирует.
+          shellcheck scripts/deploy/site_gateway_follow.sh
+
+      # Issue #5324: юнит автозапуска после перезагрузки поднимает стек с окружением
+      # деплоя (запись .deployed.env или .image-versions чекаута), а не с голым тегом
+      # канала из .env — таких образов на плате нет. Фейковые docker и git в PATH.
+      - name: Boot unit starts the stack with the deploy environment (issue #5324)
+        run: |
+          bash scripts/deploy/tests/test_deployed_env.sh
+          shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
+          # #4375: скрипт идёт на плате с sudo — замечание shellcheck блокирует.
+          shellcheck scripts/deploy/sync_host_files.sh
+          # #5725: отметка тихого старта пишется на плате, запасным путём - через sudo.
+          shellcheck scripts/deploy/quiet_start_marker.sh
+          # Алиасы оператора на плате (rbstart, rbupdate): стек поднимается с окружением деплоя,
+          # робот с платы не обновляется. Настоящие алиасы и deployed_env.sh, фейковые docker и git.
+          bash scripts/maintenance/tests/test_robbox_aliases.sh
+          shellcheck scripts/maintenance/tests/test_robbox_aliases.sh
+
+      # Issue #4375: скрипт меняет адрес katana в настройках хоста платы и запускается
+      # с sudo — замечание shellcheck здесь блокирует, а не предупреждает.
+      # Поведение проверяет scripts/setup/tests/test_set_katana_address.py (job offline tests).
+      - name: Board katana address script (issue #4375)
+        run: |
+          shellcheck scripts/setup/set_katana_address.sh
+
+      # Issue #5369: скрипты пишут в config.txt загрузчика Main Pi и ставят сервис CAN, запускаются
+      # с sudo — замечание shellcheck здесь блокирует. Поведение проверяет
+      # scripts/setup/tests/test_main_can_overlays.py (job offline tests).
+      # piboot-validate решает, принять ли новое ядро на Ubuntu 26.04: ошибка в нём оставит плату
+      # на старом ядре или примет ядро без CAN. Поведение — scripts/setup/tests/test_main_piboot_layout.py.
+      - name: Main Pi CAN overlays and host installer (issue 5369)
+        run: |
+          shellcheck host/main/ensure_can_overlays.sh host/main/install_host_scripts.sh
+          shellcheck --shell=sh host/main/piboot-validate
+
+      # ADR-0178 (#5408): стартовый скрипт шлюза «робот — площадка» идёт на Main Pi в busybox sh. Ошибка в нём —
+      # шлюз без адреса площадки или с линком мимо правил доступа: замечание shellcheck здесь блокирует.
+      # Скрипт ворот роутера площадки проверяет список адресов роботов: ошибка в нём — порт, открытый всей сети.
+      # Поведение проверяют tests/unit/docker/test_site_gateway.py и test_site_stack.py (job offline tests).
+      - name: Site gateway and site gate start scripts (ADR-0178)
+        run: |
+          shellcheck --shell=sh docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh
+          shellcheck --shell=sh docker/site/scripts/start_site_gate.sh
+
+      # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
+      # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
+      # shellcheck здесь блокирует. Поведение проверяет scripts/ci/tests/test_deploy_host_override.py
+      # (шаг Release delivery self-tests).
+      - name: Deploy board targets and role check (issue #4375)
+        run: |
+          shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
+          # #5411: диагностика сети раннера идёт на сборочной машине — замечание shellcheck блокирует.
+          shellcheck scripts/ci/diagnose_runner_network.sh
+
+      # Issue #5381: cron-скрипт сборочной машины и шаг деплоя, который читает его файл из /tmp машины.
+      # Шаг деплоя не должен исполнять этот файл — замечание shellcheck здесь блокирует.
+      - name: Build machine checkout lag (issue #5381)
+        run: |
+          shellcheck docker/build/scripts/checkout_lag.sh scripts/ci/report_build_checkout_lag.sh
+
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата
       # ros2-control; деплой падает при замке /tmp/hil.lock. Фейковые ssh/docker.
@@ -827,7 +1053,8 @@ jobs:
           bash scripts/hil/tests/test_depot_pathcalc.sh
           bash scripts/hil/tests/test_pathcalc_snapshot.sh
           bash scripts/hil/tests/test_pathcalc_producer.sh
-          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/diagnostics/run_depot_pathcalc.sh scripts/hil/diagnostics/build_nav2_pathcalc_snapshot.sh scripts/hil/tests/test_depot_pathcalc.sh scripts/hil/tests/test_pathcalc_snapshot.sh scripts/hil/tests/test_pathcalc_producer.sh scripts/deploy/check_hil_lock.sh docker/sim/hil_run.sh
+          bash scripts/hil/tests/test_goal_behind_wall.sh
+          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/diagnostics/run_depot_pathcalc.sh scripts/hil/diagnostics/build_nav2_pathcalc_snapshot.sh scripts/hil/tests/test_depot_pathcalc.sh scripts/hil/tests/test_pathcalc_snapshot.sh scripts/hil/tests/test_pathcalc_producer.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
 
       # Issue #4492: ключ студии канала на хостах — только чтение через forced command.
       # Тест гоняет гейт с фейковыми docker/scp/git: разрешённое проходит, обходы
@@ -858,7 +1085,7 @@ jobs:
   lint-summary:
     name: Lint Summary
     runs-on: ubuntu-latest
-    needs: [python-lint, unit-offline-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
+    needs: [python-lint, unit-offline-tests, unit-tree-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
     if: always()
     steps:
       - name: Report Status
@@ -869,6 +1096,7 @@ jobs:
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Python Linting | ${{ needs.python-lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Offline Unit Tests | ${{ needs.unit-offline-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Offline Unit Tests, tests/unit | ${{ needs.unit-tree-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Repo Guards | ${{ needs.repo-guards.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| YAML Linting | ${{ needs.yaml-lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dockerfile Linting | ${{ needs.dockerfile-lint.result }} |" >> $GITHUB_STEP_SUMMARY

@@ -19,12 +19,14 @@ instead of crashing.
 
 from __future__ import annotations
 
+import inspect
 import re
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_dialog import knowledge as kn
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult
+from . import face_notes
 
 #: Отказ тула памяти без собеседника (#4023): ни ``speaker_id`` в вызове, ни «кто сейчас». Раньше запись шла в общие
 #: факты, а поиск и контекст - по памяти ВСЕХ людей (#1770: Telegram/оператор, v1 без id получали чужие факты).
@@ -82,6 +84,24 @@ EMPTY_MULTIWORD_HINT = (
 _MIN_SIGNIFICANT_WORD_LEN = 3
 
 
+def search_memory(
+    memory: object, query: str, limit: int, speaker_id: Optional[str]
+) -> Tuple[Sequence[Mapping[str, Any]], bool]:
+    """Поиск с каталогом фактов, устойчивый к ядру без флага (#4961).
+
+    Каталог просит только инструмент, и только у ядра, чей ``search`` принимает
+    ``browse_when_empty`` (v0.7.11+). Ядро v0.7.10 аргумента не знает и бросало
+    ``TypeError`` на любой запрос — живой ``memory_search`` отвечал
+    ``success=false``. Решение здесь, по сигнатуре, а не в промпте: старое ядро
+    ищется без флага, и второй элемент ``False`` честно говорит, что каталог
+    этому ядру недоступен.
+    """
+    search = memory.search
+    if "browse_when_empty" in inspect.signature(search).parameters:
+        return search(query, limit=limit, speaker_id=speaker_id, browse_when_empty=True), True
+    return search(query, limit=limit, speaker_id=speaker_id), False
+
+
 def _empty_result_hint(query: str, found: int) -> Optional[str]:
     """Hint для пустой выдачи при запросе из >= 2 значимых слов, иначе None."""
     if found:
@@ -100,6 +120,11 @@ class MemorySaveTool(MCPTool):
 
     #: saved{fact_id} - ответ VoiceMemory.save_fact
     event_source = "inproc:voice_memory"
+
+    def __init__(self, node: Any = None, deeds: Optional[face_notes.DeedChannel] = None) -> None:
+        super().__init__(node)
+        # Канал «дела -> лицо» (слово владельца 18.12.2026 13:38Z): факт ``about`` уходит и владельцу лиц.
+        self._deeds = deeds if deeds is not None else face_notes.DeedChannel(node)
 
     @property
     def name(self) -> str:
@@ -143,6 +168,17 @@ class MemorySaveTool(MCPTool):
                 ),
                 required=False,
             ),
+            MCPToolParameter(
+                name="about",
+                type="string",
+                description=(
+                    "Опционально: id лица (8 знаков 0-9a-f из faces в get_perception_context), если факт - о "
+                    "человеке, которого ты видишь камерой: что он делал, как себя вёл. Факт ляжет и к этому лицу: "
+                    "при следующей встрече он будет в faces рядом с его id (notes). Имя или кличку пиши в тексте "
+                    "факта, id - только здесь."
+                ),
+                required=False,
+            ),
         ]
 
     def execute(self, **kwargs) -> MCPToolResult:
@@ -169,15 +205,33 @@ class MemorySaveTool(MCPTool):
             if not fact_id:  # saved{fact_id} без id - не запись: «Запомнил» по нему не говорится (ADR-0148)
                 return MCPToolResult(success=False, data=None, message="Память не вернула id записи.")
             self.log_info(f"[memory_save] Saved fact #{fact_id} speaker={speaker_id}: {fact[:60]}...")
+            data = {"event": "saved", "fact_id": fact_id, "fact": fact, "category": category,
+                    "speaker_id": speaker_id}
+            data.update(self._about(memory, kwargs.get("about"), fact, category))
             return MCPToolResult(
                 success=True,
-                data={"event": "saved", "fact_id": fact_id, "fact": fact, "category": category,
-                      "speaker_id": speaker_id},
+                data=data,
                 message=f"Факт сохранён (id={fact_id}).",
             )
         except Exception as e:
             self.log_error(f"[memory_save] Error: {e}")
             return MCPToolResult(success=False, data=None, message=f"Ошибка сохранения: {e}")
+
+    def _about(self, memory: Any, about: Any, fact: str, category: str) -> dict:
+        """Факт о человеке в кадре (``about`` - id его лица): копия под владельцем лица и дело владельцу лиц.
+
+        Поле не id лица - факт записан как обычно, лицу ничего (``about_ignored``): что записать о ком, решает
+        модель, код только кладёт запись туда, куда она указала."""
+        if about in (None, ""):
+            return {}
+        face_id = face_notes.face_ref(about)
+        if face_id is None:
+            self.log_info(f"[memory_save] about={str(about)[:20]!r} - не id лица, к лицу не кладу")
+            return {"about_ignored": str(about)[:20]}
+        face_fact_id = memory.save_fact(fact, category=category, speaker_id=face_notes.face_owner(face_id))
+        sent = self._deeds.send(face_id, fact)
+        self.log_info(f"[memory_save] к лицу {face_id}: факт #{face_fact_id}, дело владельцу лиц: {sent}")
+        return {"about": face_id, "face_fact_id": face_fact_id, "deed_sent": sent}
 
 
 class MemorySearchTool(MCPTool):
@@ -202,7 +256,9 @@ class MemorySearchTool(MCPTool):
             "факт, который только что сохранил через memory_save — включая "
             "в этом же разговоре, сразу после сохранения. "
             "Возвращает и факты, и фрагменты прошлых разговоров, помечая "
-            "каждый результат полем kind: 'fact' | 'turn'."
+            "каждый результат полем kind: 'fact' | 'turn'. "
+            "Если ни факт, ни реплика не совпали, в результатах каталог "
+            "фактов говорящего с source=\"fact_browse\"."
         )
 
     @property
@@ -256,7 +312,10 @@ class MemorySearchTool(MCPTool):
             return _no_person()
 
         try:
-            results = memory.search(query, limit=limit, speaker_id=speaker_id)
+            # #4956: каталог фактов — только от инструмента. Прямой search()
+            # без флага остаётся пустым на несовпадении (#3890). #4961: флаг
+            # уходит лишь ядру, которое его принимает, иначе поиск падает.
+            results, catalog_available = search_memory(memory, query, limit, speaker_id)
             self.log_info(
                 f"[memory_search] query={query[:40]!r} speaker={speaker_id} "
                 f"→ {len(results)} results "
@@ -295,6 +354,8 @@ class MemorySearchTool(MCPTool):
             hint = _empty_result_hint(query, len(formatted))
             if hint:
                 data["hint"] = hint
+            if not catalog_available:
+                data["catalog"] = "unavailable"
             return MCPToolResult(
                 success=True,
                 data=data,

@@ -200,8 +200,60 @@ def test_halt_cancels_all_follow_path_goals_and_zeroes_cmd_vel(nav):
     for call in pub.publish.call_args_list:
         assert call.args[0] is nav.Twist.return_value  # Twist() — все скорости нулевые
     node.create_client.assert_called_once_with(nav.CancelGoal, "/follow_path/_action/cancel_goal")
-    node.create_publisher.assert_called_once_with(nav.Twist, "/cmd_vel", 10)
+    # #5481: два издателя сразу — прямой и на вход сглаживателя; куда пойдёт ноль, решает граф при остановке.
+    assert [call.args for call in node.create_publisher.call_args_list] == [
+        (nav.Twist, "/cmd_vel", 10),
+        (nav.Twist, "/cmd_vel_nav", 10),
+    ]
     node.get_logger.return_value.warning.assert_called_once()
+
+
+class _GraphNode:
+    """Узел с графом: кто подписан на вход сглаживателя — задаёт тест (#5481)."""
+
+    def __init__(self, raw_subscribers=()):
+        self.raw_subscribers = list(raw_subscribers)
+        self.sent = {}
+        self.lines = []
+
+    def create_client(self, *_args):
+        return MagicMock()
+
+    def create_publisher(self, _message_type, topic, _depth):
+        self.sent[topic] = []
+        return types.SimpleNamespace(publish=self.sent[topic].append)
+
+    def get_subscriptions_info_by_topic(self, topic):
+        assert topic == "/cmd_vel_nav"
+        return [types.SimpleNamespace(node_name=name) for name in self.raw_subscribers]
+
+    def get_logger(self):
+        return types.SimpleNamespace(warning=self.lines.append, info=self.lines.append)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "raw_subscribers, zero_topic, silent_topic",
+    [
+        (["velocity_smoother"], "/cmd_vel_nav", "/cmd_vel"),  # сглаживатель в цепочке — ноль на его вход
+        ([], "/cmd_vel", "/cmd_vel_nav"),  # сглаживателя нет — ноль прямо в mux, как раньше
+        (["rosbag2_recorder"], "/cmd_vel", "/cmd_vel_nav"),  # чужой подписчик темы сглаживателем не считается
+    ],
+)
+def test_halt_puts_the_zero_where_nav2_writes(nav, raw_subscribers, zero_topic, silent_topic):
+    """#5481: со сглаживателем в цепочке ноль тула в ``/cmd_vel`` жил бы до его следующего сообщения (≤ 50 мс)."""
+    node = _GraphNode(raw_subscribers)
+    halt = nav.ControllerHalt(node)
+    halt._cancel_client = _CancelClient(
+        [_cancel_resp(ao.CANCEL_ERROR_NONE, [object()]), _cancel_resp(ao.CANCEL_ERROR_NONE)]
+    )
+    assert halt("aborted") == ao.CANCEL_CONFIRMED
+    assert len(node.sent[zero_topic]) == 2 * nav._ZERO_TWIST_REPEATS
+    assert node.sent[silent_topic] == []
+    assert node.lines == [
+        f"#4435 halt контроллера (aborted): отмена follow_path ['{ao.CANCEL_CONFIRMED}', '{ao.CANCEL_NO_ACTIVE_GOAL}']"
+        f" -> {ao.CANCEL_CONFIRMED}, ноль в {zero_topic}"
+    ]
 
 
 @pytest.mark.unit
@@ -239,10 +291,15 @@ def test_halt_without_cancel_service_still_publishes_zero(nav):
 def test_tool_built_by_constructor_halts_on_abort(nav, tool_name):
     """Проводка в ``__init__``: настоящий ControllerHalt тула гасит контроллер при ABORTED."""
     tool = getattr(nav, tool_name)(MagicMock())
+    tool.twist_locks = types.SimpleNamespace(block=lambda: None)  # #5643: замков у подставного узла нет, свободны
     tool.nav_client = _status_client(ao.GOAL_STATUS_ABORTED)
+    if tool_name == "MoveDirectionTool":
+        # #5160: цель уходит только с позой на карте; иначе тул отказывает до Nav2.
+        tool._pose_source = lambda: nav.MapPose("ok", "map", x=0.0, y=0.0, theta=0.0)
     cancel = _CancelClient([_cancel_resp(ao.CANCEL_ERROR_NONE, [object()]), _cancel_resp(ao.CANCEL_ERROR_NONE)])
     tool.controller_halt._cancel_client = cancel
-    res = tool.execute(1.0, 2.0) if tool_name == "NavigateToCoordinatesTool" else tool.execute("вперёд", 1.0)
+    # #6137: шаг до 1,5 м идёт действием behavior_server; цель NavigateToPose у move_direction - длинный проезд.
+    res = tool.execute(1.0, 2.0) if tool_name == "NavigateToCoordinatesTool" else tool.execute("вперёд", 3.0)
     assert res.success is False and res.data["outcome"] == ao.NAV_ABORTED
     assert res.data["controller_halt"] == ao.CANCEL_CONFIRMED and cancel.calls == 2
 

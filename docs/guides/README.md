@@ -228,7 +228,7 @@ registry/factory → MiniMax TTS → валидный WAV.
 - Логотип РОББОКС в терминале
 - Системная информация
 
-### [INTERNAL_DIALOGUE_USAGE.md](INTERNAL_DIALOGUE_USAGE.md)
+### [INTERNAL_DIALOGUE_USAGE.md](archive/INTERNAL_DIALOGUE_USAGE.md)
 ⚠️ **УСТАРЕЛО** - см. [architecture/dialog-v2-overview.md](../architecture/dialog-v2-overview.md)
 
 ## 🔗 Связанные документы

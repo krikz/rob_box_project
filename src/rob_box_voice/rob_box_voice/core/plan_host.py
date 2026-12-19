@@ -23,9 +23,10 @@ from rob_box_dialog.plan.runner import PlanRunner
 from rob_box_dialog_msgs.msg import PlanEvent as PlanEventMsg
 from rob_box_dialog_msgs.msg import SoundEvent, SpeechEvent
 
-from rob_box_dialog_host.tts_voice_registry import gender_of, known_provider, role_voices_for, tts_context_fields
+from rob_box_dialog_host.tts_voice_registry import (gender_of, known_provider, role_voices_for, tts_context_fields,
+                                                    voices_for)
 
-from . import perform_ask
+from . import clip_end, perform_ask
 from rob_box_dialog_host.music_player_state import parse_music_event
 from .perform_host import TICK_S, PerformHost
 from .plan_tools import PlanToolExecutor
@@ -63,6 +64,7 @@ def make_tool_executor(node: Any, provider_adapter: Any, on_tool: Any) -> PlanTo
         note_perform_end(node, event)
         planner.emit(event)
 
+    _arm_chimera_abort(node)
     executor.performer = PerformHost(node, executor.execute_owned, lambda: getattr(node, "_loop", None),
                                      perform_event, kn.SPEECH_OUTPUT_LATENCY_MS, clock=lambda: _now(node),
                                      playing=lambda: _foreign_music(node),
@@ -70,6 +72,24 @@ def make_tool_executor(node: Any, provider_adapter: Any, on_tool: Any) -> PlanTo
                                      speaking=lambda: "speech" in planner.state.busy())
     node.create_timer(TICK_S, executor.performer.tick)
     return executor
+
+
+def _arm_chimera_abort(node: Any) -> None:
+    """Стоп диалога обрывает клип Химеры: она играет в процессе тулов, сюда доходит только топик.
+
+    Сообщение — JSON ``{"abort": "chimera"}``, не голый ``STOP``: тот закрывает голосовой стрим рации.
+    """
+    from std_msgs.msg import String
+
+    pub = node.create_publisher(String, "/voice/sound/stop", 10)
+
+    def publish() -> bool:
+        msg = String()
+        msg.data = json.dumps({"abort": "chimera"})
+        pub.publish(msg)
+        return True
+
+    node.publish_chimera_abort = publish
 
 
 def note_perform_speech(node: Any, host: Any, kind: str, speech_id: str, spoken_chars: int) -> str:
@@ -126,13 +146,20 @@ def on_tts_provider_state(node: Any, msg: Any) -> None:
     голосов (``turn_context.tts_state``). Выступлению провайдер не нужен: такт едет в реплике, паузы ставит адаптер
     голоса (ADR-0160 §2.2, #4241).
     Принимается только провайдер из каталога реестра: ``prefetch`` (#4024) факт не затирает — иначе каталог голосов
-    пуст и голоса сегментов сказки не сверяются."""
+    пуст и голоса сегментов сказки не сверяются.
+
+    Вместе с провайдером запоминается голос РОБОТА у него (``robot_voice`` - выбор владельца голоса, #5819): после
+    пересоздания контейнера ``tts_node`` восстанавливает выбор владельца из файла, а новая сессия диалога о нём не
+    знает. Поле ``voice`` того же сообщения не читается: это голос последней реплики, у роли сказки он свой (#4045)."""
     try:
-        provider = known_provider((json.loads(msg.data or "{}") or {}).get("provider"))
+        payload = json.loads(msg.data or "{}") or {}
+        provider = known_provider(payload.get("provider"))
+        voice = str(payload.get("robot_voice") or "")
     except (ValueError, TypeError, AttributeError):
         return
     if provider:
         node._actual_tts_provider = provider
+        node._robot_voice_told = (provider, voice)
 
 
 def _now(node: Any) -> float:
@@ -174,11 +201,13 @@ def on_speech(node: Any, msg: SpeechEvent) -> None:
 
 
 def on_sound(node: Any, msg: SoundEvent) -> None:
+    """``SoundEvent`` владельца звука: снимку плана - занят ли звук, журналу хода - конец клипа, что шёл (#5748)."""
+    kind = _SOUND_KINDS.get(int(msg.kind), "")
     planner = _planner(node)
-    if planner is None:
-        return
-    planner.state.on_sound(_SOUND_KINDS.get(int(msg.kind), ""), msg.request_id)
-    planner.changed()
+    if planner is not None:
+        planner.state.on_sound(kind, msg.request_id)
+        planner.changed()
+    clip_end.on_sound(node, kind, msg.request_id, msg.reason)
 
 
 def on_music(node: Any, snapshot: Any) -> None:
@@ -201,18 +230,39 @@ def on_music_event(node: Any, msg: Any) -> None:
         host.on_music_event(event.event, event.track_id, event.fields)
 
 
+#: Род речи робота, когда пол голоса неизвестен (голос вне каталога) или средний: РОББОКС - «он» (фразы кода -
+#: «Приехал.», «Повернулся.»).
+SPEECH_GENDER_DEFAULT = "male"
+
+
+def speech_gender(node: Any) -> str:
+    """Раздел ``speech_gender`` снимка хода: в каком роде робот говорит о себе («я сделал» / «я сделала») - по полу
+    звучащего голоса робота (:func:`robot_voice`, ``gender_of`` каталога голосов), как задумано в #3696: решает код,
+    не модель по имени голоса. Подсказка модели велит брать род отсюда, а раздел пропал вместе с путём v1 (#4359,
+    04.11.2026) - модель угадывала: сцена владельца 18.12.2026 07:20Z, голос «Весельчак» (мужской) - «я видела», «я
+    приехала, понаблюдала». Пол неизвестен или средний - :data:`SPEECH_GENDER_DEFAULT`."""
+    provider, fallback = tts_state(node)
+    gender = gender_of(provider, robot_voice(node, provider, fallback))
+    return gender if gender in ("male", "female") else SPEECH_GENDER_DEFAULT
+
+
 def robot_voice(node: Any, provider: str, fallback: str) -> str:
     """Голос РОБОТА сейчас - им звучит рассказчик выступления (реплики с пустым ``voice``, #4084), и роль не должна
     звучать так же (#4045). Нода v2 не хранит ``_actual_tts_voice`` (его пишет только v1), а ``tts_state`` без него
     отдавал голос провайдера по умолчанию, не тот, что робот применил по ``set_voice``: герой сказки получал голос
     рассказчика. Голос робота знает сессия (``session.voice``: ответ владельца голоса на ``set_voice``, подмена голоса
-    сегмента выступления её не меняет - ``dialog_node.robot_voice_changed``). Голос другого провайдера (звучит уже
+    сегмента выступления её не меняет - ``dialog_node.robot_voice_changed``). Сессия голоса ещё не знает (она новая:
+    контейнер пересоздан, а владелец восстановил прежний выбор из файла) - голос робота, который владелец назвал в
+    ``/voice/tts/provider_state`` (:func:`on_tts_provider_state`, #5819). Голос другого провайдера (звучит уже
     запасной после сбоя основного) каталога звучащего не касается - тогда ``fallback`` (``tts_state``: факт v1 или
     голос провайдера по умолчанию). У ноды без сессии (v1) - тоже он."""
     voice = getattr(getattr(getattr(node, "_session", None), "snapshot", None), "voice", None)
     applied = getattr(voice, "applied", None)
     if applied and getattr(voice, "provider", None) in (None, "", provider):
         return str(applied)
+    told_provider, told_voice = getattr(node, "_robot_voice_told", None) or ("", "")
+    if told_voice and told_provider == provider:
+        return told_voice
     return fallback
 
 
@@ -224,20 +274,32 @@ def tts_context(node: Any) -> dict:
     return tts_context_fields(provider, current_voice=robot_voice(node, provider, fallback))
 
 
-def perform_busy(node: Any) -> Busy:
+def on_the_way(node: Any) -> bool:
+    """Робот в пути у голосового агента: тул поездки Личности ещё не ответил (``V2Ports.trips_in_flight`` -
+    ``Executor.trips``, #5524). Портов ещё нет (старт ноды) или у них нет такого порта - ``False``."""
+    ask = getattr(getattr(node, "_ports", None), "trips_in_flight", None)
+    return bool(ask()) if callable(ask) else False
+
+
+def perform_busy(node: Any, driving: bool = False) -> Busy:
     """Что занято для валидатора команды: идущее выступление, его ACTIVE-сегмент (``edit_pending``) и роли с голосами
     (``Busy.cast``: правка их не перекрашивает), и каталог голосов РОЛЕЙ с полом — русские голоса звучащего провайдера
     без рассказчика (голос робота, :func:`robot_voice`; голоса каста марафона нерусские и в каталог ролей не входят,
-    :func:`role_voices_for`, #3998, #4084): из него код даёт голос роли выступления (``rob_box_dialog.cast``), им же
-    сверяется голос реплики ``voice``."""
+    :func:`role_voices_for`, #3998, #4084): из него код даёт голос роли выступления (``rob_box_dialog.cast``).
+    Голос реплики ``voice`` сверяется не с ролями, а с каталогом провайдера (``Busy.voice_catalogue``,
+    :func:`voices_for`, #5103): явно названный голос из каталога принимается, роли от этого не растут.
+    ``driving`` - робот в пути (:func:`on_the_way`): тогда «Еду к точке …» в речи - правда, а не слова без действия
+    (``Busy.driving``, #5524). Его даёт тот, кто собирает мост агента: признак у каждого агента свой."""
     host = performer(node)
     provider, fallback = tts_state(node)
     voices = tuple(role_voices_for(provider, robot_voice(node, provider, fallback)))
     return Busy(active_segment=None if host is None else host.active_segment, voices=voices,
+                voice_catalogue=tuple(voices_for(provider)),
                 voice_genders=tuple((voice, gender_of(provider, voice)) for voice in voices),
-                cast=tuple((getattr(host, "cast", None) or {}).items()))
+                cast=tuple((getattr(host, "cast", None) or {}).items()), driving=driving)
 
 
 __all__ = ["PLAN_EVENT_TOPIC", "TTS_PROVIDER_STATE_TOPIC", "begin_turn", "make_tool_executor",
            "note_perform_end", "note_perform_speech", "on_music", "on_music_event", "on_sound", "on_speech",
-           "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "tts_context"]
+           "on_the_way", "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "speech_gender",
+           "tts_context"]

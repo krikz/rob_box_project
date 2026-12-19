@@ -21,7 +21,9 @@ MOVED_SERVICES = ("voice-assistant", "supercollider", "supervisor")
 # ADR-0150 PR-7c ч.4в (#3700): сайдкар без клиентов удалён — его нет ни на одном узле.
 REMOVED_SERVICES = ("voice-action-server",)
 # Волна 2 (ADR-0159 PR-7, решение Шифу 20.10 — В9): им не нужны устройства Vision Pi, только топики.
-WAVE2_SERVICES = ("avatar-arbiter", "quest", "telegram-bot")
+WAVE2_SERVICES = ("avatar-arbiter", "telegram-bot")
+# Консоль quest переехала с Sound Pi на площадку (ADR-0178 Э3, #5848): на платах робота её нет.
+SITE_ONLY_SERVICES = ("quest",)
 
 
 def _compose(pi_dir: Path) -> dict:
@@ -48,25 +50,37 @@ def test_voice_stack_lives_on_sound_pi_only() -> None:
         assert name not in vision, f"{name} остался в docker/vision — две реализации"
     for name in REMOVED_SERVICES:
         assert name not in sound and name not in vision, f"{name} удалён (ADR-0150 PR-7c ч.4в)"
+    for name in SITE_ONLY_SERVICES:
+        assert name not in sound and name not in vision, f"{name} — сервис площадки (ADR-0178 Э3, #5848)"
     # Vision не зависит от переехавших сервисов: межузловой depends_on compose не выражает
     for name, svc in vision.items():
         deps = svc.get("depends_on") or {}
         assert not set(deps) & set(MOVED_SERVICES + WAVE2_SERVICES), f"vision/{name} ждёт сервис другого Pi"
     assert "sc_synthdefs" in (_compose(SOUND).get("volumes") or {})
     assert "sc_synthdefs" not in (_compose(VISION).get("volumes") or {})
-    # именованный том сертификата quest уехал вместе с quest (на Vision именованных томов не осталось)
-    assert "quest-certs" in (_compose(SOUND).get("volumes") or {})
-    assert not (_compose(VISION).get("volumes") or {})
+    # том сертификата консоли уехал вместе с ней на площадку (quest-site-certs, #5848); на Vision из именованных
+    # томов остаётся только том позиций promtail (#5409) — он есть на каждой плате
+    assert "quest-certs" not in (_compose(SOUND).get("volumes") or {})
+    assert set(_compose(VISION).get("volumes") or {}) <= {"promtail-positions"}
 
 
 def test_moved_files_left_vision() -> None:
-    for rel in ("config/voice_assistant", "config/audio", "config/wake_words.yaml",
-                "scripts/voice_assistant", "scripts/supercollider",
-                "scripts/supervisor/start_supervisor.sh",
-                # волна 2 (PR-7): арбитр берёт свой скрипт рядом со start_supervisor.sh
-                "scripts/supervisor/start_arbiter.sh", "scripts/quest/start_quest.sh",
-                "scripts/telegram_bot/start_telegram_bot.sh", "config/telegram_bot/telegram_bot.yaml",
-                "quest/Dockerfile", "quest/Caddyfile", "telegram_bot/Dockerfile"):
+    for rel in (
+        "config/voice_assistant",
+        "config/audio",
+        "config/wake_words.yaml",
+        "scripts/voice_assistant",
+        "scripts/supercollider",
+        "scripts/supervisor/start_supervisor.sh",
+        # волна 2 (PR-7): арбитр берёт свой скрипт рядом со start_supervisor.sh
+        "scripts/supervisor/start_arbiter.sh",
+        "scripts/quest/start_quest.sh",
+        "scripts/telegram_bot/start_telegram_bot.sh",
+        "config/telegram_bot/telegram_bot.yaml",
+        "quest/Dockerfile",
+        "quest/Caddyfile",
+        "telegram_bot/Dockerfile",
+    ):
         assert not (VISION / rel).exists(), f"docker/vision/{rel} вернулся"
         assert (SOUND / rel).exists(), f"docker/sound/{rel} нет"
     # каталоги supervisor/quest/telegram на Vision не должны остаться даже пустыми
@@ -104,7 +118,8 @@ def test_supervisor_dockerfile_copies_script_from_its_new_place() -> None:
 def test_zenoh_router_of_sound_pi() -> None:
     router = _compose(SOUND)["services"]["zenoh-router"]
     assert router["container_name"] == "zenoh-router-sound"
-    assert router["image"] == "eclipse/zenoh:1.6.2"
+    # свой образ с исправлением zenoh (ADR-0179); единое имя на трёх платах сторожит test_zenoh_router_image.py
+    assert router["image"] == "${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835"
     assert router["mem_limit"] == "128m"
     env = _env(router)
     assert env["ZENOH_LISTEN_IP"] == "10.1.1.12"
@@ -115,22 +130,26 @@ def test_zenoh_router_of_sound_pi() -> None:
     ]
 
 
-def test_wave2_quest_is_addressed_by_sound_pi() -> None:
-    """Quest-очки ходят на адрес узла: IP в SAN сертификата и Caddyfile — Sound Pi, не Vision."""
-    quest = _compose(SOUND)["services"]["quest"]
-    assert quest["container_name"] == "rob-box-quest"
-    env = _env(quest)
-    assert env["QUEST_IP"] == "10.1.1.12"
-    assert env["WS_PORT"] == "8766", "порт quest на Sound Pi — 8766 (Caddyfile)"
-    assert quest["build"]["dockerfile"] == "docker/sound/quest/Dockerfile"
-    assert "quest-certs:/certs" in quest["volumes"]
-    script = (SOUND / "scripts/quest/start_quest.sh").read_text(encoding="utf-8")
-    assert 'QUEST_IP="${QUEST_IP:-10.1.1.12}"' in script
-    dockerfile = (SOUND / "quest" / "Dockerfile").read_text(encoding="utf-8")
-    assert "docker/sound/quest/Caddyfile" in dockerfile and "docker/vision" not in dockerfile.replace(
-        "Vision Pi", ""
-    )
+def test_quest_console_lives_on_the_site_only() -> None:
+    """Консоль Quest — сервис площадки (ADR-0178 Э3, #5848): на Sound Pi её нет, а образ и скрипт — здесь.
 
+    Образ консоли собирается из docker/sound/quest/Dockerfile (под площадку — scripts/ci/build_site_image.py),
+    стек площадки берёт отсюда же скрипт запуска и конфиги. До #5848 каждая выкатка поднимала на роботе вторую
+    консоль рядом с консолью площадки — два quest_node на одного робота (ADR-0178 §4).
+    """
+    for pi in ("sound", "vision", "main"):
+        services = _compose(REPO_ROOT / "docker" / pi)["services"]
+        assert "quest" not in services, f"docker/{pi}: консоль quest вернулась на робота"
+        assert all(
+            service.get("container_name") != "rob-box-quest" for service in services.values()
+        ), f"docker/{pi}: контейнер rob-box-quest вернулся"
+    site = yaml.safe_load((REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8"))
+    site_quest = site["services"]["quest"]
+    assert site_quest["container_name"] == "rob-box-quest-site"
+    assert "../sound/scripts/quest:/scripts:ro" in site_quest["volumes"]
+    assert (SOUND / "scripts/quest/start_quest.sh").is_file()
+    dockerfile = (SOUND / "quest" / "Dockerfile").read_text(encoding="utf-8")
+    assert "docker/sound/quest/Caddyfile" in dockerfile and "docker/vision" not in dockerfile.replace("Vision Pi", "")
 
 def test_wave2_telegram_bot_reads_host_resources_that_exist_on_sound() -> None:
     bot = _compose(SOUND)["services"]["telegram-bot"]
@@ -139,8 +158,10 @@ def test_wave2_telegram_bot_reads_host_resources_that_exist_on_sound() -> None:
     # Vosk-фолбэк — тот же каталог моделей, что у voice-assistant (Ресурсный пак кладёт его на Sound)
     assert "/opt/rob_box/models:/models:ro" in bot["volumes"]
     assert "/opt/rob_box/models:/models:ro" in _compose(SOUND)["services"]["voice-assistant"]["volumes"]
-    # лицевая база — только чтение (копия-снимок до #3655)
-    assert "./data/faces:/data/faces:ro" in bot["volumes"]
+    # issue #3655: список лиц бот берёт у владельца /perception/people (Vision Pi),
+    # копия-снимок ./data/faces ему больше не монтируется
+    assert not any("/data/faces" in v for v in bot["volumes"])
+    assert not any("/data/faces" in v for v in _compose(SOUND)["services"]["supervisor"]["volumes"])
     assert bot["depends_on"] == ["zenoh-router"]
     template = (SOUND / ".env.secrets.template").read_text(encoding="utf-8")
     assert re.search(r"^TELEGRAM_BOT_TOKEN=", template, re.M)
@@ -157,7 +178,6 @@ def test_sensor_bridge_is_opt_in_and_runs_only_the_bridge_node() -> None:
     svc = _compose(SOUND)["services"]["sensor-bridge"]
     assert svc["profiles"] == ["sensors"], "sensor-bridge не должен стартовать по умолчанию"
     assert svc["mem_limit"] == "128m"
-    assert "/dev/sensor_hub:/dev/sensor_hub" in svc["devices"]
     env = _env(svc)
     assert env["SENSOR_UART_PORT"] == "/dev/sensor_hub"
     assert env["SENSOR_UART_BAUD"] == "115200"
@@ -169,10 +189,23 @@ def test_sensor_bridge_is_opt_in_and_runs_only_the_bridge_node() -> None:
     assert "launch" not in cmd[-1]
 
 
+def test_sensor_bridge_sees_the_live_dev_and_may_open_only_usb_serial_devices() -> None:
+    """Плата может быть не воткнута и может быть перевоткнута (#5611): контейнер не привязан к номеру устройства.
+
+    ``devices:`` запоминает номер устройства при создании контейнера. Без платы контейнер тогда не создаётся, а
+    после перетыкания (плата стала ttyACM1) старый контейнер её не видит. Поэтому каталог ``/dev`` смонтирован
+    целиком и только на чтение, а право открывать дано двум классам устройств: ttyACM (166) и ttyUSB (188).
+    """
+    svc = _compose(SOUND)["services"]["sensor-bridge"]
+    assert "devices" not in svc, "номер устройства не закрепляется при создании контейнера"
+    assert "/dev:/dev:ro" in svc["volumes"]
+    assert sorted(svc["device_cgroup_rules"]) == ["c 166:* rmw", "c 188:* rmw"]
+    assert not svc.get("privileged"), "мосту хватает двух классов устройств, привилегии не нужны"
+    assert svc["restart"] == "unless-stopped", "после перезагрузки платы контейнер возвращает docker"
+
+
 def test_perception_image_has_pyserial() -> None:
-    reqs = (REPO_ROOT / "docker" / "main" / "perception" / "requirements.txt").read_text(
-        encoding="utf-8"
-    )
+    reqs = (REPO_ROOT / "docker" / "main" / "perception" / "requirements.txt").read_text(encoding="utf-8")
     assert re.search(r"^pyserial\b", reqs, re.M), "без pyserial perception_bridge — в stub-режиме"
 
 
@@ -210,7 +243,8 @@ def test_image_versions_files_carry_tags_of_sound_services() -> None:
         assert re.search(r"^PERCEPTION_TAG=\S+$", text, re.M), env
         assert re.search(r"^TELEGRAM_BOT_TAG=\S+$", text, re.M), env
         assert re.search(r"^SUPERVISOR_TAG=\S+$", text, re.M), env
-        assert re.search(r"^QUEST_TAG=\S+$", text, re.M), env
+        # Консоль quest — образ площадки (site_only, #5848): сборка робота её тег не пишет.
+        assert not re.search(r"^QUEST_TAG=", text, re.M), env
         vision = (VISION / f".image-versions.{env}").read_text(encoding="utf-8")
         for var in ("VOICE_ASSISTANT_TAG", "TELEGRAM_BOT_TAG", "SUPERVISOR_TAG"):
             assert var not in vision, f"vision/.image-versions.{env}: дубль тега {var}"

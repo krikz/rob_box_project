@@ -60,10 +60,13 @@ def test_colcon_setup_ships_the_sql_as_package_data():
     assert data.get("rob_box_core.migrations") == ["*.sql"]
 
 
-PYPROJECT = REPO / "packaging" / "dialog-core" / "pyproject.toml"
+#: ``pyproject.toml`` пакета ядра: в монорепо робота - ``packaging/dialog-core/``, в репозитории ядра - корень. Файл
+#: теста один и тот же в обоих (копия ядра в монорепо - байт в байт, rob_box_project#4932).
+PYPROJECT = next((path for path in (REPO / "packaging" / "dialog-core" / "pyproject.toml", REPO / "pyproject.toml")
+                  if path.is_file()), REPO / "pyproject.toml")
 
 
-@pytest.mark.skipif(not PYPROJECT.is_file(), reason="нет packaging/ (colcon test_ws G-Run Tests копирует только src/)")
+@pytest.mark.skipif(not PYPROJECT.is_file(), reason="нет pyproject.toml пакета ядра (colcon test_ws копирует только src/)")
 def test_core_package_ships_the_sql_as_package_data():
     text = PYPROJECT.read_text(encoding="utf-8")
     assert '"rob_box_core.migrations" = ["*.sql"]' in text

@@ -14,6 +14,12 @@
 #                                Роли vision и sound различаются только именем
 #                                в логах и маркере конфига.
 #
+# Шаг часов. Main Pi шагает только при первых трёх сверках с интернетом
+# (makestep 1.0 3). Клиент шагает за Main Pi всегда (makestep 1.0 -1): после
+# включения Main Pi сначала раздаёт сохранённые часы, потом получает время из
+# интернета и шагает сам. С тремя шагами клиент тратил их на первое и догонял
+# второе плавно, не быстрее 8 % хода (#5349).
+#
 # chrony ставится на ХОСТ Pi, не в контейнер: системные часы — общие для
 # ядра, контейнерам их менять нельзя (нужен CAP_SYS_TIME). systemd-timesyncd
 # при этом отключается: два демона времени на одних часах — конфликт.
@@ -31,8 +37,9 @@
 # берутся из /etc/chrony/chrony.conf, если его писал этот скрипт (маркер).
 #
 # Коды выхода: 0 — OK; 1 — ошибка аргументов/прав; 2 — проверка не прошла
-# (|offset| > порога, источник не Main Pi, нет выбранного источника);
-# 3 — chrony не установлен / chronyd не отвечает.
+# (|offset| > порога, источник не Main Pi, нет выбранного источника, часы платы
+# не шагнули и расходятся с временем chrony); 3 — chrony не установлен /
+# chronyd не отвечает.
 #
 # Переменные окружения (для тестов): CHRONY_CONF, CHRONYC (команда chronyc
 # целиком, например "chronyc -h 127.0.0.1 -p 11324").
@@ -45,14 +52,17 @@ set -euo pipefail
 # Main Pi на проводном линке с Vision Pi: eth0 = 10.1.1.10 (тот же адрес, что
 # ZENOH_CONNECT_ENDPOINTS роутера в docker/vision/docker-compose.yaml "tcp/10.1.1.10:7447#iface=eth0").
 # 10.1.1.20 — это Wi-Fi Main Pi (SSH), время по Wi-Fi не гоняем (ADR-0130 §2.11).
-DEFAULT_SERVER="10.1.1.10"
-ALLOW_SUBNET="10.1.1.0/24"
+# Адрес сервера времени — тот же ROBBOX_MAIN_HOST, что у деплоя (#4375); без него 10.1.1.10.
+DEFAULT_SERVER="${ROBBOX_MAIN_HOST:-10.1.1.10}"
+ALLOW_SUBNET="${ROBBOX_ALLOW_SUBNET:-10.1.1.0/24}"
 # Те же внешние серверы, что в sync_time.sh (из 10.1.1.x отвечают; ntp.ubuntu.com — нет).
 NTP_POOLS="ru.pool.ntp.org 0.ru.pool.ntp.org 1.ru.pool.ntp.org"
 FALLBACK_POOL="pool.ntp.org"
 CHRONY_CONF="${CHRONY_CONF:-/etc/chrony/chrony.conf}"
 MARKER="# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)"
 WAITSYNC_TRIES="${WAITSYNC_TRIES:-30}"
+# Порог makestep: расхождение больше него chrony снимает шагом, а не плавно.
+STEP_THRESHOLD_MS=1000
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -130,14 +140,20 @@ generate_config() {
     fi
     echo ""
     echo "driftfile /var/lib/chrony/chrony.drift"
-    echo "makestep 1.0 3"
+    if [ "$ROLE" = "main" ]; then
+        echo "makestep 1.0 3"
+    else
+        echo "# Шаг за Main Pi — всегда, а не три раза: Main Pi после включения сначала раздаёт сохранённые"
+        echo "# часы, потом шагает на время из интернета. Клиент шагает вместе с ним (#5349)."
+        echo "makestep 1.0 -1"
+    fi
     echo "rtcsync"
     echo "logdir /var/log/chrony"
 }
 
 # ── Проверка (read-only) ─────────────────────────────────────────────────────
 run_check() {
-    local src_csv selected sel_addr sel_off sel_err off_ms err_ms verdict
+    local src_csv selected sel_addr sel_off sel_err off_ms err_ms track_csv sys_ms verdict
     if ! command -v "${CHRONYC_CMD[0]}" >/dev/null 2>&1; then
         log_error "chronyc не найден — chrony не установлен. Запустите: sudo $0 --role <main|vision|sound>"
         return 3
@@ -166,6 +182,16 @@ run_check() {
         err_ms="nan"
     fi
 
+    # Остаток поправки часов платы. Смещение источника (off_ms) chronyd считает от своего времени,
+    # а не от часов платы. Пока шаг не сделан и часы подтягиваются плавно, смещение около нуля, а
+    # часы платы расходятся с Main Pi на весь остаток. Замер 12.12.2026, Sound Pi: offset_ms=0.002
+    # при `System time : 1370.2 seconds slow of NTP time` (#5349).
+    # CSV tracking: ref_id,ref_addr,stratum,ref_time,system_time_s,last_offset,rms_offset,...
+    track_csv=$("${CHRONYC_CMD[@]}" -n -c tracking 2>/dev/null) || track_csv=""
+    sys_ms=$(printf '%s\n' "$track_csv" \
+        | awk -F, 'NF >= 5 && $5 ~ /^-?[0-9]+(\.[0-9]+)?$/ {v=$5*1000; if(v<0)v=-v; printf "%.3f", v; exit}')
+    [ -n "$sys_ms" ] || sys_ms="nan"
+
     verdict="PASS"
     if [ "$ROLE" != "main" ]; then
         if [ -z "$sel_addr" ]; then
@@ -177,6 +203,13 @@ run_check() {
         elif awk -v o="$off_ms" -v m="$MAX_OFFSET_MS" 'BEGIN{exit !(o>m)}'; then
             log_error "|offset| к Main Pi = ${off_ms} мс > ${MAX_OFFSET_MS} мс"
             verdict="FAIL"
+        elif [ "$sys_ms" = "nan" ]; then
+            log_error "Остаток поправки часов платы не прочитан (chronyc -c tracking): сверены ли часы — неизвестно"
+            verdict="FAIL"
+        elif awk -v s="$sys_ms" -v m="$MAX_OFFSET_MS" 'BEGIN{exit !(s>m)}'; then
+            log_error "Часы платы расходятся с временем Main Pi на ${sys_ms} мс > ${MAX_OFFSET_MS} мс: chrony подтягивает их плавно, шаг не сделан"
+            log_error "Разово: sudo chronyc makestep. Насовсем: sudo $0 --role $ROLE (makestep 1.0 -1)"
+            verdict="FAIL"
         fi
     else
         if ! grep -q "^allow " "$CHRONY_CONF" 2>/dev/null; then
@@ -187,10 +220,18 @@ run_check() {
             # Не FAIL: межпайное время остаётся общим (Vision ходит сюда), уплывает только абсолютное.
             log_warn "Внешний источник не выбран — Main Pi на 'local stratum 10' (нет интернета?)."
         fi
+        # Клиентам Main Pi раздаёт время chrony, а узлы самого Main Pi читают часы платы. Остаток больше
+        # порога шага значит, что шаг не сделан и эти два времени расходятся. Меньший остаток на Main Pi
+        # обычен: внешние серверы дают разброс в миллисекунды.
+        if [ "$sys_ms" != "nan" ] && awk -v s="$sys_ms" -v m="$STEP_THRESHOLD_MS" 'BEGIN{exit !(s>m)}'; then
+            log_error "Часы Main Pi расходятся с временем, которое он раздаёт, на ${sys_ms} мс: шаг не сделан"
+            log_error "Разово: sudo chronyc makestep"
+            verdict="FAIL"
+        fi
     fi
 
     # Одна строка для grep в логах/отчётах (raw-evidence, ADR-0018).
-    echo "chrony_check role=$ROLE source=${sel_addr:-none} offset_ms=$off_ms error_ms=$err_ms max_ms=$MAX_OFFSET_MS verdict=$verdict"
+    echo "chrony_check role=$ROLE source=${sel_addr:-none} offset_ms=$off_ms error_ms=$err_ms system_ms=$sys_ms max_ms=$MAX_OFFSET_MS verdict=$verdict"
     [ "$verdict" = "PASS" ] || return 2
     return 0
 }

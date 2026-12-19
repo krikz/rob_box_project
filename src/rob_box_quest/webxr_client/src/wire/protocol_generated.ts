@@ -1,9 +1,11 @@
 // ⚠️  GENERATED FILE — DO NOT EDIT BY HAND.
 //
 // Source of truth:
-//   src/rob_box_core/rob_box_core/bridge_protocol.py
+//   rob_box_core.bridge_protocol of the dialog core package
+//   (rob-box-dialog-core, pinned in docker/sound/voice_assistant/Dockerfile)
 //
 // Regenerate with:
+//   bash scripts/testing/install_dialog_core.sh  # the pinned core
 //   python tools/gen_bridge_protocol_ts.py
 //
 // Detect drift in CI with:
@@ -12,7 +14,8 @@
 //
 // Hand-written parts of ``messages.ts`` import from this file; this file
 // must NEVER be edited to fix a server contract bug — instead fix the
-// catalog and re-run the generator (ADR-0080 §2.2).
+// catalog in the core, tag it, bump the pin and re-run the generator
+// (ADR-0080 §2.2, #4932).
 
 // JSON_CMD — client → server (meta-quest-api.md §5)
   export interface PingCmd {
@@ -53,6 +56,11 @@
     cmd: "stop_emergency";
     ts_ms: number;
     source?: "controller_b" | "ui_button" | "client_lost";
+  }
+  export interface ResetEmergencyCmd {
+    cmd: "reset_emergency";
+    ts_ms: number;
+    stop_id: string;
   }
   export interface VoicePttStartCmd {
     cmd: "voice_ptt_start";
@@ -110,6 +118,7 @@
     voice_id?: string;
     preset?: "standard" | "friendly" | "authoritative" | "whisper" | "technical" | "street" | "caveman" | "business" | "philosopher" | "lenin";
     language?: "ru" | "en";
+    agent?: "personality" | "operator";
   }
   export interface VoicePipelineCmd {
     cmd: "voice_pipeline";
@@ -177,8 +186,68 @@
     cmd: "nav_cancel";
     ts_ms: number;
   }
+  export interface ClientReportCmd {
+    cmd: "client_report";
+    ts_ms: number;
+    window_ms: number;
+    xr: boolean;
+    frames: number;
+    frame_p50_ms: number;
+    frame_p95_ms: number;
+    frame_max_ms: number;
+    long_frames: number;
+    stray_frames: number;
+    render_p50_ms: number;
+    render_p95_ms: number;
+    render_max_ms: number;
+    uploads: number;
+    late_uploads: number;
+    upload_bytes: number;
+    worst_upload_bytes: number;
+    ping_gap_max_ms: number;
+    rtt_p50_ms?: number;
+    rtt_max_ms?: number;
+    xr_rate_hz?: number;
+    foveation?: number;
+    fb_width?: number;
+    fb_height?: number;
+    heap_mb?: number;
+    visibility?: "visible" | "visible-blurred" | "hidden";
+    errors?: number;
+    reconnects?: number;
+    programs?: number;
+  }
+  export interface ClientJournalCmd {
+    cmd: "client_journal";
+    ts_ms: number;
+    entries: Array<string>;
+  }
+  export interface FaceListCmd {
+    cmd: "face_list";
+    ts_ms: number;
+    filter?: "today" | "all" | "unnamed" | "candidates";
+    offset?: number;
+  }
+  export interface FacePhotoCmd {
+    cmd: "face_photo";
+    ts_ms: number;
+    person_id: string;
+  }
+  export interface FaceMergeCmd {
+    cmd: "face_merge";
+    ts_ms: number;
+    target_id: string;
+    source_ids: Array<string>;
+  }
 
 // JSON_EVENT — server → client (meta-quest-api.md §6)
+  export interface EmergencyLockEvent {
+    type: "emergency_lock";
+    active: boolean;
+    stop_id: string;
+    owner: string;
+    reason?: string;
+  }
   export interface SubscribeAckEvent {
     type: "subscribe_ack";
     topic: string;
@@ -186,6 +255,7 @@
     quality: string;
     kind?: string;
     max_hz?: number;
+    max_width?: number;
   }
   export interface SubscribeNackEvent {
     type: "subscribe_nack";
@@ -235,11 +305,44 @@
     active: boolean;
     ts_ms: number;
   }
+  export interface FaceListEvent {
+    type: "face_list";
+    ok: boolean;
+    reason?: string;
+    filter: string;
+    people: Array<Record<string, unknown>>;
+    total?: number;
+    shown?: number;
+    offset?: number;
+    groups?: number;
+    ts_ms: number;
+  }
+  export interface FacePhotoEvent {
+    type: "face_photo";
+    ok: boolean;
+    reason?: string;
+    person_id: string;
+    name?: string;
+    jpeg_b64?: string;
+    ts_ms: number;
+  }
+  export interface FaceMergeEvent {
+    type: "face_merge";
+    ok: boolean;
+    reason?: string;
+    target_id: string;
+    merged?: number;
+    name?: string;
+    merged_ids?: Array<string>;
+    ts_ms: number;
+  }
   export interface VoiceListEvent {
     type: "voice_list";
     voices: Array<"VoiceInfo">;
     active_provider?: string;
     active_voice?: string;
+    operator_voice?: string;
+    error?: string;
     ts_ms: number;
   }
   export interface VoiceSetAckEvent {
@@ -247,6 +350,7 @@
     voice_id: string;
     preset: string;
     language: string;
+    agent?: "personality" | "operator";
     ts_ms: number;
   }
   export interface VoiceSetNackEvent {
@@ -256,6 +360,7 @@
     language?: string;
     reason: string;
     available?: Array<string>;
+    agent?: "personality" | "operator";
     ts_ms: number;
   }
   export interface VoicePipelineAckEvent {
@@ -311,6 +416,11 @@
     reason?: string;
     ts_ms: number;
   }
+  export interface ArbiterSilentEvent {
+    type: "arbiter_silent";
+    silent_ms: number;
+    ts_ms: number;
+  }
   export interface AdminLogsChunkEvent {
     type: "admin_logs_chunk";
     service: "dialog_node" | "rob_box_quest" | "all";
@@ -351,16 +461,16 @@
   }
 
 /** Discriminated union — every JSON_CMD the server accepts. */
-export type JsonCmdGenerated = PingCmd | StreamListCmd | StreamSelectCmd | TeleopTwistCmd | TeleopHeartbeatCmd | StopEmergencyCmd | VoicePttStartCmd | VoicePttStopCmd | VoiceModeCmd | VoiceListenStartCmd | VoiceListenStopCmd | SupervisorSetModeCmd | SupervisorAcquireFloorCmd | SupervisorReleaseFloorCmd | SupervisorGetStateCmd | ListVoicesCmd | SetVoiceCmd | VoicePipelineCmd | PreviewVoiceCmd | AvatarSetModeCmd | AvatarAcquireFloorCmd | AvatarReleaseFloorCmd | SetPanelTopicCmd | UiButtonCmd | AdminLogsCmd | AdminLogsStopCmd | NavGoalCmd | NavCancelCmd;
+export type JsonCmdGenerated = PingCmd | StreamListCmd | StreamSelectCmd | TeleopTwistCmd | TeleopHeartbeatCmd | StopEmergencyCmd | ResetEmergencyCmd | VoicePttStartCmd | VoicePttStopCmd | VoiceModeCmd | VoiceListenStartCmd | VoiceListenStopCmd | SupervisorSetModeCmd | SupervisorAcquireFloorCmd | SupervisorReleaseFloorCmd | SupervisorGetStateCmd | ListVoicesCmd | SetVoiceCmd | VoicePipelineCmd | PreviewVoiceCmd | AvatarSetModeCmd | AvatarAcquireFloorCmd | AvatarReleaseFloorCmd | SetPanelTopicCmd | UiButtonCmd | AdminLogsCmd | AdminLogsStopCmd | NavGoalCmd | NavCancelCmd | ClientReportCmd | ClientJournalCmd | FaceListCmd | FacePhotoCmd | FaceMergeCmd;
 
 /** Discriminated union — every JSON_EVENT the server emits. */
-export type JsonEventGenerated = SubscribeAckEvent | SubscribeNackEvent | HeartbeatEvent | PingEvent | PongEvent | StreamListEvent | StreamSelectAckEvent | VoiceStateEvent | VoiceModeAckEvent | VoiceListenAckEvent | VoiceListEvent | VoiceSetAckEvent | VoiceSetNackEvent | VoicePipelineAckEvent | VoicePipelineNackEvent | PreviewVoiceAudioEvent | PreviewVoiceDoneEvent | PreviewVoiceErrorEvent | SupervisorStateEvent | SafetyStopEvent | RobotAlertEvent | FloorLostEvent | AdminLogsChunkEvent | AdminLogsEndEvent | NavGoalAckEvent | NavGoalNackEvent | NavStatusEvent | NavCancelAckEvent;
+export type JsonEventGenerated = EmergencyLockEvent | SubscribeAckEvent | SubscribeNackEvent | HeartbeatEvent | PingEvent | PongEvent | StreamListEvent | StreamSelectAckEvent | VoiceStateEvent | VoiceModeAckEvent | VoiceListenAckEvent | FaceListEvent | FacePhotoEvent | FaceMergeEvent | VoiceListEvent | VoiceSetAckEvent | VoiceSetNackEvent | VoicePipelineAckEvent | VoicePipelineNackEvent | PreviewVoiceAudioEvent | PreviewVoiceDoneEvent | PreviewVoiceErrorEvent | SupervisorStateEvent | SafetyStopEvent | RobotAlertEvent | FloorLostEvent | ArbiterSilentEvent | AdminLogsChunkEvent | AdminLogsEndEvent | NavGoalAckEvent | NavGoalNackEvent | NavStatusEvent | NavCancelAckEvent;
 
 /** All ``cmd`` discriminant values the server knows. */
-export type CommandName = "ping" | "stream_list" | "stream_select" | "teleop_twist" | "teleop_heartbeat" | "stop_emergency" | "voice_ptt_start" | "voice_ptt_stop" | "voice_mode" | "voice_listen_start" | "voice_listen_stop" | "supervisor_set_mode" | "supervisor_acquire_floor" | "supervisor_release_floor" | "supervisor_get_state" | "list_voices" | "set_voice" | "voice_pipeline" | "preview_voice" | "avatar_set_mode" | "avatar_acquire_floor" | "avatar_release_floor" | "set_panel_topic" | "ui_button" | "admin_logs" | "admin_logs_stop" | "nav_goal" | "nav_cancel";
+export type CommandName = "ping" | "stream_list" | "stream_select" | "teleop_twist" | "teleop_heartbeat" | "stop_emergency" | "reset_emergency" | "voice_ptt_start" | "voice_ptt_stop" | "voice_mode" | "voice_listen_start" | "voice_listen_stop" | "supervisor_set_mode" | "supervisor_acquire_floor" | "supervisor_release_floor" | "supervisor_get_state" | "list_voices" | "set_voice" | "voice_pipeline" | "preview_voice" | "avatar_set_mode" | "avatar_acquire_floor" | "avatar_release_floor" | "set_panel_topic" | "ui_button" | "admin_logs" | "admin_logs_stop" | "nav_goal" | "nav_cancel" | "client_report" | "client_journal" | "face_list" | "face_photo" | "face_merge";
 
 /** All ``type`` discriminant values the server emits. */
-export type EventName = "subscribe_ack" | "subscribe_nack" | "heartbeat" | "ping" | "pong" | "stream_list" | "stream_select_ack" | "voice_state" | "voice_mode_ack" | "voice_listen_ack" | "voice_list" | "voice_set_ack" | "voice_set_nack" | "voice_pipeline_ack" | "voice_pipeline_nack" | "preview_voice_audio" | "preview_voice_done" | "preview_voice_error" | "supervisor_state" | "safety_stop" | "robot_alert" | "floor_lost" | "admin_logs_chunk" | "admin_logs_end" | "nav_goal_ack" | "nav_goal_nack" | "nav_status" | "nav_cancel_ack";
+export type EventName = "emergency_lock" | "subscribe_ack" | "subscribe_nack" | "heartbeat" | "ping" | "pong" | "stream_list" | "stream_select_ack" | "voice_state" | "voice_mode_ack" | "voice_listen_ack" | "face_list" | "face_photo" | "face_merge" | "voice_list" | "voice_set_ack" | "voice_set_nack" | "voice_pipeline_ack" | "voice_pipeline_nack" | "preview_voice_audio" | "preview_voice_done" | "preview_voice_error" | "supervisor_state" | "safety_stop" | "robot_alert" | "floor_lost" | "arbiter_silent" | "admin_logs_chunk" | "admin_logs_end" | "nav_goal_ack" | "nav_goal_nack" | "nav_status" | "nav_cancel_ack";
 
 // Catalog tuples — single source of truth for whitelists.
   export const MODES = ["off", "telegram_active", "avatar_present", "mixed", "teleop_only", "voice_only"] as const;

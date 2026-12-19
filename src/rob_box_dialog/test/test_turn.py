@@ -94,6 +94,44 @@ def _run_addressed(engine, addressed):
     return asyncio.run(engine.run(addressed))
 
 
+class AnswerPorts(Ports):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.answers_perform = []
+
+    def answer_perform(self, yes):
+        self.answers_perform.append(yes)
+        return True
+
+
+def _engine(ports, **kw):
+    ids = iter(f"t{n}" for n in range(1, 100))
+    return TurnEngine(Session("personality"), ports, system_prompt="Ты робот.", new_id=lambda: next(ids), **kw)
+
+
+def _run(engine, text, source=VOICE):
+    return asyncio.run(engine.run(Addressed(text, source)))
+
+
+def _run_addressed(engine, addressed):
+    return asyncio.run(engine.run(addressed))
+
+
+def test_3849_perform_answer_goes_to_owner_and_closes_ask_without_llm():
+    ports = AnswerPorts()
+    engine = _engine(ports)
+    engine.session.push_scene("PerformAsk", "code")
+    engine.session.set_pending_ask(Ask("yes_no", "Выключить и зачитать?"))
+
+    agg = _run(engine, "да")
+
+    assert ports.answers_perform == [True]
+    assert agg.llm_calls == 0 and ports.asked == []
+    assert engine.session.snapshot.top("PerformAsk") is None
+    assert engine.session.snapshot.pending_ask is None
+
+
+
 def test_bare_wake_is_reflex_only_zero_llm():
     ports = Ports()
     agg = _run(_engine(ports), "", BARE_WAKE)
@@ -614,7 +652,8 @@ def test_quiet_action_with_surprising_outcome_or_failure_is_still_said_by_code()
     saved = Command(speech="Запомнил!", actions=(ToolCall("memory_save", {"fact": "x"}),))
     lost = Ports(answers=[Answer(saved, "deepseek")], outcomes={"memory_save": ("rejected", {})})
     _run(_engine(lost), "запомни что x")
-    assert [t for t, _, _ in lost.said] == [phrases.text("local.rejected"), "Запомнил!"]
+    # #5215: речь, утверждающая отказавшую запись, не звучит — отказ уже сказал код
+    assert [t for t, _, _ in lost.said] == [phrases.text("local.rejected")]
 
 
 def test_passed_is_not_a_failure():
@@ -741,11 +780,14 @@ def test_4179_backlog_pickup_bare_animation_is_retried_for_words():
 
 
 def test_3995_words_owed_only_for_speakers_and_not_silenced():
-    """Правило — только у Личности (речь в динамики) и не в тишине; подхват бэклога голым «робот» - тоже (#4179)."""
+    """Правило — у голосовых агентов (Личность - динамики, оператор - шлем) и не в тишине; подхват бэклога голым
+    «робот» - тоже (#4179). Шлем - с rob_box_project#5917 (16.12.2026: пять ходов ТАРС одной анимацией, в шлеме
+    тишина); текстовый чат - нет."""
     bare = Command(actions=(HAPPY,))
     personality = Session("personality")
     assert words_owed(personality.snapshot, N101, bare)
-    assert not words_owed(Session("operator").snapshot, N101, bare), "шлем оператора — не динамики"
+    assert words_owed(Session("operator").snapshot, N101, bare), "шлем оператора - голосовой выход"
+    assert not words_owed(Session("telegram").snapshot, N101, bare), "чат - текст, его ловит read_owed"
     personality.push_scene("Silence", "user")
     assert not words_owed(personality.snapshot, N101, bare), "тишина"
 
@@ -757,10 +799,10 @@ def test_3995_invalid_command_with_only_animation_salvaged_still_speaks():
     _run(_engine(ports), N101)
     assert ports.executed == [[("play_animation", dict(HAPPY.args))]]
     assert ports.said == [(phrases.text(kn.INVALID_COMMAND_PHRASE), None, None)]
-    sound = ToolCall("play_sound", {"sound": "siren"})
+    sound = ToolCall("play_sound", {"sound": "robot_alert"})
     quiet = Ports(answers=[Answer(Invalid("bad_enum", "emotion=joy", salvage=(sound,)), "deepseek", calls=2)])
-    _run(_engine(quiet), "включи сирену")
-    assert quiet.executed == [[("play_sound", {"sound": "siren"})]] and quiet.said == []
+    _run(_engine(quiet), "какой сегодня день")
+    assert quiet.executed == [[("play_sound", {"sound": "robot_alert"})]] and quiet.said == []
 
 
 def test_query_data_goes_back_to_llm_once_then_answer():
@@ -1393,9 +1435,11 @@ def test_progress_is_not_said_in_silence_nor_to_chat_nor_after_speech():
     from rob_box_dialog.turn import progress_due
 
     engine = _engine(Ports())
-    turn = SimpleNamespace(said=[], waiting="llm")
+    turn = SimpleNamespace(said=[], waiting="llm", promising=False)
     assert progress_due(engine, turn) in phrases.catalog()["understand.progress"]
-    assert progress_due(engine, SimpleNamespace(said=["sp1"], waiting="llm")) is None  # ход уже что-то сказал
+    assert progress_due(engine, SimpleNamespace(said=["sp1"], waiting="llm", promising=False)) is None  # уже сказал
+    # ход ждёт окно старта поездки: через секунды прозвучит её исход или «Еду к точке …» (rob_box_project#5632)
+    assert progress_due(engine, SimpleNamespace(said=[], waiting="action.motion", promising=True)) is None
     engine.session.push_scene("Silence", "user")
     assert progress_due(engine, turn) is None  # тишина: робот обязан молчать
     chat = TurnEngine(Session(kn.TEXT_CHANNEL_AGENT), Ports())
@@ -1410,15 +1454,18 @@ def test_ceiling_in_llm_wait_names_the_provider():
 
 
 def test_ceiling_while_action_runs_says_its_timeout_not_dont_understand(monkeypatch):
-    """Действие уже стартовало (музыка готовится), а потолок кончился: «Музыка пока не заиграла», а не «не понял».
-    Продление срока под действие (``TurnDeadline.grant``, PR #3970) здесь выключено: проверяется сама фраза потолка."""
+    """Действие уже стартовало (музыка готовится), а потолок кончился: «ещё собираю», не «не понял» и не отказ
+    «не заиграла» (#5006: владелец ещё не сказал исход). Продление срока под действие (``TurnDeadline.grant``,
+    PR #3970) здесь выключено: проверяется сама фраза потолка."""
     from rob_box_dialog.deadline import TurnDeadline
 
     monkeypatch.setattr(TurnDeadline, "grant", lambda self, own_s: None, raising=False)
     ports = NamedPorts(answers=[Answer(Command(actions=(_MUSIC,)), "deepseek")], execute_delay=5)
     agg = _run(_engine(ports, deadline_s=0.1), "поставь ровный ритм")
-    assert _said(ports) == [phrases.text("media.timeout")]
+    assert _said(ports) == [phrases.text(kn.MEDIA_STILL_WORKING_PHRASE)]
+    assert phrases.text("media.timeout") not in _said(ports)
     assert phrases.text("understand.timeout") not in _said(ports) and agg.status == "failed"
+    assert ports.said[0][2] != "sad", "срок - не отказ, грустить не о чем"
 
 
 _DJ_ROCK = ToolCall("dj_set", {"action": "start", "theme": "рок"})
@@ -1448,13 +1495,15 @@ def test_4313_ceiling_under_playing_set_does_not_say_not_started(monkeypatch):
     assert phrases.text("media.timeout") not in _said(ports)
 
 
-def test_4313_ceiling_when_nothing_plays_still_says_not_started(monkeypatch):
+def test_4313_ceiling_when_nothing_plays_says_still_working_not_refusal(monkeypatch):
+    """Потолок, а прежний сет не звучит: это не отказ «не заиграла» (#5006), владелец ещё может сказать исход."""
     from rob_box_dialog.deadline import TurnDeadline
 
     monkeypatch.setattr(TurnDeadline, "grant", lambda self, own_s: None, raising=False)
     ports = NamedPorts(answers=[Answer(Command(actions=(_DJ_ROCK,)), "deepseek")], execute_delay=5)
     _run(_engine(ports, deadline_s=0.1), "поставь рок")
-    assert _said(ports) == [phrases.text("media.timeout")]
+    assert _said(ports) == [phrases.text(kn.MEDIA_STILL_WORKING_PHRASE)]
+    assert phrases.text("media.timeout") not in _said(ports)
 
 
 def test_4479_executor_timeout_under_playing_set_does_not_say_not_started():
@@ -1468,11 +1517,14 @@ def test_4479_executor_timeout_under_playing_set_does_not_say_not_started():
     assert phrases.text("media.timeout") not in _said(ports)
 
 
-def test_4479_executor_timeout_when_nothing_plays_still_says_not_started():
+def test_4479_executor_timeout_when_nothing_plays_says_still_working():
+    """n604 (#5006): срок класса вышел, ничего не играет — «ещё собираю», не «не заиграла»; грусти нет."""
     ports = NamedPorts(answers=[Answer(Command(actions=(_DJ_ROCK,)), "deepseek")])
     ports.outcomes["dj_set"] = ("timeout", {})
     _run(_engine(ports), "поставь рок")
-    assert _said(ports) == [phrases.text("media.timeout")]
+    assert _said(ports) == [phrases.text(kn.MEDIA_STILL_WORKING_PHRASE)]
+    assert phrases.text("media.timeout") not in _said(ports)
+    assert ports.said[0][2] != "sad"
 
 
 def test_4313_stop_under_playing_music_is_not_a_replacement(monkeypatch):

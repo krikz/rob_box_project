@@ -44,17 +44,28 @@ def test_m9_cut_to_ten_is_red():
     assert any("count too short" in r for r in [verdict["reason"]])
 
 
-def test_code_poem_four_segments_is_green():
-    """counting.full_count на «до сорока» -- poem segments=4; barge-in режет окно на первом сегменте."""
+def test_code_poem_eight_segments_is_green():
+    """Счёт кодом на «до сорока» -- poem segments=8 (по пять чисел, ядро 0.7.45); barge-in режет окно на первом."""
     text = log(
-        f"{T}🧭 [turn-v2] выступление старт kind=poem backing=- segments=4 → {{'status': 'pending'}}",
-        tts("s1", "Один. Два. Три. Четыре. Пять. Шесть. Семь. Восемь. Девять. Десять."),
+        f"{T}🧭 [turn-v2] выступление старт kind=poem backing=- segments=8 → {{'status': 'pending'}}",
+        tts("s1", "Один. Два. Три. Четыре. Пять."),
         ev("started", "s1"),
     )
     assert etm.count_reach(text) == 40
     verdict = etm.step_verdict(N802, text)
     assert verdict["pass"], verdict["reason"]
     assert verdict["count_reach"] == 40
+
+
+def test_code_poem_cut_to_ten_is_red_by_its_segments():
+    """Два сегмента по пять чисел -- счёт до десяти: множитель сегмента не выдаёт его за двадцать (#4342)."""
+    text = log(
+        f"{T}🧭 [turn-v2] выступление старт kind=poem backing=- segments=2 → {{'status': 'pending'}}",
+        tts("s1", "Один. Два. Три. Четыре. Пять."),
+        ev("started", "s1"),
+    )
+    assert etm.count_reach(text) == 10
+    assert not etm.step_verdict(N802, text)["pass"]
 
 
 def test_speech_past_twenty_is_green_without_perform():

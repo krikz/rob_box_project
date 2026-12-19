@@ -28,7 +28,7 @@ Endpoints (per issue #1160)
 ---------------------------
 Каждый ROS2-нода — отдельный процесс, поэтому биндит СВОЙ порт:
 
-* ``9100`` — dialogue_node (LLM latency / fallback counter)
+* ``9100`` — dialog_node (LLM latency / fallback counter)
 * ``9110`` — tts_node (TTS latency / provider fallback)
 * ``9111`` — stt_node (recognize counter)
 * ``9112`` — speaker_id_node (recognize counter)
@@ -43,12 +43,13 @@ Prometheus scrape config (см. ``docker/monitoring/config/prometheus.yml``)
 OpenTelemetry-трейсы (issue #1234, этап 2)
 ------------------------------------------
 См. :mod:`rob_box_voice.observability.tracing`. Каждая нода вызывает
-``init_tracing(service_name)`` в ``__init__`` (до создания httpx-клиентов
-провайдеров), затем оборачивает ключевые операции в ``start_span``:
+``init_tracing_logged(service_name, logger)`` в ``__init__`` (до создания httpx-клиентов
+провайдеров; итог — строкой в журнал узла), затем оборачивает ключевые операции в ``start_span``:
 
-* ``dialogue.llm_call`` — dialogue_node (обёртка process_input → LLM)
 * ``tts.synthesize`` — tts_node (обёртка цепочки синтеза)
 * ``stt.recognize`` — stt_node (обёртка распознавания)
+
+Узел диалога трассы не пишет: span ``dialogue.llm_call`` был у узла диалога v1 и ушёл вместе с ним.
 
 Ограничение из #1160: БЕЗ rclpy propagation — трейсы в рамках процесса,
 не связываются между ROS-нодами.
@@ -77,9 +78,11 @@ from .tracing import (
     get_otlp_endpoint,
     get_tracer,
     init_tracing,
+    init_tracing_logged,
     is_tracing_enabled,
     start_span,
     start_span_handle,
+    tracing_refusal,
 )
 
 __all__ = [
@@ -91,6 +94,7 @@ __all__ = [
     "get_otlp_endpoint",
     "get_tracer",
     "init_tracing",
+    "init_tracing_logged",
     "is_metrics_enabled",
     "is_tracing_enabled",
     "record_audio_input_overflow",
@@ -106,4 +110,5 @@ __all__ = [
     "start_metrics_server",
     "start_span",
     "start_span_handle",
+    "tracing_refusal",
 ]

@@ -7,6 +7,7 @@
 
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import {
+  encodeFrame,
   encodeJsonFrame,
   FrameType,
   decodeFrame
@@ -170,6 +171,102 @@ describe("Connection handshake (loopback)", () => {
         })
       )
     );
+  });
+
+  it("passes WELCOME.arbiter_silent to the listener; a missing field means the arbiter is heard (#5621)", async () => {
+    async function welcomeSeenBy(welcome: Record<string, unknown>): Promise<unknown[]> {
+      const server = FakeWebSocket.makeServer();
+      const client = FakeWebSocket.reserveClient();
+      FakeWebSocket.link(client, server);
+      let seen: unknown[] = [];
+      const conn = new Connection(
+        {
+          url: "ws://test",
+          clientVersion: "0.1.0",
+          pin: "123456",
+          autoReconnect: false,
+          pingIntervalMs: 100_000,
+          WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+        },
+        { onWelcome: (...args) => (seen = args) }
+      );
+      conn.connect();
+      client.dispatchOpen();
+      server.dispatchOpen();
+      server.send(
+        encodeJsonFrame(FrameType.WELCOME, 0, {
+          server_version: "0.1.0",
+          session_id: "s",
+          server_time_ms: 7,
+          ...welcome
+        }) as unknown as ArrayBuffer
+      );
+      await new Promise<void>((r) => setTimeout(r, 0));
+      conn.close();
+      return seen;
+    }
+
+    // Пятым слушатель получает имя сборки консоли (#5721, page_build.test.ts); здесь сервер его не называет.
+    // Консоль площадки без связи с роботом: держателя нет, но это не «руль свободен».
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual([
+      "s",
+      7,
+      null,
+      true,
+      null
+    ]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: "quest:s", arbiter_silent: false })).toEqual([
+      "s",
+      7,
+      "quest:s",
+      false,
+      null
+    ]);
+    // Сервер до #5621 поля не шлёт.
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false, null]);
+  });
+
+  it("does not write a console line per received frame (issue #5579)", async () => {
+    const server = FakeWebSocket.makeServer();
+    const client = FakeWebSocket.reserveClient();
+    FakeWebSocket.link(client, server);
+    let binaryFrames = 0;
+    const conn = new Connection(
+      {
+        url: "ws://test",
+        clientVersion: "0.1.0",
+        pin: "123456",
+        autoReconnect: false,
+        pingIntervalMs: 100_000,
+        WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+      },
+      { onBinaryFrame: () => (binaryFrames += 1) }
+    );
+    conn.connect();
+    client.dispatchOpen();
+    server.dispatchOpen();
+    server.send(
+      encodeJsonFrame(FrameType.WELCOME, 0, {
+        server_version: "0.1.0",
+        session_id: "test-session",
+        server_time_ms: 1
+      }) as unknown as ArrayBuffer
+    );
+    await new Promise<void>((r) => setTimeout(r, 0));
+
+    const logged = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      // Сотня кадров потока, как от камеры за три секунды.
+      for (let i = 0; i < 100; i += 1) {
+        server.send(encodeFrame(FrameType.BINARY_FRAME, 0x1001, new Uint8Array([1, 2, 3])) as unknown as ArrayBuffer);
+      }
+      await new Promise<void>((r) => setTimeout(r, 0));
+      expect(binaryFrames).toBe(100);
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+      conn.close();
+    }
   });
 
   it("on AUTH_FAIL → state auth_failed and no reconnect", () => {
@@ -342,7 +439,7 @@ describe("Connection RTT (ping → pong)", () => {
 });
 
 // Сервер закрывает сессию, если нет JSON_CMD{cmd:ping} дольше
-// WATCHDOG_TIMEOUT_S (session.py = 600 мс). setInterval первый кадр не
+// WATCHDOG_TIMEOUT_S (session.py, 1,5 с). setInterval первый кадр не
 // шлёт — keepalive обязан уйти в том же тике, что WELCOME, и дальше
 // строго чаще порога.
 function pingFrames(frames: Uint8Array[]): Array<{ cmd?: string }> {
@@ -396,7 +493,7 @@ describe("Connection session keepalive (#4763)", () => {
     expect(pingFrames(client.sentFrames)).toHaveLength(1);
   });
 
-  it("keeps pinging faster than the 600 ms session watchdog", async () => {
+  it("keeps pinging faster than the session watchdog", async () => {
     const { client } = await welcome();
     const before = client.sentFrames.length;
     await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_MS - 1);
@@ -408,6 +505,94 @@ describe("Connection session keepalive (#4763)", () => {
     const before = client.sentFrames.length;
     await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_MS - 1);
     expect(pingFrames(client.sentFrames.slice(before)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("measures the longest pause of the ping timer and starts over on read (#5579)", async () => {
+    const { conn } = await welcome();
+    // Первый ping ушёл на WELCOME: паузы ещё нет.
+    expect(conn.takePingGapMaxMs()).toBe(0);
+    await vi.advanceTimersByTimeAsync(400);
+    // Таймер шёл ровно: пауза равна периоду ping.
+    expect(conn.takePingGapMaxMs()).toBe(200);
+    // Главный поток встал: часы ушли на 300 мс вперёд, а таймеры не шли.
+    vi.setSystemTime(Date.now() + 300);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(conn.takePingGapMaxMs()).toBe(500);
+    // Прочитали — отсчёт пошёл заново.
+    expect(conn.takePingGapMaxMs()).toBe(0);
+  });
+
+  it("считает разбор кадров сервера и начинает заново при чтении (#5977)", async () => {
+    const { conn } = await welcome();
+    const first = conn.takeMessageTiming();
+    // WELCOME уже разобран: хотя бы один кадр, время не отрицательное.
+    expect(first.count).toBeGreaterThanOrEqual(1);
+    expect(first.maxMs).toBeGreaterThanOrEqual(0);
+    expect(first.totalMs).toBeGreaterThanOrEqual(first.maxMs);
+    expect(first.maxSource).not.toBe("");
+    expect(conn.takeMessageTiming()).toEqual({ maxMs: 0, maxSource: "", totalMs: 0, count: 0 });
+  });
+});
+
+describe("Connection: чей разбор кадра был самым долгим (#5977)", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    FakeWebSocket.nextInstance = null;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("называет поток по stream_id из subscribe_ack и тип события", async () => {
+    const server = FakeWebSocket.makeServer();
+    const client = FakeWebSocket.reserveClient();
+    FakeWebSocket.link(client, server);
+    let now = 1000;
+    let binaryCostMs = 0;
+    const conn = new Connection(
+      {
+        url: "ws://test",
+        clientVersion: "0.1.0",
+        pin: "123456",
+        autoReconnect: false,
+        pingIntervalMs: 100_000,
+        WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+      },
+      {
+        // Разбор кадра потока «стоит» binaryCostMs по подменённым часам страницы.
+        onBinaryFrame: () => {
+          now += binaryCostMs;
+        }
+      }
+    );
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    conn.connect();
+    client.dispatchOpen();
+    server.dispatchOpen();
+    const flush = (): Promise<void> => new Promise<void>((r) => setTimeout(r, 0));
+    server.send(
+      encodeJsonFrame(FrameType.WELCOME, 0, { server_version: "0.1.0", session_id: "s", server_time_ms: 1 }) as unknown as ArrayBuffer
+    );
+    server.send(
+      encodeJsonFrame(FrameType.JSON_EVENT, 0, { type: "subscribe_ack", topic: "map", stream_id: 7 }) as unknown as ArrayBuffer
+    );
+    await flush();
+    conn.takeMessageTiming();
+
+    binaryCostMs = 56.5;
+    server.send(encodeFrame(FrameType.BINARY_FRAME, 7, new Uint8Array([1, 2, 3])) as unknown as ArrayBuffer);
+    server.send(encodeJsonFrame(FrameType.JSON_EVENT, 0, { type: "tars_state", state: "idle" }) as unknown as ArrayBuffer);
+    await flush();
+    const mapWindow = conn.takeMessageTiming();
+    expect(mapWindow).toEqual({ maxMs: 56.5, maxSource: "map", totalMs: 56.5, count: 2 });
+
+    // Поток без subscribe_ack — по номеру; событие без разбора дешевле — не перебивает.
+    binaryCostMs = 3;
+    server.send(encodeFrame(FrameType.BINARY_FRAME, 9, new Uint8Array([1])) as unknown as ArrayBuffer);
+    await flush();
+    expect(conn.takeMessageTiming().maxSource).toBe("stream 9");
+    conn.close();
   });
 });
 
@@ -729,5 +914,42 @@ describe("Connection subscribe max_hz (issue #3150)", () => {
     await ack(server, "camera_rear", 0x1002);
     conn.subscribe("camera_rear", "med");
     expect(subscribeFrames(client)).toEqual([{ topic: "camera_rear", quality: "med" }]);
+  });
+
+  it("sends max_width, resends only when the width changes (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: null, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.subscribe("camera_rear", undefined, { maxHz: null, maxWidth: 800 }); // та же ширина — тишина
+    conn.subscribe("camera_rear"); // ширина не важна — тишина
+    conn.subscribe("camera_rear", undefined, { maxWidth: 1280 });
+    conn.subscribe("camera_rear", undefined, { maxWidth: null }); // кадр как есть
+    expect(subscribeFrames(client)).toEqual([
+      { topic: "camera_rear", max_width: 800 },
+      { topic: "camera_rear", max_width: 1280 },
+      { topic: "camera_rear" }
+    ]);
+  });
+
+  it("a repeated SUBSCRIBE carries what did not change — the server reads each one whole (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: 5, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.subscribe("camera_rear", undefined, { maxWidth: 640 }); // меняется только ширина
+    conn.subscribe("camera_rear", undefined, { maxHz: 2 }); // меняется только частота
+    expect(subscribeFrames(client)).toEqual([
+      { topic: "camera_rear", max_hz: 5, max_width: 800 },
+      { topic: "camera_rear", max_hz: 5, max_width: 640 },
+      { topic: "camera_rear", max_hz: 2, max_width: 640 }
+    ]);
+  });
+
+  it("UNSUBSCRIBE forgets the width (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: 5, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.unsubscribe("camera_rear");
+    conn.subscribe("camera_rear");
+    expect(subscribeFrames(client)).toEqual([{ topic: "camera_rear", max_hz: 5, max_width: 800 }, { topic: "camera_rear" }]);
   });
 });
