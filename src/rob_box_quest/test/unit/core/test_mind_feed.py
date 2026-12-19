@@ -106,6 +106,17 @@ def test_command_tools_are_names_without_params() -> None:
     assert event["data"] == {"valid": True, "provider": "DeepSeek/v4", "tools": ["navigate_to"]}
 
 
+def test_command_kind_of_a_performance_is_a_code() -> None:
+    """Ядро 0.7.187: ``perform`` у ``command`` — вид выступления кодом (``song``, ``rap``, ``tale``, ``poem``).
+    На шлем идёт код, слова — у клиента; текст вместо кода отбрасывается целиком, решение остаётся."""
+    event, note = _parse(kind="command", data={"valid": True, "provider": "deepseek", "tools": [], "perform": "song"})
+    assert note is None
+    assert event["data"] == {"valid": True, "provider": "deepseek", "tools": [], "perform": "song"}
+    event, note = _parse(kind="command", data={"valid": True, "tools": ["say_aloud"], "perform": "Песня про лето"})
+    assert event["data"] == {"valid": True, "tools": ["say_aloud"]}
+    assert "отброшено" in note
+
+
 def test_turn_summary_numbers() -> None:
     event, note = _parse(
         kind="turn",
@@ -443,6 +454,14 @@ def test_contract_with_robot_feed() -> None:
             "",
             {"tool": "face_group", "status": "done", "cls": "action.motion", "group": {"seen": 1, "expected": 2}},
         ),
+        # Ядро 0.7.187: команда с выступлением — его вид кодом.
+        (
+            "command",
+            "t3",
+            "personality",
+            "",
+            {"provider": "deepseek", "valid": True, "reason": None, "tools": [], "perform": "song"},
+        ),
         ("heard", "", "personality", "чай будешь?", {"reason": "no_wake"}),
     ]
     for kind, turn, agent, said, data in samples:
@@ -450,6 +469,8 @@ def test_contract_with_robot_feed() -> None:
         event, note = mf.parse_mind(message)
         assert event is not None, (kind, note)
         assert note is None, (kind, note)
+        if "perform" in data:
+            assert event["data"]["perform"] == data["perform"], "вид выступления доходит от ядра до шлема"
     assert set(robot.kinds()) == set(mf.KINDS)
 
 

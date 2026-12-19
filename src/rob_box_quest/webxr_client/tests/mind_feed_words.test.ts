@@ -2,7 +2,7 @@
 // на ядре 0.7.178: «КОМУ: ЛИЧНОСТЬ / request», «УСЛЫШАЛ: [маршрут по просьбе кончился: …]», «✗ НАРУШЕНИЕ / speech_asked»).
 
 import { describe, expect, it } from "vitest";
-import { MindFeed, codeNoteText, type MindEvent, type MindKind } from "../src/state/mind_feed";
+import { MindFeed, codeNoteText, performText, type MindEvent, type MindKind } from "../src/state/mind_feed";
 
 let seq = 0;
 function ev(kind: MindKind, turn: string, data: Record<string, unknown> = {}, text = ""): MindEvent {
@@ -65,5 +65,46 @@ describe("MindFeed: источники и причины словом", () => {
     expect(feed.view(100).blocks.addressee.text).toBe("ЛИЧНОСТЬ\nответ на вопрос");
     feed.apply(ev("user", "c4", { source: "operator" }, "объедь точки"), 200);
     expect(feed.view(300).blocks.addressee.text).toBe("ЛИЧНОСТЬ\nзадание оператора");
+  });
+});
+
+describe("MindFeed: выступление команды (ядро 0.7.187, `command.data.perform`)", () => {
+  it("песня без тулов — «РЕШИЛ» называет выступление, «ДЕЛАЕТ» не пишет «без действий»", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", "p1", { source: "voice" }, "спой про лето"), 0);
+    feed.apply(ev("command", "p1", { valid: true, provider: "deepseek", tools: [], perform: "song" }), 100);
+    let view = feed.view(200);
+    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nвыступление: песня\nмодель: deepseek");
+    expect(view.blocks.doing).toEqual({ text: "выступление: песня", note: "", tone: "normal" });
+    // Ход закончен, действий в нём не было: раньше здесь стояло «без действий», пока робот пел.
+    feed.apply(ev("turn", "p1", { stage: "done", status: "finished", latency_ms: 900 }), 300);
+    view = feed.view(400);
+    expect(view.blocks.doing.text).toBe("выступление: песня");
+  });
+
+  it("виды — словами, незнакомый — кодом; у обычной команды строки нет", () => {
+    expect(performText("rap")).toBe("выступление: рэп");
+    expect(performText("tale")).toBe("выступление: сказка");
+    expect(performText("poem")).toBe("выступление: стихи");
+    expect(performText("joke")).toBe("выступление: joke");
+    expect(performText(undefined)).toBe("");
+    expect(performText(5)).toBe("");
+    const feed = new MindFeed();
+    feed.apply(ev("user", "p2", { source: "voice" }, "как дела"), 0);
+    feed.apply(ev("command", "p2", { valid: true, provider: "deepseek", tools: ["say_aloud"] }), 100);
+    feed.apply(ev("turn", "p2", { stage: "done", status: "finished" }), 200);
+    const view = feed.view(300);
+    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nречь\nмодель: deepseek");
+    expect(view.blocks.doing.text).toBe("без действий");
+  });
+
+  it("тул в том же ходе важнее: «ДЕЛАЕТ» показывает действие, выступление остаётся в «РЕШИЛ»", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", "p3", { source: "voice" }, "станцуй и спой"), 0);
+    feed.apply(ev("command", "p3", { valid: true, provider: "deepseek", tools: ["play_animation"], perform: "rap" }), 100);
+    feed.apply(ev("action", "p3", { tool: "play_animation", status: "start" }), 200);
+    const view = feed.view(300);
+    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nанимация\nвыступление: рэп\nмодель: deepseek");
+    expect(view.blocks.doing.text.startsWith("анимация\nидёт…")).toBe(true);
   });
 });

@@ -89,7 +89,7 @@ def test_headset_path_does_not_log_the_old_deprecated_topic_warning():
     """Ложный «/avatar/tts/request DEPRECATED» печатался и на новом пути SpeechRequest(sink=headset)."""
     node, owner = _node()
     owner.on_request(_request())
-    logged = " ".join(str(c.args[0]) for c in node.get_logger().warn.call_args_list)
+    logged = " ".join(str(c.args[0]) for c in node.get_logger().warning.call_args_list)
     assert "DEPRECATED" not in logged
 
 

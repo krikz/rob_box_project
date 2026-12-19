@@ -1293,8 +1293,10 @@ def test_register_speaker_of_a_fact_about_someone_else_gets_no_introduction_4054
     """
     context, tools = _register_call(monkeypatch, FACT_HEARD, NINA, "Саша")
     assert context == {"utterance_id": "u4054", "heard_text": FACT_HEARD, "known_speaker_name": "Нина"}
-    # Факт про другого человека — диктовка (#5128): код сохраняет его, гейт регистрации не ослаблен.
-    assert tools == ["register_speaker", "memory_save"]
+    # Факт про другого человека — диктовка (#5128): код сохраняет его, гейт регистрации не ослаблен. Действия одной
+    # команды исполняются разом (``asyncio.gather``, вызов моста каждого — в своём потоке), порядок их прихода в мост
+    # не задан: на Python 3.14 он плавал (#6302).
+    assert sorted(tools) == ["memory_save", "register_speaker"]
 
 
 @pytest.mark.parametrize(

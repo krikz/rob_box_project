@@ -155,7 +155,7 @@ class HealthMonitor(Node):
             self.sound_pub.publish(msg)
             self.get_logger().info(f'🎵 Health звук: {sound_name}')
         except Exception as e:
-            self.get_logger().warn(f'⚠️  Ошибка триггера звука: {e}')
+            self.get_logger().warning(f'⚠️  Ошибка триггера звука: {e}')
 
 
 def main(args=None):

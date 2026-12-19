@@ -35,7 +35,8 @@ ACTION_STATUS_OTHER = "error"
 #: Какие поля данных ядра уходят в ленту по виду (остальное - внутреннее: экрану не нужно).
 FIELDS = {
     "user": ("source",),
-    "command": ("valid", "reason", "provider", "tools"),
+    # perform - вид выступления команды (ядро 0.7.187): song | rap | tale | poem; без выступления поля нет
+    "command": ("valid", "reason", "provider", "tools", "perform"),
     # label - имя человека у тулов встречи (ядро 0.7.153, ``turn.action_data``): адресат одиночного поиска на экране;
     # group - счёт гостей у разворота к людям (``face_group``, ядро 0.7.183): {"seen": N, "expected": M}
     "action": ("tool", "status", "reason", "cls", "label", "group"),

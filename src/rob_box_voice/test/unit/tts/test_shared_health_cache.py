@@ -634,7 +634,7 @@ class TestBuildSharedHealthCache:
         )
 
         assert result is None
-        logger.warn.assert_called_once()
+        logger.warning.assert_called_once()
 
     def test_harness_is_actually_importable_in_this_env(self) -> None:
         """Canary — если этот тест падает, вся деградация в файле выше

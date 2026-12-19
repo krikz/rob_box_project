@@ -578,7 +578,7 @@ class AvatarArbiter(Node):
             # Не fatal — это fail-safe (ADR-0028 §4.5). Нода остаётся
             # наблюдателем, в monitor-режиме, и сервисы объявляются на
             # std_srvs/Trigger со старым JSON-контрактом (W3-2/W3-4).
-            self._log.warn(
+            self._log.warning(
                 "rob_box_supervisor_msgs IDL недоступен — floor-сервисы на "
                 "std_srvs/Trigger fallback, нода остаётся в monitor (ADR-0028 §4.5)."
             )

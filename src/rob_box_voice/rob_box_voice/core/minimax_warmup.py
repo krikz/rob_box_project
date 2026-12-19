@@ -51,7 +51,7 @@ async def warm_minimax(node: Any) -> Optional[int]:
         made = time.monotonic()
         response = await provider._client.head(f"{provider._base_url}/", timeout=PROBE_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - прогрев только для журнала, синтезу он не мешает
-        log.warn(
+        log.warning(
             f"🔥 [issue 5749] прогрев MiniMax не удался через {time.monotonic() - started:.2f} с: "
             f"{type(exc).__name__}: {exc}"
         )

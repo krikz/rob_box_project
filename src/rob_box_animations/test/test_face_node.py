@@ -231,7 +231,7 @@ def test_tint_is_logged_on_a_key_change_and_not_repeated_while_it_holds():
 
     node = _face_node()
     logged = []
-    node.get_logger = lambda: types.SimpleNamespace(info=logged.append, warn=lambda *a, **k: None)
+    node.get_logger = lambda: types.SimpleNamespace(info=logged.append, warning=lambda *a, **k: None)
     now = time.time()
     node.director.voice_seen(now)
     node.director._wake_until = now

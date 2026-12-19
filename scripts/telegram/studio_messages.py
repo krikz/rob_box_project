@@ -2,6 +2,8 @@
 
 Маршрут решает код (ADR-0148), по порядку:
   1. не из чата Шифу — не наше: только сдвигаем смещение;
+  1а. материал для другого канала (примета канала в подписи или в недавнем тексте, studio_channels) →
+      в медиатеку этого канала; в черновики и ящик РОББОКСа он не попадает (#6374);
   2. файл (фото, видео, GIF, документ; подпись — в ``caption``) → studio_inbox.attach_job в черновик;
   3. стикер, голосовое и прочее, что студия не принимает → «такое пока не умею», с перечнем, что умею;
   4. текст (или подпись) с просьбой о действии (studio_intent.classify) → работа над черновиком
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 import channel_studio as cs
+import studio_channels as channels
 import studio_inbox as inbox
 import studio_intent as intent
 import studio_library_intake as intake
@@ -59,6 +62,15 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
                 key, intake.job, bot, cs.SHIFU_CHAT_ID, decision["media"],
                 decision["caption"], decision["message_id"], out,
             )
+    elif kind == "channel_target":
+        runner.submit("reply", cs._say, bot, decision["answer"])
+    elif kind == "channel_upload":
+        key = f"channel-upload:{decision['message_id']}"
+        if runner.claim(key):
+            runner.submit(
+                key, channels.job, bot, state_path, cs.SHIFU_CHAT_ID, decision["channel"], decision["media"],
+                decision["caption"], decision["message_id"], out,
+            )  # fmt: skip
     elif kind == "action":
         _action(bot, state_path, decision, runner, out)
     elif kind == "confirm":
@@ -88,6 +100,10 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         if not media or not intake.extension(media):
             return {"kind": "unsupported", "answer": intake.HOW}
         return {"kind": "library_upload", "media": media, "caption": caption, "message_id": message.get("message_id")}
+    other = channels.decide(state, message, media)
+    if other is not None:
+        # материал другого канала: в историю разговора о черновиках РОББОКСа не пишем и к ним не примеряем
+        return other
     note = cs.capture_message(state, message)
     reply_to = (message.get("reply_to_message") or {}).get("message_id")
     base = {"note": note, "message_id": message.get("message_id")}

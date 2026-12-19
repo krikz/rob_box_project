@@ -10,7 +10,8 @@
 
 * ``heard``   — фраза услышана, но не адресована роботу (``data.reason``: ``no_wake`` …), ``turn`` пустой;
 * ``user``    — реплика хода (``data.source``: ``voice``, ``stop_reply`` …);
-* ``command`` — решение модели (``data.valid``, ``reason``, ``provider``, ``tools`` — имена тулов);
+* ``command`` — решение модели (``data.valid``, ``reason``, ``provider``, ``tools`` — имена тулов; ``perform`` — вид
+  выступления, если команда его несёт: ``song``, ``rap``, ``tale``, ``poem`` — ядро 0.7.187);
 * ``action``  — тул (``data.tool``, ``status``: ``start | ok | rejected | error``, ``reason``, ``cls``);
 * ``speech``  — что робот сказал (``text``, ``data.speech_id``);
 * ``turn``    — итог хода (``data.latency_ms``, ``llm_calls``, ``llm_provider``, ``tokens``, ``stage``, ``status``,
@@ -185,7 +186,8 @@ _CHECKS: dict[str, Callable[[Any], Any]] = {
 DATA_FIELDS: dict[str, dict[str, str]] = {
     "heard": {"reason": "code"},
     "user": {"source": "code"},
-    "command": {"valid": "bool", "reason": "code", "provider": "name", "tools": "names"},
+    # perform — вид выступления команды (ядро 0.7.187): код ``song | rap | tale | poem``; слова — у клиента
+    "command": {"valid": "bool", "reason": "code", "provider": "name", "tools": "names", "perform": "code"},
     "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code", "label": "label", "group": "group"},
     "speech": {"speech_id": "id"},
     "turn": {

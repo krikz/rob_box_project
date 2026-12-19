@@ -5,6 +5,7 @@ conftest.py — Mock всех ROS2/rclpy зависимостей для unit-т
 pytest автоматически применяет conftest.py к тестам в той же директории.
 """
 
+import importlib
 import sys
 import sys as _sys
 from pathlib import Path as _Path
@@ -105,6 +106,7 @@ def _install_ros_mocks():
         APITimeoutError=type("APITimeoutError", (Exception,), {}),
         AuthenticationError=type("AuthenticationError", (Exception,), {}),
         AsyncOpenAI=MagicMock,
+        Timeout=lambda *args, **kwargs: MagicMock(),  # ядро >= 0.7.186 кладёт таймауты в тип SDK (openai.Timeout)
     )
 
     # ── rcl_interfaces (для issue #1601 / ADR-0027 §3.4 — SetParametersResult) ─
@@ -146,9 +148,11 @@ def _install_ros_mocks():
     for name, mock in mocks.items():
         # httpx тесту стопа нужен настоящий (PR-9 #3703): заглушка без AsyncClient
         # молча подменяет клиент, если модуль ещё не загружен. Настоящий — оставляем.
-        if name == "httpx":
+        # openai — так же (#6302): в полном прогоне настоящий SDK уже загружен соседними каталогами, а при запуске
+        # одного этого каталога заглушка вставала первой и ядро падало на ``from openai import Timeout``.
+        if name in ("httpx", "openai"):
             try:
-                import httpx as _real_httpx  # noqa: F401
+                importlib.import_module(name)
             except ImportError:
                 sys.modules.setdefault(name, mock)
             continue
