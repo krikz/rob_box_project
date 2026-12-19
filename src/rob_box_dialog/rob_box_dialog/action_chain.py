@@ -96,7 +96,8 @@ def step_label(call: "ToolCall") -> str:
 
 def _wordy(name: str, prop: Mapping[str, Any]) -> bool:
     """Аргумент несёт слова, а не код: не перечень схемы и не ``id``/``*_id`` (``CHAIN_LABEL_CODE_SUFFIX``)."""
-    return "enum" not in prop and not f"_{name}".endswith(kn.CHAIN_LABEL_CODE_SUFFIX)
+    return ("enum" not in prop and name not in kn.CHAIN_LABEL_CODE_ARGS
+            and not f"_{name}".endswith(kn.CHAIN_LABEL_CODE_SUFFIX))
 
 
 def expected_s(cls: str, call: "ToolCall") -> float:
