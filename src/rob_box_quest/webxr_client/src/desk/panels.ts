@@ -312,12 +312,19 @@ export function createPanels() {
       previous = key;
       // «ИСПОЛНЯЕТСЯ» и «ЗАДАЧИ» — как в шлеме: один заголовок на список, строки под ним. Было по заголовку на строку
       // («В работе» ×4, «Задание» ×3 — стенд 18.12.2026), а «Задание» путали с вкладкой черновика задания.
-      get("d-steps").replaceChildren(line("Сейчас", view.summary), ...MIND_BLOCKS.map(id => {
-        const block = view.blocks[id];
-        const node = line(MIND_BLOCK_TITLES[id], [block.text, block.note].filter(Boolean).join(" · "));
-        node.classList.toggle("current", view.current === id);
-        return node;
-      }), line(MIND_RUNNING_TITLE, view.running.join("\n")), line(MIND_TASKS_TITLE, view.tasks.join("\n")));
+      // Оба списка — сразу под «Сейчас», схема хода — под ними: внизу панели их срезал край экрана (пульт 1600×900, стенд
+      // 19.12.2026: из «ЗАДАЧ» видно две строки, строка цели маршрута — за краем), а это самое живое на «ГОЛОВЕ».
+      get("d-steps").replaceChildren(
+        line("Сейчас", view.summary),
+        line(MIND_RUNNING_TITLE, view.running.join("\n")),
+        line(MIND_TASKS_TITLE, view.tasks.join("\n")),
+        ...MIND_BLOCKS.map(id => {
+          const block = view.blocks[id];
+          const node = line(MIND_BLOCK_TITLES[id], [block.text, block.note].filter(Boolean).join(" · "));
+          node.classList.toggle("current", view.current === id);
+          return node;
+        })
+      );
     }
   };
 }
