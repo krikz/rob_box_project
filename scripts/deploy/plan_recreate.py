@@ -19,8 +19,9 @@
                                               `compose up -d` контейнер не трогает;
     export ROBBOX_FORCE_RECREATE='nav2 …'     пересоздать принудительно: файлы из git под bind-томами
                                               сервиса внутри репозитория новее контейнера (содержимое
-                                              томов compose не видит) или контейнер старше
-                                              --max-age-hours;
+                                              томов compose не видит) или процесс контейнера работает
+                                              дольше --max-age-hours. Оба правила меряют от последнего
+                                              старта контейнера (`State.StartedAt`), а не от создания;
     # …                                       отчёт: что и почему.
 
 Остальное решает сам `docker compose up -d`: сменился образ или настройки сервиса — пересоздаёт, нет —
@@ -85,6 +86,22 @@ class Container:
     image_id: str
     created: datetime
     running: bool
+    #: последний старт (`State.StartedAt`); None — docker его не дал (ни разу не запускался или не разобрано)
+    started: datetime | None = None
+
+
+def last_start(container: Container) -> datetime:
+    """С какого момента работает процесс контейнера: последний старт, а не создание.
+
+    `hil.sh off` возвращает `ros2-control`, `lslidar` (Main) и `oak-d` (Vision) командой `docker start` тех же
+    контейнеров: `Created` у них прежний, суточной давности, а процесс только что запущен и файлы томов прочитал
+    заново. По `Created` выкатка №100 (19.12.2026) через полчаса после стенда пересоздала их «по возрасту» —
+    одометрию и лидар под живыми rtabmap и nav2 (10 с ошибок TF, прогон выкатки красный). Старт раньше создания
+    не бывает; если docker такое отдал — меряем от создания, как раньше.
+    """
+    if container.started is not None and container.started >= container.created:
+        return container.started
+    return container.created
 
 
 @dataclass
@@ -190,15 +207,16 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
         if not container.running:
             continue
         reasons = []
+        since = last_start(container)
         newer = sorted(
             path
             for path, mtime in state.tracked_mtimes.items()
-            if mtime > container.created and _under_any(path, state.bind_sources.get(service, []))
+            if mtime > since and _under_any(path, state.bind_sources.get(service, []))
         )
         if newer:
             shown = ", ".join(newer[:3]) + (f" и ещё {len(newer) - 3}" if len(newer) > 3 else "")
             reasons.append(f"файлы томов новее контейнера: {shown}")
-        age = (now - container.created).total_seconds()
+        age = (now - since).total_seconds()
         # Роутер zenoh платы по возрасту не пересоздаётся: за ним пересоздаются все службы платы (ниже), и правило
         # «старше суток» раз в сутки перезапускало плату целиком, с rtabmap и nav2 (выкатка №74, 18.12.2026: 36 из
         # 36). Роутер пересоздаётся, когда сменились его образ, настройки compose или файлы под его томами. Так же
@@ -269,6 +287,19 @@ def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(stamp).astimezone(timezone.utc)
 
 
+def _parse_started(value: str) -> datetime | None:
+    """`State.StartedAt`. У ни разу не запускавшегося контейнера docker пишет `0001-01-01T00:00:00Z` — None.
+
+    Не разобрано — тоже None: план тогда меряет от создания, как до этой правки, и не падает из-за одного поля.
+    """
+    if not value or value.startswith("0001-"):
+        return None
+    try:
+        return _parse_time(value)
+    except (PlanError, ValueError, OverflowError):
+        return None
+
+
 def collect(project_dir: Path) -> State:
     resolved = json.loads(_run(["docker", "compose", "--profile", "*", "config", "--format", "json"], project_dir))
     raw = json.loads(
@@ -302,6 +333,7 @@ def collect(project_dir: Path) -> State:
                 image_id=str(item.get("Image", "")),
                 created=_parse_time(str(item.get("Created", ""))),
                 running=bool((item.get("State") or {}).get("Running")),
+                started=_parse_started(str((item.get("State") or {}).get("StartedAt", ""))),
             )
 
     image_ids: dict[str, str | None] = {}

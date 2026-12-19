@@ -186,6 +186,54 @@ def test_container_older_than_the_limit_is_recreated():
     assert _plan(state, max_age_hours=0).force == {}
 
 
+def test_age_counts_from_the_last_start_not_from_creation():
+    """Выкатка №100 (19.12.2026): `hil.sh off` запустил `ros2-control` и `lslidar` командой `docker start` (`Created` —
+    сутки назад), и план пересоздал их «по возрасту» через полчаса после старта — под живыми rtabmap и nav2."""
+    state = _state()
+    state.containers["nav2"].created = NOW - timedelta(hours=30)
+    state.containers["nav2"].started = NOW - timedelta(minutes=30)
+    assert _plan(state).force == {}
+
+    state.containers["nav2"].started = NOW - timedelta(hours=26)
+    plan = _plan(state)
+    assert list(plan.force) == ["nav2"]
+    assert "26 ч" in plan.force["nav2"][0]
+
+
+def test_file_read_at_the_last_start_is_not_a_reason():
+    """Файл тома сменился после создания контейнера, но до его последнего старта: процесс прочитал файл при старте."""
+    state = _state(tracked_mtimes={"/repo/docker/main/config/nav2/nav2_params.yaml": NOW - timedelta(hours=1)})
+    state.containers["nav2"].started = NOW - timedelta(minutes=30)
+    assert _plan(state).force == {}
+
+    state.containers["nav2"].started = NOW - timedelta(hours=1, minutes=30)
+    plan = _plan(state)
+    assert list(plan.force) == ["nav2"]
+    assert "nav2_params.yaml" in plan.force["nav2"][0]
+
+
+def test_start_earlier_than_creation_is_ignored():
+    state = _state()
+    state.containers["nav2"].created = NOW - timedelta(hours=30)
+    state.containers["nav2"].started = NOW - timedelta(hours=40)
+    plan = _plan(state)
+    assert list(plan.force) == ["nav2"]
+    assert "30 ч" in plan.force["nav2"][0]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-12-19T14:10:05.123456789Z", datetime(2026, 12, 19, 14, 10, 5, 123456, tzinfo=timezone.utc)),
+        ("0001-01-01T00:00:00Z", None),
+        ("", None),
+        ("вчера", None),
+    ],
+)
+def test_started_at_from_docker_inspect(value, expected):
+    assert plan_recreate._parse_started(value) == expected
+
+
 def test_recreated_router_takes_every_service_of_the_board_with_it():
     """Роутер zenoh пересоздаётся (новый образ или повод из плана) — узлы платы пересоздаются вместе с ним."""
     state = _state()
@@ -345,7 +393,12 @@ def _git(root: Path, *arguments: str) -> None:
     )
 
 
-def _board(tmp_path: Path, nav2_created: datetime, voice_volumes: list | None = None) -> tuple[Path, dict[str, str]]:
+def _board(
+    tmp_path: Path,
+    nav2_created: datetime,
+    voice_volumes: list | None = None,
+    nav2_started: str | None = None,
+) -> tuple[Path, dict[str, str]]:
     repo = tmp_path / "repo"
     project = repo / "docker" / "main"
     (project / "config" / "nav2").mkdir(parents=True)
@@ -382,8 +435,8 @@ def _board(tmp_path: Path, nav2_created: datetime, voice_volumes: list | None = 
         }
     }
 
-    def item(identifier, service, tag, image_id, created):
-        return {
+    def item(identifier, service, tag, image_id, created, started=None):
+        record = {
             "Id": identifier,
             "Name": "/" + service,
             "Image": image_id,
@@ -391,9 +444,12 @@ def _board(tmp_path: Path, nav2_created: datetime, voice_volumes: list | None = 
             "State": {"Running": True},
             "Config": {"Image": _ref(service, tag), "Labels": {"com.docker.compose.service": service}},
         }
+        if started is not None:
+            record["State"]["StartedAt"] = started
+        return record
 
     inspect = [
-        item("c1", "nav2", "dev-old", "sha256:nav2", nav2_created),
+        item("c1", "nav2", "dev-old", "sha256:nav2", nav2_created, nav2_started),
         # От настоящих часов: план меряет возраст контейнера по ним (старше суток — пересоздать).
         item("c2", "voice-assistant", "dev-old", "sha256:va-old", datetime.now(timezone.utc) - timedelta(hours=1)),
     ]
@@ -450,6 +506,25 @@ def test_board_read_forces_a_service_whose_tracked_config_changed(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "export ROBBOX_FORCE_RECREATE='nav2'" in result.stdout
     assert "nav2_params.yaml" in result.stdout
+
+
+@needs_posix
+def test_board_read_measures_age_from_the_last_start(tmp_path):
+    """Выкатка №100: контейнер создан сутки назад, `docker start` полчаса назад — по возрасту не пересоздаётся."""
+    real_now = datetime.now(timezone.utc)
+    started = (real_now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+    project, env = _board(tmp_path, nav2_created=real_now - timedelta(hours=30), nav2_started=started)
+    result = _run_planner(project, env)
+    assert result.returncode == 0, result.stderr
+    assert "export ROBBOX_FORCE_RECREATE=''" in result.stdout
+
+    never = tmp_path / "never"
+    never.mkdir()
+    project, env = _board(never, nav2_created=real_now - timedelta(hours=30), nav2_started="0001-01-01T00:00:00Z")
+    result = _run_planner(project, env)
+    assert result.returncode == 0, result.stderr
+    assert "export ROBBOX_FORCE_RECREATE='nav2'" in result.stdout, "без StartedAt — от создания, как раньше"
+    assert "работает 30 ч" in result.stdout
 
 
 @needs_posix

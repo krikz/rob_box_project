@@ -342,6 +342,31 @@ def request_theme(heard_text: Optional[str]) -> str:
     return heard_theme(blank_engine(heard_text or ""))
 
 
+#: Предлог перед словом движка: «к Элизе **на** синтезаторе», «**на** Ренардо» — уходит вместе с ним
+#: (:func:`title_without_engine`); «на синте» ``source.engine_words`` уже отдаёт с предлогом.
+ENGINE_PREPOSITIONS = ("на",)
+
+
+def title_without_engine(title: str) -> str:
+    """Название пьесы или тема сета без слов движка: «к элизе на синтезаторе» → «к элизе», «Моцарт на синтезаторе» →
+    «Моцарт». Движок — путь заказа, а не слово названия или темы (``source.engine_words``: «на синтезаторе», «на
+    синте», «синтезатором», «на Ренардо», «вживую»; решение Шифу 27.10, #4090 D). В названии пьесы оно — непонятое
+    слово, и разбор слотов ждал LLM до 1,5 с (#3609); в теме сета — лишнее слово поиска, и партитуры темы не находились
+    (#3546: «Моцарт на синтезаторе» — 0 партитур, «Моцарт» — 8). Предлог движка уходит вместе с ним
+    (:data:`ENGINE_PREPOSITIONS`); «не на синтезаторе» движок не называет — остаётся. Кроме слов движка ничего нет
+    («сыграй на синтезаторе») — как было."""
+    from rob_box_music.source import engine_words
+
+    out = title or ""
+    for _key, start, end in reversed(engine_words(out)):
+        head, tail = out[:start].rstrip(), out[end:].lstrip()
+        last = head.split()[-1:]
+        if last and last[0].lower() in ENGINE_PREPOSITIONS:
+            head = head[: -len(last[0])].rstrip()
+        out = f"{head} {tail}"
+    return " ".join(out.split()) or title
+
+
 def named_by_human(heard_text: Optional[str]) -> bool:
     """Тему сета человек назвал сам (решение Шифу 29.10 «давай В», PR #4231): в реплике есть слова темы
     (:func:`request_theme`), они называют тему (:func:`names_theme`) и у них есть опора (:func:`theme_support`: «про X»,
@@ -482,5 +507,6 @@ def set_slots(theme: Optional[str], persona: Optional[str], heard_text: Optional
     return slots.theme, persona
 
 
-__all__ = ["SetTheme", "confirmed_by_words", "continued", "grounded_theme", "guessed_theme", "heard_theme", "named_by_human", "names_theme",
-           "order_theme", "request_theme", "set_slots", "set_theme", "theme_support"]
+__all__ = ["ENGINE_PREPOSITIONS", "SetTheme", "confirmed_by_words", "continued", "grounded_theme", "guessed_theme",
+           "heard_theme", "named_by_human", "names_theme", "order_theme", "request_theme", "set_slots", "set_theme",
+           "theme_support", "title_without_engine"]

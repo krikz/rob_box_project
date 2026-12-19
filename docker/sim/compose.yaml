@@ -36,7 +36,7 @@
 #
 # Переменные (все необязательные):
 #   SIM_IMAGE          тег образа                  (rob_box_sim:local)
-#   RTABMAP_IMU_TOPIC  IMU в rtabmap (в симе по умолчанию /imu/data — madgwick; пусто — без IMU)
+#   RTABMAP_IMU_TOPIC  IMU в rtabmap (по умолчанию пусто — без IMU, как на роботе; /imu/data — madgwick)
 #   SIM_PREFIX         префикс имён контейнеров    (rob-box-sim)
 #   SIM_DRI_CARD       DRM-карта для EGL Gazebo    (/dev/dri/card0)
 #   SIM_DRI_RENDER     render-node                 (/dev/dri/renderD128)
@@ -71,9 +71,10 @@ x-sim-env: &sim_env
   ROBOT_ID: sim
   ZENOH_LISTEN_IP: 127.0.0.1
   USE_SIM_TIME: "true"
-  # В симе IMU включён явно (боевой compose по умолчанию его выключает, 04.11).
-  # Пусто в окружении compose (RTABMAP_IMU_TOPIC=) — прогон без IMU.
-  RTABMAP_IMU_TOPIC: ${RTABMAP_IMU_TOPIC-/imu/data}
+  # По умолчанию без IMU, как в боевом compose (#6314): madgwick без магнитометра начинает курс
+  # в осях camera_imu_frame (rpy 3.14159 0 1.5708), и icp_odometry с wait_imu_to_init стартует
+  # с курсом +90° к Gazebo. Прогон с IMU: RTABMAP_IMU_TOPIC=/imu/data в окружении compose.
+  RTABMAP_IMU_TOPIC: ${RTABMAP_IMU_TOPIC:-}
   # Камера OAK-D в сим-URDF (rob_box.xacro читает их через $(optenv ...)), #4346.
   SIM_CAMERA: ${SIM_CAMERA:-false}
   SIM_CAMERA_YAW_ERROR: ${SIM_CAMERA_YAW_ERROR:-0}
@@ -193,7 +194,7 @@ services:
       - sim-maps:/maps
 
   # imu_filter_madgwick, как на роботе: /camera/camera/imu (Gazebo) → /imu/data → rtabmap.
-  # Выключить IMU в прогоне: RTABMAP_IMU_TOPIC= (пусто) в окружении compose.
+  # По умолчанию спит, как на роботе; включить: RTABMAP_IMU_TOPIC=/imu/data в окружении compose.
   imu-filter:
     extends:
       file: ../main/docker-compose.yaml

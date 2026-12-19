@@ -43,41 +43,41 @@ describe("«ИСПОЛНЯЕТСЯ»: шаг вереницы и его тул (
   it("осмотр на месте внутри шага — своей строкой; приехавший тул шага — в истории", () => {
     const feed = new MindFeed();
     feed.apply(plan(["санузел", "холл"]), 0);
-    feed.apply(start("navigate_to_waypoint"), 0);
-    feed.apply(ok("navigate_to_waypoint"), 224_000);
-    feed.apply(start("observe"), 225_000);
+    feed.apply(start("поездка"), 0);
+    feed.apply(ok("поездка"), 224_000);
+    feed.apply(start("наблюдение"), 225_000);
 
     expect(feed.view(226_000).running).toEqual([
       `▶ шаг 1 из 2: санузел · ${formatSeconds(226_000)}`,
-      "▶ observe · 1 с",
-      `✓ navigate_to_waypoint · ${formatDuration(224_000)}`
+      "▶ наблюдение · 1 с",
+      `✓ поездка · ${formatDuration(224_000)}`
     ]);
   });
 
   it("шаг встречи — «▶ шаг 2 из 2: find_person: Пётр Сергеевич»; отдельной строки тула нет; адресат — он", () => {
     const feed = new MindFeed();
     feed.apply(plan(["санузел", "Пётр Сергеевич"]), 0);
-    feed.apply(start("navigate_to_waypoint"), 0);
-    feed.apply(ok("navigate_to_waypoint"), 200_000);
-    feed.apply(step(1, "navigate_to_waypoint", "санузел"), 240_000);
+    feed.apply(start("поездка"), 0);
+    feed.apply(ok("поездка"), 200_000);
+    feed.apply(step(1, "поездка", "санузел"), 240_000);
     feed.apply(start("find_person", { label: "Пётр Сергеевич", cls: "action.motion" }), 240_000);
 
     const view = feed.view(270_000);
-    expect(view.running[0]).toBe("▶ шаг 2 из 2: find_person: Пётр Сергеевич · 30 с");
-    expect(view.running.filter((line) => line.startsWith("▶ find_person"))).toEqual([]);
+    expect(view.running[0]).toBe("▶ шаг 2 из 2: поиск: Пётр Сергеевич · 30 с");
+    expect(view.running.filter((line) => line.startsWith("▶ поиск человека"))).toEqual([]);
     expect(feed.addressee()).toBe("Пётр Сергеевич");
   });
 
   it("тул пришёл чуть раньше итога прошлого шага — всё равно тул шага (запас STEP_RUN_SLACK_MS)", () => {
     const feed = new MindFeed();
     feed.apply(plan(["санузел", "Пётр Сергеевич"]), 0);
-    feed.apply(start("navigate_to_waypoint"), 0);
-    feed.apply(ok("navigate_to_waypoint"), 100_000);
+    feed.apply(start("поездка"), 0);
+    feed.apply(ok("поездка"), 100_000);
     feed.apply(start("find_person", { label: "Пётр Сергеевич" }), 140_000 - STEP_RUN_SLACK_MS);
-    feed.apply(step(1, "navigate_to_waypoint", "санузел"), 140_000);
+    feed.apply(step(1, "поездка", "санузел"), 140_000);
 
-    expect(feed.view(150_000).running[0]).toBe("▶ шаг 2 из 2: find_person: Пётр Сергеевич · 10 с");
-    expect(feed.view(150_000).running.filter((line) => line.startsWith("▶ find_person"))).toEqual([]);
+    expect(feed.view(150_000).running[0]).toBe("▶ шаг 2 из 2: поиск: Пётр Сергеевич · 10 с");
+    expect(feed.view(150_000).running.filter((line) => line.startsWith("▶ поиск человека"))).toEqual([]);
   });
 
   it("ядро до 0.7.156: начала шага в событиях нет — строка шага, как была", () => {
@@ -91,7 +91,7 @@ describe("«ИСПОЛНЯЕТСЯ»: шаг вереницы и его тул (
     const route = ["столовая", "аудитория 101", "аудитория 102", "деканат", "кафедра"];
     const feed = new MindFeed();
     // Последние события: итоги шагов 1–4 и старт тула шага 5; доска — весь маршрут.
-    route.slice(0, 4).forEach((place, index) => feed.apply(step(index + 1, "navigate_to_waypoint", place), 0));
+    route.slice(0, 4).forEach((place, index) => feed.apply(step(index + 1, "поездка", place), 0));
     feed.apply(start("navigate_to_waypoint", { cls: "action.motion" }), 0);
     feed.applyTasks(
       {
@@ -108,8 +108,8 @@ describe("«ИСПОЛНЯЕТСЯ»: шаг вереницы и его тул (
 
   it("известные шаги не совпадают с доской — это другая вереница, доска сама по себе", () => {
     const feed = new MindFeed();
-    feed.apply(step(1, "navigate_to_waypoint", "холл"), 0);
-    feed.apply(start("navigate_to_waypoint"), 0);
+    feed.apply(step(1, "поездка", "холл"), 0);
+    feed.apply(start("поездка"), 0);
     feed.applyTasks(
       {
         agent: "personality",
@@ -121,13 +121,13 @@ describe("«ИСПОЛНЯЕТСЯ»: шаг вереницы и его тул (
 
     const running = feed.view(5_000).running;
     expect(running[0]).toBe("▶ шаг 2 из 2: кафедра");
-    expect(running).toContain("▶ navigate_to_waypoint · 5 с");
+    expect(running).toContain("▶ поездка · 5 с");
   });
 
   it("тул другого хода во время шага — своей строкой", () => {
     const feed = new MindFeed();
     feed.apply(plan(["санузел", "холл"]), 0);
-    feed.apply(start("navigate_to_waypoint"), 0);
+    feed.apply(start("поездка"), 0);
     feed.apply(ev("action", { agent: "tars", turn: "metrics", data: { tool: "show_metrics", status: "start" } }), 5_000);
 
     expect(feed.view(6_000).running).toEqual(["▶ шаг 1 из 2: санузел · 6 с", "▶ show_metrics · 1 с"]);

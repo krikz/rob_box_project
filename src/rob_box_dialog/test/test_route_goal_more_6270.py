@@ -153,7 +153,8 @@ def test_goal_not_met_asks_where_else_before_going_back_and_the_new_route_goes_o
     back = [data for _text, data in chain if data.get("status") == kn.GOAL_MORE_STEP]
     assert [(d["n"], d["place"]) for d in back] == [(3, "холл")], "дорога обратно прежней - в ленте «ушла дальше»"
     plans = [data for _text, data in chain if data["phase"] == "plan"]
-    assert plans[1]["goal"] == {"kind": "sell", "target": 3, "item": "газета"}, "у новой вереницы та же цель"
+    assert plans[1]["goal"] == {"kind": "sell", "target": 3, "item": "газета", "done": 1}, "та же цель и её счёт"
+    assert plans[0]["goal"]["done"] == 0, "у новой цели счёт с нуля"
     assert not engine.chains
 
 
@@ -164,6 +165,18 @@ def test_the_new_route_skips_places_already_done_from_the_count_it_carries():
                    route(["деканат", "библиотека", "кафедра"], goal=None), sold("Две!", 2)])
     drive(ports)
     assert went(ports) == ["столовая", "деканат", "холл"]
+
+
+def test_the_end_keeps_the_stops_passed_by_in_their_places():
+    """Лента мостика (vector4 19.12.2026 09:41Z): остановки, что вереница проехала мимо (цель выполнена), - в
+    ``statuses`` события ``end`` на своих местах, а не выпадают (номера итогов не съезжают на следующий шаг)."""
+    ports = Ports([route(["столовая"]), sold("Держите!", 1),
+                   route(["деканат", "библиотека", "кафедра"], goal=None), sold("Две!", 2)])
+    engine, events = drive(ports)
+    ends = [data for _text, data in events.chain() if data["phase"] == "end" and not data.get("handed")]
+    assert ends[-1]["statuses"] == ["done", kn.GOAL_MET_STEP, kn.GOAL_MET_STEP, "done"]
+    assert ends[-1]["goal"]["done"] == 3
+    assert not engine.chains
 
 
 def test_where_else_passed_goes_back_and_says_the_result_as_before():

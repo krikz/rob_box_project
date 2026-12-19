@@ -77,7 +77,7 @@ from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
 from .track_edit import LiveRecipe, TrackEditor, synth_title
 from .theme_choice import dj_set_slots
-from .theme_grounding import heard_theme
+from .theme_grounding import heard_theme, title_without_engine
 from .theme_links import Ask, ThemeLinks
 
 _LOG = logging.getLogger(__name__)
@@ -1050,7 +1050,8 @@ class RequestMusicTool(MCPTool):
         """Мелодия по названию: песня v2 (одна пьеса, один проход формы) — собрана, не запущена.
 
         Название берёт грамматика заказа по имени («поставь калинку» → «калинку»); не разобрала — слова целиком.
-        Тональность («ре минор») — слот, не слова поиска (:func:`works.key_slot`). Кандидаты — ``engine.piece``;
+        Тональность («ре минор») — слот, не слова поиска (:func:`works.key_slot`); слова движка («на синтезаторе») —
+        путь, не слова названия (:func:`title_without_engine`, #3609). Кандидаты — ``engine.piece``;
         ``not_found`` — только когда кандидатов нет вовсе (ADR-0157 R5). ``more`` («продолжай играть Вагнера», #3599) —
         только то, чего недавно не играло; всё сыграно — ``no_more`` с фразой кода, не повтор и не подмена.
         """
@@ -1058,7 +1059,7 @@ class RequestMusicTool(MCPTool):
 
         command = parse_media_command(text)
         query = command.name if command.intent is MediaIntent.PLAY_NAMED else text
-        work, key = key_slot(query)
+        work, key = key_slot(title_without_engine(query))  # «на синтезаторе» — путь, не слово названия (#3609)
         slots, slot_lead = self._request_slots(text, work, command, lead)
         if slots.doubt:  # непонятых слов больше понятых, на слух не нашлось (#4016): не играть по обрывку «хилл»
             return _doubt_refusal(slots.doubt)

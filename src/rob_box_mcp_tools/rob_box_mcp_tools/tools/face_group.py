@@ -346,10 +346,15 @@ class FaceGroupTool(MCPTool):
 
     @staticmethod
     def _count_words(count: int, group: int, expected: Optional[int]) -> str:
+        """Счёт словами: первыми - к кому поворачиваемся (группа), посторонние - отдельно.
+
+        Стенд 19.12.2026 11:06Z (экскурсия vector3): «вижу 2, в группе 1 из 2» модель прочла как «оба на месте».
+        """
         if not count and expected is None:
             return "никого не вижу"
-        words = f"вижу {count}" if group == count else f"вижу {count}, в группе {group}"
-        return f"{words} из {expected}" if expected is not None else words
+        words = f"вижу {group} из {expected}" if expected is not None else f"вижу {group}"
+        others = count - group
+        return f"{words} и ещё {others} в стороне" if others else words
 
 
 def _degrees(people: List[fg.Person], yaw: float) -> List[int]:

@@ -29,7 +29,7 @@ from rob_box_dialog.owners import OWNERS
 from rob_box_dialog.session import Session
 from rob_box_dialog.tools_view import asked_trip_tools, available_tools, report_named
 from rob_box_dialog.turn import Answer, _Turn, proposed_trips, settle
-from stop_stand import TRIP, Ports, engine_for, words  # noqa: E402
+from stop_stand import TRIP, Ports, engine_for, without_continuation, words  # noqa: E402
 
 FIND, APPROACH = kn.FIND_TOOL, kn.APPROACH_TOOL
 HEARD = "Роббокс, съезди в санузел — там, кажется, курят. Разберись и доложи Петру Сергеевичу."
@@ -172,6 +172,6 @@ def test_the_search_carries_the_report_to_its_stop_turn():
         await settle(engine)
 
     asyncio.run(main())
-    asks = [row[1] for row in ports.log if row[0] == "ask"]
+    asks = [row[1] for row in without_continuation(ports.log) if row[0] == "ask"]
     assert ("go", "санузел") in ports.log and ("go", FIND) in ports.log
     assert asks[-1] == kn.STOP_NOTE.format(place=BOSS, brief=REPORT)

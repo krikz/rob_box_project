@@ -32,6 +32,7 @@
 имена точек, которые робот называет вслух («208», «деканат»), до 60 знаков. Так же подписан тул встречи с человеком
 (:data:`PERSON_TOOLS`) — ``label`` у ``action``: имя, к кому робот едет («Нашёл: Пётр Сергеевич» он скажет вслух);
 по нему мостик знает адресата и без вереницы (#5767, стенд 18.12.2026). У прочих тулов ``label`` отбрасывается.
+Счёт гостей ``group`` у ``action`` разворота к людям (ядро 0.7.183) — ``{seen, expected}`` целыми, иначе отбрасывается.
 Цель маршрута ``goal`` — объект только своих полей: вид — код, числа — целые, предмет — подпись (как имя точки);
 цель без вида или числа либо с негодным полем отбрасывается целиком, лишние поля объекта не передаются.
 Текст есть только у ``heard``, ``user``, ``speech`` и ``chain`` — это сказанное вслух. Неизвестный ``kind`` — без
@@ -148,6 +149,23 @@ def _goal(value: Any) -> Optional[dict[str, Any]]:
     return goal
 
 
+def _group(value: Any) -> Optional[dict[str, Any]]:
+    """Счёт гостей у разворота к людям (``face_group``, ядро 0.7.183): ``seen`` — целое (люди в группе), ``expected`` —
+    целое больше нуля или нет (не ждали числа). Что-то другое — None; лишние поля не идут."""
+    if not isinstance(value, dict):
+        return None
+    seen = _count(value.get("seen"))
+    expected = value.get("expected")
+    if seen is None:
+        return None
+    if expected is None:
+        return {"seen": seen, "expected": None}
+    expected = _count(expected)
+    if expected is None or expected < 1:
+        return None
+    return {"seen": seen, "expected": expected}
+
+
 _CHECKS: dict[str, Callable[[Any], Any]] = {
     "code": _code,
     "name": _name,
@@ -160,6 +178,7 @@ _CHECKS: dict[str, Callable[[Any], Any]] = {
     "label": _label,
     "labels": _labels,
     "goal": _goal,
+    "group": _group,
 }
 
 # Белый список полей data на вид события: имя поля -> проверка значения.
@@ -167,7 +186,7 @@ DATA_FIELDS: dict[str, dict[str, str]] = {
     "heard": {"reason": "code"},
     "user": {"source": "code"},
     "command": {"valid": "bool", "reason": "code", "provider": "name", "tools": "names"},
-    "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code", "label": "label"},
+    "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code", "label": "label", "group": "group"},
     "speech": {"speech_id": "id"},
     "turn": {
         "latency_ms": "num",

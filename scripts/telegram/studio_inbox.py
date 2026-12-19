@@ -97,7 +97,11 @@ def download(bot, media: dict, inbox: Path, message_id: int) -> tuple:
         if "too big" in description.lower():
             return None, too_big({"size": BOT_FILE_LIMIT + 1}) or description
         return None, f"getFile: {description}"
-    file_path = (info.get("result") or {}).get("file_path") or ""
+    result = info.get("result") or {}
+    reason = too_big({"size": result.get("file_size") or 0})
+    if reason:
+        return None, reason
+    file_path = result.get("file_path") or ""
     if not file_path:
         return None, "getFile не вернул путь файла"
     inbox.mkdir(parents=True, exist_ok=True)
