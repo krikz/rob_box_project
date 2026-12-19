@@ -12,6 +12,7 @@ struct Tour {
   std::vector<Student> people;
   Robot bot{};
   double t = 0, pair = 100, gap = 100, lag = 0;
+  int stalls = 0, paced = 0;
   std::vector<double> since;
   static constexpr double dt = .025;
 
@@ -32,7 +33,14 @@ struct Tour {
       // How far a following guest falls behind once it has caught up after starting.
       if (people[i].visit != Visit::following) since[i] = -1;
       else if (since[i] < 0) since[i] = t;
-      else if (t - since[i] > 8) lag = std::max(lag, distance(p, bot.pos));
+      else if (t - since[i] > 8) {
+        lag = std::max(lag, distance(p, bot.pos));
+        // Walking behind a driving robot is smooth: no stop and go at every grid cell.
+        if (bot.speed() > guide::moving) {
+          ++paced;
+          if (distance(p, before[i].pos) < 1e-6) ++stalls;
+        }
+      }
     }
     t += dt;
   }
@@ -130,8 +138,10 @@ int main() {
   assert(ok && tour.all(Visit::following));
   ok = tour.drive(room, 30);
   assert(ok);
-  std::cout << "farthest while following " << tour.lag << std::endl;
+  std::cout << "farthest while following " << tour.lag << ", stalled " << tour.stalls << " of " << tour.paced
+            << " ticks" << std::endl;
   assert(tour.lag < 3.5);
+  assert(tour.paced > 1000 && tour.stalls * 50 < tour.paced);
   assert(tour.turn(M_PI/2, tour.t + 10));
   tour.wait(30);
   tour.report("room");

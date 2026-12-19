@@ -159,6 +159,15 @@ class Grid {
     return i >= 0 && cells[i] == '.';
   }
 
+  // Every point of the segment rounds to a free cell.
+  bool clear_line(Point a, Point b) const {
+    int steps = std::max(1, int(std::ceil(distance(a, b) / .05)));
+    for (int k = 0; k <= steps; ++k) {
+      if (!free(a + (b - a) * (double(k) / steps))) return false;
+    }
+    return true;
+  }
+
   // The robot may pass closer to a wall than a person stands. Walk to the
   // nearest free cell instead of standing still in front of it.
   Point nearest_free(Point p) const {
@@ -393,7 +402,15 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
     s.route = floor.plan(s, target, people, bot);
     s.replan = now + .25;
   }
+  // The place behind the robot moves every tick. Walk to the point itself, not
+  // to the centre of its cell, or the guest stops and starts at every cell.
+  bool track = s.visit == Visit::following && floor.free(target);
+  if (track && !s.route.empty() && distance(s.route.front(), target) < .15 &&
+      floor.clear_line(s.route.size() > 1 ? s.route[1] : s.pos, target))
+    s.route.front() = target;
   walk(s, people, bot, dt, pace);
+  // Reaching that point is not the end of the walk: it keeps moving with the robot.
+  if (track && s.route.empty() && floor.clear_line(s.pos, target)) s.route.push_back(target);
 }
 
 // Operator commands: "follow" for all guests, "stay person_guest_2" for one of them (a straggler).
