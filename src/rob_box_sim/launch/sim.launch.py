@@ -1,9 +1,9 @@
-"""РОББОКС в Gazebo Fortress: мир, spawn робота, мост ros_gz, контроллеры ros2_control.
+"""РОББОКС в Gazebo Jetty: мир, spawn робота, мост ros_gz, контроллеры ros2_control.
 
 План: docs/research/2026-11-04-gazebo-sim-navigation.md §6 (шаги 1–2).
 
 Что поднимается:
-  * ``ign gazebo`` без окна (``-s``), с ``--headless-rendering`` для gpu_lidar;
+  * ``gz sim`` без окна (``-s``), с ``--headless-rendering`` для gpu_lidar;
   * spawn робота (``ros_gz_sim create``) из топика /robot_description;
   * ros_gz_bridge: /clock, /scan, /camera/camera/imu (сырой, как OAK-D), /sim/ground_truth/odom;
   * спаунеры joint_state_broadcaster и diff_drive_controller — controller_manager
@@ -68,9 +68,18 @@ from rob_box_sim.hil import (
 )
 
 
+#: Параметры контроллеров — те же файлы, что <parameters> плагина gz_ros2_control (умолчания аргументов
+#: controllers_yaml и sim_drive_yaml в rob_box_ros2_control.xacro; сверяет tests/unit/sim/test_sim_controller_params.py).
+#: controller_manager 6.x не передаёт контроллерам свои --params-file (узел контроллера создаётся без глобальных
+#: аргументов): файлы называет spawner ключом --param-file, иначе diff_drive_controller остаётся без колеи и радиуса.
+CONTROLLERS_YAML = "/config/controllers/controller_manager.yaml"
+SIM_DRIVE_YAML_NAME = "sim_drive.yaml"
+
+
 def generate_launch_description():
     description_share = get_package_share_directory("rob_box_description")
     sim_share = get_package_share_directory("rob_box_sim")
+    sim_drive_yaml = os.path.join(sim_share, "config", SIM_DRIVE_YAML_NAME)
 
     world = LaunchConfiguration("world")
     headless_rendering = LaunchConfiguration("headless_rendering")
@@ -82,30 +91,30 @@ def generate_launch_description():
         p
         for p in (
             os.path.dirname(description_share),
-            os.environ.get("IGN_GAZEBO_RESOURCE_PATH", ""),
+            os.environ.get("GZ_SIM_RESOURCE_PATH", ""),
         )
         if p
     )
 
-    # gz_ros2_control-system лежит в /opt/ros/humble/lib: Fortress ищет системные
-    # плагины только в IGN_GAZEBO_SYSTEM_PLUGIN_PATH (иначе «couldn't find shared
+    # gz_ros2_control-system лежит в /opt/ros/lyrical/lib: Gazebo ищет системные
+    # плагины в GZ_SIM_SYSTEM_PLUGIN_PATH (иначе «couldn't find shared
     # library»), поэтому отдаём ему LD_LIBRARY_PATH из окружения ROS.
     plugin_path = os.pathsep.join(
         p
         for p in (
-            os.environ.get("IGN_GAZEBO_SYSTEM_PLUGIN_PATH", ""),
+            os.environ.get("GZ_SIM_SYSTEM_PLUGIN_PATH", ""),
             os.environ.get("LD_LIBRARY_PATH", ""),
         )
         if p
     )
 
     gz_headless_rendering = ExecuteProcess(
-        cmd=["ign", "gazebo", "-r", "-s", "--headless-rendering", "-v", "3", world],
+        cmd=["gz", "sim", "-r", "-s", "--headless-rendering", "-v", "3", world],
         output="screen",
         condition=IfCondition(headless_rendering),
     )
     gz_plain = ExecuteProcess(
-        cmd=["ign", "gazebo", "-r", "-s", "-v", "3", world],
+        cmd=["gz", "sim", "-r", "-s", "-v", "3", world],
         output="screen",
         condition=UnlessCondition(headless_rendering),
     )
@@ -249,7 +258,7 @@ def generate_launch_description():
     # Убитый подписчик поднимается сам через секунду: на стенде его убил шаг, гасивший подписчиков старых камер, и
     # за 134 с молчания набежало 1340 кадров - sim-время стенда стояло 48 с (14.12.2026).
     chase_subscriber = ExecuteProcess(
-        cmd=["bash", "-c", f"exec ign topic -e -t {CHASE_CAMERA_TOPIC} > /dev/null"],
+        cmd=["bash", "-c", f"exec gz topic -e -t {CHASE_CAMERA_TOPIC} > /dev/null"],
         output="log",
         respawn=True,
         respawn_delay=1.0,
@@ -262,8 +271,14 @@ def generate_launch_description():
             executable="spawner",
             output="screen",
             arguments=[name, "--controller-manager", "/controller_manager",
-                       "--controller-manager-timeout", "60"],
-            parameters=[{"use_sim_time": True}],
+                       "--controller-manager-timeout", "60",
+                       # sim_drive.yaml вторым: его колея перекрывает боевую (#4495).
+                       "--param-file", CONTROLLERS_YAML, "--param-file", sim_drive_yaml],
+            # Не parameters=[…]: launch_ros отдаёт их файлом --params-file, а spawner controller_manager 6.x передаёт
+            # этот файл контроллеру как params_file вместо controller_manager.yaml — diff_drive_controller остаётся
+            # без своих параметров и не инициализируется («wheel_separation … doesn't comply with floating point
+            # range», #6302).
+            ros_arguments=["-p", "use_sim_time:=true"],
         )
 
     jsb = ExecuteProcess(
@@ -272,6 +287,7 @@ def generate_launch_description():
             "--startup-timeout", "60",
             "--controller-manager", "/controller_manager",
             "--controller-manager-timeout", "60",
+            "--param-file", CONTROLLERS_YAML,
             "--ros-args", "-p", "use_sim_time:=true",
         ],
         output="screen",
@@ -322,8 +338,8 @@ def generate_launch_description():
         DeclareLaunchArgument("x", default_value="0.0"),
         DeclareLaunchArgument("y", default_value="0.0"),
         DeclareLaunchArgument("yaw", default_value="0.0"),
-        SetEnvironmentVariable("IGN_GAZEBO_RESOURCE_PATH", resource_path),
-        SetEnvironmentVariable("IGN_GAZEBO_SYSTEM_PLUGIN_PATH", plugin_path),
+        SetEnvironmentVariable("GZ_SIM_RESOURCE_PATH", resource_path),
+        SetEnvironmentVariable("GZ_SIM_SYSTEM_PLUGIN_PATH", plugin_path),
         gz_headless_rendering,
         gz_plain,
         bridge,

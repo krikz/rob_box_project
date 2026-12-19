@@ -18,11 +18,11 @@ case "$CAMERAS" in 0 | 1) ;; *) echo "CAMERAS='$CAMERAS' — нужно 0 или
 echo "CAMERAS=$CAMERAS"
 docker cp $D/route.py $G:/route.py
 if [ "$CAMERAS" = 0 ]; then
-    # подписчики от прошлого прогона (имя процесса в контейнере — ign-transport-topic) держат рендер камер
-    docker exec $G pkill -f ign-transport-topic || true
+    # подписчики от прошлого прогона (имя процесса в контейнере — gz-transport-topic) держат рендер камер
+    docker exec $G pkill -f gz-transport-topic || true
 fi
 if [ "$CAMERAS" = 1 ]; then
-    docker exec -d $G /entrypoint.sh bash -c 'ign topic -e -t /sim/video/video_top >/dev/null & ign topic -e -t /sim/video/video_chase >/dev/null & wait'
+    docker exec -d $G /entrypoint.sh bash -c 'gz topic -e -t /sim/video/video_top >/dev/null & gz topic -e -t /sim/video/video_chase >/dev/null & wait'
 fi
 docker exec -d $G "${SIM_TOOL[@]}" python3 -m rob_box_sim.map_recorder --out /sim_video/maprec --rate 10
 sleep "$SETTLE_S"
@@ -65,7 +65,7 @@ fi
 date -u +%FT%TZ > $D/out/run_end.txt
 docker exec $G pkill -INT -f rob_box_sim.map_recorder || true
 sleep "$STOP_S"
-if [ "$CAMERAS" = 1 ]; then docker exec $G pkill -f ign-transport-topic || true; fi
+if [ "$CAMERAS" = 1 ]; then docker exec $G pkill -f gz-transport-topic || true; fi
 # Координатор смотрит код обёртки. Нет GOAL_START — маршрут умер до первой цели
 # (ошибка, пустой список, падение route.py): это не успешный прогон.
 if ! grep -q "GOAL_START" "$ROUTE_LOG_PATH" 2>/dev/null; then

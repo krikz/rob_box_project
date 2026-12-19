@@ -70,6 +70,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg     && r
 RUN apt-get update && apt-get install -y --no-install-recommends ros-lyrical-apriltag-ros \
     && rm -rf /var/lib/apt/lists/*
 
+# Одна синхронизация ROS на весь образ (#6302). Ядро в ros:lyrical-ros-base собрано раньше пакетов, поставленных
+# слоями выше (сборка 19.12.2026: rcl/rclcpp/rosidl от 06.06, controller_manager/gz_ros2_control от 16.12), а
+# разные синхронизации расходятся в ABI: spawner падал на «undefined symbol
+# has_buffer_fields_service_msgs__msg__ServiceEventInfo», gz_ros2_control — SIGSEGV в Configure. Слой стоит после
+# всех установок: и со старым кэшем слоёв выше весь образ приходит к одной синхронизации до сборки своих пакетов.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+# Проверка ABI тем же путём, что упал: клиент сервиса controller_manager грузит typesupport его сообщений.
+RUN . /opt/ros/lyrical/setup.sh && python3 -c "import rclpy; \
+from controller_manager_msgs.srv import ListControllers; \
+rclpy.init(); node = rclpy.create_node('abi_check'); \
+node.create_client(ListControllers, '/abi_check/list_controllers'); \
+node.destroy_node(); rclpy.shutdown(); print('controller_manager_msgs typesupport ok')"
+
 WORKDIR /ws
 COPY src/rob_box_description /ws/src/rob_box_description
 COPY src/rob_box_sim /ws/src/rob_box_sim

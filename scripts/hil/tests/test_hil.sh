@@ -1348,17 +1348,17 @@ run_video() {  # run_video <скрипт> [VAR=val ...]; лог docker — $WORK
         bash "$REPO_ROOT/scripts/hil/video/$sc" > "$WORK/vout.txt" 2>&1
 }
 run_video runvideo.sh; rc=$?
-check "runvideo.sh по умолчанию CAMERAS=1: подписчики запущены, в конце убиты по ign-transport-topic (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && grep -q "ign topic -e -t /sim/video/video_top" "$WORK/vlog.txt" && grep -q "pkill -f ign-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=1" "$WORK/vout.txt"'
+check "runvideo.sh по умолчанию CAMERAS=1: подписчики запущены, в конце убиты по gz-transport-topic (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "gz topic -e -t /sim/video/video_top" "$WORK/vlog.txt" && grep -q "pkill -f gz-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=1" "$WORK/vout.txt"'
 run_video runvideo.sh CAMERAS=0; rc=$?
 check "runvideo.sh CAMERAS=0: подписчиков камер нет (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && ! grep -q "ign topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
+    '[ "$rc" -eq 0 ] && ! grep -q "gz topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
 run_video runcoverage.sh; rc=$?
 check "runcoverage.sh по умолчанию CAMERAS=0: подписчиков нет, старые гасятся (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && ! grep -q "ign topic" "$WORK/vlog.txt" && grep -q "pkill -f ign-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
+    '[ "$rc" -eq 0 ] && ! grep -q "gz topic" "$WORK/vlog.txt" && grep -q "pkill -f gz-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
 run_video runcoverage.sh CAMERAS=1; rc=$?
 check "runcoverage.sh CAMERAS=1: подписчики запущены (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && grep -q "ign topic -e -t /sim/video/video_chase" "$WORK/vlog.txt"'
+    '[ "$rc" -eq 0 ] && grep -q "gz topic -e -t /sim/video/video_chase" "$WORK/vlog.txt"'
 run_video runvideo.sh CAMERAS=2; rc=$?
 check "runvideo.sh CAMERAS=2: отказ, docker не вызывался (rc=$rc)" '[ "$rc" -eq 2 ] && [ ! -s "$WORK/vlog.txt" ]'
 

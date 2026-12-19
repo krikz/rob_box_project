@@ -10,7 +10,7 @@
 #       «перезапуск»: свежая копия dbs/<база>.db в /maps, спавн по сценарию
 #       scenarios/localization.yaml (spawn_offset от dbs/<база>.end или spawn_abs), стек без Nav2
 #       (gazebo, rsp, twist-mux, imu-filter, rtabmap в localization, при SIM_CAMERA=true — apriltag),
-#       стенд rob_box_sim.loc_bench; «похищение» — ign service set_pose по запросу стенда.
+#       стенд rob_box_sim.loc_bench; «похищение» — gz service set_pose по запросу стенда.
 #       Результаты: $SIM_LOC_ROOT/runs/<метка>/results/<метка>.json, _poses.csv, логи.
 #
 # Камера и теги: SIM_CAMERA=true (+ мир polygon_tags) включает камеру и apriltag_node.
@@ -97,8 +97,8 @@ teleport() {  # <мир> <x> <y> <yaw>
     local qz qw
     qz=$(python3 -c "import math; print(f'{math.sin($4 / 2):.6f}')")
     qw=$(python3 -c "import math; print(f'{math.cos($4 / 2):.6f}')")
-    docker exec "$SIM_PREFIX-gazebo" bash -c "source /opt/ros/lyrical/setup.bash && ign service -s /world/$1/set_pose \
-        --reqtype ignition.msgs.Pose --reptype ignition.msgs.Boolean --timeout 5000 \
+    docker exec "$SIM_PREFIX-gazebo" bash -c "source /opt/ros/lyrical/setup.bash && gz service -s /world/$1/set_pose \
+        --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 5000 \
         --req 'name: \"rob_box\", position: {x: $2, y: $3, z: 0.05}, orientation: {z: $qz, w: $qw}'"
 }
 

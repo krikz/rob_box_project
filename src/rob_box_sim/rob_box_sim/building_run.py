@@ -252,7 +252,7 @@ def similar_target(x: float, y: float, yaw: float, periods: int, boxes: Sequence
 
 
 def set_pose_request(model: str, x: float, y: float, yaw: float, z: float = 0.05) -> str:
-    """Тело запроса ``ign service …/set_pose`` (ignition.msgs.Pose), yaw в радианах."""
+    """Тело запроса ``gz service …/set_pose`` (gz.msgs.Pose), yaw в радианах."""
     qz, qw = math.sin(yaw / 2), math.cos(yaw / 2)
     return (
         f'name: "{model}", position: {{x: {x:.4f}, y: {y:.4f}, z: {z:.3f}}}, '
