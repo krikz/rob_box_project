@@ -20,6 +20,7 @@ No real network is touched — the HTTP transport is mocked at the
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, AsyncIterator, Iterable, Mapping
 
 import httpx
@@ -562,6 +563,92 @@ async def test_balance_probe_cached_not_called_every_request() -> None:
     await wrapper.complete(_msg())
 
     assert calls["n"] == 1  # probed once, then cached as HEALTHY
+
+
+@pytest.mark.asyncio
+async def test_slow_balance_probe_does_not_hold_the_call() -> None:
+    """rob_box_project#6336 (``zub`` 19.12.2026): the probe stood on the turn's path - the first turn after a rollout
+    waited 5.1 s for ``ConnectTimeout`` of ``/user/balance``. A probe slower than ``probe_wait_s`` finishes in the
+    background: the call goes to the unchecked provider at once, the verdict lands in the cache for the next call."""
+    release = asyncio.Event()
+
+    async def slow_probe() -> float:
+        await release.wait()
+        return 0.0
+
+    primary = _FakeProvider("deepseek")
+    fallback = _FakeProvider("minimax")
+    cache = HealthCache()
+    wrapper = HealthAwareFallbackLLM(
+        [primary, fallback],
+        cache=cache,
+        balance_checkers={"deepseek": slow_probe},
+        probe_wait_s=0.05,
+    )
+
+    response = await asyncio.wait_for(wrapper.complete(_msg()), timeout=1.0)
+
+    assert response.content == "from-deepseek" and primary.calls == 1, "the call did not wait for the probe"
+    assert cache.status("deepseek") == ProviderStatus.UNKNOWN
+    release.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert cache.is_unavailable("deepseek") is True, "the probe finished in the background and was stored"
+    assert (await wrapper.complete(_msg())).content == "from-minimax"
+    assert primary.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_calls_during_a_running_probe_share_it() -> None:
+    """One probe per provider at a time: the second call does not start another ``/user/balance``."""
+    release = asyncio.Event()
+    calls = {"n": 0}
+
+    async def slow_probe() -> float:
+        calls["n"] += 1
+        await release.wait()
+        return 50.0
+
+    primary = _FakeProvider("deepseek")
+    wrapper = HealthAwareFallbackLLM(
+        [primary, _FakeProvider("minimax")],
+        balance_checkers={"deepseek": slow_probe},
+        probe_wait_s=0.02,
+    )
+
+    await wrapper.complete(_msg())
+    await wrapper.complete(_msg())
+    release.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    assert calls["n"] == 1 and primary.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_slow_probe_does_not_hold_the_stream_either() -> None:
+    release = asyncio.Event()
+
+    async def slow_probe() -> float:
+        await release.wait()
+        return 50.0
+
+    primary = _FakeProvider("deepseek")
+    wrapper = HealthAwareFallbackLLM(
+        [primary, _FakeProvider("minimax")],
+        balance_checkers={"deepseek": slow_probe},
+        probe_wait_s=0.02,
+    )
+
+    async def first_chunk() -> Any:
+        async for chunk in wrapper.stream(_msg()):
+            return chunk
+
+    chunk = await asyncio.wait_for(first_chunk(), timeout=1.0)
+    release.set()
+    await asyncio.sleep(0)
+
+    assert chunk.content_delta == "from-deepseek" and primary.stream_calls == 1
 
 
 @pytest.mark.asyncio
