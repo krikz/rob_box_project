@@ -178,15 +178,18 @@ def test_draft_goes_to_the_owner_with_channel_buttons_and_a_delivered_ledger_ent
     log = []
     issue.run_issue(Bot(), CFG, ski, tmp_path / "other-state.json", 42, now=NOW, run=Engine(), out=log.append)
     assert log[-1] == "[studio-issue] Telegram принял ролик: 1080×1920, 22 с", "как Telegram принял ролик — в журнале"
-    # вторая сборка в ту же неделю — новый номер попытки, прежний черновик остаётся
-    assert issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=Engine(), **QUIET) == "ski-2026W51-2"
+    # пока черновик недели ждёт решения, вторая сборка не идёт: ни движка, ни сообщения
+    log, idle = [], Engine()
+    assert issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=idle, out=log.append) is None
+    assert idle.calls == [] and len(bot.media) == 1 and "ждёт решения" in log[-1] and "--replace" in log[-1]
 
 
 def test_dry_run_empty_slot_and_bad_issue_send_nothing(ski, tmp_path):
     state_path = tmp_path / "state.json"
     bot, engine = Bot(), Engine()
     assert issue.run_issue(bot, CFG, ski, state_path, 42, dry_run=True, now=NOW, run=engine, **QUIET) is None
-    assert (ski["media"] / "drafts" / "ski-2026W51-1" / "reel.mp4").is_file(), "сухой прогон оставляет файлы для просмотра"
+    assert (ski["media"] / "drafts" / "dry-run" / "ski-2026W51-1" / "reel.mp4").is_file(), "сухой прогон оставляет файлы для просмотра"
+    assert not (ski["media"] / "drafts" / "ski-2026W51-1").exists(), "и не в папке настоящих черновиков"
     assert issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=Engine(reel_code=3), **QUIET) is None
     with pytest.raises(issue.IssueError, match="подпись длиннее"):
         issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=Engine(post="<b>Длинно</b> " + "слово " * 300), **QUIET)
@@ -202,6 +205,78 @@ def _proposed(ski, tmp_path):
     bot, engine = Bot(), Engine()
     issue_id = issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=engine, **QUIET)
     return state_path, bot, engine, issue_id
+
+
+def test_replace_retires_the_waiting_draft_and_a_published_week_is_not_repeated(ski, tmp_path):
+    state_path, bot, engine, first = _proposed(ski, tmp_path)
+    log = []
+    second = issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=engine, out=log.append, replace=True)
+    assert second == "ski-2026W51-2" and bot.media[-1]["keyboard"]["inline_keyboard"][0][0]["callback_data"].startswith(
+        f"studio:issue:{second}:"
+    )
+    issues = st.load_state(state_path)["issues"]
+    assert issues[first]["status"] == "superseded" and issues[first]["superseded_by"] == second
+    assert issues[second]["status"] == "proposed" and issues[second]["message_id"] == 502
+    message_id, caption, keyboard = bot.captions[-1]
+    assert message_id == 501 and caption.startswith(f"<b>Заменён</b> черновиком {second}") and keyboard is None
+    assert any(f"черновик {first} заменён черновиком {second}" in line for line in log)
+    channel = Channel()
+    common = {"transport": channel, "cfg": CFG, "run": engine, **QUIET}
+    # старый черновик не публикуется ни кнопкой, ни повторным нажатием
+    assert not issue.button_job(bot, state_path, first, "publish", 42, 501, **common)
+    assert f"заменён черновиком {second}" in bot.said[-1] and channel.sent == []
+    assert issue.button_job(bot, state_path, second, "publish", 42, 502, **common) and len(channel.sent) == 1
+    # опубликованная неделя второй раз не собирается даже с --replace; другой ключ — можно
+    log, idle = [], Engine()
+    assert issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=idle, out=log.append, replace=True) is None
+    assert idle.calls == [] and "уже опубликован" in log[-1] and "--key" in log[-1]
+    extra = issue.run_issue(bot, CFG, ski, state_path, 42, key="2026-W51b", run=Engine(), **QUIET)
+    assert extra == "ski-2026W51b-1"
+    # сухой прогон занятую неделю не трогает, но файлы собирает — посмотреть, что вышло бы
+    assert issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, dry_run=True, run=Engine(), **QUIET) is None
+    assert (ski["media"] / "drafts" / "dry-run" / "ski-2026W51-3" / "reel.mp4").is_file()
+
+
+def test_files_of_a_waiting_draft_are_never_rebuilt(ski, tmp_path):
+    """Кнопка публикует файлы черновика как есть: ни сухой прогон, ни запуск с другим состоянием их не трогают."""
+    state_path, bot, engine, first = _proposed(ski, tmp_path)
+    video = ski["media"] / "drafts" / first / "reel.mp4"
+    video.write_bytes(b"what the owner saw")
+    scratch = tmp_path / "scratch-state.json"  # состояние без этого выпуска: прежде имя совпало бы
+    assert issue.run_issue(bot, CFG, ski, scratch, 42, now=NOW, dry_run=True, run=Engine(), **QUIET) is None
+    assert issue.run_issue(Bot(), CFG, ski, scratch, 42, now=NOW, run=Engine(), **QUIET) == "ski-2026W51-2"
+    assert video.read_bytes() == b"what the owner saw"
+    assert (ski["media"] / "drafts" / "dry-run" / "ski-2026W51-2" / "reel.mp4").is_file(), "имя — то, что взял бы запуск"
+
+
+def test_second_draft_of_a_published_week_cannot_go_out(ski, tmp_path):
+    """Два черновика одной недели (например, собранные до этого правила): вторым нажатием неделя не дублируется."""
+    state_path, bot, engine, first = _proposed(ski, tmp_path)
+    with st.state_transaction(state_path) as state:
+        twin = dict(state["issues"][first], message_id=777)
+        state["issues"]["ski-2026W51-9"] = twin
+    channel = Channel()
+    common = {"transport": channel, "cfg": CFG, "run": engine, **QUIET}
+    assert issue.button_job(bot, state_path, "ski-2026W51-9", "publish", 42, 777, **common)
+    assert not issue.button_job(bot, state_path, first, "publish", 42, 501, **common)
+    assert len(channel.sent) == 1 and "уже опубликован (ski-2026W51-9)" in bot.said[-1]
+    assert st.load_state(state_path)["issues"][first]["status"] == "proposed", "черновик можно снять кнопкой"
+    assert issue.button_job(bot, state_path, first, "reject", 42, 501, **common)
+
+
+def test_one_issue_of_a_channel_is_built_at_a_time_and_a_stalled_publication_blocks_replace(ski, tmp_path):
+    import fcntl
+
+    state_path, bot, engine, first = _proposed(ski, tmp_path)
+    with open(ski["media"] / ".issue.lock", "a+") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(issue.IssueError, match="уже собирается"):
+            issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=Engine(), replace=True, **QUIET)
+    with st.state_transaction(state_path) as state:
+        state["issues"][first].update(status="publishing", publishing_at="2026-12-19T10:00:00Z")
+    with pytest.raises(issue.IssueError, match="проверь канал"):
+        issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=Engine(), replace=True, **QUIET)
+    assert len(bot.media) == 1 and st.load_state(state_path)["issues"][first]["status"] == "publishing"
 
 
 def test_publish_button_sends_the_reel_to_the_channel_once_and_marks_it_published(ski, tmp_path):
