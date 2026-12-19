@@ -228,6 +228,9 @@ def test_untracked_conflict_stops_update_without_deleting_file(studio: SimpleNam
     assert queue.read_text(encoding="utf-8") == "черновик Шифу\n"
     assert _git(studio.clone, "rev-parse", "HEAD") == before
     assert _restarts(studio) == 0
+    state = _state(studio)
+    assert state["result"] == "merge-conflict"
+    assert "docs/channel/queue/900-post.md" in state["reason"], "причина обязана назвать мешающий файл (#5322)"
 
 
 def test_stale_submodule_does_not_block_later_updates(studio: SimpleNamespace):
@@ -604,7 +607,33 @@ def test_local_queue_commit_would_stop_the_sync(studio: SimpleNamespace):
 
     assert done.returncode == 3, done.stdout + done.stderr
     assert _git(studio.clone, "rev-parse", "HEAD") == stuck, "клон застрял на локальном коммите"
-    assert _state(studio)["result"] == "merge-conflict"
+    assert _state(studio)["result"] == "diverged", "локальный коммит - уход с линии ветки, а не конфликт с untracked"
+
+
+def test_5322_clone_moved_off_the_branch_line_is_named_diverged_not_untracked(studio: SimpleNamespace):
+    """#5322: 09.12 клон вручную перевели на tip main - не предок origin/develop.
+
+    Fast-forward так невозможен; полтора часа журнал писал «конфликт с локальным untracked-файлом», хотя untracked-файлы
+    ни при чём. Теперь результат ``diverged``, в причине - коммит клона и общий предок, клон не тронут.
+    """
+    base = _git(studio.clone, "rev-parse", "HEAD")
+    _git(studio.clone, "checkout", "--quiet", "-b", "main")
+    (studio.clone / "MAIN.md").write_text("только в main\n", encoding="utf-8")
+    _git(studio.clone, "add", "MAIN.md")
+    _git(studio.clone, "commit", "--quiet", "--message", "merge into main")
+    off_line = _git(studio.clone, "rev-parse", "HEAD")
+    _commit_upstream(studio.seed, "scripts/telegram/studio_facts.py", "новый код\n", "fix: facts")
+
+    done = _run(studio.env)
+
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == off_line, "клон не трогаем"
+    assert _restarts(studio) == 0
+    state = _state(studio)
+    assert state["result"] == "diverged"
+    assert off_line[:9] in state["reason"] and base[:9] in state["reason"], state["reason"]
+    assert "untracked" not in state["reason"] and "untracked" not in done.stdout
+    assert "ушёл с линии" in done.stdout
 
 
 def test_publisher_warns_when_a_tracked_queue_file_is_changed(studio: SimpleNamespace):
