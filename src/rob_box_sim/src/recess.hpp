@@ -65,6 +65,7 @@ constexpr double patience = 4;    // s a stopped robot still wants to pass the w
 constexpr double parked = 3;      // s without driving: the robot stopped at a place, not for a turn
 constexpr double personal = 1.6;  // a gathering guest stands no nearer: the camera sees the face
 constexpr double view = .44;      // rad, half the camera field minus a margin: gather in view
+constexpr double apart = .25;     // rad, two people this far apart as seen from the robot: the lidar sees both
 }  // namespace guide
 
 struct Robot {
@@ -152,6 +153,20 @@ struct Student {
     return s;
   }
 };
+
+// Someone nearer to the robot stands in front of `c`, as seen from the robot: the lidar sees only the nearer one.
+// Guests that followed single file and stopped behind a parked robot hid each other (stand 19.12.2026 11:06Z:
+// face_group counted one of two at the auditorium and in the hall).
+inline bool hidden(Point c, Point robot, const std::vector<Point> &others) {
+  Point rel = c - robot;
+  double away = std::hypot(rel.x, rel.y);
+  if (away < 1e-6) return false;
+  return std::any_of(others.begin(), others.end(), [&](Point o) {
+    Point to = o - robot;
+    double near = std::hypot(to.x, to.y);
+    return near > 1e-6 && near < away && (rel.x*to.x + rel.y*to.y) / (away*near) > std::cos(guide::apart);
+  });
+}
 
 class Grid {
   Point origin;
@@ -270,7 +285,7 @@ class Grid {
       if (d > cost[i] || d > 2.5) continue;
       Point c = point(i), rel = c - robot;
       double away = std::hypot(rel.x, rel.y);
-      if (away >= guide::personal && away <= farthest && !near(c, .75) && !mouth(c)) {
+      if (away >= guide::personal && away <= farthest && !near(c, .75) && !mouth(c) && !hidden(c, robot, others)) {
         bool seen = (rel.x*front.x + rel.y*front.y) / away > std::cos(guide::view);
         double s = d + (seen ? 0 : 2);
         if (s < score) {
@@ -522,15 +537,17 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
     // that far the guest stays put, facing it, and does not walk up to where the robot stood.
   } else if (s.visit == Visit::following) {
     target = floor.nearest_free(bot.trail.behind(bot.pos, s.gap));
-    // Only near the place: a lagging guest first walks up along the track.
-    if (bot.idle > guide::parked && floor.mouth(target) && distance(s.pos, target) < 2) {
-      std::vector<Point> others;
-      for (const auto &o : people) {
-        if (&o != &s) others.push_back(o.pos);
-      }
+    std::vector<Point> others;
+    for (const auto &o : people) {
+      if (&o != &s) others.push_back(o.pos);
+    }
+    // Only near the place: a lagging guest first walks up along the track. The place is no good in a door's way
+    // or behind another person as seen from the robot (single file behind a parked robot).
+    const bool off_place = floor.mouth(target) || hidden(target, bot.pos, others);
+    if (bot.idle > guide::parked && off_place && distance(s.pos, target) < 2) {
       // Keep the chosen spot while it stays free: a new choice every tick sends the guest in circles.
       // A spot out of the camera field is reconsidered at each replan: someone may have made way.
-      bool kept = s.gathered && !floor.mouth(s.spot) &&
+      bool kept = s.gathered && !floor.mouth(s.spot) && !hidden(s.spot, bot.pos, others) &&
                   std::none_of(others.begin(), others.end(), [&](Point o) { return distance(o, s.spot) < .75; });
       if (!kept || (!s.in_view && now >= s.replan)) {
         auto spot = floor.gather(s.pos, target, bot.pos, others);
