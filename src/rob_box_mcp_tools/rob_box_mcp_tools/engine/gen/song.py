@@ -28,7 +28,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from importlib.resources import files
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
 
@@ -321,17 +321,41 @@ def is_spoken_lyrics(text: str) -> bool:
     return _clauses(text) >= SPOKEN_MIN_CLAUSES
 
 
+def spoken_lines(text: str) -> str:
+    """Сказанные вслух слова одной строкой (:func:`is_spoken_lyrics`) — строки песни по границам клауз.
+
+    Граница та же, что у :func:`_clauses`: запятая, точка, точка с запятой, вопрос, восклицание, многоточие; знак
+    остаётся в конце своей строки. Слова и их порядок не меняются — меняются только переводы строк (#4973). Текст,
+    который не дотягивает до сказанных слов, и многострочный текст возвращаются как есть."""
+    if not is_spoken_lyrics(text):
+        return text
+    lines: List[str] = []
+    piece = ""
+    for char in text:
+        piece += char
+        if char in ",.;?!…":
+            if piece.strip(" ,.;?!…"):
+                lines.append(piece.strip())
+                piece = ""
+    if piece.strip():
+        lines.append(piece.strip())
+    return "\n".join(lines)
+
+
 def given_song(request: SongRequest) -> Song:
     """Песня из дословных слов человека: LLM её не пишет, :func:`check_song` не обходится (#4973).
 
-    Название — тема, обрезанная до ``TITLE_MAX``; пустая тема — «Песня». Не проходит
-    проверку — ``SongFailed("lyrics")`` с названной причиной, как и текст от LLM."""
+    Название — тема, обрезанная до ``TITLE_MAX``; пустая тема — «Песня». Слова, сказанные вслух
+    одной строкой («спой песню с этими словами: …» голосом), бьются на строки по клаузам
+    (:func:`spoken_lines`): у речи после STT переводов строк нет, и :func:`check_song` отвечал «строк мало»
+    вместо песни. Не проходит проверку — ``SongFailed("lyrics")`` с названной причиной, как и текст от LLM."""
     title = request.theme.strip()[:TITLE_MAX] or "Песня"
-    language = text_language(request.lyrics) or ROBOT_LANGUAGE
-    problem = check_song(title, request.lyrics, language)
+    lyrics = spoken_lines(request.lyrics.strip())
+    language = text_language(lyrics) or ROBOT_LANGUAGE
+    problem = check_song(title, lyrics, language)
     if problem:
         raise SongFailed("lyrics", problem)
-    return Song(title, request.lyrics.strip())
+    return Song(title, lyrics)
 
 
 def verbatim_refusal(provider: str, voice: str, voice_language: str, lyrics: str) -> str:

@@ -1,0 +1,48 @@
+"""#4973: слова, сказанные голосом одной строкой («спой песню с этими словами: …»), поются дословно.
+
+После STT у речи нет переводов строк: ``song_request`` клал хвост после «этими словами» в ``SongRequest.lyrics``
+одной строкой, ``given_song`` звал ``check_song`` - «строк мало: нужно от 6, есть 1», и человек слышал отказ вместо
+песни со своими словами. Теперь такие слова бьются на строки по клаузам; сами слова не меняются.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from rob_box_mcp_tools.engine.gen.song import MIN_LINES, SongFailed, given_song, spoken_lines
+from rob_box_mcp_tools.engine.song_order import song_request
+
+pytestmark = pytest.mark.unit
+
+WORDS = ("Зима пришла в наш тихий город, снег ложится на дома, фонари горят как звёзды, и на улице темно, "
+         "ветер воет за окошком, а в печи трещит огонь.")
+
+
+def _args(heard: str, text: str = "песня про зиму") -> tuple:
+    return ("song", text, "", "pop", "turn-4973", heard)
+
+
+def test_spoken_words_after_phrase_become_a_song_word_for_word():
+    """Голосом «спой песню с этими словами: …» - песня из этих слов, строки по клаузам."""
+    request = song_request(_args(f"спой песню с этими словами: {WORDS}"), "pop")
+    assert request.lyrics.rstrip(".") == WORDS.rstrip(".")  # хвост после фразы - как сказан, одной строкой
+    song = given_song(request)
+    lines = song.lyrics.splitlines()
+    assert len(lines) >= MIN_LINES
+    assert " ".join(lines) == request.lyrics  # слова и порядок те же, поменялись только переводы строк
+    assert lines[0] == "Зима пришла в наш тихий город," and lines[-1].startswith("а в печи трещит огонь")
+
+
+def test_short_spoken_words_still_refused_honestly():
+    """Слов мало для песни - честный отказ проверки, строки не выдумываются."""
+    request = song_request(_args("спой песню с этими словами: зима пришла, снег идёт"), "pop")
+    with pytest.raises(SongFailed):
+        given_song(request)
+
+
+def test_multiline_words_are_kept_as_they_are():
+    """Многострочные слова (Telegram) - как поданы, без перебивки."""
+    lyrics = "\n".join(part.strip() for part in WORDS.split(","))
+    assert spoken_lines(lyrics) == lyrics
+    request = song_request(_args("", text=lyrics), "pop")
+    assert given_song(request).lyrics == lyrics.strip()
