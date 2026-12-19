@@ -158,6 +158,10 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     bot.yaw = pose.Rot().Yaw();
     bot.track(dt);
     bot.trail.add(pos);
+    // Remember the poses before the commands: a reset moves the guest outside and must be drawn.
+    struct Seen { Point pos; double yaw, walked; Visit visit; };
+    std::vector<Seen> seen;
+    for (const auto &s : students) seen.push_back({s.pos, s.yaw, s.walked, s.visit});
     std::vector<std::string> pending;
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -168,9 +172,6 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
       if (count < 0) ignerr << "[recess] unknown guest command '" << word << "'\n";
       else ignmsg << "[recess] t=" << elapsed << " guests: " << word << " (" << count << ")\n";
     }
-    struct Seen { Point pos; double yaw, walked; Visit visit; };
-    std::vector<Seen> seen;
-    for (const auto &s : students) seen.push_back({s.pos, s.yaw, s.walked, s.visit});
     advance(*floor, students, bot, elapsed, dt);
     for (size_t i = 0; i < students.size(); ++i) {
       auto &b = bodies[i];
