@@ -114,6 +114,9 @@ struct Student {
   Visit visit = Visit::none;
   double delay = 0, gap = 0, closest = 1e9, still = 0;
   std::string name;
+  // Where the guest stands while the robot is parked and its own place is in a door's way.
+  Point spot{0, 0};
+  bool gathered = false, in_view = false;
 
   explicit Student(std::istream &in) {
     if (!(in >> pos.x >> pos.y >> goal.x >> goal.y >> start >> speed >> scale))
@@ -137,6 +140,8 @@ class Grid {
   Point origin;
   int width, height;
   std::string cells;
+  // Doorways (narrow) and their mouths: cells within 0.8 m of a doorway. Computed once.
+  std::vector<char> tight, mouths;
 
   int index(Point p) const {
     int x = std::lround((p.x-origin.x)*10), y = std::lround((p.y-origin.y)*10);
@@ -155,7 +160,38 @@ class Grid {
       if (!(in >> row) || int(row.size()) != width) throw std::invalid_argument("invalid recess row");
       cells += row;
     }
+    tight.assign(cells.size(), 0);
+    mouths.assign(cells.size(), 0);
+    for (int i = 0; i < int(cells.size()); ++i) tight[i] = cells[i] == '.' && across(i) < 8;
+    for (int i = 0; i < int(cells.size()); ++i) {
+      if (!tight[i]) continue;
+      for (int y = -8; y <= 8; ++y) {
+        for (int x = -8; x <= 8; ++x) {
+          int cx = i % width + x, cy = i / width + y;
+          if (cx >= 0 && cy >= 0 && cx < width && cy < height && x*x + y*y <= 64) mouths[cy*width + cx] = 1;
+        }
+      }
+    }
   }
+
+ private:
+  // Free cells across cell `i` along the narrower axis, counting up to 7 on each side.
+  int across(int i) const {
+    auto run = [&](int dx, int dy) {
+      int count = 1;
+      for (int sign : {-1, 1}) {
+        for (int k = 1; k < 8; ++k) {
+          int x = i % width + sign*k*dx, y = i / width + sign*k*dy;
+          if (x < 0 || y < 0 || x >= width || y >= height || cells[y*width + x] != '.') break;
+          ++count;
+        }
+      }
+      return count;
+    };
+    return std::min(run(1, 0), run(0, 1));
+  }
+
+ public:
 
   bool free(Point p) const {
     int i = index(p);
@@ -175,37 +211,41 @@ class Grid {
   // The corridor and a spot by a wall are wider than that along both axes.
   bool narrow(Point p) const {
     int i = index(p);
-    if (i < 0 || cells[i] != '.') return false;
-    auto run = [&](int dx, int dy) {
-      int count = 1;
-      for (int sign : {-1, 1}) {
-        for (int k = 1; k < 8; ++k) {
-          int x = i % width + sign*k*dx, y = i / width + sign*k*dy;
-          if (x < 0 || y < 0 || x >= width || y >= height || cells[y*width + x] != '.') break;
-          ++count;
-        }
-      }
-      return count;
-    };
-    return std::min(run(1, 0), run(0, 1)) < 8;
+    return i >= 0 && tight[i];
   }
 
-  // Where a guest stands while the robot is parked, instead of a doorway on its
-  // track: a wider spot in front of the robot, towards where the group came
-  // from, far enough for its camera to see the face, clear of other people.
-  // A guest in the door would cut the robot off: Nav2 does not plan through a person.
-  Point gather(Point target, Point robot, const std::vector<Point> &others) const {
-    int src = index(target);
+  // A doorway or within 0.8 m of one: whoever stands here is in the way of the door.
+  bool mouth(Point p) const {
+    int i = index(p);
+    return i >= 0 && mouths[i];
+  }
+
+  // Where a guest stands while the robot is parked, instead of in a doorway or its
+  // mouth on the robot's track: the nearest spot off the doors it can walk to past the others, towards where
+  // the group came from (in the robot's camera field), far enough for the camera
+  // to see the face. A guest in the door would cut the robot off from its next
+  // goal: Nav2 does not plan through a person. Nowhere better: stay put.
+  struct Spot {
+    Point at;
+    bool found, seen;
+  };
+
+  Spot gather(Point from, Point target, Point robot, const std::vector<Point> &others) const {
+    int src = index(from);
     Point front = target - robot;
     double reach = std::hypot(front.x, front.y);
-    if (src < 0 || reach < 1e-6) return target;
+    if (src < 0 || reach < 1e-6) return {from, false, false};
     front = front * (1. / reach);
-    double farthest = std::max(reach, guide::personal) + .6;
+    double farthest = std::max(reach, guide::personal) + 1;
+    auto near = [&](Point c, double gap) {
+      return std::any_of(others.begin(), others.end(), [&](Point o) { return distance(o, c) < gap; });
+    };
     std::unordered_map<int, double> cost{{src, 0}};
     using Entry = std::pair<double, int>;
     std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
     queue.emplace(0, src);
     int best = -1;
+    bool view = false;
     double score = 1e9;
     while (!queue.empty()) {
       auto [d, i] = queue.top();
@@ -213,13 +253,13 @@ class Grid {
       if (d > cost[i] || d > 2.5) continue;
       Point c = point(i), rel = c - robot;
       double away = std::hypot(rel.x, rel.y);
-      bool clear = std::all_of(others.begin(), others.end(), [&](Point o) { return distance(o, c) >= .75; });
-      if (clear && away >= guide::personal && away <= farthest && !narrow(c)) {
+      if (away >= guide::personal && away <= farthest && !near(c, .75) && !mouth(c)) {
         bool seen = (rel.x*front.x + rel.y*front.y) / away > std::cos(guide::view);
         double s = d + (seen ? 0 : 2);
         if (s < score) {
           score = s;
           best = i;
+          view = seen;
         }
       }
       for (int dy = -1; dy <= 1; ++dy) {
@@ -227,6 +267,7 @@ class Grid {
           int x = i%width + dx, j = i + dx + dy*width;
           if ((!dx && !dy) || x < 0 || x >= width || j < 0 || j >= int(cells.size()) || cells[j] != '.') continue;
           if (dx && dy && (cells[i+dx] != '.' || cells[i+dy*width] != '.')) continue;
+          if (near(point(j), .7)) continue;
           double next = d + (dx && dy ? .1*std::sqrt(2.) : .1);
           auto it = cost.find(j);
           if (it != cost.end() && it->second <= next) continue;
@@ -235,7 +276,8 @@ class Grid {
         }
       }
     }
-    return best < 0 ? target : point(best);
+    if (best < 0) return {from, false, false};
+    return {point(best), true, view};
   }
 
   // The robot may pass closer to a wall than a person stands. Walk to the
@@ -430,7 +472,8 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
       break;
     case Visit::following:
       s.still = driving ? 0 : s.still + dt;
-      if (s.still >= guide::release && away < s.gap + 1) {
+      // Near the robot, or at a gathering spot up to a metre farther off a door's way.
+      if (s.still >= guide::release && away < s.gap + 1.5) {
         s.visit = Visit::settled;
         s.route.clear();
       }
@@ -456,19 +499,38 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
     go = distance(target, s.pos) > 1e-3;
   } else if (s.visit == Visit::following) {
     target = floor.nearest_free(bot.trail.behind(bot.pos, s.gap));
-    if (bot.idle > guide::parked && floor.narrow(target)) {
+    // Only near the place: a lagging guest first walks up along the track.
+    if (bot.idle > guide::parked && floor.mouth(target) && distance(s.pos, target) < 2) {
       std::vector<Point> others;
       for (const auto &o : people) {
         if (&o != &s) others.push_back(o.pos);
       }
-      target = floor.gather(target, bot.pos, others);
+      // Keep the chosen spot while it stays free: a new choice every tick sends the guest in circles.
+      // A spot out of the camera field is reconsidered at each replan: someone may have made way.
+      bool kept = s.gathered && !floor.mouth(s.spot) &&
+                  std::none_of(others.begin(), others.end(), [&](Point o) { return distance(o, s.spot) < .75; });
+      if (!kept || (!s.in_view && now >= s.replan)) {
+        auto spot = floor.gather(s.pos, target, bot.pos, others);
+        if (spot.found && (!kept || spot.seen)) {
+          s.spot = spot.at;
+          s.in_view = spot.seen;
+          s.gathered = true;
+        } else if (!kept) {
+          s.gathered = false;
+        }
+      }
+      // Nowhere to go yet: stand where you are rather than walk into the doorway.
+      target = s.gathered ? s.spot : s.pos;
+    } else {
+      s.gathered = false;
     }
     Point back = target - bot.pos;
     // The robot turned back and drives past the guest: let it through first.
     bool passing = pushing && heading.x*back.x + heading.y*back.y > 0;
     // Keep the robot's pace near the place behind it, catch up when lagging.
     pace = std::min(s.speed, bot.speed() + distance(target, s.pos));
-    go = !passing && (driving || distance(target, s.pos) > .1);
+    // A gathering spot is walked to the end: stopping short may leave the guest in the door's way.
+    go = !passing && (driving || distance(target, s.pos) > (s.gathered ? .02 : .1));
   }
   if (!go) {
     s.route.clear();
