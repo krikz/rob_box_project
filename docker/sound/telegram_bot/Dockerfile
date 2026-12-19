@@ -124,14 +124,9 @@ COPY --from=msgs /ws/install /ws/install
 # Пин совпадает с voice-assistant: тег v0.7.16. Ставится ДО colcon, чтобы сборка
 # хоста rob_box_telegram не затёрла ядро копией из src/.
 #
-# apt python3-pip на базе ros2-zenoh (Ubuntu 22.04) — это pip 22.0.2. Он не
-# читает имя из PEP 621-метаданных ядра (pyproject [project], setuptools>=77)
-# и пишет PKG-INFO «Name: unknown», после чего сам отбрасывает direct-URL:
-# «filename has 'rob-box-dialog-core', but metadata has 'unknown'»
-# (run 44544845438, job 135636006910, #4940). voice-assistant не падает:
-# voice_base заранее делает `pip3 install --upgrade pip` (Dockerfile:113).
-# Тот же приём здесь, отдельным слоем — до установки ядра.
-RUN pip3 install --no-cache-dir --upgrade pip
+# На Humble перед этим стоял слой `pip3 install --upgrade pip`: pip 22.0.2 из apt Ubuntu 22.04 не читал имя
+# из PEP 621-метаданных ядра и отбрасывал direct-URL (#4940). На Lyrical (#6302) слой убран: pip окружения
+# базы - 25.1, метаданные ядра читает, обновлять его незачем.
 RUN pip3 install --no-cache-dir \
     "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.187"
 

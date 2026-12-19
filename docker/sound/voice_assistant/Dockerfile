@@ -335,6 +335,17 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
             || { echo "узел ${node}: шебанг $(head -n 1 "/ws/install/${node%%/*}/lib/${node}"), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; \
     done
 
+# Файл запуска голоса читается тем `ros2`, который найдёт стартовый скрипт (Lyrical, #6302). Файл живёт в
+# docker/sound/config и на роботе монтируется томом, но импортирует rob_box_core из образа: с `ros2` на
+# системном Python контейнер падал бы на старте (см. обёртку ros2 в voice_base/Dockerfile). `--show-args`
+# только читает описание запуска - узлы не стартуют.
+COPY docker/sound/config/voice_assistant/voice_assistant_headless.launch.py /tmp/voice_assistant_headless.launch.py
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    . /ws/install/setup.sh && \
+    test "$(command -v ros2)" = "${VIRTUAL_ENV}/bin/ros2" && \
+    ros2 launch /tmp/voice_assistant_headless.launch.py --show-args > /dev/null && \
+    rm /tmp/voice_assistant_headless.launch.py
+
 # Source workspace
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
     echo "source /ws/install/setup.bash" >> /root/.bashrc
