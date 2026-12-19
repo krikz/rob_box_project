@@ -1,4 +1,17 @@
-"""Сценарий перемены. План этажа и личности те же, что для неподвижной сцены."""
+"""Сценарий перемены. План этажа и личности те же, что для неподвижной сцены.
+
+Гости (сценарий «гид», #6270) - двое с улицы: входят из тамбура, ждут в холле у входа и идут за роботом по его следу,
+когда он, подъехав к ним ближе ``guide::engage`` (4 м), отъезжает. Робота, едущего на них, пропускают - отходят с его
+полосы. Простоявшего у них ``guide::release`` (3 мин) считают концом экскурсии и остаются на месте. Команды гостям
+- тема Gazebo ``/rob_box/guests``, строка ``enter`` | ``wait`` | ``follow`` | ``stay`` | ``reset``, всем сразу или одному
+по имени (отставший)::
+
+    ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "reset"'
+    ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "stay person_guest_2"'
+
+``reset`` возвращает гостей в тамбур, войдут через свою задержку; ``enter`` - войти сейчас; ``wait`` - снова ждать
+робота там, где стоят. Движение и правила - ``src/recess.hpp`` (``visit``), проверка - ``tests/unit/sim/guests.cpp``.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +35,20 @@ TRIPS = {
     "person_aud_102_3": ((15.8, 3.1), "library", (22.0, -2.3), 4.0, 1.05),
 }
 
+# Старт в тамбуре, место ожидания в холле (координаты мира), задержка входа (с), скорость (м/с), отставание по следу
+# робота (м). Места - сбоку от прохода «вход - холл» (HALL_PATHS) и дальше guide::engage от старта стенда (0; 0):
+# робот должен сам подъехать к гостям. Друг за другом: второй на 0,8 м дальше первого по следу. С 1,6 м развернувшийся
+# робот видит лицо: верх кадра камеры (наклон 15°) на этом расстоянии выше 1,7 м.
+GUESTS = {
+    "person_guest_1": ((-7.3, 0.4), (-4.6, 1.5), 20.0, 1.25, 1.6),
+    "person_guest_2": ((-7.3, -0.4), (-4.9, 2.3), 21.0, 1.2, 2.4),
+}
+#: Портрет, комплект одежды и рост гостя. Лица - из свободных ячеек faces.png, у жителей этажа их нет.
+GUEST_CAST = {
+    "person_guest_1": (stage_mesh.GUEST_PORTRAITS[0], "cardigan", 1.66),
+    "person_guest_2": (stage_mesh.GUEST_PORTRAITS[1], "plaid", 1.86),
+}
+
 
 def standing(figures):
     return [
@@ -30,9 +57,28 @@ def standing(figures):
     ]
 
 
-def _grid(boxes):
-    """Участок западного крыла. Шаг 10 см, расширение на описанный радиус человека и запас."""
-    x0, y0, width, height = 4, -5, 201, 101
+def guest_figures():
+    """Гости в тамбуре, лицом в холл."""
+    figures = []
+    for name, (start, _place, _delay, _speed, _gap) in GUESTS.items():
+        portrait, outfit, height = GUEST_CAST[name]
+        figures.append(
+            stage_people.Figure(
+                name, "hall", "гость", start[0], start[1], 0.0, height, stage_mesh.OUTFIT_NAMES.index(outfit), False, portrait
+            )
+        )
+    return figures
+
+
+def walking(figure) -> bool:
+    """Фигура ходит сама (студент перемены или гость): у неё отдельные модели конечностей."""
+    return figure.name in TRIPS or figure.name in GUESTS
+
+
+def _grid(boxes, whole_floor=False):
+    """Участок западного крыла, с гостями - весь этаж с тамбуром. Шаг 10 см, расширение на описанный радиус человека
+    и запас."""
+    x0, y0, width, height = (bf.VESTIBULE_X0, -bf.Y_OUT, 601, 151) if whole_floor else (4, -5, 201, 101)
     rows = [bytearray(b"." * width) for _ in range(height)]
     for b in boxes:
         radius = math.hypot(b.sx, b.sy) / 2 + 0.38
@@ -50,8 +96,9 @@ def _grid(boxes):
 
 def scene(figures):
     plugin = ET.Element("plugin", name="rob_box::Recess", filename="librob_box_recess.so")
-    boxes = bf.floor_boxes() + [f.box for f in figures if f.name not in TRIPS]
-    ET.SubElement(plugin, "grid").text = _grid(boxes)
+    boxes = bf.floor_boxes() + [f.box for f in figures if not walking(f)]
+    guests = [f for f in figures if f.name in GUESTS]
+    ET.SubElement(plugin, "grid").text = _grid(boxes, whole_floor=bool(guests))
     fp = ROBOT_FOOTPRINT
     ET.SubElement(plugin, "robot").text = f"{max(-fp.x_min, fp.x_max)} {max(-fp.y_min, fp.y_max)}"
     for f in figures:
@@ -60,6 +107,12 @@ def scene(figures):
             ET.SubElement(plugin, "student", name=f.name, to=room).text = " ".join(
                 map(str, (*start, *goal, delay, speed, f.scale))
             )
+    # Плагин читает гостей после студентов: порядок тел тот же.
+    for f in guests:
+        start, place, delay, speed, gap = GUESTS[f.name]
+        ET.SubElement(plugin, "guest", name=f.name).text = " ".join(
+            map(str, (*start, *place, delay, speed, f.scale, gap))
+        )
     return plugin
 
 
@@ -90,7 +143,7 @@ def populate(text, figures, folder):
     plugin = scene(figures)
     world.append(plugin)
     for f in figures:
-        if f.name in TRIPS:
+        if walking(f):
             stage_mesh.walking_parts(folder, f)
             _student(world, f)
         else:
