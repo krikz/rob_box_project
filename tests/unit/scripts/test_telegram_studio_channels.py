@@ -96,6 +96,18 @@ def test_a_captioned_file_for_another_channel_never_reaches_the_live_draft(regis
     assert messages.decide(draft_state(), 7, stranger) == {"kind": "skip"}
 
 
+def test_a_broken_route_falls_back_to_the_usual_path_instead_of_dropping_the_message(registry, monkeypatch, capsys):
+    def broken(*_args, **_kwargs):
+        raise KeyError("at")
+
+    monkeypatch.setattr(channels, "decide", broken)
+    state = draft_state()
+    assert messages.decide(state, 4, message(caption="лыжи: первый спуск"))["kind"] == "file", "файл не потерян"
+    assert messages.decide(state, 5, message(video=False, text="как дела?"))["kind"] == "talk"
+    assert state["offset"] == 6
+    assert "[studio-channels] маршрут не разобран" in capsys.readouterr().err
+
+
 def test_words_about_material_open_a_window_for_files_without_captions(registry):
     state = draft_state()
     known = channels.load()

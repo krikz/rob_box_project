@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -100,7 +101,11 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         if not media or not intake.extension(media):
             return {"kind": "unsupported", "answer": intake.HOW}
         return {"kind": "library_upload", "media": media, "caption": caption, "message_id": message.get("message_id")}
-    other = channels.decide(state, message, media)
+    try:
+        other = channels.decide(state, message, media)
+    except Exception as exc:  # noqa: BLE001 — сбой маршрута другого канала не оставляет сообщение без ответа
+        print(f"[studio-channels] маршрут не разобран, иду обычным путём: {type(exc).__name__}: {exc}", file=sys.stderr)
+        other = None
     if other is not None:
         # материал другого канала: в историю разговора о черновиках РОББОКСа не пишем и к ним не примеряем
         return other
