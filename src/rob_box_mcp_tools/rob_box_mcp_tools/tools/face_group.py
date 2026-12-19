@@ -24,9 +24,11 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
 from ..core import face_group as fg
-from ..map_pose import BASE_FRAME
+from ..core.action_outcome import CANCEL_CONFIRMED, classify_cancel_response
+from ..map_pose import BASE_FRAME, MapPoseSource, OnDemandTf
 from . import approach as approach_tools
-from .navigation import MOVE_KIND_FIELD, MOVE_KIND_TURN, MoveDirectionTool, _lock_refusal, _pose_failure
+from . import nav_behaviors as nb
+from . import navigation as nav_tools
 
 MAP_TOPIC = "/rtabmap/map"
 #: Сколько ждать карту при первом вызове (дальше она уже есть), с.
@@ -110,11 +112,12 @@ def _options(expected: Any, turn: Any) -> Tuple[bool, Optional[int]]:
     return turning, wanted
 
 
-class FaceGroupTool(MoveDirectionTool, MCPTool):
+class FaceGroupTool(MCPTool):
     """Повернуться на месте к людям рядом (к группе гостей) или посчитать их, не поворачиваясь.
 
-    Поворот, замки и снятие поездки - от ``move_direction`` (наследование). ``MCPTool`` в базах и свойства каталога в
-    теле класса - для генератора каталога (tools/gen_tool_catalog.py читает исходник, наследованное он не видит).
+    Поворот - как у ``move_direction`` (#6137): замки ``twist_mux``, снятие идущей поездки, действие ``spin``. Части
+    собраны здесь, а не наследованием: тесты соседних тулов подменяют модуль ``navigation`` заглушкой, и класс от его
+    ``MoveDirectionTool`` не собрался бы. Свойства каталога - литералами в теле класса (генератор читает исходник).
     """
 
     #: Как у ``move_direction`` (его поворот - тоже ``spin``): тул движения снимает идущую поездку, учёт владельца
@@ -122,7 +125,14 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
     event_source = "action:/navigate_to_pose"
 
     def __init__(self, node, pose_source=None, sensors: Any = None, map_listener: Any = None):
-        super().__init__(node, pose_source)
+        super().__init__(node)
+        from action_msgs.srv import CancelGoal  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+        self.twist_locks = nav_tools.twist_mux_locks(node)
+        self.controller_halt = nav_tools.ControllerHalt(node)
+        self.behaviors = nb.BehaviorRunner(node)
+        self.nav_cancel_client = node.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
+        self._pose_source = pose_source if pose_source is not None else MapPoseSource(lambda: OnDemandTf(node))
         self._sensors = sensors if sensors is not None else approach_tools.RosSensors(node)
         self._map = map_listener if map_listener is not None else MapListener(node)
 
@@ -175,12 +185,12 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
     def execute(self, expected: Optional[int] = None, turn: Any = True) -> MCPToolResult:
         turning, wanted = _options(expected, turn)
         if turning:
-            refusal = _lock_refusal(self, "Поворот к людям не начат")
+            refusal = nav_tools._lock_refusal(self, "Поворот к людям не начат")
             if refusal is not None:
                 return refusal
         pose = self._pose_source()
         if not pose.ok:
-            return _pose_failure(pose, "Не повернулся: не знаю, где стою на карте")
+            return nav_tools._pose_failure(pose, "Не повернулся: не знаю, где стою на карте")
         look = self._look((pose.x, pose.y), pose.theta or 0.0, wanted)
         if not turning:
             return MCPToolResult(success=True, message=f"Рядом {look.words}", data=look.data)
@@ -204,11 +214,11 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
     def _turn(self, look: "_Look") -> MCPToolResult:
         """Повернуться к людям действием ``spin``; не видно - на 180°, уже смотрим - на месте."""
         relative = math.pi if look.relative is None else look.relative
-        data = {**look.data, MOVE_KIND_FIELD: MOVE_KIND_TURN}
+        data = {**look.data, nav_tools.MOVE_KIND_FIELD: nav_tools.MOVE_KIND_TURN}
         if abs(relative) < FACING_TOLERANCE_RAD:
             data["turned_deg"] = 0
             return MCPToolResult(success=True, message=f"Уже смотрю на людей: {look.words}", data=data)
-        self._clear_navigation("к людям")
+        self._clear_navigation()
         result = self.behaviors.spin(relative)
         turned = round(math.degrees(relative))
         result.data = {**(result.data or {}), **data, "turned_deg": turned}
@@ -222,6 +232,18 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
             )
             self.log_info(f"#6270 face_group: {result.message}")
         return result
+
+    def _clear_navigation(self) -> None:
+        """Снять идущую поездку перед поворотом: контроллер и behavior_server не должны вести робота разом."""
+        client = getattr(self, "nav_cancel_client", None)
+        if client is None:
+            return
+        call, response = nav_tools._cancel_all_goals(
+            client, nav_tools._CANCEL_ALL_LABEL, nav_tools._CANCEL_ALL_TIMEOUT_SEC
+        )
+        if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
+            self.log_warning("#6270 face_group: шла поездка - снял её перед поворотом")
+            self.controller_halt("face_group", rounds=1)
 
     def _people(self, robot: fg.Vec2, yaw: float) -> Optional[List[fg.Person]]:
         """Люди по лидару; ``None`` - нечем смотреть (нет скана, TF или карты)."""
