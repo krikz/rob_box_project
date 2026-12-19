@@ -34,6 +34,10 @@ IMU подключён (на роботе по умолчанию **выключ
 **Включить:** `RTABMAP_IMU_TOPIC=/imu/data` в `.env` Main Pi и пересоздать `rtabmap` + `imu-filter`.
 **Выключить обратно:** убрать строку (или `RTABMAP_IMU_TOPIC=`) и пересоздать оба.
 В симе (`docker/sim/compose.yaml`) IMU включён явно.
+**Обновление 19.12.2026 (#6314):** в симе по умолчанию тоже выключен, как на роботе. С IMU первая оценка
+курса расходилась с Gazebo на +89…+90° (madgwick без магнитометра начинает курс в осях `camera_imu_frame`,
+`icp_odometry` с `wait_imu_to_init:=true` берёт его за начальный), `turn90` падал. Прогон с IMU —
+`RTABMAP_IMU_TOPIC=/imu/data` в окружении compose.
 
 ### Находка: без `wait_imu_to_init:=true` IMU не доходит до ICP-одометрии [измерено]
 
