@@ -112,6 +112,21 @@ def _named(steps: Sequence[Step], chain_steps: Sequence[Step]) -> List[Step]:
     return [step for step in steps if not turns_in_place(step.call)]
 
 
+def describe(chain: Chain) -> List[str]:
+    """Шаги вереницы для строки лога: тул, имя шага (:func:`step_label`) и начало слов на остановке - поручения по
+    приезде (``+пометка«…»``) или реплики (``+реплика«…»``), до ``knowledge.CHAIN_LOG_WORDS_CHARS`` знаков."""
+    rows = []
+    for step in chain.steps:
+        label = step_label(step.call)
+        row = f"{step.call.tool}({label})" if label else step.call.tool
+        if step.call.then:
+            row += f"+пометка«{step.call.then[:kn.CHAIN_LOG_WORDS_CHARS]}»"
+        elif step.call.say:
+            row += f"+реплика«{step.call.say[:kn.CHAIN_LOG_WORDS_CHARS]}»"
+        rows.append(row)
+    return rows
+
+
 def _wordy(name: str, prop: Mapping[str, Any]) -> bool:
     """Аргумент несёт слова, а не код: не перечень схемы и не ``id``/``*_id`` (``CHAIN_LABEL_CODE_SUFFIX``)."""
     return ("enum" not in prop and name not in kn.CHAIN_LABEL_CODE_ARGS
@@ -375,6 +390,7 @@ __all__ = [
     "StepOutcome",
     "chain_of",
     "code_plan",
+    "describe",
     "expected_s",
     "mixed",
     "over_limit",
