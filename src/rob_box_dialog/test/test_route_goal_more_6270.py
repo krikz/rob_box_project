@@ -71,9 +71,9 @@ def passed():
     return Answer(parse({"passed": "nothing_to_say"}), "stub")
 
 
-def more_note(done, places, back=" (холл)", target=3):
+def more_note(done, places, back=" (холл)", target=3, fresh=""):
     return kn.GOAL_MORE_NOTE.format(verb=kn.GOAL_VERBS["sell"], target=target, item=" (газета)", done=done,
-                                    places=places, back=back)
+                                    places=places, back=back, fresh=fresh)
 
 
 def result(done, target=3):
