@@ -6,8 +6,11 @@
 #include <ignition/gazebo/System.hh>
 #include <ignition/gazebo/Util.hh>
 #include <ignition/gazebo/World.hh>
+#include <ignition/msgs/stringmsg.pb.h>
 #include <ignition/plugin/Register.hh>
+#include <ignition/transport/Node.hh>
 #include <array>
+#include <mutex>
 #include <optional>
 #include <sstream>
 
@@ -15,6 +18,9 @@ namespace rob_box {
 namespace sim = ignition::gazebo;
 using Pose = ignition::math::Pose3d;
 using ECM = sim::EntityComponentManager;
+
+// Operator commands for the guests: ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "follow"'
+constexpr char kGuestTopic[] = "/rob_box/guests";
 
 struct Body {
   std::string name;
@@ -67,6 +73,14 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
   Robot bot{};
   bool bound = false;
   double last = -1, elapsed = 0;
+  ignition::transport::Node node;
+  std::mutex mutex;
+  std::vector<std::string> commands;
+
+  void OnCommand(const ignition::msgs::StringMsg &message) {
+    std::lock_guard<std::mutex> lock(mutex);
+    commands.push_back(message.data());
+  }
 
  public:
   void Configure(const sim::Entity &id, const std::shared_ptr<const sdf::Element> &sdf,
@@ -82,11 +96,21 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
       students.emplace_back(params);
       bodies.emplace_back(e->Get<std::string>("name"));
     }
+    size_t guests = 0;
+    for (auto e = config->FindElement("guest"); e; e = e->GetNextElement("guest")) {
+      std::istringstream params(e->Get<std::string>());
+      students.push_back(Student::guest(params));
+      bodies.emplace_back(e->Get<std::string>("name"));
+      ++guests;
+    }
     for (auto e = config->FindElement("resident"); e; e = e->GetNextElement("resident")) {
       residents.emplace_back(e->Get<std::string>("name"),e->Get<std::string>("activity"),e->Get<std::string>());
     }
     if (students.empty()) throw std::invalid_argument("no students");
-    ignmsg << "[recess] " << students.size() << " students, waiting for rob_box\n";
+    if (guests && !node.Subscribe(kGuestTopic, &Recess::OnCommand, this))
+      throw std::runtime_error(std::string("cannot subscribe to ") + kGuestTopic);
+    ignmsg << "[recess] " << students.size() - guests << " students, " << guests
+           << " guests, waiting for rob_box\n";
   } catch (const std::exception &error) {
     floor.reset();
     ignerr << "[recess] invalid configuration: " << error.what() << "\n";
@@ -130,16 +154,36 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     if (distance(pos, bot.pos) > 2*dt) bot.velocity = {};  // spawn or teleport
     bot.pos = pos;
     bot.yaw = pose.Rot().Yaw();
-    std::vector<double> walked;
-    for (const auto &s : students) walked.push_back(s.walked);
+    bot.track(dt);
+    bot.trail.add(pos);
+    std::vector<std::string> pending;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      pending.swap(commands);
+    }
+    for (const auto &word : pending) {
+      int count = command(students, word, elapsed);
+      if (count < 0) ignerr << "[recess] unknown guest command '" << word << "'\n";
+      else ignmsg << "[recess] t=" << elapsed << " guests: " << word << " (" << count << ")\n";
+    }
+    struct Seen { Point pos; double yaw, walked; Visit visit; };
+    std::vector<Seen> seen;
+    for (const auto &s : students) seen.push_back({s.pos, s.yaw, s.walked, s.visit});
     advance(*floor, students, bot, elapsed, dt);
     for (size_t i = 0; i < students.size(); ++i) {
       auto &b = bodies[i];
       auto &s = students[i];
-      bool moving = s.walked > walked[i];
-      if (!moving && !b.stride) continue;
+      if (s.visit != seen[i].visit) {
+        ignmsg << "[recess] t=" << elapsed << " " << b.name << " " << visit_name(seen[i].visit) << " -> "
+               << visit_name(s.visit) << " at " << s.pos.x << " " << s.pos.y << "\n";
+      }
+      bool moving = s.walked > seen[i].walked;
+      // A guest turns on the spot to look at the robot, and a reset moves it outside.
+      bool shifted = std::abs(s.yaw - seen[i].yaw) > 1e-9 || distance(s.pos, seen[i].pos) > 1e-9;
+      if (!moving && !shifted && !b.stride) continue;
+      double stride = b.stride;
       b.render(ecm, s, moving);
-      if (!moving && !b.stride) {
+      if (!moving && stride > 0 && !b.stride) {
         auto actual = sim::worldPose(b.parts[0].Entity(), ecm);
         ignmsg << "[recess] t=" << elapsed << " " << b.name << " stopped at "
                << actual.Pos() << " target " << s.pos.x << " " << s.pos.y << "\n";

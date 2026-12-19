@@ -1,0 +1,169 @@
+// Guests from recess.GUESTS on the floor grid emitted by stage_people --guests.
+// The scripted robot is polite like Nav2: it waits instead of driving into a person.
+#include "recess.hpp"
+#include <cassert>
+#include <iostream>
+#include <sstream>
+
+using namespace rob_box;
+
+struct Tour {
+  const Grid &floor;
+  std::vector<Student> people;
+  Robot bot{};
+  double t = 0, pair = 100, gap = 100, lag = 0;
+  std::vector<double> since;
+  static constexpr double dt = .025;
+
+  Tour(const Grid &grid, std::vector<Student> guests)
+      : floor(grid), people(std::move(guests)), since(people.size(), -1) {}
+
+  void tick() {
+    bot.track(dt);
+    bot.trail.add(bot.pos);
+    auto before = people;
+    advance(floor, people, bot, t, dt);
+    for (size_t i = 0; i < people.size(); ++i) {
+      auto p = people[i].pos;
+      assert(floor.free(p));
+      assert(distance(p, before[i].pos) < .034);
+      gap = std::min(gap, bot.clearance(p));
+      for (size_t j = 0; j < i; ++j) pair = std::min(pair, distance(p, people[j].pos));
+      // How far a following guest falls behind once it has caught up after starting.
+      if (people[i].visit != Visit::following) since[i] = -1;
+      else if (since[i] < 0) since[i] = t;
+      else if (t - since[i] > 8) lag = std::max(lag, distance(p, bot.pos));
+    }
+    t += dt;
+  }
+
+  void wait(double seconds) {
+    bot.velocity = {0, 0};
+    for (double end = t + seconds; t < end;) tick();
+  }
+
+  bool turn(double yaw, double end) {
+    bot.velocity = {0, 0};
+    while (std::abs(std::remainder(yaw - bot.yaw, 2*M_PI)) > 1e-3) {
+      double error = std::remainder(yaw - bot.yaw, 2*M_PI);
+      bot.yaw += std::clamp(error, -1.5*dt, 1.5*dt);
+      tick();
+      if (t > end) return false;
+    }
+    return true;
+  }
+
+  // Turn in place, then drive straight at 0.35 m/s. False if not there in `limit` seconds.
+  bool drive(Point to, double limit) {
+    double end = t + limit;
+    if (!turn(std::atan2(to.y - bot.pos.y, to.x - bot.pos.x), end)) return false;
+    while (distance(bot.pos, to) > 1e-9) {
+      double length = distance(bot.pos, to);
+      Robot probe = bot;
+      probe.pos = bot.pos + (to - bot.pos)*(std::min(length, .35*dt)/length);
+      bool blocked = std::any_of(people.begin(), people.end(), [&](const Student &s) {
+        return probe.clearance(s.pos) < .36;
+      });
+      bot.velocity = blocked ? Point{0, 0} : (probe.pos - bot.pos)*(1/dt);
+      if (!blocked) bot.pos = probe.pos;
+      tick();
+      if (t > end) return false;
+    }
+    bot.velocity = {0, 0};
+    return true;
+  }
+
+  bool all(Visit v) const {
+    return std::all_of(people.begin(), people.end(), [&](const Student &s) { return s.visit == v; });
+  }
+
+  void report(const char *stage) const {
+    std::cout << stage << " t=" << t << " robot " << bot.pos.x << " " << bot.pos.y;
+    for (const auto &s : people)
+      std::cout << " | " << visit_name(s.visit) << " " << s.pos.x << " " << s.pos.y << " d=" << distance(s.pos, bot.pos);
+    std::cout << " | min_pair " << pair << " min_robot " << gap << std::endl;
+  }
+};
+
+int main() {
+  Grid floor(std::cin);
+  std::vector<Student> guests;
+  for (int i = 0; i < 2; ++i) {
+    std::string line;
+    while (line.empty() && std::getline(std::cin, line)) {}
+    std::istringstream params(line);
+    guests.push_back(Student::guest(params));
+  }
+  Point room{}, meet{};
+  std::cin >> room.x >> room.y >> meet.x >> meet.y;
+  assert(std::cin);
+  for (const auto &s : guests) assert(floor.free(s.home) && floor.free(s.goal));
+
+  Tour tour(floor, guests);
+  // Nobody enters before the delay, "enter" lets them in at once.
+  tour.wait(1);
+  assert(tour.all(Visit::outside));
+  assert(command(tour.people, "enter", tour.t) == 2);
+  assert(command(tour.people, "dance", tour.t) == -1);
+  tour.wait(15);
+  tour.report("waiting");
+  assert(tour.all(Visit::waiting));
+  for (const auto &s : tour.people) {
+    assert(distance(s.pos, s.goal) < .05);
+    // They look at the robot: its camera sees faces once it turns to them.
+    Point look = tour.bot.pos - s.pos;
+    assert(std::abs(std::remainder(std::atan2(look.y, look.x) - s.yaw, 2*M_PI)) < .2);
+  }
+
+  // The robot comes up to the guests and greets them. They keep waiting.
+  assert(tour.drive(meet, 60));
+  assert(tour.turn(std::atan2(guests[0].goal.y - meet.y, guests[0].goal.x - meet.x), tour.t + 10));
+  tour.wait(10);
+  tour.report("met");
+  assert(tour.all(Visit::waiting));
+  for (const auto &s : tour.people) assert(distance(s.pos, s.goal) < .05);
+
+  // Along the corridor and into the room. Guests follow single file and keep up.
+  bool ok = tour.drive({-1, 0}, 60) && tour.drive({room.x, 0}, 60);
+  assert(ok && tour.all(Visit::following));
+  ok = tour.drive(room, 30);
+  assert(ok);
+  std::cout << "farthest while following " << tour.lag << std::endl;
+  assert(tour.lag < 3.5);
+  assert(tour.turn(M_PI/2, tour.t + 10));
+  tour.wait(30);
+  tour.report("room");
+  assert(tour.all(Visit::following));
+  for (const auto &s : tour.people) assert(distance(s.pos, tour.bot.pos) < s.gap + 1);
+  assert(tour.people[0].pos.y < tour.people[1].pos.y);
+
+  // Back out through the door the guests stand in: they clear the lane.
+  ok = tour.drive({room.x, 0}, 90) && tour.drive({room.x + 6, 0}, 90);
+  tour.report("left the room");
+  assert(ok);
+  tour.wait(20);
+  tour.report("corridor");
+  assert(tour.all(Visit::following));
+  for (const auto &s : tour.people) {
+    assert(s.pos.x < tour.bot.pos.x);
+    assert(distance(s.pos, tour.bot.pos) < s.gap + 1.5);
+  }
+
+  // Parked for long: the tour is over, they stay and let the robot pass.
+  tour.wait(guide::release + 5);
+  assert(tour.all(Visit::settled));
+  ok = tour.drive({0, 0}, 150);
+  tour.report("back to the hall");
+  assert(ok && tour.all(Visit::settled));
+  for (const auto &s : tour.people) assert(distance(s.pos, tour.bot.pos) > 8);
+  assert(tour.pair >= .68 && tour.gap >= .34);
+
+  // Reset puts them back outside, they come in again after their delay.
+  assert(command(tour.people, "reset", tour.t) == 2);
+  tour.wait(guests[0].delay - 1);
+  assert(tour.all(Visit::outside));
+  for (const auto &s : tour.people) assert(distance(s.pos, s.home) < 1e-9);
+  tour.wait(guests[1].delay - guests[0].delay + 2);
+  for (const auto &s : tour.people) assert(s.visit == Visit::entering || s.visit == Visit::waiting);
+  std::cout << "guests ok" << std::endl;
+}

@@ -15,6 +15,8 @@ from pathlib import Path
 from rob_box_sim import stage_plumber
 
 PLUMBER = 42
+#: Портреты гостей сценария «гид» (recess.GUESTS): лица из faces.png, которых нет у жителей этажа.
+GUEST_PORTRAITS = (43, 44)
 
 
 def _normal(rings, row, i):
@@ -135,6 +137,9 @@ _OTHERS = {
     33: (388, 877, 1.58, 1.63, 1.1, 0.86, 6),
     35: (641, 879, 1.45, 1.58, 1.02, 1.13, 5),
     40: (1154, 880, 1.41, 1.59, 0.97, 1.05, -11),
+    # Гости сценария «гид» (recess.GUESTS): свободные ячейки faces.png - на этаже этих лиц нет.
+    43: (384, 364, 1.58, 1.55, 1.0, 0.95, 4),
+    44: (898, 868, 1.62, 1.62, 1.15, 1.05, -3),
 }
 # Крупная сетка для деталей оправ, век и усов в details.png.
 _DETAILS = {
@@ -241,7 +246,7 @@ def _head(portrait: int) -> _Mesh:
     mesh = _Portrait(portrait)
     for back in (False, True):
         mesh.strip([_face_ring(section, mesh, back) for section in _SKULL])
-    if portrait in (1, 3, 5, 7, 9, 11, 16, 18, 20, 23, 26, 28, 30, 32, 34, 35):
+    if portrait in (1, 3, 5, 7, 9, 11, 16, 18, 20, 23, 26, 28, 30, 32, 34, 35, 43):
         _hair(mesh, (142, 104, 173)[portrait % 3])
     # Шея и уши берут тон кожи со скулы того же портрета.
     for sign in (-1, 1):

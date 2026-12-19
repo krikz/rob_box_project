@@ -8,6 +8,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace rob_box {
@@ -20,11 +21,50 @@ struct Point {
 
 inline double distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
+// The robot's own track, 10 cm between points, oldest first. Guests walk along
+// it, so they pass doors and corners the way the robot did.
+struct Trail {
+  std::vector<Point> points;
+
+  void add(Point p) {
+    if (!points.empty() && distance(points.back(), p) < .1) return;
+    points.push_back(p);
+    if (points.size() > 4000) points.erase(points.begin(), points.begin() + 2000);
+  }
+
+  // The point `back` metres of travel behind `head`, the robot's current position.
+  Point behind(Point head, double back) const {
+    Point at = head;
+    for (auto it = points.rbegin(); it != points.rend(); ++it) {
+      double step = distance(at, *it);
+      if (step >= back) return at + (*it - at) * (back / step);
+      back -= step;
+      at = *it;
+    }
+    return at;
+  }
+};
+
+namespace guide {
+constexpr double engage = 4.0;    // the robot came this close to a waiting guest
+constexpr double leave = .4;      // and then drove this much farther away
+constexpr double moving = .05;    // m/s, slower is standing or turning in place
+constexpr double release = 180;   // s parked near the guests: the tour is over
+constexpr double lane = .7;       // the robot passes a person this far from its axis
+constexpr double ahead = 2.5;     // a guest closer than this in the lane steps aside
+constexpr double patience = 4;    // s a stopped robot still wants to pass the way it drove
+}  // namespace guide
+
 struct Robot {
   Point pos;
   double yaw;
   Point velocity;
   double hx = .3064, hy = .3025;
+  Trail trail;
+  // Where it last drove and how long ago. A robot that stopped in front of a
+  // person blocking it still wants to pass.
+  Point heading{1, 0};
+  double idle = 1e9;
 
   double clearance(Point p, double seconds = 0) const {
     Point d = p - pos - velocity * seconds;
@@ -32,18 +72,59 @@ struct Robot {
     return std::hypot(std::max(0., std::abs(d.x*c + d.y*s) - hx),
                       std::max(0., std::abs(d.y*c - d.x*s) - hy));
   }
+
+  double speed() const { return std::hypot(velocity.x, velocity.y); }
+
+  void track(double dt) {
+    double v = speed();
+    if (v > guide::moving) {
+      heading = velocity * (1. / v);
+      idle = 0;
+    } else {
+      idle += dt;
+    }
+  }
 };
+
+// A guest comes in from the street, waits in the hall, follows the robot once
+// it has come up to them and leaves, and stays where it parks for long.
+enum class Visit { none, outside, entering, waiting, following, settled };
+
+inline const char *visit_name(Visit v) {
+  switch (v) {
+    case Visit::outside: return "outside";
+    case Visit::entering: return "entering";
+    case Visit::waiting: return "waiting";
+    case Visit::following: return "following";
+    case Visit::settled: return "settled";
+    default: return "none";
+  }
+}
 
 struct Student {
   Point pos, goal, home;
   double start, speed, scale, yaw = -1.5707963, walked = 0, replan = 0;
   bool returning = false;
   std::vector<Point> route;
+  // Guests only: the waiting place is `goal`, the street is `home`.
+  Visit visit = Visit::none;
+  double delay = 0, gap = 0, closest = 1e9, still = 0;
 
   explicit Student(std::istream &in) {
     if (!(in >> pos.x >> pos.y >> goal.x >> goal.y >> start >> speed >> scale))
       throw std::invalid_argument("invalid student");
     home = pos;
+  }
+
+  // Street start, waiting place, delay, walking speed, height scale and the
+  // distance kept behind the robot, measured along its track.
+  static Student guest(std::istream &in) {
+    Student s(in);
+    if (!(in >> s.gap) || s.gap < .9 || !(s.speed > 0)) throw std::invalid_argument("invalid guest");
+    s.visit = Visit::outside;
+    s.delay = s.start;
+    s.yaw = 0;
+    return s;
   }
 };
 
@@ -76,10 +157,85 @@ class Grid {
     return i >= 0 && cells[i] == '.';
   }
 
+  // The robot may pass closer to a wall than a person stands. Walk to the
+  // nearest free cell instead of standing still in front of it.
+  Point nearest_free(Point p) const {
+    if (free(p)) return p;
+    for (int r = 1; r <= 8; ++r) {
+      Point best = p;
+      double gap = 1e9;
+      for (int y = -r; y <= r; ++y) {
+        for (int x = -r; x <= r; ++x) {
+          if (std::max(std::abs(x), std::abs(y)) != r) continue;
+          Point q = p + Point{x*.1, y*.1};
+          if (free(q) && distance(q, p) < gap) {
+            gap = distance(q, p);
+            best = q;
+          }
+        }
+      }
+      if (gap < 1e9) return best;
+    }
+    return p;
+  }
+
+  // The nearest place a guest can walk to that leaves the robot's lane, on the
+  // robot's right when both sides are free, so two guests clear the same side.
+  Point aside(Point from, const Robot &bot, Point heading) const {
+    int src = index(from);
+    if (src < 0) return from;
+    auto clear = [&](int i) {
+      Point rel = point(i) - bot.pos;
+      double along = heading.x*rel.x + heading.y*rel.y;
+      double side = heading.x*rel.y - heading.y*rel.x;
+      return std::abs(side) >= guide::lane || along < -bot.hx - guide::lane;
+    };
+    auto right = [&](int i) {
+      Point rel = point(i) - bot.pos;
+      return heading.x*rel.y - heading.y*rel.x < 0;
+    };
+    std::unordered_map<int, double> cost{{src, 0}};
+    using Entry = std::pair<double, int>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
+    queue.emplace(0, src);
+    int best = -1;
+    double score = 1e9;
+    while (!queue.empty()) {
+      auto [d, i] = queue.top();
+      queue.pop();
+      if (d > cost[i] || d > 2.5) continue;
+      if (clear(i)) {
+        double s = d + (right(i) ? 0 : .5);
+        if (s < score) {
+          score = s;
+          best = i;
+        }
+        continue;
+      }
+      for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+          int x = i%width + dx, j = i + dx + dy*width;
+          if ((!dx && !dy) || x < 0 || x >= width || j < 0 || j >= int(cells.size()) || cells[j] != '.') continue;
+          if (dx && dy && (cells[i+dx] != '.' || cells[i+dy*width] != '.')) continue;
+          double next = d + (dx && dy ? .1*std::sqrt(2.) : .1);
+          auto it = cost.find(j);
+          if (it != cost.end() && it->second <= next) continue;
+          cost[j] = next;
+          queue.emplace(next, j);
+        }
+      }
+    }
+    return best < 0 ? from : point(best);
+  }
+
+  std::vector<Point> plan(const Student &who, const std::vector<Student> &all, const Robot &bot) const {
+    return plan(who, who.returning ? who.home : who.goal, all, bot);
+  }
+
   // A* over the static map plus the other students and the robot's swept footprint.
   // Route is reversed so taking the next step costs O(1).
-  std::vector<Point> plan(const Student &who, const std::vector<Student> &all, const Robot &bot) const {
-    int src = index(who.pos), dst = index(who.returning ? who.home : who.goal);
+  std::vector<Point> plan(const Student &who, Point target, const std::vector<Student> &all, const Robot &bot) const {
+    int src = index(who.pos), dst = index(target);
     auto open = cells;
     auto mask = [&](Point center, auto blocked) {
       for (int y = -10; y <= 10; ++y) {
@@ -139,8 +295,141 @@ class Grid {
   }
 };
 
+inline void face(Student &s, Point direction, double dt) {
+  if (std::hypot(direction.x, direction.y) < 1e-6) return;
+  double angle = std::atan2(direction.y, direction.x) - s.yaw;
+  s.yaw += std::clamp(std::atan2(std::sin(angle), std::cos(angle)), -5*dt, 5*dt);
+}
+
+// One step along the planned route at `pace` metres per second.
+inline void walk(Student &s, const std::vector<Student> &people, const Robot &bot, double dt, double pace) {
+  if (s.route.empty()) return;
+  Point target = s.route.back();
+  double length = distance(target, s.pos);
+  double step = std::min(length, dt*pace);
+  Point p = s.pos + (target-s.pos)*(step/std::max(length, 1e-8));
+  // Reserve each accepted step immediately, including while waiting for a narrow door.
+  if (bot.clearance(p) < .35 || std::any_of(people.begin(), people.end(), [&](const Student &other) {
+        return &other != &s && distance(p, other.pos) < .69;
+      })) return;
+  // Look a few cells ahead to avoid a head twitch at every diagonal.
+  face(s, s.route[s.route.size() - std::min<size_t>(4, s.route.size())] - s.pos, dt);
+  s.walked += step;
+  s.pos = p;
+  if (step >= length) s.route.pop_back();
+}
+
+// Guests: street -> waiting place in the hall -> behind the robot along its
+// track -> stay where it parked. They step out of the robot's lane when it
+// drives at them, and wait while it comes back past them.
+inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, const Robot &bot, double now,
+                  double dt) {
+  const double away = distance(s.pos, bot.pos);
+  const bool driving = bot.speed() > guide::moving;
+  switch (s.visit) {
+    case Visit::outside:
+      if (now < s.start) return;
+      s.visit = Visit::entering;
+      s.replan = now;
+      break;
+    case Visit::entering:
+      if (distance(s.pos, s.goal) < .045) {
+        s.visit = Visit::waiting;
+        s.closest = 1e9;
+        s.route.clear();
+      }
+      break;
+    case Visit::waiting:
+      if (away < guide::engage) s.closest = std::min(s.closest, away);
+      if (driving && away > s.closest + guide::leave) {
+        s.visit = Visit::following;
+        s.still = 0;
+        s.replan = now;
+      }
+      break;
+    case Visit::following:
+      s.still = driving ? 0 : s.still + dt;
+      if (s.still >= guide::release && away < s.gap + 1) {
+        s.visit = Visit::settled;
+        s.route.clear();
+      }
+      break;
+    default:
+      break;
+  }
+  Point target = s.pos;
+  double pace = s.speed;
+  bool go = false;
+  const bool pushing = bot.idle < guide::patience;
+  const Point heading = bot.heading;
+  const Point rel = s.pos - bot.pos;
+  const double along = heading.x*rel.x + heading.y*rel.y;
+  const bool in_lane = pushing && along > 0 && along < guide::ahead &&
+                       std::abs(heading.x*rel.y - heading.y*rel.x) < guide::lane;
+  if (s.visit == Visit::entering) {
+    target = s.goal;
+    go = true;
+  } else if ((s.visit == Visit::following || s.visit == Visit::settled) && in_lane) {
+    target = floor.aside(s.pos, bot, heading);
+    // All the way to the cell: stopping short leaves the guest in the robot's lane.
+    go = distance(target, s.pos) > 1e-3;
+  } else if (s.visit == Visit::following) {
+    target = floor.nearest_free(bot.trail.behind(bot.pos, s.gap));
+    Point back = target - bot.pos;
+    // The robot turned back and drives past the guest: let it through first.
+    bool passing = pushing && heading.x*back.x + heading.y*back.y > 0;
+    // Keep the robot's pace near the place behind it, catch up when lagging.
+    pace = std::min(s.speed, bot.speed() + distance(target, s.pos));
+    go = !passing && (driving || distance(target, s.pos) > .1);
+  }
+  if (!go) {
+    s.route.clear();
+    if (away < 6) face(s, bot.pos - s.pos, dt);
+    return;
+  }
+  if (now >= s.replan) {
+    s.route = floor.plan(s, target, people, bot);
+    s.replan = now + .25;
+  }
+  walk(s, people, bot, dt, pace);
+}
+
+// Operator commands for all guests at once. Returns the number of guests, -1 for an unknown word.
+inline int command(std::vector<Student> &people, const std::string &word, double now) {
+  if (word != "enter" && word != "wait" && word != "follow" && word != "stay" && word != "reset") return -1;
+  int count = 0;
+  for (auto &s : people) {
+    if (s.visit == Visit::none) continue;
+    ++count;
+    s.route.clear();
+    s.replan = now;
+    if (word == "reset") {
+      s.pos = s.home;
+      s.yaw = 0;
+      s.visit = Visit::outside;
+      s.start = now + s.delay;
+      s.closest = 1e9;
+    } else if (word == "enter") {
+      if (s.visit == Visit::outside) s.start = now;
+    } else if (word == "wait") {
+      if (s.visit != Visit::outside && s.visit != Visit::entering) s.visit = Visit::waiting;
+      s.closest = 1e9;
+    } else if (word == "follow") {
+      s.visit = Visit::following;
+      s.still = 0;
+    } else {
+      s.visit = Visit::settled;
+    }
+  }
+  return count;
+}
+
 inline void advance(const Grid &floor, std::vector<Student> &people, const Robot &bot, double now, double dt) {
   for (auto &s : people) {
+    if (s.visit != Visit::none) {
+      visit(floor, s, people, bot, now, dt);
+      continue;
+    }
     if (now < s.start) continue;
     if (distance(s.pos, s.returning ? s.home : s.goal) < .045) {
       s.start = now + (s.returning ? 20 : 40);
@@ -153,22 +442,7 @@ inline void advance(const Grid &floor, std::vector<Student> &people, const Robot
       s.route = floor.plan(s, people, bot);
       s.replan = now + .25;
     }
-    if (s.route.empty()) continue;
-    Point target = s.route.back();
-    double length = distance(target, s.pos);
-    double step = std::min(length, dt*s.speed);
-    Point p = s.pos + (target-s.pos)*(step/std::max(length, 1e-8));
-    // Reserve each accepted step immediately, including while waiting for a narrow door.
-    if (bot.clearance(p) < .35 || std::any_of(people.begin(), people.end(), [&](const Student &other) {
-          return &other != &s && distance(p, other.pos) < .69;
-        })) continue;
-    // Look a few cells ahead to avoid a head twitch at every diagonal.
-    Point facing = s.route[s.route.size() - std::min<size_t>(4, s.route.size())] - s.pos;
-    double angle = std::atan2(facing.y, facing.x) - s.yaw;
-    s.yaw += std::clamp(std::atan2(std::sin(angle), std::cos(angle)), -5*dt, 5*dt);
-    s.walked += step;
-    s.pos = p;
-    if (step >= length) s.route.pop_back();
+    walk(s, people, bot, dt, s.speed);
   }
 }
 }  // namespace rob_box

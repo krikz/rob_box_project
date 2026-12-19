@@ -13,6 +13,8 @@
 
 Флаг ``--recess`` включает перемену. Пять студентов ходят между аудиториями, столовой и библиотекой.
 Остальные работают за столами, едят, осматриваются или переминаются с ноги на ногу.
+Флаг ``--guests`` (включает ``--recess``) добавляет двух гостей для сценария «гид»: входят с улицы, ждут в холле и идут
+за роботом (``recess.GUESTS``, команды - тема ``/rob_box/guests``).
 Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
 Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
 Флаг ``--ceiling-tags`` включает интерьер с AprilTag, раскладка рядом с миром в ``<имя>.tags.json``.
@@ -606,7 +608,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--new-year", action="store_true", help="новогоднее оформление этажа (включает --interior)")
     parser.add_argument("--ceiling-tags", action="store_true", help="AprilTag и <имя>.tags.json (включает --interior)")
     parser.add_argument("--recess", action="store_true", help="перемена: пять студентов идут из 101/102")
+    parser.add_argument(
+        "--guests", action="store_true", help="гости для сценария «гид»: входят с улицы и идут за роботом (с --recess)"
+    )
     args = parser.parse_args(argv)
+    args.recess = args.recess or args.guests
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
     layout = args.out.with_suffix(".tags.json") if args.ceiling_tags else None
@@ -618,8 +624,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.recess:
         from rob_box_sim import recess, stage_activity
 
-        figures = recess.standing(figures)
-        stationary = [f for f in figures if f.name not in recess.TRIPS]
+        figures = recess.standing(figures) + (recess.guest_figures() if args.guests else [])
+        stationary = [f for f in figures if not recess.walking(f)]
         active_desks = {f.room for f in stationary if stage_activity.activity_for(f) == "desk"}
     else:
         stationary = figures
