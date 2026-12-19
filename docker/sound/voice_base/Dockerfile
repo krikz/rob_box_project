@@ -155,19 +155,13 @@ RUN test "$(python3 -c 'import sys; print(sys.prefix)')" = "${VIRTUAL_ENV:?ба�
     test "$(command -v colcon)" = "${VIRTUAL_ENV}/bin/colcon" && \
     python3 -c "import pip, setuptools, wheel; print('pip', pip.__version__, 'setuptools', setuptools.__version__, 'wheel', wheel.__version__)"
 
-# ros2 в PATH - тоже из окружения. `ros2 launch` исполняет файл запуска внутри своего процесса, а
+# ros2 в PATH - тоже из окружения базы. `ros2 launch` исполняет файл запуска внутри своего процесса, а
 # /opt/ros/<дистрибутив>/bin/ros2 идёт на /usr/bin/python3 и пакетов окружения не видит. Файл запуска голоса
 # (docker/sound/config/voice_assistant/voice_assistant_headless.launch.py) импортирует rob_box_core - ядро
-# диалога, пакет pip. Проба 19.12.2026 в собранном образе: `ros2 launch` падает с
+# диалога, пакет pip. Проба 19.12.2026 в собранном образе: `ros2 launch` падал с
 # `ModuleNotFoundError: No module named 'rob_box_core'` - контейнер голоса не стартовал бы вовсе.
-# Обёртка зовёт тот же ros2cli из apt интерпретатором окружения, как обёртка colcon в базе. Чтобы она осталась
-# первой и после `source /opt/ros/<дистрибутив>/setup.bash`, каталог /opt/ros/<дистрибутив>/bin заранее стоит в
-# PATH позади окружения: setup-скрипты ROS не двигают вперёд каталог, который в PATH уже есть (проверка ниже).
-RUN if [ ! -x "${VIRTUAL_ENV}/bin/ros2" ]; then \
-        printf '%s\n' "#!${VIRTUAL_ENV}/bin/python3" 'import sys' 'from ros2cli.cli import main' 'sys.exit(main())' \
-            > "${VIRTUAL_ENV}/bin/ros2" && chmod 755 "${VIRTUAL_ENV}/bin/ros2"; \
-    fi
-ENV PATH=${VIRTUAL_ENV}/bin:/opt/ros/${ROS_DISTRO}/bin:${PATH}
+# Обёртку ros2 и порядок PATH даёт база (#6392); здесь проверка после `source setup.sh`, как при старте
+# контейнера: setup-скрипты ROS не должны вернуть вперёд /opt/ros/<дистрибутив>/bin с системным ros2.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     test "$(command -v ros2)" = "${VIRTUAL_ENV}/bin/ros2" && \
     ros2 pkg prefix rclpy > /dev/null

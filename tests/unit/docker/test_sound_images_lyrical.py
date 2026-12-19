@@ -94,16 +94,19 @@ def test_voice_base_checks_the_environment_before_the_first_pip_install() -> Non
 
 
 def test_ros2_cli_runs_in_the_environment() -> None:
-    """``ros2 launch`` читает файл запуска в своём процессе: на системном Python ядро диалога не импортируется."""
-    wrapper = _index(VOICE_BASE, r"from ros2cli\.cli import main")
-    path = _index(VOICE_BASE, r"^ENV PATH=\$\{VIRTUAL_ENV\}/bin:/opt/ros/\$\{ROS_DISTRO\}/bin:\$\{PATH\}$")
+    """``ros2 launch`` читает файл запуска в своём процессе: на системном Python ядро диалога не импортируется.
+
+    Обёртку ``ros2`` и порядок ``PATH`` даёт база (``test_base_python_venv.py``); образы голоса проверяют итог там,
+    где он нужен: после ``source setup.sh`` и на настоящем файле запуска.
+    """
     check = _index(VOICE_BASE, r'"\$\(command -v ros2\)" = "\$\{VIRTUAL_ENV\}/bin/ros2"')
-    assert wrapper < path < check, "обёртка ros2, затем PATH, затем проверка после source setup.sh"
     assert ". /opt/ros/${ROS_DISTRO}/setup.sh" in _instructions(VOICE_BASE)[check], (
         "проверка идёт после source: setup-скрипт ROS не должен вернуть /opt/ros/<дистрибутив>/bin вперёд окружения"
     )
+    assert check < _index(VOICE_BASE, r"\bpip3 install\b"), "проверка ros2 стоит до тяжёлых слоёв pip"
     launch = _instructions(VOICE_ASSISTANT)[_index(VOICE_ASSISTANT, r"ros2 launch /tmp/voice_assistant_headless\.launch\.py")]
     assert "--show-args" in launch and ". /ws/install/setup.sh" in launch, launch
+    assert 'test "$(command -v ros2)" = "${VIRTUAL_ENV}/bin/ros2"' in launch, launch
     copied = _index(VOICE_ASSISTANT, r"^COPY docker/sound/config/voice_assistant/voice_assistant_headless\.launch\.py /tmp/")
     built = _index(VOICE_ASSISTANT, r"colcon build")
     assert built < copied < _index(VOICE_ASSISTANT, r"ros2 launch /tmp/"), "файл запуска читается после сборки узлов"
