@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -125,7 +126,8 @@ def test_note_xlink_error_missing_log_keeps_offset(tmp_path: Path) -> None:
 def test_start_script_feeds_driver_log_to_watchdog() -> None:
     start = (OAK / "start_oak_d.sh").read_text(encoding="utf-8")
     assert "/tmp/oak_driver.log" in start
-    assert "ros2 launch oakd_with_apriltag.launch.py >> /tmp/oak_driver.log 2>&1 &" in start
+    # Драйвер в фоне, его вывод — в журнал, который читает сторож (путь к файлу запуска — любой).
+    assert re.search(r"^ros2 launch \S*oakd_with_apriltag\.launch\.py >> /tmp/oak_driver\.log 2>&1 &$", start, re.M)
 
 
 def test_compose_healthcheck_uses_frames_and_covers_grace() -> None:

@@ -127,6 +127,18 @@ RUN bash -c "set -eux; set +u; source /opt/ros/lyrical/setup.bash; set -u; \
     colcon build --merge-install --packages-select usb_cam \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF; \
     test -x /ws/install/lib/usb_cam/usb_cam_node_exe"
+
+# Сторож старта (#6302). start_ceiling_camera.sh при CEILING_APRILTAG_ENABLED=true запускает в фоне
+# `ros2 launch /config/ceiling-camera/launch/ceiling_apriltag.launch.py`; файл запуска в образ не копируется — его
+# монтирует compose из docker/vision/config/ceiling-camera. Здесь тот же файл подключается из контекста сборки
+# (docker/vision) только на время этой команды и читается тем `ros2`, которым пойдёт старт. --show-args узлы не
+# запускает. `ros2 pkg executables` — что детектор тегов из файла запуска и узел камеры (`exec ros2 run`) установлены.
+RUN --mount=type=bind,source=config/ceiling-camera/launch,target=/config/ceiling-camera/launch \
+    bash -c "set -eu; set +u; source /opt/ros/lyrical/setup.bash; source /ws/install/setup.bash; set -u; \
+    ros2 launch /config/ceiling-camera/launch/ceiling_apriltag.launch.py --show-args >/dev/null; \
+    ros2 pkg executables apriltag_ros | grep -qx 'apriltag_ros apriltag_node'; \
+    ros2 pkg executables usb_cam | grep -qx 'usb_cam usb_cam_node_exe'"
+
 RUN printf '%s\n' "${USB_CAM_VERSION}" > /version.txt
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 

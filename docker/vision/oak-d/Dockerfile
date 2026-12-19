@@ -35,6 +35,18 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     && rm -rf /var/lib/apt/lists/* 
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
+# Сторож старта (#6302). start_oak_d.sh запускает `ros2 launch /config/oak-d/launch/oakd_with_apriltag.launch.py`;
+# файл запуска в образ не копируется — его монтирует compose из docker/vision/config/oak-d. Здесь тот же файл
+# подключается из контекста сборки (docker/vision) только на время этой команды и читается тем `ros2`, которым пойдёт
+# старт: файл или его импорт, которых этот интерпретатор не видит, роняют сборку, а не контейнер на плате.
+# --show-args узлы не запускает. `ros2 pkg executables` — что оба узла файла запуска установлены: драйвер depthai-ros
+# v3 (`driver`, не `camera_node` v2) и детектор `apriltag_node`.
+RUN --mount=type=bind,source=config/oak-d/launch,target=/config/oak-d/launch \
+    . /opt/ros/lyrical/setup.sh && \
+    ros2 launch /config/oak-d/launch/oakd_with_apriltag.launch.py --show-args >/dev/null && \
+    ros2 pkg executables depthai_ros_driver | grep -qx 'depthai_ros_driver driver' && \
+    ros2 pkg executables apriltag_ros | grep -qx 'apriltag_ros apriltag_node'
+
 # ВАЖНО: Launch файлы и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
 # - ./config:/config:ro (общие конфиги: zenoh, cyclonedds)
