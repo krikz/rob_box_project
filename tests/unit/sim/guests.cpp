@@ -146,7 +146,17 @@ int main() {
   tour.wait(30);
   tour.report("room");
   assert(tour.all(Visit::following));
-  for (const auto &s : tour.people) assert(distance(s.pos, tour.bot.pos) < s.gap + 1);
+  for (const auto &s : tour.people) {
+    assert(distance(s.pos, tour.bot.pos) < s.gap + 1);
+    // Nobody waits in the doorway or its mouth: Nav2 would find no way out of the room.
+    assert(!floor.mouth(s.pos));
+    assert(s.gathered || !floor.mouth(s.spot));
+    // The robot turned to the group sees every face: in the camera field and far enough.
+    Point rel = s.pos - tour.bot.pos;
+    double bearing = std::remainder(std::atan2(rel.y, rel.x) - tour.bot.yaw, 2*M_PI);
+    std::cout << "  guest at " << s.pos.x << " " << s.pos.y << " bearing " << bearing << std::endl;
+    assert(std::abs(bearing) < .57 && distance(s.pos, tour.bot.pos) > 1.5);
+  }
   assert(tour.people[0].pos.y < tour.people[1].pos.y);
 
   // Back out through the door the guests stand in: they clear the lane.
@@ -173,7 +183,8 @@ int main() {
   tour.wait(15);
   tour.report("caught up");
   assert(tour.all(Visit::following));
-  assert(distance(tour.people[1].pos, tour.bot.pos) < tour.people[1].gap + 1);
+  // Its place on the track is in front of a door: it stands a little farther, off the door's way.
+  assert(distance(tour.people[1].pos, tour.bot.pos) < tour.people[1].gap + 1.2);
 
   // Parked for long: the tour is over, they stay and let the robot pass.
   tour.wait(guide::release + 5);
