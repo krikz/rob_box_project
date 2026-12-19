@@ -718,6 +718,12 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
     kind, item_id, action, from_shifu = _parse_callback(callback)
     callback_id = callback.get("id", "")
     message = callback.get("message") or {}
+    if kind == "clip" and from_shifu and action in ("view", "ok", "no"):
+        if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
+            bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
+            _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+            return 1
+        return _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
     if kind == "post" and action in REFINE_ACTIONS and from_shifu:
         key = f"post:{item_id}"
         if not runner.claim(key):
@@ -777,6 +783,21 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
         runner.submit(f"idea:{item_id}", produce_post_for_idea, bot, state_path, item_id, out)
     elif kind == "idea" and from_shifu and action == ACTION_DISCUSS:
         runner.submit(f"idea:{item_id}", discuss_idea, bot, state_path, item_id, out)
+    return 1
+
+
+def _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out) -> int:
+    import studio_library
+
+    callback_id = callback.get("id", "")
+    message_id = (callback.get("message") or {}).get("message_id")
+    key = f"clip:{item_id}"
+    _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+    if not runner.claim(key):
+        bot.answer_callback(callback_id, "Уже обрабатываю этот клип.")
+        return 1
+    bot.answer_callback(callback_id, "Готовлю отрезок…" if action == "view" else "Записываю решение…")
+    runner.submit(key, studio_library.review_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
     return 1
 
 
