@@ -1,5 +1,7 @@
 """ADR-0150 PR-3b (#3690): кольцо LED живёт по стадиям хода и отвечает событием на каждое включение."""
 
+from types import SimpleNamespace
+
 from rob_box_dialog import knowledge as kn
 from rob_box_voice.core import ring_reflex as rr
 
@@ -23,7 +25,9 @@ class _Timers:
         self.pending = []
 
     def call_later(self, delay, fn):
-        timer = type("T", (), {"delay": delay, "fn": fn, "cancelled": False})()
+        # Объект, а не атрибуты класса: с Python 3.14 functools.partial - дескриптор, и, лёжа в классе,
+        # он получил бы сам таймер первым аргументом (#6302).
+        timer = SimpleNamespace(delay=delay, fn=fn, cancelled=False)
         timer.cancel = lambda: setattr(timer, "cancelled", True)
         self.pending.append(timer)
         return timer
