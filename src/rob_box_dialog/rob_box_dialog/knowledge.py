@@ -1175,6 +1175,9 @@ FACE_GROUP_TOOL = "face_group"
 TOUR_STEMS: Tuple[str, ...] = ("гост", "экскурс", "групп", "гид")
 #: Повороты на месте: шаг вереницы без своего места - его место у поездки перед ним (``turn.stop_place``).
 TURN_IN_PLACE_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, FACE_GROUP_TOOL)
+#: Направления ``move_direction``, что поворачивают робота на месте (вперёд/назад - езда): такой шаг рядом с поездками -
+#: часть приезда, фраза плана его не называет (``action_chain.turns_in_place``).
+TURN_DIRECTIONS: Tuple[str, ...] = ("налево", "направо")
 #: Слежение за человеком (:data:`FOLLOW_TOOL`, rob_box_project#6036): «за мной», «иди за мной», «следуй за Машей» - тоже
 #: езда по слову человека, но не поездка к цели (:data:`CHAIN_TRIP_TOOLS`): приезда нет, слов и поручения по приезде
 #: у него не бывает. Слежение за предметом (:data:`FOLLOW_OBJECT_TOOL`, rob_box_project#6074) - так же. Поиск человека
@@ -4769,6 +4772,10 @@ TASK_NOTE = ("[задание оператора идёт: продолжени�
              "не выполнить - passed]")
 #: Итог прошлой части в :data:`TASK_NOTE`, когда фразы итога нет (каждая остановка сказала своё).
 TASK_NOTE_DONE = "все точки пройдены."
+#: Поворот на месте (``move_direction`` налево/направо, :data:`TURN_DIRECTIONS`) во фразах вереницы - не «поездка»
+#: слова класса движения. Стенд 19.12.2026 06:02Z (экскурсия, разворот на каждой точке): план звучал «Еду: столовая,
+#: аудитория 101, холл. Делаю: поездка.».
+CHAIN_TURN_NOUN = "поворот"
 #: Тулы, которых слово класса называет неверно: анимация - не «настройка», звуковой эффект - не «музыка». Стенд
 #: 16.12.2026 15:44:35Z: «Готово. Доехал: аудитория 102. Сделал: настройка.» - так прозвучала анимация victory.
 CHAIN_TOOL_NOUNS: Mapping[str, str] = MappingProxyType({
@@ -5844,7 +5851,7 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " «не надо») → `stop_navigation`."),
     PromptRule("route", (AGENTS[0],),
                "Asked to drive somewhere and say something there, or to visit several points («едь на базу и когда"
-               " приедешь, скажи …», «объедь точки и на каждой предложи …», «ты гид: расскажи про каждую точку») → ONE"
+               " приедешь, скажи …», «объедь точки и на каждой предложи …», «расскажи про каждую точку») → ONE"
                " command: the trips in order, each followed by the words for that stop (how — see `actions` in the"
                " command format). Compose those words yourself, in the role you were given (a pitch, a story, a"
                " greeting), each stop its own; they are not a performance. Point names — only those you know from"
@@ -5853,17 +5860,22 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " тянет — разберись») → still put the trips into the command: the robot first asks «Поехать: …?» and"
                " drives only after «да»; do not tell what you have not seen there."),
     PromptRule("tour", (AGENTS[0],),
-               "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих») →"
-               " ONE command, a route of at most 8 actions. To face the group use the turn-to-people tool when you have"
-               " it (it finds the people around by lidar and turns to them; give it how many you lead), else a turn"
-               " step `move_direction` «направо» with `angle` 180. First meet them: face them, then `approach_person`"
-               " with a `then` note: greet them, say who you are, ask them to follow you. Then for each place: the trip"
-               " there with a `then` note that starts with facing the group — in that turn do it as the only action"
-               " (without the turn-to-people tool put the turn step after the trip and give the note to it); then look"
-               " (`get_perception_context`) and count the people against how many you lead; all are here → tell about"
-               " the place briefly; fewer → call them and wait with the observation tool («подошли ли все?»), then"
-               " tell. Never say in ready words that everyone is here: you have not looked. End with the trip back and"
-               " a goodbye to the group."),
+               "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих»,"
+               " «встреть гостей и проведи их») → ONE command with the whole tour, a route of at most 8 actions: the"
+               " meeting, every place in order and the trip back. Nothing is planned after this command, and a `then`"
+               " turn cannot drive: a route that ends with the meeting leaves the guests standing. Guests who are only"
+               " about to come are met the same way, first in the route (a trip to where they come, when you are"
+               " elsewhere). To face the group use the turn-to-people tool when you have it (it finds the people around"
+               " by lidar, turns to them and tells how many it found; give it how many you lead), else a turn step"
+               " `move_direction` «направо» with `angle` 180. First meet them: face them, then `approach_person` with a"
+               " `then` note: greet them, say who you are, ask them to follow you. Then for each place: the trip there"
+               " with a `then` note that starts with facing the group — in that turn do it as the only action (without"
+               " the turn-to-people tool put the turn step after the trip and give the note to it); then count the"
+               " people against how many you lead (the count of the turn-to-people tool, else look with"
+               " `get_perception_context`); all are here → tell about the place briefly; fewer → call them and wait"
+               " with the observation tool («подошли ли все?»), then tell. At the places these notes, not ready words:"
+               " ready words are written now, before you see who came along. Never say that everyone is here before"
+               " you have counted. End with the trip back and a goodbye to the group."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"

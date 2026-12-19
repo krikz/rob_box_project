@@ -9,6 +9,13 @@
 разворота ``move_direction`` 180° с поручением по приезде: посмотреть камерой, все ли здесь, рассказать о месте. Ход
 по приезде после разворота знает место - имя поездки перед разворотом (``stop_place``).
 
+Стенд 19.12.2026 06:02Z (ядро 0.7.168, сим с гостями): «Сейчас в холл войдут двое гостей - встреть их… проведи…» -
+модель положила в команду только встречу (холл и разворот с поручением поздороваться), экскурсия не началась:
+поручение по приезде ехать не может, а хода после вереницы нет. «Проведи этих двух гостей…» - маршрут целиком, но
+готовыми словами («Оба со мной?») по правилу ``route`` («ты гид: расскажи про каждую точку»), без взгляда. План кода
+звучал «Еду: столовая, аудитория 101, холл. Делаю: поездка.». 0.7.171: правило - вся экскурсия одной командой и почему
+пометка, а не готовые слова; у ``route`` пример без гида; поворот на месте у поездок фраза плана не называет.
+
 LLM нет: ответы модели - заготовки, владельцы - заглушки (``stop_stand``).
 """
 
@@ -70,8 +77,30 @@ def test_the_tour_rule_meets_the_guests_and_turns_to_them_at_each_place():
     assert "else a turn step `move_direction` «направо» with `angle` 180" in text
     assert "put the turn step after the trip and give the note to it" in text
     assert "count the people against how many you lead" in text
-    assert "Never say in ready words that everyone is here: you have not looked." in text
+    assert "Never say that everyone is here before you have counted." in text
     assert "at most 8 actions" in text and kn.CHAIN_ROUTE_ACTIONS_MAX == 8
+
+
+def test_the_tour_rule_puts_the_whole_tour_into_one_command():
+    """Стенд 06:02Z: команда кончилась встречей - гости остались в холле."""
+    text = _rule("tour")
+    assert "ONE command with the whole tour" in text
+    assert "the meeting, every place in order and the trip back" in text
+    assert "a route that ends with the meeting leaves the guests standing" in text
+    assert "Guests who are only about to come are met the same way, first in the route" in text
+
+
+def test_the_tour_rule_says_why_notes_and_not_ready_words():
+    """Стенд 06:10Z: готовые слова «Оба со мной?» вместо взгляда на гостей."""
+    text = _rule("tour")
+    assert "At the places these notes, not ready words" in text
+    assert "before you see who came along" in text
+
+
+def test_the_route_rule_does_not_send_a_guide_to_ready_words():
+    """Пример «ты гид: расскажи про каждую точку» у ``route`` вёл гида к готовым словам мимо правила ``tour``."""
+    assert "гид" not in _rule("route")
+    assert "«расскажи про каждую точку»" in _rule("route")
 
 
 def test_the_tour_rule_is_in_the_prompt_of_the_personality():
@@ -88,6 +117,34 @@ def test_the_tour_plan_is_a_valid_chain_within_the_route_limit():
     assert isinstance(checked, Command), checked
     assert ac.runs_as_chain(checked.actions)
     assert not ac.over_limit(ac.chain_of(checked.actions))
+
+
+def test_the_code_plan_of_a_tour_names_the_places_without_the_turns():
+    """«Еду: столовая, холл.», а не «… Делаю: поездка.»: разворот на точке - часть приезда."""
+    plan = ac.code_plan(ac.chain_of(tour().actions))
+    assert "Еду: столовая, холл." in plan
+    assert "поездка" not in plan and "поворот" not in plan
+
+
+def test_a_turn_without_trips_is_named_a_turn():
+    chain = ac.chain_of(parse({"actions": [turn_around("Поздоровайся с гостями.")]}).actions)
+    assert ac.code_plan(chain) == "Делаю: поворот."
+
+
+def test_a_drive_forward_on_a_route_is_still_named():
+    """Вперёд и назад - езда, а не поворот на месте: фраза её называет."""
+    forward = {"tool": TURN, "args": {"direction": "вперёд", "distance": 1.0}}
+    chain = ac.chain_of(parse({"actions": [trip("кухня"), forward]}).actions)
+    assert not ac.turns_in_place(chain.steps[1].call)
+    assert ac.code_plan(chain) == "Еду: кухня. Делаю: поездка."
+
+
+def test_the_summary_of_a_tour_does_not_list_the_turns():
+    chain = ac.chain_of(parse({"actions": [trip("столовая"), turn_around(), trip("холл"), turn_around()]}).actions)
+    done = [ac.StepOutcome(step, "done") for step in chain.steps]
+    assert ac.summary(done) == "Готово. Доехал: столовая, холл."
+    failed = done[:3] + [ac.StepOutcome(chain.steps[3], "timeout")]
+    assert "поворот" in ac.summary(failed), "не сделанный поворот итог называет"
 
 
 def test_the_place_of_a_turn_is_the_trip_before_it():
