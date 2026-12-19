@@ -29,7 +29,7 @@ from rob_box_dialog.deadline import TurnDeadline
 from rob_box_dialog.owners import OWNERS
 from rob_box_dialog.session import Session
 from rob_box_dialog.turn import TRIP_ASKED, TRIP_CONFIRMED, Answer, _Turn, settle, trips_offered
-from stop_stand import Checked, engine_for, trip, words  # noqa: E402
+from stop_stand import Checked, engine_for, trip, without_continuation, words  # noqa: E402
 
 FIND = kn.FIND_TOOL
 HEARD = "Роббокс, из санузла сигаретами тянет — разберись и доложи начальнику"
@@ -107,12 +107,13 @@ def test_a_pickup_right_after_the_question_offers_the_trip_instead_of_dropping_t
 
 def test_yes_after_the_offer_runs_the_check_and_the_report():
     """«Да» исполняет план целиком: санузел с поручением осмотра, потом начальник с докладом; модель после «да» зовут
-    только ходы остановок."""
+    только ходы остановок и ход продолжения просьбы после вереницы."""
     ports = Checked([who_is_the_boss(), errand(), words(TOLD), words(DONE)])
     _engine, (_asked, _offered, agg) = run_turns(ports, (HEARD, VOICE), (PICKUP, BACKLOG_PICKUP),
                                                  ("да", PERFORM_ANSWER))
     assert agg.reason == TRIP_CONFIRMED
-    tail = ports.log[ports.log.index(("say", QUESTION)) + 1:]
+    log = without_continuation(ports.log)
+    tail = log[log.index(("say", QUESTION)) + 1:]
     assert tail == [
         ("say", PLAN), ("go", "санузел"), ("ask", NOTE_1), ("say", TOLD),
         ("go", FIND), ("ask", NOTE_2), ("say", DONE),

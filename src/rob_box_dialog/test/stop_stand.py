@@ -17,6 +17,23 @@ from rob_box_dialog.turn import Answer, TurnEngine
 TRIP, SPEAK, LOOK = "navigate_to_waypoint", kn.SPEECH_CHANNEL_TOOLS[0], kn.STOP_TURN_TOOLS[0]
 #: Что камера видит по умолчанию: одно узнанное лицо.
 SEEN = {"people": [{"name": "Фёдор Иванович", "face_px": 61}]}
+#: Ответ модели на ход продолжения просьбы (``knowledge.REQUEST_NOTE``), когда заготовок не осталось: всё сделано.
+PASSED = Answer(parse({"passed": "nothing_to_say"}), "stub")
+
+
+def continues_request(messages):
+    """Реплика хода - пометка продолжения просьбы после маршрута (``turn.continue_request``)."""
+    return messages[-1]["content"].splitlines()[-1].startswith("[маршрут по просьбе кончился:")
+
+
+def without_continuation(log):
+    """Журнал стенда без хода продолжения просьбы: его ``ask`` (пометка ``REQUEST_NOTE``, ответ ``passed``)."""
+    return [row for row in log if not (row[0] == "ask" and row[1].startswith("[маршрут по просьбе кончился:"))]
+
+
+def asks(ports):
+    """Запросы модели без хода продолжения просьбы после маршрута (``turn.continue_request``)."""
+    return [entry for entry in ports.asked if not continues_request(entry[0])]
 
 
 def trip(name, then=None):
@@ -43,6 +60,8 @@ class Ports:
     async def ask(self, messages, tools, timeout_s):
         self.asked.append((list(messages), [getattr(t, "name", None) or t["function"]["name"] for t in tools]))
         self.log.append(("ask", messages[-1]["content"].splitlines()[-1]))
+        if not self.answers and continues_request(messages):
+            return PASSED  # ход продолжения просьбы после маршрута: заготовок нет - просьба выполнена
         return self.answers.pop(0)
 
     async def execute(self, actions, snapshot, turn_id):

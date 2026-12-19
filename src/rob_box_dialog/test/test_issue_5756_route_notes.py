@@ -23,7 +23,7 @@ from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.session import Session, SpeakerRef
 from rob_box_dialog.turn import Answer, notes_side, settle
 from robot_wake_fixture import ROBOT_WAKE  # noqa: E402 — тестовый профиль робота
-from stop_stand import LOOK, Ports, engine_for, look, trip, until, words  # noqa: E402 — стенд рядом
+from stop_stand import LOOK, PASSED, Ports, asks, engine_for, look, trip, until, words  # noqa: E402 — стенд рядом
 
 ORDER = "Робот, объедь кабинеты и предложи всем печенье, применяй прошлый опыт продаж"
 BRIEF = "Предложи печенье тем, кто в кабинете."
@@ -119,7 +119,7 @@ def test_trip_by_coordinates_has_no_place_to_look_up():
 def test_product_without_the_memory_tool_reads_nothing(neutral_core):
     ports = Ports([route("кабинет 101"), words(PITCH)], notes=NOTES)
     drive(ports)
-    assert ports.memory == [] and len(ports.asked) == 2, "хода остановки это не отменяет"
+    assert ports.memory == [] and len(asks(ports)) == 2, "хода остановки это не отменяет"
 
 
 def test_failed_memory_does_not_cancel_the_stop_turn():
@@ -220,7 +220,8 @@ def test_notes_are_not_shown_to_a_person_in_a_usual_turn_but_stay_for_the_next_s
     async def main():
         session = Session("personality")
         session.set_speaker(SASHA)
-        ports = Ports([route("кабинет 101", "холл"), words(PITCH), words(PITCH), words("Объехал.")], notes=NOTES)
+        ports = Ports([route("кабинет 101", "холл"), words(PITCH), words(PITCH), PASSED, words("Объехал.")],
+                      notes=NOTES)
         engine = engine_for(ports, session)
         await engine.run(Addressed(ORDER, VOICE))
         await asyncio.wait_for(settle(engine), 5.0)
@@ -229,7 +230,7 @@ def test_notes_are_not_shown_to_a_person_in_a_usual_turn_but_stay_for_the_next_s
 
     ports = asyncio.run(main())
     assert NOTE_101 in request(ports, 2), "на следующей остановке прошлые записи маршрута видны"
-    assert NOTE_101 not in request(ports, 3) and NOTE_HALL not in request(ports, 3)
+    assert NOTE_101 not in request(ports, 4) and NOTE_HALL not in request(ports, 4), "ход человека - после продолжения"
 
 
 # --- промпт и вереница ------------------------------------------------------------------------------------------------

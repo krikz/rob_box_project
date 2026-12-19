@@ -24,7 +24,7 @@ from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.session import Session
 from rob_box_dialog.turn import TRIP_ASKED, TRIP_CONFIRMED, TRIP_DECLINED, Answer, settle, trips_offered
 from robot_wake_fixture import ROBOT_WAKE  # noqa: E402 — тестовый профиль робота
-from stop_stand import TRIP, Ports, engine_for, trip, words  # noqa: E402
+from stop_stand import TRIP, Ports, engine_for, trip, without_continuation, words  # noqa: E402
 
 HEARD = "Роббокс, из санузла сигаретами тянет — разберись и доложи начальнику"
 PLAN = "Загляну в санузел, потом доложу Петру Сергеевичу."
@@ -103,11 +103,11 @@ def test_trip_the_person_did_not_ask_for_is_a_question_not_a_trip():
 
 def test_yes_runs_the_offered_plan_with_its_errands_without_the_model():
     """Сценарий владельца целиком: вопрос, «да» без вейка в окне, план, санузел с поручением, начальник с докладом.
-    Модель после «да» зовут только ходы остановок - сам ответ решает код."""
+    Модель после «да» зовут только ходы остановок и ход продолжения просьбы после вереницы - сам ответ решает код."""
     ports = Ports([Answer(errand(), "stub"), words(TOLD), words(DONE)])
     engine, (_asked, agg) = run_turns(ports, (HEARD, VOICE), ("да", PERFORM_ANSWER))
     assert agg.reason == TRIP_CONFIRMED
-    assert ports.log == [
+    assert without_continuation(ports.log) == [
         ("ask", HEARD), ("say", QUESTION),
         ("say", PLAN), ("go", "санузел"), ("ask", NOTE_1), ("say", TOLD),
         ("go", kn.APPROACH_TOOL), ("ask", NOTE_2), ("say", DONE),
