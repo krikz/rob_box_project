@@ -155,7 +155,7 @@ def test_lost_port_ends_the_session_closes_the_port_and_is_reported(node, monkey
     assert connection.reads == 2, "после первой же ошибки чтения цикл не крутится на мёртвом порту"
     assert connection.closed == 1 and node.serial_conn is None
     assert node.device_connected is False
-    lost = [line for line in logged(node, "warn") if "lost" in line]
+    lost = [line for line in logged(node, "warning") if "lost" in line]
     assert len(lost) == 1 and "/dev/ttyACM1" in lost[0] and "device disconnected" in lost[0]
     assert "/joystick_lock is not published" in lost[0]
 
@@ -185,7 +185,7 @@ def test_port_that_never_opened_publishes_no_lock_and_is_not_called_lost(node, m
     assert fake.opened == ["/dev/ttyACM1"]
     assert node.device_connected is False and node.serial_conn is None
     assert published(node, "/joystick_lock") == []
-    warnings = logged(node, "warn")
+    warnings = logged(node, "warning")
     assert len(warnings) == 1 and "Serial connection failed" in warnings[0]
     assert any("Retrying in 5 seconds" in line for line in logged(node, "info"))
 
@@ -201,7 +201,7 @@ def test_port_lost_while_armed_sends_one_stop_at_once(node) -> None:
     assert len(stops) == 1 and (stops[0].linear.x, stops[0].angular.z) == (0.0, 0.0)
     assert node.was_enabled is False
     assert node.sbus_channels == [992] * 16, "последние каналы взведённого пульта не переживают обрыв"
-    assert any("ARMED" in line for line in logged(node, "warn"))
+    assert any("ARMED" in line for line in logged(node, "warning"))
 
 
 def test_port_lost_while_disarmed_sends_no_velocity(node) -> None:
@@ -276,7 +276,7 @@ def test_real_pyserial_notices_a_vanished_port(node) -> None:
     assert node.sbus_packet_count == 1
     assert elapsed < 5.0, f"сеанс должен кончиться с обрывом, шёл {elapsed:.1f} с"
     assert node.device_connected is False and node.serial_conn is None
-    assert len([line for line in logged(node, "warn") if "lost" in line]) == 1
+    assert len([line for line in logged(node, "warning") if "lost" in line]) == 1
     assert len(logged(node, "debug")) == 0, "ошибка порта не уходит в debug и не повторяется"
     node.publish_joy_from_sbus()
     assert published(node, "/joystick_lock") == []
@@ -454,7 +454,7 @@ def test_port_search_stays_inside_the_node_process(node, board: Path, monkeypatc
     node._sbus_session()
 
     assert fake.opened == [ABSENT, ABSENT, ABSENT, "/dev/ttyACM2"]
-    assert not any("Port search" in line for line in logged(node, "warn")), "поиск в процессе узла не отказывал"
+    assert not any("Port search" in line for line in logged(node, "warning")), "поиск в процессе узла не отказывал"
     said_once = [line for line in logged(node, "info") if "searched inside the node" in line]
     assert len(said_once) == 1 and str(HELPER) in said_once[0], "какой путь поиска работает - одной строкой в журнале"
 
@@ -531,7 +531,7 @@ def test_helper_without_pick_function_is_asked_as_a_process(node, tmp_path: Path
     notes = [line for line in logged(node, "info") if "SBUS port by USB adapter" in line]
     assert len(notes) == 1 and "помощник из чекаута старше образа" in notes[0]
     node._sbus_session()
-    as_process = [line for line in logged(node, "warn") if "as a process" in line]
+    as_process = [line for line in logged(node, "warning") if "as a process" in line]
     assert len(as_process) == 1 and "has no pick()" in as_process[0], "запасной путь назван в журнале один раз"
 
 
@@ -547,7 +547,7 @@ def test_failed_pick_function_hands_the_search_over_to_the_process(node, tmp_pat
 
     assert fake.opened == ["/dev/ttyACM8"] * 3
     assert (tmp_path / "pick_calls.txt").read_text() == "1", "упавшую функцию узел второй раз не зовёт"
-    failed = [line for line in logged(node, "warn") if "Port search inside the node failed" in line]
+    failed = [line for line in logged(node, "warning") if "Port search inside the node failed" in line]
     assert len(failed) == 1 and "sysfs недоступен" in failed[0]
 
 
@@ -571,7 +571,7 @@ def test_missing_helper_falls_back_to_the_parameter_with_one_warning(node, monke
         node._sbus_session()
 
     assert fake.opened == ["/dev/ttyACM1"] * 3
-    search_warnings = [line for line in logged(node, "warn") if "Port search" in line]
+    search_warnings = [line for line in logged(node, "warning") if "Port search" in line]
     assert len(search_warnings) == 1 and "serial_port parameter /dev/ttyACM1" in search_warnings[0]
-    not_loaded = [line for line in logged(node, "warn") if "did not load as a module" in line]
+    not_loaded = [line for line in logged(node, "warning") if "did not load as a module" in line]
     assert len(not_loaded) == 1 and "as a process" in not_loaded[0]

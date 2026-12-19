@@ -142,7 +142,7 @@ class NodeAvailabilityMonitor:
                     self.node_status[expected_node] = {
                         'status': 'missing', 'last_seen': None
                     }
-                    self.node.get_logger().warn(
+                    self.node.get_logger().warning(
                         f'⚠️ Нода не найдена: {expected_node}'
                     )
                 elif self.node_status[expected_node]['status'] == 'active':
