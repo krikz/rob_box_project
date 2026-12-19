@@ -249,6 +249,12 @@ WORKDIR /ws
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
     echo "source /ws/install/setup.bash" >> /root/.bashrc
 
+# Сторож старта (#6302): launch-файл службы (docker/main/scripts/perception/start_perception.sh — `exec ros2 launch`)
+# читается тем интерпретатором, которым пойдёт ros2 в контейнере, и все его импорты на месте. Иначе образ собирается
+# зелёным, а контейнер падает на старте (у голоса так было с ядром диалога из pip под системным python3).
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
+    ros2 launch rob_box_perception internal_dialogue_docker.launch.py --show-args > /dev/null
+
 # Версия пакета
 RUN echo "0.1.0-alpha" > /version.txt
 
