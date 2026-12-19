@@ -217,12 +217,62 @@ const GOAL_STEP_STATUSES: ReadonlySet<string> = new Set(["goal_met", "goal_more"
 /** Сколько последних ходов «куда ещё» помнить: их вереницы продолжают счёт цели прежней. */
 const GOAL_TURNS_KEPT = 8;
 const ACTION_WORDS: Record<string, string> = {
-  start: "выполняет…",
+  start: "идёт…",
   ok: "готово",
   rejected: "отказ",
   error: "ошибка",
   replaced: "вытеснен"
 };
+/**
+ * Частые тулы словами: «поездка ×4», «поворот к людям — готово» вместо `navigate_to_waypoint`, `face_group` (на
+ * «ГОЛОВЕ» — слова, а не коды, как «итог: готово» и «по приезде»). Блоки «РЕШИЛ» и «ДЕЛАЕТ», строки «ИСПОЛНЯЕТСЯ»,
+ * шаги вереницы без точки (подпись шага у ядра — имя тула). Редкий тул — кодом, как был.
+ */
+export const TOOL_WORDS: Readonly<Record<string, string>> = {
+  navigate_to_waypoint: "поездка",
+  navigate_to_coordinates: "поездка в точку",
+  move_direction: "движение",
+  face_group: "поворот к людям",
+  find_person: "поиск человека",
+  approach_person: "подъезд к человеку",
+  follow_person: "следом за человеком",
+  follow_object: "следом за предметом",
+  observe: "наблюдение",
+  stop_navigation: "стоп поездки",
+  list_waypoints: "список точек",
+  save_waypoint: "сохранить точку",
+  get_current_pose: "где я",
+  memory_search: "поиск в памяти",
+  memory_save: "запись в память",
+  memory_context: "память",
+  get_perception_context: "что видит",
+  speak_text: "речь",
+  say_aloud: "речь",
+  listen_for_response: "слушает ответ",
+  play_sound: "звук",
+  play_animation: "анимация",
+  request_music: "музыка",
+  stop_music: "стоп музыки",
+  dj_set: "диджей-сет",
+  set_volume: "громкость",
+  set_music_volume: "громкость музыки",
+  get_battery_level: "заряд",
+  get_current_time: "время",
+  get_robot_status: "состояние робота",
+  search_web: "поиск в сети",
+  chimera_perform: "выступление"
+};
+/** Тул встречи с человеком и его именем — короче: «поиск: Пётр Сергеевич». */
+const PERSON_TOOL_WORDS: Readonly<Record<string, string>> = {
+  find_person: "поиск",
+  approach_person: "подъезд",
+  follow_person: "следом"
+};
+
+/** Тул словом (`TOOL_WORDS`); незнакомый — кодом. */
+export function toolWord(tool: string): string {
+  return TOOL_WORDS[tool] ?? tool;
+}
 const TASK_WORDS: Record<string, string> = { route: "МАРШРУТ", errand: "ПОРУЧЕНИЕ" };
 // Статусы шагов вереницы — как у ядра (`done`, `pending`, `failed`, `cancelled` …); незнакомый показывается кодом.
 const STEP_WORDS: Record<string, string> = {
@@ -955,7 +1005,8 @@ export class MindFeed {
     const heads = goal !== null ? [head, goal] : [head];
     const current = chain.ended || asking ? -1 : chain.results.findIndex((result) => result === null);
     const lines = chain.steps.map((label, index) => {
-      const name = label || `шаг ${index + 1}`;
+      // Подпись шага без точки у ядра — имя тула: словом.
+      const name = label ? toolWord(label) : `шаг ${index + 1}`;
       const result = chain.results[index];
       if (result === "done") return `✓ ${name}`;
       if (result === "pending") return `… ${name}`;
@@ -997,7 +1048,8 @@ export class MindFeed {
       const run = this.stepRun(chain);
       if (run?.status === null) stepRuns.add(run);
       const place = run?.label ? null : chain.steps[index] || null;
-      const label = run?.label ? named(run) : place ?? `шаг ${index + 1}`;
+      // `place` — подпись как у ядра (по ней шаг сверяется с целью Nav2), на экране — словом, если это имя тула.
+      const label = run?.label ? named(run) : place !== null ? toolWord(place) : `шаг ${index + 1}`;
       const since = Number.isFinite(chain.stepSinceMs) ? ` · ${formatSeconds(nowMs - chain.stepSinceMs)}` : "";
       const position = `шаг ${index + 1} из ${chain.steps.length}`;
       const drive = run !== null && run.status === null && run.tool === WAYPOINT_TOOL;
@@ -1085,9 +1137,10 @@ export class MindFeed {
   }
 }
 
-/** Тул строкой «ИСПОЛНЯЕТСЯ», идущий и законченный: у тула встречи — с именем человека («find_person: Пётр Сергеевич»). */
+/** Тул строкой «ИСПОЛНЯЕТСЯ», идущий и законченный: словом, у тула встречи — с именем («поиск: Пётр Сергеевич»). */
 function named(item: { tool: string; label: string }): string {
-  return item.label ? `${item.tool}: ${item.label}` : item.tool;
+  if (!item.label) return toolWord(item.tool);
+  return `${PERSON_TOOL_WORDS[item.tool] ?? toolWord(item.tool)}: ${item.label}`;
 }
 
 /** Дотянуть подписи, тулы и итоги вереницы до `length` шагов (шаг или итог пришёл раньше плана). */
@@ -1217,7 +1270,7 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
  */
 export function toolsSummary(tools: readonly string[]): string {
   const counts = new Map<string, number>();
-  for (const tool of tools) counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  for (const tool of tools) counts.set(toolWord(tool), (counts.get(toolWord(tool)) ?? 0) + 1);
   return [...counts].map(([tool, count]) => (count > 1 ? `${tool}${NBSP}×${count}` : tool)).join(", ");
 }
 
@@ -1235,7 +1288,7 @@ function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalD
   const started = turn.actions.filter((action) => action.data.status === "start").length;
   const runs = started || turn.actions.length;
   const count = runs > 1 ? `действий в ходе: ${runs}` : "";
-  const text = [tool, [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), count].filter(Boolean);
+  const text = [toolWord(tool), [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), count].filter(Boolean);
   const tone: MindTone = status === "ok" ? "ok" : status === "error" || status === "rejected" ? "bad" : "normal";
   return { text: text.join("\n"), note: formatDelay(previousT(turn, last), last.t), tone };
 }
@@ -1255,7 +1308,7 @@ function chainDoingBlock(chain: ChainState, goalDone: number): MindBlockView {
     if (chain.handed) return { text: `${head}\n${count}\nпередан новому маршруту`, note: "", tone: "normal" };
     if (chain.ended) return { text: `${head}\n${count}`, note: "", tone: goalDone >= goal.target ? "ok" : "bad" };
     const current = chain.results.findIndex((result) => result === null);
-    const label = current >= 0 ? chain.steps[current] || `шаг ${current + 1}` : "";
+    const label = current >= 0 ? toolWord(chain.steps[current] || `шаг ${current + 1}`) : "";
     return { text: label ? `${head}\n${count}\n▶ ${label}` : `${head}\n${count}`, note: "", tone: "normal" };
   }
   if (chain.ended) {
@@ -1263,7 +1316,7 @@ function chainDoingBlock(chain: ChainState, goalDone: number): MindBlockView {
     return { text: `${head}\nсделано ${done} из ${total}`, note: "", tone: done === total ? "ok" : "bad" };
   }
   const current = chain.results.findIndex((result) => result === null);
-  const label = current >= 0 ? chain.steps[current] || `шаг ${current + 1}` : "";
+  const label = current >= 0 ? toolWord(chain.steps[current] || `шаг ${current + 1}`) : "";
   return { text: label ? `${head}\n▶ ${label}` : head, note: "", tone: "normal" };
 }
 
