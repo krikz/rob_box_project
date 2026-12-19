@@ -240,3 +240,19 @@ def test_localization_pose_subscription_uses_correct_topic(quest_node_mod):
         "fix regressed: type подписки должен быть PoseWithCovarianceStamped"
     )
 
+
+
+# ── issue #5741: мост Nav2 получает позу робота для сверки прибытия ─────────
+
+
+def test_nav2_bridge_is_wired_to_the_robot_pose(quest_node_mod):
+    """Проводка: без источника позы мост Nav2 не опровергнет «доехал» у цели без обратной связи.
+
+    Источник — тот же снимок ``/rtabmap/localization_pose``, что рисует робота на карте; возраст считает
+    ``core.nav_goal.pose_with_age``. ``getattr`` — поле узел заводит после создания моста.
+    """
+    with open(quest_node_mod.__file__, encoding="utf-8") as fh:
+        source = fh.read()
+    assert (
+        'robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),' in source
+    )

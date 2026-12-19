@@ -1,0 +1,617 @@
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index 2dcdfbb8..7236933d 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -13,7 +13,7 @@
+ //
+ use std::{
+     any::Any,
+-    collections::HashMap,
++    collections::{HashMap, VecDeque},
+     fmt::{self, Debug},
+     sync::{Arc, Weak},
+     time::Duration,
+@@ -112,6 +112,55 @@ impl PartialEq<RemoteInterest> for InterestState {
+ 
+ pub(crate) type FaceId = usize;
+ 
++/// Allocator of the [`ExprId`]s this node declares to a face.
++///
++/// Hands out never-used ids first, then released ids in release order, so a released id is
++/// reused as late as possible. Allocation is amortized O(1) and returns `None` once every id
++/// is in use.
++pub(crate) struct ExprIdAllocator {
++    next_fresh: u32,
++    released: VecDeque<ExprId>,
++    exhaustion_reported: bool,
++}
++
++impl Default for ExprIdAllocator {
++    fn default() -> Self {
++        Self {
++            next_fresh: 1,
++            released: VecDeque::new(),
++            exhaustion_reported: false,
++        }
++    }
++}
++
++impl ExprIdAllocator {
++    /// Returns an id for which `in_use` is false, or `None` when there is none.
++    pub(crate) fn allocate(&mut self, in_use: impl Fn(ExprId) -> bool) -> Option<ExprId> {
++        while self.next_fresh <= u32::from(ExprId::MAX) {
++            let id = self.next_fresh as ExprId;
++            self.next_fresh += 1;
++            if !in_use(id) {
++                return Some(id);
++            }
++            self.released.push_back(id);
++        }
++        for _ in 0..self.released.len() {
++            let id = self.released.pop_front()?;
++            if !in_use(id) {
++                return Some(id);
++            }
++            self.released.push_back(id);
++        }
++        None
++    }
++
++    /// Makes `id` available again.
++    pub(crate) fn release(&mut self, id: ExprId) {
++        self.released.push_back(id);
++        self.exhaustion_reported = false;
++    }
++}
++
+ pub struct FaceState {
+     pub(crate) id: FaceId,
+     pub(crate) zid: ZenohIdProto,
+@@ -124,6 +173,7 @@ pub struct FaceState {
+     pub(crate) pending_current_interests: HashMap<InterestId, PendingCurrentInterest>,
+     pub(crate) local_mappings: IntHashMap<ExprId, Arc<Resource>>,
+     pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,
++    pub(crate) local_expr_ids: ExprIdAllocator,
+     pub(crate) next_qid: RequestId,
+     /// Pending queries sent to this face.
+     ///
+@@ -165,6 +215,7 @@ impl FaceStateBuilder {
+             pending_current_interests: HashMap::new(),
+             local_mappings: IntHashMap::new(),
+             remote_mappings: IntHashMap::new(),
++            local_expr_ids: ExprIdAllocator::default(),
+             next_qid: 0,
+             pending_queries: HashMap::new(),
+             mcast_group: None,
+@@ -241,14 +292,34 @@ impl FaceState {
+         }
+     }
+ 
+-    pub(crate) fn get_next_local_id(&self) -> ExprId {
+-        let mut id = 1;
+-        while self.local_mappings.contains_key(&id) || self.remote_mappings.contains_key(&id) {
+-            id += 1;
++    /// Allocates an id for a key expression this node declares to the face, or returns `None`
++    /// when every id is in use.
++    pub(crate) fn next_local_expr_id(&mut self) -> Option<ExprId> {
++        let (local, remote) = (&self.local_mappings, &self.remote_mappings);
++        let id = self
++            .local_expr_ids
++            .allocate(|id| local.contains_key(&id) || remote.contains_key(&id));
++        if id.is_none() && !self.local_expr_ids.exhaustion_reported {
++            self.local_expr_ids.exhaustion_reported = true;
++            tracing::warn!(
++                "{} ExprId space exhausted ({} local + {} remote mappings): declaring key \
++                 expressions as full strings until an id is released",
++                self,
++                self.local_mappings.len(),
++                self.remote_mappings.len()
++            );
+         }
+         id
+     }
+ 
++    /// Removes the mapping of a key expression this node declared to the face and makes its id
++    /// available again. Returns the unmapped resource, if any.
++    pub(crate) fn release_local_expr_id(&mut self, id: ExprId) -> Option<Arc<Resource>> {
++        let res = self.local_mappings.remove(&id)?;
++        self.local_expr_ids.release(id);
++        Some(res)
++    }
++
+     pub(crate) fn update_interceptors_caches(&self, res: &mut Arc<Resource>) {
+         if let Some(interceptor) = self.in_interceptors.as_ref().map(|itor| itor.load()) {
+             if let Some(interceptor) = interceptor.as_ref() {
+@@ -724,6 +795,8 @@ impl Primitives for Face {
+         let hats = &mut tables.hats;
+         let region = self.state.region;
+         let src_fid = ctx.src_face.id;
++        let mut local_mappings =
++            std::mem::take(&mut get_mut_unchecked(ctx.src_face).local_mappings);
+ 
+         let UnregisterFaceEntitiesResult {
+             removed_subscribers,
+@@ -807,11 +880,11 @@ impl Primitives for Face {
+         }
+         get_mut_unchecked(ctx.src_face).remote_mappings.clear();
+ 
+-        for res in get_mut_unchecked(ctx.src_face).local_mappings.values_mut() {
++        for res in local_mappings.values_mut() {
+             get_mut_unchecked(res).face_ctxs.remove(&src_fid);
+             Resource::clean(res);
+         }
+-        get_mut_unchecked(ctx.src_face).local_mappings.clear();
++        drop(local_mappings);
+ 
+         for interest in get_mut_unchecked(ctx.src_face).local_interests.values_mut() {
+             if let Some(mut res) = interest.res.take() {
+@@ -835,3 +908,85 @@ impl Primitives for Face {
+         self
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use zenoh_protocol::core::ExprId;
++
++    use super::ExprIdAllocator;
++
++    fn exhausted() -> ExprIdAllocator {
++        let mut ids = ExprIdAllocator::default();
++        while ids.allocate(|_| false).is_some() {}
++        ids
++    }
++
++    #[test]
++    fn should_start_at_one() {
++        let mut ids = ExprIdAllocator::default();
++
++        let id = ids.allocate(|_| false);
++
++        assert_eq!(id, Some(1));
++    }
++
++    #[test]
++    fn should_hand_out_every_non_zero_id_once() {
++        let mut ids = ExprIdAllocator::default();
++
++        let count = std::iter::from_fn(|| ids.allocate(|_| false)).count();
++
++        assert_eq!(count, usize::from(ExprId::MAX));
++    }
++
++    #[test]
++    fn should_return_none_when_exhausted() {
++        let mut ids = exhausted();
++
++        let id = ids.allocate(|_| false);
++
++        assert_eq!(id, None);
++    }
++
++    #[test]
++    fn should_prefer_fresh_ids_over_released_ones() {
++        let mut ids = ExprIdAllocator::default();
++        let first = ids.allocate(|_| false).unwrap();
++        ids.release(first);
++
++        let next = ids.allocate(|_| false);
++
++        assert_eq!(next, Some(first + 1));
++    }
++
++    #[test]
++    fn should_reuse_released_ids_in_release_order() {
++        let mut ids = exhausted();
++        ids.release(7);
++        ids.release(3);
++
++        let reused = [ids.allocate(|_| false), ids.allocate(|_| false)];
++
++        assert_eq!(reused, [Some(7), Some(3)]);
++    }
++
++    #[test]
++    fn should_skip_ids_in_use() {
++        let mut ids = ExprIdAllocator::default();
++
++        let id = ids.allocate(|id| id < 5);
++
++        assert_eq!(id, Some(5));
++    }
++
++    #[test]
++    fn should_hand_out_a_skipped_id_once_it_is_free() {
++        let mut ids = ExprIdAllocator::default();
++        ids.allocate(|id| id == 1);
++        while ids.allocate(|id| id == 1).is_some() {}
++
++        let id = ids.allocate(|_| false);
++
++        assert_eq!(id, Some(1));
++    }
++}
+diff --git a/zenoh/src/net/routing/dispatcher/resource.rs b/zenoh/src/net/routing/dispatcher/resource.rs
+index 9234454a..d7c4caa0 100644
+--- a/zenoh/src/net/routing/dispatcher/resource.rs
++++ b/zenoh/src/net/routing/dispatcher/resource.rs
+@@ -27,7 +27,10 @@ use zenoh_protocol::{
+     core::{key_expr::keyexpr, ExprId, Region, WireExpr},
+     network::{
+         self,
+-        declare::{self, queryable::ext::QueryableInfoType, Declare, DeclareBody, DeclareKeyExpr},
++        declare::{
++            self, queryable::ext::QueryableInfoType, Declare, DeclareBody, DeclareKeyExpr,
++            UndeclareKeyExpr,
++        },
+         interest::InterestId,
+         Mapping, RequestId,
+     },
+@@ -537,6 +540,9 @@ impl Resource {
+         let mutres = get_mut_unchecked(&mut resclone);
+         if let Some(ref mut parent) = mutres.parent {
+             tracing::trace!(strong_count = Arc::strong_count(res));
++            if res.children.is_empty() {
++                Resource::release_unused_local_expr_ids(res);
++            }
+             if Arc::strong_count(res) <= 3 && res.children.is_empty() {
+                 // consider only childless resource held by only one external object (+ 1 strong count for resclone, + 1 strong count for res.parent to a total of 3 )
+                 tracing::debug!("Unregister resource {}", res.expr());
+@@ -561,6 +567,40 @@ impl Resource {
+         }
+     }
+ 
++    /// Releases the ids this node declared for `res` to its faces when those mappings are the
++    /// only remaining holders of `res` besides the caller, `clean`'s clone and the parent, and
++    /// sends `UndeclareKeyExpr` to each face so the remote releases them too.
++    fn release_unused_local_expr_ids(res: &mut Arc<Resource>) {
++        let mapped: Vec<(Arc<FaceState>, ExprId)> = res
++            .face_ctxs
++            .values()
++            .filter_map(|ctx| ctx.local_expr_id.map(|id| (ctx.face.clone(), id)))
++            .collect();
++        if mapped.is_empty() || Arc::strong_count(res) > 3 + mapped.len() {
++            return;
++        }
++        for (mut face, id) in mapped {
++            if let Some(ctx) = get_mut_unchecked(res).face_ctxs.get_mut(&face.id) {
++                get_mut_unchecked(ctx).local_expr_id = None;
++            }
++            if get_mut_unchecked(&mut face)
++                .release_local_expr_id(id)
++                .is_some()
++            {
++                face.primitives.send_declare(RoutingContext::with_expr(
++                    &mut Declare {
++                        interest_id: None,
++                        ext_qos: declare::ext::QoSType::DECLARE,
++                        ext_tstamp: None,
++                        ext_nodeid: declare::ext::NodeIdType::DEFAULT,
++                        body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id }),
++                    },
++                    res.expr().to_string(),
++                ));
++            }
++        }
++    }
++
+     pub fn close(self: &mut Arc<Resource>) {
+         let r = get_mut_unchecked(self);
+         for mut c in r.children.drain() {
+@@ -692,11 +732,13 @@ impl Resource {
+                             .unwrap_or(true)
+                     })
+                 {
++                    let Some(expr_id) = get_mut_unchecked(face).next_local_expr_id() else {
++                        return res.expr().to_string().into();
++                    };
+                     let ctx = get_mut_unchecked(&mut nonwild_prefix)
+                         .face_ctxs
+                         .entry(face.id)
+                         .or_insert_with(|| Arc::new(FaceContext::new(face.clone())));
+-                    let expr_id = face.get_next_local_id();
+                     get_mut_unchecked(ctx).local_expr_id = Some(expr_id);
+                     get_mut_unchecked(face)
+                         .local_mappings
+diff --git a/zenoh/src/net/routing/hat/broker/token.rs b/zenoh/src/net/routing/hat/broker/token.rs
+index 46d4fd8a..b2988fb1 100644
+--- a/zenoh/src/net/routing/hat/broker/token.rs
++++ b/zenoh/src/net/routing/hat/broker/token.rs
+@@ -119,7 +119,7 @@ impl Hat {
+                         body: DeclareBody::UndeclareToken(UndeclareToken {
+                             id: TokenId::default(),
+                             ext_wire_expr: WireExprType {
+-                                wire_expr: Resource::get_best_key(res, "", dst.id),
++                                wire_expr: res.expr().to_string().into(),
+                             },
+                         }),
+                     },
+diff --git a/zenoh/src/net/routing/hat/peer/token.rs b/zenoh/src/net/routing/hat/peer/token.rs
+index 3b03fd70..a9d67d70 100644
+--- a/zenoh/src/net/routing/hat/peer/token.rs
++++ b/zenoh/src/net/routing/hat/peer/token.rs
+@@ -147,7 +147,7 @@ impl Hat {
+                                 .next_id
+                                 .fetch_add(1, Ordering::SeqCst),
+                             ext_wire_expr: WireExprType {
+-                                wire_expr: Resource::get_best_key(res, "", dst_face.id),
++                                wire_expr: res.expr().to_string().into(),
+                             },
+                         }),
+                     },
+diff --git a/zenoh/src/net/tests/regions/expr_id.rs b/zenoh/src/net/tests/regions/expr_id.rs
+new file mode 100644
+index 00000000..6b63a664
+--- /dev/null
++++ b/zenoh/src/net/tests/regions/expr_id.rs
+@@ -0,0 +1,230 @@
++//
++// Copyright (c) 2026 ZettaScale Technology
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++// which is available at https://www.apache.org/licenses/LICENSE-2.0.
++//
++// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++//
++// Contributors:
++//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++//
++use std::collections::HashMap;
++
++use zenoh_core::{zread, zwrite};
++use zenoh_protocol::{
++    core::{Bound, ExprId, Region, WhatAmI, EMPTY_EXPR_ID},
++    network::{
++        interest::{InterestMode, InterestOptions},
++        Declare, DeclareBody,
++    },
++};
++use zenoh_sync::get_mut_unchecked;
++
++use super::{try_init_tracing_subscriber, FaceDef, Harness, HarnessBuilder, Message, MockFace};
++use crate::net::primitives::Primitives;
++
++/// A peer gateway with one local session and one face towards a router, the shape of a
++/// ROS 2 process running rmw_zenoh in peer mode next to `rmw_zenohd`.
++fn peer_with_router_face() -> (Harness, MockFace, MockFace) {
++    try_init_tracing_subscriber();
++    let peer = HarnessBuilder::new()
++        .mode(WhatAmI::Peer)
++        .subregions([Region::Local])
++        .build();
++    let router = peer.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Router)
++            .remote_bound(Bound::South),
++    );
++    let session = peer.new_session();
++    (peer, router, session)
++}
++
++/// Take every remaining expr id of `face`, as if 65 535 key expressions were mapped on it.
++fn exhaust_expr_ids(face: &MockFace) {
++    let mut state = face.face.state.clone();
++    let _tables = zwrite!(face.face.tables.tables);
++    let ids = &mut get_mut_unchecked(&mut state).local_expr_ids;
++    while ids.allocate(|_| false).is_some() {}
++}
++
++fn local_mappings(face: &MockFace) -> usize {
++    let _tables = zread!(face.face.tables.tables);
++    face.face.state.local_mappings.len()
++}
++
++/// Key expressions of the `UndeclareToken`s received by `face`, resolved against the mappings
++/// live when each one arrived, or `None` when its scope was not mapped.
++fn undeclared_token_keys(face: &MockFace) -> Vec<Option<String>> {
++    face.recorder().with_messages(|msgs| {
++        let mut live: HashMap<ExprId, String> = HashMap::new();
++        let mut keys = Vec::new();
++        for msg in msgs {
++            let Message::Declare(Declare { body, .. }) = msg else {
++                continue;
++            };
++            match body {
++                DeclareBody::DeclareKeyExpr(d) => {
++                    live.insert(d.id, d.wire_expr.suffix.to_string());
++                }
++                DeclareBody::UndeclareKeyExpr(u) => {
++                    live.remove(&u.id);
++                }
++                DeclareBody::UndeclareToken(u) => {
++                    let wire_expr = &u.ext_wire_expr.wire_expr;
++                    keys.push(if wire_expr.scope == EMPTY_EXPR_ID {
++                        Some(wire_expr.suffix.to_string())
++                    } else {
++                        live.get(&wire_expr.scope)
++                            .map(|prefix| format!("{prefix}{}", wire_expr.suffix))
++                    });
++                }
++                _ => {}
++            }
++        }
++        keys
++    })
++}
++
++/// Declare then undeclare `cycles` liveliness tokens, each on a key never used before.
++fn churn_tokens(session: &MockFace, cycles: u32) {
++    for i in 0..cycles {
++        session.declare_token(None, i, format!("churn/k{i:09}/leaf"));
++        session.undeclare_token(i);
++    }
++}
++
++#[test]
++fn should_not_keep_expr_ids_of_undeclared_tokens() {
++    let (_peer, router, session) = peer_with_router_face();
++
++    churn_tokens(&session, 1_000);
++
++    assert_eq!(local_mappings(&router), 0);
++}
++
++#[test]
++fn should_send_undeclare_keyexpr_after_the_mapped_token_is_undeclared() {
++    let (_peer, router, session) = peer_with_router_face();
++
++    churn_tokens(&session, 1);
++
++    let mappings = router.recorder().keyexpr_mappings();
++    let id = mappings[0].0;
++    assert_eq!(
++        mappings,
++        vec![(id, Some("churn/k000000000/leaf".into())), (id, None)]
++    );
++}
++
++#[test]
++fn should_not_reuse_a_released_expr_id_for_the_next_declaration() {
++    let (_peer, router, session) = peer_with_router_face();
++
++    churn_tokens(&session, 2);
++
++    let declared: Vec<ExprId> = router
++        .recorder()
++        .keyexpr_mappings()
++        .into_iter()
++        .filter_map(|(id, expr)| expr.map(|_| id))
++        .collect();
++    assert_ne!(declared[0], declared[1]);
++}
++
++#[test]
++fn should_keep_routing_declarations_after_more_than_u16_max_churn_cycles() {
++    let (_peer, router, session) = peer_with_router_face();
++
++    churn_tokens(&session, u16::MAX as u32 + 1_000);
++
++    assert_eq!(router.recorder().tokens().len(), u16::MAX as usize + 1_000);
++}
++
++#[test]
++fn should_undeclare_an_expr_id_before_declaring_it_again() {
++    let (_peer, router, session) = peer_with_router_face();
++
++    churn_tokens(&session, u16::MAX as u32 + 1_000);
++
++    let mut live: HashMap<ExprId, bool> = HashMap::new();
++    for (id, expr) in router.recorder().keyexpr_mappings() {
++        let was_live = live.insert(id, expr.is_some()).unwrap_or(false);
++        assert!(
++            !(was_live && expr.is_some()),
++            "expr id {id} redeclared while still mapped"
++        );
++    }
++}
++
++#[test]
++fn should_fall_back_to_the_full_key_when_every_expr_id_is_in_use() {
++    let (_peer, router, session) = peer_with_router_face();
++    exhaust_expr_ids(&router);
++
++    session.declare_token(None, 0, "live/overflow/leaf");
++
++    let token = router.recorder().tokens().pop().unwrap();
++    assert_eq!(
++        (token.wire_expr.scope, token.wire_expr.suffix.to_string()),
++        (EMPTY_EXPR_ID, "live/overflow/leaf".to_string())
++    );
++}
++
++#[test]
++fn should_map_new_keys_again_once_an_expr_id_is_released() {
++    let (_peer, router, session) = peer_with_router_face();
++    session.declare_token(None, 0, "live/first/leaf");
++    exhaust_expr_ids(&router);
++    session.undeclare_token(0);
++
++    session.declare_token(None, 1, "live/second/leaf");
++
++    let token = router.recorder().tokens().pop().unwrap();
++    assert_ne!(token.wire_expr.scope, EMPTY_EXPR_ID);
++}
++
++#[test]
++fn should_not_send_undeclare_keyexpr_to_a_closing_face() {
++    let (_peer, router, session) = peer_with_router_face();
++    session.declare_token(None, 0, "a/b/c");
++    session.declare_token(None, 1, "a/b");
++    router.declare_subscriber(None, 0, "a/b/c");
++    session.undeclare_token(0);
++    session.undeclare_token(1);
++    router.recorder().clear();
++
++    router.face.send_close();
++
++    assert!(router
++        .recorder()
++        .keyexpr_mappings()
++        .iter()
++        .all(|(_, expr)| expr.is_some()));
++}
++
++#[test]
++fn should_resolve_the_key_of_a_token_undeclared_to_a_face_that_never_saw_it_declared() {
++    try_init_tracing_subscriber();
++    let router = Harness::new_router();
++    let client = router.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Client)
++            .region(Region::default_south(WhatAmI::Client)),
++    );
++    let session = router.new_session();
++    session.declare_token(None, 0, "a/b");
++    let options = InterestOptions::KEYEXPRS + InterestOptions::TOKENS;
++    client.interest(1, InterestMode::Future, options, "a/**");
++    client.interest(2, InterestMode::Current, options, "a/**");
++
++    session.undeclare_token(0);
++
++    assert_eq!(
++        undeclared_token_keys(&client),
++        vec![Some("a/b".to_string())]
++    );
++}
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index 3183efa0..02868646 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -24,6 +24,7 @@
+ 
+ mod adminspace;
+ mod declare;
++mod expr_id;
+ mod forwarding;
+ mod interest;
+ mod oam;
+@@ -242,6 +243,27 @@ impl RecordingPrimitives {
+             .collect()
+     }
+ 
++    /// Key expression mapping messages in arrival order: `(id, Some(expr))` for a
++    /// `DeclareKeyExpr`, `(id, None)` for an `UndeclareKeyExpr`.
++    pub(crate) fn keyexpr_mappings(&self) -> Vec<(ExprId, Option<String>)> {
++        self.messages
++            .lock()
++            .unwrap()
++            .iter()
++            .filter_map(|m| match m {
++                Message::Declare(Declare {
++                    body: DeclareBody::DeclareKeyExpr(d),
++                    ..
++                }) => Some((d.id, Some(d.wire_expr.suffix.to_string()))),
++                Message::Declare(Declare {
++                    body: DeclareBody::UndeclareKeyExpr(u),
++                    ..
++                }) => Some((u.id, None)),
++                _ => None,
++            })
++            .collect()
++    }
++
+     pub(crate) fn requests(&self) -> Vec<Request> {
+         self.messages
+             .lock()

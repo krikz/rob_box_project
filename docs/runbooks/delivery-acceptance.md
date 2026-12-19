@@ -17,9 +17,11 @@ rbt_infra ADR-0003. Карточки: #4375, #4694.
 |---|---|
 | Подпись minisign, fetch, stage, report | `compose down/up`, symlink `current`, host-миграции |
 | Adoption доказанного legacy-стека | Реальное переключение стека |
-| Dry-run `preflight` / `activate` / `rollback` (план, `execute=false`) | Автоматический откат после health fail |
+| Dry-run `preflight` / `activate` / `rollback` (план, `execute=false`) | Живой откат после health fail (compose/symlink на роботе) |
+| Автоматический откат после health fail на офлайн-стенде: Sound `unhealthy` → прежний digest, Main не стартует (`fleet_op.run`, PR #4925) | — |
 | Блокировки: HIL-lock, dirty/hotpatch, bad signature, no space | Ритуал biguan/chuguan на роботе |
 | `F: Update Robot` action=`status` | action=`update`/`rollback`/`cancel` с тикетом |
+| Юнит `robbox-<роль>` после загрузки поднимает образы последнего деплоя (#5324) | После перезагрузки плата поднимает активированный релиз (§2.6) |
 
 Офлайн-приёмка (этот runbook + pytest) **не** заменяет живую проверку фазы C.
 Не пишите «пилот пройден» без raw с трёх Pi и разрешения Шифу.
@@ -68,35 +70,98 @@ rbt_infra ADR-0003. Карточки: #4375, #4694.
 
 **PASS (офлайн сейчас):** activate с `Health(status=unhealthy, …)` → `state=blocked`,
 `reason=health_check_failed`, detail = сырая строка. История не переписана.
-Состояние **не** `rollback_planned` (авто-откат из health ещё не вызван — см. §1.4).
+Состояние **не** `rollback_planned` (этот путь activate откат не вызывает — см. §1.4).
 
 **PASS (живо, фаза C):** переключение не остаётся на сломанном релизе; см. §1.4.
 
-### 1.4 Автоматический откат **[фаза C]** — критерии отдельно от §2.1
+### 1.4 Автоматический откат **[код] офлайн-стенд; [фаза C] живой откат** — критерии отдельно от §2.1
 
-Задумка ADR-0003 / ADR-0168: после fail health агент **сам** активирует `previous`
+Задумка ADR-0003 / ADR-0168: после fail health агент **сам** возвращает `previous`
 (порядок ролей тот же, **без** ручного `chuangong rollback` / workflow).
 
 | Критерий | Авто-откат (§1.4) | Ручной откат (§2.1) |
 |---|---|---|
 | Кто инициирует | health fail → код агента | оператор CLI / workflow |
-| Офлайн сейчас | `blocked` / `health_check_failed`; **нет** `rollback_planned` из одного activate | явный `rollback()` → `rollback_planned`, план `execute=false` |
+| Офлайн сейчас | Два разных пути. `activate` + unhealthy → `blocked` / `health_check_failed`, **нет** `rollback_planned`. `fleet_op.run`: Sound `unhealthy` → прежний digest Sound и Vision, Main не стартует (PR #4925) | явный `rollback()` → `rollback_planned`, план `execute=false` |
 | История current/previous | не меняется (отказ) | не меняется (только план) |
 | Стек compose/symlink | не тронут | не тронут |
 | Живо, фаза C | robot на previous **без** ручного входа | robot на previous **после** ручного rollback |
 
-**Сейчас [код]:** health fail только блокирует activate. `rollback()` **не** вызывается
-из health и **не** execute-ит compose. Авто-связь health→rollback — код фазы C, не промпт.
+**Сейчас [код]:** два офлайн-пути, оба без compose. `activate` + unhealthy только
+блокирует: `rollback()` из этого health **не** вызывается. `fleet_op.run` (PR #4925)
+на mock-стенде сам откатывает: Sound `unhealthy` → Sound и Vision на digest предыдущего
+релиза, Main не стартует, пульт `error`, не `updated`. Это не живой откат и не execute
+compose/symlink.
 
-**PASS (офлайн до фазы C):** S2 — activate + unhealthy → `blocked`/`health_check_failed`,
-не `rollback_planned`, история прежняя. Это доказательство **отказа**, не авто-отката
-и не восстановления стека.
+**PASS (офлайн):** S2 — activate + unhealthy → `blocked`/`health_check_failed`,
+не `rollback_planned`, история прежняя. Это доказательство **отказа** activate, не
+восстановления стека. Откат digest на офлайн-стенде — `test_sound_health_failure_restores_previous_digest_and_does_not_start_main`
+(PR #4925: 22 passed; живого переключения не было).
 
 **PASS (живо, фаза C):** сломанный релиз → без ручного `F: Update Robot` robot снова на
-previous; raw: state.json, docker ps, journal chuangong. Пока execute нет — в чеклисте
-`NOT_IMPLEMENTED`, не PASS.
+previous; raw: state.json, docker ps, journal chuangong. Живого отката ещё не было —
+в чеклисте `NOT_IMPLEMENTED`, не PASS.
 
 Восстановление стека доказывает тест исполнителя, не эта фикстура.
+
+### 1.5 Исполнитель роли: сбой после начала переключения **[код] офлайн; [фаза C] живой**
+
+Исполнитель одной роли — `role_switch.execute_role`. Порядок шага:
+`compose_down` → `host_migrations` → `compose_up` → проверки роли → health → `switch_current`.
+Указатель `current` меняется последним.
+
+Сбой после `compose_down` ведёт к одному пути: исполнитель поднимает прежний релиз из его бандла
+по его digest и проверяет его. Исключение наверх не уходит.
+
+| Что случилось | Итог роли (`state`) | `reason` | Указатели |
+|---|---|---|---|
+| Упало `compose_down` или `compose_up` | `role_rolled_back` | `step_failed` | прежние |
+| Проверки прошли, но `switch_current` не записал указатель | стек возвращён на прежний релиз; `role_rolled_back`, если указатель записался при откате, иначе `rollback_failed` | `step_failed` | прежние |
+| Не прошла проверка роли | `role_rolled_back` | `role_check_failed` | прежние |
+| Health вернул `unhealthy` | `role_rolled_back` | `health_check_failed` | прежние |
+| Прежний стек не поднялся или не прошёл проверки | `rollback_failed`, причина отката в `rollback_detail` | причина первого сбоя | прежние |
+| Откатываться не на что | `blocked`, поле `rollback_unavailable` | причина первого сбоя | прежние |
+
+Значения `rollback_unavailable`: `no_previous` — прежний релиз неизвестен; `previous_is_target` — прежний релиз
+и есть цель; `previous_release_missing` — прежний релиз назван, но его `release.yaml` исполнителю не передан.
+В третьем случае откат не начинается: `compose_down` остановил бы стек, а поднять прежний было бы нечем.
+
+`rollback_planned` остаётся состоянием плана (`execute=false`). Исполненный откат — `role_rolled_back`.
+
+**PASS (офлайн):** `host/chuangong/tests/test_role_switch.py` —
+`test_compose_up_failure_restores_the_previous_release`,
+`test_role_check_failure_restores_the_previous_release`,
+`test_unhealthy_rollback_leaves_current_on_the_previous_release`,
+`test_failed_rollback_is_reported_not_raised`,
+`test_pointer_failure_after_a_verified_switch_rolls_the_stack_back`,
+`test_unhealthy_without_previous_release_does_not_start_a_rollback`.
+Цепочка активации: `test_compose_failure_under_the_real_executor_is_a_record_not_a_traceback`
+в `host/chuangong/tests/test_role_wiring.py`.
+
+**PASS (живо, фаза C):** сломайте `compose up` одной роли (образ релиза удалён с платы). Роль возвращается
+на прежний релиз без ручного входа. Raw: запись исполнителя, `docker ps`, файлы `current` и `previous`.
+Сейчас: `NOT_IMPLEMENTED` — живого исполнения не было.
+
+**Сверка до остановки стека.** Цепочка активации зовёт исполнителя с `require_ready=True`. До `compose_down`
+исполнитель сверяет: бандл нового релиза распакован и его образы на плате; `release.yaml` прежнего релиза
+передан и называет прежний релиз; бандл прежнего релиза распакован, в нём есть compose роли, его образы на плате;
+сервисы роли сейчас работают на образах прежнего релиза.
+Не готово — `blocked` / `not_ready`, в `detail.problems` перечень нехваток, `execute=false`, docker не тронут.
+
+Последняя сверка (`running_images_drift`) ловит случай, когда после `adopt` стек сменил обычный деплой
+`L: Deploy and Verify`: указатель `current` называет один релиз, а работает другой. Откат вернул бы плату
+не туда, откуда она ушла. Действие оператора: повторить `adopt` на том, что работает, затем активацию.
+
+**PASS (офлайн):** `host/chuangong/tests/test_role_switch.py` —
+`test_missing_target_image_blocks_and_names_the_image`,
+`test_missing_previous_image_blocks_because_rollback_could_not_start_it`,
+`test_missing_previous_bundle_blocks`, `test_previous_release_of_another_name_blocks`,
+`test_stack_changed_by_a_deploy_since_adoption_blocks_the_switch`;
+`host/chuangong/tests/test_role_wiring.py` —
+`test_real_executor_does_not_stop_the_stack_when_a_bundle_is_missing`.
+
+**Чего этот путь не делает.** Он возвращает одну роль. Роли, которые цепочка активации переключила раньше,
+остаются на новом релизе: возврат всего робота — отдельная работа (§1.4, `fleet_op.run`).
 
 ---
 
@@ -182,6 +247,40 @@ status не зелёный, пока есть ошибка.
 **PASS (живо, фаза C):** оркестратор не объявляет флот обновлённым, если один узел
 не `current`; raw по трём state.json.
 
+### 2.6 Перезагрузка платы после активации **[фаза C]**
+
+С #5324 стек после загрузки платы поднимает юнит `robbox-<роль>.service`. Окружение compose он берёт из
+записи деплоя `docker/<роль>/.deployed.env` в чекауте (`scripts/deploy/deployed_env.sh exec`).
+Запись пишет только деплой `L: Deploy and Verify`.
+
+Исполнитель роли (`role_switch.execute_role` → `DockerCli.compose_up`) поднимает стек с переменными
+`*_TAG=<тег>@sha256:…` из релиза. Запись деплоя он не пишет. Поэтому после активации и перезагрузки юнит
+поднимет образы **прошлого деплоя**, а `current` в `/var/lib/chuangong` будет называть новый релиз.
+Плата молча уйдёт с активированного релиза.
+
+Сегодня это не проявляется: execute закрыт защёлкой `CHUANGONG_COMPOSE_ADAPTER_VERIFIED`.
+
+Целевой вид назван в rbt_infra ADR-0003 §4.7: юнит получает
+`WorkingDirectory=/opt/rob_box/current/docker/<роль>`. Тогда у фазы C два условия:
+
+1. `scripts/deploy/deployed_env.sh` едет в бандле роли. Юнит зовёт скрипт по пути `../../scripts/deploy/`
+   от каталога роли. Сейчас в `BUNDLE_PATHS` (`scripts/build/release.py`) скрипта нет. Без него юнит
+   запускает `docker compose up` с одним `.env` — это снова #5324.
+2. В каталоге релиза лежит окружение с образами по digest. Это запись, которую исполнитель пишет при
+   активации (`deployed_env.sh record` с теми же `*_TAG`), или файл пинов, собранный из `release.yaml`.
+
+Пока `WorkingDirectory` юнита — чекаут платы, действует переходное условие: исполнитель пишет запись
+деплоя в чекаут.
+
+**PASS (офлайн, фаза C):** после execute окружение, которое юнит выберет на загрузке, называет образы
+активированного релиза по digest. После отката — образы `previous`.
+
+**PASS (живо, фаза C):** активируйте релиз, сохраните `docker ps --format '{{.Names}} {{.Image}}' | sort`,
+перезагрузите плату по `live-verification.md` §12. Список после загрузки равен списку до неё.
+`F: Update Robot` action=`status` называет тот же `current`.
+
+Сейчас: `NOT_IMPLEMENTED`. Не пишите «фаза C готова» без этого сценария.
+
 ---
 
 ## 3. biguan / chuguan — варианты индикации (не в коде робота)
@@ -262,12 +361,14 @@ python scripts/testing/delivery_acceptance_checklist.py
 1. Замок стенда, HIL off если нужен update, backup previous staged.
 2. Baseline status — три узла.
 3. Исправный релиз — update — raw `docker ps` и state.json.
-4. Сломанный релиз (inject unhealthy) — **авто-откат** §1.4: previous без ручного входа;
-   отдельно — **ручной** rollback §2.1: после явного `chuangong rollback` / workflow.
+4. Сломанный релиз (inject unhealthy) — **живой авто-откат** §1.4: previous без ручного
+   входа. Офлайн-откат digest (PR #4925) это окно не закрывает: живого переключения не было.
+   Отдельно — **ручной** rollback §2.1: после явного `chuangong rollback` / workflow.
    Офлайн-фикстуры S2/S3 это не заменяют (отказ и план, не стек).
 5. Повторить §2.2–2.5 точечно на железе.
 6. biguan/chuguan — по выбранному Шифу варианту A/B/C; иначе `NOT_IMPLEMENTED`.
    В робота из этого runbook biguan **не** включать.
+7. Перезагрузка каждой платы после активации — §2.6. Без неё обновление не принято.
 
 Доказательства: как в `live-verification.md` (команда, полный вывод, PASS/FAIL, GMT+1).
 
@@ -279,16 +380,17 @@ python scripts/testing/delivery_acceptance_checklist.py
 |---|---|---|---|
 | S0 | baseline observe | `available`, подпись ok | `test_baseline_observe_signed_release` |
 | S1 | исправный релиз (stage+activate dry-run) | `staged` → `activation_planned` | `test_healthy_release_activation_planned` |
-| S2 | health unhealthy → **отказ** (авто-откат ещё не вызван) | `blocked`/`health_check_failed`; **не** `rollback_planned` | `test_failing_release_health_blocks` |
+| S2 | health unhealthy → **отказ** activate (этот путь откат не вызывает) | `blocked`/`health_check_failed`; **не** `rollback_planned` | `test_failing_release_health_blocks` |
 | S3 | **ручной** rollback plan (оператор) | `rollback_planned`, `execute=false`; история не swap | `test_manual_rollback_plan` |
 | S4 | bad signature | `fetch_error`/`bad_signature`, диск пуст | `test_bad_signature_rejected` |
 | S5 | HIL-lock | `blocked`/`hil_locked` | `test_hil_lock_blocks_activation` |
 | S6 | hotpatch dirty | `blocked`/`dirty` | `test_hotpatch_dirty_blocks_activation` |
 | S7 | отказ одной роли | одна `fetch_error`, другая ok | `test_single_role_fetch_failure` |
 
-S2 и S3 — **разные** критерии: S2 = отказ activate (задел авто §1.4, без вызова rollback);
-S3 = явный ручной `rollback()` (§2.1). Ни S2, ни S3 не доказывают восстановление стека:
-восстановление стека доказывает тест исполнителя, не эта фикстура.
+S2 и S3 — **разные** критерии: S2 = отказ activate (этот путь rollback не вызывает);
+S3 = явный ручной `rollback()` (§2.1). Ни S2, ни S3 не доказывают восстановление стека.
+Офлайн-откат digest после health fail — `fleet_op.run`, PR #4925 (§1.4); живой откат —
+отдельное окно фазы C.
 
 Контраст S1 vs S4 обязан использовать **один** API: `chuangong.minisign.verify`
 (прямо или через `fetch_release` / `tick`).

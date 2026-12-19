@@ -121,7 +121,11 @@ describe("sim encoders ↔ real client decoders", () => {
     expect(f!.width).toBe(grid.width);
     expect(f!.originX).toBe(-1);
     expect(f!.robot).toEqual({ x: 1.5, y: 2.25, yaw: 0.5 });
-    expect(f!.png).toEqual(png);
+    // Байты карты сверяем побайтно через Buffer: глубокое сравнение vitest на этих 336 КБ шло около четырёх
+    // секунд и на загруженной машине не укладывалось в срок теста (issue #5739).
+    expect(f!.png).not.toBeNull();
+    expect(f!.png!.length).toBe(png.length);
+    expect(Buffer.compare(Buffer.from(f!.png!), Buffer.from(png))).toBe(0);
     expect(mapPlaneTransform(f!)!.groupYaw).toBeCloseTo(Math.PI / 2 - 0.5);
   });
 
@@ -142,7 +146,8 @@ describe("sim encoders ↔ real client decoders", () => {
         mode: "teleop",
         velLinear: 0.25,
         velAngular: -0.5,
-        tsMs: 1700000000123
+        tsMs: 1700000000123,
+        robotAgeMs: 46.6
       })
     );
     expect(s).toEqual({
@@ -152,8 +157,25 @@ describe("sim encoders ↔ real client decoders", () => {
       mode: "teleop",
       vel_linear: 0.25,
       vel_angular: -0.5,
-      ts_ms: 1700000000123
+      ts_ms: 1700000000123,
+      robot_age_ms: 47,
+      // Мок-«консоль» по умолчанию службу руля видит (#5817).
+      supervisor_service: "ok"
     });
+  });
+
+  it("robot_status: «служба руля не видна» доходит до страницы как есть (#5817)", () => {
+    const base = { batteryPct: 50, batteryV: null, wifiRssi: 0, mode: "idle", velLinear: 0, velAngular: 0, tsMs: 1, robotAgeMs: 0 };
+    for (const state of ["ok", "missing", "unknown"] as const) {
+      expect(parseRobotStatus(encodeRobotStatus({ ...base, supervisorService: state }))!.supervisor_service).toBe(state);
+    }
+  });
+
+  it("robot_status: «одометрии ещё не было» (−1) доходит до страницы как есть", () => {
+    const s = parseRobotStatus(
+      encodeRobotStatus({ batteryPct: 50, batteryV: null, wifiRssi: 0, mode: "idle", velLinear: 0, velAngular: 0, tsMs: 1, robotAgeMs: -1 })
+    );
+    expect(s!.robot_age_ms).toBe(-1);
   });
 
   it("voice_state round-trips through parseVoiceState", () => {
@@ -175,7 +197,9 @@ describe("sim encoders ↔ real client decoders", () => {
       mode: "avatar_present",
       teleopFloor: { clientId: "sim-abc", sinceMs: 1000 },
       voiceFloor: { clientId: null, sinceMs: 0 },
-      updatedMs: 1000
+      updatedMs: 1000,
+      // Симулятор пишет в last_event строку-метку; событие арбитра — map (core/state.py), строка им не считается.
+      lastEvent: null
     });
   });
 

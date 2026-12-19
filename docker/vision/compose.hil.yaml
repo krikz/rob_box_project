@@ -1,0 +1,75 @@
+# Оверлей Vision Pi на время HIL: зрение робота на кадре камеры сима (#5801).
+#
+# Применяет ТОЛЬКО scripts/hil/hil.sh on при HIL_SIM_VISION=true (копирует файл на Vision Pi в /tmp/hil/ и
+# поднимает сервисы с --no-deps). Деплой этот файл не читает: имя не попадает под docker/*/docker-compose*.yaml.
+# hil.sh off убирает декодер и пересоздаёт узлы зрения без оверлея - как после обычного HIL.
+#
+# Зачем. В HIL настоящая камера остановлена, а сим отдаёт роботу только JPEG в
+# /camera/camera/color/image_raw/compressed. Узлы зрения ждут сырой кадр в /camera/camera/color/image_raw.
+#   * hil-camera-decoder - JPEG камеры сима -> сырой кадр и camera_info (scripts/hil/vision/camera_decoder.py,
+#     hil.sh кладёт его на плату). Образ - тот же, что у узлов зрения: в нём есть rclpy, numpy и cv2. По сети идёт
+#     JPEG, сырой кадр 2,8 МБ остаётся внутри платы - как у настоящей OAK-D;
+#   * vision-hailo и vision-face - без глубины: в симе её нет, наблюдения идут со статусом no_depth_stream;
+#   * vision-face - галерея лиц стенда в отдельном каталоге: люди сима в боевую /data/faces не попадают. Боевой
+#     каталог остаётся примонтированным, как в docker-compose.yaml, но узел его не читает и не пишет.
+# Узлы зрения поднимаются уже внутри HIL, после камеры сима: первого кадра они ждут 10 с, а узлы, пережившие
+# переход на время сима, заливали журнал TF_OLD_DATA (#5412) - рождённые после перехода этого не делают
+# (стенд 14.12.2026: 141 строка журнала vision-face за 28 минут).
+#
+# Обязательные переменные (без них compose падает, а не берёт боевую галерею или образ не из закрепления):
+#   HIL_VISION_IMAGE      образ узлов зрения - из закрепления hil.sh (remote_pi.sh pin)
+#   HIL_FACE_STORE        галерея стенда ВНУТРИ контейнера (hil.sh: /data/faces_hil;
+#                         на хосте - docker/vision/data/faces_hil)
+#   HIL_DECODER_SCRIPT    декодер на хосте Vision Pi (hil.sh: /tmp/hil/camera_decoder.py)
+# Необязательные:
+#   HIL_SIM_VISION_HZ     сырых кадров в секунду узлам зрения (5 - как у цветного потока настоящей камеры)
+#   HIL_SIM_VISION_HFOV   угол камеры сима по горизонтали, рад (1.133 - сенсор oak_rgb_sensor в rob_box.xacro)
+
+services:
+  vision-hailo:
+    environment:
+      - DEPTH_ENABLED=false
+
+  vision-face:
+    environment:
+      - DEPTH_ENABLED=false
+      - FACE_STORE_ROOT=${HIL_FACE_STORE:?HIL_FACE_STORE не задан - галерея лиц стенда (scripts/hil/hil.sh)}
+    volumes:
+      - ./data/faces_hil:${HIL_FACE_STORE:?HIL_FACE_STORE не задан - галерея лиц стенда (scripts/hil/hil.sh)}
+
+  hil-camera-decoder:
+    image: ${HIL_VISION_IMAGE:?HIL_VISION_IMAGE не задан - образ узлов зрения из закрепления (scripts/hil/hil.sh)}
+    container_name: hil-camera-decoder
+    pull_policy: never
+    network_mode: host
+    # Узел rclpy по SIGTERM не выходит, по SIGINT выходит штатно (#5340): PID 1 - docker-init, сигнал - SIGINT.
+    init: true
+    stop_signal: SIGINT
+    stop_grace_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_DISTRO=lyrical
+      - RMW_IMPLEMENTATION=rmw_zenoh_cpp
+      - ZENOH_ROUTER_CHECK_ATTEMPTS=10
+      - RUST_LOG=zenoh=info
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+      - ROBOT_ID=${ROBOT_ID}
+      - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
+      - ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-10.1.1.11}
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ${HIL_DECODER_SCRIPT:?HIL_DECODER_SCRIPT не задан - декодер камеры сима на плате (scripts/hil/hil.sh)}:/camera_decoder.py:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - bash
+      - -c
+      - source /opt/ros/lyrical/setup.bash && exec python3 /camera_decoder.py --hz ${HIL_SIM_VISION_HZ:-5} --hfov ${HIL_SIM_VISION_HFOV:-1.133}
+    mem_limit: 512m
+    restart: "no"

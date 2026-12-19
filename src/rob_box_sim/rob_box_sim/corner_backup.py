@@ -10,8 +10,14 @@
 
 В дерево NavigateToPose эта формула не вшивается. Humble Nav2 1.1.20 /
 BehaviorTree.CPP v3 не знает узел Script (прогон 18:47Z: «Node not recognized:
-Script», bt_navigator не активировался). Пока зазоры не приходят в дерево
-узлом, который Humble грузит, recovery остаётся прежним Spin.
+Script», bt_navigator не активировался). Зазоры в дерево не приходят, поэтому
+выбор по ним невозможен. Recovery отъезжает штатным узлом BackUp v3
+без условия по зазорам (Gate 2 21.11: без отъезда робот 130 с стоял в стопе guard);
+сзади lethal проверка столкновения BackUp отказывает, и тем же заходом идёт ход
+вперёд (#5593); заперто и там — ход переходит к Spin.
+С отъезда начинает каждая цель: восстановления NavigateToPose — лестница отъезд,
+Spin, отъезд, Wait, и между целями она ничего не помнит (#5570,
+``tests/unit/docker/test_recovery_order.py``).
 """
 
 from __future__ import annotations

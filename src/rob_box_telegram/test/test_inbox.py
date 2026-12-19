@@ -53,6 +53,18 @@ class TestTgInLine(unittest.TestCase):
     def test_line_without_extras_keeps_the_old_contract(self):
         self.assertEqual(tg_in_line(1, "привет"), "📨 [tg-in] chat_id=1 coordinator=false text=привет")
 
+    def test_edit_mark_stands_right_after_the_coordinator_flag(self):
+        """#5603: ``reply_to`` тянется до `` text=``, поэтому новое поле стоит до него и до ``file``."""
+        line = tg_in_line(495039871, "Клод глянь ещё раз", reply_to="старое", file="/tmp/tg_inbox/1_2.jpg", edited=True)
+        self.assertEqual(line, "📨 [tg-in] chat_id=495039871 coordinator=true edited=true file=/tmp/tg_inbox/1_2.jpg "
+                               "reply_to=старое text=Клод глянь ещё раз")
+
+    def test_edit_mark_is_logged_through_node_logger(self):
+        node = MagicMock()
+        log_incoming(node, 5, "привет", edited=True)
+        node.get_logger.return_value.info.assert_called_once_with(
+            f"{TG_IN_MARK} chat_id=5 coordinator=false edited=true text=привет")
+
     def test_quote_of_takes_text_or_caption_of_replied_message(self):
         msg = MagicMock()
         msg.reply_to_message.text = "про розетку"

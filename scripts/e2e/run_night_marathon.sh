@@ -24,7 +24,8 @@
 #   REF        (default develop)  — ветка, с которой берётся workflow+сценарии
 #   ACTS       (default all)      — список актов через запятую
 #   START_FROM_ACT (default пусто) — пропустить акты до N (как в манифесте: 5, 2b ...). Метки шагов пропущенных
-#              актов берутся из их сценариев и идут в prior_steps как RESUMED (PRIOR_STEPS_ASSUMED, default RESUMED, #4478):
+#              актов (всех актов манифеста до N, и с ACTS: «ACTS=8,9 START_FROM_ACT=8» - серия с акта 8)
+#              берутся из их сценариев и идут в prior_steps как RESUMED (PRIOR_STEPS_ASSUMED, default RESUMED, #4478):
 #              шаг с requires на метку пропущенного акта получает SKIP resume:<метка> (факты акта недоступны, e2e-БД
 #              стёрта), а не ложный FAIL; PRIOR_STEPS_ASSUMED=OK вернёт старое «считать пройденными»; первый запускаемый акт получает фазу first (включает режим e2e, стирает e2e-БД).
 #   Диспатч workflow - scripts/dev/gh-workflow-dispatch.sh (REST, повтор при 5xx; #4476), ошибка идёт в лог марафона.
@@ -99,6 +100,11 @@ fi
 
 RUN_TS="$(date -u +%Y%m%d_%H%M%S)"
 REPORT="${REPORT:-$ROOT/tests/e2e/_artifacts/night_${RUN_TS}}"
+# #5077: id серии. Харнесс пишет marker-файл на машине прогона (249) и по его
+# mtime решает, удалять ли e2e-БД при снятии режима. Раннер и харнесс на разных
+# машинах, поэтому раннер передаёт только id, а не путь к файлу. Пустой id —
+# прогон без серии, и снятие режима e2e-БД удалит (одиночный прогон каст не держит).
+E2E_SERIES_ID="${E2E_SERIES_ID:-night_${RUN_TS}}"
 mkdir -p "$REPORT"
 SUMMARY="$REPORT/summary.tsv"
 # #3989: recovered — шагов, прошедших после восстановления харнессом (не чистый PASS); act_recover — что харнесс
@@ -136,19 +142,24 @@ try:
 except Exception:
     pass
 manifest, flt, root, start, assumed = sys.argv[1:6]
-acts = json.load(open(manifest, encoding="utf-8"))["acts"]
+all_acts = json.load(open(manifest, encoding="utf-8"))["acts"]
+acts = all_acts
 if flt.strip():
     want = {x for x in flt.replace(" ", "").split(",") if x}
-    acts = [a for a in acts if str(a["act"]) in want]
+    acts = [a for a in all_acts if str(a["act"]) in want]
 # START_FROM_ACT (#4476): акты до N пропускаем, метки их шагов отдаём строкой #PRIOR для prior_steps (поле requires).
+# Пропущены ВСЕ акты манифеста до N, а не только те, что оставил ACTS: «ACTS=8,9 START_FROM_ACT=8» - серия с акта 8,
+# фактов актов 1-7 в стёртой e2e-БД нет. 12.12.2026 (run 48978124010) n908 «рецепт борща с учётом памяти» сыгран без
+# факта акта 2 и покраснел: фильтр ACTS применялся раньше, пропущенных выходило ноль, prior_steps - пуст.
 skipped = []
 if start.strip():
     ids = [str(a["act"]) for a in acts]
     if start.strip() not in ids:
         print("#ERR\tSTART_FROM_ACT=%s нет среди актов плана %s" % (start.strip(), ",".join(ids)))
         sys.exit(0)
-    cut = ids.index(start.strip())
-    skipped, acts = acts[:cut], acts[cut:]
+    acts = acts[ids.index(start.strip()):]
+    all_ids = [str(a["act"]) for a in all_acts]
+    skipped = all_acts[:all_ids.index(start.strip())]
 prior = []
 for a in skipped:
     with open(os.path.join(root, a["scenario_file"]), encoding="utf-8") as fh:
@@ -344,7 +355,7 @@ while IFS=$'\t' read -r a_n a_title a_stab a_steps a_scn a_acc a_phase a_hold; d
             scenario_file="$a_scn" \
             acceptance_file="$a_acc" \
             triggered_by_script="run_night_marathon.sh" \
-            triggered_by_reason="night marathon act $a_n: $a_title" \
+            triggered_by_reason="night marathon act $a_n: $a_title${E2E_SERIES_ID:+ series=$E2E_SERIES_ID}" \
             ${PRIOR_STEPS:+prior_steps="$PRIOR_STEPS"} \
             ${TTS_PROVIDER:+tts_provider="$TTS_PROVIDER"} \
             ${HOLD_VALUES[@]+"${HOLD_VALUES[@]}"} \
@@ -428,24 +439,29 @@ while IFS=$'\t' read -r a_n a_title a_stab a_steps a_scn a_acc a_phase a_hold; d
     # Акты 1-2 — фундамент: без wake-word и без профилей голосов остальное
     # утонет в no_accept и диагностической ценности не даст.
     #
-    # Но красный красному рознь, и различать их обязательно. Харнесс сам
-    # печатает причину отказа отдельным маркером:
-    #   E2E_NO_REACTION / E2E_INFRA_FAIL — робот не отвечает или упал синтез.
-    #     Дальше идти бессмысленно: следующие девять актов дадут девять
-    #     страниц no_accept и ни одного факта.
-    #   E2E_FEATURE_FAIL — робот ответил, но не выполнил ассерт. Это НАХОДКА,
-    #     ради которой марафон и запускают, и она не мешает актам 2-10:
-    #     wake-word жив, значит остальное диагностично.
-    # Первый прогон акта 1 (run 34408526453) прошёл 9 шагов из 10 и упал
-    # ровно на фиче — останавливать там марафон было бы ошибкой.
+    # Но красный красному рознь, и различать их обязательно. Решение принимает
+    # marathon_foundation_decision (scripts/e2e/marathon_markers.sh) по маркеру
+    # харнесса, а не по отсутствию стоп-маркера:
+    #   continue — настоящий E2E_FEATURE_FAIL: робот ответил, ассерт не
+    #     выполнен. Это НАХОДКА, ради которой марафон и запускают, и она не
+    #     мешает актам 2-10: wake-word жив, значит остальное диагностично.
+    #     Первый прогон акта 1 (run 34408526453) прошёл 9 шагов из 10 и упал
+    #     ровно на фиче — останавливать там марафон было бы ошибкой.
+    #   stop — всё остальное: E2E_NO_REACTION, E2E_INFRA_FAIL, E2E_STAND_FAIL,
+    #     E2E_FATAL и провал без единого маркера вердикта (харнесс упал раньше
+    #     вердикта, «E2E verdict missing»). Дальше идти бессмысленно: следующие
+    #     девять актов дадут девять страниц no_accept и ни одного факта.
+    # До #5076 ветка else была безусловной и печатала «красный по фиче» даже
+    # когда маркера E2E_FEATURE_FAIL в логе не было (run 44973642247).
     if [ "$STOP_ON_FOUNDATION_FAIL" = "1" ] && [ "$conclusion" != "success" ] \
        && { [ "$a_n" = "1" ] || [ "$a_n" = "2" ]; }; then
-        if marathon_has_marker "$act_log" 'E2E_NO_REACTION|E2E_INFRA_FAIL|E2E_STAND_FAIL'; then
-            log "❌ фундаментальный акт $a_n не отвечает (no_reaction/infra/stand) — останавливаю марафон"
+        if [ "$(marathon_foundation_decision "$act_log")" = "continue" ]; then
+            log "⚠️ акт $a_n красный по фиче (E2E_FEATURE_FAIL) — это находка, продолжаю марафон"
+        else
+            log "❌ фундаментальный акт $a_n не отвечает (no_reaction/infra/stand/fatal/нет вердикта) — останавливаю марафон"
             log "   (STOP_ON_FOUNDATION_FAIL=0 чтобы продолжать вопреки)"
             break
         fi
-        log "⚠️ акт $a_n красный по фиче (E2E_FEATURE_FAIL) — это находка, продолжаю марафон"
     fi
 done <<< "$plan"
 

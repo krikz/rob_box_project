@@ -20,14 +20,18 @@ from itertools import groupby
 from types import MappingProxyType
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
+from rob_box_dialog import alone
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.session import SessionSnapshot
 from rob_box_dialog.words import (STOP_CLEAR, STOP_DISPUTED, clauses, has_form, has_word, music_off_rest,
-                                  name_tokens, speech_manner, stop_command, strip_wake_word, without_forms)
+                                  name_tokens, silence_noun_asked, speech_manner, stop_command, strip_wake_word,
+                                  without_forms)
 
 _TOKEN = re.compile(r"\w+")
 #: ``(voice_id, display_name, *алиасы)`` голосов активного провайдера (реестр ``tts_voice_registry.named_voices_for`` -
 #: у вызывающего): русское название и каждый кириллический алиас голоса (``VOICE_ALIASES``) - отдельными элементами.
+#: Следом - голоса остальных провайдеров, id ссылкой ``провайдер:id`` (``knowledge.VOICE_ELSEWHERE_SEP``,
+#: ``named_voices_elsewhere``): их читает второй круг ``_voice``, когда у звучащего провайдера такого голоса нет.
 Voices = Sequence[Tuple[str, ...]]
 #: Шаг голоса: ``(тул, действие)`` — ключ ``knowledge.VOICE_STEP.requests``.
 Step = Tuple[str, str]
@@ -35,6 +39,10 @@ Step = Tuple[str, str]
 _STEP_FILLER = frozenset(w.replace("ё", "е") for w in (*kn.GRAMMAR_FILLER, *kn.STOP_LEAD_WORDS, *kn.VOICE_STEP.filler))
 #: Основы громкости Tier-1 (все намерения): такое слово после «наоборот» или «как» — не пересказ шага голоса.
 _VOLUME_WORDS: Tuple[str, ...] = tuple(stem for stems in kn.VOLUME_STEMS.values() for stem in stems)
+#: Основы образов шага («диктор»): до «как» они не слово таблицы. Голое «диктор» просьбой не бывает.
+_LIKENESS_STEMS = frozenset(stem for stems in kn.VOICE_STEP.likeness.values() for stem in stems)
+#: Метка рестарта: образ после чужого слова сам просьба о речи. ``manner`` несёт её до слова образа и гаснет.
+_RESTARTED = ("", "")
 
 
 @dataclass(frozen=True)
@@ -55,8 +63,8 @@ def match(text: str, snapshot: SessionSnapshot, voices: Voices = ()) -> Optional
     """Tier-1 команда во фразе (вейк уже снят или ещё стоит — без разницы) или ``None``."""
     silenced = snapshot.top("Silence") is not None
     body = strip_wake_word(text or "", snapshot.wake_words)
-    for rule in (_voice_step, _stop, _music_off, _new_session, _unsilence, _volume, _voice, _prosody, _answer, _show_queue,
-                 _repeat):
+    for rule in (_voice_step, _stop, _music_off, _new_session, _unsilence, _alone, _volume, _voice, _prosody, _answer,
+                 _show_queue, _repeat):
         command = rule((text or "") if rule is _stop else body, snapshot, voices)
         if command is not None and not (silenced and kn.TIER1_KINDS[command.kind]):
             return command
@@ -104,14 +112,55 @@ def _voice_step(text: str, _snapshot: SessionSnapshot, _voices: Voices) -> Optio
     знаки (:func:`~rob_box_dialog.words.clauses`); первая часть покрыта таблицей ЦЕЛИКОМ, непокрытая часть после
     границы — новая просьба (``rest``: «говори басом и расскажи сказку»). Без речевого глагола или манеры («быстрее»
     под музыку — темп трека), с отрицанием («не говори быстрее»), без шага («говори как пират») и при двух действиях
-    одного тула («быстрее и медленнее») — не Tier-1."""
+    одного тула («быстрее и медленнее») — не Tier-1. Чужое слово до «как» с образом из ``VOICE_STEP.likeness``
+    («галибаса как диктор», #4984) шаг не отменяет: :func:`_likeness_restart`."""
     parse, parts = _StepParse(), clauses(text, kn.VOICE_STEP.joins)
     for n, part in enumerate(parts):
         parsed = _step_part(tuple(word for word, _, _ in part), replace(parse, simile=False))
         if parsed is None:
-            return _step_command(parse, text[part[0][1]:]) if n else None
+            restarted = _likeness_restart(part, parse) if not n else None
+            if restarted is None:
+                return _step_command(parse, text[part[0][1]:]) if n else None
+            parse = restarted
+            continue
         parse = parsed
     return _step_command(parse, "")
+
+
+def _likeness_restart(part: Sequence[Tuple[str, int, int]], parse: _StepParse) -> Optional[_StepParse]:
+    """Чужое слово до «как» с образом ``VOICE_STEP.likeness`` шаг не отменяет.
+
+    «галибаса как диктор в старом кино» (#4984: канал склеил «говори басом») разбирается с образа, и образ сам
+    становится просьбой о речи. Слово таблицы («скажи как диктор», «не как диктор») образ не перебивает: голый
+    «как диктор» шагом не становится. Часть после союза остаётся новой просьбой.
+    """
+    words = tuple(word for word, _, _ in part)
+    at = _likeness_at(words)
+    if at is None or _known_before(words, at):
+        return None
+    owned = replace(parse, simile=False, owned=True, manner=_RESTARTED)
+    return _step_part(words[at:], owned)
+
+
+def _likeness_at(words: Sequence[str]) -> Optional[int]:
+    """Индекс «как», за которым сразу образ ``VOICE_STEP.likeness``; нет такого — ``None``."""
+    return next((i for i, word in enumerate(words)
+                 if word in kn.VOICE_STEP.simile and _request(_after(words, i), kn.VOICE_STEP.likeness)), None)
+
+
+def _after(words: Sequence[str], at: int) -> str:
+    """Слово сразу за индексом; за концом части — пусто."""
+    return words[at + 1] if at + 1 < len(words) else ""
+
+
+def _known_before(words: Sequence[str], at: int) -> bool:
+    """До «как» стоит слово таблиц диалога или просьба шага — тогда образ чужое слово не перебивает.
+
+    Сам «как» и основа образа не в счёт: «диктор» до «как» просьбой не бывает. «скажи» — слово таблицы,
+    «галибаса» — нет.
+    """
+    known = kn.dialog_words() - _LIKENESS_STEMS
+    return any(word in known or _request(word) for word in words[:at] if word not in kn.VOICE_STEP.simile)
 
 
 def _step_command(parse: _StepParse, rest: str) -> Optional[Tier1Command]:
@@ -148,7 +197,9 @@ def _retold(word: str, parse: _StepParse) -> Optional[_StepParse]:
     if _claimed_elsewhere(word):
         return None
     if parse.simile:
-        return _with(replace(parse, inverse=False), _request(word) or _request(word, kn.VOICE_STEP.likeness))
+        step = _request(word) or _request(word, kn.VOICE_STEP.likeness)
+        owned = parse.owned or (step is not None and parse.manner == _RESTARTED)
+        return _with(replace(parse, inverse=False, owned=owned, manner=None), step)
     if word in _STEP_FILLER:
         return parse
     return _with(replace(parse, inverse=False), _request(word))
@@ -182,23 +233,43 @@ def _with(parse: _StepParse, step: Optional[Step]) -> _StepParse:
     return parse if step is None or step in parse.steps else replace(parse, steps=parse.steps + (step,))
 
 
+def _silence_noun(text: str, snapshot: SessionSnapshot) -> Optional[Tier1Command]:
+    """«Робот, тишина» (#5115): существительное из ``SILENCE_NOUN_FORMS`` — та же дверь, что «молчи».
+
+    Предикат один (``words.silence_noun_asked``): вейк и пунктуация сняты, упоминание («расскажи стих про тишину»,
+    «что такое тишина») — не тишина. При играющей музыке — ``stop_all``, не сцена Silence: сцена тишины плеер не
+    гасит (``interrupt.stops_music`` для ``silence`` ложен), а «тишина» при музыке должна её остановить. Сцена
+    Silence уже стоит — повтор «тишина» её не трогает (искажённый вейк «работа тишина» тишину не снимает, #3974).
+    """
+    if snapshot.top("Silence") is not None or not silence_noun_asked(text, snapshot.wake_words):
+        return None
+    if snapshot.music_playing:
+        return Tier1Command("stop_all")
+    return Tier1Command("silence")
+
+
 def _stop(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
-    """Ясный стоп: тишина (в серии стоп-слов есть основа ``SILENCE_WORDS`` — «замолчи», «помолчи») или ``stop_all``
-    (остановить текущие звуки, режим тишины НЕ включается: «хватит», «стоп»; решение Шифу 22.10); после
-    стопа ещё команда — ``stop_all`` + ``rest`` (тишина такую команду бы заглушила). Спорный — тот же вид с
-    ``disputed``.
+    """Ясный стоп: тишина (в серии стоп-слов есть основа ``SILENCE_WORDS`` — «замолчи», «помолчи» —
+    или точная форма ``SILENCE_EXACT_FORMS`` — «молчи», «молчите», #5108; существительное «тишина»/«тишину» —
+    ``words.silence_noun_asked``, #5115) или ``stop_all`` (остановить текущие звуки, режим тишины НЕ включается:
+    «хватит», «стоп»; решение Шифу 22.10); после стопа ещё команда — ``stop_all`` + ``rest`` (тишина такую команду
+    бы заглушила). Спорный — тот же вид с ``disputed``.
 
     Охват (``words.stop_scope``): названа речь («хватит читать/говорить/петь», «…а музыку оставь») —
     ``stop_speech`` (``args.keep_music``): речь и выступление гаснут, плеер музыки и движение — нет. Названа музыка
     («хватит музыки») или ничего («хватит», «стоп») — ``stop_all``, как было (В20). Во фразе есть «стой» (политика
     ``halt`` — стоп и движения) — тоже ``stop_all``, даже при названной речи. Оговорка «музыку оставь» без названной
-    речи («стой, а музыку оставь», «хватит, бит не трогай») — ``stop_all``/``silence`` с ``args.keep_music``: гаснет всё,
-    кроме музыки (движение — тоже). Покрытая охватом часть в ``rest`` не попадает."""
+    речи («стой, а музыку оставь», «хватит, бит не трогай») — ``stop_all``/``silence`` с ``keep_music``: гаснет всё,
+    кроме музыки (движение — тоже). Покрытая охватом часть в ``rest`` не попадает. Существительного «тишина» в
+    ``STOP_WORDS`` нет: ``stop_command`` даёт ``STOP_NONE``, и без отдельной ветки ``_stop`` возвращал ``None`` до
+    проверки тишины (#5115). Ветку глаголов («молчи», «замолчи», «хватит») эта проверка не трогает.
+    """
     call = stop_command(text, snapshot.wake_words)
     if call.verdict not in (STOP_CLEAR, STOP_DISPUTED):
-        return None
+        return _silence_noun(text, snapshot)
     scope = call.scope
-    silence = not call.rest and not scope.music and any(_starts(word, kn.SILENCE_WORDS) for word in call.words)
+    silence = not call.rest and not scope.music and any(
+        _starts(word, kn.SILENCE_WORDS) or word in kn.SILENCE_EXACT_FORMS for word in call.words)
     disputed = call.verdict == STOP_DISPUTED
     halt = has_form(text, kn.TIER1_POLICY["halt"].words)
     if not silence and scope.speech and not scope.music and not halt:
@@ -220,6 +291,13 @@ def _music_off(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optiona
 def _new_session(text: str, _snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
     low = text.lower()
     return Tier1Command("new_session") if any(p in low for p in kn.NEW_SESSION_PHRASES) else None
+
+
+def _alone(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
+    """«мы наедине» - вход в режим без слова вызова, «мы не одни» - выход (только в режиме): фраза целиком
+    (:func:`rob_box_dialog.alone.command`, rob_box_project#5972). Чей агент режим знает - решает его грамматика."""
+    kind = alone.command(text, snapshot)
+    return Tier1Command(kind) if kind else None
 
 
 def _unsilence(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
@@ -290,10 +368,22 @@ def _volume_word(word: str) -> bool:
                 or any(_starts(word, stems) for stems in kn.VOLUME_CHANNEL_STEMS.values()))
 
 
+def voice_ref(voice_id: str) -> Tuple[str, str]:
+    """``(провайдер, id)`` записи реестра: голос другого провайдера записан ссылкой ``провайдер:id``
+    (``knowledge.VOICE_ELSEWHERE_SEP``); у голоса звучащего провайдера провайдер пуст."""
+    provider, sep, bare = voice_id.partition(kn.VOICE_ELSEWHERE_SEP)
+    return (provider, bare) if sep else ("", voice_id)
+
+
+def own_voices(voices: Voices) -> List[Tuple[str, ...]]:
+    """Записи реестра о голосах звучащего провайдера (без ссылок на голоса остальных)."""
+    return [entry for entry in voices if not voice_ref(entry[0])[0]]
+
+
 def _voice_tokens(voice_id: str, names: Sequence[str]) -> List[str]:
     """Слова-имена голоса: слова ``names`` (русское название, при втором круге - и алиасы) и хвост id по границам
-    регистра («English_WiseScholar» → «wise», «scholar»)."""
-    split = re.sub(r"([a-z])([A-Z])", r"\1 \2", voice_id.split("_", 1)[-1])
+    регистра («English_WiseScholar» → «wise», «scholar»); провайдер ссылки ``провайдер:id`` именем не считается."""
+    split = re.sub(r"([a-z])([A-Z])", r"\1 \2", voice_ref(voice_id)[1].split("_", 1)[-1])
     return _words(f"{' '.join(names)} {split}")
 
 
@@ -316,24 +406,109 @@ def _is_default_voice(names: Sequence[str]) -> bool:
     return marked and all(_starts(w, kn.VOICE_DEFAULT_STEMS) or w in kn.VOICE_DEFAULT_FILLER for w in names)
 
 
+def _named_whole(names: Sequence[str], voices: Voices, hits: Sequence[str]) -> List[str]:
+    """Из найденных голосов - те, чьё название сказано ЦЕЛИКОМ: у каждого слова названия есть слово фразы с теми же
+    первыми ``VOICE_STEM_LEN`` буквами. «Химера» - это «Химера», а не «Химера детская» или «Химера женская» (#5492:
+    «говори химерой» - мужской); «включи голос весёлый» при «Весёлом парне» и «Весёлой девушке» не называет никого."""
+    n = kn.VOICE_STEM_LEN
+
+    def whole(display: str) -> bool:
+        tokens = _words(display)
+        return bool(tokens) and all(any(len(w) >= n and t[:n] == w[:n] for w in names) for t in tokens)
+
+    return [vid for vid, display, *_ in voices if vid in hits and whole(display)]
+
+
 def _voice(text: str, _snapshot: SessionSnapshot, voices: Voices) -> Optional[Tier1Command]:
     """«включи голос надёжного мужика» → ``set_voice{voice}``: каждое слово вне служебных совпадает (первые
     ``VOICE_STEM_LEN`` букв) со словом ОДНОГО голоса реестра; не нашлось или двое — не Tier-1 (решает LLM).
+    Слово «голос*» обязательно; движок с собственным именем зовут и без него (``knowledge.VOICE_ENGINE_STEMS``:
+    «говори химерой детским», «включи химеру», #5492) - остальное в реплике те же служебные слова и имя голоса.
 
-    Круги: сначала имена голоса как до алиасов (русское название и хвост id) - нашёлся хоть один голос,
+    Круги имён: сначала имена голоса как до алиасов (русское название и хвост id) - нашёлся хоть один голос,
     решает этот круг, даже если голосов несколько (двое - не Tier-1); алиасы (``VOICE_ALIASES``: «джовиалмен»)
     читаются, только когда без них не нашёлся никто. Так слово алиаса не уводит от голоса, к которому слово вело
-    раньше: «гёрл» (``Whispering_girl``) и «героиня» (``Russian_BrightHeroine``) делят три первые буквы."""
+    раньше: «гёрл» (``Whispering_girl``) и «героиня» (``Russian_BrightHeroine``) делят три первые буквы.
+    Из нескольких найденных решает тот единственный, чьё название сказано целиком (:func:`_named_whole`).
+
+    Круги провайдеров: сначала голоса звучащего провайдера - нашёлся хоть один, решает он (как было); нет ни одного -
+    голоса остальных (:func:`voice_ref`), исход ``set_voice{voice, provider}``: «говори голосом Алёны» при звучащем
+    MiniMax - Яндекс, а не выбор модели (марафон n403: «LLM путает алену-яндекс и minimax-голоса»).
+
+    Что STT делает с фразой (на слух 12.12.2026, запуск 48919978784): «говори химерой» пришло как «с говори химера»,
+    «говори химерой детским» - как «говорит химеры детским». Слово из одной буквы («с», «я», «в») именем голоса не
+    бывает и фразу не ломает; рядом с именем движка глагол просьбы читается по основе
+    (``knowledge.VOICE_ENGINE_FILLER_STEMS``: «говорит», «включить»). «Не» - две буквы: «не говори химерой» не Tier-1.
+    «Выключи химеру», пока она звучит, - обычный голос (:func:`_engine_off`). «Говори нормальным мужиком» - тоже
+    обычный голос, слова «голос» в ней нет (:func:`_plain_voice`)."""
     words = _words(text)
-    if not any(w.startswith(kn.VOICE_NOUN_STEM) for w in words):
+    engine = any(_starts(w, kn.VOICE_ENGINE_STEMS) for w in words)
+    plain = _plain_voice(words)
+    if not (engine or plain or any(w.startswith(kn.VOICE_NOUN_STEM) for w in words)):
         return None
-    names = [w for w in words if not (w.startswith(kn.VOICE_NOUN_STEM) or w in kn.VOICE_FILLER)]
+    names = _voice_names(words, engine, plain)
     if not names:
         return None
-    if _is_default_voice(names):
+    if _is_default_voice(names) or _engine_off(names, voices):
         return Tier1Command("set_voice", MappingProxyType({"voice": kn.VOICE_DEFAULT_ARG}))
-    hits = _voice_hits(names, voices, aliased=False) or _voice_hits(names, voices, aliased=True)
-    return Tier1Command("set_voice", MappingProxyType({"voice": hits[0]})) if len(hits) == 1 else None
+    named = _named_voice(names, voices)
+    return _set_voice(named) if named else None
+
+
+def _voice_names(words: Sequence[str], engine: bool, plain: bool) -> List[str]:
+    """Слова фразы, которые могут называть голос: без «голос*», служебных (``VOICE_FILLER``) и однобуквенных; рядом с
+    именем движка - без глаголов просьбы по основе (``VOICE_ENGINE_FILLER_STEMS``); в просьбе «говори нормальным
+    мужиком» (:func:`_plain_voice`) - без речевого глагола и слова «кем»."""
+    def service(word: str) -> bool:
+        if word.startswith(kn.VOICE_NOUN_STEM) or word in kn.VOICE_FILLER or len(word) == 1:
+            return True
+        if engine and _starts(word, kn.VOICE_ENGINE_FILLER_STEMS):
+            return True
+        return plain and (word in kn.VOICE_PLAIN_FORMS or _starts(word, kn.VOICE_PLAIN_VERB_STEMS))
+
+    return [word for word in words if not service(word)]
+
+
+def _plain_voice(words: Sequence[str]) -> bool:
+    """«говори нормальным мужиком» — просьба об обычном голосе без слова «голос» (#5492, слово Шифу 12.12):
+    речевой глагол по основе (``VOICE_PLAIN_VERB_STEMS``), признак «обычного» (``VOICE_DEFAULT_STEMS``) и «кем»
+    говорить в творительном падеже (``VOICE_PLAIN_FORMS``). «Говори с нормальным мужиком» — разговор с человеком
+    (``VOICE_PLAIN_NOT_WITH``), «говори нормально» — темп и тон (``prosody_normal``): слова «кем» в них нет.
+    Остальное решает :func:`_voice` как обычно: кроме служебных слов во фразе только признак «обычного»."""
+    return (any(_starts(w, kn.VOICE_PLAIN_VERB_STEMS) for w in words)
+            and any(_starts(w, kn.VOICE_DEFAULT_STEMS) for w in words)
+            and any(w in kn.VOICE_PLAIN_FORMS for w in words)
+            and not set(words) & set(kn.VOICE_PLAIN_NOT_WITH))
+
+
+def _engine_off(names: Sequence[str], voices: Voices) -> bool:
+    """«выключи химеру», «убери химеру»: во фразе только глагол выключения (``VOICE_ENGINE_OFF_STEMS``) и имя движка
+    (``VOICE_ENGINE_STEMS``), и этот движок сейчас звучит - его голоса в реестре свои (:func:`own_voices`). Не
+    звучит - выключать нечего: не Tier-1, отвечает модель."""
+    off = any(_starts(w, kn.VOICE_ENGINE_OFF_STEMS) for w in names)
+    engine = any(_starts(w, kn.VOICE_ENGINE_STEMS) for w in names)
+    if not (off and engine and all(_starts(w, kn.VOICE_ENGINE_OFF_STEMS + kn.VOICE_ENGINE_STEMS) for w in names)):
+        return False
+    sounding = (token for _vid, display, *_ in own_voices(voices) for token in _words(display))
+    return any(_starts(token, kn.VOICE_ENGINE_STEMS) for token in sounding)
+
+
+def _named_voice(names: Sequence[str], voices: Voices) -> str:
+    """id записи реестра, которую называют слова фразы, или ``""`` (никого или не одного): круги провайдеров и имён
+    из :func:`_voice`. Нашёлся голос у звучащего провайдера - второй круг (остальные провайдеры) не читается."""
+    own = own_voices(voices)
+    for pool in (own, [entry for entry in voices if entry not in own]):
+        hits = _voice_hits(names, pool, aliased=False) or _voice_hits(names, pool, aliased=True)
+        if hits:
+            chosen = hits if len(hits) == 1 else _named_whole(names, pool, hits)
+            return chosen[0] if len(chosen) == 1 else ""
+    return ""
+
+
+def _set_voice(voice_id: str) -> Tier1Command:
+    """Команда смены голоса по записи реестра: голос другого провайдера несёт и провайдера."""
+    provider, voice = voice_ref(voice_id)
+    return Tier1Command("set_voice", MappingProxyType({"voice": voice, **({"provider": provider} if provider else {})}))
 
 
 def _prosody_word(word: str) -> bool:

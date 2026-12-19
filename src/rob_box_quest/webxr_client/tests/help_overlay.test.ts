@@ -21,6 +21,22 @@ describe("createHelpOverlay", () => {
     vi.useRealTimers();
   });
 
+  it("opens on the physical H in Russian without stealing Ctrl+H or repeating", () => {
+    const press = (mods: KeyboardEventInit) =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "р", code: "KeyH", ...mods }));
+    press({ ctrlKey: true });
+    expect(help.isVisible).toBe(false);
+    press({});
+    press({ repeat: true });
+    expect(help.isVisible).toBe(true);
+  });
+
+  it("shows which grip talks to the robot and which transmits directly", () => {
+    const grip = (key: string) => DEFAULT_HOTKEYS.find((h) => h.key === key)?.description;
+    expect(grip("L grip")).toContain("голос робота");
+    expect(grip("R grip")).toContain("рация");
+  });
+
   it("starts hidden", () => {
     expect(help.isVisible).toBe(false);
     const root = parent.querySelector("[data-help-overlay]") as HTMLElement;
@@ -51,9 +67,11 @@ describe("createHelpOverlay", () => {
     expect(labels).toContain("Global");
   });
 
-  it("lists every desktop hotkey bound in main.ts (nav G / Shift+G, streams P), no duplicate keys", () => {
+  it("lists every desktop hotkey bound in main.ts (nav G / Shift+G, streams P, floor plan K), no duplicate keys", () => {
     const desktop = DEFAULT_HOTKEYS.filter((h) => h.category === "Desktop").map((h) => h.key);
-    for (const k of ["G", "Shift + G", "P", "M", "R", "V", "E"]) expect(desktop).toContain(k);
+    for (const k of ["G", "Shift + G", "P", "K", "R", "V", "E"]) expect(desktop).toContain(k);
+    // M показывала пульт «РЕЖИМЫ» — пульта больше нет (#5844), клавиша свободна.
+    expect(desktop).not.toContain("M");
     const all = DEFAULT_HOTKEYS.map((h) => `${h.category}:${h.key}`);
     expect(new Set(all).size).toBe(all.length);
     const xr = DEFAULT_HOTKEYS.filter((h) => h.category === "WebXR").map((h) => h.key);

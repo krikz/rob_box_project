@@ -45,11 +45,23 @@ under the bangs:
 
 Usage
 -----
+    bash scripts/testing/install_dialog_core.sh       # the pinned dialog core (in a venv locally)
     python tools/gen_bridge_protocol_ts.py            # rewrite the file
     python tools/gen_bridge_protocol_ts.py --check    # exit 1 if stale
+    python tools/gen_bridge_protocol_ts.py --catalog <core checkout>/src/rob_box_core/rob_box_core/bridge_protocol.py
 
 CI uses ``--check`` (see ``.github/workflows/G-Bridge-Protocol-Drift.yml``)
 to fail the build when the catalog and the committed TS mirror disagree.
+
+Где каталог (#4932, ADR-0167)
+-----------------------------
+Робот говорит с ядром диалога из пакета ``rob-box-dialog-core`` по тегу из
+``docker/sound/voice_assistant/Dockerfile``, поэтому каталог берётся из
+установленного пакета этой версии, а не из копии ``src/rob_box_core`` в
+монорепо: версия пакета обязана совпадать с пином, иначе генератор
+отказывается (код 2) и говорит, что поставить. ``--catalog`` — файл каталога
+из чекаута ядра до тега (сверки с пином нет); CI его не передаёт. Смена пина
+в Dockerfile запускает сверку: зеркало перегенерируют в том же PR.
 
 Why we hand-roll this and don't use ``json-schema-to-typescript``
 ---------------------------------------------------------------
@@ -70,13 +82,17 @@ import re
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-CATALOG_FILE = REPO_ROOT / "src" / "rob_box_core" / "rob_box_core" / "bridge_protocol.py"
+# Пин ядра диалога: тег пакета, на котором стоит голос робота (образ voice-assistant).
+CORE_PIN_DOCKERFILE = REPO_ROOT / "docker" / "sound" / "voice_assistant" / "Dockerfile"
+CORE_DISTRIBUTION = "rob-box-dialog-core"
+CATALOG_IN_PACKAGE = "rob_box_core/bridge_protocol.py"
 ROBOT_VOICE_PRESETS = REPO_ROOT / "docker" / "sound" / "config" / "voice_presets.yaml"
 OUT_FILE = (
     REPO_ROOT
     / "src" / "rob_box_quest" / "webxr_client" / "src" / "wire"
     / "protocol_generated.ts"
 )
+INSTALL_HINT = "поставьте ядро по пину: bash scripts/testing/install_dialog_core.sh (локально — в venv)"
 
 
 # ---------------------------------------------------------------------------
@@ -84,13 +100,46 @@ OUT_FILE = (
 # ---------------------------------------------------------------------------
 
 
-def _load_catalog_module():
+class CatalogNotFound(RuntimeError):
+    """Каталога версии пина нет: пакет ядра не установлен, не той версии или без файла каталога."""
+
+
+def core_pin(dockerfile: pathlib.Path = CORE_PIN_DOCKERFILE) -> str:
+    """Тег ядра из Dockerfile голоса (``rob_box_dialog_core@vX.Y.Z``) — та же строка, что у install_dialog_core.sh."""
+    match = re.search(r"rob_box_dialog_core@([A-Za-z0-9._-]+)", dockerfile.read_text(encoding="utf-8"))
+    if match is None:
+        raise CatalogNotFound(f"пин rob_box_dialog_core@ не найден в {dockerfile}")
+    return match.group(1)
+
+
+def installed_catalog_file(pin: str | None = None) -> pathlib.Path:
+    """Файл каталога из установленного пакета ядра; версия пакета обязана быть пином.
+
+    Файл ищется в самом пакете (``Distribution.locate_file``), а не через ``sys.path``: копия ``src/rob_box_core``
+    или старая colcon-сборка ядра впереди пути не подменят каталог пина.
+    """
+    from importlib import metadata
+
+    expected = pin if pin is not None else core_pin()
+    try:
+        distribution = metadata.distribution(CORE_DISTRIBUTION)
+    except metadata.PackageNotFoundError as exc:
+        raise CatalogNotFound(f"пакет {CORE_DISTRIBUTION} не установлен — {INSTALL_HINT}") from exc
+    if f"v{distribution.version}" != expected:
+        raise CatalogNotFound(
+            f"стоит {CORE_DISTRIBUTION} {distribution.version}, а пин Dockerfile — {expected}; {INSTALL_HINT}"
+        )
+    catalog_file = pathlib.Path(str(distribution.locate_file(CATALOG_IN_PACKAGE)))
+    if not catalog_file.is_file():
+        raise CatalogNotFound(f"в пакете {CORE_DISTRIBUTION} {distribution.version} нет {CATALOG_IN_PACKAGE}")
+    return catalog_file
+
+
+def _load_catalog_module(catalog_file: pathlib.Path):
     """Import the catalog module without triggering ``__init__.py`` side-effects.
 
-    The catalog is a pure data module (no ROS2, no aiohttp), so this is the
-    only place we pull in ``rob_box_core``. Running it on a CI box without
-    a ROS2 toolchain works because ``rob_box_core/setup.py`` has no
-    non-stdlib install_requires.
+    The catalog is a pure data module (no ROS2, no aiohttp, stdlib only), so it is loaded straight from its file:
+    ``rob_box_core/__init__.py`` of the package (and its imports) never runs.
     """
     import importlib.util
     import os
@@ -99,10 +148,10 @@ def _load_catalog_module():
     # VOICE_PRESETS / VOICE_LANGUAGES вышли бы пустыми. Env, если задан, побеждает (как у хостов).
     os.environ.setdefault("ROB_BOX_VOICE_PRESETS_YAML", str(ROBOT_VOICE_PRESETS))
     spec = importlib.util.spec_from_file_location(
-        "rob_box_core.bridge_protocol", str(CATALOG_FILE)
+        "rob_box_core.bridge_protocol", str(catalog_file)
     )
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load catalog from {CATALOG_FILE}")
+        raise RuntimeError(f"cannot load catalog from {catalog_file}")
     module = importlib.util.module_from_spec(spec)
     # Bridge-protocol declares its classes under a submodule of
     # ``rob_box_core``; registering parents avoids
@@ -227,9 +276,11 @@ HEADER = """\
 // ⚠️  GENERATED FILE — DO NOT EDIT BY HAND.
 //
 // Source of truth:
-//   src/rob_box_core/rob_box_core/bridge_protocol.py
+//   rob_box_core.bridge_protocol of the dialog core package
+//   (rob-box-dialog-core, pinned in docker/sound/voice_assistant/Dockerfile)
 //
 // Regenerate with:
+//   bash scripts/testing/install_dialog_core.sh  # the pinned core
 //   python tools/gen_bridge_protocol_ts.py
 //
 // Detect drift in CI with:
@@ -238,7 +289,8 @@ HEADER = """\
 //
 // Hand-written parts of ``messages.ts`` import from this file; this file
 // must NEVER be edited to fix a server contract bug — instead fix the
-// catalog and re-run the generator (ADR-0080 §2.2).
+// catalog in the core, tag it, bump the pin and re-run the generator
+// (ADR-0080 §2.2, #4932).
 """
 
 
@@ -318,7 +370,7 @@ def generate(catalog) -> str:
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "--check",
@@ -332,9 +384,21 @@ def main() -> int:
         default=OUT_FILE,
         help=f"Output path (default: {OUT_FILE.relative_to(REPO_ROOT)}).",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--catalog",
+        type=pathlib.Path,
+        default=None,
+        help="bridge_protocol.py из чекаута ядра до тега: без сверки с пином. По умолчанию — каталог"
+             f" установленного пакета {CORE_DISTRIBUTION} версии пина.",
+    )
+    args = parser.parse_args(argv)
 
-    catalog = _load_catalog_module()
+    try:
+        catalog_file = args.catalog if args.catalog is not None else installed_catalog_file()
+    except CatalogNotFound as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
+    catalog = _load_catalog_module(catalog_file)
     rendered = generate(catalog)
 
     if args.check:
@@ -346,7 +410,7 @@ def main() -> int:
         if on_disk != rendered:
             print(
                 "FAIL: bridge-protocol TS mirror is stale vs the catalog.\n"
-                f"  catalog : {CATALOG_FILE.relative_to(REPO_ROOT)}\n"
+                f"  catalog : {catalog_file}\n"
                 f"  mirror  : {args.out.relative_to(REPO_ROOT)}\n"
                 "Fix : run `python tools/gen_bridge_protocol_ts.py` and commit the diff.",
                 file=sys.stderr,
@@ -361,11 +425,12 @@ def main() -> int:
             ))[:60]
             print("\n".join(diff), file=sys.stderr)
             return 1
-        print("OK: protocol_generated.ts matches the catalog.")
+        print(f"OK: protocol_generated.ts matches the catalog ({catalog_file}).")
         return 0
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(rendered, encoding="utf-8")
+    # LF и на Windows: файлы репозитория — LF, а текстовый режим там пишет CRLF (зеркало менялось бы целиком).
+    args.out.write_text(rendered, encoding="utf-8", newline="\n")
     print(f"Wrote {args.out.relative_to(REPO_ROOT)} ({len(rendered)} bytes)")
     return 0
 

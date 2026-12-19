@@ -17,10 +17,15 @@ def test_failed_attempt_saves_gazebo_log_before_remove(tmp_path):
     functions = marker + functions_body.split("\nsleep 15\n", 1)[0]
     retry_body = text.split("up=0\n", 1)[1]
     retry = "up=0\n" + retry_body.split('\nlog "сим поднят', 1)[0]
+    # Приставка команд сима — строка самого скрипта: пробы в вырезанных функциях идут через неё (#5242).
+    sim_tool = next(line for line in text.splitlines() if line.startswith("SIM_TOOL="))
     harness = tmp_path / "retry.sh"
     harness.write_text(
         """set -uo pipefail
 G=rob-box-hil-gazebo
+"""
+        + sim_tool
+        + """
 SIMDC=mock
 RES="$PWD"
 EVENTS="$PWD/events.txt"

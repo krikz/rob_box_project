@@ -17,6 +17,13 @@ Now there is one declaration — the tool class — and this script derives
 the pure-Python catalog that ``rob_box_harness`` (and anything else that
 must not import ROS2) consumes.
 
+Каталог продукта (#4932 шаг 3, ADR-0167: «тулы - по владельцам продукта»). Каталог - данные робота, а не ядра:
+скрипт пишет ``docker/sound/config/tool_catalog.json`` (формат ядра ``rob_box_core.tool_catalog``:
+``{"format": 1, "tools": [...]}``), compose даёт его хостам через env ``ROB_BOX_TOOL_CATALOG``
+(``/config/tool_catalog.json``), тесты робота - тем же env из чекаута. Правка описания или схемы тула - один PR
+робота, без релиза ядра и пина. Каталог пакета ядра (``_tool_catalog_data.py``) остаётся умолчанием продуктов без
+своего файла; копия ядра в ``src/`` равна тегу пина, генератор её не пишет.
+
 Why AST instead of importing the classes
 ----------------------------------------
 ``rob_box_mcp_tools.tools`` cannot be imported without a ROS2 runtime
@@ -26,7 +33,7 @@ script runnable in plain CI, on a laptop, and inside the drift test.
 
 Usage
 -----
-    python tools/gen_tool_catalog.py            # rewrite the data module
+    python tools/gen_tool_catalog.py            # rewrite the product catalog
     python tools/gen_tool_catalog.py --check    # exit 1 if it is stale
 """
 
@@ -34,14 +41,19 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import pathlib
-import pprint
+import re
 import sys
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "tools"
-OUT_FILE = REPO_ROOT / "src" / "rob_box_core" / "rob_box_core" / "_tool_catalog_data.py"
+#: Каталог продукта робота: рядом с профилем (``assistant.yaml``), в контейнерах - ``/config/tool_catalog.json``.
+OUT_FILE = REPO_ROOT / "docker" / "sound" / "config" / "tool_catalog.json"
+#: Формат файла каталога - ``rob_box_core.tool_catalog.CATALOG_FORMAT`` (генератор не импортирует ядро: равенство
+#: держит ``test_tool_catalog_sync``).
+CATALOG_FORMAT = 1
 #: ADR-0149 PR-6: узкие тулы движка v2 живут в ``engine/``, а не в ``tools/`` — каталог читает и их.
 ENGINE_TOOL_SOURCES = (TOOLS_DIR.parent / "engine" / "engine_tools.py",)
 
@@ -215,11 +227,55 @@ def _collect_class_constants(tree: ast.Module) -> dict[str, dict[str, ast.AST]]:
 #: never silently guesses at a value it cannot actually see. The dialogue's
 #: knowledge module is read for the animation vocabulary only: its hundreds
 #: of other constants must not leak into tool schemas by name.
+#: Пакет ядра диалога (pyproject krikz/rob_box_dialog_core) и где робот держит его пин - Dockerfile голоса (#4932).
+CORE_DISTRIBUTION = "rob-box-dialog-core"
+CORE_PIN_DOCKERFILE = REPO_ROOT / "docker" / "sound" / "voice_assistant" / "Dockerfile"
+_CORE_PIN = re.compile(r"rob_box_dialog_core@v(\d+\.\d+\.\d+)")
+
+
+def _pinned_core_version() -> str:
+    """Версия ядра по пину Dockerfile голоса (``…rob_box_dialog_core@vX.Y.Z``)."""
+    found = _CORE_PIN.search(CORE_PIN_DOCKERFILE.read_text(encoding="utf-8"))
+    if found is None:
+        raise ToolSourceError(f"пин ядра не найден в {CORE_PIN_DOCKERFILE.relative_to(REPO_ROOT)}")
+    return found.group(1)
+
+
+def _installed_core_file(package: str, *parts: str) -> pathlib.Path:
+    """Файл модуля ядра из поставленного пакета пина; пакета нет или он не той версии - :class:`ToolSourceError`
+    (каталог из чужой версии словарей разошёлся бы с CI, где стоит пакет пина)."""
+    from importlib import metadata
+
+    try:
+        distribution = metadata.distribution(CORE_DISTRIBUTION)
+    except metadata.PackageNotFoundError:
+        raise ToolSourceError(
+            f"нет копии ядра src/{package} и пакета {CORE_DISTRIBUTION}: поставь пин scripts/testing/install_dialog_core.sh"
+        ) from None
+    pin = _pinned_core_version()
+    if distribution.version != pin:
+        raise ToolSourceError(f"в окружении {CORE_DISTRIBUTION} {distribution.version}, пин робота {pin}")
+    path = pathlib.Path(str(distribution.locate_file(pathlib.Path(package, *parts))))
+    if not path.exists():
+        raise ToolSourceError(f"в пакете {CORE_DISTRIBUTION} {pin} нет {package}/{'/'.join(parts)}")
+    return path
+
+
+def core_file(package: str, *parts: str) -> pathlib.Path:
+    """Исходник модуля ядра диалога: копия ``src/<пакет>/<пакет>/…`` (= тег пина), пока она есть, иначе - тот же файл
+    поставленного пакета пина (#4932 шаг 3: копия уходит). Копия первой: каталог не должен зависеть от того, какое
+    ядро стоит у разработчика, пока копия есть."""
+    copy = REPO_ROOT / "src" / package / package / pathlib.Path(*parts)
+    if copy.exists():
+        return copy
+    return _installed_core_file(package, *parts)
+
+
 SHARED_CONSTANT_MODULES: tuple[tuple[pathlib.Path, tuple[str, ...] | None], ...] = (
     (TOOLS_DIR.parent / "animations.py", None),
-    (REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py", ("KNOWN_ANIMATIONS",)),
+    (core_file("rob_box_dialog", "knowledge.py"), ("KNOWN_ANIMATIONS",)),
     # виды генерации ``generate_music`` — одна таблица с путём музыки (#4015 ревью: не держать вторую в engine_tools)
-    (REPO_ROOT / "src" / "rob_box_music" / "rob_box_music" / "source.py", ("GEN_KINDS",)),
+    (core_file("rob_box_music", "source.py"), ("GEN_KINDS",)),
 )
 
 
@@ -295,7 +351,8 @@ def _collect_module_list_constants(tree: ast.Module) -> dict[str, ast.AST]:
 
 
 #: Tools whose ``description`` property is computed at runtime. Each entry
-#: rebuilds the exact same string from the exact same source literal.
+#: rebuilds the exact same string from the exact same source. Резолвер Химеры
+#: дописывается ниже, рядом с ``_chimera_action_values``: текст берёт тот же список.
 DYNAMIC_DESCRIPTIONS: dict[str, Any] = {}
 
 
@@ -326,7 +383,7 @@ def _knowledge() -> Any:
     """``rob_box_music.knowledge`` из дерева репо (одна таблица знания), без установки пакета."""
     import importlib.util
 
-    path = REPO_ROOT / "src" / "rob_box_music" / "rob_box_music" / "knowledge.py"
+    path = core_file("rob_box_music", "knowledge.py")
     spec = importlib.util.spec_from_file_location("_knowledge_for_catalog", path)
     if spec is None or spec.loader is None:
         raise ToolSourceError(f"cannot load {path}")
@@ -366,11 +423,83 @@ def _set_styles_values() -> list[str]:
     return list(_knowledge().GEN_STYLES)
 
 
+def _chimera_package():
+    """``chimera_package`` из дерева репо. Без ROS и без ``rob_box_music``: каталог их не импортирует."""
+    import importlib.util
+
+    path = REPO_ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "chimera_package.py"
+    spec = importlib.util.spec_from_file_location("_chimera_package_for_catalog", path)
+    if spec is None or spec.loader is None:
+        raise ToolSourceError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _chimera_delivery_dir() -> str:
+    """Чекаут ``sound_pack/chimera`` — тот же каталог, что деплой монтирует в ``/ws/sound_pack/chimera``."""
+    return str(REPO_ROOT / "sound_pack" / "chimera")
+
+
+def _chimera_offer():
+    """``chimera_offer`` из дерева репо. Без ROS: описание и поля схемы живут в ядре диалога."""
+    import importlib.util
+
+    path = core_file("rob_box_dialog", "chimera_offer.py")
+    spec = importlib.util.spec_from_file_location("_chimera_offer_for_catalog", path)
+    if spec is None or spec.loader is None:
+        raise ToolSourceError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _chimera_action_values() -> list[str]:
+    """``chimera_perform.action`` — ``enum_values`` поставки, не вторая таблица (ADR-0148, #5152)."""
+    return list(_chimera_package().enum_values(_chimera_delivery_dir())[0])
+
+
+def _chimera_description() -> str:
+    """Текст ``chimera_perform`` из действий поставки — тот же список, что enum ``action``."""
+    return _chimera_offer().perform_description(_chimera_action_values())
+
+
+DYNAMIC_DESCRIPTIONS["chimera_perform"] = _chimera_description  # текст из enum поставки, не вторая копия строки
+
+
+def _chimera_creature_values() -> list[str]:
+    """``chimera_perform.creature`` — существа той же поставки."""
+    return list(_chimera_package().enum_values(_chimera_delivery_dir())[1])
+
+
+def _chimera_call_values() -> list[str]:
+    """``chimera_perform.call`` — вызовы той же поставки."""
+    return list(_chimera_package().enum_values(_chimera_delivery_dir())[2])
+
+
+def _chimera_call_param() -> dict[str, Any]:
+    """``chimera_perform.call`` целиком: enum и описание с парами «существо — вызовы» (#5492).
+
+    Тул строит описание из своего профиля той же ``chimera_package.call_description``; здесь — из того же
+    каталога поставки. Плоские списки существ и вызовов без пар дают модели «птица + писк» и отказ тула.
+    """
+    package = _chimera_package()
+    return {
+        "name": "call",
+        "type": "string",
+        "description": package.call_description(package.read_calls(_chimera_delivery_dir())),
+        "required": False,
+        "enum": _chimera_call_values(),
+    }
+
+
 def _dialog_knowledge() -> Any:
     """``rob_box_dialog.knowledge`` из дерева репо (одна таблица знания диалога), без установки пакета."""
     import importlib.util
 
-    path = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
+    path = core_file("rob_box_dialog", "knowledge.py")
     spec = importlib.util.spec_from_file_location("_dialog_knowledge_for_catalog", path)
     if spec is None or spec.loader is None:
         raise ToolSourceError(f"cannot load {path}")
@@ -382,8 +511,12 @@ def _dialog_knowledge() -> Any:
 
 def _duration_param() -> dict[str, Any]:
     """``play_animation.duration`` — описание из ``knowledge.FACE_SHOW_DURATION_HINT`` (#4089: одно правило времени)."""
-    return {"name": "duration", "type": "number", "description": _dialog_knowledge().FACE_SHOW_DURATION_HINT,
-            "required": False}
+    return {
+        "name": "duration",
+        "type": "number",
+        "description": _dialog_knowledge().FACE_SHOW_DURATION_HINT,
+        "required": False,
+    }
 
 
 def _face_param() -> dict[str, Any]:
@@ -393,21 +526,39 @@ def _face_param() -> dict[str, Any]:
     """
     schema = _dialog_knowledge().face_schema()
     props: dict[str, Any] = {
-        name: {"name": name, "type": "string", "description": f"Слот лица «{name}»", "required": False,
-               "enum": list(sub["enum"])}
-        for name, sub in schema["properties"].items() if "enum" in sub
+        name: {
+            "name": name,
+            "type": "string",
+            "description": f"Слот лица «{name}»",
+            "required": False,
+            "enum": list(sub["enum"]),
+        }
+        for name, sub in schema["properties"].items()
+        if "enum" in sub
     }
     duration = schema["properties"]["duration_s"]
-    props["duration_s"] = {"name": "duration_s", "type": "number", "description": "Сколько держать сцену, секунды",
-                           "required": False, "minimum": duration["minimum"], "maximum": duration["maximum"]}
-    return {"name": "face", "type": "object", "description": schema["description"], "required": False,
-            "properties": props}
+    props["duration_s"] = {
+        "name": "duration_s",
+        "type": "number",
+        "description": "Сколько держать сцену, секунды",
+        "required": False,
+        "minimum": duration["minimum"],
+        "maximum": duration["maximum"],
+    }
+    return {
+        "name": "face",
+        "type": "object",
+        "description": schema["description"],
+        "required": False,
+        "properties": props,
+    }
 
 
 #: ``(tool_name, param_name)`` → resolver целого параметра-объекта, схема которого строится из таблицы знания.
 DYNAMIC_PARAMS = {
     ("play_animation", "face"): _face_param,
     ("play_animation", "duration"): _duration_param,
+    ("chimera_perform", "call"): _chimera_call_param,  # enum и пары «существо — вызовы» из поставки
 }
 
 
@@ -432,6 +583,8 @@ DYNAMIC_ENUMS = {
     ("generate_music", "style"): _gen_style_values,
     ("edit_music", "change"): _edit_values,
     ("dj_set", "styles[]"): _set_styles_values,  # ``items`` массива: ключ — имя параметра + «[]»
+    ("chimera_perform", "action"): _chimera_action_values,  # поставка #5152, не литерал speak/sing/play
+    ("chimera_perform", "creature"): _chimera_creature_values,
 }
 
 
@@ -529,6 +682,14 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "navigate_to_waypoint",
         "navigate_to_coordinates",
         "move_direction",
+        "approach_person",
+        "find_person",
+        # #6158 «понаблюдай»: доехать, посмотреть, доложить - в одном срезе с поездкой и поиском человека.
+        "observe",
+        "follow_person",
+        "follow_object",
+        # #6270 гид: повернуться к людям рядом (к группе гостей) - на встрече и на каждой остановке экскурсии.
+        "face_group",
         "stop_navigation",
         "list_waypoints",
         "save_waypoint",
@@ -568,6 +729,7 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "play_animation",
         "play_sound",
         "get_sound_info",
+        "chimera_perform",
     ),
     "knowledge": (
         "search_web",
@@ -736,15 +898,18 @@ def extract_tools() -> list[dict[str, Any]]:
                 if isinstance(items, dict) and items.get("enum") is not None and not isinstance(items["enum"], list):
                     item_resolver = DYNAMIC_ENUMS.get((name, f"{param.get('name')}[]"))
                     if item_resolver is None:
-                        raise ToolSourceError(f"{name}.{param.get('name')}[] has a computed enum and no resolver "
-                                              "in DYNAMIC_ENUMS")
+                        raise ToolSourceError(
+                            f"{name}.{param.get('name')}[] has a computed enum and no resolver " "in DYNAMIC_ENUMS"
+                        )
                     items["enum"] = item_resolver()
                 for bound in ("minimum", "maximum"):
                     if param.get(bound) is DYNAMIC:
                         bound_resolver = DYNAMIC_BOUNDS.get((name, param.get("name"), bound))
                         if bound_resolver is None:
-                            raise ToolSourceError(f"{name}.{param.get('name')} has a computed {bound} and no "
-                                                  "resolver in DYNAMIC_BOUNDS")
+                            raise ToolSourceError(
+                                f"{name}.{param.get('name')} has a computed {bound} and no "
+                                "resolver in DYNAMIC_BOUNDS"
+                            )
                         param[bound] = bound_resolver()
 
             entry["parameters"] = _parameters_schema(params)
@@ -885,38 +1050,9 @@ def _signature(fn: ast.AST) -> dict[str, Any]:
 # Rendering
 # ---------------------------------------------------------------------------
 
-HEADER = '''"""Dialogue tool catalog — GENERATED, do not edit by hand.
-
-Source of truth: the ``MCPTool`` subclasses in
-``src/rob_box_mcp_tools/rob_box_mcp_tools/tools/*.py``.
-
-Regenerate with::
-
-    python tools/gen_tool_catalog.py
-
-``test_tool_catalog_is_current`` fails the build when this file drifts from
-the tool classes, which is what keeps the LLM-facing catalog and the
-executable tools from disagreeing (they did, for a long time — see the
-generator's module docstring).
-
-Consumers: ``rob_box_core.tool_catalog`` (typed access) and, through it,
-``rob_box_harness.core.tool_registry`` — neither may import ROS2, which is
-why this is checked-in data rather than an import-time reflection.
-"""
-
-from __future__ import annotations
-
-from typing import Any
-
-#: One entry per ``MCPTool`` subclass, sorted by name. ``signature`` mirrors
-#: what ``execute()`` accepts so the catalog can be verified against the
-#: code that runs it.
-TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = '''
-
-
 def render(entries: list[dict[str, Any]]) -> str:
-    body = pprint.pformat(tuple(entries), indent=4, width=88, sort_dicts=False)
-    return HEADER + body + "\n"
+    """Каталог продукта JSON-текстом: ``{"format": 1, "tools": [...]}``, тулы по имени, отступ 2, кириллица как есть."""
+    return json.dumps({"format": CATALOG_FORMAT, "tools": entries}, ensure_ascii=False, indent=2) + "\n"
 
 
 def main() -> int:
@@ -931,7 +1067,8 @@ def main() -> int:
     rendered = render(extract_tools())
 
     if opts.check:
-        current = OUT_FILE.read_text(encoding="utf-8") if OUT_FILE.exists() else ""
+        # Байты, а не read_text: CRLF с Windows-чекаута - тоже дрейф (файл едет в /config контейнеров как есть).
+        current = OUT_FILE.read_bytes().decode("utf-8") if OUT_FILE.exists() else ""
         if current != rendered:
             print(
                 f"{OUT_FILE.relative_to(REPO_ROOT)} is stale — " "run `python tools/gen_tool_catalog.py`",
@@ -942,7 +1079,7 @@ def main() -> int:
         return 0
 
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    OUT_FILE.write_text(rendered, encoding="utf-8")
+    OUT_FILE.write_text(rendered, encoding="utf-8", newline="\n")
     print(f"wrote {OUT_FILE.relative_to(REPO_ROOT)}")
     return 0
 

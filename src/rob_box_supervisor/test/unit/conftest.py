@@ -35,6 +35,15 @@ _os_presets.environ.setdefault(
         / "docker" / "sound" / "config" / "voice_presets.yaml"
     ),
 )
+# Каталог тулов - тоже данные продукта (#4932 шаг 3): на роботе compose даёт /config/tool_catalog.json (env
+# ROB_BOX_TOOL_CATALOG), тестам - тот же файл из чекаута; до импорта rob_box_core.tool_catalog (читается на импорте).
+# Файла нет - каталог пакета ядра.
+_TOOL_CATALOG = (
+    _Path_presets(_os_presets.environ.get("ROB_BOX_REPO_ROOT") or _Path_presets(__file__).resolve().parents[4])
+    / "docker" / "sound" / "config" / "tool_catalog.json"
+)
+if _TOOL_CATALOG.is_file():
+    _os_presets.environ.setdefault("ROB_BOX_TOOL_CATALOG", str(_TOOL_CATALOG))
 
 
 def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with IDL mocks

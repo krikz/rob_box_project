@@ -295,14 +295,18 @@ MOTDEOF
 #   - Фикс:
 #     * ExecStart: `docker compose up -d --pull never` — гарантированно работать
 #       на локальном кэше, даже если registry лежит. Образы обновляет деплой,
-#       автозапуск не делает pull и не ждёт registry.
+#       автозапуск не делает pull и не ждёт registry. Команду запускает
+#       scripts/deploy/deployed_env.sh с окружением деплоя (issue #5324): с одним
+#       .env compose просил образы с голым тегом канала, которых на плате нет.
 #     * After= только docker.service. network-online.target в After= без Wants=
 #       не поднимает сеть и не держит docker (issue #4533).
 #     * ExecStartPost: логировать `docker compose ps` (exit-codes) в journal для
 #       диагностики, какие именно сервисы не поднялись.
-#     * Restart=on-failure + RestartSec=30 + StartLimitBurst=5 за 600s:
-#       при сбое systemd автоматически рестартует unit, не давая упасть всему стеку
-#       из-за одной ошибки.
+#     * Restart=on-failure + RestartSec=30, повторы без предела (StartLimitIntervalSec=0):
+#       при сбое systemd повторяет запуск, пока стек не поднимется. Предел 5 стартов за
+#       600 с снят (issue #5324): pull из юнита убран, шторма повторов нет, а юнит,
+#       упёршийся в предел, оставлял Vision Pi без стека до ручного запуска.
+#     * Wants=docker.service, а не Requires=: сбой первого старта docker не отменяет юнит.
 #     * ExecStop=down — корректное завершение при рестарте/reboot.
 setup_autostart() {
     log_step "Настройка автозапуска Docker контейнеров"
@@ -317,12 +321,17 @@ Description=ROBBOX Vision Pi Docker Containers
 # LED не ждёт сеть (issue #4533): After=network-online без Wants=
 # не поднимает wait-online и не держит docker.service.
 After=docker.service
-Requires=docker.service
+# Wants=, а не Requires= (issue #5324). С Requires= сбой первого старта docker отменяет
+# задание юнита («Dependency failed»), и повторов нет: Restart=on-failure действует только
+# на сбой самого юнита. 10.12.2026: containerd не уложился в 90 с, docker упал и через 9 с
+# поднялся сам, а этот юнит остался inactive. С Wants= юнит стартует после любой попытки
+# docker; compose up при неготовом docker падает, и Restart= повторяет запуск.
+# Перезапуск docker стек не пересоздаёт: контейнеры возвращает сам docker (restart: unless-stopped).
+Wants=docker.service
 
-# Rate limit: не более 5 стартов за 10 минут (см. Restart=on-failure ниже).
-# Защищает от зацикливания при повторяющемся сбое compose.
-StartLimitIntervalSec=600
-StartLimitBurst=5
+# Повторы без предела, как у robbox-main.service и robbox-sound.service: плата без стека
+# хуже платы, которая пробует раз в 30 с. Образы юнит не тянет, шторма повторов нет.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -342,7 +351,12 @@ StandardError=journal
 LogLevelMax=info
 
 # Гарантированный запуск стека на локальном кэше, без сетевых pull.
-ExecStart=/usr/bin/docker compose up -d --pull never
+# Окружение compose — то, с которым стек поднял деплой (#5324): его выбирает
+# scripts/deploy/deployed_env.sh. С одним .env юнит собирал имена образов с голым
+# тегом канала, а таких образов на плате нет. Скрипта в чекауте нет (ветка старше
+# #5324) — запуск как раньше. В строке нет знаков доллара и процента: их подставил
+# бы сам systemd.
+ExecStart=/bin/bash -c 'if [ -f ../../scripts/deploy/deployed_env.sh ]; then exec /bin/bash ../../scripts/deploy/deployed_env.sh exec /usr/bin/docker compose up -d --pull never; fi; exec /usr/bin/docker compose up -d --pull never'
 
 # Диагностика: после up -d логируем состояние (имя, статус, exit code).
 # Если что-то не поднялось — это видно в journalctl по exit-code.
@@ -364,9 +378,15 @@ ExecStop=/usr/bin/docker compose down
 
 # Рестарт-политика: при падении повторить через 30s. Это даёт стеку шанс
 # восстановиться после временного сбоя compose (issue #2610: oneshot без Restart
-# = одно падение и навсегда, а с Restart=on-failure + rate-limit — устойчиво).
+# = одно падение и навсегда). Повторы без предела: предел снят в секции Unit.
 Restart=on-failure
 RestartSec=30
+# issue #4533: дефолт TimeoutStartSec=90s короче ожидания service_healthy
+# (vision-hailo / vision-face ждут zenoh-router). На холодном старте
+# systemd убивает ExecStart, лимит повторов сжигает попытки, лицо не зажигается.
+# 900 с — тот же потолок, что у robbox-sound.service / robbox-main.service.
+# Происхождение: незакоммиченная правка worktree agent-a7c8ca1138b8d0728.
+TimeoutStartSec=900
 
 [Install]
 WantedBy=multi-user.target

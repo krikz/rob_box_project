@@ -30,7 +30,8 @@
 #   HIL_ROBOT_ID        ID робота (ROBOT_ID из .env Main Pi)
 #   HIL_SANDBOX_IP      IPv4 песочницы, по которому её видят Pi (Wi-Fi или провод, §3.1)
 #   HIL_ZENOH_CONNECT   роутеры робота через запятую; провод — с #iface=<eth> (hil.sh)
-# Необязательные: HIL_GUARD_INTERVAL (5 с), HIL_GUARD_NO_LINK (0; 1 — песочница без робота),
+# Необязательные: HIL_ROUTER_IMAGE (образ роутера песочницы, rob_box_zenoh_router:1.10.2-pr2835),
+#   HIL_GUARD_INTERVAL (5 с), HIL_GUARD_NO_LINK (0; 1 — песочница без робота),
 #   и всё из compose.yaml (SIM_IMAGE, SIM_PREFIX, SIM_WORLD, SIM_DRI_*).
 
 x-hil-ids: &hil_ids
@@ -39,6 +40,12 @@ x-hil-ids: &hil_ids
 
 services:
   zenoh-router:
+    # Роутер песочницы — zenoh с исправлением возврата ExprId, как на платах робота (ADR-0179), собранный под
+    # архитектуру песочницы. Сценарии стенда запускают узлы на песочнице; со штатным роутером здесь каждый такой узел
+    # оставляет память в роутерах и узлах робота (ADR-0179 §4, опыт Э6). Образ собирается на песочнице из рецепта:
+    #   docker build -t rob_box_zenoh_router:1.10.2-pr2835 docker/common/zenoh-router
+    # Сим без этого оверлея остаётся на штатном образе: там один роутер, и роста нет.
+    image: ${HIL_ROUTER_IMAGE:-rob_box_zenoh_router:1.10.2-pr2835}
     network_mode: host
     environment:
       <<: *hil_ids
@@ -50,12 +57,23 @@ services:
       <<: *hil_ids
       HIL_GUARD_INTERVAL: ${HIL_GUARD_INTERVAL:-5}
       HIL_GUARD_NO_LINK: ${HIL_GUARD_NO_LINK:-0}
+      # Добавочный наклон камеры (#5790). В HIL угол сима обязан совпасть с углом в URDF робота: hil.sh передаёт один и
+      # тот же обоим. Без переменной (hil.sh до #5790) - 0, как у робота.
+      CAMERA_TILT_UP_DEG: ${SIM_CAMERA_TILT_UP_DEG:-0}
     volumes:
       - ./hil_run.sh:/hil_run.sh:ro
     command:
       - /ros_scripts/ros_with_namespace.sh
       - /hil_run.sh
       - world:=/sim_worlds/${SIM_WORLD:-polygon}.sdf
+      # Камера сима для мостика шлема (шаг 2b плана HIL): сенсор в URDF включает то же SIM_CAMERA=true
+      # (окружение из compose.yaml), launch поднимает мост сырого кадра в частную тему и JPEG-поток наружу.
+      - camera:=${SIM_CAMERA:-false}
+      - camera_stream_hz:=${SIM_CAMERA_STREAM_HZ:-5}
+      - camera_stream_quality:=${SIM_CAMERA_STREAM_QUALITY:-70}
+      # Потолочная камера сима (#5877): сенсор в URDF включает то же SIM_CEILING_CAMERA=true, launch - мост кадра
+      # в /ceiling_camera/image_raw робота (кормушка меток ceiling-camera на Vision Pi, режим сима - hil.sh).
+      - ceiling_camera:=${SIM_CEILING_CAMERA:-false}
     depends_on: !override
       - zenoh-router
 

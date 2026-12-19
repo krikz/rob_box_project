@@ -18,8 +18,20 @@ This conftest makes the intent explicit at the dir level so pytest 9.x
 (automatic-discovery mode) does not try to import them.
 """
 
+import os
 import sys
 from pathlib import Path
+
+# Каталог тулов - данные продукта (#4932 шаг 3): хосты на роботе читают /config/tool_catalog.json (env
+# ROB_BOX_TOOL_CATALOG в compose), тесты - тот же файл из чекаута (CI test_ws: ROB_BOX_REPO_ROOT). Ставится ДО
+# импорта ядра: rob_box_core.tool_catalog читает каталог на импорте. Заданный снаружи env не трогаем; файла нет -
+# каталог пакета ядра.
+_TOOL_CATALOG = (
+    Path(os.environ.get("ROB_BOX_REPO_ROOT") or Path(__file__).resolve().parents[3])
+    / "docker" / "sound" / "config" / "tool_catalog.json"
+)
+if _TOOL_CATALOG.is_file():
+    os.environ.setdefault("ROB_BOX_TOOL_CATALOG", str(_TOOL_CATALOG))
 
 # ``from ros_stubs import ...`` должно работать из любого каталога тестов.
 sys.path.insert(0, str(Path(__file__).resolve().parent))

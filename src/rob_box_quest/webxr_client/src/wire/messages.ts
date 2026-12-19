@@ -92,6 +92,8 @@ export interface HelloMsg {
   client_version: string;
   capabilities: string[];
   session_pin: string;
+  /** Имя сборки страницы (#5721, `diag/page_build.ts`); поля нет — страница своей сборки не знает. */
+  build?: string;
 }
 
 export interface WelcomeMsg {
@@ -99,6 +101,8 @@ export interface WelcomeMsg {
   session_id: string;
   server_time_ms: number;
   robot_status?: Record<string, unknown>;
+  /** Имя сборки клиента, которую отдаёт консоль (#5721); поля нет — консоль её не знает. */
+  client_build?: string;
 }
 
 // ──────────────────── Subscribe / Unsubscribe (control frames) ────────────────────
@@ -108,6 +112,8 @@ export interface SubscribeMsg {
   quality?: "low" | "med" | "high";
   /** Лимит кадров/с на поток (issue #3150); поля нет — без лимита. */
   max_hz?: number;
+  /** Наибольшая ширина кадра камеры, точек (issue #5788); поля нет — кадр как есть. */
+  max_width?: number;
 }
 
 export interface UnsubscribeMsg {
@@ -233,9 +239,49 @@ export type JsonEvent =
       error: string;
       ts_ms: number;
     }
+  // issue #5698 — сохранённые точки навигации активной карты реестра, в `map`
+  // (core/waypoints.py): при изменении и раз в 5 с. Пустой список — меток нет.
+  | {
+      type: "nav_waypoints";
+      map: string;
+      points: { name: string; x: number; y: number; yaw: number }[];
+      ts_ms: number;
+    }
+  // issue #5895 — экран «ГОЛОВА»: событие хода робота из /dialog/mind (core/mind_feed.py) и снимок последних
+  // событий для клиента, вошедшего позже. Узел пропускает только имена тулов и коды причин; текст есть только у
+  // сказанного вслух (heard, user, speech). `t` — время робота, с; `seq` растёт, пока жив узел консоли.
+  | MindEventMessage
+  | {
+      type: "mind_snapshot";
+      seq: number;
+      events: MindEventMessage[];
+      ts_ms: number;
+    }
+  // Доска задач личности из /dialog/tasks (core/mind_tasks.py): маршрут и действия в работе — «сейчас» по словам
+  // робота; при каждой перемене и вошедшему позже. Вместо времени робота — `age_s`, сколько идёт на момент отправки.
+  | {
+      type: "mind_tasks";
+      agent: string;
+      route: { task: string; steps: string[]; statuses: string[]; age_s: number } | null;
+      acting: { tool: string; cls: string; age_s: number }[];
+      ts_ms: number;
+    }
   | { type: string; ts_ms?: number; [k: string]: unknown };
 
 // ──────────────────── Error frame + stream metadata ────────────────────
+
+/** Событие хода робота для экрана «ГОЛОВА» (issue #5895, core/mind_feed.py). */
+export interface MindEventMessage {
+  type: "mind_event";
+  seq: number;
+  agent: string;
+  turn: string;
+  kind: "heard" | "user" | "command" | "action" | "speech" | "turn";
+  text: string;
+  t: number;
+  data: Record<string, unknown>;
+  ts_ms: number;
+}
 
 /** Один ряд Prometheus: точки ``[unix_seconds, value]`` по возрастанию ts. */
 export interface TarsPanelSeries {
@@ -263,4 +309,6 @@ export interface StreamMeta {
   source: string;
   default_quality: string;
   description?: string;
+  /** Есть ли у потока источник на этой консоли (issue #5752); нет поля — консоль старая, неизвестно. */
+  has_source?: boolean;
 }

@@ -319,6 +319,9 @@ def _install_fake_telegram() -> None:
     class CallbackQueryHandler(_Handler):
         pass
 
+    class TypeHandler(_Handler):
+        pass
+
     class _ApplicationBuilder:
         """Minimal stand-in for ``Application.builder().token(...).build()``."""
 
@@ -358,6 +361,7 @@ def _install_fake_telegram() -> None:
     ext_mod.CommandHandler = CommandHandler
     ext_mod.MessageHandler = MessageHandler
     ext_mod.CallbackQueryHandler = CallbackQueryHandler
+    ext_mod.TypeHandler = TypeHandler
     ext_mod.ContextTypes = ContextTypes
     ext_mod.filters = filters
 
@@ -822,6 +826,207 @@ class TestMessageDebounce(unittest.IsolatedAsyncioTestCase):
         args, kwargs = node.forward_to_stt.call_args
         self.assertEqual(args[0], "робот привет")
         self.assertEqual(kwargs.get("chat_id"), 42)
+
+
+class TestChatStopAndQuote(TestTelegramBridge):
+    """#4243: ссылка на сообщение человека, конец хода и кнопка «стоп» — проводка ноды (договор ``chat_refs``)."""
+
+    def _queued(self):
+        """Очередь чата как список: что нода положила бы в неё из потока ROS."""
+        items: list = []
+        loop = MagicMock()
+        loop.call_soon_threadsafe.side_effect = lambda put, item: items.append(item)
+        self.node._telegram_loop, self.node._response_queue = loop, MagicMock()
+        return items
+
+    def test_message_ref_rides_the_utterance_and_the_begin_item(self) -> None:
+        from rob_box_telegram import chat_sender
+
+        items = self._queued()
+        pub = self._publisher_for("/voice/stt/utterance")
+        self.node.forward_to_stt("который час", chat_id=42, message_id=700)
+        self.assertEqual(pub.publish.call_args.args[0].utterance_id, "tg:42:700")
+        self.assertEqual(items, [(42, "", "", chat_sender.KIND_BEGIN, "tg:42:700")])
+
+    def test_text_without_a_message_id_keeps_the_old_shape(self) -> None:
+        # Кнопка меню шлёт текст без сообщения человека: ссылки нет, элемент очереди прежний.
+        from rob_box_telegram import chat_sender
+
+        items = self._queued()
+        pub = self._publisher_for("/voice/stt/utterance")
+        self.node.forward_to_stt("статус", chat_id=42)
+        self.assertEqual(pub.publish.call_args.args[0].utterance_id, "")
+        self.assertEqual(items, [(42, "", "", chat_sender.KIND_BEGIN)])
+
+    def test_coordinator_call_is_forwarded_but_starts_no_indicator(self) -> None:
+        # «Клод …» — координатору: диалог на него не отвечает, и «печатает» висело бы до потолка хода.
+        items = self._queued()
+        pub = self._publisher_for("/voice/stt/utterance")
+        self.node.forward_to_stt("Клод Вектор, проверь сборку", chat_id=42, message_id=701)
+        self.assertEqual(pub.publish.call_count, 1)
+        self.assertEqual(items, [])
+
+    def test_dialog_output_brings_the_ref_back_and_turn_end_passes_with_empty_text(self) -> None:
+        items = self._queued()
+        sub = self._subscription_for("/dialog/output")
+        out = types.SimpleNamespace
+        sub.callback(out(agent="telegram", channel_ref="telegram:42", text="Сейчас 12:30.", speech_id="tg:42:700", role="", kind=""))
+        sub.callback(out(agent="telegram", channel_ref="telegram:42", text="Думаю…", speech_id="tg:42:700", role="", kind="progress"))
+        sub.callback(out(agent="telegram", channel_ref="telegram:42", text="", speech_id="tg:42:700", role="", kind="turn_end"))
+        sub.callback(out(agent="telegram", channel_ref="telegram:42", text="", speech_id="", role="", kind="turn_end"))
+        sub.callback(out(agent="telegram", channel_ref="telegram:42", text="Остановил.", speech_id="tg:42:700", role="", kind="stopped"))
+        # Поздний итог вне хода: в speech_id обычный id реплики — ссылкой он не становится.
+        sub.callback(out(agent="telegram", channel_ref="telegram:42", text="Озвучил (12 с).", speech_id="0b5c1f3e9a7d", role="", kind=""))
+        self.assertEqual(items, [
+            (42, "Сейчас 12:30.", "", "", "tg:42:700"),
+            (42, "Думаю…", "", "progress", "tg:42:700"),
+            (42, "", "", "turn_end", "tg:42:700"),
+            (42, "", "", "turn_end"),
+            (42, "Остановил.", "", "stopped", "tg:42:700"),
+            (42, "Озвучил (12 с)."),
+        ])
+
+    def test_stop_request_goes_to_the_dialog_host_and_clears_the_indicator(self) -> None:
+        from rob_box_telegram import chat_refs, chat_sender
+
+        items = self._queued()
+        pub = self._publisher_for(chat_refs.STOP_TOPIC)
+        self.node.request_chat_stop(42)
+        self.assertEqual(pub.publish.call_args.args[0].data, "telegram:42")
+        self.assertEqual(items, [(42, "", "", chat_sender.KIND_STOP)])
+
+    def test_last_incoming_message_is_remembered_per_chat(self) -> None:
+        incoming = self.node.incoming
+        incoming.note(42, 700)
+        incoming.note(42, 699)  # правка старого сообщения не откатывает счётчик
+        incoming.note(7, 5)
+        incoming.note(42, "мусор")
+        self.assertEqual((incoming.last(42), incoming.last(7), incoming.last(1)), (700, 5, 0))
+
+    async def test_worker_quotes_the_answer_only_when_the_human_wrote_after_the_question(self) -> None:
+        node = self.node
+        node._telegram_loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+        node._response_queue = queue
+        node._telegram_app = MagicMock(name="Application")
+        bot = node._telegram_app.bot = MagicMock(name="Application.bot")
+        bot.send_message, bot.send_chat_action = AsyncMock(), AsyncMock()
+        bot.do_api_request = AsyncMock(side_effect=RuntimeError("rich выключен в тесте"))
+        first_sent, second_sent = asyncio.Event(), asyncio.Event()
+
+        async def _sent(**kwargs) -> None:
+            (second_sent if first_sent.is_set() else first_sent).set()
+
+        bot.send_message.side_effect = _sent
+        node.incoming.note(42, 700)
+        worker = asyncio.create_task(node._chat_echo_worker())
+        queue.put_nowait((42, "Сейчас 12:30.", "", "", "tg:42:700"))  # ответ сразу под вопросом
+        await asyncio.wait_for(first_sent.wait(), timeout=2.0)
+        node.incoming.note(42, 701)
+        node.incoming.note(42, 705)  # пока шёл второй ход, человек написал ещё
+        queue.put_nowait((42, "Заряд 80 %.", "", "", "tg:42:701"))
+        await asyncio.wait_for(second_sent.wait(), timeout=2.0)
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+        first, second = (call.kwargs for call in bot.send_message.await_args_list)
+        self.assertNotIn("reply_parameters", first)
+        self.assertEqual(second["reply_parameters"], {"message_id": 701, "allow_sending_without_reply": True})
+
+    async def test_worker_routes_turn_end_and_stop_to_the_indicator(self) -> None:
+        from rob_box_telegram import chat_refs, chat_sender
+
+        calls: list = []
+
+        class Sender:
+            bot = None
+
+            def begin(self, chat_id, ref=""):
+                calls.append(("begin", chat_id, ref))
+
+            async def turn_ended(self, chat_id, ref=""):
+                calls.append(("turn_ended", chat_id, ref))
+
+            async def stop(self, chat_id):
+                calls.append(("stop", chat_id))
+                return True
+
+            async def deliver(self, chat_id, text, role="", ref=""):
+                calls.append(("deliver", chat_id, text, role, ref))
+
+        dispatch = self._node_mod._dispatch
+        sender = Sender()
+        await dispatch(sender, 42, "", "", chat_sender.KIND_BEGIN, None, "tg:42:700")
+        await dispatch(sender, 42, "", "", chat_refs.TURN_END_KIND, None, "tg:42:700")
+        await dispatch(sender, 42, "", "", chat_sender.KIND_STOP)
+        await dispatch(sender, 42, "Остановил.", "", chat_refs.STOPPED_KIND, None, "tg:42:700")
+        self.assertEqual(calls, [
+            ("begin", 42, "tg:42:700"),
+            ("turn_ended", 42, "tg:42:700"),
+            ("stop", 42),
+            ("deliver", 42, "Остановил.", "", "tg:42:700"),
+        ])
+
+
+class TestStopUpdates(unittest.IsolatedAsyncioTestCase):
+    """#4243: нажатие «стоп» — обновлением ``stopped_message_generation`` (черновик) или инлайн-кнопкой."""
+
+    def setUp(self) -> None:
+        _load_telegram_node_module()
+        import rob_box_telegram.auth as auth_module
+        import rob_box_telegram.handlers.callbacks as callbacks_module
+        import rob_box_telegram.handlers.messages as messages_module
+
+        auth_module._allowed_users = {42}
+        self.messages, self.callbacks = messages_module, callbacks_module
+
+    @staticmethod
+    def _context():
+        node = MagicMock()
+        context = MagicMock()
+        context.bot_data = {"node": node}
+        return context, node
+
+    async def test_incoming_message_number_is_noted_before_other_handlers(self) -> None:
+        context, node = self._context()
+        update = types.SimpleNamespace(
+            message=types.SimpleNamespace(message_id=700), effective_chat=types.SimpleNamespace(id=42), api_kwargs={}
+        )
+        await self.messages.every_update_handler(update, context)
+        node.incoming.note.assert_called_once_with(42, 700)
+        node.request_chat_stop.assert_not_called()
+
+    async def test_native_stop_on_the_draft_asks_the_node_to_stop_that_chat(self) -> None:
+        context, node = self._context()
+        update = types.SimpleNamespace(
+            message=None, effective_chat=None,
+            api_kwargs={"stopped_message_generation": {"chat": {"id": 42, "type": "private"}, "draft_id": 1}},
+        )
+        await self.messages.every_update_handler(update, context)
+        node.request_chat_stop.assert_called_once_with(42)
+        node.incoming.note.assert_not_called()
+
+    async def test_stop_from_a_chat_that_is_not_allowed_is_ignored(self) -> None:
+        context, node = self._context()
+        for stopped in ({"chat": {"id": 777}}, {"chat": {}}, {"chat": {"id": "42"}}, "мусор", None):
+            update = types.SimpleNamespace(message=None, effective_chat=None,
+                                           api_kwargs={"stopped_message_generation": stopped})
+            await self.messages.every_update_handler(update, context)
+        node.request_chat_stop.assert_not_called()
+
+    async def test_inline_stop_button_asks_the_node_to_stop_that_chat(self) -> None:
+        from rob_box_telegram import chat_sender
+
+        context, node = self._context()
+        query = MagicMock()
+        query.answer = AsyncMock()
+        query.data = chat_sender.STOP_CALLBACK
+        query.message.chat_id = 42
+        await self.callbacks.callback_handler(types.SimpleNamespace(callback_query=query), context)
+        query.answer.assert_awaited_once()
+        node.request_chat_stop.assert_called_once_with(42)
 
 
 class TestTelegramBotStartup(unittest.IsolatedAsyncioTestCase):

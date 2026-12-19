@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "ci" / "gen_build_matrix.py"
@@ -221,6 +222,78 @@ def test_image_versions_map_skips_false():
         "supercollider": {"image_versions": False},
     }
     assert gen_build_matrix.image_versions_map(services) == {"OAK_D_TAG": "oak-d"}
+
+
+# --- sources: пути, которые деплой сверяет с чекаутом (#5286) --------------
+
+
+def _service_with_sources(sources_line: str, image_versions: str = "NAV2_TAG") -> str:
+    return f"""\
+      nav2:
+        dockerfile: docker/main/nav2/Dockerfile
+        build_context: docker/main/nav2
+        base: null
+        tag:
+          ros_distro: true
+        image_versions: {image_versions}
+        {sources_line}
+"""
+
+
+def test_services_with_sources_lists_pi_service_variable_and_paths(tmp_path):
+    manifest_path = _write_manifest(
+        tmp_path,
+        _service_with_sources("sources: [docker/main/nav2, docker/main/bt/nodes.cpp]")
+        + """\
+      plain:
+        dockerfile: docker/main/plain/Dockerfile
+        build_context: "."
+        base: null
+        tag:
+          ros_distro: true
+        image_versions: PLAIN_TAG
+""",
+        pi="main",
+    )
+    manifest = gen_build_matrix.load_manifest(manifest_path)
+
+    assert gen_build_matrix.services_with_sources(manifest) == [
+        ("main", "nav2", "NAV2_TAG", ["docker/main/nav2", "docker/main/bt/nodes.cpp"])
+    ]
+
+
+@pytest.mark.parametrize(
+    "sources_line",
+    [
+        "sources: []",
+        "sources: docker/main/nav2",
+        "sources: [docker/main/nav2, 5]",
+        'sources: [""]',
+        "sources: [/docker/main/nav2]",
+        "sources: [docker/main/nav2/]",
+        "sources: [docker/main/../main/nav2]",
+        "sources: [./docker/main/nav2]",
+        "sources: [docker//main]",
+        "sources: ['docker\\main\\nav2']",
+        "sources: [' docker/main/nav2']",
+        "sources: [docker/main/nav2, docker/main/nav2]",
+    ],
+)
+def test_malformed_sources_are_rejected(tmp_path, sources_line):
+    """Путь, который git не найдёт, выключил бы сверку молча — манифест не грузится."""
+    manifest_path = _write_manifest(tmp_path, _service_with_sources(sources_line))
+    with pytest.raises(gen_build_matrix.ManifestError, match="sources"):
+        gen_build_matrix.load_manifest(manifest_path)
+
+
+def test_sources_without_image_versions_are_rejected(tmp_path):
+    """Коммит образа берётся из пина .image-versions.*: без пина сверять не с чем."""
+    manifest_path = _write_manifest(
+        tmp_path,
+        _service_with_sources("sources: [docker/main/nav2]", image_versions="false"),
+    )
+    with pytest.raises(gen_build_matrix.ManifestError, match="image_versions: false"):
+        gen_build_matrix.load_manifest(manifest_path)
 
 
 # --- 6. smoke-тест на реальном манифесте -----------------------------------
@@ -488,7 +561,8 @@ def test_source_hash_spec_keeps_group_order_for_multi_group_services():
     assert entry["source_hash_spec"].splitlines() == [
         "src/rob_box_quest/rob_box_quest\t*.py",
         "src/rob_box_quest/webxr_client\t*.ts *.json *.html",
-        "src/rob_box_core\t*.py",
+        # ядра нет (#4932): в образе оно — пакет пина, не копия src/rob_box_core
+        "src/rob_box_supervisor/rob_box_supervisor\t*.py",  # #5559: кодек /avatar/state
         "src/rob_box_dialog_msgs\t*.msg *.srv CMakeLists.txt package.xml",  # ADR-0150 PR-2
     ]
 
@@ -538,7 +612,8 @@ def test_cli_waves_emits_single_line_json(capsys):
     assert "\n" not in out
     waves = json.loads(out)
     manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
-    services = gen_build_matrix.services_for_pi(manifest, "sound")
+    services = gen_build_matrix.for_platform(manifest, gen_build_matrix.services_for_pi(manifest, "sound"), None)
+    assert "quest" not in services  # образ площадки (site_only, #5848): сборка робота его не собирает
     assert [[e["name"] for e in w] for w in waves] == gen_build_matrix.topo_layers(services)
 
 
@@ -574,9 +649,9 @@ def test_cli_tags_shell_format_prints_var_and_tag(capsys):
     assert not any(line.startswith("MICRO_ROS_AGENT_TAG") for line in lines)
 
 
-def test_sound_tags_include_quest_sha_not_bare_humble_dev(capsys):
-    """Голый quest-humble-dev, если манифест держит image_versions: false
-    (как teleop до TELEOP_TAG): сборка не пишет SHA-тег, deploy его не берёт.
+def test_sound_tags_skip_the_site_only_quest(capsys):
+    """quest — образ площадки (site_only, #5848): сборка робота его не собирает и QUEST_TAG не пишет.
+    Остальные сервисы Sound получают SHA-теги, как раньше.
     """
     rc = gen_build_matrix.main(
         [
@@ -589,7 +664,7 @@ def test_sound_tags_include_quest_sha_not_bare_humble_dev(capsys):
     )
     assert rc == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert "QUEST_TAG quest-lyrical-dev" in lines
+    assert not any(line.startswith("QUEST_TAG") for line in lines)
     assert "VOICE_ASSISTANT_TAG voice-assistant-lyrical-dev" in lines
 
 
@@ -740,3 +815,439 @@ def test_cli_msgs_mode_prints_build_entry(capsys):
     assert "BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh-lyrical" in (
         entry["build_args"].splitlines()
     )
+
+
+# --- #5511: зависимые сервисы и сборка части Pi ---------------------------------
+#
+# Одиночная сборка базы без зависимых оставляла их на старой базе: 11–12.12.2026
+# `voice-assistant` собирали десять раз подряд, а `supervisor` (FROM
+# voice-assistant) оставался прежним.
+
+_CHAIN_YAML = """\
+      voice-base:
+        dockerfile: docker/sound/voice_base/Dockerfile
+        build_context: docker/sound/voice_base
+        base:
+          family: rtabmap
+        image_versions: false
+
+      voice-assistant:
+        dockerfile: docker/sound/voice_assistant/Dockerfile
+        build_context: "."
+        base:
+          service: voice-base
+        depends_on: [voice-base]
+        image_versions: VOICE_ASSISTANT_TAG
+
+      supervisor:
+        dockerfile: docker/sound/supervisor/Dockerfile
+        build_context: "."
+        base:
+          service: voice-assistant
+        depends_on: [voice-assistant]
+        image_versions: SUPERVISOR_TAG
+
+      supercollider:
+        dockerfile: docker/sound/supercollider/Dockerfile
+        build_context: docker/sound/supercollider
+        base: null
+        image_versions: false
+"""
+
+
+def _chain_services(tmp_path: Path) -> dict:
+    manifest = gen_build_matrix.load_manifest(_write_manifest(tmp_path, _CHAIN_YAML))
+    return gen_build_matrix.services_for_pi(manifest, "test")
+
+
+def test_dependents_follow_the_chain_in_build_order(tmp_path):
+    services = _chain_services(tmp_path)
+
+    assert gen_build_matrix.dependents_of(services, "voice-base") == ["voice-assistant", "supervisor"]
+    assert gen_build_matrix.dependents_of(services, "voice-assistant") == ["supervisor"]
+    assert gen_build_matrix.dependents_of(services, "supervisor") == []
+    assert gen_build_matrix.dependents_of(services, "supercollider") == []
+
+
+def test_dependents_of_unknown_service_is_an_error(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="unknown service 'nope'"):
+        gen_build_matrix.dependents_of(_chain_services(tmp_path), "nope")
+
+
+def test_subset_keeps_the_order_and_drops_empty_waves(tmp_path):
+    """В полной сборке `voice-assistant` - волна 1, `supervisor` - волна 2. В частичной волн две, с нулевой."""
+    services = _chain_services(tmp_path)
+
+    assert gen_build_matrix.subset_layers(services, ["supervisor", "voice-assistant"]) == [
+        ["voice-assistant"],
+        ["supervisor"],
+    ]
+    assert gen_build_matrix.subset_layers(services, ["supervisor", "supercollider"]) == [
+        ["supercollider", "supervisor"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("only", "left_behind"),
+    [
+        (["voice-assistant"], "supervisor"),
+        (["voice-base"], "voice-assistant"),
+        (["voice-base", "supervisor"], "voice-assistant"),
+    ],
+)
+def test_subset_without_a_dependent_is_refused(tmp_path, only, left_behind):
+    """Собрать базу и не собрать того, кто строится поверх неё, нельзя: это и есть #5511."""
+    with pytest.raises(gen_build_matrix.ManifestError, match=left_behind):
+        gen_build_matrix.subset_layers(_chain_services(tmp_path), only)
+
+
+def test_subset_with_an_unknown_name_is_refused(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="unknown services"):
+        gen_build_matrix.subset_layers(_chain_services(tmp_path), ["supervisor", "nope"])
+
+
+def test_partial_build_gives_a_service_the_same_parameters_as_the_full_one():
+    """`supervisor` в частичной сборке берёт базу по `base.service`, хотя `voice-base` в список не входит."""
+    manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
+    services = gen_build_matrix.services_for_pi(manifest, "sound")
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev")
+
+    full = {entry["name"]: entry for wave in gen_build_matrix.wave_entries(services, ctx) for entry in wave}
+    partial = gen_build_matrix.wave_entries(services, ctx, ["voice-assistant", "supervisor"])
+
+    assert [[entry["name"] for entry in wave] for wave in partial] == [["voice-assistant"], ["supervisor"]]
+    assert partial[0][0] == full["voice-assistant"]
+    assert partial[1][0] == full["supervisor"]
+    assert "BASE_IMAGE=localhost:5000/krikz/rob_box:voice-assistant-lyrical-dev" in partial[1][0]["build_args"]
+
+
+def test_real_manifest_dependents():
+    """Сегодня зависимые есть только на Sound Pi. Новое ребро `depends_on` попадёт под правило само."""
+    manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
+    sound = gen_build_matrix.services_for_pi(manifest, "sound")
+
+    assert gen_build_matrix.dependents_of(sound, "voice-assistant") == ["supervisor"]
+    assert gen_build_matrix.dependents_of(sound, "voice-base") == ["voice-assistant", "supervisor"]
+    for pi in ("main", "vision"):
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        assert all(gen_build_matrix.dependents_of(services, name) == [] for name in services)
+
+
+def _cli(capsys, *arguments: str) -> tuple[int, str, str]:
+    rc = gen_build_matrix.main(["--manifest", str(REAL_MANIFEST), *arguments])
+    captured = capsys.readouterr()
+    return rc, captured.out.strip(), captured.err
+
+
+def test_cli_dependents(capsys):
+    shell = ("--pi", "sound", "--mode", "dependents", "--service", "voice-assistant", "--format", "shell")
+    assert _cli(capsys, *shell) == (0, "supervisor", "")
+    assert _cli(capsys, "--pi", "sound", "--mode", "dependents", "--service", "voice-base") == (
+        0,
+        '["voice-assistant", "supervisor"]',
+        "",
+    )
+    # Сервис без зависимых: пустая строка, код 0 - workflow идёт прежним путём.
+    assert _cli(capsys, "--pi", "main", "--mode", "dependents", "--service", "nav2", "--format", "shell") == (0, "", "")
+
+
+def test_cli_dependents_needs_a_known_service(capsys):
+    rc, _out, err = _cli(capsys, "--pi", "sound", "--mode", "dependents")
+    assert rc == 1 and "--service" in err
+    rc, _out, err = _cli(capsys, "--pi", "sound", "--mode", "dependents", "--service", "nav2")
+    assert rc == 1 and "unknown service 'nav2'" in err
+
+
+@pytest.mark.parametrize(
+    "only", ["voice-assistant supervisor", "supervisor,voice-assistant", " supervisor , voice-assistant "]
+)
+def test_cli_only_limits_waves_tags_and_services(capsys, only):
+    rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", only)
+    assert rc == 0
+    assert [[entry["name"] for entry in wave] for wave in json.loads(out)] == [["voice-assistant"], ["supervisor"]]
+
+    rc, out, _err = _cli(
+        capsys, "--pi", "sound", "--mode", "tags", "--format", "shell", "--docker-tag", "dev", "--only", only
+    )
+    assert rc == 0
+    assert out.splitlines() == [
+        "SUPERVISOR_TAG supervisor-lyrical-dev",
+        "VOICE_ASSISTANT_TAG voice-assistant-lyrical-dev",
+    ]
+
+    rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "services", "--format", "shell", "--only", only)
+    assert (rc, out) == (0, "supervisor voice-assistant")
+
+    rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "tags", "--only", only)
+    assert json.loads(out) == {"SUPERVISOR_TAG": "supervisor", "VOICE_ASSISTANT_TAG": "voice-assistant"}
+
+
+@pytest.mark.parametrize("mode", ["waves", "tags", "services"])
+def test_cli_only_without_a_dependent_fails_in_every_mode(capsys, mode):
+    """Список без зависимого отклоняют все три режима: теги не запишутся для сборки, которую волны отклонили."""
+    arguments = ["--pi", "sound", "--mode", mode, "--docker-tag", "dev", "--only", "voice-assistant"]
+    if mode != "waves":
+        arguments += ["--format", "shell"]
+    rc, out, err = _cli(capsys, *arguments)
+    assert rc == 1 and out == ""
+    assert "supervisor" in err and "старой базе" in err
+
+
+def test_cli_empty_only_means_the_whole_pi(capsys):
+    _rc, with_empty, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "")
+    _rc, without, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev")
+    assert with_empty == without
+
+
+# --- #5573: платформа сборки и хвост тегов ------------------------------------
+#
+# Образ `quest` нужен площадке под linux/amd64. Теги платформу не знали: та же
+# цель под amd64 легла бы в реестр под имя образа робота и перезаписала его.
+
+_AMD64 = "linux/amd64"
+_PIS = ("main", "sound", "vision")
+
+
+def _real_manifest():
+    return gen_build_matrix.load_manifest(REAL_MANIFEST)
+
+
+def _all_image_refs(manifest, platform):
+    """Все теги, которые сборка баз, образа сообщений и сервисов трёх Pi кладёт в реестры."""
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=platform)
+    refs = [ctx.msgs_image]
+    for entries in gen_build_matrix.base_image_entries(manifest, platform=platform).values():
+        refs += entries[0]["tags"].splitlines()
+    for pi in _PIS:
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        for name in services:
+            refs += gen_build_matrix.matrix_entry(name, services, ctx)["tags"].splitlines()
+    return refs
+
+
+def test_robot_platform_leaves_every_tag_as_it_was():
+    """Платформа не задана или равна defaults.platform — параметры сборки те же, байт в байт."""
+    manifest = _real_manifest()
+    robot = manifest["defaults"]["platform"]
+    assert gen_build_matrix.arch_suffix(manifest, None) == ""
+    assert gen_build_matrix.arch_suffix(manifest, robot) == ""
+
+    plain = gen_build_matrix.build_context(manifest, docker_tag="dev")
+    named = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=robot)
+    assert plain == named and plain.arch_suffix == ""
+    assert gen_build_matrix.base_image_entries(manifest) == gen_build_matrix.base_image_entries(
+        manifest, platform=robot
+    )
+    for pi in _PIS:
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        assert gen_build_matrix.wave_entries(services, plain) == gen_build_matrix.wave_entries(services, named)
+    assert not [ref for ref in _all_image_refs(manifest, None) if ref.endswith("-arm64")]
+
+
+def test_other_platform_marks_quest_its_base_and_the_msgs_image():
+    manifest = _real_manifest()
+    distro = manifest["defaults"]["ros_distro"]
+    base_registry = manifest["defaults"]["base_registry"]
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev-abc1234", platform=_AMD64)
+    services = gen_build_matrix.services_for_pi(manifest, "sound")
+
+    entry = gen_build_matrix.matrix_entry("quest", services, ctx)
+    tags = entry["tags"].splitlines()
+    assert len(tags) == 2 and all(tag.endswith(f":quest-{distro}-dev-abc1234-amd64") for tag in tags)
+    build_args = dict(line.split("=", 1) for line in entry["build_args"].splitlines())
+    assert build_args["BASE_IMAGE"] == f"{base_registry}:ros2-zenoh-{distro}-amd64"
+    assert build_args["MSGS_IMAGE"] == ctx.msgs_image == entry["msgs_image"]
+    assert ctx.msgs_image.endswith("-amd64")
+
+    msgs = gen_build_matrix.msgs_image_entry(manifest, ctx)
+    assert msgs["tags"] == msgs["image"] == ctx.msgs_image
+    assert f"BASE_IMAGE={base_registry}:ros2-zenoh-{distro}-amd64" in msgs["build_args"].splitlines()
+
+    bases = gen_build_matrix.base_image_entries(manifest, platform=_AMD64)
+    assert f"{base_registry}:ros2-zenoh-{distro}-amd64" in bases["ros2-zenoh"][0]["tags"].splitlines()
+    assert bases["pcl"][0]["build_args"].splitlines()[0] == (
+        f"BASE_IMAGE={base_registry}:ros2-zenoh-{distro}-latest-amd64"
+    )
+
+
+def test_no_tag_of_another_platform_is_a_robot_tag():
+    """Ни один тег сборки под другую платформу не совпадает с тегом робота: образ робота не перезаписать."""
+    manifest = _real_manifest()
+    robot = _all_image_refs(manifest, None)
+    site = _all_image_refs(manifest, _AMD64)
+
+    assert len(robot) == len(site) > 20
+    assert not set(robot) & set(site)
+    assert all(ref.endswith("-amd64") for ref in site)
+
+
+def test_service_built_on_another_service_takes_its_platform_tag():
+    """`base.service`: supervisor под amd64 строится FROM voice-assistant под amd64, а не FROM образа робота."""
+    manifest = _real_manifest()
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=_AMD64)
+    checked = 0
+    for pi in _PIS:
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        for name, svc in services.items():
+            parent = (svc.get("base") or {}).get("service")
+            if not parent:
+                continue
+            build_args = gen_build_matrix.matrix_entry(name, services, ctx)["build_args"].splitlines()
+            parent_tag = gen_build_matrix.matrix_entry(parent, services, ctx)["tags"].splitlines()[1]
+            assert f"BASE_IMAGE={parent_tag}" in build_args and parent_tag.endswith("-amd64")
+            checked += 1
+    assert checked >= 2
+
+
+def test_msgs_tag_differs_between_platforms_by_hash_and_by_suffix(tmp_path):
+    """Хэш образа сообщений считается по ссылке на базу своей платформы: совпасть теги не могут и без хвоста."""
+    manifest = _real_manifest()
+    robot = gen_build_matrix.build_context(manifest, docker_tag="dev").msgs_image
+    site = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=_AMD64).msgs_image
+    assert site.endswith("-amd64") and not robot.endswith("-amd64")
+    assert site.removesuffix("-amd64") != robot
+
+
+@pytest.mark.parametrize("platform", ["amd64", "linux/", "windows/amd64", "linux/amd64/v3", "linux/AMD64"])
+def test_malformed_platform_is_refused(platform):
+    with pytest.raises(gen_build_matrix.ManifestError, match="--platform"):
+        gen_build_matrix.arch_suffix(_real_manifest(), platform)
+
+
+@pytest.mark.parametrize(
+    "mode_args",
+    [
+        ["--mode", "base"],
+        ["--mode", "msgs"],
+        ["--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "telegram-bot"],
+    ],
+    ids=["base", "msgs", "waves"],
+)
+def test_cli_platform_reaches_every_build_mode(capsys, mode_args):
+    arguments = ["--manifest", str(REAL_MANIFEST), *mode_args]
+    assert gen_build_matrix.main([*arguments, "--platform", _AMD64]) == 0
+    site = capsys.readouterr().out
+    assert gen_build_matrix.main(arguments) == 0
+    robot = capsys.readouterr().out
+
+    def tags(output):
+        data = json.loads(output)
+        if isinstance(data, dict) and "tags" in data:  # msgs
+            entries = [data]
+        elif isinstance(data, dict):  # base: {имя: [элемент]}
+            entries = [items[0] for items in data.values()]
+        else:  # waves: [[элемент, ...], ...]
+            entries = [entry for wave in data for entry in wave]
+        return [tag for entry in entries for tag in entry["tags"].splitlines()]
+
+    assert tags(site) and all(tag.endswith("-amd64") for tag in tags(site))
+    assert not [tag for tag in tags(robot) if tag.endswith("-amd64")]
+
+
+def test_cli_tags_for_image_versions_follow_the_platform(capsys):
+    """`--mode tags --format shell` под amd64 даёт теги с хвостом: в .image-versions робота их писать нельзя."""
+    arguments = ["--manifest", str(REAL_MANIFEST), "--pi", "sound", "--mode", "tags", "--format", "shell"]
+    assert gen_build_matrix.main([*arguments, "--docker-tag", "dev-abc1234", "--platform", _AMD64]) == 0
+    rows = dict(line.split(" ", 1) for line in capsys.readouterr().out.splitlines())
+    assert rows["VOICE_ASSISTANT_TAG"].endswith("-dev-abc1234-amd64")
+    assert "QUEST_TAG" not in rows  # site_only: пина в .image-versions.* нет
+
+
+def test_cli_malformed_platform_fails_with_a_message(capsys):
+    code = gen_build_matrix.main(["--manifest", str(REAL_MANIFEST), "--mode", "base", "--platform", "amd64"])
+    assert code == 1
+    assert "--platform" in capsys.readouterr().err
+
+
+# Локальная сборка (scripts/build/build.py) берёт теги у того же генератора.
+
+_BUILD_PY = REPO_ROOT / "scripts" / "build" / "build.py"
+_BUILD_SPEC = importlib.util.spec_from_file_location("build_py_under_test", _BUILD_PY)
+assert _BUILD_SPEC is not None and _BUILD_SPEC.loader is not None, f"{_BUILD_PY}: spec failed"
+build_py = importlib.util.module_from_spec(_BUILD_SPEC)
+_BUILD_SPEC.loader.exec_module(build_py)  # type: ignore[union-attr]
+
+
+def test_local_build_passes_the_platform_to_the_generator():
+    """`build.py --platform linux/amd64`: и база, и образ сообщений, и сервис получают хвост."""
+    bases = {entry["name"]: entry for entry in build_py.base_entries(None, _AMD64)}
+    assert all(tag.endswith("-amd64") for tag in bases["ros2-zenoh"]["tags"].splitlines())
+
+    sound = {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None, _AMD64)}
+    plan = build_py.with_msgs([sound["quest"]], None, _AMD64)
+    assert [entry["name"] for entry in plan] == ["msgs", "quest"]
+    assert plan[0]["tags"].endswith("-amd64")
+    assert f"MSGS_IMAGE={plan[0]['tags']}" in plan[1]["build_args"].splitlines()
+
+    robot = {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None, "linux/arm64")}
+    assert robot == {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None)}
+    assert "quest" not in robot  # образ площадки (site_only, #5848): под платформу робота не собирается
+    assert not robot["telegram-bot"]["tags"].endswith("-amd64")
+
+
+def test_local_build_dry_run_shows_the_platform_and_its_tags(capsys):
+    code = build_py.main(["base", "ros2-zenoh", "--platform", _AMD64, "--dry-run", "--no-push"])
+    shown = capsys.readouterr().out
+    assert code == 0
+    assert "BUILD_PLATFORM=linux/amd64" in shown
+    assert "ros2-zenoh-lyrical-amd64" in shown and "ros2-zenoh-lyrical-latest-amd64" in shown
+
+
+# --- site_only (#5848): образ только площадки ----------------------------------------------
+
+
+def _site_only_manifest(**quest_overrides):
+    common = {"build_context": ".", "base": None, "tag": {"ros_distro": True}}
+    quest = {**common, "dockerfile": "q/Dockerfile", "site_only": True, "image_versions": False}
+    quest.update(quest_overrides)
+    return {
+        "version": 1,
+        "defaults": {"platform": "linux/arm64"},
+        "pis": {
+            "sound": {
+                "services": {
+                    "voice": {**common, "dockerfile": "v/Dockerfile", "image_versions": "VOICE_TAG"},
+                    "quest": quest,
+                }
+            }
+        },
+    }
+
+
+def _load_site_only(tmp_path, manifest):
+    path = tmp_path / "build-manifest.yaml"
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return gen_build_matrix.load_manifest(path)
+
+
+def test_site_only_service_is_skipped_only_on_the_robot_platform(tmp_path):
+    manifest = _load_site_only(tmp_path, _site_only_manifest())
+    services = gen_build_matrix.services_for_pi(manifest, "sound")
+    assert sorted(gen_build_matrix.for_platform(manifest, services, None)) == ["voice"]
+    assert sorted(gen_build_matrix.for_platform(manifest, services, "linux/arm64")) == ["voice"]
+    assert sorted(gen_build_matrix.for_platform(manifest, services, "linux/amd64")) == ["quest", "voice"]
+
+
+def test_site_only_with_a_pin_is_refused(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="site_only"):
+        _load_site_only(tmp_path, _site_only_manifest(image_versions="QUEST_TAG"))
+
+
+def test_robot_service_cannot_depend_on_a_site_only_one(tmp_path):
+    manifest = _site_only_manifest()
+    manifest["pis"]["sound"]["services"]["voice"].update({"base": {"service": "quest"}, "depends_on": ["quest"]})
+    with pytest.raises(gen_build_matrix.ManifestError, match="site_only"):
+        _load_site_only(tmp_path, manifest)
+
+
+def test_site_only_must_be_a_bool(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="site_only"):
+        _load_site_only(tmp_path, _site_only_manifest(site_only="yes"))
+
+
+def test_real_manifest_builds_quest_only_for_the_site():
+    manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
+    sound = gen_build_matrix.services_for_pi(manifest, "sound")
+    assert sound["quest"].get("site_only") is True
+    assert "quest" not in gen_build_matrix.for_platform(manifest, sound, None)
+    assert "quest" in gen_build_matrix.for_platform(manifest, sound, _AMD64)

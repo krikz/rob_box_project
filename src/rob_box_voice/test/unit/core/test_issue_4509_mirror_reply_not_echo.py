@@ -115,9 +115,18 @@ def test_mirror_starting_inside_the_echo_tail_is_echo(window, clock):
     assert admission.echo(MIRROR, WAKE, 4.0) is not None
 
 
-def test_without_the_reply_window_time_does_not_open_the_echo_window(window, clock):
-    """Вне окна ответа защита #989/#4072 прежняя: фраза только в эхо-окне — молча, кроме стопа с вейком."""
+def test_without_the_reply_window_a_mirror_after_the_echo_tail_is_human_too(window, clock):
+    """#6111: признак времени верен и вне окна ответа — голос, начатый через 1 с после речи робота, не эхо. Окна ответа
+    нет, поэтому фраза идёт обычной (:data:`PASS`, не :data:`REPLY_AFTER`): слова сверяются, но два слова — не эхо."""
     admission = _greeting_then_voice(window, clock, END + 1.0, END + 2.0, reply_open=False)
+    assert admission.verdict == ew.PASS and "#6111" in admission.note
+    assert admission.echo(MIRROR, WAKE, 4.0) is None
+    assert admission.echo(ECHO_OF_GREETING, WAKE, 4.0) is not None
+
+
+def test_without_the_reply_window_voice_in_the_echo_tail_keeps_the_stop_only_window(window, clock):
+    """Вне окна ответа голос, начатый в хвосте эха, — защита #989/#4072 прежняя: молча, кроме стопа с вейком."""
+    admission = _greeting_then_voice(window, clock, END + 0.2, END + 1.2, reply_open=False)
     assert admission.verdict == ew.STOP_ONLY
     assert admission.echo(MIRROR, WAKE, 4.0) is not None
 

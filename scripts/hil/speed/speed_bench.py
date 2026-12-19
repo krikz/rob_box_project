@@ -3,7 +3,7 @@
 
 Запуск в контейнере gazebo песочницы (окружение zenoh робота уже есть), рядом ``speed_verdict.py``::
 
-    docker exec rob-box-hil-gazebo /entrypoint.sh python3 /tmp/speed/speed_bench.py \
+    docker exec rob-box-hil-gazebo /ros_scripts/ros_tool.sh -m peer /entrypoint.sh python3 /tmp/speed/speed_bench.py \
         --world polygon --spawn 0 0 0 --vmax 0.5 --tasks 'g:E1:3,0,0@150;o:O1:-10.5,0,3.1416@120' --out /tmp/sp/x
 
 Задачи (система мира; ``map`` rtabmap = поза спавна, цель пересчитывается spawn⁻¹ ∘ цель):

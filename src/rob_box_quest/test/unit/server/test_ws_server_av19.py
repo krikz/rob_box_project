@@ -26,7 +26,7 @@ from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
 from rob_box_quest.core.avatar_arbiter import LocalAvatarArbiterClient
-from rob_box_quest.core.floor import AvatarStateFloorCache, make_server_client_id
+from rob_box_quest.core.floor import ArbiterFloorView, AvatarFloorSnapshot, AvatarStateFloorCache, make_server_client_id
 from rob_box_quest.protocol.frame import FrameType, decode_frame, encode_frame
 from rob_box_quest.server.session import ErrorCode
 from rob_box_quest.server.ws_server import NoOpBridge, WSSServer, build_app
@@ -81,7 +81,7 @@ async def _send_client_ping(ws):
     """Клиентский JSON_CMD{cmd:\"ping\"} — сбрасывает server watchdog.
 
     Полезно в тестах, где между WS-handshake и проверкой проходит
-    больше WATCHDOG_TIMEOUT_S (0.6 с) — иначе сервер закроет сокет
+    больше WATCHDOG_TIMEOUT_S — иначе сервер закроет сокет
     до того, как тест успеет прочитать результат.
     """
     payload = json.dumps({"cmd": "ping"}).encode("utf-8")
@@ -92,8 +92,8 @@ async def _keepalive_pings(ws, interval_s: float = 0.2) -> None:
     """Фоновый ping-loop — держит WS-сессию живой пока тест спит.
 
     Запускается через ``asyncio.create_task`` и отменяется после
-    завершения основного сценария. Интервал 200 мс < WATCHDOG_TIMEOUT_S
-    (= 600 мс), поэтому сервер не успеет закрыть сокет.
+    завершения основного сценария. Интервал 200 мс < WATCHDOG_TIMEOUT_S,
+    поэтому сервер не успеет закрыть сокет.
     """
     try:
         while True:
@@ -383,6 +383,165 @@ async def test_floor_released_on_unregister(fixed_pin):
             pass
 
 
+async def test_free_floor_goes_to_the_session_that_comes_with_a_command(fixed_pin):
+    """A вошёл первым и ушёл; B, вошедший при живом A, после его ухода ведёт робота (#5594).
+
+    Раньше свободную запись руля не получал никто: twist и heartbeat сеанса B сервер отбрасывал до конца
+    сеанса, арбитр не видел heartbeat и через 0,5 с снимал руль, который только что выдал B.
+    """
+    bridge = SpyBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=True)
+    app = build_app(server)
+    async with TestClient(TestServer(app)) as client:
+        ws_a, _sid_a = await _authenticate(client, fixed_pin)
+        ws_b, sid_b = await _authenticate(client, fixed_pin)
+        await ws_a.close()
+        await asyncio.sleep(0.1)
+        assert server._avatar_arbiter.floor_holder is None
+
+        await _send_teleop_heartbeat(ws_b, seq=1)
+        await _send_teleop_twist(ws_b, seq=2)
+        await asyncio.sleep(0.1)
+
+        me = make_server_client_id(sid_b)
+        assert server._avatar_arbiter.floor_holder == me
+        assert [(client_id, seq) for client_id, _ts, seq in bridge.heartbeats] == [(me, 1), (me, 2)]
+        err = await _read_frame(ws_b, type_filter=FrameType.ERROR, timeout=0.3)
+        assert err is None, f"руль свободен — отказа быть не должно; got={err}"
+        try:
+            await ws_b.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def test_held_floor_is_not_taken_over_by_a_command(fixed_pin):
+    """Пока A на связи, команда B запись руля не перехватывает."""
+    bridge = SpyBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=True)
+    app = build_app(server)
+    async with TestClient(TestServer(app)) as client:
+        ws_a, sid_a = await _authenticate(client, fixed_pin)
+        ws_b, _sid_b = await _authenticate(client, fixed_pin)
+
+        await _send_teleop_twist(ws_b, seq=1)
+        await asyncio.sleep(0.1)
+
+        assert server._avatar_arbiter.floor_holder == make_server_client_id(sid_a)
+        assert bridge.heartbeats == []
+        for ws in (ws_a, ws_b):
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class LockBridge(SpyBridge):
+    locked = False
+
+    def emergency_stop(self):
+        self.locked = True
+
+    def reset(self):
+        self.locked = False
+
+
+async def _lock_event(ws):
+    event = await _read_frame(ws, type_filter=FrameType.JSON_EVENT, event_type="emergency_lock")
+    assert event is not None
+    return json.loads(event[1])
+
+
+async def _reset_button(ws, lock):
+    msg = {"cmd": "reset_emergency", "stop_id": lock["stop_id"], "ts_ms": 0}
+    await ws.send_bytes(encode_frame(FrameType.JSON_CMD, 0, json.dumps(msg).encode()))
+
+
+async def test_button_lock_survives_hello_and_only_stopper_or_driver_can_reset(fixed_pin):
+    bridge = LockBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=True)
+    async with TestClient(TestServer(build_app(server))) as client:
+        driver, _ = await _authenticate(client, fixed_pin)
+        author, _ = await _authenticate(client, fixed_pin)
+        await _send_stop_emergency(author)
+        lock = await _lock_event(author)
+        assert lock["stop_id"] and bridge.locked
+        viewer, _ = await _authenticate(client, fixed_pin)
+        assert bridge.locked
+        assert await _lock_event(viewer) == lock
+        await _reset_button(viewer, lock)
+        assert (await _lock_event(viewer))["reason"] == "forbidden"
+        assert bridge.locked
+        await _reset_button(author, lock)
+        assert (await _lock_event(author))["active"] is False
+        assert not bridge.locked
+        await _send_stop_emergency(author)
+        new = await _lock_event(author)
+        assert new["stop_id"] != lock["stop_id"]
+        await _reset_button(driver, new)
+        assert (await _lock_event(author))["active"] is False
+        assert not bridge.locked
+        for ws in (author, driver, viewer):
+            await ws.close()
+
+
+@pytest.mark.parametrize("max_age", [0.0, 3.0])
+async def test_reset_uses_current_arbiter_holder_without_claiming_the_floor(fixed_pin, max_age):
+    bridge = LockBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=True, arbiter_state_max_age_s=max_age)
+    now = [1000.0]
+    server._arbiter_floor = ArbiterFloorView(max_age_s=max_age, now_fn=lambda: now[0])
+    async with TestClient(TestServer(build_app(server))) as client:
+        first, _ = await _authenticate(client, fixed_pin)
+        author, _ = await _authenticate(client, fixed_pin)
+        driver, sid = await _authenticate(client, fixed_pin)
+        await _send_stop_emergency(author)
+        lock = await _lock_event(first)
+        await _lock_event(driver)
+        snapshot = AvatarFloorSnapshot(teleop_holder=make_server_client_id(sid))
+        server.update_floor_cache(snapshot)
+        await _reset_button(first, lock)
+        assert (await _lock_event(first))["reason"] == "forbidden"
+        if max_age:
+            now[0] += max_age + 1
+            await _reset_button(driver, lock)
+            assert (await _lock_event(driver))["reason"] == "forbidden"
+            server.update_floor_cache(snapshot)
+        assert bridge.locked
+        await _reset_button(driver, lock)
+        assert (await _lock_event(driver))["active"] is False
+        assert not bridge.locked
+        for ws in (first, author, driver):
+            await ws.close()
+
+
+async def test_old_button_cannot_clear_a_new_stop_or_change_its_owner(fixed_pin):
+    bridge = LockBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=False)
+    async with TestClient(TestServer(build_app(server))) as client:
+        driver, _ = await _authenticate(client, fixed_pin)
+        author, _ = await _authenticate(client, fixed_pin)
+        await _send_stop_emergency(author)
+        old = await _lock_event(author)
+        viewer, _ = await _authenticate(client, fixed_pin)
+        await _lock_event(viewer)
+        await _send_stop_emergency(viewer)
+        latest = await _lock_event(author)
+        assert latest["stop_id"] != old["stop_id"]
+        await _reset_button(author, old)
+        assert (await _lock_event(author))["reason"] == "stale"
+        assert bridge.locked
+        await _lock_event(viewer)
+        await _reset_button(viewer, latest)
+        assert (await _lock_event(viewer))["reason"] == "forbidden"
+        await _reset_button(author, {"stop_id": None})
+        assert (await _lock_event(author))["reason"] == "stale"
+        assert bridge.locked
+        await _reset_button(author, latest)
+        assert (await _lock_event(author))["active"] is False
+        for ws in (author, driver, viewer):
+            await ws.close()
+
+
 async def test_stop_emergency_bypasses_gate(fixed_pin):
     """stop_emergency от B (без floor) — ВСЕГДА публикуется."""
     bridge = SpyBridge()
@@ -422,7 +581,7 @@ async def test_floor_lost_external_notifies_bridge_and_client(fixed_pin):
         ws_a, sid_a = await _authenticate(client, fixed_pin)
         # issue #2190: floor_holder — server_client_id.
         assert server._avatar_arbiter.floor_holder == make_server_client_id(sid_a)
-        # Watchdog (WATCHDOG_TIMEOUT_S = 0.6 с) трипает сессию, которая
+        # Watchdog (WATCHDOG_TIMEOUT_S) трипает сессию, которая
         # молчит между handshake и чтением floor_lost event — фоновый
         # ping-loop держит её живой, пока тест фильтрует heartbeat-events.
         ping_task = asyncio.create_task(_keepalive_pings(ws_a))

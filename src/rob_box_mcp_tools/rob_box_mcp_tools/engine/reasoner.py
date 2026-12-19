@@ -22,15 +22,25 @@ import json
 import logging
 import threading
 import time
+from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from rob_box_harness.decision.health import CircuitBreaker, DecisionMetrics
+from rob_box_llm.providers.minimax import HEAVY_MODEL
 from rob_box_music import reasoner as rz
 from rob_box_music.set_plan import SetPlan
 
 _LOG = logging.getLogger(__name__)
 
 PROVIDER = "minimax"
+#: План сета - на тяжёлой модели (решение владельца 16.12.2026 «тяжёлые - где не важна скорость»; план - фон с
+#: дедлайном :data:`DEADLINE_S`). Проба 16.12 (настоящие ``rz.prompt``/``rz.tool``/``rz.validate``, три темы, ключ
+#: робота): M4 ``medium`` - 3 из 3 валидных планов за 4,3-7,0 с; M3 без явной глубины (как было) - 2 из 3 за 2,0-2,5 с
+#: (план «спокойное утро у моря» нарушил правило пика энергии). Реплики переходов (:meth:`SetReasoner.ask`, короткие
+#: дедлайны) остаются на модели провайдера по умолчанию.
+PLAN_MODEL = HEAVY_MODEL
+PLAN_EXTRA: Mapping[str, Any] = MappingProxyType({"reasoning_effort": "medium"})
+NO_EXTRA: Mapping[str, Any] = MappingProxyType({})
 #: Дедлайн до ``nearly_finished`` трека 1 (§4.8: ≈ 45–60 с; форма 48 тактов при 128–138 BPM ≈ 83–90 с).
 DEADLINE_S = 45.0
 BREAKER_FAILURES = 3
@@ -122,7 +132,7 @@ class SetReasoner:
     async def _ask(self, theme: str, plan: SetPlan) -> Tuple[str, Optional[rz.Refinement], str]:
         system, user = rz.prompt(theme, plan.profile)
         outcome, response, detail = await self._complete(system, user, rz.tool(plan.style, plan.profile),
-                                                         self._deadline, 1024)
+                                                         self._deadline, 1024, PLAN_MODEL, PLAN_EXTRA)
         if outcome != "ok":
             return outcome, None, detail
         try:
@@ -131,8 +141,10 @@ class SetReasoner:
             return "invalid", None, f"plan_invalid{{{exc.path}}} {exc}"
 
     async def _complete(self, system: str, user: str, tool: Dict[str, Any], deadline_s: float,
-                        max_tokens: int) -> Tuple[str, Any, str]:
-        """Один вызов провайдера с жёстким дедлайном: ``("ok", ответ, "")`` или ``("late", None, причина)``."""
+                        max_tokens: int, model: Optional[str] = None,
+                        extra: Mapping[str, Any] = NO_EXTRA) -> Tuple[str, Any, str]:
+        """Один вызов провайдера с жёстким дедлайном: ``("ok", ответ, "")`` или ``("late", None, причина)``.
+        ``model``/``extra`` - модель и тело на этот вызов (план - :data:`PLAN_MODEL`); ``None`` - модель провайдера."""
         from rob_box_llm.provider import LLMMessage, LLMSettings
 
         if self._client is None:
@@ -140,7 +152,8 @@ class SetReasoner:
         try:
             response = await asyncio.wait_for(self._client.complete(
                 [LLMMessage("system", system), LLMMessage("user", user)], tools=[tool],
-                settings=LLMSettings(tool_choice="auto", max_tokens=max_tokens)), timeout=deadline_s)
+                settings=LLMSettings(tool_choice="auto", max_tokens=max_tokens, model=model, extra=extra)),
+                timeout=deadline_s)
         except asyncio.TimeoutError:
             return "late", None, f"нет ответа за {deadline_s:g} с"
         return "ok", response, ""
@@ -173,7 +186,8 @@ class SetReasoner:
     def _outcome(self, set_id: str, outcome: str, latency_s: float, detail: str) -> str:
         self.metrics.count(f"plan_outcome_{outcome}")
         lat = self.metrics.latency(PROVIDER)
-        line = (f"🧠 [reasoner] {set_id} plan_outcome={outcome} provider={PROVIDER} latency_ms={latency_s * 1000:.0f}"
+        line = (f"🧠 [reasoner] {set_id} plan_outcome={outcome} provider={PROVIDER} model={PLAN_MODEL}"
+                f" latency_ms={latency_s * 1000:.0f}"
                 f" p50_ms={_ms(lat.p50_ms)} p95_ms={_ms(lat.p95_ms)} n={lat.count} {detail}".rstrip())
         if outcome in ("ok", "disabled"):  # rclpy: severity привязана к месту вызова
             self._log.info(line)
@@ -248,5 +262,6 @@ class SetPlanBox:
         return note
 
 
-__all__ = ["BREAKER_FAILURES", "BREAKER_RESET_S", "DEADLINE_S", "PROVIDER", "ProviderFactory", "SetPlanBox",
+__all__ = ["BREAKER_FAILURES", "BREAKER_RESET_S", "DEADLINE_S", "PLAN_EXTRA", "PLAN_MODEL", "PROVIDER",
+           "ProviderFactory", "SetPlanBox",
            "SetReasoner", "minimax_provider", "payload_of"]

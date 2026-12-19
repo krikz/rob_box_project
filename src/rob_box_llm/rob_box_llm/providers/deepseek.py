@@ -198,7 +198,7 @@ def _trace_llm_request(
     library code does not reach ``docker logs`` in this image.
 
     Extracted from :meth:`_OpenAICompatibleProvider.complete` (live 01.09):
-    the dump existed ONLY on the ``complete()`` path, while dialogue_node
+    the dump existed ONLY on the ``complete()`` path, while dialog_node
     always streams (see ``[health] -> streaming from provider=...``). Every
     production turn was therefore invisible: the music guard logged
     ``tools=[]`` but nothing showed WHAT history and WHICH tool surface the
@@ -761,13 +761,15 @@ class DeepSeekProvider(_OpenAICompatibleProvider):
     """DeepSeek Chat (OpenAI-compatible).
 
     Default base URL: ``https://api.deepseek.com``.
-    Default model:    ``deepseek-v4-flash`` (API обслуживает его моделью deepseek-flash).
+    Default model:    ``deepseek-flash`` - постоянное имя DeepSeek для их текущей Flash (с 14.12.2026 -
+    DeepSeek-V4.1-Flash-1214). Прежнее ``deepseek-v4-flash`` DeepSeek принимает лишь временно, переадресуя на неё же
+    (api-docs.deepseek.com, «Models & Pricing»; rob_box_project, вопрос владельца 16.12.2026).
     """
 
     DEFAULT_BASE_URL = "https://api.deepseek.com"
-    DEFAULT_MODEL = "deepseek-v4-flash"
+    DEFAULT_MODEL = "deepseek-flash"
 
-    #: deepseek-v4-flash думает по умолчанию. ``enable_thinking: false`` его НЕ выключает (замер API 21.10, #3798:
+    #: Flash думает по умолчанию. ``enable_thinking: false`` её НЕ выключает (замер API 21.10, deepseek-v4-flash, #3798:
     #: ``reasoning_content`` есть), и тогда API отвечает 400 на ``tool_choice="required"`` и на второй запрос хода
     #: после тула («reasoning_content must be passed back»). Выключает ``thinking: {"type": "disabled"}``.
     _ALWAYS_BODY = MappingProxyType({"thinking": {"type": "disabled"}})  # тело JSON-ом: внутри обычный dict

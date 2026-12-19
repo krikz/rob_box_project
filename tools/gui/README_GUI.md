@@ -34,12 +34,11 @@
 ## 🚀 Запуск
 
 ```bash
-# Простой запуск
-./scripts/start_robot_gui.sh
-
-# Или напрямую
 python3 tools/robot_control_gui.py
 ```
+
+GUI работает только там, где у ROS 2 есть граф робота. С 10.12.2026 машина разработчика к Zenoh плат напрямую не
+подключается, обёртка запуска с конфигом Zenoh для ПК убрана (#5411).
 
 ## 📋 Требования
 
@@ -120,12 +119,8 @@ sudo apt install python3-tk
 
 ## 🔧 Настройка
 
-### Zenoh подключение
-По умолчанию GUI подключается к роботу `RBXU100001`. Для другого робота измените в `start_robot_gui.sh`:
-
-```bash
-export ROBOT_ID=YOUR_ROBOT_ID
-```
+### Робот
+GUI берёт робота из окружения ROS 2, в котором его запустили (`ROBOT_ID`, пространство имён Zenoh).
 
 ### Добавление своих TTS шаблонов
 Отредактируйте `robot_control_gui.py`, секция `self.tts_templates`:
@@ -186,6 +181,6 @@ ping 10.1.1.21
 
 ## 📚 См. также
 
-- [Voice Assistant Documentation](../docs/packages/rob_box_voice/)
-- [SSML Guide](../docs/packages/rob_box_voice/SSML_GUIDE.md)
-- [Animations](../docs/packages/rob_box_animations/)
+- [Voice Assistant Documentation](../../src/rob_box_voice/README.md)
+- [SSML Guide](../../src/rob_box_voice/docs/SILERO_SSML_CONFIGURATION.md)
+- [Animations](../../src/rob_box_animations/README.md)

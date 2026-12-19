@@ -29,18 +29,25 @@ import types
 
 import pytest
 
-# Ранний sys.path-бутстрап для rob_box_core: тесты QuestBridge теперь
-# импортируют ``rob_box_core.speech_segmentation`` на module-level (issue
-# #2199 — единый сегментатор вместо локального wake_segmenter.py). На
-# colcon-сборке rob_box_core приходит через install-space, но на dev-машине
-# без ``pip install -e`` его надо положить рядом с rob_box_quest руками.
-# Эвристика: поднимаемся вверх от conftest.py, пока рядом с каталогом не
-# обнаружится ``src/rob_box_core/rob_box_core/__init__.py``.
+# Ранний sys.path-бутстрап для rob_box_core: тесты QuestBridge импортируют
+# ``rob_box_core.speech_segmentation`` на module-level (issue #2199 — единый
+# сегментатор вместо локального wake_segmenter.py).
+#
+# Ядро — пакет пина rob-box-dialog-core (#4932): в CI его ставит
+# scripts/testing/install_dialog_core.sh, и тесты консоли идут на нём, как образ
+# quest. Копию ``src/rob_box_core`` из чекаута кладём в sys.path, только если
+# ядра в окружении нет (dev-машина без пакета). Раньше копия вставала первой
+# всегда и перекрывала пакет пина и в CI: из test_ws поиск вверх доходил до
+# чекаута. Эвристика поиска копии прежняя: вверх от conftest.py, пока рядом не
+# найдётся ``src/rob_box_core/rob_box_core/__init__.py``.
+import importlib.util as _ilu_bootstrap
 import os.path as _osp_bootstrap
 
 _conftest_dir = _osp_bootstrap.dirname(_osp_bootstrap.abspath(__file__))
-_bootstrap_done = False
+_bootstrap_done = _ilu_bootstrap.find_spec("rob_box_core") is not None
 for _depth in range(8):
+    if _bootstrap_done:
+        break
     if _depth == 0:
         _candidate_root = _osp_bootstrap.dirname(_conftest_dir)
     else:
@@ -55,8 +62,6 @@ for _depth in range(8):
             sys.path.insert(0, _candidate_core)
         _bootstrap_done = True
         break
-if not _bootstrap_done:
-    pass  # rob_box_core уже в sys.path через pip install -e / colcon install
 
 
 _ROS_MODULES = (
@@ -160,10 +165,13 @@ _STUB_ATTRS = {
     "geometry_msgs.msg": {
         "Twist": _StubTwist,
         "PoseWithCovarianceStamped": _StubPoseWithCovarianceStamped,
+        # #5660: контур корпуса из локального костмапа — поза робота в кадре слоёв.
+        "PolygonStamped": _StubMsg,
     },
     # Path — issue #3151 (nav_path из /plan).
     "nav_msgs.msg": {"OccupancyGrid": _StubMsg, "Odometry": _StubMsg, "Path": _StubMsg},
-    "sensor_msgs.msg": {"CompressedImage": _StubMsg, "LaserScan": _StubMsg},
+    # #5558: quest_node читает заряд из /battery_state (BatteryState).
+    "sensor_msgs.msg": {"BatteryState": _StubMsg, "CompressedImage": _StubMsg, "LaserScan": _StubMsg},
     "std_msgs.msg": {"String": _StubString},
     # ADR-0150 PR-2: /voice/speaker/result типизирован (SpeakerResult).
     # #4252: реплика ТАРС в шлем — SpeechRequest(sink=headset), её конец — SpeechEvent.

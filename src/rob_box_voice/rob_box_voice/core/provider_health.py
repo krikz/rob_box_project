@@ -26,20 +26,28 @@ _TTS_QUOTA_HINTS: tuple[str, ...] = (
 )
 
 
+#: Слова пустого плана в отказе, который адаптер назвал отказом ключа (#5800). MiniMax отвечает на исчерпанный
+#: тариф кодом 2056 с текстом «Token Plan usage limit reached: Upgrade your Token Plan or purchase Credits…», и
+#: адаптер по слову «token» относит его к ``TTSAuthError`` (журнал робота 11.12.2026 19:37Z). Ключ при этом годен -
+#: кончились деньги. Только слова, без чисел: в теле настоящего отказа ключа числа встречаются сами по себе.
+_TTS_PLAN_HINTS: tuple[str, ...] = ("token plan", "usage limit", "insufficient balance")
+
+
 def tts_failure_class(error: BaseException, permanent: bool) -> str:
     """Класс отказа синтеза: quota (баланс/план) / auth / network / timeout / down.
 
     ``TTSRateLimitError`` сам по себе не «кончились деньги»: HTTP 429 без признака
     пустого счёта → ``degraded`` (нет ключа rate-limit в phrases, не ``provider.exhausted.quota``).
-    402 / 2056 / QUOTA_HINTS в тексте → ``quota`` (#4694).
+    402 / 2056 / QUOTA_HINTS в тексте → ``quota`` (#4694). ``TTSAuthError`` со словами пустого плана
+    (:data:`_TTS_PLAN_HINTS`) - тоже ``quota``, а не «ключ не подходит» (#5800).
 
     ``permanent`` - решение ``_mark_provider_dead`` (ключ, права на папку Yandex): долгий TTL = ключ не подошёл.
     """
+    text = str(error).lower()
     if isinstance(error, TTSRateLimitError):
-        text = str(error).lower()
-        if any(hint in text for hint in _TTS_QUOTA_HINTS):
-            return "quota"
-        return "degraded"
+        return "quota" if any(hint in text for hint in _TTS_QUOTA_HINTS) else "degraded"
+    if isinstance(error, TTSAuthError) and any(hint in text for hint in _TTS_PLAN_HINTS):
+        return "quota"
     if isinstance(error, TTSAuthError) or permanent:
         return "auth"
     if isinstance(error, TTSConnectionError):
@@ -49,9 +57,29 @@ def tts_failure_class(error: BaseException, permanent: bool) -> str:
     return "down"
 
 
+#: Временные отказы: срок вышел, сети нет. Первый такой отказ подряд человеку не объявляется (#5749).
+_BRIEF_CLASSES: tuple[str, ...] = ("timeout", "network")
+
+
 def record_tts_death(node: Any, name: str, error: BaseException, permanent: bool) -> None:
-    """Запомнить класс и время отказа (читает :func:`tts_provider_states`)."""
-    node.__dict__.setdefault("_provider_dead_class", {})[name] = (tts_failure_class(error, permanent), time.time())
+    """Запомнить класс и время отказа (читает :func:`tts_provider_states`).
+
+    Первый подряд временный отказ записывается как ``degraded``: провайдер отдыхает короткий срок, реплику говорит
+    запасной, вслух об этом ничего не звучит (``rob_box_dialog.degrade.phrase_on_change`` молчит о ``degraded``).
+    Повторился подряд - класс настоящий, и робот объявляет смену. Робот, 07-14.12.2026: 21 таймаут первого звука
+    MiniMax за неделю, после каждого провайдер возвращался сам; объявление «У minimax (озвучка) ошибка.
+    Переключаюсь на yandex.» звучало после одиночного сбоя и сообщало то, с чем человеку нечего делать (#5749).
+    """
+    health = tts_failure_class(error, permanent)
+    if health in _BRIEF_CLASSES and _first_in_a_row(node, name):
+        health = "degraded"
+    node.__dict__.setdefault("_provider_dead_class", {})[name] = (health, time.time())
+
+
+def _first_in_a_row(node: Any, name: str) -> bool:
+    """Отказ - первый подряд: счётчик лестницы сроков отдыха узла (``_provider_transient_streak``, 30 → 120 → 300 с)
+    после него равен единице. Успешный синтез счётчик сбрасывает."""
+    return int((getattr(node, "_provider_transient_streak", None) or {}).get(name, 0)) <= 1
 
 
 def tts_provider_states(node: Any) -> List[ProviderState]:

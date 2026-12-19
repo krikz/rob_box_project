@@ -27,7 +27,11 @@ nodes:
     owner: voice
     package: rob_box_voice
     # #4145: эхо-окно и решение «эхо речи робота» (core/echo_window.py, watch) публикуют /voice/stt/echo из stt_node
-    source: [src/rob_box_voice/rob_box_voice/stt_node.py, src/rob_box_voice/rob_box_voice/core/echo_window.py]
+    # #6125 шаг 5: склейка кусков длинной речи (core/speech_chunks.py, watch) публикует /voice/stt/partial
+    source:
+      - src/rob_box_voice/rob_box_voice/stt_node.py
+      - src/rob_box_voice/rob_box_voice/core/echo_window.py
+      - src/rob_box_voice/rob_box_voice/core/speech_chunks.py
   speaker_id_node:
     owner: voice
     package: rob_box_voice
@@ -138,9 +142,9 @@ topics:
     owner: stt_node
     type: rob_box_dialog_msgs/Utterance
     status: live
-    # telegram_node пишет сообщения чата и кнопки меню (source=telegram|operator);
-    # различает писателей поле Utterance.source, не имя топика.
-    writers_allowed: [stt_node, telegram_node]
+    # telegram_node пишет сообщения чата и кнопки меню (source=telegram|operator); mcp_server - задание личности от
+    # ТАРС (тул personality_task, source=operator, #5917); различает писателей поле Utterance.source, не имя топика.
+    writers_allowed: [stt_node, telegram_node, mcp_server]
     # v2 (PR-12a #3706): source=telegram читает dialog_node как вход телеграм-агента, не Личности;
     # speaker_id_node (#4145): фраза ReSpeaker ушла в диалог - вердикт «не эхо» для профилей (core/echo_window.listen)
     readers: [dialog_node, context_aggregator_node, speaker_id_node]
@@ -154,6 +158,16 @@ topics:
     # speaker_id_node по ней профиль не заводит и не растит (core/echo_window.EchoVerdicts)
     writers_allowed: [stt_node]
     readers: [speaker_id_node]
+  /voice/stt/partial:
+    owner: stt_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#6125"
+    # текст идущей длинной речи с её начала после каждого куска, за которым речь продолжается (JSON
+    # core/speech_chunks.partial_payload); dialog_node по нему ставит лицо «слушаю», если рассказ - роботу
+    # (core/long_speech_face). В диалог реплика уходит одна, в конце речи (/voice/stt/utterance)
+    writers_allowed: [stt_node]
+    readers: [dialog_node]
   /voice/stt/state:
     owner: stt_node
     type: std_msgs/String
@@ -319,6 +333,44 @@ topics:
     # /voice/dialogue/response, его удалит PR-15
     writers_allowed: [dialog_node]
     readers: [telegram_node]
+  /dialog/mind:
+    owner: dialog_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#5895"
+    # лента «что в голове у робота» (rob_box_voice/core/mind_feed.py): события хода JSON одним форматом - личности
+    # (dialog_node) и ТАРС (supervisor_node, operator_turns); читатель - экран мостика (rob_box_quest, vector4)
+    writers_allowed: [dialog_node, supervisor_node]
+    readers: []
+  /dialog/tasks:
+    owner: dialog_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#5895"
+    # доска задач Личности (rob_box_voice/core/task_board.py): что робот делает сейчас - маршрут (точки, сколько
+    # пройдено) и действия в работе, по событиям хода; защёлкнутая. Читатель - ТАРС (раздел robot_tasks снимка хода)
+    # и экран «ГОЛОВА» мостика на площадке (rob_box_quest/core/mind_tasks.py, через шлюз площадки)
+    writers_allowed: [dialog_node]
+    readers: [supervisor_node]
+  /dialog/alone_mode:
+    owner: dialog_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#5972"
+    # режим «наедине» Личности (rob_box_voice/core/alone_feed.py): защёлкнутый JSON {on, until, ts} по кадру Alone
+    # сессии Личности, только на смену; читатель - экран мостика (блок «КОНТЕКСТ» ТАРС 1, rob_box_quest, vector4,
+    # через шлюз площадки). Слово вызова в режиме снимает ядро (address.decide_in_session), тема - для оператора
+    writers_allowed: [dialog_node]
+    readers: []
+  /dialog/chat/stop:
+    owner: telegram_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#4243"
+    # кнопка «стоп» в чате: просьба отменить ход чата (data = channel_ref telegram:<chat_id>); отменять ли
+    # и что ответить, решает диалог (DialogOutput kind=stopped)
+    writers_allowed: [telegram_node]
+    readers: [dialog_node]
   /telegram/session:
     # сессии чатов живут в dialog_node (rob_box_dialog.chats, PR-12a); снимок наружу пока не публикуется
     owner: dialog_node

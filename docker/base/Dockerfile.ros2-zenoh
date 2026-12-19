@@ -4,8 +4,7 @@ FROM ros:lyrical-ros-base
 
 # Build arguments
 #   APT_PROXY — адрес apt-cacher-ng (опциональный)
-# Humble pin rmw_zenoh 0.1.8 (jammy .deb) на lyrical-базу не переносится:
-# ставим ros-lyrical-rmw-zenoh-cpp из apt дистрибутива.
+# Для Resolute используем пакет ros-lyrical-rmw-zenoh-cpp из ROS APT.
 ARG APT_PROXY=""
 
 # Настройка APT прокси если указан и доступен

@@ -34,6 +34,7 @@ from rob_box_mcp_tools.tools.dialogue import (  # noqa: E402
     SpeakTextTool,
 )
 from rob_box_mcp_tools.voice_request import VoiceOutcome, resolve_speak_voice  # noqa: E402
+from rob_box_dialog.knowledge import VOICE_DEFAULT_ARG  # noqa: E402
 
 
 def _published_tts_payloads(tool) -> list:
@@ -154,8 +155,8 @@ class TestSetVoiceTool:
         self.outcome = None
 
         class _Fake:
-            def request(inner, voice, provider="", wait_s=0.0):
-                self.calls.append((voice, provider))
+            def request(inner, voice, provider="", wait_s=0.0, agent=""):
+                self.calls.append((voice, provider) if not agent else (voice, provider, agent))
                 return self.outcome or VoiceOutcome("applied", voice, voice, provider or "minimax")
 
         monkeypatch.setattr("rob_box_mcp_tools.tools.dialogue.voice_requests", lambda node: _Fake())
@@ -190,3 +191,34 @@ class TestSetVoiceTool:
         assert result.success is False
         assert result.error == "voice_empty"
         assert self.calls == []
+
+    # -- голос ТАРС: просит avatar_supervisor (голоса по агенту, слово владельца 15.12.2026) ------------------------
+
+    def test_voice_asked_by_tars_is_the_tars_voice(self, mock_node):
+        from rob_box_mcp_tools.mcp_auth import OPERATOR_SENDER
+        from rob_box_mcp_tools.topic_publish import caller_sender
+
+        self.outcome = VoiceOutcome("applied", "Весельчак", "English_Jovialman", "minimax")
+        with caller_sender(OPERATOR_SENDER):
+            result = SetVoiceTool(mock_node).execute(voice="Весельчак", provider="yandex")
+        assert self.calls == [("Весельчак", "", "operator")], "провайдера ТАРС не переключает"
+        assert result.success is True and result.data["agent"] == "operator"
+        assert result.data["voice_applied"] == "English_Jovialman" and result.data["provider_switched"] is False
+
+    def test_usual_voice_for_tars_clears_its_own_choice(self, mock_node):
+        """«Тарс, говори обычным голосом» - снять свой выбор: ТАРС снова говорит голосом робота (пустой голос)."""
+        from rob_box_mcp_tools.mcp_auth import OPERATOR_SENDER
+        from rob_box_mcp_tools.topic_publish import caller_sender
+
+        self.outcome = VoiceOutcome("applied", "", "English_Jovialman", "minimax")
+        with caller_sender(OPERATOR_SENDER):
+            SetVoiceTool(mock_node).execute(voice=VOICE_DEFAULT_ARG)
+        assert self.calls == [("", "", "operator")]
+
+    @pytest.mark.parametrize("sender", [None, "dialogue_node", "telegram_agent"])
+    def test_voice_asked_by_anyone_else_is_the_robot_voice(self, mock_node, sender):
+        from rob_box_mcp_tools.topic_publish import caller_sender
+
+        with caller_sender(sender):
+            SetVoiceTool(mock_node).execute(voice="female-shaonv")
+        assert self.calls == [("female-shaonv", "")]

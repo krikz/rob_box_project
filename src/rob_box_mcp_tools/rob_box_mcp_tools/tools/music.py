@@ -17,6 +17,7 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from rob_box_music.works import key_slot
 
 from ..engine import master_gain as mg
+from ..engine.renardo_adapter import ENGINE_BOOTING_TEXT
 from ..engine.search import find, find_rare
 from ..core.rtttl_library import RtttlLibrary, display_title, match_info
 
@@ -204,6 +205,18 @@ class StopMusicTool(MCPTool):
                              message=stop_text(True))
 
 
+def _engine_note(runtime: Any, owner: Any) -> Tuple[str, Dict[str, Any]]:
+    """Хвост фразы ``get_music_state`` о звуковом движке и его данные: движок поднят - пусто; поднимается в фоне после
+    запуска сервера тулов (#5636) - это не отказ; иначе - причина, по которой его нет."""
+    wired = runtime is not None and owner is not None
+    if wired and runtime.available:
+        return "", {}
+    if wired and getattr(runtime, "booting", False):
+        return f" {ENGINE_BOOTING_TEXT}", {"engine_booting": True}
+    reason = getattr(runtime, "last_error", None) if runtime is not None else "не создан"
+    return f" Звуковой движок недоступен: {reason or 'Renardo не поднялся'}.", {"engine_error": reason}
+
+
 class GetMusicStateTool(MCPTool):
     """Что сейчас играет — по владельцу плеера v2 (сет, трек, пьеса), фразу строит код (#3613, ADR-0148)."""
 
@@ -255,11 +268,9 @@ class GetMusicStateTool(MCPTool):
             message = now_playing_track_text(deck)
         else:
             message = NOTHING_PLAYING_TEXT
-        runtime = self._runtime
-        if runtime is None or owner is None or not runtime.available:
-            reason = getattr(runtime, "last_error", None) if runtime is not None else "не создан"
-            data["engine_error"] = reason
-            message += f" Звуковой движок недоступен: {reason or 'Renardo не поднялся'}."
+        note, engine = _engine_note(self._runtime, owner)
+        message += note
+        data.update(engine)
         data["playing"] = bool(deck.get("playing")) or bool(isinstance(status, dict) and status.get("active"))
         return MCPToolResult(success=True, data=data, message=message)
 

@@ -1,9 +1,13 @@
 """Wi-Fi RSSI для robot_status (Wave 3.A / R8).
 
 ROS-топика с Wi-Fi-качеством в проекте нет, поэтому читаем локальный
-``/proc/net/wireless`` на той машине, где крутится ``rob_box_quest``
-(Vision Pi). Это тот же линк, по которому идёт WSS до Quest — то есть
-именно та цифра, которая интересует оператора.
+``/proc/net/wireless`` на той машине, где крутится ``rob_box_quest``.
+
+Чей это сигнал. Когда модуль писали, консоль работала на Vision Pi, а плата сама была клиентом Wi-Fi: число
+было сигналом робота. С тех пор робот выходит в сеть через свой роутер (его уровень сигнала с плат не
+прочитать), а консоль переехала на площадку (ADR-0178): там в файле сигнал машины площадки, а не робота.
+Поэтому стек площадки источник выключает — ``wifi_iface`` = ``none`` (``NO_WIFI_SOURCE``, #5768): в payload
+уходит «нет источника», и тревога о слабом Wi-Fi не поднимается по чужому сигналу.
 
 Формат ``/proc/net/wireless`` (ядро Linux, `net/wireless/wext-proc.c`)::
 
@@ -24,6 +28,8 @@ from __future__ import annotations
 from typing import Optional
 
 PROC_NET_WIRELESS = "/proc/net/wireless"
+#: Значение ``wifi_iface``, которым источник выключают: уровень сигнала не читается вовсе.
+NO_WIFI_SOURCE = "none"
 
 
 def parse_wireless(text: str, iface: Optional[str] = None) -> Optional[int]:
@@ -60,9 +66,12 @@ def read_wifi_rssi(path: str = PROC_NET_WIRELESS, iface: Optional[str] = None) -
     """Прочитать RSSI из ``/proc/net/wireless``.
 
     Возвращает ``None`` на любой ошибке (нет файла — например, на
-    dev-машине под Windows, нет прав, пустая таблица). Вызывающий код
+    dev-машине под Windows, нет прав, пустая таблица) и когда источник
+    выключен (``iface`` = ``NO_WIFI_SOURCE``). Вызывающий код
     обязан пережить ``None``: в payload уйдёт sentinel 0.
     """
+    if iface == NO_WIFI_SOURCE:
+        return None
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             text = fh.read()

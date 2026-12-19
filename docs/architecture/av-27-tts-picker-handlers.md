@@ -18,7 +18,9 @@
 Дополнительно:
 
 * `tts_node.py:_publish_voices_catalog` (новый, после `_publish_provider_state`)
-  → `/voice/tts/voice` latched topic (TRANSIENT_LOCAL, depth=1).
+  → `/voice/tts/voices` latched topic (TRANSIENT_LOCAL, depth=1). Поля: `provider`, `voice` (голос последней
+  реплики), `robot_voice` и `operator_voice` (голоса личности и ТАРС, те же, что в `provider_state`; `null` у ТАРС —
+  свой не выбран; #5827), `default_voice`, `voices`, `ts`.
 * `tts_voice_registry.py` — добавлены `VOICE_METADATA`, `voice_info_for(provider, voice_id)`,
   `voices_info_for(provider)`. SoT — старая `PROVIDER_VOICES` (список id).
 * `QuestBridge` — кэш voices + active_provider/active_voice, новые
@@ -34,9 +36,9 @@
 [ws_server:_on_json_cmd] → rate-limit (1/10s) → bridge.list_voices_snapshot
     ↓
 [QuestBridge] читает кэш (_voices_cache + _active_provider/active_voice)
-    ↓ (если кэш свежий, voices_cache_ttl_sec=300)
-    ↓ (если протух — пустой список; честный FAIL)
-[ws_server:_send] JSON_EVENT{type:"voice_list", voices, active_provider, active_voice, ts_ms}
+    ↓ (список в силе, пока у /voice/tts/voices виден издатель; издатель пропал — ещё voices_cache_ttl_sec=300; #5831)
+    ↓ (списка нет — пустой список и error:"tts_unreachable"; честный FAIL)
+[ws_server:_send] JSON_EVENT{type:"voice_list", voices, active_provider, active_voice, error?, ts_ms}
 
 Источник кэша — tts_node через ROS:
   tts_node._publish_voices_catalog → /voice/tts/voices (TRANSIENT_LOCAL depth=1)

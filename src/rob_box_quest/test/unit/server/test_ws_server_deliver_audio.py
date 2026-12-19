@@ -33,6 +33,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from rob_box_quest.protocol.frame import FrameType, decode_frame, encode_frame
 from rob_box_quest.server.ws_server import (
+    VOICE_PREVIEW_MAX_CONCURRENT,
     NoOpBridge,
     WSSServer,
     _AUDIO_STREAMS,
@@ -119,7 +120,7 @@ async def _send_ping(ws) -> None:
 
 
 async def _keep_alive(ws, *, interval_s: float = 0.2):
-    """Background-task: пингуем сервер чаще WATCHDOG_TIMEOUT_S/2 (~0.3 с).
+    """Background-task: пингуем сервер заведомо чаще WATCHDOG_TIMEOUT_S.
 
     Без этого TestClient+сервер закрывают соединение по watchdog, и
     доставленные JSON_EVENT'ы теряются (мы их просто не успеваем прочитать).
@@ -263,13 +264,14 @@ async def test_register_audio_session_too_many(fixed_pin):
     original = ws_mod.VOICE_PREVIEW_MAX_CONCURRENT
     ws_mod.VOICE_PREVIEW_MAX_CONCURRENT = 2
     try:
-        mock_ws = MagicMock()
-        mock_ws.closed = False
+        # Разные шлемы: на одном ws новая реплика ТАРС вытесняет прежнюю и слот не копится
+        # (test_operator_tts_new_reply_supersedes_previous_on_same_ws).
+        sockets = [MagicMock(closed=False) for _ in range(3)]
         # 2 регистрации — лимит.
-        assert server.register_audio_session("operator_tts", "r1", mock_ws)
-        assert server.register_audio_session("operator_tts", "r2", mock_ws)
+        assert server.register_audio_session("operator_tts", "r1", sockets[0])
+        assert server.register_audio_session("operator_tts", "r2", sockets[1])
         # 3-я — отказ.
-        assert server.register_audio_session("operator_tts", "r3", mock_ws) is False
+        assert server.register_audio_session("operator_tts", "r3", sockets[2]) is False
     finally:
         ws_mod.VOICE_PREVIEW_MAX_CONCURRENT = original
 @pytest.mark.asyncio
@@ -341,8 +343,9 @@ async def test_deliver_preview_concurrent_limit_isolated_per_stream(fixed_pin):
         assert server.register_audio_session("preview", "p2", mock_ws) is False
         # operator_tts — ОК (изолированный слот; в нём пусто).
         assert server.register_audio_session("operator_tts", "o1", mock_ws) is True
-        # operator_tts теперь заполнен (1 == лимит).
-        assert server.register_audio_session("operator_tts", "o2", mock_ws) is False
+        # operator_tts теперь заполнен (1 == лимит): второй шлем получает отказ.
+        other_ws = MagicMock(closed=False)
+        assert server.register_audio_session("operator_tts", "o2", other_ws) is False
         # И наоборот: освобождаем preview (deliver_done) — снова ОК.
         assert server._send_audio_done(
             "preview", "preview_voice_done", "p1"
@@ -393,16 +396,17 @@ async def test_register_audio_session_acceptance_default_limit(fixed_pin):
     assert "req2" not in server._audio_pending.get("bogus", {})
     # 3) После заполнения слота до дефолтного лимита — следующая регистрация False.
     limit = ws_mod.VOICE_PREVIEW_MAX_CONCURRENT
-    # Заполняем оставшиеся слоты до потолка (req1 уже занят 1).
+    # Заполняем оставшиеся слоты до потолка (req1 уже занят 1) — другими шлемами:
+    # на том же ws новая реплика вытесняет прежнюю, и лимит считает шлемы.
     for i in range(2, limit + 1):
         assert (
-            server.register_audio_session("operator_tts", f"fill-{i}", mock_ws)
+            server.register_audio_session("operator_tts", f"fill-{i}", MagicMock(closed=False))
             is True
         ), f"лимит {limit!r}: не удалось заполнить слот {i}"
     # (limit+1)-я регистрация должна вернуть False.
     overflow_req = f"overflow-{limit + 1}"
     assert (
-        server.register_audio_session("operator_tts", overflow_req, mock_ws)
+        server.register_audio_session("operator_tts", overflow_req, MagicMock(closed=False))
         is False
     ), f"лимит {limit!r}: ожидался отказ на {overflow_req}"
     # Реестр не должен содержать overflow-запись.
@@ -711,3 +715,37 @@ async def test_deliver_operator_tts_done_flushes_pending(fixed_pin):
     assert server.deliver_operator_tts_done("req-flush-1") is False
     # Реестр пуст.
     assert "req-flush-1" not in server._audio_pending.get("operator_tts", {})
+
+
+def test_operator_tts_new_reply_supersedes_previous_on_same_ws(fixed_pin):
+    """Новая реплика ТАРС в тот же шлем снимает слот прежней (прогон владельца 16.12, 15:34:33Z).
+
+    Вытесненная реплика done не получает: раньше её слот жил 60 с, при наложении ходов три таких слота
+    заняли лимит, и следующий ответ ТАРС терялся (``register_audio_session`` → False).
+    """
+    server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin)
+    helmet = MagicMock(closed=False)
+    for index in range(VOICE_PREVIEW_MAX_CONCURRENT + 2):
+        assert server.register_audio_session("operator_tts", f"reply-{index}", helmet) is True
+    last = f"reply-{VOICE_PREVIEW_MAX_CONCURRENT + 1}"
+    assert list(server._audio_pending["operator_tts"]) == [last]
+    # Чанк вытесненной реплики не доставляется; текущей — доставляется.
+    common = {
+        "audio_bytes": b"\x00\x00",
+        "audio_format": "pcm_s16le",
+        "content_type": "audio/pcm",
+        "seq": 0,
+        "total": 0,
+    }
+    assert server.deliver_audio(stream="operator_tts", request_id="reply-0", **common) is False
+    assert server.deliver_audio(stream="operator_tts", request_id=last, **common) is True
+
+
+def test_preview_keeps_concurrent_requests_of_one_ws(fixed_pin):
+    """Прослушивание голосов не вытесняет: до лимита параллельных на одном ws, как раньше."""
+    server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin)
+    helmet = MagicMock(closed=False)
+    for index in range(VOICE_PREVIEW_MAX_CONCURRENT):
+        assert server.register_audio_session("preview", f"p{index}", helmet) is True
+    assert server.register_audio_session("preview", "overflow", helmet) is False
+    assert len(server._audio_pending["preview"]) == VOICE_PREVIEW_MAX_CONCURRENT

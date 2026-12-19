@@ -75,7 +75,7 @@ HZ_ALERT_THRESHOLD="${HZ_ALERT_THRESHOLD:-0.001}"
 measure_hz() {
     local hz_output
     hz_output="$(sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
-        "timeout ${HZ_WINDOW}s ros2 topic hz ${TOPIC} 2>/dev/null || true" \
+        "PYTHONUNBUFFERED=1 timeout -s KILL ${HZ_WINDOW}s ros2 topic hz ${TOPIC} 2>/dev/null || true" \
         2>/dev/null || true)"
     printf '%s' "$hz_output"
 }

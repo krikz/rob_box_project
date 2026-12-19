@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -98,12 +98,18 @@ class WindowEntry:
         return self.content
 
 
-def speaker_label(speaker: Any) -> str:
-    """Кто говорит в ход, словами кода: имя из снимка; профиль голоса без имени (``person_ref`` есть, #3858) -
-    «голос без имени, запомнен» (#4314, n211: не «незнакомый» - профиль заведён); нет и профиля - «незнакомый голос»."""
+def speaker_label(speaker: Any, agent: str = "") -> str:
+    """Кто говорит в ход, словами кода: имя из снимка; без имени метку задаёт агент хода
+    (``knowledge.AGENT_SPEAKER_LABELS``): у ТАРС - «оператор» (тот, кто в шлеме или у пульта), у чата Telegram -
+    «человек в чате» (текст, а не голос у робота); у Личности - по голосу: профиль голоса без имени
+    (``person_ref`` есть, #3858) - «голос без имени, запомнен» (#4314, n211: не «незнакомый» - профиль заведён); нет и
+    профиля - «незнакомый голос»."""
     name = getattr(speaker, "name", None)
     if name:
         return name.strip()
+    by_agent = kn.AGENT_SPEAKER_LABELS.get(agent)
+    if by_agent:
+        return by_agent
     return kn.NAMELESS_SPEAKER_LABEL if getattr(speaker, "person_ref", None) else kn.UNKNOWN_SPEAKER_LABEL
 
 
@@ -230,8 +236,10 @@ def _action_reply(lead: Sequence[WindowEntry], entries: Sequence[WindowEntry], f
     при каждой выдаче окна, поэтому поздний итог (:meth:`TurnLog.late`) и конец выступления видны в ней сразу. Действий
     нет, но ход ответил лицом (``face``, :meth:`TurnLog.faced`) - реплика о показанном лице (ответ одним лицом
     тоже ответ, иначе модель «догоняет» его - победа → грусть). Ход без реплики человека, без действий и лица или с
-    прозвучавшим ответом - без неё."""
-    if not lead or any(e.role == ASSISTANT for e in entries):
+    прозвучавшим ответом - без неё. Заглушка ожидания (``WindowEntry.filler``) - не ответ: ход «Секунду, думаю.» +
+    клип Химеры без неё выглядел в окне ходом без действия, и на «так что будет битбокс или нет» модель ответила
+    «зажевало» (rob_box_project#5572, живые ходы 12.12 14:15Z и 14:18Z)."""
+    if not lead or any(e.role == ASSISTANT and not e.filler for e in entries):
         return []
     labels = [_action_label(e.content) for e in entries if e.role == TOOL]
     if labels:
@@ -247,10 +255,6 @@ def _sounding(speech: Mapping[str, Tuple[str, str]], fillers: Set[str], turn_id:
         return []
     return [WindowEntry(ASSISTANT, kn.WINDOW_SOUNDING_REPLY.format(text=text))
             for speech_id, (owner, text) in speech.items() if owner == turn_id and speech_id not in fillers]
-
-
-def _not_fillers(speech: Mapping[str, Tuple[str, str]], fillers: Set[str]) -> Tuple[Tuple[str, str, str], ...]:
-    return tuple((speech_id, owner, text) for speech_id, (owner, text) in speech.items() if speech_id not in fillers)
 
 
 def _tool_content(result: Any) -> Mapping[str, Any]:
@@ -325,6 +329,7 @@ class TurnLog:
         self._turns: "OrderedDict[str, _Turn]" = OrderedDict()
         self._speech: Dict[str, Tuple[str, str]] = {}  # speech_id → (turn_id, текст)
         self._fillers: Set[str] = set()  # speech_id реплик, отданных как заглушка ожидания (:meth:`said`, ``filler``)
+        self._started: Set[str] = set()  # speech_id реплик, которые владелец речи уже начал (:meth:`started`)
         self._performs: Dict[str, str] = {}  # turn_id → kind выступления, запись которого в окне ещё можно обновить
         #: ``ActionResult.turn_id`` действия (``<ход>/<n>``) → (ход, его запись в окне, исход) — для :meth:`late`.
         self._actions: Dict[str, Tuple[str, WindowEntry, Any]] = {}
@@ -356,6 +361,7 @@ class TurnLog:
         turn_id, text = self._speech.pop(speech_id, (None, ""))
         filler = speech_id in self._fillers
         self._fillers.discard(speech_id)
+        self._started.discard(speech_id)
         part = text[:max(0, int(spoken_chars or 0))].strip()
         if turn_id is None or not part:
             return None
@@ -365,11 +371,6 @@ class TurnLog:
     def speech(self, speech_id: str) -> Optional[Tuple[str, str]]:
         """``(turn_id, текст)`` реплики, которая ещё не отзвучала; чужая или уже отзвучавшая — ``None``."""
         return self._speech.get(speech_id)
-
-    def sounding(self) -> Tuple[Tuple[str, str, str], ...]:
-        """``(speech_id, turn_id, текст)`` реплик, отданных владельцу речи и ещё не отзвучавших, по порядку отдачи;
-        заглушки ожидания - не ответ, их нет (#4207: правка звучащего счёта)."""
-        return _not_fillers(self._speech, self._fillers)
 
     def last_spoken(self, exclude: str = "") -> str:
         """Последняя ОЗВУЧЕННАЯ реплика робота в журнале сессии (Tier-1 «повтори»): то, что прозвучало
@@ -493,6 +494,7 @@ class TurnLog:
         self._turns.clear()
         self._speech.clear()
         self._fillers.clear()
+        self._started.clear()
         self._performs.clear()
         self._actions.clear()
 
@@ -522,6 +524,7 @@ class TurnLog:
             gone, _ = self._turns.popitem(last=False)
             self._speech = {sid: v for sid, v in self._speech.items() if v[0] != gone}
             self._fillers &= set(self._speech)
+            self._started &= set(self._speech)
             self._actions = {ref: v for ref, v in self._actions.items() if v[0] != gone}
             self._performs.pop(gone, None)
 
@@ -533,6 +536,60 @@ def results_of(log: TurnLog, turn_id: str) -> Tuple[WindowEntry, ...]:
     функция модуля журнала, а не метод: класс журнала на пороге бюджета (``class_budget``)."""
     turn = log._turns.get(turn_id)
     return tuple(e for e in turn.entries if e.role == TOOL) if turn is not None else ()
+
+
+def action_ended(log: TurnLog, ref: str, status: str, reason: Optional[str] = None) -> bool:
+    """Действие шло (исход ``pending``), и его владелец сообщил конец событием своего запроса ``ref`` - id из поля
+    ``knowledge.OWNER_REQUEST_FIELD`` данных исхода (клип Химеры: запрос звука, rob_box_project#5748). Запись действия
+    в окне заменяется итогом на месте, как у позднего итога (:meth:`TurnLog.late`): ``done`` - доиграл, ``cancelled`` -
+    оборвали, ``rejected`` - не вышло; наблюдатель исходов итог получает. Слов об итоге нет: звук и его обрыв человек
+    слышит сам, а модель на следующем ходу видит правду. Эпоху журнал не спрашивает: «стоп» посреди клипа начинает
+    новую эпоху, а запись о клипе закрыть всё равно надо. Идущего действия с таким запросом нет (чужой звук, конец уже
+    записан, ход выпал из окна, новая сессия) - ``False``. Свободная функция, как :func:`results_of`: класс журнала
+    на пороге бюджета."""
+    if not ref:
+        return False
+    for _, _, before in tuple(log._actions.values()):
+        if before.status == "pending" and before.data.get(kn.OWNER_REQUEST_FIELD) == ref:
+            return log.late(_ended(before, status, reason), lambda _before: None)
+    return False
+
+
+def _ended(before: ActionResult, status: str, reason: Optional[str]) -> ActionResult:
+    """Итог действия, что шло: данные вызова те же, а копии статуса и причины, которые тул сам положил в данные
+    (``status: pending``, ``reason: started``), - по итогу: запись окна не называет двух разных статусов."""
+    data = dict(before.data)
+    for key, value in (("status", status), ("reason", reason or "")):
+        if key in data:
+            data[key] = value
+    return replace(before, status=status, reason=reason, data=MappingProxyType(data))
+
+
+def note_started(log: TurnLog, speech_id: str) -> None:
+    """Владелец речи начал реплику (``SpeechEvent started``): она звучит. Чужая или уже отзвучавшая — мимо.
+    Свободная функция, как :func:`results_of`: класс журнала на пороге бюджета."""
+    if speech_id in log._speech:
+        log._started.add(speech_id)
+
+
+#: Где реплика, отданная владельцу речи (:func:`speech_state`).
+SPEECH_WAITING, SPEECH_SOUNDING, SPEECH_OVER = "waiting", "sounding", "over"
+
+
+def speech_state(log: TurnLog, speech_id: str) -> str:
+    """Где реплика: :data:`SPEECH_WAITING` - отдана владельцу речи и ещё не зазвучала (синтез, очередь, смена
+    провайдера), :data:`SPEECH_SOUNDING` - звучит (``SpeechEvent started``), :data:`SPEECH_OVER` - отзвучала, снята или
+    чужая. Свободная функция, как :func:`results_of`: класс журнала на пороге бюджета."""
+    if speech_id not in log._speech:
+        return SPEECH_OVER
+    return SPEECH_SOUNDING if speech_id in log._started else SPEECH_WAITING
+
+
+def pending_fillers(log: TurnLog, turn_id: str) -> Tuple[Tuple[str, bool], ...]:
+    """Заглушки ожидания хода, которые ещё не отзвучали: ``(speech_id, уже звучит)`` по порядку отдачи. Нужны
+    ходу перед клипом (``turn.settle_fillers``, rob_box_project#5572): незазвучавшую он снимает, звучащую — ждёт."""
+    return tuple((speech_id, speech_id in log._started) for speech_id, (owner, _) in list(log._speech.items())
+                 if owner == turn_id and speech_id in log._fillers)
 
 
 def note_proactive(log: TurnLog, turn_id: str, epoch: int, speech_id: str, text: str) -> bool:
@@ -577,6 +634,7 @@ def note_heard(log: TurnLog, turn_id: str, speech_id: str, text: str, spoken_cha
 
 
 __all__ = ["AGGREGATE_MARK", "ASSISTANT", "OnOutcome", "PERFORM_CLASS", "PERFORM_DONE", "PERFORM_INTERRUPTED",
-           "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "TOOL", "TurnAggregate", "TurnLog", "USER",
-           "WindowEntry", "drop_proactive", "note_heard", "note_proactive", "perform_status",
-           "phrase_label", "results_of", "speaker_label"]
+           "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "SPEECH_OVER", "SPEECH_SOUNDING", "SPEECH_WAITING",
+           "TOOL", "TurnAggregate", "TurnLog", "USER",
+           "WindowEntry", "drop_proactive", "note_heard", "note_proactive", "note_started", "pending_fillers",
+           "perform_status", "phrase_label", "results_of", "speaker_label", "speech_state"]

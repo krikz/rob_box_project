@@ -15,3 +15,20 @@ export function simLatencyMs(search: string): number {
   const raw = Number(new URLSearchParams(search).get("sim_latency"));
   return Number.isFinite(raw) ? Math.min(2000, Math.max(0, Math.round(raw))) : 0;
 }
+
+/**
+ * `?sim_stale=1` — мок-«консоль» называет другую сборку клиента, чем у страницы (#5721): в таблице статуса
+ * появляется ячейка «СБОРКА старая».
+ */
+export function isSimStaleRequested(search: string): boolean {
+  const v = (new URLSearchParams(search).get("sim_stale") ?? "").toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
+
+/**
+ * `?sim_service=missing` — мок-«консоль» не видит службу руля и режимов робота (#5817): в таблице статуса «РУЛЬ НЕТ
+ * СЛУЖБЫ» и плашка тревоги. Вернуть службу на ходу: `__robBoxSim.robot.supervisorService = "ok"`.
+ */
+export function isSimServiceMissingRequested(search: string): boolean {
+  return (new URLSearchParams(search).get("sim_service") ?? "").toLowerCase() === "missing";
+}

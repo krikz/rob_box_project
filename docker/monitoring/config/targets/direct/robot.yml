@@ -1,0 +1,87 @@
+# Цели Prometheus на роботе: cAdvisor трёх плат и метрики сервисов Sound Pi (issue #4375).
+#
+# Этот каталог и каталог `../port-forward` описывают ОДНИ И ТЕ ЖЕ цели с одними и теми же метками
+# job, instance, host, service. Различается только адрес, по которому Prometheus ходит за метриками.
+# Метка instance — адрес цели в сети робота (плата:порт). Она задана явно и от пути не зависит:
+# ряды метрик, правила (prometheus_rules.yml), панели Grafana и ТАРС не замечают смены пути.
+# Сверку двух наборов делает scripts/testing/test_monitoring_config.py.
+#
+# Набор `direct`: машина мониторинга стоит в сети робота (10.1.1.0/24) и ходит на платы прямо.
+# Действует по умолчанию (ROBOT_SCRAPE_PATH не задан).
+
+# cAdvisor Main Pi
+- targets: ['10.1.1.10:8080']
+  labels:
+    job: cadvisor-main
+    instance: '10.1.1.10:8080'
+    host: main-pi
+
+# cAdvisor Vision Pi
+- targets: ['10.1.1.11:8080']
+  labels:
+    job: cadvisor-vision
+    instance: '10.1.1.11:8080'
+    host: vision-pi
+
+# cAdvisor Sound Pi (ADR-0159)
+- targets: ['10.1.1.12:8080']
+  labels:
+    job: cadvisor-sound
+    instance: '10.1.1.12:8080'
+    host: sound-pi
+
+# dialog_node
+- targets: ['10.1.1.12:9100']
+  labels:
+    job: voice-assistant
+    instance: '10.1.1.12:9100'
+    host: sound-pi
+    service: voice-assistant
+
+# tts_node
+- targets: ['10.1.1.12:9110']
+  labels:
+    job: voice-assistant
+    instance: '10.1.1.12:9110'
+    host: sound-pi
+    service: voice-assistant
+
+# stt_node
+- targets: ['10.1.1.12:9111']
+  labels:
+    job: voice-assistant
+    instance: '10.1.1.12:9111'
+    host: sound-pi
+    service: voice-assistant
+
+# speaker_id_node
+- targets: ['10.1.1.12:9112']
+  labels:
+    job: voice-assistant
+    instance: '10.1.1.12:9112'
+    host: sound-pi
+    service: voice-assistant
+
+# audio_node
+- targets: ['10.1.1.12:9113']
+  labels:
+    job: voice-assistant
+    instance: '10.1.1.12:9113'
+    host: sound-pi
+    service: voice-assistant
+
+# telegram-bot
+- targets: ['10.1.1.12:9101']
+  labels:
+    job: telegram-bot
+    instance: '10.1.1.12:9101'
+    host: sound-pi
+    service: telegram-bot
+
+# supercollider
+- targets: ['10.1.1.12:9102']
+  labels:
+    job: supercollider
+    instance: '10.1.1.12:9102'
+    host: sound-pi
+    service: supercollider

@@ -3,8 +3,8 @@
 // Концепция "капитанский мостик" (дизайн §1): пользователь стоит в центре,
 // вокруг — N floating panels с видео-потоками. Каждой panel можно:
 //   - переместить (desktop drag, XR — point+trigger)
-//   - сменить stream (например, с camera_rear на camera_oak_color)
 //   - закрыть
+// Поток у панели свой и не меняется (issue #5750): у мостика три камеры, и у каждой своё место.
 // Layout reset возвращает дефолтную раскладку (полукруг, radius 2м).
 
 export type PanelId = string;
@@ -157,13 +157,6 @@ export class PanelManager {
 
   close(id: PanelId): boolean {
     return this.panels.delete(id);
-  }
-
-  switchStream(id: PanelId, newTopic: string): boolean {
-    const p = this.panels.get(id);
-    if (!p) return false;
-    p.topic = newTopic;
-    return true;
   }
 
   /**

@@ -10,30 +10,35 @@ Main Pi имеет **2 CAN интерфейса** для подключения 
 
 ### MCP2515 CAN Hat для Raspberry Pi
 
-**Connections:**
+**Connections** (замер на работающем Main Pi 10.12.2026: `dmesg` называет `spi0.0 can0` и `spi0.1 can1`,
+номера прерываний — из `/boot/firmware/config.txt`):
 ```
-CAN Hat 1 (can0):
+Канал 1 (can0):
   - SPI: CE0 (GPIO 8)
-  - INT: GPIO 25
+  - INT: GPIO 23
   - CLK: 16 MHz oscillator
 
-CAN Hat 2 (can1):
-  - SPI: CE1 (GPIO 7)  
-  - INT: GPIO 24
+Канал 2 (can1):
+  - SPI: CE1 (GPIO 7)
+  - INT: GPIO 25
   - CLK: 16 MHz oscillator
 ```
+
+До 10.12.2026 здесь стояли прерывания GPIO 25 и GPIO 24. На работающей плате таких строк нет.
 
 ### Device Tree Configuration
 
-Добавьте в `/boot/config.txt`:
+Строки в `/boot/firmware/config.txt` на работающем Main Pi:
 
 ```ini
-# CAN0 interface (первый MCP2515)
-dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25
-
-# CAN1 interface (второй MCP2515) 
-dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=24
+dtparam=spi=on
+dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=25
+dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=23
+dtoverlay=spi-bcm2835-overlay
 ```
+
+Руками их не пишите: недостающие строки дописывает `host/main/install_host_scripts.sh`
+(скрипт `host/main/ensure_can_overlays.sh`, #5369).
 
 **После изменений перезагрузите Raspberry Pi:**
 ```bash
@@ -70,6 +75,7 @@ sudo ./install_host_scripts.sh
 Это установит:
 - `/opt/rob_box/setup_can.sh` - скрипт настройки
 - `/etc/systemd/system/can-setup.service` - systemd сервис для автозапуска
+- недостающие оверлеи CAN в `/boot/firmware/config.txt`; если скрипт их дописал, он просит перезагрузить плату
 
 **Ручная настройка (если нужно):**
 ```bash
@@ -176,7 +182,7 @@ cansend can0 123#DEADBEEF
 ```
 
 **Решение:**
-1. Проверьте `/boot/config.txt` - есть ли `dtoverlay=mcp2515-can0`
+1. Проверьте `/boot/firmware/config.txt` - есть ли `dtoverlay=mcp2515-can0` (`sudo bash host/main/ensure_can_overlays.sh`)
 2. Перезагрузите Pi: `sudo reboot`
 3. Проверьте модули ядра: `lsmod | grep can`
 4. Загрузите модули вручную: `sudo modprobe can && sudo modprobe can_raw && sudo modprobe mcp251x`

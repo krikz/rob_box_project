@@ -37,8 +37,9 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "say",
             "say_aloud",
         ),
-        # слух - stt_node: ждать ответ человека
-        "hearing": ("listen_for_response",),
+        # слух - stt_node: ждать ответ человека; задание личности от ТАРС приходит ей тем же входом - репликой оператора в
+        # /voice/stt/utterance (rob_box_project#5917): у продукта без слуха личности задание не дать
+        "hearing": ("listen_for_response", "personality_task"),
         # память о людях и фактах (БД памяти голоса)
         "memory": ("memory_save", "memory_search", "memory_context"),
         "clock": ("get_current_time",),
@@ -57,18 +58,25 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "search_melody",
             "add_music_material",
         ),
-        "sound": ("play_sound", "get_sound_info"),
+        "sound": ("play_sound", "get_sound_info", "chimera_perform"),
         # лицо робота на экране - face_node
         "face": ("play_animation",),
         # голос собеседника - speaker_id_node
         "speaker_id": ("register_speaker",),
         # лица из камеры - FaceStore ноды vision_face (сервис /perception/people)
         "people": ("people_list", "person_photo", "name_person", "find_similar", "merge_people"),
-        # движение базы и точки маршрута - Nav2
+        # движение базы и точки маршрута - Nav2; подъезд к человеку в кадре (rob_box_project#6035), слежение за ним
+        # (rob_box_project#6036) и за предметом (rob_box_project#6074), поиск знакомого по журналу встреч
+        # (rob_box_project#6151) - тоже цели Nav2; разворот к людям рядом (rob_box_project#6270) - поворот Nav2
         "navigation": (
             "navigate_to_waypoint",
             "navigate_to_coordinates",
             "move_direction",
+            "approach_person",
+            "face_group",
+            "find_person",
+            "follow_object",
+            "follow_person",
             "stop_navigation",
             "get_current_pose",
             "list_waypoints",
@@ -87,8 +95,8 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "delete_map",
         ),
         "battery": ("get_robot_status", "get_battery_level"),
-        # восприятие: камера, люди в кадре, интернет
-        "perception": ("get_perception_context",),
+        # восприятие: камера, люди в кадре, интернет; наблюдение серией кадров (rob_box_project#6158) - узел на Vision
+        "perception": ("get_perception_context", "observe"),
         # FAQ мероприятия
         "faq": ("faq_search",),
         # пульт: Prometheus/cAdvisor, логи, граф ROS, VESC

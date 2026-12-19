@@ -1,0 +1,14 @@
+# Раз в минуту запоминать время платы (issue #5349). См. robbox-clock-save.service.
+#
+# Первый запуск — через минуту после загрузки: к этому времени chrony обычно уже сверил часы.
+# Если не сверил, скрипт пишет время только вперёд.
+[Unit]
+Description=ROBBOX: save the clock every minute (issue 5349)
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

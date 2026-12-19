@@ -472,8 +472,17 @@
 	<!-- Сенсоры - ОБНОВЛЕНО из Fusion 360 Export (исправленный экспорт 2e0e5f8) -->
 	<!-- LiDAR: Fusion 360 исправленный экспорт xyz="-0.170806 -0.000331 0.4765" -->
 	<xacro:lidar name="lslidar_n10" parent_link="base_link" origin_xyz="-0.170806 -0.000331 0.4765" origin_rpy="0 0 0" topic_name="/scan"/>
-	<!-- OAK-D-Lite камера: Fusion 360 исправленный экспорт xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" -->
-	<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="-0.115772 -0.000238 0.4595" origin_rpy="0 0 0"/>
+	<!-- OAK-D-Lite камера на проставке 15° (#5790, решение владельца 15.12.2026). Проставка — клин под камерой, те же  -->
+	<!-- винты в пазах Body17 головы; xyz и угол из модели переходника OAKD_SPACER (Fusion, vector3). До проставки   -->
+	<!-- было: xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" (Fusion 360 исправленный экспорт).                        -->
+	<!-- Наклон вверх в осях ROS — отрицательный pitch; поворачивается сам camera_link, вместе с ним датчик сима и   -->
+	<!-- TF base_link → камера. Меш корпуса (смещение внутри макроса) едет и наклоняется вместе со звеном.           -->
+	<xacro:property name="camera_mount_tilt_deg" value="15"/>
+	<!-- Добавочный наклон к проставке, градусы: CAMERA_TILT_UP_DEG в окружении того, кто собирает URDF — только для  -->
+	<!-- опытов в симе и на стенде (SIM_CAMERA_TILT_UP_DEG, HIL_CAMERA_TILT_UP_DEG). Робот переменную не получает.    -->
+	<xacro:property name="camera_tilt_up_deg" value="$(optenv CAMERA_TILT_UP_DEG 0)"/>
+	<xacro:property name="camera_pitch" value="${-radians(camera_mount_tilt_deg + float(camera_tilt_up_deg))}"/>
+	<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="-0.1079 -0.0002 0.4567" origin_rpy="${'0 %r 0' % camera_pitch}"/>
 	<!-- Потолочная USB камера: Fusion 360 исправленный экспорт xyz="-0.170663 0.065 0.4615" -->
 	<!-- Камера смотрит вертикально вверх (HARDWARE.md §3.3). Линк оставлен как в Fusion   -->
 	<!-- (rpy 0, к нему привязан меш), поворачивается только оптический кадр:               -->
@@ -517,6 +526,133 @@
 			</imu>
 		</sensor>
 	</gazebo>
+	<!-- Сим: цветная камера OAK-D (#4346, вариант D — AprilTag в Gazebo). Только при       -->
+	<!-- sim_camera:=true (по умолчанию — переменная окружения SIM_CAMERA, иначе false):     -->
+	<!-- рендер камеры дорог, RTF без неё не трогаем. Камера Gazebo смотрит по +X звена      -->
+	<!-- camera_rgb_camera_frame, кадр сообщений — camera_color_optical_frame, как у робота. -->
+	<!-- HFOV 1.133 рад = 2·atan(640/1007.2) по K робота (1280×720, fx 1007.2). Разрешение   -->
+	<!-- и частота ниже боевых (1280×720, 5 Гц): программный рендер песочницы при 1280×720    -->
+	<!-- 10 Гц давал RTF 0.12 (docs/runbooks/hil-video.md §0). 640×360 при decimate 1        -->
+	<!-- детектору — то же, что 1280×720 при боевом decimate 2.                              -->
+	<!-- near 0.45 м: камера в меше корпуса (x −0.116, передний край меша x +0.31), без       -->
+	<!-- этого первым в кадре был бы собственный корпус.                                    -->
+	<!-- SIM_CAMERA_YAW_ERROR (рад) — поворот настоящей оси камеры относительно URDF: проверка -->
+	<!-- гипотезы «неточная калибровка камера↔лидар размазывает карту» (#4346).              -->
+	<xacro:arg name="sim_camera" default="$(optenv SIM_CAMERA false)"/>
+	<xacro:if value="${'$(arg sim_camera)'.lower() in ('true', '1')}">
+	<gazebo reference="camera_rgb_camera_frame">
+		<sensor name="oak_rgb_sensor" type="camera">
+			<always_on>1</always_on>
+			<update_rate>$(optenv SIM_CAMERA_HZ 5)</update_rate>
+			<pose>0 0 0 0 0 $(optenv SIM_CAMERA_YAW_ERROR 0)</pose>
+			<topic>camera/color/image_raw</topic>
+			<ignition_frame_id>camera_color_optical_frame</ignition_frame_id>
+			<camera>
+				<horizontal_fov>1.133</horizontal_fov>
+				<image>
+					<width>$(optenv SIM_CAMERA_WIDTH 640)</width>
+					<height>$(optenv SIM_CAMERA_HEIGHT 360)</height>
+					<format>R8G8B8</format>
+				</image>
+				<clip>
+					<near>0.45</near>
+					<far>15</far>
+				</clip>
+			</camera>
+		</sensor>
+	</gazebo>
+	</xacro:if>
+	<!-- Сим: потолочная камера (#5877) - метки AprilTag на потолке мира стенда. Только при sim_ceiling_camera:=true    -->
+	<!-- (по умолчанию - переменная окружения SIM_CEILING_CAMERA, иначе false): рендер дорог, RTF без неё не трогаем.    -->
+	<!-- Камера Gazebo смотрит по +X своего кадра, верх картинки - его +Z, вправо - его -Y. Поза rpy (pi, -pi/2, 0)       -->
+	<!-- от ceiling_camera_link ставит ось вверх (+Z base_link), верх кадра - вперёд (+X), вправо - влево (+Y): как у     -->
+	<!-- оптического кадра настоящей камеры (ceiling_camera_optical_frame, optical_rpy "0 0 1.5708" выше).               -->
+	<!-- Внутренние параметры - калибровка 11.12.2026 (docker/vision/config/ceiling-camera/ceiling_camera.yaml, 640x480):  -->
+	<!-- HFOV 2*atan(320/1350.92) = 0.4652 рад; fx, fy, cx, cy - в <lens><intrinsics>. Дисторсии нет: у робота k1 -0.41,   -->
+	<!-- apriltag_node её не учитывает - сим здесь честнее робота. Кадр mono8 (L8): кормушка меток ceiling_tag_feed его     -->
+	<!-- берёт как есть, а по сети стенда идёт 0.3 МБ на кадр, а не 0.9 (RGB). Темы - как у usb_cam робота:               -->
+	<!-- /ceiling_camera/image_raw и /ceiling_camera/camera_info (мост - sim.launch.py ceiling_camera:=true).              -->
+	<!-- near 0.05 м: сенсор внутри меша корпуса камеры (camera_rpi.stl); до потолка мира стенда ~2.5 м.                  -->
+	<xacro:arg name="sim_ceiling_camera" default="$(optenv SIM_CEILING_CAMERA false)"/>
+	<xacro:if value="${'$(arg sim_ceiling_camera)'.lower() in ('true', '1')}">
+	<gazebo reference="ceiling_camera_link">
+		<sensor name="ceiling_camera_sensor" type="camera">
+			<always_on>1</always_on>
+			<update_rate>$(optenv SIM_CEILING_CAMERA_HZ 5)</update_rate>
+			<pose>0 0 0 3.141592653589793 -1.5707963267948966 0</pose>
+			<topic>ceiling_camera/image_raw</topic>
+			<ignition_frame_id>ceiling_camera_optical_frame</ignition_frame_id>
+			<camera>
+				<horizontal_fov>0.4652</horizontal_fov>
+				<image>
+					<width>640</width>
+					<height>480</height>
+					<format>L8</format>
+				</image>
+				<clip>
+					<near>0.05</near>
+					<far>10</far>
+				</clip>
+				<lens>
+					<intrinsics>
+						<fx>1350.924866</fx>
+						<fy>1349.091818</fy>
+						<cx>331.561503</cx>
+						<cy>211.273143</cy>
+						<s>0</s>
+					</intrinsics>
+				</lens>
+			</camera>
+		</sensor>
+	</gazebo>
+	</xacro:if>
+	<!-- Сим: камера съёмки «за роботом» (#5773). Только при sim_chase_camera:=true (по умолчанию -     -->
+	<!-- переменная окружения SIM_CHASE_CAMERA, иначе false). Звено жёстко стоит позади робота и над    -->
+	<!-- ним и смотрит на точку перед роботом на полу. Кадры сенсор пишет на диск сам (<save>): в ROS  -->
+	<!-- и в сеть робота они не идут. Сенсор рендерит и пишет кадр, только пока на его тему кто-то      -->
+	<!-- подписан; подписчика с первой секунды мира держит sim.launch.py (rob_box_sim.stage_camera).    -->
+	<!-- Умолчания - по пробе 14.12.2026 на песочнице (Intel UHD, мир building с манекенами, лидар):    -->
+	<!-- 1280x720 при 10 Гц - RTF 0,97; при 15 Гц - 0,88. Шаг сенсора в Fortress - целые миллисекунды:  -->
+	<!-- 10 Гц - ровно 100 мс, 15 Гц - 66 мс (замер: 15,19 кадра на секунду sim-времени).               -->
+	<!-- Место камеры относительно base_link: SIM_CHASE_CAMERA_BACK (назад), _SIDE (влево), _UP (вверх); -->
+	<!-- _AHEAD - на сколько впереди робота точка, в которую камера смотрит.                             -->
+	<xacro:arg name="sim_chase_camera" default="$(optenv SIM_CHASE_CAMERA false)"/>
+	<xacro:if value="${'$(arg sim_chase_camera)'.lower() in ('true', '1')}">
+	<xacro:property name="chase_back" value="$(optenv SIM_CHASE_CAMERA_BACK 3.2)"/>
+	<xacro:property name="chase_side" value="$(optenv SIM_CHASE_CAMERA_SIDE 0.0)"/>
+	<xacro:property name="chase_up" value="$(optenv SIM_CHASE_CAMERA_UP 2.1)"/>
+	<xacro:property name="chase_ahead" value="$(optenv SIM_CHASE_CAMERA_AHEAD 3.0)"/>
+	<xacro:property name="chase_run" value="${chase_ahead + chase_back}"/>
+	<link name="sim_chase_camera_link"/>
+	<joint name="sim_chase_camera_joint" type="fixed">
+		<parent link="base_link"/>
+		<child link="sim_chase_camera_link"/>
+		<origin xyz="${-chase_back} ${chase_side} ${chase_up}"
+		        rpy="0 ${atan2(chase_up, sqrt(chase_run * chase_run + chase_side * chase_side))} ${atan2(-chase_side, chase_run)}"/>
+	</joint>
+	<gazebo reference="sim_chase_camera_link">
+		<sensor name="chase_camera" type="camera">
+			<always_on>1</always_on>
+			<update_rate>$(optenv SIM_CHASE_CAMERA_HZ 10)</update_rate>
+			<topic>/sim/video/chase</topic>
+			<camera>
+				<horizontal_fov>$(optenv SIM_CHASE_CAMERA_FOV 1.3)</horizontal_fov>
+				<image>
+					<width>$(optenv SIM_CHASE_CAMERA_WIDTH 1280)</width>
+					<height>$(optenv SIM_CHASE_CAMERA_HEIGHT 720)</height>
+					<format>R8G8B8</format>
+				</image>
+				<clip>
+					<near>0.1</near>
+					<far>80</far>
+				</clip>
+				<save enabled="true">
+					<path>$(optenv SIM_CHASE_CAMERA_DIR /sim_stage/frames/chase)</path>
+				</save>
+			</camera>
+		</sensor>
+	</gazebo>
+	</xacro:if>
 	<!-- Сим: истинная поза робота (для проверки, что робот реально едет:           -->
 	<!-- /odom у diff_drive_controller open_loop и считается из команд, а не из физики). -->
 	<gazebo>

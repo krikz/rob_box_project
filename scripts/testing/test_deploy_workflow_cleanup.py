@@ -24,14 +24,24 @@ def test_deploy_workflow_prunes_unused_docker_artifacts_on_all_pis():
     body = steps[CLEANUP_STEP]
     for host in ("env.vision_pi_ip", "env.sound_pi_ip", "env.main_pi_ip"):
         assert host in body, f"очистка не ходит на {host}"
-    assert body.count("docker image prune -af") >= 3, "image prune должен идти на всех трёх Pi"
+    # Issue #5089: `docker image prune -af` снял in-use теги на Main Pi
+    # (деплой №8, run 44991405421). Образы чистит docker_prune_safe.sh.
+    # Старую команду допустимо упоминать только в комментарии.
+    code = [ln for ln in body.splitlines() if not ln.strip().startswith("#")]
+    assert not any("docker image prune" in ln for ln in code), (
+        "image prune снимает теги живых контейнеров (#5089)"
+    )
+    assert (
+        body.count("docker_prune_safe.sh") >= 3
+    ), "безопасная уборка должна идти на всех трёх Pi"
     assert body.count("docker builder prune -af") >= 3, "builder prune должен идти на всех трёх Pi"
 
 
 def test_deploy_workflow_never_prunes_while_stack_is_stopped():
-    """`docker image prune -af` удаляет все образы без контейнеров. Если он
+    """Уборка образов (с #5089 — docker_prune_safe.sh, раньше
+    `docker image prune -af`) удаляет образы без контейнеров. Если она
     выполнится между Stop Containers (`compose down`) и Start Containers,
-    он снесёт образы стека, которые только что скачал/проверил Pull-шаг
+    она снесёт образы стека, которые скачал/проверил Pull-шаг
     (#2930), и `up --pull never` упадёт. Исходно очистка стояла ДО Stop,
     сейчас — после Start; инвариант один: не внутри окна Stop..Start."""
     names = [name for name, _ in _steps(WORKFLOW_PATH.read_text(encoding="utf-8"))]
@@ -126,6 +136,22 @@ def test_vision_reinstall_rejects_unit_with_stale_compose_pull_pre():
         r"!\s*systemctl cat robbox-vision\.service \| grep -q '\^After=.*network-online\.target'",
         body,
     ), "skip-условие reinstall не отвергает unit с After=network-online.target (#4533)"
+    assert re.search(
+        r"systemctl cat robbox-vision\.service \| grep -q '\^TimeoutStartSec=900\$'",
+        body,
+    ), "skip-условие reinstall не отвергает unit без TimeoutStartSec=900 (#4533)"
+
+
+def test_vision_reinstall_rejects_unit_that_requires_docker():
+    """#5324, 10.12.2026: юнит с `Requires=docker.service` отменялся, когда docker не поднимался с первого
+    раза. Новый юнит ставит `Wants=`. Старый проходит остальные проверки контракта, поэтому skip-условие
+    обязано отвергать его явно — иначе исправление не дойдёт до уже установленной платы."""
+    steps = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))
+    body = steps[VISION_REINSTALL_STEP]
+    assert re.search(
+        r"!\s*systemctl cat robbox-vision\.service \| grep -q '\^Requires=docker\.service'",
+        body,
+    ), "skip-условие reinstall не отвергает unit с Requires=docker.service (#5324)"
 
 
 # ── ADR-0159: Sound Pi как третий узел деплоя ───────────────────────────────────
@@ -152,7 +178,7 @@ def test_every_node_compose_dir_has_a_deploy_pipeline():
         assert f"docker/{short}" in steps[f"[{pi}] Check Container Status"]
         assert f"SCOPE={short}" in steps[f"[{pi}] Check Container Status"]
         assert f"SCOPE={short}" in steps[f"[{pi}] Check Container Logs"]
-        assert "sound_pi_ip=10.1.1.12" in workflow
+        assert "ROBBOX_SOUND_HOST:-10.1.1.12" in workflow
 
 
 def test_node_order_is_vision_then_sound_then_main():
@@ -164,9 +190,10 @@ def test_node_order_is_vision_then_sound_then_main():
 
 def test_sound_pi_ip_is_set_in_every_environment():
     workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
-    assert workflow.count('echo "sound_pi_ip=10.1.1.12" >> $GITHUB_ENV') == workflow.count(
-        'echo "vision_pi_ip=10.1.1.11" >> $GITHUB_ENV'
-    ) == 4
+    # Адрес задаётся один раз дефолтом переменной и действует на все ветки (#4375).
+    assert workflow.count("ROBBOX_SOUND_HOST:-10.1.1.12") == 1
+    assert workflow.count("ROBBOX_VISION_HOST:-10.1.1.11") == 1
+    assert workflow.count("ROBBOX_MAIN_HOST:-10.1.1.10") == 1
 
 
 def test_voice_resource_pack_goes_to_sound_and_hef_stays_on_vision():
@@ -262,16 +289,28 @@ def test_deploy_sources_image_versions_for_local_registry():
 
 
 def test_wave2_services_are_expected_on_sound_and_gone_from_vision_checks():
-    """quest, telegram-bot, avatar-arbiter — обязательные контейнеры Sound Pi (EXPECTED_CONTAINERS);
+    """telegram-bot, avatar-arbiter — обязательные контейнеры Sound Pi (EXPECTED_CONTAINERS);
     в шагах Vision на них ничего не завязано."""
     steps = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))
     sound_status = steps["[Sound Pi] Check Container Status"]
-    for name in ("rob-box-quest", "telegram-bot", "avatar-arbiter"):
+    for name in ("telegram-bot", "avatar-arbiter"):
         assert name in re.search(r'EXPECTED_CONTAINERS="([^"]*)"', sound_status).group(1).split()
         for step_name, body in steps.items():
             if step_name.startswith("[Vision Pi]"):
                 assert f"docker exec {name}" not in body and f"--filter name={name}" not in body, step_name
 
+
+def test_no_board_expects_the_quest_console():
+    """Консоль quest — сервис площадки (ADR-0178 Э3, #5848): ни одна плата робота не ждёт rob-box-quest.
+
+    До #5848 Sound Pi ждал его в EXPECTED_CONTAINERS, и каждая выкатка поднимала на роботе вторую консоль рядом с
+    консолью площадки; её гасили руками после каждой выкатки, один раз (13.12.2026) забыли до утра.
+    """
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    expected_lists = re.findall(r'EXPECTED_CONTAINERS="([^"]*)"', workflow)
+    assert expected_lists, "проверки контейнеров плат не найдены"
+    for expected in expected_lists:
+        assert "rob-box-quest" not in expected.split(), expected
 
 def test_every_referenced_step_id_is_defined_once():
     """Опечатка в `steps.sound_status.outputs...` проявилась бы только на реальном
@@ -285,65 +324,57 @@ def test_every_referenced_step_id_is_defined_once():
         assert {f"{node}_status", f"{node}_logs", f"{node}_topics"} <= set(ids)
 
 
-# ── Issue #4653: registry_source=local + environment=production ──────────────
+# ── Issue #4653 / #5110: слепой бан снят, на его месте fail-closed предпроверка ──
 
 
-def _guard_snippet():
-    """Текст if-блока гарда #4653 из шага «Setup SSH and Environment» —
-    реальный код workflow, а не его копия: тест подставляет inputs и
-    выполняет блок в bash."""
-    body = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))[
-        "Setup SSH and Environment"
-    ]
-    m = re.search(
-        r'if \[ "\$\{\{ inputs\.registry_source \}\}" = "local" \]'
-        r' && \[ "\$\{\{ inputs\.environment \}\}" = "production" \]; then\n'
-        r"(.*?)\n\s+fi",
-        body,
+def test_blind_ban_is_gone_and_preflight_is_reachable_before_stop():
+    """Инцидент 10.11 (run 42861316455): local+production выкачал голые
+    *-humble-latest. Слепой бан (exit 1 в Setup, до SSH) закрыл комбинацию,
+    но и предпроверку пинов: local+production умирал раньше шага preflight.
+    Решение Шифу 22.11.2026 (#5110): бан снят, комбинация разрешена только
+    если предпроверка reachable и стоит до Stop Containers. Плавающий тег
+    и отсутствующий пин ловит scripts/ci/verify_prod_local_tags.sh, не exit 1
+    в Setup."""
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    steps = _steps(workflow)
+    names = [name for name, _ in steps]
+    setup = dict(steps)["Setup SSH and Environment"]
+    assert not re.search(
+        r'registry_source \}\}" = "local".*environment \}\}" = "production"',
+        setup,
         re.DOTALL,
+    ), "слепой бан #4653 (local+production в Setup) всё ещё на месте"
+    idx = next(
+        i for i, (_, body) in enumerate(steps) if "verify_prod_local_tags.sh" in body
     )
-    assert (
-        m
-    ), "гард #4653 (registry_source=local && environment=production → exit 1) не найден в Setup"
-    return m.group(0)
+    body = steps[idx][1]
+    assert "registry_source == 'local'" in body
+    assert "${{ env.IMAGE_TAG }}" in body
+    for gate in (
+        "Verify SSH Tools and Connectivity",
+        "[Vision Pi] Stop Containers",
+        "[Sound Pi] Stop Containers",
+        "[Main Pi] Stop Containers",
+    ):
+        assert idx < names.index(gate), f"предпроверка обязана стоять до {gate}"
 
 
-def test_guard_rejects_undocumented_local_production_combo():
-    """Инцидент 10.11 (run 42861316455): run задиспатчен с environment=production
-    (default формы) + registry_source=local. До #4763 шаги pull/start не грузили
-    .image-versions.* при registry_source=local, поэтому compose разрешил образы
-    в голый ${IMAGE_TAG}=latest — а голый latest локальный registry обновляет
-    только релизной сборкой с main (образы от 28.09). Робот получил 6-недельной
-    давности образы и деградировал. Документированные комбинации
-    (docs/deployment/DEPLOYMENT_WORKFLOW.md) не пострадают. Гард остаётся:
-    local+production по-прежнему недокументированная комбинация."""
-    import subprocess
-
-    snippet = _guard_snippet()
-    cases = [
-        # (registry_source, environment, ожидаемый код возврата гарда)
-        ("local", "production", 1),  # сам инцидент — недокументированная комбинация
-        ("local", "staging", 0),  # develop-деплой из локального registry
-        ("local", "test", 0),  # тестовый деплой из локального registry
-        ("local", "local", 0),  # deprecated-алиас → IMAGE_TAG=dev (issue #1379)
-        ("github", "production", 0),  # production из ghcr
-        ("skip", "production", 0),  # рестарт без pull
-    ]
-    for registry_source, environment, expected_rc in cases:
-        script = snippet.replace(
-            "${{ inputs.registry_source }}", registry_source
-        ).replace("${{ inputs.environment }}", environment)
-        rc = subprocess.run(["bash", "-c", script], capture_output=True).returncode
-        assert rc == expected_rc, (
-            f"registry_source={registry_source} + environment={environment}: "
-            f"гард вернул {rc}, ожидался {expected_rc}"
-        )
+# ── Issue #5110: пины локального registry проверяются ДО SSH ────────────────
 
 
-def test_guard_message_points_to_documented_combos():
-    """Гард обязан подсказать правильные параметры, иначе оператор rerun'ит
-    run вхолостую."""
-    snippet = _guard_snippet()
-    assert "environment=staging" in snippet
-    assert "registry_source=github" in snippet
-    assert "#4653" in snippet
+def test_local_registry_deploy_verifies_pins_before_ssh():
+    """Гард #4653 закрыл недокументированную комбинацию, но не саму дыру:
+    при registry_source=local деплой всё равно уходил на Pi со stale-пинами
+    (замер 23.11.2026 в registry 10.1.1.249:5000: latest-b2e7144 нет для
+    teleop и quest). Теперь шаг preflight зовёт
+    scripts/ci/verify_prod_local_tags.sh со свежим IMAGE_TAG и стоит до
+    первого SSH-шага — на Pi ничего не останавливается."""
+    steps = _steps(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    names = [name for name, _ in steps]
+    idx = next(i for i, (_, body) in enumerate(steps) if "verify_prod_local_tags.sh" in body)
+    body = steps[idx][1]
+    assert "registry_source == 'local'" in body
+    assert "${{ env.IMAGE_TAG }}" in body
+    first_ssh = names.index("Verify SSH Tools and Connectivity")
+    assert idx < first_ssh
+    assert re.search(r"if:.*dry_run", body), "dry_run не должен упираться в registry"

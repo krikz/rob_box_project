@@ -22,6 +22,7 @@
   <exec_depend>python3-numpy</exec_depend>
   <!-- speech_client.say -> SpeechRequest (PR-15 part 15-0d); the types come from the msgs image -->
   <depend>rob_box_core</depend>
+  <depend>rob_box_nav_common</depend>
   <depend>rob_box_dialog_msgs</depend>
 
   <test_depend>ament_lint_auto</test_depend>

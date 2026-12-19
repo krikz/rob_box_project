@@ -8,17 +8,12 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 from nav_msgs.msg import OccupancyGrid
+from rob_box_dialog.address import is_coordinator_call
 from rob_box_dialog.chats import PHOTO_KIND, PROGRESS_KIND, chat_of
 from rob_box_dialog_msgs.msg import DialogOutput, SpeechEvent
 from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from std_msgs.msg import String
-from telegram.ext import (
-    Application,
-    CallbackQueryHandler,
-    CommandHandler,
-    MessageHandler,
-    filters,
-)
+from telegram.ext import Application
 # AV-23 (issue #1915): ``audio_common_msgs`` — отдельный ROS-пакет, он есть
 # на роботе, но его нет в окружениях, где ``rob_box_telegram`` импортируют
 # без полного workspace (юнит-тесты, lint). Жёсткий top-level импорт ронял
@@ -41,17 +36,25 @@ from rob_box_core.avatar_command import (
 from rob_box_core import speech_client
 from rob_box_core.utterance import Sink, Utterance
 
+from . import polling_guard
 from .camera_cache import CameraCache
 from .camera_on_demand import OnDemandCameraSubscriptions
 from .command_menu import publish_menu
 from .handlers import commands as _cmds
 from .handlers.callbacks import callback_handler
-from .handlers.messages import attachment_message_handler, text_message_handler, voice_message_handler
+from .handlers.messages import (
+    attachment_message_handler,
+    edited_message_handler,
+    every_update_handler,
+    text_message_handler,
+    voice_message_handler,
+)
+from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import person_photo
-from .chat_sender import KIND_BEGIN, ChatSender
+from . import chat_refs, observe_video, person_photo
+from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
 
@@ -68,6 +71,7 @@ from .observability import (
 # Phase 1 живёт в monitor-режиме (только локальный grant), Phase 2
 # переключается параметром ``supervisor_mode=active``.
 from .supervisor_client import Floor, SupervisorClient
+from rob_box_supervisor.ros_exit import shutdown_rclpy
 
 _BE = QoSProfile(
     reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1
@@ -101,11 +105,15 @@ def _say_with_receipt(node, text: str, chat_id: Optional[int]) -> str:
     return node.publish_tts(text, speech_id=speech_id)
 
 
-def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "") -> None:
+def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "", ref: str = "") -> None:
     """Текст в чат с ROS-потока: через очередь telegram-loop, как эхо диалога (без run_coroutine_threadsafe).
-    Элемент очереди - ``(chat_id, text)`` или, у героя/хода процесса, ``(chat_id, text, role, kind)``."""
+    Элемент очереди - ``(chat_id, text)``, у героя/хода процесса ``(chat_id, text, role, kind)``, а когда известно,
+    на какое сообщение человека это ответ (#4243), - ``(chat_id, text, role, kind, ref)``."""
     loop, queue = node._telegram_loop, node._response_queue
-    item = (int(chat_id), text, role, kind) if role or kind else (int(chat_id), text)
+    if ref:
+        item = (int(chat_id), text, role, kind, ref)
+    else:
+        item = (int(chat_id), text, role, kind) if role or kind else (int(chat_id), text)
     if not (loop and queue and chat_id):
         node.get_logger().warning(f"Квитанция не доставлена: бот не готов (chat_id={chat_id!r}): {text!r}")
         return
@@ -113,6 +121,13 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
         loop.call_soon_threadsafe(queue.put_nowait, item)
     except RuntimeError as exc:
         node.get_logger().error(f"Не удалось отправить квитанцию (loop закрыт?): {exc!r}")
+
+
+def _begin_chat_turn(node, chat_id: int, text: str, ref: str) -> None:
+    """Реплика чата ушла диалогу: «печатает» сразу (``chat_sender``). «Клод …» - координатору: диалог на такое не
+    отвечает, и индикатор висел бы до потолка хода, поэтому на него он не включается."""
+    if not is_coordinator_call(text):
+        _send_chat_text(node, chat_id, "", kind=KIND_BEGIN, ref=ref)
 
 
 def _on_speech_event(receipts, send, msg) -> None:
@@ -125,12 +140,21 @@ def _on_speech_event(receipts, send, msg) -> None:
 def _on_dialog_output(send, msg) -> None:
     """``/dialog/output`` (v2): ответ телеграм-агента своему чату (ADR-0150 §9.2, PR-12a); чужой канал — мимо."""
     chat_id = chat_of(msg.channel_ref)
-    if msg.agent == "telegram" and chat_id is not None and msg.text:
-        role, kind = str(getattr(msg, "role", "") or ""), str(getattr(msg, "kind", "") or "")
-        if role or kind:  # реплика героя / подпись шага: оформитель чата (chat_render, chat_sender)
-            send(chat_id, msg.text, role=role, kind=kind)
-        else:
-            send(chat_id, msg.text)
+    if msg.agent != "telegram" or chat_id is None:
+        return
+    role, kind = str(getattr(msg, "role", "") or ""), str(getattr(msg, "kind", "") or "")
+    # #4243: у вывода хода в speech_id - ссылка на сообщение человека, на которое это ответ (chat_refs).
+    ref = chat_refs.ref_of(getattr(msg, "speech_id", ""))
+    if kind == chat_refs.TURN_END_KIND:  # конец хода: текста нет, чат снимает индикатор
+        send(chat_id, "", kind=kind, ref=ref)
+    elif not msg.text:
+        return
+    elif ref:
+        send(chat_id, msg.text, role=role, kind=kind, ref=ref)
+    elif role or kind:  # реплика героя / подпись шага: оформитель чата (chat_render, chat_sender)
+        send(chat_id, msg.text, role=role, kind=kind)
+    else:
+        send(chat_id, msg.text)
 
 
 def _subscribe_replies(node, group):
@@ -141,29 +165,50 @@ def _subscribe_replies(node, group):
 
 
 def _unpack(item):
-    """Элемент очереди чата -> ``(chat_id, text, role, kind)``: у квитанций и простого ответа только ``(chat_id, text)``."""
+    """Элемент очереди чата -> ``(chat_id, text, role, kind, ref)``: у квитанций и простого ответа только
+    ``(chat_id, text)``, ссылка на сообщение человека есть только у вывода хода."""
     chat_id, text, *rest = item
-    role, kind = (rest + ["", ""])[:2]
-    return chat_id, text, role, kind
+    role, kind, ref = (rest + ["", "", ""])[:3]
+    return chat_id, text, role, kind, ref
 
 
-def _sender_of(app, sender):
+def _sender_of(app, sender, last_incoming=None):
     """Отправщик чата на текущем боте приложения; приложения ещё нет - ``None``."""
     if app is None:
         return None
-    return sender if sender is not None and sender.bot is app.bot else ChatSender(app.bot)
+    if sender is not None and sender.bot is app.bot:
+        return sender
+    return ChatSender(app.bot) if last_incoming is None else ChatSender(app.bot, last_incoming=last_incoming)
 
 
-async def _dispatch(sender, chat_id: int, text: str, role: str, kind: str, fetch=None) -> None:
-    """Подпись шага и начало хода - в индикатор процесса, остальное - ответ в чат с оформлением."""
+async def _dispatch(
+    sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None
+) -> None:
+    """Начало, конец и остановка хода и подпись шага - в индикатор процесса, остальное - ответ в чат с оформлением.
+    Фраза «остановил» (``kind=stopped``) - обычная реплика."""
     if kind == KIND_BEGIN:
-        sender.begin(chat_id)
+        sender.begin(chat_id, ref) if ref else sender.begin(chat_id)
+    elif kind == KIND_STOP:
+        await sender.stop(chat_id)
+    elif kind == chat_refs.TURN_END_KIND:
+        await sender.turn_ended(chat_id, ref)
     elif kind == PROGRESS_KIND:
         sender.set_progress(chat_id, text)
     elif kind == PHOTO_KIND:
         await sender.send_person_photo(chat_id, text, fetch)
+    elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
+        await observe_video.deliver(sender, chat_id, text, clip_fetch)
+    elif ref:
+        await sender.deliver(chat_id, text, role, ref)
     else:
         await sender.deliver(chat_id, text, role)
+
+
+def _task_error(task) -> Optional[BaseException]:
+    """Exception a finished task died with, or ``None`` if it ended cleanly."""
+    if task.cancelled():
+        return None
+    return task.exception()
 
 
 def _flush_expired(receipts, send) -> None:
@@ -255,6 +300,10 @@ class TelegramNode(Node):
         # ADR-0150 PR-2: тот же типизированный топик, что у stt_node; источник
         # (telegram/operator) и chat_id - поля, а не префикс "[TG:id]" в тексте.
         self._stt_pub = self.create_publisher(UtteranceMsg, "/voice/stt/utterance", _RE)
+        # #4243: кнопка «стоп» в чате - просьба хосту диалога отменить ход этого чата.
+        self._chat_stop_pub = self.create_publisher(String, chat_refs.STOP_TOPIC, _RE)
+        #: Номера последних сообщений людей по чатам: от них зависит, нужна ли ответу цитата.
+        self.incoming = chat_refs.IncomingLog()
         # AV-22 (Issue #1914) — producer /avatar/command для супервизор-агента.
         # Тот же топик, что и quest-нода, единый контракт
         # (worker-brief §3.3, rob_box_core.avatar_command). RELIABLE depth=10 —
@@ -386,10 +435,19 @@ class TelegramNode(Node):
     def set_active_chat(self, chat_id: int) -> None:
         self._active_chat_id = chat_id
 
-    def forward_to_stt(self, text: str, chat_id: Optional[int] = None) -> None:
+    def request_chat_stop(self, chat_id: int) -> None:
+        """Человек нажал «стоп» (#4243): индикатор хода снять, хост диалога попросить отменить ход этого чата.
+        Останавливать ли что-то на самом деле, решает хост: он же присылает фразу «остановил»."""
+        _send_chat_text(self, chat_id, "", kind=KIND_STOP)
+        msg = String()
+        msg.data = f"telegram:{int(chat_id)}"
+        self._chat_stop_pub.publish(msg)
+        self.get_logger().info(f"⏹ [tg-stop] chat_id={int(chat_id)} → {chat_refs.STOP_TOPIC}")
+
+    def forward_to_stt(self, text: str, chat_id: Optional[int] = None, message_id: Optional[int] = None) -> None:
         if not text:
             return
-        # Issue #1195 — источник реплики: source=telegram + chat_id. v1: dialogue_node
+        # Issue #1195 — источник реплики: source=telegram + chat_id. v1: dialog_node
         # по ним пропускает wake-word gate (сообщение в чат - явное обращение),
         # запоминает чат для эхо-маршрута и НЕ цепляет метку голосовой биометрии.
         # v2 (PR-12a #3706): dialog_node отдаёт реплику не Личности, а телеграм-агенту этого чата.
@@ -402,7 +460,9 @@ class TelegramNode(Node):
             self.set_active_chat(chat_id)
             m.source = UtteranceMsg.SOURCE_TELEGRAM
             m.chat_id = int(chat_id)
-            _send_chat_text(self, chat_id, "", kind=KIND_BEGIN)  # ход пошёл: «печатает» сразу (chat_sender)
+            # #4243: ссылка на сообщение человека едет с репликой и возвращается с ответом (chat_refs).
+            m.utterance_id = chat_refs.ref_for(chat_id, message_id)
+            _begin_chat_turn(self, chat_id, text, m.utterance_id)
         else:
             m.source = UtteranceMsg.SOURCE_OPERATOR
         # Issue #1160 — Prometheus metrics: входящее сообщение (текст/команда).
@@ -577,12 +637,21 @@ class TelegramNode(Node):
         sender = None
         try:
             while True:
-                chat_id, text, role, kind = _unpack(await queue.get())
-                sender = _sender_of(self._telegram_app, sender)
+                chat_id, text, role, kind, ref = _unpack(await queue.get())
+                sender = _sender_of(self._telegram_app, sender, self.incoming.last)
                 if sender is None:
                     continue
                 try:
-                    await _dispatch(sender, chat_id, text, role, kind, person_photo.ros_fetch(self))
+                    await _dispatch(
+                        sender,
+                        chat_id,
+                        text,
+                        role,
+                        kind,
+                        person_photo.ros_fetch(self),
+                        ref,
+                        clip_fetch=observe_video.ros_fetch(self),
+                    )
                 except Exception as exc:  # noqa: BLE001
                     self.get_logger().warning(f"Failed to echo LLM reply to chat {chat_id}: {exc!r}")
         except asyncio.CancelledError:
@@ -597,7 +666,21 @@ class TelegramNode(Node):
             name="telegram-bot",
         ).start()
 
+    def _retry_sleep(self, seconds: float) -> None:
+        """The wait between polling restarts. Tests override this with a no-op."""
+        time.sleep(seconds)
+
     def _run_telegram_loop(self, token: str) -> None:
+        # Issue #5061: the lock is taken BEFORE the loop, so a second
+        # TelegramNode in this container (a check run via ``docker exec``)
+        # dies here and never reaches getUpdates. The live bot keeps the
+        # descriptor open for its whole life.
+        try:
+            self._polling_lock = polling_guard.PollingLock(polling_guard.POLLING_LOCK_PATH)
+            self._polling_lock.acquire()
+        except polling_guard.PollingLockHeld as held:
+            self.get_logger().error(str(held))
+            return
         attempt, delay = 0, 5.0
         while rclpy.ok():
             loop = asyncio.new_event_loop()
@@ -606,14 +689,20 @@ class TelegramNode(Node):
                 loop.run_until_complete(self._run_telegram(token))
                 loop.close()
                 return
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — any death of polling must retry, not go quiet
                 attempt += 1
-                d = min(delay * attempt, 60.0)
+                d = (
+                    polling_guard.conflict_backoff_s(attempt)
+                    if polling_guard.is_conflict(e)
+                    else min(delay * attempt, 60.0)
+                )
                 self.get_logger().error(
-                    f"Bot crashed ({attempt}): {e}. Retry in {d:.0f}s"
+                    f"{polling_guard.CONFLICT_LOG} (attempt {attempt}, retry in {d:.0f}s)"
+                    if polling_guard.is_conflict(e)
+                    else f"Bot crashed ({attempt}): {e}. Retry in {d:.0f}s"
                 )
                 loop.close()
-                time.sleep(d)
+                self._retry_sleep(d)
 
     async def _run_telegram(self, token: str) -> None:
         app = Application.builder().token(token).build()
@@ -626,14 +715,15 @@ class TelegramNode(Node):
         self._telegram_loop = asyncio.get_running_loop()
         self._response_queue = asyncio.Queue()
         self._echo_task = asyncio.create_task(self._chat_echo_worker())
-        for name in dir(_cmds):
-            if name.endswith("_handler"):
-                app.add_handler(CommandHandler(name[:-8], getattr(_cmds, name)))
-        app.add_handler(CallbackQueryHandler(callback_handler))
-        app.add_handler(MessageHandler(filters.VOICE, voice_message_handler))
-        app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, attachment_message_handler))
-        app.add_handler(
-            MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler)
+        register_handlers(
+            app,
+            commands={name[:-8]: getattr(_cmds, name) for name in dir(_cmds) if name.endswith("_handler")},
+            every_update=every_update_handler,
+            callback=callback_handler,
+            edited=edited_message_handler,
+            voice=voice_message_handler,
+            attachment=attachment_message_handler,
+            text=text_message_handler,
         )
         await app.initialize()
         await publish_menu(app.bot, self.get_logger())  # меню команд в клиенте - из той же таблицы, что обработчики
@@ -643,9 +733,31 @@ class TelegramNode(Node):
         except Exception as exc:
             self.get_logger().warning(f"start_polling failed: {exc!r}; outer loop will retry")
             raise
+        # Issue #5061: python-telegram-bot swallows Conflict inside its own
+        # polling task and keeps polling a dead session. Watch that task; when
+        # it ends (or ends with Conflict), leave this function so the outer
+        # loop restarts polling instead of sleeping forever on a mute channel.
+        updater_task = getattr(app.updater, "_polling_task", None)
         try:
-            while rclpy.ok():
-                await asyncio.sleep(1.0)
+            if updater_task is None:
+                while rclpy.ok():
+                    await asyncio.sleep(1.0)
+            else:
+                while rclpy.ok() and not await polling_guard.watch_polling(updater_task):
+                    pass
+                if updater_task.done():
+                    # The task ending IS the failure, even with no exception:
+                    # python-telegram-bot swallows TelegramError inside the
+                    # task, so a clean exit still means getUpdates stopped.
+                    # Raising (not returning) makes the outer loop restart it.
+                    conflict = _task_error(updater_task)
+                    if polling_guard.is_conflict(conflict):
+                        self.get_logger().error(polling_guard.CONFLICT_LOG)
+                        raise conflict
+                    self.get_logger().error(
+                        "Telegram polling task ended on its own; restarting so the channel is not left dead"
+                    )
+                    raise RuntimeError("telegram polling task ended")
         finally:
             if self._echo_task is not None:
                 self._echo_task.cancel()
@@ -671,7 +783,7 @@ def main(args=None):
             except Exception as exc:  # noqa: BLE001
                 node.get_logger().warning(f"supervisor shutdown failed: {exc!r}")
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 
 
 if __name__ == "__main__":

@@ -205,17 +205,34 @@ map_tts_voice() {
 # зовёт из либы, обязаны быть определены после source).
 #
 # Контракт (scripts/testing/test_e2e_health_probe.sh): всегда печатает
-# валидный JSON с полями step/probe_rc/raw и ВСЕГДА возвращает 0 —
+# валидный JSON с полями step/probe_rc/hz/raw и ВСЕГДА возвращает 0 —
 # проба advisory и не имеет права влиять на PASS/FAIL прогона.
+#
+# Частоту /scan и /odom меряет команда В КОНТЕЙНЕРЕ voice-assistant: на хосте
+# платы команды ros2 нет (см. robot_ros в e2e_voice_test.sh, #2763). До
+# 12.12.2026 проба звала `timeout 8 ros2 topic hz` на хосте: rc=127 и ни одной
+# частоты за всё время (запуск 48901399348, health_snapshot.json: «timeout:
+# failed to run command 'ros2'»). Срок считает /ros_scripts/ros_tool.sh -t
+# (SIGINT, #5242): `timeout N ros2 topic hz` в контейнере узел CLI не
+# останавливает — он остаётся жить после выхода docker exec. Обе темы меряются
+# разом, строки помечены «hz <тема>:» — старт прогона ждёт один срок
+# (E2E_HEALTH_HZ_SEC, по умолчанию 8 с), а не два.
+# Поле hz — последняя «average rate» по теме. Темы без замера в нём нет
+# (ADR-0018: нет данных — нет ключа); смотреть тогда raw. Поле hz_from — откуда
+# мерили: контейнер платы харнесса видит /scan и /odom через роутеры zenoh двух
+# плат, и при занятом линке частота у него ниже, чем на Main Pi.
 observe_step() {
-    local step="${1:-functional}" output rc=0
+    local step="${1:-functional}" output rc=0 hz_sec="${E2E_HEALTH_HZ_SEC:-8}" hz_probe
+    # Скрипт для оболочки КОНТЕЙНЕРА. Одинарных кавычек в нём быть не должно: ими он обёрнут для оболочки платы.
+    hz_probe="for topic in /scan /odom; do PYTHONUNBUFFERED=1 /ros_scripts/ros_tool.sh -t ${hz_sec} ros2 topic hz \$topic --window 3 2>&1 | sed \"s|^|hz \$topic: |\" & done; wait"
     output="$(${ROBOT_SSH:-true} "docker ps --format '{{.Names}}|{{.Status}}'" 2>&1; \
-        ${ROBOT_SSH:-true} "timeout 8 ros2 topic hz /scan --window 3" 2>&1; \
-        ${ROBOT_SSH:-true} "timeout 8 ros2 topic hz /odom --window 3" 2>&1)" || rc=$?
+        ${ROBOT_SSH:-true} "docker exec voice-assistant bash -c '${hz_probe}'" 2>&1)" || rc=$?
     python3 - "$step" "$rc" "$output" <<'PY2'
-import json, sys
+import json, re, sys
 step, rc, raw = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-print(json.dumps({"step": step, "probe_rc": rc, "raw": raw[-12000:]}, ensure_ascii=False, indent=2))
+hz = {topic: float(rate) for topic, rate in re.findall(r"^hz (\S+): average rate: ([0-9.]+)", raw, flags=re.M)}
+snapshot = {"step": step, "probe_rc": rc, "hz": hz, "hz_from": "voice-assistant", "raw": raw[-12000:]}
+print(json.dumps(snapshot, ensure_ascii=False, indent=2))
 PY2
     return 0
 }
@@ -240,9 +257,11 @@ PY2
 # issue #2902 — next_when_robot_asked: when_robot_asked СЛЕДУЮЩЕГО шага. Если
 # речь проваленной попытки уже совпала с ним, робот задал вопрос, на который
 # отвечает следующий шаг, и повтор этой реплики проверял бы другое — ретрай
-# запрещается (retry_block_reason в e2e_tool_match.py). Поле ПОСЛЕДНЕЕ:
-# разделитель \x1f сохраняет позиции, прежние поля не сдвигаются.
-E2E_SCENARIO_ROW_READ='read -r idx label text voice patterns_json acceptance_json expect_raw retry_acceptance when_robot_asked required_question sleep_before_sec next_when_robot_asked barge_in_json next_barge_in_json silent_ok'
+# запрещается (retry_block_reason в e2e_tool_match.py).
+# issue #5030 — pattern_grace_sec: секунды ожидания поздней строки паттерна
+# после конца хода шага. Поле ПОСЛЕДНЕЕ: разделитель \x1f сохраняет позиции,
+# прежние поля не сдвигаются. Старый TSV без поля читается как грейс 0.
+E2E_SCENARIO_ROW_READ='read -r idx label text voice patterns_json acceptance_json expect_raw retry_acceptance when_robot_asked required_question sleep_before_sec next_when_robot_asked barge_in_json next_barge_in_json silent_ok pattern_grace_sec'
 
 # parse_scenario_to_tsv() — читает scenario.json, пишет TSV-подобный файл
 # (на самом деле \x1f-separated, не таб — см. ниже) с одной строкой на шаг,
@@ -330,10 +349,21 @@ for i, s in enumerate(steps):
     barge = norm_barge(s.get('barge_in'))
     next_barge = norm_barge(nxt.get('barge_in'))
     silent_ok = 1 if (s.get('silent_ok') or exp == 'silent_ok') else 0
+    # #5030: pattern_grace_sec -- сколько секунд ПОСЛЕ конца хода шага паттерн
+    # ещё может прийти (поздняя строка восприятия, n701: speaker_id печатает
+    # Speaker на 16 с позже, чем STT-цикл закрылся). 0 -- прежнее поведение:
+    # окно паттернов закрывается в момент проверки. Кривое значение -- 0,
+    # не тихий грейс: ждать не то, что написал автор, хуже, чем не ждать.
+    try:
+        grace = float(s.get('pattern_grace_sec', 0) or 0)
+    except (TypeError, ValueError):
+        grace = 0.0
+    if grace < 0:
+        grace = 0.0
     fields = [str(i), s.get('label', f's{i+1}'), s.get('text', ''), s.get('voice', 'anton'),
               json.dumps(pats), json.dumps(acc, ensure_ascii=False), exp, str(retry),
               when_asked, str(required_q), str(sleep_before), next_asked,
-              barge, next_barge, str(silent_ok)]
+              barge, next_barge, str(silent_ok), str(grace)]
     print(FS.join(fields))
 PY
 }
@@ -555,14 +585,70 @@ restore_node_params() {
 # Поэтому в trap EXIT: если за прогон РЕАЛЬНО звали set_voice / переключали
 # провайдера (строки mcp_server «[set_voice] voice=» / tts_node
 # «[issue 1765] set_provider: '»), харнесс сам, в обход LLM, вызывает тул
-# set_voice(voice=<дефолт провайдера>, provider=<tts_node.provider из
-# конфига>) — тем же путём, что LLM (/mcp/execute, подпись sender=harness,
-# как scripts/music/live_check_mcp_call.py). Цель — КОНФИГУРАЦИОННЫЙ дефолт
-# (param /tts_node provider + default_voice_for), а не «что было до акта»:
-# голос, выбранный set_voice, живёт только в памяти mcp_server и снаружи не
-# читается. Провал — не фатал (акт уже закончился), но громко (ADR-0018).
+# set_voice(voice=<голос до акта>, provider=<его провайдер>) — тем же путём,
+# что LLM (/mcp/execute, подпись sender=harness, как
+# scripts/music/live_check_mcp_call.py). Провал — не фатал (акт уже
+# закончился), но громко (ADR-0018).
+#
+# Issue #5548 — цель возврата: голос, стоявший ДО акта. До #5548 возвращался
+# конфигурационный дефолт провайдера: выбранный голос жил в памяти mcp_server
+# и снаружи не читался. С ADR-0150 PR-4 ч.3 выбор хранит tts_node (VoiceOwner) в файле
+# voice_state_file и из него же поднимает голос на старте — файл читается.
+# 12.12.2026 владелец дважды за час остался без своего голоса
+# (Russian_ReliableMan → male-qn-qingse после run 48959991751 и марафона).
+# remember_robot_tts_voice читает файл до первого шага акта,
+# restore_robot_tts_default возвращает прочитанное тем же set_voice. Файла нет
+# (голос не выбирали) или он не прочитан — прежний путь: дефолт провайдера
+# (param /tts_node provider + default_voice_for).
+# Голос меняет не только акт. Изоляция акта сбрасывает сессию диалога, а сброс
+# по ADR-0150 A10 возвращает роботу голос по умолчанию — просьбой dialog_node
+# владельцу голоса, без тула set_voice и без его строки в журнале (run
+# 48974601581, 12.12: «🎭 [scene] голос возвращается: minimax:male-qn-qingse»,
+# а в конце акта «голос/провайдер не меняли — робот не трогаем»). Поэтому после
+# акта сверяется сам выбор: не тот, что до акта, — возвращаем; строки журнала
+# остаются для смены провайдера, которая файл выбора не трогает.
+# В серии актов каждый акт возвращает голос, стоявший перед НИМ; прошлый акт
+# свой уже вернул, поэтому после серии звучит голос, стоявший до первого акта.
+# Прогон, оборванный до trap EXIT, голос не возвращает (как и до #5548).
 #
 # Требует в окружении: robot_ros(), log(), ROBOT_SSH, E2E_RUN_BEFORE.
+
+# Файл выбора голоса tts_node: параметр voice_state_file
+# (docker/sound/config/voice_assistant/tts_node.yaml), пишет VoiceOwner на
+# каждый set_voice: {"provider", "requested", "applied"}.
+E2E_TTS_VOICE_STATE_FILE="${E2E_TTS_VOICE_STATE_FILE:-/data/tts_voice_state.json}"
+E2E_TTS_VOICE_BEFORE=""   # «провайдер<US>голос» до акта; пусто — выбора не было или файл не прочитан
+
+# _robot_tts_voice_state() — выбор голоса tts_node сейчас, один ssh: «провайдер<US>голос»;
+# файла нет, он пуст или не разобран — пустая строка.
+_robot_tts_voice_state() {
+    local raw
+    raw="$(${ROBOT_SSH} "docker exec voice-assistant cat '${E2E_TTS_VOICE_STATE_FILE}'" 2>/dev/null || true)"
+    printf '%s' "$raw" | python3 -c 'import json, sys
+try:
+    state = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(state, dict):
+    sys.exit(0)
+provider = str(state.get("provider") or "").strip()
+voice = str(state.get("applied") or "").strip()
+if provider and voice and not any(c in provider + voice for c in "\x1f\r\n"):
+    print(provider + "\x1f" + voice)
+' 2>/dev/null
+}
+
+# remember_robot_tts_voice() — снимок до изоляции акта (сброс сессии сам меняет голос, см. выше).
+# Не прочитан — не фатал: restore_robot_tts_default вернёт дефолт провайдера и скажет почему.
+remember_robot_tts_voice() {
+    E2E_TTS_VOICE_BEFORE="$(_robot_tts_voice_state)"
+    if [ -n "$E2E_TTS_VOICE_BEFORE" ]; then
+        log "🧪 голос до акта: ${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}/${E2E_TTS_VOICE_BEFORE#*$'\x1f'} (${E2E_TTS_VOICE_STATE_FILE}) — вернёт restore_robot_tts_default"
+    else
+        log "🧪 голос до акта: ${E2E_TTS_VOICE_STATE_FILE} пуст или не прочитан — если акт сменит голос, вернётся дефолт провайдера (#5548)"
+    fi
+    return 0
+}
 
 # Код, исполняемый ВНУТРИ контейнера voice-assistant. Передаётся base64-строкой
 # (python3 -c "exec(b64decode(...))"), чтобы в командной строке ssh не было
@@ -631,25 +717,81 @@ class McpClient:
 MCPPY
 }
 
-# argv[1] = провайдер. Ответ /mcp/result на set_voice либо {"error": ...}.
+# argv[1] = провайдер, argv[2] = голос в base64 (id бывает с пробелами и скобками:
+# «Chinese (Mandarin)_Gentle_Senior») либо «-» — дефолт провайдера. Провайдер «default» —
+# голос робота по умолчанию: провайдера и голос подставит сам тул (как на «верни обычный
+# голос»). Ответ /mcp/result на set_voice либо {"error": ...}.
 _e2e_tts_restore_py() {
     _e2e_mcp_client_py
     cat <<'TTSPY'
+import base64
 provider = sys.argv[1]
+voice_b64 = sys.argv[2] if len(sys.argv) > 2 else "-"
 from rob_box_dialog_host.tts_voice_registry import default_voice_for
-voice = default_voice_for(provider)
-if not voice:
-    print(json.dumps({"error": "no default voice for provider %r" % provider}))
-    sys.exit(3)
+if provider == "default":
+    parameters = {"voice": "default"}
+else:
+    voice = default_voice_for(provider) if voice_b64 == "-" else base64.b64decode(voice_b64).decode("utf-8")
+    if not voice:
+        print(json.dumps({"error": "no default voice for provider %r" % provider}))
+        sys.exit(3)
+    parameters = {"voice": voice, "provider": provider}
 mcp = McpClient("e2e_tts_restore", "e2e-tts-restore-")
 if not mcp.can_sign:
     print(json.dumps({"error": "no /mcp/execute secret to sign with"}))
     sys.exit(3)
-payload = mcp.call("set_voice", {"voice": voice, "provider": provider}, 20.0)
+payload = mcp.call("set_voice", parameters, 20.0)
 mcp.close()
 print(json.dumps(payload if payload is not None else {"error": "timeout: no /mcp/result for set_voice"}, ensure_ascii=False))
 sys.exit(0 if payload is not None else 2)
 TTSPY
+}
+
+# _robot_set_voice() — подписанный set_voice в обход LLM. $1 = провайдер (слово из строчных
+# букв, цифр и «_»; «default» — голос робота по умолчанию), $2 = голос в base64 либо «-».
+# Печатает «OK<TAB>провайдер<TAB>применённый голос» либо «FAIL<TAB>причина».
+_robot_set_voice() {
+    local code_b64 out result_line
+    code_b64="$(_e2e_tts_restore_py | base64 | tr -d '\n\r')"
+    # robot_ros принимает ОДНУ строку команды (её разбирает eval на роботе,
+    # как у «ros2 param get '…'» выше) — кавычки ставим сами. В строке только
+    # base64-алфавит («-» вместо голоса — дефолт провайдера) и проверенное имя провайдера.
+    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" '$1' '$2'" 2>/dev/null)"
+    result_line="$(printf '%s\n' "$out" | grep -a '^{' | tail -1 | sed 's/^[^{]*//; s/}[^}]*$/}/')"
+    # Ответ set_voice: data.voice_applied (VoiceOutcome, ADR-0150 PR-4 ч.3); voice_set — формат до него.
+    printf '%s' "$result_line" | python3 -c 'import json, sys
+try:
+    p = json.load(sys.stdin)
+except Exception:
+    print("FAIL\tнет JSON-ответа"); sys.exit(0)
+r = p.get("result") if isinstance(p.get("result"), dict) else {}
+d = r.get("data") if isinstance(r.get("data"), dict) else {}
+if r.get("success") is True:
+    print("OK\t%s\t%s" % (d.get("provider", ""), d.get("voice_applied") or d.get("voice_set") or ""))
+else:
+    print("FAIL\t%s" % (p.get("error") or r.get("error") or d.get("reason") or r.get("message") or "success!=true"))
+' 2>/dev/null
+}
+
+# use_robot_default_voice_for_act() — issue #5548, акт с inherits_previous_act=true. Сессию он не
+# сбрасывает, значит и голос по умолчанию к нему сам не возвращается (ADR-0150 A10), а прошлый акт
+# серии только что вернул роботу голос владельца. Акты судятся на голосе робота по умолчанию
+# (n402 «каким голосом ты говоришь», длительности реплик под перебивание): ставим его тем же
+# подписанным set_voice; после акта restore_robot_tts_default вернёт голос владельца. Голос не
+# выбирали (снимка нет) — робот и так на своём голосе, вызова нет. Провал — громко, не фатал.
+use_robot_default_voice_for_act() {
+    [ -n "${E2E_TTS_VOICE_BEFORE:-}" ] || return 0
+    local verdict before="${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}/${E2E_TTS_VOICE_BEFORE#*$'\x1f'}"
+    verdict="$(_robot_set_voice default -)"
+    case "$verdict" in
+        OK*)
+            log "🎙️ TTS: акт наследует сессию — на время акта голос робота по умолчанию: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3); после акта вернётся ${before}"
+            ;;
+        *)
+            log "⚠️ TTS: акт наследует сессию, а голос робота по умолчанию НЕ поставлен ($(printf '%s' "$verdict" | cut -f2-)) — акт идёт голосом ${before}"
+            ;;
+    esac
+    return 0
 }
 
 # --- issue #3871 — музыка не должна переживать прогон ---------------------------
@@ -803,10 +945,57 @@ _E2E_SPEECH_GREP='SpeechEvent'
 
 _events_py() { printf '%s' "${E2E_EVENTS_PY:-${SCRIPT_DIR_E2E:-.}/e2e_events.py}"; }
 
+# #5002: окно шага -- [since, until] в одной шкале с timestamp'ами docker-лога.
+# $1=since (RFC3339), $2=until (RFC3339 с наносекундами; пусто -- только --since, как раньше).
+# Сырые строки с docker-префиксами (--timestamps). Верхняя граница обязана быть с дробью:
+# docker --until без дроби отсекает всю свою секунду, и ход, закрывшийся в ней, выпадает.
+# rc docker на --until != 0 (старый демон без флага) -- клиентский фильтр по префиксу
+# --timestamps: строковое сравнение (формат нуль-паддинг), until включительно;
+# строки без timestamp-префикса не выбрасываются (продолжение многострочного лога).
+fetch_step_window_logs() {  # $1=since $2=until
+    local since="$1" until="${2:-}" raw rc=0
+    if [ -n "$until" ]; then
+        # Редирект снаружи подстановки, не внутри: ``$(cmd 2>/dev/null)``
+        # затирает rc cmd (последняя команда подстановки -- сам редирект).
+        raw="$(${ROBOT_SSH} "docker logs voice-assistant --since '${since}' --until '${until}' --timestamps 2>&1")"
+        rc=$?
+        if [ "$rc" = "0" ]; then
+            printf '%s' "$raw"
+            return 0
+        fi
+    fi
+    raw="$(${ROBOT_SSH} "docker logs voice-assistant --since '${since}' --timestamps 2>&1" 2>/dev/null || echo '')"
+    if [ -z "$until" ]; then
+        printf '%s' "$raw"
+        return 0
+    fi
+    # Клиентский фильтр только если в выводе есть timestamp-префиксы. Заглушки
+    # тестов и старый docker без --timestamps отдают голые строки: резать их
+    # нечем, окно остаётся как --since (прежнее поведение, не ложный пустой лог).
+    if ! printf '%s\n' "$raw" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'; then
+        printf '%s' "$raw"
+        return 0
+    fi
+    # mawk (awk на раннерах) не понимает {n} в regex без --re-interval: условие
+    # /^[0-9]{4}-/ никогда не истинно, next не срабатывает, фильтр печатает все
+    # строки. Класс [0-9] четырежды -- переносимо. Нижняя граница тоже режется:
+    # фолбэк docker --since без --until отдаёт сырой лог целиком, и ход ДО шага
+    # иначе снова попадает в окно.
+    printf '%s\n' "$raw" | awk -v since="$since" -v until="$until" '
+        {
+            ts = $1
+            if (ts ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ && (ts < since || ts > until)) next
+            print
+        }
+    '
+}
+
 # Первая строка вывода -- часы робота (date +%s.%N), дальше отфильтрованный docker logs.
 # ``; true``: пустой grep не должен выглядеть как сбой SSH -- сбой виден по отсутствию числа в 1-й строке.
-_events_fetch() {  # $1=since (RFC3339 или 600s) $2=egrep
-    ${ROBOT_SSH} "date +%s.%N; docker logs voice-assistant --since '$1' 2>&1 | grep -aE '$2'; true" 2>/dev/null
+_events_fetch() {  # $1=since (RFC3339 или 600s) $2=egrep [$3=until, #5002]
+    local until_flag=""
+    [ -n "${3:-}" ] && until_flag=" --until '$3'"
+    ${ROBOT_SSH} "date +%s.%N; docker logs voice-assistant --since '$1'${until_flag} --timestamps 2>&1 | grep -aE '$2'; true" 2>/dev/null
 }
 
 _ev_kv() {  # stdin = key=value строки; $1=key
@@ -1026,9 +1215,16 @@ barge_hold() {
     delay="$(_barge_field "$spec" delay_sec)"
     robot_now="$(${ROBOT_SSH} "date +%s.%N" 2>/dev/null | tr -d '\r')"
     case "$robot_now" in ''|*[!0-9.]*) robot_now="$E2E_ANCHOR_NOW" ;; esac
-    remaining="$(awk -v d="${delay:-0}" -v n="$robot_now" -v a="$E2E_ANCHOR_TS" 'BEGIN{r=d-(n-a); printf "%.2f", (r>0?r:0)}')"
-    awk "BEGIN{exit !($remaining > 0)}" 2>/dev/null && sleep "$remaining"
-    awk -v n="$robot_now" -v a="$E2E_ANCHOR_TS" -v r="$remaining" 'BEGIN{printf "%.1f", (n-a)+r}'
+    # LC_ALL=C: ru_RU печатает «1,00», и sleep такую строку не принимает -- задержка якоря
+    # молча схлопывалась в ноль (тест #3857: took=0.08 вместо ~1 с по часам робота).
+    # Целые секунды: дробный sleep на CI (GNU sleep без локали, busybox) дробь не
+    # принимает и молча выходит 0 -- задержка якоря схлопывается (тест #3857: 0.16 с в CI).
+    # python, не awk: LC_ALL=C внутри $(awk) не перебивает LC_ALL=ru_RU вызывающего,
+    # awk печатает «1,00», [ -gt ] падает, sleep не зовётся (тест #3857 comma-locale).
+    export D="${delay:-0}" N="$robot_now" A="$E2E_ANCHOR_TS"
+    remaining="$(LC_ALL=C python3 -c 'import os,math; r=float(os.environ["D"])-(float(os.environ["N"])-float(os.environ["A"])); print(math.ceil(r) if r>0 else 0)')"
+    if [ "${remaining:-0}" -gt 0 ] 2>/dev/null; then sleep "$remaining"; fi
+    LC_ALL=C awk -v n="$robot_now" -v a="$E2E_ANCHOR_TS" -v r="$remaining" 'BEGIN{printf "%.1f", (n-a)+r}'
 }
 
 # --- issue #3989 — восстановление шага: политика сценария и фразы -------------------------------------------
@@ -1219,7 +1415,11 @@ check_track_ref() {
         echo "  PATTERN_MISS: track_ref: id песни акта не определён, а шаг сыгран"
         return 1
     fi
-    out="$(_events_fetch "$since" 'Запрос выполнения: ' \
+    # #5002: верхняя граница -- момент проверки. Без неё вызов тула следующего шага
+    # красился бы как вызов этого (то же окно, что у acceptance).
+    local until
+    until="$(${ROBOT_SSH} "date -u +%Y-%m-%dT%H:%M:%S.%NZ" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+    out="$(_events_fetch "$since" 'Запрос выполнения: ' "$until" \
         | python3 "$(_events_py)" trackcheck --scenario "$scenario" --label "$label" --track "$E2E_STEP_TRACK_ID" 2>&1)"
     if [ "$(printf '%s\n' "$out" | _ev_kv ok)" = "1" ]; then
         echo "  PATTERN_OK: track_ref: $(printf '%s\n' "$out" | _ev_kv detail)"
@@ -1236,8 +1436,10 @@ check_track_ref() {
 # e2e_events.session_report; тишина -- реплика снятия (фраза -- RECOVERY в e2e_events.py) в /voice/stt/utterance, как
 # от STT, и новый снимок. Маркер «E2E_RECOVER silenced at_act_start» (recover_mark), пометка акта в сводке. Не
 # снялась -- E2E_FATAL: акт молчащего робота нечитаем. Не прочитать -- громко, но не фатал: шагам поможет step_recover.
-# Рабочий процесс внутри voice-assistant (rclpy), как у музыки ниже. argv: read|unsilence, фраза (base64), сек ждать
-# снимков после реплики. Печатает одну строку JSON: snapshot, scenes, [after], now.
+# Рабочий процесс внутри voice-assistant (rclpy), как у музыки ниже. argv: read|unsilence|inject, фраза (base64),
+# сек ждать снимков после реплики. Печатает одну строку JSON: snapshot, scenes, [after], [subscribers, injected], now.
+# inject (решение Шифу 19.11, #4951) -- та же публикация в /voice/stt/utterance, но с честным счётом подписчиков:
+# реплика уходит только при subscribers > 0, иначе публикация в пустоту -- не инъекция (injected=0).
 _e2e_session_py() {
     cat <<'SESSIONPY'
 import base64, json, sys, time
@@ -1262,15 +1464,21 @@ def scenes():
             for s in got[-1].scenes]
 spin_until(lambda: got, 5.0)  # latched: у живой ноды снимок приходит сразу
 report = {"snapshot": bool(got), "scenes": scenes()}
-if mode == "unsilence":
+if mode in ("unsilence", "inject"):
     pub = node.create_publisher(Utterance, "/voice/stt/utterance", 10)
     spin_until(lambda: pub.get_subscription_count() > 0, 5.0)
-    msg = Utterance()
-    msg.text = base64.b64decode(sys.argv[2]).decode("utf-8").strip()
-    msg.source, msg.provider = Utterance.SOURCE_RESPEAKER, "e2e_harness"
-    pub.publish(msg)
-    spin_until(lambda: False, wait_s)  # снимков может быть несколько (собеседник, сцена): берём последний
-    report["after"] = scenes()
+    matched = int(pub.get_subscription_count())
+    if mode == "inject":
+        report["subscribers"] = matched
+        report["injected"] = int(matched > 0)
+    if matched > 0 or mode == "unsilence":
+        msg = Utterance()
+        msg.text = base64.b64decode(sys.argv[2]).decode("utf-8").strip()
+        msg.source, msg.provider = Utterance.SOURCE_RESPEAKER, "e2e_harness"
+        pub.publish(msg)
+    if mode == "unsilence":
+        spin_until(lambda: False, wait_s)  # снимков может быть несколько (собеседник, сцена): берём последний
+        report["after"] = scenes()
 report["now"] = time.time()
 node.destroy_node()
 rclpy.shutdown()
@@ -1310,6 +1518,44 @@ ensure_not_silenced_for_act() {
     echo "E2E_FATAL: перед актом робот в тишине (${detail}), реплика «${phrase}» не сняла её за ${wait_s} с — шаги акта проглотила бы тишина (issue #3989)" >&2
     printf '%s\n' "$out" | tail -3 >&2
     exit 2
+}
+
+# --- issue #4951 (решение Шифу 19.11) — STT не донёс команду: оригинал в /voice/stt/utterance ----------------
+# Шаг не приняли ни в одной попытке (no_accept, мусор до потолка, тишина после повтора): харнесс публикует в топик
+# ОРИГИНАЛЬНУЮ фразу шага (source=respeaker, provider=e2e_harness) -- ОДИН раз за шаг. Публикация в пустоту -- не
+# инъекция: у топика обязан быть подписчик (injected=1, e2e_events.inject_report). Судья окна шага ищет в логе
+# «✅ ПРИНЯТО», а его пишет только stt_node: харнесс пишет честную строку сам, с пометкой (e2e_harness) -- без неё
+# ход после инъекции выглядел бы как ход без приёма. Шаг с инъекцией -- «OK recovered_stt_inject», не чистый PASS.
+_emit_container_log() {  # $1 = строка в stdout PID 1 voice-assistant (только он попадает в docker logs)
+    local line cmd
+    line="$1"
+    # Команда уходит ОДНИМ аргументом robot_ros (как python3 -c в stt_inject_command): robot_ros
+    # сериализует аргументы через %q и eval'ит их на роботе, а eval склеивает аргументы пробелами
+    # без экранирования -- разбитая по словам команда теряет группировку. Не одним аргументом:
+    # bash -c получал только «printf», а пустой файл создавал редирект внешней оболочки
+    # (поймано тестом #4951: pid1_stdout = 0 байт).
+    cmd="$(printf 'printf "%%s\\n" %q > /proc/1/fd/1' "$line")"
+    robot_ros "$cmd" >/dev/null 2>&1
+}
+stt_inject_command() {  # $1 = текст шага
+    # rc 0 -- реплика ушла в топик при живом подписчике И строка приёма записана в лог контейнера;
+    # rc 1 -- инъекции не было (пустой текст, нет подписчика, публикация не ответила) -- шаг остаётся честным FAIL;
+    # rc 2 -- реплика ушла, но приём в лог не записан: ход мог быть, судья его не увидит -- отдельный вердикт.
+    local text="$1" code_b64 text_b64 out rep
+    [ -n "$text" ] || return 1
+    code_b64="$(_e2e_session_py | base64 | tr -d '\n\r')"
+    text_b64="$(printf '%s' "$text" | base64 | tr -d '\n\r')"
+    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" inject '${text_b64}' 0" 2>/dev/null)"
+    rep="$(printf '%s\n' "$out" | grep -a '^{' | tail -1 | python3 "$(_events_py)" inject 2>/dev/null)"
+    if [ "$(printf '%s\n' "$rep" | _ev_kv injected)" != "1" ]; then
+        log "⚠️ инъекция не удалась: /voice/stt/utterance без подписчика или рабочий процесс не ответил (${rep:-нет ответа})"
+        return 1
+    fi
+    if ! _emit_container_log "✅ ПРИНЯТО (e2e_harness): ${text}"; then
+        log "⚠️ инъекция: реплика ушла, но строка «ПРИНЯТО» не записана в лог контейнера -- судья хода без приёма"
+        return 2
+    fi
+    return 0
 }
 
 # --- issue #4027 — скорость и тон TTS не переживают акт ---------------------------------------------------
@@ -1444,49 +1690,61 @@ collect_e2e_dialog_db() {  # $1 = каталог артефактов акта; 
 
 restore_robot_tts_default() {
     # #4027: скорость и тон возвращает restore_node_params (идёт в trap EXIT следом), здесь -- только голос.
+    # #5548: голос возвращается тот, что стоял до акта (E2E_TTS_VOICE_BEFORE); не прочитан -- дефолт провайдера.
     [ -n "${E2E_RUN_BEFORE:-}" ] || return 0
-    local logs provider code_b64 out result_line verdict
+    local logs provider voice="" voice_b64="-" what why now="" marked=0 verdict
     # Строки, доказывающие, что за прогон голос/провайдер МЕНЯЛИ (а не что
     # тул есть в каталоге tools(N) — тот лежит в логе на каждом ходе).
     local markers_re="\[set_voice\] voice=|\[issue 1765\] set_provider: '"
     logs="$(${ROBOT_SSH} "docker logs voice-assistant --since '${E2E_RUN_BEFORE}' 2>&1" 2>/dev/null || echo '')"
-    if ! printf '%s' "$logs" | grep -qE "$markers_re"; then
+    printf '%s' "$logs" | grep -qE "$markers_re" && marked=1
+    why="акт менял голос"
+    if [ -n "${E2E_TTS_VOICE_BEFORE:-}" ]; then
+        # #5548: голос до акта известен — сверяем сам выбор (сброс сессии меняет его без строки тула в журнале).
+        now="$(_robot_tts_voice_state)"
+        if [ "$now" != "$E2E_TTS_VOICE_BEFORE" ]; then
+            marked=1
+            if [ -n "$now" ]; then
+                why="после акта голос ${now%%$'\x1f'*}/${now#*$'\x1f'}"
+            else
+                why="после акта голос не прочитан"
+            fi
+        fi
+    fi
+    if [ "$marked" = 0 ]; then
         log "🎙️ TTS: за прогон голос/провайдер не меняли — робот не трогаем"
         return 0
     fi
-    provider="$(_ros2_param_value "$(_ros2_param_get_raw /tts_node provider)")"
+    if [ -n "${E2E_TTS_VOICE_BEFORE:-}" ]; then
+        # Голос, прочитанный до акта (remember_robot_tts_voice), — id уходит base64-строкой.
+        provider="${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}"
+        voice="${E2E_TTS_VOICE_BEFORE#*$'\x1f'}"
+        voice_b64="$(printf '%s' "$voice" | base64 | tr -d '\n\r')"
+        what="голос до акта"
+    else
+        provider="$(_ros2_param_value "$(_ros2_param_get_raw /tts_node provider)")"
+        what="дефолт"
+    fi
+    # Имя провайдера уходит в командную строку как есть — только слово из строчных букв, цифр и «_».
+    # Есть ли такой провайдер, решает каталог голосов на роботе (set_voice ответит provider_unknown).
     case "$provider" in
-        yandex|minimax|silero) ;;
-        *)
-            log "❌ ВНИМАНИЕ: TTS — акт менял голос, но /tts_node provider не прочитан ('${provider:-<пусто>}') — голос НЕ возвращён, робот говорит голосом из акта!"
+        "" | *[!a-z0-9_]*)
+            log "❌ ВНИМАНИЕ: TTS — ${why}, но провайдер для возврата не прочитан ('${provider:-<пусто>}', ${what}) — голос НЕ возвращён, робот говорит голосом из акта!"
             return 0
             ;;
     esac
-    code_b64="$(_e2e_tts_restore_py | base64 | tr -d '\n\r')"
-    # robot_ros принимает ОДНУ строку команды (её разбирает eval на роботе,
-    # как у «ros2 param get '…'» выше) — кавычки ставим сами. В строке только
-    # base64-алфавит и имя провайдера из белого списка выше.
-    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" '${provider}'" 2>/dev/null)"
-    result_line="$(printf '%s\n' "$out" | grep -a '^{' | tail -1 | sed 's/^[^{]*//; s/}[^}]*$/}/')"
-    verdict="$(printf '%s' "$result_line" | python3 -c 'import json, sys
-try:
-    p = json.load(sys.stdin)
-except Exception:
-    print("FAIL\tнет JSON-ответа"); sys.exit(0)
-r = p.get("result") if isinstance(p.get("result"), dict) else {}
-d = r.get("data") if isinstance(r.get("data"), dict) else {}
-if r.get("success") is True:
-    print("OK\t%s\t%s" % (d.get("provider", ""), d.get("voice_set", "")))
-else:
-    print("FAIL\t%s" % (p.get("error") or r.get("error") or r.get("message") or "success!=true"))
-' 2>/dev/null)"
+    verdict="$(_robot_set_voice "$provider" "$voice_b64")"
     case "$verdict" in
         OK*)
-            log "🎙️ TTS: акт менял голос — возвращён дефолт set_voice в обход LLM: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3)"
+            if [ -n "$voice" ]; then
+                log "🎙️ TTS: ${why} — возвращён голос до акта (set_voice в обход LLM): provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3)"
+            else
+                log "🎙️ TTS: ${why} — возвращён дефолт set_voice в обход LLM: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3) (голос до акта не прочитан: ${E2E_TTS_VOICE_STATE_FILE})"
+            fi
             ;;
         *)
-            log "❌ ВНИМАНИЕ: TTS — дефолтный голос НЕ возвращён ($(printf '%s' "$verdict" | cut -f2-)), робот говорит голосом из акта!"
-            log "   почини вручную: фразой «Робот, переключись на ${provider} и говори голосом по умолчанию» или set_voice через scripts/music/live_check_mcp_call.py"
+            log "❌ ВНИМАНИЕ: TTS — ${what} (${provider}/${voice:-по умолчанию}) НЕ возвращён ($(printf '%s' "$verdict" | cut -f2-)), робот говорит голосом из акта!"
+            log "   почини вручную: set_voice(voice=${voice:-default}, provider=${provider}) через scripts/music/live_check_mcp_call.py или фразой «Робот, говори голосом …»"
             ;;
     esac
 }

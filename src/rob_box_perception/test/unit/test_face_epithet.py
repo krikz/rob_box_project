@@ -380,11 +380,12 @@ def _capture(env):
     return seen, note
 
 
-def test_default_provider_is_minimax_m3_with_minimax_key():
+def test_default_provider_is_the_heavy_minimax_m4_with_minimax_key():
+    """Клички - фоновое место, скорость не важна: тяжёлая M4 (решение владельца 16.12.2026)."""
     seen, note = _capture({'MINIMAX_API_KEY': 'mm-secret'})
     assert seen['url'] == 'https://api.minimax.io/v1/chat/completions'
     assert seen['auth'] == 'Bearer mm-secret'
-    assert seen['body']['model'] == 'MiniMax-M3'
+    assert seen['body']['model'] == 'MiniMax-M4'
     assert seen['body']['messages'][0]['content'][1]['image_url']['url'].startswith('data:image/jpeg;base64,')
     assert 'mm-secret' not in note
 
@@ -412,8 +413,59 @@ def test_explicit_vlm_env_overrides_preset():
 
 def test_minimax_m3_request_disables_thinking():
     """05.11: M3 без ``thinking: disabled`` кладёт ``<think>…</think>`` в content → отказ schema."""
-    seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm', vl.ENV_MODEL: 'MiniMax-M3'})
     assert seen['body']['thinking'] == {'type': 'disabled'}
+    assert seen['body']['response_format'] == {'type': 'json_object'}
+
+
+def _answer(payload):
+    """Описатель MiniMax M4 с подставным ответом ``payload`` (тело ответа API)."""
+    def opener(request, timeout):
+        return _Resp(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+
+    describer, note = vl.describer_from_env({'MINIMAX_API_KEY': 'mm'}, opener=opener)
+    assert describer is not None, note
+    return describer
+
+
+def test_answer_cut_by_the_token_limit_is_an_honest_error_not_bad_json():
+    """16–17.12: 26 из 78 ответов кличек — пустые или оборванные посреди строки (лимит 400 съело рассуждение M4).
+    Обрезок — не «не JSON», а :class:`TruncatedAnswer` с расходом токенов; кличка остаётся прежней."""
+    cut = ('{"appearance":"Светлые прямые волосы до плеч, открытое лицо с выраженными скулами, тёмные брови. '
+           'Видна тёмно-бор')
+    describer = _answer({
+        'choices': [{'finish_reason': 'length', 'message': {'content': cut}}],
+        'usage': {'completion_tokens': 400, 'completion_tokens_details': {'reasoning_tokens': 310}},
+    })
+    with pytest.raises(vl.TruncatedAnswer) as caught:
+        describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    assert 'completion=400' in str(caught.value) and 'рассуждение=310' in str(caught.value)
+
+
+def test_empty_answer_cut_by_the_limit_without_usage_is_still_named():
+    describer = _answer({'choices': [{'finish_reason': 'length', 'message': {'content': ''}}]})
+    with pytest.raises(vl.TruncatedAnswer, match='оборван лимитом'):
+        describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+
+
+def test_complete_answer_passes_and_the_limit_leaves_room_for_reasoning():
+    describer = _answer({'choices': [{'finish_reason': 'stop', 'message': {'content': GOOD_ANSWER}}]})
+    assert describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA) == GOOD_ANSWER
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    assert seen['body']['max_tokens'] == vl.MAX_TOKENS >= 1000
+
+
+def test_truncated_answer_keeps_the_old_epithet_with_an_honest_line(tmp_path):
+    store = _store(tmp_path)
+    namer, log = _namer(store, Describer(vl.TruncatedAnswer('ответ оборван лимитом 1200 токенов')))
+    _new_face(store, namer)
+    assert 'оборван лимитом' in log.text()
+
+
+def test_minimax_m4_request_asks_the_lowest_depth_not_disabled():
+    """16.12: M4 на ``thinking: disabled`` отвечает 400 - вместо него минимальная глубина."""
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    assert 'thinking' not in seen['body'] and seen['body']['reasoning_effort'] == 'low'
     assert seen['body']['response_format'] == {'type': 'json_object'}
 
 
@@ -431,6 +483,14 @@ def test_disabled_thinking_table_agrees_with_rob_box_llm():
     for model, extra in vl.MODEL_EXTRA_BODY.items():
         if extra.get('thinking') == {'type': 'disabled'}:
             assert not minimax.model_always_thinks(model), model
+        if 'reasoning_effort' in extra:
+            assert minimax.model_always_thinks(model), model
+
+
+def test_the_minimax_preset_is_the_heavy_model_of_rob_box_llm():
+    """В образ vision-hailo ``rob_box_llm`` не входит - имя тяжёлой модели здесь литералом, согласие держит тест."""
+    minimax = pytest.importorskip('rob_box_llm.providers.minimax')
+    assert vl.PROVIDER_PRESETS['minimax'].model == minimax.HEAVY_MODEL
 
 
 # ── Новая Встреча известного лица: один вызов на Встречу ─────────────────────
@@ -512,8 +572,144 @@ def test_known_meeting_rejected_candidate_keeps_previous_epithet(tmp_path):
     assert _meta(tmp_path, pid)['persona']['appearance'] == 'Другая одежда'
 
 
+def test_known_face_epithet_anneals_then_holds(tmp_path):
+    """«Отжиг» клички (слово владельца 18.12.2026): на 2–3-й встрече кличка ещё может смениться, с 4-й — держится.
+
+    Запись шлема 18.12: сантехник «Аркадный герой» стал «Красным усачом» на 12-й встрече — так больше нельзя.
+    """
+    store, describer = _store(tmp_path), Describer()
+    namer, log = _namer(store, describer)
+    pid, _ = _new_face(store, namer)  # встреча 1: словарная → «Тёмный бородач»
+
+    def answer(epithet: str, appearance: str) -> None:
+        describer.answer = json.dumps(
+            {'appearance': appearance, 'speech': '', 'epithet': epithet}, ensure_ascii=False,
+        )
+
+    answer('Красный усач', 'Кепка, усы')
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 2 and _ep(store, pid) == 'Красный усач'  # ещё горячо
+
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 3 and _ep(store, pid) == 'Красный усач'  # та же кличка — не смена
+
+    answer('Аркадный герой', 'Кепка, усы, джинсовка')
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 4 and _ep(store, pid) == 'Красный усач'  # остыла
+    meta = _meta(tmp_path, pid)
+    assert meta['persona']['appearance'] == 'Кепка, усы, джинсовка'  # описание при этом свежее
+    assert [h['reason'] for h in meta['epithet_history']] == ['first_seen', 'persona', 'persona']
+    assert 'кличка остыла' in log.text()
+
+
+def _deed(person_id: str, text: str = 'курил в санузле') -> str:
+    return json.dumps({'person_id': person_id[:8], 'text': text, 'ts': 1797594825.0}, ensure_ascii=False)
+
+
+def test_deed_lets_a_cold_epithet_change_by_what_the_person_does(tmp_path):
+    """Слово владельца 18.12.2026: кличка «по смыслу взаимодействия — что говорит, что делает».
+
+    Остывшая кличка по внешности не меняется от нового снимка, а дело человека (итог «понаблюдай» — курит)
+    ложится в материал описания, и кличка по делам проходит отжиг на поздней встрече.
+    """
+    store, describer = _store(tmp_path), Describer()
+    namer, log = _namer(store, describer)
+    pid, _ = _new_face(store, namer)
+    for _ in range(4):
+        _meeting(namer, store)  # встречи 2–5: та же кличка, остывает
+
+    describer.answer = json.dumps({'appearance': 'Кепка', 'speech': '', 'epithet': 'Красный усач'},
+                                  ensure_ascii=False)
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 6 and _ep(store, pid) == 'Тёмный бородач'  # остыла
+
+    assert namer.on_deed(_deed(pid)) == pid
+    assert (Path(tmp_path) / pid / 'deeds.json').exists()
+    assert namer.stats()['deed_saved'] == 1
+
+    describer.answer = json.dumps({'appearance': 'Кепка', 'speech': 'Курил в санузле', 'epithet': 'Курильщик'},
+                                  ensure_ascii=False)
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 7
+    assert 'курил в санузле' in describer.calls[-1]['prompt']  # дело ушло модели в материал
+    assert _ep(store, pid) == 'Курильщик'
+    assert _meta(tmp_path, pid)['epithet_history'][-1]['reason'] == persona.REASON_PERSONA_DEEDS
+    assert f'дело {pid[:8]}: «курил в санузле»' in log.text()
+
+
+def test_deed_reaches_the_model_without_old_epithet_and_face_id(tmp_path):
+    store, describer = _store(tmp_path), Describer()
+    namer, _ = _namer(store, describer)
+    pid, _ = _new_face(store, namer)  # «Тёмный бородач»
+    text = f'В санузле застал курящего человека без имени (Тёмный бородач), id {pid[:8]}, попросил потушить'
+    assert namer.on_deed(_deed(pid, text)) == pid
+    _meeting(namer, store)
+    prompt = describer.calls[-1]['prompt']
+    assert 'застал курящего человека без имени, попросил потушить' in prompt
+    assert f'id {pid[:8]}' not in prompt and '(Тёмный бородач)' not in prompt
+
+
+def test_deed_is_not_kept_outside_workshop_or_for_unknown_person(tmp_path):
+    store = _store(tmp_path, fs.MODE_EXHIBITION)
+    namer, log = _namer(store, Describer())
+    pid = store.record_encounter(_vec(0), snapshot=JPEG).person_id
+    assert namer.on_deed(_deed(pid)) is None
+    assert not (Path(tmp_path) / pid / 'deeds.json').exists()
+    assert 'дело не записано (mode)' in log.text()
+
+    workshop = _store(tmp_path / 'w')
+    namer2, log2 = _namer(workshop, Describer())
+    assert namer2.on_deed(_deed('00000000-unknown')) is None
+    assert namer2.stats()['deed_dropped'] == 1
+    assert 'unknown_person' in log2.text()
+
+
 @pytest.mark.parametrize('raw, expected', [
     ('', persona.VISION_CALLS_PER_HOUR), ('5', 5), ('мусор', persona.VISION_CALLS_PER_HOUR), ('-3', 0),
 ])
 def test_budget_from_env(raw, expected):
     assert vl.budget_from_env({vl.ENV_MAX_PER_HOUR: raw}).per_window == expected
+
+
+def _priced(payload, model_env=None, on_usage=None):
+    """Описатель с подставным телом ответа и строками расхода в ``on_usage``."""
+    def opener(request, timeout):
+        return _Resp(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+
+    env = {'MINIMAX_API_KEY': 'mm', **({vl.ENV_MODEL: model_env} if model_env else {})}
+    describer, note = vl.describer_from_env(env, opener=opener, on_usage=on_usage)
+    assert describer is not None, note
+    return describer
+
+
+def test_every_call_reports_tokens_reasoning_time_and_price():
+    """Вопрос владельца 18.12.2026 19:07Z «сколько стоит наблюдать»: расход каждого вызова - строкой лога узла."""
+    lines = []
+    answer = {'choices': [{'message': {'content': GOOD_ANSWER}}],
+              'usage': {'prompt_tokens': 2000, 'completion_tokens': 400,
+                        'completion_tokens_details': {'reasoning_tokens': 300}}}
+    _priced(answer, on_usage=lines.append)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    (line,) = lines
+    assert 'MiniMax-M4 вход=2000 выход=400 (рассуждение 300)' in line
+    assert f'≈{(2000 * 0.80 + 400 * 3.10) / 1e4:.2f} ¢' in line and ' с ' in line
+
+
+def test_unknown_model_has_no_price_and_a_broken_log_does_not_break_the_call():
+    lines = []
+    answer = {'choices': [{'message': {'content': GOOD_ANSWER}}], 'usage': {'prompt_tokens': 10}}
+    _priced(answer, model_env='other-vlm', on_usage=lines.append)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    assert lines and '¢' not in lines[0] and 'вход=10 выход=0' in lines[0]
+
+    def broken(line):
+        raise RuntimeError('log down')
+
+    assert _priced(answer, on_usage=broken)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA) == GOOD_ANSWER
+
+
+def test_a_cut_answer_still_reports_what_it_cost():
+    lines = []
+    cut = {'choices': [{'finish_reason': 'length', 'message': {'content': '{"appearance":"Свет'}}],
+           'usage': {'prompt_tokens': 1500, 'completion_tokens': 1200}}
+    with pytest.raises(vl.TruncatedAnswer):
+        _priced(cut, on_usage=lines.append)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    assert lines and 'выход=1200' in lines[0]

@@ -25,15 +25,21 @@ WSS protocol contract: [`docs/architecture/meta-quest-api.md`](../../../docs/arc
   main wall-screen for the front camera (TARS wings hinged to its sides),
   ceiling screen for `camera_ceiling`, side video panel at +108°
   (`camera_oak_depth`, behind the TARS2 wing), LiDAR overlay, HUD strip
-  (status table · voice · ARM) above the wall-screen, procedural bridge shell
-  (side/back walls, ceiling — `scene/bridge_shell.ts`).
+  (status table · voice · ARM) above the wall-screen.
+- **Surroundings** (issue #5663): the bridge stands in open space — dark deck
+  to the horizon, sky dome with a horizon glow, stars
+  (`scene/bridge_backdrop.ts`). No walls: on a large floor the map, the path
+  and the costmap run tens of metres past where the walls used to stand.
+  `?env=void|stars|blackhole` picks the look, `?env=room` brings back the old room
+  with walls and ceiling (`scene/bridge_shell.ts`, `bridge_walls.optimized.glb`)
+  for comparison.
 - **Voice pipeline panel**: always-visible 3D panel on the left (−100°),
   showing `voice → STT → LLM → TTS → speaker` with per-stage toggles, six
   style presets + output language, and a TTS voice button opening the TTS
   picker. Only the PIN form is HTML — all panels live in the 3D scene.
 - **Teleop**: XR controllers (oculus-touch-v2 mapping) — left stick movement,
   right stick click arm/disarm toggle, B/Y emergency stop. Desktop fallback
-  WASD + Space + E. Arm-state visible in HUD on the front wall.
+  Space + arrows and E. Arm-state visible in HUD on the front wall.
 - **Voice PTT**: left grip = robot_voice (STT→LLM→TTS via supervisor),
   right grip = radio (passthrough to robot speaker). Microphone is shared
   between modes; PTT is edge-triggered.
@@ -42,14 +48,11 @@ WSS protocol contract: [`docs/architecture/meta-quest-api.md`](../../../docs/arc
 - **WSS protocol**: `robbox-quest-v1` subprotocol. Implemented: streams
   (video / LiDAR / `robot_status`), teleop, `voice_mode`, voice PTT,
   TTS picker (`list_voices` / `set_voice` / `preview_voice`,
-  см. AV-27 в `main.ts`), ping/pong, and **per-panel stream picker**
-  (`stream_select` → `stream_select_ack`, см. AV-25 / R10): клик по
-  панели открывает 3D-меню (`scene/stream_menu.ts`, ряд мешей с
-  prefix `menu:`) поверх неё; выбор строки шлёт JSON_CMD, сервер
-  проверяет топик в registry и возвращает ack с `stream_id`/`kind`
-  (closes #2236).
+  см. AV-27 в `main.ts`), ping/pong. Меню выбора потока у видеопанели
+  убрано (issue #5750): у каждой из трёх камер своё место, поток панели
+  не меняется; `stream_select` и `stream_list` клиент не шлёт.
   **Not implemented** (types only in `wire/messages.ts`):
-  `set_panel_topic`, `admin_logs` — see
+  `set_panel_topic`, `stream_select`, `admin_logs` — see
   `docs/plans/2026-08-30-captain-bridge-feature-audit.md`.
 
 ### Phase 2.3 UX overlays (NEW)
@@ -112,16 +115,18 @@ Trigger свободен намеренно: grip'ы заняты голосом
 | Click on canvas | Capture mouse (look around, crosshair = pointer, click = select) | Desktop |
 | WASD (+ Shift) | Walk around the bridge (run) — the operator, not the robot | Desktop |
 | Space + arrows | Drive the robot (Space = deadman; arrows alone do nothing) | Desktop |
-| E | Emergency stop | Desktop |
-| L stick | Move (forward/back/strafe) | WebXR |
+| E / СТОП | Emergency stop | Desktop |
+| L stick | Drive forward/back and turn | WebXR |
 | R stick click | Arm / disarm toggle | WebXR |
-| L grip | Voice: radio (рация) | WebXR |
-| R grip | Voice: robot_voice (STT→LLM→TTS) | WebXR |
-| B / Y | Emergency stop | WebXR |
+| L grip | Voice: robot_voice (STT→LLM→TTS) | WebXR |
+| R grip | Voice: radio (рация) | WebXR |
+| B / Y / СТОП | Emergency stop | WebXR |
 | H | Показать / скрыть help overlay | Global |
 | Esc | Отпустить мышь / закрыть overlay / exit VR | Global |
 
-Press H in the client to see this list interactively.
+H (Р) opens help and stops manual driving on desktop. Press Space again after closing it.
+Losing an XR controller, leaving the headset or ending the session disarms teleoperation.
+Release and click the right stick again to request control.
 
 ### Симулятор без шлема
 
@@ -149,6 +154,10 @@ npm run dev:sim            # vite + открыть http://127.0.0.1:5173/?sim=1
   клетки с гистерезисом, чтобы шум лидара не гонял 336 КБ PNG каждую секунду);
 - `nav_path` — план Nav2 в формате сервера (`{frame:"map", n, xy, ts_ms}`),
   пересчёт раз в 1 с, пустой путь (`n = 0`) по завершении цели;
+- `nav_waypoints` — сохранённые точки навигации мастерской («зарядка», «верстак», «склад»…): событие
+  раз в 5 с, как у сервера. На мостике у каждой точки стойка и табличка с именем (`scene/waypoint_marks.ts`,
+  раскладка — `nav/waypoint_labels.ts`): табличка одного углового размера на любом расстоянии, дальние
+  поднимаются над ближними;
 - `robot_status` 1 Гц (батарея медленно садится, Wi-Fi хуже вдали от
   «точки доступа», режим idle/teleop/emergency_stop), `voice_state` (idle),
   STATE_UPDATE супервизора (руль наш), ответы на команды голосовой панели.
@@ -157,6 +166,33 @@ npm run dev:sim            # vite + открыть http://127.0.0.1:5173/?sim=1
 `subscribe_ack`), так что профили панели «ПОТОКИ» (LAN / Интернет / Минимум)
 видно по счётчикам кбит/с и fps. Выключенный видеопоток показывает на своём
 экране заглушку «ПОТОК ВЫКЛЮЧЕН» с профилем, а не замёрзший кадр.
+
+**Размер кадра камеры** (`src/scene/video_lod.ts`, issue #5788). Страница считает, сколько точек панель занимает
+в кадре, и просит у сервера кадр не шире ближайшей ступени (`SUBSCRIBE.max_width`): с места оператора экран-стена —
+около 800 точек, вплотную — кадр как есть. Так шлем заливает в текстуру столько, сколько может показать (кадр
+1280×720 — 3,7 МБ на каждый кадр потока и 2,8 % пропущенных тактов на Quest 2 против 0,6 % без камеры). Мок
+`max_width` соблюдает (кадр симулятора 640×360 уменьшается, эхо в `subscribe_ack`). Что выбрано, видно в журнале
+страницы: «поток camera_rear: кадр не шире 800». Для опыта: `?cam_w=640` держит ширину на всех видеопотоках,
+`?cam_w=full` — кадр как есть.
+
+**Ожидание** (`src/state/viewer_presence.ts`, issue #5718). Шлем снят или вкладка в фоне дольше 15 с — клиент
+отписывается от всего, кроме состояния робота и голоса: видео, лидар, карта и слои навигации с робота не тянутся.
+Плоскую страницу в шлеме не трогали указкой и клавишами 5 мин — тоже ожидание (#6221, `FlatActivity`): браузер Quest
+не прячет страницу, когда шлем засыпает. Пульт `?desk=1` этого правила не знает.
+Оператор вернулся — подписки возвращаются сразу, с теми же настройками пульта. В журнале страницы — строки
+«ожидание: … потоки сняты» и «оператор вернулся — потоки возвращены».
+
+**Имя сборки** (`src/diag/page_build.ts`, `scripts/build_fingerprint.ts`, issue #5721). `vite build` кладёт в
+`index.html` отпечаток файлов сборки (`<meta name="rob-box-build">`); страница называет его в `HELLO.build`, узел
+называет в `WELCOME.client_build` имя сборки, которую отдаёт. Имена разные — страница открыта до замены консоли:
+в таблице статуса появляется ячейка `СБОРКА  старая`, в журнале страницы — запись. В симуляторе:
+`?sim=1&sim_stale=1` — мок-«консоль» называет другую сборку.
+
+**Перезагрузка устаревшей страницы** (`src/state/stale_reload.ts`, issue #5735). Устаревшая страница перезагружается
+сама, когда оператор не смотрит (ожидание), связь есть и стик не взведён, — и только после того, как запросила свой
+адрес мимо кэша и увидела в ответе сборку, названную консолью. Одна перезагрузка на сборку консоли; надетый шлем
+страницу не перезагружает. После перезагрузки открыта форма PIN. Симулятор себя не перезагружает: считает, сколько
+раз перезагрузился бы (`__robBoxSim.reloadCount()`), и пишет это на бейдже.
 
 **Навигация в симуляторе** (`src/dev/sim_nav.ts`). `nav_goal` планируется A*
 по той же «SLAM»-карте, что на полу (препятствия раздуты на радиус робота,

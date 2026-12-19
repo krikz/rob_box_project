@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
@@ -150,3 +152,270 @@ def test_sim_wheel_friction_follows_wheel_axis(sim_urdf):
 def test_real_robot_urdf_ignores_sim_drive_arg():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro("sim_drive_yaml:=/tmp/x.yaml") == golden
+
+
+# ── Камера OAK-D в симе (#4346, вариант D): только по флагу sim_camera / SIM_CAMERA ──
+
+
+def _xacro_env(env: dict[str, str], *args: str) -> str:
+    full = {
+        k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "SIM_CEILING_CAMERA", "CAMERA_TILT_UP_DEG"))
+    }
+    full.update(env)
+    out = subprocess.run(
+        ["xacro", str(XACRO_FILE), *args], check=True, capture_output=True, text=True, env=full
+    ).stdout
+    return _strip_banner(out)
+
+
+def _cameras(urdf: ET.Element) -> list[ET.Element]:
+    return [g for g in urdf.findall("gazebo") if g.find("sensor[@type='camera']") is not None]
+
+
+def test_sim_has_no_camera_by_default():
+    """Рендер камеры дорог: без флага сим остаётся прежним (RTF не трогаем)."""
+    assert _cameras(ET.fromstring(_xacro_env({}, "sim:=true"))) == []
+
+
+@pytest.mark.parametrize(
+    "env,args", [({}, ("sim:=true", "sim_camera:=true")), ({"SIM_CAMERA": "true"}, ("sim:=true",))]
+)
+def test_sim_camera_like_oak_d_in_low_resolution(env, args):
+    (gz,) = _cameras(ET.fromstring(_xacro_env(env, *args)))
+    assert gz.get("reference") == "camera_rgb_camera_frame"
+    sensor = gz.find("sensor")
+    # кадр сообщений тот же, что у OAK-D робота: TF base_link → camera_color_optical_frame из URDF
+    assert sensor.findtext("ignition_frame_id") == "camera_color_optical_frame"
+    assert sensor.findtext("topic") == "camera/color/image_raw"
+    assert float(sensor.findtext("update_rate")) == 5.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("640", "360")
+    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(640 / 1007.2)) < 1e-3
+    assert sensor.findtext("pose").split() == ["0", "0", "0", "0", "0", "0"]
+
+
+def test_sim_camera_yaw_error_rotates_only_the_sensor():
+    """Гипотеза «камера↔лидар откалиброваны неточно»: ось камеры повёрнута, URDF-кадры прежние."""
+    urdf = ET.fromstring(_xacro_env({"SIM_CAMERA": "true", "SIM_CAMERA_YAW_ERROR": "0.0349"}, "sim:=true"))
+    (gz,) = _cameras(urdf)
+    assert gz.find("sensor").findtext("pose").split()[-1] == "0.0349"
+    plain = ET.fromstring(_xacro_env({"SIM_CAMERA": "true"}, "sim:=true"))
+
+    def joints(u):
+        return {j.get("name"): ET.tostring(j) for j in u.findall("joint")}
+
+    assert joints(urdf) == joints(plain)
+
+
+def test_real_robot_urdf_ignores_sim_camera():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({"SIM_CAMERA": "true"}) == golden
+    assert _xacro("sim_camera:=true") == golden
+
+
+# ── Камера за роботом для съёмки (#5773): только по флагу sim_chase_camera / SIM_CHASE_CAMERA ──
+
+
+def _chase(urdf: ET.Element):
+    joint = urdf.find("joint[@name='sim_chase_camera_joint']")
+    gz = urdf.find("gazebo[@reference='sim_chase_camera_link']")
+    return joint, (gz.find("sensor") if gz is not None else None)
+
+
+def _axis_hits_floor_level_at(joint: ET.Element) -> tuple[float, float]:
+    """Где ось X камеры (её взгляд) пересекает плоскость z = 0 кадра base_link, по origin соединения."""
+    x, y, z = (float(v) for v in joint.find("origin").get("xyz").split())
+    roll, pitch, yaw = (float(v) for v in joint.find("origin").get("rpy").split())
+    assert roll == 0.0
+    reach = z / math.sin(pitch)
+    return x + reach * math.cos(pitch) * math.cos(yaw), y + reach * math.cos(pitch) * math.sin(yaw)
+
+
+def test_sim_has_no_chase_camera_by_default():
+    """Без флага сим-URDF прежний: камера съёмки не должна появляться в обычных прогонах стенда."""
+    urdf = ET.fromstring(_xacro_env({}, "sim:=true"))
+    assert _chase(urdf) == (None, None)
+    assert urdf.find("link[@name='sim_chase_camera_link']") is None
+
+
+@pytest.mark.parametrize(
+    "env,args",
+    [
+        ({}, ("sim:=true", "sim_chase_camera:=true")),
+        ({"SIM_CHASE_CAMERA": "true"}, ("sim:=true",)),
+        ({"SIM_CHASE_CAMERA": "1"}, ("sim:=true",)),
+    ],
+)
+def test_chase_camera_stands_behind_and_above_and_looks_ahead_of_the_robot(env, args):
+    urdf = ET.fromstring(_xacro_env(env, *args))
+    joint, sensor = _chase(urdf)
+    assert joint.get("type") == "fixed"
+    assert joint.find("parent").get("link") == "base_link"
+    assert [float(v) for v in joint.find("origin").get("xyz").split()] == [-3.2, 0.0, 2.1]
+    assert _axis_hits_floor_level_at(joint) == pytest.approx((3.0, 0.0), abs=1e-6)
+    assert sensor.get("type") == "camera" and sensor.get("name") == "chase_camera"
+    assert sensor.findtext("topic") == "/sim/video/chase"
+    assert float(sensor.findtext("update_rate")) == 10.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("1280", "720")
+    assert float(sensor.findtext("camera/horizontal_fov")) == 1.3
+    save = sensor.find("camera/save")
+    assert save.get("enabled") == "true"
+    assert save.findtext("path") == "/sim_stage/frames/chase"
+
+
+def test_chase_camera_place_and_frame_come_from_the_environment():
+    env = {
+        "SIM_CHASE_CAMERA": "true",
+        "SIM_CHASE_CAMERA_BACK": "2.0",
+        "SIM_CHASE_CAMERA_SIDE": "1.0",
+        "SIM_CHASE_CAMERA_UP": "1.5",
+        "SIM_CHASE_CAMERA_AHEAD": "0.5",
+        "SIM_CHASE_CAMERA_HZ": "20",
+        "SIM_CHASE_CAMERA_WIDTH": "960",
+        "SIM_CHASE_CAMERA_HEIGHT": "540",
+        "SIM_CHASE_CAMERA_FOV": "1.0",
+        "SIM_CHASE_CAMERA_DIR": "/sim_stage/frames/other",
+    }
+    joint, sensor = _chase(ET.fromstring(_xacro_env(env, "sim:=true")))
+    assert [float(v) for v in joint.find("origin").get("xyz").split()] == [-2.0, 1.0, 1.5]
+    # камера сбоку всё равно смотрит в точку на оси робота: 0,5 м перед ним
+    assert _axis_hits_floor_level_at(joint) == pytest.approx((0.5, 0.0), abs=1e-6)
+    assert float(sensor.findtext("update_rate")) == 20.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("960", "540")
+    assert float(sensor.findtext("camera/horizontal_fov")) == 1.0
+    assert sensor.findtext("camera/save/path") == "/sim_stage/frames/other"
+
+
+def test_chase_camera_adds_nothing_the_physics_or_the_lidar_can_feel():
+    """Звено камеры пустое: ни массы, ни коллизии, ни визуала - робот едет так же, лидар камеру не видит."""
+    plain = ET.fromstring(_xacro_env({}, "sim:=true"))
+    filmed = ET.fromstring(_xacro_env({"SIM_CHASE_CAMERA": "true"}, "sim:=true"))
+    assert list(filmed.find("link[@name='sim_chase_camera_link']")) == []
+
+    def count(urdf, tag):
+        return len(list(urdf.iter(tag)))
+
+    for tag in ("mass", "collision", "visual"):
+        assert count(filmed, tag) == count(plain, tag), tag
+    assert sum(float(m.get("value")) for m in filmed.iter("mass")) == sum(float(m.get("value")) for m in plain.iter("mass"))
+    extra = {link.get("name") for link in filmed.findall("link")} - {link.get("name") for link in plain.findall("link")}
+    assert extra == {"sim_chase_camera_link"}
+
+
+def test_chase_camera_does_not_touch_the_oak_d_camera():
+    both = ET.fromstring(_xacro_env({"SIM_CHASE_CAMERA": "true", "SIM_CAMERA": "true"}, "sim:=true"))
+    references = sorted(g.get("reference") for g in _cameras(both))
+    assert references == ["camera_rgb_camera_frame", "sim_chase_camera_link"]
+    only_chase = ET.fromstring(_xacro_env({"SIM_CHASE_CAMERA": "true"}, "sim:=true"))
+    assert [g.get("reference") for g in _cameras(only_chase)] == ["sim_chase_camera_link"]
+
+
+def test_real_robot_urdf_ignores_chase_camera():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({"SIM_CHASE_CAMERA": "true"}) == golden
+    assert _xacro("sim_chase_camera:=true") == golden
+
+
+# ── Камера OAK-D на проставке 15° (#5790); CAMERA_TILT_UP_DEG — добавочный наклон для опытов, у робота его нет ──
+
+# Положение и угол камеры на проставке — из модели переходника OAKD_SPACER (Fusion, vector3, 15.12.2026).
+SPACER_XYZ = "-0.1079 -0.0002 0.4567"
+SPACER_TILT_DEG = 15.0
+
+
+def _camera_joint(urdf: ET.Element) -> ET.Element:
+    return urdf.find("joint[@name='camera_joint']/origin")
+
+
+def _camera_pitch(urdf: ET.Element) -> float:
+    roll, pitch, yaw = (float(value) for value in _camera_joint(urdf).get("rpy").split())
+    assert (roll, yaw) == (0.0, 0.0)
+    return pitch
+
+
+def test_robot_camera_sits_on_the_15_degree_spacer():
+    urdf = ET.fromstring(_xacro_env({}))
+    assert _camera_joint(urdf).get("xyz") == SPACER_XYZ
+    # Наклон вверх в осях ROS (x вперёд, y влево, z вверх) - отрицательный поворот вокруг y.
+    assert abs(_camera_pitch(urdf) + math.radians(SPACER_TILT_DEG)) < 1e-12
+
+
+@pytest.mark.parametrize("extra", ["15", "7.5", "30"])
+def test_extra_tilt_adds_to_the_spacer_and_turns_the_sim_sensor_with_it(extra):
+    urdf = ET.fromstring(_xacro_env({"CAMERA_TILT_UP_DEG": extra, "SIM_CAMERA": "true"}, "sim:=true"))
+    assert abs(_camera_pitch(urdf) + math.radians(SPACER_TILT_DEG + float(extra))) < 1e-12
+    assert _camera_joint(urdf).get("xyz") == SPACER_XYZ
+    # Датчик сима висит на кадре камеры и поворачивается вместе с ним: своей позы у него нет.
+    (gz,) = _cameras(urdf)
+    assert gz.get("reference") == "camera_rgb_camera_frame"
+    assert gz.find("sensor").findtext("pose").split() == ["0", "0", "0", "0", "0", "0"]
+
+
+def test_spacer_lifts_the_optical_axis_above_the_horizon():
+    """Знак: ось x camera_link (вдоль оптической оси) на проставке смотрит на 15° выше горизонта, а не в пол."""
+    urdf = ET.fromstring(_xacro_env({}, "sim:=true"))
+    pitch = _camera_pitch(urdf)
+    # R_y(pitch) переводит (1, 0, 0) в (cos pitch, 0, -sin pitch).
+    axis_x, axis_z = math.cos(pitch), -math.sin(pitch)
+    assert axis_z > 0.25 and abs(math.degrees(math.atan2(axis_z, axis_x)) - SPACER_TILT_DEG) < 1e-9
+
+
+def test_extra_tilt_zero_or_unset_keeps_the_robot_urdf():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({}) == golden
+    assert _xacro_env({"CAMERA_TILT_UP_DEG": "0"}) == golden
+    assert _xacro_env({"CAMERA_TILT_UP_DEG": "0.0"}) == golden
+
+
+# ── Потолочная камера сима (#5877): только по флагу sim_ceiling_camera / SIM_CEILING_CAMERA ──
+
+
+def _ceiling(urdf: ET.Element):
+    gz = urdf.find("gazebo[@reference='ceiling_camera_link']")
+    return gz.find("sensor") if gz is not None else None
+
+
+def test_sim_has_no_ceiling_camera_by_default():
+    """Без флага сим-URDF прежний: рендер потолочной камеры стоит симулятору времени."""
+    assert _ceiling(ET.fromstring(_xacro_env({}, "sim:=true"))) is None
+
+
+@pytest.mark.parametrize(
+    "env,args",
+    [
+        ({}, ("sim:=true", "sim_ceiling_camera:=true")),
+        ({"SIM_CEILING_CAMERA": "true"}, ("sim:=true",)),
+        ({"SIM_CEILING_CAMERA": "1"}, ("sim:=true",)),
+    ],
+)
+def test_ceiling_camera_looks_up_in_the_frame_of_the_robot_camera(env, args):
+    urdf = ET.fromstring(_xacro_env(env, *args))
+    sensor = _ceiling(urdf)
+    assert sensor.get("type") == "camera" and sensor.get("name") == "ceiling_camera_sensor"
+    # кадры - в темы usb_cam робота, в оптическом кадре его потолочной камеры (TF из того же URDF)
+    assert sensor.findtext("topic") == "ceiling_camera/image_raw"
+    assert sensor.findtext("ignition_frame_id") == "ceiling_camera_optical_frame"
+    assert urdf.find("link[@name='ceiling_camera_optical_frame']") is not None
+    assert float(sensor.findtext("update_rate")) == 5.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("640", "480")
+    assert sensor.findtext("camera/image/format") == "L8"
+    intrinsics = sensor.find("camera/lens/intrinsics")
+    assert [float(intrinsics.findtext(k)) for k in ("fx", "fy", "cx", "cy")] == [
+        1350.924866,
+        1349.091818,
+        331.561503,
+        211.273143,
+    ]
+    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(320 / 1350.924866)) < 1e-4
+    roll, pitch, yaw = (float(v) for v in sensor.findtext("pose").split()[3:])
+    assert (roll, pitch, yaw) == pytest.approx((math.pi, -math.pi / 2, 0.0))
+
+
+def test_ceiling_camera_rate_comes_from_the_environment():
+    sensor = _ceiling(ET.fromstring(_xacro_env({"SIM_CEILING_CAMERA": "true", "SIM_CEILING_CAMERA_HZ": "2"}, "sim:=true")))
+    assert float(sensor.findtext("update_rate")) == 2.0
+
+
+def test_real_robot_urdf_ignores_sim_ceiling_camera():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({"SIM_CEILING_CAMERA": "true"}) == golden
+    assert _xacro("sim_ceiling_camera:=true") == golden

@@ -63,6 +63,7 @@ from pathlib import Path
 
 import numpy as np
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 import sounddevice as sd
 # Issue #2609 — torch is NOT imported at module load. The voice-assistant
 # container runs 9 nodes; tts_node only uses torch for Silero TTS (offline
@@ -86,7 +87,9 @@ from typing import Any, Dict, List, Optional
 
 from .audio_playback_manager import AudioPlaybackManager
 # ADR-0160 §2.5 (#4240) — синтез Yandex и Silero живёт в адаптерах на BaseTTSProvider, нода их только зовёт.
-from .tts_providers import SileroTTSProvider, YandexTTSProvider
+# Химера (#5492) — такой же адаптер: свой движок на роботе, три тела — три голоса каталога.
+from .tts_providers import ChimeraTTSProvider, SileroTTSProvider, YandexTTSProvider
+from .tts_providers.yandex import sentences as yandex_sentences
 from .tts_providers.beat import minimax_text
 from .utils.stderr_silence import silence_alsa_errors
 
@@ -100,14 +103,22 @@ from rob_box_core.provider_publisher import ProviderStatePublisher
 from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
-from .core.voice_owner import attach_voice_owner
+from .core.voice_owner import attach_voice_owner, operator_voice_state, robot_voice_of, robot_voice_request
+from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import tts_cut, tts_stream
+from .core import headset_audio, tts_cut, tts_pieces, tts_stream
+from .core.minimax_warmup import start_minimax_warmup
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
-from rob_box_dialog_host.tts_voice_registry import known_provider, unsupported_language_notice
+from rob_box_dialog_host.tts_voice_registry import (
+    ON_REQUEST_PROVIDERS,
+    PROVIDER_VOICES,
+    known_provider,
+    resolve_voice,
+    unsupported_language_notice,
+)
 
 # ADR-0145 §4 TTSNode step 1 — moved verbatim to ``utils/resample.py``
 # (no behaviour change). NOT ``utils/audio_utils.py``: that module does
@@ -371,11 +382,11 @@ def _format_to_content_type(fmt):
 # Issue #1160 — Prometheus metrics (этап 1 observability).
 # ``prometheus_client`` — optional dep; если её нет, всё превращается в
 # no-op и старт сервера тихо возвращает ``False``.
-# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing вызывается в
+# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing_logged вызывается в
 # __init__ ДО создания MiniMax-провайдера (его httpx-клиент должен попасть
 # под авто-инструментацию); ``start_span_handle`` — для span ``tts.synthesize``.
 from rob_box_voice.observability import (
-    init_tracing,
+    init_tracing_logged,
     is_metrics_enabled,
     record_tts_synthesize,
     start_metrics_server,
@@ -650,7 +661,112 @@ _LIVE_VOICE_PARAMS = {
     "yandex_voice": ("Yandex", "yandex"),
     "minimax_voice": ("MiniMax", "minimax"),
     "silero_speaker": ("Silero", "silero"),
+    "chimera_voice": ("Химера", "chimera"),
 }
+
+#: Провайдеры синтеза, которых знает нода, — ключи каталога голосов (один источник, ``tts_voice_registry``).
+_KNOWN_PROVIDERS = frozenset(PROVIDER_VOICES)
+
+
+def _without_fallback_guests(chain: list[str]) -> list[str]:
+    """Цепочка без провайдеров «только по просьбе» (``ON_REQUEST_PROVIDERS``: Химера) на запасных местах (#5492).
+
+    Химера — голос-персонаж, а не рубеж отказа: первой в цепочке она стоит, когда её выбрали; дальше первого места
+    её нет. Отвалился Яндекс — робот не заговорит Химерой сам; выбрали другой голос — Химера из цепочки уходит.
+    """
+    return [name for index, name in enumerate(chain) if index == 0 or name not in ON_REQUEST_PROVIDERS]
+
+
+def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -> None:
+    """Синтез Химерой (#5492): голос по каталогу, текст готовит адаптер (``prepare``: числа словами).
+
+    Успех заполняет ``ctx``. Отказ движка (нет бинаря, таймаут) помечает провайдера «мёртвым» — цепочка идёт дальше,
+    робот не молчит, а ``provider_state`` говорит, кто звучит на самом деле. Реплика без единого слога (одни знаки) —
+    не отказ движка: её читает следующий в цепочке, Химера остаётся живой.
+    Функция модуля, а не метод: ``TTSNode`` не растёт (class_budget, ADR-0145).
+    """
+    chimera = getattr(node, "_chimera_tts", None)
+    if chimera is None:
+        node.get_logger().warn("⚠️  Химера не подключена — пропускаю")
+        return
+    started = time.monotonic()
+    succeeded = False
+    requested = voice or getattr(node, "chimera_voice", None)
+    used_voice, fell_back = resolve_voice("chimera", requested)
+    if fell_back and requested:
+        node.get_logger().warn(
+            f"⚠️ [issue 1219] Голос '{requested}' недоступен у Химеры — использую дефолтный '{used_voice}'"
+        )
+    spoken = _text_or_language_notice(node.get_logger(), "chimera", text, language)
+    try:
+        node.get_logger().info(f"🔊 Синтез Химерой ({used_voice})...")
+        how = _chimera_audio(node, chimera, chimera.prepare(spoken, ctx.get("beat_s", 0.0)), used_voice, ctx)
+        ctx["used_provider"] = "chimera"
+        ctx["used_voice"] = used_voice
+        succeeded = True
+        node._sap_reset_provider_fail_streak("chimera")
+        node.get_logger().info(
+            f"✅ Химера OK: {len(ctx['audio_np'])} samples @ {ctx['sample_rate']} Hz "
+            f"(voice={used_voice}, {how} {time.monotonic() - started:.2f} с)"
+        )
+    except Exception as exc:  # noqa: BLE001 — отказ одного провайдера не роняет реплику: цепочка идёт дальше
+        mark_dead = getattr(node, "_mark_provider_dead", None)
+        if mark_dead is not None and getattr(exc, "reason", "") != "nothing_to_say":
+            mark_dead("chimera", exc)
+        node.get_logger().warn(f"⚠️  Химера не прочла реплику ({exc}) — читает следующий в цепочке")
+        ctx["audio_np"] = None
+    finally:
+        if is_metrics_enabled():
+            record_tts_synthesize("chimera", success=succeeded, duration_s=time.monotonic() - started)
+
+
+def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
+    """Звук Химеры в ``ctx``; возвращает, что замерено к этому моменту (для строки лога).
+
+    В динамик - по предложениям (``ctx["stream_ok"]``, :mod:`.core.tts_pieces`): первая фраза звучит, пока движок
+    читает следующие; в ``ctx["audio_np"]`` - поток, куски уже в топике речи. Пред-синтез, шлем и «бурундук» -
+    одним рендером, как раньше.
+    """
+    if not ctx.get("stream_ok"):
+        ctx["audio_np"] = chimera.synthesize_np(prepared, voice=used_voice)
+        ctx["sample_rate"] = chimera.sample_rate
+        return "синтез"
+    result = tts_pieces.open_for_playback(
+        node, chimera.pieces(prepared, voice=used_voice), chimera.sample_rate,
+        pause_s=chimera.sentence_pause_s, timeout_s=chimera.piece_timeout_s)
+    ctx["audio_np"], ctx["sample_rate"], ctx["result"] = result["audio_np"], result["sample_rate"], result
+    return "по предложениям, первая фраза через"
+
+
+def _yandex_audio(node, yandex_tts, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
+    """Звук Яндекса в ``ctx``; возвращает, как синтезирован (для строки лога).
+
+    В динамик и больше одного куска (:func:`.tts_providers.yandex.sentences`) - по предложениям (``ctx["stream_ok"]``,
+    :mod:`.core.tts_pieces`, как у Химеры): первая фраза звучит, пока сервис читает следующие (#5749: робот,
+    15.12.2026 11:29Z - MiniMax не дал звука, ответ Yandex на 143 знака шёл 11,9 с, первая фраза прозвучала через
+    16 с после запроса). Короткая реплика, пред-синтез, шлем и «бурундук» - одним запросом, как раньше."""
+    speed = getattr(node, "yandex_speed", 1.0)
+    if not ctx.get("stream_ok") or len(yandex_sentences(prepared)) < 2:
+        ctx["audio_np"] = yandex_tts.synthesize_np(prepared, voice=used_voice, speed=speed)
+        ctx["sample_rate"] = yandex_tts.sample_rate
+        return "одним запросом"
+    result = tts_pieces.open_for_playback(
+        node, yandex_tts.pieces(prepared, voice=used_voice, speed=speed), yandex_tts.sample_rate,
+        pause_s=yandex_tts.sentence_pause_s, timeout_s=yandex_tts.piece_timeout_s)
+    ctx["audio_np"], ctx["sample_rate"], ctx["result"] = result["audio_np"], result["sample_rate"], result
+    return "по предложениям, первая фраза уже звучит"
+
+
+def _synthesize_by_adapter(node, provider_name: str, voice, language, text: str, ctx: Dict[str, Any]) -> None:
+    """Провайдеры цепочки, чей синтез ведёт адаптер: Яндекс и Химера (в динамик - по предложениям,
+    :func:`_yandex_audio`, :func:`_chimera_audio`).
+
+    Отдельная развилка, а не ветки ``_sap_run_provider_chain``: новый провайдер не растит класс (ADR-0145).
+    """
+    if provider_name == "yandex":
+        node._sap_synthesize_yandex(voice, language, text, ctx)
+    elif provider_name == "chimera":
+        _synthesize_chimera(node, voice, language, text, ctx)
 
 
 def _silero_role(node) -> str:
@@ -691,6 +807,8 @@ def chain_for_requested(provider: str, current_chain: list[str]) -> list[str]:
       ``voice_changed`` говорило ``provider=silero``.
     * облачный → он первым, затем остальные из текущей цепочки, затем недостающие из дефолтной (после офлайн-режима
       ``["silero"]`` облачные запасные возвращаются), Silero последний.
+    * ``chimera`` (#5492) → она первой, за ней обычные запасные: движок отказал — робот не молчит. Выбран другой
+      провайдер — Химера из цепочки уходит (``_without_fallback_guests``): запасной она не бывает.
 
     Функция модуля, а не метод: ``TTSNode`` не растёт (class_budget, ADR-0145).
     """
@@ -744,8 +862,8 @@ class TTSNode(Node):
         # Issue #1234 — OpenTelemetry traces (этап 2). Вызываем ДО создания
         # провайдеров (MiniMax provider открывает httpx-клиент при первом
         # синтезе) — авто-инструментация httpx должна быть включена раньше.
-        # Если opentelemetry-пакетов нет — no-op (см. observability.tracing).
-        init_tracing("tts_node")
+        # Если opentelemetry-пакетов нет — no-op (см. observability.tracing). Итог — строкой в журнал узла (#5413).
+        init_tracing_logged("tts_node", self.get_logger())
 
         # Параметры
         # yandex (primary) | silero (fallback) | minimax (HTTP, opt-in)
@@ -779,6 +897,11 @@ class TTSNode(Node):
         # (#4694, см. _cloud_tts_budget_for_text): фиксированный потолок
         # обрекает их по построению и провоцирует ложный transient dead-mark.
         self.declare_parameter("cloud_tts_budget_s", 8.0)
+        # #5749 — сколько ждать ПЕРВЫЙ звук потока MiniMax. Раньше поток ждал весь облачный срок, запасному
+        # Yandex времени не оставалось, и реплика звучала через 15 с голосом Silero. Замер робота за 07-14.12.2026
+        # (684 реплики): медиана 1,1 с, 95 % - до 3,1 с. Остаток срока - запасному облачному провайдеру.
+        # 0 - ждать весь срок, как было. Читает ``core.tts_stream.first_audio_wait``.
+        self.declare_parameter("minimax_first_audio_s", 4.0)
         # Issue #1229 — файл персистентного состояния фактического
         # провайдера TTS (переживает рестарт контейнера; пустая строка =
         # отключено). tts_node пишет {provider, dead_until_ts, ...} при
@@ -804,6 +927,14 @@ class TTSNode(Node):
         self.declare_parameter(
             "silero_sample_rate", 48000
         )  # v5: можно повысить до 48000 для лучшего качества
+
+        # Химера (#5492): свой движок на роботе, звучит только по просьбе («говори химерой»).
+        self.declare_parameter(
+            "chimera_voice", "chimera_male"
+        )  # chimera_male | chimera_female | chimera_child — тела движка
+        # Ударения Химере ставит расстановщик Silero: когда её голос выбран, модель Silero грузится в фоне
+        # (около 0,5 ГиБ памяти узла, #929). false — не грузить: слова звучат с ударениями движка.
+        self.declare_parameter("chimera_accent_warm", True)
 
         # Silero v5: новые флаги для расстановки ударений
         self.declare_parameter("silero_put_accent", True)  # Ударения в обычных словах
@@ -1047,6 +1178,10 @@ class TTSNode(Node):
         self.silero_speaker = self.get_parameter("silero_speaker").value
         self.silero_sample_rate = self.get_parameter("silero_sample_rate").value
 
+        # Химера
+        self.chimera_voice = self.get_parameter("chimera_voice").value
+        self.chimera_accent_warm = bool(self.get_parameter("chimera_accent_warm").value)
+
         # Issue #929: warm-load Silero при старте отключаем через параметр.
         # True (default) — прежнее поведение (G-933-B); False — Silero
         # грузится лениво при первом реальном fallback (экономия ~1 GB RSS,
@@ -1126,6 +1261,8 @@ class TTSNode(Node):
         self._minimax_provider_lock = threading.Lock()
         self._minimax_provider_initialized = False
         self._minimax_shutdown_requested = False
+        # #5749: провайдер, его клиент и TTS-loop - в фоне сразу, а не внутри срока первого звука первой фразы.
+        self._minimax_warmup = start_minimax_warmup(self)
         # Typed-проекции для читаемости / unit-тестов:
         self.minimax_pitch = _parse_optional_int(self.minimax_pitch_raw)
         self.minimax_volume = _parse_optional_float(self.minimax_volume_raw)
@@ -1181,6 +1318,18 @@ class TTSNode(Node):
             chunk_max_chars=self.chunk_max_chars_silero,
             chunk_max_retries=self.chunk_max_retries,
             chunk_min_chars=self.chunk_min_chars,
+        )
+
+        # Химера (#5492) — адаптер закреплённого CLI в образе. Ничего не грузит: движок запускается на реплику;
+        # нет бинаря или не тот SHA — ``refusal()`` скажет об этом при просьбе о голосе и в логе старта.
+        # Ударения Химере ставит расстановщик Silero, пока модель Silero загружена. Выбрали голос Химеры — адаптер
+        # просит прогреть её в фоне тем же путём, что прогрев запасного голоса (``chimera_accent_warm``).
+        self._chimera_tts = ChimeraTTSProvider(
+            logger=self.get_logger(),
+            default_voice=self.chimera_voice,
+            accent=self._silero_tts.accent,
+            warm_accent=self._start_silero_warm_load,
+            warm=self.chimera_accent_warm,
         )
 
         # Warm-load coordination (gap G-933-B): when Yandex is the primary
@@ -1542,6 +1691,9 @@ class TTSNode(Node):
         # mcp_server получают корректный контекст ДО первого диалога.
         # голос из файла выбора (VoiceOwner.restore) - иначе контекст LLM до первого синтеза видит дефолт провайдера
         self._publish_provider_state("startup", voice=self._voice_owner.state.get("applied"))
+        # #5851: конец окна «провайдер мёртв» тоже объявляется - иначе до следующей реплики снимок хода видит
+        # запасного провайдера, хотя звучит уже основной.
+        self._recovery_watch = attach_recovery_watch(self)
 
         self.get_logger().info("✅ TTSNode инициализирован")
         self.get_logger().info(
@@ -1553,6 +1705,10 @@ class TTSNode(Node):
         self.get_logger().info(
             f"  Silero v5: speaker={self.silero_speaker}, rate={self.silero_sample_rate} Hz, "
             f"homograph_stress={self.silero_put_stress_homo}"
+        )
+        self.get_logger().info(
+            f"  Химера: voice={self.chimera_voice}, движок: {self._chimera_tts.readiness()} "
+            "(звучит только по просьбе о голосе)"
         )
         if self.provider == "minimax":
             if not MINIMAX_AVAILABLE:
@@ -1767,7 +1923,7 @@ class TTSNode(Node):
             return
 
         new_provider = str(payload.get("provider") or "").strip().lower()
-        if new_provider not in {"yandex", "minimax", "silero"}:
+        if new_provider not in _KNOWN_PROVIDERS:
             self.get_logger().warning(
                 f"⚠️ [issue 1765] set_provider: unknown provider "
                 f"{new_provider!r}; ignoring"
@@ -1845,7 +2001,7 @@ class TTSNode(Node):
     ) -> str | None:
         """Провайдер голоса ПО КАТАЛОГУ (#4086): явный hint или первый провайдер, у которого голос есть.
 
-        Возвращает ``"yandex"`` / ``"minimax"`` / ``"silero"`` или ``None`` — голоса нет в каталоге. Hint
+        Возвращает ``"yandex"`` / ``"minimax"`` / ``"silero"`` / ``"chimera"`` или ``None`` — голоса нет в каталоге. Hint
         голос не оправдывает: id вне каталога провайдера топик не принимает. Раньше при явном ``provider``
         в ``minimax_voice`` уходило что угодно, а синтез потом без шума (одна строка WARN) брал дефолт.
         Эксперимент с голосом вне каталога — ``ros2 param set`` (``parameters_callback``). Реестра нет —
@@ -1857,7 +2013,7 @@ class TTSNode(Node):
             from rob_box_dialog_host.tts_voice_registry import voices_for as _voices_for  # noqa: PLC0415
         except Exception:  # noqa: BLE001 — registry недоступен
             return None
-        candidates = (str(hint).strip().lower(),) if explicit else ("yandex", "minimax", "silero")
+        candidates = (str(hint).strip().lower(),) if explicit else ("yandex", "minimax", "silero", "chimera")
         return next((p for p in candidates if voice_id in _voices_for(p)), None)
 
     @staticmethod
@@ -1908,7 +2064,8 @@ class TTSNode(Node):
         (знание внутренней схемы имён); он публикует JSON в топик
         ``/voice/tts/set_voice``, и этот handler применяет голос.
 
-        Wire-формат: ``{"voice_id": str, "provider"?: str, "source"?: str}``.
+        Wire-формат: ``{"voice_id": str, "provider"?: str, "source"?: str, "agent"?: str}``;
+        ``agent: operator`` - голос ТАРС (``VoiceOwner.set_operator``), иначе голос робота.
         ``voice_id`` обязан быть голосом каталога (``_resolve_set_voice_provider``, #4086): иначе warning,
         голос не меняется.
         Логика вынесена в ``_parse_set_voice_payload``,
@@ -1916,19 +2073,10 @@ class TTSNode(Node):
         ``_apply_set_voice`` — этот метод остаётся диспетчером
         (CC ≤ 15, см. ADR-0021).
         """
-        payload = self._parse_set_voice_payload(msg)
-        if payload is None:
-            self.get_logger().warning(
-                "⚠️ [voice-vr 21] set_voice: bad JSON or non-dict payload"
-            )
+        request = robot_voice_request(self, self._parse_set_voice_payload(msg))
+        if request is None:  # битый запрос (warning уже в логе) или голос ТАРС - его взял владелец голоса
             return
-        voice_id_raw = payload.get("voice_id")
-        if not isinstance(voice_id_raw, str) or not voice_id_raw.strip():
-            self.get_logger().warning(
-                "⚠️ [voice-vr 21] set_voice: missing or empty voice_id"
-            )
-            return
-        voice_id = voice_id_raw.strip()
+        payload, voice_id = request
         provider = self._resolve_set_voice_provider(payload, voice_id)
         if not provider:
             self.get_logger().warning(
@@ -2891,11 +3039,12 @@ class TTSNode(Node):
         Edge cases (issue #1083):
         * цепочка без Silero → Silero добавляется в конец;
         * Silero в середине → переносится в конец;
-        * пустая/битая цепочка → дефолтная minimax → yandex → silero.
+        * пустая/битая цепочка → дефолтная minimax → yandex → silero;
+        * Химера не на первом месте → убирается: запасной она не бывает (#5492, ``_without_fallback_guests``).
         """
-        known = {"minimax", "yandex", "silero"}
+        known = _KNOWN_PROVIDERS
         deduped: list[str] = []
-        for p in chain:
+        for p in _without_fallback_guests(list(chain)):
             if p in known and p not in deduped:
                 deduped.append(p)
         # ``chain`` без единого известного провайдера — битая цепочка.
@@ -2967,6 +3116,7 @@ class TTSNode(Node):
         self.cloud_tts_budget_s = max(
             0.5, float(self.get_parameter("cloud_tts_budget_s").value or 8.0)
         )
+        self.minimax_first_audio_s = float(self.get_parameter("minimax_first_audio_s").value)
         # Streak транзиентных (не quota/auth) отказов подряд, по провайдеру —
         # питает эскалацию TTL 30 → 120 → 300с (issue #2702 п.3).
         self._provider_transient_streak: Dict[str, int] = {}
@@ -3223,9 +3373,14 @@ class TTSNode(Node):
                 реестра, #4024) → вычислить самим.
             voice: фактически использованный голос (для synthesis_ok).
 
-        Публикует JSON ``{"provider": str, "voice": str, "default_voice": str,
-        "reason": str, "ts": float}`` в /voice/tts/provider_state и пишет
-        персистентный файл (dead_providers для восстановления кэша).
+        Публикует JSON ``{"provider": str, "voice": str, "robot_voice": str,
+        "operator_voice": str | null, "default_voice": str, "reason": str, "ts": float}`` в
+        /voice/tts/provider_state и пишет персистентный файл (dead_providers
+        для восстановления кэша). ``voice`` - голос последней реплики (у роли
+        сказки свой), ``robot_voice`` - голос РОБОТА: выбор владельца голоса
+        (``voice_owner.robot_voice_of``, #5819). ``operator_voice`` - голос ТАРС у
+        этого провайдера (``voice_owner.operator_voice_of``); ``null`` - свой не
+        выбран, ТАРС говорит голосом робота (меню голоса шлема, ``voice_list``).
         """
         pub = getattr(self, "provider_state_pub", None)
         if pub is None:
@@ -3238,9 +3393,14 @@ class TTSNode(Node):
 
         default_voice = _default_voice(eff)
         used_voice = voice or default_voice
+        agent_voices = {
+            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
+            "operator_voice": operator_voice_state(self, eff),
+        }
         payload = {
             "provider": eff,
             "voice": used_voice,
+            **agent_voices,
             "default_voice": default_voice,
             "reason": reason,
             "ts": time.time(),
@@ -3272,15 +3432,21 @@ class TTSNode(Node):
         # provider_dead). Никаких x-check что голоса изменились: payload
         # дешёвый (≤30 dict'ов), а latched QoS гарантирует что новый
         # подписчик получит САМЫЙ ПОСЛЕДНИЙ (TRANSIENT_LOCAL depth=1).
-        self._publish_voices_catalog(eff, used_voice, default_voice)
+        # #5827: голоса агентов - и в защёлкнутой теме (provider_state не защёлкнута).
+        self._publish_voices_catalog(eff, used_voice, default_voice, agent_voices)
 
     def _publish_voices_catalog(
         self,
         provider: str,
         used_voice: str,
         default_voice: str,
+        agent_voices: Dict[str, Optional[str]],
     ) -> None:
         """AV-27 — опубликовать каталог VoiceInfo для активного провайдера.
+
+        ``agent_voices`` (#5827) — те же ``robot_voice`` и ``operator_voice``, что в ``provider_state``: тема
+        ``provider_state`` не защёлкнута, и консоль после перезапуска до первой реплики робота голосов агентов не
+        знала. ``operator_voice: null`` — свой голос ТАРС не выбран.
 
         Источник — :func:`voices_info_for` из ``tts_voice_registry``. Если
         провайдер неизвестен реестру — публикуем честно пустой список
@@ -3298,6 +3464,7 @@ class TTSNode(Node):
         payload = {
             "provider": provider,
             "voice": used_voice,
+            **agent_voices,
             "default_voice": default_voice,
             "voices": voices,
             "ts": time.time(),
@@ -3411,8 +3578,9 @@ class TTSNode(Node):
             "prefetch": False,  # True - аудио взято из готового пред-синтеза (commit=true после commit=false)
             "used_voice": None,  # issue #1229 — фактический голос
             "result": {},  # последний result от MiniMax (already_published etc.)
-            # #3930 — в динамик можно потоком (пред-синтез, шлем, бурундук — целиком).
+            # #3930 — в динамик можно потоком (пред-синтез и бурундук — целиком). Шлем: ``tts_stream.wanted`` (#5710).
             "stream_ok": tts_stream.allowed(self, sink),
+            "speech_id": speech_id,  # #5710 — поток в шлем: ключ кусков и признак отмены
             "beat_s": beat_s,  # #4241 — такт рэпа: ``prepare`` адаптера ставит паузы (MiniMax) или пишет «без такта»
         }
         try:
@@ -3462,6 +3630,7 @@ class TTSNode(Node):
                 ctx["result"],
                 voice,
                 ctx["used_voice"],
+                speech_id,
             )
 
             raw_duration_sec: float = (
@@ -3702,13 +3871,14 @@ class TTSNode(Node):
                     ctx,
                     budget_deadline=cloud_deadline,
                 )
-            elif provider_name == "yandex":
-                # Текст под сервис (такт рэпа — без пауз, строка лога, #4241) готовит адаптер: ``prepare``.
-                self._sap_synthesize_yandex(voice, language, text, ctx)
             elif provider_name == "silero":
                 # Silero — последний рубеж: обработка ниже
                 # (warm-load, lazy-load, синтез) в :meth:`_sap_silero_fallback`.
                 break
+            else:
+                # Яндекс и Химера: текст под сервис (такт рэпа — без пауз, строка лога, #4241) готовит адаптер
+                # (``prepare``), синтез — одним его вызовом. Развилка — в модуле: класс не растёт (ADR-0145).
+                _synthesize_by_adapter(self, provider_name, voice, language, text, ctx)
             # Успешный синтез — выходим из цепочки.
             if ctx["audio_np"] is not None:
                 break
@@ -3773,17 +3943,20 @@ class TTSNode(Node):
         try:
             # #4241 — паузы такта рэпа MiniMax ``<#x#>`` ставит адаптер по ``beat_s`` реплики (ADR-0160 §2.5).
             text = minimax_text(text, ctx.get("beat_s", 0.0), self.get_logger().info)
-            if ctx.get("stream_ok") and self.minimax_streaming:
-                # #3930 — звук с первых кусков; в ctx["audio_np"] — PcmStream.
+            if tts_stream.wanted(self, ctx, sink):
+                # #3930 — звук с первых кусков; в ctx["audio_np"] — PcmStream. #5710 — в шлем: куски
+                # уходят оператору по мере синтеза, в ctx["audio_np"] — реплика целиком.
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (поток)...")
-                result = tts_stream.open_for_playback(
+                result = tts_stream.open_for_sink(
                     self,
+                    sink,
                     text,
                     TTSNode._minimax_settings(
                         self, _mm_voice, language,
                         sample_rate=self.audio_output_sample_rate,
                     ),
                     budget_deadline,
+                    ctx.get("speech_id"),
                 )
             else:
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (HTTP)...")
@@ -3917,11 +4090,9 @@ class TTSNode(Node):
                 f"🔊 Синтез через Yandex Cloud TTS gRPC v3 ({_yandex_voice})..."
             )
             # Скорость — ROS-параметр ``yandex_speed``; просодии на проводе нет (ADR-0160 §2.3).
-            ctx["audio_np"] = yandex_tts.synthesize_np(
-                yandex_tts.prepare(_yandex_text, ctx.get("beat_s", 0.0)), voice=_yandex_voice,
-                speed=getattr(self, "yandex_speed", 1.0),
-            )
-            ctx["sample_rate"] = yandex_tts.sample_rate
+            how = _yandex_audio(self, yandex_tts, yandex_tts.prepare(_yandex_text, ctx.get("beat_s", 0.0)),
+                                _yandex_voice, ctx)
+            self.get_logger().info(f"🧩 [#5749] Yandex: {how}")
             ctx["used_provider"] = "yandex"
             ctx["used_voice"] = _yandex_voice
             _yandex_succeeded = True
@@ -4055,17 +4226,20 @@ class TTSNode(Node):
         result: dict,
         voice: Optional[str],
         used_voice: Optional[str],
+        speech_id: Optional[str] = None,
     ) -> None:
         """Публикация аудио в ROS-топик + provider_state.
 
         ADR-0055 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
-        в шлем), без публикации в ``/voice/audio/speech``.  Иначе — старый
+        в шлем), без публикации в ``/voice/audio/speech``: реплика уходит кусками
+        по паузам речи и с темпом (``core/headset_audio``, #5688), ``speech_id`` —
+        ключ кусков и признак отмены.  Иначе — старый
         путь в динамики робота через ``/voice/audio/speech``.  В streaming-
         режиме MiniMax каждый чанк уже опубликован до чтения следующего,
         поэтому полный буфер повторно не отправляем.
         """
-        if used_provider == "minimax" and result.get("already_published", False):
-            pass  # поток (#3930): куски уже в топике, provider_state — ниже
+        if result.get("already_published", False):
+            pass  # поток (#3930 MiniMax, #5492 Химера по предложениям): куски уже в топике, provider_state — ниже
         elif sink == "headset":
             # ADR-0078 §4: пробрасываем реальный rate в /avatar/tts/audio,
             # чтобы quest_node передал sample_rate в WS-meta для ручной
@@ -4073,7 +4247,7 @@ class TTSNode(Node):
             # (_prepare_audio_for_topic), а не исходный rate провайдера:
             # иначе PCM 16 кГц подписывается 32 кГц и ТАРС звучит ×2 («хомяк»).
             topic_audio = self._prepare_audio_for_topic(audio_np, sample_rate)
-            self._publish_headset_audio(topic_audio, self.audio_output_sample_rate)
+            headset_audio.publish_reply(self, topic_audio, self.audio_output_sample_rate, speech_id)
         else:
             self._publish_audio(self._prepare_audio_for_topic(audio_np, sample_rate))
         # Issue #1229 — после успешного синтеза публикуем фактического
@@ -4834,8 +5008,9 @@ class TTSNode(Node):
         *,
         request_id: Optional[str] = None,
     ):
-        """ADR-0055 / issue #1993 — публикация синтезированной реплики ТАРС
+        """ADR-0055 / issue #1993 — публикация одного куска реплики ТАРС
         в ``/avatar/tts/audio`` (int16 LE PCM, тот же SR, что ``/voice/audio/speech``).
+        Реплику на куски режет ``core/headset_audio.publish_reply`` (#5688).
 
         Подписчик (quest_node) заберёт чанк и через
         ``ws_server.deliver_audio(stream="operator_tts", ...)`` доставит
@@ -5541,7 +5716,7 @@ def main(args=None):
         node.shutdown_synthesis_executor(wait=False)
         node.close_minimax_provider()
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

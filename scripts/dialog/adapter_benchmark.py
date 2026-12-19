@@ -61,7 +61,7 @@ KEY_ENV = {
     "qwen-max": "QWEN_API_KEY", "jev": "JEV_API_KEY",
 }
 QWEN_BASE_URL = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
-#: Имена моделей — как их отдаёт ``GET /models`` (сверено 21.10); у ``deepseek`` модель — дефолт кода (``deepseek-v4-flash``).
+#: Имена моделей — как их отдаёт ``GET /models`` (сверено 21.10); у ``deepseek`` модель — дефолт кода (``deepseek-flash``).
 ADAPTER_MODELS = {
     "deepseek-pro": "deepseek-v4-pro", "minimax-flash": "MiniMax-M3.1-Flash", "qwen-flash": "qwen3.8-flash",
     "qwen-max": "qwen3.8-max",

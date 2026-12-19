@@ -10,20 +10,36 @@ def local_run(args, timeout=30):
     p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
     return {"returncode":p.returncode,"stdout":p.stdout,"stderr":p.stderr}
 
-def remote_run(args, host="", user="", container="", timeout=30):
-    target=f"{user}@{host}" if user else host
+# IPQoS=none: ssh does not mark its packets with a service class. The site access point can stop delivering one
+# priority class to a station; marked ssh then hangs until ConnectTimeout (#5535). Same option as in the deploy.
+SSH_OPTIONS=["-o","StrictHostKeyChecking=no","-o","UserKnownHostsFile=/dev/null","-o","ConnectTimeout=10",
+             "-o","ServerAliveInterval=5","-o","ServerAliveCountMax=3","-o","IPQoS=none"]
+# Short-lived ROS command in a running service container (docker/common/scripts/ros_tool.sh, #5242): zenoh session in
+# client mode, own /parameter_events kept inside, time limit by SIGINT. It sources the ROS environment itself.
+ROS_TOOL="/ros_scripts/ros_tool.sh"
+TOOL_MARGIN=5  # ros_tool.sh stops the command this many seconds before ssh gives up, so nothing stays in the container
+
+def remote_command(args, container="", timeout=30):
+    """Command line for the board: as is on the host, through ros_tool.sh inside a container."""
     inner=" ".join(shlex.quote(x) for x in args)
-    if container:
-        inner=f"source /opt/ros/humble/setup.bash && {inner}"
-        command=f"docker exec {shlex.quote(container)} bash -lc {shlex.quote(inner)}"
-    else:
-        command=inner
-    ssh=["ssh","-o","StrictHostKeyChecking=no","-o","UserKnownHostsFile=/dev/null","-o","ConnectTimeout=10","-o","ServerAliveInterval=5","-o","ServerAliveCountMax=3",target,command]
+    if not container:
+        return inner
+    limit=max(1,int(timeout)-TOOL_MARGIN)
+    return f"docker exec {shlex.quote(container)} {ROS_TOOL} -t {limit} {inner}"
+
+def ssh_command(target, command, ssh_config=""):
+    """ssh argv. ``ssh_config`` is the file written by scripts/ci/board_ssh_targets.sh: boards behind the robot
+    router's port forwards are called by name (robbox-main), address and port come from that file (#4375)."""
+    ssh=["ssh",*(["-F",ssh_config] if ssh_config else []),*SSH_OPTIONS,target,command]
     if os.getenv("SSHPASS"):
         if not shutil.which("sshpass"):
             raise RuntimeError("SSHPASS is set but sshpass is not installed")
         ssh=["sshpass","-e",*ssh]
-    p=subprocess.run(ssh,
+    return ssh
+
+def remote_run(args, host="", user="", container="", timeout=30, ssh_config=""):
+    target=f"{user}@{host}" if user else host
+    p=subprocess.run(ssh_command(target,remote_command(args,container,timeout),ssh_config),
                      text=True,capture_output=True,timeout=timeout)
     return {"returncode":p.returncode,"stdout":p.stdout,"stderr":p.stderr}
 
@@ -91,22 +107,21 @@ def batch_capture(runner,topics,timeout=None,**kwargs):
         return None
     return split_batch(result["stdout"])
 
-def main():
-    p=argparse.ArgumentParser()
-    p.add_argument("--output",type=Path,default=Path("architecture/runtime.json"))
-    p.add_argument("--topics",default="",help="Comma-separated topic names to inspect deeply; empty means all")
-    p.add_argument("--remote-host",default="")
-    p.add_argument("--remote-user",default="")
-    p.add_argument("--remote-container",default="oak-d")
-    p.add_argument("--per-topic",action="store_true",help="Remote: one ssh per topic instead of one batch call")
-    p.add_argument("--budget",type=float,default=480,
-                   help="Wall-clock seconds for deep topic inspection (batch + per-topic fallback); "
-                        "topics left when it runs out are recorded as skipped")
-    a=p.parse_args()
-    remote=bool(a.remote_host)
-    runner=remote_run if remote else local_run
-    kwargs={"host":a.remote_host,"user":a.remote_user,"container":a.remote_container} if remote else {}
+def stop_daemon(runner, kwargs):
+    """Stop the ros2 daemon in the service container.
 
+    Every ``ros2 ... list`` and ``ros2 topic info`` here talks through the ros2 daemon and starts it. Left alone,
+    the daemon stays in the service container until the container is recreated (66 MiB in ros2-control on
+    Main Pi, 12.12.2026), and a daemon that survived a failure answers with an empty graph (#5516). The capture
+    stops it before the first call and after the last one.
+    """
+    try:
+        runner(["ros2","daemon","stop"],timeout=30,**kwargs)
+    except subprocess.TimeoutExpired:
+        print("ros2 daemon stop timed out; the daemon may still run in the container",file=sys.stderr)
+
+def capture(a, runner, kwargs, remote):
+    """Read the graph; returns (snapshot, counts for the one-line summary)."""
     def call(*args,timeout=30):
         last=None
         attempts=3 if remote else 1
@@ -126,6 +141,10 @@ def main():
     topics=call("ros2","topic","list")
     services=call("ros2","service","list")
     actions=call("ros2","action","list")
+    if remote and not nodes and not topics:
+        # A check that could not measure must not report an empty robot (ADR-0018).
+        raise RuntimeError("ros2 node list and ros2 topic list are both empty: the container does not see the ROS "
+                           "graph (board router unreachable or a broken ros2 daemon); no snapshot written")
     selected=[x.strip() for x in a.topics.split(",") if x.strip()]
     inspect_topics=selected or topics
     present=[t for t in inspect_topics if t in topics]
@@ -191,13 +210,43 @@ def main():
         "nodes":nodes,"topics":topics,"services":services,"actions":actions,
         "topic_info":topic_info,
     }
-    a.output.parent.mkdir(parents=True,exist_ok=True)
-    a.output.write_text(json.dumps(snapshot,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-    print(json.dumps({
+    counts={
         "nodes":len(nodes),"topics":len(topics),"services":len(services),
         "actions":len(actions),"inspected_topics":len(topic_info),
         "batched_topics":len(batched),"retried_topics":len(retried),"skipped_topics":len(skipped),
-    },ensure_ascii=False,sort_keys=True))
+    }
+    return snapshot,counts
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--output",type=Path,default=Path("architecture/runtime.json"))
+    p.add_argument("--topics",default="",help="Comma-separated topic names to inspect deeply; empty means all")
+    p.add_argument("--remote-host",default="")
+    p.add_argument("--remote-user",default="")
+    p.add_argument("--remote-container",default="oak-d")
+    p.add_argument("--per-topic",action="store_true",help="Remote: one ssh per topic instead of one batch call")
+    p.add_argument("--budget",type=float,default=480,
+                   help="Wall-clock seconds for deep topic inspection (batch + per-topic fallback); "
+                        "topics left when it runs out are recorded as skipped")
+    p.add_argument("--ssh-config",default="",
+                   help="ssh config file with board names (scripts/ci/board_ssh_targets.sh); empty = plain host")
+    a=p.parse_args()
+    remote=bool(a.remote_host)
+    runner=remote_run if remote else local_run
+    kwargs={"host":a.remote_host,"user":a.remote_user,"container":a.remote_container} if remote else {}
+    if remote and a.ssh_config:
+        kwargs["ssh_config"]=a.ssh_config
+    in_container=remote and bool(a.remote_container)
+    if in_container:
+        stop_daemon(runner,kwargs)
+    try:
+        snapshot,counts=capture(a,runner,kwargs,remote)
+    finally:
+        if in_container:
+            stop_daemon(runner,kwargs)
+    a.output.parent.mkdir(parents=True,exist_ok=True)
+    a.output.write_text(json.dumps(snapshot,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    print(json.dumps(counts,ensure_ascii=False,sort_keys=True))
 
 if __name__=="__main__":
     main()

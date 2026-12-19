@@ -43,7 +43,11 @@ LAUNCH_FILE = "/opt/ros/lyrical/share/rtabmap_launch/launch/rtabmap.launch.py"
 SENTINEL = '"Mem/IncrementalMemory"'
 
 # ── Parameters (the only place; decisions per parameter — docs/research/2026-11-05-nav2-hil-tuning.md §9.6) ──
-# Everything not listed runs with the rtabmap default (rtabmap 0.24.2, Parameters.h).
+# Everything not listed runs with the rtabmap default (rtabmap 0.24.2, Parameters.h) on a NEW database.
+# On an EXISTING database the node restores every parameter not listed here from the database itself
+# (``Update RTAB-Map parameter "..."="..." from database`` in the node log, CoreWrapper ``onInit``): the map
+# carries the parameters it was recorded with. An explicit entry here always wins. So a parameter whose
+# value must not depend on which map is loaded has to be listed, even when the value is the default (#5307).
 RTABMAP_PARAMS = {
     "Grid/Sensor": "0",  # LiDAR only for the occupancy grid
     "Grid/MaxObstacleHeight": "1.5",  # obstacles above 1.5 m ignored
@@ -59,6 +63,28 @@ RTABMAP_PARAMS = {
     "RGBD/OptimizeMaxError": "5.0",  # reject loop closures with a large graph error
     "Optimizer/Strategy": "1",  # g2o: GTSAM failed on ill-posed graphs in localization
     "Optimizer/GravitySigma": "0",  # no IMU gravity constraints
+    # Node step (#5307). The values are the rtabmap defaults and are listed so that they do not come from
+    # the database: HIL 10.12.2026, production launch on a map recorded with 0.3 —
+    # ``ros2 param get /rtabmap/rtabmap RGBD/LinearUpdate`` answered 0.3; with the entry below, 0.1.
+    "RGBD/LinearUpdate": "0.1",  # m between nodes (mapping) and between localization attempts
+    "RGBD/AngularUpdate": "0.1",  # rad, same
+    # Proximity paths per update (#5307): rtabmap default 3. Each nearby path segment that registers adds a
+    # link, and in mapping the whole graph is re-optimized every update. Driving in mapping over an area already
+    # mapped (HIL Depot 16.12.2026, two passes of 13 goals, second pass 512 -> 1019 nodes): update median
+    # 172 ms instead of 1067 ms (max 366 ms instead of 3321 ms), optimization 82 ms instead of 915 ms, rtabmap
+    # 22 % of a core instead of 63 %, missed controller cycles 6.9 % instead of 19.6 %; pose error against ground
+    # truth unchanged (1.4 cm median, 3.2 cm p95), 26 of 26 goals. Single-pass floor survey (offline replay,
+    # 2102 nodes): half the cost (646 -> 305 ms at the end), map error against truth 5.1 cm instead of 3.6 cm
+    # (global rotation 0.075 deg instead of 0.028 deg). Localization on the mapped Depot (13 goals): update 71 ms
+    # instead of 125 ms, same share of updates registered to the map (84 %), same pose error.
+    # docs/research/2026-12-09-nav-operating-envelope.md §3.2. Listed so the value does not come from the map.
+    "RGBD/ProximityMaxPaths": "1",
+    # Frames the node drops are not written to the database (#5462). In mapping, a frame taken before the robot
+    # moved by the step above never enters the graph, but with the rtabmap default (true) ``Memory::moveToTrash``
+    # still saved it as a ``Node`` row of weight -9 without links, scan and grid included: live robot 11.12.2026,
+    # 380 s standing still — 347 such rows next to 2 graph nodes, 0.93 MB per minute; 43% of the rows of the
+    # floor map from the stand. The graph, the working memory and localization never read those rows.
+    "Mem/NotLinkedNodesKept": "false",
 }
 
 # icp_odometry: Odom/* exist only here (CoreWrapper erases Odom/* from the rtabmap node).

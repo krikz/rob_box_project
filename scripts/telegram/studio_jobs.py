@@ -241,6 +241,15 @@ def _refine(
     if record.get("status") in ("approved", "rejected"):
         progress.fail(f"черновик уже {'одобрен' if record['status'] == 'approved' else 'отклонён'} — не трогаю")
         return False
+    if record.get("status") == "expired":
+        # ADR-0170 §2: любая кнопка протухшего черновика отвечает понятно. До #5251 TTL в бою не срабатывал,
+        # и сюда никто не доходил; без этой ветки правка шла бы по черновику, который «Опубликовать» уже
+        # не берёт.
+        progress.fail(
+            "черновик протух: 48 ч без ответа. Это не отказ — материал вернулся в очередь, "
+            "студия пришлёт свежий черновик"
+        )
+        return False
     facts = load_run_facts()
     if not facts and action not in NO_FACTS_ACTIONS + FACTS_FREE_ACTIONS:
         progress.fail("факты сессии не найдены (docker/studio/run/facts.json)")

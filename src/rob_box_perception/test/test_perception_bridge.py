@@ -2,17 +2,17 @@
 """
 test_perception_bridge.py — Integration tests for PerceptionBridge.
 
-Phase 6 v2 / W12. Exercises the UART → /sensors/data + /perception/health
-bridge end-to-end with fakes for ROS2 publishers/subscribers, serial/UART,
-and timer callbacks. No real hardware or network access.
+Мост платы датчиков: поток двоичных кадров с последовательного порта →
+``/sensors/data`` и ``/perception/health``. Плату изображает ``FakeHub`` (собирает
+кадры так же, как прошивка), порт — ``_FakePort``; настоящего железа и сети нет.
 
-Coverage (план GSD 06-04 §W12; каталог .planning/ удалён, ADR-0163 — см. git-историю):
+Что проверяется:
 
-1. Sensor data published to /sensors/data
-2. Health status published to /perception/health
-3. UART read loop (mock serial port)
-4. Multiple sensor types in one message
-5. UART error handling (garbage data → skip, not crash)
+1. снимок показаний в ``/sensors/data`` на каждое сообщение Status платы;
+2. здоровье моста в ``/perception/health``;
+3. что мост сам отправляет плате: «представься», «я жив», просьбу об имитации;
+4. битые данные, чужая версия протокола, пропавший и вернувшийся порт, ожидание платы;
+5. заглушка без порта, таймеры, темы, завершение.
 
 The file installs its own minimal ``rclpy`` / ``std_msgs`` shim when the
 ROS2 runtime is absent, mirroring the pattern used by
@@ -25,9 +25,10 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sys
 import types as _types
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -155,74 +156,84 @@ sys.modules['std_msgs.msg'] = _std_msgs_msg
 
 # Import the SUT after the shim is registered so the module's
 # ``import rclpy`` / ``from rclpy.node import Node`` resolve to our fakes.
+from rob_box_perception import perception_bridge as bridge_module  # noqa: E402
 from rob_box_perception.perception_bridge import (  # noqa: E402
-    DEFAULT_UART_BAUD,
+    DATA_TIMEOUT,
     HEALTH_PERIOD,
+    MAX_PORT_FAILURES,
     PerceptionBridge,
     SENSOR_READ_PERIOD,
     STATUS_DEGRADED,
     STATUS_HEALTHY,
     STATUS_UNKNOWN,
 )
-
+from rob_box_perception.sensor_hub import messages as m  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
+from unit.sensor_hub.fake_hub import command_types, commands_in, FakeHub  # noqa: E402
+
+CAPTURE = json.loads(
+    (Path(__file__).parent / 'unit' / 'sensor_hub' / 'firmware_stream_3_0_0.json').read_text(
+        encoding='utf-8'
+    )
+)
 
 
 # ── Fakes ────────────────────────────────────────────────────────────────
 
 
-class _FakeUART:
-    """
-    Minimal ``serial.Serial``-like fake backed by an in-memory queue.
+class _FakePort:
+    """Порт понарошку: отдаёт подложенные байты и запоминает, что в него писали."""
 
-    Mirrors what :class:`serial.Serial` exposes to the bridge: a single
-    ``readline()`` call that returns one JSON frame at a time, or ``b""``
-    when no frame is queued; plus ``close()`` for shutdown.
-    """
-
-    def __init__(self, lines: Optional[List[Any]] = None,
-                 port: str = '/tmp/fake-tty',
-                 baud: int = DEFAULT_UART_BAUD) -> None:
-        self._lines = []
-        for line in lines or []:
-            if isinstance(line, str):
-                self._lines.append(line.encode())
-            elif isinstance(line, (bytes, bytearray)):
-                self._lines.append(bytes(line))
-            else:
-                raise TypeError(f'unsupported line type: {type(line)!r}')
-        self._i = 0
-        self.port = port
-        self.baudrate = baud
+    def __init__(self) -> None:
+        self.incoming = bytearray()
+        self.written = bytearray()
         self.closed = False
 
-    def readline(self) -> bytes:
-        if self._i < len(self._lines):
-            line = self._lines[self._i]
-            self._i += 1
-            return line
-        return b''
+    def push(self, data: bytes) -> None:
+        self.incoming += data
+
+    def read(self, size: int) -> bytes:
+        data = bytes(self.incoming[:size])
+        del self.incoming[:size]
+        return data
+
+    def write(self, data: bytes) -> int:
+        self.written += data
+        return len(data)
+
+    def take_written(self) -> bytes:
+        data = bytes(self.written)
+        self.written.clear()
+        return data
 
     def close(self) -> None:
         self.closed = True
 
-    # No-op API methods the bridge could call in future hardening paths.
-    def reset_input_buffer(self) -> None:
-        pass
 
-
-class _FailureUART:
-    """UART that raises on readline — simulates hardware fault."""
+class _BrokenPort:
+    """Порт, который пропал: любое чтение падает."""
 
     def __init__(self) -> None:
-        self.reads = 0
+        self.closed = False
 
-    def readline(self) -> bytes:
-        self.reads += 1
-        raise RuntimeError('hw fault: device disconnected')
+    def read(self, size: int) -> bytes:
+        raise OSError('device reports readiness to read but returned no data')
+
+    def write(self, data: bytes) -> int:
+        raise OSError('write failed')
 
     def close(self) -> None:
-        pass
+        self.closed = True
+
+
+class _Clock:
+    """Часы обмена, которые переводит проверка."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
 
 
 # ── TestPerceptionBridge ─────────────────────────────────────────────────
@@ -230,302 +241,420 @@ class _FailureUART:
 
 class TestPerceptionBridge(unittest.TestCase):
     """
-    End-to-end integration tests for ``PerceptionBridge``.
+    Мост целиком, без железа.
 
-    Each test constructs the bridge with the rclpy shim in place, then
-    drives either the timer callbacks or the underlying methods
-    directly. Publishers are inspected via the captured ``MagicMock``
-    ``.published`` list to verify the bridge produced the right
-    ``std_msgs.msg.String`` payload.
+    Узел создаётся поверх заглушки rclpy; проверка подкладывает порт и сама
+    вызывает обработчики таймеров. Опубликованное читается из списка
+    ``.published`` у поддельного издателя.
     """
 
     def setUp(self) -> None:
-        # Force stub mode in tests by default so the bridge does not
-        # try to open /dev/ttyAMA0 on the CI host. Individual tests
-        # rewire ``self.node._uart`` to a fake before driving the read
-        # loop.
-        os.environ.pop('SENSOR_UART_PORT', None)
-        os.environ.pop('SENSOR_UART_BAUD', None)
+        for name in ('SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE'):
+            os.environ.pop(name, None)
+        self.clock = _Clock()
+        self._clock_patch = patch.object(bridge_module.time, 'monotonic', self.clock)
+        self._clock_patch.start()
         self.node = PerceptionBridge()
-        # Make published msg inspection simple.
+        self.port = _FakePort()
+        self.node._uart = self.port
+        self.hub = FakeHub()
         self.sensor_pub = self.node._sensor_pub
         self.health_pub = self.node._health_pub
-        # Reset counters so each test starts from a known baseline.
-        self.node._ok_reads = 0
-        self.node._bad_reads = 0
-        self.node._published = 0
-        self.node._last_seq = None
-        self.node._last_data_ts = None
+        self.health_pub.published.clear()
 
     def tearDown(self) -> None:
         self.node.destroy_node()
+        self._clock_patch.stop()
 
-    # ---------------------------------------------------------------- spec 1
-    def test_sensor_data_published_to_sensors_data(self) -> None:
-        """Spec 1: one UART frame becomes one String msg on /sensors/data."""
-        frame = json.dumps({'seq': 1, 'imu': {'ax': 0.1, 'ay': -0.2}})
-        self.node._uart = _FakeUART([frame])
-
+    def _tick(self, *frames: bytes, advance: float = 0.1) -> None:
+        """Плата прислала кадры, прошёл один такт чтения."""
+        self.port.push(b''.join(frames))
+        self.clock.now += advance
         self.node._read_sensors()
 
-        self.assertEqual(len(self.sensor_pub.published), 1)
-        msg = self.sensor_pub.published[0]
-        self.assertIsInstance(msg, String)
-        published = json.loads(msg.data)
-        self.assertEqual(published['seq'], 1)
-        self.assertEqual(published['imu']['ax'], 0.1)
-        # Counter parity
-        self.assertEqual(self.node._ok_reads, 1)
-        self.assertEqual(self.node._published, 1)
-        self.assertEqual(self.node._bad_reads, 0)
+    def _published(self) -> List[Dict[str, Any]]:
+        return [json.loads(msg.data) for msg in self.sensor_pub.published]
 
-    # ---------------------------------------------------------------- spec 2
-    def test_health_status_published_to_perception_health(self) -> None:
-        """Spec 2: /perception/health receives a snapshot JSON each tick."""
-        # Drive a healthy read first so counters register activity.
-        self.node._uart = _FakeUART([json.dumps({'seq': 1})])
-        self.node._read_sensors()
-        self.sensor_pub.published.clear()
-        self.health_pub.published.clear()
-
-        # Now run the health publisher via the registered callback to
-        # mimic what rclpy.spin() would do.
+    def _health(self) -> Dict[str, Any]:
         self.node._publish_health()
+        return json.loads(self.health_pub.published[-1].data)
 
-        self.assertEqual(len(self.health_pub.published), 1)
-        msg = self.health_pub.published[0]
-        self.assertIsInstance(msg, String)
-        snapshot = json.loads(msg.data)
-        self.assertEqual(snapshot['status'], STATUS_HEALTHY)
-        self.assertEqual(snapshot['ok_reads'], 1)
-        self.assertEqual(snapshot['bad_reads'], 0)
-        self.assertEqual(snapshot['published'], 1)
-        self.assertTrue(snapshot['stub_mode'])
-        self.assertIn('ts', snapshot)
-        self.assertIn('data_age_s', snapshot)
+    # ------------------------------------------------------------ снимок
+    def test_status_frame_publishes_one_snapshot(self) -> None:
+        self._tick(
+            self.hub.info(),
+            self.hub.temps([25.5, None, None, None, None, None, None, 40.0]),
+            self.hub.fans(),
+            self.hub.power(battery_v=38.5, soc=60),
+            self.hub.load(grams=123.4),
+        )
+        self.assertEqual(self._published(), [], 'снимок уходит только по сообщению Status')
 
-    # ---------------------------------------------------------------- spec 3
-    def test_uart_read_loop_with_mock_serial_port(self) -> None:
-        """Spec 3: UART read loop drains queued frames in order."""
-        # Three well-formed frames in order. The bridge publishes each
-        # one separately and advances the seq-mono check.
-        frames = [
-            json.dumps({'seq': 10, 'imu': {'ax': 1.0}}),
-            json.dumps({'seq': 11, 'imu': {'ax': 1.1}}),
-            json.dumps({'seq': 12, 'imu': {'ax': 1.2}}),
-        ]
-        self.node._uart = _FakeUART(frames)
+        self._tick(self.hub.status(uptime_ms=7000))
+        published = self._published()
+        self.assertEqual(len(published), 1)
+        snapshot = published[0]
+        self.assertIsInstance(self.sensor_pub.published[0], String)
+        self.assertEqual(snapshot['seq'], 1)
+        self.assertEqual(snapshot['fw'], '3.0.0')
+        self.assertEqual(snapshot['uptime_s'], 7.0)
+        self.assertEqual(snapshot['temps_c'][0], 25.5)
+        self.assertIsNone(snapshot['temps_c'][1])
+        self.assertEqual(snapshot['battery_v'], 38.5)
+        self.assertEqual(snapshot['battery_pct'], 60)
+        self.assertEqual(snapshot['load_g'], 123.4)
+        self.assertEqual(snapshot['fans'][0]['rpm'], 1200)
+        self.assertIs(snapshot['simulated'], False)
 
-        # Drive the loop three times — equivalent to three timer ticks.
-        for _ in range(len(frames) + 1):  # one extra tick drains empty
+    def test_each_status_gives_next_snapshot_number(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(uptime_ms=1000))
+        self._tick(self.hub.status(uptime_ms=2000))
+        self._tick(self.hub.status(uptime_ms=3000))
+        self.assertEqual([snapshot['seq'] for snapshot in self._published()], [1, 2, 3])
+
+    def test_simulated_data_is_marked_and_logged_once(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(flags=m.FLAG_SIMULATION))
+        self._tick(self.hub.status(uptime_ms=6000, flags=m.FLAG_SIMULATION))
+        self.assertTrue(all(snapshot['simulated'] for snapshot in self._published()))
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        self.assertEqual(len([text for text in warnings if 'SIMULATION' in text]), 1)
+
+    def test_real_firmware_stream_goes_through_the_bridge(self) -> None:
+        self._tick(bytes.fromhex(CAPTURE['stream_hex']))
+        statuses = [message for message in CAPTURE['messages'] if message['kind'] == 'Status']
+        published = self._published()
+        self.assertEqual(len(published), len(statuses))
+        self.assertEqual(published[-1]['fw'], '3.0.0')
+        self.assertIs(published[-1]['simulated'], True)
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_HEALTHY)
+        self.assertEqual(health['bad_reads'], 0)
+        self.assertEqual(health['frames_lost'], 0)
+
+    # ------------------------------------------------- что мост шлёт плате
+    def test_bridge_asks_for_info_then_sends_heartbeat(self) -> None:
+        self._tick()
+        self.assertEqual(command_types(self.port.take_written()), [m.Cmd.GET_INFO])
+        self._tick(self.hub.info(), advance=0.5)
+        self.assertEqual(self.port.take_written(), b'')
+        self._tick(advance=0.6)
+        self.assertEqual(command_types(self.port.take_written()), [m.Cmd.HEARTBEAT])
+
+    def test_simulation_parameter_is_passed_to_the_board(self) -> None:
+        self.node._params['simulation'] = 'on'
+        self.node._publish_health()   # параметр перечитывается раз в секунду
+        self._tick(self.hub.info(), self.hub.status(flags=0))
+        sent = [frame for frame in commands_in(self.port.take_written())
+                if frame.type == m.Cmd.SET_SIM]
+        self.assertEqual([frame.payload for frame in sent], [bytes([1, 0])])
+
+        self._tick(self.hub.status(uptime_ms=6000, flags=m.FLAG_SIMULATION), advance=3.0)
+        self.assertNotIn(m.Cmd.SET_SIM, command_types(self.port.take_written()))
+
+        self.node._params['simulation'] = 'off'
+        self.node._publish_health()
+        self._tick(advance=3.0)
+        sent = [frame for frame in commands_in(self.port.take_written())
+                if frame.type == m.Cmd.SET_SIM]
+        self.assertEqual([frame.payload for frame in sent], [bytes([0, 0])])
+
+    def test_simulation_is_not_touched_by_default(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(flags=m.FLAG_SIMULATION))
+        self._tick(advance=3.0)
+        self.assertNotIn(m.Cmd.SET_SIM, command_types(self.port.take_written()))
+
+    def test_env_sets_initial_simulation_mode(self) -> None:
+        for value, expected in (('1', True), ('on', True), ('0', False), ('', None)):
+            with patch.dict(os.environ, {'SENSOR_HUB_SIMULATE': value}):
+                node = PerceptionBridge()
+                try:
+                    self.assertIs(node._session.desired_simulation, expected, value)
+                finally:
+                    node.destroy_node()
+
+    def test_wrong_simulation_parameter_is_reported_and_ignored(self) -> None:
+        self.node._params['simulation'] = 'maybe'
+        self.node._publish_health()
+        self.node._publish_health()
+        self.assertIsNone(self.node._session.desired_simulation)
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        self.assertEqual(len([text for text in warnings if 'simulation parameter' in text]), 1)
+
+    # ------------------------------------------------------------- сбои
+    def test_garbage_is_skipped_and_counted(self) -> None:
+        corrupted = bytearray(self.hub.status())
+        corrupted[4] ^= 0x10
+        self._tick(b'\xAA\xBB\x00', bytes(corrupted), self.hub.info(), self.hub.status())
+        self.assertEqual(len(self._published()), 1)
+        health = self._health()
+        self.assertEqual(health['bad_reads'], 2)
+        self.assertEqual(health['ok_reads'], 2)
+
+    def test_other_protocol_version_blocks_data(self) -> None:
+        self._tick(self.hub.info(protocol=2), self.hub.status())
+        self.assertEqual(self._published(), [])
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertIs(health['protocol_ok'], False)
+        errors = [call.args[0] for call in self.node.get_logger().error.call_args_list]
+        self.assertTrue(any('protocol 2' in text for text in errors))
+
+    def test_lost_frames_show_up_in_health(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(uptime_ms=1000))
+        self.hub.skip(4)
+        self._tick(self.hub.status(uptime_ms=2000))
+        self.assertEqual(self._health()['frames_lost'], 4)
+
+    def test_device_errors_degrade_health_and_are_logged_on_change(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=m.ERR_TEMP_MUX))
+        self._tick(self.hub.status(uptime_ms=6000, errors=m.ERR_TEMP_MUX))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['temp_mux'])
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        self.assertEqual(len([text for text in warnings if 'temp_mux' in text]), 1)
+
+        self._tick(self.hub.status(uptime_ms=7000, errors=0))
+        self.assertEqual(self._health()['status'], STATUS_HEALTHY)
+
+    def test_adc_without_reference_is_reported_with_what_to_do(self) -> None:
+        # Модуль YD-RP2040 без перемычки VREF (прошивка 3.1): напряжений нет, плата говорит почему.
+        self._tick(self.hub.info(version=(3, 1, 0)), self.hub.status(errors=m.ERR_ADC_REFERENCE))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['adc_reference'])
+        self.assertEqual(self._published()[-1]['errors'], ['adc_reference'])
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        self.assertTrue(any('adc_reference' in text and 'VREF jumper' in text for text in warnings))
+
+    def test_error_bit_newer_than_this_bridge_is_not_lost(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=1 << 12))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['bit12'])
+
+    def test_link_noise_alone_keeps_health_green(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=m.ERR_RX_ERRORS | m.ERR_TX_DROPPED))
+        self.assertEqual(self._health()['status'], STATUS_HEALTHY)
+
+    def test_health_unknown_then_healthy_then_stale(self) -> None:
+        self.assertEqual(self._health()['status'], STATUS_UNKNOWN)
+        self._tick(self.hub.info(), self.hub.status())
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_HEALTHY)
+        self.assertEqual(health['published'], 1)
+        self.assertIs(health['stub_mode'], True)   # узел создан без порта, порт подложен
+        self.assertIs(health['port_open'], True)
+        self.assertLess(health['data_age_s'], 1.0)
+
+        self.clock.now += DATA_TIMEOUT + 0.5
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertGreater(health['data_age_s'], DATA_TIMEOUT)
+
+    def test_device_logs_reach_the_node_log(self) -> None:
+        self._tick(
+            b'robot_sensor_hub 3.0.0, protocol 1.\r\n\x00',
+            self.hub.log(2, 'host silent: fans back to automatic'),
+            self.hub.log(1, 'simulation OFF'),
+            self.hub.ack(m.Cmd.SET_TOF, 3, m.AckStatus.UNAVAILABLE),
+        )
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        infos = [call.args[0] for call in self.node.get_logger().info.call_args_list]
+        self.assertTrue(any('fans back to automatic' in text for text in warnings))
+        self.assertTrue(any('rejected command 0x87' in text for text in warnings))
+        self.assertTrue(any('simulation OFF' in text for text in infos))
+        self.assertTrue(any('robot_sensor_hub 3.0.0' in text for text in infos))
+        self.assertEqual(self.node._session.pending_logs, [])
+
+    def test_lost_port_is_closed_and_the_bridge_waits_for_the_board(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        broken = _BrokenPort()
+        self.node._uart = broken
+        for _ in range(MAX_PORT_FAILURES - 1):
+            self.node._read_sensors()
+        self.assertIs(self.node._uart, broken, 'до порога порт ещё держим: сбой мог быть разовым')
+        self.node._read_sensors()   # порог: узел не завершается, а закрывает порт и ждёт плату
+        self.assertIsNone(self.node._uart)
+        self.assertTrue(broken.closed)
+        errors = [call.args[0] for call in self.node.get_logger().error.call_args_list]
+        self.assertEqual(len([text for text in errors if 'is gone' in text]), 1)
+
+        with patch.object(bridge_module, '_open_uart', return_value=None):   # платы всё ещё нет
+            health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertIs(health['port_open'], False)
+        self.node._read_sensors()   # без порта такт чтения ничего не делает
+        self.assertEqual(len(self._published()), 1)
+
+    def test_board_that_comes_back_is_picked_up_with_a_fresh_exchange(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.node._uart = _BrokenPort()
+        for _ in range(MAX_PORT_FAILURES):
             self.node._read_sensors()
 
-        self.assertEqual(len(self.sensor_pub.published), 3)
-        seqs = [json.loads(m.data)['seq'] for m in self.sensor_pub.published]
-        self.assertEqual(seqs, [10, 11, 12])
-        # Last-seen seq tracks correctly.
-        self.assertEqual(self.node._last_seq, 12)
-        # No errors.
-        self.assertEqual(self.node._bad_reads, 0)
-        self.assertEqual(self.node._ok_reads, 3)
-        # Subsequent ticks with empty UART are no-ops.
-        self.assertEqual(len(self.sensor_pub.published), 3)
+        returned = _FakePort()
+        with patch.object(bridge_module, '_open_uart', return_value=returned) as opener:
+            health = self._health()   # порт открывается заново на такте здоровья
+        opener.assert_called_once_with('/dev/ttyAMA0', 115200)
+        self.assertIs(self.node._uart, returned)
+        self.assertIs(health['port_open'], True)
+        self.assertEqual(health['status'], STATUS_UNKNOWN, 'новая плата ещё ничего не прислала')
+        self.assertIsNone(health['fw'])
 
-    # ---------------------------------------------------------------- spec 4
-    def test_multiple_sensor_types_in_one_message(self) -> None:
-        """Spec 4: one JSON frame with imu + lidar + bumper stays intact."""
-        frame = json.dumps({
-            'seq': 42,
-            'imu': {'ax': 0.0, 'ay': 0.0, 'az': 9.81},
-            'lidar': {'ranges': [0.5, 1.2, 3.4]},
-            'bumper': {'left': False, 'right': False, 'front': True},
-            'battery': {'voltage': 12.4, 'pct': 78},
-        })
-        self.node._uart = _FakeUART([frame])
+        self.port = returned
+        self._tick()
+        self.assertEqual(
+            command_types(returned.take_written()), [m.Cmd.GET_INFO],
+            'обмен начат заново: мост снова просит плату представиться',
+        )
+        board = FakeHub()
+        self._tick(board.info(), board.status())
+        self.assertEqual([snapshot['seq'] for snapshot in self._published()], [1, 2])
+        self.assertEqual(self._health()['status'], STATUS_HEALTHY)
 
-        self.node._read_sensors()
+    # ------------------------------------------- плата называет себя в журнале
+    def _identity_lines(self) -> List[str]:
+        infos = [call.args[0] for call in self.node.get_logger().info.call_args_list]
+        return [text for text in infos if text.startswith('sensor hub: firmware')]
 
-        self.assertEqual(len(self.sensor_pub.published), 1)
-        msg = self.sensor_pub.published[0]
-        published = json.loads(msg.data)
-        self.assertEqual(published['imu']['az'], 9.81)
-        self.assertEqual(published['lidar']['ranges'], [0.5, 1.2, 3.4])
-        self.assertTrue(published['bumper']['front'])
-        self.assertEqual(published['battery']['pct'], 78)
-        self.assertEqual(published['seq'], 42)
+    def test_board_identity_is_logged_once_not_on_every_info(self) -> None:
+        # Плата повторяет Info раз в 10 с. Робот, 13.12.2026: одна и та же строка 6 раз в минуту, 8600 в сутки.
+        for _ in range(3):
+            self._tick(self.hub.info(version=(3, 1, 0)), self.hub.status())
+        self.assertEqual(len(self._identity_lines()), 1)
+        self.assertIn('firmware 3.1.0', self._identity_lines()[0])
 
-    # ---------------------------------------------------------------- spec 5
-    def test_garbage_data_skipped_not_crashed(self) -> None:
-        """Spec 5: garbage UART frames are skipped, not crash the loop."""
-        cases: List[Any] = [
-            b'not-json-at-all',           # invalid JSON
-            b'\xff\xfe\xfd garbage',      # bytes that fail UTF-8 decode path
-            b'[1,2,3]',                    # JSON but not a dict
-            b'"a string, not an object"',  # JSON string, not a dict
-        ]
-        self.node._uart = _FakeUART(cases)
+        self._tick(self.hub.info(version=(3, 2, 0)))   # прошивку сменили, порт не терялся
+        self._tick(self.hub.info(version=(3, 2, 0)))
+        self.assertEqual(len(self._identity_lines()), 2)
+        self.assertIn('firmware 3.2.0', self._identity_lines()[1])
 
-        # Bridge must NOT raise across all the bad frames.
-        for _ in range(len(cases) + 2):  # two extra empty-read ticks
-            try:
-                self.node._read_sensors()
-            except Exception as exc:
-                self.fail(f'_read_sensors raised on garbage data: {exc!r}')
-
-        # Nothing was published (every frame was rejected).
-        self.assertEqual(len(self.sensor_pub.published), 0)
-        self.assertEqual(self.node._ok_reads, 0)
-        self.assertEqual(self.node._published, 0)
-        # All four frames were rejected (one bad_read per line decoded).
-        self.assertGreaterEqual(self.node._bad_reads, 1)
-        # Logger.warn is the method used inside the bridge.
-        self.assertTrue(self.node.get_logger().warn.called)
-
-    # ---------------------------------------------------------------- bonus
-    def test_uart_exception_counted_as_bad_read(self) -> None:
-        """A UART read exception increments bad_reads without crashing."""
-        self.node._uart = _FailureUART()
-        try:
+    def test_board_identity_is_logged_again_after_the_port_comes_back(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.node._uart = _BrokenPort()
+        for _ in range(MAX_PORT_FAILURES):
             self.node._read_sensors()
-        except Exception as exc:
-            self.fail(
-                f'_read_sensors must not propagate UART exceptions: {exc!r}'
-            )
+        returned = _FakePort()
+        with patch.object(bridge_module, '_open_uart', return_value=returned):
+            self._health()
+        self.port = returned
+        board = FakeHub()
+        self._tick(board.info(), board.status())
+        self.assertEqual(
+            len(self._identity_lines()), 2, 'та же плата после возврата порта называет себя заново',
+        )
 
-        self.assertEqual(self.node._bad_reads, 1)
-        self.assertEqual(self.node._ok_reads, 0)
-        self.assertEqual(len(self.sensor_pub.published), 0)
+    def test_wrong_protocol_is_reported_once_not_on_every_info(self) -> None:
+        for _ in range(3):
+            self._tick(self.hub.info(protocol=m.PROTOCOL_VERSION + 1), self.hub.status())
+        errors = [call.args[0] for call in self.node.get_logger().error.call_args_list]
+        self.assertEqual(len([text for text in errors if 'speaks protocol' in text]), 1)
+        self.assertEqual(self._published(), [], 'данные чужого протокола по-прежнему не публикуются')
 
-    def test_stub_mode_when_uart_missing(self) -> None:
-        """No UART present → bridge stays inert, status=UNKNOWN."""
-        self.node._uart = None  # stub mode
-        self.node._read_sensors()
-
-        self.assertEqual(len(self.sensor_pub.published), 0)
-        self.assertEqual(self.node._ok_reads, 0)
-        self.assertEqual(self.node._bad_reads, 0)
-        # /perception/health receives the startup snapshot exactly once.
-        self.assertEqual(len(self.health_pub.published), 1)
-        snapshot = json.loads(self.health_pub.published[0].data)
-        self.assertEqual(snapshot['status'], STATUS_UNKNOWN)
-        self.assertTrue(snapshot['stub_mode'])
-
-    def test_stub_mode_registers_no_timers_and_publishes_one_health_snapshot(
-        self,
-    ) -> None:
-        """Stub mode avoids timers and emits one UNKNOWN snapshot."""
-        self.assertIsNone(self.node._sensor_timer)
-        self.assertIsNone(self.node._health_timer)
-        self.assertEqual(len(self.health_pub.published), 1)
-        snapshot = json.loads(self.health_pub.published[0].data)
-        self.assertEqual(snapshot['status'], STATUS_UNKNOWN)
-        self.assertTrue(snapshot['stub_mode'])
-        self.assertTrue(self.node.get_logger().warn.called)
-
-    def test_non_monotonic_seq_warns_but_publishes(self) -> None:
-        """Stale seq frames are flagged but do not halt publishing."""
-        self.node._uart = _FakeUART([
-            json.dumps({'seq': 5}),
-            json.dumps({'seq': 4}),   # older than the previous
-        ])
-
-        self.node._read_sensors()
-        self.node._read_sensors()
-
-        # Both frames still published — monotonic check is observability,
-        # not a hard gate.
-        self.assertEqual(len(self.sensor_pub.published), 2)
-        # Logger.warn is the call name used inside the bridge.
-        self.assertTrue(self.node.get_logger().warn.called)
-
-    def test_health_degraded_when_mostly_bad(self) -> None:
-        """More bad reads than good → /perception/health reports DEGRADED."""
-        self.node._uart = _FakeUART([b'garbage'])
-        self.node._read_sensors()
-        self.node._read_sensors()
-        self.node._publish_health()
-
-        snapshot = json.loads(self.health_pub.published[-1].data)
-        self.assertEqual(snapshot['status'], STATUS_DEGRADED)
-
-    def test_timer_callbacks_registered_with_correct_periods(self) -> None:
-        """Bridge schedules both timers with the configured periods."""
-        with patch(
-            'rob_box_perception.perception_bridge._open_uart',
-            return_value=_FakeUART(),
-        ):
+    def test_named_port_without_a_board_makes_the_bridge_wait_not_stub(self) -> None:
+        with patch.dict(os.environ, {'SENSOR_UART_PORT': '/dev/sensor_hub'}), \
+                patch.object(bridge_module, '_open_uart', return_value=None):
             node = PerceptionBridge()
         try:
-            sensor_timer, health_timer = node._sensor_timer, node._health_timer
-            self.assertAlmostEqual(sensor_timer.period, SENSOR_READ_PERIOD)
-            self.assertAlmostEqual(health_timer.period, HEALTH_PERIOD)
-            # Each timer's stored callback is the corresponding method.
-            self.assertEqual(sensor_timer.callback.__name__, '_read_sensors')
-            self.assertEqual(health_timer.callback.__name__, '_publish_health')
+            self.assertFalse(node._stub_mode)
+            self.assertIsNone(node._uart)
+            self.assertEqual(
+                sorted(timer.period for timer in node._timers),
+                sorted([SENSOR_READ_PERIOD, HEALTH_PERIOD]),
+            )
+            with patch.object(bridge_module, '_open_uart', return_value=None) as opener:
+                node._publish_health()
+                node._publish_health()
+            self.assertEqual(opener.call_count, 2, 'порт пробуют открыть на каждом такте здоровья')
+            waiting = json.loads(node._health_pub.published[-1].data)
+            self.assertEqual(waiting['status'], STATUS_UNKNOWN)
+            self.assertIs(waiting['stub_mode'], False)
+            self.assertIs(waiting['port_open'], False)
+
+            port = _FakePort()
+            with patch.object(bridge_module, '_open_uart', return_value=port):
+                node._publish_health()
+            self.assertIs(node._uart, port)
+            board = FakeHub()
+            port.push(board.info() + board.status())
+            node._read_sensors()
+            self.assertEqual(len(node._sensor_pub.published), 1)
+            infos = [call.args[0] for call in node.get_logger().info.call_args_list]
+            self.assertTrue(any('/dev/sensor_hub opened' in text for text in infos))
+        finally:
+            node.destroy_node()
+        self.assertTrue(port.closed)
+
+    def test_single_port_failure_is_forgiven(self) -> None:
+        self.node._uart = _BrokenPort()
+        self.node._read_sensors()
+        self.node._uart = self.port
+        self._tick(self.hub.info(), self.hub.status())
+        self.assertEqual(self.node._port_failures, 0)
+        self.assertEqual(len(self._published()), 1)
+
+    # ---------------------------------------------- заглушка и обвязка
+    def test_stub_mode_when_uart_missing(self) -> None:
+        node = PerceptionBridge()
+        try:
+            self.assertTrue(node._stub_mode)
+            self.assertIsNone(node._uart)
+            node._read_sensors()   # без порта чтение ничего не делает
+            self.assertEqual(node._sensor_pub.published, [])
+        finally:
+            node.destroy_node()
+
+    def test_stub_mode_registers_no_timers_and_publishes_one_health_snapshot(self) -> None:
+        node = PerceptionBridge()
+        try:
+            self.assertEqual(node._timers, [])
+            self.assertEqual(len(node._health_pub.published), 1)
+            health = json.loads(node._health_pub.published[0].data)
+            self.assertEqual(health['status'], STATUS_UNKNOWN)
+            self.assertIs(health['stub_mode'], True)
+            self.assertIs(health['port_open'], False)
+            with patch.object(bridge_module, '_open_uart') as opener:
+                node._publish_health()
+            opener.assert_not_called()   # порт не назван: заглушка плату не ищет
         finally:
             node.destroy_node()
 
     def test_hardware_mode_registers_both_timers(self) -> None:
-        """Hardware mode keeps the sensor and health timer scheduling."""
-        fake_uart = _FakeUART()
-        with patch(
-            'rob_box_perception.perception_bridge._open_uart',
-            return_value=fake_uart,
-        ):
+        port = _FakePort()
+        with patch.object(bridge_module, '_open_uart', return_value=port):
             node = PerceptionBridge()
         try:
             self.assertFalse(node._stub_mode)
-            self.assertAlmostEqual(
-                node._sensor_timer.period, SENSOR_READ_PERIOD
+            self.assertEqual(
+                sorted(timer.period for timer in node._timers),
+                sorted([SENSOR_READ_PERIOD, HEALTH_PERIOD]),
             )
-            self.assertAlmostEqual(node._health_timer.period, HEALTH_PERIOD)
-            self.assertEqual(len(node._health_pub.published), 0)
+            callbacks = {timer.period: timer.callback for timer in node._timers}
+            self.assertEqual(callbacks[SENSOR_READ_PERIOD], node._read_sensors)
+            self.assertEqual(callbacks[HEALTH_PERIOD], node._publish_health)
         finally:
             node.destroy_node()
+        self.assertTrue(port.closed)
 
     def test_publishers_wired_to_correct_topics(self) -> None:
-        """Publishers are bound to the spec'd topic names."""
         self.assertEqual(self.node._sensor_pub.topic, '/sensors/data')
         self.assertEqual(self.node._health_pub.topic, '/perception/health')
 
-    def test_destroy_node_cancels_timers_and_closes_uart(self) -> None:
-        """Lifecycle: destroy_node cancels timers and closes the UART."""
-        fake = _FakeUART([json.dumps({'seq': 1})])
-        with patch(
-            'rob_box_perception.perception_bridge._open_uart',
-            return_value=fake,
-        ):
-            node = PerceptionBridge()
-        try:
-            # Drive a single read so the bridge touches the UART.
-            node._read_sensors()
-        finally:
-            node.destroy_node()
-
-        self.assertTrue(fake.closed)
-        node._sensor_timer.cancel.assert_called()
-        node._health_timer.cancel.assert_called()
-
     def test_env_overrides_uart_path(self) -> None:
-        """SENSOR_UART_PORT / SENSOR_UART_BAUD env vars are honored."""
-        # Construct a fresh node with non-default env values.
-        os.environ['SENSOR_UART_PORT'] = '/dev/ttyUSB_FAKE'
-        os.environ['SENSOR_UART_BAUD'] = '57600'
-        try:
-            node = PerceptionBridge()
-        finally:
-            os.environ.pop('SENSOR_UART_PORT', None)
-            os.environ.pop('SENSOR_UART_BAUD', None)
+        opened = {}
 
-        # Either we successfully opened the fake path (unlikely on a
-        # container) or we fell back to stub mode — both honour the env
-        # override for logging purposes. The portable assertion: the
-        # startup log records the requested port.
-        log_calls = [str(c) for c in node.get_logger().info.call_args_list]
-        joined = ' '.join(log_calls)
-        self.assertIn('/dev/ttyUSB_FAKE', joined)
-        self.assertIn('57600', joined)
+        def fake_open(port: str, baud: int) -> None:
+            opened['port'] = port
+            opened['baud'] = baud
+            return None
+
+        environment = {'SENSOR_UART_PORT': '/dev/sensor_hub', 'SENSOR_UART_BAUD': '57600'}
+        with patch.dict(os.environ, environment), \
+                patch.object(bridge_module, '_open_uart', side_effect=fake_open):
+            node = PerceptionBridge()
         node.destroy_node()
+        self.assertEqual(opened, {'port': '/dev/sensor_hub', 'baud': 57600})
 
 
 if __name__ == '__main__':

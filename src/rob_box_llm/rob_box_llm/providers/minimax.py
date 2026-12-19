@@ -84,6 +84,7 @@ _log = logging.getLogger(__name__)
 _MINIMAX_VISION_MODELS: frozenset[str] = frozenset({
     "minimax-m3",
     "minimax-m3.1-flash",
+    "minimax-m4",  # проба 16.12.2026 (vector3, ключ робота): 3 из 3 картинок описаны верно
 })
 
 #: Substrings of legacy vision-model names (``MiniMax-M2-vision`` & co.).
@@ -96,7 +97,18 @@ _MINIMAX_VISION_NAME_TOKENS: tuple[str, ...] = (
 #: ``requires adaptive thinking; thinking.type="disabled" ... is not allowed``
 #: (live 20.10, ``MiniMax-M3.1-Flash``). Such a model gets a thinking DEPTH
 #: (``reasoning_effort``) instead of ``thinking: disabled``.
-_ALWAYS_THINKING_MODELS: frozenset[str] = frozenset({"minimax-m3.1-flash"})
+_ALWAYS_THINKING_MODELS: frozenset[str] = frozenset({
+    "minimax-m3.1-flash",
+    # 16.12.2026: 400 «model "MiniMax-M4" requires adaptive thinking; thinking.type="disabled" ... (2013)»
+    "minimax-m4",
+})
+
+#: Тяжёлая модель для мест, где скорость не важна (решение владельца 16.12.2026: «использовать тяжёлые для мест, где
+#: не важна так сильно скорость»): фоновый план диджей-сета, клички лиц. Голос и его запасной путь остаются на
+#: ``MiniMaxProvider.DEFAULT_MODEL``. Проба 16.12 (``scripts/research/minimax_model_compat_probe.py``, по 5 повторов,
+#: минимальная глубина): простой ход 1,89 с против 1,55 у M3, ход с тулом 3,26 против 1,24, первый тул в потоке
+#: 2,79 против 0,80, ``tool_choice=none`` не соблюдает; тяжёлый запрос с думанием 82 с против 40.
+HEAVY_MODEL: str = "MiniMax-M4"
 
 #: Models that really stop thinking on ``thinking.type=disabled``. Probe
 #: 22.10 (``scripts/research/minimax_tool_choice_probe.py``, 80 requests per
@@ -500,6 +512,7 @@ class MiniMaxProvider(_OpenAICompatibleProvider):
 
 
 __all__ = [
+    "HEAVY_MODEL",
     "MiniMaxProvider",
     "MINIMAX_MAX_IMAGE_BYTES",
     "LOWEST_REASONING_EFFORT",

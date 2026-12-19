@@ -187,7 +187,11 @@ pis:
               extensions: [<.py|.ts|.json|.html|.xacro|.urdf|CMakeLists.txt|package.xml|.msg>, ...]
         build_args: {<KEY>: <VALUE>, ...}   # статические build-args сверх APT_PROXY/BASE_IMAGE/*_HASH/*_SHA
         pre_build: <имя именованного хука | не указано>    # см. §2.5 — не всё декларативно
+        sources: [<путь от корня репозитория>, ...]        # не указано — деплой образ с чекаутом не сверяет;
+                                                            # указано — см. ниже (#5286), требует image_versions
 ```
+
+`sources` (добавлено 10.12.2026, #5286) — пути, из которых собирается образ. Сборка поле не читает. Его читает деплой: `scripts/ci/check_image_sources.py` до первого ssh сверяет, что эти пути в коммите образа (пин `<тег>-<коммит>`) и в выкатываемом чекауте совпадают содержимым, иначе останавливает деплой. Заведено для сервиса, у которого половина поведения в образе, а половина в томах из чекаута: у nav2 дерево поведения монтируется, а узлы дерева зашиты в образ.
 
 Поля выведены построчной сверкой с реальным кодом (не придуманы заранее): `dockerfile`/`build_context`/`base` — 1:1 с одноимёнными input'ами композит-экшена `l-build-service` (`action.yml:32-46`); `tag.ros_distro` — единственное различие в формуле тега между 18 сервисами (`${name}-${ROS_DISTRO}-${tag}`) и одним (`${name}-${tag}`, `L-Build Vision Pi Services.yml:364-365`); `image_versions` — точное соответствие присутствию/отсутствию сервиса в `tag_and_push`+`verify_in_registry`+`sed` (§1.2-1.4); `submodule_sha`/`source_hash` — прямое соответствие полям `compute-submodule-sha` и `SOURCE_HASH`/`URDF_FILES_HASH` build-arg, которые сегодня считаются вручную в pre-step каждого job'а (например `L-Build Vision Pi Services.yml:203-223` для voice-assistant, `L-Build Main Pi Services.yml:94-104` для robot-state-publisher).
 

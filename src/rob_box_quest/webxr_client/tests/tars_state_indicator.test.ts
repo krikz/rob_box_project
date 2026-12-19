@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   formatTarsStatePresentation,
   normalizeTarsStage,
-  parseTarsStateEvent
+  parseTarsStateEvent,
+  tarsIdleNote
 } from "../src/ui/tars_state_indicator";
 
 describe("tars_state_indicator — парсинг и маппинг", () => {
@@ -62,5 +63,22 @@ describe("tars_state_indicator — парсинг и маппинг", () => {
       label: "IDLE",
       color: "#8b98a5"
     });
+  });
+});
+
+describe("tars_state idle: почему закончен ход (16.12, ход ТАРС без слов)", () => {
+  it("reason читается из события; пустой и не строка — поля нет", () => {
+    expect(
+      parseTarsStateEvent({ type: "tars_state", stage: "idle", request_id: "r", reason: "no_speech", ts_ms: 5 })
+    ).toEqual({ stage: "idle", requestId: "r", text: undefined, reason: "no_speech", tsMs: 5 });
+    expect(parseTarsStateEvent({ type: "tars_state", stage: "idle", reason: "" })).not.toHaveProperty("reason");
+    expect(parseTarsStateEvent({ type: "tars_state", stage: "idle", reason: 3 })).not.toHaveProperty("reason");
+  });
+
+  it("ход без реплики в шлем — строка на ТАРС 1; обычный конец и другие стадии — нет", () => {
+    expect(tarsIdleNote({ stage: "idle", reason: "no_speech", tsMs: 0 })).toBe("ТАРС не ответил словами");
+    expect(tarsIdleNote({ stage: "idle", reason: "done", tsMs: 0 })).toBeNull();
+    expect(tarsIdleNote({ stage: "idle", tsMs: 0 })).toBeNull();
+    expect(tarsIdleNote({ stage: "thinking", reason: "no_speech", tsMs: 0 })).toBeNull();
   });
 });

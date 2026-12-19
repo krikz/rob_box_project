@@ -15,11 +15,18 @@ docker/build-manifest.yaml.
 
     load_manifest(path)             -> dict, распарсенный и провалидированный
     services_for_pi(manifest, pi)   -> {имя_сервиса: описание}
+    for_platform(manifest, services, platform) -> сервисы, которые собираются под платформу:
+                                        под платформу робота — без `site_only` (#5848)
     topo_layers(services)           -> [[уровень0], [уровень1], ...] — алгоритм
                                         Кана; уровни = волны сборки
+    dependents_of(services, name)   -> [имя, ...] — кто строится поверх сервиса
+                                        (прямо и по цепочке), в порядке сборки
+    subset_layers(services, only)   -> волны сборки части сервисов Pi (#5511)
     wave_entries(services, ctx)     -> [[элемент matrix, ...], ...] по волнам
     max_wave_count(manifest)        -> сколько wave-job'ов нужно workflow
     image_versions_map(services)    -> {ИМЯ_ПЕРЕМЕННОЙ: имя_сервиса}
+    services_with_sources(manifest) -> [(pi, сервис, ИМЯ_ПЕРЕМЕННОЙ, [пути])] —
+                                        чьи образы деплой сверяет с чекаутом (#5286)
     build_context(manifest, ...)    -> BuildContext (префиксы реестров,
                                         ros_distro, apt_proxy, docker_tag)
     matrix_entry(name, svc, ...)    -> один элемент matrix: полностью
@@ -33,6 +40,8 @@ CLI:
     gen_build_matrix.py --pi sound --mode waves --docker-tag dev
     gen_build_matrix.py --pi vision --mode tags [--format shell --docker-tag dev]
     gen_build_matrix.py --pi vision --mode services [--format shell]
+    gen_build_matrix.py --pi sound --mode dependents --service voice-assistant [--format shell]
+    gen_build_matrix.py --pi sound --mode waves --docker-tag dev --only "voice-assistant supervisor"
     gen_build_matrix.py --mode base
     gen_build_matrix.py --mode msgs
 
@@ -160,6 +169,21 @@ def _validate_services(pi_name: str, services: dict[str, Any]) -> None:
                 f"or false)"
             )
 
+        _validate_sources(pi_name, name, svc)
+
+        # site_only (#5848, ADR-0178 Э3): образ нужен только площадке (консоль quest под linux/amd64),
+        # сборка робота его не собирает и не пишет в .image-versions.*.
+        site_only = svc.get("site_only", False)
+        if not isinstance(site_only, bool):
+            raise ManifestError(
+                f"pis.{pi_name}.services.{name}: site_only={site_only!r} — ожидалось true или false"
+            )
+        if site_only and svc.get("image_versions", False) is not False:
+            raise ManifestError(
+                f"pis.{pi_name}.services.{name}: site_only и image_versions={svc['image_versions']!r} — "
+                f"сборка робота этот образ не собирает, пин в .image-versions.* устареет"
+            )
+
         # Зависимость только внутри своего Pi (ADR-0159 PR-3): "L: Build All
         # Services" собирает Pi ПАРАЛЛЕЛЬНО, порядок между Pi не задан — ребро
         # в чужой Pi означало бы сборку FROM старого образа (гонка 09.09.2026,
@@ -170,6 +194,56 @@ def _validate_services(pi_name: str, services: dict[str, Any]) -> None:
                     f"pis.{pi_name}.services.{name}: depends_on references unknown "
                     f"service {dep!r} (зависимость обязана быть в pis.{pi_name})"
                 )
+            if not site_only and services[dep].get("site_only", False):
+                raise ManifestError(
+                    f"pis.{pi_name}.services.{name}: depends_on {dep!r} — образ только площадки "
+                    f"(site_only), сборка робота его не собирает"
+                )
+
+
+def _validate_sources(pi_name: str, name: str, svc: dict[str, Any]) -> None:
+    """Поле `sources` (#5286): пути репозитория, из которых собирается образ.
+
+    Деплой сверяет их в коммите образа и в выкатываемом чекауте
+    (scripts/ci/check_image_sources.py). Коммит образа берётся из пина
+    .image-versions.*, поэтому без image_versions сверять не с чем. Существование
+    путей на диске здесь не проверяется: загрузка манифеста диск не читает.
+    """
+    if "sources" not in svc:
+        return
+    where = f"pis.{pi_name}.services.{name}"
+    sources = svc["sources"]
+    if not isinstance(sources, list) or not sources:
+        raise ManifestError(
+            f"{where}: sources={sources!r} — ожидался непустой список путей"
+        )
+    for path in sources:
+        if not isinstance(path, str) or not path.strip():
+            raise ManifestError(
+                f"{where}: sources содержит {path!r} — ожидался путь от корня репозитория"
+            )
+        parts = path.split("/")
+        if (
+            path != path.strip()
+            or "\\" in path
+            or path.startswith("/")
+            or path.endswith("/")
+        ):
+            raise ManifestError(
+                f"{where}: sources содержит {path!r} — путь от корня репозитория через '/', "
+                f"без пробелов по краям и без '/' в начале и в конце"
+            )
+        if any(part in ("", ".", "..") for part in parts):
+            raise ManifestError(
+                f"{where}: sources содержит {path!r} — без '.', '..' и пустых частей"
+            )
+    if len(set(sources)) != len(sources):
+        raise ManifestError(f"{where}: sources содержит повторы: {sources!r}")
+    if svc.get("image_versions", False) is False:
+        raise ManifestError(
+            f"{where}: sources задан, а image_versions: false — коммит образа берётся из пина "
+            f".image-versions.*, без него сверять не с чем"
+        )
 
 
 # --- выборка сервисов -----------------------------------------------------
@@ -184,6 +258,22 @@ def services_for_pi(manifest: dict[str, Any], pi: str) -> dict[str, Any]:
             f"manifest has no pis.{pi} (known: {sorted(manifest.get('pis', {}))})"
         ) from exc
     return dict((pi_data or {}).get("services") or {})
+
+
+def for_platform(
+    manifest: dict[str, Any], services: dict[str, Any], platform: str | None
+) -> dict[str, Any]:
+    """Сервисы, которые собираются под платформу `platform`.
+
+    Под платформу робота (`defaults.platform`, или `platform` не задана) — все, кроме `site_only`:
+    образ консоли quest нужен только площадке (ADR-0178 Э3, #5848), сборка робота тратила на него
+    ~5 мин (17.12.2026: 287 с, самый долгий шаг Sound). Под другую платформу (сборка площадки
+    `build_site_image.py`, локальная проба `build.py --platform linux/amd64`) — все, как раньше.
+    """
+    default = (manifest.get("defaults") or {}).get("platform")
+    if platform and platform != default:
+        return dict(services)
+    return {name: svc for name, svc in services.items() if not svc.get("site_only", False)}
 
 
 def topo_layers(services: dict[str, Any]) -> list[list[str]]:
@@ -216,6 +306,59 @@ def topo_layers(services: dict[str, Any]) -> list[list[str]]:
     return layers
 
 
+def dependents_of(services: dict[str, Any], name: str) -> list[str]:
+    """Сервисы, которые строятся поверх `name`: прямо и по цепочке depends_on.
+
+    Порядок — порядок сборки (волны `topo_layers`). Пример Sound Pi:
+    `voice-base` → [`voice-assistant`, `supervisor`], `supervisor` → [].
+
+    Потребитель — "L: Build Single Service" (#5511). Одиночная сборка базы
+    без зависимых оставляла их на старой базе: десять сборок `voice-assistant`
+    подряд 11–12.12.2026, а `supervisor` (FROM voice-assistant) ехал на робота
+    с ядром диалога на пять версий старше.
+    """
+    if name not in services:
+        raise ManifestError(f"unknown service {name!r} (known: {sorted(services)})")
+    found: set[str] = set()
+    frontier = {name}
+    while frontier:
+        frontier = {
+            other
+            for other, svc in services.items()
+            if other not in found and frontier & set(svc.get("depends_on") or [])
+        }
+        found |= frontier
+    return [n for layer in topo_layers(services) for n in layer if n in found]
+
+
+def subset_layers(services: dict[str, Any], only: list[str]) -> list[list[str]]:
+    """Волны сборки части сервисов Pi (`--only`).
+
+    Список обязан быть замкнут по зависимым: вместе с сервисом собираются все,
+    кто строится поверх него. Иначе зависимый образ останется на старой базе —
+    это и есть дефект #5511, поэтому такой список — ManifestError, а не сборка.
+    Зависимости ВНЕ списка считаются собранными: их образы уже лежат в реестре.
+    Пустые волны не выдаются (пустую matrix GitHub не принимает).
+    """
+    unknown = sorted(n for n in only if n not in services)
+    if unknown:
+        raise ManifestError(f"--only: unknown services {unknown} (known: {sorted(services)})")
+    wanted = set(only)
+    for name in sorted(wanted):
+        left_behind = [dep for dep in dependents_of(services, name) if dep not in wanted]
+        if left_behind:
+            raise ManifestError(
+                f"--only: {name} собирается без зависимых {left_behind} — они останутся "
+                f"на старой базе; добавьте их в список"
+            )
+    reduced = {
+        name: {"depends_on": [d for d in (services[name].get("depends_on") or []) if d in wanted]}
+        for name in services
+        if name in wanted
+    }
+    return topo_layers(reduced)
+
+
 def image_versions_map(services: dict[str, Any]) -> dict[str, str]:
     """{ИМЯ_ПЕРЕМЕННОЙ: имя_сервиса} для сервисов с image_versions != false.
 
@@ -228,6 +371,23 @@ def image_versions_map(services: dict[str, Any]) -> dict[str, str]:
         iv = svc.get("image_versions", False)
         if iv is not False:
             out[str(iv)] = name
+    return out
+
+
+def services_with_sources(
+    manifest: dict[str, Any]
+) -> list[tuple[str, str, str, list[str]]]:
+    """[(pi, сервис, ИМЯ_ПЕРЕМЕННОЙ, [пути])] для сервисов с полем `sources` (#5286).
+
+    Порядок — как в манифесте. Потребитель — scripts/ci/check_image_sources.py.
+    """
+    out: list[tuple[str, str, str, list[str]]] = []
+    for pi_name, pi_data in manifest["pis"].items():
+        for name, svc in ((pi_data or {}).get("services") or {}).items():
+            if "sources" in svc:
+                out.append(
+                    (pi_name, name, str(svc["image_versions"]), list(svc["sources"]))
+                )
     return out
 
 
@@ -250,6 +410,24 @@ class BuildContext(NamedTuple):
     apt_proxy: str  # http://host.docker.internal:3142
     docker_tag: str  # needs.prepare.outputs.docker_tag (dev|test|latest|local)
     msgs_image: str = ""  # msgs_image_ref(): общий образ ROS-сообщений
+    arch_suffix: str = ""  # arch_suffix(): "" для платформы робота, "-amd64" для linux/amd64
+
+
+def arch_suffix(manifest: dict[str, Any], platform: str | None) -> str:
+    """Хвост тегов для платформы сборки: "" — платформа робота, иначе `-<arch>`.
+
+    Платформа робота — `defaults.platform` манифеста (linux/arm64). Её образы лежат
+    в реестре под тегами без хвоста, и деплой робота читает именно их. Та же цель,
+    собранная под другую платформу (#5573: `quest` под linux/amd64 для площадки),
+    получает хвост у КАЖДОГО тега и у каждой ссылки на нашу базу: иначе сборка
+    положила бы образ под имя образа робота и перезаписала его.
+    """
+    default = (manifest.get("defaults") or {}).get("platform")
+    if not platform or platform == default:
+        return ""
+    if not re.fullmatch(r"linux/[a-z0-9]+", platform):
+        raise ManifestError(f"--platform {platform!r}: нужен вид linux/<arch>, например linux/amd64")
+    return "-" + platform.split("/", 1)[1]
 
 
 def build_context(
@@ -260,6 +438,7 @@ def build_context(
     local_prefix: str | None = None,
     ros_distro: str | None = None,
     repo_root: str | Path = REPO_ROOT,
+    platform: str | None = None,
 ) -> BuildContext:
     """Собирает BuildContext из defaults манифеста, с переопределением из CLI.
 
@@ -273,6 +452,7 @@ def build_context(
     registry = defaults.get("registry") or {}
     local = local_prefix or registry["local"]
     distro = ros_distro or defaults["ros_distro"]
+    suffix = arch_suffix(manifest, platform)
     return BuildContext(
         image_prefix=image_prefix or registry["ghcr"],
         local_prefix=local,
@@ -281,8 +461,9 @@ def build_context(
         apt_proxy=defaults["apt_proxy"],
         docker_tag=docker_tag,
         msgs_image=msgs_image_ref(
-            manifest, local_prefix=local, ros_distro=distro, repo_root=repo_root
+            manifest, local_prefix=local, ros_distro=distro, repo_root=repo_root, suffix=suffix
         ),
+        arch_suffix=suffix,
     )
 
 
@@ -295,10 +476,10 @@ def build_context(
 # прогонами без правок .msg — по нему сборка и решает, нужна ли она.
 
 
-def _msgs_base_image(manifest: dict[str, Any], ros_distro: str) -> str:
+def _msgs_base_image(manifest: dict[str, Any], ros_distro: str, suffix: str = "") -> str:
     defaults = manifest.get("defaults") or {}
     family = manifest["msgs_image"]["base"]["family"]
-    return f"{defaults['base_registry']}:{family}-{ros_distro}"
+    return f"{defaults['base_registry']}:{family}-{ros_distro}{suffix}"
 
 
 def msgs_image_ref(
@@ -307,8 +488,12 @@ def msgs_image_ref(
     local_prefix: str,
     ros_distro: str,
     repo_root: str | Path = REPO_ROOT,
+    suffix: str = "",
 ) -> str:
     """`<local_prefix>:msgs-<ros_distro>-<хэш12>`; "" — секции msgs_image нет.
+
+    `suffix` — хвост платформы (`arch_suffix`): он входит и в ссылку на базу, и в
+    сам тег. Для платформы робота хвост пуст, и тег тот же, что был до #5573.
 
     Хэш sha256 — по ссылке на базу, Dockerfile и всем файлам src/<пакет>:
     относительный путь + содержимое, CRLF → LF (чекаут на Windows и в CI
@@ -329,11 +514,11 @@ def msgs_image_ref(
             for f in pkg_dir.rglob("*")
             if f.is_file() and "__pycache__" not in f.parts
         ]
-    digest = hashlib.sha256(_msgs_base_image(manifest, ros_distro).encode() + b"\0")
+    digest = hashlib.sha256(_msgs_base_image(manifest, ros_distro, suffix).encode() + b"\0")
     for rel, f in sorted((f.relative_to(root).as_posix(), f) for f in files):
         digest.update(rel.encode() + b"\0")
         digest.update(f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
-    return f"{local_prefix}:msgs-{ros_distro}-{digest.hexdigest()[:12]}"
+    return f"{local_prefix}:msgs-{ros_distro}-{digest.hexdigest()[:12]}{suffix}"
 
 
 def msgs_image_entry(manifest: dict[str, Any], ctx: BuildContext) -> dict[str, str]:
@@ -343,7 +528,7 @@ def msgs_image_entry(manifest: dict[str, Any], ctx: BuildContext) -> dict[str, s
     if not section:
         raise ManifestError("manifest has no msgs_image")
     build_args = [
-        f"BASE_IMAGE={_msgs_base_image(manifest, ctx.ros_distro)}",
+        f"BASE_IMAGE={_msgs_base_image(manifest, ctx.ros_distro, ctx.arch_suffix)}",
         f"APT_PROXY={ctx.apt_proxy}",
     ]
     return {
@@ -368,8 +553,8 @@ def tag_basename(name: str, svc: dict[str, Any], ctx: BuildContext) -> str:
     "tag naming is inconsistent" в коде workflow).
     """
     if (svc.get("tag") or {}).get("ros_distro", True):
-        return f"{name}-{ctx.ros_distro}-{ctx.docker_tag}"
-    return f"{name}-{ctx.docker_tag}"
+        return f"{name}-{ctx.ros_distro}-{ctx.docker_tag}{ctx.arch_suffix}"
+    return f"{name}-{ctx.docker_tag}{ctx.arch_suffix}"
 
 
 def _base_image(svc: dict[str, Any], services: dict[str, Any], ctx: BuildContext):
@@ -378,7 +563,7 @@ def _base_image(svc: dict[str, Any], services: dict[str, Any], ctx: BuildContext
     if not base:
         return None
     if base.get("family"):
-        return f"{ctx.base_registry}:{base['family']}-{ctx.ros_distro}"
+        return f"{ctx.base_registry}:{base['family']}-{ctx.ros_distro}{ctx.arch_suffix}"
     dep = base["service"]
     return f"{ctx.local_prefix}:{tag_basename(dep, services[dep], ctx)}"
 
@@ -439,7 +624,9 @@ def matrix_entry(name: str, services: dict[str, Any], ctx: BuildContext) -> dict
     }
 
 
-def wave_entries(services: dict[str, Any], ctx: BuildContext) -> list[list[dict[str, str]]]:
+def wave_entries(
+    services: dict[str, Any], ctx: BuildContext, only: list[str] | None = None
+) -> list[list[dict[str, str]]]:
     """Волны сборки одного Pi: `topo_layers` → элементы matrix (ADR-0159 PR-3).
 
     Волна k — сервисы, все зависимости которых собраны в волнах < k. Единый
@@ -450,11 +637,13 @@ def wave_entries(services: dict[str, Any], ctx: BuildContext) -> list[list[dict[
     Цена против прежних именованных job'ов (план §3.3, вариант A): волна ждёт
     ВСЮ предыдущую волну, а не только свою зависимость — `voice-assistant`
     ждёт и `supercollider`, хотя наследует только `voice-base`.
+
+    `only` — собрать часть сервисов (`subset_layers`); параметры каждого
+    элемента те же, что в полной сборке: базу по `base.service` он берёт
+    из полного описания Pi.
     """
-    return [
-        [matrix_entry(name, services, ctx) for name in layer]
-        for layer in topo_layers(services)
-    ]
+    layers = subset_layers(services, only) if only else topo_layers(services)
+    return [[matrix_entry(name, services, ctx) for name in layer] for layer in layers]
 
 
 def max_wave_count(manifest: dict[str, Any]) -> int:
@@ -466,7 +655,7 @@ def max_wave_count(manifest: dict[str, Any]) -> int:
 
 
 def base_image_entries(
-    manifest: dict[str, Any], *, ros_distro: str | None = None
+    manifest: dict[str, Any], *, ros_distro: str | None = None, platform: str | None = None
 ) -> dict[str, list[dict[str, str]]]:
     """Базовые образы (секция `base_images`) — {имя: [элемент]}.
 
@@ -480,6 +669,7 @@ def base_image_entries(
     if not images:
         raise ManifestError("manifest has no base_images.images")
     distro = ros_distro or defaults["ros_distro"]
+    suffix = arch_suffix(manifest, platform)
     ghcr = section["registry"]["ghcr"]
     local = defaults["base_registry"]
     apt_proxy = defaults["apt_proxy"]
@@ -493,7 +683,7 @@ def base_image_entries(
                 raise ManifestError(
                     f"base_images.images.{name}: depends_on references unknown image {dep!r}"
                 )
-        build_args = [f"BASE_IMAGE={local}:{dep}-{distro}-latest" for dep in depends_on]
+        build_args = [f"BASE_IMAGE={local}:{dep}-{distro}-latest{suffix}" for dep in depends_on]
         build_args.append(f"APT_PROXY={apt_proxy}")
         result[name] = [
             {
@@ -502,9 +692,9 @@ def base_image_entries(
                 "build_context": img.get("build_context", context),
                 "tags": "\n".join(
                     [
-                        f"{ghcr}:{name}-{distro}-latest",
-                        f"{local}:{name}-{distro}-latest",
-                        f"{local}:{name}-{distro}",
+                        f"{ghcr}:{name}-{distro}-latest{suffix}",
+                        f"{local}:{name}-{distro}-latest{suffix}",
+                        f"{local}:{name}-{distro}{suffix}",
                     ]
                 ),
                 "build_args": "\n".join(build_args),
@@ -519,16 +709,19 @@ def base_image_entries(
 
 
 def image_versions_tags(
-    services: dict[str, Any], ctx: BuildContext
+    services: dict[str, Any], ctx: BuildContext, only: list[str] | None = None
 ) -> list[tuple[str, str]]:
     """[(ИМЯ_ПЕРЕМЕННОЙ, `<service>-<ros_distro>-<docker_tag>`), ...].
 
     Потребитель — update-image-versions (Phase 3): tag_and_push,
     verify_in_registry и sed по .image-versions.* перестают перечислять
-    сервисы руками и идут по этому списку.
+    сервисы руками и идут по этому списку. `only` — теги только собранных
+    сервисов: остальные поля .image-versions.* частичная сборка не трогает.
     """
     out = []
     for var, name in sorted(image_versions_map(services).items()):
+        if only and name not in only:
+            continue
         out.append((var, tag_basename(name, services[name], ctx)))
     return out
 
@@ -558,13 +751,14 @@ def _build_cli() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         required=True,
-        choices=["waves", "tags", "services", "base", "msgs"],
+        choices=["waves", "tags", "services", "dependents", "base", "msgs"],
         help=(
             "waves — [[элемент, ...], ...] по волнам сборки Pi: волна k — "
             "strategy.matrix.include wave-job'а k; "
             "tags — {ИМЯ_ПЕРЕМЕННОЙ: имя_сервиса} для .image-versions.* "
             "(с --format shell — строки `ПЕРЕМЕННАЯ <tag>`); "
             "services — все сервисы Pi (для сводки в summary-job'е); "
+            "dependents — кто строится поверх --service (#5511); "
             "base — {имя: [элемент]} базовых образов (секция base_images, "
             "--pi не нужен); "
             "msgs — элемент сборки общего образа ROS-сообщений (секция "
@@ -602,7 +796,30 @@ def _build_cli() -> argparse.ArgumentParser:
         help=(
             "json (по умолчанию) — JSON в одну строку для fromJSON(); "
             "shell — построчный текст для `while read` в bash-шагах "
-            "(режимы tags и services)"
+            "(режимы tags, services и dependents)"
+        ),
+    )
+    parser.add_argument(
+        "--only",
+        default="",
+        help=(
+            "Собрать часть сервисов Pi: имена через пробел или запятую (режимы "
+            "waves, tags, services). Список обязан включать всех, кто строится "
+            "поверх названных сервисов. Пусто — все сервисы Pi."
+        ),
+    )
+    parser.add_argument(
+        "--service",
+        default=None,
+        help="Сервис для --mode dependents",
+    )
+    parser.add_argument(
+        "--platform",
+        default=None,
+        help=(
+            "Платформа сборки (linux/arm64, linux/amd64). Не равна defaults.platform "
+            "манифеста — теги и ссылки на наши базы получают хвост -<arch> (#5573). "
+            "Не задана или равна — теги робота, без хвоста."
         ),
     )
     return parser
@@ -616,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
         repo_root = Path(args.manifest).resolve().parents[1]
         if args.mode == "base":
             # Базовые образы не привязаны к Pi и не несут docker_tag.
-            bases = base_image_entries(manifest, ros_distro=args.ros_distro)
+            bases = base_image_entries(manifest, ros_distro=args.ros_distro, platform=args.platform)
             print(json.dumps(bases, ensure_ascii=False))
             return 0
         if args.mode == "msgs":
@@ -627,12 +844,27 @@ def main(argv: list[str] | None = None) -> int:
                 local_prefix=args.local_prefix,
                 ros_distro=args.ros_distro,
                 repo_root=repo_root,
+                platform=args.platform,
             )
             print(json.dumps(msgs_image_entry(manifest, ctx), ensure_ascii=False))
             return 0
         if not args.pi:
             raise ManifestError(f"--mode {args.mode} requires --pi")
-        services = services_for_pi(manifest, args.pi)
+        services = for_platform(manifest, services_for_pi(manifest, args.pi), args.platform)
+        only = [name for name in re.split(r"[\s,]+", args.only) if name]
+
+        if args.mode == "dependents":
+            if not args.service:
+                raise ManifestError("--mode dependents requires --service")
+            if only:
+                raise ManifestError("--mode dependents не принимает --only")
+            names = dependents_of(services, args.service)
+            print(" ".join(names) if args.format == "shell" else json.dumps(names))
+            return 0
+        if only:
+            # Проверка списка одна на все режимы: tags и services не должны
+            # принять список, который waves отклонит.
+            subset_layers(services, only)
 
         needs_tag = args.mode == "waves" or (
             args.mode == "tags" and args.format == "shell"
@@ -648,17 +880,22 @@ def main(argv: list[str] | None = None) -> int:
                 local_prefix=args.local_prefix,
                 ros_distro=args.ros_distro,
                 repo_root=repo_root,
+                platform=args.platform,
             )
 
         if args.mode == "waves":
-            result: Any = wave_entries(services, ctx)
+            result: Any = wave_entries(services, ctx, only)
         elif args.mode == "services":
-            result = sorted(services)
+            result = sorted(only) if only else sorted(services)
         else:  # tags
             result = (
-                image_versions_tags(services, ctx)
+                image_versions_tags(services, ctx, only)
                 if args.format == "shell"
-                else image_versions_map(services)
+                else {
+                    var: name
+                    for var, name in image_versions_map(services).items()
+                    if not only or name in only
+                }
             )
     except (ManifestError, KeyError) as exc:
         print(f"::error::gen_build_matrix: {exc}", file=sys.stderr)

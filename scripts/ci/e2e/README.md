@@ -2,7 +2,8 @@
 
 Скрипты, вызываемые GitHub Actions workflow'ами проекта (`L: E2E Voice Test`,
 `L: Deploy and Verify`, build-воркфлоу) или девопс-операциями вручную. Копии
-этих файлов на build host (10.1.1.249) появляются либо через `scp` из шага
+этих файлов на build host (katana, `192.168.2.122`; в тексте ниже — «249», по прежнему адресу
+`10.1.1.249`) появляются либо через `scp` из шага
 workflow, либо через ручной `rsync`/`scp` от дежурного инженера.
 
 Помечено:
@@ -24,13 +25,17 @@ workflow, либо через ручной `rsync`/`scp` от дежурного
 Запуск:
 
 ```bash
-ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh \
+ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh \
   --text "Робот, привет как дела" --voice anton --retries 3 --react-window 40
 
-ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json
+ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json
 ```
 
-Env: `ROBOT_HOST`, `SSHPASS`; ключи TTS — по выбранному провайдеру (см. ниже).
+Env: `ROBOT_HOST`, `ROBOT_SSH_PORT`, `SSHPASS`; ключи TTS — по выбранному провайдеру (см. ниже).
+Адрес Sound Pi: без `ROBOT_HOST` харнесс идёт на `192.168.2.121` порт `2222` — это проброс на роутере
+робота, так katana видит плату после переезда сетей (#4375, #5411). Внутри сети робота задайте
+`ROBOT_HOST=10.1.1.22`; порт без `ROBOT_SSH_PORT` тогда 22. Workflow передаёт оба значения сам
+(шаг «E2E hosts»: `ROBBOX_SOUND_HOST` и `ROBBOX_SOUND_SSH_PORT` из окружения раннера).
 Подробности — `docs/design/E2E_TESTING_DESIGN_v2.md` §A.10.
 
 #### Выбор TTS-провайдера (`--tts-provider`)
@@ -49,7 +54,7 @@ Env: `ROBOT_HOST`, `SSHPASS`; ключи TTS — по выбранному пр�
 
 ```bash
 # прибить провайдера явно (никакой подмены — упадёт именно на нём)
-ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json \
+ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json \
   --tts-provider silero
 ```
 
@@ -136,12 +141,11 @@ test_issue_1429_no_recording_wav_dupe.py`.
 отладки редких регрессий, если атомарный харнесс споткнётся. **НЕ запускай
 напрямую на 249 без понимания рисков (ложные PASS).**
 
-### `ensure_voice_file.sh` — 🟡 deprecated
+### `ensure_voice_file.sh` — удалён 10.12.2026 (#5411)
 
-Старый way обеспечения voice-файла: три фолбэка (repo → build host →
-генерация Yandex TTS на роботе через `v3/rpc`-стиль). **Не нужен атомарному
-харнессу**: `e2e_voice_test.sh` синтезирует команду на лету сам. Оставлен
-для legacy-сценариев, которые ещё пользуются `voice_file` input.
+Старый способ получить voice-файл: репозиторий → сборочная машина → синтез Yandex TTS на роботе.
+Ни один workflow его не звал: `e2e_voice_test.sh` синтезирует команду на лету сам. Скрипт ходил по ssh
+на прежний адрес сборочной машины в сети робота, которого после переезда (#4375) нет.
 
 ### `e2e_timing.py` — 🟢 активный, телеметрия
 
@@ -169,7 +173,7 @@ test_issue_1429_no_recording_wav_dupe.py`.
 Запуск:
 
 ```bash
-ssh ros2@10.1.1.249 "export YANDEX_API_KEY=\$(cat /tmp/yandex_key.txt); \
+ssh ros2@192.168.2.122 "export YANDEX_API_KEY=\$(cat /tmp/yandex_key.txt); \
   python3 /tmp/yts.py 'Робот, привет меня зовут Саша' anton /tmp/cmd.wav"
 ```
 
@@ -189,7 +193,7 @@ workspace чистит кэш, дальше `docker compose up -d` подним�
 свежими. **Вызывается девопсом вручную**, не из workflow.
 
 ```bash
-ssh ros2@10.1.1.249 'bash /tmp/restart_runners.sh'
+ssh ros2@192.168.2.122 'bash /tmp/restart_runners.sh'
 ```
 
 Контекст возникновения: round-42 e2e упал на «no free space», см.
@@ -200,7 +204,7 @@ issue #1084 (фикс в работе devops-карточкой t_db72f69f).
 - **Синхронизация на 249:** workflow делает `sshpass scp` нужного скрипта в
   начале каждого прогона (`/tmp/<script>`) — поэтому изменения в этой папке
   попадают на build host **автоматически**, без ручных правок.
-- **legacy-файлы (e2e_remote.sh, ensure_voice_file.sh)** на 249 можно
+- **legacy-файл `e2e_remote.sh`** на сборочной машине можно
   держать как резерв для дебага; основной поток идёт через атомарный
   харнесс.
 

@@ -19,11 +19,15 @@
 # Необязательные:
 #   HIL_GUARD_SOUND    on | off — звук и голос proximity-guard в HIL (off)
 #   HIL_RTABMAP_MODE   mapping | localization   (mapping)
+#   HIL_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D к проставке в URDF робота, градусы (0; hil.sh — из hil.conf)
 
 services:
   robot-state-publisher:
     environment:
       - USE_SIM_TIME=true
+      # Добавочный наклон камеры OAK-D к проставке, градусы (#5790): тот же, что у камеры сима на песочнице (hil.sh
+      # передаёт HIL_CAMERA_TILT_UP_DEG и туда, и сюда) - TF робота base_link → камера совпадает с кадром сима.
+      - CAMERA_TILT_UP_DEG=${HIL_CAMERA_TILT_UP_DEG:-0}
 
   twist-mux:
     environment:

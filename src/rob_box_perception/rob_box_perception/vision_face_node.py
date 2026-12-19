@@ -51,8 +51,10 @@ Touchpoints:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
+from rob_box_perception.face_quality import log_samples
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.vision_face_loader import make_face_loader
 from rob_box_perception.vision_hailo_loader import HEFLoader
 from rob_box_perception.vision_hailo_node import VisionHailoNode
@@ -160,6 +162,36 @@ def _align_dead_warning(
     )
 
 
+def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]], log_stats_calls: int) -> Optional[str]:
+    """Текст предупреждения «в записи с именем смешаны разные лица», если пора его печатать (issue #5803).
+
+    ``mixed`` — ``FaceStore.stats()['mixed_named']``: ``(person_id, имя, сходство двух самых непохожих групп
+    векторов, векторов)``, худшая запись первой (``face_store.mixed_named``). Запись с именем, в которой не один
+    человек, называет этим именем посторонних; разброс поз одного человека (профиль, запрокинутая голова) сюда не
+    попадает - по нему 14-15.12.2026 ложно помечались «Михаил» и «Виктор».
+
+    Троттлинг — как у :func:`_align_dead_warning`: первая сводка и затем каждые
+    :data:`ALIGN_DEAD_WARNING_PERIOD_CALLS` сводок.
+    """
+    if not mixed or log_stats_calls % ALIGN_DEAD_WARNING_PERIOD_CALLS != 1:
+        return None
+    named = '; '.join(
+        f'«{name}» ({str(person_id)[:8]}) - две группы векторов похожи друг на друга на {between:.2f} при {count} векторах'
+        for person_id, name, between, count in mixed
+    )
+    return (
+        f'[лицо] галерея: в записи с именем, похоже, смешаны разные лица: {named}. Такая запись называет этим '
+        'именем посторонних. Проверить по снимкам встреч; сброс векторов (имя и снимок остаются): '
+        'scripts/maintenance/face_store_admin.py reset-gallery <person_id> (issue #5803).'
+    )
+
+
+def _warn(logger: Any, warning: Optional[str]) -> None:
+    """Напечатать предупреждение, если оно есть (ветвление здесь, а не в методе ноды)."""
+    if warning:
+        logger.warning(warning)
+
+
 class RecognizingFaceLoader(HEFLoader):
     """Декоратор детектора: bbox'ы от RetinaFace + имена от ArcFace.
 
@@ -181,13 +213,9 @@ class RecognizingFaceLoader(HEFLoader):
 
     def infer(self, frame_id: str, image: Any) -> List[Dict[str, Any]]:
         detections = self._inner.infer(frame_id=frame_id, image=image)
-        if not detections:
-            # Пустая комната — треки всё равно надо состарить, иначе
-            # ушедший человек останется «живым» и следующая Встреча
-            # не поднимется.
-            self._recognizer.process([], image)
-            return detections
-        return self._recognizer.process(detections, image)
+        # Пустая комната — треки всё равно надо состарить, иначе ушедший человек останется «живым» и следующая
+        # Встреча не поднимется. Узнавание возвращает и готовые маркеры реплик о перемене (#6101) — и в пустом кадре.
+        return self._recognizer.process(list(detections or []), image)
 
     @property
     def recognizer(self) -> Any:
@@ -230,6 +258,15 @@ class VisionFaceNode(VisionHailoNode):
         if self._recognizer is not None:
             self._subscribe_speaker_result()
             self._people_srv = self._serve_people()
+            # Имена знакомых темой: ядро сверяет имена find_person/approach_person до плана (доска 18.12 01:58Z).
+            from rob_box_perception import people_names_topic
+
+            self._people_names = people_names_topic.attach(self, self._face_store.people)
+            # Дела человека от ядра диалога (/perception/face/deed) → файл дел записи → материал клички (отжиг,
+            # слово владельца 18.12.2026: кличка «по смыслу взаимодействия — что говорит, что делает»).
+            from rob_box_perception import face_deeds
+
+            self._deed_sub = face_deeds.attach(self, self._namer.on_deed)
             self._stats_timer = self.create_timer(
                 STATS_LOG_PERIOD_SEC, self._log_stats
             )
@@ -375,6 +412,7 @@ class VisionFaceNode(VisionHailoNode):
         )
         embedder = ArcFaceEmbedder(hef_path=arcface_hef)
         namer = self._build_namer(store, min_face_px)
+        self._namer = namer
 
         recognizer = FaceRecognizer(
             embedder=embedder,
@@ -415,7 +453,7 @@ class VisionFaceNode(VisionHailoNode):
         from rob_box_perception.face_epithet import FaceEpithetNamer
         from rob_box_perception.vision_llm import budget_from_env, describer_from_env
 
-        describer, note = describer_from_env(os.environ)
+        describer, note = describer_from_env(os.environ, on_usage=self.get_logger().info)  # расход каждого вызова
         budget = budget_from_env(os.environ)
         self.get_logger().info(
             f'[лицо] клички: режим={store.epithet_policy}, {note}, '
@@ -481,7 +519,7 @@ class VisionFaceNode(VisionHailoNode):
             return
         # ADR-0150 PR-2: типизированный SpeakerResult. Любое служебное событие
         # (registered/register_error/renamed/merged) - не сигнал присутствия
-        # (тот же контракт, что у dialogue_node/voice_adapter). Не считаем его
+        # (тот же контракт, что у dialog_node/voice_adapter). Не считаем его
         # как «голос не опознан» - это отдельный, третий случай. EVENT_MATCH == 0.
         if int(getattr(msg, 'event', 0)) != 0:
             return
@@ -625,6 +663,9 @@ class VisionFaceNode(VisionHailoNode):
                 stats.get('embed_skipped_budget', 0),
             )
         )
+        # Третья строка - что ворота качества ИЗМЕРИЛИ за период сводки (последний годный кроп и последний
+        # отброшенный по каждой причине): счётчик «blurry=8» не говорит, какой была резкость и при какой яркости.
+        log_samples(self.get_logger(), stats.get('crop_samples', {}), STATS_LOG_PERIOD_SEC)
         warning = _align_dead_warning(
             stats.get('align_used_total', 0),
             stats.get('align_fallback_total', 0),
@@ -632,6 +673,7 @@ class VisionFaceNode(VisionHailoNode):
         )
         if warning:
             self.get_logger().warning(warning)
+        _warn(self.get_logger(), _mixed_gallery_warning(store.get('mixed_named', ()), self._log_stats_calls))
 
 
 def main(args: Optional[List[str]] = None) -> None:
@@ -646,7 +688,7 @@ def main(args: Optional[List[str]] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

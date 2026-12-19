@@ -99,6 +99,7 @@ The `L: Build Single Service` workflow allows you to build just one Docker image
 robot-state-publisher    (robot_state_publisher)
 rtabmap
 twist-mux               (twist_mux)
+teleop                  (один образ для teleop, proximity-guard, followpath-watchdog)
 micro-ros-agent         (micro_ros_agent)
 ros2-control            (ros2_control)
 nav2
@@ -117,7 +118,7 @@ apriltag
 vision-hailo            (vision_hailo)
 ```
 
-### Sound Pi Services (ADR-0159; `telegram-bot` и `quest` — с волны 2, PR-7)
+### Sound Pi Services (ADR-0159; `telegram-bot` — с волны 2, PR-7)
 
 ```
 voice-base              (voice_base)
@@ -125,12 +126,15 @@ voice-assistant         (voice_assistant)
 supercollider
 supervisor
 telegram-bot            (telegram_bot)
-quest
 ```
 
-> `quest` and `supervisor` build the same way `L: Build Pi Services`
-> does (job `build-quest` / `build-supervisor`) — same Dockerfile, same
-> `SOURCE_HASH` cache-busting inputs, same `quest-`/`supervisor-` image tag
+> `quest` is not in this list since 2026-12-17: it is an image for the site only
+> (`site_only` in `docker/build-manifest.yaml`, #5848). The robot builds do not build it.
+> Build it for `linux/amd64` with `L: Build Site Image` (`scripts/ci/build_site_image.py`).
+>
+> `supervisor` builds the same way `L: Build Pi Services`
+> does (job `build-supervisor`) — same Dockerfile, same
+> `SOURCE_HASH` cache-busting inputs, same `supervisor-` image tag
 > component name. Keep this list in sync with the `service` choice options
 > in `.github/workflows/L-Build Single Service.yml` whenever a Vision Pi
 > service is added there — this doc has drifted before (this file didn't
@@ -293,6 +297,33 @@ Some services depend on base images. If a build fails with missing base image:
 **Example:** Building `oak-d` requires `depthai` base image:
 1. First build: `base` → `depthai`
 2. Then build: `vision` → `oak-d`
+
+### Services built on top of another service (#5511)
+
+Some service images are built `FROM` another service image. The edges are the `depends_on` fields in
+`docker/build-manifest.yaml`. Today there is one chain: `voice-base` → `voice-assistant` → `supervisor`.
+
+When you build a service that has dependents, the workflow also builds every service on top of it:
+
+- `voice-assistant` builds `voice-assistant` and `supervisor`.
+- `voice-base` builds `voice-base`, `voice-assistant` and `supervisor`.
+
+The job `build-with-dependents` does this through "L: Build Pi Services" (input `only`). The builds run in waves.
+All image tags go to `.image-versions.*` in one commit, for example
+`ci: supervisor, voice-assistant SHA tags → dev-<sha>`. If one build fails, no tag is written.
+
+Rules:
+
+1. Start the run from the branch that you build. `--ref <branch>` and `branch=<branch>` must be the same.
+   If they are different, the run stops in the job `prepare`.
+2. Do not build `supervisor` by hand after `voice-assistant`. The run has already built it.
+3. A service without dependents (for example `supervisor` or `nav2`) builds alone, as before.
+4. `push_to_registry=false` does not keep such a build local. The moving tags (`<service>-humble-<docker_tag>`)
+   still go to the local registry, because the next wave builds `FROM` them. The run skips only the SHA tags and
+   `.image-versions.*`.
+
+Before 12.12.2026 a single build of `voice-assistant` left `supervisor` on the old base image: the robot ran the
+supervisor with a dialog core five versions older than the voice stack (#5511).
 
 ### Checking Build Results
 

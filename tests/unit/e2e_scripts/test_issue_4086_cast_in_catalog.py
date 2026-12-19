@@ -20,9 +20,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 ROOT = Path(__file__).resolve().parents[3]
 E2E_LIB = ROOT / "scripts" / "ci" / "e2e" / "e2e_voice_lib.sh"
-REGISTRY = ROOT / "src" / "rob_box_dialog_host" / "rob_box_dialog_host" / "tts_voice_registry.py"  # ADR-0167 Ш1г-1
+#: ADR-0167 Ш1г-1; каталог робота - пакет ядра по пину (#4932), без пакета - копия в чекауте.
+REGISTRY = core_source("src/rob_box_dialog_host/rob_box_dialog_host/tts_voice_registry.py")
 
 #: Каст #3992 (docs/dialog/role_voices_biometrics_2026-10-26.md) и запасной женский голос #4038.
 CAST = {

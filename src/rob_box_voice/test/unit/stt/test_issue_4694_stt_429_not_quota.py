@@ -25,7 +25,7 @@ from rob_box_voice.stt_fallback import (
     is_permanent_failure,
     select_recognition,
 )
-from rob_box_voice.stt_providers.minimax_provider import (
+from rob_box_llm.stt_providers.minimax_provider import (
     MiniMaxSTTAuthError,
     MiniMaxSTTQuotaError,
     MiniMaxSTTRateLimitError,

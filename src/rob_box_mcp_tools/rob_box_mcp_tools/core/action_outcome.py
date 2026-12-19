@@ -10,8 +10,10 @@
 интерфейса ROS 2 и не меняются), чтобы тесты шли без ``rclpy``.
 """
 
+import math
+import os
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 from rob_box_dialog import knowledge as kn
 
@@ -35,10 +37,18 @@ NAV_SERVER_UNAVAILABLE = "server_unavailable"
 NAV_UNKNOWN_STATUS = "unknown_status"
 #: Nav2 ответил успехом, но поза на карте за поездку потеряла опору (#4495, ``core.localization_check``).
 NAV_LOCALIZATION_LOST = "localization_lost"
+#: Поездку снял сторож локализации (#5379): ``/odom`` или поза узла карты молчали дольше порога, цель отменена
+#: (``rob_box_nav_common.localization_guard_status``). Вид исхода — контракт с ядром диалога (``kn.NAV_FAILURE_OUTCOMES``,
+#: ядро 0.7.85): пока пин ядра его не знает, тул отдаёт прежнее ``canceled`` (:func:`guard_outcome_supported`).
+NAV_LOCALIZATION_GUARD = "localization_guard"
 #: twist_mux глушит cmd_vel (priority 10): /joystick_lock или /teleop_lock = True (залипший замок, timeout 0.0).
 NAV_LOCK_HELD = "lock_held"
 #: Замка ещё не видели: «свободно» и «занято» одинаково не доказаны (#4694, #3789).
 NAV_LOCK_UNKNOWN = "lock_unknown"
+#: Цель сняла следующая цель Nav2 (#5632): вторая команда поверх поездки или цель с карты мостика. Nav2 Humble
+#: завершает прежнюю цель статусом ABORTED, но это не отказ: робот едет, только в другое место. Значение - контракт с
+#: ядром диалога (``kn.NAV_PREEMPTED``, ядро о таком исходе молчит).
+NAV_PREEMPTED = kn.NAV_PREEMPTED
 
 # Виды исхода вызова сервиса.
 SVC_OK = "ok"
@@ -89,7 +99,26 @@ _NAV_FAILURES = {
         "Не вижу замок twist_mux: нет сообщения /joystick_lock или /teleop_lock",
         "Не вижу замок, не поеду",
     ),
+    NAV_PREEMPTED: (
+        "Цель снята следующей целью навигации (preempted)",
+        "Прежняя цель снята: еду по новой команде",
+    ),
 }
+
+
+def guard_outcome_supported() -> bool:
+    """Знает ли пин ядра вид исхода :data:`NAV_LOCALIZATION_GUARD` (фраза «Не доехал до точки …: потерял, где нахожусь
+    на карте, — стою.»). Не знает — тул говорит ``canceled``, как до #5379: вид без фразы ядро не скажет, а таблица
+    тула и список ядра обязаны совпадать (``test_issue_4344_nav_result_phrase``). Порядок выпусков ядра и монорепо
+    поэтому не важен."""
+    return NAV_LOCALIZATION_GUARD in kn.NAV_FAILURE_OUTCOMES
+
+
+if guard_outcome_supported():
+    _NAV_FAILURES[NAV_LOCALIZATION_GUARD] = (
+        "Цель снял сторож локализации: /odom или поза узла карты молчат (#5379)",
+        "Не доехал: потерял, где нахожусь на карте, — стою",
+    )
 
 
 def nav_outcome(kind: str, status: Optional[int] = None) -> Outcome:
@@ -125,6 +154,73 @@ def arrival_kind(elapsed_s: float, start_distance_m: Optional[float] = None) -> 
     if start_distance_m is not None and start_distance_m <= NAV_XY_TOLERANCE_M:
         return kn.NAV_ALREADY_THERE
     return kn.NAV_ARRIVED
+
+
+#: #5741: успех Nav2 опровергает его же обратная связь - свежая и с остатком пути больше допуска цели с запасом.
+#: Свежая - пришла не раньше чем за ``NAV_FEEDBACK_FRESH_S`` до результата (Nav2 шлёт её с частотой дерева навигации,
+#: ``bt_loop_duration`` 10 мс); старше - не свидетель, успеху верим, как раньше. Запас ``NAV_ARRIVAL_SLACK_M``: за время
+#: свежести робот под Nav2 проезжает не больше 0.4 м (``velocity_smoother.max_velocity`` 0.2 м/с).
+NAV_FEEDBACK_FRESH_S = 2.0
+NAV_ARRIVAL_SLACK_M = 1.0
+
+
+def arrival_refuted(remaining_m: Optional[float], feedback_age_s: Optional[float]) -> bool:
+    """Опровергает ли обратная связь Nav2 его же успех (#5741).
+
+    Nav2 Humble закрывает цель как SUCCEEDED, когда её ``follow_path`` отменили извне: узел дерева поведения на
+    «отменено» отвечает успехом (``BtActionNode::on_cancelled``). Стенд 14.12.2026: ответ «Уже стою на точке вахта»
+    через 0.055 с, робот в 12 м от точки; обратная связь за эту цель - 41.4 м пути (наибольший остаток, последний
+    тогда не записывался).
+
+    ``remaining_m`` - остаток пути из последней обратной связи (``distance_remaining``), ``feedback_age_s`` - сколько
+    секунд прошло от неё до результата. Обратной связи не было (``None``) - верим Nav2: так отвечает робот, который
+    уже стоит на точке (#4344). Мерило - остаток пути, а не время в дороге: отмена посреди поездки приходит через
+    минуты после старта, а объезд, который Nav2 строил и бросил, делает «путь в начале» длиннее пройденного.
+    """
+    if remaining_m is None or feedback_age_s is None:
+        return False
+    if feedback_age_s > NAV_FEEDBACK_FRESH_S:
+        return False
+    return remaining_m > NAV_XY_TOLERANCE_M + NAV_ARRIVAL_SLACK_M
+
+
+#: Срок поездки к точке (#5632): не константа, а от длины пути. До #5632 тул ждал 120 с и отменял цель - на этаже
+#: 58 м робот вставал посреди коридора в 35 м от точки. Темп с запасом: по этажу с разворотами и дверями выходило
+#: 0.12-0.16 м/с (49 м за 366 с), то же правило у стенда этажа (``rob_box_sim.building_run.goal_timeout_s``).
+TRIP_BASE_DEADLINE_S = 120.0
+TRIP_PACE_MPS = 0.10
+TRIP_PACE_MARGIN_S = 15.0
+#: Потолок срока задаёт ядро диалога (``kn.TRIP_TOOL_CEILING_S``): его транспорт ждёт тул потолок + запас. Эта
+#: переменная окружения важнее константы ядра - для стенда и проб; в штатном compose её нет.
+TRIP_CEILING_ENV = "TRIP_TOOL_CEILING_S"
+
+
+def _positive(value: Any) -> Optional[float]:
+    """Положительное конечное число из числа или строки; остальное - ``None``."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0.0 else None
+
+
+def trip_ceiling_s(environ: Optional[Mapping[str, str]] = None) -> float:
+    """Потолок срока поездки: переменная :data:`TRIP_CEILING_ENV` с положительным числом, иначе
+    ``kn.TRIP_TOOL_CEILING_S``."""
+    source = os.environ if environ is None else environ
+    from_environment = _positive(source.get(TRIP_CEILING_ENV))
+    return from_environment if from_environment is not None else float(kn.TRIP_TOOL_CEILING_S)
+
+
+def trip_deadline_s(path_m: Optional[float], ceiling_s: float) -> float:
+    """Срок поездки по длине пути: ``min(потолок, max(120 с, путь / 0.10 м/с + 15 с))``.
+
+    ``path_m`` - путь до цели по обратной связи Nav2 (:func:`start_distance`); ``None`` - её ещё не было, срок прежний.
+    """
+    path = _positive(path_m)
+    if path is None:
+        return min(ceiling_s, TRIP_BASE_DEADLINE_S)
+    return min(ceiling_s, max(TRIP_BASE_DEADLINE_S, path / TRIP_PACE_MPS + TRIP_PACE_MARGIN_S))
 
 
 def start_distance(distances: Iterable[float]) -> Optional[float]:

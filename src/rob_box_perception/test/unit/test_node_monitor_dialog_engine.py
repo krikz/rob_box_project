@@ -1,6 +1,6 @@
 """Тесты ожидаемой ноды диалога в ``NodeAvailabilityMonitor`` (issue #3865, ADR-0150 PR-8).
 
-Нода диалога одна, ``/dialog_node`` (v1 ``/dialogue_node`` удалён, #4354 A5). Без ROS: ``rclpy`` монитору нужен только для
+Нода диалога одна, ``/dialog_node`` (v1 ``/dialog_node`` удалён, #4354 A5). Без ROS: ``rclpy`` монитору нужен только для
 аннотаций.
 
 Запуск:
@@ -12,8 +12,7 @@ from __future__ import annotations
 import importlib
 import sys
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 _PKG_ROOT = Path(__file__).resolve().parents[2]
 if str(_PKG_ROOT) not in sys.path:
@@ -33,9 +32,11 @@ def _monitor():
 
 
 def _check(monitor, active):
-    out = SimpleNamespace(returncode=0, stdout='\n'.join(active), stderr='')
-    with patch.object(node_monitor.subprocess, 'run', return_value=out):
-        monitor.check_nodes()
+    """Один цикл монитора: ``active`` - полные имена нод, которые видит граф ROS."""
+    monitor.node.get_node_names_and_namespaces.return_value = [
+        (full_name.rsplit('/', 1)[1], full_name.rsplit('/', 1)[0] or '/') for full_name in active
+    ]
+    monitor.check_nodes()
 
 
 def test_dialog_node_is_the_expected_one():
@@ -50,7 +51,7 @@ def test_dialog_node_is_the_expected_one():
 
 
 def test_dialogue_node_is_not_expected_anywhere():
-    """#4354 A5: ``/dialogue_node`` (v1) удалён, монитор его не ждёт и не помнит."""
+    """#4354 A5: ``/dialog_node`` (v1) удалён, монитор его не ждёт и не помнит."""
     monitor = _monitor()
     _check(monitor, _OTHERS + ['/dialog_node'])
 

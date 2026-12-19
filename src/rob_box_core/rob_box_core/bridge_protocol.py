@@ -396,6 +396,12 @@ COMMANDS: tuple[CommandSpec, ...] = (
         description="Аварийная остановка — всегда в обход гейта floor (§5).",
     ),
     CommandSpec(
+        name="reset_emergency",
+        payload=_p({"cmd": "reset_emergency", "ts_ms": "int", "stop_id": "str"}),
+        subprotocol="any",
+        description="Снять актуальный ручной стоп кнопкой. Сервер проверяет владельца стопа или руля (#5812).",
+    ),
+    CommandSpec(
         name="voice_ptt_start",
         # АНОМАЛИЯ (voice-vr 08): _bridge_protocol_data.py не имел
         # ``client_id``. Канон до voice-vr 08 держал его в optional_fields
@@ -509,11 +515,14 @@ COMMANDS: tuple[CommandSpec, ...] = (
                                   "technical", "street", "caveman", "business",
                                   "philosopher", "lenin"],
                        "optional": True},
-            "language": {"type": "literal", "values": ["ru", "en"], "optional": True},}),
+            "language": {"type": "literal", "values": ["ru", "en"], "optional": True},
+            # Чей голос меняем (rob_box_project, слово владельца 15.12.2026): личность или ТАРС; нет поля - личность.
+            "agent": {"type": "literal", "values": ["personality", "operator"], "optional": True},}),
         subprotocol="v1",
         description=(
             "Установка voice_id (AV-27) или preset/language (AV-28 §P7). "
-            "Диспетчер по ЗНАЧЕНИЮ preset'а, см. ws_server.py:2156."
+            "Диспетчер по ЗНАЧЕНИЮ preset'а, см. ws_server.py:2156. "
+            "agent - чей голос: personality (по умолчанию) или operator (ТАРС)."
         ),
     ),
     CommandSpec(
@@ -680,6 +689,120 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "Ответ: nav_cancel_ack."
         ),
     ),
+    # --- Сводка клиента об отрисовке и связи (issues #5539, #5579) ----------
+    # То, что видно только из шлема: длительность кадров, заливки текстур
+    # посреди отрисовки, пауза таймера ping в главном потоке. Раз в десять
+    # секунд; сервер пишет строку в журнал узла и ничего не отвечает.
+    CommandSpec(
+        name="client_report",
+        payload=_p({
+            "cmd": "client_report",
+            "ts_ms": "int",
+            "window_ms": "int",
+            "xr": "bool",
+            "frames": "int",
+            "frame_p50_ms": "float",
+            "frame_p95_ms": "float",
+            "frame_max_ms": "float",
+            "long_frames": "int",
+            "stray_frames": "int",
+            "render_p50_ms": "float",
+            "render_p95_ms": "float",
+            "render_max_ms": "float",
+            "uploads": "int",
+            "late_uploads": "int",
+            "upload_bytes": "int",
+            "worst_upload_bytes": "int",
+            "ping_gap_max_ms": "float",
+            "rtt_p50_ms": "float?",
+            "rtt_max_ms": "float?",
+            "xr_rate_hz": "float?",
+            "foveation": "float?",
+            "fb_width": "int?",
+            "fb_height": "int?",
+            "heap_mb": "float?",
+            "visibility": {"type": "literal", "values": ["visible", "visible-blurred", "hidden"], "optional": True},
+            "errors": "int?",
+            "reconnects": "int?",
+            "programs": "int?",
+        }),
+        subprotocol="any",
+        description=(
+            "Сводка клиента за окно: кадры (промежуток и время отрисовки, "
+            "вызовы отрисовки вне кадра XR), заливки текстур, пауза таймера "
+            "ping, RTT, параметры сеанса XR (#5539, #5579), число ошибок "
+            "страницы за окно и входов заново с её загрузки (#5672), сколько "
+            "программ шейдеров собрано у рендерера к концу окна (#5805: число "
+            "выросло посреди сеанса — программа собиралась в кадре). Сервер "
+            "пишет её строкой в журнал узла; ответа нет, сторожей команда не "
+            "кормит."
+        ),
+    ),
+    # --- Журнал страницы клиента (issue #5672) -------------------------------
+    # «Чёрный ящик»: что делала страница в шлеме — смены состояния соединения
+    # с временем открытия сокета, ошибки, видимость сеанса XR. Клиент хранит
+    # записи в localStorage и шлёт неотправленные при входе и раз в десять
+    # секунд: записи о времени без связи и о прошлой загрузке страницы
+    # приходят со следующим сеансом.
+    CommandSpec(
+        name="client_journal",
+        payload=_p({
+            "cmd": "client_journal",
+            "ts_ms": "int",
+            "entries": "list[str]",
+        }),
+        subprotocol="any",
+        description=(
+            "Записи журнала страницы клиента, каждая — строка «время загрузка "
+            "текст» (#5672). Сервер пишет их в журнал узла строками "
+            "`quest: client_journal …`; ответа нет, сторожей команда не "
+            "кормит, роботу ничего не уходит."
+        ),
+    ),
+    # ── ADR-0135 / rob_box_project#6033 — экран «ЛИЦА»: данные у владельца лиц /perception/people (People.srv)
+    CommandSpec(
+        name="face_list",
+        payload=_p({
+            "cmd": "face_list",
+            "ts_ms": "int",
+            "filter": {"type": "literal", "values": ["today", "all", "unnamed", "candidates"], "optional": True},
+            "offset": "int?",
+        }),
+        subprotocol="any",
+        description=(
+            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию), все, без имени или "
+            "кандидаты на склейку — группы похожих лиц по всей базе (candidates, rob_box_project#6103). "
+            "offset — номер первой строки страницы (0, 30, 60…; страница — 30 строк владельца, "
+            "rob_box_project#6051). Ответ — событие face_list, когда служба ответит (или срок 8 с)."
+        ),
+    ),
+    CommandSpec(
+        name="face_photo",
+        payload=_p({
+            "cmd": "face_photo",
+            "ts_ms": "int",
+            "person_id": "str",
+        }),
+        subprotocol="any",
+        description=(
+            "Лучший снимок лица (`People.srv` OP_PHOTO) по id из face_list. Ответ — событие face_photo."
+        ),
+    ),
+    CommandSpec(
+        name="face_merge",
+        payload=_p({
+            "cmd": "face_merge",
+            "ts_ms": "int",
+            "target_id": "str",
+            "source_ids": "list[str]",
+        }),
+        subprotocol="any",
+        description=(
+            "Склеить записи лиц в одну (`People.srv` OP_MERGE, rob_box_project#6051): source_ids (id из face_list, "
+            "до 12) вливаются в target_id; имя остаётся у цели (нет — первое имя склеенных), бэкап записей — у "
+            "владельца до склейки. Оператор подтверждает на экране «ЛИЦА». Ответ — событие face_merge."
+        ),
+    ),
 )
 
 
@@ -688,14 +811,32 @@ COMMANDS: tuple[CommandSpec, ...] = (
 
 EVENTS: tuple[EventSpec, ...] = (
     EventSpec(
+        name="emergency_lock",
+        payload=_p({
+            "type": "emergency_lock",
+            "active": "bool",
+            "stop_id": "str",
+            "owner": "str",
+            "reason": "str?",
+        }),
+        description=(
+            "Ручной стоп (#5812). При каждом стопе stop_id меняется, owner — сеанс первого нажатия. "
+            "После снятия оба поля пусты. При отказе reason = stale или forbidden."
+        ),
+    ),
+    EventSpec(
         name="subscribe_ack",
         payload=_p({"type": "subscribe_ack",
             "topic": "str",
             "stream_id": "int",
             "quality": "str",
-            "kind": "str?", "max_hz": "float?",}),
+            "kind": "str?", "max_hz": "float?", "max_width": "int?",}),
         subprotocol="any",
-        description="Подтверждение SUBSCRIBE (§6). max_hz — действующий лимит частоты кадров (issue #3150); поля нет = без лимита.",
+        description=(
+            "Подтверждение SUBSCRIBE (§6). max_hz — действующий лимит частоты кадров (issue #3150); "
+            "поля нет = без лимита. max_width — действующая наибольшая ширина кадра камеры, точек "
+            "(issue #5788); поля нет = кадр идёт как есть."
+        ),
     ),
     EventSpec(
         name="subscribe_nack",
@@ -786,15 +927,86 @@ EVENTS: tuple[EventSpec, ...] = (
         description="ACK на voice_listen_start/stop (ADR-0071).",
     ),
     EventSpec(
+        name="face_list",
+        payload=_p({
+            "type": "face_list",
+            "ok": "bool",
+            "reason": "str?",
+            "filter": "str",
+            "people": "list[Record<string, unknown>]",
+            "total": "int?",
+            "shown": "int?",
+            "offset": "int?",
+            "groups": "int?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_list (ADR-0135, rob_box_project#6033). people — строки владельца лиц: id (8 hex), name, "
+            "epithet, last_encounter, last_encounter_ts, encounters, voice_linked, has_snapshot; offset — номер "
+            "первой строки страницы (#6051). У candidates (#6103) строки идут группами похожих лиц: ещё group (номер "
+            "группы с 1), similarity (наибольшее сходство лиц с другими в группе, 0…1) и same_name (тёзка в группе); "
+            "groups — сколько групп всего. ok=false — reason: причина владельца (bad_filter, exhibition_mode, …) "
+            "или консоли (unavailable, busy, timeout, call_failed)."
+        ),
+    ),
+    EventSpec(
+        name="face_photo",
+        payload=_p({
+            "type": "face_photo",
+            "ok": "bool",
+            "reason": "str?",
+            "person_id": "str",
+            "name": "str?",
+            "jpeg_b64": "str?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_photo: JPEG снимка base64 (не шире 256 px) или отказ reason (no_snapshot, "
+            "exhibition_mode, person_not_found, unavailable, busy, timeout, …)."
+        ),
+    ),
+    EventSpec(
+        name="face_merge",
+        payload=_p({
+            "type": "face_merge",
+            "ok": "bool",
+            "reason": "str?",
+            "target_id": "str",
+            "merged": "int?",
+            "name": "str?",
+            "merged_ids": "list[str]?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_merge (rob_box_project#6051): merged — сколько записей влилось в target_id, name — имя "
+            "цели после склейки, merged_ids — id влитых. ok=false — reason владельца (bad_ids, same_person, "
+            "person_not_found, ambiguous_id, merge_failed) или консоли (unavailable, busy, timeout, call_failed)."
+        ),
+    ),
+    EventSpec(
         name="voice_list",
         payload=_p({"type": "voice_list",
             "voices": "list[VoiceInfo]",
             "active_provider": "str?",
             "active_voice": "str?",
+            "operator_voice": "str?",
+            "error": "str?",
             "ts_ms": "int",}),
         subprotocol="any",
         server_emitted=True,
-        description="Список голосов в ответ на list_voices (§4.1).",
+        description=(
+            "Список голосов в ответ на list_voices (§4.1). error — списка нет "
+            "не из-за провайдера: робот его не прислал или источник пропал "
+            "(tts_unreachable, #5831); пустой список самого провайдера — "
+            "voices: [] без error. active_voice — голос личности; operator_voice — "
+            "голос ТАРС, null — свой не выбран и ТАРС говорит голосом личности."
+        ),
     ),
     EventSpec(
         name="voice_set_ack",
@@ -802,6 +1014,7 @@ EVENTS: tuple[EventSpec, ...] = (
             "voice_id": "str",
             "preset": "str",
             "language": "str",
+            "agent": {"type": "literal", "values": ["personality", "operator"], "optional": True},
             "ts_ms": "int",}),
         subprotocol="any",
         server_emitted=True,
@@ -815,6 +1028,7 @@ EVENTS: tuple[EventSpec, ...] = (
             "language": "str?",
             "reason": "str",
             "available": "list[str]?",
+            "agent": {"type": "literal", "values": ["personality", "operator"], "optional": True},
             "ts_ms": "int",}),
         subprotocol="any",
         server_emitted=True,
@@ -910,6 +1124,15 @@ EVENTS: tuple[EventSpec, ...] = (
         description="Tэта сессия больше не держит teleop_floor/voice_floor (§6, AV-19).",
     ),
     EventSpec(
+        name="arbiter_silent",
+        payload=_p({"type": "arbiter_silent",
+            "silent_ms": "int",
+            "ts_ms": "int",}),
+        subprotocol="any",
+        server_emitted=True,
+        description="Арбитр молчит дольше срока свежести: руль неизвестен до следующего STATE_UPDATE (§6, #5621).",
+    ),
+    EventSpec(
         name="admin_logs_chunk",
         payload=_p({"type": "admin_logs_chunk",
             "service": {"type": "literal", "values": ["dialog_node", "rob_box_quest", "all"]},
@@ -979,7 +1202,10 @@ EVENTS: tuple[EventSpec, ...] = (
             "Жизненный цикл nav-цели от Nav2 (#3151), broadcast всем сессиям. "
             "active — feedback NavigateToPose (≤ 2 Гц, distance_remaining). "
             "aborted{reason:nav2_timeout} — мост не дождался feedback/result "
-            "дольше 15 с (Nav2 умер) и честно оборвал цель сам."
+            "дольше 15 с (Nav2 умер) и честно оборвал цель сам. "
+            "aborted{reason:far_from_goal, distance_remaining} — Nav2 ответил "
+            "SUCCEEDED, а робот дальше 1 м от цели (#5741: так он закрывает цель, "
+            "чей follow_path отменили извне); distance_remaining — сколько до цели."
         ),
     ),
     EventSpec(
@@ -1110,6 +1336,30 @@ STREAMS: tuple[StreamSpec, ...] = (
         default_quality="low",
         description=(
             "Глобальный путь Nav2 (nav_msgs/Path, кадр map, ≤ 200 точек, ≤ 2 Гц)."
+        ),
+    ),
+    # Слои местной навигации на полу мостика (issue #5660). Обе темы Nav2 уже
+    # публикует; на мостик они идут, только пока слой смотрит хоть один клиент.
+    StreamSpec(
+        ui_name="costmap_local",
+        topic_id=0x1105,
+        kind=StreamKind.ROS_TOPIC,
+        source="/local_costmap/costmap",
+        default_quality="low",
+        description=(
+            "Локальный костмап Nav2 (окно 5×5 м, цена клетки 0…100, кадр odom "
+            "+ поза робота в нём, ≤ 1 Гц)."
+        ),
+    ),
+    StreamSpec(
+        ui_name="nav_local_path",
+        topic_id=0x1106,
+        kind=StreamKind.ROS_TOPIC,
+        source="/local_plan",
+        default_quality="low",
+        description=(
+            "Траектория контроллера Nav2 (nav_msgs/Path, кадр odom + поза робота "
+            "в нём, ≤ 60 точек, ≤ 5 Гц)."
         ),
     ),
 )

@@ -2,7 +2,7 @@
 
 Логика — в ``rob_box_dialog`` (чистый Python): ``meeting`` (приветствие по встрече лицом), ``startup`` (стартовая
 фраза), ``status_feed`` (статус LLM/вейков для ТАРС). Здесь — только ROS: подписка, таймеры, latched-паблишеры,
-речь через владельца речи (``V2Ports.say`` → ``SpeechRequest``). v1 ``dialogue_node`` берёт отсюда же
+речь через владельца речи (``V2Ports.say`` → ``SpeechRequest``). v1 ``dialog_node`` берёт отсюда же
 ``start_status_feeds`` и ``catalog_model`` — реализация одна. Функции, а не методы: ``DialogNode`` — тонкий хост.
 
 Окно ответа на приветствие (#3776) — тот же ``core.greeting_window``, что у v1: кадр ``GreetingReply`` сессии.
@@ -15,13 +15,15 @@ from typing import Any, Callable, Optional, Tuple
 
 from rob_box_core import expression_client
 from rob_box_dialog import knowledge as kn
-from rob_box_dialog.meeting import MeetingGreeter, MeetingMarker, greet_on_meeting, parse_meeting_marker
+from rob_box_dialog.meeting import LookRemark, MeetingGreeter, MeetingMarker, greet_on_meeting, parse_meeting_marker
+from rob_box_dialog.meeting import parse_look_remark, remark_on_meeting
 from rob_box_dialog.meeting import unprompted_quiet
 from rob_box_dialog.shift_log import FACE
 from rob_box_dialog.speaker_adapter import FaceSightings
 from rob_box_dialog.startup import NodeReport, Readiness, ReadinessWatch, assess, llm_usable, pick_startup_phrase
 from rob_box_dialog.status_feed import StatusFeed, describe_chain, describe_wake
 
+from . import quiet_start
 from .greeting_window import open_window
 
 _AGENT = kn.AGENTS[0]
@@ -75,8 +77,10 @@ def turn_busy(node: Any) -> bool:
 
 def subscribe_meeting(node: Any) -> bool:
     """Подписка на ``/vision/hailo/events`` — источник Встречи и журнал лиц в кадре (``FaceSightings``). Импорт
-    сообщения защищён, как в v1: без лицевых сообщений в образе диалог работает, робот просто не здоровается первым."""
-    node._meeting_greeter = MeetingGreeter()
+    сообщения защищён, как в v1: без лицевых сообщений в образе диалог работает, робот просто не здоровается первым.
+    Память «когда видели» — файл параметра ``meeting_seen_file`` (на роботе в томе ``/data``): без него каждый
+    перезапуск ``voice-assistant`` давал знакомому «Сколько лет, сколько зим»."""
+    node._meeting_greeter = MeetingGreeter(seen_file=str(node.get_parameter("meeting_seen_file").value or ""))
     node._faces = FaceSightings()
     try:
         from rob_box_perception_msgs.msg import VisionEvent  # noqa: PLC0415
@@ -99,13 +103,25 @@ def on_vision_event(node: Any, msg: Any) -> Optional[str]:
                                   attributes_json=getattr(msg, "attributes_json", "") or "",
                                   source_camera=camera)
     if marker is None:
-        return None
+        remark = parse_look_remark(getattr(msg, "event_type", "") or "", getattr(msg, "attributes_json", "") or "",
+                                   source_camera=camera)
+        return _remark(node, remark) if remark is not None else None
     node._shift.seen(marker.name if marker.is_named else None, FACE)
     try:
         return _greet(node, marker)
     except Exception as exc:  # noqa: BLE001
         node.get_logger().warning(f"⚠️ [встреча] приветствие упало: {exc!r}")
         return None
+
+
+def _may_greet(node: Any, marker: MeetingMarker) -> bool:
+    """Шов «можно ли заговорить» приветствия по встрече: при живой отметке тихого старта (#5725) — нельзя. Спрашивают
+    его, только когда приветствие положено. Человека при отказе виденным не отмечают (``greet_on_meeting``): отметка
+    погаснет — следующая встреча поздоровается."""
+    mark = quiet_start.read()
+    if mark.quiet:
+        node.get_logger().info(f"🤫 [встреча] {quiet_start.describe(mark)} — с {marker.name.strip()} не здороваюсь")
+    return not mark.quiet
 
 
 def _greet(node: Any, marker: MeetingMarker) -> Optional[str]:
@@ -121,11 +137,37 @@ def _greet(node: Any, marker: MeetingMarker) -> Optional[str]:
         note_proactive(node._engine.log, speech_id, epoch, speech_id, text)
 
     quiet = unprompted_quiet(node._session.snapshot, turn_busy(node))
-    phrase = greet_on_meeting(node._meeting_greeter, marker, idle=not quiet, allowed=lambda _m: True, speak=speak)
+    phrase = greet_on_meeting(node._meeting_greeter, marker, idle=not quiet,
+                              allowed=lambda met: _may_greet(node, met), speak=speak)
     if phrase:
         # #3776: после приветствия окно 15 с — «привет» в ответ без «робот» (кадр ждёт конца речи).
         open_window(node, marker.person_id, marker.name.strip(), str(spoken.get("speech_id") or ""), text=phrase)
         node.get_logger().info(f"🗣 [встреча] {marker.name} (person={marker.person_id[:8]}): {phrase!r}")
+    return phrase
+
+
+def _remark(node: Any, remark: LookRemark) -> Optional[str]:
+    """Реплика о перемене во внешности (rob_box_project#6101) — продолжение приветствия: только в окне после него,
+    один раз, и не поверх хода; правило — ``meeting.remark_on_meeting``. Ошибка не роняет колбэк."""
+    spoken = {}
+
+    def speak(text: str) -> None:
+        epoch = node._session.snapshot.epoch
+        speech_id = node._ports.say("", epoch, text, emotion="happy")
+        spoken["speech_id"] = speech_id
+        from rob_box_dialog.turn_log import note_proactive  # noqa: PLC0415
+
+        note_proactive(node._engine.log, speech_id, epoch, speech_id, text)
+
+    try:
+        quiet = unprompted_quiet(node._session.snapshot, turn_busy(node))
+        phrase = remark_on_meeting(node._meeting_greeter, remark, idle=not quiet,
+                                   allowed=lambda _remark: not quiet_start.read().quiet, speak=speak)
+    except Exception as exc:  # noqa: BLE001
+        node.get_logger().warning(f"⚠️ [встреча] реплика о перемене упала: {exc!r}")
+        return None
+    state = "сказал" if phrase else "молчу (нет приветствия в окне, занят или тишина)"
+    node.get_logger().info(f"🗣 [встреча] перемена у {remark.name or remark.person_id[:8]}: «{remark.remark}» — {state}")
     return phrase
 
 
@@ -216,10 +258,17 @@ class StartupGreeting:
 
 
 def arm_startup_greeting(node: Any) -> Optional[StartupGreeting]:
-    """Параметры ``startup_greeting_sec`` (0 — выключено) и ``startup_greeting_text`` (пусто — фраза по готовности)."""
+    """Параметры ``startup_greeting_sec`` (0 — выключено) и ``startup_greeting_text`` (пусто — фраза по готовности).
+    Жива отметка тихого старта (#5725) — приветствие на этот старт не взводится: ни сигналов, ни фразы."""
     delay = float(node.get_parameter("startup_greeting_sec").value or 0.0)
     if delay <= 0:
         return None
+    mark = quiet_start.read()
+    if mark.quiet:
+        node.get_logger().info(f"🤫 {quiet_start.describe(mark)} — приветствие при старте не говорю")
+        return None
+    if mark.why:
+        node.get_logger().info(f"🗣 {quiet_start.describe(mark)} — старт обычный")
     node.get_logger().info(f"🗣 Startup greeting через {delay:.0f}s (после готовности узлов, не позже "
                            f"{kn.STARTUP_READY_TIMEOUT_S:.0f}s)")
     watch = subscribe_readiness(node)

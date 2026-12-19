@@ -1,0 +1,68 @@
+#!/bin/sh
+# piboot-validate для Main Pi — когда новое ядро признаётся годным (Ubuntu 26.04, пакет piboot-try; #5369).
+#
+# На Ubuntu 26.04 загрузку Raspberry Pi ведёт пакет piboot-try. Новое ядро он кладёт в /boot/firmware/new/
+# и один раз загружает плату с него на пробу. Служба piboot-try-validate зовёт /etc/flash-kernel/piboot-validate:
+#   код 0     — ядро годится: new/ становится current/, прежнее ядро уходит в old/;
+#   код не 0  — ядро помечается bad, плата перезагружается на прежнее ядро.
+# Скрипт из пакета всегда отвечает «годится». Main Pi без CAN не едет, поэтому здесь ядро годится, только
+# если оно создало сетевую карту и обе шины CAN.
+#
+# Что проверяется: интерфейс существует. Связь не проверяется: шина без моторов и кабель без роутера ядро
+# не бракуют. Проводная карта принимается под любым из двух имён, eth0 или end0: имя даёт udev, а не ядро.
+#
+# Интерфейсы появляются не сразу: служба стартует после local-fs.target, драйвер mcp251x может ещё грузиться.
+# Каждого интерфейса скрипт ждёт до PIBOOT_VALIDATE_WAIT_S секунд (по умолчанию 30).
+#
+# Переменные (для тестов; на плате их не задают):
+#   PIBOOT_VALIDATE_INTERFACES  — список через пробел; в одном элементе имена-замены через «|».
+#                                 По умолчанию: "eth0|end0 can0 can1".
+#   PIBOOT_VALIDATE_WAIT_S      — сколько секунд ждать один интерфейс.
+#
+# Ставит скрипт host/main/install_host_scripts.sh — только на плату, где есть piboot-try.
+# Вывод уходит в журнал: journalctl -u piboot-try-validate.
+
+set -u
+
+wait_s="${PIBOOT_VALIDATE_WAIT_S:-30}"
+interfaces="${PIBOOT_VALIDATE_INTERFACES:-eth0|end0 can0 can1}"
+
+case "$wait_s" in
+    '' | *[!0-9]*)
+        echo "piboot-validate: PIBOOT_VALIDATE_WAIT_S='$wait_s' — нужно целое число секунд" >&2
+        exit 2
+        ;;
+esac
+
+# Есть ли хоть одно из имён элемента ("eth0|end0"). Печатает найденное имя.
+present() {
+    old_ifs="$IFS"
+    IFS='|'
+    # shellcheck disable=SC2086  # разбиение по «|» здесь и нужно
+    set -- $1
+    IFS="$old_ifs"
+    for name in "$@"; do
+        if ip link show "$name" > /dev/null 2>&1; then
+            echo "$name"
+            return 0
+        fi
+    done
+    return 1
+}
+
+found=""
+for item in $interfaces; do
+    waited=0
+    until name="$(present "$item")"; do
+        if [ "$waited" -ge "$wait_s" ]; then
+            echo "piboot-validate: интерфейса $item нет через ${wait_s} с — новое ядро не принято" >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    found="$found $name"
+done
+
+echo "piboot-validate: интерфейсы на месте:$found — новое ядро принято"
+exit 0

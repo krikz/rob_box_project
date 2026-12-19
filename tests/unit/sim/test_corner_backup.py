@@ -3,7 +3,9 @@
 Порог не новый: ``corner_backup.STOP_M`` равен ``proximity.Thresholds.stop_m``
 и ``coverage_plan.GUARD_STOP_M``. В дерево NavigateToPose формула не вшита:
 Humble Nav2 1.1.20 / BehaviorTree.CPP v3 не знает узел Script (прогон 18:47Z),
-а без него ветка BackUp невыбираема. Recovery — прежний Spin, как до #4785.
+зазоры в дерево не приходят. Отъезд — штатный BackUp на первой ступени
+лестницы восстановлений: с него начинает каждая цель, Spin и Wait стоят
+между отъездами (#5570, ``tests/unit/docker/test_recovery_order.py``).
 """
 
 from __future__ import annotations
@@ -77,21 +79,47 @@ def test_loaded_behavior_trees_have_no_script_node():
         assert "<Script" not in text and "bt_script" not in text
 
 
-def test_navigate_recovery_is_the_pre_4785_spin_not_an_always_backup_stub():
-    """Без Script ветка BackUp невыбираема — в RoundRobin прежний Spin, не BackUp."""
+def test_navigate_recovery_backs_up_unconditionally_not_by_script():
+    """Отъезд — штатный BackUp v3 на первой ступени, не Script и не ``if``.
+
+    Прогон 18:47Z убрал Script: Humble BT.CPP v3 его не грузит. Раунд 3
+    Gate 2 (21.11, дерево a898292): «Running backup» = 0 и
+    «Running spin 1.57» = 0 — BackUp стоял после ребёнка с очисткой карт,
+    а внешний цикл за прогон сработал один раз, и до него дело не дошло.
+    Теперь он внутри первого Sequence: сзади lethal своя проверка
+    столкновения роняет BackUp, и тем же восстановлением идёт ход вперёд
+    (BackUpElseForward, #5570, стенд 12.12.2026); заперто с обеих сторон —
+    падает Sequence, ступень отказывает, и ход переходит к Spin. С отъезда
+    начинает каждая цель: восстановления — лестница, а не круг (#5570).
+    Формула ``corner_escape`` по-прежнему в дерево не вшита — зазоры в
+    него не приходят.
+    """
     recovery = ET.parse(TREE).getroot().find("BehaviorTree/RecoveryNode")
     assert recovery is not None
-    actions = recovery.find("./ReactiveFallback/RoundRobin")
-    assert actions is not None and actions.get("name") == "RecoveryActions"
-    names = [child.tag for child in list(actions)]
-    assert names == ["Sequence", "Spin", "Wait"]
-    spin = actions.find("Spin")
+    assert recovery.find(".//RoundRobin") is None
+    # Ступени снаружи внутрь: Wait, Spin, отъезд. Исполняются изнутри наружу.
+    wait_step, spin_step, escape_step = recovery, recovery[0], recovery[0][0]
+    assert [step.get("name") for step in (wait_step, spin_step, escape_step)] == [
+        "NavigateRecovery",
+        "NavigateElseSpin",
+        "NavigateElseEscape",
+    ]
+    assert escape_step[0].tag == "PipelineSequence"
+    first = escape_step.find("ReactiveFallback/Sequence")
+    assert first is not None and first.get("name") == "ClearThenEscape"
+    backup = first.find("Fallback/BackUp")
+    assert backup is not None and backup.get("if") is None
+    assert list(backup) == []
+    spin = spin_step.find("ReactiveFallback/Spin")
     assert spin is not None and spin.get("spin_dist") == "1.57"
     assert spin.get("if") is None
     assert list(spin) == []
-    assert actions.find("BackUp") is None
-    assert recovery.find(".//BackUp") is None
-    assert actions.find("Fallback") is None
+    assert wait_step.find("ReactiveFallback/Wait") is not None
+    # Fallback есть только внутри отъезда: выбор «назад или вперёд» по отказу, не между восстановлениями.
+    slots = [step.find("ReactiveFallback") for step in (escape_step, spin_step, wait_step)]
+    assert [node.get("name") for slot in slots for node in slot.iter("Fallback")] == ["BackUpElseForward"]
+    assert [child.tag for child in first.find("Fallback")] == ["BackUp", "DriveOnHeading"]
+    assert recovery.find(".//Script") is None
 
 
 def test_backup_stop_m_stays_the_proximity_threshold():
@@ -101,9 +129,7 @@ def test_backup_stop_m_stays_the_proximity_threshold():
     ]
     assert float(bt["backup_stop_m"]) == STOP_M
     assert "nav2_back_up_action_bt_node" in bt["plugin_lib_names"]
-    body = "".join(
-        el.text or "" for el in ET.parse(TREE).getroot().iter()
-    )
+    body = "".join(el.text or "" for el in ET.parse(TREE).getroot().iter())
     assert "corner_escape" not in body
 
 

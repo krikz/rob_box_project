@@ -26,30 +26,69 @@ def test_facts_module_has_load_state():
     assert callable(facts_mod.load_state)
 
 
-def test_facts_module_runs_and_returns_facts(tmp_path):
-    """Сборщик фактов отрабатывает и отдаёт структуру, а не падает."""
-    import contextlib
-    import io
+def test_facts_module_runs_and_returns_facts(tmp_path, monkeypatch, capsys):
+    """Сборщик фактов отрабатывает и отдаёт структуру, а не падает.
 
-    state = tmp_path / "state.json"
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        try:
-            facts_mod.main.__wrapped__ if hasattr(facts_mod.main, "__wrapped__") else None
-        except AttributeError:
-            pass
-        # main() читает sys.argv — подменяем.
-        import sys as _sys
+    Источники подставные (#5638). Настоящий ``main()`` ходит в GitHub (``gh``), делает ``git fetch`` и создаёт
+    рабочее дерево ``rob_box_develop`` рядом с клоном - юнит-тест так делать не должен. Здесь проверяется сам
+    ход ``main()``: источники опрошены, факты получили ключи, отчёт собран. Обёртки ``gh`` и ``git`` заменены
+    на отказ: если ``main()`` дойдёт до них мимо подставных источников, тест упадёт.
+    """
+    import json
 
-        old = _sys.argv
-        _sys.argv = ["studio_facts.py", "--no-save", "--state", str(state)]
-        try:
-            facts_mod.main()
-        finally:
-            _sys.argv = old
-    payload = __import__("json").loads(buf.getvalue())
-    assert "facts" in payload
-    assert "visible_facts" in payload
+    develop_tree = tmp_path / "rob_box_develop"
+    (develop_tree / "docs" / "channel" / "queue").mkdir(parents=True)
+    merged = {"kind": "merged_pr", "claim": "Робот проехал 12 м по коридору", "source": "PR #4508", "visible": True}
+    media = {
+        "kind": "media",
+        "claim": "Новое медиа: docs/channel/media/locdrift-before-after.png",
+        "source": "docs/channel/media/locdrift-before-after.png",
+        "pr": "4508",
+        "visible": True,
+    }
+    asked = []
+
+    def source(name, facts):
+        def collect(*arguments, **_options):
+            asked.append((name, arguments))
+            return [dict(fact) for fact in facts]
+
+        return collect
+
+    def refuse(*arguments, **_options):
+        raise AssertionError(f"юнит-тест дошёл до внешней команды: {arguments}")
+
+    monkeypatch.setattr(facts_mod, "collect_merged_prs", source("merged_prs", [merged]))
+    monkeypatch.setattr(facts_mod, "collect_closed_issues", source("closed_issues", []))
+    monkeypatch.setattr(facts_mod, "collect_runs", source("runs", []))
+    monkeypatch.setattr(facts_mod, "collect_robot_runs", source("robot_runs", []))
+    monkeypatch.setattr(facts_mod, "collect_new_files_by_git", source("new_files_by_git", [media]))
+    monkeypatch.setattr(facts_mod.develop, "ensure_develop_worktree", lambda root, out=print: develop_tree)
+    monkeypatch.setattr(facts_mod, "run_gh", refuse)
+    monkeypatch.setattr(facts_mod.develop, "_git", refuse)
+    since = "2026-11-06T00:00:00Z"
+    monkeypatch.setattr(
+        sys, "argv", ["studio_facts.py", "--no-save", "--state", str(tmp_path / "state.json"), "--since", since]
+    )
+
+    assert facts_mod.main() == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["since"] == since
+    assert [fact["source"] for fact in payload["facts"]] == [merged["source"], media["source"]]
+    assert payload["visible_facts"] == payload["facts"]
+    assert payload["fact_count"] == 2
+    assert all(fact.get("key") for fact in payload["facts"]), "факт остался без ключа"
+    # Файлы и медиа читаются из дерева develop, а не из рабочей ветки студии.
+    assert ("new_files_by_git", (develop_tree, since)) in asked
+    assert [name for name, _arguments in asked] == [
+        "merged_prs",
+        "closed_issues",
+        "runs",
+        "robot_runs",
+        "new_files_by_git",
+    ]
+    assert not (tmp_path / "state.json").exists(), "--no-save: состояние сессии не пишется"
 
 
 # --- B. Черновик должен доходить до Шифу --------------------------------------

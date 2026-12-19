@@ -5,24 +5,12 @@
 # Настройка ROS 2
 source /opt/ros/lyrical/setup.bash
 
-# Выбор middleware
-echo "Выберите middleware:"
-echo "1. Zenoh (как на Raspberry Pi)"
-echo "2. CycloneDDS (по умолчанию)"
-echo ""
-read -p "Выбор (1/2): " middleware
-
-if [ "$middleware" == "1" ]; then
-    export RMW_IMPLEMENTATION=rmw_zenoh_cpp
-    export ZENOH_CONFIG="$(pwd)/tools/dev/zenoh_local_config.json5"
-    export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-    echo "✅ Используем Zenoh (peer mode)"
-else
-    export RMW_IMPLEMENTATION=""
-    unset ZENOH_CONFIG
-    unset ROS_AUTOMATIC_DISCOVERY_RANGE
-    echo "✅ Используем CycloneDDS"
-fi
+# Middleware — CycloneDDS по умолчанию: проба идёт на этой машине, без робота.
+# Конфиг Zenoh для ноутбука убран (#5411).
+export RMW_IMPLEMENTATION=""
+unset ZENOH_CONFIG
+unset ROS_AUTOMATIC_DISCOVERY_RANGE
+echo "✅ Используем CycloneDDS"
 
 echo "========================================="
 echo " RTAB-Map Local Test (NO DOCKER)"

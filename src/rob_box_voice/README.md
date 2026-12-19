@@ -1,5 +1,17 @@
 # rob_box_voice
 
+> **Устарело (#4354).** Этот файл описывает голосовой стек ноября 2025 года с диалогом v1:
+> `dialogue_node`, очередь запросов, `utils/llm_client.py`. Диалог v1 удалён. Разделы про архитектуру,
+> параметры `dialogue_node`, структуру пакета и модель потоков ниже — история, не инструкция.
+>
+> Что работает сейчас:
+> - узлы пакета: `audio_node`, `stt_node`, `dialog_node`, `tts_node`, `sound_node`, `led_node`,
+>   `command_node`, `speaker_id_node` (`setup.py`, `console_scripts`);
+> - диалог v2 — `dialog_node` как ROS-хост хода, ядро в `rob_box_dialog`:
+>   [docs/architecture/dialog-v2-overview.md](../../docs/architecture/dialog-v2-overview.md),
+>   [ADR-0150](../../docs/adr/0150-dialog-v2-session-command-event.md);
+> - параметры — по файлу на узел: [config/README.md](config/README.md).
+
 AI Voice Assistant для автономного ровера РОББОКС с ReSpeaker Mic Array v2.0
 
 ## Описание
@@ -280,7 +292,7 @@ unset MINIMAX_API_KEY        # или:  export MINIMAX_API_KEY=""
 ```
 
 Все остальные параметры (`base_url`, `model`, `language`, `timeout`)
-имеют дефолты в `stt_providers/minimax_provider.py` и могут быть
+имеют дефолты в `rob_box_llm/stt_providers/minimax_provider.py` (провайдер ядра, #4932) и могут быть
 переопределены через `MiniMaxSTTProvider.maybe_from_env(**kwargs)`,
 если Phase 2 поднимет ROS-параметры `minimax_stt_*` (issue #1004).
 
@@ -319,8 +331,8 @@ ros2 run rob_box_voice stt_node
 # TTS
 ros2 run rob_box_voice tts_node
 
-# Диалог + LLM
-ros2 run rob_box_voice dialogue_node
+# Диалог + LLM (v2; узла dialogue_node больше нет)
+ros2 run rob_box_voice dialog_node
 
 # Звук
 ros2 run rob_box_voice sound_node
@@ -478,7 +490,7 @@ ssml = '<speak><prosody rate="slow">Очень медленно.</prosody></spea
 ssml = '<speak><prosody pitch="high">Высокий голос</prosody></speak>'
 ```
 
-См. [ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md](../../docs/development/ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md) для деталей.
+См. [ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md](../../docs/development/archive/ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md) для деталей.
 
 ## Топики
 
@@ -518,8 +530,8 @@ ssml = '<speak><prosody pitch="high">Высокий голос</prosody></speak>
 **Решение**: Разбиение на модули <300 LOC с четким разделением ответственности
 
 **Документация**:
-- [Архитектура Vibe Coding](../../docs/development/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
-- [План рефакторинга Voice](../../docs/development/REFACTORING_PLAN_VOICE.md) - Детальный план
+- [Архитектура Vibe Coding](../../docs/development/archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
+- [План рефакторинга Voice](../../docs/development/archive/REFACTORING_PLAN_VOICE.md) - Детальный план
 - [Quick Reference для AI](../../docs/development/VIBE_CODING_QUICK_REF.md) - Быстрый справочник
 
 **Целевая структура**:

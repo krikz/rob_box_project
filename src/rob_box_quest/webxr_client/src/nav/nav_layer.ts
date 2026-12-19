@@ -6,6 +6,21 @@
 // Всё, что хранится, хранится в `map`; в сцену перекладывается по
 // последней позе на каждом её обновлении (~5 Гц) — эгоцентричный мостик:
 // оператор стоит в base_link, мир едет вокруг.
+//
+// Слои местной навигации (issue #5660) — локальный костмап и траектория
+// контроллера — приходят в кадре `odom`, и поза робота в этом кадре едет
+// в каждом их кадре. Они кладутся по ней, а не по позе из map_2d: так слой
+// не зависит от того, как давно rtabmap уточнял положение на карте.
+//
+// Сохранённые точки (issue #5698) — места реестра навигации с именами:
+// «холл», «аудитория 101». Приходят событием `nav_waypoints` в `map` и
+// лежат на карте, пока сервер не пришлёт другой список; связь потеряна —
+// точки остаются: это места, а не состояние робота.
+//
+// Чей путь. Сервер шлёт каждый план Nav2, чьей бы ни была цель: оператора,
+// голосовой команды, маршрута. Путь своей цели живёт, пока жива цель.
+// Чужой — пока свежий: планировщик пересчитывает путь раз в секунду, а
+// сигнала «чужая цель завершилась» у клиента нет.
 
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
 import type { StatusLine } from "../scene/status_hud";
@@ -26,6 +41,7 @@ import {
   type Xy
 } from "./nav_frames";
 import { NavGoalGesture, type GestureRay } from "./nav_goal_gesture";
+import { parseLocalCostmap, parseLocalPath } from "./local_nav_payload";
 import { parseNavPath } from "./nav_path_payload";
 import {
   INITIAL_NAV_STATE,
@@ -37,11 +53,33 @@ import {
   type NavState
 } from "./nav_state";
 import { OdomTrail } from "./odom_trail";
+import { MAX_WAYPOINT_MARKS, parseWaypointsEvent, type Waypoint } from "./waypoints";
+import { parseCeilingTagsEvent, type CeilingTagsFrame } from "./ceiling_tags";
 
 /** Поза старше — цель из неё не считаем (робот мог уехать). */
 export const POSE_MAX_AGE_MS = 1500;
 /** Сколько держать на HUD итог цели («ПРИЕХАЛ», «ОТКАЗ…»), потом строка гаснет. */
 export const TERMINAL_LINE_MS = 10_000;
+/** Путь чужой цели гаснет без нового кадра за столько: пересчёт идёт раз в секунду. */
+export const PATH_MAX_AGE_MS = 3000;
+/** Траектория контроллера: кадры идут 5 раз в секунду, тишина дольше — контроллер стоит. */
+export const LOCAL_PATH_MAX_AGE_MS = 1000;
+/** Локальный костмап: кадр раз в секунду; три пропуска подряд — слой гаснет. */
+export const LOCAL_COSTMAP_MAX_AGE_MS = 3500;
+
+/** План для панели «КАРТА» (issue #5766): то же, что слой кладёт на пол, но в кадре `map`. */
+export interface NavPlan {
+  robot: Pose2D | null;
+  /** Путь Nav2 — своей цели или чужой, пока свежий. */
+  path: readonly Xy[];
+  waypoints: readonly Waypoint[];
+  /** Метки потолка (issue #5888): раскладка в `map` и номера видимых; `null` — источника нет. */
+  ceilingTags: CeilingTagsFrame | null;
+  /** Живая цель оператора. */
+  goal: (Xy & { yaw: number }) | null;
+  /** Строка навигации со статуса мостика и жива ли цель; `null` — показывать нечего. */
+  nav: { text: string; live: boolean } | null;
+}
 
 export interface NavLayerOptions {
   /** Отправить команду на сервер. `false` — связи нет, команда не ушла. */
@@ -52,6 +90,8 @@ export interface NavLayerOptions {
   notify?(text: string, level: "info" | "warn"): void;
   /** Слой указателя — для кнопки отмены. */
   pointer?: PointerSystem;
+  /** План для панели «КАРТА»: зовётся на каждое обновление слоя (поза, путь, точки, цель). */
+  onPlan?(plan: NavPlan): void;
   /** Часы (тесты). */
   now?(): number;
 }
@@ -62,6 +102,10 @@ export interface NavLayerHandle {
   setPose(pose: Pose2D | null): void;
   /** nav_path (0x1104). `false` — кадр битый. */
   ingestPathPayload(payload: Uint8Array): boolean;
+  /** costmap_local (0x1105, issue #5660). `false` — кадр битый. */
+  ingestLocalCostmap(payload: Uint8Array): boolean;
+  /** nav_local_path (0x1106, issue #5660). `false` — кадр битый. */
+  ingestLocalPath(payload: Uint8Array): boolean;
   /** JSON_EVENT nav_*: `true` — событие наше и обработано. */
   handleEvent(event: unknown): boolean;
   /** Кадр указателя. `blocked` — луч сейчас на панели/кнопке. */
@@ -70,6 +114,8 @@ export interface NavLayerHandle {
   handleSelect(id: string): void;
   toggleAim(): void;
   isAiming(): boolean;
+  /** Цель в кадре `map` — с панели «КАРТА» (issue #5766): точка плана или сохранённая точка с её курсом. */
+  sendGoalMap(goal: Xy & { yaw: number }): void;
   /** Отменить текущую цель (кнопка / клавиша). */
   cancel(): void;
   /** Связь потеряна: статус цели больше не факт. */
@@ -87,6 +133,19 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   let pose: Pose2D | null = null;
   let poseAtMs = 0;
   let pathMap: Xy[] = [];
+  /** Сохранённые точки реестра навигации, в `map` (issue #5698). */
+  let waypoints: Waypoint[] = [];
+  /** Метки потолка, в `map` (issue #5888). */
+  let ceilingTags: CeilingTagsFrame | null = null;
+  /** Когда пришёл последний непустой путь. */
+  let pathAtMs = -Infinity;
+  /** Последняя поза робота в кадре местных слоёв — из любого их кадра. */
+  let localPose: { frame: string; pose: Pose2D; atMs: number } | null = null;
+  let localPath: { frame: string; points: Xy[]; atMs: number } | null = null;
+  let localCostmap: { frame: string; atMs: number } | null = null;
+  /** Сроки, когда погаснут слои, живущие по свежести кадров: путь чужой цели и местные. */
+  let pathExpiryMs = Infinity;
+  let localExpiryMs = Infinity;
   let state: NavState = INITIAL_NAV_STATE;
   let terminalAtMs: number | null = null;
   let aiming = false;
@@ -98,8 +157,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     const prev = state;
     state = reduceNav(state, action);
     if (state === prev) return;
-    terminalAtMs = isGoalLive(state) || state.phase === "unknown" ? null : now();
-    if (!isGoalLive(state) && state.phase !== "unknown") pathMap = [];
+    terminalAtMs = goalLive() ? null : now();
+    if (!goalLive()) pathMap = [];
     refresh();
   }
 
@@ -119,43 +178,123 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     cancelRegistered = visible;
   }
 
-  function pushStatusLine(): void {
+  /** Строка навигации на статус мостика. `true` — строка изменилась. */
+  function pushStatusLine(): boolean {
     const t = now();
     const stale = terminalAtMs !== null && t - terminalAtMs > TERMINAL_LINE_MS;
     const line = stale && !aiming ? null : navStatusLine(state, aiming);
     const key = line ? `${line.value}|${line.level}` : "";
-    if (key === lastLineKey) return;
+    if (key === lastLineKey) return false;
     lastLineKey = key;
     opts.onStatusLine?.(line);
+    return true;
+  }
+
+  /** Цель жива: принята, едет или её судьба ещё не известна. */
+  function goalLive(): boolean {
+    return isGoalLive(state) || state.phase === "unknown";
+  }
+
+  /** Путь на карте показывается: своей цели — пока она жива, чужой — пока свежий (см. шапку модуля). */
+  function pathShown(t: number): boolean {
+    return pose !== null && pathMap.length > 0 && (goalLive() || t - pathAtMs <= PATH_MAX_AGE_MS);
+  }
+
+  /** План для панели «КАРТА»: то же, что слой кладёт на пол, но в кадре `map`. */
+  function pushPlan(): void {
+    if (!opts.onPlan) return;
+    const t = now();
+    const live = goalLive();
+    const line = navStatusLine(state, false);
+    // Итог цели («ПРИЕХАЛ», «НЕ ПРИНЯТО…») держится столько же, сколько на статусе мостика.
+    const lineShown = line !== null && (live || (terminalAtMs !== null && t - terminalAtMs <= TERMINAL_LINE_MS));
+    opts.onPlan({
+      robot: pose,
+      path: pathShown(t) ? pathMap : [],
+      waypoints,
+      ceilingTags,
+      goal: live && state.goal ? { x: state.goal.x, y: state.goal.y, yaw: state.goal.yaw } : null,
+      nav: lineShown && line ? { text: line.value, live } : null
+    });
+  }
+
+  /** Поза робота в кадре `frame`, если она известна и не старше слоя. */
+  function localPoseIn(frame: string, t: number): Pose2D | null {
+    if (!localPose || localPose.frame !== frame || t - localPose.atMs > LOCAL_COSTMAP_MAX_AGE_MS) return null;
+    return localPose.pose;
+  }
+
+  /**
+   * Слои местной навигации: живут, пока идут кадры, и кладутся по позе
+   * робота в их собственном кадре. Путь и след не трогает.
+   */
+  function refreshLocal(t: number): void {
+    localExpiryMs = Infinity;
+    const path = localPath;
+    const pathPose = path && t - path.atMs <= LOCAL_PATH_MAX_AGE_MS ? localPoseIn(path.frame, t) : null;
+    overlay.setLocalPath(path && pathPose ? path.points.map((q) => mapToScene(pathPose, q)) : []);
+    if (path && pathPose) localExpiryMs = path.atMs + LOCAL_PATH_MAX_AGE_MS;
+    const grid = localCostmap;
+    const gridPose = grid && t - grid.atMs <= LOCAL_COSTMAP_MAX_AGE_MS ? localPoseIn(grid.frame, t) : null;
+    overlay.costmap.place(gridPose);
+    if (grid && gridPose) localExpiryMs = Math.min(localExpiryMs, grid.atMs + LOCAL_COSTMAP_MAX_AGE_MS);
   }
 
   /** Переложить всё из `map` в сцену по текущей позе. */
   function refresh(): void {
-    const live = isGoalLive(state) || state.phase === "unknown";
+    const t = now();
+    const live = goalLive();
+    const showPath = pathShown(t);
     if (!pose) {
       overlay.setPath([]);
       overlay.setTrail([]);
       overlay.setGoal(null);
+      overlay.waypoints.set([]);
+      overlay.ceilingTags.set([]);
     } else {
       const p = pose;
-      overlay.setPath(live ? pathMap.map((q) => mapToScene(p, q)) : []);
+      overlay.waypoints.set(waypoints.map((w) => ({ name: w.name, point: mapToScene(p, w) })));
+      const seen = new Set(ceilingTags?.seen ?? []);
+      overlay.ceilingTags.set(
+        (ceilingTags?.tags ?? []).map((tag) => ({ point: mapToScene(p, tag), seen: seen.has(tag.id) }))
+      );
+      overlay.setPath(showPath ? pathMap.map((q) => mapToScene(p, q)) : []);
       overlay.setTrail(
-        trail.samples(now()).map((s) => ({ ...mapToScene(p, s), freshness: s.freshness }))
+        trail.samples(t).map((s) => ({ ...mapToScene(p, s), freshness: s.freshness }))
       );
       overlay.setGoal(live && state.goal ? pin(state.goal, state.goal.yaw) : null);
     }
+    pathExpiryMs = showPath && !live ? pathAtMs + PATH_MAX_AGE_MS : Infinity;
+    refreshLocal(t);
     syncCancelTarget(live && state.goal !== null);
     pushStatusLine();
+    pushPlan();
+  }
+
+  /** Свежая поза робота или `null` с уведомлением: без неё цель не шлём — робот мог уехать или потерять связь. */
+  function freshPose(): Pose2D | null {
+    if (!pose || now() - poseAtMs > POSE_MAX_AGE_MS) {
+      opts.notify?.("Nav-цель не отправлена: нет свежей позы робота", "warn");
+      return null;
+    }
+    return pose;
   }
 
   function sendGoal(point: SceneXz, yawBase: number): void {
-    if (!pose || now() - poseAtMs > POSE_MAX_AGE_MS) {
-      opts.notify?.("Nav-цель не отправлена: нет свежей позы робота", "warn");
-      return;
-    }
-    const m = sceneToMap(pose, point);
+    const fresh = freshPose();
+    if (!fresh) return;
+    const m = sceneToMap(fresh, point);
+    submitGoal({ x: m.x, y: m.y, yaw: wrapAngle(fresh.yaw + yawBase) });
+  }
+
+  function sendGoalMap(target: Xy & { yaw: number }): void {
+    if (!freshPose()) return;
+    submitGoal({ x: target.x, y: target.y, yaw: wrapAngle(target.yaw) });
+  }
+
+  function submitGoal(target: Xy & { yaw: number }): void {
     seq += 1;
-    const goal = { seq, x: m.x, y: m.y, yaw: wrapAngle(pose.yaw + yawBase) };
+    const goal = { seq, x: target.x, y: target.y, yaw: target.yaw };
     const cmd: NavGoalCmd = { cmd: "nav_goal", ts_ms: Date.now(), frame: "map", ...goal };
     if (!opts.send(cmd)) {
       opts.notify?.("Nav-цель не отправлена: нет связи", "warn");
@@ -172,7 +311,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   function handleEvent(event: unknown): boolean {
     const ev = event as Record<string, unknown> | null;
     const type = typeof ev?.type === "string" ? ev.type : "";
-    if (!ev || !type.startsWith("nav_")) return false;
+    if (!ev || (!type.startsWith("nav_") && type !== "ceiling_tags")) return false;
     const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
     if (type === "nav_goal_ack") {
       const s = num(ev.seq);
@@ -199,6 +338,20 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       });
     } else if (type === "nav_cancel_ack") {
       if (ev.had_goal === false) opts.notify?.("Отменять нечего: активной цели нет", "info");
+    } else if (type === "nav_waypoints") {
+      // Битое событие прежних точек не стирает; пустой список — стирает (источника нет).
+      const frame = parseWaypointsEvent(ev);
+      if (frame) {
+        waypoints = frame.points.slice(0, MAX_WAYPOINT_MARKS);
+        refresh();
+      }
+    } else if (type === "ceiling_tags") {
+      // #5888: метки потолка; битое событие прежних не стирает, пустой список — стирает (раскладки нет).
+      const frame = parseCeilingTagsEvent(ev);
+      if (frame) {
+        ceilingTags = frame.tags.length > 0 || frame.seen.length > 0 ? frame : null;
+        refresh();
+      }
     } else {
       return false;
     }
@@ -219,7 +372,27 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       const frame = parseNavPath(payload);
       if (!frame) return false;
       pathMap = frame.points;
+      if (frame.points.length > 0) pathAtMs = now();
       refresh();
+      return true;
+    },
+    ingestLocalCostmap(payload) {
+      const frame = parseLocalCostmap(payload);
+      if (!frame) return false;
+      const t = now();
+      if (frame.robot) localPose = { frame: frame.frame, pose: frame.robot, atMs: t };
+      overlay.costmap.setGrid(frame);
+      localCostmap = { frame: frame.frame, atMs: t };
+      refreshLocal(t);
+      return true;
+    },
+    ingestLocalPath(payload) {
+      const frame = parseLocalPath(payload);
+      if (!frame) return false;
+      const t = now();
+      if (frame.robot) localPose = { frame: frame.frame, pose: frame.robot, atMs: t };
+      localPath = { frame: frame.frame, points: frame.points, atMs: t };
+      refreshLocal(t);
       return true;
     },
     handleEvent,
@@ -233,8 +406,10 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
         overlay.setPreview(null);
         sendGoal(out.commit.point, out.commit.yaw);
       }
-      // Итог цели гаснет по таймеру — проверяем в кадре указателя.
-      if (terminalAtMs !== null) pushStatusLine();
+      // Итог цели гаснет по таймеру — проверяем в кадре указателя; на плане он гаснет вместе со статусом.
+      if (terminalAtMs !== null && pushStatusLine()) pushPlan();
+      // Слои, живущие по свежести кадров, гаснут здесь же.
+      if (now() > Math.min(pathExpiryMs, localExpiryMs)) refresh();
     },
     handleSelect(id) {
       if (id === NAV_CANCEL_TARGET_ID) cancel();
@@ -247,12 +422,18 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       pushStatusLine();
     },
     isAiming: () => aiming,
+    sendGoalMap,
     cancel,
     onDisconnected() {
       aiming = false;
       gesture.reset();
+      // Кадров больше не будет: то, что живёт по их свежести, гасим сразу.
+      localPath = null;
+      localCostmap = null;
+      localPose = null;
+      pathAtMs = -Infinity;
       dispatch({ kind: "disconnected" });
-      pushStatusLine();
+      refresh();
     },
     state: () => state,
     dispose() {

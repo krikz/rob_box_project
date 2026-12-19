@@ -26,7 +26,7 @@
 | [architecture/](architecture/) | как система устроена **сейчас**: железо, сеть, контракты, топики. `meta-quest-api.md` читает тест | правка существующего файла; новый — только если темы нет |
 | [research/](research/) | исследования и замеры, `YYYY-MM-DD-<тема>.md`; `jev/scenarios/acceptance.yaml` читают тест и скрипт | новое исследование; сырые выводы — в корневой `evidence/` |
 | [plans/](plans/) | планы эпиков; `2026-09-15-service-manifest.md` — опора CI-гарда | план активного эпика; закрыт эпик — в архив |
-| [runbooks/](runbooks/) | как действовать: восстановление, cold-start, дежурство; [ролик из HIL](runbooks/hil-video.md), [HIL-проверки группы А](runbooks/hil-checks.md), [прогон здания в HIL](runbooks/hil-building.md), [живые проверки](runbooks/live-verification.md), [приёмка доставки релизов](runbooks/delivery-acceptance.md), [доступ студии на чтение](runbooks/studio-ro-access.md), [рут Станции](runbooks/yandex-station-root.md), [Игорёк на колонке](runbooks/station-igor-install.md), [смотритель логов](runbooks/log-watch.md) | пошаговая инструкция «как сделать / починить» |
+| [runbooks/](runbooks/) | как действовать: восстановление, cold-start, дежурство; [ролик из HIL](runbooks/hil-video.md), [HIL-проверки группы А](runbooks/hil-checks.md), [прогон здания в HIL](runbooks/hil-building.md), [зрение робота в HIL](runbooks/hil-vision.md), [живые проверки](runbooks/live-verification.md), [приёмка доставки релизов](runbooks/delivery-acceptance.md), [смена адреса katana на платах](runbooks/katana-address-move.md), [переустановка Main Pi на новой карте](runbooks/main-pi-reinstall.md), [доступ студии на чтение](runbooks/studio-ro-access.md), [рут Станции](runbooks/yandex-station-root.md), [Игорёк на колонке](runbooks/station-igor-install.md), [смотритель логов](runbooks/log-watch.md) | пошаговая инструкция «как сделать / починить» |
 | [guides/](guides/) | руководства: настройка, запуск, провайдеры | руководство для человека |
 | [process/](process/) | как работаем (владелец — ADR-0162) | — |
 | [e2e/](e2e/) | марафон, сценарии e2e | (переедет в runbooks) |
@@ -48,8 +48,8 @@
 | [development/](development/) | живое (Docker-стандарты, сборка, тесты, линт) → `guides/`, остальное → архив |
 | [deployment/](deployment/) | → `runbooks/` |
 | [api/](api/) | → `architecture/` |
-| [analysis/](analysis/), [investigations/](investigations/), [recon/](recon/), [diagnostics/](diagnostics/) | → `research/` или архив |
-| [fixes/](fixes/) | остались только заметки, на которые ссылаются живые гайды, скилл `zenoh-dev-setup` и свежие исследования (Zenoh, LiDAR, NAV2); остальное удалено (ADR-0163). Новые не заводим — пишем в PR/issue |
+| [analysis/](analysis/), [investigations/](investigations/), [recon/](recon/); `diagnostics/` удалён 09.11.2026 (ADR-0163) | → `research/` или архив |
+| [fixes/](fixes/) | остались только заметки, на которые ссылаются живые гайды и свежие исследования (Zenoh, LiDAR, NAV2); остальное удалено (ADR-0163). Новые не заводим — пишем в PR/issue |
 | [reports/](reports/) | остались только отчёты, на которые ссылаются код, CI или живые доки (Hailo DKMS, ReSpeaker, Zenoh, одометрия, интерфейсы нод, AI HAT); остальное удалено (ADR-0163). Новые не заводим — пишем в PR/issue |
 | [voice/](voice/) | ждёт решения (ADR-0163 §4); `grant/` удалён по решению Шифу 05.11 ([запись](shifu-decisions.md#d-20261105-remove-legacy)) |
 

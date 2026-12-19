@@ -23,7 +23,7 @@ def _runtime_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--robot-id", default=_env("ROBOT_ID", ""))
     p.add_argument("--node", default=_env("NODE", ""), choices=st.NODES)
     p.add_argument("--channel", default=_env("CHANNEL", "dev"))
-    p.add_argument("--registry", default=_env("REGISTRY", "http://10.1.1.249:5000"))
+    p.add_argument("--registry", default=_env("REGISTRY", "http://192.168.2.122:5000"))
     p.add_argument("--pubkey", default=_env("PUBKEY", "/etc/chuangong/release.pub"))
     p.add_argument("--state-dir", default=_env("STATE_DIR", "/var/lib/chuangong"))
     p.add_argument("--releases-root", default=_env("RELEASES_ROOT", "/opt/rob_box/releases"))
@@ -50,12 +50,14 @@ def _c1_parsers(sub: argparse._SubParsersAction) -> None:
     _runtime_args(p)
     p.add_argument("release")
 
-    p = sub.add_parser("activate", help="C1 dry-run: preflight и план Vision → Sound → Main")
+    p = sub.add_parser("activate", help="план Vision → Sound → Main; --execute зовёт исполнителя роли")
     _runtime_args(p)
     p.add_argument("release")
+    p.add_argument("--execute", action="store_true", help="исполнить план (по умолчанию только план, execute=false)")
 
-    p = sub.add_parser("rollback", help="C1 dry-run: проверить signed previous и построить план отката")
+    p = sub.add_parser("rollback", help="план отката на signed previous; --execute зовёт исполнителя роли")
     _runtime_args(p)
+    p.add_argument("--execute", action="store_true", help="исполнить план отката (по умолчанию только план)")
 
 
 def _cancel_parser(sub: argparse._SubParsersAction) -> None:
@@ -72,6 +74,16 @@ def _status_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--release", default="", help="ожидаемый релиз (пусто — не сверять)")
     p.add_argument("--wait-s", type=float, default=360.0)
     p.add_argument("--summary", default="", help="файл для markdown-итога (GITHUB_STEP_SUMMARY)")
+    p.add_argument(
+        "--registry",
+        default="",
+        help="реестр площадки, например http://192.168.2.122:5000: сверить указатель канала с отчётами узлов "
+        "(пусто — реестр не читать)",
+    )
+    p.add_argument("--channel", default=_env("CHANNEL", "dev"), help="канал, чей указатель читать в реестре")
+    p.add_argument(
+        "--pubkey", default="", help="открытый ключ подписи релиза (пусто — ключ из репо или /etc/chuangong)"
+    )
 
 
 def _validate_inputs_parser(sub: argparse._SubParsersAction) -> None:
@@ -135,17 +147,33 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_c1(args: argparse.Namespace) -> int:
     from .activation import ActivationMachine
 
+    # --execute без проверенного адаптера останавливается до config, registry и docker.
+    # Иначе пульт читает реестр и список контейнеров и только потом отказывает (19.11).
+    wants_execute = bool(getattr(args, "execute", False))
+    if wants_execute and os.environ.get("CHUANGONG_COMPOSE_ADAPTER_VERIFIED") != "1":
+        print(
+            json.dumps(
+                {"state": "blocked", "reason": "executor_not_wired", "detail": "compose adapter not verified"},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return 1
+
     try:
         cfg = _config(args)
-        machine = ActivationMachine(cfg, _deps(cfg))
+        from .role_switch import execute_role
+
+        verified = os.environ.get("CHUANGONG_COMPOSE_ADAPTER_VERIFIED") == "1"
+        machine = ActivationMachine(cfg, _deps(cfg), executor=execute_role if verified else None)
         if args.cmd == "adopt":
             record = machine.adopt(args.release, apply=args.apply)
         elif args.cmd == "preflight":
             record = machine.preflight(args.release)
         elif args.cmd == "activate":
-            record = machine.activate(args.release)
+            record = machine.activate(args.release, execute=args.execute)
         else:
-            record = machine.rollback()
+            record = machine.rollback(execute=args.execute)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -176,17 +204,56 @@ def cmd_cancel(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    from .status import collect, render, verdict
+    from . import AGENT_VERSION
+    from .status import collect, registry_release, release_images, render, verdict
     from .zenoh_rest import ZenohRest
 
     found, notes = collect(ZenohRest(args.zenoh), args.robot_id, args.wait_s)
-    ok, problems = verdict(found, args.release or None)
-    text = render(args.robot_id, found, ok, problems, notes)
+    pointer, pointer_error, registry_line = None, None, ""
+    missing_images, images_error = None, None
+    if args.registry:
+        from .registry import Registry
+
+        registry = Registry(args.registry)
+        release, pointer_error = registry_release(registry, args.channel, _status_pubkey(args.pubkey))
+        if release:
+            pointer = release["release"]
+            checked, missing_images, images_error = release_images(registry, release)
+            if images_error:
+                images_line = "образы релиза не проверены"
+            elif missing_images:
+                images_line = f"образов релиза в реестре нет: {len(missing_images)} из {checked}"
+            else:
+                images_line = f"образы релиза в реестре: {checked} из {checked}"
+            registry_line = f"канал `{args.channel}` → `{pointer}`, подпись верна, {images_line} ({args.registry})"
+            notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer}; {images_line}")
+        else:
+            registry_line = f"указатель канала `{args.channel}` не прочитан ({args.registry})"
+            notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer_error}")
+    ok, problems = verdict(
+        found,
+        args.release or None,
+        pointer=pointer,
+        pointer_error=pointer_error,
+        expected_agent=AGENT_VERSION,
+        missing_images=missing_images,
+        images_error=images_error,
+        notes=notes,
+    )
+    text = render(args.robot_id, found, ok, problems, notes, registry_line)
     print(text)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write(text)
     return 0 if ok else 1
+
+
+def _status_pubkey(explicit: str) -> Path:
+    """Ключ проверки подписи для пульта: заданный явно, иначе ключ из репо (рядом с пакетом), иначе ключ платы."""
+    if explicit:
+        return Path(explicit)
+    in_repo = Path(__file__).resolve().parents[1] / "keys" / "release.pub"
+    return in_repo if in_repo.is_file() else Path(_env("PUBKEY", "/etc/chuangong/release.pub"))
 
 
 def cmd_validate_inputs(args: argparse.Namespace) -> int:

@@ -177,12 +177,15 @@ def test_watchdog_consume_trip_does_not_spam():
 
 
 def test_watchdog_check_uses_session_timeout():
-    """Watchdog моста настроен на SESSION_WATCHDOG_TIMEOUT_S (0.6 с).
+    """Watchdog моста настроен на SESSION_WATCHDOG_TIMEOUT_S (с 14.12.2026 — 1,5 с, #5579).
 
     issue #2232: тест сверялся с ``core.safety.WATCHDOG_TIMEOUT_S`` (0.5),
-    хотя мост берёт ``server.session.WATCHDOG_TIMEOUT_S`` (0.6) —
-    ``quest_node.py:371``. Две разные константы с одинаковым именем в
+    хотя мост берёт ``server.session.WATCHDOG_TIMEOUT_S`` —
+    ``quest_node.py``. Две разные константы с одинаковым именем в
     разных модулях; докстринг называл правильную, а assert сверял чужую.
+
+    Мост и сеанс обязаны жить на одном пороге: при срабатывании мост сам закрывает
+    молчащие сеансы, и с меньшим порогом рвал бы их раньше сторожа сеанса.
     """
     bridge, _, _, _ = _make_bridge()
     assert bridge._watchdog.timeout_s == SESSION_WATCHDOG_TIMEOUT_S
@@ -216,6 +219,39 @@ def test_tick_publishes_zero_after_deadman_timeout():
     msg = pub_quest.published[-1]
     assert msg.linear.x == 0.0
     assert msg.angular.z == 0.0
+
+
+def test_tick_goes_silent_after_the_stop_tail():
+    """Нули после срока dead-man идут STOP_TAIL_S секунд, потом узел в cmd_vel_quest не пишет.
+
+    Раньше нули шли на каждом тике, пока открыт сеанс консоли: вход quest в twist_mux (приоритет 90) не гас,
+    и открытая вкладка консоли без руля глушила Nav2.
+    """
+    import time as _t
+
+    from rob_box_quest.core.teleop import STOP_TAIL_S
+
+    bridge, pub_quest, _, _ = _make_bridge()
+    t0 = _t.monotonic()
+    bridge.publish_quest(0.5, 0.1)
+    bridge.tick_publish(t0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S / 2)
+    in_tail = len(pub_quest.published)
+    assert pub_quest.published[-1].linear.x == 0.0, "в хвосте — нули"
+
+    for extra in (0.2, 1.0, 30.0):
+        bridge.tick_publish(t0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S + extra)
+    assert len(pub_quest.published) == in_tail, "после хвоста узел молчит"
+
+
+def test_tick_publishes_nothing_for_a_session_that_never_drove():
+    """Сеанс открыт, команд движения не было: тики ничего не публикуют."""
+    import time as _t
+
+    bridge, pub_quest, _, _ = _make_bridge()
+    t0 = _t.monotonic()
+    for step in range(60):
+        bridge.tick_publish(t0 + step / 30.0)
+    assert pub_quest.published == []
 
 
 def test_reset_clears_emergency_and_watchdog():
@@ -520,7 +556,9 @@ class _MockStringPublisher(_MockPublisher):
 # затеняло первое, и восемь тестов выше падали с
 # ``ValueError: not enough values to unpack (expected 6, got 3)``.
 # Локально это не видно: без geometry_msgs они skip-аются.
-def _make_voice_picker_bridge(set_voice_pub=None, preview_voice_pub=None, voices_cache_ttl_sec=300.0):
+def _make_voice_picker_bridge(
+    set_voice_pub=None, preview_voice_pub=None, voices_cache_ttl_sec=300.0, voices_source_alive=None
+):
     """Construct QuestBridge с mock-publishers для voice-picker.
 
     set_voice_pub / preview_voice_pub опциональны (None → мост будет
@@ -548,6 +586,7 @@ def _make_voice_picker_bridge(set_voice_pub=None, preview_voice_pub=None, voices
         set_voice_pub=svp,
         preview_voice_pub=pvp,
         voices_cache_ttl_sec=voices_cache_ttl_sec,
+        voices_source_alive=voices_source_alive,
     )
     return bridge, svp, pvp
 
@@ -606,6 +645,54 @@ def test_voices_cache_expiry_returns_empty():
     time.sleep(0.15)
     snap2 = bridge.list_voices_snapshot()
     assert snap2["voices"] == [], f"cache should expire but got {snap2['voices']}"
+
+
+# issue #5831: список голосов стареет не от времени, а от пропажи источника. 15.12.2026 консоль площадки через
+# полтора часа после старта отдавала пустой список: tts_node издаёт его вслед за provider_state и по расписанию
+# не повторяет, а кэш жил 300 с с получения.
+_ONE_VOICE_PAYLOAD = json.dumps({"provider": "yandex", "voice": "alena", "voices": [{"voice_id": "alena"}], "ts": 1.0})
+
+
+def test_voices_cache_outlives_the_ttl_while_the_publisher_is_visible():
+    """Издатель темы виден — список в силе и после срока годности."""
+    bridge, _, _ = _make_voice_picker_bridge(voices_cache_ttl_sec=0.1, voices_source_alive=lambda: True)
+    bridge.on_voices_message(_string_msg(_ONE_VOICE_PAYLOAD))
+    time.sleep(0.15)
+    snap = bridge.list_voices_snapshot()
+    assert [voice["voice_id"] for voice in snap["voices"]] == ["alena"]
+    assert "error" not in snap
+
+
+def test_voices_cache_expires_after_the_publisher_is_gone_and_says_why():
+    """Издатель пропал — список живёт ещё срок, считая с последнего раза, когда издатель был виден."""
+    alive = {"value": True}
+    bridge, _, _ = _make_voice_picker_bridge(voices_cache_ttl_sec=0.1, voices_source_alive=lambda: alive["value"])
+    bridge.on_voices_message(_string_msg(_ONE_VOICE_PAYLOAD))
+    time.sleep(0.15)
+    assert bridge.list_voices_snapshot()["voices"] != [], "издатель виден — список в силе"
+    alive["value"] = False
+    assert bridge.list_voices_snapshot()["voices"] != [], "издатель только что пропал — срок ещё идёт"
+    time.sleep(0.15)
+    snap = bridge.list_voices_snapshot()
+    assert snap["voices"] == []
+    assert snap["error"] == "tts_unreachable"
+
+
+def test_voices_snapshot_before_any_list_says_the_robot_sent_none():
+    """Список не приходил: пусто и причина — клиент не должен винить провайдера."""
+    bridge, _, _ = _make_voice_picker_bridge(voices_source_alive=lambda: True)
+    snap = bridge.list_voices_snapshot()
+    assert snap["voices"] == []
+    assert snap["error"] == "tts_unreachable"
+
+
+def test_voices_cache_with_zero_ttl_never_expires():
+    """Параметр обещал «0 — не протухает»; раньше при 0 кэш считался протухшим всегда."""
+    bridge, _, _ = _make_voice_picker_bridge(voices_cache_ttl_sec=0.0)
+    bridge.on_voices_message(_string_msg(_ONE_VOICE_PAYLOAD))
+    time.sleep(0.05)
+    snap = bridge.list_voices_snapshot()
+    assert [voice["voice_id"] for voice in snap["voices"]] == ["alena"]
 
 
 def test_on_provider_state_message_invalidates_cache_on_provider_change():
@@ -1027,3 +1114,69 @@ def test_relay_teleop_heartbeat_publishes_one_message_per_call():
         import sys as _sys
 
         _sys.modules.pop("rob_box_supervisor_msgs.msg", None)
+
+
+# issue #5827 (ядро 0.7.84): голос ТАРС и голос личности раздельно — голос ТАРС из provider_state, агент в запросе.
+_VOICES_5827 = {
+    "provider": "yandex",
+    "voice": "alena",
+    "default_voice": "anton",
+    "voices": [{"voice_id": "alena"}, {"voice_id": "filipp"}],
+    "ts": 1.0,
+}
+
+
+def test_bridge_takes_operator_voice_from_provider_state_and_sends_agent() -> None:
+    bridge, svp, _ = _make_voice_picker_bridge()
+    bridge.on_provider_state_message(_string_msg(json.dumps({"provider": "yandex", "voice": "alena"})))
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    assert "operator_voice" not in bridge.list_voices_snapshot()
+    bridge.on_provider_state_message(
+        _string_msg(json.dumps({"provider": "yandex", "voice": "alena", "operator_voice": None}))
+    )
+    assert bridge.list_voices_snapshot()["operator_voice"] == ""
+    bridge.on_provider_state_message(
+        _string_msg(json.dumps({"provider": "yandex", "voice": "alena", "operator_voice": "filipp"}))
+    )
+    assert bridge.list_voices_snapshot()["operator_voice"] == "filipp"
+    ok, applied, reason, _ = bridge.set_voice("filipp", None, "operator")
+    assert (ok, applied, reason) == (True, "filipp", None)
+    assert json.loads(svp.published[-1])["agent"] == "operator"
+    bridge.set_voice("alena", None)
+    assert "agent" not in json.loads(svp.published[-1])
+
+
+def test_bridge_active_voice_is_robot_voice_after_tars_reply() -> None:
+    """После реплики ТАРС своим голосом ``provider_state.voice`` — голос ТАРС: личности консоль берёт ``robot_voice``."""
+    bridge, _svp, _ = _make_voice_picker_bridge()
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    bridge.on_provider_state_message(
+        _string_msg(
+            json.dumps(
+                {
+                    "provider": "yandex",
+                    "voice": "filipp",
+                    "robot_voice": "alena",
+                    "operator_voice": "filipp",
+                    "reason": "synthesis_ok",
+                }
+            )
+        )
+    )
+    snapshot = bridge.list_voices_snapshot()
+    assert snapshot["active_voice"] == "alena"
+    assert snapshot["operator_voice"] == "filipp"
+
+
+def test_bridge_knows_agent_voices_from_latched_voices_after_restart() -> None:
+    """Перезапуск консоли: ``provider_state`` не защёлкнута, голоса агентов — из защёлкнутой ``/voice/tts/voices``."""
+    bridge, _svp, _ = _make_voice_picker_bridge()
+    bridge.on_voices_message(
+        _string_msg(json.dumps({**_VOICES_5827, "robot_voice": "alena", "operator_voice": "filipp", "voice": "filipp"}))
+    )
+    snapshot = bridge.list_voices_snapshot()
+    assert snapshot["active_voice"] == "alena"
+    assert snapshot["operator_voice"] == "filipp"
+    # Старый робот: в списке ключа нет — знание из provider_state не стирается.
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    assert bridge.list_voices_snapshot()["operator_voice"] == "filipp"

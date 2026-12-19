@@ -41,7 +41,7 @@ _KIND_RELEASE_FLOOR: int = 2
 _KIND_SET_AVATAR_MODE: int = 3
 
 from audio_common_msgs.msg import AudioData
-from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
+from geometry_msgs.msg import PolygonStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -51,7 +51,7 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
-from sensor_msgs.msg import CompressedImage, LaserScan
+from sensor_msgs.msg import BatteryState, CompressedImage, LaserScan
 from rob_box_dialog_msgs.msg import SpeakerResult, SpeechEvent, SpeechRequest
 from std_msgs.msg import String
 
@@ -64,14 +64,36 @@ from rob_box_core.speech_segmentation import (
     PhraseSegmenter,
 )
 
-from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest  # noqa: E402
+from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
-from .core.tars_status import TarsStatusRelay  # noqa: E402
+from .core.service_watch import ServiceWatch
+from .core.tars_status import TarsStatusRelay, tars_voice  # noqa: E402
+from .core.waypoints import WaypointsRelay  # noqa: E402
+from .core.mind_feed import MindRelay  # noqa: E402
+from .core.mind_tasks import MindTasks  # noqa: E402
+from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
+from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
+from .core.observe_feed import ObserveRelay  # noqa: E402
+from .core.hil_state import HilStateRelay  # noqa: E402
+from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
+from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
+from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
-from .server.ws_server import NoOpBridge, WSSServer, build_app
+from .server.stream_size import DEFAULT_RESIZE_JPEG_QUALITY
+from .server.ws_server import (
+    NoOpBridge,
+    WSSServer,
+    apply_arbiter_state,
+    build_app,
+    close_sessions_on_client_silence,
+)
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
+from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
+from .log_setup import configure_package_logging
+from .map_start_fetch import MapStartFetcher
+from .supervisor_call import call_supervisor, report_service_visibility
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -83,18 +105,39 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
+from .streams.frame_stamp import stamp_jpeg, stamp_seconds
+from .streams.local_nav import LOCAL_POSE_DEMAND, LocalNavStreams, local_layers_demand
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
 from .streams.registry import STREAM_CATALOG
 from .streams.ros_demand import DemandDrivenSubscriptions
 from .streams.status import StatusAggregator
 from .streams.voice_state import send_voice_state
-from .streams.voice_picker import pick_voice
+from .streams.voice_picker import (
+    operator_voice_kept,
+    operator_voice_of,
+    pick_voice,
+    probe_source_alive,
+    robot_voice_of,
+    set_voice_request,
+    voices_cache_verdict,
+    voices_snapshot,
+)
 from .streams.wifi import read_wifi_rssi
+from .faces_relay import FacesRelay  # noqa: E402
+from .streams.detections import (  # noqa: E402
+    FRAME_CLEAR_DEMAND,
+    DetectionFrames,
+    detections_demand,
+    subscribe_frame_clear,
+    subscribe_vision_events,
+)
+
+#: Таймер кадров рамок (#6037): кадр без продолжения и пустой кадр после тишины.
+DETECTIONS_TICK_S = 0.1
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
 log = logging.getLogger(__name__)
-
 
 # Throttle публикации cmd_vel_quest (meta-quest-api.md §9):
 # "не чаще 30 Гц, на повторный seq сервер отбрасывает".
@@ -143,6 +186,10 @@ HEADSET_SINK: str = "headset"
 # Период опроса трекера стадий: отложенный idle после конца звука.
 TARS_STAGE_TICK_S: float = 0.1
 
+# Защёлкнутая тема со списком голосов активного провайдера (издаёт ``tts_node``). Узел на неё подписан и у неё же
+# спрашивает, виден ли издатель: пока виден — список в силе (issue #5831).
+VOICES_TOPIC: str = "/voice/tts/voices"
+
 
 def _notify_tars_barge_in(node: Any) -> None:
     """issue #3253 (Ш2): PTT оборвал реплику ТАРС → реле стадий шлёт idle.
@@ -163,7 +210,13 @@ class _AlwaysActiveWSServer:
     def get_active_sessions(self) -> int:
         return 1
 
-    # AV-16: broadcast_state_update — no-op в заглушке (Bridge без ws_server).
+    # AV-16: снимок /avatar/state в заглушке никому не рассылается (Bridge без ws_server):
+    # разница пустая, рассылка ничего не делает — этого хватает ws_server.apply_arbiter_state.
+    def update_floor_cache(self, snapshot: Any) -> Any:
+        from rob_box_quest.core.floor import FloorViewUpdate
+
+        return FloorViewUpdate.from_diff(prev=snapshot, next_snapshot=snapshot)
+
     def broadcast_state_update(self, payload: bytes) -> int:  # noqa: ARG002
         return 0
 
@@ -235,6 +288,48 @@ def _read_alert_thresholds(node) -> AlertThresholds:
         stuck_cmd_eps=float(node.get_parameter("alert_stuck_cmd_eps").value),
         hold_ms=int(node.get_parameter("alert_hold_ms").value),
     )
+
+
+def _declare_arbiter_state_max_age_s(node) -> float:
+    """Объявить и прочитать параметр ``arbiter_state_max_age_s`` — срок свежести снимка арбитра, секунды (#5621).
+
+    0 — срока нет: консоль на роботе, арбитр на той же плате. Стек площадки (``docker/site``) задаёт срок через
+    ``QUEST_ARBITER_STATE_MAX_AGE_S``: там арбитр слышен только через линк до робота, и без свежего
+    ``/avatar/state`` руль неизвестен — узел его не выдаёт и не держит (``server/arbiter_watch.py``).
+
+    Тип параметра не закреплён: «3» из окружения вместо «3.0» не должно ронять узел на старте. Отрицательное
+    значение читается как 0.
+    """
+    # Импорт здесь, а не в шапке: модуль читают и тесты без ROS, со своим списком заглушек.
+    from rcl_interfaces.msg import ParameterDescriptor
+
+    node.declare_parameter("arbiter_state_max_age_s", 0.0, ParameterDescriptor(dynamic_typing=True))
+    max_age_s = max(0.0, float(node.get_parameter("arbiter_state_max_age_s").value))
+    if max_age_s > 0.0:
+        node.get_logger().info(
+            f"Срок свежести снимка арбитра {max_age_s:.1f} с: без свежего /avatar/state руль неизвестен, "
+            "узел его не выдаёт (консоль площадки, #5621)"
+        )
+    return max_age_s
+
+
+def _read_static_build(node) -> Optional[str]:
+    """Прочитать имя сборки клиента, которую отдаёт консоль, и записать его в журнал (#5721).
+
+    Имя стоит в ``index.html`` каталога статики (``server/static_build.py``). Его получает каждая страница в
+    ``WELCOME.client_build`` и сверяет со своим: так видно, что страница в шлеме открыта до замены консоли.
+    """
+    from .server.static_build import read_static_build
+
+    static_build = read_static_build()
+    if static_build is None:
+        node.get_logger().info(
+            "Сборка клиента в статике не названа (нет index.html или мета-тега rob-box-build): "
+            "страницам сверять свою сборку не с чем"
+        )
+    else:
+        node.get_logger().info(f"Сборка клиента в статике: {static_build}")
+    return static_build
 
 
 class OdomMotionTracker:
@@ -314,6 +409,8 @@ class QuestBridge:
         preview_voice_pub=None,
         voice_pipeline_pub=None,  # Шаг 4б (t_80e7aa1e): /avatar/voice_pipeline (grip cfg)
         voices_cache_ttl_sec: float = 300.0,
+        # Виден ли издатель темы списка голосов (issue #5831): функция без аргументов → bool. None — спросить нечем.
+        voices_source_alive=None,
         heartbeat_pub=None,  # AV-19: publisher in /teleop_heartbeat
         # Phase 2 (issue #2002): QuestNode шлёт supervisor-API команды
         # через ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv,
@@ -383,6 +480,8 @@ class QuestBridge:
         # Локальный кеш последнего /avatar/state snapshot (msgpack bytes).
         # None до первого прихода callback-а; Bridge.supervisor_state() → None.
         self._avatar_state_cache: Optional[bytes] = None
+        # Разбор строки темы кодеком супервизора; отказ — редкое предупреждение (#5559).
+        self._avatar_state_intake = AvatarStateIntake(warn=node_warning(node))
         # Lock для cache update — не rclpy-thread-safe, ROS-callback-и
         # и WS-handler-ы (aiohttp loop) пишут/читают параллельно.
         self._avatar_state_lock = threading.Lock()
@@ -413,18 +512,25 @@ class QuestBridge:
         self._map_png_encoded_ts: float = 0.0
         self._map_png_sent_ts: float = 0.0
         # ── AV-27 voices-cache ────────────────────────────────────────────
-        # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node
-        # перепубликует на старт + каждый set_provider → мы не теряем свежести.
-        # Тем не менее держим локальный expiry на случай переподключения WS без
-        # рестарта quest_node (tts_node мог переподняться, а quest-WS не
-        # переподписался). По дизайн-доку t_5b9d5d0c §128-150.
+        # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node издаёт список вслед за каждым
+        # provider_state (старт, смена провайдера или голоса, удачная реплика); по расписанию не повторяет.
+        # Поэтому список в силе, пока у темы виден издатель (``voices_source_alive``), а срок годности считается
+        # только с момента, когда издатель пропал (issue #5831: раньше срок шёл с получения, и стоило роботу
+        # пять минут помолчать, как меню выбора голоса пустело). Правило —
+        # ``streams.voice_picker.voices_cache_verdict``.
         self._voices_cache: list[dict[str, Any]] = []
         self._voices_cache_ts: float = 0.0
         self._voices_cache_ttl_sec: float = float(voices_cache_ttl_sec)
         self._voices_cache_lock = threading.Lock()
+        self._voices_source_alive = voices_source_alive
+        # Когда издатель темы последний раз был виден (time.monotonic()); 0 — ещё не видели.
+        self._voices_source_seen_ts: float = 0.0
         # Кэш активного провайдера + голоса (/voice/tts/provider_state).
         self._active_provider: str = ""
         self._active_voice: str = ""
+        # Голос ТАРС (#5827, provider_state.operator_voice): None — робот голоса агентов не различает, "" — ТАРС
+        # говорит голосом личности.
+        self._operator_voice: Optional[str] = None
         # Сохраняем loop aiohttp для отправки STATE_UPDATE из ROS-callback-а.
         # None до тех пор, пока ``QuestNode._start_aiohttp()`` не сходится.
         self._aio_send_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -807,29 +913,34 @@ class QuestBridge:
 
         Возвращаемый словарь — это ровно та полезная нагрузка, которую ws_server
         форвардит клиенту в ``JSON_EVENT{type:"voice_list"}`` + добавляет ts_ms.
-        Если tts_node ещё ни разу не прислал /voice/tts/voices (например, нода
-        упала) — voices=[] и active_provider="" ; UI отрисует
-        «провайдер не отдаёт список голосов» (acceptance #1919). Никаких
-        хардкод-fallback'ов (см. design t_5b9d5d0c §52-87).
+        Никаких хардкод-fallback'ов (см. design t_5b9d5d0c §52-87).
+
+        Список в силе, пока у темы ``/voice/tts/voices`` виден издатель; издатель пропал — ещё
+        ``voices_cache_ttl_sec`` (0 — без срока). Списка нет (tts_node ни разу его не прислал, провайдер только
+        что сменился, издатель пропал давно) — ``voices=[]`` и ``error="tts_unreachable"``: клиент напишет
+        «робот не прислал список голосов», а не «провайдер не отдаёт» (issue #5831). Пустой список от самого
+        провайдера — ``voices=[]`` без ``error``.
         """
         with self._voices_cache_lock:
             cache = list(self._voices_cache)
             cache_ts = self._voices_cache_ts
-        fresh = (cache_ts > 0.0) and (
-            (time.monotonic() - cache_ts) <= self._voices_cache_ttl_sec
+        verdict = voices_cache_verdict(
+            received_at=cache_ts,
+            source_seen_at=self._voices_source_seen_ts,
+            source_alive=probe_source_alive(self._voices_source_alive),
+            now=time.monotonic(),
+            ttl_s=self._voices_cache_ttl_sec,
         )
-        if not fresh:
-            cache = []  # просрочен — честно пусто (WS-клиент увидит voices=[])
-        return {
-            "voices": cache,
-            "active_provider": self._active_provider,
-            "active_voice": self._active_voice,
-        }
+        self._voices_source_seen_ts = verdict.source_seen_at
+        return voices_snapshot(cache, verdict, self._active_provider, self._active_voice, self._operator_voice)
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         """Sync-валидация + публикация запроса на /avatar/set_voice.
+
+        ``agent`` (#5827, ядро 0.7.84): ``"operator"`` — голос ТАРС, ``"personality"`` или ``None`` — голос личности;
+        уходит в запрос как есть (``None`` — без поля, как раньше). Список голосов у агентов общий — провайдер один.
 
         Валидация делается ЗДЕСЬ (а не откладывается на supervisor) чтобы
         ws_server мог сразу вернуть voice_set_nack с осмысленным reason
@@ -871,12 +982,7 @@ class QuestBridge:
             return False, None, choice.reason, choice.available
         # Валидно → публикуем запрос супервизору. Формат: JSON-строка в
         # std_msgs/String (как /avatar/set_voice_mode и /avatar/set_voice).
-        payload = {
-            "voice_id": voice_id,
-            "preset": preset,
-            "provider": provider,
-            "ts_ms": int(time.time() * 1000),
-        }
+        payload = set_voice_request(voice_id, preset, provider, int(time.time() * 1000), agent)
         # ADR-0073 / issue #2138.C: observability. Без этого лога невозможно
         # отличить «pub/sub не доезжает до supervisor» (H2/H3 в ADR §3.3) от
         # «picker ничего не прислал» (H5) — без raw-вывода в grep ничего не
@@ -885,7 +991,7 @@ class QuestBridge:
         # видна только первая строка — publish завис/упал.
         self._node.get_logger().info(
             f"set_voice: publishing voice_id={voice_id} provider={provider} "
-            f"preset={preset} → /avatar/set_voice"
+            f"preset={preset} agent={agent} → /avatar/set_voice"
         )
         try:
             self._set_voice_pub.publish(
@@ -961,11 +1067,13 @@ class QuestBridge:
         # payload — обновляем по согласованию (provider_state — основной
         # источник, этот — fallback).
         provider = data.get("provider")
-        voice = data.get("voice") or data.get("default_voice")
+        voice = robot_voice_of(data)
         if isinstance(provider, str) and provider:
             self._active_provider = provider
         if isinstance(voice, str) and voice:
             self._active_voice = voice
+        # Голос ТАРС (#5827): защёлкнутая тема держит его и после перезапуска консоли; нет ключа — прежнее знание.
+        self._operator_voice = operator_voice_kept(data, self._operator_voice)
 
     def on_provider_state_message(self, msg: String) -> None:
         """Подписка на /voice/tts/provider_state (volatile, depth=10).
@@ -983,7 +1091,7 @@ class QuestBridge:
         if not isinstance(data, dict):
             return
         provider = data.get("provider")
-        voice = data.get("voice") or data.get("default_voice")
+        voice = robot_voice_of(data)
         if isinstance(provider, str) and provider and provider != self._active_provider:
             self._active_provider = provider
             # Смена провайдера → invalidate локальный TTL, чтобы следующий
@@ -994,6 +1102,7 @@ class QuestBridge:
                 self._voices_cache_ts = 0.0
         if isinstance(voice, str) and voice:
             self._active_voice = voice
+        self._operator_voice = operator_voice_of(data)
 
     def on_camera_frame(self, frame: CameraFrame) -> None:
         """Hook из CameraProvider.capture-loop (capture-thread)."""
@@ -1159,11 +1268,16 @@ class QuestBridge:
     def tick_publish(self, now_monotonic: float) -> None:
         """Периодическая публикация последнего Twist (30 Гц).
 
-        Если клиент молчит — tick() вернёт None и мы публикуем нули.
+        Пока команда оператора свежа (dead-man 0,5 с) — повторяем её. Команды кончились — ``STOP_TAIL_S`` секунд
+        нулей, чтобы робот встал сразу, а не по сроку контроллера, и дальше тишина: вход ``quest`` в ``twist_mux``
+        гаснет, управление возвращается Nav2 и остальным источникам ниже приоритетом.
+
+        До этой правки нули шли на каждом тике, пока открыт хоть один сеанс консоли: вход ``quest`` (приоритет 90)
+        не гас, и сеанс без руля — открытая вкладка — глушил навигацию. Блокировать источники ниже, пока оператор
+        держит руль, — дело замка ``/teleop_lock`` арбитра (ADR-0081) и нулевых twist самого клиента во взводе.
         """
-        twist = self._teleop.tick(now_monotonic)
+        twist = self._teleop.tick_with_stop_tail(now_monotonic)
         if twist is None:
-            self._publish_zero()
             return
         msg = Twist()
         msg.linear.x = float(twist.linear_x)
@@ -1206,7 +1320,7 @@ class QuestBridge:
         return self._watchdog.consume_trip(now_monotonic)
 
     def reset(self) -> None:
-        """Operator ack или новый HELLO — снимаем lock и edge-флаги."""
+        """Подтверждение снятия стопа или вход без ручной блокировки. Обнуляем ход и сторож."""
         self._teleop.reset()
         self._watchdog.reset()
         self._emergency_published = False
@@ -1275,11 +1389,11 @@ class QuestBridge:
     # --- internal --------------------------------------------------------
 
     def _publish_zero(self) -> None:
-        """Шлёт Twist(0,0) в cmd_vel_quest ТОЛЬКО пока есть активная WS-сессия.
+        """Один Twist(0,0) в cmd_vel_quest — разовый стоп: аварийный, при потере руля, на команду под блокировкой.
 
-        Если клиента нет — не публикуем ничего, чтобы:
-        1) не блокировать twist_mux для других источников (joystick/nav2/teleop).
-        2) не лить мусор в cmd_vel_quest когда Quest оффлайн.
+        Только пока есть активный сеанс: без клиента в cmd_vel_quest не пишется ничего. Таймер тика этот метод
+        больше не зовёт (#5634): ноль на каждом тике держал вход quest в twist_mux живым и глушил Nav2 всё время,
+        пока открыт сеанс. Хвост нулей после команд оператора — в tick_publish.
         """
         if self._ws_server.get_active_sessions() == 0:
             return
@@ -1301,9 +1415,8 @@ class QuestBridge:
         возвращаем ``applied=False/reason=service_unavailable``.
 
         Контракт см. ws_server.Bridge.supervisor_acquire_floor (Protocol).
-        Реализация: ``asyncio.run_coroutine_threadsafe(call_service, loop)``
-        на ROS-executor — критично, потому что ``client.call_async(req)``
-        блокирует aiohttp event-loop.
+        Вызов ждёт ответ супервизора (``_run_supervisor_execute``), поэтому
+        сервер WebSocket зовёт его из рабочего потока, а не из своего цикла.
 
         Арбитраж floor вынесен из супервизора в отдельную ноду
         ``avatar_arbiter`` (ADR-0051 §2.2, issue #1987). arbiter
@@ -1377,33 +1490,14 @@ class QuestBridge:
         client_id: Optional[str] = None,
         floor: Optional[str] = None,
         avatar_event: Optional[str] = None,
-        # Таймаут sync-вызова из WS-handler-а (acceptance: < 100 мс при
-        # «зависшем» сервисе). 50 мс — запас над обычным ROS round-trip;
-        # если supervisor отвечает дольше — degradation на INTERNAL, не
-        # блокировать event-loop aiohttp.
-        timeout_s: float = 0.05,
     ) -> dict:
-        """Sync-вызов /supervisor/execute (ExecuteCommand.srv) для QuestBridge.
+        """Собрать ``ExecuteCommand.Request`` и дождаться ответа ``/supervisor/execute``.
 
-        Phase 2 (issue #2002): формирует ``Command(kind=..., client_id=...,
-        floor=...)`` и шлёт ``ExecuteCommand.Request(command=cmd)`` через
-        ``asyncio.run_coroutine_threadsafe(call_async, ros_loop)``,
-        pattern идентичен Phase 1 (только payload-формат изменился).
-
-        Парсит ``ExecuteCommand.Response.response.{accepted, applied,
-        reason, held_by, actual_mode}`` обратно в dict, совместимый
-        со старым форматом (``applied``,/ applied``,``reason``,``held_by``).
+        Ожидание и разбор ответа — ``supervisor_call.call_supervisor``; там же описано, почему прежний вызов
+        не получал ответа никогда (#5594). Метод блокирует вызвавший поток до ответа или срока, поэтому сервер
+        WebSocket зовёт его из рабочего потока (``ws_server._call_bridge``).
         """
-        ros_loop = getattr(self._node, "_ros_loop", None)
-        if ros_loop is None:
-            try:
-                ros_loop = asyncio.get_event_loop()  # noqa: F841 — defensive
-            except RuntimeError:
-                return self._supervisor_unavailable(service_name)
-
-        # Формируем request через ``client.srv_type.Request()`` — ExecuteCommand.
-        request_cls = self._srv_execute.srv_type.Request
-        request_obj = request_cls()
+        request_obj = self._srv_execute.srv_type.Request()
         command_obj = request_obj.command  # nested Command.msg
         command_obj.kind = kind
         if client_id is not None:
@@ -1412,33 +1506,12 @@ class QuestBridge:
             command_obj.floor = floor
         if avatar_event is not None:
             command_obj.avatar_event = avatar_event
-
-        async def _call() -> dict:
-            fut = self._srv_execute.call_async(request_obj)
-            result = await fut
-            return _execute_response_to_dict(result)
-
-        try:
-            future = asyncio.run_coroutine_threadsafe(_call(), ros_loop)
-            return future.result(timeout=timeout_s)
-        except (asyncio.TimeoutError, TimeoutError):
-            self._node.get_logger().warning(
-                f"supervisor_execute:{service_name} timeout after {timeout_s * 1000:.0f} мс"
-            )
-            return {
-                "applied": False,
-                "granted": False,
-                "reason": f"supervisor_service_timeout:{service_name}",
-            }
-        except Exception as exc:  # noqa: BLE001
-            self._node.get_logger().warning(
-                f"supervisor_execute:{service_name} failed: {exc}"
-            )
-            return {
-                "applied": False,
-                "granted": False,
-                "reason": f"supervisor_service_failed:{service_name}:{exc}",
-            }
+        return call_supervisor(
+            self._srv_execute,
+            request_obj,
+            service_name,
+            warn=self._node.get_logger().warning,
+        )
 
     def supervisor_state(self) -> Optional[bytes]:
         """Текущий ``/avatar/state`` снапшот (msgpack bytes) или None."""
@@ -1460,11 +1533,11 @@ class QuestBridge:
     def on_avatar_state(self, msg) -> None:
         """ROS subscription /avatar/state (transient_local, depth 1).
 
-        Payload — ``std_msgs/String``, декодированный avatar_arbiter-ом как
-        latin-1-mapped msgpack bytes (см. arbiter_node._publish_avatar_state;
-        арбитраж floor вынесен из supervisor_node, issue #1987).
-        Декодируем **только** через ``rob_box_supervisor.core.state.unpack``
-        (AV-14), сохраняем bytes в cache и пушим в WS через ws_server.
+        Payload — ``std_msgs/String``: ``b64:`` + base64 от msgpack-кадра
+        (см. arbiter_node._publish_avatar_state; арбитраж floor вынесен из
+        supervisor_node, issue #1987). Строку читает **только** кодек
+        ``rob_box_supervisor.core.state`` (AV-14, #5559): сам узел байты из
+        строки не достаёт. Кадр сохраняем в cache и пушим в WS через ws_server.
 
         issue #2190 (voice-vr 05): дополнительно обновляем
         ``AvatarStateFloorCache`` через
@@ -1475,24 +1548,12 @@ class QuestBridge:
         Сам update и notify делаются в aiohttp-loop через
         ``_dispatch_state_update``.
         """
-        raw_text = getattr(msg, "data", None)
-        if not isinstance(raw_text, str):
+        # None — другая версия схемы, старый издатель, мусор или в окружении нет кодека;
+        # о каждом случае есть строка в журнале (avatar_state_codec).
+        accepted = self._avatar_state_intake.accept(getattr(msg, "data", None))
+        if accepted is None:
             return
-        try:
-            raw_bytes = raw_text.encode("latin-1")
-        except UnicodeEncodeError:
-            return
-        # Валидация через единый decoder (запрет собственного парсера).
-        try:
-            from rob_box_supervisor.core.state import (
-                unpack as _state_unpack,
-            )  # noqa: WPS433
-
-            decoded_state = _state_unpack(raw_bytes)
-        except Exception as exc:  # noqa: BLE001
-            # Schema-version mismatch или мусор — не падаем, лог + пропуск.
-            self._node.get_logger().debug(f"avatar/state decode skipped: {exc}")
-            return
+        raw_bytes, decoded_state = accepted
 
         with self._avatar_state_lock:
             self._avatar_state_cache = raw_bytes
@@ -1538,37 +1599,14 @@ class QuestBridge:
         raw_bytes: bytes,
         snapshot: "AvatarFloorSnapshot",
     ) -> None:
-        """Async coroutine для ``broadcast_state_update`` + diff-handling.
+        """Передать снимок ``/avatar/state`` серверу WebSocket (выполняется в его цикле; rclpy внутри нет).
 
-        Выполняется в aiohttp-loop thread; никакого rclpy внутри.
-        Делает:
-          1) ``ws_server.update_floor_cache(snapshot)`` → FloorViewUpdate.
-          2) ``ws_server.broadcast_state_update(raw_bytes)`` — STATE_UPDATE
-             всем v2-клиентам (msgpack).
-          3) Если diff показал «prev_holder был наш server_client_id» —
-             ``JSON_EVENT{floor_lost}`` в сокет этого клиента (через
-             ``ws_server.notify_floor_lost(prev_holder)``).
+        Что сервер делает со снимком и в каком порядке шлёт кадры — ``ws_server.apply_arbiter_state``.
         """
         try:
-            diff = self._ws_server.update_floor_cache(snapshot)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("update_floor_cache failed: %s", exc)
-            diff = None
-        try:
-            self._ws_server.broadcast_state_update(raw_bytes)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("dispatch_state_update failed: %s", exc)
-        if diff is None:
-            return
-        # issue #2190: если diff показывает, что prev_holder был «наш»
-        # server_client_id (т.е. одна из наших Quest-сессий), шлём
-        # JSON_EVENT{floor_lost} в её сокет. avatar_supervisor перехватил
-        # floor (или отпустил) — клиент должен DISARM-нуть.
-        if diff.teleop_lost and diff.prev_teleop_holder:
-            self._ws_server.notify_floor_lost_external(
-                diff.prev_teleop_holder,
-                reason="avatar_supervisor_released_or_replaced",
-            )
+            apply_arbiter_state(self._ws_server, raw_bytes, snapshot)
+        except Exception as exc:  # noqa: BLE001 — состояние придёт следующим тиком арбитра
+            self._node.get_logger().warning(f"/avatar/state не разослан клиентам: {type(exc).__name__}: {exc}")
 
 
 def _trigger_response_to_dict(response: Any) -> dict:
@@ -1599,53 +1637,31 @@ def _trigger_response_to_dict(response: Any) -> dict:
     return out
 
 
-def _execute_response_to_dict(response: Any) -> dict:
-    """Phase 2 (issue #2002): ExecuteCommand.Response → dict для ws_server.
+def _on_client_silence(node: "QuestNode", now: float) -> None:
+    """Клиенты консоли молчат дольше порога сторожа (ADR-0027 §3.3).
 
-    Контракт ExecuteCommand.srv (см. rob_box_supervisor_msgs/srv/ExecuteCommand.srv):
-    ``response.response`` — nested Response.msg с полями
-    ``accepted/applied/reason/held_by/actual_mode/contacted_service``.
-
-    Возвращает dict, совместимый со старым Trigger-форматом (ws_server
-    ожидает ключи ``applied``/``granted``/``reason``/``held_by``):
-
-    * ``applied``  ← Response.applied
-    * ``granted``  ← Response.applied (для acquire; для release это
-                       означает «release принят»)
-    * ``reason``   ← Response.reason
-    * ``held_by``  ← Response.held_by (для acquire/release)
-    * ``mode``     ← Response.actual_mode (для set_avatar_mode)
-    * ``contacted_service`` ← Response.contacted_service
-    * ``success``  ← True если applied=True
+    Аварийный стоп — только если консоль роботом управляла (``client_silence.console_was_driving``, #5642). Сеанс,
+    который только смотрел, робота не останавливает: иначе заминка связи у зрителя ставит автономную поездку.
+    Молчащие сеансы закрываются в обоих случаях.
     """
-    outer = getattr(response, "response", response)
-    applied = bool(getattr(outer, "applied", False))
-    granted = applied  # arbiter: applied AND granted = applied (одно и то же)
-    reason_raw = getattr(outer, "reason", "")
-    reason = str(reason_raw) if isinstance(reason_raw, str) else ""
-    held_by_raw = getattr(outer, "held_by", "")
-    held_by = (
-        str(held_by_raw)
-        if isinstance(held_by_raw, str) and held_by_raw
-        else ""
+    bridge = node.bridge
+    driving = console_was_driving(
+        command_age_s=bridge._teleop.command_age_s(now),
+        arbiter_holder=node.ws_server._arbiter_floor.holder(),
+        nav_goal_active=bridge._nav2 is not None and bridge._nav2.has_active_goal(),
     )
-    mode_raw = getattr(outer, "actual_mode", "")
-    mode = str(mode_raw) if isinstance(mode_raw, str) and mode_raw else ""
-    contacted_raw = getattr(outer, "contacted_service", "")
-    contacted_service = (
-        str(contacted_raw)
-        if isinstance(contacted_raw, str) and contacted_raw
-        else ""
-    )
-    return {
-        "success": applied,
-        "applied": applied,
-        "granted": granted,
-        "reason": reason,
-        "held_by": held_by,
-        "mode": mode,
-        "contacted_service": contacted_service,
-    }
+    if driving:
+        node.get_logger().warning("🛑 Watchdog tripped — emergency stop (Quest client silent)")
+        bridge.publish_emergency()
+        bridge.emergency_stop()
+    else:
+        node.get_logger().info(
+            "Quest client silent — консоль роботом не управляла (команд, руля и своей цели нет): робота не трогаю"
+        )
+    # Блокировку руля снимает только новый HELLO, поэтому сеанс молчащего
+    # клиента закрываем тут же, не дожидаясь сторожа сеанса: тот проверяет
+    # реже и короткую тишину пропускает (#5579).
+    close_sessions_on_client_silence(node.ws_server)
 
 
 class QuestNode(Node):
@@ -1684,6 +1700,9 @@ class QuestNode(Node):
         # WARNING на старте про «аварийный обход» (см. _require_teleop_floor
         # ниже).
         self.declare_parameter("require_teleop_floor", True)
+        # issue #5788: качество JPEG кадра камеры, уменьшенного под размер экрана в шлеме
+        # (SUBSCRIBE.max_width). Кадр, который уменьшать не просили, идёт как есть.
+        self.declare_parameter("stream_resize_jpeg_quality", DEFAULT_RESIZE_JPEG_QUALITY)
         # AV-26 / R7: robot_alert пороги (см. streams/alerts.py). Дефолты
         # дублируют значения из webxr_client/src/scene/status_hud.ts — клиент
         # и сервер не должны разъезжаться на «свечке» (acceptance: «в PR
@@ -1696,8 +1715,8 @@ class QuestNode(Node):
         self.declare_parameter("alert_stuck_cmd_eps", 0.05)
         self.declare_parameter("alert_hold_ms", 10_000)
 
-        # AV-27 / issue #1919 — TTL локального voices-кэша. По дизайн-доку
-        # t_5b9d5d0c §128-150 default 300 (5 минут); 0 = «никогда не
+        # AV-27 / issue #1919 — срок годности локального кэша списка голосов ПОСЛЕ пропажи издателя темы
+        # (issue #5831: пока издатель виден, список не стареет). По умолчанию 300 с; 0 — «никогда не
         # протухает, всегда отдавать последний latched-payload».
         self.declare_parameter("voices_cache_ttl_sec", 300)
 
@@ -1720,9 +1739,12 @@ class QuestNode(Node):
                 "любой Quest-клиент может публиковать cmd_vel_quest без floor-а. "
                 "Рекомендуемый default=True (issue #2190). Проверьте launch-файл."
             )
+        self._arbiter_state_max_age_s = _declare_arbiter_state_max_age_s(self)
         self._alert_thresholds = _read_alert_thresholds(self)
 
-        # Publishers (см. twist_mux.yaml: priority 40 quest, 255 emergency).
+        # Publishers (docker/main/config/twist_mux/twist_mux.yaml: quest — приоритет 90, срок 0,5 с; emergency — 255).
+        # Пока в cmd_vel_quest идут сообщения, twist_mux не слышит Nav2: узел пишет туда только команды оператора
+        # и короткий хвост нулей после них (tick_publish, #5634).
         _RE = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
             history=HistoryPolicy.KEEP_LAST,
@@ -1887,6 +1909,9 @@ class QuestNode(Node):
         # Путь реплики и логика — в tars_stage_relay.py (ADR-0145: QuestNode
         # не растим). ws_server — геттером: он создаётся ниже подписок.
         self._tars_relay = TarsStageRelay(lambda: self.ws_server, self.get_logger())
+        # Экран «ЛИЦА» (ADR-0135, #6033): список и снимки у владельца лиц /perception/people; ws_server берёт
+        # его как bridge.faces (server/faces_cmd.py). Отдельный класс — ADR-0145: QuestNode не растим.
+        self.faces = FacesRelay(self)
         self._tars_stage_sub = self.create_subscription(
             String, AVATAR_TARS_STAGE_TOPIC, self._tars_relay.on_supervisor_stage, 10,
         )
@@ -1925,8 +1950,9 @@ class QuestNode(Node):
         # issue #3253 Ш3 — служебная информация экрана ТАРС 1: DJ-режим/тема
         # и узнанный по голосу собеседник сводятся в событие tars_status
         # (core/tars_status.py); клиент кладёт его в tars1Panel.setInfo.
+        # «синтез» на ТАРС 1 — голос ТАРС: свой, если выбран, иначе голос личности (#5827).
         self._tars_status = TarsStatusRelay(
-            lambda: (self.bridge._active_provider, self.bridge._active_voice),
+            lambda: (self.bridge._active_provider, tars_voice(self.bridge._active_voice, self.bridge._operator_voice)),
             lambda event: self.ws_server.broadcast_json_event(event),
             lambda text: self.get_logger().debug(text),
         )
@@ -1950,7 +1976,91 @@ class QuestNode(Node):
         self._wake_words_sub = self.create_subscription(
             String, "/voice/wake_words", self._tars_status.on_wake_words, _tars_latched
         )
+        # #5972 — режим «наедине»: супервизор держит защёлкнутую тему {on, until, ts}; шлем пишет его в строке ТАРС 1.
+        self._alone_mode_sub = self.create_subscription(
+            String, "/avatar/alone_mode", self._tars_status.on_alone_mode, _tars_latched
+        )
+        # У Личности свой режим «наедине» (dialog_node, та же форма) — шлем пишет его в строке «рядом» на ТАРС 1.
+        self._personality_alone_sub = self.create_subscription(
+            String, "/dialog/alone_mode", self._tars_status.on_personality_alone, _tars_latched
+        )
         self._tars_status_timer = self.create_timer(1.0, self._tars_status.on_timer)
+        # issue #5698 — сохранённые точки навигации на карте мостика: реестр активной карты приходит
+        # «защёлкнутой» темой (издатель повторяет её раз в 5 с) и уходит клиентам событием nav_waypoints.
+        self._waypoints = WaypointsRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._waypoints_sub = self.create_subscription(
+            String, "/navigation/waypoints", self._waypoints.on_message, _tars_latched
+        )
+        self._waypoints_timer = self.create_timer(1.0, self._waypoints.on_timer)
+        # issue #5895 — экран «ГОЛОВА»: события хода робота (услышал, кому, решил, делает, сказал, итог) из
+        # /dialog/mind — клиентам событием mind_event, вошедшему позже — снимком последних (core/mind_feed.py).
+        # Доска задач /dialog/tasks («защёлкнутая»: маршрут и действия в работе) — событием mind_tasks (core/mind_tasks.py).
+        # Сеансы и рассылка — лямбдами: сервер создаётся ниже подписок.
+        self._mind = MindRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda: tuple(self.ws_server._sessions),
+            lambda text: self.get_logger().warning(text),
+            tasks=MindTasks(),
+        )
+        self._mind_sub = self.create_subscription(String, "/dialog/mind", self._mind.on_message, 10)
+        self._mind_tasks_sub = self.create_subscription(String, "/dialog/tasks", self._mind.on_tasks, _tars_latched)
+        self._mind_timer = self.create_timer(1.0, self._mind.on_timer)
+        # issue #5888 — метки потолка на плане этажа и на полу: раскладка («защёлкнутая», кадр map) и видимые сейчас
+        # (core/ceiling_tags.py) — клиентам событием ceiling_tags. Нет источника — нет события.
+        self._ceiling_tags = CeilingTagsRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._ceiling_layout_sub = self.create_subscription(
+            String, "/ceiling_tags/layout", self._ceiling_tags.on_layout, _tars_latched
+        )
+        self._ceiling_seen_sub = self.create_subscription(String, "/ceiling_tags/seen", self._ceiling_tags.on_seen, 10)
+        self._ceiling_tags_timer = self.create_timer(1.0, self._ceiling_tags.on_timer)
+        # issue #5379 — «НЕТ КАРТЫ»: сторож локализации («защёлкнутая», при переходах) — клиентам событием
+        # localization_guard, при перемене и раз в 5 с (core/localization_guard.py).
+        self._localization_guard = LocalizationGuardRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._localization_guard_sub = self.create_subscription(
+            String, "/navigation/localization_guard", self._localization_guard.on_message, _tars_latched
+        )
+        self._localization_guard_timer = self.create_timer(1.0, self._localization_guard.on_timer)
+        # issue #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» (JSON) и решающая мозаика кадров (JPEG ≤150 КБ, frame_id —
+        # id наблюдения) — клиентам событиями observe_result / observe_mosaic, вошедшему позже — снимком
+        # (core/observe_feed.py). Наблюдений не было — событий нет.
+        self._observe = ObserveRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda: tuple(self.ws_server._sessions),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._observe_result_sub = self.create_subscription(
+            String, "/perception/observe/result", self._observe.on_result, 10
+        )
+        self._observe_mosaic_sub = self.create_subscription(
+            CompressedImage, "/perception/observe/mosaic", self._observe.on_mosaic, 2
+        )
+        self._observe_timer = self.create_timer(1.0, self._observe.on_timer)
+        # ADR-0178 §4 (Э2) — «замок HIL»: робот на стенде, колёса стоят, руль и цели идут в симулятор. Узел сима шлёт
+        # /hil/state раз в 2 с, пока стенд включён — клиентам событием hil_state (core/hil_state.py).
+        self._hil_state = HilStateRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._hil_state_sub = self.create_subscription(String, "/hil/state", self._hil_state.on_message, 10)
+        self._hil_state_timer = self.create_timer(1.0, self._hil_state.on_timer)
+        # «ГОЛОВА»: куда робот едет на самом деле — цель Nav2 от любого источника (диалог, скрипт, тул, мостик), имя —
+        # по точке реестра у конца пути; клиентам событием nav_activity (core/nav_activity.py, замечание владельца 18.12).
+        self._nav_activity = NavActivityRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+            self._waypoints.points,
+        )
+        self._nav_activity_subs = subscribe_nav_activity(self, self._nav_activity)
+        self._nav_activity_timer = self.create_timer(1.0, self._nav_activity.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",
@@ -1980,7 +2090,7 @@ class QuestNode(Node):
         )
         self._voices_sub = self.create_subscription(
             String,
-            "/voice/tts/voices",
+            VOICES_TOPIC,
             self._on_tts_voices,
             _LATCHED_VOICES_QOS,
         )
@@ -2063,6 +2173,9 @@ class QuestNode(Node):
             )
         except Exception:  # pragma: no cover
             self._avatar_state_sub = None
+        # Разборщик проверяем на старте, а не на первом сообщении: если пакета в образе нет,
+        # ошибка стоит в начале журнала узла (#5559).
+        report_missing_avatar_state_decoder(self.get_logger())
         # Подписки для стримов (Phase 1.4 v2: lidar + camera_rear-фолбэк через
         # ROS; остальные камеры — мимо ROS через CameraProvider).
         self._odom_sub = self.create_subscription(Odometry, "/odom", self._on_odom, _RE)
@@ -2118,11 +2231,43 @@ class QuestNode(Node):
         def _nav_path_sub():
             return self.create_subscription(Path, "/plan", self._on_nav_plan, _RE)
 
+        # Слои местной навигации (issue #5660): локальный костмап и траектория
+        # контроллера. Кадры собирает LocalNavStreams; подписки — тем же
+        # demand-механизмом: слой никто не смотрит — тему робота не слушаем,
+        # и через шлюз площадки она не идёт. Мост создаётся ниже, поэтому
+        # отправка связана поздно — лямбдой: с ``self.bridge.publish_frame``
+        # напрямую узел падал на старте (выкатка 13.12.2026; порядок в
+        # ``__init__`` сторожит test_quest_node_init_order.py).
+        self._local_nav = LocalNavStreams(
+            lambda ui_name, payload: self.bridge.publish_frame(ui_name, payload),
+            lambda: self._latest_odom,
+        )
+        # Рамки детекций на главном экране (#6037): события детектора → кадры рамок, 5 Гц; подписка — пока смотрят.
+        self._detections = DetectionFrames(lambda payload: self.bridge.publish_frame("person_detections", payload))
+        self._detections_timer = self.create_timer(DETECTIONS_TICK_S, self._detections.tick)
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
             "camera_oak_depth": _camera_oak_depth_sub,
             "nav_path": _nav_path_sub,
+            "person_detections": lambda: subscribe_vision_events(self, self._detections.on_event),
+            # Служебная: «в кадре никого» детектора — рамки гаснут сразу; держится, пока смотрят рамки.
+            FRAME_CLEAR_DEMAND: lambda: subscribe_frame_clear(self, self._detections.on_clear),
+            "costmap_local": lambda: self.create_subscription(
+                OccupancyGrid, "/local_costmap/costmap", self._local_nav.on_costmap, _RE
+            ),
+            "nav_local_path": lambda: self.create_subscription(
+                Path, "/local_plan", self._local_nav.on_local_plan, _RE
+            ),
+            # Служебная: поза робота в кадре костмапа — из контура корпуса,
+            # который костмап публикует сам. Держится, пока смотрят хоть один
+            # из двух слоёв выше (local_layers_demand).
+            LOCAL_POSE_DEMAND: lambda: self.create_subscription(
+                PolygonStamped,
+                "/local_costmap/published_footprint",
+                self._local_nav.on_footprint,
+                _RE,
+            ),
         }
         # map_2d (0x1103): SLAM-карта rtabmap. Публикуется TRANSIENT_LOCAL
         # (latched) — подписка обязана совпадать, иначе уже опубликованная
@@ -2134,6 +2279,10 @@ class QuestNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
+        # #5657: консоль площадки историю /rtabmap/map не получает (шлюз её не отдаёт), а rtabmap на стоящем роботе
+        # карту заново не издаёт — после перезапуска консоли пол оставался пустым. Пока карты нет, консоль сама
+        # просит её вызовом get_map (map_start_fetch.py). Создаётся до подписки: _on_map отмечает в нём карту.
+        self._map_fetcher = MapStartFetcher(self, self._on_map)
         self._map_sub = self.create_subscription(
             OccupancyGrid, "/rtabmap/map", self._on_map, _MAP_QOS
         )
@@ -2146,7 +2295,8 @@ class QuestNode(Node):
             "state": "idle",
             "detail": None,
         }
-        # Батарея (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
+        # Батарея, запасные источники (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
+        # На роботе оба молчат; основной источник — /battery_state, подписка ниже, у агрегатора статуса.
         # vesc_msgs есть не в каждом образе (пакет собирается на Main Pi),
         # поэтому подписка опциональная — без него остаётся JSON-путь.
         battery_topic = str(self.get_parameter("battery_json_topic").value)
@@ -2169,6 +2319,12 @@ class QuestNode(Node):
             )
         self._latest_odom: Optional[Odometry] = None
         self._status = StatusAggregator()
+        self._service_watch = ServiceWatch()
+        # Заряд робота — /battery_state (battery_state_publisher, #5558). Разбор живёт в агрегаторе
+        # статуса (streams/status.py); когда этот источник дал заряд, запасные его не перебивают.
+        self._battery_state_sub = self.create_subscription(
+            BatteryState, "/battery_state", self._status.on_battery_state, _RE
+        )
         # AV-26: state для evaluate_alerts() — список Alert'ов, активных
         # на прошлом тике. Храним тут, не в Bridge, потому что Bridge живёт
         # без ROS и не должен зависеть от WS-сессии.
@@ -2182,6 +2338,9 @@ class QuestNode(Node):
             bridge=NoOpBridge(),
             pin=ACTIVE_PIN,
             require_teleop_floor=self._require_teleop_floor,
+            arbiter_state_max_age_s=self._arbiter_state_max_age_s,
+            static_build=_read_static_build(self),
+            resize_jpeg_quality=int(self.get_parameter("stream_resize_jpeg_quality").value),
         )
         self.bridge = QuestBridge(
             node=self,
@@ -2203,6 +2362,7 @@ class QuestNode(Node):
             voices_cache_ttl_sec=float(
                 self.get_parameter("voices_cache_ttl_sec").value
             ),
+            voices_source_alive=lambda: self.count_publishers(VOICES_TOPIC) > 0,
             heartbeat_pub=self._heartbeat_pub,
             # Phase 2 (issue #2002): QuestBridge теперь ходит через
             # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv). Legacy
@@ -2212,17 +2372,25 @@ class QuestNode(Node):
         )
         # Replace NoOpBridge на реальный (после создания обоих).
         self.ws_server.bridge = self.bridge
+        # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
+        # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
+        self.bridge.faces = self.faces
         # issue #3151: nav-цели из VR → Nav2 NavigateToPose; nav_status —
         # broadcast всем сессиям, по завершении цели гасим путь на полу.
-        self.bridge.attach_nav2(
-            create_nav2_goal_bridge(
-                self,
-                emit=self.ws_server.broadcast_json_event,
-                on_terminal=self.bridge.publish_nav_path_clear,
-            )
+        nav2 = create_nav2_goal_bridge(
+            self,
+            emit=self.ws_server.broadcast_json_event,
+            on_terminal=self.bridge.publish_nav_path_clear,
+            # #5741: ответ Nav2 «доехал» сверяется с тем, где робот на самом деле. Поле с позой
+            # узел заводит ниже, поэтому getattr: до первой локализации позы нет.
+            robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
         )
+        self.bridge.attach_nav2(nav2)
+        # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
+        # целей нет.
+        self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)
         self._camera_subs = DemandDrivenSubscriptions(
-            self, self._camera_factories, self.ws_server.has_subscribers
+            self, self._camera_factories, detections_demand(local_layers_demand(self.ws_server.has_subscribers))
         )
         self._camera_demand_timer = self.create_timer(1.0, self._camera_subs.tick)
         if log_pin:
@@ -2258,6 +2426,13 @@ class QuestNode(Node):
         for ui_name, source_id, _fps in cameras:
             self.bridge._camera_id_to_ui[source_id] = ui_name
         self._camera_provider.set_callback(self.bridge.on_camera_frame)
+        # issue #5752: какие потоки каталога консоль может отдать — из ROS (подписки и фабрики по требованию) и камеры
+        # в процессе узла, пока их открытие не провалилось. На остальные — subscribe_nack{reason:"no_source"}.
+        self.ws_server.stream_sources = StreamSources(
+            served=(*self._camera_factories, *ROS_STREAMS_ALWAYS),
+            direct=self._camera_provider.ui_names,
+            direct_failed=self._camera_provider.failed,
+        )
 
         # Запускаем aiohttp в отдельном thread (rclpy и aiohttp —
         # оба event-loop; запускать aiohttp в rclpy callback'е нельзя).
@@ -2356,7 +2531,8 @@ class QuestNode(Node):
         """
         if not msg.data:
             return
-        self.bridge.publish_frame("camera_rear", bytes(msg.data))
+        # #5785: время съёмки — комментарием в JPEG (наложение глубины берёт пару «цвет + глубина» по нему).
+        self.bridge.publish_frame("camera_rear", stamp_jpeg(bytes(msg.data), stamp_seconds(msg.header.stamp)))
 
     def _on_ceiling_image(self, msg: CompressedImage) -> None:
         """ROS /ceiling_camera/image_raw/compressed → WS (camera_ceiling)."""
@@ -2407,10 +2583,11 @@ class QuestNode(Node):
                 "camera_oak_depth: depth→JPEG encode failed (%s) — кадр пропущен", exc
             )
             return
-        self.bridge.publish_frame("camera_oak_depth", jpeg)
+        self.bridge.publish_frame("camera_oak_depth", stamp_jpeg(jpeg, stamp_seconds(msg.header.stamp)))
 
     def _on_map(self, msg: OccupancyGrid) -> None:
-        """ROS /rtabmap/map → map_2d (0x1103): PNG решётки + поза робота."""
+        """ROS /rtabmap/map (или ответ get_map, #5657) → map_2d (0x1103): PNG решётки + поза робота."""
+        self._map_fetcher.note_map()
         self.bridge.on_map(msg, self._map_pose())
 
     def _on_nav_plan(self, msg: Path) -> None:
@@ -2729,14 +2906,11 @@ class QuestNode(Node):
         self.bridge.tick_voice_audio(now)
 
     def _on_watchdog_timer(self) -> None:
-        # Edge-triggered: один раз на trip → один WARNING + один emergency.
-        # Повторные тики до feed()/reset() — no-op (анти-спам).
-        if self.bridge.watchdog_consume_trip(time.monotonic()):
-            self.get_logger().warning(
-                "🛑 Watchdog tripped — emergency stop (Quest client silent)"
-            )
-            self.bridge.publish_emergency()
-            self.bridge.emergency_stop()
+        # Edge-triggered: один раз на trip. Повторные тики до feed()/reset() —
+        # no-op (анти-спам). Что делать с тишиной — в _on_client_silence.
+        now = time.monotonic()
+        if self.bridge.watchdog_consume_trip(now):
+            _on_client_silence(self, now)
 
     def _on_battery_json(self, msg: String) -> None:
         """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""
@@ -2765,7 +2939,7 @@ class QuestNode(Node):
         """ROS subscription /avatar/state → Bridge.on_avatar_state.
 
         Делегируем в Bridge, который:
-        1) Валидирует msgpack-формат через rob_box_supervisor.core.state.unpack (AV-14).
+        1) Читает строку темы кодеком rob_box_supervisor.core.state (AV-14, #5559).
         2) Обновляет cache для ``Bridge.supervisor_state()``.
         3) Broadcast STATE_UPDATE в v2-сессии (через run_coroutine_threadsafe).
         """
@@ -2775,6 +2949,15 @@ class QuestNode(Node):
         """1 Hz robot_status broadcast."""
         self._status.update_wifi(read_wifi_rssi(iface=self._wifi_iface))
         self._status.set_mode(self.bridge.current_mode(time.monotonic()))
+        # Видна ли служба руля и режимов (#5817): итог — в robot_status, перемена — в журнал.
+        report_service_visibility(
+            self._service_watch,
+            self._srv_execute,
+            not self.ws_server._arbiter_floor.is_silent(),
+            self._status,
+            self.get_logger(),
+            time.monotonic(),
+        )
         try:
             payload = self._status.payload()
             self.bridge.publish_frame("robot_status", payload)
@@ -3088,7 +3271,8 @@ class QuestNode(Node):
 
         from aiohttp import web as _aiohttp_web
 
-        app = build_app(self.ws_server)
+        # /healthz отдаёт и связь с роботом: её читает сторож площадки (#5847).
+        app = build_app(self.ws_server, robot_health=self._status.link_health)
 
         def _runner() -> None:
             self._aio_loop = asyncio.new_event_loop()
@@ -3144,6 +3328,9 @@ class QuestNode(Node):
 def main(args: Optional[list[str]] = None) -> None:
     import rclpy
 
+    # Строки logging сервера консоли (вход, закрытие сеанса, подписки) — в
+    # журнал контейнера; без этого INFO пакета никуда не выводится (#5579).
+    configure_package_logging()
     rclpy.init(args=args)
     node = QuestNode()
     try:

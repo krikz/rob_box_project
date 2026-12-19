@@ -19,6 +19,8 @@ from ..owner_event import OwnerEvents, owner_events
 from rob_box_dialog.knowledge import VOICE_DEFAULT_ARG
 from rob_box_dialog.words import name_key, profile_name
 
+from ..mcp_auth import OPERATOR_SENDER
+from ..topic_publish import current_sender
 from ..voice_request import VoiceOutcome, outcome_data, resolve_speak_voice, voice_requests
 from ..animations import (
     KNOWN_ANIMATIONS,
@@ -199,7 +201,7 @@ class SpeakTextTool(MCPTool):
     @property
     def slice(self) -> str:
         # ADR-0052 / issue #1998 §6.2: голосовая реплика от ЛИЧНОСТИ
-        # робота (TTS). Срез ``personality`` — dialogue_node и
+        # робота (TTS). Срез ``personality`` — dialog_node и
         # avatar_supervisor оба имеют его; оператор (ТАРС) зовёт
         # ``say`` (slice=operator.speech) вместо ``speak_text``.
         return "personality"
@@ -445,7 +447,7 @@ class ListenForResponseTool(MCPTool):
     # Issue #3107: the tool used to publish ``listen:<timeout>`` on
     # ``/voice/stt/request``, which no node has ever subscribed to (stt_node
     # listens continuously). The real effect lives in the caller:
-    # dialogue_node leaves the agent loop when it sees a
+    # dialog_node leaves the agent loop when it sees a
     # ``listen_for_response`` tool result and keeps the dialogue open.
 
     @property
@@ -617,7 +619,7 @@ class RegisterSpeakerTool(MCPTool):
             String, "/voice/speaker/rename", 10
         )
         # #3793: подписка сразу — исход регистрации по представлению
-        # (её шлёт dialogue_node до вызова LLM) приходит раньше вызова тула.
+        # (её шлёт dialog_node до вызова LLM) приходит раньше вызова тула.
         register_events(node)
 
     @property
@@ -711,7 +713,7 @@ class RegisterSpeakerTool(MCPTool):
 
         ``utterance_id`` — СКРЫТЫЙ аргумент (issue #2842): его нет в
         :attr:`parameters` (LLM его не видит), его подставляет
-        ``LLMToolCallAdapter`` из контекста хода dialogue_node
+        ``LLMToolCallAdapter`` из контекста хода dialog_node
         (``llm_adapter.TURN_CONTEXT_ARGS``), вырезая то, что прислала LLM.
 
         Issue #2925 — ещё три скрытых аргумента того же хода:
@@ -719,9 +721,28 @@ class RegisterSpeakerTool(MCPTool):
         назвал), ``intro_registered`` (робот уже сам отправил регистрацию
         по этому представлению) и ``known_speaker_name`` (кем реплика
         УВЕРЕННО узнана по голосу). По ним — :func:`register_speaker_gate`.
+
+        #5238 (ADR-0148): если модель не передала ``name``, а в реплике
+        человек назвал себя (``self_intro_name`` — детерминированное решение
+        кода ``speaker_adapter.named_self`` → ``words.self_intro_name``, то
+        же значение, с которым :func:`register_speaker_gate` сверяет имя
+        модели), имя регистрации — это имя из реплики. Подстановка в самом
+        начале, до :func:`voice_already_named` и :meth:`_rename_refusal`:
+        :func:`rename_gate` при пустом ``name`` молчит, и защита «чужой
+        профиль не переименовывается» была бы обойдена, подставь имя после
+        неё. Если и в реплике имени нет — отказ ``name_required`` (#5235).
         """
         import json
         from std_msgs.msg import String
+
+        # #5238 (ADR-0148): решение кода, не догадка LLM. self_intro_name — то же
+        # значение, с которым register_speaker_gate сверяет имя модели. До любых
+        # гейтов: rename_gate при пустом name молчит и пропустил бы чужой профиль.
+        if _missing_speaker_name(name):
+            said = (self_intro_name or "").strip()
+            if said:
+                self.log_info(f"[register_speaker] name не передан — имя из реплики: {said!r}")
+                name = said
 
         # Step 1 — if old_name provided, rename the existing entry first. Issue #4095: переименование по old_name
         # проходит гейт (:func:`rename_gate`) ДО публикации - профиль не получает имя, которым человек себя не называл,
@@ -733,21 +754,13 @@ class RegisterSpeakerTool(MCPTool):
         refused = self._rename_refusal(old_name, name, self_intro_name, known_speaker_name)
         if refused is not None:
             return refused
+        # #5235: имени нет ни в аргументах, ни в реплике — не успех и не переименование.
+        # Раньше публикация rename с new_name=old_name возвращала success=True, и диалог
+        # говорил «Запомнил тебя, None.». Имя из реплики уже подставлено выше (#5238).
+        if _missing_speaker_name(name):
+            self._log_name_required(name)
+            return _name_required_result(old_name)
         self._publish_rename(old_name, name)
-
-        if name is None or name.strip() == "":
-            if old_name:
-                return MCPToolResult(
-                    success=True,
-                    data={"renamed": True, "old_name": old_name},
-                    message=f"Старое имя '{old_name}' исправлено. Новое имя не указано — спроси.",
-                )
-            self.log_info("[register_speaker] name=None → ask user")
-            return MCPToolResult(
-                success=True,
-                data={"ask_required": True, "name": None},
-                message="Спроси имя у пользователя через speak_text и вызови register_speaker(name=X) ещё раз",
-            )
         # Имя в профиль - в именительном падеже (``words.profile_name``): модель пишет «Тамарой» как услышала (#4118).
         name_clean = profile_name(name)
         # Issue #1101 (live 11.08) — LLM sometimes serialises a real
@@ -757,17 +770,10 @@ class RegisterSpeakerTool(MCPTool):
         # — a fresh junk row in /data/speakers.db. Treat ``"null"``
         # the same as ``None``: ask the user.
         if name_clean.lower() in {"null", "none"}:
-            self.log_info(
-                "[register_speaker] name='null' literal — treat as ask_user"
-            )
-            return MCPToolResult(
-                success=True,
-                data={"ask_required": True, "name": None},
-                message=(
-                    "Передан литерал 'null'/'None' — спроси имя у пользователя "
-                    "через speak_text и вызови register_speaker(name=X) ещё раз"
-                ),
-            )
+            # #5235: литерал "null"/"None" — то же, что пустое имя. Раньше success=True
+            # (ask_required) без status, и v2 записывал событие done.
+            self._log_name_required(name_clean)
+            return _name_required_result(old_name)
         if len(name_clean) < 2:
             return MCPToolResult(
                 success=False,
@@ -798,12 +804,12 @@ class RegisterSpeakerTool(MCPTool):
         # представился, а не "следующую фразу кого угодно" (см.
         # speaker_id_node._on_register_request).
         # Issue #2842 — при tool_provider=ros_mcp тул исполняется в
-        # процессе mcp_server, ``self.node`` — НЕ dialogue_node, и
+        # процессе mcp_server, ``self.node`` — НЕ dialog_node, и
         # атрибута хода у него нет. Поэтому источник правды — скрытый
         # аргумент ``utterance_id`` из подписанного запроса /mcp/execute
-        # (его подставляет dialogue_node через LLMToolCallAdapter).
+        # (его подставляет dialog_node через LLMToolCallAdapter).
         # getattr — только фолбек для in-process исполнения на самом
-        # dialogue_node.
+        # dialog_node.
         if utterance_id is None:
             utterance_id = getattr(self.node, "_current_turn_utterance_id", None)
         # Issue #2925 — регистрация согласуется с тем, что человек сказал
@@ -836,6 +842,10 @@ class RegisterSpeakerTool(MCPTool):
         data = {"name": name, "status": status, "reason": reason, "sent_by_robot": sent_by_robot}
         return MCPToolResult(success=status == "done", data=data, message=phrase,
                              error=None if status == "done" else phrase)
+
+    def _log_name_required(self, name: str | None) -> None:
+        """#5235: имя не передано или это литерал null/None — отказ валидации, не вопрос «спроси»."""
+        self.log_info(f"[register_speaker] name={name!r} → name_required (не успех, не публикую)")
 
     def _publish_rename(self, old_name: str | None, name: str | None) -> None:
         """Issue #1101 — поправка имени («я не X, я Y»): rename идёт на
@@ -951,6 +961,37 @@ class RegisterSpeakerTool(MCPTool):
         )
 
 
+def _missing_speaker_name(name: str | None) -> bool:
+    """#5235: имени для регистрации нет — ``None``, пусто или одни пробелы.
+
+    Литерал ``"null"``/``"None"`` сюда не входит: его ещё надо прогнать через
+    ``profile_name`` (регистр, пробелы по краям). ``self_intro_name`` сюда не
+    подставляется: это делает :meth:`RegisterSpeakerTool.execute` в самом
+    начале (#5238), до гейтов, и только когда ``name`` пуст.
+    """
+    return name is None or name.strip() == ""
+
+
+_NAME_REQUIRED_TEXT = (
+    "имени нет ни в аргументах, ни в реплике: укажи name и вызови register_speaker ещё раз."
+)
+
+
+def _name_required_result(old_name: str | None) -> MCPToolResult:
+    """#5235: отказ валидации, не успех.
+
+    ``status=rejected`` обязателен: без него старое ядро (``owner_event``: статуса нет и
+    ``is_error`` ложь → ``done``) запишет успех, а каталог скажет «Запомнил тебя, None.»
+    ``success=False`` — чтобы адаптер поставил ``is_error`` и модель увидела текст ошибки.
+    Переименование без нового имени не публикуется: no-op rename — не запись.
+    """
+    shown = (old_name or "").strip()
+    data = {"status": "rejected", "reason": "name_required", "error": "name_required"}
+    if shown:
+        data["old_name"] = shown
+    return MCPToolResult(success=False, data=data, message=_NAME_REQUIRED_TEXT, error=_NAME_REQUIRED_TEXT)
+
+
 def _rename_source(old_name: str | None) -> str | None:
     """Имя профиля, который просят переименовать (``register_speaker(old_name=…)``), или ``None``: пусто, литерал
     ``null``/``none`` и однобуквенное «имя» переименованием не считаются (Issue #1101) - одно правило для публикации
@@ -1035,7 +1076,7 @@ def register_speaker_gate(
 
 def register_events(node) -> OwnerEvents:
     """Ожидания ack регистрации на ноду (#3793): ``SpeakerResult`` registered/register_error по ``utterance_id``;
-    последние исходы помнятся — регистрацию по представлению шлёт ``dialogue_node`` раньше вызова тула."""
+    последние исходы помнятся — регистрацию по представлению шлёт ``dialog_node`` раньше вызова тула."""
     from rob_box_dialog_msgs.msg import SpeakerResult
 
     acks = (SpeakerResult.EVENT_REGISTERED, SpeakerResult.EVENT_REGISTER_ERROR)
@@ -1077,11 +1118,12 @@ def register_phrase(status: str, reason, name: str):
 
 
 # Список поддерживаемых TTS-провайдеров для переключения (issue #1765).
-# Совпадает с ключами tts_voice_registry.PROVIDER_VOICES и
-# tts_node._default_provider_chain. Используется как enum в ToolSpec и
+# Совпадает с ключами tts_voice_registry.PROVIDER_VOICES (сверку держит тест).
+# Используется как enum в ToolSpec и
 # при валидации пользовательского ввода (отсекаем опечатки типа
 # «yandeх» / «minimax-tts» / «Яндекс» — LLM получит provider_unknown).
-SUPPORTED_TTS_PROVIDERS: tuple[str, ...] = ("yandex", "minimax", "silero")
+# «chimera» (#5492) — Химера, свой голосовой движок робота: звучит только по просьбе, запасной не бывает.
+SUPPORTED_TTS_PROVIDERS: tuple[str, ...] = ("yandex", "minimax", "silero", "chimera")
 
 
 def _normalise_provider_name(raw: str | None) -> str:
@@ -1127,7 +1169,7 @@ class SetVoiceTool(MCPTool):
     был minimax». После успеха tool публикует ``/voice/tts/set_provider``
     (JSON {"provider", "voice"}); tts_node подписан и обновляет свой
     provider_chain + provider_dead_until, перепубликовывает
-    ``/voice/tts/provider_state`` — dialogue_node/mcp_server увидят
+    ``/voice/tts/provider_state`` — dialog_node/mcp_server увидят
     нового провайдера в ``[TTS]`` строке LLM-контекста.
 
     Контракт (docs/design/LLM_VOICE_SELECTION_PROPOSAL.md, issue #1765):
@@ -1156,7 +1198,9 @@ class SetVoiceTool(MCPTool):
             "просит сменить голос: (1) «говори голосом X» — передай voice=X; (2) «верни обычный голос» "
             "— передай voice=default (провайдера и голос подставит код); (3) юзер "
             "просит голос с КОНКРЕТНОГО провайдера («Яндекс Артём», «Yandex "
-            "anton») — передай voice=... И provider='yandex'. "
+            "anton») — передай voice=... И provider='yandex'; (4) «говори химерой» — Химера, "
+            "свой голосовой движок робота: voice=chimera_male (или chimera_female, chimera_child) "
+            "И provider='chimera'. "
             "Доступные голоса перечислены в контексте: [TTS] voices=... "
             "Голоса персонажей сказки — параметр voice у speak_text (только эта реплика), не set_voice. "
             "Фразу о смене голоса робот говорит сам."
@@ -1171,7 +1215,8 @@ class SetVoiceTool(MCPTool):
                 description=(
                     "Имя голоса для установки (из списка [TTS] voices=...). "
                     "Например: alena, zahar, jane (Yandex); Russian_ReliableMan, "
-                    "Russian_BrightHeroine (MiniMax); aidar, baya (Silero)."
+                    "Russian_BrightHeroine (MiniMax); aidar, baya (Silero); "
+                    "chimera_male, chimera_female, chimera_child (Химера)."
                 ),
                 required=True,
             ),
@@ -1180,7 +1225,7 @@ class SetVoiceTool(MCPTool):
                 type="string",
                 description=(
                     "Опциональный TTS-провайдер («yandex» | «minimax» | "
-                    "«silero»). Если задан — бот СНАЧАЛА переключает "
+                    "«silero» | «chimera»). Если задан — бот СНАЧАЛА переключает "
                     "провайдера, потом валидирует voice против голосов "
                     "НОВОГО провайдера. Используй когда юзер просит голос "
                     "по имени, привязанному к конкретному провайдеру "
@@ -1212,6 +1257,12 @@ class SetVoiceTool(MCPTool):
     def destructive(self) -> bool:
         return False
 
+    def _operator_voice(self, voice: str) -> MCPToolResult:
+        """Голос просит ТАРС (подписанный ``sender`` - :data:`OPERATOR_SENDER`): это его голос, не голос робота."""
+        result = _operator_voice_request(self.node, voice)
+        self.log_info(f"[set_voice] agent=operator voice={voice!r} status={result.data.get('status')}")
+        return result
+
     def _already_default(self, provider: str, voice: str) -> bool:
         """Робот уже говорит голосом по умолчанию (фактическое состояние ``tts_node``, не догадка)."""
         node = self.node
@@ -1235,6 +1286,8 @@ class SetVoiceTool(MCPTool):
                 error="voice_empty",
                 message="Параметр voice не может быть пустым — передай имя голоса из [TTS] voices=...",
             )
+        if current_sender() == OPERATOR_SENDER:
+            return self._operator_voice(voice_clean)
 
         # Issue #1765 — опциональное переключение провайдера.
         # Валидируем параметр ДО валидации voice: если юзер указал
@@ -1250,23 +1303,9 @@ class SetVoiceTool(MCPTool):
                     data=outcome_data(VoiceOutcome("already_default", voice_clean, voice_clean, provider)),
                     message="Голос и так обычный: менять нечего.",
                 )
-        requested_provider, prov_err = _validate_provider(provider)
-        if prov_err == "provider_empty":
-            # Пустая строка — пользовательский «не указывать»; не ошибка.
-            requested_provider = None
-        elif prov_err == "provider_unknown":
-            return MCPToolResult(
-                success=False,
-                data={
-                    "error": "provider_unknown",
-                    "requested": provider,
-                    "supported": list(SUPPORTED_TTS_PROVIDERS),
-                },
-                message=(
-                    f"Провайдер '{provider}' не поддерживается. "
-                    f"Допустимые: {', '.join(SUPPORTED_TTS_PROVIDERS)}."
-                ),
-            )
+        requested_provider, refusal = _requested_provider(provider)
+        if refusal is not None:
+            return refusal
 
         # Активный провайдер — как в speak_text (фактический от tts_node
         # после фолбека, иначе mcp_server param tts_provider).
@@ -1303,6 +1342,35 @@ class SetVoiceTool(MCPTool):
         )
 
 
+def _requested_provider(provider: str):
+    """Параметр ``provider`` тула -> ``(провайдер или None, отказ или None)``: пустая строка — пользовательское «не
+    указывать», не ошибка; неизвестное имя — отказ ``provider_unknown`` (молча в активного не сбрасываем)."""
+    name, error = _validate_provider(provider)
+    if error == "provider_unknown":
+        return None, MCPToolResult(
+            success=False,
+            data={"error": "provider_unknown", "requested": provider, "supported": list(SUPPORTED_TTS_PROVIDERS)},
+            message=f"Провайдер '{provider}' не поддерживается. Допустимые: {', '.join(SUPPORTED_TTS_PROVIDERS)}.",
+        )
+    return (None if error else name), None
+
+
+def _operator_voice_request(node, voice: str) -> MCPToolResult:
+    """Голос ТАРС (голоса по агенту, слово владельца 15.12.2026): просьба владельцу голоса с ``agent=operator``.
+
+    Голос робота не меняется. «Обычный голос» у ТАРС - снять свой выбор (пустой голос): ТАРС снова говорит голосом
+    робота. Провайдера ТАРС не переключает - реплики у всех одной цепочкой, голос ищется у звучащего."""
+    asked = "" if voice.lower() == VOICE_DEFAULT_ARG else voice
+    outcome = voice_requests(node).request(asked, "", agent="operator")
+    provider = outcome.provider or _active_tts_provider(node)
+    return MCPToolResult(
+        success=outcome.status == "applied",
+        data={**outcome_data(outcome), "voice_requested": voice, "provider": provider, "agent": "operator",
+              "provider_switched": False, "available": voices_for(provider)},
+        message=_outcome_message(outcome),
+    )
+
+
 class SetTtsProviderTool(MCPTool):
     """Issue #1765 — переключение активного TTS-провайдера.
 
@@ -1332,9 +1400,9 @@ class SetTtsProviderTool(MCPTool):
     def description(self) -> str:
         return (
             "Переключить активного TTS-провайдера (yandex ↔ minimax ↔ "
-            "silero). Используй когда юзер просит СМЕНИТЬ ПРОВАЙДЕРА "
+            "silero ↔ chimera). Используй когда юзер просит СМЕНИТЬ ПРОВАЙДЕРА "
             "целиком: «давай говорить Яндексом», «переключись на "
-            "MiniMax», «через Silero — без интернета». Голос будет "
+            "MiniMax», «через Silero — без интернета», «говори Химерой». Голос будет "
             "дефолтным для нового провайдера. Для смены голоса внутри "
             "текущего провайдера — используй set_voice(voice=...)."
         )
@@ -1346,7 +1414,7 @@ class SetTtsProviderTool(MCPTool):
                 name="provider",
                 type="string",
                 description=(
-                    "Имя TTS-провайдера: «yandex» | «minimax» | «silero»."
+                    "Имя TTS-провайдера: «yandex» | «minimax» | «silero» | «chimera»."
                 ),
                 required=True,
                 enum=list(SUPPORTED_TTS_PROVIDERS),
@@ -1483,7 +1551,7 @@ class ListTtsVoicesTool(MCPTool):
                 type="string",
                 description=(
                     "Опциональный TTS-провайдер («yandex» | «minimax» | "
-                    "«silero»). Без аргумента — активный провайдер."
+                    "«silero» | «chimera»). Без аргумента — активный провайдер."
                 ),
                 required=False,
                 enum=list(SUPPORTED_TTS_PROVIDERS),

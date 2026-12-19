@@ -8,6 +8,7 @@ import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, List, Optional
 
 _PKG_ROOT = Path(__file__).resolve().parents[2]
@@ -159,11 +160,13 @@ def test_gate_suppresses_birth_of_profile_stranger():
 
 
 def test_gate_lets_known_person_through_in_profile():
+    """Знакомого в профиль пускаем, если сходство не ниже ``MIN_NONFRONTAL_SIMILARITY`` (#5803; ниже - см.
+    ``test_face_pose_name_5803``)."""
     seen = []
 
     def known(emb):
         seen.append(emb)
-        return object()
+        return SimpleNamespace(person_id='p-1', name='Денчик', similarity=ff.MIN_NONFRONTAL_SIMILARITY)
 
     enc = _Enc([1.0], [_Obs([1.0], None)])
     assert ff.encounter_gate(enc, known, 32.0).record

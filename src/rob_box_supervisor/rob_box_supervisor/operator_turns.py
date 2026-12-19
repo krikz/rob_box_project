@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from rob_box_dialog.address import Addressed
+from rob_box_dialog.address import SOURCE_OPERATOR, Addressed
 from rob_box_dialog.chats import ChatTurns
 from rob_box_dialog.respond import ActionResult, phrase_from_result
 
@@ -37,6 +38,9 @@ LOG_MARK = "🛰 [tars-v2]"
 NO_REPLY = ""
 #: Сколько поток ROS ждёт ход сверх его потолка (``TURN_CEILING_S``, В31): потолок хода ставит сам движок.
 RUN_SLACK_S = 10.0
+#: Транспорты команды ТАРС (``/avatar/command.source``), чья реплика для движка - реплика оператора
+#: (``address.SOURCE_OPERATOR``): шлем и консоль площадки шлют ``quest``. Telegram остаётся Telegram.
+OPERATOR_TRANSPORTS: Tuple[str, ...] = ("quest", "")
 #: Поздний итог действия: ``(request_id команды, результат, фраза кода)``.
 OnLate = Callable[[str, ActionResult, str], None]
 
@@ -48,11 +52,53 @@ class OperatorReply:
 
     ok: bool
     summary: str
-    tool_calls: Tuple[Dict[str, str], ...]
+    tool_calls: Tuple[Dict[str, Any], ...]
 
 
-def tool_call(result: ActionResult) -> Dict[str, str]:
-    return {"name": result.tool, "status": result.status, "reason": result.reason or ""}
+#: Поля данных тула, что уходят оператору в ``command_result.tool_calls`` сверх имени, статуса и причины: черновик
+#: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 3000 знаков, ``chars``, ``outcome``,
+#: ``question``, ``summary``, ``amend``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
+TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {
+    "personality_task": ("task", "chars", "outcome", "question", "summary", "amend"),
+}
+
+
+def address_source(transport: str) -> str:
+    """Источник реплики для движка по транспорту команды ТАРС (#5917, живой сеанс владельца 16.12.2026 07:50Z).
+
+    Шлем шлёт ``source=quest``, а ответ на вопрос тула («да, отправляй» на «Отправляю личности задание …?») движок
+    принимает только от голоса с вейком, Telegram и оператора (``tool_ask.ANSWER_SOURCES``). С ``quest`` ответ уходил
+    модели, модель звала тул с ``confirm``, ядро его снимало - и ТАРС спрашивал снова: владелец шесть раз сказал
+    «да, отправляй», задание не ушло. Шлем и консоль - это оператор.
+    """
+    return SOURCE_OPERATOR if (transport or "") in OPERATOR_TRANSPORTS else transport
+
+
+#: Первое слово команды и знаки после него: «тарс, мы наедине» → («тарс», «мы наедине»).
+_LEADING_WORD = re.compile(r"^\s*([\w-]+)[\s,.:;!?—–-]*")
+
+
+def without_wake(text: str, wake_words: Sequence[str]) -> str:
+    """Текстовая команда ТАРС без ведущего слова вызова (#5972, проверка после выкатки №17, 16.12.2026 11:35Z):
+    фразы шлема его срезает stt_node (``core.operator_wake``), а текст с консоли и пробы шёл в ход как есть -
+    «тарс, мы наедине» не узнавал Tier-1 (фраза целиком: «тарс» в ней лишнее слово) и уходил модели. Срезается
+    только слово в начале; голое «тарс» - текст как был (пустой команды нет), «тарс» в середине фразы - смысл."""
+    match = _LEADING_WORD.match(text or "")
+    words = {word.lower().replace("ё", "е") for word in wake_words}
+    if match is None or match.group(1).lower().replace("ё", "е") not in words:
+        return text
+    return text[match.end():].strip() or text
+
+
+def tool_call(result: ActionResult) -> Dict[str, Any]:
+    call: Dict[str, Any] = {"name": result.tool, "status": result.status, "reason": result.reason or ""}
+    data = result.data or {}
+    for key in TOOL_CALL_DATA.get(result.tool, ()):
+        if key == "amend" and not isinstance(data.get(key), bool):
+            continue
+        if data.get(key) is not None:
+            call[key] = data[key]
+    return call
 
 
 def reply_of(status: str, said: Sequence[str], results: Sequence[ActionResult]) -> OperatorReply:
@@ -123,12 +169,35 @@ class OperatorPorts:
         self._base.intent(turn_id, epoch, kind)
 
 
+def wire_late(base: Any, engine: Any, ports: OperatorPorts) -> None:
+    """Поздние итоги действий ТАРС - и журналу его хода, а не только оператору (#5824).
+
+    ``say`` отвечает обещанием (``pending``), «Озвучил (N с)» приходит поздним итогом и уходил оператору вторым
+    ``command_result`` (:meth:`OperatorPorts.late`), а запись хода оставалась ``pending``: в журнале супервизора
+    03.11.2026 строка ``[ответ действием: say — идёт]`` стоит в окне каждого следующего хода. Теперь поздний итог
+    сначала заменяет запись в окне (``TurnLog.late``, как у Личности - ``dialog_node.late_outcome``), потом идёт
+    оператору. Итог, о котором не говорят (исход прошлой эпохи, поездку остановил свой стоп, ``V2Ports.on_quiet``,
+    ядро 0.7.71), - только журналу. Функция модуля: её зовёт ``build_host`` после сборки движка."""
+    from rob_box_dialog.turn import note_late  # noqa: PLC0415
+
+    def journal(result: ActionResult) -> None:
+        note_late(engine, result)  # журнал хода и событие итога в ленту (ядро 0.7.81, #5895)
+
+    def late(result: ActionResult) -> None:
+        journal(result)
+        ports.late(result)
+
+    base.on_late = late
+    base.on_quiet = journal
+
+
 class OperatorHost:
     """Ходы ТАРС по очереди в своём asyncio-цикле (поток): обещания ``say`` ждут ``SpeechEvent`` и после команды."""
 
     def __init__(self, engine: Any, ports: OperatorPorts, executor: Any, log: Callable[[str], None] = _LOG.info,
-                 loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+                 loop: Optional[asyncio.AbstractEventLoop] = None, wake_words: Sequence[str] = ()) -> None:
         self.engine = engine
+        self._wake_words = tuple(wake_words)  # слова вызова ТАРС (профиль ``wake_operator``) - :func:`without_wake`
         self.ports = ports
         self._log = log
         self._promises = ChatTurns(lambda _channel: engine, (), log)  # только сроки и итоги обещаний речи
@@ -147,7 +216,8 @@ class OperatorHost:
         self._lock = self._lock or asyncio.Lock()
         async with self._lock:
             self.ports.begin(request_id)
-            agg = await self.engine.run(Addressed(text=text, source=source or "operator"))
+            agg = await self.engine.run(Addressed(text=without_wake(text, self._wake_words),
+                                                  source=address_source(source)))
             reply = self.ports.reply(agg.status)
             self._log(f"{LOG_MARK} request={request_id} status={agg.status} latency_ms={agg.latency_ms} "
                       f"llm_calls={agg.llm_calls} tools={[c['name'] for c in reply.tool_calls]}")
@@ -230,6 +300,8 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, counted_wrapper  # noqa: PLC0415
 
     from rob_box_supervisor.operator_prompt import operator_prompt  # noqa: PLC0415
+    from rob_box_voice.core import mind_feed  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
 
     tools = node._build_operator_tools()
     if tools is None:
@@ -241,6 +313,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     # «Робот, …» с команды оператора; персона оператора - кто ТАРС (Ш1б-4); владельцы тулов - срез сессии, мост и
     # раздел инструментов промпта (Ш1в). Нет профиля - ТАРС не поднимается (``_safe_build`` пишет причину).
     profile = robot_profile.load()
+    log(robot_profile.tool_catalog_line())  # каталог тулов продукта (#4932 шаг 3), как у dialog_node
     bridge = command_bridge.wrapper_for(log=log, agent=OPERATOR, owners=profile.owners)
     spec = AgentSpec(name=OPERATOR, provider_chain=chain, settings=node._build_operator_llm_settings(),
                      wrap_provider=counted_wrapper(bridge, counter))
@@ -250,20 +323,65 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     base = V2Ports(node, build_llm_chain(spec), counter, tools, agent=OPERATOR, intent_pub=intent_pub, log=log,
                    epoch=lambda: session.snapshot.epoch)
     ports = OperatorPorts(base, log)
-    base.on_late = ports.late
     node._operator_journal = node._build_operator_journal()
+    # #5895: лента «что в голове у робота» - ходы ТАРС тем же форматом, что у личности
+    mind_pub = node.create_publisher(String, mind_feed.TOPIC, 10)
+    mind = mind_feed.MindFeed(lambda message: mind_pub.publish(String(data=message)), OPERATOR,
+                              log=node.get_logger().warning)
+    # #5895 часть 2: что делает Личность сейчас — доска задач её хода (``/dialog/tasks``), раздел ``robot_tasks``
+    # снимка хода ТАРС (ядро 0.7.82): «тарс, какие задачи» - по нему, а не «списка задач нет». Подписка - со старта
+    # ноды (:func:`watch_robot_tasks`), здесь она уже есть.
+    robot_tasks = watch_robot_tasks(node)
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
-                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context()})
-    host = OperatorHost(engine, ports, base.executor, log)
+                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context(),
+                                                       "robot_tasks": robot_tasks.section()},
+                        events=mind)
+    wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
+    alone_feed = wire_alone_mode(node, session)  # «наедине» (#5972): тема режима для stt_node и мостика
+    host = OperatorHost(engine, ports, base.executor, log, wake_words=profile.wake_operator)
     ports.on_late = lambda rid, result, text: node._publish_command_result(
         rid or uuid.uuid4().hex, {"ok": result.status == "done", "summary": text, "tool_calls": [tool_call(result)]})
     node.create_subscription(SpeechEvent, "/voice/speech/event",
                              lambda msg: msg.agent == OPERATOR and host.on_speech(msg), 10)
     node.create_timer(5.0, host.tick)
+    node.create_timer(5.0, alone_feed.update)  # срок режима вышел сам - тема «выключен» (expire хост не зовёт)
     log(f"{LOG_MARK} ТАРС на общем движке: providers={chain} prompt=operator_persona профиля {profile.root}")
     return (host, None)
+
+
+def wire_alone_mode(node: Any, session: Any) -> Any:
+    """Тема режима «наедине» ТАРС (#5972, ``alone_feed.TARS_TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС.
+    Сразу - «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    from rob_box_voice.core import alone_feed  # noqa: PLC0415
+
+    publisher = node.create_publisher(String, alone_feed.TARS_TOPIC, alone_feed.latched_qos())
+    return alone_feed.follow(session, alone_feed.to_topic(publisher, String))
+
+
+def watch_robot_tasks(node: Any) -> Any:
+    """Доска задач Личности (``/dialog/tasks``, защёлкнутая) для раздела ``robot_tasks`` хода ТАРС; одна на ноду.
+
+    Подписка - при старте ноды (``AvatarSupervisor.__init__``), не при сборке ТАРС: сборка идёт на первой команде, и та же
+    команда сразу становится ходом, а защёлкнутое сообщение доходит до подписчика не мгновенно. Проба на роботе
+    16.12.2026 00:40Z (rob_box_project#5917): первая команда после старта супервизора «тарс, какие задачи у личности?»
+    - «Раздел с задачами в этом ходе не пришёл», повтор через минуту - «Задач у личности нет»."""
+    latest = getattr(node, "_robot_tasks", None)
+    if latest is not None:
+        return latest
+    from rob_box_voice.core import task_board  # noqa: PLC0415
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    latest = task_board.Latest()
+    # история по умолчанию - KEEP_LAST (глубина задана): та же защёлка, что у издателя доски
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(String, task_board.TOPIC, latest.on_message, latched)
+    node._robot_tasks = latest
+    return latest
 
 
 def agent_path(node: Any) -> Tuple[Callable[[], Tuple[Any, Any]], Callable[[Any, Mapping[str, Any]], Any]]:
@@ -280,4 +398,4 @@ def _safe_build(node: Any) -> Tuple[Any, Any]:
 
 
 __all__ = ["LOG_MARK", "NO_REPLY", "OPERATOR", "OperatorHost", "OperatorPorts", "OperatorReply", "agent_path",
-           "build_host", "reply_of", "tool_call"]
+           "build_host", "reply_of", "tool_call", "watch_robot_tasks", "wire_alone_mode", "without_wake"]

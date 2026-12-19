@@ -61,12 +61,14 @@ robot_ssh() {
 }
 
 # 1. Publisher count на /voice/tts/request через DDS (ros2 topic info).
-#    Robust к типу publisher'а (mcp_server, dialogue_node, telegram_node).
+#    Срок считает ros_tool.sh -t, а не `timeout 5` (#5516): от SIGTERM команда ros2 не выходит и остаётся в
+#    контейнере. --no-daemon: без него `ros2 topic info` запускает в контейнере демон ros2.
+#    Robust к типу publisher'а (mcp_server, dialog_node, telegram_node).
 PUBLISH_RATE=$(robot_ssh \
     "docker exec voice-assistant bash -c \"
         source /opt/ros/lyrical/setup.bash
         source /ws/install/setup.bash
-        timeout 5 ros2 topic info /voice/tts/request --verbose 2>/dev/null \
+        /ros_scripts/ros_tool.sh -t 5 ros2 topic info /voice/tts/request --verbose --no-daemon 2>/dev/null \
           | grep -E 'Publisher count' \
           | head -1 \
           | grep -oE '[0-9]+' || echo 0

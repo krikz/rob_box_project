@@ -125,8 +125,8 @@ Capability-honest (ADR-0018): `hailo_enabled=true` без `/dev/hailo0` / HEF /
 numpy / cv2 / hailo_platform → WARN-лог, нода деградирует в stub-режим.
 Pre-flight check через OpaqueFunction запускается ДО ноды и логирует причину.
 
-Подробности: [`docs/adr/0089-ai-hat-plus-deployment.md`](../../../adr/0089-ai-hat-plus-deployment.md),
-[`docs/adr/0110-vision-hailo-launch-file-decoupling.md`](../../../adr/0110-vision-hailo-launch-file-decoupling.md).
+Подробности: [`docs/adr/0089-ai-hat-plus-deployment.md`](../../docs/adr/0089-ai-hat-plus-deployment.md),
+[`docs/adr/0110-vision-hailo-launch-file-decoupling.md`](../../docs/adr/0110-vision-hailo-launch-file-decoupling.md).
 
 ### reflection_node
 **Статус:** ✅ Работает (с DeepSeek API)
@@ -188,6 +188,43 @@ ros2 run rob_box_perception health_monitor
 **Публикует:**
 - `/reflection/internal_thought` (std_msgs/String) - внутренние мысли (для логов)
 - `/voice/tts/request` (std_msgs/String) - когда решает сказать что-то вслух
+
+### perception_bridge
+**Статус:** собран и проверен без железа; на настоящей плате ещё не запускался (#5611)
+
+Мост платы датчиков (`krikz/robot_sensor_hub`, модуль YD-RP2040) в ROS 2. Плата шлёт по USB поток
+двоичных кадров (протокол версии 1); разбор — в `rob_box_perception/sensor_hub`, это копия пакета
+`host/rsh` из репозитория прошивки. На роботе мост живёт на Sound Pi: сервис `sensor-bridge`,
+профиль `sensors`, устройство `/dev/sensor_hub` (ADR-0159 §2.4). Деплой поднимает его всегда; плату
+мост ждёт сам.
+
+**Публикует:**
+- `/sensors/data` (std_msgs/String, JSON) — снимок показаний платы на каждое её сообщение Status, раз в секунду:
+  `seq`, `ts`, `fw`, `protocol`, `uptime_s`, `simulated`, `hub_present`, `errors`, `chip_temp_c`,
+  `temps_c[8]`, `humidity_pct[8]`, `fans[2]` (`rpm`, `duty_pct`, `auto`, `stalled`, `failsafe`),
+  `battery_v`, `battery_pct`, `dock_v`, `docked`, `charging`, `current_a`, `v12`, `power_valid`,
+  `load_g`, `load_present`, `tof_nearest_mm[8]`. Чего плата не прислала или чего на ней нет — `null`.
+- `/perception/health` (std_msgs/String, JSON) — здоровье моста: `status` (`HEALTHY` | `DEGRADED` | `UNKNOWN`),
+  `port_open` (открыт ли порт платы), счётчики кадров и потерь, возраст данных, версия прошивки, ошибки платы.
+
+**Имитация.** Модуль без платы хаба умеет выдумывать показания, чтобы отлаживать стек. Тогда в снимке
+`"simulated": true`, а в журнале узла — предупреждение. Параметр `simulation` (`keep` | `on` | `off`)
+просит плату включить или выключить имитацию; начальное значение берётся из `SENSOR_HUB_SIMULATE`,
+менять можно на ходу: `ros2 param set /perception_bridge simulation on`.
+
+**Переменные:** `SENSOR_UART_PORT` (по умолчанию `/dev/ttyAMA0`), `SENSOR_UART_BAUD` (115200),
+`SENSOR_HUB_SIMULATE` (`1` | `0` | пусто — не трогать). Порт назван переменной, а платы нет — мост ждёт её: раз в
+секунду пробует открыть порт, здоровье `UNKNOWN`, `port_open: false`. Порт не назван и порта по умолчанию нет —
+узел работает заглушкой: ничего не читает.
+
+**Сбои.** Чужая версия протокола — данные не публикуются, здоровье `DEGRADED`. Порт пропал (модуль
+выдернули или переткнули) — после двух секунд сбоев мост закрывает порт, здоровье `DEGRADED`, и ждёт плату;
+когда имя порта появилось снова, обмен начинается заново, узел при этом не перезапускается.
+
+**Ошибки платы.** Имена — в `errors` снимка, в `device_errors` здоровья и в журнале узла; любая, кроме потерь
+на линии и памяти о сторожевом таймере, делает здоровье `DEGRADED`. `adc_reference` (прошивка 3.1) — у АЦП
+модуля нет опорного напряжения: на YD-RP2040 не запаяна перемычка VREF, напряжения и температура кристалла в
+снимке тогда `null`. Бит, которого эта копия разбора не знает, называется `bitN` — прошивка новее моста.
 
 ## Запуск
 

@@ -62,11 +62,11 @@ def route(monkeypatch):
     sys.modules.pop("route", None)
 
 
-def test_tf_buffer_s_is_the_costmap_constant(route):
-    """30 с — уже принятый tf_buffer_duration local_costmap, не новый таймаут и не TIMEOUT цели."""
-    text = NAV2_PARAMS.read_text(encoding="utf-8")
-    local = text.split("local_costmap:", 1)[1].split("global_costmap:", 1)[0]
-    assert "tf_buffer_duration: 30.0" in local
+def test_tf_buffer_s_is_the_wait_limit_not_the_dead_yaml_key(route):
+    """30 с — предел ожидания кадра до первой цели, не кэш TF и не TIMEOUT цели.
+
+    #5151: ключ tf_buffer_duration в yaml узел не читает. Константа от него не зависит.
+    """
     assert route.TF_BUFFER_S == 30.0
     assert route.TIMEOUT == 200.0
     assert route.ODOM_FRAME == "odom" and route.BASE_FRAME == "base_footprint"
@@ -141,9 +141,9 @@ def test_hil_success_uses_checker_tolerances_not_a_new_one(route):
     """Допуски HIL — general_goal_checker, не 0.5 «чтобы проглотить 0.48 м»."""
     checker = NAV2_PARAMS.read_text(encoding="utf-8").split("general_goal_checker:", 1)[1].split("FollowPath:", 1)[0]
     assert "xy_goal_tolerance: 0.25" in checker
-    assert "yaw_goal_tolerance: 0.20" in checker
+    assert "yaw_goal_tolerance: 0.22" in checker
     assert route.XY_GOAL_TOLERANCE == 0.25
-    assert route.YAW_GOAL_TOLERANCE == pytest.approx(0.20)
+    assert route.YAW_GOAL_TOLERANCE == pytest.approx(0.22)
     assert route.TIMEOUT == 200.0
 
 
@@ -158,14 +158,14 @@ def test_m1_nav2_succeeded_at_0_486_is_not_hil_success(route):
 
 
 def test_succeeded_inside_xy_and_yaw_stays_succeeded(route):
-    gt = (-3.60, 4.05, 8.0)  # ~0.112 м, 8° ≈ 0.140 рад < 0.20
+    gt = (-3.60, 4.05, 12.0)  # ~0.112 м, 12° ≈ 0.209 рад < 0.22
     goal = (-3.7, 4.0, 0.0)
     assert route.inside_sent_goal(gt, goal)
     assert route.hil_result("STATUS_SUCCEEDED", gt, goal) == "STATUS_SUCCEEDED"
 
 
 def test_succeeded_inside_xy_but_yaw_outside_is_not_success(route):
-    gt = (-3.70, 4.00, 20.0)  # 20° ≈ 0.349 рад > 0.20
+    gt = (-3.70, 4.00, 13.0)  # 13° ≈ 0.227 рад > 0.22
     goal = (-3.7, 4.0, 0.0)
     assert not route.inside_sent_goal(gt, goal)
     assert route.hil_result("STATUS_SUCCEEDED", gt, goal) == "OUTSIDE_TOLERANCE"

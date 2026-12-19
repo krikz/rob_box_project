@@ -7,7 +7,8 @@ import {
   buildInfoRows,
   computeTars1Layout,
   formatClock,
-  INFO_DASH
+  INFO_DASH,
+  INFO_LABEL_SAMPLE
 } from "../src/state/tars1_layout";
 import type { TarsActivity } from "../src/state/tars_activity";
 
@@ -114,21 +115,35 @@ describe("buildInfoRows", () => {
     for (const row of [...r.service, ...r.context]) expect(row.value).toBe(INFO_DASH);
   });
 
-  it("известные поля показываются, неизвестные (llm/tts/wake/тема/рядом) — прочерк", () => {
+  it("известные поля показываются, неизвестные (модель, синтез, зовут, тема, рядом) — прочерк", () => {
     const r = buildInfoRows({
-      link: "CONNECTED",
-      floor: "teleop my · voice free",
-      mode: "mixed",
-      ptt: "none",
+      link: "есть",
+      floor: "руль мой · голос свободен",
+      mode: "смешанный",
+      ptt: "выключен",
       lastReplyAt: "12:34:56",
       llm: "  "
     });
     const m = new Map([...r.service, ...r.context].map((x) => [x.label, x.value]));
-    expect(m.get("связь")).toBe("CONNECTED");
-    expect(m.get("ptt")).toBe("none");
+    expect(m.get("связь")).toBe("есть");
+    expect(m.get("права")).toBe("руль мой · голос свободен");
+    expect(m.get("режим")).toBe("смешанный");
+    expect(m.get("микрофон")).toBe("выключен");
     expect(m.get("реплика")).toBe("12:34:56");
-    expect(m.get("llm")).toBe(INFO_DASH);
-    for (const k of ["tts", "wake", "тема", "рядом"]) expect(m.get(k)).toBe(INFO_DASH);
+    expect(m.get("модель")).toBe(INFO_DASH);
+    for (const k of ["синтез", "зовут", "тема", "рядом"]) expect(m.get(k)).toBe(INFO_DASH);
+  });
+
+  it("подписи строк — слова оператора: без латиницы и не длиннее колонки подписей (issue #5837)", () => {
+    const r = buildInfoRows({});
+    const labels = [...r.service, ...r.context].map((row) => row.label);
+    expect(labels).toEqual(["связь", "права", "режим", "микрофон", "модель", "синтез", "зовут", "реплика", "тема", "рядом"]);
+    for (const label of labels) {
+      expect(label, label).not.toMatch(/[A-Za-z]/);
+      // Колонка значений начинается за INFO_LABEL_SAMPLE: подпись длиннее наехала бы на значение.
+      expect(label.length, label).toBeLessThan(INFO_LABEL_SAMPLE.length);
+    }
+    expect(INFO_LABEL_SAMPLE.endsWith(" ")).toBe(true);
   });
 
   it("formatClock даёт чч:мм:сс", () => {

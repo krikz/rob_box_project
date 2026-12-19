@@ -28,6 +28,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "telegram" / "studio_sync.sh"
+PUBLISH_SCRIPT = REPO / "scripts" / "telegram" / "studio_publish.sh"
 
 # Маркер новой версии скрипта: если при обновлении файла испортится
 # исполнение, маркер всплывёт в stdout раньше времени.
@@ -513,3 +514,113 @@ def test_install_script_installs_sync_units():
     assert "studio-sync.service" in install
     assert "studio-sync.timer" in install
     assert "@REPO_ROOT@" in install
+
+
+# ------------------------------------------------------------------ 9. публикатор и синхронизация (#5251)
+#
+# Разбор 27.11: studio_publish.sh после публикации умирал с кодом 1 на проверке индекса (grep -v на пустом
+# вводе под pipefail) — крон шесть раз подряд показал failed, хотя публикатор отработал верно. Лечить это
+# коммитом очереди нельзя: клон обновляется только fast-forward (ADR-0172), локальный коммит его ломает.
+
+QUEUE_POST = (
+    "---\nstatus: posted\nmedia:\nnot_before: 2026-11-10T10:00:00Z\nmessage_id: {message_id}\n"
+    "hashtags: #роббокс #дневник\nposted_at: 2026-11-{day}T10:00:39+00:00\n---\n<b>Пост студии</b> #роббокс #дневник\n"
+)
+
+
+def _install_publisher(studio_env: SimpleNamespace) -> dict:
+    """Клон получает настоящий публикатор (из develop) и файл секретов-пустышку; сети в тестах нет."""
+    for name in ("channel_post.py", "channel_lib.py"):
+        code = (REPO / "scripts" / "telegram" / name).read_text(encoding="utf-8")
+        _commit_upstream(studio_env.seed, f"scripts/telegram/{name}", code, f"feat: {name}")
+    _git(studio_env.clone, "pull", "--quiet", "--ff-only")
+    secrets = studio_env.clone / "docker" / "studio" / ".env.secrets"
+    secrets.parent.mkdir(parents=True, exist_ok=True)
+    secrets.write_text("TG_STUDIO_BOT_TOKEN=not-a-real-token\n", encoding="utf-8")
+    env = dict(studio_env.env)
+    env["STUDIO_PUBLISH_LOCK"] = str(studio_env.tmp_path / "studio-publish.lock")
+    return env
+
+
+def _studio_queue(studio_env: SimpleNamespace) -> list:
+    """Очередь как на боевом клоне 27.11: два опубликованных поста студии, git их не отслеживает."""
+    queue = studio_env.clone / "docs" / "channel" / "queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    files = [queue / "900-post.md", queue / "901-10-1561-26-1193.md"]
+    files[0].write_text(QUEUE_POST.format(message_id=29, day="10"), encoding="utf-8")
+    files[1].write_text(QUEUE_POST.format(message_id=30, day="17"), encoding="utf-8")
+    return files
+
+
+def test_publisher_with_nothing_to_publish_exits_zero(studio: SimpleNamespace):
+    """Публиковать нечего — это не ошибка: код 0 и настоящая причина. Было: код 1 и failed у крона."""
+    env = _install_publisher(studio)
+    files = _studio_queue(studio)
+    before = [path.read_text(encoding="utf-8") for path in files]
+
+    done = _run(env, PUBLISH_SCRIPT)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "нет одобренных постов" in done.stdout
+    assert "17.11 в 11:00 по GMT+1" in done.stdout  # прошлая публикация — из файла очереди
+    assert "ВНИМАНИЕ" not in done.stdout
+    assert [path.read_text(encoding="utf-8") for path in files] == before
+
+
+def test_publisher_leaves_the_clone_fast_forwardable(studio: SimpleNamespace):
+    """После публикатора клон по-прежнему обновляется: локального коммита нет, отметки posted на месте."""
+    env = _install_publisher(studio)
+    files = _studio_queue(studio)
+    head = _git(studio.clone, "rev-parse", "HEAD")
+
+    done = _run(env, PUBLISH_SCRIPT)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == head, "публикатор не должен коммитить в живой клон"
+    untracked = _git(studio.clone, "status", "--porcelain", "--untracked-files=all", "--", "docs/channel/queue")
+    assert sorted(untracked.splitlines()) == [
+        "?? docs/channel/queue/900-post.md",
+        "?? docs/channel/queue/901-10-1561-26-1193.md",
+    ]
+    expected = _commit_upstream(studio.seed, "scripts/telegram/studio_facts.py", "новый код\n", "fix: facts")
+    synced = _run(env)
+    assert synced.returncode == 0, synced.stdout + synced.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == expected
+    assert all("status: posted" in path.read_text(encoding="utf-8") for path in files)
+
+
+def test_local_queue_commit_would_stop_the_sync(studio: SimpleNamespace):
+    """Почему коммита очереди в публикаторе нет: с локальным коммитом fast-forward не проходит.
+
+    Это ровно то, что делал бы studio_publish.sh, если бы проверка индекса не падала: add + commit очереди.
+    """
+    _studio_queue(studio)
+    _git(studio.clone, "add", "--", "docs/channel/queue")
+    _git(studio.clone, "commit", "--quiet", "--message", "channel: опубликован пост", "--", "docs/channel/queue")
+    stuck = _git(studio.clone, "rev-parse", "HEAD")
+    _commit_upstream(studio.seed, "scripts/telegram/studio_facts.py", "новый код\n", "fix: facts")
+
+    done = _run(studio.env)
+
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == stuck, "клон застрял на локальном коммите"
+    assert _state(studio)["result"] == "merge-conflict"
+
+
+def test_publisher_warns_when_a_tracked_queue_file_is_changed(studio: SimpleNamespace):
+    """Отметка posted в файле из develop блокирует синхронизацию — публикатор говорит об этом прямо, код 0."""
+    env = _install_publisher(studio)
+    approved = (
+        "---\nstatus: approved\nmedia:\nnot_before: 2026-11-19T10:00:00Z\nmessage_id:\n"
+        "hashtags: #роббокс #дневник\nposted_at:\n---\n<b>Пост студии</b> #роббокс #дневник\n"
+    )
+    _commit_upstream(studio.seed, "docs/channel/queue/014-from-develop.md", approved, "docs: post 014")
+    _git(studio.clone, "pull", "--quiet", "--ff-only")
+    path = studio.clone / "docs" / "channel" / "queue" / "014-from-develop.md"
+    path.write_text(QUEUE_POST.format(message_id=31, day="19"), encoding="utf-8")  # как после публикации
+
+    done = _run(env, PUBLISH_SCRIPT)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "ВНИМАНИЕ" in done.stdout and "docs/channel/queue/014-from-develop.md" in done.stdout
+    assert "status: posted" in path.read_text(encoding="utf-8"), "отметку публикатор не трогает"

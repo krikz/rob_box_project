@@ -29,7 +29,8 @@
 # Использование:
 #   [MCP_TOOLS_JOBS=N] scripts/testing/run_mcp_tools_unit_tests.sh [каталог-для-junitxml]
 #
-# Нужно: python3 с pytest (>=8), pyyaml, httpx, openai, msgpack, aiohttp.
+# Нужно: python3 с pytest (>=8), pyyaml, httpx, openai, msgpack, aiohttp и ядро диалога по пину
+# Dockerfile голоса (scripts/testing/install_dialog_core.sh, #4932 шаг 1).
 # ROS-пакеты не обязательны, кроме nav2_msgs/action_msgs — без них
 # test_animation.py и test_llm_integration.py падают на коллекции
 # (rob_box_mcp_tools.tools.__init__ тянет navigation.py).
@@ -41,11 +42,16 @@ PKG_DIR="$REPO_ROOT/src/rob_box_mcp_tools"
 JUNIT_DIR="${1:-}"
 PER_FILE_TIMEOUT="${MCP_TOOLS_PER_FILE_TIMEOUT:-300}"
 
-# Соседние пакеты, которые импортируют тесты и сам rob_box_mcp_tools:
-# rob_box_harness (slice_authority, mcp_server), rob_box_voice (music,
-# dialogue), rob_box_core (utterance), rob_box_llm (harness), rob_box_dialog
-# (знание диалога: его импортируют rob_box_voice.core и DSM харнесса).
-export PYTHONPATH="$PKG_DIR:$REPO_ROOT/src/rob_box_harness:$REPO_ROOT/src/rob_box_llm:$REPO_ROOT/src/rob_box_core:$REPO_ROOT/src/rob_box_music:$REPO_ROOT/src/rob_box_voice:$REPO_ROOT/src/rob_box_dialog${PYTHONPATH:+:$PYTHONPATH}"
+# Соседние пакеты робота, которые импортируют тесты и сам rob_box_mcp_tools: rob_box_voice (music,
+# dialogue), rob_box_nav_common (остановка FollowPath и поза на карте для тулов навигации, #4932).
+# Ядро диалога (rob_box_core, rob_box_llm, rob_box_harness, rob_box_dialog, rob_box_dialog_host,
+# rob_box_music) - пакетом по пину Dockerfile голоса, как в образе: scripts/testing/install_dialog_core.sh
+# (#4932 шаг 1). Копию src/ ядра в PYTHONPATH не кладём: тесты шли бы на ней, а не на том, что едет на робота.
+export PYTHONPATH="$PKG_DIR:$REPO_ROOT/src/rob_box_nav_common:$REPO_ROOT/src/rob_box_voice${PYTHONPATH:+:$PYTHONPATH}"
+if ! ( cd / && python3 -c "import rob_box_dialog, rob_box_harness, rob_box_llm" ) 2>/dev/null; then
+  echo "❌ rob_box_mcp_tools: ядра диалога нет в окружении - поставьте его по пину: scripts/testing/install_dialog_core.sh"
+  exit 1
+fi
 
 if [ -n "$JUNIT_DIR" ]; then
   mkdir -p "$JUNIT_DIR"

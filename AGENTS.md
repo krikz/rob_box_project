@@ -101,6 +101,13 @@
 `python scripts/lint/{cc_budget,cc_budget_refs,class_budget,seam_without_consumer,ownership_check,temp_adr0148_check}.py`
 и `bash scripts/lint/validate_adr_namespace.sh --ref origin/develop` (на Windows — `python -X utf8`).
 
+### Тесты `tests/unit`
+
+- В CI каталог идёт целиком, четырьмя заданиями разом: `python -m pytest tests/unit --shard 2/4 -o addopts=""` — одна доля, без ключа — весь каталог. Новый `test_*.py` в `tests/unit/**` подключается сам, в workflow его не вписывай. В `scripts/ci/tests` — вписывай: этот каталог целиком не идёт (сторож `scripts/lint/script_test_wiring.py`).
+- Файл теста проходит и один: `pytest tests/unit/…/test_файл.py`. Не опирайся на путь в `sys.path` или состояние, которые оставил тест из другого файла: в другой доле его нет.
+- Пакет, нужный тесту каталога, ставь в задании `unit-tree-tests` (`.github/workflows/G-Lint Code.yml`). С `importorskip` без пакета тест пропускается молча, и CI остаётся зелёным.
+- Тест, который запускает настоящий скрипт с подменённым `sleep`, проверь на ожидание по часам (`SECONDS`, `date`): подмена превращает его в пустой цикл на весь срок (#5624).
+
 ### ADR
 
 - Файл `docs/adr/NNNN-<kebab-slug>.md`, заголовок `# ADR-NNNN: …`. Номер — следующий свободный на `origin/develop` **и** в открытых PR. Коллизию ловит `scripts/lint/validate_adr_namespace.sh` (hard gate в `G: Lint Code`).
@@ -136,6 +143,7 @@
 
 - Узлы (eth0 / wlan0): Main Pi `10.1.1.10` / `10.1.1.20`, Vision Pi `10.1.1.11` / `10.1.1.21`, Sound Pi `10.1.1.12` / `10.1.1.22` — голосовой стек (ADR-0159, `docker/sound/docker-compose.yaml`). Подробно — `docs/architecture/`.
 - Изменения на робот попадают только из репо: PR → `L: Build All Services` → `L: Deploy and Verify`, либо горячая заливка `scripts/robot_dev/hotpatch.sh` (в репо — тоже через PR). Файлы на роботе руками не правь; `git status` на роботе должен быть чистым.
+- Команду ROS в контейнере робота (проба, `ros2 topic …`, сценарий) запускай через `/ros_scripts/ros_tool.sh`, время ограничивай его ключом `-t`. Запущенная как служба, она оставляет память в узлах платы, а `timeout N` оставляет узел CLI висеть (`docs/development/DOCKER_STANDARDS.md` §12, #5242). Контейнеру с лимитом памяти нужен запас: при запасе меньше 96 МиБ `ros_tool.sh` команду не запускает (код возврата 3) — возьми другой контейнер той же платы. На 14.12.2026 так у `sensor-bridge` на Sound Pi (лимит 128 МиБ): команда `ros2` в нём убивала мост платы датчиков (#5743).
 
 ## Где это уже записано (полная формализация)
 

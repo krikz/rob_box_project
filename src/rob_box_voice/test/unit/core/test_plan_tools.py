@@ -134,7 +134,7 @@ def test_host_feeds_owner_events_into_the_snapshot():
     plan_host.on_speech(node, speech)
     assert executor.planner.state.busy()["speech"].block_id == "s1"
     plan_host.on_speech(node, SimpleNamespace(**{**vars(speech), "kind": 4}))  # KIND_FINISHED
-    plan_host.on_sound(node, SimpleNamespace(kind=0, request_id="r1"))  # KIND_STARTED
+    plan_host.on_sound(node, SimpleNamespace(kind=0, request_id="r1", reason=""))  # KIND_STARTED
     assert set(executor.planner.state.busy()) == {"sfx"}
     plan_host.on_music(node, SimpleNamespace(track_id="trk", stops_at=None, is_playing=lambda now: True))
     assert set(executor.planner.state.busy()) == {"sfx", "track"}

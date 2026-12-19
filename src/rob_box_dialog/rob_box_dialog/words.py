@@ -10,16 +10,23 @@ import functools
 import itertools
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Dict, FrozenSet, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_dialog import knowledge as _kn
 from rob_box_dialog.knowledge import (
+    APPROACH_PROMISE_AFTER,
+    APPROACH_PROMISE_HEADS,
     ASK_LEAD_SKIP,
     CHAT_REFERENCE_LEADS,
     CHAT_ROBOT_ACT_VERBS,
     CHAT_ROBOT_ASK_FORMS,
     CHAT_TOPIC_MARKERS,
+    CLAIM_HEAD_LEADS,
     DONE_CLAIMS,
+    GOING_CLAIMS,
+    GOING_PROMISE_AFTER,
+    GOING_PROMISE_HEADS,
+    GOING_PROMISE_UNLESS,
     INTRO_ADJECTIVE_ENDINGS,
     INTRO_GREETING_WORDS,
     INTRO_NOT_A_NAME,
@@ -47,12 +54,15 @@ from rob_box_dialog.knowledge import (
     QUESTION_LEADS,
     REACH_END_OR_NEXT,
     REACH_NEXT,
+    RECORDING_CLAIMS,
     REPLY_INTRO_PHRASES,
     REPLY_NOT_A_NAME,
     REPLY_VERB_ENDINGS,
     REQUEST_LEADS,
     SEARCH_PROMISES,
     SELF_MEMORY_ASK,
+    SILENCE_NOUN_FILLER,
+    SILENCE_NOUN_FORMS,
     SILENCE_WORDS,
     STOP_LEAD_WORDS,
     STOP_QUESTION_PARTICLES,
@@ -74,6 +84,14 @@ from rob_box_dialog.knowledge import (
     WAKE_SLIP_POLITE,
     WAKE_SLIP_TARGETS,
     WAKE_SLIP_VARIANTS,
+    WHERE_AT_ENDINGS,
+    WHERE_AT_FORMS,
+    WHERE_TO_ADVERBS,
+    WHERE_TO_ENDINGS,
+    WHERE_TO_LAST_LETTERS,
+    WHERE_TO_NOT_A_PLACE,
+    WHERE_TO_OR_AT,
+    WHERE_TO_TOWARDS,
     MusicPromise,
     SlipGate,
 )
@@ -116,6 +134,36 @@ def strip_wake_word(text: str, wake_words: Optional[Sequence[str]] = None) -> st
     if not words:
         return (text or "").strip()
     return _pattern(words, _RIGHT + r"[.,!?\s]*").sub("", text or "", count=1).strip()
+
+
+def wake_addresses(text: str, wake_words: Optional[Sequence[str]] = None) -> bool:
+    """Зовёт ли вейк робота (rob_box_project#6124): во фразе короче ``knowledge.WAKE_EDGE_PHRASE_WORDS`` слов - вейк
+    где угодно (:func:`has_wake_word`); в длинной - только вейк, задевающий первые или последние
+    ``knowledge.WAKE_EDGE_WORDS`` слов: «…и робот впервые испытал одиночество…» посреди рассказа - не обращение.
+    Пустая таблица вейков - режим «без вейка»: всё адресовано."""
+    tokens = _TOKEN.findall(text or "")
+    words = _wake_table(wake_words)
+    if not words or len(tokens) < _kn.WAKE_EDGE_PHRASE_WORDS:
+        return has_wake_word(text, wake_words)
+    joined = " ".join(tokens)
+    tail = len(tokens) - _kn.WAKE_EDGE_WORDS
+    for match in _pattern(words, _RIGHT).finditer(joined):
+        first, last = joined.count(" ", 0, match.start()), joined.count(" ", 0, match.end())
+        if first < _kn.WAKE_EDGE_WORDS or last >= tail:
+            return True
+    return False
+
+
+def forward_meter_asked(text: str, wake_words: Sequence[str]) -> bool:
+    """Точная команда с настоящим вейком в начале исходной фразы. Кавычки и вопрос сохраняются."""
+    text = text.lstrip()
+    wake = _pattern(tuple(wake_words), _RIGHT).match(text) if wake_words else None
+    if wake is None:
+        return False
+    body = text[wake.end():].lstrip().removeprefix(",").strip()
+    if body.endswith((".", "!")):
+        body = body[:-1]
+    return name_tokens(body) == _kn.FORWARD_METER_WORDS and all(char.isalpha() or char.isspace() for char in body)
 
 
 def _distance(a: str, b: str) -> int:
@@ -249,6 +297,30 @@ def name_tokens(text: str) -> Tuple[str, ...]:
     return tuple(t for t in (w.lower().replace("ё", "е").strip("-") for w in _TOKEN.findall(text or "")) if t)
 
 
+def names_where_to(tokens: Sequence[str]) -> bool:
+    """Отвечают ли первые слова (:func:`name_tokens`) на вопрос «куда?»: наречие направления (``WHERE_TO_ADVERBS``:
+    «домой», «сюда»), предлог цели пути со словом за ним (``WHERE_TO_TOWARDS``: «к лестнице», «до кафедры»; не
+    местоимение и не время - ``WHERE_TO_NOT_A_PLACE``) или «в / на» со словом в винительном падеже («на кафедру», «в
+    зал»). «В столовой», «на кафедре», «к тебе», голый предлог и пустой хвост - нет. Читает ``tools_view.motion_led``:
+    так «есть», которым распознаватель подменяет «едь», отличается от «есть» бытия и еды (rob_box_project#5691)."""
+    lead, target = (*tokens[:2], "", "")[:2]
+    if lead in WHERE_TO_ADVERBS:
+        return True
+    if lead in WHERE_TO_TOWARDS:
+        return bool(target) and target not in WHERE_TO_NOT_A_PLACE
+    return lead in WHERE_TO_OR_AT and _accusative(target)
+
+
+def _accusative(word: str) -> bool:
+    """Стоит ли слово после «в / на» в винительном падеже («куда?»), а не в предложном («где?») - по окончанию:
+    ``WHERE_TO_ENDINGS`` («кафедру», «аудиторию», «здание») или нулевое окончание (``WHERE_TO_LAST_LETTERS``: «зал»,
+    «сарай»), если это не окончание предложного (``WHERE_AT_ENDINGS``: «столовой», «большом», «залах») и не форма
+    из ``WHERE_AT_FORMS`` («углу», «борту», «двух»). Пустое слово и число цифрами - нет."""
+    if not word or word in WHERE_AT_FORMS or word.endswith(WHERE_AT_ENDINGS):
+        return False
+    return word.endswith(WHERE_TO_ENDINGS) or word[-1] in WHERE_TO_LAST_LETTERS
+
+
 #: Обратное направление: слово с «не» перед ним значит противоположное («не громко» — тише).
 _OPPOSITE_LEVEL = {"louder": "quieter", "quieter": "louder"}
 
@@ -295,6 +367,33 @@ def asked_level(text: str) -> str:
     return asked.pop() if len(asked) == 1 else ""
 
 
+def _fact_excluded(text: str, tokens: Sequence[str], at: int, claim: MusicPromise) -> bool:
+    """Глагол записи факта здесь — не факт: вопрос, объект чужого вида, знакомство или счёт.
+
+    ``unless_after`` и ``_promises`` смотрят объект только у ``with_near`` и только после глагола. «Запомнил?»
+    кончается глаголом (вопрос — по «?» исходной фразы, как у остальных утверждений), «точку запомнил» несёт
+    объект до него, «запомнил двоих» — счёт после. Свои виды (``waypoint_save``, ``remember_person``) такие
+    фразы ловят сами.
+    """
+    if at + 1 == len(tokens) and text.rstrip().endswith("?"):
+        return True
+    # голый глагол без объекта факта — не утверждение записи: «Записала» в чат рядом со звуком (#3698).
+    # «Запомнил!» объект несёт само: восклицание 1-го лица о факте. Вопрос снят строкой выше.
+    if at + 1 == len(tokens) and not text.rstrip().endswith("!"):
+        return True
+    window = (*tokens[max(0, at - MUSIC_PROMISE_WINDOW):at], *tokens[at + 1:at + 1 + MUSIC_PROMISE_WINDOW])
+    if any(word.startswith(("точк", "голос", "лиц", "человек")) for word in window):
+        return True
+    if "зовут" in window or "звать" in window:
+        return True
+    # имя ДО глагола — обращение, не объект факта: «Хорошо, Тамара, запомнил» (#4054). После глагола
+    # имя не снимает: «Запомнил, Борис: …» — как раз утверждение записи (n206).
+    before = tokens[max(0, at - MUSIC_PROMISE_WINDOW):at]
+    if set(before) & set(_kn.KNOWN_FIRST_NAMES):
+        return True
+    return bool(set(tokens[at + 1:at + 1 + MUSIC_PROMISE_WINDOW]) & set(claim.unless_after))
+
+
 def _promises(tokens: Sequence[str], promise: MusicPromise) -> bool:
     """Обещает ли фраза ``tokens`` (:func:`name_tokens`) это действие: глагол из ``alone``, либо глагол из ``with_near`` и
     в ``MUSIC_PROMISE_WINDOW`` словах с любой стороны слово с основой из ``near``."""
@@ -302,6 +401,10 @@ def _promises(tokens: Sequence[str], promise: MusicPromise) -> bool:
         if token in promise.alone:
             return True
         if token in promise.with_near and not set(tokens[max(0, i - 2):i]) & set(promise.unless_before):
+            # слово из unless_after в том же окне ПОСЛЕ глагола снимает обещание: объект - не то, что правило стережёт
+            # («запомнил двоих», «запомнил по голосу двоих» - счёт уже записанного, не новая запись)
+            if set(tokens[i + 1:i + 1 + MUSIC_PROMISE_WINDOW]) & set(promise.unless_after):
+                continue
             around = (*tokens[max(0, i - MUSIC_PROMISE_WINDOW):i], *tokens[i + 1:i + 1 + MUSIC_PROMISE_WINDOW])
             if any(word.startswith(promise.near) for word in around):
                 return True
@@ -334,19 +437,106 @@ def search_promises(text: str) -> Tuple[str, ...]:
     return tuple(kind for kind, promise in SEARCH_PROMISES.items() if _promises(tokens, promise))
 
 
-def done_claims(text: str) -> Tuple[str, ...]:
-    """Виды утверждений о действии в речи робота (ключи ``knowledge.DONE_CLAIMS``: ``delete``, ``waypoint_save``,
-    ``motion``, ``photo_send``) - по словам, как :func:`music_promises`: о сделанном («Готово, хил-окно удалена.»,
-    «сохранил точку», «поехал») и обещании отправки снимков (#4505). Слово с ``unless_before`` за одно-два слова до
-    него («уже удалил», «не удалил») - не утверждение: такие слова из фразы убираются до сверки. Тул, что утверждение
-    делает правдой, судит валидатор команды (``command._check_done_claim``)."""
+def _claim_kinds(text: str, table: Mapping) -> Tuple[str, ...]:
+    """Виды таблицы, чьи слова нашлись в ``text``: та же сверка, что у :func:`done_claims`.
+
+    Слово с ``unless_before`` за одно-два слова до глагола убирается до сверки. ``remember_fact``
+    дополнительно снимает вопрос, голый глагол, объект чужого вида и счёт (:func:`_fact_excluded`).
+    """
     tokens = name_tokens(text)
     found = []
-    for kind, claim in DONE_CLAIMS.items():
+    for kind, claim in table.items():
         kept = tuple("" if set(tokens[max(0, i - 2):i]) & set(claim.unless_before) else t for i, t in enumerate(tokens))
-        if _promises(kept, replace(claim, unless_before=())):
+        if kind == "remember_fact":
+            verbs = set(claim.alone) | set(claim.with_near)
+            kept = tuple(
+                "" if t in verbs and _fact_excluded(text, tokens, i, claim) else t for i, t in enumerate(kept))
+        if _promises(kept, replace(claim, unless_before=())) or _heads_a_part(text, claim.heads):
             found.append(kind)
     return tuple(found)
+
+
+def _heads_a_part(text: str, heads: Sequence[str]) -> bool:
+    """Начинает ли какую-то часть предложения слово из ``heads`` (``MusicPromise.heads``): «Еду в зал.», «Хорошо,
+    иду к тебе.», «Ну я еду». Перед головой - только служебные ``CLAIM_HEAD_LEADS``; «вкусную еду» и «уже еду» с
+    головы не начинаются. Предложение-вопрос («Еду?») ничего не утверждает."""
+    if not heads:
+        return False
+    for sentence in _CLAIM_SENTENCE.findall(text or ""):
+        if sentence.rstrip().endswith("?"):
+            continue
+        for part in _CLAIM_PART.split(sentence):
+            head = next((t for t in name_tokens(part) if t not in CLAIM_HEAD_LEADS), "")
+            if head in heads:
+                return True
+    return False
+
+
+def done_claims(text: str) -> Tuple[str, ...]:
+    """Виды утверждений о действии в речи робота (ключи ``knowledge.DONE_CLAIMS``: ``delete``, ``waypoint_save``,
+    ``remember_fact``, ``motion``, ``photo_send``, ``volume``, ``speed``) - по словам, как :func:`music_promises`: о сделанном
+    («Готово, хил-окно удалена.», «сохранил точку», «поехал», «говорю медленнее») и обещании отправки снимков
+    (#4505). Слово с ``unless_before`` за одно-два слова до
+    него («уже удалил», «не удалил») - не утверждение: такие слова из фразы убираются до сверки. Слово из
+    ``unless_after`` в окне после глагола («запомнил двоих», «запомнил по голосу двоих») - тоже не утверждение. Тул,
+    что утверждение делает правдой, судит валидатор команды (``command._check_done_claim``). Настоящее время записи
+    («Запоминаю: …») сюда не входит: фраза плана кода звучит до шагов и ничего не утверждает (#4403)."""
+    return _claim_kinds(text, DONE_CLAIMS)
+
+
+def going_claims(text: str) -> Tuple[str, ...]:
+    """Настоящее время езды в речи модели (ключи ``knowledge.GOING_CLAIMS``, rob_box_project#5691): «Еду в зал.»,
+    «Хорошо, иду к тебе.», «Направляюсь на кухню.».
+
+    Та же сверка, что у :func:`done_claims`, но отдельная таблица: планом до шагов вереницы эти слова законны
+    («Еду: зал, кухня.», #4403), ложь они - только в команде без тула движения. Судит ``command.unkept_going_claims``.
+    «Вкусную еду», «уже еду», «не еду» и вопрос - не утверждение. Будущее время («Поеду в зал.», :func:`going_promised`)
+    - тот же вид ``motion``: обещание поездки без тула движения - те же слова без действия.
+    """
+    kinds = _claim_kinds(text, GOING_CLAIMS)
+    return kinds if kinds or not going_promised(text) else ("motion",)
+
+
+def going_promised(text: str) -> bool:
+    """Обещает ли речь поездку будущим временем (``knowledge.GOING_PROMISE_HEADS``): глагол - голова части
+    предложения (после служебных ``CLAIM_HEAD_LEADS``), за ним конец части либо слово из ``GOING_PROMISE_AFTER``:
+    «Поеду в аудиторию двести семь и поздравлю всех.», «Хорошо, съезжу.». Вопрос и предложение со словами
+    ``GOING_PROMISE_UNLESS`` («скажи - и поеду», «если хочешь, поеду») не обещают; «поеду кататься», «никуда не
+    поеду» - тоже."""
+    return _head_promised(text, GOING_PROMISE_HEADS, GOING_PROMISE_AFTER)
+
+
+def approach_promised(text: str) -> bool:
+    """Обещает ли речь подъехать к человеку (``knowledge.APPROACH_PROMISE_HEADS``, стенд HIL 17.12.2026 21:20Z):
+    «Подойду к человеку и спрошу лично.», «Подъеду поближе.». Вопрос и условие («если хочешь, подойду») не обещают -
+    как у :func:`going_promised`."""
+    return _head_promised(text, APPROACH_PROMISE_HEADS, APPROACH_PROMISE_AFTER)
+
+
+def _head_promised(text: str, heads: Sequence[str], after: Sequence[str]) -> bool:
+    """Глагол из ``heads`` - голова части утвердительного предложения (после ``CLAIM_HEAD_LEADS``), за ним конец части
+    либо слово из ``after``."""
+    for sentence in _CLAIM_SENTENCE.findall(text or ""):
+        if sentence.rstrip().endswith("?") or set(name_tokens(sentence)) & set(GOING_PROMISE_UNLESS):
+            continue
+        for part in _CLAIM_PART.split(sentence):
+            tokens = name_tokens(part)
+            head = next((index for index, token in enumerate(tokens) if token not in CLAIM_HEAD_LEADS), len(tokens))
+            if tokens[head:head + 1] and tokens[head] in heads and (
+                    len(tokens) == head + 1 or tokens[head + 1] in after):
+                return True
+    return False
+
+
+def recording_claims(text: str) -> Tuple[str, ...]:
+    """Настоящее время записи в речи модели (ключи ``knowledge.RECORDING_CLAIMS``, #5215, #5221).
+
+    Та же сверка, что у :func:`done_claims`, но отдельная таблица: «Записываю: …» и «Голос твой запоминаю»
+    звучат ПОСЛЕ тула и при отказе выдают несделанное за сделанное. Фраза плана кода «Запоминаю: {items}»
+    теми же словами законна — она звучит до шагов, голоса не несёт, и :func:`done_claims` её не ловит
+    (#4403). Читает только :mod:`.fact_dictation`, не валидатор команды.
+    """
+    return _claim_kinds(text, RECORDING_CLAIMS)
 
 
 def theme_switch_ask(text: str) -> Optional[str]:
@@ -509,6 +699,18 @@ def asks_to_listen(text: str) -> bool:
     слушай и не влезай») или слово тишины ``knowledge.SILENCE_WORDS`` («помолчи»). «Не молчи», «слушай, а как…» -
     нет."""
     return has_form(text, LISTEN_ONLY_FORMS) or has_word(text, SILENCE_WORDS)
+
+
+def silence_noun_asked(text: str, wake_words: Optional[Sequence[str]] = None) -> bool:
+    """Попросил ли человек тишины существительным (#5105, #5115): после снятия вейка и пунктуации
+    (``strip_wake_word``, ``name_tokens``) во фразе есть форма из ``knowledge.SILENCE_NOUN_FORMS`` («тишина»,
+    «тишину», «полная тишина»), а остальные слова — только служебные ``SILENCE_NOUN_FILLER`` («пожалуйста», «ну»,
+    «давай», «режим»). Упоминание («расскажи стих про тишину», «что такое тишина») и «не молчи» — не тишина: там
+    есть другие слова. «Помолчи»/«замолчи» решает Tier-1 по ``SILENCE_WORDS``, сюда они не входят. Таблица одна —
+    ``knowledge``; грамматике и ``tools_view`` один предикат, чтобы не плодить второй разбор."""
+    rest = name_tokens(strip_wake_word(text or "", wake_words))
+    forms, filler = SILENCE_NOUN_FORMS, SILENCE_NOUN_FILLER
+    return any(word in forms for word in rest) and all(word in forms or word in filler for word in rest)
 
 
 def asks_own_memory_condition(text: str) -> bool:

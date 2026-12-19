@@ -250,3 +250,66 @@ def test_hil_overlay_and_script_pass_the_same_flag_to_proximity_guard():
     assert "HIL_GUARD_SOUND=${HIL_GUARD_SOUND:-off}" in overlay
     assert "HIL_GUARD_SOUND:=off}" in conf
     assert "proximity-guard" in (REPO / "scripts" / "hil" / "hil.sh").read_text(encoding="utf-8")
+
+
+# -- #5301: TF нужен один раз -----------------------------------------------------------------------
+
+
+def _mount_tf(x=-0.171, y=0.0):
+    """Ответ ``lookup_transform``: поза лидара в base_footprint, без поворота."""
+    transform = types.SimpleNamespace(
+        translation=types.SimpleNamespace(x=x, y=y, z=0.48),
+        rotation=types.SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+    )
+    return types.SimpleNamespace(transform=transform)
+
+
+@pytest.fixture
+def fresh_node(node_params):
+    """Нода сразу после старта: поза лидара ещё не взята, слушатель TF жив."""
+    node_params["footprint_file"] = str(CONFIG / "nav2" / "nav2_params.yaml")
+    node_params["twist_mux_file"] = str(CONFIG / "twist_mux" / "twist_mux.yaml")
+    n = guard.ProximityGuardNode()
+    n.clock = 0.0
+    n._now = lambda: n.clock
+    return n
+
+
+def test_tf_listener_is_dropped_once_the_lidar_mount_is_known(fresh_node):
+    """Поза лидара статическая: взяли — и /tf (109 сообщений в секунду) узлу больше не идёт."""
+    n = fresh_node
+    listener = n._tf_listener
+    assert listener is not None and n._mount is None
+    lookups = []
+
+    def lookup(target, source, when):
+        lookups.append((target, source))
+        return _mount_tf()
+
+    n._tf_buffer.lookup_transform = lookup
+    n._on_scan(wall_scan(1.0))
+    assert n._mount == px.Mount(-0.171, 0.0, 0.0)
+    assert n._tf_listener is None
+    assert n.destroyed_subscriptions == [listener.tf_sub, listener.tf_static_sub]
+
+    # Дальше скан идёт по взятой позе: ни нового поиска, ни повторного снятия.
+    n._on_scan(wall_scan(1.0))
+    assert lookups == [(n.base_frame, "laser")]
+    assert len(n.destroyed_subscriptions) == 2
+    assert len(n._points) > 0
+
+
+def test_tf_listener_stays_while_the_lidar_mount_is_unknown(fresh_node):
+    """TF ещё нет — слушатель остаётся, скан отбрасывается, нода ждёт."""
+    n = fresh_node
+    listener = n._tf_listener
+
+    def lookup(target, source, when):
+        raise RuntimeError("нет цепочки base_footprint <- laser")
+
+    n._tf_buffer.lookup_transform = lookup
+    n._on_scan(wall_scan(1.0))
+    assert n._mount is None
+    assert n._tf_listener is listener
+    assert "destroyed_subscriptions" not in n.__dict__
+    assert len(n._points) == 0

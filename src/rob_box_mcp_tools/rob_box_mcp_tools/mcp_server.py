@@ -27,6 +27,7 @@ Parameters:
 """
 
 import rclpy
+from .ros_exit import shutdown_rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
@@ -40,6 +41,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # Issue #2442 — единый шов «Встреча» вместо самостоятельного
@@ -70,6 +72,12 @@ from .engine.engine_tools import DjSetTool, EditMusicTool, GenerateMusicTool, Re
 from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
+    ApproachPersonTool,
+    FindPersonTool,
+    ObserveTool,
+    FollowObjectTool,
+    FaceGroupTool,
+    FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
     MoveDirectionTool,
@@ -96,6 +104,7 @@ from .tools import (
     PlayAnimationTool,
     PlaySoundTool,
     GetSoundInfoTool,
+    ChimeraPerformTool,
     SpeakTextTool,
     ListenForResponseTool,
     EstimateTtsDurationTool,
@@ -124,6 +133,7 @@ from .tools import (
     ContainerStatusTool,
     ReadLogsTool,
     Ros2NodeStatusTool,
+    PersonalityTaskTool,
     SayAloudTool,
     SayTool,
     PeopleListTool,
@@ -156,7 +166,9 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
+from . import hil_pace, waypoints_topic
 from .mapping_state import MappingState
+from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
 from .engine.gen.provider import gen_provider_states
@@ -176,6 +188,13 @@ except ImportError:
 # Второй бэкенд фактов (``VoiceMemoryAdapter`` за флагом
 # ``MCP_USE_HARNESS_VOICE_MEMORY``) удалён: флаг нигде не ставился, на роботе
 # всегда работал ``VoiceMemory``, а e2e-изоляции у адаптера не было.
+
+
+def _motion_refusal(message: str, data: Dict[str, Any]) -> Any:
+    """Отказ скрипту, который снял бы чужую поездку (``motion_owner``): тот же ``MCPToolResult``, что у тулов."""
+    from .base import MCPToolResult
+
+    return MCPToolResult(success=False, error=message, data=data)
 
 
 def _string_publisher(publisher: Any) -> Any:
@@ -307,7 +326,8 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     latency = float(node.get_parameter("music_clock_latency").value)
     event_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
     node.music_event_pub = node.create_publisher(String, MUSIC_EVENT_TOPIC, event_qos)
-    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency)
+    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency,
+                             booting=lambda: bool(getattr(runtime, "booting", False)))  # #5636: подъём в фоне
     events = MusicEventLog()
     owner = PlayerOwner(adapter, _string_publisher(node.music_state_pub),
                         _teed_events(_string_publisher(node.music_event_pub), events), logger=node.get_logger())
@@ -435,6 +455,14 @@ def _speaker_signal(data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+def robot_voice_in(payload: Dict[str, Any]) -> Optional[str]:
+    """Голос робота (личности) из ``/voice/tts/provider_state``: выбор владельца голоса - ``robot_voice`` (#5819).
+
+    Поле ``voice`` - голос последней реплики: у роли сказки и у ТАРС (свой голос, голоса по агенту) он свой, а песня
+    личности и проверка «голос и так обычный» нужны голосом робота. Старый tts_node без ``robot_voice`` - по ``voice``."""
+    return payload.get("robot_voice") or payload.get("voice")
+
+
 class MCPServer(Node):
     """
     MCP Server - центральная нода для управления инструментами
@@ -559,7 +587,7 @@ class MCPServer(Node):
         # подписчика. У этой ноды уже была история CPU-петли
         # (mcp-server-cpu-loop-2026-08-22), так что периодическая рассылка
         # мегабайтного JSON в никуда — не мелочь. Теперь публикуем один раз
-        # при старте, а late joiner'ы (dialogue_node, `ros2 topic echo`)
+        # при старте, а late joiner'ы (dialog_node, `ros2 topic echo`)
         # получают последнее сообщение из durability-кэша.
         tools_qos = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
@@ -576,12 +604,16 @@ class MCPServer(Node):
         # /voice/music/state — JSON-снимок {state, track_id, form_ends_at,
         # stops_at, dj, finished_track_id, ts}, контракт — модуль
         # rob_box_dialog_host.music_player_state. Latched (TRANSIENT_LOCAL,
-        # KEEP_LAST 1): перезапущенный audio_node/dialogue_node сразу
+        # KEEP_LAST 1): перезапущенный audio_node/dialog_node сразу
         # получает последний снимок, а не «ничего не играет» до тика.
         # Подписчики обязаны подписываться тоже TRANSIENT_LOCAL.
         self.music_state_pub = self.create_publisher(String, MUSIC_STATE_TOPIC, tools_qos)
         self._player_owner = _attach_player_owner(self, getattr(self, "_renardo_runtime", None))
         self._speech_duck = _attach_speech_duck(self, getattr(self, "_renardo_runtime", None))
+        # Точки активной карты темой /navigation/waypoints: их рисует карта мостика (#5694).
+        self._waypoints_topic = waypoints_topic.attach(self, self.waypoint_store)
+        # Стенд HIL: темп сима (/hil/state, rtf) удлиняет сроки поездок; в бою темы нет (hil_pace).
+        self._hil_pace_sub = hil_pace.attach(self)
 
         # Subscriber для запросов на выполнение
         # ReentrantCallbackGroup — критически важно!
@@ -600,6 +632,8 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
+        self.motion_owner = motion_owner.MotionOwner(motion_owner.nav_goal_tools(self.registry))
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -720,7 +754,7 @@ class MCPServer(Node):
         if not provider:
             return
         self.actual_tts_provider = str(provider)
-        self.actual_tts_voice = payload.get("voice")  # голос, который реально звучит (песня голосом робота, PR-7)
+        self.actual_tts_voice = robot_voice_in(payload)  # голос робота: песня личности, «голос и так обычный»
         self.get_logger().info(
             f"🎙️ [issue 1229] actual TTS provider → '{self.actual_tts_provider}' "
             f"(reason: {payload.get('reason')})"
@@ -866,15 +900,27 @@ class MCPServer(Node):
         # Navigation tools (require waypoint_store and/or pose snapshot)
         self.registry.register(NavigateToWaypointTool(self, self.waypoint_store))
         self.registry.register(NavigateToCoordinatesTool(self))
-        self.registry.register(MoveDirectionTool(self))
+        self.registry.register(MoveDirectionTool(self, self.map_pose_source))
         self.registry.register(StopNavigationTool(self))
-        self.registry.register(ListWaypointsTool(self, self.waypoint_store))
+        self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
         self.registry.register(
             SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
         )
         self.registry.register(DeleteWaypointTool(self, self.waypoint_store))
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
+        # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
+        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
+        self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); личности пока не виден
+        self.registry.register(ObserveTool(self))
+        # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
+        self.registry.register(FollowPersonTool(self, self.map_pose_source))
+        # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
+        self.registry.register(FollowObjectTool(self, self.map_pose_source))
+        # #6270: повернуться к людям рядом (гид); ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
+        self.registry.register(FaceGroupTool(self, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))
@@ -904,6 +950,8 @@ class MCPServer(Node):
         # Sound tools
         self.registry.register(PlaySoundTool(self))
         self.registry.register(GetSoundInfoTool(self))
+        # ADR-0175 §2.1: одно разовое выступление Химерой (вызов, речь, пение, игра по названию).
+        self.registry.register(ChimeraPerformTool(self))
 
         # FAQ / Event tools
         self.registry.register(FaqSearchTool(self))
@@ -952,6 +1000,9 @@ class MCPServer(Node):
         self.registry.register(SayTool(self))
         # PR-12b (#3707) — ``say_aloud``: озвучка из чата Telegram, итог по SpeechEvent (срез ``telegram``).
         self.registry.register(SayAloudTool(self))
+        # #5917 — ``personality_task``: задание личности от ТАРС (срез ``operator.speech``), отправка - реплика
+        # оператора в /voice/stt/utterance после «да» оператора (вопрос тула, подтверждает код).
+        self.registry.register(PersonalityTaskTool(self))
         # #4469 — пульт Telegram по лицам (срез ``telegram``): данные и запись у владельца, vision_face /perception/people.
         self.registry.register(PeopleListTool(self))
         self.registry.register(PersonPhotoTool(self))
@@ -972,14 +1023,19 @@ class MCPServer(Node):
         self.get_logger().info(f"🎵 Music master_gain: {music_master_gain:.2f}")
         # Renardo и scsynth для движка v2 (#3614): контекст, палитра, raw OSC, /fail, мастер-фейдер.
         # Не поднялся — нода живёт, get_music_state честно скажет «движок недоступен».
+        # Подъём идёт в фоне (#5636): он долгий (до 35 с), а каталог тулов и подписка на /mcp/execute
+        # появляются после регистрации — раньше всё это время сервер не отвечал ни одному тулу, и тем, которым
+        # музыка не нужна (время, навигация, стоп). Заказ музыки до конца подъёма получает отказ renardo_booting.
         runtime: Optional[RenardoRuntime]
         try:
-            runtime = RenardoRuntime(master_gain=music_master_gain)
+            runtime = RenardoRuntime(master_gain=music_master_gain, boot=False)
         except Exception as exc:  # noqa: BLE001
             self.get_logger().error(f"❌ Music subsystem disabled: RenardoRuntime init failed: {exc}")
             runtime = None
         if runtime is not None:
             runtime.attach_logger(self.get_logger())
+            runtime.boot_in_background()
+            self.get_logger().info("🎵 Renardo поднимается в фоне: тулы отвечают, музыка будет готова позже")
         self._renardo_runtime = runtime
 
         # RTTTL-библиотека (архив data/rtttl_melodies.jsonl.gz) — независима от
@@ -1366,8 +1422,12 @@ class MCPServer(Node):
             # ────────────────────────────────────────────────────────────
 
             # Выполнить инструмент
-            # автор журнала записи в топики (#4516) - подписанный sender, не слова модели
-            result = execute_as(self.registry, sender, tool_name, parameters)
+            # автор журнала записи в топики (#4516) - подписанный sender, не слова модели; тул движения от скрипта
+            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12)
+            result = self.motion_owner.run(
+                sender, tool_name, request_id, request.get(motion_owner.TAKEOVER_FIELD) is True,
+                lambda: execute_as(self.registry, sender, tool_name, parameters), _motion_refusal,
+            )
 
             # Опубликовать результат
             response = {"tool_name": tool_name, "request_id": request_id, "result": result.to_dict()}
@@ -1380,10 +1440,15 @@ class MCPServer(Node):
             self.result_pub.publish(msg_out)
             self.get_logger().info(f"✅ Результат опубликован на /mcp/result")
 
-            if result.success:
-                self.get_logger().info(f"✅ Инструмент {tool_name} выполнен успешно")
+            from .tool_outcome import tool_outcome
+
+            level, line = tool_outcome(tool_name, result.success, result.data, result.error)
+            # Уровень — из результата, не из текста строки (#5092): отказ остаётся WARNING; действие, исход
+            # которого придёт событием (клип Химеры зазвучал, #5542), — INFO.
+            if level == "info":
+                self.get_logger().info(line)
             else:
-                self.get_logger().warning(f"❌ Инструмент {tool_name} завершился с ошибкой: {result.error}")
+                self.get_logger().warning(line)
 
         except json.JSONDecodeError as e:
             self.get_logger().error(f"❌ Ошибка парсинга JSON запроса: {e}")
@@ -1427,18 +1492,30 @@ class MCPServer(Node):
         self.result_pub.publish(msg)
 
 
+#: Нижняя граница потоков исполнителя (#5891). Блокирующий тул ждёт событие (ответ панели ТАРС на
+#: ``/avatar/tars/panel_data``, ``SpeechEvent``, исход Nav2) прямо в обработчике ``/mcp/execute`` и держит поток
+#: исполнителя всё ожидание, а событие приходит обработчиком того же исполнителя. Сколько таких тулов разом - столько
+#: потоков занято: одна команда модели несёт несколько действий, ходы личности, ТАРС и пульта Telegram идут
+#: параллельно. Sound Pi 15.12.2026 (4 ядра - было 4 потока): два ``show_metrics`` одной командой прошли за 50-70 мс,
+#: три - все прождали срок 8 с, хотя панель ответила на каждый за 60 мс: обработчику ответа потока не нашлось.
+#: Простаивающий поток пула ничего не стоит - пул ``MultiThreadedExecutor`` заводит их по мере задач.
+MIN_EXECUTOR_THREADS = 12
+
+
 def _recommended_executor_threads() -> int:
     """Return a safe worker count for ROS callbacks in containerized runtime.
 
     Mapping/navigation tools synchronously wait for action/service futures from inside
-    subscription callbacks. If the executor ends up with a single worker thread, the
-    waiting callback can starve the service response callback and create a false timeout.
+    subscription callbacks; ``show_metrics``, ``say`` and friends wait for reply topics the same
+    way. Every waiting tool holds an executor thread, so the pool must outnumber the tools
+    that can wait at once, or the reply callback starves and the tool reports a false timeout
+    (#5891): at least ``MIN_EXECUTOR_THREADS``, two per CPU on bigger hosts.
     """
     try:
         affinity_count = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         affinity_count = os.cpu_count() or 0
-    return max(2, affinity_count or 0)
+    return max(MIN_EXECUTOR_THREADS, 2 * (affinity_count or 0))
 
 
 def _make_executor(node: "MCPServer"):
@@ -1459,7 +1536,6 @@ def _make_executor(node: "MCPServer"):
     if os.environ.get("MCP_SPIN_DIAG", "0").lower() not in ("1", "true", "yes"):
         return MultiThreadedExecutor(num_threads=_recommended_executor_threads())
 
-    import time
     from collections import Counter
 
     class _SpinDiagExecutor(MultiThreadedExecutor):
@@ -1513,7 +1589,76 @@ def _make_executor(node: "MCPServer"):
     return _SpinDiagExecutor(num_threads=_recommended_executor_threads())
 
 
+#: Сколько сущностей, снятых на ходу, исполнитель переживает за ``_DESTROYED_ENTITY_WINDOW_S`` секунд. Больше — это уже
+#: не гонка одного тула, а петля: пусть процесс упадёт и ``launch`` поднимет его заново, как до #5631.
+_DESTROYED_ENTITY_BURST = 10
+_DESTROYED_ENTITY_WINDOW_S = 2.0
+
+
+#: rclpy Humble называет снятого на ходу клиента действия иначе, чем подписку: не ``InvalidHandle``, а ``RCLError`` из
+#: ``ActionClient.take_data`` (стенд HIL 19.12.2026 02:28Z: «Failed to take status with an action client: action client
+#: pointer is invalid»). Другие ``RCLError`` - не гонка снятия, их исполнитель не переживает.
+_DESTROYED_ENTITY_MARKERS = ("pointer is invalid", "destruction was requested")
+
+
+def _destroyed_entity(exc: BaseException) -> bool:
+    """Это сущность, снятая на ходу (подписка, клиент действия), а не другая ошибка исполнителя."""
+    return any(marker in str(exc) for marker in _DESTROYED_ENTITY_MARKERS)
+
+
+def _spin_through_destroyed_entities(
+    executor,
+    logger,
+    still_running: Callable[[], bool],
+    invalid_handle,
+    clock: Callable[[], float],
+    survivable: Callable[[BaseException], bool] = lambda exc: True,
+) -> int:
+    """Крутить исполнитель до остановки; сущность, снятая на ходу, сервер не роняет (#5631).
+
+    Тулы заводят подписки на время одного вызова и снимают их из своего потока: слушатель ``/tf`` в
+    ``map_pose.OnDemandTf`` (поза для ``save_waypoint`` и ``get_current_pose``), сторож локализации в
+    ``localization_watch`` (каждая поездка). Исполнитель в другом потоке к этому моменту уже мог завести обработчик
+    под сообщение такой подписки; к ``take`` она помечена на уничтожение, и rclpy Humble бросает ``InvalidHandle``
+    из ``Executor._take_subscription`` — там это исключение не ловят. ``MultiThreadedExecutor`` поднимает его в
+    ``spin()`` на следующем обороте (``future.result()``), и ``main()`` завершался: стенд HIL 13.12.2026 — сервер
+    упал через 70 мс после удачного ``save_waypoint``, один раз на 25 вызовов, и 39 с не отвечал ни один тул.
+
+    Сообщение снятой подписки никому не нужно: исключение — строка в журнал и следующий оборот. Упавший обработчик
+    исполнитель к этому моменту уже убрал из своего списка, второй раз он не поднимется. ``spin()`` вернулся сам —
+    контекст остановлен, выходим. Больше ``_DESTROYED_ENTITY_BURST`` случаев за ``_DESTROYED_ENTITY_WINDOW_S``
+    секунд — исключение уходит наверх: это не гонка, а петля.
+
+    ``invalid_handle`` - тип или кортеж типов таких исключений, ``survivable`` - что из них пережить (у ``RCLError``
+    смотрим текст: снятый клиент действия, а не другая ошибка). Возвращает число пережитых случаев.
+    """
+    survived = 0
+    recent: list = []
+    while still_running():
+        try:
+            executor.spin()
+            break
+        except invalid_handle as exc:
+            if not survivable(exc):
+                raise
+            now = clock()
+            recent = [stamp for stamp in recent if now - stamp < _DESTROYED_ENTITY_WINDOW_S] + [now]
+            if len(recent) > _DESTROYED_ENTITY_BURST:
+                logger.error(
+                    f"#5631 исполнитель: {len(recent)} снятых сущностей за {_DESTROYED_ENTITY_WINDOW_S:.0f} с — "
+                    f"это не гонка, останавливаюсь ({exc})"
+                )
+                raise
+            survived += 1
+            logger.warning(f"#5631 исполнитель: сущность снята на ходу ({exc}); кручу дальше, случай {survived}")
+    return survived
+
+
 def main(args=None):
+    # В тестах rclpy подставной, модуля исключений в нём нет: импорт — здесь, а не в шапке.
+    from rclpy._rclpy_pybind11 import RCLError  # noqa: PLC0415
+    from rclpy.exceptions import InvalidHandle  # noqa: PLC0415
+
     rclpy.init(args=args)
     node = MCPServer()
 
@@ -1523,12 +1668,19 @@ def main(args=None):
     executor.add_node(node)
 
     try:
-        executor.spin()
+        _spin_through_destroyed_entities(
+            executor,
+            node.get_logger(),
+            rclpy.ok,
+            (InvalidHandle, RCLError),
+            time.monotonic,
+            survivable=lambda exc: isinstance(exc, InvalidHandle) or _destroyed_entity(exc),
+        )
     except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,11 @@ on:
       environment:
         description: 'Целевое окружение'
         required: true
-        default: 'production'
+        # Умолчание staging (решение владельца 11.12.2026, #5286). До этого стояло production: его пины
+        # (.image-versions.latest) давно не обновлялись, и предпроверка образов останавливает такой деплой до ssh —
+        # форма по умолчанию вела в отказ, а до предпроверки (инцидент 10.11, #4653) — на старые образы.
+        # Рабочий деплой develop — staging; production выбирается явно.
+        default: 'staging'
         type: choice
         options:
           - production
@@ -33,6 +37,14 @@ on:
           - local
       dry_run:
         description: 'Сухой прогон (без реального деплоя)'
+        required: false
+        default: false
+        type: boolean
+      # Решение Шифу 23.11 (#5149): гейт nav2 по умолчанию не лечит, а валит.
+      # Рубильник ручной — для оператора/дежурного, не для каждого деплоя.
+      # true → NAV2_RESTART_ON_FAIL=1: один рестарт после подтверждённого провала.
+      nav2_restart_on_fail:
+        description: 'Ручной рестарт nav2 при подтверждённом провале гейта (по умолчанию выключен: гейт валит деплой, контейнер не трогает)'
         required: false
         default: false
         type: boolean
@@ -65,13 +77,36 @@ on:
         required: false
         type: string
         default: ''
+      # #5725: тихий старт. До остановки контейнеров Sound Pi деплой кладёт голосовому стеку отметку: до срока и
+      # только в этой загрузке платы стартовые звуки (приветствие, объявление джойстика) не звучат. Отметку
+      # читают узлы голоса; кто поставил и почему - берётся из triggered_by_agent и triggered_by_reason.
+      # Ставят только по слову владельца о тишине: приветствие при старте - его требование (14.12.2026). Причина
+      # запуска, которая владельца не называет, останавливает деплой на шаге проверки ключа.
+      quiet_start_minutes:
+        description: 'Тихий старт, мин (0 - выкл., до 240). Только по слову владельца: назови его в triggered_by_reason'
+        required: false
+        type: string
+        default: '0'
+      # Какие контейнеры пересоздавать. changed — только изменившиеся (scripts/deploy/up_changed.sh): сменился образ
+      # (сверка по ID, а не по тегу: каждая сборка даёт всем образам новый тег), настройки compose, файлы из git под
+      # bind-томами сервиса, или контейнер старше суток. Стек не снимается; план не составился — как all.
+      # all — как раньше: `compose down` и `up --force-recreate` всего стека платы.
+      # Умолчание changed — с 17.12.2026: выкатки №46–№50 с ним, контейнеры в порядке, пересоздано 10–16 из 36.
+      restart_scope:
+        description: 'Какие контейнеры пересоздать: changed — только изменившиеся (умолчание); all — весь стек, как раньше'
+        required: false
+        type: choice
+        default: 'changed'
+        options:
+          - all
+          - changed
 
 jobs:
   deploy-and-verify:
     # Всегда используем self-hosted runner, так как:
     # - Raspberry Pi устройства в локальной сети (10.1.1.x) недоступны из GitHub hosted runners
     # - Требуется SSH доступ к устройствам
-    # - Локальный registry (10.1.1.249:5000) доступен только на self-hosted машине
+    # - Локальный registry (192.168.2.122:5000) доступен только на self-hosted машине
     runs-on: [self-hosted, rob-box]
     permissions:
       contents: read
@@ -83,37 +118,70 @@ jobs:
         # (при ручном gh workflow run без -f triggered_by_* — defaults).
         run: |
           echo "🔧 Triggered by: ${{ inputs.triggered_by_script }} / agent=${{ inputs.triggered_by_agent }} / card=${{ inputs.triggered_by_card }} / reason=${{ inputs.triggered_by_reason }}"
+      # #6130: метка начала выкатки (UTC, часы раннера). Проверка журналов отличает по ней контейнеры, которых
+      # выкатка не пересоздавала (restart_scope=changed): их окно журнала — с этой метки, «Нода упала» в нём —
+      # переход от пересоздания соседей, а не critical.
+      - name: "Deploy start time (#6130)"
+        run: echo "DEPLOY_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      # #5459: раннер и три платы берут один коммит — тот, на котором создан запуск (github.sha), а не голову
+      # ветки на момент своего шага. Повтор запуска кнопкой Re-run выкатывает тот же коммит.
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           clean: true
+
+      # #5381: из чекаута сборочной машины работают docker/build, docker/monitoring и ночная очистка реестра.
+      # 10.12.2026 он отставал на 3330 коммитов, и этого не было видно. Машина раз в полчаса пишет файл
+      # состояния (docker/build/scripts/checkout_lag.sh, cron); /tmp машины подключён в раннеры. Шаг только
+      # показывает предупреждение: деплой он не останавливает и идёт и в dry_run.
+      - name: "[Build machine] Checkout lag (#5381)"
+        run: |
+          bash scripts/ci/report_build_checkout_lag.sh /tmp/robbox_build_checkout_lag.env
+
+      # #5725: неверное значение ключа тихого старта останавливает деплой здесь, до первого шага на роботе.
+      # Проверяет тот же скрипт, который потом пишет отметку на плате. Запрос отметки с причиной, которая не
+      # называет владельца, - тоже отказ: робот при старте здоровается по его требованию.
+      - name: "Quiet start: check the key (#5725)"
+        env:
+          QUIET_START_MINUTES: ${{ inputs.quiet_start_minutes }}
+          QUIET_START_REASON: ${{ inputs.triggered_by_reason }}
+        run: |
+          bash scripts/deploy/quiet_start_marker.sh check
 
       - name: Setup SSH and Environment
         id: setup
         run: |
           echo "Setting up deployment environment..."
 
-          # Настройка переменных окружения
+          # Настройка переменных окружения.
+          # Адреса — из переменных раннера (смена топологии без правки workflow, #4375);
+          # без них остаются нынешние, байт в байт.
+          vision_host="${ROBBOX_VISION_HOST:-10.1.1.11}"
+          sound_host="${ROBBOX_SOUND_HOST:-10.1.1.12}"
+          main_host="${ROBBOX_MAIN_HOST:-10.1.1.10}"
+          echo "vision_pi_ip=$vision_host" >> $GITHUB_ENV
+          echo "sound_pi_ip=$sound_host" >> $GITHUB_ENV
+          echo "main_pi_ip=$main_host" >> $GITHUB_ENV
+          # Порт ssh на плату (#4375): ROBBOX_MAIN_SSH_PORT / ROBBOX_VISION_SSH_PORT / ROBBOX_SOUND_SSH_PORT.
+          # Сборочная машина вне сети робота видит платы через проброс портов на роутере робота:
+          # адрес у трёх плат один, порт ssh у каждой свой. Тогда скрипт пишет файл настроек ssh с
+          # именами robbox-main / robbox-vision / robbox-sound, и *_pi_ip становятся этими именами.
+          # Все порты 22 — он печатает только адрес и порт для проверки связи, деплой идёт как раньше.
+          board_targets="$(bash scripts/ci/board_ssh_targets.sh "$main_host" "$vision_host" "$sound_host" \
+            "${RUNNER_TEMP:-/tmp}/robbox_ssh_config")"
+          printf '%s\n' "$board_targets" >> $GITHUB_ENV
+          ssh_target_opts="$(printf '%s\n' "$board_targets" | sed -n 's/^ssh_target_opts=//p')"
           case "${{ inputs.environment }}" in
             production)
               echo "IMAGE_TAG=latest" >> $GITHUB_ENV
-              echo "vision_pi_ip=10.1.1.11" >> $GITHUB_ENV
-              echo "sound_pi_ip=10.1.1.12" >> $GITHUB_ENV
-              echo "main_pi_ip=10.1.1.10" >> $GITHUB_ENV
               ;;
             staging)
               echo "IMAGE_TAG=dev" >> $GITHUB_ENV
-              echo "vision_pi_ip=10.1.1.11" >> $GITHUB_ENV
-              echo "sound_pi_ip=10.1.1.12" >> $GITHUB_ENV
-              echo "main_pi_ip=10.1.1.10" >> $GITHUB_ENV
               ;;
             test)
               echo "IMAGE_TAG=test" >> $GITHUB_ENV
-              echo "vision_pi_ip=10.1.1.11" >> $GITHUB_ENV
-              echo "sound_pi_ip=10.1.1.12" >> $GITHUB_ENV
-              echo "main_pi_ip=10.1.1.10" >> $GITHUB_ENV
               ;;
             # Ретро 18.08 (t_544e4aa5 / issue #1379): environment=local —
             # алиас для staging (IMAGE_TAG=dev). Тег "local" в registry
@@ -126,9 +194,6 @@ jobs:
             local)
               echo "⚠️  WARNING: environment=local — алиас для staging (IMAGE_TAG=dev). Тег 'local' в registry не публикуется (L-Build Vision/Main Pi Services используют dev/test/latest). Для develop/main/z-{e2e}-веток используй environment=staging/test явно." >&2
               echo "IMAGE_TAG=dev" >> $GITHUB_ENV
-              echo "vision_pi_ip=10.1.1.11" >> $GITHUB_ENV
-              echo "sound_pi_ip=10.1.1.12" >> $GITHUB_ENV
-              echo "main_pi_ip=10.1.1.10" >> $GITHUB_ENV
               ;;
           esac
 
@@ -139,8 +204,8 @@ jobs:
               echo "registry_display=GitHub Container Registry (ghcr.io)" >> $GITHUB_ENV
               ;;
             local)
-              echo "SERVICE_IMAGE_PREFIX=10.1.1.249:5000/krikz/rob_box" >> $GITHUB_ENV
-              echo "registry_display=Local Build Machine Registry (10.1.1.249:5000)" >> $GITHUB_ENV
+              echo "SERVICE_IMAGE_PREFIX=${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000}/krikz/rob_box" >> $GITHUB_ENV
+              echo "registry_display=Local Build Machine Registry (${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000})" >> $GITHUB_ENV
               ;;
             skip)
               echo "SERVICE_IMAGE_PREFIX=ghcr.io/krikz/rob_box" >> $GITHUB_ENV
@@ -153,29 +218,19 @@ jobs:
           # registry (teleop/ros2-control от 28.09, voice/supervisor от
           # 20.10) → контейнеры пересоздались на старых образах → робот
           # деградировал. Причина НЕ в механике rerun: GitHub честно
-          # повторяет inputs каждой попытки (все 5 attempt'ов run'а имели
-          # одинаковые env), а сам run был задиспатчен с
-          # environment=production (default формы) вместе с
-          # registry_source=local. Дальше цепочка по коду (как было до
-          # #4763): production → IMAGE_TAG=latest (case выше), а шаги
-          # pull/start НЕ грузили .image-versions.${IMAGE_TAG} при
-          # registry_source=local (условие '[ 'local' != 'local' ]' = false)
-          # → compose разрешал образы в голый ${IMAGE_TAG} = latest.
-          # Голый latest локальный registry обновляет только релизная
-          # сборка с main; ежедневные develop-сборки пушат только dev-теги,
-          # поэтому latest там месяцами старше свежей сборки. Комбинация
-          # local+production недокументирована
-          # (docs/deployment/DEPLOYMENT_WORKFLOW.md: production → github/skip,
-          # local → staging/test) и ни одна автоматика её не использует.
-          # Rerun такого run молча повторил бы старьё снова — честный FAIL
-          # (ADR-0018) здесь, ДО любого SSH на Pi, вместо тихой деградации
-          # робота. Диспатч и rerun после этого гарда ведут себя одинаково:
-          # оба падают с понятной ошибкой, пока не выбрана документированная
-          # комбинация.
-          if [ "${{ inputs.registry_source }}" = "local" ] && [ "${{ inputs.environment }}" = "production" ]; then
-            echo "::error title=Issue #4653 — недопустимая комбинация параметров::registry_source=local + environment=production выкачает голые теги *-humble-latest из локального registry — их обновляет только релизная сборка с main (на момент инцидента им было ~6 недель). Деплой свежей develop-сборки: environment=staging (IMAGE_TAG=dev). Production: registry_source=github (ghcr) или registry_source=skip (рестарт без pull). Rerun этого run снова упадёт здесь — задиспатчь правильную комбинацию."
-            exit 1
-          fi
+          # повторяет inputs каждой попытки, а сам run был задиспатчен с
+          # environment=production (тогда — default формы) вместе с
+          # registry_source=local. До #4763 шаги pull/start не грузили
+          # .image-versions.${IMAGE_TAG} при registry_source=local, и compose
+          # разрешал образы в голый ${IMAGE_TAG} = latest.
+          # Слепой бан local+production (exit 1 здесь, до SSH) снят решением
+          # Шифу 22.11.2026 (#5110): комбинация разрешена, но только через
+          # fail-closed предпроверку пинов — следующий шаг workflow. Он читает
+          # docker/*/.image-versions.${IMAGE_TAG} (для production это
+          # .image-versions.latest, пины вида latest-<sha>, не голый latest)
+          # и падает с ::error, называя отсутствующие теги, ДО Stop Containers.
+          # Диспатч и rerun ведут себя одинаково: оба доходят до предпроверки,
+          # оба падают, если пина нет в локальном registry.
 
           echo "branch=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           echo "timestamp=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_OUTPUT
@@ -191,11 +246,52 @@ jobs:
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
           # ServerAliveCountMax=3  — drop after 3 missed keepalives (15s)
-          echo "SSH_OPTS=-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" >> $GITHUB_ENV
+          # IPQoS=none             — ssh не метит свои пакеты классом обслуживания (#5535). Без этого клиент ставит
+          #                          метку 0x10 или 0x08, а точка доступа Wi-Fi, у которой завис один приоритет,
+          #                          такие пакеты плате не доставляет: шаг висит до ConnectTimeout или дольше.
+          #                          Ответы sshd плат от метки избавляет host/common/ssh/10-ipqos-none.conf.
+          # ssh_target_opts пуст или `-F <файл настроек ssh> ` для плат за пробросом портов (см. выше).
+          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
 
           # Установка sshpass для автоматической аутентификации
           sudo apt-get update -qq
           sudo apt-get install -y sshpass
+
+      # Issue #5110 / #4653: fail-closed предпроверка пинов. Это замена слепого
+      # бана local+production (снят в шаге Setup решением Шифу 22.11.2026):
+      # комбинация разрешена, только если этот шаг reachable и падает раньше
+      # любых изменений контейнеров. Локальный registry — единственный источник
+      # образов для registry_source=local; пины берутся из
+      # docker/*/.image-versions.<IMAGE_TAG> этого же checkout'а (production →
+      # IMAGE_TAG=latest → пины latest-<sha>, не голый latest). Если пина нет
+      # в registry (замер 23.11.2026, перепроверен 23.11: teleop и quest
+      # latest-b2e7144 отсутствуют, остальные 14 на месте) или пин плавающий,
+      # деплой падает ЗДЕСЬ, до Stop Containers: на Pi ничего не остановлено,
+      # в логе ::error с именем отсутствующего тега.
+      - name: "[Preflight] Verify pinned images exist in local registry (#5110)"
+        if: ${{ !inputs.dry_run && inputs.registry_source == 'local' }}
+        run: |
+          bash scripts/ci/verify_prod_local_tags.sh "${{ env.IMAGE_TAG }}"
+
+      # Issue #5286: образ и чекаут платы — две половины одного сервиса. Параметры и дерево
+      # поведения nav2 приходят из чекаута (тома compose), узлы дерева и заплатки Nav2 — из
+      # образа; дерево с узлом, которого в образе нет, bt_navigator не загрузит. 08.12.2026
+      # develop три минуты был в таком состоянии (влит #5283, образ ещё собирался), а пины
+      # production (.image-versions.latest) указывают на образ nav2 от 20.10.2026.
+      # Шаг сверяет сервисы с полем `sources` в docker/build-manifest.yaml: пути в коммите
+      # образа (из пина <тег>-<коммит>) и в этом чекауте обязаны совпасть содержимым.
+      # Расхождение или невозможность сверить останавливают деплой здесь, до первого ssh.
+      # Шаг только читает (git и GET к GitHub), поэтому идёт при любом registry_source и в
+      # dry_run: сухой прогон тоже должен сказать, что деплой не пройдёт.
+      - name: "[Preflight] Verify images are built from the checkout sources (#5286)"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -c "import yaml" 2>/dev/null \
+            || python3 -m pip install --quiet --no-cache-dir --user pyyaml \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml \
+            || true
+          python3 scripts/ci/check_image_sources.py --image-tag "${{ env.IMAGE_TAG }}"
 
       - name: Verify SSH Tools and Connectivity
         if: '!inputs.dry_run'
@@ -240,61 +336,38 @@ jobs:
           echo ""
           echo "2. Checking network connectivity..."
           
-          # Проверка сетевой доступности хостов
+          # Проверка сетевой доступности хостов.
+          # ping идёт только на адрес самой платы (порт ssh 22). За пробросом портов (#4375) на ping
+          # отвечает роутер робота, а не плата: ответ ничего не говорит о плате, а молчание роутера
+          # не мешает ssh. Там связь с платой показывает только порт ssh.
           CONNECTIVITY_OK=true
-          
-          echo "Testing Vision Pi (${{ env.vision_pi_ip }})..."
-          if ping -c 1 -W 2 ${{ env.vision_pi_ip }} &> /dev/null; then
-            echo "✅ Vision Pi is reachable via ICMP"
-          else
-            echo "⚠️  Vision Pi is NOT reachable via ICMP (ping)"
-            CONNECTIVITY_OK=false
-          fi
-          
-          # Проверка доступности SSH порта
-          if timeout 3 bash -c "</dev/tcp/${{ env.vision_pi_ip }}/22" 2>/dev/null; then
-            echo "✅ Vision Pi SSH port (22) is open"
-          else
-            echo "❌ Vision Pi SSH port (22) is NOT accessible"
-            CONNECTIVITY_OK=false
-          fi
-          
-          echo ""
-          echo "Testing Sound Pi (${{ env.sound_pi_ip }})..."
-          if ping -c 1 -W 2 ${{ env.sound_pi_ip }} &> /dev/null; then
-            echo "✅ Sound Pi is reachable via ICMP"
-          else
-            echo "⚠️  Sound Pi is NOT reachable via ICMP (ping)"
-            CONNECTIVITY_OK=false
-          fi
 
-          # Проверка доступности SSH порта
-          if timeout 3 bash -c "</dev/tcp/${{ env.sound_pi_ip }}/22" 2>/dev/null; then
-            echo "✅ Sound Pi SSH port (22) is open"
-          else
-            echo "❌ Sound Pi SSH port (22) is NOT accessible"
-            CONNECTIVITY_OK=false
-          fi
+          probe_board() {
+            local label="$1" addr="$2" port="$3"
+            echo "Testing $label ($addr)..."
+            if [ "$port" != 22 ]; then
+              echo "ℹ️  $label: ping skipped — behind a port forward the router answers, not the board"
+            elif ping -c 1 -W 2 "$addr" &> /dev/null; then
+              echo "✅ $label is reachable via ICMP"
+            else
+              echo "⚠️  $label is NOT reachable via ICMP (ping)"
+              CONNECTIVITY_OK=false
+            fi
 
-          echo ""
-          echo "Testing Main Pi (${{ env.main_pi_ip }})..."
-          if ping -c 1 -W 2 ${{ env.main_pi_ip }} &> /dev/null; then
-            echo "✅ Main Pi is reachable via ICMP"
-          else
-            echo "⚠️  Main Pi is NOT reachable via ICMP (ping)"
-            CONNECTIVITY_OK=false
-          fi
-          
-          # Проверка доступности SSH порта
-          if timeout 3 bash -c "</dev/tcp/${{ env.main_pi_ip }}/22" 2>/dev/null; then
-            echo "✅ Main Pi SSH port (22) is open"
-          else
-            echo "❌ Main Pi SSH port (22) is NOT accessible"
-            CONNECTIVITY_OK=false
-          fi
-          
-          echo ""
-          
+            # Проверка доступности SSH порта
+            if timeout 3 bash -c "</dev/tcp/$addr/$port" 2>/dev/null; then
+              echo "✅ $label SSH port ($port) is open"
+            else
+              echo "❌ $label SSH port ($port) is NOT accessible"
+              CONNECTIVITY_OK=false
+            fi
+            echo ""
+          }
+
+          probe_board "Vision Pi" "${{ env.vision_pi_addr }}" "${{ env.vision_pi_ssh_port }}"
+          probe_board "Sound Pi" "${{ env.sound_pi_addr }}" "${{ env.sound_pi_ssh_port }}"
+          probe_board "Main Pi" "${{ env.main_pi_addr }}" "${{ env.main_pi_ssh_port }}"
+
           if [ "$CONNECTIVITY_OK" = false ]; then
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo "❌ DEPLOYMENT FAILED: Target hosts unreachable"
@@ -314,9 +387,9 @@ jobs:
             echo "  3. Use SSH tunneling or a bastion host with public IP"
             echo ""
             echo "Target IPs:"
-            echo "  • Vision Pi: ${{ env.vision_pi_ip }}"
-            echo "  • Sound Pi: ${{ env.sound_pi_ip }}"
-            echo "  • Main Pi: ${{ env.main_pi_ip }}"
+            echo "  • Vision Pi: ${{ env.vision_pi_addr }} (ssh ${{ env.vision_pi_ssh_port }})"
+            echo "  • Sound Pi: ${{ env.sound_pi_addr }} (ssh ${{ env.sound_pi_ssh_port }})"
+            echo "  • Main Pi: ${{ env.main_pi_addr }} (ssh ${{ env.main_pi_ssh_port }})"
             echo ""
             exit 1
           fi
@@ -324,6 +397,25 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "✅ All connectivity checks passed"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+      # #4375: за адресом должна стоять плата с ожидаемой ролью. За пробросом портов у трёх плат один
+      # адрес и разные порты ssh: ошибка в строке проброса привела бы стек одной платы на другую.
+      # Шаг стоит ДО замка HIL и до любых остановок: замок тоже спрашивают у Main Pi.
+      # Выход check_board_role.sh: 1 — плата называет другую роль, 2 — плата не ответила.
+      # Плата без /etc/chuangong/chuangong.env (до первой установки агента) даёт предупреждение.
+      - name: "[All Pi] Board role check (#4375)"
+        if: '!inputs.dry_run'
+        run: |
+          failed=0
+          for pair in "main:${{ env.main_pi_ip }}" "vision:${{ env.vision_pi_ip }}" "sound:${{ env.sound_pi_ip }}"; do
+            role="${pair%%:*}"; target="${pair#*:}"
+            bash scripts/deploy/check_board_role.sh "$role" \
+              sshpass -p 'open' ssh -o LogLevel=ERROR $SSH_OPTS ros2@"$target" || failed=1
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "❌ Деплой остановлен до каких-либо действий на платах."
+            exit 1
+          fi
 
       # Эпик #4371: при включённом HIL (scripts/hil/hil.sh on) ros2-control на Main Pi
       # намеренно остановлен, а стек навигации едет по Gazebo. Деплой (down + up -d)
@@ -351,6 +443,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo ""
           echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
           echo "Environment: ${{ inputs.environment }}"
           echo "Image Tag: ${{ env.IMAGE_TAG }}"
           echo "Registry: ${{ env.registry_display }}"
@@ -359,31 +452,54 @@ jobs:
           echo "Main Pi: ${{ env.main_pi_ip }}"
           echo ""
 
+      # #5459: до первого изменения на роботе коммит запуска должен быть в репозитории каждой платы.
+      # Плата без коммита останавливает деплой здесь: ни один контейнер ещё не тронут, и робот не остаётся
+      # с платами на разных коммитах.
+      - name: "[All Pi] Fetch the run commit (#5459)"
+        if: '!inputs.dry_run'
+        run: |
+          echo "📌 Коммит запуска: ${{ github.sha }} (ветка ${{ github.ref_name }})"
+          # #3660: три платы — параллельно. Каждая тянет коммит с GitHub через Wi-Fi робота; по очереди шаг шёл
+          # 50–100 с (выкатки 15.12.2026). Отказ любой платы — отказ шага; ни один контейнер ещё не тронут.
+          logs=$(mktemp -d)
+          jobs_started=""
+          for pair in "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}" "Main:${{ env.main_pi_ip }}"; do
+            name="${pair%%:*}"; ip="${pair#*:}"
+            bash scripts/deploy/pin_checkout.sh fetch "${{ github.sha }}" \
+              sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip" > "$logs/$name.log" 2>&1 &
+            jobs_started="$jobs_started $name:$!"
+          done
+          failed=""
+          for entry in $jobs_started; do
+            name="${entry%%:*}"; pid="${entry#*:}"
+            if wait "$pid"; then status="ok"; else status="ОТКАЗ"; failed="$failed $name"; fi
+            echo "[$name Pi] $status"
+            cat "$logs/$name.log"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error title=Fetch the run commit (#5459)::коммита запуска нет на платах:$failed. Ни один контейнер не тронут."
+            exit 1
+          fi
+
+      # ==================== ПОДГОТОВКА ВСЕХ ТРЁХ PI (#3660) ====================
+      # Чекаут, хостовые файлы, ресурсный пак и Pull идут на всех трёх платах ДО первой остановки контейнеров.
+      # Отказ реестра или чекаута на любой плате (08.12.2026: таймаут Pull на Main Pi, когда Vision и Sound уже
+      # были пересозданы) останавливает выкатку, пока ни один контейнер не тронут. Остановка и запуск — ниже,
+      # в прежнем порядке Vision → Sound → Main (ADR-0159 §3.4).
+
       # ==================== VISION PI DEPLOYMENT ====================
 
       - name: "[Vision Pi] Update Code"
         if: '!inputs.dry_run'
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Updating Vision Pi code from branch: ${{ github.ref_name }}"
+          echo "📥 Vision Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          # Retry git operations (Pi WiFi to github.com can be flaky)
-          # Use reset --hard because this is a robot deployment, not a dev workstation.
-          # The branch may have been force-pushed (e.g. e2e test rounds reuse branches),
-          # so git pull would fail on divergent histories.
-          for attempt in 1 2 3; do
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-              "cd ~/rob_box_project && \
-               git fetch origin && \
-               git checkout ${{ github.ref_name }} && \
-               git reset --hard origin/${{ github.ref_name }} && \
-               git submodule sync --recursive && \
-               git submodule update --init --recursive" \
-              && break
-            echo "⚠️  Attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }}
 
       # t_ea209b2d (issue #3018): привести systemd unit + health-monitor
       # timer на Vision Pi к состоянию из репозитория. Проверяем не только
@@ -404,15 +520,25 @@ jobs:
           # явного отрицания — иначе reinstall skip-нулся бы навсегда.
           # Тот же класс дыры: After=network-online.target без Wants= (LED ждёт
           # чужой wait-online) тоже не ловится Restart=/ExecStart=.
+          # TimeoutStartSec=900: дефолт 90 с короче service_healthy, старый unit
+          # без этой строки тоже не ловится Restart=/ExecStart= (#4533).
+          # #5324: ExecStart обязан звать scripts/deploy/deployed_env.sh — юнит с голым
+          # `docker compose up` собирает имена образов без .image-versions, и после
+          # перезагрузки стек не поднимается. Старый юнит переставляется этим шагом.
+          # #5324 (10.12.2026): юнит с Requires=docker.service отменяется, когда docker не
+          # поднялся с первого раза (Dependency failed), и повторов нет. Новый юнит ставит
+          # Wants=; старый с Requires= остальные условия проходит, поэтому отрицание явное.
           if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
               "cd ~/rob_box_project && \
                diff -q scripts/setup/setup_vision_pi.sh <(git show origin/develop:scripts/setup/setup_vision_pi.sh) >/dev/null 2>&1 && \
                diff -q scripts/monitoring/robbox_vision_health_check.sh <(git show origin/develop:scripts/monitoring/robbox_vision_health_check.sh) >/dev/null 2>&1 && \
                systemctl cat robbox-vision.service >/dev/null 2>&1 && \
                systemctl cat robbox-vision.service | grep -q '^Restart=on-failure$' && \
-               systemctl cat robbox-vision.service | grep -q '^ExecStart=/usr/bin/docker compose up -d --pull never$' && \
+               systemctl cat robbox-vision.service | grep -q '^ExecStart=.*scripts/deploy/deployed_env.sh exec /usr/bin/docker compose up -d --pull never' && \
                ! systemctl cat robbox-vision.service | grep -q '^ExecStartPre=.*compose pull' && \
                ! systemctl cat robbox-vision.service | grep -q '^After=.*network-online.target' && \
+               ! systemctl cat robbox-vision.service | grep -q '^Requires=docker.service' && \
+               systemctl cat robbox-vision.service | grep -q '^TimeoutStartSec=900$' && \
                test -f /etc/systemd/system/robbox-vision-health.timer && \
                systemctl is-enabled --quiet robbox-vision-health.timer && \
                diff -q /usr/local/bin/robbox_vision_health_check.sh scripts/monitoring/robbox_vision_health_check.sh >/dev/null 2>&1"; then
@@ -426,6 +552,21 @@ jobs:
                echo "✅ systemd units + health-timer reinstalled"
             '
           fi
+      # #4375: хостовые файлы платы следуют чекауту. Юнит автозапуска robbox-<роль>.service и
+      # агент доставки chuangong лежат вне чекаута (/etc/systemd/system, /opt/rob_box/chuangong).
+      # Деплой обновлял чекаут, а их — нет: 09.12.2026 агент на трёх платах был 0.1.0 при 0.2.3
+      # в репозитории, а юнит из #5324 на Sound Pi и Main Pi ставили руками.
+      # scripts/deploy/sync_host_files.sh сравнивает и приводит к чекауту только то, что уже
+      # установлено. Юнит не запускается и не перезапускается: контейнеры не трогаются.
+      # Только develop и main: ветка e2e-раунда не должна откатывать агента на свой код.
+      # Сбой — предупреждение, не падение деплоя: плата остаётся на прежних файлах.
+      - name: "[Vision Pi] Host files follow the checkout (#4375)"
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        run: |
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role vision --apply" \
+            || echo "::warning title=Host files sync (#4375)::Vision Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
+
       - name: "[Vision Pi] Ensure Hailo PCIe driver (#3090)"
         if: '!inputs.dry_run'
         run: |
@@ -534,105 +675,13 @@ jobs:
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
              REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
 
-      # ==================== TIME SYNC ====================
-
-      - name: "[Vision Pi] Sync System Time"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🕐 Syncing system time (NTP) on Vision Pi..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo ""
-          echo "Why: desynced clocks make zenoh-router reject incoming data"
-          echo "     ('Error treating timestamp ... exceeding delta 500ms is rejected')"
-          echo "     and the deploy workflow reports false critical_log issues."
-          echo "     ntp.ubuntu.com is often unreachable from 10.1.1.x; the"
-          echo "     sync_time.sh script switches to ru.pool.ntp.org."
-          echo ""
-
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
-               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
-             else \
-               echo '⚠️  sync_time.sh not found (old code) — skipping'; \
-             fi" \
-            || echo "⚠️  Warning: time sync failed on Vision Pi"
-
-      # Issue #2930: Stop стоит ПОСЛЕ Pull Docker Images — `down` выполняется,
-      # только если preflight подтвердил, что все образы стека лежат локально.
-      # Раньше down шёл первым, и при отсутствии образов в реестре стек
-      # оставался лежать (Main Pi, 24.09). `down` (а не голый `up -d`)
-      # сохраняем: Start ниже рассчитан на чистый слот имён (#2499) и
-      # --force-recreate (новые bind-mount конфиги из Update Code).
-      - name: "[Vision Pi] Stop Containers"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🛑 Stopping Vision Pi containers..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            'cd ~/rob_box_project/docker/vision && docker compose down --remove-orphans --timeout 20' \
-            || echo "⚠️  Warning: Failed to stop containers (may not be running)"
-
-      - name: "[Vision Pi] Start Containers"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🚀 Starting Vision Pi containers..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          # ИСТОРИЯ (issue #2095, PR #2120, PR #2634): здесь годами жил фикс
-          # гонки вокруг one-shot контейнера voice-resources-init — его
-          # выносили в отдельный sync-шаг, исключали из основного `up -d`
-          # (сначала `--scale voice-resources-init=0`, потом `profiles: [init]`),
-          # вычищали exited-контейнер, чтобы `depends_on:
-          # service_completed_successfully` не ловил «No such container: <HASH>».
-          # Всей этой конструкции больше нет: сэмплы приезжают на хост
-          # шагом «Ensure Renardo samples» ДО старта стека, init-контейнер и
-          # его образ удалены, ждать в compose нечего.
-          # Списки сервисов позиционными аргументами по-прежнему не используем —
-          # они рассинхронизируются с compose-файлом при добавлении сервиса.
-          #
-          # Issue #2499 / deploy run #34920120730 (round-403): race в docker daemon
-          # name-slot release после `compose down`. Логика фикса:
-          # 1) Stop Containers делает `docker compose down --remove-orphans` — daemon
-          #    маркирует контейнеры как Removed, но name-slot для container_name
-          #    (zenoh-router-vision, supercollider, …) иногда остаётся зарезервированным
-          #    на короткое окно (3-4 сек в нашем случае: Removed в 02:10:53,
-          #    новый `compose up -d` в 02:13:29 → Conflict «already in use by ca436eff…»).
-          # 2) `docker container prune -f` НЕ освобождает name-slot удалённых
-          #    контейнеров (reclaimed 0B, что и видим в логе).
-          # 3) Фикс: явный `docker rm -f` для ВСЕХ контейнеров с compose-label
-          #    ПЕРЕД `compose up`. Через `label=com.docker.compose.project` —
-          #    универсально, не зависит от списка container_name в yaml
-          #    (а их 16 на vision, 11 на main — хардкод хрупкий и будет рассинхрон).
-          #    Fallback `docker network rm vision_default` остаётся на случай,
-          #    если daemon держит сеть после неудачного recreate.
-          # 4) `docker ps -a --filter` идёт ПОСЛЕ prune, чтобы не удалить
-          #    контейнеры, которые уже удалены (prune их не трогает, но
-          #    `docker rm -f` на missing — это OK благодаря || true).
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "cd ~/rob_box_project/docker/vision && \
-             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
-             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
-             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
-             echo '🔧 retro t_d01fe536+t_9d35468d+round-403: cleanup stale containers/networks'; \
-             docker network rm vision_default 2>/dev/null || true; \
-             docker container prune -f 2>/dev/null || true; \
-             echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
-             docker ps -a --filter 'label=com.docker.compose.project=vision' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
-             echo '🚀 compose up'; \
-             docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
-             echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
-             docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
-             exit \$rc"
-
       # ==================== SOUND PI DEPLOYMENT (ADR-0159) ====================
       # Третий узел: voice-assistant, supercollider,
       # avatar-supervisor, zenoh-router-sound и (волна 2, PR-7, В9) avatar-arbiter,
-      # rob-box-quest, telegram-bot (+ cadvisor/promtail, profile
-      # monitoring; sensor-bridge, profile sensors, по умолчанию выключен).
+      # telegram-bot (+ cadvisor/promtail, profile
+      # monitoring; sensor-bridge, profile sensors — деплой поднимает его всегда, плату мост ждёт сам).
+      # Консоли quest на плате нет (ADR-0178 Э3, #5848): она — сервис площадки, деплой роботов её не трогает;
+      #   оставшийся контейнер rob-box-quest первая же выкатка снимет (rm по метке проекта sound и --remove-orphans).
       # Порядок узлов — ADR-0159 §3.4: Vision → Sound → Main. Шаги — по образцу
       # Vision Pi; намеренно НЕ скопированы «Ensure systemd unit» (ADR-0159 §2.5:
       # robbox-sound.service не нужен CI) и Hailo (PCIe-карта стоит на Vision).
@@ -641,23 +690,21 @@ jobs:
         if: '!inputs.dry_run'
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Updating Sound Pi code from branch: ${{ github.ref_name }}"
+          echo "📥 Sound Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          # Retry + reset --hard — по тем же причинам, что на Vision Pi
-          # (force-push'нутые ветки e2e-раундов, flaky WiFi до github.com).
-          for attempt in 1 2 3; do
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-              "cd ~/rob_box_project && \
-               git fetch origin && \
-               git checkout ${{ github.ref_name }} && \
-               git reset --hard origin/${{ github.ref_name }} && \
-               git submodule sync --recursive && \
-               git submodule update --init --recursive" \
-              && break
-            echo "⚠️  Attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}
+
+      # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
+      - name: "[Sound Pi] Host files follow the checkout (#4375)"
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        run: |
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role sound --apply" \
+            || echo "::warning title=Host files sync (#4375)::Sound Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
 
       # docker/sound/.env.secrets (MIMO/DEEPSEEK/YANDEX/KIE/MINIMAX-ключи для
       # voice-assistant и avatar-supervisor, TELEGRAM_*-ключи для telegram-bot,
@@ -817,120 +864,27 @@ jobs:
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
              REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
 
-      - name: "[Sound Pi] Sync System Time"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🕐 Syncing system time (NTP) on Sound Pi..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          # Зачем — см. «[Vision Pi] Sync System Time». sync_time.sh при активном
-          # chrony только проверяет его (setup_chrony.sh --check, роль sound —
-          # клиент Main Pi, как vision), без chrony настраивает timesyncd.
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
-               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
-             else \
-               echo '⚠️  sync_time.sh not found (old code) — skipping'; \
-             fi" \
-            || echo "⚠️  Warning: time sync failed on Sound Pi"
-
-      # Stop — ПОСЛЕ Pull (issue #2930), как на Vision/Main.
-      - name: "[Sound Pi] Stop Containers"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🛑 Stopping Sound Pi containers..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            'cd ~/rob_box_project/docker/sound && docker compose down --remove-orphans --timeout 20' \
-            || echo "⚠️  Warning: Failed to stop containers (may not be running)"
-
-      - name: "[Sound Pi] Start Containers"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🚀 Starting Sound Pi containers..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          # Та же защита от name-slot race (issue #2499), что на Vision Pi:
-          # явный `docker rm -f` всех контейнеров compose-проекта `sound`
-          # (проект = имя каталога docker/sound) перед `up`; network sound_default
-          # снимаем на случай, если daemon держит её после неудачного recreate.
-          # container_name'ы (zenoh-router-sound, supercollider, voice-assistant,
-          # ...) в списке не хардкодим — фильтр по compose-label.
-          START_CMD="cd ~/rob_box_project/docker/sound && \
-             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
-             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
-             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
-             echo '🔧 cleanup stale containers/networks (sound)'; \
-             docker network rm sound_default 2>/dev/null || true; \
-             docker container prune -f 2>/dev/null || true; \
-             echo '🔧 issue #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
-             docker ps -a --filter 'label=com.docker.compose.project=sound' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
-             echo '🚀 compose up'; \
-             docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
-             echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
-             docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
-             exit \$rc"
-
-          # Issue #4102 (деплой 27.10, run 40563273615): шаг упал ДО `compose up` на самом SSH —
-          # `kex_exchange_identification: Connection closed by remote host`, exit 255 (sshd Sound Pi режет
-          # неаутентифицированные подключения: MaxStartups по умолчанию 10:30:100, на хосте десятки сессий).
-          # Stop Containers к этому моменту уже снял стек, и робот остался без голоса. Поэтому повтор SSH:
-          # 255 — это отказ самого ssh (команда на хосте не стартовала либо оборвалась), а не код `compose up`;
-          # весь START_CMD идемпотентен (rm -f по label + up --force-recreate), повторять его безопасно.
-          # Код любой другой — это уже ответ хоста (compose up упал), его не повторяем: смотри вывод выше.
-          # Конфиг sshd хоста не трогаем (правка MaxStartups — только с «да» товарища Шифу).
-          SSH_ATTEMPTS=3
-          SSH_RETRY_PAUSE_S=10
-          start_rc=1
-          attempt=0
-          while [ "$attempt" -lt "$SSH_ATTEMPTS" ]; do
-            attempt=$((attempt + 1))
-            start_rc=0
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "$START_CMD" || start_rc=$?
-            if [ "$start_rc" -ne 255 ]; then
-              break
-            fi
-            echo "⚠️  Sound Pi: SSH не прошёл (exit 255, попытка $attempt из $SSH_ATTEMPTS)"
-            if [ "$attempt" -lt "$SSH_ATTEMPTS" ]; then
-              echo "   повтор через ${SSH_RETRY_PAUSE_S} с"
-              sleep "$SSH_RETRY_PAUSE_S"
-            fi
-          done
-
-          if [ "$start_rc" -ne 0 ]; then
-            # Контейнеры уже сняты шагом «[Sound Pi] Stop Containers»; не поднялись — голоса у робота нет.
-            echo "::error::Sound Pi без контейнеров: старт стека не прошёл (exit=$start_rc, SSH-попыток: $attempt из $SSH_ATTEMPTS) после снятия контейнеров, робот без голоса. Поднять вручную на Sound Pi: cd ~/rob_box_project/docker/sound && IMAGE_TAG=${{ env.IMAGE_TAG }} SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} docker compose up -d --force-recreate --pull never --remove-orphans"
-            exit "$start_rc"
-          fi
-
       # ==================== MAIN PI DEPLOYMENT ====================
 
       - name: "[Main Pi] Update Code"
         if: '!inputs.dry_run'
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Updating Main Pi code from branch: ${{ github.ref_name }}"
+          echo "📥 Main Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          # Retry git operations (Pi WiFi to github.com can be flaky)
-          # Use reset --hard because this is a robot deployment, not a dev workstation.
-          # The branch may have been force-pushed (e.g. e2e test rounds reuse branches),
-          # so git pull would fail on divergent histories.
-          for attempt in 1 2 3; do
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-              "cd ~/rob_box_project && \
-               git fetch origin && \
-               git checkout ${{ github.ref_name }} && \
-               git reset --hard origin/${{ github.ref_name }} && \
-               git submodule sync --recursive && \
-               git submodule update --init --recursive" \
-              && break
-            echo "⚠️  Attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }}
+
+      # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
+      - name: "[Main Pi] Host files follow the checkout (#4375)"
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        run: |
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role main --apply" \
+            || echo "::warning title=Host files sync (#4375)::Main Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
 
       # #4579: сабмодули после reset --hard должны стоять на записанных коммитах.
       # Расхождение — предупреждение в итог деплоя, не падение.
@@ -977,6 +931,251 @@ jobs:
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
              REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
 
+      # ==================== ОСТАНОВКА И ЗАПУСК: VISION → SOUND → MAIN (ADR-0159 §3.4) ====================
+      # Сюда выкатка доходит, только если подготовка и Pull прошли на всех трёх платах (#3660).
+
+      # ==================== TIME SYNC ====================
+
+      - name: "[Vision Pi] Sync System Time"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🕐 Syncing system time (NTP) on Vision Pi..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo ""
+          echo "Why: desynced clocks make zenoh-router reject incoming data"
+          echo "     ('Error treating timestamp ... exceeding delta 500ms is rejected')"
+          echo "     and the deploy workflow reports false critical_log issues."
+          echo "     ntp.ubuntu.com is often unreachable from 10.1.1.x; the"
+          echo "     sync_time.sh script switches to ru.pool.ntp.org."
+          echo ""
+
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
+               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
+             else \
+               echo '⚠️  sync_time.sh not found (old code) — skipping'; \
+             fi" \
+            || echo "⚠️  Warning: time sync failed on Vision Pi"
+
+      # Issue #2930: Stop стоит ПОСЛЕ Pull Docker Images — `down` выполняется,
+      # только если preflight подтвердил, что все образы стека лежат локально.
+      # Раньше down шёл первым, и при отсутствии образов в реестре стек
+      # оставался лежать (Main Pi, 24.09). `down` (а не голый `up -d`)
+      # сохраняем: Start ниже рассчитан на чистый слот имён (#2499) и
+      # --force-recreate (новые bind-mount конфиги из Update Code).
+      - name: "[Vision Pi] Stop Containers"
+        if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
+        run: |
+          if [ "$RESTART_SCOPE" = "changed" ]; then
+            echo "restart_scope=changed: стек Vision Pi не снимаю — шаг старта пересоздаст только изменившиеся контейнеры"
+            exit 0
+          fi
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🛑 Stopping Vision Pi containers..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            'cd ~/rob_box_project/docker/vision && bash ../../scripts/deploy/stop_report.sh --label "Vision Pi" run docker compose down --remove-orphans --timeout 20' \
+            || echo "⚠️  Warning: Failed to stop containers (may not be running)"
+
+      - name: "[Vision Pi] Start Containers"
+        if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🚀 Starting Vision Pi containers..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          # ИСТОРИЯ (issue #2095, PR #2120, PR #2634): здесь годами жил фикс
+          # гонки вокруг one-shot контейнера voice-resources-init — его
+          # выносили в отдельный sync-шаг, исключали из основного `up -d`
+          # (сначала `--scale voice-resources-init=0`, потом `profiles: [init]`),
+          # вычищали exited-контейнер, чтобы `depends_on:
+          # service_completed_successfully` не ловил «No such container: <HASH>».
+          # Всей этой конструкции больше нет: сэмплы приезжают на хост
+          # шагом «Ensure Renardo samples» ДО старта стека, init-контейнер и
+          # его образ удалены, ждать в compose нечего.
+          # Списки сервисов позиционными аргументами по-прежнему не используем —
+          # они рассинхронизируются с compose-файлом при добавлении сервиса.
+          #
+          # Issue #2499 / deploy run #34920120730 (round-403): race в docker daemon
+          # name-slot release после `compose down`. Логика фикса:
+          # 1) Stop Containers делает `docker compose down --remove-orphans` — daemon
+          #    маркирует контейнеры как Removed, но name-slot для container_name
+          #    (zenoh-router-vision, supercollider, …) иногда остаётся зарезервированным
+          #    на короткое окно (3-4 сек в нашем случае: Removed в 02:10:53,
+          #    новый `compose up -d` в 02:13:29 → Conflict «already in use by ca436eff…»).
+          # 2) `docker container prune -f` НЕ освобождает name-slot удалённых
+          #    контейнеров (reclaimed 0B, что и видим в логе).
+          # 3) Фикс: явный `docker rm -f` для ВСЕХ контейнеров с compose-label
+          #    ПЕРЕД `compose up`. Через `label=com.docker.compose.project` —
+          #    универсально, не зависит от списка container_name в yaml
+          #    (а их 16 на vision, 11 на main — хардкод хрупкий и будет рассинхрон).
+          #    Fallback `docker network rm vision_default` остаётся на случай,
+          #    если daemon держит сеть после неудачного recreate.
+          # 4) `docker ps -a --filter` идёт ПОСЛЕ prune, чтобы не удалить
+          #    контейнеры, которые уже удалены (prune их не трогает, но
+          #    `docker rm -f` на missing — это OK благодаря || true).
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            "cd ~/rob_box_project/docker/vision && \
+             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
+             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
+             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             if [ '${RESTART_SCOPE}' = changed ] && bash ~/rob_box_project/scripts/deploy/up_changed.sh --label 'Vision Pi'; then rc=0; else \
+             if [ '${RESTART_SCOPE}' = changed ]; then echo '::warning title=restart_scope=changed::частичная выкатка Vision Pi не прошла — снимаю стек и поднимаю целиком'; bash ../../scripts/deploy/stop_report.sh --label 'Vision Pi' run docker compose down --remove-orphans --timeout 20; fi; \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
+             echo '🔧 retro t_d01fe536+t_9d35468d+round-403: cleanup stale containers/networks'; \
+             docker network rm vision_default 2>/dev/null || true; \
+             docker container prune -f 2>/dev/null || true; \
+             echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
+             docker ps -a --filter 'label=com.docker.compose.project=vision' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
+             echo '🚀 compose up'; \
+             docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
+             fi; \
+             echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
+             docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
+             exit \$rc"
+
+      - name: "[Sound Pi] Sync System Time"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🕐 Syncing system time (NTP) on Sound Pi..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          # Зачем — см. «[Vision Pi] Sync System Time». sync_time.sh при активном
+          # chrony только проверяет его (setup_chrony.sh --check, роль sound —
+          # клиент Main Pi, как vision), без chrony настраивает timesyncd.
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
+               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
+             else \
+               echo '⚠️  sync_time.sh not found (old code) — skipping'; \
+             fi" \
+            || echo "⚠️  Warning: time sync failed on Sound Pi"
+
+      # #5725: отметка тихого старта. Шаг стоит до остановки контейнеров: каталог данных голоса на плате
+      # принадлежит root, и запись идёт через работающий voice-assistant. Значения уходят скрипту по stdin:
+      # причина - свободный текст из формы запуска, в строку команды ssh и в текст шага он не попадает.
+      # Отказ записи деплой не останавливает: в отчёте будет «не поставлен» и причина.
+      - name: "[Sound Pi] Quiet start marker (#5725)"
+        id: quiet_start
+        if: ${{ !inputs.dry_run && inputs.quiet_start_minutes != '0' && inputs.quiet_start_minutes != '' }}
+        env:
+          QUIET_MINUTES: ${{ inputs.quiet_start_minutes }}
+          QUIET_SET_BY: ${{ inputs.triggered_by_agent }}
+          QUIET_REASON: ${{ inputs.triggered_by_reason }}
+          QUIET_RUN_ID: ${{ github.run_id }}
+        run: |
+          answer="$(printf '%s\n%s\n%s\n%s\n' "$QUIET_MINUTES" "$QUIET_SET_BY" "$QUIET_REASON" "$QUIET_RUN_ID" \
+            | sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+              'SUDO_PASSWORD=open bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh set --stdin' || true)"
+          printf '%s\n' "$answer"
+          result="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_RESULT=//p' | tail -n 1)"
+          text="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_TEXT=//p' | tail -n 1)"
+          until_epoch="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_UNTIL_EPOCH=//p' | tail -n 1)"
+          if [ "$result" != "set" ]; then
+            text="${text:-Тихий старт НЕ поставлен: плата не ответила или скрипта отметки на ней нет}"
+            echo "::warning title=Quiet start (#5725)::$text"
+          fi
+          echo "text=$text" >> "$GITHUB_OUTPUT"
+          case "$until_epoch" in ''|*[!0-9]*) until_epoch=0 ;; esac
+          echo "until_epoch=$until_epoch" >> "$GITHUB_OUTPUT"
+
+      # Stop — ПОСЛЕ Pull (issue #2930), как на Vision/Main.
+      - name: "[Sound Pi] Stop Containers"
+        if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
+        run: |
+          if [ "$RESTART_SCOPE" = "changed" ]; then
+            echo "restart_scope=changed: стек Sound Pi не снимаю — шаг старта пересоздаст только изменившиеся контейнеры"
+            exit 0
+          fi
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🛑 Stopping Sound Pi containers..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            'cd ~/rob_box_project/docker/sound && bash ../../scripts/deploy/stop_report.sh --label "Sound Pi" run docker compose down --remove-orphans --timeout 20' \
+            || echo "⚠️  Warning: Failed to stop containers (may not be running)"
+
+      - name: "[Sound Pi] Start Containers"
+        if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🚀 Starting Sound Pi containers..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          # Та же защита от name-slot race (issue #2499), что на Vision Pi:
+          # явный `docker rm -f` всех контейнеров compose-проекта `sound`
+          # (проект = имя каталога docker/sound) перед `up`; network sound_default
+          # снимаем на случай, если daemon держит её после неудачного recreate.
+          # container_name'ы (zenoh-router-sound, supercollider, voice-assistant,
+          # ...) в списке не хардкодим — фильтр по compose-label.
+          # sensor-bridge (profile sensors) поднимается через `deployed_env.sh exec` — в окружении, которое
+          # записала выкатка. При restart_scope=changed там прежний PERCEPTION_TAG, если образ под новым тегом
+          # тот же (up_changed.sh): голый `compose up` с новым тегом пересоздавал мост без нужды (выкатка №46,
+          # 17.12.2026). При restart_scope=all запись совпадает с окружением оболочки — порядок прежний.
+          START_CMD="cd ~/rob_box_project/docker/sound && \
+             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
+             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
+             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             if [ '${RESTART_SCOPE}' = changed ] && bash ~/rob_box_project/scripts/deploy/up_changed.sh --label 'Sound Pi'; then rc=0; else \
+             if [ '${RESTART_SCOPE}' = changed ]; then echo '::warning title=restart_scope=changed::частичная выкатка Sound Pi не прошла — снимаю стек и поднимаю целиком'; bash ../../scripts/deploy/stop_report.sh --label 'Sound Pi' run docker compose down --remove-orphans --timeout 20; fi; \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
+             echo '🔧 cleanup stale containers/networks (sound)'; \
+             docker network rm sound_default 2>/dev/null || true; \
+             docker container prune -f 2>/dev/null || true; \
+             echo '🔧 issue #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
+             docker ps -a --filter 'label=com.docker.compose.project=sound' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
+             echo '🚀 compose up'; \
+             docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
+             fi; \
+             echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
+             docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
+             echo '🌡 #5611: мост платы датчиков (profile sensors) — best-effort; плату мост ждёт сам; окружение — записанное выкаткой'; \
+             bash ~/rob_box_project/scripts/deploy/deployed_env.sh exec docker compose --profile sensors up -d sensor-bridge || echo '::warning title=sensor-bridge (#5611)::мост платы датчиков не поднялся'; \
+             exit \$rc"
+
+          # Issue #4102 (деплой 27.10, run 40563273615): шаг упал ДО `compose up` на самом SSH —
+          # `kex_exchange_identification: Connection closed by remote host`, exit 255 (sshd Sound Pi режет
+          # неаутентифицированные подключения: MaxStartups по умолчанию 10:30:100, на хосте десятки сессий).
+          # Stop Containers к этому моменту уже снял стек, и робот остался без голоса. Поэтому повтор SSH:
+          # 255 — это отказ самого ssh (команда на хосте не стартовала либо оборвалась), а не код `compose up`;
+          # весь START_CMD идемпотентен (rm -f по label + up --force-recreate; при restart_scope=changed — up_changed.sh,
+          # он сверяет с запущенным заново), повторять его безопасно.
+          # Код любой другой — это уже ответ хоста (compose up упал), его не повторяем: смотри вывод выше.
+          # Конфиг sshd хоста не трогаем (правка MaxStartups — только с «да» товарища Шифу).
+          SSH_ATTEMPTS=3
+          SSH_RETRY_PAUSE_S=10
+          start_rc=1
+          attempt=0
+          while [ "$attempt" -lt "$SSH_ATTEMPTS" ]; do
+            attempt=$((attempt + 1))
+            start_rc=0
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "$START_CMD" || start_rc=$?
+            if [ "$start_rc" -ne 255 ]; then
+              break
+            fi
+            echo "⚠️  Sound Pi: SSH не прошёл (exit 255, попытка $attempt из $SSH_ATTEMPTS)"
+            if [ "$attempt" -lt "$SSH_ATTEMPTS" ]; then
+              echo "   повтор через ${SSH_RETRY_PAUSE_S} с"
+              sleep "$SSH_RETRY_PAUSE_S"
+            fi
+          done
+
+          if [ "$start_rc" -ne 0 ]; then
+            # Контейнеры уже сняты шагом «[Sound Pi] Stop Containers»; не поднялись — голоса у робота нет.
+            echo "::error::Sound Pi без контейнеров: старт стека не прошёл (exit=$start_rc, SSH-попыток: $attempt из $SSH_ATTEMPTS) после снятия контейнеров, робот без голоса. Поднять вручную на Sound Pi (скрипт подставит *_TAG из записи деплоя или .image-versions, #5324): cd ~/rob_box_project/docker/sound && IMAGE_TAG=${{ env.IMAGE_TAG }} SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} bash ../../scripts/deploy/deployed_env.sh exec docker compose up -d --force-recreate --pull never --remove-orphans"
+            exit "$start_rc"
+          fi
+
       # ==================== TIME SYNC ====================
 
       - name: "[Main Pi] Sync System Time"
@@ -1001,6 +1200,20 @@ jobs:
              fi" \
             || echo "⚠️  Warning: time sync failed on Main Pi"
 
+      # Issue #5045: /maps/mapping_state.json на Main Pi не читается с 4f5baba18
+      # (6 марта), но в томе карт остался и называет «квартиру». Источник правды
+      # об активной карте — maps.is_active в БД (#4392). Чистка идемпотентна:
+      # нет файла — шаг молча проходит; есть — удаляет и пишет строку в лог.
+      # rtabmap.db не трогаем. До Stop Containers: том ./maps ещё не занят записью.
+      - name: "[Main Pi] Remove dead mapping_state.json (#5045)"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🧹 Removing dead /maps/mapping_state.json on Main Pi (#5045)"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+            "bash ~/rob_box_project/scripts/deploy/remove_dead_mapping_state.sh ~/rob_box_project/docker/main/maps"
+
       # Issue #2930: Stop стоит ПОСЛЕ Pull Docker Images — `down` выполняется,
       # только если preflight подтвердил, что все образы стека лежат локально.
       # Раньше down шёл первым, и при отсутствии образов в реестре стек
@@ -1009,17 +1222,25 @@ jobs:
       # --force-recreate (новые bind-mount конфиги из Update Code).
       - name: "[Main Pi] Stop Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
+          if [ "$RESTART_SCOPE" = "changed" ]; then
+            echo "restart_scope=changed: стек Main Pi не снимаю — шаг старта пересоздаст только изменившиеся контейнеры"
+            exit 0
+          fi
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🛑 Stopping Main Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            'cd ~/rob_box_project/docker/main && docker compose down --remove-orphans --timeout 20' \
+            'cd ~/rob_box_project/docker/main && bash ../../scripts/deploy/stop_report.sh --label "Main Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
       - name: "[Main Pi] Start Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🚀 Starting Main Pi containers..."
@@ -1042,14 +1263,36 @@ jobs:
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             if [ '${RESTART_SCOPE}' = changed ] && bash ~/rob_box_project/scripts/deploy/up_changed.sh --label 'Main Pi'; then rc=0; else \
+             if [ '${RESTART_SCOPE}' = changed ]; then echo '::warning title=restart_scope=changed::частичная выкатка Main Pi не прошла — снимаю стек и поднимаю целиком'; bash ../../scripts/deploy/stop_report.sh --label 'Main Pi' run docker compose down --remove-orphans --timeout 20; fi; \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 retro t_9d35468d: prune stale containers + force-recreate'; \
              docker container prune -f 2>/dev/null || true; \
              echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
              docker ps -a --filter 'label=com.docker.compose.project=main' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
              docker compose up -d --force-recreate --pull never; rc=\$?; \
+             fi; \
              echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
              docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
              exit \$rc"
+
+      # #6207: шлюз площадки (zenoh-site-gateway, отдельный проект compose на Main Pi, ADR-0178 §2.2) выкатка не
+      # поднимает. Работает и его конфиг в чекауте другой (сверка по sha256 с собранным в контейнере) — шаг
+      # пересоздаёт шлюз с прежним окружением. Не во время сеанса в консоли площадки: пересоздание рвёт связь шлема
+      # с роботом на 10–15 с. Сеансы считает раннер: он на сборочной машине в сети хоста, консоль там же.
+      # Итог выкатки шаг не красит: сбой — предупреждение. Тесты: scripts/deploy/tests/test_site_gateway_follow.py,
+      # scripts/ci/tests/test_deploy_site_gateway_step.py.
+      - name: "[Main Pi] Site gateway follows the checkout (#6207)"
+        if: '!inputs.dry_run'
+        run: |
+          sessions="$(bash scripts/deploy/site_gateway_follow.sh sessions)" || sessions=unknown
+          case "$sessions" in
+            '' | *[!0-9]*) sessions=unknown ;;
+          esac
+          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+            "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
+            || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
 
       # ==================== INITIALIZATION WAIT ====================
 
@@ -1064,6 +1307,26 @@ jobs:
           echo "✅ Initialization wait complete"
 
       # ==================== POST-DEPLOY CLEANUP ====================
+
+      # #5725: после старта - что лежит на плате и подтвердили ли тихий старт узлы голоса. Узел, который
+      # принял отметку, пишет в журнал «quiet_start=on до <время>…»; отметку не принял - «quiet_start=off
+      # (<причина>)»; в образе без чтения отметки строки нет вовсе. Нет «quiet_start=on» при действующей
+      # отметке - предупреждение: робот в этом случае поздоровался вслух.
+      - name: "[Sound Pi] Quiet start report (#5725)"
+        id: quiet_report
+        if: ${{ !inputs.dry_run && steps.quiet_start.outcome == 'success' }}
+        run: |
+          answer="$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            'bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh show; echo "QUIET_START_NODE_LINES=$(docker logs voice-assistant 2>&1 | grep -c quiet_start=on)"' || true)"
+          printf '%s\n' "$answer"
+          state="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_STATE=//p' | tail -n 1)"
+          text="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_TEXT=//p' | tail -n 1)"
+          node_lines="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_NODE_LINES=//p' | tail -n 1)"
+          case "$node_lines" in ''|*[!0-9]*) node_lines=0 ;; esac
+          if [ "$state" = "alive" ] && [ "$node_lines" -eq 0 ]; then
+            echo "::warning title=Quiet start (#5725)::отметка на плате действует, но узлы голоса тихий старт не подтвердили (в журнале voice-assistant нет строки quiet_start=on)"
+          fi
+          echo "text=${text:-плата не ответила}; строк quiet_start=on в журнале voice-assistant: $node_lines" >> "$GITHUB_OUTPUT"
 
       - name: "[Vision Pi + Sound Pi + Main Pi] Cleanup Docker Artifacts (parallel)"
         if: '!inputs.dry_run'
@@ -1081,11 +1344,25 @@ jobs:
           # ADR-0159: третья независимая сессия (Sound Pi) идёт тем же параллельным
           # паттерном — время шага остаётся максимумом, а не суммой.
           # Объединение меняет только время выполнения (сумма → максимум),
-          # не поведение: обе ветки по-прежнему `|| warning`, шаг по-прежнему
+          # не поведение: ветки по-прежнему `|| warning`, шаг по-прежнему
           # никогда не проваливает деплой сам по себе.
+          #
+          # Issue #5089 (деплой №8, run 44991405421, job 137113050253,
+          # 2026-11-22T05:59:15–17Z): `docker image prune -af` на Main Pi снял
+          # локальные теги `*-dev-acd5a8d` у 8 сервисов, хотя их контейнеры
+          # были запущены и Config.Image ссылался на эти теги (reclaimed 0B).
+          # Следующий `compose up --pull never` упал «No such image». Почему
+          # prune счёл in-use тег unused, не установлено; уборку образов
+          # делает scripts/deploy/docker_prune_safe.sh — он сам считает
+          # in-use ID по контейнерам и не снимает их теги, а пропавший тег
+          # восстанавливает из Image контейнера. `docker builder prune -af`
+          # остаётся: кэш сборки тегов контейнеров не носит.
+          # Скрипт едет на борт шагом Update Code (scripts/ — не COPY, а
+          # checkout репозитория). Нет скрипта (старый checkout) — warning,
+          # как и любой другой сбой уборки.
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "docker system df && \
-             docker image prune -af && \
+             bash ~/rob_box_project/scripts/deploy/docker_prune_safe.sh && \
              docker builder prune -af && \
              docker system df" \
             > "${RUNNER_TEMP}/cleanup_vision.log" 2>&1 \
@@ -1094,14 +1371,20 @@ jobs:
 
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "docker system df && \
-             docker image prune -af && \
+             bash ~/rob_box_project/scripts/deploy/docker_prune_safe.sh && \
              docker builder prune -af && \
              docker system df" \
             > "${RUNNER_TEMP}/cleanup_main.log" 2>&1 \
             || echo "⚠️  Warning: Docker cleanup failed on Main Pi" >> "${RUNNER_TEMP}/cleanup_main.log" &
           MAIN_CLEANUP_PID=$!
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}             "docker system df &&              docker image prune -af &&              docker builder prune -af &&              docker system df"             > "${RUNNER_TEMP}/cleanup_sound.log" 2>&1             || echo "⚠️  Warning: Docker cleanup failed on Sound Pi" >> "${RUNNER_TEMP}/cleanup_sound.log" &
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            "docker system df && \
+             bash ~/rob_box_project/scripts/deploy/docker_prune_safe.sh && \
+             docker builder prune -af && \
+             docker system df" \
+            > "${RUNNER_TEMP}/cleanup_sound.log" 2>&1 \
+            || echo "⚠️  Warning: Docker cleanup failed on Sound Pi" >> "${RUNNER_TEMP}/cleanup_sound.log" &
           SOUND_CLEANUP_PID=$!
 
           # wait на каждый PID отдельно и без учёта кода возврата — как и
@@ -1137,7 +1420,7 @@ jobs:
           # CONFIRM_INTERVAL=15 не новая константа: это уже принятое в этом
           # workflow значение SSH keepalive (ServerAliveInterval=5 ×
           # ServerAliveCountMax=3, см. "Setup SSH and Environment") и совпадает
-          # с interval: 15s healthcheck самого quest-сервиса.
+          # с interval: 15s healthcheck консоли quest (с #5848 она только на площадке, docker/site).
           PI_HOST="${{ env.vision_pi_ip }}" \
           PI_USER=ros2 \
           PI_PASSWORD=open \
@@ -1191,7 +1474,7 @@ jobs:
           FINDINGS_FILE="$SOUND_FINDINGS_FILE" \
           ENVIRONMENT="${{ inputs.environment }}" \
           SCOPE=sound \
-          EXPECTED_CONTAINERS="zenoh-router-sound supercollider voice-assistant avatar-supervisor avatar-arbiter rob-box-quest telegram-bot" \
+          EXPECTED_CONTAINERS="zenoh-router-sound supercollider voice-assistant avatar-supervisor avatar-arbiter telegram-bot health-agent-sound health-alert" \
             bash scripts/ci/check_container_status.sh > /tmp/sound_status.json
 
           touch sound_status_summary.txt
@@ -1216,6 +1499,11 @@ jobs:
         # См. комментарий в "[Vision Pi] Check Container Status" — та же
         # логика (двухзамерная проверка через docker inspect, см. скрипт
         # scripts/ci/check_container_status.sh), но для Main Pi.
+        # #5150: пауза 15 с НЕ меняется. Решение Шифу 23.11 — docker Timeout
+        # nav2 на роботе не поднимать, поэтому новая проба обязана уложиться
+        # в текущие Timeout 10 с и Interval 15 с (числа — healthcheck_budget.py,
+        # дедлайн пробы 3 с < bond 4 с). Прежняя идея «пауза = StartPeriod +
+        # retries × Timeout + Interval» требовала поднять Timeout и отменена.
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🔍 Checking Main Pi container status..."
@@ -1249,6 +1537,41 @@ jobs:
             echo "--- main_status_summary.txt ---"
             cat main_status_summary.txt
           fi
+
+          # Issue #5114 (run 45019034598): nav2 на обоих замерах был
+          # health=starting внутри start_period, шаг выше написал «стабильно»,
+          # а controller_server уже умер SIGILL. Гейт — только про nav2:
+          # вне окна читает последний ExitCode healthcheck (это rc
+          # docker/main/scripts/nav2/healthcheck.sh: три узла == active),
+          # внутри окна ждёт его конца и мерит снова. rc≠0 валит ШАГ, а не
+          # только пишет deploy_status ниже: Summary с if: always() зелёную
+          # джобу не краснит. Скрипт печатает JSON и выходит 0, чтобы причина
+          # успела попасть в лог шага.
+          # NAV2_RESTART_ON_FAIL — ручной флаг (вход nav2_restart_on_fail,
+          # решение Шифу 23.11, #5149). По умолчанию false/0: гейт не лечит
+          # контейнер, а честно валит деплой. true — один рестарт, и только
+          # после второй подтверждающей пробы при healthy zenoh-router.
+          PI_HOST="${{ env.main_pi_ip }}" \
+          PI_USER=ros2 \
+          PI_PASSWORD=open \
+          PI_COMPOSE_DIR='~/rob_box_project/docker/main' \
+          PI_SSH_OPTS="$SSH_OPTS" \
+          STATUS_JSON="$(cat /tmp/main_status.json)" \
+          NAV2_RESTART_ON_FAIL="${{ inputs.nav2_restart_on_fail == true && '1' || '0' }}" \
+            bash scripts/ci/wait_nav2_active.sh > /tmp/nav2_gate.json
+          echo "--- nav2 gate ---"
+          cat /tmp/nav2_gate.json
+          if [ "$(jq -r '.ok' /tmp/nav2_gate.json)" != "true" ]; then
+            echo "❌ nav2 is not active: $(jq -r '.reason' /tmp/nav2_gate.json)"
+            echo "main_healthy=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          # Приёмка #5118: гейт прошёл — main_healthy честно true. Раньше false
+          # из статуса (pending внутри start_period) оставался висеть, и
+          # Summary красил зелёный деплой. Статус сам дожидается окна, так что
+          # сюда healthy=false доходит только при провале; true здесь —
+          # страховка, что «гейт ok, а флаг false» не переживёт шаг.
+          echo "main_healthy=true" >> $GITHUB_OUTPUT
 
       - name: "[Vision Pi] Check Container Logs"
         if: '!inputs.dry_run'
@@ -1325,9 +1648,13 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
           # Проверяем топики OAK-D камеры
+          # Команда ROS идёт через /ros_scripts/ros_tool.sh (#5242): режим client и без своих /parameter_events.
+          # Запущенная как служба, она оставляет память в долгоживущих узлах платы. Так же — на Sound и Main.
+          # --no-daemon (#5516): без ключа команда запускает в контейнере демон ros2 и оставляет его до пересоздания
+          # контейнера. Демон, переживший сбой, отдаёт пустой список тем, и проба красится при живых узлах.
           echo "Checking oak-d container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "docker exec oak-d bash -c 'source /opt/ros/lyrical/setup.bash && ros2 topic list 2>/dev/null'" || echo "")
+            "docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1393,7 +1720,7 @@ jobs:
           # это finding, не провал деплоя.
           echo "Checking voice-assistant container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "docker exec voice-assistant bash -c 'source /opt/ros/lyrical/setup.bash && ros2 topic list 2>/dev/null'" || echo "")
+            "docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1450,7 +1777,7 @@ jobs:
           # Проверяем топики в rtabmap контейнере
           echo "Checking rtabmap container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            "docker exec rtabmap bash -c 'source /opt/ros/lyrical/setup.bash && ros2 topic list 2>/dev/null'" || echo "")
+            "docker exec rtabmap /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1571,16 +1898,25 @@ jobs:
       - name: "Deployment Summary"
         id: deploy_summary
         if: always() && !inputs.dry_run
+        # #5725: строки про тихий старт несут свободный текст причины - в шаг они приходят через окружение.
+        env:
+          QUIET_START_TEXT: ${{ steps.quiet_start.outputs.text }}
+          QUIET_REPORT_TEXT: ${{ steps.quiet_report.outputs.text }}
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "📊 DEPLOYMENT SUMMARY"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo ""
           echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
           echo "Environment: ${{ inputs.environment }}"
           echo "Image Tag: ${{ env.IMAGE_TAG }}"
           echo "Registry: ${{ env.registry_display }}"
           echo "Timestamp: ${{ steps.setup.outputs.timestamp }}"
+          echo "Quiet start: ${QUIET_START_TEXT:-не запрошен}"
+          if [ -n "${QUIET_REPORT_TEXT:-}" ]; then
+            echo "Quiet start, после старта: $QUIET_REPORT_TEXT"
+          fi
           echo ""
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "Vision Pi (${{ env.vision_pi_ip }})"
@@ -1650,6 +1986,10 @@ jobs:
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo "Check the logs above and created GitHub issue for details"
             echo "deploy_status=issues" >> "$GITHUB_OUTPUT"
+            # Issue #5114: до этого ветка только писала deploy_status, и джоба
+            # оставалась зелёной (run 45019034598 — success при мёртвом nav2).
+            # Шаг карточки ниже имеет if: always() и всё равно создаст issue.
+            exit 1
           fi
 
       # ==================== ISSUE CREATION (retro 14.08 t_d01fe536 + 15.08 t_feca724c) ====================
@@ -1776,6 +2116,7 @@ jobs:
           echo "This was a dry run. No actual deployment was performed."
           echo "The workflow would have deployed:"
           echo "  Branch: ${{ github.ref_name }}"
+          echo "  Commit: ${{ github.sha }}"
           echo "  Environment: ${{ inputs.environment }}"
           echo "  Image Tag: ${{ env.IMAGE_TAG }}"
           echo "  Registry: ${{ env.registry_display }}"

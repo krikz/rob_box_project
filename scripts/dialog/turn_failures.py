@@ -18,7 +18,8 @@
   провайдера: ``timeout``/``dead``/``error``).
   Не фразы человека: эхо своей речи (``🔁 [echo]``) и пустой STT под играющей музыкой (это сама музыка).
 * :data:`NO_SPEECH` — «ход без речи»: ход закончился (``📊 [turn]``), за :data:`SPEECH_GRACE_S` после конца у него нет
-  ни начатой, ни ждущей очереди реплики, нет выступления, и законной причины молчать нет (:func:`legit_silence`):
+  ни начатой, ни ждущей очереди реплики, нет выступления, не зазвучал тул, который звучит сам
+  (:data:`SOUNDING_TOOLS`), и законной причины молчать нет (:func:`legit_silence`):
   ход тишины, перебитый ход, ответ текстом в чат, пас модели на подхват бэклога, Tier-1 без фразы
   (``turn.tier1_phrase``), ответ одним звуком или лицом на просьбу. Причина — чем ход кончился
   (:func:`silence_reason`).
@@ -89,6 +90,13 @@ SPEECH_DEAD: Tuple[str, ...] = ("rejected", "cancelled")
 #: Класс тула «прочитал данные» (``knowledge.TOOL_CLASSES``): прочитал и ответил одним звуком — слова были должны
 #: (``turn.sound_owed``, М11 n109).
 QUERY_CLASS = "query"
+#: Тулы, которые звучат сами: их звук и есть ответ хода, реплики кода или модели рядом нет. Химера (#5492): клип
+#: выступления («зачитай битбокс» → ``chimera_perform call``) играет нода звука, событий речи у хода нет. Живой прогон
+#: 48974601581 (12.12.2026): пять ходов с битбоксом дали пять ложных вердиктов ``no_speech/actions_only``.
+SOUNDING_TOOLS: Tuple[str, ...] = (kn.CHIMERA_TOOL,)
+#: Исходы тула, при которых он зазвучал (``knowledge.ACTION_STATUSES``): принят и идёт (клип играет) или исполнен.
+#: Отказ, срок и отмена — тул не прозвучал; молчание после них остаётся сбоем хода.
+SOUNDED_STATUSES: Tuple[str, ...] = ("pending", "done")
 
 
 @dataclass(frozen=True)
@@ -137,8 +145,12 @@ class _Turn:
     performing: bool = False
 
     def voiced(self) -> bool:
-        """Реплика прозвучала, ещё ждёт очереди или идёт выступление."""
-        return bool(self.started) or bool(self.queued - self.dead) or self.performing
+        """Реплика прозвучала, ещё ждёт очереди, идёт выступление или зазвучал тул, который звучит сам."""
+        return bool(self.started) or bool(self.queued - self.dead) or self.performing or self.sounded()
+
+    def sounded(self) -> bool:
+        """Тул из :data:`SOUNDING_TOOLS` принят или исполнен: его звук — ответ хода."""
+        return any(tool in SOUNDING_TOOLS and status in SOUNDED_STATUSES for tool, status in self.tools)
 
     def tool_names(self) -> Set[str]:
         return {tool for tool, _ in self.tools}

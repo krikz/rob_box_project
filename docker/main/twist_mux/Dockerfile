@@ -36,9 +36,9 @@ RUN rm -f /etc/apt/apt.conf.d/02proxy
 
 WORKDIR /workspace
 
-# Healthcheck - проверка что нода работает
-HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
-    CMD ros2 node list | grep -q "twist_mux" || exit 1
+# Проверки здоровья в образе нет: она записана в compose службы — один источник (#5516).
+# Прежняя строка HEALTHCHECK звала команду ros2: проба запускала бы демон ros2cli в контейнере.
+# Compose её перекрывал, и строка годами расходилась с тем, что проверяется на самом деле.
 
 # Entry point
 ENTRYPOINT ["/bin/bash", "-c", "source /opt/ros/${ROS_DISTRO}/setup.bash && exec \"$@\"", "--"]

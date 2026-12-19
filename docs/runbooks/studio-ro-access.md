@@ -7,11 +7,15 @@
 
 | Хост | Адрес | Профиль | Что читает студия |
 |---|---|---|---|
-| Песочница | `10.1.1.250` | `sandbox` | `/home/ros2/rob_box_hilvideo/out`, `/home/ros2/rob_box_hil/reports`, `git log` чекаута HIL |
-| katana | `10.1.1.249` | `katana` | `docs`, `/opt/rob_box/{vendor,models}`, логи раннеров `build-github-runner-1..8` |
+| Песочница | `192.168.2.132` (`sandbox.lan`) | `sandbox` | `/home/ros2/rob_box_hilvideo/out`, `/home/ros2/rob_box_hil/reports`, `git log` чекаута HIL |
+| katana | `192.168.2.122` (`katana.lan`) | `katana` | `docs`, `/opt/rob_box/{vendor,models}`, логи раннеров `build-github-runner-1..8` |
 | Main Pi | `10.1.1.10` / `.20` | `main` | `~/rob_box_project/docs`, логи навигации (nav2, rtabmap, ros2-control …) |
 | Vision Pi | `10.1.1.11` / `.21` | `vision` | `docs`, логи oak-d, led-matrix, ceiling-camera, vision-hailo, vision-face |
 | Sound Pi | `10.1.1.12` / `.22` | `sound` | `docs`, логи supercollider, sensor-bridge, avatar-arbiter, zenoh, voice-assistant, avatar-supervisor, telegram-bot |
+
+С 10.12.2026 песочница и katana стоят в сети площадки `192.168.2.0/24`. Платы остались за роутером робота: из сети
+площадки ssh к ним идёт через пробросы `192.168.2.121:2220` (Main Pi), `:2221` (Vision Pi), `:2222` (Sound Pi).
+`install_ro_key.sh` порт не принимает: для плат нужен алиас в `~/.ssh/config` и флаг `--profile`.
 
 Списки — в `scripts/studio/ro_config/<профиль>/{roots,containers,repos}`.
 
@@ -59,8 +63,8 @@
 4. Установка по ключу координатора (`BatchMode`, пароли запрещены):
 
    ```bash
-   scripts/studio/install_ro_key.sh 10.1.1.250 studio_ro.pub --apply
-   scripts/studio/install_ro_key.sh 10.1.1.249 studio_ro.pub --apply
+   scripts/studio/install_ro_key.sh 192.168.2.132 studio_ro.pub --apply
+   scripts/studio/install_ro_key.sh 192.168.2.122 studio_ro.pub --apply
    scripts/studio/install_ro_key.sh 10.1.1.10  studio_ro.pub --apply
    scripts/studio/install_ro_key.sh 10.1.1.21  studio_ro.pub --apply
    scripts/studio/install_ro_key.sh 10.1.1.22  studio_ro.pub --apply

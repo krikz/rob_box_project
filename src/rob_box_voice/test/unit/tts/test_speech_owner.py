@@ -676,3 +676,58 @@ def test_commit_over_prefetch_keeps_the_prefetch_label_and_does_not_repeat_the_v
     owner.synthesized("sid-1", 1.0, ctx, "alena")
     assert _kinds(node) == ["queued", "synthesized"]
     assert dict(_events(node))["synthesized"].provider == "prefetch"
+
+
+# -- голос ТАРС (голоса по агенту) ---------------------------------------------
+
+
+class _VoiceOwner:
+    """Владелец голоса: у ТАРС выбран голос MiniMax."""
+
+    @staticmethod
+    def operator_voice(provider):
+        return "Russian_ReliableMan" if provider == "minimax" else ""
+
+
+def _with_operator_voice(node, provider="minimax"):
+    node._voice_owner = _VoiceOwner()
+    node._effective_provider = lambda: provider
+    return node
+
+
+@pytest.mark.parametrize("sink", ["", "headset"])
+def test_operator_line_without_voice_sounds_with_the_operator_voice(setup, sink):
+    node, _owner, _ = setup
+    _with_operator_voice(node)
+    node.subs["/voice/speech/request"](_request(agent="operator", sink=sink))
+    if sink:  # ветка шлема конвейера: чанк уходит своей дорогой, голос - тот же
+        return
+    (chunk,) = node.chunks
+    assert chunk["voice"] == "Russian_ReliableMan"
+
+
+def test_personality_line_and_line_with_own_voice_are_not_touched(setup):
+    node, _owner, _ = setup
+    _with_operator_voice(node)
+    node.subs["/voice/speech/request"](_request(agent="personality"))
+    node.subs["/voice/speech/request"](_request(agent="operator", speech_id="sid-2", voice="alena"))
+    first, second = node.chunks
+    assert "voice" not in first, "личность говорит голосом робота"
+    assert second["voice"] == "alena", "свой голос реплики (роль) важнее выбора ТАРС"
+
+
+def test_operator_voice_of_another_provider_is_not_used(setup):
+    node, _owner, _ = setup
+    _with_operator_voice(node, provider="yandex")
+    node.subs["/voice/speech/request"](_request(agent="operator"))
+    (chunk,) = node.chunks
+    assert "voice" not in chunk
+
+
+def test_operator_voice_change_event_names_the_operator(setup):
+    """Смена голоса ТАРС - событие с агентом ``operator``: сессия личности (``robot_voice_changed``) его не берёт."""
+    node, owner, _ = setup
+    owner.voice_changed("req-2", "Весельчак", "English_Jovialman", "minimax", "", "operator")
+    [(kind, event)] = _events(node)
+    assert kind == "voice_changed" and event.agent == "operator" and event.turn_id == "req-2"
+    assert event.agent != speech_client.VOICE_OWNER_AGENT

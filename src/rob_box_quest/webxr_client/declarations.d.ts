@@ -17,3 +17,9 @@ declare module "meshoptimizer" {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   export const MeshoptDecoder: any;
 }
+
+declare module "virtual:kerr-disk" {
+  export const latitudeDeg: number;
+  export const rows: readonly number[];
+  export const encoded: string;
+}

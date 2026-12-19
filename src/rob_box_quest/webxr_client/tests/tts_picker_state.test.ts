@@ -15,7 +15,11 @@ import {
   INITIAL_TTS_PICKER_STATE,
   LAUNCH_TARGET_ID,
   NEXT_PAGE_TARGET_ID,
+  NO_VOICE_LIST_TEXT,
   PAGE_SIZE,
+  pageOfVoice,
+  ttsErrorText,
+  ttsPageRangeText,
   PREV_PAGE_TARGET_ID,
   STOP_TARGET_ID,
   TTS_TARGET_PREFIX,
@@ -27,6 +31,7 @@ import {
   parseTtsTargetId,
   previewTargetId,
   selectTargetId,
+  ttsEmptyText,
   ttsFooterText,
   ttsHeaderText,
   ttsPageInfo,
@@ -82,7 +87,7 @@ describe("ttsPickerReducer — состояние 1: loading", () => {
   });
 
   it("footer в loading честно говорит, что ждём сервер", () => {
-    expect(ttsFooterText(opened()).text).toBe("waiting for voice_list…");
+    expect(ttsFooterText(opened()).text).toBe("жду список голосов от робота…");
   });
 
   it("строк в loading нет — выдумывать голоса нельзя", () => {
@@ -97,10 +102,10 @@ describe("ttsPickerReducer — состояние 2: empty", () => {
     expect(st.voices).toEqual([]);
   });
 
-  it("footer печатает точный текст из карточки", () => {
+  it("footer говорит, что список не отдаёт провайдер, — это не «голосов нет» (смысл из карточки AV-27)", () => {
     const st = run([{ kind: "open" }, { kind: "voice_list", voices: [] }]);
     expect(ttsFooterText(st).text).toBe(EMPTY_VOICES_TEXT);
-    expect(EMPTY_VOICES_TEXT).toBe("Provider does not expose a voice list");
+    expect(EMPTY_VOICES_TEXT).toBe("Провайдер не отдаёт список голосов");
   });
 
   it("в empty строк нет (никаких придуманных записей)", () => {
@@ -110,7 +115,106 @@ describe("ttsPickerReducer — состояние 2: empty", () => {
 
   it("header в empty показывает прочерк, а не нулевой голос", () => {
     const st = run([{ kind: "open" }, { kind: "voice_list", voices: [] }]);
-    expect(ttsHeaderText(st)).toBe("TTS VOICES · —");
+    expect(ttsHeaderText(st)).toBe("ГОЛОС РОБОТА · —");
+  });
+});
+
+describe("ttsPickerReducer — списка нет, и провайдер ни при чём (issue #5831)", () => {
+  const unavailable = (): TtsPickerState =>
+    run([{ kind: "open" }, { kind: "voice_list", voices: [], error: "tts_unreachable" }]);
+
+  it("в начале причины нет", () => {
+    expect(INITIAL_TTS_PICKER_STATE.listUnavailable).toBeNull();
+    expect(opened().listUnavailable).toBeNull();
+  });
+
+  it("пустой список с причиной от консоли — фаза empty и причина в состоянии", () => {
+    const st = unavailable();
+    expect(st.phase).toBe("empty");
+    expect(st.listUnavailable).toBe("tts_unreachable");
+  });
+
+  it("меню говорит «робот не прислал список», а провайдера не винит", () => {
+    const st = unavailable();
+    expect(ttsEmptyText(st)).toBe(NO_VOICE_LIST_TEXT);
+    expect(NO_VOICE_LIST_TEXT).toBe("Робот не прислал список голосов");
+    expect(ttsFooterText(st)).toEqual({ text: "Робот не прислал список голосов", level: "warn" });
+    expect(ttsFooterText(st).text).not.toBe(EMPTY_VOICES_TEXT);
+  });
+
+  it("пустой список без причины — это по-прежнему «провайдер не отдаёт»", () => {
+    const st = run([{ kind: "open" }, { kind: "voice_list", voices: [] }]);
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsEmptyText(st)).toBe(EMPTY_VOICES_TEXT);
+  });
+
+  it("пустая строка и null вместо причины — причины нет", () => {
+    for (const error of ["", null]) {
+      const st = run([{ kind: "open" }, { kind: "voice_list", voices: [], error }]);
+      expect(st.listUnavailable).toBeNull();
+      expect(ttsFooterText(st).text).toBe(EMPTY_VOICES_TEXT);
+    }
+  });
+
+  it("список пришёл вместе с причиной — список важнее: голоса показаны, причина не запоминается", () => {
+    const st = run([{ kind: "open" }, { kind: "voice_list", voices: VOICES, error: "tts_unreachable" }]);
+    expect(st.phase).toBe("ready");
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsRowViews(st)).toHaveLength(2);
+  });
+
+  it("следующий ответ со списком снимает причину", () => {
+    const st = ttsPickerReducer(unavailable(), { kind: "voice_list", voices: VOICES, activeVoice: "alena" });
+    expect(st.phase).toBe("ready");
+    expect(st.listUnavailable).toBeNull();
+  });
+
+  it("следующий пустой ответ без причины возвращает текст про провайдера", () => {
+    const st = ttsPickerReducer(unavailable(), { kind: "voice_list", voices: [] });
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsFooterText(st).text).toBe(EMPTY_VOICES_TEXT);
+  });
+
+  it("обрыв связи причину стирает: что скажет консоль после переподключения — неизвестно", () => {
+    const st = ttsPickerReducer(unavailable(), { kind: "disconnected" });
+    expect(st.phase).toBe("loading");
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsFooterText(st).text).toBe("жду список голосов от робота…");
+  });
+
+  it("меню открыли заново — на экране загрузка, а не прежняя причина: список запрошен снова", () => {
+    const reopened = run([{ kind: "close" }, { kind: "open" }], unavailable());
+    expect(reopened.phase).toBe("loading");
+    expect(ttsHeaderText(reopened)).toBe("ГОЛОС РОБОТА · загрузка…");
+    expect(ttsFooterText(reopened).text).toBe("жду список голосов от робота…");
+  });
+
+  it("оба текста пустого списка — по-русски, без латиницы", () => {
+    for (const line of [NO_VOICE_LIST_TEXT, EMPTY_VOICES_TEXT]) {
+      expect(line).not.toMatch(/[A-Za-z]/);
+    }
+  });
+
+  it("пустые имена провайдера и голоса от консоли — «не знаю»: то, что уже известно, ими не стирается", () => {
+    const st = ttsPickerReducer(populated(), {
+      kind: "voice_list",
+      voices: [],
+      activeVoice: "",
+      activeProvider: "",
+      error: "tts_unreachable"
+    });
+    expect(st.currentVoiceId).toBe("alena");
+    expect(st.activeProvider).toBe("yandex");
+  });
+
+  it("с пустыми именами и без прежнего знания голос и провайдер остаются неизвестными, а не пустой строкой", () => {
+    const st = run([
+      { kind: "open" },
+      { kind: "voice_list", voices: VOICES, activeVoice: "", activeProvider: "" }
+    ]);
+    expect(st.currentVoiceId).toBeNull();
+    expect(st.activeProvider).toBeNull();
+    expect(ttsHeaderText(st)).toBe("ГОЛОС РОБОТА · — · сейчас: —");
   });
 });
 
@@ -134,8 +238,17 @@ describe("ttsPickerReducer — состояние 3: populated", () => {
   it("строка показывает display_name + язык и provider/gender/presets", () => {
     const rows = ttsRowViews(populated());
     expect(rows[0].title).toBe("Алёна · ru-RU");
-    expect(rows[0].subtitle).toBe("yandex · female · standard/friendly");
-    expect(rows[1].subtitle).toBe("minimax · male");
+    expect(rows[0].subtitle).toBe("yandex · женский · standard/friendly");
+    expect(rows[1].subtitle).toBe("minimax · мужской");
+  });
+
+  it("пол голоса — по-русски; слово, которого в словаре нет, показывается как пришло", () => {
+    const voices: VoiceInfo[] = [
+      { voice_id: "n", display_name: "N", language: "ru", gender: "neutral" },
+      { voice_id: "x", display_name: "X", language: "ru", gender: "robotic" as VoiceInfo["gender"] }
+    ];
+    const rows = ttsRowViews(run([{ kind: "open" }, { kind: "voice_list", voices }]));
+    expect(rows.map((r) => r.subtitle)).toEqual(["нейтральный", "robotic"]);
   });
 
   it("select выделяет существующий голос", () => {
@@ -150,7 +263,7 @@ describe("ttsPickerReducer — состояние 3: populated", () => {
   });
 
   it("header показывает провайдера и текущий голос", () => {
-    expect(ttsHeaderText(populated())).toBe("TTS VOICES · yandex · now: alena");
+    expect(ttsHeaderText(populated())).toBe("ГОЛОС РОБОТА · yandex · сейчас: Алёна");
   });
 
   it("новый voice_list сбрасывает выбор, если голоса больше нет в списке", () => {
@@ -199,7 +312,7 @@ describe("ttsPickerReducer — состояние 4: previewing", () => {
       populated()
     );
     expect(st.preview).toMatchObject({ received: 2, total: 3, done: false });
-    expect(ttsFooterText(st).text).toBe("PREVIEW alena: chunk 2/3…");
+    expect(ttsFooterText(st).text).toBe("играет Алёна: часть 2 из 3…");
   });
 
   it("чанк чужого request_id игнорируется (несколько preview параллельно)", () => {
@@ -218,7 +331,7 @@ describe("ttsPickerReducer — состояние 4: previewing", () => {
     );
     expect(st.preview?.done).toBe(true);
     expect(canStopPreview(st)).toBe(false);
-    expect(ttsFooterText(st)).toEqual({ text: "PREVIEW alena: done", level: "ok" });
+    expect(ttsFooterText(st)).toEqual({ text: "прослушан: Алёна", level: "ok" });
   });
 
   it("строка голоса помечена previewing только пока preview не завершён", () => {
@@ -238,7 +351,8 @@ describe("ttsPickerReducer — состояние 4: previewing", () => {
     );
     expect(st.preview).toBeNull();
     expect(ttsFooterText(st)).toEqual({
-      text: "ERROR: preview_synthesis_not_implemented_in_mvp",
+      // Код, которого нет в словаре причин, показывается как пришёл: объяснение не выдумывается.
+      text: "ОШИБКА: preview_synthesis_not_implemented_in_mvp",
       level: "bad"
     });
   });
@@ -270,7 +384,7 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
     expect(st.applyingVoiceId).toBe("alena");
     expect(isInteractive(st)).toBe(false);
     expect(canApply(st)).toBe(false);
-    expect(ttsHeaderText(st)).toBe("APPLYING alena…");
+    expect(ttsHeaderText(st)).toBe("ПРИМЕНЯЮ: Алёна…");
   });
 
   it("второй apply_sent до ответа игнорируется", () => {
@@ -298,7 +412,7 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
     expect(ttsRowViews(st).find((r) => r.current)?.voiceId).toBe("male-qn-qingse");
   });
 
-  it("voice_set_nack снимает лок и показывает ERROR инлайном", () => {
+  it("voice_set_nack снимает лок и показывает ошибку в подвале, по-русски", () => {
     const st = run(
       [
         { kind: "apply_sent", voiceId: "ghost" },
@@ -308,7 +422,7 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
     );
     expect(st.applyingVoiceId).toBeNull();
     expect(st.currentVoiceId).toBe("alena"); // активный голос НЕ поменялся
-    expect(ttsFooterText(st)).toEqual({ text: "ERROR: voice_unavailable", level: "bad" });
+    expect(ttsFooterText(st)).toEqual({ text: "ОШИБКА: голос недоступен", level: "bad" });
   });
 
   it("voice_set_nack.available попадает в текст ошибки (не более 4 штук)", () => {
@@ -323,9 +437,7 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
       ],
       populated()
     );
-    expect(ttsFooterText(st).text).toBe(
-      "ERROR: voice_unavailable (доступно: alena, filipp, ermil, jane)"
-    );
+    expect(ttsFooterText(st).text).toBe("ОШИБКА: голос недоступен (доступно: alena, filipp, ermil, jane)");
   });
 
   // UX-honesty (ADR-0018, issue #2138.B): после nack picker не залипает
@@ -352,8 +464,8 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
     // ретрайнуть без переоткрытия меню.
     expect(st.selectedVoiceId).toBe("male-qn-qingse");
     expect(canApply(st)).toBe(true);
-    // Header уже не в «APPLYING…».
-    expect(ttsHeaderText(st)).not.toContain("APPLYING");
+    // Заголовок уже не «ПРИМЕНЯЮ…».
+    expect(ttsHeaderText(st)).not.toContain("ПРИМЕНЯЮ");
   });
 
   it("после nack можно перевыбрать другой голос и снова жать APPLY", () => {
@@ -407,11 +519,11 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
     expect(st.applyingVoiceId).toBeNull();
     expect(isInteractive(st)).toBe(true);
     expect(ttsFooterText(st)).toEqual({
-      text: "ERROR: нет ответа от робота",
+      text: "ОШИБКА: нет ответа от робота",
       level: "bad"
     });
-    // Header не в «APPLYING» — оператор видит, что действие отменилось.
-    expect(ttsHeaderText(st)).not.toContain("APPLYING");
+    // Заголовок не «ПРИМЕНЯЮ» — оператор видит, что действие отменилось.
+    expect(ttsHeaderText(st)).not.toContain("ПРИМЕНЯЮ");
   });
 });
 
@@ -511,16 +623,16 @@ describe("newPreviewRequestId", () => {
 });
 
 describe("footer подсказки в обычном состоянии", () => {
-  it("без выбора — подсказка про PREVIEW/APPLY", () => {
+  it("без выбора — подсказка: что можно сделать с голосом", () => {
     expect(ttsFooterText(populated())).toEqual({
-      text: "pick a voice · PREVIEW / APPLY",
+      text: "выберите голос: СЛУШАТЬ или ПРИМЕНИТЬ",
       level: "ok"
     });
   });
 
   it("с выбором — что применится", () => {
     const st = ttsPickerReducer(populated(), { kind: "select", voiceId: "alena" });
-    expect(ttsFooterText(st).text).toBe("selected alena → APPLY");
+    expect(ttsFooterText(st).text).toBe("выбран Алёна — нажмите ПРИМЕНИТЬ");
   });
 
   it("ошибка приоритетнее прогресса preview", () => {
@@ -539,8 +651,9 @@ describe("footer подсказки в обычном состоянии", () =>
 // Листание списка голосов.
 //
 // У yandex 11 голосов, у minimax 10 (tts_voice_registry.PROVIDER_VOICES), а в
-// меню помещается 8. До листания последние просто не отображались, и выбрать
-// их было нечем — меню молча врало, что голосов ровно восемь.
+// меню помещается страница — PAGE_SIZE строк (пять: с восемью меню над пультом
+// выходило мельче нормы, issue #5827). До листания последние голоса просто не
+// отображались, и выбрать их было нечем.
 // ---------------------------------------------------------------------------
 
 describe("листание списка голосов", () => {
@@ -565,11 +678,17 @@ describe("листание списка голосов", () => {
     expect(ttsRowViews(s)[0].voiceId).toBe("v0");
   });
 
-  it("вторая страница показывает остаток, а не обрезает список", () => {
-    const s = ttsPickerReducer(ready(11), { kind: "page", delta: 1 });
-    const rows = ttsRowViews(s);
-    expect(rows).toHaveLength(3);
-    expect(rows.map((r) => r.voiceId)).toEqual(["v8", "v9", "v10"]);
+  it("страница — пять строк: цели луча и текст над пультом в норме только так (issue #5827)", () => {
+    expect(PAGE_SIZE).toBe(5);
+    expect(pageCount(11)).toBe(3);
+    expect(pageCount(10)).toBe(2);
+  });
+
+  it("следующие страницы показывают остаток, а не обрезают список", () => {
+    const second = ttsPickerReducer(ready(11), { kind: "page", delta: 1 });
+    expect(ttsRowViews(second).map((r) => r.voiceId)).toEqual(["v5", "v6", "v7", "v8", "v9"]);
+    const third = ttsPickerReducer(second, { kind: "page", delta: 1 });
+    expect(ttsRowViews(third).map((r) => r.voiceId)).toEqual(["v10"]);
   });
 
   it("каждый голос достижим хотя бы на одной странице", () => {
@@ -582,10 +701,78 @@ describe("листание списка голосов", () => {
     expect(seen.size).toBe(11);
   });
 
+  it("меню открывается на странице с голосом, которым робот говорит сейчас", () => {
+    // На странице пять строк: голос робота мог бы оказаться за листанием, и оператор не видел бы отметку «СЕЙЧАС».
+    const opened = [
+      { kind: "open" } as TtsPickerAction,
+      { kind: "voice_list", voices: many(11), activeVoice: "v7" } as TtsPickerAction
+    ].reduce(ttsPickerReducer, INITIAL_TTS_PICKER_STATE);
+    expect(opened.page).toBe(1);
+    expect(ttsRowViews(opened).find((row) => row.current)?.voiceId).toBe("v7");
+    expect(pageOfVoice(many(11), "v10")).toBe(2);
+    expect(pageOfVoice(many(11), "v0")).toBe(0);
+  });
+
+  it("голоса робота в списке нет или он неизвестен — первая страница", () => {
+    expect(pageOfVoice(many(11), "ghost")).toBe(0);
+    expect(pageOfVoice(many(11), null)).toBe(0);
+    const opened = [
+      { kind: "open" } as TtsPickerAction,
+      { kind: "voice_list", voices: many(11), activeVoice: "ghost" } as TtsPickerAction
+    ].reduce(ttsPickerReducer, INITIAL_TTS_PICKER_STATE);
+    expect(opened.page).toBe(0);
+  });
+
+  it("список обновился, пока оператор листает, — его страница остаётся", () => {
+    const paged = ttsPickerReducer(ready(11), { kind: "page", delta: 1 });
+    expect(paged.page).toBe(1);
+    const refreshed = ttsPickerReducer(paged, { kind: "voice_list", voices: many(11), activeVoice: "v0" });
+    expect(refreshed.page).toBe(1);
+  });
+
+  it("закрыли на третьей странице и открыли снова — опять страница голоса робота, а не последняя просмотренная", () => {
+    let s = [
+      { kind: "open" } as TtsPickerAction,
+      { kind: "voice_list", voices: many(11), activeVoice: "v1" } as TtsPickerAction
+    ].reduce(ttsPickerReducer, INITIAL_TTS_PICKER_STATE);
+    s = ttsPickerReducer(ttsPickerReducer(s, { kind: "page", delta: 1 }), { kind: "page", delta: 1 });
+    expect(s.page).toBe(2);
+    s = ttsPickerReducer(s, { kind: "close" });
+    s = ttsPickerReducer(s, { kind: "open" });
+    s = ttsPickerReducer(s, { kind: "voice_list", voices: many(11), activeVoice: "v1" });
+    expect(s.page).toBe(0);
+  });
+
+  it("список, спрошенный при подключении, меню не открывает и открытие не съедает: меню — на странице голоса робота", () => {
+    // Консоль площадки 16.12 (#5827): шлем спрашивает список при подключении для пульта «ГОЛОС». Закрытое меню
+    // получало от него фазу ready, «open» после этого ничего не делал, и меню открывалось на первой странице.
+    let s = ttsPickerReducer(INITIAL_TTS_PICKER_STATE, {
+      kind: "voice_list",
+      voices: many(15),
+      activeVoice: "v12",
+      operatorVoice: "v0"
+    });
+    expect(s.phase).toBe("closed");
+    expect(isInteractive(s)).toBe(false);
+    expect(ttsRowViews(s)).toEqual([]);
+    // Знание из списка не теряется: имя голоса для пульта и голос ТАРС уже известны.
+    expect(s.currentVoiceId).toBe("v12");
+    expect(s.voices).toHaveLength(15);
+    expect(s.operatorVoiceId).toBe("v0");
+    s = ttsPickerReducer(s, { kind: "open" });
+    expect(s.phase).toBe("loading");
+    s = ttsPickerReducer(s, { kind: "voice_list", voices: many(15), activeVoice: "v12", operatorVoice: "v0" });
+    expect(s.phase).toBe("ready");
+    expect(s.page).toBe(2);
+    expect(ttsRowViews(s).find((row) => row.current)?.voiceId).toBe("v12");
+  });
+
   it("за границы списка не уходит", () => {
     const first = ready(11);
     expect(ttsPickerReducer(first, { kind: "page", delta: -1 })).toBe(first);
-    const last = ttsPickerReducer(first, { kind: "page", delta: 1 });
+    let last = first;
+    for (let step = 1; step < pageCount(11); step += 1) last = ttsPickerReducer(last, { kind: "page", delta: 1 });
+    expect(last.page).toBe(pageCount(11) - 1);
     expect(ttsPickerReducer(last, { kind: "page", delta: 1 })).toBe(last);
   });
 
@@ -616,7 +803,61 @@ describe("листание списка голосов", () => {
 
   it("футер сообщает, что список длиннее страницы", () => {
     const text = ttsFooterText(ready(11)).text;
-    expect(text).toContain("11");
-    expect(text).toContain("листать");
+    expect(text).toBe("голоса 1–5 из 11 · ◀ ▶ листать");
+  });
+
+  it("на странице один голос — «11 из 11», а не «11–11 из 11»", () => {
+    let s = ready(11);
+    for (let step = 1; step < pageCount(11); step += 1) s = ttsPickerReducer(s, { kind: "page", delta: 1 });
+    expect(ttsPageRangeText(ttsPageInfo(s))).toBe("11 из 11");
+    expect(ttsFooterText(s).text).toBe("голоса 11 из 11 · ◀ ▶ листать");
+    expect(ttsPageRangeText(ttsPageInfo(ready(11)))).toBe("1–5 из 11");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Слова меню — по-русски (issue #5827). Меню выбора голоса было единственным
+// местом мостика на английском: «TTS VOICES · now:», «PREVIEW», «APPLY».
+// ---------------------------------------------------------------------------
+
+describe("слова меню: по-русски, кроме имён", () => {
+  const voices: VoiceInfo[] = [
+    { voice_id: "alena", display_name: "Алёна", language: "ru", gender: "female", provider: "yandex" },
+    { voice_id: "filipp", display_name: "Филипп", language: "ru", gender: "male", provider: "yandex" }
+  ];
+  const ready = run([{ kind: "open" }, { kind: "voice_list", voices, activeVoice: "alena", activeProvider: "yandex" }]);
+  /** Имена, которые в текстах остаются как есть: провайдер, id голоса, язык. */
+  const NAMES = /\b(yandex|alena|filipp|ghost|ru)\b/g;
+
+  const states: Array<[string, TtsPickerState]> = [
+    ["загрузка", run([{ kind: "open" }])],
+    ["пустой список", run([{ kind: "open" }, { kind: "voice_list", voices: [] }])],
+    ["список", ready],
+    ["выбран голос", ttsPickerReducer(ready, { kind: "select", voiceId: "filipp" })],
+    ["голос применяется", ttsPickerReducer(ready, { kind: "apply_sent", voiceId: "filipp" })],
+    ["играет", run([{ kind: "preview_sent", requestId: "r", voiceId: "alena" }, { kind: "preview_audio", requestId: "r", seq: 0, total: 4 }], ready)],
+    ["прослушан", run([{ kind: "preview_sent", requestId: "r", voiceId: "alena" }, { kind: "preview_done", requestId: "r" }], ready)],
+    ["отказ: голос недоступен", run([{ kind: "apply_sent", voiceId: "ghost" }, { kind: "voice_set_nack", voiceId: "ghost", reason: "voice_unavailable" }], ready)],
+    ["отказ: синтез недоступен", run([{ kind: "preview_sent", requestId: "r", voiceId: "alena" }, { kind: "preview_error", requestId: "r", reason: "tts_unreachable" }], ready)],
+    ["нет связи", run([{ kind: "preview_error", requestId: "", reason: "not connected" }], ready)]
+  ];
+
+  it.each(states)("%s: в заголовке, подвале и строках нет латиницы, кроме имён", (_name, state) => {
+    const texts = [ttsHeaderText(state), ttsFooterText(state).text];
+    for (const row of ttsRowViews(state)) texts.push(row.title, row.subtitle);
+    for (const text of texts) {
+      expect(text.replace(NAMES, ""), text).not.toMatch(/[A-Za-z]/);
+    }
+  });
+
+  it("известные причины отказа названы словами оператора, неизвестные показаны как пришли", () => {
+    expect(ttsErrorText("voice_unavailable")).toBe("ОШИБКА: голос недоступен");
+    expect(ttsErrorText("tts_unreachable")).toBe("ОШИБКА: синтез речи недоступен");
+    expect(ttsErrorText("timeout")).toBe("ОШИБКА: робот не ответил");
+    expect(ttsErrorText("rate_limited")).toBe("ОШИБКА: слишком часто, подождите");
+    expect(ttsErrorText("too_many")).toBe("ОШИБКА: уже играет другой голос");
+    expect(ttsErrorText("too_many_concurrent_previews")).toBe("ОШИБКА: уже играет другой голос");
+    expect(ttsErrorText("not connected")).toBe("ОШИБКА: нет связи с консолью");
+    expect(ttsErrorText("something_new")).toBe("ОШИБКА: something_new");
   });
 });

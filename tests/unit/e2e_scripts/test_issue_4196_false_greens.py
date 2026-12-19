@@ -21,6 +21,7 @@ from typing import Any, Dict
 
 import pytest
 
+from tests.unit.core_source import core_source
 from tests.unit.e2e_scripts.test_issue_3857_event_waits import _l
 from tests.unit.e2e_scripts.test_issue_3989_recover import (
     REPLY,
@@ -267,7 +268,7 @@ def test_n605_generic_start_phrase_is_not_the_first_track_announced():
 @pytest.mark.parametrize("variant", range(3))
 def test_n605_every_catalog_variant_of_the_opening_is_recognised(variant):
     yaml = pytest.importorskip("yaml")
-    catalog = yaml.safe_load((ROOT / "src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
+    catalog = yaml.safe_load(core_source("src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
         encoding="utf-8"))
     said = catalog["music.set_opening"][variant].format(tracks_text="3 трека", opening="Рок дискотека у тёти Гриши")
     got = _verdict("n605_dj_set_plan", SPEECH, _tts(said), SET_TOOL, SET_OF_THREE_GEN, DONE)
@@ -608,10 +609,14 @@ class TestRunStepSttReplay:
         assert _names(played) == ["cmd_a_eq.wav"]
 
     def test_replay_that_is_distorted_again_is_not_repeated_a_third_time(self, tmp_path):
+        # Второго звука нет. step_stt_inject здесь не вынут: инъекция не легла, честный FAIL.
+        # Было: PLAY_COUNT=2 и один E2E_RECOVER stt_replay; RC не проверялся (run_step возвращал 0).
         bad = heard("робот гарри басом", "{NOW-30}") + REPLY
         out, err, _, _ = _run_step(tmp_path, bad, [bad], STEP, _scenario(tmp_path) + KINDS, replace=True)
         assert "PLAY_COUNT=2" in out, (out, err)
         assert out.count("E2E_RECOVER stt_replay a ") == 1
+        assert "RC=1" in out and "inject_failed" in out
+        assert "E2E_RECOVER stt_inject" not in out
 
     def test_command_already_executed_is_not_replayed_n506_29_10(self, tmp_path):
         """Марафон-6: «темп» -> «там», но `edit_music` уже исполнен (134 -> 145 BPM): повтор упёрся бы в потолок. Повтора

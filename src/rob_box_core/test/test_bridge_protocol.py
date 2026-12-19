@@ -56,6 +56,15 @@ from rob_box_core.bridge_protocol import (
 )
 
 
+def test_explicit_stop_reset_is_bound_to_the_current_stop():
+    reset = get_command("reset_emergency")
+    assert reset is not None and reset.server_dispatched
+    assert "stop_id" in reset.required_fields
+    state = get_event("emergency_lock")
+    assert state is not None and state.server_emitted
+    assert {"active", "stop_id", "owner"} <= set(state.required_fields)
+
+
 # --- 1. Catalog basics -----------------------------------------------------
 
 
@@ -603,7 +612,7 @@ class TestCatalogDrivenChecks:
         """#4354: admin_logs.service — имя живой ноды v2, не удалённой v1.
 
         admin_logs ещё Phase 2 (server_dispatched=False), но литерал в каталоге
-        и в protocol_generated.ts был ``dialogue_node``. Живых писателей/
+        и в protocol_generated.ts был ``dialog_node``. Живых писателей/
         читателей поля service нет; нода диалога — ``dialog_node``.
         """
         expected = ["dialog_node", "rob_box_quest", "all"]
@@ -619,6 +628,23 @@ class TestCatalogDrivenChecks:
                 f"не dialogue_node (v1)"
             )
             assert "dialogue_node" not in service["values"]
+
+    def test_voice_commands_name_the_agent(self):
+        """Раздельные голоса личности и ТАРС (слово владельца 15.12.2026): ``agent`` необязателен везде.
+
+        Без поля - личность, как до раздельных голосов: старые шлем и робот друг друга понимают.
+        """
+        agent = {"type": "literal", "values": ["personality", "operator"], "optional": True}
+        for name, getter in (("set_voice", get_command), ("voice_set_ack", get_event),
+                             ("voice_set_nack", get_event)):
+            spec = getter(name)
+            assert spec is not None, f"{name} отсутствует в каталоге"
+            assert spec.payload["agent"] == agent, name
+            assert "agent" in spec.optional_fields and "agent" not in spec.required_fields, name
+        voice_list = get_event("voice_list")
+        assert voice_list.payload["operator_voice"] == "str?"
+        assert "operator_voice" in voice_list.optional_fields
+        assert "agent" not in get_command("preview_voice").payload, "звучание превью задаёт voice_id, не агент"
 
 
 # --- 8. Мок-робот шлема зеркалит каталог стримов (#3711, 15-0a') -------------

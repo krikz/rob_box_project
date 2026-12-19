@@ -98,3 +98,26 @@ def test_perception_reexports_the_same_objects():
     fr = pytest.importorskip("rob_box_perception.observation_frames")
     assert fr.Tf2Lookup is tl.Tf2Lookup and fr.RigidTransform is tl.RigidTransform
     assert fr.NoTransform is tl.NoTransform and fr.TransformStale is tl.TransformStale
+
+
+class _RecordingNode:
+    def __init__(self):
+        self.destroyed = []
+
+    def destroy_subscription(self, subscription):
+        self.destroyed.append(subscription)
+
+
+def test_stop_listening_drops_both_listener_subscriptions():
+    """#5301: узел, которому TF больше не нужен, перестаёт получать /tf и /tf_static."""
+    listener = types.SimpleNamespace(tf_sub=object(), tf_static_sub=object(), buffer=object())
+    node = _RecordingNode()
+    assert tl.stop_listening(node, listener) == 2
+    assert node.destroyed == [listener.tf_sub, listener.tf_static_sub]
+
+
+def test_stop_listening_survives_a_listener_without_subscriptions():
+    """Другая версия tf2_ros или уже снятый слушатель: нечего снимать — не падать."""
+    node = _RecordingNode()
+    assert tl.stop_listening(node, types.SimpleNamespace(tf_sub=None)) == 0
+    assert node.destroyed == []

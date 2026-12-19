@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
 from tests.unit.e2e_scripts.test_issue_2846_registration_verdict import extract_scenario_loop
 from tests.unit.e2e_scripts.test_issue_3857_event_waits import _feed, _l, accept, llm, speech, turn_done
 from tests.unit.e2e_scripts.test_issue_3857_run_step import extract_function
@@ -196,18 +197,18 @@ class TestSessionSilence:
 
 
 class TestKnowledgeDrift:
-    """Харнесс живёт на katana без пакетов робота: литералы сверяются с исходниками владельцев."""
+    """Харнесс живёт на katana без пакетов робота: литералы сверяются с исходниками владельцев (ядро - пакет по пину)."""
 
     def test_silenced_stage_and_scene(self):
-        kn = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
-        vs = (REPO_ROOT / "src/rob_box_core/rob_box_core/voice_state.py").read_text(encoding="utf-8")
+        kn = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
+        vs = core_source("src/rob_box_core/rob_box_core/voice_state.py").read_text(encoding="utf-8")
         assert 'SILENCED_TURN_STAGE = "%s"' % e2e_events.SILENCED in kn
         assert 'SILENCE_SCENE = "%s"' % e2e_events.SILENCE_SCENE in vs
         tier1_kinds = re.search(r"TIER1_KINDS: Mapping\[str, bool\] = MappingProxyType\(\{(.*?)\}\)", kn, re.S).group(1)
         assert '"%s":' % e2e_events.SILENCE_TIER1 in tier1_kinds
 
     def test_recovery_phrases_mean_what_robot_knows(self):
-        kn = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
+        kn = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
         unsilence = re.search(r"UNSILENCE_WORDS: Tuple\[str, \.\.\.\] = \(([^)]*)\)", kn).group(1)
         words = e2e_events._norm(e2e_events.RECOVERY["silenced"].phrase).split()
         assert words[0] == "робот" and any(w.startswith(s.strip(' "')) for w in words[1:] for s in unsilence.split(","))
@@ -222,9 +223,11 @@ class TestKnowledgeDrift:
 
 # -- bash: run_step с восстановлением на фейковом роботе ---------------------------------------------------
 
-def _run_step(tmp_path, log_text, plays, body, env="", replace=False):
+def _run_step(tmp_path, log_text, plays, body, env="", replace=False, extra=()):
     """``plays[i]`` -- куски лога, которые робот «скажет» после (i+2)-го PLAY (первый PLAY -- фраза шага).
-    ``replace`` -- кусок ЗАМЕНЯЕТ лог (окно нового PLAY начинается с чистого листа: фейк не режет ``--since``)."""
+    ``replace`` -- кусок ЗАМЕНЯЕТ лог (окно нового PLAY начинается с чистого листа: фейк не режет ``--since``).
+    ``extra`` -- имена функций, которые вынуть из e2e_voice_test.sh поверх LIB (например ``robot_ros`` и
+    ``step_stt_inject`` для #4951: инъекция живёт в основном скрипте, а ``stt_inject_command`` -- в LIB)."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "robot.log"
@@ -259,7 +262,7 @@ def _run_step(tmp_path, log_text, plays, body, env="", replace=False):
             "ensure_outdir", "emit_step", "mark_fail_kind", "vad_reject_reason", "emit_step_fail_or_vad",
             "check_cycle", "eq_command_wav", "play_eq_wav", "phrase_eq_wav", "step_recover", "step_wake_replay",
             "check_patterns", "check_music_compare", "_stt_step_executed", "step_heard", "step_stt_replay",
-            "step_stt_garbage_retry", "synth_surface_log", "check_eq_vad_budget", "run_step")),
+            "step_stt_garbage_retry", "synth_surface_log", "check_eq_vad_budget", "run_step") + tuple(extra)),
         # синтез: фраза восстановления -- файл с её текстом (по нему видно, ЧТО сыграно)
         'synth_command() { printf "%s" "$1" > "$3"; }',
         env,
@@ -311,7 +314,7 @@ class TestRunStepRecovery:
         # 06.11: recover запрещён -- «Робот!» не говорим, но фраза шага при no_wake звучит ещё до 3 попыток всего.
         assert "RC=1" in out and "PLAY_COUNT=3" in out, (out, err)
         assert "E2E_RECOVER no_wake" not in out and out.count("E2E_RECOVER wake_replay a ") == 2
-        assert "E2E_STEP a FAIL turn_no_wake after_recover_wake_replay wake_attempt=3/3 (no_wake)" in out
+        assert "E2E_STEP a FAIL turn_no_wake after_recover_wake_replay wake_attempt=3/3 inject_failed (no_wake)" in out
         assert took < 90, took
 
     def test_recovery_that_did_not_help_is_fail_not_second_recovery(self, tmp_path):

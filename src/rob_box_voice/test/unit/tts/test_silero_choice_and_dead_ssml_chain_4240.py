@@ -132,6 +132,10 @@ def test_dead_prosody_converters_and_normalizer_are_gone():
 
 
 def test_one_minimax_tts_implementation():
-    """«Не держать две реализации»: обёртка ``rob_box_harness/tts`` удалена, остаётся ``rob_box_llm``."""
-    assert not (_SRC / "rob_box_harness" / "rob_box_harness" / "tts").exists()
-    assert (_SRC / "rob_box_llm" / "rob_box_llm" / "providers" / "minimax_tts.py").is_file()
+    """«Не держать две реализации»: обёртка ``rob_box_harness/tts`` удалена, остаётся ``rob_box_llm``.
+
+    Смотрим в ядро, которое стоит в окружении (пакет пина, #4932), а не в копию чекаута."""
+    import importlib.util
+
+    assert importlib.util.find_spec("rob_box_harness.tts") is None
+    assert importlib.util.find_spec("rob_box_llm.providers.minimax_tts") is not None

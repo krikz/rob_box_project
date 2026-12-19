@@ -1,5 +1,10 @@
 // Оболочка мостика: боковые и задняя стены, потолок, шапка над экраном-стеной.
 //
+// С issue #5663 мостик по умолчанию стоит в открытом пространстве
+// (bridge_backdrop.ts): стены и потолок закрывали карту на большом этаже.
+// Тогда от оболочки остаётся одна подложка HUD-полосы (`enclosure: false`).
+// Комната со стенами включается видом «room» (`?env=room`) — для сравнения.
+//
 // Зачем. Из GLB-окружения (bridge_walls.optimized.glb) на сцене одна-
 // единственная передняя стена — по бокам и сзади оператор видел сетку пола,
 // уходящую в черноту. Мостик должен читаться как кабина: стены с рёбрами,
@@ -69,6 +74,11 @@ export interface HudBezelRect {
 
 export interface BridgeShellOptions {
   hudBezel?: HudBezelRect | null;
+  /**
+   * Стены, потолок и шапка над передней стеной. `false` — открытое
+   * пространство: остаётся только подложка HUD-полосы. По умолчанию `true`.
+   */
+  enclosure?: boolean;
 }
 
 function scaleColor(hex: number, k: number): number {
@@ -149,6 +159,14 @@ function wallBoxes(spec: WallSpec, height: number): ShellBox[] {
  * тест проверяет, что ничто не залезает в рабочий объём оператора.
  */
 export function bridgeShellBoxes(opts: BridgeShellOptions = {}): ShellBox[] {
+  const out: ShellBox[] = [];
+  if (opts.enclosure ?? true) out.push(...enclosureBoxes());
+  out.push(...hudBezelBoxes(opts.hudBezel));
+  return out;
+}
+
+/** Стены, шапка над передней стеной и потолок с балками. */
+function enclosureBoxes(): ShellBox[] {
   const W = SHELL_HALF_W;
   const D = SHELL_HALF_D;
   const H = SHELL_HEIGHT;
@@ -192,9 +210,12 @@ export function bridgeShellBoxes(opts: BridgeShellOptions = {}): ShellBox[] {
   for (const x of [-2.1, 2.1]) {
     out.push({ center: { x, y: H - 0.1, z: 0 }, size: { x: 0.22, y: 0.12, z: 2 * D }, rotY: 0, color: SHELL_COLORS.rib, layer: "solid" });
   }
+  return out;
+}
 
-  // Подложка HUD-полосы: «шапка» пульта над рамкой экрана-стены.
-  const bz = opts.hudBezel;
+/** Подложка HUD-полосы: «шапка» пульта над рамкой экрана-стены. */
+function hudBezelBoxes(bz: HudBezelRect | null | undefined): ShellBox[] {
+  const out: ShellBox[] = [];
   if (bz) {
     // Поля 5 см: низ подложки (≈ 3.05) не заходит на верх рамки экрана (≈ 3.04).
     const pad = 0.05;

@@ -60,7 +60,8 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
         if decision.get("post_id"):
             _action(bot, state_path, decision, runner, out)
     else:
-        runner.submit("reply", cs.reply_to_shifu, bot, state_path, decision["note"], out)
+        # reply_to едет и в разговор: по нему и по словам Шифу ответ и кнопка выбирают черновик (#5251).
+        runner.submit("reply", cs.reply_to_shifu, bot, state_path, decision["note"], out, decision.get("reply_to"))
     return 1
 
 
@@ -86,7 +87,7 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         post_id, _candidates = intent.target(state, note, reply_to)
         replied = reply_to and post_id and reply_to in intent.message_ids((state.get("posts") or {}).get(post_id, {}))
         if not replied:
-            return dict(base, kind="talk")
+            return dict(base, kind="talk", reply_to=reply_to)
         action = intent.ACTION_EDIT
     return _decide_action(state, base, action, reply_to)
 
