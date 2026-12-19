@@ -239,9 +239,13 @@ jobs:
   # (шаг "Wait for msgs image" — опрос registry по matrix.msgs_image, тому же
   # тегу-хэшу), остальные собираются сразу. При вызове из "L: Build All
   # Services" (build_msgs_image=false) образ собирает он, один раз на три Pi.
-  # Условие `!= false`: при workflow_dispatch входа нет (null) — собираем.
+  # Условие сравнивает СТРОКИ: при workflow_dispatch входа нет (null), а `null != false` в выражениях GitHub
+  # ложно — оба приводятся к числу 0. С прежним `inputs.build_msgs_image != false` ручной запуск этого workflow
+  # задачу пропускал, и сервисы 45 минут ждали образ, которого никто не собирал (19.12.2026, прогон 50548577060
+  # из feature/lyrical: `msgs` — skipped, `led-matrix` стоит на «Wait for msgs image»). На develop этого не
+  # видно, пока образ `msgs-<distro>-<хэш>` уже лежит в реестре после «L: Build All Services».
   msgs:
-    if: ${{ inputs.build_msgs_image != false }}
+    if: ${{ format('{0}', inputs.build_msgs_image) != 'false' }}
     uses: ./.github/workflows/L-Build Msgs Image.yml
 
   build:
