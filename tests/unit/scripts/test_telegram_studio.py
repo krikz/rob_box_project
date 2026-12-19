@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,9 @@ sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 import channel_lib as lib  # noqa: E402
 import channel_studio as studio  # noqa: E402
 import studio_state as st  # noqa: E402
+
+
+T0 = datetime(2026, 12, 19, 10, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
@@ -253,6 +257,53 @@ def test_every_video_route_tells_telegram_the_frame_size_and_duration(tmp_path, 
     photo.write_bytes(b"\x89PNG")
     bot.send_media(42, photo)
     assert "width" not in session.calls[-1]["data"]
+
+
+def test_video_receipt_says_how_telegram_took_the_reel():
+    """#6368: расхождение кадра и длительности с файлом должно быть видно в журнале, а не только глазами в чате."""
+    meta = {"width": 1080, "height": 1920, "duration": 22, "supports_streaming": True}
+    assert lib.video_receipt({"width": 1080, "height": 1920, "duration": 22}, meta) == "Telegram принял ролик: 1080×1920, 22 с"
+    assert lib.video_receipt({"width": 1080, "height": 1920, "duration": 23}, meta).startswith("Telegram принял")
+    warning = lib.video_receipt({"width": 320, "height": 320, "duration": 0}, meta)
+    assert warning.startswith("ВНИМАНИЕ") and "320×320, 0 с" in warning and "1080×1920, 22 с" in warning
+    assert lib.video_receipt(None, meta) == "", "не видео или транспорт не вернул объект — сравнивать нечего"
+    assert lib.video_receipt({"width": 320, "height": 320}, {}) == "", "файл не прочитан — предупреждать не о чем"
+
+
+def test_draft_and_publication_log_the_receipt_of_a_video(tmp_path, monkeypatch):
+    video, _cover = _video_with_cover(tmp_path)
+    monkeypatch.setattr(lib, "video_meta", lambda path: {"width": 1080, "height": 1920, "duration": 12, "supports_streaming": True})
+    monkeypatch.setenv("TG_STUDIO_BOT_TOKEN", "123:ABC")
+    # публикация: прямой транспорт отдаёт, как Telegram принял ролик, публикатор пишет это в журнал
+    taken = {"ok": True, "result": {"message_id": 9, "video": {"width": 1080, "height": 1920, "duration": 12}}}
+    result = lib.DirectTransport(session=FakeSession(taken))("sendVideo", {"chat_id": -100}, {"video": video})
+    assert result["video"] == {"width": 1080, "height": 1920, "duration": 12}
+    assert lib.DirectTransport(session=FakeSession({"ok": True, "result": [{"message_id": 1}]}))("sendMediaGroup", {}, [video])["video"] is None
+    import channel_post
+
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    path = queue / "001-reel.md"
+    path.write_text(
+        f"---\nstatus: approved\nmedia: {video}\nnot_before: 2026-12-19T10:00:00Z\n---\n<b>Ролик</b>\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(lib, "validate", lambda post, repo: [])
+    squashed = {"ok": True, "message_id": 31, "message_ids": [31], "description": "", "video": {"width": 320, "height": 320, "duration": 0}}
+    log = []
+    assert channel_post.publish_post(lib.parse_post(path), tmp_path, T0, lambda *_: squashed, False, log.append)
+    assert log[-1].startswith("ВНИМАНИЕ: Telegram показывает ролик как 320×320, 0 с"), log
+    # черновик владельцу
+    session = FakeSession({"ok": True, "result": {"message_id": 3, "video": {"width": 1080, "height": 1920, "duration": 12}}})
+    bot = studio.StudioBot(token="x", session=session)
+    log = []
+    assert studio.send_post(bot, {"id": "s1", "body_html": "<b>Сюжет</b>", "media_path": str(video)}, 42, out=log.append) == 3
+    assert log == ["черновик s1 отправлен (media)", "Telegram принял ролик: 1080×1920, 12 с"]
+    # у фото квитанции нет
+    photo = tmp_path / "pic.png"
+    photo.write_bytes(b"\x89PNG")
+    log = []
+    studio.send_post(bot, {"id": "s2", "body_html": "<b>Фото</b>", "media_path": str(photo)}, 42, out=log.append)
+    assert log == ["черновик s2 отправлен (media)"]
 
 
 def test_studio_draft_video_shows_the_cover(tmp_path):

@@ -19,7 +19,7 @@ from typing import Optional
 
 from rob_box_dialog_host.music_player_state import MUSIC_STATE_TOPIC, parse_music_state
 from .core.playback_tap import DEFAULT_DIR as PLAYBACK_TAP_DIR, NO_TAP, tap_for
-from .core import speech_split
+from .core import capture_close, speech_split
 from .utils.audio_utils import find_respeaker_device, list_audio_devices, calculate_rms, calculate_db
 from .utils.respeaker_interface import ReSpeakerInterface
 from .utils.stderr_silence import ignore_stderr
@@ -387,7 +387,11 @@ class AudioNode(Node):
             return
 
         # Перечисление устройств PortAudio делает в момент инициализации,
-        # поэтому на каждую попытку нужен свежий инстанс.
+        # поэтому на каждую попытку нужен свежий инстанс. Это работает,
+        # только пока PyAudio - единственный пользователь PortAudio в
+        # процессе: инициализации считаются, и список пересобирается, когда
+        # счётчик дошёл до нуля. sounddevice в этом процессе (он держит
+        # PortAudio с импорта до выхода) замораживал список навсегда (#6402).
         if self.pyaudio_instance is not None:
             try:
                 self.pyaudio_instance.terminate()
@@ -586,15 +590,10 @@ class AudioNode(Node):
         """
         self._audio_stall_reopen_count += 1
         self.is_running = False
-        try:
-            if self.stream is not None:
-                self.stream.stop_stream()
-                self.stream.close()
-        except Exception as exc:  # noqa: BLE001 — переоткрытие не должно падать
-            self.get_logger().warning(
-                f'⚠️ [issue 2701] Не удалось корректно закрыть зависший '
-                f'поток: {exc!r}'
-            )
+        # Мёртвое устройство из stop_stream() может не вернуть управление:
+        # закрываем с ограничением по времени, иначе узел выходит и его
+        # поднимает launch (#6412).
+        capture_close.close_or_exit(self.stream, self.get_logger())
         self.stream = None
         # Индекс мог устареть (ReSpeaker отвалился и переехал на другой
         # индекс при повторном перечислении PortAudio, ту же логику

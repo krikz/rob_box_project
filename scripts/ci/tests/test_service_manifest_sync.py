@@ -215,7 +215,11 @@ def test_msgs_image_is_built_once_and_blocks_only_its_consumers():
             assert "build-msgs-image" not in needs, (name, needs)
     data = _wf()
     assert data["jobs"]["msgs"]["uses"] == msgs_wf
-    assert "inputs.build_msgs_image != false" in data["jobs"]["msgs"]["if"]
+    # Сравнение строк, а не `inputs.build_msgs_image != false`: при workflow_dispatch входа нет (null), и GitHub
+    # приводит обе стороны к числу 0 — `null != false` ложно, задача пропускалась (прогон 50548577060, 19.12.2026).
+    condition = data["jobs"]["msgs"]["if"]
+    assert "format('{0}', inputs.build_msgs_image) != 'false'" in condition, condition
+    assert "inputs.build_msgs_image != false" not in condition, condition
     for name, job in _build_jobs(data).items():
         names = [st.get("name", "") for st in job["steps"]]
         wait = job["steps"][names.index("Wait for msgs image")]

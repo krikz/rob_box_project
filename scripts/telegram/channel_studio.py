@@ -1325,6 +1325,10 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
     post["message_kind"] = kind
     post["active_at"] = time.time()  # «черновик трогали»: studio_intent.target выбирает свежий
     out(f"черновик {post_id} отправлен ({kind})")
+    if path is not None and Path(path).suffix.lower() in lib.VIDEO_EXT:
+        receipt = lib.video_receipt((result.get("result") or {}).get("video"), lib.video_meta(Path(path)))
+        if receipt:
+            out(receipt)
     return message_id or 1
 
 
@@ -1444,6 +1448,15 @@ POST_FIELDS = (
 )
 
 
+def say(bot: StudioBot, text: str, chat_id: int = SHIFU_CHAT_ID) -> bool:
+    """Служебное сообщение Шифу без кнопок и разметки (сбой слота): True — Telegram подтвердил."""
+    text = (text or "").strip()
+    if not text:
+        return False
+    result = bot.send_message(chat_id, text[:4000], parse_mode=None)
+    return bool(result.get("ok"))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--state", type=Path, default=STATE_PATH, help="файл состояния студии (state.json)")
@@ -1459,6 +1472,10 @@ def main() -> int:
     p_watch.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
 
     sub.add_parser("state", help="показать состояние студии")
+
+    p_say = sub.add_parser("say", help="короткое сообщение Шифу без кнопок: сбой слота и другое служебное")
+    p_say.add_argument("text")
+    p_say.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
 
     p_ideas = sub.add_parser("ideas", help="прислать Шифу список идей с кнопками")
     p_ideas.add_argument("file", type=Path, help="JSON со списком идей")
@@ -1485,6 +1502,8 @@ def main() -> int:
 
     bot = StudioBot(args.token)
 
+    if args.cmd == "say":
+        return 0 if say(bot, args.text) else 1
     if args.cmd == "poll":
         # Разовый проход (ручная проверка). Постоянный опрос — `watch` под systemd.
         return 0 if poll_once(bot, state_path, timeout=args.timeout) >= 0 else 1

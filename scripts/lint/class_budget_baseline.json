@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-12-17",
-  "base_sha": "b11155e3bf2433335c1d5046ed62d7a006614f1a",
+  "created": "2026-12-20",
+  "base_sha": "04d86808bcfc5ac91098dea80c018d7b626f27da",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -60,7 +60,7 @@
       "methods": 31
     },
     "src/rob_box_voice/rob_box_voice/audio_node.py:AudioNode": {
-      "wmc": 124,
+      "wmc": 122,
       "methods": 24
     },
     "src/rob_box_voice/rob_box_voice/speaker_id_node.py:SpeakerIdNode": {

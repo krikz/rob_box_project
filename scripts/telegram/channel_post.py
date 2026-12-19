@@ -72,6 +72,11 @@ def publish_post(post: lib.Post, repo_root: Path, now: datetime, transport, dry_
     lib.set_front_matter(post.path, **updates)
     shown = f"{ids[0]} + {ids[1:]}" if len(ids) > 1 else str(ids[0])
     out(f"Опубликовано, message_id={shown}; {post.name} помечен posted (закоммить правку)")
+    video = media.get("video") if isinstance(media, dict) else media
+    if method == "sendVideo" and video is not None:
+        receipt = lib.video_receipt(result.get("video"), lib.video_meta(Path(video)))
+        if receipt:
+            out(receipt)
     return True
 
 

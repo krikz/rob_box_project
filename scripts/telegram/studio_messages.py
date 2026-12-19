@@ -3,7 +3,8 @@
 Маршрут решает код (ADR-0148), по порядку:
   1. не из чата Шифу — не наше: только сдвигаем смещение;
   1а. материал для другого канала (примета канала в подписи или в недавнем тексте, studio_channels) →
-      в медиатеку этого канала; в черновики и ящик РОББОКСа он не попадает (#6374);
+      в медиатеку этого канала; в черновики и ящик РОББОКСа он не попадает (#6374); просьба или вопрос
+      про другой канал и ответ на черновик его выпуска → запись в его requests.jsonl и честный ответ;
   2. файл (фото, видео, GIF, документ; подпись — в ``caption``) → studio_inbox.attach_job в черновик;
   3. стикер, голосовое и прочее, что студия не принимает → «такое пока не умею», с перечнем, что умею;
   4. текст (или подпись) с просьбой о действии (studio_intent.classify) → работа над черновиком
@@ -16,6 +17,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -64,12 +66,17 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
             )
     elif kind == "channel_target":
         runner.submit("reply", cs._say, bot, decision["answer"])
+    elif kind == "channel_request":
+        runner.submit(
+            "reply", channels.request_job, bot, cs.SHIFU_CHAT_ID, decision["channel"], decision["note"],
+            decision["message_id"], out,
+        )  # fmt: skip
     elif kind == "channel_upload":
         key = f"channel-upload:{decision['message_id']}"
         if runner.claim(key):
             runner.submit(
                 key, channels.job, bot, state_path, cs.SHIFU_CHAT_ID, decision["channel"], decision["media"],
-                decision["caption"], decision["message_id"], out,
+                decision["caption"], decision["message_id"], out, decision.get("remark", ""),
             )  # fmt: skip
     elif kind == "action":
         _action(bot, state_path, decision, runner, out)
@@ -100,7 +107,11 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         if not media or not intake.extension(media):
             return {"kind": "unsupported", "answer": intake.HOW}
         return {"kind": "library_upload", "media": media, "caption": caption, "message_id": message.get("message_id")}
-    other = channels.decide(state, message, media)
+    try:
+        other = channels.decide(state, message, media)
+    except Exception as exc:  # noqa: BLE001 — сбой маршрута другого канала не оставляет сообщение без ответа
+        print(f"[studio-channels] маршрут не разобран, иду обычным путём: {type(exc).__name__}: {exc}", file=sys.stderr)
+        other = None
     if other is not None:
         # материал другого канала: в историю разговора о черновиках РОББОКСа не пишем и к ним не примеряем
         return other

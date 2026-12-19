@@ -1,16 +1,16 @@
 """
 Audio utilities для работы с PyAudio и аудио данными
+
+``sounddevice`` на уровне модуля здесь не импортируется (#6402). Он при импорте инициализирует PortAudio и держит его
+до выхода процесса, а PortAudio считает инициализации и перечисляет устройства один раз, пока счётчик не дойдёт до
+нуля. Этот модуль импортирует ``audio_node``: с ``sounddevice`` в процессе захвата его повторы «новый ``PyAudio()`` —
+новый список устройств» ничего не пересчитывали, и микрофон, не попавший в список в момент импорта (перезагрузка
+SoundPi 19.12.2026), узел не находил до перезапуска контейнера.
 """
 
 import pyaudio
 import numpy as np
 from typing import Optional, List, Tuple
-
-try:
-    import sounddevice as sd
-    SOUNDDEVICE_AVAILABLE = True
-except ImportError:
-    SOUNDDEVICE_AVAILABLE = False
 
 
 def find_respeaker_device(p: pyaudio.PyAudio) -> Optional[int]:
@@ -46,7 +46,9 @@ def find_respeaker_device_sounddevice() -> Optional[int]:
     Returns:
         Device index или None если не найден
     """
-    if not SOUNDDEVICE_AVAILABLE:
+    try:
+        import sounddevice as sd  # noqa: PLC0415 - не на уровне модуля, см. шапку (#6402)
+    except ImportError:
         return None
 
     devices = sd.query_devices()

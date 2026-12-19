@@ -122,6 +122,9 @@ FORBIDDEN_INTERNAL = [
         "версия пакета",
     ),
     (re.compile(r"\bпин\w*\s+(?:ядра|версии)\b", re.IGNORECASE), "пин версии"),
+    # Разбор 19.12: писатель дайджеста выдал «лиidar» — слово из двух алфавитов прошло все проверки (feed-studio#13).
+    # Ловится и латинская буква-двойник в русском слове («Pобот»); дефис делит слово: «Quest-шлем» — норма.
+    (re.compile(r"\b(?=\w*[А-Яа-яЁё])(?=\w*[A-Za-z])\w+"), "слово из двух алфавитов"),
 ]
 # Что не попадает в текст поста: приватность и внутренняя кухня. Студия и публикатор проверяют одно и то же.
 POST_FORBIDDEN = FORBIDDEN + FORBIDDEN_INTERNAL
@@ -445,6 +448,24 @@ def video_meta(video: Path) -> dict:
     return {"width": width, "height": height, "duration": max(1, round(duration)), "supports_streaming": True}
 
 
+def video_receipt(shown: Optional[dict], expected: dict) -> str:
+    """Как Telegram принял ролик, одной строкой для журнала; пусто — сравнивать нечего.
+
+    `shown` — объект `video` из ответа Telegram, `expected` — `video_meta` файла. #6368: ролик без размеров пришёл
+    как 320×320 и «0:00», а узнали об этом только глазами. Теперь расхождение видно в журнале крона и сторожа.
+    """
+    if not isinstance(shown, dict) or not expected:
+        return ""
+    got = (int(shown.get("width") or 0), int(shown.get("height") or 0), int(shown.get("duration") or 0))
+    want = (expected["width"], expected["height"], expected["duration"])
+    if got[:2] == want[:2] and abs(got[2] - want[2]) <= 1:
+        return f"Telegram принял ролик: {got[0]}×{got[1]}, {got[2]} с"
+    return (
+        f"ВНИМАНИЕ: Telegram показывает ролик как {got[0]}×{got[1]}, {got[2]} с, "
+        f"а файл — {want[0]}×{want[1]}, {want[2]} с (#6368)"
+    )
+
+
 def resolve_media(repo_root: Path, media: str) -> Path:
     """Найти файл материала: сначала в клоне, потом в worktree на develop.
 
@@ -628,6 +649,8 @@ class DirectTransport:
             "message_id": ids[0] if ids else None,
             "message_ids": ids,
             "description": payload.get("description", ""),
+            # как Telegram принял ролик: размеры и длительность для сверки с файлом (video_receipt, #6368)
+            "video": result.get("video") if isinstance(result, dict) else None,
         }
 
     def __call__(self, method: str, params: dict, media: object = None) -> dict:
