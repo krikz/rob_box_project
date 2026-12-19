@@ -273,7 +273,8 @@ def test_map_message_becomes_a_grid(tools):
 
 
 @pytest.mark.unit
-def test_catalog_shape_and_hidden_until_the_core_knows_it(tools):
+def test_catalog_shape_and_open_with_the_core(tools):
+    """Ядро знает тул с 0.7.169 (класс, владелец, фразы, срез экскурсии и хода остановки) - тул открыт личности."""
     tool = _tool(tools, None, None)
-    assert tool.name == "face_group" and tool.llm_visible is False and tool.slice == "personality"
+    assert tool.name == "face_group" and tool.llm_visible is True and tool.slice == "personality"
     assert [p.name for p in tool.parameters] == ["expected", "turn"]

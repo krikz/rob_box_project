@@ -857,9 +857,9 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
     )},
     # долгие операции навигационного стека (Nav2/картирование): тот же дедлайн 120 с и непрерываемость
     **{t: "action.motion" for t in (
-        "approach_person", "continue_mapping", "find_person", "finish_mapping", "follow_object", "follow_person",
-        "load_map", "move_direction", "navigate_to_coordinates", "navigate_to_waypoint", "optimize_map",
-        "start_mapping", "stop_navigation",
+        "approach_person", "continue_mapping", "face_group", "find_person", "finish_mapping", "follow_object",
+        "follow_person", "load_map", "move_direction", "navigate_to_coordinates", "navigate_to_waypoint",
+        "optimize_map", "start_mapping", "stop_navigation",
     )},
     "register_speaker": "action.identity",
     "say": "action.speak_aloud",
@@ -1165,12 +1165,22 @@ MOVE_DIRECTION_TOOL = "move_direction"
 #: «подъедь к Маше и скажи привет» - вереница, слова звучат по приезде. Итог - в ходе: подъезд - метры, тул укладывается
 #: в срок класса движения (не :data:`LATE_SPOKEN_TOOLS`).
 APPROACH_TOOL = "approach_person"
+#: Повернуться на месте к людям рядом (rob_box_project#6270, гид; тул vector, #6282): робот находит людей лидаром и
+#: разворачивается к середине группы (``expected`` - к стольким ближайшим), никого не видно - на 180°
+#: (``source=default``); ``turn=false`` - только посчитать (``people``). Движение базы по слову человека и шаг вереницы
+#: с поручением по приезде (:data:`CHAIN_TRIP_TOOLS`): «повернись к гостям и расскажи…». В срез встаёт по словам
+#: экскурсии (:data:`TOUR_STEMS`, ``tools_view.group_named``) и в ходе остановки (:data:`STOP_MOTION_TOOLS`).
+FACE_GROUP_TOOL = "face_group"
+#: Слова экскурсии и встречи гостей: с глаголом движения срез ставит разворот к людям рядом (:data:`FACE_GROUP_TOOL`).
+TOUR_STEMS: Tuple[str, ...] = ("гост", "экскурс", "групп", "гид")
+#: Повороты на месте: шаг вереницы без своего места - его место у поездки перед ним (``turn.stop_place``).
+TURN_IN_PLACE_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, FACE_GROUP_TOOL)
 #: Слежение за человеком (:data:`FOLLOW_TOOL`, rob_box_project#6036): «за мной», «иди за мной», «следуй за Машей» - тоже
 #: езда по слову человека, но не поездка к цели (:data:`CHAIN_TRIP_TOOLS`): приезда нет, слов и поручения по приезде
 #: у него не бывает. Слежение за предметом (:data:`FOLLOW_OBJECT_TOOL`, rob_box_project#6074) - так же. Поиск человека
 #: (:data:`FIND_TOOL`, rob_box_project#6151) - поездка к цели, как подъезд: кончается подъездом к найденному.
 MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL,
-                                 *FOLLOW_TOOLS, FIND_TOOL)
+                                 *FOLLOW_TOOLS, FIND_TOOL, FACE_GROUP_TOOL)
 #: Поездка к цели, которой человек не просил глаголом движения (стенд HIL 17.12.2026 18:25Z: «из санузла сигаретами
 #: тянет — разберись и доложи начальнику» - план модели «загляну в санузел, потом доложу» был верный, а тулов езды в
 #: срезе не было; слово владельца в ТГ 18:51Z: «думаю да, но лучше в таком случае он переспросит и ждёт
@@ -2386,6 +2396,11 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # поворот на месте (rob_box_project#6137): «Повернулся.» по данным исхода (``kind=turn``, тул #6138), а не
     # «Приехал.» класса; езда вперёд-назад и отказы - ключи класса, как раньше
     MOVE_DIRECTION_TOOL: MappingProxyType({"done": ByData(("kind",), {("turn",): "motion.turned"})}),
+    # разворот к людям рядом (rob_box_project#6270): «Повернулся к вам.» / «Развернулся: людей рядом не вижу.» по
+    # источнику направления; без поворота (``turn=false``) - счёт: «Рядом вижу людей: 2.»
+    FACE_GROUP_TOOL: MappingProxyType({"done": ByData(("kind", "source"), {
+        ("turn", "lidar"): "face_group.turned", ("turn", "default"): "face_group.turned_blind",
+    }, "face_group.counted")}),
     "memory_save": MappingProxyType({"done": "memory.saved"}),
     # имя лицу (#4469): «Готово: лицо fff371fe теперь Кирилл.» - шаблон по данным владельца лиц (``id``, ``stored_name`` -
     # имя, прочитанное из базы после записи, ``previous_name``), а не слова модели
@@ -4761,6 +4776,8 @@ CHAIN_TOOL_NOUNS: Mapping[str, str] = MappingProxyType({
     "play_sound": "звук",
     # подъезд без имени («подъедь ко мне») - к человеку, а не «поездка»
     APPROACH_TOOL: "человек",
+    # разворот к людям рядом (rob_box_project#6270) - не «поездка»
+    FACE_GROUP_TOOL: "разворот к людям",
     # факт длиннее CHAIN_LABEL_MAX_CHARS - «факт», а не «настройка»: стенд 18.12.2026 07:28:21Z - «Не запомнил:
     # настройка. Не подъехал: Пётр Сергеевич. Голос знакомый, но не уверен чей — запоминать не буду.»
     MEMORY_SAVE_TOOL: "факт",
@@ -4870,7 +4887,7 @@ STOP_WATCH_TOOLS: Tuple[str, ...] = (OBSERVE_TOOL,)
 #: (:data:`VIOLATION_STOP_TRIP`): вереница хода остановки жила бы после его закрытия, и маршрут поехал бы к следующей
 #: точке параллельно подъезду. Исход подъезда идёт модели следующей итерацией хода (``stop_move``), а не фразой кода:
 #: слова человеку она говорит, зная, подъехал ли робот и к кому.
-STOP_MOTION_TOOLS: Tuple[str, ...] = (APPROACH_TOOL,)
+STOP_MOTION_TOOLS: Tuple[str, ...] = (APPROACH_TOOL, FACE_GROUP_TOOL)
 #: Нарушение: поручение по приезде стоит не у поездки к цели, длиннее :data:`STOP_BRIEF_MAX_CHARS` или в команде, что
 #: вереницей не идёт (рядом запрос данных, вопрос тула): исполнить его некому - оно пропало бы молча.
 VIOLATION_STOP_BRIEF = "stop_brief_alone"
@@ -5837,14 +5854,16 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " drives only after «да»; do not tell what you have not seen there."),
     PromptRule("tour", (AGENTS[0],),
                "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих») →"
-               " ONE command, a route of at most 8 actions. First meet them: they are not in view at the start → a turn"
-               " step `move_direction` «направо» with `angle` 180, then `approach_person` with a `then` note: greet"
-               " them, say who you are, ask them to follow you. Then for each place: the trip there, followed by a turn"
-               " step `move_direction` «направо» `angle` 180 that has the `then` note — after it you face the group:"
-               " look (`get_perception_context`) and count the people against how many you lead; all are here → tell"
-               " about the place briefly; fewer → call them and wait with the observation tool («подошли ли все?»),"
-               " then tell. Never say in ready words that everyone is here: you have not looked. End with the trip back"
-               " and, after a turn, a goodbye. Meeting, two places and the way back fit into the 8 actions."),
+               " ONE command, a route of at most 8 actions. To face the group use the turn-to-people tool when you have"
+               " it (it finds the people around by lidar and turns to them; give it how many you lead), else a turn"
+               " step `move_direction` «направо» with `angle` 180. First meet them: face them, then `approach_person`"
+               " with a `then` note: greet them, say who you are, ask them to follow you. Then for each place: the trip"
+               " there with a `then` note that starts with facing the group — in that turn do it as the only action"
+               " (without the turn-to-people tool put the turn step after the trip and give the note to it); then look"
+               " (`get_perception_context`) and count the people against how many you lead; all are here → tell about"
+               " the place briefly; fewer → call them and wait with the observation tool («подошли ли все?»), then"
+               " tell. Never say in ready words that everyone is here: you have not looked. End with the trip back and"
+               " a goodbye to the group."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"
