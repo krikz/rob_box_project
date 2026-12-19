@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
@@ -94,6 +94,22 @@ def scan_points_in_map(scan: ap.Scan, laser_in_base: Any, robot: fg.Vec2, yaw: f
     return points
 
 
+class _Look(NamedTuple):
+    """Что увидел лидар: поворот к людям (рад, ``None`` - людей не видно), данные исхода, счёт словами."""
+
+    relative: Optional[float]
+    data: Dict[str, Any]
+    words: str
+
+
+def _options(expected: Any, turn: Any) -> Tuple[bool, Optional[int]]:
+    """Аргументы модели: поворачиваться ли (всё, кроме явного «нет») и сколько людей ждём (целое больше нуля)."""
+    turning = turn is not False and str(turn).lower() not in ("false", "0", "нет")
+    number = isinstance(expected, (int, float)) and not isinstance(expected, bool)
+    wanted = int(expected) if number and expected > 0 else None
+    return turning, wanted
+
+
 class FaceGroupTool(MoveDirectionTool, MCPTool):
     """Повернуться на месте к людям рядом (к группе гостей) или посчитать их, не поворачиваясь.
 
@@ -157,8 +173,7 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
         return ToolExecutionType.LONG
 
     def execute(self, expected: Optional[int] = None, turn: Any = True) -> MCPToolResult:
-        turning = turn is not False and str(turn).lower() not in ("false", "0", "нет")
-        wanted = int(expected) if isinstance(expected, (int, float)) and expected and expected > 0 else None
+        turning, wanted = _options(expected, turn)
         if turning:
             refusal = _lock_refusal(self, "Поворот к людям не начат")
             if refusal is not None:
@@ -166,11 +181,16 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
         pose = self._pose_source()
         if not pose.ok:
             return _pose_failure(pose, "Не повернулся: не знаю, где стою на карте")
-        robot, yaw = (pose.x, pose.y), pose.theta or 0.0
+        look = self._look((pose.x, pose.y), pose.theta or 0.0, wanted)
+        if not turning:
+            return MCPToolResult(success=True, message=f"Рядом {look.words}", data=look.data)
+        return self._turn(look)
+
+    def _look(self, robot: fg.Vec2, yaw: float, wanted: Optional[int]) -> "_Look":
+        """Люди вокруг, куда к ним повернуться (``None`` - не видно) и данные исхода."""
         found = self._people(robot, yaw)
         seen = found or []
         relative = fg.facing(seen, yaw, wanted)
-        words = self._count_words(len(seen), wanted)
         data: Dict[str, Any] = {
             PEOPLE_FIELD: len(seen),
             "expected": wanted,
@@ -179,23 +199,27 @@ class FaceGroupTool(MoveDirectionTool, MCPTool):
             "people_deg": [round(math.degrees(fg.wrap(person.bearing - yaw))) for person in seen],
             "people_m": [round(person.distance, 2) for person in seen],
         }
-        if not turning:
-            return MCPToolResult(success=True, message=f"Рядом {words}", data=data)
-        if relative is None:
-            relative = math.pi
+        return _Look(relative, data, self._count_words(len(seen), wanted))
+
+    def _turn(self, look: "_Look") -> MCPToolResult:
+        """Повернуться к людям действием ``spin``; не видно - на 180°, уже смотрим - на месте."""
+        relative = math.pi if look.relative is None else look.relative
+        data = {**look.data, MOVE_KIND_FIELD: MOVE_KIND_TURN}
         if abs(relative) < FACING_TOLERANCE_RAD:
-            data.update({"turned_deg": 0, MOVE_KIND_FIELD: MOVE_KIND_TURN})
-            return MCPToolResult(success=True, message=f"Уже смотрю на людей: {words}", data=data)
+            data["turned_deg"] = 0
+            return MCPToolResult(success=True, message=f"Уже смотрю на людей: {look.words}", data=data)
         self._clear_navigation("к людям")
         result = self.behaviors.spin(relative)
         turned = round(math.degrees(relative))
-        result.data = {**(result.data or {}), **data, "turned_deg": turned, MOVE_KIND_FIELD: MOVE_KIND_TURN}
+        result.data = {**(result.data or {}), **data, "turned_deg": turned}
         if result.success:
             side = "налево" if relative > 0 else "направо"
-            if data[SOURCE_FIELD] == SOURCE_LIDAR:
-                result.message = f"Повернулся к людям {side} на {abs(turned)}°: {words}"
-            else:
-                result.message = "Развернулся: людей рядом лидар не видит"
+            lidar = look.relative is not None
+            result.message = (
+                f"Повернулся к людям {side} на {abs(turned)}°: {look.words}"
+                if lidar
+                else "Развернулся: людей рядом лидар не видит"
+            )
             self.log_info(f"#6270 face_group: {result.message}")
         return result
 
