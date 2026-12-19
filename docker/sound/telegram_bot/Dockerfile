@@ -66,13 +66,19 @@ RUN rm -f /etc/apt/apt.conf.d/02proxy
 # закончился баланс, голосовые в Telegram молчали вместо деградации).
 # Тот же контракт, что у stt_node.py в rob_box_voice: Yandex — primary,
 # Vosk — fallback без сети/квоты.
-RUN pip3 install --break-system-packages --no-cache-dir \
-    python-telegram-bot[job-queue]==21.* \
-    aiohttp>=3.9 \
-    Pillow>=10.0 \
-    numpy>=1.24 \
-    prometheus_client>=0.20.0 \
-    vosk>=0.3.45 \
+# Lyrical (#6302): пакеты идут в окружение базы (/opt/robbox-venv, docker/base/Dockerfile.ros2-zenoh). Флаг
+# --break-system-packages убран: без окружения установка должна упасть на PEP 668, а не писать в систему.
+# Требования - в кавычках: без них оболочка читала `>=3.9` как перенаправление вывода. Версии не действовали,
+# а в корне образа оставались файлы `=3.9`, `=10.0`, `=1.24`, `=0.20.0`, `=0.3.45` (в боевом образе Humble
+# лежат до сих пор, numpy там 1.21.5 при заявленном >=1.24). На Lyrical рамки выполняются сами: numpy 2.3.5
+# системный, остальное pip берёт свежим.
+RUN pip3 install --no-cache-dir \
+    "python-telegram-bot[job-queue]==21.*" \
+    "aiohttp>=3.9" \
+    "Pillow>=10.0" \
+    "numpy>=1.24" \
+    "prometheus_client>=0.20.0" \
+    "vosk>=0.3.45" \
     && pip3 cache purge
 
 # ============================================================================
@@ -154,10 +160,14 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 
 # Собираем ROS-хост и пакет, без которого нода не импортируется.
 # Ядро уже в site-packages и в --packages-select не входит.
+# Lyrical (#6302): узел обязан получить шебанг окружения базы (его даёт обёртка colcon из PATH), иначе
+# python-telegram-bot, vosk и ядро диалога ему не видны - проверяем сразу после сборки.
 WORKDIR /ws
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     colcon build --packages-select rob_box_supervisor rob_box_telegram && \
-    rm -rf /ws/log
+    rm -rf /ws/log && \
+    { head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
+        || { echo "telegram_node: шебанг $(head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; }
 
 WORKDIR /ws

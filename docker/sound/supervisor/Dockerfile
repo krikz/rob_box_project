@@ -81,12 +81,19 @@ RUN chmod +x /scripts/start_supervisor.sh
 # Шаг 5: пересборка ТОЛЬКО rob_box_supervisor (pytorch, rosidl
 # и т.п. уже из base image). rob_box_core и rob_box_supervisor_msgs
 # приходят согласованно из voice-assistant (issue #2279).
+# Lyrical (#6302): colcon в PATH - обёртка из окружения базы /opt/robbox-venv,
+# узлы получают его шебанг и видят пакеты pip (openai, ядро диалога).
+# Шебанг проверяем сразу после сборки.
 # ============================================================
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     colcon build \
         --packages-select rob_box_supervisor \
-        --cmake-args -DCMAKE_BUILD_TYPE=Release
+        --cmake-args -DCMAKE_BUILD_TYPE=Release && \
+    for node in supervisor_node avatar_arbiter; do \
+        head -n 1 "/ws/install/rob_box_supervisor/lib/rob_box_supervisor/${node}" | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
+            || { echo "${node}: шебанг $(head -n 1 "/ws/install/rob_box_supervisor/lib/rob_box_supervisor/${node}"), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; \
+    done
 
 # ============================================================
 # Метаданные + ENV

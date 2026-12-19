@@ -15,7 +15,7 @@ ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:rtabmap
 # consumers (voice-assistant) переиспользуют. Bump при изменении apt-слоя —
 # voice-assistant наследует через BASE_IMAGE=$LOCAL_PREFIX:voice-base-$ROS-$TAG
 # (см. .github/workflows/L-Build Pi Services.yml build-voice-assistant).
-ARG BUILD_VERSION=2026-09-14-2378-httpx-aiohttp
+ARG BUILD_VERSION=2026-12-19-6302-lyrical-py314
 
 FROM ${BASE_IMAGE}
 
@@ -95,6 +95,11 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     # через || true; после удаления rosdep install — он просто не вызывается.
     python3-httpx \
     python3-aiohttp \
+    # Lyrical (#6302): numpy и scipy - из apt, а не из pip. У пинов Humble (numpy 2.2.6, scipy 1.15.3) колёс cp314
+    # нет, а в Ubuntu 26.04 пара уже согласована: python3-numpy 2.3.5 + python3-scipy 1.16.3, и против этого
+    # numpy собраны пакеты ROS. Сторож пары - после установки requirements.txt ниже.
+    python3-numpy \
+    python3-scipy \
     && apt-get install -y --reinstall \
     ros-${ROS_DISTRO}-builtin-interfaces \
     ros-${ROS_DISTRO}-rcutils \
@@ -108,34 +113,85 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
 # ============================================================================
-# Python базовые инструменты (отдельный слой, не зависит от requirements.txt)
+# PortAudio без PulseAudio (Lyrical, #6302)
 # ============================================================================
-RUN pip3 install --break-system-packages --no-cache-dir --retries 5 --timeout 120 --upgrade pip "setuptools>=59.6.0,<68" wheel
+# libportaudio2 в Ubuntu 26.04 (19.7.0+git20260206) собран с PulseAudio. Сервера PulseAudio в контейнере голоса
+# нет - звук идёт через ALSA/dmix, - и Pa_Initialize() падает целиком: `-9999 Unanticipated host error`,
+# `PulseAudio_Initialize: Can't connect to server`. Вместе с ним падают `import sounddevice` (sound_node,
+# tts_node, проигрыватель) и pyaudio.PyAudio() (audio_node, микрофон): ни звука, ни слуха. В Ubuntu 22.04
+# (PortAudio 19.6) интерфейса PulseAudio не было вовсе.
+# Собираем ту же ревизию, что упакована в Ubuntu, но без PulseAudio, в /usr/local: ldconfig отдаёт /usr/local/lib
+# раньше системного каталога, поэтому sounddevice и pyaudio берут её. Звуковой путь остаётся как на Humble:
+# ALSA, JACK, OSS; демонов в контейнере не прибавляется. Пакеты apt portaudio19-dev и libportaudio2 выше
+# остаются ради заголовков ALSA/JACK для этой сборки. Проба 19.12.2026 (amd64): сборка 4 с, Pa_Initialize rc=0.
+# Сторож после установки requirements.txt ниже роняет сборку, если PortAudio не поднимается.
+ARG PORTAUDIO_SHA=e1b70d33aee67206aa2ab02883c2c3f130b1c29e
+RUN git clone --filter=blob:none https://github.com/PortAudio/portaudio.git /tmp/portaudio && \
+    cd /tmp/portaudio && \
+    git checkout --quiet "${PORTAUDIO_SHA}" && \
+    test "$(git rev-parse HEAD)" = "${PORTAUDIO_SHA}" && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DPA_BUILD_SHARED_LIBS=ON -DPA_USE_PULSEAUDIO=OFF -DPA_USE_SNDIO=OFF && \
+    cmake --build build -j"$(nproc)" && \
+    cmake --install build && \
+    ldconfig && \
+    cd / && rm -rf /tmp/portaudio && \
+    ! ldd /usr/local/lib/libportaudio.so.2 | grep -E 'pulse|sndio'
+
+# ============================================================================
+# Python: окружение базы вместо системного pip (Lyrical, #6302)
+# ============================================================================
+# На Humble здесь стояло `pip3 install --upgrade pip "setuptools>=59.6.0,<68" wheel`. На Ubuntu 26.04 это первый
+# отказ сборки: pip, setuptools и wheel поставлены Debian без RECORD, и pip не может их заменить
+# (`uninstall-no-record-file: Cannot uninstall wheel 0.46.3`). Менять их и незачем: setuptools 78 и wheel 0.46 из
+# apt - те, с которыми собран colcon Lyrical, а рамка setuptools<68 и на Humble давно не действовала (в боевом
+# образе dev-e7b6db2 стоит 84.2.1).
+# Пакеты pip идут в окружение базы (docker/base/Dockerfile.rtabmap, /opt/robbox-venv): оно видит модули Debian и
+# пакеты ROS, но системного не удаляет. colcon в PATH - обёртка из того же окружения: узлы получают его шебанг и
+# видят пакеты pip. Здесь только проверка, что база окружение дала. Без него `pip3 install` ниже упёрся бы в
+# PEP 668, а узлы собрались бы под /usr/bin/python3 - без torch, vosk и ядра диалога.
+RUN test "$(python3 -c 'import sys; print(sys.prefix)')" = "${VIRTUAL_ENV:?база без окружения pip}" && \
+    test "$(command -v pip3)" = "${VIRTUAL_ENV}/bin/pip3" && \
+    test "$(command -v colcon)" = "${VIRTUAL_ENV}/bin/colcon" && \
+    python3 -c "import pip, setuptools, wheel; print('pip', pip.__version__, 'setuptools', setuptools.__version__, 'wheel', wheel.__version__)"
 
 # ============================================================================
 # Python зависимости
 # ============================================================================
 COPY requirements.txt /tmp/requirements.txt
 
+# Сторожа после установки:
+#   - numpy и scipy - пара из apt (/usr/lib/python3/dist-packages). Если зависимость притащит свой numpy в
+#     окружение, сборка упадёт здесь, а не Silero на роботе;
+#   - PortAudio поднимается без сервера PulseAudio (см. блок про PortAudio выше): модуль sounddevice зовёт
+#     Pa_Initialize() на импорте, pyaudio - в PyAudio(). Звуковых устройств при сборке нет, это не мешает;
+#     жалобы ALSA и JACK на их отсутствие (сотня строк) показываем только при отказе.
 RUN --mount=type=cache,target=/root/.cache,sharing=locked \
-    pip3 install --break-system-packages --retries 5 --timeout 120 -r /tmp/requirements.txt && \
-    python3 -c "import numpy, scipy.signal; print('numpy', numpy.__version__, 'scipy', scipy.__version__)" && \
+    pip3 install --retries 5 --timeout 120 -r /tmp/requirements.txt && \
+    python3 -c "import numpy, scipy, scipy.signal; apt = '/usr/lib/python3/dist-packages/'; assert numpy.__file__.startswith(apt) and scipy.__file__.startswith(apt), (numpy.__file__, scipy.__file__); print('numpy', numpy.__version__, 'scipy', scipy.__version__, '- пара из apt')" && \
+    { python3 -c "import sounddevice, pyaudio; pyaudio.PyAudio().terminate(); print('PortAudio поднимается:', sounddevice.get_portaudio_version()[1])" 2>/tmp/portaudio_probe.err || { cat /tmp/portaudio_probe.err >&2; exit 1; }; } && \
+    rm -f /tmp/portaudio_probe.err && \
     rm /tmp/requirements.txt
 
 # ============================================================================
 # ReSpeaker драйверы (usb_4_mic_array и pixel_ring)
 # ============================================================================
+# pixel_ring (Lyrical, #6302): `python3 setup.py install` с setuptools из Ubuntu 26.04 падает
+# (`AttributeError: install_layout`), ставим pip'ом. Именно --no-deps: так пакет стоит и в боевом образе Humble
+# (dev-e7b6db2) - без spidev, поэтому `import pixel_ring` там падает, а respeaker_interface.py это ждёт и
+# работает без него. С зависимостями пакет заработал бы и начал сам водить кольцо ReSpeaker - это смена
+# поведения робота, а не перенос; включать отдельным решением.
 RUN cd /tmp && \
     git clone --depth 1 https://github.com/respeaker/usb_4_mic_array.git && \
     cd usb_4_mic_array && \
-    pip3 install --break-system-packages --retries 5 --timeout 120 -r requirements.txt && \
+    pip3 install --retries 5 --timeout 120 -r requirements.txt && \
     cp tuning.py /usr/local/bin/ && \
     cp dfu.py /usr/local/bin/ && \
     chmod +x /usr/local/bin/tuning.py /usr/local/bin/dfu.py && \
     cd /tmp && \
     git clone --depth 1 https://github.com/respeaker/pixel_ring.git && \
     cd pixel_ring && \
-    python3 setup.py install && \
+    pip3 install --no-deps --retries 5 --timeout 120 . && \
     cd / && rm -rf /tmp/usb_4_mic_array /tmp/pixel_ring
 
 # ============================================================================
