@@ -13,7 +13,7 @@
   3. выполняет шаги «пробы» сценария из scenarios/localization.yaml: ``wait`` (стоять),
      ``spin`` (поворот на месте через twist_mux, вход ``cmd_vel_web``), ``kidnap`` (запросить
      телепорт: файл ``<out>/<label>.kidnap``; телепорт делает docker/sim/run_loc_bench.sh через
-     ``ign service set_pose`` и стенд ждёт скачка истины);
+     ``gz service set_pose`` и стенд ждёт скачка истины);
   4. пишет ``<label>_poses.csv`` (t, истина, оценка) и ``<label>.json`` с метриками
      rob_box_sim.loc_metrics (от старта или от телепорта), RTF и детекциями.
 

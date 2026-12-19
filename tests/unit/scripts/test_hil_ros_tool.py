@@ -115,8 +115,8 @@ def test_sim_container_commands_share_one_prefix(path: Path) -> None:
         rest = SIM_TOOL_TIMED.sub("", line)
         for form in SIM_TOOL_FORMS:
             rest = rest.replace(form, "")
-        # `ign topic` — транспорт Gazebo, узла ROS нет.
-        if "/entrypoint.sh" in rest and "ign topic" not in rest:
+        # `gz topic` — транспорт Gazebo, узла ROS нет.
+        if "/entrypoint.sh" in rest and "gz topic" not in rest:
             bare.append((number, line.strip()[:120]))
     assert (
         bare == []

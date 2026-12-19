@@ -6,13 +6,13 @@
 - ros_topic_name: /clock
   gz_topic_name: /clock
   ros_type_name: rosgraph_msgs/msg/Clock
-  gz_type_name: ignition.msgs.Clock
+  gz_type_name: gz.msgs.Clock
   direction: GZ_TO_ROS
 
 - ros_topic_name: /scan
   gz_topic_name: /scan
   ros_type_name: sensor_msgs/msg/LaserScan
-  gz_type_name: ignition.msgs.LaserScan
+  gz_type_name: gz.msgs.LaserScan
   direction: GZ_TO_ROS
 
 # Сырой IMU — под тем же именем, что у OAK-D на роботе (/camera/camera/imu).
@@ -20,7 +20,7 @@
 - ros_topic_name: /camera/camera/imu
   gz_topic_name: /imu
   ros_type_name: sensor_msgs/msg/Imu
-  gz_type_name: ignition.msgs.IMU
+  gz_type_name: gz.msgs.IMU
   direction: GZ_TO_ROS
 
 # Истинная поза из физики — только для проверок и метрик сима
@@ -28,5 +28,5 @@
 - ros_topic_name: /sim/ground_truth/odom
   gz_topic_name: /model/rob_box/ground_truth/odom
   ros_type_name: nav_msgs/msg/Odometry
-  gz_type_name: ignition.msgs.Odometry
+  gz_type_name: gz.msgs.Odometry
   direction: GZ_TO_ROS
