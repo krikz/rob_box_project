@@ -229,12 +229,14 @@ assert_no_warn "${stderr}" "HAILO_ENABLED"
 echo
 echo "=== Test 5: full script integration — HAILO_ENABLED=true wins over YAML=false ==="
 # Build a shim of the script that hardcodes the fake setup.bash paths.
-mkdir -p "${WORKDIR}/fake-ws/install" "${WORKDIR}/fake-ros/opt/ros/humble"
+# Дистрибутив ROS по умолчанию в скрипте подставляется шаблоном, а не словом: тест один для Humble и для
+# Lyrical (#6302) - с зашитым humble подмена на ветке Lyrical не срабатывала, и скрипт падал на source.
+mkdir -p "${WORKDIR}/fake-ws/install" "${WORKDIR}/fake-ros/opt/ros/distro"
 : > "${WORKDIR}/fake-ws/install/setup.bash"
-: > "${WORKDIR}/fake-ros/opt/ros/humble/setup.bash"
+: > "${WORKDIR}/fake-ros/opt/ros/distro/setup.bash"
 
 sed -e "s|/ws/install/setup.bash|${WORKDIR}/fake-ws/install/setup.bash|g" \
-    -e "s|/opt/ros/\${ROS_DISTRO:-humble}/setup.bash|${WORKDIR}/fake-ros/opt/ros/humble/setup.bash|g" \
+    -e "s|/opt/ros/\${ROS_DISTRO:-[a-z]*}/setup.bash|${WORKDIR}/fake-ros/opt/ros/distro/setup.bash|g" \
     "${SCRIPT_UNDER_TEST}" > "${WORKDIR}/shim.sh"
 chmod +x "${WORKDIR}/shim.sh"
 
