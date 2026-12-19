@@ -3,9 +3,9 @@
 Просьба ``vector3`` после пробы гида на стенде 19.12.2026: слепой разворот на 180° не знает, где гости. Контракт:
 
   1. люди - точки скана там, где на карте свободно (стены и мебель карты людьми не считаются), две ноги - один человек;
-  2. люди - группами по направлению; разворот - к середине группы у следа робота (она шла следом), следа нет - к самой
-     большой; ``expected`` - к стольким ближайшим из группы, люди со всех сторон - к ближнему (стенд №92: у аудитории
-     101 среднее всех повернуло робота к трём студентам, а гость стоял позади);
+  2. разворот - к тем, кто у следа робота (шли следом); там никого - к группе по направлению у следа, иначе к самой
+     большой; ``expected`` - к стольким ближайшим из них, люди со всех сторон - к ближнему (стенд №92: у аудитории
+     101 среднее всех повернуло робота к трём студентам, а гость стоял позади; №93: группы сцеплялись цепочкой);
   3. людей не видно (или нечем смотреть) - разворот на 180°, ``source=default``; уже смотрим на них - не поворачиваемся;
   4. ``turn=false`` - только счёт и где они, без поворота; поворот - действием ``spin``, как у ``move_direction``.
 """
@@ -179,6 +179,23 @@ def test_the_group_on_the_trail_wins_over_a_bigger_group_of_bystanders():
 def test_nobody_by_the_trail_falls_back_to_the_biggest_group():
     people = fg.people(_points(_scan(people=STUDENTS)), _grid(), ROBOT)
     assert math.radians(-50) < fg.facing(people, 0.0, trail=math.pi) < math.radians(-25)
+
+
+def _person(bearing_deg, distance):
+    """Человек по направлению (градусы, кадр карты, робот в начале координат) и расстоянию."""
+    bearing = math.radians(bearing_deg)
+    return fg.Person(distance * math.cos(bearing), distance * math.sin(bearing), distance, bearing, 0.3, 6)
+
+
+@pytest.mark.unit
+def test_bystanders_chained_by_small_gaps_do_not_pull_the_turn():
+    # Стенд №93 у аудитории 101 (исход тула): гости -110° 1,38 м и -99° 2,09 м, студент -48° 0,82 м, манекен 11°
+    # 4,16 м, след -103°. Разрывы 11°, 51° и 59° сцепляли всех в одну группу - поворот уходил к среднему четверых.
+    people = [_person(-48, 0.82), _person(-110, 1.38), _person(-99, 2.09), _person(11, 4.16)]
+    trail = math.radians(-103)
+    assert [round(math.degrees(person.bearing)) for person in fg.choose(people, trail)] == [-110, -99]
+    assert math.degrees(fg.facing(people, 0.0, trail=trail)) == pytest.approx(-104.5, abs=1.0)
+    assert len(fg.groups(people)) == 3  # без следа - студент и манекен отдельно от гостей
 
 
 @pytest.mark.unit
