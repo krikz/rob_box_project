@@ -39,10 +39,27 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         ros-lyrical-compressed-image-transport \
         ros-lyrical-theora-image-transport \
         ros-lyrical-rmw-zenoh-cpp \
+        python3-pip \
+        python3-venv \
         && rm -rf /var/lib/apt/lists/*
 
 # Удаляем APT прокси конфигурацию после установки пакетов
 RUN rm -f /etc/apt/apt.conf.d/02proxy
+
+# Пакеты pip — в окружении поверх системного Python (#6302; так же CI-образ, #6355). На Resolute модули Python
+# ставит Debian без RECORD, и pip их не заменяет («uninstall-no-record-file»), а PEP 668 не даёт ставить в систему
+# без --break-system-packages. Окружение с --system-site-packages видит rclpy, пакеты ROS и модули Debian; pip в нём
+# системного не трогает и не ставит заново то, что уже есть. python3 и pip в PATH — из окружения.
+# colcon в окружении — обёртка над colcon_core из apt: узлы Python, которые colcon соберёт в образах на этой базе,
+# получают шебанг окружения и видят пакеты pip. Страж — tests/unit/docker/test_base_python_venv.py.
+ENV VIRTUAL_ENV=/opt/robbox-venv
+RUN python3 -m venv --system-site-packages "$VIRTUAL_ENV" && \
+    if python3 -c "import colcon_core" 2>/dev/null; then \
+        printf '%s\n' "#!$VIRTUAL_ENV/bin/python3" 'import sys' 'from colcon_core.command import main' 'sys.exit(main())' \
+            > "$VIRTUAL_ENV/bin/colcon" && chmod 755 "$VIRTUAL_ENV/bin/colcon"; \
+    fi && \
+    "$VIRTUAL_ENV/bin/python3" -c "import sys; assert sys.prefix == '$VIRTUAL_ENV', sys.prefix"
+ENV PATH=/opt/robbox-venv/bin:$PATH
 
 # Устанавливаем переменные окружения для Zenoh
 ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp \
