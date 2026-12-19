@@ -237,6 +237,7 @@ def test_unreachable_ros2_cli_exits_37_not_hangs(tmp_path):
         "SSHO=()\n"
         "MAIN=unused\n"
         "NAV2_CONTAINER=nav2\n"
+        "HIL_ROS_DISTRO=lyrical\n"
         + "".join(fn)
         + "\ncli_rc=0\n"
         + "state=$(ros2_in_nav2 'ros2 lifecycle get /bt_navigator' 2>/dev/null) || cli_rc=$?\n"
@@ -276,7 +277,7 @@ def test_cli_time_limit_is_counted_inside_the_container_by_the_tool_script(tmp_p
         "set -uo pipefail\n"
         f"PATH={tmp_path}:$PATH\n"
         f"export SSH_ARGS={tmp_path}/ssh_args.txt\n"
-        "ROS2_CLI_TIMEOUT=15\nSSHO=()\nMAIN=main\nNAV2_CONTAINER=nav2\n"
+        "ROS2_CLI_TIMEOUT=15\nSSHO=()\nMAIN=main\nNAV2_CONTAINER=nav2\nHIL_ROS_DISTRO=lyrical\n"
         + _fn_body("ros2_in_nav2")
         + "\nros2_in_nav2 'ros2 lifecycle get /bt_navigator'\n"
     )
@@ -284,7 +285,7 @@ def test_cli_time_limit_is_counted_inside_the_container_by_the_tool_script(tmp_p
     assert (tmp_path / "ssh_args.txt").read_text(encoding="utf-8").splitlines() == [
         "main",
         "docker exec nav2 /ros_scripts/ros_tool.sh -t 15 bash -c "
-        "'source /opt/ros/humble/setup.bash; ros2 lifecycle get /bt_navigator'",
+        "'source /opt/ros/lyrical/setup.bash; ros2 lifecycle get /bt_navigator'",
     ]
 
 
