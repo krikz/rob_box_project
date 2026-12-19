@@ -149,14 +149,14 @@ host_ssh_opts() {  # host_ssh_opts <host>: печатает опции по од
 }
 rsh() {  # rsh <host> <команда>
     local host="$1"; shift
-    local extra=()
-    mapfile -t extra < <(host_ssh_opts "$host")
-    "$HIL_SSH" ${extra[@]+"${extra[@]}"} "${SSH_OPTS[@]}" "$host" "$*" </dev/null
+    local host_opts=()
+    mapfile -t host_opts < <(host_ssh_opts "$host")
+    "$HIL_SSH" ${host_opts[@]+"${host_opts[@]}"} "${SSH_OPTS[@]}" "$host" "$*" </dev/null
 }
 rput() {  # rput <host> <локальный файл> <удалённый путь>
-    local extra=()
-    mapfile -t extra < <(host_ssh_opts "$1")
-    "$HIL_SSH" ${extra[@]+"${extra[@]}"} "${SSH_OPTS[@]}" "$1" "mkdir -p $(q "$(dirname "$3")") && cat > $(q "$3")" <"$2"
+    local host_opts=()
+    mapfile -t host_opts < <(host_ssh_opts "$1")
+    "$HIL_SSH" ${host_opts[@]+"${host_opts[@]}"} "${SSH_OPTS[@]}" "$1" "mkdir -p $(q "$(dirname "$3")") && cat > $(q "$3")" <"$2"
 }
 # Кавычки для удалённой оболочки: 'значение' (одинарная кавычка внутри — '\'').
 q() {
