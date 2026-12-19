@@ -123,7 +123,7 @@ class _Silero:
 
 def test_synthesize_silero_wraps_plain_text_with_escaping():
     model = _Silero()
-    node = SileroTTSProvider(logger=SimpleNamespace(info=lambda *a, **k: None, warn=lambda *a, **k: None))
+    node = SileroTTSProvider(logger=SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None))
     node.model = model
 
     node.synthesize_np(TRICKY)

@@ -238,6 +238,57 @@ def test_stop_cancels_queued_turns_too_and_answers_once(monkeypatch):
         made.shutdown()
 
 
+def _loop_idle(made):
+    """Цикл ноды отработал всё, что было поставлено к этому моменту."""
+    for _ in range(3):
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0), made._loop).result(timeout=10)
+
+
+def test_stop_before_the_loop_took_the_turn_still_ends_it_once(monkeypatch):
+    # «Стоп» пришёл раньше, чем цикл ноды взял ход в работу. На Python 3.14 задача хода снимается до первого шага:
+    # ни тела, ни его finally — «конец хода» не уходил, индикатор в чате не гас (#6302). До 3.12 тело успевало
+    # начаться. В обоих случаях: «конец хода» один, до LLM ход не доходит.
+    llm = _LLM([_reply(SAY)])
+    made = _make(monkeypatch, llm, _Tools())
+    busy = threading.Event()
+    try:
+        made._loop.call_soon_threadsafe(busy.wait, 10)  # цикл занят: ход поставлен, но не начат
+        turn = _say(made, "первый вопрос", REF)
+        _stop(made)
+        busy.set()
+        with pytest.raises(concurrent.futures.CancelledError):
+            turn.result(timeout=10)
+        _loop_idle(made)
+        outputs = _outputs(made)
+        assert [o.speech_id for o in outputs if o.kind == chat_reply.TURN_END_KIND] == [REF]
+        assert [o.text for o in outputs if o.kind == chat_reply.STOPPED_KIND] == [chat_reply.STOPPED_TEXT]
+        assert llm.calls == 0, "отменённый до старта ход до LLM не дошёл"
+        assert REF not in made._chat_send.acted
+    finally:
+        busy.set()
+        made.shutdown()
+
+
+def test_turn_end_is_sent_once_by_the_body_or_by_the_future_callback():
+    sent = []
+    # Обычный ход: тело началось, «конец хода» шлёт оно; обратный вызов Future после этого молчит.
+    usual = chat_reply.TurnEnd(lambda: sent.append("usual"))
+    assert usual.begin()
+    usual.on_done()  # Future отменён, пока тело идёт: его finally ещё впереди
+    assert sent == []
+    usual.finish()
+    usual.on_done()
+    assert sent == ["usual"]
+    # Ход отменён до первого шага: шлёт обратный вызов, а тело, начнись оно позже, не исполняется.
+    early = chat_reply.TurnEnd(lambda: sent.append("early"))
+    early.on_done()
+    assert sent == ["usual", "early"]
+    assert not early.begin()
+    early.finish()
+    early.on_done()
+    assert sent == ["usual", "early"]
+
+
 def test_stop_with_nothing_running_is_silent(monkeypatch):
     made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
     try:

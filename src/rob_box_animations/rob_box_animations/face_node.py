@@ -231,7 +231,7 @@ class FaceNode(Node):
 
     def _on_music_state(self, msg) -> None:
         if not self.director.on_music_state(msg.data, time.time()):
-            self.get_logger().warn(f'/voice/music/state: не JSON-снимок плеера: {msg.data[:120]!r}')
+            self.get_logger().warning(f'/voice/music/state: не JSON-снимок плеера: {msg.data[:120]!r}')
 
     def _on_cmd_vel(self, msg) -> None:
         self.director.on_cmd_vel(msg.linear.x, msg.angular.z, time.time())
@@ -267,7 +267,7 @@ class FaceNode(Node):
         """Start the LLM scene of a request; invalid -> ``skipped{invalid_face}``; ``answer``: report ``started`` too."""
         face, why = face_scene.validate(msg.face_json)
         if face is None:
-            self.get_logger().warn(f'face_json отброшен ({why}): {msg.face_json[:160]!r}')
+            self.get_logger().warning(f'face_json отброшен ({why}): {msg.face_json[:160]!r}')
             self._answer(msg.turn_id, False, face_scene.INVALID_REASON)
             return
         seconds = expression.show_seconds() if face.duration_s is None else face.duration_s  # без времени - умолчание #4089
@@ -285,7 +285,7 @@ class FaceNode(Node):
     def _show(self, name: str, seconds) -> Optional[str]:
         scene = self.director.request(name, seconds, time.time())
         if scene is None:
-            self.get_logger().warn(f'сцены «{name}» нет — запрос не исполнен')
+            self.get_logger().warning(f'сцены «{name}» нет — запрос не исполнен')
         else:
             self.get_logger().info(f'сцена по запросу: {name} -> {scene} ({seconds or "по умолчанию"} с)')
         return scene
@@ -340,7 +340,7 @@ class FaceNode(Node):
                 f'msgs_per_s={(self.panels.messages - self._msgs_at) / dt:.1f} face.peak_ma={self._peak_ma:.0f}')
         # Важность — двумя строками вызова: rclpy помнит её за местом вызова и на смену бросает ValueError.
         if self._peak_ma - IDLE_MA > SCENE_LIT_LIMIT_MA:
-            self.get_logger().warn(line)
+            self.get_logger().warning(line)
         else:
             self.get_logger().info(line)
         self._reset_metrics(now)

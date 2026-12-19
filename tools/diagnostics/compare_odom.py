@@ -31,13 +31,13 @@ class CompareOdom(Node):
             pos = self.diff_odom.pose.pose.position
             self.get_logger().info(f'DIFF DRIVE: x={pos.x:7.3f} y={pos.y:7.3f} z={pos.z:7.3f}')
         else:
-            self.get_logger().warn('DIFF DRIVE: No data')
+            self.get_logger().warning('DIFF DRIVE: No data')
         
         if self.icp_odom:
             pos = self.icp_odom.pose.pose.position
             self.get_logger().info(f'ICP RTABMAP: x={pos.x:7.3f} y={pos.y:7.3f} z={pos.z:7.3f}')
         else:
-            self.get_logger().warn('ICP RTABMAP: No data')
+            self.get_logger().warning('ICP RTABMAP: No data')
 
 def main():
     rclpy.init()

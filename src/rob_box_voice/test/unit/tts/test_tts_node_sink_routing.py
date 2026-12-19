@@ -60,7 +60,7 @@ def _make_voice_node() -> TTSNode:
       - ``_on_avatar_tts_request_preview`` (MagicMock) — для делегации в preview-путь.
 
     ``logger`` — ОДИН MagicMock на ноду: иначе каждый вызов ``self.get_logger()``
-    возвращал бы свежий mock, и тест на ``logger.warn.called`` не видел бы
+    возвращал бы свежий mock, и тест на ``logger.warning.called`` не видел бы
     сообщений, залогированных внутри callback'а.
     """
     logger = MagicMock()
@@ -162,9 +162,9 @@ def test_voice_tts_request_unknown_sink_drops_with_warning():
     node._submit_synthesis.assert_not_called()
     node._on_headset_chunk.assert_not_called()
     # WARN залогирован.
-    assert logger.warn.called, (
+    assert logger.warning.called, (
         f"expected WARN для unknown sink, got calls: "
-        f"{[str(c) for c, _ in logger.warn.call_args_list]}"
+        f"{[str(c) for c, _ in logger.warning.call_args_list]}"
     )
 
 
@@ -187,7 +187,7 @@ def test_avatar_tts_request_preview_goes_to_preview_without_deprecated_warning()
     node._on_avatar_tts_request(_msg({"request_id": "req-preview", "text": "Привет", "sink": "preview"}))
 
     node._on_avatar_tts_request_preview.assert_called_once()
-    warn_calls = [str(c) for c in node._test_logger.warn.call_args_list]
+    warn_calls = [str(c) for c in node._test_logger.warning.call_args_list]
     assert not any("deprecated" in c.lower() for c in warn_calls), warn_calls
 
 
@@ -478,7 +478,7 @@ def test_voice_tts_request_with_speakers_routes_to_speaker_path():
 
     node._on_headset_chunk.assert_not_called()
     node._on_avatar_tts_request_preview.assert_not_called()
-    warn_calls = [str(c) for c, _ in logger.warn.call_args_list]
+    warn_calls = [str(c) for c, _ in logger.warning.call_args_list]
     assert not any("unknown sink" in c for c in warn_calls), (
         f"sink='speakers' (SoT Sink.SPEAKERS) не должен давать DROP, "
         f"got warns: {warn_calls}"
@@ -503,7 +503,7 @@ def test_utterance_to_request_payload_is_not_dropped_end_to_end():
 
     node._on_headset_chunk.assert_not_called()
     node._on_avatar_tts_request_preview.assert_not_called()
-    warn_calls = [str(c) for c, _ in logger.warn.call_args_list]
+    warn_calls = [str(c) for c, _ in logger.warning.call_args_list]
     assert not any(
         "unknown sink" in c for c in warn_calls
     ), f"Utterance(sink=Sink.SPEAKERS).to_request() дропнут в tts_node: {warn_calls}"

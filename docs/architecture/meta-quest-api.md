@@ -823,6 +823,9 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 // label узел не пересылает. Так же label у этих тулов в acting доски задач (mind_tasks, тема /dialog/tasks).
 // Итог разворота к людям (face_group, ядро 0.7.183, #6348) несёт group { seen, expected } — сколько людей в группе
 // гостей и сколько ждали (expected: null — не ждали): «поворот к людям — 1 из 2». Целые, иначе узел отбрасывает поле.
+// Решение с выступлением (kind command, ядро 0.7.187) несёт perform — вид кодом: song | rap | tale | poem; выступления
+// нет — поля нет. Мостик пишет «выступление: песня» в «РЕШИЛ» и в «ДЕЛАЕТ» (выступление — не тул: событий action у
+// него нет). Пример data: { "valid": true, "provider": "deepseek", "tools": [], "perform": "song" }.
 { "type": "mind_event", "seq": 18, "agent": "personality", "turn": "0dbcced1193e", "kind": "action", "text": "",
   "t": 1797595184.2, "data": { "tool": "find_person", "status": "start", "cls": "action.motion",
   "label": "Пётр Сергеевич" }, "ts_ms": 1234567890 }

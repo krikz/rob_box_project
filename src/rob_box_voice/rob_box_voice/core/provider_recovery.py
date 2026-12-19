@@ -62,7 +62,7 @@ def attach_recovery_watch(node: Any, period_s: float = PERIOD_S) -> RecoveryWatc
         try:
             watch.tick()
         except Exception as exc:  # noqa: BLE001 - сторож объявлений не должен ронять tts_node
-            node.get_logger().warn(f"⚠️ [issue 5851] сторож возврата провайдера: {type(exc).__name__}: {exc}")
+            node.get_logger().warning(f"⚠️ [issue 5851] сторож возврата провайдера: {type(exc).__name__}: {exc}")
 
     node.create_timer(period_s, tick)
     return watch

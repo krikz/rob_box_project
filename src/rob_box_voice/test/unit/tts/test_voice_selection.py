@@ -118,7 +118,7 @@ def test_minimax_default_when_no_voice() -> None:
     _run_with_voice(node, voice=None)
     _, kwargs = node._synthesize_minimax.call_args
     assert kwargs.get("voice") == "male-qn-qingse"
-    warn_msgs = " ".join(str(c) for c in node.logger.warn.call_args_list)
+    warn_msgs = " ".join(str(c) for c in node.logger.warning.call_args_list)
     assert "недоступен" not in warn_msgs, (
         "no voice was requested — falling back to the provider default is "
         f"not a fallback worth warning about: {warn_msgs}"
@@ -131,7 +131,7 @@ def test_minimax_unknown_voice_falls_back_to_default() -> None:
     _run_with_voice(node, voice="alena")
     _, kwargs = node._synthesize_minimax.call_args
     assert kwargs.get("voice") == "male-qn-qingse"
-    warn_msgs = " ".join(str(c) for c in node.logger.warn.call_args_list)
+    warn_msgs = " ".join(str(c) for c in node.logger.warning.call_args_list)
     assert "недоступен у MiniMax" in warn_msgs
 
 
@@ -157,7 +157,7 @@ def test_yandex_unknown_voice_falls_back_to_anton() -> None:
     _run_with_voice(node, voice="terminator")
     _, kwargs = node._yandex_tts.synthesize_np.call_args
     assert kwargs.get("voice") == "anton"
-    warn_msgs = " ".join(str(c) for c in node.logger.warn.call_args_list)
+    warn_msgs = " ".join(str(c) for c in node.logger.warning.call_args_list)
     assert "недоступен у Yandex" in warn_msgs
 
 
