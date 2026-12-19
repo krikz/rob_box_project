@@ -15,6 +15,7 @@ colcon из apt собирает узел системным Python, перва�
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -24,15 +25,37 @@ BASE_DOCKERFILE = REPO / "docker" / "base" / f"Dockerfile.{BASE_FAMILY}"
 VENV = "/opt/robbox-venv"
 
 
-def _instructions() -> list[str]:
+def _instructions(dockerfile: Path = QUEST_DOCKERFILE) -> list[str]:
     """Инструкции Dockerfile без комментариев, с продолжением строки через ``\\`` одной строкой."""
     lines = [
         line
-        for line in QUEST_DOCKERFILE.read_text(encoding="utf-8").splitlines()
+        for line in dockerfile.read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#")
     ]
     joined = re.sub(r"\\\n", " ", "\n".join(lines))
     return [" ".join(line.split()) for line in joined.splitlines() if line.strip()]
+
+
+def _base_env() -> dict[str, str]:
+    """Переменные ``ENV`` базы после всех её инструкций; ``$ИМЯ`` в значении раскрыто прежним значением.
+
+    Проверяется свойство, а не строка: соседний PR вправе дописать в ``PATH`` свой каталог (#6392 поставил
+    ``/opt/ros/lyrical/bin`` сразу за окружением) или записать путь через ``$VIRTUAL_ENV``. Консоли важно одно —
+    окружение в ``PATH`` первое. Как в Docker, подстановка внутри одной инструкции берёт значения до неё.
+    """
+    env: dict[str, str] = {}
+    for line in _instructions(BASE_DOCKERFILE):
+        if not line.startswith("ENV "):
+            continue
+        tokens = shlex.split(line[len("ENV "):])
+        if tokens and "=" not in tokens[0]:
+            tokens = [f"{tokens[0]}={' '.join(tokens[1:])}"]
+        assigned: dict[str, str] = {}
+        for token in tokens:
+            name, _, value = token.partition("=")
+            assigned[name] = re.sub(r"\$\{?(\w+)\}?", lambda found: env.get(found.group(1), found.group(0)), value)
+        env.update(assigned)
+    return env
 
 
 def _index(instructions: list[str], pattern: str) -> int:
@@ -44,9 +67,13 @@ def _index(instructions: list[str], pattern: str) -> int:
 
 def test_pip_installs_into_the_environment_of_the_base() -> None:
     """Окружение несёт база ros2-zenoh (#6378); консоль своё не создаёт и PATH не переставляет."""
-    base = BASE_DOCKERFILE.read_text(encoding="utf-8")
-    assert f"ENV VIRTUAL_ENV={VENV}\n" in base and f"ENV PATH={VENV}/bin:$PATH\n" in base, (
-        "база ros2-zenoh больше не несёт окружение — консоли ставить pip некуда"
+    base_env = _base_env()
+    assert base_env.get("VIRTUAL_ENV") == VENV, (
+        f"база ros2-zenoh больше не несёт окружение {VENV} — консоли ставить pip некуда"
+    )
+    assert base_env.get("PATH", "").split(":")[0] == f"{VENV}/bin", (
+        f"в базе ros2-zenoh окружение не первое в PATH ({base_env.get('PATH')}): pip и python3 слоёв консоли "
+        "возьмутся системные"
     )
     instructions = _instructions()
     assert f"ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:{BASE_FAMILY}-${{ROS_DISTRO:-lyrical}}" in instructions
