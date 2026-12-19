@@ -99,11 +99,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # bt_navigator не загружает дерево с узлом, которого в плагине нет, и молча не активируется. Поэтому рядом с .so
 # лежит отметка: sha256 исходников, из которых он собран. Её сверяет docker/sim/nav2_plugin_fresh.sh перед
 # стартом nav2 в симе. Список файлов в отметке — тот же, что в COPY (tests/unit/docker/test_sim_nav2_plugin_fresh.py).
+# Nav2 1.5 uses C++20 requires and LifecycleNode. Check dlopen with the ROS environment.
 COPY docker/main/nav2/would_spin_on_stall.cpp docker/main/nav2/turn_in_place_py.hpp /tmp/turn-bt/
 RUN mkdir -p /opt/rob_box && cd /tmp/turn-bt \
     && sha256sum would_spin_on_stall.cpp turn_in_place_py.hpp > /opt/rob_box/nav2_bt_plugin.sha256
 RUN /bin/bash -c "source /opt/ros/lyrical/setup.bash && cd /tmp/turn-bt && \
-    g++ -std=c++17 -fPIC -shared -DBT_PLUGIN_EXPORT \
+    g++ -std=c++20 -fPIC -shared -DBT_PLUGIN_EXPORT \
       -I/opt/ros/lyrical/include \
       \$(for d in /opt/ros/lyrical/include/*/; do printf ' -I%s' \"\$d\"; done) \
       -I/tmp/turn-bt -I/usr/include/python3.14 \
@@ -111,11 +112,12 @@ RUN /bin/bash -c "source /opt/ros/lyrical/setup.bash && cd /tmp/turn-bt && \
       would_spin_on_stall.cpp \
       -L/opt/ros/lyrical/lib -Wl,-rpath,/opt/ros/lyrical/lib \
       -Wl,--no-as-needed \
-      -lbehaviortree_cpp -lrclcpp -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
+      -lbehaviortree_cpp -lrclcpp -lrclcpp_lifecycle -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
       -lnav_msgs__rosidl_typesupport_cpp -lsensor_msgs__rosidl_typesupport_cpp \
       -lgeometry_msgs__rosidl_typesupport_cpp -ltf2_msgs__rosidl_typesupport_cpp \
       -lrclcpp_action -lnav2_msgs__rosidl_typesupport_cpp -laction_msgs__rosidl_typesupport_cpp" \
     && rm -rf /tmp/turn-bt
+RUN . /opt/ros/lyrical/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("librob_box_would_spin_on_stall_bt_node.so")'
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

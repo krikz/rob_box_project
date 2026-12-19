@@ -69,9 +69,10 @@ RUN apt-get update && apt-get install -y \
 # dlopen падает на KDL::Rotation::Quaternion, хотя getTimestamp уже свой.
 # В том же .so узел TurnSpin (разворот на угол с доски): клиент действия Spin —
 # rclcpp_action и типы nav2_msgs / action_msgs.
+# Nav2 1.5 uses C++20 requires and LifecycleNode. Check dlopen with the ROS environment.
 COPY would_spin_on_stall.cpp turn_in_place_py.hpp /tmp/turn-bt/
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt && \
-    g++ -std=c++17 -fPIC -shared -DBT_PLUGIN_EXPORT \
+    g++ -std=c++20 -fPIC -shared -DBT_PLUGIN_EXPORT \
       -I/opt/ros/${ROS_DISTRO}/include \
       \$(for d in /opt/ros/${ROS_DISTRO}/include/*/; do printf ' -I%s' \"\$d\"; done) \
       -I/tmp/turn-bt -I/usr/include/python3.14 \
@@ -79,11 +80,12 @@ RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt &&
       would_spin_on_stall.cpp \
       -L/opt/ros/${ROS_DISTRO}/lib -Wl,-rpath,/opt/ros/${ROS_DISTRO}/lib \
       -Wl,--no-as-needed \
-      -lbehaviortree_cpp -lrclcpp -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
+      -lbehaviortree_cpp -lrclcpp -lrclcpp_lifecycle -ltf2 -ltf2_ros -lorocos-kdl -lpython3.14 \
       -lnav_msgs__rosidl_typesupport_cpp -lsensor_msgs__rosidl_typesupport_cpp \
       -lgeometry_msgs__rosidl_typesupport_cpp -ltf2_msgs__rosidl_typesupport_cpp \
       -lrclcpp_action -lnav2_msgs__rosidl_typesupport_cpp -laction_msgs__rosidl_typesupport_cpp" \
     && rm -rf /tmp/turn-bt
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("librob_box_would_spin_on_stall_bt_node.so")'
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
 # Создание рабочих директорий
