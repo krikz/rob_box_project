@@ -184,14 +184,18 @@ RUN apt-get update -qq \
 #     depth_compressed_to_jpeg + occupancy.png. numpy остаётся системным (Resolute: 2.3.5, против него собраны
 #     пакеты ROS): колесу хватает numpy>=2, своего оно в окружение не ставит — это сверяет слой ниже.
 # pip3 --no-cache-dir — экономия места (apt уже почистил apt lists).
-ENV VIRTUAL_ENV=/opt/quest-venv
-RUN python3 -m venv --system-site-packages "$VIRTUAL_ENV"
-ENV PATH=/opt/quest-venv/bin:$PATH
+#
+# Путь и имя окружения — общие для образов Lyrical: /opt/robbox-venv (договорённость 19.12.2026, #6302). Пока база
+# ros2-zenoh окружения не несёт, оно создаётся здесь; когда начнёт — слой ниже пуст (окружение уже есть), а эти
+# три строки можно убрать без смены поведения.
+ENV VIRTUAL_ENV=/opt/robbox-venv
+RUN [ -x "$VIRTUAL_ENV/bin/python3" ] || python3 -m venv --system-site-packages "$VIRTUAL_ENV"
+ENV PATH=/opt/robbox-venv/bin:$PATH
 RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
       "aiohttp>=3.9.1,<4.0" \
       "msgpack>=1.0.0" \
       "opencv-python-headless>=4.8.0" \
- && python3 -c "import sys, numpy; assert sys.prefix == '/opt/quest-venv', sys.prefix; assert numpy.__file__.startswith('/usr/lib/python3/dist-packages/'), numpy.__file__"
+ && python3 -c "import sys, numpy; assert sys.prefix == '/opt/robbox-venv', sys.prefix; assert numpy.__file__.startswith('/usr/lib/python3/dist-packages/'), numpy.__file__"
 
 # Ядро диалога из публичного пакета (ADR-0167 Ш3, #4932 шаг 2): rob_box_core ставится pip'ом по тегу — тем же, что у
 # voice-assistant и telegram-bot (равенство пинов сверяет tests/unit/docker/test_dialog_core_pin_agreement.py), — а не
@@ -290,7 +294,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && python3 -m colcon build \
         --packages-select rob_box_supervisor rob_box_quest \
         --cmake-args -DCMAKE_BUILD_TYPE=Release \
- && head -n 1 /ws/install/rob_box_quest/lib/rob_box_quest/quest_node | grep -q '^#!/opt/quest-venv/bin/python'
+ && head -n 1 /ws/install/rob_box_quest/lib/rob_box_quest/quest_node | grep -q '^#!/opt/robbox-venv/bin/python'
 
 # Caddyfile + entry-script
 COPY docker/sound/quest/Caddyfile        /etc/caddy/Caddyfile
