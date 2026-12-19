@@ -120,7 +120,7 @@ def test_at_the_stop_the_robot_drives_up_then_speaks_knowing_the_outcome():
     route = Answer(parse({"actions": [trip("холл", BRIEF)]}), "stub")
     ports = Checked([route, Answer(parse({"actions": [APPROACH_ALONE]}), "stub"), words(HELLO)])
     drive(ports)
-    assert ports.judged == [[], [], []], "все три ответа модели валидны"
+    assert ports.judged == [[], [], [], []], "три ответа модели и ``passed`` хода продолжения просьбы валидны"
     went = [name for kind, name in ports.log if kind == "go"]
     assert went == ["холл", APPROACH]
     said = [text for kind, text in ports.log if kind == "say"]

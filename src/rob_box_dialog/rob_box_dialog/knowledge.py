@@ -3859,6 +3859,9 @@ PROGRESS_AFTER_S = 6.0
 PROGRESS_LLM_PHRASE = "understand.progress"
 PROGRESS_PHRASES: Mapping[str, str] = MappingProxyType({"llm": PROGRESS_LLM_PHRASE, "action.media": "media.progress",
                                                          "action.motion": "motion.progress"})
+#: Тулы, чья фраза ожидания - своя, а не класса: разворот к людям на месте - «Поворачиваюсь.», а не «Еду, секунду.»
+#: класса движения (стенд HIL 19.12.2026 11:09:35Z: экскурсия, ход по приезде в аудиторию 101, разворот 170° - 7 с).
+PROGRESS_TOOL_PHRASES: Mapping[str, str] = MappingProxyType({FACE_GROUP_TOOL: "face_group.progress"})
 #: Тулы, чей звук идёт мимо очереди речи и без приглушения (клип Химеры играет нода звука): промежуточная фраза рядом
 #: с ним ложится поверх звука (rob_box_project#5572, живой ход 12.12 14:15Z: ответ модели пришёл через 0,9 с после
 #: фразы, она ещё синтезировалась и прозвучала уже поверх клипа битбокса). Перед таким действием ход снимает
@@ -3885,7 +3888,8 @@ CEILING_PHRASE = "understand.ceiling"
 #: Цепочка провайдеров отказала (провайдер не жив) - фраза с его именем сразу, а не ожидание потолка.
 PROVIDER_FAILED_PHRASE = "understand.provider_failed"
 PHRASE_KEYS = PHRASE_KEYS + (CEILING_PHRASE, PROVIDER_FAILED_PHRASE, MEDIA_STILL_WORKING_PHRASE,
-                             *PROGRESS_PHRASES.values(), *MUSIC_REPLACE_PHRASES.values())
+                             *PROGRESS_PHRASES.values(), *PROGRESS_TOOL_PHRASES.values(),
+                             *MUSIC_REPLACE_PHRASES.values())
 #: Журнал смены (решение Шифу 27.10 «можно просто вести лог событий и туда смотреть»; ``shift_log``): в памяти
 #: процесса, не дольше окна и не больше записей кольца; новая сессия разговора его не чистит, рестарт процесса - да.
 SHIFT_LOG_WINDOW_S = 12 * 3600.0
@@ -4783,6 +4787,27 @@ TASK_NOTE = ("[задание оператора идёт: продолжени�
              "не выполнить - passed]")
 #: Итог прошлой части в :data:`TASK_NOTE`, когда фразы итога нет (каждая остановка сказала своё).
 TASK_NOTE_DONE = "все точки пройдены."
+#: Ход продолжения просьбы человека (rob_box_project#6270, ``turn.continue_request``): вереница с поручениями по приезде
+#: по просьбе голосом кончилась сама, а просьба могла остаться недоделанной. Стенд HIL 19.12.2026 06:02Z и 11:03Z
+#: («Сейчас в холл войдут двое гостей - встреть их… и проведи по этажу…»): модель клала в команду только встречу -
+#: вести можно, когда гости пришли, - и экскурсия не начиналась: поручение по приезде ехать не может, а хода после
+#: вереницы у просьб людей не было (у задания оператора он есть - :data:`TASK_NOTE`). Реплика хода - пометка
+#: :data:`REQUEST_NOTE`; остаток - одной командой, всё сделано - ``passed``.
+REQUEST_SOURCE = "request"
+#: Источники, чья вереница с поручениями даёт ход продолжения: реплики человека (значения ``address``: голос с
+#: вейком, ответ на вопрос робота, «да» на предложение поехать, ответ на приветствие, режим «наедине», подхват
+#: бэклога - тест сверяет) и само продолжение (до :data:`REQUEST_ROUNDS_MAX`). Задание оператора и цель маршрута
+#: продолжаются своими ходами, чат - не здесь.
+REQUEST_FROM_SOURCES: Tuple[str, ...] = ("voice", "ask_reply", "perform_answer", "greeting_reply", "alone_phrase",
+                                         "backlog_pickup", REQUEST_SOURCE)
+#: Продолжений на одну просьбу - не больше стольких.
+REQUEST_ROUNDS_MAX = 1
+REQUEST_NOTE = ("[маршрут по просьбе кончился: {summary} Просьба была: «{request}». Если чего-то из неё маршрут не "
+                "сделал (гостей встретил, а по местам не провёл; узнал, а доложить не доехал), - остаток одной "
+                "командой; сделано всё - passed]")
+#: Слова просьбы в :data:`REQUEST_NOTE` - реплики хода вереницы через стрелку: «доложи начальнику → Пётр Сергеевич»
+#: (ответ на вопрос модели), «из санузла тянет - разберись → да» (согласие на предложение поехать).
+REQUEST_WORDS_JOIN = " → "
 #: Поворот на месте (``move_direction`` налево/направо, :data:`TURN_DIRECTIONS`) во фразах вереницы - не «поездка»
 #: слова класса движения. Стенд 19.12.2026 06:02Z (экскурсия, разворот на каждой точке): план звучал «Еду: столовая,
 #: аудитория 101, холл. Делаю: поездка.».
@@ -5883,32 +5908,34 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " `list_waypoints` or the request; you do not know them → `list_waypoints` alone first, the route in"
                " the next command. The request has no word to drive but needs you elsewhere («из санузла сигаретами"
                " тянет — разберись») → still put the trips into the command: the robot first asks «Поехать: …?» and"
-               " drives only after «да»; do not tell what you have not seen there."),
+               " drives only after «да»; do not tell what you have not seen there. After a route with notes you get"
+               " a turn «[маршрут по просьбе кончился: …]»: what the request still wants (the tour after the"
+               " meeting) — ONE command; all done → `passed`."),
     PromptRule("tour", (AGENTS[0],),
                "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих»,"
                " «встреть гостей и проведи их») → ONE command with the whole tour, a route of at most 8 actions: the"
-               " meeting, every place in order and the trip back. Nothing is planned after this command, and a"
-               " `then` turn cannot drive: a route that ends with the meeting or with the first place leaves the"
-               " guests standing. Guests who are only about to come are met the same way, first in the route (a trip"
-               " to where they come, when you are elsewhere). To face the group use the turn-to-people tool when you"
-               " have it (it finds the people around by lidar, turns to them and tells how many it found; give it"
-               " how many you lead), else a turn step `move_direction` «направо» with `angle` 180. First meet them:"
-               " face them, then `approach_person` with a `then` note: greet them, say who you are, ask them to"
-               " follow you. Then for each place: the trip there with a `then` note that starts with facing the"
-               " group — in that turn do it as the only action (without the turn-to-people tool put the turn step"
-               " after the trip and give the note to it); then count the people against how many you lead (the count"
-               " of the turn-to-people tool, else look with `get_perception_context`); all are here → tell about the"
-               " place briefly; fewer → tell about the place and call whoever is missing with a question (after a"
-               " question the robot waits longer). Counting is the number of the turn-to-people tool or the camera"
-               " data, never the observation tool: it does not count people and has nothing to look at when nobody"
-               " is in view. At the places these notes, not ready words: ready words are written now, before you see"
-               " who came along. Never say that everyone is here before you have counted. End with the trip back and"
-               " a goodbye to the group. The shape with the turn-to-people tool: the trip to where the guests are,"
-               " when you are elsewhere; turn to the group; `approach_person` + «поздоровайся, представься гидом,"
-               " позови за собой» — no turn and no search in this note: you already face them; the trip to the first"
-               " place + «повернись к гостям, посчитай, расскажи об этом месте»; the trip to the next place + the"
-               " same; the trip back + «повернись к гостям, попрощайся» — every place is a trip with its own note,"
-               " nothing is told before the trip."),
+               " meeting, every place in order and the trip back. A `then` turn cannot drive: a route that ends with"
+               " the meeting or with the first place leaves the guests standing. Guests who are only about to come"
+               " are met the same way, first in the route (a trip to where they come, when you are elsewhere). To"
+               " face the group use the turn-to-people tool when you have it (it finds the people around by lidar,"
+               " turns to them and tells how many it found; give it how many you lead), else a turn step"
+               " `move_direction` «направо» with `angle` 180. First meet them: face them, then `approach_person`"
+               " with a `then` note: greet them, say who you are, ask them to follow you. Then for each place: the"
+               " trip there with a `then` note that starts with facing the group — in that turn do it as the only"
+               " action (without the turn-to-people tool put the turn step after the trip and give the note to it);"
+               " then count the people against how many you lead (the count of the turn-to-people tool, else look"
+               " with `get_perception_context`); all are here → tell about the place briefly; fewer → tell about the"
+               " place and call whoever is missing with a question (after a question the robot waits longer)."
+               " Counting is the number of the turn-to-people tool or the camera data, never the observation tool:"
+               " it does not count people and has nothing to look at when nobody is in view. At the places these"
+               " notes, not ready words: ready words are written now, before you see who came along. Never say that"
+               " everyone is here before you have counted. End with the trip back and a goodbye to the group. The"
+               " shape with the turn-to-people tool: the trip to where the guests are, when you are elsewhere; turn"
+               " to the group; `approach_person` + «поздоровайся, представься гидом, позови за собой» — no turn and"
+               " no search in this note: you already face them; the trip to the first place + «повернись к гостям,"
+               " посчитай, расскажи об этом месте»; the trip to the next place + the same; the trip back +"
+               " «повернись к гостям, попрощайся» — every place is a trip with its own note, nothing is told before"
+               " the trip."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"
