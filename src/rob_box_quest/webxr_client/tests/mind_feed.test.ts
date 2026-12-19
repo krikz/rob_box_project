@@ -17,6 +17,7 @@ import {
   parseMindSnapshot,
   parseMindTasks,
   stopNoteText,
+  toolWord,
   toolsSummary,
   wrapText,
   type MindEvent,
@@ -89,7 +90,7 @@ describe("MindFeed: схема хода", () => {
 
     feed.apply(ev("command", { t: T0 + 1.2, data: { valid: true, provider: "deepseek", tools: ["navigate_to_waypoint"] } }), now);
     view = feed.view(now);
-    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nnavigate_to_waypoint\nмодель: deepseek");
+    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nпоездка\nмодель: deepseek");
     expect(view.blocks.decided.note).toBe("+1,2 с");
     expect(view.blocks.decided.tone).toBe("ok");
     expect(view.current).toBe("decided");
@@ -97,12 +98,12 @@ describe("MindFeed: схема хода", () => {
     feed.apply(ev("action", { t: T0 + 1.3, data: { tool: "navigate_to_waypoint", status: "start" } }), now);
     feed.apply(ev("speech", { t: T0 + 1.9, text: "Еду в двести восьмую." }), now);
     view = feed.view(now + 3_000);
-    expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nвыполняет…");
+    expect(view.blocks.doing.text).toBe("поездка\nидёт…");
     expect(view.blocks.says.text).toBe("Еду в двести восьмую.");
     expect(view.blocks.says.note).toBe("+0,6 с");
     // Тул ещё идёт — ход «в ДЕЛАЕТ», даже если последней была речь.
     expect(view.current).toBe("doing");
-    expect(view.running).toEqual(["▶ navigate_to_waypoint · 3 с"]);
+    expect(view.running).toEqual(["▶ поездка · 3 с"]);
   });
 
   it("итог хода гасит подсветку и пишет цифры", () => {
@@ -111,8 +112,8 @@ describe("MindFeed: схема хода", () => {
     const view = feed.view(12_500);
     expect(view.current).toBeNull();
     expect(view.summary).toBe("ход 1fe9e213 · личность · 1,8 с · вызовов модели: 2 · токенов: 640 · итог: ок");
-    expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nготово");
-    expect(view.running).toEqual(["✓ navigate_to_waypoint · 12 с"]);
+    expect(view.blocks.doing.text).toBe("поездка\nготово");
+    expect(view.running).toEqual(["✓ поездка · 12 с"]);
     feed.expire(12_000 + FINISHED_SHOW_MS + 1);
     expect(feed.view(12_000 + FINISHED_SHOW_MS + 1).running).toEqual([MIND_DASH]);
     expect(feed.needsClock()).toBe(false);
@@ -123,8 +124,8 @@ describe("MindFeed: схема хода", () => {
     feed.apply(ev("action", { turn: "t9", data: { tool: "navigate_to_waypoint", status: "start" } }), 1_000);
     feed.apply(ev("action", { turn: "t9", data: { tool: "navigate_to_waypoint", status: "error", reason: "timeout" } }), 3_500);
     const view = feed.view(3_600);
-    expect(view.running).toEqual(["✗ ошибка: navigate_to_waypoint · 2,5 с"]);
-    expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nошибка: timeout");
+    expect(view.running).toEqual(["✗ ошибка: поездка · 2,5 с"]);
+    expect(view.blocks.doing.text).toBe("поездка\nошибка: timeout");
     expect(view.blocks.doing.tone).toBe("bad");
   });
 
@@ -219,7 +220,7 @@ describe("MindFeed: вереница в «ЗАДАЧАХ»", () => {
   it("шаг без плана (вошли посреди вереницы) и длинная вереница окном", () => {
     const feed = new MindFeed();
     feed.apply(ev("chain", { turn: "r2", data: { phase: "step", n: 2, tool: "say_aloud", status: "pending" } }), 0);
-    expect(feed.view(0).tasks).toEqual(["ВЕРЕНИЦА · личность · шаг 2 из 2", "▶ шаг 1", "… say_aloud"]);
+    expect(feed.view(0).tasks).toEqual(["ВЕРЕНИЦА · личность · шаг 2 из 2", "▶ шаг 1", "… речь"]);
     const steps = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"];
     feed.apply(ev("chain", { turn: "r3", data: { phase: "plan", task: "errand", steps } }), 1_000);
     feed.apply(ev("chain", { turn: "r3", data: { phase: "step", n: 1, status: "done" } }), 1_001);
@@ -245,7 +246,7 @@ describe("MindFeed: «ИСПОЛНЯЕТСЯ» без закрывающего �
     const start = ev("action", { turn: "a1", t: T0, data: { tool: "navigate_to_waypoint", status: "start" } });
     const later = ev("speech", { turn: "a1", t: T0 + 60, text: "Еду." });
     feed.applySnapshot({ seq: later.seq, events: [start, later] }, 500_000);
-    expect(feed.view(500_000).running).toEqual(["▶ navigate_to_waypoint · 1 мин 00 с"]);
+    expect(feed.view(500_000).running).toEqual(["▶ поездка · 1 мин 00 с"]);
   });
 
   it("новый запуск того же тула вытесняет прежний; шаг вереницы закрывает свой тул", () => {
@@ -253,12 +254,12 @@ describe("MindFeed: «ИСПОЛНЯЕТСЯ» без закрывающего �
     feed.apply(ev("action", { turn: "b1", data: { tool: "navigate_to_waypoint", status: "start" } }), 0);
     feed.apply(ev("action", { turn: "b2", data: { tool: "navigate_to_waypoint", status: "start" } }), 5_000);
     expect(feed.view(6_000).running).toEqual([
-      "▶ navigate_to_waypoint · 1 с",
-      "✗ вытеснен: navigate_to_waypoint · 5,0 с"
+      "▶ поездка · 1 с",
+      "✗ вытеснен: поездка · 5,0 с"
     ]);
     feed.apply(ev("chain", { turn: "b2", data: { phase: "plan", task: "route", steps: ["208"] } }), 5_000);
     feed.apply(ev("chain", { turn: "b2", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "208", status: "done" } }), 9_000);
-    expect(feed.view(9_000).running[0]).toBe("✓ navigate_to_waypoint · 4,0 с");
+    expect(feed.view(9_000).running[0]).toBe("✓ поездка · 4,0 с");
     expect(feed.hasRunning()).toBe(false);
   });
 });
@@ -375,12 +376,12 @@ describe("MindFeed: ход по приезде и адресат верениц�
     const data = { tool: "find_person", cls: "action.motion", label: "Пётр Сергеевич" };
     feed.apply(ev("action", { turn: "yes", data: { ...data, status: "start" } }), 1_000);
     expect(feed.addressee()).toBe("Пётр Сергеевич");
-    expect(feed.view(13_000).running[0]).toBe("▶ find_person: Пётр Сергеевич · 12 с");
+    expect(feed.view(13_000).running[0]).toBe("▶ поиск: Пётр Сергеевич · 12 с");
     feed.apply(ev("action", { turn: "yes", data: { ...data, status: "ok" } }), 160_000);
     expect(feed.addressee()).toBe("Пётр Сергеевич"); // идёт доклад — адресат тот же
-    expect(feed.view(161_000).running[0]).toBe("✓ find_person: Пётр Сергеевич · 2 мин 39 с"); // кого нашёл — и в итоге
+    expect(feed.view(161_000).running[0]).toBe("✓ поиск: Пётр Сергеевич · 2 мин 39 с"); // кого нашёл — и в итоге
     feed.expire(160_000 + FINISHED_SHOW_MS + 1);
-    expect(feed.addressee()).toBe("Пётр Сергеевич"); // строка «✓ find_person» ушла, адресат ещё нужен карточке
+    expect(feed.addressee()).toBe("Пётр Сергеевич"); // строка «✓ поиск человека» ушла, адресат ещё нужен карточке
     feed.expire(160_000 + CHAIN_SHOW_MS + 1);
     expect(feed.addressee()).toBeNull();
   });
@@ -389,11 +390,11 @@ describe("MindFeed: ход по приезде и адресат верениц�
     const feed = new MindFeed();
     feed.apply(ev("action", { turn: "go", data: { tool: "navigate_to_waypoint", cls: "action.motion", status: "start", label: "деканат" } }), 1_000);
     expect(feed.addressee()).toBeNull();
-    expect(feed.view(1_000).running[0]).toBe("▶ navigate_to_waypoint · 0 с");
+    expect(feed.view(1_000).running[0]).toBe("▶ поездка · 0 с");
     feed.apply(ev("action", { turn: "find", data: { tool: "approach_person", cls: "action.motion", status: "start", label: "Маша" } }), 2_000);
     feed.apply(ev("action", { turn: "find", data: { tool: "approach_person", cls: "action.motion", status: "ok" } }), 9_000);
     expect(feed.addressee()).toBe("Маша"); // подпись — со старта, итог её не несёт
-    expect(feed.view(9_000).running).toContain("✓ approach_person: Маша · 7,0 с");
+    expect(feed.view(9_000).running).toContain("✓ подъезд: Маша · 7,0 с");
     feed.apply(ev("action", { turn: "back", data: { tool: "navigate_to_waypoint", cls: "action.motion", status: "start" } }), 12_000);
     expect(feed.addressee()).toBeNull();
   });
@@ -415,7 +416,7 @@ describe("MindFeed: ход по приезде и адресат верениц�
     const feed = new MindFeed();
     feed.applyTasks(board!, 5_000);
     expect(feed.addressee()).toBe("Пётр Сергеевич");
-    expect(feed.view(5_000).running).toContain("▶ find_person: Пётр Сергеевич · 20 с");
+    expect(feed.view(5_000).running).toContain("▶ поиск: Пётр Сергеевич · 20 с");
   });
 
   it("маршрут по точкам — адресата нет", () => {
@@ -504,9 +505,9 @@ describe("MindFeed: итог хода словами (стенд HIL 18.12.2026:
 describe("toolsSummary: тулы решения в «РЕШИЛ»", () => {
   it("повтор одного тула — счётчиком через неразрывный пробел, по порядку первых появлений", () => {
     expect(toolsSummary([])).toBe("");
-    expect(toolsSummary(["navigate_to_waypoint"])).toBe("navigate_to_waypoint");
-    expect(toolsSummary(["navigate_to_waypoint", "navigate_to_waypoint", "say", "navigate_to_waypoint"])).toBe(
-      "navigate_to_waypoint\u00a0×3, say"
+    expect(toolsSummary(["поездка"])).toBe("поездка");
+    expect(toolsSummary(["поездка", "поездка", "say", "поездка"])).toBe(
+      "поездка\u00a0×3, say"
     );
   });
 
@@ -515,9 +516,32 @@ describe("toolsSummary: тулы решения в «РЕШИЛ»", () => {
     feed.apply(ev("user", { turn: "r9", text: "объедь четыре точки" }), 0);
     feed.apply(ev("command", { turn: "r9", data: { valid: true, provider: "deepseek", tools: Array(4).fill("navigate_to_waypoint") } }), 0);
     const text = feed.view(0).blocks.decided.text;
-    expect(text).toBe("✓ ПРИНЯТО\nnavigate_to_waypoint\u00a0×4\nмодель: deepseek");
-    // Ширина блока шлема — около 14 знаков: перенос режет имя тула, а счётчик остаётся с ним.
+    expect(text).toBe("✓ ПРИНЯТО\nпоездка\u00a0×4\nмодель: deepseek");
+    // Ширина блока шлема — около 14 знаков: счётчик остаётся со словом.
     const lines = wrapText(text, 14, 7, (s) => s.length);
-    expect(lines).toEqual(["✓ ПРИНЯТО", "navigate_to_", "waypoint\u00a0×4", "модель:", "deepseek"]);
+    expect(lines).toEqual(["✓ ПРИНЯТО", "поездка\u00a0×4", "модель:", "deepseek"]);
+  });
+});
+
+describe("toolWord: частые тулы словами на «ГОЛОВЕ»", () => {
+  it("частый тул — словом, редкий — кодом; встреча с именем — коротко", () => {
+    expect(toolWord("navigate_to_waypoint")).toBe("поездка");
+    expect(toolWord("face_group")).toBe("поворот к людям");
+    expect(toolWord("observe")).toBe("наблюдение");
+    expect(toolWord("topic_echo")).toBe("topic_echo");
+    const feed = new MindFeed();
+    feed.apply(ev("action", { turn: "w1", data: { tool: "find_person", cls: "action.motion", status: "start", label: "Пётр Сергеевич" } }), 0);
+    expect(feed.view(3_000).running).toEqual(["▶ поиск: Пётр Сергеевич · 3 с"]);
+  });
+
+  it("шаг вереницы без точки (подпись — имя тула) — словом в «ЗАДАЧАХ», «ИСПОЛНЯЕТСЯ» и «ДЕЛАЕТ»", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "w2", text: "проведи гостей" }), 0);
+    feed.apply(ev("chain", { turn: "w2", data: { phase: "plan", task: "route", steps: ["столовая", "face_group", "холл"] } }), 0);
+    feed.apply(ev("chain", { turn: "w2", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "столовая", status: "done" } }), 10_000);
+    const view = feed.view(12_000);
+    expect(view.tasks).toEqual(["МАРШРУТ · личность · шаг 2 из 3", "✓ столовая", "▶ поворот к людям", "· холл"]);
+    expect(view.running[0]).toBe("▶ шаг 2 из 3: поворот к людям · 2 с");
+    expect(view.blocks.doing.text).toBe("маршрут: 3 шага\n▶ поворот к людям");
   });
 });
