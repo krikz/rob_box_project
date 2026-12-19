@@ -11,7 +11,8 @@
 #
 # Что делает:
 #   fetch origin develop → сравнить с HEAD → если отстал: fast-forward
-#   (git merge --ff-only) → перезапуск studio-watch (только если код изменился).
+#   (git merge --ff-only) → перезапуск studio-watch (только если изменился код
+#   студии — пути STUDIO_CODE_PATHS, #6306).
 #
 # Чего НЕ делает и почему:
 #   * git stash — stash прячет несохранённую работу и потом требует ручного
@@ -44,6 +45,13 @@ RESTART_CMD="${STUDIO_SYNC_RESTART_CMD:-systemctl --user restart studio-watch.se
 STATE_DIR="${STUDIO_SYNC_STATE_DIR:-$STUDIO_REPO/docker/studio/run}"
 LOCK_FILE="${STUDIO_SYNC_LOCK_FILE:-/tmp/studio-sync.lock}"
 STATE_FILE="$STATE_DIR/studio_sync.json"
+
+# Что исполняет studio-watch в своём процессе. Рестарт нужен, только если
+# изменились эти пути (#6306): в develop ~90 влитых PR в сутки, и рестарт на
+# каждый коммит (85–133 в сутки на 15–18.12) рвал long-poll и убивал идущую
+# работу кнопки — сборку ролика, текст модели. scripts/hil/video — оттуда
+# studio_render.py грузит рисование кадров (pose_anim.py) в тот же процесс.
+STUDIO_CODE_PATHS=(scripts/telegram scripts/studio scripts/hil/video docker/studio assets/fonts)
 
 # --------------------------------------------------------------------------
 # Самозащита: скрипт обновляет репозиторий, в котором сам лежит.
@@ -226,12 +234,21 @@ COMMIT_AFTER="$(git rev-parse HEAD)"
 BEHIND_AFTER="$(git rev-list --count "HEAD..$REMOTE_REF")"
 log "обновлено: ${COMMIT_BEFORE:0:9} → ${COMMIT_AFTER:0:9}, отставание теперь $BEHIND_AFTER"
 
-# Перезапуск ТОЛЬКО если код реально изменился: сервис загружает модули
-# Python один раз на старте, а длиннополлер студии рвать каждые пять минут
-# без причины — тоже плохо.
+# Перезапуск ТОЛЬКО если изменился код студии: сервис загружает модули
+# Python один раз на старте, а длиннополлер студии рвать на каждый чужой
+# коммит без причины нельзя — рвётся и идущая работа кнопки (#6306).
+# Список файлов берём целиком и режем sed, а не head: head под pipefail
+# уронил бы скрипт по SIGPIPE на длинном списке.
 RESTARTED=false
+STUDIO_CHANGED=""
 if [ "$COMMIT_AFTER" != "$COMMIT_BEFORE" ]; then
-    log "код изменился — перезапускаю studio-watch"
+    STUDIO_CHANGED="$(git diff --name-only "$COMMIT_BEFORE" "$COMMIT_AFTER" -- "${STUDIO_CODE_PATHS[@]}")"
+fi
+if [ -z "$STUDIO_CHANGED" ]; then
+    log "код студии не изменился (${STUDIO_CODE_PATHS[*]}) — studio-watch не перезапускаю"
+else
+    log "код студии изменился — перезапускаю studio-watch:"
+    printf '%s\n' "$STUDIO_CHANGED" | sed -n '1,20p' | sed 's/^/[studio-sync]   /'
     if bash -c "$RESTART_CMD" >/dev/null 2>&1; then
         RESTARTED=true
         log "studio-watch перезапущен"

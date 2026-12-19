@@ -163,6 +163,48 @@ def test_fast_forward_pulls_new_code_and_restarts_service(studio: SimpleNamespac
     assert state["restarted"] is True
 
 
+def test_update_without_studio_code_does_not_restart_service(studio: SimpleNamespace):
+    """#6306: коммит develop без кода студии — клон обновлён, studio-watch не тронут.
+
+    15–18.12 сервис перезапускался 85–133 раза в сутки: условием рестарта был любой
+    новый коммит, а 11 из 12 обновлений 19.12 не меняли ни одного файла студии.
+    """
+    _commit_upstream(studio.seed, "src/rob_box_dialog/turn.py", "чужой код\n", "fix(dialog): turn")
+    expected = _commit_upstream(studio.seed, "README.md", "новое описание\n", "docs: readme")
+
+    done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == expected, "клон всё равно обязан обновиться"
+    assert _restarts(studio) == 0, "код студии не менялся — рестарт рвал бы идущую работу кнопки"
+    assert "код студии не изменился" in done.stdout
+    state = _state(studio)
+    assert state["result"] == "updated"
+    assert state["restarted"] is False
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "scripts/telegram/studio_jobs.py",
+        "scripts/hil/video/pose_anim.py",
+        "docker/studio/studio-watch.service",
+        "assets/fonts/PTSans-Bold.ttf",
+    ],
+)
+def test_update_with_studio_code_restarts_service_once(studio: SimpleNamespace, rel: str):
+    """#6306: в пачке коммитов есть файл студии — ровно один рестарт, файл назван в журнале."""
+    _commit_upstream(studio.seed, "src/rob_box_nav/x.py", "чужое\n", "fix(nav): x")
+    _commit_upstream(studio.seed, rel, "код студии\n", "fix(studio): code")
+
+    done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _restarts(studio) == 1
+    assert rel in done.stdout, "журнал должен назвать файл, из-за которого перезапуск"
+    assert _state(studio)["restarted"] is True
+
+
 # ------------------------------------------------------------------ 2. tracked-файл не затирается
 
 

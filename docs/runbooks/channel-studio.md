@@ -101,8 +101,13 @@ Worktree `origin/develop` обновляется в начале каждой с
 | Журнал | `journalctl --user -u studio-sync.service -f` |
 
 Что он делает: `git fetch origin develop` → если клон отстал, fast-forward
-(`git merge --ff-only`) → если код реально изменился, перезапуск `studio-watch`
-(сервис загружает модули один раз на старте). Без `git stash` и без `reset --hard`
+(`git merge --ff-only`) → если изменился **код студии**, перезапуск `studio-watch`
+(сервис загружает модули один раз на старте). Код студии — пути `STUDIO_CODE_PATHS`
+в `studio_sync.sh`: `scripts/telegram`, `scripts/studio`, `scripts/hil/video`
+(рисование кадров для роликов), `docker/studio`, `assets/fonts`. Чужие коммиты develop
+сервис не трогают: до #6306 рестарт шёл на любой коммит — 85–133 раза в сутки, и
+идущая работа кнопки (сборка ролика, текст модели) обрывалась. В журнале
+`studio-sync` видно, какой файл студии вызвал перезапуск. Без `git stash` и без `reset --hard`
 поверх несохранённого: если в клоне есть изменённые tracked-файлы, синхронизация
 не идёт, чужую работу не трогают, а в журнал пишется причина.
 
