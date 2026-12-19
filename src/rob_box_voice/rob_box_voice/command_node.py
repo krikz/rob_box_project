@@ -77,7 +77,7 @@ class CommandNode(Node):
         """Намерение после допуска диалогом (``/dialog/intent``): исполнить."""
         command = command_from_intent(msg)
         if command is None:
-            self.get_logger().warn(f'⚠️ Неизвестное намерение: kind={msg.kind!r}')
+            self.get_logger().warning(f'⚠️ Неизвестное намерение: kind={msg.kind!r}')
             return
         self.get_logger().info(
             f'🎯 Intent: {msg.kind} epoch={msg.epoch} entities={command.entities} text={command.text[:60]!r}')
@@ -102,7 +102,7 @@ class CommandNode(Node):
     def handle_navigate(self, command: Command):
         """Обработка команды навигации."""
         if not self.enable_navigation:
-            self.get_logger().warn('⚠️ Навигация отключена')
+            self.get_logger().warning('⚠️ Навигация отключена')
             self.publish_feedback('Навигация недоступна')
             return
 
@@ -119,7 +119,7 @@ class CommandNode(Node):
 
         # Найти координаты waypoint
         if waypoint_name not in self.waypoints:
-            self.get_logger().warn(f'⚠️ Waypoint не найден: {waypoint_name}')
+            self.get_logger().warning(f'⚠️ Waypoint не найден: {waypoint_name}')
             self.publish_feedback(f'Я не знаю где находится {waypoint_name}')
             return
 
@@ -191,7 +191,7 @@ class CommandNode(Node):
         """Callback ответа Nav2 goal"""
         goal_handle = future.result()
         if not goal_handle.accepted:
-            self.get_logger().warn('⚠️ Nav2 goal отклонён')
+            self.get_logger().warning('⚠️ Nav2 goal отклонён')
             self.publish_feedback('Не могу выполнить навигацию')
             self.current_goal_handle = None
             return
@@ -245,7 +245,7 @@ class CommandNode(Node):
                     future = self.cancel_client.call_async(request)
                     future.add_done_callback(self.nav_cancel_callback)
                 else:
-                    self.get_logger().warn('⚠️ Nav2 cancel service недоступен')
+                    self.get_logger().warning('⚠️ Nav2 cancel service недоступен')
             except Exception as e:
                 self.get_logger().error(f'❌ Ошибка отмены: {e}')
 
@@ -287,7 +287,7 @@ class CommandNode(Node):
         }
 
         if direction not in direction_map:
-            self.get_logger().warn(f'⚠️ Неизвестное направление: {direction}')
+            self.get_logger().warning(f'⚠️ Неизвестное направление: {direction}')
             self.publish_feedback(f'Не понимаю куда {direction}')
             return
 
@@ -317,7 +317,7 @@ class CommandNode(Node):
     def handle_vision(self, command: Command):
         """Обработка команд зрения"""
         if not self.enable_vision:
-            self.get_logger().warn('⚠️ Зрение отключено')
+            self.get_logger().warning('⚠️ Зрение отключено')
             self.publish_feedback('Функция зрения недоступна')
             return
 
@@ -331,7 +331,7 @@ class CommandNode(Node):
     def handle_follow(self, command: Command):
         """Обработка команды следования"""
         if not self.enable_follow:
-            self.get_logger().warn('⚠️ Следование отключено')
+            self.get_logger().warning('⚠️ Следование отключено')
             self.publish_feedback('Функция следования недоступна')
             return
 

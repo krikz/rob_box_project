@@ -183,7 +183,7 @@ class SoundRequestsMixin:
         self.expression_event_pub.publish(event)
 
     def _skip(self, request_id: str, trigger: str, reason: str) -> str:
-        self.get_logger().warn(f'⚠️ Звук "{trigger}" пропущен: {reason} (играет: {self.current_sound})')
+        self.get_logger().warning(f'⚠️ Звук "{trigger}" пропущен: {reason} (играет: {self.current_sound})')
         self.publish_sound_event(request_id, SoundEvent.KIND_SKIPPED, trigger, reason)
         return reason
 

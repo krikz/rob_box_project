@@ -774,11 +774,11 @@ class STTNode(Node):
     def initialize_yandex(self):
         """Инициализация Yandex STT gRPC v3."""
         if not YANDEX_GRPC_AVAILABLE:
-            self.get_logger().warn("⚠️  Yandex Cloud ML SDK недоступен, используем только Vosk")
+            self.get_logger().warning("⚠️  Yandex Cloud ML SDK недоступен, используем только Vosk")
             return
 
         if not self.yandex_api_key:
-            self.get_logger().warn("⚠️  YANDEX_API_KEY не задан, используем только Vosk")
+            self.get_logger().warning("⚠️  YANDEX_API_KEY не задан, используем только Vosk")
             return
 
         try:
@@ -847,7 +847,7 @@ class STTNode(Node):
         # Operator opt-out — useful when the model isn't available and we
         # explicitly want a Yandex-only deploy.
         if os.environ.get("ROS_VOSK_DISABLE", "").lower() in ("1", "true", "yes"):
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "⚠️  ROS_VOSK_DISABLE is set — skipping Vosk init. " "STT will rely on Yandex gRPC only."
             )
             self.publish_state("error")

@@ -324,7 +324,7 @@ class AudioNode(Node):
             # self.respeaker.set_vad_threshold(self.vad_threshold)
             self.get_logger().info(f'  VAD threshold: {self.vad_threshold} dB (по умолчанию)')
         else:
-            self.get_logger().warn('⚠ ReSpeaker USB не найден для VAD/DoA')
+            self.get_logger().warning('⚠ ReSpeaker USB не найден для VAD/DoA')
 
         # Захват аудио запускаем ВСЕГДА и отдельно от DSP: раньше открытие
         # потока лежало внутри _apply_dsp и пропадало при dsp_apply_on_start=
@@ -362,12 +362,12 @@ class AudioNode(Node):
                     f'применён. Дефолт firmware = 3 (180Hz), режет «Р».'
                 )
             else:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     '  HPFONOFF: write_parameter вернул False '
                     '(устройство занято?). Используется дефолт firmware.'
                 )
         except Exception as e:  # noqa: BLE001 — фича не критична
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'  HPFONOFF: ошибка записи ({e!r}). Используется дефолт firmware.'
             )
 
@@ -699,7 +699,7 @@ class AudioNode(Node):
             # USB/pipe ошибка - как раньше пропускаем цикл, но с
             # warn-троттлингом вместо полной тишины.
             if self._vad_doa_warn_throttle_ready():
-                self.get_logger().warn(f'DoA USB/pipe ошибка: {e}')
+                self.get_logger().warning(f'DoA USB/pipe ошибка: {e}')
 
     def audio_callback(self, in_data, frame_count, time_info, status):
         """Callback для PyAudio stream."""
@@ -1074,7 +1074,7 @@ class AudioNode(Node):
                     # _note_speech_accepted).
                     self._note_speech_accepted()
                 else:
-                    self.get_logger().warn(f'❌ Речь отклонена: {duration:.2f}с (min={self.speech_min_duration}, max={self.speech_max_duration})')
+                    self.get_logger().warning(f'❌ Речь отклонена: {duration:.2f}с (min={self.speech_min_duration}, max={self.speech_max_duration})')
                     # Issue #2701 п.2: детектор «VAD видит речь по HID, буфер
                     # захвата пуст» K раз подряд — вынесен в отдельный метод
                     # (ADR-0021 R1 CC-budget guard: два новых `if` внутри
@@ -1103,7 +1103,7 @@ class AudioNode(Node):
                 # Известная шумная ошибка USB-стека — пропускаем без лога.
                 return
             if self._vad_doa_warn_throttle_ready():
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f'VAD/DoA ошибка: {e}', exc_info=True,
                 )
 

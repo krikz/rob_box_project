@@ -53,7 +53,6 @@ def _ensure_rclpy_mock(monkeypatch):
             return MagicMock(
                 info=_node_no_op,
                 warning=_node_no_op,
-                warn=_node_no_op,
                 error=_node_no_op,
                 debug=_node_no_op,
             )
@@ -179,7 +178,6 @@ def _make_node(**overrides):
     node.get_logger = lambda: MagicMock(
         info=lambda *a, **kw: None,
         warning=lambda *a, **kw: None,
-        warn=lambda *a, **kw: None,
         error=lambda *a, **kw: None,
         debug=lambda *a, **kw: None,
     )
@@ -502,7 +500,6 @@ class TestWakeRejectionLogging:
         logger = SimpleNamespace(
             info=lambda m, *a, **kw: infos.append(str(m)),
             warning=lambda m, *a, **kw: warnings.append(str(m)),
-            warn=lambda m, *a, **kw: warnings.append(str(m)),
             error=lambda *a, **kw: None,
             debug=lambda *a, **kw: None,
         )

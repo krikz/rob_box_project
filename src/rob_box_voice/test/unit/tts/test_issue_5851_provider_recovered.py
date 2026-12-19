@@ -163,7 +163,7 @@ def test_watch_error_is_logged_not_raised():
     callback = node.create_timer.call_args.args[1]
     node._effective_provider = MagicMock(side_effect=RuntimeError("реестр недоступен"))
     callback()
-    assert "5851" in node.get_logger.return_value.warn.call_args.args[0]
+    assert "5851" in node.get_logger.return_value.warning.call_args.args[0]
 
 
 def test_announcement_payload_names_the_robot_voice():

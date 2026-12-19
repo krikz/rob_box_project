@@ -80,7 +80,7 @@ class _Node:
         return types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: 'stamp'))
 
     def get_logger(self):
-        return types.SimpleNamespace(info=lambda *a, **k: None, warn=lambda *a, **k: None)
+        return types.SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
 
 
 def _install_ros_stand_ins() -> None:

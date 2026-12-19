@@ -156,7 +156,6 @@ RUN apt-get update -qq \
       ca-certificates \
       libgl1 \
       libglib2.0-0 \
-      python3-venv \
       ros-${ROS_DISTRO}-ament-cmake \
       ros-${ROS_DISTRO}-rosidl-default-generators \
       ros-${ROS_DISTRO}-rosidl-default-runtime \
@@ -170,27 +169,22 @@ RUN apt-get update -qq \
  && rm -rf /var/lib/apt/lists/* \
  && rm -f /etc/apt/apt.conf.d/02proxy
 
-# Python runtime-deps — в окружении поверх системного Python (#6302). База ros2-zenoh на Lyrical — Ubuntu 26.04
-# (Resolute): системный Python там «externally managed» (PEP 668), и `pip3 install --upgrade pip` падает сразу
-# (сборка 19.12.2026 на katana: «externally-managed-environment»); с --break-system-packages pip упирается в модули
-# Debian без RECORD — их нельзя ни обновить, ни заменить («uninstall-no-record-file», так падал CI-образ, #6355).
-# Лечение то же, что у CI-образа (docker/ci/Dockerfile): окружение с --system-site-packages видит ROS, numpy и
-# colcon из Debian, а pip ставит только в него и ничего системного не трогает. python3/pip3 в PATH — из окружения;
-# colcon ниже зовётся его интерпретатором, поэтому `ros2 run rob_box_quest quest_node` стартует тоже им и видит
-# эти пакеты.
+# Python runtime-deps — в окружении /opt/robbox-venv поверх системного Python (#6302). Окружение несёт база
+# ros2-zenoh (docker/base/Dockerfile.ros2-zenoh, #6378; страж — tests/unit/docker/test_base_python_venv.py): python3 и
+# pip3 в PATH — из него, apt python3-venv тоже там. База на Lyrical — Ubuntu 26.04 (Resolute): системный Python там
+# «externally managed» (PEP 668), и первая сборка консоли упала на `pip3 install --upgrade pip` (katana, 19.12.2026:
+# «externally-managed-environment»); с --break-system-packages pip упирается в модули Debian без RECORD — их нельзя
+# ни обновить, ни заменить («uninstall-no-record-file», так падал CI-образ, #6355). Окружение с
+# --system-site-packages видит ROS, numpy и colcon из Debian, а pip ставит только в него.
+# colcon ниже зовётся интерпретатором окружения, поэтому `ros2 run rob_box_quest quest_node` стартует тоже им и
+# видит эти пакеты.
 #   - aiohttp>=3.9: WS-сервер в ws_server.py (использует asyncio + WebSocket).
 #   - msgpack: rob_box_core.bridge_protocol + rob_box_quest.protocol.topics.
 #   - opencv-python-headless (>=4.8, колесо abi3): camera_rear JPEG (numpy → cv2.imencode) +
 #     depth_compressed_to_jpeg + occupancy.png. numpy остаётся системным (Resolute: 2.3.5, против него собраны
-#     пакеты ROS): колесу хватает numpy>=2, своего оно в окружение не ставит — это сверяет слой ниже.
-# pip3 --no-cache-dir — экономия места (apt уже почистил apt lists).
-#
-# Путь и имя окружения — общие для образов Lyrical: /opt/robbox-venv (договорённость 19.12.2026, #6302). Пока база
-# ros2-zenoh окружения не несёт, оно создаётся здесь; когда начнёт — слой ниже пуст (окружение уже есть), а эти
-# три строки можно убрать без смены поведения.
-ENV VIRTUAL_ENV=/opt/robbox-venv
-RUN [ -x "$VIRTUAL_ENV/bin/python3" ] || python3 -m venv --system-site-packages "$VIRTUAL_ENV"
-ENV PATH=/opt/robbox-venv/bin:$PATH
+#     пакеты ROS): колесу хватает numpy>=2, своего оно в окружение не ставит.
+# Слой сверяет и то, и другое: pip идёт в окружение базы (иначе база его потеряла — сборка падает здесь, а не узел на
+# старте) и numpy остался системным. pip3 --no-cache-dir — экономия места (apt уже почистил apt lists).
 RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
       "aiohttp>=3.9.1,<4.0" \
       "msgpack>=1.0.0" \

@@ -196,3 +196,16 @@ def test_the_guest_count_of_the_turn_to_people_reaches_the_topic():
     counted, alone = (json.loads(message)["data"] for message in sent)
     assert counted["group"] == {"seen": 1, "expected": 2} and counted["status"] == "ok"
     assert alone["group"] == {"seen": 2, "expected": None}
+
+
+def test_the_kind_of_a_performance_reaches_the_topic_and_a_plain_command_adds_no_field():
+    """Ядро 0.7.187: у ``command`` - ``perform`` (``song | rap | tale | poem``), вид выступления команды. Без него
+    мостик писал «ДЕЛАЕТ: без действий», пока робот пел (осмотр мостика 19.12.2026). Нет выступления - нет поля."""
+    mind, sent = feed()
+    mind.write("command", turn_id="t13", epoch=1, agent="personality",
+               data={"provider": "deepseek", "valid": True, "reason": None, "tools": [], "perform": "song"})
+    mind.write("command", turn_id="t14", epoch=1, agent="personality",
+               data={"provider": "deepseek", "valid": True, "reason": None, "tools": ["say_aloud"]})
+    song, plain = (json.loads(message)["data"] for message in sent)
+    assert song["perform"] == "song" and song["tools"] == []
+    assert "perform" not in plain

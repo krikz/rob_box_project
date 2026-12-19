@@ -124,14 +124,14 @@ def test_warmup_never_marks_the_provider_or_announces_a_provider(loop):
 def test_failed_touch_is_a_warning_with_the_reason(loop):
     node = _node(client=_Client(error=OSError("сеть недоступна")))
     assert start_minimax_warmup(node, loop_factory=lambda: loop).result(timeout=5) is None
-    warning = _log_lines(node, "warn")[-1]
+    warning = _log_lines(node, "warning")[-1]
     assert "прогрев MiniMax не удался" in warning and "OSError: сеть недоступна" in warning
 
 
 def test_provider_that_cannot_be_made_is_a_warning_and_no_request(loop):
     node = _node(provider_error=RuntimeError("MiniMax provider is shutting down"))
     assert start_minimax_warmup(node, loop_factory=lambda: loop).result(timeout=5) is None
-    assert "RuntimeError: MiniMax provider is shutting down" in _log_lines(node, "warn")[-1]
+    assert "RuntimeError: MiniMax provider is shutting down" in _log_lines(node, "warning")[-1]
     assert node.provider._client.calls == []
 
 

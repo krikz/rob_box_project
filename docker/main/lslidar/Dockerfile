@@ -78,6 +78,19 @@ WORKDIR /ws/src
 # Клонируем LSLIDAR N10 драйвер (ветка M10P/N10P для N10)
 RUN git clone --depth 1 -b M10P/N10P https://github.com/Lslidar/lslidar_ros2_driver.git
 
+# Lyrical (#6302): в ament_cmake 2.8 функции ament_target_dependencies нет (в Kilted она устарела, в Lyrical удалена —
+# в пакете ament_cmake_target_dependencies остался только ament_get_recursive_properties.cmake). Драйвер зовёт её один
+# раз, и сборка падала: CMake Error «Unknown CMake command "ament_target_dependencies"». Тот же вызов — через цели,
+# которые эти пакеты экспортируют сами (сигнатура без PUBLIC/PRIVATE, как у target_link_libraries строкой выше).
+# Ветка M10P/N10P не меняется с 2023 г. (8bb760c8f6); правка написана под её текст: другой коммит драйвера или другой
+# текст строки — сборка остановится здесь, а не соберёт драйвер без зависимостей.
+ARG LSLIDAR_DRIVER_COMMIT=8bb760c8f66c1b6964caaf3cf6f7a2a0ea24cefa
+RUN test "$(git -C lslidar_ros2_driver rev-parse HEAD)" = "$LSLIDAR_DRIVER_COMMIT" && \
+    f=lslidar_ros2_driver/lslidar_driver/CMakeLists.txt && \
+    sed -i 's/^ament_target_dependencies(lslidar_driver_node rclcpp std_msgs lslidar_msgs sensor_msgs diagnostic_updater pcl_conversions)$/target_link_libraries(lslidar_driver_node rclcpp::rclcpp ${std_msgs_TARGETS} ${lslidar_msgs_TARGETS} ${sensor_msgs_TARGETS} diagnostic_updater::diagnostic_updater pcl_conversions::pcl_conversions)/' "$f" && \
+    grep -qxF 'target_link_libraries(lslidar_driver_node rclcpp::rclcpp ${std_msgs_TARGETS} ${lslidar_msgs_TARGETS} ${sensor_msgs_TARGETS} diagnostic_updater::diagnostic_updater pcl_conversions::pcl_conversions)' "$f" && \
+    ! grep -rq ament_target_dependencies lslidar_ros2_driver
+
 # Собираем все пакеты из репозитория
 # ВАЖНО: конфиги и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
@@ -160,6 +173,17 @@ RUN source /opt/ros/lyrical/setup.bash && source /ws/install/setup.bash && \
     missing="$( { find /ws/install -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null || true; } \
         | { grep 'not found' || true; } | sort -u)" && \
     if [ -n "$missing" ]; then echo "lslidar: не найдены библиотеки:" >&2; echo "$missing" >&2; exit 1; fi
+
+# Сторож старта (#6302). Контейнер стартует `exec ros2 launch /config/lslidar/lslidar_headless_launch.py`
+# (start_lslidar.sh); файл запуска в образ не копируется — его монтирует compose из docker/main/config/lslidar.
+# Здесь тот же файл подключается из контекста сборки (docker/main) только на время этой команды и читается тем
+# `ros2`, которым пойдёт старт: файл запуска или его импорт, которых этот интерпретатор не видит, роняют сборку,
+# а не контейнер на плате (так падал голос на Lyrical — находка Зуба, доска KEK 20:02Z). --show-args только читает
+# описание запуска, узлы не стартуют. `ros2 pkg executables` — что узел, который файл запускает, установлен.
+RUN --mount=type=bind,source=config/lslidar,target=/config/lslidar \
+    source /opt/ros/lyrical/setup.bash && source /ws/install/setup.bash && \
+    ros2 launch /config/lslidar/lslidar_headless_launch.py --show-args >/dev/null && \
+    ros2 pkg executables lslidar_driver | grep -x 'lslidar_driver lslidar_driver_node' >/dev/null
 
 WORKDIR /ws
 
