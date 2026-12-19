@@ -24,7 +24,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Установка специфичных пакетов для robot_state_publisher
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-robot-state-publisher \
     ros-lyrical-xacro \
     && rm -rf /var/lib/apt/lists/*

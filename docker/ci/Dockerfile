@@ -42,7 +42,7 @@ ENV LANG=en_US.UTF-8
 ENV LC_ALL=en_US.UTF-8
 
 # ── ROS2 Lyrical ────────────────────────────────────────────────────────
-RUN apt-get update && \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
     apt-get install -y --no-install-recommends \
         curl \
         ca-certificates \
@@ -79,7 +79,7 @@ RUN apt-get update && \
 # audio_common_msgs / nav2_msgs — интерфейсы, которые импортируют юнит-тесты
 # (voice / mcp-tools).  Раньше `G: Run Tests` ставил их apt'ом на каждом
 # прогоне; запекаем в образ (#3923).
-RUN apt-get update && \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
     apt-get install -y --no-install-recommends \
         ros-lyrical-ament-cmake-pytest \
         python3-flake8-docstrings \
@@ -105,15 +105,16 @@ RUN apt-get update && \
 # pytest >= 8 is required — apt ships 6.2.5 which is incompatible.
 # msgpack / aiohttp / pytz / python-telegram-bot / opencv — зависимости юнит-
 # тестов, которые `G: Run Tests` раньше доставлял pip'ом на каждом прогоне
-# (#3923).  opencv-python-headless ровно 4.10.0.84: колесо собрано с
-# поддержкой numpy 1.21 из образа и не тянет апгрейд numpy (см. комментарий
-# перед `colcon test: rob_box_perception` в G-Run Tests.yml); новее — numpy 2.
+# (#3923).  opencv-python-headless ровно 4.10.0.84: колесо abi3 работает и с системным
+# numpy 2.x Resolute (проверено на 3.14.4 / numpy 2.3.5, #6302) и не ставит свой numpy
+# (см. комментарий перед `colcon test: rob_box_perception` в G-Run Tests.yml).
 # pytest-xdist (#3935) — параллельные прогоны юнит-тестов (`pytest -n auto`) в
 # rob_box_music / rob_box_voice / rob_box_animations.  Версия >=3.6, верхней
 # границы нет: pip берёт свежую, совместимую с pytest>=8 из строки выше.
 # Доустановку на прогоне сняли в #3929, поэтому плагин обязан жить в образе.
-RUN python3 -m pip install --break-system-packages --no-cache-dir --upgrade pip && \
-    python3 -m pip install --break-system-packages --no-cache-dir \
+# Lyrical (#6302): pip в Resolute — пакет Debian без RECORD, `pip install --upgrade pip` падает
+# «uninstall-no-record-file» (B: Build CI Image 50504441276). Обновлять его не нужно: 25.1.1.
+RUN python3 -m pip install --break-system-packages --no-cache-dir \
         'pytest>=8' 'pytest-xdist>=3.6' pytest-asyncio pytest-cov pytest-mock \
         openai httpx requests pyyaml \
         msgpack aiohttp pytz \
@@ -124,14 +125,15 @@ RUN python3 -m pip install --break-system-packages --no-cache-dir --upgrade pip 
 # `source setup.bash` под SHELL -u и `ros2 --version` оба падают —
 # версию берём у dpkg, и отсутствие ros2cli роняет сборку, а не печать.
 # Зависимости тестов (#3923): отсутствие любой роняет сборку, а numpy обязан
-# остаться 1.x — opencv 4.10 не должен был утянуть numpy 2.
+# остаться системным (Resolute: python3-numpy 2.x, против него собраны пакеты ROS) —
+# opencv 4.10 не должен был поставить свой в /usr/local (#6302).
 # pytest-xdist (#3935): `import xdist` падает — сборка падает, а не «параллель
 # молча не заработала» на прогоне тестов.
 # ROS-окружение подключаем с `set +u` только на source (setup.bash читает
 # $AMENT_TRACE_SETUP_FILES без дефолта), затем -u возвращаем.
 # hadolint ignore=SC1091
 RUN python3 -c "import pytest; assert pytest.__version__ >= '8', f'pytest={pytest.__version__}'" && \
-    python3 -c "import cv2, msgpack, aiohttp, telegram, pytz, numpy; assert numpy.__version__.startswith('1.'), f'numpy={numpy.__version__}'" && \
+    python3 -c "import cv2, msgpack, aiohttp, telegram, pytz, numpy; assert numpy.__file__.startswith('/usr/lib/python3/dist-packages/'), f'numpy={numpy.__version__} {numpy.__file__}'" && \
     python3 -c "import pytest, xdist; print(pytest.__version__, xdist.__version__)" && \
     ros2cli="$(dpkg-query -W -f='${Version}' ros-lyrical-ros2cli)" && \
     set +u && . /opt/ros/lyrical/setup.bash && set -u && \

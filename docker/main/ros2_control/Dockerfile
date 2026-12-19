@@ -75,7 +75,7 @@ RUN echo "Build version: ${BUILD_VERSION}"
 
 # Сборочные зависимости. rosidl-default-generators ставится ТОЛЬКО здесь.
 # Остальное нужно и на сборке (заголовки), и в рантайме — дублируется в Stage 2.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     # ROS 2 message generation: генератор — build-only
     ros-lyrical-rosidl-default-generators \
     ros-lyrical-rosidl-default-runtime \
@@ -181,7 +181,7 @@ LABEL org.opencontainers.image.source="https://github.com/krikz/rob_box_project"
 # rob_box_description: robot_state_publisher, xacro — остальные exec_depend
 # гасятся --skip-keys). В рантайм-стадии rosdep не гоняется, поэтому неявное
 # стало явным — иначе класс регрессии из плана §10: падение на роботе, не в CI.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     # CAN утилиты
     can-utils \
     iproute2 \

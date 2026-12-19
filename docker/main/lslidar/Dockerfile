@@ -61,7 +61,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # Все необходимые рантайм-пакеты (rmw-zenoh-cpp, PCL, diagnostic-updater,
 # libpcap, boost) уже установлены в базовом образе. Здесь — только то, что
 # нужно дополнительно ДЛЯ СБОРКИ драйвера.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-rosidl-default-generators \
     ros-lyrical-rosidl-default-runtime \
     ros-lyrical-builtin-interfaces \
@@ -137,7 +137,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # (раньше приходила транзитивно вместе с libboost-thread-dev). Версия в имени
 # пакета — жёсткая для Ubuntu 22.04 jammy, на которой стоит база humble;
 # при смене дистрибутива имя придётся обновить (сборка упадёт явно, не молча).
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-rosidl-default-runtime \
     ros-lyrical-builtin-interfaces \
     ros-lyrical-std-msgs \

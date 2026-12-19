@@ -111,7 +111,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # rosidl-default-generators / ament-cmake / ament-cmake-python — build-only,
 # в рантайм не попадут. nav-msgs/control-msgs нужны и на генерации, и в
 # рантайме (в рантайм-стадии ставятся отдельно).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y --no-install-recommends \
         python3-pip \
         ros-${ROS_DISTRO}-rosidl-default-generators \
         ros-${ROS_DISTRO}-rosidl-default-runtime \
@@ -295,7 +295,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # numpy/opencv/yaml — рантайм-зависимости vision_hailo/vision_face нод.
 # rosidl-default-generators / ament-cmake / ament-cmake-python СОЗНАТЕЛЬНО
 # отсутствуют — это build-only инструменты, они остались в builder-стадии.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y --no-install-recommends \
         python3-pip \
         python3-numpy \
         python3-opencv \

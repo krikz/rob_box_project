@@ -4,7 +4,7 @@ ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh
 FROM ${BASE_IMAGE}
 
 # Установка AprilTag пакетов
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-apriltag-ros \
     ros-lyrical-image-transport-plugins \
     ros-lyrical-cv-bridge \

@@ -30,7 +30,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # apriltag-ros — детектор тегов потолка (ceiling_apriltag.launch.py), запускается
 # только при CEILING_APRILTAG_ENABLED=true; python3-numpy — кормушка ceiling_tag_feed.py.
 ARG USB_CAM_VERSION=0.8.1
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-image-transport-plugins \
     ros-lyrical-cv-bridge \
     ros-lyrical-apriltag-ros \

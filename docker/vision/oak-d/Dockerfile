@@ -28,7 +28,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 
 # Установка AprilTag пакетов для интеграции детекции в OAK-D контейнер
 # Это позволяет избежать отдельного контейнера и снизить нагрузку на Vision Pi
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-apriltag-ros \
     ros-lyrical-image-transport-plugins \
     ros-lyrical-cv-bridge \

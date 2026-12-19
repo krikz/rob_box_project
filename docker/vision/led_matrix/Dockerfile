@@ -276,7 +276,7 @@ LABEL org.opencontainers.image.source="https://github.com/krikz/ros2leds"
 # Установка runtime-зависимостей: SPI/GPIO инструменты и ROS2-пакеты для
 # Image messages. БЕЗ python3-dev/build-essential/libffi-dev — компилятор
 # в рантайме не нужен, C-расширение spidev уже собрано в builder-стадии.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     python3-spidev \
     ros-${ROS_DISTRO}-sensor-msgs \

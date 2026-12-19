@@ -28,7 +28,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Установка Nav2 пакетов
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     # Nav2 Core
     ros-${ROS_DISTRO}-nav2-bt-navigator \
     ros-${ROS_DISTRO}-nav2-lifecycle-manager \

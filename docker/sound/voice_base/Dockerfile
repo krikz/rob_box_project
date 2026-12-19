@@ -50,7 +50,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # ВАЖНО: DEBIAN_FRONTEND=noninteractive обязателен — jackd2 (зависимость
 # supercollider-language) в postinst задаёт вопросы через debconf и может
 # подвесить сборку без TTY.
-RUN apt-get update && apt-get install -y debconf-utils \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y debconf-utils \
     && echo "jackd2 jackd/tweak_rt_limits boolean false" | debconf-set-selections \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     python3-pip \
