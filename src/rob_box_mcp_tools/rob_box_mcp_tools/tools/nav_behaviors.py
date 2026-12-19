@@ -11,14 +11,16 @@
 той же цепочкой, что у контроллера (``cmd_vel_nav`` → сглаживатель → ``twist_mux`` с замками), проверка столкновения
 у них общая (``simulate_ahead_time``). Длинный проезд остаётся целью ``NavigateToPose`` (объезд препятствий).
 
-Клиент действия живёт только на время вызова (:class:`BehaviorRunner`): постоянный клиент в узле mcp_server слушал бы
-статусы и обратную связь ``behavior_server`` всё время (#5473). Отмену всех трёх действий для «стой» делает
-:class:`BehaviorHalt` - сервисами отмены, без подписок.
+Клиенты действий постоянные (:class:`BehaviorRunner`, по одному на действие, с первого вызова): клиент на время вызова
+снимался под ногами у исполнителя mcp_server и ронял его (стенд HIL 19.12.2026). Слушают они статусы и обратную связь
+``behavior_server`` только пока идёт поворот или шаг - вне их действий сервер молчит. Отмену всех трёх действий для
+«стой» делает :class:`BehaviorHalt` - сервисами отмены, без подписок.
 """
 
 from __future__ import annotations
 
 import math
+import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -91,11 +93,24 @@ def _set_allowance(goal: Any, seconds: float) -> None:
 
 
 class BehaviorRunner:
-    """Одно действие ``behavior_server`` до итога: клиент на время вызова."""
+    """Одно действие ``behavior_server`` до итога.
+
+    Клиенты постоянные, по одному на действие, заводятся при первом вызове. Клиент на время вызова снимался из потока
+    тула, пока исполнитель mcp_server ждал его статус в другом потоке, — rclpy Humble ронял исполнитель («action client
+    pointer is invalid», стенд HIL 19.12.2026 02:28Z, см. ``approach.RosPathCheck``).
+    """
 
     def __init__(self, node: Any, make_client: Optional[Callable[[Any, str], Any]] = None) -> None:
         self._node = node
         self._make_client = make_client if make_client is not None else (lambda kind, name: ActionClient(node, kind, name))
+        self._clients: Dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    def _client(self, kind: Any, name: str) -> Any:
+        with self._lock:
+            if name not in self._clients:
+                self._clients[name] = self._make_client(kind, name)
+            return self._clients[name]
 
     def spin(self, yaw_rad: float) -> MCPToolResult:
         """Повернуться на ``yaw_rad`` от текущего курса (плюс - налево)."""
@@ -123,11 +138,7 @@ class BehaviorRunner:
         return self._run(kind, name, goal, allowance)
 
     def _run(self, kind: Any, name: str, goal: Any, allowance_s: float) -> MCPToolResult:
-        client = self._make_client(kind, name)
-        try:
-            return self._await(client, name, goal, allowance_s)
-        finally:
-            client.destroy()
+        return self._await(self._client(kind, name), name, goal, allowance_s)
 
     def _await(self, client: Any, name: str, goal: Any, allowance_s: float) -> MCPToolResult:
         log = self._node.get_logger()

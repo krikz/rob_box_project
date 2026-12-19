@@ -385,6 +385,52 @@ def test_spin_survives_a_subscription_destroyed_under_the_executor(monkeypatch):
     assert logger.error_messages == []
 
 
+class _RCLError(RuntimeError):
+    """Как ``rclpy._rclpy_pybind11.RCLError`` в Humble."""
+
+
+@pytest.mark.unit
+def test_spin_survives_an_action_client_destroyed_under_the_executor(monkeypatch):
+    """Стенд HIL 19.12.2026 02:28Z: клиент действия планировщика снят из потока тула, исполнитель бросил ``RCLError``
+    «action client pointer is invalid» из ``take_status`` — сервер крутится дальше, как при снятой подписке."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    message = "Failed to take status with an action client: action client pointer is invalid, at action_client.c:470"
+    executor = _SpinningExecutor([_RCLError(message)])
+
+    survived = module._spin_through_destroyed_entities(
+        executor,
+        logger,
+        lambda: True,
+        (_InvalidHandle, _RCLError),
+        _ticking_clock(60.0),
+        survivable=lambda exc: isinstance(exc, _InvalidHandle) or module._destroyed_entity(exc),
+    )
+
+    assert survived == 1 and executor.spins == 2
+    assert "#5631" in logger.warning_messages[0] and "pointer is invalid" in logger.warning_messages[0]
+
+
+@pytest.mark.unit
+def test_spin_does_not_survive_other_rcl_errors(monkeypatch):
+    """``RCLError`` не о снятой сущности - не гонка: исполнитель не переживает его."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    executor = _SpinningExecutor([_RCLError("Failed to get number of ready entities for action client: wait set is invalid")])
+
+    with pytest.raises(_RCLError):
+        module._spin_through_destroyed_entities(
+            executor,
+            logger,
+            lambda: True,
+            (_InvalidHandle, _RCLError),
+            _ticking_clock(1.0),
+            survivable=lambda exc: isinstance(exc, _InvalidHandle) or module._destroyed_entity(exc),
+        )
+
+    assert executor.spins == 1 and logger.warning_messages == []
+
+
 @pytest.mark.unit
 def test_spin_does_not_swallow_other_errors(monkeypatch):
     """Ловится только снятая сущность: любая другая ошибка исполнителя роняет сервер, как раньше."""

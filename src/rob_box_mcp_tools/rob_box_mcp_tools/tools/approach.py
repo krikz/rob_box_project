@@ -304,23 +304,29 @@ class PathVerdict(NamedTuple):
 class RosPathCheck:
     """Строит ли планировщик Nav2 путь до цели (``nav2_msgs/action/ComputePathToPose``), робота не трогая.
 
-    Клиент действия живёт только на время перебора целей (:meth:`session`): постоянный клиент в узле mcp_server слушал
-    бы статусы и обратную связь планировщика всю поездку любого тула (#5473). Планировщик берёт старт из позы робота
+    Клиент действия постоянный: заводится при первом переборе целей (:meth:`session`) и больше не снимается. Временный
+    клиент снимался из потока тула, пока исполнитель mcp_server в другом потоке ждал его статус, и rclpy Humble ронял
+    исполнитель (стенд HIL 19.12.2026: «#5631 сущность снята на ходу» в 00:24 и 00:28Z, сервер оглох в 02:17Z — ответ
+    Nav2 на цель и замки twist_mux до него не доходили, — и упал в 02:28Z на «action client pointer is invalid»).
+    Постоянный клиент слушает только статусы планировщика (обратной связи у ``ComputePathToPose`` нет) — несколько
+    коротких сообщений в секунду, пока Nav2 перепланирует поездку. Планировщик берёт старт из позы робота
     (``use_start=False``) и тот же глобальный костмап, что у поездки: цель в препятствии он отвергнет сразу.
     """
 
     def __init__(self, node: Any) -> None:
         self._node = node
+        self._client: Any = None
+        self._lock = threading.Lock()
 
     @contextmanager
     def session(self) -> Iterator[Callable[[ap.Vec2, float, str], PathVerdict]]:
         from nav2_msgs.action import ComputePathToPose  # noqa: PLC0415 - ROS-типы только в рантайме ноды
 
-        client = ActionClient(self._node, ComputePathToPose, COMPUTE_PATH_ACTION)
-        try:
-            yield lambda goal, heading, frame_id: self._ask(client, ComputePathToPose, goal, heading, frame_id)
-        finally:
-            client.destroy()
+        with self._lock:
+            if self._client is None:
+                self._client = ActionClient(self._node, ComputePathToPose, COMPUTE_PATH_ACTION)
+            client = self._client
+        yield lambda goal, heading, frame_id: self._ask(client, ComputePathToPose, goal, heading, frame_id)
 
     def _ask(self, client: Any, action: Any, goal: ap.Vec2, heading: float, frame_id: str) -> PathVerdict:
         if not client.wait_for_server(timeout_sec=PLANNER_SERVER_WAIT_S):
