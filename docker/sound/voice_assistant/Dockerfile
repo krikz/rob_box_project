@@ -163,7 +163,7 @@ COPY src/rob_box_mcp_tools/package.xml /ws/src/rob_box_mcp_tools/
 #     `pip install --dry-run` в образе dev-d769a04 ставит 12 пакетов и не трогает ни одного
 #     стоящего (grpcio и protobuf уже есть). Список сверяет с requirements.txt
 #     tests/unit/docker/test_voice_image_otel_packages.py.
-RUN pip3 install --break-system-packages --no-cache-dir --retries 5 --timeout 300 \
+RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
     "aiohttp>=3.9.1,<4.0" \
     "prometheus_client>=0.20.0" \
     "resemblyzer" \
@@ -236,9 +236,14 @@ RUN python3 /tmp/fix_brass_scd.py && rm /tmp/fix_brass_scd.py
 #   (headless-образ не содержит GUI-редактор FoxDotEditor, renardo падает в
 #   fallback-путь). Оба косметические, но замусоривают логи робота.
 #   Создаём оба файла заранее — импорт перестаёт ворнить.
+#   Пути считаем от места, куда pip поставил renardo_lib (Lyrical, #6302): на Humble это был
+#   /usr/local/lib/python3.10/dist-packages, на Lyrical - окружение базы /opt/robbox-venv. find_spec пакет
+#   не импортирует, иначе conf.json создал бы сам renardo. Каталог тем renardo ищет рядом с каталогом
+#   пакетов: Settings/__init__.py, FOXDOT_EDITOR_ROOT = <пакеты>/../FoxDotEditor/FoxDotEditor.
 RUN python3 - <<'PY'
-import json, os
-conf = "/usr/local/lib/python3.14/dist-packages/renardo_lib/Settings/conf.json"
+import importlib.util, json, os
+package_dir = importlib.util.find_spec("renardo_lib").submodule_search_locations[0]
+conf = os.path.join(package_dir, "Settings", "conf.json")
 if not os.path.exists(conf):
     json.dump({
         "ADDRESS": "localhost", "PORT": 57110, "PORT2": 57120,
@@ -253,7 +258,7 @@ if not os.path.exists(conf):
         "FORWARD_ADDRESS": "", "FORWARD_PORT": 0, "COLOR_THEME": "cyborg",
         "TEXT_COLORS": "default",
     }, open(conf, "w"))
-themes = "/usr/local/lib/python3.14/FoxDotEditor/FoxDotEditor/themes"
+themes = os.path.realpath(os.path.join(package_dir, "..", "..", "FoxDotEditor", "FoxDotEditor", "themes"))
 os.makedirs(themes, exist_ok=True)
 theme = os.path.join(themes, "default.json")
 if not os.path.exists(theme):
@@ -273,7 +278,7 @@ if not os.path.exists(theme):
             "console_text": "#ffffff", "console_bg": "#1a1a1a",
         },
     }, open(theme, "w"))
-print("renardo conf.json + FoxDotEditor theme stub created")
+print("renardo conf.json + FoxDotEditor theme stub created:", conf, theme)
 PY
 
 # (Шаги pip install, ранее жившие здесь, перенесены в Шаг 2.5 выше —
@@ -300,7 +305,7 @@ COPY docker/sound/voice_assistant/custom_synthdefs /ws/custom_synthdefs
 # site-packages; rob_box_voice и rob_box_mcp_tools импортируют их оттуда.
 # Ставится ДО colcon: colcon собирает только ROS-хосты (rob_box_voice) и
 # полный ROS-пакет rob_box_mcp_tools, а ядро уже лежит в окружении.
-RUN pip3 install --break-system-packages --no-cache-dir \
+RUN pip3 install --no-cache-dir \
     "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.187"
 
 # ============================================
@@ -313,6 +318,9 @@ RUN pip3 install --break-system-packages --no-cache-dir \
 # В production image не используем --symlink-install: для ament_python это ведет
 # к setup.py develop --editable, а поведение editable-режима зависит от версии setuptools.
 # ДОПОЛНИТЕЛЬНО: очищаем CMake кеш перед сборкой для избежания проблем с base image
+# Lyrical (#6302): colcon в PATH - обёртка из окружения базы, она даёт узлам шебанг окружения. Проверяем это
+# сразу после сборки: с шебангом /usr/bin/python3 узел не увидел бы torch, vosk и ядро диалога и упал бы уже
+# на роботе, на первом импорте.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     rm -rf /opt/ros/${ROS_DISTRO}/share/*/cmake/*.cmake~ && \
@@ -321,7 +329,22 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     --packages-select rob_box_nav_common rob_box_mcp_tools rob_box_voice \
     --cmake-args \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && \
+    for node in rob_box_voice/dialog_node rob_box_voice/tts_node rob_box_mcp_tools/mcp_server; do \
+        head -n 1 "/ws/install/${node%%/*}/lib/${node}" | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
+            || { echo "узел ${node}: шебанг $(head -n 1 "/ws/install/${node%%/*}/lib/${node}"), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; \
+    done
+
+# Сторож старта (Lyrical, #6302): файл запуска голоса читается тем `ros2`, который найдёт стартовый скрипт.
+# Файл живёт в docker/sound/config и на роботе приходит томом /config, но импортирует rob_box_core из образа:
+# с `ros2` на системном Python контейнер падал на старте при зелёной сборке (обёртка ros2 - в базе, #6392).
+# Файл подключается из контекста сборки по тому же пути, что на роботе; `--show-args` только читает описание
+# запуска - узлы не стартуют. Тот же приём у perception и lslidar (tests/unit/docker/test_launch_start_guards.py).
+RUN --mount=type=bind,source=docker/sound/config/voice_assistant,target=/config/voice_assistant \
+    . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    . /ws/install/setup.sh && \
+    test "$(command -v ros2)" = "${VIRTUAL_ENV}/bin/ros2" && \
+    ros2 launch /config/voice_assistant/voice_assistant_headless.launch.py --show-args > /dev/null
 
 # Source workspace
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
