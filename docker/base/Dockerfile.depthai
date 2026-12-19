@@ -73,7 +73,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # Обновление ключа ROS + Zenoh middleware + compressed depth transport
 RUN curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | \
         gpg --batch --yes --no-tty --dearmor -o /usr/share/keyrings/ros2-latest-archive-keyring.gpg && \
-    apt-get update && apt-get install -y \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
         ros-${ROS_DISTRO}-rmw-zenoh-cpp \
         ros-${ROS_DISTRO}-compressed-depth-image-transport \
         && rm -rf /var/lib/apt/lists/*

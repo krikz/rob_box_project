@@ -79,7 +79,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # ament-cmake-python нужны только здесь — в рантайм они не попадут.
 # rosidl-default-runtime и msg-пакеты ставятся и тут (нужны как
 # find_package-зависимости при генерации), и в рантайм-стадии отдельно.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     # ROS 2 development packages needed for building message packages
     ros-${ROS_DISTRO}-rosidl-default-generators \
@@ -224,7 +224,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # отсутствуют — это build-only инструменты.
 # apriltag-msgs (issue #4352): context_aggregator слушает /detections
 # (apriltag_msgs/AprilTagDetectionArray); без пакета подписки нет, теги не доходят до диалога.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     ros-${ROS_DISTRO}-rosidl-default-runtime \
     ros-${ROS_DISTRO}-control-msgs \

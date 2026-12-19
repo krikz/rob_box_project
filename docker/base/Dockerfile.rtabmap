@@ -33,7 +33,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Установка плагинов для сжатия изображений и Zenoh
-RUN apt-get update && \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
     apt-get install -y \
         ros-lyrical-image-transport-plugins \
         ros-lyrical-compressed-image-transport \

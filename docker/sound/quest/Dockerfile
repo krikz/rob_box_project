@@ -149,6 +149,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 #      жива, но nav_goal отвечает nack nav2_unavailable. Тот же apt-пакет
 #      уже ставят docker/main/nav2 и docker/sound/voice_base.
 RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       openssl \
       curl \
