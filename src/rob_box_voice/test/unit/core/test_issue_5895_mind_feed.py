@@ -181,3 +181,18 @@ def test_route_goal_and_handover_reach_the_topic_as_an_object():
     assert end["handed"] is True and end["goal"]["done"] == 1
     assert end["goal"]["item"] == "г" * mind_feed.ITEM_MAX, "строка поля объекта - короткая"
     assert end["goal"]["secret"] == str({"deep": [1, 2]})[:mind_feed.ITEM_MAX], "вложенное - строкой, не деревом"
+
+
+def test_the_guest_count_of_the_turn_to_people_reaches_the_topic():
+    """Ядро 0.7.183 (#6270 шаг 3, экскурсия): у итога ``face_group`` - ``group`` {seen, expected}: мостик пишет
+    «поворот к людям - 1 из 2». Объект уходит объектом коротких полей, а не строкой."""
+    mind, sent = feed()
+    mind.write("action", turn_id="t12", epoch=1, agent="personality",
+               data={"tool": "face_group", "status": "done", "cls": "action.motion",
+                     "group": {"seen": 1, "expected": 2}})
+    mind.write("action", turn_id="t12", epoch=1, agent="personality",
+               data={"tool": "face_group", "status": "done", "cls": "action.motion",
+                     "group": {"seen": 2, "expected": None}})
+    counted, alone = (json.loads(message)["data"] for message in sent)
+    assert counted["group"] == {"seen": 1, "expected": 2} and counted["status"] == "ok"
+    assert alone["group"] == {"seen": 2, "expected": None}

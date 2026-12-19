@@ -36,8 +36,9 @@ ACTION_STATUS_OTHER = "error"
 FIELDS = {
     "user": ("source",),
     "command": ("valid", "reason", "provider", "tools"),
-    # label - имя человека у тулов встречи (ядро 0.7.153, ``turn.action_data``): адресат одиночного поиска на экране
-    "action": ("tool", "status", "reason", "cls", "label"),
+    # label - имя человека у тулов встречи (ядро 0.7.153, ``turn.action_data``): адресат одиночного поиска на экране;
+    # group - счёт гостей у разворота к людям (``face_group``, ядро 0.7.183): {"seen": N, "expected": M}
+    "action": ("tool", "status", "reason", "cls", "label", "group"),
     "speech": ("speech_id",),
     "turn": ("stage", "status", "reason", "latency_ms", "llm_calls", "llm_provider", "tokens", "source"),
     "heard": ("reason",),
