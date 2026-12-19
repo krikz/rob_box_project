@@ -115,6 +115,65 @@ def test_direct_transport_survives_network_error(monkeypatch):
     assert "OSError" in result["description"]
 
 
+def _video_with_cover(tmp_path):
+    video = tmp_path / "story.mp4"
+    video.write_bytes(b"\x00" * 64)
+    cover = tmp_path / "story.cover.jpg"
+    cover.write_bytes(b"\xff\xd8\xff")
+    return video, cover
+
+
+def test_video_cover_is_the_sibling_file_from_feed_studio(tmp_path):
+    video, cover = _video_with_cover(tmp_path)
+    assert lib.video_cover(video) == cover
+    cover.unlink()
+    assert lib.video_cover(video) is None, "нет обложки — видео уходит как раньше"
+
+
+def test_published_video_carries_its_cover(tmp_path, monkeypatch):
+    """Превью видео-поста в канале — обложка ролика, а не пустой первый кадр (Bot API 8.3, cover)."""
+    video, cover = _video_with_cover(tmp_path)
+    post = lib.Post(
+        path=tmp_path / "001-story.md",
+        status="approved",
+        media=str(video),
+        not_before=None,
+        message_id=None,
+        posted_at=None,
+        hashtags=[],
+        body="<b>Сюжет</b>",
+    )
+    method, params, media = lib.build_request(post, tmp_path)
+    assert method == "sendVideo" and params["cover"] == "attach://cover"
+    assert media == {"video": video, "cover": cover}
+    assert "story.cover.jpg" in lib.describe(method, params, media)
+    monkeypatch.setenv("TG_STUDIO_BOT_TOKEN", "123:ABC")
+    session = FakeSession({"ok": True, "result": {"message_id": 9}})
+    result = lib.DirectTransport(session=session)(method, params, media)
+    assert result["message_id"] == 9
+    call = session.calls[0]
+    assert set(call["files"]) == {"video", "cover"}
+    assert call["data"]["cover"] == "attach://cover"
+    cover.unlink()
+    assert lib.build_request(post, tmp_path)[2] == video
+
+
+def test_studio_draft_video_shows_the_cover(tmp_path):
+    video, cover = _video_with_cover(tmp_path)
+    session = FakeSession({"ok": True, "result": {"message_id": 3}})
+    bot = studio.StudioBot(token="x", session=session)
+    assert bot.send_media(42, video, caption="черновик")["ok"]
+    assert set(session.calls[-1]["files"]) == {"video", "cover"}
+    assert session.calls[-1]["data"]["cover"] == "attach://cover"
+    bot.edit_message_media(42, 3, video, caption="черновик")
+    assert set(session.calls[-1]["files"]) == {"file", "cover"}
+    assert '"cover": "attach://cover"' in session.calls[-1]["data"]["media"]
+    photo = tmp_path / "pic.png"
+    photo.write_bytes(b"\x89PNG")
+    bot.send_media(42, photo)
+    assert set(session.calls[-1]["files"]) == {"photo"}, "обложка — только у видео"
+
+
 def test_make_transport_picks_implementation(monkeypatch):
     monkeypatch.setenv("TG_STUDIO_BOT_TOKEN", "123:ABC")
     assert isinstance(lib.make_transport("direct"), lib.DirectTransport)

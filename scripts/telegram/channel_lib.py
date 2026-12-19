@@ -398,6 +398,22 @@ def extract_tags(body: str) -> list:
     return found
 
 
+COVER_SUFFIX = ".cover.jpg"
+
+
+def video_cover(video: Path) -> Optional[Path]:
+    """Обложка видео рядом с ним (`story.mp4` -> `story.cover.jpg`, её пишет движок feed-studio).
+
+    Первый кадр моушн-ролика пустой — элементы влетают, а превью видео в ленте Telegram строится
+    по обложке (Bot API 8.3: `cover` у sendVideo и InputMediaVideo). Нет файла или он больше лимита
+    фото — видео уходит без обложки, как раньше.
+    """
+    cover = Path(video).with_name(Path(video).stem + COVER_SUFFIX)
+    if cover.is_file() and cover.stat().st_size <= PHOTO_MAX_BYTES:
+        return cover
+    return None
+
+
 def resolve_media(repo_root: Path, media: str) -> Path:
     """Найти файл материала: сначала в клоне, потом в worktree на develop.
 
@@ -427,6 +443,10 @@ def build_request(post: Post, repo_root: Path, chat_id: int = CHANNEL_ID) -> tup
     ext = media.suffix.lower()
     if ext in VIDEO_EXT:
         params["supports_streaming"] = True
+        cover = video_cover(media)
+        if cover is not None:
+            params["cover"] = "attach://cover"
+            return "sendVideo", params, {"video": media, "cover": cover}
         return "sendVideo", params, media
     if ext in ANIMATION_EXT:
         return "sendAnimation", params, media
@@ -578,7 +598,9 @@ class DirectTransport:
         }
 
     def __call__(self, method: str, params: dict, media: object = None) -> dict:
-        if isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
+        if isinstance(media, dict):  # видео с обложкой: {"video": …, "cover": …}, cover — attach://cover в params
+            files = [{"field": name, "path": str(item)} for name, item in media.items()]
+        elif isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
             files = [{"field": f"f{i}", "path": str(item)} for i, item in enumerate(media)]
         elif media is not None:
             files = [{"field": FILE_FIELD.get(method, "document"), "path": str(media)}]
@@ -600,7 +622,14 @@ class RobotTransport:
         scp = ["scp", "-q", "-o", "BatchMode=yes"]
         request = {"method": method, "params": params, "file": None}
         subprocess.run(scp + [str(self.executor), f"{self.robot}:/tmp/channel_exec.py"], check=True, timeout=60)
-        if isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
+        if isinstance(media, dict):  # видео с обложкой: поля совпадают с attach:// в params
+            request["files"] = []
+            for name, item in media.items():
+                tmp = f"/tmp/channel_media_{name}{_as_path(item).suffix.lower()}"
+                subprocess.run(scp + [str(item), f"{self.robot}:{tmp}"], check=True, timeout=180)
+                remote.append(f"docker cp {shlex.quote(tmp)} telegram-bot:{shlex.quote(tmp)}")
+                request["files"].append({"field": name, "path": tmp})
+        elif isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
             request["files"] = []
             for i, item in enumerate(media):
                 tmp = f"/tmp/channel_media_{i}{_as_path(item).suffix.lower()}"
@@ -664,7 +693,13 @@ def set_front_matter(path: Path, **updates) -> None:
 def describe(method: str, params: dict, media) -> str:
     """Что будет отправлено — для --dry-run (без токена, он сюда не попадает)."""
     out = [f"  метод:  {method}", f"  чат:    {params.get('chat_id')}"]
-    for item in media if isinstance(media, list) else ([media] if media is not None else []):
+    if isinstance(media, dict):
+        files = list(media.values())
+    elif isinstance(media, list):
+        files = media
+    else:
+        files = [media] if media is not None else []
+    for item in files:
         out.append(f"  файл:   {item} (" + (f"{item.stat().st_size} байт)" if item.exists() else "НЕТ ФАЙЛА)"))
     items = params.get("media")
     if items:
