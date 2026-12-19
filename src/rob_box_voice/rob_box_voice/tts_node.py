@@ -582,7 +582,7 @@ def _text_if_script_unreadable(node, text: str, language: str = None, prebaked_a
     notice = _spoken_script_notice(node, text, language)
     if not notice:
         return text
-    node.get_logger().warn(
+    node.get_logger().warning(
         f"🌐 [AV-28] письменность некому читать (lang={language!r}) — "
         f"произношу отказ (текст был: {text[:60]!r})"
     )
@@ -643,7 +643,7 @@ def _provider_for_state(node, requested, reason: str) -> Optional[str]:
     """
     provider = known_provider(requested)
     if requested and not provider:
-        node.get_logger().warn(
+        node.get_logger().warning(
             f"⚠️ [issue 4024] provider_state: {requested!r} не провайдер синтеза (reason={reason}) — "
             "публикую фактического"
         )
@@ -687,14 +687,14 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
     """
     chimera = getattr(node, "_chimera_tts", None)
     if chimera is None:
-        node.get_logger().warn("⚠️  Химера не подключена — пропускаю")
+        node.get_logger().warning("⚠️  Химера не подключена — пропускаю")
         return
     started = time.monotonic()
     succeeded = False
     requested = voice or getattr(node, "chimera_voice", None)
     used_voice, fell_back = resolve_voice("chimera", requested)
     if fell_back and requested:
-        node.get_logger().warn(
+        node.get_logger().warning(
             f"⚠️ [issue 1219] Голос '{requested}' недоступен у Химеры — использую дефолтный '{used_voice}'"
         )
     spoken = _text_or_language_notice(node.get_logger(), "chimera", text, language)
@@ -713,7 +713,7 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
         mark_dead = getattr(node, "_mark_provider_dead", None)
         if mark_dead is not None and getattr(exc, "reason", "") != "nothing_to_say":
             mark_dead("chimera", exc)
-        node.get_logger().warn(f"⚠️  Химера не прочла реплику ({exc}) — читает следующий в цепочке")
+        node.get_logger().warning(f"⚠️  Химера не прочла реплику ({exc}) — читает следующий в цепочке")
         ctx["audio_np"] = None
     finally:
         if is_metrics_enabled():
@@ -832,7 +832,7 @@ def refuse_unsupported_script(node, text: str, speech_id: str, chunk_data: dict,
     if not _tts_guard_should_skip(text, provider=provider):
         return False
     report = _tts_guard_analyze(text, provider)
-    node.get_logger().warn(
+    node.get_logger().warning(
         "🚫 [issue 1709] TTS пропущен — неподдерживаемая "
         f"письменность: {_tts_guard_describe(report)}, "
         f"speech_id={speech_id[:8]}, "
@@ -1455,7 +1455,7 @@ class TTSNode(Node):
                 )
                 self.get_logger().info("✅ Yandex Cloud TTS gRPC v3 подключен")
             except Exception as e:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⚠️  Не удалось подключиться к Yandex gRPC: {e}"
                 )
 
@@ -1712,11 +1712,11 @@ class TTSNode(Node):
         )
         if self.provider == "minimax":
             if not MINIMAX_AVAILABLE:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     "⚠️  provider=minimax но rob_box_llm недоступен — MiniMax не будет работать"
                 )
             elif not self.minimax_api_key:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     "⚠️  provider=minimax но MINIMAX_API_KEY не задан — MiniMax не будет работать"
                 )
             else:
@@ -1742,7 +1742,7 @@ class TTSNode(Node):
             )
 
         if self._yandex_tts is None and self.provider == "yandex":
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "⚠️  Yandex gRPC не подключен - будет использован только Silero fallback"
             )
 
@@ -1768,7 +1768,7 @@ class TTSNode(Node):
                 f"✅ TTS playback: ALSA default device → dmix_respeaker ({device_name[:60]})"
             )
         except Exception as e:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ Не удалось получить info об ALSA default device: {e}"
             )
 
@@ -1874,7 +1874,7 @@ class TTSNode(Node):
         try:
             executor.shutdown(wait=wait)
         except Exception as e:  # noqa: BLE001 — diagnostics only
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️  Silero warm-load executor shutdown raised: {e}"
             )
 
@@ -2150,7 +2150,7 @@ class TTSNode(Node):
             # Контракт общий с продюсерами (rob_box_core.utterance): тест
             # каждого публикатора прогоняет свой payload через ту же функцию.
             if missing_tts_request_fields(chunk_data):
-                self.get_logger().warn("⚠ Chunk без текста")
+                self.get_logger().warning("⚠ Chunk без текста")
                 return
 
             # Генерируем speech_id для отслеживания
@@ -2348,13 +2348,13 @@ class TTSNode(Node):
         try:
             chunk_data = json.loads(msg.data)
         except (json.JSONDecodeError, TypeError) as exc:
-            self.get_logger().warn(f"⚠️ [ADR-0079] /avatar/tts/request: bad JSON: {exc}")
+            self.get_logger().warning(f"⚠️ [ADR-0079] /avatar/tts/request: bad JSON: {exc}")
             return
         sink = chunk_data.get("sink", "")
         if sink == "preview":
             self._on_avatar_tts_request_preview(chunk_data)
             return
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"⚠️ [ADR-0079] /avatar/tts/request: invalid sink={sink!r} (expected 'preview'), DROP"
         )
         self._publish_avatar_tts_error(request_id=chunk_data.get("request_id", ""), error="invalid_sink")
@@ -2367,7 +2367,7 @@ class TTSNode(Node):
         финал (``rejected`` в SpeechEvent) плюс ``/avatar/tts/error``, чтобы шлем не ждал реплику.
         """
         if "text" not in chunk_data:
-            self.get_logger().warn("⚠️ [ADR-0055] avatar chunk без текста")
+            self.get_logger().warning("⚠️ [ADR-0055] avatar chunk без текста")
             return
 
         import uuid as _uuid
@@ -2387,7 +2387,7 @@ class TTSNode(Node):
         # pipeline) не зависал в ожидании speech_id.
         avatar_text = speech_text(chunk_data.get("text", ""))
         if not avatar_text.strip():
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0055] /avatar/tts/request: empty text/ssml, "
                 f"DROP request_id={chunk_data.get('request_id', '')[:8]}"
             )
@@ -2409,7 +2409,7 @@ class TTSNode(Node):
         # Unicode-script guard (issue 1709) — общий с dialogue_callback.
         if _tts_guard_should_skip(avatar_text, provider=self._effective_provider()):
             _report = _tts_guard_analyze(avatar_text, self._effective_provider())
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"🚫 [ADR-0055] avatar TTS пропущен — неподдерж. письменность: "
                 f"{_tts_guard_describe(_report)}, request_id="
                 f"{chunk_data.get('request_id', '')[:8]}"
@@ -2485,7 +2485,7 @@ class TTSNode(Node):
             )
             self._avatar_tts_error_pub.publish(err_msg)
         except Exception as exc:  # noqa: BLE001 — диагностика не должна падать
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0055] /avatar/tts/error publish failed: {exc}"
             )
 
@@ -2517,7 +2517,7 @@ class TTSNode(Node):
             self._on_avatar_tts_request_preview(chunk_data)
             return True
         if sink is None:
-            self.get_logger().warn(f"⚠ speech chunk: unknown sink={raw!r} (expected speaker/headset/preview), DROP")
+            self.get_logger().warning(f"⚠ speech chunk: unknown sink={raw!r} (expected speaker/headset/preview), DROP")
             return True
         return False
 
@@ -2535,7 +2535,7 @@ class TTSNode(Node):
         # Тот же guard, что и headset (issue #2096): пустой text → DROP
         # + preview_error, picker не должен «висеть» в ожидании.
         if not text or not text.strip():
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0079] preview синтез: empty text/ssml, "
                 f"DROP request_id={request_id[:8] if request_id else ''}"
             )
@@ -2548,17 +2548,17 @@ class TTSNode(Node):
                 timeout_s=10.0,
             )
         except PreviewSynthesisTimeoutError as exc:
-            self.get_logger().warn(f"⚠️ [ADR-0079] preview таймаут: {exc}")
+            self.get_logger().warning(f"⚠️ [ADR-0079] preview таймаут: {exc}")
             self._publish_preview_error(request_id, exc.reason)
             return
         except PreviewSynthesisUnavailableError as exc:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0079] preview недоступен (MiniMax opt-in): {exc}"
             )
             self._publish_preview_error(request_id, exc.reason)
             return
         except PreviewSynthesisError as exc:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0079] preview ошибка: {exc} (reason={exc.reason})"
             )
             self._publish_preview_error(request_id, exc.reason)
@@ -2617,7 +2617,7 @@ class TTSNode(Node):
             )
             self._preview_audio_pub.publish(payload)
         except Exception as exc:  # noqa: BLE001
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0079] /avatar/preview_voice/audio publish failed: {exc}"
             )
             # Если preview_audio не дошёл — шлём error, чтобы picker
@@ -2651,7 +2651,7 @@ class TTSNode(Node):
             )
             self._preview_result_pub.publish(payload)
         except Exception as exc:  # noqa: BLE001
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0079] /avatar/preview_voice/result publish failed: {exc}"
             )
 
@@ -2679,7 +2679,7 @@ class TTSNode(Node):
             )
             self._preview_error_pub.publish(payload)
         except Exception as exc:  # noqa: BLE001
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [ADR-0079] /avatar/preview_voice/error publish failed: {exc}"
             )
 
@@ -2720,7 +2720,7 @@ class TTSNode(Node):
             )
             self._tars1_text_pub.publish(payload)
         except Exception as exc:  # noqa: BLE001
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [issue #2113] /tars1/text publish failed: {exc}"
             )
 
@@ -3083,7 +3083,7 @@ class TTSNode(Node):
         except Exception as exc:  # noqa: BLE001 — общий кэш не критичен для TTS
             if logger is not None:
                 try:
-                    logger.warn(
+                    logger.warning(
                         f"⚠️ [issue 2702] общий health-кэш {path!r} недоступен "
                         f"({exc}) — работаю только с локальным кэшем"
                     )
@@ -3258,7 +3258,7 @@ class TTSNode(Node):
             self._provider_dead_reason = reasons
         reasons[provider_name] = str(error)[:300]
         record_tts_death(self, provider_name, error, permanent)
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"💀 {provider_name} помечен мёртвым на {ttl_s:.0f}s "
             f"({type(error).__name__}: {error})"
         )
@@ -3410,7 +3410,7 @@ class TTSNode(Node):
             msg.data = json.dumps(payload, ensure_ascii=False)
             pub.publish(msg)
         except Exception as exc:  # noqa: BLE001 — best-effort диагностика
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [issue 1229] Не удалось опубликовать provider_state: {exc}"
             )
         self.get_logger().info(
@@ -3474,7 +3474,7 @@ class TTSNode(Node):
             msg.data = json.dumps(payload, ensure_ascii=False)
             pub.publish(msg)
         except Exception as exc:  # noqa: BLE001
-            self.get_logger().warn(f"⚠️ [av-27] voices_catalog publish failed: {exc}")
+            self.get_logger().warning(f"⚠️ [av-27] voices_catalog publish failed: {exc}")
 
     def _synthesize_and_play(
         self,
@@ -3600,7 +3600,7 @@ class TTSNode(Node):
             # ``prebaked_audio`` (пред-синтез) — исключение: аудио уже
             # готово, блокировать воспроизведение тут незачем.
             if prebaked_audio is None and (not text or not text.strip()):
-                self.get_logger().warn(
+                self.get_logger().warning(
                     "⚠️ [issue 2096] TTS: пустой text — provider chain "
                     "пропущен целиком, провайдеры НЕ помечаются мёртвыми "
                     f"(speech_id={(speech_id or '')[:8]}, sink={sink})"
@@ -3847,7 +3847,7 @@ class TTSNode(Node):
             # getattr-fallback: стабы без кэша считают провайдера живым.
             dead_check = getattr(self, "_provider_is_dead", None)
             if dead_check is not None and dead_check(provider_name):
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⏭️  {provider_name} в кэше мёртвых "
                     f"(ещё {self._provider_dead_until_s(provider_name):.0f}s) — пропускаю"
                 )
@@ -3856,7 +3856,7 @@ class TTSNode(Node):
                 # Issue #2702 п.4 — предыдущие облачные попытки (retries
                 # MiniMax/Yandex) уже съели весь бюджет: не начинаем ещё
                 # один честный HTTP/gRPC-таймаут, сразу уходим на Silero.
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⏱️ [issue 2702] облачный TTS-бюджет ({cloud_budget_s:.1f}s) "
                     f"исчерпан — пропускаю {provider_name}, сразу Silero"
                 )
@@ -3936,7 +3936,7 @@ class TTSNode(Node):
             # а не только для явно переданного в запросе voice — иначе
             # неправильный/устаревший self.minimax_voice фоллбечится тихо
             # (issue #2183, причина 3 — "no silent degradation").
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [issue 1219] Голос '{_mm_requested}' недоступен у MiniMax — "
                 f"использую дефолтный '{_mm_voice}'"
             )
@@ -3995,7 +3995,7 @@ class TTSNode(Node):
                 "yandex": "Yandex",
                 "silero": "Silero",
             }.get(_next_provider, _next_provider)
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️  MiniMax T2A отвалился ({e}) — " f"переключаюсь на {_display}"
             )
             ctx["audio_np"] = None
@@ -4019,7 +4019,7 @@ class TTSNode(Node):
         """
         yandex_tts = getattr(self, "_yandex_tts", None)
         if yandex_tts is None:  # gRPC канал не поднят (нет ключа/SDK)
-            self.get_logger().warn("⚠️  Yandex gRPC не подключен — пропускаю")
+            self.get_logger().warning("⚠️  Yandex gRPC не подключен — пропускаю")
             return
         # Issue #1160 — Prometheus metrics: замер Yandex-synthesis.
         _yandex_metric_start = time.monotonic()
@@ -4052,7 +4052,7 @@ class TTSNode(Node):
             # LLM-override) никогда не логировалось, и подмена
             # alena→anton проходила без единой строки в логах
             # (issue #2183, причина 3).
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [issue 1219] Голос '{_yandex_requested}' недоступен у Yandex — "
                 f"использую дефолтный '{_yandex_voice}'"
             )
@@ -4078,7 +4078,7 @@ class TTSNode(Node):
                         )
                         _yandex_voice = _lang_voice
             except Exception as exc:  # noqa: BLE001 — registry недоступен
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⚠️ [AV-28] не смог подобрать Yandex-голос под "
                     f"{language!r}: {exc}"
                 )
@@ -4102,7 +4102,7 @@ class TTSNode(Node):
             mark_dead = getattr(self, "_mark_provider_dead", None)
             if mark_dead is not None:
                 mark_dead("yandex", e)
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️  Yandex gRPC отвалился: {e}, переключаюсь на Silero fallback"
             )
             ctx["audio_np"] = None
@@ -4158,7 +4158,7 @@ class TTSNode(Node):
             # skip-блок) и идём в синхронный lazy-load ниже.
             _warmed_in_time = True
         if not _warmed_in_time:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⏳ Silero still warming up after {_warm_wait_s}s — "
                 f"skipping playback for this chunk to avoid UX hang. "
                 f"Subsequent fallbacks should hit the warm model."
@@ -4167,7 +4167,7 @@ class TTSNode(Node):
             raise RuntimeError("silero_warming")
         # Загружаем Silero при первом использовании (legacy lazy path).
         if silero_tts.model is None:
-            self.get_logger().warn("⚠️  Silero модель не загружена, загружаю сейчас...")
+            self.get_logger().warning("⚠️  Silero модель не загружена, загружаю сейчас...")
             self._silero_load_outcome = "ok" if silero_tts.load() else "fail"
             self._silero_loaded.set()
         _role = _silero_role(self)
@@ -4192,7 +4192,7 @@ class TTSNode(Node):
         if _silero_fell and _silero_requested:
             # Логируем ВСЕГДА при реальной деградации, не только для
             # явно запрошенного voice (issue #2183, причина 3).
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️ [issue 1219] Голос '{_silero_requested}' недоступен у Silero — "
                 f"использую дефолтный '{_silero_voice}'"
             )
@@ -4363,7 +4363,7 @@ class TTSNode(Node):
         )
         # Проверка STOP ДО воспроизведения
         if self.stop_requested:
-            self.get_logger().warn("🔇 STOP: отменено ДО воспроизведения")
+            self.get_logger().warning("🔇 STOP: отменено ДО воспроизведения")
             # 🔴 FIX (12:28): без release следующий seq ждал бы вечно
             self._release_play_seq(play_seq, speech_id=speech_id)
             return
@@ -4441,7 +4441,7 @@ class TTSNode(Node):
         """#3930 — та же дорожка, что ``_sap_local_playback``, но кадры идут из
         потока MiniMax по мере синтеза (``tts_stream.play_local``)."""
         if self.stop_requested:
-            self.get_logger().warn("🔇 STOP: отменено ДО воспроизведения")
+            self.get_logger().warning("🔇 STOP: отменено ДО воспроизведения")
             stream.cancel()
             self._release_play_seq(play_seq, speech_id=speech_id)
             return
@@ -4535,9 +4535,9 @@ class TTSNode(Node):
     ) -> None:
         """Финал реплики ``success=False`` (SpeechEvent ``rejected``) + лог ПОЛНОГО
         текста failed-чанка (issue #1709: иероглифы/хвосты фраз терялись)."""
-        self.get_logger().warn("⚠️  Аудио устройство занято, пропуск воспроизведения")
+        self.get_logger().warning("⚠️  Аудио устройство занято, пропуск воспроизведения")
         self.current_stream = None
-        self.get_logger().warn(
+        self.get_logger().warning(
             "❌ [issue 1709] TTS чанк НЕ произнесён "
             "(device unavailable): "
             f"speech_id={(speech_id or '')[:8]}, "
@@ -4575,9 +4575,9 @@ class TTSNode(Node):
         (SpeechEvent ``finished`` или ``cancelled`` при STOP).
         """
         if self.stop_requested or owner_of(self).is_cancelled(speech_id):
-            self.get_logger().warn("🔇 Воспроизведение прервано")
+            self.get_logger().warning("🔇 Воспроизведение прервано")
             # Issue #1709 — ПОЛНЫЙ текст прерванного чанка.
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "❌ [issue 1709] TTS чанк прерван (stopped): "
                 f"speech_id={(speech_id or '')[:8]}, "
                 f"voice={voice or 'default'}, "
@@ -4927,14 +4927,14 @@ class TTSNode(Node):
                     # ПЕРВАЯ попытка сама по себе его съела, например честным
                     # httpx-таймаутом): не ретраим, следующий провайдер
                     # (Yandex/Silero) должен успеть получить свой шанс.
-                    self.get_logger().warn(
+                    self.get_logger().warning(
                         f"⏱️ [issue 2702] MiniMax retry {attempt + 1}/{retry_budget} "
                         f"отменён — облачный TTS-бюджет исчерпан "
                         f"({type(exc).__name__}: {exc})"
                     )
                     raise
                 delay = (backoff_ms / 1000.0) * (2**attempt)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⏳ MiniMax retry {attempt + 1}/{retry_budget} after {delay:.2f}s "
                     f"({type(exc).__name__}: {exc})"
                 )
@@ -5293,7 +5293,7 @@ class TTSNode(Node):
         try:
             asyncio.run(provider.aclose())
         except Exception as exc:  # shutdown must continue even on cleanup failure
-            self.get_logger().warn(f"MiniMax provider cleanup failed: {exc}")
+            self.get_logger().warning(f"MiniMax provider cleanup failed: {exc}")
         finally:
             with lock:
                 self.minimax_provider = None
@@ -5323,7 +5323,7 @@ class TTSNode(Node):
             # cancel_futures was added in 3.9; fall back if unavailable.
             executor.shutdown(wait=wait)
         except Exception as exc:
-            self.get_logger().warn(f"Synthesis executor shutdown failed: {exc}")
+            self.get_logger().warning(f"Synthesis executor shutdown failed: {exc}")
         self.get_logger().info(
             f"Synthesis executor shutdown (wait={wait}, max_workers="
             f"{self._synthesis_executor_max_workers})"
@@ -5353,7 +5353,7 @@ class TTSNode(Node):
             self.get_logger().debug("🧹 TTS playback noise cleanup completed")
 
         except Exception as e:
-            self.get_logger().warn(f"⚠️ TTS noise cleanup failed: {e}")
+            self.get_logger().warning(f"⚠️ TTS noise cleanup failed: {e}")
 
     def _publish_tts_finished(
         self,
@@ -5448,7 +5448,7 @@ class TTSNode(Node):
             and priority not in _TTS_PRIORITY_PREEMPTS
         )
         if guard and __import__("os").environ.get("TTS_DEBUG_2553"):
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"[issue 2553 guard] active_seq={self._play_active_seq} "
                 f"active_batch={self._active_batch_id!r} "
                 f"new_batch={batch_id!r} priority={priority!r}"
@@ -5641,7 +5641,7 @@ class TTSNode(Node):
         if _known:
             self.get_logger().info(f"🗣️ {display_name} voice изменён: {voice}")
         else:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"🗣️ {display_name} voice изменён: {voice} — ВНИМАНИЕ: "
                 f"этого голоса нет в реестре {display_name}, следующий "
                 f"синтез без явного voice в запросе уйдёт в fallback"

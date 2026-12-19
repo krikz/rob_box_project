@@ -28,7 +28,7 @@ class _Logger:
     def info(self, *args, **kwargs):
         pass
 
-    def warn(self, *args, **kwargs):
+    def warning(self, *args, **kwargs):
         pass
 
 

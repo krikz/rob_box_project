@@ -102,7 +102,7 @@ class TestParametersCallbackAppliesVoiceParams:
 
     def test_known_voice_param_logs_info_not_warn(self, n):
         n.parameters_callback([_param("yandex_voice", "alena")])
-        n.logger.warn.assert_not_called()
+        n.logger.warning.assert_not_called()
         n.logger.info.assert_called()
 
     def test_unknown_voice_param_still_applied_but_warns(self, n):
@@ -113,8 +113,8 @@ class TestParametersCallbackAppliesVoiceParams:
         """
         n.parameters_callback([_param("yandex_voice", "not_a_real_voice")])
         assert n.yandex_voice == "not_a_real_voice"
-        n.logger.warn.assert_called_once()
-        assert "not_a_real_voice" in str(n.logger.warn.call_args)
+        n.logger.warning.assert_called_once()
+        assert "not_a_real_voice" in str(n.logger.warning.call_args)
 
     def test_unrelated_param_does_not_touch_voice_attrs(self, n):
         n.parameters_callback([_param("volume_db", -3.0)])
@@ -221,7 +221,7 @@ class TestSilentDegradationFixed:
         node._yandex_tts.synthesize_np = MagicMock(return_value=np.zeros(2205, dtype=np.float32))
         node._synthesize_minimax = MagicMock()
         _run_with_voice(node, voice=None)
-        warn_msgs = " ".join(str(c) for c in node.logger.warn.call_args_list)
+        warn_msgs = " ".join(str(c) for c in node.logger.warning.call_args_list)
         assert "недоступен" not in warn_msgs, (
             "configured voice is valid and honoured — nothing degraded, "
             f"nothing to warn about: {warn_msgs}"
@@ -242,6 +242,6 @@ class TestSilentDegradationFixed:
         _run_with_voice(node, voice=None)
         _, kwargs = node._yandex_tts.synthesize_np.call_args
         assert kwargs.get("voice") == "anton"  # registry default, last resort
-        warn_msgs = " ".join(str(c) for c in node.logger.warn.call_args_list)
+        warn_msgs = " ".join(str(c) for c in node.logger.warning.call_args_list)
         assert "недоступен у Yandex" in warn_msgs
         assert "not_a_real_voice" in warn_msgs

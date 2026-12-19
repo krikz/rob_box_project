@@ -186,8 +186,8 @@ def test_publish_provider_state_never_accepts_a_label_as_the_provider() -> None:
     (state,) = node.provider_state_pub.sent
     assert state["provider"] == "yandex"
     assert known_provider(state["provider"]) == state["provider"]
-    node.logger.warn.assert_called_once()
-    assert "prefetch" in node.logger.warn.call_args.args[0]
+    node.logger.warning.assert_called_once()
+    assert "prefetch" in node.logger.warning.call_args.args[0]
 
 
 def test_publish_provider_state_still_takes_a_real_provider_as_is() -> None:
@@ -196,4 +196,4 @@ def test_publish_provider_state_still_takes_a_real_provider_as_is() -> None:
 
     (state,) = node.provider_state_pub.sent
     assert state["provider"] == "silero"
-    node.logger.warn.assert_not_called()
+    node.logger.warning.assert_not_called()

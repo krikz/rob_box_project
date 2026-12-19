@@ -120,7 +120,7 @@ def tts_node_cls():
 
 
 class _CapturingLogger:
-    """Минимальный ROS-logger: tts_node зовёт .info/.warn/.warning/.error.
+    """Минимальный ROS-logger: tts_node зовёт .info/.warning/.error (``warn`` у rclpy Lyrical нет).
 
     Списки называются ``*_msgs``, чтобы не затенять одноимённые методы
     (``self.info = []`` сделал бы ``logger.info(...)`` невызываемым).
@@ -134,9 +134,6 @@ class _CapturingLogger:
 
     def info(self, msg):
         self.info_msgs.append(msg)
-
-    def warn(self, msg):
-        self.warn_msgs.append(msg)
 
     def warning(self, msg):
         self.warn_msgs.append(msg)
