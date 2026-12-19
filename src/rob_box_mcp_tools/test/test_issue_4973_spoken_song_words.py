@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from rob_box_mcp_tools.engine.gen.song import MIN_LINES, SongFailed, given_song, spoken_lines
+from rob_box_mcp_tools.engine.gen.song import MIN_LINES, TITLE_MAX, SongFailed, given_song, song_title, spoken_lines
 from rob_box_mcp_tools.engine.song_order import song_request
 
 pytestmark = pytest.mark.unit
@@ -46,3 +46,22 @@ def test_multiline_words_are_kept_as_they_are():
     assert spoken_lines(lyrics) == lyrics
     request = song_request(_args("", text=lyrics), "pop")
     assert given_song(request).lyrics == lyrics.strip()
+
+
+def test_title_from_the_words_is_cut_at_a_clause_not_mid_word():
+    """Живьём 19.12 (заказ через Suno): тема — сами слова песни, и название было «Зима пришла в наш тихий город, снег
+    ложи» — так робот его и произнёс. Теперь — первая клауза."""
+    heard = f"сгенерируй песню через Суно с этими словами: {WORDS}"
+    request = song_request(_args(heard, text=WORDS.rstrip(".")), "pop")
+    assert given_song(request).title == "Зима пришла в наш тихий город"
+
+
+@pytest.mark.parametrize("theme, title", [
+    ("песня про зиму", "песня про зиму"),
+    ("Очень длинное название без запятых которое никак не помещается в сорок знаков",
+     "Очень длинное название без запятых"),
+    ("  Короткая тема.  ", "Короткая тема."),
+    ("", ""),
+])
+def test_song_title_never_breaks_a_word(theme, title):
+    assert song_title(theme) == title and len(song_title(theme)) <= TITLE_MAX
