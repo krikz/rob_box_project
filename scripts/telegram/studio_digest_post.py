@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Дайджест недели от feed-studio → черновик студии (post.json) для `channel_studio.py post`.
+"""Ролик feed-studio (дайджест недели или сюжетный пост) → черновик студии (post.json) для `channel_studio.py post`.
 
 Раскадровку, ролик и подпись делает движок feed-studio (отдельный репозиторий, слово Шифу 19.12,
 эпик #6310). Здесь — только перевод в формат студии и проверка тем же валидатором, что у
 публикатора (`channel_lib.validate`): черновик, который нельзя выпустить в канал, Шифу не уходит.
 
     python3 scripts/telegram/studio_digest_post.py board.json digest.mp4 --out post.json
+    python3 scripts/telegram/studio_digest_post.py board.json story.mp4 --out post.json
 """
 
 from __future__ import annotations
@@ -24,12 +25,21 @@ import channel_lib as lib  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 
 
+NOTES = {"digest": "дайджест недели", "story": "сюжетный пост"}
+
+
 def post_id(board: dict) -> str:
-    """robbox-week-2026-51 → d2026w51: один черновик на неделю."""
-    match = re.search(r"week-(\d{4})-(\d{1,2})$", str(board.get("id", "")))
-    if not match:
-        raise ValueError(f"id раскадровки {board.get('id')!r} не похож на «<канал>-week-<год>-<неделя>»")
-    return f"d{match.group(1)}w{int(match.group(2)):02d}"
+    """robbox-week-2026-51 → d2026w51 (дайджест на неделю); robbox-story-2026-12-22 → s20261222 (сюжет на день)."""
+    board_id = str(board.get("id", ""))
+    week = re.search(r"-week-(\d{4})-(\d{1,2})$", board_id)
+    if week:
+        return f"d{week.group(1)}w{int(week.group(2)):02d}"
+    story = re.search(r"-story-(\d{4})-(\d{2})-(\d{2})$", board_id)
+    if story:
+        return f"s{story.group(1)}{story.group(2)}{story.group(3)}"
+    raise ValueError(
+        f"id раскадровки {board_id!r} не похож на «<канал>-week-<год>-<неделя>» или «<канал>-story-<дата>»"
+    )
 
 
 def build_post(board: dict, video: Path) -> dict:
@@ -44,7 +54,7 @@ def build_post(board: dict, video: Path) -> dict:
         "body_html": caption,
         "tags": lib.extract_tags(caption),
         "media_path": str(video),
-        "note": "дайджест недели",
+        "note": NOTES.get(board.get("kind", "digest"), "ролик студии"),
     }
 
 
@@ -66,7 +76,7 @@ def problems(post: dict, repo_root: Path = REPO) -> list:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("board", type=Path, help="раскадровка feed-studio (board.json)")
-    ap.add_argument("video", type=Path, help="ролик дайджеста (MP4)")
+    ap.add_argument("video", type=Path, help="ролик (MP4)")
     ap.add_argument("--out", type=Path, required=True, help="куда записать post.json")
     args = ap.parse_args(argv)
     board = json.loads(args.board.read_text(encoding="utf-8"))
