@@ -71,8 +71,9 @@ def load(path: Optional[Path] = None) -> list:
         aliases = [str(alias).strip().lower() for alias in item.get("aliases") or [] if str(alias).strip()]
         media = Path(str(item.get("media") or ""))
         if item.get("id") and aliases and media.is_absolute():
+            # остальные поля записи (профиль, бренд, папка выпуска, канал публикации) читает studio_channel_issue
             channels.append(
-                {"id": str(item["id"]), "title": str(item.get("title") or item["id"]), "aliases": aliases, "media": media}
+                dict(item, id=str(item["id"]), title=str(item.get("title") or item["id"]), aliases=aliases, media=media)
             )
     return channels
 

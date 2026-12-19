@@ -81,7 +81,7 @@ POST_ACTIONS = (ACTION_PUBLISH, ACTION_REJECT) + REFINE_ACTIONS
 SHIFU_CHAT_ID = int(os.environ.get("TG_SHIFU_CHAT_ID", "495039871"))
 
 # callback_data: studio:<что>:<id>:<действие>
-CALLBACK_RE = re.compile(r"^studio:(idea|post|clip):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
+CALLBACK_RE = re.compile(r"^studio:(idea|post|clip|issue):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
 
 
 # --------------------------------------------------------------------------- состояние
@@ -613,6 +613,10 @@ def handle_callback(state: dict, callback: dict) -> str:
         import studio_library
 
         return studio_library.apply_clip_action(state, item_id, action)
+    if kind == "issue":
+        # выпуск другого канала (studio_channel_issue, #6380): его кнопки разбирает _on_issue_callback,
+        # сюда доходит только неизвестное действие — к черновикам РОББОКСа оно не относится
+        return "Непонятное действие."
     if action not in POST_ACTIONS:
         return "Непонятное действие."
     return apply_post_action(state, item_id, action)
@@ -746,6 +750,12 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
             _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
             return 1
         return _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
+    if kind == "issue" and from_shifu and action in ("publish", "reject"):
+        if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
+            bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
+            _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+            return 1
+        return _on_issue_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
     if kind == "post" and action in REFINE_ACTIONS and from_shifu:
         key = f"post:{item_id}"
         if not runner.claim(key):
@@ -820,6 +830,22 @@ def _on_clip_callback(bot, state_path, state, update_id, item_id, action, callba
         return 1
     bot.answer_callback(callback_id, "Готовлю отрезок…" if action == "view" else "Записываю решение…")
     runner.submit(key, studio_library.review_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
+    return 1
+
+
+def _on_issue_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out) -> int:
+    """Кнопка под черновиком выпуска другого канала (#6380): публикация в его канал или отказ."""
+    import studio_channel_issue
+
+    callback_id = callback.get("id", "")
+    message_id = (callback.get("message") or {}).get("message_id")
+    key = f"issue:{item_id}"
+    _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+    if not runner.claim(key):
+        bot.answer_callback(callback_id, "Уже занимаюсь этим выпуском.")
+        return 1
+    bot.answer_callback(callback_id, "Публикую…" if action == "publish" else "Снимаю выпуск…")
+    runner.submit(key, studio_channel_issue.button_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
     return 1
 
 
