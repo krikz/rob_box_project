@@ -376,6 +376,32 @@ class TestAudioCallbackWatchdog:
         # Есть счётчик переоткрытий (для лога/наблюдаемости).
         assert audio_node._audio_stall_reopen_count == 1
 
+    def test_stream_that_will_not_close_makes_the_node_exit_6412(self, audio_node, monkeypatch):
+        """Мёртвое устройство не отдаёт управление из stop_stream(): узел не висит вместе с ним, а выходит —
+        launch поднимет его заново (#6412; 19.12.2026 — 16 минут тишины после «Переоткрываю поток»)."""
+        import functools
+        import threading
+
+        capture_close = type(audio_node)._reopen_audio_stream.__globals__["capture_close"]  # модуль самого узла
+        released = threading.Event()
+        stream = _fake_stream()
+        stream.stop_stream = lambda: released.wait(10)
+        audio_node.stream = stream
+        audio_node._schedule_audio_retry = MagicMock()
+        exits: list = []
+        monkeypatch.setattr(
+            capture_close,
+            "close_or_exit",
+            functools.partial(capture_close.close_or_exit, timeout_s=0.05, exit_process=exits.append),
+        )
+        try:
+            audio_node._reopen_audio_stream()
+        finally:
+            released.set()
+
+        assert exits == [capture_close.EXIT_CODE]
+        stream.close.assert_not_called()
+
     def test_watchdog_reopen_count_increments_across_stalls(self, audio_node, monkeypatch):
         """Счётчик переоткрытий растёт при повторных зависаниях."""
         t = [0.0]
