@@ -408,7 +408,7 @@ def _build_node(stub, **limits):
         def info(self, *a, **kw):
             pass
 
-        def warn(self, *a, **kw):
+        def warning(self, *a, **kw):
             pass
 
         def error(self, *a, **kw):

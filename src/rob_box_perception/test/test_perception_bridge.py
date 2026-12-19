@@ -63,9 +63,8 @@ class _FakeNode:
         self._timers: List[Any] = []
 
     def get_logger(self) -> MagicMock:
-        # rclpy's rclpy.rclpy_logger.Logger exposes `.info`, `.warn`
-        # (legacy alias) and `.warning`. The bridge code uses the
-        # short-form `.warn(...)`; the MagicMock auto-creates any
+        # rclpy Humble exposes `.warn` (legacy alias) and `.warning`; Lyrical has only `.warning`
+        # (#6302), so the bridge code calls `.warning(...)`. The MagicMock auto-creates any
         # attribute, so we just return it.
         return self._logger
 
@@ -316,7 +315,7 @@ class TestPerceptionBridge(unittest.TestCase):
         self._tick(self.hub.info(), self.hub.status(flags=m.FLAG_SIMULATION))
         self._tick(self.hub.status(uptime_ms=6000, flags=m.FLAG_SIMULATION))
         self.assertTrue(all(snapshot['simulated'] for snapshot in self._published()))
-        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        warnings = [call.args[0] for call in self.node.get_logger().warning.call_args_list]
         self.assertEqual(len([text for text in warnings if 'SIMULATION' in text]), 1)
 
     def test_real_firmware_stream_goes_through_the_bridge(self) -> None:
@@ -377,7 +376,7 @@ class TestPerceptionBridge(unittest.TestCase):
         self.node._publish_health()
         self.node._publish_health()
         self.assertIsNone(self.node._session.desired_simulation)
-        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        warnings = [call.args[0] for call in self.node.get_logger().warning.call_args_list]
         self.assertEqual(len([text for text in warnings if 'simulation parameter' in text]), 1)
 
     # ------------------------------------------------------------- сбои
@@ -411,7 +410,7 @@ class TestPerceptionBridge(unittest.TestCase):
         health = self._health()
         self.assertEqual(health['status'], STATUS_DEGRADED)
         self.assertEqual(health['device_errors'], ['temp_mux'])
-        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        warnings = [call.args[0] for call in self.node.get_logger().warning.call_args_list]
         self.assertEqual(len([text for text in warnings if 'temp_mux' in text]), 1)
 
         self._tick(self.hub.status(uptime_ms=7000, errors=0))
@@ -424,7 +423,7 @@ class TestPerceptionBridge(unittest.TestCase):
         self.assertEqual(health['status'], STATUS_DEGRADED)
         self.assertEqual(health['device_errors'], ['adc_reference'])
         self.assertEqual(self._published()[-1]['errors'], ['adc_reference'])
-        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        warnings = [call.args[0] for call in self.node.get_logger().warning.call_args_list]
         self.assertTrue(any('adc_reference' in text and 'VREF jumper' in text for text in warnings))
 
     def test_error_bit_newer_than_this_bridge_is_not_lost(self) -> None:
@@ -459,7 +458,7 @@ class TestPerceptionBridge(unittest.TestCase):
             self.hub.log(1, 'simulation OFF'),
             self.hub.ack(m.Cmd.SET_TOF, 3, m.AckStatus.UNAVAILABLE),
         )
-        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        warnings = [call.args[0] for call in self.node.get_logger().warning.call_args_list]
         infos = [call.args[0] for call in self.node.get_logger().info.call_args_list]
         self.assertTrue(any('fans back to automatic' in text for text in warnings))
         self.assertTrue(any('rejected command 0x87' in text for text in warnings))

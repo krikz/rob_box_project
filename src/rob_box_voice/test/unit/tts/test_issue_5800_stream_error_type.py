@@ -188,7 +188,7 @@ def _speak(node) -> None:
 
 
 def _warned(node) -> str:
-    return " | ".join(str(call.args[0]) for call in node.get_logger().warn.call_args_list)
+    return " | ".join(str(call.args[0]) for call in node.get_logger().warning.call_args_list)
 
 
 def test_empty_plan_in_the_stream_rests_five_minutes_and_says_the_money_is_gone():

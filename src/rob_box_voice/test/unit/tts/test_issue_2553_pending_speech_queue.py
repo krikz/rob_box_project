@@ -55,7 +55,7 @@ from rob_box_voice.tts_node import TTSNode  # noqa: E402
 
 
 class _CapturingLogger:
-    """Простой логгер, чтобы ``get_logger().info/warn/...`` не падали."""
+    """Простой логгер, чтобы ``get_logger().info/warning/...`` не падали."""
 
     def __init__(self) -> None:
         self.info_msgs: list = []
@@ -65,9 +65,6 @@ class _CapturingLogger:
 
     def info(self, msg):
         self.info_msgs.append(msg)
-
-    def warn(self, msg):
-        self.warn_msgs.append(msg)
 
     def warning(self, msg):
         self.warn_msgs.append(msg)

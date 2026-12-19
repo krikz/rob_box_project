@@ -186,7 +186,7 @@ class _Log:
     def info(self, line):
         self.lines.append(line)
 
-    warn = info
+    warning = info
 
 
 def _provider(engine, host=None, accent=None, **kw):

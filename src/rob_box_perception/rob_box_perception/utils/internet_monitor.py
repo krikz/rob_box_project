@@ -109,7 +109,7 @@ class InternetConnectivityMonitor:
 
         # Интернет недоступен
         if self.is_online is True or self.is_online is None:
-            self.node.get_logger().warn('⚠️ Интернет недоступен')
+            self.node.get_logger().warning('⚠️ Интернет недоступен')
 
         self.is_online = False
         self.last_check_time = time.time()

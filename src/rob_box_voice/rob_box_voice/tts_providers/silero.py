@@ -77,7 +77,7 @@ class SileroTTSProvider(BaseTTSProvider):
         if self.model is not None:
             return True
         if not self._loading.acquire(blocking=False):
-            self._logger.warn("⏳ Silero модель уже загружается...")
+            self._logger.warning("⏳ Silero модель уже загружается...")
             return False
         try:
             self._logger.info("🔄 Загрузка Silero TTS v5...")
@@ -143,7 +143,7 @@ class SileroTTSProvider(BaseTTSProvider):
         try:
             return str(accentor(text, put_yo_homo=False))
         except Exception as exc:  # noqa: BLE001 — ударения не роняют реплику: звучит без них
-            self._logger.warn(f"⚠️ Silero: ударения не расставлены ({exc})")
+            self._logger.warning(f"⚠️ Silero: ударения не расставлены ({exc})")
             return text
 
     # ---- флаги и подготовка текста ----

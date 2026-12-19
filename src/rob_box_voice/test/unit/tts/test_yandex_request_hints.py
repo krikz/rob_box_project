@@ -130,7 +130,7 @@ def _build_node(stub):
         def info(self, *a, **kw):
             pass
 
-        warn = error = debug = info
+        warning = error = debug = info
 
     return YandexTTSProvider("test-key", stub, logger=_Logger())
 

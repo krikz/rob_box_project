@@ -200,7 +200,7 @@ def test_minimax_synthesis_gets_the_catalogue_id_when_asked_by_name() -> None:
     assert kwargs.get("voice") == "English_Jovialman"
     logged = " ".join(str(call) for call in node.logger.info.call_args_list)
     assert "voice_used=English_Jovialman" in logged
-    assert not node.logger.warn.called  # подмены на дефолт нет
+    assert not node.logger.warning.called  # подмены на дефолт нет
 
 
 def test_minimax_synthesis_with_the_id_of_a_cast_voice() -> None:
@@ -216,4 +216,4 @@ def test_minimax_synthesis_of_unknown_voice_still_falls_back_loudly() -> None:
     _run_with_voice(node, voice="Терминатор")
     _, kwargs = node._synthesize_minimax.call_args
     assert kwargs.get("voice") == "male-qn-qingse"
-    assert node.logger.warn.called
+    assert node.logger.warning.called

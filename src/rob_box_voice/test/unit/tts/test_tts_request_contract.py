@@ -56,7 +56,7 @@ def _msg(payload: dict):
 
 def _dropped_as_no_text(node) -> bool:
     return any(
-        "без текста" in str(c.args[0]) for c in node._test_logger.warn.call_args_list
+        "без текста" in str(c.args[0]) for c in node._test_logger.warning.call_args_list
     )
 
 
