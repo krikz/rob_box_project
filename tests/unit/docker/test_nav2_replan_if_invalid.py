@@ -1,8 +1,8 @@
 """Дерево NavigateToPose не пересчитывает годный путь каждую секунду.
 
 HIL Depot 16.11 (#4682): у стены x≈−3.5 план раз в секунду менял обход
-(север / юг), робот метался и не доезжал M4, R3, R4. Плагин IsPathValid
-уже подключён. Контракт — дерево Humble
+(север / юг), робот метался и не доезжал M4, R3, R4. Плагин проверки пути
+уже подключён (Humble — IsPathValid, Nav2 1.5 — ValidatePath, #6302). Контракт — дерево Humble
 navigate_w_recovery_and_replanning_only_if_path_becomes_invalid:
 новый план только если цель обновилась или текущий путь не годен.
 """
@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
+from nav2_bt_plugins import loaded_bt_plugins
 
 REPO = Path(__file__).resolve().parents[3]
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
@@ -37,7 +38,7 @@ def test_params_load_this_tree_and_the_path_check_plugin():
     assert bt["default_nav_to_pose_bt_xml"].endswith(
         "navigate_to_pose_w_replanning.xml"
     )
-    assert "nav2_is_path_valid_condition_bt_node" in bt["plugin_lib_names"]
+    assert "validate_path_action_bt_node" in loaded_bt_plugins(bt)
 
 
 def test_compute_path_runs_only_when_goal_changed_or_path_invalid():
@@ -53,7 +54,7 @@ def test_compute_path_runs_only_when_goal_changed_or_path_invalid():
     assert gate is not None
     inverter = gate.find("Inverter")
     assert inverter is not None and inverter.find("GlobalUpdatedGoal") is not None
-    valid = gate.find("IsPathValid")
+    valid = gate.find("ValidatePath")
     assert valid is not None and valid.get("path") == "{path}"
     compute = fallback.find("ComputePathToPose")
     assert compute is not None

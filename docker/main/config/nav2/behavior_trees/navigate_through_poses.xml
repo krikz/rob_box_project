@@ -23,7 +23,7 @@
   уменьшает только RemovePassedGoals, а он стоит перед планом. Перед повтором FollowPath — тот же
   RemovePassedGoals и ComputePathThroughPoses: свежий путь от робота через оставшиеся точки.
 -->
-<root main_tree_to_execute="MainTree">
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="1" name="NavigateRecovery">
       <RecoveryNode number_of_retries="1" name="NavigateElseSpin">

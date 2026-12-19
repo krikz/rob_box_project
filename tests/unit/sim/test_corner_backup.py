@@ -128,7 +128,8 @@ def test_backup_stop_m_stays_the_proximity_threshold():
         "ros__parameters"
     ]
     assert float(bt["backup_stop_m"]) == STOP_M
-    assert "nav2_back_up_action_bt_node" in bt["plugin_lib_names"]
+    # Nav2 1.5 (#6302) грузит nav2_back_up_action_bt_node сам; повтор в plugin_lib_names роняет bt_navigator.
+    assert "nav2_back_up_action_bt_node" not in bt["plugin_lib_names"]
     body = "".join(el.text or "" for el in ET.parse(TREE).getroot().iter())
     assert "corner_escape" not in body
 

@@ -3,5 +3,5 @@
 planner_server:
   ros__parameters:
     GridBased:
-      plugin: "nav2_navfn_planner/NavfnPlanner"
+      plugin: "nav2_navfn_planner::NavfnPlanner"
       allow_unknown: true

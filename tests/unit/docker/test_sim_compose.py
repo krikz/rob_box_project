@@ -242,8 +242,9 @@ def test_nav2_overlays_touch_only_compared_sections_and_name_plugin():
         "controller_dwb": "dwb_core::DWBLocalPlanner",
         "controller_mppi": "nav2_mppi_controller::MPPIController",
         "controller_rpp": "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController",
-        "planner_navfn": "nav2_navfn_planner/NavfnPlanner",
-        "planner_smac": "nav2_smac_planner/SmacPlanner2D",
+        # Nav2 1.5 (#6302): имена плагинов через «::».
+        "planner_navfn": "nav2_navfn_planner::NavfnPlanner",
+        "planner_smac": "nav2_smac_planner::SmacPlanner2D",
     }
 
 
