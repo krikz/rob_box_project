@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import os
 import shutil
 import statistics
@@ -440,6 +441,78 @@ def _epithet_fields(data: Dict[str, Any]) -> Dict[str, Any]:
         'epithet_history': list(data.get('epithet_history') or []),
         'persona': raw_persona if isinstance(raw_persona, dict) else None,
     }
+
+
+def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
+    """Причина последней смены клички из ``epithet_history`` (``None`` — клички не меняли)."""
+    return next((entry.get('reason') for entry in reversed(history or []) if isinstance(entry, dict)), None)
+
+
+#: Приметы лица для чужих глаз (слово владельца 18.12.2026: «описать его, как он выглядит: приметы, во что одет,
+#: усы, причёска»): раздел «внешность» описания персонажа (``persona``), который даёт кличке vision-LLM. Он и так не
+#: длиннее ``persona.SECTION_MAX_LEN`` (длиннее - отказ модели, а не обрезка); здесь - тот же потолок на старые записи.
+LOOK_MAX_LEN = persona.SECTION_MAX_LEN
+
+
+#: Слова о снимке, а не о человеке. Мостик 18.12.2026 (стенд №83): «Крупный план лица…», «лицо снято вполоборота»,
+#: «Руки в кадр не попали» съедали половину двух строк примет на карточке шлема. Предложение примет с ними выпадает.
+_SHOT_SENTENCE = re.compile(
+    r'крупн\w*\s+план|ракурс|вполоборота|в\s+три\s+четверти|в\s+профиль|анфас|лиц\w*\s+снят'
+    r'|(?:рук|кист|ног)\w*[^.;!?,]*\bне\s+(?:вид|попал)|не\s+попал\w*\s+в\s+кадр|в\s+кадр\w*\s+не\s+попал'
+    r'|за\s+кадром|кра\w*\s+кадра|обрез\w*\s+(?:кадр|снимк)',
+    re.IGNORECASE,
+)
+#: «Крупный план лица: короткие волосы…» - приставка о снимке перед самими приметами.
+_SHOT_PREFIX = re.compile(r'^\s*крупн\w*\s+план\w*(?:\s+лица)?\s*:\s*', re.IGNORECASE)
+
+
+def _without_shot(sentence: str, starts: bool) -> str:
+    """Часть примет (до точки или точки с запятой) без кусков о снимке (куски - через запятую); не осталось ничего -
+    ''. ``starts`` - часть начинает предложение: тогда первый оставшийся кусок с прописной буквы."""
+    end = sentence[-1] if sentence[-1:] in '.;!?' else ''
+    parts = [part.strip() for part in sentence.rstrip('.;!?').split(',')]
+    kept = [part for part in parts if part and not _SHOT_SENTENCE.search(part)]
+    if not kept:
+        return ''
+    text = ", ".join(kept)
+    if starts and kept[0] != parts[0]:
+        text = text[:1].upper() + text[1:]
+    return text + end
+
+
+def clean_look(text: str) -> str:
+    """Приметы без слов о снимке: приставка «Крупный план…:», куски о кадре, ракурсе и руках вне кадра."""
+    body = _SHOT_PREFIX.sub('', " ".join(str(text or "").split()))
+    body = body[:1].upper() + body[1:]
+    kept: List[str] = []
+    for part in (piece.strip() for piece in re.findall(r'[^.;!?]+[.;!?]?', body)):
+        starts = not kept or kept[-1][-1:] in '.!?'
+        cleaned = _without_shot(part, starts) if part else ''
+        if cleaned:
+            kept.append(cleaned)
+    look = " ".join(kept)
+    return look[:-1] + '.' if look.endswith(';') else look
+
+
+def persona_look(persona_meta: Optional[Dict[str, Any]]) -> Tuple[Optional[str], float]:
+    """Приметы из описания персонажа записи: (раздел ``appearance`` одной строкой без слов о снимке (:func:`clean_look`)
+    или ``None``, когда описано)."""
+    if not isinstance(persona_meta, dict):
+        return None, 0.0
+    raw = " ".join(str(persona_meta.get(persona.SECTION_APPEARANCE) or "").split())
+    look = clean_look(raw) if len(raw) <= LOOK_MAX_LEN else ''
+    if not look:
+        return None, 0.0
+    try:
+        return look, float(persona_meta.get("ts") or 0.0)
+    except (TypeError, ValueError):
+        return look, 0.0
+
+
+def look_fields(persona_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Поля примет для строки лица: ``look`` (или ``None``) и ``look_ts`` (0.0 - когда, неизвестно)."""
+    look, ts = persona_look(persona_meta)
+    return {'look': look, 'look_ts': ts}
 
 
 def _apply_epithet(
@@ -1339,6 +1412,10 @@ class FaceStore:
                     'last_encounter_ts': rec.last_encounter_ts,
                     'has_snapshot': rec.has_reference_snapshot,
                     'epithet': rec.epithet,
+                    # Причина последней смены клички — для её «отжига» (persona.change_cost, слово владельца 18.12).
+                    'epithet_reason': last_epithet_reason(rec.epithet_history),
+                    # Приметы (раздел «внешность» описания персонажа) и когда описан — для рассказа о человеке.
+                    **look_fields(rec.persona),
                     'is_stranger': rec.name is None,
                     'persisted': rec.persisted,
                     'embeddings': len(rec.embeddings),
@@ -1422,6 +1499,18 @@ class FaceStore:
             rec.has_reference_snapshot = False
             if rec.persisted:
                 self._persist_record(rec)
+
+
+def look_fields_of(store: Any, person_id: str) -> Dict[str, Any]:
+    """Приметы записи ``person_id`` для маркера Встречи (:func:`look_fields`); примет нет, записи нет или это не
+    хранилище лиц (подставное в тестах) - ``{}``. Функция модуля, как :func:`best_snapshot_bytes`: класс не растёт."""
+    records, lock = getattr(store, '_records', None), getattr(store, '_lock', None)
+    if not isinstance(records, dict) or lock is None:
+        return {}
+    with lock:
+        rec = records.get(person_id)
+        fields = look_fields(rec.persona) if rec is not None else {}
+    return fields if fields.get('look') else {}
 
 
 def best_snapshot_bytes(store: FaceStore, person_id: str) -> Optional[bytes]:
@@ -1604,6 +1693,35 @@ __all__ = [
     'REFINE_REPLACED',
     'best_snapshot_bytes',
     'card_snapshot_bytes',
+    'record_dir',
     'refine_gallery',
     'refine_snapshot',
 ]
+
+
+def previous_face_snapshot(store: "FaceStore", person_id: str, before_ts: float) -> Optional[Tuple[float, bytes]]:
+    """Снимок лица последней встречи записи не позже ``before_ts``: ``(время, JPEG)`` или ``None``.
+
+    Для реплики о перемене во внешности (rob_box_project#6101): «было» — прошлая встреча, достаточно давняя, чтобы было
+    чему меняться. Ротация (``keep_encounters``) могла его уже удалить — тогда ``None``. Функция модуля, а не метод:
+    класс хранилища не растёт (ADR-0145).
+    """
+    with store._lock:
+        rec = store._records.get(person_id)
+        entries = list(rec.encounters) if rec is not None else []
+    for entry in reversed(entries):
+        name = entry.get('face_snapshot')
+        ts = float(entry.get('ts') or 0.0)
+        if not name or ts <= 0.0 or ts > before_ts:
+            continue
+        try:
+            return ts, (store._encounters_dir(person_id) / name).read_bytes()
+        except OSError:
+            return None
+    return None
+
+
+def record_dir(store: "FaceStore", person_id: str) -> Path:
+    """Папка записи лица на диске (файл дел ``face_deeds.DEEDS_FILE`` живёт в ней). Функция модуля, а не метод:
+    класс хранилища не растёт (ADR-0145). Записи может не быть на диске (не сохранена) — папки тогда нет."""
+    return store._person_dir(person_id)

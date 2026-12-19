@@ -127,3 +127,14 @@ def test_tools_section_names_only_tools_of_the_product_owners() -> None:
     neutral = operator_prompt(_rules(), owners=())
     assert TOOLS_HEADER in neutral and "Общие инструменты робота: ." not in neutral
     assert _named(neutral[neutral.index(TOOLS_HEADER):]) == set()
+
+
+def test_say_is_only_for_an_explicit_request_to_tell_the_people():
+    """Стенд 16.12.2026 15:36-15:39Z: ТАРС отвечал голосом робота на обрывки речи робота, услышанные шлемом. Строка о
+    ``say`` в промпте - только по прямой просьбе оператора; оператору - словами ответа; обрывок - переспросить."""
+    from rob_box_supervisor.operator_prompt import ALOUD_ONLY_ASKED, operator_prompt
+
+    prompt = operator_prompt("Ты ТАРС.")
+    say_line = next(line for line in prompt.splitlines() if line.startswith("Сказать вслух людям рядом"))
+    assert ALOUD_ONLY_ASKED in say_line
+    assert "только когда оператор прямо просит" in ALOUD_ONLY_ASKED and "переспроси" in ALOUD_ONLY_ASKED

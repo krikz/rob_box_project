@@ -21,9 +21,12 @@ import { fitToWidth, type Rect } from "../state/tars1_layout";
 import {
   MIND_BLOCKS,
   MIND_BLOCK_TITLES,
+  MIND_RUNNING_TITLE,
+  MIND_TASKS_TITLE,
   MIND_DASH,
   MIND_NO_CHAIN,
   MindFeed,
+  bindUnits,
   wrapText,
   type MindBlockId,
   type MindBlockView,
@@ -33,6 +36,7 @@ import {
   type MindTone,
   type MindView
 } from "../state/mind_feed";
+import type { NavActivity } from "../state/nav_activity";
 
 /** Цель луча: вкладка «ГОЛОВА» / «ТЕКСТ ТАРС». */
 export const MIND_TOGGLE_TARGET_ID = "mind:toggle";
@@ -56,12 +60,14 @@ const LOWER_TITLE_H = 36;
 const LOWER_H = 234;
 const TASKS_W = 740;
 
-const BODY_FONT = 22;
-const BODY_LINE = 28;
-const NOTE_FONT = 20;
-const LIST_FONT = 22;
+const BODY_FONT = 26;
+const BODY_LINE = 32;
+const NOTE_FONT = 23;
+const LIST_FONT = 25;
+// Шесть строк в нижних списках: «ЗАДАЧИ» — заголовок, строка цели маршрута и четыре шага (окно `mind_feed`). При 32
+// влезало пять — последний шаг («холл») срезался (отрисовка шлема 19.12.2026).
 const LIST_LINE = 30;
-const SUMMARY_FONT = 24;
+const SUMMARY_FONT = 26;
 const INNER = 12;
 const HIGHLIGHT_PX = 5;
 /** Слои перерисовываются не чаще, мс. */
@@ -153,6 +159,10 @@ export interface MindPanelHandle {
   pushSnapshot(snapshot: MindSnapshot): void;
   /** Доска задач (`mind_tasks`): маршрут и действия в работе по словам робота. */
   pushTasks(tasks: MindTasks): void;
+  /** Поездка Nav2 от любого источника (`nav_activity`): первая строка «ИСПОЛНЯЕТСЯ». */
+  pushNavActivity(activity: NavActivity): void;
+  /** Адресат вереницы (`MindFeed.addressee`): для карточки «кто перед роботом». */
+  addressee(): string | null;
   /** Шаг кадра: перерисовать изменившиеся слои (если экран открыт и пора). */
   tick(nowMs: number): void;
   /** Что сейчас на экране (для тестов и отладки со шлема). */
@@ -240,9 +250,9 @@ function drawBase(ctx: CanvasRenderingContext2D, layout: MindLayout, titleSide: 
     ctx.fill();
   });
   frame(layout.tasks, FG_DIM);
-  title(layout.tasks, "ЗАДАЧИ", AMBER, LOWER_TITLE_H);
+  title(layout.tasks, MIND_TASKS_TITLE, AMBER, LOWER_TITLE_H);
   frame(layout.running, FG_DIM);
-  title(layout.running, "ИСПОЛНЯЕТСЯ", AMBER, LOWER_TITLE_H);
+  title(layout.running, MIND_RUNNING_TITLE, AMBER, LOWER_TITLE_H);
   ctx.restore();
 }
 
@@ -410,7 +420,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
       ctx.font = `${LIST_FONT}px monospace`;
       ctx.fillStyle = color;
       const capacity = Math.max(1, Math.floor((h - INNER) / LIST_LINE));
-      const wrapped = lines.flatMap((line) => wrapText(line, w - INNER * 2, 2, measureWith(ctx)));
+      const wrapped = lines.flatMap((line) => wrapText(bindUnits(line), w - INNER * 2, 2, measureWith(ctx)));
       wrapped.slice(0, capacity).forEach((line, index) => ctx.fillText(line, INNER, INNER + index * LIST_LINE));
     });
   }
@@ -481,6 +491,10 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     pushTasks(tasks: MindTasks): void {
       if (feed.applyTasks(tasks, Date.now())) dirty = true;
     },
+    pushNavActivity(activity: NavActivity): void {
+      if (feed.applyNavActivity(activity, Date.now())) dirty = true;
+    },
+    addressee: () => feed.addressee(),
     tick(nowMs: number): void {
       if (!open && returnAtMs !== null && Date.now() >= returnAtMs) {
         returnAtMs = null;

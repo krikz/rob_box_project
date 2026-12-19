@@ -57,6 +57,13 @@ D="$BUILDING_SANDBOX_DIR"
 GZ="$HIL_SIM_PREFIX-gazebo"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 LABEL_N=0
+# Метка шага: <прогон>_<запуск>_<номер>_<имя>. Прогон — имя каталога BUILDING_OUT: блоки одного прогона идут
+# отдельными запусками (map, потом route, loc), и номер каждого запуска начинался с 001 — route затирал журналы
+# шагов map. Каталог шагов на песочнице общий для всех прогонов, и fetch уносил чужие журналы прежних прогонов:
+# у них своё sim-время (каждый hil.sh on — с нуля), и отрезки отчёта склеивались. Теперь fetch берёт только свой
+# прогон, а время запуска держит журналы блоков в порядке их запуска.
+RUN_ID=$(basename "$OUT" | tr -c '0-9A-Za-z_.\n-' '_')
+RUN_STAMP=$(date -u +%H%M%S)
 
 log() { printf '[building %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "$OUT/run.log" >&2; }
 die() { printf '❌ %s\n' "$*" | tee -a "$OUT/run.log" >&2; exit 3; }
@@ -80,7 +87,7 @@ remote() { rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ BUILDING_STEP_MODE=$BU
 step() {
     local label t0=$SECONDS t_end rc
     LABEL_N=$((LABEL_N + 1))
-    label=$(printf '%03d_%s' "$LABEL_N" "$1")
+    label=$(printf '%s_%s_%03d_%s' "$RUN_ID" "$RUN_STAMP" "$LABEL_N" "$1")
     shift
     remote start "$label" "$@" >>"$OUT/run.log" 2>&1 || die "шаг $label не запустился на песочнице"
     t_end=$((SECONDS + BUILDING_STEP_TIMEOUT_S))
@@ -122,7 +129,7 @@ restart_stack() {  # restart_stack <метка>: рестарт стека в р
 
 fetch() {
     mkdir -p "$OUT"
-    rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh pack" | tar xf - -C "$OUT" \
+    rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh pack $RUN_ID" | tar xf - -C "$OUT" \
         || log "⚠️  не скачан out/building с песочницы"
     if [ -d "$OUT/container" ]; then
         cp -r "$OUT/container/." "$OUT/" && rm -rf "$OUT/container"

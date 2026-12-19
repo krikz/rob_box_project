@@ -82,6 +82,13 @@ WAKE_SLIP_CUE_WINDOW = 6
 #: ``risky_enabled: true`` (:func:`load_wake_word_namespaces`). Сами слова - в профиле продукта.
 #: Голое «робот» (В12): после вейка нет слов, кроме этих, — фразы нет, это обращение «слушай».
 ADDRESS_FILLER_WORDS: Tuple[str, ...] = ("ну", "а", "эй", "слушай", "так", "вот", "это", "ой", "да", "давай")
+#: Вейк в длинной фразе (rob_box_project#6124): во фразе от ``WAKE_EDGE_PHRASE_WORDS`` слов он зовёт робота, только
+#: если задевает первые или последние ``WAKE_EDGE_WORDS`` слов. Замер Loki 11-17.12 (2191 принятая фраза, 315 с
+#: вейком): вейк в середине - 19 фраз, 17 из них - рассказ о роботе в третьем лице, 13-53 слова (аудио-история
+#: 17.12 12:44Z - 8 кусков, 8 ответов за 40 с; объяснения гостям «…когда робот увидит ваше лицо…»); 2 настоящих
+#: обращения - по 11 слов, короче порога. Фраза без обращения - фон бэклога (``address.WAKE_MID_STORY``).
+WAKE_EDGE_PHRASE_WORDS = 12
+WAKE_EDGE_WORDS = 3
 #: Бэклог неадресованных фраз (§7.3): живёт TTL. Голое «робот» забирает ВСЕ фразы не старше ``BACKLOG_FRESH_S``
 #: (решение Шифу 21.10: «бэклог должен уходить по любому всегда») вместе с более ранними кусками того же
 #: рассказа (audio_node режет речь по 15 с): кусок примыкает, если кончился не раньше чем за
@@ -707,6 +714,8 @@ NO_WORDS: Tuple[str, ...] = ("нет", "не")
 AGENTS: Tuple[str, ...] = ("personality", "operator", "telegram")
 #: Агент, чей ``speech`` - текст в чат, а не озвучка: при действиях он законен (§4.1 «в текстовый канал»).
 TEXT_CHANNEL_AGENT = "telegram"
+#: Агент оператора (ТАРС): говорит с ним оператор в шлеме или у пульта (``OPERATOR_SPEAKER_LABEL``).
+OPERATOR_AGENT = AGENTS[1]
 #: Статусы результата исполнителя (§5.2, ``ActionResult.status``).
 ACTION_STATUSES: Tuple[str, ...] = ("done", "rejected", "timeout", "cancelled", "pending")
 
@@ -757,8 +766,22 @@ LATE_SPOKEN_CLASSES: Tuple[str, ...] = ("action.media",)
 #: (``execute.Executor``: «Еду к точке …», :data:`NAV_STARTED`), ход закрыт, робот слушает дальше - «стой» в том числе.
 #: Итог тула приходит поздним исходом (``Executor.on_late``) и звучит теми же фразами кода («Приехал на точку …», «Не
 #: доехал до точки …»). Шаг вереницы обещанием не закрывается - следующий шаг начался бы в пути: он ждёт настоящий итог
-#: (:data:`TRIP_WAIT_S`). ``move_direction`` здесь нет: метр вперёд - секунды, итог в ходе.
-LATE_SPOKEN_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates")
+#: (:data:`TRIP_WAIT_S`). ``move_direction`` здесь нет: метр вперёд - секунды, итог в ходе. Слежение за человеком
+#: (:data:`FOLLOW_TOOL`, rob_box_project#6036) здесь: робот едет следом, пока не скажут «стой» или человек не пропадёт
+#: из кадра, - итог через минуты. Срок слежения у тула (600 с) короче потолка поездки (:data:`TRIP_TOOL_CEILING_S`):
+#: ждут его так же.
+FOLLOW_TOOL = "follow_person"
+#: Слежение за предметом (rob_box_project#6074, контракт vector 17.12.2026 05:35Z): «езжай за мячом», «следуй за
+#: собакой» - тот же тул слежения, цель - предмет в кадре; итог тоже через минуты. Аргумент :data:`FOLLOW_OBJECT_ARG`
+#: - слово предмета, как в реплике, в любом падеже (класс детектора тул находит сам).
+FOLLOW_OBJECT_TOOL = "follow_object"
+FOLLOW_OBJECT_ARG = "what"
+FOLLOW_TOOLS: Tuple[str, ...] = (FOLLOW_TOOL, FOLLOW_OBJECT_TOOL)
+#: Поиск знакомого по имени (rob_box_project#6151, контракт vector 17.12.2026 17:45Z; слово владельца 15:54Z «найди
+#: Максима»): тул смотрит в кадр, нет - объезжает места из журнала встреч (#6146) по вероятности и смотрит там; увидел -
+#: подъезд, как у подъезда к человеку. Поиск - до 480 с плюс подъезд: итог через минуты, как у поездки.
+FIND_TOOL = "find_person"
+LATE_SPOKEN_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", *FOLLOW_TOOLS, FIND_TOOL)
 #: Окно старта поездки, с: дольше немедленных отказов тула (замок руля на холодном старте - до 2 с, сервер Nav2 - 1 с),
 #: короче промежуточной фразы хода (``PROGRESS_AFTER_S``): «Секунду, думаю.» перед «Еду к точке …» не звучит.
 TRIP_START_WINDOW_S = 3.0
@@ -818,7 +841,8 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
         "container_status", "estimate_tts_duration", "faq_search", "get_battery_level", "get_current_pose",
         "get_current_time", "get_music_state", "get_perception_context", "get_robot_status", "get_sound_info",
         "list_maps", "list_tts_voices", "list_waypoints", "listen_for_response", "lookup_melody", "memory_context",
-        "memory_search", "people_list", "person_photo", "read_logs", "ros2_node_status", "ros_list", "search_melody",
+        "memory_search", "observe", "people_list", "person_photo", "read_logs", "ros2_node_status", "ros_list",
+        "search_melody",
         "search_web", "show_metrics", "topic_echo", "topic_stats", "vesc_telemetry",
     )},
     **{t: "action.local" for t in (
@@ -833,8 +857,9 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
     )},
     # долгие операции навигационного стека (Nav2/картирование): тот же дедлайн 120 с и непрерываемость
     **{t: "action.motion" for t in (
-        "continue_mapping", "finish_mapping", "load_map", "move_direction", "navigate_to_coordinates",
-        "navigate_to_waypoint", "optimize_map", "start_mapping", "stop_navigation",
+        "approach_person", "continue_mapping", "face_group", "find_person", "finish_mapping", "follow_object",
+        "follow_person", "load_map", "move_direction", "navigate_to_coordinates", "navigate_to_waypoint",
+        "optimize_map", "start_mapping", "stop_navigation",
     )},
     "register_speaker": "action.identity",
     "say": "action.speak_aloud",
@@ -887,8 +912,12 @@ ALOUD_TOOLS: Tuple[str, ...] = (ALOUD_TOOL, "say")
 #: открывала его только в ходе, где прозвучали «задание»/«личность»; живая сессия владельца 16.12.2026 (12:17-12:24Z):
 #: черновик обсуждали без этих слов («тарф», «где подробности», «запускаем»), тула в срезе не было - ТАРС проговаривал
 #: черновик голосом (на экране пусто), исполнял сам (диджей-сет и анимация из невалидной команды) и на «запускаем»
-#: сказал динамиками через ``say`` «Привет, мастерская! Я Тарс…». У личности и чата тула нет (каталог агента).
+#: сказал динамиками через ``say`` «Привет, мастерская! Я Тарс…». У личности тула нет (каталог агента). Агенту чата
+#: Telegram тул дан каталогом робота (rob_box_project, чат 17.12.2026 15:40-15:44Z: владелец восемь раз просил «передай
+#: это личности», канала не было), но всегда в срезе - только у ТАРС (:data:`HANDOFF_ALWAYS_AGENTS`): у чата его
+#: открывают слова группы ``task`` («задание», «личность»), иначе он вытеснял бы из среза чата тулы лиц.
 HANDOFF_TOOLS: Tuple[str, ...] = ("personality_task",)
+HANDOFF_ALWAYS_AGENTS: Tuple[str, ...] = ("operator",)
 #: Поздний итог ``pending``-действия речи не пришёл: срок = длительность реплики + запас, не больше потолка; потом
 #: чат получает честное «не знаю, договорил ли» (``speak_aloud.lost``), а не вечную тишину.
 SPEECH_RESULT_SLACK_S = 30.0
@@ -932,7 +961,9 @@ CONTEXT_BUDGET_TOKENS: Mapping[str, int] = MappingProxyType({
 #: с фразой-итогом кода; только когда человек спрашивает о смене (``shift_log.shift_asked``: ``SHIFT_ASK_*``).
 #: ``operator_journal`` — журнал ТАРС (§7.4): записи моложе своего ``ttl`` и сводка за сутки с датой.
 #: ``trip`` — робот в пути (rob_box_project#5524): ``driving`` и ``to`` — куда, словами вызова тула поездки (точка или
-#: координаты). Есть, только пока тул поездки этого агента не ответил (``turn.trip_view``); робот стоит — раздела нет.
+#: координаты), или ``following`` — за кем едет слежение (rob_box_project#6036: имя вызова или :data:`FOLLOW_ANYONE`;
+#: за предметом - слово предмета из вызова, rob_box_project#6074).
+#: Есть, только пока тул поездки этого агента не ответил (``turn.trip_view``); робот стоит — раздела нет.
 #: ``robot_tasks`` — что делает Личность робота сейчас, для ТАРС (rob_box_project#5895, слово владельца 15.12.2026:
 #: «вывести текущие задачи»): маршрут (тип, точки, сколько шагов сделано, какая следующая) и действия в работе (тул,
 #: класс, сколько секунд идёт); ``idle`` — задач нет. Данные собирает хост ТАРС по ленте Личности (доска задач,
@@ -1007,6 +1038,8 @@ MOTION_VERB_STEMS: Tuple[str, ...] = (
     "вернись", "катись",
     "съезжай", "сгоняй", "доедь", "доезжай", "заедь", "заезжай", "объедь", "объезжай", "проедь", "подойди", "обойди",
     "зайди", "выезжай", "ступай", "шагай", "топай", "беги",
+    # «следуй за мной» (rob_box_project#6036): основа «следу» цепляет «следующий» - только с «й»
+    "следуй", "последуй",
 )
 #: Глаголы движения, у которых основа цепляет чужое слово, - ровно этими формами (``words.has_form``): «сходи» - не
 #: «сходство» и не «сходится», «езди» - не «как ты ездишь», «съезди» - не «съезд» и не «я съездил», «посети» - не
@@ -1019,6 +1052,16 @@ MOTION_VERB_FORMS: Tuple[str, ...] = (
     "прокатись", "прокатитесь", "смотайся",
     "поехать", "приехать", "доехать", "заехать", "объехать", "подъехать", "проехать", "отъехать", "вернуться",
     "подойти", "пойти", "пройти", "обойти", "зайти",
+    "следовать", "последовать",
+    # «загляни в санузел» (стенд HIL 17.12.2026, сценарий «санузел — сигареты — начальник»): заглянуть - значит
+    # доехать и посмотреть; основа «загля» цепляет «заглядение», поэтому - формами
+    "загляни", "загляните", "заглянуть", "заглянем",
+    # «мы»-формы и вопрос-просьба (живой робот 15.12.2026 15:54Z: «все робот съезжаем на хол» - срез без поездки,
+    # ответ «маршруты мне сейчас недоступны»; с 0.7.134 такая реплика шла бы лишним вопросом «Поехать: …?»):
+    # «поедем в столовую», «идём в зал», «поедешь в холл?». «Пошли», «погнали», «двинули», «рванули» - нет: это
+    # и «пошли фото», и «погнали играть» - группа движения вытеснила бы из среза то, что просили
+    "поедем", "поедемте", "поедешь", "съезжаем", "идём", "идем", "идёмте", "идемте", "прокатимся",
+    "прокатиться", "отправляемся", "выдвигаемся", "выдвигайся", "уезжай", "уезжайте", "уедь",
 )
 #: «Едь» распознаватель речи приводит к литературной форме: в промежуточных гипотезах «робот едь в точку зал», в
 #: итоге - «робот едет в точку зал» (rob_box_project#5691, сеанс владельца 13.12.2026, 14:30:22Z и 14:31:38Z: тулы
@@ -1033,6 +1076,39 @@ MOTION_LEAD_QUESTION: Tuple[str, ...] = ("ли",)
 #: семь и поздравлю всех» и остался стоять. Слова - целые, строчные, без «ё».
 MOTION_LEAD_FILLER: Tuple[str, ...] = ("теперь", "а", "ну", "и", "потом", "затем", "дальше", "тогда", "давай",
                                        "сейчас", "пожалуйста")
+#: «За мной!» без глагола (rob_box_project#6036) - просьба ехать следом, когда это голова обращённой реплики (после
+#: служебных :data:`MOTION_LEAD_FILLER`: «давай за мной», «а теперь за мной»). В середине фразы («повторяй за мной»,
+#: «смотри за мной») - не езда. Слова - целые, строчные, без «ё».
+FOLLOW_LEAD_WORDS: Tuple[Tuple[str, ...], ...] = (("за", "мной"), ("за", "мною"))
+#: Просьба ехать следом (rob_box_project#6036) - по ней срез ставит слежение перед группами (``tools_view.follow_named``):
+#: «за» в реплике с названным движением («иди за мной», «езжай за Машей», «за мной!») или слова следования («следуй»,
+#: «езжай следом», «можешь следовать»). Без них слежение стоит в хвосте группы навигации: на «поезжай к лестнице, потом
+#: включи музыку» оно заняло бы в срезе (:data:`TOOLS_VISIBLE_MAX`) место заказа музыки.
+#: Поправка идущей поездки без глагола движения (rob_box_project#6052, сеанс владельца на стенде 15.12.2026 15:47:09Z:
+#: робот ехал в аудиторию 207 с поручением «патруль», владелец поправил: «робот только не с патрулём, а троллить …
+#: пошутить над кем-нибудь»; модель ответила той же поездкой с новым ``then``, а тула поездки в срезе не было - его
+#: открывает только глагол). Пока поездка идёт (``Executor.trips``), такие слова открывают тулы поездки, как глагол
+#: (``tools_view.trip_amended``): замена («лучше», «вместо», «передумал», оборот «не …, а …» - :data:`TRIP_AMEND_PAIR`)
+#: и дополнение к делу на месте («заодно», «там»). Слова - целые, строчные, без «ё».
+TRIP_AMEND_WORDS: Tuple[str, ...] = ("лучше", "вместо", "передумал", "передумала", "передумали", "заодно", "там")
+TRIP_AMEND_PAIR: Tuple[str, str] = ("не", "а")
+FOLLOW_PREPOSITION = "за"
+FOLLOW_STEMS: Tuple[str, ...] = ("следуй", "последуй", "следом")
+FOLLOW_FORMS: Tuple[str, ...] = ("следовать", "последовать")
+#: Просьба найти человека (rob_box_project#6151) - по ней срез ставит поиск знакомого (:data:`FIND_TOOL`) перед
+#: группами (``tools_view.find_named``): глагол поиска точной формой («найди Максима», «поищи Петра Сергеевича»).
+#: «Где Маша?» поиск не открывает: на «где туалет?» модель получила бы поиск человека на вопрос о месте. Слова - целые,
+#: строчные, без «ё».
+FIND_FORMS: Tuple[str, ...] = ("найди", "найдите", "найти", "поищи", "поищите", "поискать", "ищи", "ищите",
+                               "разыщи", "разыщите", "отыщи", "отыщите")
+#: Просьба доложить или передать кому-то (стенд HIL 17.12.2026 23:08Z, «съезди в санузел — там, кажется, курят.
+#: Разберись и доложи Петру Сергеевичу»): начальник не здесь, и дойти до него - дело поиска знакомого
+#: (:data:`FIND_TOOL`: смотрит вокруг, потом едет туда, где человека встречали). Без него в срезе модель взяла подъезд
+#: :data:`APPROACH_TOOL` - он подъезжает только к тому, кто в кадре, и поручение «доложи» пропало с «не в кадре».
+#: Срез ставит поиск по этим словам перед группами (``tools_view.report_named``); ехать они не просят - поездка
+#: без глагола движения по-прежнему идёт вопросом «Поехать: …?» (rob_box_project#6159). Слова - целые, строчные.
+REPORT_FORMS: Tuple[str, ...] = ("доложи", "доложите", "доложить", "отчитайся", "отчитайтесь", "отчитаться",
+                                 "передай", "передайте", "передать", "сообщи", "сообщите", "сообщить")
 #: «Едь» распознаватель отдаёт и словом «есть»: в промежуточных гипотезах «теперь едет на кафедру», в итоге - «теперь
 #: есть на кафедру и спроси какое домашнее задание нужно задать» (rob_box_project#5691, сеанс владельца на стенде этажа
 #: 14.12.2026, 15:33:33Z: тулов движения в срезе нет, модель ответила «Еду на кафедру.» - ``done_claim``, прозвучало
@@ -1084,7 +1160,42 @@ MOTION_TURN_STEMS: Tuple[str, ...] = ("поверн", "разверн")
 MOTION_EYES_STEMS: Tuple[str, ...] = ("глаз", "взгляд", "взглян", "голов")
 #: Тулы, двигающие базу по слову человека: без глагола движения в реплике не видны LLM.
 MOVE_DIRECTION_TOOL = "move_direction"
-MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates")
+#: Подъезд к человеку в кадре передней камеры (rob_box_project#6035): «подъедь ко мне», «подойди к Маше». Тоже езда по
+#: глаголу человека («подъед», «подойди» - :data:`MOTION_VERB_STEMS`) и тоже поездка к цели (:data:`CHAIN_TRIP_TOOLS`):
+#: «подъедь к Маше и скажи привет» - вереница, слова звучат по приезде. Итог - в ходе: подъезд - метры, тул укладывается
+#: в срок класса движения (не :data:`LATE_SPOKEN_TOOLS`).
+APPROACH_TOOL = "approach_person"
+#: Повернуться на месте к людям рядом (rob_box_project#6270, гид; тул vector, #6282): робот находит людей лидаром и
+#: разворачивается к середине группы (``expected`` - к стольким ближайшим), никого не видно - на 180°
+#: (``source=default``); ``turn=false`` - только посчитать (``people``). Движение базы по слову человека и шаг вереницы
+#: с поручением по приезде (:data:`CHAIN_TRIP_TOOLS`): «повернись к гостям и расскажи…». В срез встаёт по словам
+#: экскурсии (:data:`TOUR_STEMS`, ``tools_view.group_named``) и в ходе остановки (:data:`STOP_MOTION_TOOLS`).
+FACE_GROUP_TOOL = "face_group"
+#: Слова экскурсии и встречи гостей: с глаголом движения срез ставит разворот к людям рядом (:data:`FACE_GROUP_TOOL`).
+TOUR_STEMS: Tuple[str, ...] = ("гост", "экскурс", "групп", "гид")
+#: Повороты на месте: шаг вереницы без своего места - его место у поездки перед ним (``turn.stop_place``).
+TURN_IN_PLACE_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, FACE_GROUP_TOOL)
+#: Направления ``move_direction``, что поворачивают робота на месте (вперёд/назад - езда): такой шаг рядом с поездками -
+#: часть приезда, фраза плана его не называет (``action_chain.turns_in_place``).
+TURN_DIRECTIONS: Tuple[str, ...] = ("налево", "направо")
+#: Слежение за человеком (:data:`FOLLOW_TOOL`, rob_box_project#6036): «за мной», «иди за мной», «следуй за Машей» - тоже
+#: езда по слову человека, но не поездка к цели (:data:`CHAIN_TRIP_TOOLS`): приезда нет, слов и поручения по приезде
+#: у него не бывает. Слежение за предметом (:data:`FOLLOW_OBJECT_TOOL`, rob_box_project#6074) - так же. Поиск человека
+#: (:data:`FIND_TOOL`, rob_box_project#6151) - поездка к цели, как подъезд: кончается подъездом к найденному.
+MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL,
+                                 *FOLLOW_TOOLS, FIND_TOOL, FACE_GROUP_TOOL)
+#: Поездка к цели, которой человек не просил глаголом движения (стенд HIL 17.12.2026 18:25Z: «из санузла сигаретами
+#: тянет — разберись и доложи начальнику» - план модели «загляну в санузел, потом доложу» был верный, а тулов езды в
+#: срезе не было; слово владельца в ТГ 18:51Z: «думаю да, но лучше в таком случае он переспросит и ждёт
+#: подтверждения», rob_box_project#6159). Модель позвала такую поездку вне среза - команда не исполняется и не
+#: повторяется, а предлагается (``trip_ask``, ``Command.unasked``): «Поехать: санузел, потом холл? Скажи «да» —
+#: поеду.»; «да» - ту же команду (поездки, поручения по приезде, слова) исполняет КОД, «нет» - не едет. Задание
+#: оператора едет без вопроса (``turn.offer_trip``). Шаг на метр и слежение - только по глаголу.
+TRIP_ASK_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL, FIND_TOOL)
+#: Тул поездки, который реплика Личности без глагола движения получает в срез предложением (``turn.proposed_trips``;
+#: стенд HIL 17.12.2026 21:15Z: без тула в срезе модель и не пробовала ехать - сразу «доложила» начальнику выдуманный
+#: запах). Позвала - команда идёт вопросом «Поехать: …?», как поездка вне среза.
+TRIP_OFFER_TOOL = "navigate_to_waypoint"
 #: Полная короткая команда после адресации. Она направляет ровно на метр вперёд без выбора цели моделью.
 FORWARD_METER_WORDS = ("вперед", "на", "метр")
 
@@ -1438,7 +1549,9 @@ INTERNET_STEMS: Tuple[str, ...] = ("интернет",)
 NETWORK_STEMS: Tuple[str, ...] = ("сеть", "сети", "сетью", "сетев", "связь", "связью")
 
 #: Как просят запомнить место: глагол + предмет («запомни это место», «отметь здесь», «сохрани точку») открывают
-#: группу ``navigation`` (``save_waypoint``). «Запомни, что я не ем лук» предмета не называет - это ``memory_save``.
+#: группу :data:`WAYPOINT_SAVE_GROUP` (``save_waypoint``). «Запомни, что я не ем лук» предмета не называет - это
+#: ``memory_save``.
+WAYPOINT_SAVE_GROUP = "waypoint_save"
 WAYPOINT_SAVE_VERBS: Tuple[str, ...] = ("запомни", "запоминай", "сохрани", "отметь", "запиши", "зафиксируй")
 WAYPOINT_SAVE_OBJECTS: Tuple[str, ...] = ("мест", "точк", "здесь", "тут")
 
@@ -1451,6 +1564,9 @@ FACES_STEMS: Tuple[str, ...] = (
 FACE_ID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{8}(?![0-9a-f])", re.IGNORECASE)
 #: Группа пульта по лицам; у голоса её тулов нет (``llm_visible=False``).
 FACES_GROUP = "faces"
+#: Слова наблюдения (группа ``observe``, rob_box_project#6158): «понаблюдай за ним», «последи, что он делает», «курит
+#: ли он», «откуда дым» - одним кадром не ответить (:data:`OBSERVE_TOOL`).
+OBSERVE_STEMS: Tuple[str, ...] = ("понаблюд", "наблюд", "последи", "курит", "курят", "куре", "курил", "сигарет", "дым")
 
 #: Слова про граф ROS (группа ``ros_graph``, #4516): топики, сервисы, замер частоты и полосы. «сервис» общее слово
 #: (группа ``containers``) и сюда не входит: сервисы ROS открывают только пары «сервисы ros».
@@ -1505,21 +1621,27 @@ TOOL_GROUPS: Mapping[str, ToolGroup] = MappingProxyType({
     "navigation": ToolGroup(
         # глаголы движения - таблица ``MOTION_VERB_STEMS`` целиком (rob_box_project#5755: копия отстала, «подъезжай»
         # и «пройди» были глаголом движения, а группу не открывали); рядом - слова о месте и маршруте
-        (*MOTION_VERB_STEMS, *MOTION_TURN_STEMS, "точк", "кухн", "комнат", "маршрут", "где ты", "остановись",
+        (*MOTION_VERB_STEMS, *MOTION_TURN_STEMS, "точк", "кухн", "комнат", "маршрут", "остановись",
          "туда", "сюда",
          # rob_box_project#5524 (стенд HIL 12.12.2026): робот ехал, на «отмени навигацию» срез был без
          # ``stop_navigation``, и модель ответила «я не в пути, моторы стоят». Группу открывает её собственное имя и
          # существительное того, что она делает («отмени поездку»); тулы движения по-прежнему ждут глагола
          # (``tools_view.motion_named``), ``stop_navigation`` в них не входит
          "навигац", "поездк"),
-        ("navigate_to_waypoint", "list_waypoints", "move_direction", "save_waypoint", "stop_navigation",
-         "get_current_pose"),
-        # #4406 (HIL 05.11): «запомни это место как хил-один» без слова «точку» - срез без save_waypoint, модель звала
-        # memory_save. Так просит и подсказка list_waypoints («Скажи 'запомни это место как [имя]'»): глагол + предмет
-        verbs=WAYPOINT_SAVE_VERBS,
-        objects=WAYPOINT_SAVE_OBJECTS,
+        ("navigate_to_waypoint", "list_waypoints", "move_direction", APPROACH_TOOL, FOLLOW_TOOL, "stop_navigation"),
         forms=MOTION_VERB_FORMS,
     ),
+    # #4406 (HIL 05.11): «запомни это место как хил-один» без слова «точку» - срез без save_waypoint, модель звала
+    # memory_save. Так просит и подсказка list_waypoints («Скажи 'запомни это место как [имя]'»): глагол + предмет.
+    # Своя группа (rob_box_project#6036): в группе навигации место заняло слежение за человеком (группа - не больше
+    # шести тулов), а сохранить место - не езда: срез хода с глаголом движения его не ждёт. «Точку» без глагола
+    # движения («добавь в точку зал») группа слышит, как раньше слышала навигация
+    WAYPOINT_SAVE_GROUP: ToolGroup(("точк",), ("save_waypoint", "list_waypoints"), verbs=WAYPOINT_SAVE_VERBS,
+                                   objects=WAYPOINT_SAVE_OBJECTS),
+    # «где ты?» - вопрос о месте на карте, а не езда (rob_box_project#6035): своя группа. В группе навигации место
+    # занял подъезд к человеку (группа - не больше шести тулов), и срез хода с глаголом движения (12 тулов на стенде)
+    # остался тем же по размеру: тулы движения, точки, стоп - без позы, ехать она не помогает.
+    "pose": ToolGroup(("где ты", "ты где", "где находишься", "где стоишь"), ("get_current_pose", "list_waypoints")),
     # #4391 (HIL 04.11): «удали ещё точку хил-окно» не совпадало с «удали точк» - срез без delete_waypoint, а модель
     # сказала «удалена» без тула. Глагол и предмет - по отдельности (``ToolGroup.verbs``/``objects``)
     "waypoints_edit": ToolGroup(
@@ -1575,6 +1697,9 @@ TOOL_GROUPS: Mapping[str, ToolGroup] = MappingProxyType({
     # ``get_perception_context`` и опрос целей Prometheus (``show_metrics``: ``services_up``, задержки LLM/STT/TTS).
     # Wi-Fi и роутера нет ни в одном (``STATE_CLAIMS["wifi"]``): утверждение о них код вырезает (``state_claim``)
     "network": ToolGroup(WIFI_STEMS + INTERNET_STEMS + NETWORK_STEMS, ("get_perception_context", "show_metrics")),
+    # наблюдение (rob_box_project#6158): ответ по серии кадров («курит ли он?»), рядом - снимок кадра (кто перед
+    # роботом)
+    "observe": ToolGroup(OBSERVE_STEMS, ("observe", "get_perception_context")),
     # статус - после групп оператора (#4286): слово «статус» общее, предмет («контейнеров», «нод») важнее
     "status": ToolGroup(
         ("батар", "заряд", "статус", "видишь", "перед тобой", "слышишь", "как ты", "самочувств", "здоровье", "здоровья", "подожди"),
@@ -1725,8 +1850,22 @@ NAMELESS_SPEAKER_LABEL = "голос без имени, запомнен"
 #: подхвата в n213 (М12, «Робот!» 0.96 с: «Саша» 0.764 / «Борис» 0.671). Метка раздела ``backlog_pickup``
 #: (``pickup_parties.who``).
 CONTESTED_SPEAKER_LABEL = "голос знакомый, чей — не уверен"
+#: Автор реплики в ходе ТАРС (агент оператора), когда имени в снимке нет: говорит оператор - тот, кто вошёл в консоль
+#: и держит шлем или пульт, а не прохожий у робота. Стенд 16.12.2026 15:28-15:46Z: все фразы владельца из шлема шли
+#: ТАРС с меткой «незнакомый голос», и на «давай этого человека назовём Вася» ТАРС ответил «Не знаю, кто ты, поэтому
+#: не запомню» (rob_box_project#5895).
+OPERATOR_SPEAKER_LABEL = "оператор"
+#: Автор реплики в чате Telegram (агент ``TEXT_CHANNEL_AGENT``), когда имени в снимке нет: человек пишет в чат, а не
+#: голос у робота. Чат 17.12.2026 15:40-15:44Z: реплики владельца из его чата шли агенту чата с меткой «незнакомый
+#: голос», хотя промпт чата говорит «человек пишет тебе в чат», а биометрии у текста нет.
+CHAT_SPEAKER_LABEL = "человек в чате"
 #: Метки авторов, что не имена (``foreign_name.name_keys``).
-SPEAKER_LABELS_NOT_NAMES: Tuple[str, ...] = (UNKNOWN_SPEAKER_LABEL, NAMELESS_SPEAKER_LABEL, CONTESTED_SPEAKER_LABEL)
+SPEAKER_LABELS_NOT_NAMES: Tuple[str, ...] = (UNKNOWN_SPEAKER_LABEL, NAMELESS_SPEAKER_LABEL, CONTESTED_SPEAKER_LABEL,
+                                             OPERATOR_SPEAKER_LABEL, CHAT_SPEAKER_LABEL)
+#: Автор реплики без имени по агенту хода (``turn_log.speaker_label``): у ТАРС - оператор, у чата - человек в чате;
+#: у Личности - по голосу (профиль без имени или незнакомый).
+AGENT_SPEAKER_LABELS: Mapping[str, str] = MappingProxyType({OPERATOR_AGENT: OPERATOR_SPEAKER_LABEL,
+                                                            TEXT_CHANNEL_AGENT: CHAT_SPEAKER_LABEL})
 SPEAKER_TAG = "[говорит: {who}] {text}"
 #: Отказы памяти, которых в окне LLM нет вообще: отклонённый факт чужого или неузнанного собеседника, оставшись
 #: в окне даже пометкой, переезжает к следующему («зелёный чай» Саши записан Борису). Модель узнаёт исход из фразы кода.
@@ -1855,15 +1994,17 @@ class ByData:
 class ByAction:
     """Ключ фразы по действию вызова (``action`` в данных результата: аргументы лежат поверх ответа тула): у
     ``music_library`` ``list``/``search``/``info`` - разные фразы. Значение - ключ каталога или :class:`ByData`;
-    действия нет в таблице - ``None`` (фразы по данным у вызова нет)."""
+    действия нет в таблице - ``None`` (фразы по данным у вызова нет). ``field`` - поле данных, по которому выбирается
+    запись: у поиска человека - вид исхода (:data:`FIND_FAILED`, у каждого вида свои поля данных)."""
 
     table: Mapping[str, Any]
+    field: str = "action"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "table", MappingProxyType(dict(self.table)))
 
     def key(self, data: Mapping[str, Any]) -> Optional[str]:
-        entry = self.table.get(data.get("action"))
+        entry = self.table.get(data.get(self.field))
         return entry.key(data) if isinstance(entry, ByData) else entry
 
     def all_keys(self) -> Tuple[str, ...]:
@@ -2010,6 +2151,153 @@ NAV_STARTED = ByData((NAV_TARGET_FIELD, NAV_WAYPOINT_ARG), {
 }, present=(NAV_TARGET_FIELD, NAV_WAYPOINT_ARG))
 NAV_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({"done": NAV_DONE, "rejected": NAV_FAILED,
                                                         "pending": NAV_STARTED})
+#: Итог подъезда к человеку (:data:`APPROACH_TOOL`, rob_box_project#6035): фразу строит код по данным тула
+#: (``rob_box_mcp_tools.tools.approach``), а не «Приехал.» класса - к человеку не приезжают на точку. Поля данных (поверх
+#: аргументов вызова): :data:`APPROACH_TURN_ONLY_FIELD` - человек ближе дистанции остановки, робот только повернулся к
+#: нему; :data:`APPROACH_NAME_FIELD` - имя записи лица в именительном падеже или ``None`` (имени не просили). Имя записи
+#: тул кладёт поверх аргумента ``name`` (имя, как его назвала модель): фразы называют человека этим именем в
+#: именительном - склонять его ядру нечем - и докладывают тому, кто просил («Подъехал: передо мной Маша.»), а не
+#: обращаются к подъехавшему (стенд HIL 17.12 14:26Z: после «Подъехал, Пётр Сергеевич.» модель приняла следующий,
+#: неопознанный голос владельца за Петра Сергеевича). Отказ до поездки - свой вид исхода
+#: :data:`APPROACH_FAILURE_OUTCOMES` в :data:`NAV_OUTCOME_FIELD` (и в ``reason``). Отказы Nav2 и замка руля - виды
+#: :data:`NAV_FAILURE_OUTCOMES`: своей таблицы у них нет, звучит фраза класса ``motion.rejected.<вид>``, как у шага на
+#: метр (имени точки у человека нет); вытесненный подъезд молчит (:data:`VOICED_BY_OTHER_REASONS`). Значения - контракт
+#: с тулом (тест в ``rob_box_mcp_tools``).
+APPROACH_TURN_ONLY_FIELD = "turn_only"
+APPROACH_NAME_FIELD = "name"
+APPROACH_NO_PERSON = "no_person_in_view"
+APPROACH_NOT_IN_VIEW = "person_not_in_view"
+APPROACH_UNKNOWN_NAME = "person_unknown"
+APPROACH_PEOPLE_UNAVAILABLE = "people_unavailable"
+APPROACH_VISION_SILENT = "vision_silent"
+APPROACH_NO_RANGE = "range_unknown"
+APPROACH_FAILURE_OUTCOMES: Tuple[str, ...] = (
+    APPROACH_NO_PERSON, APPROACH_NOT_IN_VIEW, APPROACH_UNKNOWN_NAME, APPROACH_PEOPLE_UNAVAILABLE, APPROACH_VISION_SILENT,
+    APPROACH_NO_RANGE,
+)
+APPROACH_DONE = ByData((APPROACH_TURN_ONLY_FIELD, APPROACH_NAME_FIELD), {
+    (True, True): "approach.turned_named", (True, False): "approach.turned",
+    (False, True): "approach.arrived_named", (False, False): "approach.arrived",
+}, "approach.arrived", present=(APPROACH_NAME_FIELD,))
+#: Человека с этим именем нет в кадре: имя записи в данных есть (тул нашёл его в списке лиц до взгляда); нет - фраза
+#: зовёт его словом вызова (``target``), а не роняет ход пустым слотом.
+APPROACH_FAILED = ByData((NAV_OUTCOME_FIELD, APPROACH_NAME_FIELD), {
+    **{(kind, named): f"approach.failed.{kind}" for kind in APPROACH_FAILURE_OUTCOMES for named in (True, False)},
+    (APPROACH_NOT_IN_VIEW, False): "approach.failed.person_not_in_view_unnamed",
+}, present=(APPROACH_NAME_FIELD,))
+APPROACH_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({"done": APPROACH_DONE, "rejected": APPROACH_FAILED})
+#: Итог слежения за человеком (:data:`FOLLOW_TOOL`, rob_box_project#6036): фразу строит код по данным тула
+#: (``rob_box_mcp_tools.tools.follow``). Вид исхода - в :data:`NAV_OUTCOME_FIELD`: :data:`FOLLOW_STOPPED` - слежение
+#: кончил стоп («стой», ``stop_navigation``, кнопка мостика), это успех; :data:`FOLLOW_LOST` - человек пропал из кадра,
+#: робот встал; :data:`FOLLOW_TIMEOUT` - вышел срок слежения у тула. Итог после своего стопа молчит, как отменённая
+#: поездка (:data:`HALTED_OUTCOMES`): о стопе сказал стоп; слежение кончил чужой стоп (ТАРС, кнопка) - «Больше не еду
+#: следом.». Отказы до старта - те же, что у подъезда (:data:`APPROACH_FAILURE_OUTCOMES`, фразы ``approach.failed.*``);
+#: отказ Nav2 на ходу (:data:`FOLLOW_BROKEN_OUTCOMES`) - фраза слежения, а не «Не доехал …» класса: ехать к цели робот
+#: не собирался; прочие отказы Nav2 и замка (до старта) - фраза класса ``motion.rejected.<вид>``, как у подъезда;
+#: вытесненное слежение молчит (:data:`VOICED_BY_OTHER_REASONS`). Обещание ``pending`` (окно старта вышло) - по
+#: аргументу ``name`` вызова: «Еду за тобой.» или «Еду следом: Маша.» - имя в именительном, склонять его ядру нечем.
+#: Значения - контракт с тулом (тест в ``rob_box_mcp_tools``).
+FOLLOW_STOPPED = "stopped"
+FOLLOW_LOST = "follow_lost"
+FOLLOW_TIMEOUT = "timeout"
+FOLLOW_FAILURE_OUTCOMES: Tuple[str, ...] = (FOLLOW_LOST, FOLLOW_TIMEOUT)
+FOLLOW_BROKEN_OUTCOMES: Tuple[str, ...] = ("aborted", "unknown_status", NAV_LOCALIZATION_GUARD)
+FOLLOW_DONE = ByData((NAV_OUTCOME_FIELD,), {(FOLLOW_STOPPED,): "follow.stopped"}, "follow.stopped")
+FOLLOW_FAILED = ByData((NAV_OUTCOME_FIELD, APPROACH_NAME_FIELD), {
+    **APPROACH_FAILED.keys,
+    (FOLLOW_LOST, True): "follow.lost_named", (FOLLOW_LOST, False): "follow.lost",
+    **{(FOLLOW_TIMEOUT, named): "follow.timeout" for named in (True, False)},
+    **{(kind, named): f"follow.broken.{kind}" for kind in FOLLOW_BROKEN_OUTCOMES for named in (True, False)},
+}, present=(APPROACH_NAME_FIELD,))
+FOLLOW_STARTED = ByData((APPROACH_NAME_FIELD,), {(True,): "follow.started_named", (False,): "follow.started"},
+                        present=(APPROACH_NAME_FIELD,))
+FOLLOW_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({
+    "done": FOLLOW_DONE, "rejected": FOLLOW_FAILED, "pending": FOLLOW_STARTED,
+})
+#: Итог слежения за предметом (:data:`FOLLOW_OBJECT_TOOL`, rob_box_project#6074; контракт vector 17.12.2026 05:35Z):
+#: исходы - как у слежения за человеком (:data:`FOLLOW_STOPPED`, :data:`FOLLOW_LOST`, :data:`FOLLOW_TIMEOUT`, отказы
+#: Nav2 на ходу :data:`FOLLOW_BROKEN_OUTCOMES`). Падежи предмета даёт тул: :data:`FOLLOW_OBJECT_INS_FIELD` -
+#: творительный («мячом», «воздушным змеем»), :data:`FOLLOW_OBJECT_ACC_FIELD` - винительный («мяч», «мишку»); склонять
+#: ядру нечем. Свои отказы до старта: :data:`FOLLOW_OBJECT_UNKNOWN` - слово предмета не узнано,
+#: :data:`FOLLOW_OBJECT_NOT_IN_VIEW` - предмета нет в кадре; общие с подъездом - камера молчит
+#: (:data:`APPROACH_VISION_SILENT`), дальность неизвестна (:data:`APPROACH_NO_RANGE`, фраза про предмет, а не про
+#: человека); замок руля и поза - фраза класса ``motion.rejected.<вид>``. Обещание ``pending`` по окну старта - по
+#: данным: в данных вызова только слово модели в любом падеже - «Еду следом.»; творительный от тула - «Еду за мячом.».
+FOLLOW_OBJECT_INS_FIELD = "object_ins"
+FOLLOW_OBJECT_ACC_FIELD = "object_acc"
+FOLLOW_OBJECT_UNKNOWN = "unknown_object"
+FOLLOW_OBJECT_NOT_IN_VIEW = "object_not_in_view"
+FOLLOW_OBJECT_FAILED = ByData((NAV_OUTCOME_FIELD, FOLLOW_OBJECT_ACC_FIELD), {
+    **{(FOLLOW_OBJECT_UNKNOWN, named): "follow_object.failed.unknown_object" for named in (True, False)},
+    (FOLLOW_OBJECT_NOT_IN_VIEW, True): "follow_object.failed.not_in_view",
+    (FOLLOW_OBJECT_NOT_IN_VIEW, False): "follow_object.failed.not_in_view_unnamed",
+    **{(APPROACH_VISION_SILENT, named): "approach.failed.vision_silent" for named in (True, False)},
+    **{(APPROACH_NO_RANGE, named): "follow_object.failed.range_unknown" for named in (True, False)},
+    (FOLLOW_LOST, True): "follow_object.lost", (FOLLOW_LOST, False): "follow_object.lost_unnamed",
+    **{(FOLLOW_TIMEOUT, named): "follow.timeout" for named in (True, False)},
+    **{(kind, named): f"follow.broken.{kind}" for kind in FOLLOW_BROKEN_OUTCOMES for named in (True, False)},
+}, present=(FOLLOW_OBJECT_ACC_FIELD,))
+FOLLOW_OBJECT_STARTED = ByData((FOLLOW_OBJECT_INS_FIELD,), {
+    (True,): "follow_object.started_named", (False,): "follow_object.started",
+}, present=(FOLLOW_OBJECT_INS_FIELD,))
+FOLLOW_OBJECT_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({
+    "done": FOLLOW_DONE, "rejected": FOLLOW_OBJECT_FAILED, "pending": FOLLOW_OBJECT_STARTED,
+})
+#: Итог поиска знакомого (:data:`FIND_TOOL`, rob_box_project#6151; контракт vector 17.12.2026 17:45Z): фразу строит код
+#: по данным тула (``rob_box_mcp_tools.tools.find_person``). Нашёл - данные подъезда (:data:`APPROACH_TURN_ONLY_FIELD`,
+#: :data:`APPROACH_NAME_FIELD`) и где нашёл (:data:`FIND_FOUND_AT_FIELD`): :data:`FIND_HERE` - был в кадре, фраза подъезда
+#: («Подъехал: передо мной Максим.»); :data:`FIND_AT_PLACE` - нашёл на месте из журнала встреч, «Нашёл: Максим.». Отказы
+#: - вид исхода в :data:`NAV_OUTCOME_FIELD`, у каждого вида свои поля (:class:`ByAction` по этому полю):
+#: :data:`FIND_NOT_FOUND` - не нашёл ни в кадре, ни на местах: когда и где видел последний раз (слова времени по МСК
+#: готовит тул - :data:`FIND_SEEN_WORDS_FIELD`, точка реестра рядом - :data:`FIND_SEEN_PLACE_FIELD`, сколько мест объехал -
+#: ``places_checked``, во фразу не идёт); :data:`FIND_NEVER_SEEN` - в журнале встреч человека нет, что с журналом - в
+#: :data:`FIND_JOURNAL_FIELD` (:data:`FIND_JOURNAL_STATES`). Отказы до поиска - те же, что у подъезда
+#: (:data:`APPROACH_FAILURE_OUTCOMES`, фразы ``approach.failed.*``); отказы Nav2 и замка руля в пути - фраза класса
+#: ``motion.rejected.<вид>``, как у подъезда; свой стоп молчит (:data:`HALTED_OUTCOMES`), вытесненный поиск - тоже
+#: (:data:`VOICED_BY_OTHER_REASONS`). Обещание ``pending`` (окно старта вышло) - по аргументу ``name`` вызова: «Ищу:
+#: Максим.» - имя в именительном, склонять его ядру нечем. Значения - контракт с тулом (тест в ``rob_box_mcp_tools``).
+FIND_FOUND_AT_FIELD = "found_at"
+FIND_HERE = "here"
+FIND_AT_PLACE = "place"
+FIND_NOT_FOUND = "person_not_found"
+FIND_NEVER_SEEN = "person_never_seen"
+FIND_SEEN_WORDS_FIELD = "last_seen_words"
+FIND_SEEN_PLACE_FIELD = "last_seen_place"
+FIND_JOURNAL_FIELD = "journal"
+FIND_JOURNAL_EMPTY = "empty"
+FIND_JOURNAL_NO_MAP = "no_map"
+FIND_JOURNAL_ERROR = "error"
+FIND_JOURNAL_STATES: Tuple[str, ...] = (FIND_JOURNAL_EMPTY, FIND_JOURNAL_NO_MAP, FIND_JOURNAL_ERROR)
+FIND_DONE = ByData((FIND_FOUND_AT_FIELD, APPROACH_TURN_ONLY_FIELD, APPROACH_NAME_FIELD), {
+    **{(FIND_HERE, turned, named): key for (turned, named), key in APPROACH_DONE.keys.items()},
+    **{(FIND_AT_PLACE, turned, True): "find.found_named" for turned in (True, False)},
+    **{(FIND_AT_PLACE, turned, False): "find.found" for turned in (True, False)},
+}, "approach.arrived", present=(APPROACH_NAME_FIELD,))
+FIND_NOT_FOUND_PHRASE = ByData((APPROACH_NAME_FIELD, FIND_SEEN_WORDS_FIELD, FIND_SEEN_PLACE_FIELD), {
+    (True, True, True): "find.not_found.seen_at", (True, True, False): "find.not_found.seen",
+    (True, False, True): "find.not_found", (True, False, False): "find.not_found",
+}, "find.not_found_unnamed", present=(APPROACH_NAME_FIELD, FIND_SEEN_WORDS_FIELD, FIND_SEEN_PLACE_FIELD))
+FIND_NEVER_SEEN_PHRASE = ByData((FIND_JOURNAL_FIELD, APPROACH_NAME_FIELD), {
+    (FIND_JOURNAL_EMPTY, True): "find.never_seen.empty", (FIND_JOURNAL_EMPTY, False): "find.never_seen.empty_unnamed",
+    **{(state, named): f"find.never_seen.{state}" for state in (FIND_JOURNAL_NO_MAP, FIND_JOURNAL_ERROR)
+       for named in (True, False)},
+}, "find.never_seen.empty_unnamed", present=(APPROACH_NAME_FIELD,))
+FIND_FAILED = ByAction({
+    **{kind: APPROACH_FAILED for kind in APPROACH_FAILURE_OUTCOMES},
+    FIND_NOT_FOUND: FIND_NOT_FOUND_PHRASE,
+    FIND_NEVER_SEEN: FIND_NEVER_SEEN_PHRASE,
+}, field=NAV_OUTCOME_FIELD)
+FIND_STARTED = ByData((APPROACH_NAME_FIELD,), {(True,): "find.started_named", (False,): "find.started"},
+                      present=(APPROACH_NAME_FIELD,))
+FIND_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({
+    "done": FIND_DONE, "rejected": FIND_FAILED, "pending": FIND_STARTED,
+})
+#: Исходы поездки, которую кончил стоп (rob_box_project#5524): поздний итог поездки или слежения после стопа того же
+#: агента не звучит (``execute.Executor``) - о стопе сказал стоп. Отменённая поездка - :data:`NAV_CANCELED`,
+#: слежение - :data:`FOLLOW_STOPPED` (успех: «стой» и есть его конец).
+HALTED_OUTCOMES: Tuple[str, ...] = (NAV_CANCELED, FOLLOW_STOPPED)
+#: Слежение без имени («за мной»): за кем едет робот - в разделе ``trip`` снимка (``turn.trip_view``).
+FOLLOW_ANYONE = "человек в кадре"
 #: Стоп навигации (``stop_navigation``, #3789): тул в классе ``action.motion``, но «Приехал.»/«Не могу поехать.»/«Не
 #: доехал — время вышло.» класса о стопе - ложь (HIL 04.11 21:51:18: активной цели нет, тул ответил ``no_active_goal``,
 #: робот сказал «Приехал.»). Фразу строит код по виду исхода отмены в поле :data:`NAV_OUTCOME_FIELD` (кладёт тул:
@@ -2086,6 +2374,14 @@ MAP_TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
         "timeout": MAP_TIMEOUT_KEY,
     }),
 })
+#: Отказ поворота или шага ``move_direction``, прерванного препятствием: тул кладёт в данные ``blocked=true``
+#: (rob_box_project#6294, ``nav_behaviors._blocked``: прерван задолго до срока), направление - аргумент вызова поверх
+#: данных. Фраза - что помешало, а не «Не доехал: навигация прервалась.» класса (стенд 19.12.2026 09:10:12Z: разворот
+#: к гостям у двери, «Collision Ahead - Exiting Spin» через 1 с). Без ``blocked`` - ключ класса ``motion.rejected.*``.
+MOTION_BLOCKED = ByData(("blocked", "direction"), {
+    (True, "налево"): "motion.blocked_turn", (True, "направо"): "motion.blocked_turn",
+    (True, "вперёд"): "motion.blocked_ahead", (True, "назад"): "motion.blocked_behind",
+})
 #: Ключи фраз, особые для тула (поверх ключа класса): «Запомнил: …» строится по событию saved владельца памяти.
 TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     **MAP_TOOL_PHRASES,
@@ -2095,15 +2391,41 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # исхода; данных нет (отказ плана, моторы) - ключ класса ``motion.*``
     "navigate_to_waypoint": NAV_TOOL_PHRASES,
     "navigate_to_coordinates": NAV_TOOL_PHRASES,
+    # подъезд к человеку (rob_box_project#6035): «Подъехал: передо мной Маша.» / «Не вижу перед собой человека.» по
+    # данным исхода;
+    # отказ Nav2 - фраза класса ``motion.rejected.<вид>``
+    APPROACH_TOOL: APPROACH_TOOL_PHRASES,
+    # слежение за человеком (rob_box_project#6036): «Еду за тобой.» обещанием, «Потерял тебя из виду — стою.» по данным
+    # исхода; конец по своему стопу молчит
+    FOLLOW_TOOL: FOLLOW_TOOL_PHRASES,
+    # слежение за предметом (rob_box_project#6074): «Еду за мячом.», «Потерял мяч из виду — стою.» - падежи от тула
+    FOLLOW_OBJECT_TOOL: FOLLOW_OBJECT_TOOL_PHRASES,
+    # поиск знакомого (rob_box_project#6151): «Ищу: Максим.», «Нашёл: Максим.», «Не нашёл: … Последний раз видел …»
+    FIND_TOOL: FIND_TOOL_PHRASES,
     # стоп (#3789): «Останавливаюсь.» / «Я и так стою.» по виду отмены, а не «Приехал.» класса
     STOP_TOOL: STOP_TOOL_PHRASES,
+    # поворот на месте (rob_box_project#6137): «Повернулся.» по данным исхода (``kind=turn``, тул #6138), а не
+    # «Приехал.» класса; езда вперёд-назад - ключи класса, как раньше; отказ из-за препятствия - :data:`MOTION_BLOCKED`
+    MOVE_DIRECTION_TOOL: MappingProxyType({"done": ByData(("kind",), {("turn",): "motion.turned"}),
+                                           "rejected": MOTION_BLOCKED}),
+    # разворот к людям рядом (rob_box_project#6270): «Повернулся к вам.» / «Развернулся: людей рядом не вижу.» по
+    # источнику направления; без поворота (``turn=false``) - счёт: «Рядом вижу людей: 2.»; отказ - о повороте, а не
+    # «Не доехал: …» класса
+    FACE_GROUP_TOOL: MappingProxyType({"done": ByData(("kind", "source"), {
+        ("turn", "lidar"): "face_group.turned", ("turn", "default"): "face_group.turned_blind",
+    }, "face_group.counted"), "rejected": ByData(("blocked",), {(True,): "face_group.blocked"},
+                                                  "face_group.failed")}),
     "memory_save": MappingProxyType({"done": "memory.saved"}),
     # имя лицу (#4469): «Готово: лицо fff371fe теперь Кирилл.» - шаблон по данным владельца лиц (``id``, ``stored_name`` -
     # имя, прочитанное из базы после записи, ``previous_name``), а не слова модели
     "name_person": MappingProxyType({"done": ByData(("previous_name",), {(None,): "people.named"}, "people.renamed")}),
     # найди похожих и склейка (#4469): обе фразы строит код из данных владельца (поле ``summary``), не модель
     "find_similar": MappingProxyType({"done": "people.similar"}),
-    "merge_people": MappingProxyType({"done": "people.merged"}),
+    # склейка по id у ТАРС (rob_box_project, слово владельца 16.12.2026 20:17Z): «нет такого id» / «id не 8 знаков» - о
+    # склейке, а не «имя не записал» класса
+    "merge_people": MappingProxyType({"done": "people.merged", "rejected": ByData(("reason",), {
+        ("person_not_found",): "people.merge.not_found", ("bad_id",): "people.merge.bad_id",
+    })}),
     # публикация в топик (#4516, шаг 2а): «Опубликовал в /x (тип) 1 раз, подписчиков 2.» строит код по факту (поле ``summary``)
     "topic_publish": MappingProxyType({"done": "publish.done"}),
     # задание личности от ТАРС (rob_box_project#5917): «Отправил личности задание (N знаков).» строит код тула (``summary``)
@@ -2177,8 +2499,8 @@ class ToolQuestion:
     declined: str
     emotion: str = "neutral"
     #: Слова человека в той же реплике, что подтверждают заранее («сразу отправь», rob_box_project#5917): ``confirm``
-    #: модели тогда не снимается (``turn.unconfirmed_by_model``) - подтвердил человек, а не модель. Сравнение - по
-    #: подстроке в реплике строчными буквами, «ё» как «е». Пусто - подтверждает только ответ на вопрос.
+    #: модели тогда не снимается (``turn.unconfirmed_by_model``). Команда должна начинать реплику после обращения.
+    #: Сверяем целые слова. Пусто - подтверждает только ответ на вопрос.
     direct: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -2192,8 +2514,12 @@ class ToolQuestion:
 #: ответа (``tool_ask.answer``): «запусти музыку» - не ответ, его решает модель.
 TASK_LAUNCH_VERBS: Tuple[str, ...] = ("запуск", "запуст", "поехал", "погнал", "начина", "начни", "старт")
 TASK_SEND_NOW_PHRASES: Tuple[str, ...] = (
-    "сразу отправ", "отправь сразу", "отправляй сразу", "сразу кинь", "сразу кидай", "кидай сразу", "без подтвержд",
-    "без обсужд", "не спрашивай", "без вопрос",
+    "сразу отправь", "сразу отправляй", "отправь сразу", "отправляй сразу",
+    "сразу кинь", "сразу кидай", "кинь сразу", "кидай сразу",
+) + tuple(
+    f"{intro} {send}"
+    for intro in ("без подтверждения", "без обсуждения", "не спрашивай", "без вопросов")
+    for send in ("отправь", "отправляй", "кинь", "кидай")
 )
 #: Отказы тулов, которые - вопрос человеку: ``(тул, причина)`` -> :class:`ToolQuestion`. Причина - константа тула
 #: (``gen_library.NEEDS_CONFIRMATION``; сверку держит ``rob_box_mcp_tools/test/test_tools/test_gen_library.py``).
@@ -2781,7 +3107,8 @@ PHRASE_KEYS: Tuple[str, ...] = (
     *(f"{channel}.volume.{intent}" for channel in ("music", "voice") for intent in VOLUME_INTENTS),
     "music.volume_fail", "voice.volume_fail",
     # встреча лицом и стартовая фраза (перенос v1)
-    "meeting.long_absence", *(f"meeting.tod.{part}" for part in ("morning", "day", "evening", "night")),
+    "meeting.long_absence", "meeting.hello", "meeting.look_remark",
+    *(f"meeting.tod.{part}" for part in ("morning", "day", "evening", "night")),
     # исход по результату тула: «говори нормально», отказ без регулировки (причина тула
     # ``speed_unsupported``/``pitch_unsupported``), звукоподражание
     PROSODY_NORMAL_PHRASE, "local.rejected.speed_unsupported", "local.rejected.pitch_unsupported",
@@ -2982,6 +3309,14 @@ GESTURES: Tuple[str, ...] = ("wink", "wakeup", "victory", "surprised")
 #: Earcon'ы рефлексов: «услышал» (сегодняшний ранний клик ``boop → button_click``), «готово», «не вышло».
 EARCONS: Tuple[str, ...] = ("heard", "done", "fail")
 
+#: Анимации, которые лицо держит вайбом (#6099, Шифу 17.12: «вайб переключится на гипножабу и он будет её какое-то
+#: время крутить»): слот сцены ``vibe`` толкает шар вайба (``vibe.VibeBall``) к анимации — она идёт фоном минуты,
+#: пока шар не вернётся к нейтрали; ``VIBE_OFF`` — снять сразу. Каждое имя - из ``KNOWN_ANIMATIONS`` (тест); сцены
+#: движения, системы, покоя и короткие реакции вайбом не бывают.
+VIBE_ANIMATIONS: Tuple[str, ...] = ("hypnotoad", "police_lights", "fire_truck", "ambulance", "road_service",
+                                   "roadworks_beacon", "happy", "sad", "angry", "victory")
+VIBE_OFF = "off"
+
 #: DSL сцены лица для LLM (§5.5.9): только enum-слоты, без цветов, форм и кода. ``speaker`` — взгляд по DOA,
 #: ``talk`` — рот по огибающей TTS. ``bg`` — фон под глазами и ртом, ``fx`` — разовый импульс в начале сцены, ``feat`` —
 #: замена самих черт (рендер — ``rob_box_animations/face/effects.py``).
@@ -2998,6 +3333,7 @@ FACE_SCENE_SLOTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "fx": ("slash", "glitch", "boot", "power_down", "shockwave", "flash", "sparkle", "wipe", "charge"),
     "feat": ("loading_eyes", "pixel_eyes", "spiral_eyes", "heart_eyes", "star_eyes", "dollar_eyes", "tear"),
     "feedback": ("praise", "blame"),
+    "vibe": (VIBE_OFF, *VIBE_ANIMATIONS),
 })
 FACE_SCENE_MAX_S = 30.0
 #: Показ по просьбе человека (Шифу 27.10: «показывает анимации не микросекунды, а полноценно, хотя бы 5–10
@@ -3085,7 +3421,10 @@ FACE_SCENE_HINT = ("Слоты лица; всё, что не задано, бе�
                    " Эффекты - когда уместно к смыслу реплики, не в каждом ответе. bg (фон под глазами и ртом): "
                    f"{_effects_when('bg')}. fx (разовый импульс в начале сцены): {_effects_when('fx')}. "
                    f"feat (замена черт): {_effects_when('feat')}. tint=rainbow - тоже праздник."
-                   " feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали.")
+                   " feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали."
+                   " vibe - анимация фоном на минуты, когда её просят держать: «на постоянку», «как основную»,"
+                   f" «включи вайб …» ({', '.join(VIBE_ANIMATIONS)}); off - снять, когда просят обычное лицо"
+                   " или убрать эту анимацию. Показать на время - без vibe.")
 #: Стадии хода, чьи сцены лица снимают сцену LLM (``failed``/``silenced``: «радостно» о провале не бывает).
 FACE_SCENE_CANCEL_STAGES: Tuple[str, ...] = ("failed", "silenced")
 
@@ -3197,7 +3536,8 @@ CALENDAR: Tuple[CalendarTheme, ...] = (
 
 #: Кадры стека сцен сессии.
 SCENE_KINDS: Tuple[str, ...] = ("Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply", "PerformAsk",
-                                "ToolAsk", "StopTalk", ALONE_SCENE)
+                                "ToolAsk", "StopTalk", ALONE_SCENE, "TripAsk",
+                                "AskReply")  # окно ответа на вопрос робота - :data:`ASK_REPLY_SCENE`, #6125
 #: Кадры вопроса робота: их истечение снимает и ``pending_ask`` сессии (имя; «выключить и зачитать?», О9′).
 ASK_SCENES: Tuple[str, ...] = ("Identity", "PerformAsk")
 #: Кто кладёт кадр ``Silence``/``OperatorHold``: пользовательскую тишину снимает не оператор, и наоборот.
@@ -3236,9 +3576,67 @@ TOOL_ASK_SCENE = "ToolAsk"
 TOOL_ASK_TTL_S = 60.0
 #: Кадры, которые снимают окно вопроса тула, когда их кладут (``Session.push_scene``): «да» после них -
 #: ответ не тулу. Новый вопрос робота (``Identity`` «это ты, Саша?», ``GreetingReply``, ``PerformAsk`` «выключить и
-#: зачитать?»), тишина (робот молчит, необратимое не подтверждается), оператор взял личность. Окно снимают и вопрос
-#: модели (``Session.set_pending_ask``), и стоп (``Session.replace_epoch``), и новая сессия.
-TOOL_ASK_CLOSED_BY: Tuple[str, ...] = ("Silence", "OperatorHold", "Identity", "GreetingReply", "PerformAsk")
+#: зачитать?», ``TripAsk`` «Поехать: санузел?»), тишина (робот молчит, необратимое не подтверждается), оператор взял
+#: личность. Окно снимают и вопрос модели (``Session.set_pending_ask``), и стоп (``Session.replace_epoch``), и новая
+#: сессия.
+TOOL_ASK_CLOSED_BY: Tuple[str, ...] = ("Silence", "OperatorHold", "Identity", "GreetingReply", "PerformAsk", "TripAsk")
+#: Окно ответа на предложение поехать (:data:`TRIP_ASK_TOOLS`, ``trip_ask``): кадр с командой, которую робот
+#: предложил, и id реплики вопроса. Кладёт его ход с этой командой, пока вопрос ещё звучит (``asked_at`` нет); вопрос
+#: отзвучал (``TurnEngine.speech_ended``) - кадру ставится ``asked_at`` (конец вопроса + :data:`IDENTITY_MIC_GRACE_S`)
+#: и срок :data:`REPLY_WINDOW_S`: «да»/«нет» без вейка в окне - ход-ответ (``address.decide_in_session``, как у вопроса
+#: выступления), с вейком - тоже. Вопрос не прозвучал - кадр снят. Другая реплика человека снимает кадр: предложение
+#: не принято. Конец вопроса кадр ждёт не дольше :data:`TRIP_ASK_QUESTION_WAIT_S` (событие конца потерялось).
+TRIP_ASK_SCENE = "TripAsk"
+TRIP_ASK_QUESTION_WAIT_S = 20.0
+TRIP_ASK_QUESTION = "trip_ask.question"
+TRIP_ASK_DECLINED = "trip_ask.declined"
+#: Цель поездки без имени в вызове (координаты; подъезд к человеку в кадре без имени) и связка целей в вопросе:
+#: «Поехать: санузел, потом Пётр Сергеевич?».
+TRIP_ASK_PLACE = "точка на карте"
+TRIP_ASK_PERSON = "к человеку"
+TRIP_ASK_JOIN = ", потом "
+PHRASE_KEYS = PHRASE_KEYS + (TRIP_ASK_QUESTION, TRIP_ASK_DECLINED)
+#: Ответ на предложение поехать - закрытая грамматика, как у вопроса тула (``trip_ask.answer``): реплика целиком из
+#: слов :data:`TOOL_ANSWER_YES` / :data:`TOOL_ANSWER_NO` / :data:`TOOL_ANSWER_FILLER`, основ согласия ехать
+#: :data:`TRIP_ASK_VERBS`, связок :data:`TRIP_ASK_LINKS` (целым словом) и слов целей вопроса («да, в санузел», «к Петру
+#: Сергеевичу»). Есть «нет» - отказ; иначе «да» или глагол - согласие; лишнее слово - не ответ. Езда обратима (стоп
+#: Tier-1 её гасит), поэтому согласие шире, чем на удаление: «давай», «конечно», «поезжай», «съезди», «поехали».
+TRIP_ASK_VERBS: Tuple[str, ...] = ("поезж", "езжай", "едь", "съезд", "сгоня", "поехал", "погнал", "заглян", "дава",
+                                   "конечн", "точно", "верно", "хорошо", "ладно", "окей")
+TRIP_ASK_LINKS: Tuple[str, ...] = ("в", "во", "к", "ко", "на", "до", "сначала", "потом", "туда")
+#: Подъезд к знакомому, которого нет в кадре, - вопросом «Поискать?» (``search_offer``, rob_box_project#6159;
+#: договорённость с vector 17.12.2026 23:39Z): «Пётр Сергеевич сейчас не в кадре. Поискать?», с последней встречей,
+#: если её дал тул (поля :data:`FIND_SEEN_WORDS_FIELD`, :data:`FIND_SEEN_PLACE_FIELD` - как у поиска). «Да» исполняет
+#: поиск :data:`FIND_TOOL` кодом, как «да» на «Поехать: …?»; «нет» - :data:`TRIP_ASK_DECLINED_SEARCH`.
+SEARCH_OFFER = "approach.search_offer"
+SEARCH_OFFER_SEEN = "approach.search_offer.seen"
+SEARCH_OFFER_SEEN_AT = "approach.search_offer.seen_at"
+TRIP_ASK_DECLINED_SEARCH = "trip_ask.declined_search"
+#: Сколько ход-ответ на вопрос модели («Как зовут начальника?») выбирает срез и по словам хода, что спросил
+#: (``turn.mark_reply``, rob_box_project#6159): ответ дольше - уже другой разговор.
+ASKED_WORDS_TTL_S = 120.0
+#: Сколько после вопроса «Поехать: …?» (``trip_ask.spoken``) на него отвечают С вейком («Роббокс, да», «робот,
+#: поезжай»): «да» без вейка - по-прежнему в окне ``REPLY_WINDOW_S``. Стенд HIL 18.12.2026 10:43Z: «Да.» через 20 с
+#: после вопроса ушло в бэклог, а «Роббокс, да.» через 2 мин - голый вейк, подхват, предложения уже нет - «Не понял,
+#: как это сделать». Следующая адресованная реплика предложение снимает (``trip_ask.reply``) - дольше оно не мешает.
+TRIP_ASK_KEEP_S = ASKED_WORDS_TTL_S
+PHRASE_KEYS = PHRASE_KEYS + (SEARCH_OFFER, SEARCH_OFFER_SEEN, SEARCH_OFFER_SEEN_AT, TRIP_ASK_DECLINED_SEARCH)
+#: Согласие на «Поискать?» глаголом поиска («поищи», «найди его») - только у предложения одного поиска
+#: (``trip_ask.answer``): на «Поехать: санузел?» слово «найди» - не ответ.
+TRIP_ASK_SEARCH_VERBS: Tuple[str, ...] = ("поищ", "ищи", "найд", "разыщ", "отыщ")
+#: Окна ответа на вопрос кода - тула (:data:`TOOL_ASK_SCENE`) и поездки (:data:`TRIP_ASK_SCENE`): их снимают кадры
+#: :data:`TOOL_ASK_CLOSED_BY`, вопрос модели и стоп (``Session``).
+CODE_ASK_SCENES: Tuple[str, ...] = (TOOL_ASK_SCENE, TRIP_ASK_SCENE)
+#: Окно ответа на вопрос робота (rob_box_project#6125, шаг 6; правило владельца 13.12.2026 10:01Z: «юзаем всегда вейк
+#: за исключением когда робот сам что-то сказал и ждёт ответа»). Ход кончился вопросом робота - вопрос модели без
+#: действий (``Command.ask`` или «?» в речи) или фраза кода с «?» («Не понял, как это сделать. Скажи ещё раз?»), - и
+#: других окон вопроса кода (:data:`CODE_ASK_SCENES`) нет. Вопрос отзвучал - фраза БЕЗ вейка в окне
+#: :data:`REPLY_WINDOW_S` от его конца - ход-ответ (``address.ASK_REPLY``), если она не с другой стороны и не другим
+#: узнанным голосом (``ask_reply.answers``): телевизор и разговор рядом в окно не попадают. Кадр снимает следующий
+#: адресованный ход (``turn.mark_reply``) и срок.
+ASK_REPLY_SCENE = "AskReply"
+#: Сколько кадр окна ждёт конца вопроса: событие конца потерялось - окна нет.
+ASK_REPLY_QUESTION_WAIT_S = TRIP_ASK_QUESTION_WAIT_S
 #: Окно 15 с идёт от КОНЦА речи самого вопроса (``SpeechEvent finished``), а не от конца хода (В17′).
 #: Пока вопрос не договорён, кадр ждёт; это страховка, если событие конца потерялось (кадр снимается без ответа).
 IDENTITY_WAIT_QUESTION_S = 180
@@ -3265,6 +3663,28 @@ GREETING_REPLY_MAX_WORDS = 6
 #: Встреча лицом (``rob_box_dialog.meeting``, перенос v1): знакомого по имени, которого не видели столько, робот
 #: приветствует сам — исключение Шифу 21.10 из В12′ («приветствие после 20 ч»). Ниже — тот же день, молчим.
 MEETING_LONG_ABSENCE_S = 20 * 3600.0
+#: Файл памяти встреч (``meeting.MeetingGreeter(seen_file=...)``) хранит столько самых свежих лиц: в базе лиц
+#: десятки людей, незнакомцы тоже отмечаются виденными — им имя могут дать позже.
+MEETING_SEEN_MAX_PEOPLE = 256
+#: День робота начинается в этот час местного времени (как утро ``meeting.time_of_day_greeting``): первая встреча
+#: знакомого в новом дне — повод поздороваться без слов о разлуке, даже если не видели меньше 20 ч (вечер → утро).
+MEETING_DAY_START_HOUR = 5
+#: Реплика о перемене во внешности знакомого (rob_box_project#6101, Шифу 17.12: «оценивал, в чём я пришёл… когда что-то
+#: поменялось — причёска, очки, усы сбрил»): маркер ``encounter: "remark"`` от vision-face звучит продолжением
+#: приветствия, только если приветствие этому человеку прозвучало не раньше этого срока; позже — молчим (В12′).
+LOOK_REMARK_WINDOW_S = 20.0
+#: Длиннее — не реплика, а рассказ: маркер отбрасывается.
+LOOK_REMARK_MAX_CHARS = 90
+#: Про кожу, вес и здоровье робот не говорит (реплику слышат все знакомые, гостю обидно; решение 17.12 в #6101):
+#: реплика, где слово начинается с основы из ``LOOK_REMARK_TABOO_STEMS`` или равно слову из ``LOOK_REMARK_TABOO_WORDS``,
+#: отбрасывается. Основы узкие: «кожаная куртка», «худи», «весёлый», «более» — не повод молчать.
+LOOK_REMARK_TABOO_STEMS: Tuple[str, ...] = (
+    "прыщ", "сыпь", "кожн", "толст", "полнов", "полнее", "похуд", "поправил", "постройн", "худощ", "худее",
+    "бледн", "болезн", "приболе", "заболе", "болеешь", "больн", "устал", "уставш", "морщин", "синяк", "шрам", "живот",
+    "лишн",
+)
+LOOK_REMARK_TABOO_WORDS: Tuple[str, ...] = ("кожа", "кожи", "коже", "кожу", "кожей", "вес", "весом", "худой",
+                                          "худая", "худым")
 #: Кадры, при которых робот сам не заговаривает (ни приветствие встречи, ни стартовая фраза): тишина «замолчи» и
 #: оператор держит личность — в v1 оба были состоянием SILENCED автомата диалога.
 UNPROMPTED_QUIET_SCENES: Tuple[str, ...] = ("Silence", "OperatorHold")
@@ -3432,9 +3852,13 @@ TURN_CEILING_S = 60
 #: Ход молчит столько секунд - код говорит одну промежуточную фразу (раз за ход, только в динамики, не в тишине).
 PROGRESS_AFTER_S = 6.0
 #: Что ждёт ход → ключ промежуточной фразы: ответа LLM или события владельца действия по классу; нет в таблице -
-#: ``PROGRESS_LLM_PHRASE``.
+#: ``PROGRESS_LLM_PHRASE``. Движение (``action.motion``: подъезд к человеку едет до минуты) - «Еду.», а не «Секунду,
+#: думаю.»: 17.12.2026 01:10:41Z на «Роббокс, подъедь к человеку» робот ехал и говорил «Минутку, обдумываю.», а
+#: «Подъехал.» - ещё через 15 с; на стенде HIL 16.12 23:36:36Z и 23:38:23Z - то же. Три из четырёх промежуточных фраз
+#: за двое суток.
 PROGRESS_LLM_PHRASE = "understand.progress"
-PROGRESS_PHRASES: Mapping[str, str] = MappingProxyType({"llm": PROGRESS_LLM_PHRASE, "action.media": "media.progress"})
+PROGRESS_PHRASES: Mapping[str, str] = MappingProxyType({"llm": PROGRESS_LLM_PHRASE, "action.media": "media.progress",
+                                                         "action.motion": "motion.progress"})
 #: Тулы, чей звук идёт мимо очереди речи и без приглушения (клип Химеры играет нода звука): промежуточная фраза рядом
 #: с ним ложится поверх звука (rob_box_project#5572, живой ход 12.12 14:15Z: ответ модели пришёл через 0,9 с после
 #: фразы, она ещё синтезировалась и прозвучала уже поверх клипа битбокса). Перед таким действием ход снимает
@@ -3833,6 +4257,17 @@ DONE_CLAIMS: Mapping[str, MusicPromise] = MappingProxyType({
                "отъехал", "отъехала", "двигаюсь"),
         tools=MOTION_TOOLS + ("stop_navigation",),
         unless_before=DONE_CLAIM_UNLESS_BEFORE),
+    # передача личности (rob_box_project, чат Telegram 17.12 15:41Z: «Принял, передаю личности дословно: …» при
+    # actions=[] - у агента чата и тула такого не было, владелец восемь раз просил «передай это личности»):
+    # глагол передачи рядом со словом о личности или задании - утверждение, правдой его делает только тул задания
+    # личности (:data:`HANDOFF_TOOLS`). «Передаю привет от Бориса» голосом - сама передача, не про личность; «дословно»
+    # без слова о личности сюда не входит - так голос пересказывает чужие слова людям рядом.
+    "handoff": MusicPromise(
+        with_near=("передаю", "передал", "передала", "передано", "отправил", "отправила", "отправляю", "отправлено",
+                   "отдал", "отдала", "отдаю", "поставил", "поставила"),
+        near=("личност", "задани"),
+        tools=HANDOFF_TOOLS,
+        unless_before=DONE_CLAIM_UNLESS_BEFORE),
     # отправка снимков (#4505): «Сейчас пришлю снимки…» без person_photo - то же слово без действия; say_aloud лишь
     # озвучивает обещание и не делает его правдой. Другие отправки (ссылки, сообщения) словами фото/снимка не ловятся.
     "photo_send": MusicPromise(
@@ -3902,6 +4337,12 @@ GOING_PROMISE_HEADS: Tuple[str, ...] = ("поеду", "поедем", "съез�
                                         "отправлюсь", "направлюсь", "выдвинусь")
 GOING_PROMISE_AFTER: Tuple[str, ...] = ("в", "во", "на", "к", "ко", "до", "за", "туда", "сюда", "обратно", "домой",
                                         "назад", "и")
+#: Обещание подъехать к человеку на остановке маршрута (стенд HIL 17.12.2026 21:20Z, санузел: «Подойду к человеку и
+#: спрошу лично.» при ``actions=[]`` - вереница поехала дальше без подъезда). Слова о езде в ходе остановки - правда
+#: (:data:`STOP_TRUE_CLAIMS`), а подъезд делает только тул (:data:`APPROACH_TOOL`): обещание без него - нарушение
+#: (``command._check_stop_approach``). Голова части предложения и слово за ней - как у :data:`GOING_PROMISE_HEADS`.
+APPROACH_PROMISE_HEADS: Tuple[str, ...] = ("подойду", "подъеду", "подойдем", "подъедем")
+APPROACH_PROMISE_AFTER: Tuple[str, ...] = ("к", "ко", "поближе", "ближе", "и")
 #: Предложение с этими словами поездку не обещает: условие и предложение («скажи «поезжай в зал» - и поеду», «если
 #: хочешь, поеду в зал», «давай съезжу на кухню», «поеду, когда освободится руль»). Вопрос («Поеду в зал?») - тоже.
 GOING_PROMISE_UNLESS: Tuple[str, ...] = (
@@ -4206,8 +4647,11 @@ CHAIN_EXPECTED_S: Mapping[str, float] = MappingProxyType({})
 CHAIN_PLAN_SOURCES: Tuple[str, ...] = ("model", "code")
 CHAIN_PLAN_BY = "model"
 #: Поездка - шаг, который везёт робота к цели; по их числу код отличает маршрут от поручения. Прочие тулы
-#: ``action.motion`` (карта, остановка навигации) поездкой не считаются.
-CHAIN_TRIP_TOOLS: Tuple[str, ...] = MOTION_TOOLS
+#: ``action.motion`` (карта, остановка навигации) поездкой не считаются. Слежение за человеком и за предметом
+#: (:data:`FOLLOW_TOOLS`) - тоже нет: цели и приезда у него нет, слов и поручения по приезде - тоже
+#: (``command._check_stop_brief``), а рядом с поездкой это два действия движения в одной команде
+#: (``single_action_class``).
+CHAIN_TRIP_TOOLS: Tuple[str, ...] = tuple(tool for tool in MOTION_TOOLS if tool not in FOLLOW_TOOLS)
 
 
 @dataclass(frozen=True)
@@ -4266,6 +4710,10 @@ CHAIN_VERBS: Mapping[str, ChainVerb] = MappingProxyType({
     "save_waypoint": _CHAIN_SAVE,
     "memory_save": _CHAIN_SAVE,
     "navigate_to_waypoint": _chain_verb("trip"),
+    # подъезд к человеку (rob_box_project#6035): «Готово. Подъехал: Маша.», а не «Сделал: Маша.»
+    APPROACH_TOOL: _chain_verb("approach"),
+    # поиск знакомого кончается подъездом к нему (rob_box_project#6151): «Готово. Подъехал: Максим.»
+    FIND_TOOL: _chain_verb("approach"),
     "request_music": _chain_verb("music"),
 })
 #: Итог вереницы (§7): начало фразы по исходу, дальше - сделанные и не сделанные шаги фразами :data:`CHAIN_VERBS`.
@@ -4289,6 +4737,13 @@ PHRASE_KEYS = PHRASE_KEYS + CHAIN_PHRASES
 #: Имя шага во фразах вереницы - строковый аргумент не длиннее стольких знаков (имя точки, слова запроса); длиннее
 #: (текст озвучки целиком) - не имя: шаг называет слово класса :data:`CHAIN_CLASS_NOUNS`.
 CHAIN_LABEL_MAX_CHARS = 40
+#: Строковый аргумент-код шагом человеку не называют: ``id`` и ``*_id`` (суффикс - этой строкой, ``id`` - тоже: к имени
+#: приписывается «_»). Иначе итог вереницы звучал бы кодом: «Сделал: p_0003.» вместо имени у ``name_person(id, name)``,
+#: «Не запомнил: spk_7.» у ``memory_save`` с длинным фактом и ``speaker_id`` (лицо, трек, голос, фраза химеры).
+CHAIN_LABEL_CODE_SUFFIX = "_id"
+#: Аргументы-коды без суффикса ``_id``: ``about`` у ``memory_save`` - id лица из ``faces`` (0.7.154). Стенд HIL 19.12.2026
+#: 00:24Z: план «Запоминаю: 8de909a7.» и итог «Не запомнил: 8de909a7. …» - робот вслух назвал код лица.
+CHAIN_LABEL_CODE_ARGS: Tuple[str, ...] = ("about",)
 #: Шаг без имени (``clear_waypoints``, громкость, поездка по координатам) фразы называют словом его класса.
 CHAIN_CLASS_NOUNS: Mapping[str, str] = MappingProxyType({
     "action.local": "настройка",
@@ -4296,12 +4751,77 @@ CHAIN_CLASS_NOUNS: Mapping[str, str] = MappingProxyType({
     "action.motion": "поездка",
     "action.speak_aloud": "озвучка",
 })
+#: Источники хода, чей итог вереницы не звучит в динамики (``turn.close_chain``): задание оператора (реплика
+#: ``source=operator`` от ``personality_task``) - его просил оператор, а он не у робота. Людям рядом служебный доклад
+#: «Готово. Доехал: аудитория 102. Сделал: настройка.» посреди роли - шум (стенд 16.12.2026 15:44:35Z, слово владельца
+#: 15:53Z: «приехал и сказал какую-то хрень»); ход видит итог меткой в окне, ТАРС - по задачам робота.
+CHAIN_QUIET_SOURCES: Tuple[str, ...] = ("operator", "task")
+#: Первые шаги, чья фраза плана в вереницах задания оператора (:data:`CHAIN_QUIET_SOURCES`) ждёт окно старта шага
+#: (:data:`TRIP_START_WINDOW_S`, ``turn.holds_plan``): поездка к цели, подъезд к человеку, слежение. За окно приходят
+#: немедленные отказы тула, и при отказе плана нет - итог такой вереницы молчит, и обещание никто бы не поправил.
+#: Стенд 16.12.2026 20:53:47Z: «Задание от оператора: Подъедь к Васе и спроси, как у него дела» - «Подъезжаю: Вася.»
+#: ушло в синтез, тул отказал через 0,14 с (Васи нет среди знакомых лиц), итог «Не подъехал: Вася. …» молчал - люди
+#: слышали одно ложное обещание, а ход продолжения задания промолчал, видя его в окне «говорю сейчас». У ходов людей
+#: план звучит сразу (rob_box_project#5789: первые слова - быстрее), отказ поправляет звучащий итог.
+CHAIN_PLAN_HOLD_TOOLS: Tuple[str, ...] = LATE_SPOKEN_TOOLS + (APPROACH_TOOL,)
+#: Ведение задания оператора (rob_box_project#5917; стенд 16.12.2026 15:28-15:46Z, владелец: «поехал с 3-4 раза»,
+#: «задание было кривое и нифига не происходило»): задание длиннее одного маршрута («ездит, ищет людей, должен найти
+#: десять лиц») личность делала первым шагом - одной вереницей - и на этом считала сделанным. Вереница хода задания
+#: кончилась сама (не стоп, не срок, не тишина) - код даёт личности ход продолжения (``turn.continue_task``): реплика -
+#: пометка :data:`TASK_NOTE`, в окне - задание и что уже было. Ход делает следующую часть задания или говорит, что
+#: выполнено (``passed``). Продолжений на одно задание - не больше :data:`TASK_ROUNDS_MAX`.
+TASK_SOURCE = "task"
+#: Источники ходов задания оператора: само задание (реплика ``source=operator`` от ``personality_task``) и продолжения.
+TASK_SOURCES: Tuple[str, ...] = ("operator", TASK_SOURCE)
+#: Начало реплики уточнения к заданию (``personality_task(amend=true)``, rob_box_project#6040 - ``AMEND_PREFIX`` тула):
+#: уточнение не отменяет задание, а дополняет. Слова задания, по которым его ходы выбирают срез тулов
+#: (``turn.slice_text``), уточнение дописывает, а новое задание - заменяет.
+TASK_AMEND_HEAD = "Уточнение к заданию от оператора:"
+TASK_ROUNDS_MAX = 3
+TASK_NOTE = ("[задание оператора идёт: продолжение {round} из {limit}. Итог прошлой части: {summary} Сделай следующую "
+             "часть задания одной командой - маршрут по точкам с поручениями на приезд; задание уже выполнено или его "
+             "не выполнить - passed]")
+#: Итог прошлой части в :data:`TASK_NOTE`, когда фразы итога нет (каждая остановка сказала своё).
+TASK_NOTE_DONE = "все точки пройдены."
+#: Поворот на месте (``move_direction`` налево/направо, :data:`TURN_DIRECTIONS`) во фразах вереницы - не «поездка»
+#: слова класса движения. Стенд 19.12.2026 06:02Z (экскурсия, разворот на каждой точке): план звучал «Еду: столовая,
+#: аудитория 101, холл. Делаю: поездка.».
+CHAIN_TURN_NOUN = "поворот"
+#: Строка лога начала вереницы (``turn.start_chain``) показывает у шага начало его реплики остановки или поручения по
+#: приезде - столько знаков: разбор стенда видит план целиком, а строка ответа LLM в логе обрезана (стенд 19.12.2026
+#: 06:02Z: «встреть гостей и проведи» - в логе только «navigate_to_waypoint, move_direction» и обрывок пометки).
+CHAIN_LOG_WORDS_CHARS = 60
+#: Тулы, которых слово класса называет неверно: анимация - не «настройка», звуковой эффект - не «музыка». Стенд
+#: 16.12.2026 15:44:35Z: «Готово. Доехал: аудитория 102. Сделал: настройка.» - так прозвучала анимация victory.
+CHAIN_TOOL_NOUNS: Mapping[str, str] = MappingProxyType({
+    "play_animation": "анимация",
+    "play_sound": "звук",
+    # подъезд без имени («подъедь ко мне») - к человеку, а не «поездка»
+    APPROACH_TOOL: "человек",
+    # разворот к людям рядом (rob_box_project#6270) - не «поездка»
+    FACE_GROUP_TOOL: "разворот к людям",
+    # факт длиннее CHAIN_LABEL_MAX_CHARS - «факт», а не «настройка»: стенд 18.12.2026 07:28:21Z - «Не запомнил:
+    # настройка. Не подъехал: Пётр Сергеевич. Голос знакомый, но не уверен чей — запоминать не буду.»
+    MEMORY_SAVE_TOOL: "факт",
+    # у поиска дублей лица аргумент - только код лица (CHAIN_LABEL_CODE_SUFFIX)
+    "find_similar": "поиск дублей",
+})
 #: Статус шага вереницы, который не начинался (стоп, срок, несостоявшаяся поездка). Только внутри вереницы: исполнитель
 #: его не отдаёт, в :data:`ACTION_STATUSES` его нет (ADR-0165 §7).
 CHAIN_STEP_SKIPPED = "skipped"
 #: Нарушение: рядом с вереницей (оценка дольше :data:`CHAIN_PLAN_AFTER_S`) класс, которому рядом с ней нельзя
 #: (``ChainClass.alongside``: знакомство, выступление) - ADR-0165 §4.1. Повтор с подсказкой :data:`CHAIN_MIXED_HINT`.
 VIOLATION_CHAIN_MIXED = "chain_mixed"
+#: Нарушение: вереница за лимитом своего типа (:data:`CHAIN_TASKS`, ``action_chain.over_limit``), которую можно ужать -
+#: без поворотов на месте она в лимите маршрута (``command._check_chain_length``). Раньше робот отвечал фразой кода
+#: :data:`CHAIN_TOO_LONG_PHRASE`, и просьба пропадала целиком: стенд №94 19.12.2026 08:08Z, экскурсия на 9 шагов
+#: (встреча, а после каждой поездки - отдельные развороты к людям) - «Это слишком долго за один раз — давай по
+#: частям.». Повтор с подсказкой :data:`CHAIN_TOO_LONG_HINT`; не ужала - та же фраза кода.
+VIOLATION_CHAIN_TOO_LONG = "chain_too_long"
+#: Подсказка повтора при :data:`VIOLATION_CHAIN_TOO_LONG`: как ужать маршрут, не теряя мест просьбы.
+CHAIN_TOO_LONG_HINT = (f"маршрут длиннее {CHAIN_ROUTE_ACTIONS_MAX} действий не начнётся: что сделать на точке "
+                       "(повернуться к людям, посмотреть, сказать) — поручение then этой поездки, а не отдельные шаги "
+                       "после неё; пришли ту же команду целиком, со всеми местами просьбы, но короче")
 #: Вереница - не меньше стольких шагов (не считая тихих :data:`QUIET_WITH_SPEECH_TOOLS`): один шаг - всегда короткая
 #: команда без фразы плана, как раньше (решение координатора 09.11 по этапу 3, Шифу может поменять; замер музыки в HIL -
 #: позже). Оценка сроком класса - верхняя граница: одна музыка (10 с) или одна поездка (120 с) иначе считались бы
@@ -4368,12 +4888,103 @@ STOP_PLACE_UNNAMED = "точка маршрута"
 #: Виды слов о сделанном (:data:`DONE_CLAIMS`), что в ходе остановки правда и без тула в команде: робот только что
 #: приехал («Приехал на кафедру, Фёдора Ивановича нет.») - его привезла вереница, а не этот ход.
 STOP_TRUE_CLAIMS: Tuple[str, ...] = ("motion",)
+#: Наблюдение (rob_box_project#6158, тул и узел на Vision - vector, #6160; слово владельца 17.12.2026 19:06-19:29Z:
+#: «серия кадров → визуальная модель с вопросом курит или не курит», «вырезать кадр по рамке с запасом», «наблюдение
+#: записать видеофайлом»). Робот стоит и смотрит до ``seconds`` (по умолчанию 45, не больше
+#: :data:`OBSERVE_SECONDS_MAX`), серию вырезок разбирает визуальная модель. Итог - данные модели хода (класс ``query``):
+#: ``answer`` (:data:`OBSERVE_ANSWERS`), ``evidence`` (что видно, словами визуальной модели), ``at_s``, ``frames``,
+#: ``video``; отказ - ``reason`` (``person_unknown``, ``camera_silent``, ``vlm_unavailable``, ``busy``, …). Ждёт
+#: исполнитель окно + запас тула (:data:`OBSERVE_RESULT_SLACK_S`), а не срок ``query`` (:data:`LONG_QUERY_TOOLS`).
+#: Перед наблюдением код говорит обещание :data:`OBSERVE_PROMISE` («Понаблюдаю.»): минуту ход молчал бы, а
+#: промежуточная фраза «Секунду, думаю.» - неправда.
+OBSERVE_TOOL = "observe"
+OBSERVE_SECONDS_MAX = 90.0
+OBSERVE_RESULT_SLACK_S = 40.0
+OBSERVE_ANSWERS: Tuple[str, ...] = ("yes", "no", "unclear")
+#: Ответ наблюдения словами - подпись ролика в чате (``chats.observation_videos``): «Курит ли человек? — да».
+OBSERVE_ANSWER_WORDS: Mapping[str, str] = MappingProxyType({"yes": "да", "no": "нет", "unclear": "не разглядел"})
+OBSERVE_PROMISE = "observe.promise"
+PHRASE_KEYS = PHRASE_KEYS + (OBSERVE_PROMISE,)
+#: Долгие тулы чтения: сколько исполнитель ждёт итог, с (``execute.wait_s``), вместо срока класса ``query``.
+LONG_QUERY_TOOLS: Mapping[str, float] = MappingProxyType({OBSERVE_TOOL: OBSERVE_SECONDS_MAX + OBSERVE_RESULT_SLACK_S})
 #: Тулы зрения, что ход остановки видит всегда: кто в кадре (лица с именем, если узнаны). По словам поручения срез
 #: их не открывает, а «глянь, там ли …» без них не исполнить.
 STOP_TURN_TOOLS: Tuple[str, ...] = ("get_perception_context",)
+#: Наблюдение в ходе остановки - сразу за камерой (``tools_view.stop_slice``), когда тул есть у агента: «глянь, курит
+#: ли там кто» одним кадром не понять (rob_box_project#6158).
+STOP_WATCH_TOOLS: Tuple[str, ...] = (OBSERVE_TOOL,)
+#: Движение, которое ход остановки делает сам (rob_box_project#6035, согласовано с vector 16.12.2026 20:07Z): подъехать к
+#: человеку на точке («объехать точки, подъехать к людям, поговорить» - задание владельца личности). Остальные тулы
+#: движения ход остановки не видит: дальше везёт маршрут. Подъезд - одним действием, без вереницы
+#: (:data:`VIOLATION_STOP_TRIP`): вереница хода остановки жила бы после его закрытия, и маршрут поехал бы к следующей
+#: точке параллельно подъезду. Исход подъезда идёт модели следующей итерацией хода (``stop_move``), а не фразой кода:
+#: слова человеку она говорит, зная, подъехал ли робот и к кому.
+STOP_MOTION_TOOLS: Tuple[str, ...] = (APPROACH_TOOL, FACE_GROUP_TOOL)
 #: Нарушение: поручение по приезде стоит не у поездки к цели, длиннее :data:`STOP_BRIEF_MAX_CHARS` или в команде, что
 #: вереницей не идёт (рядом запрос данных, вопрос тула): исполнить его некому - оно пропало бы молча.
 VIOLATION_STOP_BRIEF = "stop_brief_alone"
+#: Поручение по приезде, что везёт дальше (rob_box_project#6159, #6270; стенд HIL 18.12.2026 22:30Z и 19.12 00:18Z, ядро
+#: 0.7.161: «съезди в санузел, проверь… и доложи Петру Сергеевичу» - одна поездка с поручением «посмотри…; затем
+#: поезжай к Петру Сергеевичу и доложи», а ход на остановке уехать не может: к Петру Сергеевичу робот не поехал).
+#: Слово езды прочь из места (:data:`STOP_BRIEF_DRIVE_FORMS`, целым словом) в ``then`` - нарушение, повтор с
+#: подсказкой :data:`STOP_BRIEF_DRIVES_HINT`. Подъезд к человеку на месте («подъедь к нему») ход остановки может - его
+#: слов в перечне нет.
+VIOLATION_STOP_BRIEF_DRIVES = "stop_brief_drives"
+STOP_BRIEF_DRIVE_FORMS: Tuple[str, ...] = (
+    "поезжай", "поезжайте", "поедь", "езжай", "едь", "съезди", "доедь", "доезжай", "заезжай", "заедь", "уезжай",
+    "уедь", "отправляйся", "направляйся", "вернись", "возвращайся", "возвратись",
+)
+#: Нарушение: в ходе остановки подъезд к человеку (:data:`STOP_MOTION_TOOLS`) не одним действием - рядом другие
+#: действия, речь, слова или поручение после него.
+VIOLATION_STOP_TRIP = "stop_trip_not_alone"
+#: Нарушение: подъезд к человеку по имени (:data:`APPROACH_TOOL` с ``name``) шагом после поездки в той же команде, когда
+#: у агента есть поиск знакомого (:data:`FIND_TOOL`). Подъезд видит только тех, кто в кадре в эту секунду: после
+#: поездки в санузел начальника в кадре нет, шаг кончился «не в кадре», а поручение «доложи» пропало (стенд HIL
+#: 17.12.2026 23:13Z). Поиск сначала смотрит вокруг, потом едет туда, где человека встречали, - на месте он тот же
+#: подъезд. Подсказка :data:`APPROACH_AWAY_HINT`.
+VIOLATION_APPROACH_AWAY = "approach_after_trip"
+#: Нарушение: поездка к точке, которой нет в реестре карты (rob_box_project#6159; стенд HIL 18.12.2026 00:22Z: «Поехать:
+#: санузел, потом кабинет начальника?» - точки «кабинет начальника» нет, вереница доехала до санузла и встала «Не знаю
+#: точку кабинет начальника», поручение «доложи» пропало). Реестр - имена точек активной карты из темы
+#: ``/navigation/waypoints`` (порт хода ``waypoints``, ``Form.waypoints``); падежи сверяет копия ``waypoint_names`` тула
+#: (договорённость с vector 18.12.2026 01:13Z). Нарушение - до вопроса «Поехать: …?» и до старта вереницы, в подсказке -
+#: точки реестра. Реестр неизвестен (тема молчит, карты нет) - точки не сверяются: ответит тул.
+VIOLATION_UNKNOWN_WAYPOINT = "unknown_waypoint"
+UNKNOWN_WAYPOINT_HINT = ("такой точки на карте нет: поездка к точке - только к точке из перечня ниже (её имя - как в "
+                         "перечне); к человеку в другом месте - поиск знакомого, если он есть в твоих тулах; "
+                         "не знаешь, куда ехать, - спроси")
+#: Нарушение: поиск или подъезд к человеку по имени (:data:`PERSON_NAME_TOOLS`), которого нет у знакомых лиц
+#: (rob_box_project#6159; стенд HIL 18.12.2026 01:40Z: «Поехать: санузел, потом начальник?» - ``find_person(начальник)``
+#: → «Не знаю человека по имени начальник», доклад пропал вторым шагом вереницы). Имена и клички - тема
+#: ``/perception/people/names`` (vector, rob_box_project#6188; порт хода ``people``, ``Form.people``); падежи - копия
+#: ``waypoint_names`` (так сверяет и тул). Нарушение - до вопроса «Поехать: …?» и до выезда, в перечне - имена. Имён не
+#: знаем - не сверяем.
+VIOLATION_UNKNOWN_PERSON = "unknown_person"
+UNKNOWN_PERSON_HINT = ("такого имени у знакомых нет: человека ищи по имени из перечня ниже; роль («начальник») - имя "
+                       "из памяти, не знаешь - спроси, кто это; незнакомого по имени не найти")
+PERSON_NAME_TOOLS: Tuple[str, ...] = (APPROACH_TOOL, FIND_TOOL)
+#: Тулы встречи с человеком: событие хода ``action`` у них несёт ``label`` - имя человека по правилу подписи шага
+#: (``action_chain.step_label``, ``turn.action_data``). Экран «ГОЛОВА» мостика показывает по нему адресата и у
+#: одиночного поиска, не только у шага вереницы (просьба vector4, KEK 18.12.2026 12:23Z/12:54Z: «Роббокс, доложи
+#: Петру Сергеевичу…» 11:59Z - три минуты поиска без адресата на карточке).
+MEETING_TOOLS: Tuple[str, ...] = (*PERSON_NAME_TOOLS, FOLLOW_TOOL)
+#: Имя точки в аргументах: куда ехать (``navigate_to_waypoint``) и какую точку сохранить в той же команде
+#: (``save_waypoint``: её реестр ещё не показал, а поездка к ней законна).
+WAYPOINT_ARG = "waypoint"
+WAYPOINT_SAVE_TOOL = "save_waypoint"
+WAYPOINT_SAVE_ARG = "name"
+#: Шаги, после которых робот в другом месте (:data:`VIOLATION_APPROACH_AWAY`): поездки к точке и поиск знакомого.
+#: Поворот (``move_direction``) - не другое место: «повернись и подъедь к Маше» законно, Маша могла быть за спиной.
+APPROACH_AWAY_AFTER: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", FIND_TOOL)
+APPROACH_AWAY_HINT = (f"после поездки человека по имени ищи тулом {FIND_TOOL} (сначала смотрит вокруг, потом едет "
+                      f"туда, где человека встречали), с тем же поручением then: {APPROACH_TOOL} подъезжает только к "
+                      f"тому, кто в кадре сейчас")
+STOP_TRIP_HINT = ("на остановке подъезд к человеку — одно действие approach_person в команде, без speech и без слов или "
+                  "поручения после него: итог подъезда вернётся тебе следующим ответом, тогда и скажи человеку, что нужно")
+STOP_BRIEF_DRIVES_HINT = (f"поручение по приезде ({STOP_BRIEF_FIELD}) не везёт дальше: уехать из этого места ход"
+                          " остановки не может. «Поезжай к …», «вернись …» — следующим действием после этой поездки"
+                          " (к знакомому по имени — поиск знакомого по имени) со своим"
+                          f" {STOP_BRIEF_FIELD}: что сказать там")
 STOP_BRIEF_HINT = (f"поручение по приезде (поле {STOP_BRIEF_FIELD}) — короткая заметка до {STOP_BRIEF_MAX_CHARS}"
                    " знаков и только у поездки к точке; в команде — поездки и действия, запрос данных (list_waypoints и"
                    " другие query) — отдельной командой ДО неё")
@@ -4400,6 +5011,58 @@ STOP_REPLY_WINDOW_S = float(REPLY_WINDOW_S)
 STOP_REPLY_WINDOW_AFTER_WORDS_S = 6.0
 #: Запас на распознавание: фраза кончилась в окне, а её текст приходит позже. Вереница ждёт окно и этот запас.
 STOP_REPLY_STT_LAG_S = 3.0
+#: Цель маршрута (rob_box_project#6270; слово владельца 18.12.2026 22:39Z: «не определённое количество точек, а цель,
+#: например продай пять товаров»; стенд HIL 18.12.2026 23:17Z: «продай пять газет» - жёсткий маршрут из пяти точек,
+#: по газете на точку, продано 4 из 5 - ни возврата, ни итога). Поле команды :data:`GOAL_FIELD` - что и сколько
+#: (``kind`` из :data:`GOAL_KINDS`, ``target``, ``item``); маршрут к ней - поездки с поручением по приезде, в конце
+#: дорога обратно. Сделанное модель отмечает полем :data:`GOAL_DONE_FIELD` в ходах на остановке и в ответах людей
+#: там; цель выполнена - вереница не едет на оставшиеся остановки с поручением или словами (последний шаг - дорога
+#: обратно - едет), итог говорит код (:data:`GOAL_RESULT_PHRASES`).
+GOAL_FIELD = "goal"
+GOAL_DONE_FIELD = "goal_done"
+GOAL_KINDS: Tuple[str, ...] = ("sell", "give", "ask")
+#: Сколько можно поставить целью и отметить за ход: больше - уже не обход этажа.
+GOAL_TARGET_MAX = 20
+GOAL_ITEM_MAX_CHARS = 40
+#: Итог цели в итоге вереницы (``phrases/ru.yaml``): сколько сделано из скольких. Не ``chain.*``: у фраз вереницы
+#: слот один - ``items`` (``CHAIN_PHRASES``), у итога цели - число и цель.
+GOAL_RESULT_PHRASES: Mapping[str, str] = MappingProxyType({
+    "sell": "goal.result.sell", "give": "goal.result.give", "ask": "goal.result.ask",
+})
+PHRASE_KEYS = PHRASE_KEYS + tuple(GOAL_RESULT_PHRASES.values())
+#: Глагол цели в пометке кода :data:`GOAL_NOTE`.
+GOAL_VERBS: Mapping[str, str] = MappingProxyType({"sell": "продать", "give": "раздать", "ask": "опросить"})
+#: Пометка кода о цели маршрута после реплики хода на остановке и ответа людей там: модель видит, сколько уже сделано.
+GOAL_NOTE = ("[цель маршрута: {verb} {target}{item}, сделано {done}; сделанное в этом ходе - в поле goal_done; итог"
+             " цели в конце маршрута скажет код - не повторяй его]")
+#: Статус шага в событии ``chain`` (лента мостика), когда вереница не поехала на остановку: цель уже выполнена.
+GOAL_MET_STEP = "goal_met"
+#: Места плана кончились, а цель не выполнена (rob_box_project#6270 шаг 2б; слово владельца 18.12.2026 22:39Z: «не
+#: определённое количество точек, а цель»): перед дорогой обратно - а у плана без неё после последней остановки - код
+#: даёт модели ход «куда ещё» (``turn.more_goal``). Реплика хода - пометка :data:`GOAL_MORE_NOTE`: цель, сколько
+#: сделано, где уже был. Его вереница продолжает ту же цель со счётом и местами, а прежняя кончается молча: шаг обратно
+#: в ленте - :data:`GOAL_MORE_STEP`, итог скажет новая. Промолчал (``passed``: больше некуда) - робот едет обратно, итог
+#: как был. Ходов «куда ещё» на одну цель - не больше :data:`GOAL_ROUNDS_MAX`; задание оператора их не получает - у него
+#: своё продолжение (:data:`TASK_SOURCE`).
+GOAL_SOURCE = "goal"
+GOAL_ROUNDS_MAX = 2
+GOAL_MORE_NOTE = ("[цель маршрута не выполнена: {verb} {target}{item}, сделано {done}. Уже был: {places}.{fresh} Поезжай "
+                  "туда, где ещё не был и где бывают люди: поездки с поручением по приезде, последняя - обратно{back}. "
+                  "Цель уже идёт со счётом - поле goal не нужно. Больше ехать некуда - passed]")
+#: Места карты, где робот ещё не был, в :data:`GOAL_MORE_NOTE` (стенд HIL 19.12.2026 03:59Z: в срезе хода «куда ещё» не
+#: было ``list_waypoints`` - модель не видела других мест и промолчала). Реестр точек неизвестен - пусто.
+GOAL_MORE_FRESH = " Ещё не был: {places}."
+#: Сколько мест, где ещё не был, перечислить в :data:`GOAL_MORE_FRESH`: реплика хода не должна стать картой.
+GOAL_MORE_FRESH_MAX = 16
+#: Куда обратно в :data:`GOAL_MORE_NOTE`: имя точки дороги обратно из плана; у плана без неё - пусто.
+GOAL_MORE_BACK = " ({place})"
+#: Дорога обратно в плане цели - последний шаг, поездка этими тулами без реплики и поручения (``turn.goal_turn_at``):
+#: ход «куда ещё» - перед ней.
+GOAL_BACK_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates")
+#: Где уже был в :data:`GOAL_MORE_NOTE`, когда ни одна остановка не состоялась.
+GOAL_MORE_NOWHERE = "нигде"
+#: Статус шага обратно в событии ``chain``, когда цель ушла дальше - к веренице хода «куда ещё».
+GOAL_MORE_STEP = "goal_more"
 #: Сколько реплик людей робот выслушает на одной остановке: дальше маршрут едет (и от эха собственной речи, если оно
 #: дошло до распознавания, разговор сам с собой не бесконечен).
 STOP_TALK_REPLIES_MAX = 6
@@ -4451,7 +5114,7 @@ PASSED: Tuple[str, ...] = ("not_addressed", "nothing_to_say", "unclear")
 #: ``passed`` - не на адресованную реплику (только подхват бэклога), ``voice`` - голос реплики только по просьбе о
 #: голосе в этой реплике (группа ``TOOL_GROUPS_EXPLICIT`` или названный голос: n109 23.10, DeepSeek сам включил
 #: female-shaonv).
-FORM_FIELDS: Tuple[str, ...] = ("passed", "voice")
+FORM_FIELDS: Tuple[str, ...] = ("passed", "voice", GOAL_FIELD, GOAL_DONE_FIELD)
 #: Символы, которых в тексте речи не бывает: U+FFFD - битый UTF-8 в ответе провайдера (n105 23.10: «Остально<U+FFFD×2> в
 #: порядке» ушло в TTS). Разбор команды их вырезает (``command._clean``), вырезанное - в ``fields_dropped``.
 SPEECH_DROPPED_CHARS: Tuple[str, ...] = ("\ufffd",)
@@ -5100,6 +5763,11 @@ def command_schema(mode: str = "json") -> Dict[str, Any]:
         "edit_pending": {"type": "boolean"},
         "expression": expression,
         "passed": _enum(PASSED),
+        GOAL_FIELD: _object({"kind": _enum(GOAL_KINDS),
+                             "target": {"type": "integer", "minimum": 1, "maximum": GOAL_TARGET_MAX},
+                             "item": {"type": "string", "maxLength": GOAL_ITEM_MAX_CHARS}},
+                            required=("kind", "target")),
+        GOAL_DONE_FIELD: {"type": "integer", "minimum": 0, "maximum": GOAL_TARGET_MAX},
     })
     if mode == "json":
         return schema
@@ -5201,24 +5869,80 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                "«Что играет?» — from `music_state` (`get_music_state` only when `playing` there is `unknown`);"
                " «что за трек / про что он» → `music_library(action=\"info\")`."),
     PromptRule("trip", (AGENTS[0],),
-               "`trip` in the snapshot — you are driving to that point right now; «куда едешь?» — answer from it."
+               "`trip` in the snapshot — you are driving right now: to that point, or after that person or object"
+               " (`following`), or looking for that person (`searching`);"
+               " «куда едешь?» — answer from it."
                " The person wants you to stop, wait or drop the trip, in any words («подожди», «тормози», «отбой»,"
                " «не надо») → `stop_navigation`."),
     PromptRule("route", (AGENTS[0],),
                "Asked to drive somewhere and say something there, or to visit several points («едь на базу и когда"
-               " приедешь, скажи …», «объедь точки и на каждой предложи …», «ты гид: расскажи про каждую точку») → ONE"
+               " приедешь, скажи …», «объедь точки и на каждой предложи …», «расскажи про каждую точку») → ONE"
                " command: the trips in order, each followed by the words for that stop (how — see `actions` in the"
                " command format). Compose those words yourself, in the role you were given (a pitch, a story, a"
                " greeting), each stop its own; they are not a performance. Point names — only those you know from"
                " `list_waypoints` or the request; you do not know them → `list_waypoints` alone first, the route in"
-               " the next command."),
+               " the next command. The request has no word to drive but needs you elsewhere («из санузла сигаретами"
+               " тянет — разберись») → still put the trips into the command: the robot first asks «Поехать: …?» and"
+               " drives only after «да»; do not tell what you have not seen there."),
+    PromptRule("tour", (AGENTS[0],),
+               "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих»,"
+               " «встреть гостей и проведи их») → ONE command with the whole tour, a route of at most 8 actions: the"
+               " meeting, every place in order and the trip back. Nothing is planned after this command, and a"
+               " `then` turn cannot drive: a route that ends with the meeting or with the first place leaves the"
+               " guests standing. Guests who are only about to come are met the same way, first in the route (a trip"
+               " to where they come, when you are elsewhere). To face the group use the turn-to-people tool when you"
+               " have it (it finds the people around by lidar, turns to them and tells how many it found; give it"
+               " how many you lead), else a turn step `move_direction` «направо» with `angle` 180. First meet them:"
+               " face them, then `approach_person` with a `then` note: greet them, say who you are, ask them to"
+               " follow you. Then for each place: the trip there with a `then` note that starts with facing the"
+               " group — in that turn do it as the only action (without the turn-to-people tool put the turn step"
+               " after the trip and give the note to it); then count the people against how many you lead (the count"
+               " of the turn-to-people tool, else look with `get_perception_context`); all are here → tell about the"
+               " place briefly; fewer → tell about the place and call whoever is missing with a question (after a"
+               " question the robot waits longer). Counting is the number of the turn-to-people tool or the camera"
+               " data, never the observation tool: it does not count people and has nothing to look at when nobody"
+               " is in view. At the places these notes, not ready words: ready words are written now, before you see"
+               " who came along. Never say that everyone is here before you have counted. End with the trip back and"
+               " a goodbye to the group. The shape with the turn-to-people tool: the trip to where the guests are,"
+               " when you are elsewhere; turn to the group; `approach_person` + «поздоровайся, представься гидом,"
+               " позови за собой» — no turn and no search in this note: you already face them; the trip to the first"
+               " place + «повернись к гостям, посчитай, расскажи об этом месте»; the trip to the next place + the"
+               " same; the trip back + «повернись к гостям, попрощайся» — every place is a trip with its own note,"
+               " nothing is told before the trip."),
+    PromptRule("operator_task", (AGENTS[0],),
+               "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
+               " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"
+               " what the task asks to say or show at each place as that trip's `then` note (or ready words after the"
+               " trip), not as a speech before driving; point names only from `list_waypoints` (unknown → call it alone"
+               " first). A task longer than one route goes on by itself: after your route you get a turn «[задание"
+               " оператора идёт: …» — do the next part, or `passed` when the task is done or cannot be done."),
     PromptRule("stop", (AGENTS[0],),
                "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
-               " …», «посмотри, кто в кабинете, и доложи») → give that trip a `then` note instead of ready words; to"
-               " come back and report, end the route with a trip back that has its own `then`. A turn that starts with"
+               " …») or on what you learned there on earlier visits (selling, offering, asking people around) → give"
+               " that trip a `then` note instead of ready words. A `then` holds only what to do at that"
+               " place: it cannot drive, so whatever the request wants done with someone elsewhere is one more step"
+               " of the route after that trip, with its own `then`. A report to a person in another place («проверь,"
+               " курит ли там кто, и доложи начальнику») is a step to that person — a trip to their point or the tool"
+               " that finds a known person by name (it looks around, then drives to where they were met) — whose"
+               " `then` says what to report; to report back to the one who asked («посмотри, кто в кабинете, и"
+               " доложи»), end the route with a trip back that has its own `then`. A trip to a person always has a"
+               " `then` with what to say there: without it the robot only says that it found them. `approach_person`"
+               " reaches only someone in view right now. Both need the"
+               " person's name, not a role: «начальник», «охранник» → the name you know from memory or the"
+               " conversation (`memory_search`); you do not know it → ask who it is before driving. A name said"
+               " in the request («доложи Петру Сергеевичу») is already enough: the finding tool checks the faces"
+               " itself - do not look that name up in memory and do not ask who it is. A turn that starts with"
                " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
-               " (`get_perception_context`), then say what the task asks to the people there, as the robot; nobody you"
-               " need is there → `passed`. Call a person by a name only when the camera data gives that name. Asked"
+               " (`get_perception_context`; what one glance cannot tell about someone in view — is someone smoking,"
+               " lying on the floor — the observation tool with that closed question, its answer comes back to you;"
+               " nobody in view → nothing to observe, and how many people are there is the camera data, not that"
+               " tool), then say what the"
+               " task asks to the people there, as the robot - and in the role the request gave you for the route,"
+               " if any («ты кот Бегемот», «ты гид»): the role holds at every stop, so carry it into each `then` note"
+               " you write («от лица кота Бегемота: …»); nobody you need is there → `passed`. To talk to a person"
+               " you see there, you may first drive up to them: `approach_person` as the only action of the command"
+               " (`name` only from the camera data); its outcome"
+               " comes back to you, then speak. Call a person by a name only when the camera data gives that name. Asked"
                " in the note to report — tell what you saw and said at the earlier stops (they are in the conversation"
                " above); that is a report, not a false claim. Do not start trips in that turn: the route goes on by"
                " itself. After your words at a stop the robot waits a little for an answer (longer after a question)."
@@ -5229,7 +5953,16 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " memory of a speaker: `recent_actions` of the arrival turn already holds what you wrote about this"
                " place before (`memory_search`) — use it in your words; what is worth knowing at the next visit (who"
                " bought, who refused and why, who was rude) → `memory_save` with the place and the person in the"
-               " fact. The notes are experience, not a ban: the task still stands for everyone there."),
+               " fact, in the turn you learn it (an answer there is such a turn) — only what has already happened,"
+               " not what you are going to do («доложу начальнику» is not"
+               " «доложено»: the next stop reads the note). About someone the camera sees, put the id of their"
+               " face from `faces` in `about` (the name or nickname stays in the fact): the note then lands on"
+               " that person too and comes back in their `notes` when you meet them again. The notes are"
+               " experience, not a ban: the task still stands for everyone there."),
+    PromptRule("observe", (AGENTS[0],),
+               "«Понаблюдай», «посмотри, курит ли он», «не упал ли кто» → the observation tool with a closed question;"
+               " the robot watches up to a minute and the answer comes back to you: `yes` — say it and act as asked,"
+               " politely; `no` or `unclear` — say you did not see it, never accuse."),
     PromptRule("register", (AGENTS[0],),
                "A person introduces themselves («давай знакомиться», «меня зовут Саша», «я Борис», «запомни меня как"
                " …») → `register_speaker(name=\"<имя из реплики>\")` FIRST, then greet. Take the name from the"
@@ -5259,6 +5992,14 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " is the end of a sentence, a new line or a new segment. A hero's words in `perform` are a segment of"
                " their own, without the hero's name and a colon in front: who speaks is `role_per_segment`. Rap and"
                " poems: every line of a verse on its own row (a newline)."),
+    PromptRule("people_in_speech", (AGENTS[0],),
+               "Speak of people the way a person would: by name; without a name - by a nickname you know or by"
+               " their look: clothes, hair, moustache, glasses («мужчина в синей куртке, с усами»), taken from the"
+               " face's `look` in `faces` or from what you see now - never an invented one; and «я его уже"
+               " встречал» when you have met them before. A look is for telling others about someone: the person"
+               " in front of you is spoken to («вы»), not described to their face. Face"
+               " records are your memory, not words for people: never say «база лиц», «в базе», «запись», «id» or"
+               " «профиль» aloud."),
     PromptRule("remote", (TEXT_CHANNEL_AGENT,),
                "A request to act ON the robot («спой», «покажи анимацию», «покекай роботом», «через робота»,"
                " «развлекай народ», «скажи всем, какой прекрасный день») is done through the ROBOT outlets in this"
@@ -5328,7 +6069,9 @@ def prompt_fragment(schema: Optional[Mapping[str, Any]] = None) -> str:
                     f" поездки, поручение себе своими словами (до {STOP_BRIEF_MAX_CHARS} знаков): {{\"tool\":"
                     f" \"{LATE_SPOKEN_TOOLS[0]}\", \"args\": {{…}}, \"{STOP_BRIEF_FIELD}\": \"глянь, там ли Фёдор"
                     " Иванович; если там — скажи ему зайти в деканат\"}. По приезде код даст тебе ход с этим"
-                    " поручением: в нём ты смотришь камерой и говоришь."),
+                    " поручением: в нём ты смотришь камерой и говоришь. Поручение — только про это место: уехать"
+                    " из него нельзя; что просят сделать с человеком в другом месте («…и доложи Петру"
+                    " Сергеевичу») — следующий шаг к нему со своим поручением, что сказать."),
         ("perform", f"- perform: выступление kind ∈ {_set(kinds)}, {SEGMENTS_MIN}–{SEGMENTS_MAX} сегментов"
                     f" по ≤ {SEGMENT_MAX_CHARS} символов (куплет или абзац на сегмент), backing ∈ {_set(backings)};"
                     " вместо speech (speech при нём не пиши, даже с actions). Звучит и при actions: ответ по сути (сказка, стих, анекдот), не"
@@ -5343,6 +6086,14 @@ def prompt_fragment(schema: Optional[Mapping[str, Any]] = None) -> str:
                        f" {_set(EARCONS)}; face: {face}; duration_s — сколько секунд держать лицо,"
                        f" {FACE_SHOW_MIN_S:g}–{FACE_SCENE_MAX_S:g}."),
         ("passed", f"- passed ∈ {_set(PASSED)} — честно промолчать."),
+        (GOAL_FIELD, f"- {GOAL_FIELD}: цель с числом («продай пять газет», «раздай листовки», «опроси троих») —"
+                     f" {{kind ∈ {_set(GOAL_KINDS)}, target ≤ {GOAL_TARGET_MAX}, item}} рядом с маршрутом по местам,"
+                     " где бывают люди: мест больше, чем число, если их хватает, у каждой поездки поручение по"
+                     f" приезде ({STOP_BRIEF_FIELD}), последняя поездка — обратно и без поручения; по точке на штуку"
+                     " не раскладывай. Код считает сделанное, на оставшиеся остановки не повезёт, когда цель"
+                     " выполнена, места кончились, а цель нет, — спросит тебя, куда ещё, и сам скажет итог."),
+        (GOAL_DONE_FIELD, f"- {GOAL_DONE_FIELD}: сколько по цели маршрута сделано в этом ходе (взяли две — 2,"
+                          " отказ — 0)."),
     ]
     return "\n".join(text for field, text in lines if not field or field in fields)
 

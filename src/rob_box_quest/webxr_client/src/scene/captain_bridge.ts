@@ -1,6 +1,7 @@
 // Captain Bridge scene: пол, освещение, сетка, рендерер, анимация loop.
 
 import * as THREE from "three";
+import type { StopAction } from "../state/emergency_lock";
 import { LidarOverlay } from "./lidar_overlay";
 import { createFloorOverlay, type FloorOverlayHandle } from "./floor_overlay";
 import {
@@ -14,9 +15,16 @@ import {
 import { VideoPanel } from "./video_panel";
 import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
+import { createRoomDock, type RoomControls } from "./room_dock";
+import { createWingTabs } from "./wing_tabs";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_panel";
-import { liftOverFloor } from "./wing_render_order";
+import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
+import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from "./depth_overlay";
+import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
+import { createFrontPersonCard, type FrontPersonCardHandle } from "./front_person_card";
+import { createObservePanel, type ObservePanelHandle } from "./observe_panel";
+import { liftOverFloor, liftWallScreenOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
   applyLayout,
@@ -139,11 +147,11 @@ export const DECK_TINT = 0x5c6670;
 /** Потолок metalness рамки (IBL выключен — см. placeHeroProps). */
 const SCREEN_FRAME_MAX_METALNESS = 0.35;
 
-// Боковые панели (Wave 3.A). Экран-стена занимает фронт, потолочная
-// камера — верх, поэтому на свободную панель остаётся OAK-D depth.
-// `camera_oak_color` сюда не берём — это тот же сенсор, что и на
-// экране-стене (registry: 0x1001 через ROS vs 0x1003 через depthai).
-export const SIDE_PANEL_TOPICS = ["camera_oak_depth"] as const;
+// Боковые панели (Wave 3.A). Экран-стена занимает фронт, потолочная камера — верх; последней боковой была панель
+// глубины OAK-D за крылом ТАРС 2. Её убрали (#5785, слово владельца 17.12.2026: «отдельную панель глубины можно
+// убрать, она лишняя»): глубина — только слоем поверх экрана-стены (`depth_overlay.ts`, галочка «ГЛУБИНА»).
+// Механика боковых панелей (перетаскивание, раскладка в localStorage) осталась — новых панелей по умолчанию нет.
+export const SIDE_PANEL_TOPICS: readonly string[] = [];
 
 /**
  * Потоки, которые могли остаться в сохранённой раскладке боковых панелей (issue #5750): до 14.12.2026 панель
@@ -158,16 +166,14 @@ export const STORED_PANEL_TOPICS: ReadonlySet<string> = new Set([
   "camera_ceiling"
 ]);
 
-// Углы боковых панелей. Фронт до ±88° занят экраном-стеной и крыльями
-// TARS (tarsWingSectorDeg), поэтому depth стоит справа ЗА крылом TARS2:
-// на −75° она закрывала крыло TARS1 (панель 1.2 м на радиусе 2 м —
-// ±16.7°, сектор 91°…125°).
+// Углы боковых панелей по умолчанию. Фронт до ±88° занят экраном-стеной и крыльями TARS (tarsWingSectorDeg); панель
+// глубины стояла справа ЗА крылом TARS2 на 108° (панель 1.2 м на радиусе 2 м — ±16.7°, сектор 91°…125°) до #5785.
 //
 // Панели управления — не на флангах, а на пультах внизу, в 1,2 м от глаз
 // (issue #5550, console_layout.ts):
 //   слева  −38° «ГОЛОС» (под TARS1 — речью);
-//   справа +98° «ПОТОКИ» (под depth). Пульт «РЕЖИМЫ» (+38°) убран (#5844).
-export const SIDE_PANEL_ANGLES_DEG = [108];
+//   справа +98° «ПОТОКИ» (там, где стояла панель глубины). Пульт «РЕЖИМЫ» (+38°) убран (#5844).
+export const SIDE_PANEL_ANGLES_DEG: readonly number[] = [];
 
 // ── Потолочный экран ────────────────────────────────────────────────────
 //
@@ -272,6 +278,39 @@ export const HUD_STRIP_SLOTS = {
 } as const;
 
 // ── Плитка TELEOP: канвас и кегли ──────────────────────────────────────
+
+function createStopButton(action: StopAction | "stop") {
+  const canvas = document.createElement("canvas");
+  canvas.width = 384;
+  canvas.height = 180;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = action === "stop" ? "#b41324" : "#604600";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = ctx.fillStyle = "#fff";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "bold 110px sans-serif";
+  if (action === "stop") ctx.fillText("СТОП", 192, 96, 346);
+  else {
+    ctx.font = "bold 74px sans-serif";
+    ctx.fillText(action === "reset" ? "СНЯТЬ" : "ВЗЯТЬ", 192, 52, 346);
+    ctx.fillText(action === "reset" ? "СТОП" : "РУЛЬ", 192, 135, 346);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.name = `emergency-${action}`;
+  map.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.8, 0.375),
+    new THREE.MeshBasicMaterial({ map, transparent: true, depthTest: false, depthWrite: false })
+  );
+  mesh.name = `emergency:${action}`;
+  mesh.renderOrder = 14;
+  mesh.visible = false;
+  return mesh;
+}
+
 /** Канвас плитки TELEOP, px; спрайт — HUD_STRIP_SLOTS.arm. Пропорции те же, что у индикатора голоса. */
 export const ARM_HUD_CANVAS_W = 512;
 export const ARM_HUD_CANVAS_H = 240;
@@ -364,6 +403,10 @@ export interface CaptainBridgeOptions {
    * Сцена транспорта не знает — как у остальных панелей.
    */
   onNavCommand?(cmd: NavGoalCmd | NavCancelCmd): boolean;
+  onEmergencyStop?(): void;
+  rooms?: RoomControls;
+  onRobotYaw?(yaw: number): void;
+  onStopAction?(action: StopAction): void;
   /** #3151: короткое уведомление навигационного слоя (тост). */
   onNavNotify?(text: string, level: "info" | "warn"): void;
   /**
@@ -458,6 +501,7 @@ export interface CaptainBridgeHandle {
   /** Arm-state HUD на стене (справа вверху): true=ARM, false=DISARM. */
   /** Плитка TELEOP: состояние взвода и руля и строка-пояснение (почему руль не выдан или снят). */
   setArmState(state: ArmHudState, note?: string): void;
+  setStopAction(action: StopAction | null): void;
   /** Status HUD на стене (слева вверху): battery / Wi-Fi / speed / RTT. */
   statusHud: StatusHud;
   /**
@@ -496,11 +540,37 @@ export interface CaptainBridgeHandle {
    * pushSnapshot / toggle / yieldFor.
    */
   mind: MindPanelHandle;
+  wing: ReturnType<typeof createWingTabs>;
   /**
    * Задание личности от ТАРС (issue #5917) — поверх «ГОЛОВЫ» на крыле ТАРС 2: черновик целиком, «отправлено» или
    * отказ, из итога хода ТАРС (`avatar_command_result`, тул `personality_task`). API: show / dismiss.
    */
   taskDraft: TaskDraftPanelHandle;
+  /**
+   * Экран «ЛИЦА» (ADR-0135, #6033) на крыле ТАРС 2: кого робот встречал — снимок, имя, встречи. Данные — у владельца
+   * лиц на роботе через консоль (`face_list` / `face_photo`). API: bind / open / close / setList / setPhoto.
+   */
+  faces: FacesPanelHandle;
+  /**
+   * Панель «НАБЛЮДЕНИЕ» (#6158) на крыле ТАРС 2: итог «понаблюдай» — вопрос, ответ, объяснение модели, решающая мозаика
+   * кадров, история. Итоги и мозаику держит main.ts (`state/observe.ts`); API: show / available.
+   */
+  observe: ObservePanelHandle;
+  /**
+   * Рамки детекций поверх главного экрана (#6037) и галочка «РАМКИ». API: onToggle / setEnabled / update (кадр
+   * потока person_detections).
+   */
+  detections: DetectionOverlayHandle;
+  /**
+   * Глубина поверх главного экрана (#5785): галочка «ГЛУБИНА» и прозрачность. API: onChange / setEnabled /
+   * setOpacity; кадры — через ingestPanelFrame (цвет и глубина подбираются по штампам съёмки).
+   */
+  depthOverlay: DepthOverlayHandle;
+  /**
+   * Карточка «кто перед роботом» (#5767) в левом нижнем углу видео: снимок, имя, кличка, встречи. Кого показать —
+   * решает main.ts (`state/front_person.ts`) по кадрам рамок; API: show / setSize.
+   */
+  frontPerson: FrontPersonCardHandle;
   /**
    * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
    * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
@@ -728,6 +798,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     handlers: {
       onHover: () => refreshHighlights(),
       onSelect: (id) => {
+        if (id.startsWith("emergency:")) {
+          if (id === "emergency:stop") opts.onEmergencyStop?.();
+          if (id === "emergency:reset") opts.onStopAction?.("reset");
+          if (id === "emergency:acquire") opts.onStopAction?.("acquire");
+          return;
+        }
         // #3151: кнопка отмены nav-цели (nav:*).
         if (id.startsWith("nav:")) {
           navLayer.handleSelect(id);
@@ -738,13 +814,29 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
-        // Вкладка «ГОЛОВА» / «ТЕКСТ ТАРС» на крыле ТАРС 1 (mind:toggle, issue #5895).
-        // Экран задания личности лежит поверх неё: его вкладка «✕ К ГОЛОВЕ» — раньше (task_draft:close, #5917).
-        if (taskDraftPanel.select(id)) {
+        // Галочка «РАМКИ» на главном экране (detections:toggle, #6037).
+        if (detectionOverlay.select(id)) {
           refreshHighlights();
           return;
         }
-        if (mindPanel.select(id)) {
+        // «ГЛУБИНА» и её прозрачность (depth:*, #5785).
+        if (depthOverlay.select(id)) {
+          refreshHighlights();
+          return;
+        }
+        if (roomDock?.select(id)) {
+          refreshHighlights();
+          return;
+        }
+        if (wing.select(id)) {
+          refreshHighlights();
+          return;
+        }
+        if (facesPanel.select(id)) {
+          refreshHighlights();
+          return;
+        }
+        if (taskDraftPanel.select(id)) {
           refreshHighlights();
           return;
         }
@@ -897,6 +989,24 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     { showLabel: false, canvasWidth: 1280, canvasHeight: 720 }
   );
   scene.add(mainScreen.mesh);
+  // Рамки детекций поверх видео главного экрана (#6037): дочерние к его мешу, галочка «РАМКИ» в левом верхнем углу.
+  const detectionOverlay = createDetectionOverlay({ size: MAIN_SCREEN_SIZE });
+  mainScreen.mesh.add(detectionOverlay.object);
+  for (const t of detectionOverlay.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
+  // Глубина поверх видео главного экрана (#5785): галочка «ГЛУБИНА» и «◂ 40 % ▸» — в ряду за «РАМКИ».
+  const depthOverlay = createDepthOverlay({ size: MAIN_SCREEN_SIZE });
+  mainScreen.mesh.add(depthOverlay.object);
+  for (const t of depthOverlay.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
+  // Карточка «кто перед роботом» (#5767): левый край видео, поверх рамок; лучом не выбирается.
+  const frontPersonCard = createFrontPersonCard({ size: MAIN_SCREEN_SIZE });
+  mainScreen.mesh.add(frontPersonCard.object);
+  // Экран-стена со всем дочерним — над слоями пола: лидар и подписи точек на полу за экраном светились поверх нижней
+  // половины видео и карточки (запись шлема 18.12.2026, #5767). Порядок — ниже вкладки плана и пультов.
+  liftWallScreenOverFloor(mainScreen.mesh);
 
   // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
   // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
@@ -904,7 +1014,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     center: MAIN_SCREEN_CENTER,
     size: MAIN_SCREEN_SIZE,
     distanceM: Math.abs(MAIN_SCREEN_CENTER.z),
-    placeCamera: (rect) =>
+    placeCamera: (rect) => {
       mainScreen.setState({
         id: "main_screen",
         topic: MAIN_SCREEN_TOPIC,
@@ -912,7 +1022,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         facing: { x: 0, z: 1 },
         size: { width: rect.width, height: rect.height },
         selected: false
-      }),
+      });
+      detectionOverlay.setSize(rect.width, rect.height);
+      depthOverlay.setSize(rect.width, rect.height);
+      frontPersonCard.setSize(rect.width, rect.height);
+    },
     onGo: (goal) => navLayer.sendGoalMap(goal),
     onCancelGoal: () => navLayer.cancel()
   });
@@ -976,6 +1090,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   tars1Panel.mesh.scale.set(TARS_PANEL_SIZE.width, TARS_PANEL_SIZE.height, 1);
   tars1Panel.mesh.rotation.y = TARS_FLARE_RAD;
   scene.add(tars1Panel.mesh);
+  const roomDock = opts.rooms && createRoomDock(tars1Panel.mesh, opts.rooms);
+  if (roomDock) {
+    scene.add(roomDock.root);
+    for (const t of roomDock.buttons) pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
 
   // Правое крыло (TARS 2) — зеркально левому: разворот −50°.
@@ -987,34 +1106,42 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   // Экран «ГОЛОВА» (issue #5895) — основной вид правого крыла (слово владельца 15.12: «может, голову перенести на
   // ТАРС 2?»). Под ним — графики ТАРС 2: открыт экран — графики спрятаны, и наоборот; ТАРС показал графики — экран
-  // уступает крыло на время (`yieldFor`, main.ts). Вкладка — в левом верхнем углу крыла, у шарнира. Шейдеры — в
+  // уступает крыло на время (`yieldFor`, main.ts). Вкладки вынесены над крылом. Шейдеры — в
   // precompileHidden.
-  const mindPanel = createMindPanel({
-    size: TARS_PANEL_SIZE,
-    tabSide: "left",
-    tabLabels: { open: "◂ ГРАФИКИ ТАРС", closed: "ГОЛОВА ▸" },
-    onOpenChange: (open) => {
-      tars2Panel.mesh.visible = !open;
-    }
-  });
+  const mindPanel = createMindPanel({ size: TARS_PANEL_SIZE, tabSide: "left" });
   mindPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   mindPanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(mindPanel.object);
-  for (const t of mindPanel.targets()) {
-    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
-  }
-  mindPanel.setOpen(true);
 
-  // Задание личности от ТАРС (issue #5917) — поверх «ГОЛОВЫ» на том же крыле, закрыт, пока черновика нет.
+  // Вкладка задания доступна, пока жив черновик или ответ ТАРС.
   const taskDraftPanel = createTaskDraftPanel({ size: TARS_PANEL_SIZE });
   taskDraftPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   taskDraftPanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(taskDraftPanel.object);
   for (const t of taskDraftPanel.targets()) {
+    if (t.object === taskDraftPanel.tab) continue;
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
+  // Экран «ЛИЦА» (ADR-0135, #6033) использует общий ряд вкладок.
+  const facesPanel = createFacesPanel({ size: TARS_PANEL_SIZE });
+  facesPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  facesPanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(facesPanel.object);
+  // Панель «НАБЛЮДЕНИЕ» (#6158): вкладка в общем ряду, доступна с первого итога; целей луча нет.
+  const observePanel = createObservePanel({ size: TARS_PANEL_SIZE });
+  observePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  observePanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(observePanel.object);
+  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel);
+  scene.add(wing.root);
+  for (const t of [...wing.buttons, ...facesPanel.targets()]) {
+    if (t.object === facesPanel.tab) continue;
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
   // Крылья — поверх слоёв пола (#5913): карта этажа за крылом больше не светится поверх его нижней части.
   for (const wing of [tars1Panel.mesh, tars2Panel.mesh, mindPanel.object, taskDraftPanel.object]) liftOverFloor(wing);
+  liftOverFloor(facesPanel.object);
+  liftOverFloor(observePanel.object);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
@@ -1037,6 +1164,25 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   armSprite.scale.set(HUD_STRIP_SLOTS.arm.width, HUD_STRIP_SLOTS.arm.height, 1);
   armSprite.renderOrder = 14; // поверх карты/лидара, как статус
   scene.add(armSprite);
+
+  // В шлеме DOM-кнопки не видно. Дублируем её справа от состояния управления.
+  const stopButton = createStopButton("stop");
+  const resetButton = createStopButton("reset");
+  const acquireButton = createStopButton("acquire");
+  stopButton.position.set(HUD_STRIP_SLOTS.arm.x + 0.9, HUD_STRIP_Y, HUD_STRIP_Z);
+  resetButton.position.set(-2.95, HUD_STRIP_Y, HUD_STRIP_Z);
+  acquireButton.position.set(-3.85, HUD_STRIP_Y, HUD_STRIP_Z);
+  const stopControls = [stopButton, resetButton, acquireButton];
+  for (const button of stopControls) {
+    scene.add(button);
+    pointer.addTarget({ id: button.name, object: button, draggable: false });
+  }
+  let stopAction: StopAction | null = null;
+  function setStopAction(action: StopAction | null): void {
+    stopAction = action;
+    resetButton.visible = stopButton.visible && action === "reset";
+    acquireButton.visible = stopButton.visible && action === "acquire";
+  }
 
   // Три состояния плитки (#5594): взвод стика и руль — разные вещи. «ЖДУ РУЛЬ» — стик взведён, арбитр руль
   // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
@@ -1508,7 +1654,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   }
 
   function videoTopics(): string[] {
-    const topics = new Set<string>([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC]);
+    // Поток глубины — слой экрана-стены (#5785): строка пульта «ПОТОКИ» есть, подписка — пока стоит галочка.
+    const topics = new Set<string>([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, DEPTH_OVERLAY_TOPIC]);
     for (const s of panelMgr.list()) topics.add(s.topic);
     return [...topics];
   }
@@ -1519,7 +1666,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // #3151: поза робота → навигационный слой. Только из НОВОГО кадра:
     // битый кадр не должен освежать старую позу.
     const after = floorOverlay.lastMapFrame();
-    if (after && after !== before) navLayer.setPose(after.robot);
+    if (after && after !== before) {
+      navLayer.setPose(after.robot);
+      if (after.robot) opts.onRobotYaw?.(after.robot.yaw);
+    }
     return ok;
   }
 
@@ -1538,7 +1688,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   }
 
   function ingestPanelFrame(topic: string, jpeg: Uint8Array): boolean {
-    if (topic === MAIN_SCREEN_TOPIC) return mainScreen.ingestJpeg(jpeg);
+    if (topic === MAIN_SCREEN_TOPIC) {
+      // #5785: к кадру цвета — глубина, снятая почти одновременно (штампы в JPEG).
+      depthOverlay.noteColor(jpeg, performance.now());
+      return mainScreen.ingestJpeg(jpeg);
+    }
+    if (topic === DEPTH_OVERLAY_TOPIC) depthOverlay.ingestDepth(jpeg);
     if (topic === CEILING_SCREEN_TOPIC) return ceilingScreen.ingestJpeg(jpeg);
     for (const vp of videoPanels.values()) {
       if (vp.topic === topic) return vp.ingestJpeg(jpeg);
@@ -1580,6 +1735,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     tars1Panel.tick(now);
     mindPanel.tick(now);
     taskDraftPanel.tick(now);
+    facesPanel.tick(now);
+    wing.sync();
+    roomDock?.tick(now);
+    detectionOverlay.tick(now);
+    depthOverlay.tick(now);
     fpsMeter.push(now);
     if (!fpsMeter.shouldUpdate(500, now)) return;
     const v = fpsMeter.value();
@@ -1608,6 +1768,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   function* streamPanels(): Generator<StreamPanelView> {
     for (const panel of [mainScreen, ceilingScreen, ...videoPanels.values()]) {
       yield { topic: panel.topic, widthM: panel.widthM, distanceM: panel.distanceFrom(headPosition) };
+    }
+    // Слой глубины (#5785) — «панель» своего потока: без неё подписка шла бы без max_width и кадр приходил как есть
+    // (#5788). Слой полупрозрачный, поэтому ему хватает половины ширины экрана-стены.
+    if (depthOverlay.enabled()) {
+      yield { topic: DEPTH_OVERLAY_TOPIC, widthM: mainScreen.widthM / 2, distanceM: mainScreen.distanceFrom(headPosition) };
     }
   }
 
@@ -1746,6 +1911,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // оконный запускался заново и весь сеанс рисовал в буфер шлема второй
     // раз, вне кадра XR (issue #5539). Свой десктопный цикл останавливается
     // там же: второй render() в буфер XR не нужен ни от кого (#2144).
+    stopButton.visible = Boolean(opts.onEmergencyStop);
+    setStopAction(stopAction);
+    session.addEventListener("end", () => {
+      for (const button of stopControls) button.visible = false;
+    }, { once: true });
     await handRenderLoopToXr(renderer, session, renderFrame, desktopLoop);
 
     // Контроллеры: добавляем по одному разу (повторный вход в VR не дублирует).
@@ -1758,11 +1928,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       // луч один, общий, и рисует его pointerBeam — по реальному
       // попаданию активной руки (см. interaction/pointer_beam.ts).
       const grip = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.02, 0.02, 0.14, 12),
-        new THREE.MeshBasicMaterial({ color: GRIP_IDLE_COLOR })
+        new THREE.CylinderGeometry(0.009, 0.009, 0.07, 12),
+        new THREE.MeshBasicMaterial({ color: GRIP_IDLE_COLOR, transparent: true, opacity: 0.42, depthWrite: false })
       );
       grip.rotation.x = Math.PI / 2; // цилиндр вдоль -Z (направление ray)
-      grip.position.set(0, 0, -0.07);
+      grip.position.set(0, 0, -0.035);
       root.add(grip);
       scene.add(root);
       controllerGrips[i] = grip;
@@ -1830,6 +2000,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     hoverFrame.dispose();
     environment?.dispose();
     armTexture.dispose();
+    for (const button of stopControls) {
+      button.geometry.dispose();
+      button.material.map?.dispose();
+      button.material.dispose();
+    }
     shell.dispose();
     backdrop?.dispose();
     statusHud.dispose();
@@ -1838,8 +2013,15 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     streamsPanel.dispose();
     voiceIndicator.dispose();
     tars1Panel.dispose();
+    roomDock?.dispose();
+    wing.dispose();
     mindPanel.dispose();
     taskDraftPanel.dispose();
+    observePanel.dispose();
+    facesPanel.dispose();
+    detectionOverlay.dispose();
+    depthOverlay.dispose();
+    frontPersonCard.dispose();
     tars2Panel.dispose();
     renderer.dispose();
   }
@@ -1876,8 +2058,14 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     isConsoleVisible: (key: ConsoleKey) => consoleFolds.isVisible(key),
     setVideoPlaceholder,
     tars1Panel,
+    wing,
     mind: mindPanel,
     taskDraft: taskDraftPanel,
+    observe: observePanel,
+    faces: facesPanel,
+    detections: detectionOverlay,
+    depthOverlay,
+    frontPerson: frontPersonCard,
     tars2Panel,
     renderTtsPicker,
     openTtsPicker,
@@ -1887,6 +2075,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     attachXrSession,
     setControllerActive,
     setArmState,
+    setStopAction,
     statusHud,
     videoTopics,
     ingestPanelFrame,

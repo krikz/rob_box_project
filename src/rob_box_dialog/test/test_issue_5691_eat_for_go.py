@@ -245,9 +245,10 @@ def test_the_heard_phrase_offers_the_trip_and_the_robot_drives_then_asks():
 
 def test_the_same_words_are_still_a_lie_where_nobody_asked_to_drive():
     """Правило не ослабляет проверку: на вопрос «есть в столовой кто-нибудь» слова «Еду на кафедру.» без поездки -
-    по-прежнему ``done_claim``, тула поездки в срезе нет, робот стоит."""
+    по-прежнему ``done_claim``, робот стоит. Тул поездки в срезе есть только предложением (rob_box_project#6159):
+    позови его модель - робот спросил бы «Поехать: …?»."""
     ports = Checked([Answer(parse({"speech": PLAN}), "stub")])
     _drive(ports, "есть в столовой кто-нибудь")
-    assert TRIP not in ports.asked[0][1]
+    assert ports.asked[0][1][-1] == TRIP and "move_direction" not in ports.asked[0][1]
     assert ports.judged == [[kn.VIOLATION_DONE_CLAIM]]
     assert not [row for row in ports.log if row[0] == "go"]

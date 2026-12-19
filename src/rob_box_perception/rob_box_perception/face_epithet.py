@@ -30,7 +30,9 @@ from typing import Any, Callable, Dict, Iterable, Optional
 
 from rob_box_core import persona
 
-from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION
+from rob_box_perception.face_look import LOOK_MIN_GAP_S, LOOK_PROMPT, LOOK_SCHEMA, before_after_jpeg, parse_look
+from rob_box_perception import face_deeds
+from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION, previous_face_snapshot, record_dir
 
 #: ``describer(jpeg, prompt, schema) -> ответ модели`` (строка JSON или dict).
 Describer = Callable[[bytes, str, Dict[str, Any]], Any]
@@ -110,7 +112,20 @@ class FaceEpithetNamer:
             f'epithet_skip_{SKIP_QUALITY}': 0,
             f'epithet_skip_{SKIP_UNCONFIGURED}': 0,
             f'epithet_skip_{SKIP_BUDGET}': 0,
+            # Перемена во внешности (rob_box_project#6101): вызовы, реплики, отказы.
+            'look_calls': 0,
+            'look_remarks': 0,
+            'look_errors': 0,
+            'look_skip_budget': 0,
+            'look_skip_compared': 0,
+            # Дела человека с темы face_deeds.DEED_TOPIC (слово владельца 18.12.2026: кличка по делам).
+            'deed_saved': 0,
+            'deed_dropped': 0,
         }
+        #: Реплики о перемене, готовые к публикации: ``(person_id, name, remark)``; забирает ``FaceRecognizer``.
+        self._remarks: list = []
+        #: С каким снимком «было» (время встречи) запись уже сравнивали: тот же снимок второй раз не сравниваем.
+        self._compared: Dict[str, float] = {}
 
     # ------------------------------------------------------------------
 
@@ -132,14 +147,39 @@ class FaceEpithetNamer:
     def _current(self, person_id: str) -> Optional[str]:
         return self._epithets().get(person_id)
 
+    def _current_reason(self, person_id: str) -> Optional[str]:
+        """Причина последней смены клички записи (``FaceStore.people()['epithet_reason']``)."""
+        return next((p.get('epithet_reason') for p in self._store.people() if p['person_id'] == person_id), None)
+
     def _taken(self, person_id: str) -> list:
         own = {pid: label for pid, label in self._epithets().items() if pid != person_id}
         return persona.taken_union(own.values(), self._foreign_taken())
 
     def _material(self, person_id: str, encounter_count: int, has_snapshot: bool) -> Any:
+        # Дела человека (face_deeds) — факты материала: по ним persona.decide(anneal=True) меняет кличку и поздно.
         return persona.collect_material(
             person_id, self._session_id, has_snapshot=has_snapshot, encounter_count=encounter_count,
+            facts=face_deeds.neutral_deeds(
+                face_deeds.load_deeds(record_dir(self._store, person_id)), epithet=self._current(person_id),
+            ),
         )
+
+    def on_deed(self, payload: Any) -> Optional[str]:
+        """Факт о делах человека с темы ``face_deeds.DEED_TOPIC`` — в файл дел его записи.
+
+        Пишем только в режиме ``workshop`` (как и описание по снимку, ADR-0164 §4.1 «Приватность»). Дела идут в
+        материал следующего описания (``_material``): кличка по делам проходит отжиг и на поздней встрече.
+
+        Returns:
+            Полный id записи, куда легло дело, или ``None`` — причина в строке лога и счётчике ``deed_dropped``.
+        """
+        person_id, note = face_deeds.save_deed(
+            payload, self._epithets(), lambda pid: record_dir(self._store, pid),
+            allowed=self._store.epithet_policy == EPITHET_POLICY_VISION,
+        )
+        self._count('deed_saved' if person_id else 'deed_dropped')
+        self._log('info', f'дело {person_id[:8]}: «{note}»' if person_id else f'дело не записано ({note})')
+        return person_id
 
     def _vision_skip(self, policy: str, quality_ok: bool) -> Optional[str]:
         if policy != EPITHET_POLICY_VISION:
@@ -167,6 +207,10 @@ class FaceEpithetNamer:
                     match.person_id, snapshot=snapshot, landmarks=landmarks,
                     face_px=float(getattr(encounter, 'max_face_px', 0.0)),
                     encounter_count=int(match.encounter_count),
+                )
+                self.on_known_look(
+                    match.person_id, str(getattr(match, 'name', '') or ''), snapshot=snapshot, landmarks=landmarks,
+                    face_px=float(getattr(encounter, 'max_face_px', 0.0)),
                 )
                 return self._current(match.person_id) or getattr(match, 'epithet', None) or ''
             label = self.on_new_face(
@@ -226,7 +270,9 @@ class FaceEpithetNamer:
         """Новая Встреча уже известного лица: один вызов модели, освежить описание (Шифу 05.11).
 
         Зовётся из ``on_encounter`` ровно один раз на Встречу (не на кадр и не на узнавание внутри неё).
-        Кличку меняет только ``persona.decide`` (принятая > прежняя > словарь). Нет облака, режим не
+        Кличку меняет только ``persona.decide`` (принятая > прежняя > словарь) с «отжигом»: на первых встречах
+        кличка ещё может смениться, потом остывает и уступает только лучше обоснованной (дела и слова вместо
+        внешности, ``persona.change_cost``/``anneal_threshold``). Нет облака, режим не
         ``workshop``, снимок негоден или потолок выбран — модель не зовём, причина в счётчике.
 
         Returns:
@@ -243,6 +289,86 @@ class FaceEpithetNamer:
         material = self._material(person_id, encounter_count, has_snapshot=True)
         self._runner(lambda: self._describe(person_id, snapshot, material))
         return True
+
+    def on_known_look(
+        self,
+        person_id: str,
+        name: str,
+        *,
+        snapshot: Optional[bytes],
+        landmarks: Any,
+        face_px: float,
+    ) -> bool:
+        """Встреча знакомого по имени: сравнить прошлый снимок лица (не моложе ``LOOK_MIN_GAP_S``) с нынешним
+        (rob_box_project#6101). Вызов модели — в фоне, один на встречу; режим, снимок, потолок — как у клички.
+
+        Returns:
+            ``True`` — вызов модели запрошен.
+        """
+        if not name or self._describer is None or self._store.epithet_policy != EPITHET_POLICY_VISION:
+            return False
+        if not snapshot_quality_ok(snapshot, landmarks, face_px, self._min_face_px):
+            return False
+        before = previous_face_snapshot(self._store, person_id, self._clock() - LOOK_MIN_GAP_S)
+        if before is None:
+            self._log('info', f'наряд {person_id[:8]}: снимка давностью от {LOOK_MIN_GAP_S / 3600:.0f} ч нет — '
+                              'не сравниваю')
+            return False
+        if not self._claim_baseline(person_id, before[0]):
+            self._count('look_skip_compared')
+            return False
+        if not self._budget.try_acquire(self._clock()):
+            self._release_baseline(person_id, before[0])
+            self._count('look_skip_budget')
+            return False
+        self._runner(lambda: self._look(person_id, name, before, snapshot))
+        return True
+
+    def _claim_baseline(self, person_id: str, baseline_ts: float) -> bool:
+        """Снимок «было» этой записи ещё не сравнивали — занять его (стенд HIL 17–18.12.2026: «было» — последняя
+        встреча старше 6 ч, весь день одна и та же, и каждая встреча звала модель заново: «Без шапки…» у Денчика 7 раз,
+        «Новая причёска» у Максима 9 раз за полтора дня). Новый снимок «было» появится через 6 ч — сравним снова."""
+        with self._lock:
+            if self._compared.get(person_id) == baseline_ts:
+                return False
+            self._compared[person_id] = baseline_ts
+            return True
+
+    def _release_baseline(self, person_id: str, baseline_ts: float) -> None:
+        """Сравнение не состоялось (потолок, ошибка сети или модели) — снимок «было» сравним на следующей встрече."""
+        with self._lock:
+            if self._compared.get(person_id) == baseline_ts:
+                del self._compared[person_id]
+
+    def _look(self, person_id: str, name: str, before: Any, now_jpeg: bytes) -> None:
+        """Фон: «было | сейчас» → vision-LLM → проверка → реплика в очередь. ``before`` - ``(время встречи, JPEG)``.
+        Ошибка — без реплики, строка в лог, снимок «было» освобождается для следующей встречи."""
+        image = before_after_jpeg(before[1], now_jpeg)
+        if image is None:
+            self._log('warn', f'наряд {person_id[:8]}: картинку «было | сейчас» собрать не вышло')
+            return
+        self._count('look_calls')
+        try:
+            raw = self._describer(image, LOOK_PROMPT, LOOK_SCHEMA)
+        except Exception as exc:  # noqa: BLE001 — сеть/деньги/таймаут: без реплики
+            self._release_baseline(person_id, before[0])
+            self._count('look_errors')
+            self._log('warn', f'наряд {person_id[:8]}: vision-LLM не ответила ({exc!r})')
+            return
+        remark = parse_look(raw)
+        if remark is None:
+            self._log('info', f'наряд {person_id[:8]}: перемены нет или реплика отклонена ({str(raw)[:120]!r})')
+            return
+        with self._lock:
+            self._remarks.append((person_id, name, remark))
+        self._count('look_remarks')
+        self._log('info', f'наряд {person_id[:8]} ({name}): «{remark}»')
+
+    def drain_remarks(self) -> list:
+        """Забрать готовые реплики о перемене (``(person_id, name, remark)``) — для публикации маркера."""
+        with self._lock:
+            ready, self._remarks = self._remarks, []
+        return ready
 
     def _describe(self, person_id: str, snapshot: bytes, material: Any) -> None:
         """Фон: vision-LLM по снимку → проверка → решение → запись. Ошибка — прежняя кличка остаётся."""
@@ -261,7 +387,12 @@ class FaceEpithetNamer:
         verdict = persona.check_proposal(
             raw, material, taken=self._taken(person_id), now=self._clock(),
         )
-        decision = persona.decide(material, verdict, current=current, taken=self._taken(person_id))
+        # Кличка «запекается» отжигом (слово владельца 18.12.2026): порог смены остывает со встречами,
+        # поздно сменить её может только лучше обоснованная кличка (persona.change_cost / anneal_threshold).
+        decision = persona.decide(
+            material, verdict, current=current, taken=self._taken(person_id),
+            anneal=True, current_reason=self._current_reason(person_id),
+        )
         self._count('epithet_vision_accepted' if verdict.epithet else 'epithet_vision_rejected')
         description = decision.description.to_meta() if decision.description else None
         if self._store.set_epithet(person_id, decision.epithet, decision.reason,
@@ -285,6 +416,10 @@ class _NoNamer:
 
     def on_encounter(self, match: Any, encounter: Any, snapshot: Optional[bytes]) -> str:
         return getattr(match, 'epithet', None) or ''
+
+    def on_deed(self, payload: Any) -> Optional[str]:
+        """Кличек нет — и дела для них не копим."""
+        return None
 
     def stats(self) -> Dict[str, int]:
         return {}

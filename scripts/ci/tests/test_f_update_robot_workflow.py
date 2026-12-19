@@ -168,3 +168,43 @@ def test_every_third_party_import_of_the_agent_is_installed_by_the_status_job():
         for line in pip_lines:
             assert PIP_NAMES[module] in line.split(), f"{module}: пакет {PIP_NAMES[module]} не ставится: {line.strip()}"
         assert module in ensure.split("2>/dev/null")[0], f"{module}: не проверяется перед установкой"
+
+
+# --- частичный клон не попадает в общий рабочий каталог self-hosted раннера
+
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+
+
+def _runs_on_self_hosted(job: dict) -> bool:
+    runs_on = job.get("runs-on", "")
+    labels = runs_on if isinstance(runs_on, list) else [runs_on]
+    return any("self-hosted" in str(label) for label in labels)
+
+
+def test_status_checkout_has_its_own_directory():
+    """sparse-checkout = частичный клон (filter blob:none): в общем каталоге раннера он оставался для следующих сборок."""
+    steps = _wf()["jobs"]["status"]["steps"]
+    checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+    path = checkout["with"].get("path", "")
+    assert path not in ("", ".", "./"), "checkout агента — в свой каталог"
+    assert checkout["with"]["sparse-checkout"] == "host/chuangong"
+    workdirs = [step["working-directory"] for step in steps if "working-directory" in step]
+    assert workdirs and all(workdir == f"{path}/host/chuangong" for workdir in workdirs), workdirs
+
+
+def test_no_self_hosted_job_makes_a_partial_clone_in_the_shared_workspace():
+    """19.12.2026: раннеры 1–7 жили в частичном клоне, git докачивал блобы посреди rebase (прогон 50447153056)."""
+    offenders = []
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        data = yaml.safe_load(workflow.read_text(encoding="utf-8")) or {}
+        for job_name, job in (data.get("jobs") or {}).items():
+            if not isinstance(job, dict) or not _runs_on_self_hosted(job):
+                continue
+            for step in job.get("steps") or []:
+                if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    continue
+                options = step.get("with") or {}
+                partial = options.get("sparse-checkout") or options.get("filter")
+                if partial and str(options.get("path", "")).strip() in ("", ".", "./"):
+                    offenders.append(f"{workflow.name}:{job_name}")
+    assert not offenders, offenders

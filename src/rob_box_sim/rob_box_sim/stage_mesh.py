@@ -12,6 +12,12 @@ import math
 import shutil
 from pathlib import Path
 
+from rob_box_sim import stage_plumber
+
+PLUMBER = 42
+#: Портреты гостей сценария «гид» (recess.GUESTS): лица из faces.png, которых нет у жителей этажа.
+GUEST_PORTRAITS = (43, 44)
+
 
 def _normal(rings, row, i):
     """Единичная нормаль по касательным поверхности. Ogre2 импортирует UV вместе с нормалями."""
@@ -131,6 +137,9 @@ _OTHERS = {
     33: (388, 877, 1.58, 1.63, 1.1, 0.86, 6),
     35: (641, 879, 1.45, 1.58, 1.02, 1.13, 5),
     40: (1154, 880, 1.41, 1.59, 0.97, 1.05, -11),
+    # Гости сценария «гид» (recess.GUESTS): свободные ячейки faces.png - на этаже этих лиц нет.
+    43: (384, 364, 1.58, 1.55, 1.0, 0.95, 4),
+    44: (898, 868, 1.62, 1.62, 1.15, 1.05, -3),
 }
 # Крупная сетка для деталей оправ, век и усов в details.png.
 _DETAILS = {
@@ -141,7 +150,12 @@ _DETAILS = {
     5: (1286, 207, 2.81, 3.31, 0.94, 1.0, 6),
     9: (269, 711, 3.20, 3.40, 0.95, 1.03, -6),
 }
-_PROFILES = {**_HOSTS, **_OTHERS, **_DETAILS}
+_PROFILES = {**_HOSTS, **_OTHERS, **_DETAILS, PLUMBER: (462, 390, 5.86, 6.27, 1.09, 1.20, 0)}
+
+
+def crown(portrait: int) -> float:
+    """От линии глаз до макушки, включая кепку. Рост и коллизия не меняются."""
+    return 0.145 if portrait == PLUMBER else 0.123
 
 
 def glance(portrait: int) -> float:
@@ -150,7 +164,10 @@ def glance(portrait: int) -> float:
 
 class _Portrait(_Mesh):
     def __init__(self, portrait):
-        if portrait in _HOSTS:
+        if portrait == PLUMBER:
+            super().__init__("plumber", 1536, 1024)
+            row_height = 1024
+        elif portrait in _HOSTS:
             super().__init__("hosts", 1774, 887)
             row_height = 295
         elif portrait in _DETAILS:
@@ -229,7 +246,7 @@ def _head(portrait: int) -> _Mesh:
     mesh = _Portrait(portrait)
     for back in (False, True):
         mesh.strip([_face_ring(section, mesh, back) for section in _SKULL])
-    if portrait in (1, 3, 5, 7, 9, 11, 16, 18, 20, 23, 26, 28, 30, 32, 34, 35):
+    if portrait in (1, 3, 5, 7, 9, 11, 16, 18, 20, 23, 26, 28, 30, 32, 34, 35, 43):
         _hair(mesh, (142, 104, 173)[portrait % 3])
     # Шея и уши берут тон кожи со скулы того же портрета.
     for sign in (-1, 1):
@@ -281,7 +298,7 @@ _OUTFITS = (
     (1235, 1238, 78, 220, 241),
     (1422, 1426, 101, 205, 205),
 )
-OUTFIT_NAMES = ("suit", "cardigan", "overshirt", "sweater", "lab_coat", "blazer", "plaid", "blouse")
+OUTFIT_NAMES = ("suit", "cardigan", "overshirt", "sweater", "lab_coat", "blazer", "plaid", "blouse", "plumber")
 
 
 def _garment(mesh, outfit, sections, tilt=0.0):
@@ -343,7 +360,7 @@ def _torso(mesh, outfit, drop):
     )
 
 
-def _leg(mesh, outfit, sign, sits):
+def _leg(mesh, outfit, sign, sits, thigh=None):
     # Бедро в положении сидя идёт от колена к тазу. Стопы остаются на полу.
     x = 349 if sits else -12
     y = 93 * sign
@@ -382,6 +399,10 @@ def _leg(mesh, outfit, sign, sits):
             math.pi / 2,
         )
     else:
+        if thigh is not None:
+            _garment(mesh, outfit, shin + [(x, y, 526, 45, 50, u, 344, 10)])
+            shin = [(x, y, 458, 52, 50, u, 355, 10), shin[-1]]
+            mesh = thigh
         _garment(
             mesh,
             outfit,
@@ -401,7 +422,7 @@ def _wrist(sign, seated):
     return 54 + 18 * sign, 214, 857, 0.19
 
 
-def _arm(mesh, outfit, sign, drop):
+def _arm(mesh, outfit, sign, drop, forearm=None):
     _, _, collar, _, _ = _OUTFITS[outfit]
     shoulder = 179 if outfit % 2 == 0 else 158
     elbow = shoulder + 26
@@ -421,7 +442,7 @@ def _arm(mesh, outfit, sign, drop):
     )
     wrist_x, wrist_y, wrist_z, tilt = _wrist(sign, drop)
     _garment(
-        mesh,
+        forearm if forearm is not None else mesh,
         outfit,
         [
             (wrist_x, sign * wrist_y, wrist_z, 40, 35, uv, cuff - 3, 6),
@@ -490,6 +511,10 @@ def _hand(mesh, sign, seated):
 
 
 def _body(outfit: int, sits: bool, drop: float) -> _Mesh:
+    if OUTFIT_NAMES[outfit] == "plumber":
+        mesh = _Mesh("plumber", 1536, 1024)
+        stage_plumber.uniform(mesh)
+        return mesh
     mesh = _Mesh("clothes", 1536, 1024)
     _torso(mesh, outfit, drop)
     for sign in (-1, 1):
@@ -509,7 +534,10 @@ def hands_name(portrait: int, sits: bool) -> str:
 def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
     """Рядом с выходным SDF оставляем самодостаточную папку OBJ + MTL + PNG."""
     folder.mkdir(parents=True, exist_ok=True)
-    for texture in ("faces", "clothes", "hosts", "details"):
+    textures = ["faces", "clothes", "hosts", "details"]
+    if any(f.portrait == PLUMBER or OUTFIT_NAMES[f.look] == "plumber" for f in figures):
+        textures.append("plumber")
+    for texture in textures:
         source = world.parent / "people" / f"{texture}.png"
         target = folder / source.name
         if source.resolve() != target.resolve():
@@ -521,8 +549,29 @@ def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
     for portrait, sits in sorted({(f.portrait, f.sits) for f in figures}):
         hands = _Portrait(portrait)
         for sign in (-1, 1):
-            _hand(hands, sign, sits)
+            if portrait == PLUMBER and sign == 1:
+                stage_plumber.grip(hands)
+            else:
+                _hand(hands, sign, sits)
         hands.save(folder / f"{hands_name(portrait, sits)}.obj")
     for outfit, sits in sorted({(f.look, f.sits) for f in figures}):
         drop_mm = round(seat_drop * 1000) if sits else 0
         _body(outfit, sits, drop_mm).save(folder / f"{body_name(outfit, sits)}.obj")
+
+
+def walking_parts(folder: Path, figure):
+    """Отдельные OBJ с общей системой координат. Плечо, таз и колено вращает Recess."""
+
+    def clothes():
+        return _Mesh("clothes", 1536, 1024)
+
+    torso = clothes()
+    _torso(torso, figure.look, 0)
+    torso.save(folder / f"{figure.name}_torso.obj")
+    for side, sign in (("l", 1), ("r", -1)):
+        arm, hand, shin, thigh = clothes(), _Portrait(figure.portrait), clothes(), clothes()
+        _arm(arm, figure.look, sign, 0)
+        _hand(hand, sign, False)
+        _leg(shin, figure.look, sign, False, thigh)
+        for part, mesh in (("arm", arm), ("hand", hand), ("shin", shin), ("thigh", thigh)):
+            mesh.save(folder / f"{figure.name}_{part}_{side}.obj")

@@ -83,14 +83,54 @@ def _trips(steps: Sequence[Step]) -> int:
 
 def step_label(call: "ToolCall") -> str:
     """Чем шаг назвать человеку: первое непустое строковое значение аргументов не из перечня схемы тула (имя точки,
-    слова запроса музыки; ``intent=track`` и ``action=louder`` - коды, не слова) и не длиннее
-    ``CHAIN_LABEL_MAX_CHARS`` (текст озвучки целиком - не имя). Нет такого - ``""``: шаг назовёт слово класса."""
+    слова запроса музыки; ``intent=track`` и ``action=louder`` - коды, не слова), не код по имени аргумента
+    (``id``, ``speaker_id`` - ``CHAIN_LABEL_CODE_SUFFIX``) и не длиннее ``CHAIN_LABEL_MAX_CHARS`` (текст озвучки
+    целиком - не имя). Нет такого - ``""``: шаг назовёт слово тула или класса."""
     props = get_tool(call.tool).parameters.get("properties", {})
     for name, value in call.args.items():
         text = value.strip() if isinstance(value, str) else ""
-        if text and "enum" not in props.get(name, {}) and len(text) <= kn.CHAIN_LABEL_MAX_CHARS:
+        if text and _wordy(name, props.get(name, {})) and len(text) <= kn.CHAIN_LABEL_MAX_CHARS:
             return text
     return ""
+
+
+def turns_in_place(call: "ToolCall") -> bool:
+    """Шаг поворачивает робота на месте: разворот к людям рядом (``knowledge.FACE_GROUP_TOOL``) или ``move_direction``
+    налево/направо (``knowledge.TURN_DIRECTIONS``); вперёд и назад - езда."""
+    if call.tool == kn.FACE_GROUP_TOOL:
+        return True
+    return call.tool == kn.MOVE_DIRECTION_TOOL and call.args.get("direction") in kn.TURN_DIRECTIONS
+
+
+def _named(steps: Sequence[Step], chain_steps: Sequence[Step]) -> List[Step]:
+    """Шаги ``steps``, что фраза вереницы называет: в веренице с поездками поворот на месте (:func:`turns_in_place`) -
+    часть приезда («на точке развернись к гостям», правило ``tour``), а не свой шаг: «Еду: столовая, аудитория 101,
+    холл.», а не «… Делаю: поездка.» (стенд 19.12.2026 06:02Z). Без поездок поворот - сам шаг, его называют
+    (поворот и сам шаг вереницы с поручением, ``knowledge.CHAIN_TRIP_TOOLS``, - поездкой здесь он не считается)."""
+    if not any(step.call.tool in kn.CHAIN_TRIP_TOOLS and not turns_in_place(step.call) for step in chain_steps):
+        return list(steps)
+    return [step for step in steps if not turns_in_place(step.call)]
+
+
+def describe(chain: Chain) -> List[str]:
+    """Шаги вереницы для строки лога: тул, имя шага (:func:`step_label`) и начало слов на остановке - поручения по
+    приезде (``+пометка«…»``) или реплики (``+реплика«…»``), до ``knowledge.CHAIN_LOG_WORDS_CHARS`` знаков."""
+    rows = []
+    for step in chain.steps:
+        label = step_label(step.call)
+        row = f"{step.call.tool}({label})" if label else step.call.tool
+        if step.call.then:
+            row += f"+пометка«{step.call.then[:kn.CHAIN_LOG_WORDS_CHARS]}»"
+        elif step.call.say:
+            row += f"+реплика«{step.call.say[:kn.CHAIN_LOG_WORDS_CHARS]}»"
+        rows.append(row)
+    return rows
+
+
+def _wordy(name: str, prop: Mapping[str, Any]) -> bool:
+    """Аргумент несёт слова, а не код: не перечень схемы и не ``id``/``*_id`` (``CHAIN_LABEL_CODE_SUFFIX``)."""
+    return ("enum" not in prop and name not in kn.CHAIN_LABEL_CODE_ARGS
+            and not f"_{name}".endswith(kn.CHAIN_LABEL_CODE_SUFFIX))
 
 
 def expected_s(cls: str, call: "ToolCall") -> float:
@@ -251,7 +291,8 @@ def plan_claims(speech: Optional[str]) -> Tuple[str, ...]:
 
 
 def _item(step: Step) -> str:
-    return step_label(step.call) or kn.CHAIN_CLASS_NOUNS[step.cls]
+    noun = kn.CHAIN_TURN_NOUN if turns_in_place(step.call) else kn.CHAIN_CLASS_NOUNS[step.cls]
+    return step_label(step.call) or kn.CHAIN_TOOL_NOUNS.get(step.call.tool) or noun
 
 
 def _grouped(steps: Sequence[Step], key: str) -> List[str]:
@@ -264,8 +305,9 @@ def _grouped(steps: Sequence[Step], key: str) -> List[str]:
 
 
 def code_plan(chain: Chain) -> str:
-    """Фраза плана кода из действий - запасная при плане модели (ADR-0165 §3): о будущем, без слов о сделанном."""
-    return " ".join(_grouped(chain.steps, "plan"))
+    """Фраза плана кода из действий - запасная при плане модели (ADR-0165 §3): о будущем, без слов о сделанном.
+    Поворот на месте у поездки фраза не называет (:func:`_named`)."""
+    return " ".join(_grouped(_named(chain.steps, chain.steps), "plan"))
 
 
 def plan(chain: Chain, speech: Optional[str]) -> Tuple[str, str]:
@@ -311,9 +353,11 @@ def _reason(outcome: StepOutcome) -> str:
 
 def _told(outcomes: Sequence[StepOutcome], stopped: bool) -> List[str]:
     """Что итог говорит о шагах: сделанные (кроме сказавших свою реплику остановки, ``StepOutcome.said``), не
-    сделанные и причины их владельцев (кроме шага, что шёл при стопе: ``StepOutcome.cut``), не начатые."""
-    done = [o.step for o in outcomes if o.status == _DONE and not o.said]
-    skipped = [o.step for o in outcomes if o.status == kn.CHAIN_STEP_SKIPPED]
+    сделанные и причины их владельцев (кроме шага, что шёл при стопе: ``StepOutcome.cut``), не начатые. Сделанный и не
+    начатый поворот на месте у поездок - часть приезда (:func:`_named`); не сделанный поворот итог называет."""
+    steps = [o.step for o in outcomes]
+    done = _named([o.step for o in outcomes if o.status == _DONE and not o.said], steps)
+    skipped = _named([o.step for o in outcomes if o.status == kn.CHAIN_STEP_SKIPPED], steps)
     missed = [o for o in outcomes if o.status not in (_DONE, _PENDING, kn.CHAIN_STEP_SKIPPED)]
     told = _grouped(done, "did")
     told += _grouped([o.step for o in missed], "missed")
@@ -346,6 +390,7 @@ __all__ = [
     "StepOutcome",
     "chain_of",
     "code_plan",
+    "describe",
     "expected_s",
     "mixed",
     "over_limit",
@@ -361,4 +406,5 @@ __all__ = [
     "task_limits",
     "task_of",
     "term_s",
+    "turns_in_place",
 ]

@@ -249,6 +249,10 @@ export function createWaypointMarks(): WaypointMarksHandle {
     let stemQuads = 0;
     current.forEach((label, index) => {
       const cell = cells[index];
+      // Оставляем свободной линию взгляда в центральной камере. На плане все точки остаются.
+      if (label.z < 0 && Math.abs(label.x) < -label.z * 0.64 && label.elevation > -3 * Math.PI / 180) {
+        label.visible = false;
+      }
       if (!label.visible || !cell) return;
       const halfW = label.width / 2;
       const halfH = label.height / 2;

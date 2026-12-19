@@ -4,6 +4,17 @@ project(rob_box_sim)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 
+find_package(ignition-gazebo6 REQUIRED)
+# Guests take operator commands over Gazebo transport (recess.cpp, kGuestTopic).
+find_package(ignition-transport11 REQUIRED)
+find_package(ignition-msgs8 REQUIRED)
+add_library(rob_box_recess SHARED src/recess.cpp)
+target_compile_features(rob_box_recess PRIVATE cxx_std_17)
+target_link_libraries(rob_box_recess PRIVATE ignition-gazebo6::core ignition-transport11::core ignition-msgs8::core)
+install(TARGETS rob_box_recess LIBRARY DESTINATION lib)
+# Let the Gazebo server find the library after sourcing the workspace.
+ament_environment_hooks("${CMAKE_CURRENT_SOURCE_DIR}/recess.dsv.in")
+
 # Модули без ROS (миры, геометрия) — python-пакет rob_box_sim.
 ament_python_install_package(${PROJECT_NAME})
 

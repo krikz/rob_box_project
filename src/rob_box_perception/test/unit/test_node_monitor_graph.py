@@ -111,6 +111,47 @@ def test_node_that_left_the_graph_is_failed_and_comes_back(no_processes):
     assert '/rtabmap/rtabmap' in monitor.get_active_nodes()
 
 
+def test_hil_substitutes_keep_camera_and_lidar_alive(no_processes):
+    """Стенд HIL: драйверы остановлены, кадры даёт декодер сима, скан - мост Gazebo - не «упавшие ноды»."""
+    monitor = _monitor(_GRAPH)
+    monitor.check_nodes()
+
+    hil_graph = [pair for pair in _GRAPH if pair[0] not in ('camera', 'lslidar_driver_node')]
+    monitor.node.get_node_names_and_namespaces.return_value = hil_graph + [
+        ('hil_camera_decoder', '/'),
+        ('ros_gz_bridge', '/'),
+    ]
+    monitor.check_nodes()
+
+    summary = monitor.get_status_summary()
+    assert summary['failed_list'] == [] and summary['missing_list'] == []
+    assert summary['active'] == summary['total'] == 8
+
+
+def test_a_stopped_driver_without_its_substitute_is_still_failed(no_processes):
+    monitor = _monitor(_GRAPH)
+    monitor.check_nodes()
+
+    monitor.node.get_node_names_and_namespaces.return_value = [
+        pair for pair in _GRAPH if pair[0] != 'lslidar_driver_node'
+    ] + [('hil_camera_decoder', '/')]
+    monitor.check_nodes()
+
+    assert monitor.get_failed_nodes() == ['/lslidar_driver_node'], 'декодер камеры лидар не заменяет'
+
+
+def test_substitutes_can_be_turned_off(no_processes):
+    node = MagicMock()
+    node.get_node_names_and_namespaces.return_value = [
+        pair for pair in _GRAPH if pair[0] != 'camera'
+    ] + [('hil_camera_decoder', '/')]
+    monitor = node_monitor.NodeAvailabilityMonitor(node, substitutes={})
+
+    monitor.check_nodes()
+
+    assert monitor.get_missing_nodes() == ['/camera/camera']
+
+
 def test_graph_error_keeps_previous_statuses(no_processes):
     monitor = _monitor(_GRAPH)
     monitor.check_nodes()

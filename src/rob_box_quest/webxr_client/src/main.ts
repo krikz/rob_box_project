@@ -13,26 +13,32 @@
 // Debug-панелей (lil-gui) больше нет — вход только через PIN-форму.
 
 import type * as THREE from "three";
-import { Connection, type ConnectionOptions } from "./wire/connection";
-import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
+import { Connection, PARKED_INFO, type ConnectionOptions } from "./wire/connection";
+import { mayDrive, type DeskInput } from "./desk/controls";
+import { createCaptainBridge, MAIN_SCREEN_TOPIC, type CaptainBridgeOptions, type BridgeUploadStats } from "./scene/captain_bridge";
 import { surroundingsFromSearch } from "./scene/bridge_backdrop";
 import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
 import { slowWindowLine } from "./diag/upload_sources";
+import { watchLongTasks } from "./diag/long_tasks";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
   type SubscriptionStorage
 } from "./state/subscription_manager";
 import { parseRobotStatus, type RobotStatus } from "./scene/status_hud";
-import { serviceMissing } from "./scene/status_cells";
+import { serviceMissing, steadyShown } from "./scene/status_cells";
 import { createAlertToast, alertText } from "./scene/alert_toast";
 import { TeleopFSM } from "./input/teleop_fsm";
+import { EmergencyLock, type StopAction } from "./state/emergency_lock";
 import { createDesktopTeleop } from "./input/desktop_teleop";
 import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
 import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
+import { AUTOPILOT_NOTE, AUTOPILOT_TOAST, autopilotGoalLive, autopilotHandover } from "./input/nav_autopilot";
+import { GoalFloorGate, goalCanceled, goalRefusal } from "./input/goal_floor";
+import type { NavCancelCmd, NavGoalCmd } from "./wire/protocol_generated";
 import { DEFAULT_BINDINGS } from "./input/teleop_config";
 import { createVoiceCapture } from "./input/voice_capture";
 import { createXrBootstrap, type XrBootstrap } from "./xr_bootstrap";
@@ -78,7 +84,23 @@ import {
 } from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
+import { startsRobotMove } from "./state/wing_return";
+import { parseNavActivity } from "./state/nav_activity";
 import { parseTaskDraft } from "./state/task_draft";
+import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
+import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
+import { FrontPersonModel } from "./state/front_person";
+import { HIL_RTF_STEP, hilActive, hilText, parseHilState, type HilState } from "./state/hil";
+import {
+  addObserveResult,
+  parseObserveMosaic,
+  parseObserveResult,
+  parseObserveSnapshot,
+  type ObserveResult
+} from "./state/observe";
+import { DEPTH_OVERLAY_STORAGE_KEY, parseDepthOverlaySettings } from "./state/depth_pairing";
+import { DEPTH_OVERLAY_TOPIC } from "./scene/depth_overlay";
+import { parseDetections } from "./state/detections";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
 /**
@@ -105,6 +127,9 @@ import {
   type FloorLabel,
   type SupervisorState
 } from "./state/supervisor_state";
+import { createBridgeMusic } from "./ui/bridge_music";
+import { mountMusicMenu } from "./ui/music_menu";
+import type { RoomControls } from "./scene/room_dock";
 import { createPreviewAudioSink, type PreviewAudioSink } from "./ui/preview_audio_sink";
 import { createOperatorAudioSink, type OperatorAudioSink } from "./ui/operator_audio_sink";
 import {
@@ -113,7 +138,15 @@ import {
 } from "./ui/accept_tone";
 import { createTarsActivityTracker } from "./state/tars_activity";
 import { createLinkStatus } from "./state/link_status";
-import { ViewerPresence, type XrVisibility } from "./state/viewer_presence";
+import {
+  FlatActivity,
+  OPERATOR_INPUT_EVENTS,
+  ViewerPresence,
+  standbyNote,
+  type PresenceSignals,
+  type XrVisibility
+} from "./state/viewer_presence";
+import { StandbyParking } from "./state/standby_parking";
 import {
   initialVoiceStyle,
   llmStageHint,
@@ -127,7 +160,7 @@ import {
 import { createLoopGuard } from "./diag/loop_guard";
 import { createClientJournal } from "./diag/client_journal";
 import { isPageStale, readPageBuild } from "./diag/page_build";
-import { StaleReloader, type ReloadDeps } from "./state/stale_reload";
+import { StaleReloader, type ParkedSignals, type ReloadDeps } from "./state/stale_reload";
 import {
   parseTarsStateEvent,
   tarsIdleNote,
@@ -184,6 +217,7 @@ function browserStorage(): SubscriptionStorage | null {
 }
 
 interface BootstrapOptions {
+  desk?: typeof import("./desk").createDesk;
   url?: string;
   pin: string;
   canvas: HTMLCanvasElement;
@@ -201,6 +235,7 @@ interface BootstrapOptions {
    * сюда мок-робота. В проде не задаётся: Connection берёт globalThis.WebSocket.
    */
   WebSocketCtor?: ConnectionOptions["WebSocketCtor"];
+  simRooms?: { index(): 0 | 1; switchTo(index: 0 | 1): void };
   /**
    * Имя сборки страницы (#5721). Не задано — берётся из документа (`<meta name="rob-box-build">`, его ставит
    * vite). Симулятор подставляет своё, чтобы показать ячейку «СБОРКА старая» без второй сборки клиента.
@@ -282,14 +317,26 @@ export function bootstrap(opts: BootstrapOptions): {
   // чтобы loading-screen сразу перекрыл экран пока грузятся CC0 GLB.
   const loading = createLoadingScreen(opts.body, "Loading environment…");
   const errorOverlay: ErrorOverlay = createErrorOverlay(opts.body);
-  const help: HelpOverlay = createHelpOverlay(opts.body);
+  const help: HelpOverlay = createHelpOverlay(opts.body, opts.desk ? [
+    { key: "Пульт", description: "Возьмите руль и удерживайте кнопку направления." },
+    { key: "Space + стрелки", description: "Движение с клавиатуры" },
+    { key: "E", description: "Аварийный стоп. Возврат только по кнопке «Снять стоп»." },
+    { key: "K / G", description: "План / выбор цели с подтверждением" },
+    { key: "Shift + G", description: "Отменить навигацию" },
+    { key: "V / P / U", description: "Голоса / потоки / голова и графики" },
+    { key: "R", description: "Вернуться к камере и ТАРС" },
+    { key: "H / Esc", description: "Справка / закрыть" }
+  ] : undefined);
   // AV-28 §P7: defaults UI = voice_presets.yaml default_preset / default_language.
   const voiceDefaults: ClientModeDefaults = {
     preset: DEFAULT_VOICE_PRESET,
     language: DEFAULT_VOICE_LANGUAGE
   };
   const modeManager: ClientModeManager = createModeManager(undefined, voiceDefaults);
-  const watchdog: DisconnectWatchdog = createDisconnectWatchdog(errorOverlay);
+  const watchdog: DisconnectWatchdog = createDisconnectWatchdog(errorOverlay, {
+    headline: "Связь потеряна",
+    detailTemplate: "Нет ответа уже {seconds} с"
+  });
   // AV-17: короткие уведомления о supervisor-событиях (потерял руль,
   // floor занят другим клиентом). Создаём сразу, чтобы не пропустить
   // первый STATE_UPDATE в гонке с инициализацией UI.
@@ -439,7 +486,10 @@ export function bootstrap(opts: BootstrapOptions): {
 
   // HUD: подключаем help-toggle кнопку (если есть) к help overlay.
   if (opts.helpToggle) {
-    opts.helpToggle.addEventListener("click", () => help.toggle());
+    opts.helpToggle.addEventListener("click", () => {
+      opts.helpToggle?.blur();
+      help.toggle();
+    });
   }
   // Mode-manager → voice/teleop состояние. Сейчас в HUD напрямую не
   // показываем (Phase 2.3 не делал voice picker UI — голос управляется
@@ -461,7 +511,48 @@ export function bootstrap(opts: BootstrapOptions): {
     streamWidthsWaiting.set(topic, maxWidth);
   };
 
-  const bridge = createCaptainBridge({
+  let switchingRoom = false;
+  const music = opts.desk ? null : createBridgeMusic();
+  const rooms: RoomControls = {
+    room: () => opts.simRooms?.index() ?? null,
+    switchRoom(index) {
+      if (!opts.simRooms || disconnected || index === opts.simRooms.index()) return;
+      resetDesktop();
+      releaseFloorAndDisarm();
+      applyVoicePtt(false, false);
+      operatorAudioSink.stop();
+      music?.cue.reset();
+      bridge.wallPlan.setOpen(false);
+      bridge.taskDraft.dismiss();
+      bridge.tars2Panel.clear();
+      if ("resetRoom" in bridge) {
+        stopDeskMic();
+        tarsStatus = {};
+        tarsLastReplyAtMs = null;
+        aloneMode = personalityAlone = ALONE_OFF;
+        ttsState = INITIAL_TTS_PICKER_STATE;
+        bridge.resetRoom();
+      } else bridge.wing.open("mind");
+      frontPerson.reset();
+      resetObserve();
+      applyHil(null);
+      linkStatus.reset();
+      switchingRoom = true;
+      opts.simRooms.switchTo(index);
+    },
+    music: () => music?.status() ?? "",
+    toggleMusic() {
+      void music?.toggle().catch(() => {
+        toast.show("Не удалось включить музыку", { level: "warn", autoHideMs: 3000 });
+      });
+    }
+  };
+  const musicMenu = music && mountMusicMenu(opts.statusEl.parentElement ?? opts.body, music, rooms);
+  const makeBridge = (config: CaptainBridgeOptions) =>
+    opts.desk ? opts.desk(config, deskInput()) : createCaptainBridge(config);
+  const bridge = makeBridge({
+    rooms,
+    onRobotYaw: music ? yaw => music.cue.sample(yaw, performance.now()) : undefined,
     canvas: opts.canvas,
     enableXr: true,
     onStreamWidth: (topic, maxWidth) => applyStreamWidth(topic, maxWidth),
@@ -483,9 +574,11 @@ export function bootstrap(opts: BootstrapOptions): {
     // здесь остаётся то, что требует сокета и стора.
     onTtsPickerAction: (action) => handleTtsPickerAction(action),
     // #3151: nav_goal / nav_cancel из навигационного слоя (жест лучом по
-    // полу, кнопка отмены, Shift+G). sendCmd объявлен ниже — вызов только
-    // по действию оператора, к тому времени bootstrap уже прошёл.
-    onNavCommand: (cmd) => sendCmd(cmd),
+    // полу, план этажа, кнопка отмены, Shift+G). submitNavCommand объявлен ниже — вызов только
+    // по действию оператора, к тому времени bootstrap уже прошёл. Цель при свободном руле ждёт его выдачи (#5766).
+    onNavCommand: (cmd) => submitNavCommand(cmd),
+    onEmergencyStop: () => emergencyStop("ui_button"),
+    onStopAction: pressStopAction,
     onNavNotify: (text, level) => toast.show(text, { level, autoHideMs: 4000 }),
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
@@ -548,17 +641,149 @@ export function bootstrap(opts: BootstrapOptions): {
   // (см. XR-цикл ниже). Панели наводятся, выбираются и перетаскиваются.
   // lockOnClick: клик захватывает мышь для ходьбы (#3149), дальше луч из
   // центра экрана под прицелом.
-  const desktopPointer = createDesktopPointer({
+  const desktopPointer = opts.desk ? null : createDesktopPointer({
     canvas: opts.canvas,
     camera: bridge.camera,
     lockOnClick: true
   });
 
   const fsm = new TeleopFSM();
-  const desktopTeleop = createDesktopTeleop({ fsm });
   const xr: XrBootstrap = createXrBootstrap();
+  let operatorStop = new EmergencyLock();
+  // Цель с плана или жестом при свободном руле (#5766): заявка на руль, цель уходит после выдачи (input/goal_floor.ts).
+  const goalFloor = new GoalFloorGate<NavGoalCmd>();
+  let padHeld = false;
+  const desktopTeleop = createDesktopTeleop({
+    fsm,
+    canDrive: () => !padHeld && !operatorStop.active && !xr.isActive() && !help.isVisible && !document.hidden && !disconnected && fsm.hasFloor(),
+    onEmergency: () => emergencyStop("ui_button"),
+    onRelease: () => disarmLocally(null)
+  });
+  const stopButton = document.createElement("button");
+  stopButton.id = "emergency-stop";
+  stopButton.type = "button";
+  stopButton.textContent = "СТОП · E";
+  stopButton.title = "Аварийная остановка робота";
+  stopButton.onclick = () => {
+    emergencyStop("ui_button");
+    stopButton.blur();
+  };
+  opts.helpToggle?.before(stopButton);
+  const unlockButton = document.createElement("button");
+  unlockButton.id = "stop-action";
+  unlockButton.type = "button";
+  unlockButton.hidden = true;
+  stopButton.before(unlockButton);
+  unlockButton.onclick = () => {
+    pressStopAction(shownStopAction);
+    unlockButton.blur();
+  };
+  let shownStopAction: StopAction | null = null;
+
+  function currentClaim() {
+    return teleopFloorClaim(teleopFloorHeldBy, mySessionId, teleopFloorKnown);
+  }
+
+  function pressStopAction(action: StopAction | null): void {
+    const client = mySessionId && questServerClientId(mySessionId);
+    if (!action || disconnected || action !== operatorStop.action(client, currentClaim())) return;
+    const command = operatorStop.command(client, currentClaim());
+    if (action === "acquire") cancelAutopilotGoal();
+    if (command) sendCmd(command);
+  }
+
+  function syncStopButton(): void {
+    const client = mySessionId && questServerClientId(mySessionId);
+    const action = disconnected ? null : operatorStop.action(client, currentClaim());
+    if (action === shownStopAction) return;
+    shownStopAction = action;
+    unlockButton.hidden = !action;
+    unlockButton.dataset.action = action ?? "";
+    unlockButton.textContent = action === "reset" ? "Снять стоп" : "Взять руль";
+    bridge.setStopAction(action);
+  }
+
+  /**
+   * Пульт держит руль без нажатой стрелки (#6123): взвод у пульта — только пока нажата стрелка, а арбитр робота
+   * снимает руль, если 0,5 с нет heartbeat (сторож `dead_man_trip`, стенд 17.12.2026 18:48Z: «Взять руль» → руль
+   * слетал через 0,55 с). Пока руль у пульта и вкладка на экране, heartbeat идёт и без движения — как во взводе в
+   * шлеме. Вкладка скрыта — heartbeat нет, и руль отпускает сторож.
+   */
+  function deskHoldsFloor(): boolean {
+    return Boolean(opts.desk) && !document.hidden && currentClaim() === "my";
+  }
+
+  function resetDesktop(): void {
+    desktopTeleop.reset();
+    if (padHeld) {
+      padHeld = false;
+      disarmLocally(null);
+    }
+  }
+
+  // Read lazily: the surface mounts before the connection starts.
+  let micGeneration = 0;
+  function stopDeskMic() {
+    if (!opts.desk) return;
+    micGeneration++;
+    applyVoicePtt(false, false);
+    setWakeListen(false);
+    voiceCapture.stop();
+  }
+
+  function deskInput(): DeskInput {
+    const state = () => ({
+      connected: !disconnected && !switchingRoom, floor: currentClaim(), stop: operatorStop.active,
+      blocked: document.hidden || help.isVisible || !fsm.hasFloor(),
+      mic: voiceCapture.isCapturing(), wake: wakeListenEnabled
+    });
+    return {
+      state,
+      floor() {
+        if (!state().connected) return;
+        resetDesktop();
+        if (currentClaim() === "my") releaseFloorAndDisarm();
+        else if (currentClaim() === "free" && !operatorStop.active) {
+          cancelAutopilotGoal();
+          sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() });
+        }
+      },
+      drive(linear, angular) {
+        if (padHeld || !mayDrive(state())) return false;
+        desktopTeleop.reset();
+        padHeld = true;
+        fsm.setLinear(linear);
+        fsm.setAngular(angular);
+        fsm.setDeadman(true);
+        return true;
+      },
+      release: resetDesktop,
+      async microphone() {
+        if (voiceCapture.isCapturing()) {
+          stopDeskMic();
+        } else if (state().connected) {
+          const generation = micGeneration;
+          await voiceCapture.start();
+          if (!state().connected || generation !== micGeneration) voiceCapture.stop();
+        }
+      },
+      wake() { if (state().mic && state().connected) setWakeListen(!wakeListenEnabled); },
+      talk(channel) {
+        if (channel && (!state().connected || !state().mic || voicePttMode !== "none" || help.isVisible)) return false;
+        applyVoicePtt(channel === "radio", channel === "robot");
+        return true;
+      }
+    };
+  }
+  musicMenu?.menu.addEventListener("toggle", () => { if (musicMenu.menu.open) resetDesktop(); });
+  window.addEventListener("pagehide", resetDesktop);
+  help.onChange((visible) => {
+    if (!visible) return;
+    resetDesktop();
+    if (document.pointerLockElement) document.exitPointerLock();
+  });
   // Десктоп: WASD/мышь водят оператора по мостику (#3149); в VR выключено.
-  const desktopWalk = createDesktopWalk({
+  const desktopWalk = opts.desk ? null : createDesktopWalk({
     canvas: opts.canvas,
     camera: bridge.camera,
     isXrActive: () => xr.isActive()
@@ -570,7 +795,7 @@ export function bootstrap(opts: BootstrapOptions): {
   let conn: Connection | null = null;
   let disconnected = true;
   // Разрыв связи глазами оператора в шлеме: строка на полосе статуса (issue #5672).
-  const linkStatus = createLinkStatus();
+  const linkStatus = createLinkStatus(() => switchingRoom);
   // AV-19 (issue #1911, ADR-0028 §4.4): session_id нашей сессии.
   // WELCOME.teleop_floor_held_by — server_client_id ``quest:<uuid>``
   // (issue #2190), не голый session_id. Сверка — sameFloorClient.
@@ -636,7 +861,7 @@ export function bootstrap(opts: BootstrapOptions): {
   // voiceCapture (см. setWakeGate ниже). Это позволяет оператору не лезть
   // в панель каждый раз — микрофон «всегда слышит», wake-фильтр гонит
   // только речь через VAD.
-  voiceCapture.setWakeGate({ enabled: true, suppressed: false });
+  voiceCapture.setWakeGate({ enabled: !opts.desk, suppressed: !!opts.desk });
   // issue #1992 — БАГ: до этой правки этот комментарий был неправдой.
   // "Включается автоматически" описывало намерение, а единственный вызов
   // voiceCapture.start() во всём файле жил внутри applyVoicePtt() и
@@ -649,12 +874,12 @@ export function bootstrap(opts: BootstrapOptions): {
   // независимый от грипа. applyVoicePtt() больше не глушит capture на
   // отпускание (см. комментарий там) — вместо этого только выключает
   // ptt-канал и снимает wake-suppression.
-  void voiceCapture.start();
+  if (!opts.desk) void voiceCapture.start();
   // Edge-состояние PTT. Робот-голос приоритетнее рации, если зажаты оба.
   let voicePttMode: "none" | "radio" | "robot_voice" = "none";
   // ADR-0071 §2.2: панель тумблера управляет wake-каналом (UI — отдельная
   // маленькая карточка; здесь — связка). По умолчанию включён (set выше).
-  let wakeListenEnabled = true;
+  let wakeListenEnabled = !opts.desk;
   function setWakeListen(on: boolean): void {
     if (on === wakeListenEnabled) return;
     wakeListenEnabled = on;
@@ -717,13 +942,19 @@ export function bootstrap(opts: BootstrapOptions): {
     topics: [...bridge.videoTopics(), ...NON_VIDEO_TOPICS],
     mainVideoTopic: MAIN_SCREEN_TOPIC,
     serviceTopics: SERVICE_TOPICS,
+    // Глубина — только слой экрана-стены (#5785): подписка, пока стоит галочка «ГЛУБИНА».
+    layerTopics: [DEPTH_OVERLAY_TOPIC],
     storage: browserStorage()
   });
+  let videoLinkLost = false;
   const renderSubs = (): void => {
     const view = subs.view();
     bridge.renderStreams(view);
     // Выключенный видеопоток — заглушка на его экранах, а не замёрзший кадр.
-    for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t));
+    for (const t of bridge.videoTopics()) {
+      const lines = switchingRoom ? ["СМЕНА КОМНАТЫ", "ждём новый кадр"] : videoPlaceholderLines(view, t, videoLinkLost);
+      bridge.setVideoPlaceholder(t, lines);
+    }
   };
   subs.onChange(renderSubs);
   renderSubs();
@@ -738,17 +969,47 @@ export function bootstrap(opts: BootstrapOptions): {
   // issue #5718: оператор не смотрит (шлем снят, страница в фоне) дольше 15 с — потоки для глаз не тянем с робота.
   // Признаки приходят событиями, ожидание наступает по времени — поэтому сверка идёт и по событию, и по тику.
   const presence = new ViewerPresence();
+  // #6221: браузер Quest не прячет плоскую страницу, когда шлем засыпает, — давно не трогали, значит, никого нет.
+  const flatActivity = new FlatActivity(Date.now());
   let xrVisibility: XrVisibility = null;
   const syncPresence = (): void => {
-    const standby = presence.update(
-      { documentHidden: document.visibilityState === "hidden", xr: xrVisibility },
-      Date.now()
-    );
+    if (document.hidden && !xr.isActive()) resetDesktop();
+    const nowMs = Date.now();
+    const signals: PresenceSignals = {
+      documentHidden: document.visibilityState === "hidden",
+      xr: xrVisibility,
+      flatIdle: !opts.desk && flatActivity.update({ xr: xrVisibility, armed }, nowMs)
+    };
+    const standby = presence.update(signals, nowMs);
     if (standby === subs.isStandby()) return;
     subs.setStandby(standby);
-    journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
+    // #6037: рамки детекций — тоже поток для глаз (подписка мимо менеджера, по галочке «РАМКИ»): в ожидании не тянем.
+    if (bridge.detections.enabled()) {
+      if (standby) conn?.unsubscribe("person_detections");
+      else subscribeDetections();
+    }
+    journal.note(standby ? standbyNote(signals) : "оператор вернулся — потоки возвращены");
+    // #6221: связь, отпущенная в ожидании, возвращается сразу. #6086: оборвалась, пока шлем спал, — входим сразу,
+    // а не после паузы до 30 с.
+    if (!standby && !conn?.resume("оператор вернулся")) conn?.retryNow("оператор вернулся");
+  };
+  // #6221: шлем, пробывший в ожидании PARK_AFTER_STANDBY_MS, отпускает связь — спящий не держит сеанс консоли
+  // (выкатка и замена консоли ждут 0 сеансов). Пульт ?desk=1 — не отпускает.
+  const parking = new StandbyParking();
+  const syncParking = (): void => {
+    if (parking.update({ standby: !opts.desk && subs.isStandby(), armed }, Date.now())) conn?.park("оператор не смотрит");
   };
   document.addEventListener("visibilitychange", syncPresence);
+  // #6221: указка или клавиша у плоской страницы — оператор здесь; из ожидания выходим сразу, не ждём тика.
+  const onOperatorInput = (): void => {
+    flatActivity.touch(Date.now());
+    if (subs.isStandby()) syncPresence();
+  };
+  for (const type of OPERATOR_INPUT_EVENTS) window.addEventListener(type, onOperatorInput, { capture: true, passive: true });
+  const onOnline = (): void => {
+    conn?.retryNow("сеть вернулась");
+  };
+  window.addEventListener("online", onOnline);
   // issue #5735: устаревшая страница перезагружается сама — только пока оператор не смотрит, связь есть и стик не
   // взведён, и только убедившись, что консоль уже отдаёт новую сборку (state/stale_reload.ts). Сверка идёт по тику:
   // и WELCOME новой консоли, и вход в ожидание, и снятие взвода она увидит не позже чем через секунду.
@@ -764,7 +1025,13 @@ export function bootstrap(opts: BootstrapOptions): {
     note: (text) => journal.note(text),
     flushJournal: () => journal.flush()
   });
+  // #6221: связь отпущена в ожидании — WELCOME со сборкой консоли не придёт, страница сама спрашивает свой адрес.
+  const parkedSignals = (): ParkedSignals => ({ standby: subs.isStandby(), armed, pageBuild });
   const considerReload = (): void => {
+    if (conn?.isParked()) {
+      void staleReloader.considerParked(parkedSignals, Date.now());
+      return;
+    }
     void staleReloader.consider(
       () => ({
         stale: pageStale,
@@ -780,7 +1047,12 @@ export function bootstrap(opts: BootstrapOptions): {
   const subsTicker = setInterval(() => {
     subs.tick(Date.now());
     syncPresence();
+    syncParking();
     considerReload();
+    // #5767: адресат задания (имя из шага встречи с человеком на «ГОЛОВЕ») — карточке; человека перед роботом давно не
+    // видно — карточка уходит.
+    frontPerson.setAddressee(bridge.mind.addressee(), Date.now());
+    frontPerson.tick(Date.now());
   }, 1000);
   // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):
   // перерисовываем её по таймеру, пока она есть, и ещё раз, когда её не стало. В сеансе XR таймеры страницы идут.
@@ -789,8 +1061,12 @@ export function bootstrap(opts: BootstrapOptions): {
     const showing = linkStatus.alert(Date.now()) !== null;
     if (showing || linkAlertShown) syncHudAlert();
     linkAlertShown = showing;
+    // ADR-0178 §4: «включён» со стенда давно не приходил — стенда нет (событие «выключен» могло не дойти).
+    if (hilState !== null && !hilActive(hilState, Date.now())) applyHil(null);
   }, 500);
 
+  // Длинные задачи главного потока — для строки журнала о плохом окне (#5977).
+  const longTasks = watchLongTasks();
   const reportTicker = setInterval(() => {
     const report = buildClientReport(renderReport, {
       uploadStats: () => bridge.uploadStats(),
@@ -804,9 +1080,14 @@ export function bootstrap(opts: BootstrapOptions): {
     // после переподключения описывал бы всё время разрыва. Источники заливок — за то же окно.
     const sources = bridge.uploadSources();
     const timing = bridge.frameTiming();
+    const messages = conn?.takeMessageTiming();
+    const tasks = longTasks.take();
     if (report) {
       sendCmd(report);
-      const slowWindow = slowWindowLine(report, sources, timing);
+      const slowWindow = slowWindowLine(report, sources, timing, {
+        messages,
+        longTasks: longTasks.supported ? tasks : null
+      });
       if (slowWindow) journal.note(slowWindow);
     }
     flushJournal();
@@ -825,6 +1106,16 @@ export function bootstrap(opts: BootstrapOptions): {
       journal.confirm(batch.through);
     }
   }
+
+  let lastMusic = music?.status();
+  const musicTicker = music && musicMenu ? setInterval(() => {
+    music.guard(disconnected || operatorStop.active || document.hidden || (xr.isActive() && xrVisibility !== "visible"),
+      voicePttMode !== "none" || currentTarsStage !== "idle" || utterance.stage !== "idle");
+    if (music.status() !== lastMusic) {
+      musicMenu.refresh();
+      lastMusic = music.status();
+    }
+  }, 150) : undefined;
 
   const utteranceTicker = setInterval(() => {
     dispatchUtterance({ kind: "tick", atMs: Date.now() });
@@ -1064,6 +1355,160 @@ export function bootstrap(opts: BootstrapOptions): {
       noteClientError(`команда ${cmd.cmd} не ушла: ${(err as Error).message}`);
       return false;
     }
+  }
+
+  // Рамки детекций на главном экране (#6037): галочка «РАМКИ» — подписка на поток person_detections, пока включена;
+  // выбор хранит шлем. Кадры — onBinaryFrame → bridge.detections.update.
+  const DETECTIONS_STORAGE_KEY = "robbox.detections";
+  function subscribeDetections(): void {
+    conn?.subscribe("person_detections", "low");
+  }
+  bridge.detections.setEnabled(browserStorage()?.getItem(DETECTIONS_STORAGE_KEY) === "1");
+  bridge.detections.onToggle((on) => {
+    try {
+      window.localStorage?.setItem(DETECTIONS_STORAGE_KEY, on ? "1" : "0");
+    } catch {
+      // приватный режим — выбор живёт до перезагрузки
+    }
+    journal.note(`рамки детекций: ${on ? "включены" : "выключены"}`);
+    if (on) {
+      subscribeDetections();
+    } else {
+      conn?.unsubscribe("person_detections");
+      frontPerson.hide(); // #5767: карточка «кто перед роботом» живёт на кадрах рамок
+    }
+  });
+
+  // Глубина поверх главного экрана (#5785): галочка и прозрачность живут в localStorage; поток глубины подписан, пока
+  // слой включён, даже если на пульте «ПОТОКИ» он выключен (ожидание его снимает, как остальные).
+  const depthSettings = parseDepthOverlaySettings(browserStorage()?.getItem(DEPTH_OVERLAY_STORAGE_KEY) ?? null);
+  bridge.depthOverlay.setOpacity(depthSettings.opacity);
+  bridge.depthOverlay.setEnabled(depthSettings.on);
+  subs.setRequired(DEPTH_OVERLAY_TOPIC, depthSettings.on);
+  bridge.depthOverlay.onChange((on, opacity) => {
+    try {
+      window.localStorage?.setItem(DEPTH_OVERLAY_STORAGE_KEY, JSON.stringify({ on, opacity }));
+    } catch {
+      // приватный режим — выбор живёт до перезагрузки
+    }
+    journal.note(`глубина поверх экрана: ${on ? `включена, ${Math.round(opacity * 100)} %` : "выключена"}`);
+    subs.setRequired(DEPTH_OVERLAY_TOPIC, on);
+  });
+
+  // Экран «ЛИЦА» (ADR-0135, #6033, #6051, #6103): список — по открытию экрана и страницами по 30 со смещением, снимки —
+  // страницы на экране, первыми и не больше трёх в полёте (state/face_photo_queue.ts, #6119); склейка «ОБЪЕДИНИТЬ» —
+  // по подтверждению оператора. Ответы — события face_list / face_photo / face_merge.
+  const facePhotos = new FacePhotoQueue();
+  // Карточка «кто перед роботом» (#5767): кого показать — по кадрам рамок (state/front_person.ts); снимок и сводку она
+  // спрашивает теми же командами, что экран «ЛИЦА»: снимок — вне очереди страницы, список «сегодня» — пока экран закрыт.
+  const frontPerson = new FrontPersonModel({
+    askPhoto: (personId) => {
+      facePhotos.requestFirst(personId);
+      pumpFacePhotos();
+      return true;
+    },
+    askRows: () => !bridge.faces.isOpen() && sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter: "today", offset: 0 }),
+    show: (view) => bridge.frontPerson.show(view)
+  });
+
+  function requestFaces(filter: "today" | "all" | "unnamed" | "candidates", offset: number): void {
+    if (offset === 0) facePhotos.clearPending();
+    if (sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter, offset })) {
+      if (offset === 0) bridge.faces.showLoading();
+      return;
+    }
+    const offline = { ok: false, reason: "offline", filter, people: [], total: 0, query: null, offset, groups: null };
+    bridge.faces.setList(offline);
+  }
+
+  function requestFaceMerge(targetId: string, sourceIds: string[]): void {
+    journal.note(`лица: склейка ${sourceIds.join(",")} → ${targetId}`);
+    if (sendCmd({ cmd: "face_merge", ts_ms: Date.now(), target_id: targetId, source_ids: sourceIds })) return;
+    bridge.faces.setMergeResult({ ok: false, reason: "offline", targetId, merged: 0, name: null, mergedIds: [] });
+  }
+
+  function pumpFacePhotos(): void {
+    facePhotos.pump(
+      (id) => sendCmd({ cmd: "face_photo", ts_ms: Date.now(), person_id: id }),
+      (id) => (frontPerson.ownsPhoto(id) ? frontPerson.photoFailed(id) : bridge.faces.setPhoto(id, null))
+    );
+  }
+
+  function requestFacePhotos(ids: string[]): void {
+    facePhotos.request(ids);
+    pumpFacePhotos();
+  }
+
+  /** JPEG base64 → картинка для холста; не разобрался — `null`. */
+  async function decodeJpegBase64(jpegB64: string): Promise<CanvasImageSource | null> {
+    if (typeof createImageBitmap !== "function") return null;
+    try {
+      const binary = atob(jpegB64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Снимок лица → картинка для холста; не разобрался — «нет снимка». */
+  async function decodeFacePhoto(photo: FacePhoto): Promise<CanvasImageSource | null> {
+    return photo.ok && photo.jpegB64 !== null ? decodeJpegBase64(photo.jpegB64) : null;
+  }
+
+  function onFacePhoto(photo: FacePhoto): void {
+    facePhotos.done(photo.personId);
+    pumpFacePhotos();
+    // #5767: снимок, который спросила карточка «кто перед роботом», — ей, а не экрану «ЛИЦА».
+    const forCard = frontPerson.ownsPhoto(photo.personId);
+    // Сбой связи — не «нет снимка»: ячейка ждёт, снимок спросят снова при следующем показе страницы (#6119).
+    if (!photo.ok && transientPhotoFailure(photo.reason)) {
+      if (forCard) frontPerson.photoFailed(photo.personId);
+      return;
+    }
+    const room = rooms.room();
+    void decodeFacePhoto(photo).then((image) => {
+      if (rooms.room() !== room) {
+        if (image && "close" in image) image.close();
+      } else if (forCard) frontPerson.setPhoto(photo.personId, image, Date.now());
+      else bridge.faces.setPhoto(photo.personId, image);
+    });
+  }
+
+  bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge });
+
+  // Панель «НАБЛЮДЕНИЕ» (#6158): итоги «понаблюдай» (новый первым) и картинка решающей мозаики держит страница; сцена и
+  // пульт только рисуют. Мозаика приходит своим событием (бывает и раньше итога); картинка в памяти одна — последняя.
+  let observeResults: ObserveResult[] = [];
+  let observeMosaic: { id: string; image: CanvasImageSource } | null = null;
+  const showObserve = (): void => bridge.observe.show({ results: observeResults, mosaic: observeMosaic });
+
+  function closeObserveMosaic(): void {
+    const image = observeMosaic?.image;
+    if (image && "close" in image) image.close();
+    observeMosaic = null;
+  }
+
+  function setObserveMosaic(id: string, jpegB64: string): void {
+    if (observeMosaic?.id === id) return; // снимок вошедшему позже — та же мозаика ещё раз
+    const room = rooms.room();
+    void decodeJpegBase64(jpegB64).then((image) => {
+      if (image === null) return;
+      if (rooms.room() !== room) {
+        if ("close" in image) image.close();
+        return;
+      }
+      closeObserveMosaic();
+      observeMosaic = { id, image };
+      showObserve();
+    });
+  }
+
+  function resetObserve(): void {
+    observeResults = [];
+    closeObserveMosaic();
+    showObserve();
   }
 
   function requestVoiceList(): void {
@@ -1340,7 +1785,8 @@ export function bootstrap(opts: BootstrapOptions): {
         // низируем tars_state→idle (после последнего чанка опера услышала
         // ответ полностью).
         // NB: после #3272 сервер шлёт done по концу реплики (tars_stage_relay).
-        operatorAudioSink.stop();
+        // С request_id: done вытесненной реплики новую не обрывает.
+        operatorAudioSink.stop(e.request_id);
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
         bridge.tars1Panel.endReply();
@@ -1356,7 +1802,7 @@ export function bootstrap(opts: BootstrapOptions): {
       }
       case "operator_tts_error": {
         const e = ev as { request_id: string; reason: string };
-        operatorAudioSink.error(e.reason);
+        operatorAudioSink.error(e.reason, e.request_id);
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
         bridge.tars1Panel.endReply();
@@ -1425,9 +1871,13 @@ export function bootstrap(opts: BootstrapOptions): {
   function noteTeleopFloor(heldBy: string | null, known: boolean): void {
     teleopFloorKnown = known;
     teleopFloorHeldBy = known ? heldBy : null;
-    if (!known) return;
+    if (!known) {
+      resetDesktop();
+      return;
+    }
     const claim = teleopFloorClaim(heldBy, mySessionId, true);
     const weHold = claim === "my";
+    if (!weHold) resetDesktop();
     fsm.setHasFloor(weHold);
     // Оверлей «руль у другого оператора» и такое же пояснение на плитке остаются только пока это правда.
     if (claim !== "other") setFloorBlocked(false);
@@ -1466,6 +1916,21 @@ export function bootstrap(opts: BootstrapOptions): {
       return;
     }
     bridge.statusHud.setAlert(worst ? { text: alertText(worst), level: "warn" } : null);
+  }
+
+  /**
+   * «Замок HIL» (ADR-0178 §4, Э2): робот на стенде — колёса стоят, руль и цели идут в симулятор. Шлем — ячейка
+   * «РОБОТ: СТЕНД HIL», пульт — строка в шапке; в журнал — включение и выключение.
+   */
+  let hilState: HilState | null = null;
+  function applyHil(next: HilState | null): void {
+    const was = hilActive(hilState, Date.now());
+    // Темп сима — прежний, пока новый не ушёл на шаг: строка пульта не дёргается каждые 2 с.
+    const rtf = next !== null ? steadyShown(hilState?.rtf ?? null, next.rtf, HIL_RTF_STEP) : null;
+    hilState = next !== null && next.on ? { ...next, rtf } : null;
+    const now = hilActive(hilState, Date.now());
+    bridge.statusHud.setHil(now && hilState !== null ? hilText(hilState) : null);
+    if (was !== now) journal.note(now && hilState !== null ? `стенд HIL: ${hilText(hilState)}` : "стенд HIL: выключен");
   }
 
   /**
@@ -1548,20 +2013,25 @@ export function bootstrap(opts: BootstrapOptions): {
       {
         onStateChange: (state, info) => {
           journal.note(info ? `связь: ${state} — ${info}` : `связь: ${state}`);
+          // #6221: связь отпущена в ожидании (park) — оператор не смотрит: тревога и толчок в руку не нужны.
+          const parked = info === PARKED_INFO;
           if (state === "connected") {
             disconnected = false;
             linkStatus.noteRestored(Date.now());
             syncHudAlert();
+            switchingRoom = false;
             setStatus("CONNECTED", "connected");
             // Phase 2.3: ошибка прячется при восстановлении коннекта.
             watchdog.markConnected();
             // issue #3150: новая сессия сервера — менеджер подписывает
             // включённые потоки с их max_hz.
             const c = conn!;
+            videoLinkLost = false;
             subs.attach({
               subscribe: (topic, maxHz, maxWidth) => c.subscribe(topic, undefined, { maxHz, maxWidth }),
               unsubscribe: (topic) => c.unsubscribe(topic)
             });
+            renderSubs();
             // AV-27: если picker открыт (например, разрыв случился при
             // открытом меню) — перезапрашиваем список: провайдер мог
             // смениться, а старый список после реконнекта не факт.
@@ -1592,14 +2062,20 @@ export function bootstrap(opts: BootstrapOptions): {
             disconnected = true;
             // Первым делом — строка на полосе статуса и толчок в руку: в шлеме больше ничто о разрыве не скажет.
             // Взведённому стику толчок даст снятие взвода ниже.
-            linkStatus.noteLost(Date.now());
+            if (!parked) linkStatus.noteLost(Date.now());
             syncHudAlert();
-            if (!armed) hapticCue("lost");
+            if (!armed && !parked) hapticCue("lost");
+            stopDeskMic();
             // Ответы прежнего сеанса на voice_pipeline уже не придут.
             voicePipelineAwaiting = 0;
-            setStatus("RECONNECTING…", "connecting");
+            if (switchingRoom) setStatus("СМЕНА SIM…", "connecting");
+            else if (parked) setStatus("STANDBY", "connecting");
+            else setStatus("RECONNECTING…", "connecting");
             subs.detach();
-            // #3151: статус nav-цели после разрыва — не факт (ADR-0018).
+            videoLinkLost = true;
+            renderSubs();
+            // #3151: статус nav-цели после разрыва — не факт (ADR-0018). Цель, ждавшая руля, не уйдёт (#5766).
+            goalFloor.drop();
             bridge.nav.onDisconnected();
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
@@ -1631,8 +2107,8 @@ export function bootstrap(opts: BootstrapOptions): {
             // «обрабатываю…» соврало бы, что робот ещё работает над ней.
             dispatchUtterance({ kind: "disconnected" });
             // Disconnect-watchdog начинает отсчёт; если > 5s без успеха —
-            // покажем error overlay (см. createDisconnectWatchdog).
-            watchdog.markDisconnected();
+            // покажем error overlay (см. createDisconnectWatchdog). Отпущенная связь (#6221) — не разрыв.
+            if (!parked) watchdog.markDisconnected();
             // Сервер ещё может быть жив (например, Wi-Fi дёрнулся) → держим
             // существующие alert'ы; они вернутся в onJsonEvent после reconnect.
           } else if (state === "connecting") {
@@ -1640,10 +2116,14 @@ export function bootstrap(opts: BootstrapOptions): {
           } else if (state === "closed") {
             setStatus("CLOSED", "lost");
             subs.detach();
+            videoLinkLost = true;
+            renderSubs();
+            goalFloor.drop(); // #5766
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
             noteRobotStatus(null);
             disconnected = true;
+            stopDeskMic();
             // AV-19: сброс FSM-state и тостов; взвод снимается вместе с сеансом.
             mySessionId = null;
             noteTeleopFloor(null, false);
@@ -1653,7 +2133,7 @@ export function bootstrap(opts: BootstrapOptions): {
             else syncArmHud();
             // "closed" — окончательно (не reconnect). Прямо сейчас
             // показываем overlay без 5-секундного порога.
-            errorOverlay.show("Disconnected", "Connection closed by server");
+            errorOverlay.show("Связь потеряна", "Сервер закрыл соединение");
             // Очищаем alert'ы — соединения нет, оператору не показываем
             // устаревшие «Батарея 12%».
             alertToast.clear();
@@ -1685,7 +2165,14 @@ export function bootstrap(opts: BootstrapOptions): {
             );
             flushJournal();
           }
+          // #6037: рамки детекций включены — подписка на кадры детектора заново (сокет новый); в ожидании — нет.
+          if (bridge.detections.enabled() && !subs.isStandby()) subscribeDetections();
+          // #6119: ответы на снимки лиц в полёте ушли с прежним сокетом — счёт заново, недостающие снимки — снова.
+          facePhotos.reset();
+          bridge.faces.retryPhotos();
+          frontPerson.connectionReset();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
+          operatorStop = new EmergencyLock(); // сервер сразу после WELCOME присылает действующий стоп
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
           if (welcomeArbiterSilent) {
@@ -1728,6 +2215,15 @@ export function bootstrap(opts: BootstrapOptions): {
           subs.recordFrame(topic, payload.byteLength);
           if (topic === "lidar_2d") {
             bridge.lidar.ingestPayload(payload);
+            return;
+          }
+          if (topic === "person_detections") {
+            // #6037: кадр детектора — рамки поверх главного экрана (часы — те же, что у цикла кадров).
+            const detections = parseDetections(payload);
+            if (detections === null) return;
+            bridge.detections.update(detections, performance.now());
+            // #5767: кто перед роботом — по тем же кадрам; рамки выключили, а кадр ещё летел — карточку не показываем.
+            if (bridge.detections.enabled()) frontPerson.update(detections, Date.now());
             return;
           }
           if (topic === "nav_path") {
@@ -1796,6 +2292,12 @@ export function bootstrap(opts: BootstrapOptions): {
           else explainArm(note);
         },
         onJsonEvent: (event) => {
+          if (operatorStop.receive(event)) {
+            // Ни после входа другого зрителя, ни после снятия стопа не оживлять старую позу стика.
+            resetDesktop();
+            disarmLocally(null);
+            return;
+          }
           // AV-27: voice_list / voice_set_ack / voice_set_nack /
           // preview_voice_audio / _done / _error → TTS picker.
           // Диспетчер сам игнорирует чужие типы, поэтому зовём его
@@ -1803,7 +2305,13 @@ export function bootstrap(opts: BootstrapOptions): {
           // обоим — picker'у и панели пресетов AV-28.
           handleVoiceEvent(event as JsonEvent);
           // #3151: nav_goal_ack / nav_goal_nack / nav_status / nav_cancel_ack.
-          if (bridge.nav.handleEvent(event)) return;
+          if (bridge.nav.handleEvent(event)) {
+            // #5766: отказ цели, под которую страница брала свободный руль, — руль отпустить.
+            if (goalFloor.settle(event)) releaseGoalFloor();
+            // #5761: цель ушла в Nav2, а руль у нас — замок руля глушил бы Nav2: руль отдаётся автопилоту.
+            handOverToAutopilot(event);
+            return;
+          }
           // Ответы на заявку и отпускание руля по стику (avatar_acquire_floor / avatar_release_floor). Состояние
           // руля приходит в STATE_UPDATE, ack ничего не добавляет; отказ показываем тостом. До #5844 оба ответа
           // рисовал пульт «РЕЖИМЫ» — его убрали.
@@ -1990,6 +2498,8 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindEvent = parseMindEvent(event);
           if (mindEvent !== null) {
             bridge.mind.push(mindEvent);
+            // Робот снова поехал — «НАБЛЮДЕНИЕ», открытое итогом само, уступает крыло «ГОЛОВЕ» (state/wing_return.ts).
+            if (startsRobotMove(mindEvent)) bridge.wing.release("observe");
             return;
           }
           const mindSnapshot = parseMindSnapshot(event);
@@ -2001,6 +2511,12 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindTasks = parseMindTasks(event);
           if (mindTasks !== null) {
             bridge.mind.pushTasks(mindTasks);
+            return;
+          }
+          // Куда робот едет на самом деле — цель Nav2 от любого источника (core/nav_activity.py): «ИСПОЛНЯЕТСЯ».
+          const navActivity = parseNavActivity(event);
+          if (navActivity !== null) {
+            bridge.mind.pushNavActivity(navActivity);
             return;
           }
           if ((event as { type?: string }).type === "tars1_text") {
@@ -2034,9 +2550,8 @@ export function bootstrap(opts: BootstrapOptions): {
               bridge.tars2Panel.setState("error");
             }
             // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
+            bridge.wing.open("metrics");
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            // #5917: последнее, о чём просил оператор, — графики: экран задания личности уходит.
-            bridge.taskDraft.dismiss();
             return;
           }
           // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
@@ -2051,15 +2566,71 @@ export function bootstrap(opts: BootstrapOptions): {
                 typeof bridge.tars2Panel.setPanelData
               >[0]
             );
+            bridge.wing.open("metrics");
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            bridge.taskDraft.dismiss();
             return;
           }
           // #5917 — задание личности от ТАРС: черновик целиком, «отправлено» или отказ — на крыле ТАРС 2 поверх
           // «ГОЛОВЫ» (итог хода ТАРС, quest_node: /avatar/command_result, тул personality_task).
+          // #6033 — «ТАРС, выведи лица»: тул people_list в итоге хода открывает экран «ЛИЦА» с его списком.
+          const tarsFaces = parseTarsFaceList(event);
+          if (tarsFaces !== null) {
+            bridge.faces.present(tarsFaces);
+            bridge.wing.open("faces");
+            frontPerson.noteRows(tarsFaces.people, Date.now());
+          }
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
+            bridge.wing.open("task");
+            return;
+          }
+          // #6033 — экран «ЛИЦА»: список и снимки от владельца лиц через консоль.
+          const faceList = parseFaceList(event);
+          if (faceList !== null) {
+            // #5767: строки — и в сводку карточки «кто перед роботом»; её собственный список экран не спрашивал.
+            if (!frontPerson.takeList(faceList, Date.now())) bridge.faces.setList(faceList);
+            return;
+          }
+          const facePhoto = parseFacePhoto(event);
+          if (facePhoto !== null) {
+            onFacePhoto(facePhoto);
+            return;
+          }
+          // ADR-0178 §4 — «замок HIL»: стенд включён (раз в 2 с) или выключен.
+          const hil = parseHilState(event, Date.now());
+          if (hil !== null) {
+            applyHil(hil);
+            return;
+          }
+          // #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» открывает её сам (если оператор не на «ЛИЦАХ»), до новой
+          // поездки робота (state/wing_return.ts); мозаика — своим событием; вошедшему позже — снимок последних.
+          const observed = parseObserveResult(event);
+          if (observed !== null) {
+            observeResults = addObserveResult(observeResults, observed);
+            showObserve();
+            journal.note(`наблюдение: ${observed.ok ? observed.answer : `отказ ${observed.reason}`} — ${observed.question}`);
+            if (!bridge.faces.isOpen()) bridge.wing.openAuto("observe");
+            return;
+          }
+          const observeMosaicEvent = parseObserveMosaic(event);
+          if (observeMosaicEvent !== null) {
+            setObserveMosaic(observeMosaicEvent.id, observeMosaicEvent.jpegB64);
+            return;
+          }
+          const observeSnapshot = parseObserveSnapshot(event);
+          if (observeSnapshot !== null) {
+            observeResults = [...observeSnapshot.results].reverse();
+            showObserve();
+            if (observeSnapshot.mosaic) setObserveMosaic(observeSnapshot.mosaic.id, observeSnapshot.mosaic.jpegB64);
+            return;
+          }
+          // #6051, #6103 — склейка «ОБЪЕДИНИТЬ»: итог владельца лиц на экран и в журнал страницы.
+          const faceMerge = parseFaceMerge(event);
+          if (faceMerge !== null) {
+            const outcome = faceMerge.ok ? `влито ${faceMerge.merged}` : `отказ ${faceMerge.reason}`;
+            journal.note(`лица: склейка в ${faceMerge.targetId} — ${outcome}`);
+            bridge.faces.setMergeResult(faceMerge);
             return;
           }
           // #5379 — сторож локализации: потерял карту — тревога «НЕТ КАРТЫ», вернул — снята (повтор состояния — тихо).
@@ -2112,6 +2683,11 @@ export function bootstrap(opts: BootstrapOptions): {
             journalAccepted = false;
             return;
           }
+          // #6221: связь отпущена в ожидании и возвращена — не ошибки, строка журнала.
+          if (code === "PARKED" || code === "RESUME") {
+            journal.note(message);
+            return;
+          }
           if (code === "INTERNAL") noteClientError(`ошибка клиента: ${message}`);
           else if (code !== "RECONNECT") journal.note(`ошибка сервера ${code}: ${message}`);
           if (code === "RECONNECT") {
@@ -2146,7 +2722,7 @@ export function bootstrap(opts: BootstrapOptions): {
     openConnection();
     // WebXR requestSession требует user-activation — вызываем сразу из submit,
     // пока активация ещё действительна.
-    void autoEnterVr();
+    if (!opts.desk) void autoEnterVr();
   });
 
   // ---- AV-25: глобальные хоткеи мостика ----
@@ -2157,8 +2733,19 @@ export function bootstrap(opts: BootstrapOptions): {
   document.addEventListener("keydown", (ev) => {
     const target = ev.target as HTMLElement | null;
     const tag = target?.tagName?.toLowerCase();
-    if (tag === "input" || tag === "textarea" || target?.isContentEditable) return;
+    if (opts.desk && (tag === "input" || tag === "select") && ev.code === "KeyE" && !ev.repeat && !disconnected) {
+      ev.preventDefault();
+      emergencyStop("ui_button");
+      return;
+    }
+    if (tag === "input" || tag === "select" || tag === "textarea" || target?.isContentEditable) return;
     // Раскладка клавиш — input/bridge_hotkeys.ts (сверяется с help_overlay).
+    if (help.isVisible) return;
+    if (opts.simRooms && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.repeat &&
+        (ev.code === "Digit1" || ev.code === "Digit2")) {
+      rooms.switchRoom(ev.code === "Digit1" ? 0 : 1);
+      return;
+    }
     const action = bridgeHotkey(ev);
     if (!action) return;
     ev.preventDefault();
@@ -2188,7 +2775,7 @@ export function bootstrap(opts: BootstrapOptions): {
         break;
       // #5895: экран «ГОЛОВА» на крыле ТАРС 2 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
       case "mind_panel":
-        bridge.mind.toggle();
+        bridge.wing.toggle();
         break;
     }
   });
@@ -2202,7 +2789,6 @@ export function bootstrap(opts: BootstrapOptions): {
   // B/Y = любой нажат. Arm/disarm: клик правого стика тогглит активацию
   // телеопа. DISARM по умолчанию.
   let armed = false;
-  let xrArmWasPressed = false;
   // Когда ушла заявка на руль, которую арбитр ещё не подтвердил; null — заявки нет.
   let armRequestedAtMs: number | null = null;
   // Пояснение на плитке TELEOP (почему руль не выдан или снят); гаснет само через ARM_NOTE_MS.
@@ -2212,23 +2798,74 @@ export function bootstrap(opts: BootstrapOptions): {
 
   // Что плитка TELEOP показывала в прошлый раз: по переходу в ARM рука получает отклик (input/xr_haptics.ts).
   let shownArmHudState: ArmHudState = "disarmed";
+  // Цель, которую ведёт автопилот (#5761): её номер, пока она жива; null — автопилот не ведёт.
+  let autopilotSeq: number | null = null;
+
+  /**
+   * Команда слоя навигации (#5766). Консоль площадки пропускает цель только от держателя руля: при свободном руле
+   * цель ждёт его выдачи, а после `nav_goal_ack` руль отдаётся автопилоту. Отмена снимает и ждущую цель.
+   */
+  function submitNavCommand(cmd: NavGoalCmd | NavCancelCmd): boolean {
+    if (cmd.cmd === "nav_cancel") {
+      const dropped = goalFloor.drop();
+      if (dropped.waiting) bridge.nav.handleEvent(goalCanceled(dropped.waiting));
+      if (dropped.claimed) releaseGoalFloor();
+      return sendCmd(cmd);
+    }
+    // При стопе консоль откажет сама («аварийный стоп»), без связи цель не уйдёт — руль под неё не берём.
+    const claim: FloorLabel = operatorStop.active || disconnected ? "unknown" : currentClaim();
+    if (goalFloor.submit(cmd, claim, Date.now()) === "send") return sendCmd(cmd);
+    if (sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() })) return true;
+    goalFloor.drop();
+    return false;
+  }
+
+  /** Руль, взятый под цель, больше не нужен: отпустить, если оператор за это время не взвёл стик. */
+  function releaseGoalFloor(): void {
+    if (armed || armRequestedAtMs !== null) return;
+    sendCmd({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
+  }
+
+  /** Цель ушла в Nav2, а руль у этого сеанса: отпустить руль, чтобы робот поехал (#5761, input/nav_autopilot.ts). */
+  function handOverToAutopilot(event: unknown): void {
+    const seq = autopilotHandover(event, bridge.nav.state(), {
+      armed,
+      requested: armRequestedAtMs !== null,
+      floorMine: currentClaim() === "my"
+    });
+    if (seq === null) return;
+    autopilotSeq = seq;
+    resetDesktop();
+    releaseFloorAndDisarm();
+    toast.show(AUTOPILOT_TOAST, { level: "info", autoHideMs: ARM_NOTE_MS });
+  }
+
+  /** Руль берут, пока автопилот ведёт цель: цель отменяется, иначе она проснётся, когда руль отпустят (#5761). */
+  function cancelAutopilotGoal(): void {
+    if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) return;
+    autopilotSeq = null;
+    bridge.nav.cancel();
+  }
 
   /**
    * Толчок контроллера той руки, что щёлкает стиком (#5550): о руле оператор узнаёт, не отрывая глаз от видео.
    * Вне шлема и без привода в контроллере ничего не происходит.
    */
   function hapticCue(cue: HapticCue): void {
+    if (switchingRoom && cue === "lost") return;
     playHaptic(xrInputSources, cue, DEFAULT_BINDINGS.armHandedness);
   }
 
   /** Плитка TELEOP показывает взвод и руль как есть: DISARM / ЖДУ РУЛЬ / ARM. */
   function syncArmHud(): void {
     if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
-    const state = armHudState(armed, fsm.hasFloor());
+    if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) autopilotSeq = null;
+    const state = armHudState(armed || fsm.getState() === "armed", fsm.hasFloor());
     const cue = armedCue(shownArmHudState, state);
     shownArmHudState = state;
     if (cue !== null) hapticCue(cue);
-    bridge.setArmState(state, armNote);
+    syncStopButton();
+    bridge.setArmState(state, operatorStop.active ? "СТОП" : autopilotSeq !== null ? AUTOPILOT_NOTE : armNote);
   }
 
   /**
@@ -2269,12 +2906,34 @@ export function bootstrap(opts: BootstrapOptions): {
     if (floorIsOursOrRequested) sendCmd({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
   }
 
+  function emergencyStop(source: "ui_button" | "controller_b"): void {
+    // Один путь для клавиатуры, панели и B/Y. Стоп опережает следующий twist, даже без руля.
+    sendCmd(fsm.triggerEmergency(source));
+    // Цель, ждавшая руля, не уходит (#5766): на плане — «НЕ ПРИНЯТО: аварийный стоп».
+    const droppedGoal = goalFloor.drop().waiting;
+    if (droppedGoal) bridge.nav.handleEvent(goalRefusal(droppedGoal.seq, "emergency_active"));
+    music?.guard(true, false);
+    resetDesktop();
+    armed = false;
+    armRequestedAtMs = null;
+    bridge.setControllerActive(false);
+    modeManager.setTeleopState("disarmed");
+    setFloorBlocked(false);
+    syncArmHud();
+  }
+
+  function interruptXr(): void {
+    // Обработчик события, а не кадра: после end/hidden следующего кадра может не быть.
+    if (armed || armRequestedAtMs !== null) releaseFloorAndDisarm();
+    applyVoicePtt(false, false);
+    xrPointer.reset();
+    xrEmergencyWasPressed = false;
+  }
+
   function pollXrControllers(): void {
-    if (!xr.isActive() || xrInputSources.length === 0) {
-      xrEmergencyWasPressed = false;
-      xrArmWasPressed = false;
-      applyVoicePtt(false, false);
-      bridge.setControllerActive(false);
+    if (!xr.isActive()) return;
+    if (!xrTeleopHandle?.isActive() || xrInputSources.length === 0) {
+      if (armed) interruptXr();
       return;
     }
     let armPress = false;
@@ -2299,7 +2958,10 @@ export function bootstrap(opts: BootstrapOptions): {
     }
     // Edge-triggered: нажал стик → ARM (свободный руль берём сами),
     // нажал ещё раз → DISARM. Чужой руль не берём и twist не шлём.
-    if (armPress && !xrArmWasPressed) {
+    const armClick = xrTeleopHandle.armEdge(armPress);
+    if (emergency && !xrEmergencyWasPressed) emergencyStop("controller_b");
+    xrEmergencyWasPressed = emergency;
+    if (armClick && !emergency && !disconnected && !operatorStop.active) {
       const claim = teleopFloorClaim(teleopFloorHeldBy, mySessionId, teleopFloorKnown);
       const decision = armStickDecision(claim, fsm.hasFloor());
       if (armed) {
@@ -2310,6 +2972,8 @@ export function bootstrap(opts: BootstrapOptions): {
         if (claim === "other") setFloorBlocked(true);
         explainArm(armBlockNote(claim, arbiterSilent));
       } else {
+        // Руль берут, пока автопилот ведёт цель, — цель отменяется (#5761).
+        cancelAutopilotGoal();
         if (decision.action === "acquire_then_arm") {
           // Заявка на свободный руль. hasFloor не поднимаем: twist ждёт подтверждения арбитра
           // (STATE_UPDATE), плитка до него показывает «ЖДУ РУЛЬ». require_teleop_floor не трогаем.
@@ -2323,44 +2987,32 @@ export function bootstrap(opts: BootstrapOptions): {
         syncArmHud();
       }
     }
-    xrArmWasPressed = armPress;
     fsm.setDeadman(armed);
     fsm.setLinear(linear);
     fsm.setAngular(angular);
     bridge.setControllerActive(armed);
-    if (emergency && !xrEmergencyWasPressed && conn && !disconnected) {
-      sendCmd(fsm.triggerEmergency("controller_b"));
-      // B/Y — жёсткий стоп: локально дизармимся, HUD отражает реальность.
-      armed = false;
-      armRequestedAtMs = null;
-      modeManager.setTeleopState("disarmed");
-      setFloorBlocked(false);
-      syncArmHud();
-    }
-    xrEmergencyWasPressed = emergency;
     applyVoicePtt(ptt, robotPtt);
   }
 
-  // Один тик teleop: desktop-emergency + FSM-tick + XR-контроллеры.
-  // Вызывается из двух циклов: window.rAF (desktop) и session.rAF (VR).
+  // Сначала проверяем актуальный ввод и B/Y. Старый ход не должен уйти перед стопом.
   function tickTeleop(): void {
+    pollXrControllers();
     if (conn && !disconnected) {
-      const teleopHandle = (
-        window as unknown as { __questDesktopTeleop?: { consumeEmergency(): boolean } }
-      ).__questDesktopTeleop;
-      if (teleopHandle?.consumeEmergency()) {
-        sendCmd(fsm.triggerEmergency("ui_button"));
-      }
       const out = fsm.tick(Date.now());
       if (out) sendCmd(out.cmd);
+      // #5766: цель, ждущая руля: выдан — уходит; отказан — «НЕ ПРИНЯТО», заявка отпускается.
+      const goalStep = goalFloor.tick(currentClaim(), Date.now());
+      if (goalStep.send) sendCmd(goalStep.send);
+      if (goalStep.refuse) bridge.nav.handleEvent(goalStep.refuse);
+      if (goalStep.release) releaseGoalFloor();
       // AV-19: relay teleop_heartbeat 10 Гц пока FSM в armed (== ARM+floor).
       // Источник живости — клиент; сервер не генерирует heartbeat-ы сам
       // (иначе dead-man теряет смысл). Шлём через общий tick, чтобы
       // пользоваться одним event-loop и не плодить setInterval.
-      const hb = fsm.heartbeatCmd(Date.now());
+      // Руль без взвода держат пульт (#6123) и цель, ждущая ответа консоли (#5766).
+      const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding());
       if (hb) sendCmd(hb);
     }
-    pollXrControllers();
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
     // ограниченное время и снимаем взвод — плитка не должна висеть в «ЖДУ РУЛЬ».
     if (armed && !fsm.hasFloor()) {
@@ -2393,13 +3045,13 @@ export function bootstrap(opts: BootstrapOptions): {
   function teleopLoop(): void {
     requestAnimationFrame(teleopLoop);
     const now = performance.now();
-    if (now - lastTickTs >= 33) {
+    if (!xr.isActive() && now - lastTickTs >= 33) {
       lastTickTs = now;
       inputGuards.teleop.run(tickTeleop);
     }
     // В immersive-vr этот цикл заморожен, указатель там тикает из
     // XR-кадра (ниже) — здесь только desktop-мышь.
-    if (!xr.isActive()) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
+    if (desktopPointer && !xr.isActive() && !help.isVisible) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
   }
   requestAnimationFrame(teleopLoop);
 
@@ -2407,10 +3059,15 @@ export function bootstrap(opts: BootstrapOptions): {
   async function enterVr(): Promise<void> {
     try {
       const session = await xr.requestSession("immersive-vr");
+      resetDesktop();
+      help.hide();
+      xr.bindSession(session);
+      xrTeleopHandle = createXrTeleop({ session, onInterrupt: interruptXr });
       journal.note("XR: сеанс начат");
       xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
       syncPresence();
       session.addEventListener("end", () => {
+        finishVr();
         journal.note("XR: сеанс закончен");
         xrVisibility = null;
         syncPresence();
@@ -2420,14 +3077,13 @@ export function bootstrap(opts: BootstrapOptions): {
         xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
         syncPresence();
       });
-      xr.bindSession(session);
       // refetch input sources каждый раз при добавлении/удалении контроллеров.
       session.addEventListener("inputsourceschange", () => {
         xrInputSources = Array.from(session.inputSources);
       });
       xrInputSources = Array.from(session.inputSources);
       await bridge.attachXrSession(session);
-      xrTeleopHandle = createXrTeleop({ fsm, session });
+      if (!xr.isActive()) return;
       // window.requestAnimationFrame в immersive-vr заморожен браузером,
       // поэтому teleop тикаем в XR-кадровом цикле (session.requestAnimationFrame).
       xrRafSession = session;
@@ -2439,6 +3095,7 @@ export function bootstrap(opts: BootstrapOptions): {
         // Следующий кадр — до шагов (см. inputGuards).
         xrRafId = session.requestAnimationFrame(xrFrame);
         inputGuards.teleop.run(tickTeleop);
+        if (!xrTeleopHandle?.isActive()) return;
         inputGuards.navAim.run(pollXrNavAim);
         // Луч указателя — из targetRaySpace активного контроллера.
         inputGuards.pointer.run(() =>
@@ -2459,25 +3116,22 @@ export function bootstrap(opts: BootstrapOptions): {
     if (xrNavAimEdge(navAimPressed(xrInputSources))) bridge.nav.toggleAim();
   }
 
+  function finishVr(): void {
+    interruptXr();
+    if (xrRafSession && xrRafId) xrRafSession.cancelAnimationFrame(xrRafId);
+    xrRafSession = null;
+    xrRafId = 0;
+    xrTeleopHandle?.destroy();
+    xrTeleopHandle = null;
+    xrInputSources = [];
+    vrRequested = false;
+  }
+
   async function exitVr(): Promise<void> {
     try {
       await xr.endSession();
     } finally {
-      if (xrRafSession && xrRafId) {
-        xrRafSession.cancelAnimationFrame(xrRafId);
-      }
-      xrRafSession = null;
-      xrRafId = 0;
-      xrEmergencyWasPressed = false;
-      xrPointer.reset();
-      xrArmWasPressed = false;
-      // Выход из VR снимает взвод и отпускает руль: без контроллеров им управлять нечем.
-      releaseFloorAndDisarm();
-      applyVoicePtt(false, false);
-      xrTeleopHandle?.destroy();
-      xrTeleopHandle = null;
-      xrInputSources = [];
-      vrRequested = false;
+      if (xrTeleopHandle) finishVr();
     }
   }
 
@@ -2505,20 +3159,23 @@ export function bootstrap(opts: BootstrapOptions): {
      * локально. Idempotent.
      */
     setWakeListen,
-    setWalkPose: (pose) => desktopWalk.setPose(pose),
-    getWalkPose: () => desktopWalk.getPose(),
+    setWalkPose: (pose) => desktopWalk?.setPose(pose),
+    getWalkPose: () => desktopWalk?.getPose() ?? { x: 0, z: 0, yaw: 0, pitch: 0 },
     scene: bridge.scene,
     uploadStats: () => bridge.uploadStats(),
     shaderPrograms: () => bridge.shaderPrograms(),
     dispose(): void {
-        stopRender();
+      stopRender();
+      unlockButton.remove();
+      stopButton.remove();
+      window.removeEventListener("pagehide", resetDesktop);
       desktopTeleop.destroy();
-      desktopWalk.destroy();
+      desktopWalk?.destroy();
       if (xrRafSession && xrRafId) {
         xrRafSession.cancelAnimationFrame(xrRafId);
       }
       xrTeleopHandle?.destroy();
-      desktopPointer.destroy();
+      desktopPointer?.destroy();
       voiceCapture.stop();
       // ADR-0071: при выходе из сессии — wake выключаем, чтобы не лить
       // PCM в мост после dispose.
@@ -2532,6 +3189,8 @@ export function bootstrap(opts: BootstrapOptions): {
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onDocumentVisibility);
       document.removeEventListener("visibilitychange", syncPresence);
+      for (const type of OPERATOR_INPUT_EVENTS) window.removeEventListener(type, onOperatorInput, { capture: true });
+      window.removeEventListener("online", onOnline);
       journal.flush();
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();
@@ -2539,6 +3198,9 @@ export function bootstrap(opts: BootstrapOptions): {
       // ADR-0078: operatorAudioSink.dispose() теперь закрывает AudioContext
       // (раньше не закрывался — утечка контекста на каждом reconnect'е).
       operatorAudioSink.dispose();
+      clearInterval(musicTicker);
+      musicMenu?.menu.remove();
+      music?.dispose();
       acceptTonePlayer.dispose();
       conn?.close();
       bridge.dispose();

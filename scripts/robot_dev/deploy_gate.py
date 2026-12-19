@@ -9,11 +9,14 @@
 «pre» проверяет:
   1. Названные PR влиты.
   2. Прогоны CI на вершине develop завершены и зелёные (коммиты «[skip ci]» с тегами образов пропускает).
+     Прогон события pull_request, который ждёт одобрения (action_required), не причина отказа: он не шёл.
   3. На Main Pi нет /tmp/hil.lock (идёт стенд HIL — выкатка запрещена).
   4. На трёх платах нет контейнеров unhealthy, starting, Restarting, Dead, Paused.
   5. Живого диалога нет: за 5 минут робот не начинал говорить (Loki, `SpeechEvent started`).
-  6. Справка: какой код образов влит в develop после сборки образов. Выкатка берёт вершину develop целиком,
+  6. Какой код образов влит в develop после сборки образов (справка). Выкатка берёт вершину develop целиком,
      но код в образах — от коммита сборки (теги dev-<sha>); такой код попадёт на робота только с новой сборкой.
+     Причина отказа — коммит, где вместе правлены код образа и файлы платы из чекаута (конфиги, compose): выкатка
+     привезла бы только вторую половину (18.12.2026: `about` в tool_catalog.json без mcp, который его знает).
 Итог — «МОЖНО» (код 0) или «НЕЛЬЗЯ» с причинами (код 1).
 
 «post» по каждой плате печатает коммит чекаута, контейнеры не в норме; Sound Pi — приветствие при старте;
@@ -52,6 +55,9 @@ DEFAULT_TARGETS = {
     "sound": "ros2@10.1.1.12",
 }
 GOOD_CONCLUSIONS = {"success", "skipped", "neutral"}
+# Прогон не шёл, а ждёт одобрения в GitHub. 16.12: CodeQL и Defender на релизном PR develop → main
+# (событие pull_request) ждали одобрения, и гейт отказывал в выкатке при зелёном develop.
+WAITING_APPROVAL = "action_required"
 BAD_STATUS_MARKS = ("unhealthy", "starting")
 BAD_STATUS_PREFIXES = ("Restarting", "Dead", "Paused", "Removal")
 DIALOG_WINDOW_MINUTES = 5
@@ -63,6 +69,8 @@ IMAGE_PATHS = (
     ":(glob)docker/**/Dockerfile*",
     ":(glob)docker/**/requirements*.txt",
 )
+#: Каталоги плат: файлы под ними, кроме Dockerfile, requirements и тегов образов, приезжают на плату чекаутом.
+BOARD_DIRS = ("docker/main/", "docker/vision/", "docker/sound/")
 TAG_SUBJECT = re.compile(r"^ci:\s*(?P<pi>\w+) SHA tags → dev-(?P<sha>[0-9a-f]{7,40})")
 REPO_DIR = Path(__file__).resolve().parents[2]
 
@@ -112,13 +120,70 @@ def image_commits_from_subjects(subjects: list[str]) -> dict[str, str]:
     return found
 
 
+def is_image_path(path: str) -> bool:
+    """Правка этого файла меняет образ — те же пути, что IMAGE_PATHS."""
+    name = path.rsplit("/", 1)[-1]
+    in_docker = path.startswith("docker/")
+    return (
+        path.startswith("src/")
+        or path == "docker/build-manifest.yaml"
+        or (in_docker and name.startswith("Dockerfile"))
+        or (in_docker and name.startswith("requirements") and name.endswith(".txt"))
+    )
+
+
+def is_checkout_path(path: str) -> bool:
+    """Файл платы, который выкатка привозит чекаутом: конфиги и скрипты под томами, compose."""
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith(BOARD_DIRS)
+        and not is_image_path(path)
+        and not name.startswith(".image-versions")
+    )
+
+
+def parse_name_only_log(raw: str) -> list[tuple[str, list[str]]]:
+    """Вывод `git log --name-only --format=@@%h %s` → [(«коммит тема», [файлы])]."""
+    commits: list[tuple[str, list[str]]] = []
+    for line in raw.splitlines():
+        if line.startswith("@@"):
+            commits.append((line[2:].strip(), []))
+        elif line.strip() and commits:
+            commits[-1][1].append(line.strip())
+    return commits
+
+
+def split_changes(commits: list[tuple[str, list[str]]]) -> list[str]:
+    """Коммиты, где вместе правлены код образа и файлы платы из чекаута: без новой сборки выкатка привезёт только
+    файлы из чекаута (18.12.2026: #6235 — `about` в docker/sound/config/tool_catalog.json, а mcp в образе №75 его
+    не знает)."""
+    found = []
+    for header, files in commits:
+        image = [path for path in files if is_image_path(path)]
+        checkout = [path for path in files if is_checkout_path(path)]
+        if image and checkout:
+            found.append(
+                f"{header[:90]} — код образа ({len(image)}: {image[0]}) и из чекаута ({len(checkout)}: {checkout[0]})"
+            )
+    return found
+
+
+def waits_approval(run: dict) -> bool:
+    """Прогон события pull_request ждёт одобрения: проверка не шла, это не красный прогон."""
+    return (
+        run.get("event") == "pull_request" and run.get("conclusion") == WAITING_APPROVAL
+    )
+
+
 def ci_problems(runs: list[dict]) -> tuple[list[str], list[str]]:
-    """Прогоны gh run list → (незавершённые, не зелёные) по именам."""
+    """Прогоны gh run list → (незавершённые, не зелёные) по именам. Ждущие одобрения PR — не в «не зелёных»."""
     unfinished = [run["name"] for run in runs if run["status"] != "completed"]
     bad = [
         f"{run['name']} -> {run['conclusion']}"
         for run in runs
-        if run["status"] == "completed" and run["conclusion"] not in GOOD_CONCLUSIONS
+        if run["status"] == "completed"
+        and run["conclusion"] not in GOOD_CONCLUSIONS
+        and not waits_approval(run)
     ]
     return unfinished, bad
 
@@ -186,6 +251,10 @@ def git(*arguments: str) -> str:
 
 
 SSH_TIMEOUT_CODE = 124  # как у timeout(1): команда не уложилась в срок
+# 16.12 14:46–15:00Z гейт трижды отказал по коду 124 (то Main и Vision, то Sound), а прямой ssh через минуту
+# отвечал за 1 с: проброс роутера робота ведёт на Wi-Fi-адреса плат (#5952). Команды гейта только читают,
+# поэтому зависший ssh повторяется один раз.
+SSH_ATTEMPTS = 2
 
 
 def ssh(
@@ -197,14 +266,22 @@ def ssh(
             "DEPLOY_GATE_SSH_OPTIONS", "-o BatchMode=yes -o ConnectTimeout=30"
         )
     )
-    try:
-        return run_tool(
-            ["ssh", *options, target, command], timeout=timeout, stdin_text=stdin_text
-        )
-    except subprocess.TimeoutExpired:
-        # 15.12 23:45Z: ssh на Main и Sound висел 60 с, Vision ответила за 1 с. Исключение роняло
-        # весь шаг «платы», и отчёт не показывал, какие платы ответили. Теперь — код 124 по плате.
-        return SSH_TIMEOUT_CODE, "", f"ssh {target}: нет ответа за {timeout} с"
+    for _attempt in range(SSH_ATTEMPTS):
+        try:
+            return run_tool(
+                ["ssh", *options, target, command],
+                timeout=timeout,
+                stdin_text=stdin_text,
+            )
+        except subprocess.TimeoutExpired:
+            # 15.12 23:45Z: ssh на Main и Sound висел 60 с, Vision ответила за 1 с. Исключение роняло
+            # весь шаг «платы», и отчёт не показывал, какие платы ответили. Теперь — код 124 по плате.
+            continue
+    return (
+        SSH_TIMEOUT_CODE,
+        "",
+        f"ssh {target}: нет ответа за {timeout} с, попыток {SSH_ATTEMPTS}",
+    )
 
 
 def loki_lines(query: str, minutes: int) -> list[tuple[int, str]]:
@@ -280,7 +357,7 @@ def check_develop_runs(problems: list[str]) -> None:
             "--limit",
             "60",
             "--json",
-            "name,status,conclusion",
+            "name,status,conclusion,event",
         ]
     )
     unfinished, bad = ci_problems(runs)
@@ -291,6 +368,11 @@ def check_develop_runs(problems: list[str]) -> None:
         print(f"    идёт: {name}")
     for line in bad:
         print(f"    НЕ зелёный: {line}")
+    for run in runs:
+        if waits_approval(run):
+            print(
+                f"    ждёт одобрения, не шёл (не причина отказа): {run['name']} ({run['event']})"
+            )
     if not runs:
         problems.append("на вершине develop нет ни одного прогона CI")
     if unfinished:
@@ -397,6 +479,19 @@ def check_images_vs_checkout(problems: list[str]) -> None:
         )
         for line in lines[:12]:
             print(f"    {line[:120]}")
+        raw = git(
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--name-only",
+            "--format=@@%h %s",
+            f"{sha}..origin/develop",
+        )
+        for item in split_changes(parse_name_only_log(raw)):
+            problems.append(
+                f"рассинхрон после сборки dev-{sha}: {item} — пересобери образы"
+            )
+            print(f"  РАССИНХРОН: {item}")
 
 
 def command_pre(numbers: list[int]) -> int:
@@ -409,7 +504,7 @@ def command_pre(numbers: list[int]) -> int:
         ("2. CI на вершине develop", lambda: check_develop_runs(problems)),
         ("3-4. платы: hil.lock и контейнеры", lambda: check_boards(problems)),
         ("5. живой диалог", lambda: check_dialog(problems)),
-        ("6. образы и чекаут (справка)", lambda: check_images_vs_checkout(problems)),
+        ("6. образы и чекаут", lambda: check_images_vs_checkout(problems)),
     )
     for title, step in steps:
         print(title)

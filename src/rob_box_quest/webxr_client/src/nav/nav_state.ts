@@ -106,6 +106,8 @@ export const REASON_FAR_FROM_GOAL = "far_from_goal";
 
 const REASON_TEXT: Record<string, string> = {
   floor_held: "руль у другого",
+  // Цель ждала свободный руль, а арбитр его не выдал (#5766, input/goal_floor.ts).
+  floor_not_granted: "руль не выдан",
   emergency_active: "аварийный стоп",
   nav2_unavailable: "Nav2 недоступен",
   bad_frame: "не тот кадр",

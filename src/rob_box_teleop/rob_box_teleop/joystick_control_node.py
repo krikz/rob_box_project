@@ -40,6 +40,7 @@ from std_msgs.msg import Bool
 from rob_box_core import speech_client
 from rob_box_core.utterance import Utterance
 
+from rob_box_teleop.ros_exit import publish_on_exit, shutdown_rclpy
 from rob_box_teleop.joystick_logic import (
     ARM_ANNOUNCE_HOLD_S,
     ARM_ANNOUNCE_MIN_INTERVAL_S,
@@ -658,11 +659,11 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node.publish_stop()
+        publish_on_exit(node.publish_stop)  # контекст мог закрыть обработчик SIGINT (ros_exit)
         if node.serial_conn and node.serial_conn.is_open:
             node.serial_conn.close()
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == "__main__":

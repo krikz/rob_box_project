@@ -298,7 +298,8 @@ def test_tool_built_by_constructor_halts_on_abort(nav, tool_name):
         tool._pose_source = lambda: nav.MapPose("ok", "map", x=0.0, y=0.0, theta=0.0)
     cancel = _CancelClient([_cancel_resp(ao.CANCEL_ERROR_NONE, [object()]), _cancel_resp(ao.CANCEL_ERROR_NONE)])
     tool.controller_halt._cancel_client = cancel
-    res = tool.execute(1.0, 2.0) if tool_name == "NavigateToCoordinatesTool" else tool.execute("вперёд", 1.0)
+    # #6137: шаг до 1,5 м идёт действием behavior_server; цель NavigateToPose у move_direction - длинный проезд.
+    res = tool.execute(1.0, 2.0) if tool_name == "NavigateToCoordinatesTool" else tool.execute("вперёд", 3.0)
     assert res.success is False and res.data["outcome"] == ao.NAV_ABORTED
     assert res.data["controller_halt"] == ao.CANCEL_CONFIRMED and cancel.calls == 2
 

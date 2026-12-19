@@ -187,7 +187,10 @@ def test_perform_shape():
     assert cmd.perform.segments == ("куплет 0", "куплет 1", "куплет 2") and cmd.perform.backing == "beat"
     bad({"speech": "Сейчас зачитаю", "perform": _perform()}, "perform_with_speech")
     bad({"perform": _perform(1)}, "bad_segments")
-    bad({"perform": _perform(kn.SEGMENTS_MAX + 1)}, "bad_segments")
+    # лишние короткие куплеты склеивает код (rob_box_project#6125); не склеить (каждый длиннее половины предела) - отказ
+    assert len(ok({"perform": _perform(kn.SEGMENTS_MAX + 1)}).perform.segments) == kn.SEGMENTS_MAX
+    wide = "а" * (kn.SEGMENT_MAX_CHARS // 2 + 1)
+    bad({"perform": {"kind": "rap", "segments": [wide] * (kn.SEGMENTS_MAX + 1)}}, "bad_segments")
     bad({"perform": {"kind": "rap", "segments": ["а" * (kn.SEGMENT_MAX_CHARS + 1), "б"]}}, "too_long")
     bad({"perform": {"kind": "opera", "segments": ["а", "б"]}}, "bad_enum")
 
@@ -326,7 +329,8 @@ def test_schema_fields_match_the_dataclasses():
     def names(cls):
         return {f.name for f in dataclasses.fields(cls)}
 
-    assert set(schema) == names(cm.Command) - {"dropped", "moved"}
+    # поездки вне среза помечает мост, а не модель (#6159)
+    assert set(schema) == names(cm.Command) - {"dropped", "moved", "unasked"}
     assert set(schema["ask"]["properties"]) == names(cm.Ask) - {"key"}
     # с какого сегмента править и голоса сегментов выбирает код (#3700, #4084)
     assert set(schema["perform"]["properties"]) == names(cm.Performance) - {"from_segment", "voice_per_segment"}

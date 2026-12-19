@@ -520,6 +520,10 @@ services:
       - FACE_PERSONA_VLM_BASE_URL=${FACE_PERSONA_VLM_BASE_URL:-}
       - FACE_PERSONA_VLM_MODEL=${FACE_PERSONA_VLM_MODEL:-}
       - FACE_PERSONA_VLM_MAX_PER_HOUR=${FACE_PERSONA_VLM_MAX_PER_HOUR:-}
+      # #6158: наблюдение «понаблюдай» (узел observe_node в этом контейнере): потолок вызовов модели в час и
+      # архив роликов и мозаик (узел чистит сам: старше недели и сверх 500 МБ).
+      - OBSERVE_VLM_MAX_PER_HOUR=${OBSERVE_VLM_MAX_PER_HOUR:-}
+      - OBSERVE_DIR=/data/observations
     env_file:
       - path: .env.secrets
         required: false
@@ -542,6 +546,8 @@ services:
       # НЕ под /opt/rob_box (там живут только read-only модели Ресурсного
       # пака). Без :ro — FaceStore пишет сюда эмбеддинги, снимки, meta.json.
       - ./data/faces:/data/faces
+      # #6158: ролики и мозаики наблюдений (переживают пересоздание контейнера; ротация - в узле).
+      - ./data/observations:/data/observations
     mem_limit: 1g
     memswap_limit: 1.5g
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_vision_face.sh"]

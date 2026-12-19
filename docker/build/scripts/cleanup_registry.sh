@@ -380,13 +380,18 @@ done
 #    заливают в эту минуту: манифеста ещё нет, слои ни на что не «помечены». Сухой прогон 16.12.2026 в 01:18Z
 #    поймал ровно это (заливка образа консоли во время прогона). Остановленный реестр заливку отклоняет —
 #    сборка падает явно и перезапускается, а не получает молча битый образ.
-# 2. Если за GC_QUIET_MINUTES в реестр писали (идёт сборка), сборку мусора пропускаем до следующего запуска.
+# 2. Если за GC_QUIET_MINUTES в реестр писали (идёт сборка), сборка мусора ждёт тишины до GC_WAIT_MINUTES, проверяя
+#    раз в GC_QUIET_MINUTES; тишины не дождалась — пропускается до следующего запуска. 18.12.2026 сборка мусора так
+#    пропала на сутки: в 04:00 МСК шла заливка, через несколько минут реестр был бы свободен.
 # 3. --delete-untagged убирает прежние версии плавающих тегов (*-buildcache, *-humble-dev): без него они копятся
 #    вечно (16.12.2026: 3361 манифест, ~98 ГБ из 135 ГБ). Флаг включается, только если registry_gc_guard.py не
 #    нашёл, что он удалит зря (дети индекса, образы релизов по digest). GC_DELETE_UNTAGGED=never выключает его.
 # 4. Полный вывод — в GC_LOG; в журнал cron — итог и свободное место до/после.
 GC_LOG="${GC_LOG:-/tmp/cleanup_registry_gc.log}"
 GC_QUIET_MINUTES="${GC_QUIET_MINUTES:-10}"
+GC_WAIT_MINUTES="${GC_WAIT_MINUTES:-60}"
+#: пауза между проверками тишины; тесты ставят 0
+GC_RETRY_SECONDS="${GC_RETRY_SECONDS:-$((GC_QUIET_MINUTES * 60))}"
 GC_DELETE_UNTAGGED="${GC_DELETE_UNTAGGED:-auto}"
 
 registry_storage() {
@@ -411,15 +416,28 @@ registry_gc_preview() {
     python3 "$SCRIPT_DIR/registry_gc_guard.py" "$storage" 2>&1 | sed 's/^/   /' || true
 }
 
+registry_writes() {
+    # запросы записи в реестр (заливка образа) за последние GC_QUIET_MINUTES минут
+    docker logs --since "${GC_QUIET_MINUTES}m" "$REGISTRY_CONTAINER" 2>&1 | grep -cE '"(PUT|PATCH|POST) /v2/' || true
+}
+
 registry_gc() {
     if ! docker inspect "$REGISTRY_CONTAINER" > /dev/null 2>&1; then
         echo "   ⚠️  контейнер $REGISTRY_CONTAINER не найден — сборку мусора пропускаю"
         return 0
     fi
-    local writes
-    writes=$(docker logs --since "${GC_QUIET_MINUTES}m" "$REGISTRY_CONTAINER" 2>&1 | grep -cE '"(PUT|PATCH|POST) /v2/' || true)
+    local writes waited=0
+    writes=$(registry_writes)
+    while [ "${writes:-0}" -gt 0 ] && [ "$waited" -lt "$GC_WAIT_MINUTES" ]; do
+        echo "   ⏳ за $GC_QUIET_MINUTES мин в реестр писали ($writes запросов) — идёт сборка, жду тишины" \
+            "(прошло $waited из $GC_WAIT_MINUTES мин)"
+        sleep "$GC_RETRY_SECONDS"
+        waited=$((waited + GC_QUIET_MINUTES))
+        writes=$(registry_writes)
+    done
     if [ "${writes:-0}" -gt 0 ]; then
-        echo "   ⚠️  за $GC_QUIET_MINUTES мин в реестр писали ($writes запросов) — идёт сборка, сборку мусора пропускаю до следующего запуска"
+        echo "   ⚠️  за $GC_QUIET_MINUTES мин в реестр писали ($writes запросов) — тишины за $GC_WAIT_MINUTES мин не было," \
+            "сборку мусора пропускаю до следующего запуска"
         return 0
     fi
     local image storage free_before

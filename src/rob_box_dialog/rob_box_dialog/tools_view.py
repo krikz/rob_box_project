@@ -18,7 +18,7 @@ sound (таблицы — ``knowledge``). Открытый вопрос тула
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, FrozenSet, List, Optional, Sequence, Tuple
 
 from rob_box_core.tool_catalog import ToolCatalogEntry, get_tool
 from rob_box_dialog import knowledge as kn
@@ -266,16 +266,52 @@ def motion_named(text: str) -> bool:
     return has_word(text or "", kn.MOTION_TURN_STEMS) and not has_word(text or "", kn.MOTION_EYES_STEMS)
 
 
+def follow_named(text: str) -> bool:
+    """Просил ли человек ехать следом (rob_box_project#6036): движение названо (:func:`motion_named`), и в реплике есть
+    «за» («иди за мной», «езжай за Машей», «за мной!») или слово следования (``knowledge.FOLLOW_STEMS``,
+    ``FOLLOW_FORMS``). «Поезжай за угол» сюда тоже попадёт - лишний тул в срезе не страшен; важно, что на «поезжай к
+    лестнице, потом включи музыку» слежение не занимает место заказа музыки."""
+    said = text or ""
+    if not motion_named(said):
+        return False
+    return (kn.FOLLOW_PREPOSITION in name_tokens(said) or has_word(said, kn.FOLLOW_STEMS)
+            or has_form(said, kn.FOLLOW_FORMS))
+
+
+def find_named(text: str) -> bool:
+    """Просил ли человек найти кого-то (rob_box_project#6151): глагол поиска точной формой ``knowledge.FIND_FORMS``
+    («найди Максима», «поищи Петра Сергеевича»). По нему срез ставит поиск знакомого перед группами, как глагол
+    движения - тулы движения (:func:`available_tools`). «Найди трек» и «найди похожих» сюда тоже попадут - тогда поиск
+    встаёт после групп, которые назвали слова (:func:`_motion_opened`); «где Маша?» - нет: «где туалет?» открыл бы
+    поиск человека на вопрос о месте."""
+    return has_form(text or "", kn.FIND_FORMS)
+
+
+def trip_amended(text: str) -> bool:
+    """Поправляет ли реплика идущую поездку без глагола движения (rob_box_project#6052): слово замены или дополнения
+    (``knowledge.TRIP_AMEND_WORDS``: «лучше в 208», «и там ещё спроси …») или оборот «не …, а …»
+    (``TRIP_AMEND_PAIR``: «не с патрулём, а троллить»). Судит только слова; едет ли робот, решает вызывающий
+    (:func:`available_tools`, ``moving``)."""
+    tokens = name_tokens(text or "")
+    if set(tokens) & set(kn.TRIP_AMEND_WORDS):
+        return True
+    negation, contrast = kn.TRIP_AMEND_PAIR
+    return negation in tokens and contrast in tokens[tokens.index(negation) + 1:]
+
+
 def motion_led(text: str) -> bool:
     """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
     (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только головой
     реплики - первым словом после служебных ``MOTION_LEAD_FILLER`` («теперь поедет в аудиторию 207», «а теперь едет на
     кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда. Та же подмена
     словом «есть» (``MOTION_SLIP_FORM``: «теперь есть на кафедру и спроси…») - команда, только когда сразу за ним
-    назван путь (``words.names_where_to``): «есть в столовой кто-нибудь» и «есть хочу» - не езда."""
+    назван путь (``words.names_where_to``): «есть в столовой кто-нибудь» и «есть хочу» - не езда. «За мной!» той же
+    головой (``FOLLOW_LEAD_WORDS``, rob_box_project#6036) - просьба ехать следом; «повторяй за мной» - нет."""
     words = name_tokens(text or "")
     head = next((index for index, word in enumerate(words) if word not in kn.MOTION_LEAD_FILLER), len(words))
     tokens = words[head:]
+    if tuple(tokens[:2]) in kn.FOLLOW_LEAD_WORDS:
+        return True
     if tokens[:1] == (kn.MOTION_SLIP_FORM,):
         return names_where_to(tokens[1:])
     if not tokens or tokens[0] not in kn.MOTION_LEAD_FORMS:
@@ -345,10 +381,71 @@ def _ordered(names: set) -> Tuple[str, ...]:
     return tuple(name for name in kn.TOOL_GROUPS if name in names)
 
 
-def _driven(drive: bool) -> Tuple[str, ...]:
+def _driven(drive: bool, follow: bool = False, tour: bool = False) -> Tuple[str, ...]:
     """Тулы движения группы навигации в её порядке, когда человек назвал движение глаголом (:func:`motion_named`);
-    иначе ``()``. Их место в срезе - перед группами (:func:`available_tools`)."""
-    return tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools if t in kn.MOTION_TOOLS) if drive else ()
+    иначе ``()``. Слежение (``knowledge.FOLLOW_TOOLS``) - только когда человек просил ехать следом (``follow``,
+    :func:`follow_named`); иначе слежение за человеком остаётся в хвосте своей группы. Слежения за предметом в группе
+    нет (группа - не больше шести тулов, rob_box_project#6074): оно встаёт за тулами группы только по просьбе ехать
+    следом («езжай за мячом»); так же разворот к людям рядом (``knowledge.FACE_GROUP_TOOL``, rob_box_project#6270) -
+    по словам экскурсии (``tour``, :func:`group_named`). Место этих тулов в срезе - перед группами
+    (:func:`available_tools`)."""
+    if not drive:
+        return ()
+    group = tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools
+                  if t in kn.MOTION_TOOLS and (follow or t not in kn.FOLLOW_TOOLS))
+    return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ()) + ((kn.FACE_GROUP_TOOL,) if tour else ())
+
+
+def group_named(text: str) -> bool:
+    """Ведёт ли робот людей или встречает гостей (rob_box_project#6270): слова экскурсии ``knowledge.TOUR_STEMS``
+    («гости», «экскурсия», «группа», «гид»). С глаголом движения срез ставит разворот к людям рядом (:func:`_driven`)."""
+    return has_word(text or "", kn.TOUR_STEMS)
+
+
+def report_named(text: str) -> bool:
+    """Просил ли человек доложить или передать кому-то (``knowledge.REPORT_FORMS``: «доложи Петру Сергеевичу»,
+    «передай Маше»): адресат может быть не здесь, и дойти до него - дело поиска знакомого (стенд HIL 17.12.2026
+    23:08Z). По этим словам срез ставит поиск перед группами (:func:`_motion_opened`); ехать они не просят
+    (:func:`asked_trip_tools`)."""
+    return has_form(text or "", kn.REPORT_FORMS)
+
+
+def _drive(text: str, moving: bool) -> bool:
+    """Открыли ли слова движение: глагол движения (:func:`motion_named`) или поправка идущей поездки."""
+    return motion_named(text) or (moving and trip_amended(text))
+
+
+def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...], Tuple[str, ...]]:
+    """Открыла ли реплика движение и какие тулы движения встают перед группами и после них (:func:`available_tools`):
+    глагол движения или поправка идущей поездки (``drive``) - тулы движения своей группы (:func:`_driven`) перед
+    группами; просьба найти человека (:func:`find_named`) - поиск знакомого ``knowledge.FIND_TOOL``, и без глагола
+    движения: перед группами, если слова реплики групп не назвали («найди Максима»), иначе после них. «Найди похожих
+    на …» (группа лиц чата) и «найди трек» (музыка) - не поиск человека: поиск впереди вытеснял из среза последний тул
+    группы (``TOOLS_VISIBLE_MAX``; склейку лиц ``merge_people`` у чата, тесты каталога робота 17.12.2026). Просьба
+    доложить или передать (:func:`report_named`) ставит поиск перед группами всегда: с глаголом движения и словами
+    наблюдения («съезди в санузел — там курят, доложи Петру Сергеевичу») срез полон, и после групп поиск не влез бы."""
+    drive = _drive(text, moving)
+    head = _driven(drive, follow_named(text), group_named(text)) + ((kn.FIND_TOOL,) if report_named(text) else ())
+    find = (kn.FIND_TOOL,) if find_named(text) and kn.FIND_TOOL not in head else ()
+    if find and _named(text, "stems"):
+        return drive, head, find
+    return drive, head + find, ()
+
+
+def asked_trip_tools(text: str, moving: bool = False) -> FrozenSet[str]:
+    """Тулы поездки, которые открыли сами слова человека: глагол движения или поправка идущей поездки - все тулы
+    движения; просьба найти человека (:func:`find_named`) - поиск знакомого; иначе - ничего. Слова доклада
+    (:func:`report_named`) ставят поиск в срез, но ехать не просят. Поездка другим тулом в таком ходе - предложение
+    «Поехать: …?» (``turn.unasked_by_words``, rob_box_project#6159)."""
+    if _drive(text, moving):
+        return frozenset(kn.MOTION_TOOLS)
+    return frozenset((kn.FIND_TOOL,) if find_named(text) else ())
+
+
+def _handoff(agent: str) -> Tuple[str, ...]:
+    """Задание личности всегда в срезе - только у ТАРС (``knowledge.HANDOFF_ALWAYS_AGENTS``); у чата его открывают
+    слова группы ``task``."""
+    return kn.HANDOFF_TOOLS if agent in kn.HANDOFF_ALWAYS_AGENTS else ()
 
 
 def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent: str = "personality",
@@ -363,17 +460,22 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     только на «остановись» и «отмени поездку»; «подожди», «тормози», «отбой» до него не доходили (rob_box_project#5524).
     Глагол движения в реплике (:func:`motion_named`) ставит тулы движения своей группы туда же, перед группами: на
     «поезжай к лестнице, потом включи музыку» группа музыки (6 схем) занимала срез целиком, поездки в нём не было, и
-    музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756).
+    музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756). Слежение за человеком - туда
+    же, только по просьбе ехать следом (:func:`follow_named`, rob_box_project#6036). В пути поправка поездки без
+    глагола («не с патрулём, а троллить», «лучше в 208» - :func:`trip_amended`) открывает тулы движения так же, как
+    глагол (rob_box_project#6052). Просьба найти человека («найди Максима», :func:`find_named`) ставит туда же поиск
+    знакомого ``knowledge.FIND_TOOL`` - без глагола движения, только его (rob_box_project#6151); если слова назвали
+    группу («найди похожих», «найди трек») - после групп.
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
     allowed = set(tools_for(agent_spec(agent), snapshot.owners)) | set(kn.SPEECH_CHANNEL_TOOLS)
     names: List[str] = []
-    drive = motion_named(text)
+    drive, driven, after = _motion_opened(text, moving)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
-    for name in kn.TOOLS_ALWAYS + on_the_way + _driven(drive) + kn.ALOUD_TOOLS + kn.HANDOFF_TOOLS + grouped:
-        if name in kn.MOTION_TOOLS and not drive:
+    for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + _handoff(agent) + grouped + after:
+        if name in kn.MOTION_TOOLS and not drive and name not in driven + after:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:
             names.append(name)
@@ -384,22 +486,27 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
                agent: str = "personality") -> Tuple[ToolCatalogEntry, ...]:
     """Срез хода остановки маршрута (``knowledge.STOP_SOURCE``, rob_box_project#5756 шаг 2) из среза хода
     ``offered``: тулы зрения ``knowledge.STOP_TURN_TOOLS`` стоят сразу за всегда-видимыми (поручение «глянь, там ли
-    …» по словам их не открывает), а тулов движения нет при любых словах поручения: дальше везёт маршрут, а не этот
-    ход. Не больше ``TOOLS_VISIBLE_MAX``: лишнее уходит с хвоста. Пустой срез (тишина, провайдер без тулов) остаётся
+    …» по словам их не открывает), за ними - наблюдение ``knowledge.STOP_WATCH_TOOLS`` (rob_box_project#6158) и подъезд
+    к человеку ``knowledge.STOP_MOTION_TOOLS`` (rob_box_project#6035), если они есть у агента; других тулов движения нет
+    при любых словах поручения: дальше везёт маршрут, а не этот ход. Не больше ``TOOLS_VISIBLE_MAX``: лишнее уходит с
+    хвоста. Пустой срез (тишина, провайдер без тулов) остаётся
     пустым. Отдельная функция, а не параметр :func:`available_tools`: его подпись - шов, который подменяют стенды
     вариантов понимания (``scripts/dialog/understanding_variants.py`` робота)."""
     if not offered:
         return ()
     allowed = set(tools_for(agent_spec(agent), snapshot.owners))
     still = [tool.name for tool in offered if tool.name not in kn.MOTION_TOOLS]
-    seeing = [name for name in kn.STOP_TURN_TOOLS if name in allowed]
+    seeing = [name for name in kn.STOP_TURN_TOOLS + kn.STOP_WATCH_TOOLS + kn.STOP_MOTION_TOOLS if name in allowed]
     head = [name for name in still if name in kn.TOOLS_ALWAYS]
     rest = [name for name in still if name not in kn.TOOLS_ALWAYS and name not in seeing]
     names = (head + seeing + rest)[:kn.TOOLS_VISIBLE_MAX]
     return tuple(get_tool(name) for name in names)
 
 
-__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "groups_for",
-           "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
-           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "voice_asked",
+__all__ = ["asked_groups", "asked_trip_tools",
+           "available_tools", "catalogs_asked", "command_groups", "face_asked", "find_named", "follow_named",
+           "group_named", "groups_for",
+           "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words",
+           "report_named", "requested_groups",
+           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "trip_amended", "voice_asked",
            "voice_named", "widen_for"]

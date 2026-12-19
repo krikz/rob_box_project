@@ -26,7 +26,7 @@ import e2e_db  # noqa: E402
 import logparse  # noqa: E402
 
 # Вопрос о личности в озвучке (A29, ADR §7.5). Только для аудита логов, не для рантайма.
-IDENTITY_QUESTION = re.compile(r"как тебя зовут|это ты\?", re.IGNORECASE)
+IDENTITY_QUESTION = re.compile(r"как (?:тебя|вас) (?:зовут|звать)|это ты\?", re.IGNORECASE)
 
 
 def percentile(values: Sequence[float], q: float) -> Optional[float]:

@@ -139,18 +139,19 @@ def _zenoh_version(image: str) -> str:
     """Версия zenoh из имени образа роутера: штатного `eclipse/zenoh:<версия>` или своего
     `…:zenoh-router-<версия>-pr<номер>` (ADR-0179)."""
     match = re.fullmatch(r"eclipse/zenoh:(\d+\.\d+\.\d+)", image) or re.search(
-        r":zenoh-router-(\d+\.\d+\.\d+)-pr\d+$", image
+        r":zenoh-router-(\d+\.\d+\.\d+)-pr\d+(?:-amd64)?$", image
     )
     assert match, f"имя образа роутера не называет версию zenoh: {image}"
     return match.group(1)
 
 
 def test_site_router_runs_the_same_zenoh_version_as_the_robot() -> None:
-    """Роутер платы — свой образ с исправлением (ADR-0179). Роутер площадки до результата на роботе штатный,
-    той же версии."""
+    """Роутер площадки — тот же рецепт с исправлением возврата ExprId, что у роутера платы (ADR-0179), собранный под
+    amd64 (#6219): штатный `eclipse/zenoh` на площадке рос ~1,5 МиБ/ч к лимиту 256 МиБ."""
     main_router = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]
     router = _services()["zenoh-site-router"]
-    assert router["image"].startswith("eclipse/zenoh:"), router["image"]
+    board_tag = main_router["image"].rsplit(":", 1)[1]
+    assert router["image"] == f"${{SERVICE_IMAGE_PREFIX:?задай реестр образов}}:{board_tag}-amd64", router["image"]
     assert _zenoh_version(router["image"]) == _zenoh_version(main_router["image"])
     assert router["init"] is True, "zenohd сам SIGTERM не ловит (#5340)"
     assert router["network_mode"] == "host"
@@ -165,8 +166,8 @@ def test_site_console_environment_is_pinned() -> None:
     """Набор переменных консоли закреплён списком: на роботе консоли больше нет, сверять не с чем (#5848)."""
     site_quest = _services()["quest"]
     assert site_quest["command"] == ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
-    # По умолчанию — образ под эмуляцией arm64 (проба линка); для сеанса платформу задаёт QUEST_PLATFORM.
-    assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/arm64}"
+    # По умолчанию — родной образ площадки: новых образов quest под arm64 сборка робота не делает (site_only, #5848).
+    assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/amd64}"
     site_environment = _environment(site_quest)
     assert set(site_environment) == set(SITE_CONSOLE_ENVIRONMENT), (
         f"нет {sorted(set(SITE_CONSOLE_ENVIRONMENT) - set(site_environment))}, "

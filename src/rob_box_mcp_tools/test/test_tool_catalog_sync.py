@@ -42,6 +42,11 @@ ENGINE_TOOLS = TOOLS_DIR.parent / "engine" / "engine_tools.py"
 #: должна (ADR-0051 §6, #2001/#2113).
 _TARS_ONLY_HIDDEN_TOOLS: frozenset[str] = frozenset({"show_metrics"})
 
+#: Тулы, которых ядро диалога ещё не знает (класс действия, владелец, фразы исхода - пин rob_box_dialog_core):
+#: зарегистрированы на mcp_server и исполняются по /mcp/execute (стенд HIL), личности скрыты ``llm_visible=False``
+#: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``.
+_AWAITING_CORE_TOOLS: frozenset[str] = frozenset()  # face_group (#6270) открыт с ядром 0.7.169, observe - 0.7.133
+
 pytestmark = pytest.mark.skipif(
     not GENERATOR.exists() or not MCP_SERVER.exists(),
     reason="running outside a source checkout (installed package): sources unavailable",
@@ -265,13 +270,13 @@ def test_say_is_operator_visible_and_hidden_from_personality(catalog) -> None:
 
 
 def test_telegram_visible_tools_are_registered_and_hidden_from_personality(catalog) -> None:
-    """telegram_visible (``say_aloud``, PR-12b; пульт по лицам, #4469) - «чат-только»: зарегистрирован на сервере,
-    личности не виден."""
+    """telegram_visible (``say_aloud``, PR-12b; пульт по лицам, #4469; задание личности из чата, 17.12.2026) - «чат»:
+    зарегистрирован на сервере, личности не виден."""
     chat_only = {entry.name for entry in catalog if entry.telegram_visible}
     assert chat_only == {
         "say_aloud", "people_list", "person_photo", "name_person", "find_similar", "merge_people",
         "read_logs", "ros2_node_status", "container_status", "show_metrics", "ros_list", "topic_echo", "topic_stats",
-        "topic_publish", "vesc_telemetry"}
+        "topic_publish", "vesc_telemetry", "personality_task"}
     assert chat_only <= _registered_tool_names()
     assert not [entry.name for entry in catalog if entry.telegram_visible and entry.llm_visible]
 
@@ -294,7 +299,7 @@ def test_registered_tools_are_not_hidden_from_the_llm(catalog) -> None:
         if not by_name[name].llm_visible
         and not by_name[name].operator_visible
         and not by_name[name].telegram_visible
-        and name not in _TARS_ONLY_HIDDEN_TOOLS
+        and name not in _TARS_ONLY_HIDDEN_TOOLS | _AWAITING_CORE_TOOLS
     )
     assert not hidden, (
         "registered tools hidden from the LLM without an explicit reason: "

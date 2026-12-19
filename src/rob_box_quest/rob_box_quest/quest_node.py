@@ -73,6 +73,9 @@ from .core.mind_feed import MindRelay  # noqa: E402
 from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
+from .core.observe_feed import ObserveRelay  # noqa: E402
+from .core.hil_state import HilStateRelay  # noqa: E402
+from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
@@ -102,6 +105,7 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
+from .streams.frame_stamp import stamp_jpeg, stamp_seconds
 from .streams.local_nav import LOCAL_POSE_DEMAND, LocalNavStreams, local_layers_demand
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
@@ -120,6 +124,17 @@ from .streams.voice_picker import (
     voices_snapshot,
 )
 from .streams.wifi import read_wifi_rssi
+from .faces_relay import FacesRelay  # noqa: E402
+from .streams.detections import (  # noqa: E402
+    FRAME_CLEAR_DEMAND,
+    DetectionFrames,
+    detections_demand,
+    subscribe_frame_clear,
+    subscribe_vision_events,
+)
+
+#: Таймер кадров рамок (#6037): кадр без продолжения и пустой кадр после тишины.
+DETECTIONS_TICK_S = 0.1
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -1305,7 +1320,7 @@ class QuestBridge:
         return self._watchdog.consume_trip(now_monotonic)
 
     def reset(self) -> None:
-        """Operator ack или новый HELLO — снимаем lock и edge-флаги."""
+        """Подтверждение снятия стопа или вход без ручной блокировки. Обнуляем ход и сторож."""
         self._teleop.reset()
         self._watchdog.reset()
         self._emergency_published = False
@@ -1894,6 +1909,9 @@ class QuestNode(Node):
         # Путь реплики и логика — в tars_stage_relay.py (ADR-0145: QuestNode
         # не растим). ws_server — геттером: он создаётся ниже подписок.
         self._tars_relay = TarsStageRelay(lambda: self.ws_server, self.get_logger())
+        # Экран «ЛИЦА» (ADR-0135, #6033): список и снимки у владельца лиц /perception/people; ws_server берёт
+        # его как bridge.faces (server/faces_cmd.py). Отдельный класс — ADR-0145: QuestNode не растим.
+        self.faces = FacesRelay(self)
         self._tars_stage_sub = self.create_subscription(
             String, AVATAR_TARS_STAGE_TOPIC, self._tars_relay.on_supervisor_stage, 10,
         )
@@ -2011,6 +2029,38 @@ class QuestNode(Node):
             String, "/navigation/localization_guard", self._localization_guard.on_message, _tars_latched
         )
         self._localization_guard_timer = self.create_timer(1.0, self._localization_guard.on_timer)
+        # issue #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» (JSON) и решающая мозаика кадров (JPEG ≤150 КБ, frame_id —
+        # id наблюдения) — клиентам событиями observe_result / observe_mosaic, вошедшему позже — снимком
+        # (core/observe_feed.py). Наблюдений не было — событий нет.
+        self._observe = ObserveRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda: tuple(self.ws_server._sessions),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._observe_result_sub = self.create_subscription(
+            String, "/perception/observe/result", self._observe.on_result, 10
+        )
+        self._observe_mosaic_sub = self.create_subscription(
+            CompressedImage, "/perception/observe/mosaic", self._observe.on_mosaic, 2
+        )
+        self._observe_timer = self.create_timer(1.0, self._observe.on_timer)
+        # ADR-0178 §4 (Э2) — «замок HIL»: робот на стенде, колёса стоят, руль и цели идут в симулятор. Узел сима шлёт
+        # /hil/state раз в 2 с, пока стенд включён — клиентам событием hil_state (core/hil_state.py).
+        self._hil_state = HilStateRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._hil_state_sub = self.create_subscription(String, "/hil/state", self._hil_state.on_message, 10)
+        self._hil_state_timer = self.create_timer(1.0, self._hil_state.on_timer)
+        # «ГОЛОВА»: куда робот едет на самом деле — цель Nav2 от любого источника (диалог, скрипт, тул, мостик), имя —
+        # по точке реестра у конца пути; клиентам событием nav_activity (core/nav_activity.py, замечание владельца 18.12).
+        self._nav_activity = NavActivityRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+            self._waypoints.points,
+        )
+        self._nav_activity_subs = subscribe_nav_activity(self, self._nav_activity)
+        self._nav_activity_timer = self.create_timer(1.0, self._nav_activity.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",
@@ -2192,11 +2242,17 @@ class QuestNode(Node):
             lambda ui_name, payload: self.bridge.publish_frame(ui_name, payload),
             lambda: self._latest_odom,
         )
+        # Рамки детекций на главном экране (#6037): события детектора → кадры рамок, 5 Гц; подписка — пока смотрят.
+        self._detections = DetectionFrames(lambda payload: self.bridge.publish_frame("person_detections", payload))
+        self._detections_timer = self.create_timer(DETECTIONS_TICK_S, self._detections.tick)
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
             "camera_oak_depth": _camera_oak_depth_sub,
             "nav_path": _nav_path_sub,
+            "person_detections": lambda: subscribe_vision_events(self, self._detections.on_event),
+            # Служебная: «в кадре никого» детектора — рамки гаснут сразу; держится, пока смотрят рамки.
+            FRAME_CLEAR_DEMAND: lambda: subscribe_frame_clear(self, self._detections.on_clear),
             "costmap_local": lambda: self.create_subscription(
                 OccupancyGrid, "/local_costmap/costmap", self._local_nav.on_costmap, _RE
             ),
@@ -2316,20 +2372,25 @@ class QuestNode(Node):
         )
         # Replace NoOpBridge на реальный (после создания обоих).
         self.ws_server.bridge = self.bridge
+        # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
+        # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
+        self.bridge.faces = self.faces
         # issue #3151: nav-цели из VR → Nav2 NavigateToPose; nav_status —
         # broadcast всем сессиям, по завершении цели гасим путь на полу.
-        self.bridge.attach_nav2(
-            create_nav2_goal_bridge(
-                self,
-                emit=self.ws_server.broadcast_json_event,
-                on_terminal=self.bridge.publish_nav_path_clear,
-                # #5741: ответ Nav2 «доехал» сверяется с тем, где робот на самом деле. Поле с позой
-                # узел заводит ниже, поэтому getattr: до первой локализации позы нет.
-                robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
-            )
+        nav2 = create_nav2_goal_bridge(
+            self,
+            emit=self.ws_server.broadcast_json_event,
+            on_terminal=self.bridge.publish_nav_path_clear,
+            # #5741: ответ Nav2 «доехал» сверяется с тем, где робот на самом деле. Поле с позой
+            # узел заводит ниже, поэтому getattr: до первой локализации позы нет.
+            robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
         )
+        self.bridge.attach_nav2(nav2)
+        # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
+        # целей нет.
+        self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)
         self._camera_subs = DemandDrivenSubscriptions(
-            self, self._camera_factories, local_layers_demand(self.ws_server.has_subscribers)
+            self, self._camera_factories, detections_demand(local_layers_demand(self.ws_server.has_subscribers))
         )
         self._camera_demand_timer = self.create_timer(1.0, self._camera_subs.tick)
         if log_pin:
@@ -2470,7 +2531,8 @@ class QuestNode(Node):
         """
         if not msg.data:
             return
-        self.bridge.publish_frame("camera_rear", bytes(msg.data))
+        # #5785: время съёмки — комментарием в JPEG (наложение глубины берёт пару «цвет + глубина» по нему).
+        self.bridge.publish_frame("camera_rear", stamp_jpeg(bytes(msg.data), stamp_seconds(msg.header.stamp)))
 
     def _on_ceiling_image(self, msg: CompressedImage) -> None:
         """ROS /ceiling_camera/image_raw/compressed → WS (camera_ceiling)."""
@@ -2521,7 +2583,7 @@ class QuestNode(Node):
                 "camera_oak_depth: depth→JPEG encode failed (%s) — кадр пропущен", exc
             )
             return
-        self.bridge.publish_frame("camera_oak_depth", jpeg)
+        self.bridge.publish_frame("camera_oak_depth", stamp_jpeg(jpeg, stamp_seconds(msg.header.stamp)))
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         """ROS /rtabmap/map (или ответ get_map, #5657) → map_2d (0x1103): PNG решётки + поза робота."""

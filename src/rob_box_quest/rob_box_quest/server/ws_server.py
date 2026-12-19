@@ -46,8 +46,10 @@ from .arbiter_watch import (
     note_arbiter_silence,
     refuse_floor_while_arbiter_silent,
 )
+from .audio_slots import prune_audio_slots
 from .client_journal import json_cmd_client_journal
 from .client_report import json_cmd_client_report
+from .faces_cmd import json_cmd_face_list, json_cmd_face_merge, json_cmd_face_photo
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
@@ -468,7 +470,7 @@ class Bridge(Protocol):
         ...
 
     def reset(self) -> None:
-        """Новый HELLO / operator ack — снять emergency lock и edge-флаги."""
+        """Снять блокировку после явного подтверждения или сбросить сторож при входе без ручного стопа."""
         ...
 
     def emergency_stop(self) -> None:
@@ -926,6 +928,10 @@ _AUDIO_STREAMS: frozenset[str] = frozenset({"preview", "operator_tts"})
 # Один и тот же потолок для preview и operator_tts — на Quest один оператор.
 _AUDIO_PENDING_STALE_S: float = 60.0
 
+# Стримы, где новая регистрация на тот же ws снимает прежние: реплика ТАРС в шлем — новая вытесняет прежнюю
+# (``server/audio_slots.py``). Лимит VOICE_PREVIEW_MAX_CONCURRENT для них считает шлемы, а не вытесненные реплики.
+_SUPERSEDING_AUDIO_STREAMS: frozenset[str] = frozenset({"operator_tts"})
+
 # ADR-0087 (2026-09-09, вариант (a)): AV-28 set_voice_style cmd удалён
 # вместе с `_json_cmd_set_voice_style`. rate-limit-слот остался и теперь
 # обслуживает voice_pipeline — единственный путь смены стиля/языка
@@ -966,6 +972,8 @@ class WSSServer:
         self._static_build: Optional[str] = normalize_build(static_build)
         # Текущие сессии (session_id → ClientSession) для отладки/healthcheck.
         self._sessions: dict[str, ClientSession] = {}
+        # #5812. Only explicit operator stops persist across HELLO. Watchdog stops are separate.
+        self._operator_stop = OperatorStop()
         # session_id → активный ws (для broadcast_frame из capture-loops).
         # Хранится ОТДЕЛЬНО от ClientSession чтобы можно было отвязать
         # (без race на is_open() во время unregister).
@@ -1182,15 +1190,15 @@ class WSSServer:
                 )
                 return False
             # Чистим зависшие (старше _AUDIO_PENDING_STALE_S) — на случай
-            # если supervisor упал. Per-stream чистка (preview/operator_tts
-            # не делят слот, но «зависшие» друг друга не касаются).
+            # если supervisor упал — и вытесненные реплики ТАРС того же шлема.
+            # Per-stream чистка (preview/operator_tts не делят слот).
             now = time.monotonic()
-            stale = [
-                k for k, (_, t) in per_stream.items()
-                if now - t > _AUDIO_PENDING_STALE_S
-            ]
-            for k in stale:
-                per_stream.pop(k, None)
+            prune_audio_slots(
+                per_stream,
+                now=now,
+                stale_s=_AUDIO_PENDING_STALE_S,
+                superseded_by=ws if stream in _SUPERSEDING_AUDIO_STREAMS else None,
+            )
             if len(per_stream) >= VOICE_PREVIEW_MAX_CONCURRENT:
                 return False
             per_stream[request_id] = (ws, now)
@@ -1953,9 +1961,8 @@ class WSSServer:
             capabilities = []
         session.mark_authenticated(client_version, capabilities)
 
-        # Новый HELLO: снять emergency lock от прошлой сессии / stop_emergency
-        # и взвести bridge-watchdog (дальше его кормит клиентский ping).
-        self.bridge.reset()
+        # HELLO может снять блокировку сторожа, но никогда — стоп оператора.
+        self._operator_stop.on_hello(self.bridge)
         self.bridge.feed_client_alive()
 
         # AV-19: попытаться взять teleop_floor от имени новой сессии.
@@ -1987,6 +1994,7 @@ class WSSServer:
         }
         # #5721: страница сверит имя сборки со своим; не совпало — она открыта до замены консоли и устарела.
         await self._send(ws, FrameType.WELCOME, 0, with_client_build(welcome, self._static_build))
+        await self._operator_stop.sync_session(self, ws)
         log.info(
             "quest: WELCOME session_id=%s client=%s caps=%s %s",
             session.session_id,
@@ -2797,9 +2805,63 @@ def _json_cmd_ts_seq(payload: dict[str, Any]) -> tuple[int, int]:
     return ts_ms, seq
 
 
+class OperatorStop:
+    """Ручной стоп принадлежит сеансу. Каждое нажатие делает старые кнопки сброса недействительными."""
+
+    def __init__(self) -> None:
+        self.stop_id: str | None = None
+        self.owner: str | None = None
+
+    def on_hello(self, bridge) -> None:
+        if self.stop_id is None:
+            bridge.reset()
+
+    def event(self) -> dict:
+        return {
+            "type": "emergency_lock",
+            "active": self.stop_id is not None,
+            "stop_id": self.stop_id or "",
+            "owner": self.owner or "",
+        }
+
+    async def sync_session(self, server, ws) -> None:
+        if self.stop_id is not None:
+            await server._send(ws, FrameType.JSON_EVENT, 0, self.event())
+
+    def engage(self, session: ClientSession) -> None:
+        if self.stop_id is None:
+            self.owner = session.server_client_id
+        self.stop_id = secrets.token_hex(12)
+
+    def reset_error(self, server, session: ClientSession, stop_id: object) -> str | None:
+        if self.stop_id is None or stop_id != self.stop_id:
+            return "stale"
+        client = session.server_client_id
+        # Не используем _session_holds_teleop_floor: тот может сам взять свободный руль.
+        # Как в WELCOME: реальный арбитр имеет приоритет над первой локальной сессией.
+        holder = server._arbiter_floor.holder_hint(server._avatar_arbiter.floor_holder)
+        if not client or client not in (self.owner, holder):
+            return "forbidden"
+        return None
+
+
 async def _json_cmd_stop_emergency(server, ws, session, payload):
+    server._operator_stop.engage(session)
     server.bridge.publish_emergency()
     server.bridge.emergency_stop()
+    server.broadcast_json_event(server._operator_stop.event())
+
+
+async def _json_cmd_reset_emergency(server, ws, session, payload):
+    lock = server._operator_stop
+    reason = lock.reset_error(server, session, payload.get("stop_id"))
+    if reason:
+        await server._send(ws, FrameType.JSON_EVENT, 0, {**lock.event(), "reason": reason})
+        return
+    server.bridge.reset()
+    server.bridge.feed_client_alive()
+    server._operator_stop = OperatorStop()
+    server.broadcast_json_event(server._operator_stop.event())
 
 
 async def _json_cmd_voice_ptt_start(server, ws, session, payload):
@@ -3096,6 +3158,7 @@ JSON_CMD_HANDLERS.update(
         "teleop_twist": _json_cmd_teleop_twist,
         "teleop_heartbeat": _json_cmd_teleop_heartbeat,
         "stop_emergency": _json_cmd_stop_emergency,
+        "reset_emergency": _json_cmd_reset_emergency,
         "voice_ptt_start": _json_cmd_voice_ptt_start,
         "voice_ptt_stop": _json_cmd_voice_ptt_stop,
         "voice_mode": _json_cmd_voice_mode,
@@ -3219,6 +3282,10 @@ JSON_CMD_HANDLERS.update(
         "client_report": json_cmd_client_report,
         # Журнал страницы клиента — строками в журнал (issue #5672).
         "client_journal": json_cmd_client_journal,
+        # Экран «ЛИЦА» (ADR-0135, #6033): список и снимок у владельца лиц, ответ — событием, когда придёт.
+        "face_list": json_cmd_face_list,
+        "face_photo": json_cmd_face_photo,
+        "face_merge": json_cmd_face_merge,
     }
 )
 

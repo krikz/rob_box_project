@@ -35,10 +35,12 @@ from rob_box_dialog import action_chain
 from rob_box_dialog import cast as perform_cast
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
+from rob_box_dialog import waypoint_names
 from rob_box_dialog.cast import Role
 from rob_box_dialog.expression import shows
 from rob_box_dialog.face_scene import FIELDS as FACE_FIELDS, FaceScene, problem as face_problem
-from rob_box_dialog.words import done_claims, going_claims, music_promises, search_promises, voice_promises
+from rob_box_dialog.words import (approach_promised, done_claims, going_claims, has_form, music_promises,
+                                  search_promises, voice_promises)
 
 #: Поля команды и экспрессии — из той же схемы, что видит LLM (:func:`knowledge.command_schema`).
 _COMMAND_FIELDS: Tuple[str, ...] = tuple(kn.command_schema("json")["properties"])
@@ -87,6 +89,16 @@ class Ask:
 
 
 @dataclass(frozen=True)
+class Goal:
+    """Цель маршрута (``knowledge.GOAL_FIELD``, rob_box_project#6270): что делать (``kind`` из ``GOAL_KINDS``), сколько
+    (``target``) и чем (``item``, слово для пометки хода; может быть пустым)."""
+
+    kind: str
+    target: int
+    item: str = ""
+
+
+@dataclass(frozen=True)
 class Performance:
     """Выступление (§5.6.3): сегменты — содержимое, а не отчёт. ``from_segment`` — с какого править (edit_pending);
     его выбирает код (хост выступления: первый ещё не отданный на звучание), LLM его не задаёт — разбор
@@ -114,7 +126,12 @@ class Command:
     ``expression`` в ``expression.face`` (§5.5.9: DeepSeek кладёт их на уровень выше) и ``edit_pending`` из
     ``perform`` в команду (DeepSeek кладёт флаг правки внутрь выступления).
 
-    ``voice`` — голос реплики ``speech``/``ask`` (не голос робота: его меняет ``set_voice``)."""
+    ``voice`` — голос реплики ``speech``/``ask`` (не голос робота: его меняет ``set_voice``).
+
+    ``unasked`` — поездки к цели (``knowledge.TRIP_ASK_TOOLS``), которых срез хода не дал: человек не назвал движение
+    глаголом, а модель решила ехать (rob_box_project#6159). Такую команду ход не исполняет, а предлагает
+    (``trip_ask``): «да» исполняет её код. Ставит мост команд (``command_bridge.trip_offer``) только в ходе, где форма
+    это разрешает (``Form.trip_offer``); разбор ответа модели поле не читает."""
 
     speech: Optional[str] = None
     voice: Optional[str] = None
@@ -127,6 +144,11 @@ class Command:
     passed: Optional[str] = None
     dropped: Tuple[str, ...] = ()
     moved: Tuple[str, ...] = ()
+    unasked: Tuple[str, ...] = ()
+    #: Цель маршрута (:class:`Goal`, rob_box_project#6270) - только рядом с вереницей; ``None`` - цели нет.
+    goal: Optional[Goal] = None
+    #: Сколько по цели маршрута сделано в этом ходе (``knowledge.GOAL_DONE_FIELD``); ``None`` - модель не отметила.
+    goal_done: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +263,24 @@ class Form:
     #: вереница - «приехал» и «еду дальше» в его словах правда и без тула движения в команде
     #: (``knowledge.STOP_TRUE_CLAIMS``). Не в ``FORM_FIELDS``: схему не закрывает.
     on_route: bool = False
+    #: Ход может предложить поездку, которой человек не просил глаголом (``Command.unasked``, ``trip_ask``): мост
+    #: команд не повторяет запрос с ``tool_not_available``, а отдаёт команду ходу - тот спросит «Поехать: …?». Ставит
+    #: ход (``turn.trips_offered``): адресованная реплика Личности не на остановке маршрута и не подхват бэклога. Не в
+    #: ``FORM_FIELDS``: схему не закрывает. Вне хода закрыто.
+    trip_offer: bool = False
+    #: Имена точек активной карты (порт хода ``waypoints``: тема ``/navigation/waypoints``, rob_box_project#6159):
+    #: поездка к точке не из них - нарушение ``VIOLATION_UNKNOWN_WAYPOINT`` (:func:`_check_waypoints`). ``None`` -
+    #: реестр неизвестен (вне хода, хост без темы, карты нет): точки не сверяются. Не в ``FORM_FIELDS``.
+    waypoints: Optional[Tuple[str, ...]] = None
+    #: Имена и клички знакомых лиц (порт хода ``people``: тема ``/perception/people/names``, rob_box_project#6159):
+    #: поиск или подъезд по имени не из них - нарушение ``VIOLATION_UNKNOWN_PERSON`` (:func:`_check_people`). ``None`` -
+    #: имён не знаем: не сверяются. Не в ``FORM_FIELDS``.
+    people: Optional[Tuple[str, ...]] = None
+    #: Можно поставить цель маршрута (``knowledge.GOAL_FIELD``, rob_box_project#6270): не в ходе на остановке - оттуда
+    #: маршрут не начинают. Вне хода открыто.
+    goal: bool = True
+    #: Можно отметить сделанное по цели (``knowledge.GOAL_DONE_FIELD``): идёт вереница с целью. Вне хода открыто.
+    goal_done: bool = True
 
     def closed(self) -> Tuple[str, ...]:
         """Поля команды, которых в этом ходе нет (порядок ``knowledge.FORM_FIELDS``)."""
@@ -397,9 +437,11 @@ def _call_parts(call: Any) -> Tuple[str, Any]:
 def _from_tool_calls(calls: Sequence[Any]) -> Command:
     base: Optional[Mapping[str, Any]] = None
     extra: List[ToolCall] = []
+    fix = _Repairs()
     for name, args in (_call_parts(c) for c in calls):
         if name != kn.COMMAND_TOOL:
-            extra.append(ToolCall(name, MappingProxyType(dict(args))))
+            own, then = _lift_brief(args, None, fix)
+            extra.append(ToolCall(name, MappingProxyType(own), then=then))
         elif base is not None:
             raise _Bad("several_commands", "больше одного вызова command")
         else:
@@ -407,7 +449,7 @@ def _from_tool_calls(calls: Sequence[Any]) -> Command:
     if base is None and not extra:
         raise _Bad("no_command", "пустой список tool_calls")
     cmd = _command(base or {})
-    return replace(cmd, actions=cmd.actions + tuple(extra))
+    return replace(cmd, actions=cmd.actions + tuple(extra), moved=cmd.moved + tuple(fix.moved))
 
 
 def _get(data: Mapping[str, Any], key: str, kind: Union[type, Tuple[type, ...]], default: Any = None) -> Any:
@@ -503,7 +545,7 @@ def _ask(data: Any, fix: _Repairs) -> Optional[Ask]:
     return Ask(expects=_get(data, "expects", str, "free") or "free", text=_text(data, "text", fix, "ask.text"))
 
 
-def _actions(data: Any) -> Tuple[ToolCall, ...]:
+def _actions(data: Any, fix: Optional[_Repairs] = None) -> Tuple[ToolCall, ...]:
     if data is None:
         return ()
     if not isinstance(data, list):
@@ -513,11 +555,30 @@ def _actions(data: Any) -> Tuple[ToolCall, ...]:
         if not isinstance(item, Mapping):
             raise _Bad("bad_type", "actions[]")
         _only(item, ("tool", "args", kn.STOP_BRIEF_FIELD), "actions[]")
-        tool, args = _get(item, "tool", str), _args(item.get("args"))
+        tool = _get(item, "tool", str)
         if not tool:
             raise _Bad("bad_type", "actions[].tool")
-        out.append(ToolCall(tool, MappingProxyType(dict(args)), then=_brief(item)))
+        args, then = _lift_brief(_args(item.get("args")), _brief(item), fix or _Repairs())
+        out.append(ToolCall(tool, MappingProxyType(args), then=then))
     return _stop_speech(out)
+
+
+def _lift_brief(args: Mapping[str, Any], then: Optional[str], fix: _Repairs) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Поручение на остановке в аргументах тула (``knowledge.STOP_BRIEF_FIELD``) - на уровень действия. Сеанс владельца
+    16.12.2026 14:53:23Z (задание «кот Бегемот»): модель позвала ``navigate_to_waypoint`` прямым вызовом тула с
+    ``{"waypoint": …, "then": …}`` - ``bad_args`` («лишнее поле»), повтор с нарушением, ответ на 1,7 с позже. В схемах
+    тулов поля с таким именем нет: оно - поручение, а не аргумент. Своё поручение действия главнее (``dropped``);
+    переезд - ``moved`` (:data:`BRIEF_IN_ARGS`). Остальное (у поездки ли поручение, длина) судит
+    ``_check_stop_brief``, как раньше."""
+    own = dict(args)
+    if kn.STOP_BRIEF_FIELD not in own:
+        return own, then
+    stray = own.pop(kn.STOP_BRIEF_FIELD)
+    if then is not None:
+        fix.dropped.append(BRIEF_IN_ARGS)
+        return own, then
+    fix.moved.append(BRIEF_IN_ARGS)
+    return own, _brief({kn.STOP_BRIEF_FIELD: stray})
 
 
 def _brief(item: Mapping[str, Any]) -> Optional[str]:
@@ -575,6 +636,38 @@ def _passed(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         raise _Bad("bad_type", "passed")
     return value
+
+
+def _count(value: Any, low: int) -> Optional[int]:
+    """Целое в пределах ``low``..``GOAL_TARGET_MAX`` (``bool`` - не число); иначе ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= kn.GOAL_TARGET_MAX:
+        return None
+    return value
+
+
+def _goal(data: Any, fix: _Repairs) -> Optional[Goal]:
+    """Цель маршрута (``knowledge.GOAL_FIELD``, rob_box_project#6270). Не объект, вид не из перечня, число вне
+    1..``GOAL_TARGET_MAX``, предмет не строка - цель отброшена (``dropped``), а не команда: поездки маршрута едут и без
+    счёта."""
+    if data is None:
+        return None
+    fields = data if isinstance(data, Mapping) else {}
+    kind, target, item = fields.get("kind"), _count(fields.get("target"), 1), fields.get("item", "")
+    if kind not in kn.GOAL_KINDS or target is None or not isinstance(item, str):
+        fix.dropped.append(kn.GOAL_FIELD)
+        return None
+    return Goal(kind, target, item.strip()[:kn.GOAL_ITEM_MAX_CHARS])
+
+
+def _goal_done(value: Any, fix: _Repairs) -> Optional[int]:
+    """Сделанное по цели в этом ходе (``knowledge.GOAL_DONE_FIELD``): целое 0..``GOAL_TARGET_MAX``; иначе поле
+    отброшено (``dropped``) - ход исполняется, счёт не меняется."""
+    if value is None:
+        return None
+    done = _count(value, 0)
+    if done is None:
+        fix.dropped.append(kn.GOAL_DONE_FIELD)
+    return done
 
 
 def _perform(data: Any, fix: _Repairs) -> Optional[Performance]:
@@ -656,6 +749,9 @@ def _lift_edit(data: Mapping[str, Any], fix: _Repairs) -> Mapping[str, Any]:
 
 #: Запись в ``dropped``: ``args`` на уровне команды выброшены целиком (нет единственного действия, куда их положить).
 STRAY_ARGS = "command.args"
+#: Запись в ``moved``: поручение на остановке (``knowledge.STOP_BRIEF_FIELD``) лежало в аргументах тула и переехало
+#: на уровень действия (:func:`_lift_brief`).
+BRIEF_IN_ARGS = f"actions[].args.{kn.STOP_BRIEF_FIELD}"
 
 
 def _lift_args(data: Mapping[str, Any], fix: _Repairs) -> Mapping[str, Any]:
@@ -692,10 +788,11 @@ def _command(data: Mapping[str, Any]) -> Command:
     _only(data, _COMMAND_FIELDS, "command")
     cmd = Command(
         speech=_text(data, "speech", fix), voice=_text(data, "voice", fix), ask=_ask(data.get("ask"), fix),
-        actions=_actions(data.get("actions")),
+        actions=_actions(data.get("actions"), fix),
         perform=_perform(data.get("perform"), fix), when=_get(data, "when", str, "after_current") or "after_current",
         edit_pending=bool(_get(data, "edit_pending", bool, False)),
         expression=_expression(data.get("expression"), "expression", fix), passed=_passed(data.get("passed")),
+        goal=_goal(data.get(kn.GOAL_FIELD), fix), goal_done=_goal_done(data.get(kn.GOAL_DONE_FIELD), fix),
     )
     return replace(cmd, moved=tuple(fix.moved), dropped=tuple(fix.dropped))
 
@@ -737,6 +834,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
     """Проверки :func:`validate` при уже выставленной форме хода."""
     agent = getattr(session, "agent", None) or kn.AGENTS[0]
     cmd = _drop_closed_passed(_drop_cosmetic_voice(_fit_soft_args(_drop_nested_extras(cmd)), form, busy), form)
+    cmd = _drop_goal_off_route(cmd, form)  # цель - только у вереницы и где форма её открыла (rob_box_project#6270)
     cmd = _drop_replaced_stops(cmd)  # стоп + старт, что сам его заменяет, - смена, не два действия класса (#4347, #5862)
     cmd = _drop_speech_beside_clip(cmd, form)  # битбокс клипом: слова рядом с клипом не звучат (#5492)
     cmd = _drop_speech_beside_stop(cmd, agent)  # стоп поездки: исход говорит код, повтора модели нет (#5863)
@@ -744,8 +842,8 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
     # подложка: сначала вид без просьбы о музыке теряет её, потом путь пения подгоняет остальное;
     # число лиц по сегментам правит другое поле выступления и идёт последним, порядок с подложкой не важен
     cmd = _fit_sing_backing(_drop_default_backing(cmd, form), form)
-    # пустые сегменты, длина ролей и герои вне cast - до лиц: лица по числу сегментов
-    cmd = _fit_expression_count(_fit_foreign_roles(_fit_segments(cmd)))
+    # пустые сегменты, длина ролей и герои вне cast, склейка лишних сегментов - до лиц: лица по числу сегментов
+    cmd = _fit_expression_count(_merge_extra_segments(_fit_foreign_roles(_fit_segments(cmd))))
     cmd = _voice_roles(cmd, busy)
     # тулы, закрытые путём пения, судит _check_sing своим нарушением: не «тула нет в срезе» — мост его не расширяет
     available = set(available_tools) - set(form.closed_tools())
@@ -757,12 +855,18 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_speech(cmd.voice, kn.VOICE_MAX_CHARS, "voice"),
         lambda: _check_ask(cmd.ask),
         lambda: _check_actions(open_actions, available, agent),
+        lambda: _check_stop_trip(cmd, form),
         lambda: _check_stop_speech(cmd),
         lambda: _check_stop_brief(cmd),
+        lambda: _check_approach_away(cmd, available),
+        lambda: _check_waypoints(cmd, form),
+        lambda: _check_people(cmd, form),
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent, busy, form),
+        lambda: _check_stop_approach(cmd, agent, form),
         lambda: _check_chain_mixed(cmd),
+        lambda: _check_chain_length(cmd),
         lambda: _check_args_without_action(cmd),
         lambda: _check_perform(cmd, busy),
         lambda: _check_sing(cmd, form),
@@ -968,6 +1072,18 @@ def _drop_closed_passed(cmd: Command, form: Form) -> Command:
     if cmd.passed is None or form.passed or not content:
         return cmd
     return replace(cmd, passed=None, dropped=cmd.dropped + ("passed",))
+
+
+def _drop_goal_off_route(cmd: Command, form: Form) -> Command:
+    """Поля цели маршрута (rob_box_project#6270) там, где им не место, - лишние поля, а не нарушение: ответ
+    исполняется, поле - в ``dropped``. Цель - только рядом с вереницей (``action_chain.runs_as_chain``) и где форма
+    хода её открыла (не на остановке); сделанное - где идёт вереница с целью (``Form.goal_done``)."""
+    dropped: Tuple[str, ...] = ()
+    if cmd.goal is not None and not (form.goal and action_chain.runs_as_chain(cmd.actions)):
+        cmd, dropped = replace(cmd, goal=None), dropped + (kn.GOAL_FIELD,)
+    if cmd.goal_done is not None and not form.goal_done:
+        cmd, dropped = replace(cmd, goal_done=None), dropped + (kn.GOAL_DONE_FIELD,)
+    return replace(cmd, dropped=cmd.dropped + dropped) if dropped else cmd
 
 
 def _drop_speech_beside_clip(cmd: Command, form: Form) -> Command:
@@ -1385,6 +1501,19 @@ def _check_done_claim(cmd: Command, agent: str, busy: Busy = Busy(), form: Form 
         raise _Bad(kn.VIOLATION_DONE_CLAIM, f"speech утверждает {', '.join(broken)} {where}", tools)
 
 
+def _check_stop_approach(cmd: Command, agent: str, form: Form = Form()) -> None:
+    """Ход остановки маршрута (``Form.on_route``) обещает подъехать к человеку («Подойду к человеку и спрошу лично.»,
+    ``words.approach_promised``), а подъезда (``knowledge.APPROACH_TOOL``) в команде нет: стенд HIL 17.12.2026 21:20Z,
+    санузел - вереница поехала дальше без подъезда. Слова о езде на остановке - правда (``STOP_TRUE_CLAIMS``), обещание
+    подъезда без тула - нет: нарушение ``VIOLATION_DONE_CLAIM`` с подсказкой тула подъезда. Речь, что не прозвучит
+    (:func:`_speech_is_dropped`), ничего не обещает."""
+    if not form.on_route or _speech_is_dropped(cmd, agent) or any(a.tool == kn.APPROACH_TOOL for a in cmd.actions):
+        return
+    if approach_promised(cmd.speech or ""):
+        raise _Bad(kn.VIOLATION_DONE_CLAIM, "speech обещает подъехать к человеку без approach_person",
+                   (kn.APPROACH_TOOL,))
+
+
 def _check_chain_mixed(cmd: Command) -> None:
     """Знакомство или выступление рядом с длинной вереницей (``action_chain.mixed``, ADR-0165 §4.1): у них свой
     собеседник и своя отмена, шагами вереницы они не бывают. Нарушение ``VIOLATION_CHAIN_MIXED`` - повтор с
@@ -1392,6 +1521,22 @@ def _check_chain_mixed(cmd: Command) -> None:
     banned = action_chain.mixed(cmd)
     if banned:
         raise _Bad(kn.VIOLATION_CHAIN_MIXED, f"рядом с вереницей: {', '.join(banned)}")
+
+
+def _check_chain_length(cmd: Command) -> None:
+    """Вереница за лимитом своего типа (``action_chain.over_limit``), которую можно ужать: без поворотов на месте
+    (``action_chain.turns_in_place`` - их дело уходит в поручение поездки) она в лимите маршрута. Без повтора робот
+    говорил фразу кода «слишком долго», и просьба пропадала (стенд №94 19.12.2026 08:08Z - экскурсия на 9 шагов, из них
+    4 разворота к людям). Нарушение ``VIOLATION_CHAIN_TOO_LONG`` - повтор с подсказкой, как ужать. Мест больше лимита
+    (девять аудиторий) - ужать нечего: валидатор пропускает, вереница не начинается фразой кода (rob_box_project#5756)."""
+    if not action_chain.runs_as_chain(cmd.actions):
+        return
+    chain = action_chain.chain_of(cmd.actions)
+    if not action_chain.over_limit(chain):
+        return
+    places = [step for step in chain.steps if not action_chain.turns_in_place(step.call)]
+    if len(places) <= kn.CHAIN_ROUTE_ACTIONS_MAX:
+        raise _Bad(kn.VIOLATION_CHAIN_TOO_LONG, f"{chain.task}: шагов {len(chain.steps)}, без поворотов {len(places)}")
 
 
 def _check_args_without_action(cmd: Command) -> None:
@@ -1439,16 +1584,89 @@ def _is_route(cls: str, actions: Sequence[ToolCall]) -> bool:
             and action_chain.runs_as_chain(actions))
 
 
+def _check_stop_trip(cmd: Command, form: Form) -> None:
+    """Ход остановки маршрута (``Form.on_route``): подъезд к человеку (``knowledge.STOP_MOTION_TOOLS``,
+    rob_box_project#6035) - единственное действие команды, без речи рядом, слов и поручения после него. Вереница из
+    хода остановки живёт после его закрытия: маршрут поехал бы к следующей точке, пока робот подъезжает, - вторая цель
+    Nav2 вытеснила бы первую. Слова человеку - следующим ответом, когда исход подъезда вернётся модели (``stop_move``).
+    Иначе - нарушение ``VIOLATION_STOP_TRIP``."""
+    if not form.on_route:
+        return
+    moves = [i for i, call in enumerate(cmd.actions) if call.tool in kn.CHAIN_TRIP_TOOLS]
+    if moves and (len(cmd.actions) > 1 or cmd.speech or any(call.say or call.then for call in cmd.actions)):
+        raise _Bad(kn.VIOLATION_STOP_TRIP, f"actions[{moves[0]}]")
+
+
+def _check_approach_away(cmd: Command, available: Collection[str]) -> None:
+    """Подъезд к человеку по имени шагом после поездки в другое место (``knowledge.APPROACH_AWAY_AFTER``), когда у
+    агента есть поиск знакомого (``knowledge.FIND_TOOL``), - нарушение ``VIOLATION_APPROACH_AWAY`` (стенд HIL 17.12.2026
+    23:13Z: «доложи Петру Сергеевичу» после санузла кончилось «не в кадре»). Подъезд видит только тех, кто в кадре в эту
+    секунду; поиск сначала смотрит вокруг, потом едет туда, где человека встречали. Поиска у агента нет - подъезд
+    остаётся: другого пути к человеку нет. Подъезд без имени («подъедь ко мне» в конце маршрута) - к тому, кто перед
+    роботом."""
+    if kn.FIND_TOOL not in available:
+        return
+    away = False
+    for i, call in enumerate(cmd.actions):
+        if away and call.tool == kn.APPROACH_TOOL and str(call.args.get("name") or "").strip():
+            raise _Bad(kn.VIOLATION_APPROACH_AWAY, f"actions[{i}]")
+        away = away or call.tool in kn.APPROACH_AWAY_AFTER
+
+
+def _check_waypoints(cmd: Command, form: Form) -> None:
+    """Поездка к точке, которой нет в реестре карты (``Form.waypoints``), - нарушение ``VIOLATION_UNKNOWN_WAYPOINT`` с
+    точками реестра в перечне (rob_box_project#6159, стенд HIL 18.12.2026 00:22Z: «кабинет начальника»). Падежи и
+    порядок слов - как у тула (``waypoint_names.resolve``: «в столовую» - «столовая»); две подошедшие точки - тоже
+    нарушение, тул бы отказал. Точка, которую та же команда сохраняет раньше (``save_waypoint``), известна. Реестр
+    неизвестен - не сверяет."""
+    if form.waypoints is None:
+        return
+    known = list(form.waypoints)
+    for i, call in enumerate(cmd.actions):
+        if call.tool == kn.WAYPOINT_SAVE_TOOL:
+            known.append(str(call.args.get(kn.WAYPOINT_SAVE_ARG) or ""))
+        elif call.tool == kn.TRIP_OFFER_TOOL and not _known(call.args.get(kn.WAYPOINT_ARG), known):
+            raise _Bad(kn.VIOLATION_UNKNOWN_WAYPOINT, f"actions[{i}].args.{kn.WAYPOINT_ARG}", tuple(form.waypoints))
+
+
+def _check_people(cmd: Command, form: Form) -> None:
+    """Поиск или подъезд к человеку по имени, которого нет у знакомых лиц (``Form.people``), - нарушение
+    ``VIOLATION_UNKNOWN_PERSON`` с именами в перечне (rob_box_project#6159, стенд HIL 18.12.2026 01:40Z: «начальник»).
+    Падежи - как у тула (``waypoint_names.resolve``). Подъезд без имени - к тому, кто перед роботом. Имён не знаем - не
+    сверяет."""
+    if form.people is None:
+        return
+    for i, call in enumerate(cmd.actions):
+        name = call.args.get(kn.APPROACH_NAME_FIELD) if call.tool in kn.PERSON_NAME_TOOLS else None
+        if str(name or "").strip() and not _known(name, form.people):
+            raise _Bad(kn.VIOLATION_UNKNOWN_PERSON, f"actions[{i}].args.{kn.APPROACH_NAME_FIELD}", tuple(form.people))
+
+
+def _known(said: Any, known: Sequence[str]) -> bool:
+    """Назвала ли модель одно из имён реестра (падежи и порядок слов - как у тула)."""
+    return waypoint_names.resolve(str(said or ""), known).name is not None
+
+
 def _check_stop_speech(cmd: Command) -> None:
     """Реплики остановки (``ToolCall.say``, rob_box_project#5756): каждая звучит как речь — предел и знаки те же
     (:func:`_check_spoken`); и сказать их есть кому — команда идёт вереницей (``action_chain.runs_as_chain``). Рядом
     запрос данных, вопрос тула или действие, что шагом не бывает, — нарушение ``VIOLATION_STOP_SPEECH``: слова по
     приезде пропали бы молча."""
-    spoken = [(i, a.say) for i, a in enumerate(cmd.actions) if a.say]
-    for i, text in spoken:
-        _check_spoken(text, f"actions[{i}].say")
+    spoken = [call for call in cmd.actions if call.say]
+    for call in spoken:
+        _check_spoken(call.say, _said_after(call))
     if spoken and not action_chain.runs_as_chain(cmd.actions):
-        raise _Bad(kn.VIOLATION_STOP_SPEECH, f"actions[{spoken[0][0]}].say")
+        raise _Bad(kn.VIOLATION_STOP_SPEECH, _said_after(spoken[0]))
+
+
+def _said_after(call: ToolCall) -> str:
+    """Где реплика остановки в команде модели - для подробности нарушения: тул речи после поездки к её цели. Не
+    внутреннее поле ``ToolCall.say``: подробность «actions[0].say» модель приняла за поле схемы и на повторе вписала
+    ``say`` в действие - ``unknown_field``, план выпал до одной поездки (стенд HIL 18.12.2026 02:57Z)."""
+    targets = (call.args.get(kn.WAYPOINT_ARG), call.args.get(kn.APPROACH_NAME_FIELD))
+    target = next((str(value).strip() for value in targets if str(value or "").strip()), "")
+    where = f" «{target}»" if target else ""
+    return f"{kn.SPEECH_CHANNEL_TOOLS[0]} после {call.tool}{where}"
 
 
 def _check_stop_brief(cmd: Command) -> None:
@@ -1460,6 +1678,8 @@ def _check_stop_brief(cmd: Command) -> None:
     for i, call in briefed:
         if call.tool not in kn.CHAIN_TRIP_TOOLS or len(call.then or "") > kn.STOP_BRIEF_MAX_CHARS:
             raise _Bad(kn.VIOLATION_STOP_BRIEF, f"actions[{i}].{kn.STOP_BRIEF_FIELD}")
+        if has_form(call.then or "", kn.STOP_BRIEF_DRIVE_FORMS):  # «затем поезжай к …» - шагом, не поручением
+            raise _Bad(kn.VIOLATION_STOP_BRIEF_DRIVES, f"actions[{i}].{kn.STOP_BRIEF_FIELD}")
     if briefed and not action_chain.runs_as_chain(cmd.actions):
         raise _Bad(kn.VIOLATION_STOP_BRIEF, f"actions[{briefed[0][0]}].{kn.STOP_BRIEF_FIELD}")
 
@@ -1524,8 +1744,8 @@ def _fit_segments(cmd: Command) -> Command:
     (промпт велит строку с новой строки, #5080), режутся по строкам до проверки числа (:func:`_split_verse_lines`).
     Уже валидное число сегментов не трогается. Поправки - в ``dropped``
     (``perform.segments[10->9]``, ``perform.role_per_segment[8->9]``). Ничего не осталось или сегментов вне пределов -
-    по-прежнему ``bad_segments`` (:func:`_check_segments`). ``voice_per_segment`` решает код (:func:`_voice_roles`):
-    его длину не подгоняем - она нарушение, как прежде."""
+    по-прежнему ``bad_segments`` (:func:`_check_segments`; лишние до того склеивает :func:`_merge_extra_segments`).
+    ``voice_per_segment`` решает код (:func:`_voice_roles`): его длину не подгоняем - она нарушение, как прежде."""
     perf = cmd.perform
     if perf is None:
         return cmd
@@ -1556,7 +1776,7 @@ def _split_verse_lines(perf: Performance) -> Tuple[Performance, List[str]]:
     семь по две) не меняет нарезку TTS и не упирается в ``SEGMENTS_MAX`` счётом строк. Рэп и стих: у них одна строка
     промпта. Сказка и песня не трогаются (перевод строки там — внутри реплики, не граница сегмента). Роль и лицо
     строки — у её сегмента; пустая строка уходит с сегментом дальше по :func:`_fit_segments`. Больше ``SEGMENTS_MAX``
-    строк судит :func:`_check_segments`."""
+    строк склеивает обратно :func:`_merge_extra_segments`, что не уложилось — судит :func:`_check_segments`."""
     if perf.kind not in ("rap", "poem") or len(perf.segments) >= kn.SEGMENTS_MIN:
         return perf, []
     lines = [line.strip() for segment in perf.segments for line in str(segment).split("\n")]
@@ -1571,6 +1791,92 @@ def _split_verse_lines(perf: Performance) -> Tuple[Performance, List[str]]:
         fields[name] = tuple(repeated)
     note = f"perform.segments[{len(perf.segments)}->{len(lines)}:lines]"
     return replace(perf, **fields), [note]
+
+
+def _merge_extra_segments(cmd: Command) -> Command:
+    """Лишние сегменты выступления склеивает код, а не отвергает выступление (rob_box_project#6125, 17.12 14:02Z:
+    «да робот расскажи» - пересказ истории сказкой в 25 сегментов, на повторе 13 при пределе ``SEGMENTS_MAX`` -
+    ``bad_segments`` дважды, прозвучало «Не понял, как это сделать»). Пока сегментов больше предела, склеиваются два
+    соседних, вместе не длиннее ``SEGMENT_MAX_CHARS``: сначала реплики одного говорящего (голос тот же), потом
+    реплика героя с соседним рассказчиком (её читает рассказчик), потом реплики двух героев (обе - рассказчиком), в
+    последнюю очередь - последняя реплика героя (он замолкает); из равных - самые короткие вместе (:func:`_merge_rank`).
+    Склейка разных говорящих - роль рассказчика (``""``), лицо
+    склейки - лицо первого сегмента. Голоса сегментов решает код позже (:func:`_voice_roles`); если они уже есть,
+    склеиваются только сегменты одного голоса. Сказка склеивается через пробел, строки рэпа, песни и стиха - через
+    перевод строки. Не уложилось (текста больше, чем ``SEGMENTS_MAX`` сегментов по ``SEGMENT_MAX_CHARS``) - по-прежнему
+    ``bad_segments`` (:func:`_check_segments`). Поправка - в ``dropped`` (``perform.segments[25->12:merged]``)."""
+    perf = cmd.perform
+    if perf is None or len(perf.segments) <= kn.SEGMENTS_MAX:
+        return cmd
+    count = len(perf.segments)
+    texts = [str(segment).strip() for segment in perf.segments]
+    per = {name: list(getattr(perf, name)) for name in _PER_SEGMENT
+           if getattr(perf, name) is not None and len(getattr(perf, name)) == count}
+    sep = " " if perf.kind == "tale" else "\n"
+    while len(texts) > kn.SEGMENTS_MAX:
+        i = _merge_choice(texts, per.get("role_per_segment"), per.get("voice_per_segment"), sep)
+        if i is None:
+            break
+        _merge_pair(texts, per, i, sep)
+    if len(texts) == count:
+        return cmd
+    fields: Dict[str, Any] = {"segments": tuple(texts), **{name: tuple(values) for name, values in per.items()}}
+    note = f"perform.segments[{count}->{len(texts)}:merged]"
+    return replace(cmd, perform=replace(perf, **fields), dropped=cmd.dropped + (note,))
+
+
+def _merge_choice(texts: Sequence[str], roles: Optional[Sequence[str]], voices: Optional[Sequence[str]],
+                  sep: str) -> Optional[int]:
+    """Какие два соседних сегмента склеить (:func:`_merge_extra_segments`): индекс первого; ``None`` - нечего."""
+    best: Optional[Tuple[Tuple[int, int], int]] = None
+    lines = _role_lines(roles)
+    for i in range(len(texts) - 1):
+        size = len(texts[i]) + len(sep) + len(texts[i + 1])
+        rank = _merge_rank(roles, voices, i, lines)
+        if size <= kn.SEGMENT_MAX_CHARS and rank is not None and (best is None or (rank, size) < best[0]):
+            best = ((rank, size), i)
+    return None if best is None else best[1]
+
+
+def _role_lines(roles: Optional[Sequence[str]]) -> Dict[str, int]:
+    """Сколько сегментов у каждого говорящего (ключ роли, рассказчик - ``""``)."""
+    lines: Dict[str, int] = {}
+    for key in map(perform_cast.role_key, roles or ()):
+        lines[key] = lines.get(key, 0) + 1
+    return lines
+
+
+def _merge_rank(roles: Optional[Sequence[str]], voices: Optional[Sequence[str]], i: int,
+                lines: Optional[Mapping[str, int]] = None) -> Optional[int]:
+    """Цена склейки сегментов ``i`` и ``i + 1``: 0 - один говорящий; 1 - реплика героя уходит рассказчику; 2 - реплики
+    двух героев уходят рассказчику; 3 - уходит последняя реплика героя (он замолкает); ``None`` - нельзя: голоса уже
+    решены и разные. ``lines`` - реплик у говорящих (:func:`_role_lines`), по умолчанию - по ``roles``."""
+    if voices is not None and voices[i] != voices[i + 1]:
+        return None
+    if roles is None:
+        return 0
+    keys = {perform_cast.role_key(roles[i]), perform_cast.role_key(roles[i + 1])}
+    if len(keys) == 1:
+        return 0
+    lines = _role_lines(roles) if lines is None else lines
+    heroes = keys - {""}
+    if any(lines.get(hero, 0) <= 1 for hero in heroes):
+        return 3
+    return 1 if len(heroes) == 1 else 2
+
+
+def _merge_pair(texts: List[str], per: Dict[str, List[Any]], i: int, sep: str) -> None:
+    """Склеить сегменты ``i`` и ``i + 1`` на месте: текст через ``sep``, роль - общая или рассказчик, голос и лицо -
+    первого сегмента."""
+    texts[i:i + 2] = [f"{texts[i]}{sep}{texts[i + 1]}"]
+    roles = per.get("role_per_segment")
+    if roles is not None:
+        same = perform_cast.role_key(roles[i]) == perform_cast.role_key(roles[i + 1])
+        roles[i:i + 2] = [roles[i] if same else ""]
+    for name in ("voice_per_segment", "expression_per_segment"):
+        values = per.get(name)
+        if values is not None:
+            values[i:i + 2] = [values[i]]
 
 
 def _fit_foreign_roles(cmd: Command) -> Command:
@@ -1738,6 +2044,11 @@ HINTS: Mapping[str, str] = MappingProxyType({
                            "(маршрут) можно, но без запросов данных, стопа навигации и карты в той же команде",
     kn.VIOLATION_STOP_SPEECH: kn.STOP_SPEECH_HINT,
     kn.VIOLATION_STOP_BRIEF: kn.STOP_BRIEF_HINT,
+    kn.VIOLATION_STOP_BRIEF_DRIVES: kn.STOP_BRIEF_DRIVES_HINT,
+    kn.VIOLATION_STOP_TRIP: kn.STOP_TRIP_HINT,
+    kn.VIOLATION_APPROACH_AWAY: kn.APPROACH_AWAY_HINT,
+    kn.VIOLATION_UNKNOWN_WAYPOINT: kn.UNKNOWN_WAYPOINT_HINT,
+    kn.VIOLATION_UNKNOWN_PERSON: kn.UNKNOWN_PERSON_HINT,
     kn.VIOLATION_SOUND_ANSWER: "на вопрос звук не отвечает",
     "too_many_actions": f"действий не больше {kn.ACTIONS_ACCEPT_MAX}",
     "bad_args": "аргументы действия не по схеме тула",
@@ -1746,7 +2057,8 @@ HINTS: Mapping[str, str] = MappingProxyType({
     "unknown_tool": "такого тула нет",
     "speech_channel_tool": "речь — поле speech, а не тул в actions",
     "bad_segments": f"в perform от {kn.SEGMENTS_MIN} до {kn.SEGMENTS_MAX} непустых сегментов, "
-                    "список role_per_segment — по числу сегментов",
+                    "список role_per_segment — по числу сегментов; длинный рассказ — перескажи короче: в сегменте "
+                    f"до {kn.SEGMENT_MAX_CHARS} символов, соседние реплики одного говорящего — один сегмент",
     perform_cast.TALE_WITHOUT_CAST: "сказка: perform.cast обязателен — герои с репликами (name и gender; героев нет — "
                                     "[]) и role_per_segment — чья реплика в каждом сегменте (\"\" — рассказчик); "
                                     "сегмент = реплика одного говорящего, повествование и каждая реплика героя — "
@@ -1769,6 +2081,7 @@ HINTS: Mapping[str, str] = MappingProxyType({
     kn.VIOLATION_SEARCH_PROMISE: kn.SEARCH_PROMISE_HINT,
     kn.VIOLATION_DONE_CLAIM: kn.DONE_CLAIM_HINT,
     kn.VIOLATION_CHAIN_MIXED: kn.CHAIN_MIXED_HINT,
+    kn.VIOLATION_CHAIN_TOO_LONG: kn.CHAIN_TOO_LONG_HINT,
     kn.VIOLATION_ARGS_WITHOUT_ACTION: "аргументы пишутся только внутри действия: {\"actions\": [{\"tool\": <тул>, "
                                       "\"args\": {...}}]}; на уровне команды их нет, и без тула ничего не сделано",
     "bad_ask": "у ask нужен text",
@@ -1839,6 +2152,11 @@ def to_args(cmd: Command) -> Dict[str, Any]:
     if cmd.edit_pending:
         out["edit_pending"] = True
     out["expression"] = _expression_args(cmd.expression)
+    if cmd.goal is not None:
+        out[kn.GOAL_FIELD] = {"kind": cmd.goal.kind, "target": cmd.goal.target,
+                              **({"item": cmd.goal.item} if cmd.goal.item else {})}
+    if cmd.goal_done is not None:
+        out[kn.GOAL_DONE_FIELD] = cmd.goal_done
     return out
 
 

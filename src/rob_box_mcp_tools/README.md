@@ -252,6 +252,12 @@ self.registry.register(MyCustomTool(self))
 }
 ```
 
+Тул движения (ставит цель Nav2: `navigate_to_*`, `move_direction`, `approach_person`, `find_person`, `follow_*`) от
+скрипта (подпись `harness`: стенд HIL, e2e, живые проверки) при живой поездке голоса, ТАРС или агента Telegram
+получает отказ `data.reason = "motion_busy"` (кто едет и сколько) — чтобы скрипт не снял чужую цель (запись шлема
+18.12.2026, `motion_owner.py`). Осознанный перехват — `"takeover": true` на верхнем уровне запроса; `stop_navigation`
+проходит всегда.
+
 Формат ответа:
 ```json
 {

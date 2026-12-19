@@ -52,7 +52,7 @@ def _slice(text):
     "Робот, запомни точку кухня",
 ])
 def test_save_waypoint_is_in_the_slice_for_verb_plus_place(text):
-    assert "navigation" in requested_groups(text)
+    assert kn.WAYPOINT_SAVE_GROUP in requested_groups(text)  # своя группа с rob_box_project#6036
     names = _slice(text)
     assert "save_waypoint" in names and len(names) <= kn.TOOLS_VISIBLE_MAX
 
@@ -63,7 +63,7 @@ def test_save_waypoint_is_in_the_slice_for_verb_plus_place(text):
     "Робот, какое место ты занял?",
 ])
 def test_plain_memory_requests_do_not_open_waypoints(text):
-    assert "navigation" not in requested_groups(text)
+    assert not {"navigation", kn.WAYPOINT_SAVE_GROUP} & set(requested_groups(text))
     assert "save_waypoint" not in _slice(text)
 
 

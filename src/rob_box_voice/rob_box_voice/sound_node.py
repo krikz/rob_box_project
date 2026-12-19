@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 import sounddevice as sd
 from audio_common_msgs.msg import AudioData
 from pydub import AudioSegment
@@ -701,7 +702,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

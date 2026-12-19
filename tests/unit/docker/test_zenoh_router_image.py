@@ -102,10 +102,18 @@ def test_build_stage_runs_on_the_builder_architecture() -> None:
     assert 'xx-verify "/out/$triple/release/zenohd"' in text
 
 
+def _matrix() -> list[dict]:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return workflow["jobs"]["build-zenoh-router"]["strategy"]["matrix"]["include"]
+
+
 def test_image_name_states_the_version_and_the_fix_everywhere() -> None:
     tag = _image_tag()
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    assert workflow["env"]["ROUTER_IMAGE"] == f"localhost:5000/krikz/rob_box:{tag}"
+    images = {item["platform"]: item["image"] for item in _matrix()}
+    assert images == {
+        "linux/arm64": f"localhost:5000/krikz/rob_box:{tag}",
+        "linux/amd64": f"localhost:5000/krikz/rob_box:{tag}-amd64",
+    }, "платы — тег без суффикса, роутер площадки на katana — `-amd64` (#6219)"
     assert f"krikz/rob_box:{tag}" in (ROUTER_DIR / "README.md").read_text(encoding="utf-8")
     assert f"krikz/rob_box:{tag}" in ADR.read_text(encoding="utf-8")
 
@@ -117,6 +125,10 @@ def test_workflow_builds_this_recipe_through_the_common_action() -> None:
     assert build["with"]["dockerfile-path"] == "docker/common/zenoh-router/Dockerfile"
     assert build["with"]["build-context"] == "docker/common/zenoh-router"
     assert build["with"]["tags"] == "${{ env.ROUTER_IMAGE }}"
+    assert build["with"]["platform"] == "${{ matrix.platform }}"
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-zenoh-router"]
+    assert job["env"] == {"ROUTER_IMAGE": "${{ matrix.image }}", "ROUTER_PLATFORM": "${{ matrix.platform }}"}
+    assert job["strategy"]["max-parallel"] == 1, "сборка zenoh грузит раннер целиком — по одной архитектуре"
     assert build["if"] == "steps.plan.outputs.exists != 'true'", "готовый образ не пересобирается"
     names = [step.get("name") for step in steps]
     assert names.index("Build zenoh router image") < names.index("Verify image is in registry")
@@ -152,12 +164,13 @@ def test_registry_cleanup_does_not_take_the_router_tag_for_a_build_version() -> 
 
 
 def test_workflow_checks_the_built_image_on_the_target_architecture() -> None:
-    """Сборка идёт без эмуляции, поэтому готовый образ обязан быть запущен под arm64: версия, старт, плагин REST."""
+    """Сборка идёт без эмуляции, поэтому готовый образ обязан быть запущен под своей архитектурой (arm64 — платы,
+    amd64 — площадка): версия, старт, плагин REST."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["build-zenoh-router"]["steps"]
     runs = {step["name"]: step.get("run", "") for step in steps if "name" in step}
-    version = runs["Smoke — zenohd под arm64 называет версию"]
-    assert "--platform linux/arm64 --entrypoint /zenohd" in version
+    version = runs["Smoke — zenohd под целевой архитектурой называет версию"]
+    assert '--platform "$ROUTER_PLATFORM" --entrypoint /zenohd' in version
     assert f"zenohd v{_zenoh_version()}-modified".replace(".", r"\.") in version
     start = runs["Smoke — роутер стартует скриптом проекта, REST отвечает"]
     assert (
@@ -169,4 +182,5 @@ def test_workflow_checks_the_built_image_on_the_target_architecture() -> None:
     cleanup = next(step for step in steps if step.get("name") == "Remove smoke container")
     assert cleanup["if"] == "always()"
     names = [step.get("name") for step in steps]
-    assert names.index("Verify image is in registry") < names.index("Smoke — zenohd под arm64 называет версию")
+    assert names.index("Verify image is in registry") < names.index("Smoke — zenohd под целевой архитектурой называет версию")
+    assert '--platform "$ROUTER_PLATFORM"' in start

@@ -91,9 +91,10 @@ describe("main.ts: the operator in the headset sees that the link is lost", () =
   it("reconnecting puts the line on the status strip before anything else can fail", () => {
     const branch = codeLines(bracedBlock(source, /\} else if \(state === "reconnecting"\) \{/));
 
-    expect(branch.slice(1, 3)).toEqual(["linkStatus.noteLost(Date.now());", "syncHudAlert();"]);
+    // Связь, отпущенная в ожидании (#6221), — не разрыв: строки и толчка нет (main_standby_park_wiring.test.ts).
+    expect(branch.slice(1, 3)).toEqual(["if (!parked) linkStatus.noteLost(Date.now());", "syncHudAlert();"]);
     // Стик не взведён — толчок в руку здесь; взведённому его даёт снятие взвода.
-    expect(branch).toContain('if (!armed) hapticCue("lost");');
+    expect(branch).toContain('if (!armed && !parked) hapticCue("lost");');
   });
 
   it("reconnecting and closed blank what the console said about the robot (issue #5768)", () => {
@@ -211,13 +212,15 @@ describe("main.ts: the page journal reaches the server (issue #5672, part 2)", (
 });
 
 describe("main.ts: оператор не смотрит — потоки сняты (issue #5718)", () => {
-  it("признаки берутся из сеанса XR и вкладки; сверка идёт по событию и раз в секунду", () => {
+  it("признаки берутся из сеанса XR, вкладки и простоя плоской страницы (#6221); сверка — по событию и раз в секунду", () => {
     const sync = bracedBlock(source, /const syncPresence = \(\): void => \{/);
     expect(sync).toContain('documentHidden: document.visibilityState === "hidden"');
     expect(sync).toContain("xr: xrVisibility");
+    expect(sync).toContain("flatIdle: !opts.desk && flatActivity.update(");
     expect(sync).toContain("if (standby === subs.isStandby()) return;");
     expect(sync).toContain("subs.setStandby(standby);");
-    expect(sync).toMatch(/journal\.note\(standby \? "ожидание: [^"]+" : "оператор вернулся[^"]+"\)/);
+    // Строка ожидания называет причину (standbyNote, viewer_presence.test.ts).
+    expect(sync).toMatch(/journal\.note\(standby \? standbyNote\(signals\) : "оператор вернулся[^"]+"\)/);
 
     expect(source).toContain('document.addEventListener("visibilitychange", syncPresence);');
     expect(source).toContain('document.removeEventListener("visibilitychange", syncPresence);');

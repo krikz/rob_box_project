@@ -206,13 +206,21 @@ def test_build_observation_without_depth_is_honest():
     assert all(math.isnan(v) for v in obs['position'])
 
 
-@pytest.mark.parametrize('class_name', ['cup', 'bottle', 'wardrobe', '', 'stub'])
+@pytest.mark.parametrize('class_name', ['wine glass', 'fork', 'wardrobe', '', 'stub'])
 def test_build_observation_skips_other_classes(class_name):
-    """Не названные в ADR-0169 §1.3 и не person/face — наблюдения нет."""
+    """Не названные в ADR-0169 §1.3, не предметы слежения (#6074) и не person/face — наблюдения нет."""
     ev = _person_event(class_name=class_name, event_type='object')
     assert geo.build_observation(
         ev, source='oak_d', image_width=W, image_height=H,
     ) is None
+
+
+@pytest.mark.parametrize('class_name', ['sports ball', 'cup', 'bottle', 'teddy bear', 'dog'])
+def test_build_observation_followable_object_class(class_name):
+    """#6074: за предметом робот едет по его точке - наблюдение с точкой, как у человека."""
+    ev = _person_event(class_name=class_name, event_type='object')
+    obs = geo.build_observation(ev, source='oak_d', image_width=W, image_height=H)
+    assert obs is not None and obs['class_name'] == class_name
 
 
 def test_build_observation_named_furniture_class():

@@ -11,6 +11,10 @@
     python3 -m rob_box_sim.stage_people --world src/rob_box_sim/worlds/building.sdf \
         --out src/rob_box_sim/worlds/local/building_people.sdf --list people.json
 
+Флаг ``--recess`` включает перемену. Пять студентов ходят между аудиториями, столовой и библиотекой.
+Остальные работают за столами, едят, осматриваются или переминаются с ноги на ногу.
+Флаг ``--guests`` (включает ``--recess``) добавляет двух гостей для сценария «гид»: входят с улицы, ждут в холле и идут
+за роботом (``recess.GUESTS``, команды - тема ``/rob_box/guests``).
 Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
 Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
 Флаг ``--ceiling-tags`` включает интерьер с AprilTag, раскладка рядом с миром в ``<имя>.tags.json``.
@@ -89,8 +93,8 @@ VIEW_MARGIN = 0.05
 #: y 2,14).
 STOP_SHORT_M = 0.25
 STOP_YAW_RAD = 0.22
-#: Кабинеты без собеседника в кадре: прямо за точкой лестничный марш и кабинки, поставить человека в 3,5 м негде.
-ROOMS_WITHOUT_VIEW = ("stairs", "wc")
+#: За точкой лестницы сразу марш. Перед кабинками санузла стоящий сантехник уже помещается в кадр.
+ROOMS_WITHOUT_VIEW = ("stairs",)
 
 CHAIR_COLOR = "0.19 0.22 0.25 1"
 
@@ -117,7 +121,7 @@ CAST = {
     "person_dean_2": (17, "suit"),
     "person_library_1": (12, "sweater"),
     "person_library_2": (19, "lab_coat"),
-    "person_wc_1": (20, "sweater"),
+    "person_wc_1": (stage_mesh.PLUMBER, "plumber"),
     "person_room_201_1": (21, "sweater"),
     "person_room_207_1": (22, "overshirt"),
     "person_room_207_2": (23, "sweater"),
@@ -256,7 +260,7 @@ ROOM_SPOTS: dict[str, tuple[Spot, ...]] = {
         Spot(1.15, 5.2, "библиотекарь"),
         Spot(3.3, 3.2, "читатель", faces=(4.0, 3.2)),
     ),
-    "wc": (Spot(3.4, 1.25, "человек у раковины", faces=(3.4, 2.0)),),
+    "wc": (Spot(1.38, 3.80, "сантехник с гаечным ключом"),),
     **{room.id: _east_spots(index) for index, room in enumerate(r for r in bf.ROOMS if r.id.startswith("room_"))},
 }
 
@@ -322,7 +326,7 @@ def default_figures(close_up: bool = False) -> list[Figure]:
         for number, spot in enumerate(ROOM_SPOTS.get(room.id, ()), start=1):
             at = _room_xy(room, spot.u, spot.v)
             sits = spot.sits
-            if close_up and number == 1 and room.id not in ROOMS_WITHOUT_VIEW:
+            if close_up and number == 1 and room.id not in ROOMS_WITHOUT_VIEW and room.id != "wc":
                 # В аудиториях сдвигаем стул к оси кадра, иначе при недовороте робот не увидит плечо.
                 u = {"aud_101": 1.02, "aud_102": 0.84}.get(room.id, spot.u)
                 height = next_height()
@@ -534,7 +538,13 @@ def figure_model(figure: Figure) -> str:
     parts = [
         _mesh("clothes", stage_mesh.body_name(figure.look, figure.sits), k, 0),
         _mesh("hands", stage_mesh.hands_name(figure.portrait, figure.sits), k, 0),
-        _mesh("head", f"head_{figure.portrait}", k, figure.top - 0.123 * k, stage_mesh.glance(figure.portrait)),
+        _mesh(
+            "head",
+            f"head_{figure.portrait}",
+            k,
+            figure.top - stage_mesh.crown(figure.portrait) * k,
+            stage_mesh.glance(figure.portrait),
+        ),
     ]
     if figure.sits:
         parts.append(_chair(k))
@@ -597,20 +607,43 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--interior", action="store_true", help="оформить помещения учебного корпуса для камеры")
     parser.add_argument("--new-year", action="store_true", help="новогоднее оформление этажа (включает --interior)")
     parser.add_argument("--ceiling-tags", action="store_true", help="AprilTag и <имя>.tags.json (включает --interior)")
+    parser.add_argument("--recess", action="store_true", help="перемена: пять студентов идут из 101/102")
+    parser.add_argument(
+        "--guests", action="store_true", help="гости для сценария «гид»: входят с улицы и идут за роботом (с --recess)"
+    )
     args = parser.parse_args(argv)
+    args.recess = args.recess or args.guests
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
     layout = args.out.with_suffix(".tags.json") if args.ceiling_tags else None
     if layout and layout.resolve() in {p.resolve() for p in (args.world, args.out, args.list) if p}:
         parser.error("файл раскладки .tags.json совпадает с другим файлом")
     figures = default_figures(args.close_up)
-    text = overlay(args.world.read_text(encoding="utf-8"), figures)
+    source = args.world.read_text(encoding="utf-8")
+    active_desks = set()
+    if args.recess:
+        from rob_box_sim import recess, stage_activity
+
+        figures = recess.standing(figures) + (recess.guest_figures() if args.guests else [])
+        stationary = [f for f in figures if not recess.walking(f)]
+        active_desks = {f.room for f in stationary if stage_activity.activity_for(f) == "desk"}
+    else:
+        stationary = figures
+    text = overlay(source, stationary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.interior or args.new_year or args.ceiling_tags:
         text = stage_interior.decorate(
-            text, args.world.parent / "interior", args.out, figures, new_year=args.new_year, tag_layout=layout
+            text,
+            args.world.parent / "interior",
+            args.out,
+            stationary,
+            new_year=args.new_year,
+            tag_layout=layout,
+            active_desks=active_desks,
         )
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
+    if args.recess:
+        text = recess.populate(text, figures, args.out.parent / "people")
     args.out.write_bytes(text.encode("utf-8"))
     if args.list is not None:
         args.list.parent.mkdir(parents=True, exist_ok=True)

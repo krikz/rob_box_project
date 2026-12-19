@@ -25,6 +25,20 @@ def test_the_draft_of_a_personality_task_goes_to_the_operator():
                     "question": "Отправляю личности задание: «…»? Скажи «да, отправляй»."}
 
 
+def test_quest_can_distinguish_an_amendment_even_when_the_turn_failed():
+    sent = _result("personality_task", "done", None, task=TASK, amend=True, confirm=True, private="secret")
+    reply = ot.reply_of("failed", [], [sent])
+    assert not reply.ok
+    assert reply.tool_calls[0] == {
+        "name": "personality_task", "status": "done", "reason": "", "task": TASK, "amend": True,
+    }
+
+
+def test_amend_is_only_a_flag():
+    assert "amend" not in ot.tool_call(_result("personality_task", "done", None, amend={"private": "secret"}))
+    assert ot.tool_call(_result("personality_task", "done", None, amend=False))["amend"] is False
+
+
 def test_other_tools_keep_only_name_status_and_reason():
     published = _result("topic_publish", "done", None, topic="/x", fields={"data": "секрет"}, summary="Опубликовал.")
     assert ot.tool_call(published) == {"name": "topic_publish", "status": "done", "reason": ""}

@@ -43,7 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 
@@ -89,6 +89,15 @@ LOG_LINE_CHARS_MAX = 300
 LOG_TOTAL_CHARS_MAX = 3000
 #: Текст строки, когда редактор секретов недоступен: логи без редакции до LLM не уходят (fail closed).
 LOG_REDACTION_UNAVAILABLE = "[строка скрыта: редакция секретов недоступна]"
+#: Окно ``read_logs`` в минутах: по умолчанию и предел. Владелец 16.12.2026 (TG 15:07Z «дать доступ к логам тарсу»):
+#: «почему ты меня не услышал» - это четверть часа назад, а окно было жёстко 5 минут.
+LOG_WINDOW_MIN_DEFAULT = 5
+LOG_WINDOW_MIN_MAX = 60
+#: Фильтр ``contains``: слов не больше, букв в слове не больше (на каждое слово - свой LogQL-фильтр строк).
+LOG_FILTER_WORDS_MAX = 5
+LOG_FILTER_WORD_CHARS_MAX = 40
+#: Метасимволы RE2 (регулярки Loki): в слове фильтра экранируются - слово ищется буквально.
+_RE2_META = frozenset("\\.+*?()|[]{}^$")
 
 # Дефолтный список нод — синхронизирован с
 # rob_box_perception/utils/node_monitor.py::NodeAvailabilityMonitor.__init__.
@@ -270,16 +279,19 @@ class Ros2NodeStatusTool(MCPTool):
 
 
 class ReadLogsTool(MCPTool):
-    """Читать логи конкретной ROS2-ноды (через ``/rosout``) или контейнера.
+    """Читать логи контейнера или ROS2-ноды (Loki) либо кеш ``/rosout``.
 
     Два источника:
 
-    * ``source="rosout"`` (по умолчанию): локальный кеш
+    * ``source="loki"`` (по умолчанию): HTTP-запрос ``/loki/api/v1/query_range`` — строки контейнера за
+      ``minutes`` минут (по умолчанию :data:`LOG_WINDOW_MIN_DEFAULT`, не больше :data:`LOG_WINDOW_MIN_MAX`),
+      ``contains`` - только строки со всеми этими словами (без учёта регистра). ``node`` - подстрока имени
+      контейнера; контейнера с таким именем нет - ищется ROS-нода по строкам всех контейнеров (``[stt_node``),
+      нет и её - отказ со списком контейнеров (``known_containers``), чтобы ТАРС повторил с верным именем
+      (16.12.2026: ТАРС спросил «personality» и получил «0 строк»).
+    * ``source="rosout"``: локальный кеш
       :class:`rob_box_perception.health_monitor.HealthMonitor` — даёт
       точно-по-ноде ERROR/WARN за последние ~20 событий.
-    * ``source="loki"``: HTTP-запрос ``/loki/api/v1/query_range`` —
-      контейнерные логи (все 22 контейнера). ``node`` интерпретируется
-      как label ``service``.
 
     Перед возвратом — обязательный прогон через ``redact_upstream_body``
     (DEEPSEEK_API_KEY и др. лежат рядом, deepseek.py:190 дампит контекст
@@ -308,9 +320,13 @@ class ReadLogsTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Получить логи конкретной ROS2-ноды или контейнера. "
-            "Используй когда нужно посмотреть почему нода не работает "
-            "('покажи логи stt_node', 'что в логах voice-assistant')."
+            "Прочитать логи (журнал) контейнера или ROS2-ноды из Loki: свежие строки за последние minutes минут, "
+            "contains - только строки с этими словами. Звать на 'покажи логи stt_node', 'что в логах "
+            "voice-assistant за 10 минут', 'почему ты меня не услышал - глянь в логах' (node='voice-assistant', "
+            "contains='operator-вейка', minutes=15). Где что: голос, STT, слова вызова, Личность, mcp_server - "
+            "контейнер voice-assistant; ТАРС - avatar-supervisor; навигация - nav2; лица - vision-face. "
+            "Отказ с known_containers - такого имени нет: повтори с именем из списка. Строки пересказывай "
+            "коротко, не зачитывай подряд."
         )
 
     @property
@@ -338,6 +354,21 @@ class ReadLogsTool(MCPTool):
                 description="Максимум строк (по умолчанию и не больше 30).",
                 required=False,
             ),
+            MCPToolParameter(
+                name="minutes",
+                type="integer",
+                description="За сколько последних минут читать (по умолчанию 5, не больше 60). Только для loki.",
+                required=False,
+            ),
+            MCPToolParameter(
+                name="contains",
+                type="string",
+                description=(
+                    "Только строки, где есть все эти слова (через пробел, без учёта регистра): "
+                    "'operator-вейка', 'error', 'personality_task'. Только для loki."
+                ),
+                required=False,
+            ),
         ]
 
     @property
@@ -353,15 +384,17 @@ class ReadLogsTool(MCPTool):
         node: str,
         source: str = "loki",
         limit: Optional[int] = None,
+        minutes: Optional[int] = None,
+        contains: Optional[str] = None,
     ) -> MCPToolResult:
-        self.log_info(f"Чтение логов: node={node} source={source}")
+        self.log_info(f"Чтение логов: node={node} source={source} minutes={minutes} contains={contains!r}")
         try:
             lines = max(1, min(int(limit or LOG_LINES_MAX), LOG_LINES_MAX))
         except (TypeError, ValueError):
             lines = LOG_LINES_MAX
         if source == "rosout":
             return self._read_rosout(node, lines)
-        return self._read_loki(node, lines)
+        return self._read_loki(node, lines, _log_window_minutes(minutes), _log_filter_words(contains))
 
     # ------------------------------------------------------------------
 
@@ -410,26 +443,17 @@ class ReadLogsTool(MCPTool):
             message=f"/rosout для {node}: найдено {len(sanitized)} записей",
         )
 
-    def _read_loki(self, service: str, limit: int) -> MCPToolResult:
-        """Контейнерные логи из Loki."""
-        # Окно последних 5 минут — оператор смотрит «что только что упало»,
-        # а не историю за час. Узкое окно держит ответ <100ms.
-        end = int(time.time())
-        start = end - 300
-        # имя контейнера — только безопасные символы: в LogQL-селектор не попадёт чужой синтаксис
+    def _read_loki(self, service: str, limit: int, minutes: int = 5, words: Sequence[str] = ()) -> MCPToolResult:
+        """Строки контейнера (или ROS-ноды по строкам всех контейнеров) из Loki за ``minutes`` минут."""
+        # имя - только безопасные символы: в LogQL-селектор не попадёт чужой синтаксис
         name = re.sub(r"[^A-Za-z0-9_.-]", "", service or "")
         if not name:
             return MCPToolResult(success=False, data={"service": service, "lines": []},
                                  error="Не указано имя контейнера для логов")
-        params = {
-            "query": f'{{container=~".*{name}.*"}}',
-            "start": str(start * 1_000_000_000),  # ns
-            "end": str(end * 1_000_000_000),
-            "limit": str(limit),
-            "direction": "backward",
-        }
-        url = f"{_DEFAULT_LOKI_URL.rstrip('/')}/loki/api/v1/query_range"
-        body = _http_get_json(url, params)
+        end = int(time.time())
+        span = ((end - minutes * 60) * 1_000_000_000, end * 1_000_000_000)
+        filters = _logql_line_filters(words)
+        body = _loki_query(f'{{container=~".*{name}.*"}}' + filters, span, limit)
         if body is None:
             return MCPToolResult(
                 success=False,
@@ -439,29 +463,20 @@ class ReadLogsTool(MCPTool):
                     f"невозможно получить логи контейнера {service}"
                 ),
             )
-        # Loki возвращает data.result[*].values[[ts_ns, line], ...]
-        lines: List[Dict[str, Any]] = []
-        for stream in body.get("data", {}).get("result", []):
-            stream_labels = stream.get("stream", {})
-            container = stream_labels.get("container", service)
-            for ts_ns, raw in stream.get("values", []):  # срез — после общей сортировки: свежие из всех потоков
-                lines.append(
-                    {
-                        "ts": ts_ns,
-                        "service": service,
-                        "container": container,
-                        "line": _sanitize_text(raw),
-                    }
-                )
-        # Сортируем по ts (Loki streams уже отсортированы в обратном порядке,
-        # но мульти-stream может перемешать) и обрезаем.
-        lines.sort(key=lambda x: x["ts"], reverse=True)
-        lines = _fit_entries(lines[:limit], "line")
-        return MCPToolResult(
-            success=True,
-            data={"service": service, "source": "loki", "lines": lines, "count": len(lines)},
-            message=f"Loki {service}: {len(lines)} строк",
-        )
+        lines, matched, known = _loki_lines(body, service, limit), "container", None
+        if not lines:
+            lines, matched, known = _loki_node_fallback(name, filters, span, limit, service)
+        data: Dict[str, Any] = {"service": service, "source": "loki", "lines": lines, "count": len(lines),
+                                "minutes": minutes, "matched": matched}
+        said = f" со словами «{' '.join(words)}»" if words else ""
+        if words:
+            data["contains"] = " ".join(words)
+        if known is not None:
+            data["known_containers"] = known
+            return MCPToolResult(success=False, data=data, error=(
+                f"В Loki нет контейнера или ROS-ноды «{service}»; контейнеры: {', '.join(known)}"))
+        return MCPToolResult(success=True, data=data,
+                             message=f"Loki {service}: {len(lines)} строк за {minutes} мин{said}")
 
 
 # ----------------------------------------------------------------------------
@@ -689,6 +704,77 @@ def _sanitize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     if "msg" in out and isinstance(out["msg"], str):
         out["msg"] = _sanitize_text(out["msg"])
     return out
+
+
+def _log_window_minutes(minutes: Any) -> int:
+    """Окно ``read_logs`` в минутах: пусто или мусор - :data:`LOG_WINDOW_MIN_DEFAULT`, всегда 1..:data:`LOG_WINDOW_MIN_MAX`."""
+    try:
+        value = int(minutes or LOG_WINDOW_MIN_DEFAULT)
+    except (TypeError, ValueError):
+        value = LOG_WINDOW_MIN_DEFAULT
+    return max(1, min(value, LOG_WINDOW_MIN_MAX))
+
+
+def _log_filter_words(contains: Any) -> List[str]:
+    """Слова фильтра ``contains``: без обратных кавычек и непечатных символов, не больше :data:`LOG_FILTER_WORDS_MAX`
+    слов по :data:`LOG_FILTER_WORD_CHARS_MAX` букв."""
+    words = []
+    for raw in str(contains or "").split():
+        word = "".join(ch for ch in raw if ch != "`" and ch.isprintable())[:LOG_FILTER_WORD_CHARS_MAX]
+        if word:
+            words.append(word)
+    return words[:LOG_FILTER_WORDS_MAX]
+
+
+def _logql_line_filters(words: Sequence[str]) -> str:
+    """LogQL-фильтры строк: на каждое слово ``|~ `(?i)слово` `` - строка со всеми словами, без учёта регистра.
+    Метасимволы RE2 экранированы (слово ищется буквально), сырая строка в обратных кавычках: кавычки и слэши слова
+    синтаксис запроса не ломают, а самих обратных кавычек в словах нет (:func:`_log_filter_words`)."""
+    return "".join(
+        " |~ `(?i)" + "".join("\\" + ch if ch in _RE2_META else ch for ch in word) + "`" for word in words
+    )
+
+
+def _loki_url(path: str) -> str:
+    return f"{_DEFAULT_LOKI_URL.rstrip('/')}{path}"
+
+
+def _loki_query(query: str, span: Tuple[int, int], limit: int) -> Optional[Dict[str, Any]]:
+    """``query_range`` за ``span`` (нс), свежие строки первыми; ``None`` - Loki недоступен."""
+    params = {"query": query, "start": str(span[0]), "end": str(span[1]), "limit": str(limit), "direction": "backward"}
+    return _http_get_json(_loki_url("/loki/api/v1/query_range"), params)
+
+
+def _loki_lines(body: Dict[str, Any], service: str, limit: int) -> List[Dict[str, Any]]:
+    """Строки ответа ``query_range`` (``data.result[*].values``): санитизированы, свежие первыми, в объёме ответа."""
+    lines: List[Dict[str, Any]] = []
+    for stream in body.get("data", {}).get("result", []):
+        container = stream.get("stream", {}).get("container", service)
+        for ts_ns, raw in stream.get("values", []):  # срез - после общей сортировки: свежие из всех потоков
+            lines.append({"ts": ts_ns, "service": service, "container": container, "line": _sanitize_text(raw)})
+    lines.sort(key=lambda x: x["ts"], reverse=True)
+    return _fit_entries(lines[:limit], "line")
+
+
+def _loki_containers(span: Tuple[int, int]) -> Optional[List[str]]:
+    """Имена контейнеров, что писали в Loki за ``span``; ``None`` - список не получен."""
+    body = _http_get_json(_loki_url("/loki/api/v1/label/container/values"), {"start": str(span[0]), "end": str(span[1])})
+    values = body.get("data") if isinstance(body, dict) else None
+    return sorted(str(value) for value in values) if isinstance(values, list) else None
+
+
+def _loki_node_fallback(
+    name: str, filters: str, span: Tuple[int, int], limit: int, service: str
+) -> Tuple[List[Dict[str, Any]], str, Optional[List[str]]]:
+    """Контейнер не дал строк: ``(строки, matched, known_containers)``. Контейнер с таким именем есть или список
+    не получен - строк в окне просто нет. Нет - ``name`` как ROS-нода: её строки (``[stt_node-5] [stt_node]: …``)
+    во всех контейнерах; нет и их - список контейнеров для повтора с верным именем."""
+    containers = _loki_containers(span)
+    if containers is None or any(name.lower() in container.lower() for container in containers):
+        return [], "container", None
+    body = _loki_query(f'{{container=~".+"}} |= "[{name}"' + filters, span, limit)
+    lines = _loki_lines(body, service, limit) if body is not None else []
+    return (lines, "node", None) if lines else ([], "none", containers)
 
 
 # ----------------------------------------------------------------------------

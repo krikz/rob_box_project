@@ -134,16 +134,57 @@ def test_flipped_frames_in_a_row_are_all_held_back_until_they_last_a_second() ->
     assert check.turned == 4
 
 
-def test_tag_that_really_turned_becomes_the_new_anchor_after_a_second() -> None:
-    # Метку перевесили или одометрия соврала: новая ориентация держится — заслонка не должна закрыться навсегда.
+def test_tag_that_really_turned_becomes_the_new_anchor_after_a_second_once_the_robot_turned() -> None:
+    # Одометрия соврала на повороте (или метку перевесили, пока робот поворачивал): новая ориентация держится —
+    # заслонка не должна закрыться навсегда.
     check = tag_gate.PoseCheck()
-    verdicts = judge_all(check, standing(40, flips=set(range(20, 40))))
+    yaw = math.radians(10.0)
+    frames = standing(20) + [
+        (4.0 + index * FRAME_S, tag_in_camera(yaw, flip=FLIP), yaw) for index in range(20)
+    ]
+    verdicts = judge_all(check, frames, camera=CAMERA_IN_BASE)
 
     held = [index for index, verdict in enumerate(verdicts) if not verdict.accepted and index >= 20]
     assert held == list(range(20, 20 + tag_gate.POSE_CONFIRM_FRAMES - 1))
     assert verdicts[20 + tag_gate.POSE_CONFIRM_FRAMES - 1].reason == "anchored"
     assert all(verdict.reason == "ok" for verdict in verdicts[20 + tag_gate.POSE_CONFIRM_FRAMES :])
 
+
+def test_standing_robot_keeps_its_anchor_through_a_long_flipped_run() -> None:
+    # Робот 18.12.2026 на кирпичах, метка 21 в 1.29 м: перевёрнутое решение на 65–82° в стороне шло сериями до 13 с,
+    # и пять кадров подряд дважды сменили опору — rtabmap повернул позу вокруг метки на 1.7–1.8 м и 72–78°.
+    # Стоящий робот видеть метку повернувшейся не может: серия не идёт в rtabmap вся, опора остаётся.
+    check = tag_gate.PoseCheck()
+    flip = math.radians(77.0)
+    run = 13.0 / FRAME_S
+    frames = standing(50) + [
+        (10.0 + index * FRAME_S, tag_in_camera(flip=flip), 0.0) for index in range(int(run))
+    ] + [(30.0 + index * FRAME_S, tag_in_camera(), 0.0) for index in range(20)]
+    verdicts = judge_all(check, frames)
+
+    flipped = verdicts[50 : 50 + int(run)]
+    assert all(verdict.reason == "turned" for verdict in flipped)
+    assert all(verdict.accepted and verdict.reason == "ok" for verdict in verdicts[50 + int(run) :])
+    assert [verdict.reason for verdict in verdicts].count("anchored") == 1
+
+
+def test_standing_robot_forgets_its_anchor_only_after_the_still_ceiling() -> None:
+    # Робота переставили руками (одометрия не видела) или метку перевесили, пока он стоит: заслонка закрыта для
+    # метки не навсегда — после POSE_STILL_AGE_S без принятых кадров новая ориентация становится опорой.
+    check = tag_gate.PoseCheck()
+    flip = math.radians(40.0)
+    judge_all(check, standing(10))
+    last_good = 9 * FRAME_S
+    count = int((tag_gate.POSE_STILL_AGE_S + 5.0) / 1.0)
+    frames = [(last_good + 1.0 + index * 1.0, tag_in_camera(flip=flip), 0.0) for index in range(count)]
+    verdicts = judge_all(check, frames)
+
+    before_ceiling = [verdict for (stamp, _r, _y), verdict in zip(frames, verdicts)
+                      if stamp - last_good <= tag_gate.POSE_STILL_AGE_S]
+    assert before_ceiling and all(not verdict.accepted for verdict in before_ceiling)
+    after = verdicts[len(before_ceiling):]
+    assert [verdict.reason for verdict in after[:2]] == ["first", "anchored"]
+    assert all(verdict.reason == "ok" for verdict in after[2:])
 
 def test_detector_noise_of_the_standing_robot_does_not_trip_the_check() -> None:
     # Замер 14–15.12.2026, тихие минуты: шаг ориентации между соседними кадрами — 99 % до 2.6°, расхождение
@@ -187,16 +228,31 @@ def test_flip_smaller_than_the_limit_passes() -> None:
     assert all(verdict.accepted for verdict in judge_all(check, frames)[1:])
 
 
-def test_first_frame_after_a_long_gap_must_be_confirmed_again() -> None:
-    # Робот 14.12.2026, 23:22:50.6Z: первый же кадр после 40 с молчания камеры был перевёрнут и дал скачок.
+def test_first_frame_after_a_long_gap_is_judged_by_the_anchor_of_the_standing_robot() -> None:
+    # Робот 14.12.2026, 23:22:50.6Z: первый же кадр после 40 с молчания камеры был перевёрнут и дал скачок. Робот
+    # стоял — опора пережила пропуск: перевёрнутый кадр не идёт, следующие верные идут сразу.
     check = tag_gate.PoseCheck()
     judge_all(check, standing(10))
     after = tag_gate.POSE_ANCHOR_AGE_S + 30.0
     verdicts = judge_all(check, standing(6, start=after, flips={0}))
 
+    assert [verdict.reason for verdict in verdicts[:3]] == ["turned", "ok", "ok"]
+    assert all(verdict.accepted for verdict in verdicts[1:])
+
+
+def test_first_frame_after_a_long_gap_must_be_confirmed_again_if_the_robot_turned() -> None:
+    # За пропуск робот повернулся: опора старше POSE_ANCHOR_AGE_S забывается, как раньше.
+    check = tag_gate.PoseCheck()
+    judge_all(check, standing(10))
+    after = tag_gate.POSE_ANCHOR_AGE_S + 30.0
+    yaw = math.radians(30.0)
+    frames = [
+        (after + index * FRAME_S, tag_in_camera(yaw, flip=FLIP if index == 0 else 0.0), yaw) for index in range(6)
+    ]
+    verdicts = judge_all(check, frames, camera=CAMERA_IN_BASE)
+
     assert [verdict.reason for verdict in verdicts[:3]] == ["first", "first", "anchored"]
     assert all(verdict.accepted for verdict in verdicts[2:])
-
 
 def test_short_gap_keeps_the_anchor() -> None:
     # Метка пропала на 4 с (перенастройка автофокуса) — первый кадр после неё сверяется с прежней опорой.
@@ -370,11 +426,11 @@ def test_robot_record_loses_its_flipped_frames_and_almost_nothing_else() -> None
     flipped = [index for index, angle in enumerate(deviations) if angle > math.radians(8.0)]
     assert all(not verdicts[index].accepted for index in flipped)
     held_back = [index for index, verdict in enumerate(verdicts) if not verdict.accepted]
-    # Три перевёрнутых, три кадра посреди перенастройки автофокуса (ушли от опоры на 3.6°), первый кадр записи
-    # и кадр сразу за перевёрнутым после пропуска.
-    assert len(held_back) == 8
+    # Три перевёрнутых (один — первый кадр после 40 с молчания камеры), три кадра посреди перенастройки автофокуса
+    # (ушли от опоры на 3.6°) и первый кадр записи. Робот стоял — опора пережила пропуск, кадр за перевёрнутым идёт.
+    assert len(held_back) == 7
     assert max(angle for angle, verdict in zip(deviations, verdicts) if verdict.accepted) < math.radians(5.0)
-    assert check.take_counts() == (2127, 5, 3)
+    assert check.take_counts() == (2127, 6, 1)
 
 
 def test_robot_record_first_frame_after_the_camera_restart_is_the_flipped_one_and_is_held_back() -> None:
@@ -385,7 +441,8 @@ def test_robot_record_first_frame_after_the_camera_restart_is_the_flipped_one_an
     verdicts = [check.judge(TAG, stamp, rotation, 0.0) for stamp, rotation in rows]
 
     assert math.degrees(off_the_usual(rows)[after_gap]) == pytest.approx(17.0, abs=0.5)
-    assert [verdict.reason for verdict in verdicts[after_gap : after_gap + 3]] == ["first", "first", "anchored"]
+    # Робот стоял — опора пережила 40 с молчания камеры: перевёрнутый кадр не идёт, следующий верный идёт сразу.
+    assert [verdict.reason for verdict in verdicts[after_gap : after_gap + 3]] == ["turned", "ok", "ok"]
 
 
 # ── Кватернионы, штампы, неподвижные кадры, курс ────────────────────────────
@@ -838,16 +895,30 @@ def test_relay_passes_good_frames_untouched_and_holds_back_the_flipped_one(rig) 
 
 
 def test_relay_says_when_a_tag_holds_a_new_orientation_long_enough_to_be_believed(rig) -> None:
-    # Метку перевесили (или одометрия прыгнула): секунду её кадры не идут, потом заслонка верит новой ориентации —
-    # и пишет об этом строку: по ней видно, что опора сменилась, а не «проверка молчит».
+    # Одометрия соврала на повороте (или метку перевесили): секунду её кадры не идут, потом заслонка верит новой
+    # ориентации — и пишет об этом строку: по ней видно, что опора сменилась, а не «проверка молчит».
     for index in range(5):
         frame(rig, 10.0 + index * FRAME_S)
-    moved = [frame(rig, 11.0 + index * FRAME_S, rotation=tag_in_camera(flip=FLIP)) for index in range(8)]
+    yaw = math.radians(10.0)
+    moved = [
+        frame(rig, 11.0 + index * FRAME_S, rotation=tag_in_camera(yaw, flip=FLIP), yaw=yaw) for index in range(8)
+    ]
 
     assert sent(rig)[-4:] == moved[tag_gate.POSE_CONFIRM_FRAMES - 1 :]
     (line,) = [line for line in rig.lines if "верю ей" in line]
     assert "tag36h11:21" in line and "17.2°" in line and f"{tag_gate.POSE_CONFIRM_FRAMES} кадров" in line
 
+
+def test_relay_of_a_standing_robot_does_not_believe_a_flipped_run(rig) -> None:
+    # Робот 18.12.2026, 16:17:37Z: стоял, а пять перевёрнутых кадров подряд сменили опору — ложная поза в rtabmap.
+    for index in range(5):
+        frame(rig, 10.0 + index * FRAME_S)
+    before = len(sent(rig))
+    for index in range(20):
+        frame(rig, 11.0 + index * FRAME_S, rotation=tag_in_camera(flip=math.radians(77.0)))
+
+    assert len(sent(rig)) == before
+    assert not [line for line in rig.lines if "верю ей" in line]
 
 def test_relay_does_not_announce_the_first_sighting_as_a_new_orientation(rig) -> None:
     for index in range(5):

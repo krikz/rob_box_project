@@ -24,7 +24,7 @@ GLOBAL_HOME="${STUDIO_HERMES_HOME:-$HOME/.hermes}"
 SCRIPTS_DIR="$GLOBAL_HOME/profiles/$PROFILE/scripts"
 SRC_DIR="$REPO_ROOT/scripts/telegram"
 
-SCRIPTS=(studio_poll.sh studio_publish.sh studio_session.sh studio_facts.sh)
+SCRIPTS=(studio_poll.sh studio_publish.sh studio_session.sh studio_facts.sh studio_digest.sh)
 
 if [ ! -d "$SCRIPTS_DIR" ]; then
     echo "[studio-install] нет папки профиля: $SCRIPTS_DIR" >&2

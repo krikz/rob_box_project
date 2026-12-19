@@ -8,7 +8,8 @@
 #   building_remote.sh server_up | server_down  поднять / остановить сервер шагов (журнал — out/building/server.log)
 #   building_remote.sh maprec_start <каталог> [карта: 1|0]   рекордер поз (и снимков /rtabmap/map при 1)
 #   building_remote.sh maprec_stop              SIGINT рекордеру: дописывает poses.csv и meta.json
-#   building_remote.sh pack                     tar в stdout: out/building (шаги) + /tmp/building из контейнера
+#   building_remote.sh pack [прогон]            tar в stdout: out/building (шаги) + /tmp/building из контейнера;
+#                                               с прогоном — из шагов только его журналы (<прогон>_*)
 #
 # Режим шагов — BUILDING_STEP_MODE (#5317):
 #   server   (по умолчанию) один процесс ROS на блок — building_step.py serve. Новый процесс ROS в контейнере сима
@@ -226,12 +227,25 @@ case "${1:-}" in
         docker exec "$G" pkill -INT -f rob_box_sim.map_recorder || true
         sleep 8
         ;;
-    pack)
+    pack)  # pack [прогон]: каталог шагов общий для всех прогонов — с прогоном уносим только его журналы
         tmp="$D/out/building/container"
         rm -rf "$tmp" && mkdir -p "$tmp"
         docker cp "$G:/tmp/building/." "$tmp/" >/dev/null 2>&1 || echo "pack: /tmp/building в контейнере нет" >&2
         rm -rf "$tmp/spool"  # очередь сервера шагов — служебная
-        tar cf - -C "$D/out/building" .
+        run="${2:-}"
+        if [ -z "$run" ]; then
+            tar cf - -C "$D/out/building" .
+            exit
+        fi
+        case "$run" in *[!0-9A-Za-z_.-]*) echo "❌ pack: прогон '$run': нужны буквы, цифры, _ . -" >&2; exit 2 ;; esac
+        cd "$D/out/building" || exit 1
+        shopt -s nullglob
+        picked=(steps/"$run"_*)
+        others=()
+        for entry in *; do
+            [ "$entry" = steps ] || others+=("$entry")
+        done
+        tar cf - "${others[@]}" "${picked[@]}"
         ;;
     *)
         sed -n '2,10p' "$0"

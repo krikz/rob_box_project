@@ -17,6 +17,8 @@ import { readBuildFromHtml } from "../diag/page_build";
 export const RELOAD_MARK_KEY = "rob_box.quest.reloaded_for.v1";
 /** После отказа (консоль не ответила или отдаёт не ту сборку) следующая проверка — не раньше чем через столько. */
 export const RELOAD_RETRY_MS = 30_000;
+/** Пока связь отпущена в ожидании (#6221), страница спрашивает консоль о сборке так часто. */
+export const PARKED_CHECK_MS = 60_000;
 
 export interface ReloadSignals {
   /** Страница устарела: её сборка и сборка консоли известны и разные (#5721). */
@@ -41,6 +43,13 @@ export function shouldReload(signals: ReloadSignals, reloadedFor: string | null)
   return reloadedFor !== signals.consoleBuild;
 }
 
+/** Признаки для сверки, пока связь отпущена в ожидании (#6221): WELCOME со сборкой консоли не приходит. */
+export interface ParkedSignals {
+  standby: boolean;
+  armed: boolean;
+  pageBuild: string | null;
+}
+
 /** Чем кончилась сверка: перезагрузились; консоль страницу не отдала; отдала не ту сборку; оператор вернулся. */
 export type ReloadOutcome = "reloaded" | "unreachable" | "not_served_yet" | "operator_returned";
 
@@ -60,6 +69,7 @@ export interface ReloadDeps {
 export class StaleReloader {
   private checking = false;
   private retryAtMs = Number.NEGATIVE_INFINITY;
+  private parkedCheckAtMs = Number.NEGATIVE_INFINITY;
   private lastRefusal: string | null = null;
 
   constructor(private readonly deps: ReloadDeps) {}
@@ -121,6 +131,46 @@ export class StaleReloader {
       this.deps.note(
         `страница перезагружается: оператор не смотрит, консоль отдаёт сборку ${before.consoleBuild} ` +
           `(открыта ${before.pageBuild})`
+      );
+      this.deps.flushJournal();
+      this.deps.reload();
+      return "reloaded";
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  /**
+   * Связь отпущена, пока оператор не смотрит (#6221): консоль не называет свою сборку, поэтому раз в PARKED_CHECK_MS
+   * страница сама спрашивает свой адрес мимо кэша и перезагружается, если консоль отдаёт другую сборку. Так шлем,
+   * проспавший замену консоли, просыпается уже на новой странице — как и до #6221, когда он не отпускал связь.
+   */
+  async considerParked(signals: () => ParkedSignals, nowMs: number): Promise<ReloadOutcome | null> {
+    if (this.checking || nowMs < this.parkedCheckAtMs) return null;
+    const before = signals();
+    if (!before.standby || before.armed || before.pageBuild === null) return null;
+    this.parkedCheckAtMs = nowMs + PARKED_CHECK_MS;
+    this.checking = true;
+    try {
+      let html: string | null;
+      try {
+        html = await this.deps.fetchPage();
+      } catch {
+        html = null;
+      }
+      // Консоль не ответила (её как раз меняют, сеть шлема спит) — спросим в следующий раз, без записи в журнал.
+      if (html === null) return "unreachable";
+      const served = readBuildFromHtml(html);
+      if (served === null || served === before.pageBuild) return null;
+      if (this.reloadedFor() === served) {
+        this.noteOnce(`перезагрузка на сборку ${served} уже была, страница осталась ${before.pageBuild}: больше не перезагружаюсь`);
+        return null;
+      }
+      const now = signals();
+      if (!now.standby || now.armed) return "operator_returned";
+      this.mark(served);
+      this.deps.note(
+        `страница перезагружается: связь отпущена в ожидании, консоль отдаёт сборку ${served} (открыта ${before.pageBuild})`
       );
       this.deps.flushJournal();
       this.deps.reload();

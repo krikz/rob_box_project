@@ -32,6 +32,7 @@ from pathlib import Path
 
 import yaml
 from rob_box_sim.loc_metrics import Sample, Tolerance, kidnap_time, run_metrics
+from rob_box_sim.ros_exit import shutdown_rclpy
 
 DEFAULT_SCENARIOS = "/ws/install/rob_box_sim/share/rob_box_sim/scenarios/localization.yaml"
 
@@ -218,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     (args.out / f"{args.label}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print("[loc] RESULT " + json.dumps(result, ensure_ascii=False), flush=True)
     node.destroy_node()
-    rclpy.shutdown()
+    shutdown_rclpy(rclpy)
     return 0
 
 

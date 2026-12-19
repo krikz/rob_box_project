@@ -78,8 +78,18 @@ def test_5080_seven_by_two_stays_under_segments_max():
     assert not any(":lines]" in note for note in cmd.dropped)
 
 
-def test_5080_segments_max_still_rejects_too_many_lines():
+def test_5080_too_many_lines_fold_back_under_segments_max():
+    """Строк больше ``SEGMENTS_MAX``: лишние соседние склеивает код (rob_box_project#6125) — по две строки в сегменте,
+    через перевод строки; текст и порядок строк те же."""
     lines = [f"строка номер {i}" for i in range(kn.SEGMENTS_MAX + 1)]
+    cmd = _ok("rap", ["\n".join(lines)], backing="beat")
+    assert len(cmd.perform.segments) == kn.SEGMENTS_MAX
+    assert "\n".join(cmd.perform.segments) == "\n".join(lines)
+    assert cmd.dropped[-1] == f"perform.segments[{kn.SEGMENTS_MAX + 1}->{kn.SEGMENTS_MAX}:merged]"
+
+
+def test_5080_segments_max_still_rejects_lines_too_long_to_fold():
+    lines = [f"{i} " + "а" * (kn.SEGMENT_MAX_CHARS // 2) for i in range(kn.SEGMENTS_MAX + 1)]
     res = _check("rap", ["\n".join(lines)], backing="beat")
     assert isinstance(res, Invalid) and res.reason == "bad_segments"
     assert res.detail == f"{kn.SEGMENTS_MAX + 1} сегментов"

@@ -39,6 +39,40 @@ body {
   z-index: 5;
 }
 
+.sim-door {
+  color: #8adcd9;
+  text-align: center;
+  font-size: 14px;
+}
+
+.bridge-sound {
+  position: absolute;
+  top: 62px;
+  left: 16px;
+  padding: 6px 12px;
+  background: #10191fee;
+  border: 1px solid #496377;
+  border-radius: 8px;
+  font: 13px system-ui, sans-serif;
+  color: #d4f5ff;
+  pointer-events: auto;
+}
+.bridge-sound[open] { top: 108px; width: min(250px, 80vw); }
+.bridge-sound summary, .bridge-sound button { cursor: pointer; }
+.bridge-sound label, .bridge-sound button, .bridge-sound input, .bridge-sound output {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+.bridge-sound button {
+  background: #173c47;
+  color: #d4f5ff;
+  border: 1px solid #7bcace;
+  border-radius: 4px;
+  padding: 6px;
+}
+.bridge-sound output { color: #ffc56c; }
+
 .status {
   position: absolute;
   top: 16px;
@@ -154,6 +188,45 @@ body {
 }
 
 /* ---------- Help toggle button (HUD) ---------- */
+
+#stop-action {
+  position: absolute;
+  top: 16px;
+  right: 190px;
+  padding: 6px 12px;
+  min-height: 36px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  font: bold 15px system-ui, sans-serif;
+  color: var(--warn);
+  background: #101419;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Захват руля и снятие стопа требуют двух кликов по разным местам. */
+#stop-action[data-action="acquire"] { top: 62px; }
+
+#emergency-stop {
+  position: absolute;
+  top: 16px;
+  right: 64px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid #ffb6bc;
+  border-radius: 8px;
+  color: #fff;
+  background: #b41324;
+  font: bold 16px system-ui, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+#emergency-stop:hover,
+#emergency-stop:focus-visible {
+  background: #d0182d;
+  outline: 2px solid #fff;
+}
 
 .help-toggle {
   position: absolute;
@@ -496,8 +569,8 @@ body {
 .sim-badge {
   position: absolute;
   top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 176px;
+  max-width: calc(100vw - 364px);
   padding: 5px 14px;
   border-radius: 999px;
   background: rgba(246, 211, 45, 0.14);
@@ -510,6 +583,15 @@ body {
   pointer-events: auto;
   cursor: help;
   box-shadow: 0 0 18px rgba(246, 211, 45, 0.25);
+}
+
+@media (max-width: 1160px) {
+  .sim-badge {
+    top: auto;
+    bottom: 52px;
+    left: 12px;
+    max-width: calc(100vw - 24px);
+  }
 }
 
 .walk-crosshair {

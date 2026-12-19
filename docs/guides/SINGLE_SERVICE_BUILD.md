@@ -118,7 +118,7 @@ apriltag
 vision-hailo            (vision_hailo)
 ```
 
-### Sound Pi Services (ADR-0159; `telegram-bot` и `quest` — с волны 2, PR-7)
+### Sound Pi Services (ADR-0159; `telegram-bot` — с волны 2, PR-7)
 
 ```
 voice-base              (voice_base)
@@ -126,12 +126,15 @@ voice-assistant         (voice_assistant)
 supercollider
 supervisor
 telegram-bot            (telegram_bot)
-quest
 ```
 
-> `quest` and `supervisor` build the same way `L: Build Pi Services`
-> does (job `build-quest` / `build-supervisor`) — same Dockerfile, same
-> `SOURCE_HASH` cache-busting inputs, same `quest-`/`supervisor-` image tag
+> `quest` is not in this list since 2026-12-17: it is an image for the site only
+> (`site_only` in `docker/build-manifest.yaml`, #5848). The robot builds do not build it.
+> Build it for `linux/amd64` with `L: Build Site Image` (`scripts/ci/build_site_image.py`).
+>
+> `supervisor` builds the same way `L: Build Pi Services`
+> does (job `build-supervisor`) — same Dockerfile, same
+> `SOURCE_HASH` cache-busting inputs, same `supervisor-` image tag
 > component name. Keep this list in sync with the `service` choice options
 > in `.github/workflows/L-Build Single Service.yml` whenever a Vision Pi
 > service is added there — this doc has drifted before (this file didn't

@@ -536,3 +536,18 @@ def test_feedback_pose_xy_reads_map_pose_only():
         broken.current_pose.pose.position.x = x
         broken.current_pose.pose.position.y = y
         assert feedback_pose_xy(broken) is None
+
+
+def test_active_goal_key_is_the_accepted_goal_uuid_until_the_end():
+    """«ГОЛОВА» называет цель консоли «с пульта»: ключ — ``goal_id.uuid`` принятой цели, как у ``nav_activity``."""
+    bridge, client, _events, _terminals, _clock = _make()
+    assert bridge.active_goal_key() is None
+    assert bridge.send_goal(REQ) is None
+    assert bridge.active_goal_key() is None  # Nav2 ещё не ответил — идентификатора нет
+    _, _, fut = client.sent[-1]
+    handle = _Handle(accepted=True)
+    handle.goal_id = SimpleNamespace(uuid=list(range(16)))
+    fut.complete(handle)
+    assert bridge.active_goal_key() == bytes(range(16)).hex()
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert bridge.active_goal_key() is None

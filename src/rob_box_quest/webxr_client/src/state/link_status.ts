@@ -44,7 +44,8 @@ export function linkRestoredText(outageMs: number): string {
   return `Связь вернулась — разрыв длился ${outageSeconds(outageMs)} с`;
 }
 
-export function createLinkStatus(): LinkStatus {
+/** При явной смене виртуальной комнаты сокет меняется штатно. */
+export function createLinkStatus(switchingRoom: () => boolean = () => false): LinkStatus {
   let lostSinceMs: number | null = null;
   let attempt = 0;
   let restoredAtMs: number | null = null;
@@ -56,10 +57,12 @@ export function createLinkStatus(): LinkStatus {
 
   return {
     noteLost(nowMs: number): void {
+      if (switchingRoom()) return;
       if (lostSinceMs === null) lostSinceMs = nowMs;
       restoredAtMs = null;
     },
     noteAttempt(nowMs: number): void {
+      if (switchingRoom()) return;
       if (lostSinceMs === null) lostSinceMs = nowMs;
       restoredAtMs = null;
       attempt += 1;

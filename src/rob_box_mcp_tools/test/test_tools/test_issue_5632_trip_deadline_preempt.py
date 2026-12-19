@@ -260,6 +260,18 @@ def test_wait_without_ceiling_keeps_the_fixed_timeout(nav, monkeypatch):
 
 
 @pytest.mark.unit
+def test_hil_pace_stretches_the_deadline_on_the_stand(nav, monkeypatch):
+    """Стенд HIL (``/hil/state`` rtf 0,8): срок 60 с → 75 с; путь 30 м (315 с) → 393,75 с. В бою множитель 1."""
+    monkeypatch.setattr(nav.hil_pace, "PACE", types.SimpleNamespace(factor=lambda: 1.25))
+    clock, waits = _scripted_time(nav, monkeypatch)
+    finished, deadline = nav._wait_trip(_Future(None, done=False), [], clock.now, 60.0, None)
+    assert (finished, deadline) == (False, 75.0) and waits == [75.0]
+    clock, _ = _scripted_time(nav, monkeypatch)
+    finished, deadline = nav._wait_trip(_Future(None, done=False), [30.0], clock.now, 120.0, 900.0)
+    assert (finished, deadline) == (False, pytest.approx(393.75))
+
+
+@pytest.mark.unit
 def test_wait_without_feedback_ends_at_the_old_deadline(nav, monkeypatch):
     clock, waits = _scripted_time(nav, monkeypatch)
     started = clock.now
@@ -639,7 +651,8 @@ def test_move_direction_keeps_its_fixed_deadline_but_can_be_preempted(nav, monke
     calls = _recorded_send(nav, monkeypatch)
     tool = nav.MoveDirectionTool(MagicMock(), pose_source=lambda: nav.MapPose("ok", "map", x=0.0, y=0.0, theta=0.0))
     tool.twist_locks = types.SimpleNamespace(block=lambda: None)
-    assert tool.execute("вперёд", 1.0).success
+    # #6137: шаг до 1,5 м идёт действием behavior_server; цель NavigateToPose у move_direction - длинный проезд.
+    assert tool.execute("вперёд", 3.0).success
     assert calls[0]["timeout"] == 60.0 and "ceiling" not in calls[0]
     assert calls[0]["watch"] is tool.goal_watch
 

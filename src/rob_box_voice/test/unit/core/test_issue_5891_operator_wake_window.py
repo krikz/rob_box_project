@@ -55,8 +55,8 @@ def test_phrase_without_the_wake_and_without_the_window_is_dropped():
 def test_node_without_the_window_field_works():
     """Узел, собранный без __init__ (тесты stt_node), окна ещё не знает - решение то же."""
     assert route(node(), "покажи логи", 10.0).command is None
-    assert operator_wake.__all__ == ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "on_alone_mode", "route",
-                                     "watch_alone_mode"]
+    assert operator_wake.__all__ == ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "heard_during", "on_alone_mode",
+                                     "phrase_began", "route", "watch_alone_mode"]
 
 
 ROBOT_SAID = "Понял, битбокс зачитаю прямо в аудитории, когда доедем. Еду дальше."

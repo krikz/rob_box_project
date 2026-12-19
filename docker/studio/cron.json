@@ -15,6 +15,13 @@
       "timezone": "UTC",
       "script": "studio_session.sh",
       "note": "02:00Z = 03:00 GMT+1"
+    },
+    {
+      "name": "studio: дайджест недели",
+      "schedule": "0 7 * * 6",
+      "timezone": "UTC",
+      "script": "studio_digest.sh",
+      "note": "07:00Z суббота = 08:00 GMT+1: за 3 ч до слота 11:00 Шифу получает ролик недели с кнопками (feed-studio, #6310)"
     }
   ],
   "services": [

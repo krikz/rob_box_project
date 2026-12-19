@@ -20,7 +20,10 @@
 * **речь длиннее, чем звучит** (#4137, решение Шифу 28.10) — единственное нарушение ``VIOLATION_SPEECH_TOO_LONG``
   (``command.overlong_only``): тот же повтор, но своим счётом ``knowledge.SPEECH_COMPACT_TURNS`` — ход компактнее
   есть, даже когда повтор потрачен на другое; и после него длинно — речь ужимает код (``command.fit_speech``), строка
-  лога :data:`COMPACT_LOG_MARK`.
+  лога :data:`COMPACT_LOG_MARK`;
+* **поездка вне среза** (rob_box_project#6159) — ответ, все нарушения которого ``tool_not_available`` по поездке к цели,
+  в ходе, где форма это разрешает (``Form.trip_offer``), не повторяется: команда уходит ходу с пометкой
+  ``Command.unasked`` (:func:`trip_offer`), ход спросит «Поехать: …?» и поедет после «да».
 
 ``"passed": false`` / ``args: ""`` MiniMax нормализует ``command.parse`` (PR-7 #3698). Каждый ответ — строка лога
 :data:`COMMAND_LOG_MARK` (A14 по провайдерам).
@@ -37,6 +40,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, List, Mapp
 
 from rob_box_dialog import action_chain
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog.agents import agent_spec, tools_for
 from rob_box_dialog.command import (NOT_RUN, Busy, Command, Expression, Invalid, Result, current_form, explain,
                                     fit_speech, form_schema, is_empty, is_query_data, loud_actions, overlong_only,
                                     parse, plans_trip, to_args, validate, words_only)
@@ -169,6 +173,33 @@ def judge(response: LLMResponse, available: Iterable[str], busy: Busy = Busy(), 
     if isinstance(checked, Command) and is_empty(checked):
         return Invalid(kn.VIOLATION_EMPTY_COMMAND, "нет speech, ask, actions, perform и passed")
     return checked
+
+
+def trip_offer(response: LLMResponse, result: Result, available: Iterable[str], busy: Busy = Busy(),
+               agent: str = kn.AGENTS[0], owners: Optional[Sequence[str]] = None) -> Result:
+    """Поездка вне среза - предложение, а не повтор (rob_box_project#6159). Все нарушения ответа -
+    ``tool_not_available`` по поездке к цели (:func:`unasked_trips`): ответ проверяется ещё раз со срезом плюс эти тулы,
+    и валидная команда уходит ходу с пометкой ``Command.unasked`` - ход спросит «Поехать: …?» и поедет после «да»
+    (``trip_ask``). Без этого повтор с нарушением давал «ехать не могу» (стенд HIL 17.12.2026 18:25Z: «из санузла
+    сигаретами тянет - разберись и доложи начальнику»). Иначе - ответ как был."""
+    missing = unasked_trips(result, agent, owners)
+    if not missing:
+        return result
+    widened = judge(response, frozenset(available) | frozenset(missing), busy, agent)
+    return replace(widened, unasked=missing) if isinstance(widened, Command) else result
+
+
+def unasked_trips(result: Result, agent: str = kn.AGENTS[0], owners: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
+    """Поездки к цели вне среза, которые ход может предложить: форма хода это разрешает (``Form.trip_offer`` -
+    адресованная реплика Личности, не остановка маршрута и не подхват), каждое нарушение ответа -
+    ``tool_not_available``, а тул - поездка к цели (``knowledge.TRIP_ASK_TOOLS``) из реестра агента. Иначе ``()``."""
+    if not isinstance(result, Invalid) or not current_form().trip_offer:
+        return ()
+    if any(v.reason != "tool_not_available" for v in result.all):
+        return ()
+    own = set(tools_for(agent_spec(agent), owners)) & set(kn.TRIP_ASK_TOOLS)
+    missing = tuple(dict.fromkeys(v.detail for v in result.all))
+    return missing if set(missing) <= own else ()
 
 
 def query_done(messages: Iterable[LLMMessage]) -> bool:
@@ -308,6 +339,11 @@ def _stops_note(cmd: Optional[Command]) -> str:
     return (f" stop_speech={stops}" if stops else "") + (f" stop_brief={briefs}" if briefs else "")
 
 
+def _unasked_note(cmd: Optional[Command]) -> str:
+    """Поездки вне среза, которые ход предложит вопросом (``Command.unasked``, #6159), - для строки лога; иначе «»."""
+    return f" unasked={list(cmd.unasked)}" if cmd is not None and cmd.unasked else ""
+
+
 def log_line(provider: str, mode: CommandMode, result: Result, verdict: str) -> str:
     """Строка лога ответа: провайдер, режим, исход, действия команды, поправки разбора (слоты лица переложены в
     ``expression.face``, лишние поля отброшены — #3698) и речь, которая не прозвучит (при действиях ``speech`` не
@@ -319,7 +355,7 @@ def log_line(provider: str, mode: CommandMode, result: Result, verdict: str) -> 
     fixes = (("fields_moved", cmd.moved), ("fields_dropped", cmd.dropped)) if cmd is not None else ()
     fixed = "".join(f" {name}={list(fields)}" for name, fields in fixes if fields)
     return (f"{COMMAND_LOG_MARK} provider={provider} mode={mode} verdict={verdict} "
-            f"actions={actions}{_stops_note(cmd)} speech_dropped={int(bool(dropped))}" + fixed
+            f"actions={actions}{_stops_note(cmd)}{_unasked_note(cmd)} speech_dropped={int(bool(dropped))}" + fixed
             + (f" speech={dropped[:120]!r}" if dropped else "") + (f" detail={detail[:120]!r}" if detail else ""))
 
 
@@ -421,7 +457,9 @@ class CommandModeLLM(LLMProvider):
         return fitted
 
     def _judged(self, response: LLMResponse, available: Iterable[str]) -> Result:
-        result = judge(response, available, self._busy(), self._agent)
+        """Проверка ответа (:func:`judge`); поездка вне среза - предложение, а не нарушение (:func:`trip_offer`)."""
+        judged = judge(response, available, self._busy(), self._agent)
+        result = trip_offer(response, judged, available, self._busy(), self._agent, self._owners)
         self._log(log_line(self.name, self.mode, result, verdict(result)))
         return result
 
@@ -474,5 +512,5 @@ def wrapper_for(log: Log = _no_log, busy: Callable[[], Busy] = Busy,
 __all__ = [
     "CALL_ID_PREFIX", "COMMAND_LOG_MARK", "COMPACT_LOG_MARK", "CommandModeLLM", "CommandResponse", "EMPTY",
     "for_turn", "judge", "log_line", "mode_note", "model_call", "query_done", "reply_command", "retry_messages",
-    "verdict", "wrapper_for",
+    "trip_offer", "unasked_trips", "verdict", "wrapper_for",
 ]

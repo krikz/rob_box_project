@@ -698,8 +698,17 @@ def _move_tool_calls(voice: Sequence[Event]) -> Tuple[List[Event], List[Event], 
     return sent, done, failed, asked
 
 
+#: #6137: шаг до 1,5 м ``move_direction`` ведёт действием behavior_server (``drive_on_heading``/``backup``): в логе
+#: тула строка исхода действия вместо цели ``NavigateToPose``; путь там считается по одометрии, кадра карты у шага нет.
+_MOVE_BEHAVIOR = r"#6137 \[(drive_on_heading|backup)\] итог: (\S+)"
+
+
 def _move_goal_frame(voice: Sequence[Event]) -> Tuple[List[str], List[str]]:
-    """(плохо, факты) по строке ``[navigate_to_pose] цель: frame_id=``."""
+    """(плохо, факты) по строке ``[navigate_to_pose] цель: frame_id=`` или по шагу действием behavior_server (#6137)."""
+    behaved = grep(voice, _MOVE_BEHAVIOR)
+    if behaved:
+        found = re.search(_MOVE_BEHAVIOR, behaved[-1].text)
+        return [], [f"шаг действием {found.group(1)} (#6137), исход {found.group(2)}"]
     frames = grep(voice, r"\[navigate_to_pose\] цель: frame_id=(\S+)")
     if not frames:
         return ["кадр цели в логе не назван"], []

@@ -9,10 +9,12 @@ import { describe, expect, it } from "vitest";
 import { readBuildFromHtml } from "../src/diag/page_build";
 import { simPageHtml } from "../src/dev/sim_entry";
 import {
+  PARKED_CHECK_MS,
   RELOAD_MARK_KEY,
   RELOAD_RETRY_MS,
   StaleReloader,
   shouldReload,
+  type ParkedSignals,
   type ReloadSignals
 } from "../src/state/stale_reload";
 
@@ -277,5 +279,77 @@ describe("проверка консоли и перезагрузка", () => {
       expect(r.log.filter((line) => line === "reload")).toHaveLength(1);
       expect(r.reloader.reloadedFor()).toBeNull();
     }
+  });
+});
+
+describe("связь отпущена в ожидании (#6221): консоль спрашивается без WELCOME", () => {
+  const parked = (over: Partial<ParkedSignals> = {}): ParkedSignals => ({
+    standby: true,
+    armed: false,
+    pageBuild: PAGE,
+    ...over
+  });
+
+  it("консоль отдаёт другую сборку — отметка, запись, журнал на диск, перезагрузка", async () => {
+    const r = rig(async () => pageNaming(CONSOLE));
+
+    expect(await r.reloader.considerParked(() => parked(), 0)).toBe("reloaded");
+
+    expect(r.log).toEqual([
+      "fetch",
+      `mark ${CONSOLE}`,
+      `note страница перезагружается: связь отпущена в ожидании, консоль отдаёт сборку ${CONSOLE} (открыта ${PAGE})`,
+      "flush",
+      "reload"
+    ]);
+  });
+
+  it("та же сборка — ничего; следующий вопрос — через PARKED_CHECK_MS", async () => {
+    const r = rig(async () => pageNaming(PAGE));
+
+    expect(await r.reloader.considerParked(() => parked(), 0)).toBeNull();
+    expect(await r.reloader.considerParked(() => parked(), PARKED_CHECK_MS - 1)).toBeNull();
+    expect(await r.reloader.considerParked(() => parked(), PARKED_CHECK_MS)).toBeNull();
+
+    expect(r.log).toEqual(["fetch", "fetch"]);
+  });
+
+  it("консоль не ответила или отдала не страницу — без перезагрузки и без записи (её как раз меняют)", async () => {
+    for (const answer of [null, "502 Bad Gateway"]) {
+      const r = rig(async () => answer);
+
+      expect(await r.reloader.considerParked(() => parked(), 0)).toBe(answer === null ? "unreachable" : null);
+      expect(r.log).toEqual(["fetch"]);
+    }
+  });
+
+  it("оператор смотрит, стик взведён, сборка страницы неизвестна — не спрашивает", async () => {
+    const r = rig(async () => pageNaming(CONSOLE));
+
+    expect(await r.reloader.considerParked(() => parked({ standby: false }), 0)).toBeNull();
+    expect(await r.reloader.considerParked(() => parked({ armed: true }), 0)).toBeNull();
+    expect(await r.reloader.considerParked(() => parked({ pageBuild: null }), 0)).toBeNull();
+    expect(r.log).toEqual([]);
+  });
+
+  it("пока шёл запрос, оператор вернулся — перезагрузки нет", async () => {
+    let watching = false;
+    const r = rig(async () => {
+      watching = true;
+      return pageNaming(CONSOLE);
+    });
+
+    expect(await r.reloader.considerParked(() => parked({ standby: !watching }), 0)).toBe("operator_returned");
+    expect(r.log).toEqual(["fetch"]);
+  });
+
+  it("на эту сборку уже перезагружалась — по кругу не ходит", async () => {
+    const r = rig(async () => pageNaming(CONSOLE), { reloadedFor: CONSOLE });
+
+    expect(await r.reloader.considerParked(() => parked(), 0)).toBeNull();
+    expect(r.log.filter((line) => line === "reload")).toHaveLength(0);
+    expect(r.notes()).toEqual([
+      `note перезагрузка на сборку ${CONSOLE} уже была, страница осталась ${PAGE}: больше не перезагружаюсь`
+    ]);
   });
 });

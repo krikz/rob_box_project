@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Образ консоли робота `quest` под машину площадки, linux/amd64 (#5573).
 
-    python3 scripts/ci/build_site_image.py                    # под тег робота из docker/sound/.image-versions.dev
-    python3 scripts/ci/build_site_image.py --tag dev-b8462e5  # под названный тег образа робота
+    python3 scripts/ci/build_site_image.py                    # под последний коммит ветки: dev-<HEAD, 7 знаков>
+    python3 scripts/ci/build_site_image.py --tag dev-b8462e5  # под названный коммит
     python3 scripts/ci/build_site_image.py --rebuild          # пересобрать, даже если тег уже в реестре
 
 Зовёт workflow «L: Build Site Image»; так же запускается руками на сборочной машине.
 
 Что делает:
-1. Берёт тег образа робота (`dev-<коммит>`) и находит его коммит. Исходники сборки — этот коммит, во временном
-   рабочем дереве git: образ площадки получает тот же код, что образ робота, а рабочий каталог не переключается.
+1. Берёт тег `dev-<коммит>` (без --tag — последний коммит ветки) и находит его коммит. Исходники сборки — этот
+   коммит, во временном рабочем дереве git; рабочий каталог не переключается. Тег робота с тем же коммитом не
+   нужен: сборка робота образ quest не собирает (site_only, #5848), а правка только консоли её и не запускает.
 2. Собирает цепочку `scripts/build/build.py … --platform linux/amd64` того же коммита: базу `ros2-zenoh`, если её
    тега под amd64 нет в реестре, образ сообщений и службу. Теги получают хвост `-amd64` (#5576).
 3. Сверяет дайджесты тегов робота до и после сборки. Изменился хоть один — отказ: образы робота под linux/arm64
@@ -34,10 +35,11 @@ import urllib.request
 from pathlib import Path
 
 SERVICE = "quest"
-# База образа quest и ключ его тега — как в docker/build-manifest.yaml (pis.sound.services.quest); сверяет тест.
+# База образа quest — как в docker/build-manifest.yaml (pis.sound.services.quest); сверяет тест.
 BASE_FAMILY = "ros2-zenoh"
-PIN_FILE = "docker/sound/.image-versions.dev"
-PIN_KEY = "QUEST_TAG"
+# Без --tag — последний коммит ветки. Пина в .image-versions.* у quest нет (site_only, #5848), а пины образов
+# робота правку только консоли не видят: с ними образ площадки собрался бы из старого коммита.
+DEFAULT_TAG_PREFIX = "dev-"
 PLATFORM = "linux/amd64"
 REPOSITORY = "krikz/rob_box"
 BASE_REPOSITORY = "krikz/rob_box_base"
@@ -114,20 +116,8 @@ class SiteImageError(Exception):
 # ── чистые функции ────────────────────────────────────────────────────────────────────────────
 
 
-def pinned_tag(pin_text: str, key: str = PIN_KEY) -> str:
-    """Тег службы из файла пинов (`КЛЮЧ=значение`); при повторе ключа действует последняя строка."""
-    found = [
-        line.split("=", 1)[1].strip()
-        for line in pin_text.splitlines()
-        if line.startswith(key + "=")
-    ]
-    if not found or not found[-1]:
-        raise SiteImageError(f"в файле пинов нет строки {key}=<тег>")
-    return found[-1]
-
-
 def commit_of(tag: str) -> str:
-    """Коммит из тега образа робота: `dev-b8462e5` → `b8462e5`."""
+    """Коммит из тега: `dev-b8462e5` → `b8462e5`."""
     match = TAG_PATTERN.match(tag)
     if not match:
         raise SiteImageError(
@@ -268,6 +258,23 @@ def run(command: list[str], cwd: Path | None = None, capture: bool = False) -> s
     return result.stdout if capture else ""
 
 
+def head_tag(repo_root: Path) -> str:
+    """Тег по умолчанию — последний коммит ветки: `dev-<коммит, не короче 7 знаков>`."""
+    result = subprocess.run(  # noqa: S603
+        ["git", "rev-parse", "--short=7", "HEAD"],
+        cwd=repo_root,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    short = result.stdout.strip()
+    if result.returncode != 0 or not short:
+        raise SiteImageError(
+            "последний коммит ветки не найден (git rev-parse HEAD). Назовите коммит: --tag dev-<коммит>"
+        )
+    return DEFAULT_TAG_PREFIX + short
+
+
 def resolve_commit(repo_root: Path, short: str) -> str:
     result = subprocess.run(  # noqa: S603
         ["git", "rev-parse", "--verify", "--quiet", f"{short}^{{commit}}"],
@@ -291,7 +298,7 @@ def build(
     ros_distro: str,
     need_base: bool,
 ) -> None:
-    """Сборка из временного рабочего дерева на коммите образа робота. Дерево убирается при любом исходе."""
+    """Сборка из временного рабочего дерева на коммите тега. Дерево убирается при любом исходе."""
     with tempfile.TemporaryDirectory(prefix="site-image-") as holder:
         tree = Path(holder) / "src"
         run(["git", "worktree", "add", "--detach", str(tree), commit], cwd=repo_root)
@@ -352,7 +359,7 @@ def summary_text(
             "",
             f"- Тег: `{REPOSITORY}:{name}`",
             f"- Дайджест: `{digest}`",
-            f"- Исходники: коммит `{commit[:9]}` (тег образа робота `{tag}`)",
+            f"- Исходники: коммит `{commit[:9]}` (тег `{tag}`)",
             f"- {'Собран этим запуском' if built else 'Уже лежал в реестре, сборки не было'}",
             f"- Теги робота до и после: {robot_count}, изменений нет",
             "",
@@ -372,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--tag",
         default="",
-        help="тег образа робота, например dev-b8462e5; пусто — из файла пинов",
+        help="тег dev-<коммит>, например dev-b8462e5; пусто — последний коммит ветки",
     )
     parser.add_argument(
         "--rebuild",
@@ -392,13 +399,11 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = Path(__file__).resolve().parents[2]
     try:
-        tag = args.tag.strip() or pinned_tag(
-            (repo_root / PIN_FILE).read_text(encoding="utf-8")
-        )
+        tag = args.tag.strip() or head_tag(repo_root)
         commit = resolve_commit(repo_root, commit_of(tag))
         name = service_tag(tag, args.ros_distro)
         print(
-            f"Тег образа робота: {tag}; коммит {commit[:9]}; тег площадки: {REPOSITORY}:{name}",
+            f"Тег: {tag}; коммит {commit[:9]}; тег площадки: {REPOSITORY}:{name}",
             flush=True,
         )
 

@@ -87,6 +87,19 @@ on:
         required: false
         type: string
         default: '0'
+      # Какие контейнеры пересоздавать. changed — только изменившиеся (scripts/deploy/up_changed.sh): сменился образ
+      # (сверка по ID, а не по тегу: каждая сборка даёт всем образам новый тег), настройки compose, файлы из git под
+      # bind-томами сервиса, или контейнер старше суток. Стек не снимается; план не составился — как all.
+      # all — как раньше: `compose down` и `up --force-recreate` всего стека платы.
+      # Умолчание changed — с 17.12.2026: выкатки №46–№50 с ним, контейнеры в порядке, пересоздано 10–16 из 36.
+      restart_scope:
+        description: 'Какие контейнеры пересоздать: changed — только изменившиеся (умолчание); all — весь стек, как раньше'
+        required: false
+        type: choice
+        default: 'changed'
+        options:
+          - all
+          - changed
 
 jobs:
   deploy-and-verify:
@@ -105,6 +118,11 @@ jobs:
         # (при ручном gh workflow run без -f triggered_by_* — defaults).
         run: |
           echo "🔧 Triggered by: ${{ inputs.triggered_by_script }} / agent=${{ inputs.triggered_by_agent }} / card=${{ inputs.triggered_by_card }} / reason=${{ inputs.triggered_by_reason }}"
+      # #6130: метка начала выкатки (UTC, часы раннера). Проверка журналов отличает по ней контейнеры, которых
+      # выкатка не пересоздавала (restart_scope=changed): их окно журнала — с этой метки, «Нода упала» в нём —
+      # переход от пересоздания соседей, а не critical.
+      - name: "Deploy start time (#6130)"
+        run: echo "DEPLOY_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       # #5459: раннер и три платы берут один коммит — тот, на котором создан запуск (github.sha), а не голову
       # ветки на момент своего шага. Повтор запуска кнопкой Re-run выкатывает тот же коммит.
       - name: Checkout repository
@@ -948,7 +966,13 @@ jobs:
       # --force-recreate (новые bind-mount конфиги из Update Code).
       - name: "[Vision Pi] Stop Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
+          if [ "$RESTART_SCOPE" = "changed" ]; then
+            echo "restart_scope=changed: стек Vision Pi не снимаю — шаг старта пересоздаст только изменившиеся контейнеры"
+            exit 0
+          fi
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🛑 Stopping Vision Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -959,6 +983,8 @@ jobs:
 
       - name: "[Vision Pi] Start Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🚀 Starting Vision Pi containers..."
@@ -999,6 +1025,8 @@ jobs:
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             if [ '${RESTART_SCOPE}' = changed ] && bash ~/rob_box_project/scripts/deploy/up_changed.sh --label 'Vision Pi'; then rc=0; else \
+             if [ '${RESTART_SCOPE}' = changed ]; then echo '::warning title=restart_scope=changed::частичная выкатка Vision Pi не прошла — снимаю стек и поднимаю целиком'; bash ../../scripts/deploy/stop_report.sh --label 'Vision Pi' run docker compose down --remove-orphans --timeout 20; fi; \
              { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 retro t_d01fe536+t_9d35468d+round-403: cleanup stale containers/networks'; \
              docker network rm vision_default 2>/dev/null || true; \
@@ -1007,6 +1035,7 @@ jobs:
              docker ps -a --filter 'label=com.docker.compose.project=vision' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
              echo '🚀 compose up'; \
              docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
+             fi; \
              echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
              docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
              exit \$rc"
@@ -1059,7 +1088,13 @@ jobs:
       # Stop — ПОСЛЕ Pull (issue #2930), как на Vision/Main.
       - name: "[Sound Pi] Stop Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
+          if [ "$RESTART_SCOPE" = "changed" ]; then
+            echo "restart_scope=changed: стек Sound Pi не снимаю — шаг старта пересоздаст только изменившиеся контейнеры"
+            exit 0
+          fi
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🛑 Stopping Sound Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -1070,6 +1105,8 @@ jobs:
 
       - name: "[Sound Pi] Start Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🚀 Starting Sound Pi containers..."
@@ -1081,10 +1118,16 @@ jobs:
           # снимаем на случай, если daemon держит её после неудачного recreate.
           # container_name'ы (zenoh-router-sound, supercollider, voice-assistant,
           # ...) в списке не хардкодим — фильтр по compose-label.
+          # sensor-bridge (profile sensors) поднимается через `deployed_env.sh exec` — в окружении, которое
+          # записала выкатка. При restart_scope=changed там прежний PERCEPTION_TAG, если образ под новым тегом
+          # тот же (up_changed.sh): голый `compose up` с новым тегом пересоздавал мост без нужды (выкатка №46,
+          # 17.12.2026). При restart_scope=all запись совпадает с окружением оболочки — порядок прежний.
           START_CMD="cd ~/rob_box_project/docker/sound && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             if [ '${RESTART_SCOPE}' = changed ] && bash ~/rob_box_project/scripts/deploy/up_changed.sh --label 'Sound Pi'; then rc=0; else \
+             if [ '${RESTART_SCOPE}' = changed ]; then echo '::warning title=restart_scope=changed::частичная выкатка Sound Pi не прошла — снимаю стек и поднимаю целиком'; bash ../../scripts/deploy/stop_report.sh --label 'Sound Pi' run docker compose down --remove-orphans --timeout 20; fi; \
              { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 cleanup stale containers/networks (sound)'; \
              docker network rm sound_default 2>/dev/null || true; \
@@ -1093,10 +1136,11 @@ jobs:
              docker ps -a --filter 'label=com.docker.compose.project=sound' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
              echo '🚀 compose up'; \
              docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
+             fi; \
              echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
              docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
-             echo '🌡 #5611: мост платы датчиков (profile sensors) — best-effort; плату мост ждёт сам'; \
-             docker compose --profile sensors up -d sensor-bridge || echo '::warning title=sensor-bridge (#5611)::мост платы датчиков не поднялся'; \
+             echo '🌡 #5611: мост платы датчиков (profile sensors) — best-effort; плату мост ждёт сам; окружение — записанное выкаткой'; \
+             bash ~/rob_box_project/scripts/deploy/deployed_env.sh exec docker compose --profile sensors up -d sensor-bridge || echo '::warning title=sensor-bridge (#5611)::мост платы датчиков не поднялся'; \
              exit \$rc"
 
           # Issue #4102 (деплой 27.10, run 40563273615): шаг упал ДО `compose up` на самом SSH —
@@ -1104,7 +1148,8 @@ jobs:
           # неаутентифицированные подключения: MaxStartups по умолчанию 10:30:100, на хосте десятки сессий).
           # Stop Containers к этому моменту уже снял стек, и робот остался без голоса. Поэтому повтор SSH:
           # 255 — это отказ самого ssh (команда на хосте не стартовала либо оборвалась), а не код `compose up`;
-          # весь START_CMD идемпотентен (rm -f по label + up --force-recreate), повторять его безопасно.
+          # весь START_CMD идемпотентен (rm -f по label + up --force-recreate; при restart_scope=changed — up_changed.sh,
+          # он сверяет с запущенным заново), повторять его безопасно.
           # Код любой другой — это уже ответ хоста (compose up упал), его не повторяем: смотри вывод выше.
           # Конфиг sshd хоста не трогаем (правка MaxStartups — только с «да» товарища Шифу).
           SSH_ATTEMPTS=3
@@ -1177,7 +1222,13 @@ jobs:
       # --force-recreate (новые bind-mount конфиги из Update Code).
       - name: "[Main Pi] Stop Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
+          if [ "$RESTART_SCOPE" = "changed" ]; then
+            echo "restart_scope=changed: стек Main Pi не снимаю — шаг старта пересоздаст только изменившиеся контейнеры"
+            exit 0
+          fi
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🛑 Stopping Main Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -1188,6 +1239,8 @@ jobs:
 
       - name: "[Main Pi] Start Containers"
         if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🚀 Starting Main Pi containers..."
@@ -1210,15 +1263,36 @@ jobs:
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             if [ '${RESTART_SCOPE}' = changed ] && bash ~/rob_box_project/scripts/deploy/up_changed.sh --label 'Main Pi'; then rc=0; else \
+             if [ '${RESTART_SCOPE}' = changed ]; then echo '::warning title=restart_scope=changed::частичная выкатка Main Pi не прошла — снимаю стек и поднимаю целиком'; bash ../../scripts/deploy/stop_report.sh --label 'Main Pi' run docker compose down --remove-orphans --timeout 20; fi; \
              { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 retro t_9d35468d: prune stale containers + force-recreate'; \
              docker container prune -f 2>/dev/null || true; \
              echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
              docker ps -a --filter 'label=com.docker.compose.project=main' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
              docker compose up -d --force-recreate --pull never; rc=\$?; \
+             fi; \
              echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
              docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
              exit \$rc"
+
+      # #6207: шлюз площадки (zenoh-site-gateway, отдельный проект compose на Main Pi, ADR-0178 §2.2) выкатка не
+      # поднимает. Работает и его конфиг в чекауте другой (сверка по sha256 с собранным в контейнере) — шаг
+      # пересоздаёт шлюз с прежним окружением. Не во время сеанса в консоли площадки: пересоздание рвёт связь шлема
+      # с роботом на 10–15 с. Сеансы считает раннер: он на сборочной машине в сети хоста, консоль там же.
+      # Итог выкатки шаг не красит: сбой — предупреждение. Тесты: scripts/deploy/tests/test_site_gateway_follow.py,
+      # scripts/ci/tests/test_deploy_site_gateway_step.py.
+      - name: "[Main Pi] Site gateway follows the checkout (#6207)"
+        if: '!inputs.dry_run'
+        run: |
+          sessions="$(bash scripts/deploy/site_gateway_follow.sh sessions)" || sessions=unknown
+          case "$sessions" in
+            '' | *[!0-9]*) sessions=unknown ;;
+          esac
+          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+            "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
+            || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
 
       # ==================== INITIALIZATION WAIT ====================
 

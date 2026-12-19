@@ -51,6 +51,15 @@
 import * as THREE from "three";
 import type { PanelState } from "./panel_manager";
 import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
+
+/**
+ * Имя текстуры видеопанели по её потоку: `camera_rear` → `video:rear`. По имени строка журнала о плохом окне (#5977)
+ * отличает заднюю камеру от потолочной и глубины; раньше все три были одним «video».
+ */
+export function videoSourceName(topic: string): string {
+  const short = topic.replace(/^\/+/, "").replace(/^camera_/, "");
+  return short ? `video:${short}` : "video";
+}
 import { distanceToPanel } from "./video_lod";
 
 /** Что вернул декодер: быстрый путь — ImageBitmap, фолбэк — <img>. */
@@ -106,11 +115,12 @@ export function drawPlaceholder(
   const big = Math.round(h / 9);
   const small = Math.round(h / 18);
   const total = big + (lines.length - 1) * small * 1.5;
-  let y = h / 2 - total / 2 + big / 2;
+  // Через середину камеры проходят метки мест. Ниже верхних кнопок оставляем место трём строкам.
+  let y = h * 0.32 - total / 2 + big / 2;
   lines.forEach((line, i) => {
     ctx.fillStyle = i === 0 ? "#8b98a5" : "#5d6b7a";
     ctx.font = `bold ${i === 0 ? big : small}px monospace`;
-    ctx.fillText(line, w / 2, y);
+    ctx.fillText(line, w / 2, y, w * 0.88);
     y += i === 0 ? big * 0.6 + small * 1.1 : small * 1.5;
   });
   ctx.textAlign = "start";
@@ -312,6 +322,7 @@ export class VideoPanel {
     }
     // Источник меняется в начале кадра, прямо перед заливкой: если размер другой, текстура освобождается, и между
     // освобождением и новой заливкой кадр рисоваться не должен.
+    this.texture.name = videoSourceName(this.state.topic);
     requestTextureUpload(this.texture, w * h * 4, () => {
       this.applySource(canvas, true);
       return true;
@@ -441,6 +452,7 @@ export class VideoPanel {
   private requestPendingUpload(): void {
     const frame = this.pendingFrame;
     if (frame === null) return;
+    this.texture.name = videoSourceName(this.state.topic);
     requestTextureUpload(this.texture, frame.width * frame.height * 4, () => this.commitPendingFrame());
   }
 

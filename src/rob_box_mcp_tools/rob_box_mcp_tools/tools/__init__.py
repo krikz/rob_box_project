@@ -14,6 +14,12 @@ tools - Коллекция MCP инструментов для Rob Box
 """
 
 from .animation import *
+from .approach import ApproachPersonTool  # #6035: подъехать к человеку в кадре
+from .find_person import FindPersonTool  # найти человека по журналу встреч (#6146)
+from .observe import ObserveTool  # #6158: «понаблюдай» - вопрос по серии кадров
+from .follow import FollowPersonTool  # #6036: ехать за человеком
+from .follow_object import FollowObjectTool  # #6074: ехать за предметом
+from .face_group import FaceGroupTool  # #6270: повернуться к людям рядом (гид)
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
 from .mapping import *
@@ -49,6 +55,12 @@ __all__ = [
     "DeleteWaypointTool",
     "ClearWaypointsTool",
     "GetCurrentPoseTool",
+    "ApproachPersonTool",  # #6035
+    "FindPersonTool",  # журнал встреч (#6146)
+    "ObserveTool",  # #6158
+    "FollowPersonTool",  # #6036
+    "FollowObjectTool",  # #6074
+    "FaceGroupTool",  # #6270
     # System tools
     "SetVolumeTool",
     "SetPitchTool",

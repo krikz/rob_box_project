@@ -95,6 +95,8 @@ export interface StreamView {
   silentSinceMs?: number | null;
   /** Консоль отказала в подписке: у потока нет источника (issue #5752). До нового соединения. */
   noSource?: boolean;
+  /** Поток нужен слою (глубина на экране-стене, #5785): подписан, хотя на пульте выключен. */
+  required?: boolean;
 }
 
 export interface SubscriptionsView {
@@ -112,6 +114,12 @@ export interface SubscriptionManagerOptions {
   mainVideoTopic: string;
   /** Служебные потоки: подписаны всегда, на пульте не показываются (см. шапку модуля). */
   serviceTopics?: readonly string[];
+  /**
+   * Слои поверх других экранов (глубина на экране-стене, #5785): в любом профиле выключены и подписываются, пока
+   * слой нужен (`setRequired`). Отдельной панели у них нет, поэтому «включён на пульте» значило бы тянуть поток
+   * с робота впустую. Руками на пульте включить можно, но сохранённая настройка «Своего» профиля их не включает.
+   */
+  layerTopics?: readonly string[];
   /** `null` — без персиста (тесты). */
   storage?: SubscriptionStorage | null;
   /** Вес нового замера в EMA (0..1]. */
@@ -158,7 +166,7 @@ export function clockText(ms: number): string {
  * «ПОТОК ВЫКЛЮЧЕН» — поток выключен на пульте. «НЕТ КАДРОВ» — включён и подписан, но молчит дольше
  * `SILENT_PLACEHOLDER_AFTER_MS` (issue #5889). Выключенный поток важнее: его тишина ожидаема.
  */
-export function videoPlaceholderLines(view: SubscriptionsView, topic: string): string[] | null {
+export function videoPlaceholderLines(view: SubscriptionsView, topic: string, linkLost = false): string[] | null {
   const s = view.streams.find((x) => x.topic === topic);
   if (!s || !s.video) return null;
   if (!s.enabled) {
@@ -169,6 +177,7 @@ export function videoPlaceholderLines(view: SubscriptionsView, topic: string): s
       "включить: панель «ПОТОКИ» (клавиша P)"
     ];
   }
+  if (linkLost) return ["СВЯЗЬ ПОТЕРЯНА", streamTitle(topic), "ждём новый кадр"];
   // issue #5752: консоль сказала, что у потока нет источника, — кадров не будет, и ждать их незачем.
   if (s.noSource) return ["НЕТ ИСТОЧНИКА", streamTitle(topic), "у консоли нет этого потока", "кадров не будет"];
   const since = s.silentSinceMs ?? null;
@@ -251,6 +260,7 @@ export class SubscriptionManager {
   private readonly listeners = new Set<() => void>();
   private readonly mainVideoTopic: string;
   private readonly service: ReadonlySet<string>;
+  private readonly layers: ReadonlySet<string>;
   private readonly storage: SubscriptionStorage | null;
   private readonly alpha: number;
   private transport: SubscriptionTransport | null = null;
@@ -258,10 +268,13 @@ export class SubscriptionManager {
   private lastTickMs: number | null = null;
   /** Оператор не смотрит: подписаны только служебные потоки (issue #5718). */
   private standby = false;
+  /** Потоки, нужные слою поверх другой панели независимо от пульта (наложение глубины, #5785). */
+  private readonly required = new Set<string>();
 
   constructor(opts: SubscriptionManagerOptions) {
     this.mainVideoTopic = opts.mainVideoTopic;
     this.service = new Set(opts.serviceTopics ?? []);
+    this.layers = new Set(opts.layerTopics ?? []);
     this.storage = opts.storage ?? null;
     this.alpha = opts.emaAlpha ?? 0.5;
     for (const t of opts.topics) this.addTopic(t);
@@ -298,7 +311,8 @@ export class SubscriptionManager {
           fps: m.fps,
           silentMs: m.silentMs,
           silentSinceMs: m.silentSinceMs,
-          noSource: this.noSource.has(topic)
+          noSource: this.noSource.has(topic),
+          required: this.required.has(topic)
         };
       });
     let totalKbps = 0;
@@ -386,6 +400,19 @@ export class SubscriptionManager {
       lastVideo = t;
     }
     if (changed) this.commit();
+  }
+
+  /**
+   * Поток нужен слою поверх другой панели (глубина на экране-стене, #5785), даже если на пульте «ПОТОКИ» он
+   * выключен: подписан с частотой и шириной из пульта, пока нужен. Ожидание (#5718) его всё равно снимает; настройки
+   * пульта не меняются и не сохраняются.
+   */
+  setRequired(topic: string, required: boolean): void {
+    if (!this.configs.has(topic) || this.required.has(topic) === required) return;
+    if (required) this.required.add(topic);
+    else this.required.delete(topic);
+    this.sync();
+    this.emit();
   }
 
   /**
@@ -487,10 +514,11 @@ export class SubscriptionManager {
     this.meters.set(topic, { bytes: 0, frames: 0, kbps: 0, fps: 0, silentMs: 0, silentSinceMs: null });
   }
 
-  /** Конфиг потока в профиле; служебный поток от профиля не зависит. */
+  /** Конфиг потока в профиле; служебный поток от профиля не зависит, слой выключен в любом профиле. */
   private configFor(profile: Exclude<ProfileId, "custom">, topic: string): StreamConfig {
     if (this.service.has(topic)) return { ...SERVICE_CONFIG };
-    return profileConfig(profile, topic, this.mainVideoTopic);
+    const config = profileConfig(profile, topic, this.mainVideoTopic);
+    return this.layers.has(topic) ? { ...config, enabled: false } : config;
   }
 
   private addVideoTopicAfter(topic: string, after: string | undefined): void {
@@ -526,10 +554,10 @@ export class SubscriptionManager {
     this.emit();
   }
 
-  /** Нужна ли подписка прямо сейчас: поток включён на пульте и не снят ожиданием. */
+  /** Нужна ли подписка прямо сейчас: поток включён на пульте (или нужен слою) и не снят ожиданием. */
   private wanted(topic: string): boolean {
     const c = this.configs.get(topic);
-    if (!c || !c.enabled) return false;
+    if (!c || !(c.enabled || this.required.has(topic))) return false;
     return !this.standby || this.service.has(topic);
   }
 
@@ -603,7 +631,8 @@ export class SubscriptionManager {
     for (const t of this.order) {
       // Сохранённую настройку служебного потока не берём: раньше у него были
       // кнопки, и выключенный тогда статус остался бы выключенным навсегда.
-      const c = this.service.has(t) ? undefined : saved.custom[t];
+      // Слоя (глубина, #5785) — тоже: до него у глубины была своя панель, и «включено» тянуло бы поток зря.
+      const c = this.service.has(t) || this.layers.has(t) ? undefined : saved.custom[t];
       if (c) this.configs.set(t, c);
     }
   }

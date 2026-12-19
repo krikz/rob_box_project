@@ -63,6 +63,16 @@ describe("метки точек: меши", () => {
     marks.dispose();
   });
 
+  it("дальние таблички не закрывают середину камеры в коридоре", () => {
+    const marks = createWaypointMarks();
+    marks.set([4, 10, 13, 16, 20, 32].map(d => ({ name: "аудитория " + d, point: { x: 0, z: -d } })));
+    const shown = marks.placements().filter(p => p.visible);
+    expect(shown[0].distance).toBe(4);
+    expect(shown.length).toBeGreaterThan(1);
+    expect(shown.every(p => p.elevation <= -3 * Math.PI / 180)).toBe(true);
+    marks.dispose();
+  });
+
   it("место за крылом ТАРС 2 — без таблички: крылья для текста (#5866)", () => {
     const marks = createWaypointMarks();
     marks.set([

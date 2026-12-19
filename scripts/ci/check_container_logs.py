@@ -33,9 +33,23 @@ check_container_status.sh.
     ::warning:: с именем контейнера и кодом (раньше `set -e` обрывал весь шаг
     на первом `No such container`).
 
+Контейнеры, которых выкатка не пересоздавала (restart_scope=changed, #6110, #6130):
+  * их StartedAt раньше начала выкатки (DEPLOY_STARTED_AT). Окно журнала — с начала
+    выкатки: раньше такие контейнеры пересоздавались всегда, и их журнал до выкатки
+    не проверялся вовсе;
+  * строки «Нода упала: /…» в этом окне — переход, не critical: ноду пересоздала эта
+    выкатка в соседнем контейнере (17.12.2026: health_monitor в `perception` на Main Pi
+    увидел, как `stt_node` на Sound Pi пропал на минуту). Настоящее падение ноды видно в
+    журнале и статусе её собственного контейнера. В отчёте — блок DEPLOY TRANSIENT;
+  * сводка health_monitor («--- Recent Errors ---») каждый период печатает последние ошибки
+    заново, с возрастом «(Ns ago)». Возраст больше окна выкатки — событие было до выкатки:
+    блок BEFORE DEPLOY, без счётчиков (17.12.2026, выкатка №47: «proximity_guard (1369s ago):
+    нет свежих скана…» — с конца стенда HIL, за 19 минут до выкатки).
+
 Окружение: PI_HOST, PI_USER, PI_PASSWORD, PI_COMPOSE_DIR, PI_SSH_OPTS, SCOPE
 (main|vision|sound), ENVIRONMENT, FINDINGS_FILE, LOGS_FILE (по умолчанию
-<SCOPE>_logs.txt), GITHUB_OUTPUT (опционально).
+<SCOPE>_logs.txt), GITHUB_OUTPUT (опционально), DEPLOY_STARTED_AT (опционально,
+UTC вида 2026-12-17T13:56:41Z — начало выкатки).
 """
 
 from __future__ import annotations
@@ -43,10 +57,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -61,6 +76,15 @@ RECOVERED_LINES_LIMIT = 5
 # сам лог и сырой текст finding не трогаем.
 REPORT_LINE_LIMIT = 500
 REPORT_LINE_MARK = " …[обрезано, {n} символов]"
+# Нода пропала из графа: собственная строка context_aggregator и эхо health_monitor.
+# У не пересозданного выкаткой контейнера в окне выкатки это переход (#6130).
+NODE_DOWN_RE = re.compile(r"нода упала: /", re.IGNORECASE)
+DEPLOY_TRANSIENT_LINES_LIMIT = 5
+# Возраст события в сводке health_monitor: «[ERROR] proximity_guard (1369s ago): …».
+AGE_RE = re.compile(r"\((\d+)s ago\)")
+# Запас к окну, секунды: сводку печатают раз в период, возраст в ней округлён.
+AGE_MARGIN_SEC = 30
+BEFORE_DEPLOY_LINES_LIMIT = 5
 
 _DEDUP_PATH = Path(__file__).resolve().parent / "deployment_issue_dedup.py"
 _spec = importlib.util.spec_from_file_location("deployment_issue_dedup", _DEDUP_PATH)
@@ -178,7 +202,8 @@ def _parse_started_at(started_at: str):
             if not ch.isdigit():
                 break
             digits.append(ch)
-        text = f"{head}.{''.join(digits[:6])}{rest[len(digits):]}"
+        # До 6 знаков и дополнить нулями: fromisoformat в Python 3.10 берёт только 3 или 6 знаков.
+        text = f"{head}.{''.join(digits[:6]).ljust(6, '0')}{rest[len(digits):]}"
     try:
         return datetime.fromisoformat(text)
     except ValueError:
@@ -217,8 +242,48 @@ def finding(environment: str, scope: str, container: str, kind: str, severity: s
     }
 
 
-def check_logs(run: RemoteRunner, *, scope: str, environment: str, compose_dir: str) -> dict:
-    """Чистая часть: возвращает {critical, warning, report, findings}."""
+def kept_by_deploy(started_at: str | None, deploy_started_at: str | None) -> bool:
+    """Контейнер работает с прежней выкатки: эта его не пересоздавала (restart_scope=changed)."""
+    if not started_at or not deploy_started_at:
+        return False
+    started = _parse_started_at(started_at)
+    deploy = _parse_started_at(deploy_started_at)
+    return started is not None and deploy is not None and started < deploy
+
+
+def split_deploy_transients(logs: str) -> tuple[str, list[str]]:
+    """Строки «Нода упала» — отдельно: у не пересозданного контейнера это переход (#6130)."""
+    kept: list[str] = []
+    transient: list[str] = []
+    for line in logs.splitlines():
+        (transient if NODE_DOWN_RE.search(line) else kept).append(line)
+    return "\n".join(kept), transient
+
+
+def split_before_window(logs: str, window_seconds: float) -> tuple[str, list[str]]:
+    """Строки сводки о событиях старше окна — отдельно: у не пересозданного контейнера это до выкатки (#6130)."""
+    kept: list[str] = []
+    before: list[str] = []
+    for line in logs.splitlines():
+        match = AGE_RE.search(line)
+        (before if match and int(match.group(1)) > window_seconds else kept).append(line)
+    return "\n".join(kept), before
+
+
+def check_logs(
+    run: RemoteRunner,
+    *,
+    scope: str,
+    environment: str,
+    compose_dir: str,
+    deploy_started_at: str | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> dict:
+    """Чистая часть: возвращает {critical, warning, report, findings}.
+
+    ``now`` — часы раннера (тесты подставляют свои); по ним же записан DEPLOY_STARTED_AT.
+    """
+    clock = now or (lambda: datetime.now(timezone.utc))
     critical_count = warning_count = 0
     report: list[str] = []
     findings: list[dict] = []
@@ -227,15 +292,50 @@ def check_logs(run: RemoteRunner, *, scope: str, environment: str, compose_dir: 
     # Эхо health_monitor (контейнер perception) о слепоте proximity_guard — дубль
     # собственной строки ноды, а она лежит в дампе контейнера proximity-guard.
     dumps = []
+    transients: dict[str, list[str]] = {}
+    before_deploy: dict[str, list[str]] = {}
     for container in list_containers(run, compose_dir):
         start = inspect_start(run, container)
         since = start[0] if start else None
+        kept = kept_by_deploy(since, deploy_started_at)
+        if kept:
+            # Окно с начала выкатки: до неё такие контейнеры раньше не проверялись вовсе (#6130).
+            since = deploy_started_at
         logs_start, logs_end = fetch_logs(run, container, since=since)
-        dumps.append((container, start, since, logs_start, f"{logs_start}\n{SEPARATOR}\n{logs_end}"))
+        logs = f"{logs_start}\n{SEPARATOR}\n{logs_end}"
+        if kept:
+            # Строка напечатана до чтения журнала: возраст больше «сейчас − начало выкатки» — событие до выкатки.
+            window_start = _parse_started_at(since)
+            window = (clock() - window_start).total_seconds() + AGE_MARGIN_SEC if window_start else float("inf")
+            logs, before_deploy[container] = split_before_window(logs, window)
+            logs_start, _ = split_before_window(logs_start, window)
+            logs, transients[container] = split_deploy_transients(logs)
+            logs_start, _ = split_deploy_transients(logs_start)
+        dumps.append((container, start, since, logs_start, logs))
 
     for container, start, since, logs_start, logs in dumps:
         print(f"Checking logs for: {container}")
         siblings = "\n".join(other_logs for other, _start, _since, _head, other_logs in dumps if other != container)
+        before = list(dict.fromkeys(line.strip() for line in before_deploy.get(container, []) if line.strip()))
+        if before:
+            print(f"  ⏮ {container}: не пересоздавался; в сводке health_monitor события до выкатки ({len(before)})")
+            report.append(
+                f"=== {container} BEFORE DEPLOY (не пересоздавался; событие старше окна выкатки, since {since}) ==="
+            )
+            report.extend(_clip_report(before[:BEFORE_DEPLOY_LINES_LIMIT]))
+            if len(before) > BEFORE_DEPLOY_LINES_LIMIT:
+                report.append(f"... ещё {len(before) - BEFORE_DEPLOY_LINES_LIMIT} строк")
+            report.append("")
+        transient = list(dict.fromkeys(line.strip() for line in transients.get(container, []) if line.strip()))
+        if transient:
+            print(f"  ↻ {container}: не пересоздавался; «Нода упала» в окне выкатки — переход ({len(transient)})")
+            report.append(
+                f"=== {container} DEPLOY TRANSIENT (не пересоздавался; ноды пересоздала эта выкатка, since {since}) ==="
+            )
+            report.extend(transient[:DEPLOY_TRANSIENT_LINES_LIMIT])
+            if len(transient) > DEPLOY_TRANSIENT_LINES_LIMIT:
+                report.append(f"... ещё {len(transient) - DEPLOY_TRANSIENT_LINES_LIMIT} строк")
+            report.append("")
 
         critical = dedup.extract_relevant_log_line(
             logs, scope=scope, severity="critical", container=container, sibling_logs=siblings
@@ -297,7 +397,13 @@ def main() -> int:
     env = os.environ
     scope = env["SCOPE"]
     run = make_ssh_runner(env["PI_HOST"], env["PI_USER"], env["PI_PASSWORD"], env["PI_SSH_OPTS"])
-    result = check_logs(run, scope=scope, environment=env.get("ENVIRONMENT", ""), compose_dir=env["PI_COMPOSE_DIR"])
+    result = check_logs(
+        run,
+        scope=scope,
+        environment=env.get("ENVIRONMENT", ""),
+        compose_dir=env["PI_COMPOSE_DIR"],
+        deploy_started_at=env.get("DEPLOY_STARTED_AT") or None,
+    )
 
     logs_file = Path(env.get("LOGS_FILE") or f"{scope}_logs.txt")
     text = "\n".join(result["report"])

@@ -1,0 +1,6 @@
+# Файлы из git под томами служб этого стека, которые службы не читают: их правка не повод пересоздавать
+# контейнеры при restart_scope=changed (scripts/deploy/plan_recreate.py). Путь — от этого каталога, fnmatch.
+#
+# Шлюз площадки — отдельный проект compose (compose.site-gateway.yaml, `-p site-gateway`), выкатка его не
+# поднимает; его настройки лежат в config/site_gateway/, а у служб Main том ./config:/config целиком (#6172, №56).
+config/site_gateway/*

@@ -54,6 +54,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence
 
 from rob_box_perception.face_quality import log_samples
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.vision_face_loader import make_face_loader
 from rob_box_perception.vision_hailo_loader import HEFLoader
 from rob_box_perception.vision_hailo_node import VisionHailoNode
@@ -212,13 +213,9 @@ class RecognizingFaceLoader(HEFLoader):
 
     def infer(self, frame_id: str, image: Any) -> List[Dict[str, Any]]:
         detections = self._inner.infer(frame_id=frame_id, image=image)
-        if not detections:
-            # Пустая комната — треки всё равно надо состарить, иначе
-            # ушедший человек останется «живым» и следующая Встреча
-            # не поднимется.
-            self._recognizer.process([], image)
-            return detections
-        return self._recognizer.process(detections, image)
+        # Пустая комната — треки всё равно надо состарить, иначе ушедший человек останется «живым» и следующая
+        # Встреча не поднимется. Узнавание возвращает и готовые маркеры реплик о перемене (#6101) — и в пустом кадре.
+        return self._recognizer.process(list(detections or []), image)
 
     @property
     def recognizer(self) -> Any:
@@ -261,6 +258,15 @@ class VisionFaceNode(VisionHailoNode):
         if self._recognizer is not None:
             self._subscribe_speaker_result()
             self._people_srv = self._serve_people()
+            # Имена знакомых темой: ядро сверяет имена find_person/approach_person до плана (доска 18.12 01:58Z).
+            from rob_box_perception import people_names_topic
+
+            self._people_names = people_names_topic.attach(self, self._face_store.people)
+            # Дела человека от ядра диалога (/perception/face/deed) → файл дел записи → материал клички (отжиг,
+            # слово владельца 18.12.2026: кличка «по смыслу взаимодействия — что говорит, что делает»).
+            from rob_box_perception import face_deeds
+
+            self._deed_sub = face_deeds.attach(self, self._namer.on_deed)
             self._stats_timer = self.create_timer(
                 STATS_LOG_PERIOD_SEC, self._log_stats
             )
@@ -406,6 +412,7 @@ class VisionFaceNode(VisionHailoNode):
         )
         embedder = ArcFaceEmbedder(hef_path=arcface_hef)
         namer = self._build_namer(store, min_face_px)
+        self._namer = namer
 
         recognizer = FaceRecognizer(
             embedder=embedder,
@@ -446,7 +453,7 @@ class VisionFaceNode(VisionHailoNode):
         from rob_box_perception.face_epithet import FaceEpithetNamer
         from rob_box_perception.vision_llm import budget_from_env, describer_from_env
 
-        describer, note = describer_from_env(os.environ)
+        describer, note = describer_from_env(os.environ, on_usage=self.get_logger().info)  # расход каждого вызова
         budget = budget_from_env(os.environ)
         self.get_logger().info(
             f'[лицо] клички: режим={store.epithet_policy}, {note}, '
@@ -681,7 +688,7 @@ def main(args: Optional[List[str]] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

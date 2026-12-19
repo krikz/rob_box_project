@@ -5,6 +5,8 @@
 // (`camera_front`, `camera_oak_color`), два других уже стоят на экране-стене и на потолке, и на боковую панель их
 // кадры не шли (`ingestPanelFrame` отдаёт их экрану, на панели замирал последний кадр глубины).
 //
+// С 17.12.2026 боковой панели нет вовсе (#5785): глубина — слоем поверх экрана-стены.
+//
 // Мостик создаётся только с WebGL, поэтому проводку тест читает из исходников (приём main_link_loss_wiring.test.ts).
 // Правило для сохранённой раскладки — чистая функция, её проверяет panel_layout_store.test.ts.
 
@@ -64,16 +66,21 @@ describe("мостик: у видеопанели нет выбора поток
   it("нажатие лучом на видеопанель панель не выбирает и поток ей не меняет", () => {
     const onSelect = codeOnly(bracedBlock(bridgeSource, /onSelect: \(id\) => \{/));
     expect(onSelect).not.toMatch(/panelMgr\./);
-    // Всё, что обработчик умеет, — известные цели: отмена цели, план этажа, вкладка «✕ К ГОЛОВЕ» экрана задания
-    // личности (#5917), вкладка «ГОЛОВА» (#5895), пульты, меню голосов, «ПОТОКИ».
+    // Всё, что обработчик умеет, — известные цели: отмена цели, план этажа, «РАМКИ» и «ГЛУБИНА» (#6037, #5785), экран
+    // «ЛИЦА» (#6033), комнаты и музыка, вкладки правого крыла, пульты, меню голосов, «ПОТОКИ».
     const handled = [...onSelect.matchAll(/^\s*(?:if \((.+)\) \{|const \w+ = (\w+)\(id\);)$/gm)].map(
       (match) => match[1] ?? match[2]
     );
     expect(handled).toEqual([
+      'id.startsWith("emergency:")',
       'id.startsWith("nav:")',
       "wallPlan.select(id)",
+      "detectionOverlay.select(id)",
+      "depthOverlay.select(id)",
+      "roomDock?.select(id)",
+      "wing.select(id)",
+      "facesPanel.select(id)",
       "taskDraftPanel.select(id)",
-      "mindPanel.select(id)",
       "consoleFolds.handleSelect(id)",
       "parsePipelineTargetId",
       "pipelineTarget !== null",
@@ -102,29 +109,40 @@ describe("мостик: у видеопанели нет выбора поток
   });
 });
 
-describe("мостик: сохранённая раскладка возвращает боковой панели её поток", () => {
-  it("боковая панель одна, её поток — глубина", () => {
-    expect([...SIDE_PANEL_TOPICS]).toEqual(["camera_oak_depth"]);
+describe("мостик: отдельной панели глубины нет — глубина только слоем экрана-стены (#5785)", () => {
+  it("боковых панелей по умолчанию нет (слово владельца 17.12.2026: «отдельную панель глубины можно убрать»)", () => {
+    expect([...SIDE_PANEL_TOPICS]).toEqual([]);
   });
 
-  it("раскладка читается по списку прежних потоков меню, потоки панелей приводятся к боковым", () => {
+  it("раскладка читается по списку прежних потоков, потоки приводятся к боковым — и прежняя панель отбрасывается", () => {
     const restore = codeOnly(bracedBlock(bridgeSource, /function applyStoredLayout\(\): boolean \{/));
     expect(restore).toContain("parseLayout(raw, STORED_PANEL_TOPICS)");
     expect(restore).toContain("restrictPanelTopics(parsed.panels, SIDE_PANEL_TOPICS)");
-    expect(restore).toContain("applyLayout({ ...parsed, panels }, panelMgr);");
+    expect(restore).toContain("if (panels.length === 0) return false;");
   });
 
-  it("в списке прежних потоков — всё, что предлагало меню, и свой поток панели", () => {
-    for (const topic of [MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, "camera_front", "camera_oak_color", ...SIDE_PANEL_TOPICS]) {
+  it("в списке прежних потоков — всё, что предлагало меню, и прежняя глубина", () => {
+    for (const topic of [MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, "camera_front", "camera_oak_color", "camera_oak_depth"]) {
       expect(STORED_PANEL_TOPICS.has(topic)).toBe(true);
     }
   });
 
-  it.each([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, "camera_front", "camera_oak_color"])(
-    "панель, сохранённая с потоком %s, встаёт на своё место с глубиной",
+  it.each([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, "camera_front", "camera_oak_color", "camera_oak_depth"])(
+    "панель, сохранённая в шлеме с потоком %s, больше не встаёт",
     (topic) => {
-      const stored = { id: "p1", topic, angleDeg: 96, heightM: 1.45, widthM: 1.6, heightPanelM: 0.9 };
-      expect(restrictPanelTopics([stored], SIDE_PANEL_TOPICS)).toEqual([{ ...stored, topic: "camera_oak_depth" }]);
+      const stored = { id: "p1", topic, angleDeg: 108, heightM: 1.45, widthM: 1.2, heightPanelM: 0.7 };
+      expect(restrictPanelTopics([stored], SIDE_PANEL_TOPICS)).toEqual([]);
     }
   );
+
+  it("поток глубины остаётся в сцене — строка «ПОТОКИ», подписка слоем, ширина кадра по экрану-стене", () => {
+    const topics = codeOnly(bracedBlock(bridgeSource, /function videoTopics\(\): string\[\] \{/));
+    expect(topics).toContain("new Set<string>([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, DEPTH_OVERLAY_TOPIC])");
+    const panels = codeOnly(bracedBlock(bridgeSource, /function\* streamPanels\(\): Generator<StreamPanelView> \{/));
+    expect(panels).toContain("if (depthOverlay.enabled()) {");
+    expect(panels).toContain(
+      "yield { topic: DEPTH_OVERLAY_TOPIC, widthM: mainScreen.widthM / 2, distanceM: mainScreen.distanceFrom(headPosition) };"
+    );
+    expect(codeOnly(mainSource)).toContain("layerTopics: [DEPTH_OVERLAY_TOPIC],");
+  });
 });

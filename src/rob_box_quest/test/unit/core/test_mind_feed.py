@@ -70,6 +70,33 @@ def test_action_passes_tool_name_and_codes_only() -> None:
     assert "отброшено" in note
 
 
+def test_person_tool_label_passes_other_tools_label_does_not() -> None:
+    # Стенд 18.12.2026: «доложи Петру Сергеевичу…» → один find_person без вереницы; мостик знал тул, но не человека.
+    event, note = _parse(
+        kind="action",
+        data={"tool": "find_person", "status": "start", "cls": "action.motion", "label": "  Пётр   Сергеевич "},
+    )
+    assert note is None
+    assert event["data"] == {"tool": "find_person", "status": "start", "cls": "action.motion", "label": "Пётр Сергеевич"}
+    for tool in sorted(mf.PERSON_TOOLS):
+        event, _ = _parse(kind="action", data={"tool": tool, "status": "start", "label": "Маша"})
+        assert event["data"]["label"] == "Маша", tool
+    # У прочих тулов подпись — их параметр: не идёт и мусором не считается (замечания нет).
+    event, note = _parse(kind="action", data={"tool": "navigate_to_waypoint", "status": "start", "label": "деканат"})
+    assert note is None
+    assert event["data"] == {"tool": "navigate_to_waypoint", "status": "start"}
+    event, note = _parse(kind="action", data={"tool": "say", "status": "start", "label": "key=sk-123\nсекрет"})
+    assert note is None
+    assert "label" not in event["data"]
+
+
+def test_person_tool_bad_label_is_dropped_whole() -> None:
+    for bad in ("строка\nвторая", "я" * (mf.MAX_LABEL + 1), 7):
+        event, note = _parse(kind="action", data={"tool": "find_person", "status": "start", "label": bad})
+        assert event["data"] == {"tool": "find_person", "status": "start"}, bad
+        assert "отброшено" in note
+
+
 def test_command_tools_are_names_without_params() -> None:
     event, note = _parse(
         kind="command",
@@ -128,6 +155,50 @@ def test_chain_plan_step_end() -> None:
     assert end["data"] == {"phase": "end", "statuses": ["done", "timeout"], "stopped": False, "timed_out": False}
     bad, note = _parse(kind="chain", data={"phase": "step", "place": "строка\nвторая"})
     assert bad["data"] == {"phase": "step"}
+    assert "отброшено" in note
+
+
+def test_chain_route_goal_and_handover() -> None:
+    """Цель маршрута (#6270, ядро 0.7.163–0.7.165): ``goal`` объектом своих полей у плана, счёта и итога, ``handed``
+    у итога вереницы, что отдала цель ходу «куда ещё»; статусы шага ``goal_met``/``goal_more`` — коды."""
+    goal = {"kind": "sell", "target": 3, "item": "газета"}
+    plan, note = _parse(
+        kind="chain", data={"phase": "plan", "task": "route", "steps": ["столовая", "холл"], "goal": goal}
+    )
+    assert note is None
+    assert plan["data"]["goal"] == goal
+    count, note = _parse(kind="chain", data={"phase": "goal", "goal": {**goal, "done": 2, "secret": "x"}})
+    assert note is None
+    assert count["data"] == {"phase": "goal", "goal": {**goal, "done": 2}}, "лишние поля цели не идут"
+    met, note = _parse(kind="chain", data={"phase": "step", "n": 2, "place": "холл", "status": "goal_met"})
+    assert note is None and met["data"]["status"] == "goal_met"
+    end, note = _parse(
+        kind="chain",
+        data={"phase": "end", "statuses": ["done"], "stopped": False, "timed_out": False, "handed": True,
+              "goal": {**goal, "done": 1, "item": None}},
+    )
+    assert note is None
+    assert end["data"]["handed"] is True
+    assert end["data"]["goal"] == {"kind": "sell", "target": 3, "done": 1}, "пустой предмет — просто без поля"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "продай три",
+        {"target": 3},
+        {"kind": "sell"},
+        {"kind": "sell", "target": 0},
+        {"kind": "sell", "target": True},
+        {"kind": "Продажа", "target": 3},
+        {"kind": "sell", "target": 3, "done": -1},
+        {"kind": "sell", "target": 3, "item": "строка\nвторая"},
+        {"kind": "sell", "target": 3, "item": "г" * 61},
+    ],
+)
+def test_broken_goal_is_dropped_whole(bad) -> None:
+    event, note = _parse(kind="chain", data={"phase": "goal", "goal": bad})
+    assert event["data"] == {"phase": "goal"}
     assert "отброшено" in note
 
 
@@ -300,6 +371,53 @@ def test_contract_with_robot_feed() -> None:
             "personality",
             "Объехал.",
             {"phase": "end", "statuses": ["done", "done"], "stopped": False, "timed_out": False},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "Пошёл продавать газеты.",
+            {
+                "phase": "plan",
+                "task": "route",
+                "steps": ["столовая", "холл"],
+                "goal": {"kind": "sell", "target": 3, "item": "газета"},
+            },
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {"phase": "goal", "goal": {"kind": "sell", "target": 3, "item": "газета", "done": 1}},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {"phase": "step", "n": 2, "tool": "navigate_to_waypoint", "place": "холл", "status": "goal_more"},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {
+                "phase": "end",
+                "statuses": ["done"],
+                "stopped": False,
+                "timed_out": False,
+                "handed": True,
+                "goal": {"kind": "sell", "target": 3, "item": "газета", "done": 1},
+            },
+        ),
+        (
+            "user",
+            "g1",
+            "personality",
+            "[цель маршрута не выполнена: продать 3 (газета), сделано 1. Уже был: столовая.]",
+            {"source": "goal"},
         ),
         ("heard", "", "personality", "чай будешь?", {"reason": "no_wake"}),
     ]

@@ -261,7 +261,7 @@ def test_service_image_is_pinned_in_the_branch_the_deploy_reads(sandbox: Sandbox
     ]
     after = sandbox.remote_file("docker/sound/.image-versions.dev")
     assert _field(after, "TELEGRAM_BOT_TAG") == f"dev-{sha7}"
-    for neighbour in ("VOICE_ASSISTANT_TAG", "SUPERVISOR_TAG", "QUEST_TAG", "PERCEPTION_TAG"):
+    for neighbour in ("VOICE_ASSISTANT_TAG", "SUPERVISOR_TAG", "PERCEPTION_TAG"):
         assert _field(after, neighbour) == _field(before, neighbour), neighbour
     assert sandbox.remote_subjects()[0] == f"ci: telegram-bot SHA tag → dev-{sha7} [skip ci]"
 
@@ -271,8 +271,7 @@ def test_service_image_is_pinned_in_the_branch_the_deploy_reads(sandbox: Sandbox
     ("pi_type", "image_name", "field"),
     [
         ("sound", "voice-assistant", "VOICE_ASSISTANT_TAG"),
-        ("sound", "quest", "QUEST_TAG"),  # в прежней ручной таблице шага его не было
-        ("vision", "vision-hailo", "VISION_HAILO_TAG"),  # и его тоже
+        ("vision", "vision-hailo", "VISION_HAILO_TAG"),  # в прежней ручной таблице шага его не было
         ("main", "rtabmap", "RTABMAP_TAG"),
     ],
 )

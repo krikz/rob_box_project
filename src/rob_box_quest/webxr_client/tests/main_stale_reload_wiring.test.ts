@@ -79,6 +79,20 @@ describe("main.ts: какие признаки видит правило", () =>
     ]);
   });
 
+  it("связь отпущена в ожидании (#6221) — сверка без WELCOME: страница спрашивает свой адрес сама", () => {
+    const lines = codeLines(consider);
+
+    expect(lines.slice(0, 4)).toEqual([
+      "if (conn?.isParked()) {",
+      "void staleReloader.considerParked(parkedSignals, Date.now());",
+      "return;",
+      "}"
+    ]);
+    expect(source).toContain(
+      "const parkedSignals = (): ParkedSignals => ({ standby: subs.isStandby(), armed, pageBuild });"
+    );
+  });
+
   it("сборку консоли запоминает каждый WELCOME", () => {
     const onWelcome = codeLines(bracedBlock(source, /onWelcome: \([^)]*consoleBuild\) => \{/));
 
@@ -88,6 +102,15 @@ describe("main.ts: какие признаки видит правило", () =>
   it("сверка идёт по тику, после сверки присутствия: вход в ожидание она видит той же секундой", () => {
     const ticker = codeLines(bracedBlock(source, /const subsTicker = setInterval\(\(\) => \{/));
 
-    expect(ticker).toEqual(["subs.tick(Date.now());", "syncPresence();", "considerReload();"]);
+    // Последним — такт карточки «кто перед роботом» (#5767): к сверке сборки не относится. Между присутствием и
+    // сверкой — отпустить связь в ожидании (#6221): её сверка видит той же секундой.
+    expect(ticker).toEqual([
+      "subs.tick(Date.now());",
+      "syncPresence();",
+      "syncParking();",
+      "considerReload();",
+      "frontPerson.setAddressee(bridge.mind.addressee(), Date.now());",
+      "frontPerson.tick(Date.now());"
+    ]);
   });
 });
