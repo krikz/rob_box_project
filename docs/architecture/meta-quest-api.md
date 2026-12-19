@@ -821,6 +821,8 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 // Тул встречи с человеком (find_person, approach_person, follow_person) несёт ещё label — имя, к кому он (до 60 знаков,
 // как подпись шага вереницы): по нему карточка «ПЕРЕД РОБОТОМ» знает адресата и без вереницы (#5767). У прочих тулов
 // label узел не пересылает. Так же label у этих тулов в acting доски задач (mind_tasks, тема /dialog/tasks).
+// Итог разворота к людям (face_group, ядро 0.7.183, #6348) несёт group { seen, expected } — сколько людей в группе
+// гостей и сколько ждали (expected: null — не ждали): «поворот к людям — 1 из 2». Целые, иначе узел отбрасывает поле.
 { "type": "mind_event", "seq": 18, "agent": "personality", "turn": "0dbcced1193e", "kind": "action", "text": "",
   "t": 1797595184.2, "data": { "tool": "find_person", "status": "start", "cls": "action.motion",
   "label": "Пётр Сергеевич" }, "ts_ms": 1234567890 }
