@@ -35,20 +35,6 @@ SOURCES = sorted(
 WARN_CALL = re.compile(r"get_logger\(\)\s*\.warn\s*\(")
 # log = node.get_logger()  /  self._log = self.get_logger()  /  logger: RcutilsLogger = self.get_logger()
 ASSIGNED = re.compile(r"(?P<name>(?:self\.)?[A-Za-z_]\w*)\s*(?::\s*[\w.\[\]]+\s*)?=\s*[\w.()\[\]]*get_logger\(\)\s*$")
-# Голос, арбитр и llm_adapter правит их хозяин одним PR после выкатки №103 (доска KEK, 19.12.2026 18:49Z).
-# Пока файл в списке — страж его пропускает. Поправили файл — уберите его отсюда.
-PENDING = {
-    "src/rob_box_mcp_tools/rob_box_mcp_tools/llm_adapter.py",
-    "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py",
-    "src/rob_box_voice/rob_box_voice/audio_node.py",
-    "src/rob_box_voice/rob_box_voice/command_node.py",
-    "src/rob_box_voice/rob_box_voice/core/minimax_warmup.py",
-    "src/rob_box_voice/rob_box_voice/core/provider_recovery.py",
-    "src/rob_box_voice/rob_box_voice/core/sound_requests.py",
-    "src/rob_box_voice/rob_box_voice/sound_node.py",
-    "src/rob_box_voice/rob_box_voice/stt_node.py",
-    "src/rob_box_voice/rob_box_voice/tts_node.py",
-}
 
 
 def _offenders(text: str) -> list[int]:
@@ -93,8 +79,6 @@ def test_no_rclpy_logger_warn():
     found = []
     for path in SOURCES:
         relative = path.relative_to(ROOT).as_posix()
-        if relative in PENDING:
-            continue
         found += [f"{relative}:{number}" for number in _offenders(path.read_text(encoding="utf-8", errors="replace"))]
     assert found == [], (
         "у логгера rclpy вызван .warn(...) — в rclpy Lyrical его нет, узел упадёт AttributeError; "
@@ -105,9 +89,3 @@ def test_no_rclpy_logger_warn():
 def test_submodules_are_known():
     """Пропуск сабмодулей — по .gitmodules, а не по зашитым именам."""
     assert "src/ros2leds/" in SUBMODULES
-
-
-def test_pending_files_still_exist():
-    """Список отложенных не должен прятать опечатки и удалённые файлы."""
-    missing = sorted(relative for relative in PENDING if not (ROOT / relative).exists())
-    assert missing == [], missing
