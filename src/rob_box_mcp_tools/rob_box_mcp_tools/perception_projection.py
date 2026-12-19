@@ -60,7 +60,6 @@ PROJECTED_FIELDS: Tuple[str, ...] = (
     'stamp',
     'is_moving',
     'battery_voltage',
-    'temperature',
     'apriltag_ids',
     'system_health_status',
     'health_issues',
@@ -70,7 +69,6 @@ PROJECTED_FIELDS: Tuple[str, ...] = (
     'failed_nodes',
     'missing_nodes',
     'mapping_mode',
-    'memory_summary',
     # --- зрительные события, issue #2532 (снято после PR #2583) ---------
     # См. комментарий у EXCLUDED_FIELDS ниже про то, ПОЧЕМУ это теперь
     # безопасно и ГДЕ живёт сама фильтрация (не здесь).
@@ -102,6 +100,16 @@ EXCLUDED_FIELDS: Dict[str, str] = {
     'robot_thought_summaries': 'мёртвое поле: ни один продюсер его не заполняет',
     'vision_summaries': 'мёртвое поле; ADR-0089 резервирует его под Phase 3 scene-graph',
     'system_summaries': 'мёртвое поле: ни один продюсер его не заполняет',
+    'temperature': (
+        'всегда 0.0 (issue #6298): единственный источник - /device/snapshot, подписка агрегатора закомментирована, '
+        'издателя нет; «нет данных» - не «ноль градусов». Вернуть, когда агрегатор будет брать температуру из '
+        '/sensors/data платы датчиков (#5611)'
+    ),
+    'memory_summary': (
+        'неадресованные реплики (issue #6298): агрегатор кладёт в память каждую реплику /voice/stt/utterance без '
+        'адресации - в том числе сообщения владельца агентам «Клод …» и речь без вейка - и отдаёт последние пять без '
+        'отсечки по времени; историю разговора в v2 ведёт сессия диалога (ADR-0150 §7)'
+    ),
 }
 
 # ---------------------------------------------------------------------------
@@ -494,7 +502,6 @@ def project_perception_event(msg: Any) -> Dict[str, Any]:
         'is_moving': bool(msg.is_moving),
         'battery_voltage': battery_voltage,
         'battery_percent': voltage_to_percent(battery_voltage),
-        'temperature': float(msg.temperature),
         'apriltag_ids': apriltag_ids,
         'system_health_status': msg.system_health_status,
         'health_issues': list(msg.health_issues),
@@ -504,7 +511,6 @@ def project_perception_event(msg: Any) -> Dict[str, Any]:
         'failed_nodes': list(msg.failed_nodes),
         'missing_nodes': list(msg.missing_nodes),
         'mapping_mode': msg.mapping_mode,
-        'memory_summary': msg.memory_summary,
         'vision_event_count': len(vision_events),
         'vision_events': vision_events,
     }
