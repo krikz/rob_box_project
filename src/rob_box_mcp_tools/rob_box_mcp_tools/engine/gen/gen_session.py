@@ -1144,9 +1144,17 @@ class SetRoutes:
         return list(out.items())
 
     def synth_style(self) -> Optional[str]:
-        """Стиль синтеза-запаса: первый стиль сета, который синтез играет; нет — ``None``."""
-        from rob_box_music.source import synth_fit, synth_style
+        """Стиль синтеза-запаса: путь трека уже выбрал синтез (``Route.style``) — его стиль; иначе первый стиль сета,
+        который синтез играет; нет — ``None``.
 
+        Названный синт («на синтезаторе») играет любой жанр ближайшим стилем (``source.synth_key``, вилка Шифу 27.10):
+        у «лоуфай сета на синтезаторе» все треки — ``synth:synthwave``. Запас смотрел только годность жанра лоуфай,
+        стиля не находил, и сет отказывал ``music_source`` (#3546, живой сеанс 11.12)."""
+        from rob_box_music.source import SYNTH, synth_fit, synth_style
+
+        routed = next((r.style for r in self.routes if r.kind == SYNTH and r.style in kn.STYLES), None)
+        if routed is not None:
+            return routed
         return next((synth_style(g) for g in dict.fromkeys(self.genres) if synth_fit(g) >= kn.SYNTH_FIT_MIN), None)
 
 
