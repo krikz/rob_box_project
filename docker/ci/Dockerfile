@@ -71,7 +71,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         lcov \
         libasio-dev \
         libtinyxml2-dev \
-        python3-pip && \
+        python3-pip \
+        python3-venv && \
     rosdep init && rosdep update && \
     rm -rf /var/lib/apt/lists/*
 
@@ -112,27 +113,34 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 # rob_box_music / rob_box_voice / rob_box_animations.  Версия >=3.6, верхней
 # границы нет: pip берёт свежую, совместимую с pytest>=8 из строки выше.
 # Доустановку на прогоне сняли в #3929, поэтому плагин обязан жить в образе.
-# Lyrical (#6302): pip в Resolute — пакет Debian без RECORD, `pip install --upgrade pip` падает
-# «uninstall-no-record-file» (B: Build CI Image 50504441276). Обновлять его не нужно: 25.1.1.
-RUN python3 -m pip install --break-system-packages --no-cache-dir \
+# Lyrical (#6302): модули Python в Resolute ставит Debian без RECORD, и pip не может их заменить —
+# «uninstall-no-record-file» на pip (B: Build CI Image 50504441276) и на typing_extensions (50508791018).
+# Поэтому пакеты pip — в окружении поверх системного Python (--system-site-packages): ROS, numpy, colcon и
+# прочие модули Debian видны, pip ничего системного не удаляет. python3/pip в PATH — из окружения, им идут
+# тесты и scripts/testing/install_dialog_core.sh. Проверено в образе Lyrical: numpy 2.3.5 системный, cv2 4.10.0.
+ENV VIRTUAL_ENV=/opt/ci-venv
+RUN python3 -m venv --system-site-packages "$VIRTUAL_ENV" && \
+    "$VIRTUAL_ENV/bin/python" -m pip install --no-cache-dir \
         'pytest>=8' 'pytest-xdist>=3.6' pytest-asyncio pytest-cov pytest-mock \
         openai httpx requests pyyaml \
         msgpack aiohttp pytz \
         'python-telegram-bot[job-queue]==21.*' \
         'opencv-python-headless==4.10.0.84'
+ENV PATH=/opt/ci-venv/bin:$PATH
 
 # ── Verify ─────────────────────────────────────────────────────────────
 # `source setup.bash` под SHELL -u и `ros2 --version` оба падают —
 # версию берём у dpkg, и отсутствие ros2cli роняет сборку, а не печать.
 # Зависимости тестов (#3923): отсутствие любой роняет сборку, а numpy обязан
 # остаться системным (Resolute: python3-numpy 2.x, против него собраны пакеты ROS) —
-# opencv 4.10 не должен был поставить свой в /usr/local (#6302).
+# opencv 4.10 не должен был поставить свой в окружение pip (#6302); python3 — из окружения.
 # pytest-xdist (#3935): `import xdist` падает — сборка падает, а не «параллель
 # молча не заработала» на прогоне тестов.
 # ROS-окружение подключаем с `set +u` только на source (setup.bash читает
 # $AMENT_TRACE_SETUP_FILES без дефолта), затем -u возвращаем.
 # hadolint ignore=SC1091
-RUN python3 -c "import pytest; assert pytest.__version__ >= '8', f'pytest={pytest.__version__}'" && \
+RUN python3 -c "import sys; assert sys.prefix == '/opt/ci-venv', sys.prefix" && \
+    python3 -c "import pytest; assert pytest.__version__ >= '8', f'pytest={pytest.__version__}'" && \
     python3 -c "import cv2, msgpack, aiohttp, telegram, pytz, numpy; assert numpy.__file__.startswith('/usr/lib/python3/dist-packages/'), f'numpy={numpy.__version__} {numpy.__file__}'" && \
     python3 -c "import pytest, xdist; print(pytest.__version__, xdist.__version__)" && \
     ros2cli="$(dpkg-query -W -f='${Version}' ros-lyrical-ros2cli)" && \
