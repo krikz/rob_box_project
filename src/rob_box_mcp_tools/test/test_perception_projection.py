@@ -159,8 +159,23 @@ def test_field_counts_are_pinned():
         f'PerceptionEvent.msg должен содержать 27 полей, сейчас {len(msg_fields)}. '
         f'Если IDL расширили — обнови PROJECTED_FIELDS/EXCLUDED_FIELDS и это число.'
     )
-    assert len(PROJECTED_FIELDS) == 16, f'PROJECTED_FIELDS: {len(PROJECTED_FIELDS)}'
-    assert len(EXCLUDED_FIELDS) == 11, f'EXCLUDED_FIELDS: {len(EXCLUDED_FIELDS)}'
+    assert len(PROJECTED_FIELDS) == 14, f'PROJECTED_FIELDS: {len(PROJECTED_FIELDS)}'
+    assert len(EXCLUDED_FIELDS) == 13, f'EXCLUDED_FIELDS: {len(EXCLUDED_FIELDS)}'
+
+
+def test_6298_unaddressed_memory_and_dead_temperature_do_not_reach_personality():
+    """#6298: сводка памяти агрегатора и мёртвая температура Личности не видны.
+
+    19.12.2026 на роботе ``memory_summary`` нёс сообщения владельца агентам в Telegram («Клод …», робот их не
+    обрабатывает) пятиминутной давности, а ``temperature`` - вечные 0.0 (источника нет).
+    """
+    ctx = project_perception_event(
+        _FakePerceptionEvent(memory_summary='❗ [317s] user_speech: Клод Зуб, закрывай карточку', temperature=0.0)
+    )
+    assert 'memory_summary' not in ctx
+    assert 'temperature' not in ctx
+    assert 'Клод' not in json.dumps(ctx, ensure_ascii=False)
+    assert {'memory_summary', 'temperature'} <= set(EXCLUDED_FIELDS)
 
 
 # ---------- 2/3. регрессии на два живых бага -------------------------------
