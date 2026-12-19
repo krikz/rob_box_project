@@ -174,6 +174,58 @@ def test_whitelist_equals_what_the_console_node_uses() -> None:
     )
 
 
+# Типы сообщений с полем uint8[]: rmw_zenoh Lyrical шлёт их по ключу с участком буфера (проба 19.12.2026 в образе
+# консоли: у издателей и подписчиков этих типов роутер видит второй ключ …/_buf_cpu; у Odometry, LaserScan, String,
+# OccupancyGrid, сообщений диалога, служб и действия Nav2 его нет).
+BYTE_BUFFER_TYPES = {"AudioData", "CompressedImage", "Image", "PointCloud2", "UInt8MultiArray"}
+
+
+def _byte_buffer_topics() -> set[str]:
+    """Темы узла консоли, у которых тип сообщения несёт байтовый буфер, — имена как в коде."""
+    found: set[str] = set()
+    for tree in _trees().values():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr not in ("create_publisher", "create_subscription") or len(node.args) < 2:
+                continue
+            type_name = ast.unparse(node.args[0]).rsplit(".", 1)[-1]
+            if type_name in BYTE_BUFFER_TYPES:
+                found.add(_name_in_code(node.args[1]))
+    return found
+
+
+def test_byte_buffer_topics_equal_the_console_node_types() -> None:
+    """Забытая тема со звуком или кадром на Humble работает, а на Lyrical шлюз её молча не пропускает (#6302)."""
+    whitelist = gateway.load_whitelist(WHITELIST)
+    in_code = _resolved(_byte_buffer_topics(), whitelist["code_names"])
+    assert in_code, "разбор узла не нашёл ни одной темы со звуком или кадром — тест читает не тот код?"
+    listed = set(whitelist["byte_buffers"])
+    assert listed == in_code, (
+        f"byte_buffers в {WHITELIST.relative_to(REPO).as_posix()} разошёлся с узлом консоли: "
+        f"в узле есть, в списке нет: {sorted(in_code - listed)}; в списке есть, в узле нет: {sorted(listed - in_code)}. "
+        f"Поправь список и собери конфиг: {WRITE_COMMAND}"
+    )
+
+
+def test_byte_buffer_topics_get_both_keys_in_their_direction() -> None:
+    whitelist = gateway.load_whitelist(WHITELIST)
+    domain = whitelist["domain_id"]
+    rules = {rule["id"]: rule["keys"] for rule in gateway.site_rules(whitelist)}
+    for name in whitelist["byte_buffers"]:
+        rule_id = "site-sends" if name in whitelist["to_robot"] else "site-receives"
+        other = "site-receives" if rule_id == "site-sends" else "site-sends"
+        topic, buffer = gateway.topic_key(domain, name), gateway.buffer_key(domain, name)
+        assert buffer == topic + BUFFER
+        position = rules[rule_id].index(topic)
+        assert rules[rule_id][position + 1] == buffer, f"{name}: ключ буфера стоит сразу за ключом темы"
+        assert buffer not in rules[other], f"{name}: ключ буфера попал в обратное направление"
+    plain = sorted(set(whitelist["to_robot"] + whitelist["from_robot"]) - set(whitelist["byte_buffers"]))
+    every_key = [key for keys in rules.values() for key in keys]
+    for name in plain:
+        assert gateway.buffer_key(domain, name) not in every_key, f"{name}: темы без буфера второй ключ не получают"
+
+
 def _string_constants(package: Path) -> dict[str, set[str]]:
     constants: dict[str, set[str]] = {}
     for path in sorted(package.rglob("*.py")):
@@ -288,6 +340,10 @@ def _wire(name: str, kind: str = "std_msgs::msg::dds_::String_") -> str:
 
 
 HISTORY = "/@adv/pub/0123456789abcdef0123456789abcdef/12/_"
+# Участок ключа сообщения с байтовым буфером (rmw_zenoh Lyrical) и типы, у которых он есть.
+BUFFER = "/" + gateway.BUFFER_CHUNK
+IMAGE_TYPE = "sensor_msgs::msg::dds_::CompressedImage_"
+AUDIO_TYPE = "audio_common_msgs::msg::dds_::AudioData_"
 
 # Вид сообщения, направление на линке к площадке (ingress — от площадки), ключ, проходит ли.
 POLICY = [
@@ -326,6 +382,17 @@ POLICY = [
     ("reply", "egress", _wire("/navigate_to_pose/_action/get_result", "x::action::dds_::N_GetResult_"), True),
     ("put", "egress", _wire("/navigate_to_pose/_action/feedback", "x::action::dds_::N_FeedbackMessage_"), True),
     ("query", "ingress", _wire("/follow_path/_action/send_goal", "x::action::dds_::F_SendGoal_"), False),
+    # Байтовые буферы на Lyrical (#6302): кадр и звук идут по ключу с участком _buf_cpu после хеша типа.
+    ("put", "egress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + BUFFER, True),
+    ("put", "ingress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + BUFFER, False),
+    ("put", "egress", _wire("/avatar/tts/audio", AUDIO_TYPE) + BUFFER, True),
+    ("put", "ingress", _wire("/avatar/voice_in", AUDIO_TYPE) + BUFFER, True),
+    ("put", "egress", _wire("/avatar/voice_in", AUDIO_TYPE) + BUFFER, False),
+    # Тема без буфера второго ключа не получает; чужая тема и другой вид буфера не проходят.
+    ("put", "egress", _wire("/odom") + BUFFER, False),
+    ("put", "egress", _wire("/tf") + BUFFER, False),
+    ("put", "egress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + "/_buf_gpu", False),
+    ("put", "egress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + BUFFER + "/extra", False),
     # Граф ROS виден целиком; объявления подписчиков проходят.
     ("liveliness_token", "egress", "robots/RBXU100001/@ros2_lv/0/aa/1/2/MP/%/%/node/%odom/t/h/q", True),
     ("declare_subscriber", "ingress", _wire("/odom"), True),
@@ -347,7 +414,12 @@ def test_data_rules_of_the_site_link_name_exact_keys() -> None:
         for key in rule["keys"]:
             assert key.startswith(prefix), f"{rule['id']}: {key}"
             tail = key[len(prefix) :]
-            exact = tail.endswith("/*/*") or tail.endswith("/_action/**") or tail.endswith("/*/*/@adv/**")
+            exact = (
+                tail.endswith("/*/*")
+                or tail.endswith("/*/*" + BUFFER)
+                or tail.endswith("/_action/**")
+                or tail.endswith("/*/*/@adv/**")
+            )
             assert exact and "**" not in tail.rsplit("/", 1)[0].replace("/@adv", ""), f"{rule['id']}: {key}"
 
 
@@ -439,7 +511,8 @@ def test_voice_for_the_headset_has_its_own_delivery_classes() -> None:
     for rule_id, topics in VOICE_CLASSES.items():
         for topic in topics:
             assert topic in whitelist["from_robot"], f"{topic} нет в from_robot белого списка: правило {rule_id} пустое"
-        assert rules[rule_id]["keys"] == [gateway.topic_key(domain, topic) for topic in topics], rule_id
+        # Тема с байтовым буфером (звук) стоит в правиле обоими ключами: иначе на Lyrical она осталась бы в общем классе.
+        assert rules[rule_id]["keys"] == [key for topic in topics for key in gateway.topic_keys(whitelist, topic)], rule_id
     rank = {rule_id: ZENOH_PRIORITIES.index(rules[rule_id]["overwrite"]["priority"]) for rule_id in VOICE_CLASSES}
     # Меньше номер — старше класс. Запрос и описание раньше звука, событие «договорил» — позже, всё раньше общего потока.
     assert rank["site-voice-head"] < rank["site-voice-audio"] < rank["site-voice-tail"] < ZENOH_PRIORITIES.index(
@@ -542,7 +615,9 @@ def test_only_the_ceiling_camera_is_downsampled_and_only_towards_the_site() -> N
         assert fragment in item["text"], fragment
     whitelist = gateway.load_whitelist()
     assert CEILING_TOPIC in whitelist["from_robot"], f"{CEILING_TOPIC} нет в from_robot белого списка: правило пустое"
-    assert [key for key, _ in item["rules"]] == [gateway.topic_key(whitelist["domain_id"], CEILING_TOPIC)]
+    # Кадр — сообщение с байтовым буфером: правил два, на ключ темы (Humble) и на ключ буфера (Lyrical).
+    assert CEILING_TOPIC in whitelist["byte_buffers"]
+    assert [key for key, _ in item["rules"]] == gateway.topic_keys(whitelist, CEILING_TOPIC)
 
 
 def test_downsampling_threshold_sits_between_camera_frames() -> None:
@@ -550,7 +625,9 @@ def test_downsampling_threshold_sits_between_camera_frames() -> None:
     периода камеры даёт рывки: на стенде freq 5.0 при 15 кадрах/с пропускал то третий кадр, то четвёртый."""
     parameters = yaml.safe_load(CEILING_CAMERA_PARAMS.read_text(encoding="utf-8"))["/**"]["ros__parameters"]
     framerate = float(parameters["framerate"])
-    ((_, freq),) = _downsampling_items()["site-ceiling-camera"]["rules"]
+    thresholds = {freq for _, freq in _downsampling_items()["site-ceiling-camera"]["rules"]}
+    assert len(thresholds) == 1, f"у ключа темы и ключа буфера один порог: {sorted(thresholds)}"
+    (freq,) = thresholds
     periods = framerate / freq  # порог в периодах кадра камеры
     step = int(periods) + 1  # какой по счёту кадр после пропущенного проходит
     assert 0.25 <= periods % 1 <= 0.75, (
@@ -571,6 +648,10 @@ def test_downsampling_threshold_sits_between_camera_frames() -> None:
         ({"actions": ["/navigate_to_pose/"]}, "не полное имя ROS"),
         ({"code_names": {"X": "/нет_в_списке"}}, "нет ни в одном разделе"),
         ({"version": 2}, "version: 1"),
+        ({"byte_buffers": ["/нет_в_списке"]}, "byte_buffers"),
+        ({"byte_buffers": ["/voice/tts/voices"]}, "нужна тема из разделов to_robot, from_robot"),
+        ({"byte_buffers": ["/avatar/voice_in", "/avatar/voice_in"]}, "назван дважды"),
+        ({"byte_buffers": "/avatar/voice_in"}, "список имён тем"),
     ],
 )
 def test_whitelist_mistakes_are_refused(tmp_path: Path, patch: dict, reason: str) -> None:

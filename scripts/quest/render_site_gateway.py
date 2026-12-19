@@ -11,6 +11,11 @@
 Ключ темы ROS на проводе zenoh: robots/<ROBOT_ID>/<домен>/<тема>/<тип>/<хеш>. Правило для темы /a/b —
 robots/*/<домен>/a/b/*/*: ровно тема, без вложенных тем. Знаки * и ** не покрывают участки ключа, которые
 начинаются с «@» (@ros2_lv — граф ROS, @adv — история и добор темы): такие ключи правила называют явно.
+
+Байтовые буферы (#6302). На Lyrical rmw_zenoh шлёт сообщения с полем uint8[] (звук AudioData, сжатый кадр
+CompressedImage) не по ключу темы, а по ключу с участком буфера после хеша: …/<тип>/<хеш>/_buf_cpu. Правило …/*/*
+такой ключ не покрывает — на один участок длиннее. Темы раздела byte_buffers белого списка получают в правилах оба
+ключа. На Humble второго ключа нет, и лишнее правило ничего не пропускает.
 """
 
 from __future__ import annotations
@@ -33,6 +38,11 @@ HEADER = (
 )
 
 TOPIC_CLASSES = ("to_robot", "from_robot", "from_robot_latched", "from_robot_latched_no_history")
+# Участок ключа после хеша типа, которым rmw_zenoh Lyrical отмечает сообщение с байтовым буфером в памяти процессора.
+# Другие буферы (память ускорителя) шлюз не пропускает: их правило не называет.
+BUFFER_CHUNK = "_buf_cpu"
+# Разделы, темам которых ключ буфера разрешён: темы без истории.
+BUFFER_CLASSES = ("to_robot", "from_robot")
 CALL_CLASSES = ("services", "actions")
 ALL_MESSAGES = (
     "put", "delete", "declare_subscriber", "query", "declare_queryable", "reply",
@@ -61,6 +71,17 @@ def load_whitelist(path: Path = WHITELIST) -> dict:
             if name in seen:
                 raise WhitelistError(f"{path}: {name} назван дважды: {seen[name]} и {section}")
             seen[name] = section
+    buffers = data.setdefault("byte_buffers", [])
+    if not isinstance(buffers, list):
+        raise WhitelistError(f"{path}: byte_buffers — список имён тем (пустой список допустим)")
+    for name in buffers:
+        if seen.get(name) not in BUFFER_CLASSES:
+            raise WhitelistError(
+                f"{path}: byte_buffers: {name!r} — нужна тема из разделов {', '.join(BUFFER_CLASSES)}: "
+                "ключ истории «защёлкнутой» темы с байтовым буфером на Lyrical не проверен"
+            )
+        if buffers.count(name) > 1:
+            raise WhitelistError(f"{path}: byte_buffers: {name} назван дважды")
     code_names = data.get("code_names", {})
     if not isinstance(code_names, dict):
         raise WhitelistError(f"{path}: code_names — словарь «выражение в коде: имя ROS»")
@@ -82,6 +103,20 @@ def topic_key(domain_id: int, name: str) -> str:
     return f"robots/*/{domain_id}/{name.lstrip('/')}/*/*"
 
 
+def buffer_key(domain_id: int, name: str) -> str:
+    """Ключ той же темы для сообщений с байтовым буфером (Lyrical): имя, тип, хеш, участок буфера."""
+    return f"{topic_key(domain_id, name)}/{BUFFER_CHUNK}"
+
+
+def topic_keys(whitelist: dict, name: str) -> list[str]:
+    """Все ключи данных темы: ключ темы и, для темы с байтовым буфером, ключ буфера следом."""
+    domain = whitelist["domain_id"]
+    keys = [topic_key(domain, name)]
+    if name in whitelist.get("byte_buffers", ()):
+        keys.append(buffer_key(domain, name))
+    return keys
+
+
 def action_key(domain_id: int, name: str) -> str:
     """Ключи действия: сервисы send_goal, cancel_goal, get_result и темы feedback, status."""
     return f"robots/*/{domain_id}/{name.lstrip('/')}/_action/**"
@@ -95,7 +130,9 @@ def history_key(domain_id: int, name: str) -> str:
 def site_rules(whitelist: dict) -> list[dict]:
     """Правила линка к площадке. Правило с пустым списком ключей не создаётся."""
     domain = whitelist["domain_id"]
-    topics = {section: [topic_key(domain, name) for name in whitelist[section]] for section in TOPIC_CLASSES}
+    topics = {
+        section: [key for name in whitelist[section] for key in topic_keys(whitelist, name)] for section in TOPIC_CLASSES
+    }
     services = [topic_key(domain, name) for name in whitelist["services"]]
     actions = [action_key(domain, name) for name in whitelist["actions"]]
     history = [history_key(domain, name) for name in whitelist["from_robot_latched"]]
