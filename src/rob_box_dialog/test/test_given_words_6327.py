@@ -45,6 +45,12 @@ def test_written_lines_stay_lines():
     assert given_lines(text) == tuple(f"строка номер {n} про зиму и снег" for n in range(1, 7))
 
 
+def test_quoted_words_are_the_words_inside_the_quotes():
+    """Текст из чата: слова в кавычках, после них - просьба, а не строка песни."""
+    text = "спой песню со словами «" + " ".join(f"{line}" for line in LINES) + "», пожалуйста"
+    assert given_lines(text) == LINES
+
+
 @pytest.mark.parametrize("text", [
     "спой песню со словами про зиму",
     "Робот, спой песню с этими словами: зима, снег, звёзды",

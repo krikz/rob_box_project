@@ -22,16 +22,26 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Command
 
 _STRIP = " :—–-,\t"
+#: Кавычки вокруг слов песни (текст из чата: «спой песню со словами «…», пожалуйста»): открывающая → закрывающая.
+_QUOTES = {"«": "»", '"': '"', "„": "“", "“": "”"}
 
 
 def words_of(text: str) -> str:
-    """Слова после первой фразы слов песни (``knowledge.GIVEN_WORDS_PHRASES``) или ``""``: фразы нет."""
+    """Слова после первой фразы слов песни (``knowledge.GIVEN_WORDS_PHRASES``) или ``""``: фразы нет. Слова в
+    кавычках - без них и без хвоста после закрывающей (:func:`_unquoted`)."""
     low = (text or "").lower().replace("ё", "е")
     found = [(low.find(phrase), phrase) for phrase in kn.GIVEN_WORDS_PHRASES if phrase in low]
     if not found:
         return ""
     at, phrase = min(found, key=lambda item: (item[0], -len(item[1])))
-    return text[at + len(phrase):].strip(_STRIP)
+    return _unquoted(text[at + len(phrase):].strip(_STRIP))
+
+
+def _unquoted(words: str) -> str:
+    """Слова в кавычках - то, что внутри них: хвост после закрывающей («…», пожалуйста) - не слова песни."""
+    close = _QUOTES.get(words[:1])
+    end = words.rfind(close) if close else -1
+    return words[1:end].strip() if end > 0 else words
 
 
 def lines_of(words: str) -> Tuple[str, ...]:
