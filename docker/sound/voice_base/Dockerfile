@@ -191,7 +191,7 @@ RUN --mount=type=cache,target=/root/.cache,sharing=locked \
 # (`AttributeError: install_layout`), ставим pip'ом. Именно --no-deps: так пакет стоит и в боевом образе Humble
 # (dev-e7b6db2) - без spidev, поэтому `import pixel_ring` там падает, а respeaker_interface.py это ждёт и
 # работает без него. С зависимостями пакет заработал бы и начал сам водить кольцо ReSpeaker - это смена
-# поведения робота, а не перенос; включать отдельным решением.
+# поведения робота, а не перенос; включать отдельным решением (#6407).
 RUN cd /tmp && \
     git clone --depth 1 https://github.com/respeaker/usb_4_mic_array.git && \
     cd usb_4_mic_array && \
