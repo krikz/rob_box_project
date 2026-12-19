@@ -22,6 +22,10 @@
 поездки, аудитории и дороги обратно нет. «Позови и подожди наблюдением» в одном ходе неисполнимо: речь закрывает ход.
 0.7.172: образец формы экскурсии словами в правиле; меньше гостей - сначала ждать наблюдением, потом рассказ и зов.
 
+Стенд №94 19.12.2026 08:08Z (ядро 0.7.171): «встреть гостей…» - модель поехала встречать в холл (0.7.171 сработал), но
+поставила развороты отдельными шагами после поездок: 9 шагов, маршрут не начался - «Это слишком долго за один раз —
+давай по частям.». 0.7.174: вереница за лимитом - нарушение ``chain_too_long``, повтор с подсказкой, как ужать.
+
 LLM нет: ответы модели - заготовки, владельцы - заглушки (``stop_stand``).
 """
 
@@ -30,6 +34,7 @@ import asyncio
 import pytest
 
 from rob_box_dialog import action_chain as ac
+from rob_box_dialog import command as cm
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.address import VOICE, Addressed
 from rob_box_dialog.command import Command, parse, validate
@@ -169,6 +174,33 @@ def test_the_summary_of_a_tour_does_not_list_the_turns():
     assert ac.summary(done) == "Готово. Доехал: столовая, холл."
     failed = done[:3] + [ac.StepOutcome(chain.steps[3], "timeout")]
     assert "поворот" in ac.summary(failed), "не сделанный поворот итог называет"
+
+
+def test_a_tour_over_the_route_limit_is_a_violation_with_a_hint():
+    """Стенд №94 08:08Z: встреча (поездка, разворот, подъезд) и развороты отдельными шагами - 9 шагов."""
+    meet = {"tool": kn.APPROACH_TOOL, "args": {}, kn.STOP_BRIEF_FIELD: "Поздоровайся с гостями, позови за собой."}
+    cmd = parse({"speech": "Встречаю гостей в холле.", "actions": [
+        trip("холл"), turn_around(), meet, trip("столовая"), turn_around(LOOK_AROUND), trip("аудитория 101"),
+        turn_around(LOOK_AROUND), trip("холл"), turn_around("Попрощайся с гостями."),
+    ]})
+    checked = validate(cmd, [TRIP, TURN, kn.APPROACH_TOOL, LOOK, SPEAK])
+    assert isinstance(checked, cm.Invalid), checked
+    assert kn.VIOLATION_CHAIN_TOO_LONG in [v.reason for v in checked.all]
+    hint = cm.HINTS[kn.VIOLATION_CHAIN_TOO_LONG]
+    assert f"длиннее {kn.CHAIN_ROUTE_ACTIONS_MAX} действий" in hint and "поручение then этой поездки" in hint
+    assert "со всеми местами просьбы" in hint
+
+
+def test_the_shape_of_the_rule_fits_the_route_limit():
+    """Форма из правила с поездкой к месту встречи - в лимите: дела на точках - в пометках поездок."""
+    meet = {"tool": kn.APPROACH_TOOL, "args": {}, kn.STOP_BRIEF_FIELD: "Поздоровайся с гостями, позови за собой."}
+    cmd = parse({"speech": "Встречаю гостей в холле.", "actions": [
+        trip("холл"), turn_around(), meet, trip("столовая", LOOK_AROUND), trip("аудитория 101", LOOK_AROUND),
+        trip("холл", "Повернись к гостям, попрощайся."),
+    ]})
+    checked = validate(cmd, [TRIP, TURN, kn.APPROACH_TOOL, LOOK, SPEAK])
+    assert isinstance(checked, Command), checked
+    assert ac.runs_as_chain(checked.actions) and not ac.over_limit(ac.chain_of(checked.actions))
 
 
 def test_the_place_of_a_turn_is_the_trip_before_it():

@@ -866,6 +866,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_done_claim(cmd, agent, busy, form),
         lambda: _check_stop_approach(cmd, agent, form),
         lambda: _check_chain_mixed(cmd),
+        lambda: _check_chain_length(cmd),
         lambda: _check_args_without_action(cmd),
         lambda: _check_perform(cmd, busy),
         lambda: _check_sing(cmd, form),
@@ -1522,6 +1523,22 @@ def _check_chain_mixed(cmd: Command) -> None:
         raise _Bad(kn.VIOLATION_CHAIN_MIXED, f"рядом с вереницей: {', '.join(banned)}")
 
 
+def _check_chain_length(cmd: Command) -> None:
+    """Вереница за лимитом своего типа (``action_chain.over_limit``), которую можно ужать: без поворотов на месте
+    (``action_chain.turns_in_place`` - их дело уходит в поручение поездки) она в лимите маршрута. Без повтора робот
+    говорил фразу кода «слишком долго», и просьба пропадала (стенд №94 19.12.2026 08:08Z - экскурсия на 9 шагов, из них
+    4 разворота к людям). Нарушение ``VIOLATION_CHAIN_TOO_LONG`` - повтор с подсказкой, как ужать. Мест больше лимита
+    (девять аудиторий) - ужать нечего: валидатор пропускает, вереница не начинается фразой кода (rob_box_project#5756)."""
+    if not action_chain.runs_as_chain(cmd.actions):
+        return
+    chain = action_chain.chain_of(cmd.actions)
+    if not action_chain.over_limit(chain):
+        return
+    places = [step for step in chain.steps if not action_chain.turns_in_place(step.call)]
+    if len(places) <= kn.CHAIN_ROUTE_ACTIONS_MAX:
+        raise _Bad(kn.VIOLATION_CHAIN_TOO_LONG, f"{chain.task}: шагов {len(chain.steps)}, без поворотов {len(places)}")
+
+
 def _check_args_without_action(cmd: Command) -> None:
     """Модель положила аргументы действия на уровень команды, а самого действия нет (:func:`_lift_args` выбросил
     их целиком): она хотела действие, но не назвала тул - команда без него молча ничего не сделает. Нарушение
@@ -2064,6 +2081,7 @@ HINTS: Mapping[str, str] = MappingProxyType({
     kn.VIOLATION_SEARCH_PROMISE: kn.SEARCH_PROMISE_HINT,
     kn.VIOLATION_DONE_CLAIM: kn.DONE_CLAIM_HINT,
     kn.VIOLATION_CHAIN_MIXED: kn.CHAIN_MIXED_HINT,
+    kn.VIOLATION_CHAIN_TOO_LONG: kn.CHAIN_TOO_LONG_HINT,
     kn.VIOLATION_ARGS_WITHOUT_ACTION: "аргументы пишутся только внутри действия: {\"actions\": [{\"tool\": <тул>, "
                                       "\"args\": {...}}]}; на уровне команды их нет, и без тула ничего не сделано",
     "bad_ask": "у ask нужен text",
