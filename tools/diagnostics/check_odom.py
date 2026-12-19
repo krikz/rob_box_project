@@ -24,7 +24,7 @@ class OdomChecker(Node):
             
             # Check if identity
             if abs(pos.x) < 0.001 and abs(pos.y) < 0.001 and abs(ori.w - 1.0) < 0.001:
-                self.get_logger().warn('  ⚠️  IDENTITY POSE!')
+                self.get_logger().warning('  ⚠️  IDENTITY POSE!')
         
         if self.count >= 3:
             raise KeyboardInterrupt()

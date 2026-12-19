@@ -245,7 +245,7 @@ def test_sbus_reader_survives_a_failed_connect_phrase(node_params, monkeypatch):
     # connected receiver (#5720), and one ordinary pause separates the attempts.
     errors = [str(call.args[0]) for call in node.get_logger().error.call_args_list]
     assert len(errors) == 1 and "TTS not sent" in errors[0]
-    assert node.get_logger().warn.call_args_list == []
+    assert node.get_logger().warning.call_args_list == []
     assert node.device_connected is False
     assert sleeps == [5.0]
     assert fake_serial.opened == 2  # the loop went on to the next attempt by itself

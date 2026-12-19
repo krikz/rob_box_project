@@ -234,12 +234,12 @@ class JoystickControlNode(Node):
 
         except OSError as e:  # serial.SerialException is an OSError
             if self._drop_sbus_connection():
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⚠️  SBUS port {port} lost: {e}. "
                     "/joystick_lock is not published until the receiver is back"
                 )
             else:
-                self.get_logger().warn(f"⚠️  Serial connection failed: {e}")
+                self.get_logger().warning(f"⚠️  Serial connection failed: {e}")
             self.get_logger().info(f"🔄 Retrying in {SBUS_RETRY_S:.0f} seconds...")
         except Exception as e:
             self._drop_sbus_connection()
@@ -264,7 +264,7 @@ class JoystickControlNode(Node):
             self.last_valid_packet_time = 0.0
             if self.was_enabled:
                 self.was_enabled = False
-                self.get_logger().warn("🛑 Receiver port lost while ARMED - stop sent")
+                self.get_logger().warning("🛑 Receiver port lost while ARMED - stop sent")
                 self.publish_stop()
         if conn is not None:
             try:
@@ -329,16 +329,16 @@ class JoystickControlNode(Node):
                     self._port_helper_pick = pick
                     self.get_logger().info(f"🔎 Receiver port is searched inside the node: pick() of {tool}")
                 else:
-                    self.get_logger().warn(f"⚠️  {tool} has no pick(): {as_process}")
+                    self.get_logger().warning(f"⚠️  {tool} has no pick(): {as_process}")
             except Exception as error:
-                self.get_logger().warn(f"⚠️  {tool} did not load as a module ({error!r}): {as_process}")
+                self.get_logger().warning(f"⚠️  {tool} did not load as a module ({error!r}): {as_process}")
         if self._port_helper_pick is None:
             return None
         try:
             port, said = self._port_helper_pick(usb_id, serial=usb_serial, fallback=self.serial_port, absent=absent)
         except Exception as error:
             self._port_helper_pick = None
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"⚠️  Port search inside the node failed ({error!r}): from now on the helper runs as a process"
             )
             return None
@@ -383,7 +383,7 @@ class JoystickControlNode(Node):
             return
         self._port_search_note = note
         if warn:
-            self.get_logger().warn(note)
+            self.get_logger().warning(note)
         else:
             self.get_logger().info(note)
 
@@ -423,7 +423,7 @@ class JoystickControlNode(Node):
             self.sbus_channels = [SBUS_CHANNEL_CENTER] * 16
             if self.sbus_link_ok:
                 self.sbus_link_ok = False
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"⚠️ SBUS link loss (flags=0x{flags:02x}) — channels reset to neutral"
                 )
             return
