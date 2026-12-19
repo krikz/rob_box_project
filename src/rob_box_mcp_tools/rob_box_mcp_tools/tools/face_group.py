@@ -8,6 +8,10 @@
 поездки, постоянный клиент действия. Людей не видно - разворот на 180° (группа обычно позади), ``source=default``.
 С ``turn=false`` только считает людей вокруг и называет, где они, не поворачиваясь.
 
+Группа - та, что шла следом: людей тул делит на группы по направлению и выбирает ту, что у следа робота (где он был
+1,5 м назад). След - точки ``/odom`` (ICP-одометрия rtabmap), подписка постоянная с запуска сервера: след нужен до
+первого вызова. Стенд №92: без следа робот у аудитории 101 повернулся к трём студентам, а гость стоял позади.
+
 Карта - ``/rtabmap/map``, та же, что у статического слоя Nav2. Подписка постоянная, заводится при первом вызове: карта
 приходит сохранённой (transient local) и меняется редко, а подписка, снятая на ходу, роняла исполнитель mcp_server.
 
@@ -17,6 +21,7 @@
 
 from __future__ import annotations
 
+import collections
 import math
 import threading
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -25,6 +30,7 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
 from ..core import face_group as fg
 from ..core.action_outcome import CANCEL_CONFIRMED, classify_cancel_response
+from ..core.localization_check import LIMITS as LOCALIZATION_LIMITS
 from ..map_pose import BASE_FRAME, MapPoseSource, OnDemandTf
 from . import approach as approach_tools
 from . import nav_behaviors as nb
@@ -33,6 +39,13 @@ from . import navigation as nav_tools
 MAP_TOPIC = "/rtabmap/map"
 #: Сколько ждать карту при первом вызове (дальше она уже есть), с.
 MAP_WAIT_S = 2.0
+#: След робота - ICP-одометрия rtabmap (``odom_topic:=/odom``, 10 Гц), как у сторожа локализации.
+TRAIL_TOPIC = "/odom"
+#: Точка следа - через столько пути, м; хранится столько точек (30 м пути).
+TRAIL_STEP_M = 0.1
+TRAIL_POINTS = 300
+#: Скачок позы одометрии больше этого между соседними точками - сброс одометрии, след начинается заново, м.
+TRAIL_JUMP_M = 1.0
 #: Уже смотрим на людей - не поворачиваемся, рад (10°).
 FACING_TOLERANCE_RAD = math.radians(10.0)
 #: Откуда направление: люди по лидару или разворот по умолчанию.
@@ -96,6 +109,53 @@ def scan_points_in_map(scan: ap.Scan, laser_in_base: Any, robot: fg.Vec2, yaw: f
     return points
 
 
+def _yaw(orientation: Any) -> float:
+    return math.atan2(
+        2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
+        1.0 - 2.0 * (orientation.y * orientation.y + orientation.z * orientation.z),
+    )
+
+
+class OdomTrail:
+    """След робота по ``/odom``: точка через :data:`TRAIL_STEP_M` пути; потерянные кадры одометрии не пишутся."""
+
+    def __init__(self, node: Any = None) -> None:
+        self._points: Any = collections.deque(maxlen=TRAIL_POINTS)
+        self._pose: Optional[Tuple[float, float, float]] = None
+        self._lock = threading.Lock()
+        if node is not None:
+            from nav_msgs.msg import Odometry  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+            node.create_subscription(Odometry, TRAIL_TOPIC, self.on_odom, 10)
+
+    def on_odom(self, message: Any) -> None:
+        covariance = float(message.pose.covariance[0])
+        if not math.isfinite(covariance) or covariance >= LOCALIZATION_LIMITS.odom_lost_covariance:
+            return  # кадр rtabmap без лидарной привязки (9999) или сброс одометрии (19998)
+        pose = message.pose.pose
+        point = (float(pose.position.x), float(pose.position.y))
+        with self._lock:
+            last = self._points[-1] if self._points else None
+            if last is not None and math.dist(last, point) > TRAIL_JUMP_M:
+                self._points.clear()
+                last = None
+            if last is None or math.dist(last, point) >= TRAIL_STEP_M:
+                self._points.append(point)
+            self._pose = (point[0], point[1], _yaw(pose.orientation))
+
+    def relative(self) -> Optional[float]:
+        """Направление на след относительно курса робота, рад; робот не отъезжал на 1,5 м - ``None``."""
+        with self._lock:
+            pose = self._pose
+            points = list(self._points)
+        if pose is None:
+            return None
+        point = fg.trail_point(points, (pose[0], pose[1]))
+        if point is None:
+            return None
+        return fg.wrap(math.atan2(point[1] - pose[1], point[0] - pose[0]) - pose[2])
+
+
 class _Look(NamedTuple):
     """Что увидел лидар: поворот к людям (рад, ``None`` - людей не видно), данные исхода, счёт словами."""
 
@@ -124,7 +184,7 @@ class FaceGroupTool(MCPTool):
     #: движения (``motion_owner``) узнаёт такие тулы по этому источнику.
     event_source = "action:/navigate_to_pose"
 
-    def __init__(self, node, pose_source=None, sensors: Any = None, map_listener: Any = None):
+    def __init__(self, node, pose_source=None, sensors: Any = None, map_listener: Any = None, trail: Any = None):
         super().__init__(node)
         from action_msgs.srv import CancelGoal  # noqa: PLC0415 - ROS-типы только в рантайме ноды
 
@@ -135,6 +195,7 @@ class FaceGroupTool(MCPTool):
         self._pose_source = pose_source if pose_source is not None else MapPoseSource(lambda: OnDemandTf(node))
         self._sensors = sensors if sensors is not None else approach_tools.RosSensors(node)
         self._map = map_listener if map_listener is not None else MapListener(node)
+        self._trail = trail if trail is not None else OdomTrail(node)
 
     @property
     def name(self) -> str:
@@ -148,10 +209,11 @@ class FaceGroupTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Повернуться на месте к людям рядом - к группе гостей, к собеседникам сзади или сбоку: робот находит "
-            "людей лидаром и разворачивается к середине группы; людей не видно - разворот на 180°. Звать после "
-            "приезда к месту экскурсии и на встрече гостей. expected - сколько людей ждём (тогда к ближайшим). "
-            "turn=false - только посчитать людей вокруг, не поворачиваясь."
+            "Повернуться на месте к людям рядом - к группе гостей, что шла следом, к собеседникам сзади или сбоку: "
+            "робот находит людей лидаром, делит их на группы по направлению и разворачивается к той, что у его "
+            "следа (иначе к самой большой); людей не видно - разворот на 180°. Звать после приезда к месту "
+            "экскурсии. expected - сколько людей ждём (тогда к ближайшим из группы). turn=false - только посчитать "
+            "людей вокруг, не поворачиваясь."
         )
 
     @property
@@ -197,19 +259,29 @@ class FaceGroupTool(MCPTool):
         return self._turn(look)
 
     def _look(self, robot: fg.Vec2, yaw: float, wanted: Optional[int]) -> "_Look":
-        """Люди вокруг, куда к ним повернуться (``None`` - не видно) и данные исхода."""
+        """Люди вокруг, группа у следа, куда к ней повернуться (``None`` - не видно) и данные исхода."""
         found = self._people(robot, yaw)
         seen = found or []
-        relative = fg.facing(seen, yaw, wanted)
+        trail = self._trail_relative()
+        trail_abs = None if trail is None else fg.wrap(yaw + trail)
+        group = fg.choose(seen, trail_abs)
+        relative = fg.facing(seen, yaw, wanted, trail_abs)
         data: Dict[str, Any] = {
             PEOPLE_FIELD: len(seen),
             "expected": wanted,
             SOURCE_FIELD: SOURCE_LIDAR if relative is not None else SOURCE_DEFAULT,
             "lidar": found is not None,
-            "people_deg": [round(math.degrees(fg.wrap(person.bearing - yaw))) for person in seen],
+            "people_deg": _degrees(seen, yaw),
             "people_m": [round(person.distance, 2) for person in seen],
+            "group": len(group),
+            "group_deg": _degrees(group, yaw),
+            "trail_deg": None if trail is None else round(math.degrees(trail)),
         }
-        return _Look(relative, data, self._count_words(len(seen), wanted))
+        return _Look(relative, data, self._count_words(len(seen), len(group), wanted))
+
+    def _trail_relative(self) -> Optional[float]:
+        trail = getattr(self, "_trail", None)
+        return trail.relative() if trail is not None else None
 
     def _turn(self, look: "_Look") -> MCPToolResult:
         """Повернуться к людям действием ``spin``; не видно - на 180°, уже смотрим - на месте."""
@@ -259,7 +331,13 @@ class FaceGroupTool(MCPTool):
         return fg.people(scan_points_in_map(scan, laser, robot, yaw), grid, robot)
 
     @staticmethod
-    def _count_words(count: int, expected: Optional[int]) -> str:
-        if expected is not None:
-            return f"вижу {count} из {expected}"
-        return f"вижу {count}" if count else "никого не вижу"
+    def _count_words(count: int, group: int, expected: Optional[int]) -> str:
+        if not count and expected is None:
+            return "никого не вижу"
+        words = f"вижу {count}" if group == count else f"вижу {count}, в группе {group}"
+        return f"{words} из {expected}" if expected is not None else words
+
+
+def _degrees(people: List[fg.Person], yaw: float) -> List[int]:
+    """Направления на людей относительно курса робота, градусы (плюс - слева)."""
+    return [round(math.degrees(fg.wrap(person.bearing - yaw))) for person in people]

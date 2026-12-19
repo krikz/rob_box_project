@@ -4,7 +4,12 @@
 дальше :data:`MARGIN_M` от занятых и неизвестных. Подряд идущие такие точки (по порядку лучей) с разрывом не больше
 :data:`GAP_M` - кучка; кучки ближе :data:`PERSON_M` друг к другу - один человек (две ноги). Человек - не меньше
 :data:`MIN_POINTS` точек шириной от :data:`MIN_WIDTH_M` до :data:`MAX_WIDTH_M` в :data:`NEAR_M`-:data:`FAR_M` от робота.
-Разворот - к середине выбранных людей (круговое среднее направлений), при людях со всех сторон - к ближнему.
+
+Люди делятся на группы по направлению: соседи по кругу ближе :data:`GROUP_GAP` - одна группа (гости отдельно от
+прохожих). Разворот - к группе, что шла следом: она у направления на след робота (где он был :data:`TRAIL_BACK_M`
+назад), в пределах :data:`TRAIL_SECTOR`. Следа нет или у него никого - к самой большой группе, поровну - к ближней.
+Смотреть на группу - круговое среднее направлений, люди со всех сторон - на ближнего. Стенд №92 (19.12.2026): у
+аудитории 101 гость стоял позади, справа трое студентов - среднее всех повернуло робота к студентам.
 
 Без ROS: тул (``tools/face_group.py``) даёт точки скана в кадре карты, сетку карты и позу робота. Поворот сетки карты
 (``info.origin.orientation``) не учитывается: у карты rtabmap он нулевой.
@@ -36,6 +41,12 @@ NEAR_M = 0.6
 FAR_M = 5.0
 #: Люди со всех сторон (средний вектор направлений короче этой доли) - поворачиваемся к ближнему.
 SPREAD_MIN = 0.3
+#: Люди дальше этого друг от друга по направлению - разные группы (гости и прохожие), рад.
+GROUP_GAP = math.radians(60.0)
+#: Группа, что шла следом, - не дальше этого от направления на след робота, рад.
+TRAIL_SECTOR = math.radians(90.0)
+#: Точка следа - где робот был, когда был в стольких метрах отсюда по прямой (гости идут в 1,6-2,4 м позади), м.
+TRAIL_BACK_M = 1.5
 
 
 def wrap(angle: float) -> float:
@@ -141,19 +152,72 @@ def people(points: Sequence[Optional[Vec2]], grid: MapGrid, robot: Vec2) -> List
     return sorted(found, key=lambda person: person.distance)
 
 
-def facing(found: Sequence[Person], robot_yaw: float, expected: Optional[int] = None) -> Optional[float]:
-    """На сколько повернуться (рад, плюс - налево), чтобы смотреть на людей; людей нет - ``None``.
-
-    ``expected`` - сколько людей ждём: берём столько ближайших. Цель - круговое среднее их направлений; если люди со
-    всех сторон и среднего нет - направление на ближнего.
-    """
+def groups(found: Sequence[Person]) -> List[List[Person]]:
+    """Люди группами по направлению: соседи по кругу направлений ближе :data:`GROUP_GAP` - одна группа."""
     if not found:
+        return []
+    ordered = sorted(found, key=lambda person: person.bearing)
+    result: List[List[Person]] = [[ordered[0]]]
+    for previous, person in zip(ordered, ordered[1:]):
+        if person.bearing - previous.bearing > GROUP_GAP:
+            result.append([person])
+        else:
+            result[-1].append(person)
+    # Направления по кругу: последняя группа продолжает первую через ±180°.
+    if len(result) > 1 and ordered[0].bearing + 2 * math.pi - ordered[-1].bearing <= GROUP_GAP:
+        result[0] = result.pop() + result[0]
+    return result
+
+
+def direction(group: Sequence[Person]) -> float:
+    """Куда смотреть на людей (кадр карты, рад): круговое среднее направлений; люди со всех сторон - на ближнего."""
+    sin_sum = sum(math.sin(person.bearing) for person in group)
+    cos_sum = sum(math.cos(person.bearing) for person in group)
+    if math.hypot(sin_sum, cos_sum) < SPREAD_MIN * len(group):
+        return min(group, key=lambda person: person.distance).bearing
+    return math.atan2(sin_sum, cos_sum)
+
+
+def choose(found: Sequence[Person], trail: Optional[float] = None) -> List[Person]:
+    """Группа, к которой поворачиваться, ближние первыми; людей нет - пусто.
+
+    ``trail`` - направление на след робота (кадр карты, рад): группа у следа шла за роботом. Следа нет или у него
+    никого - самая большая группа, поровну - та, где человек ближе.
+    """
+    candidates = groups(found)
+    if not candidates:
+        return []
+    behind = []
+    if trail is not None:
+        behind = [group for group in candidates if abs(wrap(direction(group) - trail)) <= TRAIL_SECTOR]
+    if behind:
+        chosen = min(behind, key=lambda group: abs(wrap(direction(group) - trail)))
+    else:
+        chosen = max(candidates, key=lambda group: (len(group), -min(person.distance for person in group)))
+    return sorted(chosen, key=lambda person: person.distance)
+
+
+def facing(
+    found: Sequence[Person], robot_yaw: float, expected: Optional[int] = None, trail: Optional[float] = None
+) -> Optional[float]:
+    """На сколько повернуться (рад, плюс - налево), чтобы смотреть на группу (:func:`choose`); людей нет - ``None``.
+
+    ``expected`` - сколько людей ждём: смотрим на столько ближайших из группы.
+    """
+    chosen = choose(found, trail)
+    if not chosen:
         return None
-    chosen = sorted(found, key=lambda person: person.distance)
     if expected is not None and expected > 0:
         chosen = chosen[:expected]
-    sin_sum = sum(math.sin(person.bearing) for person in chosen)
-    cos_sum = sum(math.cos(person.bearing) for person in chosen)
-    if math.hypot(sin_sum, cos_sum) < SPREAD_MIN * len(chosen):
-        return wrap(chosen[0].bearing - robot_yaw)
-    return wrap(math.atan2(sin_sum, cos_sum) - robot_yaw)
+    return wrap(direction(chosen) - robot_yaw)
+
+
+def trail_point(points: Sequence[Vec2], robot: Vec2, back_m: float = TRAIL_BACK_M) -> Optional[Vec2]:
+    """Где робот был, когда был в ``back_m`` отсюда по прямой: идём по следу (старые точки первыми) от конца назад.
+
+    Робот не отъезжал так далеко - ``None``.
+    """
+    for point in reversed(points):
+        if math.dist(point, robot) >= back_m:
+            return point
+    return None
