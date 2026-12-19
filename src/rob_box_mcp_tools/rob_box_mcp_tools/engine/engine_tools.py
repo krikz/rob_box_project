@@ -54,7 +54,7 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, SYNTH, Route, SourceAsk, ask_engine,
                                   blank_engine, cache_text, cover_and_vocal_text, decline_text, engine_route,
-                                  engine_words, gen_kind, route_note, settle_engine, source_ask)
+                                  gen_kind, route_note, settle_engine, source_ask)
 from rob_box_music.works import RTTTL, SCORE, key_slot
 
 from .brief import split_brief, unsupported, unsupported_note
@@ -77,7 +77,7 @@ from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
 from .track_edit import LiveRecipe, TrackEditor, synth_title
 from .theme_choice import dj_set_slots
-from .theme_grounding import heard_theme
+from .theme_grounding import heard_theme, title_without_engine
 from .theme_links import Ask, ThemeLinks
 
 _LOG = logging.getLogger(__name__)
@@ -116,9 +116,6 @@ SOURCE_DECLINED = "music_source"
 #: ``generate_music``: что просили (``kind`` — ``source.GEN_KINDS``, одна таблица видов) и в каком жанре (``style``,
 #: ключи ``knowledge.GEN_STYLES``).
 GEN_STYLE_CHOICES = ("", *kn.GEN_STYLES)
-#: Предлог перед словом движка в названии пьесы: «к Элизе **на** синтезаторе», «**на** Ренардо» — уходит вместе с ним
-#: (:func:`title_without_engine`); «на синте» ``source.engine_words`` уже отдаёт с предлогом.
-ENGINE_PREPOSITIONS = ("на",)
 
 
 def set_refusal(heard_text: Optional[str], running: bool) -> Optional[Dict[str, Any]]:
@@ -138,23 +135,6 @@ def lead_for(*texts: Optional[str]) -> Optional[LeadChoice]:
     from rob_box_voice.core.media_command_grammar import instrument_in
 
     return next((lead_choice(key) for key in map(instrument_in, filter(None, texts)) if key), None)
-
-
-def title_without_engine(title: str) -> str:
-    """Название пьесы без слов движка (#3609): «к элизе на синтезаторе» → «к элизе». Движок — путь заказа, а не слово
-    названия (``source.engine_words``: «на синтезаторе», «на синте», «синтезатором», «на Ренардо», «вживую»; решение
-    Шифу 27.10, #4090 D). В названии оно — непонятое слово, и разбор слотов ждёт LLM до ``REQUEST_SLOTS_WAIT_MS``
-    (замер 11.12: «сыграй к Элизе на синтезаторе» — 1,5 с на опоздавшую LLM, до звука 4,7 с). Предлог движка уходит
-    вместе с ним (:data:`ENGINE_PREPOSITIONS`); «не на синтезаторе» движок не называет — остаётся. Кроме слов движка
-    ничего нет («сыграй на синтезаторе») — название как было."""
-    out = title or ""
-    for _key, start, end in reversed(engine_words(out)):
-        head, tail = out[:start].rstrip(), out[end:].lstrip()
-        last = head.split()[-1:]
-        if last and last[0].lower() in ENGINE_PREPOSITIONS:
-            head = head[: -len(last[0])].rstrip()
-        out = f"{head} {tail}"
-    return " ".join(out.split()) or title
 
 
 def club_theme(text: str) -> str:
