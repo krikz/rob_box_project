@@ -38,6 +38,7 @@ docker-container билдер берёт FROM из registry, а не из лок
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import shlex
@@ -74,6 +75,20 @@ def _common(ros_distro: str | None, platform: str | None) -> list[str]:
     `-<arch>` (#5573): образ под linux/amd64 не ложится под имя образа робота."""
     extra = ["--ros-distro", ros_distro] if ros_distro else []
     return extra + (["--platform", platform] if platform else [])
+
+
+@functools.lru_cache(maxsize=None)
+def effective_ros_distro(ros_distro: str | None) -> str:
+    """Дистрибутив сборки: явный --ros-distro или defaults.ros_distro манифеста — как решает генератор.
+
+    Нужен buildx_build.sh для имени registry-кеша: у дистрибутива, отличного от humble, кеш свой
+    (<service>-<distro>-buildcache), иначе сборка Lyrical затёрла бы кеш Humble (#6302).
+    """
+    if ros_distro:
+        return ros_distro
+    import yaml
+
+    return str(yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["defaults"]["ros_distro"])
 
 
 def base_entries(ros_distro: str | None, platform: str | None = None) -> list[dict]:
@@ -150,6 +165,7 @@ def build_env(entry: dict, args: argparse.Namespace, push: bool) -> dict[str, st
         "BUILD_LOAD_ONLY": "false" if push else "true",
         "BUILD_LOCAL_REGISTRY": args.registry,
         "BUILD_CACHE": "false" if args.no_registry_cache else "true",
+        "BUILD_ROS_DISTRO": effective_ros_distro(args.ros_distro),
         "BUILD_NO_CACHE": "true" if args.no_cache else "false",
         "BUILD_PROGRESS": args.progress,
     }

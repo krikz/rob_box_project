@@ -140,6 +140,8 @@ inputs:
       он не пересекается с тегами образа (<service>-<ros_distro>-<docker_tag>),
       поэтому кеш-манифест не затирает образ в registry (§6.4). Репо-часть
       (krikz/rob_box) берётся из самого тега, а не хардкодится здесь.
+      У дистрибутива ROS, отличного от humble (env.ROS_DISTRO вызывающего workflow), свой тег:
+      <service-name>-<ros_distro>-buildcache — сборка Lyrical не затирает кеш Humble (#6302).
       Пустое значение + отсутствие local-тега → кеш выключается (с warning).
     required: false
     default: ''
@@ -184,6 +186,9 @@ runs:
         BUILD_ADD_HOST: ${{ inputs.add-host }}
         BUILD_CACHE: ${{ inputs.cache }}
         BUILD_CACHE_REF: ${{ inputs.cache-ref }}
+        # Дистрибутив ROS вызывающего workflow (env: ROS_DISTRO на уровне workflow). Не задан — пусто,
+        # имя кеша прежнее.
+        BUILD_ROS_DISTRO: ${{ env.ROS_DISTRO }}
         BUILD_NO_CACHE: ${{ inputs.no-cache }}
         BUILD_PROGRESS: ${{ inputs.progress }}
       run: bash "${GITHUB_ACTION_PATH}/../../../scripts/build/buildx_build.sh"

@@ -63,9 +63,25 @@ CHANNEL_VAR = "IMAGE_TAG"
 #: Роутер zenoh платы (`zenoh-router` на Main, `zenoh-router` в проектах vision/sound — имя сервиса то же).
 ROUTER_PREFIX = "zenoh-router"
 #: Службы, которых правило возраста не касается: пересоздаются, когда сменились образ, настройки compose или файлы
-#: под их томами. `rtabmap`: суточный перезапуск ему ничего не даёт, а на ходу рвёт локализацию и вместе с ней
-#: поездку (`vector`, 18.12.2026, #5882).
-AGE_EXEMPT = frozenset({"rtabmap"})
+#: под их томами.
+#:   `rtabmap`: суточный перезапуск ему ничего не даёт, а на ходу рвёт локализацию и вместе с ней поездку
+#:   (`vector`, 18.12.2026, #5882).
+#:   Остальная цепочка езды Main: по возрасту служба пересоздаётся одна, пока соседи работают. Выкатка №100
+#:   (19.12.2026) так пересоздала `ros2-control` и `lslidar` под живыми rtabmap и nav2: 10 с ошибок TF, прогон
+#:   красный (#6339); на ходу это сбой поездки. Имена — службы `docker/main/docker-compose.yaml` (тест сверяет).
+AGE_EXEMPT = frozenset(
+    {
+        "rtabmap",
+        "nav2",
+        "ros2-control",
+        "lslidar",
+        "imu-filter",
+        "robot-state-publisher",
+        "twist-mux",
+        "proximity-guard",
+        "followpath-watchdog",
+    }
+)
 DEFAULT_MAX_AGE_HOURS = 24.0
 #: Файл рядом с compose: какие файлы из git под томами служб не повод их пересоздавать (стек их не читает).
 IGNORE_FILE = ".recreate-ignore"
@@ -227,6 +243,17 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
         if reasons and SERVICE_NAME.fullmatch(service):
             plan.force[service] = reasons
 
+    # Службы без правила возраста суточного перезапуска не получают — сколько они работают, видно строкой плана
+    # (`vector`, 19.12.2026: «живёт N суток» должно быть на виду в отчёте выкатки).
+    if max_age_seconds > 0:
+        exempt = [
+            f"{service} {_age_words((now - last_start(container)).total_seconds())}"
+            for service, container in sorted(state.containers.items())
+            if container.running and (service.startswith(ROUTER_PREFIX) or service in AGE_EXEMPT)
+        ]
+        if exempt:
+            plan.notes.append("без правила возраста работают: " + ", ".join(exempt))
+
     # Роутер zenoh платы пересоздаётся — пересоздать вместе с ним все службы платы: узлы, оставшиеся без
     # перезапуска, ждут переподключения сессии, при полном перезапуске это было незаметно (`vector`, 17.12.2026).
     for service, container in sorted(state.containers.items()):
@@ -247,6 +274,15 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
 
 def _under_any(path: str, sources: list[str]) -> bool:
     return any(path == source or path.startswith(source.rstrip("/") + "/") for source in sources)
+
+
+def _age_words(seconds: float) -> str:
+    """Возраст для отчёта: до часа — минуты, до двух суток — часы, дальше — сутки."""
+    if seconds < 3600:
+        return f"{max(seconds, 0) / 60:.0f} мин"
+    if seconds < 48 * 3600:
+        return f"{seconds / 3600:.0f} ч"
+    return f"{seconds / 86400:.0f} сут"
 
 
 def _one_line(value: str) -> str:
