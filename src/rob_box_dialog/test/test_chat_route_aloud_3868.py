@@ -144,8 +144,8 @@ def test_the_robot_drives_on_only_after_the_words_have_sounded():
     host = asyncio.run(scenario())
     assert [r.tool for r in host.owners.requests] == [TRIP, ALOUD, TRIP, ALOUD]
     assert [r.args["text"] for r in host.aloud()] == [SLOGAN, SLOGAN]
-    assert host.sent == ["Еду: столовая, аудитория 101. Скажу вслух: Купите слона!",
-                         "Готово. Доехал: столовая, аудитория 101. Сказал вслух: Купите слона!"], \
+    assert host.sent == ["Еду: столовая, аудитория 101. Скажу вслух: «Купите слона!».",
+                         "Готово. Доехал: столовая, аудитория 101. Сказал вслух: «Купите слона!»."], \
         "в чат - план и итог кода; «Делаю: Купите слона!» не пишется"
     before = list(host.sent)
     host.now = 10_000.0
@@ -172,6 +172,17 @@ def test_without_the_end_event_the_round_goes_on_and_the_outcome_comes_late(monk
 
 
 # -- сроки -----------------------------------------------------------------------------------------------------------
+
+
+def test_long_words_aloud_are_named_by_their_beginning_not_by_the_class():
+    """Длинный текст озвучки шаг называл словом класса: «Скажу вслух: озвучка.»."""
+    from rob_box_dialog.action_chain import step_label
+
+    long_words = "Купите слона! Он большой, добрый и умеет носить портфели по этажу."
+    label = step_label(ToolCall(ALOUD, {"text": long_words}))
+    assert label.startswith("«Купите слона!") and label.endswith("…»") and len(label) <= kn.CHAIN_LABEL_MAX_CHARS + 3
+    assert step_label(ToolCall(ALOUD, {"text": SLOGAN})) == "«Купите слона!»"
+    assert step_label(ToolCall(ALOUD, {"text": "  "})) == ""
 
 
 def test_the_end_wait_is_the_length_of_the_words_and_a_margin():
