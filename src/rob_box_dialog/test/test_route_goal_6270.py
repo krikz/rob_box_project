@@ -197,7 +197,9 @@ def test_each_stop_turn_sees_how_much_is_done():
 
 
 def test_goal_not_met_the_route_goes_to_the_end_and_says_how_much():
-    ports = Ports([Answer(route(), "stub"), sold("Держите!", 1), sold("Жаль."), sold("Жаль."), sold("Жаль.")])
+    """Места плана кончились, цель не выполнена: модель на «куда ещё» (шаг 2б) промолчала - робот едет обратно."""
+    ports = Ports([Answer(route(), "stub"), sold("Держите!", 1), sold("Жаль."), sold("Жаль."), sold("Жаль."),
+                   Answer(parse({"passed": "nothing_to_say"}), "stub")])
     drive(ports)
     went = [row[1] for row in ports.log if row[0] == "go"]
     assert went == ["столовая", "аудитория 101", "аудитория 102", "деканат", "холл"]

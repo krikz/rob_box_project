@@ -359,6 +359,9 @@ class _Turn:
     goal_done: int = 0
     #: Пометка кода о цели идущей вереницы (:func:`goal_note`) - в конце реплики хода в запросе (:func:`user_text`).
     goal_note: str = ""
+    #: Ход «куда ещё» цели маршрута (``knowledge.GOAL_SOURCE``, :func:`more_goal`): вереница, чью цель он продолжает,
+    #: - его вереница берёт её цель, счёт и места (:func:`goal_run`); у остальных ходов - ``None``.
+    goal_from: Optional["ChainRun"] = field(default=None, repr=False, compare=False)
 
 
 def picked_heard(addressed: Addressed) -> Tuple[Tuple[str, str], ...]:
@@ -529,9 +532,9 @@ def may_pass(turn: "_Turn") -> bool:
     """Ходу можно честно промолчать (``passed``): подхват бэклога и ходы на остановке маршрута
     (``knowledge.STOP_SOURCES``, rob_box_project#5756 шаг 2) - поручение себе «глянь, там ли …; если там - скажи»: в
     кабинете никого - говорить некому; и фраза без вейка в окне ответа остановки: люди в кабинете говорят и между
-    собой. Ход продолжения задания оператора (``knowledge.TASK_SOURCE``): задание выполнено - сказать нечего. На
-    реплику с обращением молчать нельзя."""
-    return turn.pickup or turn.source in kn.STOP_SOURCES or turn.source == kn.TASK_SOURCE
+    собой. Ход продолжения задания оператора (``knowledge.TASK_SOURCE``): задание выполнено - сказать нечего. Ход
+    «куда ещё» цели маршрута (``knowledge.GOAL_SOURCE``): больше ехать некуда. На реплику с обращением молчать нельзя."""
+    return turn.pickup or turn.source in (*kn.STOP_SOURCES, kn.TASK_SOURCE, kn.GOAL_SOURCE)
 
 
 def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), sing: str = "",
@@ -2555,11 +2558,12 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
                      f"план {source} {[s.call.tool for s in chain.steps]}"
                      f"{f', реплик остановок {stops}' if stops else ''}"
                      f"{f', поручений по приезде {briefs}' if briefs else ''} turn={turn.turn_id}")
-    if cmd.goal is not None:
-        engine._log.info(f"{LOG_MARK} вереница с целью: {cmd.goal.kind} {cmd.goal.target}"
-                         f"{f' ({cmd.goal.item})' if cmd.goal.item else ''} turn={turn.turn_id}")
-    chain_run = ChainRun(turn, goal=cmd.goal)
-    open_plan(engine, chain_run, chain, ChainPlan(text, cmd.voice, cmd.expression.emotion, cmd.goal))
+    chain_run = goal_run(turn, cmd)
+    if chain_run.goal is not None:
+        engine._log.info(f"{LOG_MARK} вереница с целью: {chain_run.goal.kind} {chain_run.goal.target}"
+                         f"{f' ({chain_run.goal.item})' if chain_run.goal.item else ''}, {goal_count(chain_run)}"
+                         f" turn={turn.turn_id}")
+    open_plan(engine, chain_run, chain, ChainPlan(text, cmd.voice, cmd.expression.emotion, chain_run.goal))
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
     engine.chains[task] = chain_run
     task.add_done_callback(lambda done: chain_over(engine, done))
@@ -2697,6 +2701,100 @@ def goal_data(goal: Optional[Goal], done: Optional[int] = None) -> Dict[str, Any
     return {"goal": data}
 
 
+def goal_run(turn: _Turn, cmd: Command) -> "ChainRun":
+    """Идущая вереница хода (:func:`start_chain`). У хода «куда ещё» (``_Turn.goal_from``, :func:`more_goal`) - с
+    целью, счётом и местами вереницы, которую он продолжает (поле ``goal`` его команды не в счёт: цель уже идёт), и
+    та отмечена отдавшей цель (``ChainRun.handed``); у остальных - с целью команды."""
+    prev = turn.goal_from
+    if prev is None:
+        return ChainRun(turn, goal=cmd.goal)
+    prev.handed = True
+    return ChainRun(turn, goal=prev.goal, done=prev.done, visited=prev.visited, goal_round=prev.goal_round + 1)
+
+
+def visit(chain_run: "ChainRun", step: "action_chain.Step", arrived: bool) -> None:
+    """Место шага - в места вереницы (``ChainRun.visited``, их видит ход «куда ещё»): робот приехал, у шага есть имя
+    места и дело там - реплика или поручение по приезде. Дорога обратно местом не считается."""
+    place = action_chain.step_label(step.call)
+    if arrived and place and (step.call.say or step.call.then) and place not in chain_run.visited:
+        chain_run.visited += (place,)
+
+
+def goal_turn_at(chain: "action_chain.Chain") -> int:
+    """Где вереница спросит «куда ещё» (:func:`more_goal`): перед последним шагом, когда это дорога обратно (поездка
+    без реплики и поручения), - иначе после последнего шага (``len(chain.steps)``)."""
+    last = chain.steps[-1].call if chain.steps else None
+    back = last is not None and last.tool in kn.GOAL_BACK_TOOLS and not (last.say or last.then)
+    return len(chain.steps) - 1 if back else len(chain.steps)
+
+
+def goal_goes_on(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain",
+                 outcomes: Sequence["action_chain.StepOutcome"]) -> bool:
+    """Спросить ли «куда ещё» (:func:`more_goal`): у вереницы цель, и она не выполнена; ходов «куда ещё» на эту цель
+    меньше ``knowledge.GOAL_ROUNDS_MAX``; шаги до сих пор сделаны (провал поездки, пропуск - нет); вереницу не гасили
+    и срок не вышел; не тишина; и это не задание оператора - у него своё продолжение (:func:`continue_task`)."""
+    goal = chain_run.goal
+    return (goal is not None and chain_run.done < goal.target and chain_run.goal_round < kn.GOAL_ROUNDS_MAX
+            and all(o.status in ("done", "pending") for o in outcomes) and chain_run.stop_epoch is None
+            and not _halted(engine, chain_run) and not _chain_overdue(engine, chain_run.turn, chain)
+            and engine.session.snapshot.top("Silence") is None and chain_run.turn.source not in kn.TASK_SOURCES)
+
+
+def more_note(chain_run: "ChainRun", chain: "action_chain.Chain") -> str:
+    """Реплика хода «куда ещё» - пометка кода ``knowledge.GOAL_MORE_NOTE``: цель, сколько сделано, где уже был и
+    куда обратно (имя точки дороги обратно из плана, :func:`goal_turn_at`)."""
+    goal = chain_run.goal
+    back = action_chain.step_label(chain.steps[-1].call) if goal_turn_at(chain) < len(chain.steps) else ""
+    return kn.GOAL_MORE_NOTE.format(verb=kn.GOAL_VERBS[goal.kind], target=goal.target,
+                                    item=f" ({goal.item})" if goal.item else "", done=chain_run.done,
+                                    places=", ".join(chain_run.visited) or kn.GOAL_MORE_NOWHERE,
+                                    back=kn.GOAL_MORE_BACK.format(place=back) if back else "")
+
+
+async def more_goal(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain",
+                    outcomes: Sequence["action_chain.StepOutcome"], k: Optional[int]) -> bool:
+    """Ход «куда ещё» (``knowledge.GOAL_SOURCE``, rob_box_project#6270 шаг 2б): места плана кончились, а цель не
+    выполнена (:func:`goal_goes_on`) - модель получает ход, в котором реплика - пометка :func:`more_note`, а не слова
+    человека. Ход обычный (срок, проверка команды, запросы данных, речь), промолчать можно (больше некуда); срез тулов
+    - по словам просьбы (``_Turn.task_text``), поездки едут без вопроса - их и просили. Его вереница продолжает цель
+    (:func:`goal_run`) - эта кончается молча (:func:`hand_goal`, шаг ``k`` - дорога обратно - не едет). Ход сам поехал
+    без вереницы - дороги обратно нет, итог - как обычно. Возвращает, кончилась ли на этом вереница."""
+    if not goal_goes_on(engine, chain_run, chain, outcomes):
+        return False
+    parent = chain_run.turn
+    turn = _Turn(engine._new_id(), parent.epoch, more_note(chain_run, chain), kn.GOAL_SOURCE,
+                 TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
+                 wake_words=parent.wake_words, task_text=slice_text(parent), goal_from=chain_run)
+    engine._log.info(f"{LOG_MARK} цель маршрута не выполнена ({goal_count(chain_run)}): ход «куда ещё» "
+                     f"{chain_run.goal_round + 1}/{kn.GOAL_ROUNDS_MAX} turn={turn.turn_id} вереница={parent.turn_id}")
+    await code_turn(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+    if chain_run.handed:
+        hand_goal(engine, chain_run, chain, outcomes, k)
+        return True
+    if not any(call.tool in kn.MOTION_TOOLS for call in turn.acted):
+        engine._log.info(f"{LOG_MARK} ход «куда ещё» не поехал - вереница идёт по плану turn={turn.turn_id}")
+        return False
+    engine._log.info(f"{LOG_MARK} ход «куда ещё» поехал сам - дороги обратно нет turn={turn.turn_id}")
+    close_chain(engine, chain_run, outcomes)
+    return True
+
+
+def hand_goal(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain",
+              outcomes: Sequence["action_chain.StepOutcome"], k: Optional[int]) -> None:
+    """Вереница отдала цель веренице хода «куда ещё» (:func:`more_goal`): её дорога обратно (шаг ``k``) не едет -
+    событие ``step`` со статусом ``knowledge.GOAL_MORE_STEP``; итога нет - его скажет новая вереница: строка журнала и
+    событие ``end`` без фразы с ``handed``."""
+    turn = chain_run.turn
+    if k is not None:
+        step = chain.steps[k]
+        chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
+                    status=kn.GOAL_MORE_STEP)
+    engine._log.info(f"{LOG_MARK} вереница отдала цель дальше ({goal_count(chain_run)}): "
+                     f"{[(o.step.call.tool, o.status) for o in outcomes]} turn={turn.turn_id}")
+    chain_event(engine, turn, "end", "", statuses=[o.status for o in outcomes], stopped=False, timed_out=False,
+                handed=True, **goal_data(chain_run.goal, chain_run.done))
+
+
 @dataclass(frozen=True)
 class ChainPlan:
     """Фраза плана вереницы (:func:`start_chain`): текст, голос и эмоция команды."""
@@ -2727,6 +2825,12 @@ class ChainRun:
     #: Цель маршрута (``Command.goal``, rob_box_project#6270) и сколько по ней сделано (:func:`count_goal`).
     goal: Optional[Goal] = None
     done: int = 0
+    #: Места, где робот что-то делал (:func:`visit`), - у вереницы хода «куда ещё» с местами прежних (:func:`goal_run`).
+    visited: Tuple[str, ...] = ()
+    #: Сколько ходов «куда ещё» было на эту цель до вереницы (:func:`more_goal`); у вереницы просьбы - 0.
+    goal_round: int = 0
+    #: Вереница отдала цель веренице хода «куда ещё» (:func:`goal_run`): сама кончается молча (:func:`hand_goal`).
+    handed: bool = False
 
 
 def steer_chains(engine: "TurnEngine", kind: str, old: int, new: int) -> None:
@@ -2764,12 +2868,17 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
     «замолчи» - в новой (:func:`steer_chains`). Сделанный шаг говорит свою реплику остановки
     (:func:`say_at_stop`) и исполняет поручение по приезде ходом модели (:func:`brief_at_stop`), следующий ждёт
     конца их слов и разговора, что начался со слов хода остановки или с вопроса в готовой реплике
-    (:func:`talk_at_stop`, :func:`asked_at_stop`). Итог - :func:`close_chain`; вереница задания оператора, что
-    кончилась не по сроку, - ход продолжения задания (:func:`continue_task`)."""
+    (:func:`talk_at_stop`, :func:`asked_at_stop`). Места плана кончились, а цель маршрута не выполнена, - ход «куда
+    ещё» (:func:`more_goal`, перед дорогой обратно, :func:`goal_turn_at`): его вереница продолжает цель, эта на том
+    кончается. Итог - :func:`close_chain`; вереница задания оператора, что кончилась не по сроку, - ход продолжения
+    задания (:func:`continue_task`)."""
     turn = chain_run.turn
     outcomes: List[action_chain.StepOutcome] = []
     gone = timed_out = False
+    more_at = goal_turn_at(chain)
     for k, step in enumerate(chain.steps):
+        if k == more_at and await more_goal(engine, chain_run, chain, outcomes, k):
+            return
         overdue = _chain_overdue(engine, turn, chain)
         if gone or _halted(engine, chain_run) or overdue:
             timed_out = timed_out or overdue
@@ -2781,20 +2890,32 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
             chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool,
                         place=action_chain.step_label(step.call), status=kn.GOAL_MET_STEP)
             continue
-        outcome = await _run_step(engine, chain_run, chain, step, replace(snap, epoch=turn.epoch),
-                                  f"{turn.turn_id}/c{k}")
-        cut = _halted(engine, chain_run)
-        arrived = outcome.status == "done" and not cut
-        said = await say_at_stop(engine, chain_run, step) if arrived else ()
-        told = await brief_at_stop(engine, chain_run, step) if arrived else ()
-        await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
-        outcomes.append(replace(outcome, cut=cut, said=bool(said or told)))
-        chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
-                    status=outcome.status)
+        outcome = await chain_step(engine, chain_run, chain, k, snap)
+        outcomes.append(outcome)
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
+    if more_at == len(chain.steps) and await more_goal(engine, chain_run, chain, outcomes, None):
+        return
     summary = close_chain(engine, chain_run, outcomes, timed_out=timed_out)
     if not timed_out:
         await continue_task(engine, chain_run, summary)
+
+
+async def chain_step(engine: "TurnEngine", chain_run: ChainRun, chain: action_chain.Chain, k: int,
+                     snap: SessionSnapshot) -> "action_chain.StepOutcome":
+    """Шаг ``k`` вереницы (:func:`run_chain`): исход владельца, а приехал - реплика остановки (:func:`say_at_stop`),
+    поручение по приезде (:func:`brief_at_stop`) и разговор (:func:`talk_at_stop`); место, где робот что-то делал, -
+    в места вереницы (:func:`visit`); событие ``step``."""
+    turn, step = chain_run.turn, chain.steps[k]
+    outcome = await _run_step(engine, chain_run, chain, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
+    cut = _halted(engine, chain_run)
+    arrived = outcome.status == "done" and not cut
+    said = await say_at_stop(engine, chain_run, step) if arrived else ()
+    told = await brief_at_stop(engine, chain_run, step) if arrived else ()
+    await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
+    visit(chain_run, step, arrived)
+    chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
+                status=outcome.status)
+    return replace(outcome, cut=cut, said=bool(said or told))
 
 
 async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> Tuple[str, ...]:
@@ -3114,13 +3235,20 @@ async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str)
                  TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
                  wake_words=parent.wake_words, task_round=task_round, task_gen=parent.task_gen,
                  task_text=parent.task_text or parent.text)
-    engine.log.begin(turn.turn_id, turn.epoch, turn.text)
     engine._log.info(f"{LOG_MARK} задание оператора: продолжение {task_round}/{kn.TASK_ROUNDS_MAX} "
                      f"turn={turn.turn_id} после вереницы={parent.turn_id}")
+    await code_turn(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+
+
+async def code_turn(engine: "TurnEngine", turn: _Turn, work: Awaitable[None]) -> None:
+    """Ход, который начал код, а не человек (продолжение задания оператора, «куда ещё» цели маршрута): начало в
+    журнале хода, событие ``user`` с источником, стадия ``addressed``, работа ``work`` под сроком хода (:func:`_paced`)
+    и конец хода."""
+    engine.log.begin(turn.turn_id, turn.epoch, turn.text)
     engine._event("user", turn, text=turn.text, data={"source": turn.source})
     engine._ports.stage(turn.turn_id, turn.epoch, "addressed", "started", source=turn.source)
     try:
-        await _paced(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+        await _paced(engine, turn, work)
     finally:
         engine._finish(turn)
 
