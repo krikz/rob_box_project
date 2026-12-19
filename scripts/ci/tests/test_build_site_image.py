@@ -36,6 +36,7 @@ GOOD_SMOKE = "\n".join(
     [
         "arch x86_64",
         "caddy v2.11.9",
+        "rmw_zenoh 0.10.9-1resolute.20261211.113911",
         *(f"import {module} OK" for module in site.SMOKE_MODULES),
         site.SMOKE_NODE_OK,
     ]
@@ -113,6 +114,49 @@ def test_changed_tags_names_a_moved_and_a_vanished_tag() -> None:
         "r:c: было sha256:3, стало нет",
     ]
     assert site.changed_tags(before, dict(before, extra="sha256:5")) == []
+
+
+def test_base_report_tells_a_cache_hit_from_a_rebuild() -> None:
+    image = "`krikz/rob_box_base:ros2-zenoh-lyrical-amd64`"
+    name = site.base_tag("lyrical")
+    assert site.base_report(name, "sha256:1", "sha256:1", True) == (
+        f"База {image}: не изменилась (сборка по кешу), `sha256:1`"
+    )
+    assert site.base_report(name, "sha256:1", "sha256:2", True) == (
+        f"База {image}: пересобрана — было `sha256:1`, стало `sha256:2`"
+    )
+    assert site.base_report(name, None, "sha256:2", True) == (
+        f"База {image}: собрана этим запуском, `sha256:2`"
+    )
+    assert site.base_report(name, "sha256:1", "sha256:1", False) == (
+        f"База {image}: не собиралась, в реестре `sha256:1`"
+    )
+
+
+def test_rmw_version_is_read_from_the_smoke_output() -> None:
+    assert site.rmw_version(GOOD_SMOKE) == "0.10.9-1resolute.20261211.113911"
+    # Пакета нет или dpkg-query промолчал: строка без версии — не версия.
+    assert (
+        site.rmw_version(
+            GOOD_SMOKE.replace(
+                "rmw_zenoh 0.10.9-1resolute.20261211.113911", "rmw_zenoh "
+            )
+        )
+        == ""
+    )
+    assert site.rmw_version("arch x86_64") == ""
+    # Версия — справка, не условие годности: образ без неё проверку проходит.
+    silent = "\n".join(
+        line for line in GOOD_SMOKE.splitlines() if not line.startswith("rmw_zenoh")
+    )
+    assert site.smoke_failures(silent) == []
+
+
+def test_smoke_script_names_the_rmw_zenoh_package_of_the_image_distribution() -> None:
+    assert (
+        "dpkg-query -W -f='${Version}' \"ros-${ROS_DISTRO:-lyrical}-rmw-zenoh-cpp\""
+        in site.SMOKE_SCRIPT
+    )
 
 
 def test_smoke_output_is_judged_line_by_line() -> None:
@@ -420,17 +464,27 @@ def test_registry_that_does_not_answer_is_an_error_not_an_empty_list() -> None:
 def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """main() на реестре-сервере. Сборка кладёт тег площадки в реестр; что ещё она делает, задаёт тест."""
     calls: dict[str, list] = {"build": [], "smoke": []}
-    behaviour = {"push": True, "also": lambda: None, "smoke": GOOD_SMOKE}
+    # base — дайджест базы после её сборки: тот же, что в реестре (сборка по кешу), пока тест не задал другой.
+    behaviour = {
+        "push": True,
+        "also": lambda: None,
+        "smoke": GOOD_SMOKE,
+        "base": "sha256:site-base",
+    }
 
-    def fake_build(repo_root, commit, tag, registry_address, ros_distro, need_base):
+    def fake_build(repo_root, commit, tag, registry_address, ros_distro, build_base):
         calls["build"].append(
             {
                 "commit": commit,
                 "tag": tag,
-                "need_base": need_base,
+                "build_base": build_base,
                 "ros_distro": ros_distro,
             }
         )
+        if build_base:
+            registry.tags[site.BASE_REPOSITORY][site.base_tag(ros_distro)] = behaviour[
+                "base"
+            ]
         if behaviour["push"]:
             registry.tags[site.REPOSITORY][
                 site.service_tag(tag, ros_distro)
@@ -461,25 +515,98 @@ def test_missing_site_tag_is_built_checked_and_reported(
     run, calls, _behaviour, summary = flow
     assert run("--tag", ROBOT_TAG) == 0
     assert calls["build"] == [
-        {"commit": COMMIT, "tag": ROBOT_TAG, "need_base": False, "ros_distro": "lyrical"}
+        {
+            "commit": COMMIT,
+            "tag": ROBOT_TAG,
+            "build_base": True,
+            "ros_distro": "lyrical",
+        }
     ]
     assert calls["smoke"] == [f"{registry.address}/krikz/rob_box:{SITE_TAG}"]
     text = summary.read_text(encoding="utf-8")
     assert f"`krikz/rob_box:{SITE_TAG}`" in text
     assert "`sha256:site-quest`" in text
     assert "Собран этим запуском" in text
+    assert (
+        "- База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не изменилась (сборка по кешу), `sha256:site-base`"
+        in text
+    )
+    assert (
+        "- rmw_zenoh образа: `0.10.9-1resolute.20261211.113911` — у плат робота должна быть та же версия"
+        in text
+    )
     assert "QUEST_TAG=dev-b8462e5-amd64\nQUEST_PLATFORM=linux/amd64" in text
     assert "Теги робота до и после: 4, изменений нет" in text
     assert "::error::" not in capsys.readouterr().out
 
 
-def test_base_is_built_when_its_site_tag_is_not_in_the_registry(
+def test_base_changed_in_the_commit_is_rebuilt_and_both_digests_are_reported(
+    flow, registry: Registry, capsys
+) -> None:
+    """19.12.2026: тег базы был в реестре, и образ консоли дважды молча собрался на старой базе (#6378, #6392)."""
+    run, calls, behaviour, summary = flow
+    behaviour["base"] = "sha256:site-base-of-this-commit"
+    assert run("--tag", ROBOT_TAG) == 0
+    assert calls["build"][0]["build_base"] is True
+    line = (
+        "База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: пересобрана — "
+        "было `sha256:site-base`, стало `sha256:site-base-of-this-commit`"
+    )
+    assert "- " + line in summary.read_text(encoding="utf-8")
+    assert line in capsys.readouterr().out
+
+
+def test_first_base_of_a_distribution_is_reported_as_built(
+    flow, registry: Registry
+) -> None:
+    run, calls, _behaviour, summary = flow
+    del registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-lyrical-amd64"]
+    assert run("--tag", ROBOT_TAG) == 0
+    assert calls["build"][0]["build_base"] is True
+    assert (
+        "База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: собрана этим запуском, `sha256:site-base`"
+        in summary.read_text(encoding="utf-8")
+    )
+
+
+def test_keep_base_leaves_the_base_of_the_registry_and_says_so(
+    flow, registry: Registry
+) -> None:
+    run, calls, behaviour, summary = flow
+    behaviour["base"] = "sha256:must-not-appear"
+    assert run("--tag", ROBOT_TAG, "--keep-base") == 0
+    assert calls["build"][0]["build_base"] is False
+    assert (
+        registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-lyrical-amd64"]
+        == "sha256:site-base"
+    )
+    assert (
+        "База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не собиралась, в реестре `sha256:site-base`"
+        in summary.read_text(encoding="utf-8")
+    )
+
+
+def test_keep_base_still_builds_a_base_that_is_not_in_the_registry(
     flow, registry: Registry
 ) -> None:
     run, calls, _behaviour, _summary = flow
     del registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-lyrical-amd64"]
+    assert run("--tag", ROBOT_TAG, "--keep-base") == 0
+    assert calls["build"][0]["build_base"] is True, "без базы службу не собрать"
+
+
+def test_image_that_does_not_name_its_rmw_zenoh_is_reported_for_a_manual_check(
+    flow,
+) -> None:
+    run, _calls, behaviour, summary = flow
+    behaviour["smoke"] = "\n".join(
+        line for line in GOOD_SMOKE.splitlines() if not line.startswith("rmw_zenoh")
+    )
     assert run("--tag", ROBOT_TAG) == 0
-    assert calls["build"][0]["need_base"] is True
+    assert (
+        "- rmw_zenoh образа: версия не определена — сверьте с платами робота вручную"
+        in summary.read_text(encoding="utf-8")
+    )
 
 
 def test_tag_already_in_the_registry_is_not_rebuilt_but_is_checked(
@@ -493,6 +620,10 @@ def test_tag_already_in_the_registry_is_not_rebuilt_but_is_checked(
     text = summary.read_text(encoding="utf-8")
     assert "`sha256:earlier`" in text
     assert "Уже лежал в реестре, сборки не было" in text
+    assert (
+        "База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не собиралась, в реестре `sha256:site-base`"
+        in text
+    )
 
 
 def test_rebuild_flag_builds_over_an_existing_tag(flow, registry: Registry) -> None:
@@ -682,7 +813,7 @@ def test_commit_is_found_by_its_short_name_and_a_missing_one_is_refused(repo) ->
 
 def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) -> None:
     root, first, log = repo
-    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", need_base=True)
+    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", build_base=True)
     base, service = _entries(log)
     common = [
         "--platform",
@@ -707,9 +838,9 @@ def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) ->
     ), "рабочий каталог не переключён"
 
 
-def test_base_is_skipped_when_it_is_in_the_registry(repo) -> None:
+def test_base_is_skipped_on_request(repo) -> None:
     root, first, log = repo
-    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", need_base=False)
+    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", build_base=False)
     assert [entry["argv"][0] for entry in _entries(log)] == ["service"]
 
 
@@ -719,7 +850,7 @@ def test_failed_build_is_an_error_and_the_tree_is_still_removed(
     root, first, log = repo
     monkeypatch.setenv("STUB_BUILD_RC", "3")
     with pytest.raises(site.SiteImageError, match="кодом 3"):
-        site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", need_base=True)
+        site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", build_base=True)
     assert len(_entries(log)) == 1, "после отказа базы служба не собирается"
     assert _git(root, "worktree", "list").count("\n") == 0
 
