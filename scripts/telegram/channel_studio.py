@@ -233,7 +233,13 @@ class StudioBot:
             params["show_caption_above_media"] = True
         if keyboard:
             params["reply_markup"] = keyboard
-        return self._post(method, params, files={field: str(path)}, timeout=max(self.timeout, 180))
+        files = {field: str(path)}
+        cover = lib.video_cover(Path(path)) if field == "video" else None
+        if cover is not None:
+            # превью черновика — как будет в канале: обложка ролика, а не пустой первый кадр
+            params["cover"] = "attach://cover"
+            files["cover"] = str(cover)
+        return self._post(method, params, files=files, timeout=max(self.timeout, 180))
 
     def edit_message_media(
         self, chat_id: int, message_id: int, path: Path, caption: str = "", keyboard: Optional[dict] = None
@@ -244,10 +250,15 @@ class StudioBot:
             return {"ok": False, "description": f"тип {Path(path).suffix} не поддержан"}
         _method, field, _action = kind
         input_media = {"type": field, "media": "attach://file", "caption": caption, "parse_mode": "HTML"}
+        files = {"file": str(path)}
+        cover = lib.video_cover(Path(path)) if field == "video" else None
+        if cover is not None:
+            input_media["cover"] = "attach://cover"
+            files["cover"] = str(cover)
         params = {"chat_id": chat_id, "message_id": message_id, "media": input_media}
         if keyboard:
             params["reply_markup"] = keyboard
-        return self._post("editMessageMedia", params, files={"file": str(path)}, timeout=max(self.timeout, 180))
+        return self._post("editMessageMedia", params, files=files, timeout=max(self.timeout, 180))
 
     def get_file(self, file_id: str) -> dict:
         """getFile: путь файла на серверах Telegram (ботам — до 20 МБ)."""
@@ -545,9 +556,7 @@ def apply_post_action(state: dict, post_id: str, action: str) -> str:
         # Событие закрыто: пост одобрен и поставлен в очередь. До этого факт висел
         # в ожидании, и его можно было предложить снова.
         st.mark_covered(state, set(record.get("fact_keys") or []), post_id, _now())
-        return (
-            f"Пост {post_id} одобрен — он в очереди канала, выйдет в слот {lib.slot_text(slot)}."
-        )
+        return f"Пост {post_id} одобрен — он в очереди канала, выйдет в слот {lib.slot_text(slot)}."
     if action == ACTION_REJECT:
         record["status"] = "rejected"
         st.mark_rejected(state, set(record.get("fact_keys") or []), _now())

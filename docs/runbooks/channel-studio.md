@@ -179,6 +179,8 @@ journalctl --user -u studio-sync.service -n 20
 5. собирает моушн-ролик MP4 (1080×1920, тема оформления чередуется сама; на кадрах со стенда — плашка
    «СТЕНД: ЭТАЖ И ЛЮДИ — СИМУЛЯТОР · ЗВУК УБРАН»); музыка — треки, которые Шифу прислал студии
    (`docker/studio/run/media/inbox/*.mp3`, чередуются по ключу ролика, берётся самый громкий отрезок);
+   рядом с роликом — **обложка** `<ролик>.cover.jpg` (первая сцена целиком): черновик и пост в канале уходят
+   с ней (Bot API `cover`), иначе превью в ленте — пустой первый кадр;
 6. проверяет черновик валидатором публикатора (`studio_digest_post.py` → `channel_lib.validate`) и
    присылает Шифу штатной командой `channel_studio.py post` — с кнопками. В канал — только кнопкой;
 7. отмечает отправленное в журнале показанного (`feedstudio.cli ledger add`) — следующий сюжет будет про другое.
@@ -192,7 +194,7 @@ journalctl --user -u studio-sync.service -n 20
 | Профиль канала | `profiles/robbox/profile.json` в движке: темы-сюжеты, расписание, запреты, словарик для модели, `story.where_mark` |
 | Медиатека клипов | файлы — `/home/builder/feed-studio-media/robbox/` (`media` в `feed-studio.json`); список, главы и приватность — `profiles/robbox/media/library.json` в движке |
 | Журнал показанного | `docker/studio/run/feed-studio-ledger.json` (`ledger` в `feed-studio.json`) |
-| Результат | дайджест — `docker/studio/run/media/digest/<ГГГГ-Wнн>/`, сюжет — `docker/studio/run/media/story/<ГГГГ-ММ-ДД>/`: `events-*.jsonl`, `board.json`, `digest.mp4`/`story.mp4`, `post.json` |
+| Результат | дайджест — `docker/studio/run/media/digest/<ГГГГ-Wнн>/`, сюжет — `docker/studio/run/media/story/<ГГГГ-ММ-ДД>/`: `events-*.jsonl`, `board.json`, `digest.mp4`/`story.mp4` и обложка `*.cover.jpg`, `post.json` |
 
 Прогон вручную без отправки Шифу (журнал не трогается):
 
