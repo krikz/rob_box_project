@@ -1,0 +1,104 @@
+"""Снимок показанного для feed-studio. Только чтение очереди и состояния бота."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import channel_lib as lib
+
+
+def bound_manifest(value, media: str) -> dict:
+    """Связь с исходным роликом теряется, если редактор заменил медиа."""
+    if not isinstance(value, dict) or not media or value.get("media") != media:
+        return {}
+    if value.get("kind") not in ("story", "digest"):
+        return {}
+    for key in ("board", "channel"):
+        if not isinstance(value.get(key), str) or not value[key].strip():
+            return {}
+    for key in ("topics", "clips"):
+        if not isinstance(value.get(key), list) or any(not isinstance(item, str) for item in value[key]):
+            return {}
+    return {key: value[key] for key in ("board", "kind", "channel", "topics", "clips", "media")}
+
+
+def from_board(board: dict, media: str) -> dict:
+    return bound_manifest({
+        "board": board.get("id"),
+        "kind": board.get("kind"),
+        "channel": board.get("channel"),
+        "topics": board.get("topics", []),
+        "clips": board.get("clips", []),
+        "media": media,
+    }, media)
+
+
+def _entry(manifest: dict, at: str, status: str) -> dict:
+    return {key: value for key, value in manifest.items() if key != "media"} | {"at": at, "status": status}
+
+
+def published_entries(queue_dir: Path, channel: str, out=print) -> list:
+    entries = []
+    for path in sorted(queue_dir.glob("[0-9]*-*.md")):
+        if lib.queue_number(path.name) is None:
+            continue
+        try:
+            post = lib.parse_post(path)
+            if post.status != "posted" or not post.posted_at or not post.message_id or post.message_id < 1:
+                continue
+            if not post.feed_studio:
+                continue
+            manifest = bound_manifest(json.loads(post.feed_studio), post.media)
+        except (OSError, ValueError) as exc:
+            out(f"[studio-ledger] пропускаю запись очереди {path.name}: {type(exc).__name__}")
+            continue
+        if manifest.get("channel") == channel:
+            entry = _entry(manifest, post.posted_at.isoformat(), "published")
+            entries.append({**entry, "message_id": post.message_id})
+    return entries
+
+
+def delivered_entries(state: dict, channel: str) -> list:
+    entries = []
+    for post in (state.get("posts") or {}).values():
+        if post.get("status") != "proposed":
+            continue
+        media = post.get("media_ref") or post.get("media_path") or ""
+        manifest = bound_manifest(post.get("feed_studio"), media)
+        receipt = post.get("feed_studio_delivered") or {}
+        if manifest.get("channel") == channel and receipt.get("media") == media and receipt.get("at"):
+            entries.append(_entry(manifest, receipt["at"], "delivered"))
+    return entries
+
+
+def snapshot(queue_dir: Path, state_path: Path, channel: str, out=print) -> list:
+    entries = published_entries(queue_dir, channel, out)
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return entries
+    except (OSError, ValueError) as exc:
+        out(f"[studio-ledger] без личных черновиков: не прочитал состояние ({type(exc).__name__})")
+        return entries
+    return entries + delivered_entries(state, channel)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--queue", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    channel = json.loads(args.profile.read_text(encoding="utf-8"))["id"]
+    entries = snapshot(args.queue, args.state, channel)
+    args.out.write_text(json.dumps({"entries": entries}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    count = sum(entry["status"] == "published" for entry in entries)
+    print(f"[studio-ledger] {channel}: подтверждено в канале {count}, частных черновиков {len(entries) - count}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

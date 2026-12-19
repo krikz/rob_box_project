@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import channel_lib as lib  # noqa: E402
+import studio_feed_ledger as feed_ledger  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -48,6 +49,7 @@ def build_post(board: dict, video: Path) -> dict:
         raise ValueError("в раскадровке нет подписи (caption)")
     first = caption.splitlines()[0]
     title = html.unescape(re.sub(r"<[^>]+>", "", first)).strip()
+    manifest = feed_ledger.from_board(board, str(video))
     return {
         "id": post_id(board),
         "title": title,
@@ -55,6 +57,7 @@ def build_post(board: dict, video: Path) -> dict:
         "tags": lib.extract_tags(caption),
         "media_path": str(video),
         "note": NOTES.get(board.get("kind", "digest"), "ролик студии"),
+        **({"feed_studio": manifest} if manifest else {}),
     }
 
 

@@ -12,8 +12,8 @@
 #                  тексты пишет модель (MiniMax), проверяет код feed-studio;
 #   render       — моушн-ролик MP4 (тема оформления чередуется сама);
 # дальше — формат студии: studio_digest_post.py проверяет черновик тем же валидатором,
-# что и публикатор, и channel_studio.py post присылает его Шифу с кнопками; отправленное
-# отмечается в журнале показанного (ledger) — следующий сюжет будет про другое.
+# что и публикатор, и channel_studio.py post присылает его Шифу с кнопками.
+# Показы берём из подтверждённых публикаций очереди; недавний черновик даёт только короткую паузу.
 # Публикация в канал — только кнопкой «Опубликовать» (правило 06.11 в силе).
 #
 # Переменные (для тестов и другой раскладки):
@@ -21,7 +21,7 @@
 #   STUDIO_SECRETS         — секреты студии (по умолчанию docker/studio/.env.secrets)
 #   STUDIO_RUN_DIR         — рабочий каталог студии (по умолчанию docker/studio/run)
 #   STUDIO_DEVELOP_WORKTREE — worktree develop, откуда берутся медиа (лицо робота)
-#   STUDIO_DIGEST_DRY_RUN=1 — собрать ролик и черновик, но Шифу не отправлять и журнал не трогать
+#   STUDIO_DIGEST_DRY_RUN=1 — собрать локальные файлы, но не отправлять и не менять очередь/состояние
 set -euo pipefail
 
 KIND="${1:-digest}"
@@ -53,7 +53,6 @@ DAYS="$(cfg days)"
 WORKERS="$(cfg workers)"
 MEDIA_ROOT="$(cfg media)"
 LEDGER_NAME="$(cfg ledger)"
-LEDGER="$RUN_DIR/${LEDGER_NAME:-feed-studio-ledger.json}"
 
 # 1. Движок ровно той версии, что закреплена в репозитории (как пин ядра).
 if [ ! -d "$FS_DIR/.git" ]; then
@@ -79,14 +78,20 @@ set +a
 UNTIL="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 SINCE="$(date -u -d "-$DAYS days" +%Y-%m-%dT%H:%M:%SZ)"
 if [ "$KIND" = "digest" ]; then
-    OUT="$RUN_DIR/media/digest/$(date -u +%G-W%V)"
+    PERIOD_DIR="$RUN_DIR/media/digest/$(date -u +%G-W%V)"
 else
-    OUT="$RUN_DIR/media/story/$(date -u +%Y-%m-%d)"
+    PERIOD_DIR="$RUN_DIR/media/story/$(date -u +%Y-%m-%d)"
 fi
-mkdir -p "$OUT"
+mkdir -p "$PERIOD_DIR"
+# Повторная сборка за тот же период не меняет ролик, который уже одобрили или поставили в очередь.
+OUT="$(mktemp -d "$PERIOD_DIR/run-XXXXXXXX")"
 log "окно: $SINCE … $UNTIL → $OUT"
 
 cd "$FS_DIR"
+LEDGER="$OUT/${LEDGER_NAME:-feed-studio-ledger.json}"
+python3 "$REPO_ROOT/scripts/telegram/studio_feed_ledger.py" \
+    --queue "${STUDIO_QUEUE_DIR:-$REPO_ROOT/docs/channel/queue}" \
+    --state "${STUDIO_STATE:-$REPO_ROOT/docker/studio/state.json}" --profile "$PROFILE" --out "$LEDGER"
 EVENTS="$OUT/events-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
 MEDIA_ARGS=()
 if [ -n "$MEDIA_ROOT" ] && [ -d "$MEDIA_ROOT" ]; then
@@ -145,12 +150,8 @@ python3 -m feedstudio.cli "${RENDER_ARGS[@]}"
 # 5. Черновик студии: проверка валидатором публикатора, затем Шифу с кнопками.
 python3 "$REPO_ROOT/scripts/telegram/studio_digest_post.py" "$OUT/board.json" "$OUT/$KIND.mp4" --out "$OUT/post.json"
 if [ "${STUDIO_DIGEST_DRY_RUN:-0}" = "1" ]; then
-    log "dry-run: Шифу не отправляю, журнал не трогаю, черновик — $OUT/post.json"
+    log "dry-run: не отправляю и не меняю состояние, черновик — $OUT/post.json"
     exit 0
 fi
 python3 "$REPO_ROOT/scripts/telegram/channel_studio.py" post "$OUT/post.json"
-
-# 6. Журнал показанного: сюжет и клипы ушли Шифу — следующий сюжетный пост возьмёт другую тему
-#    (штраф темы 6 суток, клипы не повторяются 21 сутки), дайджест тоже учитывается.
-python3 -m feedstudio.cli ledger add "$OUT/board.json" --ledger "$LEDGER" --kind "$KIND"
-log "готово: черновик у Шифу, отмечен в журнале $LEDGER"
+log "готово: черновик у Шифу; публикация ещё не подтверждена"
