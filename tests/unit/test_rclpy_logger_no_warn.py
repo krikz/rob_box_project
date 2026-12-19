@@ -17,11 +17,20 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+# Сабмодули (src/ros2leds, src/vesc_nexus) — свои репозитории со своим CI: их правка идёт туда, а сюда — сдвиг gitlink
+# (ros2leds: .warn → .warning — отдельный PR в krikz/ros2leds).
+SUBMODULES = tuple(
+    line.split("=", 1)[1].strip() + "/"
+    for line in (ROOT / ".gitmodules").read_text(encoding="utf-8").splitlines()
+    if line.strip().startswith("path")
+) if (ROOT / ".gitmodules").exists() else ()
 SOURCES = sorted(
     path
     for folder in ("src", "docker", "scripts", "tools")
     for path in (ROOT / folder).rglob("*.py")
-    if "__pycache__" not in path.parts and not {"test", "tests"} & set(path.relative_to(ROOT).parts)
+    if "__pycache__" not in path.parts
+    and not {"test", "tests"} & set(path.relative_to(ROOT).parts)
+    and not path.relative_to(ROOT).as_posix().startswith(SUBMODULES)
 )
 WARN_CALL = re.compile(r"get_logger\(\)\s*\.warn\s*\(")
 # log = node.get_logger()  /  self._log = self.get_logger()  /  logger: RcutilsLogger = self.get_logger()
@@ -91,6 +100,11 @@ def test_no_rclpy_logger_warn():
         "у логгера rclpy вызван .warn(...) — в rclpy Lyrical его нет, узел упадёт AttributeError; "
         f"пишите .warning(...): {found}"
     )
+
+
+def test_submodules_are_known():
+    """Пропуск сабмодулей — по .gitmodules, а не по зашитым именам."""
+    assert "src/ros2leds/" in SUBMODULES
 
 
 def test_pending_files_still_exist():
