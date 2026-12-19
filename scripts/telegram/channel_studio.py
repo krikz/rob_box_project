@@ -267,6 +267,8 @@ class StudioBot:
 
     def download_file(self, file_path: str, dest: Path) -> str:
         """Скачать файл по пути из getFile. Пустая строка — успех. URL с токеном наружу не печатается."""
+        from studio_inbox import BOT_FILE_LIMIT
+
         try:
             import requests  # локальный импорт: сеть нужна только вживую
         except ImportError:
@@ -277,12 +279,20 @@ class StudioBot:
             with (self._session or requests).get(url, stream=True, timeout=max(self.timeout, 120)) as response:
                 if response.status_code != 200:
                     return f"HTTP {response.status_code}"
+                size = 0
                 with open(part, "wb") as handle:
                     for chunk in response.iter_content(1 << 16):
+                        size += len(chunk)
+                        if size > BOT_FILE_LIMIT:
+                            return "файл больше 20 МБ"
                         handle.write(chunk)
+                if not size:
+                    return "Telegram вернул пустой файл"
+            part.replace(dest)
         except Exception as e:  # noqa: BLE001 — не печатать URL: в нём токен
             return f"ERR {type(e).__name__}"
-        part.replace(dest)
+        finally:
+            part.unlink(missing_ok=True)
         return ""
 
     def edit_message_caption(

@@ -21,6 +21,7 @@ from typing import Optional
 import channel_studio as cs
 import studio_inbox as inbox
 import studio_intent as intent
+import studio_library_intake as intake
 import studio_rules as rules
 
 CAN_DO = "текст, фото, видео, GIF и документы (до 20 МБ)"
@@ -51,6 +52,13 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
             out,
         )
         _submit(runner, bot, key, (inbox.attach_job,) + args)
+    elif kind == "library_upload":
+        key = f"library-upload:{decision['message_id']}"
+        if runner.claim(key):
+            runner.submit(
+                key, intake.job, bot, cs.SHIFU_CHAT_ID, decision["media"],
+                decision["caption"], decision["message_id"], out,
+            )
     elif kind == "action":
         _action(bot, state_path, decision, runner, out)
     elif kind == "confirm":
@@ -70,8 +78,17 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
     cs._advance_offset(state, update_id)
     if (message.get("chat") or {}).get("id") != cs.SHIFU_CHAT_ID:
         return {"kind": "skip"}
-    note = cs.capture_message(state, message)
     media = inbox.media_of(message)
+    caption = intake.caption_of(message.get("caption") or message.get("text") or "")
+    if caption is not None:
+        chat = message.get("chat") or {}
+        sender = message.get("from") or {}
+        if chat.get("type") != "private" or sender.get("id") != cs.SHIFU_CHAT_ID:
+            return {"kind": "skip"}
+        if not media or not intake.extension(media):
+            return {"kind": "unsupported", "answer": intake.HOW}
+        return {"kind": "library_upload", "media": media, "caption": caption, "message_id": message.get("message_id")}
+    note = cs.capture_message(state, message)
     reply_to = (message.get("reply_to_message") or {}).get("message_id")
     base = {"note": note, "message_id": message.get("message_id")}
     if media is not None:
