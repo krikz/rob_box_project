@@ -26,6 +26,13 @@
 поставила развороты отдельными шагами после поездок: 9 шагов, маршрут не начался - «Это слишком долго за один раз —
 давай по частям.». 0.7.174: вереница за лимитом - нарушение ``chain_too_long``, повтор с подсказкой, как ужать.
 
+Стенд 19.12.2026 09:08Z (ядро 0.7.173): «встреть гостей…» - разворот и подъезд у аудитории 101 (к чужому), поездка в
+холл после встречи - образец формы 0.7.172 начинался с разворота; в ходе после подъезда - снова разворот, взгляд,
+наблюдение 15 с, ещё разворот - Nav2 ABORTED, вслух «Не доехал: навигация прервалась.». 0.7.175: в образце - поездка
+туда, где гости, первой; в пометке встречи - без разворота и поиска; отказ разворота - «Не получилось повернуться».
+Владелец в ТГ 09:12Z про то же наблюдение: «нафига наблюдать, когда в кадре никого нет? У нас же есть детектор» -
+счёт людей - разворот к людям или камера, наблюдение - только о том, кто в кадре.
+
 LLM нет: ответы модели - заготовки, владельцы - заглушки (``stop_stand``).
 """
 
@@ -111,19 +118,43 @@ def test_the_tour_rule_says_why_notes_and_not_ready_words():
 def test_the_tour_rule_shows_the_shape_of_the_tour():
     """Стенд №93 07:14Z: «проведи этих двух гостей» - в команде два разворота и столовая, рассказ до поездки."""
     text = _rule("tour")
-    assert "The shape with the turn-to-people tool: turn to the group; `approach_person` +" in text
+    assert "The shape with the turn-to-people tool: the trip to where the guests are, when you are elsewhere;" in text
+    assert "turn to the group; `approach_person` +" in text
     assert "the trip to the first place + «повернись к гостям, посчитай, расскажи об этом месте»" in text
     assert "the trip back + «повернись к гостям, попрощайся»" in text
     assert "every place is a trip with its own note, nothing is told before the trip" in text
     assert "face_group" not in text, "скрытого имени тула в правиле нет - словами"
 
 
-def test_fewer_guests_wait_with_the_observation_before_the_words():
-    """Речь закрывает ход по приезде: «позови и подожди» неисполнимо - сначала наблюдение, его ответ, потом слова."""
+def test_the_meeting_note_has_no_turn_and_no_search():
+    """Стенд 09:09Z: после подъезда ход снова разворачивался, смотрел и наблюдал 15 с - и не поздоровался."""
     text = _rule("tour")
-    assert "fewer → wait with the observation tool («подошли ли все гости?»), its answer comes back to you" in text
-    assert "then tell and call whoever is still missing" in text
-    assert "call them and wait" not in text
+    assert "no turn and no search in this note: you already face them" in text
+
+
+def test_a_failed_turn_to_people_says_it_did_not_turn():
+    """Отказ разворота - о повороте, а не «Не доехал: навигация прервалась.» класса движения."""
+    from rob_box_dialog import phrases
+
+    assert kn.TOOL_PHRASES[kn.FACE_GROUP_TOOL]["rejected"] == "face_group.failed"
+    assert phrases.text("face_group.failed") == "Не получилось повернуться к людям."
+
+
+def test_fewer_guests_are_called_with_a_question_not_observed():
+    """Владелец в ТГ 19.12.2026 09:12Z (стенд 09:09Z, наблюдение 15 с «сколько людей…» при пустом кадре): «нафига
+    наблюдать, когда в кадре никого нет? У нас же есть детектор». Счёт - разворот к людям или камера, не наблюдение;
+    меньше гостей - рассказ и зов вопросом (после вопроса робот ждёт дольше). Речь закрывает ход по приезде: «позови и
+    подожди» в одном ходе неисполнимо."""
+    text = _rule("tour")
+    assert "fewer → tell about the place and call whoever is missing with a question" in text
+    assert "never the observation tool: it does not count people and has nothing to look at when nobody" in text
+    assert "wait with the observation tool" not in text and "call them and wait" not in text
+
+
+def test_the_stop_rule_observes_only_someone_in_view():
+    text = _rule("stop")
+    assert "what one glance cannot tell about someone in view" in text
+    assert "nobody in view → nothing to observe" in text
 
 
 def test_the_route_rule_does_not_send_a_guide_to_ready_words():

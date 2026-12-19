@@ -2400,10 +2400,11 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # «Приехал.» класса; езда вперёд-назад и отказы - ключи класса, как раньше
     MOVE_DIRECTION_TOOL: MappingProxyType({"done": ByData(("kind",), {("turn",): "motion.turned"})}),
     # разворот к людям рядом (rob_box_project#6270): «Повернулся к вам.» / «Развернулся: людей рядом не вижу.» по
-    # источнику направления; без поворота (``turn=false``) - счёт: «Рядом вижу людей: 2.»
+    # источнику направления; без поворота (``turn=false``) - счёт: «Рядом вижу людей: 2.»; отказ - о повороте, а не
+    # «Не доехал: …» класса
     FACE_GROUP_TOOL: MappingProxyType({"done": ByData(("kind", "source"), {
         ("turn", "lidar"): "face_group.turned", ("turn", "default"): "face_group.turned_blind",
-    }, "face_group.counted")}),
+    }, "face_group.counted"), "rejected": "face_group.failed"}),
     "memory_save": MappingProxyType({"done": "memory.saved"}),
     # имя лицу (#4469): «Готово: лицо fff371fe теперь Кирилл.» - шаблон по данным владельца лиц (``id``, ``stored_name`` -
     # имя, прочитанное из базы после записи, ``previous_name``), а не слова модели
@@ -5887,14 +5888,17 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " group — in that turn do it as the only action (without the turn-to-people tool put the turn step"
                " after the trip and give the note to it); then count the people against how many you lead (the count"
                " of the turn-to-people tool, else look with `get_perception_context`); all are here → tell about the"
-               " place briefly; fewer → wait with the observation tool («подошли ли все гости?»), its answer comes"
-               " back to you, then tell and call whoever is still missing. At the places these notes, not ready"
-               " words: ready words are written now, before you see who came along. Never say that everyone is here"
-               " before you have counted. End with the trip back and a goodbye to the group. The shape with the"
-               " turn-to-people tool: turn to the group; `approach_person` + «поздоровайся, представься гидом,"
-               " позови за собой»; the trip to the first place + «повернись к гостям, посчитай, расскажи об этом"
-               " месте»; the trip to the next place + the same; the trip back + «повернись к гостям, попрощайся» —"
-               " every place is a trip with its own note, nothing is told before the trip."),
+               " place briefly; fewer → tell about the place and call whoever is missing with a question (after a"
+               " question the robot waits longer). Counting is the number of the turn-to-people tool or the camera"
+               " data, never the observation tool: it does not count people and has nothing to look at when nobody"
+               " is in view. At the places these notes, not ready words: ready words are written now, before you see"
+               " who came along. Never say that everyone is here before you have counted. End with the trip back and"
+               " a goodbye to the group. The shape with the turn-to-people tool: the trip to where the guests are,"
+               " when you are elsewhere; turn to the group; `approach_person` + «поздоровайся, представься гидом,"
+               " позови за собой» — no turn and no search in this note: you already face them; the trip to the first"
+               " place + «повернись к гостям, посчитай, расскажи об этом месте»; the trip to the next place + the"
+               " same; the trip back + «повернись к гостям, попрощайся» — every place is a trip with its own note,"
+               " nothing is told before the trip."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"
@@ -5919,8 +5923,10 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " in the request («доложи Петру Сергеевичу») is already enough: the finding tool checks the faces"
                " itself - do not look that name up in memory and do not ask who it is. A turn that starts with"
                " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
-               " (`get_perception_context`; what one glance cannot tell — is someone smoking, lying on the floor —"
-               " the observation tool with that closed question, its answer comes back to you), then say what the"
+               " (`get_perception_context`; what one glance cannot tell about someone in view — is someone smoking,"
+               " lying on the floor — the observation tool with that closed question, its answer comes back to you;"
+               " nobody in view → nothing to observe, and how many people are there is the camera data, not that"
+               " tool), then say what the"
                " task asks to the people there, as the robot - and in the role the request gave you for the route,"
                " if any («ты кот Бегемот», «ты гид»): the role holds at every stop, so carry it into each `then` note"
                " you write («от лица кота Бегемота: …»); nobody you need is there → `passed`. To talk to a person"
