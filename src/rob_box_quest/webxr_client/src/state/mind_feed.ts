@@ -73,6 +73,8 @@ export interface MindTasksRoute {
   steps: string[];
   statuses: string[];
   ageS: number;
+  /** Цель маршрута со счётом (#6270); нет цели или доска её не несёт — нет поля. */
+  goal?: MindGoal;
 }
 
 /** Доска задач (`mind_tasks`): что агент делает сейчас — маршрут (или null) и действия, обещанные и ещё без итога. */
@@ -298,11 +300,13 @@ export function parseMindTasks(raw: unknown): MindTasks | null {
   if (raw.route !== null && raw.route !== undefined) {
     const r = raw.route;
     if (!isRecord(r) || !isAge(r.age_s)) return null;
+    const goal = parseGoal(r.goal);
     route = {
       task: typeof r.task === "string" ? r.task : "",
       steps: textsKept(r.steps),
       statuses: textsKept(r.statuses),
-      ageS: r.age_s
+      ageS: r.age_s,
+      ...(goal !== null ? { goal } : {})
     };
   }
   const acting = raw.acting
@@ -1137,13 +1141,21 @@ function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: 
     ended: false,
     stopped: false,
     timedOut: false,
-    // Цели на доске нет: она — из событий той же вереницы.
-    goal: same?.goal ?? null,
+    goal: boardGoal(same?.goal ?? null, route.goal ?? null),
     handed: false,
     asking: same?.asking ?? null,
     startedAtMs: same?.startedAtMs ?? atMs - route.ageS * 1000,
     lastAtMs: same?.lastAtMs ?? atMs
   };
+}
+
+/**
+ * Цель маршрута доски: из событий той же вереницы, если их счёт сказан, иначе — доски (шлем вошёл посреди маршрута:
+ * план и счёт выпали из последних событий; у плана хода «куда ещё» счёта нет, а доска его уже продолжила).
+ */
+function boardGoal(fromEvents: MindGoal | null, fromBoard: MindGoal | null): MindGoal | null {
+  if (fromEvents !== null && (fromEvents.done !== null || fromBoard === null)) return fromEvents;
+  return fromBoard ?? fromEvents;
 }
 
 function blockOfKind(kind: MindKind): MindBlockId {
