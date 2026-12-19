@@ -116,7 +116,7 @@ services:
     restart: unless-stopped
     # t_5ab5e44a (наблюдаемость): healthcheck, чтобы `docker ps` показывал
     # реальный статус, а не «висит на init». Проверяем сам драйвер
-    # depthai camera_node, а не `ros2 launch`: launch — это PID 1, он жив,
+    # depthai (driver, в v2 — camera_node), а не `ros2 launch`: launch — это PID 1, он жив,
     # пока жив контейнер, даже если дочерняя нода упала (USB error -71).
     # Скобки в `[d]epthai` не дают pgrep найти собственный `sh -c`,
     # в командной строке которого тоже есть шаблон. start_period 60s даём
@@ -130,7 +130,9 @@ services:
     # Лечит сам сторож: stale → выход, start_oak_d.sh гасит launch,
     # `restart: unless-stopped` поднимает контейнер (autoheal в репо нет).
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f '[d]epthai_ros_driver/camera_node' && python3 /scripts/oak_frame_watchdog.py check || exit 1"]
+      # depthai_ros_driver 3.x (Lyrical, #6302): исполняемый файл драйвера — `driver` (компонент Driver), а не
+      # `camera_node` v2; путь процесса …/lib/depthai_ros_driver/driver.
+      test: ["CMD-SHELL", "pgrep -f '[d]epthai_ros_driver/driver' && python3 /scripts/oak_frame_watchdog.py check || exit 1"]
       interval: 30s
       timeout: 10s
       start_period: 90s

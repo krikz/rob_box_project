@@ -50,7 +50,11 @@ def test_imu_filter_input_is_published_camera_topic():
     camera_cfg = yaml.safe_load(
         (REPO_ROOT / "docker/vision/config/oak-d/oak_d_config.yaml").read_text(encoding="utf-8")
     )
-    assert camera_cfg["/camera/camera"]["ros__parameters"]["camera"]["i_enable_imu"] is True
+    # depthai_ros_driver 3.x (Lyrical, #6302): IMU включает pipeline_gen.i_enable_imu (на v2 — camera.i_enable_imu);
+    # тема при driver.i_rs_compat — ~/imu без суффикса /data (imu.cpp 3.5.0), то есть /camera/camera/imu.
+    params = camera_cfg["/camera/camera"]["ros__parameters"]
+    assert params["pipeline_gen"]["i_enable_imu"] is True
+    assert params["driver"]["i_rs_compat"] is True
     services = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))["services"]
     assert _env(services["imu-filter"])["IMU_FILTER_INPUT"] == "${IMU_FILTER_INPUT:-/camera/camera/imu}"
 

@@ -16,19 +16,22 @@ def main() -> int:
     services = compose.get("services", {})
     assert "rtabmap-sync" not in services, "Legacy rtabmap-sync service should be removed"
 
-    config = yaml.safe_load(OAK_D_CONFIG.read_text())
+    config = yaml.safe_load(OAK_D_CONFIG.read_text(encoding="utf-8"))
     ros_params = config["/camera/camera"]["ros__parameters"]
-    camera_params = ros_params["camera"]
     color_params = ros_params["color"]
+    depth_params = ros_params["depth"]
 
-    assert camera_params["i_stereo_width"] == 1280
-    assert camera_params["i_stereo_height"] == 720
-    assert color_params["i_resolution"] == "1080P"
+    # depthai_ros_driver 3.x (Lyrical, #6302): секции v3 — driver/pipeline_gen, ISP-параметров v2 нет;
+    # размер цвета задаёт сам i_width × i_height, глубина выровнена по RGB тем же размером.
+    assert "camera" not in ros_params, "секция camera: — это v2; на v3 — driver: и pipeline_gen:"
+    assert ros_params["driver"]["i_rs_compat"] is True
+    assert ros_params["pipeline_gen"]["i_pipeline_type"] == "RGBD"
+    assert depth_params["i_width"] == 1280
+    assert depth_params["i_height"] == 720
+    assert depth_params["i_aligned"] is True
     assert color_params["i_width"] == 1280
     assert color_params["i_height"] == 720
-    assert color_params["i_output_isp"] is True
-    assert color_params["i_isp_num"] == 2
-    assert color_params["i_isp_den"] == 3
+    assert not {"i_resolution", "i_output_isp", "i_isp_num", "i_isp_den"} & set(color_params)
     # #5729: фокус зафиксирован — автофокус в темноте перенастраивается раз в ~105 с и ломает позу метки.
     assert color_params["r_set_man_focus"] is True
     assert 0 <= color_params["r_focus"] <= 255
