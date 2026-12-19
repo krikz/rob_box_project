@@ -110,10 +110,26 @@ ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp
 # -I/usr/include/python3.12 → Python.h: No such file).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
+        patch \
         python3-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Патч Ogre2 для Fortress #5003 не применяется к Jetty. Проверить края сканов в Gazebo (#6302).
+# Лидар Gazebo Jetty (gz-rendering 10.1.0, ros-lyrical-gz-rendering-vendor 0.4.5) возвращает ложное препятствие на
+# ребре кубокарты Ogre2 — тот же дефект, что у Fortress 6.6.4 (#5003, #5248): у семи текстур второго прохода
+# GpuRaysScan2nd нет tex_address_mode clamp. Патч тот же, что на Humble (правка из gazebosim/gz-rendering#1319);
+# на файл Jetty он ложится без нечёткости, со смещением 61 строка. Путь материала другой — поэтому при переносе
+# на Jetty шаг выпал, и до 19.12.2026 сим Lyrical ездил с призрачными точками (#6302).
+# Сим 19.12.2026, мир turn90: без патча на карте rtabmap точки за стенами, 14–15 восстановлений, цель сорвана или
+# взята за 71.7 с; с патчем — 49.0 с без восстановлений (Humble на Fortress с патчем: 49.5 с без восстановлений).
+# Проверка в конце шага: зажим стоит у всех семи текстур — иначе сборка падает, а не молчит.
+COPY docker/sim/fortress_gpu_lidar_clamp.patch /tmp/gpu_lidar_clamp.patch
+RUN material=/opt/ros/lyrical/opt/gz_rendering_vendor/share/gz/gz-rendering/ogre2/media/materials/scripts/gpu_rays.material \
+    && lidar_patch=/tmp/gpu_lidar_clamp.patch \
+    && if ! patch --dry-run --reverse --forward --batch --fuzz=0 "$material" "$lidar_patch" >/dev/null; then \
+        patch --forward --batch --fuzz=0 "$material" "$lidar_patch"; \
+    fi \
+    && test "$(sed -n '/^material GpuRaysScan2nd/,/^}/p' "$material" | grep -c 'tex_address_mode clamp')" -eq 7 \
+    && rm -f "$lidar_patch"
 
 # #5484: дерево поведения приходит из чекаута (том /config), плагин — из образа. Образ старше дерева —
 # bt_navigator не загружает дерево с узлом, которого в плагине нет, и молча не активируется. Поэтому рядом с .so
