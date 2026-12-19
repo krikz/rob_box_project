@@ -28,8 +28,10 @@
 #      В контейнере gazebo сторож (docker/sim/hil_run.sh): при живом /controller_manager
 #      робота Gazebo не стартует, второй контроллер позже — Gazebo гасится;
 #   6. ждём: в графе ровно один /controller_manager, контейнер ros2-control не работает —
-#      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel_unstamped
-#      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов;
+#      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel (команды
+#      контроллера, TwistStamped) ровно один подписчик и у /diff_drive_controller/cmd_vel_unstamped
+#      (выход twist_mux) ровно один — штамповщик twist_stamper (§5.1). Иначе сим гасится, робот
+#      остаётся без моторов;
 #   7. контроллеры сима joint_state_broadcaster и diff_drive_controller — active (#5295): выключенные
 #      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой;
 #   8. при HIL_SIM_VISION=true (#5801) — зрение на кадре камеры сима: на Vision Pi поднимается декодер
@@ -757,13 +759,18 @@ sim_cm_count() {
     fi
     printf '%s\n' "$out" | grep -E '^[0-9]+$' | tail -n 1 | grep . || echo -
 }
-# Подписчики /diff_drive_controller/cmd_vel_unstamped (§5.1): норма HIL — 1 (только Gazebo).
-# «-» — gazebo не работает или topic info не ответил.
+# Подписчики тем команд (§5.1). Lyrical (#6302): diff_drive_controller 6.x слушает только
+# /diff_drive_controller/cmd_vel (TwistStamped) — контроллеры считаем по ней: норма HIL — 1 (только Gazebo),
+# два — ещё слушает ros2-control робота. Выход twist_mux /diff_drive_controller/cmd_vel_unstamped слушает уже
+# не контроллер, а штамповщик twist_stamper из контейнера twist-mux робота: норма — тоже 1; ни одного —
+# команды до сима не дойдут, два — каждая команда придёт контроллеру дважды. По одной теме unstamped второй
+# контроллер больше не виден. «-» — gazebo не работает или topic info не ответил.
+CMD_VEL_DRIVE="/diff_drive_controller/cmd_vel"
 CMD_VEL_UNSTAMPED="/diff_drive_controller/cmd_vel_unstamped"
-sim_cmd_vel_subs() {
+sim_topic_subs() {  # sim_topic_subs <тема>
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "$SIM_TOOL ros2 topic info $(q "$CMD_VEL_UNSTAMPED") 2>/dev/null") || rc=$?
+        "$SIM_TOOL ros2 topic info $(q "$1") 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
@@ -771,7 +778,7 @@ sim_cmd_vel_subs() {
     printf '%s\n' "$out" | sed -n 's/^Subscription count: *//p' | tail -n 1 | grep -E '^[0-9]+$' || echo -
 }
 # Контроллеры сима (#5295). Гейт выше проходит и с выключенными контроллерами: /controller_manager в графе
-# один, а подписку на cmd_vel_unstamped diff_drive_controller создаёт ещё на configure. Без active у него нет
+# один, а подписку на cmd_vel diff_drive_controller создаёт ещё на configure. Без active у него нет
 # одометрии и TF odom, без joint_state_broadcaster — joint_states: «HIL включён», а робот в симе не едет
 # (Depot 09.12.2026, дважды за ночь: песочница занята, spawner не дождался). Строки «имя состояние»;
 # «timeout» — проба не ответила за срок.
@@ -1239,8 +1246,8 @@ cmd_on() {
         esac
     fi
 
-    log "жду ровно один /controller_manager и одного подписчика $CMD_VEL_UNSTAMPED (§5.1), до $HIL_WAIT_CM_S с"
-    local deadline=$(( $(date +%s) + HIL_WAIT_CM_S )) cm gz subs
+    log "жду ровно один /controller_manager и по одному подписчику $CMD_VEL_DRIVE и $CMD_VEL_UNSTAMPED (§5.1), до $HIL_WAIT_CM_S с"
+    local deadline=$(( $(date +%s) + HIL_WAIT_CM_S )) cm gz subs stampers
     while :; do
         gz=$(sim_gazebo_state)
         case "$gz" in
@@ -1262,18 +1269,30 @@ cmd_on() {
             *" running "*) sim_down; die "ros2-control робота работает ($st) — Gazebo погашен; hil.sh off" ;;
         esac
         if [ "$cm" = 1 ]; then
-            # §5.1: один подписчик cmd_vel_unstamped (Gazebo); два — ещё слушает ros2-control.
-            subs=$(sim_cmd_vel_subs)
-            if [ "$subs" = 1 ]; then
-                log "✅ /controller_manager ровно один, $CMD_VEL_UNSTAMPED подписчиков: 1, ros2-control робота: ${st#ros2-control }"
-                break
-            fi
+            # §5.1: один подписчик команд контроллера (Gazebo); два — ещё слушает ros2-control робота.
+            subs=$(sim_topic_subs "$CMD_VEL_DRIVE")
+            stampers=
             if [ "$subs" = timeout ]; then
                 sim_gate_evidence
-                die "контейнер gazebo жив, проба подписчиков $CMD_VEL_UNSTAMPED не ответила за ${HIL_PROBE_TIMEOUT_S} с"
+                die "контейнер gazebo жив, проба подписчиков $CMD_VEL_DRIVE не ответила за ${HIL_PROBE_TIMEOUT_S} с"
             fi
-            if [ "$subs" != 0 ] && [ "$subs" != - ]; then
-                die "$CMD_VEL_UNSTAMPED подписчиков: $subs (ждали 1)"
+            if [ "$subs" != 1 ] && [ "$subs" != 0 ] && [ "$subs" != - ]; then
+                die "$CMD_VEL_DRIVE подписчиков: $subs (ждали 1)"
+            fi
+            if [ "$subs" = 1 ]; then
+                # Выход twist_mux слушает ровно один штамповщик twist_stamper (контейнер twist-mux робота).
+                stampers=$(sim_topic_subs "$CMD_VEL_UNSTAMPED")
+                if [ "$stampers" = 1 ]; then
+                    log "✅ /controller_manager ровно один, $CMD_VEL_DRIVE подписчиков: 1, $CMD_VEL_UNSTAMPED подписчиков: 1 (twist_stamper), ros2-control робота: ${st#ros2-control }"
+                    break
+                fi
+                if [ "$stampers" = timeout ]; then
+                    sim_gate_evidence
+                    die "контейнер gazebo жив, проба подписчиков $CMD_VEL_UNSTAMPED не ответила за ${HIL_PROBE_TIMEOUT_S} с"
+                fi
+                if [ "$stampers" != 0 ] && [ "$stampers" != - ]; then
+                    die "$CMD_VEL_UNSTAMPED подписчиков: $stampers (ждали 1 — штамповщик twist_stamper)"
+                fi
             fi
         elif [ "$cm" != 0 ] && [ "$cm" != - ]; then
             die "/controller_manager в графе: $cm (ждали 1)"
@@ -1281,7 +1300,10 @@ cmd_on() {
         if [ "$(date +%s)" -ge "$deadline" ]; then
             if [ "$cm" = 1 ]; then
                 sim_gate_evidence
-                die "за $HIL_WAIT_CM_S с у $CMD_VEL_UNSTAMPED не ровно 1 подписчик (сейчас ${subs:--})"
+                if [ "$subs" = 1 ]; then
+                    die "за $HIL_WAIT_CM_S с у $CMD_VEL_UNSTAMPED не ровно 1 подписчик (сейчас ${stampers:--}): штамповщик twist_stamper робота не слушает выход twist_mux — команды до сима не дойдут"
+                fi
+                die "за $HIL_WAIT_CM_S с у $CMD_VEL_DRIVE не ровно 1 подписчик (сейчас ${subs:--})"
             fi
             # #5138: сырьё и причина — пока контейнер жив. sim_down после, иначе логи уже не снять.
             _cm_inspect=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f 'Status={{.State.Status}} RestartCount={{.RestartCount}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}}' $(q "$HIL_SIM_PREFIX-gazebo")" 2>/dev/null | grep . || true)
@@ -1659,7 +1681,8 @@ cmd_status() {
     case "$gz" in
         running*)
             echo "── /controller_manager в графе (сторож в gazebo): $(sim_cm_count) (норма HIL — 1)"
-            echo "── $CMD_VEL_UNSTAMPED подписчиков: $(sim_cmd_vel_subs) (норма HIL — 1)" ;;
+            echo "── $CMD_VEL_DRIVE подписчиков: $(sim_topic_subs "$CMD_VEL_DRIVE") (норма HIL — 1: контроллер Gazebo)"
+            echo "── $CMD_VEL_UNSTAMPED подписчиков: $(sim_topic_subs "$CMD_VEL_UNSTAMPED") (норма HIL — 1: twist_stamper)" ;;
         *) echo "── gazebo: $gz" ;;
     esac
 }
