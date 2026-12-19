@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""face_group.py - тул ``face_group``: повернуться на месте к людям рядом (#6270, гид).
+
+Просьба ``vector3`` 19.12.2026 после пробы гида на стенде: робот приезжает к месту экскурсии, а группа идёт сзади;
+слепой разворот ``move_direction`` на 180° не знает, где гости на самом деле (на встрече они сбоку-сзади от старта).
+Тул находит людей лидаром (``core.face_group``: точки скана там, где на карте свободно) и поворачивается к середине
+группы действием ``spin`` - тем же путём, что поворот ``move_direction`` (#6137): замки ``twist_mux``, снятие идущей
+поездки, постоянный клиент действия. Людей не видно - разворот на 180° (группа обычно позади), ``source=default``.
+С ``turn=false`` только считает людей вокруг и называет, где они, не поворачиваясь.
+
+Карта - ``/rtabmap/map``, та же, что у статического слоя Nav2. Подписка постоянная, заводится при первом вызове: карта
+приходит сохранённой (transient local) и меняется редко, а подписка, снятая на ходу, роняла исполнитель mcp_server.
+
+Ядро диалога тул пока не знает (класс действия, владелец, фразы): ``llm_visible=False``, исполняется по
+``/mcp/execute``; откроется с пином ядра.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+from typing import Any, Dict, List, Optional
+
+from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..core import approach as ap
+from ..core import face_group as fg
+from ..map_pose import BASE_FRAME
+from . import approach as approach_tools
+from .navigation import MOVE_KIND_FIELD, MOVE_KIND_TURN, MoveDirectionTool, _lock_refusal, _pose_failure
+
+MAP_TOPIC = "/rtabmap/map"
+#: Сколько ждать карту при первом вызове (дальше она уже есть), с.
+MAP_WAIT_S = 2.0
+#: Уже смотрим на людей - не поворачиваемся, рад (10°).
+FACING_TOLERANCE_RAD = math.radians(10.0)
+#: Откуда направление: люди по лидару или разворот по умолчанию.
+SOURCE_LIDAR = "lidar"
+SOURCE_DEFAULT = "default"
+PEOPLE_FIELD = "people"
+SOURCE_FIELD = "source"
+
+
+def grid_from_message(message: Any) -> fg.MapGrid:
+    """``nav_msgs/OccupancyGrid`` -> :class:`core.face_group.MapGrid`."""
+    info = message.info
+    return fg.MapGrid(
+        resolution=float(info.resolution),
+        origin_x=float(info.origin.position.x),
+        origin_y=float(info.origin.position.y),
+        width=int(info.width),
+        height=int(info.height),
+        data=list(message.data),
+    )
+
+
+class MapListener:
+    """Последняя карта :data:`MAP_TOPIC`; подписка постоянная, с первого запроса."""
+
+    def __init__(self, node: Any) -> None:
+        self._node = node
+        self._subscription: Any = None
+        self._grid: Optional[fg.MapGrid] = None
+        self._got = threading.Event()
+        self._lock = threading.Lock()
+
+    def latest(self, wait_s: float) -> Optional[fg.MapGrid]:
+        with self._lock:
+            if self._subscription is None:
+                from nav_msgs.msg import OccupancyGrid  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+                from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+
+                qos = QoSProfile(
+                    depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+                )
+                self._subscription = self._node.create_subscription(OccupancyGrid, MAP_TOPIC, self._on_map, qos)
+        self._got.wait(wait_s)
+        return self._grid
+
+    def _on_map(self, message: Any) -> None:
+        self._grid = grid_from_message(message)
+        self._got.set()
+
+
+def scan_points_in_map(scan: ap.Scan, laser_in_base: Any, robot: fg.Vec2, yaw: float) -> List[Optional[fg.Vec2]]:
+    """Точки скана в кадре карты по порядку лучей; луч без дальности - ``None`` (рвёт кучку людей)."""
+    points: List[Optional[fg.Vec2]] = []
+    for index, value in enumerate(scan.ranges):
+        if not math.isfinite(value) or not scan.range_min <= value <= scan.range_max:
+            points.append(None)
+            continue
+        angle = scan.angle_min + index * scan.angle_increment
+        base = laser_in_base.apply((value * math.cos(angle), value * math.sin(angle), 0.0))
+        points.append(ap.base_to_map((float(base[0]), float(base[1])), robot, yaw))
+    return points
+
+
+class FaceGroupTool(MoveDirectionTool, MCPTool):
+    """Повернуться на месте к людям рядом (к группе гостей) или посчитать их, не поворачиваясь.
+
+    Поворот, замки и снятие поездки - от ``move_direction`` (наследование). ``MCPTool`` в базах и свойства каталога в
+    теле класса - для генератора каталога (tools/gen_tool_catalog.py читает исходник, наследованное он не видит).
+    """
+
+    #: Как у ``move_direction`` (его поворот - тоже ``spin``): тул движения снимает идущую поездку, учёт владельца
+    #: движения (``motion_owner``) узнаёт такие тулы по этому источнику.
+    event_source = "action:/navigate_to_pose"
+
+    def __init__(self, node, pose_source=None, sensors: Any = None, map_listener: Any = None):
+        super().__init__(node, pose_source)
+        self._sensors = sensors if sensors is not None else approach_tools.RosSensors(node)
+        self._map = map_listener if map_listener is not None else MapListener(node)
+
+    @property
+    def name(self) -> str:
+        return "face_group"
+
+    @property
+    def llm_visible(self) -> bool:
+        # Ядро диалога тул пока не знает: класс действия, владелец, фразы исхода - с пином ядра (#6270)
+        return False
+
+    @property
+    def description(self) -> str:
+        return (
+            "Повернуться на месте к людям рядом - к группе гостей, к собеседникам сзади или сбоку: робот находит "
+            "людей лидаром и разворачивается к середине группы; людей не видно - разворот на 180°. Звать после "
+            "приезда к месту экскурсии и на встрече гостей. expected - сколько людей ждём (тогда к ближайшим). "
+            "turn=false - только посчитать людей вокруг, не поворачиваясь."
+        )
+
+    @property
+    def parameters(self) -> List[MCPToolParameter]:
+        return [
+            MCPToolParameter(
+                name="expected",
+                type="integer",
+                description="Сколько людей ждём рядом (необязательно): повернуться к стольким ближайшим.",
+                required=False,
+                minimum=1,
+                maximum=10,
+            ),
+            MCPToolParameter(
+                name="turn",
+                type="boolean",
+                description="Поворачиваться (по умолчанию да); false - только посчитать людей вокруг.",
+                required=False,
+                default=True,
+            ),
+        ]
+
+    @property
+    def slice(self) -> str:
+        return "personality"
+
+    @property
+    def execution_type(self) -> ToolExecutionType:
+        return ToolExecutionType.LONG
+
+    def execute(self, expected: Optional[int] = None, turn: Any = True) -> MCPToolResult:
+        turning = turn is not False and str(turn).lower() not in ("false", "0", "нет")
+        wanted = int(expected) if isinstance(expected, (int, float)) and expected and expected > 0 else None
+        if turning:
+            refusal = _lock_refusal(self, "Поворот к людям не начат")
+            if refusal is not None:
+                return refusal
+        pose = self._pose_source()
+        if not pose.ok:
+            return _pose_failure(pose, "Не повернулся: не знаю, где стою на карте")
+        robot, yaw = (pose.x, pose.y), pose.theta or 0.0
+        found = self._people(robot, yaw)
+        seen = found or []
+        relative = fg.facing(seen, yaw, wanted)
+        words = self._count_words(len(seen), wanted)
+        data: Dict[str, Any] = {
+            PEOPLE_FIELD: len(seen),
+            "expected": wanted,
+            SOURCE_FIELD: SOURCE_LIDAR if relative is not None else SOURCE_DEFAULT,
+            "lidar": found is not None,
+            "people_deg": [round(math.degrees(fg.wrap(person.bearing - yaw))) for person in seen],
+            "people_m": [round(person.distance, 2) for person in seen],
+        }
+        if not turning:
+            return MCPToolResult(success=True, message=f"Рядом {words}", data=data)
+        if relative is None:
+            relative = math.pi
+        if abs(relative) < FACING_TOLERANCE_RAD:
+            data.update({"turned_deg": 0, MOVE_KIND_FIELD: MOVE_KIND_TURN})
+            return MCPToolResult(success=True, message=f"Уже смотрю на людей: {words}", data=data)
+        self._clear_navigation("к людям")
+        result = self.behaviors.spin(relative)
+        turned = round(math.degrees(relative))
+        result.data = {**(result.data or {}), **data, "turned_deg": turned, MOVE_KIND_FIELD: MOVE_KIND_TURN}
+        if result.success:
+            side = "налево" if relative > 0 else "направо"
+            if data[SOURCE_FIELD] == SOURCE_LIDAR:
+                result.message = f"Повернулся к людям {side} на {abs(turned)}°: {words}"
+            else:
+                result.message = "Развернулся: людей рядом лидар не видит"
+            self.log_info(f"#6270 face_group: {result.message}")
+        return result
+
+    def _people(self, robot: fg.Vec2, yaw: float) -> Optional[List[fg.Person]]:
+        """Люди по лидару; ``None`` - нечем смотреть (нет скана, TF или карты)."""
+        scan = self._sensors.scan(approach_tools.SCAN_WAIT_S)
+        if scan is None:
+            self.log_warning("#6270 face_group: скана нет")
+            return None
+        laser = self._sensors.transforms(BASE_FRAME, (scan.frame_id,)).get(scan.frame_id)
+        grid = self._map.latest(MAP_WAIT_S)
+        if laser is None or grid is None:
+            self.log_warning(f"#6270 face_group: нет {'TF лидара' if laser is None else 'карты ' + MAP_TOPIC}")
+            return None
+        return fg.people(scan_points_in_map(scan, laser, robot, yaw), grid, robot)
+
+    @staticmethod
+    def _count_words(count: int, expected: Optional[int]) -> str:
+        if expected is not None:
+            return f"вижу {count} из {expected}"
+        return f"вижу {count}" if count else "никого не вижу"

@@ -76,6 +76,7 @@ from .tools import (
     FindPersonTool,
     ObserveTool,
     FollowObjectTool,
+    FaceGroupTool,
     FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
@@ -918,6 +919,8 @@ class MCPServer(Node):
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
+        # #6270: повернуться к людям рядом (гид); ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
+        self.registry.register(FaceGroupTool(self, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))

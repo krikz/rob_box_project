@@ -1,0 +1,279 @@
+"""#6270: ``face_group`` - повернуться на месте к людям рядом (гид).
+
+Просьба ``vector3`` после пробы гида на стенде 19.12.2026: слепой разворот на 180° не знает, где гости. Контракт:
+
+  1. люди - точки скана там, где на карте свободно (стены и мебель карты людьми не считаются), две ноги - один человек;
+  2. разворот - к середине группы, ``expected`` - к стольким ближайшим, люди со всех сторон - к ближнему;
+  3. людей не видно (или нечем смотреть) - разворот на 180°, ``source=default``; уже смотрим на них - не поворачиваемся;
+  4. ``turn=false`` - только счёт и где они, без поворота; поворот - действием ``spin``, как у ``move_direction``.
+"""
+
+import importlib.util
+import math
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from rob_box_mcp_tools import map_pose as mp
+from rob_box_mcp_tools.core import approach as ap
+from rob_box_mcp_tools.core import face_group as fg
+
+_PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
+
+#: Комната 12×8 м, сетка 5 см, стены по краю; робот в (6; 4) курсом 0 (на +X).
+ROOM_W, ROOM_H, RES = 12.0, 8.0, 0.05
+ROBOT = (6.0, 4.0)
+LEG_R = 0.06
+
+
+def _grid(boxes=()):
+    width, height = int(ROOM_W / RES), int(ROOM_H / RES)
+    data = [0] * (width * height)
+    for j in range(height):
+        for i in range(width):
+            x, y = (i + 0.5) * RES, (j + 0.5) * RES
+            wall = x < 0.1 or y < 0.1 or x > ROOM_W - 0.1 or y > ROOM_H - 0.1
+            inside = any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes)
+            if wall or inside:
+                data[j * width + i] = 100
+    return fg.MapGrid(RES, 0.0, 0.0, width, height, data)
+
+
+def _legs(x, y):
+    """Человек в плоскости лидара - две ноги в 0,25 м."""
+    return [(x, y - 0.125), (x, y + 0.125)]
+
+
+def _cast(origin, angle, legs, boxes):
+    """Дальность луча до первой ноги, ящика или стены комнаты."""
+    dx, dy = math.cos(angle), math.sin(angle)
+    best = math.inf
+    for wall_t in (
+        (0.1 - origin[0]) / dx if dx < 0 else (ROOM_W - 0.1 - origin[0]) / dx if dx > 0 else math.inf,
+        (0.1 - origin[1]) / dy if dy < 0 else (ROOM_H - 0.1 - origin[1]) / dy if dy > 0 else math.inf,
+    ):
+        best = min(best, wall_t)
+    for cx, cy in legs:
+        ox, oy = cx - origin[0], cy - origin[1]
+        along = ox * dx + oy * dy
+        across2 = ox * ox + oy * oy - along * along
+        if along > 0 and across2 <= LEG_R**2:
+            best = min(best, along - math.sqrt(LEG_R**2 - across2))
+    for x0, y0, x1, y1 in boxes:
+        # Ящик - по шагам 1 см: проще и точнее нужного.
+        t = 0.0
+        while t < best:
+            px, py = origin[0] + dx * t, origin[1] + dy * t
+            if x0 <= px <= x1 and y0 <= py <= y1:
+                best = t
+                break
+            t += 0.01
+    return best
+
+
+def _scan(people=(), boxes=(), robot=ROBOT, beams=720):
+    legs = [leg for person in people for leg in _legs(*person)]
+    increment = 2 * math.pi / beams
+    ranges = [_cast(robot, -math.pi + k * increment, legs, boxes) for k in range(beams)]
+    return ap.Scan(frame_id="laser", angle_min=-math.pi, angle_increment=increment, range_min=0.1, range_max=12.0,
+                   ranges=ranges)
+
+
+class _Identity:
+    def apply(self, point):
+        return point
+
+
+def _points(scan, robot=ROBOT, yaw=0.0):
+    from rob_box_mcp_tools.core import approach as core_ap  # noqa: F401 - тот же модуль, что у тула
+
+    points = []
+    for index, value in enumerate(scan.ranges):
+        if not math.isfinite(value) or not scan.range_min <= value <= scan.range_max:
+            points.append(None)
+            continue
+        angle = scan.angle_min + index * scan.angle_increment
+        points.append(ap.base_to_map((value * math.cos(angle), value * math.sin(angle)), robot, yaw))
+    return points
+
+
+# ---------------------------------------------------------------- ядро: кто человек
+
+
+@pytest.mark.unit
+def test_two_guests_behind_are_two_people_and_the_robot_turns_round():
+    grid = _grid()
+    people = fg.people(_points(_scan(people=[(4.3, 4.4), (4.2, 3.5)])), grid, ROBOT)
+    assert len(people) == 2
+    assert all(1.5 < person.distance < 2.2 for person in people)
+    turn = fg.facing(people, 0.0)
+    assert abs(turn) > math.radians(165)  # группа позади: разворот почти на 180°
+
+
+@pytest.mark.unit
+def test_walls_and_furniture_of_the_map_are_not_people():
+    box = (7.0, 5.0, 7.6, 5.6)  # стол на карте
+    grid = _grid(boxes=[box])
+    people = fg.people(_points(_scan(people=[(8.0, 2.5)], boxes=[box])), grid, ROBOT)
+    assert len(people) == 1 and math.dist((people[0].x, people[0].y), (8.0, 2.5)) < 0.15
+
+
+@pytest.mark.unit
+def test_expected_turns_to_the_nearest_and_all_around_turns_to_the_nearest():
+    grid = _grid()
+    near_left, far_right = (6.0, 5.6), (6.0, 0.9)
+    people = fg.people(_points(_scan(people=[near_left, far_right])), grid, ROBOT)
+    # Лидар видит ближнюю ногу (вторая за ней): до неё 1,4 и 2,9 м.
+    assert [round(person.distance, 1) for person in people] == [1.4, 2.9]
+    assert fg.facing(people, 0.0, expected=1) == pytest.approx(math.pi / 2, abs=0.05)
+    # Двое по разные стороны: среднего направления нет - к ближнему.
+    assert fg.facing(people, 0.0) == pytest.approx(math.pi / 2, abs=0.05)
+
+
+@pytest.mark.unit
+def test_nobody_near_means_no_direction():
+    grid = _grid()
+    assert fg.people(_points(_scan()), grid, ROBOT) == []
+    assert fg.facing([], 0.0) is None
+
+
+@pytest.mark.unit
+def test_too_close_or_too_far_is_not_near():
+    grid = _grid()
+    people = fg.people(_points(_scan(people=[(6.4, 4.0), (11.5, 4.0)])), grid, ROBOT)
+    assert people == []  # 0,4 м - корпус робота, 5,5 м - уже не рядом
+
+
+# ---------------------------------------------------------------- тул
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    for name in (
+        "rclpy", "rclpy.action", "rclpy.qos", "geometry_msgs", "geometry_msgs.msg", "nav2_msgs", "nav2_msgs.action",
+        "nav_msgs", "nav_msgs.msg", "action_msgs", "action_msgs.srv", "action_msgs.msg", "std_msgs", "std_msgs.msg",
+    ):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    tools_pkg = types.ModuleType("rob_box_mcp_tools.tools")
+    tools_pkg.__path__ = [str(_PKG / "tools")]
+    monkeypatch.setitem(sys.modules, "rob_box_mcp_tools.tools", tools_pkg)
+    modules = {}
+    for short in ("nav_behaviors", "navigation", "people", "approach", "face_group"):
+        full = f"rob_box_mcp_tools.tools.{short}"
+        monkeypatch.delitem(sys.modules, full, raising=False)
+        spec = importlib.util.spec_from_file_location(full, _PKG / "tools" / f"{short}.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, full, module)
+        spec.loader.exec_module(module)
+        modules[short] = module
+    return types.SimpleNamespace(**modules)
+
+
+class _Sensors:
+    def __init__(self, scan):
+        self._scan = scan
+
+    def scan(self, seconds):
+        return self._scan
+
+    def transforms(self, target, sources):
+        return {"laser": _Identity()} if self._scan is not None else {}
+
+
+class _Map:
+    def __init__(self, grid):
+        self._grid = grid
+
+    def latest(self, wait_s):
+        return self._grid
+
+
+class _Spin:
+    def __init__(self):
+        self.calls = []
+
+    def spin(self, yaw):
+        from rob_box_mcp_tools.base import MCPToolResult
+
+        self.calls.append(yaw)
+        return MCPToolResult(success=True, data={"behavior": "spin"})
+
+
+def _tool(tools, scan, grid, robot=ROBOT, yaw=0.0):
+    tool = object.__new__(tools.face_group.FaceGroupTool)
+    tool.node = MagicMock()
+    tool._pose_source = lambda: mp.MapPose(status=mp.POSE_STATUS_OK, x=robot[0], y=robot[1], theta=yaw)
+    tool._sensors = _Sensors(scan)
+    tool._map = _Map(grid)
+    tool.behaviors = _Spin()
+    tool.nav_cancel_client = None
+    return tool
+
+
+@pytest.mark.unit
+def test_tool_turns_to_the_guests_by_lidar(tools):
+    # Гости слева-сзади (около 135°): поворот налево к середине группы.
+    tool = _tool(tools, _scan(people=[(4.6, 5.6), (5.1, 6.0)]), _grid())
+    res = tool.execute(expected=2)
+    assert res.success is True and res.data["source"] == "lidar" and res.data["people"] == 2
+    (yaw,) = tool.behaviors.calls
+    assert math.radians(100) < yaw < math.radians(150)
+    assert res.data["turned_deg"] == round(math.degrees(yaw)) and res.data["kind"] == "turn"
+    assert "налево" in res.message and "вижу 2 из 2" in res.message
+
+
+@pytest.mark.unit
+def test_tool_turns_round_when_nobody_is_seen(tools):
+    tool = _tool(tools, _scan(), _grid())
+    res = tool.execute()
+    assert res.success is True and res.data["source"] == "default" and res.data["people"] == 0
+    assert tool.behaviors.calls == [pytest.approx(math.pi)]
+    assert res.message == "Развернулся: людей рядом лидар не видит"
+
+
+@pytest.mark.unit
+def test_tool_without_a_map_still_turns_round(tools):
+    tool = _tool(tools, _scan(people=[(4.3, 4.4)]), None)
+    res = tool.execute()
+    assert res.data["lidar"] is False and res.data["source"] == "default"
+    assert tool.behaviors.calls == [pytest.approx(math.pi)]
+
+
+@pytest.mark.unit
+def test_count_only_does_not_turn(tools):
+    tool = _tool(tools, _scan(people=[(4.3, 4.4), (4.2, 3.5)]), _grid())
+    res = tool.execute(turn=False)
+    assert res.success is True and tool.behaviors.calls == []
+    assert res.data["people"] == 2 and res.message == "Рядом вижу 2"
+    assert all(abs(angle) > 150 for angle in res.data["people_deg"])
+
+
+@pytest.mark.unit
+def test_already_facing_the_group_does_not_turn(tools):
+    tool = _tool(tools, _scan(people=[(8.0, 4.2), (8.2, 3.6)]), _grid())
+    res = tool.execute()
+    assert res.success is True and tool.behaviors.calls == [] and res.data["turned_deg"] == 0
+    assert res.message.startswith("Уже смотрю на людей")
+
+
+@pytest.mark.unit
+def test_map_message_becomes_a_grid(tools):
+    message = types.SimpleNamespace(
+        info=types.SimpleNamespace(
+            resolution=0.05, width=3, height=2, origin=types.SimpleNamespace(position=types.SimpleNamespace(x=-1.0, y=2.0))
+        ),
+        data=[0, 100, -1, 0, 0, 0],
+    )
+    grid = tools.face_group.grid_from_message(message)
+    assert (grid.resolution, grid.origin_x, grid.origin_y, grid.width, grid.height) == (0.05, -1.0, 2.0, 3, 2)
+    assert grid.value(-0.96, 2.01) == 0 and grid.value(-0.91, 2.01) == 100 and grid.value(5.0, 5.0) == -1
+
+
+@pytest.mark.unit
+def test_catalog_shape_and_hidden_until_the_core_knows_it(tools):
+    tool = _tool(tools, None, None)
+    assert tool.name == "face_group" and tool.llm_visible is False and tool.slice == "personality"
+    assert [p.name for p in tool.parameters] == ["expected", "turn"]
