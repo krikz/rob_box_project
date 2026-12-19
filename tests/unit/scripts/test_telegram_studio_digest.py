@@ -57,6 +57,8 @@ def test_main_writes_nothing_when_draft_is_not_publishable(tmp_path, video):
     out = tmp_path / "post.json"
     assert digest_post.main([str(board_path), str(video), "--out", str(out)]) == 1
     assert not out.exists()
+    reasons = (tmp_path / "problems.txt").read_text(encoding="utf-8")
+    assert "#неизвестныйтег" in reasons and reasons.startswith("• "), "причина лежит рядом — её пересказывает обёртка слота"
 
 
 def test_main_writes_post_for_good_draft(tmp_path, video):
@@ -65,6 +67,7 @@ def test_main_writes_post_for_good_draft(tmp_path, video):
     out = tmp_path / "post.json"
     assert digest_post.main([str(board_path), str(video), "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["id"] == "d2026w51"
+    assert not (tmp_path / "problems.txt").exists()
 
 
 def test_reader_review_holds_draft_even_when_caption_passes_publisher(tmp_path, video, capsys):
@@ -76,6 +79,44 @@ def test_reader_review_holds_draft_even_when_caption_passes_publisher(tmp_path, 
     assert digest_post.main([str(source), str(video), "--out", str(out)]) == 1
     assert not out.exists()
     assert "требует редактуры" in capsys.readouterr().out
+    assert (tmp_path / "problems.txt").read_text(encoding="utf-8") == "• сцена 1: служебный жаргон\n"
+
+
+def test_failed_slot_is_reported_to_the_owner_not_kept_silent():
+    """Сбой слота — сообщение Шифу с причиной; пустая неделя и сухой прогон — без сообщений."""
+    script = (REPO / "scripts" / "telegram" / "studio_digest.sh").read_text(encoding="utf-8")
+    assert "trap notify_failure EXIT" in script
+    handler = script[script.index("notify_failure() {"): script.index("trap notify_failure EXIT")]
+    assert 'if [ "$code" = "0" ] || [ "${STUDIO_DIGEST_DRY_RUN:-0}" = "1" ]; then' in handler
+    assert 'channel_studio.py" say' in handler and "problems.txt" in handler
+    assert '|| log "сообщить Шифу не удалось"' in handler, "сбой сообщения не меняет код выхода крона"
+    assert script.index("trap notify_failure EXIT") < script.index("# 1. Движок"), "ловушка стоит до первой работы"
+    assert 'log "в окне нет данных для выпуска — слот без черновика"\n    exit 0' in script
+
+
+def test_say_sends_a_plain_message_and_reports_whether_telegram_took_it():
+    import channel_studio as cs
+
+    class Session:
+        def __init__(self, ok):
+            self.ok, self.calls = ok, []
+
+        def post(self, url, json=None, data=None, files=None, timeout=None):
+            self.calls.append(json)
+            ok = self.ok
+
+            class Response:
+                def json(self):
+                    return {"ok": ok, "result": {"message_id": 5}}
+
+            return Response()
+
+    session = Session(True)
+    assert cs.say(cs.StudioBot(token="x", session=session), "Студия: сюжет не собран (код 1).")
+    sent = session.calls[-1]
+    assert sent["chat_id"] == cs.SHIFU_CHAT_ID and "parse_mode" not in sent and "reply_markup" not in sent
+    assert not cs.say(cs.StudioBot(token="x", session=Session(False)), "текст")
+    assert not cs.say(cs.StudioBot(token="x", session=session), "   ") and len(session.calls) == 1
 
 
 def test_board_id_must_name_the_week_or_the_story_day(video):
