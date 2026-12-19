@@ -907,7 +907,10 @@ class TestPublishEvent(unittest.TestCase):
         self.node.recent_errors = []
         self.node.motion.add(time.time(), 0.0, 0.0, 0.0)  # одометрия есть (issue #4352)
 
-        status, issues = self.node.check_system_health()
+        # Интернет — не предмет этого теста: настоящий монитор ходит curl'ом на 8.8.8.8, и без сети (контейнер
+        # `--network none`, раннер за прокси площадки) здесь было бы «Нет интернета» → DEGRADED (#6302).
+        with patch.object(self.node.internet_monitor, 'get_status', return_value={'is_online': True}):
+            status, issues = self.node.check_system_health()
 
         # check_system_health возвращает заглавные ключи
         # ('HEALTHY' / 'DEGRADED' / 'UNHEALTHY'). Проверяем что
