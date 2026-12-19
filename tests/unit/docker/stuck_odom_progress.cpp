@@ -30,7 +30,8 @@ double getYaw(const Quaternion & q) {
   return std::atan2(2. * (q.w * q.z + q.x * q.y), 1. - 2. * (q.y * q.y + q.z * q.z));
 }
 }
-namespace nav2_util {
+namespace nav2 {
+// Nav2 1.5 (#6302): validateMsg lives in nav2_ros_common, namespace nav2.
 // Inputs to this test have valid ROS message shapes. Tracking loss uses RTAB's covariance flag.
 bool validateMsg(const Header &) { return true; }
 bool validateMsg(const CovariantPose &) { return true; }

@@ -1,6 +1,6 @@
 --- a/nav2_navfn_planner/src/navfn.cpp
 +++ b/nav2_navfn_planner/src/navfn.cpp
-@@ -864,6 +864,8 @@
+@@ -866,6 +866,8 @@ NavFn::calcPath(int n, int * st)
          return 0;
        }
      } else {  // have a good gradient here
