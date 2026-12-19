@@ -80,7 +80,7 @@ POST_ACTIONS = (ACTION_PUBLISH, ACTION_REJECT) + REFINE_ACTIONS
 SHIFU_CHAT_ID = int(os.environ.get("TG_SHIFU_CHAT_ID", "495039871"))
 
 # callback_data: studio:<что>:<id>:<действие>
-CALLBACK_RE = re.compile(r"^studio:(idea|post):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
+CALLBACK_RE = re.compile(r"^studio:(idea|post|clip):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
 
 
 # --------------------------------------------------------------------------- состояние
@@ -586,6 +586,11 @@ def handle_callback(state: dict, callback: dict) -> str:
         if action not in IDEA_ACTIONS:
             return "Непонятное действие."
         return apply_idea_action(state, item_id, action)
+    if kind == "clip":
+        # клип медиатеки сюжетов: «показывать» / «нет» (studio_library, эпик #6310)
+        import studio_library
+
+        return studio_library.apply_clip_action(state, item_id, action)
     if action not in POST_ACTIONS:
         return "Непонятное действие."
     return apply_post_action(state, item_id, action)
