@@ -109,6 +109,8 @@ def test_story_goes_through_the_same_pipeline_and_marks_the_ledger_only_after_de
     assert 'studio_digest.sh" story' in wrapper
     script = (REPO / "scripts" / "telegram" / "studio_digest.sh").read_text(encoding="utf-8")
     assert '--ledger "$LEDGER"' in script, "сюжет выбирается с учётом показанного"
+    digest_call = script[script.index("feedstudio.cli digest"): script.index("else", script.index("feedstudio.cli digest"))]
+    assert '--ledger "$LEDGER"' in digest_call and '"${MEDIA_ARGS[@]}"' in digest_call, "дайджест — на клипах, без повторов"
     assert '"$code" = "3"' in script, "пустая неделя — слот без черновика, а не авария крона"
     post_at = script.index('channel_studio.py" post')
     ledger_at = script.index("feedstudio.cli ledger add")

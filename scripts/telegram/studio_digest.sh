@@ -88,18 +88,20 @@ log "окно: $SINCE … $UNTIL → $OUT"
 
 cd "$FS_DIR"
 EVENTS="$OUT/events-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+MEDIA_ARGS=()
+if [ -n "$MEDIA_ROOT" ] && [ -d "$MEDIA_ROOT" ]; then
+    MEDIA_ARGS=(--media "$MEDIA_ROOT")
+else
+    log "медиатеки нет ($MEDIA_ROOT) — сцены без клипов, со схемами"
+fi
 if [ "$KIND" = "digest" ]; then
+    # Дайджест: сцены сюжетов — на клипах медиатеки, где они есть; показанные клипы не повторяются (журнал).
     python3 -m feedstudio.cli digest --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" \
-        --out "$OUT/board.json" --events "$EVENTS" --write
+        --out "$OUT/board.json" --events "$EVENTS" --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write
 else
     # Сюжет: сильнейший с учётом журнала показанного; клипы — из медиатеки (privacy ok, звук не берётся).
     STORY_ARGS=(story --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" --out "$OUT/board.json" --events "$EVENTS"
-        --ledger "$LEDGER" --write)
-    if [ -n "$MEDIA_ROOT" ] && [ -d "$MEDIA_ROOT" ]; then
-        STORY_ARGS+=(--media "$MEDIA_ROOT")
-    else
-        log "медиатеки нет ($MEDIA_ROOT) — сюжет без клипов, со схемой"
-    fi
+        --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write)
     set +e
     python3 -m feedstudio.cli "${STORY_ARGS[@]}"
     code=$?
