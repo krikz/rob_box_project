@@ -49,14 +49,16 @@ def names(tools):
 
 def test_stop_turn_sees_the_approach_right_after_the_camera():
     """Между камерой и подъездом - наблюдение (rob_box_project#6158), когда тул виден: в каталоге пакета он скрыт, у
-    робота открыт (#6170) - тест идёт с обоими каталогами."""
+    робота открыт (#6170) - тест идёт с обоими каталогами. Так же разворот к людям (rob_box_project#6270) за
+    подъездом."""
     snap = Session("personality").snapshot
     note = kn.STOP_NOTE.format(place="холл", brief=BRIEF)
     seen = names(stop_slice(available_tools(snap, None, "personality", note), snap, "personality"))
     assert APPROACH in seen and TRIP not in seen
     always = [name for name in seen if name in kn.TOOLS_ALWAYS]
     watch = [name for name in kn.STOP_WATCH_TOOLS if name in seen]
-    head = always + list(kn.STOP_TURN_TOOLS) + watch + list(kn.STOP_MOTION_TOOLS)
+    moving = [name for name in kn.STOP_MOTION_TOOLS if name in seen]
+    head = always + list(kn.STOP_TURN_TOOLS) + watch + moving
     assert seen[:len(head)] == head, "зрение, наблюдение и подъезд - сразу за всегда-видимыми"
 
 

@@ -688,6 +688,8 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "observe",
         "follow_person",
         "follow_object",
+        # #6270 гид: повернуться к людям рядом (к группе гостей) - на встрече и на каждой остановке экскурсии.
+        "face_group",
         "stop_navigation",
         "list_waypoints",
         "save_waypoint",

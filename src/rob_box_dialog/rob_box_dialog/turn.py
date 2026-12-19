@@ -2747,12 +2747,12 @@ def visit(chain_run: "ChainRun", step: "action_chain.Step", arrived: bool, place
 
 
 def stop_place(chain: "action_chain.Chain", k: int) -> str:
-    """Имя места остановки шага ``k``: имя точки шага, а у разворота на месте (``knowledge.MOVE_DIRECTION_TOOL``: «на
+    """Имя места остановки шага ``k``: имя точки шага, а у поворота на месте (``knowledge.TURN_IN_PLACE_TOOLS``: «на
     точке развернись к гостям» - шаг после поездки, правило ``tour``) - имя ближайшей поездки перед ним. Нет имени -
     ``""`` (поездка по координатам): пометка хода скажет ``knowledge.STOP_PLACE_UNNAMED``."""
     for step in reversed(chain.steps[:k + 1]):
         label = action_chain.step_label(step.call)
-        if label or step.call.tool != kn.MOVE_DIRECTION_TOOL:
+        if label or step.call.tool not in kn.TURN_IN_PLACE_TOOLS:
             return label
     return ""
 

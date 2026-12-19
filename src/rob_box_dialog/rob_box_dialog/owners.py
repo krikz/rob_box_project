@@ -67,12 +67,13 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
         "people": ("people_list", "person_photo", "name_person", "find_similar", "merge_people"),
         # движение базы и точки маршрута - Nav2; подъезд к человеку в кадре (rob_box_project#6035), слежение за ним
         # (rob_box_project#6036) и за предметом (rob_box_project#6074), поиск знакомого по журналу встреч
-        # (rob_box_project#6151) - тоже цели Nav2
+        # (rob_box_project#6151) - тоже цели Nav2; разворот к людям рядом (rob_box_project#6270) - поворот Nav2
         "navigation": (
             "navigate_to_waypoint",
             "navigate_to_coordinates",
             "move_direction",
             "approach_person",
+            "face_group",
             "find_person",
             "follow_object",
             "follow_person",

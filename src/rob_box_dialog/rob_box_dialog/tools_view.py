@@ -381,17 +381,25 @@ def _ordered(names: set) -> Tuple[str, ...]:
     return tuple(name for name in kn.TOOL_GROUPS if name in names)
 
 
-def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
+def _driven(drive: bool, follow: bool = False, tour: bool = False) -> Tuple[str, ...]:
     """Тулы движения группы навигации в её порядке, когда человек назвал движение глаголом (:func:`motion_named`);
     иначе ``()``. Слежение (``knowledge.FOLLOW_TOOLS``) - только когда человек просил ехать следом (``follow``,
     :func:`follow_named`); иначе слежение за человеком остаётся в хвосте своей группы. Слежения за предметом в группе
     нет (группа - не больше шести тулов, rob_box_project#6074): оно встаёт за тулами группы только по просьбе ехать
-    следом («езжай за мячом»). Место этих тулов в срезе - перед группами (:func:`available_tools`)."""
+    следом («езжай за мячом»); так же разворот к людям рядом (``knowledge.FACE_GROUP_TOOL``, rob_box_project#6270) -
+    по словам экскурсии (``tour``, :func:`group_named`). Место этих тулов в срезе - перед группами
+    (:func:`available_tools`)."""
     if not drive:
         return ()
     group = tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools
                   if t in kn.MOTION_TOOLS and (follow or t not in kn.FOLLOW_TOOLS))
-    return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ())
+    return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ()) + ((kn.FACE_GROUP_TOOL,) if tour else ())
+
+
+def group_named(text: str) -> bool:
+    """Ведёт ли робот людей или встречает гостей (rob_box_project#6270): слова экскурсии ``knowledge.TOUR_STEMS``
+    («гости», «экскурсия», «группа», «гид»). С глаголом движения срез ставит разворот к людям рядом (:func:`_driven`)."""
+    return has_word(text or "", kn.TOUR_STEMS)
 
 
 def report_named(text: str) -> bool:
@@ -417,7 +425,7 @@ def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...], Tupl
     доложить или передать (:func:`report_named`) ставит поиск перед группами всегда: с глаголом движения и словами
     наблюдения («съезди в санузел — там курят, доложи Петру Сергеевичу») срез полон, и после групп поиск не влез бы."""
     drive = _drive(text, moving)
-    head = _driven(drive, follow_named(text)) + ((kn.FIND_TOOL,) if report_named(text) else ())
+    head = _driven(drive, follow_named(text), group_named(text)) + ((kn.FIND_TOOL,) if report_named(text) else ())
     find = (kn.FIND_TOOL,) if find_named(text) and kn.FIND_TOOL not in head else ()
     if find and _named(text, "stems"):
         return drive, head, find
@@ -497,7 +505,7 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
 
 __all__ = ["asked_groups", "asked_trip_tools",
            "available_tools", "catalogs_asked", "command_groups", "face_asked", "find_named", "follow_named",
-           "groups_for",
+           "group_named", "groups_for",
            "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words",
            "report_named", "requested_groups",
            "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "trip_amended", "voice_asked",

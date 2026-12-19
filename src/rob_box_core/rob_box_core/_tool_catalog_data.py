@@ -484,6 +484,46 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['text'],
                          'accepts_kwargs': False},
         'skill': ('voice-tts',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'face_group',
+        'description': 'Повернуться на месте к людям рядом - к группе гостей, к '
+                       'собеседникам сзади или сбоку: робот находит людей лидаром и '
+                       'разворачивается к середине группы; людей не видно - разворот '
+                       'на 180°. Звать после приезда к месту экскурсии и на встрече '
+                       'гостей. expected - сколько людей ждём (тогда к ближайшим). '
+                       'turn=false - только посчитать людей вокруг, не поворачиваясь.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'expected': {   'type': 'integer',
+                                                            'description': 'Сколько '
+                                                                           'людей ждём '
+                                                                           'рядом '
+                                                                           '(необязательно): '
+                                                                           'повернуться '
+                                                                           'к стольким '
+                                                                           'ближайшим.',
+                                                            'minimum': 1,
+                                                            'maximum': 10},
+                                            'turn': {   'type': 'boolean',
+                                                        'description': 'Поворачиваться '
+                                                                       '(по умолчанию '
+                                                                       'да); false - '
+                                                                       'только '
+                                                                       'посчитать '
+                                                                       'людей вокруг.',
+                                                        'default': True}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['expected', 'turn'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': True,
@@ -1390,8 +1430,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'long',
         'event_source': 'action:/navigate_to_pose',
         'name': 'move_direction',
-        'description': 'Движение робота в указанном направлении. Используй для команд '
-                       "'вперёд', 'назад', 'поверни налево'.",
+        'description': 'Движение робота: вперёд/назад на N метров или поворот на месте '
+                       'налево/направо на N градусов (по умолчанию 90). Используй для '
+                       "команд 'вперёд', 'назад', 'поверни налево', 'повернись направо "
+                       "на 45 градусов'.",
         'parameters': {   'type': 'object',
                           'properties': {   'direction': {   'type': 'string',
                                                              'description': 'Направление '
@@ -1409,10 +1451,25 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'Только для '
                                                                            'движения '
                                                                            'вперёд/назад.',
-                                                            'default': 1.0}},
+                                                            'default': 1.0},
+                                            'angle': {   'type': 'number',
+                                                         'description': 'Угол поворота '
+                                                                        'в градусах '
+                                                                        '(по умолчанию '
+                                                                        '90, от 5 до '
+                                                                        '180). Только '
+                                                                        'для '
+                                                                        'налево/направо: '
+                                                                        '«повернись '
+                                                                        'налево на 45 '
+                                                                        'градусов» - '
+                                                                        '45, '
+                                                                        '«развернись» '
+                                                                        '- 180.',
+                                                         'default': 90.0}},
                           'required': ['direction'],
                           'additionalProperties': False},
-        'signature': {   'params': ['direction', 'distance'],
+        'signature': {   'params': ['direction', 'distance', 'angle'],
                          'required': ['direction'],
                          'accepts_kwargs': False},
         'skill': ('navigation',)},

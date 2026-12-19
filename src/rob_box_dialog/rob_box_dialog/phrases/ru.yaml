@@ -311,6 +311,11 @@ motion.progress: ["Еду.", "Еду, секунду."]
 motion.done: ["Приехал."]
 # move_direction - поворот на месте (rob_box_project#6137, knowledge.TOOL_PHRASES): по данным исхода kind=turn
 motion.turned: ["Повернулся."]
+# face_group - разворот к людям рядом (rob_box_project#6270, knowledge.TOOL_PHRASES): по источнику направления;
+# без поворота (turn=false) - счёт людей вокруг
+face_group.turned: ["Повернулся к вам."]
+face_group.turned_blind: ["Развернулся: людей рядом не вижу."]
+face_group.counted: ["Рядом вижу людей: {people}."]
 motion.rejected: ["Не могу поехать."]
 motion.rejected.mapping_active: ["Идёт картографирование. Сначала скажи «заверши картографирование»."]
 motion.rejected.no_motors: ["Не могу поехать — моторы выключены."]

@@ -69,15 +69,23 @@ def test_groups_are_small_and_point_into_the_catalog():
 def test_every_llm_visible_tool_is_reachable_or_code_only():
     """Никакой тул не пропадает молча: либо всегда виден, либо в группе, либо его требует форма хода (кодом добавляет
     ``turn.form_tools``: ``edit_music`` — путь «правка играющего», #4029), либо его ставит просьба ехать следом
-    (``tools_view._driven``: слежение за предметом вне группы навигации, rob_box_project#6074), либо просьба найти
-    человека (``find_person``, rob_box_project#6151), либо явно «только кодом». Видимость модели - данные продукта:
-    каталог робота включает ``follow_object`` и ``find_person``, пакета - нет."""
+    (``tools_view._driven``: слежение за предметом вне группы навигации, rob_box_project#6074), либо слова экскурсии
+    (``face_group``, rob_box_project#6270), либо просьба найти человека (``find_person``, rob_box_project#6151), либо
+    явно «только кодом». Видимость модели - данные продукта: каталог робота включает ``follow_object``,
+    ``find_person`` и ``face_group``, пакета - нет."""
     reachable = set(kn.TOOLS_ALWAYS) | {t for g in kn.TOOL_GROUPS.values() for t in g.tools}
-    reachable |= set(_driven(True, follow=True))
+    reachable |= set(_driven(True, follow=True, tour=True))
     reachable |= set(_motion_opened("найди Максима", moving=False)[1])
     by_form = {form.needs_tool for form in kn.SING_FORMS.values() if form.needs_tool}
     missing = {t.name for t in llm_visible_tools()} - reachable - by_form - set(kn.TOOLS_CODE_ONLY)
     assert missing == set()
+
+
+def test_face_group_is_reachable_by_tour_words():
+    """Разворота к людям нет ни в одной группе (группа навигации - шесть тулов), до модели его доводят слова экскурсии
+    с глаголом движения (rob_box_project#6270)."""
+    assert kn.FACE_GROUP_TOOL not in {t for g in kn.TOOL_GROUPS.values() for t in g.tools}
+    assert kn.FACE_GROUP_TOOL in _driven(True, tour=True) and kn.FACE_GROUP_TOOL not in _driven(True)
 
 
 def test_follow_object_is_reachable_by_the_request_to_follow():

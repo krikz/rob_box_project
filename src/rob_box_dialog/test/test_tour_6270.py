@@ -67,7 +67,8 @@ def test_the_tour_rule_meets_the_guests_and_turns_to_them_at_each_place():
     text = _rule("tour")
     assert "You lead people who walk behind you" in text
     assert "then `approach_person` with a `then` note: greet them" in text
-    assert "followed by a turn step `move_direction` «направо» `angle` 180 that has the `then` note" in text
+    assert "else a turn step `move_direction` «направо» with `angle` 180" in text
+    assert "put the turn step after the trip and give the note to it" in text
     assert "count the people against how many you lead" in text
     assert "Never say in ready words that everyone is here: you have not looked." in text
     assert "at most 8 actions" in text and kn.CHAIN_ROUTE_ACTIONS_MAX == 8
