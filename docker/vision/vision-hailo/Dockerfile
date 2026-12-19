@@ -296,6 +296,8 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # него `import rob_box_perception_msgs.msg` падает при старте ноды, а не при
 # сборке (план §2.2). nav-msgs/control-msgs не входят в ros-base.
 # numpy/opencv/yaml — рантайм-зависимости vision_hailo/vision_face нод.
+# netifaces/netaddr — зависимости колеса hailort (hailo_platform импортирует их при import): на Lyrical
+# (Python 3.14) колёс netifaces нет — ставим из apt Resolute, а колесо hailort — с --no-deps (#6302).
 # rosidl-default-generators / ament-cmake / ament-cmake-python СОЗНАТЕЛЬНО
 # отсутствуют — это build-only инструменты, они остались в builder-стадии.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y --no-install-recommends \
@@ -303,6 +305,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         python3-numpy \
         python3-opencv \
         python3-yaml \
+        python3-netifaces \
+        python3-netaddr \
         ros-${ROS_DISTRO}-rosidl-default-runtime \
         ros-${ROS_DISTRO}-nav-msgs \
         ros-${ROS_DISTRO}-control-msgs \
@@ -328,8 +332,14 @@ COPY --from=builder /ws/install /ws/install
 # Без wheel'а (HAILO_INSTALL_BINDING != whl) нода capability-honest деградирует
 # в stub — HAILO_ENABLED=true без биндинга НЕ даёт real inference.
 #
+# Колесо под Python образа: на Lyrical — cp314. Hailo его не выпускает, оно собрано кросс-компиляцией из
+# исходников hailo-ai/hailort v4.24.0 (scripts/build/hailort_wheel_cross.sh, docs/deployment/hailo-vendor-artifacts.md
+# §8) против того же libhailort.so.4.24.0 и лежит в вендор-паке рядом с cp310 (#6302). Имя выбирается по
+# интерпретатору: колесо чужой версии Python pip отвергнет невнятной ошибкой платформы, а здесь сборка падает
+# с понятной причиной и списком того, что лежит в /wheels.
+#
 # ПОЧЕМУ В РАНТАЙМ-СТАДИИ, А НЕ В BUILDER (план §2.3 п.2-3): wheel готовый
-# (cp310, prebuilt), компилятор ему не нужен; .so — внешний бинарь, не продукт
+# (prebuilt), компилятор ему не нужен; .so — внешний бинарь, не продукт
 # сборки. Гнать их через шов значило бы копировать в builder то, что builder'у
 # не нужно (`import hailo_platform` в rob_box_perception ленивый —
 # hailo_device.py:105, vision_hailo_loader.py:322 — colcon build его не
@@ -337,7 +347,10 @@ COPY --from=builder /ws/install /ws/install
 COPY docker/vision/vision-hailo/wheels/ /wheels/
 ARG HAILO_INSTALL_BINDING=none
 RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
-        pip3 install --break-system-packages --no-cache-dir /wheels/hailort-4.24.0-cp310-cp310-linux_aarch64.whl && \
+        PYTAG="$(python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])')" && \
+        WHEEL="/wheels/hailort-4.24.0-${PYTAG}-${PYTAG}-linux_aarch64.whl" && \
+        { [ -f "${WHEEL}" ] || { echo "FATAL: нет ${WHEEL} (Python образа ${PYTAG}); в /wheels:"; ls -la /wheels; exit 1; }; } && \
+        pip3 install --break-system-packages --no-cache-dir --no-deps "${WHEEL}" && \
         install -m 0755 /wheels/libhailort.so.4.24.0 /usr/lib/ && \
         ln -sf libhailort.so.4.24.0 /usr/lib/libhailort.so && \
         ldconfig && \

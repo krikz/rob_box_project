@@ -156,6 +156,7 @@ RUN apt-get update -qq \
       ca-certificates \
       libgl1 \
       libglib2.0-0 \
+      python3-venv \
       ros-${ROS_DISTRO}-ament-cmake \
       ros-${ROS_DISTRO}-rosidl-default-generators \
       ros-${ROS_DISTRO}-rosidl-default-runtime \
@@ -169,32 +170,41 @@ RUN apt-get update -qq \
  && rm -rf /var/lib/apt/lists/* \
  && rm -f /etc/apt/apt.conf.d/02proxy
 
-# Python runtime-deps. ros2-zenoh база — Ubuntu 22.04 (jammy), системный pip
-# 22.0.2 (из apt python3-pip). НЕ ставим: (1) эта опция
-# появилась в pip>=23.0, а jammy-pip её не знает ("no such option", run
-# #34395422773); (2) PEP 668 / EXTERNALLY-MANAGED на Ubuntu 22.04 отсутствует
-# (он появился в 23.04+), поэтому флаг тут и не нужен.
+# Python runtime-deps — в окружении поверх системного Python (#6302). База ros2-zenoh на Lyrical — Ubuntu 26.04
+# (Resolute): системный Python там «externally managed» (PEP 668), и `pip3 install --upgrade pip` падает сразу
+# (сборка 19.12.2026 на katana: «externally-managed-environment»); с --break-system-packages pip упирается в модули
+# Debian без RECORD — их нельзя ни обновить, ни заменить («uninstall-no-record-file», так падал CI-образ, #6355).
+# Лечение то же, что у CI-образа (docker/ci/Dockerfile): окружение с --system-site-packages видит ROS, numpy и
+# colcon из Debian, а pip ставит только в него и ничего системного не трогает. python3/pip3 в PATH — из окружения;
+# colcon ниже зовётся его интерпретатором, поэтому `ros2 run rob_box_quest quest_node` стартует тоже им и видит
+# эти пакеты.
 #   - aiohttp>=3.9: WS-сервер в ws_server.py (использует asyncio + WebSocket).
 #   - msgpack: rob_box_core.bridge_protocol + rob_box_quest.protocol.topics.
-#   - opencv-python-headless (>=4.8, собран под numpy 2.x): camera_rear JPEG
-#     (numpy → cv2.imencode) + depth_compressed_to_jpeg + occupancy.png.
-#     На arm64 pip-wheel pre-built — не собираем из исходников (иначе
-#     opencv contrib сборка = ~15 мин на Pi-раннере).
+#   - opencv-python-headless (>=4.8, колесо abi3): camera_rear JPEG (numpy → cv2.imencode) +
+#     depth_compressed_to_jpeg + occupancy.png. numpy остаётся системным (Resolute: 2.3.5, против него собраны
+#     пакеты ROS): колесу хватает numpy>=2, своего оно в окружение не ставит — это сверяет слой ниже.
 # pip3 --no-cache-dir — экономия места (apt уже почистил apt lists).
-RUN pip3 install --break-system-packages --no-cache-dir --retries 5 --timeout 300 \
+#
+# Путь и имя окружения — общие для образов Lyrical: /opt/robbox-venv (договорённость 19.12.2026, #6302). Пока база
+# ros2-zenoh окружения не несёт, оно создаётся здесь; когда начнёт — слой ниже пуст (окружение уже есть), а эти
+# три строки можно убрать без смены поведения.
+ENV VIRTUAL_ENV=/opt/robbox-venv
+RUN [ -x "$VIRTUAL_ENV/bin/python3" ] || python3 -m venv --system-site-packages "$VIRTUAL_ENV"
+ENV PATH=/opt/robbox-venv/bin:$PATH
+RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
       "aiohttp>=3.9.1,<4.0" \
       "msgpack>=1.0.0" \
-      "opencv-python-headless>=4.8.0"
+      "opencv-python-headless>=4.8.0" \
+ && python3 -c "import sys, numpy; assert sys.prefix == '/opt/robbox-venv', sys.prefix; assert numpy.__file__.startswith('/usr/lib/python3/dist-packages/'), numpy.__file__"
 
 # Ядро диалога из публичного пакета (ADR-0167 Ш3, #4932 шаг 2): rob_box_core ставится pip'ом по тегу — тем же, что у
 # voice-assistant и telegram-bot (равенство пинов сверяет tests/unit/docker/test_dialog_core_pin_agreement.py), — а не
-# colcon'ом из копии src/rob_box_core. Модули ложатся в site-packages; quest_node и кодек супервизора берут оттуда
-# bridge_protocol, speech_segmentation, speech_client, voice_state, avatar_command, speaker_wire. Подъём пина — одной
-# строкой во всех Dockerfile сразу; кеш слоя сбрасывает сама смена строки.
+# colcon'ом из копии src/rob_box_core. Модули ложатся в site-packages окружения; quest_node и кодек супервизора берут
+# оттуда bridge_protocol, speech_segmentation, speech_client, voice_state, avatar_command, speaker_wire. Подъём пина —
+# одной строкой во всех Dockerfile сразу; кеш слоя сбрасывает сама смена строки.
 #
-# apt python3-pip базы ros2-zenoh (Ubuntu 22.04) — pip 22.0.2: имя из PEP 621-метаданных ядра он не читает и
-# отбрасывает direct-URL («metadata has 'unknown'», #4940). Как в telegram-bot — сначала свежий pip, отдельным слоем.
-RUN pip3 install --no-cache-dir --upgrade pip
+# Свежий pip отдельным слоем (#4940: pip 22 базы Humble не читал имя из PEP 621) здесь не нужен: в окружении —
+# pip Resolute, он метаданные ядра и direct-URL понимает.
 RUN pip3 install --no-cache-dir \
     "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.187"
 
@@ -275,11 +285,16 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 # ARCH-quest (#2278): лёгкая сборка поверх ros2-zenoh (~250 MB base), без
 # тяжёлого pytorch/renardo/vosk-слоя — только pure-Python, ~30-60 сек.
 # WORKDIR=/ws обязателен — colcon ищет пакеты в $PWD/src.
+# colcon — интерпретатором окружения (`python3 -m colcon`, а не /usr/bin/colcon): строку запуска узла
+# (`#!…/python3` в install/…/lib/rob_box_quest/quest_node) setuptools берёт от того, кто собирает. Соберёт системный
+# Python — `ros2 run` поднимет узел им, без пакетов окружения: ModuleNotFoundError aiohttp на старте (#6302).
+# Последняя строка слоя это и сверяет.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && . /ws/install/setup.sh \
- && colcon build \
+ && python3 -m colcon build \
         --packages-select rob_box_supervisor rob_box_quest \
-        --cmake-args -DCMAKE_BUILD_TYPE=Release
+        --cmake-args -DCMAKE_BUILD_TYPE=Release \
+ && head -n 1 /ws/install/rob_box_quest/lib/rob_box_quest/quest_node | grep -q '^#!/opt/robbox-venv/bin/python'
 
 # Caddyfile + entry-script
 COPY docker/sound/quest/Caddyfile        /etc/caddy/Caddyfile
