@@ -27,6 +27,7 @@ git-lfs, release-ассеты) — `docs/plans/2026-09-15-resource-pack.md` §4.
 | `hailort-pcie-driver_4.24.0_all.deb` | Developer Zone, скачивание | **Vision Pi**, хостовый DKMS-драйвер |
 | `hailort_4.24.0_arm64.deb` | Developer Zone, скачивание | **Vision Pi** (`hailortcli`) и как источник `.so` |
 | `hailort-4.24.0-cp310-cp310-linux_aarch64.whl` | Developer Zone, скачивание | **build-хост**, Python-биндинг `hailo_platform` в образ |
+| `hailort-4.24.0-cp314-cp314-linux_aarch64.whl` | **собирается из исходников** hailo-ai/hailort v4.24.0, §8 | **build-хост**, `hailo_platform` в образ Lyrical (Python 3.14) |
 | `libhailort.so.4.24.0` | **извлекается вручную** из `hailort_4.24.0_arm64.deb` | **build-хост**, рантайм-библиотека в образ |
 
 Четвёртый файл — самый неочевидный: wheel содержит только Python-обвязку,
@@ -163,6 +164,34 @@ sha256sum hailort-pcie-driver_4.24.0_all.deb \
 4. §5 — проверить наличие и снять sha256.
 5. Прогнать сборку `vision-hailo` через `L-Build Single Service.yml`
    и убедиться, что шаг `Fetch HailoRT wheel + lib` прошёл.
+
+---
+
+## 8. Колесо под Python 3.14 (ROS 2 Lyrical, #6302)
+
+Hailo выпускает колесо `hailort` только под cp310–cp312, а образы Lyrical (Ubuntu 26.04) — на Python 3.14.
+Обвязка `hailo_platform` — открытый код (<https://github.com/hailo-ai/hailort>, MIT), поэтому колесо cp314
+собирается из тега **той же версии**, что `libhailort.so` и `hailort_service`/драйвер на Vision Pi (4.24.0),
+и линкуется с `libhailort.so.4.24.0` из этого пака. Собственной копии закрытых артефактов не появляется:
+колесо содержит только модуль `_pyhailort` и Python-код `hailo_platform`, библиотека по-прежнему ставится
+из пака (`docker/vision/vision-hailo/Dockerfile`).
+
+```bash
+# на любой машине с docker (amd64), без QEMU, ≈2 мин компиляции
+scripts/build/hailort_wheel_cross.sh /opt/rob_box/vendor/libhailort.so.4.24.0 /tmp/hailort-cp314 \
+    localhost:5000/krikz/rob_box_base:ros2-zenoh-lyrical          # arm64-база: из неё берётся pyconfig.h
+sudo cp /tmp/hailort-cp314/hailort-4.24.0-cp314-cp314-linux_aarch64.whl /opt/rob_box/vendor/
+```
+
+- Кросс-компилятор — `g++-aarch64-linux-gnu` из Resolute в amd64-контейнере `ros:lyrical-ros-base` (тот же
+  Python 3.14); pybind11 — по пину hailort (2.13.6), с заголовками 3.14 собирается без правок.
+- Признак успеха: в колесе `hailo_platform/pyhailort/_pyhailort.cpython-314-aarch64-linux-gnu.so`
+  (`file` → `ARM aarch64`). Первая сборка 19.12.2026: 510 232 байта,
+  sha256 `8c7beac86f81d96a6a319cd130d3db6b63ef814a294956c6d509c5e295603640` (сверка — манифест ресурсного пака).
+- Зависимости колеса в образе — из apt (`python3-numpy`, `python3-netifaces`, `python3-netaddr`: колёс
+  netifaces под 3.14 нет), само колесо ставится `pip --no-deps`.
+- Проверено на arm64 (QEMU, база Lyrical): `import hailo_platform` → `4.24.0`, `Device.scan()` без падения.
+  **Вывод на настоящем Hailo-8 этим не проверяется** — только образом Lyrical на Vision Pi.
 
 ---
 
