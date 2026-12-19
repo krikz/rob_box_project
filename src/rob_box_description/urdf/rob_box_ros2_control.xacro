@@ -22,6 +22,14 @@
   <!-- (#4495). Путь — внутри контейнера gazebo (docker/sim/Dockerfile ставит rob_box_sim -->
   <!-- в /ws/install). Порядок важен: файл позже — его параметры сильнее.              -->
   <xacro:arg name="sim_drive_yaml" default="/ws/install/rob_box_sim/share/rob_box_sim/config/sim_drive.yaml"/>
+  <!-- Предел команды скорости колеса, рад/с — общий для VESC и сима. В ros2_control 6 (Lyrical) его применяет сам    -->
+  <!-- ResourceManager (JointSaturationLimiter по min/max командного интерфейса), на Humble он был справочным.       -->
+  <!-- Скорость робота ограничивает diff_drive_controller (1,5 м/с и 3,0 рад/с, config/controllers):               -->
+  <!-- внешнему колесу нужно (1,5 + 3,0·1,11/2) / 0,1143 ≈ 27,7 рад/с, поэтому 28 — колёса не режут по отдельности   -->
+  <!-- то, что разрешил diff_drive (обрезка одного колеса искажает поворот). Потолок железа при duty 100 % —          -->
+  <!-- max_rps / gear_ratio · 2π ≈ 35 рад/с. Было ±10 с подписью «м/с» (#6302). Страж — tests/unit/docker/            -->
+  <!-- test_wheel_command_limits.py.                                                                                -->
+  <xacro:property name="wheel_cmd_limit" value="28.0"/>
   <xacro:unless value="${is_sim}">
   <ros2_control name="VescSystem" type="system">
     <hardware>
@@ -58,8 +66,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="left_front_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>  <!-- м/с -->
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -75,8 +83,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="right_front_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -91,8 +99,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="left_rear_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -107,8 +115,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="right_rear_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -132,32 +140,32 @@
     </hardware>
     <joint name="left_front_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
     </joint>
     <joint name="right_front_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
     </joint>
     <joint name="left_rear_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
     </joint>
     <joint name="right_rear_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">${-wheel_cmd_limit}</param>
+        <param name="max">${wheel_cmd_limit}</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
