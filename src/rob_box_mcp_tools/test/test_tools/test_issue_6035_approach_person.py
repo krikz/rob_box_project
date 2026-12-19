@@ -834,6 +834,33 @@ def test_close_person_turn_does_not_ask_the_planner(approach):
 
 
 @pytest.mark.unit
+def test_path_check_keeps_one_planner_client_for_all_sessions(approach, monkeypatch):
+    """Стенд HIL 19.12.2026: временный клиент планировщика снимался из потока тула под ногами у исполнителя mcp_server
+    («сущность снята на ходу», затем сервер оглох и упал). Клиент один на всю жизнь проверки и не снимается."""
+    made = []
+
+    class _Client:
+        def __init__(self, node, kind, name):
+            self.name, self.destroyed = name, False
+            made.append(self)
+
+        def destroy(self):
+            self.destroyed = True
+
+        def wait_for_server(self, timeout_sec=0.0):
+            return False
+
+    monkeypatch.setattr(approach.approach, "ActionClient", _Client)
+    check = approach.approach.RosPathCheck(MagicMock())
+    assert made == []  # до первого перебора клиента нет - тул без поиска ничего не слушает
+    for _ in range(3):
+        with check.session() as ask:
+            assert ask((1.0, 2.0), 0.0, "map") == approach.approach.PathVerdict(None)
+    assert len(made) == 1 and made[0].name == approach.approach.COMPUTE_PATH_ACTION
+    assert not made[0].destroyed
+
+
+@pytest.mark.unit
 def test_constructor_wires_the_path_check(approach):
     node = MagicMock()
     tool = approach.approach.ApproachPersonTool(node)

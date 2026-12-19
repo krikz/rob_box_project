@@ -119,7 +119,7 @@ def test_spin_goal_is_the_relative_yaw_with_an_allowance(nav, monkeypatch):
     res = runner.spin(math.radians(50.0))
     assert res.success is True and res.data["behavior"] == "spin" and res.data["outcome"] == ao.NAV_SUCCEEDED
     (client,) = runner.made
-    assert client.name == "spin" and client.destroyed
+    assert client.name == "spin" and not client.destroyed
     goal = client.goals[0]
     assert goal.target_yaw == pytest.approx(math.radians(50.0))
     expected = math.radians(50.0) / nav.nav_behaviors.SPIN_MIN_VEL_RAD_S + nav.nav_behaviors.BEHAVIOR_SLACK_S
@@ -148,7 +148,20 @@ def test_failures_are_nav2_outcomes(nav, monkeypatch, kwargs, kind):
     runner = _runner(nav, monkeypatch, **kwargs)
     res = runner.spin(1.0)
     assert res.success is False and res.data["outcome"] == kind and res.data["behavior"] == "spin"
-    assert runner.made[0].destroyed
+    assert not runner.made[0].destroyed
+
+
+@pytest.mark.unit
+def test_clients_are_kept_one_per_action_and_never_destroyed(nav, monkeypatch):
+    """Стенд HIL 19.12.2026: клиент, снятый из потока тула, ронял исполнитель mcp_server. Клиент - один на действие на
+    всю жизнь узла: второй поворот берёт тот же, шаг назад - свой."""
+    runner = _runner(nav, monkeypatch)
+    runner.spin(0.5)
+    runner.spin(-0.5)
+    runner.straight(0.3, backward=True)
+    assert [client.name for client in runner.made] == ["spin", "backup"]
+    assert len(runner.made[0].goals) == 2
+    assert not any(client.destroyed for client in runner.made)
 
 
 @pytest.mark.unit

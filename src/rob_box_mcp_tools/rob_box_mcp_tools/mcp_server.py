@@ -1592,12 +1592,24 @@ _DESTROYED_ENTITY_BURST = 10
 _DESTROYED_ENTITY_WINDOW_S = 2.0
 
 
+#: rclpy Humble называет снятого на ходу клиента действия иначе, чем подписку: не ``InvalidHandle``, а ``RCLError`` из
+#: ``ActionClient.take_data`` (стенд HIL 19.12.2026 02:28Z: «Failed to take status with an action client: action client
+#: pointer is invalid»). Другие ``RCLError`` - не гонка снятия, их исполнитель не переживает.
+_DESTROYED_ENTITY_MARKERS = ("pointer is invalid", "destruction was requested")
+
+
+def _destroyed_entity(exc: BaseException) -> bool:
+    """Это сущность, снятая на ходу (подписка, клиент действия), а не другая ошибка исполнителя."""
+    return any(marker in str(exc) for marker in _DESTROYED_ENTITY_MARKERS)
+
+
 def _spin_through_destroyed_entities(
     executor,
     logger,
     still_running: Callable[[], bool],
-    invalid_handle: type,
+    invalid_handle,
     clock: Callable[[], float],
+    survivable: Callable[[BaseException], bool] = lambda exc: True,
 ) -> int:
     """Крутить исполнитель до остановки; сущность, снятая на ходу, сервер не роняет (#5631).
 
@@ -1614,7 +1626,8 @@ def _spin_through_destroyed_entities(
     контекст остановлен, выходим. Больше ``_DESTROYED_ENTITY_BURST`` случаев за ``_DESTROYED_ENTITY_WINDOW_S``
     секунд — исключение уходит наверх: это не гонка, а петля.
 
-    Возвращает число пережитых случаев.
+    ``invalid_handle`` - тип или кортеж типов таких исключений, ``survivable`` - что из них пережить (у ``RCLError``
+    смотрим текст: снятый клиент действия, а не другая ошибка). Возвращает число пережитых случаев.
     """
     survived = 0
     recent: list = []
@@ -1623,6 +1636,8 @@ def _spin_through_destroyed_entities(
             executor.spin()
             break
         except invalid_handle as exc:
+            if not survivable(exc):
+                raise
             now = clock()
             recent = [stamp for stamp in recent if now - stamp < _DESTROYED_ENTITY_WINDOW_S] + [now]
             if len(recent) > _DESTROYED_ENTITY_BURST:
@@ -1638,6 +1653,7 @@ def _spin_through_destroyed_entities(
 
 def main(args=None):
     # В тестах rclpy подставной, модуля исключений в нём нет: импорт — здесь, а не в шапке.
+    from rclpy._rclpy_pybind11 import RCLError  # noqa: PLC0415
     from rclpy.exceptions import InvalidHandle  # noqa: PLC0415
 
     rclpy.init(args=args)
@@ -1649,7 +1665,14 @@ def main(args=None):
     executor.add_node(node)
 
     try:
-        _spin_through_destroyed_entities(executor, node.get_logger(), rclpy.ok, InvalidHandle, time.monotonic)
+        _spin_through_destroyed_entities(
+            executor,
+            node.get_logger(),
+            rclpy.ok,
+            (InvalidHandle, RCLError),
+            time.monotonic,
+            survivable=lambda exc: isinstance(exc, InvalidHandle) or _destroyed_entity(exc),
+        )
     except KeyboardInterrupt:
         pass
     finally:
