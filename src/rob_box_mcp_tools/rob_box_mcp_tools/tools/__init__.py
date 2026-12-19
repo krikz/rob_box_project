@@ -19,6 +19,7 @@ from .find_person import FindPersonTool  # найти человека по жу
 from .observe import ObserveTool  # #6158: «понаблюдай» - вопрос по серии кадров
 from .follow import FollowPersonTool  # #6036: ехать за человеком
 from .follow_object import FollowObjectTool  # #6074: ехать за предметом
+from .face_group import FaceGroupTool  # #6270: повернуться к людям рядом (гид)
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
 from .mapping import *
@@ -59,6 +60,7 @@ __all__ = [
     "ObserveTool",  # #6158
     "FollowPersonTool",  # #6036
     "FollowObjectTool",  # #6074
+    "FaceGroupTool",  # #6270
     # System tools
     "SetVolumeTool",
     "SetPitchTool",

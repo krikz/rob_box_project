@@ -533,6 +533,45 @@
       ]
     },
     {
+      "llm_visible": false,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "face_group",
+      "description": "Повернуться на месте к людям рядом - к группе гостей, к собеседникам сзади или сбоку: робот находит людей лидаром и разворачивается к середине группы; людей не видно - разворот на 180°. Звать после приезда к месту экскурсии и на встрече гостей. expected - сколько людей ждём (тогда к ближайшим). turn=false - только посчитать людей вокруг, не поворачиваясь.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expected": {
+            "type": "integer",
+            "description": "Сколько людей ждём рядом (необязательно): повернуться к стольким ближайшим.",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "turn": {
+            "type": "boolean",
+            "description": "Поворачиваться (по умолчанию да); false - только посчитать людей вокруг.",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "expected",
+          "turn"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": []
+    },
+    {
       "llm_visible": true,
       "operator_visible": false,
       "read_only": true,
