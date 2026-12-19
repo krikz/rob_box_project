@@ -32,6 +32,8 @@
 туда, где гости, первой; в пометке встречи - без разворота и поиска; отказ разворота - «Не получилось повернуться».
 Владелец в ТГ 09:12Z про то же наблюдение: «нафига наблюдать, когда в кадре никого нет? У нас же есть детектор» -
 счёт людей - разворот к людям или камера, наблюдение - только о том, кто в кадре.
+0.7.176: отказ поворота или шага из-за препятствия (тул: ``blocked``, #6294) - «Не развернулся: тесно…», «Не проехал:
+впереди препятствие», у разворота к людям - «Не повернулся к людям: тесно…».
 
 LLM нет: ответы модели - заготовки, владельцы - заглушки (``stop_stand``).
 """
@@ -133,11 +135,30 @@ def test_the_meeting_note_has_no_turn_and_no_search():
 
 
 def test_a_failed_turn_to_people_says_it_did_not_turn():
-    """Отказ разворота - о повороте, а не «Не доехал: навигация прервалась.» класса движения."""
+    """Отказ разворота - о повороте, а не «Не доехал: навигация прервалась.» класса движения; помешало препятствие
+    (``blocked``, rob_box_project#6294) - так и сказано."""
     from rob_box_dialog import phrases
 
-    assert kn.TOOL_PHRASES[kn.FACE_GROUP_TOOL]["rejected"] == "face_group.failed"
+    failed = kn.TOOL_PHRASES[kn.FACE_GROUP_TOOL]["rejected"]
+    assert failed.key({"reason": "aborted"}) == "face_group.failed"
+    assert failed.key({"reason": "aborted", "blocked": True}) == "face_group.blocked"
     assert phrases.text("face_group.failed") == "Не получилось повернуться к людям."
+    assert phrases.text("face_group.blocked") == "Не повернулся к людям: тесно, в развороте препятствие."
+
+
+@pytest.mark.parametrize("direction, key", [
+    ("налево", "motion.blocked_turn"), ("направо", "motion.blocked_turn"),
+    ("вперёд", "motion.blocked_ahead"), ("назад", "motion.blocked_behind"),
+])
+def test_a_step_stopped_by_an_obstacle_says_what_was_in_the_way(direction, key):
+    """Стенд 09:10:12Z: «Collision Ahead - Exiting Spin» через 1 с - тул кладёт ``blocked``; фраза - о препятствии."""
+    rejected = kn.TOOL_PHRASES[kn.MOVE_DIRECTION_TOOL]["rejected"]
+    assert rejected.key({"direction": direction, "blocked": True, "reason": "aborted"}) == key
+
+
+def test_a_step_aborted_without_an_obstacle_keeps_the_class_phrase():
+    rejected = kn.TOOL_PHRASES[kn.MOVE_DIRECTION_TOOL]["rejected"]
+    assert rejected.key({"direction": "направо", "reason": "aborted"}) is None, "ключ класса motion.rejected.*"
 
 
 def test_fewer_guests_are_called_with_a_question_not_observed():
