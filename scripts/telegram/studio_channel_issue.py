@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Выпуск для другого канала (#6380): ролик из его медиатеки → черновик Шифу с кнопками → публикация в его канал.
+"""Выпуск для другого канала (#6380): ролик из его медиатеки → черновик хозяевам с кнопками → публикация в его канал.
 
 Канал описан в ``docker/studio/channels.json`` (``studio_channels``): кроме примет и папки медиатеки —
 ``profile`` и ``brand`` в движке feed-studio, ``folder`` (папка материала внутри медиатеки), ``count`` (клипов
-в выпуске) и ``publish_to`` (канал Telegram, где бот студии — администратор).
+в выпуске), ``publish_to`` (канал Telegram, где бот — администратор) и ``bot_token_env`` (свой бот канала).
 
     python3 scripts/telegram/studio_channel_issue.py run grishkoski              # собрать и прислать черновик
     python3 scripts/telegram/studio_channel_issue.py run grishkoski --dry-run    # собрать файлы, ничего не слать
@@ -11,14 +11,17 @@
 Правила:
   * ролик собирает движок закреплённой версии (``docker/studio/feed-studio.json``): ``reel`` с ключом выпуска
     (ISO-неделя) и журналом показанного канала, затем ``render``; нет материала (код 3) — слот без черновика;
-  * черновик — в личку Шифу с кнопками «Опубликовать в <канал>» и «Не выпускать»; в канал уходит только кнопкой;
-  * публикация — тем же ботом в ``publish_to``; после подтверждения Telegram выпуск записывается в журнал
-    канала как ``published`` (клипы 21 сутки не повторяются), отказ — как ``rejected``;
+  * черновик с кнопками «Опубликовать в <канал>» и «Не выпускать» уходит ботом канала всем его хозяевам
+    (``studio_channel_bot``: токен в секретах, хозяева — ``<media>/owners.json``); своего бота у канала нет —
+    ботом студии в личку Шифу. В канал ролик уходит только кнопкой; нажал один хозяин — копии у остальных
+    показывают итог и теряют кнопки;
+  * публикация — тем же ботом, что прислал черновик, в ``publish_to``; после подтверждения Telegram выпуск
+    записывается в журнал канала как ``published`` (клипы 21 сутки не повторяются), отказ — как ``rejected``;
   * на неделю — один выпуск: пока черновик недели ждёт решения, новый не собирается (``--replace`` заменяет его,
     старый черновик теряет кнопки); опубликованную неделю второй выпуск не повторяет — второй пост за неделю
     собирается с другим ``--key``; два запуска одного канала одновременно не идут;
   * файлы черновика, который ждёт кнопки, не пересобираются: каталог выпуска не переиспользуется, сухой прогон
-    пишет в ``drafts/dry-run/`` — в канал уходит ровно то, что Шифу видел в личке;
+    пишет в ``drafts/dry-run/`` — в канал уходит ровно то, что хозяева видели в черновике;
   * черновики, очередь и слоты РОББОКСа этот модуль не трогает.
 """
 
@@ -187,6 +190,11 @@ def headed(head: str, post: str) -> str:
     return head + "\n\n" + post if lib.visible_length(head + "\n\n" + post) <= lib.CAPTION_LIMIT else post
 
 
+def _signed(by: str) -> str:
+    """Кто нажал кнопку — в итоге черновика, когда хозяев несколько."""
+    return f" · {html.escape(by)}" if by else ""
+
+
 def draft_caption(channel: dict, key: str, post: str) -> str:
     """Подпись черновика: для какого канала выпуск и текст поста, как он уйдёт."""
     return headed(f"<b>Черновик для {html.escape(channel['title'])}</b> · выпуск {key} — в канал только кнопкой", post)
@@ -211,15 +219,98 @@ def ledger_add(cfg: dict, channel: dict, board: Path, status: str, run: Runner =
     return not done.returncode
 
 
+def copies(record: dict, chat_id: Optional[int] = None, message_id: Optional[int] = None) -> list:
+    """Копии черновика у хозяев: [(чат, сообщение)]. Запись старого вида — одно сообщение в чате chat_id.
+
+    Нажатое сообщение добавляется, даже если его нет в записи: итог показывается там, где нажали."""
+    found = []
+    for chat, message in (record.get("messages") or {}).items():
+        if re.fullmatch(r"-?\d+", str(chat)) and isinstance(message, int):
+            found.append((int(chat), message))
+    single = record.get("chat") or chat_id
+    if not found and isinstance(record.get("message_id"), int) and single:
+        found.append((int(single), record["message_id"]))
+    if chat_id and isinstance(message_id, int) and (int(chat_id), message_id) not in found:
+        found.append((int(chat_id), message_id))
+    return found
+
+
+def deliver(bot, chats: list, video: Path, caption: str, keys: dict, file_id: str = "") -> tuple:
+    """Черновик хозяевам: первому — загрузкой файла, остальным — тем же видео по file_id (без второй загрузки).
+
+    Возвращает (сообщения {чат: номер}, file_id, ответ Telegram на первую доставку, отказы [(чат, причина)])."""
+    messages, refused, first = {}, [], None
+    for chat in chats:
+        if file_id and hasattr(bot, "send_video_id"):
+            reply = bot.send_video_id(chat, file_id, caption=caption, keyboard=keys)
+        else:
+            reply = bot.send_media(chat, video, caption=caption, keyboard=keys)
+        message_id = (reply.get("result") or {}).get("message_id")
+        if not reply.get("ok") or not isinstance(message_id, int) or message_id <= 0:
+            refused.append((chat, reply.get("description") or "нет ответа"))
+            continue
+        messages[str(chat)] = message_id
+        if first is None:
+            first = reply
+            file_id = file_id or (((reply.get("result") or {}).get("video") or {}).get("file_id") or "")
+    return messages, file_id, first, refused
+
+
+def _not_started(reasons: list) -> bool:
+    """Бот не может написать первым: человек ещё не открыл бота канала и не нажал «Старт» (или остановил его)."""
+    return any(re.search(r"initiate|chat not found|blocked|deactivated", str(reason), re.IGNORECASE) for reason in reasons)
+
+
+def share(bot, state_path: Path, channel: dict, chat_id: int, out=print) -> list:
+    """Новому хозяину — черновики канала, которые ждут решения, с теми же кнопками. Возвращает имена выпусков."""
+    import studio_state as st
+
+    if not state_path.exists():
+        return []
+    shared = []
+    for issue_id, record in (st.load_state(state_path).get("issues") or {}).items():
+        if not isinstance(record, dict) or record.get("channel") != channel["id"] or record.get("status") != "proposed":
+            continue
+        if record.get("via") != "channel" or str(chat_id) in (record.get("messages") or {}):
+            continue  # черновик бота студии новому хозяину бот канала переслать не может: кнопки там чужие
+        out_dir = Path(record.get("dir") or "")
+        post = out_dir / "post.html"
+        if not post.is_file():
+            continue
+        caption = draft_caption(channel, str(record.get("key") or ""), post.read_text(encoding="utf-8").strip())
+        messages, file_id, _first, refused = deliver(
+            bot, [chat_id], out_dir / "reel.mp4", caption, keyboard(issue_id, channel), file_id=record.get("file_id") or ""
+        )
+        if not messages:
+            out(f"[studio-issue] {issue_id}: копия новому хозяину {chat_id} не ушла: {refused[-1][1] if refused else '?'}")
+            continue
+        with st.state_transaction(state_path) as state:
+            current = (state.get("issues") or {}).get(issue_id)
+            if isinstance(current, dict):
+                current.setdefault("messages", {}).update(messages)
+                current["file_id"] = current.get("file_id") or file_id
+        shared.append(issue_id)
+        out(f"[studio-issue] {issue_id}: копия черновика новому хозяину {chat_id}")
+    return shared
+
+
 def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry_run: bool = False, key: str = "",
               pick: str = "", title: str = "", now: Optional[datetime] = None, run: Runner = subprocess.run,
-              out=print, replace: bool = False) -> Optional[str]:
-    """Собрать выпуск и прислать черновик. Возвращает имя выпуска; None — материала нет, неделя занята или сухой прогон."""
+              out=print, replace: bool = False, via: str = "studio", editors: Optional[dict] = None,
+              legacy_chat: Optional[int] = None) -> Optional[str]:
+    """Собрать выпуск и прислать черновик. Возвращает имя выпуска; None — материала нет, неделя занята или сухой прогон.
+
+    ``chat_id`` — чат или список чатов хозяев; ``via`` — чей бот шлёт («studio» — бот студии, «channel» — бот
+    канала); ``editors`` — боты по ``via`` для правки заменённого черновика, присланного другим ботом;
+    ``legacy_chat`` — чат черновика старого вида, где номер чата не записан (по умолчанию — первый из chat_id)."""
+    chats = [chat_id] if isinstance(chat_id, int) else [int(item) for item in chat_id or []]
     with channel_lock(channel):
-        return _run_issue(bot, cfg, channel, state_path, chat_id, dry_run, key, pick, title, now, run, out, replace)
+        return _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, now, run, out, replace, via,
+                          editors or {}, legacy_chat)  # fmt: skip
 
 
-def _run_issue(bot, cfg, channel, state_path, chat_id, dry_run, key, pick, title, now, run, out, replace) -> Optional[str]:
+def _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, now, run, out, replace, via, editors,
+               legacy_chat) -> Optional[str]:  # fmt: skip
     import studio_state as st
 
     moment = now or datetime.now(timezone.utc)
@@ -256,28 +347,47 @@ def _run_issue(bot, cfg, channel, state_path, chat_id, dry_run, key, pick, title
     if dry_run:
         out(f"[studio-issue] dry-run: не отправляю и не пишу в журнал; выпуск — {out_dir}")
         return None
-    reply = bot.send_media(chat_id, files["video"], caption=draft_caption(channel, key, post), keyboard=keyboard(issue_id, channel))
-    message_id = (reply.get("result") or {}).get("message_id")
-    if not reply.get("ok") or not isinstance(message_id, int) or message_id <= 0:
-        raise IssueError(f"Telegram не подтвердил черновик: {reply.get('description', '')}")
+    if not chats:
+        raise IssueError("некому прислать черновик: у канала нет хозяев")
+    messages, file_id, reply, refused = deliver(
+        bot, chats, files["video"], draft_caption(channel, key, post), keyboard(issue_id, channel)
+    )
+    for chat, reason in refused:
+        out(f"[studio-issue] {channel['id']}: черновик не дошёл до чата {chat}: {reason}")
+    if not messages:
+        hint = ""
+        if via == "channel" and _not_started([reason for _, reason in refused]):
+            hint = " — бот канала не может написать первым: хозяину нужно открыть бота канала и нажать «Старт»"
+        raise IssueError(f"Telegram не подтвердил черновик: {refused[-1][1] if refused else 'нет ответа'}{hint}")
+    first_chat, message_id = next(iter(messages.items()))
     replaced = []
     with st.state_transaction(state_path) as state:
         for old_id, record in same_week(state, channel["id"], key, ("proposed",)):
             record.update(status="superseded", superseded_by=issue_id)
-            replaced.append((old_id, record.get("message_id"), record.get("dir") or ""))
+            replaced.append((old_id, dict(record)))
         state.setdefault("issues", {})[issue_id] = {
             "channel": channel["id"], "key": key, "dir": str(out_dir), "status": "proposed",
-            "message_id": message_id, "at": st.now_iso(),
+            "message_id": message_id, "chat": int(first_chat), "messages": messages, "via": via, "file_id": file_id,
+            "at": st.now_iso(),
         }  # fmt: skip
-    for old_id, old_message, old_dir in replaced:
+    for old_id, old in replaced:
         # прежний черновик недели теряет кнопки: опубликовать неделю дважды нельзя
-        old_post = Path(old_dir) / "post.html"
+        old_post = Path(old.get("dir") or "") / "post.html"
         old_text = old_post.read_text(encoding="utf-8").strip() if old_post.is_file() else ""
-        if old_message:
-            bot.edit_message_caption(chat_id, old_message, headed(f"<b>Заменён</b> черновиком {issue_id}", old_text))
+        old_via = old.get("via") or "studio"
+        editor = bot if old_via == via else editors.get(old_via)
+        if editor is None:
+            out(f"[studio-issue] {channel['id']}: черновик {old_id} прислан другим ботом ({old_via}) — его кнопки "
+                "остаются, но опубликовать он уже не даст")  # fmt: skip
+        else:
+            for chat, old_message in copies(old, legacy_chat or chats[0]):
+                editor.edit_message_caption(chat, old_message, headed(f"<b>Заменён</b> черновиком {issue_id}", old_text))
         out(f"[studio-issue] {channel['id']}: черновик {old_id} заменён черновиком {issue_id}")
     ledger_add(cfg, channel, files["board"], "delivered", run=run, out=out)
-    out(f"[studio-issue] {channel['id']}: черновик {issue_id} у Шифу (сообщение {message_id}); публикация — кнопкой")
+    who = "хозяев канала" if via == "channel" else "Шифу"
+    shown = ", ".join(f"{chat}: {number}" for chat, number in messages.items())
+    out(f"[studio-issue] {channel['id']}: черновик {issue_id} у {who} — {len(messages)} из {len(chats)} "
+        f"(сообщения {shown}); публикация — кнопкой")  # fmt: skip
     receipt = lib.video_receipt((reply.get("result") or {}).get("video"), lib.video_meta(files["video"]))
     if receipt:
         out(f"[studio-issue] {receipt}")
@@ -289,16 +399,18 @@ def _refusal(description: str, target: str) -> str:
     low = (description or "").lower()
     if "chat not found" in low or "not a member" in low or "not enough rights" in low or "administrator" in low or "forbidden" in low:
         return (
-            f"Telegram не дал опубликовать в {target}: бот студии там не администратор с правом публикации "
-            f"({description}). Добавь бота в администраторы канала и нажми кнопку ещё раз."
+            f"Telegram не дал опубликовать в {target}: бот, который прислал этот черновик, там не администратор "
+            f"с правом публикации ({description}). Добавь бота в администраторы канала и нажми кнопку ещё раз."
         )
     return f"Telegram не принял публикацию в {target}: {description or 'нет ответа'}. Черновик остаётся, кнопку можно нажать ещё раз."
 
 
 def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, message_id: Optional[int], out=print,
                transport=None, cfg: Optional[dict] = None, registry: Optional[list] = None,
-               run: Runner = subprocess.run) -> bool:
-    """Кнопка Шифу под черновиком выпуска: публикация в канал или отказ. Долгая работа — вне замка состояния."""
+               run: Runner = subprocess.run, by: str = "") -> bool:
+    """Кнопка хозяина под черновиком выпуска: публикация в канал или отказ. Долгая работа — вне замка состояния.
+
+    Итог показывается во всех копиях черновика (у каждого хозяина своя), ``by`` — кто нажал."""
     import studio_state as st
 
     if action not in ACTIONS or not ISSUE_ID.fullmatch(issue_id or ""):
@@ -357,9 +469,9 @@ def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, 
     if action == "reject":
         if channel is not None:
             ledger_add(cfg, channel, out_dir / "board.json", "rejected", run=run, out=out)
-        if message_id:
-            bot.edit_message_caption(chat_id, message_id, headed(f"<b>Не выпускаем</b> · {issue_id}", post))
-        out(f"[studio-issue] {issue_id}: снят Шифу")
+        for chat, number in copies(record, chat_id, message_id):
+            bot.edit_message_caption(chat, number, headed(f"<b>Не выпускаем</b> · {issue_id}{_signed(by)}", post))
+        out(f"[studio-issue] {issue_id}: снят ({by or 'хозяин'})")
         return True
     target = str((channel or {}).get("publish_to") or "")
     video = out_dir / "reel.mp4"
@@ -393,8 +505,9 @@ def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, 
         out(f"[studio-issue] {issue_id}: не опубликован — {answer[:120]}")
         return False
     ledger_add(cfg, channel, out_dir / "board.json", "published", run=run, out=out)
-    if message_id:
-        bot.edit_message_caption(chat_id, message_id, headed(f"<b>Опубликовано в {html.escape(target)}</b> · {issue_id}", post))
+    for chat, number in copies(record, chat_id, message_id):
+        head = f"<b>Опубликовано в {html.escape(target)}</b> · {issue_id}{_signed(by)}"
+        bot.edit_message_caption(chat, number, headed(head, post))
     out(f"[studio-issue] {issue_id}: опубликован в {target}, сообщение {sent.get('message_id')}")
     receipt = lib.video_receipt(sent.get("video"), lib.video_meta(video))
     if receipt:
@@ -414,16 +527,37 @@ def main(argv=None) -> int:
     ap.add_argument("--state", type=Path, default=STATE)
     args = ap.parse_args(argv)
     import channel_studio as cs
+    import studio_channel_bot as bots
 
     try:
         channel = channel_of(args.channel)
-        bot = None if args.dry_run else cs.StudioBot()
-        run_issue(bot, load_config(), channel, args.state, cs.SHIFU_CHAT_ID, dry_run=args.dry_run, key=args.key,
-                  pick=args.pick, title=args.title, replace=args.replace)
+        bot, chats, via, editors = None, [cs.SHIFU_CHAT_ID], "studio", {}
+        if not args.dry_run:
+            studio = _studio_bot(cs)
+            own, owners = bots.delivery(channel)
+            editors = {"studio": studio, "channel": own}
+            if own is not None:
+                # у канала свой бот: черновик всем хозяевам канала, кнопки и публикация — этим ботом
+                bot, chats, via = own, owners, "channel"
+            elif studio is not None:
+                bot = studio
+            else:
+                raise IssueError("ни своего бота у канала, ни TG_STUDIO_BOT_TOKEN — черновик прислать некому")
+        run_issue(bot, load_config(), channel, args.state, chats, dry_run=args.dry_run, key=args.key,
+                  pick=args.pick, title=args.title, replace=args.replace, via=via, editors=editors,
+                  legacy_chat=cs.SHIFU_CHAT_ID)  # fmt: skip
     except (IssueError, OSError, subprocess.SubprocessError) as error:
         print(f"[studio-issue] {args.channel}: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _studio_bot(cs):
+    """Бот студии или None, если его токена нет: черновик тогда шлёт только бот канала."""
+    try:
+        return cs.StudioBot()
+    except RuntimeError:
+        return None
 
 
 if __name__ == "__main__":
