@@ -3,7 +3,8 @@
 База образа на Lyrical — Ubuntu 26.04: системный Python там закрыт для pip (PEP 668), а модули Debian идут без RECORD,
 и pip не может их ни обновить, ни заменить. Первая сборка образа на Lyrical (katana, 19.12.2026) упала на слое
 ``pip3 install --no-cache-dir --upgrade pip``: «externally-managed-environment». Лечение — как у CI-образа (#6355):
-окружение ``/opt/robbox-venv`` с ``--system-site-packages``. У него есть вторая половина, которую легко потерять:
+окружение ``/opt/robbox-venv`` с ``--system-site-packages``; его несёт база ``ros2-zenoh`` (#6378), консоль своё не
+создаёт. У окружения есть вторая половина, которую легко потерять:
 colcon из apt собирает узел системным Python, первая строка ``install/…/lib/rob_box_quest/quest_node`` получается
 ``#!/usr/bin/python3``, и ``ros2 run rob_box_quest quest_node`` стартует без aiohttp — образ собрался, консоль не
 поднимается.
@@ -18,6 +19,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 QUEST_DOCKERFILE = REPO / "docker" / "sound" / "quest" / "Dockerfile"
+BASE_FAMILY = "ros2-zenoh"
+BASE_DOCKERFILE = REPO / "docker" / "base" / f"Dockerfile.{BASE_FAMILY}"
 VENV = "/opt/robbox-venv"
 
 
@@ -39,14 +42,17 @@ def _index(instructions: list[str], pattern: str) -> int:
     raise AssertionError(f"в {QUEST_DOCKERFILE.relative_to(REPO)} нет инструкции по шаблону {pattern!r}")
 
 
-def test_pip_installs_into_the_shared_environment() -> None:
+def test_pip_installs_into_the_environment_of_the_base() -> None:
+    """Окружение несёт база ros2-zenoh (#6378); консоль своё не создаёт и PATH не переставляет."""
+    base = BASE_DOCKERFILE.read_text(encoding="utf-8")
+    assert f"ENV VIRTUAL_ENV={VENV}\n" in base and f"ENV PATH={VENV}/bin:$PATH\n" in base, (
+        "база ros2-zenoh больше не несёт окружение — консоли ставить pip некуда"
+    )
     instructions = _instructions()
-    env_at = _index(instructions, rf"^ENV VIRTUAL_ENV={VENV}$")
-    path_at = _index(instructions, rf"^ENV PATH={VENV}/bin:\$PATH$")
-    create_at = _index(instructions, r"python3 -m venv --system-site-packages \"\$VIRTUAL_ENV\"")
-    first_pip = _index(instructions, r"^RUN pip3? install ")
-    assert env_at < create_at < path_at < first_pip, (
-        "окружение создаётся и встаёт в PATH до первой установки pip: иначе pip идёт в системный Python"
+    assert f"ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:{BASE_FAMILY}-${{ROS_DISTRO:-lyrical}}" in instructions
+    assert not any("python3 -m venv" in line for line in instructions), "второе окружение поверх окружения базы"
+    assert not any(re.match(r"^ENV (VIRTUAL_ENV|PATH)=", line) for line in instructions), (
+        "окружение и PATH задаёт база: своя строка здесь разойдётся с ней молча"
     )
     pip_lines = [line for line in instructions if re.search(r"\bpip3? install\b", line)]
     assert pip_lines, "в образе консоли есть установки pip — тест читает не тот Dockerfile?"
