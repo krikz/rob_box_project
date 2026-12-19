@@ -15,8 +15,11 @@
 
 * темы: одометрия, цветная камера, потолочная камера (15 раз в секунду — шлюз прореживает её до 6), звук TTS;
   тема вне белого списка — до площадки дойти не должна;
+* «защёлкнутые» темы, по одной публикации при старте: ``/voice/wake_words`` — её историю поздний подписчик площадки
+  получает; карта ``/rtabmap/map`` — её история площадке запрещена, новая публикация (по просьбе сверки) доходит;
 * подписка на звук оператора ``/audio/quest_in``: сколько дошло, сообщает ответ службы лиц;
-* службы: руль ``/supervisor/execute``, лица ``/perception/people`` (снимок — ``uint8[]`` на 150 КБ);
+* службы: руль ``/supervisor/execute``, лица ``/perception/people`` (снимок — ``uint8[]`` на 150 КБ), карта
+  ``/rtabmap/rtabmap/get_map`` (решётка одним ответом — так консоль берёт карту, раз истории темы у неё нет);
   служба вне белого списка — площадка ответа получить не должна;
 * действие ``navigate_to_pose``: цель с x < 0 отвергает, остальные «проезжает» за 3 с с обратной связью.
 
@@ -32,11 +35,13 @@ import time
 import rclpy
 from audio_common_msgs.msg import AudioData
 from nav2_msgs.action import NavigateToPose
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.srv import GetMap
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -49,14 +54,21 @@ COLOR_TOPIC = "/camera/camera/color/image_raw/compressed"
 CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
 TTS_AUDIO_TOPIC = "/avatar/tts/audio"
 QUEST_AUDIO_TOPIC = "/audio/quest_in"
+LATCHED_TOPIC = "/voice/wake_words"
+MAP_TOPIC = "/rtabmap/map"
+GET_MAP_SERVICE = "/rtabmap/rtabmap/get_map"
 OFF_LIST_TOPIC = "/link_trial/off_list"
 OFF_LIST_SERVICE = "/link_trial/off_list_service"
+# Значение поля filter службы лиц, по которому «робот» издаёт карту заново: просьба сверки, у настоящего владельца
+# лиц такого значения нет.
+REPUBLISH_MAP_FILTER = "link_trial:republish_map"
 
 BASE_HZ = 10.0
 CEILING_HZ = 15.0
 FRAME_BYTES = 20_000
 AUDIO_BYTES = 960
 PHOTO_BYTES = 150_000
+MAP_SIDE = 10
 NAV_STEPS = 10
 NAV_STEP_S = 0.3
 
@@ -75,10 +87,17 @@ class LinkTrialRobot(Node):
         self._ceiling = self.create_publisher(CompressedImage, CEILING_TOPIC, 10)
         self._tts_audio = self.create_publisher(AudioData, TTS_AUDIO_TOPIC, 10)
         self._off_list = self.create_publisher(String, OFF_LIST_TOPIC, 10)
+        latched = QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+        )
+        self._latched = self.create_publisher(String, LATCHED_TOPIC, latched)
+        self._map = self.create_publisher(OccupancyGrid, MAP_TOPIC, latched)
+        self._map_seq = 0
         self._quest_audio_heard = 0
         self.create_subscription(AudioData, QUEST_AUDIO_TOPIC, self._on_quest_audio, 10, callback_group=group)
         self.create_service(ExecuteCommand, "/supervisor/execute", self._on_execute, callback_group=group)
         self.create_service(People, "/perception/people", self._on_people, callback_group=group)
+        self.create_service(GetMap, GET_MAP_SERVICE, self._on_get_map, callback_group=group)
         self.create_service(Trigger, OFF_LIST_SERVICE, self._on_off_list, callback_group=group)
         self._navigate = ActionServer(
             self,
@@ -93,6 +112,9 @@ class LinkTrialRobot(Node):
         self._audio = pattern(AUDIO_BYTES, seed=3)
         self.create_timer(1.0 / BASE_HZ, self._tick, callback_group=group)
         self.create_timer(1.0 / CEILING_HZ, self._tick_ceiling, callback_group=group)
+        # «Защёлкнутые» темы — по одной публикации при старте: сверка приходит позже и видит только историю.
+        self._latched.publish(String(data=json.dumps({"link_trial": "latched"})))
+        self._publish_map()
         self.get_logger().info("робот пробы линка поднят")
 
     def _image(self) -> CompressedImage:
@@ -113,6 +135,24 @@ class LinkTrialRobot(Node):
     def _tick_ceiling(self) -> None:
         self._ceiling.publish(self._image())
 
+    def _grid(self) -> OccupancyGrid:
+        grid = OccupancyGrid()
+        grid.header.stamp = self.get_clock().now().to_msg()
+        grid.header.frame_id = "map"
+        grid.info.resolution = 0.05
+        grid.info.width = MAP_SIDE
+        grid.info.height = MAP_SIDE
+        grid.data = [self._map_seq % 100] * (MAP_SIDE * MAP_SIDE)
+        return grid
+
+    def _publish_map(self) -> None:
+        self._map_seq += 1
+        self._map.publish(self._grid())
+
+    def _on_get_map(self, _request, response):
+        response.map = self._grid()
+        return response
+
     def _on_quest_audio(self, _message: AudioData) -> None:
         self._quest_audio_heard += 1
 
@@ -120,8 +160,10 @@ class LinkTrialRobot(Node):
         return response
 
     def _on_people(self, request, response):
+        if request.filter == REPUBLISH_MAP_FILTER:
+            self._publish_map()
         response.ok = True
-        response.data_json = json.dumps({"quest_audio_heard": self._quest_audio_heard})
+        response.data_json = json.dumps({"quest_audio_heard": self._quest_audio_heard, "map_seq": self._map_seq})
         if request.op == People.Request.OP_PHOTO:
             response.jpeg = pattern(PHOTO_BYTES)
         return response

@@ -159,6 +159,10 @@ def test_robot_and_check_agree_and_the_topics_sit_on_the_right_side_of_the_white
         "CEILING_TOPIC",
         "TTS_AUDIO_TOPIC",
         "QUEST_AUDIO_TOPIC",
+        "LATCHED_TOPIC",
+        "MAP_TOPIC",
+        "GET_MAP_SERVICE",
+        "REPUBLISH_MAP_FILTER",
         "OFF_LIST_TOPIC",
         "OFF_LIST_SERVICE",
         "BASE_HZ",
@@ -166,6 +170,7 @@ def test_robot_and_check_agree_and_the_topics_sit_on_the_right_side_of_the_white
         "FRAME_BYTES",
         "AUDIO_BYTES",
         "PHOTO_BYTES",
+        "MAP_SIDE",
     )
     for name in shared:
         assert robot[name] == check[name], name
@@ -177,6 +182,10 @@ def test_robot_and_check_agree_and_the_topics_sit_on_the_right_side_of_the_white
     # Камеры и звук пробы — темы с байтовым буфером: ради их второго ключа проба и нужна.
     for name in ("COLOR_TOPIC", "CEILING_TOPIC", "TTS_AUDIO_TOPIC", "QUEST_AUDIO_TOPIC"):
         assert robot[name] in whitelist["byte_buffers"], name
+    # «Защёлкнутые» темы пробы — по одной из каждого списка: с историей и без неё.
+    assert robot["LATCHED_TOPIC"] in whitelist["from_robot_latched"]
+    assert robot["MAP_TOPIC"] in whitelist["from_robot_latched_no_history"]
+    assert robot["GET_MAP_SERVICE"] in whitelist["services"]
     listed = from_robot | to_robot | set(whitelist["from_robot_latched"]) | set(whitelist["from_robot_latched_no_history"])
     assert robot["OFF_LIST_TOPIC"] not in listed
     assert robot["OFF_LIST_SERVICE"] not in whitelist["services"]

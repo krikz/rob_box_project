@@ -20,6 +20,8 @@
 * темы от робота: одометрия; цветная камера и звук TTS — сообщения с ``uint8[]`` (на Lyrical это ключ ``…/_buf_cpu``),
   байты сверяются целиком; потолочная камера прорежена шлюзом;
 * тема вне белого списка до площадки не дошла;
+* «защёлкнутые» темы: историю ``/voice/wake_words`` поздний подписчик получает, историю карты ``/rtabmap/map`` — нет
+  (она площадке запрещена), а решётка одним ответом ``get_map`` и новая публикация карты доходят;
 * звук оператора ``/audio/quest_in`` дошёл до робота;
 * службы руля и лиц отвечают, снимок на 150 КБ цел; служба вне белого списка не отвечает;
 * цель Nav2 через мост консоли ``Nav2GoalBridge``: принята, обратная связь, «доехал»; отмена; отказ сервера.
@@ -35,9 +37,11 @@ from typing import Optional
 
 import rclpy
 from audio_common_msgs.msg import AudioData
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.srv import GetMap
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -60,8 +64,12 @@ COLOR_TOPIC = "/camera/camera/color/image_raw/compressed"
 CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
 TTS_AUDIO_TOPIC = "/avatar/tts/audio"
 QUEST_AUDIO_TOPIC = "/audio/quest_in"
+LATCHED_TOPIC = "/voice/wake_words"
+MAP_TOPIC = "/rtabmap/map"
+GET_MAP_SERVICE = "/rtabmap/rtabmap/get_map"
 OFF_LIST_TOPIC = "/link_trial/off_list"
 OFF_LIST_SERVICE = "/link_trial/off_list_service"
+REPUBLISH_MAP_FILTER = "link_trial:republish_map"
 
 # Те же числа, что у «робота» (link_trial_robot.py): сверяет тест.
 BASE_HZ = 10.0
@@ -69,8 +77,12 @@ CEILING_HZ = 15.0
 FRAME_BYTES = 20_000
 AUDIO_BYTES = 960
 PHOTO_BYTES = 150_000
+MAP_SIDE = 10
 
 LINK_UP_TIMEOUT_S = 40.0
+# Сколько ждать историю «защёлкнутой» темы после того, как линк поднялся. За это же время история карты прийти
+# не должна.
+LATCHED_WAIT_S = 3.0
 LISTEN_S = 8.0
 QUEST_AUDIO_HZ = 20.0
 # Доля ожидаемого числа сообщений, с которой поток считается дошедшим: проба ловит «не идёт вовсе», а не потери.
@@ -93,6 +105,8 @@ class Listener(Node):
         self.counts = {ODOM_TOPIC: 0, COLOR_TOPIC: 0, CEILING_TOPIC: 0, TTS_AUDIO_TOPIC: 0, OFF_LIST_TOPIC: 0}
         self.damaged = {COLOR_TOPIC: 0, TTS_AUDIO_TOPIC: 0}
         self.quest_audio_sent = 0
+        self.latched_seen = 0
+        self.maps_seen = 0
         self._frame = pattern(FRAME_BYTES)
         self._audio = pattern(AUDIO_BYTES, seed=3)
         self.create_subscription(Odometry, ODOM_TOPIC, self._on_odom, 10)
@@ -100,6 +114,12 @@ class Listener(Node):
         self.create_subscription(CompressedImage, CEILING_TOPIC, lambda _m: self._count(CEILING_TOPIC), 10)
         self.create_subscription(AudioData, TTS_AUDIO_TOPIC, self._on_tts_audio, 10)
         self.create_subscription(String, OFF_LIST_TOPIC, lambda _m: self._count(OFF_LIST_TOPIC), 10)
+        # Подписки «позднего подписчика»: «робот» издал эти темы один раз, до старта сверки.
+        latched = QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+        )
+        self.create_subscription(String, LATCHED_TOPIC, self._on_latched, latched)
+        self.create_subscription(OccupancyGrid, MAP_TOPIC, self._on_map, latched)
         self._quest_audio = self.create_publisher(AudioData, QUEST_AUDIO_TOPIC, 10)
         self.create_timer(1.0 / QUEST_AUDIO_HZ, self._send_quest_audio)
 
@@ -120,6 +140,12 @@ class Listener(Node):
         self._count(TTS_AUDIO_TOPIC)
         if self.counting and bytes(message.data) != self._audio:
             self.damaged[TTS_AUDIO_TOPIC] += 1
+
+    def _on_latched(self, _message: String) -> None:
+        self.latched_seen += 1
+
+    def _on_map(self, _message: OccupancyGrid) -> None:
+        self.maps_seen += 1
 
     def _send_quest_audio(self) -> None:
         if self.counting:
@@ -147,6 +173,40 @@ def call(node: Node, client, request, timeout_s: float):
         time.sleep(0.02)
     future.cancel()
     return None
+
+
+def check_latched(listener: Listener, report: Report, people) -> None:
+    """«Защёлкнутые» темы: историю малой темы шлюз отдаёт, историю карты — нет; карта приходит ответом и новой темой."""
+    time.sleep(LATCHED_WAIT_S)
+    report.line(
+        "история «защёлкнутой» темы /voice/wake_words",
+        listener.latched_seen >= 1,
+        f"поздний подписчик получил {listener.latched_seen} (издана один раз, до старта сверки)",
+    )
+    report.line(
+        "история карты /rtabmap/map площадке запрещена",
+        listener.maps_seen == 0,
+        f"поздний подписчик получил {listener.maps_seen} (должно быть 0)",
+    )
+    get_map = listener.create_client(GetMap, GET_MAP_SERVICE)
+    answer = call(listener, get_map, GetMap.Request(), 5.0) if get_map.wait_for_service(timeout_sec=10.0) else None
+    cells = len(answer.map.data) if answer is not None else 0
+    report.line(
+        "служба карты get_map",
+        answer is not None and answer.map.info.width == MAP_SIDE and cells == MAP_SIDE * MAP_SIDE,
+        f"решётка {cells} клеток из {MAP_SIDE * MAP_SIDE}" if answer is not None else "ответа нет",
+    )
+    before = listener.maps_seen
+    if people.wait_for_service(timeout_sec=10.0):
+        call(listener, people, People.Request(op=People.Request.OP_LIST, filter=REPUBLISH_MAP_FILTER), 5.0)
+    deadline = time.monotonic() + LATCHED_WAIT_S
+    while listener.maps_seen == before and time.monotonic() < deadline:
+        time.sleep(0.05)
+    report.line(
+        "новая публикация карты /rtabmap/map",
+        listener.maps_seen == before + 1,
+        f"получено {listener.maps_seen - before} (издана одна, по просьбе сверки)",
+    )
 
 
 def check_topics(listener: Listener, report: Report) -> None:
@@ -299,6 +359,7 @@ def main() -> int:
             return 2
         report = Report()
         people = listener.create_client(People, "/perception/people")
+        check_latched(listener, report, people)
         heard_before = robot_heard(listener, people)
         check_topics(listener, report)
         check_services(listener, report, people, heard_before)
