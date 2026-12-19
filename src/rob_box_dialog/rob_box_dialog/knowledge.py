@@ -4776,6 +4776,10 @@ TASK_NOTE_DONE = "все точки пройдены."
 #: слова класса движения. Стенд 19.12.2026 06:02Z (экскурсия, разворот на каждой точке): план звучал «Еду: столовая,
 #: аудитория 101, холл. Делаю: поездка.».
 CHAIN_TURN_NOUN = "поворот"
+#: Строка лога начала вереницы (``turn.start_chain``) показывает у шага начало его реплики остановки или поручения по
+#: приезде - столько знаков: разбор стенда видит план целиком, а строка ответа LLM в логе обрезана (стенд 19.12.2026
+#: 06:02Z: «встреть гостей и проведи» - в логе только «navigate_to_waypoint, move_direction» и обрывок пометки).
+CHAIN_LOG_WORDS_CHARS = 60
 #: Тулы, которых слово класса называет неверно: анимация - не «настройка», звуковой эффект - не «музыка». Стенд
 #: 16.12.2026 15:44:35Z: «Готово. Доехал: аудитория 102. Сделал: настройка.» - так прозвучала анимация victory.
 CHAIN_TOOL_NOUNS: Mapping[str, str] = MappingProxyType({
@@ -5862,20 +5866,25 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
     PromptRule("tour", (AGENTS[0],),
                "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих»,"
                " «встреть гостей и проведи их») → ONE command with the whole tour, a route of at most 8 actions: the"
-               " meeting, every place in order and the trip back. Nothing is planned after this command, and a `then`"
-               " turn cannot drive: a route that ends with the meeting leaves the guests standing. Guests who are only"
-               " about to come are met the same way, first in the route (a trip to where they come, when you are"
-               " elsewhere). To face the group use the turn-to-people tool when you have it (it finds the people around"
-               " by lidar, turns to them and tells how many it found; give it how many you lead), else a turn step"
-               " `move_direction` «направо» with `angle` 180. First meet them: face them, then `approach_person` with a"
-               " `then` note: greet them, say who you are, ask them to follow you. Then for each place: the trip there"
-               " with a `then` note that starts with facing the group — in that turn do it as the only action (without"
-               " the turn-to-people tool put the turn step after the trip and give the note to it); then count the"
-               " people against how many you lead (the count of the turn-to-people tool, else look with"
-               " `get_perception_context`); all are here → tell about the place briefly; fewer → call them and wait"
-               " with the observation tool («подошли ли все?»), then tell. At the places these notes, not ready words:"
-               " ready words are written now, before you see who came along. Never say that everyone is here before"
-               " you have counted. End with the trip back and a goodbye to the group."),
+               " meeting, every place in order and the trip back. Nothing is planned after this command, and a"
+               " `then` turn cannot drive: a route that ends with the meeting or with the first place leaves the"
+               " guests standing. Guests who are only about to come are met the same way, first in the route (a trip"
+               " to where they come, when you are elsewhere). To face the group use the turn-to-people tool when you"
+               " have it (it finds the people around by lidar, turns to them and tells how many it found; give it"
+               " how many you lead), else a turn step `move_direction` «направо» with `angle` 180. First meet them:"
+               " face them, then `approach_person` with a `then` note: greet them, say who you are, ask them to"
+               " follow you. Then for each place: the trip there with a `then` note that starts with facing the"
+               " group — in that turn do it as the only action (without the turn-to-people tool put the turn step"
+               " after the trip and give the note to it); then count the people against how many you lead (the count"
+               " of the turn-to-people tool, else look with `get_perception_context`); all are here → tell about the"
+               " place briefly; fewer → wait with the observation tool («подошли ли все гости?»), its answer comes"
+               " back to you, then tell and call whoever is still missing. At the places these notes, not ready"
+               " words: ready words are written now, before you see who came along. Never say that everyone is here"
+               " before you have counted. End with the trip back and a goodbye to the group. The shape with the"
+               " turn-to-people tool: turn to the group; `approach_person` + «поздоровайся, представься гидом,"
+               " позови за собой»; the trip to the first place + «повернись к гостям, посчитай, расскажи об этом"
+               " месте»; the trip to the next place + the same; the trip back + «повернись к гостям, попрощайся» —"
+               " every place is a trip with its own note, nothing is told before the trip."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"

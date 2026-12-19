@@ -2580,7 +2580,7 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
     stops = sum(1 for s in chain.steps if s.call.say)
     briefs = sum(1 for s in chain.steps if s.call.then)
     engine._log.info(f"{LOG_MARK} вереница {chain.task}: шагов {len(chain.steps)}, оценка {chain.estimate_s:.0f} с, "
-                     f"план {source} {[s.call.tool for s in chain.steps]}"
+                     f"план {source} {action_chain.describe(chain)}"
                      f"{f', реплик остановок {stops}' if stops else ''}"
                      f"{f', поручений по приезде {briefs}' if briefs else ''} turn={turn.turn_id}")
     chain_run = goal_run(turn, cmd)
