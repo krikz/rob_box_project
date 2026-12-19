@@ -11,8 +11,12 @@
 1. Берёт тег `dev-<коммит>` (без --tag — последний коммит ветки) и находит его коммит. Исходники сборки — этот
    коммит, во временном рабочем дереве git; рабочий каталог не переключается. Тег робота с тем же коммитом не
    нужен: сборка робота образ quest не собирает (site_only, #5848), а правка только консоли её и не запускает.
-2. Собирает цепочку `scripts/build/build.py … --platform linux/amd64` того же коммита: базу `ros2-zenoh`, если её
-   тега под amd64 нет в реестре, образ сообщений и службу. Теги получают хвост `-amd64` (#5576).
+2. Собирает цепочку `scripts/build/build.py … --platform linux/amd64` того же коммита: базу `ros2-zenoh`, образ
+   сообщений и службу. Теги получают хвост `-amd64` (#5576). База собирается каждый раз: когда её исходники в
+   коммите те же, сборка проходит по кешу и дайджест не меняется; когда `docker/base/Dockerfile.ros2-zenoh`
+   изменился — консоль встаёт на новую базу, а не на ту, что осталась в реестре от прежней сборки. 19.12.2026
+   образ консоли на Lyrical дважды молча собрался на старой базе: без окружения pip (#6378) и без обёртки
+   `ros2` (#6392). `--keep-base` оставляет базу из реестра — на случай, когда пересобрать её нечем (нет сети).
 3. Сверяет дайджесты тегов робота до и после сборки. Изменился хоть один — отказ: образы робота под linux/arm64
    и кеш их сборок этой сборке не принадлежат.
 4. Проверяет образ без запуска службы: архитектура, Caddy, импорт узла консоли и его зависимостей.
@@ -79,6 +83,7 @@ SMOKE_SCRIPT = (
     r"""
 echo "arch $(uname -m)"
 echo "caddy $(caddy version 2>/dev/null | cut -d' ' -f1)"
+echo "rmw_zenoh $(dpkg-query -W -f='${Version}' "ros-${ROS_DISTRO:-lyrical}-rmw-zenoh-cpp" 2>/dev/null)"
 source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash
 for setup in /ws/install/setup.bash /workspace/install/setup.bash /ros2_ws/install/setup.bash; do
     if [ -f "$setup" ]; then source "$setup"; fi
@@ -157,6 +162,38 @@ def changed_tags(before: dict[str, str], after: dict[str, str]) -> list[str]:
         for name, digest in sorted(before.items())
         if after.get(name) != digest
     ]
+
+
+def base_report(
+    name: str, before: str | None, after: str | None, attempted: bool
+) -> str:
+    """Что стало с базой за этот запуск — одной строкой для журнала и итога.
+
+    Другой дайджест после сборки — не ошибка: так и должно быть после правки Dockerfile базы. Но он же получится, если
+    кеш сборки пропал и база собралась заново из свежих пакетов apt, — поэтому строка называет оба дайджеста.
+    """
+    image = f"`{BASE_REPOSITORY}:{name}`"
+    if not attempted:
+        return f"База {image}: не собиралась, в реестре `{after}`"
+    if before is None:
+        return f"База {image}: собрана этим запуском, `{after}`"
+    if before == after:
+        return f"База {image}: не изменилась (сборка по кешу), `{after}`"
+    return f"База {image}: пересобрана — было `{before}`, стало `{after}`"
+
+
+def rmw_version(output: str) -> str:
+    """Версия пакета rmw_zenoh в образе по выводу проверки; пусто — пакет себя не назвал.
+
+    Не условие годности образа, а справка для оператора: ключи тем на проводе зависят от версии rmw_zenoh
+    (Humble 0.1.x пишет `TypeHashNotSupported`, Lyrical 0.10.9 — хеш типа и второй ключ `…/_buf_cpu`, #6409),
+    а база ставит ту версию, что была в apt в час сборки. У консоли и у плат робота она должна совпадать.
+    """
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "rmw_zenoh":
+            return parts[1]
+    return ""
 
 
 def smoke_failures(output: str, platform: str = PLATFORM) -> list[str]:
@@ -296,9 +333,12 @@ def build(
     tag: str,
     registry: str,
     ros_distro: str,
-    need_base: bool,
+    build_base: bool,
 ) -> None:
-    """Сборка из временного рабочего дерева на коммите тега. Дерево убирается при любом исходе."""
+    """Сборка из временного рабочего дерева на коммите тега. Дерево убирается при любом исходе.
+
+    База идёт первой и из того же дерева: её Dockerfile — часть коммита, как и исходники службы.
+    """
     with tempfile.TemporaryDirectory(prefix="site-image-") as holder:
         tree = Path(holder) / "src"
         run(["git", "worktree", "add", "--detach", str(tree), commit], cwd=repo_root)
@@ -313,7 +353,7 @@ def build(
                 ros_distro,
                 "--push",
             ]
-            if need_base:
+            if build_base:
                 run([*builder, "base", BASE_FAMILY, *common], cwd=tree)
             run([*builder, "service", SERVICE, "--docker-tag", tag, *common], cwd=tree)
         finally:
@@ -350,7 +390,14 @@ def smoke(image: str) -> str:
 
 
 def summary_text(
-    tag: str, name: str, digest: str, built: bool, commit: str, robot_count: int
+    tag: str,
+    name: str,
+    digest: str,
+    built: bool,
+    commit: str,
+    robot_count: int,
+    base_line: str,
+    rmw: str,
 ) -> str:
     arch = arch_of(PLATFORM)
     return "\n".join(
@@ -361,6 +408,12 @@ def summary_text(
             f"- Дайджест: `{digest}`",
             f"- Исходники: коммит `{commit[:9]}` (тег `{tag}`)",
             f"- {'Собран этим запуском' if built else 'Уже лежал в реестре, сборки не было'}",
+            f"- {base_line}",
+            (
+                f"- rmw_zenoh образа: `{rmw}` — у плат робота должна быть та же версия"
+                if rmw
+                else "- rmw_zenoh образа: версия не определена — сверьте с платами робота вручную"
+            ),
             f"- Теги робота до и после: {robot_count}, изменений нет",
             "",
             "Для `site.env` площадки:",
@@ -387,6 +440,11 @@ def main(argv: list[str] | None = None) -> int:
         help="пересобрать, даже если тег уже в реестре",
     )
     parser.add_argument(
+        "--keep-base",
+        action="store_true",
+        help="не пересобирать базу, если её тег уже в реестре (образ может встать на базу другого коммита)",
+    )
+    parser.add_argument(
         "--registry", default=os.environ.get("BUILD_LOCAL_REGISTRY", "localhost:5000")
     )
     parser.add_argument("--ros-distro", default=os.environ.get("ROS_DISTRO", "lyrical"))
@@ -409,15 +467,13 @@ def main(argv: list[str] | None = None) -> int:
 
         in_registry = registry_digest(args.registry, REPOSITORY, name)
         before = robot_digests(args.registry)
+        base_name = base_tag(args.ros_distro)
+        base_before = registry_digest(args.registry, BASE_REPOSITORY, base_name)
         built = args.rebuild or in_registry is None
+        # Без базы службу не собрать, поэтому --keep-base действует, только когда тег базы в реестре есть.
+        build_base = built and not (args.keep_base and base_before is not None)
         if built:
-            need_base = (
-                registry_digest(
-                    args.registry, BASE_REPOSITORY, base_tag(args.ros_distro)
-                )
-                is None
-            )
-            build(repo_root, commit, tag, args.registry, args.ros_distro, need_base)
+            build(repo_root, commit, tag, args.registry, args.ros_distro, build_base)
         else:
             print(
                 f"Тег уже в реестре ({in_registry}) — сборка не нужна. Пересобрать: --rebuild",
@@ -427,6 +483,13 @@ def main(argv: list[str] | None = None) -> int:
         digest = registry_digest(args.registry, REPOSITORY, name)
         if digest is None:
             raise SiteImageError(f"после сборки тега {REPOSITORY}:{name} в реестре нет")
+        base_line = base_report(
+            base_name,
+            base_before,
+            registry_digest(args.registry, BASE_REPOSITORY, base_name),
+            build_base,
+        )
+        print(base_line, flush=True)
         changed = changed_tags(before, robot_digests(args.registry))
         if changed:
             raise SiteImageError(
@@ -442,7 +505,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error::{error}", flush=True)
         return 1
 
-    text = summary_text(tag, name, digest, built, commit, len(before))
+    text = summary_text(
+        tag, name, digest, built, commit, len(before), base_line, rmw_version(output)
+    )
     print(text, flush=True)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as handle:
