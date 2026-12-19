@@ -116,7 +116,7 @@ from rob_box_dialog.command import (Command, Expression, Form, Goal, Invalid, Pe
                                     current_form, explain, fit_speech, loud_actions, plans_trip, turn_form)
 from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
-from rob_box_dialog.execute import full_wait, promising, wait_s
+from rob_box_dialog.execute import end_wait_s, full_wait, promising, wait_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
 from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
@@ -558,7 +558,8 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     (``tools_view.music_asked``); песня и рэп ставят её по смыслу (``knowledge.PERFORM_BACKING_BY_KIND``).
     ``library`` — реплика просит найти в библиотеке (``tools_view.library_asked``): ``memory_save`` в этом ходе
     закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает;
-    в ходе остановки «скажи» в поручении - условие («если там - скажи»), речи оно не требует. ``on_route`` — ход
+    не у ходов ``knowledge.SPEECH_FREE_SOURCES``: в ходе остановки «скажи» в поручении - условие («если там -
+    скажи»), в ходе продолжения просьбы «расскажи» просьбы уже сказано на остановках. ``on_route`` — ход
     на остановке маршрута (по приезде или ответ человеку там): слова о приезде в нём правда
     (``knowledge.STOP_TRUE_CLAIMS``).
     ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
@@ -577,7 +578,7 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         sing_over=bool(sing) and snapshot.music_playing,
         backing=music_asked(turn.text),
         library=library_asked(turn.text),
-        needs_speech=speech_asked(turn.text) and turn.source != kn.STOP_SOURCE,  # «если там - скажи»: условие
+        needs_speech=speech_asked(turn.text) and turn.source not in kn.SPEECH_FREE_SOURCES,
         on_route=turn.source in kn.STOP_SOURCES,
         abilities=abilities_asked(turn.text),
         text=turn.text,
@@ -2492,9 +2493,10 @@ def action_term(actions: Sequence[ToolCall]) -> float:
     """Срок действий хода: самое долгое ожидание исполнителя (``execute.wait_s``: срок класса; у поездки - окно старта
     в ходе и весь срок тула в шаге вереницы, rob_box_project#5632) + ``ACTION_GRACE_S`` - исполнитель закроет ожидание
     сам (честный ``timeout``, обещание поездки) раньше, чем дедлайн хода (``TurnDeadline.grant``) оборвёт его «долго
-    думаю»."""
+    думаю». Шаг вереницы с озвучкой ждёт и её конца (``execute.end_wait_s``, rob_box_project#3868)."""
     promise = promising()
-    return max(wait_s(a.tool, kn.call_class(a.tool, a.args), promise) for a in actions) + kn.ACTION_GRACE_S
+    return max(wait_s(a.tool, cls, promise) + (0.0 if promise else end_wait_s(cls, a.args))
+               for a, cls in ((a, kn.call_class(a.tool, a.args)) for a in actions)) + kn.ACTION_GRACE_S
 
 
 def promises_trip(actions: Sequence[ToolCall]) -> bool:

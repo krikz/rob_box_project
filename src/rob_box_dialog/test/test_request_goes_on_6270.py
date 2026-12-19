@@ -21,7 +21,7 @@ from rob_box_dialog.address import PERFORM_ANSWER, VOICE, Addressed
 from rob_box_dialog.command import parse
 from rob_box_dialog.deadline import TurnDeadline
 from rob_box_dialog.turn import Answer, _Turn, progress_due, settle
-from stop_stand import TRIP, Ports, continues_request, engine_for, trip, words  # noqa: E402 — стенд рядом
+from stop_stand import TRIP, Checked, Ports, continues_request, engine_for, trip, words  # noqa: E402 — стенд рядом
 
 HEARD = ("Робот, съезди в холл, встреть двух гостей и проведи их по этажу: столовая, аудитория 101, потом обратно "
          "в холл")
@@ -106,6 +106,22 @@ def test_after_the_whole_tour_the_continuation_passes_silently():
     run_turns(ports, (HEARD, VOICE))
     assert went(ports) == ["холл", "столовая", "холл"]
     assert len(notes(ports)) == 1 and ports.log[-1][0] == "ask", "последнее - вопрос продолжения, ответ - passed"
+    assert said(ports)[-1] == GOODBYE
+
+
+def test_the_continuation_may_pass_when_the_request_asked_to_tell():
+    """Стенд HIL 19.12.2026 13:53:44Z (ядро 0.7.178): в словах просьбы «коротко расскажи о месте» - форма хода
+    продолжения требовала речи, ``passed`` модели мост отбил ``speech_asked`` трижды, и после прощания в холле
+    прозвучало «Рассказать не вышло. Скажи ещё раз?». «Расскажи» просьбы сказано на остановках."""
+    heard = f"{HEARD}. На каждой точке коротко расскажи о месте."
+    ports = Checked([
+        route(trip("холл", MEET), trip("столовая", TELL), trip("холл", BYE)),
+        words(HELLO),
+        words("Это столовая."),
+        words(GOODBYE),
+    ])
+    run_turns(ports, (heard, VOICE))
+    assert len(notes(ports)) == 1 and ports.judged[-1] == [], "passed хода продолжения валиден"
     assert said(ports)[-1] == GOODBYE
 
 
