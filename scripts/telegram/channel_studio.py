@@ -269,14 +269,17 @@ class StudioBot:
         """Скачать файл по пути из getFile. Пустая строка — успех. URL с токеном наружу не печатается."""
         from studio_inbox import BOT_FILE_LIMIT
 
-        try:
-            import requests  # локальный импорт: сеть нужна только вживую
-        except ImportError:
-            return "нет модуля requests"
+        session = self._session
+        if session is None:
+            try:
+                import requests  # подставной транспорт может не иметь этой зависимости
+            except ImportError:
+                return "нет модуля requests"
+            session = requests
         url = f"https://api.telegram.org/file/bot{self.token}/{file_path}"
         part = Path(dest).with_suffix(Path(dest).suffix + ".part")
         try:
-            with (self._session or requests).get(url, stream=True, timeout=max(self.timeout, 120)) as response:
+            with session.get(url, stream=True, timeout=max(self.timeout, 120)) as response:
                 if response.status_code != 200:
                     return f"HTTP {response.status_code}"
                 size = 0

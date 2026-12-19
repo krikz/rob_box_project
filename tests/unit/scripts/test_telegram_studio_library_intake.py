@@ -93,6 +93,7 @@ def test_intake_rejects_wrong_media_size_and_bad_video(tmp_path):
 
 def test_stream_limit_removes_partial_file(tmp_path, monkeypatch):
     monkeypatch.setattr(inbox, "BOT_FILE_LIMIT", 4)
+    monkeypatch.setitem(sys.modules, "requests", None)  # offline CI: транспорт подставлен, пакета нет
 
     class Response:
         status_code = 200
