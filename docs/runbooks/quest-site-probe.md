@@ -765,8 +765,9 @@ docker compose -p link-trial -f compose.link-trial.yaml up -d
 docker inspect link-trial-robot-gateway --format '{{.State.Health.Status}}'     # healthy через 10–20 с
 ```
 
-Дальше две команды из шапок скриптов: «робот» `scripts/link_trial_robot.py` (в сети `link-trial-robot-router`) и сверка
-`scripts/link_trial_check.py` (в сети `link-trial-site-router`). Сверка идёт меньше полминуты и печатает строку на проверку:
+Дальше две команды из шапок скриптов: «робот» `docker/site/scripts/link_trial_robot.py` (в сети
+`link-trial-robot-router`) и сверка `docker/site/scripts/link_trial_check.py` (в сети `link-trial-site-router`).
+Сверка идёт меньше полминуты и печатает строку на проверку:
 
 - одометрия; цветная камера и звук TTS — сообщения с `uint8[]`, байты сверяются целиком;
 - потолочная камера прорежена шлюзом: издатель шлёт 15 раз в секунду, до площадки доходит около 6;
