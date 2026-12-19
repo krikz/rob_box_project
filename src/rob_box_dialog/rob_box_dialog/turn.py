@@ -558,7 +558,8 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     (``tools_view.music_asked``); песня и рэп ставят её по смыслу (``knowledge.PERFORM_BACKING_BY_KIND``).
     ``library`` — реплика просит найти в библиотеке (``tools_view.library_asked``): ``memory_save`` в этом ходе
     закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает;
-    в ходе остановки «скажи» в поручении - условие («если там - скажи»), речи оно не требует. ``on_route`` — ход
+    не у ходов ``knowledge.SPEECH_FREE_SOURCES``: в ходе остановки «скажи» в поручении - условие («если там -
+    скажи»), в ходе продолжения просьбы «расскажи» просьбы уже сказано на остановках. ``on_route`` — ход
     на остановке маршрута (по приезде или ответ человеку там): слова о приезде в нём правда
     (``knowledge.STOP_TRUE_CLAIMS``).
     ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
@@ -577,7 +578,7 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         sing_over=bool(sing) and snapshot.music_playing,
         backing=music_asked(turn.text),
         library=library_asked(turn.text),
-        needs_speech=speech_asked(turn.text) and turn.source != kn.STOP_SOURCE,  # «если там - скажи»: условие
+        needs_speech=speech_asked(turn.text) and turn.source not in kn.SPEECH_FREE_SOURCES,
         on_route=turn.source in kn.STOP_SOURCES,
         abilities=abilities_asked(turn.text),
         text=turn.text,
