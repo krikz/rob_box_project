@@ -1,5 +1,8 @@
 """Студия канала: прямой транспорт, кнопки, состояние. Сеть замокана."""
 
+import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -156,6 +159,100 @@ def test_published_video_carries_its_cover(tmp_path, monkeypatch):
     assert call["data"]["cover"] == "attach://cover"
     cover.unlink()
     assert lib.build_request(post, tmp_path)[2] == video
+
+
+def _real_video(path: Path, size: str = "90x160", seconds: float = 2.4) -> Path:
+    """Настоящий MP4 для ffprobe: вертикальный, пара секунд."""
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=red:s={size}:r=10:d={seconds}"]
+    subprocess.run(cmd + ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], check=True, timeout=30)
+    return path
+
+
+needs_ffmpeg = pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")), reason="нет ffmpeg/ffprobe"
+)
+
+
+def test_video_meta_is_empty_when_the_file_cannot_be_read(tmp_path, monkeypatch):
+    """Нет размеров — видео уходит как раньше: отправка не должна падать из-за ffprobe."""
+    junk = tmp_path / "junk.mp4"
+    junk.write_bytes(b"\x00" * 64)
+    assert lib.video_meta(junk) == {}
+    assert lib.video_meta(tmp_path / "missing.mp4") == {}
+
+    def no_ffprobe(*args, **kwargs):
+        raise FileNotFoundError("ffprobe")
+
+    monkeypatch.setattr(lib.subprocess, "run", no_ffprobe)
+    assert lib.video_meta(junk) == {}
+
+
+def test_video_meta_reads_what_ffprobe_reports(tmp_path, monkeypatch):
+    """Разбор ответа ffprobe без самого ffprobe: размеры, округление длительности, поворот записи с телефона."""
+    answers = {}
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(answers["probe"]), stderr="")
+
+    monkeypatch.setattr(lib.subprocess, "run", fake_run)
+    video = tmp_path / "reel.mp4"
+    answers["probe"] = {"streams": [{"width": 1080, "height": 1920}], "format": {"duration": "22.202000"}}
+    assert lib.video_meta(video) == {"width": 1080, "height": 1920, "duration": 22, "supports_streaming": True}
+    answers["probe"] = {"streams": [{"width": 1920, "height": 1080, "tags": {"rotate": "90"}}], "format": {"duration": "0.3"}}
+    assert lib.video_meta(video) == {"width": 1080, "height": 1920, "duration": 1, "supports_streaming": True}
+    answers["probe"] = {
+        "streams": [{"width": 1920, "height": 1080, "side_data_list": [{"rotation": -90}]}],
+        "format": {"duration": "5.5"},
+    }
+    assert lib.video_meta(video)["width"] == 1080
+    for broken in (
+        {"streams": [], "format": {"duration": "3"}},
+        {"streams": [{"width": 0, "height": 1080}], "format": {"duration": "3"}},
+        {"streams": [{"width": 1080, "height": 1920}], "format": {}},
+        {"streams": [{"width": 1080, "height": 1920}], "format": {"duration": "N/A"}},
+    ):
+        answers["probe"] = broken
+        assert lib.video_meta(video) == {}, broken
+
+
+@needs_ffmpeg
+def test_every_video_route_tells_telegram_the_frame_size_and_duration(tmp_path, monkeypatch):
+    """#6368: ролик 13 МБ без width/height/duration пришёл как 320×320 и «0:00» — поля уходят явно."""
+    video = _real_video(tmp_path / "reel.mp4")
+    expected = {"width": 90, "height": 160, "duration": 2, "supports_streaming": True}
+    assert lib.video_meta(video) == expected
+    # черновик владельцу: отправка и замена в том же сообщении
+    session = FakeSession({"ok": True, "result": {"message_id": 3}})
+    bot = studio.StudioBot(token="x", session=session)
+    assert bot.send_media(42, video, caption="черновик")["ok"]
+    sent = session.calls[-1]["data"]
+    assert {key: sent[key] for key in ("width", "height", "duration")} == {"width": 90, "height": 160, "duration": 2}
+    assert sent["supports_streaming"] == "true"
+    bot.edit_message_media(42, 3, video, caption="черновик")
+    replaced = json.loads(session.calls[-1]["data"]["media"])
+    assert {key: replaced[key] for key in expected} == expected
+    # публикация в канал: одно видео и альбом
+    post = lib.Post(
+        path=tmp_path / "001-reel.md",
+        status="approved",
+        media=str(video),
+        not_before=None,
+        message_id=None,
+        posted_at=None,
+        hashtags=[],
+        body="<b>Ролик</b>",
+    )
+    method, params, _media = lib.build_request(post, tmp_path)
+    assert method == "sendVideo" and {key: params[key] for key in expected} == expected
+    second = _real_video(tmp_path / "second.mp4", size="160x90", seconds=1.2)
+    post.extra_media = str(second)
+    _method, album, _files = lib.build_album_request(post, tmp_path)
+    assert [(item["width"], item["height"], item["duration"]) for item in album["media"]] == [(90, 160, 2), (160, 90, 1)]
+    # фото размеров видео не получает
+    photo = tmp_path / "pic.png"
+    photo.write_bytes(b"\x89PNG")
+    bot.send_media(42, photo)
+    assert "width" not in session.calls[-1]["data"]
 
 
 def test_studio_draft_video_shows_the_cover(tmp_path):

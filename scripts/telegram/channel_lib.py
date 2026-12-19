@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import shlex
@@ -416,6 +417,34 @@ def video_cover(video: Path) -> Optional[Path]:
     return None
 
 
+def video_meta(video: Path) -> dict:
+    """Размер кадра и длительность ролика для Bot API: `width`, `height`, `duration`, `supports_streaming`.
+
+    Telegram определяет их сам только у небольших файлов. Ролик на 13 МБ без этих полей пришёл как
+    320×320 с длительностью 0 (#6368): в чате квадрат вместо вертикали и «0:00». Запись с телефона,
+    повёрнутая меткой rotate, отдаёт размеры так, как её увидит зритель.
+    Нет ffprobe или файл не читается — пустой словарь: видео уходит без этих полей, как раньше.
+    """
+    # целиком поток и контейнер: поворот у разных версий ffprobe лежит то в tags.rotate, то в side_data_list,
+    # а отдельной секции для него в -show_entries у ffprobe 4.4 (хост студии) нет
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_format", "-of", "json", str(video)]
+    try:
+        data = json.loads(subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=True).stdout)
+        stream = data["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+        duration = float(data["format"]["duration"])
+        turns = [(stream.get("tags") or {}).get("rotate")]
+        turns += [item.get("rotation") for item in stream.get("side_data_list") or []]
+        rotation = next((int(float(turn)) for turn in turns if turn not in (None, "")), 0)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return {}
+    if width <= 0 or height <= 0 or not math.isfinite(duration) or duration <= 0:
+        return {}
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    return {"width": width, "height": height, "duration": max(1, round(duration)), "supports_streaming": True}
+
+
 def resolve_media(repo_root: Path, media: str) -> Path:
     """Найти файл материала: сначала в клоне, потом в worktree на develop.
 
@@ -445,6 +474,7 @@ def build_request(post: Post, repo_root: Path, chat_id: int = CHANNEL_ID) -> tup
     ext = media.suffix.lower()
     if ext in VIDEO_EXT:
         params["supports_streaming"] = True
+        params.update(video_meta(media))
         cover = video_cover(media)
         if cover is not None:
             params["cover"] = "attach://cover"
@@ -502,6 +532,7 @@ def build_album_request(
         item = {"type": "video" if is_video else "photo", "media": f"attach://f{i}"}
         if is_video:
             item["supports_streaming"] = True
+            item.update(video_meta(path))
         if i == 0:
             item["caption"] = post.body
             item["parse_mode"] = "HTML"
