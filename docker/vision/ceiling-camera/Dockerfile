@@ -51,12 +51,17 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     libswscale-dev \
     v4l-utils \
     && rm -rf /var/lib/apt/lists/*
+# Распаковка — Python tarfile, не GNU tar: tar 1.35 из Resolute под QEMU user-mode (сборка ARM64 на katana,
+# qemu-user-static 6.2) падает на вложенных файлах «Cannot open/mkdir: Function not implemented» — новый
+# системный вызов QEMU не знает (прогон 50548577060, 19.12; воспроизводится и в Docker Desktop). tarfile ходит
+# обычными openat/mkdirat; filter='data' не пускает пути за пределы каталога.
 RUN set -eux; \
     pool="http://packages.ros.org/ros2/ubuntu/pool/main/r/ros-lyrical-usb-cam"; \
     mkdir -p /tmp/usb_cam_src; \
     curl -fsSL -o /tmp/usb_cam_src/usb_cam.orig.tar.gz \
         "${pool}/ros-lyrical-usb-cam_${USB_CAM_VERSION}.orig.tar.gz"; \
-    tar -xzf /tmp/usb_cam_src/usb_cam.orig.tar.gz -C /tmp/usb_cam_src; \
+    python3 -c "import tarfile, sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter='data')" \
+        /tmp/usb_cam_src/usb_cam.orig.tar.gz /tmp/usb_cam_src; \
     src="$(echo /tmp/usb_cam_src/ros-lyrical-usb-cam-*)"; \
     test -f "${src}/package.xml"; \
     mkdir -p /ws/src; \
