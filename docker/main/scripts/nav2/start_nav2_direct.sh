@@ -248,10 +248,13 @@ ros2 run nav2_smoother smoother_server \
 # и costmap_filter_info_server (type=SPEED_FILTER_ABSOLUTE, base 0.0, multiplier 0.01).
 # Оба узла lifecycle — поднимает свой lifecycle_manager (autostart).
 if [ "$SPEED_ZONES_ON" = true ]; then
+    # Пульс bond — как у серверов в nav2_params.yaml (#5301, Lyrical: параметр bond_heartbeat_period, #6302).
+    NAV2_BOND_HEARTBEAT_S=0.5
     ros2 run nav2_map_server map_server \
         --ros-args \
         "${SIM_TIME_ROS_ARGS[@]}" \
         -r __node:=speed_mask_server \
+        -p bond_heartbeat_period:="$NAV2_BOND_HEARTBEAT_S" \
         -r map:=speed_filter_mask \
         -r /tf:=tf \
         -r /tf_static:=tf_static \
@@ -260,6 +263,7 @@ if [ "$SPEED_ZONES_ON" = true ]; then
         --ros-args \
         "${SIM_TIME_ROS_ARGS[@]}" \
         -r __node:=costmap_filter_info_server \
+        -p bond_heartbeat_period:="$NAV2_BOND_HEARTBEAT_S" \
         -p type:=2 \
         -p base:=0.0 \
         -p multiplier:=0.01 \
@@ -269,6 +273,7 @@ if [ "$SPEED_ZONES_ON" = true ]; then
         --ros-args \
         "${SIM_TIME_ROS_ARGS[@]}" \
         -r __node:=lifecycle_manager_speed_mask \
+        -p bond_heartbeat_period:="$NAV2_BOND_HEARTBEAT_S" \
         -p autostart:=true \
         -p node_names:=[speed_mask_server,costmap_filter_info_server] &
 fi
