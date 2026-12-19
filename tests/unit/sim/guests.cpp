@@ -4,6 +4,7 @@
 #include <cassert>
 #include <iostream>
 #include <sstream>
+#include <vector>
 
 using namespace rob_box;
 
@@ -167,6 +168,7 @@ int main() {
   tour.wait(30);
   tour.report("room");
   assert(tour.all(Visit::following));
+  std::vector<double> bearings;
   for (const auto &s : tour.people) {
     assert(distance(s.pos, tour.bot.pos) < s.gap + 1);
     // Nobody waits in the doorway or its mouth: Nav2 would find no way out of the room.
@@ -177,8 +179,11 @@ int main() {
     double bearing = std::remainder(std::atan2(rel.y, rel.x) - tour.bot.yaw, 2*M_PI);
     std::cout << "  guest at " << s.pos.x << " " << s.pos.y << " bearing " << bearing << std::endl;
     assert(std::abs(bearing) < .57 && distance(s.pos, tour.bot.pos) > 1.5);
+    bearings.push_back(bearing);
   }
-  assert(tour.people[0].pos.y < tour.people[1].pos.y);
+  // Side by side, not one behind the other: neither face hides the other. Which side each takes depends on the
+  // last ulp of libm (glibc 2.31 and 2.39 swap them), so only the gap between them is checked.
+  assert(std::abs(bearings[0] - bearings[1]) > .2);
 
   // Back out through the door the guests stand in: they clear the lane.
   ok = tour.drive({room.x, 0}, 90) && tour.drive({room.x + 6, 0}, 90);
