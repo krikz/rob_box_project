@@ -68,8 +68,14 @@ cd "$FS_DIR"
 python3 -m feedstudio.cli digest --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" \
     --out "$OUT/board.json" --events "$OUT/events-$(date -u +%Y%m%dT%H%M%SZ).jsonl" --write
 
-# 4. Музыка — трек, который Шифу прислал студии (state.music); нет — ролик без звука.
-MUSIC="$(python3 - "$RUN_DIR/../state.json" <<'PY'
+# 4. Музыка — треки, которые Шифу прислал студии (только его чат, docker/studio/run/media/inbox):
+#    движок чередует их по неделе и сам берёт самый громкий отрезок длинной песни.
+#    Треков нет — последний принятый (state.music); нет и его — ролик без звука.
+MUSIC=""
+if ls "$RUN_DIR/media/inbox/"*.mp3 >/dev/null 2>&1; then
+    MUSIC="$RUN_DIR/media/inbox"
+else
+    MUSIC="$(python3 - "$RUN_DIR/../state.json" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -81,6 +87,7 @@ except (OSError, ValueError):
 print(path if path and Path(path).is_file() else "")
 PY
 )"
+fi
 RENDER_ARGS=(render "$OUT/board.json" "$OUT/digest.mp4" --brand "$BRAND" --assets "$ASSETS" --workers "$WORKERS" --crf 22)
 if [ -n "$MUSIC" ]; then
     RENDER_ARGS+=(--music "$MUSIC")
