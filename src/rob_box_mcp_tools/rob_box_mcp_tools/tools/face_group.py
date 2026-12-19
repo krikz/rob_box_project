@@ -314,6 +314,9 @@ class FaceGroupTool(MCPTool):
                 else "Развернулся: людей рядом лидар не видит"
             )
             self.log_info(f"#6270 face_group: {result.message}")
+        elif result.data.get("blocked"):
+            # Тесно развернуться (стенд 19.12.2026 09:10Z: после подъезда к человеку у двери) - счёт всё равно нужен.
+            result.message = f"Не повернулся к людям: тесно, в развороте препятствие; {look.words}"
         return result
 
     def _clear_navigation(self) -> None:

@@ -301,6 +301,30 @@ def test_tool_turns_round_when_nobody_is_seen(tools):
     assert res.message == "Развернулся: людей рядом лидар не видит"
 
 
+class _SpinBlocked:
+    """Поворот, прерванный препятствием (``BehaviorRunner`` кладёт ``blocked``)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def spin(self, yaw):
+        from rob_box_mcp_tools.base import MCPToolResult
+
+        self.calls.append(yaw)
+        data = {"outcome": "aborted", "reason": "aborted", "behavior": "spin", "elapsed_s": 1.0, "blocked": True}
+        return MCPToolResult(success=False, error="Nav2 прервал навигацию (ABORTED)", data=data)
+
+
+@pytest.mark.unit
+def test_tool_says_it_is_too_tight_to_turn_and_still_counts(tools):
+    # Стенд 19.12.2026 09:10Z: после подъезда к человеку у двери разворот к гостям прерван «Collision Ahead».
+    tool = _tool(tools, _scan(people=[(4.3, 4.4), (4.2, 3.5)]), _grid())
+    tool.behaviors = _SpinBlocked()
+    res = tool.execute(expected=2)
+    assert res.success is False and res.data["blocked"] is True and res.data["people"] == 2
+    assert res.message == "Не повернулся к людям: тесно, в развороте препятствие; вижу 2 из 2"
+
+
 @pytest.mark.unit
 def test_tool_without_a_map_still_turns_round(tools):
     tool = _tool(tools, _scan(people=[(4.3, 4.4)]), None)
