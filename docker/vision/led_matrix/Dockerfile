@@ -189,7 +189,7 @@ COPY src/ros2leds/led_matrix_effects /ws/src/led_matrix_effects
 # локальной сборкой (amd64, тот же BASE_IMAGE): с --symlink-install colcon
 # для ament_python создаёт в /ws/install НЕ копии файлов, а symlink'и/egg-link
 # обратно в /ws/build и /ws/src (например,
-# install/led_matrix_driver/lib/python3.10/site-packages/led-matrix-driver.egg-link
+# install/led_matrix_driver/lib/python3.X/site-packages/led-matrix-driver.egg-link
 # указывает на /ws/src/led_matrix_driver; launch/config/package.xml в
 # install/.../share — тоже symlink'и на /ws/build/...). План §2.2 утверждает,
 # что интерфейс шва — это только /ws/install; при --symlink-install это

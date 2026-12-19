@@ -5,7 +5,7 @@
 #
 # Почему не только `hailortcli scan` (#3090): образ vision-hailo НЕ содержит
 # hailortcli и никогда не содержал. hailortcli живёт в hailort_X.Y.Z_arm64.deb,
-# а Dockerfile (ADR-0099 §2.2) ставит только wheel `hailort-4.24.0-cp310` +
+# а Dockerfile (ADR-0099 §2.2) ставит только колесо `hailort-4.24.0` под Python образа (cp314 на Lyrical) +
 # libhailort.so.4.24.0 — Python-биндинг hailo_platform. Поэтому старая проверка
 # «hailortcli есть?» в контейнере всегда уходила в ветку WARN
 # «hailortcli не установлен» (деплой-лог run 36687135688, 08:09:55), и

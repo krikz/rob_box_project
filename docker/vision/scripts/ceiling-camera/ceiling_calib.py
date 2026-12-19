@@ -9,8 +9,8 @@
     сохраняет кадры ``/ceiling_camera/image_raw`` в PGM (mono8) раз в
     ``--every`` секунд. Нужен только numpy.
 
-        docker exec -it ceiling-camera bash -c "source /opt/ros/humble/setup.bash && \\
-            python3 /scripts/ceiling_calib.py capture --out /tmp/ceiling_calib --count 40"
+        docker exec -it ceiling-camera bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && \\
+            python3 /scripts/ceiling_calib.py capture --out /tmp/ceiling_calib --count 40'
 
 ``calibrate`` — где угодно с OpenCV (``pip install opencv-python numpy pyyaml``):
     ищет углы шахматки, считает K и дисторсию, пишет YAML в формате
