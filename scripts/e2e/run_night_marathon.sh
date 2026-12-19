@@ -48,7 +48,8 @@
 # ПЕРЕД ПРОГОНОМ для акта 8 ничего выставлять не нужно: политика перебивания
 # одна, параметра нет (ADR-0150 PR-5 #3694).
 #   ⚠️ если нужен ros2 param set — только через docker exec в контейнере
-#   (ROS_ENV='source /opt/ros/humble/setup.bash; source /ws/install/setup.bash;'):
+#   (ROS_ENV='source /opt/ros/$ROS_DISTRO/setup.bash; source /ws/install/setup.bash;' — в одинарных
+#   кавычках: дистрибутив подставляет оболочка контейнера):
 #   на ХОСТЕ Pi ros2 нет вообще. Форма `ssh <robot> 'ros2 ...'` молча
 #   возвращает rc=127 — из-за этого изоляция БД дикторов из #2759 не
 #   срабатывала ни разу с момента мержа, см. issue #2763.

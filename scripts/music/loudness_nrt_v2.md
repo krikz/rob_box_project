@@ -10,7 +10,9 @@
 одноразовый контейнер (`docker run --rm`) из образа `voice-assistant` локального реестра:
 
 - в образе есть `sclang` и `scsynth`, numpy и renardo_lib 0.9.13 **с патчами робота** (`fix_brass_scd.py`).
-  Получаются те же SynthDef-ы, что грузит робот. В образе `supercollider` есть только `scsynth`, `sclang` в нём нет;
+  Получаются те же SynthDef-ы, что грузит робот. В образе `supercollider` есть только `scsynth`, `sclang` в нём нет.
+  Каталог renardo_lib харнесс находит сам — там, куда пакет поставлен в Python образа (в образе Lyrical это
+  окружение `/opt/robbox-venv`); `--renardo` его перекрывает;
 - образ собран под arm64 и на katana (x86_64) работает через qemu-binfmt. Один слой рендерится примерно за 17 с;
 - сэмплы `0_foxdot_default` лежат в `$WORK/samples`. Харнесс сам докачивает папки нужных символов
   (`X`, для `--track` ещё `-` и `*`) с `collections.renardo.org`;
@@ -24,7 +26,9 @@ scripts/music/loudness_nrt_v2.sh --track 7                 # трек v2: сло
 ```
 
 `WORK` (по умолчанию `/tmp/nrt_v2`) — каталог рендеров (`out/*.wav`, `out/*.osc`, `out/defs`) и сэмплов.
-Файлы в нём создаёт root из контейнера. `IMAGE` переопределяет образ.
+Файлы в нём создаёт root из контейнера. `IMAGE` переопределяет образ (по умолчанию
+`localhost:5000/krikz/rob_box:voice-assistant-<ROS_DISTRO>-dev`, без `ROS_DISTRO` — `lyrical`), `PLATFORM` — его
+платформу (по умолчанию `linux/arm64`).
 
 Без контейнера (свой SuperCollider и распакованное колесо):
 `pip download renardo_lib==0.9.13 --no-deps` и `python -m zipfile -e <whl> rl`, затем

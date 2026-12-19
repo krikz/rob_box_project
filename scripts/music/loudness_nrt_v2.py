@@ -24,6 +24,7 @@ dB RMS и доли энергии < 150 / 150–2000 / > 2000 Гц (``knowledge.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import os
@@ -585,10 +586,24 @@ def clarity(rig: Rig, leads: Sequence[str], pads: Sequence[str]) -> Dict[str, An
     return {"bpm": CLARITY_BPM, "rows": rows}
 
 
+def installed_renardo() -> Optional[Path]:
+    """Каталог ``renardo_lib``, установленного в этом Python; пакета нет — ``None``.
+
+    Путь зависит от образа (в образе Lyrical это окружение ``/opt/robbox-venv``), поэтому в скрипт не зашит.
+    Пакет не импортируется: его импорт поднимает Renardo.
+    """
+    spec = importlib.util.find_spec("renardo_lib")
+    locations = list(spec.submodule_search_locations or ()) if spec else []
+    return Path(locations[0]) if locations else None
+
+
 def _rig(args: argparse.Namespace) -> Rig:
+    renardo = Path(args.renardo) if args.renardo else installed_renardo()
+    if renardo is None:
+        raise SystemExit("renardo_lib в этом Python не установлен — укажи каталог пакета: --renardo <путь>")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    return Rig(Path(args.renardo), Path(args.samples), out, args.sclang, args.scsynth, args.timeout)
+    return Rig(renardo, Path(args.samples), out, args.sclang, args.scsynth, args.timeout)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -598,7 +613,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode.add_argument("--sweep", nargs="+", metavar=("ROLE", "SYNTH"), help="роль и синты: dB, наклон, полосы")
     mode.add_argument("--track", type=int, metavar="SEED", help="трек v2: слои против модели")
     mode.add_argument("--clarity", nargs="+", metavar="SYNTH", help="читаемость темы лидами (pad:СИНТ — яркость пэда)")
-    parser.add_argument("--renardo", required=True, help="каталог пакета renardo_lib (установленный или из колеса)")
+    parser.add_argument("--renardo", help="каталог пакета renardo_lib; по умолчанию — установленный в этом Python")
     parser.add_argument("--samples", required=True, help="каталог 0_foxdot_default (недостающее скачивается)")
     parser.add_argument("--out", default="nrt_out")
     parser.add_argument("--roots", nargs="+", default=["A#", "D", "A", "E", "G"])

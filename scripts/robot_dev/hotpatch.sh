@@ -22,7 +22,6 @@ PACKAGES="${PACKAGES:-rob_box_music rob_box_mcp_tools}"
 COMPOSE_DIR="${COMPOSE_DIR:-/home/ros2/rob_box_project/docker/sound}"
 # Путь, который читает chuangong.agent.Config.dirty_flag (host/chuangong/.../agent.py).
 CHUANGONG_DIRTY_FLAG="${CHUANGONG_DIRTY_FLAG:-/var/lib/chuangong/dirty}"
-PY_SITE="lib/python3.10/site-packages"
 # Тест может заранее задать SSH=(...) — тогда реальный ssh не вызывается.
 if ! declare -p SSH >/dev/null 2>&1; then
   SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 "$ROBOT")
@@ -36,6 +35,21 @@ wait_healthy() {
   done
   echo "❌ $CONTAINER не стал healthy за 5 мин (последний статус: $st)" >&2
   return 1
+}
+
+# Каталог site-packages пакета в контейнере. Версия Python в путь не зашита: её задаёт образ (в образе Lyrical
+# это python3.14, #6302). Каталог называет сам контейнер; найтись должен ровно один.
+container_site_packages() {  # $1 = пакет
+  local pkg="$1" found pattern
+  pattern="/ws/install/$pkg/lib/python3*/site-packages"
+  found=$("${SSH[@]}" "docker exec $CONTAINER sh -c 'ls -d $pattern'") || true
+  case "$found" in
+    "" | *$'\n'*)
+      echo "в $CONTAINER нужен ровно один каталог $pattern, найдено: ${found:-ничего}" >&2
+      return 1
+      ;;
+  esac
+  printf '%s\n' "$found"
 }
 
 # Флаг на хосте робота (не в контейнере): chuangong probe_flags читает state_dir/dirty.
@@ -64,8 +78,7 @@ hotpatch_main() {
       dirty=$(git -C "$root" status --porcelain -- src | wc -l | tr -d ' ')
       for pkg in $PACKAGES; do
         [ -d "$root/src/$pkg/$pkg" ] || { echo "нет пакета $root/src/$pkg/$pkg" >&2; exit 2; }
-        dest="/ws/install/$pkg/$PY_SITE"
-        "${SSH[@]}" "docker exec $CONTAINER test -d $dest" || { echo "в $CONTAINER нет $dest" >&2; exit 2; }
+        dest=$(container_site_packages "$pkg") || exit 2
         tar -C "$root/src/$pkg" --exclude=__pycache__ --exclude='*.pyc' -cf - "$pkg" \
           | "${SSH[@]}" "docker exec -i $CONTAINER sh -c 'rm -rf $dest/$pkg.hotpatch_new && mkdir $dest/$pkg.hotpatch_new && tar -C $dest/$pkg.hotpatch_new -xf - && rm -rf $dest/$pkg && mv $dest/$pkg.hotpatch_new/$pkg $dest/$pkg && rmdir $dest/$pkg.hotpatch_new'"
         echo "→ $pkg залит в $CONTAINER:$dest"
