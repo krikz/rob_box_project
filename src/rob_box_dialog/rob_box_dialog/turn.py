@@ -2300,9 +2300,12 @@ def foreign_keys(window: Sequence[Any], turn: "_Turn", cmd: Command, snapshot: S
     ответ «Понял, Гриша» честен; и имя, которым робот сам только что поприветствовал собеседника, узнав по лицу
     (``_Turn.greeted``: ход - ответ на это приветствие).
     Лица в кадре берутся и без снимка собеседника (:func:`foreign_name.named`: фраза без биометрии - инъекция, первая
-    после рестарта): лицо в кадре не говорящий, пока голос не подтвердил имя (#4388, живой 05.11)."""
+    после рестарта): лицо в кадре не говорящий, пока голос не подтвердил имя (#4388, живой 05.11). Ход по приезде -
+    своё правило (:func:`stop_foreign_keys`)."""
     speaker = snapshot.speaker
     seen = list(foreign_name.face_names((*turn.seen, *turn.queried)))
+    if turn.source == kn.STOP_SOURCE:
+        return stop_foreign_keys(window, seen)
     if foreign_name.named(speaker):
         return foreign_name.name_keys(seen) - foreign_name.name_keys([speaker.name])
     if foreign_name.unconfirmed(speaker):
@@ -2311,6 +2314,17 @@ def foreign_keys(window: Sequence[Any], turn: "_Turn", cmd: Command, snapshot: S
     said = [turn.text, *(text for _who, text in turn.heard), turn.greeted]
     said += [str(a.args.get("name") or "") for a in cmd.actions if a.tool == "register_speaker"]
     return foreign_name.name_keys(seen) - foreign_name.name_keys(said)
+
+
+def stop_foreign_keys(window: Sequence[Any], faces: Sequence[str]) -> FrozenSet[str]:
+    """Чужие имена хода по приезде (``knowledge.STOP_SOURCE``, rob_box_project#6270): говорящего нет - робот приехал и
+    говорит первым с теми, кто перед ним, а собеседник хода по правам - тот, кто дал поручение, и он остался там, где его
+    дал. Лица в кадре (``faces``, узнанные камерой) и есть те, к кому робот приехал: их именами звать можно - так велит
+    правило ``stop`` («by a name only when the camera data gives that name»). Нельзя - именами из разговора (авторы
+    реплик окна), если этого человека нет в кадре. Стенд HIL 19.12.2026 02:51Z: в столовой лицо «Захар» с записью
+    «купил газету», «Доброе утро, Захар!» страж вырезал как обращение к неподтверждённому собеседнику."""
+    authors = [entry.speaker for entry in window if entry.role == USER]
+    return foreign_name.name_keys(authors) - foreign_name.name_keys(faces)
 
 
 @dataclass(frozen=True)
