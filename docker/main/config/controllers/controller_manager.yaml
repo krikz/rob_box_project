@@ -100,8 +100,9 @@ diff_drive_controller:
     # ───────────────────────────────────────────────────────────────
     # Velocity Commands
     # ───────────────────────────────────────────────────────────────
-    # Подписываться на /cmd_vel (а не /cmd_vel_stamped)
-    use_stamped_vel: false
+    # Lyrical (#6302): diff_drive_controller 6.x слушает только ~/cmd_vel (TwistStamped), параметра use_stamped_vel
+    # больше нет. Штамп ставит twist_stamper на выходе twist_mux (docker/main/scripts/twist_mux/start_twist_mux.sh);
+    # cmd_vel_timeout считается от этого штампа.
 
     # Таймаут команды - остановка если нет команд
     cmd_vel_timeout: 0.5  # seconds
@@ -172,7 +173,8 @@ joint_state_broadcaster:
 #    - Проверьте максимальную скорость VESC
 #
 # 4. Topics:
-#    - Входящие: /cmd_vel (geometry_msgs/Twist)
+#    - Входящие: /diff_drive_controller/cmd_vel (geometry_msgs/TwistStamped) от twist_stamper;
+#      источники пишут Twist в twist_mux, его выход — /diff_drive_controller/cmd_vel_unstamped (#6302)
 #    - Исходящие: /diff_drive_controller/odom (nav_msgs/Odometry, frame odom),
 #      TF odom→base_footprint, /joint_states
 #      (/odom публикует не этот контроллер, а rtabmap icp_odometry)

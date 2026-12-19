@@ -184,7 +184,7 @@ echo ""
 
 # Запускаем spawner в фоне
 echo -e "${CYAN}🎯 Starting controller spawner in background...${NC}"
-(/scripts/spawn_controllers.sh > /tmp/spawner.log 2>&1) &
+(/scripts/spawn_controllers.sh "${CONTROLLER_CONFIG}" > /tmp/spawner.log 2>&1) &
 
 # Запускаем controller_manager напрямую (ros2_control_node)
 # robot_description будет получен из топика /robot_description (публикует robot_state_publisher)

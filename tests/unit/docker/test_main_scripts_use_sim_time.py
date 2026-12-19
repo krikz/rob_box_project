@@ -217,11 +217,18 @@ def nav2_expected(sim_args: str) -> list[str]:
     return sorted(lines)
 
 
-TWIST_MUX_EXPECTED = [
-    "EXEC: ros2 run twist_mux twist_mux --ros-args --params-file "
-    "/config/twist_mux/twist_mux.yaml -r cmd_vel_out:=/diff_drive_controller/cmd_vel_unstamped "
-    "-p use_sim_time:=false"
-]
+# Lyrical (#6302): twist_mux на Twist (use_stamped:=false) и twist_stamper — штамп времени для diff_drive_controller,
+# который принимает только TwistStamped. Оба — фоном под одной оболочкой.
+TWIST_MUX_EXPECTED = sorted(
+    [
+        "RUN: ros2 run twist_mux twist_mux --ros-args --params-file "
+        "/config/twist_mux/twist_mux.yaml -r cmd_vel_out:=/diff_drive_controller/cmd_vel_unstamped "
+        "-p use_stamped:=false -p use_sim_time:=false",
+        "RUN: ros2 run twist_stamper twist_stamper --ros-args "
+        "-r cmd_vel_in:=/diff_drive_controller/cmd_vel_unstamped -r cmd_vel_out:=/diff_drive_controller/cmd_vel "
+        "-p frame_id:=base_link -p use_sim_time:=false",
+    ]
+)
 
 RTABMAP_EXPECTED = sorted(
     [
@@ -561,7 +568,7 @@ def test_twist_mux_sim_time():
     r = run_script("twist_mux/start_twist_mux.sh", {"USE_SIM_TIME": "true"})
     assert r.returncode == 0, r.stdout
     assert commands(r.stdout) == [
-        TWIST_MUX_EXPECTED[0].replace("use_sim_time:=false", "use_sim_time:=true")
+        line.replace("use_sim_time:=false", "use_sim_time:=true") for line in TWIST_MUX_EXPECTED
     ]
 
 

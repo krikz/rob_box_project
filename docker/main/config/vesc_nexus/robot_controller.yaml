@@ -82,8 +82,7 @@ diff_drive_controller:
     # Робот остановится если не получит cmd_vel в течение этого времени
     cmd_vel_timeout: 0.5
 
-    # Использовать stamped Twist или обычный
-    use_stamped_vel: false
+    # Lyrical (#6302): diff_drive_controller 6.x принимает только TwistStamped в ~/cmd_vel (use_stamped_vel убран).
 
     # Открытый/закрытый цикл управления
     open_loop: false

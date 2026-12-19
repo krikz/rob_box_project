@@ -70,7 +70,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:twist-mux-${ROS_DISTRO:-lyrical}-${TWIST_MUX_TAG:-${IMAGE_TAG}}
     container_name: twist-mux
     logging: *container-logs
-    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    # Остановка (#5340, пояснение в начале файла): start_twist_mux.sh держит twist_mux и twist_stamper (#6302),
+    # ловит SIGINT и пересылает его обоим; init и группа — как у `ros2 run`.
     init: true
     stop_signal: SIGINT
     network_mode: host
@@ -98,7 +99,8 @@ services:
       # Шаблон со скобкой и с путём исполняемого файла узла (#5561). Проверку запускает `sh -c "..."`, и
       # `pgrep -f twist_mux` находил саму эту оболочку: проверка не могла отказать. Слово без пути подходит ещё
       # и PID 1 (в его командной строке start_twist_mux.sh), и обёртке `ros2 run`. Так же — у остальных служб.
-      test: ["CMD-SHELL", "pgrep -f '[l]ib/twist_mux/twist_mux' || exit 1"]
+      # Lyrical (#6302): в контейнере ещё twist_stamper (штамп времени на выходе mux) — без него колёса стоят.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/twist_mux/twist_mux' && pgrep -f '[l]ib/twist_stamper/twist_stamper' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 15s
