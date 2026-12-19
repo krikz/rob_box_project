@@ -185,14 +185,41 @@ if [ -n "$DIRTY" ]; then
     exit 2
 fi
 
+# Клон ушёл с линии ветки: HEAD не предок $REMOTE_REF (локальный коммит, ручной перевод клона на другую ветку).
+# Fast-forward так не пройдёт никогда, и untracked-файлы тут ни при чём. 09.12 клон вручную перевели на tip main,
+# и полтора часа журнал писал «конфликт с локальным untracked-файлом» (#5322) — причину называем как есть.
+# Клон не трогаем: вернуть его в линию ветки — решение человека (runbook channel-studio.md).
+if ! git merge-base --is-ancestor HEAD "$REMOTE_REF"; then
+    MERGE_BASE="$(git merge-base HEAD "$REMOTE_REF" 2>/dev/null || true)"
+    BASE_SHORT="${MERGE_BASE:0:9}"
+    log "fast-forward невозможен: клон ушёл с линии $SYNC_REMOTE/$SYNC_BRANCH — HEAD ${COMMIT_BEFORE:0:9} не её предок" \
+        "(общий предок: ${BASE_SHORT:-нет}); клон не трогаю, вернуть в линию ветки — вручную"
+    write_state "diverged" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false \
+        "клон ушёл с линии $SYNC_BRANCH: HEAD ${COMMIT_BEFORE:0:9} не предок $REMOTE_REF, общий предок ${BASE_SHORT:-нет}"
+    exit 3
+fi
+
 # Fast-forward. Если develop принёс файл, который в клоне есть как
 # untracked, git сам откажется сливать (untracked-файл would be overwritten)
-# и НЕ удалит его — мы только честно пишем причину.
-if ! git merge --ff-only "$REMOTE_REF" 2>&1 | sed 's/^/[studio-sync] /'; then
-    log "fast-forward не удался: конфликт (например, develop принёс файл с тем же путём, что есть в клоне как untracked)"
-    write_state "merge-conflict" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false \
-        "fast-forward не удался: конфликт с локальным untracked-файлом"
+# и НЕ удалит его — мы только честно пишем причину и имя файла.
+MERGE_OUT=""
+if ! MERGE_OUT="$(git merge --ff-only "$REMOTE_REF" 2>&1)"; then
+    if [ -n "$MERGE_OUT" ]; then
+        printf '%s\n' "$MERGE_OUT" | sed 's/^/[studio-sync] /'
+    fi
+    # git перечисляет мешающие файлы строками с табуляцией в начале.
+    BLOCKER="$(printf '%s\n' "$MERGE_OUT" | sed -n 's/^\t//p' | head -n 1)"
+    if [ -n "$BLOCKER" ]; then
+        REASON="fast-forward не удался: untracked-файл $BLOCKER — $SYNC_BRANCH принёс файл с тем же путём"
+    else
+        REASON="fast-forward не удался: причина — в выводе git в журнале"
+    fi
+    log "$REASON; клон не трогаю"
+    write_state "merge-conflict" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false "$REASON"
     exit 3
+fi
+if [ -n "$MERGE_OUT" ]; then
+    printf '%s\n' "$MERGE_OUT" | sed 's/^/[studio-sync] /'
 fi
 
 COMMIT_AFTER="$(git rev-parse HEAD)"
