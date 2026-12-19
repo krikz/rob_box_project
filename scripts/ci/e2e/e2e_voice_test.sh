@@ -605,7 +605,9 @@ robot_ros() {
     local cmd remote_cmd remote_cmd_quoted
     cmd="$(printf '%q ' "$@")"
     cmd="${cmd% }"
-    remote_cmd="source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; eval $cmd"
+    # Дистрибутив не зашит: \${ROS_DISTRO:-lyrical} доходит до оболочки контейнера как есть (printf %q ниже)
+    # и берётся из окружения образа; умолчание - как в ros_tool.sh и стартовых скриптах служб.
+    remote_cmd="source /opt/ros/\${ROS_DISTRO:-lyrical}/setup.bash; source /ws/install/setup.bash; eval $cmd"
     remote_cmd_quoted="$(printf '%q' "$remote_cmd")"
     ${ROBOT_SSH} "docker exec voice-assistant bash -lc $remote_cmd_quoted"
 }
@@ -739,7 +741,7 @@ _e2e_followers_or_fatal() {  # $1 = True|False, $2 = что было бы без
     local stuck
     stuck="$(_wait_e2e_followers "$1")" && return 0
     echo "E2E_FATAL: $stuck не применил режим e2e владельца (e2e_mode_applied≠$1 за ${E2E_FOLLOWER_WAIT_S} с) — $2 (issue #3904)" >&2
-    echo "           проверь вручную: ssh <robot> \"docker exec voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 param get $stuck e2e_mode_applied --no-daemon'\"" >&2
+    echo "           проверь вручную: ssh <robot> \"docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 param get $stuck e2e_mode_applied --no-daemon\"" >&2
     exit 2
 }
 enter_e2e_mode() {
@@ -766,7 +768,7 @@ enter_e2e_mode() {
             # Фатал, не предупреждение: лучше не прогнать акт совсем, чем
             # прогнать его по боевой базе (issue #2750).
             echo "E2E_FATAL: не удалось включить e2e_mode у speaker_id_node — сценарий писал бы в боевую /data/speakers.db" >&2
-            echo "           проверь вручную: ssh <robot> \"docker exec voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 param get /speaker_id_node e2e_mode --no-daemon'\"" >&2
+            echo "           проверь вручную: ssh <robot> \"docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 param get /speaker_id_node e2e_mode --no-daemon\"" >&2
             exit 2
             ;;
     esac
@@ -859,7 +861,7 @@ leave_e2e_mode() {
             # Робот остался на e2e-базе: в мастерской он перестанет узнавать
             # живых людей. Это обязано быть видно в отчёте прогона.
             log "❌ ВНИМАНИЕ: speaker_id_node НЕ вышел из e2e-режима — робот сейчас на e2e-БД и не узнаёт живых людей!"
-            log "   почини вручную: ssh <robot> \"docker exec voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 param set /speaker_id_node e2e_mode false --no-daemon'\""
+            log "   почини вручную: ssh <robot> \"docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 param set /speaker_id_node e2e_mode false --no-daemon\""
             ;;
     esac
     local stuck

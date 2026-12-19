@@ -5,8 +5,10 @@
 ``mcp_server``), скрипты ``live_dj/*.sh`` подают его через stdin::
 
     docker exec -i voice-assistant bash -lc \
-        'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; \
+        'source /opt/ros/$ROS_DISTRO/setup.bash; source /ws/install/setup.bash; \
          python3 - dj_set <params_b64> 90' < live_check_mcp_call.py
+
+Кавычки одинарные: ``$ROS_DISTRO`` подставляет оболочка контейнера (дистрибутив образа), не хоста.
 
 Путь тот же, что у LLM: ``/mcp/execute`` → ``MCPServer.on_execute_request``
 → ``registry.execute``. Запрос подписывается штатным

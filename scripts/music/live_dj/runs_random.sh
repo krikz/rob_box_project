@@ -9,11 +9,12 @@ rm -rf "$D"; mkdir -p "$D"
 if [ -n "$THEMES_FILE" ]; then
   mapfile -t THEMES < "$THEMES_FILE"
 else
-  mapfile -t THEMES < <(docker exec -e PYTHONUTF8=1 voice-assistant bash -lc "source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 /ws/scripts/music/live_dj/diversity.py --pick 5 --seed $SEED")
+  # \${ROS_DISTRO:-lyrical} экранирован: его подставляет оболочка контейнера (дистрибутив образа), $SEED - этот скрипт.
+  mapfile -t THEMES < <(docker exec -e PYTHONUTF8=1 voice-assistant bash -lc "source /opt/ros/\${ROS_DISTRO:-lyrical}/setup.bash; source /ws/install/setup.bash; python3 /ws/scripts/music/live_dj/diversity.py --pick 5 --seed $SEED")
 fi
 [ "${#THEMES[@]}" -eq 5 ] || { echo "нужно 5 тем, получено ${#THEMES[@]}" >&2; exit 1; }
 echo "=== SEED $SEED themes: ${THEMES[*]}" | tee -a "$D"/index.txt
-inj(){ docker exec -e T="$1" voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 topic pub --once /voice/stt/utterance rob_box_dialog_msgs/msg/Utterance "{text: \"$T\", source: respeaker}" >/dev/null 2>&1'; }
+inj(){ docker exec -e T="$1" voice-assistant bash -lc 'source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash; source /ws/install/setup.bash; ros2 topic pub --once /voice/stt/utterance rob_box_dialog_msgs/msg/Utterance "{text: \"$T\", source: respeaker}" >/dev/null 2>&1'; }
 i=0
 for T in "${THEMES[@]}"; do
   i=$((i+1))

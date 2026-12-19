@@ -525,7 +525,7 @@ NPPY
         # Оригинал запоминается ДО записи: и провал проверки ниже (exit 2) вернёт узел через trap EXIT.
         if ! before_value="$(_remember_node_param "$node" "$param")"; then
             echo "E2E_FATAL: node_params — не удалось прочитать исходное значение ${node} ${param} (без него нечего восстанавливать после акта)" >&2
-            echo "           проверь вручную: ssh <robot> \"docker exec voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 param get ${node} ${param} --no-daemon'\"" >&2
+            echo "           проверь вручную: ssh <robot> \"docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 param get ${node} ${param} --no-daemon\"" >&2
             exit 2
         fi
         robot_ros "ros2 param set '${node}' '${param}' '${value}' --no-daemon" >/dev/null 2>&1
@@ -569,7 +569,7 @@ restore_node_params() {
             log "🧪 node_params: ${node} ${param} восстановлен к исходному ${value}"
         else
             log "❌ ВНИМАНИЕ: node_params — ${node} ${param} НЕ восстановлен (просили ${value}, узел вернул ${after_value:-<пусто>}) — робот остался на форсированном значении!"
-            log "   почини вручную: ssh <robot> \"docker exec voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 param set ${node} ${param} ${value} --no-daemon'\""
+            log "   почини вручную: ssh <robot> \"docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 param set ${node} ${param} ${value} --no-daemon\""
         fi
     done <<< "$changed"
 }

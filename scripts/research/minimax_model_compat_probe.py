@@ -25,7 +25,7 @@
 
     docker run --rm --memory 512m --env-file docker/sound/.env.secrets \\
         -v /tmp/probe.py:/probe.py:ro --entrypoint bash <image> \\
-        -c 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; \\
+        -c 'source /opt/ros/$ROS_DISTRO/setup.bash; source /ws/install/setup.bash; \\
             python3 /probe.py'
 
 ``PROBE_MODEL`` — модель (по умолчанию ``DEFAULT_MODEL`` из кода — сейчас M3;

@@ -148,8 +148,11 @@ journal_mode=WAL``, у ``speakers.db`` их обычно нет, но прове
 ::
 
     docker exec voice-assistant bash -c \\
-        "source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && \\
-         python3 /tmp/speaker_db_admin.py list"
+        'source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash && \\
+         python3 /tmp/speaker_db_admin.py list'
+
+Кавычки одинарные: ``$ROS_DISTRO`` подставляет оболочка контейнера (дистрибутив образа); в двойных его
+подставила бы оболочка платы, где переменной нет.
 
 Команда ОБЯЗАНА включать ОБА ``source`` — без них ``rob_box_voice``/
 ``rob_box_harness`` не найдены НИ ДЛЯ ОДНОЙ подкоманды (см. живой
@@ -859,8 +862,8 @@ def build_parser() -> argparse.ArgumentParser:
             '(issue #2750). Запуск ВНУТРИ контейнера ОБЯЗАН включать оба source, иначе '
             '"ModuleNotFoundError: No module named \'rob_box_voice\'" (пакет живёт в '
             '/ws/install, не /ros2_ws/install): docker exec voice-assistant bash -c '
-            '"source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && '
-            'python3 /tmp/speaker_db_admin.py list". '
+            "'source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash && "
+            "python3 /tmp/speaker_db_admin.py list' (кавычки одинарные: дистрибутив подставляет контейнер). "
             'ВАЖНО: /data/speakers.e2e.db — ДРУГАЯ база (E2E-прогоны, issue #2759), не путать '
             'с боевой. См. docstring модуля для остальных оговорок (живая нода держит БД '
             'в памяти; формат имени бэкапа не совпадает с чужим ".bak-...Z" из issue #2750).'
