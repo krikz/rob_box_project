@@ -170,10 +170,46 @@ const SOURCE_WORDS: Record<string, string> = {
   greeting_reply: "ответ на приветствие",
   // Ход «куда ещё» (ядро 0.7.165: `GOAL_SOURCE`): места плана кончились, а цель маршрута не выполнена.
   goal: "по цели маршрута",
+  // Ход продолжения просьбы (ядро 0.7.178: `REQUEST_SOURCE`): маршрут по просьбе кончился, остаток — одной командой.
+  request: "продолжение просьбы",
+  // Задание оператора (ядро: `TASK_SOURCES`) и ход его продолжения (`TASK_SOURCE`).
+  operator: "задание оператора",
+  task: "продолжение задания",
+  ask_reply: "ответ на вопрос",
+  perform_answer: "ответ на предложение",
+  greeting_wake: "приветствие",
+  alone_phrase: "наедине",
+  backlog_pickup: "из очереди",
+  wake_mid_story: "вызов посреди рассказа",
   text: "текстом",
   telegram: "из Telegram"
 };
-const REASON_WORDS: Record<string, string> = { no_wake: "нет слова вызова" };
+/**
+ * Причины словом: фразы, что услышана, но не роботу (`heard.reason`), и нарушения команды модели (`command.reason`,
+ * ядро: `VIOLATION_*`) — «✗ НАРУШЕНИЕ / speech_asked» на «ГОЛОВЕ» стенда 19.12.2026 ничего не говорило. Редкие — кодом.
+ */
+const REASON_WORDS: Record<string, string> = {
+  no_wake: "нет слова вызова",
+  speech_asked: "просили рассказать — слов нет",
+  speech_required: "нужен ответ словами",
+  silent_answer: "ответ без слов",
+  empty_command: "пустая команда",
+  done_claim: "сказал «сделал», а действия нет",
+  remote_owed: "просили робота — он ничего не сделал",
+  music_promise: "обещал музыку — тула нет",
+  voice_promise: "обещал сменить голос — тула нет",
+  search_promise: "обещал поискать — поиска нет",
+  state_claim: "о состоянии без данных",
+  foreign_name: "назвал чужим именем",
+  passed_addressed: "промолчал, хотя звали",
+  query_repeat: "повтор запроса",
+  speech_too_long: "речь длиннее, чем звучит",
+  speech_with_actions: "речь рядом с действиями не звучит",
+  chain_too_long: "вереница длиннее лимита",
+  stop_brief_drives: "поручение по приезде везёт дальше",
+  unknown_waypoint: "нет такой точки на карте",
+  unknown_person: "незнакомый человек"
+};
 /**
  * Итог хода словом (`turn.status` ядра: `finished`/`done` — сделано, `unkept` — принятый тул не отчитался, `failed`,
  * `cancelled`): строка «Сейчас» писала код — «итог: done» (стенд HIL 18.12.2026). Незнакомый — кодом.
@@ -210,6 +246,13 @@ const GOAL_SOURCE = "goal";
 const GOAL_MORE_RE = /^\[цель маршрута не выполнена: (\S+) (\d+)(?: \((.+?)\))?, сделано (\d+)\.(?: Уже был: (.+?)\.(?= Ещё не был:| Поезжай|$))?/;
 /** Глагол цели в пометке ядра (`GOAL_VERBS`) → слово счёта на экране. */
 const GOAL_VERB_DONE: Record<string, string> = { продать: "продано", раздать: "раздано", опросить: "опрошено" };
+/** Источники ходов, чья реплика — пометка ядра себе (продолжение просьбы и задания оператора), а не слова человека. */
+const REQUEST_SOURCE = "request";
+const TASK_SOURCE = "task";
+/** Пометка хода продолжения просьбы (ядро: `REQUEST_NOTE`): «[маршрут по просьбе кончился: {итог} Просьба была: «…». …]». */
+const REQUEST_NOTE_RE = /^\[маршрут по просьбе кончился: ([\s\S]*?)\s*Просьба была: «([\s\S]*?)(»|$)/;
+/** Пометка хода продолжения задания оператора (ядро: `TASK_NOTE`). */
+const TASK_NOTE_RE = /^\[задание оператора идёт: продолжение (\d+) из (\d+)\. Итог прошлой части: ([\s\S]*?)\s*(?:Сделай следующую|$)/;
 /** Вид цели (`goal.kind`) → слово счёта: «продано 2 из 5». */
 const GOAL_DONE_WORDS: Record<string, string> = { sell: "продано", give: "раздано", ask: "опрошено" };
 /** Шаг, что не ехал из-за цели (ядро: `GOAL_MET_STEP`, `GOAL_MORE_STEP`): не провал — в итогах ядра его нет. */
@@ -947,7 +990,7 @@ export class MindFeed {
     // Время — внизу блока; как пришла фраза (голосом, ответ на остановке) — в «КОМУ».
     const note = formatRobotClock(heard.t);
     const source = heard.data.source;
-    const said = source === STOP_SOURCE ? stopNoteText(heard.text) : source === GOAL_SOURCE ? goalMoreText(heard.text) : heard.text;
+    const said = codeNoteText(source, heard.text);
     return { text: (said || MIND_DASH) + background, note, tone: heard.kind === "heard" ? "dim" : "normal" };
   }
 
@@ -1383,6 +1426,28 @@ export function goalMoreText(text: string): string {
   const count = what ? `${what} ${done} из ${target}` : `${verb} ${target}, сделано ${done}`;
   const head = `куда ещё: ${count}${item ? ` (${item})` : ""}`;
   return places ? `${head}\nуже был: ${places}` : head;
+}
+
+/**
+ * Реплика хода для «УСЛЫШАЛ»: у ходов, чья реплика — пометка ядра себе (по приезде, «куда ещё», продолжение просьбы
+ * и задания оператора), — без скобок и наставлений модели; у остальных — как есть.
+ */
+export function codeNoteText(source: unknown, text: string): string {
+  if (source === STOP_SOURCE) return stopNoteText(text);
+  if (source === GOAL_SOURCE) return goalMoreText(text);
+  if (source === REQUEST_SOURCE) {
+    const match = REQUEST_NOTE_RE.exec(text);
+    if (match === null) return text;
+    const [, summary, request, closed] = match;
+    return `маршрут кончился: ${summary.trim()}\nпросьба: «${request.trim().replace(/…$/, "")}${closed ? "»" : "…»"}`;
+  }
+  if (source === TASK_SOURCE) {
+    const match = TASK_NOTE_RE.exec(text);
+    if (match === null) return text;
+    const [, round, limit, summary] = match;
+    return `задание: продолжение ${round} из ${limit}\nитог прошлой части: ${summary.trim()}`;
+  }
+  return text;
 }
 
 /**
