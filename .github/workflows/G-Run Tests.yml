@@ -245,7 +245,7 @@ jobs:
           python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
 
           # Block launch_testing plugin (apt, compiled for pytest 6, crashes pytest 9)
-          printf '[tool:pytest]\naddopts = -p no:launch_testing\n' > ${{ github.workspace }}/test_ws/pytest.ini
+          printf '[tool:pytest]\naddopts = -p no:launch_testing -p no:launch_ros\n' > ${{ github.workspace }}/test_ws/pytest.ini
           python3 -c "import pytest; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
 
           # Runtime deps for unit tests (requests / pyyaml / pytz): в образе с
@@ -281,7 +281,7 @@ jobs:
           echo "=== pytest: rob_box_voice (timeout ${VOICE_TIMEOUT}s) ==="
           PYTEST_RC=0
           timeout "$VOICE_TIMEOUT" python3 -m pytest \
-            -p no:launch_testing \
+            -p no:launch_testing -p no:launch_ros \
             -p no:ament_flake8 -p no:ament_pep257 \
             -p no:ament_copyright -p no:ament_xmllint \
             -p no:ament_lint -p no:colcon_core \
@@ -353,7 +353,7 @@ jobs:
           echo "=== pytest: rob_box_teleop (issue #1344) ==="
           TELEOP_DIR="${{ github.workspace }}/test_ws/src/rob_box_teleop"
           ( cd "$TELEOP_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
@@ -366,7 +366,7 @@ jobs:
           echo "=== pytest: rob_box_nav_common (#4932) ==="
           NAV_COMMON_DIR="${{ github.workspace }}/test_ws/src/rob_box_nav_common"
           ( cd "$NAV_COMMON_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
@@ -404,7 +404,7 @@ jobs:
           ANIM_DIR="${{ github.workspace }}/test_ws/src/rob_box_animations"
           echo "=== pytest: rob_box_animations (timeout 240s) ==="
           ( cd "$ANIM_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
@@ -420,7 +420,7 @@ jobs:
           # импортируют supervisor_node через stub).
           echo "=== pytest: rob_box_supervisor (timeout 240s) ==="
           ( cd "$SUP_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
@@ -578,10 +578,13 @@ jobs:
           # apt launch_testing собран под pytest 6 и падает на pytest 9
           # (run 44480562216: unknown hook pytest_launch_collect_makemodule).
           # -p no:launch_testing его не глушит — только удаление, как в unit-tests.
+          # Lyrical (#6302): pip в окружении CI-образа пакеты apt не удаляет, а без плагина launch_testing
+          # его хук реализует второй — launch_ros (launch_testing_ros) — и pytest падает той же ошибкой
+          # (run 50511603412). Поэтому глушим оба: -p no:launch_testing -p no:launch_ros.
           pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
           python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
           export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
-          timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -o addopts= \
+          timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -p no:launch_ros -o addopts= \
             src/rob_box_description/test/
 
   # ============================================================================
@@ -670,7 +673,7 @@ jobs:
           python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
 
           # Block launch_testing plugin (apt, compiled for pytest 6, crashes pytest 9)
-          printf '[tool:pytest]\naddopts = -p no:launch_testing\n' > ${{ github.workspace }}/test_ws/pytest.ini
+          printf '[tool:pytest]\naddopts = -p no:launch_testing -p no:launch_ros\n' > ${{ github.workspace }}/test_ws/pytest.ini
           python3 -c "import pytest; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
 
           # Ensure runtime deps for unit tests (defensive — Dockerfile already has these,
