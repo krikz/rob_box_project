@@ -28,9 +28,11 @@ RUN if [ -n "$APT_PROXY" ]; then \
         fi \
     fi
 
-# Установка twist_mux
+# Установка twist_mux и twist_stamper. Lyrical (#6302): diff_drive_controller принимает только TwistStamped,
+# а источники команд пишут Twist — штамп времени ставит twist_stamper на выходе mux (start_twist_mux.sh).
 RUN apt-get update && apt-get install -y \
     ros-${ROS_DISTRO}-twist-mux \
+    ros-${ROS_DISTRO}-twist-stamper \
     && rm -rf /var/lib/apt/lists/*
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 

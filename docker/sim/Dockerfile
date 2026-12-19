@@ -70,6 +70,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg     && r
 RUN apt-get update && apt-get install -y --no-install-recommends ros-lyrical-apriltag-ros \
     && rm -rf /var/lib/apt/lists/*
 
+# twist_stamper — как в образе twist-mux робота (docker/main/twist_mux/Dockerfile): штамп времени на выходе mux,
+# diff_drive_controller Lyrical принимает только TwistStamped (#6302). Отдельный слой: кэш слоёв выше не сбрасывается.
+RUN apt-get update && apt-get install -y --no-install-recommends ros-lyrical-twist-stamper \
+    && rm -rf /var/lib/apt/lists/*
+
 # Одна синхронизация ROS на весь образ (#6302). Ядро в ros:lyrical-ros-base собрано раньше пакетов, поставленных
 # слоями выше (сборка 19.12.2026: rcl/rclcpp/rosidl от 06.06, controller_manager/gz_ros2_control от 16.12), а
 # разные синхронизации расходятся в ABI: spawner падал на «undefined symbol
