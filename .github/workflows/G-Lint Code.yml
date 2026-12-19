@@ -7,6 +7,7 @@ on:
     branches:
       - develop
       - main
+      - feature/lyrical
     paths:
       - '**.py'           # Python файлы
       - '**.yaml'         # YAML конфигурации
@@ -22,6 +23,7 @@ on:
     # docs-only PR здесь пропускать нельзя.
     branches:
       - develop
+      - feature/lyrical
   workflow_dispatch:  # Ручной запуск
 
 permissions:
