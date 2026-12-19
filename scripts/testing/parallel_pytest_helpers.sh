@@ -28,12 +28,12 @@ export PF_JOBS=4
 # Всегда возвращает 0: код выхода pytest уходит в <ключ>.rc, чтобы
 # xargs не прерывал остальные файлы, а решение принималось ниже по
 # коду выхода (шаг идёт под ``set -e``).
+# ``-p no:launch_ros`` идёт в паре с ``-p no:launch_testing`` (#6302): на Lyrical плагин
+# launch_testing_ros_pytest_entrypoint без launch_testing роняет pytest с INTERNALERROR
+# «unknown hook 'pytest_launch_collect_makemodule'» на каждом файле (так молча лежали telegram и quest).
 pf_run_one() {
   local f="$1" key rc=0
   key="${f#"$PF_DIR"/}"; key="${key//\//__}"
-  # Lyrical (#6302): без плагина launch_testing его хук реализует второй — launch_ros (launch_testing_ros, apt), и
-  # pytest падает «unknown hook pytest_launch_collect_makemodule» (код 3) на каждом файле. Глушим оба, как в
-  # G-Run Tests.yml (#6358): pytest.ini из test_ws сюда не доходит — у пакетов telegram и quest свой pytest.ini.
   ( cd "$PF_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout "$PF_TIMEOUT" python3 -m pytest \
       -p no:launch_testing -p no:launch_ros \
       -p no:ament_flake8 -p no:ament_pep257 \
