@@ -222,6 +222,8 @@ jobs:
       - name: Run unit tests
         run: |
           set -eo pipefail
+          # Красный пакет шаг не обрывает (#6302): идём дальше, итог - в конце, отказы всех пакетов видны сразу.
+          STEP_RC=0
           source /opt/ros/lyrical/setup.bash
           source ${{ github.workspace }}/test_ws/install/setup.bash
 
@@ -297,7 +299,7 @@ jobs:
             echo "pytest timed out (${VOICE_TIMEOUT}s) - checking junitxml..."
             python3 -c "import xml.etree.ElementTree as ET; t=ET.parse('${XML}').getroot(); f=int(t.attrib.get('failures','0')); e=int(t.attrib.get('errors','0')); exit(0 if f==0 and e==0 else 1)" \
               && echo "✅ rob_box_voice passed (tests OK, shutdown hung)" \
-              || { echo "❌ rob_box_voice FAILED"; exit 1; }
+              || { echo "❌ rob_box_voice FAILED"; STEP_RC=1; }
           elif [ "$PYTEST_RC" = "124" ]; then
             # Убиты ДО pytest_sessionfinish — junitxml не существует, судить
             # по нему нечего.  Это НЕ «тесты упали»: это сам прогон не
@@ -307,10 +309,10 @@ jobs:
             echo "❌ rob_box_voice: pytest killed at ${VOICE_TIMEOUT}s before writing junitxml"
             echo "   (no test failed — the run itself did not fit the budget)"
             echo "   Суммарное время сьюта растёт; подними VOICE_TIMEOUT или разбей прогон."
-            exit 1
+            STEP_RC=1
           elif [ "$PYTEST_RC" != "0" ]; then
             echo "❌ rob_box_voice FAILED (rc=$PYTEST_RC)"
-            exit 1
+            STEP_RC=1
           else
             echo "✅ rob_box_voice passed"
           fi
@@ -342,9 +344,10 @@ jobs:
           done
           if [ "$TG_FAILED" != "0" ]; then
             echo "❌ rob_box_telegram tests FAILED"
-            exit 1
+            STEP_RC=1
+          else
+            echo "✅ rob_box_telegram passed"
           fi
-          echo "✅ rob_box_telegram passed"
 
           # rob_box_teleop: unit tests for joystick_control_node + pure
           # joystick_logic (issue #1344). rclpy is mocked in conftest.py —
@@ -358,8 +361,8 @@ jobs:
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
               --tb=short --no-header \
-              "$TELEOP_DIR/test/" ) || { echo "❌ rob_box_teleop tests FAILED"; exit 1; }
-          echo "✅ rob_box_teleop passed"
+              "$TELEOP_DIR/test/" ) && echo "✅ rob_box_teleop passed" \
+            || { echo "❌ rob_box_teleop tests FAILED"; STEP_RC=1; }
 
           # rob_box_nav_common (#4932): остановка FollowPath, ворота подписки, адаптер tf2 — переехали из
           # rob_box_core. Чистый Python без ROS на уровне импорта; сборка — как зависимость rob_box_teleop.
@@ -371,8 +374,8 @@ jobs:
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
               --tb=short --no-header \
-              "$NAV_COMMON_DIR/test/" ) || { echo "❌ rob_box_nav_common tests FAILED"; exit 1; }
-          echo "✅ rob_box_nav_common passed"
+              "$NAV_COMMON_DIR/test/" ) && echo "✅ rob_box_nav_common passed" \
+            || { echo "❌ rob_box_nav_common tests FAILED"; STEP_RC=1; }
 
           # rob_box_core / rob_box_quest / rob_box_supervisor: pytest only
           # (issue #2232). Ранее CI их не запускал, из-за чего:
@@ -411,9 +414,8 @@ jobs:
               -n "$XDIST_N" \
               --tb=short --no-header -q \
               --junitxml "${{ github.workspace }}/test_ws/build/rob_box_animations/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_animations FAILED"; exit 1; }
-          echo "✅ rob_box_animations passed"
+              test/ ) && echo "✅ rob_box_animations passed" \
+            || { echo "❌ rob_box_animations FAILED"; STEP_RC=1; }
 
           # rob_box_supervisor: тесты в test/unit/ (issue #2232: conftest.py
           # ставит mock-rclpy + std_srvs; без rclpy CI-окружения тесты
@@ -426,9 +428,8 @@ jobs:
               -p no:ament_lint -p no:colcon_core \
               --tb=short --no-header -q \
               --junitxml "${{ github.workspace }}/test_ws/build/rob_box_supervisor/pytest.xml" \
-              test/unit/ ) \
-            || { echo "❌ rob_box_supervisor FAILED"; exit 1; }
-          echo "✅ rob_box_supervisor passed"
+              test/unit/ ) && echo "✅ rob_box_supervisor passed" \
+            || { echo "❌ rob_box_supervisor FAILED"; STEP_RC=1; }
 
           # rob_box_quest: conftest ставит ROS-моки + rob_box_core.* в
           # sys.modules. Per-file прогон, как rob_box_telegram (issue #1196
@@ -463,9 +464,10 @@ jobs:
           done
           if [ "$QUEST_FAILED" != "0" ]; then
             echo "❌ rob_box_quest tests FAILED"
-            exit 1
+            STEP_RC=1
+          else
+            echo "✅ rob_box_quest passed"
           fi
-          echo "✅ rob_box_quest passed"
 
           # rob_box_animations + rob_box_perception: split so a hang in one
           # package doesn't block the other.  Each wrapped in `timeout 300`
@@ -493,7 +495,7 @@ jobs:
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
             --ctest-args ' -LE' '^(copyright|flake8|pep257)$' \
-            || { echo "❌ rob_box_animations FAILED (rc=$?)"; exit 1; }
+            || { echo "❌ rob_box_animations FAILED (rc=$?)"; STEP_RC=1; }
 
           # rob_box_perception: ворота качества кропа и эмбеддер
           # (face_embedding / face_recognition) считают метрики через cv2 —
@@ -516,7 +518,9 @@ jobs:
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
             --pytest-args ' -m' 'not linter' \
-            || { echo "❌ rob_box_perception FAILED (rc=$?)"; exit 1; }
+            || { echo "❌ rob_box_perception FAILED (rc=$?)"; STEP_RC=1; }
+
+          exit "$STEP_RC"
 
       - name: Display test results
         if: always()
