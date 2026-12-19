@@ -12,8 +12,8 @@
 # Скрипт цель не шлёт и Gazebo не поднимает. Он только проверяет изоляцию и,
 # если она есть, печатает команду прогона. Иначе выход 2, до любой цели:
 #   * мир не Gazebo (HIL_SIM_WORLD не dead_end, контейнер gazebo не running,
-#     в графе не ровно один /controller_manager, у cmd_vel_unstamped не 1
-#     подписчик) — боевой контроллер ещё в графе;
+#     в графе не ровно один /controller_manager, у команд контроллера
+#     /diff_drive_controller/cmd_vel не 1 подписчик) — боевой контроллер ещё в графе;
 #   * боевой ros2-control работает;
 #   * на can0 есть командный кадр VESC (команда 0..8). Чтение candump, ничего
 #     не шлёт. Кадров нет (candump пуст или его нет) — тоже выход 2: «ноль
@@ -44,8 +44,10 @@ GZ="${HIL_SIM_PREFIX}-gazebo"
 SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 SSHO=(-o BatchMode=yes -o ConnectTimeout=10)
 CAN_WATCH="$REPO_ROOT/scripts/hil/speed/can_watch.py"
-# Тот же топик, что hil.sh:433. В hil.conf его нет, set -u иначе падает.
-CMD_VEL_UNSTAMPED="/diff_drive_controller/cmd_vel_unstamped"
+# Та же тема, что в гейте §5.1 hil.sh (CMD_VEL_DRIVE). Lyrical (#6302): контроллеры слушают TwistStamped в
+# /diff_drive_controller/cmd_vel; выход twist_mux cmd_vel_unstamped слушает штамповщик twist_stamper, второй
+# контроллер по нему не виден. В hil.conf темы нет, set -u иначе падает.
+CMD_VEL_DRIVE="/diff_drive_controller/cmd_vel"
 
 fail() { printf 'goal-behind-wall: %s\n' "$*" >&2; exit 2; }
 # $2 — текст команды для удалённой стороны; кавычки вокруг неё не дают
@@ -94,12 +96,12 @@ main() {
     [ "$gz" = "running" ] || fail "gazebo не работает ($gz) — контроллер сима не единственный"
 
     status=$(rsh "$HIL_SANDBOX_HOST" \
-        "docker exec '$GZ' $SIM_TOOL ros2 topic info '$CMD_VEL_UNSTAMPED' --verbose 2>/dev/null; echo CM_MARK; docker exec '$GZ' $SIM_TOOL ros2 node list 2>/dev/null" \
+        "docker exec '$GZ' $SIM_TOOL ros2 topic info '$CMD_VEL_DRIVE' --verbose 2>/dev/null; echo CM_MARK; docker exec '$GZ' $SIM_TOOL ros2 node list 2>/dev/null" \
         ) || fail "проба графа gazebo не ответила"
     cm=$(printf '%s\n' "$status" | awk '/^CM_MARK$/{p=1;next} p && $0=="/controller_manager"{n++} END{print n+0}')
     [ "$cm" = "1" ] || fail "/controller_manager в графе: $cm (ждали 1, иначе боевой контроллер ещё здесь)"
     subs=$(printf '%s\n' "$status" | sed -n '1,/^CM_MARK$/p' | awk '/Subscription count:/{print $3; exit}')
-    [ "$subs" = "1" ] || fail "$CMD_VEL_UNSTAMPED подписчиков: ${subs:-нет} (ждали 1)"
+    [ "$subs" = "1" ] || fail "$CMD_VEL_DRIVE подписчиков: ${subs:-нет} (ждали 1)"
 
     # Только чтение. timeout оборвёт candump; кадр команды 0..8 — отказ.
     sample=$(rsh "$HIL_MAIN_HOST" \

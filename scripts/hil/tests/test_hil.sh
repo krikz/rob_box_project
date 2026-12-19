@@ -19,8 +19,9 @@
 #      пробный роутер погашен, на Pi ничего не менялось;
 #   4. on при существующем замке — отказ, моторы не трогаются;
 #   5. on, если в графе два /controller_manager — сим гасится, выход 1;
-#   5b. on, если у /diff_drive_controller/cmd_vel_unstamped два подписчика (§5.1) —
-#      сим гасится, выход 1;
+#   5b. on, если у /diff_drive_controller/cmd_vel (команды контроллера, TwistStamped) два подписчика
+#      или у /diff_drive_controller/cmd_vel_unstamped (выход twist_mux) не ровно один штамповщик
+#      twist_stamper (§5.1, Lyrical #6302) — сим гасится, выход 1;
 #   5c. таймаут /controller_manager (#5138): три разные причины и сырьё в выводе —
 #      (а) контейнер перезапускался, (б) жив, но нет ни /clock, ни /sim/ground_truth/odom,
 #      (в) модель есть (/clock и ground_truth), а /diff_drive_controller/odom нет.
@@ -292,9 +293,14 @@ detections:
                         seq -f '/filler/topic_%05g/with/a/reasonably/long/name' 1 6000 ;;
                     *) printf '%s\n' "$FAKE_TOPICS" ;;
                 esac ;;
-            *"topic info"*)  # §5.1: Subscription count cmd_vel_unstamped (FAKE_CMD_VEL_SUBS, умолч. 1)
+            *"topic info"*"cmd_vel_unstamped"*)  # §5.1: выход twist_mux слушает штамповщик (FAKE_STAMPER_SUBS, умолч. 1)
                 [ -n "${FAKE_ZENOH_LOG:-}" ] && echo "INFO zenoh::net::runtime: Using ZID: 1a2b3c"
                 echo "Type: geometry_msgs/msg/Twist"
+                echo "Publisher count: 1"
+                echo "Subscription count: ${FAKE_STAMPER_SUBS:-1}" ;;
+            *"topic info"*)  # §5.1: команды контроллера /diff_drive_controller/cmd_vel (FAKE_CMD_VEL_SUBS, умолч. 1)
+                [ -n "${FAKE_ZENOH_LOG:-}" ] && echo "INFO zenoh::net::runtime: Using ZID: 1a2b3c"
+                echo "Type: geometry_msgs/msg/TwistStamped"
                 echo "Publisher count: 1"
                 echo "Subscription count: ${FAKE_CMD_VEL_SUBS:-1}" ;;
             *"control list_controllers"*)  # #5295: состояние контроллеров сима
@@ -833,20 +839,37 @@ run_hil on FAKE_CM=2; rc=$?
 check "on при двух /controller_manager: выход 1, сим погашен" \
     '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ]'
 
-# ── 5b. два подписчика cmd_vel_unstamped (§5.1) ───────────────────────────
+# ── 5b. подписчики тем команд (§5.1, Lyrical #6302) ───────────────────────
+# Контроллеры слушают /diff_drive_controller/cmd_vel (TwistStamped): два подписчика — рядом с Gazebo ещё
+# слушает ros2-control робота. По cmd_vel_unstamped второй контроллер не виден: её слушает twist_stamper.
 reset_state
 run_hil on FAKE_CMD_VEL_SUBS=2; rc=$?
-check "on при двух подписчиках cmd_vel_unstamped: выход 1, сим погашен" \
-    '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "cmd_vel_unstamped подписчиков: 2" "$WORK/out.log"'
+check "on при двух подписчиках команд контроллера: выход 1, сим погашен" \
+    '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "/diff_drive_controller/cmd_vel подписчиков: 2 (ждали 1)" "$WORK/out.log"'
 reset_state
 run_hil on >/dev/null
 run_hil status; rc=$?
-check "status: один подписчик cmd_vel_unstamped (rc=$rc)" \
-    'grep -qE "cmd_vel_unstamped подписчиков: 1 \(норма" "$WORK/out.log"'
+check "status: по одному подписчику команд контроллера и выхода twist_mux (rc=$rc)" \
+    'grep -qE "/diff_drive_controller/cmd_vel подписчиков: 1 \(норма" "$WORK/out.log" && grep -qE "cmd_vel_unstamped подписчиков: 1 \(норма" "$WORK/out.log"'
 reset_state
 run_hil on FAKE_ZENOH_LOG=1 FAKE_CMD_VEL_SUBS=2 >/dev/null; rc=$?
-check "on: два подписчика cmd_vel_unstamped ловятся и при zenoh-логе (rc=$rc)" \
-    '[ "$rc" -eq 1 ] && grep -q "cmd_vel_unstamped подписчиков: 2" "$WORK/out.log"'
+check "on: два подписчика команд контроллера ловятся и при zenoh-логе (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && grep -q "/diff_drive_controller/cmd_vel подписчиков: 2" "$WORK/out.log"'
+# Один контроллер, но штамповщиков два: каждая команда пришла бы контроллеру дважды.
+reset_state
+run_hil on FAKE_STAMPER_SUBS=2; rc=$?
+check "on при двух штамповщиках на выходе twist_mux: выход 1, сим погашен (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "cmd_vel_unstamped подписчиков: 2 (ждали 1 — штамповщик twist_stamper)" "$WORK/out.log"'
+# Штамповщика нет: гейт ждёт срок и называет причину — команды до сима не дойдут.
+reset_state
+run_hil on FAKE_STAMPER_SUBS=0; rc=$?
+check "on без штамповщика на выходе twist_mux: выход 1, причина названа (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "штамповщик twist_stamper робота не слушает выход twist_mux" "$WORK/out.log"'
+# Норма: по одному подписчику обеих тем — в строке успеха названы обе.
+reset_state
+run_hil on FAKE_CMD_VEL_SUBS=1 FAKE_STAMPER_SUBS=1; rc=$?
+check "on: по одному подписчику обеих тем — гейт пройден (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "/diff_drive_controller/cmd_vel подписчиков: 1, /diff_drive_controller/cmd_vel_unstamped подписчиков: 1 (twist_stamper)" "$WORK/out.log"'
 
 # ── 5c. таймаут гейта контроллера называет причину и оставляет сырьё (#5138) ──
 # FAKE_CM=0: счётчик не становится 1, за HIL_WAIT_CM_S=5 гейт истекает.
@@ -971,7 +994,7 @@ check "гейт: Creating — контейнер снят, робот возвр
     '[ ! -f "$WORK/state/t-hil-gazebo" ] && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ]'
 
 # ── 5f. контроллеры сима: «HIL включён» только с active (#5295) ───────────
-# Гейт §5.1 проходит и с выключенными контроллерами: /controller_manager один, подписку на cmd_vel_unstamped
+# Гейт §5.1 проходит и с выключенными контроллерами: /controller_manager один, подписку на cmd_vel
 # diff_drive_controller создаёт на configure. Depot 09.12.2026: «HIL включён», а TF odom нет.
 # Один контроллер выключен — включается сам, и только он.
 reset_state

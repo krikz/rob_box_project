@@ -511,14 +511,20 @@ jobs:
           # Стилевые ament-линтеры (test_flake8 / test_pep257, маркер
           # `linter`) исключены: ≈370 flake8 и ≈750 pep257 замечаний
           # стилевого долга.  Pytest печатает их в строке «N deselected».
-          echo "=== colcon test: rob_box_perception (timeout 300s) ==="
+          # Прямой pytest, как у лица и супервизора (#6302): `colcon test` на Lyrical гнал unittest системным
+          # python3 - из 1400+ тестов не шёл ни один. Один процесс: стабы sys.modules откатывает conftest пакета.
+          PERC_DIR="${{ github.workspace }}/test_ws/src/rob_box_perception"
+          echo "=== pytest: rob_box_perception (timeout 300s) ==="
           echo "NOTE: ament linters (-m 'not linter') EXCLUDED — style debt, not gated here"
-          timeout 300 colcon test \
-            --packages-select rob_box_perception \
-            --event-handlers console_direct+ \
-            --return-code-on-test-failure \
-            --pytest-args ' -m' 'not linter' \
-            || { echo "❌ rob_box_perception FAILED (rc=$?)"; STEP_RC=1; }
+          ( cd "$PERC_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 300 python3 -m pytest \
+              -p no:launch_testing -p no:launch_ros \
+              -p no:ament_flake8 -p no:ament_pep257 \
+              -p no:ament_copyright -p no:ament_xmllint \
+              -p no:ament_lint -p no:colcon_core \
+              -m "not linter" --tb=short --no-header -q \
+              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_perception/pytest.xml" \
+              test/ ) && echo "✅ rob_box_perception passed" \
+            || { echo "❌ rob_box_perception FAILED"; STEP_RC=1; }
 
           exit "$STEP_RC"
 
