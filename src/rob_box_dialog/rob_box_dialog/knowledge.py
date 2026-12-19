@@ -4712,6 +4712,9 @@ CHAIN_LABEL_MAX_CHARS = 40
 #: приписывается «_»). Иначе итог вереницы звучал бы кодом: «Сделал: p_0003.» вместо имени у ``name_person(id, name)``,
 #: «Не запомнил: spk_7.» у ``memory_save`` с длинным фактом и ``speaker_id`` (лицо, трек, голос, фраза химеры).
 CHAIN_LABEL_CODE_SUFFIX = "_id"
+#: Аргументы-коды без суффикса ``_id``: ``about`` у ``memory_save`` - id лица из ``faces`` (0.7.154). Стенд HIL 19.12.2026
+#: 00:24Z: план «Запоминаю: 8de909a7.» и итог «Не запомнил: 8de909a7. …» - робот вслух назвал код лица.
+CHAIN_LABEL_CODE_ARGS: Tuple[str, ...] = ("about",)
 #: Шаг без имени (``clear_waypoints``, громкость, поездка по координатам) фразы называют словом его класса.
 CHAIN_CLASS_NOUNS: Mapping[str, str] = MappingProxyType({
     "action.local": "настройка",
@@ -4871,6 +4874,17 @@ STOP_MOTION_TOOLS: Tuple[str, ...] = (APPROACH_TOOL,)
 #: Нарушение: поручение по приезде стоит не у поездки к цели, длиннее :data:`STOP_BRIEF_MAX_CHARS` или в команде, что
 #: вереницей не идёт (рядом запрос данных, вопрос тула): исполнить его некому - оно пропало бы молча.
 VIOLATION_STOP_BRIEF = "stop_brief_alone"
+#: Поручение по приезде, что везёт дальше (rob_box_project#6159, #6270; стенд HIL 18.12.2026 22:30Z и 19.12 00:18Z, ядро
+#: 0.7.161: «съезди в санузел, проверь… и доложи Петру Сергеевичу» - одна поездка с поручением «посмотри…; затем
+#: поезжай к Петру Сергеевичу и доложи», а ход на остановке уехать не может: к Петру Сергеевичу робот не поехал).
+#: Слово езды прочь из места (:data:`STOP_BRIEF_DRIVE_FORMS`, целым словом) в ``then`` - нарушение, повтор с
+#: подсказкой :data:`STOP_BRIEF_DRIVES_HINT`. Подъезд к человеку на месте («подъедь к нему») ход остановки может - его
+#: слов в перечне нет.
+VIOLATION_STOP_BRIEF_DRIVES = "stop_brief_drives"
+STOP_BRIEF_DRIVE_FORMS: Tuple[str, ...] = (
+    "поезжай", "поезжайте", "поедь", "езжай", "едь", "съезди", "доедь", "доезжай", "заезжай", "заедь", "уезжай",
+    "уедь", "отправляйся", "направляйся", "вернись", "возвращайся", "возвратись",
+)
 #: Нарушение: в ходе остановки подъезд к человеку (:data:`STOP_MOTION_TOOLS`) не одним действием - рядом другие
 #: действия, речь, слова или поручение после него.
 VIOLATION_STOP_TRIP = "stop_trip_not_alone"
@@ -4918,6 +4932,10 @@ APPROACH_AWAY_HINT = (f"после поездки человека по имен
                       f"тому, кто в кадре сейчас")
 STOP_TRIP_HINT = ("на остановке подъезд к человеку — одно действие approach_person в команде, без speech и без слов или "
                   "поручения после него: итог подъезда вернётся тебе следующим ответом, тогда и скажи человеку, что нужно")
+STOP_BRIEF_DRIVES_HINT = (f"поручение по приезде ({STOP_BRIEF_FIELD}) не везёт дальше: уехать из этого места ход"
+                          " остановки не может. «Поезжай к …», «вернись …» — следующим действием после этой поездки"
+                          " (к знакомому по имени — поиск знакомого по имени) со своим"
+                          f" {STOP_BRIEF_FIELD}: что сказать там")
 STOP_BRIEF_HINT = (f"поручение по приезде (поле {STOP_BRIEF_FIELD}) — короткая заметка до {STOP_BRIEF_MAX_CHARS}"
                    " знаков и только у поездки к точке; в команде — поездки и действия, запрос данных (list_waypoints и"
                    " другие query) — отдельной командой ДО неё")
@@ -4944,6 +4962,31 @@ STOP_REPLY_WINDOW_S = float(REPLY_WINDOW_S)
 STOP_REPLY_WINDOW_AFTER_WORDS_S = 6.0
 #: Запас на распознавание: фраза кончилась в окне, а её текст приходит позже. Вереница ждёт окно и этот запас.
 STOP_REPLY_STT_LAG_S = 3.0
+#: Цель маршрута (rob_box_project#6270; слово владельца 18.12.2026 22:39Z: «не определённое количество точек, а цель,
+#: например продай пять товаров»; стенд HIL 18.12.2026 23:17Z: «продай пять газет» - жёсткий маршрут из пяти точек,
+#: по газете на точку, продано 4 из 5 - ни возврата, ни итога). Поле команды :data:`GOAL_FIELD` - что и сколько
+#: (``kind`` из :data:`GOAL_KINDS`, ``target``, ``item``); маршрут к ней - поездки с поручением по приезде, в конце
+#: дорога обратно. Сделанное модель отмечает полем :data:`GOAL_DONE_FIELD` в ходах на остановке и в ответах людей
+#: там; цель выполнена - вереница не едет на оставшиеся остановки с поручением или словами (последний шаг - дорога
+#: обратно - едет), итог говорит код (:data:`GOAL_RESULT_PHRASES`).
+GOAL_FIELD = "goal"
+GOAL_DONE_FIELD = "goal_done"
+GOAL_KINDS: Tuple[str, ...] = ("sell", "give", "ask")
+#: Сколько можно поставить целью и отметить за ход: больше - уже не обход этажа.
+GOAL_TARGET_MAX = 20
+GOAL_ITEM_MAX_CHARS = 40
+#: Итог цели в итоге вереницы (``phrases/ru.yaml``): сколько сделано из скольких. Не ``chain.*``: у фраз вереницы
+#: слот один - ``items`` (``CHAIN_PHRASES``), у итога цели - число и цель.
+GOAL_RESULT_PHRASES: Mapping[str, str] = MappingProxyType({
+    "sell": "goal.result.sell", "give": "goal.result.give", "ask": "goal.result.ask",
+})
+PHRASE_KEYS = PHRASE_KEYS + tuple(GOAL_RESULT_PHRASES.values())
+#: Глагол цели в пометке кода :data:`GOAL_NOTE`.
+GOAL_VERBS: Mapping[str, str] = MappingProxyType({"sell": "продать", "give": "раздать", "ask": "опросить"})
+#: Пометка кода о цели маршрута после реплики хода на остановке и ответа людей там: модель видит, сколько уже сделано.
+GOAL_NOTE = "[цель маршрута: {verb} {target}{item}, сделано {done}; сделанное в этом ходе - в поле goal_done]"
+#: Статус шага в событии ``chain`` (лента мостика), когда вереница не поехала на остановку: цель уже выполнена.
+GOAL_MET_STEP = "goal_met"
 #: Сколько реплик людей робот выслушает на одной остановке: дальше маршрут едет (и от эха собственной речи, если оно
 #: дошло до распознавания, разговор сам с собой не бесконечен).
 STOP_TALK_REPLIES_MAX = 6
@@ -4995,7 +5038,7 @@ PASSED: Tuple[str, ...] = ("not_addressed", "nothing_to_say", "unclear")
 #: ``passed`` - не на адресованную реплику (только подхват бэклога), ``voice`` - голос реплики только по просьбе о
 #: голосе в этой реплике (группа ``TOOL_GROUPS_EXPLICIT`` или названный голос: n109 23.10, DeepSeek сам включил
 #: female-shaonv).
-FORM_FIELDS: Tuple[str, ...] = ("passed", "voice")
+FORM_FIELDS: Tuple[str, ...] = ("passed", "voice", GOAL_FIELD, GOAL_DONE_FIELD)
 #: Символы, которых в тексте речи не бывает: U+FFFD - битый UTF-8 в ответе провайдера (n105 23.10: «Остально<U+FFFD×2> в
 #: порядке» ушло в TTS). Разбор команды их вырезает (``command._clean``), вырезанное - в ``fields_dropped``.
 SPEECH_DROPPED_CHARS: Tuple[str, ...] = ("\ufffd",)
@@ -5644,6 +5687,11 @@ def command_schema(mode: str = "json") -> Dict[str, Any]:
         "edit_pending": {"type": "boolean"},
         "expression": expression,
         "passed": _enum(PASSED),
+        GOAL_FIELD: _object({"kind": _enum(GOAL_KINDS),
+                             "target": {"type": "integer", "minimum": 1, "maximum": GOAL_TARGET_MAX},
+                             "item": {"type": "string", "maxLength": GOAL_ITEM_MAX_CHARS}},
+                            required=("kind", "target")),
+        GOAL_DONE_FIELD: {"type": "integer", "minimum": 0, "maximum": GOAL_TARGET_MAX},
     })
     if mode == "json":
         return schema
@@ -5933,6 +5981,14 @@ def prompt_fragment(schema: Optional[Mapping[str, Any]] = None) -> str:
                        f" {_set(EARCONS)}; face: {face}; duration_s — сколько секунд держать лицо,"
                        f" {FACE_SHOW_MIN_S:g}–{FACE_SCENE_MAX_S:g}."),
         ("passed", f"- passed ∈ {_set(PASSED)} — честно промолчать."),
+        (GOAL_FIELD, f"- {GOAL_FIELD}: цель с числом («продай пять газет», «раздай листовки», «опроси троих») —"
+                     f" {{kind ∈ {_set(GOAL_KINDS)}, target ≤ {GOAL_TARGET_MAX}, item}} рядом с маршрутом по местам,"
+                     " где бывают люди: мест больше, чем число, если их хватает, у каждой поездки поручение по"
+                     f" приезде ({STOP_BRIEF_FIELD}), последняя поездка — обратно; по точке на штуку не раскладывай."
+                     " Код считает сделанное, на оставшиеся остановки не повезёт, когда цель выполнена, и сам скажет"
+                     " итог."),
+        (GOAL_DONE_FIELD, f"- {GOAL_DONE_FIELD}: сколько по цели маршрута сделано в этом ходе (взяли две — 2,"
+                          " отказ — 0)."),
     ]
     return "\n".join(text for field, text in lines if not field or field in fields)
 

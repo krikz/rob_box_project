@@ -152,6 +152,10 @@ chain.missed.trip: ["Не доехал: {items}."]
 chain.missed.approach: ["Не подъехал: {items}."]
 chain.missed.music: ["Не включил: {items}."]
 chain.skipped: ["Не стал: {items}."]
+# итог цели маршрута (rob_box_project#6270, knowledge.GOAL_RESULT_PHRASES): сколько сделано из скольких
+goal.result.sell: ["Продано {done} из {target}."]
+goal.result.give: ["Раздано {done} из {target}."]
+goal.result.ask: ["Опрошено {done} из {target}."]
 # поездка не удалась — где робот, неизвестно, остаток отменён (ADR-0165 §10)
 chain.motion_failed: ["Дальше не еду: {items}."]
 chain.done: ["Готово."]
