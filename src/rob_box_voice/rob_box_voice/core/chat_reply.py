@@ -7,7 +7,8 @@
 * Реплика из чата приходит с ``Utterance.utterance_id = "tg:<chat_id>:<message_id>"``.
 * Каждый ``DialogOutput`` хода, начатого этой репликой, уходит с этой ссылкой в ``speech_id``: чат привязывает
   ответ к сообщению человека. Вывод вне хода (поздний итог действия) идёт с прежним id.
-* Конец хода — ``DialogOutput`` ``kind="turn_end"`` с пустым текстом и ссылкой в ``speech_id``.
+* Конец хода — ``DialogOutput`` ``kind="turn_end"`` с пустым текстом и ссылкой в ``speech_id``. Ровно один на ход,
+  в том числе на ход, отменённый раньше, чем он начал исполняться (:class:`TurnEnd`).
 * Просьба «стоп» — ``std_msgs/String`` ``telegram:<chat_id>`` в ``/dialog/chat/stop``; ответ — ``DialogOutput``
   ``kind="stopped"`` с фразой кода.
 
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import contextvars
 import threading
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 #: Схема ссылки на сообщение Telegram.
 REF_PREFIX = "tg:"
@@ -55,6 +56,47 @@ def output_id(speech_id: str) -> str:
     return ref if is_ref(ref) else speech_id
 
 
+class TurnEnd:
+    """«Конец хода» чата — ровно один раз, чем бы ход ни кончился (#4243).
+
+    Обычно его шлёт сам ход на выходе (``finally`` тела). Но ход, отменённый до первого шага, не исполняется вовсе —
+    ни тела, ни ``finally``. Так выходит, когда «стоп» успел раньше, чем цикл ноды взял ход в работу: на Python 3.14
+    отмена ``Future`` из потока ROS снимает задачу до старта (до 3.12 тело успевало начаться и ловило отмену на первом
+    ожидании), и индикатор в чате не гас (rob_box_project#6302). Тогда «конец хода» шлёт обратный вызов ``Future``
+    хода (:meth:`on_done`), а тело, если всё же начнётся после этого, дальше не идёт (:meth:`begin`).
+
+    Зовут два потока (цикл ноды и поток ROS), поэтому под замком; сама отправка — вне замка.
+    """
+
+    def __init__(self, send: Callable[[], None]) -> None:
+        self._send = send
+        self._lock = threading.Lock()
+        self._state = "new"  # new → running → sent; либо new → sent, если тело не началось
+
+    def begin(self) -> bool:
+        """Тело хода началось. ``False`` — «конец хода» уже ушёл (ход отменён до старта): исполнять его нельзя."""
+        with self._lock:
+            if self._state != "new":
+                return False
+            self._state = "running"
+            return True
+
+    def finish(self) -> None:
+        """Тело хода выходит: «конец хода» шлёт оно."""
+        self._close("running")
+
+    def on_done(self, _future: Any = None) -> None:
+        """``Future`` хода завершён. Шлёт «конец хода», только если тело так и не началось."""
+        self._close("new")
+
+    def _close(self, expected: str) -> None:
+        with self._lock:
+            if self._state != expected:
+                return
+            self._state = "sent"
+        self._send()
+
+
 class ChatTurnBook:
     """Ходы чатов в работе и в очереди: по ним кнопка «стоп» находит, что отменять.
 
@@ -88,6 +130,7 @@ __all__ = [
     "STOP_TOPIC",
     "TURN_END_KIND",
     "ChatTurnBook",
+    "TurnEnd",
     "is_ref",
     "output_id",
     "ref_of_utterance",

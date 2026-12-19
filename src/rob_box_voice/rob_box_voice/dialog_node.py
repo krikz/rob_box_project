@@ -582,19 +582,31 @@ class ChatOutput:
         self._pub.publish(msg)
 
 
-async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str) -> Any:
+def chat_turn_end(node: Any, chat_id: int, ref: str) -> chat_reply.TurnEnd:
+    """«Конец хода» чата для сообщения ``ref``: вывод ``turn_end`` и снятие отметки «действие начато»."""
+
+    def send() -> None:
+        node._chat_send(channel_ref(chat_id), "", ref, kind=chat_reply.TURN_END_KIND)
+        node._chat_send.acted.discard(ref)
+
+    return chat_reply.TurnEnd(send)
+
+
+async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str, end: chat_reply.TurnEnd) -> Any:
     """Ход чата со ссылкой на сообщение человека (#4243).
 
     Ссылка ставится задаче хода: каждый вывод, сделанный внутри хода (и вереницами, которые он запустил), уходит
     с ней, и чат знает, на что это ответ. Чем бы ход ни кончился — ответом, молчанием, отменой, — в чат уходит
-    «конец хода»: по нему гаснет индикатор.
+    «конец хода»: по нему гаснет индикатор. Ход, отменённый до первого шага, сюда не доходит — за него «конец
+    хода» шлёт ``end.on_done`` (:class:`chat_reply.TurnEnd`), и исполнять такой ход уже нельзя.
     """
     chat_reply.REPLY_REF.set(ref)
+    if not end.begin():
+        raise asyncio.CancelledError
     try:
         return await node._chats.run(chat_id, decision)
     finally:
-        node._chat_send(channel_ref(chat_id), "", ref, kind=chat_reply.TURN_END_KIND)
-        node._chat_send.acted.discard(ref)
+        end.finish()
 
 
 def on_chat_stop(node: Any, msg: Any) -> None:
@@ -825,8 +837,11 @@ class DialogNode(Node):
         ``ref`` — ссылка на сообщение человека (``Utterance.utterance_id`` реплики из чата, #4243)."""
         decision = self._chats.decide(chat_id, text, now)
         if isinstance(decision, Addressed):
-            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref))
-            self.last_chat_turn = self._chat_turns.add(chat_id, ref, asyncio.run_coroutine_threadsafe(turn, self._loop))
+            end = chat_turn_end(self, chat_id, ref)
+            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref, end))
+            future = asyncio.run_coroutine_threadsafe(turn, self._loop)
+            future.add_done_callback(end.on_done)  # отмена до первого шага: тело хода и его finally не исполняются
+            self.last_chat_turn = self._chat_turns.add(chat_id, ref, future)
 
     async def _turn(
         self, decision: Addressed, greeting: Optional[SceneFrame] = None, greeting_epoch: Optional[int] = None
