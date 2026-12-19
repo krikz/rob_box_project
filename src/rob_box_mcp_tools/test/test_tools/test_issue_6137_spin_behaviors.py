@@ -151,6 +151,36 @@ def test_failures_are_nav2_outcomes(nav, monkeypatch, kwargs, kind):
     assert not runner.made[0].destroyed
 
 
+def _clock(monkeypatch, nav, elapsed_s):
+    """Часы ``nav_behaviors``: между отправкой цели и итогом проходит ``elapsed_s``."""
+    ticks = iter([100.0, 100.0 + elapsed_s])
+    monkeypatch.setattr(nav.nav_behaviors.time, "monotonic", lambda: next(ticks, 100.0 + elapsed_s))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("call, message", [
+    (lambda runner: runner.spin(-1.3), "Не развернулся: тесно, в развороте препятствие"),
+    (lambda runner: runner.straight(0.5), "Не проехал: впереди препятствие"),
+    (lambda runner: runner.straight(0.5, backward=True), "Не отъехал: сзади препятствие"),
+])
+def test_aborted_long_before_the_allowance_is_an_obstacle(nav, monkeypatch, call, message):
+    """Стенд 19.12.2026 09:10Z: «Collision Ahead - Exiting Spin» через 1,0 с при сроке 16,5 с, а исход говорил «Nav2
+    прервал навигацию». Вид исхода остаётся ``aborted`` (по нему фраза ядра), добавлены ``blocked`` и внятная фраза."""
+    runner = _runner(nav, monkeypatch, status=ao.GOAL_STATUS_ABORTED)
+    _clock(monkeypatch, nav, 1.0)
+    res = call(runner)
+    assert res.success is False and res.data["outcome"] == ao.NAV_ABORTED and res.data["reason"] == ao.NAV_ABORTED
+    assert res.data["blocked"] is True and res.message == message
+
+
+@pytest.mark.unit
+def test_aborted_at_the_allowance_is_not_called_an_obstacle(nav, monkeypatch):
+    runner = _runner(nav, monkeypatch, status=ao.GOAL_STATUS_ABORTED)
+    _clock(monkeypatch, nav, nav.nav_behaviors.spin_allowance_s(1.0))
+    res = runner.spin(1.0)
+    assert res.success is False and res.data["outcome"] == ao.NAV_ABORTED and "blocked" not in res.data
+
+
 @pytest.mark.unit
 def test_clients_are_kept_one_per_action_and_never_destroyed(nav, monkeypatch):
     """Стенд HIL 19.12.2026: клиент, снятый из потока тула, ронял исполнитель mcp_server. Клиент - один на действие на

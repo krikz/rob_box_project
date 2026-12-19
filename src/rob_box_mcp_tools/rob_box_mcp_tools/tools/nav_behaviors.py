@@ -32,6 +32,7 @@ from ..base import MCPToolResult, wait_future
 from ..core.action_outcome import (
     CANCEL_CONFIRMED,
     CANCEL_NO_ACTIVE_GOAL,
+    NAV_ABORTED,
     NAV_NO_RESPONSE,
     NAV_REJECTED,
     NAV_SERVER_UNAVAILABLE,
@@ -57,6 +58,16 @@ STRAIGHT_SPEED_MPS = 0.15
 SPIN_MIN_VEL_RAD_S = 0.2
 #: Запас срока действия сверх расчётного (разгон, торможение, задержка TF), с.
 BEHAVIOR_SLACK_S = 10.0
+#: Действие прервано раньше этой доли срока - не время вышло, а ``behavior_server`` увидел препятствие на пути
+#: поворота или шага («Collision Ahead - Exiting Spin»): стенд 19.12.2026 09:10Z, поворот к гостям у двери аудитории
+#: прерван через 1,0 с при сроке 16,5 с, а исход говорил «Nav2 прервал навигацию».
+BLOCKED_SHARE = 0.5
+#: Что сказать, когда тесно: поворот или шаг прерван препятствием (поле ``blocked`` в данных исхода).
+BLOCKED_MESSAGES = {
+    "spin": "Не развернулся: тесно, в развороте препятствие",
+    "drive_on_heading": "Не проехал: впереди препятствие",
+    "backup": "Не отъехал: сзади препятствие",
+}
 #: Сколько ждать сервер действия и приём цели, с.
 SERVER_WAIT_S = 1.0
 ACCEPT_WAIT_S = 5.0
@@ -92,6 +103,22 @@ def _set_allowance(goal: Any, seconds: float) -> None:
     goal.time_allowance.nanosec = int((seconds - whole) * 1e9)
 
 
+def _blocked(result: MCPToolResult, allowance_s: float) -> MCPToolResult:
+    """Прервано задолго до срока - препятствие на пути поворота или шага: внятная фраза и ``blocked`` в данных.
+
+    Вид исхода (``outcome``/``reason`` = ``aborted``) остаётся: по нему ядро берёт свою фразу отказа.
+    """
+    data = result.data or {}
+    if result.success or data.get("outcome") != NAV_ABORTED:
+        return result
+    if data.get("elapsed_s", allowance_s) > allowance_s * BLOCKED_SHARE:
+        return result
+    message = BLOCKED_MESSAGES.get(str(data.get("behavior")))
+    return MCPToolResult(
+        success=False, error=result.error, message=message or result.message, data={**data, "blocked": True}
+    )
+
+
 class BehaviorRunner:
     """Одно действие ``behavior_server`` до итога.
 
@@ -120,7 +147,7 @@ class BehaviorRunner:
         goal.target_yaw = float(yaw_rad)
         allowance = spin_allowance_s(yaw_rad)
         _set_allowance(goal, allowance)
-        return self._run(Spin, SPIN_ACTION, goal, allowance)
+        return _blocked(self._run(Spin, SPIN_ACTION, goal, allowance), allowance)
 
     def straight(self, distance_m: float, backward: bool = False,
                  speed_mps: float = STRAIGHT_SPEED_MPS) -> MCPToolResult:
@@ -135,7 +162,7 @@ class BehaviorRunner:
         goal.speed = abs(float(speed_mps))
         allowance = straight_allowance_s(distance_m, speed_mps)
         _set_allowance(goal, allowance)
-        return self._run(kind, name, goal, allowance)
+        return _blocked(self._run(kind, name, goal, allowance), allowance)
 
     def _run(self, kind: Any, name: str, goal: Any, allowance_s: float) -> MCPToolResult:
         return self._await(self._client(kind, name), name, goal, allowance_s)
