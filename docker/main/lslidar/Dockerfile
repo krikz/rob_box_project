@@ -9,7 +9,7 @@
 #   - ros-lyrical-rosidl-default-generators (кодогенератор .msg → .c/.cpp/.py)
 #   - ros-lyrical-ament-cmake (build-система)
 #   - libboost-dev, libboost-thread-dev (заголовки Boost; в рантайме нужна
-#     только разделяемая библиотека, см. libboost-thread1.74.0 ниже)
+#     только разделяемая библиотека, см. libboost-thread1.90.0 ниже)
 #   - /ws/src с клоном github.com/Lslidar/lslidar_ros2_driver и /ws/build
 #
 # Плюс изоляция сетевой зависимости: `git clone` с github.com/Lslidar живёт
@@ -133,22 +133,33 @@ RUN if [ -n "$APT_PROXY" ]; then \
 
 # Рантайм-зависимости драйвера. БЕЗ rosidl-генераторов, ament-cmake и
 # -dev-пакетов Boost.
-# libboost-thread1.74.0 — разделяемая библиотека, к которой линкуется драйвер
+# libboost-thread1.90.0 — разделяемая библиотека, к которой линкуется драйвер
 # (раньше приходила транзитивно вместе с libboost-thread-dev). Версия в имени
-# пакета — жёсткая для Ubuntu 22.04 jammy, на которой стоит база humble;
-# при смене дистрибутива имя придётся обновить (сборка упадёт явно, не молча).
+# пакета — жёсткая: Boost по умолчанию в Ubuntu 26.04 resolute (база Lyrical) —
+# 1.90 (libboost-thread-dev 1.90.0.1ubuntu3). На jammy (Humble) было 1.74.0,
+# в resolute такого пакета нет — apt падал «Unable to locate package» (#6302).
+# Сменится Boost по умолчанию — имя придётся обновить; проверка ниже (ldd после
+# COPY) не даст собрать образ, в котором драйвер не находит свою .so.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-lyrical-rosidl-default-runtime \
     ros-lyrical-builtin-interfaces \
     ros-lyrical-std-msgs \
     ros-lyrical-sensor-msgs \
-    libboost-thread1.74.0 \
+    libboost-thread1.90.0 \
     && rm -rf /var/lib/apt/lists/*
 
 # colcon workspace из builder-стадии — единственный продукт сборки, который
 # обязан пересечь шов (план §2.2). Клон драйвера (/ws/src) и /ws/build
 # в рантайм не попадают.
 COPY --from=builder /ws/install /ws/install
+
+# Шов builder → рантайм: каждая программа и библиотека драйвера находит свои .so. Без этой проверки
+# пропавшая библиотека (как libboost-thread при смене дистрибутива) всплывает только при старте узла на плате.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN source /opt/ros/lyrical/setup.bash && source /ws/install/setup.bash && \
+    missing="$( { find /ws/install -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null || true; } \
+        | { grep 'not found' || true; } | sort -u)" && \
+    if [ -n "$missing" ]; then echo "lslidar: не найдены библиотеки:" >&2; echo "$missing" >&2; exit 1; fi
 
 WORKDIR /ws
 
