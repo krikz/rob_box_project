@@ -16,6 +16,12 @@
 звучал «Еду: столовая, аудитория 101, холл. Делаю: поездка.». 0.7.171: правило - вся экскурсия одной командой и почему
 пометка, а не готовые слова; у ``route`` пример без гида; поворот на месте у поездок фраза плана не называет.
 
+Стенд №93 19.12.2026 07:08-07:16Z (ядро 0.7.170, ``face_group`` модели виден): «встреть гостей…» - вся экскурсия одной
+командой, на точках разворот к людям и счёт «вижу 1 из 2»; но «проведи этих двух гостей…» - ``face_group``,
+``face_group(turn=false)`` с пометкой «…потом расскажи» и столовая - и всё: рассказ о столовой прозвучал в холле до
+поездки, аудитории и дороги обратно нет. «Позови и подожди наблюдением» в одном ходе неисполнимо: речь закрывает ход.
+0.7.172: образец формы экскурсии словами в правиле; меньше гостей - сначала ждать наблюдением, потом рассказ и зов.
+
 LLM нет: ответы модели - заготовки, владельцы - заглушки (``stop_stand``).
 """
 
@@ -86,7 +92,7 @@ def test_the_tour_rule_puts_the_whole_tour_into_one_command():
     text = _rule("tour")
     assert "ONE command with the whole tour" in text
     assert "the meeting, every place in order and the trip back" in text
-    assert "a route that ends with the meeting leaves the guests standing" in text
+    assert "a route that ends with the meeting or with the first place leaves the guests standing" in text
     assert "Guests who are only about to come are met the same way, first in the route" in text
 
 
@@ -95,6 +101,24 @@ def test_the_tour_rule_says_why_notes_and_not_ready_words():
     text = _rule("tour")
     assert "At the places these notes, not ready words" in text
     assert "before you see who came along" in text
+
+
+def test_the_tour_rule_shows_the_shape_of_the_tour():
+    """Стенд №93 07:14Z: «проведи этих двух гостей» - в команде два разворота и столовая, рассказ до поездки."""
+    text = _rule("tour")
+    assert "The shape with the turn-to-people tool: turn to the group; `approach_person` +" in text
+    assert "the trip to the first place + «повернись к гостям, посчитай, расскажи об этом месте»" in text
+    assert "the trip back + «повернись к гостям, попрощайся»" in text
+    assert "every place is a trip with its own note, nothing is told before the trip" in text
+    assert "face_group" not in text, "скрытого имени тула в правиле нет - словами"
+
+
+def test_fewer_guests_wait_with_the_observation_before_the_words():
+    """Речь закрывает ход по приезде: «позови и подожди» неисполнимо - сначала наблюдение, его ответ, потом слова."""
+    text = _rule("tour")
+    assert "fewer → wait with the observation tool («подошли ли все гости?»), its answer comes back to you" in text
+    assert "then tell and call whoever is still missing" in text
+    assert "call them and wait" not in text
 
 
 def test_the_route_rule_does_not_send_a_guide_to_ready_words():
