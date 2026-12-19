@@ -17,6 +17,7 @@ import {
   parseMindSnapshot,
   parseMindTasks,
   stopNoteText,
+  toolsSummary,
   wrapText,
   type MindEvent,
   type MindKind
@@ -497,5 +498,26 @@ describe("MindFeed: итог хода словами (стенд HIL 18.12.2026:
     // Причина у удачного хода — не итог: её не пишем.
     expect(summaryOf({ status: "done", reason: "provider" })).toMatch(/ · итог: готово$/);
     expect(summaryOf({ status: "weird" })).toMatch(/ · итог: weird$/);
+  });
+});
+
+describe("toolsSummary: тулы решения в «РЕШИЛ»", () => {
+  it("повтор одного тула — счётчиком через неразрывный пробел, по порядку первых появлений", () => {
+    expect(toolsSummary([])).toBe("");
+    expect(toolsSummary(["navigate_to_waypoint"])).toBe("navigate_to_waypoint");
+    expect(toolsSummary(["navigate_to_waypoint", "navigate_to_waypoint", "say", "navigate_to_waypoint"])).toBe(
+      "navigate_to_waypoint\u00a0×3, say"
+    );
+  });
+
+  it("маршрут из четырёх поездок умещается в блок вместе с моделью", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "r9", text: "объедь четыре точки" }), 0);
+    feed.apply(ev("command", { turn: "r9", data: { valid: true, provider: "deepseek", tools: Array(4).fill("navigate_to_waypoint") } }), 0);
+    const text = feed.view(0).blocks.decided.text;
+    expect(text).toBe("✓ ПРИНЯТО\nnavigate_to_waypoint\u00a0×4\nмодель: deepseek");
+    // Ширина блока шлема — около 14 знаков: перенос режет имя тула, а счётчик остаётся с ним.
+    const lines = wrapText(text, 14, 7, (s) => s.length);
+    expect(lines).toEqual(["✓ ПРИНЯТО", "navigate_to_", "waypoint\u00a0×4", "модель:", "deepseek"]);
   });
 });

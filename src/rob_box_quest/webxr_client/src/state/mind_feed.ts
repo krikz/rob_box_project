@@ -1204,8 +1204,19 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
     return { text: ["✗ НАРУШЕНИЕ", reason, provider].filter(Boolean).join("\n"), note, tone: "bad" };
   }
   const tools = Array.isArray(command.data.tools) ? command.data.tools.filter((t) => typeof t === "string") : [];
-  const lines = ["✓ ПРИНЯТО", tools.length > 0 ? tools.join(", ") : "", provider];
+  const lines = ["✓ ПРИНЯТО", toolsSummary(tools), provider];
   return { text: lines.filter(Boolean).join("\n"), note, tone: "ok" };
+}
+
+/**
+ * Тулы решения строкой: повтор одного тула — счётчиком, по порядку первых появлений: «navigate_to_waypoint ×4, say».
+ * Маршрут из четырёх поездок занимал весь блок «РЕШИЛ» одним и тем же именем и обрывался «…» (отрисовка шлема
+ * 19.12.2026), а «модель: …» под ним не помещалась. Счётчик — через неразрывный пробел: перенос его не отрывает.
+ */
+export function toolsSummary(tools: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  return [...counts].map(([tool, count]) => (count > 1 ? `${tool}${NBSP}×${count}` : tool)).join(", ");
 }
 
 function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalDone: number): MindBlockView {
