@@ -298,8 +298,12 @@ def test_usb_cam_frame_id_is_the_urdf_optical_frame():
 
 
 def test_dockerfile_installs_detector():
+    # Дистрибутив — из манифеста сборки (defaults.ros_distro), а не зашитый humble: на feature/lyrical
+    # образ ставит ros-lyrical-apriltag-ros (#6302), на develop — ros-humble-…
+    manifest = yaml.safe_load((REPO_ROOT / "docker" / "build-manifest.yaml").read_text(encoding="utf-8"))
+    distro = manifest["defaults"]["ros_distro"]
     text = (VISION / "ceiling-camera" / "Dockerfile").read_text(encoding="utf-8")
-    assert "ros-humble-apriltag-ros" in text
+    assert f"ros-{distro}-apriltag-ros" in text
     assert "python3-numpy" in text
 
 

@@ -234,7 +234,10 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # понадобится зависимость. pip обновляется: apt pip 22.0.2 не читает PEP 621-метаданные ядра (#4940) — только в
 # builder-стадии, в рантайм едет лишь /pyinstall. Отдельный слой в конце стадии: подъём пина не пересобирает
 # colcon. Раскладка /pyinstall нормализуется так же, как в шаге 3.
-RUN pip3 install --no-cache-dir --upgrade pip && \
+# --break-system-packages: на Lyrical (Ubuntu 26.04, Python 3.14) системный pip помечен EXTERNALLY-MANAGED
+# (PEP 668), и обновление pip без флага падает «externally-managed-environment» (#6302). Тот же флаг, что у
+# led_matrix. Установка ядра ниже идёт с --prefix — там проверка PEP 668 не действует.
+RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
         "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.185" && \
     if [ -d /pyinstall/local ]; then \
