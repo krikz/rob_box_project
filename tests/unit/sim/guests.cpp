@@ -11,13 +11,17 @@ struct Tour {
   const Grid &floor;
   std::vector<Student> people;
   Robot bot{};
-  double t = 0, pair = 100, gap = 100, lag = 0;
-  int stalls = 0, paced = 0;
+  double t = 0, pair = 100, gap = 100, lag = 0, close = 100;
+  int stalls = 0, paced = 0, stops = 0;
   std::vector<double> since;
+  std::vector<bool> walking;
   static constexpr double dt = .025;
+  // rob_box turns about its wheel axle, this far behind the model origin the plugin reads: a 180° turn in place
+  // carries the origin 0.29 m (stand №93, Gazebo truth), and the guests see a robot that drives while it turns.
+  static constexpr double axle = .1435;
 
   Tour(const Grid &grid, std::vector<Student> guests)
-      : floor(grid), people(std::move(guests)), since(people.size(), -1) {}
+      : floor(grid), people(std::move(guests)), since(people.size(), -1), walking(people.size(), false) {}
 
   void tick() {
     bot.track(dt);
@@ -30,15 +34,22 @@ struct Tour {
       assert(distance(p, before[i].pos) < .034);
       gap = std::min(gap, bot.clearance(p));
       for (size_t j = 0; j < i; ++j) pair = std::min(pair, distance(p, people[j].pos));
+      // A following guest never walks up to a driving robot: its place is behind, `gap` along the track.
+      if (people[i].visit == Visit::following && bot.driving())
+        close = std::min(close, distance(p, bot.pos));
       // How far a following guest falls behind once it has caught up after starting.
       if (people[i].visit != Visit::following) since[i] = -1;
       else if (since[i] < 0) since[i] = t;
       else if (t - since[i] > 8) {
         lag = std::max(lag, distance(p, bot.pos));
-        // Walking behind a driving robot is smooth: no stop and go at every grid cell.
-        if (bot.speed() > guide::moving) {
+        // Walking behind a driving robot is smooth: no stop and go at every grid cell. A pause where the robot
+        // turns into a door is one stop; a stutter is many.
+        if (bot.driving()) {
           ++paced;
-          if (distance(p, before[i].pos) < 1e-6) ++stalls;
+          bool moved = distance(p, before[i].pos) >= 1e-6;
+          if (!moved) ++stalls;
+          if (walking[i] && !moved) ++stops;
+          walking[i] = moved;
         }
       }
     }
@@ -51,13 +62,17 @@ struct Tour {
   }
 
   bool turn(double yaw, double end) {
-    bot.velocity = {0, 0};
     while (std::abs(std::remainder(yaw - bot.yaw, 2*M_PI)) > 1e-3) {
       double error = std::remainder(yaw - bot.yaw, 2*M_PI);
+      Point pivot = bot.pos - Point{std::cos(bot.yaw), std::sin(bot.yaw)}*axle;
       bot.yaw += std::clamp(error, -1.5*dt, 1.5*dt);
+      Point next = pivot + Point{std::cos(bot.yaw), std::sin(bot.yaw)}*axle;
+      bot.velocity = (next - bot.pos)*(1/dt);
+      bot.pos = next;
       tick();
       if (t > end) return false;
     }
+    bot.velocity = {0, 0};
     return true;
   }
 
@@ -133,15 +148,21 @@ int main() {
   assert(tour.all(Visit::waiting));
   for (const auto &s : tour.people) assert(distance(s.pos, s.goal) < .05);
 
-  // Along the corridor and into the room. Guests follow single file and keep up.
-  bool ok = tour.drive({-1, 0}, 60) && tour.drive({room.x, 0}, 60);
+  // Back from the meeting, along the corridor and into the room. Guests follow single file and keep up.
+  // Turning away from them, the robot leaves them behind: nobody walks up to where it stood (stand №93: a guest
+  // took the way the robot had come for its place behind and came within 0.74 m of it).
+  tour.close = 100;
+  bool ok = tour.drive({-1, 0}, 60);
+  std::cout << "nearest while leaving the meeting " << tour.close << std::endl;
+  assert(ok && tour.close > 1.4);
+  ok = tour.drive({room.x, 0}, 60);
   assert(ok && tour.all(Visit::following));
   ok = tour.drive(room, 30);
   assert(ok);
   std::cout << "farthest while following " << tour.lag << ", stalled " << tour.stalls << " of " << tour.paced
-            << " ticks" << std::endl;
+            << " ticks in " << tour.stops << " stops" << std::endl;
   assert(tour.lag < 3.5);
-  assert(tour.paced > 1000 && tour.stalls * 50 < tour.paced);
+  assert(tour.paced > 1000 && tour.stalls * 25 < tour.paced && tour.stops <= 8);
   assert(tour.turn(M_PI/2, tour.t + 10));
   tour.wait(30);
   tour.report("room");

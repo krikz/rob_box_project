@@ -26,11 +26,19 @@ inline double distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.
 // it, so they pass doors and corners the way the robot did.
 struct Trail {
   std::vector<Point> points;
+  // Metres of track recorded so far, including points already dropped.
+  double length = 0;
 
   void add(Point p) {
     if (!points.empty() && distance(points.back(), p) < .1) return;
+    if (!points.empty()) length += distance(points.back(), p);
     points.push_back(p);
     if (points.size() > 4000) points.erase(points.begin(), points.begin() + 2000);
+  }
+
+  // Metres driven from the moment the track was `mark` metres long to `head`.
+  double since(double mark, Point head) const {
+    return points.empty() ? 0 : length - mark + distance(points.back(), head);
   }
 
   // The point `back` metres of travel behind `head`, the robot's current position.
@@ -79,10 +87,16 @@ struct Robot {
 
   double speed() const { return std::hypot(velocity.x, velocity.y); }
 
-  void track(double dt) {
+  // Driving, not turning in place: the model origin is ahead of the wheel axle and slides sideways in a turn
+  // (stand №93: a 180° turn carried it 0.29 m, and the guests took the turn for the robot driving off).
+  bool driving() const {
     double v = speed();
-    if (v > guide::moving) {
-      heading = velocity * (1. / v);
+    return v > guide::moving && std::abs(velocity.x*std::cos(yaw) + velocity.y*std::sin(yaw)) > .7*v;
+  }
+
+  void track(double dt) {
+    if (driving()) {
+      heading = velocity * (1. / speed());
       idle = 0;
     } else {
       idle += dt;
@@ -113,6 +127,9 @@ struct Student {
   // Guests only: the waiting place is `goal`, the street is `home`.
   Visit visit = Visit::none;
   double delay = 0, gap = 0, closest = 1e9, still = 0;
+  // Track length when the robot came closest: a guest follows its way from the meeting on, not the way it came
+  // (after a turn next to the guests that way leads ahead of the robot again).
+  double met = 0;
   std::string name;
   // Where the guest stands while the robot is parked and its own place is in a door's way.
   Point spot{0, 0};
@@ -448,7 +465,7 @@ inline void walk(Student &s, const std::vector<Student> &people, const Robot &bo
 inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, const Robot &bot, double now,
                   double dt) {
   const double away = distance(s.pos, bot.pos);
-  const bool driving = bot.speed() > guide::moving;
+  const bool driving = bot.driving();
   switch (s.visit) {
     case Visit::outside:
       if (now < s.start) return;
@@ -463,7 +480,10 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
       }
       break;
     case Visit::waiting:
-      if (away < guide::engage) s.closest = std::min(s.closest, away);
+      if (away < guide::engage && away < s.closest) {
+        s.closest = away;
+        s.met = bot.trail.length;
+      }
       if (driving && away > s.closest + guide::leave) {
         s.visit = Visit::following;
         s.still = 0;
@@ -497,6 +517,9 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
     target = floor.aside(s.pos, bot, heading);
     // All the way to the cell: stopping short leaves the guest in the robot's lane.
     go = distance(target, s.pos) > 1e-3;
+  } else if (s.visit == Visit::following && bot.trail.since(s.met, bot.pos) < s.gap) {
+    // Its place is `gap` metres of track behind the robot, counted from the meeting: until the robot has driven
+    // that far the guest stays put, facing it, and does not walk up to where the robot stood.
   } else if (s.visit == Visit::following) {
     target = floor.nearest_free(bot.trail.behind(bot.pos, s.gap));
     // Only near the place: a lagging guest first walks up along the track.
@@ -571,6 +594,7 @@ inline int command(std::vector<Student> &people, const std::string &line, double
       s.visit = Visit::outside;
       s.start = now + s.delay;
       s.closest = 1e9;
+      s.met = 0;
     } else if (word == "enter") {
       if (s.visit == Visit::outside) s.start = now;
     } else if (word == "wait") {
@@ -579,6 +603,7 @@ inline int command(std::vector<Student> &people, const std::string &line, double
     } else if (word == "follow") {
       s.visit = Visit::following;
       s.still = 0;
+      s.met = 0;  // by the operator's word: along the whole track
     } else {
       s.visit = Visit::settled;
     }
