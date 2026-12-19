@@ -1,0 +1,11 @@
+{
+  "comment": "Движок студии feed-studio — отдельный репозиторий (слово Шифу 19.12, эпик #6310). Версия закреплена коммитом, как пин ядра: дайджест собирается ровно этой версией; новая версия — PR с новым ref. Пути dir/profile/brand — на хосте студии.",
+  "repo": "https://github.com/GOODWORKRINKZ/feed-studio.git",
+  "ref": "162588383c3aedb510cfa61b7cb4206cd1c4b524",
+  "dir": "/home/builder/feed-studio",
+  "profile": "profiles/robbox/profile.json",
+  "brand": "profiles/robbox/brand.json",
+  "assets": "docs/assets/animations",
+  "days": 7,
+  "workers": 4
+}
