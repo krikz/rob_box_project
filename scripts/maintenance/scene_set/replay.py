@@ -185,7 +185,8 @@ def face_env(live_env: Sequence[str]) -> Dict[str, str]:
 
 
 def _ros(cmd: str) -> List[str]:
-    return ["bash", "-lc", f"source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && {cmd}"]
+    # $ROS_DISTRO раскрывает bash внутри контейнера (переменная задана в образе) — дистрибутив образа, не хоста.
+    return ["bash", "-lc", f"source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash && {cmd}"]
 
 
 def speaker_cmd() -> List[str]:

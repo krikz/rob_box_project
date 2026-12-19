@@ -65,8 +65,8 @@
 
    ```bash
    ssh ros2@10.1.1.21
-   docker exec -it ceiling-camera bash -c "source /opt/ros/humble/setup.bash && \
-       python3 /scripts/ceiling_calib.py capture --out /tmp/ceiling_calib --count 40 --every 2"
+   docker exec -it ceiling-camera bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && \
+       python3 /scripts/ceiling_calib.py capture --out /tmp/ceiling_calib --count 40 --every 2'
    docker cp ceiling-camera:/tmp/ceiling_calib ./ceiling_calib
    ```
 
