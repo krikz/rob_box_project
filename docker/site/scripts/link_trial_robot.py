@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""«Робот» пробы всего линка: то, что консоль площадки получает от робота и просит у него (#6302).
+
+Запускается в образе консоли, в сети роутера платы пробы (docker/site/compose.link-trial.yaml) — и только там:
+
+    docker run --rm -d --name link-trial-robot --network container:link-trial-robot-router \
+        -e ROS_DOMAIN_ID=0 -e ROS_DISTRO=lyrical -e RMW_IMPLEMENTATION=rmw_zenoh_cpp \
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e ROBOT_ID=<ID робота> -e ZENOH_LISTEN_IP=172.31.250.20 \
+        -v "$PWD/../common/scripts:/ros_scripts:ro" -v "$PWD/../common/config:/common_config:ro" \
+        -v "$PWD/scripts/link_trial_robot.py:/probe.py:ro" \
+        --entrypoint /ros_scripts/ros_with_namespace.sh <образ консоли> \
+        bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; source /ws/install/setup.bash; timeout 600 python3 /probe.py'
+
+Что издаёт и обслуживает (всё, кроме помеченного, есть в белом списке шлюза):
+
+* темы: одометрия, цветная камера, потолочная камера (15 раз в секунду — шлюз прореживает её до 6), звук TTS;
+  тема вне белого списка — до площадки дойти не должна;
+* подписка на звук оператора ``/audio/quest_in``: сколько дошло, сообщает ответ службы лиц;
+* службы: руль ``/supervisor/execute``, лица ``/perception/people`` (снимок — ``uint8[]`` на 150 КБ);
+  служба вне белого списка — площадка ответа получить не должна;
+* действие ``navigate_to_pose``: цель с x < 0 отвергает, остальные «проезжает» за 3 с с обратной связью.
+
+Сверку со стороны площадки делает ``link_trial_check.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+
+import rclpy
+from audio_common_msgs.msg import AudioData
+from nav2_msgs.action import NavigateToPose
+from nav_msgs.msg import Odometry
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from sensor_msgs.msg import CompressedImage
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+from rob_box_perception_msgs.srv import People
+from rob_box_supervisor_msgs.srv import ExecuteCommand
+
+ODOM_TOPIC = "/odom"
+COLOR_TOPIC = "/camera/camera/color/image_raw/compressed"
+CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
+TTS_AUDIO_TOPIC = "/avatar/tts/audio"
+QUEST_AUDIO_TOPIC = "/audio/quest_in"
+OFF_LIST_TOPIC = "/link_trial/off_list"
+OFF_LIST_SERVICE = "/link_trial/off_list_service"
+
+BASE_HZ = 10.0
+CEILING_HZ = 15.0
+FRAME_BYTES = 20_000
+AUDIO_BYTES = 960
+PHOTO_BYTES = 150_000
+NAV_STEPS = 10
+NAV_STEP_S = 0.3
+
+
+def pattern(size: int, seed: int = 0) -> bytes:
+    """Байты с узнаваемым узором: на стороне площадки сверяются целиком."""
+    return bytes((index * 7 + seed) % 251 for index in range(size))
+
+
+class LinkTrialRobot(Node):
+    def __init__(self) -> None:
+        super().__init__("link_trial_robot")
+        group = ReentrantCallbackGroup()
+        self._odom = self.create_publisher(Odometry, ODOM_TOPIC, 10)
+        self._color = self.create_publisher(CompressedImage, COLOR_TOPIC, 10)
+        self._ceiling = self.create_publisher(CompressedImage, CEILING_TOPIC, 10)
+        self._tts_audio = self.create_publisher(AudioData, TTS_AUDIO_TOPIC, 10)
+        self._off_list = self.create_publisher(String, OFF_LIST_TOPIC, 10)
+        self._quest_audio_heard = 0
+        self.create_subscription(AudioData, QUEST_AUDIO_TOPIC, self._on_quest_audio, 10, callback_group=group)
+        self.create_service(ExecuteCommand, "/supervisor/execute", self._on_execute, callback_group=group)
+        self.create_service(People, "/perception/people", self._on_people, callback_group=group)
+        self.create_service(Trigger, OFF_LIST_SERVICE, self._on_off_list, callback_group=group)
+        self._navigate = ActionServer(
+            self,
+            NavigateToPose,
+            "navigate_to_pose",
+            execute_callback=self._drive,
+            goal_callback=self._on_goal,
+            cancel_callback=lambda _goal: CancelResponse.ACCEPT,
+            callback_group=group,
+        )
+        self._frame = pattern(FRAME_BYTES)
+        self._audio = pattern(AUDIO_BYTES, seed=3)
+        self.create_timer(1.0 / BASE_HZ, self._tick, callback_group=group)
+        self.create_timer(1.0 / CEILING_HZ, self._tick_ceiling, callback_group=group)
+        self.get_logger().info("робот пробы линка поднят")
+
+    def _image(self) -> CompressedImage:
+        message = CompressedImage()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.format = "jpeg"
+        message.data = self._frame
+        return message
+
+    def _tick(self) -> None:
+        odometry = Odometry()
+        odometry.header.stamp = self.get_clock().now().to_msg()
+        self._odom.publish(odometry)
+        self._color.publish(self._image())
+        self._tts_audio.publish(AudioData(data=self._audio))
+        self._off_list.publish(String(data="вне белого списка"))
+
+    def _tick_ceiling(self) -> None:
+        self._ceiling.publish(self._image())
+
+    def _on_quest_audio(self, _message: AudioData) -> None:
+        self._quest_audio_heard += 1
+
+    def _on_execute(self, _request, response):
+        return response
+
+    def _on_people(self, request, response):
+        response.ok = True
+        response.data_json = json.dumps({"quest_audio_heard": self._quest_audio_heard})
+        if request.op == People.Request.OP_PHOTO:
+            response.jpeg = pattern(PHOTO_BYTES)
+        return response
+
+    def _on_off_list(self, _request, response):
+        response.success = True
+        response.message = "эта служба не в белом списке: площадка этот ответ увидеть не должна"
+        return response
+
+    def _on_goal(self, goal_request) -> GoalResponse:
+        return GoalResponse.REJECT if goal_request.pose.pose.position.x < 0.0 else GoalResponse.ACCEPT
+
+    def _drive(self, goal_handle):
+        goal = goal_handle.request.pose.pose.position
+        for step in range(1, NAV_STEPS + 1):
+            if goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                return NavigateToPose.Result()
+            feedback = NavigateToPose.Feedback()
+            feedback.current_pose.header.frame_id = "map"
+            feedback.current_pose.header.stamp = self.get_clock().now().to_msg()
+            feedback.current_pose.pose.position.x = goal.x * step / NAV_STEPS
+            feedback.current_pose.pose.position.y = goal.y * step / NAV_STEPS
+            feedback.distance_remaining = math.hypot(goal.x, goal.y) * (NAV_STEPS - step) / NAV_STEPS
+            goal_handle.publish_feedback(feedback)
+            time.sleep(NAV_STEP_S)
+        goal_handle.succeed()
+        return NavigateToPose.Result()
+
+
+def main() -> None:
+    rclpy.init()
+    node = LinkTrialRobot()
+    executor = MultiThreadedExecutor(num_threads=6)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

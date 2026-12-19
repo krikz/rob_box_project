@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Сверка пробы всего линка со стороны площадки: что дошло от «робота» через шлюз и ворота (#6302).
+
+Запускается в образе консоли, в сети роутера площадки пробы (docker/site/compose.link-trial.yaml), когда «робот»
+(``link_trial_robot.py``) уже поднят:
+
+    docker run --rm --name link-trial-check --network container:link-trial-site-router \
+        -e ROS_DOMAIN_ID=0 -e ROS_DISTRO=lyrical -e RMW_IMPLEMENTATION=rmw_zenoh_cpp \
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e ROBOT_ID=<ID робота> -e ZENOH_LISTEN_IP=127.0.0.1 \
+        -v "$PWD/../common/scripts:/ros_scripts:ro" -v "$PWD/../common/config:/common_config:ro" \
+        -v "$PWD/scripts/link_trial_check.py:/probe.py:ro" \
+        --entrypoint /ros_scripts/ros_with_namespace.sh <образ консоли> \
+        bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; source /ws/install/setup.bash; python3 /probe.py'
+
+Печатает строку на проверку и итог: ``ПРОБА ЛИНКА: OK`` (код 0) или ``ПРОБА ЛИНКА: ОТКАЗ`` с перечнем (код 1).
+Нет одометрии за 40 с — линк не поднялся, код 2.
+
+Что проверяет:
+
+* темы от робота: одометрия; цветная камера и звук TTS — сообщения с ``uint8[]`` (на Lyrical это ключ ``…/_buf_cpu``),
+  байты сверяются целиком; потолочная камера прорежена шлюзом;
+* тема вне белого списка до площадки не дошла;
+* звук оператора ``/audio/quest_in`` дошёл до робота;
+* службы руля и лиц отвечают, снимок на 150 КБ цел; служба вне белого списка не отвечает;
+* цель Nav2 через мост консоли ``Nav2GoalBridge``: принята, обратная связь, «доехал»; отмена; отказ сервера.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from typing import Optional
+
+import rclpy
+from audio_common_msgs.msg import AudioData
+from nav_msgs.msg import Odometry
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from sensor_msgs.msg import CompressedImage
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+from rob_box_perception_msgs.srv import People
+from rob_box_quest.core.nav_goal import (
+    STATE_ACCEPTED,
+    STATE_ACTIVE,
+    STATE_CANCELED,
+    STATE_REJECTED,
+    STATE_SUCCEEDED,
+    TERMINAL_STATES,
+    NavGoalRequest,
+)
+from rob_box_quest.nav2_goal import create_nav2_goal_bridge
+from rob_box_supervisor_msgs.srv import ExecuteCommand
+
+ODOM_TOPIC = "/odom"
+COLOR_TOPIC = "/camera/camera/color/image_raw/compressed"
+CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
+TTS_AUDIO_TOPIC = "/avatar/tts/audio"
+QUEST_AUDIO_TOPIC = "/audio/quest_in"
+OFF_LIST_TOPIC = "/link_trial/off_list"
+OFF_LIST_SERVICE = "/link_trial/off_list_service"
+
+# Те же числа, что у «робота» (link_trial_robot.py): сверяет тест.
+BASE_HZ = 10.0
+CEILING_HZ = 15.0
+FRAME_BYTES = 20_000
+AUDIO_BYTES = 960
+PHOTO_BYTES = 150_000
+
+LINK_UP_TIMEOUT_S = 40.0
+LISTEN_S = 8.0
+QUEST_AUDIO_HZ = 20.0
+# Доля ожидаемого числа сообщений, с которой поток считается дошедшим: проба ловит «не идёт вовсе», а не потери.
+ENOUGH = 0.6
+# Потолочная камера: шлюз пропускает не чаще 6 сообщений в секунду (whitelist.yaml → downsampling). Издатель шлёт 15.
+CEILING_PASSED_HZ = (3.0, 7.5)
+
+
+def pattern(size: int, seed: int = 0) -> bytes:
+    return bytes((index * 7 + seed) % 251 for index in range(size))
+
+
+class Listener(Node):
+    """Подписки площадки и издатель звука оператора; счёт идёт только в окне замера."""
+
+    def __init__(self) -> None:
+        super().__init__("link_trial_check")
+        self.counting = False
+        self.seen_odom = threading.Event()
+        self.counts = {ODOM_TOPIC: 0, COLOR_TOPIC: 0, CEILING_TOPIC: 0, TTS_AUDIO_TOPIC: 0, OFF_LIST_TOPIC: 0}
+        self.damaged = {COLOR_TOPIC: 0, TTS_AUDIO_TOPIC: 0}
+        self.quest_audio_sent = 0
+        self._frame = pattern(FRAME_BYTES)
+        self._audio = pattern(AUDIO_BYTES, seed=3)
+        self.create_subscription(Odometry, ODOM_TOPIC, self._on_odom, 10)
+        self.create_subscription(CompressedImage, COLOR_TOPIC, self._on_color, 10)
+        self.create_subscription(CompressedImage, CEILING_TOPIC, lambda _m: self._count(CEILING_TOPIC), 10)
+        self.create_subscription(AudioData, TTS_AUDIO_TOPIC, self._on_tts_audio, 10)
+        self.create_subscription(String, OFF_LIST_TOPIC, lambda _m: self._count(OFF_LIST_TOPIC), 10)
+        self._quest_audio = self.create_publisher(AudioData, QUEST_AUDIO_TOPIC, 10)
+        self.create_timer(1.0 / QUEST_AUDIO_HZ, self._send_quest_audio)
+
+    def _count(self, topic: str) -> None:
+        if self.counting:
+            self.counts[topic] += 1
+
+    def _on_odom(self, _message: Odometry) -> None:
+        self.seen_odom.set()
+        self._count(ODOM_TOPIC)
+
+    def _on_color(self, message: CompressedImage) -> None:
+        self._count(COLOR_TOPIC)
+        if self.counting and bytes(message.data) != self._frame:
+            self.damaged[COLOR_TOPIC] += 1
+
+    def _on_tts_audio(self, message: AudioData) -> None:
+        self._count(TTS_AUDIO_TOPIC)
+        if self.counting and bytes(message.data) != self._audio:
+            self.damaged[TTS_AUDIO_TOPIC] += 1
+
+    def _send_quest_audio(self) -> None:
+        if self.counting:
+            self._quest_audio.publish(AudioData(data=self._audio))
+            self.quest_audio_sent += 1
+
+
+class Report:
+    def __init__(self) -> None:
+        self.failed: list[str] = []
+
+    def line(self, name: str, ok: bool, detail: str) -> None:
+        print(f"{'OK   ' if ok else 'ОТКАЗ'} {name}: {detail}", flush=True)
+        if not ok:
+            self.failed.append(name)
+
+
+def call(node: Node, client, request, timeout_s: float):
+    """Ответ службы или None, если его нет за срок. Узел крутит другой поток — здесь только ожидание."""
+    future = client.call_async(request)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if future.done():
+            return future.result()
+        time.sleep(0.02)
+    future.cancel()
+    return None
+
+
+def check_topics(listener: Listener, report: Report) -> None:
+    listener.counting = True
+    time.sleep(LISTEN_S)
+    listener.counting = False
+    time.sleep(0.5)  # звук оператора, уже ушедший в линк, должен успеть дойти до робота
+    enough = int(BASE_HZ * LISTEN_S * ENOUGH)
+    report.line(
+        "одометрия",
+        listener.counts[ODOM_TOPIC] >= enough,
+        f"{listener.counts[ODOM_TOPIC]} сообщений за {LISTEN_S:.0f} с (нужно не меньше {enough})",
+    )
+    for name, topic in (("цветная камера (uint8[])", COLOR_TOPIC), ("звук TTS (uint8[])", TTS_AUDIO_TOPIC)):
+        count, damaged = listener.counts[topic], listener.damaged[topic]
+        report.line(
+            name,
+            count >= enough and damaged == 0,
+            f"{count} сообщений за {LISTEN_S:.0f} с (нужно не меньше {enough}), с искажёнными байтами {damaged}",
+        )
+    ceiling_hz = listener.counts[CEILING_TOPIC] / LISTEN_S
+    low, high = CEILING_PASSED_HZ
+    report.line(
+        "потолочная камера прорежена шлюзом",
+        low <= ceiling_hz <= high,
+        f"{ceiling_hz:.1f} сообщений в секунду при {CEILING_HZ:.0f} у издателя (шлюз пропускает {low:.0f}–{high:.1f})",
+    )
+    off_list = listener.counts[OFF_LIST_TOPIC]
+    report.line("тема вне белого списка", off_list == 0, f"{off_list} сообщений (должно быть 0)")
+
+
+def robot_heard(listener: Listener, people) -> Optional[int]:
+    """Сколько сообщений звука оператора «робот» получил с начала своей работы; None — служба лиц не ответила.
+
+    Счётчик у «робота» общий на все сверки, поэтому сверка берёт разницу до и после своего окна.
+    """
+    if not people.wait_for_service(timeout_sec=10.0):
+        return None
+    listed = call(listener, people, People.Request(op=People.Request.OP_LIST), 5.0)
+    if listed is None or not listed.data_json:
+        return None
+    return int(json.loads(listed.data_json).get("quest_audio_heard", 0))
+
+
+def check_services(listener: Listener, report: Report, people, heard_before: Optional[int]) -> None:
+    execute = listener.create_client(ExecuteCommand, "/supervisor/execute")
+    seen = execute.wait_for_service(timeout_sec=10.0)
+    answer = call(listener, execute, ExecuteCommand.Request(), 5.0) if seen else None
+    answered = answer is not None
+    report.line("служба руля /supervisor/execute", answered, "ответила" if answered else "ответа нет")
+
+    heard_after = robot_heard(listener, people)
+    enough = int(listener.quest_audio_sent * ENOUGH)
+    if heard_before is None or heard_after is None:
+        report.line(
+            "звук оператора /audio/quest_in (uint8[], к роботу)",
+            False,
+            "счётчик робота не прочитан: служба лиц не ответила",
+        )
+    else:
+        heard = heard_after - heard_before
+        report.line(
+            "звук оператора /audio/quest_in (uint8[], к роботу)",
+            listener.quest_audio_sent > 0 and heard >= enough,
+            f"робот получил {heard} из {listener.quest_audio_sent} (нужно не меньше {enough})",
+        )
+    photo = call(listener, people, People.Request(op=People.Request.OP_PHOTO, person_id="0123abcd"), 10.0)
+    size = len(photo.jpeg) if photo is not None else 0
+    report.line(
+        "служба лиц /perception/people, снимок uint8[]",
+        photo is not None and bytes(photo.jpeg) == pattern(PHOTO_BYTES),
+        f"{size} байт из {PHOTO_BYTES}" + ("" if photo is not None else " — ответа нет"),
+    )
+
+    off_list = listener.create_client(Trigger, OFF_LIST_SERVICE)
+    off_list.wait_for_service(timeout_sec=3.0)
+    leaked = call(listener, off_list, Trigger.Request(), 3.0)
+    report.line(
+        "служба вне белого списка",
+        leaked is None,
+        "ответа нет" if leaked is None else "ответила — шлюз пропустил вызов мимо белого списка",
+    )
+
+
+def check_nav2(listener: Listener, report: Report) -> None:
+    events: list[dict] = []
+    bridge = create_nav2_goal_bridge(listener, emit=events.append)
+    if bridge is None:
+        report.line("цель Nav2", False, "в образе нет nav2_msgs — мост консоли не собрался")
+        return
+
+    def states(seq: int) -> list[str]:
+        return [event["state"] for event in events if event.get("seq") == seq]
+
+    def wait(predicate, limit_s: float) -> bool:
+        deadline = time.monotonic() + limit_s
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def finished(seq: int) -> bool:
+        return any(state in TERMINAL_STATES for state in states(seq))
+
+    def send(request: NavGoalRequest, limit_s: float = 20.0):
+        """Отправить цель. Пока сервер действия площадке не виден, мост отвечает nav2_unavailable — повторяем."""
+        deadline = time.monotonic() + limit_s
+        while True:
+            nack = bridge.send_goal(request)
+            if nack is None or time.monotonic() >= deadline:
+                return nack
+            time.sleep(0.2)
+
+    nack = send(NavGoalRequest(seq=1, x=2.0, y=1.0, yaw=0.5))
+    wait(lambda: finished(1), 20.0)
+    got = states(1)
+    # Порядок «принята» и «едет» здесь не сверяется: это дело моста консоли и его тестов, а не линка.
+    report.line(
+        "цель Nav2: принята, едет, доехал",
+        STATE_ACCEPTED in got and STATE_ACTIVE in got and got[-1:] == [STATE_SUCCEEDED],
+        " → ".join(got) or f"событий нет (ответ моста: {nack})",
+    )
+
+    send(NavGoalRequest(seq=2, x=3.0, y=0.0, yaw=0.0))
+    wait(lambda: STATE_ACTIVE in states(2), 10.0)
+    bridge.cancel()
+    wait(lambda: finished(2), 20.0)
+    got = states(2)
+    report.line("цель Nav2: отмена оператором", got[-1:] == [STATE_CANCELED], " → ".join(got) or "событий нет")
+
+    send(NavGoalRequest(seq=3, x=-1.0, y=0.0, yaw=0.0))
+    wait(lambda: finished(3), 20.0)
+    got = states(3)
+    report.line("цель Nav2: отказ сервера", got == [STATE_REJECTED], " → ".join(got) or "событий нет")
+
+
+def main() -> int:
+    rclpy.init()
+    listener = Listener()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(listener)
+    threading.Thread(target=executor.spin, daemon=True).start()
+    try:
+        if not listener.seen_odom.wait(LINK_UP_TIMEOUT_S):
+            print(
+                f"ПРОБА ЛИНКА: одометрии нет за {LINK_UP_TIMEOUT_S:.0f} с — линк не поднялся или «робот» не запущен",
+                flush=True,
+            )
+            return 2
+        report = Report()
+        people = listener.create_client(People, "/perception/people")
+        heard_before = robot_heard(listener, people)
+        check_topics(listener, report)
+        check_services(listener, report, people, heard_before)
+        check_nav2(listener, report)
+    finally:
+        executor.shutdown(timeout_sec=2.0)
+        rclpy.try_shutdown()
+    if report.failed:
+        print("ПРОБА ЛИНКА: ОТКАЗ — " + "; ".join(report.failed), flush=True)
+        return 1
+    print("ПРОБА ЛИНКА: OK", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
