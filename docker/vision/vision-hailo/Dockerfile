@@ -360,6 +360,15 @@ RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
     fi && \
     rm -rf /wheels
 
+# Сторож старта (#6302): обе службы на этом образе стартуют `exec ros2 launch` — vision-hailo
+# (start_vision_hailo.sh → rob_box_perception vision_hailo.launch.py) и vision-face в compose
+# (start_vision_face.sh → rob_box_perception vision_face.launch.py). Файлы запуска и общая фабрика launch_factory
+# читаются тем `ros2`, которым пойдёт старт, со всеми импортами: иначе образ собирается зелёным, а контейнер падает
+# на старте. --show-args узлы не запускает.
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
+    ros2 launch rob_box_perception vision_hailo.launch.py --show-args > /dev/null && \
+    ros2 launch rob_box_perception vision_face.launch.py --show-args > /dev/null
+
 WORKDIR /ws
 
 # Source workspace

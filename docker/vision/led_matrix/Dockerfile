@@ -298,6 +298,12 @@ WORKDIR /ws
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
     echo "source /ws/install/setup.bash" >> /root/.bashrc
 
+# Сторож старта (#6302): start_led_matrix.sh — `exec ros2 launch rob_box_animations face_led_matrix.launch.py`.
+# Файл запуска и вложенный led_matrix_compositor_launch.py читаются тем `ros2`, которым пойдёт старт, со всеми
+# импортами: иначе образ собирается зелёным, а контейнер падает на старте. --show-args узлы не запускает.
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
+    ros2 launch rob_box_animations face_led_matrix.launch.py --show-args > /dev/null
+
 # ROS2 и Zenoh environment variables
 ENV ROS_DOMAIN_ID=0
 ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp

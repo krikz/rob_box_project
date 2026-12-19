@@ -6,6 +6,10 @@
 !lslidar/
 !oak-d/
 !zenoh-router/
+# Файлы запуска oak-d и ceiling-camera — только для сторожей старта в их Dockerfile (RUN --mount=type=bind):
+# в образ не копируются, на плате их монтирует compose.
+!config/oak-d/launch/
+!config/ceiling-camera/launch/
 
 # Исключаем ненужные файлы внутри директорий
 **/__pycache__
