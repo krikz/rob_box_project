@@ -2,8 +2,8 @@
 """Офлайн-импортёр партитур MusicXML/MXL → ``ScoreMaterial`` (ADR-0154 §3.2, PR-2).
 
 Партитура → skyline-мелодия, аккорды полутакта (24 трезвучия, как ``core/harmonize._best_chord``), басовый голос,
-фразы/секции, тональность и размер из партитуры → ``rob_box_music.material.ScoreMaterial`` (модель, валидатор и JSON —
-оттуда, здесь их нет). Результат:
+голоса партий (skyline партии, где может быть тема, #3526), фразы/секции, тональность и размер из партитуры →
+``rob_box_music.material.ScoreMaterial`` (модель, валидатор и JSON — оттуда, здесь их нет). Результат:
 
 * JSON-материал на партитуру в каталог ``--out-dir`` (библиотека **вне git**: партитуры и аранжировки чужие);
 * строка ``score_index`` в SQLite ``--db`` (та же, что реестр ``works``; запись и лицензионный гейт —
@@ -58,6 +58,13 @@ TRIADS = [((r, (r + t) % 12, (r + 7) % 12), t == 4) for r in range(12) for t in 
 MIN_BARS = 4  # короче — не материал темы
 MIN_MELODY_NOTES = 8
 PHRASE_BARS = 4
+#: Голоса партий (#3526): skyline партии, который совпадает с общей мелодией или с басом не меньше чем на эту долю нот
+#: (онсет, высота) — и от своих нот, и от их, — повторяет линию и в материал не идёт (одна партия, «мелодия + бас» —
+#: голосов нет, JSON прежний). Только «свои ноты есть в мелодии» мало: партия, чьи ноты мелодия прошивает чужими, ведёт
+#: тему, которую общий skyline рвёт (замер 19.12: так теряется 5 из 21 спасённой темы).
+VOICE_REDUNDANT_SHARE = 0.9
+#: Голосов партий в материале не больше — самые непохожие на мелодию и бас (оркестровая партитура на 20 партий).
+VOICES_MAX = 8
 #: Слова текстовых меток, которые считаются названием части (остальное — темп/динамика); регистр не важен.
 SECTION_WORDS = ("intro", "verse", "chorus", "bridge", "outro", "coda", "refrain", "interlude", "theme", "solo",
                  "вступление", "куплет", "припев", "проигрыш", "кода", "тема")
@@ -206,6 +213,33 @@ def chords_per_half_bar(notes, offs: Sequence[float], lens: Sequence[float], ton
             out.append((i, h, tri, degree_name(tri[0], tonic) + ("" if (tri[1] - tri[0]) % 12 == 4 else "m")))
             prev = tri
     return out
+
+
+def part_voices(notes, mel, bass, offs: Sequence[float]) -> Tuple[mt.PartVoice, ...]:
+    """Голоса партий, где может быть тема (#3526): skyline каждой партии (:func:`skyline` по её нотам), кроме тех, что
+    повторяют общую мелодию ``mel`` или бас ``bass`` (:func:`_same_line`), и короче :data:`MIN_MELODY_NOTES`; не больше
+    :data:`VOICES_MAX` самых непохожих на них, в порядке партий. Замер 19.12 на паке 2026.10.08.1: из 69 тем RTTTL,
+    которых мелодия и бас партитуры не узнают, skyline партии узнаёт 21 («Венгерский танец» Брамса — 0,67 → 1,00)."""
+    lines = ({(q, midi) for q, _d, midi, _pi in mel}, {(q, midi) for q, _d, midi in bass})
+    candidates = []
+    for part in sorted({n[3] for n in notes}):
+        sky = skyline([n for n in notes if n[3] == part])
+        if len(sky) < MIN_MELODY_NOTES:
+            continue
+        own = {(q, midi) for q, _d, midi, _pi in sky}
+        if any(_same_line(own, line) for line in lines):
+            continue
+        candidates.append((len(own) - max(len(own & line) for line in lines), part, sky))
+    kept = sorted(sorted(candidates, key=lambda c: -c[0])[:VOICES_MAX], key=lambda c: c[1])
+    return tuple(mt.PartVoice(f"part:{part}", _events(((q, d, m) for q, d, m, _pi in sky), offs))
+                 for _distinct, part, sky in kept)
+
+
+def _same_line(own, line) -> bool:
+    """Голос партии повторяет линию ``line`` (мелодию или бас): общих нот не меньше :data:`VOICE_REDUNDANT_SHARE` и от
+    его нот, и от её."""
+    common = len(own & line)
+    return common >= VOICE_REDUNDANT_SHARE * len(own) and common >= VOICE_REDUNDANT_SHARE * len(line)
 
 
 def bass_line(notes) -> List[Tuple[float, float, int]]:
@@ -426,6 +460,7 @@ def build_material(score, meta: Mapping[str, Any]) -> Tuple[mt.ScoreMaterial, Di
         key_fit=key_fit([(n[2], n[1]) for n in mel], kn.ROOTS[tonic], mode),
         unique_bar_share=round(len(set(filled)) / max(1, len(filled)), 3),
         textures={k: round(v / len(offs), 3) for k, v in sorted(textures.items()) if k != "none"})
+    bass = bass_line(notes)
     try:
         material = mt.ScoreMaterial(
             material_id=meta["material_id"], title=str(meta.get("title") or "").strip(),
@@ -433,7 +468,8 @@ def build_material(score, meta: Mapping[str, Any]) -> Tuple[mt.ScoreMaterial, Di
             license=str(meta.get("license") or ""), meter=frame.meter, bpm=first_bpm(score), key=Key(tonic, mode),
             melody=_events(((q, d, m) for q, d, m, _pi in mel), offs),
             chords=_chord_spans(chords_per_half_bar(notes, offs, lens, tonic), offs, lens, tonic, mode),
-            bass=_events(bass_line(notes), offs), phrases=phrases, sections=_sections(score, frame), stats=stats)
+            bass=_events(bass, offs), phrases=phrases, sections=_sections(score, frame), stats=stats,
+            voices=part_voices(notes, mel, bass, offs))
         mt.validate_material(material)
     except mt.MaterialError as exc:
         raise Refusal("license" if exc.path == "license" else "invalid_material", str(exc)) from exc
