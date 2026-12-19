@@ -144,12 +144,14 @@ def test_robot_compose_imu_is_off_by_default():
         assert _interpolate(raw, {"RTABMAP_IMU_TOPIC": "/imu/data"}) == "/imu/data", name
 
 
-def test_sim_compose_imu_is_on_explicitly():
+def test_sim_compose_imu_is_off_like_robot():
+    """#6314: сим по умолчанию как робот — без IMU (с IMU курс стартовал +90° к Gazebo)."""
     for name in ("rtabmap", "imu-filter"):
         raw = _env(SIM_COMPOSE[name])["RTABMAP_IMU_TOPIC"]
-        assert _interpolate(raw, {}) == "/imu/data", (name, raw)
-        # Прогон без IMU в симе: RTABMAP_IMU_TOPIC= (пусто) в окружении.
+        assert _interpolate(raw, {}) == "", (name, raw)
         assert _interpolate(raw, {"RTABMAP_IMU_TOPIC": ""}) == "", (name, raw)
+        # Прогон с IMU: RTABMAP_IMU_TOPIC=/imu/data в окружении compose.
+        assert _interpolate(raw, {"RTABMAP_IMU_TOPIC": "/imu/data"}) == "/imu/data", (name, raw)
 
 
 def test_video_overlay_changes_only_world_and_scenario():

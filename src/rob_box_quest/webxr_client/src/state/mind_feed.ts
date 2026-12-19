@@ -73,6 +73,8 @@ export interface MindTasksRoute {
   steps: string[];
   statuses: string[];
   ageS: number;
+  /** Цель маршрута со счётом (#6270); нет цели или доска её не несёт — нет поля. */
+  goal?: MindGoal;
 }
 
 /** Доска задач (`mind_tasks`): что агент делает сейчас — маршрут (или null) и действия, обещанные и ещё без итога. */
@@ -168,10 +170,46 @@ const SOURCE_WORDS: Record<string, string> = {
   greeting_reply: "ответ на приветствие",
   // Ход «куда ещё» (ядро 0.7.165: `GOAL_SOURCE`): места плана кончились, а цель маршрута не выполнена.
   goal: "по цели маршрута",
+  // Ход продолжения просьбы (ядро 0.7.178: `REQUEST_SOURCE`): маршрут по просьбе кончился, остаток — одной командой.
+  request: "продолжение просьбы",
+  // Задание оператора (ядро: `TASK_SOURCES`) и ход его продолжения (`TASK_SOURCE`).
+  operator: "задание оператора",
+  task: "продолжение задания",
+  ask_reply: "ответ на вопрос",
+  perform_answer: "ответ на предложение",
+  greeting_wake: "приветствие",
+  alone_phrase: "наедине",
+  backlog_pickup: "из очереди",
+  wake_mid_story: "вызов посреди рассказа",
   text: "текстом",
   telegram: "из Telegram"
 };
-const REASON_WORDS: Record<string, string> = { no_wake: "нет слова вызова" };
+/**
+ * Причины словом: фразы, что услышана, но не роботу (`heard.reason`), и нарушения команды модели (`command.reason`,
+ * ядро: `VIOLATION_*`) — «✗ НАРУШЕНИЕ / speech_asked» на «ГОЛОВЕ» стенда 19.12.2026 ничего не говорило. Редкие — кодом.
+ */
+const REASON_WORDS: Record<string, string> = {
+  no_wake: "нет слова вызова",
+  speech_asked: "просили рассказать — слов нет",
+  speech_required: "нужен ответ словами",
+  silent_answer: "ответ без слов",
+  empty_command: "пустая команда",
+  done_claim: "сказал «сделал», а действия нет",
+  remote_owed: "просили робота — он ничего не сделал",
+  music_promise: "обещал музыку — тула нет",
+  voice_promise: "обещал сменить голос — тула нет",
+  search_promise: "обещал поискать — поиска нет",
+  state_claim: "о состоянии без данных",
+  foreign_name: "назвал чужим именем",
+  passed_addressed: "промолчал, хотя звали",
+  query_repeat: "повтор запроса",
+  speech_too_long: "речь длиннее, чем звучит",
+  speech_with_actions: "речь рядом с действиями не звучит",
+  chain_too_long: "вереница длиннее лимита",
+  stop_brief_drives: "поручение по приезде везёт дальше",
+  unknown_waypoint: "нет такой точки на карте",
+  unknown_person: "незнакомый человек"
+};
 /**
  * Итог хода словом (`turn.status` ядра: `finished`/`done` — сделано, `unkept` — принятый тул не отчитался, `failed`,
  * `cancelled`): строка «Сейчас» писала код — «итог: done» (стенд HIL 18.12.2026). Незнакомый — кодом.
@@ -208,6 +246,13 @@ const GOAL_SOURCE = "goal";
 const GOAL_MORE_RE = /^\[цель маршрута не выполнена: (\S+) (\d+)(?: \((.+?)\))?, сделано (\d+)\.(?: Уже был: (.+?)\.(?= Ещё не был:| Поезжай|$))?/;
 /** Глагол цели в пометке ядра (`GOAL_VERBS`) → слово счёта на экране. */
 const GOAL_VERB_DONE: Record<string, string> = { продать: "продано", раздать: "раздано", опросить: "опрошено" };
+/** Источники ходов, чья реплика — пометка ядра себе (продолжение просьбы и задания оператора), а не слова человека. */
+const REQUEST_SOURCE = "request";
+const TASK_SOURCE = "task";
+/** Пометка хода продолжения просьбы (ядро: `REQUEST_NOTE`): «[маршрут по просьбе кончился: {итог} Просьба была: «…». …]». */
+const REQUEST_NOTE_RE = /^\[маршрут по просьбе кончился: ([\s\S]*?)\s*Просьба была: «([\s\S]*?)(»|$)/;
+/** Пометка хода продолжения задания оператора (ядро: `TASK_NOTE`). */
+const TASK_NOTE_RE = /^\[задание оператора идёт: продолжение (\d+) из (\d+)\. Итог прошлой части: ([\s\S]*?)\s*(?:Сделай следующую|$)/;
 /** Вид цели (`goal.kind`) → слово счёта: «продано 2 из 5». */
 const GOAL_DONE_WORDS: Record<string, string> = { sell: "продано", give: "раздано", ask: "опрошено" };
 /** Шаг, что не ехал из-за цели (ядро: `GOAL_MET_STEP`, `GOAL_MORE_STEP`): не провал — в итогах ядра его нет. */
@@ -215,12 +260,62 @@ const GOAL_STEP_STATUSES: ReadonlySet<string> = new Set(["goal_met", "goal_more"
 /** Сколько последних ходов «куда ещё» помнить: их вереницы продолжают счёт цели прежней. */
 const GOAL_TURNS_KEPT = 8;
 const ACTION_WORDS: Record<string, string> = {
-  start: "выполняет…",
+  start: "идёт…",
   ok: "готово",
   rejected: "отказ",
   error: "ошибка",
   replaced: "вытеснен"
 };
+/**
+ * Частые тулы словами: «поездка ×4», «поворот к людям — готово» вместо `navigate_to_waypoint`, `face_group` (на
+ * «ГОЛОВЕ» — слова, а не коды, как «итог: готово» и «по приезде»). Блоки «РЕШИЛ» и «ДЕЛАЕТ», строки «ИСПОЛНЯЕТСЯ»,
+ * шаги вереницы без точки (подпись шага у ядра — имя тула). Редкий тул — кодом, как был.
+ */
+export const TOOL_WORDS: Readonly<Record<string, string>> = {
+  navigate_to_waypoint: "поездка",
+  navigate_to_coordinates: "поездка в точку",
+  move_direction: "движение",
+  face_group: "поворот к людям",
+  find_person: "поиск человека",
+  approach_person: "подъезд к человеку",
+  follow_person: "следом за человеком",
+  follow_object: "следом за предметом",
+  observe: "наблюдение",
+  stop_navigation: "стоп поездки",
+  list_waypoints: "список точек",
+  save_waypoint: "сохранить точку",
+  get_current_pose: "где я",
+  memory_search: "поиск в памяти",
+  memory_save: "запись в память",
+  memory_context: "память",
+  get_perception_context: "что видит",
+  speak_text: "речь",
+  say_aloud: "речь",
+  listen_for_response: "слушает ответ",
+  play_sound: "звук",
+  play_animation: "анимация",
+  request_music: "музыка",
+  stop_music: "стоп музыки",
+  dj_set: "диджей-сет",
+  set_volume: "громкость",
+  set_music_volume: "громкость музыки",
+  get_battery_level: "заряд",
+  get_current_time: "время",
+  get_robot_status: "состояние робота",
+  search_web: "поиск в сети",
+  chimera_perform: "выступление"
+};
+/** Тул встречи с человеком и его именем — короче: «поиск: Пётр Сергеевич». */
+const PERSON_TOOL_WORDS: Readonly<Record<string, string>> = {
+  find_person: "поиск",
+  approach_person: "подъезд",
+  follow_person: "следом"
+};
+
+/** Тул словом (`TOOL_WORDS`); незнакомый — кодом. */
+export function toolWord(tool: string): string {
+  return TOOL_WORDS[tool] ?? tool;
+}
 const TASK_WORDS: Record<string, string> = { route: "МАРШРУТ", errand: "ПОРУЧЕНИЕ" };
 // Статусы шагов вереницы — как у ядра (`done`, `pending`, `failed`, `cancelled` …); незнакомый показывается кодом.
 const STEP_WORDS: Record<string, string> = {
@@ -298,11 +393,13 @@ export function parseMindTasks(raw: unknown): MindTasks | null {
   if (raw.route !== null && raw.route !== undefined) {
     const r = raw.route;
     if (!isRecord(r) || !isAge(r.age_s)) return null;
+    const goal = parseGoal(r.goal);
     route = {
       task: typeof r.task === "string" ? r.task : "",
       steps: textsKept(r.steps),
       statuses: textsKept(r.statuses),
-      ageS: r.age_s
+      ageS: r.age_s,
+      ...(goal !== null ? { goal } : {})
     };
   }
   const acting = raw.acting
@@ -335,6 +432,24 @@ export function parseGoal(raw: unknown): MindGoal | null {
 
 /** Одна ли это цель: вид, число и предмет (счёт не в счёт). */
 const sameGoal = (a: MindGoal, b: MindGoal): boolean => a.kind === b.kind && a.target === b.target && a.item === b.item;
+
+/** Счёт гостей у разворота к людям (`face_group`, ядро 0.7.183): сколько в группе и сколько ждали (null — не ждали). */
+export interface MindGroup {
+  seen: number;
+  expected: number | null;
+}
+
+/** Поле `group` итога тула → счёт; без `seen` или с негодным `expected` — null. */
+export function parseGroup(raw: unknown): MindGroup | null {
+  if (!isRecord(raw) || !isCount(raw.seen)) return null;
+  if (raw.expected === null || raw.expected === undefined) return { seen: raw.seen, expected: null };
+  return isCount(raw.expected) && raw.expected >= 1 ? { seen: raw.seen, expected: raw.expected } : null;
+}
+
+/** Счёт гостей коротко: «1 из 2»; числа не ждали — «вижу 2». */
+export function groupCountText(group: MindGroup): string {
+  return group.expected !== null ? `${group.seen} из ${group.expected}` : `вижу ${group.seen}`;
+}
 
 /** Счёт цели словами: «продано 2 из 5 (газета)»; незнакомый вид — «collect: 2 из 5». */
 export function goalCountText(goal: MindGoal, done: number): string {
@@ -413,6 +528,8 @@ interface ChainState {
   tools: (string | null)[];
   /** Итог шага (`done`, `pending`, `timeout` …) или null — ещё не кончился. */
   results: (string | null)[];
+  /** Счёт гостей шага разворота к людям (итог его тула, ядро 0.7.183); нет — null. */
+  groups: (MindGroup | null)[];
   ended: boolean;
   stopped: boolean;
   timedOut: boolean;
@@ -440,6 +557,8 @@ interface ToolRun {
   /** null — ещё идёт. */
   status: string | null;
   endedAtMs: number;
+  /** Счёт гостей из итога разворота к людям (ядро 0.7.183); нет — null. */
+  group?: MindGroup | null;
 }
 
 const DASH_BLOCK: MindBlockView = { text: MIND_DASH, note: "", tone: "dim" };
@@ -686,7 +805,8 @@ export class MindFeed {
       this.runs.set(key, run);
       return;
     }
-    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs, label);
+    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs, label, parseGroup(event.data.group));
+    this.noteChainGroup(event);
   }
 
   private finishRun(
@@ -694,14 +814,30 @@ export class MindFeed {
     who: { tool: string; turn: string; agent: string },
     status: string,
     nowMs: number,
-    label = ""
+    label = "",
+    group: MindGroup | null = null
   ): void {
     const run = this.runs.get(key);
     const started = run !== undefined && run.status === null && run.started;
     const cls = run?.cls ?? "";
     const named = run?.label || label;
-    this.runs.set(key, { ...who, cls, label: named, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
+    const counted = group ?? run?.group ?? null;
+    this.runs.set(key, { ...who, cls, label: named, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs, group: counted });
     if (named && status === "ok") this.personDone = { label: named, atMs: nowMs };
+  }
+
+  /**
+   * Итог тула со счётом гостей в ходе вереницы — это итог её идущего шага (разворот к людям — шаг экскурсии): счёт
+   * встаёт к шагу в «ЗАДАЧАХ» («✓ поворот к людям — 1 из 2»). Итог тула приходит раньше итога шага.
+   */
+  private noteChainGroup(event: MindEvent): void {
+    const group = parseGroup(event.data.group);
+    const chain = this.chains.get(event.turn);
+    if (group === null || chain === undefined || chain.ended) return;
+    const index = chain.results.findIndex((result) => result === null);
+    if (index < 0) return;
+    padChain(chain, index + 1);
+    chain.groups[index] = group;
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
@@ -720,6 +856,7 @@ export class MindFeed {
         steps,
         tools: steps.map(() => null),
         results: steps.map(() => null),
+        groups: steps.map(() => null),
         ended: false,
         stopped: false,
         timedOut: false,
@@ -757,12 +894,14 @@ export class MindFeed {
       chain.timedOut = data.timed_out === true;
       chain.handed = data.handed === true;
       chain.asking = null;
-      // Итоги ядра — по шагам, что ехали: остановки, куда робот не поехал из-за цели (`goal_met`, дорога обратно
-      // `goal_more`), в них не стоят — итог ложится на следующий шаг после такой остановки.
+      // Ядро 0.7.163–0.7.176 клало в итоги только шаги, что ехали: остановки, куда робот не поехал из-за цели
+      // (`goal_met`, дорога обратно `goal_more`), в них не стоят — итог ложится на следующий шаг после такой остановки.
+      // С 0.7.177 (rob_box_dialog_core#215) итоги — по порядку плана, `goal_met` на своих местах: такие — по номерам.
       const statuses = Array.isArray(data.statuses) ? data.statuses : [];
+      const inPlace = statuses.length >= chain.steps.length || statuses.some((s) => isText(s) && GOAL_STEP_STATUSES.has(s));
       let index = 0;
       for (const status of statuses) {
-        while (GOAL_STEP_STATUSES.has(chain.results[index] ?? "")) index += 1;
+        while (!inPlace && GOAL_STEP_STATUSES.has(chain.results[index] ?? "")) index += 1;
         if (isText(status)) {
           padChain(chain, index + 1);
           chain.results[index] = status;
@@ -891,7 +1030,7 @@ export class MindFeed {
     // Время — внизу блока; как пришла фраза (голосом, ответ на остановке) — в «КОМУ».
     const note = formatRobotClock(heard.t);
     const source = heard.data.source;
-    const said = source === STOP_SOURCE ? stopNoteText(heard.text) : source === GOAL_SOURCE ? goalMoreText(heard.text) : heard.text;
+    const said = codeNoteText(source, heard.text);
     return { text: (said || MIND_DASH) + background, note, tone: heard.kind === "heard" ? "dim" : "normal" };
   }
 
@@ -949,9 +1088,11 @@ export class MindFeed {
     const heads = goal !== null ? [head, goal] : [head];
     const current = chain.ended || asking ? -1 : chain.results.findIndex((result) => result === null);
     const lines = chain.steps.map((label, index) => {
-      const name = label || `шаг ${index + 1}`;
+      // Подпись шага без точки у ядра — имя тула: словом.
+      const name = label ? toolWord(label) : `шаг ${index + 1}`;
       const result = chain.results[index];
-      if (result === "done") return `✓ ${name}`;
+      const group = chain.groups[index];
+      if (result === "done") return group ? `✓ ${name} — ${groupCountText(group)}` : `✓ ${name}`;
       if (result === "pending") return `… ${name}`;
       if (result === UNKNOWN_RESULT) return `? ${name}`;
       if (result !== null && GOAL_STEP_STATUSES.has(result)) return `– ${name} — ${STEP_WORDS[result]}`;
@@ -991,7 +1132,8 @@ export class MindFeed {
       const run = this.stepRun(chain);
       if (run?.status === null) stepRuns.add(run);
       const place = run?.label ? null : chain.steps[index] || null;
-      const label = run?.label ? named(run) : place ?? `шаг ${index + 1}`;
+      // `place` — подпись как у ядра (по ней шаг сверяется с целью Nav2), на экране — словом, если это имя тула.
+      const label = run?.label ? named(run) : place !== null ? toolWord(place) : `шаг ${index + 1}`;
       const since = Number.isFinite(chain.stepSinceMs) ? ` · ${formatSeconds(nowMs - chain.stepSinceMs)}` : "";
       const position = `шаг ${index + 1} из ${chain.steps.length}`;
       const drive = run !== null && run.status === null && run.tool === WAYPOINT_TOOL;
@@ -1079,9 +1221,11 @@ export class MindFeed {
   }
 }
 
-/** Тул строкой «ИСПОЛНЯЕТСЯ», идущий и законченный: у тула встречи — с именем человека («find_person: Пётр Сергеевич»). */
-function named(item: { tool: string; label: string }): string {
-  return item.label ? `${item.tool}: ${item.label}` : item.tool;
+/** Тул строкой «ИСПОЛНЯЕТСЯ», идущий и законченный: словом, у тула встречи — с именем («поиск: Пётр Сергеевич»). */
+function named(item: { tool: string; label: string; group?: MindGroup | null }): string {
+  if (item.group) return `${toolWord(item.tool)}: ${groupCountText(item.group)}`;
+  if (!item.label) return toolWord(item.tool);
+  return `${PERSON_TOOL_WORDS[item.tool] ?? toolWord(item.tool)}: ${item.label}`;
 }
 
 /** Дотянуть подписи, тулы и итоги вереницы до `length` шагов (шаг или итог пришёл раньше плана). */
@@ -1089,6 +1233,7 @@ function padChain(chain: ChainState, length: number): void {
   while (chain.steps.length < length) chain.steps.push("");
   while (chain.tools.length < chain.steps.length) chain.tools.push(null);
   while (chain.results.length < chain.steps.length) chain.results.push(null);
+  while (chain.groups.length < chain.steps.length) chain.groups.push(null);
 }
 
 function sameRoute(chain: ChainState, route: MindTasksRoute): boolean {
@@ -1134,16 +1279,25 @@ function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: 
     steps,
     tools,
     results,
+    groups: steps.map((_, index) => same?.groups[index] ?? null),
     ended: false,
     stopped: false,
     timedOut: false,
-    // Цели на доске нет: она — из событий той же вереницы.
-    goal: same?.goal ?? null,
+    goal: boardGoal(same?.goal ?? null, route.goal ?? null),
     handed: false,
     asking: same?.asking ?? null,
     startedAtMs: same?.startedAtMs ?? atMs - route.ageS * 1000,
     lastAtMs: same?.lastAtMs ?? atMs
   };
+}
+
+/**
+ * Цель маршрута доски: из событий той же вереницы, если их счёт сказан, иначе — доски (шлем вошёл посреди маршрута:
+ * план и счёт выпали из последних событий; у плана хода «куда ещё» счёта нет, а доска его уже продолжила).
+ */
+function boardGoal(fromEvents: MindGoal | null, fromBoard: MindGoal | null): MindGoal | null {
+  if (fromEvents !== null && (fromEvents.done !== null || fromBoard === null)) return fromEvents;
+  return fromBoard ?? fromEvents;
 }
 
 function blockOfKind(kind: MindKind): MindBlockId {
@@ -1192,8 +1346,19 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
     return { text: ["✗ НАРУШЕНИЕ", reason, provider].filter(Boolean).join("\n"), note, tone: "bad" };
   }
   const tools = Array.isArray(command.data.tools) ? command.data.tools.filter((t) => typeof t === "string") : [];
-  const lines = ["✓ ПРИНЯТО", tools.length > 0 ? tools.join(", ") : "", provider];
+  const lines = ["✓ ПРИНЯТО", toolsSummary(tools), provider];
   return { text: lines.filter(Boolean).join("\n"), note, tone: "ok" };
+}
+
+/**
+ * Тулы решения строкой: повтор одного тула — счётчиком, по порядку первых появлений: «navigate_to_waypoint ×4, say».
+ * Маршрут из четырёх поездок занимал весь блок «РЕШИЛ» одним и тем же именем и обрывался «…» (отрисовка шлема
+ * 19.12.2026), а «модель: …» под ним не помещалась. Счётчик — через неразрывный пробел: перенос его не отрывает.
+ */
+export function toolsSummary(tools: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(toolWord(tool), (counts.get(toolWord(tool)) ?? 0) + 1);
+  return [...counts].map(([tool, count]) => (count > 1 ? `${tool}${NBSP}×${count}` : tool)).join(", ");
 }
 
 function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalDone: number): MindBlockView {
@@ -1210,7 +1375,10 @@ function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalD
   const started = turn.actions.filter((action) => action.data.status === "start").length;
   const runs = started || turn.actions.length;
   const count = runs > 1 ? `действий в ходе: ${runs}` : "";
-  const text = [tool, [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), count].filter(Boolean);
+  // Разворот к людям (ядро 0.7.183) — сколько гостей в группе: «дошли ли все» на экскурсии.
+  const group = parseGroup(last.data.group);
+  const guests = group === null ? "" : group.expected !== null ? `гостей: ${group.seen} из ${group.expected}` : `людей рядом: ${group.seen}`;
+  const text = [toolWord(tool), [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), guests, count].filter(Boolean);
   const tone: MindTone = status === "ok" ? "ok" : status === "error" || status === "rejected" ? "bad" : "normal";
   return { text: text.join("\n"), note: formatDelay(previousT(turn, last), last.t), tone };
 }
@@ -1230,7 +1398,7 @@ function chainDoingBlock(chain: ChainState, goalDone: number): MindBlockView {
     if (chain.handed) return { text: `${head}\n${count}\nпередан новому маршруту`, note: "", tone: "normal" };
     if (chain.ended) return { text: `${head}\n${count}`, note: "", tone: goalDone >= goal.target ? "ok" : "bad" };
     const current = chain.results.findIndex((result) => result === null);
-    const label = current >= 0 ? chain.steps[current] || `шаг ${current + 1}` : "";
+    const label = current >= 0 ? toolWord(chain.steps[current] || `шаг ${current + 1}`) : "";
     return { text: label ? `${head}\n${count}\n▶ ${label}` : `${head}\n${count}`, note: "", tone: "normal" };
   }
   if (chain.ended) {
@@ -1238,7 +1406,7 @@ function chainDoingBlock(chain: ChainState, goalDone: number): MindBlockView {
     return { text: `${head}\nсделано ${done} из ${total}`, note: "", tone: done === total ? "ok" : "bad" };
   }
   const current = chain.results.findIndex((result) => result === null);
-  const label = current >= 0 ? chain.steps[current] || `шаг ${current + 1}` : "";
+  const label = current >= 0 ? toolWord(chain.steps[current] || `шаг ${current + 1}`) : "";
   return { text: label ? `${head}\n▶ ${label}` : head, note: "", tone: "normal" };
 }
 
@@ -1305,6 +1473,28 @@ export function goalMoreText(text: string): string {
   const count = what ? `${what} ${done} из ${target}` : `${verb} ${target}, сделано ${done}`;
   const head = `куда ещё: ${count}${item ? ` (${item})` : ""}`;
   return places ? `${head}\nуже был: ${places}` : head;
+}
+
+/**
+ * Реплика хода для «УСЛЫШАЛ»: у ходов, чья реплика — пометка ядра себе (по приезде, «куда ещё», продолжение просьбы
+ * и задания оператора), — без скобок и наставлений модели; у остальных — как есть.
+ */
+export function codeNoteText(source: unknown, text: string): string {
+  if (source === STOP_SOURCE) return stopNoteText(text);
+  if (source === GOAL_SOURCE) return goalMoreText(text);
+  if (source === REQUEST_SOURCE) {
+    const match = REQUEST_NOTE_RE.exec(text);
+    if (match === null) return text;
+    const [, summary, request, closed] = match;
+    return `маршрут кончился: ${summary.trim()}\nпросьба: «${request.trim().replace(/…$/, "")}${closed ? "»" : "…»"}`;
+  }
+  if (source === TASK_SOURCE) {
+    const match = TASK_NOTE_RE.exec(text);
+    if (match === null) return text;
+    const [, round, limit, summary] = match;
+    return `задание: продолжение ${round} из ${limit}\nитог прошлой части: ${summary.trim()}`;
+  }
+  return text;
 }
 
 /**

@@ -8,7 +8,9 @@
      "acting": [{"tool": "navigate_to_waypoint", "cls": "action.motion", "since": 1797364690.0}]}
 
 ``route`` — вереница (``null`` — её нет): тип, подписи шагов (имена точек или тулов), итоги законченных шагов по
-порядку и с какого момента она идёт. ``acting`` — действия, обещанные и ещё без итога; у тула встречи с человеком
+порядку и с какого момента она идёт; у маршрута с целью (#6270, ядро 0.7.163: «продай пять газет») — ``goal``
+``{kind, target, item, done}``, проверенная как в ленте (``mind_feed._goal``): негодная просто не идёт.
+``acting`` — действия, обещанные и ещё без итога; у тула встречи с человеком
 (``mind_feed.PERSON_TOOLS``) — ещё ``label``, имя человека (у прочих тулов подпись не идёт). Лента ``/dialog/mind``
 (core/mind_feed.py) показывает то же событиями, но клиент, вошедший посреди маршрута (план уже выпал из последних
 событий), или консоль после перезапуска начала маршрута не застанут; доска защёлкнута и даёт «сейчас» сразу.
@@ -26,7 +28,7 @@ import json
 import time
 from typing import Any, Callable, Optional
 
-from .mind_feed import MAX_STEPS, PERSON_TOOLS, SUPPORTED_VERSION, _code, _label, _name, _robot_time
+from .mind_feed import MAX_STEPS, PERSON_TOOLS, SUPPORTED_VERSION, _code, _goal, _label, _name, _robot_time
 
 TOPIC = "/dialog/tasks"
 # Больше действий ядро на доску не кладёт (task_board.ACTING_MAX).
@@ -61,6 +63,9 @@ def _route(raw: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         "statuses": _codes_kept(raw.get("statuses")),
         "since": since,
     }
+    goal = _goal(raw.get("goal"))
+    if goal is not None:
+        route["goal"] = goal
     return route, None
 
 
@@ -125,19 +130,20 @@ def tasks_event(board: dict[str, Any], received_at: float, now: float) -> dict[s
         return round(max(robot_now - since, 0.0), 1)
 
     route = board["route"]
+    route_out = None
+    if route is not None:
+        route_out = {
+            "task": route["task"],
+            "steps": list(route["steps"]),
+            "statuses": list(route["statuses"]),
+            "age_s": age(route["since"]),
+        }
+        if "goal" in route:
+            route_out["goal"] = dict(route["goal"])
     return {
         "type": "mind_tasks",
         "agent": board["agent"],
-        "route": (
-            None
-            if route is None
-            else {
-                "task": route["task"],
-                "steps": list(route["steps"]),
-                "statuses": list(route["statuses"]),
-                "age_s": age(route["since"]),
-            }
-        ),
+        "route": route_out,
         "acting": [_acting_out(item, age(item["since"])) for item in board["acting"]],
         "ts_ms": int(now * 1000),
     }

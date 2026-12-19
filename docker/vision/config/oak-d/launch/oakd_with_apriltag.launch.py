@@ -13,7 +13,7 @@ def generate_launch_description():
         # Topics are still under /camera/ prefix (e.g. /camera/rgb/image_raw).
         Node(
             package='depthai_ros_driver',
-            executable='camera_node',
+            executable='driver',  # depthai_ros_driver 3.x (v3): компонент Driver, не camera_node v2
             name='camera',
             namespace='camera',
             output='screen',
