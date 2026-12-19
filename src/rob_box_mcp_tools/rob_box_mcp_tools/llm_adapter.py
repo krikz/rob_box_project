@@ -205,7 +205,7 @@ class LLMToolCallAdapter:
             request_id = result.get("request_id", "")
 
             if not request_id:
-                self.node.get_logger().warn("⚠️ Получен результат без request_id")
+                self.node.get_logger().warning("⚠️ Получен результат без request_id")
                 return
 
             # /mcp/result слышат все адаптеры ноды и другие ноды (#4081): в ответе нет отправителя, хозяин запроса -

@@ -206,7 +206,7 @@ def test_avatar_tts_request_topic_no_longer_takes_headset_speech():
     node._on_avatar_tts_request(_msg({"request_id": "req-old-h", "text": "Готово", "sink": "headset"}))
     node._submit_synthesis.assert_not_called()
     assert _error_payloads(node)[0]["error"] == "invalid_sink"
-    assert not any("DEPRECATED" in str(c.args[0]) for c in node.get_logger().warn.call_args_list)
+    assert not any("DEPRECATED" in str(c.args[0]) for c in node.get_logger().warning.call_args_list)
 
 
 def test_avatar_tts_request_headset_sink_submits_synthesis():

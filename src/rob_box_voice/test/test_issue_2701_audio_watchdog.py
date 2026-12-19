@@ -86,7 +86,6 @@ def _ensure_rclpy_mock(monkeypatch):
             return MagicMock(
                 info=_node_no_op,
                 warning=_node_no_op,
-                warn=_node_no_op,
                 error=_node_no_op,
                 debug=_node_no_op,
             )
@@ -212,7 +211,6 @@ def _make_audio_node_stub(**param_overrides):
     node.get_logger = lambda: MagicMock(
         info=lambda *a, **kw: None,
         warning=lambda *a, **kw: None,
-        warn=lambda *a, **kw: None,
         error=lambda *a, **kw: None,
         debug=lambda *a, **kw: None,
     )
@@ -406,7 +404,6 @@ class TestAudioCallbackWatchdog:
         audio_node.get_logger = lambda: MagicMock(
             info=lambda *a, **kw: None,
             warning=lambda msg, *a, **kw: warnings.append(msg),
-            warn=lambda *a, **kw: None,
             error=lambda *a, **kw: None,
             debug=lambda *a, **kw: None,
         )
