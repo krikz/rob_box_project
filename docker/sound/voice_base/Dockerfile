@@ -258,4 +258,7 @@ ENV TTS_CACHE_DIR=/config/voice_assistant/tts_cache
 
 WORKDIR /ws
 
+# ARG из шапки файла внутри стадии не виден, пока его не объявить заново: без этой строки в файл годами
+# писалось «Voice Base Image » без версии (так и в боевом образе Humble).
+ARG BUILD_VERSION
 RUN echo "Voice Base Image ${BUILD_VERSION}" > /voice_base_version.txt
