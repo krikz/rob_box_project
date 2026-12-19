@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
+from nav2_bt_plugins import loaded_bt_plugins
 from test_recovery_order import FAILURE, LADDER, SUCCESS, Robot
 
 REPO = Path(__file__).resolve().parents[3]
@@ -32,7 +33,7 @@ PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
 
 #: Узлы BehaviorTree.CPP 3.8.7 — их фабрика знает без плагинов.
 BUILTIN = {"root", "BehaviorTree", "Sequence", "Fallback", "ReactiveSequence", "ReactiveFallback", "SetBlackboard"}
-#: Какая библиотека из ``plugin_lib_names`` регистрирует узел дерева.
+#: Какая библиотека регистрирует узел дерева (Nav2 1.5 грузит свои сам, свои — из ``plugin_lib_names``, #6302).
 PLUGIN_OF = {
     "RecoveryNode": "nav2_recovery_node_bt_node",
     "PipelineSequence": "nav2_pipeline_sequence_bt_node",
@@ -93,10 +94,10 @@ def _plan(tree: Path) -> ET.Element:
 def test_params_load_this_tree_with_every_plugin_it_uses():
     bt = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))["bt_navigator"]["ros__parameters"]
     assert bt["default_nav_through_poses_bt_xml"] == "/config/nav2/behavior_trees/" + THROUGH_TREE.name
-    libraries = set(bt["plugin_lib_names"])
+    libraries = loaded_bt_plugins(bt)
     for tag in {element.tag for element in _root(THROUGH_TREE).iter()} - BUILTIN:
         assert tag in PLUGIN_OF, f"узел {tag}: неизвестно, какой плагин его регистрирует"
-        assert PLUGIN_OF[tag] in libraries, f"узел {tag}: {PLUGIN_OF[tag]} нет в plugin_lib_names"
+        assert PLUGIN_OF[tag] in libraries, f"узел {tag}: {PLUGIN_OF[tag]} bt_navigator не загрузит"
 
 
 def test_recovery_ladder_is_the_same_as_in_navigate_to_pose():

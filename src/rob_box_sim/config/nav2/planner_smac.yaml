@@ -3,7 +3,7 @@
 planner_server:
   ros__parameters:
     GridBased:
-      plugin: "nav2_smac_planner/SmacPlanner2D"
+      plugin: "nav2_smac_planner::SmacPlanner2D"
       tolerance: 0.25
       downsample_costmap: false
       downsampling_factor: 1

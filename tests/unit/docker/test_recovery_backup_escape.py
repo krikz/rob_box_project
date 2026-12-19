@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
+from nav2_bt_plugins import loaded_bt_plugins
 
 REPO = Path(__file__).resolve().parents[3]
 TREE = (
@@ -122,15 +123,16 @@ def test_backup_plugin_is_loaded_and_checks_collision():
     """
     doc = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
     bt = doc["bt_navigator"]["ros__parameters"]
-    assert "nav2_back_up_action_bt_node" in bt["plugin_lib_names"]
-    assert "nav2_drive_on_heading_bt_node" in bt["plugin_lib_names"]
-    assert "nav2_wait_action_bt_node" in bt["plugin_lib_names"]
+    loaded = loaded_bt_plugins(bt)
+    assert "nav2_back_up_action_bt_node" in loaded
+    assert "nav2_drive_on_heading_bt_node" in loaded
+    assert "nav2_wait_action_bt_node" in loaded
 
     behavior = doc["behavior_server"]["ros__parameters"]
     assert "backup" in behavior["behavior_plugins"]
-    assert behavior["backup"]["plugin"] == "nav2_behaviors/BackUp"
+    assert behavior["backup"]["plugin"] == "nav2_behaviors::BackUp"  # Nav2 1.5: «::» (#6302)
     assert "drive_on_heading" in behavior["behavior_plugins"]
-    assert behavior["drive_on_heading"]["plugin"] == "nav2_behaviors/DriveOnHeading"
+    assert behavior["drive_on_heading"]["plugin"] == "nav2_behaviors::DriveOnHeading"
     assert behavior["simulate_ahead_time"] == 2.0
     assert "simulate_ahead_time" not in behavior["backup"]
     # Spin/BackUp ищут позу в той же costmap, что и проверка столкновения.

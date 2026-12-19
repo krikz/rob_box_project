@@ -104,7 +104,7 @@ def test_gridbased_requires_the_requested_endpoint():
 def test_allow_unknown_stays_true_and_costmap_still_tracks_unknown():
     doc = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
     grid = doc["planner_server"]["ros__parameters"]["GridBased"]
-    assert grid["plugin"] == "nav2_navfn_planner/NavfnPlanner"
+    assert grid["plugin"] == "nav2_navfn_planner::NavfnPlanner"  # Nav2 1.5: «::» (#6302)
     assert grid["allow_unknown"] is True
     global_cm = doc["global_costmap"]["global_costmap"]["ros__parameters"]
     assert global_cm["track_unknown_space"] is True

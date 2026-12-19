@@ -9,7 +9,7 @@
   завершается, её снимает тул (человек пропал, «стой», срок) или отказ планировщика/контроллера (тогда ABORTED).
   Восстановлений нет нарочно: за человеком не крутятся на месте и не отъезжают - потеряли, встали, сказали.
 -->
-<root main_tree_to_execute="MainTree">
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <PipelineSequence name="FollowWithReplanning">
       <!-- Путь к свежей цели не построился (цель у человека попала в раздутое им препятствие, стенд 16.12.2026:

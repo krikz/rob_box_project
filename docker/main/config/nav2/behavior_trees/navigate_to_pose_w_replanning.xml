@@ -2,7 +2,7 @@
   Behavior Tree для навигации к точке с переplanированием
   Navigate to Pose with Replanning and Recovery
 -->
-<root main_tree_to_execute="MainTree">
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <!-- Внешние восстановления — лестница из трёх RecoveryNode (#5570). На каждой цели порядок
          один и тот же: отъезд, Spin, отъезд, Wait, отъезд, Spin, отъезд; восьмой срыв навигации —
@@ -65,7 +65,8 @@
                     <Inverter>
                       <GlobalUpdatedGoal/>
                     </Inverter>
-                    <IsPathValid path="{path}"/>
+                    <!-- Nav2 1.5 (#6302): IsPathValid стал ValidatePath (тот же сервис is_path_valid планировщика). -->
+                    <ValidatePath path="{path}"/>
                   </ReactiveSequence>
                   <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
                 </Fallback>
