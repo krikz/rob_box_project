@@ -80,6 +80,12 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True, help="куда записать post.json")
     args = ap.parse_args(argv)
     board = json.loads(args.board.read_text(encoding="utf-8"))
+    review = board.get("copy_review") or {}
+    if review.get("state") == "needs_edit":
+        print("[studio-digest] текст требует редактуры — черновик с кнопкой не отправляю:")
+        for item in review.get("problems", []):
+            print(f"  - {item}")
+        return 1
     post = build_post(board, args.video.resolve())
     found = problems(post)
     if found:

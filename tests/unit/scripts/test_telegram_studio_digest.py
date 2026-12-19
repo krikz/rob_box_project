@@ -67,6 +67,17 @@ def test_main_writes_post_for_good_draft(tmp_path, video):
     assert json.loads(out.read_text(encoding="utf-8"))["id"] == "d2026w51"
 
 
+def test_reader_review_holds_draft_even_when_caption_passes_publisher(tmp_path, video, capsys):
+    draft = dict(board(), copy_review={"state": "needs_edit", "problems": ["сцена 1: служебный жаргон"]})
+    assert digest_post.problems(digest_post.build_post(draft, video)) == []
+    source = tmp_path / "board.json"
+    source.write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "post.json"
+    assert digest_post.main([str(source), str(video), "--out", str(out)]) == 1
+    assert not out.exists()
+    assert "требует редактуры" in capsys.readouterr().out
+
+
 def test_board_id_must_name_the_week_or_the_story_day(video):
     with pytest.raises(ValueError):
         digest_post.build_post(board(board_id="robbox-story-1"), video)
