@@ -157,3 +157,27 @@ def test_command_tools_and_chain_events_keep_lists_of_short_names():
     assert got[1]["data"] == {"phase": "plan", "task": "route", "steps": ["столовая", "аудитория 101", "холл"]}
     assert got[2]["data"]["n"] == 1 and got[2]["data"]["status"] == "done", "статус шага - как у ядра"
     assert got[3]["data"]["stopped"] is False and got[3]["text"] == "Готово. Доехал: холл."
+
+
+def test_route_goal_and_handover_reach_the_topic_as_an_object():
+    """Цель маршрута (#6270, ядро 0.7.163-0.7.165): ``goal`` в плане, счёте (фаза ``goal``) и итоге, ``handed`` у
+    вереницы, что отдала цель ходу «куда ещё». Раньше белый список ``chain`` их не знал - мостик не видел ни цели, ни
+    счёта; а объект через ``_short`` ушёл бы строкой ``"{'kind': ...}"``."""
+    mind, sent = feed()
+    goal = {"kind": "sell", "target": 3, "item": "газета"}
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality", text="Пошёл продавать газеты.",
+               data={"phase": "plan", "task": "route", "steps": ["столовая", "холл"], "goal": goal})
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality",
+               data={"phase": "goal", "goal": {**goal, "done": 1}})
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality",
+               data={"phase": "step", "n": 2, "tool": "navigate_to_waypoint", "place": "холл", "status": "goal_more"})
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality",
+               data={"phase": "end", "statuses": ["done"], "stopped": False, "timed_out": False, "handed": True,
+                     "goal": {**goal, "done": 1, "item": "г" * 100, "secret": {"deep": [1, 2]}}})
+    plan, count, back, end = (json.loads(message)["data"] for message in sent)
+    assert plan["goal"] == goal
+    assert count == {"phase": "goal", "goal": {**goal, "done": 1}}
+    assert back["status"] == "goal_more"
+    assert end["handed"] is True and end["goal"]["done"] == 1
+    assert end["goal"]["item"] == "г" * mind_feed.ITEM_MAX, "строка поля объекта - короткая"
+    assert end["goal"]["secret"] == str({"deep": [1, 2]})[:mind_feed.ITEM_MAX], "вложенное - строкой, не деревом"

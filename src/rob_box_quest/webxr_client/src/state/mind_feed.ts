@@ -7,6 +7,12 @@
 // «ЗАДАЧИ» — вереница ядра (0.7.77, событие `chain`): план и шаги (имена точек), какой шаг идёт, итог. Вереница
 // живёт дольше своего хода (робот едет, а люди говорят), поэтому она хранится отдельно от схемы хода.
 //
+// Цель маршрута (ядро 0.7.163–0.7.165, #6270: «продай пять газет») — строка «ЦЕЛЬ · продано 2 из 5 (газета)» под
+// заголовком вереницы: план несёт цель, событие `goal` — новый счёт, итог — счёт в конце. Остановка, куда робот не
+// поехал, потому что цель уже выполнена (`goal_met`), и дорога обратно, отданная новой веренице (`goal_more`), — не
+// провалы. Места плана кончились, а цель нет — ход «куда ещё» (`user` с `source: goal`): его реплика — пометка ядра
+// себе, на экране — «куда ещё: …» без скобок; новая вереница продолжает ту же цель со счётом прежней.
+//
 // Доска задач (`mind_tasks`, ядро 0.7.82: /dialog/tasks, core/mind_tasks.py) — «сейчас» по словам самого робота:
 // маршрут личности и её действия в работе. Она поправляет собранное из событий: шлем, вошедший посреди маршрута
 // (план уже выпал из последних событий), видит маршрут; вереница или тул, чей итог потерялся, не висят «идущими».
@@ -75,6 +81,17 @@ export interface MindTasks {
   route: MindTasksRoute | null;
   /** `label` — только у тула встречи с человеком (`PERSON_TOOLS`): имя, к кому он. */
   acting: { tool: string; cls: string; ageS: number; label?: string }[];
+}
+
+/** Цель маршрута у вереницы (ядро 0.7.163, #6270): что (`sell` | `give` | `ask`), сколько и сколько уже сделано. */
+export interface MindGoal {
+  /** Вид цели кодом ядра; незнакомый показывается кодом. */
+  kind: string;
+  target: number;
+  /** Предмет («газета»); нет — пусто. */
+  item: string;
+  /** Счёт по словам ядра; null — счёта событие не несло (план, в том числе план хода «куда ещё»). */
+  done: number | null;
 }
 
 export const MIND_BLOCKS = ["heard", "addressee", "decided", "doing", "says"] as const;
@@ -149,6 +166,8 @@ const SOURCE_WORDS: Record<string, string> = {
   stop: "по приезде",
   stop_reply: "ответ на остановке",
   greeting_reply: "ответ на приветствие",
+  // Ход «куда ещё» (ядро 0.7.165: `GOAL_SOURCE`): места плана кончились, а цель маршрута не выполнена.
+  goal: "по цели маршрута",
   text: "текстом",
   telegram: "из Telegram"
 };
@@ -180,6 +199,21 @@ const STOP_SOURCE = "stop";
  * текст до 300 знаков: длинное поручение приходит без закрывающей скобки.
  */
 const STOP_NOTE_RE = /^\[приехал: (.+?)(?:\. Поручение себе по приезде: ([\s\S]*?))?(\]?)$/;
+/** Источник хода «куда ещё» (ядро: `GOAL_SOURCE`): его реплика — пометка ядра себе, а не слова человека. */
+const GOAL_SOURCE = "goal";
+/**
+ * Пометка хода «куда ещё» (ядро: `GOAL_MORE_NOTE`) — «[цель маршрута не выполнена: {глагол} {сколько} ({что}), сделано
+ * {N}. Уже был: {места}. Ещё не был: {места}. Поезжай …]». Дальше — наставления модели: на экран не идут.
+ */
+const GOAL_MORE_RE = /^\[цель маршрута не выполнена: (\S+) (\d+)(?: \((.+?)\))?, сделано (\d+)\.(?: Уже был: (.+?)\.(?= Ещё не был:| Поезжай|$))?/;
+/** Глагол цели в пометке ядра (`GOAL_VERBS`) → слово счёта на экране. */
+const GOAL_VERB_DONE: Record<string, string> = { продать: "продано", раздать: "раздано", опросить: "опрошено" };
+/** Вид цели (`goal.kind`) → слово счёта: «продано 2 из 5». */
+const GOAL_DONE_WORDS: Record<string, string> = { sell: "продано", give: "раздано", ask: "опрошено" };
+/** Шаг, что не ехал из-за цели (ядро: `GOAL_MET_STEP`, `GOAL_MORE_STEP`): не провал — в итогах ядра его нет. */
+const GOAL_STEP_STATUSES: ReadonlySet<string> = new Set(["goal_met", "goal_more"]);
+/** Сколько последних ходов «куда ещё» помнить: их вереницы продолжают счёт цели прежней. */
+const GOAL_TURNS_KEPT = 8;
 const ACTION_WORDS: Record<string, string> = {
   start: "выполняет…",
   ok: "готово",
@@ -194,7 +228,11 @@ const STEP_WORDS: Record<string, string> = {
   rejected: "отказ",
   timeout: "не успел",
   cancelled: "отменён",
-  skipped: "не начинался"
+  skipped: "не начинался",
+  // Цель маршрута (#6270): остановку робот не поехал — цель уже выполнена (ядро 0.7.163); дорогу обратно отдал новой
+  // веренице хода «куда ещё» — та продолжает цель и вернётся сама (ядро 0.7.165).
+  goal_met: "цель уже выполнена",
+  goal_more: "перенесён в новый маршрут"
 };
 
 export const MIND_NO_CHAIN = "вереницы нет — команды по одной";
@@ -282,6 +320,29 @@ function personLabel(tool: string, label: unknown): string {
   return PERSON_TOOLS.has(tool) && isText(label) ? label : "";
 }
 
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/** Поле `goal` события вереницы → цель; без вида или числа цели (больше нуля) — null. Негодный счёт — «не сказан». */
+export function parseGoal(raw: unknown): MindGoal | null {
+  if (!isRecord(raw) || !isText(raw.kind) || !isCount(raw.target) || raw.target < 1) return null;
+  return {
+    kind: raw.kind,
+    target: raw.target,
+    item: isText(raw.item) ? raw.item : "",
+    done: isCount(raw.done) ? raw.done : null
+  };
+}
+
+/** Одна ли это цель: вид, число и предмет (счёт не в счёт). */
+const sameGoal = (a: MindGoal, b: MindGoal): boolean => a.kind === b.kind && a.target === b.target && a.item === b.item;
+
+/** Счёт цели словами: «продано 2 из 5 (газета)»; незнакомый вид — «collect: 2 из 5». */
+export function goalCountText(goal: MindGoal, done: number): string {
+  const what = GOAL_DONE_WORDS[goal.kind];
+  const count = what ? `${what} ${done} из ${goal.target}` : `${goal.kind}: ${done} из ${goal.target}`;
+  return goal.item ? `${count} (${goal.item})` : count;
+}
+
 const word = (table: Record<string, string>, code: unknown): string =>
   typeof code === "string" && code ? table[code] ?? code : "";
 
@@ -355,6 +416,12 @@ interface ChainState {
   ended: boolean;
   stopped: boolean;
   timedOut: boolean;
+  /** Цель маршрута (план, событие `goal`, итог); нет цели — null. */
+  goal: MindGoal | null;
+  /** Вереница отдала цель новой — веренице хода «куда ещё» (`end` с `handed`): итог скажет та. */
+  handed: boolean;
+  /** Идёт ход «куда ещё» этой цели: его ход и когда начался (часы шлема); нет — null. */
+  asking: { turn: string; atMs: number } | null;
   startedAtMs: number;
   lastAtMs: number;
 }
@@ -397,6 +464,8 @@ export class MindFeed {
    * законченной вереницы); новая поездка или вереница его снимает.
    */
   private personDone: { label: string; atMs: number } | null = null;
+  /** Последние ходы «куда ещё» (`user` с `source: goal`): их вереницы продолжают цель прежней вместе со счётом. */
+  private readonly goalTurns: string[] = [];
 
   /** Сколько событий принято (для отладки и тестов). */
   get seq(): number {
@@ -412,6 +481,7 @@ export class MindFeed {
     this.runs.clear();
     this.chains.clear();
     this.personDone = null;
+    this.goalTurns.length = 0;
   }
 
   apply(event: MindEvent, nowMs: number): boolean {
@@ -419,6 +489,7 @@ export class MindFeed {
     if (event.seq <= this.lastSeq) this.reset();
     this.lastSeq = event.seq;
     this.trackTool(event, nowMs);
+    this.trackAsking(event, nowMs);
     if (event.kind === "chain") return this.trackChain(event, nowMs);
     if (event.kind === "heard") return this.applyHeard(event, nowMs);
     return this.applyTurnEvent(event, nowMs);
@@ -652,6 +723,9 @@ export class MindFeed {
         ended: false,
         stopped: false,
         timedOut: false,
+        goal: null,
+        handed: false,
+        asking: null,
         startedAtMs: nowMs,
         lastAtMs: nowMs
       };
@@ -659,6 +733,9 @@ export class MindFeed {
       this.trimChains();
     }
     chain.lastAtMs = nowMs;
+    // Цель — в плане, новый счёт — событием `goal`, счёт в конце — в итоге. Событие без счёта прежний счёт не стирает.
+    const goal = parseGoal(data.goal);
+    if (goal !== null) chain.goal = { ...goal, done: goal.done ?? chain.goal?.done ?? null };
     if (phase === "step" && typeof data.n === "number" && data.n >= 1 && data.n <= 64) {
       const index = data.n - 1;
       padChain(chain, index + 1);
@@ -668,6 +745,7 @@ export class MindFeed {
       const status = isText(data.status) ? data.status : "done";
       chain.results[index] = status;
       chain.stepSinceMs = nowMs;
+      chain.asking = null;
       // Итог шага закрывает его тул в «ИСПОЛНЯЕТСЯ»: у поездки другого закрывающего события нет.
       const key = `${event.turn}|${data.tool}`;
       if (isText(data.tool) && status !== "pending" && this.runs.get(key)?.status === null) {
@@ -677,14 +755,76 @@ export class MindFeed {
       chain.ended = true;
       chain.stopped = data.stopped === true;
       chain.timedOut = data.timed_out === true;
+      chain.handed = data.handed === true;
+      chain.asking = null;
+      // Итоги ядра — по шагам, что ехали: остановки, куда робот не поехал из-за цели (`goal_met`, дорога обратно
+      // `goal_more`), в них не стоят — итог ложится на следующий шаг после такой остановки.
       const statuses = Array.isArray(data.statuses) ? data.statuses : [];
-      statuses.forEach((status, index) => {
-        if (!isText(status)) return;
-        padChain(chain!, index + 1);
-        chain!.results[index] = status;
-      });
+      let index = 0;
+      for (const status of statuses) {
+        while (GOAL_STEP_STATUSES.has(chain.results[index] ?? "")) index += 1;
+        if (isText(status)) {
+          padChain(chain, index + 1);
+          chain.results[index] = status;
+        }
+        index += 1;
+      }
     }
     return true;
+  }
+
+  /**
+   * Ход «куда ещё» цели маршрута (ядро 0.7.165): места плана кончились, а цель не выполнена — робот решает, куда ещё
+   * ехать. Его реплика (`user` с `source: goal`) отмечает идущую вереницу с целью; итог этого хода, начало поездки самой
+   * вереницы (дорога обратно — «больше некуда»), её шаг или итог отметку снимают.
+   */
+  private trackAsking(event: MindEvent, nowMs: number): void {
+    if (event.kind === "user" && event.data.source === GOAL_SOURCE && event.turn !== "") {
+      if (!this.goalTurns.includes(event.turn)) this.goalTurns.push(event.turn);
+      if (this.goalTurns.length > GOAL_TURNS_KEPT) this.goalTurns.shift();
+      const asked = [...this.chains.values()]
+        .filter((chain) => !chain.ended && chain.goal !== null && chain.turn !== event.turn)
+        .sort((a, b) => b.startedAtMs - a.startedAtMs)[0];
+      if (asked !== undefined) asked.asking = { turn: event.turn, atMs: nowMs };
+      return;
+    }
+    for (const chain of this.chains.values()) {
+      const asking = chain.asking;
+      if (asking === null) continue;
+      const answered = event.kind === "turn" && event.turn === asking.turn;
+      const drives = event.kind === "action" && event.turn === chain.turn && event.data.status === "start";
+      if (answered || drives) chain.asking = null;
+    }
+  }
+
+  /** Идёт ли у вереницы ход «куда ещё»: отметка есть и не старше срока хода (итог хода мог потеряться). */
+  private askingNow(chain: ChainState, nowMs: number): boolean {
+    return chain.asking !== null && nowMs - chain.asking.atMs < TURN_ACTIVE_MS;
+  }
+
+  /**
+   * Счёт цели вереницы: её собственный. План хода «куда ещё» приходит без счёта, а цель он продолжает со счётом
+   * прежней вереницы (ядро: `goal_run`): тогда — счёт той, что ещё идёт или отдала цель (`handed`), с той же целью и
+   * начатой раньше. Иначе — 0: новая цель.
+   */
+  private goalDone(chain: ChainState): number {
+    const goal = chain.goal;
+    if (goal === null) return 0;
+    if (goal.done !== null) return goal.done;
+    const continues = this.goalTurns.includes(chain.turn);
+    let before: ChainState | null = null;
+    for (const other of this.chains.values()) {
+      if (other.turn === chain.turn || other.goal === null || other.goal.done === null) continue;
+      if (other.agent !== chain.agent || other.startedAtMs > chain.startedAtMs || !sameGoal(other.goal, goal)) continue;
+      if (!other.handed && !(continues && !other.ended)) continue;
+      if (before === null || other.startedAtMs > before.startedAtMs) before = other;
+    }
+    return before?.goal?.done ?? 0;
+  }
+
+  /** Строка цели вереницы: «ЦЕЛЬ · продано 2 из 5 (газета)»; цели нет — null. */
+  private goalLine(chain: ChainState): string | null {
+    return chain.goal !== null ? `ЦЕЛЬ · ${goalCountText(chain.goal, this.goalDone(chain))}` : null;
   }
 
   private trimChains(): void {
@@ -722,18 +862,19 @@ export class MindFeed {
   view(nowMs: number): MindView {
     const turn = this.turn;
     const lastAction = turn !== null && turn.actions.length > 0 ? turn.actions[turn.actions.length - 1] : undefined;
+    const turnChain = turn !== null ? this.chains.get(turn.id) : undefined;
     return {
       blocks: {
         heard: this.heardBlock(turn),
         addressee: addresseeBlock(turn),
         decided: decidedBlock(turn),
-        doing: this.late(turn, doingBlock(turn, turn !== null ? this.chains.get(turn.id) : undefined), lastAction),
+        doing: this.late(turn, doingBlock(turn, turnChain, turnChain ? this.goalDone(turnChain) : 0), lastAction),
         says: this.late(turn, saysBlock(turn), turn?.speech ?? undefined)
       },
       current: this.currentBlock(nowMs),
       summary: summaryLine(turn, this.turnActive(nowMs)),
       running: this.runningLines(nowMs),
-      tasks: this.taskLines()
+      tasks: this.taskLines(nowMs)
     };
   }
 
@@ -749,7 +890,8 @@ export class MindFeed {
     if (heard === null) return background ? { text: MIND_DASH + background, note: "", tone: "dim" } : DASH_BLOCK;
     // Время — внизу блока; как пришла фраза (голосом, ответ на остановке) — в «КОМУ».
     const note = formatRobotClock(heard.t);
-    const said = heard.data.source === STOP_SOURCE ? stopNoteText(heard.text) : heard.text;
+    const source = heard.data.source;
+    const said = source === STOP_SOURCE ? stopNoteText(heard.text) : source === GOAL_SOURCE ? goalMoreText(heard.text) : heard.text;
     return { text: (said || MIND_DASH) + background, note, tone: heard.kind === "heard" ? "dim" : "normal" };
   }
 
@@ -778,7 +920,7 @@ export class MindFeed {
     return [chainOfBoard(tasks.agent, route, atMs, same), ...others];
   }
 
-  private taskLines(): string[] {
+  private taskLines(nowMs: number): string[] {
     const ended = [...this.chains.values()].filter((c) => c.ended).sort((a, b) => b.startedAtMs - a.startedAtMs);
     const chain = this.liveChains()[0] ?? ended[0];
     if (chain === undefined) return [MIND_NO_CHAIN];
@@ -786,31 +928,46 @@ export class MindFeed {
     const finished = chain.results.filter((result) => result !== null).length;
     const what = TASK_WORDS[chain.task] ?? "ВЕРЕНИЦА";
     const who = (AGENT_WORDS[chain.agent] ?? chain.agent).toLowerCase();
+    const asking = !chain.ended && this.askingNow(chain, nowMs);
     let head: string;
-    if (!chain.ended) {
+    if (asking) {
+      // Места плана кончились, а цель нет: робот решает, куда ещё, — дорога обратно ещё не начиналась.
+      head = `${what} · ${who} · куда ещё?`;
+    } else if (!chain.ended) {
       head = `${what} · ${who} · шаг ${Math.min(finished + 1, Math.max(total, 1))} из ${total || "?"}`;
+    } else if (chain.goal !== null) {
+      // Итог маршрута с целью — по цели: шаги, куда он не поехал, потому что цель выполнена, — не недоделка.
+      const met = this.goalDone(chain) >= chain.goal.target;
+      const why = chain.stopped ? " · погашен «стоп»" : chain.timedOut ? " · вышел срок" : "";
+      head = chain.handed ? `${what} · передан новому маршруту` : `${what} · итог: цель ${met ? "выполнена" : "не выполнена"}${why}`;
     } else {
       const done = chain.results.filter((result) => result === "done" || result === "pending").length;
       const why = chain.stopped ? " · погашен «стоп»" : chain.timedOut ? " · вышел срок" : "";
       head = `${what} · итог: сделано ${done} из ${total}${why}`;
     }
-    const current = chain.ended ? -1 : chain.results.findIndex((result) => result === null);
+    const goal = this.goalLine(chain);
+    const heads = goal !== null ? [head, goal] : [head];
+    const current = chain.ended || asking ? -1 : chain.results.findIndex((result) => result === null);
     const lines = chain.steps.map((label, index) => {
       const name = label || `шаг ${index + 1}`;
       const result = chain.results[index];
       if (result === "done") return `✓ ${name}`;
       if (result === "pending") return `… ${name}`;
       if (result === UNKNOWN_RESULT) return `? ${name}`;
+      if (result !== null && GOAL_STEP_STATUSES.has(result)) return `– ${name} — ${STEP_WORDS[result]}`;
       if (result !== null) return `✗ ${name} — ${STEP_WORDS[result] ?? result}`;
       if (index === current) return `▶ ${name}`;
       return chain.ended ? `– ${name}` : `· ${name}`;
     });
-    if (lines.length <= TASK_STEP_LINES) return [head, ...lines];
+    // Строка цели занимает место одного шага: список не длиннее, чем без неё.
+    const window = TASK_STEP_LINES - (heads.length - 1);
+    if (lines.length <= window) return [...heads, ...lines];
     // Длинная вереница: окно шагов вокруг текущего (у законченной — первые), остальное — счётчиком.
-    const start = Math.max(0, Math.min((current < 0 ? 0 : current) - 1, lines.length - TASK_STEP_LINES));
-    const shown = lines.slice(start, start + TASK_STEP_LINES);
+    const around = current >= 0 ? current : asking ? chain.results.findIndex((result) => result === null) : 0;
+    const start = Math.max(0, Math.min(around - 1, lines.length - window));
+    const shown = lines.slice(start, start + window);
     const rest = lines.length - start - shown.length;
-    return [head, ...shown.slice(0, rest > 0 ? -1 : undefined), ...(rest > 0 ? [`… ещё шагов: ${rest + 1}`] : [])];
+    return [...heads, ...shown.slice(0, rest > 0 ? -1 : undefined), ...(rest > 0 ? [`… ещё шагов: ${rest + 1}`] : [])];
   }
 
   private runningLines(nowMs: number): string[] {
@@ -825,6 +982,12 @@ export class MindFeed {
     for (const chain of this.liveChains()) {
       const index = chain.results.findIndex((result) => result === null);
       if (index < 0) continue;
+      if (this.askingNow(chain, nowMs) && chain.asking !== null) {
+        // Ход «куда ещё»: робот стоит и решает — шагом это ещё не стало.
+        const line = `▶ решает, куда ещё · ${formatSeconds(nowMs - chain.asking.atMs)}`;
+        steps.push({ line, place: null, position: "", drive: false });
+        continue;
+      }
       const run = this.stepRun(chain);
       if (run?.status === null) stepRuns.add(run);
       const place = run?.label ? null : chain.steps[index] || null;
@@ -974,6 +1137,10 @@ function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: 
     ended: false,
     stopped: false,
     timedOut: false,
+    // Цели на доске нет: она — из событий той же вереницы.
+    goal: same?.goal ?? null,
+    handed: false,
+    asking: same?.asking ?? null,
     startedAtMs: same?.startedAtMs ?? atMs - route.ageS * 1000,
     lastAtMs: same?.lastAtMs ?? atMs
   };
@@ -1029,9 +1196,9 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
   return { text: lines.filter(Boolean).join("\n"), note, tone: "ok" };
 }
 
-function doingBlock(turn: TurnState | null, chain?: ChainState): MindBlockView {
+function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalDone: number): MindBlockView {
   if (turn === null || turn.actions.length === 0) {
-    if (turn !== null && chain !== undefined) return chainDoingBlock(chain);
+    if (turn !== null && chain !== undefined) return chainDoingBlock(chain, goalDone);
     const idle = turn !== null && turn.summary !== null && turn.id !== "";
     return idle ? { text: "без действий", note: "", tone: "dim" } : DASH_BLOCK;
   }
@@ -1052,10 +1219,20 @@ function doingBlock(turn: TurnState | null, chain?: ChainState): MindBlockView {
  * «ДЕЛАЕТ» хода, который запустил вереницу. Тулы шагов идут после хода (ядро шлёт их итоги позже), и в самом ходе
  * действий нет — раньше блок писал «без действий», хотя робот уже ехал (запись шлема 18.12.2026: «съезди в санузел…
  * и доложи Петру Сергеевичу»). Теперь — вереница: сколько шагов и какой идёт; законченная — сколько сделано.
+ * У маршрута с целью — ещё и счёт цели («продано 1 из 3»), итог — по цели.
  */
-function chainDoingBlock(chain: ChainState): MindBlockView {
+function chainDoingBlock(chain: ChainState, goalDone: number): MindBlockView {
   const total = chain.steps.length;
   const head = `${(TASK_WORDS[chain.task] ?? "ВЕРЕНИЦА").toLowerCase()}: ${total} ${plural(total, "шаг", "шага", "шагов")}`;
+  const goal = chain.goal;
+  if (goal !== null) {
+    const count = goalCountText({ ...goal, item: "" }, goalDone);
+    if (chain.handed) return { text: `${head}\n${count}\nпередан новому маршруту`, note: "", tone: "normal" };
+    if (chain.ended) return { text: `${head}\n${count}`, note: "", tone: goalDone >= goal.target ? "ok" : "bad" };
+    const current = chain.results.findIndex((result) => result === null);
+    const label = current >= 0 ? chain.steps[current] || `шаг ${current + 1}` : "";
+    return { text: label ? `${head}\n${count}\n▶ ${label}` : `${head}\n${count}`, note: "", tone: "normal" };
+  }
   if (chain.ended) {
     const done = chain.results.filter((result) => result === "done" || result === "pending").length;
     return { text: `${head}\nсделано ${done} из ${total}`, note: "", tone: done === total ? "ok" : "bad" };
@@ -1114,6 +1291,20 @@ export function stopNoteText(text: string): string {
   const [, place, brief, closed] = match;
   if (brief === undefined) return `приехал: ${place}`;
   return `приехал: ${place}\nпоручение себе: ${brief.trim()}${closed ? "" : "…"}`;
+}
+
+/**
+ * Пометка хода «куда ещё» для «УСЛЫШАЛ» (ядро 0.7.165): без скобок и наставлений модели — счёт цели и где уже был:
+ * «куда ещё: продано 1 из 3 (газета)\nуже был: столовая, аудитория 101». Незнакомый вид пометки — как есть.
+ */
+export function goalMoreText(text: string): string {
+  const match = GOAL_MORE_RE.exec(text);
+  if (match === null) return text;
+  const [, verb, target, item, done, places] = match;
+  const what = GOAL_VERB_DONE[verb];
+  const count = what ? `${what} ${done} из ${target}` : `${verb} ${target}, сделано ${done}`;
+  const head = `куда ещё: ${count}${item ? ` (${item})` : ""}`;
+  return places ? `${head}\nуже был: ${places}` : head;
 }
 
 /**
