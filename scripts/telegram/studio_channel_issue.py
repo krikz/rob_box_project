@@ -14,6 +14,11 @@
   * черновик — в личку Шифу с кнопками «Опубликовать в <канал>» и «Не выпускать»; в канал уходит только кнопкой;
   * публикация — тем же ботом в ``publish_to``; после подтверждения Telegram выпуск записывается в журнал
     канала как ``published`` (клипы 21 сутки не повторяются), отказ — как ``rejected``;
+  * на неделю — один выпуск: пока черновик недели ждёт решения, новый не собирается (``--replace`` заменяет его,
+    старый черновик теряет кнопки); опубликованную неделю второй выпуск не повторяет — второй пост за неделю
+    собирается с другим ``--key``; два запуска одного канала одновременно не идут;
+  * файлы черновика, который ждёт кнопки, не пересобираются: каталог выпуска не переиспользуется, сухой прогон
+    пишет в ``drafts/dry-run/`` — в канал уходит ровно то, что Шифу видел в личке;
   * черновики, очередь и слоты РОББОКСа этот модуль не трогает.
 """
 
@@ -25,6 +30,7 @@ import json
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -39,6 +45,7 @@ CONFIG = REPO / "docker" / "studio" / "feed-studio.json"
 STATE = REPO / "docker" / "studio" / "state.json"
 NOTHING_TO_SHOW = 3  # код движка: в папке нет материала для выпуска
 PUBLISHING_TTL = 15 * 60  # с: дольше публикация не длится — значит, студию прервали на полпути
+OPEN_STATUSES = ("proposed", "publishing")  # выпуск ещё может уйти в канал
 ISSUE_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 AUDIO_EXT = (".mp3", ".m4a", ".ogg", ".wav", ".flac", ".opus")
 ACTIONS = ("publish", "reject")
@@ -75,6 +82,34 @@ def engine(cfg: dict, args: List[str], run: Runner = subprocess.run, timeout: in
         run(["git", "-C", fs_dir, "fetch", "-q", "origin"], check=True, timeout=90)
         run(["git", "-C", fs_dir, "checkout", "-q", "--detach", cfg["ref"]], check=True, timeout=30)
     return run([sys.executable, "-m", "feedstudio.cli", *args], cwd=fs_dir, capture_output=True, text=True, timeout=timeout)
+
+
+def same_week(state: dict, channel_id: str, key: str, statuses) -> list:
+    """Выпуски канала с тем же ключом в нужных состояниях: [(имя, запись)] в порядке записи в состоянии."""
+    found = []
+    for issue_id, record in (state.get("issues") or {}).items():
+        if not isinstance(record, dict) or record.get("status") not in statuses:
+            continue
+        if record.get("channel") == channel_id and record.get("key") == key:
+            found.append((issue_id, record))
+    return found
+
+
+@contextmanager
+def channel_lock(channel: dict):
+    """Один выпуск канала за раз: крон и ручной запуск не соберут и не пришлют два черновика одновременно."""
+    import fcntl
+
+    handle = open(channel["media"] / ".issue.lock", "a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise IssueError("выпуск этого канала уже собирается — дождись его")
+    try:
+        yield
+    finally:
+        handle.close()
 
 
 def issue_key(moment: datetime) -> str:
@@ -178,15 +213,39 @@ def ledger_add(cfg: dict, channel: dict, board: Path, status: str, run: Runner =
 
 def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry_run: bool = False, key: str = "",
               pick: str = "", title: str = "", now: Optional[datetime] = None, run: Runner = subprocess.run,
-              out=print) -> Optional[str]:
-    """Собрать выпуск и прислать черновик. Возвращает имя выпуска; None — материала нет или сухой прогон."""
+              out=print, replace: bool = False) -> Optional[str]:
+    """Собрать выпуск и прислать черновик. Возвращает имя выпуска; None — материала нет, неделя занята или сухой прогон."""
+    with channel_lock(channel):
+        return _run_issue(bot, cfg, channel, state_path, chat_id, dry_run, key, pick, title, now, run, out, replace)
+
+
+def _run_issue(bot, cfg, channel, state_path, chat_id, dry_run, key, pick, title, now, run, out, replace) -> Optional[str]:
     import studio_state as st
 
     moment = now or datetime.now(timezone.utc)
     key = key or issue_key(moment)
-    taken = set((st.load_state(state_path).get("issues") or {})) if state_path.exists() else set()
-    issue_id = new_issue_id(channel["id"], key, taken)
-    out_dir = channel["media"] / "drafts" / issue_id
+    snapshot = st.load_state(state_path) if state_path.exists() else {}
+    taken = set(snapshot.get("issues") or {})
+    published = same_week(snapshot, channel["id"], key, ("published",))
+    waiting = same_week(snapshot, channel["id"], key, OPEN_STATUSES)
+    if published and not dry_run:
+        out(f"[studio-issue] {channel['id']}: выпуск {key} уже опубликован ({published[-1][0]}) — новый не собираю; "
+            "второй пост за неделю — с другим --key")  # fmt: skip
+        return None
+    if waiting and not dry_run:
+        if not replace:
+            out(f"[studio-issue] {channel['id']}: черновик {waiting[-1][0]} на {key} ждёт решения — новый не собираю; "
+                "заменить его — --replace")  # fmt: skip
+            return None
+        busy = [issue_id for issue_id, record in waiting if record.get("status") == "publishing"]
+        if busy:
+            raise IssueError(f"выпуск {busy[-1]} сейчас публикуется или публикация оборвалась — сначала проверь канал")
+    drafts = channel["media"] / "drafts"
+    # каталог черновика не переиспользуется: остатки оборванного запуска и чужие черновики не перезаписываются
+    existing = {path.name for path in drafts.iterdir() if path.is_dir()} if drafts.is_dir() else set()
+    issue_id = new_issue_id(channel["id"], key, taken | existing)
+    # сухой прогон — в своей папке: файлы черновика, который ждёт кнопки, публикуются как есть и не должны меняться
+    out_dir = drafts / "dry-run" / issue_id if dry_run else drafts / issue_id
     files = build(cfg, channel, out_dir, key, pick=pick, title=title, run=run, out=out)
     if files is None:
         return None
@@ -201,11 +260,22 @@ def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry
     message_id = (reply.get("result") or {}).get("message_id")
     if not reply.get("ok") or not isinstance(message_id, int) or message_id <= 0:
         raise IssueError(f"Telegram не подтвердил черновик: {reply.get('description', '')}")
+    replaced = []
     with st.state_transaction(state_path) as state:
+        for old_id, record in same_week(state, channel["id"], key, ("proposed",)):
+            record.update(status="superseded", superseded_by=issue_id)
+            replaced.append((old_id, record.get("message_id"), record.get("dir") or ""))
         state.setdefault("issues", {})[issue_id] = {
             "channel": channel["id"], "key": key, "dir": str(out_dir), "status": "proposed",
             "message_id": message_id, "at": st.now_iso(),
         }  # fmt: skip
+    for old_id, old_message, old_dir in replaced:
+        # прежний черновик недели теряет кнопки: опубликовать неделю дважды нельзя
+        old_post = Path(old_dir) / "post.html"
+        old_text = old_post.read_text(encoding="utf-8").strip() if old_post.is_file() else ""
+        if old_message:
+            bot.edit_message_caption(chat_id, old_message, headed(f"<b>Заменён</b> черновиком {issue_id}", old_text))
+        out(f"[studio-issue] {channel['id']}: черновик {old_id} заменён черновиком {issue_id}")
     ledger_add(cfg, channel, files["board"], "delivered", run=run, out=out)
     out(f"[studio-issue] {channel['id']}: черновик {issue_id} у Шифу (сообщение {message_id}); публикация — кнопкой")
     receipt = lib.video_receipt((reply.get("result") or {}).get("video"), lib.video_meta(files["video"]))
@@ -234,7 +304,7 @@ def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, 
     if action not in ACTIONS or not ISSUE_ID.fullmatch(issue_id or ""):
         bot.send_message(chat_id, "Непонятная кнопка выпуска.", parse_mode=None)
         return False
-    stalled = False
+    stalled, blocked = False, ""
     with st.state_transaction(state_path) as state:
         record = (state.get("issues") or {}).get(issue_id)
         status = (record or {}).get("status")
@@ -243,11 +313,23 @@ def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, 
             # студию прервали посреди публикации: ушёл ли пост, знает только канал — решает человек
             record["status"], stalled = "proposed", True
         elif record and status == "proposed":
-            record["status"] = "publishing" if action == "publish" else "rejected"
-            record["publishing_at"] = st.now_iso()
+            done = [other for other, _ in same_week(state, record.get("channel"), record.get("key"), ("published",))]
+            if action == "publish" and done:
+                blocked = done[-1]  # неделя уже вышла другим выпуском: второй раз не публикуем
+            else:
+                record["status"] = "publishing" if action == "publish" else "rejected"
+                record["publishing_at"] = st.now_iso()
             record = dict(record)
     if record is None:
         bot.send_message(chat_id, f"Выпуска {issue_id} уже нет в списке черновиков.", parse_mode=None)
+        return False
+    if blocked:
+        bot.send_message(
+            chat_id,
+            f"Выпуск недели {record.get('key')} уже опубликован ({blocked}) — {issue_id} второй раз не публикую. "
+            "Нужен второй пост за неделю — собери выпуск с другим ключом.",
+            parse_mode=None,
+        )
         return False
     if stalled:
         bot.send_message(
@@ -258,7 +340,10 @@ def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, 
         )
         return False
     if status != "proposed":
-        said = {"published": "уже опубликован", "rejected": "уже снят", "publishing": "публикуется прямо сейчас"}
+        said = {
+            "published": "уже опубликован", "rejected": "уже снят", "publishing": "публикуется прямо сейчас",
+            "superseded": f"заменён черновиком {record.get('superseded_by') or 'поновее'} — публикуй его",
+        }  # fmt: skip
         bot.send_message(chat_id, f"Выпуск {issue_id} {said.get(status, status)}.", parse_mode=None)
         return False
     cfg = cfg or load_config()
@@ -325,6 +410,7 @@ def main(argv=None) -> int:
     ap.add_argument("--key", default="", help="ключ выпуска (по умолчанию — ISO-неделя)")
     ap.add_argument("--pick", default="", help="клипы по порядку, как у feedstudio reel --pick")
     ap.add_argument("--title", default="", help="заголовок выпуска вместо очередного из профиля")
+    ap.add_argument("--replace", action="store_true", help="заменить черновик этой недели, который ждёт решения")
     ap.add_argument("--state", type=Path, default=STATE)
     args = ap.parse_args(argv)
     import channel_studio as cs
@@ -333,7 +419,7 @@ def main(argv=None) -> int:
         channel = channel_of(args.channel)
         bot = None if args.dry_run else cs.StudioBot()
         run_issue(bot, load_config(), channel, args.state, cs.SHIFU_CHAT_ID, dry_run=args.dry_run, key=args.key,
-                  pick=args.pick, title=args.title)
+                  pick=args.pick, title=args.title, replace=args.replace)
     except (IssueError, OSError, subprocess.SubprocessError) as error:
         print(f"[studio-issue] {args.channel}: {error}", file=sys.stderr)
         return 1
