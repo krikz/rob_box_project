@@ -5769,7 +5769,8 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " оператора идёт: …» — do the next part, or `passed` when the task is done or cannot be done."),
     PromptRule("stop", (AGENTS[0],),
                "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
-               " …») → give that trip a `then` note instead of ready words. A `then` holds only what to do at that"
+               " …») or on what you learned there on earlier visits (selling, offering, asking people around) → give"
+               " that trip a `then` note instead of ready words. A `then` holds only what to do at that"
                " place: it cannot drive, so whatever the request wants done with someone elsewhere is one more step"
                " of the route after that trip, with its own `then`. A report to a person in another place («проверь,"
                " курит ли там кто, и доложи начальнику») is a step to that person — a trip to their point or the tool"
@@ -5799,7 +5800,8 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " memory of a speaker: `recent_actions` of the arrival turn already holds what you wrote about this"
                " place before (`memory_search`) — use it in your words; what is worth knowing at the next visit (who"
                " bought, who refused and why, who was rude) → `memory_save` with the place and the person in the"
-               " fact — only what has already happened, not what you are going to do («доложу начальнику» is not"
+               " fact, in the turn you learn it (an answer there is such a turn) — only what has already happened,"
+               " not what you are going to do («доложу начальнику» is not"
                " «доложено»: the next stop reads the note). About someone the camera sees, put the id of their"
                " face from `faces` in `about` (the name or nickname stays in the fact): the note then lands on"
                " that person too and comes back in their `notes` when you meet them again. The notes are"
