@@ -433,6 +433,24 @@ export function parseGoal(raw: unknown): MindGoal | null {
 /** Одна ли это цель: вид, число и предмет (счёт не в счёт). */
 const sameGoal = (a: MindGoal, b: MindGoal): boolean => a.kind === b.kind && a.target === b.target && a.item === b.item;
 
+/** Счёт гостей у разворота к людям (`face_group`, ядро 0.7.183): сколько в группе и сколько ждали (null — не ждали). */
+export interface MindGroup {
+  seen: number;
+  expected: number | null;
+}
+
+/** Поле `group` итога тула → счёт; без `seen` или с негодным `expected` — null. */
+export function parseGroup(raw: unknown): MindGroup | null {
+  if (!isRecord(raw) || !isCount(raw.seen)) return null;
+  if (raw.expected === null || raw.expected === undefined) return { seen: raw.seen, expected: null };
+  return isCount(raw.expected) && raw.expected >= 1 ? { seen: raw.seen, expected: raw.expected } : null;
+}
+
+/** Счёт гостей коротко: «1 из 2»; числа не ждали — «вижу 2». */
+export function groupCountText(group: MindGroup): string {
+  return group.expected !== null ? `${group.seen} из ${group.expected}` : `вижу ${group.seen}`;
+}
+
 /** Счёт цели словами: «продано 2 из 5 (газета)»; незнакомый вид — «collect: 2 из 5». */
 export function goalCountText(goal: MindGoal, done: number): string {
   const what = GOAL_DONE_WORDS[goal.kind];
@@ -510,6 +528,8 @@ interface ChainState {
   tools: (string | null)[];
   /** Итог шага (`done`, `pending`, `timeout` …) или null — ещё не кончился. */
   results: (string | null)[];
+  /** Счёт гостей шага разворота к людям (итог его тула, ядро 0.7.183); нет — null. */
+  groups: (MindGroup | null)[];
   ended: boolean;
   stopped: boolean;
   timedOut: boolean;
@@ -537,6 +557,8 @@ interface ToolRun {
   /** null — ещё идёт. */
   status: string | null;
   endedAtMs: number;
+  /** Счёт гостей из итога разворота к людям (ядро 0.7.183); нет — null. */
+  group?: MindGroup | null;
 }
 
 const DASH_BLOCK: MindBlockView = { text: MIND_DASH, note: "", tone: "dim" };
@@ -783,7 +805,8 @@ export class MindFeed {
       this.runs.set(key, run);
       return;
     }
-    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs, label);
+    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs, label, parseGroup(event.data.group));
+    this.noteChainGroup(event);
   }
 
   private finishRun(
@@ -791,14 +814,30 @@ export class MindFeed {
     who: { tool: string; turn: string; agent: string },
     status: string,
     nowMs: number,
-    label = ""
+    label = "",
+    group: MindGroup | null = null
   ): void {
     const run = this.runs.get(key);
     const started = run !== undefined && run.status === null && run.started;
     const cls = run?.cls ?? "";
     const named = run?.label || label;
-    this.runs.set(key, { ...who, cls, label: named, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
+    const counted = group ?? run?.group ?? null;
+    this.runs.set(key, { ...who, cls, label: named, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs, group: counted });
     if (named && status === "ok") this.personDone = { label: named, atMs: nowMs };
+  }
+
+  /**
+   * Итог тула со счётом гостей в ходе вереницы — это итог её идущего шага (разворот к людям — шаг экскурсии): счёт
+   * встаёт к шагу в «ЗАДАЧАХ» («✓ поворот к людям — 1 из 2»). Итог тула приходит раньше итога шага.
+   */
+  private noteChainGroup(event: MindEvent): void {
+    const group = parseGroup(event.data.group);
+    const chain = this.chains.get(event.turn);
+    if (group === null || chain === undefined || chain.ended) return;
+    const index = chain.results.findIndex((result) => result === null);
+    if (index < 0) return;
+    padChain(chain, index + 1);
+    chain.groups[index] = group;
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
@@ -817,6 +856,7 @@ export class MindFeed {
         steps,
         tools: steps.map(() => null),
         results: steps.map(() => null),
+        groups: steps.map(() => null),
         ended: false,
         stopped: false,
         timedOut: false,
@@ -1051,7 +1091,8 @@ export class MindFeed {
       // Подпись шага без точки у ядра — имя тула: словом.
       const name = label ? toolWord(label) : `шаг ${index + 1}`;
       const result = chain.results[index];
-      if (result === "done") return `✓ ${name}`;
+      const group = chain.groups[index];
+      if (result === "done") return group ? `✓ ${name} — ${groupCountText(group)}` : `✓ ${name}`;
       if (result === "pending") return `… ${name}`;
       if (result === UNKNOWN_RESULT) return `? ${name}`;
       if (result !== null && GOAL_STEP_STATUSES.has(result)) return `– ${name} — ${STEP_WORDS[result]}`;
@@ -1181,7 +1222,8 @@ export class MindFeed {
 }
 
 /** Тул строкой «ИСПОЛНЯЕТСЯ», идущий и законченный: словом, у тула встречи — с именем («поиск: Пётр Сергеевич»). */
-function named(item: { tool: string; label: string }): string {
+function named(item: { tool: string; label: string; group?: MindGroup | null }): string {
+  if (item.group) return `${toolWord(item.tool)}: ${groupCountText(item.group)}`;
   if (!item.label) return toolWord(item.tool);
   return `${PERSON_TOOL_WORDS[item.tool] ?? toolWord(item.tool)}: ${item.label}`;
 }
@@ -1191,6 +1233,7 @@ function padChain(chain: ChainState, length: number): void {
   while (chain.steps.length < length) chain.steps.push("");
   while (chain.tools.length < chain.steps.length) chain.tools.push(null);
   while (chain.results.length < chain.steps.length) chain.results.push(null);
+  while (chain.groups.length < chain.steps.length) chain.groups.push(null);
 }
 
 function sameRoute(chain: ChainState, route: MindTasksRoute): boolean {
@@ -1236,6 +1279,7 @@ function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: 
     steps,
     tools,
     results,
+    groups: steps.map((_, index) => same?.groups[index] ?? null),
     ended: false,
     stopped: false,
     timedOut: false,
@@ -1331,7 +1375,10 @@ function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalD
   const started = turn.actions.filter((action) => action.data.status === "start").length;
   const runs = started || turn.actions.length;
   const count = runs > 1 ? `действий в ходе: ${runs}` : "";
-  const text = [toolWord(tool), [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), count].filter(Boolean);
+  // Разворот к людям (ядро 0.7.183) — сколько гостей в группе: «дошли ли все» на экскурсии.
+  const group = parseGroup(last.data.group);
+  const guests = group === null ? "" : group.expected !== null ? `гостей: ${group.seen} из ${group.expected}` : `людей рядом: ${group.seen}`;
+  const text = [toolWord(tool), [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), guests, count].filter(Boolean);
   const tone: MindTone = status === "ok" ? "ok" : status === "error" || status === "rejected" ? "bad" : "normal";
   return { text: text.join("\n"), note: formatDelay(previousT(turn, last), last.t), tone };
 }
