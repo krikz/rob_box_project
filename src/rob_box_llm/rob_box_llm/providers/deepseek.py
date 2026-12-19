@@ -29,6 +29,7 @@ from openai import (
     AsyncOpenAI,
     AuthenticationError,
 )
+from openai import Timeout as _SdkTimeout
 
 from rob_box_llm.errors import (
     AuthError,
@@ -241,6 +242,22 @@ def _trace_llm_request(
     _sys.stderr.flush()
 
 
+def sdk_timeout(value: Any) -> Any:
+    """Timeout in the type the installed OpenAI SDK accepts.
+
+    A number or ``None`` passes through. A per-phase timeout object is rebuilt as ``openai.Timeout`` - the type of the
+    HTTP library this SDK is built on: OpenAI SDK 3 moved from ``httpx`` to ``httpx2`` and rejects ``httpx.Timeout``
+    (``TypeError: Invalid timeout: expected … httpx2.Timeout, got httpx.Timeout``). The providers and their callers
+    build per-phase timeouts with ``httpx.Timeout`` (MiniMax ``DEFAULT_TIMEOUT``, the harness wrapper), so on such an
+    SDK no LLM client could be constructed at all (rob_box_project#6302: Sound on Python 3.14 resolves
+    ``openai`` to an ``httpx2`` build; the robot on 3.10 still gets an ``httpx`` one, where ``openai.Timeout`` is
+    ``httpx.Timeout`` and nothing changes)."""
+    if value is None or isinstance(value, (int, float, _SdkTimeout)):
+        return value
+    phases = {name: getattr(value, name, None) for name in ("connect", "read", "write", "pool")}
+    return _SdkTimeout(**phases)
+
+
 class _OpenAICompatibleProvider(LLMProvider):
     """Shared implementation for any OpenAI Chat-Completions compatible API."""
 
@@ -296,7 +313,7 @@ class _OpenAICompatibleProvider(LLMProvider):
             self._client = AsyncOpenAI(
                 base_url=base_url,
                 api_key=api_key or "no-key-configured",
-                timeout=timeout,
+                timeout=sdk_timeout(timeout),  # per-phase httpx.Timeout → the SDK's own type (httpx2 on SDK 3)
                 **extra,
             )
 

@@ -70,6 +70,14 @@ def test_clauses_keep_their_marks_and_order():
     assert lines_of("раз, два! три? четыре… пять; шесть.") == ("раз,", "два!", "три?", "четыре…", "пять;", "шесть.")
 
 
+def test_the_perform_rule_tells_what_to_do_with_given_words():
+    """Слово владельца в ТГ 19.12.2026 16:40Z: «иногда интересно, чтобы он сочинил, используя слова, если там пара слов
+    всего» - пара слов: песню пишет модель и держит в ней эти слова; целый текст поётся как есть (его кладёт код)."""
+    [perform] = [rule for rule in kn.PROMPT_RULES if rule.key == "perform"]
+    assert "a few words → compose it yourself and keep every one of those words in it" in perform.text
+    assert "sung exactly as given" in perform.text
+
+
 # -- команда ----------------------------------------------------------------------------------------------------------
 
 

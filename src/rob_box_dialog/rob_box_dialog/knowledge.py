@@ -6046,7 +6046,10 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                "Asked to tell, sing, rap, read a poem, joke or story — perform it in this turn, in `perform` (joke ≥"
                f" {JOKE_SEGMENTS_MIN} segments, story {TALE_SEGMENTS[0]}–{TALE_SEGMENTS[1]}, poem one segment per"
                " stanza). No meta-talk instead of the performance: no «Зачитаю рэпчик!», «Погнали!», «Хочешь ещё?»,"
-               " no headers like «[Примечание]»."),
+               " no headers like «[Примечание]». The person gave words for the song or rap («спой с этими словами:"
+               " …»): a few words → compose it yourself and keep every one of those words in it; a whole text (six"
+               " lines or more) is sung exactly as given — the robot's code takes the lines from the request, so add"
+               " nothing of your own to it."),
     PromptRule("plain_speech", (AGENTS[0],),
                "Text in `speech` and `perform.segments` is plain: the robot's code formats it for each voice and"
                " screen (pauses, stress, quotes, dashes). Write only words and the punctuation"
