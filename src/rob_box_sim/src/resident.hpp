@@ -28,7 +28,7 @@ class Resident {
 
   static P segment(V from, V to, V start, V end) {
     Q rotation;
-    rotation.From2Axes(to-from, end-start);
+    rotation.SetFrom2Axes(to-from, end-start);
     return P(start-rotation*from, rotation);
   }
 
