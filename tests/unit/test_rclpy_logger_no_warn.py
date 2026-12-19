@@ -35,20 +35,9 @@ SOURCES = sorted(
 WARN_CALL = re.compile(r"get_logger\(\)\s*\.warn\s*\(")
 # log = node.get_logger()  /  self._log = self.get_logger()  /  logger: RcutilsLogger = self.get_logger()
 ASSIGNED = re.compile(r"(?P<name>(?:self\.)?[A-Za-z_]\w*)\s*(?::\s*[\w.\[\]]+\s*)?=\s*[\w.()\[\]]*get_logger\(\)\s*$")
-# Голос, арбитр и llm_adapter правит их хозяин одним PR после выкатки №103 (доска KEK, 19.12.2026 18:49Z).
-# Пока файл в списке — страж его пропускает. Поправили файл — уберите его отсюда.
-PENDING = {
-    "src/rob_box_mcp_tools/rob_box_mcp_tools/llm_adapter.py",
-    "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py",
-    "src/rob_box_voice/rob_box_voice/audio_node.py",
-    "src/rob_box_voice/rob_box_voice/command_node.py",
-    "src/rob_box_voice/rob_box_voice/core/minimax_warmup.py",
-    "src/rob_box_voice/rob_box_voice/core/provider_recovery.py",
-    "src/rob_box_voice/rob_box_voice/core/sound_requests.py",
-    "src/rob_box_voice/rob_box_voice/sound_node.py",
-    "src/rob_box_voice/rob_box_voice/stt_node.py",
-    "src/rob_box_voice/rob_box_voice/tts_node.py",
-}
+# Файлы, которые страж временно пропускает (поправит хозяин отдельным PR). Голос, арбитр и llm_adapter
+# поправлены в #6377 — список пуст. Добавляете файл — объясните на доске, кто и когда его поправит.
+PENDING: set[str] = set()
 
 
 def _offenders(text: str) -> list[int]:
