@@ -109,12 +109,17 @@ def _target(channel_id: str, now: float, group: str = "", count: int = 0, notice
 
 
 def issue_channel(state: dict, message: dict) -> str:
-    """Канал, на черновик выпуска которого отвечает сообщение (studio_channel_issue пишет их в state.issues)."""
+    """Канал, на черновик выпуска которого отвечает сообщение (studio_channel_issue пишет их в state.issues).
+
+    Считаются только черновики, которые прислал бот студии: у черновика из бота канала номер сообщения — из другого
+    чата, и совпадение номеров увело бы файл РОББОКСа в чужую медиатеку."""
     replied = (message.get("reply_to_message") or {}).get("message_id")
     if not replied:
         return ""
     for record in (state.get("issues") or {}).values():
-        if isinstance(record, dict) and record.get("message_id") == replied:
+        if not isinstance(record, dict) or (record.get("via") or "studio") != "studio":
+            continue
+        if record.get("message_id") == replied or replied in (record.get("messages") or {}).values():
             return str(record.get("channel") or "")
     return ""
 
@@ -193,11 +198,12 @@ def extension(media: dict) -> str:
     return ""
 
 
-def store(bot, channel: dict, media: dict, caption: str, message_id: int, remark: str = "") -> tuple:
+def store(bot, channel: dict, media: dict, caption: str, message_id: int, remark: str = "", stem: str = "") -> tuple:
     """Скачать файл в папку канала. Возвращает (путь или None, «received» / «duplicate» / причина отказа).
 
     `caption` — подпись клипа (файл-спутник `.txt`, её покажет ролик); `remark` — попутные слова Шифу о файле
-    (`.note.txt`, в ролик не идут)."""
+    (`.note.txt`, в ролик не идут); `stem` — имя файла без расширения (по умолчанию `telegram-<номер сообщения>`:
+    у бота канала номера сообщений свои в каждом чате, ему нужно имя с номером чата)."""
     suffix = extension(media)
     if not suffix or not isinstance(message_id, int) or message_id <= 0 or not media.get("file_id"):
         return None, "такой файл для канала не беру: только фото, видео и музыка"
@@ -210,7 +216,7 @@ def store(bot, channel: dict, media: dict, caption: str, message_id: int, remark
             f"(лимит Bot API). Пришли покороче или положи файл на хост студии в {root / 'incoming'}"
         )
     folder = root / ("music" if suffix in AUDIO_EXT else "incoming")
-    stem = f"telegram-{message_id}"
+    stem = stem or f"telegram-{message_id}"
     folder.mkdir(exist_ok=True)
     previous = next((path for path in sorted(folder.glob(stem + ".*")) if path.suffix.lower() != ".txt"), None)
     if previous is not None:
@@ -231,8 +237,14 @@ def store(bot, channel: dict, media: dict, caption: str, message_id: int, remark
     return final, "received"
 
 
-def notice_text(channel: dict, count: int, last: Path) -> str:
+def notice_text(channel: dict, count: int, last: Path, own_bot: bool = False) -> str:
     where = "music" if last.suffix.lower() in AUDIO_EXT else "incoming"
+    if own_bot:
+        # бот самого канала: в нём нет РОББОКСа и нечего «переключать» — только что принято и куда легло
+        return (
+            f"Принято файлов: {count}. Последний — {last.name} ({inbox.mb(last.stat().st_size)}), лежит в {where}/ "
+            f"медиатеки канала {channel['title']}. Людей на кадре проверим до публикации."
+        )
     return (
         f"Для канала {channel['title']} принято файлов: {count}. Последний — {last.name} "
         f"({inbox.mb(last.stat().st_size)}), лежит в {where}/ его медиатеки. В черновики и музыку РОББОКСа "
@@ -271,8 +283,11 @@ def request_job(bot, chat_id: int, channel_id: str, text: str, message_id: int, 
 
 
 def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, caption: str, message_id: int, out=print,
-        remark: str = "") -> bool:
-    """Принять файл для канала и обновить одно сообщение-счётчик: альбом не засыпает чат ответами."""
+        remark: str = "", stem: str = "", state_key: str = STATE_KEY, own_bot: bool = False) -> bool:
+    """Принять файл для канала и обновить одно сообщение-счётчик: альбом не засыпает чат ответами.
+
+    Бот самого канала (``studio_channel_bot``) передаёт своё имя файла (``stem``), счётчик на каждый чат
+    (``state_key``: у хозяев канала разные чаты с ботом) и ``own_bot`` — текст счётчика без РОББОКСа."""
     import studio_state as st
 
     channel = find(load(), channel_id)
@@ -280,7 +295,7 @@ def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, capti
         bot.send_message(chat_id, f"Канала {channel_id} нет в реестре студии — файл не принял.", parse_mode=None)
         return False
     try:
-        path, result = store(bot, channel, media, caption, message_id, remark)
+        path, result = store(bot, channel, media, caption, message_id, remark, stem=stem)
     except OSError as exc:
         out(f"[studio-channels] не принял файл: {type(exc).__name__}")
         path, result = None, "не получилось сохранить файл на хосте студии"
@@ -294,13 +309,13 @@ def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, capti
         return True
     with _NOTICE_LOCK:
         with st.state_transaction(state_path) as current:
-            target = current.get(STATE_KEY) if isinstance(current.get(STATE_KEY), dict) else None
+            target = current.get(state_key) if isinstance(current.get(state_key), dict) else None
             if not target or target.get("channel") != channel_id:
                 target = _target(channel_id, time.time())
             target["count"] = int(target.get("count") or 0) + 1
-            current[STATE_KEY] = target
+            current[state_key] = target
             count, notice = target["count"], target.get("notice")
-        text = notice_text(channel, count, path)
+        text = notice_text(channel, count, path, own_bot=own_bot)
         pause = NOTICE_INTERVAL - (time.monotonic() - _last_notice[0])
         if pause > 0:
             time.sleep(pause)
@@ -314,7 +329,7 @@ def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, capti
             reply = bot.send_message(chat_id, text, parse_mode=None)
             sent = (reply.get("result") or {}).get("message_id") if reply.get("ok") else None
             with st.state_transaction(state_path) as current:
-                target = current.get(STATE_KEY) if isinstance(current.get(STATE_KEY), dict) else None
+                target = current.get(state_key) if isinstance(current.get(state_key), dict) else None
                 if sent and target and target.get("channel") == channel_id:
                     target["notice"] = sent
         _last_notice[0] = time.monotonic()

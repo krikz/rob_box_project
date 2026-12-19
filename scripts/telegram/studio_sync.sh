@@ -34,6 +34,8 @@
 #   STUDIO_SYNC_REMOTE        — remote (по умолчанию origin)
 #   STUDIO_SYNC_BRANCH        — ветка (по умолчанию develop)
 #   STUDIO_SYNC_RESTART_CMD   — команда перезапуска studio-watch
+#   STUDIO_SYNC_BOTS_RESTART_CMD — команда перезапуска ботов других каналов (studio-channel-bots, #6310);
+#                               по умолчанию try-restart: сервис не включён — не запускается
 #   STUDIO_SYNC_STATE_DIR     — каталог состояния студии (run/)
 #   STUDIO_SYNC_LOCK_FILE     — файл блокировки от параллельного запуска
 set -euo pipefail
@@ -42,6 +44,7 @@ STUDIO_REPO="${STUDIO_REPO:-/home/builder/hermes-share/rob_box_project}"
 SYNC_REMOTE="${STUDIO_SYNC_REMOTE:-origin}"
 SYNC_BRANCH="${STUDIO_SYNC_BRANCH:-develop}"
 RESTART_CMD="${STUDIO_SYNC_RESTART_CMD:-systemctl --user restart studio-watch.service}"
+BOTS_RESTART_CMD="${STUDIO_SYNC_BOTS_RESTART_CMD:-systemctl --user try-restart studio-channel-bots.service}"
 STATE_DIR="${STUDIO_SYNC_STATE_DIR:-$STUDIO_REPO/docker/studio/run}"
 LOCK_FILE="${STUDIO_SYNC_LOCK_FILE:-/tmp/studio-sync.lock}"
 STATE_FILE="$STATE_DIR/studio_sync.json"
@@ -257,6 +260,13 @@ else
         write_state "restart-failed" "$COMMIT_BEFORE" "$COMMIT_AFTER" "$BEHIND_BEFORE" "$BEHIND_AFTER" false \
             "код обновлён, но рестарт studio-watch не удался"
         exit 4
+    fi
+    # Боты других каналов исполняют тот же код студии. Их сбой рестарта не роняет синхронизацию:
+    # кнопки РОББОКСа уже на новом коде, а причина остаётся в журнале.
+    if bash -c "$BOTS_RESTART_CMD" >/dev/null 2>&1; then
+        log "боты других каналов перезапущены (если сервис studio-channel-bots включён)"
+    else
+        log "ВНИМАНИЕ: боты других каналов не перезапущены (команда: $BOTS_RESTART_CMD) — проверь studio-channel-bots"
     fi
 fi
 
