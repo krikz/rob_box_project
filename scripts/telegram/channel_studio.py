@@ -1325,6 +1325,10 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
     post["message_kind"] = kind
     post["active_at"] = time.time()  # «черновик трогали»: studio_intent.target выбирает свежий
     out(f"черновик {post_id} отправлен ({kind})")
+    if path is not None and Path(path).suffix.lower() in lib.VIDEO_EXT:
+        receipt = lib.video_receipt((result.get("result") or {}).get("video"), lib.video_meta(Path(path)))
+        if receipt:
+            out(receipt)
     return message_id or 1
 
 

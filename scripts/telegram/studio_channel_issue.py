@@ -208,6 +208,9 @@ def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry
         }  # fmt: skip
     ledger_add(cfg, channel, files["board"], "delivered", run=run, out=out)
     out(f"[studio-issue] {channel['id']}: черновик {issue_id} у Шифу (сообщение {message_id}); публикация — кнопкой")
+    receipt = lib.video_receipt((reply.get("result") or {}).get("video"), lib.video_meta(files["video"]))
+    if receipt:
+        out(f"[studio-issue] {receipt}")
     return issue_id
 
 
@@ -308,6 +311,9 @@ def button_job(bot, state_path: Path, issue_id: str, action: str, chat_id: int, 
     if message_id:
         bot.edit_message_caption(chat_id, message_id, headed(f"<b>Опубликовано в {html.escape(target)}</b> · {issue_id}", post))
     out(f"[studio-issue] {issue_id}: опубликован в {target}, сообщение {sent.get('message_id')}")
+    receipt = lib.video_receipt(sent.get("video"), lib.video_meta(video))
+    if receipt:
+        out(f"[studio-issue] {receipt}")
     return True
 
 
