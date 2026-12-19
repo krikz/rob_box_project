@@ -14,7 +14,9 @@ set -e
 mkdir -p docker/vision/vision-hailo/wheels
 # Канонично — /opt/rob_box/vendor. Fallback — /tmp (host /tmp проброшен
 # в runner'ы как /tmp:/tmp). Нужны ОБА: wheel (python) + libhailort.so.
-for f in hailort-4.24.0-cp310-cp310-linux_aarch64.whl libhailort.so.4.24.0; do
+# feature/lyrical: образ на Python 3.14 — колесо cp314 (собрано из исходников hailort v4.24.0,
+# docs/deployment/hailo-vendor-artifacts.md §8; #6302). Dockerfile выбирает колесо по интерпретатору.
+for f in hailort-4.24.0-cp314-cp314-linux_aarch64.whl libhailort.so.4.24.0; do
   if [ -f "/opt/rob_box/vendor/${f}" ]; then
     cp "/opt/rob_box/vendor/${f}" docker/vision/vision-hailo/wheels/
   elif [ -f "/tmp/${f}" ]; then

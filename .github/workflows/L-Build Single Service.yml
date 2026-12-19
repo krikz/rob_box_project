@@ -513,7 +513,8 @@ jobs:
           mkdir -p docker/vision/vision-hailo/wheels
           # Канонично — /opt/rob_box/vendor. Fallback — /tmp (проброшен в runner'ы).
           # Нужны ОБА: wheel (python) + libhailort.so.4.24.0 (из .deb).
-          for f in hailort-4.24.0-cp310-cp310-linux_aarch64.whl libhailort.so.4.24.0; do
+          # feature/lyrical: Python 3.14 → колесо cp314 (hailo-vendor-artifacts.md §8, #6302).
+          for f in hailort-4.24.0-cp314-cp314-linux_aarch64.whl libhailort.so.4.24.0; do
             if [ -f "/opt/rob_box/vendor/${f}" ]; then
               cp "/opt/rob_box/vendor/${f}" docker/vision/vision-hailo/wheels/
             elif [ -f "/tmp/${f}" ]; then
