@@ -1,7 +1,7 @@
 {
   "comment": "Движок студии feed-studio — отдельный репозиторий (слово Шифу 19.12, эпик #6310). Версия закреплена коммитом, как пин ядра: ролики собираются ровно этой версией; новая версия — PR с новым ref. Пути dir/profile/brand/media — на хосте студии; media — медиатека клипов (файлы вне репозитория, список и приватность — profiles/robbox/media/library.json в движке); ledger — журнал показанного в docker/studio/run.",
   "repo": "https://github.com/GOODWORKRINKZ/feed-studio.git",
-  "ref": "f00b9b72bc4876a7b934fa67ad1647a69dc1f6ce",
+  "ref": "e74a0448d92079211bf7ebf3d6ea6c2509ce3a3a",
   "dir": "/home/builder/feed-studio",
   "profile": "profiles/robbox/profile.json",
   "brand": "profiles/robbox/brand.json",
