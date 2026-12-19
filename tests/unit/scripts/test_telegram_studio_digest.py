@@ -1,4 +1,4 @@
-"""Дайджест недели студии (feed-studio → черновик студии): формат поста и проверка публикатором.
+"""Ролики студии от feed-studio (дайджест недели, сюжетный пост) → черновик студии: формат и проверка публикатором.
 
 Черновик, который публикатор не выпустил бы в канал, Шифу не отправляется (#6310).
 """
@@ -67,9 +67,20 @@ def test_main_writes_post_for_good_draft(tmp_path, video):
     assert json.loads(out.read_text(encoding="utf-8"))["id"] == "d2026w51"
 
 
-def test_board_id_must_name_the_week(video):
+def test_board_id_must_name_the_week_or_the_story_day(video):
     with pytest.raises(ValueError):
         digest_post.build_post(board(board_id="robbox-story-1"), video)
+    with pytest.raises(ValueError):
+        digest_post.build_post(board(board_id="robbox-2026-12-22"), video)
+
+
+def test_story_post_is_one_per_day_and_says_what_it_is(video):
+    story = dict(board(board_id="robbox-story-2026-12-22"), kind="story")
+    post = digest_post.build_post(story, video)
+    assert post["id"] == "s20261222"
+    assert post["note"] == "сюжетный пост"
+    assert digest_post.build_post(board(), video)["note"] == "дайджест недели"
+    assert digest_post.problems(post) == []
 
 
 def test_digest_script_pins_engine_keeps_secrets_quiet_and_goes_through_studio_post():
@@ -83,9 +94,25 @@ def test_digest_script_pins_engine_keeps_secrets_quiet_and_goes_through_studio_p
     assert re.fullmatch(r"[0-9a-f]{40}", config["ref"]), "ref — полный SHA коммита, не ветка"
 
 
-def test_digest_is_scheduled_and_installed():
+def test_digest_and_story_are_scheduled_and_installed():
     cron = json.loads((REPO / "docker" / "studio" / "cron.json").read_text(encoding="utf-8"))
-    job = next(job for job in cron["jobs"] if job["script"] == "studio_digest.sh")
-    assert job["schedule"] == "0 7 * * 6" and job["timezone"] == "UTC"
+    digest_job = next(job for job in cron["jobs"] if job["script"] == "studio_digest.sh")
+    assert digest_job["schedule"] == "0 7 * * 6" and digest_job["timezone"] == "UTC"
+    story_job = next(job for job in cron["jobs"] if job["script"] == "studio_story.sh")
+    assert story_job["schedule"] == "0 7 * * 2,4" and story_job["timezone"] == "UTC", "вт/чт за 3 ч до слота 10:00Z"
     install = (REPO / "scripts" / "telegram" / "studio_install.sh").read_text(encoding="utf-8")
-    assert "studio_digest.sh" in install
+    assert "studio_digest.sh" in install and "studio_story.sh" in install
+
+
+def test_story_goes_through_the_same_pipeline_and_marks_the_ledger_only_after_delivery():
+    wrapper = (REPO / "scripts" / "telegram" / "studio_story.sh").read_text(encoding="utf-8")
+    assert 'studio_digest.sh" story' in wrapper
+    script = (REPO / "scripts" / "telegram" / "studio_digest.sh").read_text(encoding="utf-8")
+    assert '--ledger "$LEDGER"' in script, "сюжет выбирается с учётом показанного"
+    assert '"$code" = "3"' in script, "пустая неделя — слот без черновика, а не авария крона"
+    post_at = script.index('channel_studio.py" post')
+    ledger_at = script.index("feedstudio.cli ledger add")
+    dry_run_at = script.index("STUDIO_DIGEST_DRY_RUN:-0")
+    assert dry_run_at < post_at < ledger_at, "в журнал — только то, что ушло Шифу; dry-run журнал не трогает"
+    config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
+    assert config["media"].startswith("/") and config["ledger"].endswith(".json")
