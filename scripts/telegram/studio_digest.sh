@@ -41,6 +41,30 @@ DEVELOP="${STUDIO_DEVELOP_WORKTREE:-$(dirname "$REPO_ROOT")/rob_box_develop}"
 
 log() { printf '[studio-%s] %s\n' "$KIND" "$*"; }
 
+# Сбой слота — не тишина: Шифу ждёт черновик к слоту и должен знать, почему его нет (#6310).
+# Пустая неделя (код 3 движка) — не сбой: выход 0 без сообщения. Сухой прогон никому не пишет.
+OUT=""
+notify_failure() {
+    local code=$?
+    if [ "$code" = "0" ] || [ "${STUDIO_DIGEST_DRY_RUN:-0}" = "1" ]; then
+        return
+    fi
+    local what="сюжет"
+    if [ "$KIND" = "digest" ]; then
+        what="дайджест недели"
+    fi
+    local detail=""
+    if [ -n "$OUT" ] && [ -s "$OUT/problems.txt" ]; then
+        detail="$(head -c 800 "$OUT/problems.txt")"
+    fi
+    log "сбой (код $code): сообщаю Шифу"
+    python3 "$REPO_ROOT/scripts/telegram/channel_studio.py" say \
+        "Студия: ${what} не собран (код ${code}).${detail:+ Текст не прошёл проверку:
+${detail}}
+Черновика с кнопкой не будет — Визуал разберёт." >/dev/null 2>&1 || log "сообщить Шифу не удалось"
+}
+trap notify_failure EXIT
+
 cfg() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], ""))' "$CONFIG" "$1"; }
 
 FS_REPO="$(cfg repo)"

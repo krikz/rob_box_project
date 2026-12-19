@@ -76,6 +76,14 @@ def problems(post: dict, repo_root: Path = REPO) -> list:
     return lib.validate(draft, repo_root)
 
 
+def write_problems(out: Path, items: list) -> Path:
+    """Причины рядом с черновиком (problems.txt): их пересказывает Шифу обёртка слота, когда черновика нет."""
+    path = Path(out).with_name("problems.txt")
+    lines = [f"• {item}" for item in list(dict.fromkeys(items))[:6]] or ["• причина не названа"]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("board", type=Path, help="раскадровка feed-studio (board.json)")
@@ -88,6 +96,7 @@ def main(argv=None) -> int:
         print("[studio-digest] текст требует редактуры — черновик с кнопкой не отправляю:")
         for item in review.get("problems", []):
             print(f"  - {item}")
+        write_problems(args.out, review.get("problems", []))
         return 1
     post = build_post(board, args.video.resolve())
     found = problems(post)
@@ -95,6 +104,7 @@ def main(argv=None) -> int:
         print("[studio-digest] черновик не годится в канал — Шифу не отправляю:")
         for item in found:
             print(f"  - {item}")
+        write_problems(args.out, found)
         return 1
     args.out.write_text(json.dumps(post, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"[studio-digest] черновик {post['id']} ({board.get('theme', '')}): {args.out}")
