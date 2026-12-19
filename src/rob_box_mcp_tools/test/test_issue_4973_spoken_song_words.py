@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from rob_box_mcp_tools.engine.gen.song import MIN_LINES, TITLE_MAX, SongFailed, given_song, song_title, spoken_lines
+from rob_box_mcp_tools.engine.gen.song import (MIN_LINES, TITLE_MAX, SongFailed, SongRequest, given_song,
+                                               lyrics_prompt, song_title, spoken_lines)
 from rob_box_mcp_tools.engine.song_order import song_request
 
 pytestmark = pytest.mark.unit
@@ -33,11 +34,27 @@ def test_spoken_words_after_phrase_become_a_song_word_for_word():
     assert lines[0] == "Зима пришла в наш тихий город," and lines[-1].startswith("а в печи трещит огонь")
 
 
-def test_short_spoken_words_still_refused_honestly():
-    """Слов мало для песни - честный отказ проверки, строки не выдумываются."""
+def test_few_words_are_not_a_ready_text_the_song_is_written_with_them():
+    """Слово владельца 19.12 16:40Z: «иногда интересно, чтобы он сочинил, используя слова, если там пара слов
+    всего». Пара слов после «с этими словами» - не готовый текст (раньше - отказ «строк мало»): песню пишет LLM,
+    и слова человека названы ей как обязательные."""
     request = song_request(_args("спой песню с этими словами: зима пришла, снег идёт"), "pop")
+    assert request.lyrics == "" and request.words == "зима пришла, снег идёт"
+    prompt = lyrics_prompt(request, "ru")
+    assert "Слова человека — они должны прозвучать в песне: зима пришла, снег идёт" in prompt
+
+
+def test_ready_words_stay_verbatim_and_carry_no_extra_words_request():
+    """Слова, которых хватает на песню, - как раньше, дословно; поля «сочини с ними» у них нет."""
+    request = song_request(_args(f"спой песню с этими словами: {WORDS}"), "pop")
+    assert request.lyrics and request.words == ""
+    assert "должны прозвучать" not in lyrics_prompt(request, "ru")
+
+
+def test_ready_text_that_is_too_short_is_still_refused_by_the_check():
+    """Готовый текст, поданный как слова песни напрямую (не хвост фразы), проверку не обходит."""
     with pytest.raises(SongFailed):
-        given_song(request)
+        given_song(SongRequest("зима", "pop", "", "зима пришла,\nснег идёт"))
 
 
 def test_multiline_words_are_kept_as_they_are():
