@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -179,10 +180,10 @@ def test_bind_source_prefix_does_not_match_a_sibling_directory():
 
 def test_container_older_than_the_limit_is_recreated():
     state = _state()
-    state.containers["nav2"].created = NOW - timedelta(hours=30)
+    state.containers["voice-assistant"].created = NOW - timedelta(hours=30)
     plan = _plan(state)
-    assert list(plan.force) == ["nav2"]
-    assert "30 ч" in plan.force["nav2"][0]
+    assert list(plan.force) == ["voice-assistant"]
+    assert "30 ч" in plan.force["voice-assistant"][0]
     assert _plan(state, max_age_hours=0).force == {}
 
 
@@ -190,14 +191,14 @@ def test_age_counts_from_the_last_start_not_from_creation():
     """Выкатка №100 (19.12.2026): `hil.sh off` запустил `ros2-control` и `lslidar` командой `docker start` (`Created` —
     сутки назад), и план пересоздал их «по возрасту» через полчаса после старта — под живыми rtabmap и nav2."""
     state = _state()
-    state.containers["nav2"].created = NOW - timedelta(hours=30)
-    state.containers["nav2"].started = NOW - timedelta(minutes=30)
+    state.containers["voice-assistant"].created = NOW - timedelta(hours=30)
+    state.containers["voice-assistant"].started = NOW - timedelta(minutes=30)
     assert _plan(state).force == {}
 
-    state.containers["nav2"].started = NOW - timedelta(hours=26)
+    state.containers["voice-assistant"].started = NOW - timedelta(hours=26)
     plan = _plan(state)
-    assert list(plan.force) == ["nav2"]
-    assert "26 ч" in plan.force["nav2"][0]
+    assert list(plan.force) == ["voice-assistant"]
+    assert "26 ч" in plan.force["voice-assistant"][0]
 
 
 def test_file_read_at_the_last_start_is_not_a_reason():
@@ -214,11 +215,11 @@ def test_file_read_at_the_last_start_is_not_a_reason():
 
 def test_start_earlier_than_creation_is_ignored():
     state = _state()
-    state.containers["nav2"].created = NOW - timedelta(hours=30)
-    state.containers["nav2"].started = NOW - timedelta(hours=40)
+    state.containers["voice-assistant"].created = NOW - timedelta(hours=30)
+    state.containers["voice-assistant"].started = NOW - timedelta(hours=40)
     plan = _plan(state)
-    assert list(plan.force) == ["nav2"]
-    assert "30 ч" in plan.force["nav2"][0]
+    assert list(plan.force) == ["voice-assistant"]
+    assert "30 ч" in plan.force["voice-assistant"][0]
 
 
 @pytest.mark.parametrize(
@@ -261,8 +262,8 @@ def test_aged_router_does_not_restart_the_board():
 def test_aged_service_next_to_an_aged_router_is_recreated_alone():
     aged = _state()
     aged.containers["zenoh-router"].created = NOW - timedelta(hours=30)
-    aged.containers["nav2"].created = NOW - timedelta(hours=30)
-    assert list(_plan(aged).force) == ["nav2"]
+    aged.containers["voice-assistant"].created = NOW - timedelta(hours=30)
+    assert list(_plan(aged).force) == ["voice-assistant"]
 
 
 def _with_rtabmap(state, created):
@@ -279,9 +280,9 @@ def _with_rtabmap(state, created):
 def test_aged_rtabmap_keeps_running():
     """`rtabmap` по возрасту не пересоздаётся: суточный перезапуск рвёт локализацию на ходу (`vector`, 18.12.2026)."""
     state = _with_rtabmap(_state(), created=NOW - timedelta(hours=30))
-    state.containers["nav2"].created = NOW - timedelta(hours=30)
+    state.containers["voice-assistant"].created = NOW - timedelta(hours=30)
     plan = _plan(state, env={**ENV, "RTABMAP_TAG": "dev-new"})
-    assert list(plan.force) == ["nav2"]
+    assert list(plan.force) == ["voice-assistant"]
     assert plan.keep["RTABMAP_TAG"] == "dev-old"
 
 
@@ -302,6 +303,66 @@ def test_recreated_router_still_takes_rtabmap_with_it():
     state.image_ids[f"{PREFIX}:zenoh-router-1.10.3"] = "sha256:z2"
     plan = _plan(state, env={**ENV, "RTABMAP_TAG": "dev-new"})
     assert "rtabmap" in plan.force
+
+
+def _pin(service: str) -> str:
+    return service.upper().replace("-", "_") + "_TAG"
+
+
+def _with_service(state, service, created):
+    """Плата со службой `service`: образ тот же под новым тегом, свой каталог настроек под томом."""
+    state.images[service] = _ref(service, "dev-new")
+    state.raw_images[service] = _raw(service, _pin(service))
+    state.bind_sources[service] = [f"/repo/docker/main/config/{service}"]
+    state.containers[service] = _container(service, service, "dev-old", f"sha256:{service}", created=created)
+    state.image_ids[_ref(service, "dev-new")] = f"sha256:{service}"
+    state.image_ids[_ref(service, "dev-old")] = f"sha256:{service}"
+    return state
+
+
+@pytest.mark.parametrize("service", sorted(plan_recreate.AGE_EXEMPT))
+def test_drive_chain_service_is_not_recreated_by_age_but_is_by_its_files(service):
+    """Выкатка №100 (19.12.2026): `ros2-control` и `lslidar` пересозданы по возрасту под живыми rtabmap и nav2 —
+    10 с ошибок TF. Цепочку езды Main правило возраста не трогает; смена файлов под томом — по-прежнему повод."""
+    state = _with_service(_state(), service, created=NOW - timedelta(hours=30))
+    env = {**ENV, _pin(service): "dev-new"}
+    plan = _plan(state, env=env)
+    assert plan.force == {}
+    assert plan.keep[_pin(service)] == "dev-old"
+
+    state.tracked_mtimes = {f"/repo/docker/main/config/{service}/params.yaml": NOW}
+    plan = _plan(state, env=env)
+    assert list(plan.force) == [service]
+    assert not any("работает" in reason for reason in plan.force[service])
+
+
+def test_age_exempt_services_are_services_of_the_main_stack():
+    """Опечатка или переименованная служба молча вернула бы суточный перезапуск."""
+    compose = (REPO_ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8")
+    services = set(re.findall(r"^  ([a-z0-9][a-z0-9_.-]*):\s*$", compose, flags=re.MULTILINE))
+    assert plan_recreate.AGE_EXEMPT <= services, sorted(plan_recreate.AGE_EXEMPT - services)
+
+
+def test_services_outside_the_drive_chain_still_age():
+    for service in ("teleop", "perception", "health-agent", "cadvisor", "promtail", "supercollider"):
+        state = _with_service(_state(), service, created=NOW - timedelta(hours=30))
+        plan = _plan(state, env={**ENV, _pin(service): "dev-new"})
+        assert list(plan.force) == [service], service
+        assert "30 ч" in plan.force[service][0]
+
+
+def test_plan_reports_how_long_the_age_exempt_services_have_been_running():
+    """Суточного перезапуска у этих служб нет — «живёт N суток» видно строкой плана (`vector`, 19.12.2026)."""
+    state = _with_service(_state(), "ros2-control", created=NOW - timedelta(hours=75))
+    state.containers["ros2-control"].started = NOW - timedelta(hours=50)
+    state.containers["zenoh-router"].created = NOW - timedelta(minutes=30)
+    env = {**ENV, "ROS2_CONTROL_TAG": "dev-new"}
+    plan = _plan(state, env=env)
+    line = "без правила возраста работают: nav2 2 ч, ros2-control 2 сут, zenoh-router 30 мин"
+    assert [note for note in plan.notes if note.startswith("без правила возраста")] == [line]
+    assert plan.force == {}
+    assert "# " + line in plan_recreate.render_env(plan, "main").splitlines()
+    assert not any("без правила возраста" in note for note in _plan(state, env=env, max_age_hours=0).notes)
 
 
 def test_render_env_is_safe_for_eval():
@@ -397,7 +458,8 @@ def _board(
     tmp_path: Path,
     nav2_created: datetime,
     voice_volumes: list | None = None,
-    nav2_started: str | None = None,
+    voice_created: datetime | None = None,
+    voice_started: str | None = None,
 ) -> tuple[Path, dict[str, str]]:
     repo = tmp_path / "repo"
     project = repo / "docker" / "main"
@@ -449,9 +511,16 @@ def _board(
         return record
 
     inspect = [
-        item("c1", "nav2", "dev-old", "sha256:nav2", nav2_created, nav2_started),
+        item("c1", "nav2", "dev-old", "sha256:nav2", nav2_created),
         # От настоящих часов: план меряет возраст контейнера по ним (старше суток — пересоздать).
-        item("c2", "voice-assistant", "dev-old", "sha256:va-old", datetime.now(timezone.utc) - timedelta(hours=1)),
+        item(
+            "c2",
+            "voice-assistant",
+            "dev-old",
+            "sha256:va-old",
+            voice_created or datetime.now(timezone.utc) - timedelta(hours=1),
+            voice_started,
+        ),
     ]
     (fake / "resolved.json").write_text(json.dumps(resolved), encoding="utf-8")
     (fake / "raw.json").write_text(json.dumps(raw), encoding="utf-8")
@@ -513,17 +582,19 @@ def test_board_read_measures_age_from_the_last_start(tmp_path):
     """Выкатка №100: контейнер создан сутки назад, `docker start` полчаса назад — по возрасту не пересоздаётся."""
     real_now = datetime.now(timezone.utc)
     started = (real_now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
-    project, env = _board(tmp_path, nav2_created=real_now - timedelta(hours=30), nav2_started=started)
+    aged = real_now - timedelta(hours=30)
+    fresh = real_now - timedelta(hours=1)
+    project, env = _board(tmp_path, nav2_created=fresh, voice_created=aged, voice_started=started)
     result = _run_planner(project, env)
     assert result.returncode == 0, result.stderr
     assert "export ROBBOX_FORCE_RECREATE=''" in result.stdout
 
     never = tmp_path / "never"
     never.mkdir()
-    project, env = _board(never, nav2_created=real_now - timedelta(hours=30), nav2_started="0001-01-01T00:00:00Z")
+    project, env = _board(never, nav2_created=fresh, voice_created=aged, voice_started="0001-01-01T00:00:00Z")
     result = _run_planner(project, env)
     assert result.returncode == 0, result.stderr
-    assert "export ROBBOX_FORCE_RECREATE='nav2'" in result.stdout, "без StartedAt — от создания, как раньше"
+    assert "export ROBBOX_FORCE_RECREATE='voice-assistant'" in result.stdout, "без StartedAt — от создания, как раньше"
     assert "работает 30 ч" in result.stdout
 
 

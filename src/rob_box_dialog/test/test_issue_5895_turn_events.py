@@ -12,7 +12,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Command, parse
 from rob_box_dialog.e2e_events import KINDS
 from rob_box_dialog.session import Session
-from rob_box_dialog.turn import Answer, TurnEngine, command_tools, settle
+from rob_box_dialog.turn import Answer, TurnEngine, command_perform, command_tools, settle
 from rob_box_dialog.address import VOICE, Addressed
 from stop_stand import SPEAK, Ports, trip, words  # noqa: E402 — стенд рядом
 
@@ -104,6 +104,25 @@ def test_words_only_command_has_no_tools():
 def test_command_tools_of_an_invalid_answer_is_empty():
     assert command_tools(object()) == []
     assert command_tools(Command(speech="Привет")) == []
+
+
+def test_command_event_tells_the_kind_of_the_performance():
+    """Мостик `vector4` 19.12.2026 16:57Z: робот поёт, а «ГОЛОВА» пишет «ДЕЛАЕТ: без действий» - выступление уходит
+    владельцу мимо событий ``action`` и ``speech``. Событие ``command`` несёт его вид."""
+    events = Events()
+    song = Answer(parse({"perform": {"kind": "song", "segments": ["Зима пришла,\nснег лёг."], "backing": "calm"}}),
+                  "stub")
+    run(Ports([song]), events, "Робот, спой песню про зиму")
+    [(_text, command)] = events.of("command")
+    assert command["perform"] == "song" and command["tools"] == [] and command["valid"] is True
+
+
+def test_a_command_without_a_performance_has_no_perform_field():
+    events = Events()
+    run(Ports([words("Привет!")]), events, "Робот, привет")
+    [(_text, command)] = events.of("command")
+    assert "perform" not in command
+    assert command_perform(object()) == {} and command_perform(Command(speech="Привет")) == {}
 
 
 def test_chain_is_a_kind_of_the_e2e_db():

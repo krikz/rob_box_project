@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -196,6 +197,7 @@ def _run_build_step(
     cache: str = "true",
     cache_ref: str = "",
     no_cache: str = "false",
+    ros_distro: str = "",
 ) -> subprocess.CompletedProcess:
     """Substitute `${{ inputs.* }}` placeholders in bash_body with values.
 
@@ -218,6 +220,8 @@ def _run_build_step(
         "${{ inputs.cache }}": cache,
         "${{ inputs.cache-ref }}": cache_ref,
         "${{ inputs.no-cache }}": no_cache,
+        # env: ROS_DISTRO вызывающего workflow; не задан — GitHub подставляет пустую строку.
+        "${{ env.ROS_DISTRO }}": ros_distro,
     }
 
     def _expand(text: str) -> str:
@@ -512,6 +516,116 @@ def test_cache_ref_of_another_platform_is_its_own_tag(monkeypatch, tmp_path):
     assert _flag_values(build, "--cache-to") == [
         f"type=registry,ref={expected_ref},mode=max,ignore-error=true"
     ], build
+
+
+TAGS_LYRICAL = (
+    "ghcr.io/krikz/rob_box:led-matrix-lyrical-test\n"
+    "localhost:5000/krikz/rob_box:led-matrix-lyrical-test"
+)
+
+
+def test_cache_ref_of_another_ros_distro_is_its_own_tag(monkeypatch, tmp_path):
+    """Сборка Lyrical пишет кеш в `<service>-lyrical-buildcache`, а не в тег кеша Humble (#6302).
+
+    Имена образов дистрибутив различают (`<service>-<distro>-<tag>`), а тег кеша был общий: сборка Lyrical
+    затёрла бы его целиком (mode=max), и следующая сборка Humble шла бы под qemu без кеша.
+    """
+    log = _fake_docker(monkeypatch, tmp_path)
+    bash_body = _extract_build_step_bash(_load_action_yaml())
+    cp = _run_build_step(bash_body, service_name="led-matrix", tags=TAGS_LYRICAL, ros_distro="lyrical")
+    assert cp.returncode == 0, f"build script failed:\n{cp.stderr}\n{cp.stdout}"
+    build = _build_argv(log)
+    expected_ref = "localhost:5000/krikz/rob_box:led-matrix-lyrical-buildcache"
+    assert _flag_values(build, "--cache-from") == [f"type=registry,ref={expected_ref}"], build
+    assert _flag_values(build, "--cache-to") == [
+        f"type=registry,ref={expected_ref},mode=max,ignore-error=true"
+    ], build
+
+
+def test_cache_ref_of_humble_keeps_its_name(monkeypatch, tmp_path):
+    """У Humble имя кеша прежнее, без дистрибутива: под ним кеш уже лежит в реестре."""
+    log = _fake_docker(monkeypatch, tmp_path)
+    bash_body = _extract_build_step_bash(_load_action_yaml())
+    cp = _run_build_step(bash_body, service_name="led-matrix", tags=TAGS_TWO, ros_distro="humble")
+    assert cp.returncode == 0, f"build script failed:\n{cp.stderr}\n{cp.stdout}"
+    expected_ref = "localhost:5000/krikz/rob_box:led-matrix-buildcache"
+    assert _flag_values(_build_argv(log), "--cache-from") == [f"type=registry,ref={expected_ref}"]
+
+
+def test_cache_ref_of_another_distro_and_platform_carries_both(monkeypatch, tmp_path):
+    """Консоль площадки на Lyrical под amd64: `quest-lyrical-buildcache-amd64`."""
+    log = _fake_docker(monkeypatch, tmp_path)
+    bash_body = _extract_build_step_bash(_load_action_yaml())
+    cp = _run_build_step(
+        bash_body, service_name="quest", tags=TAGS_LYRICAL, platform="linux/amd64", ros_distro="lyrical"
+    )
+    assert cp.returncode == 0, f"build script failed:\n{cp.stderr}\n{cp.stdout}"
+    expected_ref = "localhost:5000/krikz/rob_box:quest-lyrical-buildcache-amd64"
+    assert _flag_values(_build_argv(log), "--cache-from") == [f"type=registry,ref={expected_ref}"]
+
+
+def test_explicit_cache_ref_ignores_the_ros_distro(monkeypatch, tmp_path):
+    log = _fake_docker(monkeypatch, tmp_path)
+    bash_body = _extract_build_step_bash(_load_action_yaml())
+    cp = _run_build_step(
+        bash_body,
+        service_name="led-matrix",
+        tags=TAGS_LYRICAL,
+        ros_distro="lyrical",
+        cache_ref="localhost:5000/krikz/rob_box:shared-builder-buildcache",
+    )
+    assert cp.returncode == 0, f"build script failed:\n{cp.stderr}\n{cp.stdout}"
+    assert _flag_values(_build_argv(log), "--cache-from") == [
+        "type=registry,ref=localhost:5000/krikz/rob_box:shared-builder-buildcache"
+    ]
+
+
+def test_ros_distro_that_cannot_be_a_tag_part_stops_the_build(monkeypatch, tmp_path):
+    """Значение идёт в имя тега реестра: мусор (`lyrical;rm`, пробел, заглавные) — отказ до сборки."""
+    log = _fake_docker(monkeypatch, tmp_path)
+    bash_body = _extract_build_step_bash(_load_action_yaml())
+    cp = _run_build_step(bash_body, service_name="led-matrix", tags=TAGS_LYRICAL, ros_distro="lyrical;rm")
+    assert cp.returncode == 2, f"{cp.returncode}\n{cp.stderr}\n{cp.stdout}"
+    assert "BUILD_ROS_DISTRO" in cp.stderr
+    calls = _invocations(log.read_text()) if log.exists() else []
+    assert not any(call[:2] == ["buildx", "build"] for call in calls), calls
+
+
+def test_build_step_passes_the_workflow_ros_distro():
+    """Композит берёт дистрибутив из `env.ROS_DISTRO` вызывающего workflow — все L-Build его объявляют."""
+    step_env = _build_step(_load_action_yaml())["env"]
+    assert step_env["BUILD_ROS_DISTRO"] == "${{ env.ROS_DISTRO }}"
+    workflows = REPO_ROOT / ".github" / "workflows"
+    missing = []
+    for path in sorted(workflows.glob("L-Build*.yml")):
+        text = path.read_text(encoding="utf-8")
+        if "./.github/actions/l-build-service" not in text or "ROS_DISTRO" not in text:
+            continue
+        if not re.search(r"(?m)^  ROS_DISTRO: \S+", text):
+            missing.append(path.name)
+    assert not missing, f"workflow с образами <service>-<distro>-… без env.ROS_DISTRO: {missing}"
+
+
+def test_local_build_passes_the_same_ros_distro_as_the_generator():
+    """`scripts/build/build.py` — тот же путь, что CI: дистрибутив из --ros-distro или из манифеста."""
+    import yaml
+
+    script = REPO_ROOT / "scripts" / "build" / "build.py"
+    default = yaml.safe_load((REPO_ROOT / "docker" / "build-manifest.yaml").read_text(encoding="utf-8"))[
+        "defaults"
+    ]["ros_distro"]
+    for extra, expected in (([], default), (["--ros-distro", "lyrical"], "lyrical")):
+        cp = subprocess.run(
+            [sys.executable, str(script), "service", "led-matrix", "--dry-run", "--no-push", *extra],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            cwd=REPO_ROOT,
+        )
+        assert cp.returncode == 0, cp.stderr
+        assert f"  BUILD_ROS_DISTRO={expected}" in cp.stdout.splitlines(), cp.stdout[-800:]
 
 
 def test_robot_platform_of_the_build_script_is_the_manifest_default():
