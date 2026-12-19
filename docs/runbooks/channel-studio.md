@@ -282,7 +282,7 @@ STUDIO_DIGEST_DRY_RUN=1 bash scripts/telegram/studio_story.sh
 ```bash
 bash scripts/telegram/studio_reel.sh grishkoski              # собрать выпуск и прислать черновик владельцу
 bash scripts/telegram/studio_reel.sh grishkoski --dry-run    # собрать файлы, ничего не слать и не писать в журнал
-bash scripts/telegram/studio_reel.sh grishkoski --pick "a.mp4@2,b.mp4"   # клипы и окна названы вручную
+bash scripts/telegram/studio_reel.sh grishkoski --pick "a.mp4@2,b.mp4" --title "Первый спуск"   # клипы, окна и заголовок вручную
 ```
 
 1. Движок закреплённой версии (`docker/studio/feed-studio.json`) собирает `reel`: ключ выпуска — ISO-неделя

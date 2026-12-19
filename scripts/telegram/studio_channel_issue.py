@@ -98,7 +98,8 @@ def music_of(channel: dict) -> Optional[Path]:
     return None
 
 
-def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", run: Runner = subprocess.run, out=print) -> Optional[dict]:
+def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", title: str = "",
+          run: Runner = subprocess.run, out=print) -> Optional[dict]:
     """Раскадровка, подпись и ролик выпуска в out_dir. None — материала нет (слот пропускается)."""
     media = channel["media"]
     folder = media / str(channel.get("folder") or "incoming")
@@ -111,6 +112,8 @@ def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", run
     ]  # fmt: skip
     if pick:
         args += ["--pick", pick]
+    if title:
+        args += ["--title", title]
     made = engine(cfg, args, run=run)
     if made.returncode == NOTHING_TO_SHOW:
         out(f"[studio-issue] {channel['id']}: в {folder} нет материала для выпуска — слот без черновика")
@@ -174,7 +177,8 @@ def ledger_add(cfg: dict, channel: dict, board: Path, status: str, run: Runner =
 
 
 def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry_run: bool = False, key: str = "",
-              pick: str = "", now: Optional[datetime] = None, run: Runner = subprocess.run, out=print) -> Optional[str]:
+              pick: str = "", title: str = "", now: Optional[datetime] = None, run: Runner = subprocess.run,
+              out=print) -> Optional[str]:
     """Собрать выпуск и прислать черновик. Возвращает имя выпуска; None — материала нет или сухой прогон."""
     import studio_state as st
 
@@ -183,7 +187,7 @@ def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry
     taken = set((st.load_state(state_path).get("issues") or {})) if state_path.exists() else set()
     issue_id = new_issue_id(channel["id"], key, taken)
     out_dir = channel["media"] / "drafts" / issue_id
-    files = build(cfg, channel, out_dir, key, pick=pick, run=run, out=out)
+    files = build(cfg, channel, out_dir, key, pick=pick, title=title, run=run, out=out)
     if files is None:
         return None
     post = files["post"].read_text(encoding="utf-8").strip()
@@ -314,6 +318,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="собрать файлы выпуска, не отправлять и не писать в журнал")
     ap.add_argument("--key", default="", help="ключ выпуска (по умолчанию — ISO-неделя)")
     ap.add_argument("--pick", default="", help="клипы по порядку, как у feedstudio reel --pick")
+    ap.add_argument("--title", default="", help="заголовок выпуска вместо очередного из профиля")
     ap.add_argument("--state", type=Path, default=STATE)
     args = ap.parse_args(argv)
     import channel_studio as cs
@@ -321,7 +326,8 @@ def main(argv=None) -> int:
     try:
         channel = channel_of(args.channel)
         bot = None if args.dry_run else cs.StudioBot()
-        run_issue(bot, load_config(), channel, args.state, cs.SHIFU_CHAT_ID, dry_run=args.dry_run, key=args.key, pick=args.pick)
+        run_issue(bot, load_config(), channel, args.state, cs.SHIFU_CHAT_ID, dry_run=args.dry_run, key=args.key,
+                  pick=args.pick, title=args.title)
     except (IssueError, OSError, subprocess.SubprocessError) as error:
         print(f"[studio-issue] {args.channel}: {error}", file=sys.stderr)
         return 1

@@ -142,8 +142,8 @@ def test_build_calls_the_pinned_engine_with_the_channel_ledger_and_music_only_wh
     (media / "music").mkdir()
     (media / "music" / "telegram-9.mp3").write_bytes(b"track")
     engine = Engine()
-    issue.build(CFG, ski, tmp_path / "out2", "2026-W51", pick="a.mp4@2,b.mp4", run=engine, **QUIET)
-    assert engine.calls[0][-2:] == ["--pick", "a.mp4@2,b.mp4"]
+    issue.build(CFG, ski, tmp_path / "out2", "2026-W51", pick="a.mp4@2,b.mp4", title="Первый спуск", run=engine, **QUIET)
+    assert engine.calls[0][-4:] == ["--pick", "a.mp4@2,b.mp4", "--title", "Первый спуск"]
     assert engine.calls[1][-2:] == ["--music", str(media / "music")]
 
 
