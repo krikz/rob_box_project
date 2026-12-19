@@ -177,11 +177,15 @@ COPY requirements.txt /tmp/requirements.txt
 #   - PortAudio поднимается без сервера PulseAudio (см. блок про PortAudio выше): модуль sounddevice зовёт
 #     Pa_Initialize() на импорте, pyaudio - в PyAudio(). Звуковых устройств при сборке нет, это не мешает;
 #     жалобы ALSA и JACK на их отсутствие (сотня строк) показываем только при отказе.
+#   - torch импортируется на платформе образа, колесо - CPU (#2609: сборка с CUDA съедала 1,6 ГиБ памяти) и
+#     считает matmul (на aarch64 он уже ломался, см. requirements.txt). Под Python 3.14 и arm64 колесо новое -
+#     пусть первой об отказе узнает сборка, а не tts_node на роботе.
 RUN --mount=type=cache,target=/root/.cache,sharing=locked \
     pip3 install --retries 5 --timeout 120 -r /tmp/requirements.txt && \
     python3 -c "import numpy, scipy, scipy.signal; apt = '/usr/lib/python3/dist-packages/'; assert numpy.__file__.startswith(apt) and scipy.__file__.startswith(apt), (numpy.__file__, scipy.__file__); print('numpy', numpy.__version__, 'scipy', scipy.__version__, '- пара из apt')" && \
     { python3 -c "import sounddevice, pyaudio; pyaudio.PyAudio().terminate(); print('PortAudio поднимается:', sounddevice.get_portaudio_version()[1])" 2>/tmp/portaudio_probe.err || { cat /tmp/portaudio_probe.err >&2; exit 1; }; } && \
     rm -f /tmp/portaudio_probe.err && \
+    python3 -c "import torch, torchaudio; assert torch.version.cuda is None, torch.version.cuda; x = torch.arange(6.0).reshape(2, 3); assert (x @ x.T).shape == (2, 2); print('torch', torch.__version__, 'torchaudio', torchaudio.__version__, '- CPU-колесо, matmul работает')" && \
     rm /tmp/requirements.txt
 
 # ============================================================================

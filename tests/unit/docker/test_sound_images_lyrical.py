@@ -153,6 +153,10 @@ def test_requirements_carry_what_python_314_needs() -> None:
     for pinned in ("torch", "torchaudio"):
         line = next(line for line in requirements if _name(line) == pinned)
         assert re.fullmatch(rf"{pinned}==[\d.]+\+cpu", line), f"пин CPU-колеса (#2609): {line}"
+    guard = _instructions(VOICE_BASE)[_index(VOICE_BASE, r"pip3 install .*-r /tmp/requirements\.txt")]
+    assert "import torch, torchaudio" in guard and "torch.version.cuda is None" in guard and "x @ x.T" in guard, (
+        f"сборка сама проверяет колесо torch на своей платформе (cp314, aarch64): {guard}"
+    )
 
 
 @pytest.mark.parametrize("dockerfile", NODES, ids=lambda path: path.parent.name)
