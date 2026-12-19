@@ -127,6 +127,15 @@ export interface ConnectionOptions {
 export const STREAM_ID_HELLO = 0x0000;
 // Control frames (HELLO/WELCOME/GOODBYE/ERROR) используют stream_id = 0.
 
+/** Разбор кадров сервера за окно (`Connection.takeMessageTiming`, #5977). */
+export interface MessageTiming {
+  maxMs: number;
+  /** Чей самый долгий разбор: топик потока, тип события (`tars_state`) или вид кадра (`welcome`); "" — кадров не было. */
+  maxSource: string;
+  totalMs: number;
+  count: number;
+}
+
 export class Connection {
   private ws: WebSocket | null = null;
   private opts: Required<Omit<ConnectionOptions, "pin" | "WebSocketCtor">> & { pin: string };
@@ -139,7 +148,11 @@ export class Connection {
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  /** До какого времени пауза между попытками не растёт (`retryNow`, RETURN_RETRY_WINDOW_MS); 0 — окна нет. */
+  private returnRetryUntilMs = 0;
   private closedByUser = false;
+  /** Связь отпущена, пока оператор не смотрит (`park`, #6221): входа заново нет до `resume`. */
+  private parked = false;
   /**
    * Номер текущего сокета. Обработчики каждого сокета помнят свой номер и
    * молчат, если он уже не текущий: закрытие и сообщения брошенного сокета
@@ -153,6 +166,12 @@ export class Connection {
   // увидел тишину, или ping задержала сеть. Уходит на сервер в client_report.
   private lastPingTickMs: number | null = null;
   private pingGapMaxMs = 0;
+  // Сколько главный поток стоит на разборе кадров сервера (#5977): долгие кадры в шлеме идут при заливках до 3 мс и
+  // подготовке кадра до 9 мс — время уходит вне цикла кадра, и разбор сообщений — первый подозреваемый.
+  private messageMaxMs = 0;
+  private messageMaxSource = "";
+  private messageTotalMs = 0;
+  private messageCount = 0;
   /** Когда пришёл последний кадр сервера — для строки о входе заново (#5708). */
   private lastRxMs: number | null = null;
   /** Последние тики таймера ping, мс: по ним видно, стоял ли поток страницы (#5708). */
@@ -231,6 +250,33 @@ export class Connection {
   }
 
   /**
+   * Разбор кадров сервера с прошлого вызова: самый долгий и чей он (поток или тип события), сумма (мс) и число;
+   * отсчёт начинается заново (#5977).
+   */
+  takeMessageTiming(): MessageTiming {
+    const timing = {
+      maxMs: this.messageMaxMs,
+      maxSource: this.messageMaxSource,
+      totalMs: this.messageTotalMs,
+      count: this.messageCount
+    };
+    this.messageMaxMs = 0;
+    this.messageMaxSource = "";
+    this.messageTotalMs = 0;
+    this.messageCount = 0;
+    return timing;
+  }
+
+  private noteMessageTime(spentMs: number, source: string): void {
+    if (this.messageCount === 0 || spentMs > this.messageMaxMs) {
+      this.messageMaxMs = spentMs;
+      this.messageMaxSource = source;
+    }
+    this.messageTotalMs += spentMs;
+    this.messageCount += 1;
+  }
+
+  /**
    * Версия subprotocol, выбранная сервером после open. `null` до open.
    * Если клиент запрашивал v2, а сервер ответил v1 (Phase 1 fallback) —
    * вернётся `"v1"`, и supervisor-команды будут no-op.
@@ -258,14 +304,77 @@ export class Connection {
 
   connect(): void {
     this.closedByUser = false;
+    this.parked = false;
     this.openSocket();
   }
 
   close(): void {
     this.closedByUser = true;
+    this.parked = false;
     this.clearTimers();
     this.dropSocket(1000, "client_close");
     this.setState("closed");
+  }
+
+  /**
+   * Войти заново сейчас, не дожидаясь назначенной паузы (#6086): оператор вернулся к шлему, сеть вернулась. Пауза
+   * между попытками растёт до `reconnectMaxMs` (30 с), и шлем, проспавший обрыв, ждал бы её конца со строкой «нет
+   * связи» — в сеансах владельца 16.12 он перезагружал страницу сам. Действует, только когда попытка назначена.
+   * Следующую минуту (RETURN_RETRY_WINDOW_MS) пауза между попытками не растёт — RETURN_RETRY_MS: разбуженный шлем
+   * поднимает Wi-Fi не сразу, и вход должен случиться вскоре после сети, а не через 16–30 с паузы.
+   *
+   * @returns `true` — попытка пошла сейчас.
+   */
+  retryNow(reason: string): boolean {
+    if (this.reconnectTimer === null || this.closedByUser || this.state !== "reconnecting") return false;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.notifyError("RECONNECT", `${reason}: вход сейчас, без паузы (была попытка ${this.reconnectAttempt})`);
+    // Не ноль: состояние остаётся «reconnecting» (строка «нет связи»), а не «connecting» первого входа.
+    this.reconnectAttempt = 1;
+    this.returnRetryUntilMs = Date.now() + RETURN_RETRY_WINDOW_MS;
+    this.openSocket();
+    return true;
+  }
+
+  /**
+   * Отпустить связь, пока оператор не смотрит (#6221). Спящий шлем держал сеанс консоли часами: таймеры спящей
+   * страницы заторможены, сторож моста закрывал сеанс, страница входила заново раз в 30–60 с — а выкатка и замена
+   * консоли ждут 0 сеансов. Сокет закрывается штатно (1000, «standby»), попытка входа не назначается.
+   * Состояние — «reconnecting» с пометкой PARKED_INFO: мостик снимает руль и потоки, как при разрыве, но без тревоги.
+   *
+   * @returns `true` — связь отпущена сейчас.
+   */
+  park(reason: string): boolean {
+    if (this.parked || this.closedByUser || this.state === "idle" || this.state === "auth_failed") return false;
+    this.parked = true;
+    this.clearTimers();
+    this.dropSocket(1000, "standby");
+    this.notifyError("PARKED", `${reason}: связь отпущена до возвращения оператора`);
+    this.setState("reconnecting", PARKED_INFO);
+    return true;
+  }
+
+  /**
+   * Вернуть связь после `park` (#6221): вход сейчас, следующую минуту пауза между попытками не растёт — как у
+   * `retryNow`: разбуженный шлем поднимает Wi-Fi не сразу.
+   *
+   * @returns `true` — попытка пошла сейчас.
+   */
+  resume(reason: string): boolean {
+    if (!this.parked || this.closedByUser) return false;
+    this.parked = false;
+    // Не RECONNECT: мостик не пишет «нет связи · попытка», пока идёт вход после ожидания — разрыва не было.
+    this.notifyError("RESUME", `${reason}: вход после ожидания`);
+    this.reconnectAttempt = 1;
+    this.returnRetryUntilMs = Date.now() + RETURN_RETRY_WINDOW_MS;
+    this.openSocket();
+    return true;
+  }
+
+  /** Связь отпущена до возвращения оператора (`park`). */
+  isParked(): boolean {
+    return this.parked;
   }
 
   /**
@@ -458,17 +567,23 @@ export class Connection {
 
     ws.addEventListener("message", (ev) => {
       if (stale()) return;
-      this.feedRx();
-      const buf = ev.data as ArrayBuffer;
-      const bytes = new Uint8Array(buf);
-      let frame: DecodedFrame;
+      const started = performance.now();
+      let source = "bad-frame";
       try {
-        frame = decodeFrame(bytes);
-      } catch (err) {
-        this.listeners.onError?.("BAD_PAYLOAD", (err as Error).message);
-        return;
+        this.feedRx();
+        const buf = ev.data as ArrayBuffer;
+        const bytes = new Uint8Array(buf);
+        let frame: DecodedFrame;
+        try {
+          frame = decodeFrame(bytes);
+        } catch (err) {
+          this.listeners.onError?.("BAD_PAYLOAD", (err as Error).message);
+          return;
+        }
+        source = this.dispatchFrame(frame);
+      } finally {
+        this.noteMessageTime(performance.now() - started, source);
       }
-      this.dispatchFrame(frame);
     });
 
     ws.addEventListener("close", (ev) => {
@@ -495,32 +610,32 @@ export class Connection {
     this.startConnectTimer();
   }
 
-  private dispatchFrame(frame: DecodedFrame): void {
+  /** Разобрать кадр сервера; вернуть, чей он: поток, тип события или вид кадра — для времени разбора (#5977). */
+  private dispatchFrame(frame: DecodedFrame): string {
     // Здесь нет строки в консоль на каждый кадр: видео, лидар и keepalive дают десятки кадров в секунду, и при
     // отладке со шлема через удалённые DevTools такая строка хоронила под собой всё остальное (#5579).
     if (frame.type === FrameType.WELCOME) {
       this.handleWelcome(frame);
-      return;
+      return "welcome";
     }
     if (frame.type === FrameType.GOODBYE) {
       this.ws?.close(1000, "goodbye");
-      return;
+      return "goodbye";
     }
     if (frame.type === FrameType.ERROR) {
       this.handleError(frame);
-      return;
+      return "error";
     }
     if (frame.type === FrameType.JSON_EVENT) {
-      this.handleJsonEvent(frame);
-      return;
+      return this.handleJsonEvent(frame);
     }
     if (frame.type === FrameType.BINARY_FRAME) {
       this.listeners.onBinaryFrame?.(frame.streamId, frame.payload);
-      return;
+      return this.streamIdToTopic.get(frame.streamId) ?? `stream ${frame.streamId}`;
     }
     if (frame.type === FrameType.STATE_UPDATE) {
       this.handleSupervisorState(frame.payload);
-      return;
+      return "state";
     }
     // SUBSCRIBE / UNSUBSCRIBE / JSON_CMD от сервера не ожидаются в Phase 1.
     // SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR — это client→server
@@ -531,9 +646,10 @@ export class Connection {
       frame.type === FrameType.RELEASE_FLOOR
     ) {
       this.listeners.onError?.("BAD_PAYLOAD", `unexpected server→client supervisor frame 0x${frame.type.toString(16)}`);
-      return;
+      return "unexpected";
     }
     this.listeners.onError?.("BAD_PAYLOAD", `unexpected server frame type ${frame.type}`);
+    return "unexpected";
   }
 
   private handleSupervisorState(payload: Uint8Array): void {
@@ -573,6 +689,7 @@ export class Connection {
     console.log("[quest] WELCOME received", obj);
     this.setState("connected");
     this.reconnectAttempt = 0;
+    this.returnRetryUntilMs = 0;
     const heldBy = typeof obj.teleop_floor_held_by === "string" ? obj.teleop_floor_held_by : null;
     // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает свой срок от
     // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
@@ -625,12 +742,13 @@ export class Connection {
     }
   }
 
-  private handleJsonEvent(frame: DecodedFrame): void {
+  /** Событие сервера; вернуть его тип (для времени разбора). */
+  private handleJsonEvent(frame: DecodedFrame): string {
     let ev: JsonEvent;
     try {
       ev = JSON.parse(new TextDecoder().decode(frame.payload));
     } catch {
-      return;
+      return "bad-event";
     }
     const type = (ev as { type?: string }).type;
     if (type === "pong") {
@@ -679,6 +797,7 @@ export class Connection {
       this.listeners.onStreamList?.(meta);
     }
     this.listeners.onJsonEvent?.(ev);
+    return typeof type === "string" && type !== "" ? type : "event";
   }
 
   // ----------------------------------------------------------------
@@ -830,15 +949,16 @@ export class Connection {
   // ----------------------------------------------------------------
 
   private scheduleReconnect(reason: string): void {
-    if (!this.opts.autoReconnect || this.closedByUser) return;
+    if (!this.opts.autoReconnect || this.closedByUser || this.parked) return;
     if (this.state === "auth_failed" || this.state === "closed") return;
     // Переподключение уже назначено: второй повод (закрытие того же сокета)
     // не должен ни ставить второй таймер, ни удлинять паузу.
     if (this.reconnectTimer !== null) return;
-    const delay = Math.min(
-      this.opts.reconnectMaxMs,
-      this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt)
-    );
+    // В окне после возвращения оператора пауза не растёт (RETURN_RETRY_WINDOW_MS), дальше — как обычно.
+    const returning = Date.now() < this.returnRetryUntilMs;
+    const delay = returning
+      ? Math.min(this.opts.reconnectMaxMs, RETURN_RETRY_MS)
+      : Math.min(this.opts.reconnectMaxMs, this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt));
     this.reconnectAttempt += 1;
     // Таймер — раньше слушателей: что бы ни случилось в их коде, попытка войти заново уже назначена (#5672).
     this.reconnectTimer = setTimeout(() => {
@@ -942,6 +1062,14 @@ export const SESSION_WATCHDOG_MS = 1500;
 export const RX_WATCHDOG_MS = 600;
 // Срок на открытие сокета: хватает на два ожидания mDNS по 2 с и вход после них (см. startConnectTimer).
 export const CONNECT_TIMEOUT_MS = 10_000;
+// Окно частых попыток после возвращения оператора или сети (`retryNow`): шлем, разбуженный после сна, поднимает
+// Wi-Fi не сразу. Сеанс владельца 17.12.2026: вернулся в 16:41:03Z, попытки через 2, 4 и 8 с упали (сети ещё нет),
+// следующая встала бы через 16 и 30 с; новая страница смогла загрузиться только к 16:41:52Z. В окне пауза между
+// попытками не растёт: страница входит не позже чем через RETURN_RETRY_MS после того, как сеть поднялась.
+export const RETURN_RETRY_MS = 2000;
+export const RETURN_RETRY_WINDOW_MS = 60_000;
+/** Пометка состояния «reconnecting» у отпущенной связи (`park`, #6221): мостик молчит о разрыве. */
+export const PARKED_INFO = "parked";
 const DEFAULT_PING_INTERVAL_MS = 200;
 /** Сколько последних тиков ping помнить для строки о входе заново: 16 тиков — около трёх секунд. */
 const PING_TICKS_KEPT = 16;

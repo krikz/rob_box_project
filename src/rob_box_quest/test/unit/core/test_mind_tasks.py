@@ -43,6 +43,22 @@ def test_board_is_parsed_and_sent_with_ages() -> None:
     }
 
 
+def test_person_tool_on_board_keeps_label_other_tools_do_not() -> None:
+    acting = [
+        {"tool": "find_person", "cls": "action.motion", "since": T - 12, "label": "Пётр Сергеевич"},
+        {"tool": "navigate_to_waypoint", "cls": "action.motion", "since": T - 5, "label": "деканат"},
+        {"tool": "approach_person", "cls": "action.motion", "since": T - 3, "label": "строка\nвторая"},
+    ]
+    board, note = mt.parse_tasks(_board(route=None, acting=acting))
+    assert note is None
+    event = mt.tasks_event(board, received_at=T, now=T)
+    assert event["acting"] == [
+        {"tool": "find_person", "cls": "action.motion", "age_s": 12.0, "label": "Пётр Сергеевич"},
+        {"tool": "navigate_to_waypoint", "cls": "action.motion", "age_s": 5.0},
+        {"tool": "approach_person", "cls": "action.motion", "age_s": 3.0},
+    ]
+
+
 def test_idle_board_has_no_route_and_no_acting() -> None:
     board, note = mt.parse_tasks(_board(route=None, acting=[]))
     assert note is None
@@ -167,6 +183,34 @@ def test_relay_without_board_ignores_the_topic() -> None:
     assert sent == []
 
 
+
+def test_route_goal_passes_with_its_own_fields_only() -> None:
+    """Цель маршрута (#6270, ядро 0.7.163): у маршрута доски — ``goal`` с полями ленты; вошедший посреди маршрута
+    клиент видит цель сразу, а не после следующей продажи."""
+    route = {
+        "task": "route",
+        "steps": ["столовая", "холл"],
+        "statuses": ["done"],
+        "since": T - 60,
+        "goal": {"kind": "sell", "target": 3, "item": "газета", "done": 1, "secret": "x"},
+    }
+    board, note = mt.parse_tasks(_board(route=route))
+    assert note is None
+    event = mt.tasks_event(board, received_at=T, now=T)
+    assert event["route"]["goal"] == {"kind": "sell", "target": 3, "item": "газета", "done": 1}
+
+
+@pytest.mark.parametrize(
+    "bad", ["продай три", {"target": 3}, {"kind": "sell", "target": 0}, {"kind": "Sell!", "target": 3}]
+)
+def test_broken_route_goal_is_left_out_not_the_route(bad) -> None:
+    route = {"task": "route", "steps": ["столовая"], "statuses": [], "since": T - 5, "goal": bad}
+    board, note = mt.parse_tasks(_board(route=route))
+    assert note is None
+    event = mt.tasks_event(board, received_at=T, now=T)
+    assert event["route"]["steps"] == ["столовая"] and "goal" not in event["route"]
+
+
 @pytest.mark.skipif(not _ROBOT_BOARD.exists(), reason="нет исходника доски робота")
 def test_contract_with_robot_board() -> None:
     """Всё, что публикует доска робота (rob_box_voice/core/task_board.py), консоль принимает без замечаний."""
@@ -196,3 +240,16 @@ def test_contract_with_robot_board() -> None:
     assert events[3]["acting"] == []
     assert events[4]["route"] is None
     assert robot.TOPIC == mt.TOPIC
+    # Цель маршрута (#6270) и счёт хода «куда ещё» — без замечаний.
+    published.clear()
+    goal = {"kind": "sell", "target": 3, "item": "газета"}
+    board.feed("chain", "t2", {"phase": "plan", "task": "route", "steps": ["столовая", "холл"], "goal": goal})
+    board.feed("chain", "t2", {"phase": "goal", "goal": {**goal, "done": 1}})
+    board.feed("user", "g1", {"source": "goal"})
+    board.feed("chain", "g1", {"phase": "plan", "task": "route", "steps": ["библиотека", "холл"], "goal": goal})
+    goals = []
+    for message in published:
+        parsed, note = mt.parse_tasks(message)
+        assert parsed is not None and note is None, (message, note)
+        goals.append(mt.tasks_event(parsed, received_at=clock[0], now=clock[0])["route"]["goal"])
+    assert goals == [goal, {**goal, "done": 1}, {**goal, "done": 1}]

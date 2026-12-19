@@ -4,7 +4,9 @@
 
 ## Что это
 
-Образ `<реестр>/krikz/rob_box:zenoh-router-1.10.2-pr2835`: штатный `eclipse/zenoh:1.10.2`, в котором заменены
+Образ `<реестр>/krikz/rob_box:zenoh-router-1.10.2-pr2835` (linux/arm64 — роутеры плат и шлюз площадки на Main Pi)
+и `<реестр>/krikz/rob_box:zenoh-router-1.10.2-pr2835-amd64` (linux/amd64 — роутер площадки на katana,
+`docker/site/compose.site.yaml`, #6219): штатный `eclipse/zenoh:1.10.2`, в котором заменены
 `/zenohd`, `/libzenoh_plugin_rest.so` и `/libzenoh_plugin_storage_manager.so`. Файлы собраны из тега zenoh `1.10.2`
 с патчем `patches/zenoh-pr2835-reclaim-expr-ids.patch` — это три коммита
 [PR #2835](https://github.com/eclipse-zenoh/zenoh/pull/2835) одним файлом.

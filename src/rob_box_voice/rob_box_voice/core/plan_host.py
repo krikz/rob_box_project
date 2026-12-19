@@ -230,6 +230,22 @@ def on_music_event(node: Any, msg: Any) -> None:
         host.on_music_event(event.event, event.track_id, event.fields)
 
 
+#: Род речи робота, когда пол голоса неизвестен (голос вне каталога) или средний: РОББОКС - «он» (фразы кода -
+#: «Приехал.», «Повернулся.»).
+SPEECH_GENDER_DEFAULT = "male"
+
+
+def speech_gender(node: Any) -> str:
+    """Раздел ``speech_gender`` снимка хода: в каком роде робот говорит о себе («я сделал» / «я сделала») - по полу
+    звучащего голоса робота (:func:`robot_voice`, ``gender_of`` каталога голосов), как задумано в #3696: решает код,
+    не модель по имени голоса. Подсказка модели велит брать род отсюда, а раздел пропал вместе с путём v1 (#4359,
+    04.11.2026) - модель угадывала: сцена владельца 18.12.2026 07:20Z, голос «Весельчак» (мужской) - «я видела», «я
+    приехала, понаблюдала». Пол неизвестен или средний - :data:`SPEECH_GENDER_DEFAULT`."""
+    provider, fallback = tts_state(node)
+    gender = gender_of(provider, robot_voice(node, provider, fallback))
+    return gender if gender in ("male", "female") else SPEECH_GENDER_DEFAULT
+
+
 def robot_voice(node: Any, provider: str, fallback: str) -> str:
     """Голос РОБОТА сейчас - им звучит рассказчик выступления (реплики с пустым ``voice``, #4084), и роль не должна
     звучать так же (#4045). Нода v2 не хранит ``_actual_tts_voice`` (его пишет только v1), а ``tts_state`` без него
@@ -285,4 +301,5 @@ def perform_busy(node: Any, driving: bool = False) -> Busy:
 
 __all__ = ["PLAN_EVENT_TOPIC", "TTS_PROVIDER_STATE_TOPIC", "begin_turn", "make_tool_executor",
            "note_perform_end", "note_perform_speech", "on_music", "on_music_event", "on_sound", "on_speech",
-           "on_the_way", "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "tts_context"]
+           "on_the_way", "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "speech_gender",
+           "tts_context"]

@@ -67,6 +67,18 @@ def test_list_passes_filter_and_builds_text_from_owner_data():
     assert "a1b2c3d4 - Кирилл (Очкарик); встреч 9; последняя нет данных; голос: да" in result.message
 
 
+def test_list_line_tells_the_look_when_the_owner_has_it():
+    """Приметы записи лица (слово владельца 18.12.2026): «описать его, как он выглядит» - строкой списка."""
+    row = {"id": "8de909a7", "name": None, "epithet": "Упрямый курильщик", "encounters": 16, "voice_linked": False,
+           "last_encounter": "2026-12-18T18:17:48Z", "look": "Рыжие усы, красная кепка, синяя куртка"}
+    tool, _owner = make(people.PeopleListTool, (True, "", {"people": [row], "total": 1, "shown": 1, "filter": "all"}))
+
+    result = tool.execute()
+
+    assert ("8de909a7 - Упрямый курильщик; встреч 16; последняя 2026-12-18T18:17:48Z; голос: нет; "
+            "приметы: Рыжие усы, красная кепка, синяя куртка") in result.message
+
+
 def test_list_filter_defaults_to_all_and_empty_list_is_said_plainly():
     tool, owner = make(people.PeopleListTool, (True, "", {"people": [], "total": 0, "shown": 0, "filter": "all"}))
 
@@ -155,21 +167,26 @@ def test_ros_call_without_a_ready_service_is_owner_unavailable():
     assert people.ros_people_call(node)(people.OP_LIST, "all", "", "") == (False, "owner_unavailable", {})
 
 
-def test_tools_are_visible_only_to_the_telegram_agent():
+#: Тулы лиц у ТАРС (#5895, слово владельца 16.12.2026 17:05Z «да, делать»): список и имя лица. Снимок - только в чате.
+OPERATOR_TOOLS = ("people_list", "name_person")
+
+
+def test_tools_are_visible_to_the_chat_and_list_and_name_also_to_tars():
     for name in TOOLS:
         entry = get_tool(name)
-        assert entry.telegram_visible and not entry.llm_visible and not entry.operator_visible
+        assert entry.telegram_visible and not entry.llm_visible
+        assert entry.operator_visible == (name in OPERATOR_TOOLS)
         assert name in {e.name for e in telegram_visible_tools()}
         assert name not in {e.name for e in llm_visible_tools()}
-        assert name not in {e.name for e in operator_visible_tools()}
+        assert (name in {e.name for e in operator_visible_tools()}) == (name in OPERATOR_TOOLS)
 
 
-def test_slice_policy_gives_the_tools_to_the_chat_agent_only():
+def test_slice_policy_gives_the_tools_to_the_chat_and_list_and_name_to_tars_never_to_the_voice():
     authority = load_default_authority()
     for name in TOOLS:
         assert authority.is_allowed(TELEGRAM_SENDER, name).allowed
         assert not authority.is_allowed(PERSONALITY_SENDER, name).allowed
-        assert not authority.is_allowed("avatar_supervisor", name).allowed
+        assert authority.is_allowed("avatar_supervisor", name).allowed == (name in OPERATOR_TOOLS)
 
 
 def test_schemas_are_narrow():
@@ -188,3 +205,33 @@ def test_photo_caption_uses_name_then_epithet_then_placeholder():
                           ({"name": None, "epithet": None}, "fff371fe - без имени")):
         tool, _ = make(people.PersonPhotoTool, (True, "", {"id": "fff371fe", "size": 4, **data}))
         assert tool.execute(id="fff371fe").data["caption"] == caption
+
+
+# --- поиск по имени (#5895) --------------------------------------------------------------------------------------------
+
+
+def test_list_query_asks_the_owner_to_search_the_whole_base():
+    found = {"people": ROWS[1:], "total": 1, "shown": 1, "filter": "name", "query": "кирилл"}
+    tool, owner = make(people.PeopleListTool, (True, "", found))
+    result = tool.execute(query=" Кирилл ")
+    assert owner.calls == [(people.OP_LIST, "name:Кирилл", "", "")]
+    assert result.success and result.data["query"] == "кирилл" and "a1b2c3d4 - Кирилл" in result.message
+
+
+def test_list_query_says_plainly_when_nobody_matches():
+    tool, _ = make(people.PeopleListTool, (True, "", {"people": [], "total": 0, "shown": 0, "filter": "name",
+                                                       "query": "вася"}))
+    assert tool.execute(query="Вася").message == "Лиц с «вася» в имени или кличке нет."
+
+
+def test_an_old_owner_without_name_search_is_searched_in_its_last_thirty_and_marked_partial():
+    class OldOwner(Owner):
+        def __call__(self, op, flt, person_id, name):
+            self.calls.append((op, flt, person_id, name))
+            return (False, "bad_filter", {}) if flt.startswith("name:") else self.reply
+
+    owner = OldOwner((True, "", {"people": ROWS, "total": 2, "shown": 2, "filter": "all"}))
+    tool = people.PeopleListTool(MagicMock(), owner)
+    result = tool.execute(query="очкар")
+    assert [c[1] for c in owner.calls] == ["name:очкар", "all"]
+    assert result.success and result.data["partial"] is True and [r["id"] for r in result.data["people"]] == ["a1b2c3d4"]

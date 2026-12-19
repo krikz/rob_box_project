@@ -88,6 +88,7 @@ from rob_box_core.speaker_wire import NAME_CONFIRMED
 from rob_box_core.tool_catalog import get_tool
 from rob_box_core.utterance import Sink, Utterance
 from rob_box_dialog import alone
+from rob_box_dialog import ask_reply
 from rob_box_dialog import counting
 from rob_box_dialog import fact_dictation
 from rob_box_dialog import face_group
@@ -101,20 +102,23 @@ from rob_box_dialog import siren_ask
 from rob_box_dialog import speech_show
 from rob_box_dialog.voice_warmth import no_warm_voices
 from rob_box_dialog import state_claim
+from rob_box_dialog import stop_move
 from rob_box_dialog import stop_talk
 from rob_box_dialog import theme_switch
 from rob_box_dialog import phrases
 from rob_box_dialog import tool_ask
 from rob_box_dialog import track_ref
+from rob_box_dialog import search_offer, trip_ask
 from rob_box_dialog import action_chain
 from rob_box_dialog.address import GREETING_REPLY, GREETING_WAKE, VOICE, WORDLESS, Addressed
 from rob_box_dialog.agents import agent_spec, allows_tier1, tools_for
-from rob_box_dialog.command import (Command, Expression, Form, Invalid, Performance, Result, ToolCall, current_form,
-                                    explain, fit_speech, loud_actions, plans_trip, turn_form)
+from rob_box_dialog.command import (Command, Expression, Form, Goal, Invalid, Performance, Result, ToolCall,
+                                    current_form, explain, fit_speech, loud_actions, plans_trip, turn_form)
 from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
-from rob_box_dialog.execute import full_wait, promising, wait_s
+from rob_box_dialog.execute import end_wait_s, full_wait, promising, wait_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
+from rob_box_dialog.given_words import sung_as_given
 from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
                                   stop_reask_phrase)
@@ -127,9 +131,9 @@ from rob_box_dialog.speaker_adapter import asks_recognized, known_voice_register
 from rob_box_dialog.window_reset import WindowGuard, reset_if_idle, reset_window
 from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks_to_listen, has_form,
                                   music_stop_claimed, same_stop_rest)
-from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
-                                       needs_words, robot_asked, show_asked, speech_asked, stop_slice, voice_asked,
-                                       voice_named)
+from rob_box_dialog.tools_view import (abilities_asked, asked_trip_tools, available_tools, catalogs_asked,
+                                       find_named, library_asked, music_asked, needs_words, report_named, robot_asked,
+                                       show_asked, speech_asked, stop_slice, voice_asked, voice_named)
 from rob_box_dialog.turn_log import (PERFORM_STARTED, SPEECH_OVER, SPEECH_SOUNDING, TOOL, USER, TurnAggregate,
                                      TurnLog, note_started, pending_fillers, phrase_label, results_of, speaker_label,
                                      speech_state)
@@ -145,6 +149,10 @@ UNKEPT = "unkept"
 PICKUP_MARK = "🗒️ [backlog] pickup"
 #: Метка строк лога окна вопроса тула: «открыт» после вопроса, «ответ» на реплику в окне.
 ASK_MARK = "❓ [tool-ask]"
+#: Метка строк лога предложения поехать (``trip_ask``, rob_box_project#6159): вопрос, ответ, задание оператора.
+TRIP_ASK_MARK = "❓ [trip-ask]"
+#: ``_Turn.reason`` хода с предложением поехать и ходов-ответов на него.
+TRIP_ASKED, TRIP_CONFIRMED, TRIP_DECLINED = "trip_ask:asked", "trip_ask:confirmed", "trip_ask:declined"
 #: Раздел снимка с исходами действий прошлых ходов (окно ``turn_log``: ``tool`` — структурой, не в тексте реплик).
 RECENT_ACTIONS = "recent_actions"
 #: Раздел снимка хода с фразой: фоновая фраза того же собеседника (``Backlog.recent_unaddressed``, §7.3).
@@ -167,9 +175,17 @@ def trips_in_flight(ports: Any) -> Tuple[Any, ...]:
 
 def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
     """Раздел ``trip`` снимка хода: робот в пути и куда. ``trips`` - запросы поездок в порядке отправки; цель называют
-    слова вызова последнего (прежнюю цель он вытеснил, rob_box_project#5632): точка или координаты. Не едет - ``None``."""
+    слова вызова последнего (прежнюю цель он вытеснил, rob_box_project#5632): точка или координаты. Слежение за
+    человеком (rob_box_project#6036) - за кем: имя вызова или ``knowledge.FOLLOW_ANYONE``; за предметом
+    (rob_box_project#6074) - слово предмета из вызова. Поиск знакомого (rob_box_project#6151) - кого ищет: имя
+    вызова. Не едет - ``None``."""
     if not trips:
         return None
+    tool = getattr(trips[-1], "tool", None)
+    if tool in kn.FOLLOW_TOOLS:
+        return {"driving": True, "following": _followed(trips[-1].args)}
+    if tool == kn.FIND_TOOL:
+        return {"driving": True, "searching": _followed(trips[-1].args)}
     args = trips[-1].args
     waypoint = args.get(kn.NAV_WAYPOINT_ARG)
     if isinstance(waypoint, str) and waypoint.strip():
@@ -177,6 +193,13 @@ def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
     if all(isinstance(args.get(axis), (int, float)) and not isinstance(args.get(axis), bool) for axis in ("x", "y")):
         return {"driving": True, "to": {"x": args["x"], "y": args["y"]}}
     return {"driving": True}
+
+
+def _followed(args: Mapping[str, Any]) -> str:
+    """За кем или за чем едет слежение: имя аргумента вызова, слово предмета (``knowledge.FOLLOW_OBJECT_ARG``) или
+    ``knowledge.FOLLOW_ANYONE`` («за мной» - без имени)."""
+    name = args.get(kn.APPROACH_NAME_FIELD) or args.get(kn.FOLLOW_OBJECT_ARG)
+    return name.strip() if isinstance(name, str) and name.strip() else kn.FOLLOW_ANYONE
 
 
 def host_sections(snap: SessionSnapshot, music: Any, providers: Sequence[Any] = (),
@@ -292,6 +315,7 @@ class _Turn:
     queried: Tuple[ActionResult, ...] = ()  # исходы выполненного в этом ходе query (для страховки от молчания)
     replacing: bool = False  # ход заказал новую музыку, пока играла прежняя (#4313): фразы ожидания - по этому факту
     waiting: str = "llm"  # чего ждёт ход: ответа LLM или события владельца (класс действия) — фразы В31
+    waiting_tool: str = ""  # тул первого ждущего действия: у разворота к людям своя фраза ожидания, не «Еду.» класса
     promising: bool = False  # ход ждёт окно старта поездки: «Еду к точке …» скажет исход, не промежуточная фраза (#5632)
     trip_voiced: bool = False  # речь модели сказана планом поездки: обещание кода «Еду к точке …» не звучит (#5789)
     retried: int = 0  # повторы модели за ответ не тот (``VIOLATION_SILENT_ANSWER``, ``…_REMOTE_OWED``)
@@ -317,10 +341,32 @@ class _Turn:
     pickup_view: Mapping[str, Any] = field(default_factory=dict)  # раздел ``backlog_pickup``: кто и что сказал
     #: Таблица вейков личности (``SessionSnapshot.wake_words``, профиль продукта): ей снимают вейк с реплики хода.
     wake_words: Optional[Tuple[str, ...]] = None
+    #: Продолжение задания оператора (``knowledge.TASK_SOURCE``): номер продолжения, у самого задания - 0
+    #: (:func:`continue_task`).
+    task_round: int = 0
+    #: Номер задания оператора (``TurnEngine.task_gen`` на его начало, :func:`mark_task`); у продолжения - как у
+    #: задания; не задание - 0.
+    task_gen: int = 0
+    #: Слова задания оператора с уточнениями (:func:`mark_task`); у продолжения - как у задания; не задание - ``""``.
+    #: По ним ход задания выбирает срез тулов (:func:`slice_text`).
+    task_text: str = ""
+    #: Слова среза хода, что кончился вопросом модели, - у хода-ответа (:func:`mark_reply`, :func:`slice_text`).
+    asked_text: str = ""
+    #: Продолжение просьбы человека (``knowledge.REQUEST_SOURCE``, :func:`continue_request`): номер продолжения, у
+    #: самой просьбы - 0.
+    request_round: int = 0
     #: Ход - ответ на приветствие при встрече (``address.GREETING_REPLY``): имя, которым робот только что назвал
     #: человека, узнав его по лицу (кадр ``GreetingReply``); иначе ``""``. Раздел ``speaker`` хода и страж чужих имён
     #: его принимают (:func:`greeting_sections`, :func:`foreign_keys`).
     greeted: str = ""
+    #: Сколько по цели маршрута сделано в этом ходе (``Command.goal_done``, наибольшее за итерации хода;
+    #: rob_box_project#6270): вереница с целью прибавляет его к своему счёту (:func:`count_goal`).
+    goal_done: int = 0
+    #: Пометка кода о цели идущей вереницы (:func:`goal_note`) - в конце реплики хода в запросе (:func:`user_text`).
+    goal_note: str = ""
+    #: Ход «куда ещё» цели маршрута (``knowledge.GOAL_SOURCE``, :func:`more_goal`): вереница, чью цель он продолжает,
+    #: - его вереница берёт её цель, счёт и места (:func:`goal_run`); у остальных ходов - ``None``.
+    goal_from: Optional["ChainRun"] = field(default=None, repr=False, compare=False)
 
 
 def picked_heard(addressed: Addressed) -> Tuple[Tuple[str, str], ...]:
@@ -360,7 +406,13 @@ def background_section(addressed: Addressed) -> Tuple[Mapping[str, Any], ...]:
 def user_text(turn: "_Turn") -> str:
     """Реплика человека в запросе хода: подхват — фразы с тегом авторства, иначе — текст хода; у ответа на
     остановке маршрута (``knowledge.STOP_REPLY_SOURCE``) перед словами человека — пометка кода
-    ``knowledge.STOP_REPLY_NOTE``."""
+    ``knowledge.STOP_REPLY_NOTE``; пока идёт вереница с целью - в конце пометка цели (``_Turn.goal_note``,
+    rob_box_project#6270)."""
+    return f"{_user_words(turn)}{turn.goal_note}"
+
+
+def _user_words(turn: "_Turn") -> str:
+    """Реплика хода без пометки цели (:func:`user_text`)."""
     if turn.source == kn.STOP_REPLY_SOURCE:
         return kn.STOP_REPLY_NOTE.format(text=turn.text)
     if not turn.heard:
@@ -485,11 +537,15 @@ def may_pass(turn: "_Turn") -> bool:
     """Ходу можно честно промолчать (``passed``): подхват бэклога и ходы на остановке маршрута
     (``knowledge.STOP_SOURCES``, rob_box_project#5756 шаг 2) - поручение себе «глянь, там ли …; если там - скажи»: в
     кабинете никого - говорить некому; и фраза без вейка в окне ответа остановки: люди в кабинете говорят и между
-    собой. На реплику с обращением молчать нельзя."""
-    return turn.pickup or turn.source in kn.STOP_SOURCES
+    собой. Ход продолжения задания оператора (``knowledge.TASK_SOURCE``): задание выполнено - сказать нечего. Ход
+    «куда ещё» цели маршрута (``knowledge.GOAL_SOURCE``): больше ехать некуда. Ход продолжения просьбы
+    (``knowledge.REQUEST_SOURCE``): просьба выполнена. На реплику с обращением молчать нельзя."""
+    return turn.pickup or turn.source in (*kn.STOP_SOURCES, kn.TASK_SOURCE, kn.GOAL_SOURCE, kn.REQUEST_SOURCE)
 
 
-def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), sing: str = "") -> Form:
+def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), sing: str = "",
+                 waypoints: Optional[Tuple[str, ...]] = None, people: Optional[Tuple[str, ...]] = None,
+                 goal_open: bool = False) -> Form:
     """Форма команды хода (ADR-0148 п.2): ``passed`` — только при подхвате бэклога и в ходе остановки маршрута
     (:func:`may_pass`; адресованную реплику
     молчанием не закрыть: схема его не содержит, валидатор моста шлёт нарушение); голос реплики — только когда человек
@@ -503,11 +559,16 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     (``tools_view.music_asked``); песня и рэп ставят её по смыслу (``knowledge.PERFORM_BACKING_BY_KIND``).
     ``library`` — реплика просит найти в библиотеке (``tools_view.library_asked``): ``memory_save`` в этом ходе
     закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает;
-    в ходе остановки «скажи» в поручении - условие («если там - скажи»), речи оно не требует. ``on_route`` — ход
+    не у ходов ``knowledge.SPEECH_FREE_SOURCES``: в ходе остановки «скажи» в поручении - условие («если там -
+    скажи»), в ходе продолжения просьбы «расскажи» просьбы уже сказано на остановках. ``on_route`` — ход
     на остановке маршрута (по приезде или ответ человеку там): слова о приезде в нём правда
     (``knowledge.STOP_TRUE_CLAIMS``).
     ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
-    гарды обещаний не судят.
+    гарды обещаний не судят. ``trip_offer`` — ход может предложить поездку вне среза (:func:`trips_offered`, #6159).
+    ``waypoints`` — имена точек активной карты (:func:`known_waypoints`): поездка к точке не из них - нарушение.
+    ``people`` — имена и клички знакомых лиц (:func:`known_people`): поиск человека не по ним - нарушение.
+    ``goal`` — цель маршрута (rob_box_project#6270): не в ходе на остановке; ``goal_done`` — сделанное по цели:
+    только пока идёт вереница с целью (``goal_open``, :func:`goal_running`).
     Имена — только голосов звучащего провайдера (``grammar.own_voices``): голос реплики модель берёт из его каталога, а
     имя голоса другого провайдера («Антон» — и голос Яндекса, и человек) форму не открывает."""
     names = tuple(name for entry in own_voices(voices) for name in entry if name)
@@ -518,11 +579,48 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         sing_over=bool(sing) and snapshot.music_playing,
         backing=music_asked(turn.text),
         library=library_asked(turn.text),
-        needs_speech=speech_asked(turn.text) and turn.source != kn.STOP_SOURCE,  # «если там - скажи»: условие
+        needs_speech=speech_asked(turn.text) and turn.source not in kn.SPEECH_FREE_SOURCES,
         on_route=turn.source in kn.STOP_SOURCES,
         abilities=abilities_asked(turn.text),
         text=turn.text,
+        trip_offer=trips_offered(turn, snapshot),
+        waypoints=waypoints,
+        people=people,
+        goal=turn.source not in kn.STOP_SOURCES,
+        goal_done=goal_open,
     )
+
+
+def known_waypoints(ports: Any) -> Optional[Tuple[str, ...]]:
+    """Имена точек активной карты по необязательному порту ``waypoints`` (хост - тема ``/navigation/waypoints``,
+    rob_box_project#6159) для ``Form.waypoints``. ``None`` - реестр неизвестен (порта нет, тема молчит, карты нет):
+    точки поездок не сверяются, ответит тул."""
+    return _registry(ports, "waypoints")
+
+
+def known_people(ports: Any) -> Optional[Tuple[str, ...]]:
+    """Имена и клички знакомых лиц по необязательному порту ``people`` (хост - тема ``/perception/people/names``,
+    rob_box_project#6159) для ``Form.people``. ``None`` - не знаем: имена поиска не сверяются, ответит тул."""
+    return _registry(ports, "people")
+
+
+def _registry(ports: Any, port: str) -> Optional[Tuple[str, ...]]:
+    ask = getattr(ports, port, None)
+    names = ask() if callable(ask) else None
+    return tuple(names) if names else None
+
+
+def trips_offered(turn: "_Turn", snapshot: SessionSnapshot) -> bool:
+    """Может ли ход предложить поездку, которой человек не просил глаголом (``Form.trip_offer``, rob_box_project#6159):
+    реплика Личности (её слышат динамики - спросить вслух есть кому), не ход на остановке маршрута (дальше везёт
+    маршрут, ``stop_slice``) и не подхват бэклога (фразу говорили не роботу) - кроме подхвата сразу после вопроса
+    модели (``_Turn.asked_text``, :func:`mark_reply`): в бэклоге тогда ответ роботу. Стенд HIL 18.12.2026 07:15Z: «из
+    санузла тянет - разберись и доложи начальнику» → «Как зовут начальника?» → «Пётр Сергеевич» без вейка ушёл в
+    бэклог, «робот» его поднял; план модели «санузел, осмотр, доклад» отбит (``tool_not_available``: поездки в срезе
+    нет, а предложения в подхвате не было), модель сказала словами «собираюсь доехать и проверить» - и на «да,
+    езжай» доклад из плана пропал."""
+    answers = not turn.pickup or bool(turn.asked_text)
+    return snapshot.agent == kn.AGENTS[0] and answers and turn.source not in kn.STOP_SOURCES
 
 
 #: Путь пения хода от хоста: ``(реплика, прошлые реплики человека в окне, играет ли музыка) -> id кандидата``
@@ -586,11 +684,25 @@ def speaks_aloud(snapshot: SessionSnapshot) -> bool:
     return agent_spec(snapshot.agent).sink == Sink.SPEAKERS and snapshot.top("Silence") is None
 
 
+#: Голосовые выходы агентов: реплика звучит динамиками (Личность) или в шлеме оператора (ТАРС). Текстовый канал (чат
+#: Telegram, ``sink=None``) сюда не входит: его молчание после чтения ловит :func:`read_owed`.
+VOICE_SINKS = (Sink.SPEAKERS, Sink.HEADSET)
+
+
+def answers_by_voice(snapshot: SessionSnapshot) -> bool:
+    """Агент отвечает голосом (динамики или шлем) и не тишина: голый ответ лицом такому агенту - молчание.
+
+    Шлем - с rob_box_project#5917: сеанс владельца 16.12.2026 12:20-12:23Z, на «у на экране ничего нет», «тарс»,
+    «давай добавим спецэффекты» ТАРС отвечал одной анимацией лица робота - пять ходов без слов (``no_speech``), в шлеме
+    тишина. Лицо робота оператор в шлеме может и не видеть."""
+    return agent_spec(snapshot.agent).sink in VOICE_SINKS and snapshot.top("Silence") is None
+
+
 def words_owed(snapshot: SessionSnapshot, text: str, cmd: Command, wake_words: Optional[Sequence[str]] = None) -> bool:
-    """Команда модели не слышна, а человек ждёт слов: :func:`speaks_aloud` (и при подхвате бэклога), и
-    сама команда без слов (``tools_view.needs_words``: голая анимация, которую словами не просили). ``wake_words`` -
-    таблица вейков хода: ей снимают вейк перед разбором просьбы о тишине (#5105)."""
-    return speaks_aloud(snapshot) and needs_words(text, cmd, wake_words)
+    """Команда модели не слышна, а человек ждёт слов: :func:`answers_by_voice` (Личность, в том числе при подхвате
+    бэклога, и оператор в шлеме), и сама команда без слов (``tools_view.needs_words``: голая анимация, которую словами
+    не просили). ``wake_words`` - таблица вейков хода: ей снимают вейк перед разбором просьбы о тишине (#5105)."""
+    return answers_by_voice(snapshot) and needs_words(text, cmd, wake_words)
 
 
 def read_owed(snapshot: SessionSnapshot, turn: "_Turn", cmd: Command) -> bool:
@@ -623,9 +735,13 @@ def catalog_owed(snapshot: SessionSnapshot, turn: "_Turn", cmd: Command) -> str:
     тул робота (``tools_view.catalogs_asked``: «какие звуки ты умеешь?», «какими голосами ты умеешь говорить?»), агенту
     тул каталога доступен, а ответ - без его данных: в ходе тул не читали и в команде его нет (М11 n109, 01:12:19:
     «Умею подтверждать… глючить…» - звуки по памяти; М12 n401, 05:22:14: «надёжный мужчина… русоволосый друг детства»
-    - голоса по памяти). Встречный вопрос, перформанс и пропуск хода - не ответ о каталоге. Решает код по реплике
-    человека и структуре команды, не по тексту ответа (ADR-0148)."""
-    if cmd.ask is not None or cmd.perform is not None or cmd.passed:
+    - голоса по памяти). Встречный вопрос, перформанс и пропуск хода - не ответ о каталоге. Ход задания оператора
+    (``knowledge.TASK_SOURCES``) - не вопрос человека: в длинном задании слово о звуках и «сколько» стоят врозь
+    (стенд 16.12.2026 15:31:19Z, роль «кот Бегемот»: «Звук: короткий «ха-ха» на удачной шутке» и «Веди счёт: сколько
+    лиц» - код вернул модели «каталог звуков без данных», после повтора выкинул анимации и чтение точек и сказал
+    «Звуков у меня 53…»; роль не началась). Решает код по реплике человека и структуре команды, не по тексту ответа
+    (ADR-0148)."""
+    if cmd.ask is not None or cmd.perform is not None or cmd.passed or turn.source in kn.TASK_SOURCES:
         return ""
     available = tools_for(agent_spec(snapshot.agent), snapshot.owners)
     for key in catalogs_asked(turn.text):
@@ -871,6 +987,17 @@ def note_stop_said(turn: "_Turn", command: Tier1Command) -> None:
         turn.stop_said = True
 
 
+def unsaid_notes(turn: "_Turn", results: Sequence[ActionResult]) -> Sequence[ActionResult]:
+    """Исходы без записной книжки маршрута в ходах на остановке (``knowledge.STOP_SOURCES``): тулы памяти там пишут и
+    читают записи самого робота (:func:`notes_side`), это не разговор с людьми - фразы кода о них не звучат, и слова
+    модели рядом с записью не подменяются фразой записи (``fact_dictation.saved``). Стенд HIL 19.12.2026 03:48Z и
+    03:55Z: робот вслух прочёл свою запись «Запомнил: На кафедре Борис Аркадьевич отказался покупать газету у кота
+    Бегемота.» - модель вызвала ``memory_save`` без речи, и успех записи сказал код."""
+    if turn.source not in kn.STOP_SOURCES:
+        return results
+    return [result for result in results if result.tool not in kn.PERSON_SCOPED_TOOLS]
+
+
 def unsaid_stops(turn: "_Turn", results: Sequence[ActionResult]) -> Sequence[ActionResult]:
     """Исходы без стопа музыки, о котором ход уже сказал (``_Turn.stop_said``): «хватит, диджей выключай» - Tier-1
     сказал «Выключил музыку», а стоп модели в том же ходе (``STOPPED_EARLIER_FIELD``) второй раз этого не говорит."""
@@ -986,7 +1113,8 @@ async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     схема и валидатор моста видят её на время вызовов LLM этого хода."""
     if hold_silence(engine, turn) or answer_listen_only(engine, turn) or await answer_recognized(engine, turn, snap):
         return
-    form = command_form(turn, snap, engine._voices(), await sing_route(engine, turn, snap))
+    form = command_form(turn, snap, engine._voices(), await sing_route(engine, turn, snap),
+                        known_waypoints(engine._ports), known_people(engine._ports), goal_running(engine))
     over = " поверх играющего" if form.sing_over else ""
     kinds = "" if form.backing else " подложка=песня,рэп"  # сказка, анекдот, стих - без бита, музыку не просили
     tools = list(form.closed_tools()) or "-"
@@ -994,10 +1122,20 @@ async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     abilities = " умения=вопрос" if form.abilities else ""  # рассказ об умениях гарды обещаний не судят (#5538)
     engine._log.info(
         f"{LOG_MARK} форма команды: закрыты={list(form.closed()) or '-'} пение={sing_label(form)}{over}"
-        f"{kinds} тулы={tools}{speech}{abilities} turn={turn.turn_id}"
+        f"{kinds} тулы={tools}{speech}{abilities}{registry_label(form)} turn={turn.turn_id}"
     )
     with turn_form(form):
         await engine._understand(turn, snap)
+
+
+def registry_label(form: Form) -> str:
+    """Сколько точек карты и имён знакомых знает ход (``Form.waypoints``, ``Form.people``, rob_box_project#6159) - для
+    строки лога формы: по ней видно, дошли ли темы реестров до хоста; «?» - не знает (тема молчит, пусто)."""
+    return f" точки={_count(form.waypoints)} имена={_count(form.people)}"
+
+
+def _count(names: Optional[Tuple[str, ...]]) -> str:
+    return "?" if names is None else str(len(names))
 
 
 async def read_memory_condition(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot,
@@ -1016,9 +1154,71 @@ async def read_memory_condition(engine: "TurnEngine", turn: "_Turn", snap: Sessi
 
 async def act_on_result(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot,
                         last: bool) -> Optional[str]:
+    result = unasked_by_words(engine, turn, result, snap)
+    if isinstance(result, Command) and result.unasked:
+        return await offer_trip(engine, turn, result, snap, last)
     if isinstance(result, Command):
         return await engine._act(turn, result, snap, last=last)
     return await _close_invalid(engine, turn, result, snap, last=last)
+
+
+def proposed_trips(turn: "_Turn", offered: Sequence[Any], snap: SessionSnapshot) -> Sequence[Any]:
+    """Поездка без глагола движения - предложением (rob_box_project#6159, шаг 2). Стенд HIL 17.12.2026 21:15Z: на «из
+    санузла сигаретами тянет - разберись и доложи начальнику» тулов поездки в срезе не было, и модель не пробовала ехать
+    - сразу «доложила» начальнику выдуманный запах. В ход, что может предложить поездку (:func:`trips_offered`), без
+    тулов движения в срезе (:func:`_driving_in`: поиск начальника по словам доклада не в счёт) код ставит
+    ``knowledge.TRIP_OFFER_TOOL`` в конец среза, если есть место: группы, что назвали слова («спой про енота» - музыка),
+    он не вытесняет. Позвала - команда идёт вопросом «Поехать: …?»
+    (:func:`unasked_by_words`, :func:`offer_trip`)."""
+    names = [tool.name for tool in offered]
+    if not offered or not trips_offered(turn, snap) or _driving_in(names, slice_text(turn)):
+        return offered
+    if kn.TRIP_OFFER_TOOL not in tools_for(agent_spec(snap.agent), snap.owners):
+        return offered
+    return tuple(get_tool(name) for name in (names + [kn.TRIP_OFFER_TOOL])[:kn.TOOLS_VISIBLE_MAX])
+
+
+def _driving_in(names: Sequence[str], text: str) -> bool:
+    """Есть ли в срезе тул движения, что открыли слова езды или поиска (тогда поездка предложением не нужна). Поиск
+    знакомого по словам доклада (``tools_view.report_named``: «разберись и доложи начальнику», стенд HIL 17.12.2026) -
+    не он: до начальника доведёт поиск, а до санузла - только поездка к точке."""
+    moving = set(names) & set(kn.MOTION_TOOLS)
+    if report_named(text) and not find_named(text):
+        moving.discard(kn.FIND_TOOL)
+    return bool(moving)
+
+
+def unasked_by_words(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot) -> Any:
+    """Поездки к цели в команде хода, которых слова человека не открыли (``tools_view.asked_trip_tools``: глагол
+    движения открывает все, «найди …» - поиск знакомого), - пометка ``Command.unasked``: ход их предложит вопросом, а не
+    исполнит. Касается хода, что может предлагать поездку (:func:`trips_offered`); остальное - как есть."""
+    if not isinstance(result, Command) or not trips_offered(turn, snap):
+        return result
+    asked = asked_trip_tools(slice_text(turn), bool(trips_in_flight(engine._ports)))
+    trips = tuple(dict.fromkeys(call.tool for call in result.actions if call.tool in kn.TRIP_ASK_TOOLS
+                                and call.tool not in asked and call.tool not in result.unasked))
+    return replace(result, unasked=result.unasked + trips) if trips else result
+
+
+async def offer_trip(engine: "TurnEngine", turn: "_Turn", cmd: Command, snap: SessionSnapshot,
+                     last: bool) -> Optional[str]:
+    """Поездка, которой человек не просил глаголом (``Command.unasked``, rob_box_project#6159; слово владельца
+    17.12.2026: «лучше в таком случае он переспросит и ждёт подтверждения»): команда не исполняется, код спрашивает
+    «Поехать: санузел, потом Пётр Сергеевич? Скажи «да» — поеду.» и кладёт кадр предложения (``trip_ask.offer``);
+    «да» исполнит её целиком (:func:`answer_trip`). Слова модели не звучат: план прозвучит после «да». Задание
+    оператора (``knowledge.TASK_SOURCES``) едет без вопроса: подтверждать вслух некому, слово оператора и есть
+    согласие."""
+    if turn.source in kn.TASK_SOURCES:
+        engine._log.info(f"{LOG_MARK} {TRIP_ASK_MARK} задание оператора - еду без вопроса: {trip_ask.describe(cmd)} "
+                         f"turn={turn.turn_id}")
+        return await engine._act(turn, replace(cmd, unasked=()), snap, last=last)
+    turn.stage, turn.reason = "done", TRIP_ASKED
+    speech_id = engine._say(turn, trip_ask.question(cmd))
+    if speech_id is not None:
+        trip_ask.offer(engine.session, cmd, speech_id, slice_text(turn))
+    engine._log.info(f"{LOG_MARK} {TRIP_ASK_MARK} предложено: {trip_ask.describe(cmd)} вне среза={list(cmd.unasked)} "
+                     f"окно={'да' if speech_id else 'нет'} turn={turn.turn_id}")
+    return None
 
 
 def outcome_phrase(results: Sequence[ActionResult]) -> Optional[str]:
@@ -1111,6 +1311,17 @@ def hand_perform(ports: Ports, turn_id: str, epoch: int, cmd: Command, log: Any 
     return True, phrases.text(str(key))
 
 
+def given_song(engine: "TurnEngine", turn: "_Turn", cmd: Command) -> Command:
+    """Песня или рэп со словами, которые дал человек («спой песню с этими словами: …», rob_box_project#6327): сегменты
+    - его строки по куплетам (``given_words.sung_as_given``), не текст модели; строка лога - сколько строк человека и
+    сколько сегментов было у модели."""
+    sung, counts = sung_as_given(cmd, turn.text)
+    if counts is not None:
+        engine._log.info(f"{LOG_MARK} слова песни - человека: строк {counts[0]}, куплетов {len(sung.perform.segments)} "
+                         f"(у модели было сегментов {counts[1]}) turn={turn.turn_id}")
+    return sung
+
+
 def asked_voice(cmd: Command) -> Command:
     """Голос, которым человек просил выступить («спой голосом Алисы», решение Шифу 28.10): поле ``voice``
     команды форма хода открывает только по просьбе о голосе в этой реплике (``Form.voice``), валидатор сверяет его с
@@ -1148,6 +1359,43 @@ def _runnable(actions: Sequence[ToolCall], last: bool) -> Tuple[ToolCall, ...]:
     """Действия к исполнению: на последней итерации ``query`` уже не исполняется (данные некому вернуть). Класс -
     вызова (``knowledge.call_class``): ``music_library`` list/search/info - ``query``."""
     return tuple(a for a in actions if not last or kn.call_class(a.tool, a.args) != _QUERY)
+
+
+def action_data(call: ToolCall, result: ActionResult) -> Dict[str, Any]:
+    """Данные события хода ``action``: тул, статус, причина, класс; у тулов встречи (``knowledge.MEETING_TOOLS``) с
+    именем - ещё ``label``, имя по правилу подписи шага (``action_chain.step_label``): экран «ГОЛОВА» видит адресата
+    и у одиночного поиска, не только у шага вереницы. Без имени (подъезд «ко мне») поля нет. У разворота к людям -
+    ещё ``group``, счёт гостей (:func:`group_count`)."""
+    data = _labelled(call, {"tool": result.tool, "status": result.status, "reason": result.reason,
+                            "cls": result.cls})
+    return {**data, **group_count(call, result)}
+
+
+def group_count(call: ToolCall, result: ActionResult) -> Dict[str, Any]:
+    """Поле ``group`` события разворота к людям (``knowledge.FACE_GROUP_TOOL``): сколько людей в группе он насчитал
+    (``seen`` - ``group`` его данных) и скольких ждали (``expected`` - из вызова, не задано - ``None``).
+    rob_box_project#6270, мостик `vector4` 19.12.2026 14:50Z: экскурсия на «ГОЛОВЕ» видна шагами, а «дошли ли все» -
+    нет; так «поворот к людям - 2 из 2». Счёта нет (отказ разворота, тул без поля) - поля нет."""
+    seen = result.data.get("group") if result.tool == kn.FACE_GROUP_TOOL else None
+    if not isinstance(seen, int) or isinstance(seen, bool):
+        return {}
+    expected = result.data.get("expected", call.args.get("expected"))
+    return {"group": {"seen": seen,
+                      "expected": expected if isinstance(expected, int) and not isinstance(expected, bool) else None}}
+
+
+def step_started(call: ToolCall) -> Dict[str, Any]:
+    """Данные события хода ``action`` в начале шага вереницы: статус ``pending``, как у обещания одиночного вызова
+    (rob_box_project#6159, запись шлема 18.12.2026: пока шёл шаг ``find_person``, мостик не знал, что это встреча, -
+    у шага было одно событие, итоговое, после приезда: шаг ждёт настоящего итога, ``execute.full_wait``). Доска задач
+    хоста открывает по нему «действие идёт» с адресатом (``label``), итог шага тем же ходом её закрывает."""
+    return _labelled(call, {"tool": call.tool, "status": "pending", "reason": None,
+                            "cls": kn.call_class(call.tool, call.args)})
+
+
+def _labelled(call: ToolCall, data: Dict[str, Any]) -> Dict[str, Any]:
+    label = action_chain.step_label(call) if call.tool in kn.MEETING_TOOLS else ""
+    return {**data, "label": label} if label else data
 
 
 def acted_calls(actions: Sequence[ToolCall], results: Sequence[ActionResult]) -> Tuple[ToolCall, ...]:
@@ -1315,11 +1563,12 @@ def unconfirmed_by_model(log: Any, turn: "_Turn", cmd: Command) -> Command:
     for (tool, _), question in kn.TOOL_QUESTIONS.items():
         confirm_keys.setdefault(tool, set()).update(question.confirm)
         direct.setdefault(tool, set()).update(question.direct)
-    said = (getattr(turn, "text", "") or "").lower().replace("ё", "е")
+    said = getattr(turn, "text", "")
+    wake_words = getattr(turn, "wake_words", None)
     fixed, changed = [], False
     for call in cmd.actions:
         keys = confirm_keys.get(call.tool, set()) & set(call.args)
-        if keys and any(phrase in said for phrase in direct.get(call.tool, ())):
+        if keys and tool_ask.direct_request(said, direct.get(call.tool, ()), wake_words):
             log.info(f"{LOG_MARK} confirm оставлен: {call.tool} - человек сам сказал отправить сразу turn={turn.turn_id}")
             keys = set()
         if keys:
@@ -1653,6 +1902,24 @@ def query_more(engine: "TurnEngine", turn: _Turn, results: Sequence[ActionResult
     return _query_data(readable)
 
 
+def returns_to_model(turn: _Turn, last: bool, results: Sequence[ActionResult]) -> bool:
+    """Исходы команды уходят модели следующей итерацией хода: данные ``query`` (``face_group.returns_to_model``) и
+    подъезд к человеку в ходе остановки маршрута (``stop_move.returns``, rob_box_project#6035)."""
+    return face_group.returns_to_model(turn.text, last, results) or stop_move.returns(turn.source, last, results)
+
+
+def results_to_model(engine: "TurnEngine", turn: _Turn, results: Sequence[ActionResult],
+                     emotion: Optional[str] = None) -> Optional[str]:
+    """Что уходит модели (:func:`returns_to_model`): исход подъезда в ходе остановки - данными, фразы кода о нём нет
+    (слова человеку скажет модель, зная исход); иначе - данные ``query`` (:func:`query_more`)."""
+    moved = stop_move.moved(results) if turn.source in kn.STOP_SOURCES else ()
+    if not moved:
+        return query_more(engine, turn, results, emotion)
+    engine._log.info(f"{LOG_MARK} подъезд в ходе остановки {[(r.tool, r.status, r.reason) for r in moved]} → исход "
+                     f"модели turn={turn.turn_id}")
+    return _query_data(moved)
+
+
 def _before_data(refusal: Optional[Utterance], acted: Sequence[ActionResult]) -> Tuple[str, bool]:
     """Реплика кода, пока данные ``query`` идут модели (:func:`query_more`): отказ чтения памяти первым, затем исход
     исполненных действий команды (:func:`outcome_phrase`); ``True`` - грустно (отказ или провал действия)."""
@@ -1900,7 +2167,9 @@ async def _close_invalid(engine: "TurnEngine", turn: _Turn, invalid: Invalid, sn
         return more
     turn.stage, turn.status, turn.reason = "done", "done", f"invalid_salvaged:{why}"[:60]
     if not read:  # прочитанное, но не отданное модели - озвученный отказ памяти: его фразу уже сказал query_more
-        engine._say(turn, _salvaged_phrase(engine, turn, invalid, results), None, invalid_emotion(invalid, results))
+        phrase = _salvaged_phrase(engine, turn, invalid, results)
+        said = engine._say(turn, phrase, None, invalid_emotion(invalid, results))
+        ask_reply.question_said(engine.session, phrase, said, turn.source)  # «Скажи ещё раз?» - окно (#6125)
     return None
 
 
@@ -2075,9 +2344,12 @@ def foreign_keys(window: Sequence[Any], turn: "_Turn", cmd: Command, snapshot: S
     ответ «Понял, Гриша» честен; и имя, которым робот сам только что поприветствовал собеседника, узнав по лицу
     (``_Turn.greeted``: ход - ответ на это приветствие).
     Лица в кадре берутся и без снимка собеседника (:func:`foreign_name.named`: фраза без биометрии - инъекция, первая
-    после рестарта): лицо в кадре не говорящий, пока голос не подтвердил имя (#4388, живой 05.11)."""
+    после рестарта): лицо в кадре не говорящий, пока голос не подтвердил имя (#4388, живой 05.11). Ход по приезде -
+    своё правило (:func:`stop_foreign_keys`)."""
     speaker = snapshot.speaker
     seen = list(foreign_name.face_names((*turn.seen, *turn.queried)))
+    if turn.source == kn.STOP_SOURCE:
+        return stop_foreign_keys(window, seen)
     if foreign_name.named(speaker):
         return foreign_name.name_keys(seen) - foreign_name.name_keys([speaker.name])
     if foreign_name.unconfirmed(speaker):
@@ -2086,6 +2358,17 @@ def foreign_keys(window: Sequence[Any], turn: "_Turn", cmd: Command, snapshot: S
     said = [turn.text, *(text for _who, text in turn.heard), turn.greeted]
     said += [str(a.args.get("name") or "") for a in cmd.actions if a.tool == "register_speaker"]
     return foreign_name.name_keys(seen) - foreign_name.name_keys(said)
+
+
+def stop_foreign_keys(window: Sequence[Any], faces: Sequence[str]) -> FrozenSet[str]:
+    """Чужие имена хода по приезде (``knowledge.STOP_SOURCE``, rob_box_project#6270): говорящего нет - робот приехал и
+    говорит первым с теми, кто перед ним, а собеседник хода по правам - тот, кто дал поручение, и он остался там, где его
+    дал. Лица в кадре (``faces``, узнанные камерой) и есть те, к кому робот приехал: их именами звать можно - так велит
+    правило ``stop`` («by a name only when the camera data gives that name»). Нельзя - именами из разговора (авторы
+    реплик окна), если этого человека нет в кадре. Стенд HIL 19.12.2026 02:51Z: в столовой лицо «Захар» с записью
+    «купил газету», «Доброе утро, Захар!» страж вырезал как обращение к неподтверждённому собеседнику."""
+    authors = [entry.speaker for entry in window if entry.role == USER]
+    return foreign_name.name_keys(authors) - foreign_name.name_keys(faces)
 
 
 @dataclass(frozen=True)
@@ -2237,9 +2520,10 @@ def action_term(actions: Sequence[ToolCall]) -> float:
     """Срок действий хода: самое долгое ожидание исполнителя (``execute.wait_s``: срок класса; у поездки - окно старта
     в ходе и весь срок тула в шаге вереницы, rob_box_project#5632) + ``ACTION_GRACE_S`` - исполнитель закроет ожидание
     сам (честный ``timeout``, обещание поездки) раньше, чем дедлайн хода (``TurnDeadline.grant``) оборвёт его «долго
-    думаю»."""
+    думаю». Шаг вереницы с озвучкой ждёт и её конца (``execute.end_wait_s``, rob_box_project#3868)."""
     promise = promising()
-    return max(wait_s(a.tool, kn.call_class(a.tool, a.args), promise) for a in actions) + kn.ACTION_GRACE_S
+    return max(wait_s(a.tool, cls, promise) + (0.0 if promise else end_wait_s(cls, a.args))
+               for a, cls in ((a, kn.call_class(a.tool, a.args)) for a in actions)) + kn.ACTION_GRACE_S
 
 
 def promises_trip(actions: Sequence[ToolCall]) -> bool:
@@ -2261,6 +2545,15 @@ def voice_trip_plan(engine: "TurnEngine", turn: _Turn, cmd: Command, runnable: S
     engine._say(turn, cmd.speech, cmd.voice, cmd.expression.emotion)
     turn.trip_voiced = True
     return replace(cmd, speech=None)
+
+
+def promise_observation(engine: "TurnEngine", turn: _Turn, runnable: Sequence[ToolCall]) -> None:
+    """Наблюдение (``knowledge.OBSERVE_TOOL``, rob_box_project#6158): робот стоит и смотрит до минуты, ответ модели -
+    после данных. До вызова код говорит обещание «Понаблюдаю.» (``knowledge.OBSERVE_PROMISE``) - промежуточная фраза
+    хода «Секунду, думаю.» тогда не звучит (:func:`progress_due`: ход уже сказал). В тишине (В4) - молча."""
+    if not any(call.tool == kn.OBSERVE_TOOL for call in runnable) or engine.session.snapshot.top("Silence") is not None:
+        return
+    engine._say(turn, phrases.text(kn.OBSERVE_PROMISE))
 
 
 def unsaid_trips(turn: _Turn, results: Sequence[ActionResult]) -> Sequence[ActionResult]:
@@ -2301,11 +2594,21 @@ def command_tools(result: Any) -> List[str]:
     return [call.tool for call in getattr(result, "actions", ())]
 
 
+def command_perform(result: Any) -> Dict[str, Any]:
+    """Поле ``perform`` события ``command`` - вид выступления команды (``knowledge.PERFORM_KINDS``: песня, рэп,
+    сказка, стих). Выступление уходит владельцу (:func:`hand_perform`) мимо событий ``action`` и ``speech``, и экран
+    «ГОЛОВА» показывал поющего робота как «ДЕЛАЕТ: без действий» (мостик `vector4`, 19.12.2026 16:57Z,
+    rob_box_project#6270). Выступления в команде нет или ответ модели невалиден - поля нет."""
+    perform = getattr(result, "perform", None)
+    return {"perform": perform.kind} if perform is not None else {}
+
+
 def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequence[ToolCall],
                 snap: SessionSnapshot) -> None:
     """Вереница (ADR-0165 §3): фраза плана - речь модели, если она есть и ничего не утверждает сделанным, иначе план
-    кода; ход на этом закрыт (новые реплики принимаются), шаги идут задачей :func:`run_chain`. Вереница за лимитом
-    своего типа задачи не начинается - фраза кода (§5)."""
+    кода; ход на этом закрыт (новые реплики принимаются), шаги идут задачей :func:`run_chain`. План звучит сразу, а у
+    вереницы задания оператора с первой поездкой - после окна старта, если шаг не отказал (:func:`open_plan`).
+    Вереница за лимитом своего типа задачи не начинается - фраза кода (§5)."""
     import asyncio  # noqa: PLC0415 — asyncio тянет socket: импорт пакета чистый (test_purity)
 
     chain = action_chain.chain_of(actions)
@@ -2320,12 +2623,16 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
     stops = sum(1 for s in chain.steps if s.call.say)
     briefs = sum(1 for s in chain.steps if s.call.then)
     engine._log.info(f"{LOG_MARK} вереница {chain.task}: шагов {len(chain.steps)}, оценка {chain.estimate_s:.0f} с, "
-                     f"план {source} {[s.call.tool for s in chain.steps]}"
+                     f"план {source} {action_chain.describe(chain)}"
                      f"{f', реплик остановок {stops}' if stops else ''}"
                      f"{f', поручений по приезде {briefs}' if briefs else ''} turn={turn.turn_id}")
-    engine._say(turn, text, cmd.voice, cmd.expression.emotion)
-    chain_event(engine, turn, "plan", text, task=chain.task, steps=chain_steps(chain))
-    chain_run = ChainRun(turn)
+    chain_run = goal_run(turn, cmd)
+    if chain_run.goal is not None:
+        engine._log.info(f"{LOG_MARK} вереница с целью: {chain_run.goal.kind} {chain_run.goal.target}"
+                         f"{f' ({chain_run.goal.item})' if chain_run.goal.item else ''}, {goal_count(chain_run)}"
+                         f" turn={turn.turn_id}")
+    done = chain_run.done if chain_run.goal is not None else None
+    open_plan(engine, chain_run, chain, ChainPlan(text, cmd.voice, cmd.expression.emotion, chain_run.goal, done))
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
     engine.chains[task] = chain_run
     task.add_done_callback(lambda done: chain_over(engine, done))
@@ -2335,6 +2642,50 @@ def chain_steps(chain: "action_chain.Chain") -> List[str]:
     """Шаги вереницы для события ``chain`` (лента «что в голове у робота», rob_box_project#5895): имя точки шага, у
     шага без точки - имя тула. Без аргументов."""
     return [action_chain.step_label(step.call) or step.call.tool for step in chain.steps]
+
+
+def open_plan(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain", plan: "ChainPlan") -> None:
+    """Фраза плана вереницы в начале (:func:`start_chain`): звучит сразу; у вереницы, чей план ждёт окно старта
+    первого шага (:func:`holds_plan`), - откладывается до :func:`release_plan`."""
+    if not holds_plan(chain_run.turn, chain):
+        voice_plan(engine, chain_run.turn, chain, plan)
+        return
+    chain_run.plan = plan
+    engine._log.info(f"{LOG_MARK} вереница задания оператора: план ждёт окно старта {chain.steps[0].call.tool} "
+                     f"{kn.TRIP_START_WINDOW_S:.0f} с turn={chain_run.turn.turn_id}")
+
+
+def holds_plan(turn: _Turn, chain: "action_chain.Chain") -> bool:
+    """План ждёт окно старта первого шага (``knowledge.CHAIN_PLAN_HOLD_TOOLS``): вереница задания оператора - её итог
+    молчит (``knowledge.CHAIN_QUIET_SOURCES``), и немедленный отказ никто бы не поправил, - а первый шаг - поездка к
+    цели, подъезд или слежение. У ходов людей план звучит сразу (rob_box_project#5789)."""
+    return (turn.source in kn.CHAIN_QUIET_SOURCES and bool(chain.steps)
+            and chain.steps[0].call.tool in kn.CHAIN_PLAN_HOLD_TOOLS)
+
+
+def voice_plan(engine: "TurnEngine", turn: _Turn, chain: "action_chain.Chain", plan: "ChainPlan") -> None:
+    """Фраза плана владельцу речи и событие ``plan`` вереницы (лента «что в голове у робота»)."""
+    engine._say(turn, plan.text, plan.voice, plan.emotion)
+    chain_event(engine, turn, "plan", plan.text, task=chain.task, steps=chain_steps(chain),
+                **goal_data(plan.goal, plan.done))
+
+
+def release_plan(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain", refused: bool) -> None:
+    """План, что ждал окно старта первого шага (:func:`_opening_step`): звучит, если шаг за окно не отказал
+    (``refused``), вереницу не погасили (:func:`_halted`) и не тишина (В4); иначе - строка журнала и событие
+    ``plan`` без слов: обещать уже нечего, что не вышло - знают итог вереницы и ход продолжения задания."""
+    plan, chain_run.plan = chain_run.plan, None
+    if plan is None:
+        return
+    turn = chain_run.turn
+    unsaid = refused or _halted(engine, chain_run) or engine.session.snapshot.top("Silence") is not None
+    engine._log.info(f"{LOG_MARK} вереница задания оператора: план {'не звучит' if unsaid else 'звучит'} после "
+                     f"окна старта{' - первый шаг отказал' if refused else ''} turn={turn.turn_id}")
+    if unsaid:
+        chain_event(engine, turn, "plan", "", task=chain.task, steps=chain_steps(chain),
+                    **goal_data(plan.goal, plan.done))
+        return
+    voice_plan(engine, turn, chain, plan)
 
 
 def chain_event(engine: "TurnEngine", turn: _Turn, phase: str, text: str = "", **data: Any) -> None:
@@ -2352,6 +2703,216 @@ def chain_over(engine: "TurnEngine", done: Any) -> None:
         engine._log.error(f"{LOG_MARK} вереница упала: {done.exception()!r}")
 
 
+# --- цель маршрута (rob_box_project#6270) ----------------------------------------------------------------------------
+
+
+def note_goal_done(turn: "_Turn", cmd: Command) -> None:
+    """Сделанное по цели маршрута в этом ходе (``Command.goal_done``): наибольшее за итерации хода - запрос данных и
+    ответ по ним говорят об одном и том же, а не складываются."""
+    turn.goal_done = max(turn.goal_done, cmd.goal_done or 0)
+
+
+def goal_running(engine: "TurnEngine") -> bool:
+    """Идёт вереница с целью: ход может отметить сделанное по ней (``Form.goal_done``)."""
+    return any(run.goal is not None for run in engine.chains.values())
+
+
+def goal_note(chain_run: "ChainRun") -> str:
+    """Пометка кода о цели вереницы (``knowledge.GOAL_NOTE``) - в конце реплики хода на остановке и ответа людей там:
+    модель видит, что и сколько уже сделано. Цели нет - ``""``."""
+    goal = chain_run.goal
+    if goal is None:
+        return ""
+    item = f" ({goal.item})" if goal.item else ""
+    return " " + kn.GOAL_NOTE.format(verb=kn.GOAL_VERBS[goal.kind], target=goal.target, item=item,
+                                     done=chain_run.done)
+
+
+def goal_count(chain_run: "ChainRun") -> str:
+    """«сделано 3 из 5» для строк журнала; цели нет - ``""``."""
+    return f"сделано {chain_run.done} из {chain_run.goal.target}" if chain_run.goal is not None else ""
+
+
+def count_goal(engine: "TurnEngine", chain_run: "ChainRun", turn: "_Turn") -> None:
+    """Сделанное ходом (``_Turn.goal_done``: ход по приезде, ответ людей на остановке) - к счёту вереницы с целью:
+    строка журнала и событие ``chain`` с фазой ``goal`` (лента мостика: «продано 2 из 5»). Без цели или без
+    сделанного - ничего."""
+    goal = chain_run.goal
+    if goal is None or not turn.goal_done:
+        return
+    chain_run.done += turn.goal_done
+    engine._log.info(f"{LOG_MARK} цель маршрута: +{turn.goal_done}, {goal_count(chain_run)} turn={turn.turn_id} "
+                     f"вереница={chain_run.turn.turn_id}")
+    chain_event(engine, chain_run.turn, "goal", **goal_data(goal, chain_run.done))
+
+
+def passes_by(chain_run: "ChainRun", chain: "action_chain.Chain", k: int) -> bool:
+    """Шаг ``k`` вереницы - мимо: цель выполнена, а это остановка со словами или поручением по приезде (там снова
+    предлагали бы). Последний шаг едет всегда - это дорога обратно или последняя точка плана."""
+    goal, step = chain_run.goal, chain.steps[k]
+    met = goal is not None and chain_run.done >= goal.target
+    return met and bool(step.call.then or step.call.say) and k < len(chain.steps) - 1
+
+
+def goal_result(chain_run: "ChainRun") -> str:
+    """Итог цели (``knowledge.GOAL_RESULT_PHRASES``): «Продано 4 из 5.»; цели нет - ``""``."""
+    goal = chain_run.goal
+    if goal is None:
+        return ""
+    return phrases.text(kn.GOAL_RESULT_PHRASES[goal.kind], done=chain_run.done, target=goal.target)
+
+
+def goal_data(goal: Optional[Goal], done: Optional[int] = None) -> Dict[str, Any]:
+    """Цель для события ``chain`` (лента мостика): ``{"goal": {kind, target, item[, done]}}``; цели нет - пусто."""
+    if goal is None:
+        return {}
+    data: Dict[str, Any] = {"kind": goal.kind, "target": goal.target, "item": goal.item}
+    if done is not None:
+        data["done"] = done
+    return {"goal": data}
+
+
+def goal_run(turn: _Turn, cmd: Command) -> "ChainRun":
+    """Идущая вереница хода (:func:`start_chain`). У хода «куда ещё» (``_Turn.goal_from``, :func:`more_goal`) - с
+    целью, счётом и местами вереницы, которую он продолжает (поле ``goal`` его команды не в счёт: цель уже идёт), и
+    та отмечена отдавшей цель (``ChainRun.handed``); у остальных - с целью команды."""
+    prev = turn.goal_from
+    if prev is None:
+        return ChainRun(turn, goal=cmd.goal)
+    prev.handed = True
+    return ChainRun(turn, goal=prev.goal, done=prev.done, visited=prev.visited, goal_round=prev.goal_round + 1)
+
+
+def visit(chain_run: "ChainRun", step: "action_chain.Step", arrived: bool, place: Optional[str] = None) -> None:
+    """Место шага - в места вереницы (``ChainRun.visited``, их видит ход «куда ещё»): робот приехал, у шага есть имя
+    места (``place``, :func:`stop_place`; не дано - имя точки шага) и дело там - реплика или поручение по приезде.
+    Дорога обратно местом не считается."""
+    place = action_chain.step_label(step.call) if place is None else place
+    if arrived and place and (step.call.say or step.call.then) and place not in chain_run.visited:
+        chain_run.visited += (place,)
+
+
+def stop_place(chain: "action_chain.Chain", k: int) -> str:
+    """Имя места остановки шага ``k``: имя точки шага, а у поворота на месте (``knowledge.TURN_IN_PLACE_TOOLS``: «на
+    точке развернись к гостям» - шаг после поездки, правило ``tour``) - имя ближайшей поездки перед ним. Нет имени -
+    ``""`` (поездка по координатам): пометка хода скажет ``knowledge.STOP_PLACE_UNNAMED``."""
+    for step in reversed(chain.steps[:k + 1]):
+        label = action_chain.step_label(step.call)
+        if label or step.call.tool not in kn.TURN_IN_PLACE_TOOLS:
+            return label
+    return ""
+
+
+def goal_turn_at(chain: "action_chain.Chain") -> int:
+    """Где вереница спросит «куда ещё» (:func:`more_goal`): перед последним шагом, когда это дорога обратно (поездка
+    без реплики и поручения), - иначе после последнего шага (``len(chain.steps)``)."""
+    last = chain.steps[-1].call if chain.steps else None
+    back = last is not None and last.tool in kn.GOAL_BACK_TOOLS and not (last.say or last.then)
+    return len(chain.steps) - 1 if back else len(chain.steps)
+
+
+def goal_goes_on(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain",
+                 outcomes: Sequence["action_chain.StepOutcome"]) -> bool:
+    """Спросить ли «куда ещё» (:func:`more_goal`): у вереницы цель, и она не выполнена; ходов «куда ещё» на эту цель
+    меньше ``knowledge.GOAL_ROUNDS_MAX``; шаги до сих пор сделаны (провал поездки, пропуск - нет); вереницу не гасили
+    и срок не вышел; не тишина; и это не задание оператора - у него своё продолжение (:func:`continue_task`)."""
+    goal = chain_run.goal
+    return (goal is not None and chain_run.done < goal.target and chain_run.goal_round < kn.GOAL_ROUNDS_MAX
+            and all(o.status in ("done", "pending") for o in outcomes) and chain_run.stop_epoch is None
+            and not _halted(engine, chain_run) and not _chain_overdue(engine, chain_run.turn, chain)
+            and engine.session.snapshot.top("Silence") is None and chain_run.turn.source not in kn.TASK_SOURCES)
+
+
+def more_note(chain_run: "ChainRun", chain: "action_chain.Chain", known: Optional[Sequence[str]] = None) -> str:
+    """Реплика хода «куда ещё» - пометка кода ``knowledge.GOAL_MORE_NOTE``: цель, сколько сделано, где уже был, где
+    ещё не был (точки карты ``known`` без посещённых и без дороги обратно, :func:`fresh_places`) и куда обратно (имя
+    точки дороги обратно из плана, :func:`goal_turn_at`)."""
+    goal = chain_run.goal
+    back = action_chain.step_label(chain.steps[-1].call) if goal_turn_at(chain) < len(chain.steps) else ""
+    fresh = fresh_places(known, chain_run.visited, back)
+    return kn.GOAL_MORE_NOTE.format(verb=kn.GOAL_VERBS[goal.kind], target=goal.target,
+                                    item=f" ({goal.item})" if goal.item else "", done=chain_run.done,
+                                    places=", ".join(chain_run.visited) or kn.GOAL_MORE_NOWHERE,
+                                    fresh=kn.GOAL_MORE_FRESH.format(places=", ".join(fresh)) if fresh else "",
+                                    back=kn.GOAL_MORE_BACK.format(place=back) if back else "")
+
+
+def fresh_places(known: Optional[Sequence[str]], visited: Sequence[str], back: str) -> Tuple[str, ...]:
+    """Точки карты, где робот ещё не был: реестр ``known`` (:func:`known_waypoints`; ``None`` - неизвестен, пусто) без
+    посещённых мест и без дороги обратно, в порядке реестра, не больше ``knowledge.GOAL_MORE_FRESH_MAX``."""
+    skip = {*visited, back}
+    return tuple(place for place in (known or ()) if place not in skip)[:kn.GOAL_MORE_FRESH_MAX]
+
+
+async def more_goal(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain",
+                    outcomes: Sequence["action_chain.StepOutcome"], k: Optional[int]) -> bool:
+    """Ход «куда ещё» (``knowledge.GOAL_SOURCE``, rob_box_project#6270 шаг 2б): места плана кончились, а цель не
+    выполнена (:func:`goal_goes_on`) - модель получает ход, в котором реплика - пометка :func:`more_note`, а не слова
+    человека. Ход обычный (срок, проверка команды, запросы данных, речь), промолчать можно (больше некуда); срез тулов
+    - по словам просьбы (``_Turn.task_text``), поездки едут без вопроса - их и просили. Его вереница продолжает цель
+    (:func:`goal_run`) - эта кончается молча (:func:`hand_goal`, шаг ``k`` - дорога обратно - не едет). Ход сам поехал
+    без вереницы - дороги обратно нет, итог - как обычно. Возвращает, кончилась ли на этом вереница."""
+    if not goal_goes_on(engine, chain_run, chain, outcomes):
+        return False
+    parent = chain_run.turn
+    turn = _Turn(engine._new_id(), parent.epoch, more_note(chain_run, chain, known_waypoints(engine._ports)),
+                 kn.GOAL_SOURCE,
+                 TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
+                 wake_words=parent.wake_words, task_text=slice_text(parent), goal_from=chain_run)
+    engine._log.info(f"{LOG_MARK} цель маршрута не выполнена ({goal_count(chain_run)}): ход «куда ещё» "
+                     f"{chain_run.goal_round + 1}/{kn.GOAL_ROUNDS_MAX} turn={turn.turn_id} вереница={parent.turn_id}")
+    await code_turn(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+    if chain_run.handed:
+        hand_goal(engine, chain_run, chain, outcomes, k)
+        return True
+    if not any(call.tool in kn.MOTION_TOOLS for call in turn.acted):
+        engine._log.info(f"{LOG_MARK} ход «куда ещё» не поехал - вереница идёт по плану turn={turn.turn_id}")
+        return False
+    engine._log.info(f"{LOG_MARK} ход «куда ещё» поехал сам - дороги обратно нет turn={turn.turn_id}")
+    close_chain(engine, chain_run, outcomes)
+    return True
+
+
+def hand_goal(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain",
+              outcomes: Sequence["action_chain.StepOutcome"], k: Optional[int]) -> None:
+    """Вереница отдала цель веренице хода «куда ещё» (:func:`more_goal`): её дорога обратно (шаг ``k``) не едет -
+    событие ``step`` со статусом ``knowledge.GOAL_MORE_STEP``; итога нет - его скажет новая вереница: строка журнала и
+    событие ``end`` без фразы с ``handed``."""
+    turn = chain_run.turn
+    if k is not None:
+        step = chain.steps[k]
+        chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
+                    status=kn.GOAL_MORE_STEP)
+    engine._log.info(f"{LOG_MARK} вереница отдала цель дальше ({goal_count(chain_run)}): "
+                     f"{[(o.step.call.tool, o.status) for o in outcomes]} turn={turn.turn_id}")
+    chain_event(engine, turn, "end", "", statuses=end_statuses(chain_run, outcomes), stopped=False, timed_out=False,
+                handed=True, **goal_data(chain_run.goal, chain_run.done))
+
+
+def end_statuses(chain_run: "ChainRun", outcomes: Sequence["action_chain.StepOutcome"]) -> List[str]:
+    """Статусы шагов для события ``end`` в порядке плана: остановки, что вереница проехала мимо (цель выполнена,
+    ``ChainRun.met``), - ``knowledge.GOAL_MET_STEP`` на своих местах, а не выпадают: номера итогов в ленте мостика
+    не съезжают на следующий шаг (rob_box_project#6270, vector4 19.12.2026 09:41Z). Исходы шагов - в порядке плана
+    без проеханных мимо, пропущенные (``skipped``) в них есть."""
+    rest = iter([o.status for o in outcomes])
+    total = len(outcomes) + len(chain_run.met)
+    return [kn.GOAL_MET_STEP if k in chain_run.met else next(rest) for k in range(total)]
+
+
+@dataclass(frozen=True)
+class ChainPlan:
+    """Фраза плана вереницы (:func:`start_chain`): текст, голос и эмоция команды."""
+
+    text: str
+    voice: Optional[str] = None
+    emotion: Optional[str] = None
+    #: Цель маршрута (``Command.goal``, rob_box_project#6270) - в событие ``plan`` ленты.
+    goal: Optional[Goal] = None
+    #: Сколько по цели уже сделано к началу вереницы: у вереницы хода «куда ещё» - счёт прежней (:func:`goal_run`), у
+    #: новой цели - 0; цели нет - ``None``. Лента мостика берёт счёт из плана, а не ищет прежнюю вереницу (vector4).
+    done: Optional[int] = None
+
+
 @dataclass(eq=False)
 class ChainRun:
     """Идущая вереница движка (ADR-0165 §6): ход её плана (его эпоха - эпоха вереницы) и эпоха стопа Tier-1, что её
@@ -2366,6 +2927,20 @@ class ChainRun:
     begun: int = 0
     ended: int = 0
     answered: Tuple[str, ...] = ()
+    #: Фраза плана, что ждёт окно старта первого шага (:func:`open_plan`); прозвучала или снята - ``None``.
+    plan: Optional[ChainPlan] = None
+    #: Цель маршрута (``Command.goal``, rob_box_project#6270) и сколько по ней сделано (:func:`count_goal`).
+    goal: Optional[Goal] = None
+    done: int = 0
+    #: Места, где робот что-то делал (:func:`visit`), - у вереницы хода «куда ещё» с местами прежних (:func:`goal_run`).
+    visited: Tuple[str, ...] = ()
+    #: Сколько ходов «куда ещё» было на эту цель до вереницы (:func:`more_goal`); у вереницы просьбы - 0.
+    goal_round: int = 0
+    #: Вереница отдала цель веренице хода «куда ещё» (:func:`goal_run`): сама кончается молча (:func:`hand_goal`).
+    handed: bool = False
+    #: Номера шагов, что вереница проехала мимо - цель уже выполнена (:func:`passes_by`): в исходы шагов они не входят,
+    #: а в ``statuses`` события ``end`` встают на свои места (:func:`end_statuses`).
+    met: Tuple[int, ...] = ()
 
 
 def steer_chains(engine: "TurnEngine", kind: str, old: int, new: int) -> None:
@@ -2403,27 +2978,58 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
     «замолчи» - в новой (:func:`steer_chains`). Сделанный шаг говорит свою реплику остановки
     (:func:`say_at_stop`) и исполняет поручение по приезде ходом модели (:func:`brief_at_stop`), следующий ждёт
     конца их слов и разговора, что начался со слов хода остановки или с вопроса в готовой реплике
-    (:func:`talk_at_stop`, :func:`asked_at_stop`). Итог - :func:`close_chain`."""
+    (:func:`talk_at_stop`, :func:`asked_at_stop`). Места плана кончились, а цель маршрута не выполнена, - ход «куда
+    ещё» (:func:`more_goal`, перед дорогой обратно, :func:`goal_turn_at`): его вереница продолжает цель, эта на том
+    кончается. Итог - :func:`close_chain`; вереница задания оператора, что кончилась не по сроку, - ход продолжения
+    задания (:func:`continue_task`), вереница просьбы человека с поручениями - ход продолжения просьбы
+    (:func:`continue_request`)."""
     turn = chain_run.turn
     outcomes: List[action_chain.StepOutcome] = []
     gone = timed_out = False
+    more_at = goal_turn_at(chain)
     for k, step in enumerate(chain.steps):
+        if k == more_at and await more_goal(engine, chain_run, chain, outcomes, k):
+            return
         overdue = _chain_overdue(engine, turn, chain)
         if gone or _halted(engine, chain_run) or overdue:
             timed_out = timed_out or overdue
             outcomes.append(action_chain.StepOutcome(step, kn.CHAIN_STEP_SKIPPED))
             continue
-        outcome = await _chain_step(engine, turn, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
-        cut = _halted(engine, chain_run)
-        arrived = outcome.status == "done" and not cut
-        said = await say_at_stop(engine, chain_run, step) if arrived else ()
-        told = await brief_at_stop(engine, chain_run, step) if arrived else ()
-        await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
-        outcomes.append(replace(outcome, cut=cut, said=bool(said or told)))
-        chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
-                    status=outcome.status)
+        if passes_by(chain_run, chain, k):
+            engine._log.info(f"{LOG_MARK} цель маршрута выполнена ({goal_count(chain_run)}): остановка "
+                             f"{action_chain.step_label(step.call) or step.call.tool} - мимо turn={turn.turn_id}")
+            chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool,
+                        place=action_chain.step_label(step.call), status=kn.GOAL_MET_STEP)
+            chain_run.met += (k,)
+            continue
+        outcome = await chain_step(engine, chain_run, chain, k, snap)
+        outcomes.append(outcome)
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
-    close_chain(engine, chain_run, outcomes, timed_out=timed_out)
+    if more_at == len(chain.steps) and await more_goal(engine, chain_run, chain, outcomes, None):
+        return
+    summary = close_chain(engine, chain_run, outcomes, timed_out=timed_out)
+    if not timed_out:
+        await continue_task(engine, chain_run, summary)
+        await continue_request(engine, chain_run, chain, outcomes, summary)
+
+
+async def chain_step(engine: "TurnEngine", chain_run: ChainRun, chain: action_chain.Chain, k: int,
+                     snap: SessionSnapshot) -> "action_chain.StepOutcome":
+    """Шаг ``k`` вереницы (:func:`run_chain`): исход владельца, а приехал - реплика остановки (:func:`say_at_stop`),
+    поручение по приезде (:func:`brief_at_stop`) и разговор (:func:`talk_at_stop`); место, где робот что-то делал, -
+    в места вереницы (:func:`visit`); событие ``step``."""
+    turn, step = chain_run.turn, chain.steps[k]
+    outcome = await _run_step(engine, chain_run, chain, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
+    cut = _halted(engine, chain_run)
+    arrived = outcome.status == "done" and not cut
+    place = stop_place(chain, k)
+    said = await say_at_stop(engine, chain_run, step) if arrived else ()
+    told = await brief_at_stop(engine, chain_run, step, place) if arrived else ()
+    await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
+    visit(chain_run, step, arrived, place)
+    chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
+                status=outcome.status)
+    return replace(outcome, cut=cut, said=bool(said or told))
 
 
 async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> Tuple[str, ...]:
@@ -2489,23 +3095,24 @@ def notes_side(turn: _Turn, snap: SessionSnapshot) -> SessionSnapshot:
     return replace(snap, speaker=ROUTE_NOTES_OWNER) if turn.source in kn.STOP_SOURCES else snap
 
 
-async def recall_place(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot) -> None:
+async def recall_place(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot,
+                       place: Optional[str] = None) -> None:
     """Что робот записал об этом месте раньше (rob_box_project#5756 шаг 2в) - до первого вызова модели в ходе
     остановки: код читает записную книжку маршрута по имени точки (``knowledge.ROUTE_NOTES_READ_TOOL``), исход идёт
     модели разделом ``recent_actions`` этого хода. У поездки без имени точки (по координатам) искать нечем, у
     продукта без тула памяти читать нечем - чтения нет. Память отказала - ход идёт без записей: исход тула модель
-    видит как есть."""
-    place = action_chain.step_label(step.call)
+    видит как есть. ``place`` - имя места остановки (:func:`stop_place`), не дано - имя точки шага."""
+    place = action_chain.step_label(step.call) if place is None else place
     if place and kn.ROUTE_NOTES_READ_TOOL in tools_for(agent_spec(snap.agent), snap.owners):
         asked = MappingProxyType({"query": place, "limit": kn.ROUTE_NOTES_READ_LIMIT})
         await engine._execute(turn, (ToolCall(kn.ROUTE_NOTES_READ_TOOL, asked),), snap)
 
 
-def stop_note(step: "action_chain.Step") -> str:
-    """Реплика хода остановки - пометка кода (``knowledge.STOP_NOTE``): куда приехал (имя точки из вызова) и что
-    модель себе поручила. Слов человека в таком ходе нет."""
-    place = action_chain.step_label(step.call) or kn.STOP_PLACE_UNNAMED
-    return kn.STOP_NOTE.format(place=place, brief=step.call.then)
+def stop_note(step: "action_chain.Step", place: Optional[str] = None) -> str:
+    """Реплика хода остановки - пометка кода (``knowledge.STOP_NOTE``): куда приехал (``place``, :func:`stop_place`; не
+    дано - имя точки из вызова) и что модель себе поручила. Слов человека в таком ходе нет."""
+    place = action_chain.step_label(step.call) if place is None else place
+    return kn.STOP_NOTE.format(place=place or kn.STOP_PLACE_UNNAMED, brief=step.call.then)
 
 
 async def words_out(engine: "TurnEngine", chain_run: ChainRun, speech_ids: Sequence[str]) -> None:
@@ -2515,7 +3122,8 @@ async def words_out(engine: "TurnEngine", chain_run: ChainRun, speech_ids: Seque
         await speech_out(engine, chain_run, speech_id, len(told[1]) if told is not None else 0)
 
 
-async def brief_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> Tuple[str, ...]:
+async def brief_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step",
+                        place: Optional[str] = None) -> Tuple[str, ...]:
     """Поручение на остановке (``ToolCall.then``, rob_box_project#5756 шаг 2; слово владельца 14.12.2026: «едь до
     кафедры, глянь, Фёдор Иванович там? если там - передай, чтобы он шёл сюда»): шаг сделан - робот приехал, и модель
     получает ход, в котором реплика - пометка кода :func:`stop_note`, а не слова человека. Ход обычный (срок, проверка
@@ -2524,31 +3132,34 @@ async def brief_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action
     (:func:`may_pass`). Собеседник хода по правам - тот, кто дал задание. Следующий шаг вереницы ждёт, пока слова хода
     отзвучат (:func:`words_out`). Вереницу погасили или тишина (В4) - хода нет. Возвращает реплики хода
     (``speech_id``, уже отзвучали): не пусто - ход что-то сказал, итог вереницы такую остановку сделанной не
-    перечисляет, а вереница ждёт ответа (:func:`talk_at_stop`)."""
+    перечисляет, а вереница ждёт ответа (:func:`talk_at_stop`). ``place`` - имя места остановки (:func:`stop_place`:
+    у разворота к гостям - место поездки перед ним)."""
     parent = chain_run.turn
     if not step.call.then or _halted(engine, chain_run) or engine.session.snapshot.top("Silence") is not None:
         return ()
-    turn = _Turn(engine._new_id(), parent.epoch, stop_note(step), kn.STOP_SOURCE,
+    turn = _Turn(engine._new_id(), parent.epoch, stop_note(step, place), kn.STOP_SOURCE,
                  TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
-                 wake_words=parent.wake_words)
+                 wake_words=parent.wake_words, goal_note=goal_note(chain_run))
+    identity_ask.met(engine.session.identity_asked)  # приехал на остановку - перед роботом новые люди (A29)
     engine.log.begin(turn.turn_id, turn.epoch, turn.text)
     engine._log.info(f"{LOG_MARK} вереница: ход остановки {step.call.tool} «{turn.text[:120]}» turn={turn.turn_id} "
                      f"вереница={parent.turn_id}")
     engine._event("user", turn, text=turn.text, data={"source": turn.source})
     engine._ports.stage(turn.turn_id, turn.epoch, "addressed", "started", source=turn.source)
     try:
-        await _paced(engine, turn, stop_turn(engine, turn, step))
+        await _paced(engine, turn, stop_turn(engine, turn, step, place))
     finally:
         engine._finish(turn)
+    count_goal(engine, chain_run, turn)
     await words_out(engine, chain_run, turn.said)
     return tuple(turn.said)
 
 
-async def stop_turn(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step") -> None:
+async def stop_turn(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", place: Optional[str] = None) -> None:
     """Работа хода остановки под его сроком: сначала записи робота об этом месте (:func:`recall_place`), потом
     модель (:func:`understand`)."""
     snap = replace(engine.session.snapshot, epoch=turn.epoch)
-    await recall_place(engine, turn, step, snap)
+    await recall_place(engine, turn, step, snap, place)
     await understand(engine, turn, snap)
 
 
@@ -2613,11 +3224,15 @@ async def heard_by_chains(engine: "TurnEngine", turn: _Turn, work: Awaitable[Non
     engine.session.pop_scene(kn.STOP_TALK_SCENE)
     for chain_run in chain_runs:
         chain_run.begun += 1
+    goals = [run for run in chain_runs if run.goal is not None]
+    if goals and not turn.goal_note:
+        turn.goal_note = goal_note(goals[0])
     try:
         await work
     finally:
         for chain_run in chain_runs:
             chain_run.ended, chain_run.answered = chain_run.ended + 1, tuple(turn.said)
+            count_goal(engine, chain_run, turn)  # «давайте две» на остановке - +2 к цели (#6270)
 
 
 def stop_speech_over(state: str, waited_s: float, sounded_s: float, chars: int) -> bool:
@@ -2632,28 +3247,197 @@ def stop_speech_over(state: str, waited_s: float, sounded_s: float, chars: int) 
 
 
 def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[action_chain.StepOutcome],
-                timed_out: bool = False) -> None:
+                timed_out: bool = False) -> str:
     """Итог вереницы - одна фраза кода (``action_chain.summary``, ADR-0165 §7). После стопа Tier-1 - «Остановился. …»
     в эпохе стопа (этап 4: ход вереницы переходит в неё, иначе владелец речи отбросил бы фразу старой эпохи); срок
-    вышел - «Не успел за отведённое время.»; в тишине (В4) или после новой сессии не звучит: строка журнала и метка
-    ``CHAIN_UNVOICED_MARK`` в окне хода (после новой сессии хода в окне нет - только журнал). Итог пуст, когда всё
-    сделано и каждый шаг сказал свою реплику остановки (``action_chain.summary``): тогда фразы нет."""
+    вышел - «Не успел за отведённое время.»; в тишине (В4), после новой сессии и у вереницы задания оператора
+    (``knowledge.CHAIN_QUIET_SOURCES``) не звучит: строка журнала и метка ``CHAIN_UNVOICED_MARK`` в окне хода (после
+    новой сессии хода в окне нет - только журнал). Итог пуст, когда всё сделано и каждый шаг сказал свою реплику
+    остановки (``action_chain.summary``): тогда фразы нет. Возвращает фразу итога (``""`` - итога нет)."""
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
-    chain_event(engine, turn, "end", said, statuses=[o.status for o in outcomes],
-                stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
+    said = " ".join(part for part in (said, goal_result(chain_run)) if part)  # «Продано 4 из 5.» (#6270)
+    chain_event(engine, turn, "end", said, statuses=end_statuses(chain_run, outcomes),
+                stopped=chain_run.stop_epoch is not None, timed_out=timed_out,
+                **goal_data(chain_run.goal, chain_run.done))
     if chain_run.stop_epoch == now:
         turn.epoch = now
-    quiet = turn.epoch != now or engine.session.snapshot.top("Silence") is not None
+    quiet = (turn.epoch != now or engine.session.snapshot.top("Silence") is not None
+             or turn.source in kn.CHAIN_QUIET_SOURCES)
     engine._log.info(f"{LOG_MARK} вереница итог{' (не звучит)' if quiet else ''}: "
                      f"{[(o.step.call.tool, o.status) for o in outcomes]} «{said}» turn={turn.turn_id}")
     if quiet:
         if said:  # итога нет, когда каждый шаг сказал своё сам (реплики остановки) - метить нечего
             engine.log.mark(turn.turn_id, kn.CHAIN_UNVOICED_MARK.format(summary=said))
-        return
+        return said
     failed_any = any(o.status not in ("done", "pending") for o in outcomes)
     engine._say(turn, said, None, "sad" if failed_any else None)
     finish_stage(engine._ports, turn, engine.session.snapshot)
+    return said
+
+
+def mark_task(engine: "TurnEngine", turn: _Turn) -> None:
+    """Ход - новое задание оператора или уточнение к нему (реплика ``source=operator``): у задания новый номер
+    (``TurnEngine.task_gen``), прежнее задание больше не продолжается (:func:`task_goes_on`) - его заменило новое.
+    Слова задания (``TurnEngine.task_words``, срез его ходов - :func:`slice_text`) новое задание заменяет, а уточнение
+    (``knowledge.TASK_AMEND_HEAD``) дописывает: «уточнение: на каждой точке показывай победу» не отменяет «объезжай
+    точки»."""
+    if turn.source in kn.TASK_SOURCES:
+        engine.task_gen += 1
+        turn.task_gen = engine.task_gen
+        amend = turn.text.startswith(kn.TASK_AMEND_HEAD) and engine.task_words
+        engine.task_words = f"{engine.task_words}\n{turn.text}" if amend else turn.text
+        turn.task_text = engine.task_words
+
+
+def slice_text(turn: _Turn) -> str:
+    """Слова, по которым ход выбирает срез тулов (``tools_view.available_tools``): реплика хода, а у хода задания
+    оператора - слова задания (``_Turn.task_text``) и реплика. Ход продолжения задания (``knowledge.TASK_SOURCE``) -
+    пометка кода ``knowledge.TASK_NOTE``: глаголов и предметов задания в ней нет, тулы движения (только по глаголу
+    человека, ``tools_view.motion_named``) в срез не попадали, и продолжение «объезжай точки, находи людей» ехать не
+    могло - видно было случайно, когда итогом стояло «все точки пройдены» (основа «пройд»). Ход-ответ на вопрос
+    модели - ещё и слова хода, что спросил (``_Turn.asked_text``, :func:`mark_reply`): «доложи начальнику» → «Как
+    зовут начальника?» → «Пётр Сергеевич» видит поиск знакомого, как видел его вопрос (rob_box_project#6159). Ход
+    «куда ещё» цели маршрута (``knowledge.GOAL_SOURCE``) - только слова просьбы: имена мест в его пометке открывали чужие
+    группы (стенд HIL 19.12.2026 03:59Z: «библиотека» открыла музыку и вытеснила ``list_waypoints``). Ход продолжения
+    просьбы (``knowledge.REQUEST_SOURCE``) - тоже: итог маршрута в его пометке - не слова человека."""
+    if turn.source in (kn.GOAL_SOURCE, kn.REQUEST_SOURCE) and turn.task_text:
+        return turn.task_text
+    words = "\n".join(part for part in (turn.asked_text, turn.task_text) if part)
+    if not words:
+        return turn.text
+    return words if turn.text in words else f"{words}\n{turn.text}"
+
+
+def remember_question(engine: "TurnEngine", turn: _Turn, cmd: Command, said: Sequence[Optional[str]] = ()) -> None:
+    """Ход кончился вопросом модели без действий - ``Command.ask`` или реплика с «?» (``ask_reply.asked``): его слова
+    среза (:func:`slice_text`) ждут ответа (:func:`mark_reply`), а последняя реплика хода ``said`` - вопрос, после
+    которого ответ без вейка - ход (окно ``ask_reply``, rob_box_project#6125). Стенд HIL 18.12.2026 02:56Z: «из
+    санузла сигаретами тянет - разберись и доложи начальнику» → «А как зовут начальника?» → «начальника зовут Пётр
+    Сергеевич» - в срезе ответа поиска знакомого не было (слов доклада в ответе нет), и доклад ушёл словами остановки в
+    пустой санузел. Вопрос ``ask`` без лица и вопрос словами речи мост отдаёт ходу голой речью
+    (``command_bridge.for_turn``): ``Command.ask`` в ходе тогда нет, и вопрос виден только по «?»."""
+    if ask_reply.asked(cmd):
+        engine.asked_words = (slice_text(turn), engine._clock())
+        ask_reply.offer(engine.session, said[-1] if said else None, turn.source)
+
+
+def mark_reply(engine: "TurnEngine", turn: _Turn) -> None:
+    """Ход после вопроса модели, не позже ``knowledge.ASKED_WORDS_TTL_S``: срез выбирается и по словам хода, что
+    спросил (``_Turn.asked_text``). Слова отдаются одному ходу: дальше разговор идёт своими словами."""
+    words, at = engine.asked_words
+    engine.asked_words = ("", 0.0)
+    if words and engine._clock() - at <= kn.ASKED_WORDS_TTL_S:
+        turn.asked_text = words
+
+
+def task_goes_on(engine: "TurnEngine", chain_run: ChainRun) -> bool:
+    """Продолжать ли задание оператора после его вереницы (:func:`continue_task`): вереница хода задания
+    (``knowledge.TASK_SOURCES``), её не гасили (стоп Tier-1, новая сессия), не тишина, продолжений ещё меньше
+    ``knowledge.TASK_ROUNDS_MAX`` и задание - последнее (новое задание или уточнение его заменило)."""
+    parent = chain_run.turn
+    return (parent.source in kn.TASK_SOURCES and chain_run.stop_epoch is None and not _halted(engine, chain_run)
+            and engine.session.snapshot.top("Silence") is None and parent.task_round < kn.TASK_ROUNDS_MAX
+            and parent.task_gen == engine.task_gen)
+
+
+async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str) -> None:
+    """Ход продолжения задания оператора (``knowledge.TASK_SOURCE``, rob_box_project#5917): вереница хода задания
+    кончилась сама (:func:`task_goes_on`) - модель получает ход, в котором реплика - пометка кода
+    ``knowledge.TASK_NOTE`` с номером продолжения и итогом прошлой части, а не слова человека. Ход обычный (срок,
+    проверка команды, запросы данных, речь), промолчать можно (``passed``: задание выполнено, :func:`may_pass`); его
+    вереница - снова ход задания, и после неё задание продолжается, пока продолжений меньше
+    ``knowledge.TASK_ROUNDS_MAX``. Собеседник хода - тот же, что у задания."""
+    if not task_goes_on(engine, chain_run):
+        return
+    parent = chain_run.turn
+    task_round = parent.task_round + 1
+    note = kn.TASK_NOTE.format(round=task_round, limit=kn.TASK_ROUNDS_MAX, summary=summary or kn.TASK_NOTE_DONE)
+    turn = _Turn(engine._new_id(), parent.epoch, note, kn.TASK_SOURCE,
+                 TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
+                 wake_words=parent.wake_words, task_round=task_round, task_gen=parent.task_gen,
+                 task_text=parent.task_text or parent.text)
+    engine._log.info(f"{LOG_MARK} задание оператора: продолжение {task_round}/{kn.TASK_ROUNDS_MAX} "
+                     f"turn={turn.turn_id} после вереницы={parent.turn_id}")
+    await code_turn(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+
+
+def request_goes_on(engine: "TurnEngine", chain_run: ChainRun, chain: "action_chain.Chain",
+                    outcomes: Sequence["action_chain.StepOutcome"]) -> bool:
+    """Давать ли ход продолжения просьбы (:func:`continue_request`): вереница хода по реплике человека или самого
+    продолжения (``knowledge.REQUEST_FROM_SOURCES``) с поручением по приезде хоть у одного шага (маршрут с делами на
+    местах - встреча, рассказ, доклад; голая поездка «съезди на кухню» хода не даёт) прошла вся - каждый шаг сделан
+    (не доехал - итог сказал, почему; повторять провал продолжению незачем), без цели (у цели свой ход «куда ещё»),
+    её не гасили (стоп Tier-1, новая сессия), не тишина, продолжений ещё меньше ``knowledge.REQUEST_ROUNDS_MAX``."""
+    parent = chain_run.turn
+    return (parent.source in kn.REQUEST_FROM_SOURCES and chain_run.goal is None
+            and any(step.call.then for step in chain.steps) and all(o.status == "done" for o in outcomes)
+            and chain_run.stop_epoch is None and not _halted(engine, chain_run)
+            and engine.session.snapshot.top("Silence") is None and parent.request_round < kn.REQUEST_ROUNDS_MAX)
+
+
+async def continue_request(engine: "TurnEngine", chain_run: ChainRun, chain: "action_chain.Chain",
+                           outcomes: Sequence["action_chain.StepOutcome"], summary: str) -> None:
+    """Ход продолжения просьбы человека (``knowledge.REQUEST_SOURCE``, rob_box_project#6270): вереница с поручениями
+    по приезде кончилась сама (:func:`request_goes_on`) - модель получает ход, в котором реплика - пометка кода
+    ``knowledge.REQUEST_NOTE`` с итогом и словами просьбы. Маршрут сделал не всё (встретил гостей, а по местам не
+    провёл) - остаток одной командой; всё сделано - ``passed`` (:func:`may_pass`). Слова просьбы - срез хода вереницы
+    (:func:`slice_text`: у ответа на вопрос модели - и слова хода, что спросил; у «да» на предложение поехать - слова
+    хода, что предложил, :func:`answer_trip`); по ним и срез тулов продолжения: поездки, что открыл глагол просьбы,
+    едут без вопроса. Модель продолжение ждёт молча (:func:`progress_due`). Собеседник хода - тот же, что у просьбы."""
+    if not request_goes_on(engine, chain_run, chain, outcomes):
+        return
+    parent = chain_run.turn
+    request = slice_text(parent)
+    shown = kn.REQUEST_WORDS_JOIN.join(line.strip() for line in request.splitlines() if line.strip())
+    note = kn.REQUEST_NOTE.format(summary=summary or kn.TASK_NOTE_DONE, request=shown)
+    turn = _Turn(engine._new_id(), parent.epoch, note, kn.REQUEST_SOURCE,
+                 TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
+                 wake_words=parent.wake_words, task_text=request, request_round=parent.request_round + 1)
+    engine._log.info(f"{LOG_MARK} просьба: продолжение {turn.request_round}/{kn.REQUEST_ROUNDS_MAX} "
+                     f"turn={turn.turn_id} после вереницы={parent.turn_id}")
+    await code_turn(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+
+
+async def code_turn(engine: "TurnEngine", turn: _Turn, work: Awaitable[None]) -> None:
+    """Ход, который начал код, а не человек (продолжение задания оператора, «куда ещё» цели маршрута): начало в
+    журнале хода, событие ``user`` с источником, стадия ``addressed``, работа ``work`` под сроком хода (:func:`_paced`)
+    и конец хода."""
+    engine.log.begin(turn.turn_id, turn.epoch, turn.text)
+    engine._event("user", turn, text=turn.text, data={"source": turn.source})
+    engine._ports.stage(turn.turn_id, turn.epoch, "addressed", "started", source=turn.source)
+    try:
+        await _paced(engine, turn, work)
+    finally:
+        engine._finish(turn)
+
+
+async def _run_step(engine: "TurnEngine", chain_run: ChainRun, chain: action_chain.Chain, step: "action_chain.Step",
+                    snap: SessionSnapshot, ref: str) -> "action_chain.StepOutcome":
+    """Шаг вереницы (:func:`_chain_step`); первый шаг, чей план ждёт окно старта (``ChainRun.plan``), -
+    :func:`_opening_step`."""
+    if chain_run.plan is None:
+        return await _chain_step(engine, chain_run.turn, step, snap, ref)
+    return await _opening_step(engine, chain_run, chain, step, snap, ref)
+
+
+async def _opening_step(engine: "TurnEngine", chain_run: ChainRun, chain: action_chain.Chain,
+                        step: "action_chain.Step", snap: SessionSnapshot, ref: str) -> "action_chain.StepOutcome":
+    """Первый шаг вереницы, чей план ждёт окно старта (:func:`holds_plan`): шаг уходит сразу, план - когда окно
+    старта (``knowledge.TRIP_START_WINDOW_S``) прошло без исхода шага или шаг за окно сделан (:func:`release_plan`).
+    Отказ за окно - плана нет: вереница на этом кончилась (провал поездки гасит остаток). Погасили вереницу, пока
+    окно шло (отмена задачи), - шаг гасится с ней, как без ожидания плана."""
+    import asyncio  # noqa: PLC0415 — asyncio тянет socket: импорт пакета чистый (test_purity)
+
+    running = asyncio.ensure_future(_chain_step(engine, chain_run.turn, step, snap, ref))
+    try:
+        await asyncio.wait({running}, timeout=kn.TRIP_START_WINDOW_S)
+    except asyncio.CancelledError:
+        running.cancel()
+        raise
+    early = running.result() if running.done() else None
+    release_plan(engine, chain_run, chain, refused=early is not None and early.status not in ("done", "pending"))
+    return await running
 
 
 async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot,
@@ -2661,11 +3445,14 @@ async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Ste
     """Один шаг вереницы через исполнитель хода (``TurnEngine._execute``: окно, события, вопрос тула) со своим ``ref``
     запроса. Срок хода шагу не мешает: шаг получает срок своего класса (``TurnDeadline.grant``). Поездку шаг ждёт до
     настоящего итога (``execute.full_wait``, rob_box_project#5632): обещание «Еду к точке …» пустило бы следующий шаг
-    в пути."""
+    в пути. Начало шага - событием ``action`` со статусом ``pending`` (:func:`step_started`); вышел срок - событие
+    ``timeout`` закрывает его: итога владельца может не быть вовсе."""
+    engine._event("action", turn, data=step_started(step.call))
     try:
         with full_wait():
             [result] = await engine._execute(turn, (step.call,), snap, ref=ref)
     except DeadlineExpired:
+        engine._event("action", turn, data={**step_started(step.call), "status": "timeout"})
         return action_chain.StepOutcome(step, "timeout")
     status = action_chain.step_status(result.status, result.reason, result.data)
     told = phrase_from_result(result) if status not in ("done", "pending") else None
@@ -2757,7 +3544,11 @@ def turn_work(engine: "TurnEngine", turn: _Turn, snap: SessionSnapshot) -> Await
     вопрос робота или модели, тишина и стоп окно снимают (``Session``, ``knowledge.TOOL_ASK_CLOSED_BY``).
 
     Ясный стоп Tier-1 при расхождении гипотез STT (#4017 C2, :func:`should_reask_stop`) — структурный переспрос
-    кодом, без исполнения стопа и без «выполнил»."""
+    кодом, без исполнения стопа и без «выполнил». Ответ на предложение поехать (``trip_ask.reply``, #6159) — раньше
+    всего: реплика человека его снимает, «да»/«нет» решает код (:func:`answer_trip`)."""
+    trip = trip_ask.reply(engine.session, turn.text, turn.source)
+    if trip is not None:
+        return answer_trip(engine, turn, trip, snap)
     reply = tool_ask.reply(engine.session, turn.text, turn.source)
     if reply is not None:
         return answer_tool(engine, turn, reply, snap)
@@ -2806,6 +3597,22 @@ async def answer_tool(engine: "TurnEngine", turn: _Turn, reply: tool_ask.Reply, 
     engine._say(turn, said, None, emotion)  # на ответ не молчим
 
 
+async def answer_trip(engine: "TurnEngine", turn: _Turn, reply: trip_ask.Reply, snap: SessionSnapshot) -> None:
+    """Ответ человека на предложение поехать (rob_box_project#6159; 0 вызовов LLM). «Да» - предложенную команду
+    целиком (поездки, поручения по приезде, слова плана - ``TurnEngine._act``) исполняет код, как исполнил бы её ход
+    с глаголом. «Нет» - фраза кода ``TRIP_ASK_DECLINED``, робот не едет."""
+    turn.stage = "done"
+    engine._log.info(f"{LOG_MARK} {TRIP_ASK_MARK} ответ {'да' if reply.yes else 'нет'}: "
+                     f"{trip_ask.describe(reply.command)} text={turn.text[:60]!r} turn={turn.turn_id}")
+    if not reply.yes:
+        turn.reason = TRIP_DECLINED
+        engine._say(turn, phrases.text(trip_ask.declined(reply.command)))  # «не еду» / «не ищу» (search_offer)
+        return
+    turn.reason = TRIP_CONFIRMED
+    turn.task_text = reply.words  # слова просьбы, а не «да»: их увидит ход продолжения просьбы (continue_request)
+    await engine._act(turn, reply.command, snap, last=True)
+
+
 def provider_in_flight(ports: Any) -> str:
     """Провайдер, к которому идёт вызов LLM сейчас (необязательный ``Ports.provider``); порт не знает — «»."""
     current = getattr(ports, "provider", None)
@@ -2840,13 +3647,20 @@ def replace_timeout_outcome(engine: "TurnEngine", turn: Any, results: Sequence[A
 
 def progress_due(engine: "TurnEngine", turn: _Turn) -> Optional[str]:
     """Промежуточная фраза хода (В31) или ``None``: ход ещё молчит, речь идёт в динамики, не тишина. Ключ — по тому,
-    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки). Ход ждёт окно старта поездки
-    (``_Turn.promising``) - фразы нет: через секунды прозвучит её исход или обещание «Еду к точке …»."""
+    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки, движение). Ход ждёт окно старта поездки
+    (``_Turn.promising``) - фразы нет: через секунды прозвучит её исход или обещание «Еду к точке …». Ход продолжения
+    просьбы (``knowledge.REQUEST_SOURCE``) ждёт модель молча: его никто не спрашивал, и «Секунду, думаю.» после
+    прощания на последней точке, а следом ``passed``, - пустые слова."""
     snap = engine.session.snapshot
     if turn.said or turn.promising or agent_spec(snap.agent).sink != Sink.SPEAKERS or snap.top("Silence") is not None:
         return None
+    if getattr(turn, "source", "") == kn.REQUEST_SOURCE and turn.waiting == "llm":
+        return None
     if replacing_music(engine, turn):
         return engine._pick(kn.MUSIC_REPLACE_PHRASES["progress"])
+    tool = getattr(turn, "waiting_tool", "")
+    if turn.waiting != "llm" and tool in kn.PROGRESS_TOOL_PHRASES:
+        return engine._pick(kn.PROGRESS_TOOL_PHRASES[tool])
     return engine._pick(kn.PROGRESS_PHRASES.get(turn.waiting, kn.PROGRESS_LLM_PHRASE))
 
 
@@ -2981,6 +3795,12 @@ class TurnEngine:
         self._faces = face_group.FaceGroup("", ())
         #: Идущие вереницы (:func:`run_chain`): задача живёт после закрытия своего хода, ссылка держит её от сборщика.
         self.chains: Dict[Any, ChainRun] = {}
+        #: Номер последнего задания оператора (:func:`mark_task`): продолжают только его (:func:`task_goes_on`).
+        self.task_gen = 0
+        #: Слова последнего задания оператора с уточнениями (:func:`mark_task`).
+        self.task_words = ""
+        #: Слова среза хода, что кончился вопросом модели, и когда (:func:`remember_question`, :func:`mark_reply`).
+        self.asked_words: Tuple[str, float] = ("", 0.0)
 
     def reset_window(self, reason: str) -> None:
         """Сброс окна по смене режима e2e (#4258); хост зовёт в потоке цикла ходов."""
@@ -3005,7 +3825,10 @@ class TurnEngine:
                      utterance_id=addressed.utterance_id, forward_meter=addressed.forward_meter,
                      hypotheses_alternatives=addressed.hypotheses.alternatives,
                      greeted=greeted_name(snap, addressed.source))
-        self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker), turn.heard)
+        self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker, snap.agent), turn.heard)
+        mark_task(self, turn)
+        mark_reply(self, turn)  # ответ на вопрос модели: срез и по словам хода, что спросил (#6159)
+        ask_reply.close(self.session)  # окно ответа без вейка: этот ход - ответ или новый разговор (#6125)
         log_pickup(self._log, addressed, turn)
         log_stt_fixes(self._log, addressed, turn)
         self._event("user", turn, text=turn.text, data={"source": turn.source})
@@ -3033,6 +3856,8 @@ class TurnEngine:
         """Реплика отзвучала (``finished``/``cancelled``/``rejected``): в окно — только озвученная часть."""
         said = self.log.speech(speech_id)
         part = self.log.spoken(speech_id, spoken_chars)
+        trip_ask.spoken(self.session, speech_id, spoken_chars)  # вопрос «Поехать: …?» отзвучал - окно ответа (#6159)
+        ask_reply.spoken(self.session, speech_id, spoken_chars)  # вопрос робота отзвучал - окно ответа (#6125)
         if said is not None and part:
             self._event_raw("speech_spoken", said[0], text=part, data={"spoken_chars": int(spoken_chars)})
 
@@ -3092,10 +3917,11 @@ class TurnEngine:
         слов после запроса - ещё ≤ ``SPEECH_PUSHES_MAX`` вызовов за словами (:func:`_push_for_words`)."""
         self._ports.stage(turn.turn_id, turn.epoch, "thinking", "started")
         carry = self._carry[1] if self._carry[0] == turn.source else ()
-        offered = available_tools(snap, None, snap.agent, turn.text, carry=carry,
+        offered = available_tools(snap, None, snap.agent, slice_text(turn), carry=carry,
                                   asked=tool_ask.asked_tools(self.session),
                                   moving=bool(trips_in_flight(self._ports)))
         offered = stop_tools(turn, offered, snap)  # ход остановки: зрение есть всегда, движения нет (#5756)
+        offered = proposed_trips(turn, offered, snap)  # без глагола движения - поездка предложением (#6159)
         tools = form_tools(offered, current_form(), snap.agent, snap.owners)
         messages: List[Any] = self._messages(turn, snap)
         if await read_memory_condition(self, turn, snap, messages):
@@ -3109,7 +3935,8 @@ class TurnEngine:
                 return
             data = answer.result.reason if isinstance(answer.result, Invalid) else None
             self._event("command", turn, data={"provider": answer.provider, "valid": data is None, "reason": data,
-                                               "tools": command_tools(answer.result)})
+                                               "tools": command_tools(answer.result),
+                                               **command_perform(answer.result)})
             result = silence_insisted(answer.result)
             more = await act_on_result(self, turn, result, snap, last)
             if more is None:
@@ -3125,6 +3952,7 @@ class TurnEngine:
         вместо исполнения. Действие, уже исполненное в этом ходе, второй раз не исполняется
         (:func:`unrepeated`)."""
         turn.stage = "done"
+        note_goal_done(turn, cmd)  # сделанное по цели маршрута (#6270)
         if cmd.passed:
             close_passed(self, turn, cmd)
             return None
@@ -3138,13 +3966,14 @@ class TurnEngine:
             return None
         note_owed(turn, runnable)
         fresh = voice_trip_plan(self, turn, fresh, runnable)  # «Еду в деканат.» звучит до поездки, не после (#5789)
+        promise_observation(self, turn, runnable)  # «Понаблюдаю.» до наблюдения: робот смотрит до минуты (#6158)
         results = await self._execute(turn, runnable, snap)
         if self._stale(turn, "results"):
             return None
-        if face_group.returns_to_model(turn.text, last, results):
+        if returns_to_model(turn, last, results):
             turn.expression = command_face(turn.expression, results, turn.text, earlier=turn.expression,
                                            wake_words=turn.wake_words)
-            return query_more(self, turn, results, cmd.expression.emotion)
+            return results_to_model(self, turn, results, cmd.expression.emotion)
         self._speak(turn, fresh, results, unread=unanswered(cmd, fresh, runnable))
         return None
 
@@ -3156,26 +3985,30 @@ class TurnEngine:
         (:func:`_close_unread`), без грусти, если это ответ по данным (:func:`query_emotion`)."""
         turn.expression = command_face(cmd.expression, results, turn.text, earlier=turn.expression,
                                        wake_words=turn.wake_words)
-        outcome = _spoken_outcome(cmd, unsaid_trips(turn, unsaid_stops(turn, results)), self.session.snapshot.agent,
-                                  self.log.performing(), turn.text)
+        heard = unsaid_notes(turn, unsaid_trips(turn, unsaid_stops(turn, results)))
+        outcome = _spoken_outcome(cmd, heard, self.session.snapshot.agent, self.log.performing(), turn.text)
         outcome = replace_timeout_outcome(self, turn, results, outcome)  # прежний сет звучит - не «не заиграла» (#4479)
-        if outcome:  # провал - грустно, вопрос тула («Удалить «X»?») - эмоцией вопроса, иначе лицом модели
-            self._say(turn, outcome, None, outcome_emotion(results, cmd.expression.emotion))
+        # провал - грустно, вопрос тула («Удалить «X»?») - эмоцией вопроса, иначе лицом модели; подъезд к знакомому не в
+        # кадре - вопрос «Поискать?» и кадр поиска (search_offer, #6159); пустая фраза не звучит (_say)
+        outcome, emotion, search = search_offer.ask(self.session.snapshot, turn.source, results, outcome,
+                                                    outcome_emotion(results, cmd.expression.emotion))
+        search_offer.arm(self.session, search, self._say(turn, outcome or "", None, emotion))
         cmd = count_edit(self, turn, cmd)  # правка звучащего счёта: продолжение, а не счёт с начала (#4207)
         speaker = turn_speaker(self.session.snapshot, turn)
         cmd = identity_ask.limited(cmd, self.session.identity_asked, speaker)
         identity_ask.note(cmd, self.session.identity_asked, speaker)
+        cmd = given_song(self, turn, cmd)  # слова песни, которые дал человек, - сегменты кода (#6327)
         asked = over_ordered_music(asked_voice(cmd), results)  # голос и подложка, о которых просил человек
         owned, refusal = hand_perform(self._ports, turn.turn_id, turn.epoch, asked, self._log)
         note_perform_start(self.log, turn.turn_id, cmd, owned and not refusal)
         note_perform_count(self, turn.turn_id, cmd, owned and not refusal)  # счёт сегментами правится как счёт (#4342)
         self._say(turn, refusal, None, "sad")  # отказ владельца выступления — фраза кода, а не тишина ("" — нет)
         lines = _content_lines(
-            cmd, self.session.snapshot.agent, segments=not owned, text=turn.text, results=results)
-        for text, voice in lines:
-            self._say(turn, text, voice or None, cmd.expression.emotion)
+            cmd, self.session.snapshot.agent, segments=not owned, text=turn.text, results=unsaid_notes(turn, results))
+        said = [self._say(turn, text, voice or None, cmd.expression.emotion) for text, voice in lines]
         if cmd.ask is not None and not cmd.actions:
             self.session.set_pending_ask(cmd.ask)
+        remember_question(self, turn, cmd, said)  # слова хода - срезу ответа (#6159), окно ответа без вейка (#6125)
         if unread and not lines and not owned:  # модель ещё читала (query сверх лимита) или повторила исполненное
             said, emotion = _close_unread(turn, results)
             self._say(turn, said, None, emotion)
@@ -3189,7 +4022,7 @@ class TurnEngine:
         # «эта песня» / «песня про <тему заказа>» - сочинённая только что (#4216, М11 n707): ссылку ставит код
         actions = track_ref.bind_last_generated(actions, turn.text, self._generated.stems(), wake_words=turn.wake_words)
         cls = kn.call_class(actions[0].tool, actions[0].args)
-        turn.waiting = cls
+        turn.waiting, turn.waiting_tool = cls, actions[0].tool
         turn.called += tuple(a.tool for a in actions)
         turn.replacing = orders_over_music(self.session.snapshot, actions)
         turn.promising = promises_trip(actions)  # окно старта поездки: «Секунду, думаю.» перед «Еду к точке …» не звучит
@@ -3207,12 +4040,12 @@ class TurnEngine:
         turn.acted += acted_calls(actions, results)  # повтор в этом ходе не исполняется
         turn.read += read_calls(actions, results)  # повтор чтения в этом ходе не исполняется
         owner = memory.memory_owner(snap)  # чья память у хода при исполнении: исход - только ей в окне
-        for result in results:
+        for call, result in zip(actions, results):  # результаты - в порядке вызовов (:func:`acted_calls`)
             self.log.result(turn.turn_id, result, owner)
             turn.acted_tools += (result.tool,)
-            self._event("action", turn, data={"tool": result.tool, "status": result.status, "reason": result.reason,
-                                              "cls": result.cls})
+            self._event("action", turn, data=action_data(call, result))
         self._note_asked(turn, actions, results)
+        identity_ask.note_results(results, self.session.identity_asked)  # подъехал к человеку - новый собеседник
         return results
 
     def _note_asked(self, turn: _Turn, actions: Sequence[ToolCall], results: Sequence[ActionResult]) -> None:
@@ -3301,4 +4134,5 @@ __all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "clos
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",
            "music_promise_key", "start_unasked", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
            "unnamed_without_retry", "unreread", "robot_owed", "show_queue_phrase", "stop_performance", "tier1_actions", "tier1_face", "tier1_for",
-           "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed"]
+           "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed",
+           "TRIP_ASK_MARK", "answer_trip", "offer_trip", "proposed_trips", "trips_offered", "unasked_by_words"]

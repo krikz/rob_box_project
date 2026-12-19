@@ -129,6 +129,41 @@ class Rectifier:
         return cv2.remap(mono, self._maps[0], self._maps[1], cv2.INTER_LINEAR)
 
 
+#: Причина отказа rcl, когда контекст уже закрыл обработчик SIGINT (``RCL_RET_ALREADY_SHUTDOWN``).
+ALREADY_SHUT_DOWN = "rcl_shutdown already called"
+
+
+def shutdown_rclpy(ros) -> None:
+    """Закрыть контекст rclpy, если его ещё не закрыл обработчик SIGINT (остановка контейнера ceiling-camera).
+
+    ``if rclpy.ok(): rclpy.shutdown()`` и ``try_shutdown`` гонку не закрывают: на ``ok()`` контекст жив, к
+    ``shutdown()`` его закрыл поток обработчика (rmw_zenoh закрывает сессию не мгновенно) - журнал робота
+    16-17.12.2026, последний раз
+    01:13:10Z: ``RCLError: failed to shutdown: rcl_shutdown already called`` трассой на каждой остановке (тот же разбег,
+    что у узлов голоса, #6050; пакета инструментов в образе нет). Отказ ровно с этой причиной - штатная остановка.
+    """
+    try:
+        ros.try_shutdown()
+    except Exception as exc:  # noqa: BLE001 - тип RCLError лежит в приватном rclpy._rclpy_pybind11
+        if ALREADY_SHUT_DOWN not in str(exc):
+            raise
+
+
+def stop_node(node, ros) -> None:
+    """Остановка узла: ``destroy_node`` и :func:`shutdown_rclpy`; второй SIGINT на закрытии - тоже штатная остановка.
+
+    tini шлёт SIGINT всей группе процессов (``TINI_KILL_PROCESS_GROUP``, ceiling-camera в
+    ``docker/vision/docker-compose.yaml``), а ``ros2 launch`` - ещё раз своим узлам: второй сигнал приходит, пока узел
+    закрывается, и поднимает ``KeyboardInterrupt`` - журнал робота 17-18.12.2026, последний раз 04:42:39Z: трасса из
+    ``try_shutdown`` и «process has died … exit code -2» на каждой остановке.
+    """
+    try:
+        node.destroy_node()
+        shutdown_rclpy(ros)
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен ROS
     import rclpy
     from rclpy.node import Node
@@ -220,8 +255,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
     except KeyboardInterrupt:
         pass
     finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+        stop_node(node, rclpy)
     return 0
 
 

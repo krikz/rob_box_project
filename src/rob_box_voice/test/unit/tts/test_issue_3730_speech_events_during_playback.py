@@ -44,7 +44,7 @@ class _FdLogger:
     def info(self, text: str) -> None:
         os.write(2, (text + "\n").encode("utf-8"))
 
-    warn = error = debug = info
+    warning = error = debug = info
 
 
 def _playback_node(play_audio) -> _Bare:

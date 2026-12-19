@@ -21,6 +21,18 @@
 >   (`docker/main/scripts/rtabmap/repair_unclosed_db.py`, #5397). `rtabmap-recovery` на продолженной карте не
 >   запускать: он переносит карту в систему одометрии и теряет прежние сеансы съёмки.
 > - Файлы забытых карт («удали карту») остаются на диске Main Pi: тулы живут на Sound Pi и удалить их не могут.
+> - Поменяли крепление камеры (проставка, другой угол, другое место) — карты с метками, снятые при прежнем
+>   TF камеры, спорят с новым взглядом: 17.12.2026 после проставки 15° локализацию тянуло на 21 см от лидара.
+>   Позы меток пересчитывает `docker/main/scripts/rtabmap/retarget_landmarks.py` (#5790): `check` — посмотреть,
+>   `apply` — переписать (копия базы рядом, кэш графа сбрасывается). Узел на время `apply` остановлен:
+>
+>   ```bash
+>   IMG=$(docker inspect -f '{{.Config.Image}}' rtabmap); docker stop rtabmap
+>   docker run --rm --network none --entrypoint python3 -v "$PWD/docker/main/maps:/maps" \
+>     -v "$PWD/docker/main/scripts/rtabmap:/scripts:ro" "$IMG" /scripts/retarget_landmarks.py apply /maps/<карта>.db \
+>     --was "<xyz rpy camera_link из URDF при съёмке>" --real "<где камера стояла на самом деле>"
+>   docker start rtabmap
+>   ```
 
 ## 📋 Обзор
 

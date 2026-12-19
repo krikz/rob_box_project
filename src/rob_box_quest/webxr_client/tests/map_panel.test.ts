@@ -6,6 +6,7 @@ import { MAP_BUTTON_LABELS, type MapButtonId } from "../src/nav/map_panel_layout
 import { mapToPanel, type MapRect, type PanelSize } from "../src/nav/map_panel_view";
 import {
   MAP_AREA_TARGET_ID,
+  SEEN_TAG_OPACITY,
   createMapPanel,
   mapButtonTargetId,
   parseMapTargetId,
@@ -157,7 +158,9 @@ describe("панель «КАРТА»: слои и глубина", () => {
     "map_panel_goal",
     "map_panel_candidate_ring",
     "map_panel_candidate",
-    "map_panel_robot"
+    "map_panel_robot",
+    // Видимая метка потолка — поверх стрелки робота (#5888): робот стоит под ней.
+    "map_panel_ceiling_tags_seen"
   ];
 
   it("слои идут снизу вверх по renderOrder, все — между слоями пола (12) и пультами (15)", () => {
@@ -589,6 +592,12 @@ describe("панель «КАРТА»: метки потолка (issue #5888)",
     const cv = (corners[1] + corners[4] + corners[7] + corners[10]) / 4;
     expect(cu).toBeCloseTo(at.u, 6);
     expect(cv).toBeCloseTo(at.v, 6);
+    // Робот видит метку над собой, и на плане она под его стрелкой: ромб — поверх стрелки и полупрозрачный, чтобы
+    // курс робота читался сквозь него (стенд 18.12.2026: стрелка закрывала ромб целиком).
+    const seenMesh = mesh(panel, "map_panel_ceiling_tags_seen");
+    expect(seenMesh.renderOrder).toBeGreaterThan(mesh(panel, "map_panel_robot").renderOrder);
+    expect((seenMesh.material as THREE.MeshBasicMaterial).opacity).toBe(SEEN_TAG_OPACITY);
+    expect(SEEN_TAG_OPACITY).toBeLessThan(0.8);
     // Меток нет — нет и квадратов.
     panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, ceilingTags: null });
     expect(panel.visibleCeilingTags()).toEqual({ all: 0, seen: 0 });

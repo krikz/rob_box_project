@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .face_candidates import candidate_groups
 from .face_collage import TARGET_MARK, Tile, build_collage
 from .face_misses import MissJournal, default_journal_path
 from .face_merge import MERGE_MAX, SIMILAR_K_MAX, merge_people, similar_people
@@ -30,10 +31,20 @@ PHOTO_MAX_BYTES = 200 * 1024
 #: Значения ``People.srv`` ``op`` (зеркало констант .srv: модуль не импортирует ROS-типы).
 OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE, OP_COLLAGE, OP_CARD = 0, 1, 2, 3, 4, 5, 6
 
-#: Фильтр списка - перечисление, а не свободный текст.
+#: Фильтр списка - перечисление, а не свободный текст; кроме поиска по имени ``name:<часть имени или клички>``
+#: (rob_box_project#5895: «найди Васю» у ТАРС и на экране «ЛИЦА» - по всей базе, а не по 30 последним).
 FILTERS = ("all", "unnamed", "today")
+NAME_FILTER_PREFIX = "name:"
+#: Кандидаты на склейку по всей базе - группы похожих лиц (вкладка «КАНДИДАТЫ» экрана «ЛИЦА», rob_box_project#6103):
+#: те же строки списка страницами, плюс ``group``, ``similarity``, ``same_name``; ``.srv`` не меняется.
+CANDIDATES_FILTER = "candidates"
 #: Сколько лиц в одном ответе: сообщение Telegram ограничено 4096 знаками.
 LIST_MAX = 30
+#: Страница списка - ``<фильтр>@<смещение>`` (``all@30``, ``today@60``, ``name:вася@30``; rob_box_project#6051): экран
+#: «ЛИЦА» листает всю базу, а не 30 свежих. Смещение - номер первой строки страницы, страница - те же :data:`LIST_MAX`.
+#: Без ``@`` - первая страница, как раньше; ``.srv`` не меняется (поле ``filter`` уже несёт код ``name:``).
+PAGE_SEPARATOR = "@"
+_OFFSET_RE = re.compile(r"\d{1,6}")
 #: Длина имени и допустимые знаки: буквы любого алфавита, цифры, пробел, точка, дефис, апостроф.
 NAME_MAX = 40
 _NAME_RE = re.compile(r"[^\W_](?:[\w .'\-]*[^\W_.'\- ])?", re.UNICODE)
@@ -105,6 +116,8 @@ def _row(person: Dict[str, Any]) -> Dict[str, Any]:
         "id": str(person["person_id"])[:8],
         "name": person.get("name"),
         "epithet": person.get("epithet"),
+        # приметы (раздел «внешность» описания персонажа, FaceStore.people()['look']) - описать человека без имени
+        "look": person.get("look"),
         # «последняя встреча по лицу»: не last_seen шва «Знакомый» (ADR-0106), счётчик самого хранилища
         "last_encounter": _iso(ts),
         "last_encounter_ts": ts,
@@ -112,6 +125,56 @@ def _row(person: Dict[str, Any]) -> Dict[str, Any]:
         "voice_linked": bool(person.get("speaker_id")),
         "has_snapshot": bool(person.get("has_snapshot")),
     }
+
+
+def split_page(flt: str) -> "tuple[str, int] | None":
+    """Фильтр и смещение страницы: ``all@30`` - (``all``, 30), без ``@`` - смещение 0; после ``@`` не число - ``None``
+    (отказ ``bad_filter``: смещение не угадывается)."""
+    base, sep, tail = flt.rpartition(PAGE_SEPARATOR)
+    if not sep:
+        return flt, 0
+    if not _OFFSET_RE.fullmatch(tail):
+        return None
+    return base, int(tail)
+
+
+def page_reply(people: List[Dict[str, Any]], offset: int, head: Dict[str, Any]) -> Reply:
+    """Страница уже отсортированного списка: строки ``offset .. offset + LIST_MAX``, ``total`` - сколько всего."""
+    rows = [_row(p) for p in people[offset:offset + LIST_MAX]]
+    return Reply(True, "", {"people": rows, "total": len(people), "shown": len(rows), "offset": offset, **head})
+
+
+def candidates_reply(store: FaceStore, offset: int = 0) -> Reply:
+    """Кандидаты на склейку страницей (``candidates@<смещение>``): группы похожих лиц (``face_candidates``), в группе -
+    сначала кого встречали чаще (останется при склейке), затем по сходству; ``groups`` - сколько групп всего."""
+    groups = candidate_groups(store)
+    people = {p["person_id"]: p for p in store.people()}
+    rows: List[Dict[str, Any]] = []
+    for number, members in enumerate(groups, 1):
+        ordered = sorted(members, key=lambda m: (-int(people.get(m.person_id, {}).get("encounter_count") or 0),
+                                                 -m.similarity, m.person_id))
+        for member in ordered:
+            person = people.get(member.person_id)
+            if person is None:
+                continue  # запись исчезла между чтениями (склеили)
+            row = _row(person)
+            row.update({"group": number, "similarity": round(member.similarity, 3), "same_name": member.same_name})
+            rows.append(row)
+    page = rows[offset:offset + LIST_MAX]
+    return Reply(True, "", {"people": page, "total": len(rows), "shown": len(page), "offset": offset,
+                            "filter": CANDIDATES_FILTER, "groups": len(groups)})
+
+
+def name_search_reply(people: List[Dict[str, Any]], query: str, offset: int = 0) -> Reply:
+    """Поиск по имени и кличке (часть, без регистра) по всей базе: ``name:<запрос>`` в фильтре ``OP_LIST``. Пустой или
+    длиннее :data:`NAME_MAX` запрос - ``bad_filter``. Свежие встречи первыми, страница - :data:`LIST_MAX` строк."""
+    needle = " ".join(str(query or "").split()).lower()
+    if not needle or len(needle) > NAME_MAX:
+        return _refuse("bad_filter")
+    found = [p for p in people
+             if needle in str(p.get("name") or "").lower() or needle in str(p.get("epithet") or "").lower()]
+    found.sort(key=lambda p: float(p.get("last_encounter_ts") or 0.0), reverse=True)
+    return page_reply(found, offset, {"filter": "name", "query": needle})
 
 
 class PeopleService:
@@ -146,7 +209,15 @@ class PeopleService:
             return self._merge(person_id, filter)  # id источников - в поле ``filter`` (через запятую), .srv не меняем
         return _refuse("bad_op")
 
-    def _list(self, flt: str) -> Reply:
+    def _list(self, raw_filter: str) -> Reply:
+        page = split_page(raw_filter)
+        if page is None:
+            return _refuse("bad_filter")
+        flt, offset = page
+        if flt.startswith(NAME_FILTER_PREFIX):
+            return name_search_reply(self._store.people(), flt[len(NAME_FILTER_PREFIX):], offset)
+        if flt == CANDIDATES_FILTER:
+            return candidates_reply(self._store, offset)
         if flt not in FILTERS:
             return _refuse("bad_filter")
         people = self._store.people()
@@ -156,8 +227,7 @@ class PeopleService:
             since = day_start(self._clock())
             people = [p for p in people if float(p.get("last_encounter_ts") or 0.0) >= since]
         people.sort(key=lambda p: float(p.get("last_encounter_ts") or 0.0), reverse=True)
-        rows: List[Dict[str, Any]] = [_row(p) for p in people[:LIST_MAX]]
-        return Reply(True, "", {"people": rows, "total": len(people), "shown": len(rows), "filter": flt})
+        return page_reply(people, offset, {"filter": flt})
 
     def _resolve(self, query: str) -> "str | Reply":
         """Полный id записи по префиксу или отказ: id проверяется по существующим записям (ADR-0148)."""
@@ -336,6 +406,7 @@ def serve(service: PeopleService, request: Any, response: Any) -> Any:
     return response
 
 
-__all__ = ["FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE", "OP_PHOTO",
-           "OP_SET_NAME", "OP_SIMILAR", "PeopleService", "REASONS", "Reply",
-           "PHOTO_MAX_BYTES", "card_reply", "day_start", "fit_jpeg", "serve", "valid_name"]
+__all__ = ["CANDIDATES_FILTER", "FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE",
+           "OP_PHOTO", "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
+           "PHOTO_MAX_BYTES", "candidates_reply", "card_reply", "day_start", "fit_jpeg", "serve", "split_page",
+           "valid_name"]

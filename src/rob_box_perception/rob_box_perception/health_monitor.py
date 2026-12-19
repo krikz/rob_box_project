@@ -14,6 +14,7 @@ import time
 from rcl_interfaces.msg import Log
 import rclpy
 from rclpy.node import Node
+from rob_box_perception.ros_exit import shutdown_rclpy
 from std_msgs.msg import String
 
 
@@ -154,7 +155,7 @@ class HealthMonitor(Node):
             self.sound_pub.publish(msg)
             self.get_logger().info(f'🎵 Health звук: {sound_name}')
         except Exception as e:
-            self.get_logger().warn(f'⚠️  Ошибка триггера звука: {e}')
+            self.get_logger().warning(f'⚠️  Ошибка триггера звука: {e}')
 
 
 def main(args=None):
@@ -168,7 +169,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

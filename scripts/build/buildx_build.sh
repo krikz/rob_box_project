@@ -24,6 +24,8 @@
 #   BUILD_ADD_HOST        --add-host (по умолч. host.docker.internal:host-gateway)
 #   BUILD_CACHE           false → без --cache-from/--cache-to (по умолч. true)
 #   BUILD_CACHE_REF       явный ref registry-кеша (иначе выводится из тегов)
+#   BUILD_ROS_DISTRO      дистрибутив ROS сборки — в имя cache-ref: <name>-<distro>-buildcache.
+#                         Пусто или humble → прежнее имя <name>-buildcache (кеш Humble уже лежит под ним)
 #   BUILD_NO_CACHE        true → buildx --no-cache (force rebuild)
 #   BUILD_PROGRESS        buildx --progress (по умолчанию plain)
 #   BUILD_BUILDER         имя buildx-билдера (по умолч. robbox-<hostname>);
@@ -53,6 +55,7 @@ LOCAL_REGISTRY="${BUILD_LOCAL_REGISTRY:-localhost:5000}"
 ADD_HOST_VALUE="${BUILD_ADD_HOST-host.docker.internal:host-gateway}"
 CACHE="${BUILD_CACHE:-true}"
 CACHE_REF="${BUILD_CACHE_REF:-}"
+CACHE_DISTRO="${BUILD_ROS_DISTRO:-}"
 NO_CACHE="${BUILD_NO_CACHE:-false}"
 PROGRESS="${BUILD_PROGRESS:-plain}"
 BUILDER_NAME="${BUILD_BUILDER:-robbox-$(hostname)}"
@@ -162,6 +165,21 @@ elif [ -z "$CACHE_REF" ]; then
   # сборка робота под qemu шла бы без кеша.
   CACHE_ARCH_SUFFIX=""
   [ "$PLATFORM" = "$ROBOT_PLATFORM" ] || CACHE_ARCH_SUFFIX="-${PLATFORM##*/}"
+  # То же с другим дистрибутивом ROS (#6302: Lyrical собирается рядом с Humble на одном реестре):
+  # <service>-lyrical-buildcache. Имена образов дистрибутив уже различают (<service>-<distro>-<tag>),
+  # а общий тег кеша сборка Lyrical затёрла бы слоями Lyrical — и следующая сборка Humble шла бы под qemu
+  # с нуля. У Humble имя прежнее, без дистрибутива: его кеш уже лежит в реестре под ним.
+  CACHE_DISTRO_PART=""
+  case "$CACHE_DISTRO" in
+    ""|humble) ;;
+    *)
+      if ! printf '%s' "$CACHE_DISTRO" | grep -Eq '^[a-z][a-z0-9]*$'; then
+        echo "::error::BUILD_ROS_DISTRO='${CACHE_DISTRO}' — ожидается имя дистрибутива ROS (строчные буквы и цифры)" >&2
+        exit 2
+      fi
+      CACHE_DISTRO_PART="-${CACHE_DISTRO}"
+      ;;
+  esac
   while IFS= read -r tag || [ -n "$tag" ]; do
     [ -z "$tag" ] && continue
     case "$tag" in
@@ -170,7 +188,7 @@ elif [ -z "$CACHE_REF" ]; then
         # это порт registry у тега без :tag-части — кеш не выводим).
         case "${tag##*:}" in
           */*) : ;;
-          *) CACHE_REF="${tag%:*}:${SERVICE_NAME}-buildcache${CACHE_ARCH_SUFFIX}" ;;
+          *) CACHE_REF="${tag%:*}:${SERVICE_NAME}${CACHE_DISTRO_PART}-buildcache${CACHE_ARCH_SUFFIX}" ;;
         esac
         break
         ;;

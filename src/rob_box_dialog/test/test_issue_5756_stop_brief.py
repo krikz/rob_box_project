@@ -22,7 +22,8 @@ from rob_box_dialog.command import Command, Invalid, ToolCall, parse, validate
 from rob_box_dialog.session import Session
 from rob_box_dialog.tools_view import available_tools, stop_slice
 from rob_box_dialog.turn import Answer, settle, stop_note
-from stop_stand import LOOK, SPEAK, TRIP, Checked, Ports, engine_for, look, trip, until, words  # noqa: E402
+from stop_stand import (LOOK, PASSED, SPEAK, TRIP, Checked, Ports, asks, engine_for, look, trip, until,  # noqa: E402
+                        without_continuation, words)
 
 TOOLS = [TRIP, "navigate_to_coordinates", "list_waypoints", "play_sound", "memory_save", LOOK, SPEAK]
 BRIEF = "Глянь, там ли Фёдор Иванович. Если там - скажи ему зайти в мастерскую."
@@ -163,7 +164,8 @@ def test_stop_turn_always_sees_the_camera_and_never_the_wheels():
     assert set(names(usual)) & set(kn.MOTION_TOOLS), "слова поручения открыли обычному срезу движение"
     seen = names(stop_slice(usual, snap, "personality"))
     assert set(kn.STOP_TURN_TOOLS) <= set(seen) and SPEAK in seen
-    assert not set(seen) & set(kn.MOTION_TOOLS), "дальше везёт маршрут, а не ход остановки"
+    wheels = set(kn.MOTION_TOOLS) - set(kn.STOP_MOTION_TOOLS)  # подъезд к человеку - свой (rob_box_project#6035)
+    assert not set(seen) & wheels, "дальше везёт маршрут, а не ход остановки"
     always = [name for name in seen if name in kn.TOOLS_ALWAYS]
     assert seen[:len(always) + len(kn.STOP_TURN_TOOLS)] == always + list(kn.STOP_TURN_TOOLS), "зрение - сразу за всегда-видимыми"
 
@@ -182,7 +184,9 @@ def test_camera_already_in_the_slice_moves_forward_and_is_not_doubled():
     usual = names(available_tools(snap, None, "personality", "привет"))
     assert LOOK in usual and usual.index(LOOK) > len(kn.TOOLS_ALWAYS), "зрение в обычном срезе есть, но не впереди"
     seen = names(stop_slice(available_tools(snap, None, "personality", "привет"), snap, "personality"))
-    assert sorted(seen) == sorted(usual), "тул зрения, уже бывший в срезе, не двоится, остальные на месте"
+    assert seen.count(LOOK) == 1, "тул зрения, уже бывший в срезе, не двоится"
+    # нового в срезе - только подъезд к человеку (#6035) и наблюдение (#6158, если тул виден агенту)
+    assert set(seen) - set(usual) <= set(kn.STOP_MOTION_TOOLS) | set(kn.STOP_WATCH_TOOLS)
     assert seen.index(LOOK) == len([name for name in seen if name in kn.TOOLS_ALWAYS])
 
 
@@ -225,12 +229,13 @@ def test_errand_of_the_owner_look_tell_come_back_and_report():
     ports = Ports([Answer(errand(speech=PLAN), "stub"), look(), words(TOLD), words(BACK)])
     _engine, agg = drive(ports)
     assert agg.reason == "chain"
-    assert ports.log == [
+    assert without_continuation(ports.log) == [
         ("ask", ERRAND), ("say", PLAN),
         ("go", "кафедра"), ("ask", NOTE_1), ("look", LOOK), ("ask", ports.log[5][1]), ("say", TOLD),
         ("go", "мастерская"), ("ask", NOTE_2), ("say", BACK),
     ]
     assert "Фёдор Иванович" in ports.log[5][1], "данные камеры вернулись модели тем же ходом"
+    assert ports.log[-1][1].startswith("[маршрут по просьбе кончился:"), "после маршрута - ход продолжения просьбы"
 
 
 def test_stop_turn_is_a_note_of_code_with_the_camera_in_the_slice():
@@ -238,7 +243,7 @@ def test_stop_turn_is_a_note_of_code_with_the_camera_in_the_slice():
     drive(ports)
     messages, tools = ports.asked[1]
     assert messages[-1]["role"] == "user" and messages[-1]["content"].endswith(NOTE_1)
-    assert set(kn.STOP_TURN_TOOLS) <= set(tools) and not set(tools) & set(kn.MOTION_TOOLS)
+    assert set(kn.STOP_TURN_TOOLS) <= set(tools) and not set(tools) & (set(kn.MOTION_TOOLS) - set(kn.STOP_MOTION_TOOLS))
     assert stop_note(ac.chain_of(errand().actions).steps[0]) == NOTE_1
     assert ("t2", "addressed", "started", kn.STOP_SOURCE) in ports.stages
     assert [row[1:3] for row in ports.stages if row[0] == "t2"][-1] == ("done", "finished"), "ход остановки закрыт"
@@ -326,7 +331,7 @@ def test_next_trip_waits_for_the_words_of_the_stop_turn():
         return ports
 
     ports = asyncio.run(main())
-    assert ports.log[-1] == ("say", BACK)
+    assert without_continuation(ports.log)[-1] == ("say", BACK)
 
 
 def test_failed_trip_gets_no_stop_turn_and_the_rest_is_dropped():
@@ -382,7 +387,7 @@ def test_command_words_inside_the_brief_are_not_a_command_of_a_person():
     cmd = parse({"actions": [trip("кафедра", "объяви всем: с понедельника новая сессия"), trip("мастерская", REPORT)]})
     ports = Ports([Answer(cmd, "stub"), words("Внимание, с понедельника экзамены."), words(BACK)])
     engine, _ = drive(ports)
-    assert len(ports.asked) == 3, "ход остановки дошёл до модели, а не закрыт кодом"
+    assert len(asks(ports)) == 3, "ход остановки дошёл до модели, а не закрыт кодом"
     assert engine.session.snapshot.epoch == 0, "сессия не сброшена"
     assert [row for row in ports.log if row[0] == "go"] == [("go", "кафедра"), ("go", "мастерская")]
 
@@ -390,7 +395,7 @@ def test_command_words_inside_the_brief_are_not_a_command_of_a_person():
 def test_next_turn_of_a_person_sees_the_note_and_the_words_of_the_stop():
     """Что было на остановке, остаётся в окне: следующий ход (и доклад) знает, кого робот видел и что сказал."""
     async def main():
-        ports = Ports([Answer(parse({"actions": [trip("кафедра", BRIEF)]}), "stub"), words(TOLD),
+        ports = Ports([Answer(parse({"actions": [trip("кафедра", BRIEF)]}), "stub"), words(TOLD), PASSED,
                        words("Да, передал.")])
         engine = engine_for(ports)
         await engine.run(Addressed(ERRAND, VOICE))

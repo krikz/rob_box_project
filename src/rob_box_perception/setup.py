@@ -55,6 +55,9 @@ setup(
             # (RetinaFace), отдельный процесс на том же контракте.
             'vision_face = '
             'rob_box_perception.vision_face_node:main',
+            # #6158: наблюдение «понаблюдай» - серия вырезок → визуальная модель, ролик (контейнер vision-face).
+            'observe_node = '
+            'rob_box_perception.observe_node:main',
         ],
     },
 )

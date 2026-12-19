@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-12-16",
-  "base_sha": "dc576b4b27b1dc5a7686e254db17664d6952d0a4",
+  "created": "2026-12-20",
+  "base_sha": "04d86808bcfc5ac91098dea80c018d7b626f27da",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -44,7 +44,7 @@
       "methods": 35
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
-      "wmc": 214,
+      "wmc": 212,
       "methods": 54
     },
     "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py:AvatarArbiter": {
@@ -60,7 +60,7 @@
       "methods": 31
     },
     "src/rob_box_voice/rob_box_voice/audio_node.py:AudioNode": {
-      "wmc": 125,
+      "wmc": 122,
       "methods": 24
     },
     "src/rob_box_voice/rob_box_voice/speaker_id_node.py:SpeakerIdNode": {

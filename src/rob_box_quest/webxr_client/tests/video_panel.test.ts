@@ -15,7 +15,7 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import * as THREE from "three";
-import { VideoPanel } from "../src/scene/video_panel";
+import { drawPlaceholder, VideoPanel } from "../src/scene/video_panel";
 import { TextureUploadScheduler, activateTextureUploads } from "../src/scene/texture_uploads";
 import type { PanelState } from "../src/scene/panel_manager";
 
@@ -125,6 +125,19 @@ beforeEach(() => {
 afterEach(() => {
   g.createImageBitmap = savedCreateImageBitmap;
   vi.restoreAllMocks();
+});
+
+it("плашка потери связи оставляет нижнюю часть экрана меткам мест", () => {
+  const baselines: number[] = [];
+  const noop = () => {};
+  const ctx = {
+    fillRect: noop, strokeRect: noop, setLineDash: noop,
+    fillText: (_line: string, _x: number, y: number) => baselines.push(y)
+  } as unknown as CanvasRenderingContext2D;
+  drawPlaceholder(ctx, 1280, 720, ["СВЯЗЬ ПОТЕРЯНА", "камера", "ждём новый кадр"]);
+  expect(baselines).toHaveLength(3);
+  expect(baselines[0]).toBeGreaterThan(720 * 0.18);
+  expect(baselines[2] + 20).toBeLessThan(720 * 0.5);
 });
 
 describe("VideoPanel.ingestJpeg — быстрый путь (showLabel: false)", () => {

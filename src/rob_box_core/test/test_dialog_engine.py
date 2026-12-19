@@ -28,9 +28,9 @@ LAUNCHES = {
 #: Ноды launch-файлов по порядку (нода диалога — ``dialog_node`` на месте удалённой ноды v1, PR-15 15p).
 NODES = {
     "headless": ["audio_node", "led_node", "dialog_node", "tts_node", "stt_node", "sound_node", "command_node",
-                 "speaker_id_node", "mcp_server"],
+                 "speaker_id_node", "mcp_server", "face_sightings"],
     "src": ["audio_node", "led_node", "dialog_node", "tts_node", "stt_node", "sound_node", "command_node",
-            "speaker_id_node", "mcp_server"],
+            "speaker_id_node", "mcp_server", "face_sightings"],
 }
 
 
@@ -80,7 +80,8 @@ def _fake_launch(monkeypatch):
         "launch_ros.substitutions")}
     mods["launch"].LaunchDescription = lambda entities: list(entities)
     mods["launch.actions"].DeclareLaunchArgument = lambda *a, **k: ("arg", a[0] if a else k.get("name"))
-    mods["launch.actions"].ExecuteProcess = lambda **k: _Node(name=k.get("name", "mcp_server"), **k)
+    # ExecuteProcess без имени - mcp_server (исторически); с именем - как задан (журнал встреч, 17.12).
+    mods["launch.actions"].ExecuteProcess = lambda **k: _Node(**{"name": "mcp_server", **k})
     mods["launch.actions"].OpaqueFunction = _Opaque
     mods["launch.substitutions"].LaunchConfiguration = _LaunchConfiguration
     mods["launch.substitutions"].PathJoinSubstitution = lambda parts: _Sub(*parts)

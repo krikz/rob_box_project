@@ -97,6 +97,14 @@ export function taskDraftView(shown: TaskDraftShown): TaskDraftView {
       footer: `${size} · ${clock} · правку скажи ТАРС — придёт новый черновик`
     };
   }
+  if (draft.outcome === "sent" && draft.amend) {
+    return {
+      status: "УТОЧНЕНИЕ ОТПРАВЛЕНО ЛИЧНОСТИ",
+      tone: "sent",
+      body: draft.task,
+      footer: `уточнение ${draft.chars} знаков · ${clock} · без нового «да, отправляй» — смотри «ГОЛОВУ»`
+    };
+  }
   if (draft.outcome === "sent") {
     return {
       status: "ОТПРАВЛЕНО ЛИЧНОСТИ",

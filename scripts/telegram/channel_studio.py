@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 import channel_lib as lib
+import studio_feed_ledger as feed_ledger
 import studio_media as smedia
 import studio_state as st
 
@@ -80,7 +81,7 @@ POST_ACTIONS = (ACTION_PUBLISH, ACTION_REJECT) + REFINE_ACTIONS
 SHIFU_CHAT_ID = int(os.environ.get("TG_SHIFU_CHAT_ID", "495039871"))
 
 # callback_data: studio:<что>:<id>:<действие>
-CALLBACK_RE = re.compile(r"^studio:(idea|post):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
+CALLBACK_RE = re.compile(r"^studio:(idea|post|clip|issue):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
 
 
 # --------------------------------------------------------------------------- состояние
@@ -233,7 +234,16 @@ class StudioBot:
             params["show_caption_above_media"] = True
         if keyboard:
             params["reply_markup"] = keyboard
-        return self._post(method, params, files={field: str(path)}, timeout=max(self.timeout, 180))
+        files = {field: str(path)}
+        cover = lib.video_cover(Path(path)) if field == "video" else None
+        if field == "video":
+            # размеры и длительность — явно: у больших файлов Telegram их не определяет (#6368)
+            params.update(lib.video_meta(Path(path)))
+        if cover is not None:
+            # превью черновика — как будет в канале: обложка ролика, а не пустой первый кадр
+            params["cover"] = "attach://cover"
+            files["cover"] = str(cover)
+        return self._post(method, params, files=files, timeout=max(self.timeout, 180))
 
     def edit_message_media(
         self, chat_id: int, message_id: int, path: Path, caption: str = "", keyboard: Optional[dict] = None
@@ -244,10 +254,17 @@ class StudioBot:
             return {"ok": False, "description": f"тип {Path(path).suffix} не поддержан"}
         _method, field, _action = kind
         input_media = {"type": field, "media": "attach://file", "caption": caption, "parse_mode": "HTML"}
+        files = {"file": str(path)}
+        cover = lib.video_cover(Path(path)) if field == "video" else None
+        if field == "video":
+            input_media.update(lib.video_meta(Path(path)))
+        if cover is not None:
+            input_media["cover"] = "attach://cover"
+            files["cover"] = str(cover)
         params = {"chat_id": chat_id, "message_id": message_id, "media": input_media}
         if keyboard:
             params["reply_markup"] = keyboard
-        return self._post("editMessageMedia", params, files={"file": str(path)}, timeout=max(self.timeout, 180))
+        return self._post("editMessageMedia", params, files=files, timeout=max(self.timeout, 180))
 
     def get_file(self, file_id: str) -> dict:
         """getFile: путь файла на серверах Telegram (ботам — до 20 МБ)."""
@@ -255,22 +272,35 @@ class StudioBot:
 
     def download_file(self, file_path: str, dest: Path) -> str:
         """Скачать файл по пути из getFile. Пустая строка — успех. URL с токеном наружу не печатается."""
-        try:
-            import requests  # локальный импорт: сеть нужна только вживую
-        except ImportError:
-            return "нет модуля requests"
+        from studio_inbox import BOT_FILE_LIMIT
+
+        session = self._session
+        if session is None:
+            try:
+                import requests  # подставной транспорт может не иметь этой зависимости
+            except ImportError:
+                return "нет модуля requests"
+            session = requests
         url = f"https://api.telegram.org/file/bot{self.token}/{file_path}"
         part = Path(dest).with_suffix(Path(dest).suffix + ".part")
         try:
-            with (self._session or requests).get(url, stream=True, timeout=max(self.timeout, 120)) as response:
+            with session.get(url, stream=True, timeout=max(self.timeout, 120)) as response:
                 if response.status_code != 200:
                     return f"HTTP {response.status_code}"
+                size = 0
                 with open(part, "wb") as handle:
                     for chunk in response.iter_content(1 << 16):
+                        size += len(chunk)
+                        if size > BOT_FILE_LIMIT:
+                            return "файл больше 20 МБ"
                         handle.write(chunk)
+                if not size:
+                    return "Telegram вернул пустой файл"
+            part.replace(dest)
         except Exception as e:  # noqa: BLE001 — не печатать URL: в нём токен
             return f"ERR {type(e).__name__}"
-        part.replace(dest)
+        finally:
+            part.unlink(missing_ok=True)
         return ""
 
     def edit_message_caption(
@@ -475,8 +505,11 @@ def queue_post(post: dict, queue_dir: Path, now: Optional[datetime] = None) -> O
         "message_id:",
         f"hashtags: {' '.join(tags)}",
         "posted_at:",
-        "---",
     ]
+    manifest = feed_ledger.bound_manifest(post.get("feed_studio"), media)
+    if manifest:
+        head.append("feed_studio: " + json.dumps(manifest, ensure_ascii=False))
+    head.append("---")
     path.write_text("\n".join(head) + "\n" + body.strip() + "\n", encoding="utf-8")
     return path
 
@@ -545,9 +578,7 @@ def apply_post_action(state: dict, post_id: str, action: str) -> str:
         # Событие закрыто: пост одобрен и поставлен в очередь. До этого факт висел
         # в ожидании, и его можно было предложить снова.
         st.mark_covered(state, set(record.get("fact_keys") or []), post_id, _now())
-        return (
-            f"Пост {post_id} одобрен — он в очереди канала, выйдет в слот {lib.slot_text(slot)}."
-        )
+        return f"Пост {post_id} одобрен — он в очереди канала, выйдет в слот {lib.slot_text(slot)}."
     if action == ACTION_REJECT:
         record["status"] = "rejected"
         st.mark_rejected(state, set(record.get("fact_keys") or []), _now())
@@ -577,6 +608,15 @@ def handle_callback(state: dict, callback: dict) -> str:
         if action not in IDEA_ACTIONS:
             return "Непонятное действие."
         return apply_idea_action(state, item_id, action)
+    if kind == "clip":
+        # клип медиатеки сюжетов: «показывать» / «нет» (studio_library, эпик #6310)
+        import studio_library
+
+        return studio_library.apply_clip_action(state, item_id, action)
+    if kind == "issue":
+        # выпуск другого канала (studio_channel_issue, #6380): его кнопки разбирает _on_issue_callback,
+        # сюда доходит только неизвестное действие — к черновикам РОББОКСа оно не относится
+        return "Непонятное действие."
     if action not in POST_ACTIONS:
         return "Непонятное действие."
     return apply_post_action(state, item_id, action)
@@ -704,6 +744,18 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
     kind, item_id, action, from_shifu = _parse_callback(callback)
     callback_id = callback.get("id", "")
     message = callback.get("message") or {}
+    if kind == "clip" and from_shifu and action in ("view", "ok", "no"):
+        if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
+            bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
+            _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+            return 1
+        return _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
+    if kind == "issue" and from_shifu and action in ("publish", "reject"):
+        if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
+            bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
+            _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+            return 1
+        return _on_issue_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
     if kind == "post" and action in REFINE_ACTIONS and from_shifu:
         key = f"post:{item_id}"
         if not runner.claim(key):
@@ -763,6 +815,37 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
         runner.submit(f"idea:{item_id}", produce_post_for_idea, bot, state_path, item_id, out)
     elif kind == "idea" and from_shifu and action == ACTION_DISCUSS:
         runner.submit(f"idea:{item_id}", discuss_idea, bot, state_path, item_id, out)
+    return 1
+
+
+def _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out) -> int:
+    import studio_library
+
+    callback_id = callback.get("id", "")
+    message_id = (callback.get("message") or {}).get("message_id")
+    key = f"clip:{item_id}"
+    _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+    if not runner.claim(key):
+        bot.answer_callback(callback_id, "Уже обрабатываю этот клип.")
+        return 1
+    bot.answer_callback(callback_id, "Готовлю отрезок…" if action == "view" else "Записываю решение…")
+    runner.submit(key, studio_library.review_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
+    return 1
+
+
+def _on_issue_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out) -> int:
+    """Кнопка под черновиком выпуска другого канала (#6380): публикация в его канал или отказ."""
+    import studio_channel_issue
+
+    callback_id = callback.get("id", "")
+    message_id = (callback.get("message") or {}).get("message_id")
+    key = f"issue:{item_id}"
+    _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
+    if not runner.claim(key):
+        bot.answer_callback(callback_id, "Уже занимаюсь этим выпуском.")
+        return 1
+    bot.answer_callback(callback_id, "Публикую…" if action == "publish" else "Снимаю выпуск…")
+    runner.submit(key, studio_channel_issue.button_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
     return 1
 
 
@@ -1235,9 +1318,17 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
     message_id = (result.get("result") or {}).get("message_id")
     if message_id:
         post["message_id"] = message_id
+    if isinstance(message_id, int) and message_id > 0 and path is not None and chat_id == SHIFU_CHAT_ID:
+        manifest = feed_ledger.bound_manifest(post.get("feed_studio"), str(path))
+        if manifest:
+            post["feed_studio_delivered"] = {"at": st.now_iso(), "media": manifest["media"]}
     post["message_kind"] = kind
     post["active_at"] = time.time()  # «черновик трогали»: studio_intent.target выбирает свежий
     out(f"черновик {post_id} отправлен ({kind})")
+    if path is not None and Path(path).suffix.lower() in lib.VIDEO_EXT:
+        receipt = lib.video_receipt((result.get("result") or {}).get("video"), lib.video_meta(Path(path)))
+        if receipt:
+            out(receipt)
     return message_id or 1
 
 
@@ -1352,7 +1443,18 @@ POST_FIELDS = (
     "message_id",
     "message_kind",
     "active_at",
+    "feed_studio",
+    "feed_studio_delivered",
 )
+
+
+def say(bot: StudioBot, text: str, chat_id: int = SHIFU_CHAT_ID) -> bool:
+    """Служебное сообщение Шифу без кнопок и разметки (сбой слота): True — Telegram подтвердил."""
+    text = (text or "").strip()
+    if not text:
+        return False
+    result = bot.send_message(chat_id, text[:4000], parse_mode=None)
+    return bool(result.get("ok"))
 
 
 def main() -> int:
@@ -1370,6 +1472,10 @@ def main() -> int:
     p_watch.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
 
     sub.add_parser("state", help="показать состояние студии")
+
+    p_say = sub.add_parser("say", help="короткое сообщение Шифу без кнопок: сбой слота и другое служебное")
+    p_say.add_argument("text")
+    p_say.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
 
     p_ideas = sub.add_parser("ideas", help="прислать Шифу список идей с кнопками")
     p_ideas.add_argument("file", type=Path, help="JSON со списком идей")
@@ -1396,6 +1502,8 @@ def main() -> int:
 
     bot = StudioBot(args.token)
 
+    if args.cmd == "say":
+        return 0 if say(bot, args.text) else 1
     if args.cmd == "poll":
         # Разовый проход (ручная проверка). Постоянный опрос — `watch` под systemd.
         return 0 if poll_once(bot, state_path, timeout=args.timeout) >= 0 else 1

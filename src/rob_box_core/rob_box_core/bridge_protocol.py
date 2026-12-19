@@ -396,6 +396,12 @@ COMMANDS: tuple[CommandSpec, ...] = (
         description="Аварийная остановка — всегда в обход гейта floor (§5).",
     ),
     CommandSpec(
+        name="reset_emergency",
+        payload=_p({"cmd": "reset_emergency", "ts_ms": "int", "stop_id": "str"}),
+        subprotocol="any",
+        description="Снять актуальный ручной стоп кнопкой. Сервер проверяет владельца стопа или руля (#5812).",
+    ),
+    CommandSpec(
         name="voice_ptt_start",
         # АНОМАЛИЯ (voice-vr 08): _bridge_protocol_data.py не имел
         # ``client_id``. Канон до voice-vr 08 держал его в optional_fields
@@ -753,6 +759,50 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "кормит, роботу ничего не уходит."
         ),
     ),
+    # ── ADR-0135 / rob_box_project#6033 — экран «ЛИЦА»: данные у владельца лиц /perception/people (People.srv)
+    CommandSpec(
+        name="face_list",
+        payload=_p({
+            "cmd": "face_list",
+            "ts_ms": "int",
+            "filter": {"type": "literal", "values": ["today", "all", "unnamed", "candidates"], "optional": True},
+            "offset": "int?",
+        }),
+        subprotocol="any",
+        description=(
+            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию), все, без имени или "
+            "кандидаты на склейку — группы похожих лиц по всей базе (candidates, rob_box_project#6103). "
+            "offset — номер первой строки страницы (0, 30, 60…; страница — 30 строк владельца, "
+            "rob_box_project#6051). Ответ — событие face_list, когда служба ответит (или срок 8 с)."
+        ),
+    ),
+    CommandSpec(
+        name="face_photo",
+        payload=_p({
+            "cmd": "face_photo",
+            "ts_ms": "int",
+            "person_id": "str",
+        }),
+        subprotocol="any",
+        description=(
+            "Лучший снимок лица (`People.srv` OP_PHOTO) по id из face_list. Ответ — событие face_photo."
+        ),
+    ),
+    CommandSpec(
+        name="face_merge",
+        payload=_p({
+            "cmd": "face_merge",
+            "ts_ms": "int",
+            "target_id": "str",
+            "source_ids": "list[str]",
+        }),
+        subprotocol="any",
+        description=(
+            "Склеить записи лиц в одну (`People.srv` OP_MERGE, rob_box_project#6051): source_ids (id из face_list, "
+            "до 12) вливаются в target_id; имя остаётся у цели (нет — первое имя склеенных), бэкап записей — у "
+            "владельца до склейки. Оператор подтверждает на экране «ЛИЦА». Ответ — событие face_merge."
+        ),
+    ),
 )
 
 
@@ -760,6 +810,20 @@ COMMANDS: tuple[CommandSpec, ...] = (
 
 
 EVENTS: tuple[EventSpec, ...] = (
+    EventSpec(
+        name="emergency_lock",
+        payload=_p({
+            "type": "emergency_lock",
+            "active": "bool",
+            "stop_id": "str",
+            "owner": "str",
+            "reason": "str?",
+        }),
+        description=(
+            "Ручной стоп (#5812). При каждом стопе stop_id меняется, owner — сеанс первого нажатия. "
+            "После снятия оба поля пусты. При отказе reason = stale или forbidden."
+        ),
+    ),
     EventSpec(
         name="subscribe_ack",
         payload=_p({"type": "subscribe_ack",
@@ -861,6 +925,69 @@ EVENTS: tuple[EventSpec, ...] = (
         subprotocol="any",
         server_emitted=True,
         description="ACK на voice_listen_start/stop (ADR-0071).",
+    ),
+    EventSpec(
+        name="face_list",
+        payload=_p({
+            "type": "face_list",
+            "ok": "bool",
+            "reason": "str?",
+            "filter": "str",
+            "people": "list[Record<string, unknown>]",
+            "total": "int?",
+            "shown": "int?",
+            "offset": "int?",
+            "groups": "int?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_list (ADR-0135, rob_box_project#6033). people — строки владельца лиц: id (8 hex), name, "
+            "epithet, last_encounter, last_encounter_ts, encounters, voice_linked, has_snapshot; offset — номер "
+            "первой строки страницы (#6051). У candidates (#6103) строки идут группами похожих лиц: ещё group (номер "
+            "группы с 1), similarity (наибольшее сходство лиц с другими в группе, 0…1) и same_name (тёзка в группе); "
+            "groups — сколько групп всего. ok=false — reason: причина владельца (bad_filter, exhibition_mode, …) "
+            "или консоли (unavailable, busy, timeout, call_failed)."
+        ),
+    ),
+    EventSpec(
+        name="face_photo",
+        payload=_p({
+            "type": "face_photo",
+            "ok": "bool",
+            "reason": "str?",
+            "person_id": "str",
+            "name": "str?",
+            "jpeg_b64": "str?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_photo: JPEG снимка base64 (не шире 256 px) или отказ reason (no_snapshot, "
+            "exhibition_mode, person_not_found, unavailable, busy, timeout, …)."
+        ),
+    ),
+    EventSpec(
+        name="face_merge",
+        payload=_p({
+            "type": "face_merge",
+            "ok": "bool",
+            "reason": "str?",
+            "target_id": "str",
+            "merged": "int?",
+            "name": "str?",
+            "merged_ids": "list[str]?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_merge (rob_box_project#6051): merged — сколько записей влилось в target_id, name — имя "
+            "цели после склейки, merged_ids — id влитых. ok=false — reason владельца (bad_ids, same_person, "
+            "person_not_found, ambiguous_id, merge_failed) или консоли (unavailable, busy, timeout, call_failed)."
+        ),
     ),
     EventSpec(
         name="voice_list",

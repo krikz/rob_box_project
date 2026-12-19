@@ -24,6 +24,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Gazebo Fortress + ros2_control (шаг 1). robot_state_publisher и xacro нужны
 # боевому скрипту start_robot_state_publisher.sh (сервис robot-state-publisher).
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        libignition-gazebo6-dev \
         ros-humble-ros-gz \
         ros-humble-gz-ros2-control \
         ros-humble-ros2-controllers \

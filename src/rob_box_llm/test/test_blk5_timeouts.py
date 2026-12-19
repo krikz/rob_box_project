@@ -51,6 +51,7 @@ import asyncio
 
 import httpx
 from openai import AsyncOpenAI
+from openai import Timeout as SdkTimeout  # httpx.Timeout on SDK 1-2, httpx2.Timeout on SDK 3 (rob_box_project#6302)
 
 from rob_box_llm.providers.minimax import (
     DEFAULT_TIMEOUT as LLM_DEFAULT_TIMEOUT,
@@ -113,8 +114,8 @@ def test_minimax_provider_builds_real_asyncopenai_with_per_phase_timeout() -> No
         client = p._client
         assert isinstance(client, AsyncOpenAI)
         sdk_timeout = client.timeout
-        assert isinstance(sdk_timeout, httpx.Timeout), (
-            "AsyncOpenAI should store an httpx.Timeout when given one; "
+        assert isinstance(sdk_timeout, SdkTimeout), (
+            "AsyncOpenAI should store its per-phase timeout type when given one; "
             f"got {type(sdk_timeout).__name__}"
         )
         assert sdk_timeout.connect == 5.0
@@ -144,7 +145,7 @@ def test_minimax_provider_honours_custom_httpx_timeout() -> None:
     )
     try:
         sdk_timeout = p._client.timeout
-        assert isinstance(sdk_timeout, httpx.Timeout)
+        assert isinstance(sdk_timeout, SdkTimeout)
         assert sdk_timeout.connect == 1.0
         assert sdk_timeout.read == 2.0
         assert sdk_timeout.write == 3.0
@@ -170,7 +171,7 @@ def test_minimax_provider_honours_plain_float_timeout() -> None:
     try:
         sdk_timeout = p._client.timeout
         # httpx normalises a single float to "all phases".
-        assert isinstance(sdk_timeout, httpx.Timeout)
+        assert isinstance(sdk_timeout, SdkTimeout)
         assert sdk_timeout.connect == 42.0
         assert sdk_timeout.read == 42.0
         assert sdk_timeout.write == 42.0

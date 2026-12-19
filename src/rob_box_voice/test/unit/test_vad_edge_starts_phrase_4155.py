@@ -159,7 +159,7 @@ def test_every_phrase_for_stt_is_opened_by_a_vad_rise_and_a_short_burst_makes_a_
     assert phrase_s == pytest.approx(
         PREFETCH_S + (phrase_t - rise_t)
     )  # 0,1 с → 3,0 с; замер: речь=3,06–3,57 с
-    node.logger.warn.assert_not_called()
+    node.logger.warning.assert_not_called()
 
 
 def test_without_a_vad_rise_nothing_goes_to_stt(audio_module):

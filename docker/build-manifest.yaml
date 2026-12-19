@@ -151,6 +151,7 @@ pis:
   # voice-base + supercollider → voice-assistant → supervisor.
   # Волна 2 (PR-7, В9, решение Шифу 20.10): telegram-bot и quest — тоже сюда;
   # у них своя база (ros2-zenoh), к голосовой цепочке FROM они не относятся.
+  # quest с 17.12.2026 — site_only: только образ площадки (amd64), сборка робота его не собирает.
   # ---------------------------------------------------------------------
   sound:
     services:
@@ -260,12 +261,14 @@ pis:
               extensions: [".msg", ".srv", "CMakeLists.txt", "package.xml"]
         tag:
           ros_distro: true
-        # SHA-тег, как у voice-assistant/supervisor. Раньше image_versions:
-        # false («причина не найдена»): staging+local поднимал голый
-        # quest-${ROS_DISTRO}-${IMAGE_TAG}, который сборка не обязана
-        # обновлять. Консоли на роботе с #5848 нет (ADR-0178 Э3): стек площадки
-        # берёт тег из site.env, а QUEST_TAG отсюда — имя для build_site_image.py.
-        image_versions: QUEST_TAG
+        # Консоли на роботе с #5848 нет (ADR-0178 Э3): образ quest нужен только площадке,
+        # под linux/amd64 его собирает scripts/ci/build_site_image.py (`build.py service quest
+        # --platform linux/amd64`), стек площадки берёт тег из site.env. Сборка робота (arm64)
+        # quest не собирает (site_only): 17.12.2026 это был самый долгий шаг Sound — 287 с.
+        # Пина в .image-versions.* нет: коммит образа площадки — `--tag dev-<коммит>`, без него —
+        # последний коммит ветки (см. build_site_image.py).
+        site_only: true
+        image_versions: false
 
       supervisor:
         dockerfile: docker/sound/supervisor/Dockerfile
@@ -398,7 +401,8 @@ pis:
           ros_distro: true
         image_versions: PERCEPTION_TAG
 
-# Итого: 18 сервисов (4 Vision + 6 Sound + 8 Main). "L-Build Single Service.yml"
+# Итого: 18 сервисов (4 Vision + 6 Sound + 8 Main); quest из Sound — только площадки (site_only),
+# сборка робота собирает 17. "L-Build Single Service.yml"
 # и base-образы (ros2-zenoh/depthai/pcl/rtabmap как базовые образы,
 # zenoh-router) сознательно вне области манифеста (план §11, открытый
 # вопрос №2). Одно исключение (#5264): имя поля .image-versions одиночная

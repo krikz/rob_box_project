@@ -1,5 +1,12 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { PanelManager, DEFAULT_VIDEO_TOPICS } from "../src/scene/panel_manager";
+
+// Сцена мостика (three.js и все панели) грузится долго: под нагрузкой CI первый `await import` внутри теста не
+// укладывался в 5 с срока теста и тест падал по таймауту, хотя проверка верна. Грузим заранее, со своим сроком —
+// в тестах импорт берётся из кэша.
+beforeAll(async () => {
+  await import("../src/scene/captain_bridge");
+}, 60_000);
 
 describe("PanelManager", () => {
   let mgr: PanelManager;

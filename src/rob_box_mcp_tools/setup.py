@@ -43,6 +43,7 @@ setup(
     entry_points={
         'console_scripts': [
             'mcp_server = rob_box_mcp_tools.mcp_server:main',
+            'face_sightings_node = rob_box_mcp_tools.face_sightings_node:main',
         ],
     },
 )

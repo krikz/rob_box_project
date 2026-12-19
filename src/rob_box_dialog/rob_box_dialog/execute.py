@@ -137,10 +137,51 @@ def promising() -> bool:
 def wait_s(tool: str, cls: str, promise: bool = False) -> float:
     """Сколько исполнитель ждёт событие вызова. Долгий тул (``knowledge.LATE_SPOKEN_TOOLS``: поездка,
     rob_box_project#5632) - весь срок тула с запасом (``TRIP_WAIT_S``), а с обещанием (``promise``) - только окно
-    старта (``TRIP_START_WINDOW_S``); остальные тулы - срок класса (:func:`deadline_s`)."""
+    старта (``TRIP_START_WINDOW_S``); долгое чтение (``knowledge.LONG_QUERY_TOOLS``: наблюдение до 90 с,
+    rob_box_project#6158) - свой срок; остальные тулы - срок класса (:func:`deadline_s`)."""
     if tool in kn.LATE_SPOKEN_TOOLS:
         return float(kn.TRIP_START_WINDOW_S if promise else kn.TRIP_WAIT_S)
-    return deadline_s(cls)
+    return float(kn.LONG_QUERY_TOOLS.get(tool, deadline_s(cls)))
+
+
+def end_wait_s(cls: str, args: Mapping[str, Any]) -> float:
+    """Сколько шаг вереницы ждёт конец действия после его начала (``knowledge.CHAIN_END_WAIT_CLASSES``, озвучка
+    ``say_aloud``, rob_box_project#3868): реплика по длине текста (``SPEECH_CHARS_PER_S_GUESS``) с запасом конца
+    реплики остановки (``STOP_SPEECH_SLACK_S``: голос медленнее оценки). Начало ждёт срок класса (:func:`wait_s`).
+    Другим классам - 0."""
+    if cls not in kn.CHAIN_END_WAIT_CLASSES:
+        return 0.0
+    chars = sum(len(value) for value in args.values() if isinstance(value, str))
+    return chars / kn.SPEECH_CHARS_PER_S_GUESS + kn.STOP_SPEECH_SLACK_S
+
+
+async def _until_end(executor: "Executor", request: ActionRequest, event: OwnerEvent) -> OwnerEvent:
+    """Шаг вереницы (:func:`full_wait`), чьё действие ответило ``pending`` с ``event_ref`` (озвучка: реплика
+    зазвучала), ждёт его конца - класс из ``knowledge.CHAIN_END_WAIT_CLASSES`` (rob_box_project#3868): событие конца
+    приходит в ожидание шага, а не поздним итогом (``on_late``), и следующая поездка начинается, когда робот
+    договорил. Не пришло за :func:`end_wait_s` - ``pending``, как раньше: запрос остаётся обещанием, итог придёт
+    поздно. Ход (не шаг вереницы) и другие классы - событие как есть. Функция модуля, а не метод: класс исполнителя на
+    пороге бюджета (``class_budget``)."""
+    import asyncio  # noqa: PLC0415
+
+    ref = event.event_ref
+    if event.status != "pending" or not ref or promising() or request.cls not in kn.CHAIN_END_WAIT_CLASSES:
+        return event
+    loop = asyncio.get_running_loop()
+    until = loop.time() + end_wait_s(request.cls, request.args)
+    while True:
+        future: "asyncio.Future[OwnerEvent]" = loop.create_future()
+        executor._waiting[ref] = future
+        try:
+            final = await asyncio.wait_for(asyncio.shield(future), max(0.0, until - loop.time()))
+        except asyncio.TimeoutError:
+            executor._log.info(f"⏱ [execute] {request.tool} {request.turn_id}: конца {ref} шаг не дождался - обещание")
+            return event
+        finally:
+            executor._waiting.pop(ref, None)
+        if final.status in _FINAL:
+            executor._requests.pop(ref, None)
+            return final
 
 
 def transport_timeouts() -> Mapping[str, float]:
@@ -311,6 +352,7 @@ class Executor:
         if event.status == "pending" and event.event_ref:
             self._requests[event.event_ref] = request
         self._requests.pop(request.turn_id, None)
+        event = await _until_end(self, request, event)  # шаг вереницы с озвучкой ждёт её конца (#3868)
         if self._stale_epoch(request, event):  # исход владельца до подмены - вереница засчитает доживший шаг честно
             honest = {kn.STALE_OUTCOME_KEY: _result(request, event).status}
             return _result(request, OwnerEvent(request.turn_id, "cancelled", "stale_epoch", MappingProxyType(honest)))
@@ -369,10 +411,11 @@ class Executor:
         """Поздний итог поездки, которую остановил стоп этого же агента (``knowledge.STOP_TOOL`` позван, пока она
         шла) и которая кончилась отменой: поздно не говорится - о стопе уже сказал стоп («Останавливаюсь.»), а «Не
         доехал до точки …: движение отменили.» следом - упрёк человеку за его же просьбу (rob_box_project#5524).
+        Слежение за человеком, которое кончил стоп, - так же (``knowledge.HALTED_OUTCOMES``, rob_box_project#6036).
         Поездка, что успела доехать до отмены, говорит свой итог как обычно."""
         marked = event.ref in self._stopped
         self._stopped.discard(event.ref)
-        if not marked or event.data.get(kn.NAV_OUTCOME_FIELD) != kn.NAV_CANCELED:
+        if not marked or event.data.get(kn.NAV_OUTCOME_FIELD) not in kn.HALTED_OUTCOMES:
             return False
         self._log.info(f"🛑 [execute] {request.tool} {event.ref}: поездку остановил свой стоп - её итог не говорю")
         return True
@@ -413,5 +456,5 @@ def _result(request: ActionRequest, event: OwnerEvent) -> ActionResult:
     )
 
 
-__all__ = ["ActionRequest", "Executor", "OwnerEvent", "deadline_s", "full_wait", "promising", "transport_timeouts",
-           "wait_s"]
+__all__ = ["ActionRequest", "Executor", "OwnerEvent", "deadline_s", "end_wait_s", "full_wait", "promising",
+           "transport_timeouts", "wait_s"]

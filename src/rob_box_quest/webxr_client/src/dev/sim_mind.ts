@@ -6,7 +6,8 @@
 //
 // Сценарий по кругу раз в 60 с: личность везёт в аудиторию (тул идёт ~10 с), фраза мимо робота, ТАРС показывает
 // задержки, маршрут из двух аудиторий (вереница ядра 0.7.77: план, шаги, итог) и вопрос посреди поездки. Только
-// имена тулов, коды причин и имена точек — как у настоящего узла.
+// имена тулов, коды причин и имена точек — как у настоящего узла. Итог хода — как шлёт ядро (`turn.status`: `done`,
+// не `ok`): «итог: готово», как на роботе.
 
 import type { MindKind } from "../state/mind_feed";
 
@@ -49,7 +50,7 @@ export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
     kind: "turn",
     agent: "personality",
     turn: "ride",
-    data: { latency_ms: 2100, llm_calls: 2, tokens: 812, status: "ok", source: "voice" }
+    data: { latency_ms: 2100, llm_calls: 2, tokens: 812, status: "done", source: "voice" }
   },
   { at: 20, kind: "heard", agent: "personality", turn: "", text: "чай будешь?", data: { reason: "no_wake" } },
   { at: 26, kind: "user", agent: "tars", turn: "metrics", text: "тарс, выведи задержки ллм и синтеза", data: { source: "voice" } },
@@ -57,7 +58,7 @@ export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
   { at: 27.3, kind: "action", agent: "tars", turn: "metrics", data: { tool: "show_metrics", status: "start" } },
   { at: 27.9, kind: "action", agent: "tars", turn: "metrics", data: { tool: "show_metrics", status: "ok" } },
   { at: 28.5, kind: "speech", agent: "tars", turn: "metrics", text: "Задержки — на экране ТАРС 2." },
-  { at: 28.6, kind: "turn", agent: "tars", turn: "metrics", data: { latency_ms: 2600, llm_calls: 1, tokens: 540, status: "ok" } },
+  { at: 28.6, kind: "turn", agent: "tars", turn: "metrics", data: { latency_ms: 2600, llm_calls: 1, tokens: 540, status: "done" } },
   {
     at: 33,
     kind: "user",
@@ -83,7 +84,7 @@ export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
   },
   { at: 34.8, kind: "speech", agent: "personality", turn: "route", text: "Сначала двести восьмая, потом двести девятая." },
   { at: 34.9, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "start" } },
-  { at: 35, kind: "turn", agent: "personality", turn: "route", data: { latency_ms: 1900, llm_calls: 1, tokens: 702, status: "ok" } },
+  { at: 35, kind: "turn", agent: "personality", turn: "route", data: { latency_ms: 1900, llm_calls: 1, tokens: 702, status: "done" } },
   { at: 41, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "ok" } },
   {
     at: 41.1,
@@ -96,7 +97,7 @@ export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
   { at: 44, kind: "user", agent: "personality", turn: "price", text: "а почём кофе?", data: { source: "stop_reply" } },
   { at: 45.3, kind: "command", agent: "personality", turn: "price", data: { valid: true, provider: "deepseek", tools: [] } },
   { at: 45.4, kind: "speech", agent: "personality", turn: "price", text: "Сто пятьдесят рублей." },
-  { at: 45.5, kind: "turn", agent: "personality", turn: "price", data: { latency_ms: 1300, llm_calls: 1, tokens: 420, status: "ok" } },
+  { at: 45.5, kind: "turn", agent: "personality", turn: "price", data: { latency_ms: 1300, llm_calls: 1, tokens: 420, status: "done" } },
   { at: 50, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "ok" } },
   {
     at: 50.1,

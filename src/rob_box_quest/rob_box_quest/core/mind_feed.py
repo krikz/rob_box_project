@@ -10,14 +10,18 @@
 
 * ``heard``   — фраза услышана, но не адресована роботу (``data.reason``: ``no_wake`` …), ``turn`` пустой;
 * ``user``    — реплика хода (``data.source``: ``voice``, ``stop_reply`` …);
-* ``command`` — решение модели (``data.valid``, ``reason``, ``provider``, ``tools`` — имена тулов);
+* ``command`` — решение модели (``data.valid``, ``reason``, ``provider``, ``tools`` — имена тулов; ``perform`` — вид
+  выступления, если команда его несёт: ``song``, ``rap``, ``tale``, ``poem`` — ядро 0.7.187);
 * ``action``  — тул (``data.tool``, ``status``: ``start | ok | rejected | error``, ``reason``, ``cls``);
 * ``speech``  — что робот сказал (``text``, ``data.speech_id``);
 * ``turn``    — итог хода (``data.latency_ms``, ``llm_calls``, ``llm_provider``, ``tokens``, ``stage``, ``status``,
   ``reason``, ``source``);
 * ``chain``   — вереница (ядро 0.7.77): ``data.phase`` ``plan`` (``task``, ``steps`` — имена точек или тулов шагов),
   ``step`` (``n``, ``tool``, ``place``, ``status``) и ``end`` (``statuses``, ``stopped``, ``timed_out``); ``text`` —
-  фраза плана или итога, которую робот говорит вслух.
+  фраза плана или итога, которую робот говорит вслух. Цель маршрута (#6270, ядро 0.7.163–0.7.165): ``goal`` —
+  ``{kind, target, item, done}`` (что, сколько, предмет, сколько сделано) у ``plan``, у фазы ``goal`` (новый счёт) и
+  у ``end``; ``handed`` у ``end`` — вереница отдала цель новой (ход «куда ещё», ``user`` с ``source: goal``); статусы
+  шага ``goal_met`` (цель выполнена — остановку не поехал) и ``goal_more`` (дорога обратно ушла новой веренице).
 
 Здесь сообщение проверяется и превращается в событие ``mind_event`` для клиента мостика; последние события
 держатся, чтобы клиент, вошедший позже, получил их снимком ``mind_snapshot``.
@@ -26,8 +30,14 @@
 Параметры тулов могут нести подписи и секреты, текст ошибки не пересылается. Поле ``data`` собирается по белому
 списку полей своего вида; значение, не похожее на код или имя, отбрасывается целиком, а не обрезается; пустое
 (``None``, ``""``) — просто не передаётся. Исключение — подписи шагов вереницы (``steps``, ``place``): это короткие
-имена точек, которые робот называет вслух («208», «деканат»), до 60 знаков. Текст есть только у ``heard``, ``user``,
-``speech`` и ``chain`` — это сказанное вслух. Неизвестный ``kind`` — без события.
+имена точек, которые робот называет вслух («208», «деканат»), до 60 знаков. Так же подписан тул встречи с человеком
+(:data:`PERSON_TOOLS`) — ``label`` у ``action``: имя, к кому робот едет («Нашёл: Пётр Сергеевич» он скажет вслух);
+по нему мостик знает адресата и без вереницы (#5767, стенд 18.12.2026). У прочих тулов ``label`` отбрасывается.
+Счёт гостей ``group`` у ``action`` разворота к людям (ядро 0.7.183) — ``{seen, expected}`` целыми, иначе отбрасывается.
+Цель маршрута ``goal`` — объект только своих полей: вид — код, числа — целые, предмет — подпись (как имя точки);
+цель без вида или числа либо с негодным полем отбрасывается целиком, лишние поля объекта не передаются.
+Текст есть только у ``heard``, ``user``, ``speech`` и ``chain`` — это сказанное вслух. Неизвестный ``kind`` — без
+события.
 """
 
 from __future__ import annotations
@@ -52,6 +62,8 @@ MAX_STEPS = 16
 MAX_LABEL = 60
 # Сколько последних событий получает клиент, вошедший позже.
 KEEP_EVENTS = 30
+# Тулы встречи с человеком: у них подпись (``label``) — имя человека, у прочих тулов подпись — параметр и не идёт.
+PERSON_TOOLS = frozenset({"find_person", "approach_person", "follow_person"})
 # Больше событий в секунду — это сбой издателя, а не разговор: лишние не рассылаются.
 MAX_EVENTS_PER_S = 20
 
@@ -118,6 +130,43 @@ def _labels(value: Any) -> Optional[list[str]]:
     return [label for label in (_label(item) for item in value) if label is not None][:MAX_STEPS]
 
 
+def _goal(value: Any) -> Optional[dict[str, Any]]:
+    """Цель маршрута (ядро 0.7.163, #6270): ``kind`` (код), ``target`` (целое больше нуля), ``item`` (подпись, по
+    желанию), ``done`` (целое, по желанию). Без вида или числа, с негодным полем — None; лишние поля не идут."""
+    if not isinstance(value, dict):
+        return None
+    kind, target = _code(value.get("kind")), _count(value.get("target"))
+    if kind is None or target is None or target < 1:
+        return None
+    goal: dict[str, Any] = {"kind": kind, "target": target}
+    for field, check in (("item", _label), ("done", _count)):
+        raw = value.get(field)
+        if raw in (None, ""):
+            continue
+        checked = check(raw)
+        if checked is None:
+            return None
+        goal[field] = checked
+    return goal
+
+
+def _group(value: Any) -> Optional[dict[str, Any]]:
+    """Счёт гостей у разворота к людям (``face_group``, ядро 0.7.183): ``seen`` — целое (люди в группе), ``expected`` —
+    целое больше нуля или нет (не ждали числа). Что-то другое — None; лишние поля не идут."""
+    if not isinstance(value, dict):
+        return None
+    seen = _count(value.get("seen"))
+    expected = value.get("expected")
+    if seen is None:
+        return None
+    if expected is None:
+        return {"seen": seen, "expected": None}
+    expected = _count(expected)
+    if expected is None or expected < 1:
+        return None
+    return {"seen": seen, "expected": expected}
+
+
 _CHECKS: dict[str, Callable[[Any], Any]] = {
     "code": _code,
     "name": _name,
@@ -129,14 +178,17 @@ _CHECKS: dict[str, Callable[[Any], Any]] = {
     "codes": _codes,
     "label": _label,
     "labels": _labels,
+    "goal": _goal,
+    "group": _group,
 }
 
 # Белый список полей data на вид события: имя поля -> проверка значения.
 DATA_FIELDS: dict[str, dict[str, str]] = {
     "heard": {"reason": "code"},
     "user": {"source": "code"},
-    "command": {"valid": "bool", "reason": "code", "provider": "name", "tools": "names"},
-    "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code"},
+    # perform — вид выступления команды (ядро 0.7.187): код ``song | rap | tale | poem``; слова — у клиента
+    "command": {"valid": "bool", "reason": "code", "provider": "name", "tools": "names", "perform": "code"},
+    "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code", "label": "label", "group": "group"},
     "speech": {"speech_id": "id"},
     "turn": {
         "latency_ms": "num",
@@ -159,6 +211,8 @@ DATA_FIELDS: dict[str, dict[str, str]] = {
         "statuses": "codes",
         "stopped": "bool",
         "timed_out": "bool",
+        "goal": "goal",
+        "handed": "bool",
     },
 }
 
@@ -172,6 +226,8 @@ def _data(kind: str, raw: Any) -> tuple[dict[str, Any], int]:
     for field, check in DATA_FIELDS[kind].items():
         if raw.get(field) in (None, ""):
             continue  # пустое — «нет значения», а не мусор: ядро шлёт reason=None у годной команды
+        if field == "label" and raw.get("tool") not in PERSON_TOOLS:
+            continue  # подпись не тула встречи — его параметр: на шлем не идёт и мусором не считается
         value = _CHECKS[check](raw[field])
         if value is None:
             dropped += 1

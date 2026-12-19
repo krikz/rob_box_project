@@ -332,3 +332,76 @@ def test_steps_go_through_one_server_and_land_in_the_old_files(tmp_path):
     assert server_log.count("SERVER_READY ") == 2
     assert "zenoh: шум сессии" in server_log
     assert not (copy / "out" / "step_server.pid").exists()
+
+
+# ── метки шагов и выгрузка прогона ──────────────────────────────────────────────────────────
+
+
+def test_step_labels_carry_run_and_launch_so_blocks_do_not_overwrite_each_other(tmp_path):
+    """Блоки одного прогона идут отдельными запусками: номер шага начинался с 001 в каждом, и route затирал журналы map."""
+    text = RUN_BUILDING.read_text(encoding="utf-8")
+    start = text.index("step() {")
+    function = text[start : text.index("\n}\n", start) + 3]  # noqa: E203
+    calls = tmp_path / "calls.txt"
+    harness = "\n".join(
+        [
+            "set -uo pipefail",
+            f"CALLS='{calls.as_posix()}'",
+            f"OUT='{tmp_path.as_posix()}' BUILDING_STEP_TIMEOUT_S=5 HIL_SANDBOX_HOST=sandbox D=/d GZ=gz LABEL_N=0",
+            "remote() { echo \"$*\" >> \"$CALLS\"; }",
+            "rsh() { echo 0; }",
+            "log() { :; }",
+            "die() { echo \"DIE $*\"; exit 3; }",
+            function,
+            "for RUN_STAMP in 101500 113000; do RUN_ID=building_s1 LABEL_N=0; step mark mark SEG_START; step goto_dean goto dean; done",
+        ]
+    )
+    result = subprocess.run([_bash(), "-c", harness], capture_output=True, text=True, check=False, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    labels = [line.split()[1] for line in calls.read_text(encoding="utf-8").splitlines()]
+    assert labels == [
+        "building_s1_101500_001_mark",
+        "building_s1_101500_002_goto_dean",
+        "building_s1_113000_001_mark",
+        "building_s1_113000_002_goto_dean",
+    ]
+    assert all(ss.valid_label(label) for label in labels)
+    assert sorted(labels) == labels, "журналы блоков в отчёте идут в порядке запуска"
+
+
+def test_run_id_comes_from_the_output_directory_and_fetch_asks_for_it():
+    text = RUN_BUILDING.read_text(encoding="utf-8")
+    assert "RUN_ID=$(basename \"$OUT\" | tr -c '0-9A-Za-z_.\\n-' '_')" in text
+    fetch = text[text.index("fetch() {") : text.index("\n}\n", text.index("fetch() {"))]  # noqa: E203
+    assert "building_remote.sh pack $RUN_ID" in fetch
+
+
+def test_pack_takes_only_the_steps_of_its_run(tmp_path):
+    """Каталог шагов на песочнице общий: чужие журналы прежних прогонов (своё sim-время) склеивали отрезки отчёта."""
+    import tarfile
+
+    building = tmp_path / "d" / "out" / "building"
+    steps = building / "steps"
+    steps.mkdir(parents=True)
+    for name in ("run2_101500_001_mark.log", "run2_101500_001_mark.rc", "run1_090000_001_mark.log", "old_002_goto.log"):
+        (steps / name).write_text("x\n", encoding="utf-8")
+    (building / "server.log").write_text("SERVER_READY t\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_bytes(b"#!/usr/bin/env bash\nexit 1\n")
+    docker.chmod(0o755)
+    env = _env(tmp_path, PATH=bin_dir.as_posix() + os.pathsep + os.environ.get("PATH", ""))
+    if os.name == "nt":
+        env["PATH"] = bin_dir.as_posix() + ":" + "/usr/bin:/bin"
+    archive = tmp_path / "pack.tar"
+    with open(archive, "wb") as sink:
+        result = subprocess.run(
+            [_bash(), REMOTE.as_posix(), "pack", "run2"], stdout=sink, stderr=subprocess.PIPE, env=env, timeout=60, check=False
+        )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    with tarfile.open(archive) as tar:
+        names = sorted(name.rstrip("/") for name in tar.getnames())
+    assert "steps/run2_101500_001_mark.log" in names and "steps/run2_101500_001_mark.rc" in names
+    assert not [name for name in names if name.startswith("steps/") and "run2_" not in name]
+    assert "server.log" in names

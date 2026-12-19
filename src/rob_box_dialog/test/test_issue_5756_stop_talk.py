@@ -22,7 +22,8 @@ from rob_box_dialog.command import Command, parse
 from rob_box_dialog.session import SceneFrame, Session
 from rob_box_dialog.turn import Answer, ChainRun, heard_by_chains, settle
 from robot_wake_fixture import ROBOT_WAKE  # noqa: E402 — тестовый профиль робота
-from stop_stand import LOOK, SPEAK, Checked, Ports, engine_for, trip, until, words  # noqa: E402 — стенд рядом
+from stop_stand import (LOOK, SPEAK, Checked, Ports, asks, engine_for, trip, until,  # noqa: E402 — стенд рядом
+                        without_continuation, words)
 
 ORDER = "Робот, объедь кабинеты сто один и сто два и предложи всем печенье"
 BRIEF = "Предложи печенье тем, кто в кабинете. Ответят - поговори."
@@ -230,7 +231,7 @@ def test_salesman_hears_the_answer_and_replies_before_driving_on(monkeypatch):
         return engine, ports
 
     engine, ports = asyncio.run(main())
-    assert ports.log[2:] == [
+    assert without_continuation(ports.log)[2:] == [
         ("go", "кабинет 101"), ("ask", NOTE_101), ("say", PITCH),
         ("ask", note("А почём?")), ("say", PRICE),
         ("go", "кабинет 102"), ("ask", NOTE_102), ("say", PITCH),
@@ -250,7 +251,8 @@ def test_reply_turn_sees_the_camera_and_cannot_drive_and_the_history_keeps_plain
     ports = asyncio.run(main())
     messages, tools = ports.asked[2]
     assert messages[-1]["content"].endswith("[на остановке тебе ответили] Поезжай отсюда в деканат и возвращайся")
-    assert LOOK in tools and SPEAK in tools and not set(tools) & set(kn.MOTION_TOOLS), "дальше везёт маршрут"
+    wheels = set(kn.MOTION_TOOLS) - set(kn.STOP_MOTION_TOOLS)  # подъезд к человеку - свой (rob_box_project#6035)
+    assert LOOK in tools and SPEAK in tools and not set(tools) & wheels, "дальше везёт маршрут"
     later = [(m["role"], m["content"]) for m in ports.asked[3][0][1:-1]]
     [kept] = [content for role, content in later if role == "user" and content.endswith("в деканат и возвращайся")]
     assert kn.STOP_REPLY_NOTE.split("{")[0].strip() not in kept, "в окне - слова человека, без пометки кода"
@@ -282,7 +284,7 @@ def test_nobody_answers_and_the_route_goes_on(monkeypatch):
         return engine, ports
 
     engine, ports = asyncio.run(main())
-    assert trips(ports) == ["кабинет 101", "кабинет 102"] and len(ports.asked) == 3
+    assert trips(ports) == ["кабинет 101", "кабинет 102"] and len(asks(ports)) == 3
     assert frame_of(engine) is None
 
 

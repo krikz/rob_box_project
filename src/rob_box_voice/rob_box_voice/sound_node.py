@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 import sounddevice as sd
 from audio_common_msgs.msg import AudioData
 from pydub import AudioSegment
@@ -274,7 +275,7 @@ class SoundNode(SoundRequestsMixin, Node):
             device_name = default_out.get("name", "?") if isinstance(default_out, dict) else str(default_out)
             self.get_logger().info(f"✅ Sound playback: ALSA default device → dmix_respeaker ({device_name[:60]})")
         except Exception as e:
-            self.get_logger().warn(f"⚠️ Не удалось получить info об ALSA default device: {e}")
+            self.get_logger().warning(f"⚠️ Не удалось получить info об ALSA default device: {e}")
 
     def load_sounds(self):
         """Загрузка всех звуковых файлов из sound_pack/."""
@@ -307,7 +308,7 @@ class SoundNode(SoundRequestsMixin, Node):
             except Exception as e:
                 self.get_logger().error(f"❌ Ошибка чтения catalog.json: {e}")
         else:
-            self.get_logger().warn(f"⚠️ Файл catalog.json не найден: {catalog_path}")
+            self.get_logger().warning(f"⚠️ Файл catalog.json не найден: {catalog_path}")
 
         # mp3 эффектов. Клипы Химеры уже загружены из package_dir() в начале метода.
         loaded_count = 0
@@ -535,7 +536,7 @@ class SoundNode(SoundRequestsMixin, Node):
                 self.get_logger().info(f"⏹️ Оборвано: {sound_name}")
                 outcome, reason = SoundEvent.KIND_SKIPPED, "cancelled"
             elif not success:
-                self.get_logger().warn(f"⚠️  Аудио устройство занято, пропуск {sound_name}")
+                self.get_logger().warning(f"⚠️  Аудио устройство занято, пропуск {sound_name}")
                 outcome, reason = SoundEvent.KIND_SKIPPED, SKIP_BUSY
             elif clip_outcome(self._answer_stop, generation, True) == "stopped":
                 self.get_logger().info(f"🔇 Оборван: {sound_name}")
@@ -579,7 +580,7 @@ class SoundNode(SoundRequestsMixin, Node):
             self.get_logger().debug("🧹 Playback noise cleanup completed")
 
         except Exception as e:
-            self.get_logger().warn(f"⚠️ Noise cleanup failed: {e}")
+            self.get_logger().warning(f"⚠️ Noise cleanup failed: {e}")
 
     def trigger_animation(self, trigger: str):
         """Триггер соответствующей анимации."""
@@ -668,7 +669,7 @@ class SoundNode(SoundRequestsMixin, Node):
             self.animation_pub.publish(msg)
             self.get_logger().debug(f"🎬 Триггер анимации: {animation}")
         except Exception as e:
-            self.get_logger().warn(f"⚠️ Ошибка триггера анимации: {e}")
+            self.get_logger().warning(f"⚠️ Ошибка триггера анимации: {e}")
 
     def publish_state(self, state: str):
         """Публикация состояния ноды."""
@@ -701,7 +702,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,7 @@ from rob_box_supervisor.arbiter_proxy import (  # noqa: E402
     reentrant_client_group,
     wait_for_arbiter_reply,
 )
+from rob_box_supervisor.ros_exit import shutdown_rclpy  # noqa: E402
 from rob_box_supervisor.spoken_text import to_spoken  # noqa: E402
 from rob_box_supervisor.tars_stage import TarsStagePublisher  # noqa: E402
 # ADR-0150 PR-13 (#3708) — ТАРС на общем движке rob_box_dialog (путь v1 AgentCore удалён, #4354 A3).
@@ -2578,8 +2579,7 @@ def main(args: Optional[list] = None) -> None:
     finally:
         executor.shutdown()
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 
 
 if __name__ == "__main__":

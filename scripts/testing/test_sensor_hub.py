@@ -187,17 +187,17 @@ def main(args=None):
                         speed = float(cmd.split()[1])
                         node.set_fan_speed(0, speed)
                     except (ValueError, IndexError):
-                        node.get_logger().warn("Usage: f1 <speed>  (e.g., f1 0.75)")
+                        node.get_logger().warning("Usage: f1 <speed>  (e.g., f1 0.75)")
                 
                 elif cmd.startswith("f2 "):
                     try:
                         speed = float(cmd.split()[1])
                         node.set_fan_speed(1, speed)
                     except (ValueError, IndexError):
-                        node.get_logger().warn("Usage: f2 <speed>  (e.g., f2 0.5)")
+                        node.get_logger().warning("Usage: f2 <speed>  (e.g., f2 0.5)")
                 
                 elif cmd:
-                    node.get_logger().warn(f"Unknown command: {cmd}")
+                    node.get_logger().warning(f"Unknown command: {cmd}")
             
             except EOFError:
                 break

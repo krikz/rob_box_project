@@ -24,6 +24,8 @@
 //     туда и ляжет `max_hz` из SUBSCRIBE (запись подписки уже хранит
 //     исходное сообщение целиком).
 
+import { encodeMsgpackMap } from "../wire/msgpack";
+import { SIM_VASYA_PERSON_ID, simFaceList, simFaceMerge, simFacePhoto } from "./sim_faces";
 import {
   decodeFrame,
   encodeFrame,
@@ -53,8 +55,10 @@ import {
   type SimWorld
 } from "./sim_world";
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
+import { stampJpeg } from "../state/frame_stamp";
 import { SimNavigator } from "./sim_nav";
 import { SimMind } from "./sim_mind";
+import { SimObserve } from "./sim_observe";
 import { SimTaskDraft } from "./sim_task_draft";
 import { SimCeilingTags } from "./sim_ceiling_tags";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
@@ -111,6 +115,8 @@ export interface MockRobotOptions {
   now?: () => number;
   /** Рендер камер; `null` — видеокадров нет (jsdom). */
   cameraRenderer?: CameraRenderer | null;
+  /** На пульте цвет и глубина с одинаковым штампом снимаются в одной позе. */
+  alignDepth?: boolean;
   /** Если задан — HELLO с другим PIN получает AUTH_FAIL. По умолчанию любой. */
   pin?: string | null;
   /** Задержка доставки кадров в одну сторону, мс (для правдоподобного RTT). */
@@ -121,10 +127,15 @@ export interface MockRobotOptions {
   clientBuild?: string | null;
   /** Что «узел консоли» говорит о службе руля и режимов (#5817); по умолчанию она видна. */
   supervisorService?: "ok" | "missing" | "unknown";
+  /**
+   * Сторож руля арбитра (`dead_man_timeout_ms` настоящего, 500 мс); 0 — без сторожа. Взводится явной заявкой руля:
+   * руль держится, пока держатель шлёт `teleop_heartbeat` или `teleop_twist`.
+   */
+  deadManTimeoutMs?: number;
 }
 
-/** Сколько держится E-STOP в симуляторе (у робота — до нового HELLO). */
-export const SIM_EMERGENCY_HOLD_MS = 3000;
+/** Сторож руля настоящего арбитра (`arbiter_node.py`, параметр `dead_man_timeout_ms`), мс. */
+export const SIM_DEAD_MAN_TIMEOUT_MS = 500;
 
 /** Команды супервизору, как их различает мок. */
 export type SimSupervisorOp = "set_mode" | "acquire_floor" | "release_floor" | "get_state";
@@ -161,6 +172,11 @@ export class MockSession {
 
   isClosed(): boolean {
     return this.closed;
+  }
+
+  /** Оборвать вкладку со стороны «консоли» (обрыв связи, #6086). */
+  drop(code: number, reason: string): void {
+    this.closeSocket(code, reason);
   }
 
   markClosed(): void {
@@ -262,6 +278,7 @@ export class MockSession {
     // Как узел: поле есть, только когда консоль знает сборку, которую отдаёт.
     if (this.robot.clientBuild !== null) welcome.client_build = this.robot.clientBuild;
     this.sendJson(FrameType.WELCOME, 0, welcome);
+    if (this.robot.isEmergency()) this.sendEvent(this.robot.stopEvent());
     this.robot.sendSupervisorState(this);
   }
 
@@ -337,6 +354,8 @@ export class MockRobot {
   readonly latencyMs: number;
   readonly now: () => number;
   cameraRenderer: CameraRenderer | null;
+  private readonly alignDepth: boolean;
+  private exposure?: { stampS: number; pose: SimRobotState };
   /**
    * Имя сборки клиента, которую «отдаёт консоль» (#5721). Поле можно менять на ходу: следующий WELCOME назовёт
    * новое — так симулятор показывает замену консоли при открытой странице.
@@ -363,12 +382,18 @@ export class MockRobot {
    * прислал список голосов»: `__robBoxSim.robot.voiceListKnown = false`.
    */
   voiceListKnown = true;
+  /**
+   * Связи с «консолью» нет (#6086): открытые вкладки рвутся с кодом 1006, новые не открываются, пока связь не вернут.
+   * Так симулятор показывает обрыв и вход заново: `__robBoxSim.robot.setLinkDown(true)`.
+   */
+  linkDown = false;
 
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
   batteryPct = 87;
   voiceState: "idle" | "listening" | "thinking" | "speaking" = "idle";
-  emergencyUntilMs = 0;
+  private stopSequence = 0;
+  private stopOwner: string | null = null;
   supervisorMode = "avatar_present";
   supervisorVersion = 1;
   supervisorSinceMs: number;
@@ -376,12 +401,35 @@ export class MockRobot {
   readonly nav: SimNavigator;
   /** Последний teleop_twist — телеоп перебивает навигацию (twist_mux 90 > 10). */
   lastTeleopMs = -Infinity;
+  /**
+   * Сторож руля (как `dead_man_trip` у арбитра робота): когда держатель последний раз подал признак жизни. `null` —
+   * сторож не взведён: руль свободен или «наш с начала сеанса» (удобство симулятора, у настоящего узла руль сначала
+   * свободен). Взводит явная заявка руля — так пульт без heartbeat терял руль через 0,55 с на стенде 17.12 (#6155), а в
+   * симуляторе этого не было видно.
+   */
+  private deadManLifeMs: number | null = null;
+  private readonly deadManTimeoutMs: number;
   /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
   readonly mind: SimMind;
+  /** Итоги «понаблюдай» для панели «НАБЛЮДЕНИЕ» (sim_observe.ts, #6158). */
+  readonly observe: SimObserve;
   /** Задание личности от ТАРС: черновик и «отправлено» (sim_task_draft.ts, issue #5917). */
   readonly taskDraft: SimTaskDraft;
   /** Метки потолка для пола и плана (sim_ceiling_tags.ts, issue #5888). */
   readonly ceilingTags: SimCeilingTags;
+  /**
+   * Стенд HIL (ADR-0178 §4, Э2): мир, как его называет узел сима; `null` — робот не на стенде. Включить на ходу:
+   * `__robBoxSim.robot.hilWorld = "building_recess"` — «консоль» шлёт `hil_state` раз в 2 с, как настоящая.
+   */
+  hilWorld: string | null = null;
+  private hilSentMs = Number.NEGATIVE_INFINITY;
+  private hilSinceS: number | null = null;
+  /** Поездка для «ГОЛОВЫ» (`nav_activity`, core/nav_activity.py): какая цель в работе, с какого момента, когда слали. */
+  private navActivityGoal: object | null = null;
+  /** Цель, которую дала консоль (`nav_goal`): у `nav_activity` она «с пульта» (`source: "console"`). */
+  consoleNavGoal: object | null = null;
+  private navActivitySinceMs = 0;
+  private navActivitySentMs = Number.NEGATIVE_INFINITY;
 
   private readonly sessions = new Set<MockSession>();
   private readonly commands = new Map<string, MockCommandHandler>();
@@ -400,12 +448,15 @@ export class MockRobot {
     this.pin = opts.pin ?? null;
     this.latencyMs = opts.latencyMs ?? 0;
     this.cameraRenderer = opts.cameraRenderer ?? null;
+    this.alignDepth = !!opts.alignDepth;
     this.clientBuild = opts.clientBuild ?? null;
     this.supervisorService = opts.supervisorService ?? "ok";
     this.floorFree = this.supervisorService === "missing";
+    this.deadManTimeoutMs = opts.deadManTimeoutMs ?? SIM_DEAD_MAN_TIMEOUT_MS;
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.mind = new SimMind(this.now());
+    this.observe = new SimObserve(this.now());
     this.taskDraft = new SimTaskDraft(this.now());
     this.ceilingTags = new SimCeilingTags(this.world);
     this.lastScan = scanLidar(this.world, this.state);
@@ -437,6 +488,13 @@ export class MockRobot {
     return [...this.streams.keys()];
   }
 
+  // Подписки работают с разным сдвигом. Оба датчика берут снимок первого из них в этом такте.
+  cameraPose(stampS: number): SimRobotState {
+    if (!this.alignDepth) return this.state;
+    if (this.exposure?.stampS !== stampS) this.exposure = { stampS, pose: { ...this.state } };
+    return this.exposure.pose;
+  }
+
   // ── жизненный цикл ──
   start(): void {
     if (this.timer) return;
@@ -445,6 +503,7 @@ export class MockRobot {
   }
 
   stop(): void {
+    this.exposure = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -460,6 +519,12 @@ export class MockRobot {
 
   sessionCount(): number {
     return this.sessions.size;
+  }
+
+  /** Пропала или вернулась связь «консоли» со страницей (#6086). */
+  setLinkDown(down: boolean): void {
+    this.linkDown = down;
+    if (down) for (const session of [...this.sessions]) session.drop(1006, "link down");
   }
 
   /** Событие nav_waypoints: сохранённые точки помещения, в `map` (issue #5698). */
@@ -480,20 +545,21 @@ export class MockRobot {
   }
 
   onSessionHello(session: MockSession): void {
-    // Как bridge.reset() сервера на HELLO: новая сессия снимает E-STOP.
-    this.emergencyUntilMs = 0;
     // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком, потом доска задач.
     const snapshot = this.mind.snapshot(this.now());
     if (snapshot) session.sendEvent(snapshot);
     session.sendEvent(this.mind.tasks(this.now()));
+    // Как core/observe_feed.py: вошедшему — последние итоги «понаблюдай» и мозаика.
+    const observed = this.observe.snapshot(this.now());
+    if (observed) session.sendEvent(observed);
   }
 
   isEmergency(): boolean {
-    return this.now() < this.emergencyUntilMs;
+    return this.stopOwner !== null;
   }
 
   mode(): string {
-    if (this.isEmergency()) return "emergency_stop";
+    if (this.isEmergency()) return "emergency";
     const moving = Math.abs(this.state.v) > 0.01 || Math.abs(this.state.w) > 0.01;
     // Едет Nav2, а не оператор — как у сервера (quest_node: teleop_active
     // только от телеопа), это не «teleop».
@@ -536,10 +602,33 @@ export class MockRobot {
     return this.now() - this.lastTeleopMs <= TELEOP_MUX_TIMEOUT_MS;
   }
 
-  emergencyStop(): void {
+  stopEvent(): Record<string, unknown> {
+    return {
+      type: "emergency_lock",
+      active: this.isEmergency(),
+      stop_id: this.isEmergency() ? String(this.stopSequence) : "",
+      owner: this.stopOwner ?? ""
+    };
+  }
+
+  resetStop(session: MockSession, stopId: unknown): void {
+    const client = `quest:${session.sessionId}`;
+    if (!this.isEmergency() || stopId !== String(this.stopSequence)) {
+      session.sendEvent({ ...this.stopEvent(), reason: "stale" });
+    } else if (this.stopOwner !== client && this.teleopHolderFor(session) !== client) {
+      session.sendEvent({ ...this.stopEvent(), reason: "forbidden" });
+    } else {
+      this.stopOwner = null;
+      this.broadcastEvent(this.stopEvent());
+    }
+  }
+
+  emergencyStop(session: MockSession): void {
     // quest_node.emergency_stop (#3151): аварийный стоп отменяет и nav-цель.
     this.nav.cancel(this.now());
-    this.emergencyUntilMs = this.now() + SIM_EMERGENCY_HOLD_MS;
+    this.stopOwner ??= `quest:${session.sessionId}`;
+    this.stopSequence++;
+    this.broadcastEvent(this.stopEvent());
     this.state.cmdV = 0;
     this.state.cmdW = 0;
     this.state.v = 0;
@@ -553,7 +642,9 @@ export class MockRobot {
    * таблица статуса симулятора писала «РУЛЬ ЗАНЯТ» при своём руле.
    */
   teleopHolderFor(session: MockSession): string | null {
-    return this.floorFree ? null : `quest:${session.sessionId}`;
+    // У подключённых к одному симулятору зрителей только один руль.
+    const driver = [...this.sessions].find((s) => s.authenticated) ?? session;
+    return this.floorFree ? null : `quest:${driver.sessionId}`;
   }
 
   sendSupervisorState(session: MockSession): void {
@@ -585,8 +676,31 @@ export class MockRobot {
       return;
     }
     if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
-    if (op === "acquire_floor") this.floorFree = false;
+    if (op === "acquire_floor") {
+      this.floorFree = false;
+      this.deadManLifeMs = this.deadManTimeoutMs > 0 ? this.now() : null;
+    }
+    if (op === "release_floor" && this.teleopHolderFor(session) === `quest:${session.sessionId}`) {
+      this.floorFree = true;
+      this.deadManLifeMs = null;
+      this.teleopCommand(0, 0);
+    }
     this.sendSupervisorState(session);
+  }
+
+  /** Признак жизни держателя руля (`teleop_heartbeat` или `teleop_twist`, как у узла консоли): сторож ждёт дальше. */
+  noteTeleopLife(session: MockSession): void {
+    if (this.deadManLifeMs === null || this.teleopHolderFor(session) !== `quest:${session.sessionId}`) return;
+    this.deadManLifeMs = this.now();
+  }
+
+  /** Держатель молчит дольше срока — руль свободен, колёса стоят, всем — новое состояние (как `dead_man_trip`). */
+  private checkDeadMan(now: number): void {
+    if (this.deadManLifeMs === null || this.floorFree || now - this.deadManLifeMs <= this.deadManTimeoutMs) return;
+    this.floorFree = true;
+    this.deadManLifeMs = null;
+    this.teleopCommand(0, 0);
+    for (const session of this.sessions) if (session.authenticated) this.sendSupervisorState(session);
   }
 
   applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
@@ -606,6 +720,7 @@ export class MockRobot {
     const now = this.now();
     const dt = Math.min(0.1, Math.max(0, (now - this.lastTickMs) / 1000));
     this.lastTickMs = now;
+    this.checkDeadMan(now);
     if (this.isEmergency()) {
       this.state.cmdV = 0;
       this.state.cmdW = 0;
@@ -622,11 +737,61 @@ export class MockRobot {
     }
     for (const event of this.mind.due(now)) this.broadcastEvent(event);
     for (const event of this.taskDraft.due(now)) this.broadcastEvent(event);
+    for (const event of this.observe.due(now)) this.broadcastEvent(event);
     const tasks = this.mind.takeTasks(now);
     if (tasks) this.broadcastEvent(tasks);
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
     if (tags) this.broadcastEvent(tags);
+    this.pumpHil(now);
+    this.pumpNavActivity(now);
     for (const session of this.sessions) this.pumpStreams(session, now);
+  }
+
+  /**
+   * Куда робот едет (как core/nav_activity.py): цель в работе — раз в секунду имя точки у цели и остаток по прямой;
+   * цели не стало — одно «не едет». Консоль шлёт то же для цели от любого источника.
+   */
+  private pumpNavActivity(now: number): void {
+    const goal = this.nav.activeGoal();
+    if (goal === null) {
+      if (this.navActivityGoal === null) return;
+      this.navActivityGoal = null;
+      this.broadcastEvent({ type: "nav_activity", active: false });
+      return;
+    }
+    if (goal !== this.navActivityGoal) {
+      this.navActivityGoal = goal;
+      this.navActivitySinceMs = now;
+      this.navActivitySentMs = Number.NEGATIVE_INFINITY;
+    }
+    if (now - this.navActivitySentMs < 1000) return;
+    this.navActivitySentMs = now;
+    const near = (this.world.waypoints ?? []).find((point) => Math.hypot(point.x - goal.x, point.y - goal.y) <= 0.75);
+    this.broadcastEvent({
+      type: "nav_activity",
+      active: true,
+      target: near?.name ?? null,
+      x: goal.x,
+      y: goal.y,
+      distance_m: Math.round(Math.hypot(goal.x - this.state.x, goal.y - this.state.y) * 10) / 10,
+      age_s: Math.round((now - this.navActivitySinceMs) / 100) / 10,
+      ...(goal === this.consoleNavGoal ? { source: "console" } : {})
+    });
+  }
+
+  /** Стенд HIL: «включён» раз в 2 с, пока задан мир; сняли — одно «выключен» (как core/hil_state.py). */
+  private pumpHil(now: number): void {
+    if (this.hilWorld === null) {
+      if (this.hilSinceS === null) return;
+      this.hilSinceS = null;
+      this.hilSentMs = Number.NEGATIVE_INFINITY;
+      this.broadcastEvent({ type: "hil_state", on: false, world: null, since: null, rtf: null });
+      return;
+    }
+    if (now - this.hilSentMs < 2000) return;
+    this.hilSentMs = now;
+    this.hilSinceS ??= Math.round(now / 100) / 10;
+    this.broadcastEvent({ type: "hil_state", on: true, world: this.hilWorld, since: this.hilSinceS, rtf: 0.91 });
   }
 
   private pumpStreams(session: MockSession, now: number): void {
@@ -736,6 +901,16 @@ export const SIM_VOICES: ReadonlyArray<{
 
 export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Object.freeze({
   ping: ({ session, cmd }) => session.sendEvent({ type: "pong", ts_ms: cmd.ts_ms ?? null }),
+  // Экран «ЛИЦА» (#6033, #6051): сегодня — восемь лиц, вся база — 42 (страницы по 30), у третьего снимка нет;
+  // склейка отвечает через 0,6 с — видно «ОБЪЕДИНЯЮ…» (dev/sim_faces.ts).
+  face_list: ({ session, cmd }) =>
+    session.sendEvent(simFaceList(cmd.filter, Date.now(), typeof cmd.offset === "number" ? cmd.offset : 0)),
+  face_photo: ({ session, cmd }) => session.sendEvent(simFacePhoto(String(cmd.person_id ?? ""), Date.now())),
+  face_merge: ({ session, cmd }) => {
+    const sources = Array.isArray(cmd.source_ids) ? cmd.source_ids.map(String) : [];
+    const reply = simFaceMerge(String(cmd.target_id ?? ""), sources, Date.now());
+    setTimeout(() => session.sendEvent(reply), 600);
+  },
   stream_list: ({ robot, session }) =>
     session.sendEvent({
       type: "stream_list",
@@ -766,15 +941,18 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
       kind: src.kind
     });
   },
-  teleop_twist: ({ robot, cmd }) => {
+  teleop_twist: ({ robot, session, cmd }) => {
+    if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return;
+    robot.noteTeleopLife(session);
     const lin = (cmd.linear ?? {}) as Record<string, unknown>;
     const ang = (cmd.angular ?? {}) as Record<string, unknown>;
     // deadman=false → стоп (FSM шлёт такой twist при отпускании Space).
     if (cmd.deadman === false) robot.teleopCommand(0, 0);
     else robot.teleopCommand(num(lin.x), num(ang.z));
   },
-  teleop_heartbeat: () => undefined,
-  stop_emergency: ({ robot }) => robot.emergencyStop(),
+  teleop_heartbeat: ({ robot, session }) => robot.noteTeleopLife(session),
+  stop_emergency: ({ robot, session }) => robot.emergencyStop(session),
+  reset_emergency: ({ robot, session, cmd }) => robot.resetStop(session, cmd.stop_id),
   list_voices: ({ robot, session }) => {
     // «Консоль» списка от «робота» не получила (issue #5831): пусто и причина, как у настоящего узла.
     if (!robot.voiceListKnown) {
@@ -876,10 +1054,11 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   if (cmd.frame !== "map") return nack(NAV_NACK.badFrame);
   const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   if (seq === null || !finite(cmd.x) || !finite(cmd.y) || !finite(cmd.yaw)) return nack(NAV_NACK.badPayload);
-  if (robot.teleopHolderFor(session) === null) return nack(NAV_NACK.floorHeld);
+  if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return nack(NAV_NACK.floorHeld);
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
   const yaw = Math.atan2(Math.sin(cmd.yaw), Math.cos(cmd.yaw));
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
+  robot.consoleNavGoal = robot.nav.activeGoal();
   session.sendEvent({ type: "nav_goal_ack", seq });
 }
 
@@ -898,7 +1077,13 @@ function supervisorCmd({ robot, session, cmd }: MockCommandContext): void {
 
 // ────────────────────────── таблица стримов ──────────────────────────
 
-function cameraStream(topicId: number, source: string, description: string): MockStreamSource {
+/**
+ * Глубина в симуляторе доезжает позже своего кадра цвета, как на роботе: замер на консоли 17.12 — на 60–130 мс
+ * (консоль перекодирует PNG глубины в JPEG). Наложение глубины на экран-стену (#5785) обязано это переживать.
+ */
+export const SIM_DEPTH_LAG_MS = 80;
+
+function cameraStream(topicId: number, source: string, description: string, lagMs = 0): MockStreamSource {
   return {
     topicId,
     kind: "ros_topic",
@@ -909,15 +1094,24 @@ function cameraStream(topicId: number, source: string, description: string): Moc
     produce(robot, sub) {
       const kind = cameraKindForTopic(sub.topic);
       if (!robot.cameraRenderer || !kind) return null;
-      return robot.cameraRenderer({
-        world: robot.world,
-        robot: robot.state,
-        topic: sub.topic,
-        kind,
-        nowMs: robot.now(),
-        mode: robot.mode(),
-        maxWidth: sub.maxWidth
-      });
+      const nowMs = robot.now();
+      // Время съёмки в JPEG, как у консоли (#5785): цвет и глубина «сняты» в одну десятую секунды — наложение
+      // глубины на экран-стену подбирает их в пару.
+      const stampS = Math.floor(nowMs / 100) / 10;
+      return robot
+        .cameraRenderer({
+          world: robot.world,
+          robot: kind === "ceiling" ? robot.state : robot.cameraPose(stampS),
+          topic: sub.topic,
+          kind,
+          nowMs,
+          mode: robot.mode(),
+          maxWidth: sub.maxWidth
+        })
+        .then((jpeg) => (jpeg ? stampJpeg(jpeg, stampS) : null))
+        .then((jpeg) =>
+          jpeg && lagMs > 0 ? new Promise<Uint8Array | null>((resolve) => setTimeout(() => resolve(jpeg), lagMs)) : jpeg
+        );
     }
   };
 }
@@ -956,7 +1150,7 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
   // У настоящей консоли этих двух потоков нет (#5752): передней камеры на роботе нет, depthai в образе — тоже.
   camera_front: { ...cameraStream(0x1002, "/camera/front/image_raw", "передняя камера"), noSource: true },
   camera_oak_color: { ...cameraStream(0x1003, "oak:color", "OAK-D color (depthai)"), noSource: true },
-  camera_oak_depth: cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D"),
+  camera_oak_depth: cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D", SIM_DEPTH_LAG_MS),
   camera_ceiling: cameraStream(0x1005, "/ceiling_camera/image_raw/compressed", "потолочная камера"),
   lidar_2d: {
     topicId: 0x1101,
@@ -1006,6 +1200,39 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         robotAgeMs: 0,
         supervisorService: robot.supervisorService
       })
+  },
+  // Рамки детекций (#6037): человек ходит по кадру главного экрана, чашка стоит на месте; 5 Гц, как консоль.
+  // У лица — `pid`, полный id человека в базе лиц, как `embedding_id` у робота (#5767): по нему карточка «кто перед
+  // роботом» берёт снимок и сводку «Васи» из базы симулятора (`sim_faces.ts`, id строки — первые 8 знаков).
+  person_detections: {
+    topicId: 0x1301,
+    kind: "ros_topic",
+    source: "phase2_source",
+    description: "SIM: рамки детекций на кадре главного экрана (5 Гц)",
+    defaultQuality: "low",
+    rateHz: 5,
+    produce(robot) {
+      const t = robot.now() / 1000;
+      return encodeMsgpackMap({
+        ts_ms: robot.now(),
+        detections: [
+          { id: 0, cls: "person", x: 0.5 + 0.25 * Math.sin(t / 3), y: 0.55, z: 2.4, w: 0.16, h: 0.62, conf: 0.91 },
+          { id: 1, cls: "cup", x: 0.22, y: 0.78, z: 1.1, w: 0.07, h: 0.1, conf: 0.66 },
+          {
+            id: 2,
+            cls: "face",
+            x: 0.5 + 0.25 * Math.sin(t / 3),
+            y: 0.33,
+            z: 2.4,
+            w: 0.05,
+            h: 0.08,
+            conf: 0.8,
+            name: "Вася",
+            pid: SIM_VASYA_PERSON_ID
+          }
+        ]
+      });
+    }
   },
   nav_path: {
     topicId: 0x1104,
@@ -1089,7 +1316,7 @@ type Listener = (ev: unknown) => void;
  * addEventListener(open|message|close|error).
  */
 export function createMockWebSocketCtor(
-  robot: MockRobot
+  source: MockRobot | (() => MockRobot)
 ): new (url: string, protocols?: string | string[]) => WebSocket {
   class MockRobotSocket {
     readyState = 0;
@@ -1098,8 +1325,10 @@ export function createMockWebSocketCtor(
     readonly url: string;
     private readonly listeners = new Map<string, Set<Listener>>();
     private readonly session: MockSession;
+    private readonly robot: MockRobot;
 
     constructor(url: string, protocols?: string | string[]) {
+      const robot = this.robot = typeof source === "function" ? source() : source;
       this.url = url;
       const requested = Array.isArray(protocols) ? protocols : protocols ? [protocols] : [];
       this.session = new MockSession(
@@ -1109,6 +1338,10 @@ export function createMockWebSocketCtor(
       );
       setTimeout(() => {
         if (this.readyState !== 0) return;
+        if (robot.linkDown) {
+          this.finish(1006, "link down");
+          return;
+        }
         this.readyState = 1;
         // Сервер выбирает v2, если клиент его предложил (как ws_server).
         this.protocol = requested.includes("robbox-quest-v2")
@@ -1150,7 +1383,7 @@ export function createMockWebSocketCtor(
     private finish(code: number, reason: string): void {
       if (this.readyState === 3) return;
       this.readyState = 3;
-      robot.detach(this.session);
+      this.robot.detach(this.session);
       this.emit("close", { type: "close", code, reason, wasClean: true });
     }
 
@@ -1164,7 +1397,7 @@ export function createMockWebSocketCtor(
     }
 
     private later(fn: () => void): void {
-      if (robot.latencyMs > 0) setTimeout(fn, robot.latencyMs);
+      if (this.robot.latencyMs > 0) setTimeout(fn, this.robot.latencyMs);
       else queueMicrotask(fn);
     }
 

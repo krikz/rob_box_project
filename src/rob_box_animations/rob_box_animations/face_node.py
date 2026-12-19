@@ -131,6 +131,8 @@ class FaceNode(Node):
             'doa_front_deg': 0.0, 'doa_ccw': True, 'rear_theme': 'default', 'metrics_period_s': 10.0,
             'cmd_vel_topic': '/cmd_vel', 'battery_topic': '/battery_state', 'battery_percent_scale': 100.0,
             'tz_offset_h': 3.0,
+            # Темы вайба от обстановки (#6099): ночь, сезон, компания, разговор, музыка; false — лицо без них.
+            'vibe_themes': True,
         }
         for name, default in p.items():
             self.declare_parameter(name, default)
@@ -139,13 +141,17 @@ class FaceNode(Node):
             time.time(), mouth_design=g['mouth_design'], thinking_design=g['thinking_design'],
             idle_bored_every_s=g['idle_bored_every_s'], voice_timeout_s=g['voice_timeout_s'],
             rear_theme=g['rear_theme'], test_pattern=g['test_pattern'],
-            gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'])
+            gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'],
+            themes=bool(g['vibe_themes']))
         self._battery_scale = g['battery_percent_scale']
         self.panels = PanelPublisher(self)
         self._event_pub = self.create_publisher(ExpressionEvent, '/voice/expression/event', 10)
         self._graph_present: Optional[bool] = None
         #: слот оттенка, уже показанный в строке смены ключа; повтор строку не плодит (#5143)
         self._logged_tint: Optional[str] = None
+        #: Кадр зрения, чьих людей сейчас считаем (метка времени детекций), и сколько их в нём (#6099: компания).
+        self._people_stamp: Optional[tuple] = None
+        self._people_count = 0
         self._subscribe(g['cmd_vel_topic'], g['battery_topic'])
         self._metrics_period = g['metrics_period_s']
         self._reset_metrics(time.time())
@@ -201,22 +207,31 @@ class FaceNode(Node):
         self.director.gaze.on_vad(bool(msg.data), time.time())
 
     def _on_utterance(self, msg) -> None:
-        """Реплика с микрофона — кто-то обратился. Чат и пустой текст не будят."""
+        """Реплика с микрофона — кто-то обратился (и ход разговора для темы). Чат и пустой текст не будят."""
         if msg.source == Utterance.SOURCE_RESPEAKER and (msg.text or '').strip():
-            self.director.note_someone(time.time())
+            self.director.note_utterance(time.time())
 
     def _on_frame_clear(self, msg) -> None:
         """Факт «кадр пуст» (/vision/frame_clear). Не детекция и не выдумка."""
         self.director.note_frame(True, time.time())
 
     def _on_frame_event(self, msg) -> None:
-        """Лицо или человек в кадре будит. Выдумка заглушки кадр не заполняет."""
+        """Лицо или человек в кадре будит. Выдумка заглушки кадр не заполняет.
+
+        Людей одного кадра (одна метка времени детекций ``person``) считаем для темы компании (#6099)."""
         if msg.event_type in PRESENCE_TYPES and msg.source_camera != 'stub' and msg.event_type != 'stub':
-            self.director.note_frame(False, time.time())
+            now = time.time()
+            self.director.note_frame(False, now)
+            if msg.event_type == 'person':
+                stamp = (getattr(msg.stamp, 'sec', 0), getattr(msg.stamp, 'nanosec', 0))
+                if stamp != self._people_stamp:
+                    self._people_stamp, self._people_count = stamp, 0
+                self._people_count += 1
+                self.director.note_people(self._people_count, now)
 
     def _on_music_state(self, msg) -> None:
         if not self.director.on_music_state(msg.data, time.time()):
-            self.get_logger().warn(f'/voice/music/state: не JSON-снимок плеера: {msg.data[:120]!r}')
+            self.get_logger().warning(f'/voice/music/state: не JSON-снимок плеера: {msg.data[:120]!r}')
 
     def _on_cmd_vel(self, msg) -> None:
         self.director.on_cmd_vel(msg.linear.x, msg.angular.z, time.time())
@@ -252,7 +267,7 @@ class FaceNode(Node):
         """Start the LLM scene of a request; invalid -> ``skipped{invalid_face}``; ``answer``: report ``started`` too."""
         face, why = face_scene.validate(msg.face_json)
         if face is None:
-            self.get_logger().warn(f'face_json отброшен ({why}): {msg.face_json[:160]!r}')
+            self.get_logger().warning(f'face_json отброшен ({why}): {msg.face_json[:160]!r}')
             self._answer(msg.turn_id, False, face_scene.INVALID_REASON)
             return
         seconds = expression.show_seconds() if face.duration_s is None else face.duration_s  # без времени - умолчание #4089
@@ -270,7 +285,7 @@ class FaceNode(Node):
     def _show(self, name: str, seconds) -> Optional[str]:
         scene = self.director.request(name, seconds, time.time())
         if scene is None:
-            self.get_logger().warn(f'сцены «{name}» нет — запрос не исполнен')
+            self.get_logger().warning(f'сцены «{name}» нет — запрос не исполнен')
         else:
             self.get_logger().info(f'сцена по запросу: {name} -> {scene} ({seconds or "по умолчанию"} с)')
         return scene
@@ -325,10 +340,27 @@ class FaceNode(Node):
                 f'msgs_per_s={(self.panels.messages - self._msgs_at) / dt:.1f} face.peak_ma={self._peak_ma:.0f}')
         # Важность — двумя строками вызова: rclpy помнит её за местом вызова и на смену бросает ValueError.
         if self._peak_ma - IDLE_MA > SCENE_LIT_LIMIT_MA:
-            self.get_logger().warn(line)
+            self.get_logger().warning(line)
         else:
             self.get_logger().info(line)
         self._reset_metrics(now)
+
+
+#: Причина отказа rcl, когда контекст уже закрыл обработчик SIGINT (``RCL_RET_ALREADY_SHUTDOWN``) - как в
+#: ``rob_box_mcp_tools.ros_exit`` (в образе led-matrix пакета инструментов нет).
+ALREADY_SHUT_DOWN = "rcl_shutdown already called"
+
+
+def shutdown_rclpy(ros=rclpy) -> None:
+    """Закрыть контекст rclpy, если его ещё не закрыл обработчик SIGINT. ``if rclpy.ok(): rclpy.shutdown()`` гонку не
+    закрывает: на ``ok()`` контекст жив, к ``shutdown()`` его закрыл поток обработчика (rmw_zenoh закрывает сессию не
+    мгновенно) - журнал робота на каждой выкатке, 16.12.2026 22:18Z и 17.12 00:34:49Z: ``RCLError: failed to shutdown:
+    rcl_shutdown already called``, «process has died … exit code 1» (тот же разбег, что у голоса, #6050)."""
+    try:
+        ros.try_shutdown()
+    except Exception as exc:  # noqa: BLE001 - тип RCLError лежит в приватном rclpy._rclpy_pybind11
+        if ALREADY_SHUT_DOWN not in str(exc):
+            raise
 
 
 def main(args=None) -> None:
@@ -340,8 +372,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy()
 
 
 if __name__ == '__main__':

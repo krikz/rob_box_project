@@ -79,7 +79,7 @@ describe("доска задач на экране", () => {
     expect(feed.needsClock()).toBe(true);
     const view = feed.view(NOW + 5_000);
     expect(view.tasks).toEqual(["МАРШРУТ · личность · шаг 2 из 3", "✓ 208", "▶ деканат", "· холл"]);
-    expect(view.running).toEqual(["▶ шаг 2 из 3: деканат", "▶ navigate_to_waypoint · 45 с"]);
+    expect(view.running).toEqual(["▶ шаг 2 из 3: деканат", "▶ поездка · 45 с"]);
   });
 
   it("маршрут из событий совпал с доской — шаг считается от событий; чего события не донесли — берётся с доски", () => {
@@ -117,7 +117,7 @@ describe("доска задач на экране", () => {
     feed.apply(ev("action", { turn: "ride", data: { tool: "navigate_to_waypoint", status: "start" } }), NOW);
     // Доска сразу после запуска ещё может не знать о туле — не судит.
     feed.applyTasks(board({ route: null, acting: [] }), NOW + BOARD_GRACE_MS - 1);
-    expect(feed.view(NOW + 4_000).running).toEqual(["▶ navigate_to_waypoint · 4 с"]);
+    expect(feed.view(NOW + 4_000).running).toEqual(["▶ поездка · 4 с"]);
     feed.applyTasks(board({ route: null, acting: [] }), NOW + 30_000);
     expect(feed.view(NOW + 31_000).running).toEqual([MIND_DASH]);
   });
@@ -133,9 +133,9 @@ describe("доска задач на экране", () => {
     const feed = new MindFeed();
     feed.apply(ev("action", { turn: "ride", data: { tool: "navigate_to_waypoint", status: "start" } }), NOW);
     feed.applyTasks(board({ route: null }), NOW + 100);
-    expect(feed.view(NOW + 10_000).running).toEqual(["▶ navigate_to_waypoint · 10 с"]);
+    expect(feed.view(NOW + 10_000).running).toEqual(["▶ поездка · 10 с"]);
     feed.apply(ev("action", { turn: "ride", data: { tool: "navigate_to_waypoint", status: "ok" } }), NOW + 12_000);
-    expect(feed.view(NOW + 13_000).running).toEqual(["✓ navigate_to_waypoint · 12 с"]);
+    expect(feed.view(NOW + 13_000).running).toEqual(["✓ поездка · 12 с"]);
   });
 
   it("сброс узла консоли (номера событий сначала) доску не стирает", () => {

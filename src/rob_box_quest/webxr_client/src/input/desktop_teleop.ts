@@ -11,11 +11,15 @@ import type { TeleopFSM } from "./teleop_fsm";
 export interface DesktopTeleopHandle {
   destroy(): void;
   isActive(): boolean;
+  reset(): void;
 }
 
 export interface DesktopTeleopOptions {
   fsm: TeleopFSM;
   element?: HTMLElement | Window;
+  canDrive?(): boolean;
+  onEmergency(): void;
+  onRelease?(): void;
 }
 
 const KEY_BINDINGS: Record<string, "linear+" | "linear-" | "angular+" | "angular-" | "deadman" | "emergency"> = {
@@ -49,23 +53,24 @@ export function createDesktopTeleop(opts: DesktopTeleopOptions): DesktopTeleopHa
     }
     const binding = KEY_BINDINGS[ev.code];
     if (!binding) return;
-    ev.preventDefault();
     if (binding === "emergency") {
-      // emergency — edge-triggered: шлём сразу при нажатии.
-      // Реальную отправку делает caller (TeleopController), здесь мы
-      // просто помечаем — он увидит, что в `pressed` есть 'KeyE'.
-      pressed.add(ev.code);
+      ev.preventDefault();
+      if (ev.repeat) return;
+      // Не ждём кадра: keyup может прийти до ближайшего опроса.
+      pressed.clear();
+      opts.onEmergency();
       return;
     }
+    // Клавиатурный выбор кнопок (в том числе СТОП) не должен становиться взводом.
+    if (tgt?.tagName === "BUTTON" || (opts.canDrive && !opts.canDrive())) return;
+    ev.preventDefault();
+    if (ev.repeat) return;
     pressed.add(ev.code);
     refresh();
   }
 
   function onKeyUp(ev: KeyboardEvent): void {
-    const binding = KEY_BINDINGS[ev.code];
-    if (!binding) return;
-    pressed.delete(ev.code);
-    refresh();
+    if (pressed.delete(ev.code)) refresh();
   }
 
   function refresh(): void {
@@ -77,24 +82,25 @@ export function createDesktopTeleop(opts: DesktopTeleopOptions): DesktopTeleopHa
     fsm.setDeadman(deadman);
   }
 
-  function consumeEmergency(): boolean {
-    if (pressed.has("KeyE")) {
-      pressed.delete("KeyE");
-      return true;
-    }
-    return false;
+  function reset(): void {
+    if (!pressed.size) return;
+    const driving = pressed.has("Space");
+    pressed.clear();
+    refresh();
+    if (driving) opts.onRelease?.();
   }
 
   target.addEventListener("keydown", onKeyDown as EventListener);
   target.addEventListener("keyup", onKeyUp as EventListener);
-  // expose для интеграции
-  (target as unknown as { __questDesktopTeleop?: unknown }).__questDesktopTeleop = { consumeEmergency };
+  target.addEventListener("blur", reset);
 
   return {
+    reset,
     destroy(): void {
       target.removeEventListener("keydown", onKeyDown as EventListener);
       target.removeEventListener("keyup", onKeyUp as EventListener);
-      pressed.clear();
+      target.removeEventListener("blur", reset);
+      reset();
     },
     isActive(): boolean {
       return pressed.size > 0;

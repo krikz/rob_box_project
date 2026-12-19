@@ -67,7 +67,26 @@ BASELINE_FILE = REPO_ROOT / "scripts" / "lint" / "seam_baseline.json"
 ALLOWLIST_FILE = REPO_ROOT / "scripts" / "lint" / "seam_allowlist.json"
 
 DEFAULT_TARGETS: tuple[Path, ...] = (REPO_ROOT / "src",)
-KNOWLEDGE_FILE = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
+
+
+def _core_file(package: str, *parts: str) -> Path:
+    """Исходник модуля ядра диалога: копия ``src/<пакет>/<пакет>/…`` (= тег пина), пока она есть, иначе - файл
+    поставленного пакета ``rob-box-dialog-core`` (#4932 шаг 3: копия уходит). Ни того ни другого - путь копии: гард
+    упадёт на чтении с понятным путём."""
+    copy = REPO_ROOT / "src" / package / package / Path(*parts)
+    if copy.exists():
+        return copy
+    import importlib.util  # noqa: PLC0415 - нужен только без копии
+
+    spec = importlib.util.find_spec(package)
+    for location in list(spec.submodule_search_locations or []) if spec else []:
+        candidate = Path(location).joinpath(*parts)
+        if candidate.exists():
+            return candidate
+    return copy
+
+
+KNOWLEDGE_FILE = _core_file("rob_box_dialog", "knowledge.py")
 #: Каталог тулов продукта робота (пишет ``tools/gen_tool_catalog.py``; формат ``rob_box_core.tool_catalog``).
 CATALOG_FILE = REPO_ROOT / "docker" / "sound" / "config" / "tool_catalog.json"
 #: Формы ``event_source`` (``MCPTool.event_source``): топик, сервис, действие ROS или владелец в процессе.

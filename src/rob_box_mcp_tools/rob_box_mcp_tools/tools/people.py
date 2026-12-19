@@ -13,10 +13,10 @@ people.py - тулы пульта Telegram по лицам (issue #4469, ADR-014
   фразу «Готово» строит код по ответу владельца (диалог берёт её из данных исхода).
 * :class:`FindSimilarTool` - ``find_similar(id)``: код владельца считает, кто похож на лицо; в чат уходит один коллаж
   с номерами 1..k, а номера -> id запоминает :class:`CollageMemory` (модель номера не угадывает).
-* :class:`MergePeopleTool` - ``merge_people(target, numbers | all_except)``: код переводит номера последнего коллажа
-  в id (нет коллажа или номер вне диапазона - честный отказ), спрашивает подтверждение одной строкой (окно ответа
-  диалога, ``knowledge.TOOL_QUESTIONS``) и только после «да» зовёт владельца; фразу «склеено N, теперь у <имя> M
-  снимков» строит код из его ответа.
+* :class:`MergePeopleTool` - ``merge_people(target, ids | numbers | all_except)``: id записей (ТАРС и чат: «эти трое -
+  один человек») или номера последнего коллажа, которые код переводит в id (нет коллажа или номер вне диапазона -
+  честный отказ); подтверждение одной строкой (окно ответа диалога, ``knowledge.TOOL_QUESTIONS``) и только после «да»
+  вызов владельца; фразу «склеено N, теперь у <имя> M снимков» строит код из его ответа.
 
 Решения принимает владелец данных (сервис ``/perception/people``, ``rob_box_perception.people_service``): проверка id
 по существующим записям, допустимое имя, отказ режима ``exhibition``. Тул только зовёт сервис и переводит ответ в
@@ -26,6 +26,7 @@ people.py - тулы пульта Telegram по лицам (issue #4469, ADR-014
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -34,6 +35,14 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, 
 
 #: Сервис владельца (``vision_face_node``) и значения ``People.srv`` ``op``.
 PEOPLE_SERVICE = "/perception/people"
+#: Срез тулов лиц для ТАРС и пульта Telegram (``slice_policy.yaml``): список, имя лица и склейка дублей (по id; слово
+#: владельца 16.12.2026 20:17Z). Снимок и похожие - только в чате (срез ``telegram``): снимок ТАРС показывает экран
+#: «ЛИЦА» шлема, а не тул, коллаж похожих - картинка чата.
+OPERATOR_PEOPLE_SLICE = "operator.people"
+#: Поиск по имени у владельца: фильтр ``OP_LIST`` ``name:<часть имени или клички>`` (``people_service``).
+NAME_FILTER_PREFIX = "name:"
+#: Страница списка у владельца: ``<фильтр>@<смещение>`` (``all@30``, ``name:вася@30``; ``people_service``, #6051).
+PAGE_SEPARATOR = "@"
 OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE = 0, 1, 2, 3, 4
 #: Сколько тул ждёт ответа владельца: чтение/запись каталога на Vision Pi - миллисекунды, потолок на сеть.
 CALL_TIMEOUT_S = 6.0
@@ -55,10 +64,48 @@ NO_COLLAGE, COLLAGE_MISMATCH, BAD_NUMBER, BAD_SELECTION = "no_collage", "collage
 NEEDS_MERGE_CONFIRMATION = "needs_merge_confirmation"
 #: Сколько живёт коллаж в памяти тула: «1, 3, 5 - да» через час уже про другой разговор.
 COLLAGE_TTL_S = 1800.0
+#: Склейка по id (ТАРС, чат): отказы до владельца - id не 8 знаков 0-9a-f / цель среди склеиваемых / записей больше,
+#: чем примет владелец (``people_service.MERGE_MAX``, 12). Те же причины отдаёт и сам владелец.
+BAD_ID, SAME_PERSON, BAD_IDS, PERSON_NOT_FOUND = "bad_id", "same_person", "bad_ids", "person_not_found"
+MERGE_IDS_MAX = 12
+#: id лица в аргументах: 8 знаков 0-9a-f (как в ``people_list`` и ``faces[].id``).
+FACE_ID = re.compile(r"[0-9a-f]{8}")
 
 #: ``call(op, filter, person_id, name)`` -> ``(ok, reason, data)``; в тестах подменяется. Для ``OP_MERGE`` в
 #: ``filter`` идут id склеиваемых записей через запятую, в ``person_id`` - цель (поле переиспользовано, .srv не меняем).
 PeopleCall = Callable[[int, str, str, str], Tuple[bool, str, Any]]
+
+
+#: Список лиц службы ``/perception/people`` идёт страницами (``people_service.LIST_MAX`` = 30, ``all@<смещение>``):
+#: имя ищется по всей базе, а не в 30 последних встреченных. Не больше :data:`PEOPLE_PAGES_MAX` страниц за вызов.
+PEOPLE_PAGES_MAX = 20
+
+
+def all_people(call: PeopleCall) -> Tuple[bool, str, List[Dict[str, Any]]]:
+    """Все строки списка лиц (``OP_LIST``, фильтр ``all``) по страницам: ``(ok, причина, строки)``. Первая страница не
+    пришла - отказ; оборвалась на следующей - что успели (имя могло быть в первых)."""
+    rows: List[Dict[str, Any]] = []
+    for page in range(PEOPLE_PAGES_MAX):
+        flt = "all" if not rows else f"all{PAGE_SEPARATOR}{len(rows)}"
+        ok, reason, data = call(OP_LIST, flt, "", "")
+        if not ok:
+            return (False, reason, []) if page == 0 else (True, "", rows)
+        chunk = list((data or {}).get("people", []))
+        rows.extend(chunk)
+        if not chunk or len(rows) >= int((data or {}).get("total") or 0):
+            break
+    return True, "", rows
+
+
+def person_of_face(rows: Sequence[Dict[str, Any]], face_id: str) -> Optional[Dict[str, Any]]:
+    """Строка списка лиц, чей ``id`` - начало ``face_id`` (``candidate_id`` наблюдения); нет - ``None``."""
+    if not face_id:
+        return None
+    for row in rows:
+        row_id = str(row.get("id") or "")
+        if row_id and face_id.startswith(row_id):
+            return row
+    return None
 
 
 def ros_people_call(node: Any) -> PeopleCall:
@@ -101,15 +148,40 @@ def _row_line(row: Dict[str, Any]) -> str:
     seen = row.get("last_encounter") or "нет данных"
     voice = "да" if row.get("voice_linked") else "нет"
     epithet = f" ({row['epithet']})" if row.get("name") and row.get("epithet") else ""
-    return f"{row['id']} - {_who(row)}{epithet}; встреч {row.get('encounters', 0)}; последняя {seen}; голос: {voice}"
+    # Приметы записи лица (слово владельца 18.12.2026: описать человека без имени - во что одет, усы, причёска).
+    look = f"; приметы: {row['look']}" if row.get("look") else ""
+    return (f"{row['id']} - {_who(row)}{epithet}; встреч {row.get('encounters', 0)}; последняя {seen}; "
+            f"голос: {voice}{look}")
+
+
+def _offset(value: Any) -> int:
+    """Смещение страницы из аргумента тула: целое ≥ 0; иное (строка, дробь, отрицательное) - первая страница."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
+
+def with_next_offset(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Данные страницы с ``next_offset`` - откуда следующая страница (``None`` - эта последняя): «дальше» модель
+    берёт отсюда, а не считает сама."""
+    offset = int(data.get("offset") or 0)
+    shown = int(data.get("shown", len(data.get("people", []))) or 0)
+    total = int(data.get("total", shown) or 0)
+    return {**data, "next_offset": offset + shown if offset + shown < total else None}
 
 
 def list_message(data: Dict[str, Any]) -> str:
     """Готовый текст списка (по данным владельца): модель пересказывает его, а не пересчитывает."""
     rows: List[Dict[str, Any]] = data.get("people", [])
     if not rows:
-        return "Лиц по этому фильтру нет."
-    head = f"Лиц: {data.get('total', len(rows))}" + (f", показано {len(rows)}" if data.get("total") != len(rows) else "")
+        if data.get("offset"):
+            return f"Дальше лиц нет: всего {data.get('total', 0)}."
+        return f"Лиц с «{data['query']}» в имени или кличке нет." if data.get("query") else "Лиц по этому фильтру нет."
+    offset = int(data.get("offset") or 0)
+    shown = f", показаны {offset + 1}–{offset + len(rows)}" if offset or data.get("total") != len(rows) else ""
+    head = f"Лиц: {data.get('total', len(rows))}{shown}"
+    if data.get("next_offset") is not None:
+        head += f"; дальше - offset={data['next_offset']}"
     return head + ".\n" + "\n".join(_row_line(r) for r in rows)
 
 
@@ -127,7 +199,7 @@ class PeopleListTool(_PeopleCalls, MCPTool):
 
     @property
     def llm_visible(self) -> bool:
-        return False  # голосу и ТАРС не даётся: отдельное решение Шифу
+        return False  # голосу личности не даётся: отдельное решение Шифу (#4469)
 
     @property
     def telegram_visible(self) -> bool:
@@ -135,7 +207,8 @@ class PeopleListTool(_PeopleCalls, MCPTool):
 
     @property
     def slice(self) -> str:
-        return "telegram"
+        # ТАРС и пульт Telegram (#5895, слово владельца 16.12.2026 17:05Z «да, делать» на «дать ТАРС тулы лиц»)
+        return "operator.people"  # OPERATOR_PEOPLE_SLICE: генератор каталога читает литерал
 
     @property
     def execution_type(self) -> ToolExecutionType:
@@ -154,8 +227,12 @@ class PeopleListTool(_PeopleCalls, MCPTool):
         return (
             "Список лиц, которых робот видел камерой: id (8 знаков), имя, кличка, когда видел последний раз, "
             "сколько встреч, связано ли лицо с голосом. Звать на «покажи лица», «кто без имени», «кого видел "
-            "сегодня». id из списка передавай в person_photo и name_person как есть. Пересказывай данные результата, "
-            "ничего не добавляй."
+            "сегодня», «найди Васю» (query). Страница - 30 лиц, свежие первыми; «дальше», «покажи остальные», «все» - "
+            "следующая страница: offset из ответа (next_offset). id из списка передавай в person_photo, name_person и "
+            "merge_people как есть. Пересказывай данные результата, ничего не добавляй. Кто в кадре сейчас - не этот "
+            "список, а faces в get_perception_context. "
+            "У оператора в шлеме вызов сам открывает экран «ЛИЦА» с этим списком (правое крыло, вкладка «ЛИЦА ▸» "
+            "справа вверху; снимки подтянутся)."
         )
 
     @property
@@ -165,14 +242,44 @@ class PeopleListTool(_PeopleCalls, MCPTool):
                 name="filter", type="string", required=False, enum=["all", "unnamed", "today"],
                 description="all - все; unnamed - только без имени; today - встречались сегодня. По умолчанию all.",
             ),
+            MCPToolParameter(
+                name="query", type="string", required=False,
+                description="Имя или кличка (можно часть): «найди Васю» -> query=\"Вася\". Ищет по всей базе; "
+                "filter тогда не нужен.",
+            ),
+            MCPToolParameter(
+                name="offset", type="integer", required=False, default=0, minimum=0,
+                description="С какого лица страница (0 - первая; следующая - next_offset из прошлого ответа).",
+            ),
         ]
 
-    def execute(self, filter: str = "all") -> MCPToolResult:
-        """Список от владельца; отказ - его причина."""
-        ok, reason, data = self._call(OP_LIST, filter or "all", "", "")
+    def execute(self, filter: str = "all", query: str = "", offset: int = 0) -> MCPToolResult:
+        """Список от владельца; отказ - его причина. ``query`` - поиск по имени и кличке по всей базе (фильтр
+        владельца ``name:<запрос>``, #5895); ``offset`` - страница (``<фильтр>@<смещение>``, #6051)."""
+        needle = " ".join(str(query or "").split())
+        flt = f"{NAME_FILTER_PREFIX}{needle}" if needle else (filter or "all")
+        start = _offset(offset)
+        if start:
+            flt = f"{flt}{PAGE_SEPARATOR}{start}"
+        ok, reason, data = self._call(OP_LIST, flt, "", "")
+        if not ok and needle and reason == "bad_filter":
+            ok, reason, data = self._old_owner_search(needle)
         if not ok:
             return _rejected(reason or OWNER_UNAVAILABLE)
+        data = with_next_offset(data)
         return MCPToolResult(success=True, data={"status": "done", **data}, message=list_message(data))
+
+    def _old_owner_search(self, needle: str) -> Tuple[bool, str, Any]:
+        """Владелец без поиска по имени (образ Vision старее этого тула): ищем в его 30 последних, честно помечая
+        ``partial`` - в старых встречах тот же человек мог остаться."""
+        ok, reason, data = self._call(OP_LIST, "all", "", "")
+        if not ok:
+            return ok, reason, data
+        low = needle.lower()
+        rows = [r for r in data.get("people", [])
+                if low in str(r.get("name") or "").lower() or low in str(r.get("epithet") or "").lower()]
+        return True, "", {"people": rows, "total": len(rows), "shown": len(rows), "filter": "name", "query": low,
+                          "partial": True}
 
 
 class PersonPhotoTool(_PeopleCalls, MCPTool):
@@ -237,7 +344,7 @@ class NamePersonTool(_PeopleCalls, MCPTool):
 
     @property
     def llm_visible(self) -> bool:
-        return False  # голосу и ТАРС не даётся: отдельное решение Шифу
+        return False  # голосу личности не даётся: отдельное решение Шифу (#4469)
 
     @property
     def telegram_visible(self) -> bool:
@@ -245,7 +352,8 @@ class NamePersonTool(_PeopleCalls, MCPTool):
 
     @property
     def slice(self) -> str:
-        return "telegram"
+        # ТАРС и пульт Telegram (#5895, слово владельца 16.12.2026 17:05Z «да, делать» на «дать ТАРС тулы лиц»)
+        return "operator.people"  # OPERATOR_PEOPLE_SLICE: генератор каталога читает литерал
 
     @property
     def execution_type(self) -> ToolExecutionType:
@@ -263,7 +371,9 @@ class NamePersonTool(_PeopleCalls, MCPTool):
     def description(self) -> str:
         return (
             "Дать или сменить имя лицу в базе лиц робота. Звать на «назови fff371fe Кириллом», «это Кирилл» про "
-            "лицо из списка. id - ровно 8 знаков 0-9a-f из people_list; имя - до 40 знаков: буквы, цифры, пробел, "
+            "лицо из списка, «этого в кадре зови Вася» про лицо в кадре. id - ровно 8 знаков 0-9a-f из people_list "
+            "или поле id лица в faces get_perception_context (лицо в кадре; id нет - лицо ещё не в базе, назвать "
+            "нельзя); имя - до 40 знаков: буквы, цифры, пробел, "
             "точка, дефис, апостроф. Имя записывает владелец базы, а фразу «Готово» говорит код по его ответу: "
             "не пиши «записал» сам. В память (memory_save) id лица не клади."
         )
@@ -272,9 +382,9 @@ class NamePersonTool(_PeopleCalls, MCPTool):
     def parameters(self) -> List[MCPToolParameter]:
         return [
             MCPToolParameter(name="id", type="string", required=True,
-                             description="id лица: 8 знаков 0-9a-f из people_list."),
+                             description="id лица: 8 знаков 0-9a-f из people_list или faces[].id кадра."),
             MCPToolParameter(name="name", type="string", required=True,
-                             description="Имя, как его назвал человек в чате, до 40 знаков."),
+                             description="Имя, как его назвал человек (в чате или оператор), до 40 знаков."),
         ]
 
     def execute(self, id: str, name: str) -> MCPToolResult:  # noqa: A002 - имя параметра в схеме тула
@@ -356,6 +466,27 @@ def choose_ids(collage: Collage, numbers: Any, all_except: Any) -> Tuple[List[st
     return [collage.ids[n - 1] for n in ordered], "" if ordered else BAD_SELECTION
 
 
+def _given(values: Any) -> bool:
+    """Аргумент выбора передан (непустой список или значение)."""
+    return values not in (None, "", [], ())
+
+
+def given_ids(target: Any, ids: Any) -> Tuple[str, List[str], str]:
+    """id цели и склеиваемых записей из аргументов тула -> ``(цель, id без повторов, причина отказа)``: каждый - 8 знаков
+    0-9a-f (полный id владельца режется до 8), иначе ``bad_id``; цель среди склеиваемых - ``same_person``; записей
+    больше :data:`MERGE_IDS_MAX` - ``bad_ids``. Есть ли такие записи, проверяет владелец."""
+    into = str(target or "").strip().lower()[:8]
+    values = ids if isinstance(ids, (list, tuple)) else [ids]
+    sources = list(dict.fromkeys(str(value or "").strip().lower()[:8] for value in values))
+    if not FACE_ID.fullmatch(into) or not sources or not all(FACE_ID.fullmatch(value) for value in sources):
+        return into, [], BAD_ID
+    if into in sources:
+        return into, [], SAME_PERSON
+    if len(sources) > MERGE_IDS_MAX:
+        return into, [], BAD_IDS
+    return into, sources, ""
+
+
 def _plural(n: int, one: str, few: str, many: str) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return one
@@ -373,10 +504,13 @@ def similar_message(data: Dict[str, Any]) -> str:
     return f"Похожие на {data['id']} ({who}): {len(rows)}. Коллаж в чате.\n" + "\n".join(lines)
 
 
-def merge_question(count: int, name: Optional[str], target: str) -> str:
-    """Подтверждение одной строкой перед слиянием: «Склеиваю 3 записи в «Имя» (71cda108)? Скажи «да, склей».»"""
+def merge_question(count: int, name: Optional[str], target: str, known: bool = True) -> str:
+    """Подтверждение одной строкой перед слиянием: «Склеиваю 3 записи в «Имя» (71cda108)? Скажи «да, склей».».
+    ``known=False`` - имени цели владелец не сказал (нет снимка, режим выставки): «в запись 71cda108», а не «без
+    имени» - у записи имя могло быть."""
     noun = _plural(count, "запись", "записи", "записей")
-    return f"Склеиваю {count} {noun} в «{name or 'без имени'}» ({target})? Скажи «да, склей»."
+    into = f"«{name or 'без имени'}» ({target})" if known else f"запись {target}"
+    return f"Склеиваю {count} {noun} в {into}? Скажи «да, склей»."
 
 
 def merge_summary(data: Dict[str, Any]) -> str:
@@ -459,14 +593,14 @@ class FindSimilarTool(_CollageCalls, MCPTool):
 
 
 class MergePeopleTool(_CollageCalls, MCPTool):
-    """Склеить дубли лица по номерам последнего коллажа."""
+    """Склеить дубли лица: по id записей (ТАРС, чат) или по номерам последнего коллажа (чат)."""
 
     #: Событие владельца - ответ его сервиса: число склеенных и имя читаются из базы после записи.
     event_source = "srv:/perception/people"
 
     @property
     def llm_visible(self) -> bool:
-        return False  # необратимое: только пульту Telegram, голосу и ТАРС не даётся (#4469)
+        return False  # необратимое: голосу личности не даётся; ТАРС и пульт Telegram - только после «да» человека
 
     @property
     def telegram_visible(self) -> bool:
@@ -474,7 +608,9 @@ class MergePeopleTool(_CollageCalls, MCPTool):
 
     @property
     def slice(self) -> str:
-        return "telegram"
+        # ТАРС и пульт Telegram: слово владельца в шлеме 16.12.2026 20:10-20:17Z («объединить тихий капюшон, денчик и
+        # задумчивый странник - это один и тот же человек», «нет функции слияния»); до того - только чат (#4469)
+        return "operator.people"  # OPERATOR_PEOPLE_SLICE: генератор каталога читает литерал
 
     @property
     def execution_type(self) -> ToolExecutionType:
@@ -487,19 +623,23 @@ class MergePeopleTool(_CollageCalls, MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Склеить дубли лица: записи с номерами последнего коллажа find_similar вливаются в target. Звать, когда "
-            "человек ответил на коллаж номерами: «1, 3, 5 - да» -> numbers=[1,3,5]; «все, кроме 2» -> "
-            "all_except=[2]. Передай ровно одно из двух. Номера - с коллажа, id ты не подставляешь: перевод в id "
-            "делает код и откажет, если коллажа нет или номер не из него. Без confirm тул только спрашивает "
-            "(needs_merge_confirmation), confirm=true - после «да» человека. Слияние делает владелец базы с бэкапом, "
-            "а фразу «склеено N, теперь у … M снимков» говорит код по его ответу: не пиши «склеил» сам."
+            "Склеить дубли одного человека в запись target (обычно в ту, что с именем). Кого вливать - ровно одно из "
+            "трёх: ids - id записей из people_list или faces[].id кадра («тёмный силуэт и Литвин - один человек» -> "
+            "target=id Литвина, ids=[id силуэта]); numbers - номера последнего коллажа find_similar («1, 3, 5 - да»); "
+            "all_except - все номера коллажа, кроме этих («все, кроме 2»). Номера переводит в id код, id не выдумывай. "
+            "Без confirm тул только спрашивает (needs_merge_confirmation), confirm=true - после «да» человека. Слияние "
+            "делает владелец базы с бэкапом, а фразу «склеено N, теперь у … M снимков» говорит код по его ответу: не "
+            "пиши «склеил» сам."
         )
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
         return [
             MCPToolParameter(name="target", type="string", required=True,
-                             description="id лица, в которое склеиваем (то, для которого делали коллаж): 8 знаков."),
+                             description="id лица, в которое склеиваем (обычно запись с именем): 8 знаков."),
+            MCPToolParameter(name="ids", type="array", required=False,
+                             items=MCPToolParameter(name="id", type="string", description="id лица: 8 знаков 0-9a-f."),
+                             description="id записей, которые влить в target: из people_list или faces[].id кадра."),
             MCPToolParameter(name="numbers", type="array", required=False,
                              items=MCPToolParameter(name="n", type="integer", description="Номер с коллажа."),
                              description="Номера коллажа, которые склеить (человек сказал «1, 3, 5 - да»)."),
@@ -511,32 +651,57 @@ class MergePeopleTool(_CollageCalls, MCPTool):
                                          "(его задаёт сам тул ответом needs_merge_confirmation)."),
         ]
 
-    def execute(self, target: str, numbers: Any = None, all_except: Any = None, confirm: Any = False,
+    def execute(self, target: str, ids: Any = None, numbers: Any = None, all_except: Any = None, confirm: Any = False,
                 **_: Any) -> MCPToolResult:
-        """Номера -> id по коллажу, вопрос, затем слияние у владельца; отказ - причина, а не тихое «готово»."""
+        """Кого склеить (id или номера коллажа) -> вопрос -> слияние у владельца; отказ - причина, а не тихое «готово»."""
+        chosen = self._by_ids(target, ids, numbers, all_except) if _given(ids) else self._by_collage(target, numbers,
+                                                                                                    all_except)
+        if isinstance(chosen, MCPToolResult):
+            return chosen
+        into, name, sources, known = chosen
+        if not (confirm is True or str(confirm).lower() == "true"):
+            question = merge_question(len(sources), name, into, known)
+            return MCPToolResult(success=False, error=question, message=question,
+                                 data={"status": "rejected", "reason": NEEDS_MERGE_CONFIRMATION, "question": question,
+                                       "count": len(sources)})
+        ok, reason, data = self._call(OP_MERGE, ",".join(sources), into, "")
+        if not ok:
+            return _rejected(reason or OWNER_UNAVAILABLE)
+        if not data.get("merged"):  # владелец принял, но склеенных нет: успеха не говорим
+            return _rejected("merge_unconfirmed")
+        self._memory.forget()  # слитых записей нет: номера коллажа больше не про них
+        return MCPToolResult(success=True, message=merge_summary(data),
+                             data={"status": "done", "id": data["id"], "merged": data["merged"],
+                                   "stored_name": data.get("name"), "gallery": data.get("gallery"),
+                                   "summary": merge_summary(data), "backup": data.get("backup")})
+
+    def _by_collage(self, target: str, numbers: Any, all_except: Any):
+        """Номера последнего коллажа -> ``(цель, её имя, id, имя известно)`` или отказ."""
         collage = self._memory.latest()
         if collage is None:
             return _rejected(NO_COLLAGE)
         if (target or "").strip().lower()[:8] != collage.target:
             return _rejected(COLLAGE_MISMATCH)
-        ids, refusal = choose_ids(collage, numbers, all_except)
+        sources, refusal = choose_ids(collage, numbers, all_except)
         if refusal:
             return _rejected(refusal)
-        if not (confirm is True or str(confirm).lower() == "true"):
-            question = merge_question(len(ids), collage.target_name, collage.target)
-            return MCPToolResult(success=False, error=question, message=question,
-                                 data={"status": "rejected", "reason": NEEDS_MERGE_CONFIRMATION, "question": question,
-                                       "count": len(ids)})
-        ok, reason, data = self._call(OP_MERGE, ",".join(ids), collage.target, "")
-        if not ok:
-            return _rejected(reason or OWNER_UNAVAILABLE)
-        if not data.get("merged"):  # владелец принял, но склеенных нет: успеха не говорим
-            return _rejected("merge_unconfirmed")
-        self._memory.forget()  # слитых записей нет: номера этого коллажа больше не про них
-        return MCPToolResult(success=True, message=merge_summary(data),
-                             data={"status": "done", "id": data["id"], "merged": data["merged"],
-                                   "stored_name": data.get("name"), "gallery": data.get("gallery"),
-                                   "summary": merge_summary(data), "backup": data.get("backup")})
+        return collage.target, collage.target_name, sources, True
+
+    def _by_ids(self, target: str, ids: Any, numbers: Any, all_except: Any):
+        """id записей (ТАРС: «эти трое - один человек») -> ``(цель, её имя, id, имя известно)`` или отказ. Имя цели - у
+        владельца (``OP_PHOTO`` отдаёт имя и кличку записи), не со слов модели: человек подтверждает то, что склеится."""
+        if _given(numbers) or _given(all_except):
+            return _rejected(BAD_SELECTION)
+        into, sources, refusal = given_ids(target, ids)
+        if refusal:
+            return _rejected(refusal)
+        ok, reason, data = self._call(OP_PHOTO, "", into, "")
+        if not ok and reason in (PERSON_NOT_FOUND, "ambiguous_id"):
+            return _rejected(reason)
+        name = None
+        if ok:  # нет снимка или режим выставки - имени для вопроса нет, склейку всё равно проверит владелец
+            name = (data or {}).get("name") or (data or {}).get("epithet")
+        return into, name, sources, ok
 
 
 __all__ = ["COLLAGES", "CollageMemory", "FindSimilarTool", "MergePeopleTool", "NamePersonTool", "PeopleListTool",

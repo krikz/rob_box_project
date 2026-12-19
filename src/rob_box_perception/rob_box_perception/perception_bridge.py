@@ -27,6 +27,7 @@ from typing import Any, Dict, Optional
 import rclpy
 from rclpy.node import Node
 from rob_box_perception.sensor_hub import messages as hub
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.sensor_hub.session import HubSession
 from rob_box_perception.sensor_hub.snapshot import build_snapshot
 from std_msgs.msg import String
@@ -111,12 +112,12 @@ class PerceptionBridge(Node):
         self._stub_mode = not self._wait_for_device
         self._device_lost = False
         if self._stub_mode:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'Sensor UART {port} not available; reads will no-op until '
                 f'hardware is attached.'
             )
         elif self._uart is None:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'Sensor UART {port} is not there yet; waiting for the sensor hub'
             )
 
@@ -206,7 +207,7 @@ class PerceptionBridge(Node):
     def _port_failed(self, action: str, exc: Exception) -> None:
         self._port_failures += 1
         if self._port_failures == 1 or self._port_failures % 10 == 0:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'UART {action} failed ({self._port_failures} in a row): {exc}'
             )
         if self._port_failures >= MAX_PORT_FAILURES:
@@ -274,13 +275,13 @@ class PerceptionBridge(Node):
                 hints = ''.join(
                     f' ({DEVICE_ERROR_HINTS[name]})' for name in errors if name in DEVICE_ERROR_HINTS
                 )
-                self.get_logger().warn(f'sensor hub errors: {names}{hints}')
+                self.get_logger().warning(f'sensor hub errors: {names}{hints}')
             else:
                 self.get_logger().info('sensor hub errors cleared')
         if status.simulation != self._reported_simulation:
             self._reported_simulation = status.simulation
             if status.simulation:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     'sensor hub is in SIMULATION mode: /sensors/data carries synthetic values'
                 )
             else:
@@ -291,13 +292,13 @@ class PerceptionBridge(Node):
         session = self._session
         for log in session.pending_logs:
             if log.level >= LOG_LEVEL_WARNING:
-                self.get_logger().warn(f'sensor hub: {log.text}')
+                self.get_logger().warning(f'sensor hub: {log.text}')
             else:
                 self.get_logger().info(f'sensor hub: {log.text}')
         for text in session.pending_texts:
             self.get_logger().info(f'sensor hub says: {text}')
         for ack in session.rejected:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'sensor hub rejected command 0x{ack.command:02X} (status {ack.status})'
             )
         session.pending_logs.clear()
@@ -310,7 +311,7 @@ class PerceptionBridge(Node):
             self._session.desired_simulation = SIMULATION_MODES[mode]
         elif mode != self._reported_bad_mode:
             self._reported_bad_mode = mode
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'simulation parameter must be keep, on or off; got {mode!r}'
             )
 
@@ -392,7 +393,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

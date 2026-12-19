@@ -51,9 +51,12 @@ def main(argv=None) -> int:  # pragma: no cover — нужен ROS
     message = layout_message(json.loads(path.read_text(encoding="utf-8")))
 
     import rclpy
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from std_msgs.msg import String
+
+    from rob_box_sim.ros_exit import shutdown_rclpy
 
     rclpy.init(args=ros_args)
     node = Node("ceiling_tags_layout")
@@ -66,12 +69,11 @@ def main(argv=None) -> int:  # pragma: no cover — нужен ROS
     node.get_logger().info(f"{path.name}: {count} меток → {LAYOUT_TOPIC} (кадр map = world стенда), повтор {args.repeat_s:g} с")
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
     return 0
 
 

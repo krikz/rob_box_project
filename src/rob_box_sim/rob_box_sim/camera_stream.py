@@ -106,8 +106,11 @@ def main(argv: Optional[list] = None) -> int:
     quality = checked_quality(arguments.quality)
 
     import rclpy
+    from rclpy.executors import ExternalShutdownException
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import CompressedImage, Image
+
+    from rob_box_sim.ros_exit import shutdown_rclpy
 
     rclpy.init()
     node = rclpy.create_node("camera_stream", namespace="/sim")
@@ -166,11 +169,11 @@ def main(argv: Optional[list] = None) -> int:
     node.create_timer(10.0, report)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
     return 0
 
 

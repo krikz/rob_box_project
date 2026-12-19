@@ -7,6 +7,10 @@ JSON ``{"v", "t", "agent", "turn", "kind", "text", "data"}``; текст - до 
 короткие поля своего вида. На диск лента ничего не пишет (тексты ходов в проде на диск не попадают, ADR-0150 §7.4):
 только тема; e2e-БД, если харнесс её открыл, получает события как раньше (:meth:`MindFeed.wrap`).
 
+Цель маршрута (#6270, ядро 0.7.163-0.7.165): у ``chain`` - ``goal`` (``kind``, ``target``, ``item``, ``done``: что,
+сколько и сколько сделано) в плане, событии счёта (фаза ``goal``) и итоге, ``handed`` - вереница отдала цель новой
+(ход «куда ещё»). ``goal`` - объект: уходит объектом коротких полей (:func:`_short`), а не строкой.
+
 Чистый модуль: публикацию даёт хост (``publish(str)``).
 """
 
@@ -31,25 +35,40 @@ ACTION_STATUS_OTHER = "error"
 #: Какие поля данных ядра уходят в ленту по виду (остальное - внутреннее: экрану не нужно).
 FIELDS = {
     "user": ("source",),
-    "command": ("valid", "reason", "provider", "tools"),
-    "action": ("tool", "status", "reason", "cls"),
+    # perform - вид выступления команды (ядро 0.7.187): song | rap | tale | poem; без выступления поля нет
+    "command": ("valid", "reason", "provider", "tools", "perform"),
+    # label - имя человека у тулов встречи (ядро 0.7.153, ``turn.action_data``): адресат одиночного поиска на экране;
+    # group - счёт гостей у разворота к людям (``face_group``, ядро 0.7.183): {"seen": N, "expected": M}
+    "action": ("tool", "status", "reason", "cls", "label", "group"),
     "speech": ("speech_id",),
     "turn": ("stage", "status", "reason", "latency_ms", "llm_calls", "llm_provider", "tokens", "source"),
     "heard": ("reason",),
-    "chain": ("phase", "task", "steps", "n", "tool", "place", "status", "statuses", "stopped", "timed_out"),
+    # goal, handed - цель маршрута (ядро 0.7.163/0.7.165, #6270): без них мостик не видел ни цели, ни счёта
+    "chain": ("phase", "task", "steps", "n", "tool", "place", "status", "statuses", "stopped", "timed_out", "goal",
+              "handed"),
 }
-#: Списки в данных (имена тулов, точки шагов): не длиннее стольких элементов, элемент - до :data:`ITEM_MAX` знаков.
+#: Списки в данных (имена тулов, точки шагов): не длиннее стольких элементов, элемент - до :data:`ITEM_MAX` знаков;
+#: объект (цель маршрута) - не больше стольких полей, имя и строковое значение поля - тоже до :data:`ITEM_MAX`.
 LIST_MAX = 16
 ITEM_MAX = 60
 
 
+def _scalar(value: Any) -> Any:
+    """Значение поля объекта: числа, логика и ``None`` как есть, прочее - строкой до :data:`ITEM_MAX`."""
+    if isinstance(value, (bool, int, float)) or value is None:
+        return value
+    return str(value)[:ITEM_MAX]
+
+
 def _short(value: Any) -> Any:
     """Поле данных в ленту: числа, логика и ``None`` как есть, список - списком коротких строк (:data:`LIST_MAX`,
-    :data:`ITEM_MAX`), прочее - строкой до :data:`TEXT_MAX`."""
+    :data:`ITEM_MAX`), объект - объектом коротких полей (:func:`_scalar`), прочее - строкой до :data:`TEXT_MAX`."""
     if isinstance(value, (bool, int, float)) or value is None:
         return value
     if isinstance(value, (list, tuple)):
         return [str(item)[:ITEM_MAX] for item in value[:LIST_MAX]]
+    if isinstance(value, Mapping):
+        return {str(key)[:ITEM_MAX]: _scalar(item) for key, item in list(value.items())[:LIST_MAX]}
     return str(value)[:TEXT_MAX]
 
 

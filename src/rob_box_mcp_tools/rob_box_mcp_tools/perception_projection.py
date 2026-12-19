@@ -60,7 +60,6 @@ PROJECTED_FIELDS: Tuple[str, ...] = (
     'stamp',
     'is_moving',
     'battery_voltage',
-    'temperature',
     'apriltag_ids',
     'system_health_status',
     'health_issues',
@@ -70,7 +69,6 @@ PROJECTED_FIELDS: Tuple[str, ...] = (
     'failed_nodes',
     'missing_nodes',
     'mapping_mode',
-    'memory_summary',
     # --- зрительные события, issue #2532 (снято после PR #2583) ---------
     # См. комментарий у EXCLUDED_FIELDS ниже про то, ПОЧЕМУ это теперь
     # безопасно и ГДЕ живёт сама фильтрация (не здесь).
@@ -102,6 +100,16 @@ EXCLUDED_FIELDS: Dict[str, str] = {
     'robot_thought_summaries': 'мёртвое поле: ни один продюсер его не заполняет',
     'vision_summaries': 'мёртвое поле; ADR-0089 резервирует его под Phase 3 scene-graph',
     'system_summaries': 'мёртвое поле: ни один продюсер его не заполняет',
+    'temperature': (
+        'всегда 0.0 (issue #6298): единственный источник - /device/snapshot, подписка агрегатора закомментирована, '
+        'издателя нет; «нет данных» - не «ноль градусов». Вернуть, когда агрегатор будет брать температуру из '
+        '/sensors/data платы датчиков (#5611)'
+    ),
+    'memory_summary': (
+        'неадресованные реплики (issue #6298): агрегатор кладёт в память каждую реплику /voice/stt/utterance без '
+        'адресации - в том числе сообщения владельца агентам «Клод …» и речь без вейка - и отдаёт последние пять без '
+        'отсечки по времени; историю разговора в v2 ведёт сессия диалога (ADR-0150 §7)'
+    ),
 }
 
 # ---------------------------------------------------------------------------
@@ -195,10 +203,12 @@ def _object_key(item: Dict[str, Any], entry: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _keep_name(entry: Dict[str, Any], kept: Any) -> Dict[str, Any]:
-    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388)."""
-    if kept is not None and entry['kind'] == 'face' and not entry['name'] and kept['name']:
-        return dict(entry, name=kept['name'])
-    return entry
+    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388), id лица в базе (#5895) и приметы
+    из маркера Встречи (они едут только в его кадре)."""
+    if kept is None or entry['kind'] != 'face':
+        return entry
+    keep = {key: kept[key] for key in ('name', 'person_id', 'look') if not entry.get(key) and kept.get(key)}
+    return dict(entry, **keep) if keep else entry
 
 
 def _track_id(item: Dict[str, Any]) -> str:
@@ -216,16 +226,19 @@ def _track_id(item: Dict[str, Any]) -> str:
     return '' if text in ('', '0', 'None') else text
 
 
-def _attr_track(raw: Any) -> Any:
+def _attrs(raw: Any) -> Dict[str, Any]:
+    """``attributes_json`` детекции -> словарь; пусто, мусор и не словарь - ``{}``."""
     if not isinstance(raw, str) or not raw:
-        return None
+        return {}
     try:
         parsed = json.loads(raw)
     except (TypeError, ValueError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return parsed.get('track_id')
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _attr_track(raw: Any) -> Any:
+    return _attrs(raw).get('track_id')
 
 
 #: Безымянное лицо ближе этого (м) к именованному в другом кадре окна - то же лицо (issue #4388), когда bbox нет.
@@ -332,7 +345,7 @@ def _vision_entry(item: Dict[str, Any], now: float) -> Dict[str, Any]:
         if isinstance(distance, (int, float)) and distance >= 0
         else None
     )
-    return {
+    entry = {
         'label': str(name or item.get('class_name') or kind),
         'kind': str(kind),
         'name': str(name) if name else None,
@@ -340,6 +353,20 @@ def _vision_entry(item: Dict[str, Any], now: float) -> Dict[str, Any]:
         'distance_m': distance_m,
         'age_s': _event_age(item.get('stamp'), now),
     }
+    if entry['kind'] == 'face':
+        entry['person_id'] = _short_person_id(item)
+        # Приметы записи лица едут в маркере Встречи (vision_face, ``look``): описать человека без имени.
+        look = _attrs(item.get('attributes_json')).get('look')
+        if isinstance(look, str) and look.strip():
+            entry['look'] = look.strip()
+    return entry
+
+
+def _short_person_id(item: Dict[str, Any]) -> Any:
+    """id лица в базе лиц, как его отдаёт ``people_list`` (8 знаков ``person_id``; ``embedding_id`` встречи - тот же
+    ``person_id``): по нему ТАРС даёт имя лицу в кадре (``name_person``, #5895). Лица нет в базе - ``None``."""
+    person = str(item.get('embedding_id') or '')
+    return person[:8] if person else None
 
 
 def _fresher(entry: Dict[str, Any], kept: Dict[str, Any]) -> bool:
@@ -419,11 +446,17 @@ def describe_view(vision_events: List[Dict[str, Any]], apriltag_ids: List[int]) 
 
 
 def _faces(vision_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Лица в кадре сейчас: имя (None - не узнано), дистанция, возраст детекции."""
-    return [
-        {'name': e['name'], 'distance_m': e['distance_m'], 'age_s': e['age_s']}
-        for e in vision_events if e['kind'] == 'face' and in_view(e)
-    ]
+    """Лица в кадре сейчас: id в базе лиц (None - лица в базе нет), имя (None - не узнано), дистанция, возраст
+    детекции; ``look`` - приметы записи лица, если они описаны (слово владельца 18.12.2026)."""
+    return [_face_row(e) for e in vision_events if e['kind'] == 'face' and in_view(e)]
+
+
+def _face_row(entry: Dict[str, Any]) -> Dict[str, Any]:
+    row = {'id': entry.get('person_id'), 'name': entry['name'], 'distance_m': entry['distance_m'],
+           'age_s': entry['age_s']}
+    if entry.get('look'):
+        row['look'] = entry['look']
+    return row
 
 
 def _event_age(stamp: Any, now: float) -> Any:
@@ -469,7 +502,6 @@ def project_perception_event(msg: Any) -> Dict[str, Any]:
         'is_moving': bool(msg.is_moving),
         'battery_voltage': battery_voltage,
         'battery_percent': voltage_to_percent(battery_voltage),
-        'temperature': float(msg.temperature),
         'apriltag_ids': apriltag_ids,
         'system_health_status': msg.system_health_status,
         'health_issues': list(msg.health_issues),
@@ -479,7 +511,6 @@ def project_perception_event(msg: Any) -> Dict[str, Any]:
         'failed_nodes': list(msg.failed_nodes),
         'missing_nodes': list(msg.missing_nodes),
         'mapping_mode': msg.mapping_mode,
-        'memory_summary': msg.memory_summary,
         'vision_event_count': len(vision_events),
         'vision_events': vision_events,
     }

@@ -129,6 +129,42 @@ def test_known_face_after_restart_gets_one_happy_phrase_and_reply_window(node):
     assert len(_said(node)) == 1
 
 
+def test_meeting_memory_file_survives_node_restart(node, tmp_path):
+    """15.12.2026: после каждого перезапуска ``voice-assistant`` — «Сколько лет, сколько зим» знакомому. Память
+    встреч — файл параметра ``meeting_seen_file``: новый греттер (перезапуск) читает его и молчит."""
+    assert node.get_parameter("meeting_seen_file").value == ""  # умолчание ноды: файла нет, путь даёт yaml
+    node._declared["meeting_seen_file"].value = str(tmp_path / "meeting_seen.json")
+    parity.subscribe_meeting(node)
+    assert parity.on_vision_event(node, _face()) is not None
+    parity.subscribe_meeting(node)  # перезапуск: новый греттер из того же файла
+    assert parity.on_vision_event(node, _face(count=6)) is None
+    assert len(_said(node)) == 1
+
+
+def _remark(person_id="p1", remark="Новые очки — отлично смотрятся!", camera="oak_d"):
+    attrs = {"encounter": "remark", "person_id": person_id, "name": "Денис", "remark": remark}
+    return types.SimpleNamespace(event_type="face", attributes_json=json.dumps(attrs, ensure_ascii=False),
+                                 source_camera=camera)
+
+
+def test_look_remark_follows_the_greeting_once(node):
+    """#6101: реплика модели зрения о перемене — продолжение приветствия, одна, тем же голосом робота."""
+    assert parity.on_vision_event(node, _face()) is not None
+    assert parity.on_vision_event(node, _remark()) == "Новые очки — отлично смотрятся!"
+    said = _said(node)
+    assert len(said) == 2 and said[1].text == "Новые очки — отлично смотрятся!" and said[1].agent == "personality"
+    assert parity.on_vision_event(node, _remark()) is None
+    assert len(_said(node)) == 2
+
+
+def test_look_remark_without_greeting_stub_or_taboo_is_silent(node):
+    assert parity.on_vision_event(node, _remark()) is None  # приветствия не было
+    parity.on_vision_event(node, _face())
+    assert parity.on_vision_event(node, _remark(camera="stub")) is None
+    assert parity.on_vision_event(node, _remark(remark="Похудел, смотрю!")) is None
+    assert len(_said(node)) == 1
+
+
 def test_stranger_unnamed_stub_and_first_meeting_are_silent(node):
     assert parity.on_vision_event(node, _face(name="", person_id="x")) is None
     assert parity.on_vision_event(node, _face(person_id="new", count=1)) is None

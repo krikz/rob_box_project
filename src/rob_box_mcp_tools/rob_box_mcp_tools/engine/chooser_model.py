@@ -153,13 +153,36 @@ def build_provider(kind: str, env: Optional[Mapping[str, str]] = None, *,
 
 
 def run_sync(coro: Any) -> Any:
-    """Корутину — в синхронный вызов: своя петля; если в потоке уже крутится петля — отдельный поток."""
+    """Корутину — в синхронный вызов: своя петля; если в потоке уже крутится петля — отдельный поток.
+
+    Не ``asyncio.run``: тот на выходе ждёт потоки исполнителя по умолчанию (``shutdown_default_executor``), а в них
+    живёт ``getaddrinfo`` httpx. При медленном DNS дедлайн оркестратора срабатывает вовремя, а вызов всё равно ждёт
+    резолвер: живьём 19.12 у Jev срок 0,9 с, а выбор пьесы — 3,7 с (``ms_jev=3714``). Здесь петля закрывается без
+    ожидания этих потоков, резолвер доживает в фоне."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
+        return _run_on_fresh_loop(coro)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        return pool.submit(_run_on_fresh_loop, coro).result()
+
+
+def _run_on_fresh_loop(coro: Any) -> Any:
+    """``asyncio.run`` без ожидания потоков исполнителя: незавершённые задачи отменяются, асинхронные генераторы
+    закрываются, ``loop.close()`` гасит исполнитель с ``wait=False``."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        try:
+            pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            loop.close()
 
 
 class ModelChooser:

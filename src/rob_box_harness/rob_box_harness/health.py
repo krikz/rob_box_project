@@ -43,6 +43,7 @@ Edge cases handled (per issue #1082):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -135,6 +136,15 @@ def _coerce_logger(logger: Any) -> Any:
 #: re-hammering a dead provider, short enough that a topped-up quota is
 #: picked up quickly.
 DEFAULT_HEALTH_TTL_S: float = 300.0
+
+#: How long an LLM call waits for a provider's balance probe before it goes to the provider without it
+#: (rob_box_project#6336, `zub` 19.12.2026 13:24Z). The probe stood on the turn's path: a record expires after
+#: :data:`DEFAULT_HEALTH_TTL_S` (a successful call does not refresh it), so the first turn after a restart AND one
+#: turn per 5 minutes of live talk waited for ``/user/balance`` - up to its whole 5 s timeout on a slow network (first
+#: turn after rollout #99: ``ConnectTimeout`` after 5.1 s). A probe that is not done by then finishes in the
+#: background and stores its verdict in the cache; the call treats the provider as unchecked (zero balance is then
+#: caught by its own quota answer, ``_handle_failure``, as before).
+PROBE_WAIT_S: float = 0.3
 
 #: Shorter TTL for *transient* failures (burst 429 / timeout) that are
 #: likely to clear in seconds. The provider's own retry loop handles the
@@ -577,12 +587,16 @@ class HealthAwareFallbackLLM(LLMProvider):  # type: ignore[misc]
         balance_checkers: Mapping[str, Any] | None = None,
         logger: Any = None,
         settings_for: Mapping[str, LLMSettings] | None = None,
+        probe_wait_s: float = PROBE_WAIT_S,
     ) -> None:
         self._providers: list[LLMProvider] = list(providers)
         if not self._providers:
             raise ValueError("HealthAwareFallbackLLM requires at least one provider")
         self._cache: HealthCache = cache or HealthCache()
         self._checkers: dict[str, Any] = dict(balance_checkers or {})
+        #: Balance probes in flight (:func:`_probe_briefly`): a call waits for one at most ``probe_wait_s``.
+        self._probing: dict[str, Any] = {}
+        self._probe_wait_s = float(probe_wait_s)
         self._log = _coerce_logger(logger)
         # Per-provider settings lookup (issue #1883). When provided, each
         # provider in the chain receives its own ``LLMSettings``; when the
@@ -833,7 +847,7 @@ class HealthAwareFallbackLLM(LLMProvider):  # type: ignore[misc]
         last_exc: BaseException | None = None
         for provider in chain:
             name = self._provider_name(provider)
-            await self._probe(name)
+            await _probe_briefly(self, name)  # not on the turn's path longer than probe_wait_s (#6336)
             if self._cache.is_unavailable(name):
                 continue  # probe just marked it dead
             try:
@@ -885,7 +899,7 @@ class HealthAwareFallbackLLM(LLMProvider):  # type: ignore[misc]
         last_exc: BaseException | None = None
         for provider in chain:
             name = self._provider_name(provider)
-            await self._probe(name)
+            await _probe_briefly(self, name)  # not on the turn's path longer than probe_wait_s (#6336)
             if self._cache.is_unavailable(name):
                 continue
             try:
@@ -941,6 +955,37 @@ class HealthAwareFallbackLLM(LLMProvider):  # type: ignore[misc]
                 )
 
 
+
+async def _probe_briefly(wrapper: HealthAwareFallbackLLM, name: str) -> None:
+    """Balance probe of ``name`` (:meth:`HealthAwareFallbackLLM._probe`) for a call, but no longer than
+    ``probe_wait_s`` (:data:`PROBE_WAIT_S`, rob_box_project#6336): a probe that is not done by then keeps running in the
+    background and stores its verdict in the cache - the next call sees it; this call goes on with the provider
+    unchecked. One probe per provider at a time: a call while it runs waits for the same probe. A probe is started only
+    when it would run at all (a checker exists and the record is ``UNKNOWN``). A module function, not a method: the
+    wrapper class stays within ``class_budget``."""
+    task = wrapper._probing.get(name)
+    if task is None:
+        if name not in wrapper._checkers or wrapper._cache.status(name) != ProviderStatus.UNKNOWN:
+            return
+        task = asyncio.ensure_future(wrapper._probe(name))
+        wrapper._probing[name] = task
+        task.add_done_callback(lambda done: _probe_done(wrapper, name, done))
+    await asyncio.wait({task}, timeout=wrapper._probe_wait_s)
+    if not task.done():
+        wrapper._log.info(
+            "[health] provider=%s balance probe still running after %.1fs — calling it unchecked",
+            name,
+            wrapper._probe_wait_s,
+        )
+
+
+def _probe_done(wrapper: HealthAwareFallbackLLM, name: str, task: Any) -> None:
+    """The probe is over: forget it (the next expiry starts a new one) and collect its error, if any, so that a
+    background task never ends with an unretrieved exception."""
+    wrapper._probing.pop(name, None)
+    if not task.cancelled() and task.exception() is not None:
+        wrapper._log.warning("[health] provider=%s balance probe failed: %r", name, task.exception())
+
 __all__ = [
     "ProviderStatus",
     "HealthRecord",
@@ -950,6 +995,7 @@ __all__ = [
     "is_quota_exhausted",
     "is_auth_failure",
     "DEFAULT_HEALTH_TTL_S",
+    "PROBE_WAIT_S",
     "TRANSIENT_TTL_S",
     "TRANSIENT_TTL_STEPS",
     "QUOTA_EXHAUSTED_HINTS",

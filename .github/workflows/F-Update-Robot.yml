@@ -100,9 +100,14 @@ jobs:
     runs-on: [self-hosted, rob-box]
     timeout-minutes: 30
     steps:
+      # Свой каталог, а не общий рабочий каталог раннера: sparse-checkout делает частичный клон (filter blob:none),
+      # и в общем каталоге он оставался для всех следующих заданий этого раннера. Сборки на раннерах 1–7 жили в
+      # частичном клоне: git докачивал блобы с GitHub посреди rebase, и обрыв связи 19.12.2026 05:15Z уронил шаг тегов
+      # сборки (прогон 50447153056, «could not fetch … from promisor remote»).
       - name: Checkout (только агент)
         uses: actions/checkout@v7
         with:
+          path: .chuangong-checkout
           sparse-checkout: host/chuangong
           sparse-checkout-cone-mode: true
 
@@ -127,7 +132,7 @@ jobs:
           REGISTRY_URL: ${{ inputs.registry_url }}
           CHANNEL: ${{ inputs.channel }}
           OPERATION_ID: ${{ needs.validate.outputs.operation_id }}
-        working-directory: host/chuangong
+        working-directory: .chuangong-checkout/host/chuangong
         run: |
           set -euo pipefail
           export PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1

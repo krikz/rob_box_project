@@ -27,7 +27,11 @@ nodes:
     owner: voice
     package: rob_box_voice
     # #4145: эхо-окно и решение «эхо речи робота» (core/echo_window.py, watch) публикуют /voice/stt/echo из stt_node
-    source: [src/rob_box_voice/rob_box_voice/stt_node.py, src/rob_box_voice/rob_box_voice/core/echo_window.py]
+    # #6125 шаг 5: склейка кусков длинной речи (core/speech_chunks.py, watch) публикует /voice/stt/partial
+    source:
+      - src/rob_box_voice/rob_box_voice/stt_node.py
+      - src/rob_box_voice/rob_box_voice/core/echo_window.py
+      - src/rob_box_voice/rob_box_voice/core/speech_chunks.py
   speaker_id_node:
     owner: voice
     package: rob_box_voice
@@ -154,6 +158,16 @@ topics:
     # speaker_id_node по ней профиль не заводит и не растит (core/echo_window.EchoVerdicts)
     writers_allowed: [stt_node]
     readers: [speaker_id_node]
+  /voice/stt/partial:
+    owner: stt_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#6125"
+    # текст идущей длинной речи с её начала после каждого куска, за которым речь продолжается (JSON
+    # core/speech_chunks.partial_payload); dialog_node по нему ставит лицо «слушаю», если рассказ - роботу
+    # (core/long_speech_face). В диалог реплика уходит одна, в конце речи (/voice/stt/utterance)
+    writers_allowed: [stt_node]
+    readers: [dialog_node]
   /voice/stt/state:
     owner: stt_node
     type: std_msgs/String

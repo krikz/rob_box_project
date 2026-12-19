@@ -27,6 +27,7 @@ Parameters:
 """
 
 import rclpy
+from .ros_exit import shutdown_rclpy
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
@@ -71,6 +72,12 @@ from .engine.engine_tools import DjSetTool, EditMusicTool, GenerateMusicTool, Re
 from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
+    ApproachPersonTool,
+    FindPersonTool,
+    ObserveTool,
+    FollowObjectTool,
+    FaceGroupTool,
+    FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
     MoveDirectionTool,
@@ -159,8 +166,9 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
-from . import waypoints_topic
+from . import hil_pace, waypoints_topic
 from .mapping_state import MappingState
+from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
 from .engine.gen.provider import gen_provider_states
@@ -180,6 +188,13 @@ except ImportError:
 # Второй бэкенд фактов (``VoiceMemoryAdapter`` за флагом
 # ``MCP_USE_HARNESS_VOICE_MEMORY``) удалён: флаг нигде не ставился, на роботе
 # всегда работал ``VoiceMemory``, а e2e-изоляции у адаптера не было.
+
+
+def _motion_refusal(message: str, data: Dict[str, Any]) -> Any:
+    """Отказ скрипту, который снял бы чужую поездку (``motion_owner``): тот же ``MCPToolResult``, что у тулов."""
+    from .base import MCPToolResult
+
+    return MCPToolResult(success=False, error=message, data=data)
 
 
 def _string_publisher(publisher: Any) -> Any:
@@ -597,6 +612,8 @@ class MCPServer(Node):
         self._speech_duck = _attach_speech_duck(self, getattr(self, "_renardo_runtime", None))
         # Точки активной карты темой /navigation/waypoints: их рисует карта мостика (#5694).
         self._waypoints_topic = waypoints_topic.attach(self, self.waypoint_store)
+        # Стенд HIL: темп сима (/hil/state, rtf) удлиняет сроки поездок; в бою темы нет (hil_pace).
+        self._hil_pace_sub = hil_pace.attach(self)
 
         # Subscriber для запросов на выполнение
         # ReentrantCallbackGroup — критически важно!
@@ -615,6 +632,8 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
+        self.motion_owner = motion_owner.MotionOwner(motion_owner.nav_goal_tools(self.registry))
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -883,13 +902,25 @@ class MCPServer(Node):
         self.registry.register(NavigateToCoordinatesTool(self))
         self.registry.register(MoveDirectionTool(self, self.map_pose_source))
         self.registry.register(StopNavigationTool(self))
-        self.registry.register(ListWaypointsTool(self, self.waypoint_store))
+        self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
         self.registry.register(
             SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
         )
         self.registry.register(DeleteWaypointTool(self, self.waypoint_store))
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
+        # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
+        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
+        self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); личности пока не виден
+        self.registry.register(ObserveTool(self))
+        # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
+        self.registry.register(FollowPersonTool(self, self.map_pose_source))
+        # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
+        self.registry.register(FollowObjectTool(self, self.map_pose_source))
+        # #6270: повернуться к людям рядом (гид); ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
+        self.registry.register(FaceGroupTool(self, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))
@@ -1391,8 +1422,12 @@ class MCPServer(Node):
             # ────────────────────────────────────────────────────────────
 
             # Выполнить инструмент
-            # автор журнала записи в топики (#4516) - подписанный sender, не слова модели
-            result = execute_as(self.registry, sender, tool_name, parameters)
+            # автор журнала записи в топики (#4516) - подписанный sender, не слова модели; тул движения от скрипта
+            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12)
+            result = self.motion_owner.run(
+                sender, tool_name, request_id, request.get(motion_owner.TAKEOVER_FIELD) is True,
+                lambda: execute_as(self.registry, sender, tool_name, parameters), _motion_refusal,
+            )
 
             # Опубликовать результат
             response = {"tool_name": tool_name, "request_id": request_id, "result": result.to_dict()}
@@ -1560,12 +1595,24 @@ _DESTROYED_ENTITY_BURST = 10
 _DESTROYED_ENTITY_WINDOW_S = 2.0
 
 
+#: rclpy Humble называет снятого на ходу клиента действия иначе, чем подписку: не ``InvalidHandle``, а ``RCLError`` из
+#: ``ActionClient.take_data`` (стенд HIL 19.12.2026 02:28Z: «Failed to take status with an action client: action client
+#: pointer is invalid»). Другие ``RCLError`` - не гонка снятия, их исполнитель не переживает.
+_DESTROYED_ENTITY_MARKERS = ("pointer is invalid", "destruction was requested")
+
+
+def _destroyed_entity(exc: BaseException) -> bool:
+    """Это сущность, снятая на ходу (подписка, клиент действия), а не другая ошибка исполнителя."""
+    return any(marker in str(exc) for marker in _DESTROYED_ENTITY_MARKERS)
+
+
 def _spin_through_destroyed_entities(
     executor,
     logger,
     still_running: Callable[[], bool],
-    invalid_handle: type,
+    invalid_handle,
     clock: Callable[[], float],
+    survivable: Callable[[BaseException], bool] = lambda exc: True,
 ) -> int:
     """Крутить исполнитель до остановки; сущность, снятая на ходу, сервер не роняет (#5631).
 
@@ -1582,7 +1629,8 @@ def _spin_through_destroyed_entities(
     контекст остановлен, выходим. Больше ``_DESTROYED_ENTITY_BURST`` случаев за ``_DESTROYED_ENTITY_WINDOW_S``
     секунд — исключение уходит наверх: это не гонка, а петля.
 
-    Возвращает число пережитых случаев.
+    ``invalid_handle`` - тип или кортеж типов таких исключений, ``survivable`` - что из них пережить (у ``RCLError``
+    смотрим текст: снятый клиент действия, а не другая ошибка). Возвращает число пережитых случаев.
     """
     survived = 0
     recent: list = []
@@ -1591,6 +1639,8 @@ def _spin_through_destroyed_entities(
             executor.spin()
             break
         except invalid_handle as exc:
+            if not survivable(exc):
+                raise
             now = clock()
             recent = [stamp for stamp in recent if now - stamp < _DESTROYED_ENTITY_WINDOW_S] + [now]
             if len(recent) > _DESTROYED_ENTITY_BURST:
@@ -1606,6 +1656,7 @@ def _spin_through_destroyed_entities(
 
 def main(args=None):
     # В тестах rclpy подставной, модуля исключений в нём нет: импорт — здесь, а не в шапке.
+    from rclpy._rclpy_pybind11 import RCLError  # noqa: PLC0415
     from rclpy.exceptions import InvalidHandle  # noqa: PLC0415
 
     rclpy.init(args=args)
@@ -1617,12 +1668,19 @@ def main(args=None):
     executor.add_node(node)
 
     try:
-        _spin_through_destroyed_entities(executor, node.get_logger(), rclpy.ok, InvalidHandle, time.monotonic)
+        _spin_through_destroyed_entities(
+            executor,
+            node.get_logger(),
+            rclpy.ok,
+            (InvalidHandle, RCLError),
+            time.monotonic,
+            survivable=lambda exc: isinstance(exc, InvalidHandle) or _destroyed_entity(exc),
+        )
     except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

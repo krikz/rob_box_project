@@ -52,6 +52,7 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -99,6 +100,8 @@ from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_l
 from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STATE_TOPIC, parse_music_state
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
+from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.waypoint_registry import WaypointRegistry
 from rob_box_dialog_msgs.msg import DialogOutput
 from rob_box_dialog_msgs.msg import Intent as IntentMsg
 from rob_box_dialog_msgs.msg import (
@@ -113,7 +116,7 @@ from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from rob_box_dialog_msgs.srv import DialogControl
 from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
-from rob_box_voice.core import alone_feed
+from rob_box_voice.core import alone_feed, long_speech_face
 from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SpeechAsClip,
@@ -128,6 +131,7 @@ from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
 from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
+from .core import registry_feeds
 from .core.backlog_voice import note_backlog_voice
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
@@ -169,6 +173,9 @@ def declare_params(node: Any) -> None:
     # Стартовая фраза (#1003, перенос v1 #3912): через N с после старта; 0 — выкл; пустой текст — случайная фраза.
     node.declare_parameter("startup_greeting_sec", kn.STARTUP_GREETING_DELAY_S)
     node.declare_parameter("startup_greeting_text", "")
+    # Память встреч лицом (rob_box_dialog.meeting, seen_file): «когда видели» знакомых переживает перезапуск ноды.
+    # Пустой путь - память только в процессе: каждый перезапуск - «давно не виделись» каждому знакомому.
+    node.declare_parameter("meeting_seen_file", "")
     # «Робот помнит собеседника» (#3919, core/speaker_memory.py): профиль - harness_voice.db (шов note_seen, как у v1),
     # факты - voice_facts БД инструментов, куда пишет memory_save; в e2e - e2e-БД фактов MCP. Пути фактов по умолчанию -
     # из rob_box_core.tools_db, те же, что у mcp_server (#4082); в YAML их нет. Пустой путь - этой части нет.
@@ -575,19 +582,31 @@ class ChatOutput:
         self._pub.publish(msg)
 
 
-async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str) -> Any:
+def chat_turn_end(node: Any, chat_id: int, ref: str) -> chat_reply.TurnEnd:
+    """«Конец хода» чата для сообщения ``ref``: вывод ``turn_end`` и снятие отметки «действие начато»."""
+
+    def send() -> None:
+        node._chat_send(channel_ref(chat_id), "", ref, kind=chat_reply.TURN_END_KIND)
+        node._chat_send.acted.discard(ref)
+
+    return chat_reply.TurnEnd(send)
+
+
+async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str, end: chat_reply.TurnEnd) -> Any:
     """Ход чата со ссылкой на сообщение человека (#4243).
 
     Ссылка ставится задаче хода: каждый вывод, сделанный внутри хода (и вереницами, которые он запустил), уходит
     с ней, и чат знает, на что это ответ. Чем бы ход ни кончился — ответом, молчанием, отменой, — в чат уходит
-    «конец хода»: по нему гаснет индикатор.
+    «конец хода»: по нему гаснет индикатор. Ход, отменённый до первого шага, сюда не доходит — за него «конец
+    хода» шлёт ``end.on_done`` (:class:`chat_reply.TurnEnd`), и исполнять такой ход уже нельзя.
     """
     chat_reply.REPLY_REF.set(ref)
+    if not end.begin():
+        raise asyncio.CancelledError
     try:
         return await node._chats.run(chat_id, decision)
     finally:
-        node._chat_send(channel_ref(chat_id), "", ref, kind=chat_reply.TURN_END_KIND)
-        node._chat_send.acted.discard(ref)
+        end.finish()
 
 
 def on_chat_stop(node: Any, msg: Any) -> None:
@@ -648,6 +667,7 @@ class DialogNode(Node):
         # Окно ответа на остановке маршрута (#5756): без события stt_node отсеет короткий ответ сразу за словами
         # робота как их эхо. Кадр StopTalk кладёт и снимает вереница ядра.
         stop_talk.watch(self._session, self.announce_reply_window)
+        long_speech_face.watch(self, String)  # лицо «слушаю», пока человек рассказывает роботу длинное (#6125 шаг 5)
         self._scenes = SceneDirector(self._session, self._restore_voice, robot_default_voice())
         self._backlog = Backlog()
         self._speakers = UtteranceSpeakerRegistry()
@@ -684,6 +704,13 @@ class DialogNode(Node):
             voices=voices,
             send=self._chat_send,
         )
+        # реестры хода (#6159, core/registry_feeds.py): точки карты и имена знакомых - ход сверяет поездки и поиск
+        self._waypoints = WaypointRegistry()
+        self.create_subscription(String, registry_feeds.WAYPOINTS_TOPIC, registry_feeds.feeder(self._waypoints),
+                                 registry_feeds.latched_qos())
+        self._people = PeopleRegistry()
+        self.create_subscription(String, registry_feeds.PEOPLE_TOPIC, registry_feeds.feeder(self._people),
+                                 registry_feeds.latched_qos())
         self._ports = V2Ports(
             self,
             llm,
@@ -694,6 +721,8 @@ class DialogNode(Node):
             epoch=lambda: self._session.snapshot.epoch,
             performer=functools.partial(plan_host.performer, self),
             on_ask=llm_metrics(llm),
+            waypoints=self._waypoints.names,
+            people=self._people.names,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(
@@ -808,8 +837,11 @@ class DialogNode(Node):
         ``ref`` — ссылка на сообщение человека (``Utterance.utterance_id`` реплики из чата, #4243)."""
         decision = self._chats.decide(chat_id, text, now)
         if isinstance(decision, Addressed):
-            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref))
-            self.last_chat_turn = self._chat_turns.add(chat_id, ref, asyncio.run_coroutine_threadsafe(turn, self._loop))
+            end = chat_turn_end(self, chat_id, ref)
+            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref, end))
+            future = asyncio.run_coroutine_threadsafe(turn, self._loop)
+            future.add_done_callback(end.on_done)  # отмена до первого шага: тело хода и его finally не исполняются
+            self.last_chat_turn = self._chat_turns.add(chat_id, ref, future)
 
     async def _turn(
         self, decision: Addressed, greeting: Optional[SceneFrame] = None, greeting_epoch: Optional[int] = None
@@ -976,11 +1008,13 @@ class DialogNode(Node):
     # -- выход и служебное ---------------------------------------------------------------------------------------
 
     def _sections(self, snap: Any, text: str) -> Dict[str, Any]:
-        """Разделы снимка хода из владельцев: собеседник, провайдеры, музыка, звучащий голос (``tts_context``, #4370) —
-        данные, не правила; журнал смены — на вопрос о ней (``shift_log.shift_asked``, #4076)."""
+        """Разделы снимка хода из владельцев: собеседник, провайдеры, музыка, звучащий голос (``tts_context``, #4370) и
+        род речи робота по нему (``speech_gender``) — данные, не правила; журнал смены — на вопрос о ней
+        (``shift_log.shift_asked``, #4076)."""
         return {
             **host_sections(snap, self._music, reporter_context(self._reporter), self._turn_memory),
             "tts_context": plan_host.tts_context(self),
+            "speech_gender": plan_host.speech_gender(self),
             **self._shift.section(text),
         }
 
@@ -1108,7 +1142,7 @@ def main(args: Optional[List[str]] = None) -> None:
     finally:
         node.shutdown()
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

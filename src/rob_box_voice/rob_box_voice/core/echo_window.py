@@ -66,6 +66,21 @@
 во время речи робота, слова перед вейком сверяются с репликами журнала (:func:`echo_before_wake`): идут в реплике
 подряд — это речь робота, в диалог фраза уходит с вейка. Слова человека перед вейком («Подожди, робот, …») и команда
 Tier-1 («Тише, робот, пожалуйста») остаются: первые не совпадут с речью робота, вторую узнаёт грамматика диалога.
+
+Эхо начала реплики (#6418, живой робот 19.12): робот сказал «Сочиняю песню — будет через пару минут…», и через
+0,6 с ReSpeaker отдал фразу, которую STT распознал как «сочиняю песню», — она легла в бэклог репликой человека, а
+биометрия отнесла её к профилю без имени. Двух слов для сверки :func:`echo_of` мало (:data:`ECHO_MIN_WORDS`), но это
+первые слова реплики, поверх которой звучал голос: такую фразу снимает :func:`opening_of`.
+
+Голос после хвоста эха (#6111, живой робот 17.12): «ну поменяй себе вайб гипножабы робот» и ответ «без тебя плохо
+спалось» на «…Как спалось?» начались через 1,5 и 2,1 с после конца речи робота, ReSpeaker отметил их короткими
+всплесками VAD внутри эхо-окна — и фраза молча ушла как эхо. Признак времени (:data:`ECHO_TAIL_S`) верен и без окна
+ответа: эхо не начинается позже конца звучания речи робота и задержки тракта. Поэтому фраза, чей голос звучал только в
+эхо-окне, но начался не раньше хвоста эха (:func:`_after_tail`), — человек: идёт как фраза рядом с речью (:data:`PASS`),
+её слова сверяются с журналом речи (:func:`echo_of`). Замер по Loki (10–17.12): из 15 фраз, выброшенных эхо-окном,
+11 начались позже хвоста — ответы и вейк владельца, разговор рядом, чужое устройство, пустые; эхо словами среди них одно
+(«ха ха ха ха» — дубль фразы оператора, 4 из 4 слов) — его и снимет сверка слов. Начатая раньше хвоста — как было
+(:data:`STOP_ONLY`).
 """
 
 from __future__ import annotations
@@ -87,7 +102,9 @@ SPEECH, GRACE, FREE = "speech", "grace", "free"
 
 #: Вердикты :meth:`EchoWindow.admit`.
 PASS = "pass"
-STOP_ONLY = "stop_only"  # голос звучал только в эхо-окне после речи робота
+#: Голос звучал только в эхо-окне после речи робота и начался в хвосте эха (:data:`ECHO_TAIL_S`) или неизвестно когда:
+#: проходит только ясный стоп с вейком. Начатый позже хвоста — человек (#6111, :func:`_after_tail`).
+STOP_ONLY = "stop_only"
 #: Окно ответа открыто (#4509), голос фразы звучал рядом с речью робота и начался не позже хвоста эха
 #: (:data:`ECHO_TAIL_S`) — кандидат в эхо: решают голос (узнан человек по имени — не эхо) и слова (строгая сверка).
 REPLY = "reply_window"
@@ -121,6 +138,12 @@ CHUNK_GAP_S = 1.0
 ECHO_MIN_WORDS = 3
 #: Доля слов фразы, совпавших с репликой робота: запас на ошибки STT в эхе (7 из 9 слов — эхо).
 ECHO_WORD_SHARE = 0.6
+#: Эхо начала реплики (#6418): в начале реплики аппаратное подавление эха ещё не сошлось, и её первые слова ReSpeaker
+#: отдаёт короткой фразой. Фраза ровно из стольких слов, чей голос звучал поверх речи робота, — эхо, если это первые
+#: слова реплики. Замер по Loki (15–19.12.2026: 821 реплика робота, 2373 принятые фразы): из 7 принятых фраз в одно-два
+#: слова, чьи слова идут в реплике подряд, 6 — её начало (пять двухсловных и «добрый»), седьмая — ответ человека «да»
+#: из середины реплики. Одно слово не трогаем: совпасть с первым словом реплики человек может запросто.
+ECHO_OPENING_WORDS = 2
 #: Склейка (#4509): эхо бывает хвостом одной реплики робота и началом следующей, поэтому фраза сверяется ещё и со
 #: склейкой подряд идущих реплик, звучавших рядом с ней (окно по времени даёт журнал), — не больше стольких.
 ECHO_JOIN_LINES = 3
@@ -238,6 +261,21 @@ def echo_of(
                 f"🔁 [echo] фраза совпадает с речью робота speech_id={said.speech_id} — не беру "
                 f"(слов {same}/{total}: {text!r})",
                 said.speech_id,
+            )
+    return None
+
+
+def opening_of(text: str, over: Sequence[Spoken]) -> Optional[Echo]:
+    """Эхо начала реплики (#6418): фраза из :data:`ECHO_OPENING_WORDS` слов — первые слова реплики робота, поверх
+    которой звучал её голос (``over``). ``None`` — не оно: фраза идёт как раньше."""
+    said = tuple(name_tokens(text))
+    if len(said) != ECHO_OPENING_WORDS:
+        return None
+    for line in over:
+        if tuple(name_tokens(line.text)[: len(said)]) == said:
+            return Echo(
+                f"🔁 [echo] фраза — первые слова речи робота speech_id={line.speech_id} — не беру ({text!r})",
+                line.speech_id,
             )
     return None
 
@@ -425,7 +463,9 @@ class Admission:
           раньше (бэклог, перебивание);
         * окно ответа (#4509): фраза, начатая после хвоста эха (:data:`REPLY_AFTER`), — человек; кандидат в эхо
           (:data:`REPLY`), чей голос биометрия узнала по имени (``human_voice``), — человек; иначе слова сверяются
-          строго.
+          строго;
+        * два слова поверх речи робота, с которых начинается его реплика (:func:`opening_of`, #6418), — эхо, если
+          биометрия не узнала в голосе человека по имени.
 
         Промежуточным результатам STT хватает :meth:`keeps`: по partial с вейком диалог рвёт речь, только если это
         ясный стоп, а он проходит и здесь.
@@ -437,7 +477,10 @@ class Admission:
             return None
         if self.verdict == REPLY and human_voice:
             return None
-        return echo_of(text, self.spoken, wake_words, strict=self.verdict == REPLY)
+        found = echo_of(text, self.spoken, wake_words, strict=self.verdict == REPLY)
+        if found is None and not human_voice:
+            return opening_of(text, self.over)
+        return found
 
     def for_dialog(
         self,
@@ -602,9 +645,13 @@ def decide(
 
     ``reply_open`` — открыто окно ответа (#4509): фраза, звучавшая рядом с речью робота (во время неё или в эхо-окне),
     не молчит, а решается признаками звука (:func:`_reply`). ``began_s`` — через сколько секунд после конца речи робота
-    начался голос фразы (``-inf`` — во время речи, ``None`` — неизвестно)."""
+    начался голос фразы (``-inf`` — во время речи, ``None`` — неизвестно). Голос только в эхо-окне, начатый позже
+    хвоста эха (:func:`_after_tail`, #6111), — человек: фраза идёт как фраза рядом с речью, её слова сверит
+    :meth:`Admission.echo`.
+    """
     software = aec_mode == "software"
     places = frozenset(heard)
+    grace_only = bool(places) and places <= {GRACE}
     if software and speaking:
         return Admission(
             DROP_SPEAKING,
@@ -613,7 +660,7 @@ def decide(
         )
     if reply_open and not speaking and heard and FREE not in heard:
         return replace(_reply(heard, duration_s, began_s), heard=places)
-    if heard and set(heard) <= {GRACE}:
+    if grace_only and not _after_tail(places, began_s):
         return Admission(
             STOP_ONLY,
             f"🔇 [issue 989/#4072] Фраза {duration_s:.2f}с звучала только в эхо-окне после речи робота — "
@@ -633,14 +680,29 @@ def decide(
             f"🎤 [hardware AEC] Фраза {duration_s:.2f}с во время TTS — обрабатываем (возможно прерывание)",
             heard=places,
         )
-    return Admission(PASS, heard=places)
+    return Admission(PASS, _after_tail_note(duration_s, began_s) if grace_only else "", heard=places)
+
+
+def _after_tail(heard: AbstractSet[str], began_s: Optional[float]) -> bool:
+    """Голос фразы начался после конца речи робота позже хвоста эха (:data:`ECHO_TAIL_S`): эхо так поздно не
+    начинается — это человек (#4509 в окне ответа, #6111 в эхо-окне). Голос поверх речи робота или начало неизвестно —
+    нет."""
+    return SPEECH not in heard and began_s is not None and began_s >= ECHO_TAIL_S
+
+
+def _after_tail_note(duration_s: float, began_s: Optional[float]) -> str:
+    """Строка лога фразы из эхо-окна, начатой позже хвоста эха (#6111)."""
+    return (
+        f"💬 [issue 989/#6111] Фраза {duration_s:.2f}с звучала в эхо-окне, но началась через {began_s:.2f}с после "
+        f"речи робота — позже хвоста эха {ECHO_TAIL_S}с: человек, слова сверю с речью робота"
+    )
 
 
 def _reply(heard: AbstractSet[str], duration_s: float, began_s: Optional[float]) -> Admission:
     """Окно ответа открыто (#4509), признак первый — время: голос начался позже хвоста эха (:data:`ECHO_TAIL_S`) после
     конца речи робота — человек (:data:`REPLY_AFTER`); начало перекрывает звучание или хвост, или неизвестно, —
     кандидат в эхо (:data:`REPLY`), его решают голос и слова (:meth:`Admission.echo`)."""
-    if SPEECH not in heard and began_s is not None and began_s >= ECHO_TAIL_S:
+    if _after_tail(heard, began_s):
         return Admission(
             REPLY_AFTER,
             f"💬 [issue 989/#4509] Фраза {duration_s:.2f}с началась через {began_s:.2f}с после речи робота — позже "

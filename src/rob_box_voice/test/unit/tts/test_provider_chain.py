@@ -254,7 +254,7 @@ def test_chain_minimax_quota_2056_goes_to_yandex_not_silero() -> None:
     node._silero_tts.synthesize_np.assert_not_called()
     node._publish_audio.assert_called_once()
     # Honest log: the switch to Yandex is visible in docker logs.
-    warn_msgs = " ".join(str(c) for c in node.logger.warn.call_args_list)
+    warn_msgs = " ".join(str(c) for c in node.logger.warning.call_args_list)
     assert "переключаюсь на Yandex" in warn_msgs
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import shlex
@@ -113,6 +114,17 @@ FORBIDDEN_INTERNAL = [
     (re.compile(rf"\b(?:{COMMIT_TYPES})(?:\([\w./-]+\))!?:|\b(?:{COMMIT_TYPES})\([\w./-]+\)"), "тип коммита"),
     (re.compile(r"\b(?:docs|src|scripts|config|docker)/[\w./-]+"), "путь в репозитории"),
     (re.compile(r"\b[\w./-]*\w+\.(?:py|yaml|yml|ini|json|toml|cfg|sh|cpp|hpp|launch|xml)\b"), "файл репозитория"),
+    # Разбор 19.12 (#6308): пост вышел с «Ядро обновлено с версии 0.7.45 до 0.7.46» — пин версии, кухня.
+    # Даты (19.12.2026), обычные числа (1.5 м) и «пины GPIO» сюда не попадают: ловим только явную версию.
+    (re.compile(r"\bv\d+\.\d+(?:\.\d+)?\b|\b0\.\d+\.\d+\b"), "версия пакета"),
+    (
+        re.compile(r"\b(?:верси\w*|ядр\w*|пин\w*|релиз\w*)\s+(?:(?:с|до|на)\s+)?v?\d+\.\d+(?:\.\d+)?", re.IGNORECASE),
+        "версия пакета",
+    ),
+    (re.compile(r"\bпин\w*\s+(?:ядра|версии)\b", re.IGNORECASE), "пин версии"),
+    # Разбор 19.12: писатель дайджеста выдал «лиidar» — слово из двух алфавитов прошло все проверки (feed-studio#13).
+    # Ловится и латинская буква-двойник в русском слове («Pобот»); дефис делит слово: «Quest-шлем» — норма.
+    (re.compile(r"\b(?=\w*[А-Яа-яЁё])(?=\w*[A-Za-z])\w+"), "слово из двух алфавитов"),
 ]
 # Что не попадает в текст поста: приватность и внутренняя кухня. Студия и публикатор проверяют одно и то же.
 POST_FORBIDDEN = FORBIDDEN + FORBIDDEN_INTERNAL
@@ -140,6 +152,7 @@ class Post:
     pending: list = field(
         default_factory=list
     )  # чего ещё не хватает (media_pending, extra_pending): блокирует публикацию
+    feed_studio: str = ""  # необязательная привязка ролика; для публикации не используется
 
     @property
     def name(self) -> str:
@@ -180,6 +193,7 @@ def parse_post(path: Path) -> Post:
         extra_media=meta.get("extra_media", ""),
         extra_message_ids=[int(x) for x in meta.get("extra_message_ids", "").replace(",", " ").split()],
         pending=[meta[k] for k in ("media_pending", "extra_pending") if meta.get(k)],
+        feed_studio=meta.get("feed_studio", ""),
     )
 
 
@@ -390,6 +404,68 @@ def extract_tags(body: str) -> list:
     return found
 
 
+COVER_SUFFIX = ".cover.jpg"
+
+
+def video_cover(video: Path) -> Optional[Path]:
+    """Обложка видео рядом с ним (`story.mp4` -> `story.cover.jpg`, её пишет движок feed-studio).
+
+    Первый кадр моушн-ролика пустой — элементы влетают, а превью видео в ленте Telegram строится
+    по обложке (Bot API 8.3: `cover` у sendVideo и InputMediaVideo). Нет файла или он больше лимита
+    фото — видео уходит без обложки, как раньше.
+    """
+    cover = Path(video).with_name(Path(video).stem + COVER_SUFFIX)
+    if cover.is_file() and cover.stat().st_size <= PHOTO_MAX_BYTES:
+        return cover
+    return None
+
+
+def video_meta(video: Path) -> dict:
+    """Размер кадра и длительность ролика для Bot API: `width`, `height`, `duration`, `supports_streaming`.
+
+    Telegram определяет их сам только у небольших файлов. Ролик на 13 МБ без этих полей пришёл как
+    320×320 с длительностью 0 (#6368): в чате квадрат вместо вертикали и «0:00». Запись с телефона,
+    повёрнутая меткой rotate, отдаёт размеры так, как её увидит зритель.
+    Нет ffprobe или файл не читается — пустой словарь: видео уходит без этих полей, как раньше.
+    """
+    # целиком поток и контейнер: поворот у разных версий ffprobe лежит то в tags.rotate, то в side_data_list,
+    # а отдельной секции для него в -show_entries у ffprobe 4.4 (хост студии) нет
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_format", "-of", "json", str(video)]
+    try:
+        data = json.loads(subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=True).stdout)
+        stream = data["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+        duration = float(data["format"]["duration"])
+        turns = [(stream.get("tags") or {}).get("rotate")]
+        turns += [item.get("rotation") for item in stream.get("side_data_list") or []]
+        rotation = next((int(float(turn)) for turn in turns if turn not in (None, "")), 0)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return {}
+    if width <= 0 or height <= 0 or not math.isfinite(duration) or duration <= 0:
+        return {}
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    return {"width": width, "height": height, "duration": max(1, round(duration)), "supports_streaming": True}
+
+
+def video_receipt(shown: Optional[dict], expected: dict) -> str:
+    """Как Telegram принял ролик, одной строкой для журнала; пусто — сравнивать нечего.
+
+    `shown` — объект `video` из ответа Telegram, `expected` — `video_meta` файла. #6368: ролик без размеров пришёл
+    как 320×320 и «0:00», а узнали об этом только глазами. Теперь расхождение видно в журнале крона и сторожа.
+    """
+    if not isinstance(shown, dict) or not expected:
+        return ""
+    got = (int(shown.get("width") or 0), int(shown.get("height") or 0), int(shown.get("duration") or 0))
+    want = (expected["width"], expected["height"], expected["duration"])
+    if got[:2] == want[:2] and abs(got[2] - want[2]) <= 1:
+        return f"Telegram принял ролик: {got[0]}×{got[1]}, {got[2]} с"
+    return (
+        f"ВНИМАНИЕ: Telegram показывает ролик как {got[0]}×{got[1]}, {got[2]} с, "
+        f"а файл — {want[0]}×{want[1]}, {want[2]} с (#6368)"
+    )
+
+
 def resolve_media(repo_root: Path, media: str) -> Path:
     """Найти файл материала: сначала в клоне, потом в worktree на develop.
 
@@ -419,6 +495,11 @@ def build_request(post: Post, repo_root: Path, chat_id: int = CHANNEL_ID) -> tup
     ext = media.suffix.lower()
     if ext in VIDEO_EXT:
         params["supports_streaming"] = True
+        params.update(video_meta(media))
+        cover = video_cover(media)
+        if cover is not None:
+            params["cover"] = "attach://cover"
+            return "sendVideo", params, {"video": media, "cover": cover}
         return "sendVideo", params, media
     if ext in ANIMATION_EXT:
         return "sendAnimation", params, media
@@ -472,6 +553,7 @@ def build_album_request(
         item = {"type": "video" if is_video else "photo", "media": f"attach://f{i}"}
         if is_video:
             item["supports_streaming"] = True
+            item.update(video_meta(path))
         if i == 0:
             item["caption"] = post.body
             item["parse_mode"] = "HTML"
@@ -567,10 +649,14 @@ class DirectTransport:
             "message_id": ids[0] if ids else None,
             "message_ids": ids,
             "description": payload.get("description", ""),
+            # как Telegram принял ролик: размеры и длительность для сверки с файлом (video_receipt, #6368)
+            "video": result.get("video") if isinstance(result, dict) else None,
         }
 
     def __call__(self, method: str, params: dict, media: object = None) -> dict:
-        if isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
+        if isinstance(media, dict):  # видео с обложкой: {"video": …, "cover": …}, cover — attach://cover в params
+            files = [{"field": name, "path": str(item)} for name, item in media.items()]
+        elif isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
             files = [{"field": f"f{i}", "path": str(item)} for i, item in enumerate(media)]
         elif media is not None:
             files = [{"field": FILE_FIELD.get(method, "document"), "path": str(media)}]
@@ -592,7 +678,14 @@ class RobotTransport:
         scp = ["scp", "-q", "-o", "BatchMode=yes"]
         request = {"method": method, "params": params, "file": None}
         subprocess.run(scp + [str(self.executor), f"{self.robot}:/tmp/channel_exec.py"], check=True, timeout=60)
-        if isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
+        if isinstance(media, dict):  # видео с обложкой: поля совпадают с attach:// в params
+            request["files"] = []
+            for name, item in media.items():
+                tmp = f"/tmp/channel_media_{name}{_as_path(item).suffix.lower()}"
+                subprocess.run(scp + [str(item), f"{self.robot}:{tmp}"], check=True, timeout=180)
+                remote.append(f"docker cp {shlex.quote(tmp)} telegram-bot:{shlex.quote(tmp)}")
+                request["files"].append({"field": name, "path": tmp})
+        elif isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
             request["files"] = []
             for i, item in enumerate(media):
                 tmp = f"/tmp/channel_media_{i}{_as_path(item).suffix.lower()}"
@@ -656,7 +749,13 @@ def set_front_matter(path: Path, **updates) -> None:
 def describe(method: str, params: dict, media) -> str:
     """Что будет отправлено — для --dry-run (без токена, он сюда не попадает)."""
     out = [f"  метод:  {method}", f"  чат:    {params.get('chat_id')}"]
-    for item in media if isinstance(media, list) else ([media] if media is not None else []):
+    if isinstance(media, dict):
+        files = list(media.values())
+    elif isinstance(media, list):
+        files = media
+    else:
+        files = [media] if media is not None else []
+    for item in files:
         out.append(f"  файл:   {item} (" + (f"{item.stat().st_size} байт)" if item.exists() else "НЕТ ФАЙЛА)"))
     items = params.get("media")
     if items:

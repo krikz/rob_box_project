@@ -53,7 +53,6 @@ def _ensure_rclpy_mock(monkeypatch):
             return MagicMock(
                 info=_node_no_op,
                 warning=_node_no_op,
-                warn=_node_no_op,
                 error=_node_no_op,
                 debug=_node_no_op,
             )
@@ -179,7 +178,6 @@ def _make_node(**overrides):
     node.get_logger = lambda: MagicMock(
         info=lambda *a, **kw: None,
         warning=lambda *a, **kw: None,
-        warn=lambda *a, **kw: None,
         error=lambda *a, **kw: None,
         debug=lambda *a, **kw: None,
     )
@@ -459,6 +457,30 @@ class TestWakeOnlyThenCommand:
         node._route_wake_result("покажи логи")
         node.avatar_stt_result_pub.publish.assert_not_called()
 
+    def test_long_task_started_inside_the_window_goes_to_tars(self, monkeypatch):
+        """#6116, стенд 17.12 10:49Z: «чарс» — и задание на 8,78 с, начатое через 0,6 с; распознано, когда окно 8 с
+        уже истекло. Окно сверяется с началом голоса (приход сегмента минус его длина), задание уходит ТАРС."""
+        t = [100.116]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс", 0.5)
+        node._phrase_started_at = 109.504  # сегмент задания пришёл через 9,4 с
+        t[0] = 112.270  # и распознан ещё через 2,77 с
+        node._route_wake_result("выдай задание личности посетить аудиторию сто один", 8.78)
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "выдай задание личности посетить аудиторию сто один"
+
+    def test_phrase_whose_voice_started_after_the_window_is_not_sent(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс", 0.5)
+        node._phrase_started_at = 110.0
+        t[0] = 111.0
+        node._route_wake_result("разговор рядом", 1.5)  # голос с 108,5 — окно кончилось в 108,0
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
 
 class TestWakeRejectionLogging:
     """issue #2135: лог отклонённого wake-сегмента называет НАСТОЯЩУЮ причину.
@@ -478,7 +500,6 @@ class TestWakeRejectionLogging:
         logger = SimpleNamespace(
             info=lambda m, *a, **kw: infos.append(str(m)),
             warning=lambda m, *a, **kw: warnings.append(str(m)),
-            warn=lambda m, *a, **kw: warnings.append(str(m)),
             error=lambda *a, **kw: None,
             debug=lambda *a, **kw: None,
         )

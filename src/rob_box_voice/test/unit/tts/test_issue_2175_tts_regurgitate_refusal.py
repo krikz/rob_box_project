@@ -135,9 +135,6 @@ class _CapturingLogger:
     def info(self, msg):
         self.info_msgs.append(msg)
 
-    def warn(self, msg):
-        self.warn_msgs.append(msg)
-
     def warning(self, msg):
         self.warn_msgs.append(msg)
 

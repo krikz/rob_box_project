@@ -98,12 +98,18 @@ def song_request(args: Tuple[Any, ...], genre: str) -> SongRequest:
     он сам длиннее порога (ход 17:23: жалоба в ``heard_text`` не вытесняет поданные слова).
     ``heard_text`` целиком — только когда он сам длиннее порога и ``text`` пуст. Дословные слова
     идут и темой, и текстом: тема нужна ``check_song`` (название), текст — чтобы LLM его не
-    переписывала. Слова для отказа инструментала — :func:`supplied_lyrics`, не это поле."""
+    переписывала. Слова для отказа инструментала — :func:`supplied_lyrics`, не это поле.
+
+    Хвост после фразы, которого мало для песни («с этими словами: зима и снег»), — не готовый текст,
+    а ``SongRequest.words``: песню пишет LLM, но с этими словами (слово владельца 19.12 16:40Z; раньше
+    такой заказ кончался отказом «строк мало»). На живом пути пения так же решает ядро
+    (``rob_box_dialog.given_words``: короче песни — сегменты пишет модель)."""
     text, heard = str(args[1] or ""), str(args[5] or "")
     given = _given_after_phrase(heard)
-    lyrics = given or next((part for part in (text, heard) if is_given_lyrics(part)), "")
+    sung = given if _supplied_part(given) else ""
+    lyrics = sung or next((part for part in (text, heard) if is_given_lyrics(part)), "")
     theme = given or text or heard
-    return SongRequest(theme, genre, str(args[2] or ""), lyrics)
+    return SongRequest(theme, genre, str(args[2] or ""), lyrics, "" if sung else given)
 
 
 def voice_refusal(provider: str, voice: str, lyrics: str) -> str:

@@ -140,12 +140,18 @@ fi
 mkdir -p "$WORK/bin" "$WORK/state"
 cat > "$WORK/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
-# Фейковый ssh: пропускает -o опции, пишет host|cmd в лог и выполняет cmd локально.
+# Фейковый ssh: пропускает -o опции, пишет host|cmd в лог и выполняет cmd локально. Первое ConnectTimeout вызова
+# (у ssh побеждает первое значение опции) — в журнал $FAKE_SSH_LOG.timeouts строкой host|ConnectTimeout=N.
+first_timeout=""
 while [ "$#" -gt 0 ]; do
-    case "$1" in -o) shift 2 ;; *) break ;; esac
+    case "$1" in
+        -o) case "$2" in ConnectTimeout=*) [ -n "$first_timeout" ] || first_timeout="$2" ;; esac; shift 2 ;;
+        *) break ;;
+    esac
 done
 host="$1"; shift
 echo "$host|$*" >> "$FAKE_SSH_LOG"
+echo "$host|$first_timeout" >> "$FAKE_SSH_LOG.timeouts"
 [ -n "${FAKE_SSH_DOWN:-}" ] && [ "$host" = "$FAKE_SSH_DOWN" ] && exit 255
 # hil.sh on читает копию Compose до подъёма Gazebo (гейт Depot, #4694).
 case "$*" in
@@ -426,7 +432,7 @@ reset_state() {
     rm -rf "$WORK/state" "$WORK/remote" "$WORK/tmp" "$WORK/sndstate"
     mkdir -p "$WORK/state" "$WORK/tmp"
     printf '%s\n' "$PROD_MAPS" > "$WORK/state/prod_maps"
-    : > "$WORK/ssh.log"; : > "$WORK/docker.log"
+    : > "$WORK/ssh.log"; : > "$WORK/ssh.log.timeouts"; : > "$WORK/docker.log"
 }
 
 run_hil() {  # run_hil "<cmd> [аргументы]" [VAR=val ...]
@@ -1752,6 +1758,23 @@ reset_state
 run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_CEILING_SOURCE_IGNORED=1; rc=$?
 check "on с потолочной камерой: у ceiling-camera нет метки стенда — отказ (rc=$rc), проба детектора не звалась, робот возвращён" \
     '[ "$rc" -ne 0 ] && grep -q "HIL_CEILING_SOURCE=.unset., ждали .sim." "$WORK/out.log" && ! grep -q "apriltag/detections" "$WORK/ssh.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log"'
+
+# ── 14. вход на песочницу ждём дольше ─────────────────────────────────────
+# 19.12.2026 09:37Z: перегруженная песочница отдавала баннер sshd дольше минуты, off упал на «нет ssh» и бросил
+# робота в HIL. Каждый вызов к песочнице — с её ConnectTimeout первым (у ssh побеждает первое), к платам — общий.
+reset_state
+run_hil on; rc_on=$?
+run_hil off; rc_off=$?
+N_SBX=$(grep -c '^sbx|' "$WORK/ssh.log.timeouts")
+N_SBX_WAIT=$(grep -c '^sbx|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
+N_PI=$(grep -c -E '^(main|vision|sound)\|' "$WORK/ssh.log.timeouts")
+N_PI_FAST=$(grep -c -E '^(main|vision|sound)\|ConnectTimeout=10$' "$WORK/ssh.log.timeouts")
+check "on/off: песочнице — вход до 90 с в каждом вызове ($N_SBX_WAIT из $N_SBX), платам — 10 с ($N_PI_FAST из $N_PI)" \
+    '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ "$N_SBX" -gt 0 ] && [ "$N_SBX" -eq "$N_SBX_WAIT" ] && [ "$N_PI" -gt 0 ] && [ "$N_PI" -eq "$N_PI_FAST" ]'
+reset_state
+run_hil status HIL_SANDBOX_CONNECT_S=45; rc=$?
+check "status: HIL_SANDBOX_CONNECT_S задаёт ожидание входа на песочницу (rc=$rc)" \
+    'grep -q "^sbx|ConnectTimeout=45$" "$WORK/ssh.log.timeouts" && ! grep -q "^sbx|ConnectTimeout=90$" "$WORK/ssh.log.timeouts"'
 }
 
 case "$TEST_HIL_PART" in

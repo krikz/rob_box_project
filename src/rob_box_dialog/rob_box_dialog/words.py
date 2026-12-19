@@ -14,6 +14,8 @@ from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_dialog import knowledge as _kn
 from rob_box_dialog.knowledge import (
+    APPROACH_PROMISE_AFTER,
+    APPROACH_PROMISE_HEADS,
     ASK_LEAD_SKIP,
     CHAT_REFERENCE_LEADS,
     CHAT_ROBOT_ACT_VERBS,
@@ -132,6 +134,24 @@ def strip_wake_word(text: str, wake_words: Optional[Sequence[str]] = None) -> st
     if not words:
         return (text or "").strip()
     return _pattern(words, _RIGHT + r"[.,!?\s]*").sub("", text or "", count=1).strip()
+
+
+def wake_addresses(text: str, wake_words: Optional[Sequence[str]] = None) -> bool:
+    """Зовёт ли вейк робота (rob_box_project#6124): во фразе короче ``knowledge.WAKE_EDGE_PHRASE_WORDS`` слов - вейк
+    где угодно (:func:`has_wake_word`); в длинной - только вейк, задевающий первые или последние
+    ``knowledge.WAKE_EDGE_WORDS`` слов: «…и робот впервые испытал одиночество…» посреди рассказа - не обращение.
+    Пустая таблица вейков - режим «без вейка»: всё адресовано."""
+    tokens = _TOKEN.findall(text or "")
+    words = _wake_table(wake_words)
+    if not words or len(tokens) < _kn.WAKE_EDGE_PHRASE_WORDS:
+        return has_wake_word(text, wake_words)
+    joined = " ".join(tokens)
+    tail = len(tokens) - _kn.WAKE_EDGE_WORDS
+    for match in _pattern(words, _RIGHT).finditer(joined):
+        first, last = joined.count(" ", 0, match.start()), joined.count(" ", 0, match.end())
+        if first < _kn.WAKE_EDGE_WORDS or last >= tail:
+            return True
+    return False
 
 
 def forward_meter_asked(text: str, wake_words: Sequence[str]) -> bool:
@@ -483,14 +503,27 @@ def going_promised(text: str) -> bool:
     «Поеду в аудиторию двести семь и поздравлю всех.», «Хорошо, съезжу.». Вопрос и предложение со словами
     ``GOING_PROMISE_UNLESS`` («скажи - и поеду», «если хочешь, поеду») не обещают; «поеду кататься», «никуда не
     поеду» - тоже."""
+    return _head_promised(text, GOING_PROMISE_HEADS, GOING_PROMISE_AFTER)
+
+
+def approach_promised(text: str) -> bool:
+    """Обещает ли речь подъехать к человеку (``knowledge.APPROACH_PROMISE_HEADS``, стенд HIL 17.12.2026 21:20Z):
+    «Подойду к человеку и спрошу лично.», «Подъеду поближе.». Вопрос и условие («если хочешь, подойду») не обещают -
+    как у :func:`going_promised`."""
+    return _head_promised(text, APPROACH_PROMISE_HEADS, APPROACH_PROMISE_AFTER)
+
+
+def _head_promised(text: str, heads: Sequence[str], after: Sequence[str]) -> bool:
+    """Глагол из ``heads`` - голова части утвердительного предложения (после ``CLAIM_HEAD_LEADS``), за ним конец части
+    либо слово из ``after``."""
     for sentence in _CLAIM_SENTENCE.findall(text or ""):
         if sentence.rstrip().endswith("?") or set(name_tokens(sentence)) & set(GOING_PROMISE_UNLESS):
             continue
         for part in _CLAIM_PART.split(sentence):
             tokens = name_tokens(part)
             head = next((index for index, token in enumerate(tokens) if token not in CLAIM_HEAD_LEADS), len(tokens))
-            if tokens[head:head + 1] and tokens[head] in GOING_PROMISE_HEADS and (
-                    len(tokens) == head + 1 or tokens[head + 1] in GOING_PROMISE_AFTER):
+            if tokens[head:head + 1] and tokens[head] in heads and (
+                    len(tokens) == head + 1 or tokens[head + 1] in after):
                 return True
     return False
 

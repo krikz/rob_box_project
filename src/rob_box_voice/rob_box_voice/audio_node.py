@@ -5,6 +5,7 @@ AudioNode - захват аудио с ReSpeaker Mic Array v2.0
 """
 
 import rclpy
+from rob_box_mcp_tools.ros_exit import publish_on_exit, shutdown_rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from std_msgs.msg import Bool, Int32, String
@@ -18,7 +19,7 @@ from typing import Optional
 
 from rob_box_dialog_host.music_player_state import MUSIC_STATE_TOPIC, parse_music_state
 from .core.playback_tap import DEFAULT_DIR as PLAYBACK_TAP_DIR, NO_TAP, tap_for
-from .core.speech_split import publish_speech_chunks
+from .core import capture_close, speech_split
 from .utils.audio_utils import find_respeaker_device, list_audio_devices, calculate_rms, calculate_db
 from .utils.respeaker_interface import ReSpeakerInterface
 from .utils.stderr_silence import ignore_stderr
@@ -151,6 +152,9 @@ class AudioNode(Node):
         # Publishers
         self.audio_pub = self.create_publisher(AudioData, '/audio/audio', audio_qos)
         self.speech_audio_pub = self.create_publisher(AudioData, '/audio/speech_audio', audio_qos)
+        # Метки кусков одной речи (#6125): stt_node отдаёт длинную речь в диалог одной репликой
+        marks_pub = self.create_publisher(String, speech_split.CHUNK_MARK_TOPIC, 50)
+        speech_split.attach(self, marks_pub, AudioData, String)
         self.vad_pub = self.create_publisher(Bool, '/audio/vad', 10)
         self.direction_pub = self.create_publisher(Int32, '/audio/direction', 10)
         self.state_pub = self.create_publisher(String, '/audio/state', 10)
@@ -320,7 +324,7 @@ class AudioNode(Node):
             # self.respeaker.set_vad_threshold(self.vad_threshold)
             self.get_logger().info(f'  VAD threshold: {self.vad_threshold} dB (по умолчанию)')
         else:
-            self.get_logger().warn('⚠ ReSpeaker USB не найден для VAD/DoA')
+            self.get_logger().warning('⚠ ReSpeaker USB не найден для VAD/DoA')
 
         # Захват аудио запускаем ВСЕГДА и отдельно от DSP: раньше открытие
         # потока лежало внутри _apply_dsp и пропадало при dsp_apply_on_start=
@@ -358,12 +362,12 @@ class AudioNode(Node):
                     f'применён. Дефолт firmware = 3 (180Hz), режет «Р».'
                 )
             else:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     '  HPFONOFF: write_parameter вернул False '
                     '(устройство занято?). Используется дефолт firmware.'
                 )
         except Exception as e:  # noqa: BLE001 — фича не критична
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'  HPFONOFF: ошибка записи ({e!r}). Используется дефолт firmware.'
             )
 
@@ -383,7 +387,11 @@ class AudioNode(Node):
             return
 
         # Перечисление устройств PortAudio делает в момент инициализации,
-        # поэтому на каждую попытку нужен свежий инстанс.
+        # поэтому на каждую попытку нужен свежий инстанс. Это работает,
+        # только пока PyAudio - единственный пользователь PortAudio в
+        # процессе: инициализации считаются, и список пересобирается, когда
+        # счётчик дошёл до нуля. sounddevice в этом процессе (он держит
+        # PortAudio с импорта до выхода) замораживал список навсегда (#6402).
         if self.pyaudio_instance is not None:
             try:
                 self.pyaudio_instance.terminate()
@@ -582,15 +590,10 @@ class AudioNode(Node):
         """
         self._audio_stall_reopen_count += 1
         self.is_running = False
-        try:
-            if self.stream is not None:
-                self.stream.stop_stream()
-                self.stream.close()
-        except Exception as exc:  # noqa: BLE001 — переоткрытие не должно падать
-            self.get_logger().warning(
-                f'⚠️ [issue 2701] Не удалось корректно закрыть зависший '
-                f'поток: {exc!r}'
-            )
+        # Мёртвое устройство из stop_stream() может не вернуть управление:
+        # закрываем с ограничением по времени, иначе узел выходит и его
+        # поднимает launch (#6412).
+        capture_close.close_or_exit(self.stream, self.get_logger())
         self.stream = None
         # Индекс мог устареть (ReSpeaker отвалился и переехал на другой
         # индекс при повторном перечислении PortAudio, ту же логику
@@ -695,7 +698,7 @@ class AudioNode(Node):
             # USB/pipe ошибка - как раньше пропускаем цикл, но с
             # warn-троттлингом вместо полной тишины.
             if self._vad_doa_warn_throttle_ready():
-                self.get_logger().warn(f'DoA USB/pipe ошибка: {e}')
+                self.get_logger().warning(f'DoA USB/pipe ошибка: {e}')
 
     def audio_callback(self, in_data, frame_count, time_info, status):
         """Callback для PyAudio stream."""
@@ -762,11 +765,8 @@ class AudioNode(Node):
 
             # Буферизация для speech_audio
             if self.is_speeching:
-                # Во время речи - добавляем в speech buffer
-                if len(self.speech_audio_buffer) == 0:
-                    # Первый чанк - добавляем prefetch
-                    self.speech_audio_buffer = self.speech_prefetch_buffer
-                self.speech_audio_buffer += audio_bytes
+                # Во время речи - добавляем в speech buffer (первый чанк - с prefetch), под замком резки кусков (#6125)
+                speech_split.append_speech(self, audio_bytes)
             else:
                 # Вне речи - обновляем prefetch buffer
                 self.speech_prefetch_buffer += audio_bytes
@@ -1012,6 +1012,8 @@ class AudioNode(Node):
             if vad_eff:
                 # Речь обнаружена - обновляем время остановки
                 self.speech_stopped_time = now
+                # Длинная речь - кусок в STT по ходу, не после паузы (#6125)
+                speech_split.emit_running_chunk(self)
 
             # Проверяем время с момента окончания речи
             time_since_stop = (now - self.speech_stopped_time).nanoseconds / 1e9
@@ -1043,9 +1045,8 @@ class AudioNode(Node):
                         self.get_logger().info(f'{pre_roll_msg})')
                 self.is_speeching = True
             elif self.is_speeching:
-                # Речь закончилась - публикуем накопленный буфер
-                buf = self.speech_audio_buffer
-                self.speech_audio_buffer = b""
+                # Речь закончилась - публикуем накопленный буфер (под замком резки; метка конца речи, #6125)
+                buf = speech_split.take_speech_buffer(self)
                 self.is_speeching = False
 
                 # Вычисляем длительность
@@ -1064,16 +1065,15 @@ class AudioNode(Node):
                     )
                     # Публикуем speech_audio; речь длиннее speech_max_duration
                     # режется на куски, а не выбрасывается (issue #3762).
-                    publish_speech_chunks(
-                        buf, self.speech_audio_pub, AudioData, self.get_logger(),
-                        self.sample_rate, self.speech_max_duration, self.speech_min_duration)
+                    # Хвост речи, от которой куски ушли по ходу, - последним куском с меткой (#6125).
+                    speech_split.publish_phrase_end(self, buf)
                     # Issue #2701: первая успешная фраза сбрасывает счётчик
                     # empty-speech детектора — захват точно живой. Вынесено
                     # в отдельный метод (ADR-0021 R1 CC-budget guard, см.
                     # _note_speech_accepted).
                     self._note_speech_accepted()
                 else:
-                    self.get_logger().warn(f'❌ Речь отклонена: {duration:.2f}с (min={self.speech_min_duration}, max={self.speech_max_duration})')
+                    self.get_logger().warning(f'❌ Речь отклонена: {duration:.2f}с (min={self.speech_min_duration}, max={self.speech_max_duration})')
                     # Issue #2701 п.2: детектор «VAD видит речь по HID, буфер
                     # захвата пуст» K раз подряд — вынесен в отдельный метод
                     # (ADR-0021 R1 CC-budget guard: два новых `if` внутри
@@ -1102,7 +1102,7 @@ class AudioNode(Node):
                 # Известная шумная ошибка USB-стека — пропускаем без лога.
                 return
             if self._vad_doa_warn_throttle_ready():
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f'VAD/DoA ошибка: {e}', exc_info=True,
                 )
 
@@ -1154,7 +1154,8 @@ class AudioNode(Node):
                 f'⚠️ Не удалось отключить ReSpeaker: {exc!r}'
             )
 
-        self.publish_state('stopped')
+        # обработчик SIGINT мог закрыть контекст раньше: публиковать некуда, узел не падает (ros_exit)
+        publish_on_exit(lambda: self.publish_state('stopped'))
         self.get_logger().info('✓ AudioNode остановлен')
 
 
@@ -1169,7 +1170,7 @@ def main(args=None):
     finally:
         node.shutdown()
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == '__main__':

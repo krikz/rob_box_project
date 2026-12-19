@@ -8,7 +8,7 @@
 
 import logging
 
-from rob_box_core.tool_catalog import TOOL_CATALOG
+from rob_box_core.tool_catalog import CATALOG_SOURCE, PACKAGE_SOURCE, TOOL_CATALOG
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases, tool_ask
 from rob_box_dialog.command import Command, ToolCall
@@ -21,6 +21,8 @@ TASK = "Проедь кабинеты 101, 102 и 103, в каждом пошу�
 
 
 class _Turn:
+    wake_words = ("тарс",)
+
     def __init__(self, text):
         self.text = text
         self.turn_id = "t1"
@@ -31,9 +33,10 @@ def _model_call(confirm=True):
     return Command(actions=(ToolCall(TOOL, args),))
 
 
-def test_the_tool_is_in_the_catalog_for_the_operator_only():
+def test_the_tool_is_in_the_catalog_for_the_operator_and_the_chat():
+    """ТАРС и агент чата Telegram (чат 17.12.2026: «передай это личности»); сама личность заданий себе не ставит."""
     entry = next(t for t in TOOL_CATALOG if t.name == TOOL)
-    assert entry.operator_visible and not entry.llm_visible and not entry.telegram_visible
+    assert entry.operator_visible and entry.telegram_visible and not entry.llm_visible
     assert kn.TOOL_CLASSES[TOOL] == "action.local"
 
 
@@ -54,6 +57,24 @@ def test_the_models_confirm_is_dropped_unless_the_operator_said_send_now():
     assert direct.actions[0].args["confirm"] is True
     for words in ("без подтверждения кидай личности задание", "не спрашивай, отправляй задание", "отправь сразу"):
         assert unconfirmed_by_model(log, _Turn(words), _model_call()).actions[0].args.get("confirm") is True, words
+
+
+def test_instructions_for_the_personality_do_not_confirm_sending_a_draft():
+    log = logging.getLogger("test")
+    for words in (
+        "исправь черновик пусть распознает лица камеры без вопросов и доложит и то",
+        "пусть личность работает без обсуждения",
+        "не спрашивай людей как их зовут",
+        "подготовь черновик без подтверждения имён",
+        "не отправляй сразу",
+        "в черновике напиши сразу отправь отчёт",
+        "сразу отправься в столовую",
+        "Тарс, не отправляй сразу задание",
+        "Тарс, измени черновик, не спрашивай имена",
+    ):
+        result = unconfirmed_by_model(log, _Turn(words), _model_call())
+        assert "confirm" not in result.actions[0].args, words
+        assert result.actions[0].args["task"] == TASK
 
 
 def test_send_now_words_do_not_confirm_other_tools():
@@ -87,7 +108,10 @@ def test_the_catalog_says_the_personality_speaks_for_itself():
     оператора) говорит: исполняет личность со своим именем и голосом, реплики - от её лица. Имён продукта нет."""
     entry = next(t for t in TOOL_CATALOG if t.name == TOOL)
     task_description = entry.parameters["properties"]["task"]["description"]
-    assert "своим именем и голосом" in entry.description and "своё имя и свою роль ей не вкладывай" in entry.description
+    # #4932: у робота своё описание из JSON, у пакета ядра — встроенное.
+    role = "свою роль" if CATALOG_SOURCE == PACKAGE_SOURCE else "свою роль оператора"
+    assert "своим именем и голосом" in entry.description
+    assert f"своё имя и {role} ей не вкладывай" in entry.description
     assert "без твоего имени" in task_description
     for name in ("ТАРС", "РОББОКС"):
         assert name not in entry.description and name not in task_description

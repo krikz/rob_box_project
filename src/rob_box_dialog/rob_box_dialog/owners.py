@@ -65,11 +65,18 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
         "speaker_id": ("register_speaker",),
         # лица из камеры - FaceStore ноды vision_face (сервис /perception/people)
         "people": ("people_list", "person_photo", "name_person", "find_similar", "merge_people"),
-        # движение базы и точки маршрута - Nav2
+        # движение базы и точки маршрута - Nav2; подъезд к человеку в кадре (rob_box_project#6035), слежение за ним
+        # (rob_box_project#6036) и за предметом (rob_box_project#6074), поиск знакомого по журналу встреч
+        # (rob_box_project#6151) - тоже цели Nav2; разворот к людям рядом (rob_box_project#6270) - поворот Nav2
         "navigation": (
             "navigate_to_waypoint",
             "navigate_to_coordinates",
             "move_direction",
+            "approach_person",
+            "face_group",
+            "find_person",
+            "follow_object",
+            "follow_person",
             "stop_navigation",
             "get_current_pose",
             "list_waypoints",
@@ -88,8 +95,8 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "delete_map",
         ),
         "battery": ("get_robot_status", "get_battery_level"),
-        # восприятие: камера, люди в кадре, интернет
-        "perception": ("get_perception_context",),
+        # восприятие: камера, люди в кадре, интернет; наблюдение серией кадров (rob_box_project#6158) - узел на Vision
+        "perception": ("get_perception_context", "observe"),
         # FAQ мероприятия
         "faq": ("faq_search",),
         # пульт: Prometheus/cAdvisor, логи, граф ROS, VESC

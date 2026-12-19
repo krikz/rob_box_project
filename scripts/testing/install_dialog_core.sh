@@ -18,7 +18,35 @@ if [ -z "$PIN" ]; then
   exit 1
 fi
 
-python3 -m pip install --no-cache-dir "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@${PIN}"
+# Клон ядра с GitHub иногда виснет: 19.12.2026 01:40Z шаг стоял 14 мин до таймаута задания (15 мин), вершина develop
+# покраснела и задержала выкатку (прогон 50426636442, после перезапуска — 5 с). Обычно шаг идёт 5–6 с. Поэтому:
+# у каждой попытки свой срок, git обрывает клон, если данные почти не идут, и попытка повторяется.
+#   DIALOG_CORE_PIP_ATTEMPTS  попыток (по умолчанию 3)
+#   DIALOG_CORE_PIP_TIMEOUT   срок одной попытки, с (по умолчанию 180; код 124 — срок вышел)
+#   DIALOG_CORE_PIP_BACKOFF   пауза перед повтором, с, умножается на номер попытки (по умолчанию 10)
+PIP_ATTEMPTS="${DIALOG_CORE_PIP_ATTEMPTS:-3}"
+PIP_TIMEOUT="${DIALOG_CORE_PIP_TIMEOUT:-180}"
+PIP_BACKOFF="${DIALOG_CORE_PIP_BACKOFF:-10}"
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
+
+attempt=1
+while true; do
+  rc=0
+  timeout --kill-after=10 "$PIP_TIMEOUT" \
+    python3 -m pip install --no-cache-dir --retries 3 --timeout 30 \
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@${PIN}" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    break
+  fi
+  if [ "$attempt" -ge "$PIP_ATTEMPTS" ]; then
+    echo "❌ ядро диалога ${PIN} не встало за ${PIP_ATTEMPTS} попыток (код ${rc}; 124 — срок попытки ${PIP_TIMEOUT} с вышел)" >&2
+    exit "$rc"
+  fi
+  echo "⚠️  попытка ${attempt} из ${PIP_ATTEMPTS}: pip install вернул ${rc} (124 — срок ${PIP_TIMEOUT} с вышел), повтор через $((attempt * PIP_BACKOFF)) с" >&2
+  sleep "$((attempt * PIP_BACKOFF))"
+  attempt=$((attempt + 1))
+done
 ( cd / && python3 - "$ROOT" "$PIN" <<'EOF'
 import sys
 from importlib import metadata

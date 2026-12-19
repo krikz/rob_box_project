@@ -47,7 +47,7 @@ class _Log:
     def info(self, message, *args, **kwargs):
         self.lines.append(str(message))
 
-    warn = warning = error = debug = info
+    warning = error = debug = info
 
 
 class _Response:

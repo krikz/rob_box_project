@@ -157,6 +157,55 @@ def test_happy_path_accepted_feedback_succeeded():
     assert not bridge.has_active_goal()
 
 
+def test_feedback_that_outruns_the_goal_response_is_still_announced_after_accepted():
+    """Обратная связь и ответ Nav2 на цель идут разными каналами: первая может прийти раньше (проба линка 19.12.2026).
+
+    Клиент рисует строку NAV по последнему событию: «active» раньше «accepted» давало «ЕДЕТ → ПРИНЯТО → ЕДЕТ».
+    """
+    bridge, client, events, terminals, clock = _make()
+    assert bridge.send_goal(REQ) is None
+    _, fb_cb, fut = client.sent[0]
+
+    fb_cb(_feedback(4.5, x=0.5, y=0.5))
+    assert _states(events) == ["accepted", "active"], "«принято» уходит первым, обратная связь не теряется"
+    assert events[1]["distance_remaining"] == 4.5
+
+    handle = _Handle(accepted=True)
+    fut.complete(handle)
+    assert _states(events) == ["accepted", "active"], "ответ Nav2 второго «принято» не шлёт"
+
+    clock.t += 0.6
+    fb_cb(_feedback(0.0, x=REQ.x, y=REQ.y))
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events) == ["accepted", "active", "active", "succeeded"]
+    assert terminals == [True]
+
+
+def test_cancel_before_the_goal_response_still_cancels_after_early_feedback():
+    """Ранняя обратная связь не подменяет ответ Nav2: отмена до него уходит, как только появится handle."""
+    bridge, client, events, _, _ = _make()
+    bridge.send_goal(REQ)
+    _, fb_cb, fut = client.sent[0]
+    fb_cb(_feedback(4.5))
+    assert bridge.cancel() is True
+    handle = _Handle(accepted=True)
+    fut.complete(handle)
+    assert handle.cancel_calls == 1
+    assert _states(events) == ["accepted", "active"]
+
+
+def test_early_feedback_of_a_goal_nav2_then_rejects_ends_as_rejected():
+    """Сервер, отвергший цель, обратной связи по ней не шлёт; если всё же прислал — итог за ответом Nav2."""
+    bridge, client, events, terminals, _ = _make()
+    bridge.send_goal(REQ)
+    _, fb_cb, fut = client.sent[0]
+    fb_cb(_feedback(4.5))
+    fut.complete(_Handle(accepted=False))
+    assert _states(events) == ["accepted", "active", "rejected"]
+    assert terminals == [True]
+    assert not bridge.has_active_goal()
+
+
 def test_rejected_by_nav2():
     bridge, client, events, terminals, _ = _make()
     bridge.send_goal(REQ)
@@ -536,3 +585,18 @@ def test_feedback_pose_xy_reads_map_pose_only():
         broken.current_pose.pose.position.x = x
         broken.current_pose.pose.position.y = y
         assert feedback_pose_xy(broken) is None
+
+
+def test_active_goal_key_is_the_accepted_goal_uuid_until_the_end():
+    """«ГОЛОВА» называет цель консоли «с пульта»: ключ — ``goal_id.uuid`` принятой цели, как у ``nav_activity``."""
+    bridge, client, _events, _terminals, _clock = _make()
+    assert bridge.active_goal_key() is None
+    assert bridge.send_goal(REQ) is None
+    assert bridge.active_goal_key() is None  # Nav2 ещё не ответил — идентификатора нет
+    _, _, fut = client.sent[-1]
+    handle = _Handle(accepted=True)
+    handle.goal_id = SimpleNamespace(uuid=list(range(16)))
+    fut.complete(handle)
+    assert bridge.active_goal_key() == bytes(range(16)).hex()
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert bridge.active_goal_key() is None

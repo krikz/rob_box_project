@@ -293,7 +293,7 @@ class TestReadLogsTool:
         assert tool.name == "read_logs"
         assert tool.read_only is True
         names = [p.name for p in tool.parameters]
-        assert names == ["node", "source", "limit"]
+        assert names == ["node", "source", "limit", "minutes", "contains"]
         source_param = next(p for p in tool.parameters if p.name == "source")
         assert source_param.enum == ["rosout", "loki"]
 
@@ -597,7 +597,8 @@ class TestReadLogsForOperator:
         seen = []
 
         def fake_http(url, params=None):
-            seen.append(params["query"])
+            if "query" in params:  # запросы строк; список контейнеров (пустой ответ) запроса не несёт
+                seen.append(params["query"])
             return _loki([])
 
         with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake_http):
@@ -611,6 +612,95 @@ class TestReadLogsForOperator:
 
         monkeypatch.setitem(sys.modules, "rob_box_voice.utils.redact", None)  # import → ImportError
         assert oa._sanitize_text("SSHPASS=hunter2") == oa.LOG_REDACTION_UNAVAILABLE
+
+
+
+# ----------------------------------------------------------------------------
+# read_logs: окно, поиск по словам, ROS-нода и список контейнеров (владелец 16.12.2026, TG 15:07Z «дать доступ к
+# логам тарсу»: утром ТАРС спросил «personality» и получил «0 строк», окно было жёстко 5 минут, поиска не было)
+# ----------------------------------------------------------------------------
+
+
+def _loki_http(by_query=None, containers=None):
+    """Фейк Loki: ``query_range`` - строки по подстроке запроса (иначе пусто), список контейнеров - ``containers``."""
+    seen = []
+
+    def fake_http(url, params=None):
+        if url.endswith("/label/container/values"):
+            return {"status": "success", "data": list(containers)} if containers is not None else None
+        seen.append(params)
+        for needle, lines in (by_query or {}).items():
+            if needle in params["query"]:
+                return _loki(lines)
+        return _loki([])
+
+    return fake_http, seen
+
+
+@pytest.mark.unit
+class TestReadLogsWindowAndSearch:
+    def test_window_defaults_to_five_minutes_and_is_capped_at_an_hour(self, mock_node):
+        from rob_box_mcp_tools.tools import operator_admin as oa
+
+        fake, seen = _loki_http(by_query={"voice": ["x"]})
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            default = ReadLogsTool(mock_node).execute(node="voice-assistant")
+            capped = ReadLogsTool(mock_node).execute(node="voice-assistant", minutes=500)
+            junk = ReadLogsTool(mock_node).execute(node="voice-assistant", minutes="много")
+        spans = [(int(p["end"]) - int(p["start"])) // 1_000_000_000 for p in seen]
+        assert spans == [oa.LOG_WINDOW_MIN_DEFAULT * 60, oa.LOG_WINDOW_MIN_MAX * 60, oa.LOG_WINDOW_MIN_DEFAULT * 60]
+        assert (default.data["minutes"], capped.data["minutes"], junk.data["minutes"]) == (5, 60, 5)
+        assert "за 60 мин" in capped.message
+
+    def test_contains_filters_lines_by_every_word_ignoring_case(self, mock_node):
+        fake, seen = _loki_http(by_query={"voice": ["🔇 [wake] Нет operator-вейка в 'ларс давай'"]})
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="voice-assistant", contains="нет  operator-вейка", minutes=15)
+        assert seen[0]["query"] == '{container=~".*voice-assistant.*"} |~ `(?i)нет` |~ `(?i)operator-вейка`'
+        assert result.success and result.data["contains"] == "нет operator-вейка"
+        assert "со словами «нет operator-вейка»" in result.message
+
+    def test_contains_cannot_inject_logql(self, mock_node):
+        """Слово ищется буквально: метасимволы RE2 экранированы, обратных кавычек (конец сырой строки) нет."""
+        fake, seen = _loki_http()
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            ReadLogsTool(mock_node).execute(node="nav2", contains='a.b x`} |= `y "q"')
+        query = seen[0]["query"]
+        assert query == '{container=~".*nav2.*"} |~ `(?i)a\\.b` |~ `(?i)x\\}` |~ `(?i)\\|=` |~ `(?i)y` |~ `(?i)"q"`'
+        assert query.count("`") == 10  # пять слов - пять пар кавычек, ни одной лишней
+
+    def test_ros_node_name_is_found_in_lines_of_all_containers(self, mock_node):
+        line = "[stt_node-5] [stt_node]: 🔇 [wake] Нет operator-вейка в 'да раз' — не маршрутизирую"
+        fake, seen = _loki_http(by_query={'|= "[stt_node"': [line]}, containers=["nav2", "voice-assistant"])
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="stt_node", contains="вейка")
+        assert [p["query"] for p in seen] == [
+            '{container=~".*stt_node.*"} |~ `(?i)вейка`',
+            '{container=~".+"} |= "[stt_node" |~ `(?i)вейка`',
+        ]
+        assert result.success and result.data["matched"] == "node" and result.data["count"] == 1
+
+    def test_unknown_name_is_a_refusal_with_the_containers_to_retry(self, mock_node):
+        fake, _seen = _loki_http(containers=["voice-assistant", "avatar-supervisor"])
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="personality")
+        assert result.success is False
+        assert result.data["known_containers"] == ["avatar-supervisor", "voice-assistant"]
+        assert "«personality»" in result.error and "voice-assistant" in result.error
+
+    def test_existing_container_without_lines_is_an_empty_answer(self, mock_node):
+        """Контейнер есть, строк в окне нет - «0 строк», а не отказ и не поиск ноды."""
+        fake, seen = _loki_http(containers=["nav2", "voice-assistant"])
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="nav2", contains="zzz")
+        assert result.success and result.data["count"] == 0 and "known_containers" not in result.data
+        assert len(seen) == 1
+
+    def test_container_list_unavailable_keeps_the_empty_answer(self, mock_node):
+        fake, seen = _loki_http(containers=None)
+        with patch("rob_box_mcp_tools.tools.operator_admin._http_get_json", side_effect=fake):
+            result = ReadLogsTool(mock_node).execute(node="stt_node")
+        assert result.success and result.data["count"] == 0 and len(seen) == 1
 
 
 # ----------------------------------------------------------------------------

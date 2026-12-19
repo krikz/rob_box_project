@@ -24,6 +24,8 @@ import sys
 import time
 from pathlib import Path
 
+from rob_box_sim.ros_exit import shutdown_rclpy
+
 
 def _yaw(q) -> float:
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
@@ -127,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     (args.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     print("[maprec] " + json.dumps(meta, ensure_ascii=False), flush=True)
     node.destroy_node()
-    rclpy.shutdown()
+    shutdown_rclpy(rclpy)
     return 0
 
 

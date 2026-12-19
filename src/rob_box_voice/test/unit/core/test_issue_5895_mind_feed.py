@@ -71,6 +71,21 @@ def test_long_text_is_cut():
     assert len(json.loads(sent[0])["text"]) == mind_feed.TEXT_MAX
 
 
+def test_the_person_of_a_meeting_tool_reaches_the_topic_and_no_name_adds_no_field():
+    """Ядро 0.7.153 (``turn.action_data``): у тулов встречи событие ``action`` несёт ``label`` - имя человека, к кому
+    робот едет. Лента его пропускает: мостик видит адресата одиночного поиска (стенд №72, 18.12: «▶ find_person» без
+    имени). Нет имени у события - нет и поля, как раньше."""
+    mind, sent = feed()
+    mind.write("action", turn_id="t5", epoch=1, agent="personality",
+               data={"tool": "find_person", "status": "pending", "reason": None, "cls": "action.motion",
+                     "label": "Пётр Сергеевич"})
+    mind.write("action", turn_id="t5", epoch=1, agent="personality",
+               data={"tool": "navigate_to_waypoint", "status": "pending", "reason": None, "cls": "action.motion"})
+    meeting, trip = (json.loads(message)["data"] for message in sent)
+    assert meeting["label"] == "Пётр Сергеевич"
+    assert "label" not in trip
+
+
 def test_heard_but_not_addressed():
     mind, sent = feed()
     mind.heard("ну что там с отчётом", "no_wake")
@@ -142,3 +157,55 @@ def test_command_tools_and_chain_events_keep_lists_of_short_names():
     assert got[1]["data"] == {"phase": "plan", "task": "route", "steps": ["столовая", "аудитория 101", "холл"]}
     assert got[2]["data"]["n"] == 1 and got[2]["data"]["status"] == "done", "статус шага - как у ядра"
     assert got[3]["data"]["stopped"] is False and got[3]["text"] == "Готово. Доехал: холл."
+
+
+def test_route_goal_and_handover_reach_the_topic_as_an_object():
+    """Цель маршрута (#6270, ядро 0.7.163-0.7.165): ``goal`` в плане, счёте (фаза ``goal``) и итоге, ``handed`` у
+    вереницы, что отдала цель ходу «куда ещё». Раньше белый список ``chain`` их не знал - мостик не видел ни цели, ни
+    счёта; а объект через ``_short`` ушёл бы строкой ``"{'kind': ...}"``."""
+    mind, sent = feed()
+    goal = {"kind": "sell", "target": 3, "item": "газета"}
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality", text="Пошёл продавать газеты.",
+               data={"phase": "plan", "task": "route", "steps": ["столовая", "холл"], "goal": goal})
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality",
+               data={"phase": "goal", "goal": {**goal, "done": 1}})
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality",
+               data={"phase": "step", "n": 2, "tool": "navigate_to_waypoint", "place": "холл", "status": "goal_more"})
+    mind.write("chain", turn_id="t11", epoch=1, agent="personality",
+               data={"phase": "end", "statuses": ["done"], "stopped": False, "timed_out": False, "handed": True,
+                     "goal": {**goal, "done": 1, "item": "г" * 100, "secret": {"deep": [1, 2]}}})
+    plan, count, back, end = (json.loads(message)["data"] for message in sent)
+    assert plan["goal"] == goal
+    assert count == {"phase": "goal", "goal": {**goal, "done": 1}}
+    assert back["status"] == "goal_more"
+    assert end["handed"] is True and end["goal"]["done"] == 1
+    assert end["goal"]["item"] == "г" * mind_feed.ITEM_MAX, "строка поля объекта - короткая"
+    assert end["goal"]["secret"] == str({"deep": [1, 2]})[:mind_feed.ITEM_MAX], "вложенное - строкой, не деревом"
+
+
+def test_the_guest_count_of_the_turn_to_people_reaches_the_topic():
+    """Ядро 0.7.183 (#6270 шаг 3, экскурсия): у итога ``face_group`` - ``group`` {seen, expected}: мостик пишет
+    «поворот к людям - 1 из 2». Объект уходит объектом коротких полей, а не строкой."""
+    mind, sent = feed()
+    mind.write("action", turn_id="t12", epoch=1, agent="personality",
+               data={"tool": "face_group", "status": "done", "cls": "action.motion",
+                     "group": {"seen": 1, "expected": 2}})
+    mind.write("action", turn_id="t12", epoch=1, agent="personality",
+               data={"tool": "face_group", "status": "done", "cls": "action.motion",
+                     "group": {"seen": 2, "expected": None}})
+    counted, alone = (json.loads(message)["data"] for message in sent)
+    assert counted["group"] == {"seen": 1, "expected": 2} and counted["status"] == "ok"
+    assert alone["group"] == {"seen": 2, "expected": None}
+
+
+def test_the_kind_of_a_performance_reaches_the_topic_and_a_plain_command_adds_no_field():
+    """Ядро 0.7.187: у ``command`` - ``perform`` (``song | rap | tale | poem``), вид выступления команды. Без него
+    мостик писал «ДЕЛАЕТ: без действий», пока робот пел (осмотр мостика 19.12.2026). Нет выступления - нет поля."""
+    mind, sent = feed()
+    mind.write("command", turn_id="t13", epoch=1, agent="personality",
+               data={"provider": "deepseek", "valid": True, "reason": None, "tools": [], "perform": "song"})
+    mind.write("command", turn_id="t14", epoch=1, agent="personality",
+               data={"provider": "deepseek", "valid": True, "reason": None, "tools": ["say_aloud"]})
+    song, plain = (json.loads(message)["data"] for message in sent)
+    assert song["perform"] == "song" and song["tools"] == []
+    assert "perform" not in plain

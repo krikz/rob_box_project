@@ -14,7 +14,7 @@ navigation.py - Инструменты навигации и движения р
 - GetCurrentPoseTool: Получить текущую позицию робота
 """
 
-from typing import Any, Callable, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 import math
 import threading
 import time
@@ -59,8 +59,9 @@ from ..core.action_outcome import (
 )
 from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
-from .. import waypoint_names
+from .. import hil_pace, waypoint_names
 from ..localization_watch import LocalizationWatch
+from . import nav_behaviors as nb
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
 
 _CANCEL_ALL_LABEL = "Nav2 cancel_goal"
@@ -206,6 +207,22 @@ class TwistMuxLocks:
     def _answer(self) -> Optional[str]:
         now = self._clock()
         return lock_block(self._current(JOYSTICK_LOCK_TOPIC, now), self._current(TELEOP_LOCK_TOPIC, now))
+
+
+#: Замки по узлам: ``id(узла) -> (узел, замки)``; узел в паре держит свой ``id`` занятым (#6035).
+_TWIST_LOCKS: dict = {}
+
+
+def twist_mux_locks(node) -> TwistMuxLocks:
+    """Замки ``twist_mux`` узла: одна пара подписок на узел, сколько бы тулов поездки их ни просило (#6035).
+
+    Оба замка публикуются 20 Гц, а обратный вызов rclpy стоит около миллисекунды ЦП (#5473): своя пара подписок у
+    каждого тула поездки - 40 вызовов в секунду на тул впустую, ответ у всех один и тот же.
+    """
+    known = _TWIST_LOCKS.get(id(node))
+    if known is None:
+        known = _TWIST_LOCKS[id(node)] = (node, TwistMuxLocks(node))
+    return known[1]
 
 
 def _nav_failure(kind: str, status: Optional[int] = None) -> MCPToolResult:
@@ -597,6 +614,7 @@ def _wait_trip(result_future, distances: List[float], started: float, timeout: f
     result_future.add_done_callback(lambda _: done.set())
     while True:
         deadline = timeout if ceiling is None else trip_deadline_s(start_distance(distances), ceiling)
+        deadline *= hil_pace.PACE.factor()  # стенд HIL: сим медленнее стены - срок длиннее (в бою множитель 1)
         remaining = deadline - (time.monotonic() - started)
         if remaining <= 0.0:
             return False, deadline
@@ -789,7 +807,7 @@ class NavigateToWaypointTool(MCPTool):
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
-        self.twist_locks = TwistMuxLocks(node)
+        self.twist_locks = twist_mux_locks(node)
         self.goal_watch = nav_goal_watch(node)
         self.waypoint_store = waypoint_store
         self.current_goal_handle = None
@@ -913,7 +931,7 @@ class NavigateToCoordinatesTool(MCPTool):
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
-        self.twist_locks = TwistMuxLocks(node)
+        self.twist_locks = twist_mux_locks(node)
         self.goal_watch = nav_goal_watch(node)
 
     @property
@@ -981,6 +999,27 @@ class NavigateToCoordinatesTool(MCPTool):
 # ============================================================
 
 
+#: #6137: поворот на месте ``move_direction`` - угол по умолчанию и пределы, градусы.
+DEFAULT_TURN_DEG = 90.0
+MIN_TURN_DEG = 5.0
+MAX_TURN_DEG = 180.0
+#: Поле данных исхода ``move_direction``: поворот на месте или проезд (фраза ядра по нему).
+MOVE_KIND_FIELD = "kind"
+MOVE_KIND_TURN = "turn"
+MOVE_KIND_MOVE = "move"
+
+
+def clamp_turn_degrees(value: Any) -> float:
+    """Угол поворота из аргумента модели: не число - 90°, знак отбрасывается (сторону задаёт направление), в [5, 180]."""
+    try:
+        degrees = abs(float(value))
+    except (TypeError, ValueError):
+        return DEFAULT_TURN_DEG
+    if math.isnan(degrees):
+        return DEFAULT_TURN_DEG
+    return min(MAX_TURN_DEG, max(MIN_TURN_DEG, degrees))
+
+
 class MoveDirectionTool(MCPTool):
     """Инструмент для движения в направлении."""
 
@@ -995,13 +1034,16 @@ class MoveDirectionTool(MCPTool):
         "налево": {"x": 0.0, "y": 0.0, "theta": math.pi / 2},
         "направо": {"x": 0.0, "y": 0.0, "theta": -math.pi / 2},
     }
+    #: #6137: поворот на месте - на ``angle`` градусов (по умолчанию прежние 90). Стенд 17.12: «повернись налево на
+    #: пятьдесят градусов» - угол модели девать было некуда, робот повернул на 81° и сказал «Приехал.».
+    TURN_DIRECTIONS = ("налево", "направо")
 
     def __init__(self, node, pose_source: Optional[Callable[[], MapPose]] = None):
         super().__init__(node)
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         # #5643: замки twist_mux, как у точки (#4694).
-        self.twist_locks = TwistMuxLocks(node)
+        self.twist_locks = twist_mux_locks(node)
         # #5632: цель «вперёд на метр» тоже снимают следующей; срок у неё прежний, постоянный.
         self.goal_watch = nav_goal_watch(node)
         # #5379: сторож локализации снимает и «вперёд на метр» — тул говорит «потерял, где нахожусь на карте», а не
@@ -1013,6 +1055,10 @@ class MoveDirectionTool(MCPTool):
         self._pose_source = (
             pose_source if pose_source is not None else MapPoseSource(lambda: OnDemandTf(node))
         )
+        # #6137: поворот и короткий шаг — действиями behavior_server (spin, drive_on_heading, backup) до самого угла и
+        # пути; перед ними снимается идущая поездка (две цепочки команд в cmd_vel_nav разом нельзя).
+        self.behaviors = nb.BehaviorRunner(node)
+        self.nav_cancel_client = node.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
 
     @property
     def name(self) -> str:
@@ -1020,7 +1066,11 @@ class MoveDirectionTool(MCPTool):
 
     @property
     def description(self) -> str:
-        return "Движение робота в указанном направлении. Используй для команд 'вперёд', 'назад', 'поверни налево'."
+        return (
+            "Движение робота: вперёд/назад на N метров или поворот на месте налево/направо на N градусов "
+            "(по умолчанию 90). Используй для команд 'вперёд', 'назад', 'поверни налево', "
+            "'повернись направо на 45 градусов'."
+        )
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
@@ -1039,6 +1089,16 @@ class MoveDirectionTool(MCPTool):
                 required=False,
                 default=1.0,
             ),
+            MCPToolParameter(
+                name="angle",
+                type="number",
+                description=(
+                    "Угол поворота в градусах (по умолчанию 90, от 5 до 180). Только для налево/направо: "
+                    "«повернись налево на 45 градусов» - 45, «развернись» - 180."
+                ),
+                required=False,
+                default=DEFAULT_TURN_DEG,
+            ),
         ]
 
     @property
@@ -1050,9 +1110,14 @@ class MoveDirectionTool(MCPTool):
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.LONG
 
-    def execute(self, direction: str, distance: float = 1.0) -> MCPToolResult:
+    def execute(self, direction: str, distance: float = 1.0, angle: Any = DEFAULT_TURN_DEG) -> MCPToolResult:
         """Выполнить движение в направлении."""
-        self.log_info(f"Движение: {direction}, дистанция: {distance}м")
+        turning = direction in self.TURN_DIRECTIONS
+        turn_deg = clamp_turn_degrees(angle) if turning else None
+        if turning:
+            self.log_info(f"Поворот: {direction} на {turn_deg:.0f}°")
+        else:
+            self.log_info(f"Движение: {direction}, дистанция: {distance}м")
 
         if direction not in self.DIRECTIONS:
             return MCPToolResult(success=False, error=f"Неизвестное направление: {direction}")
@@ -1060,11 +1125,18 @@ class MoveDirectionTool(MCPTool):
         coords = self.DIRECTIONS[direction].copy()
         if direction in ["вперёд", "назад"]:
             coords["x"] *= distance
+        if turning:
+            coords["theta"] = math.copysign(math.radians(turn_deg), coords["theta"])
 
         # До цели и до запроса позы: при занятом руле робот не поедет, считать точку незачем (#5643).
         refusal = _lock_refusal(self, f"Движение {direction} не начато")
         if refusal is not None:
             return refusal
+
+        # #6137: поворот и шаг до nb.STRAIGHT_MAX_M — действием behavior_server, без допуска цели Nav2.
+        behaved = self._behave(direction, distance, turn_deg)
+        if behaved is not None:
+            return behaved
 
         # #5160: один раз base_footprint → map в момент отправки. Дальше цель не
         # пересчитывается ни при одном перепланировании: штамп цели Nav2
@@ -1093,17 +1165,52 @@ class MoveDirectionTool(MCPTool):
             localization=getattr(self, "localization_watch", None),
             watch=getattr(self, "goal_watch", None),
         )
+        goal = {"relative_coords": coords, "goal_frame_id": frame_id, "goal_x": goal_x, "goal_y": goal_y}
+        return self._finish(result, direction, distance, turn_deg, goal)
+
+    def _behave(self, direction: str, distance: float, turn_deg: Optional[float]) -> Optional[MCPToolResult]:
+        """#6137: поворот — ``spin``, шаг до :data:`nav_behaviors.STRAIGHT_MAX_M` — ``drive_on_heading``/``backup``.
+
+        ``None`` — движение не для действия (длинный проезд) или тул собран в обход конструктора: тогда цель
+        ``NavigateToPose``, как до #6137.
+        """
+        runner = getattr(self, "behaviors", None)
+        turning = turn_deg is not None
+        if runner is None or (not turning and abs(float(distance)) > nb.STRAIGHT_MAX_M):
+            return None
+        self._clear_navigation(direction)
+        if turning:
+            sign = 1.0 if direction == "налево" else -1.0
+            result = runner.spin(nb.turn_yaw(sign, turn_deg))
+        else:
+            result = runner.straight(abs(float(distance)), backward=direction == "назад")
+        return self._finish(result, direction, distance, turn_deg, {"via": (result.data or {}).get("behavior")})
+
+    def _clear_navigation(self, direction: str) -> None:
+        """Снять идущую поездку перед действием: контроллер и behavior_server не должны вести робота разом."""
+        client = getattr(self, "nav_cancel_client", None)
+        if client is None:
+            return
+        call, response = _cancel_all_goals(client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
+        if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
+            self.log_warning(f"#6137 {direction}: шла поездка — снял её перед поворотом/шагом")
+            self.controller_halt("move_direction", rounds=1)
+
+    def _finish(self, result: MCPToolResult, direction: str, distance: float, turn_deg: Optional[float],
+                extra: Dict[str, Any]) -> MCPToolResult:
+        """Данные исхода и подсказка модели: вид движения (#6137: «Повернулся.», а не «Приехал.»), угол или путь."""
+        turning = turn_deg is not None
+        result.data = {
+            **(result.data or {}),
+            "direction": direction,
+            "distance": distance,
+            MOVE_KIND_FIELD: MOVE_KIND_TURN if turning else MOVE_KIND_MOVE,
+            **extra,
+        }
+        if turning:
+            result.data["turn_deg"] = turn_deg
         if result.success:
-            result.data = {
-                **(result.data or {}),
-                "direction": direction,
-                "distance": distance,
-                "relative_coords": coords,
-                "goal_frame_id": frame_id,
-                "goal_x": goal_x,
-                "goal_y": goal_y,
-            }
-            result.message = f"Приехал: {direction} {distance}м"
+            result.message = f"Повернулся: {direction} на {turn_deg:.0f}°" if turning else f"Приехал: {direction} {distance}м"
             self.log_info(f"✅ Движение {direction} завершено")
         return result
 
@@ -1122,6 +1229,8 @@ class StopNavigationTool(MCPTool):
         super().__init__(node)
         self.cancel_client = node.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
         self.controller_halt = ControllerHalt(node)
+        # #6137: поворот и шаг move_direction идут действиями behavior_server — «стой» снимает и их.
+        self.behavior_halt = nb.BehaviorHalt(node)
 
     @property
     def name(self) -> str:
@@ -1150,6 +1259,9 @@ class StopNavigationTool(MCPTool):
         call, response = _cancel_all_goals(self.cancel_client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
         # #4435: контроллер гасим всегда — «сирота» FollowPath едет и без активной NavigateToPose.
         halt_kind = self.controller_halt("stop_navigation", rounds=1)
+        # #6137: поворот и шаг move_direction — действия behavior_server, их снимает своя отмена.
+        behavior_halt = getattr(self, "behavior_halt", None)
+        behavior_kind = behavior_halt("stop_navigation") if behavior_halt is not None else None
 
         # Успех — только по ответу сервера отмены (#3789, ADR-0148): фразу строит код.
         if not call.success:
@@ -1169,10 +1281,13 @@ class StopNavigationTool(MCPTool):
             )
         self.log_info(f"Отмена подтверждена: {outcome.kind}")
         kind, message = outcome.kind, outcome.message
-        if kind == CANCEL_NO_ACTIVE_GOAL and halt_kind == CANCEL_CONFIRMED:
-            # Цели навигации не было, а контроллер ещё вёл робота (#4435): это остановка, не «и так стою».
+        if kind == CANCEL_NO_ACTIVE_GOAL and CANCEL_CONFIRMED in (halt_kind, behavior_kind):
+            # Цели навигации не было, а контроллер (#4435) или поворот/шаг (#6137) ещё вёл робота: это остановка.
             kind, message = CANCEL_CONFIRMED, "Останавливаюсь"
-        return MCPToolResult(success=True, message=message, data={"outcome": kind, "controller_halt": halt_kind})
+        data = {"outcome": kind, "controller_halt": halt_kind}
+        if behavior_kind is not None:
+            data["behavior_halt"] = behavior_kind
+        return MCPToolResult(success=True, message=message, data=data)
 
 
 # ============================================================
@@ -1181,11 +1296,21 @@ class StopNavigationTool(MCPTool):
 
 
 class ListWaypointsTool(MCPTool):
-    """Список доступных точек из базы данных."""
+    """Список точек текущей карты, где робот стоит и сколько до каждой точки.
 
-    def __init__(self, node, waypoint_store: "WaypointAdapter"):
+    Без позы робота модель не знает, у какой точки он стоит: в прогоне владельца 16.12 15:32Z личность начала маршрут
+    «в холл», стоя в холле, — ``already_there`` за 0,9 с, и вереница кончилась без движения. Поэтому в ответе —
+    ``here`` и ``distance_m`` (по прямой от робота), а в сообщении точки идут от ближней к дальней.
+    """
+
+    #: «Робот у точки»: шире допуска цели Nav2 (``NAV_XY_TOLERANCE_M`` = 0,25 м). Приехав, робот встаёт в 0,22–0,32 м
+    #: от точки (маршрут этажа, Criteria.arrive_m = 0,32 м); до 0,5 м место для человека и модели — то же.
+    HERE_RADIUS_M = 0.5
+
+    def __init__(self, node, waypoint_store: "WaypointAdapter", pose_source: Optional[Callable[[], MapPose]] = None):
         super().__init__(node)
         self.waypoint_store = waypoint_store
+        self._pose_source = pose_source
 
     @property
     def name(self) -> str:
@@ -1193,7 +1318,11 @@ class ListWaypointsTool(MCPTool):
 
     @property
     def description(self) -> str:
-        return "Получить список всех сохранённых точек (waypoints) для навигации на текущей карте."
+        return (
+            "Получить список всех сохранённых точек (waypoints) для навигации на текущей карте и где робот стоит сейчас: "
+            "here — точка, у которой он стоит (до 0,5 м), distance_m у каждой точки — расстояние от робота по прямой, "
+            "метры (стены не учтены). В сообщении точки идут от ближней к дальней."
+        )
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
@@ -1201,7 +1330,8 @@ class ListWaypointsTool(MCPTool):
 
     @property
     def execution_type(self) -> ToolExecutionType:
-        return ToolExecutionType.INSTANT
+        # Поза — сеанс TF на запрос (до 1,5 с, map_pose.DEFAULT_TIMEOUT_SEC), как у get_current_pose.
+        return ToolExecutionType.FAST
 
     def execute(self) -> MCPToolResult:
         waypoints = self.waypoint_store.list_waypoints()
@@ -1215,10 +1345,27 @@ class ListWaypointsTool(MCPTool):
                 message=f"Нет сохранённых точек (карта: {map_name}). Скажи 'запомни это место как [имя]' чтобы добавить.",
             )
 
+        pose = self._pose_source() if self._pose_source is not None else None
+        if pose is None or not pose.ok:
+            where = "где стою — неизвестно" + (f": {pose.reason}" if pose is not None else "")
+            return MCPToolResult(
+                success=True,
+                data={"waypoints": waypoints, "map_name": map_name, "here": None, "pose_known": False},
+                message=(
+                    f"Карта '{map_name}': {', '.join(w['name'] for w in waypoints)} ({len(waypoints)} точек); {where}"
+                ),
+            )
+
+        placed = [{**w, "distance_m": round(math.hypot(w["x"] - pose.x, w["y"] - pose.y), 1)} for w in waypoints]
+        nearest = min(placed, key=lambda w: w["distance_m"])
+        here = nearest["name"] if nearest["distance_m"] <= self.HERE_RADIUS_M else None
+        others = sorted((w for w in placed if w["name"] != here), key=lambda w: w["distance_m"])
+        head = f"ты у точки «{here}»" if here else "ни у одной точки не стоишь"
+        listed = ", ".join(f"{w['name']} {w['distance_m']:.1f} м" for w in others)
         return MCPToolResult(
             success=True,
-            data={"waypoints": waypoints, "map_name": map_name},
-            message=f"Карта '{map_name}': {', '.join(w['name'] for w in waypoints)} ({len(waypoints)} точек)",
+            data={"waypoints": placed, "map_name": map_name, "here": here, "pose_known": True},
+            message=f"Карта '{map_name}': {head}. По прямой от тебя: {listed} ({len(placed)} точек)",
         )
 
 

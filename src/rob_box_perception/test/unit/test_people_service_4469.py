@@ -373,3 +373,25 @@ def test_card_build_failure_is_no_card_not_an_invented_picture(tmp_path, monkeyp
 
     assert (reply.ok, reply.reason, reply.jpeg) == (False, "no_card", b"")
     assert reply.data["id"] == pid[:8]
+
+
+# --- поиск по имени ``name:<запрос>`` (rob_box_project#5895: «найди Васю» у ТАРС и на экране «ЛИЦА») --------------
+
+
+def test_name_search_finds_by_part_of_name_or_epithet_in_the_whole_base(tmp_path):
+    store = _store(tmp_path)
+    vasya = _met(store, 0)
+    store.attach_name(vasya, "Василий")
+    for i in range(1, ps.LIST_MAX + 5):  # 30 последних - не он: поиск идёт по всей базе
+        _met(store, i)
+
+    reply = ps.PeopleService(store).handle(ps.OP_LIST, filter="name:  ВАСИ ")
+
+    assert reply.ok and reply.data["filter"] == "name" and reply.data["query"] == "васи"
+    assert [r["id"] for r in reply.data["people"]] == [vasya[:8]] and reply.data["total"] == 1
+
+
+@pytest.mark.parametrize("query", ["", "   ", "я" * (ps.NAME_MAX + 1)])
+def test_an_empty_or_too_long_name_query_is_refused(tmp_path, query):
+    reply = ps.PeopleService(_store(tmp_path)).handle(ps.OP_LIST, filter=f"name:{query}")
+    assert (reply.ok, reply.reason) == (False, "bad_filter")

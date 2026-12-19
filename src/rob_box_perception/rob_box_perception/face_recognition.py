@@ -126,6 +126,7 @@ from rob_box_perception.face_embedding import (
     encode_jpeg,
     sharpness,
 )
+from rob_box_perception.face_look import remark_events
 from rob_box_perception.face_quality import PASSED, CropSamples, judge, measure_detail
 
 try:
@@ -146,6 +147,7 @@ except ImportError:
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
+from rob_box_perception.face_store import look_fields_of
 from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
@@ -278,6 +280,16 @@ DEFAULT_VOICE_MERGE_WINDOW_SEC = 6.0
 DEFAULT_MAX_EMBEDS_PER_FRAME = 4
 
 
+
+def _with_remarks(detections: Optional[List[Dict[str, Any]]],
+                  remarks: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """Детекции кадра и маркеры реплик о перемене (#6101) — тем же списком, что пришёл: нода публикует его как есть."""
+    if not remarks:
+        return detections
+    out = detections if detections is not None else []
+    out.extend(remarks)
+    return out
+
 class FaceRecognizer:
     """Оркестратор узнавания: детекции → Встреча → имя.
 
@@ -359,6 +371,8 @@ class FaceRecognizer:
         self._store_snapshots = bool(store_snapshots)
         # Кличка записи (ADR-0164 этап 6, :mod:`face_epithet`). ``NO_NAMER`` — новым кличек не выдаём.
         self._namer = namer
+        #: Камера последних детекций — источник маркера реплики о перемене (#6101), у которого своей рамки нет.
+        self._last_camera = ''
         self._log_fn = log_fn
         # Эталон по лучшему кадру трека, а не по кадру порога Встречи (issue #5802).
         self._refiner = TrackRefiner(
@@ -456,6 +470,7 @@ class FaceRecognizer:
             ``attributes_json`` заполнены там, где узнавание получилось.
         """
         ts = time.monotonic() if now is None else float(now)
+        remarks, self._last_camera = remark_events(self._namer, detections, self._last_camera)
 
         if not detections or image is None or self._embedder is None:
             # Нет кадра или узнавание выключено — треки всё равно надо
@@ -463,7 +478,7 @@ class FaceRecognizer:
             # и следующая Встреча не поднимется.
             self._tracker.expire(ts)
             self._binding.note_frame(ts, [])
-            return detections
+            return _with_remarks(detections, remarks)
 
         frame_h, frame_w = int(image.shape[0]), int(image.shape[1])
 
@@ -497,7 +512,7 @@ class FaceRecognizer:
         self._refiner.step()
         _stamp_track_ids(detections, observations)
 
-        return detections
+        return _with_remarks(detections, remarks)
 
     # ------------------------------------------------------------------
     # Шаги конвейера
@@ -940,6 +955,9 @@ class FaceRecognizer:
                 'privacy_mode': getattr(self._store, 'mode', ''),
                 # ADR-0164 §4.1: кличка — метка для рассказа о человеке другим, не обращение к нему.
                 'epithet': epithet,
+                # Приметы записи (раздел «внешность» описания персонажа) — чтобы описать человека без имени
+                # (слово владельца 18.12.2026); описаны до этой Встречи, новая кличка их обновит позже.
+                **look_fields_of(self._store, match.person_id),
             },
             ensure_ascii=False,
         )

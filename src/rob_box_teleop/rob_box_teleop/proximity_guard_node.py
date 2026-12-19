@@ -50,6 +50,7 @@ from rob_box_core.utterance import Utterance
 from rob_box_nav_common.tf_lookup import stop_listening
 
 from rob_box_teleop import proximity as px
+from rob_box_teleop.ros_exit import shutdown_rclpy
 
 EMERGENCY_TOPIC = "cmd_vel_emergency"
 SOUND_TRIGGER_TOPIC = "/voice/sound/trigger"
@@ -178,7 +179,7 @@ class ProximityGuardNode(Node):
         try:
             tf = self._tf_buffer.lookup_transform(self.base_frame, frame, rclpy.time.Time())
         except Exception as exc:  # noqa: BLE001 - tf2 бросает несколько своих типов
-            self.get_logger().warn(f"нет TF {self.base_frame} ← {frame}: {exc}", throttle_duration_sec=5.0)
+            self.get_logger().warning(f"нет TF {self.base_frame} ← {frame}: {exc}", throttle_duration_sec=5.0)
             return None
         t, q = tf.transform.translation, tf.transform.rotation
         self._mount = px.Mount(t.x, t.y, px.yaw_from_quaternion(q.x, q.y, q.z, q.w))
@@ -232,7 +233,7 @@ class ProximityGuardNode(Node):
         # Два вызова, а не выбор метода: rclpy запрещает менять уровень у одного места вызова
         # («Logger severity cannot be changed between calls», поймано в симе).
         if px.severity(tr.zone):
-            self.get_logger().warn(line)
+            self.get_logger().warning(line)
         else:
             self.get_logger().info(line)
 
@@ -290,8 +291,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == "__main__":

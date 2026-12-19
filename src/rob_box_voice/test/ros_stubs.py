@@ -66,7 +66,8 @@ class FakeNode:
         self._logger = MagicMock()
         self._logger.info = MagicMock()
         self._logger.warning = MagicMock()
-        self._logger.warn = MagicMock()
+        # У логгера rclpy в ROS 2 Lyrical нет ``warn`` - только ``warning`` (#6302): вызов ``.warn(`` падает и здесь.
+        del self._logger.warn
         self._logger.error = MagicMock()
         self._logger.debug = MagicMock()
         self._parameters: dict = {}

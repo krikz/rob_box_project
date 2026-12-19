@@ -190,7 +190,7 @@ describe("createMindPanel", () => {
     panel.push(ev("action", { turn: "turn-3", data: { tool: "navigate_to_waypoint", status: "start" } }));
     panel.tick(20_000);
     const before = panel.getStats().redraws;
-    expect(layerTexts(panel, "mind-running").some((line) => line.startsWith("▶ navigate_to_waypoint"))).toBe(true);
+    expect(layerTexts(panel, "mind-running").some((line) => line.startsWith("▶ поездка"))).toBe(true);
     const now = Date.now;
     try {
       Date.now = () => now() + 1_500;

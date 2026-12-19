@@ -28,7 +28,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from importlib.resources import files
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
 
@@ -102,6 +102,9 @@ class SongRequest:
     mood: str = ""
     # слова, которые человек дал сам и просит спеть дословно (#4973); пусто — текст пишет LLM
     lyrics: str = ""
+    # слова человека, которых мало для песни («спой с этими словами: зима и снег»): текст пишет LLM, но с ними —
+    # слово владельца 19.12 16:40Z: «иногда интересно, чтобы он сочинил, используя слова, если там пара слов всего»
+    words: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,8 @@ def lyrics_prompt(request: SongRequest, language: str, problem: str = "") -> str
     genre = kn.GEN_STYLES[request.genre].name if request.genre in kn.GEN_STYLES else "на твой выбор"
     lines = [f"Просьба человека: {request.theme}", f"Жанр: {genre}", f"Настроение: {request.mood or 'на твой выбор'}",
              f"Язык: {LANGUAGE_NAMES.get(language, language)}"]
+    if request.words:
+        lines.append(f"Слова человека — они должны прозвучать в песне: {request.words}")
     if problem:
         lines.append(f"Прошлый ответ не принят: {problem}. Исправь.")
     return "\n".join(lines)
@@ -321,17 +326,61 @@ def is_spoken_lyrics(text: str) -> bool:
     return _clauses(text) >= SPOKEN_MIN_CLAUSES
 
 
+def spoken_lines(text: str) -> str:
+    """Сказанные вслух слова одной строкой (:func:`is_spoken_lyrics`) — строки песни по границам клауз.
+
+    Граница та же, что у :func:`_clauses`: запятая, точка, точка с запятой, вопрос, восклицание, многоточие; знак
+    остаётся в конце своей строки. Слова и их порядок не меняются — меняются только переводы строк (#4973). Текст,
+    который не дотягивает до сказанных слов, и многострочный текст возвращаются как есть."""
+    if not is_spoken_lyrics(text):
+        return text
+    lines: List[str] = []
+    piece = ""
+    for char in text:
+        piece += char
+        if char in ",.;?!…":
+            if piece.strip(" ,.;?!…"):
+                lines.append(piece.strip())
+                piece = ""
+    if piece.strip():
+        lines.append(piece.strip())
+    return "\n".join(lines)
+
+
+#: Знаки конца клаузы для названия песни (:func:`song_title`).
+_TITLE_CLAUSE_END = ",.;:!?…—"
+
+
+def song_title(theme: str) -> str:
+    """Название песни из темы: не длиннее ``TITLE_MAX`` и без обрыва слова (#4973, живьём 19.12: тема — сами слова
+    песни, и робот сказал «Песня «Зима пришла в наш тихий город, снег ложи» готова»). Длинная тема — её первая клауза,
+    если влезает («Зима пришла в наш тихий город»), иначе целые слова до предела; знак на конце снимается."""
+    text = " ".join((theme or "").split())
+    if len(text) <= TITLE_MAX:
+        return text
+    cut = next((i for i, char in enumerate(text) if char in _TITLE_CLAUSE_END), len(text))
+    first = text[:cut].strip()
+    if first and len(first) <= TITLE_MAX:
+        return first
+    head = text[: TITLE_MAX + 1]
+    words = head.rsplit(" ", 1)[0] if " " in head else head[:TITLE_MAX]  # одно длинное слово — режем по пределу
+    return words.rstrip(" " + _TITLE_CLAUSE_END + "-") or text[:TITLE_MAX]
+
+
 def given_song(request: SongRequest) -> Song:
     """Песня из дословных слов человека: LLM её не пишет, :func:`check_song` не обходится (#4973).
 
-    Название — тема, обрезанная до ``TITLE_MAX``; пустая тема — «Песня». Не проходит
-    проверку — ``SongFailed("lyrics")`` с названной причиной, как и текст от LLM."""
-    title = request.theme.strip()[:TITLE_MAX] or "Песня"
-    language = text_language(request.lyrics) or ROBOT_LANGUAGE
-    problem = check_song(title, request.lyrics, language)
+    Название — тема в пределах ``TITLE_MAX`` без обрыва слова (:func:`song_title`); пустая тема — «Песня». Слова,
+    сказанные вслух одной строкой («спой песню с этими словами: …» голосом), бьются на строки по клаузам
+    (:func:`spoken_lines`): у речи после STT переводов строк нет, и :func:`check_song` отвечал «строк мало»
+    вместо песни. Не проходит проверку — ``SongFailed("lyrics")`` с названной причиной, как и текст от LLM."""
+    title = song_title(request.theme) or "Песня"
+    lyrics = spoken_lines(request.lyrics.strip())
+    language = text_language(lyrics) or ROBOT_LANGUAGE
+    problem = check_song(title, lyrics, language)
     if problem:
         raise SongFailed("lyrics", problem)
-    return Song(title, request.lyrics.strip())
+    return Song(title, lyrics)
 
 
 def verbatim_refusal(provider: str, voice: str, voice_language: str, lyrics: str) -> str:

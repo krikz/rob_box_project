@@ -24,6 +24,8 @@ export interface TaskDraft {
   reason: string;
   /** Что ТАРС спросил вслух (у вопроса) или что сказал по факту (у отправки и отказа). */
   said: string;
+  /** Уточнение к уже отправленному заданию (ядро #6040, `amend`): ушло сразу, без нового «да, отправляй». */
+  amend: boolean;
 }
 
 export const TASK_DRAFT_TOOL = "personality_task";
@@ -76,7 +78,8 @@ export function parseTaskDraft(event: unknown): TaskDraft | null {
     task,
     chars,
     reason: outcome === "rejected" ? text(call.reason) || "error" : "",
-    said: text(outcome === "asked" ? call.question : call.summary)
+    said: text(outcome === "asked" ? call.question : call.summary),
+    amend: call.amend === true || (isRecord(call.data) && call.data.amend === true)
   };
 }
 
@@ -102,7 +105,10 @@ export class TaskDraftState {
     const revision = draft.outcome === "asked" && previous?.draft.outcome === "asked" ? previous.revision + 1 : 1;
     // Отправка и отказ — про тот же черновик: номер правки остаётся.
     const kept = draft.outcome !== "asked" && previous !== null ? previous.revision : revision;
-    this.shown = { draft, revision: kept, atMs: nowMs };
+    // Уточнение к отправленному заданию, пока задание на экране, — строкой под ним (ядро #6040).
+    const base = draft.amend && previous?.draft.outcome === "sent" ? previous.draft.task : null;
+    const shown = base !== null ? { ...draft, task: `${base}\n\nУТОЧНЕНИЕ: ${draft.task}` } : draft;
+    this.shown = { draft: shown, revision: kept, atMs: nowMs };
     this.closeAtMs = nowMs + TASK_DRAFT_HOLD_MS[draft.outcome];
     return true;
   }

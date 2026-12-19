@@ -464,7 +464,7 @@ const COLORS = {
  * кнопок 22 px — 24 dmm, ячейки стилей 20 px — 21,5 dmm, подсказки 19 px —
  * 20,4 dmm. Норма текста — 20–24 dmm; мельче 19 px на пульте не пишем.
  */
-export const PIPELINE_FONT_PX = { title: 26, status: 28, label: 22, chip: 20, hint: 19 } as const;
+export const PIPELINE_FONT_PX = { title: 28, status: 28, label: 24, chip: 22, hint: 21 } as const;
 const FONT = PIPELINE_FONT_PX;
 /** Поле кнопки слева и справа от текста, px. */
 const BUTTON_PAD_X = 12;

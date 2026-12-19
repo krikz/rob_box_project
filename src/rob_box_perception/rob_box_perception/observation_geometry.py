@@ -58,9 +58,18 @@ STATUS_BBOX_OUTSIDE_FRAME = 'bbox_outside_frame'
 #: В центральной части бокса нет (почти) валидных глубин.
 STATUS_DEPTH_INVALID = 'depth_invalid'
 
+#: Предметы, за которыми робот умеет ехать (#6074, слово владельца 16.12.2026 17:14Z: «не только за мячом, за объектом
+#: в общем»): то, что человек носит в руках или что двигается само. Классы COCO детектора (vision_hailo_loader). Тул
+#: ``follow_object`` (rob_box_mcp_tools/core/objects.py) держит тот же список - сверяет tests/unit/perception.
+FOLLOWABLE_CLASSES = (
+    'sports ball', 'teddy bear', 'bottle', 'cup', 'backpack', 'handbag', 'suitcase', 'umbrella',
+    'cell phone', 'book', 'frisbee', 'kite', 'tennis racket', 'skateboard', 'dog', 'cat',
+)
+
 #: Классы детекций, для которых публикуется Observation.
-#: person/face — ADR-0130 §2.2; мебель — ADR-0169 §1.3 (названные классы).
-OBSERVATION_CLASSES = ('person', 'face') + STATIC_INANIMATE_CLASSES
+#: person/face — ADR-0130 §2.2; мебель — ADR-0169 §1.3 (названные классы); предметы, за которыми робот едет, — #6074
+#: (тул ``follow_object``: точка предмета по глубине, как у человека).
+OBSERVATION_CLASSES = ('person', 'face') + STATIC_INANIMATE_CLASSES + FOLLOWABLE_CLASSES
 
 #: Поля Observation.msg, которые считает :func:`build_observation` (всё,
 #: что видно из кадра: детекция и точка в optical frame).

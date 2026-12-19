@@ -304,7 +304,7 @@ class ChimeraTTSProvider(BaseTTSProvider):
         if done.returncode != 0:
             raise ChimeraError("engine_failed", f"{arguments[0]} код {done.returncode}: {errors[:200]}")
         if errors:  # «warning: not said: …» — движок не произнёс символ: в лог, реплика звучит без него
-            self._logger.warn(f"🦁 Химера: {errors[:300]}")
+            self._logger.warning(f"🦁 Химера: {errors[:300]}")
         return bytes(done.stdout or b"").decode("utf-8", "replace")
 
     def _ipa(self, sentence: str) -> str:

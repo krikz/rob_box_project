@@ -68,6 +68,52 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'idempotent': False,
         'starts_music': False,
         'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'approach_person',
+        'description': 'Подъехать к человеку, которого робот видит передней камерой, и '
+                       'встать к нему лицом. Звать на «подъедь ко мне», «подъезжай к '
+                       'человеку», «подойди к Маше». name - имя или кличка знакомого '
+                       'человека; «ко мне», «к человеку», «к нему» - без имени: тогда '
+                       'ближайший в кадре. Человека не видно - тул так и скажет, сам '
+                       'не ищет.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже '
+                                                                       '(«Маша», а не '
+                                                                       '«Маше»). Пусто '
+                                                                       '- ближайший '
+                                                                       'человек в '
+                                                                       'кадре.',
+                                                        'default': ''},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'от '
+                                                                           'человека '
+                                                                           'остановиться, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ('navigation',)},
+    {   'llm_visible': True,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
         'event_source': 'inproc:chimera-host',
         'name': 'chimera_perform',
         'description': 'Разовое выступление Химерой. action берётся из поставки: '
@@ -438,6 +484,46 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['text'],
                          'accepts_kwargs': False},
         'skill': ('voice-tts',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'face_group',
+        'description': 'Повернуться на месте к людям рядом - к группе гостей, к '
+                       'собеседникам сзади или сбоку: робот находит людей лидаром и '
+                       'разворачивается к середине группы; людей не видно - разворот '
+                       'на 180°. Звать после приезда к месту экскурсии и на встрече '
+                       'гостей. expected - сколько людей ждём (тогда к ближайшим). '
+                       'turn=false - только посчитать людей вокруг, не поворачиваясь.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'expected': {   'type': 'integer',
+                                                            'description': 'Сколько '
+                                                                           'людей ждём '
+                                                                           'рядом '
+                                                                           '(необязательно): '
+                                                                           'повернуться '
+                                                                           'к стольким '
+                                                                           'ближайшим.',
+                                                            'minimum': 1,
+                                                            'maximum': 10},
+                                            'turn': {   'type': 'boolean',
+                                                        'description': 'Поворачиваться '
+                                                                       '(по умолчанию '
+                                                                       'да); false - '
+                                                                       'только '
+                                                                       'посчитать '
+                                                                       'людей вокруг.',
+                                                        'default': True}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['expected', 'turn'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': True,
@@ -472,6 +558,63 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['query'],
                          'accepts_kwargs': False},
         'skill': ('knowledge',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'find_person',
+        'description': 'Найти знакомого человека по имени и подъехать к нему. Звать на '
+                       '«найди Максима», «где Маша?», «поищи Петра Сергеевича», '
+                       '«привези меня к Ольге». Сначала смотрит в кадр; нет - едет '
+                       'туда, где встречал этого человека раньше (журнал встреч), '
+                       'начиная с самого вероятного места, и смотрит там. Не нашёл - '
+                       'скажет, когда и где видел его последний раз. Человек уже перед '
+                       'роботом («подъедь к Маше») - approach_person.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже '
+                                                                       '(«Максим», а '
+                                                                       'не '
+                                                                       '«Максима»).'},
+                                            'places': {   'type': 'integer',
+                                                          'description': 'Сколько мест '
+                                                                         'из журнала '
+                                                                         'встреч '
+                                                                         'объехать, '
+                                                                         'самое '
+                                                                         'вероятное '
+                                                                         'первым (по '
+                                                                         'умолчанию '
+                                                                         '3).',
+                                                          'default': 3,
+                                                          'minimum': 1,
+                                                          'maximum': 5},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'от '
+                                                                           'человека '
+                                                                           'остановиться, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': ['name'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'places', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': False,
         'operator_visible': False,
         'read_only': True,
@@ -523,6 +666,87 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                           'additionalProperties': False},
         'signature': {'params': ['map_name'], 'required': [], 'accepts_kwargs': False},
         'skill': ('mapping',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'follow_object',
+        'description': 'Ехать за предметом, который робот видит передней камерой (мяч, '
+                       'мишка, собака…), держа дистанцию, пока не скажут «стой» или '
+                       'предмет не пропадёт из кадра. Звать на «езжай за мячом», «следуй '
+                       'за собакой». what - предмет словом из реплики, в любом падеже.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'what': {   'type': 'string',
+                                                        'description': 'Предмет словом '
+                                                                       'из реплики, в '
+                                                                       'любом падеже: '
+                                                                       '«мяч», «мишку», '
+                                                                       '«за собакой».'},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'держаться '
+                                                                           'за '
+                                                                           'предметом, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': ['what'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['what', 'distance'],
+                         'required': ['what'],
+                         'accepts_kwargs': False},
+        'skill': ()},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'follow_person',
+        'description': 'Ехать за человеком, которого робот видит передней камерой, '
+                       'держа дистанцию, пока не скажут «стой» или человек не пропадёт '
+                       'из кадра. Звать на «за мной», «иди за мной», «езжай за Машей». '
+                       'name - имя или кличка знакомого в именительном падеже; «за '
+                       'мной» - без имени: ближайший в кадре.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже. Пусто '
+                                                                       '- ближайший '
+                                                                       'человек в '
+                                                                       'кадре.',
+                                                        'default': ''},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'держаться '
+                                                                           'за '
+                                                                           'человеком, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
@@ -1206,8 +1430,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'long',
         'event_source': 'action:/navigate_to_pose',
         'name': 'move_direction',
-        'description': 'Движение робота в указанном направлении. Используй для команд '
-                       "'вперёд', 'назад', 'поверни налево'.",
+        'description': 'Движение робота: вперёд/назад на N метров или поворот на месте '
+                       'налево/направо на N градусов (по умолчанию 90). Используй для '
+                       "команд 'вперёд', 'назад', 'поверни налево', 'повернись направо "
+                       "на 45 градусов'.",
         'parameters': {   'type': 'object',
                           'properties': {   'direction': {   'type': 'string',
                                                              'description': 'Направление '
@@ -1225,10 +1451,25 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'Только для '
                                                                            'движения '
                                                                            'вперёд/назад.',
-                                                            'default': 1.0}},
+                                                            'default': 1.0},
+                                            'angle': {   'type': 'number',
+                                                         'description': 'Угол поворота '
+                                                                        'в градусах '
+                                                                        '(по умолчанию '
+                                                                        '90, от 5 до '
+                                                                        '180). Только '
+                                                                        'для '
+                                                                        'налево/направо: '
+                                                                        '«повернись '
+                                                                        'налево на 45 '
+                                                                        'градусов» - '
+                                                                        '45, '
+                                                                        '«развернись» '
+                                                                        '- 180.',
+                                                         'default': 90.0}},
                           'required': ['direction'],
                           'additionalProperties': False},
-        'signature': {   'params': ['direction', 'distance'],
+        'signature': {   'params': ['direction', 'distance', 'angle'],
                          'required': ['direction'],
                          'accepts_kwargs': False},
         'skill': ('navigation',)},
@@ -1484,6 +1725,56 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['waypoint'],
                          'accepts_kwargs': False},
         'skill': ('navigation',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'topic:/perception/observe/result',
+        'name': 'observe',
+        'description': 'Понаблюдать за человеком или местом перед роботом и ответить '
+                       'на вопрос по увиденному: курит ли человек, упал ли, открыто ли '
+                       'окно, есть ли мусор. Робот стоит и смотрит до seconds секунд '
+                       '(по умолчанию 45), серию кадров разбирает визуальная модель, '
+                       'ролик наблюдения сохраняется. who - имя знакомого (смотреть на '
+                       'него); пусто - ближайший человек или то, что перед роботом.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'question': {   'type': 'string',
+                                                            'description': 'Закрытый '
+                                                                           'вопрос по '
+                                                                           'увиденному: '
+                                                                           '«Курит ли '
+                                                                           'человек?», '
+                                                                           '«Лежит ли '
+                                                                           'кто-то на '
+                                                                           'полу?».'},
+                                            'who': {   'type': 'string',
+                                                       'description': 'Имя или кличка '
+                                                                      'знакомого в '
+                                                                      'именительном '
+                                                                      'падеже; пусто - '
+                                                                      'ближайший '
+                                                                      'человек или '
+                                                                      'место.',
+                                                       'default': ''},
+                                            'seconds': {   'type': 'number',
+                                                           'description': 'Сколько '
+                                                                          'наблюдать, '
+                                                                          'секунд (по '
+                                                                          'умолчанию '
+                                                                          '45, от 10 '
+                                                                          'до 90).',
+                                                           'default': 45.0,
+                                                           'minimum': 10.0,
+                                                           'maximum': 90.0}},
+                          'required': ['question'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['question', 'who', 'seconds'],
+                         'required': ['question'],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
@@ -1570,6 +1861,7 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'medium',
         'event_source': '',
         'name': 'personality_task',
+        'telegram_visible': True,
         'description': 'Поставить задание личности робота: личность сама построит план '
                        'и выполнит его у людей рядом с роботом - поездки по точкам по '
                        'порядку, что сказать или сделать на каждой остановке, шутки, '
@@ -1813,7 +2105,13 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                        'praise - '
                                                                        'похвалили, '
                                                                        'blame - '
-                                                                       'отругали.',
+                                                                       'отругали.'
+                                                                       ' vibe - анимация фоном на минуты, когда её просят держать: '
+                                                                       '«на постоянку», «как основную», «включи вайб …» (hypnotoad, '
+                                                                       'police_lights, fire_truck, ambulance, road_service, '
+                                                                       'roadworks_beacon, happy, sad, angry, victory); off - снять, '
+                                                                       'когда просят обычное лицо или убрать эту анимацию. Показать '
+                                                                       'на время - без vibe.',
                                                         'properties': {   'eyes': {   'type': 'string',
                                                                                       'description': 'Слот '
                                                                                                      'лица '
@@ -1931,6 +2229,21 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                                                          '«feedback»',
                                                                                           'enum': [   'praise',
                                                                                                       'blame']},
+                                                                          'vibe': {   'type': 'string',
+                                                                                      'description': 'Слот '
+                                                                                                     'лица '
+                                                                                                     '«vibe»',
+                                                                                      'enum': [   'off',
+                                                                                                      'hypnotoad',
+                                                                                                      'police_lights',
+                                                                                                      'fire_truck',
+                                                                                                      'ambulance',
+                                                                                                      'road_service',
+                                                                                                      'roadworks_beacon',
+                                                                                                      'happy',
+                                                                                                      'sad',
+                                                                                                      'angry',
+                                                                                                      'victory']},
                                                                           'duration_s': {   'type': 'number',
                                                                                             'description': 'Сколько '
                                                                                                            'держать '

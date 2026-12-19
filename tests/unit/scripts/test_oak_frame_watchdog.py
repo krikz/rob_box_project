@@ -182,3 +182,54 @@ def test_unplug_replug_recovery_course() -> None:
         T0 + 1200, last_frame=T0 + 1199, started=T0 + 1000, restarts=restarts
     )
     assert state == wd.OK and restarts == 2, "после возврата кадров рестарты не растут"
+
+
+class _StoppedRos:
+    """rclpy с уже погашенным контекстом - так его оставляет обработчик сигнала на ``docker stop``."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def shutdown(self) -> None:
+        raise RuntimeError("failed to shutdown: rcl_shutdown already called on the given context")
+
+    def try_shutdown(self) -> None:
+        self.calls.append("try_shutdown")
+
+
+class _Node:
+    def __init__(self) -> None:
+        self.destroyed = False
+
+    def destroy_node(self) -> None:
+        self.destroyed = True
+
+
+def test_close_after_docker_stop_does_not_shut_the_context_down_twice() -> None:
+    """Остановка oak-d 16.12.2026 22:26:56Z: сигнал погасил контекст, второй ``rclpy.shutdown()`` - трасса
+    ``RCLError: rcl_shutdown already called`` в журнале (тот же разбег, что у голоса, #6050)."""
+    ros, node = _StoppedRos(), _Node()
+    wd.close_ros(ros, node)
+    assert node.destroyed and ros.calls == ["try_shutdown"]
+
+
+class _RacedRos(_StoppedRos):
+    """``try_shutdown`` застал контекст живым, а к ``shutdown()`` его закрыл поток обработчика сигнала."""
+
+    def try_shutdown(self) -> None:
+        self.calls.append("try_shutdown")
+        raise RuntimeError(f"failed to shutdown: {wd.ALREADY_SHUT_DOWN} on the given context")
+
+
+def test_close_survives_the_race_inside_try_shutdown() -> None:
+    ros, node = _RacedRos(), _Node()
+    wd.close_ros(ros, node)
+    assert node.destroyed and ros.calls == ["try_shutdown"]
+
+
+def test_run_ends_quietly_when_the_signal_stopped_ros() -> None:
+    """``run`` без rclpy не запустить - сверка исходника: внешний останов ловится, контекст гасит ``close_ros``."""
+    source = (OAK / "oak_frame_watchdog.py").read_text(encoding="utf-8")
+    run_source = source[source.index("def run()"):source.index("def main(")]
+    assert "except (KeyboardInterrupt, ExternalShutdownException):" in run_source
+    assert "close_ros(rclpy, node)" in run_source and "rclpy.shutdown()" not in run_source
