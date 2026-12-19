@@ -9,7 +9,12 @@
 - окружение первым в ``PATH``: ``python3``, ``pip`` и ``pip3`` в Dockerfile служб — из него;
 - ``colcon`` в окружении — обёртка над ``colcon_core`` из apt. Иначе colcon работает интерпретатором ``/usr/bin/python3``,
   точки входа узлов Python получают шебанг системного Python и пакеты pip не видят. С обёрткой — шебанг окружения
-  (проверено сборкой пакета ament_python в Lyrical: ``ros2 run`` видит пакет pip, а не модуль Debian).
+  (проверено сборкой пакета ament_python в Lyrical: ``ros2 run`` видит пакет pip, а не модуль Debian);
+- ``ros2`` в окружении — обёртка над ``ros2cli`` из apt тем же приёмом. ``ros2 launch`` исполняет launch-файл в своём
+  процессе: с шебангом ``/usr/bin/python3`` файл, импортирующий пакет pip (ядро диалога у голоса), падает
+  ``ModuleNotFoundError`` на старте контейнера при зелёной сборке (находка Зуба). ``/opt/ros/<дистрибутив>/bin`` стоит в
+  ``PATH`` сразу за окружением: ``setup.bash`` и ``ros_entrypoint.sh`` уже стоящий в PATH каталог вперёд не переносят,
+  поэтому обёртка остаётся первой.
 
 Новая база робота с ``RMW_IMPLEMENTATION=rmw_zenoh_cpp`` — добавить в ``BASES``, когда в ней появится этот блок.
 """
@@ -60,9 +65,24 @@ def test_base_creates_venv_over_system_site_packages(dockerfile: str) -> None:
 
 
 @pytest.mark.parametrize("dockerfile", BASES)
-def test_venv_is_first_on_path_after_it_exists(dockerfile: str) -> None:
+def test_base_wraps_ros2_cli_with_the_venv_interpreter(dockerfile: str) -> None:
     instructions = _instructions(dockerfile)
     create = _index(instructions, r"python3 -m venv --system-site-packages")
-    path = _index(instructions, rf"^ENV PATH={re.escape(VENV)}/bin:\$PATH$")
-    assert path >= 0, f"{dockerfile}: окружение не первое в PATH"
-    assert path > create, f"{dockerfile}: PATH на окружение раньше, чем оно создано"
+    assert create >= 0, dockerfile
+    assert "from ros2cli.cli import main" in instructions[create] and '"$VIRTUAL_ENV/bin/ros2"' in instructions[create], (
+        f"{dockerfile}: нет обёртки ros2 — ros2 launch пойдёт /usr/bin/python3, и launch-файл не увидит пакеты pip"
+    )
+
+
+@pytest.mark.parametrize("dockerfile", BASES)
+def test_venv_is_first_on_path_and_ros_bin_right_behind_it(dockerfile: str) -> None:
+    instructions = _instructions(dockerfile)
+    create = _index(instructions, r"python3 -m venv --system-site-packages")
+    path = _index(instructions, r"^ENV PATH=")
+    assert path > create >= 0, f"{dockerfile}: PATH на окружение раньше, чем оно создано"
+    entries = instructions[path].split("=", 1)[1].split(":")
+    assert entries[0] == f"{VENV}/bin", f"{dockerfile}: окружение не первое в PATH: {entries}"
+    assert re.fullmatch(r"/opt/ros/(lyrical|\$\{ROS_DISTRO\})/bin", entries[1]), (
+        f"{dockerfile}: /opt/ros/<дистрибутив>/bin не стоит сразу за окружением — setup.bash поставит его вперёд "
+        f"и ros2 снова пойдёт системным Python: {entries}"
+    )
