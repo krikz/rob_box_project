@@ -81,8 +81,9 @@ def offer_caption(clips: List[dict]) -> str:
         "",
     ]
     for number, clip in enumerate(clips, 1):
-        title = html.escape(clip.get("title") or "без подписи")
-        lines.append(f"{number}) {clip['start']:.0f}+{clip['len']:.0f} с, {clip['date']} — {title}"[:160])
+        title = clip.get("title") or "без подписи"
+        title = title if len(title) <= 60 else title[:59].rstrip() + "…"
+        lines.append(f"{number}) {clip['date'][5:]}, {clip['len']:.0f} с — {html.escape(title)}")
     lines += ["", "«показывать» — клип может уйти в сюжетный пост; «нет» — не показываем никогда."]
     text = "\n".join(lines)
     return text if len(text) <= 1000 else text[:997] + "…"

@@ -143,3 +143,12 @@ def test_library_cron_is_scheduled_and_installed():
     assert "studio_library.sh" in (REPO / "scripts" / "telegram" / "studio_install.sh").read_text(encoding="utf-8")
     wrapper = (REPO / "scripts" / "telegram" / "studio_library.sh").read_text(encoding="utf-8")
     assert "set -x" not in wrapper and "studio_library.py scan" in wrapper
+
+
+def test_caption_of_ten_long_chapters_fits_and_keeps_every_number():
+    clips = [
+        dict(CLIPS[0], title="Мостик в шлеме: задание роботу — съездить в санузел, проверить, курит ли там кто-то")
+    ] * 10
+    caption = lib.offer_caption(clips)
+    assert len(caption) <= 1024
+    assert all(f"{number}) " in caption for number in range(1, 11)), "номер каждой строки виден — им отвечают кнопкой"
