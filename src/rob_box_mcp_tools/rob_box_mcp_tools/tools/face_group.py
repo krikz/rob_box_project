@@ -24,7 +24,8 @@ from __future__ import annotations
 import collections
 import math
 import threading
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+import time
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
@@ -46,6 +47,9 @@ TRAIL_STEP_M = 0.1
 TRAIL_POINTS = 300
 #: Скачок позы одометрии больше этого между соседними точками - сброс одометрии, след начинается заново, м.
 TRAIL_JUMP_M = 1.0
+#: След старше этого - уже не путь, по которому за роботом шли: робот стоял (стенд №93: экскурсия началась у
+#: аудитории 101, где робот простоял после прошлой пробы, и старый след повернул его к случайному человеку), с.
+TRAIL_FRESH_S = 60.0
 #: Уже смотрим на людей - не поворачиваемся, рад (10°).
 FACING_TOLERANCE_RAD = math.radians(10.0)
 #: Откуда направление: люди по лидару или разворот по умолчанию.
@@ -117,11 +121,16 @@ def _yaw(orientation: Any) -> float:
 
 
 class OdomTrail:
-    """След робота по ``/odom``: точка через :data:`TRAIL_STEP_M` пути; потерянные кадры одометрии не пишутся."""
+    """След робота по ``/odom``: точка через :data:`TRAIL_STEP_M` пути; потерянные кадры одометрии не пишутся.
 
-    def __init__(self, node: Any = None) -> None:
+    Робот не двигался дольше :data:`TRAIL_FRESH_S` - следа нет: те, кто рядом, за ним не шли.
+    """
+
+    def __init__(self, node: Any = None, clock: Callable[[], float] = time.monotonic) -> None:
         self._points: Any = collections.deque(maxlen=TRAIL_POINTS)
         self._pose: Optional[Tuple[float, float, float]] = None
+        self._moved_at: Optional[float] = None
+        self._clock = clock
         self._lock = threading.Lock()
         if node is not None:
             from nav_msgs.msg import Odometry  # noqa: PLC0415 - ROS-типы только в рантайме ноды
@@ -141,14 +150,16 @@ class OdomTrail:
                 last = None
             if last is None or math.dist(last, point) >= TRAIL_STEP_M:
                 self._points.append(point)
+                self._moved_at = self._clock()
             self._pose = (point[0], point[1], _yaw(pose.orientation))
 
     def relative(self) -> Optional[float]:
-        """Направление на след относительно курса робота, рад; робот не отъезжал на 1,5 м - ``None``."""
+        """Направление на след относительно курса робота, рад; робот не отъезжал на 1,5 м или давно стоит - ``None``."""
         with self._lock:
             pose = self._pose
             points = list(self._points)
-        if pose is None:
+            moved_at = self._moved_at
+        if pose is None or moved_at is None or self._clock() - moved_at > TRAIL_FRESH_S:
             return None
         point = fg.trail_point(points, (pose[0], pose[1]))
         if point is None:
