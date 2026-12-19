@@ -20,6 +20,7 @@ using Pose = ignition::math::Pose3d;
 using ECM = sim::EntityComponentManager;
 
 // Operator commands for the guests: ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "follow"'
+// One guest only: 'data: "stay person_guest_2"'.
 constexpr char kGuestTopic[] = "/rob_box/guests";
 
 struct Body {
@@ -100,6 +101,7 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     for (auto e = config->FindElement("guest"); e; e = e->GetNextElement("guest")) {
       std::istringstream params(e->Get<std::string>());
       students.push_back(Student::guest(params));
+      students.back().name = e->Get<std::string>("name");
       bodies.emplace_back(e->Get<std::string>("name"));
       ++guests;
     }

@@ -6,6 +6,7 @@
 #include <functional>
 #include <istream>
 #include <queue>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -109,6 +110,7 @@ struct Student {
   // Guests only: the waiting place is `goal`, the street is `home`.
   Visit visit = Visit::none;
   double delay = 0, gap = 0, closest = 1e9, still = 0;
+  std::string name;
 
   explicit Student(std::istream &in) {
     if (!(in >> pos.x >> pos.y >> goal.x >> goal.y >> start >> speed >> scale))
@@ -394,12 +396,16 @@ inline void visit(const Grid &floor, Student &s, std::vector<Student> &people, c
   walk(s, people, bot, dt, pace);
 }
 
-// Operator commands for all guests at once. Returns the number of guests, -1 for an unknown word.
-inline int command(std::vector<Student> &people, const std::string &word, double now) {
+// Operator commands: "follow" for all guests, "stay person_guest_2" for one of them (a straggler).
+// Returns the number of guests addressed, -1 for an unknown word.
+inline int command(std::vector<Student> &people, const std::string &line, double now) {
+  std::istringstream input(line);
+  std::string word, who;
+  input >> word >> who;
   if (word != "enter" && word != "wait" && word != "follow" && word != "stay" && word != "reset") return -1;
   int count = 0;
   for (auto &s : people) {
-    if (s.visit == Visit::none) continue;
+    if (s.visit == Visit::none || (!who.empty() && s.name != who)) continue;
     ++count;
     s.route.clear();
     s.replan = now;

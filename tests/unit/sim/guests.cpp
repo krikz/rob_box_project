@@ -98,6 +98,8 @@ int main() {
   std::cin >> room.x >> room.y >> meet.x >> meet.y;
   assert(std::cin);
   for (const auto &s : guests) assert(floor.free(s.home) && floor.free(s.goal));
+  guests[0].name = "person_guest_1";
+  guests[1].name = "person_guest_2";
 
   Tour tour(floor, guests);
   // Nobody enters before the delay, "enter" lets them in at once.
@@ -148,6 +150,20 @@ int main() {
     assert(s.pos.x < tour.bot.pos.x);
     assert(distance(s.pos, tour.bot.pos) < s.gap + 1.5);
   }
+
+  // A straggler: the second guest stops, the first one keeps following; then it catches up.
+  assert(command(tour.people, "stay person_guest_2", tour.t) == 1);
+  ok = tour.drive({room.x + 10, 0}, 60);
+  tour.wait(10);
+  tour.report("straggler");
+  assert(ok && tour.people[0].visit == Visit::following && tour.people[1].visit == Visit::settled);
+  assert(distance(tour.people[0].pos, tour.bot.pos) < tour.people[0].gap + 1);
+  assert(distance(tour.people[1].pos, tour.bot.pos) > 3);
+  assert(command(tour.people, "follow person_guest_2", tour.t) == 1);
+  tour.wait(15);
+  tour.report("caught up");
+  assert(tour.all(Visit::following));
+  assert(distance(tour.people[1].pos, tour.bot.pos) < tour.people[1].gap + 1);
 
   // Parked for long: the tour is over, they stay and let the robot pass.
   tour.wait(guide::release + 5);
