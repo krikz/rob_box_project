@@ -4997,9 +4997,14 @@ GOAL_MET_STEP = "goal_met"
 #: своё продолжение (:data:`TASK_SOURCE`).
 GOAL_SOURCE = "goal"
 GOAL_ROUNDS_MAX = 2
-GOAL_MORE_NOTE = ("[цель маршрута не выполнена: {verb} {target}{item}, сделано {done}. Уже был: {places}. Поезжай туда, "
-                  "где ещё не был и где бывают люди: поездки с поручением по приезде, последняя - обратно{back}. Цель "
-                  "уже идёт со счётом - поле goal не нужно. Больше ехать некуда - passed]")
+GOAL_MORE_NOTE = ("[цель маршрута не выполнена: {verb} {target}{item}, сделано {done}. Уже был: {places}.{fresh} Поезжай "
+                  "туда, где ещё не был и где бывают люди: поездки с поручением по приезде, последняя - обратно{back}. "
+                  "Цель уже идёт со счётом - поле goal не нужно. Больше ехать некуда - passed]")
+#: Места карты, где робот ещё не был, в :data:`GOAL_MORE_NOTE` (стенд HIL 19.12.2026 03:59Z: в срезе хода «куда ещё» не
+#: было ``list_waypoints`` - модель не видела других мест и промолчала). Реестр точек неизвестен - пусто.
+GOAL_MORE_FRESH = " Ещё не был: {places}."
+#: Сколько мест, где ещё не был, перечислить в :data:`GOAL_MORE_FRESH`: реплика хода не должна стать картой.
+GOAL_MORE_FRESH_MAX = 16
 #: Куда обратно в :data:`GOAL_MORE_NOTE`: имя точки дороги обратно из плана; у плана без неё - пусто.
 GOAL_MORE_BACK = " ({place})"
 #: Дорога обратно в плане цели - последний шаг, поездка этими тулами без реплики и поручения (``turn.goal_turn_at``):
@@ -5830,6 +5835,16 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " the next command. The request has no word to drive but needs you elsewhere («из санузла сигаретами"
                " тянет — разберись») → still put the trips into the command: the robot first asks «Поехать: …?» and"
                " drives only after «да»; do not tell what you have not seen there."),
+    PromptRule("tour", (AGENTS[0],),
+               "You lead people who walk behind you («проведи гостей по этажу», «экскурсия», «ты гид для двоих») →"
+               " ONE command, a route of at most 8 actions. First meet them: they are not in view at the start → a turn"
+               " step `move_direction` «направо» with `angle` 180, then `approach_person` with a `then` note: greet"
+               " them, say who you are, ask them to follow you. Then for each place: the trip there, followed by a turn"
+               " step `move_direction` «направо» `angle` 180 that has the `then` note — after it you face the group:"
+               " look (`get_perception_context`) and count the people against how many you lead; all are here → tell"
+               " about the place briefly; fewer → call them and wait with the observation tool («подошли ли все?»),"
+               " then tell. Never say in ready words that everyone is here: you have not looked. End with the trip back"
+               " and, after a turn, a goodbye. Meeting, two places and the way back fit into the 8 actions."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"
