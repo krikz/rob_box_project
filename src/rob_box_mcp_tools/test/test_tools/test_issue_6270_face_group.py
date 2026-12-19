@@ -385,6 +385,22 @@ def test_odom_trail_points_back_the_way_the_robot_came(tools):
 
 
 @pytest.mark.unit
+def test_odom_trail_goes_stale_while_the_robot_stands(tools):
+    # Стенд №93: экскурсия началась там, где робот простоял после прошлой пробы, - старый след не «шли следом».
+    now = [100.0]
+    trail = tools.face_group.OdomTrail(clock=lambda: now[0])
+    for step in range(31):
+        trail.on_odom(_odom(0.1 * step, 0.0))
+    assert trail.relative() == pytest.approx(math.pi, abs=0.01)
+    now[0] += tools.face_group.TRAIL_FRESH_S + 1  # простоял больше минуты
+    trail.on_odom(_odom(3.0, 0.0, yaw=math.pi / 2))  # разворот на месте - не езда
+    assert trail.relative() is None
+    for step in range(1, 21):
+        trail.on_odom(_odom(3.0, 0.1 * step, yaw=math.pi / 2))  # поехал дальше - след снова свежий
+    assert abs(trail.relative()) == pytest.approx(math.pi, abs=0.01)  # позади
+
+
+@pytest.mark.unit
 def test_catalog_shape_and_open_with_the_core(tools):
     """Ядро знает тул с 0.7.169 (класс, владелец, фразы, срез экскурсии и хода остановки) - тул открыт личности."""
     tool = _tool(tools, None, None)
