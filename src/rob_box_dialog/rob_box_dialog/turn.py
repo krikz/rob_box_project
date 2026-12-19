@@ -2594,6 +2594,15 @@ def command_tools(result: Any) -> List[str]:
     return [call.tool for call in getattr(result, "actions", ())]
 
 
+def command_perform(result: Any) -> Dict[str, Any]:
+    """Поле ``perform`` события ``command`` - вид выступления команды (``knowledge.PERFORM_KINDS``: песня, рэп,
+    сказка, стих). Выступление уходит владельцу (:func:`hand_perform`) мимо событий ``action`` и ``speech``, и экран
+    «ГОЛОВА» показывал поющего робота как «ДЕЛАЕТ: без действий» (мостик `vector4`, 19.12.2026 16:57Z,
+    rob_box_project#6270). Выступления в команде нет или ответ модели невалиден - поля нет."""
+    perform = getattr(result, "perform", None)
+    return {"perform": perform.kind} if perform is not None else {}
+
+
 def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequence[ToolCall],
                 snap: SessionSnapshot) -> None:
     """Вереница (ADR-0165 §3): фраза плана - речь модели, если она есть и ничего не утверждает сделанным, иначе план
@@ -3926,7 +3935,8 @@ class TurnEngine:
                 return
             data = answer.result.reason if isinstance(answer.result, Invalid) else None
             self._event("command", turn, data={"provider": answer.provider, "valid": data is None, "reason": data,
-                                               "tools": command_tools(answer.result)})
+                                               "tools": command_tools(answer.result),
+                                               **command_perform(answer.result)})
             result = silence_insisted(answer.result)
             more = await act_on_result(self, turn, result, snap, last)
             if more is None:
