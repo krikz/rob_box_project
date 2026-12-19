@@ -102,6 +102,9 @@ class SongRequest:
     mood: str = ""
     # слова, которые человек дал сам и просит спеть дословно (#4973); пусто — текст пишет LLM
     lyrics: str = ""
+    # слова человека, которых мало для песни («спой с этими словами: зима и снег»): текст пишет LLM, но с ними —
+    # слово владельца 19.12 16:40Z: «иногда интересно, чтобы он сочинил, используя слова, если там пара слов всего»
+    words: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,8 @@ def lyrics_prompt(request: SongRequest, language: str, problem: str = "") -> str
     genre = kn.GEN_STYLES[request.genre].name if request.genre in kn.GEN_STYLES else "на твой выбор"
     lines = [f"Просьба человека: {request.theme}", f"Жанр: {genre}", f"Настроение: {request.mood or 'на твой выбор'}",
              f"Язык: {LANGUAGE_NAMES.get(language, language)}"]
+    if request.words:
+        lines.append(f"Слова человека — они должны прозвучать в песне: {request.words}")
     if problem:
         lines.append(f"Прошлый ответ не принят: {problem}. Исправь.")
     return "\n".join(lines)
