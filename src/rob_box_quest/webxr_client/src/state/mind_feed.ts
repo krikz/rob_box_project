@@ -316,6 +316,23 @@ const PERSON_TOOL_WORDS: Readonly<Record<string, string>> = {
 export function toolWord(tool: string): string {
   return TOOL_WORDS[tool] ?? tool;
 }
+/**
+ * Вид выступления команды (ядро 0.7.187: `command.data.perform`) словом; незнакомый — кодом. Выступление — не тул:
+ * событий «начал» и «кончил» у него нет, поэтому мостик называет его без статуса. До этого поля блок «ДЕЛАЕТ» писал
+ * «без действий», пока робот пел (осмотр мостика 19.12.2026).
+ */
+export const PERFORM_WORDS: Readonly<Record<string, string>> = {
+  song: "песня",
+  rap: "рэп",
+  tale: "сказка",
+  poem: "стихи"
+};
+
+/** Строка выступления команды: «выступление: песня»; вида нет — пусто. */
+export function performText(perform: unknown): string {
+  if (typeof perform !== "string" || perform === "") return "";
+  return `выступление: ${PERFORM_WORDS[perform] ?? perform}`;
+}
 const TASK_WORDS: Record<string, string> = { route: "МАРШРУТ", errand: "ПОРУЧЕНИЕ" };
 // Статусы шагов вереницы — как у ядра (`done`, `pending`, `failed`, `cancelled` …); незнакомый показывается кодом.
 const STEP_WORDS: Record<string, string> = {
@@ -1346,7 +1363,7 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
     return { text: ["✗ НАРУШЕНИЕ", reason, provider].filter(Boolean).join("\n"), note, tone: "bad" };
   }
   const tools = Array.isArray(command.data.tools) ? command.data.tools.filter((t) => typeof t === "string") : [];
-  const lines = ["✓ ПРИНЯТО", toolsSummary(tools), provider];
+  const lines = ["✓ ПРИНЯТО", toolsSummary(tools), performText(command.data.perform), provider];
   return { text: lines.filter(Boolean).join("\n"), note, tone: "ok" };
 }
 
@@ -1364,6 +1381,9 @@ export function toolsSummary(tools: readonly string[]): string {
 function doingBlock(turn: TurnState | null, chain: ChainState | undefined, goalDone: number): MindBlockView {
   if (turn === null || turn.actions.length === 0) {
     if (turn !== null && chain !== undefined) return chainDoingBlock(chain, goalDone);
+    // Выступление — не тул, действий в ходе нет: называем его, а не «без действий».
+    const perform = performText(turn?.command?.data.perform);
+    if (perform) return { text: perform, note: "", tone: "normal" };
     const idle = turn !== null && turn.summary !== null && turn.id !== "";
     return idle ? { text: "без действий", note: "", tone: "dim" } : DASH_BLOCK;
   }
