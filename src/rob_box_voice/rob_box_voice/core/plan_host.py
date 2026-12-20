@@ -28,6 +28,7 @@ from rob_box_dialog_host.tts_voice_registry import (gender_of, known_provider, r
 
 from . import clip_end, perform_ask
 from rob_box_dialog_host.music_player_state import parse_music_event
+from .demand_timer import DemandTimer
 from .perform_host import TICK_S, PerformHost
 from .plan_tools import PlanToolExecutor
 from .turn_context import tts_state
@@ -69,9 +70,18 @@ def make_tool_executor(node: Any, provider_adapter: Any, on_tool: Any) -> PlanTo
                                      perform_event, kn.SPEECH_OUTPUT_LATENCY_MS, clock=lambda: _now(node),
                                      playing=lambda: _foreign_music(node),
                                      on_ask=lambda title: perform_ask.open_window(node, title),
-                                     speaking=lambda: "speech" in planner.state.busy())
-    node.create_timer(TICK_S, executor.performer.tick)
+                                     speaking=lambda: "speech" in planner.state.busy(),
+                                     on_start=lambda: ticker.wake())
+    # Тик выступления — только пока оно идёт (#6604): в покое таймер стоит и не будит исполнитель ноды 10 раз в секунду.
+    ticker = DemandTimer(executor.performer.tick, busy=lambda: performing(executor.performer))
+    ticker.bind(node.create_timer(TICK_S, ticker.tick))
     return executor
+
+
+def performing(host: PerformHost) -> bool:
+    """Идёт выступление: блок есть и не кончился. Без блокировки хоста — его старт зовёт таймер под своей (#6604)."""
+    block = host.block
+    return block is not None and not block.ended
 
 
 def _arm_chimera_abort(node: Any) -> None:

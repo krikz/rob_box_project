@@ -38,7 +38,8 @@ from rob_box_llm.provider import ToolCall, ToolResult
 
 _LOG = logging.getLogger(__name__)
 AGENT = "personality"
-#: Шаг таймера выступления: граница сегмента (за 2 с до конца) и срок подложки.
+#: Шаг таймера выступления: граница сегмента (за 2 с до конца) и срок подложки. Таймер тикает, только пока идёт
+#: выступление (``core.demand_timer``, #6604): без него он будил исполнитель ``dialog_node`` 10 раз в секунду впустую.
 TICK_S = 0.1
 REQUEST_MUSIC, STOP_MUSIC = "request_music", "stop_music"
 #: События плеера, которые блок узнаёт из топика. ``rejected`` подложки — только из ответа тула: второй экземпляр
@@ -143,8 +144,11 @@ class PerformHost:
                  emit: Callable[[PlanEvent], None], output_latency_ms: int,
                  clock: Callable[[], float] = time.time, playing: Callable[[], str] = str,
                  on_ask: Callable[[str], None] = lambda title: None,
-                 speaking: Callable[[], bool] = lambda: False) -> None:
+                 speaking: Callable[[], bool] = lambda: False,
+                 on_start: Callable[[], None] = lambda: None) -> None:
         self._latency_ms = int(output_latency_ms)
+        #: Блок выступления создан — запустить таймер тика (он стоит, пока выступлений нет, #6604).
+        self._on_start = on_start
         #: Голос занят чужой речью (столбец ``speech`` снимка планировщика): сторож выступления её не считает сбоем.
         self._speaking = speaking
         self._clock = clock
@@ -223,6 +227,7 @@ class PerformHost:
                                       voice_busy=self._speaking)
             playing = self._playing() if perf.backing in kn.PERFORM_BACKING_MOODS else ""
             self._run.apply(self.block.start(self._clock(), playing))
+            self._on_start()
             return {"status": "pending", "block_id": self.block.block_id}
 
     def edit(self, perf: Performance, turn_id: str = "", epoch: int = 0) -> Dict[str, Any]:
