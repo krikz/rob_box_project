@@ -141,6 +141,10 @@ def run_gh(args: list, repo: str) -> list:
         data = json.loads(proc.stdout or "[]")
     except ValueError:
         return []
+    if isinstance(data, dict):
+        # «gh pr view --json» и «gh issue view --json» отдают объект, а не список: без этого восстановление
+        # потерянных фактов (refetch_fact_by_key) всегда возвращало пусто
+        return [data]
     return data if isinstance(data, list) else []
 
 
@@ -233,12 +237,14 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
             "key": key,
         }
     rows = run_gh(
-        ["issue", "view", str(number), "--repo", repo, "--json", "number,title,body,closedAt,url,comments"],
+        ["issue", "view", str(number), "--repo", repo, "--json", "number,title,body,closedAt,url,comments,stateReason"],
         repo,
     )
     if not rows:
         return {}
     issue = rows[0] if isinstance(rows[0], dict) else {}
+    if str(issue.get("stateReason") or ISSUE_DONE) != ISSUE_DONE:
+        return {}  # закрыт без выполнения — не событие для поста
     comments = issue.get("comments") or []
     evidence = []
     for comment in comments:
@@ -250,6 +256,7 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
         "claim": f"Issue #{issue.get('number')} закрыт: {issue.get('title')}",
         "source": f"issue #{issue.get('number')} ({issue.get('url', '')})",
         "closed_at": issue.get("closedAt"),
+        "state_reason": ISSUE_DONE,
         "evidence": evidence[:3],
         "visible": visible(issue.get("title", "")),
         "key": key,
@@ -356,8 +363,15 @@ def collect_merged_prs(repo: str, since: str) -> list:
     return facts
 
 
-def collect_closed_issues(repo: str, since: str) -> list:
-    """Закрытые issue с комментариями-доказательствами: только те, где в комментариях есть цифры или run_id."""
+# Issue закрыт как сделанный. «Не будем делать» (NOT_PLANNED) и дубликат — не событие для поста: «Issue закрыт:
+# живое лицо — фон-эффекты» читается как «сделали», а его закрыли без выполнения (20.12: 9 из 182 таких фактов).
+ISSUE_DONE = "COMPLETED"
+
+
+def collect_closed_issues(repo: str, since: str, withdrawn: Optional[list] = None) -> list:
+    """Закрытые как сделанные issue с комментариями-доказательствами: только те, где в комментариях есть цифры или run_id.
+
+    Закрытые без выполнения — не факт; их ключи — в ``withdrawn`` (если такой факт уже ждёт, сессия его уберёт)."""
     issues = run_gh(
         [
             "issue",
@@ -369,7 +383,7 @@ def collect_closed_issues(repo: str, since: str) -> list:
             "--search",
             f"closed:>={since}",
             "--json",
-            "number,title,body,closedAt,url,comments",
+            "number,title,body,closedAt,url,comments,stateReason",
             "--limit",
             "40",
         ],
@@ -377,6 +391,11 @@ def collect_closed_issues(repo: str, since: str) -> list:
     )
     facts = []
     for issue in issues:
+        reason = str(issue.get("stateReason") or "")
+        if reason and reason != ISSUE_DONE:
+            if withdrawn is not None:
+                withdrawn.append(f"issue:{issue.get('number')}")
+            continue
         comments = issue.get("comments") or []
         evidence = []
         for comment in comments:
@@ -391,11 +410,34 @@ def collect_closed_issues(repo: str, since: str) -> list:
                 "claim": f"Issue #{issue.get('number')} закрыт: {issue.get('title')}",
                 "source": f"issue #{issue.get('number')} ({issue.get('url', '')})",
                 "closed_at": issue.get("closedAt"),
+                "state_reason": reason or ISSUE_DONE,
                 "evidence": evidence[:3],
                 "visible": visible(issue.get("title", "")),
             }
         )
     return facts
+
+
+def not_done_issues(repo: str, numbers: list, query=None) -> tuple:
+    """(ключи issue, закрытых без выполнения; ключи проверенных как сделанные). Одним запросом GraphQL на 100 номеров.
+
+    Нужна для фактов, которые ждут с прошлых сессий: они собраны до того, как сборщик смотрел причину закрытия.
+    Нет сети или ответа — ничего не снимаем (молча не теряем факт)."""
+    owner, _, name = repo.partition("/")
+    run = query or (lambda text: run_gh(["api", "graphql", "-f", f"query={text}"], repo))
+    not_done, done = set(), set()
+    unique = sorted({int(number) for number in numbers if str(number).isdigit()})
+    for start in range(0, len(unique), 100):
+        batch = unique[start:start + 100]
+        fields = " ".join(f"i{number}: issue(number: {number}) {{ stateReason }}" for number in batch)
+        rows = run(f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+        repository = (((rows or [{}])[0] or {}).get("data") or {}).get("repository") or {}
+        for alias, value in repository.items():
+            reason = (value or {}).get("stateReason")
+            if not reason or not alias.startswith("i"):
+                continue
+            (done if reason == ISSUE_DONE else not_done).add(f"issue:{alias[1:]}")
+    return not_done, done
 
 
 def collect_runs(repo: str, since: str) -> list:
@@ -922,14 +964,16 @@ def main() -> int:
     if not since:
         since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    # Ключи событий, которые не материал: прогоны, где цели не достигнуты, issue, закрытые без выполнения.
+    # Факты о них, собранные раньше, сессия убирает из ожидания.
+    withdrawn: list = []
     facts = []
     facts += collect_merged_prs(args.repo, since)
-    facts += collect_closed_issues(args.repo, since)
+    facts += collect_closed_issues(args.repo, since, withdrawn)
     facts += collect_runs(args.repo, since[:10])
     # Прогоны робота с песочницы (issue #4702): за неделю робот ездил по
     # складу, а в фактах прогонов не было — тема выбиралась из одних PR.
     # Без ключа или без песочницы сборщик молча отдаёт пустой список.
-    withdrawn: list = []  # прогоны, которые по новому счёту целей — не материал (их старые факты — из ожидания)
     facts += collect_robot_runs(withdrawn=withdrawn)
     # Факты о файлах и медиа читаются из worktree на origin/develop: рабочая ветка
     # студии свежих материалов не содержит (требование координатора, 06.11).
@@ -958,6 +1002,17 @@ def main() -> int:
     # предложила бы снова. Поэтому факт из ожидания не добавляется вторым, а его
     # счётчик переносится на свежий.
     fresh_by_key = {fact.get("key"): fact for fact in facts}
+    # Issue из ожидания, собранные до того, как сборщик смотрел причину закрытия: проверяем одним запросом.
+    unchecked = {
+        fact.get("key"): fact
+        for fact in st.pending_facts(state)
+        if str(fact.get("key") or "").startswith("issue:") and not fact.get("state_reason")
+    }
+    if unchecked:
+        not_done, done = not_done_issues(args.repo, [key.split(":", 1)[1] for key in unchecked])
+        withdrawn += sorted(not_done)
+        for key in done:
+            unchecked[key]["state_reason"] = ISSUE_DONE  # уйдёт в ожидание с фактом: второй раз не спрашиваем
     for fact in st.pending_facts(state):
         key = fact.get("key")
         if not key or key in closed or key in withdrawn:
