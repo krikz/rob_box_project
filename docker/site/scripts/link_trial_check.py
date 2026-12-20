@@ -24,7 +24,8 @@
   (она площадке запрещена), а решётка одним ответом ``get_map`` и новая публикация карты доходят;
 * звук оператора ``/audio/quest_in`` дошёл до робота;
 * службы руля и лиц отвечают, снимок на 150 КБ цел; служба вне белого списка не отвечает;
-* цель Nav2 через мост консоли ``Nav2GoalBridge``: принята, обратная связь, «доехал»; отмена; отказ сервера.
+* цель Nav2 через мост консоли ``Nav2GoalBridge``: принята, обратная связь, «доехал»; отмена; отказ сервера;
+* сама консоль пробы (её ``/healthz``): слышит «робота» и не нашла тем с другой версией сообщения.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ import json
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from typing import Optional
 
 import rclpy
@@ -78,6 +81,12 @@ FRAME_BYTES = 20_000
 AUDIO_BYTES = 960
 PHOTO_BYTES = 150_000
 MAP_SIDE = 10
+
+# /healthz консоли пробы: сверка идёт в сети роутера площадки, где узел консоли слушает петлевой адрес
+# (WS_PORT в compose.link-trial.yaml).
+CONSOLE_HEALTH_URL = "http://127.0.0.1:8766/healthz"
+# Одометрия «робота» идёт 10 раз в секунду: консоль, которая слышала её дольше стольких миллисекунд назад, не слышит.
+CONSOLE_ROBOT_MAX_AGE_MS = 2000
 
 LINK_UP_TIMEOUT_S = 40.0
 # Сколько ждать историю «защёлкнутой» темы после того, как линк поднялся. За это же время история карты прийти
@@ -344,6 +353,37 @@ def check_nav2(listener: Listener, report: Report) -> None:
     report.line("цель Nav2: отказ сервера", got == [STATE_REJECTED], " → ".join(got) or "событий нет")
 
 
+def check_console(report: Report) -> None:
+    """Что видит сама консоль пробы: слышит ли она «робота» и совпали ли версии сообщений (``/healthz``)."""
+    try:
+        with urllib.request.urlopen(CONSOLE_HEALTH_URL, timeout=5.0) as response:  # noqa: S310 — петлевой адрес
+            robot = json.loads(response.read().decode("utf-8")).get("robot") or {}
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        report.line("консоль пробы отвечает на /healthz", False, f"{type(error).__name__}: {error}")
+        return
+    age_ms = robot.get("age_ms")
+    heard = isinstance(age_ms, int) and 0 <= age_ms <= CONSOLE_ROBOT_MAX_AGE_MS
+    report.line(
+        "консоль слышит робота",
+        heard,
+        f"одометрия {age_ms} мс назад (нужно от 0 до {CONSOLE_ROBOT_MAX_AGE_MS})",
+    )
+    if "type_mismatch" not in robot:
+        # Образ консоли без сверки типов (до #6448): поля нет — судить не по чему, и это не отказ линка.
+        report.line(
+            "версии сообщений у консоли и робота",
+            True,
+            "консоль поле type_mismatch не отдаёт — образ старше #6448",
+        )
+        return
+    mismatch = robot["type_mismatch"]
+    report.line(
+        "версии сообщений у консоли и робота",
+        mismatch == [],
+        "совпадают" if mismatch == [] else "расходятся: " + ", ".join(str(name) for name in mismatch),
+    )
+
+
 def main() -> int:
     rclpy.init()
     listener = Listener()
@@ -364,6 +404,7 @@ def main() -> int:
         check_topics(listener, report)
         check_services(listener, report, people, heard_before)
         check_nav2(listener, report)
+        check_console(report)
     finally:
         executor.shutdown(timeout_sec=2.0)
         rclpy.try_shutdown()

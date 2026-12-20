@@ -208,3 +208,11 @@ def test_the_ceiling_rate_the_check_expects_matches_the_gateway_rule() -> None:
     low, high = _constants(CHECK)["CEILING_PASSED_HZ"]
     assert low < passed < high, (low, passed, high)
     assert _constants(ROBOT)["CEILING_HZ"] > high, "издатель должен слать чаще, чем пропускает шлюз, иначе прореживание не видно"
+
+
+def test_the_check_reads_the_health_of_the_trial_console_on_its_own_port() -> None:
+    """Сверка спрашивает /healthz у консоли пробы: тот же порт, что WS_PORT консоли, и петлевой адрес её сети."""
+    console = _environment(_services(LINK)["link-site-quest"])
+    assert _constants(CHECK)["CONSOLE_HEALTH_URL"] == f"http://{console['WS_HOST']}:{console['WS_PORT']}/healthz"
+    source = CHECK.read_text(encoding="utf-8")
+    assert '"type_mismatch" not in robot' in source, "образ консоли без сверки типов (до #6448) пробу не роняет"
