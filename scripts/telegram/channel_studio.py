@@ -995,7 +995,7 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
             )
     answer, offer = split_reply(run_reply_agent(text, idea))
     if not answer:
-        answer = "Не смог ответить сейчас — модель не дала ответа, который прошёл бы проверку."
+        answer = "Модель сейчас не ответила — это сбой студии, а не отказ: причина записана в журнал."
     buttons = None
     if post and offer:
         # Модель предлагает действие полем offer, кнопку строит код (#4513).
@@ -1007,8 +1007,8 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
     elif post:
         # Подсказку строит код, а не модель: как править черновик — знает студия, а не LLM.
         answer += (
-            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «ролик до/после», «убери …») пиши прямо сюда — "
-            "студия сделает её на месте."
+            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «другой трек», «убери …») пиши прямо сюда — "
+            "студия сделает её и пришлёт черновик заново."
         )
     elif offer and candidates:
         # Неясно, о каком из черновиков речь: не пустота вместо обещанной кнопки, а выбор кнопками —
@@ -1080,16 +1080,27 @@ def discussed_idea(state: dict) -> dict:
 
 
 def run_reply_agent(text: str, idea: dict) -> str:
-    """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом)."""
+    """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом).
+
+    Модель иногда молчит или отвечает не по схеме: одна повторная попытка. Причина пустого ответа — в журнал
+    сервиса (stderr): 20.12 на просьбу про звук ушла отписка «модель не дала ответа», а почему — узнать было негде.
+    """
     script = Path(__file__).with_name("studio_reply.py")
     cmd = ["python3", str(script), "--message", text, "--json"]
     if idea.get("id"):
         cmd += ["--idea-id", idea["id"]]
-    try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return (done.stdout or "").strip()
+    for attempt in (1, 2):
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"ответчик: попытка {attempt} — {type(exc).__name__}", file=sys.stderr, flush=True)
+            continue
+        answer = (done.stdout or "").strip()
+        if answer:
+            return answer
+        reason = (done.stderr or "").strip().splitlines()[-1:] or [f"код {done.returncode}, вывода нет"]
+        print(f"ответчик: попытка {attempt} без ответа — {reason[0][:300]}", file=sys.stderr, flush=True)
+    return ""
 
 
 WATCH_LOCK = Path(os.environ.get("STUDIO_WATCH_LOCK", "/tmp/studio-poll.lock"))

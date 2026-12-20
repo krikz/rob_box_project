@@ -92,6 +92,9 @@ class Progress:
         # Причина неудачи для журнала и state.posts[id].last_error (#4513): раньше она была только
         # в индикаторе у Шифу, а в логе — «не вышло за 13.5 с» без слова о том, почему.
         self.failure: Optional[dict] = None
+        # Итог удачной работы словами — для state.posts[id].last_done: ответчик должен знать, что студия
+        # только что сделала (20.12: на «и где результат?» он отвечал про PR, а не про нажатую кнопку).
+        self.result = ""
 
     # ------------------------------------------------------------------ шаги
 
@@ -115,6 +118,7 @@ class Progress:
 
     def finish(self, text: str = "Готово") -> None:
         self._close_current()
+        self.result = text
         self.footer = f"<b>{esc(text)}</b>"
         self.action.stop()
         self._render()

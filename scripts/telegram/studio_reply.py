@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -68,8 +69,13 @@ SYSTEM_PROMPT = (
     "Действия над черновиком делает студия по кнопкам, а не ты. Если к вопросу подходит одно из них — "
     "предложи его полем offer (кнопку покажет код), а в тексте НЕ пиши «сделаю», «можно сделать», «запущу»: "
     "shorter — короче, simpler — проще, angle — другая подача, media — другая картинка, "
-    "animate — анимация (GIF), video — ролик (MP4, например «до/после» по записям прогонов). "
+    "animate — ролик по теме поста (тем же движком, что сюжеты; для поста про заезды — GIF по прогонам), "
+    "video — ролик MP4 по записям прогонов («до/после») или тот же ролик с другим звуком. "
     "post — прислать собранный пост целиком: текст и медиа (ролик, картинку).\n"
+    "После любого действия черновик приходит заново — последним сообщением студии с кнопками. Если Шифу "
+    "спрашивает, где результат или как его посмотреть, — скажи, что студия сделала последним (строки «Что "
+    "студия сделала…» ниже) и что результат в последнем сообщении с кнопками; предложи post — прислать ещё раз. "
+    "Про влитые правки и PR в таком ответе не рассказывай: спрашивают про черновик.\n"
     "Чего нет в этом списке, студия не умеет — так и скажи: «так пока не умею».\n"
     "Ответ — только текст ответа, без вступлений вроде «Конечно» и без markdown-заголовков. "
     "Без разметки: Telegram сам покажет текст как есть."
@@ -169,9 +175,96 @@ def _delivered_lines(idea: dict) -> list:
         lines.append(
             f"— ролик по этому черновику УЖЕ присылан в чат (message_id={message_id}). "
             "Если Шифу спрашивает, где ролик или какие есть заезды, отвечай по этим данным: "
-            "назови прогон и message_id отправленного ролика, а не «нигде нет записей»."
+            "назови прогон и скажи, что ролик уже в чате, а не «нигде нет записей»."
         )
     return lines
+
+
+# Как назвать действие в ответе: слова кнопок и просьб, а не внутренние имена.
+ACTION_NAMES = {
+    "media": "кнопка «Медиа»",
+    "animate": "кнопка «Анимация»",
+    "video": "ролик по просьбе",
+    "shorter": "кнопка «Короче»",
+    "simpler": "кнопка «Проще»",
+    "angle": "кнопка «Подача»",
+    "edit": "правка текста по просьбе",
+    "post": "«пришли пост»",
+    "file": "файл от Шифу",
+}
+MEDIA_NAMES = {
+    "infographic:card": "картинка — карточка поста",
+    "infographic:timeline": "картинка — список правок по датам",
+    "infographic:numbers": "картинка — карточка цифр",
+}
+
+
+def _when(stamp) -> str:
+    """«2026-12-20T10:36:26Z» → «20.12 10:36 UTC»; не разобралось — как есть."""
+    match = re.match(r"^\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})", str(stamp or ""))
+    return f"{match.group(2)}.{match.group(1)} {match.group(3)}:{match.group(4)} UTC" if match else str(stamp or "")
+
+
+def _media_line(idea: dict) -> str:
+    """Что сейчас стоит медиа черновика — словами."""
+    choice = str(idea.get("media_choice") or "")
+    motion = idea.get("last_motion") or {}
+    path = str(idea.get("media_path") or "")
+    if choice.startswith("feed-studio:") or (motion.get("template") == "reel" and motion.get("path") == path):
+        track = str(motion.get("track") or "")
+        return "ролик движком feed-studio" + (f", трек {track}" if track else "")
+    if choice in MEDIA_NAMES:
+        return MEDIA_NAMES[choice]
+    if choice.startswith("inbox:"):
+        return f"файл от Шифу ({choice.split(':', 1)[1]})"
+    if path.lower().endswith((".mp4", ".mov")):
+        return "ролик"
+    if path.lower().endswith(".gif"):
+        return "анимация (GIF)"
+    return "картинка" if path else ""
+
+
+def _action_lines(idea: dict) -> list:
+    """Что студия сделала с черновиком последним и где сейчас результат.
+
+    Разбор 20.12: Шифу нажал «Медиа», не увидел результата и спросил «и где?» — модель ответила про влитый PR:
+    о нажатой кнопке и её итоге она ничего не знала.
+    """
+    lines = []
+    done, error = idea.get("last_done") or {}, idea.get("last_error") or {}
+    if done:
+        name = ACTION_NAMES.get(str(done.get("action")), str(done.get("action") or "действие"))
+        lines.append(f"— последнее удачное действие ({_when(done.get('at'))}, {name}): {done.get('result') or 'готово'}")
+    if error:
+        name = ACTION_NAMES.get(str(error.get("action")), str(error.get("action") or "действие"))
+        lines.append(
+            f"— последняя неудача ({_when(error.get('at'))}, {name}): на шаге «{error.get('step') or '?'}» — "
+            f"{error.get('reason') or 'причина не записана'}"
+        )
+    if idea.get("status") == "approved":
+        lines.append("— черновик ОДОБРЕН: пост стоит в очереди канала и выйдет в ближайший слот, кнопками его уже не правят")
+    elif idea.get("status") == "proposed" and idea.get("message_id"):
+        lines.append(
+            f"— черновик с результатом — ПОСЛЕДНЕЕ сообщение студии с кнопками в этом чате "
+            f"(message_id={idea['message_id']}); прежние версии студия удаляет. Номера сообщений Шифу не называй — "
+            "скажи «последнее сообщение с кнопками»"
+        )
+    media = _media_line(idea)
+    if media and idea.get("message_id"):
+        lines.append(f"— сейчас в черновике: {media}")
+    return lines
+
+
+def _track_lines() -> list:
+    """Треки студии для роликов — MP3, которые Шифу прислал боту."""
+    inbox = Path(os.environ.get("STUDIO_TMP") or REPO_ROOT / "docker" / "studio" / "run") / "media" / "inbox"
+    names = sorted(path.name for path in inbox.glob("*.mp3")) if inbox.is_dir() else []
+    if not names:
+        return []
+    return [
+        f"Треки студии для роликов: {', '.join(names[:8])}. Новый трек у Шифу не проси. Другой звук — слова "
+        "«другой трек» или «трек <слово из названия>», «без музыки» — без звука; ещё один MP3 — прислать боту."
+    ]
 
 
 def discussed_idea(state: dict, idea_id: str = "") -> dict:
@@ -220,12 +313,19 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
         if delivered:
             lines.append("Что уже отправлено Шифу по этому черновику:")
             lines.extend(delivered)
+        actions = _action_lines(idea)
+        if actions:
+            lines.append("Что студия сделала с этим черновиком и где результат:")
+            lines.extend(actions)
     else:
         lines.append("Идея на обсуждении не указана — ответь по общему состоянию студии.")
     music = (state or {}).get("music") or {}
-    if music.get("path"):
-        # Трек уже принят — бот не должен снова просить его прислать
-        # (Шифу: «ты что грнешь у тебя все есть», 07.11).
+    tracks = _track_lines()
+    if tracks:
+        # Треки у студии есть — бот не должен просить их снова (Шифу: «ты что грнешь у тебя все есть», 07.11)
+        # и не должен обещать «поставим принятый трек», когда просят ДРУГОЙ звук (20.12).
+        lines.extend(tracks)
+    elif music.get("path"):
         lines.append(f"Трек уже принят: {music.get('name') or music.get('path')} — накладываем на ролик.")
     history = conversation_history(state)
     if history:
