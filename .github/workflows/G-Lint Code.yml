@@ -286,6 +286,8 @@ jobs:
       # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
       # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
+      # test_binfmt_qemu.py — обработчик arm64 сборочной машины из закреплённого образа (#6302):
+      # docker/build/scripts/binfmt_qemu.sh идёт через bash, docker и каталог binfmt_misc подставные.
       # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
       # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
       # test_main_can_overlays.py — чистая карта Main Pi получает оверлеи CAN-шилда и после них перезагрузку
@@ -337,6 +339,7 @@ jobs:
             scripts/ci/tests/test_architecture_audit_board_targets.py \
             scripts/ci/tests/test_deploy_host_override.py \
             scripts/ci/tests/test_build_checkout_lag.py \
+            scripts/ci/tests/test_binfmt_qemu.py \
             scripts/ci/tests/test_diagnose_runner_network.py \
             scripts/ci/tests/test_build_site_image.py \
             scripts/robot_dev/tests/test_deploy_gate.py \
