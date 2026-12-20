@@ -757,7 +757,8 @@ Main Pi, поэтому этот способ для шлюза не годит�
   нему ворота передают роутеру шлюз робота; одно соединение — один шлюз;
 - **робот у консоли** — поле `robot` в `/healthz` консоли (`http://127.0.0.1:8766/healthz`): `age_ms` — сколько
   миллисекунд назад пришла одометрия робота (−1 — ещё не было), `supervisor_service` — видна ли консоли служба
-  `supervisor/execute` (`ServiceWatch`, #5817). Поле добавлено вместе со сторожем (`StatusAggregator.link_health`);
+  `supervisor/execute` (`ServiceWatch`, #5817). Поле добавлено вместе со сторожем (`StatusAggregator.link_health`).
+  Рядом лежит `type_mismatch` — темы с разными версиями сообщения у консоли и робота (#6302); сторож его не читает;
 - **роутер** — состояние healthcheck контейнера `zenoh-site-router` (Docker Engine API на сокете).
 
 Правила:

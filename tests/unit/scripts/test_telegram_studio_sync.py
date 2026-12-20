@@ -81,6 +81,12 @@ def studio(tmp_path: Path) -> SimpleNamespace:
         encoding="utf-8",
     )
     fake_restart.chmod(0o755)
+    # Боты других каналов (#6310) — тоже подменённый рестарт: тесты идут на хосте студии под тем же
+    # пользователем, и настоящий systemctl перезапустил бы боевой сервис.
+    bots_log = tmp_path / "bots-restart.log"
+    fake_bots_restart = tmp_path / "fake-bots-restart.sh"
+    fake_bots_restart.write_text("#!/bin/bash\necho restart >> '" + str(bots_log) + "'\n", encoding="utf-8")
+    fake_bots_restart.chmod(0o755)
 
     state_dir = tmp_path / "state"
     env = os.environ.copy()
@@ -88,6 +94,7 @@ def studio(tmp_path: Path) -> SimpleNamespace:
         {
             "STUDIO_REPO": str(clone),
             "STUDIO_SYNC_RESTART_CMD": str(fake_restart),
+            "STUDIO_SYNC_BOTS_RESTART_CMD": str(fake_bots_restart),
             "STUDIO_SYNC_STATE_DIR": str(state_dir),
             "STUDIO_SYNC_LOCK_FILE": str(tmp_path / "studio-sync.lock"),
         }
@@ -98,6 +105,7 @@ def studio(tmp_path: Path) -> SimpleNamespace:
         clone=clone,
         env=env,
         restart_log=restart_log,
+        bots_log=bots_log,
         state_dir=state_dir,
         tmp_path=tmp_path,
     )
@@ -177,10 +185,32 @@ def test_update_without_studio_code_does_not_restart_service(studio: SimpleNames
     assert done.returncode == 0, done.stdout + done.stderr
     assert _git(studio.clone, "rev-parse", "HEAD") == expected, "клон всё равно обязан обновиться"
     assert _restarts(studio) == 0, "код студии не менялся — рестарт рвал бы идущую работу кнопки"
+    assert not studio.bots_log.exists(), "боты других каналов тоже не тронуты"
     assert "код студии не изменился" in done.stdout
     state = _state(studio)
     assert state["result"] == "updated"
     assert state["restarted"] is False
+
+
+def test_studio_code_change_restarts_channel_bots_and_their_failure_is_not_fatal(studio: SimpleNamespace):
+    """#6310: боты других каналов исполняют код студии — перезапуск вместе со studio-watch; их сбой не роняет синхронизацию."""
+    _commit_upstream(studio.seed, "scripts/telegram/studio_channel_bot.py", "код ботов\n", "feat(studio): bots")
+
+    done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _restarts(studio) == 1
+    assert studio.bots_log.read_text(encoding="utf-8").split() == ["restart"]
+
+    _commit_upstream(studio.seed, "scripts/telegram/studio_channels.py", "ещё код\n", "fix(studio): channels")
+    env = dict(studio.env, STUDIO_SYNC_BOTS_RESTART_CMD="false")
+
+    done = _run(env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _restarts(studio) == 2, "studio-watch перезапущен"
+    assert "боты других каналов не перезапущены" in done.stdout
+    assert _state(studio)["result"] == "updated"
 
 
 @pytest.mark.parametrize(

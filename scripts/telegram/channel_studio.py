@@ -216,6 +216,17 @@ class StudioBot:
         """«печатает…» / «отправляет фото…»: статус живёт ≤ 5 с (Bot API, sendChatAction)."""
         return self._post("sendChatAction", {"chat_id": chat_id, "action": action}, timeout=10)
 
+    def get_me(self) -> dict:
+        """getMe: имя бота — проверка токена; сам токен наружу не печатается."""
+        return self._post("getMe", {}, timeout=20)
+
+    def send_video_id(self, chat_id: int, file_id: str, caption: str = "", keyboard: Optional[dict] = None) -> dict:
+        """Видео, уже загруженное этим ботом, — по file_id: копия черновика второму хозяину без повторной загрузки."""
+        params = {"chat_id": chat_id, "video": file_id, "caption": caption, "parse_mode": "HTML"}
+        if keyboard:
+            params["reply_markup"] = keyboard
+        return self._post("sendVideo", params, timeout=max(self.timeout, 60))
+
     def send_media(
         self,
         chat_id: int,

@@ -625,12 +625,15 @@ def test_console_healthz_carries_what_the_watchdog_reads() -> None:
     node = (QUEST / "quest_node.py").read_text(encoding="utf-8")
     assert "build_app(self.ws_server, robot_health=self._status.link_health)" in node
     status = (QUEST / "streams" / "status.py").read_text(encoding="utf-8")
-    assert (
-        'return {"age_ms": self.robot_age_ms(now_monotonic), "supervisor_service": self.supervisor_service}' in status
-    )
+    # Два поля, которые читает сторож; рядом с ними консоль вправе отдавать и другие (сторож лишних не замечает).
+    link_health = status[status.index("def link_health(") :].split("\n    def ", 1)[0]
+    assert '"age_ms": self.robot_age_ms(now_monotonic)' in link_health
+    assert '"supervisor_service": self.supervisor_service' in link_health
     server = (QUEST / "server" / "ws_server.py").read_text(encoding="utf-8")
     assert 'body["robot"] = robot_health()' in server
     assert wd.parse_console_health({"robot": {"age_ms": -1, "supervisor_service": "unknown"}}) == (-1, "unknown")
+    with_more = {"robot": {"age_ms": 40, "supervisor_service": "ok", "type_mismatch": ["/teleop_heartbeat"]}}
+    assert wd.parse_console_health(with_more) == (40, "ok"), "поле, которого сторож не знает, ему не мешает"
 
 
 def _service() -> dict:

@@ -86,10 +86,25 @@ sudo cp libhailort.so.4.24.0 /opt/rob_box/vendor/
 sudo chmod 0644 /opt/rob_box/vendor/*
 ```
 
-Отсюда их забирает шаг `Fetch HailoRT wheel + lib` перед сборкой
-`vision-hailo` (`L-Build Vision Pi Services.yml:507-522`). Есть fallback
-на `/tmp/` — хостовый `/tmp` проброшен в раннеры как `/tmp:/tmp`; это
-аварийный путь, канонический — `/opt/rob_box/vendor`.
+Отсюда их забирает хук `scripts/ci/fetch_hailort_wheel.sh` перед сборкой
+`vision-hailo` (`pre_build: fetch_hailort_wheel` в `docker/build-manifest.yaml`).
+
+Раннеры сборки — контейнеры. Каталог они видят через том
+`/opt/rob_box/vendor:/opt/rob_box/vendor:ro` в `docker/build/docker-compose.yaml`
+(#6302). До 20.12.2026 этого тома не было: хук находил файлы только в `/tmp`
+(хостовый `/tmp` проброшен в раннеры как `/tmp:/tmp`), куда их скопировали руками.
+`/tmp` система чистит при загрузке, поэтому после перезагрузки katana сборка
+упала бы. Путь через `/tmp` оставлен как аварийный; держать там копии не нужно.
+
+После первой раскладки файлов или смены тома раннеры надо пересоздать, когда
+сборок нет (том подключается при создании контейнера):
+
+```bash
+cd ~/rob_box_project/docker/build
+docker compose up -d --no-deps github-runner-1 github-runner-2 github-runner-3 github-runner-4 \
+  github-runner-5 github-runner-6 github-runner-7 github-runner-8
+docker exec build-github-runner-1 ls /opt/rob_box/vendor
+```
 
 ### 4.2 Vision Pi
 

@@ -101,6 +101,24 @@ if [ -f "$UNIT_SRC" ]; then
     echo "[studio-install] крон «studio: опрос кнопок» должен быть снят: hermes --profile studio cron list"
 fi
 
+# Боты других каналов (#6310): у канала свой бот и свои хозяева. Отдельный сервис рядом со studio-watch;
+# без токенов в .env.secrets он ждёт молча, токен подхватывается перезапуском.
+UNIT_SRC="$REPO_ROOT/docker/studio/studio-channel-bots.service"
+if [ -f "$UNIT_SRC" ]; then
+    mkdir -p "$UNIT_DIR"
+    sed "s#@REPO_ROOT@#$REPO_ROOT#g" "$UNIT_SRC" > "$UNIT_DIR/studio-channel-bots.service.tmp.$$"
+    mv -f "$UNIT_DIR/studio-channel-bots.service.tmp.$$" "$UNIT_DIR/studio-channel-bots.service"
+    echo "[studio-install] юнит: $UNIT_DIR/studio-channel-bots.service"
+    if [ "${STUDIO_ENABLE_SERVICE:-0}" = "1" ]; then
+        systemctl --user daemon-reload
+        systemctl --user enable --now studio-channel-bots.service
+        systemctl --user restart studio-channel-bots.service
+        echo "[studio-install] сервис studio-channel-bots включён и перезапущен"
+    else
+        echo "[studio-install] включить: systemctl --user daemon-reload && systemctl --user enable --now studio-channel-bots"
+    fi
+fi
+
 # Синхронизация клона студии с origin/develop (ADR-0172, issue #4703).
 # Юниты берём из репо, @REPO_ROOT@ заменяется на корень клона — так же,
 # как у studio-watch. Таймер раз в 5 минут: фикс из develop доезжает до
