@@ -1123,6 +1123,29 @@ def validate_post(
     for pattern, what in lib.POST_FORBIDDEN:
         if pattern.search(body):
             problems.append(f"в тексте {what}")
+    problems += code_name_problems(body)
+    return problems
+
+
+# Имя из кода: слова через подчёркивание («find_person», «person_detections»). Читателю оно ничего не говорит.
+# Адрес канала («@robbox_project») и ссылка («github.com/…/rob_box_project») — не имена из кода.
+CODE_NAME_RE = re.compile(r"(?<![@/.\w-])[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+(?![\w/])")
+CODE_SPAN_RE = re.compile(r"<(code|pre)\b[^>]*>.*?</\1>", re.S | re.I)
+
+
+def code_name_problems(body: str) -> list:
+    """Имена из кода в тексте поста: вне ``<code>`` им не место, а в заголовке — и в ``<code>`` тоже.
+
+    Заготовка дневника 20.12 вышла с тезисом «Find_person v2: робот умеет подъехать к человеку…»: модель взяла
+    имя навыка из заголовка PR. Задание и раньше просило ставить имена узлов и параметров в ``<code>``, только
+    если без них не понять, — теперь это проверяет код, и не прошедший текст получает повтор с причиной.
+    """
+    headline = (body or "").strip().split("\n", 1)[0]
+    in_headline = sorted(set(CODE_NAME_RE.findall(re.sub(r"<[^>]+>", " ", headline))))
+    problems = [f"в заголовке имя из кода «{name}» — заголовок пишется словами" for name in in_headline]
+    outside = CODE_SPAN_RE.sub(" ", body or "")
+    for name in sorted(set(CODE_NAME_RE.findall(re.sub(r"<[^>]+>", " ", outside))) - set(in_headline)):
+        problems.append(f"в тексте имя из кода «{name}» — назови по-человечески или поставь в <code>")
     return problems
 
 
