@@ -163,8 +163,6 @@ RUN . /opt/ros/lyrical/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("libro
 # librealsense2 в образе есть — без флага Version.h разошёлся бы с пакетным, и скрипт остановил бы сборку.
 # Слой в конце файла: кеш слоёв выше не сбрасывается. Пакет rtabmap в apt обновился — тег и sha256 ниже тоже
 # (заголовки и версия сверяются, сборка встанет).
-ARG RTABMAP_CORE_REF=0.23.14-lyrical
-ARG RTABMAP_CORE_SHA256=c7f44d93672877f61bafd374a816467fa1d35db6126b549da4d4ca268c0f673e
 COPY docker/base/rtabmap/rtabmap_pointmatcher.sh /tmp/rtabmap_pointmatcher.sh
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libboost-thread-dev \
@@ -175,8 +173,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libeigen3-dev \
         cmake \
     && rm -rf /var/lib/apt/lists/* \
-    && RTABMAP_PREFIX=/opt/ros/lyrical RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
-        RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF" JOBS=8 bash /tmp/rtabmap_pointmatcher.sh \
+    && JOBS=8 bash /tmp/rtabmap_pointmatcher.sh deps
+ARG RTABMAP_CORE_REF=0.23.14-lyrical
+ARG RTABMAP_CORE_SHA256=c7f44d93672877f61bafd374a816467fa1d35db6126b549da4d4ca268c0f673e
+RUN RTABMAP_PREFIX=/opt/ros/lyrical RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+        RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF" JOBS=8 bash /tmp/rtabmap_pointmatcher.sh core \
     && rm /tmp/rtabmap_pointmatcher.sh
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh
