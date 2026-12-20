@@ -242,8 +242,9 @@ def test_build_takes_the_owners_mp3_first_and_otherwise_a_found_track_with_its_c
     assert files["music"] == "own"
 
 
-def test_the_channel_bots_service_has_room_for_a_footage_render():
-    """20.12: рендер ролика из съёмки — пик 2,5 ГБ; при MemoryMax=1G OOM-killer убил сервис посреди сборки."""
-    unit = (REPO / "docker" / "studio" / "studio-channel-bots.service").read_text(encoding="utf-8")
+@pytest.mark.parametrize("service", ["studio-channel-bots.service", "studio-watch.service"])
+def test_studio_services_have_room_for_a_render(service):
+    """20.12: рендер ролика с клипом — пик anon 2,5 ГБ; при MemoryMax=1G OOM-killer убил сервис посреди сборки."""
+    unit = (REPO / "docker" / "studio" / service).read_text(encoding="utf-8")
     limit = next(line.split("=", 1)[1] for line in unit.splitlines() if line.startswith("MemoryMax="))
     assert limit.endswith("G") and int(limit[:-1]) >= 3

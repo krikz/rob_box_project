@@ -26,7 +26,9 @@ Restart=always
 RestartSec=5
 KillSignal=SIGTERM
 TimeoutStopSec=20
-MemoryMax=1G
+# Кнопка «Анимация» рендерит ролик движком внутри сервиса: замер 20.12 — сюжет с клипом 1080p, ~22 с, 4 процесса,
+# пик anon 2,5 ГБ (feed-studio#25). У бота каналов при 1G так же сборку убил OOM-killer (#6652).
+MemoryMax=4G
 
 [Install]
 WantedBy=default.target
