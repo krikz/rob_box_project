@@ -277,6 +277,22 @@ def test_templates_carry_no_keys_that_zenoh_calls_deprecated(template: Path) -> 
     assert "peer" not in keys, f"{template.name}: вернулся блок routing.peer (mode, linkstate)"
 
 
+@pytest.mark.parametrize("template", [ROUTER_TEMPLATE, SESSION_TEMPLATE], ids=["router", "session"])
+def test_templates_have_no_rules_by_keys_that_never_match(template: Path) -> None:
+    """#6441: правила qos.publication по ключам rt/… не совпадали ни с одним ключом темы и не действовали.
+
+    У узла rmw_zenoh ключ темы — <домен>/<тема>/<тип>/<хеш> (Humble 0.1.x и Lyrical 0.10.9), на роутере — с
+    приставкой сессии robots/<ROBOT_ID>/…; приставки rt/ нет нигде. Комментарии шаблона не в счёт.
+    """
+    live = [
+        line
+        for line in template.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("//")
+    ]
+    dead = [line.strip() for line in live if re.search(r"[\"']rt/", line)]
+    assert dead == [], f"{template.name}: ключи rt/… не совпадут ни с одной темой: {dead}"
+
+
 def test_router_template_has_no_storage_manager() -> None:
     """issue #3669: хранилище ``robots/**`` на роутере = подписка роутера на весь трафик.
 

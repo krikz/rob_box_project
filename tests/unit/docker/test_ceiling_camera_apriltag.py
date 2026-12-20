@@ -39,7 +39,6 @@ APRILTAG_OAK = VISION / "config" / "apriltag" / "apriltag_config.yaml"
 CAMERA_PARAMS = VISION / "config" / "ceiling-camera" / "camera_params.yaml"
 CAMERA_INFO = VISION / "config" / "ceiling-camera" / "ceiling_camera.yaml"
 URDF_GOLDEN = REPO_ROOT / "src" / "rob_box_description" / "test" / "golden" / "rob_box_real.urdf"
-ZENOH = REPO_ROOT / "docker" / "common" / "config" / "zenoh_session_config.json5"
 
 
 def _load_module(name: str, path: Path):
@@ -229,14 +228,6 @@ def test_feed_is_throttled_to_5hz_or_less():
     (feed_node,) = [n for n in _launch_nodes() if n.get("name") == "ceiling_tag_feed"]
     rate = feed_node["parameters"][0]["rate_hz"]
     assert 0 < rate <= 5.0
-
-
-def test_new_topics_fall_under_droppable_zenoh_qos():
-    """Картинка 5 Гц не должна душить транспорт: префикс rt/ceiling_camera/** → drop."""
-    text = ZENOH.read_text(encoding="utf-8")
-    assert '"rt/ceiling_camera/**"' in text
-    for topic in dict(_apriltag_node()["remappings"]).values():
-        assert topic.startswith("/ceiling_camera/")
 
 
 # ------------------------------------------------------- конфиг apriltag
