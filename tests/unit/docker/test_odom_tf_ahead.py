@@ -239,3 +239,32 @@ def test_process_name_is_what_the_guard_and_the_healthcheck_look_for() -> None:
     )
     name = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip()
     assert name == tf_ahead.PROCESS_NAME == "odom_tf_ahead"
+
+
+# ── Проба на плате ───────────────────────────────────────────────────────────
+
+
+def test_probe_summary_accepts_the_node_link_and_measures_the_odometry_lag() -> None:
+    link = [(seconds(100.0 + i * 0.05), seconds(100.1 + i * 0.05), planar(0.3, -0.1, 5.0)) for i in range(100)]
+    odometry = [(seconds(100.0 + i * 0.1), seconds(100.0 + i * 0.1 - 0.15)) for i in range(50)]
+    result = tf_ahead.summarize_probe(link, odometry, 5.0)
+    assert result["ok"] is True
+    assert result["link_rate_hz"] == 20.0
+    assert result["link_lead"]["median_ms"] == 100.0 and result["link_samples_behind_now"] == 0
+    assert result["odometry_lag"]["median_ms"] == 150.0
+    assert result["last_correction"] == {"x": 0.3, "y": -0.1, "yaw_deg": 5.0}
+
+
+def test_probe_summary_flags_a_second_publisher_with_the_scan_stamp() -> None:
+    # icp_odometry шлёт своё звено (publish_tf_odom не выключен): выборки со штампом позади — отказ.
+    link = [(seconds(100.0 + i * 0.05), seconds(100.1 + i * 0.05), Transform()) for i in range(100)]
+    link += [(seconds(100.0 + i * 0.1), seconds(100.0 + i * 0.1 - 0.15), Transform()) for i in range(50)]
+    odometry = [(seconds(100.0 + i * 0.1), seconds(100.0 + i * 0.1 - 0.15)) for i in range(50)]
+    result = tf_ahead.summarize_probe(link, odometry, 5.0)
+    assert result["ok"] is False and result["link_samples_behind_now"] == 50
+
+
+def test_probe_summary_fails_without_the_link_or_the_odometry() -> None:
+    assert tf_ahead.summarize_probe([], [(1, 1)], 5.0)["ok"] is False
+    link = [(seconds(100.0 + i * 0.05), seconds(100.1 + i * 0.05), Transform()) for i in range(100)]
+    assert tf_ahead.summarize_probe(link, [], 5.0)["ok"] is False
