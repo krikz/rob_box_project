@@ -199,13 +199,14 @@ def test_nav2_overlays_mounted_and_exist_for_every_choice():
 
 
 def test_mppi_checks_footprint_only_with_polygon_footprint():
-    # С кругом robot_radius MPPI с consider_footprint=true не конфигурируется (замер шага 6).
+    # С кругом robot_radius MPPI с consider_footprint=true не конфигурируется (замер шага 6). В Nav2 1.5 критик
+    # препятствий — CostCritic (#6302): при несовпадении с габаритом costmap он пишет «Inconsistent configuration».
     def mppi_flag(*names):
         flag = None
         for n in names:
             doc = yaml.safe_load((SIM_NAV2 / n).read_text(encoding="utf-8"))
             fp = doc.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
-            flag = fp.get("ObstaclesCritic", {}).get("consider_footprint", flag)
+            flag = fp.get("CostCritic", {}).get("consider_footprint", flag)
         return flag
 
     assert mppi_flag("controller_mppi.yaml", "footprint_radius.yaml") is False
