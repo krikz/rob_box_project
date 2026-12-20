@@ -50,14 +50,12 @@ docker/
     ├── config/                  # ✅ Конфиги (общие в корне, специфичные в подпапках)
     │   ├── zenoh_router_config.json5        # Общий для всех
     │   ├── zenoh_session_config.json5       # Общий для всех
-    │   ├── cyclonedds.xml                   # Общий для всех
     │   ├── audio/                           # Shared audio config for voice stack
     │   │   └── asound.conf
     │   ├── oak-d/                           # Специфичные для OAK-D
     │   │   ├── oak_d_config.yaml
     │   │   └── launch/
-    │   │       ├── oakd_with_apriltag.launch.py
-    │   │       └── oakd_apriltag_only.launch.py
+    │   │       └── oakd_with_apriltag.launch.py
     │   ├── apriltag/                        # Специфичные для AprilTag
     │   │   └── apriltag_config.yaml
     │   ├── ceiling-camera/                  # Специфичные для Ceiling Camera
@@ -77,9 +75,7 @@ docker/
     │   ├── diagnose.sh                      # Утилитарный
     │   ├── monitor_camera_startup.sh        # Утилитарный
     │   ├── realtime_monitor.sh              # Утилитарный
-    │   ├── setup_lidar.sh                   # Утилитарный
     │   ├── force_publish.sh                 # Утилитарный
-    │   ├── build_base_images.sh             # Утилитарный
     │   ├── switch_version.sh                # Утилитарный
     │   ├── oak-d/                           # Скрипты запуска OAK-D
     │   │   └── start_oak_d.sh
@@ -95,10 +91,8 @@ docker/
     │   │   └── start_led_matrix.sh
     │   ├── ceiling-camera/                  # Скрипты запуска Ceiling Camera
     │   │   └── start_ceiling_camera.sh
-    │   ├── lslidar/                         # Скрипты запуска LSLIDAR
-    │   │   └── start_lslidar.sh
-    │   └── apriltag/                        # Скрипты запуска AprilTag
-    │       └── start_apriltag.sh
+    │   └── lslidar/                         # Скрипты запуска LSLIDAR
+    │       └── start_lslidar.sh
     ├── oak-d/                   # ✅ ТОЛЬКО Dockerfile
     │   └── Dockerfile
     ├── ceiling-camera/          # ✅ ТОЛЬКО Dockerfile

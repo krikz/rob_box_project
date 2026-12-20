@@ -2,10 +2,7 @@
 *
 
 # Разрешаем только нужные директории
-!apriltag/
-!lslidar/
 !oak-d/
-!zenoh-router/
 # Файлы запуска oak-d и ceiling-camera — только для сторожей старта в их Dockerfile (RUN --mount=type=bind):
 # в образ не копируются, на плате их монтирует compose.
 !config/oak-d/launch/

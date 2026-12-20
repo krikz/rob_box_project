@@ -153,7 +153,7 @@ RUN mkdir -p /root/.ros/camera_info
 
 # ВАЖНО: Скрипты и конфиги НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
-# - ./config:/config:ro (общие конфиги: zenoh, cyclonedds)
+# - ./config:/config:ro (общие конфиги: zenoh)
 # - ./config/ceiling-camera:/config/ceiling-camera:ro (конфиг камеры)
 # - ./config/ceiling-camera/ceiling_camera.yaml:/root/.ros/camera_info/ceiling_camera.yaml:ro (калибровка)
 # - ./scripts/ceiling-camera:/scripts:ro (скрипт запуска)
