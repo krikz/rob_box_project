@@ -175,6 +175,10 @@ services:
       # x 3 ноды вели контейнер к OOM 512 МБ. С #5242 это и общее умолчание; строка оставлена, чтобы
       # контейнер с лимитом 512 МБ не зависел от умолчания.
       - ZENOH_RX_BUFFER_SIZE=65535
+      # Печать Python сразу в журнал: «Failed to open SPI device» библиотека pi5neo пишет print-ом, и без этого
+      # строка доходила до docker logs только при остановке контейнера — проверка LED-лица (строка 10
+      # раздела 4.2 runbook первого испытания Lyrical, #6302) её не видела.
+      - PYTHONUNBUFFERED=1
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
