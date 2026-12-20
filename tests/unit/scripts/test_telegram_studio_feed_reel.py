@@ -236,6 +236,7 @@ ENGINE_WITH_BUTTON_FLAGS = {
     "435c5c011675e4ea18458df3ff46591f964883d5": "feed-studio#19",
     "3e86fe5483c064d3d25599aa60593ae6ab1bdc06": "feed-studio#20 поверх #19: повтор при сбое GitHub",
     "1d9425bc8be2d892625e0b20d8fcc6d2c7e13331": "feed-studio#21 поверх #20: сюжеты РОББОКСа — только PR в develop",
+    "4fd5b7d8c02188205872dfb2850e36b75845939b": "feed-studio#23 поверх #21: подпись клипа в ролике не повторяется",
 }
 
 
