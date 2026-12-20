@@ -87,6 +87,16 @@ rate_of() {
     printf '%s\n' "$1" | awk '/average rate:/ {rate = $3} END {if (rate != "") print rate}'
 }
 
+max_gap_of() {
+    # Последнее «max: Xs» вывода `ros2 topic hz` — самый длинный промежуток между сообщениями за окно, секунды.
+    printf '%s\n' "$1" | awk '/max:/ {for (i = 1; i < NF; i++) if ($i == "max:") {gap = $(i + 1); sub(/s$/, "", gap)}}
+                               END {if (gap != "") print gap}'
+}
+
+#: Сторож корпуса «вслепую» (proximity_guard, #6614) даёт стоп, когда скан или одометрия колёс старше 0,5 с — по
+#: приходу сообщения. Промежуток длиннее — на ходу был бы стоп; на стоящем роботе — признак, что запаса нет.
+GUARD_BLIND_S=0.5
+
 in_range() {
     # in_range <число> <от> <до>
     awk -v value="$1" -v low="$2" -v high="$3" 'BEGIN {exit !(value >= low && value <= high)}'
@@ -273,7 +283,7 @@ cm_periodicity() {
 }
 
 check_wheels() {
-    local rate joints names velocities moving cm cm_note="" cm_off=0 stats_rate
+    local rate joints names velocities moving cm cm_note="" cm_off=0 stats_rate gap
     ros_in ros2-control 15 ros2 topic echo --once \
         --filter "any('Controller Manager Activity' in s.name for s in m.status)" /diagnostics
     cm=$(cm_periodicity "$ROS_OUT")
@@ -299,6 +309,13 @@ check_wheels() {
     fi
     ros_in ros2-control "$WINDOW" ros2 topic hz /diff_drive_controller/odom
     rate=$(rate_of "$ROS_OUT")
+    gap=$(max_gap_of "$ROS_OUT")
+    if [ -n "$gap" ] && ! in_range "$gap" 0 "$GUARD_BLIND_S"; then
+        cm_off=1
+        cm_note="$cm_note; промежуток odom колёс до ${gap} с — сторож «вслепую» (#6614) на ходу встал бы"
+    elif [ -n "$gap" ]; then
+        cm_note="$cm_note; макс. промежуток odom ${gap} с"
+    fi
     ros_in ros2-control 15 ros2 topic echo --once /joint_states
     joints="$ROS_OUT"
     # Разбор YAML `ros2 topic echo`: секция начинается строкой «ключ:», значения — строки «- …».
@@ -334,18 +351,21 @@ check_wheel_limit() {
 }
 
 check_lidar() {
-    local log rate
+    local log rate gap
     log=$(docker logs lslidar 2>&1 | nocolor | grep -E 'Lidar is N10|open_port|Successfully initialize|не найден' | tail -4)
     ros_in lslidar "$WINDOW" ros2 topic hz /scan
     rate=$(rate_of "$ROS_OUT")
+    gap=$(max_gap_of "$ROS_OUT")
     if printf '%s\n' "$log" | grep -qE 'open_port .* ERROR|не найден'; then
         verdict 6 "лидар" FAIL "порт не открыт: $(printf '%s\n' "$log" | grep -E 'ERROR|не найден' | tail -1)"
     elif ! printf '%s\n' "$log" | grep -qE 'open_port .* OK'; then
         verdict 6 "лидар" FAIL "в журнале lslidar нет «open_port … OK»"
     elif [ -z "$rate" ]; then
         verdict 6 "лидар" FAIL "/scan: $(no_data_reason "$WINDOW")"
+    elif [ -n "$gap" ] && ! in_range "$gap" 0 "$GUARD_BLIND_S"; then
+        verdict 6 "лидар" WARN "/scan ${rate} Гц, но промежуток до ${gap} с — сторож «вслепую» (#6614) на ходу встал бы"
     elif in_range "$rate" 9 11; then
-        verdict 6 "лидар" PASS "/scan ${rate} Гц (сравнить с Humble)"
+        verdict 6 "лидар" PASS "/scan ${rate} Гц${gap:+, макс. промежуток ${gap} с} (сравнить с Humble)"
     else
         verdict 6 "лидар" WARN "/scan ${rate} Гц — N10 даёт ≈10 Гц"
     fi
