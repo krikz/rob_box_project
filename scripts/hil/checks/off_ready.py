@@ -161,6 +161,7 @@ def verdict(before: str, after_status: str, after_ready: str) -> str:
     """ok | warn | fail — то же тройное решение, что раньше у ``svc_verdict``, плюс готовность.
 
     Сервис без HEALTHCHECK (``none``) судится по ``running``, как раньше.
+    Был ``running:unhealthy`` до HIL и остался ``running``/``unhealthy`` — warn: off его не ухудшил.
     До HIL был ``healthy``, после off не ``healthy`` — fail, даже если контейнер ``running``.
     До HIL готовность неизвестна, а сейчас не ``healthy`` — не ok (нельзя сказать «в бою»).
     """
@@ -172,6 +173,10 @@ def verdict(before: str, after_status: str, after_ready: str) -> str:
     before_status = before_status.strip() or "running"
     prior = before_ready(before_health)
     if after_status != "running" and before_status != "running" and prior != "healthy":
+        return "warn"
+    # Был running, но unhealthy и до on — и остался таким же: HIL его не сломал, это не провал off (испытание
+    # Lyrical 20.12.2026: nav2 и vision-face упали до стенда, off держал замок, и его снимали руками).
+    if after_status == "running" and after_ready == "unhealthy" and before_status == "running" and prior == "unhealthy":
         return "warn"
     return "fail"
 

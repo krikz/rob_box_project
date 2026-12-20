@@ -276,7 +276,8 @@ pre_ready_of() {
 }
 
 # svc_verdict <имя> <статус после off> [готовность после off].
-# ok — running и (healthy|none); warn — не работает, но и до on не работал и не был healthy;
+# ok — running и (healthy|none); warn — не работает, но и до on не работал и не был healthy, или был running:unhealthy
+# до on и остался running/unhealthy;
 # fail — иначе, в том числе running+unhealthy. Готовность не передана — none (старые вызовы).
 svc_verdict() {
     local name="$1" after="$2" ready="${3:-none}" before prior
@@ -288,6 +289,9 @@ svc_verdict() {
     before=$(pre_status_of "$name")
     prior=$(pre_ready_of "$name")
     if [ "$after" != running ] && [ "$before" != running ] && [ "$prior" != healthy ]; then
+        echo warn
+    elif [ "$after" = running ] && [ "$ready" = unhealthy ] && [ "$before" = running ] && [ "$prior" = unhealthy ]; then
+        # Нерабочий и до on, таким и остался (испытание Lyrical 20.12.2026) — off его не ухудшил.
         echo warn
     else
         echo fail

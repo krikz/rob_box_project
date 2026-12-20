@@ -97,6 +97,22 @@ def test_running_unhealthy_after_window_fails_with_probe_text() -> None:
     assert PROBE in reason
 
 
+def test_running_unhealthy_before_and_after_is_warn_not_fail() -> None:
+    """Испытание Lyrical 20.12.2026: nav2 и vision-face упали до стенда; off не ухудшил — замок не держать."""
+    word, reason = _decide(
+        "running:unhealthy", _inspect("running", _health("unhealthy", STARTED))
+    )
+    assert word == "warn"
+    assert reason == ""
+
+
+def test_running_unhealthy_after_was_healthy_still_fails() -> None:
+    word, _reason = _decide(
+        "running:healthy", _inspect("running", _health("unhealthy", STARTED))
+    )
+    assert word == "fail"
+
+
 def test_no_healthcheck_running_is_ready() -> None:
     word, _reason = _decide("running:none", _inspect("running", None))
     assert word == "ready"
@@ -470,3 +486,36 @@ def test_svc_words_match_module(ready: str) -> None:
     health = _health("healthy", STARTED, "ok") if ready == "healthy" else None
     word, _reason = _decide(f"running:{ready}", _inspect("running", health))
     assert word == "ready"
+
+
+def test_hil_off_unhealthy_before_and_after_releases_lock_with_warning(tmp_path: Path) -> None:
+    """Сервис был running:unhealthy до on и остался таким — off снимает замок, «боевой режим» с предупреждением."""
+    env = os.environ.copy()
+    env.update(_fake_tree(tmp_path))
+    env["HIL_OFF_READY_S"] = "0"
+    started = datetime.now(timezone.utc) - timedelta(seconds=5)
+    (tmp_path / "state" / "nav2.started").write_text(_iso(started))
+    (tmp_path / "state" / "nav2.health").write_text(
+        json.dumps(_health("unhealthy", started))
+    )
+    pre = tmp_path / "remote" / "pre_on_state.txt"
+    names = (
+        "ros2-control lslidar robot-state-publisher twist-mux proximity-guard "
+        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant"
+    ).split()
+    pre.write_text(
+        "".join(f"{n} running:{'unhealthy' if n == 'nav2' else 'none'}\n" for n in names)
+    )
+    proc = subprocess.run(
+        ["bash", str(HIL), "off"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        cwd=str(REPO),
+    )
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "робот в боевом режиме" in out
+    assert "сервисов нерабочих и до on: 1" in out
+    assert not (tmp_path / "tmp" / "hil.lock").exists()
