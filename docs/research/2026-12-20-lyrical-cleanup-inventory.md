@@ -417,10 +417,10 @@
 | `docker/main/config/nav2/global_costmap_params.yaml` (10.11.2025), `local_costmap_params.yaml` (28.10.2025) | измерено: слово `costmap_params` в коде, compose и тестах не встречается; упоминают два документа (`docs/guides/NAV2_SETUP.md`, заметка о симе). Nav2 читает `nav2_params.yaml` | удалить и поправить `NAV2_SETUP.md` | Штурман |
 | `docker/main/config/monitoring/prometheus.yml`, `loki-config.yaml`, `grafana-datasources.yaml` (24.10.2025) | измерено: отдельной строкой compose Main монтирует из этого каталога только `promtail-config.yaml`; путь `/config/monitoring/…` остальных трёх не называет никто. Читает их один тест — `scripts/testing/test_monitoring_config.py:320-335`, и только на правильность YAML. Живой стек мониторинга — `docker/monitoring/config/` со своими `prometheus.yml` и `loki-config.yaml` | удалить три файла, три записи в тесте и поправить `docker/main/config/monitoring/README.md` | Боцман |
 | `docker/build/config/acng.conf` (28.10.2025) | по коду: монтирование закомментировано («ВРЕМЕННО», `docker/build/docker-compose.yaml:54-55`), в `zz_robbox.conf:3` написано «наш `config/acng.conf` не подключён» | удалить вместе с закомментированной строкой | Боцман |
-| `docker/sound/config/voice_assistant/event_mode.yaml.example`, `faq/README.md` (19.10.2026) | измерено: слово `event_mode` есть только в `.gitignore:118` и трёх документах; режим FAQ мероприятия (`docs/plans/2026-04-08-faq-event-mode.md`) в коде не читает никто | удалить оба и строку `.gitignore` | Зуб, Баюн |
+| `docker/sound/config/voice_assistant/event_mode.yaml.example`, `faq/README.md` (19.10.2026) | измерено: слово `event_mode` есть только в `.gitignore:118` и трёх документах; режим FAQ мероприятия (`docs/plans/2026-04-08-faq-event-mode.md`) в коде не читает никто | удалить оба и строку `.gitignore`. **Исполнено:** #6556 | Зуб, Баюн |
 | `cyclonedds.xml` ×2, `oakd_apriltag_only.launch.py` | §3.2 | — | — |
 
-Попутно: `scripts/lint/seam_allowlist.json:44` называет путь `docker/vision/config/telegram_bot/telegram_bot.yaml` — файла там нет с переезда голоса на Sound Pi (ADR-0159), он в `docker/sound/config/telegram_bot/`.
+Попутно: `scripts/lint/seam_allowlist.json:44` называет путь `docker/vision/config/telegram_bot/telegram_bot.yaml` — файла там нет с переезда голоса на Sound Pi (ADR-0159), он в `docker/sound/config/telegram_bot/`. **Исполнено:** #6556.
 
 ---
 
@@ -435,7 +435,7 @@
 | `speaker_id_node.yaml` | только в пакете: `metrics_port: 9112`, `resemblyzer_warmup_on_start: true` | умолчания в коде те же. Но `test_issue_2609_torch_lazy_and_cpu_only.py` требует, чтобы YAML задавал `resemblyzer_warmup_on_start` явно, и читает копию пакета — у робота ключа нет, тест этого не видит |
 | `stt_node.yaml` | только у робота: `aec_mode: hardware`; только в пакете: `metrics_port`, `minimax_stt_api_key`, `stt_phrase_budget_s`; `provider_state_file` — у робота путь, в пакете пусто | четыре ключа «только в одной копии» равны умолчаниям кода (`hardware`, 9111, пусто, 20,0); путь состояния у робота тоже равен умолчанию, пустое значение пакета отключает запись — разница намеренная |
 | `dialog_node.yaml`, `sound_node.yaml` | `sound_answer_clip_dir`: у робота `/ws/sound_pack/sound_answer`, в пакете пусто | намеренная разница (каталог есть только в образе) |
-| `docker/sound/config/telegram_bot/telegram_bot.yaml` и `src/rob_box_telegram/config/telegram_bot.yaml` | **копия пакета не действует вовсе:** её секция — `telegram_bot:`, а узел зовётся `telegram_node` (`telegram_node.py:232`); темы камер в ней старые (`/camera/rgb/…`, `/camera_up/…`) | файл ставится в `share/rob_box_telegram/config` (`setup.py:14`), но его никто не читает: файла запуска в пакете нет, робот передаёт `/config/telegram_bot/telegram_bot.yaml` (`start_telegram_bot.sh:51`). Удалить копию пакета — Зуб |
+| `docker/sound/config/telegram_bot/telegram_bot.yaml` и `src/rob_box_telegram/config/telegram_bot.yaml` | **копия пакета не действует вовсе:** её секция — `telegram_bot:`, а узел зовётся `telegram_node` (`telegram_node.py:232`); темы камер в ней старые (`/camera/rgb/…`, `/camera_up/…`) | файл ставится в `share/rob_box_telegram/config` (`setup.py:14`), но его никто не читает: файла запуска в пакете нет, робот передаёт `/config/telegram_bot/telegram_bot.yaml` (`start_telegram_bot.sh:51`). Удалить копию пакета — Зуб. **Исполнено:** #6556 |
 | `docker/main/config/teleop/joystick_params.yaml` и `src/rob_box_teleop/config/joystick_params.yaml` | копия пакета отстала: `max_angular_speed` 15,0 против 1,0 у робота, `device_name` другой, восьми ключей SBUS нет, один ключ свой (`check_interval`) | копия ставится в `share/rob_box_teleop/config` (`setup.py:15`) и никем не читается: робот берёт `/config/teleop/joystick_params.yaml` (`start_teleop.sh:11`). Удалить копию пакета или сделать её единственной — Мотор |
 
 Итог по конфигам голоса: девять пар расходятся текстом (§3.3), но по смыслу — семью ключами, которые есть лишь в одной копии и совпадают с умолчаниями кода, и двумя намеренными путями. На поведение робота расхождение не влияет (по коду; запуском не проверял). Обе копии читают `src/rob_box_voice/test/test_yaml_param_consistency.py`, `test/unit/core/test_dialogue_state_paths.py`, три теста `tests/unit/dialog/test_robot_*_0167.py`; только копию пакета — `test_issue_2609_…`, `test_issue_3993_band_high_live_case.py`.
@@ -506,7 +506,7 @@
 | `src/rob_box_voice/docs/VOICE_ASSISTANT_AUDIT.md` | 10 | теги 10 | 147, 179, 180, 220, 221, 237, 238, 239, 379, 514 |
 | `src/rob_box_voice/docs/VOICE_OPTIMIZATION.md` | 1 | теги 1 | 164 |
 
-Сырьё с текстом каждой строки — у меня в `pass7_docs.json` (в репозиторий не кладу). Своё — `docker/sound/README.md`, `src/rob_box_voice/README.md`, `docs/e2e/night-voice-marathon.md`, `docs/guides/MINIMAX_TTS_GETTING_STARTED.md` — поправлю отдельным PR до переключения.
+Сырьё с текстом каждой строки — у меня в `pass7_docs.json` (в репозиторий не кладу). Своё — `docker/sound/README.md`, `src/rob_box_voice/README.md`, `docs/e2e/night-voice-marathon.md`, `docs/guides/MINIMAX_TTS_GETTING_STARTED.md` — поправлю отдельным PR до переключения. **Исполнено:** #6528 (влит 20.12).
 
 ---
 
