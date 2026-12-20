@@ -602,7 +602,9 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
         found.append("infographic:numbers")
     if card_spec(post, facts) is not None:
         found.append("infographic:card")
-    if timeline_spec(post, facts) is not None:
+    # Таймлайн — только к посту с фактами: у сюжета и дайджеста фактов студии нет, и «таймлайн темы» собрался бы
+    # из любых свежих PR — тот самый список чужих правок, от которого ушли 20.12.
+    if post.get("fact_keys") and timeline_spec(post, facts) is not None:
         found.append("infographic:timeline")
     return found
 

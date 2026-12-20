@@ -342,7 +342,7 @@ EVIDENCE_MAX_LINES = 8
 EVIDENCE_LINE_CHARS = 240
 EVIDENCE_SKIP_RE = re.compile(
     r"(?i)^(refs?|closes?|fixes?|resolves?|docs?|co-authored-by)\b[: ]|vitest|pytest|flake8|\btsc\b|budget|"
-    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал"
+    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал|мутаци"
 )
 EVIDENCE_PRIVATE_RE = re.compile(r"(?i)владел|шифу")  # слова владельца из личной переписки — не в канал
 EVIDENCE_CHECK_RE = re.compile(r"(?i)провер")  # где проверено и где нет — держим и сверх лимита строк
@@ -361,23 +361,27 @@ def _plain_code(match) -> str:
 
 
 def _pr_items(body: str) -> list:
-    """Пункты и абзацы описания: строки, перенесённые внутри пункта, склеиваем обратно."""
-    items, fenced = [], False
+    """[(заголовок раздела, пункт)]: строки, перенесённые внутри пункта, склеиваем; раздел — последний «## …»."""
+    items, fenced, heading = [], False, ""
     for raw in (body or "").splitlines():
         stripped = raw.strip()
         if stripped.startswith("```"):
             fenced = not fenced
-            items.append("")
+            items.append((heading, ""))
             continue
         if fenced or not stripped:
-            items.append("")
+            items.append((heading, ""))
+            continue
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip().lower()
+            items.append((heading, ""))
             continue
         new_item = BULLET_RE.match(stripped) or stripped.startswith(EVIDENCE_SPECIAL)
-        if new_item or not items or not items[-1] or items[-1].startswith(EVIDENCE_SPECIAL):
-            items.append(stripped)
+        if new_item or not items or not items[-1][1] or items[-1][1].startswith(EVIDENCE_SPECIAL):
+            items.append((heading, stripped))
         else:
-            items[-1] += " " + stripped
-    return [item for item in items if item]
+            items[-1] = (items[-1][0], items[-1][1] + " " + stripped)
+    return [(section, item) for section, item in items if item]
 
 
 def _evidence_line(text: str) -> str:
@@ -395,13 +399,39 @@ def _evidence_line(text: str) -> str:
     return line
 
 
+# Раздел «Проверка» в описании PR — список команд и счётчиков (тесты, мутации, журналы). Читателю из него нужно
+# одно: ГДЕ проверено. Раздел «Не проверено» нужен целиком — это граница, за которую пост заходить не должен.
+CHECK_SECTION_RE = re.compile(r"(?i)провер|тест|test|check")
+UNCHECKED_SECTION_RE = re.compile(r"(?i)не\s+провер|не\s+сделан|не\s+покрыт|границы\s+провер")
+WHERE_CHECKED_RE = re.compile(r"(?i)симулятор|эмулятор|стенд|\bhil\b|шлем|робот|вживую|в\s+железе")
+UNCHECKED_PREFIX = "Не проверено: "
+
+
+def _unchecked_line(item: str) -> str:
+    """Пункт раздела «Не проверено». Есть слова владельца — оставляем только, ГДЕ не проверено (до двоеточия)."""
+    text = BULLET_RE.sub("", item.strip())
+    if EVIDENCE_PRIVATE_RE.search(text):
+        if ": " not in text:
+            return ""
+        text = text.split(": ", 1)[0] + "."
+    line = _evidence_line(text)
+    return UNCHECKED_PREFIX + line[:1].lower() + line[1:] if len(line) >= 6 else ""
+
+
 def pr_evidence(body: str) -> list:
     """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
     lines = []
-    for item in _pr_items(body):
-        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item) or EVIDENCE_PRIVATE_RE.search(item):
+    for section, item in _pr_items(body):
+        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item):
             continue
-        line = _evidence_line(item)
+        if UNCHECKED_SECTION_RE.search(section):
+            line = _unchecked_line(item)
+        elif EVIDENCE_PRIVATE_RE.search(item):
+            continue
+        elif CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
+            continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
+        else:
+            line = _evidence_line(item)
         if len(line) >= 12 and not line.endswith(":"):  # «Проверки на стенде:» — заголовок списка, не факт
             lines.append(line)
     keep = lines[:EVIDENCE_MAX_LINES]
