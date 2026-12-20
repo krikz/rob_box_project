@@ -70,6 +70,25 @@ distortion_model: rational_polynomial
 ---
 """
 
+CAMERA_TOPICS = [
+    "/camera/camera/color/camera_info",
+    "/camera/camera/color/image_raw",
+    "/camera/camera/color/image_raw/compressed",
+    "/camera/camera/depth/camera_info",
+    "/camera/camera/depth/image_rect_raw",
+    "/camera/camera/depth/image_rect_raw/compressedDepth",
+    "/camera/camera/imu",
+    "/ceiling_camera/camera_info",
+    "/ceiling_camera/image_raw",
+    "/ceiling_camera/image_raw/compressed",
+]
+#: Набор до #6573: у каждой камеры все пять транспортов (робот, 20.12.2026 14:3xZ).
+EXTRA_TOPICS = [
+    f"{base}/{transport}"
+    for base in ("/camera/camera/color/image_raw", "/camera/camera/depth/image_rect_raw", "/ceiling_camera/image_raw")
+    for transport in ("compressed", "compressedDepth", "theora", "zstd")
+]
+
 OBSERVATION = """header:
   stamp:
     sec: 1797740000
@@ -113,6 +132,10 @@ def board(tmp_path: Path):
     ros("oak-d", "/camera/camera/color/camera_info", CAMERA_INFO, rc=0)
     ros("oak-d", "/camera/camera/imu", hz(398.7))
     ros("oak-d", "/detections", "")
+    # с #6575 детектор меток — компонент в контейнере камеры на сыром кадре
+    ros("oak-d", "image_transport", "String value is: raw\n", rc=0)
+    # `ros2 topic list --no-daemon`: последний аргумент поддельного docker — ключ ответа; с #6573 — только нужное
+    ros("oak-d", "--no-daemon", "\n".join(CAMERA_TOPICS) + "\n", rc=0)
     ros("vision-hailo", "/perception/observations", OBSERVATION, rc=0)
     ros("vision-hailo", "/vision/hailo/events", hz(4.9))
     ros("ceiling-camera", "/ceiling_camera/image_raw", hz(15.02))
@@ -169,6 +192,30 @@ def test_healthy_board_passes_every_automatic_row(board):
     assert "398.700 Гц" in result.stdout
     assert "distance_m=2.08" in result.stdout
     assert "Итог: FAIL — 0" in result.stdout
+
+
+def test_detector_placement_and_camera_transports_are_recorded(board):
+    result = board()
+    assert "детектор в контейнере камеры, кадр raw (#6575)" in result.stdout
+    transports = next(line for line in result.stdout.splitlines() if "транспорты камер" in line)
+    assert "цвет: raw compressed; глубина: raw compressedDepth; потолок: raw compressed; лишних 0" in transports
+
+
+def test_set_before_6575_and_6573_is_named_but_does_not_fail(board):
+    board.ros("oak-d", "image_transport", "String value is: compressed\n", rc=0)
+    board.ros("oak-d", "--no-daemon", "\n".join(sorted(set(CAMERA_TOPICS + EXTRA_TOPICS))) + "\n", rc=0)
+    result = board()
+    assert "детектор — отдельный процесс на JPEG (набор до #6575)" in result.stdout
+    assert "лишних 9 — цвет/compressedDepth цвет/theora цвет/zstd глубина/compressed" in result.stdout
+    assert result.returncode == 0, result.stdout
+
+
+def test_unreadable_detector_and_topics_are_said_so(board):
+    board.ros("oak-d", "image_transport", "")
+    board.ros("oak-d", "--no-daemon", "")
+    result = board()
+    assert "image_transport детектора не прочитан" in result.stdout
+    assert "темы камер не прочитаны" in result.stdout
 
 
 def test_no_oak_frames_and_xlink_error_fail_row_2(board):

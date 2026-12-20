@@ -175,15 +175,29 @@ check_depth() {
         END {printf "class_name=%s distance_m=%s position_valid=%s position_status=%s — норма 2,0–2,25 м, ok", c, d, v, s}')"
 }
 
+apriltag_placement() {
+    # Где детектор и какой кадр он берёт: с #6575 — компонент в контейнере камеры на сыром кадре, до — отдельный
+    # процесс на JPEG (драйвер кодировал его всё время ради меток).
+    local transport
+    ros_in oak-d 10 ros2 param get --no-daemon /apriltag image_transport
+    transport=$(printf '%s\n' "$ROS_OUT" | sed -n 's/^String value is: *//p' | tail -n 1)
+    case "$transport" in
+        raw) printf 'детектор в контейнере камеры, кадр raw (#6575)' ;;
+        compressed) printf 'детектор — отдельный процесс на JPEG (набор до #6575)' ;;
+        *) printf 'image_transport детектора не прочитан' ;;
+    esac
+}
+
 check_apriltag() {
-    local out rate
+    local out rate placement
     ros_in oak-d "$WINDOW" ros2 topic hz /detections
     out="$ROS_OUT"
     rate=$(rate_of "$out")
+    placement=$(apriltag_placement)
     if [ -n "$rate" ]; then
-        verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections $rate Гц — id и поза: ros2 topic echo --once /detections"
+        verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections $rate Гц — id и поза: ros2 topic echo --once /detections; $placement"
     else
-        verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections: сообщений нет — без метки в кадре это норма"
+        verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections: сообщений нет — без метки в кадре это норма; $placement"
     fi
 }
 
@@ -266,8 +280,8 @@ check_led() {
     local metrics fps failures spi_device="${SPI_DEVICE:-/dev/spidev0.0}"
     metrics=$(docker logs --since 2m led-matrix 2>&1 | grep 'face.metrics' | tail -n 1)
     # «Failed to open SPI device» печатает библиотека pi5neo (print, не журнал узла) и идёт дальше: драйвер всё равно
-    # пишет «LED matrix initialized». В led-matrix нет PYTHONUNBUFFERED, поэтому строка может дойти до журнала только
-    # при остановке — устройство SPI на хосте смотрим отдельно.
+    # пишет «LED matrix initialized». С #6584 (PYTHONUNBUFFERED=1) строка попадает в журнал сразу; в наборах до него —
+    # только при остановке, поэтому устройство SPI на хосте смотрим отдельно.
     failures=$(docker logs led-matrix 2>&1 \
         | grep -E 'Failed to open SPI device|Failed to initialize LED matrix|Error displaying|Running in simulation mode|Matrix not initialized' \
         | tail -n 2 | tr '\n' ' ')
@@ -284,6 +298,32 @@ check_led() {
     else
         verdict 10 "LED-лицо" WARN "fps=${fps:-?} (норма ≈25)"
     fi
+}
+
+record_transports() {
+    # Какие транспорты image_transport объявлены у камер (#6573: цвет и потолок — raw+compressed, глубина —
+    # raw+compressedDepth). Лишние темы ничего не кодируют, но висят в графе всех трёх плат.
+    local summary
+    ros_in oak-d 10 ros2 topic list --no-daemon
+    summary=$(printf '%s\n' "$ROS_OUT" | awk '
+        function add(base, name, extra) {
+            list[base] = list[base] " " name
+            seen++
+            if (extra) { bad = bad " " base "/" name; n++ }
+        }
+        $0 == "/camera/camera/color/image_raw" { add("цвет", "raw", 0) }
+        $0 == "/camera/camera/depth/image_rect_raw" { add("глубина", "raw", 0) }
+        $0 == "/ceiling_camera/image_raw" { add("потолок", "raw", 0) }
+        index($0, "/camera/camera/color/image_raw/") == 1 { t = substr($0, 32); add("цвет", t, t != "compressed") }
+        index($0, "/camera/camera/depth/image_rect_raw/") == 1 { t = substr($0, 37); add("глубина", t, t != "compressedDepth") }
+        index($0, "/ceiling_camera/image_raw/") == 1 { t = substr($0, 27); add("потолок", t, t != "compressed") }
+        END {
+            if (!seen) { printf "темы камер не прочитаны"; exit }
+            split("цвет глубина потолок", order, " ")
+            for (i = 1; i <= 3; i++) if (order[i] in list) out = out order[i] ":" list[order[i]] "; "
+            printf "%sлишних %d%s", out, n, (n ? " —" bad : "")
+        }')
+    verdict — "транспорты камер (записать)" INFO "$summary (норма с #6573 — 0)"
 }
 
 record_load() {
@@ -304,6 +344,7 @@ check_ceiling
 check_hailo
 check_faces
 check_led
+record_transports
 record_load
 printf 'Итог: FAIL — %s\n' "$FAILS"
 [ "$FAILS" -eq 0 ]
