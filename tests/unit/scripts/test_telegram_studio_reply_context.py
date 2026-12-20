@@ -80,8 +80,11 @@ def test_a_failure_an_approved_post_and_a_reel_are_named_plainly(monkeypatch, tm
     assert "последняя неудача (20.12 10:01 UTC, ролик по просьбе): на шаге «Собираю ролик» — движок упал" in prompt
     assert "Треки студии для роликов: 268-Bondage_Fairies_-_1-0.mp3, 270-Cutsman.mp3" in prompt
     assert "Трек уже принят" not in prompt, "иначе модель обещает поставить тот самый трек, который просят сменить"
-    approved = reply.build_prompt("когда выйдет?", dict(DRAFT, status="approved"), {})
+    approved = reply.build_prompt("когда выйдет?", dict(DRAFT, status="approved", not_before="2026-12-24T10:00:00Z"), {})
     assert "черновик ОДОБРЕН" in approved and "ПОСЛЕДНЕЕ сообщение" not in approved
+    assert "выйдет 24.12 в 11:00 по GMT+1" in approved and "ближайший слот" not in approved, "срок — из записи поста"
+    undated = reply.build_prompt("когда выйдет?", dict(DRAFT, status="approved"), {})
+    assert "дату Шифу не называй" in undated, "срока в записи нет — модель дату не выдумывает"
     bare = reply.build_prompt("привет", {"id": "i1", "title": "идея"}, {})
     assert "Что студия сделала с этим черновиком и где результат:" not in bare, "у идеи без действий раздела нет"
 

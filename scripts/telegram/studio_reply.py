@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -224,6 +225,20 @@ def _media_line(idea: dict) -> str:
     return "картинка" if path else ""
 
 
+def _slot_words(idea: dict) -> str:
+    """Когда выйдет одобренный пост — срок из записи (его ставит очередь, ``channel_studio.free_slot``).
+
+    Раньше здесь стояло «выйдет в ближайший слот»: у второго одобренного за день поста это неправда (20.12).
+    """
+    try:
+        moment = datetime.fromisoformat(str(idea.get("not_before") or "").replace("Z", "+00:00"))
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        return "срок выхода в записи не указан — дату Шифу не называй"
+    return f"выйдет {lib.slot_text(moment)}"
+
+
 def _action_lines(idea: dict) -> list:
     """Что студия сделала с черновиком последним и где сейчас результат.
 
@@ -242,7 +257,7 @@ def _action_lines(idea: dict) -> list:
             f"{error.get('reason') or 'причина не записана'}"
         )
     if idea.get("status") == "approved":
-        lines.append("— черновик ОДОБРЕН: пост стоит в очереди канала и выйдет в ближайший слот, кнопками его уже не правят")
+        lines.append(f"— черновик ОДОБРЕН: пост стоит в очереди канала, {_slot_words(idea)}; кнопками его уже не правят")
     elif idea.get("status") == "proposed" and idea.get("message_id"):
         lines.append(
             f"— черновик с результатом — ПОСЛЕДНЕЕ сообщение студии с кнопками в этом чате "

@@ -457,6 +457,34 @@ def next_slot(now: Optional[datetime] = None) -> datetime:
     return now + timedelta(days=7)
 
 
+def free_slot(queue_dir: Path, now: Optional[datetime] = None) -> datetime:
+    """Слот, в который новый пост действительно выйдет: ближайший, не занятый уже одобренными постами.
+
+    Публикатор выпускает один пост за запуск — первый по номеру одобренный с наступившим сроком, и не чаще
+    раза в 48 ч (``channel_lib.next_post``). Разбор 20.12: второй одобренный за день пост получил тот же
+    ``not_before``, что и первый, и студия пообещала обоим вторник — выйти же второй мог только в четверг.
+    Здесь тот же порядок проигрывается вперёд по слотам: кто выйдет раньше нового поста, тот и занимает слот.
+    """
+    now = now or datetime.now(timezone.utc)
+    try:
+        posts = lib.load_queue(queue_dir)
+    except (OSError, ValueError):
+        return next_slot(now)  # очередь не читается — прежнее поведение; файл поста всё равно ляжет
+    ahead = [post.not_before for post in posts if post.status == "approved"]  # по номеру — в порядке выхода
+    last = lib.last_posted_at(posts)
+    anchor = last.replace(minute=0, second=0, microsecond=0) if last is not None else None
+    slot = next_slot(now)
+    for _ in range(len(ahead) + 8):
+        if anchor is None or slot - anchor >= lib.MIN_GAP:
+            due = [index for index, not_before in enumerate(ahead) if not_before <= slot]
+            if not due:
+                return slot
+            ahead.pop(due[0])
+            anchor = slot
+        slot = next_slot(slot)
+    return slot
+
+
 def queued_slot(path: Path) -> Optional[datetime]:
     """Срок поста — из его файла очереди (not_before), а не «ближайший слот сейчас».
 
@@ -510,7 +538,7 @@ def queue_post(post: dict, queue_dir: Path, now: Optional[datetime] = None) -> O
     number = _queue_number(queue_dir, post_id)
     slug = re.sub(r"[^a-z0-9]+", "-", (post.get("title") or post_id).lower()).strip("-")[:40] or "post"
     path = queue_dir / f"{number:03d}-{slug}.md"
-    slot = next_slot(now)
+    slot = free_slot(queue_dir, now)
     # Инфографика студии живёт в docker/studio/run/media (media_path), готовое медиа — в репо (media_ref).
     media = post.get("media_ref") or post.get("media_path") or ""
     head = [
