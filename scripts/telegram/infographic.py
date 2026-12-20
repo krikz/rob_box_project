@@ -38,9 +38,10 @@ from make_channel_media import (  # noqa: E402
 
 SIZES = {"card": (1000, 560), "wide": (1280, 720)}
 RED = (248, 113, 113)
+AMBER = (251, 191, 36)  # оговорка на карточке: «на роботе ещё не проверяли»
 TEXT = (235, 238, 245)
 MARGIN = 90
-LIMITS = {"numbers": (2, 4), "nodes": (2, 4), "before_after": (1, 4), "timeline": (2, 6), "table": (1, 7), "card": (1, 2)}
+LIMITS = {"numbers": (2, 4), "nodes": (2, 4), "before_after": (1, 4), "timeline": (2, 6), "table": (1, 7), "card": (1, 3)}
 TEMPLATES = tuple(LIMITS)
 # Где у шаблона список элементов (у card — строки под заголовком).
 ITEMS_KEY = {"numbers": "items", "nodes": "nodes", "before_after": "pairs", "timeline": "events", "table": "rows", "card": "lines"}
@@ -196,7 +197,7 @@ def draw_timeline(d, spec, size, reveal):
 
 
 def draw_card(d, spec, size, reveal):
-    """Карточка поста: заголовок крупно, под ним главная мысль с акцентной чертой. Не влезает — LayoutError."""
+    """Карточка поста: заголовок крупно, под ним до трёх мыслей с акцентной чертой. Не влезает — LayoutError."""
     w, h = size
     wide = w >= 1200
     big, small = font(52 if wide else 40), font(30 if wide else 24)
@@ -215,9 +216,12 @@ def draw_card(d, spec, size, reveal):
         lines = wrap(d, item["text"], small, w - 2 * MARGIN - 30)
         if y + step_small * len(lines) > limit:
             raise LayoutError("card: строки под заголовком не помещаются до подвала")
-        d.rounded_rectangle([MARGIN, y + 4, MARGIN + 6, y + step_small * len(lines) - 6], radius=3, fill=mix(GREEN, a))
+        note = item.get("tone") == "note"  # оговорка «где проверено»: другой цвет, чтобы не читалась как новость
+        d.rounded_rectangle(
+            [MARGIN, y + 4, MARGIN + 6, y + step_small * len(lines) - 6], radius=3, fill=mix(AMBER if note else GREEN, a)
+        )
         for line in lines:
-            d.text((MARGIN + 28, y), line, font=small, fill=mix(CYAN, a))
+            d.text((MARGIN + 28, y), line, font=small, fill=mix(AMBER if note else CYAN, a))
             y += step_small
         y += 14
 

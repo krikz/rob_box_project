@@ -543,7 +543,7 @@ def build_timeline(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
 
 def build_post_card(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
     """Карточка самого поста в движении: заголовок, затем главная мысль (infographic.py, шаблон card)."""
-    spec = smedia.card_spec(ctx.record, ctx.facts)
+    spec = smedia.fitting_card_spec(ctx.record, ctx.facts)
     if spec is None:
         return None, "в тексте поста нет заголовка и главной мысли для карточки"
     spec.pop("background", None)  # как у таймлайна: фото-подложка в GIF на 64 цвета идёт полосами
