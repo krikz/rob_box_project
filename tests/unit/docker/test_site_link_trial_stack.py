@@ -9,7 +9,8 @@
 * имена контейнеров, том сертификата, порт и PIN — свои; сокет Docker не монтируется;
 * роутер площадки, ворота, консоль, роутер платы и шлюз — те же образы, тома и команды, что в их штатных compose;
 * адреса двух «машин» согласованы: ворота пускают адрес робота, шлюз идёт на адрес площадки;
-* «робот» и сверка говорят об одних темах и числах, а темы пробы стоят по нужную сторону белого списка.
+* «робот» и сверка говорят об одних темах и числах, а темы пробы стоят по нужную сторону белого списка;
+* отказ Nav2 «пути нет»: «робот» берёт код ошибки из ``nav2_msgs`` по имени, сверка ждёт причину с тем же именем.
 
 Docker тестам не нужен.
 """
@@ -17,6 +18,7 @@ Docker тестам не нужен.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import yaml
@@ -171,6 +173,7 @@ def test_robot_and_check_agree_and_the_topics_sit_on_the_right_side_of_the_white
         "AUDIO_BYTES",
         "PHOTO_BYTES",
         "MAP_SIDE",
+        "NAV_NO_PATH_BELOW_Y",
     )
     for name in shared:
         assert robot[name] == check[name], name
@@ -216,3 +219,18 @@ def test_the_check_reads_the_health_of_the_trial_console_on_its_own_port() -> No
     assert _constants(CHECK)["CONSOLE_HEALTH_URL"] == f"http://{console['WS_HOST']}:{console['WS_PORT']}/healthz"
     source = CHECK.read_text(encoding="utf-8")
     assert '"type_mismatch" not in robot' in source, "образ консоли без сверки типов (до #6448) пробу не роняет"
+
+
+def test_the_abort_reason_the_check_expects_is_the_code_the_robot_sends() -> None:
+    """Отказ «пути нет» (#6472): «робот» берёт код из ``nav2_msgs`` по имени константы, сверка ждёт причину с ним же."""
+    robot_source = ROBOT.read_text(encoding="utf-8")
+    check_source = CHECK.read_text(encoding="utf-8")
+    assert _constants(ROBOT)["NAV_NO_PATH_BELOW_Y"] < 0, "отказ «пути нет» не должен задевать цели «доехал» и «отмена»"
+    constant = re.search(r'getattr\(ComputePathToPose\.Result, "([A-Z_]+)", None\)', robot_source)
+    assert constant is not None, "«робот» берёт код ошибки из nav2_msgs по имени константы"
+    assert not re.search(r"error_code = \d", robot_source), "числа кода ошибки в «роботе» быть не должно"
+    # Причина у моста консоли — nav2_error_<источник>_<константа>; планировщик — источник кодов ComputePathToPose.
+    assert _constants(CHECK)["NAV_NO_PATH_REASON"] == f"nav2_error_planner_{constant.group(1).lower()}"
+    # Nav2 без кодов ошибок (Humble) и образ консоли старше #6472 пробу не роняют: отказ доходит без причины.
+    assert '"error_code" not in NavigateToPose.Result.get_fields_and_field_types()' in check_source
+    assert 'hasattr(nav_goal, "nav2_error_names")' in check_source

@@ -25,6 +25,7 @@
 * звук оператора ``/audio/quest_in`` дошёл до робота;
 * службы руля и лиц отвечают, снимок на 150 КБ цел; служба вне белого списка не отвечает;
 * цель Nav2 через мост консоли ``Nav2GoalBridge``: принята, обратная связь, «доехал»; отмена; отказ сервера;
+  отказ «пути нет» — с причиной, которую называет сам Nav2 1.5 (код ошибки в итоге цели, #6472);
 * сама консоль пробы (её ``/healthz``): слышит «робота» и не нашла тем с другой версией сообщения.
 """
 
@@ -40,6 +41,7 @@ from typing import Optional
 
 import rclpy
 from audio_common_msgs.msg import AudioData
+from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from nav_msgs.srv import GetMap
 from rclpy.executors import MultiThreadedExecutor
@@ -50,7 +52,9 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from rob_box_perception_msgs.srv import People
+from rob_box_quest.core import nav_goal
 from rob_box_quest.core.nav_goal import (
+    STATE_ABORTED,
     STATE_ACCEPTED,
     STATE_ACTIVE,
     STATE_CANCELED,
@@ -81,6 +85,12 @@ FRAME_BYTES = 20_000
 AUDIO_BYTES = 960
 PHOTO_BYTES = 150_000
 MAP_SIDE = 10
+
+# От цели Nav2 с y ниже этого «робот» отказывается: «пути нет». То же число у «робота».
+NAV_NO_PATH_BELOW_Y = -0.5
+# Причина ``nav_status``, которой мост консоли называет код планировщика ``NO_VALID_PATH`` из итога цели Nav2 1.5
+# (``rob_box_quest/core/nav_goal.py``, #6472); на мостике под неё текст «СДАЛСЯ: нет пути».
+NAV_NO_PATH_REASON = "nav2_error_planner_no_valid_path"
 
 # /healthz консоли пробы: сверка идёт в сети роутера площадки, где узел консоли слушает петлевой адрес
 # (WS_PORT в compose.link-trial.yaml).
@@ -351,6 +361,30 @@ def check_nav2(listener: Listener, report: Report) -> None:
     wait(lambda: finished(3), 20.0)
     got = states(3)
     report.line("цель Nav2: отказ сервера", got == [STATE_REJECTED], " → ".join(got) or "событий нет")
+
+    send(NavGoalRequest(seq=4, x=2.0, y=NAV_NO_PATH_BELOW_Y - 1.0, yaw=0.0))
+    wait(lambda: finished(4), 20.0)
+    got = states(4)
+    reasons = [event.get("reason") for event in events if event.get("seq") == 4 and event["state"] == STATE_ABORTED]
+    name, expected = abort_reason_expectation()
+    report.line(
+        name,
+        got[-1:] == [STATE_ABORTED] and reasons == [expected],
+        f"{' → '.join(got) or 'событий нет'}; причина: {reasons[0] if reasons and reasons[0] else 'нет'}",
+    )
+
+
+def abort_reason_expectation() -> tuple[str, Optional[str]]:
+    """Что ждать от отказа «пути нет»: имя проверки и причину в ``nav_status``.
+
+    Причину называет сам Nav2, и только 1.5: у Nav2 Humble итог цели пуст. Мост консоли переводит код в причину
+    с #6472; образ старше причину не называет — отказ доходит без неё, и это не отказ линка.
+    """
+    if "error_code" not in NavigateToPose.Result.get_fields_and_field_types():
+        return "цель Nav2: отказ (итог цели у этого Nav2 без кода — причины нет)", None
+    if not hasattr(nav_goal, "nav2_error_names"):
+        return "цель Nav2: отказ (образ консоли старше #6472 — причину Nav2 не называет)", None
+    return "цель Nav2: отказ с причиной от Nav2", NAV_NO_PATH_REASON
 
 
 def check_console(report: Report) -> None:
