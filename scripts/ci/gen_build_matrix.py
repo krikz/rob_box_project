@@ -33,7 +33,11 @@ docker/build-manifest.yaml.
                                         разрешённые tags/build-args
     msgs_image_ref(manifest, ...)   -> `<local>:msgs-<distro>-<хэш>` общего
                                         образа ROS-сообщений (читает файлы
-                                        пакетов — единственное чтение с диска)
+                                        пакетов с диска)
+    base_input_hashes(manifest, ...) -> {база: хэш входов} — Dockerfile и
+                                        файлы, которые он копирует (тоже
+                                        читает с диска); base_image_entries
+                                        кладёт его в тег `<база>-<distro>-in-<хэш>`
 
 CLI:
 
@@ -654,14 +658,184 @@ def max_wave_count(manifest: dict[str, Any]) -> int:
     )
 
 
+# --- базовые образы: хеш входов -------------------------------------------
+#
+# Повтор сборки базы при всех слоях из кеша давал НОВЫЙ digest: у шага без
+# слоя в истории образа плывёт время (history[].created, прогон 50661414856:
+# ros2-zenoh и pcl — 01:02:56.9934 против .9906, слои и config те же). Новый
+# digest базы ломает кеш FROM у сервисов, и следующий «Build All»
+# пересобирает с нуля всё, что на ней стоит. Поэтому база, как образ
+# сообщений, получает тег по хешу своих входов: `<имя>-<distro>-in-<хеш12>`.
+# Такой тег уже в реестре — job базы не собирает её, а переводит на него
+# плавающие теги (scripts/ci/point_base_tags.py).
+#
+# Входы — Dockerfile, файлы, которые он копирует из контекста сборки
+# (COPY/ADD), и хеши баз из depends_on (pcl FROM ros2-zenoh). APT_PROXY не
+# входит: прокси не меняет того, что ставится. Образ из FROM по плавающему
+# тегу (ros:lyrical-ros-base) тоже не входит: новый upstream база берёт
+# правкой входов или force_rebuild, а не сама при любом запуске.
+
+_BASE_INPUTS_VERSION = "rob_box base inputs v1"
+_URL_SOURCE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|git@)")
+_HEREDOC = re.compile(r"<<-?\s*[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
+_COPY_FLAGS = re.compile(r"^((?:--\S+\s+)*)(.*)$", re.S)
+
+
+def dockerfile_instructions(text: str) -> list[tuple[str, str]]:
+    """[(ИНСТРУКЦИЯ, аргументы)]: строки-продолжения склеены, комментарии и
+    тела heredoc выброшены — как их читает сам Docker."""
+    instructions: list[tuple[str, str]] = []
+    pending = ""
+    heredoc_end: list[str] = []
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        if heredoc_end:
+            if raw.strip() == heredoc_end[0]:
+                heredoc_end.pop(0)
+            continue
+        stripped = raw.strip()
+        if stripped.startswith("#") or (not stripped and not pending):
+            continue
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        logical = (pending + stripped).strip()
+        pending = ""
+        if not logical:
+            continue
+        keyword, _, rest = logical.partition(" ")
+        instructions.append((keyword.upper(), rest.strip()))
+        if keyword.upper() in ("RUN", "COPY", "ADD"):  # heredoc Docker понимает только у них
+            heredoc_end = _HEREDOC.findall(rest)
+    if pending.strip():
+        keyword, _, rest = pending.strip().partition(" ")
+        instructions.append((keyword.upper(), rest.strip()))
+    return instructions
+
+
+def dockerfile_context_sources(text: str, where: str = "Dockerfile") -> list[str]:
+    """Пути в контексте сборки, которые Dockerfile копирует (COPY/ADD без
+    --from) или монтирует в RUN (--mount=type=bind без from=).
+
+    Источник с переменной (`$`) не раскрываем — ManifestError: хеш входов
+    базы молча пропустил бы такой файл. URL у ADD и heredoc — часть текста
+    самого Dockerfile, путей в контексте у них нет.
+    """
+    sources: list[str] = []
+    for keyword, args in dockerfile_instructions(text):
+        if keyword in ("COPY", "ADD"):
+            flags_part, paths = _COPY_FLAGS.match(args).groups()
+            if any(flag.startswith("--from=") for flag in flags_part.split()):
+                continue  # из другой стадии или образа, не из контекста
+            tokens = json.loads(paths) if paths.startswith("[") else paths.split()
+            if len(tokens) < 2:
+                raise ManifestError(f"{where}: {keyword} {args!r} — нет источника или назначения")
+            candidates = tokens[:-1]
+        elif keyword == "RUN":
+            candidates = []
+            for token in args.split():
+                if not token.startswith("--mount="):
+                    continue
+                options = dict(
+                    item.split("=", 1) if "=" in item else (item, "")
+                    for item in token[len("--mount="):].split(",")
+                )
+                if options.get("type", "bind") == "bind" and "from" not in options:
+                    candidates.append(options.get("source") or options.get("src") or ".")
+        else:
+            continue
+        for source in candidates:
+            if source.startswith("<<") or _URL_SOURCE.match(source):
+                continue
+            if "$" in source:
+                raise ManifestError(
+                    f"{where}: {keyword} {source!r} — переменная в пути; хеш входов базы её не раскрывает"
+                )
+            sources.append(source)
+    return sources
+
+
+def _context_files(context: Path, source: str, where: str) -> list[Path]:
+    pattern = source.lstrip("/") or "."
+    if any(ch in pattern for ch in "*?["):
+        matches = sorted(context.glob(pattern))
+    else:
+        matches = [context / pattern]
+    files: list[Path] = []
+    for match in matches:
+        if match.is_dir():
+            files += [f for f in match.rglob("*") if f.is_file() and "__pycache__" not in f.parts]
+        elif match.is_file():
+            files.append(match)
+    if not files:
+        raise ManifestError(f"{where}: {source!r} — в контексте сборки {context} такого нет")
+    return files
+
+
+def base_input_hashes(
+    manifest: dict[str, Any],
+    *,
+    ros_distro: str | None = None,
+    platform: str | None = None,
+    repo_root: str | Path = REPO_ROOT,
+) -> dict[str, str]:
+    """{имя базы: хеш12 её входов} (см. блок выше). Читает файлы с диска.
+
+    Хеш sha256 — по имени, дистрибутиву и хвосту платформы, хешам баз из
+    depends_on, Dockerfile и файлам из контекста, которые он копирует:
+    относительный путь + содержимое, CRLF → LF (чекаут на Windows и в CI
+    обязан давать один и тот же тег).
+    """
+    defaults = manifest.get("defaults") or {}
+    section = manifest.get("base_images") or {}
+    images = section.get("images") or {}
+    distro = ros_distro or defaults["ros_distro"]
+    suffix = arch_suffix(manifest, platform)
+    default_context = section.get("build_context", "docker/base")
+    root = Path(repo_root)
+    hashes: dict[str, str] = {}
+
+    def visit(name: str, chain: tuple[str, ...]) -> str:
+        if name in hashes:
+            return hashes[name]
+        if name in chain:
+            raise ManifestError(f"base_images: цикл в depends_on: {' -> '.join(chain + (name,))}")
+        image = images[name]
+        deps = [(dep, visit(dep, chain + (name,))) for dep in image.get("depends_on") or []]
+        dockerfile = root / image["dockerfile"]
+        context = root / image.get("build_context", default_context)
+        where = image["dockerfile"]
+        files = {dockerfile}
+        for source in dockerfile_context_sources(dockerfile.read_text(encoding="utf-8"), where):
+            files.update(_context_files(context, source, where))
+        digest = hashlib.sha256()
+        for part in (_BASE_INPUTS_VERSION, name, distro, suffix, *(f"{d}={h}" for d, h in deps)):
+            digest.update(part.encode() + b"\0")
+        for rel, path in sorted((f.relative_to(root).as_posix(), f) for f in files):
+            digest.update(rel.encode() + b"\0")
+            digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+        hashes[name] = digest.hexdigest()[:12]
+        return hashes[name]
+
+    for name in images:
+        visit(name, ())
+    return hashes
+
+
 def base_image_entries(
-    manifest: dict[str, Any], *, ros_distro: str | None = None, platform: str | None = None
+    manifest: dict[str, Any],
+    *,
+    ros_distro: str | None = None,
+    platform: str | None = None,
+    repo_root: str | Path = REPO_ROOT,
 ) -> dict[str, list[dict[str, str]]]:
     """Базовые образы (секция `base_images`) — {имя: [элемент]}.
 
     В "L-Build Base Images.yml" по именованному job'у на образ (pcl `needs:` ros2-zenoh), а каждый job
     берёт свой элемент по ИМЕНИ. Набор ключей — как у `matrix_entry`, чтобы
-    композит и scripts/build/build.sh звались одинаково для базы и сервиса.
+    композит и scripts/build/build.sh звались одинаково для базы и сервиса,
+    плюс `image` — тег по хешу входов (`<local>:<имя>-<distro>-in-<хеш12>`, он
+    же последний в `tags`) и `floating_tags` — теги локального реестра, которые
+    job переводит на `image`, когда сборка не нужна.
     """
     defaults = manifest.get("defaults") or {}
     section = manifest.get("base_images") or {}
@@ -675,28 +849,32 @@ def base_image_entries(
     apt_proxy = defaults["apt_proxy"]
     context = section.get("build_context", "docker/base")
 
-    result: dict[str, list[dict[str, str]]] = {}
     for name, img in images.items():
-        depends_on = img.get("depends_on") or []
-        for dep in depends_on:
+        for dep in img.get("depends_on") or []:
             if dep not in images:
                 raise ManifestError(
                     f"base_images.images.{name}: depends_on references unknown image {dep!r}"
                 )
+    hashes = base_input_hashes(manifest, ros_distro=distro, platform=platform, repo_root=repo_root)
+
+    result: dict[str, list[dict[str, str]]] = {}
+    for name, img in images.items():
+        depends_on = img.get("depends_on") or []
         build_args = [f"BASE_IMAGE={local}:{dep}-{distro}-latest{suffix}" for dep in depends_on]
         build_args.append(f"APT_PROXY={apt_proxy}")
+        floating = [
+            f"{local}:{name}-{distro}-latest{suffix}",
+            f"{local}:{name}-{distro}{suffix}",
+        ]
+        image = f"{local}:{name}-{distro}-in-{hashes[name]}{suffix}"
         result[name] = [
             {
                 "name": name,
+                "image": image,
                 "dockerfile": img["dockerfile"],
                 "build_context": img.get("build_context", context),
-                "tags": "\n".join(
-                    [
-                        f"{ghcr}:{name}-{distro}-latest{suffix}",
-                        f"{local}:{name}-{distro}-latest{suffix}",
-                        f"{local}:{name}-{distro}{suffix}",
-                    ]
-                ),
+                "tags": "\n".join([f"{ghcr}:{name}-{distro}-latest{suffix}", *floating, image]),
+                "floating_tags": "\n".join(floating),
                 "build_args": "\n".join(build_args),
                 "submodule_sha": "",
                 "source_hash_arg": "",
@@ -833,7 +1011,9 @@ def main(argv: list[str] | None = None) -> int:
         repo_root = Path(args.manifest).resolve().parents[1]
         if args.mode == "base":
             # Базовые образы не привязаны к Pi и не несут docker_tag.
-            bases = base_image_entries(manifest, ros_distro=args.ros_distro, platform=args.platform)
+            bases = base_image_entries(
+                manifest, ros_distro=args.ros_distro, platform=args.platform, repo_root=repo_root
+            )
             print(json.dumps(bases, ensure_ascii=False))
             return 0
         if args.mode == "msgs":

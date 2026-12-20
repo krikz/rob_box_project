@@ -14,12 +14,17 @@ docker-container driver.
   * состав баз = docker/build-manifest.yaml (base_images), а job'ы берут
     свой элемент по ИМЕНИ;
   * `gen_build_matrix.py --mode base` выдаёт ровно те теги/build-args, что
-    были вписаны руками в workflow до переезда (коммит 3941f84).
+    были вписаны руками в workflow до переезда (коммит 3941f84), плюс тег по
+    хешу входов `<имя>-<distro>-in-<хеш12>`;
+  * база с тегом входов в реестре не собирается: job переводит на него
+    плавающие теги (прогон 50661414856 — повтор сборки при всех слоях из
+    кеша давал новый digest, и сервисы теряли кеш FROM).
 """
 
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import yaml
@@ -96,6 +101,12 @@ def test_generator_reproduces_pre_migration_tags_and_build_args():
             f"{ghcr}:{name}-lyrical-latest",
             f"{local}:{name}-lyrical-latest",
             f"{local}:{name}-lyrical",
+            entry["image"],
+        ]
+        assert re.fullmatch(rf"{re.escape(local)}:{name}-lyrical-in-[0-9a-f]{{12}}", entry["image"])
+        assert entry["floating_tags"].splitlines() == [
+            f"{local}:{name}-lyrical-latest",
+            f"{local}:{name}-lyrical",
         ]
     assert bases["pcl"][0]["build_args"].splitlines() == [
         f"BASE_IMAGE={local}:ros2-zenoh-lyrical-latest",
@@ -122,3 +133,50 @@ def test_service_base_family_refs_point_at_built_base_tags():
                 assert (
                     f"localhost:5000/krikz/rob_box_base:{family}-lyrical" in built
                 ), family
+
+
+def _step_index(steps: list[dict], predicate) -> int:
+    matches = [i for i, step in enumerate(steps) if predicate(step)]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+def test_every_base_job_skips_the_build_when_its_inputs_are_in_registry():
+    """Тег входов в реестре → композит не зовётся, плавающие теги переводятся
+    на образ входов; force_rebuild собирает всегда."""
+    for name, job in _build_jobs().items():
+        steps = job["steps"]
+        check = _step_index(steps, lambda s: s.get("id") == "inputs")
+        build = _step_index(steps, lambda s: s.get("uses") == "./.github/actions/l-build-service")
+        point = _step_index(steps, lambda s: "point_base_tags.py" in s.get("run", ""))
+        verify = _step_index(
+            steps,
+            lambda s: "verify-image-in-registry.sh" in s.get("run", "") and s.get("id") != "inputs",
+        )
+        assert check < build < point < verify, (name, check, build, point, verify)
+
+        assert steps[check]["env"]["IMAGE"] == "${{ matrix.image }}", name
+        assert steps[check]["env"]["FORCE_REBUILD"] == "${{ inputs.force_rebuild }}", name
+        script = steps[check]["run"]
+        assert 'echo "build=true"' in script and 'echo "build=false"' in script, name
+        assert script.index('"$FORCE_REBUILD" = "true"') < script.index("verify-image-in-registry.sh"), name
+
+        assert steps[build]["if"] == "steps.inputs.outputs.build == 'true'", name
+        assert steps[build]["with"]["tags"].strip() == "${{ matrix.tags }}", name
+        assert steps[point]["if"].startswith("steps.inputs.outputs.build != 'true' && "), name
+        assert "inputs.push_to_registry" in steps[point]["if"], name
+        assert steps[point]["env"] == {
+            "IMAGE": "${{ matrix.image }}",
+            "FLOATING_TAGS": "${{ matrix.floating_tags }}",
+        }, name
+        assert steps[verify]["env"]["IMAGE"] == "${{ matrix.image }}", name
+
+
+def test_input_tag_is_built_together_with_the_floating_tags():
+    """Собранная база получает и тег входов: следующий запуск с теми же входами её узнает."""
+    gen = _gen()
+    for name, (entry,) in gen.base_image_entries(gen.load_manifest(MANIFEST)).items():
+        tags = entry["tags"].splitlines()
+        assert entry["image"] in tags, name
+        assert set(entry["floating_tags"].splitlines()) < set(tags), name
+        assert entry["image"] not in entry["floating_tags"].splitlines(), name
