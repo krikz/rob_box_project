@@ -120,6 +120,8 @@ class RunningSpeech:
         self.lock = threading.Lock()
         self.phrase = ""
         self.index = 0
+        # Смещение в PCM, с которого в паузу могла попасть речь робота (#6515). Новый голос снимает метку.
+        self.playback_from: Optional[int] = None
 
 
 def attach(node: Any, marks_pub: Any, msg_cls: Any, mark_cls: Any) -> None:
@@ -151,6 +153,26 @@ def append_speech(node: Any, audio_bytes: bytes) -> None:
         node.speech_audio_buffer += audio_bytes
 
 
+def note_playback_start(node: Any) -> None:
+    """Робот заговорил, пока мы ждём продолжения фразы в тишине (#6515): запомнить границу в PCM.
+
+    Когда голос уже идёт, это может быть просьба остановиться: ничего не отмечаем (#4072). В паузе тоже
+    не режем сразу: следующий подъём VAD отменит метку, в том числе если он запоздал за началом слова.
+    Из нескольких реплик за паузу нужна граница первой. Фронты речи и VAD идут в одном исполнителе ROS,
+    а буфер одновременно дописывает PyAudio.
+    """
+    if not getattr(node, "is_speeching", False) or getattr(node, "prev_vad", True):
+        return
+    running = _state(node)
+    with running.lock:
+        if running.playback_from is None:
+            # Короткий всплеск мог уместиться между колбэками PyAudio. Начало фразы ещё в pre-roll,
+            # который фронт воспроизведения сейчас очистит.
+            if not node.speech_audio_buffer:
+                node.speech_audio_buffer = node.speech_prefetch_buffer
+            running.playback_from = len(node.speech_audio_buffer)
+
+
 def running_cut(buf: bytes, sample_rate: int, max_s: float) -> int:
     """Где отрезать кусок от ещё идущей речи (байты): 0 — рано, речи не больше ``max_s``; иначе самая тихая точка
     в последних :data:`SEARCH_WINDOW_S` первых ``max_s`` секунд (внутренняя пауза), в худшем случае ``max_s``. Остаток
@@ -169,6 +191,9 @@ def emit_running_chunk(node: Any) -> Optional[bytes]:
     ``None``."""
     running = _state(node)
     with running.lock:
+        # Вызывается на каждом положительном VAD, даже если резать ещё рано. Человек мог перебить
+        # робота или продолжить после паузы: фраза целиком идёт в обычное эхо-окно stt_node.
+        running.playback_from = None
         cut = running_cut(node.speech_audio_buffer, node.sample_rate, node.speech_max_duration)
         if not cut:
             return None
@@ -192,6 +217,14 @@ def take_speech_buffer(node: Any) -> bytes:
     running = _state(node)
     with running.lock:
         buf, node.speech_audio_buffer = node.speech_audio_buffer, b""
+        start, running.playback_from = running.playback_from, None
+    if start is not None and start < len(buf):
+        # Ни одного положительного VAD с начала воспроизведения. Тишина той же длины сохраняет
+        # время начала фразы для STT и общую запись для STT и биометрии (#6515).
+        muted = len(buf) - start
+        buf = buf[:start] + bytes(muted)
+        seconds = muted / (2 * node.sample_rate)
+        node.get_logger().info(f"🔁 [echo #6515] речь робота в паузе фразы без VAD — заглушено {seconds:.2f}с")
     short = len(buf) < int(node.sample_rate * node.speech_min_duration) * 2
     if running.phrase and short:
         _publish_mark(node, "", running.phrase, running.index, True)
