@@ -262,6 +262,21 @@ describe("MockRobot over the real Connection", () => {
     await until(() => h.frames.some((f) => f.topic === "robot_status"), 3000);
     const st = parseRobotStatus(h.frames.find((f) => f.topic === "robot_status")!.payload)!;
     expect(st.supervisor_service).toBe("ok");
+    // …и расхождений версий сообщений с «роботом» у неё нет (#6302).
+    expect(st.type_mismatch_count).toBe(0);
+  });
+
+  it("robot_status carries how many topics have another message version; the field follows the robot on the fly (#6302)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    conn!.subscribe("robot_status");
+    const statuses = () => h.frames.filter((f) => f.topic === "robot_status").map((f) => parseRobotStatus(f.payload)!);
+    await until(() => statuses().length >= 1, 3000);
+    robot!.typeMismatchCount = 3;
+    await until(() => statuses().some((st) => st.type_mismatch_count === 3), 4000);
+    robot!.typeMismatchCount = 0;
+    await until(() => statuses()[statuses().length - 1].type_mismatch_count === 0, 4000);
+    expect(h.errors).toEqual([]);
   });
 
   it("voices: the list is longer than a menu page, like a real provider's; the applied voice is remembered (#5827)", async () => {
