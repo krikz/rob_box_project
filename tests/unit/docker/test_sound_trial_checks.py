@@ -1,0 +1,351 @@
+"""Проверки Sound Pi в первом испытании Lyrical — docker/sound/scripts/trial_checks.sh (#6302, раздел 4.3).
+
+Робот не нужен: ``docker`` подменён на PATH. Поддельный ``docker`` отвечает из каталога с записями так, как ответила
+бы плата: ``docker inspect`` — статус, здоровье, образ, время старта, ``docker logs`` — журнал, ``docker exec … bash -c``
+— строка версий контейнера, ``docker exec … ros_tool.sh`` — список тем и узлов.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "docker" / "sound" / "scripts" / "trial_checks.sh"
+RUNBOOK = REPO / "docs" / "runbooks" / "lyrical-first-trial.md"
+COMPOSE = REPO / "docker" / "sound" / "docker-compose.yaml"
+
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash Linux")
+
+SET = "lyrical-test-0f996a7"
+IMAGES = {
+    "zenoh-router-sound": "zenoh-router-1.10.2-pr2835",
+    "supercollider": "supercollider-test",
+    "voice-assistant": f"voice-assistant-{SET}",
+    "avatar-supervisor": f"supervisor-{SET}",
+    "avatar-arbiter": f"supervisor-{SET}",
+    "telegram-bot": f"telegram-bot-{SET}",
+    "health-agent-sound": f"telegram-bot-{SET}",
+    "health-alert": f"telegram-bot-{SET}",
+    "sensor-bridge": f"perception-{SET}",
+    "cadvisor-sound": "v0.60.6",
+    "promtail-sound": "3.6.11",
+}
+VERSION = "lyrical rmw_zenoh_cpp Python 3.14.4 0.10.9-1resolute.20261210.231843"
+
+FAKE_DOCKER = r"""#!/bin/bash
+# Ответы платы — из $FAKE_DIR (см. test_sound_trial_checks.py). Читает stdin, если он есть: скрипт, пришедший через
+# `bash -s`, не должен отдать docker своё продолжение.
+[ -t 0 ] || cat >/dev/null
+name="${*: -1}"
+case "$1" in
+    inspect)
+        [ -f "$FAKE_DIR/inspect_$name" ] || exit 1
+        case "$3" in
+            *StartedAt*) sed -n 2p "$FAKE_DIR/inspect_$name" ;;
+            *OOMKilled*) sed -n 3p "$FAKE_DIR/inspect_$name" ;;
+            '{{.Config.Image}}') sed -n 1p "$FAKE_DIR/inspect_$name" | cut -d'|' -f4 ;;
+            *) sed -n 1p "$FAKE_DIR/inspect_$name" ;;
+        esac
+        ;;
+    logs)
+        if [ "$2" = --tail ]; then
+            tail -n "$3" "$FAKE_DIR/logs_$name" 2>/dev/null
+        else
+            cat "$FAKE_DIR/logs_$name" 2>/dev/null
+        fi
+        ;;
+    stats)
+        printf 'sensor-bridge=94MiB / 128MiB\nhealth-alert=15MiB / 64MiB\nhealth-agent-sound=10MiB / 64MiB\n'
+        ;;
+    exec)
+        container="$2"
+        if [ "$3" = bash ]; then
+            cat "$FAKE_DIR/version_$container"
+            exit 0
+        fi
+        case "$*" in
+            *"topic list"*) seq 1 "$(cat "$FAKE_DIR/topics")" | sed 's#^#/topic_#' ;;
+            *"node list"*) seq 1 62 | sed 's#^#/node_#' ;;
+        esac
+        ;;
+esac
+"""
+
+STAMP = "2026-12-20T10:40:00.000000000Z "
+LOGS = {
+    "voice-assistant": [
+        "[INFO] [voice_assistant]: ✓ ReSpeaker найден",
+        "[INFO] [led_node]: ✓ ReSpeaker LED подключен",
+        "[INFO] [sound_node]: ✅ Sound playback: ALSA default device → dmix_respeaker",
+        "[INFO] [audio_node]: ✓ ReSpeaker USB подключен для VAD/DoA",
+        "[INFO] [audio_node]: ✓ Используется аудио устройство index=0",
+        "[INFO] [tts_node]: ✅ TTS playback: plughw → dmix_respeaker",
+    ],
+    "supercollider": [
+        "JACK running on dummy",
+        "SC_AudioDriver: sample rate = 16000.000000, driver's block size = 1024",
+        "SuperCollider 3 server ready.",
+        "Connected jack:out_1 -> system:playback_1",
+        "Connected jack:out_2 -> system:playback_2",
+    ],
+    "avatar-supervisor": ["[INFO] [avatar_supervisor]: avatar_supervisor started: mode=active, zenoh=<unset>"],
+    "avatar-arbiter": [
+        "[INFO] [avatar_arbiter]: avatar_arbiter started: mode=active, zenoh=<unset>, typed_services=True",
+    ],
+    "telegram-bot": [
+        "[INFO] [telegram_node]: TelegramNode: thin ROS 2 bridge (W8), supervisor_mode=active (AV-10)",
+        "[INFO] [telegram_node]: 📊 Telegram metrics server listening on :9101/metrics",
+        "[INFO] [telegram_node]: 📨 [tg-in] chat_id=1 coordinator=false text=это не печатается",
+    ],
+    "sensor-bridge": [
+        "[INFO] [perception_bridge]: perception_bridge up (port=/dev/sensor_hub baud=115200 stub=False)",
+        "[INFO] [perception_bridge]: sensor hub: firmware 3.1.0, protocol 1, board 1",
+        "[INFO] [perception_bridge]: sensor hub reports real sensors",
+    ],
+}
+HEALTH_ALERT = "container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0"
+SHA = "18bdd6197de24d0995e5cb57dd4ec996a64a60bebac5e5f8a499833f288db375"
+
+
+def _started(minutes_ago: int) -> str:
+    moment = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes_ago)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+
+
+@pytest.fixture()
+def board(tmp_path: Path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    data = tmp_path / "board"
+    data.mkdir()
+    (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
+    (fake_bin / "docker").chmod(0o755)
+    repo = tmp_path / "rob_box_project"
+    lock = repo / "docker" / "vision" / "scripts" / "resource_pack" / "score_library.lock.json"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(f'{{"version": "2026.12.20.1", "sha256": "{SHA}"}}\n', encoding="utf-8")
+    scores = tmp_path / "scores"
+    scores.mkdir()
+    (scores / ".complete").write_text(f"{SHA}\nversion 2026.12.20.1\nscores 138627\n", encoding="utf-8")
+
+    def container(name: str, *, status="running", health=None, restarts=0, oom="false", age=60, image=None):
+        health = health or ("none" if name == "promtail-sound" else "healthy")
+        image = image or f"192.168.2.122:5000/krikz/rob_box:{IMAGES[name]}"
+        (data / f"inspect_{name}").write_text(
+            f"{status}|{health}|{restarts}|{image}\n{_started(age)}\n{restarts} {oom}\n", encoding="utf-8"
+        )
+
+    def logs(name: str, lines: list[str]) -> None:
+        (data / f"logs_{name}").write_text("".join(STAMP + line + "\n" for line in lines), encoding="utf-8")
+
+    for name in IMAGES:
+        container(name)
+        (data / f"version_{name}").write_text(VERSION + "\n", encoding="utf-8")
+    for name, lines in LOGS.items():
+        logs(name, lines)
+    (data / "logs_health-alert").write_text(HEALTH_ALERT + "\n", encoding="utf-8")
+    (data / "topics").write_text("241", encoding="utf-8")
+
+    def run(*args: str, via_stdin: bool = False) -> subprocess.CompletedProcess:
+        env = dict(
+            os.environ,
+            PATH=f"{fake_bin}:{os.environ['PATH']}",
+            FAKE_DIR=str(data),
+            ROB_BOX_REPO=str(repo),
+            SCORES_DIR=str(scores),
+        )
+        if via_stdin:
+            command = [BASH, "-s", "--", *args]
+            return subprocess.run(
+                command, input=SCRIPT.read_text(encoding="utf-8"), capture_output=True, text=True, env=env, timeout=60
+            )
+        return subprocess.run(
+            [BASH, str(SCRIPT), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=60
+        )
+
+    run.container = container
+    run.logs = logs
+    run.data = data
+    run.scores = scores
+    return run
+
+
+VERDICT = re.compile(r"^\[(\d+)\] .*?: (PASS|WARN|FAIL|INFO) — ")
+
+
+def verdicts(result: subprocess.CompletedProcess) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        match = VERDICT.match(line)
+        if match:
+            found.setdefault(match.group(1), match.group(2))
+    return found
+
+
+def test_healthy_lyrical_board_passes_every_row(board):
+    result = board()
+    found = verdicts(result)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for number in ("1", "2", "3", "4", "5", "6", "7", "8", "10"):
+        assert found[number] == "PASS", (number, result.stdout)
+    assert found["9"] == "INFO" and "тем 241, узлов 62" in result.stdout
+    assert found["11"] == "INFO" and "version 2026.12.20.1" in result.stdout
+    assert "*-lyrical-*-0f996a7" in result.stdout
+    assert "итог: FAIL 0" in result.stdout
+
+
+def test_chat_text_is_never_printed(board):
+    result = board()
+    assert "это не печатается" not in result.stdout
+    assert re.search(r"последний \[tg-in\]: 2026-12-20T10:40:00", result.stdout)
+
+
+def test_script_read_from_stdin_is_not_eaten_by_docker(board):
+    """`ssh … 'bash -s' < trial_checks.sh`: поддельный docker читает stdin — все одиннадцать строк всё равно есть."""
+    result = board(via_stdin=True)
+    assert sorted(verdicts(result), key=int) == [str(number) for number in range(1, 12)], result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_service_left_on_humble_image_fails_row_1(board):
+    board.container("sensor-bridge", image="192.168.2.122:5000/krikz/rob_box:perception-humble-dev-a2c6e05")
+    result = board()
+    assert verdicts(result)["1"] == "FAIL"
+    assert "sensor-bridge=perception-humble-dev-a2c6e05" in result.stdout
+    assert result.returncode == 1
+
+
+def test_set_images_from_two_commits_fail_row_1(board):
+    board.container("telegram-bot", image="reg/rob_box:telegram-bot-lyrical-test-9802613")
+    result = board()
+    assert verdicts(result)["1"] == "FAIL"
+    assert "0f996a7 9802613" in result.stdout
+
+
+def test_unhealthy_and_late_starting_fail_row_1_young_starting_warns(board):
+    board.container("voice-assistant", health="starting", age=1)
+    assert verdicts(board())["1"] == "WARN"
+    board.container("voice-assistant", health="starting", age=5)
+    assert verdicts(board())["1"] == "FAIL"
+    board.container("voice-assistant", health="unhealthy")
+    assert verdicts(board())["1"] == "FAIL"
+
+
+def test_restart_or_oom_fails_row_2_and_young_stack_is_info(board):
+    board.container("health-alert", restarts=1)
+    assert verdicts(board())["2"] == "FAIL"
+    board.container("health-alert")
+    board.container("sensor-bridge", oom="true")
+    assert verdicts(board())["2"] == "FAIL"
+    board.container("sensor-bridge", age=4)
+    result = board()
+    assert verdicts(result)["2"] == "INFO" and "младшему контейнеру 4 мин" in result.stdout
+
+
+def test_mixed_distro_or_python_fails_row_3(board):
+    (board.data / "version_sensor-bridge").write_text(
+        "humble rmw_zenoh_cpp Python 3.10.12 0.1.11-1jammy\n", encoding="utf-8"
+    )
+    result = board()
+    assert verdicts(result)["3"] == "FAIL"
+    assert "строки разные" in result.stdout
+
+
+def test_dry_run_on_humble_expects_humble(board):
+    for name in IMAGES:
+        (board.data / f"version_{name}").write_text(
+            "humble rmw_zenoh_cpp Python 3.10.12 0.1.11-1jammy.20261106.124730\n", encoding="utf-8"
+        )
+        if "-lyrical-" in IMAGES[name]:
+            board.container(
+                name, image="reg/rob_box:" + IMAGES[name].replace("lyrical-test-0f996a7", "humble-dev-1712ad1")
+            )
+    assert verdicts(board())["3"] == "FAIL"
+    result = board("--distro", "humble")
+    assert verdicts(result)["1"] == "PASS" and verdicts(result)["3"] == "PASS", result.stdout
+
+
+def test_missing_respeaker_line_or_audio_error_fails_row_4(board):
+    board.logs("voice-assistant", LOGS["voice-assistant"][:-1])
+    result = board()
+    assert verdicts(result)["4"] == "FAIL" and "tts_node" in result.stdout
+    board.logs("voice-assistant", LOGS["voice-assistant"] + ["sounddevice.PortAudioError: Error querying device -1"])
+    result = board()
+    assert verdicts(result)["4"] == "FAIL" and "NoBackendError: 1" in result.stdout
+
+
+def test_startup_lines_found_in_a_long_journal(board):
+    """`docker logs | grep -q` под pipefail дал бы ложный «нет строки»: grep выходит рано, писатель ловит SIGPIPE."""
+    board.logs("voice-assistant", LOGS["voice-assistant"] + [f"[INFO] [dialog_node]: шум {n}" for n in range(60000)])
+    result = board()
+    assert verdicts(result)["4"] == "PASS", result.stdout
+
+
+def test_jack_not_connected_fails_row_5(board):
+    board.logs("supercollider", LOGS["supercollider"][:-1])
+    assert verdicts(board())["5"] == "FAIL"
+
+
+def test_traceback_in_supervisor_fails_row_6(board):
+    board.logs("avatar-supervisor", LOGS["avatar-supervisor"] + ["Traceback (most recent call last):"])
+    result = board()
+    assert verdicts(result)["6"] == "FAIL" and "трасс 1" in result.stdout
+
+
+def test_stub_sensor_hub_fails_row_8(board):
+    board.logs("sensor-bridge", [line.replace("stub=False", "stub=True") for line in LOGS["sensor-bridge"]])
+    assert verdicts(board())["8"] == "FAIL"
+
+
+def test_sound_sees_only_itself_fails_row_9(board):
+    (board.data / "topics").write_text("40", encoding="utf-8")
+    assert verdicts(board())["9"] == "FAIL"
+
+
+def test_health_alert_red_fails_row_10(board):
+    (board.data / "logs_health-alert").write_text(
+        "container_alert: жив — узлов отвечает 2 из 3, контейнеров 30, красных сейчас 1\n", encoding="utf-8"
+    )
+    assert verdicts(board())["10"] == "FAIL"
+
+
+def test_old_score_pack_only_warns(board):
+    (board.scores / ".complete").write_text("0" * 64 + "\nversion 2026.10.08.1\n", encoding="utf-8")
+    result = board()
+    assert verdicts(result)["11"] == "WARN"
+    assert result.returncode == 0, result.stdout
+
+
+def test_container_list_matches_compose():
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    names = {service["container_name"] for service in compose["services"].values()}
+    listed = re.search(r"CONTAINERS=\(([^)]*)\)", SCRIPT.read_text(encoding="utf-8")).group(1).split()
+    assert sorted(listed) == sorted(names)
+    assert sorted(listed) == sorted(IMAGES)
+
+
+def test_runbook_names_the_one_command():
+    text = RUNBOOK.read_text(encoding="utf-8")
+    section = text[text.index("#### Образы и службы (Зуб)") : text.index("#### Ход диалога (Баюн)")]
+    assert "docker/sound/scripts/trial_checks.sh" in section
+
+
+def test_bad_argument_prints_usage():
+    result = subprocess.run([BASH, str(SCRIPT), "--bogus"], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2
+    assert "trial_checks.sh" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="нет shellcheck")
+def test_shellcheck_clean():
+    result = subprocess.run(["shellcheck", "-S", "warning", str(SCRIPT)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout
