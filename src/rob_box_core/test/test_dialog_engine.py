@@ -17,9 +17,9 @@ import yaml
 from rob_box_core import dialog_engine as de
 
 REPO = Path(__file__).resolve().parents[3]
+#: Каталог конфигов узлов один — у робота (#6302: копий YAML в пакете нет).
 CONFIG_DIRS = (
     REPO / "docker" / "sound" / "config" / "voice_assistant",
-    REPO / "src" / "rob_box_voice" / "config",
 )
 LAUNCHES = {
     "headless": REPO / "docker" / "sound" / "config" / "voice_assistant" / "voice_assistant_headless.launch.py",
@@ -140,7 +140,7 @@ def test_launch_dialog_node_gets_the_music_chooser_of_the_mcp_server(monkeypatch
 
 
 def test_shared_params_of_both_config_copies_are_the_live_music_chooser():
-    """Обе копии каталога конфигов дают ``dialog_node`` режим выбирателя из своего ``mcp_server.yaml``."""
+    """Каталог конфигов робота даёт ``dialog_node`` режим выбирателя из своего ``mcp_server.yaml``."""
     for config_dir in CONFIG_DIRS:
         mcp = yaml.safe_load((config_dir / "mcp_server.yaml").read_text(encoding="utf-8"))
         assert de.shared_params(config_dir) == {"music_chooser": mcp["mcp_server"]["ros__parameters"]["music_chooser"]}

@@ -25,7 +25,8 @@ def _history_in_memory(monkeypatch):
 
 
 REPO = Path(__file__).resolve().parents[3]
-CONFIG_DIRS = [REPO / "src/rob_box_voice/config", REPO / "docker/sound/config/voice_assistant"]
+#: YAML узлов — только у робота (#6302: копий в пакете нет).
+CONFIG_DIRS = [REPO / "docker/sound/config/voice_assistant"]
 
 
 class _Node:
@@ -88,9 +89,8 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
 
 
 def _load(name):
-    docs = [yaml.safe_load((d / name).read_text(encoding="utf-8")) for d in CONFIG_DIRS]
-    assert docs[0] == docs[1], f"копии {name} разошлись"
-    return docs[0]
+    (config_dir,) = CONFIG_DIRS
+    return yaml.safe_load((config_dir / name).read_text(encoding="utf-8"))
 
 
 def test_yaml_copies_match_and_are_declared_with_the_same_types():

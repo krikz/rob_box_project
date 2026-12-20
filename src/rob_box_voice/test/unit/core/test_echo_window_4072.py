@@ -384,8 +384,6 @@ def _repo_root() -> Path:
 @pytest.mark.parametrize(
     "path",
     [
-        "src/rob_box_voice/config/stt_node.yaml",
-        "src/rob_box_voice/config/audio_node.yaml",
         "docker/sound/config/voice_assistant/stt_node.yaml",
         "docker/sound/config/voice_assistant/audio_node.yaml",
     ],

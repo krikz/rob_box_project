@@ -17,8 +17,8 @@ Related documents:
 * ADR-0091 — `docs/adr/0091-minimax-stt-provider.md` (provider contract,
   diarization side-channel; chain sections superseded)
 * ADR-0108 — empty-text semantics
-* Config — `src/rob_box_voice/config/stt_node.yaml` and
-  `docker/sound/config/voice_assistant/stt_node.yaml`.
+* Config — `docker/sound/config/voice_assistant/stt_node.yaml` (the only copy since #6302 — the package
+  ships no node YAMLs).
   There is **no** `stt_chain.yaml` — it was deleted in ADR-0124 §2.6.
 * LLM-side MiniMax operator guide — `docs/guides/MINIMAX.md`
 * Unit tests — `src/rob_box_voice/test/unit/stt/test_minimax_provider.py`

@@ -199,7 +199,6 @@ resources:
       определяется по худшему последствию, поэтому hard.
     consumers:
       - "stt_node (model_path, docker/sound/config/voice_assistant/stt_node.yaml:8)"
-      - "stt_node (src/rob_box_voice/config/stt_node.yaml:14)"
       - "telegram_node, VOSK_MODEL_PATH по умолчанию (src/rob_box_telegram/rob_box_telegram/voice_processor.py:40)"
 
   - name: silero-tts-v5-ru

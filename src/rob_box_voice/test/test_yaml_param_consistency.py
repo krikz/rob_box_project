@@ -23,7 +23,6 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-SRC_CONFIG = REPO_ROOT / "src/rob_box_voice/config"
 DOCKER_CONFIG = REPO_ROOT / "docker/sound/config/voice_assistant"
 NODE_SRC = REPO_ROOT / "src/rob_box_voice/rob_box_voice"
 
@@ -71,24 +70,6 @@ def _load_config(path: Path, node_name: str) -> dict:
 
 
 @pytest.mark.parametrize("node_name", sorted(NODES))
-def test_src_yaml_keys_declared(node_name: str):
-    src_file, yaml_files = NODES[node_name]
-    declared = _declared_params(NODE_SRC / src_file)
-    for yf in yaml_files:
-        path = SRC_CONFIG / yf
-        if not path.exists():
-            continue
-        cfg = _load_config(path, node_name)
-        ykeys = _yaml_keys(node_name, cfg)
-        undeclared = sorted(ykeys - declared)
-        assert not undeclared, (
-            f"{yf}: YAML-ключи {undeclared} не объявлены в {src_file} — "
-            f"rclpy их молча игнорирует (issue #1004). Добавьте declare_parameter "
-            f"или удалите ключ из YAML."
-        )
-
-
-@pytest.mark.parametrize("node_name", sorted(NODES))
 def test_docker_yaml_keys_declared(node_name: str):
     """Docker operator config (mounted /config/voice_assistant) — same rule."""
     src_file, _ = NODES[node_name]
@@ -105,32 +86,12 @@ def test_docker_yaml_keys_declared(node_name: str):
     )
 
 
-def test_legacy_voice_assistant_yaml_is_standard_format():
-    """src/rob_box_voice/config/voice_assistant.yaml — сводка в стандартном
-    формате (никаких /** и вложенных имён нод внутри ros__parameters)."""
-    path = SRC_CONFIG / "voice_assistant.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert "/**" not in data
-    for node_name, (src_file, _) in NODES.items():
-        assert node_name in data, (
-            f"voice_assistant.yaml: нет секции '{node_name}'"
-        )
-        declared = _declared_params(NODE_SRC / src_file)
-        ykeys = _yaml_keys(node_name, data)
-        undeclared = sorted(ykeys - declared)
-        assert not undeclared, (
-            f"voice_assistant.yaml '{node_name}': ключи {undeclared} не "
-            f"объявлены в {src_file} (issue #1004)."
-        )
-
-
 def test_dialogue_configs_route_to_deepseek_first():
-    """Both dialogue configs (src + docker) keep DeepSeek as primary LLM, MiniMax fallback (#3746).
+    """The robot's dialogue config keeps DeepSeek as primary LLM, MiniMax fallback (#3746).
 
     PR-15 (#3711, part 15p): the dialogue node is ``dialog_node`` (v2); the v1 node and its YAML are gone.
     """
-    for path in (SRC_CONFIG / "dialog_node.yaml",
-                 DOCKER_CONFIG / "dialog_node.yaml"):
+    for path in (DOCKER_CONFIG / "dialog_node.yaml",):
         if not path.exists():
             pytest.skip(f"{path} not found")
         cfg = _load_config(path, "dialog_node")
@@ -142,8 +103,8 @@ def test_dialogue_configs_route_to_deepseek_first():
 
 
 def test_tts_configs_route_to_minimax():
-    """Both tts configs (src + docker) keep MiniMax as TTS provider."""
-    for path in (SRC_CONFIG / "tts_node.yaml", DOCKER_CONFIG / "tts_node.yaml"):
+    """The robot's tts config keeps MiniMax as TTS provider."""
+    for path in (DOCKER_CONFIG / "tts_node.yaml",):
         if not path.exists():
             pytest.skip(f"{path} not found")
         cfg = _load_config(path, "tts_node")
@@ -186,7 +147,7 @@ def test_stt_provider_chain_matches_code_default():
         f"DEFAULT_STT_PROVIDER_CHAIN={default_chain} — по решению товарища "
         f"Шифу (issue #2866, 23.09.2026) primary STT — Yandex"
     )
-    for path in (SRC_CONFIG / "stt_node.yaml", DOCKER_CONFIG / "stt_node.yaml"):
+    for path in (DOCKER_CONFIG / "stt_node.yaml",):
         if not path.exists():
             pytest.skip(f"{path} not found")
         cfg = _load_config(path, "stt_node")
@@ -254,8 +215,7 @@ def test_speaker_thresholds_match_module_constants():
     pytest.importorskip("numpy")
     identify_thr, register_thr = _speaker_threshold_constants()
 
-    for path in (SRC_CONFIG / "speaker_id_node.yaml",
-                 DOCKER_CONFIG / "speaker_id_node.yaml"):
+    for path in (DOCKER_CONFIG / "speaker_id_node.yaml",):
         if not path.exists():
             pytest.skip(f"{path} not found")
         cfg = _load_config(path, "speaker_id_node")
@@ -284,8 +244,7 @@ def test_gallery_warmup_size_matches_module_constant():
     pytest.importorskip("numpy")
     warmup_size = _gallery_warmup_size_constant()
 
-    for path in (SRC_CONFIG / "speaker_id_node.yaml",
-                 DOCKER_CONFIG / "speaker_id_node.yaml"):
+    for path in (DOCKER_CONFIG / "speaker_id_node.yaml",):
         if not path.exists():
             pytest.skip(f"{path} not found")
         cfg = _load_config(path, "speaker_id_node")

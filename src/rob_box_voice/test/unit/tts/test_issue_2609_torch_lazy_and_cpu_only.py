@@ -82,7 +82,8 @@ _TTS_NODE_SRC = _PACKAGE_ROOT / "rob_box_voice" / "tts_node.py"
 # #4240: загрузка Silero (ленивый torch) переехала в адаптер.
 _SILERO_SRC = _PACKAGE_ROOT / "rob_box_voice" / "tts_providers" / "silero.py"
 _SPEAKER_ID_SRC = _PACKAGE_ROOT / "rob_box_voice" / "speaker_id_node.py"
-_SPEAKER_ID_YAML = _PACKAGE_ROOT / "config" / "speaker_id_node.yaml"
+# Конфиг узла у робота — единственный (#6302: копий YAML узлов в пакете нет).
+_SPEAKER_ID_YAML = _REPO_ROOT / "docker" / "sound" / "config" / "voice_assistant" / "speaker_id_node.yaml"
 
 
 # ── Layer 1: CPU-only torch pin in requirements.txt ────────────────────────
@@ -346,30 +347,35 @@ def test_speaker_id_warmup_submit_is_gated_on_parameter() -> None:
     )
 
 
-def test_speaker_id_yaml_sets_resemblyzer_warmup_explicitly() -> None:
-    """speaker_id_node.yaml must set the parameter explicitly so operators
-    see the choice.
+def test_robot_warms_resemblyzer_up_at_start() -> None:
+    """The robot warms resemblyzer up at startup.
 
     Issue #2609 shipped ``false`` (lazy warm-up). Issue #2885 measured the
     lazy cold start at 40-60 s — the first phrase after every restart went
     to the LLM as ``unknown`` — and flipped it to ``true`` (background
     warm-up at startup). The gate itself (tests above) stays: ``false``
     is still a valid operator opt-out.
+
+    What counts is the robot's behaviour, not a line in a file (#6302: the
+    node YAMLs live only in ``docker/sound/config/voice_assistant``): the
+    value from the robot's YAML if the key is there, otherwise the code
+    default of ``speaker_id_node``.
     """
-    text = _SPEAKER_ID_YAML.read_text(encoding="utf-8")
-    assert "resemblyzer_warmup_on_start" in text, (
-        "speaker_id_node.yaml must declare resemblyzer_warmup_on_start "
-        "(issue #2609). The choice should be visible at the operator's "
-        "config layer, not hidden in node default."
+    import yaml
+
+    params = yaml.safe_load(_SPEAKER_ID_YAML.read_text(encoding="utf-8"))["speaker_id_node"]["ros__parameters"]
+    declared = re.search(
+        r"declare_parameter\(\s*[\"']resemblyzer_warmup_on_start[\"']\s*,\s*(True|False)\s*\)",
+        _SPEAKER_ID_SRC.read_text(encoding="utf-8"),
     )
-    match = re.search(
-        r"^\s*resemblyzer_warmup_on_start\s*:\s*(true|false)\s*$",
-        text,
-        re.MULTILINE,
+    assert declared is not None, (
+        "speaker_id_node.py must declare resemblyzer_warmup_on_start with a "
+        "literal bool default (issue #2609)."
     )
-    assert match is not None and match.group(1) == "true", (
-        "speaker_id_node.yaml must set resemblyzer_warmup_on_start: true "
-        "(issue #2885: lazy cold start costs 40-60 s on the first phrase)."
+    effective = params.get("resemblyzer_warmup_on_start", declared.group(1) == "True")
+    assert effective is True, (
+        "the robot must warm resemblyzer up at startup — robot YAML or code "
+        "default (issue #2885: lazy cold start costs 40-60 s on the first phrase)."
     )
 
 

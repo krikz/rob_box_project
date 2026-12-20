@@ -57,13 +57,13 @@ def _repo_root(start: Path) -> Path:
 
 REPO_ROOT = _repo_root(Path(__file__).resolve())
 PKG_DIR = REPO_ROOT / "src" / "rob_box_voice" / "rob_box_voice"
+#: YAML узлов — только у робота (#6302: копий в пакете нет).
 CONFIG_DIRS = [
-    REPO_ROOT / "src" / "rob_box_voice" / "config",
     REPO_ROOT / "docker" / "sound" / "config" / "voice_assistant",
 ]
 
 #: Ноды, у которых есть и declare_parameter(), и YAML-конфиг с тем же
-#: базовым именем в обеих директориях выше.
+#: базовым именем в каталоге робота выше.
 NODE_NAMES = [
     "audio_node",
     "command_node",

@@ -78,6 +78,8 @@ def test_contested_came_from_the_forced_act_2b_threshold():
 
 
 def test_production_config_keeps_band_high_080():
-    config = Path(__file__).resolve().parents[3] / "config" / "speaker_id_node.yaml"
+    # Конфиг робота — единственный (#6302): копий YAML узлов в пакете нет.
+    repo = next(p for p in Path(__file__).resolve().parents if (p / "docker").is_dir() and (p / "src").is_dir())
+    config = repo / "docker" / "sound" / "config" / "voice_assistant" / "speaker_id_node.yaml"
     lines = [ln.strip() for ln in config.read_text(encoding="utf-8").splitlines()]
     assert f"name_confidence_band_high: {DEFAULT_BAND_HIGH:.2f}" in lines
