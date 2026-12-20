@@ -226,8 +226,9 @@ controller_server:
     # с критиком 8.6–16.9 с и 6–17 смен знака скорости (11–12.12.2026), этим контроллером — 6.7–6.9 с и ни одной
     # в четырёх прогонах из четырёх (12.12.2026); turn90, door_turn и маршрут 12 кабинетов — без изменений.
     # Разбор — docs/research/2026-11-05-nav2-hil-tuning.md §16.8.
-    # Блок не настраивают отдельно: меняешь FollowPath — меняй и здесь. Равенство всех ключей, кроме критика,
-    # держит tests/unit/docker/test_nav2_backup_controller.py; пояснения к числам — у FollowPath.
+    # Блок не настраивают отдельно: меняешь FollowPath — меняй и здесь. Равенство всех ключей, кроме критика и знака
+    # точки выравнивания PathAlign (пояснение у ключа), держит tests/unit/docker/test_nav2_backup_controller.py;
+    # пояснения к остальным числам — у FollowPath.
     # Якорей YAML здесь нет: разборщик параметров ROS 2 (rcl_yaml_param_parser) их не понимает.
     FollowPathBackUp:
       plugin: "dwb_core::DWBLocalPlanner"
@@ -263,7 +264,19 @@ controller_server:
       Oscillation.scale: 0.5
       Oscillation.oscillation_reset_time: 0.5
       PathAlign.scale: 48.0
-      PathAlign.forward_point_distance: 0.20
+      # Знак — единственное, кроме критика PreferForward, чем блок отличается от FollowPath (#6302, опыт Э3).
+      # PathAlign оценивает не базу, а точку на оси корпуса в forward_point_distance от неё (dwb_critics,
+      # alignment_util.cpp: pose + d·(cos θ, sin θ)). Точка ВПЕРЕДИ базы держит корпус на пути при ходе вперёд, а
+      # при ходе назад раскачивает: чтобы прижать её к пути, нос идёт к оси, хвост — от оси, и корпус пятится
+      # дальше от пути. Сим 20.12.2026 (Nav2 1.5.4; увод виден и на 1.1.20):
+      #   ход назад 2 м в коридоре 1.10 м — с +0.20 взято 2 ходки из 6, корпус уводило до 0.17 м;
+      #     с −0.20 — 6 из 6, отступ ≤ 0.05 м, восстановлений 0 (в том числе со сторожем и YawAtGoal в стеке);
+      #   «сдай назад и вбок» на открытом месте — выигрыша нет: с узлом финального подъезда цель берётся при
+      #     обоих знаках (4 из 4 за 14.6–16.3 с и 4 из 4 за 11.9–17.8 с). Правка — про ход назад вдоль стен.
+      # То же «корпус уводит к стене» видел стенд 08.12 (rob_box_teleop/turn_in_place.py). Знак — по назначению
+      # блока: он ведёт путь, который уходит назад. Модель знака — tests/unit/docker/
+      # test_dwb_reverse_alignment_point.py; замеры — docs/research/2026-12-20-dwb-reverse-alignment-point.md.
+      PathAlign.forward_point_distance: -0.20
       GoalAlign.scale: 12.0
       GoalDist.scale: 20.0
       PathDist.scale: 32.0

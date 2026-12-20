@@ -24,12 +24,11 @@ c3b2d715df9329d78a8cac757a82eacfe49ea270489780a96dbf184ff0961896). В Nav2 1.1.2
   заметен. Одна из семнадцати — Humble (Nav2 1.1.20): 0.17 м;
 * точка позади (−0.20): семь ходок, на отметках 0.5 / 1.0 / 1.5 м отступ не больше 0.04 м.
 
-Вывод: у ``FollowPathBackUp`` — контроллера, которому дерево отдаёт путь, уходящий назад (#5444), — точка должна
-стоять позади базы; у боевого ``FollowPath`` — впереди, как стоит. Правка настройки робота идёт отдельно, после
-стенда разворотов; здесь — запись и знак.
+Поэтому у ``FollowPathBackUp`` — контроллера, которому дерево отдаёт путь, уходящий назад (#5444), — точка стоит
+позади базы; у боевого ``FollowPath`` — впереди, как была.
 
 Здесь не исходник Nav2 и не DWB целиком: копия одного правила (где стоит точка) и кинематика дифференциального
-шасси. Первые тесты сверяют вывод о знаке с записью сима, остальные держат сам знак.
+шасси. Первый тест сверяет вывод о знаке с записью сима, остальные держат сам знак и настройку.
 """
 
 from __future__ import annotations
@@ -44,6 +43,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "dwb_reverse_alignment_sim_20261220.json"
 NAV2_PARAMS = ROOT / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
+ALIGN_POINT = "PathAlign.forward_point_distance"
 
 RECORD = json.loads(FIXTURE.read_text(encoding="utf-8"))
 #: Отступ, с которого знак курса уже не шум оценки: клетка карты затрат.
@@ -166,3 +166,25 @@ def test_twenty_seconds_of_reverse_diverge_with_the_point_ahead_and_converge_wit
     """Два метра задом (20 с на 0.1 м/с): с точкой впереди отступ в клетку вырастает в разы, с точкой позади — тает."""
     assert abs(_reverse_for(0.20)) > 0.5
     assert abs(_reverse_for(-0.20)) < 0.005
+
+
+# ── Настройка ────────────────────────────────────────────────────────────────
+
+
+def test_forward_controller_keeps_the_point_ahead_and_the_back_up_controller_behind():
+    controller = _controller()
+    ahead = controller["FollowPath"][ALIGN_POINT]
+    behind = controller["FollowPathBackUp"][ALIGN_POINT]
+    assert ahead > 0.0 > behind
+    assert behind == -ahead
+    # Точка работает, только пока критик в списке и с весом: у обоих контроллеров он есть.
+    for name in ("FollowPath", "FollowPathBackUp"):
+        assert "PathAlign" in controller[name]["critics"]
+        assert controller[name]["PathAlign.scale"] > 0.0
+
+
+def test_the_sign_is_judged_by_the_recorded_values():
+    """Запись снята ровно на этих двух значениях: правка расстояния требует новой записи, а не правки теста."""
+    controller = _controller()
+    assert controller["FollowPath"][ALIGN_POINT] == 0.20
+    assert controller["FollowPathBackUp"][ALIGN_POINT] == -0.20
