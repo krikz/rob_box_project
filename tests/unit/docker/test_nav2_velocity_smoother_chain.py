@@ -56,9 +56,9 @@ def test_smoother_is_not_stricter_than_the_controller(axis, accel_key, decel_key
 
 @pytest.mark.parametrize("axis, chassis_axis", [(LINEAR, "linear.x"), (ANGULAR, "angular.z")])
 def test_smoother_stays_within_the_chassis_limiter(axis, chassis_axis):
-    assert CHASSIS[f"{chassis_axis}.has_acceleration_limits"] is True
+    # diff_drive_controller 6.x (#6302): флагов has_*_limits нет, торможение шасси — max_deceleration.
     limit = float(CHASSIS[f"{chassis_axis}.max_acceleration"])
-    assert float(CHASSIS[f"{chassis_axis}.min_acceleration"]) == -limit
+    assert float(CHASSIS[f"{chassis_axis}.max_deceleration"]) == -limit
     assert SMOOTHER["max_accel"][axis] <= limit
     assert abs(SMOOTHER["max_decel"][axis]) <= limit
 

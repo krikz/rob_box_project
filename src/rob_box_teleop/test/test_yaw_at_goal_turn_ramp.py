@@ -52,9 +52,10 @@ def test_turn_accel_stays_within_chassis_limiter():
     """
     nav2 = yaml.safe_load(NAV2.read_text(encoding="utf-8"))
     chassis = yaml.safe_load(CONTROLLERS.read_text(encoding="utf-8"))["diff_drive_controller"]["ros__parameters"]
-    assert chassis["angular.z.has_acceleration_limits"] is True
+    # diff_drive_controller 6.x (#6302): флагов has_*_limits нет — предел включён, раз задан числом.
     assert yag.turn_accel_from_nav2(nav2) == pytest.approx(_ACCEL)
     assert _ACCEL <= float(chassis["angular.z.max_acceleration"])
+    assert _ACCEL <= abs(float(chassis["angular.z.max_deceleration"]))
 
 
 def _move(pose, vx, omega, dt=_DT):

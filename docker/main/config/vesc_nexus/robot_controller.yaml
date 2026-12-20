@@ -37,9 +37,6 @@ diff_drive_controller:
       - right_front_wheel_joint
       - right_rear_wheel_joint
 
-    # Количество колес с каждой стороны
-    wheels_per_side: 2
-
     # ───────────────────────────────────────────────────────────────
     # Robot Geometry
     # ⚠️ TODO: Обновить значения из Fusion 360!
@@ -60,8 +57,7 @@ diff_drive_controller:
     # Publishing Configuration
     # ───────────────────────────────────────────────────────────────
 
-    # Частота публикации odometry и TF
-    publish_rate: 50.0
+    # Частота odometry и TF — update_rate менеджера (50 Гц выше): publish_rate в diff_drive 6.x нет (#2259).
 
     # Публикация одометрии в /odom
     odom_frame_id: odom
@@ -91,31 +87,24 @@ diff_drive_controller:
     # Velocity Limits
     # ───────────────────────────────────────────────────────────────
 
+    # diff_drive_controller 6.x (Lyrical, #1315): has_*_limits нет — незаданный предел (NaN) выключен; торможение —
+    # max_deceleration. max_jerk/min_jerk = 0.0 здесь стояли при has_jerk_limits: false; в 6.x флага нет, и ноль стал
+    # пределом рывка 0 — разгон с места запрещён. Рывок не задаём.
     # Линейная скорость (м/с)
     linear:
       x:
-        has_velocity_limits: true
-        has_acceleration_limits: true
-        has_jerk_limits: false
         max_velocity: 2.0           # м/с (~7.2 км/ч максимум)
         min_velocity: -2.0          # Назад
         max_acceleration: 1.0       # м/с²
-        min_acceleration: -1.0
-        max_jerk: 0.0
-        min_jerk: 0.0
+        max_deceleration: -1.0
 
     # Угловая скорость (рад/с)
     angular:
       z:
-        has_velocity_limits: true
-        has_acceleration_limits: true
-        has_jerk_limits: false
         max_velocity: 3.0           # рад/с (~172°/с)
         min_velocity: -3.0
         max_acceleration: 2.0       # рад/с²
-        min_acceleration: -2.0
-        max_jerk: 0.0
-        min_jerk: 0.0
+        max_deceleration: -2.0
 
 # ═══════════════════════════════════════════════════════════════════
 # Joint State Broadcaster Configuration
