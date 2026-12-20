@@ -305,6 +305,14 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     kind = {"video": "видео", "animation": "GIF", "photo": "фото"}.get(str(intake.get("kind") or ""), "файл")
     name = f"{kind} {intake['name']}" if intake.get("name") else kind
     doing = FILE_STATES.get(str(intake.get("phase") or ""))
+    if intake.get("phase") == "wait" and intake.get("failed"):
+        # 20.12: сборка не вышла, а ответчик говорил «студия ждёт описание» (Шифу его уже дал) и звал нажать post —
+        # кнопки нет. Собрать заново студия может сама: по его следующим словам о файле.
+        doing = (
+            f"собрать с ним пост у студии не вышло ({str(intake['failed'])[:200]}). Шифу уже написал, что на файле. "
+            "Его следующие слова о файле или «сделай пост» студия сама возьмёт и соберёт пост заново — кнопок для "
+            "этого нет: не предлагай post и не проси ничего нажимать"
+        )
     if not doing:
         doing = _file_post_words(state, str(intake.get("post_id") or ""))
     seen = intake.get("look") or {}
