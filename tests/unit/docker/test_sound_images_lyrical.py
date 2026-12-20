@@ -207,13 +207,33 @@ def test_audio_common_msgs_comes_from_apt_like_the_quest_console() -> None:
     )
 
 
+def test_pyusb_is_pinned_to_what_runs_on_the_robot() -> None:
+    """#6403: на роботе работает ``pyusb`` 1.0.2 (чтение DOA/VAD и кольцо — строка 4 ``trial_checks.sh`` PASS 20.12).
+    Раньше её ставил ``requirements.txt`` незакреплённого клона ``usb_4_mic_array`` поверх нашего ``pyusb`` без версии —
+    вместе с ``click==7.0`` против ``yandex-ai-studio-sdk`` (``click>=8``). Теперь версия одна и записана там, где её
+    ставят: оба образа голоса и объявление пакета."""
+    paths = (
+        SOUND / "voice_base" / "requirements.txt",
+        SOUND / "voice_assistant" / "requirements.txt",
+        REPO / "src" / "rob_box_voice" / "requirements.txt",
+    )
+    for path in paths:
+        pins = [
+            line.split("#", 1)[0].strip()
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.split("#", 1)[0].strip().lower().startswith("pyusb")
+        ]
+        assert pins == ["pyusb==1.0.2"], f"{path.relative_to(REPO)}: {pins}"
+    assert not [line for line in _requirements() if line.lower().startswith("click")], "click в voice-base закреплять незачем"
+
+
 def test_voice_image_has_no_pixel_ring_and_the_ring_has_one_owner() -> None:
     """#6407: ``pixel_ring`` стоял в образе без ``spidev`` и не импортировался ни на Humble, ни на Lyrical - его ветка
     в ``ReSpeakerInterface`` не исполнялась. Кольцом ReSpeaker управляет ``led_node`` (``PixelRingLite`` по USB);
     ``pixel_ring`` с зависимостями стал бы вторым источником команд кольцу."""
     text = "\n".join(_instructions(VOICE_BASE))
     assert "pixel_ring" not in text and "spidev" not in text, "pixel_ring вернулся в образ голоса"
-    assert "github.com/respeaker/usb_4_mic_array" in text, "tuning.py и dfu.py для ReSpeaker - остаются"
+    assert "usb_4_mic_array" not in text, "клон usb_4_mic_array вернулся в образ голоса (#6403)"
     interface = REPO / "src" / "rob_box_voice" / "rob_box_voice" / "utils" / "respeaker_interface.py"
     code = [line for line in interface.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
     assert not any("pixel_ring" in line for line in code), "ReSpeakerInterface снова трогает кольцо"
