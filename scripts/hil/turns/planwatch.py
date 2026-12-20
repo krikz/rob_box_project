@@ -9,8 +9,10 @@
   PLAN      n, длина, первая и последняя точка, опорные точки — каждое сообщение /plan; NEW — путь сменился
   PATHCOST  стоимость глобального costmap под остатком текущего пути: максимум, число точек на летальных
             (254), вписанных (253) и неизвестных (255) клетках, первая точка со стоимостью ≥ 253.
-            Humble IsPathValid бракует путь только по 253 и 254 — точка в 5 см от такой клетки для него годна
-  BT        смены статуса узлов дерева; повторы «IsPathValid: путь годен» только считаются (valid_ticks)
+            Проверка пути Nav2 (IsPathValid в Humble, ValidatePath в Nav2 1.5) по умолчанию бракует путь только
+            по 253 и 254 — точка в 5 см от такой клетки для неё годна
+  BT        смены статуса узлов дерева; повторы «путь годен» узла проверки пути (IsPathValid в Humble,
+            ValidatePath в Nav2 1.5) только считаются (valid_ticks)
   POSE      правда Gazebo и поза в map раз в 2 с
   SCAN      каждый /scan: ближайший возврат в секторе ±15° по ходу и его пеленг, число возвратов ближе 1.5 м
             в секторе ±30°. Ложная точка сима или настоящего лидара видна здесь раньше, чем в costmap
@@ -75,10 +77,25 @@ QUIET_NODES = (
     "GoalUpdated",
     "ComputePathToPose",
 )
+#: Узел дерева, который спрашивает у планировщика, годен ли путь: в Humble — условие IsPathValid, в Nav2 1.5 —
+#: действие ValidatePath (тот же сервис is_path_valid). Его «SUCCESS» идёт каждый герц и только считается.
+PATH_VALID_NODES = ("IsPathValid", "ValidatePath")
 
 
 def yaw_of(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+def pose_xy_yaw(pose):
+    """Положение и курс позы траектории DWB — у двух версий Nav2 это разные сообщения.
+
+    ``dwb_msgs/Trajectory2D.poses`` в Nav2 1.1.20 (Humble) — ``geometry_msgs/Pose2D`` с полями ``x``, ``y``,
+    ``theta``; в Nav2 1.5 (Lyrical) — ``geometry_msgs/Pose`` с ``position`` и ``orientation``. У ``Pose`` нет ни
+    ``x``, ни ``theta``: чтение по-старому бросало AttributeError в разборе события (#6302).
+    """
+    if hasattr(pose, "theta"):
+        return pose.x, pose.y, pose.theta
+    return pose.position.x, pose.position.y, yaw_of(pose.orientation)
 
 
 class Watch(Node):
@@ -381,14 +398,14 @@ class Watch(Node):
         samples = []
         for sample in msg.twists:
             velocity = sample.traj.velocity
-            end = sample.traj.poses[-1] if sample.traj.poses else None
+            end = pose_xy_yaw(sample.traj.poses[-1]) if sample.traj.poses else None
             samples.append(
                 [
                     round(velocity.x, 4),
                     round(velocity.theta, 4),
                     round(sample.total, 3),
                     len(sample.traj.poses),
-                    None if end is None else [round(end.x, 3), round(end.y, 3), round(end.theta, 4)],
+                    None if end is None else [round(end[0], 3), round(end[1], 3), round(end[2], 4)],
                     (
                         sample.scores[0].name
                         if self._illegal(sample)
@@ -396,7 +413,7 @@ class Watch(Node):
                     ),
                 ]
             )
-        start = msg.twists[0].traj.poses[0] if msg.twists and msg.twists[0].traj.poses else None
+        start = pose_xy_yaw(msg.twists[0].traj.poses[0]) if msg.twists and msg.twists[0].traj.poses else None
         return {
             "ev": index,
             "tick": tick,
@@ -404,7 +421,7 @@ class Watch(Node):
             "stamp": round(stamp, 3),
             "frame": msg.header.frame_id,
             "best_index": msg.best_index,
-            "pose": None if start is None else [round(start.x, 4), round(start.y, 4), round(start.theta, 4)],
+            "pose": None if start is None else [round(start[0], 4), round(start[1], 4), round(start[2], 4)],
             "critics": [] if full is None else [score.name for score in full.scores],
             "scales": [] if full is None else [score.scale for score in full.scores],
             "samples": samples,
@@ -507,7 +524,7 @@ class Watch(Node):
             name, prev, cur = event.node_name, event.previous_status, event.current_status
             if name in QUIET_NODES or cur == "IDLE":
                 continue
-            if name == "IsPathValid" and cur == "SUCCESS":
+            if name in PATH_VALID_NODES and cur == "SUCCESS":
                 self.valid_ticks += 1
                 continue
             print(f"BT sim={self.sim():.2f} node={name} {prev}→{cur}", flush=True)
