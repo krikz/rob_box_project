@@ -653,7 +653,11 @@ jobs:
           # в сыром логе шага.
           RESOURCE_PACK='~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh'
           rp_rc=0
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          # #6302, 20.12.2026: `-tt` — у команды на плате свой терминал. Отмена прогона рвёт ssh, плата шлёт SIGHUP,
+          # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
+          # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
+          # ставится следующей выкаткой заново.
+          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef" || rp_rc=$?
 
           HEF_MISSING=""
@@ -797,7 +801,11 @@ jobs:
           # Vision: HEF, и Sound: модели/сэмплы/партитуры; чекаут на Sound Pi полный).
           RESOURCE_PACK='~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh'
           rp_rc=0
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          # #6302, 20.12.2026: `-tt` — у команды на плате свой терминал. Отмена прогона рвёт ssh, плата шлёт SIGHUP,
+          # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
+          # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
+          # ставится следующей выкаткой заново.
+          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
@@ -853,7 +861,12 @@ jobs:
           # Vision: HEF, и Sound: модели/сэмплы/партитуры; чекаут на Sound Pi полный).
           RESOURCE_PACK='~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh'
           rp_rc=0
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}             "echo 'open' | sudo -S bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" || rp_rc=$?
+          # #6302, 20.12.2026: `-tt` — у команды на плате свой терминал. Отмена прогона рвёт ssh, плата шлёт SIGHUP,
+          # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
+          # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
+          # ставится следующей выкаткой заново.
+          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            "echo 'open' | sudo -S bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" || rp_rc=$?
 
           # Факт наличия проверяем отдельно от кода возврата (§11.5 плана):
           # маркер тот же, на котором стоит идемпотентность фетчера.
