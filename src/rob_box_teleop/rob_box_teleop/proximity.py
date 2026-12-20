@@ -38,6 +38,9 @@ ZONES: Tuple[str, ...] = (ZONE_CLEAR, ZONE_WARN, ZONE_STOP)
 
 #: Где лежит габарит корпуса — единственный источник: тот же прямоугольник, что у local_costmap Nav2.
 NAV2_FOOTPRINT_PATH: Tuple[str, ...] = ("local_costmap", "local_costmap", "ros__parameters", "footprint")
+#: Ось разворота на месте — рядом с ``footprint`` (#6629, решение Штурмана 20.12.2026): x точки корпуса, вокруг
+#: которой он крутится, в ``base_footprint``, м. Узлы Nav2 этот ключ не читают; нет ключа — 0 (ось в ``base_footprint``).
+NAV2_ROTATION_CENTER_KEY = "rotation_center_x"
 
 
 def severity(zone: str) -> int:
@@ -50,21 +53,27 @@ def severity(zone: str) -> int:
 
 @dataclass(frozen=True)
 class Body:
-    """Прямоугольник корпуса в ``base_footprint`` (оси x — вперёд, y — влево)."""
+    """Прямоугольник корпуса в ``base_footprint`` (оси x — вперёд, y — влево).
+
+    ``rotation_center_x`` — где на продольной оси корпуса лежит ось разворота на месте, м (#6629). Колёсная
+    одометрия даёт ``(vx, wz)`` так, будто корпус крутится вокруг ``base_footprint``; в симе Gazebo ось — у задних
+    колёс (−0,146 м, Кузнец 20.12.2026), на роботе — по замеру на полу. Скорость точки корпуса считается вокруг неё.
+    """
 
     x_min: float
     x_max: float
     y_min: float
     y_max: float
+    rotation_center_x: float = 0.0
 
     @classmethod
-    def from_polygon(cls, points: Sequence[Sequence[float]]) -> "Body":
+    def from_polygon(cls, points: Sequence[Sequence[float]], rotation_center_x: float = 0.0) -> "Body":
         """Охватывающий прямоугольник многоугольника footprint (у РОББОКСа он и есть прямоугольник)."""
         if len(points) < 3:
             raise ValueError(f"footprint: нужно ≥ 3 точек, получено {len(points)}")
         xs = [float(p[0]) for p in points]
         ys = [float(p[1]) for p in points]
-        return cls(min(xs), max(xs), min(ys), max(ys))
+        return cls(min(xs), max(xs), min(ys), max(ys), float(rotation_center_x))
 
     def nearest(self, x: float, y: float) -> Point:
         """Ближайшая к ``(x, y)`` точка корпуса (для точки внутри — она сама)."""
@@ -83,13 +92,14 @@ def parse_footprint(text: str) -> List[Point]:
 
 
 def body_from_nav2_params(doc: Mapping) -> Body:
-    """Корпус из разобранного ``nav2_params.yaml`` (footprint local_costmap)."""
+    """Корпус из разобранного ``nav2_params.yaml``: footprint local_costmap и ось разворота рядом с ним
+    (``rotation_center_x``; нет ключа — 0)."""
     node = doc
     for key in NAV2_FOOTPRINT_PATH:
         if not isinstance(node, Mapping) or key not in node:
             raise KeyError(f"nav2_params: нет {'.'.join(NAV2_FOOTPRINT_PATH)}")
-        node = node[key]
-    return Body.from_polygon(parse_footprint(node))
+        params, node = node, node[key]
+    return Body.from_polygon(parse_footprint(node), float(params.get(NAV2_ROTATION_CENTER_KEY, 0.0)))
 
 
 @dataclass(frozen=True)
@@ -124,15 +134,15 @@ def scan_points(
 def closing_speed(body: Body, x: float, y: float, vx: float, wz: float) -> float:
     """Скорость, с которой корпус приближается к точке, м/с (> 0 — приближается).
 
-    Берётся скорость ближайшей точки корпуса ``q`` (поступательная ``vx`` плюс вращение ``wz × q``)
-    и проецируется на направление от ``q`` к препятствию.
+    Берётся скорость ближайшей точки корпуса ``q`` (поступательная ``vx`` плюс вращение ``wz`` вокруг оси
+    разворота ``body.rotation_center_x``) и проецируется на направление от ``q`` к препятствию.
     """
     qx, qy = body.nearest(x, y)
     dx, dy = x - qx, y - qy
     d = math.hypot(dx, dy)
     if d <= 0.0:
         return 0.0
-    vqx, vqy = vx - wz * qy, wz * qx
+    vqx, vqy = vx - wz * qy, wz * (qx - body.rotation_center_x)
     return (vqx * dx + vqy * dy) / d
 
 
@@ -260,7 +270,7 @@ def nearest_threat(body: Body, points, vx: float, wz: float, th: Thresholds) -> 
     gap = np.hypot(dx, dy)
     outside = gap > 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
-        closing = ((vx - wz * qy) * dx + wz * qx * dy) / gap
+        closing = ((vx - wz * qy) * dx + wz * (qx - body.rotation_center_x) * dy) / gap
     keep = outside & (closing > th.closing_mps)
     if int(keep.sum()) < th.min_points:
         return NO_THREAT
@@ -563,6 +573,7 @@ __all__ = [
     "Mount",
     "SIM_TIME_ENV",
     "NAV2_FOOTPRINT_PATH",
+    "NAV2_ROTATION_CENTER_KEY",
     "NO_THREAT",
     "STOP_BEEP",
     "STOP_BEEP_EVERY_S",
