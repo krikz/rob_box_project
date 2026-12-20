@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -93,6 +94,50 @@ def music_source(inbox: Path, fallback: str = "") -> str:
     if inbox.is_dir() and any(inbox.glob("*.mp3")):
         return str(inbox)
     return fallback if fallback and Path(fallback).is_file() else ""
+
+
+# «Поменяй звук», «другой трек», «не та музыка» — взять следующий трек, а не тот же самый.
+OTHER_TRACK_MARKERS = ("поменя", "смени", "замени", "друг", "следующ", "не тот", "не та", "не то", "ещё один", "еще один")
+TRACK_WORD_MIN = 4  # знаков в слове просьбы, по которому узнаём трек по названию
+MUSIC_LINE = re.compile(r"музыка: (.+?\.mp3)")  # строка движка: «музыка: трек.mp3 с 56.0 с, склейки в долю…»
+TRACK_KEY = "studio_track"
+
+
+def _words(text: str) -> set:
+    return {word for word in re.findall(r"[a-zа-яё0-9]+", (text or "").lower()) if len(word) >= TRACK_WORD_MIN}
+
+
+def pick_track(inbox: Path, current: str = "", request: str = "") -> tuple:
+    """(файл трека или "", что сказать в индикаторе). Пусто — трек выбирает движок из папки.
+
+    Назван трек («трек bondage») — он; просят другой звук — следующий по кругу после текущего;
+    иначе — тот же, что уже стоит под роликом: правка текста не должна менять музыку.
+    """
+    tracks = sorted(inbox.glob("*.mp3")) if inbox.is_dir() else []
+    if not tracks:
+        return "", ""
+    low = (request or "").lower()
+    named = [track for track in tracks if _words(low) & _words(track.stem.replace("_", " "))]
+    if len(named) == 1:
+        return str(named[0]), f"Трек по названию: {named[0].name}"
+    names = [track.name for track in tracks]
+    if any(marker in low for marker in OTHER_TRACK_MARKERS):
+        if len(tracks) == 1:
+            return str(tracks[0]), f"Трек у студии один ({names[0]}) — другого нет: пришли MP3 боту, встанет в очередь"
+        following = tracks[(names.index(current) + 1) % len(tracks)] if current in names else tracks[0]
+        return str(following), f"Другой трек: {following.name} (всего {len(tracks)})"
+    if current in names:
+        return str(tracks[names.index(current)]), f"Трек прежний: {current}"
+    return "", ""
+
+
+def track_of(video: Path) -> str:
+    """Имя трека, который движок положил под ролик (из его же вывода); неизвестно — пусто."""
+    try:
+        board = json.loads(Path(video).with_name(Path(video).stem + BOARD_SUFFIX).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(board.get(TRACK_KEY) or "")
 
 
 def apply_copy(board: dict, record: dict, facts: list) -> dict:
@@ -184,6 +229,12 @@ def build(record: dict, facts: list, work: Path, progress, music: str = "", run=
     done = engine_run(render, 600)
     if done.returncode != 0 or not out.is_file():
         return None, f"движок не собрал ролик: {_tail(done)}"
+    played = MUSIC_LINE.search(str(getattr(done, "stdout", "") or ""))
+    if played:
+        # какой трек движок положил под ролик — чтобы «поменяй звук» взял следующий, а правка текста — тот же
+        board[TRACK_KEY] = Path(played.group(1)).name
+        board_path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+        progress.note(f"Трек: {board[TRACK_KEY]}")
     return out, ""
 
 

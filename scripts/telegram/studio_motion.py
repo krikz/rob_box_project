@@ -45,6 +45,13 @@ NEW_MATERIAL_MARKERS = (
 )
 
 
+# «Без музыки» словами Шифу: ролик собирается без звуковой дорожки.
+NO_MUSIC_MARKERS = (
+    "без музыки", "без звука", "без трека", "без аудио", "убери музыку", "убери звук", "убери трек",
+    "выключи музыку", "выключи звук",
+)  # fmt: skip
+
+
 def wants_resend(request: str) -> bool:
     """Просит ли Шифу прислать тот же файл ещё раз.
 
@@ -94,17 +101,29 @@ def refine_motion(
     music_info = st.load_state(state_path).get("music") or {}
     music_path = music_info.get("path") or ""
     wants_music = any(m in request_low for m in ("музык", "трек", "звук", "аудио"))
-    no_music = any(m in request_low for m in ("без музыки", "без звука", "без трека", "без аудио"))
+    no_music = any(m in request_low for m in NO_MUSIC_MARKERS)
     if music_path and not Path(music_path).exists():
         music_path = ""
-    if wants_music and not music_path:
+    inbox = jobs.run_dir() / "media" / "inbox"
+    is_reel = plan["template"] == "reel"
+    has_tracks = bool(music_path) or (is_reel and bool(feed_reel.music_source(inbox)))
+    if wants_music and not no_music and not has_tracks:
         progress.fail("трека нет — пришли MP3 в личку, наложу на ролик")
         return False
     if no_music:
         plan["no_music"] = True
+    elif is_reel:
+        # Ролик движка: треки — из папки студии. Назван трек или просят другой звук — берём его; иначе под
+        # роликом остаётся прежний (правка текста музыку не меняет), а в первый раз трек выбирает движок.
+        track, said = feed_reel.pick_track(inbox, str((record.get("last_motion") or {}).get("track") or ""), request)
+        if track:
+            plan["track"] = track
+        if said:
+            progress.note(said)
     if music_path and not no_music:
         plan["music"] = music_path
-        progress.note(f"Трек: {Path(music_path).name}")
+        if not is_reel:
+            progress.note(f"Трек: {Path(music_path).name}")
     choice = f"{plan['template']}:{plan['layout']}/{plan['orientation']}:{','.join(plan.get('runs') or [])}"
     # Тот же план с тем же материалом — тот же ролик. Сборка занимает ~50 с,
     # а между нажатиями «Видео» ничего не меняется (жалоба Шифу, 07.11).
@@ -179,6 +198,8 @@ def refine_motion(
                 "build_seconds": build_seconds,
                 "path": str(path),
                 "fingerprint": fingerprint,
+                # трек ролика движка: «поменяй звук» возьмёт следующий, правка текста — тот же
+                "track": feed_reel.track_of(path) if is_reel else "",
                 "delivered": fingerprint if sent_to_chat else last.get("delivered"),
                 "message_id": video_message_id,
                 # Под какой просьбой ролик ушёл в чат: по этому тексту студия
