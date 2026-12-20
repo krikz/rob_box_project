@@ -135,8 +135,8 @@ param_get_once() {
     # timeout 15: run2 (0.005b) висел 30 мин, ros2 param get не вернулся. Нет числа — missing, не ждём.
     raw=$(ros2_in_nav2 "ros2 param get /controller_server $(printf '%q' "$pname")" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 124 ]; then
-        log "PARAM_GET_TIMEOUT $pname"
-        printf '%s' ""
+        # stdout забирает value=$(param_get_once ...). Журнал не должен заменить значение.
+        log "PARAM_GET_TIMEOUT $pname" >&2
         return 0
     fi
     printf 'PARAM %s\n%s\n' "$pname" "$raw" >>"$ART/params_raw.txt"
@@ -313,27 +313,26 @@ stop_resource_samplers() {
 
 # После active controller_server. Нет числа после двух попыток — name=missing, не баннер.
 capture_params_after_ready() {
-    local pname value attempt overlays
-    local -a goal_probe_params=()
+    local pname value attempt overlays names
+    local -a goal_probe_params=() required
     if [ -n "$GOAL_PROBE_DIR" ]; then
         goal_probe_params=(general_goal_checker.yaw_goal_tolerance general_goal_checker.stateful)
     fi
+    # Список общий с разбором params.txt. Не продолжаем с пустым списком при ошибке Python.
+    names=$(python3 -X utf8 - "$HERE" "$HIL_ROS_DISTRO" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from m1_topics import named_params
+
+print(*named_params(sys.argv[2]), sep="\n")
+PY
+    ) || return 1
+    [ -n "$names" ] || return 1
+    mapfile -t required <<<"$names"
     : >"$ART/params_raw.txt"
     : >"$ART/params_values.txt"
-    for pname in \
-        FollowPath.max_vel_x \
-        FollowPath.PathAlign.forward_point_distance \
-        progress_checker.movement_time_allowance \
-        FollowPath.min_speed_xy \
-        FollowPath.trans_stopped_velocity \
-        general_goal_checker.xy_goal_tolerance \
-        FollowPath.xy_goal_tolerance \
-        FollowPath.RotateToGoal.scale \
-        FollowPath.RotateToGoal.lookahead_time \
-        FollowPath.Oscillation.scale \
-        FollowPath.Oscillation.oscillation_reset_dist \
-        FollowPath.Oscillation.oscillation_reset_angle \
-        FollowPath.Oscillation.oscillation_reset_time \
+    for pname in "${required[@]}" \
         FollowPath.publish_evaluation \
         FollowPath.publish_trajectories \
         FollowPath.publish_local_plan \

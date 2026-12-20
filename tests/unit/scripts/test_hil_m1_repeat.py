@@ -318,6 +318,8 @@ def test_params_file_names_each_value():
             ("FollowPath.trans_stopped_velocity", "Double value is: 0.03"),
             ("general_goal_checker.xy_goal_tolerance", "Double value is: 0.25"),
             ("FollowPath.xy_goal_tolerance", "Double value is: 0.25"),
+            ("FollowPath.path_length_tolerance", "Double value is: 1.0"),
+            ("general_goal_checker.path_length_tolerance", "Double value is: 0.75"),
             ("FollowPath.RotateToGoal.scale", "Double value is: 8.0"),
             ("FollowPath.RotateToGoal.lookahead_time", "Double value is: 1.0"),
             ("FollowPath.Oscillation.scale", "Double value is: 0.5"),
@@ -560,8 +562,6 @@ def test_script_uses_world_gate_and_pulls_before_off():
     assert pull_at < off_at
     assert "ros2 bag record" in script
     assert "topics_line" in script
-    assert "FollowPath.min_speed_xy" in script
-    assert "movement_time_allowance" in script
     assert "nav2.log" in script
     assert "recovery.txt" in script
     assert "dwb_publish.yaml" in script
@@ -783,6 +783,67 @@ def _fn_body(name: str) -> str:
             break
         out.append(line)
     return "".join(out)
+
+
+@pytest.mark.parametrize(
+    ("distro", "timeout_key"),
+    [
+        ("humble", ""),
+        ("lyrical", ""),
+        ("lyrical", "FollowPath.path_length_tolerance"),
+        ("humble", "FollowPath.max_vel_x"),
+    ],
+)
+def test_capture_controller_params_before_goal(tmp_path, distro, timeout_key):
+    """Реальные функции повтора. Вместо ssh — разные пороги двух плагинов или таймаут."""
+    harness = (
+        _fn_body("param_get_once")
+        + _fn_body("capture_params_after_ready")
+        + r"""
+set -uo pipefail
+HERE=$1
+ART=$2
+HIL_ROS_DISTRO=$3
+timeout_key=$4
+GOAL_PROBE_DIR=
+RUN_ID=sample
+M1_REPEAT_SHORT_CIRCUIT=true
+M1_REPEAT_XY_GOAL_TOL=
+log() { echo "$*"; }
+sleep() { :; }
+ros2_in_nav2() {
+    local name=${1##* }
+    [[ "$name" != "$timeout_key" ]] || return 124
+    case "$name" in
+        FollowPath.path_length_tolerance) echo 'Double value is: 1.0' ;;
+        general_goal_checker.path_length_tolerance) echo 'Double value is: 0.75' ;;
+        *) echo 'Double value is: 0.2' ;;
+    esac
+}
+capture_params_after_ready
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", harness, "capture", str(REPEAT), str(tmp_path), distro, timeout_key],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == (1 if timeout_key else 0), result.stdout + result.stderr
+    values = (tmp_path / "params.txt").read_text(encoding="utf-8")
+    assert "FollowPath.min_speed_xy=0.2" in values
+    assert "progress_checker.movement_time_allowance=0.2" in values
+    assert topics.params_missing_names(values, ros_distro=distro) == ([timeout_key] if timeout_key else [])
+    if distro == "humble":
+        assert "path_length_tolerance" not in values
+    else:
+        assert "general_goal_checker.path_length_tolerance=0.75" in values
+        if not timeout_key:
+            assert "FollowPath.path_length_tolerance=1.0" in values
+    if timeout_key:
+        assert f"{timeout_key}=missing" in values
+        assert "PARAM_GET_TIMEOUT" not in values
+        assert result.stderr.count(f"PARAM_GET_TIMEOUT {timeout_key}") == 2
 
 
 def test_local_pull_copies_bag_without_scp_dot(tmp_path):

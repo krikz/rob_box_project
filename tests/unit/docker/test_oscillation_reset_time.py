@@ -1,7 +1,7 @@
 """Запрет критика Oscillation снимается и по времени: полсекунды, а не «пока корпус не сдвинется» (#4475).
 
-Механизм — nav2_dwb_controller/dwb_critics/src/oscillation.cpp пина Nav2 a0970867 (sha256
-0cc39942d7b18e35610a6cccc4c0dc68f93baae88ffa9e146127f553c3249dae). Смена знака выбранной команды по vx —
+Записи — Nav2 1.1.20 (Humble), модель — 1.5.4 (Lyrical, см. dwb_oscillation.py). На записях нет переходов
+через ±π; их отдельно проверяет test_oscillation_yaw_reverse.py. Смена знака выбранной команды по vx —
 а на ходу медленнее x_only_threshold (0.05 м/с) и по wz — взводит флаг: образцы прежнего знака объявляются
 осцилляцией и отвергаются. Флаг снимается, когда корпус уехал от места взвода на oscillation_reset_dist
 (0.05 м), повернулся на oscillation_reset_angle (0.2 рад) или прошло oscillation_reset_time. Время по
@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from dwb_oscillation import Oscillation, turn_angle
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "dwb_oscillation_lock_room_exit.json"
@@ -45,93 +46,6 @@ RECORD = json.loads(FIXTURE.read_text(encoding="utf-8"))
 SIGNS = {"-": -1.0, "0": 0.0, "+": 1.0}
 CLASSES = [vx + wz for vx in "-0+" for wz in "-0+"]
 FORWARD = ["+-", "+0", "++"]
-
-
-class Trend:
-    """Копия OscillationCritic::CommandTrend."""
-
-    def __init__(self) -> None:
-        self.reset()
-
-    def reset(self) -> None:
-        self.sign = 0
-        self.positive_only = False
-        self.negative_only = False
-
-    def update(self, velocity: float) -> bool:
-        flag_set = False
-        if velocity < 0.0:
-            if self.sign > 0:
-                self.negative_only = True
-                flag_set = True
-            self.sign = -1
-        elif velocity > 0.0:
-            if self.sign < 0:
-                self.positive_only = True
-                flag_set = True
-            self.sign = 1
-        return flag_set
-
-    def is_oscillating(self, velocity: float) -> bool:
-        return (self.positive_only and velocity < 0.0) or (self.negative_only and velocity > 0.0)
-
-    def has_sign_flipped(self) -> bool:
-        return self.positive_only or self.negative_only
-
-
-class Oscillation:
-    """Копия OscillationCritic: prepare, scoreTrajectory, debrief, resetAvailable. Без ROS; vy у робота нет."""
-
-    def __init__(
-        self,
-        oscillation_reset_dist: float = 0.05,
-        oscillation_reset_angle: float = 0.2,
-        oscillation_reset_time: float = -1.0,
-        x_only_threshold: float = 0.05,
-    ) -> None:
-        self.reset_dist = oscillation_reset_dist
-        self.reset_angle = oscillation_reset_angle
-        self.reset_time = oscillation_reset_time
-        self.x_only_threshold = x_only_threshold
-        self.x_trend = Trend()
-        self.theta_trend = Trend()
-        self.pose = (0.0, 0.0, 0.0)
-        self.prev_stationary_pose = (0.0, 0.0, 0.0)
-        self.prev_reset_time = 0.0
-        self.flag_times: list[float] = []  # когда взводился флаг — для тестов, в критике такого поля нет
-
-    def prepare(self, pose) -> None:
-        self.pose = tuple(pose)
-
-    def rejects(self, vx: float, wz: float) -> bool:
-        return self.x_trend.is_oscillating(vx) or self.theta_trend.is_oscillating(wz)
-
-    def debrief(self, vx: float, wz: float, now: float) -> None:
-        flag_set = self.x_trend.update(vx)
-        if self.x_only_threshold < 0.0 or abs(vx) <= self.x_only_threshold:
-            flag_set |= self.theta_trend.update(wz)
-        if flag_set:
-            self.prev_stationary_pose = self.pose
-            self.prev_reset_time = now
-            self.flag_times.append(now)
-        if self.x_trend.has_sign_flipped() or self.theta_trend.has_sign_flipped():
-            if self._reset_available(now):
-                self.x_trend.reset()
-                self.theta_trend.reset()
-
-    def _reset_available(self, now: float) -> bool:
-        if self.reset_dist >= 0.0:
-            x_diff = self.pose[0] - self.prev_stationary_pose[0]
-            y_diff = self.pose[1] - self.prev_stationary_pose[1]
-            if x_diff * x_diff + y_diff * y_diff > self.reset_dist * self.reset_dist:
-                return True
-        if self.reset_angle >= 0.0:
-            if abs(self.pose[2] - self.prev_stationary_pose[2]) > self.reset_angle:
-                return True
-        if self.reset_time >= 0.0:
-            if now - self.prev_reset_time > self.reset_time:
-                return True
-        return False
 
 
 def _replay_critic(event, **params):
@@ -188,7 +102,7 @@ def test_field_settings_keep_forward_locked_because_the_body_barely_moves(event)
     # Флаг по vx взведён на такте хода назад; от позы этого такта корпус не ушёл ни на один порог сброса.
     origin = ticks[backward]["pose"]
     farthest = max(math.hypot(tick["pose"][0] - origin[0], tick["pose"][1] - origin[1]) for tick in after)
-    most_turned = max(abs(tick["pose"][2] - origin[2]) for tick in after)
+    most_turned = max(turn_angle(tick["pose"][2], origin[2]) for tick in after)
     assert farthest < RECORD["params"]["oscillation_reset_dist"]
     assert most_turned < RECORD["params"]["oscillation_reset_angle"]
 
