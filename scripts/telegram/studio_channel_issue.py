@@ -169,13 +169,14 @@ def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", tit
     out((made.stdout or "").strip())
     args = ["render", str(board), str(video), "--brand", str(channel["brand"]), "--assets", str(folder),
             "--workers", str(int(cfg.get("workers") or 4))]  # fmt: skip
-    music, credit = music_of(channel), ""
+    music, credit, source = music_of(channel), "", "own"
     if music is None:
+        source = "none"
         import studio_music_finder as finder
 
         found = (find_music or finder.find)(channel, music_brief, out=out, call=finder.default_call())
         if found:
-            music, credit = found
+            (music, credit), source = found, "found"
     if music is not None:
         args += ["--music", str(music)]
     else:
@@ -188,7 +189,7 @@ def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", tit
         # автор трека — последней строкой поста: в черновике и в канале одинаково
         text = post.read_text(encoding="utf-8").rstrip()
         post.write_text(text + "\n\n" + html.escape(credit, quote=False) + "\n", encoding="utf-8")
-    return {"board": board, "post": post, "video": video, "credit": credit}
+    return {"board": board, "post": post, "video": video, "credit": credit, "music": source}
 
 
 def problems(caption: str, video: Path) -> list:
@@ -388,7 +389,7 @@ def _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, 
         state.setdefault("issues", {})[issue_id] = {
             "channel": channel["id"], "key": key, "dir": str(out_dir), "status": "proposed",
             "message_id": message_id, "chat": int(first_chat), "messages": messages, "via": via, "file_id": file_id,
-            "at": st.now_iso(), "music": files.get("credit") or "",
+            "at": st.now_iso(), "music": files.get("credit") or "", "music_source": files.get("music") or "none",
         }  # fmt: skip
     for old_id, old in replaced:
         # прежний черновик недели теряет кнопки: опубликовать неделю дважды нельзя

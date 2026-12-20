@@ -232,10 +232,18 @@ def test_build_takes_the_owners_mp3_first_and_otherwise_a_found_track_with_its_c
     assert render[render.index("--music") + 1] == str(found_track) and asked == [{"search": ["upbeat"]}]
     post = files["post"].read_text(encoding="utf-8")
     assert post.endswith("#ГорныеЛыжи\n\nМузыка: «Upbeat &amp; Bright» — Автор 1, CC BY 3.0\n"), "автор — последней строкой"
-    assert files["credit"] == "Музыка: «Upbeat & Bright» — Автор 1, CC BY 3.0"
+    assert files["credit"] == "Музыка: «Upbeat & Bright» — Автор 1, CC BY 3.0" and files["music"] == "found"
     (media / "music").mkdir()
     (media / "music" / "telegram-9.mp3").write_bytes(b"track")
     engine = Engine()
     files = issue.build(cfg, channel, tmp_path / "out2", "2026-W51", run=engine, out=lambda *_: None, find_music=find)
     assert engine.calls[-1][engine.calls[-1].index("--music") + 1] == str(media / "music") and len(asked) == 1
     assert "Музыка:" not in files["post"].read_text(encoding="utf-8"), "свои MP3 хозяев — без подбора и без строки автора"
+    assert files["music"] == "own"
+
+
+def test_the_channel_bots_service_has_room_for_a_footage_render():
+    """20.12: рендер ролика из съёмки — пик 2,5 ГБ; при MemoryMax=1G OOM-killer убил сервис посреди сборки."""
+    unit = (REPO / "docker" / "studio" / "studio-channel-bots.service").read_text(encoding="utf-8")
+    limit = next(line.split("=", 1)[1] for line in unit.splitlines() if line.startswith("MemoryMax="))
+    assert limit.endswith("G") and int(limit[:-1]) >= 3
