@@ -304,7 +304,7 @@ services:
   # AprilTag, как в контейнере oak-d робота (docker/vision/config/oak-d/launch/
   # oakd_with_apriltag.launch.py): тот же узел apriltag_node, тот же apriltag_config.yaml,
   # выход /detections → rtabmap (tag_topic:=/detections). Отличия сима — только аргументами:
-  #   * image_transport raw: картинка Gazebo несжатая (на роботе — compressed по Zenoh);
+  #   * image_transport raw: картинка Gazebo несжатая (на роботе тоже raw — внутри процесса драйвера);
   #   * detector.decimate 1.0: кадр 640×360 вдвое меньше боевого 1280×720, где decimate 2.0, —
   #     детектор видит столько же пикселей;
   #   * size — SIM_APRILTAG_SIZE (0.119, как на роботе).
