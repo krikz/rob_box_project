@@ -22,6 +22,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import studio_state  # noqa: E402
 import studio_text as st  # noqa: E402
 import studio_topic as topic  # noqa: E402
 
@@ -50,6 +51,58 @@ def pick_fact(facts: list) -> dict:
         if len((fact.get("claim") or "").strip()) >= topic.MIN_CLAIM_CHARS:
             return fact
     return facts[0] if facts else {}
+
+
+def pick_topic(facts: list, state: Optional[dict] = None, leads: Optional[list] = None, refetch=None) -> dict:
+    """Тема дневника: главное событие сюжета, который выбрал редактор движка feed-studio; иначе — ``pick_fact``.
+
+    Разбор 20.12 (#6307): по одному факту следующей темой выходила правка производительности недельной давности
+    («кадр камеры приходит в шлем размером под экран»), а в ленте были экскурсия и подъезд к людям — их видит
+    редактор движка, который собирает сюжеты и дайджест. Берём ВТОРОЙ по силе непоказанный сюжет: сильнейший
+    в то же утро уйдёт слоту сюжета, и два черновика об одном не нужны. Сюжет один — берём его.
+    Событие уже показано или отклонено, движка нет — выбор по фактам, как раньше.
+    """
+    if leads is None:
+        import studio_feed_reel
+
+        leads = studio_feed_reel.story_leads()
+    closed = set(studio_state.covered_keys(state or {}))
+    for record in ((state or {}).get("posts") or {}).values():
+        # одобренный пост ждёт слота, черновик ждёт решения: второй раз ту же тему не предлагаем
+        if isinstance(record, dict) and record.get("status") in ("approved", "proposed"):
+            closed.update(key for key in record.get("fact_keys") or [] if key)
+    by_key = {fact.get("key"): fact for fact in facts or []}
+    for lead in list(leads[1:2]) + list(leads[:1]):
+        key = str(lead.get("key") or "")
+        if not key or key in closed:
+            continue
+        fact = by_key.get(key)
+        if fact is None:
+            if refetch is None:
+                import studio_facts
+
+                def refetch(wanted):
+                    return studio_facts.refetch_fact_by_key(studio_facts.DEFAULT_REPO, wanted)
+
+            fact = refetch(key)
+        if fact and len((fact.get("claim") or "").strip()) >= topic.MIN_CLAIM_CHARS:
+            return {**fact, "key": key, "story_topics": list(lead.get("topics") or []), "story_channel": lead.get("channel") or ""}
+    return pick_fact(facts)
+
+
+def story_manifest(post: dict, fact: dict) -> dict:
+    """Запись для журнала показанного: тему дневника редактор движка не возьмёт в сюжет следом."""
+    media = str(post.get("media_path") or "")
+    if not media or not fact.get("story_topics") or not fact.get("story_channel"):
+        return {}
+    return {
+        "board": f"{fact['story_channel']}-post-{post.get('id')}",
+        "kind": "story",
+        "channel": fact["story_channel"],
+        "topics": list(fact["story_topics"]),
+        "clips": [],
+        "media": media,
+    }
 
 
 def pick_media(facts: list, fact: Optional[dict] = None) -> str:
@@ -87,12 +140,16 @@ def with_evidence(fact: dict, fetch=None) -> dict:
 
 
 def build_post(
-    facts: list, model: str = st.DEFAULT_MODEL, repo_root: Path = st.REPO_ROOT, shifu_rules: Optional[list] = None
+    facts: list,
+    model: str = st.DEFAULT_MODEL,
+    repo_root: Path = st.REPO_ROOT,
+    shifu_rules: Optional[list] = None,
+    fact: Optional[dict] = None,
 ) -> dict:
-    """Собрать готовый пост: факт → идея → текст → проверка."""
-    if not facts:
+    """Собрать готовый пост: факт → идея → текст → проверка. ``fact`` — уже выбранная тема (``pick_topic``)."""
+    if not facts and not fact:
         return {"error": "нет фактов"}
-    fact = pick_fact(facts)
+    fact = fact or pick_fact(facts)
     if not fact:
         return {"error": "нечего показывать"}
     fact = with_evidence(fact)

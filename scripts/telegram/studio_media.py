@@ -351,7 +351,9 @@ QUOTE_RE = re.compile(r"<blockquote[^>]*>(.+?)</blockquote>", re.DOTALL)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
 SENTENCE_RE = re.compile(r"(.+?[.!?…])(?:\s|$)")
-CHECK_RE = re.compile(r"(?i)провер|испыт")  # «проверили в симуляторе», «на роботе не испытывали»
+# «Проверили в симуляторе», «на роботе не испытывали», «проверка на стенде» — про испытание. «Робот проверяет
+# точку» — про поведение робота, а не про проверку правки: такие формы сюда не входят (20.12).
+CHECK_RE = re.compile(r"(?i)\bпровер(?:или|яли|ено|ена|ен|ка|ку|ки|ке|кой)\b|\bиспыт(?:али|ывали|ан|ано|ана|ание|ания)\b")
 NOT_RE = re.compile(r"(?i)\bне\b")
 
 
@@ -392,9 +394,12 @@ def card_lines(body: str, bold_end: int, max_lines: int = CARD_LINES_MAX) -> lis
     quote = QUOTE_RE.search(body)
     outside = QUOTE_RE.sub("\n\n", body[bold_end:])
     paragraphs = [HASHTAG_RE.sub(" ", _plain(part)).strip() for part in re.split(r"\n\s*\n", outside)]
-    thoughts = [_first_sentence(part) for part in paragraphs if part]
+    sentences = [_sentences(part) for part in paragraphs if part]
+    thoughts = [_clip(found[0]) for found in sentences if found]
     if quote:
         thoughts.append(_first_sentence(_plain(quote.group(1))))
+    # запас на случай одного абзаца: его следующие предложения — лучше, чем пустая карточка
+    thoughts += [_clip(sentence) for found in sentences for sentence in found[1:]]
     checked = _checked_line(body[bold_end:])
     main = [line for line in dict.fromkeys(thoughts) if line and line != checked and is_public(line)]
     lines = [{"text": line, "source": TIMELINE_SOURCE} for line in main[:2]]
