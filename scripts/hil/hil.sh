@@ -1386,15 +1386,18 @@ svc_ready_word() {  # svc_ready_word <host> <контейнер>
 # off ждёт готовности: свежий Health.Status этого запуска, окно HIL_OFF_READY_S.
 # Пишет в OFF_READY_FAIL строки «имя<TAB>причина». Пусто — каждый сервис с HEALTHCHECK
 # вышел в healthy (или HEALTHCHECK нет и контейнер running). starting на границе окна —
-# ещё не готовность: последняя проба допишет fail.
+# ещё не готовность: последняя проба допишет fail. Не работает и до on (warn кода) — в OFF_READY_WARN
+# тем же видом: замок это не держит, но готовность печатается честно (#6302).
 # set -- здесь нельзя: затрёт позиционные параметры off.
 off_wait_ready() {  # off_wait_ready <момент возврата RFC3339>
     local returned="$1" deadline now host name line reason waiting names
     OFF_READY_FAIL=""
+    OFF_READY_WARN=""
     deadline=$(( $(date +%s) + HIL_OFF_READY_S ))
     while :; do
         now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
         OFF_READY_FAIL=""
+        OFF_READY_WARN=""
         waiting=0
         for host in "$HIL_MAIN_HOST" "$HIL_VISION_HOST" "$HIL_SOUND_HOST"; do
             case "$host" in
@@ -1409,6 +1412,9 @@ off_wait_ready() {  # off_wait_ready <момент возврата RFC3339>
                     fail*|unknown*)
                         reason=${line#*$'\t'}
                         OFF_READY_FAIL="${OFF_READY_FAIL}${name}"$'\t'"${reason}"$'\n' ;;
+                    warn$'\t'*)
+                        reason=${line#*$'\t'}
+                        OFF_READY_WARN="${OFF_READY_WARN}${name}"$'\t'"${reason}"$'\n' ;;
                 esac
             done
         done
@@ -1423,7 +1429,7 @@ off_wait_ready() {  # off_wait_ready <момент возврата RFC3339>
 # Слово healthy без пробы не печатаем: это была бы ложь (ADR-0018).
 off_fail_ready_of() {  # off_fail_ready_of <имя>
     local name="$1" row ready
-    row=$(printf '%s\n' "$OFF_READY_FAIL" | awk -F '\t' -v n="$name" '$1 == n { print; exit }')
+    row=$(printf '%s\n' "$OFF_READY_FAIL" "${OFF_READY_WARN:-}" | awk -F '\t' -v n="$name" '$1 == n { print; exit }')
     if [ -z "$row" ]; then
         # Нет строки FAIL. С HEALTHCHECK и свежим healthy модуль сказал ready —
         # печатаем healthy. Без HEALTHCHECK (до on none) — none. Не угадываем.

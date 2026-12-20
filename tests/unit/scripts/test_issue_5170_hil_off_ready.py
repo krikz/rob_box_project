@@ -103,7 +103,8 @@ def test_running_unhealthy_before_and_after_is_warn_not_fail() -> None:
         "running:unhealthy", _inspect("running", _health("unhealthy", STARTED))
     )
     assert word == "warn"
-    assert reason == ""
+    # Причина та же, что у fail: hil.sh берёт из неё готовность и печатает предупреждение, а не «ready=none».
+    assert "running/unhealthy" in reason and PROBE in reason
 
 
 def test_running_unhealthy_after_was_healthy_still_fails() -> None:
@@ -489,15 +490,18 @@ def test_svc_words_match_module(ready: str) -> None:
 
 
 def test_hil_off_unhealthy_before_and_after_releases_lock_with_warning(tmp_path: Path) -> None:
-    """Сервис был running:unhealthy до on и остался таким — off снимает замок, «боевой режим» с предупреждением."""
+    """Сервис был running:unhealthy до on и остался таким — off снимает замок, «боевой режим» с предупреждением.
+
+    Проба после off — свежая: шаблон без Start, compose up заглушки ставит Start = StartedAt этого запуска (как в
+    ``test_hil_off_fresh_healthy_prints_combat_and_exits_0``). Проба, записанная до hil.sh, — прошлая жизнь
+    контейнера: готовность ``none``, и вердикт был бы ok, а не warn.
+    """
     env = os.environ.copy()
     env.update(_fake_tree(tmp_path))
     env["HIL_OFF_READY_S"] = "0"
-    started = datetime.now(timezone.utc) - timedelta(seconds=5)
-    (tmp_path / "state" / "nav2.started").write_text(_iso(started))
-    (tmp_path / "state" / "nav2.health").write_text(
-        json.dumps(_health("unhealthy", started))
-    )
+    template = {"Status": "unhealthy", "Log": [{"Output": PROBE}]}
+    (tmp_path / "state" / "nav2.health.template").write_text(json.dumps(template))
+    (tmp_path / "stamps.log").write_text("")
     pre = tmp_path / "remote" / "pre_on_state.txt"
     names = (
         "ros2-control lslidar robot-state-publisher twist-mux proximity-guard "
@@ -518,4 +522,5 @@ def test_hil_off_unhealthy_before_and_after_releases_lock_with_warning(tmp_path:
     assert proc.returncode == 0, out
     assert "робот в боевом режиме" in out
     assert "сервисов нерабочих и до on: 1" in out
+    assert "nav2 running" in out and "не работает и сейчас — не провал off" in out
     assert not (tmp_path / "tmp" / "hil.lock").exists()

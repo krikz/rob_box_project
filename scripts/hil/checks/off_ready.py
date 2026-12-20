@@ -194,11 +194,13 @@ def decide(
     returned_at: Optional[datetime],
     now: Optional[datetime] = None,
 ) -> tuple[str, str]:
-    """Пара (слово, причина). Слово: ready|wait|fail|unknown.
+    """Пара (слово, причина). Слово: ready|wait|warn|fail|unknown.
 
     ``unknown`` — до HIL готовность не записана, а сейчас сервис не healthy
     (старый PRE_STATE). Это не PASS и не «подожди ещё»: печатать «в боевом
     режиме» нельзя, замок не снимать.
+    ``warn`` — не работает и до on (``verdict``); причина — та же строка, что у fail: hil.sh берёт из неё готовность
+    и печатает предупреждение, а не «ready=none».
     """
     now = now or datetime.now(timezone.utc)
     state = inspect.get("State") or {}
@@ -209,12 +211,12 @@ def decide(
         return "ready", ""
     if word == "wait" and window_open(returned_at, now):
         return "wait", ""
-    if word == "warn":
-        return "warn", ""
     name = str(inspect.get("Name") or "?").lstrip("/")
     probe = health_log_output(
         (state.get("Health") or {}) if isinstance(state.get("Health"), dict) else {}
     )
+    if word == "warn":
+        return "warn", fail_reason(name, status, ready, probe)
     _, _, before_health = (before or "").partition(":")
     if before_ready(before_health) == UNKNOWN_BEFORE and ready not in (
         "healthy",
