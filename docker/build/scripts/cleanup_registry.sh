@@ -34,6 +34,13 @@
 # (лог "skip: ... образ релиза канала dev → <релиз>"). Указатель не читается
 # (реестр ответил ошибкой) — в этом запуске не удаляется ничего.
 # RELEASE_REPO и RELEASE_CHANNELS переопределяют репозиторий и список каналов.
+#
+# Ручные указатели (#6302): кроме каналов сборки dev/test/stable умолчание
+# держит релизы под rollback и humble-final. Их ставит руками
+# `scripts/build/release.py point` — на релиз, который надо уметь скачать и
+# после того, как канал ушёл вперёд: точка возврата перед сменой дистрибутива
+# ROS и последний релиз на Humble. Без указателя образ изменившегося сервиса
+# уходит из реестра через --keep сборок, и откат падает на шаге Pull.
 
 set -euo pipefail
 
@@ -223,7 +230,7 @@ def created_for_digest(digest):
     return b.get("created") or ""
 
 RELEASE_REPO = os.environ.get("RELEASE_REPO", "krikz/rob_box/release")
-RELEASE_CHANNELS = os.environ.get("RELEASE_CHANNELS", "dev test stable").split()
+RELEASE_CHANNELS = os.environ.get("RELEASE_CHANNELS", "dev test stable rollback humble-final").split()
 MT_RELEASE = "application/vnd.robbox.release.manifest.v1+yaml"
 PINNED_RE = re.compile(r"@(sha256:[0-9a-f]{64})")
 

@@ -512,15 +512,16 @@ def build_request(post: Post, repo_root: Path, chat_id: int = CHANNEL_ID) -> tup
 def gif_to_mp4(gif: Path, workdir: Optional[Path] = None) -> Path:
     """GIF -> MP4 для альбома: sendMediaGroup не принимает animation, только photo/video/document/audio.
 
-    h264, yuv420p, без звука, чётные размеры (иначе libx264 с yuv420p откажет).
+    h264, yuv420p, без звука, чётные размеры (иначе libx264 с yuv420p откажет). Постоянная частота кадров
+    (``fps=25``): без неё ffmpeg теряет длительность последнего кадра GIF — показ готовой инфографики.
     """
     workdir = workdir or Path(tempfile.gettempdir()) / "channel_album"
     workdir.mkdir(parents=True, exist_ok=True)
     out = workdir / (gif.stem + ".mp4")
     cmd = [
-        "ffmpeg", "-y", "-loglevel", "error", "-i", str(gif), "-an",
+        "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(gif), "-an",
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-vf", "fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2",
         "-movflags", "+faststart", str(out),
     ]  # fmt: skip
     subprocess.run(cmd, check=True, timeout=120)

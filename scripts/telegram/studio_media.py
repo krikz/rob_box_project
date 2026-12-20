@@ -4,16 +4,23 @@
 из репо или из фактов сессии, ничего не выдумывается:
 
   1. готовое медиа: факты вида ``media`` (новые файлы в develop) и ``media_ref`` поста;
-  2. инфографика ``scripts/telegram/infographic.py`` (шаблон ``timeline``) из влитых PR
-     сессии. У каждой строки источник — PR, он печатается в подвале картинки.
+  2. инфографика ``scripts/telegram/infographic.py``: карточка цифр темы, таймлайн PR той же темы
+     (обязательно со своим PR поста) и карточка самого поста — заголовок и главная мысль из его текста.
+     У каждой строки источник, он печатается в подвале картинки.
      Фон — уже лежащая в репо подложка ``channel_bg`` (docs/channel/media/bg/*.jpg) по теме
      поста: API image-01 студия не зовёт, генерация фона — только через робота (channel_bg).
+
+Картинка обязана быть про пост. 20.12 пост «Робот засыпает, когда кадр пустой» ушёл с таймлайном пяти
+чужих PR того же дня: свой PR (#4802, «… (#3780 C)») в таймлайн не попал из-за номера карточки с буквой,
+и таймлайн собрался из «остальных». Теперь таймлайн — только из PR поста и PR той же темы, а когда
+рисовать нечего — карточка поста, а не чужая картинка.
 
 Кнопка «Медиа» перебирает варианты по кругу (``next_option``).
 """
 
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 from typing import Optional
@@ -49,6 +56,8 @@ TIMELINE_MAX = 5  # шаблон timeline: 2–6 событий; на 1280×720 
 TEXT_MAX = 60  # знаков в строке события: дальше текст уходит за край панели
 PR_CLAIM_RE = re.compile(r"^PR #(\d+) влит в develop:\s*(.+)$")
 CONVENTIONAL_RE = re.compile(r"^[a-z]+(?:\([^)]*\))?!?:\s*")
+SCOPE_RE = re.compile(r"^[a-z]+\(([^)]+)\)!?:")  # «feat(face): …» → face
+CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")  # канал русский: английский заголовок PR — кухня, а не строка для читателя
 
 
 def kind_of(path: Path) -> Optional[tuple]:
@@ -67,11 +76,13 @@ def resolve(ref: str, repo_root: Path = REPO) -> Optional[Path]:
     return found if found.is_file() else None
 
 
-ISSUE_REF_RE = re.compile(r"\s*\(#\d+\)\s*$")
+# Ссылка на карточку в заголовке PR: «(#4495)», «(#3780 C)», «(#4495, шаг 2)» — читателю номер не нужен.
+ISSUE_REF_RE = re.compile(r"\s*\(#\d+[^()]*\)")
+ISSUE_NUMBER_RE = re.compile(r"\(#(\d+)[^()]*\)")
 
 
 def _short(text: str) -> str:
-    text = ISSUE_REF_RE.sub("", " ".join(text.split()))
+    text = ISSUE_REF_RE.sub("", " ".join(text.split())).strip()
     if len(text) <= TEXT_MAX:
         return text
     cut = text[: TEXT_MAX - 1]
@@ -80,12 +91,29 @@ def _short(text: str) -> str:
     return cut.rstrip(" ,.;:—-") + "…"
 
 
-def _focus_order(facts: list, focus_keys: list) -> list:
-    """Сначала факты поста, потом PR той же карточки (#NNNN), потом остальные."""
+def _scope(fact: dict) -> str:
+    match = PR_CLAIM_RE.match((fact.get("claim") or "").strip())
+    scope = SCOPE_RE.match(match.group(2)) if match else None
+    return scope.group(1).strip().lower() if scope else ""
+
+
+def _focus_groups(facts: list, focus_keys: list) -> tuple:
+    """(факты поста, PR той же темы, остальные). Тема — та же карточка (#NNNN) или та же область коммита (face)."""
     own = [f for f in facts if f.get("key") in set(focus_keys or [])]
-    refs = {m for f in own for m in re.findall(r"\(#(\d+)\)", f.get("claim") or "")}
-    related = [f for f in facts if f not in own and refs & set(re.findall(r"\(#(\d+)\)", f.get("claim") or ""))]
-    return own + related + [f for f in facts if f not in own and f not in related]
+    refs = {m for f in own for m in ISSUE_NUMBER_RE.findall(f.get("claim") or "")}
+    scopes = {_scope(f) for f in own} - {""}
+
+    def related(fact: dict) -> bool:
+        return bool(refs & set(ISSUE_NUMBER_RE.findall(fact.get("claim") or ""))) or (_scope(fact) in scopes)
+
+    near = [f for f in facts if f not in own and related(f)]
+    return own, near, [f for f in facts if f not in own and f not in near]
+
+
+def _focus_order(facts: list, focus_keys: list) -> list:
+    """Сначала факты поста, потом PR той же темы, потом остальные."""
+    own, near, rest = _focus_groups(facts, focus_keys)
+    return own + near + rest
 
 
 def reader_title(claim: str, limit: int = 90) -> str:
@@ -99,6 +127,7 @@ def reader_title(claim: str, limit: int = 90) -> str:
     match = PR_CLAIM_RE.match(text)
     if match:
         text = CONVENTIONAL_RE.sub("", match.group(2)).strip()
+    text = ISSUE_REF_RE.sub("", text).strip()  # «(#3780 C)» — номер карточки читателю не нужен (20.12)
     text = text[:limit].rstrip(" .,:;")
     return text[:1].upper() + text[1:]
 
@@ -118,6 +147,7 @@ ROBOT_RUN_SOURCE = "журнал прогонов РОББОКС"
 INFOGRAPHIC_LABELS = {
     "infographic:numbers": "цифры темы",
     "infographic:timeline": "таймлайн влитых PR",
+    "infographic:card": "карточка поста",
 }
 
 
@@ -131,13 +161,16 @@ def is_public(text: str) -> bool:
     return not any(pattern.search(text or "") for pattern, _what in lib.POST_FORBIDDEN)
 
 
-def timeline_events(facts: list, limit: int = TIMELINE_MAX, focus_keys: Optional[list] = None) -> list:
+def timeline_events(facts: list, limit: int = TIMELINE_MAX, focus_keys: Optional[list] = None,
+                    related_only: bool = False) -> list:  # fmt: skip
     """События таймлайна — из фактов «PR влит в develop». Дата берётся из факта, номер PR — в ``pr``.
 
     Строка с кухней («один источник параметров — patch_rtabmap_launch.py») на картинку не идёт.
+    ``related_only`` — только PR поста и PR той же темы, без «остальных».
     """
     events = []
-    for fact in _focus_order(facts, focus_keys or []):
+    own, near, rest = _focus_groups(facts, focus_keys or [])
+    for fact in own + near + ([] if related_only else rest):
         if fact.get("kind") != "merged_pr":
             continue
         match = PR_CLAIM_RE.match((fact.get("claim") or "").strip())
@@ -146,11 +179,14 @@ def timeline_events(facts: list, limit: int = TIMELINE_MAX, focus_keys: Optional
             continue
         number, title = match.groups()
         text = _short(CONVENTIONAL_RE.sub("", title))
-        if not is_public(text):
+        if not is_public(text) or not CYRILLIC_RE.search(text):
             continue
         text = text[:1].upper() + text[1:]
         events.append(
-            {"date": f"{merged[8:10]}.{merged[5:7]}", "text": text, "source": TIMELINE_SOURCE, "pr": f"#{number}"}
+            {
+                "date": f"{merged[8:10]}.{merged[5:7]}", "text": text, "source": TIMELINE_SOURCE, "pr": f"#{number}",
+                "key": fact.get("key") or "", "at": merged,
+            }
         )
         if len(events) >= limit:
             break
@@ -158,10 +194,15 @@ def timeline_events(facts: list, limit: int = TIMELINE_MAX, focus_keys: Optional
 
 
 def timeline_spec(post: dict, facts: list) -> Optional[dict]:
-    """Данные для infographic.py (timeline) или None, если событий меньше двух."""
-    events = timeline_events(facts, focus_keys=post.get("fact_keys") or [])
-    if len(events) < 2:
+    """Данные для infographic.py (timeline) или None, если событий меньше двух.
+
+    У поста с фактами таймлайн — только из его PR и PR той же темы, и его собственный PR на картинке обязан
+    быть: иначе это картинка про другое (20.12: пост про сон лица и пять чужих PR дня)."""
+    focus = post.get("fact_keys") or []
+    events = timeline_events(facts, focus_keys=focus, related_only=bool(focus))
+    if len(events) < 2 or (focus and not any(event["key"] in focus for event in events)):
         return None
+    events.sort(key=lambda event: event["at"])  # «по датам»: от старого к новому, через Новый год — тоже
     tags = post.get("tags") or lib.extract_tags(post.get("body_html") or "")
     slug = next((BG_BY_TAG[t] for t in tags if t in BG_BY_TAG), BG_DEFAULT)
     return {
@@ -176,7 +217,7 @@ def timeline_spec(post: dict, facts: list) -> Optional[dict]:
 # Числа темы: какое поле факта на картинку и как оно называется для читателя.
 # Порядок важен: первые четыре поля попадают на карточку (infographic.py: 2–4).
 NUMBER_FIELDS = (
-    ("goals", "цель маршрута", "цели маршрута", "целей маршрута"),
+    ("goals", "цель маршрута пройдена", "цели маршрута пройдены", "целей маршрута пройдено"),  # достигнутые
     ("sim_s", "секунда симуляции", "секунды симуляции", "секунд симуляции"),
     ("map_snapshots", "снимок карты", "снимка карты", "снимков карты"),
 )
@@ -241,7 +282,12 @@ def numbers_spec(post: dict, facts: list) -> Optional[dict]:
         value = numbers.get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             continue
-        items.append({"value": value, "label": plural(value, one, few, many), "source": source})
+        label = plural(value, one, few, many)
+        total = numbers.get("goals_set")
+        if field == "goals" and isinstance(total, int) and total > value:
+            # дошёл не до всех: «7 — из 13 целей маршрута достигнуто», а не «7 целей пройдено»
+            label = f"из {total} {plural(total, 'цели маршрута', 'целей маршрута', 'целей маршрута')} достигнуто"
+        items.append({"value": value, "label": label, "source": source})
     if len(items) < NUMBERS_MIN:
         return None
     title, subtitle = NUMBERS_TITLES.get(fact.get("kind") or "", NUMBERS_TITLE_DEFAULT)
@@ -260,11 +306,76 @@ def visible_text(spec: dict) -> list:
     """Всё, что infographic.py напечатает на картинке: заголовки, строки событий, подвал."""
     events = spec.get("events") or []
     items = spec.get("items") or []
+    lines = spec.get("lines") or []
     return (
-        [spec.get("title") or "", spec.get("subtitle") or ""]
+        [spec.get("title") or "", spec.get("subtitle") or "", spec.get("headline") or ""]
         + [str(ev.get(k) or "") for ev in events for k in ("date", "text", "source")]
         + [str(it.get(k) or "") for it in items for k in ("value", "label", "source")]
+        + [str(line.get(k) or "") for line in lines for k in ("text", "source")]
     )
+
+
+# Карточка поста: последний вариант, когда своего медиа, цифр и таймлайна темы нет. Всё на ней — из текста
+# самого поста (его уже проверил код): заголовок и главная мысль, а рубрика — по хэштегу.
+CARD_RUBRICS = (
+    ("#какэтоработает", "Как это работает"),
+    ("#цифры", "РОББОКС в цифрах"),
+    ("#честность", "Честно о РОББОКСе"),
+    ("#дневник", "Дневник РОББОКСа"),
+)
+CARD_TITLE = "Дневник РОББОКСа"
+CARD_SUBTITLE = "что поменялось в роботе"
+CARD_HEADLINE_MAX = 110  # знаков: три строки крупного шрифта
+CARD_LINE_MAX = 170  # знаков главной мысли: три строки под заголовком
+BOLD_RE = re.compile(r"^\s*<b>(.+?)</b>", re.DOTALL)
+QUOTE_RE = re.compile(r"<blockquote[^>]*>(.+?)</blockquote>", re.DOTALL)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
+SENTENCE_RE = re.compile(r"(.+?[.!?…])(?:\s|$)")
+
+
+def _plain(fragment: str) -> str:
+    return " ".join(html.unescape(HTML_TAG_RE.sub(" ", fragment or "")).split())
+
+
+def _first_sentence(text: str, limit: int = CARD_LINE_MAX) -> str:
+    match = SENTENCE_RE.match(text or "")
+    sentence = (match.group(1) if match else text or "").strip()
+    if len(sentence) <= limit:
+        return sentence
+    cut = sentence[: limit - 1].rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:—-") + "…"
+
+
+def card_spec(post: dict, facts: list) -> Optional[dict]:
+    """Карточка поста для infographic.py (card) или None, если в тексте нет заголовка и мысли для неё."""
+    body = post.get("body_html") or ""
+    bold = BOLD_RE.match(body)
+    headline = _plain(bold.group(1)) if bold else ""
+    if not headline or len(headline) > CARD_HEADLINE_MAX or not is_public(headline):
+        return None
+    quote = QUOTE_RE.search(body)
+    if quote:
+        thought = _first_sentence(_plain(quote.group(1)))
+    else:
+        rest = QUOTE_RE.sub(" ", body[bold.end():])
+        thought = _first_sentence(HASHTAG_RE.sub(" ", _plain(rest)).strip())
+    if not thought or not is_public(thought):
+        return None
+    tags = post.get("tags") or lib.extract_tags(body)
+    title = next((label for tag, label in CARD_RUBRICS if tag in tags), CARD_TITLE)
+    own = [f for f in facts if f.get("key") in set(post.get("fact_keys") or [])]
+    when = next((str(f.get("merged_at") or "") for f in own if len(str(f.get("merged_at") or "")) >= 10), "")
+    subtitle = f"{when[8:10]}.{when[5:7]} · {CARD_SUBTITLE}" if when else CARD_SUBTITLE
+    slug = next((BG_BY_TAG[t] for t in tags if t in BG_BY_TAG), BG_DEFAULT)
+    return {
+        "template": "card",
+        "title": title,
+        "subtitle": subtitle,
+        "headline": headline,
+        "lines": [{"text": thought, "source": TIMELINE_SOURCE}],
+        "background": {"slug": slug, "prompt": "cached studio background"},
+    }
 
 
 def _cached_background(cfg: dict):
@@ -331,6 +442,34 @@ def render_numbers(post: dict, facts: list, out_dir: Path) -> tuple:
     return out, ""
 
 
+def render_card(post: dict, facts: list, out_dir: Path) -> tuple:
+    """Нарисовать карточку самого поста: заголовок и главная мысль. (путь или None, причина при неудаче)."""
+    spec = card_spec(post, facts)
+    if spec is None:
+        return None, "в тексте поста нет заголовка и главной мысли для карточки"
+    hidden = [text for text in visible_text(spec) if not is_public(text)]
+    if hidden:
+        return None, f"на картинку попала бы внутренняя кухня: «{hidden[0][:60]}» — не рисую"
+    try:
+        import infographic
+    except ImportError as exc:  # нет Pillow — честно говорим, что именно сломалось
+        return None, f"инфографика недоступна: {exc}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{post.get('id') or 'post'}-card.png"
+    try:
+        try:
+            image = infographic.render(spec, "wide", bg_loader=_cached_background)
+        except infographic.LayoutError:
+            raise
+        except Exception:  # noqa: BLE001 — фон не обязателен: без него рисуем на панели
+            spec.pop("background", None)
+            image = infographic.render(spec, "wide")
+        image.save(out, optimize=True)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        return None, f"карточка не нарисовалась: {exc}"
+    return out, ""
+
+
 PR_NUMBER_RE = re.compile(r"#(\d+)")
 
 
@@ -371,9 +510,9 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
     ``media_ref`` поста, который указывает на медиа-факт ДРУГОГО PR, — след старого выбора
     (у p20261109-810 в записи остался график дрейфа из #4508): он тоже отбрасывается.
 
-    Порядок (issue #4702): карточка цифр темы идёт ПЕРЕД общим таймлайном влитых PR.
-    Раньше таймлайн был единственным вариантом для поста без своего медиа — и пост
-    про голос получал картинку про несвязанные PR.
+    Порядок (issue #4702): карточка цифр темы, таймлайн PR той же темы, карточка самого поста.
+    Общего таймлайна «что влито за день» к посту больше нет: пост про голос получал картинку
+    про несвязанные PR (#4702), а 20.12 пост про сон лица — пять чужих PR того же дня.
     """
     own = [f["source"] for f in own_media(post, facts)]
     foreign = {f.get("source") for f in facts if f.get("kind") == "media"} - set(own)
@@ -386,6 +525,8 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
         found.append("infographic:numbers")
     if timeline_spec(post, facts) is not None:
         found.append("infographic:timeline")
+    if card_spec(post, facts) is not None:
+        found.append("infographic:card")
     return found
 
 
@@ -408,6 +549,8 @@ def materialize(choice: str, post: dict, facts: list, out_dir: Path, repo_root: 
         return render_timeline(post, facts, out_dir)
     if choice == "infographic:numbers":
         return render_numbers(post, facts, out_dir)
+    if choice == "infographic:card":
+        return render_card(post, facts, out_dir)
     path = resolve(choice, repo_root)
     if path is None:
         return None, f"файла {choice} нет ни в клоне, ни в worktree develop"

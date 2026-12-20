@@ -33,6 +33,7 @@ from ..core.action_outcome import (
     CANCEL_CONFIRMED,
     CANCEL_NO_ACTIVE_GOAL,
     GOAL_STATUS_ACCEPTED,
+    GOAL_STATUS_CANCELING,
     GOAL_STATUS_EXECUTING,
     NAV_ABORTED,
     NAV_CANCELED,
@@ -110,14 +111,29 @@ _PREEMPT_STATUS_POLL_SEC = 0.05
 # #5379: отменённая поездка ждёт состояние сторожа локализации (оно и итог Nav2 идут разными путями).
 _GUARD_GRACE_SEC = 0.5
 
+#: Дерево поведения цели ``NavigateToPose`` (поле ``behavior_tree``): пусто - дерево Nav2 по умолчанию
+#: (``default_nav_to_pose_bt_xml``). Своё дерево шлёт слежение (``follow.FOLLOW_TREE``).
+DEFAULT_TREE = ""
+# Смена дерева (#6302, C5). Nav2 вытесняет идущую цель новой, только если дерево у них одно
+# (``NavigateToPoseNavigator::onPreempt``, так и в Humble 1.1.20): иначе новая цель - ABORTED с кодом 0, а идущая едет
+# дальше. Поэтому при другом дереве идущая цель сначала снимается, и своя уходит, когда у Nav2 не осталось
+# незавершённых.
+# Снимаемая (CANCELING) тоже занята: пока она не закрыта, новая цель для Nav2 - вытеснение, и он отверг бы её так же.
+NAV_CANCEL_SRV = "/navigate_to_pose/_action/cancel_goal"
+_BUSY_GOAL_STATUSES = (GOAL_STATUS_ACCEPTED, GOAL_STATUS_EXECUTING, GOAL_STATUS_CANCELING)
+_TREE_SWITCH_CANCEL_TIMEOUT_SEC = 2.0
+# Стенд C5 (Nav2 1.5.4, 20.12.2026): отмена закрывала цель за доли секунды; срок - с запасом на нагрузку Main Pi.
+_TREE_SWITCH_WAIT_SEC = 3.0
+
 
 def trip_overhead_s() -> float:
     """Сколько секунд тул поездки может работать сверх срока самой поездки (худший случай - исход ``timeout``).
 
-    До цели: замки ``twist_mux``, ожидание action-сервера, приём цели. После срока: гашение контроллера в
-    :data:`_HALT_ROUNDS_ON_FAILURE` круга с паузой между ними.
+    До цели: замки ``twist_mux``, ожидание action-сервера, снятие цели с другим деревом (:func:`_switch_tree`), приём
+    цели. После срока: гашение контроллера в :data:`_HALT_ROUNDS_ON_FAILURE` круга с паузой между ними.
     """
-    before = _LOCK_FIRST_MSG_TIMEOUT_SEC + _SERVER_WAIT_SEC + _GOAL_ACCEPT_TIMEOUT_SEC
+    switch = _HALT_SERVICE_WAIT_SEC + _TREE_SWITCH_CANCEL_TIMEOUT_SEC + _TREE_SWITCH_WAIT_SEC
+    before = _LOCK_FIRST_MSG_TIMEOUT_SEC + _SERVER_WAIT_SEC + switch + _GOAL_ACCEPT_TIMEOUT_SEC
     halt = _HALT_ROUNDS_ON_FAILURE * (_HALT_SERVICE_WAIT_SEC + _HALT_CANCEL_TIMEOUT_SEC)
     return before + halt + (_HALT_ROUNDS_ON_FAILURE - 1) * _HALT_ROUND_GAP_SEC
 
@@ -302,6 +318,8 @@ class GoalLedger:
     Nav2 не принял (отказ, нет ответа), метку снимает - она никого не вытеснила.
 
     Память: метка нужна, пока не вернулся вызов старше неё; вернулись все - учёт пуст.
+
+    С меткой учёт помнит дерево поведения цели (#6302, C5): по нему :func:`_switch_tree` решает, снимать ли идущую цель.
     """
 
     def __init__(self) -> None:
@@ -309,14 +327,23 @@ class GoalLedger:
         self._last = 0
         self._open: set = set()  # вызовы, что ещё не вернулись
         self._standing: set = set()  # цели, которые Nav2 не отверг: приняты или ответа ещё нет
+        self._trees: dict = {}  # метка -> дерево поведения цели
 
-    def sent(self) -> int:
-        """Цель уходит в Nav2: её метка."""
+    def sent(self, tree: str = DEFAULT_TREE) -> int:
+        """Цель с деревом ``tree`` уходит в Nav2: её метка."""
         with self._lock:
             self._last += 1
             self._open.add(self._last)
             self._standing.add(self._last)
+            self._trees[self._last] = tree
             return self._last
+
+    def running_tree(self, exclude: int) -> Optional[str]:
+        """Дерево самой новой цели тулов этого процесса, которую Nav2 может вести сейчас: вызов не вернулся, цель не
+        отвергнута. ``None`` - такой нет. ``exclude`` - своя метка."""
+        with self._lock:
+            live = [mark for mark in self._open & self._standing if mark != exclude]
+            return self._trees.get(max(live), DEFAULT_TREE) if live else None
 
     def withdrawn(self, mark: int) -> None:
         """Nav2 цель не принял."""
@@ -334,6 +361,8 @@ class GoalLedger:
             self._open.discard(mark)
             oldest = min(self._open, default=None)
             self._standing = set() if oldest is None else {other for other in self._standing if other > oldest}
+            self._trees = {other: tree for other, tree in self._trees.items()
+                           if other in self._open or other in self._standing}
 
 
 #: Один учёт на процесс: у каждого тула свой ``ActionClient``, а сервер у них общий.
@@ -358,11 +387,20 @@ class NavGoalWatch:
     Нужен для цели, пришедшей мимо тулов: карта мостика шлёт ``NavigateToPose`` своим клиентом
     (``rob_box_quest.nav2_goal``), ``bt_navigator`` слушает ``/goal_pose``. :class:`GoalLedger` таких не видит.
     Нет ``rclpy.qos`` (CI без ROS) или подписка не создалась - сторожа нет, чужая цель не распознаётся, как до #5632.
+
+    Смена дерева (#6302, C5, :func:`_switch_tree`): сторож знает, есть ли у Nav2 незавершённая цель (принята,
+    выполняется или снимается), и снимает все цели клиентом сервиса отмены (один на узел, как и сам сторож).
     """
 
     def __init__(self, node) -> None:
         self._lock = threading.Lock()
         self._active: tuple = ()
+        self._busy: tuple = ()
+        self._cancel_client = None
+        try:
+            self._cancel_client = node.create_client(CancelGoal, NAV_CANCEL_SRV)
+        except Exception as exc:  # noqa: BLE001 - без клиента отмены цель с другим деревом не снимается, как до C5
+            node.get_logger().warning(f"#6302 отмена целей NavigateToPose без клиента: {exc}")
         try:
             from action_msgs.msg import GoalStatusArray  # noqa: PLC0415 - лениво: модуль импортируется в CI без ROS
             from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
@@ -376,15 +414,40 @@ class NavGoalWatch:
             node.get_logger().warning(f"#5632 состояние целей NavigateToPose без подписки: {exc}")
 
     def on_status(self, message) -> None:
-        active = []
+        active, busy = [], []
         for entry in getattr(message, "status_list", ()):
-            if getattr(entry, "status", None) not in _ACTIVE_GOAL_STATUSES:
+            status = getattr(entry, "status", None)
+            if status not in _BUSY_GOAL_STATUSES:
                 continue
             goal = _uuid_bytes(getattr(entry, "goal_info", None))
-            if goal is not None:  # цель без читаемого идентификатора за чужую не считаем
+            if goal is None:  # цель без читаемого идентификатора за чужую не считаем
+                continue
+            busy.append(goal)
+            if status in _ACTIVE_GOAL_STATUSES:
                 active.append(goal)
         with self._lock:
             self._active = tuple(active)
+            self._busy = tuple(busy)
+
+    def busy(self) -> bool:
+        """У Nav2 есть незавершённая цель: принята, выполняется или ещё снимается."""
+        with self._lock:
+            return bool(self._busy)
+
+    def wait_idle(self, wait_sec: float) -> bool:
+        """Ждать, пока у Nav2 не останется незавершённых целей, не дольше ``wait_sec``; ``True`` - дождались."""
+        deadline = time.monotonic() + max(0.0, wait_sec)
+        while self.busy():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_PREEMPT_STATUS_POLL_SEC)
+        return True
+
+    def cancel_all(self):
+        """Снять все цели ``NavigateToPose``: ``(исход вызова, ответ)``; клиента нет - ``None``."""
+        if self._cancel_client is None:
+            return None
+        return _cancel_all_goals(self._cancel_client, _CANCEL_ALL_LABEL, _TREE_SWITCH_CANCEL_TIMEOUT_SEC)
 
     def other_active(self, own: Optional[bytes], wait_sec: float = 0.0) -> bool:
         """У Nav2 в работе есть цель, кроме ``own``. Ждёт состояние не дольше ``wait_sec``.
@@ -447,6 +510,57 @@ def _cancel_all_goals(client, label: str, timeout_sec: float):
         response, error = _future_response(future, completed)
     call = classify_service_call(ready=ready, completed=completed, response=response, label=label, error=error)
     return call, response
+
+
+def _tree_label(tree: str) -> str:
+    """Дерево для журнала: имя файла, пустое - «по умолчанию»."""
+    return tree.rsplit("/", 1)[-1] if tree else "по умолчанию"
+
+
+def _switch_refusal(cause: str, detail: str) -> MCPToolResult:
+    """Своя цель не ушла: идущую цель с другим деревом снять не удалось. Фраза - «Навигация недоступна»."""
+    result = _nav_failure(NAV_NO_RESPONSE)
+    result.error = f"Не снял идущую цель Nav2 с другим деревом поведения: {detail}"
+    result.data = {**(result.data or {}), "tree_switch": cause}
+    return result
+
+
+def _switch_tree(watch: Optional[NavGoalWatch], tree: str, mark: int, logger) -> Optional[MCPToolResult]:
+    """Перед своей целью с деревом ``tree`` (метка ``mark`` уже в учёте) снять идущую цель с другим деревом.
+
+    Nav2 вытесняет идущую цель новой, только если у них одно дерево (``NavigateToPoseNavigator::onPreempt``, в Humble
+    1.1.20 так же): иначе новая цель - ABORTED с кодом 0 и пустым текстом, а идущая едет дальше. Тул счёл бы это
+    вытеснением и промолчал: «иди за мной» во время поездки и «езжай в холл» во время слежения робот пропускал. Стенд
+    C5 (#6302, 20.12.2026, Nav2 1.5.4): так в обе стороны.
+
+    Дерево идущей цели - по учёту целей этого процесса (:class:`GoalLedger`); цели тулов там нет, а у Nav2 цель есть -
+    это цель мимо тулов (карта мостика, ``/goal_pose``), у неё дерево по умолчанию. Дерево то же - ничего не делаем,
+    Nav2 вытеснит сам, без остановки. Другое - отмена всех целей и ожидание, пока у Nav2 не останется незавершённых;
+    прежний вызов тула видит свою метку вытесненной (метка новой цели уже в учёте) и молчит. Сторожа или клиента
+    отмены нет (тул собран в обход конструктора) - как до C5.
+
+    Возвращает ``None`` - своя цель может уходить, иначе отказ (``NAV_NO_RESPONSE``, причина в ``tree_switch``).
+    """
+    if watch is None:
+        return None
+    running = _GOAL_LEDGER.running_tree(exclude=mark)
+    if running is None and watch.busy():
+        running = DEFAULT_TREE
+    if running is None or running == tree:
+        return None
+    logger.info(f"#6302 смена дерева Nav2: идёт {_tree_label(running)}, нужно {_tree_label(tree)} - снимаю идущую цель")
+    cancel = watch.cancel_all()
+    if cancel is None:
+        return None
+    call, response = cancel
+    if not call.success:
+        return _switch_refusal(call.kind, call.error or call.kind)
+    outcome = classify_cancel_response(response)
+    if outcome.kind not in (CANCEL_CONFIRMED, CANCEL_NO_ACTIVE_GOAL):
+        return _switch_refusal(outcome.kind, outcome.error or outcome.kind)
+    if not watch.wait_idle(_TREE_SWITCH_WAIT_SEC):
+        return _switch_refusal("still_busy", f"прежняя цель не закрылась за {_TREE_SWITCH_WAIT_SEC:.0f} с")
+    return None
 
 
 class ControllerHalt:
@@ -655,14 +769,17 @@ def _drive_to_goal(
     сняла следующая (:func:`_preempted_by`), — исход ``NAV_PREEMPTED`` без гашения: контроллер уже ведёт новую цель,
     отмена «всех целей ``follow_path``» остановила бы её.
 
+    #6302 C5: цель идёт с деревом по умолчанию; идущую цель с другим деревом (слежение) сначала снимает
+    :func:`_switch_tree`. Штамп цели ставится после этого - перед самой отправкой.
+
     Returns ``MCPToolResult``.
     """
     if not nav_client.wait_for_server(timeout_sec=_SERVER_WAIT_SEC):
         return _nav_failure(NAV_SERVER_UNAVAILABLE)
 
     goal = NavigateToPose.Goal()
+    goal.behavior_tree = DEFAULT_TREE  # #6302 C5: дерево по умолчанию — явно, как в учёте целей
     goal.pose.header.frame_id = frame_id
-    goal.pose.header.stamp = node.get_clock().now().to_msg()
     # #5160: кадр цели в лог — HIL-вердикт читает эту строку, не угадывает map.
     node.get_logger().info(
         f"[navigate_to_pose] цель: frame_id={frame_id} x={x:.3f} y={y:.3f} theta={theta:.3f}"
@@ -673,8 +790,14 @@ def _drive_to_goal(
     goal.pose.pose.orientation.z = math.sin(theta / 2.0)
     goal.pose.pose.orientation.w = math.cos(theta / 2.0)
 
-    mark = _GOAL_LEDGER.sent()
+    mark = _GOAL_LEDGER.sent(DEFAULT_TREE)
     try:
+        # #6302 C5: идёт цель с другим деревом (слежение) - сначала снять её, иначе Nav2 отвергнет эту.
+        refused = _switch_tree(watch, DEFAULT_TREE, mark, node.get_logger())
+        if refused is not None:
+            _GOAL_LEDGER.withdrawn(mark)
+            return refused
+        goal.pose.header.stamp = node.get_clock().now().to_msg()
         return _await_goal(nav_client, node, goal, mark, timeout, halt, ceiling, watch)
     finally:
         _GOAL_LEDGER.closed(mark)

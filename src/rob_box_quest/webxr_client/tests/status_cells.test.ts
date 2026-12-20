@@ -30,6 +30,7 @@ import {
   FPS_SHOW_STEP,
   RTT_SHOW_STEP_MS,
   SPEED_DEADBAND_MPS,
+  VERSIONS_LABEL,
   WARN_PLAQUE_MS,
   WHEEL_NO_ARBITER,
   WHEEL_NO_SERVICE,
@@ -41,6 +42,7 @@ import {
   robotLinkLevel,
   rttShowStep,
   serviceMissing,
+  typeMismatchCount,
   steadyShown,
   valueRoomPx,
   type StatusCellsInput,
@@ -60,6 +62,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   ts_ms: 1_700_000_000_000,
   robot_age_ms: 40,
   supervisor_service: "ok",
+  type_mismatch_count: 0,
   ...over
 });
 
@@ -316,6 +319,44 @@ describe("таблица статуса: шестая ячейка — по ва
   it("остальные пять ячеек от шестой не зависят", () => {
     const plain = formatStatusCells(input()).slice(0, 5);
     expect(formatStatusCells(input({ navLine: nav, pageStale: true })).slice(0, 5)).toEqual(plain);
+  });
+
+  // #6302: у консоли и робота разные версии сообщений. На Lyrical такие темы и службы молча не работают: робот
+  // «на связи», а часть данных не идёт. Узел консоли считает их сам (robot_status.type_mismatch_count).
+  it("версии сообщений разные — ячейка «ВЕРСИИ» с числом тем, красным", () => {
+    expect(sixth({ status: status({ type_mismatch_count: 3 }) })).toEqual({ label: "ВЕРСИИ", value: "разные: 3", level: "bad" });
+    expect(sixth({ status: status({ type_mismatch_count: 1 }) }).value).toBe("разные: 1");
+    expect(VERSIONS_LABEL).toBe("ВЕРСИИ");
+  });
+
+  it("цель важнее версий, версии важнее устаревшей страницы и кадров", () => {
+    const mismatched = status({ type_mismatch_count: 2 });
+    expect(sixth({ status: mismatched, navLine: nav, pageStale: true }).label).toBe("ЦЕЛЬ");
+    expect(sixth({ status: mismatched, pageStale: true }).label).toBe(VERSIONS_LABEL);
+    expect(sixth({ status: mismatched }).label).toBe(VERSIONS_LABEL);
+  });
+
+  it("расхождений нет, статуса нет или в поле не число — ячейки «ВЕРСИИ» нет", () => {
+    expect(sixth({ status: null }).label).toBe("КАДРЫ");
+    for (const count of [0, -1, Number.NaN, 0.4]) {
+      expect(sixth({ status: status({ type_mismatch_count: count }) }).label, String(count)).toBe("КАДРЫ");
+    }
+    expect(typeMismatchCount(status({ type_mismatch_count: 2.9 }))).toBe(2);
+    expect(typeMismatchCount(null)).toBe(0);
+  });
+
+  it("ячейка «ВЕРСИИ» с версиями не трогает остальные пять и влезает целиком не мельче 20 dmm", () => {
+    const plain = formatStatusCells(input()).slice(0, 5);
+    expect(formatStatusCells(input({ status: status({ type_mismatch_count: 4 }) })).slice(0, 5)).toEqual(plain);
+    for (const count of [1, 9, 12, 99]) {
+      const lines = formatStatusCells(input({ status: status({ type_mismatch_count: count }) }));
+      const placed = layoutStatusCells(lines, false).cells;
+      const last = placed[placed.length - 1];
+      expect(last.line.label).toBe(VERSIONS_LABEL);
+      const fitted = fitText(last.line.value, valueRoomPx(last.w, VERSIONS_LABEL));
+      expect(fitted.text, String(count)).toBe(`разные: ${count}`);
+      expect(fitted.px * dmmPerPx(), String(count)).toBeGreaterThanOrEqual(20);
+    }
   });
 });
 

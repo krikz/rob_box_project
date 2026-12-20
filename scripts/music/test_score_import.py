@@ -111,6 +111,14 @@ def mixed_meters(tmp_path):
     return _write(tmp_path, "mixed.musicxml", [part])
 
 
+def inner_theme(tmp_path):
+    """Три партии (#3526): верх — половинки E5, внутренняя — свой мотив четвертями, низ — бас целыми нотами."""
+    top = _bars(["E5"] * 16, 2, 2.0, "4/4")
+    inner = _bars(["G4", "A4", "B4", "C5", "D5", "C5", "B4", "A4"] * 4, 4, 1.0, "4/4")
+    bass = _bass(["C2", "C2", "F2", "G2", "C2", "C2", "G2", "C2"], 4.0, "4/4")
+    return _write(tmp_path, "inner.musicxml", [top, inner, bass])
+
+
 def too_short(tmp_path):
     return _write(tmp_path, "short.musicxml", [_bars(C_MAJOR_TUNE[:3] * 1 + ["C5"], 4, 1.0, "4/4")])
 
@@ -243,3 +251,22 @@ def test_score_source_is_linked_to_the_work_as_a_proposal_only(tmp_path):
     rows = sqlite3.connect(tmp_path / "m.db").execute(
         "SELECT material_id, kind, link_level, confirmed FROM work_sources ORDER BY rank").fetchall()
     assert rows == [("rtttl:ode", "rtttl", "exact", 1), ("pdmx:c_major_44", "pdmx", "exact", 0)]
+
+
+# ── голоса партий (#3526) ──────────────────────────────────────────────────────────────────────────────────────
+
+def test_inner_part_voice_is_kept_and_a_part_repeating_the_bass_is_not(tmp_path):
+    """Мотив внутренней партии общий skyline видит только на слабых долях — он идёт в материал голосом партии. Верхняя
+    партия — тоже голос: её ноты в мелодии есть, но мелодию прошивают ноты внутренней, и линией верха она не стала.
+    Нижняя партия повторяет бас — её нет."""
+    material, _info = _build(inner_theme(tmp_path))
+    assert [v.name for v in material.voices] == ["part:0", "part:1"]
+    assert [e.midi for e in material.voices[1].events][:8] == [67, 69, 71, 72, 74, 72, 71, 69]
+    assert mt.from_json(mt.to_json(material)) == material
+
+
+def test_melody_and_bass_only_score_has_no_part_voices(tmp_path):
+    """Мелодия и бас — голосов партий нет, JSON материала прежний (без поля ``voices``)."""
+    material, _info = _build(c_major_44(tmp_path))
+    assert material.voices == ()
+    assert '"voices"' not in mt.to_json(material)

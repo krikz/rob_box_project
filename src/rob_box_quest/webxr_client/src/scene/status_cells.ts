@@ -68,6 +68,12 @@ export const STATUS_CELL_TEXT_RIGHT = 14;
 
 /** Ячейка «страница устарела» (#5721): консоль отдаёт другую сборку клиента, чем открыта на странице. */
 export const PAGE_STALE_LINE: StatusLine = { label: "СБОРКА", value: "старая", level: "warn" };
+/**
+ * Подпись ячейки «версии сообщений у консоли и робота разные» (#6302). На Lyrical такие темы и службы молча не
+ * работают: робот «на связи», а часть данных не идёт. Лечение — образ консоли с коммита плат; имена тем — в
+ * `/healthz` узла консоли и в его журнале.
+ */
+export const VERSIONS_LABEL = "ВЕРСИИ";
 /** Руль без арбитра: сервер на v1, рулём никто не распоряжается. */
 export const WHEEL_NO_ARBITER = "БЕЗ АРБИТРА";
 /**
@@ -215,12 +221,20 @@ export function robotLinkLevel(status: RobotStatus | null, hil = false): StatusL
   return robotCell(status, hil).level;
 }
 
+/** Сколько тем и служб не слышны из-за разных версий сообщения; 0 — расхождений нет или статуса ещё нет. */
+export function typeMismatchCount(status: RobotStatus | null): number {
+  const count = status?.type_mismatch_count ?? 0;
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+}
+
 /**
- * Шестая ячейка — по важности: цель навигации (пока строка навигации есть), иначе «страница устарела», иначе
- * кадры в секунду. Строку навигации берём как есть, меняется только подпись.
+ * Шестая ячейка — по важности: цель навигации (пока строка навигации есть), иначе «версии сообщений разные»,
+ * иначе «страница устарела», иначе кадры в секунду. Строку навигации берём как есть, меняется только подпись.
  */
 function sixthCell(input: StatusCellsInput): StatusLine {
   if (input.navLine !== null) return { ...input.navLine, label: "ЦЕЛЬ" };
+  const mismatched = typeMismatchCount(input.status);
+  if (mismatched > 0) return { label: VERSIONS_LABEL, value: `разные: ${mismatched}`, level: "bad" };
   if (input.pageStale) return PAGE_STALE_LINE;
   return framesCell(input.fps);
 }

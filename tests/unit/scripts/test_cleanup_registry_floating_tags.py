@@ -309,6 +309,46 @@ def test_every_channel_protects_its_own_release(tmp_path):
         reg.close()
 
 
+def test_the_rollback_pointer_protects_its_release_by_default(tmp_path):
+    """#6302: канал dev ушёл вперёд, а робот перед сменой дистрибутива стоит на прежнем релизе.
+
+    Его образ — самый старый в группе. Без указателя rollback он ушёл бы из реестра, и откат упал бы на Pull.
+    """
+    raw = _channel_release("dev", "dev-ddddddd-1500", ["sha256:" + "d4" * 32])
+    held = _channel_release("rollback", "dev-aaaaaaa-1429", [NAV2_IN_RELEASE])
+    held_blob = "sha256:" + "e5" * 32
+    held[f"{RELEASE_REPO}/manifests/rollback"] = json.dumps(
+        {"layers": [{"mediaType": MT_RELEASE, "digest": held_blob}]}
+    ).encode()
+    held[f"{RELEASE_REPO}/blobs/{held_blob}"] = held.pop(f"{RELEASE_REPO}/blobs/sha256:" + "f0" * 32)
+    raw.update(held)
+    reg = FakeRegistry(_nav2_after_three_single_service_builds(), raw=raw)
+    try:
+        r = _run(reg, tmp_path, "--keep", "1")
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert sorted(reg.repos["krikz/rob_box"]) == ["nav2-humble-dev-aaaaaaa", "nav2-humble-dev-ddddddd"], out
+        assert "образ релиза канала rollback → dev-aaaaaaa-1429" in out
+    finally:
+        reg.close()
+
+
+def test_default_channels_are_the_build_channels_and_the_hand_set_pointers():
+    """Список в уборке и в release.py один: указатель, который можно поставить, уборка обязана держать."""
+    import importlib.util  # noqa: PLC0415
+
+    root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(root / "host" / "chuangong"))
+    spec = importlib.util.spec_from_file_location("release_for_pointers", root / "scripts" / "build" / "release.py")
+    release_py = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_py)
+    text = SCRIPT.read_text(encoding="utf-8")
+    found = [line for line in text.splitlines() if line.startswith("RELEASE_CHANNELS = os.environ.get(")]
+    assert len(found) == 1, found
+    default = found[0].split('"RELEASE_CHANNELS", "', 1)[1].split('"', 1)[0].split()
+    assert default == list(release_py.BUILD_CHANNELS + release_py.HELD_POINTERS)
+
+
 def test_platform_sha_tags_are_kept_per_platform(tmp_path):
     # #5938: quest-humble-dev-<sha>-amd64 раньше считался плавающим и не чистился (43 тега на 16.12.2026).
     reg = FakeRegistry(
