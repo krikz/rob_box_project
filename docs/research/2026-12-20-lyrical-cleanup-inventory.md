@@ -151,9 +151,11 @@
 
 Карточка #6428: `scripts/music/live_dj/runs_random.sh` зовёт `diversity.py`, которого нет в контейнере; умолчание `scripts/robot_dev/hotpatch.sh` называет `rob_box_music`, которого нет в `/ws/install`; `scripts/e2e/e2e_avatar_mixed.sh` зовёт `ros2` без окружения.
 
+**Исполнено 20.12.2026 (#6428):** `runs_random.sh` кладёт `diversity.py` и `v2log.py` в контейнер на время выбора тем; умолчание `hotpatch.sh` — `rob_box_mcp_tools`, на пакет ядра — подсказка; `e2e_avatar_mixed.sh` зовёт `ros2` через `/ros_scripts/ros_tool.sh`; `measure_doa.py summary` без файла отвечает кодом 2.
+
 ### 4.4. Тесты, которые никто не запускает
 
-Измерено: workflow называют тесты этих каталогов по одному файлу, и пяти имён среди них нет — `scripts/robot_dev/tests/test_hotpatch.sh`, `scripts/hil/tests/test_created_rm.sh`, `scripts/e2e/tests/test_gh_dispatch_and_start_from.sh`, `scripts/setup/tests/test_setup_chuangong_defaults.py`, `scripts/setup/tests/clean_os/`. Решение владельца 05.11.2026 есть: такие тесты прогнать по одному, живые подключить к CI, мёртвые удалить. `test_hotpatch.sh` прогнан 19.12.2026 (22 проверки на вершине ветки, 35 — с PR #6437; все зелёные) — подключить; остальные четыре не запускал — хозяева разделов.
+Измерено: workflow называют тесты этих каталогов по одному файлу, и пяти имён среди них нет — `scripts/robot_dev/tests/test_hotpatch.sh`, `scripts/hil/tests/test_created_rm.sh`, `scripts/e2e/tests/test_gh_dispatch_and_start_from.sh`, `scripts/setup/tests/test_setup_chuangong_defaults.py`, `scripts/setup/tests/clean_os/`. Решение владельца 05.11.2026 есть: такие тесты прогнать по одному, живые подключить к CI, мёртвые удалить. `test_hotpatch.sh` прогнан 19.12.2026 (22 проверки на вершине ветки, 35 — с PR #6437; все зелёные) — подключить; остальные четыре не запускал — хозяева разделов. **Исполнено 20.12.2026 (#6428):** `test_hotpatch.sh` подключён к `G: Lint Code` (job «Shell Scripts»), 37 проверок зелёные.
 
 ---
 
