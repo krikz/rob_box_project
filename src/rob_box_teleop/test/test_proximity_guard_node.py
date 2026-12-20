@@ -340,3 +340,41 @@ def test_blind_guard_lets_the_robot_back_off(node):
     drive(node, 1.0, 0.10, 0.10, gap=2.0)
     blind(node, 1.0, -0.10)
     assert not node.tracker.stopping
+
+
+# -- стек сима: без мигалки, писка и голоса (#6629) -----------------------------------------------------------------
+
+
+def test_without_alarm_outputs_only_the_stop_and_the_zone_log_remain(node_params, spoken, monkeypatch):
+    """Сим: сообщений диалога в образе нет — узел не создаёт их издателей, тревога не уходит, стоп — как в бою."""
+    prepared, lights = [], []
+    monkeypatch.setattr(guard.expression_client, "prepare", lambda *a, **kw: prepared.append("expression"))
+    monkeypatch.setattr(guard.speech_client, "prepare", lambda *a, **kw: prepared.append("speech"))
+    monkeypatch.setattr(guard.expression_client, "express", lambda *a, **kw: lights.append(kw["gesture"]))
+    node_params.update(
+        footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"),
+        twist_mux_file=str(CONFIG / "twist_mux" / "twist_mux.yaml"),
+        alarm_outputs=False,
+    )
+    n = guard.ProximityGuardNode()
+    n._mount = LIDAR
+    n.clock = 0.0
+    n._now = lambda: n.clock
+    assert prepared == []
+    assert guard.SOUND_TRIGGER_TOPIC not in {topic for topic, _ in n.publishers}
+    drive(n, 3.0, 0.10, 0.10)
+    assert n.tracker.stopping and len(stops(n)) > 0  # стоп — как в бою
+    assert lights == [] and spoken == []  # мигалки и «Осторожно!» нет
+    quiet = [c for c in n.get_logger().info.call_args_list if "alarm_outputs=false" in str(c)]
+    assert len(quiet) == 2  # строка старта и одна строка на вход в зону, без спама
+
+
+def test_alarm_outputs_are_on_by_default(node_params, monkeypatch):
+    prepared = []
+    monkeypatch.setattr(guard.expression_client, "prepare", lambda *a, **kw: prepared.append("expression"))
+    monkeypatch.setattr(guard.speech_client, "prepare", lambda *a, **kw: prepared.append("speech"))
+    node_params.update(footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"))
+    n = guard.ProximityGuardNode()
+    assert n.alarm_outputs is True
+    assert prepared == ["expression", "speech"]
+    assert guard.SOUND_TRIGGER_TOPIC in {topic for topic, _ in n.publishers}

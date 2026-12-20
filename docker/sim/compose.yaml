@@ -22,7 +22,8 @@
 # Вместо ros2-control и lslidar — сервис gazebo: колёсами управляет тот же
 # diff_drive_controller (gz_ros2_control), /scan даёт gpu_lidar Gazebo.
 # Сторож сирот FollowPath с финальным подъездом к цели (followpath-watchdog) — тот же узел, что на роботе, из
-# исходников чекаута (#6302): без него цели с доворотом у точки сим берёт не так, как робот.
+# исходников чекаута (#6302): без него цели с доворотом у точки сим берёт не так, как робот. Сторож корпуса
+# (proximity-guard) — тоже из исходников (#6629): стоп защиты в симе тот же, что на роботе.
 #
 # Запуск из корня репо (песочница 10.1.1.250, Intel iGPU — card1):
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
@@ -303,6 +304,54 @@ services:
       - zenoh-router
       - twist-mux
       - nav2
+
+  # Сторож корпуса (rob_box_teleop.proximity_guard_node, #4365, #6456) — на роботе контейнер proximity-guard, в стеке
+  # main всегда. До 20.12.2026 в стеке сима его не было: разворот DWB у цели в тесноте кончался в симе касанием, а
+  # робот встал бы стопом защиты посреди поворота; опыты скорости не видели стопов в проёмах (#6629 п. 3). Включён,
+  # как на роботе; прогон без сторожа: docker compose … up -d --scale proximity-guard=0
+  # Не `extends`, как и followpath-watchdog: боевой запуск берёт пакет из образа teleop, в образе сима его нет —
+  # исходники rob_box_teleop, rob_box_core, rob_box_nav_common идут томами из чекаута. Корпус (и ось разворота
+  # rotation_center_x, #6629) — из боевого /config/nav2/nav2_params.yaml, входы mux — из боевого twist_mux.yaml.
+  # alarm_outputs=false: мигалка и голос — сообщения диалога, в образе сима их нет; стоп в cmd_vel_emergency
+  # (twist_mux, priority 255) и журнал зоны — как на роботе.
+  proximity-guard:
+    <<: *sim_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-proximity-guard
+    environment:
+      <<: *sim_env
+      RMW_IMPLEMENTATION: rmw_zenoh_cpp
+      ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      PYTHONPATH: /opt/rob_box/teleop:/opt/rob_box/core:/opt/rob_box/nav_common
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../main/config:/config:ro
+      - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
+      - ../../src/rob_box_core/rob_box_core:/opt/rob_box/core/rob_box_core:ro
+      - ../../src/rob_box_nav_common/rob_box_nav_common:/opt/rob_box/nav_common/rob_box_nav_common:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -m
+      - rob_box_teleop.proximity_guard_node
+      - --ros-args
+      - -p
+      - use_sim_time:=true
+      - -p
+      - alarm_outputs:=false
+      - --log-level
+      - info
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.proximity_guard_node' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      - zenoh-router
+      - twist-mux
+      - gazebo
 
   # AprilTag, как в контейнере oak-d робота (docker/vision/config/oak-d/launch/
   # oakd_with_apriltag.launch.py): тот же узел apriltag_node, тот же apriltag_config.yaml,

@@ -15,7 +15,8 @@
 #   * После `down` роутер песочницы гаснет, и робот снова сам по себе.
 #
 # На песочнице в HIL живут только zenoh-router и gazebo. robot-state-publisher, twist-mux,
-# rtabmap, imu-filter, nav2 и followpath-watchdog — на роботе; здесь они уведены в профиль sim-only и не стартуют.
+# rtabmap, imu-filter, nav2, followpath-watchdog и proximity-guard — на роботе; здесь они уведены в профиль sim-only
+# и не стартуют.
 # URDF для gz_ros2_control даёт свой RSP /sim/robot_state_publisher внутри gazebo
 # (sim.launch.py hil:=true), а не /robot_state_publisher Main Pi (боевой URDF с VESC).
 # Сторож графа (docker/sim/hil_run.sh, rob_box_sim.hil) не даёт Gazebo стартовать при живом
@@ -90,6 +91,9 @@ services:
     profiles: ["sim-only"]
   # На роботе свой followpath-watchdog (контейнер стека main); второй — на песочнице — отменял бы те же цели.
   followpath-watchdog:
+    profiles: ["sim-only"]
+  # На роботе свой proximity-guard (контейнер стека main, compose.hil.yaml Main); второй слал бы стоп мимо робота.
+  proximity-guard:
     profiles: ["sim-only"]
   bench:
     profiles: ["sim-only"]
