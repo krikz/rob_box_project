@@ -124,6 +124,7 @@ class StatusAggregator:
         return encode_robot_status(
             robot_age_ms=self.robot_age_ms(now_monotonic),
             supervisor_service=self.supervisor_service,
+            type_mismatch_count=len(self.type_mismatch),
             battery_pct=self.battery_pct if self.battery_pct is not None else -1,
             battery_v=self.battery_v,
             wifi_rssi=self.wifi_rssi if self.wifi_rssi is not None else 0,

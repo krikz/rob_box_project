@@ -286,6 +286,9 @@ jobs:
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
       # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
       # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
+      # test_check_rmw_zenoh_set.py — страж набора: одна версия rmw_zenoh во всех образах робота и связанная
+      # библиотека (#6302); скрипт настоящий, docker подставной. test_build_all_set_guard_step.py — как страж
+      # включён в L: Build All Services.
       # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_binfmt_qemu.py — обработчик arm64 сборочной машины из закреплённого образа (#6302):
@@ -316,6 +319,10 @@ jobs:
       # test_distro_switch.py — смена дистрибутива ROS одним шагом для трёх плат (#6302): distro_switch.sh идёт
       # через bash, команда до платы и docker подставные; test_deploy_distro_switch_step.py — шаги выкатки,
       # которые его зовут, исполняются как написаны в workflow.
+      # test_image_hold.py — образы на плате, которые уборка выкатки не удаляет (#6302): image_hold.sh идёт через
+      # bash с подставным docker, последний тест сводит его список с настоящим docker_prune_safe.sh.
+      # test_data_snapshot.py — снимок данных платы перед сменой дистрибутива и возврат из него (#6302): docker
+      # подставной, tar, sha256sum и SQLite настоящие.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -338,12 +345,16 @@ jobs:
             scripts/deploy/tests/test_site_console_follow.py \
             scripts/deploy/tests/test_distro_switch.py \
             scripts/ci/tests/test_deploy_distro_switch_step.py \
+            scripts/deploy/tests/test_image_hold.py \
+            scripts/deploy/tests/test_data_snapshot.py \
             scripts/deploy/tests/test_quiet_start_marker.py \
             scripts/ci/tests/test_deploy_quiet_start_step.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_deploy_prepare_before_stop.py \
             scripts/ci/tests/test_deploy_sensor_bridge_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
+            scripts/ci/tests/test_build_all_set_guard_step.py \
+            scripts/ci/tests/test_check_rmw_zenoh_set.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_architecture_audit_board_targets.py \

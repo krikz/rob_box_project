@@ -160,8 +160,16 @@ describe("sim encoders ↔ real client decoders", () => {
       ts_ms: 1700000000123,
       robot_age_ms: 47,
       // Мок-«консоль» по умолчанию службу руля видит (#5817).
-      supervisor_service: "ok"
+      supervisor_service: "ok",
+      // …и расхождений версий сообщений с «роботом» у неё нет (#6302).
+      type_mismatch_count: 0
     });
+  });
+
+  it("robot_status: число тем с другой версией сообщения доходит до страницы как есть (#6302)", () => {
+    const base = { batteryPct: 50, batteryV: null, wifiRssi: 0, mode: "idle", velLinear: 0, velAngular: 0, tsMs: 1, robotAgeMs: 0 };
+    expect(parseRobotStatus(encodeRobotStatus({ ...base, typeMismatchCount: 3 }))!.type_mismatch_count).toBe(3);
+    expect(parseRobotStatus(encodeRobotStatus(base))!.type_mismatch_count).toBe(0);
   });
 
   it("robot_status: «служба руля не видна» доходит до страницы как есть (#5817)", () => {

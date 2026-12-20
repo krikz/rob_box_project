@@ -354,6 +354,84 @@ def test_next_command_preempts_silently(follow, monkeypatch):
     assert res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_PREEMPTED and tool.halts == []
 
 
+class _TreeWatch:
+    """Сторож целей Nav2 для смены дерева (#6302, C5): занят ли сервер и отмена всех целей."""
+
+    def __init__(self, tool, busy=True, cancel_ok=True):
+        self.tool, self._busy, self.cancel_ok = tool, busy, cancel_ok
+        self.goals_at_cancel = []
+
+    def other_active(self, own, wait_sec=0.0):
+        return False
+
+    def busy(self):
+        return self._busy
+
+    def cancel_all(self):
+        self.goals_at_cancel.append(len(self.tool.nav_client.goals))
+        if not self.cancel_ok:
+            return ao.Outcome(ao.SVC_UNAVAILABLE, False, "Nav2 cancel_goal: сервис недоступен"), None
+        self._busy = False
+        return ao.Outcome(ao.SVC_OK, True), types.SimpleNamespace(return_code=0, goals_canceling=[object()])
+
+    def wait_idle(self, wait_sec):
+        return not self._busy
+
+
+@pytest.mark.unit
+def test_follow_over_a_trip_takes_the_trip_down_first(follow, monkeypatch):
+    """#6302 C5: «иди за мной» во время поездки. С другим деревом Nav2 цель слежения не принял бы (ABORTED, код 0), а
+    поездка ехала бы дальше: сначала поездка снята, потом цель слежения."""
+    ledger = follow.navigation._GOAL_LEDGER
+    driving = ledger.sent()  # поездка другого тула этого процесса, дерево по умолчанию
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    tool.goal_watch = watch = _TreeWatch(tool)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == 2 else None
+    try:
+        res = tool.execute()
+        assert watch.goals_at_cancel == [0], "цель слежения ушла только после снятия поездки"
+        assert [goal.behavior_tree for goal in tool.nav_client.goals] == [follow.follow.FOLLOW_TREE]
+        assert ledger.superseded(driving) is True  # вызов поездки увидит вытеснение и промолчит
+        assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_STOPPED  # потом «стой» - как раньше
+    finally:
+        ledger.closed(driving)
+
+
+@pytest.mark.unit
+def test_follow_is_not_started_while_the_trip_stays(follow, monkeypatch):
+    ledger = follow.navigation._GOAL_LEDGER
+    driving = ledger.sent()
+    feed = _Feed([])
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    tool.goal_watch = _TreeWatch(tool, cancel_ok=False)
+    try:
+        res = tool.execute()
+        assert tool.nav_client.goals == [] and tool.halts == [] and feed.closed
+        assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_NO_RESPONSE
+        assert res.data["tree_switch"] == ao.SVC_UNAVAILABLE
+        assert ledger.superseded(driving) is False
+    finally:
+        ledger.closed(driving)
+
+
+@pytest.mark.unit
+def test_follow_taken_down_by_the_next_trip_is_preempted_not_stopped(follow, monkeypatch):
+    """#6302 C5: «езжай в холл» во время слежения - поездка снимает слежение (CANCELED). Это не «стой»: молча, без
+    гашения контроллера (он уже ведёт поездку)."""
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+
+    def next_trip(n):
+        if n == 2:
+            follow.navigation._GOAL_LEDGER.sent()  # цель поездки другого тула этого процесса
+            tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED)
+
+    feed.on_drain = next_trip
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_PREEMPTED and tool.halts == []
+
+
 @pytest.mark.unit
 def test_close_person_turns_in_place_instead_of_backing_up(follow, monkeypatch):
     frames = [[_sighting(0.8, 0.0, stamp=100.25)]]

@@ -212,6 +212,8 @@ export interface RobotStatusInput {
   robotAgeMs: number;
   /** Видна ли «узлу консоли» служба руля и режимов (#5817); по умолчанию видна. */
   supervisorService?: "ok" | "missing" | "unknown";
+  /** Сколько тем и служб «не слышны» из-за разных версий сообщения (#6302); по умолчанию расхождений нет. */
+  typeMismatchCount?: number;
 }
 
 export function encodeRobotStatus(s: RobotStatusInput): Uint8Array {
@@ -224,7 +226,8 @@ export function encodeRobotStatus(s: RobotStatusInput): Uint8Array {
     vel_angular: s.velAngular,
     ts_ms: Math.round(s.tsMs),
     robot_age_ms: Math.round(s.robotAgeMs),
-    supervisor_service: s.supervisorService ?? "ok"
+    supervisor_service: s.supervisorService ?? "ok",
+    type_mismatch_count: Math.round(s.typeMismatchCount ?? 0)
   });
 }
 

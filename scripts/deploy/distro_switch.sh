@@ -14,11 +14,14 @@
 #       таблицу. Дистрибутив меняется, а restart_scope не all — отказ. Плата не ответила или дистрибутив
 #       чекаута не прочитан — тоже отказ: решать не по чему. В $GITHUB_OUTPUT пишет switching=true|false,
 #       при смене ещё from= и to=.
-#   distro_switch.sh stop <плата>=<адрес>...
+#   distro_switch.sh stop [--snapshot <имя>] <плата>=<адрес>...
 #       Снимает стеки названных плат в названном порядке: `compose down`, затем по метке проекта то, что он
 #       оставил (сервисы профилей). Сверяет, что контейнеров стека не осталось. Зовётся при switching=true:
 #       после Pull на всех платах и до первого старта. Плата не сняла стек — отказ на ней, следующие платы
 #       не трогаются.
+#       С --snapshot после остановки каждой платы снимается копия её данных (scripts/deploy/data_snapshot.sh,
+#       снимок <имя>/<плата> на самой плате): программы нового дистрибутива могут переписать файл так, что
+#       прежние его не откроют. Снимок не снят — отказ на этой плате.
 #
 #   пример: DISTRO_SWITCH_SSH="sshpass -p open ssh $SSH_OPTS" \
 #             distro_switch.sh check all main=ros2@10.1.1.10 sound=ros2@10.1.1.12 vision=ros2@10.1.1.11
@@ -30,6 +33,7 @@
 #   DISTRO_SWITCH_SSH   команда до платы, слова через пробел; адрес и команда платы добавляются в конец
 #                       (по умолчанию ssh)
 #   DISTRO_SWITCH_ROOT  корень чекаута раннера (по умолчанию — от места скрипта); для тестов
+#   DISTRO_SWITCH_SUDO_PASSWORD  пароль sudo на плате для снимка данных (файлы данных принадлежат root)
 #
 # Коды возврата: 0 — можно продолжать; 1 — отказ, причина в строке ::error; 2 — скрипт вызван неверно.
 # Тесты: scripts/deploy/tests/test_distro_switch.py, шаги выкатки — scripts/ci/tests/test_deploy_distro_switch_step.py.
@@ -43,7 +47,7 @@ read -r -a ssh_command <<< "${DISTRO_SWITCH_SSH:-ssh}"
 usage() {
     echo "distro_switch.sh: $1" >&2
     echo "  distro_switch.sh check <restart_scope> <плата>=<адрес>..." >&2
-    echo "  distro_switch.sh stop <плата>=<адрес>..." >&2
+    echo "  distro_switch.sh stop [--snapshot <имя>] <плата>=<адрес>..." >&2
     exit 2
 }
 
@@ -106,18 +110,40 @@ echo "DISTRO_RUNNING=${found:-none}"'
 # и сказать, сколько контейнеров стека ещё работает. `compose down` не трогает сервисы профилей: на платах это
 # cadvisor и promtail, а на Sound Pi ещё sensor-bridge — узел ROS на образе perception (замер 20.12.2026). Он
 # остался бы на прежнем дистрибутиве рядом с поднятыми платами, поэтому остаток снимается по метке проекта.
+#
+# Со снимком (третий параметр — имя): каталоги данных называют контейнеры, поэтому их список берётся ДО остановки,
+# а копия снимается ПОСЛЕ — файлы уже никто не пишет, и базам не нужны блокировки (scripts/deploy/data_snapshot.sh).
 stop_command() {
-    # shellcheck disable=SC2016  # $(...) и $rest разбирает плата
-    local template='cd ~/rob_box_project/docker/ROLE || exit 1
-bash ../../scripts/deploy/stop_report.sh --label "LABEL" run docker compose down --remove-orphans --timeout 20
-rest=$(docker ps -aq --filter label=com.docker.compose.project=ROLE)
+    # shellcheck disable=SC2016  # $(...), $rest, $left и $dirs разбирает плата
+    local template='cd ~/rob_box_project/docker/@ROLE@ || exit 1
+dirs=""
+if [ -n "@SNAP@" ]; then
+  [ -f ../../scripts/deploy/data_snapshot.sh ] || { echo DISTRO_SNAPSHOT=noscript; exit 1; }
+  dirs=$(bash ../../scripts/deploy/data_snapshot.sh dirs @ROLE@ | tr "\n" " ")
+fi
+bash ../../scripts/deploy/stop_report.sh --label "@LABEL@" run \
+  docker compose down --remove-orphans --timeout 20
+rest=$(docker ps -aq --filter label=com.docker.compose.project=@ROLE@)
 if [ -n "$rest" ]; then
   echo "DISTRO_FORCED=$(echo "$rest" | wc -l)"
   docker rm -f $rest > /dev/null
 fi
-echo "DISTRO_LEFT=$(docker ps -q --filter label=com.docker.compose.project=ROLE | wc -l)"'
-    template="${template//ROLE/$1}"
-    printf '%s' "${template//LABEL/$2}"
+left=$(docker ps -q --filter label=com.docker.compose.project=@ROLE@ | wc -l)
+echo "DISTRO_LEFT=$left"
+if [ -n "@SNAP@" ] && [ "$left" -eq 0 ]; then
+  if [ -z "$(echo $dirs)" ]; then
+    echo DISTRO_SNAPSHOT=none
+  elif SUDO_PASSWORD="@PASS@" DATA_SNAPSHOT_DIRS="$dirs" \
+    bash ../../scripts/deploy/data_snapshot.sh take @SNAP@ @ROLE@; then
+    echo DISTRO_SNAPSHOT=taken
+  else
+    echo DISTRO_SNAPSHOT=failed
+  fi
+fi'
+    template="${template//@ROLE@/$1}"
+    template="${template//@LABEL@/$2}"
+    template="${template//@SNAP@/${3:-}}"
+    printf '%s' "${template//@PASS@/${DISTRO_SWITCH_SUDO_PASSWORD:-}}"
 }
 
 check() {
@@ -173,23 +199,47 @@ check() {
 }
 
 stop() {
-    local index role address label answer left forced
+    local index role address label answer left forced snapshot="" taken
+    if [ "${1:-}" = "--snapshot" ]; then
+        [ "$#" -ge 2 ] || usage "stop --snapshot: нужно имя снимка"
+        # Имя уходит в команду оболочки на плате и в имя каталога: только строчные буквы, цифры, точка, дефис.
+        snapshot="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-')"
+        [[ "$snapshot" =~ ^[a-z0-9] ]] || usage "stop --snapshot: имя снимка '$2' начинается не с буквы или цифры"
+        [[ "${DISTRO_SWITCH_SUDO_PASSWORD:-}" =~ ^[A-Za-z0-9._@%+=:,-]*$ ]] \
+            || usage "DISTRO_SWITCH_SUDO_PASSWORD: только буквы, цифры и знаки . _ @ % + = : , -"
+        shift 2
+    fi
     parse_boards "$@"
     for index in "${!roles[@]}"; do
         role="${roles[$index]}"
         address="${addresses[$index]}"
         label="$(label_of "$role")"
         echo "━━ $label: снимаю стек до старта плат на новом дистрибутиве"
-        answer="$(on_board "$address" "$(stop_command "$role" "$label")")"
+        answer="$(on_board "$address" "$(stop_command "$role" "$label" "$snapshot")")"
         printf '%s\n' "$answer"
         forced="$(sed -n 's/^DISTRO_FORCED=//p' <<< "$answer" | tail -n 1 | tr -d '[:space:]')"
         [ -z "$forced" ] || echo "$label: вне профилей compose по умолчанию сняты по метке проекта: $forced"
         left="$(sed -n 's/^DISTRO_LEFT=//p' <<< "$answer" | tail -n 1 | tr -d '[:space:]')"
+        taken="$(sed -n 's/^DISTRO_SNAPSHOT=//p' <<< "$answer" | tail -n 1 | tr -d '[:space:]')"
+        if [ "$taken" = noscript ]; then
+            refuse "$label: в чекауте платы нет scripts/deploy/data_snapshot.sh — снимок данных снять нечем." \
+                "Стек $label не тронут. Выкатка остановлена"
+        fi
         if [ "$left" != 0 ]; then
             refuse "$label не сняла стек (контейнеров осталось: ${left:-плата не ответила}). Выкатка остановлена:" \
                 "платы на новом дистрибутиве не подняты. Повторите выкатку или верните прежний дистрибутив" \
                 "выкаткой с точки возврата"
         fi
+        [ -n "$snapshot" ] || continue
+        case "$taken" in
+            taken) echo "$label: снимок данных $snapshot/$role снят при остановленном стеке" ;;
+            none) echo "$label: каталогов данных на запись у стека не было — снимать нечего" ;;
+            *)
+                refuse "$label: снимок данных $snapshot/$role не снят (${taken:-плата не ответила}). Без снимка" \
+                    "откат не вернёт данные. Выкатка остановлена: стек $label снят, платы на новом дистрибутиве" \
+                    "не подняты. Повторите выкатку или верните прежний дистрибутив выкаткой с точки возврата"
+                ;;
+        esac
     done
     echo "Стеки сняты: ${roles[*]}."
 }

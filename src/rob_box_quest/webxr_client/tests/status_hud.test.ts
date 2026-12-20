@@ -37,6 +37,16 @@ const STATUS_PAYLOAD_WITH_AGE = hex(
 // Реальный payload сервера с #5817 — вывод rob_box_quest.protocol.topics.encode_robot_status(
 //   battery_pct=-1, wifi_rssi=0, mode="idle", vel_linear=0.42, vel_angular=0.0, ts_ms=1700000000123,
 //   battery_v=24.1, robot_age_ms=47, supervisor_service="missing").hex()
+// Реальный payload сервера с #6302 — вывод rob_box_quest.protocol.topics.encode_robot_status(
+//   battery_pct=-1, wifi_rssi=0, mode="idle", vel_linear=0.42, vel_angular=0.0, ts_ms=1700000000123,
+//   battery_v=24.1, robot_age_ms=47, supervisor_service="ok", type_mismatch_count=3).hex()
+const STATUS_PAYLOAD_TYPE_MISMATCH = hex(
+  "8aab626174746572795f706374ffa9626174746572795f76cb403819999999999aa9776966695f7273736900" +
+    "a46d6f6465a469646c65aa76656c5f6c696e656172cb3fdae147ae147ae1ab76656c5f616e67756c6172cb00" +
+    "00000000000000a574735f6d73cf0000018bcfe5687bac726f626f745f6167655f6d732fb273757065727669" +
+    "736f725f73657276696365a26f6bb3747970655f6d69736d617463685f636f756e7403"
+);
+
 const STATUS_PAYLOAD_SERVICE_MISSING = hex(
   "89ab626174746572795f706374ffa9626174746572795f76cb403819999999999aa9776966695f7273736900" +
     "a46d6f6465a469646c65aa76656c5f6c696e656172cb3fdae147ae147ae1ab76656c5f616e67756c6172cb00" +
@@ -54,6 +64,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   ts_ms: 1_700_000_000_000,
   robot_age_ms: 40,
   supervisor_service: "ok",
+  type_mismatch_count: 0,
   ...over
 });
 
@@ -91,6 +102,19 @@ describe("parseRobotStatus", () => {
     expect(s.supervisor_service).toBe("missing");
     expect(s.robot_age_ms).toBe(47);
     expect(s.battery_v).toBeCloseTo(24.1, 5);
+  });
+
+  it("payload с type_mismatch_count: число тем с другой версией сообщения читается как есть (#6302)", () => {
+    const s = parseRobotStatus(STATUS_PAYLOAD_TYPE_MISMATCH)!;
+    expect(s.type_mismatch_count).toBe(3);
+    expect(s.supervisor_service).toBe("ok");
+    expect(s.robot_age_ms).toBe(47);
+  });
+
+  it("узел старше #6302 поля type_mismatch_count не шлёт — расхождений не показываем", () => {
+    for (const payload of [STATUS_PAYLOAD, STATUS_PAYLOAD_WITH_AGE, STATUS_PAYLOAD_SERVICE_MISSING]) {
+      expect(parseRobotStatus(payload)!.type_mismatch_count).toBe(0);
+    }
   });
 
   it("returns null on a broken payload", () => {
@@ -255,6 +279,36 @@ describe("таблица статуса: что нарисовано", () => {
     hud.setStatus(status({ supervisor_service: "ok" }));
     expect(hud.redrawCount()).toBe(before + 2);
     expect(wheelCell().text).toBe("СВОБОДЕН");
+    hud.dispose();
+  });
+
+  it("версии сообщений разошлись: «ВЕРСИИ — разные: 2» красным сразу; сошлись — сразу кадры (#6302)", () => {
+    const hud = createStatusHud();
+    const sixthLabel = (): string =>
+      drawn
+        .filter((item) => ["ВЕРСИИ", "КАДРЫ"].includes(item.text))
+        .map((item) => item.text)
+        .join();
+    const versions = (): DrawnText => drawn[drawn.findIndex((item) => item.text === "ВЕРСИИ") + 1];
+    hud.setStatus(status());
+    vi.advanceTimersByTime(1000);
+    expect(sixthLabel()).toBe("КАДРЫ");
+    const before = hud.redrawCount();
+
+    hud.setStatus(status({ type_mismatch_count: 2 }));
+    expect(hud.redrawCount()).toBe(before + 1);
+    expect(sixthLabel()).toBe("ВЕРСИИ");
+    expect(versions().text).toBe("разные: 2");
+    expect(versions().fill).toBe("#e01b24");
+    expect(versions().px).toBeGreaterThanOrEqual(STATUS_VALUE_MIN_PX);
+
+    // Тот же статус ещё раз — картинка та же, перерисовки нет.
+    hud.setStatus(status({ type_mismatch_count: 2 }));
+    expect(hud.redrawCount()).toBe(before + 1);
+
+    hud.setStatus(status({ type_mismatch_count: 0 }));
+    expect(hud.redrawCount()).toBe(before + 2);
+    expect(sixthLabel()).toBe("КАДРЫ");
     hud.dispose();
   });
 

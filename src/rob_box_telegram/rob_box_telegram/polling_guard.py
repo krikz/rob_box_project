@@ -41,6 +41,17 @@ CONFLICT_LOG = (
     "TelegramNode in this container — it takes the token and kills the live bot."
 )
 
+# How long the leftover tasks of a polling attempt get to finish before its
+# loop is closed. The chat echo worker takes the turn indicator off the chat
+# through Bot API when cancelled; if polling died because the network is down
+# that call hangs, and getting polling back matters more than a tidy chat.
+LOOP_DRAIN_TIMEOUT_S = 5.0
+
+LOOP_DRAIN_STUCK_LOG = (
+    "{count} task(s) of the Telegram loop did not finish within {timeout:g}s after cancellation; "
+    "closing the loop over them"
+)
+
 LOCK_HELD_LOG = (
     "Telegram polling lock is already held ({path}): another instance in this "
     "container is the bot. This process will NOT call getUpdates. Check the "
@@ -127,3 +138,66 @@ async def watch_polling(updater_task: "asyncio.Task[object]", poll_s: float = 1.
     """
     done, _pending = await asyncio.wait({updater_task}, timeout=poll_s)
     return updater_task in done
+
+
+def _warn(log, message: str) -> None:
+    if log is not None:
+        log.warning(message)
+
+
+def _report(finished, stuck, log, timeout_s: float) -> None:
+    """Look at how the cancelled tasks ended. An error nobody retrieved is reported again when the task is
+    garbage-collected ("Task exception was never retrieved"), so it is retrieved and logged here."""
+    errors = [task.exception() for task in finished if not task.cancelled() and task.exception() is not None]
+    for error in errors:
+        _warn(log, f"a task of the Telegram loop failed while being shut down: {error!r}")
+    if stuck:
+        _warn(log, LOOP_DRAIN_STUCK_LOG.format(count=len(stuck), timeout=timeout_s))
+
+
+async def cancel_and_wait(
+    task: "Optional[asyncio.Task[object]]", log=None, timeout_s: float = LOOP_DRAIN_TIMEOUT_S
+) -> None:
+    """Cancel ``task`` and wait until it has dealt with the cancellation (issue #6491).
+
+    ``task.cancel()`` only asks: the ``CancelledError`` is delivered when the loop runs the task again. The chat
+    echo worker takes the turn indicator off the chat in its ``except CancelledError``, so it needs that turn of
+    the loop — and it must get there before the loop shutdown cancels it a second time, which would interrupt
+    the cleanup half-way.
+    """
+    if task is None:
+        return
+    task.cancel()
+    finished, stuck = await asyncio.wait({task}, timeout=timeout_s)
+    _report(finished, stuck, log, timeout_s)
+
+
+def _drain(loop: asyncio.AbstractEventLoop, log, timeout_s: float) -> None:
+    """Cancel every task still alive on ``loop`` and run the loop until they end (or ``timeout_s`` passes)."""
+    pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        finished, stuck = loop.run_until_complete(asyncio.wait(pending, timeout=timeout_s))
+        _report(finished, stuck, log, timeout_s)
+    loop.run_until_complete(loop.shutdown_asyncgens())
+
+
+def close_loop(loop: asyncio.AbstractEventLoop, log=None, timeout_s: float = LOOP_DRAIN_TIMEOUT_S) -> None:
+    """Close the loop of one polling attempt the way ``asyncio.run`` does: cancel what is left, wait, close.
+
+    A bare ``loop.close()`` took down whatever was still pending on the loop (issue #6491): the chat echo
+    worker left behind when ``Application.initialize()`` failed, the tasks ``Application.start()`` had started
+    when ``start_polling`` failed. Each such failure wrote ``Task was destroyed but it is pending!`` and
+    ``RuntimeError: Event loop is closed`` to the log.
+
+    Never raises: the caller is the retry loop, and a failure here must not cost the bot its polling thread.
+    """
+    if loop.is_closed():
+        return
+    try:
+        _drain(loop, log, timeout_s)
+    except Exception as exc:  # noqa: BLE001 — whatever the leftovers do, the loop is closed and polling restarts
+        _warn(log, f"shutting down the Telegram loop failed ({exc!r}); closing it as it is")
+    finally:
+        loop.close()

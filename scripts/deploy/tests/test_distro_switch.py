@@ -63,6 +63,24 @@ while [ "$#" -gt 0 ] && [ "$1" != run ]; do shift; done
 shift
 "$@"
 """
+# data_snapshot.sh на плате: dirs печатает файл data_dirs; take пишет, с чем его позвали, и отказывает
+# при файле snapshot_fails.
+FAKE_DATA_SNAPSHOT = r"""#!/usr/bin/env bash
+case "$1" in
+    dirs)
+        echo "data_snapshot[${FAKE_BOARD##*/}] dirs $2" >> "$FAKE_LOG"
+        cat "$FAKE_BOARD/data_dirs" 2>/dev/null
+        ;;
+    take)
+        left="$(cat "$FAKE_BOARD/ids" "$FAKE_BOARD/profile_ids" 2>/dev/null | wc -w)"
+        dirs="$(echo $DATA_SNAPSHOT_DIRS)"
+        board="${FAKE_BOARD##*/}"
+        echo "data_snapshot[$board] take $2 $3 dirs=[$dirs] sudo=$SUDO_PASSWORD работает=$left" >> "$FAKE_LOG"
+        [ ! -e "$FAKE_BOARD/snapshot_fails" ] || exit 1
+        ;;
+esac
+exit 0
+"""
 
 
 class Robot:
@@ -82,6 +100,7 @@ class Robot:
             deploy = self.state / address / "home" / "rob_box_project" / "scripts" / "deploy"
             deploy.mkdir(parents=True)
             (deploy / "stop_report.sh").write_text(FAKE_STOP_REPORT, encoding="utf-8", newline="\n")
+            (deploy / "data_snapshot.sh").write_text(FAKE_DATA_SNAPSHOT, encoding="utf-8", newline="\n")
             (self.state / address / "home" / "rob_box_project" / "docker" / role).mkdir(parents=True)
             self.runs(role, "humble")
             self.targets(role, "humble")
@@ -109,6 +128,9 @@ class Robot:
     def keeps_profile_containers(self, role: str, *names: str) -> None:
         (self.board(role) / "profile_ids").write_text("\n".join(names) + "\n", encoding="utf-8", newline="\n")
 
+    def writes(self, role: str, *directories: str) -> None:
+        (self.board(role) / "data_dirs").write_text("\n".join(directories) + "\n", encoding="utf-8", newline="\n")
+
     def running_ids(self, role: str) -> list[str]:
         found = []
         for name in ("ids", "profile_ids"):
@@ -124,7 +146,7 @@ class Robot:
             return {}
         return dict(line.split("=", 1) for line in self.output.read_text(encoding="utf-8").splitlines())
 
-    def run(self, *arguments: str, stdin: str = "") -> subprocess.CompletedProcess:
+    def run(self, *arguments: str, stdin: str = "", **extra: str) -> subprocess.CompletedProcess:
         env = {
             **os.environ,
             "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
@@ -133,6 +155,7 @@ class Robot:
             "FAKE_ROOT": str(self.state),
             "FAKE_LOG": str(self.log),
             "GITHUB_OUTPUT": str(self.output),
+            **extra,
         }
         return subprocess.run(
             ["bash", str(SCRIPT), *arguments],
@@ -370,6 +393,90 @@ def test_a_silent_board_stops_the_switch(robot):
     assert robot.running_ids("main") == [] and robot.running_ids("vision")
 
 
+# --- stop --snapshot: снимок данных при снятом стеке
+
+
+def test_snapshot_is_taken_after_the_stack_is_down_from_directories_named_before(robot):
+    """Каталоги называют контейнеры, поэтому спрашиваем до остановки; копируем после — файлы никто не пишет."""
+    robot.writes("main", "maps")
+    robot.writes("sound", "cache/tts", "data/voice")
+    robot.writes("vision", "data/faces", "data/observations")
+
+    done = robot.run("stop", "--snapshot", "switch-humble-to-lyrical-777", *ORDER, DISTRO_SWITCH_SUDO_PASSWORD="open")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    main = [call for call in robot.calls() if f"[{BOARDS['main']}]" in call and not call.startswith("docker[")]
+    assert main == [
+        f"data_snapshot[{BOARDS['main']}] dirs main",
+        f"stop_report[{BOARDS['main']}] --label Main Pi run docker compose down --remove-orphans --timeout 20",
+        f"data_snapshot[{BOARDS['main']}] take switch-humble-to-lyrical-777 main dirs=[maps] sudo=open работает=0",
+    ]
+    takes = [call for call in robot.calls() if " take " in call]
+    assert [call.split(" dirs=")[1] for call in takes] == [
+        "[maps] sudo=open работает=0",
+        "[cache/tts data/voice] sudo=open работает=0",
+        "[data/faces data/observations] sudo=open работает=0",
+    ]
+    assert done.stdout.count("снят при остановленном стеке") == 3
+
+
+def test_a_stack_without_data_directories_needs_no_snapshot(robot):
+    robot.writes("main", "maps")
+
+    done = robot.run("stop", "--snapshot", "switch-humble-to-lyrical-777", *ORDER)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len([call for call in robot.calls() if " take " in call]) == 1
+    assert done.stdout.count("снимать нечего") == 2
+
+
+def test_failed_snapshot_stops_the_switch_on_that_board(robot):
+    """Без снимка откат не вернёт данные: Sound и Vision не трогаем, новый дистрибутив не поднимаем."""
+    for role in BOARDS:
+        robot.writes(role, "data")
+    (robot.board("main") / "snapshot_fails").write_text("", encoding="utf-8")
+
+    done = robot.run("stop", "--snapshot", "switch-humble-to-lyrical-777", *ORDER)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "Main Pi: снимок данных switch-humble-to-lyrical-777/main не снят (failed)" in done.stdout
+    assert robot.running_ids("main") == [] and robot.running_ids("sound") and robot.running_ids("vision")
+
+
+def test_a_checkout_without_the_snapshot_script_stops_before_the_stack_is_touched(robot):
+    deploy = robot.board("main") / "home" / "rob_box_project" / "scripts" / "deploy"
+    (deploy / "data_snapshot.sh").unlink()
+
+    done = robot.run("stop", "--snapshot", "switch-humble-to-lyrical-777", *ORDER)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "в чекауте платы нет scripts/deploy/data_snapshot.sh" in done.stdout
+    assert "Стек Main Pi не тронут" in done.stdout
+    assert robot.running_ids("main"), "стек не снят"
+    assert not [call for call in robot.calls() if call.startswith("stop_report[")]
+
+
+def test_snapshot_name_is_made_safe_for_the_board(robot):
+    """Стек на двух дистрибутивах даёт запятую в имени («humble,lyrical»): в имя каталога она не идёт."""
+    robot.writes("main", "maps")
+
+    done = robot.run("stop", "--snapshot", "Switch-humble,lyrical-to-humble-777", f"main={BOARDS['main']}")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [call for call in robot.calls() if " take " in call] == [
+        f"data_snapshot[{BOARDS['main']}] take switch-humble-lyrical-to-humble-777 main dirs=[maps] sudo= работает=0"
+    ]
+
+
+def test_stop_without_the_key_takes_no_snapshot(robot):
+    robot.writes("main", "maps")
+
+    done = robot.run("stop", *ORDER)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not [call for call in robot.calls() if call.startswith("data_snapshot[")]
+
+
 # --- вызов
 
 
@@ -384,6 +491,9 @@ def test_a_silent_board_stops_the_switch(robot):
         ["check", "all", "main"],
         ["check", "all", "bridge=ros2@10.1.1.10"],
         ["stop", "main="],
+        ["stop", "--snapshot"],
+        ["stop", "--snapshot", "-leading-dash", "main=ros2@10.1.1.10"],
+        ["stop", "--snapshot", "switch-1"],
     ],
 )
 def test_wrong_call_is_not_a_silent_pass(robot, arguments):

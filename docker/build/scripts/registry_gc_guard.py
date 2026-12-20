@@ -10,7 +10,8 @@
 1. дочерние манифесты индекса (multi-arch), на который указывает тег: у детей своих тегов нет, а registry 2.8
    их удаляет (известная ошибка). Дети-слои кеша сборки — не манифесты, их это не касается;
 2. образ, названный по digest в релизе (`release.yaml`), если тега у образа больше нет: релиз под указателем
-   канала (dev/test/stable) и любой релиз, который сейчас скачивается целиком.
+   канала (dev/test/stable), под ручным указателем (rollback/humble-final, #6302) и любой релиз, который
+   сейчас скачивается целиком.
 
 Код выхода: 0 — можно с --delete-untagged; 3 — нельзя (причины в выводе); 2 — хранилище не прочитано.
 """
@@ -30,6 +31,12 @@ PIN_RE = re.compile(r"([\w.:/-]+)@(sha256:[0-9a-f]{64})")
 SAFE = 0
 UNREADABLE = 2
 UNSAFE = 3
+# Указатели, релиз под которыми защищён всегда: каналы сборки и ручные (#6302). Тот же список — умолчание
+# RELEASE_CHANNELS в cleanup_registry.sh и BUILD_CHANNELS + HELD_POINTERS в scripts/build/release.py; уборка
+# тегов и этот сторож читают одну переменную окружения, поэтому и умолчание у них одно (сверяет
+# tests/unit/scripts/test_registry_gc.py). Разница с «просто релизом»: под указателем защищено и то, что осталось
+# от релиза, из которого образ уже пропал, а непрочитанный релиз запрещает --delete-untagged.
+DEFAULT_CHANNELS = "dev test stable rollback humble-final"
 
 
 @dataclass
@@ -213,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     code, lines = check(
         arguments.storage,
         os.environ.get("RELEASE_REPO", "krikz/rob_box/release"),
-        os.environ.get("RELEASE_CHANNELS", "dev test stable").split(),
+        os.environ.get("RELEASE_CHANNELS", DEFAULT_CHANNELS).split(),
     )
     print("\n".join(lines))
     return code
