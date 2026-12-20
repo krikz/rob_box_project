@@ -297,7 +297,6 @@ summarize_window() {
                 chat_stt++
             } else {
                 voice_stt++
-                if (!first_stt) first_stt = at
             }
         }
         /📊 \[turn\] / && / agent=personality / {
@@ -307,8 +306,14 @@ summarize_window() {
             else other[result] = other[result] label($0)
             calls = value($0, "llm_calls") + 0
             if (calls > max_calls) max_calls = calls
-            models[value($0, "llm_provider")]++
+            # ход кодом, без модели (llm_provider=-: стоп, «не узнаю по голосу») моделью не считается
+            if (value($0, "llm_provider") != "-") models[value($0, "llm_provider")]++
             latency = value($0, "latency_ms")
+            # от фразы до речи — по последнему ходу: его длительность и первая реплика Личности после него
+            # (пара STT↔реплика в журнале не связана; в людном окне первая STT цеплялась к приветствию старта)
+            last_turn_at = at
+            last_latency = latency + 0
+            last_voice = ""
         }
         /SpeechEvent / && / agent=personality / {
             id = value($0, "speech_id")
@@ -321,7 +326,7 @@ summarize_window() {
                 if (!(id in synth_at)) synth_at[id] = at
             } else if ($0 ~ /SpeechEvent started /) {
                 if (!(id in started)) started[id] = at
-                if (first_stt && !first_voice && at >= first_stt) first_voice = at
+                if (last_turn_at && last_voice == "" && at >= last_turn_at) last_voice = at
             } else if ($0 ~ /SpeechEvent finished /) {
                 ended[id] = 1
                 finished_speech++
@@ -419,7 +424,7 @@ summarize_window() {
             print "max_calls=" max_calls + 0
             print "llm=" llm
             print "latency=" latency
-            print "to_voice=" (first_voice ? sprintf("%.1f", first_voice - first_stt) : "")
+            print "to_voice=" (last_voice != "" ? sprintf("%.1f", last_latency / 1000 + last_voice - last_turn_at) : "")
             print "speeches=" speeches + 0
             print "finished_speech=" finished_speech + 0
             print "short=" short + 0
@@ -466,7 +471,7 @@ check_voice_turn() {
     local name="голосовой ход" chain
     chain="STT ${W[voice_stt]} → ходов Личности ${W[turns]} (finished ${W[finished]}${W[llm]:+, ${W[llm]% }}"
     chain="$chain${W[latency]:+, ${W[latency]} мс}) → реплик ${W[speeches]}, finished ${W[finished_speech]}"
-    chain="$chain${W[to_voice]:+; от STT до речи ${W[to_voice]} с}"
+    chain="$chain${W[to_voice]:+; от фразы до речи ≈ ${W[to_voice]} с (последний ход)}"
     if [ "${W[voice_stt]}" -eq 0 ] && [ "${W[turns]}" -eq 0 ]; then
         verdict 5 "$name" INFO "в окне нет ни «🎤 STT», ни хода Личности: если человек говорил — отказ (робот не слышит)"
     elif [ -n "${W[bad]}" ]; then
@@ -481,10 +486,10 @@ check_voice_turn() {
         verdict 5 "$name" FAIL "spoken_chars ≠ text_len у ${W[short]}; $chain"
     elif [ "${W[sounding]}" -gt 0 ]; then
         verdict 5 "$name" WARN "реплика ещё звучит — повторить через полминуты; $chain"
-    elif [ -n "${W[quiet]}${W[fallback]}" ] || [ "${W[cancelled]}" -gt 0 ] || [ "${W[llm]}" != "deepseek " ]; then
+    elif [ -n "${W[quiet]}${W[fallback]}" ] || [ "${W[cancelled]}" -gt 0 ] || { [ -n "${W[llm]}" ] && [ "${W[llm]}" != "deepseek " ]; }; then
         verdict 5 "$name" WARN "без ответа:${W[quiet]:- нет}; запасной путь:${W[fallback]:- нет}; оборвано реплик ${W[cancelled]}; модель ${W[llm]:-нет} (норма deepseek); $chain"
     elif awk -v delay="${W[to_voice]:-0}" 'BEGIN { exit !(delay + 0 > 10) }'; then
-        verdict 5 "$name" WARN "речь позже 10 с после STT; $chain"
+        verdict 5 "$name" WARN "речь позже 10 с после фразы; $chain"
     else
         verdict 5 "$name" PASS "$chain; spoken_chars = text_len"
     fi

@@ -375,7 +375,7 @@ def test_hello_window_passes_rows_5_and_7(board):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (found["5"], found["6"], found["7"], found["9"]) == ("PASS", "INFO", "PASS", "INFO"), result.stdout
     assert "STT 1 → ходов Личности 1 (finished 1, deepseek, 2000 мс) → реплик 1, finished 1" in row(result, 5)
-    assert "от STT до речи 3.0 с" in row(result, 5)
+    assert "от фразы до речи ≈ 3.0 с (последний ход)" in row(result, 5)
     assert "synthesized: minimax×1" in row(result, 7)
     assert "сообщений агентам, не роботу: 1" in row(result, 9)
 
@@ -506,3 +506,19 @@ def test_runbook_points_to_the_script_and_reads_tools_from_the_journal():
     # stage=executing — стадия темы /dialog/turn_event, в журнал не пишется: пункт 6 смотрит строки mcp_server.
     assert "stage=executing" not in section
     assert "📥 Запрос выполнения: get_current_time" in section
+
+
+def test_code_turn_and_start_greeting_do_not_skew_the_voice_row(board):
+    """Робот 20.12 13:38–13:40Z: приветствие старта до фразы и ход кодом («не узнаю по голосу», ``llm_provider=-``)
+    — строка 5 не ругает модель и меряет речь от последнего хода, а не от первой STT."""
+    greeting = [
+        (60, _speech("synthesized", "bf945668", 47, "duration_ms=0 provider=minimax")),
+        (60, _speech("started", "bf945668", 47, "duration_ms=0")),
+        (55, _speech("finished", "bf945668", 47, "spoken_chars=47")),
+    ]
+    code_turn = _turn().replace("llm_calls=1 llm_provider=deepseek", "llm_calls=0 llm_provider=-")
+    board.window([(62, STT), *greeting, (50, STT), (50, code_turn), *HELLO])
+    result = board("--since", "2m")
+    assert verdicts(result)["5"] == "PASS", result.stdout
+    assert "(finished 2, deepseek, 2000 мс)" in row(result, 5)
+    assert "от фразы до речи ≈ 3.0 с (последний ход)" in row(result, 5)
