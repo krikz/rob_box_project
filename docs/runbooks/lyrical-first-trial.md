@@ -286,7 +286,7 @@ Humble 246,8 Гц — Мотору для `imu_filter_madgwick`), поле зр�
 20.12.2026 (выкатка №105) этими же командами. Под ARM64 образы Sound на Lyrical к моменту записи не собирались; на
 железе ReSpeaker, динамик, плата датчиков и Lyrical ещё не встречались — пункты 4, 5 и 8 как раз про это.
 
-Одной командой — строки 1–10 таблицы и маркер пака партитур, только чтение, около 15 секунд: `bash
+Одной командой — строки 1–10 и 12 таблицы и маркер пака партитур, только чтение, около 15 секунд: `bash
 ~/rob_box_project/docker/sound/scripts/trial_checks.sh` на Sound Pi (чекаут платы старше скрипта — с ПК: `ssh
 ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка на проверку: `PASS`/`FAIL` — норма и отказ
 таблицы, `WARN` — не норма, но и не откат, `INFO` — записать (строка 9 — новая опора; строка 2 — повторить, пока
@@ -305,6 +305,7 @@ ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка 
 | 8 | `docker logs sensor-bridge 2>&1 \| grep -E 'perception_bridge up\|sensor hub: firmware\|sensor hub reports' \| tail -3` | `perception_bridge up (port=/dev/sensor_hub … stub=False …)`; `sensor hub: firmware 3.1.0, protocol 1, …`; `sensor hub reports real sensors` | `stub=True` или нет строки `firmware`: последовательный порт платы датчиков не открылся |
 | 9 | `docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list \| wc -l` и то же с `node list` | на Humble сейчас 233 темы и 62 узла со всех трёх плат. На Lyrical число будет другим (Nav2 1.5 именует иначе) — записать при первом запуске как новую опору | `ModuleNotFoundError: ros2cli` (ушло бы исправление #6420) или тем меньше сотни: Sound видит только себя |
 | 10 | `docker logs --tail 1 health-alert` | `container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0` (число контейнеров на наборе испытания может отличаться — записать) | `красных сейчас` не 0 или `узлов отвечает 2 из 3` дольше 2 мин |
+| 12 | `docker exec voice-assistant /ros_scripts/ros_tool.sh python3 -c …` (одна проба: откуда `audio_common_msgs`, есть ли `pixel_ring`, версия `rob-box-dialog-core`) — для наборов после испытания | `audio_common_msgs` из `/opt/ros/lyrical` (#6408), `pixel_ring` нет (#6407), ядро = пин `docker/sound/voice_assistant/Dockerfile` чекаута. На наборе испытания `test-f067df2` — `WARN`: пакет из `/ws/install`, `pixel_ring` есть (прогон 20.12 18:22:28Z) | `audio_common_msgs` не найден или проба не ответила — `FAIL`; ядро не по пину — `WARN`, сверить набор |
 
 Не отказ (есть и на Humble): в `supercollider` — `FAILURE IN SERVER /n_free Node … not found`, `Zeroconf: failed to create client`, `Buffer UGen: no buffer data`; в `telegram-bot` — `Exception happened while polling for updates` с трассой `httpx` (обрыв долгого опроса, сегодня один раз за два часа), `audio_common_msgs недоступен — /radio выключен`; в `sensor-bridge` — `sensor hub errors: adc_reference` (перемычка на плате, не ПО); в `voice-assistant` — `HPFONOFF: write_parameter вернул False`.
 
