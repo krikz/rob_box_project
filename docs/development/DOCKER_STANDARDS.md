@@ -15,14 +15,12 @@ docker/
 │   ├── config/                  # ✅ Конфиги (общие в корне, специфичные в подпапках)
 │   │   ├── zenoh_router_config.json5        # Общий для всех
 │   │   ├── zenoh_session_config.json5       # Общий для всех
-│   │   ├── cyclonedds.xml                   # Общий для всех
 │   │   ├── rtabmap/                         # Специфичные для rtabmap
 │   │   │   └── rtabmap_config.yaml
 │   │   └── robot_state_publisher/           # Специфичные для RSP
 │   │       └── (будущие конфиги)
 │   ├── scripts/                 # ✅ Скрипты (утилиты в корне, запуск в подпапках)
 │   │   ├── update_and_restart.sh            # Утилитарный
-│   │   ├── build_base_images.sh             # Утилитарный
 │   │   ├── rtabmap/                         # Скрипты запуска rtabmap
 │   │   │   └── start_rtabmap.sh
 │   │   └── robot_state_publisher/           # Скрипты запуска RSP
@@ -176,16 +174,13 @@ FROM ${BASE_IMAGE}
 
 #### Сборка базовых образов:
 
-**Main Pi:**
-```bash
-cd ~/rob_box_project/docker/main
-./scripts/build_base_images.sh
-```
+Базы собираются тем же путём, что и в CI (`L: Build Base Images`): состав, теги и build-args — из
+`docker/build-manifest.yaml` (секция `base_images`), движок — `scripts/build/buildx_build.sh`.
 
-**Vision Pi:**
 ```bash
-cd ~/rob_box_project/docker/vision
-./scripts/build_base_images.sh
+cd ~/rob_box_project
+scripts/build/build.py base all           # все базы (pcl — после ros2-zenoh)
+scripts/build/build.py base rtabmap       # одна база
 ```
 
 **Когда пересобирать базовые образы:**
@@ -355,7 +350,6 @@ docker/<env>/scripts/
 ├── diagnose.sh                    # ✅ Утилитарные скрипты в корне
 ├── monitor.sh
 ├── update_and_restart.sh
-├── build_base_images.sh
 └── <service>/                     # ✅ Скрипты запуска в подпапках
     └── start_service.sh
 ```

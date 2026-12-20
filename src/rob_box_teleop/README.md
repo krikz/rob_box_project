@@ -52,33 +52,16 @@ jstest /dev/input/js0
 
 ## ⚙️ Настройка
 
-Конфигурация в файле: `config/joystick_params.yaml`
+Параметры узла — один файл: `docker/main/config/teleop/joystick_params.yaml`. На роботе он смонтирован в
+`/config/teleop/joystick_params.yaml`, его передаёт узлу `docker/main/scripts/teleop/start_teleop.sh`. Копии в
+пакете нет (убрана при уборке #6302: отстала от робота — `max_angular_speed` 15,0 вместо 1,0, без ключей SBUS).
 
-```yaml
-joystick_control_node:
-  ros__parameters:
-    # Устройство
-    device_path: "/dev/input/js0"
-    device_name: "ExpressLRS Joystick"
-    
-    # Маппинг осей
-    axis_linear_x: 1
-    axis_angular_z: 3
-    
-    # Кнопки
-    button_arm: 4
-    button_disarm: 5
-    
-    # Ограничения скорости
-    max_linear_speed: 0.5   # м/с
-    max_angular_speed: 1.0  # рад/с
-    
-    # Deadzone (0.0-1.0)
-    deadzone: 0.1
-    
-    # Голосовая обратная связь
-    enable_voice_feedback: true
-```
+Главное в файле:
+- `use_sbus: true` — приёмник ExpressLRS по SBUS через USB-UART; порт ищется по USB-номеру адаптера
+  (`SBUS_USB_ID` в compose), `serial_port` — запасное значение;
+- каналы SBUS: `channel_pitch` → linear.x, `channel_yaw` → angular.z, `channel_arm` — взвод;
+- пределы `max_linear_speed` 1,0 м/с и `max_angular_speed` 1,0 рад/с, `deadzone` 0,1;
+- голос: `enable_voice_feedback`, задержки объявления взвода `arm_announce_hold_s`, `arm_announce_min_interval_s`.
 
 ## 🏃 Запуск
 
@@ -92,7 +75,7 @@ colcon build --packages-select rob_box_teleop --symlink-install
 # Запустить ноду
 source install/setup.bash
 ros2 run rob_box_teleop joystick_control_node --ros-args \
-  --params-file src/rob_box_teleop/config/joystick_params.yaml
+  --params-file docker/main/config/teleop/joystick_params.yaml
 ```
 
 ### В Docker (продакшн):
@@ -176,7 +159,7 @@ bluetoothctl devices
 # Определить правильные номера
 jstest /dev/input/js0
 
-# Обновить config/joystick_params.yaml
+# Обновить docker/main/config/teleop/joystick_params.yaml
 ```
 
 ### Не работает голос
@@ -219,8 +202,6 @@ rob_box_teleop/
 ├── package.xml
 ├── setup.py
 ├── README.md
-├── config/
-│   └── joystick_params.yaml
 ├── rob_box_teleop/
 │   ├── __init__.py
 │   └── joystick_control_node.py

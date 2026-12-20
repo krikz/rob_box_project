@@ -85,9 +85,13 @@
 - `audit_documentation.sh` - Проверка документации
 - `diagnostics/check_links.py` - Поиск битых ссылок в `*.md` (единственная проверялка, ADR-0166)
 
-### Скрипты в `docker/scripts/`
-- `diagnose_data_flow.sh` - Диагностика потоков данных
-- `monitor_system.sh` - Мониторинг системы
+### Утилиты питания в `scripts/diagnostics/power/`
+- `power_help.sh` - Справка по утилитам и примеры запуска по ssh
+- `check_power_status.sh` - Питание, троттлинг и температура Raspberry Pi 5
+- `check_usb_devices.sh` - USB-устройства и их потребление
+- `monitor_power_live.sh` - То же в реальном времени (`[интервал_сек]`, по умолчанию 2)
+
+CAN для VESC на Main Pi поднимает `host/main/setup_can.sh` (см. `docs/guides/CAN_SETUP.md`).
 
 ## 🧪 Тестирование
 
