@@ -28,6 +28,7 @@ from typing import Optional
 
 import channel_lib as lib
 import channel_studio as cs
+import studio_file_look as look
 import studio_intent as intent
 import studio_media as smedia
 import studio_progress as sp
@@ -69,7 +70,8 @@ BRIEF = (
     "объясняет показанное, и не приукрашивай: действия робота называй теми же словами, что в справке. Где "
     "снято (настоящий робот, симулятор) и что уже работает, утверждай, только если это сказал Шифу. О проверках "
     "(где проверено, где нет) не пиши вовсе: файл сам показывает, что есть. Имён из кода не пиши. Слова Шифу "
-    "пиши так же, как он: не искажай их."
+    "пиши так же, как он: не искажай их. Распознанная речь из ролика — подсказка, а не его слова: бери из неё "
+    "только то, что с ним не спорит, и не цитируй — перескажи смысл."
 )
 
 
@@ -298,6 +300,7 @@ def file_fact(intake: dict, info: dict) -> dict:
     if info.get("seconds"):
         sound = {True: ", со звуком: это звук самой съёмки, музыка не наложена", False: ", без звука"}
         lines.append(f"Ролик — {info['seconds']} с{sound.get(info.get('sound'), '')}.")
+    lines += look.evidence(info.get("look") or {})  # что слышно в ролике — подсказка, с пометкой
     return {
         "kind": FILE_KIND,
         "key": f"file:{intake.get('name')}",
@@ -445,8 +448,10 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
         progress.note(f"Нашёл в проекте про это: {names} — возьму справкой")
     else:
         progress.note("В правках проекта про это не нашёл — пишу только с твоих слов")
-    progress.step(f"Пишу текст ({studio_text.DEFAULT_MODEL})")
     info = file_info(path)
+    seen = _look(state_path, message_id, path, progress)
+    info["look"] = seen
+    progress.step(f"Пишу текст ({studio_text.DEFAULT_MODEL})")
     post = compose(intake, background, studio_rules.active(cs.st.load_state(state_path)), info)
     if post.get("error"):
         problems = "; ".join((post.get("problems") or [])[:3])
@@ -468,13 +473,32 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
         progress.fail("Telegram не принял черновик")
         return ""
     cs.register_post(state_path, post)
-    jobs.save_fields(state_path, post["id"], {"privacy_check": studio_inbox.PRIVACY_NOTE})
+    jobs.save_fields(state_path, post["id"], {"privacy_check": look.privacy_note(seen) or studio_inbox.PRIVACY_NOTE})
     sound = " Звук в ролике родной, музыка не наложена." if info.get("sound") else ""
+    people = {
+        True: "Модель видит в кадре людей — проверь до публикации",
+        False: "Людей в кадре модель не видит, но глянь сам до публикации",
+    }
     progress.finish(
         f"Готово: черновик {post['id']} с твоим файлом ниже, кнопки под ним.{sound} "
-        "Людей на кадре проверь до публикации"
+        + people.get(seen.get("people"), "Людей на кадре проверь до публикации")
     )
     return post["id"]
+
+
+def _look(state_path: Path, message_id, path: Path, progress) -> dict:
+    """Кадры и речь файла (studio_file_look): Шифу видит итог в индикаторе, ответчик — в заявке."""
+    import studio_jobs as jobs
+
+    if not look.enabled():
+        return {}
+    progress.step("Смотрю кадры и слушаю звук")
+    seen = look.analyze(path, jobs.run_dir() / "media" / "look")
+    progress.note(f"Смотрю кадры и слушаю звук: {look.summary(seen)}")
+    with cs.st.state_transaction(state_path) as state:
+        if (state.get("intake") or {}).get("message_id") == message_id:
+            state["intake"]["look"] = {key: seen.get(key) for key in ("seen", "people", "speech") if key in seen}
+    return seen
 
 
 def _settle(state_path: Path, message_id, sleep, clock) -> dict:

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -658,14 +659,28 @@ def build_prompt(facts: list, rules: str, media_ref: str = "") -> str:
     )
 
 
-def call_minimax(prompt: str, model: str = DEFAULT_MODEL, api_key: Optional[str] = None, timeout: int = 240) -> dict:
-    """MiniMax → JSON. Ошибка — не исключение наружу, а {"error": ...}."""
+def call_minimax(
+    prompt: str,
+    model: str = DEFAULT_MODEL,
+    api_key: Optional[str] = None,
+    timeout: int = 240,
+    image: Optional[bytes] = None,
+) -> dict:
+    """MiniMax → JSON. Ошибка — не исключение наружу, а {"error": ...}.
+
+    ``image`` — JPEG, который модель видит вместе с заданием (лист кадров файла Шифу, studio_file_look). Проба 20.12:
+    MiniMax-M3.1-Flash описывает кадры по картинке в сообщении за ~9 с.
+    """
     key = api_key or os.environ.get("MINIMAX_API_KEY", "")
     if not key:
         return {"error": "MINIMAX_API_KEY не задан"}
+    content = prompt
+    if image is not None:
+        picture = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
+        content = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": picture}}]
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": content}],
         "temperature": 0.3,
         "max_tokens": 8000,
         **thinking_params(model),
