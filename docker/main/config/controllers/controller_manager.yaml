@@ -71,9 +71,6 @@ diff_drive_controller:
     # Радиус колеса в метрах (9" колёса с редукторами: диаметр 9" = 0.2286м → радиус 0.1143м)
     wheel_radius: 0.1143  # замер 2026-02-23
 
-    # Количество колес с каждой стороны
-    wheels_per_side: 2
-
     # ───────────────────────────────────────────────────────────────
     # Odometry Configuration
     # ───────────────────────────────────────────────────────────────
@@ -94,8 +91,8 @@ diff_drive_controller:
     # (scripts/ros2_control/render_controller_config.py). TF-издатель тот же.
     open_loop: true
 
-    # Публиковать одометрию
-    publish_rate: 50.0  # Hz
+    # Частота одометрии — частота цикла менеджера (update_rate 50 Гц выше): параметра publish_rate в diff_drive 6.x
+    # нет (ros2_controllers #2259), как и wheels_per_side (#958) — колёса по бортам считаются по спискам выше.
 
     # ───────────────────────────────────────────────────────────────
     # Velocity Commands
@@ -110,23 +107,21 @@ diff_drive_controller:
     # ───────────────────────────────────────────────────────────────
     # Velocity Limits
     # ───────────────────────────────────────────────────────────────
+    # diff_drive_controller 6.x (Lyrical, ros2_controllers #1315): флагов has_*_limits нет — предел, не заданный
+    # числом (NaN по умолчанию), выключен; min_acceleration нет — торможение задаёт max_deceleration (<= 0).
+    # Разгон и торможение — по модулю одинаковые, как на Humble; назад (max_*_reverse) не задано — ограничитель
+    # control_toolbox берёт то же симметрично. Рывок (max_jerk/min_jerk) не задан — без предела.
     # Линейная скорость (вперед/назад)
-    linear.x.has_velocity_limits: true
     linear.x.max_velocity: 1.5        # m/s (TODO: настроить после тестов)
     linear.x.min_velocity: -1.5       # m/s
-    linear.x.has_acceleration_limits: true
     linear.x.max_acceleration: 1.0    # m/s²
-    linear.x.min_acceleration: -1.0   # m/s²
-    linear.x.has_jerk_limits: false
+    linear.x.max_deceleration: -1.0   # m/s²
 
     # Угловая скорость (повороты)
-    angular.z.has_velocity_limits: true
     angular.z.max_velocity: 3.0       # rad/s (~172°/с) — реалистичный предел для 62 кг скид-стира
     angular.z.min_velocity: -3.0      # rad/s
-    angular.z.has_acceleration_limits: true
     angular.z.max_acceleration: 3.0   # rad/s² — плавнее для скид-стира
-    angular.z.min_acceleration: -3.0  # rad/s²
-    angular.z.has_jerk_limits: false
+    angular.z.max_deceleration: -3.0  # rad/s²
 
     # ───────────────────────────────────────────────────────────────
     # Advanced Settings
@@ -136,9 +131,6 @@ diff_drive_controller:
 
     # Опубликовывать limited velocity
     publish_limited_velocity: true
-
-    # Опубликовывать wheel TF (отключено, т.к. robot_state_publisher делает это)
-    publish_wheel_data: false
 
     # Velocity rolling window (фильтр скорости)
     velocity_rolling_window_size: 10
