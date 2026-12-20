@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# Проверки Vision Pi в первом испытании Lyrical — раздел 4.2 docs/runbooks/lyrical-first-trial.md (#6302).
+#
+#   bash docker/vision/scripts/trial_checks.sh [--seconds N]
+#
+# Запускать на Vision Pi после подъёма стека, выждав 2 минуты (льготный срок сторожа кадров OAK-D). Только чтение:
+# docker ps/inspect/logs/stats и короткие команды ROS через /ros_scripts/ros_tool.sh — клиент роутера платы, следа в
+# узлах не оставляет (#6420). Ничего не перезапускает и не пишет.
+#
+# Строка на каждую проверку раздела 4.2: «[N] что: PASS|WARN|FAIL|INFO — подробности». PASS и FAIL — норма и отказ
+# раздела; WARN — не норма, но и не повод к откату; INFO — записать или судить глазами (сцена с человеком и меткой,
+# частота IMU, нагрузка). --seconds — окно `ros2 topic hz` (по умолчанию 10 с); весь прогон — около двух минут.
+# Код выхода 1, если есть FAIL, иначе 0.
+set -uo pipefail
+
+WINDOW=10
+if [ "${1:-}" = "--seconds" ] && [ -n "${2:-}" ]; then
+    WINDOW="$2"
+elif [ -n "${1:-}" ]; then
+    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    exit 2
+fi
+
+# Службы зрения (норма — Up, healthy, образ *-lyrical-*) и служебные контейнеры платы.
+VISION_SERVICES=(oak-d ceiling-camera led-matrix vision-hailo vision-face)
+PLATFORM_SERVICES=(zenoh-router-vision health-agent-vision)
+
+FAILS=0
+verdict() {
+    # verdict <N> <что> <PASS|WARN|FAIL|INFO> <подробности>
+    printf '[%s] %s: %s — %s\n' "$1" "$2" "$3" "$4"
+    if [ "$3" = "FAIL" ]; then
+        FAILS=$((FAILS + 1))
+    fi
+}
+
+ROS_OUT=""
+ROS_RC=0
+ros_in() {
+    # ros_in <контейнер> <секунды> <команда ROS…>: вывод — в ROS_OUT, код ros_tool.sh — в ROS_RC (без подоболочки,
+    # иначе код теряется).
+    local container="$1" seconds="$2"
+    shift 2
+    ROS_OUT=$(docker exec "$container" /ros_scripts/ros_tool.sh -t "$seconds" "$@" 2>&1)
+    ROS_RC=$?
+}
+
+rate_of() {
+    # Последнее «average rate: X» вывода `ros2 topic hz`; пусто — сообщений не было.
+    printf '%s\n' "$1" | awk '/average rate:/ {rate = $3} END {if (rate != "") print rate}'
+}
+
+in_range() {
+    # in_range <число> <от> <до>
+    awk -v value="$1" -v low="$2" -v high="$3" 'BEGIN {exit !(value >= low && value <= high)}'
+}
+
+no_data_reason() {
+    # Почему `ros_tool.sh` не дал данных: нехватка памяти контейнера (код 3) — не отказ темы.
+    if [ "${ROS_RC:-0}" = "3" ]; then
+        printf 'ros_tool.sh не запустился: мало памяти в контейнере (код 3)'
+    else
+        printf 'сообщений за %s с нет' "$WINDOW"
+    fi
+}
+
+check_containers() {
+    local name line status health restarts image problems="" warn=""
+    local -a commits=()
+    for name in "${VISION_SERVICES[@]}" "${PLATFORM_SERVICES[@]}"; do
+        line=$(docker inspect -f \
+            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}' \
+            "$name" 2>/dev/null) || line="absent|none|0|"
+        IFS='|' read -r status health restarts image <<<"$line"
+        if [ "$status" != "running" ]; then
+            problems="$problems $name=$status"
+            continue
+        fi
+        case "$health" in
+            unhealthy) problems="$problems $name=unhealthy" ;;
+            starting) warn="$warn $name=starting" ;;
+        esac
+        if [ "${restarts:-0}" -gt 3 ]; then
+            problems="$problems $name:перезапусков=$restarts"
+        elif [ "${restarts:-0}" -ge 2 ]; then
+            warn="$warn $name:перезапусков=$restarts"
+        fi
+        case " ${VISION_SERVICES[*]} " in
+            *" $name "*)
+                case "$image" in
+                    *-lyrical-*) commits+=("${image##*-}") ;;
+                    *) problems="$problems $name:образ=${image##*:}" ;;
+                esac
+                ;;
+        esac
+    done
+    local distinct count
+    distinct=$(printf '%s\n' "${commits[@]}" | sort -u | tr '\n' ' ')
+    distinct="${distinct% }"
+    count=$(printf '%s\n' "${commits[@]}" | sort -u | grep -c .)
+    if [ -n "$problems" ]; then
+        verdict 1 "контейнеры и образы" FAIL "${problems# }"
+    elif [ "$count" -gt 1 ]; then
+        verdict 1 "контейнеры и образы" WARN "образы зрения с разных коммитов: ${distinct}${warn:+;$warn}"
+    elif [ -n "$warn" ]; then
+        verdict 1 "контейнеры и образы" WARN "${warn# }; коммит образов зрения ${distinct}"
+    else
+        verdict 1 "контейнеры и образы" PASS "семь контейнеров running, образы зрения *-lyrical-*-${distinct}"
+    fi
+}
+
+check_oak_frames() {
+    local topic rate out errors details="" level=PASS
+    for topic in /camera/camera/color/image_raw /camera/camera/depth/image_rect_raw; do
+        ros_in oak-d "$WINDOW" ros2 topic hz "$topic"
+        out="$ROS_OUT"
+        rate=$(rate_of "$out")
+        if [ -z "$rate" ]; then
+            level=FAIL
+            details="$details ${topic##*/camera/}: $(no_data_reason);"
+        else
+            details="$details ${topic##*/camera/} ${rate} Гц;"
+            if ! in_range "$rate" 3.5 6.5 && [ "$level" = PASS ]; then
+                level=WARN
+            fi
+        fi
+    done
+    errors=$(docker logs --since 10m oak-d 2>&1 | grep -c -E 'X_LINK_ERROR|No devices detected|Device discovery failed')
+    if [ "${errors:-0}" -gt 0 ]; then
+        level=FAIL
+        details="$details в журнале oak-d за 10 мин $errors строк X_LINK_ERROR / «No devices detected»;"
+    fi
+    details="${details# }"
+    verdict 2 "OAK-D: кадры цвета и глубины (норма ≈5 Гц)" "$level" "${details%;}"
+}
+
+check_oak_camera_info() {
+    local out width height frame
+    ros_in oak-d 15 ros2 topic echo --once --no-daemon /camera/camera/color/camera_info
+    out="$ROS_OUT"
+    width=$(printf '%s\n' "$out" | awk '/^width:/ {print $2; exit}')
+    height=$(printf '%s\n' "$out" | awk '/^height:/ {print $2; exit}')
+    frame=$(printf '%s\n' "$out" | awk '/^  frame_id:/ {print $2; exit}')
+    if [ -z "$width" ]; then
+        verdict 3 "OAK-D: размер и кадр" FAIL "camera_info не пришёл за 15 с ($(no_data_reason))"
+    elif [ "$width" = 1280 ] && [ "$height" = 720 ] && [ "$frame" = camera_color_optical_frame ]; then
+        verdict 3 "OAK-D: размер и кадр" PASS "${width}×${height}, $frame"
+    else
+        verdict 3 "OAK-D: размер и кадр" FAIL "${width}×${height}, ${frame:-без frame_id} — ждали 1280×720, camera_color_optical_frame"
+    fi
+}
+
+check_oak_imu() {
+    local out rate
+    ros_in oak-d "$WINDOW" ros2 topic hz /camera/camera/imu
+    out="$ROS_OUT"
+    rate=$(rate_of "$out")
+    if [ -z "$rate" ]; then
+        verdict 4 "OAK-D: IMU" FAIL "$(no_data_reason)"
+    else
+        verdict 4 "OAK-D: IMU" INFO "$rate Гц — записать (v3 по умолчанию ≈400, v2 давал ≈248; Мотору для imu_filter_madgwick)"
+    fi
+}
+
+check_depth() {
+    local out
+    ros_in vision-hailo 12 ros2 topic echo --once --no-daemon /perception/observations
+    out="$ROS_OUT"
+    if ! printf '%s\n' "$out" | grep -q '^class_name:'; then
+        verdict 5 "глубина в метрах (человек на 2,0 м)" INFO "наблюдений за 12 с нет — в кадре никого? ($(no_data_reason))"
+        return
+    fi
+    verdict 5 "глубина в метрах (человек на 2,0 м)" INFO "$(printf '%s\n' "$out" | awk '
+        /^class_name:/ {c = $2} /^distance_m:/ {d = $2} /^position_valid:/ {v = $2} /^position_status:/ {s = $2}
+        END {printf "class_name=%s distance_m=%s position_valid=%s position_status=%s — норма 2,0–2,25 м, ok", c, d, v, s}')"
+}
+
+check_apriltag() {
+    local out rate
+    ros_in oak-d "$WINDOW" ros2 topic hz /detections
+    out="$ROS_OUT"
+    rate=$(rate_of "$out")
+    if [ -n "$rate" ]; then
+        verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections $rate Гц — id и поза: ros2 topic echo --once /detections"
+    else
+        verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections: сообщений нет — без метки в кадре это норма"
+    fi
+}
+
+check_ceiling() {
+    local out rate errors level details
+    ros_in ceiling-camera "$WINDOW" ros2 topic hz /ceiling_camera/image_raw
+    out="$ROS_OUT"
+    rate=$(rate_of "$out")
+    errors=$(docker logs ceiling-camera 2>&1 | grep -E 'ERROR|filesystem_error|not found after' \
+        | grep -v -i 'calibration file' | tail -n 3 | tr '\n' ' ')
+    if [ -z "$rate" ]; then
+        level=FAIL
+        details="/ceiling_camera/image_raw: $(no_data_reason)"
+    elif in_range "$rate" 12 18; then
+        level=PASS
+        details="/ceiling_camera/image_raw $rate Гц"
+    else
+        level=WARN
+        details="/ceiling_camera/image_raw $rate Гц (норма ≈15)"
+    fi
+    if printf '%s' "$errors" | grep -q 'not found after'; then
+        level=FAIL
+    fi
+    verdict 7 "потолочная камера" "$level" "$details${errors:+; журнал: $errors}"
+}
+
+check_hailo() {
+    local scan level=PASS details="" name started
+    if command -v hailortcli >/dev/null 2>&1; then
+        scan=$(hailortcli scan 2>&1)
+        if printf '%s\n' "$scan" | grep -q -E '^\[-\] Device'; then
+            details="hailortcli scan: $(printf '%s\n' "$scan" | grep -E '^\[-\] Device' | head -n 1 | tr -s ' ');"
+        else
+            level=FAIL
+            details="hailortcli scan: устройство не найдено;"
+        fi
+    else
+        details="hailortcli на хосте нет — устройство не проверено;"
+        level=WARN
+    fi
+    for name in vision-hailo vision-face; do
+        started=$(docker logs "$name" 2>&1 | grep 'Vision Hailo node started' | tail -n 1)
+        case "$started" in
+            *mode=real*) details="$details $name mode=real;" ;;
+            *mode=stub*) level=FAIL; details="$details $name mode=stub;" ;;
+            *) level=FAIL; details="$details $name: строки «Vision Hailo node started» нет;" ;;
+        esac
+        if docker logs "$name" 2>&1 | grep -q -E 'HEF loader failed|No module named .hailo_platform|import hailo_platform'; then
+            level=FAIL
+            details="$details $name: ошибка HEF или hailo_platform в журнале;"
+        fi
+    done
+    details="${details# }"
+    verdict 8 "Hailo-8" "$level" "${details%;}"
+    local out rate
+    ros_in vision-hailo "$WINDOW" ros2 topic hz /vision/hailo/events
+    out="$ROS_OUT"
+    rate=$(rate_of "$out")
+    if [ -n "$rate" ]; then
+        verdict 8 "события /vision/hailo/events (человек в кадре)" INFO "$rate Гц"
+    else
+        verdict 8 "события /vision/hailo/events (человек в кадре)" INFO "сообщений нет — в пустой сцене это норма"
+    fi
+}
+
+check_faces() {
+    local recognition encounters
+    recognition=$(docker logs vision-face 2>&1 | grep -E 'Узнавание лица (включено|выключено)' | tail -n 1)
+    encounters=$(docker logs --since 10m vision-face 2>&1 | grep 'Встреча' | tail -n 2 | sed 's/.*Встреча/Встреча/' | tr '\n' ' ')
+    if docker logs --since 10m vision-face 2>&1 | grep -q 'process has died'; then
+        verdict 9 "лица" FAIL "в журнале vision-face «process has died»"
+    elif printf '%s' "$recognition" | grep -q 'включено'; then
+        verdict 9 "лица" INFO "узнавание включено; последние Встречи за 10 мин: ${encounters:-нет — узнаёт ли знакомого, смотреть глазами}"
+    else
+        verdict 9 "лица" WARN "узнавание лица не включено: ${recognition:-строки нет}"
+    fi
+}
+
+check_led() {
+    local metrics fps failures
+    metrics=$(docker logs --since 2m led-matrix 2>&1 | grep 'face.metrics' | tail -n 1)
+    failures=$(docker logs led-matrix 2>&1 | grep -E 'Failed to initialize LED matrix|Running in simulation mode|Matrix not initialized' \
+        | tail -n 2 | tr '\n' ' ')
+    fps=$(printf '%s\n' "$metrics" | sed -n 's/.* fps=\([0-9.]*\).*/\1/p')
+    if [ -n "$failures" ]; then
+        verdict 10 "LED-лицо" FAIL "журнал: $failures"
+    elif [ -z "$metrics" ]; then
+        verdict 10 "LED-лицо" FAIL "строки face.metrics за 2 мин нет"
+    elif in_range "${fps:-0}" 20 40; then
+        verdict 10 "LED-лицо" PASS "fps=$fps (норма ≈25); глазами — лицо на матрице, сцены сменяются"
+    else
+        verdict 10 "LED-лицо" WARN "fps=${fps:-?} (норма ≈25)"
+    fi
+}
+
+record_load() {
+    local stats temp
+    stats=$(docker stats --no-stream --format '{{.Name}}={{.CPUPerc}}' "${VISION_SERVICES[@]}" 2>/dev/null | tr '\n' ' ')
+    temp=$(vcgencmd measure_temp 2>/dev/null || echo 'temp=?')
+    verdict — "нагрузка (записать)" INFO "${stats:-docker stats не ответил} $temp (oak-d на Humble — 75–81 % ядра; температура ниже 75 °C)"
+}
+
+printf 'Vision Pi, первое испытание Lyrical (раздел 4.2), %s, окно hz %s с\n' "$(date -u '+%Y-%m-%d %H:%M:%SZ')" "$WINDOW"
+check_containers
+check_oak_frames
+check_oak_camera_info
+check_oak_imu
+check_depth
+check_apriltag
+check_ceiling
+check_hailo
+check_faces
+check_led
+record_load
+printf 'Итог: FAIL — %s\n' "$FAILS"
+[ "$FAILS" -eq 0 ]
