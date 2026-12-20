@@ -31,6 +31,18 @@ RUN if [ -n "$APT_PROXY" ]; then \
         fi \
     fi
 
+# rmw_zenoh — версия автора закреплена (#6302). На Lyrical пакет идёт из apt, и каждый образ службы делает свой
+# dist-upgrade (#6351): без pin версия в образе — та, что была в apt в час его сборки. Поведение на проводе меняется
+# патч-выпуском (с 0.10.5 сообщения с uint8[] идут вторым ключом …/_buf_cpu — шлюз площадки их не пропускал, #6409),
+# и пересобранная позже служба молча перестала бы слышать соседей. Pin на версию автора, а не на сборку синхронизации:
+# та же версия, пересобранная новой синхронизацией ROS, проходит (её ABI согласован с остальным ROS), новая — нет.
+# Обновление — осознанно: RMW_ZENOH_VERSION + эталон штатных конфигов (rmw_zenoh/default-configs.sha256) + пересборка
+# всех баз и служб разом. Pin лежит до установки — действует и на dist-upgrade образов служб на этой базе.
+# Страж — tests/unit/docker/test_base_rmw_zenoh_pin.py.
+ARG RMW_ZENOH_VERSION=0.10.9
+RUN printf 'Package: ros-lyrical-rmw-zenoh-cpp ros-lyrical-zenoh-cpp-vendor\nPin: version %s-*\nPin-Priority: 1001\n' \
+        "$RMW_ZENOH_VERSION" > /etc/apt/preferences.d/rmw-zenoh
+
 # Установка Zenoh middleware и минимальных зависимостей
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
     apt-get install -y \
@@ -45,6 +57,21 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         python3-venv \
         # Очистка кэша для уменьшения размера образа
         && rm -rf /var/lib/apt/lists/*
+
+# Сборка базы сверяет, что встала закреплённая версия (в apt её уже нет — пришла новая: сборка стоит, а не тихо едет
+# дальше) и что штатные конфиги пакета те же, с которыми сверены наши docker/common/config/zenoh_*_config.json5
+# (предложение Шкипера, доска KEK 19.12). Сменили их авторы — сверить наши конфиги с новыми и обновить эталон.
+COPY rmw_zenoh/default-configs.sha256 /tmp/rmw_zenoh-default-configs.sha256
+RUN for package in ros-lyrical-rmw-zenoh-cpp ros-lyrical-zenoh-cpp-vendor; do \
+        installed="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
+        case "$installed" in \
+            "$RMW_ZENOH_VERSION"-*) ;; \
+            *) echo "rmw_zenoh: $package $installed, закреплена $RMW_ZENOH_VERSION — обнови RMW_ZENOH_VERSION," \
+                    "эталон штатных конфигов и пересобери все базы и службы разом" >&2; exit 1 ;; \
+        esac; \
+    done && \
+    sed 's|  |  /opt/ros/lyrical/share/rmw_zenoh_cpp/config/|' /tmp/rmw_zenoh-default-configs.sha256 | sha256sum -c - && \
+    rm /tmp/rmw_zenoh-default-configs.sha256
 
 # Удаляем APT прокси конфигурацию после установки пакетов
 RUN rm -f /etc/apt/apt.conf.d/02proxy
