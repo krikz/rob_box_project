@@ -12,7 +12,9 @@
 * ``icp_odometry`` своё звено не шлёт (``publish_tf_odom:=false`` в команде сервиса): издатель звена один,
   выборки в буфере TF не смешиваются;
 * поправка считается как в ``OdometryROS``: ``поза base в icp_odom`` (сообщение ``/odom``) × обратная
-  ``odom → base_footprint`` (TF колёс) на штамп того же сообщения;
+  ``odom → base_footprint`` (поза колёс) на штамп того же сообщения. Позу колёс узел берёт из
+  ``/diff_drive_controller/odom`` — та же поза, что звено в ``/tf``, но без разбора всего дерева (≈120 сообщений
+  в секунду на роботе); между выборками — как ``tf2``: перенос линейно, поворот по дуге, без экстраполяции;
 * последняя поправка уходит ``--rate`` раз в секунду со штампом ``now + --ahead`` по часам узла (в симе — время
   ``/clock``). Возраст значения — отставание одометрии + δ, как «последняя известная» у Humble, и Nav2 не ждёт;
 * мёртвую одометрию узел не маскирует: ``/odom`` старше ``--stale`` или пустая поза (одометрия потерялась,
@@ -24,7 +26,8 @@
 
 Использование::
 
-    odom_tf_ahead.py run [--odom-topic /odom] [--guess-frame odom] [--ahead 0.1] [--rate 20] [--stale 1.0] \
+    odom_tf_ahead.py run [--odom-topic /odom] [--guess-frame odom] [--wheel-odom-topic /diff_drive_controller/odom] \
+                         [--ahead 0.1] [--rate 20] [--stale 1.0] \
                          [--ros-args ...]
     odom_tf_ahead.py selftest     # код 0, если узел может стартовать (rclpy, tf2_ros, nav_msgs есть)
     odom_tf_ahead.py probe [--seconds 10]   # проба на плате (только чтение): частота и штамп звена, отставание /odom
@@ -37,6 +40,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import math
 import signal
 import sys
@@ -49,6 +53,8 @@ PROCESS_NAME = "odom_tf_ahead"
 
 DEFAULT_ODOM_TOPIC = "/odom"
 DEFAULT_GUESS_FRAME = "odom"
+#: Колёсная одометрия diff_drive: та же поза, что звено ``odom → base_footprint`` в ``/tf`` (как у ``pose_keeper``).
+DEFAULT_WHEEL_ODOM_TOPIC = "/diff_drive_controller/odom"
 DEFAULT_AHEAD_S = 0.10
 DEFAULT_RATE_HZ = 20.0
 DEFAULT_STALE_S = 1.0
@@ -138,6 +144,89 @@ class Odometry:
     parent: str  # кадр одометрии, у нас icp_odom
     base: str  # кадр корпуса, у нас base_footprint
     pose: Transform
+
+
+def slerp(a: Transform, b: Transform, share: float) -> Transform:
+    """Поза между ``a`` и ``b``: перенос — линейно, поворот — по дуге (как ``tf2`` между двумя выборками)."""
+    dot = a.qx * b.qx + a.qy * b.qy + a.qz * b.qz + a.qw * b.qw
+    bx, by, bz, bw = (b.qx, b.qy, b.qz, b.qw) if dot >= 0.0 else (-b.qx, -b.qy, -b.qz, -b.qw)
+    dot = abs(dot)
+    if dot > 0.9995:
+        weight_a, weight_b = 1.0 - share, share
+    else:
+        angle = math.acos(min(1.0, dot))
+        weight_a = math.sin((1.0 - share) * angle) / math.sin(angle)
+        weight_b = math.sin(share * angle) / math.sin(angle)
+    return normalized(Transform(
+        a.x + (b.x - a.x) * share,
+        a.y + (b.y - a.y) * share,
+        a.z + (b.z - a.z) * share,
+        weight_a * a.qx + weight_b * bx,
+        weight_a * a.qy + weight_b * by,
+        weight_a * a.qz + weight_b * bz,
+        weight_a * a.qw + weight_b * bw,
+    ))
+
+
+class WheelTrack:
+    """Позы колёс ``guess → base`` по штампам — то, что узлу нужно от колёсной одометрии, без буфера ``tf2``.
+
+    Узлу нужна одна пара — ``odom → base_footprint``. Раньше он держал ``TransformListener`` на весь ``/tf``: на роботе
+    это ≈120 сообщений в секунду от шести издателей, и узел ел 19 % ядра Main Pi (4.1 второго захода, 20.12.2026).
+    На стенде ПК с той же нагрузкой дорого оказалось само число сообщений через исполнитель rclpy, а не буфер ``tf2``:
+    ``/tf`` со своим фильтром вместо ``tf2`` — те же 23–29 %, тема ``/diff_drive_controller/odom`` (50 Гц) — 17 %.
+    Поэтому выборки идут из темы колёсной одометрии; ``/tf`` с фильтром остаётся запасным путём.
+    Поиск — как у ``tf2`` для одного звена: между двумя ближайшими выборками (перенос линейно, поворот по дуге), без
+    экстраполяции: штамп вне диапазона — ``None``, как ``ExtrapolationException``.
+    """
+
+    def __init__(self, guess_frame: str, cache_s: float = 10.0) -> None:
+        self.guess_frame = guess_frame.lstrip("/")
+        self.cache_ns = int(cache_s * NANO)
+        self.stamps: dict = {}  # кадр корпуса → [штампы]
+        self.poses: dict = {}  # кадр корпуса → [Transform]
+
+    def add(self, parent: str, child: str, stamp_ns: int, pose: Transform) -> None:
+        if parent.lstrip("/") != self.guess_frame:
+            return
+        child = child.lstrip("/")
+        stamps = self.stamps.setdefault(child, [])
+        poses = self.poses.setdefault(child, [])
+        if stamps and stamp_ns <= stamps[-1]:
+            if stamp_ns == stamps[-1]:
+                poses[-1] = pose  # то же звено ещё раз — последнее слово за последним
+                return
+            index = bisect.bisect_left(stamps, stamp_ns)
+            if index < len(stamps) and stamps[index] == stamp_ns:
+                poses[index] = pose
+                return
+            stamps.insert(index, stamp_ns)
+            poses.insert(index, pose)
+        else:
+            stamps.append(stamp_ns)
+            poses.append(pose)
+        old = bisect.bisect_left(stamps, stamps[-1] - self.cache_ns)
+        if old:
+            del stamps[:old]
+            del poses[:old]
+
+    def clear(self) -> None:
+        self.stamps.clear()
+        self.poses.clear()
+
+    def lookup(self, target: str, source: str, stamp_ns: int) -> Optional[Transform]:
+        if target.lstrip("/") != self.guess_frame:
+            return None
+        stamps = self.stamps.get(source.lstrip("/"))
+        if not stamps or stamp_ns < stamps[0] or stamp_ns > stamps[-1]:
+            return None
+        poses = self.poses[source.lstrip("/")]
+        index = bisect.bisect_left(stamps, stamp_ns)
+        if stamps[index] == stamp_ns:
+            return poses[index]
+        before, after = index - 1, index
+        share = (stamp_ns - stamps[before]) / (stamps[after] - stamps[before])
+        return slerp(poses[before], poses[after], share)
 
 
 #: Поиск позы колёс ``guess → base`` на штамп; ``None`` — TF на этот штамп ещё нет.
@@ -244,12 +333,13 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     import rclpy
     from geometry_msgs.msg import TransformStamped
     from nav_msgs.msg import Odometry as OdometryMessage
-    from rclpy.duration import Duration
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
+    from rclpy.qos import QoSProfile
     from rclpy.signals import SignalHandlerOptions
     from rclpy.time import Time
-    from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
+    from tf2_msgs.msg import TFMessage
+    from tf2_ros import TransformBroadcaster
 
     # Сигналы ловим сами, как pose_keeper: с rmw_zenoh обработчик rclpy закрывает сессию, а spin из ожидания не
     # выходит (робот, 09.12.2026). Ожидание идёт шагами одного такта, флаг остановки проверяется между ними.
@@ -258,19 +348,32 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda signum, _frame: stopping.append(signum))
     node = Node(PROCESS_NAME)
-    buffer = Buffer(cache_time=Duration(seconds=max(10.0, 4 * arguments.stale)))
-    TransformListener(buffer, node, spin_thread=False)
+    track = WheelTrack(arguments.guess_frame, cache_s=max(10.0, 4 * arguments.stale))
     broadcaster = TransformBroadcaster(node)
 
-    def lookup(target: str, source: str, stamp_ns: int) -> Optional[Transform]:
-        try:
-            found = buffer.lookup_transform(target, source, Time(nanoseconds=stamp_ns))
-        except TransformException:
-            return None
-        t, r = found.transform.translation, found.transform.rotation
-        return Transform(t.x, t.y, t.z, r.x, r.y, r.z, r.w)
+    # Позу колёс узел берёт из колёсной одометрии, а не из всего /tf: по /tf на роботе ≈120 сообщений в секунду от
+    # шести издателей, и каждое проходит через исполнитель rclpy (см. WheelTrack). Пустой --wheel-odom-topic —
+    # запасной путь: те же звенья из /tf со своим фильтром.
+    if arguments.wheel_odom_topic:
 
-    relay = Relay(arguments.guess_frame, lookup, arguments.ahead, arguments.stale)
+        def on_wheel_odometry(message: OdometryMessage) -> None:
+            stamp, p, q = message.header.stamp, message.pose.pose.position, message.pose.pose.orientation
+            track.add(message.header.frame_id, message.child_frame_id, stamp.sec * NANO + stamp.nanosec,
+                      Transform(p.x, p.y, p.z, q.x, q.y, q.z, q.w))
+
+        node.create_subscription(OdometryMessage, arguments.wheel_odom_topic, on_wheel_odometry, QoSProfile(depth=50))
+    else:
+
+        def on_tf(message: TFMessage) -> None:
+            for item in message.transforms:
+                if item.header.frame_id.lstrip("/") != track.guess_frame:
+                    continue
+                stamp, t, r = item.header.stamp, item.transform.translation, item.transform.rotation
+                track.add(item.header.frame_id, item.child_frame_id, stamp.sec * NANO + stamp.nanosec,
+                          Transform(t.x, t.y, t.z, r.x, r.y, r.z, r.w))
+
+        node.create_subscription(TFMessage, "/tf", on_tf, QoSProfile(depth=100))
+    relay = Relay(arguments.guess_frame, track.lookup, arguments.ahead, arguments.stale)
 
     def on_odometry(message: OdometryMessage) -> None:
         p, q = message.pose.pose.position, message.pose.pose.orientation
@@ -284,7 +387,7 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
 
     node.create_subscription(OdometryMessage, arguments.odom_topic, on_odometry, 10)
     say(
-        f"поправка из {arguments.odom_topic} → звено в {arguments.guess_frame}: "
+        f"поправка из {arguments.odom_topic} и {arguments.wheel_odom_topic or '/tf'} → звено в {arguments.guess_frame}: "
         f"{arguments.rate:g} Гц, штамп «сейчас + {arguments.ahead:g} с», "
         f"молчу после {arguments.stale:g} с без одометрии"
     )
@@ -304,7 +407,7 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
                 next_tick = time.monotonic() + period_s  # отстали (пауза процесса) — не догоняем пачкой
             now_ns = node.get_clock().now().nanoseconds
             if relay.last_now_ns is not None and now_ns < relay.last_now_ns - int(CLOCK_JUMP_BACK_S * NANO):
-                buffer.clear()
+                track.clear()
             sent = relay.tick(now_ns)
             if sent is None:
                 continue
@@ -445,6 +548,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run = commands.add_parser("run", help="узел: слать поправку лидарной одометрии")
     run.add_argument("--odom-topic", default=DEFAULT_ODOM_TOPIC, help="лидарная одометрия (nav_msgs/Odometry)")
     run.add_argument("--guess-frame", default=DEFAULT_GUESS_FRAME, help="кадр колёсной одометрии (guess_frame_id)")
+    run.add_argument("--wheel-odom-topic", default=DEFAULT_WHEEL_ODOM_TOPIC,
+                     help="колёсная одометрия (nav_msgs/Odometry, guess → корпус); пусто — те же звенья из /tf")
     run.add_argument("--ahead", type=float, default=DEFAULT_AHEAD_S, help="штамп вперёд от часов узла, с")
     run.add_argument("--rate", type=float, default=DEFAULT_RATE_HZ, help="сколько раз в секунду слать, Гц")
     run.add_argument("--stale", type=float, default=DEFAULT_STALE_S, help="молчать, если одометрии нет дольше, с")

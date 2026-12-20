@@ -279,3 +279,62 @@ def test_probe_summary_fails_without_the_link_or_the_odometry() -> None:
     assert tf_ahead.summarize_probe([], [(1, 1)], 5.0)["ok"] is False
     link = [(seconds(100.0 + i * 0.05), seconds(100.1 + i * 0.05), Transform()) for i in range(100)]
     assert tf_ahead.summarize_probe(link, [], 5.0)["ok"] is False
+
+
+# ─── Поза колёс без tf2 (4.1 второго захода: узел ел 19 % ядра, разбирая весь /tf) ──────────────────────────────
+
+def yaw_deg(t: "Transform") -> float:
+    return math.degrees(2.0 * math.atan2(t.qz, t.qw))
+
+
+def test_wheel_track_interpolates_between_two_samples_like_tf2() -> None:
+    track = tf_ahead.WheelTrack("odom")
+    track.add("odom", "base_footprint", seconds(10.0), planar(0.0, 0.0, 0.0))
+    track.add("odom", "base_footprint", seconds(10.1), planar(1.0, 0.2, 90.0))
+    middle = track.lookup("odom", "base_footprint", seconds(10.05))
+    assert middle.x == pytest.approx(0.5) and middle.y == pytest.approx(0.1)
+    assert yaw_deg(middle) == pytest.approx(45.0, abs=1e-6)
+    assert track.lookup("odom", "base_footprint", seconds(10.1)) == planar(1.0, 0.2, 90.0)
+
+
+def test_wheel_track_does_not_extrapolate_and_ignores_other_frames() -> None:
+    track = tf_ahead.WheelTrack("odom")
+    track.add("odom", "base_footprint", seconds(10.0), planar(0.0, 0.0, 0.0))
+    track.add("icp_odom", "odom", seconds(10.0), planar(5.0, 0.0, 0.0))  # своё же звено поправки — не колёса
+    track.add("/odom", "/base_footprint", seconds(10.1), planar(1.0, 0.0, 0.0))  # ведущий «/», как терпит tf2
+    assert track.lookup("odom", "base_footprint", seconds(9.99)) is None
+    assert track.lookup("odom", "base_footprint", seconds(10.11)) is None
+    assert track.lookup("icp_odom", "odom", seconds(10.0)) is None
+    assert track.lookup("odom", "base_link", seconds(10.05)) is None
+
+
+def test_wheel_track_keeps_the_cache_window_and_takes_late_samples_in_order() -> None:
+    track = tf_ahead.WheelTrack("odom", cache_s=1.0)
+    for step in range(30):
+        track.add("odom", "base_footprint", seconds(10.0 + 0.1 * step), planar(0.1 * step, 0.0, 0.0))
+    assert track.lookup("odom", "base_footprint", seconds(11.0)) is None  # старше секунды от последней — выброшено
+    track.add("odom", "base_footprint", seconds(12.75), planar(9.0, 0.0, 0.0))  # опоздавшая выборка встаёт по штампу
+    assert track.lookup("odom", "base_footprint", seconds(12.75)).x == pytest.approx(9.0)
+    assert track.lookup("odom", "base_footprint", seconds(12.725)).x == pytest.approx(5.85)  # 2,7 … 9,0
+
+
+def test_wheel_track_feeds_the_relay_like_the_tf_lookup_did() -> None:
+    track = tf_ahead.WheelTrack("odom")
+    wheel = planar(0.4, -0.1, 10.0)
+    track.add("odom", "base_footprint", seconds(99.9), wheel)
+    track.add("odom", "base_footprint", seconds(100.1), wheel)
+    relay = tf_ahead.Relay("odom", track.lookup, log=lambda _text: None)
+    relay.on_odometry(seconds(100.0), "icp_odom", "base_footprint", LIDAR, 0.01)
+    frames, stamp_ns, value = relay.tick(seconds(100.2))
+    assert frames == ("icp_odom", "odom") and stamp_ns == seconds(100.3)
+    expected = tf_ahead.correction(LIDAR, wheel)
+    assert value.x == pytest.approx(expected.x) and yaw_deg(value) == pytest.approx(yaw_deg(expected))
+
+
+def test_node_takes_the_wheel_pose_from_the_wheel_odometry_topic_by_default() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert tf_ahead.DEFAULT_WHEEL_ODOM_TOPIC == "/diff_drive_controller/odom"
+    assert "TransformListener(" not in source and "Buffer(" not in source
+    start = (ROOT / "docker" / "main" / "scripts" / "rtabmap" / "start_rtabmap.sh").read_text(encoding="utf-8")
+    assert 'TF_AHEAD_ARGS+=(--wheel-odom-topic "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}")' in start
+    assert 'off) TF_AHEAD_ARGS+=(--wheel-odom-topic "")' in start
