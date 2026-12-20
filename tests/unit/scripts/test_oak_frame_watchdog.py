@@ -235,3 +235,17 @@ def test_run_ends_quietly_when_the_signal_stopped_ros() -> None:
     run_source = source[source.index("def run()"):source.index("def main(")]
     assert "except (KeyboardInterrupt, ExternalShutdownException):" in run_source
     assert "close_ros(rclpy, node)" in run_source and "rclpy.shutdown()" not in run_source
+
+
+def test_vision_nodes_wait_out_the_camera_start_grace() -> None:
+    """#4532: узлы зрения ждут первый кадр дольше льготы старта сторожа OAK-D.
+
+    С 10 с без кадра контейнер vision-hailo/vision-face выходил и поднимался снова каждые ~15 с (робот 20.12.2026
+    10:50–11:57Z — 254 перезапуска vision-hailo за час, каждый — новый узел zenoh, #5242). Ожидание дольше льготы
+    сторожа: медленный старт камеры узел пережидает без рестарта.
+    """
+    config = yaml.safe_load(
+        (REPO_ROOT / "docker" / "vision" / "config" / "hailo_models.yaml").read_text(encoding="utf-8")
+    )
+    for node in ("vision_hailo_node", "vision_face_node"):
+        assert config[node]["first_frame_timeout_sec"] > GRACE, node

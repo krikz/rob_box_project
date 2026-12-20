@@ -128,3 +128,23 @@ def test_spinning_nodes_treat_an_external_shutdown_as_a_stop(name):
         for handler in node.handlers if handler.type is not None
     }
     assert any("ExternalShutdownException" in names for names in caught), caught
+
+
+@pytest.mark.parametrize(
+    ("name", "node_class"),
+    [("vision_hailo_node.py", "VisionHailoNode"), ("vision_face_node.py", "VisionFaceNode")],
+)
+def test_vision_nodes_wait_for_the_first_frame_inside_the_stop_guard(name, node_class):
+    """Конструктор узла зрения ждёт первый кадр (``first_frame_timeout_sec``, до 120 с, #4532): сигнал в это время -
+    ``ExternalShutdownException`` из ``spin_once``. Узел создаётся внутри ``try``, что его ловит, - иначе трасса."""
+    main = _main(PKG / name)
+    guarded = [
+        node for node in ast.walk(main) if isinstance(node, ast.Try)
+        and any(h.type is not None and "ExternalShutdownException" in ast.unparse(h.type) for h in node.handlers)
+    ]
+    built_inside = {
+        c.func.id
+        for guard in guarded for statement in guard.body for c in ast.walk(statement)
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+    }
+    assert node_class in built_inside
