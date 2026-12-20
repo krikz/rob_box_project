@@ -28,6 +28,7 @@ SANDBOX = os.environ.get("STUDIO_HIL_HOST", "ros2@192.168.2.132")
 HIL_OUT = os.environ.get("STUDIO_HIL_OUT", "/home/ros2/rob_box_hilvideo/out")
 KEY = Path(os.environ.get("STUDIO_RO_KEY", str(Path.home() / ".ssh" / "studio_ro")))
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
+GATE_COMMAND_LIMIT = 2000  # знаков: гейт отказывает команде длиннее 2048 («команда длиннее 2048»)
 MAP_SAMPLES = 12  # снимков карты на прогон: подложка меняется по ходу ролика, а качать все 400 — долго
 TOP_RUN = "depot"  # корень out/ — прогон с кадрами камер (вид сверху, compose.py)
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -75,6 +76,19 @@ def cache_stale(local: Path, max_age_s: int = CACHE_MAX_AGE_S) -> bool:
     return age > max_age_s
 
 
+def _chunks(paths: list, limit: int) -> list:
+    """Пути пачками, чтобы строка «путь путь …» не длиннее limit знаков (длинный путь — пачка сам по себе)."""
+    chunks, current = [], []
+    for path in paths:
+        if current and len(" ".join(current + [path])) > limit:
+            chunks.append(current)
+            current = []
+        current.append(path)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 class Gate:
     """ssh/scp к хосту ключом студии. runner подменяется в тестах (сети и ssh там нет)."""
 
@@ -98,6 +112,39 @@ class Gate:
         if not ok:
             return [], f"ls {path}: {err}"
         return [line.strip() for line in out.splitlines() if line.strip()], ""
+
+    def ls_many(self, paths: list) -> tuple:
+        """Несколько каталогов одним ssh: ({каталог: имена}, причина при неудаче).
+
+        Гейт пропускает ``ls`` с несколькими путями; ``ls -1 a b`` печатает каждый каталог под заголовком «a:».
+        Команда длиннее 2048 знаков гейту не годится — пути идут пачками. Нет хоть одного пути — гейт отказывает
+        всей команде: тогда причина, и вызывающий идёт по одному. Путь-файл ``ls`` печатает до каталогов без
+        заголовка — у такого пути имён нет."""
+        if not paths:
+            return {}, ""
+        if len(paths) == 1:
+            names, reason = self.ls(paths[0])
+            return ({paths[0]: names} if not reason else {}), reason
+        found = {}
+        for chunk in _chunks(paths, GATE_COMMAND_LIMIT - len("ls -1 ")):
+            ok, out, err = self._run(["ssh", "-i", str(self.key), *SSH_OPTS, self.host, "ls -1 " + " ".join(chunk)])
+            if not ok:
+                return {}, f"ls {len(chunk)} каталогов: {err}"
+            wanted, current = set(chunk), None
+            for line in out.splitlines():
+                line = line.strip()
+                if line.endswith(":") and line[:-1] in wanted:
+                    current = line[:-1]
+                    found[current] = []
+                elif current is None and line in wanted:
+                    found[line] = []  # путь — файл, а не каталог
+                elif line and current is not None:
+                    found[current].append(line)
+            missing = wanted - set(found)
+            if missing:
+                # вывод не совпал с путями (гейт развернул ссылку?) — честный отказ лучше пустого каталога
+                return {}, f"ls {len(chunk)} каталогов: в выводе нет {len(missing)} путей"
+        return found, ""
 
     def fetch(self, remote: str, local: Path) -> str:
         """Один файл через legacy scp (-O обязателен: sftp гейт не пропускает). Пустая строка — успех.
@@ -129,12 +176,8 @@ def runs_catalog(gate: Gate) -> tuple:
     found = []
     if "frames" in names and "route.log" in names:
         found.append({"id": TOP_RUN, "label": "склад Depot: вид сверху и камера", "kind": "frames", "topic": ""})
-    for name in sorted(names):
-        if not NAME_RE.match(name) or "." in name or name in ("frames", "maprec"):
-            continue
-        inner, _why = gate.ls(f"{HIL_OUT}/{name}/maprec")
-        if "poses.csv" not in inner:
-            continue
+    candidates = [name for name in sorted(names) if NAME_RE.match(name) and "." not in name and name not in ("frames", "maprec")]
+    for name in _with_poses(gate, candidates):
         known = KNOWN_RUNS.get(name, {})
         found.append(
             {
@@ -146,6 +189,25 @@ def runs_catalog(gate: Gate) -> tuple:
             }
         )
     return found, ""
+
+
+def _with_poses(gate, candidates: list) -> list:
+    """Каталоги прогонов, где есть maprec/poses.csv. Гейт со списком — три ssh на весь каталог, а не по одному
+    на каталог: на песочнице их полсотни, а сессия студии читает каталог каждую ночь, пока идут серии прогонов."""
+    if hasattr(gate, "ls_many"):
+        tops, reason = gate.ls_many([f"{HIL_OUT}/{name}" for name in candidates])
+        if not reason:
+            mapped = [name for name in candidates if "maprec" in tops.get(f"{HIL_OUT}/{name}", [])]
+            inner, reason = gate.ls_many([f"{HIL_OUT}/{name}/maprec" for name in mapped])
+            if not reason:
+                return [name for name in mapped if "poses.csv" in inner.get(f"{HIL_OUT}/{name}/maprec", [])]
+        # каталог исчез между вызовами или гейт отказал списку — по одному, как раньше
+    chosen = []
+    for name in candidates:
+        inner, _why = gate.ls(f"{HIL_OUT}/{name}/maprec")
+        if "poses.csv" in inner:
+            chosen.append(name)
+    return chosen
 
 
 def published_runs(state: dict) -> set:
