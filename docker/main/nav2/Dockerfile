@@ -80,20 +80,33 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 #   older than costmap_freshness_tolerance; past the skip limit it fails closed
 #   (#5003). behavior_server keeps the copy's stamp itself: a member in
 #   CostmapSubscriber would change a layout stock Nav2 binaries share.
+# NAV2_PATCH_SET chooses what is rebuilt (docs/research/2026-12-20-nav2-1.5.4-patch-bugs.md):
+# - light (default): nav2_controller and nav2_navfn_planner with the first four
+#   patches — their bugs are in the 1.5.4 code. Leaf packages: no other Nav2
+#   library links against them, so nav2_costmap_2d and nav2_behaviors stay apt;
+# - full: also nav2_costmap_2d and nav2_behaviors with the last two patches. The
+#   tree waits 1 s between a costmap clear and BackUp (CostmapRefills), so they are
+#   needed only if local costmap_raw publication stalls on Main Pi (first trial).
 # Not applied here: controller_goal_tf_fail (Nav2 1.5 throws ControllerTFError on
 # a failed goal transform), controller_goal_tf_epoch (decided after the
 # Humble/Lyrical comparison in the isolated sim, #6302), bond_heartbeat_period
 # (bond_heartbeat_period is a parameter in Nav2 1.5, #6353).
+ARG NAV2_PATCH_SET=light
 ARG NAV2_SRC_URL="https://github.com/ros-navigation/navigation2/archive/c98a7dbad3e9b5f196cdc8b6384b3355d311150d.tar.gz"
 COPY controller_progress_abort.patch controller_stuck_against.patch navfn_refuse_unknown_tail.patch \
     navfn_gradient_origin.patch costmap_publish_on_clear.patch behavior_costmap_freshness.patch /tmp/nav2-patches/
-RUN for package in nav2-controller nav2-navfn-planner nav2-costmap-2d nav2-behaviors; do \
+RUN for package in nav2-controller nav2-navfn-planner \
+        $(if [ "${NAV2_PATCH_SET}" = full ]; then echo nav2-costmap-2d nav2-behaviors; fi); do \
         version=$(dpkg-query -W -f='${Version}' "ros-${ROS_DISTRO}-${package}") || exit 1; \
         case "$version" in \
             1.5.4-*) ;; \
             *) echo "FAIL: ros-${ROS_DISTRO}-${package} ${version}, patched sources are Nav2 1.5.4 (c98a7dba): raise the tag in NAV2_SRC_URL and re-check the patches (#6302)" >&2; exit 1 ;; \
         esac; \
     done \
+    && case "${NAV2_PATCH_SET}" in \
+        light|full) ;; \
+        *) echo "FAIL: NAV2_PATCH_SET=${NAV2_PATCH_SET}, expected light or full (#6302)" >&2; exit 1 ;; \
+    esac \
     && apt-get update && apt-get install -y \
     build-essential \
     curl \
@@ -104,36 +117,42 @@ RUN for package in nav2-controller nav2-navfn-planner nav2-costmap-2d nav2-behav
     && tar -xzf /tmp/nav2-fix/navigation2.tar.gz -C /tmp/nav2-fix/src \
     && mv /tmp/nav2-fix/src/navigation2-c98a7dbad3e9b5f196cdc8b6384b3355d311150d /tmp/nav2-fix/src/navigation2 \
     && for patch_file in controller_progress_abort controller_stuck_against navfn_refuse_unknown_tail \
-        navfn_gradient_origin costmap_publish_on_clear behavior_costmap_freshness; do \
+        navfn_gradient_origin \
+        $(if [ "${NAV2_PATCH_SET}" = full ]; then echo costmap_publish_on_clear behavior_costmap_freshness; fi); do \
          patch -d /tmp/nav2-fix/src/navigation2 -p1 --forward --batch --fuzz=0 \
              <"/tmp/nav2-patches/${patch_file}.patch" || exit 1; \
        done \
     && rm -rf /var/lib/apt/lists/*
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix && \
     colcon build --base-paths /tmp/nav2-fix/src/navigation2 \
-        --packages-select nav2_costmap_2d nav2_navfn_planner nav2_controller nav2_behaviors \
+        --packages-select nav2_navfn_planner nav2_controller \
+        \$(if [ '${NAV2_PATCH_SET}' = full ]; then echo nav2_costmap_2d nav2_behaviors; fi) \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF" \
+    && : install-rebuilt-begin \
     && cp /tmp/nav2-fix/install/nav2_controller/lib/libcontroller_server_core.so \
         /opt/ros/${ROS_DISTRO}/lib/libcontroller_server_core.so \
     && cp /tmp/nav2-fix/install/nav2_controller/lib/nav2_controller/controller_server \
         /opt/ros/${ROS_DISTRO}/lib/nav2_controller/controller_server \
     && cp /tmp/nav2-fix/install/nav2_navfn_planner/lib/libnav2_navfn_planner.so \
         /opt/ros/${ROS_DISTRO}/lib/libnav2_navfn_planner.so \
-    && cp /tmp/nav2-fix/install/nav2_costmap_2d/lib/libnav2_costmap_2d_core.so \
-        /tmp/nav2-fix/install/nav2_costmap_2d/lib/libnav2_costmap_2d_client.so \
-        /opt/ros/${ROS_DISTRO}/lib/ \
-    && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libbehavior_server_core.so \
-        /opt/ros/${ROS_DISTRO}/lib/libbehavior_server_core.so \
-    && cp /tmp/nav2-fix/install/nav2_behaviors/lib/nav2_behaviors/behavior_server \
-        /opt/ros/${ROS_DISTRO}/lib/nav2_behaviors/behavior_server \
-    && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_spin_behavior.so \
-        /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_wait_behavior.so \
-        /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_assisted_teleop_behavior.so \
-        /opt/ros/${ROS_DISTRO}/lib/ \
-    && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_drive_on_heading_behavior.so \
-        /opt/ros/${ROS_DISTRO}/lib/libnav2_drive_on_heading_behavior.so \
-    && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_back_up_behavior.so \
-        /opt/ros/${ROS_DISTRO}/lib/libnav2_back_up_behavior.so \
+    && if [ "${NAV2_PATCH_SET}" = full ]; then \
+        cp /tmp/nav2-fix/install/nav2_costmap_2d/lib/libnav2_costmap_2d_core.so \
+            /tmp/nav2-fix/install/nav2_costmap_2d/lib/libnav2_costmap_2d_client.so \
+            /opt/ros/${ROS_DISTRO}/lib/ \
+        && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libbehavior_server_core.so \
+            /opt/ros/${ROS_DISTRO}/lib/libbehavior_server_core.so \
+        && cp /tmp/nav2-fix/install/nav2_behaviors/lib/nav2_behaviors/behavior_server \
+            /opt/ros/${ROS_DISTRO}/lib/nav2_behaviors/behavior_server \
+        && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_spin_behavior.so \
+            /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_wait_behavior.so \
+            /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_assisted_teleop_behavior.so \
+            /opt/ros/${ROS_DISTRO}/lib/ \
+        && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_drive_on_heading_behavior.so \
+            /opt/ros/${ROS_DISTRO}/lib/libnav2_drive_on_heading_behavior.so \
+        && cp /tmp/nav2-fix/install/nav2_behaviors/lib/libnav2_back_up_behavior.so \
+            /opt/ros/${ROS_DISTRO}/lib/libnav2_back_up_behavior.so; \
+    fi \
+    && : install-rebuilt-end \
     && echo "#5003: the shared-library linker allows undefined symbols, so a broken image builds silently. A symbol undefined in a plugin .so is fine when behavior_server defines it; fail only when no .so in the image defines it." \
     && nm -D --defined-only /opt/ros/${ROS_DISTRO}/lib/*.so > /tmp/nav2-defined-symbols \
     && for so in libnav2_back_up_behavior.so libnav2_drive_on_heading_behavior.so libbehavior_server_core.so; do \
