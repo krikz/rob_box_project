@@ -210,7 +210,7 @@ e2e_probe() {
     # Одинарные кавычки в q('...') намеренны: этот скрипт раскрывается удалённым
     # bash -c на Sound Pi, локального раскрытия $( ) и $out здесь быть не должно.
     # shellcheck disable=SC2016
-    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
+    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash; "'source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
 }
 
 # e2e_guard: on/off пересоздают ${SOUND_SWITCH[@]} (docker compose up -d), а рекреация
@@ -626,7 +626,7 @@ vision_ceiling_up() {
         sleep 5
     done
     log "жду первую выдачу детектора меток потолка ($VISION_CEILING_DETECTIONS), до $HIL_VISION_FRAME_S с"
-    if ! out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t $(q "$HIL_VISION_FRAME_S") bash -c $(q "source /opt/ros/humble/setup.bash && ros2 topic echo --once $VISION_CEILING_DETECTIONS")"); then
+    if ! out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t $(q "$HIL_VISION_FRAME_S") bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash && ros2 topic echo --once $VISION_CEILING_DETECTIONS")"); then
         rsh "$HIL_VISION_HOST" "docker logs --tail 15 $(q "$VISION_CEILING") 2>&1" | sed 's/^/    /' >&2 || true
         die "Vision: за $HIL_VISION_FRAME_S с детектор меток потолка ничего не выдал — кадр потолочной камеры сима не дошёл до Vision Pi; журнал $VISION_CEILING выше"
     fi
@@ -634,7 +634,7 @@ vision_ceiling_up() {
     log "✅ потолочная камера работает на кадре сима: детектор выдал кадр, меток в нём $tags"
     # JPEG для консоли и шлема (#5887): без издателя панель потолка в шлеме пустая, но детектор меток работает —
     # предупреждение, не отказ.
-    if out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t 20 bash -c $(q "source /opt/ros/humble/setup.bash && ros2 topic info $VISION_CEILING_JPEG")") \
+    if out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t 20 bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash && ros2 topic info $VISION_CEILING_JPEG")") \
         && grep -q -E '^Publisher count: [1-9]' <<<"$out"; then
         log "✅ JPEG потолка для консоли и шлема: $VISION_CEILING_JPEG объявлена"
     else
@@ -974,10 +974,10 @@ check_camera_geometry() {
     local tilt pick robot sim
     tilt=$(q "$HIL_CAMERA_TILT_UP_DEG")
     pick="grep -A3 'name=\"camera_joint\"' | grep -o '<origin[^>]*>'"
-    robot=$(rsh "$HIL_MAIN_HOST" "docker exec -e CAMERA_TILT_UP_DEG=$tilt robot-state-publisher bash -c 'source /opt/ros/humble/setup.bash && xacro $main_xacro' | $pick") || robot=""
+    robot=$(rsh "$HIL_MAIN_HOST" "docker exec -e CAMERA_TILT_UP_DEG=$tilt robot-state-publisher bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && xacro $main_xacro' | $pick") || robot=""
     [ -n "$robot" ] \
         || die "камера: URDF робота не собран (robot-state-publisher на $HIL_MAIN_HOST, $main_xacro) — сверить камеру робота и сима нечем"
-    sim=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e CAMERA_TILT_UP_DEG=$tilt --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | $pick") || sim=""
+    sim=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e CAMERA_TILT_UP_DEG=$tilt --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | $pick") || sim=""
     [ -n "$sim" ] \
         || die "камера: URDF сима не собран (образ $HIL_SIM_IMAGE на песочнице, $sim_xacro) — сверить камеру робота и сима нечем"
     [ "$robot" = "$sim" ] \
@@ -997,7 +997,7 @@ check_ceiling_camera_support() {
     local sensors
     rsh "$HIL_SANDBOX_HOST" "grep -q 'ceiling_camera:=' $(q "$HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml")" \
         || die "потолочная камера сима: compose песочницы ($HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml) не передаёт ceiling_camera — обнови чекаут песочницы до develop или запусти с HIL_SIM_CEILING_CAMERA=false"
-    sensors=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e SIM_CEILING_CAMERA=true --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | grep -c 'ceiling_camera_sensor'") || sensors=0
+    sensors=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e SIM_CEILING_CAMERA=true --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | grep -c 'ceiling_camera_sensor'") || sensors=0
     [ "${sensors:-0}" -ge 1 ] \
         || die "потолочная камера сима: в URDF образа $HIL_SIM_IMAGE нет сенсора ceiling_camera_sensor — собери образ сима с develop (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .) или запусти с HIL_SIM_CEILING_CAMERA=false"
     log "потолочная камера сима: образ $HIL_SIM_IMAGE и чекаут песочницы её знают ($HIL_SIM_CEILING_CAMERA_HZ кадров в секунду)"

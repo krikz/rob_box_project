@@ -40,6 +40,8 @@ PYHERE="$(cygpath -m "$HERE" 2>/dev/null || echo "$HERE")"
 : "${SPEED_ROBOT_ID:=RBXU100001}"
 : "${SPEED_MAPS_ROOT:=/home/ros2/rob_box_hil/maps_speed}"
 : "${SPEED_BENCH_TIMEOUT:=1800}"
+# Дистрибутив ROS стенда (#6302; умолчание то же, что в scripts/hil/hil.conf).
+: "${HIL_ROS_DISTRO:=lyrical}"
 G=rob-box-hil-gazebo
 # Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь
 # у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
@@ -190,11 +192,11 @@ mn "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' nav2 | grep -E
 #     до пересоздания nav2. lifecycle_manager (autostart) поднимает оба узла; маска и
 #     filter_info — latched: nav2 заберёт их в любой момент после активации.
 if [ "$ZONES" = 1 ]; then
-    mn "docker exec -d nav2 bash -c 'source /opt/ros/humble/setup.bash; ros2 run nav2_map_server map_server --ros-args -p use_sim_time:=true -r __node:=speed_mask_server -r map:=speed_filter_mask -p yaml_filename:=/nav2tune/mask/speed_mask.yaml & ros2 run nav2_map_server costmap_filter_info_server --ros-args -p use_sim_time:=true -r __node:=costmap_filter_info_server -p type:=2 -p base:=0.0 -p multiplier:=0.01 -p mask_topic:=/speed_filter_mask -p filter_info_topic:=/costmap_filter_info & ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -p use_sim_time:=true -r __node:=lifecycle_manager_speed_mask -p autostart:=true -p node_names:=[speed_mask_server,costmap_filter_info_server] & wait'" >>"$RES/run.log" 2>&1 \
+    mn "docker exec -d nav2 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 run nav2_map_server map_server --ros-args -p use_sim_time:=true -r __node:=speed_mask_server -r map:=speed_filter_mask -p yaml_filename:=/nav2tune/mask/speed_mask.yaml & ros2 run nav2_map_server costmap_filter_info_server --ros-args -p use_sim_time:=true -r __node:=costmap_filter_info_server -p type:=2 -p base:=0.0 -p multiplier:=0.01 -p mask_topic:=/speed_filter_mask -p filter_info_topic:=/costmap_filter_info & ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -p use_sim_time:=true -r __node:=lifecycle_manager_speed_mask -p autostart:=true -p node_names:=[speed_mask_server,costmap_filter_info_server] & wait'" >>"$RES/run.log" 2>&1 \
         || { log "❌ публикаторы маски не запустились"; exit 4; }
     mask_ok=""
     for _ in $(seq 1 12); do
-        mask_ok=$(mn "docker exec nav2 /ros_scripts/ros_tool.sh -t 15 bash -lc 'source /opt/ros/humble/setup.bash && ros2 topic echo --once /speed_filter_mask >/dev/null 2>&1 && echo OK'" 2>/dev/null)
+        mask_ok=$(mn "docker exec nav2 /ros_scripts/ros_tool.sh -t 15 bash -lc 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && ros2 topic echo --once /speed_filter_mask >/dev/null 2>&1 && echo OK'" 2>/dev/null)
         [ "$mask_ok" = OK ] && break
         sleep 5
     done

@@ -33,6 +33,16 @@ HIL_LOCK=$(
     . "$ROOT/scripts/hil/hil.conf" || exit 2
     printf '%s' "$HIL_LOCK"
 ) || exit 2
+# Дистрибутив ROS стенда (#6302) - из тех же настроек: команды в контейнерах робота зовут его setup.bash.
+HIL_ROS_DISTRO=$(
+    if [ -n "${HIL_CONF:-}" ]; then
+        # shellcheck source=/dev/null
+        . "$HIL_CONF" >/dev/null || exit 2
+    fi
+    # shellcheck source=scripts/hil/hil.conf
+    . "$ROOT/scripts/hil/hil.conf" || exit 2
+    printf '%s' "$HIL_ROS_DISTRO"
+) || exit 2
 # Одинаковые run_id или пути карты не дают второму запуску права на чужой замок.
 HIL_RUN_TOKEN=$(python3 -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
 export HIL_RUN_TOKEN
@@ -55,7 +65,7 @@ REMOTE_OUT="$SANDBOX_REPO/out/${RUN_ID}"
 NAV_READY_TIMEOUT="${M1_NAV_READY_TIMEOUT:-180}"
 BAG_CLOSE_WAIT="${M1_BAG_CLOSE_WAIT:-40}"
 GOAL_PROBE_DIR="${M1_GOAL_PROBE_DIR:-}"
-GOAL_PROBE_TARGET=/opt/ros/humble/lib/libcontroller_server_core.so
+GOAL_PROBE_TARGET=/opt/ros/$HIL_ROS_DISTRO/lib/libcontroller_server_core.so
 GOAL_PROBE_MOUNT="/tmp/hil/goal_check_${RUN_ID}.so"
 # Цель прогона: имя точки route.py. То же имя уходит в runvideo.sh и в grep GOAL_END —
 # вердикт чужой цели не пройдёт. Полный список имён проверяет route.py на песочнице.
@@ -89,7 +99,7 @@ ROS2_CLI_TIMEOUT="${M1_ROS2_CLI_TIMEOUT:-15}"
 ros2_in_nav2() {
     local inner="$1"
     timeout "$ROS2_CLI_TIMEOUT" ssh "${SSHO[@]}" "$MAIN" \
-        "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/humble/setup.bash; $inner'" \
+        "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; $inner'" \
         </dev/null
 }
 
@@ -413,7 +423,7 @@ capture_before_goal() {
     printf 'pending\n' >"$ART/params.txt"
 
     # Старт map←base_footprint и GT. Нет кадра — none, ноль не подставляем (m1_topics).
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/humble/setup.bash; ros2 run tf2_ros tf2_echo map base_footprint'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 run tf2_ros tf2_echo map base_footprint'" \
         >"$ART/start_map_raw.txt" 2>&1 || true
     sandbox "docker exec $(printf '%q' "$G") $SIM_TOOL_T 15 /entrypoint.sh ros2 topic echo /sim/ground_truth/odom --once" \
         >"$ART/start_gt_raw.txt" 2>&1 || true
@@ -657,7 +667,7 @@ if [ "$cs_ready" != 1 ]; then
 fi
 # Граф до цели. detach: twist_mux не в подписчиках /cmd_vel_yaw. Иначе — есть.
 if [ "${YAW_MODE:-off}" = detach ]; then
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 topic info /cmd_vel_yaw --verbose --no-daemon'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 topic info /cmd_vel_yaw --verbose --no-daemon'" \
         >"$ART/cmd_vel_yaw_info.txt" 2>&1 || { log "YAW_GRAPH_UNREADABLE M1_NOT_SENT"; exit 36; }
     if grep -qx 'Node name: twist_mux' "$ART/cmd_vel_yaw_info.txt"; then
         log "YAW_MUX_STILL_SUBSCRIBED M1_NOT_SENT"
@@ -668,7 +678,7 @@ if [ "${YAW_MODE:-off}" = detach ]; then
          publisher && /^Node name: followpath_watchdog$/ {yaw=1}
          END {exit !(yaw && subscriptions)}' "$ART/cmd_vel_yaw_info.txt" \
         || { log "YAW_PUBLISHER_MISSING M1_NOT_SENT"; exit 36; }
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 node list --no-daemon'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 node list --no-daemon'" \
         >"$ART/mux_nodes.txt" 2>&1 || { log "YAW_GRAPH_UNREADABLE M1_NOT_SENT"; exit 36; }
     grep -Eq '(^|/)twist_mux$' "$ART/mux_nodes.txt" || { log "YAW_MUX_MISSING M1_NOT_SENT"; exit 36; }
     log "YAW_MUX_DETACHED publisher=followpath_watchdog"

@@ -1469,8 +1469,13 @@ check "on при ненулевой пробе (rc=$rc): отказ, side effect
 reset_state
 run_hil on FAKE_E2E_MODE='Boolean value is: False'; rc=$?
 check "on при e2e_mode=false: штатно, выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
-check "e2e-проба поднимает ROS environment внутри docker exec" \
-    'grep -q "source /opt/ros/humble/setup.bash" "$WORK/ssh.log" && grep -q "source /ws/install/setup.bash" "$WORK/ssh.log"'
+check "e2e-проба поднимает ROS environment внутри docker exec (дистрибутив стенда по умолчанию - lyrical)" \
+    'grep -q "source /opt/ros/lyrical/setup.bash" "$WORK/ssh.log" && grep -q "source /ws/install/setup.bash" "$WORK/ssh.log" && ! grep -q "/opt/ros/humble" "$WORK/ssh.log"'
+# Дистрибутив стенда задаёт HIL_ROS_DISTRO (#6302): команды в контейнерах зовут setup.bash именно его.
+reset_state
+run_hil on FAKE_E2E_MODE='Boolean value is: False' HIL_ROS_DISTRO=humble; rc=$?
+check "HIL_ROS_DISTRO=humble: команды стенда зовут /opt/ros/humble/setup.bash (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "source /opt/ros/humble/setup.bash" "$WORK/ssh.log" && ! grep -q "/opt/ros/lyrical" "$WORK/ssh.log"'
 reset_state
 run_hil on >/dev/null
 : > "$WORK/docker.log"; : > "$WORK/ssh.log"
@@ -1743,7 +1748,7 @@ L_VISION_PIN=$(line_of "vision|.*remote_pi.sh 'pin' '$WORK/vision' '$WORK/remote
 L_GAZEBO_UP=$(line_of "up -d --no-build zenoh-router gazebo" "$WORK/ssh.log")
 L_CEIL_UP=$(grep -n -F -- "$CEIL_UP" "$WORK/ssh.log" | head -n 1 | cut -d: -f1)
 L_CEIL_SOURCE=$(line_of "vision|.*remote_pi.sh 'env' 'ceiling-camera' 'HIL_CEILING_SOURCE'" "$WORK/ssh.log")
-L_CEIL_PROBE=$(line_of "vision|docker exec 'ceiling-camera' /ros_scripts/ros_tool.sh -t '60' bash -c 'source /opt/ros/humble/setup.bash && ros2 topic echo --once /ceiling_camera/apriltag/detections'" "$WORK/ssh.log")
+L_CEIL_PROBE=$(line_of "vision|docker exec 'ceiling-camera' /ros_scripts/ros_tool.sh -t '60' bash -c 'source /opt/ros/lyrical/setup.bash && ros2 topic echo --once /ceiling_camera/apriltag/detections'" "$WORK/ssh.log")
 check "on с потолочной камерой: Vision остановлен → образы закреплены → сим → ceiling-camera с оверлеем → её метка → выдача детектора" \
     '[ -n "$L_VISION_STOP" ] && [ -n "$L_VISION_PIN" ] && [ -n "$L_GAZEBO_UP" ] && [ -n "$L_CEIL_UP" ] && [ -n "$L_CEIL_SOURCE" ] && [ -n "$L_CEIL_PROBE" ] && [ "$L_VISION_STOP" -lt "$L_VISION_PIN" ] && [ "$L_VISION_PIN" -lt "$L_GAZEBO_UP" ] && [ "$L_GAZEBO_UP" -lt "$L_CEIL_UP" ] && [ "$L_CEIL_UP" -lt "$L_CEIL_SOURCE" ] && [ "$L_CEIL_SOURCE" -lt "$L_CEIL_PROBE" ]'
 check "on с потолочной камерой: песочнице — флаг и частота, оверлей доставлен таким, как в репозитории, ros_tool.sh проверен и на Vision" \
@@ -1756,7 +1761,7 @@ check "on с потолочной камерой: «потолочная кам�
     '[ -n "$L_CEIL_OK" ] && [ -n "$L_HIL_ON" ] && [ "$L_CEIL_OK" -lt "$L_HIL_ON" ]'
 L_CEIL_JPEG=$(line_of "✅ JPEG потолка для консоли и шлема: /ceiling_camera/image_raw/compressed объявлена" "$WORK/out.log")
 check "on с потолочной камерой: JPEG для шлема проверен через ros_tool.sh после выдачи детектора, «объявлена» — до «HIL включён» (#5887)" \
-    'grep -q "^vision|docker exec .ceiling-camera. /ros_scripts/ros_tool.sh -t 20 bash -c .source /opt/ros/humble/setup.bash && ros2 topic info /ceiling_camera/image_raw/compressed" "$WORK/ssh.log" && [ -n "$L_CEIL_JPEG" ] && [ "$L_CEIL_OK" -lt "$L_CEIL_JPEG" ] && [ "$L_CEIL_JPEG" -lt "$L_HIL_ON" ]'
+    'grep -q "^vision|docker exec .ceiling-camera. /ros_scripts/ros_tool.sh -t 20 bash -c .source /opt/ros/lyrical/setup.bash && ros2 topic info /ceiling_camera/image_raw/compressed" "$WORK/ssh.log" && [ -n "$L_CEIL_JPEG" ] && [ "$L_CEIL_OK" -lt "$L_CEIL_JPEG" ] && [ "$L_CEIL_JPEG" -lt "$L_HIL_ON" ]'
 run_hil status; rc=$?
 check "status в сеансе с потолочной камерой: источник кадров ceiling-camera — sim (rc=$rc)" \
     'grep -q "ceiling-camera HIL_CEILING_SOURCE=sim" "$WORK/out.log"'
