@@ -457,6 +457,34 @@ def next_slot(now: Optional[datetime] = None) -> datetime:
     return now + timedelta(days=7)
 
 
+def free_slot(queue_dir: Path, now: Optional[datetime] = None) -> datetime:
+    """Слот, в который новый пост действительно выйдет: ближайший, не занятый уже одобренными постами.
+
+    Публикатор выпускает один пост за запуск — первый по номеру одобренный с наступившим сроком, и не чаще
+    раза в 48 ч (``channel_lib.next_post``). Разбор 20.12: второй одобренный за день пост получил тот же
+    ``not_before``, что и первый, и студия пообещала обоим вторник — выйти же второй мог только в четверг.
+    Здесь тот же порядок проигрывается вперёд по слотам: кто выйдет раньше нового поста, тот и занимает слот.
+    """
+    now = now or datetime.now(timezone.utc)
+    try:
+        posts = lib.load_queue(queue_dir)
+    except (OSError, ValueError):
+        return next_slot(now)  # очередь не читается — прежнее поведение; файл поста всё равно ляжет
+    ahead = [post.not_before for post in posts if post.status == "approved"]  # по номеру — в порядке выхода
+    last = lib.last_posted_at(posts)
+    anchor = last.replace(minute=0, second=0, microsecond=0) if last is not None else None
+    slot = next_slot(now)
+    for _ in range(len(ahead) + 8):
+        if anchor is None or slot - anchor >= lib.MIN_GAP:
+            due = [index for index, not_before in enumerate(ahead) if not_before <= slot]
+            if not due:
+                return slot
+            ahead.pop(due[0])
+            anchor = slot
+        slot = next_slot(slot)
+    return slot
+
+
 def queued_slot(path: Path) -> Optional[datetime]:
     """Срок поста — из его файла очереди (not_before), а не «ближайший слот сейчас».
 
@@ -510,7 +538,7 @@ def queue_post(post: dict, queue_dir: Path, now: Optional[datetime] = None) -> O
     number = _queue_number(queue_dir, post_id)
     slug = re.sub(r"[^a-z0-9]+", "-", (post.get("title") or post_id).lower()).strip("-")[:40] or "post"
     path = queue_dir / f"{number:03d}-{slug}.md"
-    slot = next_slot(now)
+    slot = free_slot(queue_dir, now)
     # Инфографика студии живёт в docker/studio/run/media (media_path), готовое медиа — в репо (media_ref).
     media = post.get("media_ref") or post.get("media_path") or ""
     head = [
@@ -995,7 +1023,7 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
             )
     answer, offer = split_reply(run_reply_agent(text, idea))
     if not answer:
-        answer = "Не смог ответить сейчас — модель не дала ответа, который прошёл бы проверку."
+        answer = "Модель сейчас не ответила — это сбой студии, а не отказ: причина записана в журнал."
     buttons = None
     if post and offer:
         # Модель предлагает действие полем offer, кнопку строит код (#4513).
@@ -1007,8 +1035,8 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
     elif post:
         # Подсказку строит код, а не модель: как править черновик — знает студия, а не LLM.
         answer += (
-            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «ролик до/после», «убери …») пиши прямо сюда — "
-            "студия сделает её на месте."
+            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «другой трек», «убери …») пиши прямо сюда — "
+            "студия сделает её и пришлёт черновик заново."
         )
     elif offer and candidates:
         # Неясно, о каком из черновиков речь: не пустота вместо обещанной кнопки, а выбор кнопками —
@@ -1080,16 +1108,27 @@ def discussed_idea(state: dict) -> dict:
 
 
 def run_reply_agent(text: str, idea: dict) -> str:
-    """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом)."""
+    """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом).
+
+    Модель иногда молчит или отвечает не по схеме: одна повторная попытка. Причина пустого ответа — в журнал
+    сервиса (stderr): 20.12 на просьбу про звук ушла отписка «модель не дала ответа», а почему — узнать было негде.
+    """
     script = Path(__file__).with_name("studio_reply.py")
     cmd = ["python3", str(script), "--message", text, "--json"]
     if idea.get("id"):
         cmd += ["--idea-id", idea["id"]]
-    try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return (done.stdout or "").strip()
+    for attempt in (1, 2):
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"ответчик: попытка {attempt} — {type(exc).__name__}", file=sys.stderr, flush=True)
+            continue
+        answer = (done.stdout or "").strip()
+        if answer:
+            return answer
+        reason = (done.stderr or "").strip().splitlines()[-1:] or [f"код {done.returncode}, вывода нет"]
+        print(f"ответчик: попытка {attempt} без ответа — {reason[0][:300]}", file=sys.stderr, flush=True)
+    return ""
 
 
 WATCH_LOCK = Path(os.environ.get("STUDIO_WATCH_LOCK", "/tmp/studio-poll.lock"))

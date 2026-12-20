@@ -5,6 +5,14 @@
 
     python scripts/robot_dev/deploy_gate.py pre [номер PR ...]   # можно ли запускать выкатку
     python scripts/robot_dev/deploy_gate.py post [коммит]        # как легла выкатка
+    python scripts/robot_dev/deploy_gate.py pre --lyrical-build RUN_ID [--frozen FULL_SHA]
+
+Для первого испытания (#6302) `pre --lyrical-build` вместо проверок develop (2, 6) сверяет успешную
+сборку feature/lyrical, CI коммита сборки и пины всех трёх плат. Между сборкой и чекаутом допускается
+только смена пинов. Для замороженной выкатки укажите --frozen с полным SHA чекаута после пинов:
+проверяется ветка trial/lyrical-<7 знаков коммита сборки>. Проверки плат и диалога те же.
+Это не запуск и не замена допуска из runbook:
+готовность шлема и стенда, предзагрузка и точка возврата проверяются отдельно.
 
 «pre» проверяет:
   1. Названные PR влиты.
@@ -494,18 +502,143 @@ def check_images_vs_checkout(problems: list[str]) -> None:
             print(f"  РАССИНХРОН: {item}")
 
 
-def command_pre(numbers: list[int]) -> int:
+LYRICAL_BRANCH = "feature/lyrical"
+TRIAL_CHECKS = {"G: Lint Code", "G: Run Tests"}
+
+
+def trial_build_sha(run_id: int, run: dict) -> str:
+    """Принимаем весь набор одной сборки с ветки испытания, не сборку одной службы."""
+    if (
+        run["name"] != "L: Build All Services"
+        or run["headBranch"] != LYRICAL_BRANCH
+        or run["status"] != "completed"
+        or run["conclusion"] != "success"
+        or not re.fullmatch(r"[0-9a-f]{40}", run["headSha"])
+    ):
+        raise ValueError(f"{run_id} — не успешная полная сборка {LYRICAL_BRANCH}")
+    return run["headSha"]
+
+
+def trial_ci_problems(runs: list[dict]) -> list[str]:
+    """Успешный workflow_dispatch сборки не заменяет CI самого кода."""
+    unfinished, bad = ci_problems(runs)
+    passed = {
+        run["name"]
+        for run in runs
+        if run["event"] == "push"
+        and run["status"] == "completed"
+        and run["conclusion"] == "success"
+    }
+    missing = sorted(TRIAL_CHECKS - passed)
+    return (
+        [f"идёт: {name}" for name in unfinished]
+        + bad
+        + [f"нет успешной проверки push: {name}" for name in missing]
+    )
+
+
+def trial_pins(contents: str) -> dict[str, str]:
+    pins = {}
+    for row in contents.splitlines():
+        if not row.strip() or row.lstrip().startswith("#"):
+            continue
+        name, _, value = row.partition("=")
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*_TAG", name) or name in pins or not value:
+            raise ValueError(f"неверный или повторный пин: {name}")
+        pins[name] = value
+    if not pins:
+        raise ValueError("в файле нет пинов")
+    return pins
+
+
+def check_trial_checkout(
+    built: str, problems: list[str], frozen: str | None = None
+) -> None:
+    """Сверяем содержимое git, а не подписи коммитов [skip ci]."""
+    branch = LYRICAL_BRANCH if frozen is None else f"trial/lyrical-{built[:7]}"
+    git("fetch", "--quiet", "origin", branch)
+    head = git("rev-parse", f"origin/{branch}").strip()
+    if frozen is not None and frozen != head:
+        raise ValueError(f"{branch}: нужна вершина {frozen}, в git {head}")
+    git("merge-base", "--is-ancestor", built, head)
+    paths = {f"docker/{role}/.image-versions.test" for role in ROLES}
+    changed = set(git("diff", "--no-renames", "--name-only", built, head).splitlines())
+    tag = f"test-{built[:7]}"
+    print(f"  {branch}: чекаут {head[:9]}, ждём {tag}")
+    if changed - paths:
+        problems.append(
+            f"после сборки менялись не только пины: {sorted(changed - paths)}"
+        )
+    for path in sorted(paths):
+        previous = trial_pins(git("show", f"{built}:{path}"))
+        current = trial_pins(git("show", f"{head}:{path}"))
+        print(f"  {path}: пинов {len(current)}, теги {sorted(set(current.values()))}")
+        if current.keys() != previous.keys() or set(current.values()) != {tag}:
+            problems.append(
+                f"{path}: изменился состав пинов или не все пины равны {tag}"
+            )
+
+
+def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
+    repo = repository()
+    details = gh_json(
+        [
+            "run",
+            "view",
+            str(run_id),
+            "--repo",
+            repo,
+            "--json",
+            "name,headSha,headBranch,status,conclusion",
+        ]
+    )
+    built = trial_build_sha(run_id, details)
+    print(f"  полная сборка {run_id}, исходники {built[:9]}")
+    runs = gh_json(
+        [
+            "run",
+            "list",
+            "--repo",
+            repo,
+            "--branch",
+            LYRICAL_BRANCH,
+            "--commit",
+            built,
+            "--limit",
+            "60",
+            "--json",
+            "name,status,conclusion,event",
+        ]
+    )
+    problems.extend(trial_ci_problems(runs))
+    check_trial_checkout(built, problems, frozen)
+
+
+def command_pre(
+    numbers: list[int], lyrical_build: int | None = None, frozen: str | None = None
+) -> int:
     problems: list[str] = []
     print(
         f"проверки перед выкаткой, {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     )
-    steps = (
-        ("1. PR", lambda: check_pull_requests(numbers, problems)),
-        ("2. CI на вершине develop", lambda: check_develop_runs(problems)),
-        ("3-4. платы: hil.lock и контейнеры", lambda: check_boards(problems)),
-        ("5. живой диалог", lambda: check_dialog(problems)),
-        ("6. образы и чекаут", lambda: check_images_vs_checkout(problems)),
+    steps = [("1. PR", lambda: check_pull_requests(numbers, problems))]
+    if lyrical_build is not None:
+        steps.append(
+            (
+                "2. CI и пины испытания Lyrical",
+                lambda: check_trial(lyrical_build, problems, frozen),
+            )
+        )
+    else:
+        steps.append(("2. CI на вершине develop", lambda: check_develop_runs(problems)))
+    steps.extend(
+        [
+            ("3-4. платы: hil.lock и контейнеры", lambda: check_boards(problems)),
+            ("5. живой диалог", lambda: check_dialog(problems)),
+        ]
     )
+    if lyrical_build is None:
+        steps.append(("6. образы и чекаут", lambda: check_images_vs_checkout(problems)))
     for title, step in steps:
         print(title)
         try:
@@ -526,9 +659,12 @@ def command_pre(numbers: list[int]) -> int:
 
 COMMON_PROBE = r"""
 echo "@@ date $(date -u +%FT%TZ)"
-echo "@@ checkout $(git -C ~/rob_box_project rev-parse --short=9 HEAD) changed=$(git -C ~/rob_box_project status --short | wc -l)"
+checkout=$(git -C ~/rob_box_project rev-parse --short=9 HEAD)
+changed=$(git -C ~/rob_box_project status --short | wc -l)
+echo "@@ checkout $checkout changed=$changed"
 echo "@@ containers total=$(docker ps -q | wc -l)"
-docker ps -a --format '{{.Names}}\t{{.Status}}' | grep -E 'unhealthy|starting|Exited|Restarting|Dead|Created' | sed 's/^/   not-healthy: /'
+docker ps -a --format '{{.Names}}\t{{.Status}}' |
+  grep -E 'unhealthy|starting|Exited|Restarting|Dead|Created' | sed 's/^/   not-healthy: /'
 """
 PROBES = {
     "vision": COMMON_PROBE,
@@ -570,13 +706,28 @@ def main(argv: list[str] | None = None) -> int:
     pre.add_argument(
         "pull_requests", nargs="*", type=int, help="PR, которые должны быть влиты"
     )
+    pre.add_argument(
+        "--lyrical-build",
+        type=int,
+        metavar="RUN_ID",
+        help="вместо develop сверить CI и пины feature/lyrical с полной сборкой RUN_ID",
+    )
+    pre.add_argument(
+        "--frozen",
+        metavar="FULL_SHA",
+        help="проверить закреплённую ветку испытания и её точный коммит после записи пинов",
+    )
     post = sub.add_parser("post", help="как легла выкатка")
     post.add_argument(
         "commit", nargs="?", default="", help="коммит develop, который взяла выкатка"
     )
     arguments = parser.parse_args(argv)
     if arguments.command == "pre":
-        return command_pre(arguments.pull_requests)
+        if arguments.frozen is not None and arguments.lyrical_build is None:
+            parser.error("--frozen требует --lyrical-build")
+        return command_pre(
+            arguments.pull_requests, arguments.lyrical_build, arguments.frozen
+        )
     return command_post(arguments.commit)
 
 

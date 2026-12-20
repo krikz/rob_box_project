@@ -18,7 +18,9 @@
   * ``timeline`` — таймлайн PR той же темы с поэлементным появлением;
   * ``post_card`` — карточка самого поста: заголовок и главная мысль появляются по очереди. Пост не про заезды
     и Шифу не просил прогон — ролик из самого поста, а не из чужого заезда песочницы (20.12: с тех пор как
-    каталог песочницы снова читается, к посту про сон лица годились бы любые прогоны склада).
+    каталог песочницы снова читается, к посту про сон лица годились бы любые прогоны склада);
+  * ``reel`` — ролик движком feed-studio по теме поста (studio_feed_reel): клип медиатеки, заголовок и мысли
+    поста, финал, трек. Всегда MP4; не вышел — карточка поста.
 """
 
 from __future__ import annotations
@@ -34,11 +36,12 @@ from typing import Callable, Optional
 
 import channel_lib as lib
 import studio_material as material
+import studio_feed_reel as feed_reel
 import studio_media as smedia
 import studio_render as render
 
 REPO = Path(__file__).resolve().parents[2]
-TEMPLATES = ("compare", "top_view", "run_view", "animated_card", "timeline", "post_card")
+TEMPLATES = ("compare", "top_view", "run_view", "animated_card", "timeline", "post_card", "reel")
 # Семейство «сравнение двух прогонов»: раскладка и ориентация — параметры,
 # а не отдельные шаблоны. Так студия сама собирает и «бок о бок», и
 # «до сверху, после снизу», и то же самое в вертикальном кадре (Шифу, 07.11).
@@ -52,6 +55,7 @@ TEMPLATE_HELP = {
     "animated_card": "карточка «было → стало» с цифрами ошибки позы, посчитанными по прогонам",
     "timeline": "таймлайн влитых PR сессии, строки появляются по очереди",
     "post_card": "карточка самого поста: заголовок и главная мысль появляются по очереди",
+    "reel": "ролик движком feed-studio: клип медиатеки по теме, заголовок и мысли поста, финал, трек",
 }
 COMPARE_MARKERS = ("до/после", "до и после", "до-после", "бок о бок", "было/стало", "было и стало", "сравн")
 TOP_MARKERS = ("сверху", "камер", "карт")
@@ -65,10 +69,11 @@ LANDSCAPE_MARKERS = ("горизонтальн", "альбомн", "широки
 COMPARE_RE = re.compile(r"до\s+и\s+после|до[^\w]{0,3}после|после[^\w]{0,3}до|до\s+сверху|до\s+был[оа]")
 # Слова просьбы про заезды робота: только с ними ролик к посту не про прогоны берётся из песочницы.
 RUN_REQUEST_MARKERS = ("прогон", "заезд", "маршрут", "склад", "дрейф")
-# Ролики без материала песочницы — из текста поста и фактов. Первой — карточка самого поста: таймлайн правок
-# той же области — не про пост (20.12 «Анимация» к посту о карточке «кто перед роботом» собрала список пяти
-# правок мостика, от которого в картинке только что ушли кнопкой «Медиа»).
-RUNLESS_TEMPLATES = ("post_card", "timeline")
+# Ролики без материала песочницы — из текста поста и фактов. Первым — ролик движком feed-studio (тем же, что
+# собирает сюжет и дайджест: 20.12 «Анимация» давала GIF на четыре секунды, а ждали ролик «как в сюжете»),
+# потом карточка самого поста. Таймлайн правок той же области — не про пост (20.12 к посту о карточке «кто
+# перед роботом» он собрал список пяти правок мостика, от которого в картинке только что ушли кнопкой «Медиа»).
+RUNLESS_TEMPLATES = ("reel", "post_card", "timeline")
 TITLE_MAX = 90
 MP4_SIZE, MP4_FPS, MP4_SECONDS, HOLD_SECONDS = (1280, 720), 20, 30, 3
 GIF_SIZE, GIF_FPS, GIF_SECONDS = (640, 360), 10, 14
@@ -98,6 +103,8 @@ def feasible(record: dict, facts: list, catalog: list) -> list:
         out.append("timeline")
     if smedia.card_spec(record, facts) is not None:
         out.append("post_card")
+    if feed_reel.possible(record, facts) or feed_reel.restyle_possible(record):
+        out.append("reel")
     return out
 
 
@@ -194,7 +201,15 @@ def plan_by_code(record: dict, request: str, catalog: list, options: list, facts
     runless = [name for name in RUNLESS_TEMPLATES if name in options]
     if runless and not about_runs:
         # Пост не про заезды, и Шифу прогон не просил: ролик — из самого поста, а не из чужого заезда склада.
-        return {"template": runless[0], "runs": [], "title": _title(record)}
+        plan = {"template": runless[0], "runs": [], "title": _title(record)}
+        if plan["template"] == "reel":
+            plan["copy"] = feed_reel.copy_mark(record, facts or [])  # поправили текст — ролик собирается заново
+            shown = smedia.own_reel(record)
+            if shown and str(record.get("media_path") or "") == shown and not (request or "").strip():
+                # Ролик уже в черновике, а кнопку нажали снова без слов: тот же ролик в следующем оформлении.
+                # Со словами («другой трек») оформление не трогаем — меняем только то, о чём просили.
+                plan["restyle"] = feed_reel.next_theme(record)
+        return plan
     if "compare" in options and (wants_compare or stacked or portrait):
         pair = material.pair_for(topic, catalog) if topic else []
         runs = pair or _default_runs("compare", catalog)
@@ -261,6 +276,11 @@ def _default_runs(template: str, catalog: list) -> list:
     if template in ("compare", "animated_card"):
         return [item["id"] for item in catalog if item.get("kind") == "poses"][:2]
     return []
+
+
+def plan_format(plan: dict, fmt: str) -> str:
+    """Формат файла по плану: ролик движка — всегда MP4, даже по кнопке «Анимация» (GIF со звуком не бывает)."""
+    return "mp4" if (plan or {}).get("template") == "reel" else fmt
 
 
 def normalize_plan(plan: dict) -> dict:
@@ -554,6 +574,23 @@ def build_post_card(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
     return _infographic(spec, fmt, ctx, f"{ctx.record['id']}-post-card", steps=10, frame_ms=50, hold_ms=3000)
 
 
+def build_reel(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
+    """Ролик движком feed-studio; не вышел — карточка самого поста, чтобы кнопка не осталась без результата."""
+    # Трек назвали или просили другой — он (plan["track"]); иначе папка треков студии: движок чередует их сам.
+    chosen = str(plan.get("track") or "") or feed_reel.music_source(ctx.work.parent / "inbox", str(plan.get("music") or ""))
+    music = "" if plan.get("no_music") else chosen
+    theme = str(plan.get("restyle") or "")
+    if feed_reel.pr_fact(ctx.record, ctx.facts):
+        path, reason = feed_reel.build(ctx.record, ctx.facts, ctx.work, ctx.progress, music=music, run=ctx.run, theme=theme)
+    else:
+        # сюжет и дайджест: событий поста у студии нет — тот же ролик из его раскадровки
+        path, reason = feed_reel.restyle(ctx.record, ctx.work, ctx.progress, music=music, theme=theme, run=ctx.run)
+    if path is not None:
+        return path, ""
+    ctx.progress.note(f"Ролик движком feed-studio не вышел: {reason}. Собираю карточку поста")
+    return build_post_card(plan, fmt, ctx, catalog)
+
+
 def _infographic(spec: dict, fmt: str, ctx: Context, stem: str, **pace) -> tuple:
     """Анимированная инфографика: GIF, а для видео — MP4 из него. ``pace`` — темп появления (render_gif)."""
     ctx.progress.step("Рисую анимированную инфографику (infographic.py, GIF)", "upload_video")
@@ -694,6 +731,7 @@ BUILDERS = {
     "animated_card": build_card,
     "timeline": build_timeline,
     "post_card": build_post_card,
+    "reel": build_reel,
 }
 
 
@@ -742,6 +780,10 @@ def fingerprint(plan: dict, fmt: str, catalog: list) -> str:
             "fmt": str(fmt),
             "material": [[run, kinds.get(run, "")] for run in runs],
             "music": str(plan.get("music") or ""),
+            "copy": str(plan.get("copy") or ""),
+            "track": str(plan.get("track") or ""),
+            "no_music": bool(plan.get("no_music")),
+            "restyle": str(plan.get("restyle") or ""),
         },
         ensure_ascii=False,
         sort_keys=True,

@@ -205,7 +205,8 @@ _save_fields = save_fields
 
 
 def report(state_path: Path, post_id: str, action: str, progress, started: float, out, ok: bool) -> None:
-    """Итог работы в журнал и в состояние: причина неудачи — в state.posts[id].last_error (#4513).
+    """Итог работы в журнал и в состояние: причина неудачи — в state.posts[id].last_error (#4513),
+    удачная работа — в last_done.
 
     Раньше журнал писал «не вышло за 13.5 с» без причины, а причина жила только в индикаторе у Шифу.
     """
@@ -224,6 +225,12 @@ def report(state_path: Path, post_id: str, action: str, progress, started: float
         if ok:
             record.pop("last_error", None)
             record["active_at"] = time.time()
+            # Что сделано последним — словами индикатора: по этому ответчик скажет, где результат.
+            record["last_done"] = {
+                "at": st.now_iso(),
+                "action": action,
+                "result": str(getattr(progress, "result", "") or "")[:300],
+            }
             return
         record["last_error"] = {
             "at": st.now_iso(),
@@ -390,9 +397,10 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
         progress.fail(reason)
         return False
     progress.step(f"Присылаю черновик с новым медиа: {path.name}", "upload_photo")
-    updated = dict(record, media_path=str(path), media_choice=choice)
-    if not choice.startswith("infographic:"):
-        updated["media_ref"] = choice
+    # media_ref — только готовый файл из репозитория: публикатор берёт его раньше media_path. Картинка студии
+    # или ролик движка — media_ref пустой, иначе в канал ушёл бы прежний файл, а не тот, что в черновике.
+    from_repo = not choice.startswith("infographic:") and choice != smedia.OWN_REEL
+    updated = dict(record, media_path=str(path), media_choice=choice, media_ref=choice if from_repo else "")
     ok, reason = update_draft(bot, updated, chat_id, new_media=path)
     if not ok:
         progress.fail(reason)
@@ -404,7 +412,7 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
         | {"message_kind": "media"}
         | message_fields(updated),
     )
-    label = smedia.variant_label(choice) if choice.startswith("infographic:") else path.name
+    label = path.name if from_repo else smedia.variant_label(choice)
     progress.finish(f"Готово: черновик с новым медиа ({label}) — следующим сообщением")
     return True
 
@@ -467,10 +475,14 @@ def draft_job(
     if not facts:
         progress.fail(f"фактов нет в {facts_path}")
         return False
-    topic = studio_draft.pick_fact(facts)
-    progress.note(f"Читаю факты сессии: {len(facts)}, тема — {topic.get('source', '?').split(' (')[0]}")
+    progress.note(f"Читаю факты сессии: {len(facts)}")
+    progress.step("Выбираю тему: спрашиваю редактора движка feed-studio, что в ленте главное")
+    state = st.load_state(state_path)
+    topic = studio_draft.pick_topic(facts, state)
+    by = f"сюжет движка «{', '.join(topic['story_topics'])}»" if topic.get("story_topics") else "по фактам студии"
+    progress.note(f"Тема — {topic.get('source', '?').split(' (')[0]} ({by})")
     progress.step(f"Пишу текст ({studio_draft.st.DEFAULT_MODEL})")
-    post = studio_draft.build_post(facts, shifu_rules=studio_rules.active(st.load_state(state_path)))
+    post = studio_draft.build_post(facts, shifu_rules=studio_rules.active(state), fact=topic)
     if post.get("error"):
         problems = "; ".join((post.get("problems") or [])[:3])
         progress.fail(f"{post['error']}{': ' + problems if problems else ''} (попыток: {post.get('attempts', 1)})")
@@ -487,7 +499,12 @@ def draft_job(
     if existing.get("queue_file") or existing.get("status") in ("approved", "rejected"):
         progress.fail(f"черновик {post['id']} уже {existing.get('status')} — второй не шлю")
         return False
-    _attach_media(post, facts, progress)
+    # Тему мог назвать редактор движка: её события в фактах сессии может и не быть — для даты на карточке добавляем.
+    known = any(fact.get("key") == topic.get("key") for fact in facts)
+    _attach_media(post, facts if known else facts + [topic], progress)
+    manifest = studio_draft.story_manifest(post, topic)
+    if manifest:
+        post["feed_studio"] = manifest  # журнал показанного: эту тему сюжет следом не возьмёт
     cs.register_post(state_path, post)
     progress.step("Отправляю черновик", "upload_photo" if post.get("media_path") else "typing")
     sent = cs.send_post(bot, post, chat_id, out=out)

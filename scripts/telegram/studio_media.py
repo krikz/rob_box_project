@@ -151,9 +151,27 @@ INFOGRAPHIC_LABELS = {
 }
 
 
+# Ролик движка feed-studio, уже собранный для этого черновика: у сюжета и дайджеста — сам пост, у дневника —
+# ролик по кнопке «Анимация». Кнопка «Медиа» ходит по кругу и возвращается к нему: без этого после первого
+# нажатия ролик сюжета заменялся карточкой насовсем.
+OWN_REEL = "reel:own"
+
+
 def variant_label(choice: str) -> str:
     """Человеческое название варианта медиа — для строки прогресса."""
+    if choice == OWN_REEL:
+        return "ролик движка"
     return INFOGRAPHIC_LABELS.get(choice, "инфографика")
+
+
+def own_reel(post: dict) -> str:
+    """Путь к ролику движка этого черновика, если файл на месте; иначе пустая строка."""
+    motion = post.get("last_motion") or {}
+    candidates = [(post.get("feed_studio") or {}).get("media"), motion.get("path") if motion.get("template") == "reel" else ""]
+    for candidate in candidates:
+        if candidate and Path(str(candidate)).is_file() and kind_of(Path(str(candidate))):
+            return str(candidate)
+    return ""
 
 
 def is_public(text: str) -> bool:
@@ -333,7 +351,9 @@ QUOTE_RE = re.compile(r"<blockquote[^>]*>(.+?)</blockquote>", re.DOTALL)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
 SENTENCE_RE = re.compile(r"(.+?[.!?…])(?:\s|$)")
-CHECK_RE = re.compile(r"(?i)провер|испыт")  # «проверили в симуляторе», «на роботе не испытывали»
+# «Проверили в симуляторе», «на роботе не испытывали», «проверка на стенде» — про испытание. «Робот проверяет
+# точку» — про поведение робота, а не про проверку правки: такие формы сюда не входят (20.12).
+CHECK_RE = re.compile(r"(?i)\bпровер(?:или|яли|ено|ена|ен|ка|ку|ки|ке|кой)\b|\bиспыт(?:али|ывали|ан|ано|ана|ание|ания)\b")
 NOT_RE = re.compile(r"(?i)\bне\b")
 
 
@@ -374,9 +394,12 @@ def card_lines(body: str, bold_end: int, max_lines: int = CARD_LINES_MAX) -> lis
     quote = QUOTE_RE.search(body)
     outside = QUOTE_RE.sub("\n\n", body[bold_end:])
     paragraphs = [HASHTAG_RE.sub(" ", _plain(part)).strip() for part in re.split(r"\n\s*\n", outside)]
-    thoughts = [_first_sentence(part) for part in paragraphs if part]
+    sentences = [_sentences(part) for part in paragraphs if part]
+    thoughts = [_clip(found[0]) for found in sentences if found]
     if quote:
         thoughts.append(_first_sentence(_plain(quote.group(1))))
+    # запас на случай одного абзаца: его следующие предложения — лучше, чем пустая карточка
+    thoughts += [_clip(sentence) for found in sentences for sentence in found[1:]]
     checked = _checked_line(body[bold_end:])
     main = [line for line in dict.fromkeys(thoughts) if line and line != checked and is_public(line)]
     lines = [{"text": line, "source": TIMELINE_SOURCE} for line in main[:2]]
@@ -558,7 +581,7 @@ def own_media(post: dict, facts: list) -> list:
 
 
 def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
-    """Варианты медиа по порядку: своё медиа поста, карточка цифр темы, карточка поста, таймлайн — последним.
+    """Варианты медиа по порядку: ролик движка, своё медиа поста, карточка цифр темы, карточка поста, таймлайн.
 
     Медиа из фактов — только своё (``own_media``): чужая картинка к посту не подходит.
     ``media_ref`` поста, который указывает на медиа-факт ДРУГОГО PR, — след старого выбора
@@ -571,7 +594,7 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
     own = [f["source"] for f in own_media(post, facts)]
     foreign = {f.get("source") for f in facts if f.get("kind") == "media"} - set(own)
     ref = post.get("media_ref") or ""
-    found = []
+    found = [OWN_REEL] if own_reel(post) else []
     for ref in ([ref] if ref not in foreign else []) + own:
         if ref and ref not in found and resolve(ref, repo_root) is not None and kind_of(Path(ref)):
             found.append(ref)
@@ -579,7 +602,9 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
         found.append("infographic:numbers")
     if card_spec(post, facts) is not None:
         found.append("infographic:card")
-    if timeline_spec(post, facts) is not None:
+    # Таймлайн — только к посту с фактами: у сюжета и дайджеста фактов студии нет, и «таймлайн темы» собрался бы
+    # из любых свежих PR — тот самый список чужих правок, от которого ушли 20.12.
+    if post.get("fact_keys") and timeline_spec(post, facts) is not None:
         found.append("infographic:timeline")
     return found
 
@@ -588,6 +613,8 @@ def next_option(post: dict, facts: list, repo_root: Path = REPO) -> Optional[str
     """Следующий вариант после текущего (по кругу). None — вариантов, кроме текущего, нет."""
     variants = options(post, facts, repo_root)
     current = post.get("media_choice") or post.get("media_ref") or ""
+    if OWN_REEL in variants and str(post.get("media_path") or "") == own_reel(post):
+        current = OWN_REEL  # сюжет приходит без media_choice, ролик по кнопке — с именем шаблона: это он и есть
     others = [v for v in variants if v != current]
     if not others:
         return None
@@ -605,6 +632,9 @@ def materialize(choice: str, post: dict, facts: list, out_dir: Path, repo_root: 
         return render_numbers(post, facts, out_dir)
     if choice == "infographic:card":
         return render_card(post, facts, out_dir)
+    if choice == OWN_REEL:
+        reel = own_reel(post)
+        return (Path(reel), "") if reel else (None, "ролика движка уже нет на диске")
     path = resolve(choice, repo_root)
     if path is None:
         return None, f"файла {choice} нет ни в клоне, ни в worktree develop"

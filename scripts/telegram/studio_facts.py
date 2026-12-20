@@ -342,7 +342,7 @@ EVIDENCE_MAX_LINES = 8
 EVIDENCE_LINE_CHARS = 240
 EVIDENCE_SKIP_RE = re.compile(
     r"(?i)^(refs?|closes?|fixes?|resolves?|docs?|co-authored-by)\b[: ]|vitest|pytest|flake8|\btsc\b|budget|"
-    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал"
+    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал|мутаци"
 )
 EVIDENCE_PRIVATE_RE = re.compile(r"(?i)владел|шифу")  # слова владельца из личной переписки — не в канал
 EVIDENCE_CHECK_RE = re.compile(r"(?i)провер")  # где проверено и где нет — держим и сверх лимита строк
@@ -351,7 +351,7 @@ BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
 CODE_SPAN_RE = re.compile(r"`[^`]*`")
 CODE_GROUP_RE = re.compile(r"\s*\([^()]*`[^()]*\)")  # «(`streams/detections.py`)», «(0,3 ширины, `card.ts`)»
 LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-ISSUE_REF_RE = re.compile(r"\s*\(?#\d+\)?")
+ISSUE_REF_RE = re.compile(r"\s*\(#\d+\s[^\W\d_]\)|\s*\(?#\d+\)?")  # «(#5767)», «#5767», «(#3780 Б)»
 
 
 def _plain_code(match) -> str:
@@ -361,28 +361,64 @@ def _plain_code(match) -> str:
 
 
 def _pr_items(body: str) -> list:
-    """Пункты и абзацы описания: строки, перенесённые внутри пункта, склеиваем обратно."""
-    items, fenced = [], False
+    """[(заголовок раздела, пункт)]: строки, перенесённые внутри пункта, склеиваем; раздел — последний «## …»."""
+    items, fenced, heading = [], False, ""
     for raw in (body or "").splitlines():
         stripped = raw.strip()
         if stripped.startswith("```"):
             fenced = not fenced
-            items.append("")
+            items.append((heading, ""))
             continue
         if fenced or not stripped:
-            items.append("")
+            items.append((heading, ""))
+            continue
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip().lower()
+            items.append((heading, ""))
             continue
         new_item = BULLET_RE.match(stripped) or stripped.startswith(EVIDENCE_SPECIAL)
-        if new_item or not items or not items[-1] or items[-1].startswith(EVIDENCE_SPECIAL):
-            items.append(stripped)
+        if new_item or not items or not items[-1][1] or items[-1][1].startswith(EVIDENCE_SPECIAL):
+            items.append((heading, stripped))
         else:
-            items[-1] += " " + stripped
-    return [item for item in items if item]
+            items[-1] = (items[-1][0], items[-1][1] + " " + stripped)
+    return [(section, item) for section, item in items if item]
+
+
+# Слова владельца из личной переписки в канал не идут. Но выбрасывать из-за одного «по просьбе Шифу» весь абзац —
+# терять само описание: 20.12 от абзаца о том, как выглядит «Гипножаба», в задании модели не осталось ничего,
+# и про анимацию было известно одно — что на роботе её не прогоняли.
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[«\"`(]?[A-ZА-ЯЁ0-9])")
+PRONOUN_RE = re.compile(r"(?i)\b(он|его|ему|ним|нём|нем)\b")  # «он просил», «по его слову» — про владельца
+LONG_QUOTE_RE = re.compile(r"«[^»]{20,}»")  # короткие кавычки — названия («Гипножаба», «бр-р-р»), длинные — речь
+KITCHEN_SENTENCE_RE = re.compile(r"(?i)координатор|\bревью\b|баюн")  # кому оставлен PR, чьё ревью — кухня
+
+
+def _public_sentences(item: str) -> str:
+    """Пункт без слов владельца: предложение о нём убираем, остальные остаются — если в них нет его речи.
+
+    После упоминания владельца «он просил…» и длинная цитата в кавычках — тоже его слова: такие предложения
+    уходят вместе с первым. Туда же обрубки: кусок с непарной кавычкой (разрез пришёлся внутрь цитаты) и
+    подводка к блоку кода («По фактам студии тема —»).
+    """
+    sentences = SENTENCE_SPLIT_RE.split(item)
+    private = any(EVIDENCE_PRIVATE_RE.search(sentence) for sentence in sentences)
+    kept = []
+    for sentence in sentences:
+        if EVIDENCE_PRIVATE_RE.search(sentence) or KITCHEN_SENTENCE_RE.search(sentence):
+            continue
+        broken = sentence.count("«") != sentence.count("»") or sentence.rstrip().endswith(("—", "–", ":"))
+        if private and (broken or PRONOUN_RE.search(sentence) or LONG_QUOTE_RE.search(sentence)):
+            continue
+        kept.append(sentence)
+    return " ".join(kept)
 
 
 def _evidence_line(text: str) -> str:
     line = BULLET_RE.sub("", text.strip())
     line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
+    lead = CODE_SPAN_RE.match(line)
+    if lead and not _plain_code(lead):
+        return ""  # подлежащее пункта — код: без него остаётся обрубок («перегенерирован.», «— шар домой»)
     line = CODE_GROUP_RE.sub("", line)
     if len(CODE_SPAN_RE.findall(line)) > 1:
         return ""  # пункт про код: топики, классы, команды — кухня
@@ -395,14 +431,40 @@ def _evidence_line(text: str) -> str:
     return line
 
 
+# Раздел «Проверка» в описании PR — список команд и счётчиков (тесты, мутации, журналы). Читателю из него нужно
+# одно: ГДЕ проверено. Раздел «Не проверено» нужен целиком — это граница, за которую пост заходить не должен.
+CHECK_SECTION_RE = re.compile(r"(?i)провер|тест|test|check")
+UNCHECKED_SECTION_RE = re.compile(r"(?i)не\s+провер|не\s+сделан|не\s+покрыт|границы\s+провер")
+WHERE_CHECKED_RE = re.compile(r"(?i)симулятор|эмулятор|стенд|\bhil\b|шлем|робот|вживую|в\s+железе")
+UNCHECKED_PREFIX = "Не проверено: "
+
+
+def _unchecked_line(item: str) -> str:
+    """Пункт раздела «Не проверено». Есть слова владельца — оставляем только, ГДЕ не проверено (до двоеточия)."""
+    text = BULLET_RE.sub("", item.strip())
+    if EVIDENCE_PRIVATE_RE.search(text):
+        if ": " not in text:
+            return ""
+        text = text.split(": ", 1)[0] + "."
+    line = _evidence_line(text)
+    return UNCHECKED_PREFIX + line[:1].lower() + line[1:] if len(line) >= 6 else ""
+
+
 def pr_evidence(body: str) -> list:
     """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
     lines = []
-    for item in _pr_items(body):
-        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item) or EVIDENCE_PRIVATE_RE.search(item):
+    for section, item in _pr_items(body):
+        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item):
             continue
-        line = _evidence_line(item)
-        if len(line) >= 12 and not line.endswith(":"):  # «Проверки на стенде:» — заголовок списка, не факт
+        if UNCHECKED_SECTION_RE.search(section):
+            line = _unchecked_line(item)
+        else:
+            item = _public_sentences(item)
+            if CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
+                continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
+            line = _evidence_line(item)
+        # «Проверки на стенде:» — заголовок списка, «По фактам студии тема —» — подводка к блоку кода: не факты
+        if len(line) >= 12 and not line.endswith((":", "—", "–")):
             lines.append(line)
     keep = lines[:EVIDENCE_MAX_LINES]
     # «На роботе не проверено» важнее любой детали: без этой строки пост выдал бы симулятор за робота.
