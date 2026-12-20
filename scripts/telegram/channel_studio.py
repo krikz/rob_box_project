@@ -1509,6 +1509,7 @@ POST_FIELDS = (
     # тексту; сам файл — чтобы кнопка «Медиа» могла к нему вернуться.
     "own_facts",
     "brief",
+    "file_notes",
     "shifu_file",
     "show",
     "message_id",

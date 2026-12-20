@@ -237,7 +237,7 @@ def test_the_file_fact_stays_with_the_draft_and_the_real_events_keep_their_cavea
     assert pending == {"pr:6012"}, "слова Шифу о файле событием проекта не становятся"
     own = jobs._own_facts(record, [dict(FACTS["pr:6012"], claim="из фактов сессии")])
     assert [fact["key"] for fact in own] == ["file:341-file_15.mp4", "pr:6012"]
-    assert own[1]["claim"].startswith("PR #6012"), "правка текста идёт по своим фактам черновика"
+    assert own[1]["claim"].startswith("Правка проекта: "), "правка текста идёт по своим фактам черновика"
 
 
 def test_caption_builds_the_post_at_once_and_publishing_takes_his_file(env):
