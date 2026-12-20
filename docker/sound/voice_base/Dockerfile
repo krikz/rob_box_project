@@ -15,7 +15,7 @@ ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:rtabmap
 # consumers (voice-assistant) переиспользуют. Bump при изменении apt-слоя —
 # voice-assistant наследует через BASE_IMAGE=$LOCAL_PREFIX:voice-base-$ROS-$TAG
 # (см. .github/workflows/L-Build Pi Services.yml build-voice-assistant).
-ARG BUILD_VERSION=2026-12-20-6408-audio-common-msgs-apt
+ARG BUILD_VERSION=2026-12-20-6407-no-pixel-ring
 
 FROM ${BASE_IMAGE}
 
@@ -191,13 +191,12 @@ RUN --mount=type=cache,target=/root/.cache,sharing=locked \
     rm /tmp/requirements.txt
 
 # ============================================================================
-# ReSpeaker драйверы (usb_4_mic_array и pixel_ring)
+# ReSpeaker: tuning.py и dfu.py (usb_4_mic_array)
 # ============================================================================
-# pixel_ring (Lyrical, #6302): `python3 setup.py install` с setuptools из Ubuntu 26.04 падает
-# (`AttributeError: install_layout`), ставим pip'ом. Именно --no-deps: так пакет стоит и в боевом образе Humble
-# (dev-e7b6db2) - без spidev, поэтому `import pixel_ring` там падает, а respeaker_interface.py это ждёт и
-# работает без него. С зависимостями пакет заработал бы и начал сам водить кольцо ReSpeaker - это смена
-# поведения робота, а не перенос; включать отдельным решением (#6407).
+# pixel_ring здесь больше не ставится (#6407). Он стоял без spidev (`pip3 install --no-deps`, на Humble —
+# `setup.py install`) и не импортировался ни на Humble, ни на Lyrical, так что ветка usb_pixel_ring_v2 в
+# respeaker_interface.py не исполнялась никогда. Кольцом ReSpeaker управляет led_node своим PixelRingLite
+# по USB. С зависимостями pixel_ring стал бы вторым источником команд кольцу.
 RUN cd /tmp && \
     git clone --depth 1 https://github.com/respeaker/usb_4_mic_array.git && \
     cd usb_4_mic_array && \
@@ -205,11 +204,7 @@ RUN cd /tmp && \
     cp tuning.py /usr/local/bin/ && \
     cp dfu.py /usr/local/bin/ && \
     chmod +x /usr/local/bin/tuning.py /usr/local/bin/dfu.py && \
-    cd /tmp && \
-    git clone --depth 1 https://github.com/respeaker/pixel_ring.git && \
-    cd pixel_ring && \
-    pip3 install --no-deps --retries 5 --timeout 120 . && \
-    cd / && rm -rf /tmp/usb_4_mic_array /tmp/pixel_ring
+    cd / && rm -rf /tmp/usb_4_mic_array
 
 # ============================================================================
 # udev правила для ReSpeaker USB device
