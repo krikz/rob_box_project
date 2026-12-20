@@ -467,6 +467,8 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
         return ""
     post.update(status="proposed", note="твой файл", media_path=str(path), media_choice=f"inbox:{path.name}")
     post["shifu_file"] = str(path)
+    if seen:
+        post["file_look"] = look.kept(seen)  # «что там на видео?» — ответчик знает и когда заявку сменит другая
     cs.register_post(state_path, post)
     progress.step("Отправляю черновик", "upload_video" if path.suffix.lower() in lib.VIDEO_EXT else "upload_photo")
     if not cs.send_post(bot, post, cs.SHIFU_CHAT_ID, out=out):
@@ -475,13 +477,8 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
     cs.register_post(state_path, post)
     jobs.save_fields(state_path, post["id"], {"privacy_check": look.privacy_note(seen) or studio_inbox.PRIVACY_NOTE})
     sound = " Звук в ролике родной, музыка не наложена." if info.get("sound") else ""
-    people = {
-        True: "Модель видит в кадре людей — проверь до публикации",
-        False: "Людей в кадре модель не видит, но глянь сам до публикации",
-    }
     progress.finish(
-        f"Готово: черновик {post['id']} с твоим файлом ниже, кнопки под ним.{sound} "
-        + people.get(seen.get("people"), "Людей на кадре проверь до публикации")
+        f"Готово: черновик {post['id']} с твоим файлом ниже, кнопки под ним.{sound} " + look.people_line(seen)
     )
     return post["id"]
 
@@ -490,14 +487,11 @@ def _look(state_path: Path, message_id, path: Path, progress) -> dict:
     """Кадры и речь файла (studio_file_look): Шифу видит итог в индикаторе, ответчик — в заявке."""
     import studio_jobs as jobs
 
-    if not look.enabled():
-        return {}
-    progress.step("Смотрю кадры и слушаю звук")
-    seen = look.analyze(path, jobs.run_dir() / "media" / "look")
-    progress.note(f"Смотрю кадры и слушаю звук: {look.summary(seen)}")
-    with cs.st.state_transaction(state_path) as state:
-        if (state.get("intake") or {}).get("message_id") == message_id:
-            state["intake"]["look"] = {key: seen.get(key) for key in ("seen", "people", "speech") if key in seen}
+    seen = look.watch(path, progress, jobs.run_dir() / "media" / "look")
+    if seen:
+        with cs.st.state_transaction(state_path) as state:
+            if (state.get("intake") or {}).get("message_id") == message_id:
+                state["intake"]["look"] = look.kept(seen)
     return seen
 
 

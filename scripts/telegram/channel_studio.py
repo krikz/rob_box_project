@@ -1511,6 +1511,7 @@ POST_FIELDS = (
     "brief",
     "file_notes",
     "shifu_file",
+    "file_look",
     "show",
     "message_id",
     "message_kind",

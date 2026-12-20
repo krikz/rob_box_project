@@ -165,6 +165,32 @@ def analyze(path: Path, out_dir: Path, call=None, run=None) -> dict:
     return result
 
 
+def watch(path: Path, progress, out_dir: Path) -> dict:
+    """Разбор с индикатором: шаг «Смотрю кадры и слушаю звук» и его итог. Разбор выключен — шага нет, пусто."""
+    if not enabled():
+        return {}
+    progress.step("Смотрю кадры и слушаю звук")
+    result = analyze(path, out_dir)
+    progress.note(f"Смотрю кадры и слушаю звук: {summary(result)}")
+    return result
+
+
+PEOPLE_LINES = {
+    True: "Модель видит в кадре людей — проверь до публикации",
+    False: "Людей в кадре модель не видит, но глянь сам до публикации",
+}
+
+
+def people_line(result: dict, default: str = "Людей на кадре проверь до публикации") -> str:
+    """Последняя строка индикатора о людях в кадре: мнение модели, если оно есть; решает Шифу."""
+    return PEOPLE_LINES.get(result.get("people"), default)
+
+
+def kept(result: dict) -> dict:
+    """Что из разбора хранится в записи черновика и в заявке: для ответчика («что там на видео?»)."""
+    return {key: result.get(key) for key in ("seen", "people", "speech") if key in result}
+
+
 def summary(result: dict) -> str:
     """Строка индикатора: что увидел и услышал. Шифу видит её до текста поста."""
     parts = []
