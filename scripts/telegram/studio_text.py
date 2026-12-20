@@ -1149,6 +1149,75 @@ def code_name_problems(body: str) -> list:
     return problems
 
 
+# Пост по файлу Шифу (studio_file_post): что код проверяет сверх обычного. Разбор 20.12, ролик с рэпом: модель
+# написала «химрой» вместо «химерой», «живую проверку на настоящем роботе пока не делали» под видео с настоящим
+# роботом и <code>chimera_perform</code> — оговорку и имя она взяла из справки по старой правке.
+FILE_CHECK_RE = re.compile(r"(?i)провер|прогон|испыт|тестир")
+WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
+DISTORT_MIN = 5  # букв: короче слова не сверяем — «реп» и «рэп» пусть остаются, как написал Шифу
+SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _norm(word: str) -> str:
+    return word.lower().replace("ё", "е")
+
+
+def _distance(first: str, second: str) -> int:
+    """Расстояние Левенштейна: сколько букв вставить, убрать или заменить."""
+    previous = list(range(len(second) + 1))
+    for row, char in enumerate(first, 1):
+        current = [row]
+        for column, other in enumerate(second, 1):
+            current.append(min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (char != other)))
+        previous = current
+    return previous[-1]
+
+
+def _same_word(first: str, second: str) -> bool:
+    """Одно слово в разных формах: общее начало от четырёх букв, различие только в окончании (до трёх букв)."""
+    common = 0
+    for char, other in zip(first, second):
+        if char != other:
+            break
+        common += 1
+    return common >= 4 and len(first) - common <= 3 and len(second) - common <= 3
+
+
+def distorted_words(body: str, notes: list, facts: list) -> list:
+    """Слова Шифу, которые модель исказила: «химрой» вместо «химерой».
+
+    Форма слова («Химеры» при «химерой») — не искажение; слово, которое есть в фактах в любой форме, тоже: Шифу
+    мог опечататься («гипрожаба»), а модель — поправить его по справке («Гипножаба»).
+    """
+    source = {_norm(word) for word in WORD_RE.findall(" ".join(notes or [])) if len(word) >= DISTORT_MIN}
+    parts = [part for fact in facts for part in [fact.get("claim") or "", *(fact.get("evidence") or [])]]
+    known = {_norm(word) for word in WORD_RE.findall(" ".join(parts)) if len(word) >= DISTORT_MIN} | source
+    problems = []
+    for word in dict.fromkeys(_norm(word) for word in WORD_RE.findall(re.sub(r"<[^>]+>", " ", body or ""))):
+        if len(word) < DISTORT_MIN or word in known or any(_same_word(word, other) for other in known):
+            continue
+        close = sorted(other for other in source if other[:2] == word[:2] and _distance(word, other) <= 2)
+        if close:
+            problems.append(f"слово «{word}» искажено — у Шифу «{close[0]}»: напиши его, как у него")
+    return problems
+
+
+def file_post_problems(body: str, notes: list, facts: list) -> list:
+    """Проверки поста по файлу Шифу: искажённые его слова, оговорки о проверках, имена из кода даже в ``<code>``."""
+    problems = distorted_words(body, notes, facts)
+    if not FILE_CHECK_RE.search(" ".join(notes or [])):
+        plain = " ".join(re.sub(r"<[^>]+>", " ", body or "").split())
+        said = [sentence for sentence in SENTENCE_RE.split(plain) if FILE_CHECK_RE.search(sentence)]
+        if said:
+            problems.append(
+                f"про проверки в посте по присланному файлу не пиши — файл сам показывает, что есть: «{said[0][:90]}»"
+            )
+    names = sorted(set(CODE_NAME_RE.findall(re.sub(r"<[^>]+>", " ", body or ""))))
+    if names:
+        problems.append(f"в посте по присланному файлу имён из кода нет совсем, даже в <code>: «{names[0]}»")
+    return problems
+
+
 def build_post_prompt(idea: dict, facts: list, rules: str, instruction: str = "") -> str:
     """Промпт производства: пишем ТЕКСТ поста по уже согласованной идее.
 
@@ -1225,6 +1294,8 @@ def produce_post(
         tags = lib.extract_tags(body)
     own = facts if idea.get("fact_keys") else None
     problems = validate_post(body, tags, facts, has_media=has_media, own_facts=own)
+    if idea.get("file_notes"):
+        problems += file_post_problems(body, idea["file_notes"], facts)
     raw_why = result.get("why")
     why = raw_why.strip() if isinstance(raw_why, str) else ""
     why_problems = check_why(why, facts, own_facts=own)

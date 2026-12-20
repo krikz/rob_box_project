@@ -50,8 +50,10 @@ NOTE_CHARS = 500
 WORD_RE = re.compile(r"[a-zа-я]+")
 MERGE_RE = re.compile(r"^Merge pull request #(\d+) from ")
 HEADLINE_RE = re.compile(r"^\s*<b>(.+?)</b>", re.S)
-# Описание правки старше файла: «на роботе не прогонял» из него к присланной съёмке уже не относится.
-STALE_CHECK_RE = re.compile(r"(?i)не\s+провер|не\s+прогон|не\s+испыт")
+# Справка — о том, что это за функция. Строки о проверках (где проверено, где нет) к присланной съёмке не относятся:
+# 20.12 «живой прогон на роботе не делал» из справки стало в посте «живую проверку на настоящем роботе пока не
+# делали» — под видео с настоящим роботом. Строки с именами из кода тоже мимо: читателю они ничего не говорят.
+REFERENCE_SKIP_RE = re.compile(r"(?i)провер|прогон|испыт|тестир|\bстенд|\bhil\b|симулятор|эмулятор|заглушк")
 STOP_WORDS = frozenset(
     "который которая которое которые сделать сделали сделай говорит говорят показать покажи показывает "
     "работает работать оставить оставь поставь сегодня вчера теперь просто пожалуйста настоящий настоящем "
@@ -65,7 +67,9 @@ BRIEF = (
     "фразой, без подробностей, которых в его словах нет. Его просьбы к студии («звук не трогай», «без музыки») "
     "в текст не переноси. Остальные факты — справка о том, что это за функция: бери из них только то, что "
     "объясняет показанное, и не приукрашивай: действия робота называй теми же словами, что в справке. Где "
-    "снято (настоящий робот, симулятор) и что уже работает, утверждай, только если это сказал Шифу."
+    "снято (настоящий робот, симулятор) и что уже работает, утверждай, только если это сказал Шифу. О проверках "
+    "(где проверено, где нет) не пиши вовсе: файл сам показывает, что есть. Имён из кода не пиши. Слова Шифу "
+    "пиши так же, как он: не искажай их."
 )
 
 
@@ -250,12 +254,19 @@ def related_facts(numbers: list, fetch=None) -> list:
 
 
 def as_reference(fact: dict) -> dict:
-    """Правка как справка к присланному файлу: без строк «не проверено» — файл новее её описания.
+    """Правка как справка к присланному файлу: заголовок без кухни и имён из кода, описание без строк о проверках.
 
     Сам факт (``fact_dicts`` черновика) остаётся целым: вернётся в ожидание — оговорка о проверке при нём.
     """
-    evidence = [line for line in fact.get("evidence") or [] if not STALE_CHECK_RE.search(line)]
-    return {**fact, "evidence": evidence[:REFERENCE_LINES]}
+    import studio_text
+
+    def readable(line: str) -> bool:
+        return not REFERENCE_SKIP_RE.search(line) and not studio_text.CODE_NAME_RE.search(line)
+
+    evidence = [line for line in fact.get("evidence") or [] if readable(line)]
+    claim = studio_text.CODE_NAME_RE.sub("", smedia.reader_title(fact.get("claim") or "", limit=200))
+    claim = re.sub(r"\s+([,.;:])", r"\1", " ".join(claim.split()))
+    return {**fact, "claim": f"Правка проекта: {claim}", "evidence": evidence[:REFERENCE_LINES]}
 
 
 # --------------------------------------------------------------------------- текст
@@ -319,6 +330,8 @@ def compose(intake: dict, background: list, rules: list, info: dict) -> dict:
         "fact_keys": [fact["key"] for fact in background if fact.get("key")],
         "shifu_rules": rules,
         "brief": BRIEF.format(what=what),
+        # слова Шифу о файле: по ним код проверяет текст сверх обычного (studio_text.file_post_problems)
+        "file_notes": list(intake.get("notes") or []),
     }
     reference = [as_reference(fact) for fact in background]
     produced, attempts = studio_draft.write_text(idea, [own] + reference)
@@ -337,6 +350,7 @@ def compose(intake: dict, background: list, rules: list, info: dict) -> dict:
         "fact_dicts": background,
         "own_facts": [own] + reference,
         "brief": idea["brief"],
+        "file_notes": idea["file_notes"],
         "show": idea["show"],
         "source": own["source"],
         "why": produced.get("why") or "",

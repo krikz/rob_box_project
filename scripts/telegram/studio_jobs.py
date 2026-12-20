@@ -100,6 +100,7 @@ def _produce(record: dict, facts: list, instruction: str, shifu_rules: Optional[
         # что за медиа у черновика и особое задание поста (пост по файлу Шифу) — правка текста их не теряет
         "media_choice": record.get("media_choice", ""),
         "brief": record.get("brief", ""),
+        "file_notes": record.get("file_notes") or [],  # пост по файлу Шифу: те же проверки и при правке текста
         "fact_keys": record.get("fact_keys") or [],
         "current_body": record.get("body_html") or "",
         "shifu_rules": shifu_rules or [],
