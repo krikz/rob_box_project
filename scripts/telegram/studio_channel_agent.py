@@ -546,6 +546,9 @@ def _music_note(state_path: Path, issue_id: str) -> str:
 
     record = ((st.load_state(state_path) if state_path.exists() else {}).get("issues") or {}).get(issue_id) or {}
     music = str(record.get("music") or "")
+    if record.get("music_source") == "own":
+        # 20.12: хозяин прислал боту MP3, ролик вышел с ним, а ответ сказал «без звука» — строка смотрела только на подбор
+        return "\n\nМузыка — ваш трек из присланных боту: свои треки хозяев всегда в приоритете."
     if music:
         return f"\n\n{music} — подобрана студией под ролик; свой MP3 пришлите сюда, он будет в приоритете."
     return "\n\nМузыку студия не подобрала — ролик без звука. Пришлите MP3 сюда, и следующий выпуск будет с ним."

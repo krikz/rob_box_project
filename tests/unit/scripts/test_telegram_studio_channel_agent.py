@@ -367,3 +367,18 @@ def test_the_reply_says_which_music_the_code_put_in(ski, tmp_path):
     _result, silent, _record = handle(ski, tmp_path / "other", lambda prompt: PLAN)
     assert "Музыку студия не подобрала — ролик без звука" in silent.said[-1][1]
     assert "Про музыку в answer не пиши" in agent.build_prompt("собери", ski, agent.catalog(ski, seconds=seconds), {})
+
+
+def test_an_owners_track_is_named_as_such_not_as_silence(ski, tmp_path):
+    """20.12: хозяин прислал MP3, ролик вышел с ним, а ответ сказал «ролик без звука» — строка смотрела только на подбор."""
+
+    def run(bot, cfg, channel, state_path, owners, **kwargs):
+        with st.state_transaction(state_path) as state:
+            state.setdefault("issues", {})["ski-2026W51-4"] = {"channel": "ski", "music": "", "music_source": "own"}
+        return "ski-2026W51-4"
+
+    bot = Bot()
+    agent.handle(bot, ski, SHIFU, "собери со звуком", 34, tmp_path / "state.json", out=lambda *_: None,
+                 call=lambda prompt: PLAN, look_call=looker([]), sheet=fake_sheet, seconds=seconds, run_issue=run, now=NOW)  # fmt: skip
+    reply = bot.said[-1][1]
+    assert "Музыка — ваш трек из присланных боту" in reply and "без звука" not in reply
