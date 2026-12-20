@@ -354,10 +354,22 @@ LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 ISSUE_REF_RE = re.compile(r"\s*\(#\d+\s[^\W\d_]\)|\s*\(?#\d+\)?")  # «(#5767)», «#5767», «(#3780 Б)»
 
 
-def _plain_code(match) -> str:
-    """`РАМКИ` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем."""
+def _plain_code(match, strict: bool = False) -> str:
+    """`РАМКИ`, `Quest` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем.
+
+    ``strict`` — для подлежащего пункта: там и одно слово латиницей строчными (`running`, `closer`) — имя поля или
+    режима, а не слово для читателя. В середине фразы такое слово оставляем: без него фраза рвётся («релиз под …»).
+    """
     inner = match.group(0).strip("`").strip()
-    return inner if re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner) else ""
+    if not re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner):
+        return ""
+    return "" if strict and re.fullmatch(r"[a-z0-9 ]+", inner) else inner
+
+
+def _code_stub(sentence: str) -> bool:
+    """Обрывок вокруг имени из кода: «Поле `closer`.», «Режим `stop`.» — до трёх слов, одно из них — имя латиницей."""
+    names = [span.strip("`").strip() for span in CODE_SPAN_RE.findall(sentence)]
+    return len(sentence.split()) <= 3 and any(re.fullmatch(r"[a-z0-9_.]+", name) for name in names)
 
 
 def _pr_items(body: str) -> list:
@@ -413,17 +425,26 @@ def _public_sentences(item: str) -> str:
     return " ".join(kept)
 
 
+# Кухня внутри строки описания: время по UTC («17.12, 20:30Z» — читателю хватит даты) и номера внутренних сборок
+# в скобках («(образы №52, мир «Перемена»)»). 20.12 черновик дневника вынес их в текст как есть.
+TIME_Z_RE = re.compile(r"(?:,\s*|\s+в\s+|\s+)?\b\d{1,2}:\d{2}(?::\d{2})?Z\b")
+KITCHEN_NOTE_RE = re.compile(r"\s*\([^()]*№\s*\d+[^()]*\)")
+
+
 def _evidence_line(text: str) -> str:
     line = BULLET_RE.sub("", text.strip())
     line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
     lead = CODE_SPAN_RE.match(line)
-    if lead and not _plain_code(lead):
+    if lead and not _plain_code(lead, strict=True):
         return ""  # подлежащее пункта — код: без него остаётся обрубок («перегенерирован.», «— шар домой»)
+    line = " ".join(part for part in SENTENCE_SPLIT_RE.split(line) if not _code_stub(part))
     line = CODE_GROUP_RE.sub("", line)
     if len(CODE_SPAN_RE.findall(line)) > 1:
         return ""  # пункт про код: топики, классы, команды — кухня
     line = ISSUE_REF_RE.sub("", CODE_SPAN_RE.sub(_plain_code, line))
-    line = re.sub(r"\s+([:;,.])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
+    line = KITCHEN_NOTE_RE.sub("", TIME_Z_RE.sub("", line))
+    line = re.sub(r"\s*\(\s*\)", "", line)  # «(09:26Z)» без времени — пустые скобки
+    line = re.sub(r"\s+([:;,.)])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
     if len(line) > EVIDENCE_LINE_CHARS:
         head = line[:EVIDENCE_LINE_CHARS]
         sentence = head.rfind(". ")
