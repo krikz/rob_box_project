@@ -127,6 +127,11 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
     progress.step(f"Получил файл {label}{size}: скачиваю (getFile)", "upload_document")
     path, reason = download(bot, media, jobs.run_dir() / "media" / "inbox", message_id)
     if path is None:
+        if not post_id:
+            import studio_file_post
+
+            with cs.st.state_transaction(state_path) as current:
+                studio_file_post.drop(current, message_id)  # файла нет — заявки на пост с ним тоже нет
         progress.fail(reason)
         return _done(state_path, post_id, "file", progress, started, out)
     progress.note(f"Получил файл {path.name} ({mb(path.stat().st_size)}): лежит в run/media/inbox/")

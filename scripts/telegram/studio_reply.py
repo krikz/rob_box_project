@@ -276,6 +276,7 @@ def _action_lines(idea: dict) -> list:
 
 FILE_FRESH = 6 * 3600  # с: дольше о присланном файле ответчику не напоминаем
 FILE_STATES = {
+    "download": "студия его скачивает и соберёт с ним пост",
     "wait": "студия ждёт от Шифу слов, что на нём, — тогда соберёт с ним пост",
     "settle": "студия собирает с ним пост: ждёт, не допишет ли Шифу ещё",
     "build": "студия прямо сейчас собирает с ним пост — черновик придёт отдельным сообщением с кнопками",
@@ -290,14 +291,15 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     """
     intake = (state or {}).get("intake") or {}
     now = time.time() if now is None else now
-    if not intake.get("name") or now - float(intake.get("at") or 0) > FILE_FRESH:
+    if not intake.get("message_id") or now - float(intake.get("at") or 0) > FILE_FRESH:
         return []
     kind = {"video": "видео", "animation": "GIF", "photo": "фото"}.get(str(intake.get("kind") or ""), "файл")
+    name = f"{kind} {intake['name']}" if intake.get("name") else kind
     doing = FILE_STATES.get(str(intake.get("phase") or ""))
     if not doing:
         doing = f"он стоит в черновике {intake['post_id']}" if intake.get("post_id") else "пост с ним не собирали"
     return [
-        f"Последний файл от Шифу: {kind} {intake['name']} — {doing}. Слова Шифу «это…», «на видео…», «звук не "
+        f"Последний файл от Шифу: {name} — {doing}. Слова Шифу «это…», «на видео…», «звук не "
         "трогай» — про этот файл, а не про треки студии: файл идёт в пост как есть, у видео звук родной. Музыку "
         "не предлагай, пока о ней не просили."
     ]
