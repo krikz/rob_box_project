@@ -217,7 +217,7 @@ def timeline_spec(post: dict, facts: list) -> Optional[dict]:
 # Числа темы: какое поле факта на картинку и как оно называется для читателя.
 # Порядок важен: первые четыре поля попадают на карточку (infographic.py: 2–4).
 NUMBER_FIELDS = (
-    ("goals", "цель маршрута", "цели маршрута", "целей маршрута"),
+    ("goals", "цель маршрута пройдена", "цели маршрута пройдены", "целей маршрута пройдено"),  # достигнутые
     ("sim_s", "секунда симуляции", "секунды симуляции", "секунд симуляции"),
     ("map_snapshots", "снимок карты", "снимка карты", "снимков карты"),
 )
@@ -282,7 +282,12 @@ def numbers_spec(post: dict, facts: list) -> Optional[dict]:
         value = numbers.get(field)
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             continue
-        items.append({"value": value, "label": plural(value, one, few, many), "source": source})
+        label = plural(value, one, few, many)
+        total = numbers.get("goals_set")
+        if field == "goals" and isinstance(total, int) and total > value:
+            # дошёл не до всех: «7 — из 13 целей маршрута достигнуто», а не «7 целей пройдено»
+            label = f"из {total} {plural(total, 'цели маршрута', 'целей маршрута', 'целей маршрута')} достигнуто"
+        items.append({"value": value, "label": label, "source": source})
     if len(items) < NUMBERS_MIN:
         return None
     title, subtitle = NUMBERS_TITLES.get(fact.get("kind") or "", NUMBERS_TITLE_DEFAULT)

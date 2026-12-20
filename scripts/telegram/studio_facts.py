@@ -433,9 +433,10 @@ def collect_runs(repo: str, since: str) -> list:
 
 
 def _route_goals(text: str) -> int:
-    """Сколько целей маршрута прошёл робот: строки журнала с меткой GOAL_START.
+    """Сколько целей маршрута было ПОСТАВЛЕНО: строки журнала с меткой GOAL_START.
 
     Метка стоит вторым полем после времени: «08:24:17.873 GOAL_START M1 target=…».
+    Сколько из них робот достиг — ``_route_outcome``.
     """
     goals = 0
     for line in (text or "").splitlines():
@@ -443,6 +444,30 @@ def _route_goals(text: str) -> int:
         if len(parts) >= 2 and parts[1] == "GOAL_START":
             goals += 1
     return goals
+
+
+ROUTE_SUCCESS = ("STATUS_SUCCEEDED", "SUCCEEDED")  # result= у GOAL_END, когда робот дошёл до цели
+
+
+def _route_outcome(text: str) -> tuple:
+    """(поставлено целей, достигнуто): GOAL_START и GOAL_END с ``result=STATUS_SUCCEEDED``.
+
+    Разбор 20.12: факт считал «прошёл» все поставленные цели. Пост 17.11 в канале сказал «дошёл до 10 целей
+    маршрута» про прогон, где достигнуты 2 из 10 (3 STATUS_ABORTED, 5 TIMEOUT), а факт «10 целей, 41 с» — про
+    прогон, где все 10 отклонены (REJECTED) и робот не сдвинулся.
+    """
+    started = reached = 0
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if parts[1] == "GOAL_START":
+            started += 1
+        elif parts[1] == "GOAL_END":
+            result = next((part.split("=", 1)[1] for part in parts[2:] if part.startswith("result=")), "")
+            if result in ROUTE_SUCCESS:
+                reached += 1
+    return started, reached
 
 
 def _read_json(path: Path) -> dict:
@@ -476,6 +501,7 @@ RUN_REV_RE = re.compile(r"_r\d+$")
 # замер (например shisyun_s1 — это дрейф, а не проход склада).
 RUN_LEADS = {"drift": "Замер локализации на складе"}
 RUN_LEAD_DEFAULT = "Робот прошёл склад"
+RUN_LEAD_PARTIAL = "Прогон робота на складе"  # дошёл не до всех целей: «прошёл склад» было бы неправдой
 # Роль прогона в паре «до/после» — слово из подписи прогона.
 RUN_ROLE_WORDS = {"before": "до", "after": "после"}
 
@@ -497,10 +523,10 @@ def _run_root(run_id: str) -> tuple:
     return "_".join(parts), marked
 
 
-def _run_lead(item: dict) -> str:
-    """Подпись прогона для читателя — по типу замера, а не всегда «склад»."""
+def _run_lead(item: dict, complete: bool = True) -> str:
+    """Подпись прогона для читателя — по типу замера, а не всегда «склад»; «прошёл» — только если дошёл до всех целей."""
     topic = str(item.get("topic") or "")
-    lead = RUN_LEADS.get(topic, RUN_LEAD_DEFAULT)
+    lead = RUN_LEADS.get(topic, RUN_LEAD_DEFAULT if complete else RUN_LEAD_PARTIAL)
     role = RUN_ROLE_WORDS.get(str(item.get("role") or ""))
     if role:
         lead += f" ({role})"
@@ -519,8 +545,11 @@ def _run_claim(numbers: dict, lead: str) -> str:
     пост отклонится с «число 23 не найдено среди фактов», хотя по сути верен.
     """
     parts = []
-    goals = numbers.get("goals")
-    if goals:
+    goals = numbers.get("goals")  # достигнуто
+    total = numbers.get("goals_set") or goals  # поставлено
+    if goals and total and total > goals:
+        parts.append(f"достигнуто {goals} из {total} {_plural(total, 'цели маршрута', 'целей маршрута', 'целей маршрута')}")
+    elif goals:
         parts.append(f"{goals} {_plural(goals, 'цель маршрута', 'цели маршрута', 'целей маршрута')}")
     sim = numbers.get("sim_s")
     if sim:
@@ -557,7 +586,7 @@ def _plural(number: int, one: str, few: str, many: str) -> str:
     return many
 
 
-def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None) -> list:
+def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None, withdrawn: Optional[list] = None) -> list:
     """Прогоны робота с песочницы — как факты студии (issue #4702).
 
     Разбор 13.11: за неделю робот ездил по складу, а в фактах прогонов не было
@@ -572,6 +601,10 @@ def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None) -> list:
     Числа берутся из файлов САМОГО прогона: ``maprec/meta.json`` (снимки карты,
     строки поз, секунды симуляции) и ``route.log`` (цели маршрута). Файлы
     кэшируются на диске, чтобы сессия не качала одно и то же каждый день.
+
+    Прогон, где робот достиг меньше ``material.MIN_GOALS`` целей, — не материал (ADR-0171 §2а: отладочные
+    заходы и незавершённое не показываем). Его ключ уходит в ``withdrawn``: факт о нём, собранный раньше
+    по старому счёту, сессия убирает из ожидания.
     """
     facts = []
     source = ROBOT_RUN_SOURCE if smedia.is_public(ROBOT_RUN_SOURCE) else "журнал прогонов"
@@ -608,14 +641,16 @@ def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None) -> list:
             # Из одного корня остаётся один представитель: самый свежий по
             # времени окончания, иначе порядок был бы случайным.
             chosen = sorted(clean, key=lambda member: member[1])[-1]
-            facts.append(_robot_run_fact(chosen[2], gate_obj, cache, source))
+            fact = _robot_run_fact(chosen[2], gate_obj, cache, source, withdrawn)
+            if fact:
+                facts.append(fact)
             continue
         # Отладочных вариантов несколько: берём самый полный из них (по
         # времени симуляции), чтобы факт не потерялся, если обычного прогона
         # на песочнице уже нет.
         best = None
         for _marked, run_id, item in members:
-            fact = _robot_run_fact(item, gate_obj, cache, source)
+            fact = _robot_run_fact(item, gate_obj, cache, source, withdrawn)
             if not fact:
                 continue
             if best is None or _run_scale(fact) > _run_scale(best):
@@ -635,11 +670,11 @@ def _run_scale(fact: dict) -> tuple:
     )
 
 
-def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str) -> Optional[dict]:
+def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str, withdrawn: Optional[list] = None) -> Optional[dict]:
     """Факт о прогоне с песочницы: числа САМОГО прогона, без его идентификатора.
 
-    Пустой результат — прогон не удалось прочитать (нет meta.json и т.п.):
-    сессия продолжает работать, причина уходит в stderr.
+    Пустой результат — прогон не удалось прочитать (нет meta.json и т.п.) или он не материал (достигнуто меньше
+    ``material.MIN_GOALS`` целей; тогда его ключ — в ``withdrawn``): сессия продолжает работать, причина — в stderr.
     """
     run_id = str(item.get("id") or "")
     local = cache / run_id
@@ -660,16 +695,22 @@ def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str) -> Optional[
     except Exception as exc:  # noqa: BLE001 — один прогон не должен ронять сбор
         print(f"прогон {run_id}: файлы не забраны ({type(exc).__name__}: {exc})", file=sys.stderr)
         return None
-    goals = 0
+    started = reached = 0
     if route_path.is_file():
-        goals = _route_goals(route_path.read_text(encoding="utf-8", errors="ignore"))
+        started, reached = _route_outcome(route_path.read_text(encoding="utf-8", errors="ignore"))
+    if reached < material.MIN_GOALS:
+        print(f"прогон {run_id}: достигнуто целей {reached} из {started} — не материал", file=sys.stderr)
+        if withdrawn is not None:
+            withdrawn.append(fact_key({"kind": "robot_run", "run_id": run_id}))
+        return None
     numbers = {
-        "goals": goals,
+        "goals": reached,
+        "goals_set": started,
         "map_snapshots": int(meta.get("map_snapshots") or 0),
         "pose_rows": int(meta.get("pose_rows") or 0),
         "sim_s": int(meta.get("sim_s") or 0),
     }
-    claim = _run_claim(numbers, _run_lead(item))
+    claim = _run_claim(numbers, _run_lead(item, complete=reached >= started))
     if not claim:
         return None
     ended = ""
@@ -888,7 +929,8 @@ def main() -> int:
     # Прогоны робота с песочницы (issue #4702): за неделю робот ездил по
     # складу, а в фактах прогонов не было — тема выбиралась из одних PR.
     # Без ключа или без песочницы сборщик молча отдаёт пустой список.
-    facts += collect_robot_runs()
+    withdrawn: list = []  # прогоны, которые по новому счёту целей — не материал (их старые факты — из ожидания)
+    facts += collect_robot_runs(withdrawn=withdrawn)
     # Факты о файлах и медиа читаются из worktree на origin/develop: рабочая ветка
     # студии свежих материалов не содержит (требование координатора, 06.11).
     source_root = develop.ensure_develop_worktree(REPO_ROOT, out=lambda _m: None) or REPO_ROOT
@@ -918,7 +960,7 @@ def main() -> int:
     fresh_by_key = {fact.get("key"): fact for fact in facts}
     for fact in st.pending_facts(state):
         key = fact.get("key")
-        if not key or key in closed:
+        if not key or key in closed or key in withdrawn:
             continue
         current = fresh_by_key.get(key)
         if current is None:
@@ -952,6 +994,7 @@ def main() -> int:
         "fact_count": len(fresh),
         "closed_count": len(closed),
         "deferred": sorted(set(deferred)),
+        "withdrawn": sorted(set(withdrawn)),
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
