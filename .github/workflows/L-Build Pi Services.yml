@@ -69,6 +69,12 @@ on:
         required: false
         default: ''
         type: string
+    # Тег канала этой сборки (dev | test | latest | local) — его вычисляет шаг «Set build configuration».
+    # "L: Build All Services" берёт его для стража набора (#6302), а не повторяет правило у себя.
+    outputs:
+      docker_tag:
+        description: 'Тег канала сборки: dev, test, latest или local'
+        value: ${{ jobs.prepare.outputs.docker_tag }}
 
 permissions:
   contents: write  # Required for git push of .image-versions files
