@@ -454,3 +454,115 @@ def test_robot_run_fact_has_key_and_numbers_card_builds_by_it(tmp_path):
     assert spec is not None
     assert [item["value"] for item in spec["items"]] == [7, 1406, 915]
     assert smedia.chosen_fact(post, facts)["key"] == fact["key"]
+
+
+# ---------------------------------------------- 13. давность и кухня (#6307)
+
+FACE_SLEEP = "feat(face): сон лица по пустому кадру и тишине 10 минут (#3780 C)"
+WHO_IS_THERE = "feat(quest): карточка «кто перед роботом» на видео мостика и пульта (#5767)"
+
+
+def _face_sleep(merged):
+    """PR #4802 сессии 20.12: 17 файлов и своя графика — карточка ADR-0174."""
+    fact = _pr(4802, FACE_SLEEP, paths=[f"src/rob_box_animations/f{i}.py" for i in range(17)], merged=merged)
+    media = {
+        "kind": "media",
+        "claim": "Новое медиа: docs/adr/0174-face-social-sleep.md",
+        "source": "docs/adr/0174-face-social-sleep.md",
+        "visible": True,
+        "key": "pr:4802",
+    }
+    return [fact, media]
+
+
+def _week_of_20_12():
+    """Темы недели сессии 20.12: карточка «кто перед роботом» (18 файлов) и самый свежий факт списка."""
+    return [
+        _pr(6166, WHO_IS_THERE, paths=[f"src/rob_box_quest/f{i}.py" for i in range(18)], merged="2026-12-17T10:00:00Z"),
+        _pr(6495, "fix(telegram): сбой опроса не оставляет задач недоигранными", merged="2026-12-20T04:18:14Z"),
+    ]
+
+
+def test_month_old_topic_loses_to_a_topic_of_this_week():
+    """Регрессия #6307: черновик 20.12 вышел про PR #4802, влитый 17.11.
+
+    Без давности он выигрывает 78 : 74 — масштаб обоих почти в потолке, а у старого есть своя картинка.
+    Месяц давности стоит ему больше этих четырёх баллов, и темой становится карточка этой недели.
+    """
+    facts = _face_sleep("2026-11-17T19:39:38Z") + _week_of_20_12()
+
+    assert topic.rank(facts)[0]["key"] == "pr:6166"
+    assert topic.stale_penalty(facts[0], topic.newest_time(facts)) == topic.STALE_PENALTY_MAX
+
+
+def test_within_a_week_freshness_still_does_not_choose():
+    """Контракт #4702 цел: та же пара на одной неделе — выигрывает тема с картинкой, а не самая свежая."""
+    facts = _face_sleep("2026-12-14T19:39:38Z") + _week_of_20_12()
+
+    assert topic.rank(facts)[0]["key"] == "pr:4802"
+
+
+def test_age_is_counted_from_the_newest_fact_not_from_the_clock():
+    """Давность меряется от самого свежего факта списка: тот же список — тот же выбор в любой день."""
+    facts = _face_sleep("2026-11-17T19:39:38Z") + _week_of_20_12()
+    newest = topic.newest_time(facts)
+
+    assert newest == topic._time_key(facts[-1])
+    assert topic.stale_penalty(facts[2], newest) == 0  # 17.12 от 20.12 — три дня
+    assert topic.stale_penalty(facts[1], newest) == 0  # медиа без даты штрафа не получает
+
+
+def test_shown_topic_stays_below_an_unshown_one_of_any_age():
+    """Показанная тема ниже любой непоказанной — и месячной давности тоже: штраф за повтор больше суммы."""
+    paths = [f"src/rob_box_nav/file{i}.py" for i in range(20)]
+    shown = dict(_pr(6400, "навигация: маршрут по складу и карта", paths=paths, merged="2026-12-20T00:00:00Z"), attempts=1)
+    stale = _pr(4500, "fix(voice): тихий отказ распознавания", merged="2026-11-01T00:00:00Z")
+
+    assert [fact["key"] for fact in topic.rank([shown, stale])] == ["pr:4500", "pr:6400"]
+
+
+def test_repository_kitchen_is_not_a_topic_but_stays_in_the_list():
+    """Синхронизация веток и правка скриптов на 25–30 файлов не обходят правку поведения робота на три файла."""
+    sync = _pr(
+        6464,
+        "merge: develop (50840fcb1) → feature/lyrical — синхронизация №5 (#6302)",
+        paths=[f"f{i}" for i in range(30)],
+        merged="2026-12-20T01:19:01Z",
+    )
+    scripts = _pr(
+        6437,
+        "fix(scripts): скрипты голоса и музыки берут дистрибутив ROS и версию Python",
+        paths=[f"scripts/f{i}.sh" for i in range(25)],
+        merged="2026-12-19T22:00:00Z",
+    )
+    dialog = _pr(
+        6185,
+        "feat(dialog): ядро 0.7.138 — поездка к точке, которой нет на карте",
+        paths=["a.py", "b.py", "c.py"],
+        merged="2026-12-18T12:00:00Z",
+    )
+
+    ranked = topic.rank([sync, scripts, dialog])
+
+    assert ranked[0]["key"] == "pr:6185"
+    assert len(ranked) == 3
+
+
+def test_kitchen_is_told_by_type_and_by_a_scope_of_only_kitchen():
+    """Кухня — тип правки (merge, build, chore, ci) или область только из кухни; смешанная область — не кухня."""
+    for title in (
+        "merge: develop (7c3678782) → feature/lyrical — синхронизация №7 (#6302)",
+        "build(nav2): патчи Nav2 1.5.4 — набор NAV2_PATCH_SET",
+        "fix(ci): страж набора rmw_zenoh",
+        "fix(deploy): снимок данных в шаге остановки",
+        "chore(deps): обновление зависимостей",
+        "PR #6437 влит в develop: fix(scripts): скрипты голоса и музыки берут дистрибутив ROS",
+    ):
+        assert topic.is_kitchen(title), title
+    for title in (
+        "fix(nav,scripts): разворот у стены и скрипт стенда",
+        "feat(quest,voice): цель маршрута на доске задач",
+        WHO_IS_THERE,
+        "fix(dialog): настоящая причина отказа музыки в голосе",
+    ):
+        assert not topic.is_kitchen(title), title
