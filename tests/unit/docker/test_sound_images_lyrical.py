@@ -185,3 +185,23 @@ def test_voice_assistant_does_not_hardcode_the_packages_directory() -> None:
     text = "\n".join(_instructions(VOICE_ASSISTANT))
     assert not re.search(r"/usr/local/lib/python3\.\d+", text), "зашитый каталог пакетов pip"
     assert 'importlib.util.find_spec("renardo_lib")' in text
+
+
+def test_audio_common_msgs_comes_from_apt_like_the_quest_console() -> None:
+    """#6408: на Lyrical хэш типа входит в ключ топика - у голоса и консоли ``quest`` один источник
+    ``audio_common_msgs``, apt. Сборка из ``git clone`` ветки ``ros2`` без закрепа (и ``rosdep update`` в сети) сменила
+    бы хэш при чужой правке ``.msg`` - голос и консоль перестали бы слышать друг друга без единой ошибки."""
+    instructions = _instructions(VOICE_BASE)
+    package = "ros-${ROS_DISTRO}-audio-common-msgs"
+    assert package in " ".join(line for line in instructions if "apt-get install" in line), "audio_common_msgs не из apt"
+    quest = _instructions(SOUND / "quest" / "Dockerfile")
+    assert package in " ".join(line for line in quest if "apt-get install" in line), "у консоли quest другой источник"
+    text = "\n".join(instructions)
+    assert "audio_common.git" not in text and "rosdep" not in text, "сборка audio_common_msgs из исходников вернулась"
+    workspace = instructions[_index(VOICE_BASE, r"colcon build")]
+    assert "test -f /ws/install/setup.sh" in workspace, f"voice-assistant на сборке читает /ws/install/setup.sh: {workspace}"
+    assert 'test "$(ros2 pkg prefix audio_common_msgs)" = "/opt/ros/${ROS_DISTRO}"' in workspace, workspace
+    assistant = _instructions(VOICE_ASSISTANT)
+    assert ". /ws/install/setup.sh" in assistant[_index(VOICE_ASSISTANT, r"colcon build")], (
+        "voice-assistant собирает узлы поверх рабочего пространства voice-base"
+    )
