@@ -6,6 +6,7 @@
     только ``text`` и видео с подписью молча пропускала;
   * файл скачивается через ``getFile``: ботам доступны файлы до 20 МБ. Больше — честный ответ, не тишина;
   * файл кладётся в ``run/media/inbox/``; индикатор пишет «Получил файл X, использую в черновике Y»;
+  * черновика для файла нет — файл становится заявкой на пост: студия собирает его сама (``studio_file_post``);
   * перед публикацией людей на присланном материале проверяют по правилу приватности канала
     (``docs/process/telegram-channel.md``): запись черновика получает ``privacy_check``.
 
@@ -126,6 +127,11 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
     progress.step(f"Получил файл {label}{size}: скачиваю (getFile)", "upload_document")
     path, reason = download(bot, media, jobs.run_dir() / "media" / "inbox", message_id)
     if path is None:
+        if not post_id:
+            import studio_file_post
+
+            with cs.st.state_transaction(state_path) as current:
+                studio_file_post.drop(current, message_id)  # файла нет — заявки на пост с ним тоже нет
         progress.fail(reason)
         return _done(state_path, post_id, "file", progress, started, out)
     progress.note(f"Получил файл {path.name} ({mb(path.stat().st_size)}): лежит в run/media/inbox/")
@@ -143,26 +149,38 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
         )
         return _done(state_path, post_id, "file", progress, started, out, ok=True)
     if not post_id:
-        progress.finish(f"Получил файл {path.name}. Черновика на обсуждении нет — положил в inbox, возьму в следующий")
-        return _done(state_path, post_id, "file", progress, started, out, ok=True)
+        # Черновика для файла нет — файл сам становится заявкой на пост. До 20.12 он ложился в ящик со словами
+        # «возьму в следующий», и никто его оттуда не брал.
+        import studio_file_post
+
+        return studio_file_post.accept(bot, state_path, path, media, caption, message_id, progress, started, out)
     if smedia.kind_of(path) is None:
         progress.finish(
             f"Получил файл {path.name}, сохранил. В черновик {post_id} такой тип не ставлю: только фото, GIF, видео"
         )
         return _done(state_path, post_id, "file", progress, started, out, ok=True)
     record = (cs.st.load_state(state_path).get("posts") or {}).get(post_id) or {}
+    import studio_file_look as look
+
+    # Что на файле — студия смотрит сама (studio_file_look): Шифу видит итог, люди в кадре — предупреждение.
+    seen = look.watch(path, progress, jobs.run_dir() / "media" / "look")
     progress.step(f"Получил файл {path.name}, использую в черновике {post_id}", "upload_video")
-    updated = dict(record, id=post_id, media_path=str(path), media_choice=f"inbox:{path.name}")
+    # media_ref — готовый файл из репозитория, публикатор берёт его раньше media_path: с прежним media_ref в канал
+    # ушла бы старая картинка, а не файл Шифу, который стоит в черновике. shifu_file — чтобы «Медиа» к нему вернулась.
+    choice = {"media_path": str(path), "media_choice": f"inbox:{path.name}", "media_ref": "", "shifu_file": str(path)}
+    updated = dict(record, id=post_id, **choice)
     ok, reason = jobs.update_draft(bot, updated, cs.SHIFU_CHAT_ID, new_media=path)
     if not ok:
         progress.fail(reason)
         return _done(state_path, post_id, "file", progress, started, out)
-    fields = {"media_path": str(path), "media_choice": f"inbox:{path.name}", "message_kind": "media"}
+    fields = dict(choice, message_kind="media")
     fields |= jobs.message_fields(updated)
-    jobs.save_fields(state_path, post_id, dict(fields, privacy_check=PRIVACY_NOTE))
+    if seen:
+        fields["file_look"] = look.kept(seen)
+    jobs.save_fields(state_path, post_id, dict(fields, privacy_check=look.privacy_note(seen) or PRIVACY_NOTE))
     progress.finish(
         f"Готово: файл {path.name} — медиа черновика {post_id}, черновик с ним — следующим сообщением. "
-        f"Отметил: людей на кадре проверить до публикации"
+        + look.people_line(seen, "Отметил: людей на кадре проверить до публикации")
     )
     return _done(state_path, post_id, "file", progress, started, out, ok=True)
 

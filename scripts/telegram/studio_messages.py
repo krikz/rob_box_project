@@ -5,7 +5,9 @@
   1а. материал для другого канала (примета канала в подписи или в недавнем тексте, studio_channels) →
       в медиатеку этого канала; в черновики и ящик РОББОКСа он не попадает (#6374); просьба или вопрос
       про другой канал и ответ на черновик его выпуска → запись в его requests.jsonl и честный ответ;
-  2. файл (фото, видео, GIF, документ; подпись — в ``caption``) → studio_inbox.attach_job в черновик;
+  2. файл (фото, видео, GIF, документ; подпись — в ``caption``) → studio_inbox.attach_job: ответом на черновик
+     или пока с черновиком работают — в него; иначе кнопки «в черновик или новый пост»; черновиков нет — файл
+     становится заявкой на пост (studio_file_post), и следующие слова Шифу — его описание, а не разговор;
   3. стикер, голосовое и прочее, что студия не принимает → «такое пока не умею», с перечнем, что умею;
   4. текст (или подпись) с просьбой о действии (studio_intent.classify) → работа над черновиком
      (studio_intent.target); черновиков несколько и неясно, над каким, → кнопки «к какому черновику?»;
@@ -24,6 +26,7 @@ from typing import Optional
 
 import channel_studio as cs
 import studio_channels as channels
+import studio_file_post as file_post
 import studio_inbox as inbox
 import studio_intent as intent
 import studio_library_intake as intake
@@ -78,6 +81,11 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
                 key, channels.job, bot, state_path, cs.SHIFU_CHAT_ID, decision["channel"], decision["media"],
                 decision["caption"], decision["message_id"], out, decision.get("remark", ""),
             )  # fmt: skip
+    elif kind == "describe":
+        # Слова о присланном файле. Сборка уже идёт (ждёт тишины) — она возьмёт и эти слова; нет — начинаем.
+        key = file_post.job_key(decision["file_message"])
+        if runner.claim(key):
+            runner.submit(key, file_post.build, bot, state_path, decision["file_message"], out)
     elif kind == "action":
         _action(bot, state_path, decision, runner, out)
     elif kind == "confirm":
@@ -126,6 +134,17 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         return dict(base, kind="unsupported", note=what, answer=answer)
     if rules.is_rule(note):
         return _decide_rule(state, base, reply_to)
+    if file_post.answers_question(state, note, reply_to) and not intent.classify(note):
+        # Студия ждёт кнопки «в черновик или новый пост», а Шифу пишет, что на файле: слова уйдут вместе с файлом.
+        pending = state["pending_request"]
+        pending["text"] = f"{pending.get('text') or ''} {note}".strip()
+        return dict(base, kind="nodraft", answer=file_post.QUESTION_ANSWER)
+    if file_post.takes(state, note, reply_to):
+        if file_post.cancels(note):
+            file_post.close(state)
+            return dict(base, kind="nodraft", answer=file_post.CANCEL_ANSWER)
+        request = file_post.add_note(state, note)
+        return dict(base, kind="describe", file_message=request.get("message_id"))
     action = intent.classify(note)
     if not action:
         post_id, _candidates = intent.target(state, note, reply_to)
@@ -147,7 +166,19 @@ def _decide_rule(state: dict, base: dict, reply_to: Optional[int]) -> dict:
 
 
 def _decide_file(state: dict, base: dict, media: dict, reply_to: Optional[int]) -> dict:
+    """Куда файл: в черновик, о котором речь, или в новый пост.
+
+    В черновик без вопроса — когда файл прислан ответом на него или с ним прямо сейчас работают
+    (``LAST_SHOWN_WINDOW``). Черновик лежит давно — файл может быть и не про него: 20.12 видео для нового поста
+    пришло бы в утренний черновик дневника, останься тот на обсуждении. Тогда выбор кнопками. MP3 — не медиа
+    поста, а трек: его студия принимает без вопросов.
+    """
     post_id, candidates = intent.target(state, base["note"], reply_to)
+    record = (state.get("posts") or {}).get(post_id) or {}
+    replied = bool(reply_to) and reply_to in intent.message_ids(record)
+    in_work = time.time() - intent.activity(record) <= intent.LAST_SHOWN_WINDOW
+    if post_id and not (replied or in_work or media.get("kind") == "audio"):
+        post_id, candidates = "", [post_id]
     if candidates:
         state["pending_request"] = {
             "action": cs.ACTION_FILE,
@@ -157,7 +188,13 @@ def _decide_file(state: dict, base: dict, media: dict, reply_to: Optional[int]) 
             "at": time.time(),
         }
         keyboard = _pick(state, candidates, cs.ACTION_FILE)
+        data = f"studio:post:{cs.FILE_NEW_POST}:{cs.ACTION_FILE}"
+        keyboard["inline_keyboard"].append([{"text": "Новый пост с этим файлом", "callback_data": data}])
         return dict(base, kind="ask", action=cs.ACTION_FILE, candidates=candidates, keyboard=keyboard)
+    if not post_id and media.get("kind") != "audio":
+        # Файл для нового поста: заявка открывается уже сейчас — слова, дописанные, пока он качается,
+        # не уйдут в разговор.
+        file_post.expect(state, media, base["message_id"], base["note"])
     note = base["note"] or media.get("name") or media["kind"]
     return dict(base, kind="file", post_id=post_id, media=media, caption=base["note"], note=note)
 
@@ -205,10 +242,11 @@ def _pick(state: dict, candidates: list, action: str) -> dict:
 
 
 def _ask(bot, decision: dict) -> None:
-    label = intent.LABELS.get(
-        decision["action"], "файл" if decision["action"] == cs.ACTION_FILE else decision["action"]
-    )
-    text = f"К какому черновику: {label}? Черновиков на обсуждении несколько — выбери кнопкой."
+    if decision["action"] == cs.ACTION_FILE:
+        text = "Куда этот файл: в черновик на обсуждении или в новый пост? Выбери кнопкой."
+    else:
+        label = intent.LABELS.get(decision["action"], decision["action"])
+        text = f"К какому черновику: {label}? Черновиков на обсуждении несколько — выбери кнопкой."
     bot.send_message(cs.SHIFU_CHAT_ID, text, keyboard=decision["keyboard"], parse_mode=None)
 
 
