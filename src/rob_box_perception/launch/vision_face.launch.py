@@ -12,6 +12,8 @@
 - есть ``nms_iou_threshold`` (default 0.45, single-class),
 - нет legacy ``input_topic`` (никогда не объявлялся для face),
 - preflight WARN префикс ``vision_face``,
+- смерть узла ``vision_face`` гасит launch (``OnProcessExit`` → ``Shutdown``): ``observe_node``
+  (#6158) в том же launch не держит контейнер живым без узла лиц, Docker его перезапускает,
 - ``extra_params=FACE_RECOGNITION_PARAMS`` — узнавание лица (ArcFace +
   FaceStore, ADR-0123, issue #2599 PR-B): без этого объявления
   ``ros2 launch`` отклонил бы ``arcface_enabled:=...`` и другие
@@ -30,6 +32,8 @@ Touchpoints:
 """
 
 from launch import LaunchDescription
+from launch.actions import RegisterEventHandler, Shutdown
+from launch.event_handlers import OnProcessExit
 from launch_ros.actions import Node
 
 from rob_box_perception.launch_factory import make_hailo_node_launch
@@ -100,6 +104,16 @@ def generate_launch_description() -> LaunchDescription:
         preflight_prefix='vision_face',
         extra_params=FACE_RECOGNITION_PARAMS,
     )
+    face_node = next(entity for entity in description.entities if isinstance(entity, Node))
+    # Смерть vision_face гасит весь launch (испытание Lyrical 20.12.2026, #6302). observe_node живёт в том же
+    # launch, и без этого обработчика launch переживал узел лиц: после fail-fast «камера не дала кадр за 10 с»
+    # (ADR-0018) контейнер не выходил, `restart: unless-stopped` не срабатывал, по unhealthy Docker сам не
+    # перезапускает - лиц не было до ручного перезапуска (10:50:58Z -> 12:54Z). Теперь как у vision-hailo:
+    # узел умер -> launch завершается -> Docker перезапускает контейнер, и тот ждёт камеру заново.
+    description.add_action(RegisterEventHandler(OnProcessExit(
+        target_action=face_node,
+        on_exit=[Shutdown(reason='vision_face завершился - launch гаснет, контейнер перезапустится')],
+    )))
     # #6158: «понаблюдай» - камера и детектор только на время наблюдения, модель - та же vision-LLM, что у кличек.
     description.add_action(Node(
         package='rob_box_perception',
