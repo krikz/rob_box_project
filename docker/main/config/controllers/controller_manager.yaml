@@ -8,6 +8,18 @@ controller_manager:
     # Частота обновления controller manager (Hz)
     update_rate: 50  # 50 Hz = 20ms cycle time
 
+    # Диагностика цикла (ros2_control 6.14, #3749): уровни периодичности и времени исполнения менеджера,
+    # контроллеров и железа в /diagnostics судятся по последним 10 с, а не по всему времени с запуска —
+    # медленный такт на старте не держит WARN до конца работы. Статистика с запуска остаётся, недавняя
+    # добавляется ключами periodicity.recent.* (её читает 4.1, docker/main/scripts/trial_checks.sh, строка 4).
+    diagnostics:
+      controller_manager:
+        window_duration: 10.0
+      controllers:
+        window_duration: 10.0
+      hardware_components:
+        window_duration: 10.0
+
     # FIX: Явно указываем топик robot_description
     robot_description_topic: /robot_description
 

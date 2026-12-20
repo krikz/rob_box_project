@@ -257,8 +257,33 @@ check_ros2_control() {
     printf '%s\n' "$listing" | grep -E 'controller|broadcaster' | evidence
 }
 
+cm_periodicity() {
+    # cm_periodicity <вывод `ros2 topic echo` статуса «Controller Manager Activity» из /diagnostics>: «частота
+    # среднее сигма» цикла менеджера. Окно последних секунд (periodicity.recent.*, ros2_control 6.14 #3749,
+    # diagnostics.controller_manager.window_duration в controller_manager.yaml), без окна — с запуска.
+    printf '%s\n' "$1" | awk '
+        /^[[:space:]-]*name:/ {active = ($0 ~ /Controller Manager Activity/)}
+        active && /^[[:space:]-]*key:/ {key = $NF}
+        active && /^[[:space:]-]*value:/ {value = $NF; gsub(/\047|"/, "", value); values[key] = value}
+        END {
+            prefix = ("periodicity.recent.average" in values) ? "periodicity.recent." : "periodicity."
+            if ((prefix "average") in values)
+                print values["update_rate"], values[prefix "average"], values[prefix "standard_deviation"]
+        }'
+}
+
 check_wheels() {
-    local rate joints names velocities moving
+    local rate joints names velocities moving cm cm_note="" cm_off=0
+    ros_in ros2-control 15 ros2 topic echo --once \
+        --filter "any('Controller Manager Activity' in s.name for s in m.status)" /diagnostics
+    cm=$(cm_periodicity "$ROS_OUT")
+    if [ -n "$cm" ]; then
+        # Порог — как у самого менеджера (diagnostics.threshold.controller_manager.periodicity.*.warn = 5 Гц).
+        cm_off=$(printf '%s\n' "$cm" | awk '{d = $2 - $1; if (d < 0) d = -d; print (d > 5 || $3 > 5) ? 1 : 0}')
+        cm_note=$(printf '%s\n' "$cm" | awk '{printf "; цикл CM %.1f ± %.1f Гц из %s", $2, $3, $1}')
+    else
+        cm_note="; диагностики цикла CM нет"
+    fi
     ros_in ros2-control "$WINDOW" ros2 topic hz /diff_drive_controller/odom
     rate=$(rate_of "$ROS_OUT")
     ros_in ros2-control 15 ros2 topic echo --once /joint_states
@@ -275,8 +300,11 @@ check_wheels() {
         verdict 4 "колёса и одометрия колёс (робот стоит)" FAIL "odom ${rate} Гц; в /joint_states колёс: $names, ждали 4"
     elif [ "$moving" -gt 0 ]; then
         verdict 4 "колёса и одометрия колёс (робот стоит)" FAIL "odom ${rate} Гц; колесо крутится на месте: ${velocities% }"
+    elif [ "$cm_off" = 1 ]; then
+        # Цикл колёс держит не ту частоту или дрожит: одометрия ещё в норме, но запас кончается — записать.
+        verdict 4 "колёса и одометрия колёс (робот стоит)" WARN "odom ${rate} Гц; 4 колеса$cm_note"
     else
-        verdict 4 "колёса и одометрия колёс (робот стоит)" PASS "odom ${rate} Гц; 4 колеса, скорости ${velocities% }"
+        verdict 4 "колёса и одометрия колёс (робот стоит)" PASS "odom ${rate} Гц; 4 колеса, скорости ${velocities% }$cm_note"
     fi
 }
 
