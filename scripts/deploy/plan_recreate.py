@@ -15,8 +15,8 @@
 Печатает строки для `eval` в оболочке выкатки:
 
     export VOICE_ASSISTANT_TAG=dev-17ba18e    образ под новым тегом тот же, что у работающего контейнера
-                                              (ID совпал): переменной возвращается прежний тег, и
-                                              `compose up -d` контейнер не трогает;
+                                              (ID совпал или совпало содержимое — ниже): переменной
+                                              возвращается прежний тег, и `compose up -d` контейнер не трогает;
     export ROBBOX_FORCE_RECREATE='nav2 …'     пересоздать принудительно: файлы из git под bind-томами
                                               сервиса внутри репозитория новее контейнера (содержимое
                                               томов compose не видит) или процесс контейнера работает
@@ -27,6 +27,12 @@
 Остальное решает сам `docker compose up -d`: сменился образ или настройки сервиса — пересоздаёт, нет —
 оставляет. Сверка идёт с запущенными контейнерами, а не с прежним чекаутом: стенд HIL и ручные опыты
 пересоздают контейнеры мимо выкатки.
+
+Тот же образ — это тот же ID или то же содержимое: список слоёв (`RootFS.Layers`), настройки запуска (`Config`:
+Env, Cmd, Entrypoint, WorkingDir, Labels…), ОС и архитектура. Время сборки в историю образа (`history[*].created`) и в
+`created` в сверку не входит. Сборка из кеша может переписать время у записи истории с пустым слоем, и ID образа
+сменится при тех же слоях: `telegram-bot` между наборами `test-0f996a7` и `test-f067df2` (20.12.2026) отличался
+одним `history[53].created`, и выкатка с `restart_scope=changed` пересоздала его зря, оборвав связь через бота.
 
 --restore-tags: если прежнего тега на плате нет (уборка образов его сняла), ставит его на тот же образ —
 иначе `compose up --pull never` не найдёт образ по строке.
@@ -45,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -88,6 +95,9 @@ IGNORE_FILE = ".recreate-ignore"
 #: Сколько ждать скачивания одного образа. Тот же образ под новым тегом — секунды (слои уже на плате);
 #: новый образ compose всё равно скачал бы позже, время выкатки от этого не растёт.
 PULL_TIMEOUT_S = 600.0
+#: Поля `Config` образа, которые не про запуск: у образов старого builder в них попадали ID родителя и имя хоста
+#: сборки. В содержимое для сверки не идут.
+CONFIG_VOLATILE = ("Image", "Hostname", "Domainname")
 
 
 class PlanError(Exception):
@@ -136,6 +146,17 @@ class State:
     image_ids: dict[str, str | None]
     #: путь файла из git → время изменения (UTC)
     tracked_mtimes: dict[str, datetime] = field(default_factory=dict)
+    #: ID образа → отпечаток содержимого (`content_key`); нет ID — сверка только по ID
+    image_contents: dict[str, str] = field(default_factory=dict)
+
+    def same_image(self, desired_id: str | None, running_id: str) -> bool:
+        """Образ под новой строкой тот же, что у работающего контейнера: тот же ID или то же содержимое."""
+        if desired_id is None:
+            return False
+        if desired_id == running_id:
+            return True
+        desired_key = self.image_contents.get(desired_id)
+        return desired_key is not None and desired_key == self.image_contents.get(running_id)
 
 
 @dataclass
@@ -194,9 +215,14 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
                 break
             old_value = container.config_image[len(prefix) :]
             desired_id = state.image_ids.get(desired)
-            if old_value != new_value and (desired_id is None or desired_id != container.image_id):
+            if old_value != new_value and not state.same_image(desired_id, container.image_id):
                 reason = f"образ сменился ({old_value} → {new_value})"
                 break
+            if old_value != new_value and desired_id != container.image_id:
+                plan.notes.append(
+                    f"{service}: ID образа под {new_value} другой ({_short(desired_id)} против"
+                    f" {_short(container.image_id)}), содержимое то же — время сборки не в счёт"
+                )
             old_values.add(old_value)
         else:
             if len(old_values) == 1 and new_value not in old_values:
@@ -261,7 +287,7 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
             continue
         desired = state.images.get(service, "")
         desired_id = state.image_ids.get(desired)
-        router_changes = service in plan.force or desired_id is None or desired_id != container.image_id
+        router_changes = service in plan.force or not state.same_image(desired_id, container.image_id)
         if router_changes:
             note = f"роутер {service} пересоздаётся — вместе с ним все службы платы"
             plan.notes.append(note)
@@ -288,6 +314,57 @@ def _age_words(seconds: float) -> str:
 def _one_line(value: str) -> str:
     """Строка отчёта не выходит за свою строку-комментарий: её читает `eval` по соседству."""
     return " ".join(value.split())
+
+
+def _short(image_id: str | None) -> str:
+    """`sha256:9098bfd47120…` — для отчёта хватает 12 знаков."""
+    if not image_id:
+        return "нет"
+    return image_id.removeprefix("sha256:")[:12]
+
+
+def content_key(item: dict) -> str:
+    """Отпечаток содержимого образа по ответу `docker image inspect`: слои, настройки запуска, ОС и архитектура.
+
+    Время сборки (`Created`, история образа) в отпечаток не входит: в ответе `docker image inspect` истории нет вовсе,
+    а `Created` не берётся.
+    """
+    config = {key: value for key, value in (item.get("Config") or {}).items() if key not in CONFIG_VOLATILE}
+    payload = {
+        "layers": (item.get("RootFS") or {}).get("Layers") or [],
+        "config": config,
+        "os": item.get("Os") or "",
+        "architecture": item.get("Architecture") or "",
+        "variant": item.get("Variant") or "",
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def image_contents(image_ids: list[str]) -> dict[str, str]:
+    """ID образа → отпечаток содержимого, одним `docker image inspect`. Образ без слоёв или не прочитан — его нет.
+
+    docker печатает найденные образы и при коде 1 (часть ID не найдена) — их и берём. Ответ не разобран — пусто:
+    сверка тогда только по ID, и compose пересоздаст контейнер, как до этой правки.
+    """
+    wanted = sorted({image_id for image_id in image_ids if image_id})
+    if not wanted:
+        return {}
+    result = subprocess.run(  # noqa: S603
+        ["docker", "image", "inspect", *wanted],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        items = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return {}
+    contents = {}
+    for item in items if isinstance(items, list) else []:
+        image_id = str(item.get("Id") or "")
+        if image_id and (item.get("RootFS") or {}).get("Layers"):
+            contents[image_id] = content_key(item)
+    return contents
 
 
 def render_env(plan: Plan, project: str) -> str:
@@ -375,6 +452,7 @@ def collect(project_dir: Path) -> State:
     image_ids: dict[str, str | None] = {}
     for reference in sorted({*images.values(), *(c.config_image for c in containers.values())} - {""}):
         image_ids[reference] = _image_id(reference)
+    contents = image_contents([*(i for i in image_ids.values() if i), *(c.image_id for c in containers.values())])
 
     tracked_mtimes: dict[str, datetime] = {}
     top = Path(_run(["git", "rev-parse", "--show-toplevel"], project_dir).strip())
@@ -394,7 +472,7 @@ def collect(project_dir: Path) -> State:
                 tracked_mtimes[str(path)] = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             except OSError:
                 continue
-    return State(project, images, raw_images, bind_sources, containers, image_ids, tracked_mtimes)
+    return State(project, images, raw_images, bind_sources, containers, image_ids, tracked_mtimes, contents)
 
 
 def read_ignore(project_dir: Path) -> list[str]:
@@ -473,7 +551,9 @@ def pull_missing(state: State, timeout_s: float = PULL_TIMEOUT_S) -> list[str]:
             error = _one_line(result.stderr.strip()[-200:])
             notes.append(f"образ {reference} не скачан (код {result.returncode}: {error}) — сверка без него")
             continue
-        state.image_ids[reference] = _image_id(reference)
+        state.image_ids[reference] = new_id = _image_id(reference)
+        if new_id and new_id not in state.image_contents:
+            state.image_contents.update(image_contents([new_id]))
         notes.append(f"скачан образ {reference}: его не было на плате (профиль вне preflight)")
     return notes
 
