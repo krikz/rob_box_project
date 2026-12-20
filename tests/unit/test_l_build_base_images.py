@@ -180,3 +180,26 @@ def test_input_tag_is_built_together_with_the_floating_tags():
         assert entry["image"] in tags, name
         assert set(entry["floating_tags"].splitlines()) < set(tags), name
         assert entry["image"] not in entry["floating_tags"].splitlines(), name
+
+
+def test_every_base_job_reports_its_upstream_without_failing():
+    """Новый upstream база сама не подхватывает: строка в итоге job'а показывает
+    отставание. Справка не должна валить сборку и идёт только с реестром."""
+    for name, job in _build_jobs().items():
+        steps = job["steps"]
+        verify = _step_index(
+            steps,
+            lambda s: "verify-image-in-registry.sh" in s.get("run", "") and s.get("id") != "inputs",
+        )
+        report = _step_index(steps, lambda s: "base_upstream_report.py" in s.get("run", ""))
+        assert verify < report, name
+        step = steps[report]
+        assert step.get("continue-on-error") is True, name
+        assert "inputs.push_to_registry" in step["if"], name
+        assert step["env"] == {
+            "NAME": "${{ matrix.name }}",
+            "DOCKERFILE": "${{ matrix.dockerfile }}",
+            "IMAGE": "${{ matrix.image }}",
+            "BUILD_ARGS": "${{ matrix.build_args }}",
+        }, name
+        assert '--summary "$GITHUB_STEP_SUMMARY"' in step["run"], name

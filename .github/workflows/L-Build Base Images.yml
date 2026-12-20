@@ -34,7 +34,9 @@ name: "L: Build Base Images"
 # истории образа плывёт, прогон 50661414856: ros2-zenoh и pcl), и следующий
 # «Build All» пересобирал с нуля всё, что стоит на базе. Новый upstream
 # (ros:lyrical-ros-base по плавающему тегу) база берёт правкой своих входов
-# или force_rebuild — сама при любом запуске больше не подхватывает.
+# или force_rebuild — сама при любом запуске больше не подхватывает. Чтобы
+# отставание было видно, job пишет в итог строку: digest upstream сейчас и
+# собрана ли база на нём (scripts/ci/base_upstream_report.py, без сборки).
 #
 # rmw_zenoh_cpp базы ставят из ROS APT своего дистрибутива (Lyrical — 0.10.x,
 # закреплён в Dockerfile баз); .deb Humble из docker/base/vendor убраны после
@@ -169,6 +171,19 @@ jobs:
           REPO="${IMAGE#*/}"
           bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
 
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
+
   # Сборка базового образа RTAB-Map (для SLAM)
   build-rtabmap:
     needs: prepare
@@ -233,6 +248,19 @@ jobs:
         run: |
           REPO="${IMAGE#*/}"
           bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
+
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
 
   # Сборка базового образа DepthAI (для OAK-D камеры)
   build-depthai:
@@ -299,6 +327,19 @@ jobs:
           REPO="${IMAGE#*/}"
           bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
 
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
+
   # Сборка базового образа PCL (для лидаров): FROM ros2-zenoh → needs.
   build-pcl:
     needs: [prepare, build-ros2-zenoh]
@@ -363,6 +404,19 @@ jobs:
         run: |
           REPO="${IMAGE#*/}"
           bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
+
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
 
   # Итоговая сводка
   summary:

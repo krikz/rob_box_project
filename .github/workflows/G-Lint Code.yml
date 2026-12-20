@@ -432,10 +432,12 @@ jobs:
       # scripts/build/buildx_build.sh), состав — из docker/build-manifest.yaml.
       # Второй файл — локальный раннер workflow-шагов (scripts/ci/run_workflow_job.py). Третий — перевод
       # плавающих тегов базы на образ по хешу входов, когда сборка не нужна (реестр — фейк в памяти).
+      # Четвёртый — строка об отставании базы от upstream в итоге job'а (Docker Hub подставной).
       - name: L-Build Base Images + local-run guards (run 36351952819)
         run: |
           python -m pytest tests/unit/test_l_build_base_images.py tests/unit/test_run_workflow_job.py \
             scripts/ci/tests/test_point_base_tags.py \
+            scripts/ci/tests/test_base_upstream_report.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
