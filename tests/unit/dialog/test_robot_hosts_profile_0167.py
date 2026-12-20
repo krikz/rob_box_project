@@ -23,9 +23,10 @@ HOSTS = {
     "dialog_node": VOICE / "rob_box_voice" / "dialog_node.py",
     "stt_node": VOICE / "rob_box_voice" / "stt_node.py",
 }
+#: YAML узлов — только у робота (#6302: копий в пакете нет).
 YAMLS = {
-    "dialog_node": (CONFIG / "voice_assistant" / "dialog_node.yaml", VOICE / "config" / "dialog_node.yaml"),
-    "stt_node": (CONFIG / "voice_assistant" / "stt_node.yaml", VOICE / "config" / "stt_node.yaml"),
+    "dialog_node": (CONFIG / "voice_assistant" / "dialog_node.yaml",),
+    "stt_node": (CONFIG / "voice_assistant" / "stt_node.yaml",),
 }
 OPERATOR_TURNS = REPO / "src" / "rob_box_supervisor" / "rob_box_supervisor" / "operator_turns.py"
 

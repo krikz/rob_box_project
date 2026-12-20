@@ -10,7 +10,7 @@ tts_node:
     provider: minimax
     # Issue #2609 — Silero только аварийный fallback; без этого ключа
     # срабатывал дефолт кода (true) и tts_node грузил torch + модель на
-    # каждом старте, хотя в src/rob_box_voice/config он давно выключен.
+    # каждом старте (тогда выключен он был только в копии пакета; копии больше нет, #6302).
     silero_warm_load: false
     silero_speaker: aidar
     silero_sample_rate: 48000

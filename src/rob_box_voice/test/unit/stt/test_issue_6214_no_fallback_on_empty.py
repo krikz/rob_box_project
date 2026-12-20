@@ -82,8 +82,7 @@ def test_the_old_behaviour_by_default_of_the_function():
     assert minimax.calls == 1 and [a.provider for a in attempts][:2] == ["yandex", "minimax"]
 
 
-def test_both_configs_switch_the_fallback_on_empty_off_explicitly():
-    for path in (REPO_ROOT / "src/rob_box_voice/config/stt_node.yaml",
-                 REPO_ROOT / "docker/sound/config/voice_assistant/stt_node.yaml"):
+def test_robot_config_switches_the_fallback_on_empty_off_explicitly():
+    for path in (REPO_ROOT / "docker/sound/config/voice_assistant/stt_node.yaml",):
         params = yaml.safe_load(path.read_text(encoding="utf-8"))["stt_node"]["ros__parameters"]
         assert params["stt_fallback_on_empty"] is False, path

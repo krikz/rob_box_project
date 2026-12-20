@@ -177,6 +177,7 @@ if [ -f /config/voice_assistant/tts_node.yaml ]; then
     exec ros2 launch /config/voice_assistant/voice_assistant_headless.launch.py \
         config_dir:=/config/voice_assistant
 else
-    echo "Используется конфигурация по умолчанию (per-node YAML из образа)"
-    exec ros2 launch /config/voice_assistant/voice_assistant_headless.launch.py
+    # YAML узлов живут только в docker/sound/config/voice_assistant (#6302): в образе их нет, запускать не с чем.
+    echo "❌ нет /config/voice_assistant/tts_node.yaml — конфиги узлов голоса только в томе docker/sound/config/voice_assistant" >&2
+    exit 1
 fi

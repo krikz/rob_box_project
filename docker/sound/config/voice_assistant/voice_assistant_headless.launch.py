@@ -4,12 +4,10 @@ Headless Voice Assistant Launch для Vision Pi
 Лицо LED-матрицы здесь не запускается: face_node живёт в led-matrix на Vision Pi (ADR-0150 PR-3a)
 
 Issue #1004 fix (ADR-0004): каждый Node грузит СВОЙ per-node YAML
-(audio_node.yaml / tts_node.yaml / ...) из config_dir (по умолчанию —
-src/rob_box_voice/config/ из образа; в docker-деплое оператор передаёт
-config_dir:=/config/voice_assistant, см. start_voice_assistant.sh).
-Докер-сборка копирует src/config/<node>.yaml в
-install/rob_box_voice/share/rob_box_voice/config/<node>.yaml, поэтому
-FindPackageShare('rob_box_voice').config отдаёт правильный путь.
+(audio_node.yaml / tts_node.yaml / ...) из config_dir — по умолчанию
+/config/voice_assistant: сюда монтируется docker/sound/config/voice_assistant,
+единственная копия YAML узлов (#6302: в образе и в пакете их нет).
+start_voice_assistant.sh передаёт тот же config_dir явно.
 Монолитного voice_assistant.yaml нет: вложенные <node>: секции создавали
 dotted-имена, которые ноды не читали (issue #1004).
 """
@@ -18,7 +16,6 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 from rob_box_core import dialog_engine
 
 
@@ -28,11 +25,8 @@ def generate_launch_description():
     # Аргументы
     config_dir_arg = DeclareLaunchArgument(
         'config_dir',
-        default_value=PathJoinSubstitution([
-            FindPackageShare('rob_box_voice'),
-            'config',
-        ]),
-        description='Directory with per-node ROS2 config YAMLs'
+        default_value='/config/voice_assistant',
+        description='Каталог YAML узлов (том docker/sound/config/voice_assistant)'
     )
 
     namespace_arg = DeclareLaunchArgument(

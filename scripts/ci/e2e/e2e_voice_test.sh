@@ -146,7 +146,7 @@ E2E_SYNTH_CACHE_TTL_DAYS="${E2E_SYNTH_CACHE_TTL_DAYS:-30}"
 # 1 — пред-синтез акта не удался: акт не начинается (E2E_INFRA_FAIL synth|scenario_too_long|eq|eq_duration).
 E2E_PRESYNTH="${E2E_PRESYNTH:-1}"
 E2E_PRESYNTH_FAILED=0
-# MiniMax T2A v2 — те же дефолты, что у tts_node (config/tts_node.yaml).
+# MiniMax T2A v2 — те же дефолты, что у tts_node (docker/sound/config/voice_assistant/tts_node.yaml).
 MINIMAX_TTS_MODEL="${MINIMAX_TTS_MODEL:-speech-02-hd}"
 MINIMAX_TTS_BASE_URL="${MINIMAX_TTS_BASE_URL:-https://api.minimax.io}"
 # Silero v5/v4 ru: torch.package-файл. Пути — как в tts_node (/models/silero),

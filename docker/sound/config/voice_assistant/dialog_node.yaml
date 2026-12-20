@@ -1,6 +1,5 @@
 # dialog_node.yaml — хост диалога v2 (ADR-0150 PR-8 #3702), единственная нода диалога (флаг движка снят,
-# #4354 A3). Две копии: docker/sound/config/voice_assistant/ (живой) и src/rob_box_voice/config/ —
-# менять синхронно (сверяет src/rob_box_voice/test/test_yaml_param_consistency.py).
+# #4354 A3). Копия одна — эта (#6302: YAML узлов в пакете rob_box_voice больше нет).
 #
 # Ключи API провайдеров — из окружения (как у остальных нод), в yaml их нет.
 dialog_node:

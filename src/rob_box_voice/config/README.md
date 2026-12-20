@@ -1,42 +1,21 @@
 # rob_box_voice/config
 
-Per-node ROS2 parameter files (issue #1004 fix, ADR-0004).
+YAML узлов здесь **нет** (#6302, опись уборки §3.3/§15): одна правда — `docker/sound/config/voice_assistant/<узел>.yaml`.
+Робот монтирует этот каталог в `/config/voice_assistant`, файл запуска получает его через `config_dir:=/config/voice_assistant`.
+Правка конфига узла — там, без пересборки образа. Файл запуска пакета `launch/voice_assistant.launch.py` требует
+`config_dir` явно — умолчания на каталог пакета больше нет.
 
-## Структура (по нодам)
+Здесь остались данные пакета, у которых пары на роботе нет:
 
-| Файл                | Нода           | Назначение                              |
-|---------------------|----------------|------------------------------------------|
-| audio_node.yaml     | audio_node     | ReSpeaker VAD, sample rate, эхо-гейты    |
-| stt_node.yaml       | stt_node       | Vosk/Yandex STT, fallback/retry (979)    |
-| tts_node.yaml       | tts_node       | Yandex/Silero/MiniMax TTS provider       |
-| dialog_node.yaml    | dialog_node    | Диалог v2: цепочки LLM Личности и чата   |
-| sound_node.yaml     | sound_node     | Sound effects pack, volume, animation   |
-| led_node.yaml       | led_node       | LED matrix brightness/colors            |
-| command_node.yaml   | command_node   | Nav2 команды (waypoints — через MCP)    |
-| speaker_id_node.yaml| speaker_id_node | Голосовая биометрия (issue #1077)       |
+| Файл | Кто читает |
+|---|---|
+| `accent_replacements.json` | словарь ударений TTS |
+| `sound_answer_manifest.json` | `core/sound_answer.py` — манифест звуковых ответов (ADR-0175) |
 
-## voice_assistant.yaml (сводка)
+## Правило (1:1, ADR-0004, issue #1004)
 
-Монолитный voice_assistant.yaml больше НЕ является рабочим конфигом
-(с 2026-08-05, issue #1004 fix). Оставлен как человекочитаемая **сводка**
-в стандартном ROS 2 формате (верхний ключ = имя ноды, `ros__parameters:`
-внутри). Живые конфиги — per-node файлы выше.
-
-Старый формат (`/**: ros__parameters: <node>: <param>`) создавал
-dotted-имена (`dialogue_node.llm_provider`), которые ноды НЕ читали —
-весь YAML молча игнорировался (rclpy отбрасывает необъявленные ключи без
-ошибки). Не возвращайтесь к нему.
-
-## Docker-деплой (Vision Pi)
-
-Операторские конфиги: `docker/sound/config/voice_assistant/<node>.yaml`
-(монтируются в `/config/voice_assistant` внутри контейнера и читаются
-`voice_assistant_headless.launch.py` через `config_dir:=/config/voice_assistant`).
-Правки применяются при рестарте контейнера.
-
-## Правило (1:1)
-
-* Каждый ключ в YAML ноды должен быть объявлен через `declare_parameter`
-  в коде этой ноды (иначе rclpy его молча игнорирует — класс бага issue #1004).
-* Регрессионный тест: `test/test_yaml_param_consistency.py`.
-* Меняйте per-node файлы для реальных параметров работающей ноды.
+* Каждый узел читает свой `<узел>.yaml` (секция `<узел>: ros__parameters:`); монолитного `voice_assistant.yaml` нет —
+  вложенные секции давали dotted-имена, которые узлы не читали.
+* Каждый ключ YAML должен быть объявлен через `declare_parameter` в коде узла (или в его помощнике), иначе rclpy его
+  молча игнорирует. Ключа нет в YAML — работает умолчание кода; тесты проверяют поведение робота (значение из YAML
+  робота или умолчание кода), а не наличие строки.
