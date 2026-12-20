@@ -121,6 +121,38 @@ def joint_states(velocity: float = 0.0) -> str:
     )
 
 
+def diagnostics(average: float = 49.998, deviation: float = 0.21, recent: bool = True) -> str:
+    """``ros2 topic echo --once /diagnostics`` менеджера: три статуса, в «Controller Manager Activity» — частота цикла.
+
+    ``recent=False`` — без окна ``window_duration`` (только статистика с запуска, как до #3749)."""
+    cm_values = [("update_rate", "50"), ("periodicity.average", "49.912"), ("periodicity.standard_deviation", "1.874")]
+    if recent:
+        cm_values += [
+            ("periodicity.recent.window_duration", "10.000000"),
+            ("periodicity.recent.sample_count", "500"),
+            ("periodicity.recent.average", f"{average:.6f}"),
+            ("periodicity.recent.standard_deviation", f"{deviation:.6f}"),
+        ]
+    else:
+        cm_values = [("update_rate", "50"), ("periodicity.average", f"{average:.6f}"),
+                     ("periodicity.standard_deviation", f"{deviation:.6f}")]
+
+    def status(name: str, message: str, values: list) -> str:
+        pairs = "".join(f"  - key: {key}\n    value: '{value}'\n" for key, value in values)
+        return f"- level: \"\\0\"\n  name: 'controller_manager: {name}'\n  message: {message}\n" \
+               f"  hardware_id: ros2_control\n  values:\n{pairs}"
+
+    return (
+        "header:\n  stamp:\n    sec: 1797780000\n    nanosec: 0\n  frame_id: ''\nstatus:\n"
+        + status("Controllers Activity", "All controllers are active",
+                 [("diff_drive_controller.periodicity.average", "12.5"), ("diff_drive_controller.state", "active")])
+        + status("Hardware Components Activity", "All hardware components are active",
+                 [("VescSystem.read_cycle.periodicity.average", "11.0"), ("VescSystem.state", "active")])
+        + status("Controller Manager Activity", "Controller Manager is running", cm_values)
+        + "---\n"
+    )
+
+
 TF_ECHO = (
     "At time 1797760000.100000000\n"
     "- Translation: [-0.171, -0.000, 0.591]\n"
@@ -174,6 +206,7 @@ def board(tmp_path: Path):
     answer("ros2-control", "list_controllers", controllers())
     answer("ros2-control", "/diff_drive_controller/odom", hz(50.02), rc=124)
     answer("ros2-control", "/joint_states", joint_states())
+    answer("ros2-control", "Controller Manager Activity", diagnostics())
     answer("robot-state-publisher", "/tmp/rob_box.urdf", "4\n")
     answer("lslidar", "/scan", hz(10.03), rc=124)
     answer("robot-state-publisher", "tf2_echo", TF_ECHO, rc=124)
@@ -333,6 +366,26 @@ def test_bus_off_fails_and_spawner_retry_only_warns(board):
     assert level == "WARN" and "«Failed» в /tmp/spawner.log: 2" in details
     board.logs("ros2-control", "CAN controller state: ERROR-ACTIVE\n[ERROR] CAN bus state BUS-OFF\n")
     assert verdicts(board())["3"][0] == "FAIL"
+
+
+def test_row_4_reports_the_recent_controller_manager_cycle(board):
+    """#3749: частота цикла менеджера за последние 10 с — в деталях строки 4; не та частота или дрожь — WARN."""
+    level, details = verdicts(board())["4"]
+    assert level == "PASS" and "цикл CM 50.0 ± 0.2 Гц из 50" in details, details
+    board.answer("ros2-control", "Controller Manager Activity", diagnostics(average=41.3, deviation=2.0))
+    level, details = verdicts(board())["4"]
+    assert level == "WARN" and "цикл CM 41.3 ± 2.0 Гц из 50" in details, details
+    board.answer("ros2-control", "Controller Manager Activity", diagnostics(average=49.9, deviation=6.1))
+    assert verdicts(board())["4"][0] == "WARN"
+
+
+def test_row_4_falls_back_to_since_start_statistics_or_says_there_are_none(board):
+    board.answer("ros2-control", "Controller Manager Activity", diagnostics(average=49.7, deviation=0.4, recent=False))
+    level, details = verdicts(board())["4"]
+    assert level == "PASS" and "цикл CM 49.7 ± 0.4 Гц из 50" in details, details
+    board.answer("ros2-control", "Controller Manager Activity", "", rc=124)
+    level, details = verdicts(board())["4"]
+    assert level == "PASS" and "диагностики цикла CM нет" in details, details
 
 
 def test_wheel_turning_in_place_or_slow_odometry_fail_row_4(board):
