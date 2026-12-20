@@ -46,11 +46,21 @@ def _arg(path: Path, name: str) -> str:
     return found[0]
 
 
-def _run_of_script(path: Path) -> tuple:
+def _runs_of_script(path: Path) -> tuple:
+    """(RUN шага deps, RUN шага core, инструкции): два слоя — сбой ядра не выбрасывает собранный libpointmatcher."""
     instructions = _instructions(path)
     runs = [n for n, i in enumerate(instructions) if i.startswith("RUN ") and "rtabmap_pointmatcher.sh" in i]
-    assert len(runs) == 1, f"{path.name}: скрипт должен запускаться ровно одним RUN, найдено {len(runs)}"
-    return runs[0], instructions
+    assert len(runs) == 2, f"{path.name}: скрипт — двумя RUN (deps, core), найдено {len(runs)}"
+    deps, core = runs
+    assert instructions[deps].endswith("bash /tmp/rtabmap_pointmatcher.sh deps"), instructions[deps]
+    assert "bash /tmp/rtabmap_pointmatcher.sh core" in instructions[core], instructions[core]
+    return deps, core, instructions
+
+
+def _run_of_script(path: Path) -> tuple:
+    """RUN шага core и инструкции."""
+    _, core, instructions = _runs_of_script(path)
+    return core, instructions
 
 
 def test_script_pins_its_sources_and_stops_on_mismatch() -> None:
@@ -60,7 +70,7 @@ def test_script_pins_its_sources_and_stops_on_mismatch() -> None:
         assert re.search(rf"^{name}_VERSION=\d+\.\d+\.\d+$", text, flags=re.MULTILINE), name
         assert re.search(rf"^{name}_SHA256=[0-9a-f]{{64}}$", text, flags=re.MULTILINE), name
     # Каждый архив сверяется по sha256.
-    fetches = re.findall(r'^fetch "https://codeload\.github\.com/[^"]+" \\?\s*"(\$[A-Z0-9_]+)"', text, flags=re.MULTILINE)
+    fetches = re.findall(r'^\s*fetch "https://codeload\.github\.com/[^"]+" \\?\s*"(\$[A-Z0-9_]+)"', text, flags=re.MULTILINE)
     assert sorted(fetches) == ["$LIBNABO_SHA256", "$LIBPOINTMATCHER_SHA256", "$RTABMAP_SHA256"], fetches
     assert 'sha256sum -c -' in text
     # Статически и с -fPIC: обе библиотеки входят в librtabmap_core.so.
@@ -68,6 +78,9 @@ def test_script_pins_its_sources_and_stops_on_mismatch() -> None:
     assert "-DSHARED_LIBS=OFF" in text and "-DBUILD_SHARED_LIBS=OFF" in text
     # Сверки, без которых подмена ядра небезопасна или бесполезна.
     assert "cmp -s" in text, "нет сверки заголовков ядра с установленными"
+    # Ядро ищет g2o и GTSAM в /opt/ros/<дистрибутив>: без окружения ROS Version.h теряет RTABMAP_G2O/GTSAM
+    # (arm64, прогон 50650677434 — сверка остановила сборку).
+    assert '/opt/ros/${ROS_DISTRO:-lyrical}/setup.sh' in text
     assert '"$added" != "RTABMAP_POINTMATCHER"' in text, "нет сверки Version.h"
     for expected in ('Icp/Strategy = "1"', 'Icp/PointToPlane = "true"', 'Icp/MaxCorrespondenceDistance = "0.1"'):
         assert expected in text, expected
@@ -81,14 +94,17 @@ def test_script_pins_its_sources_and_stops_on_mismatch() -> None:
     ],
 )
 def test_both_images_rebuild_the_core_with_their_prefix(path: Path, copy_source: str, prefix: str) -> None:
-    run, instructions = _run_of_script(path)
-    assert instructions[run - 1] == f"COPY {copy_source} /tmp/rtabmap_pointmatcher.sh", instructions[run - 1]
-    command = instructions[run]
+    deps, core, instructions = _runs_of_script(path)
+    assert instructions[deps - 1] == f"COPY {copy_source} /tmp/rtabmap_pointmatcher.sh", instructions[deps - 1]
+    for package in ("libboost-program-options-dev", "libboost-date-time-dev", "libboost-chrono-dev", "libyaml-cpp-dev"):
+        assert package in instructions[deps], f"{path.name}: {package} нужен libpointmatcher"
+    command = instructions[core]
     assert f"RTABMAP_PREFIX={prefix} " in command
     assert 'RTABMAP_REF="$RTABMAP_CORE_REF"' in command and 'RTABMAP_SHA256="$RTABMAP_CORE_SHA256"' in command
-    for package in ("libboost-program-options-dev", "libboost-date-time-dev", "libboost-chrono-dev", "libyaml-cpp-dev"):
-        assert package in command, f"{path.name}: {package} нужен libpointmatcher"
     assert SHA256.fullmatch(_arg(path, "RTABMAP_CORE_SHA256"))
+    # ARG исходников ядра — после шага deps: их смена не пересобирает libpointmatcher.
+    refs = [n for n, i in enumerate(instructions) if i.startswith("ARG RTABMAP_CORE_")]
+    assert refs and min(refs) > deps, (refs, deps)
 
 
 def test_base_core_source_is_the_one_of_the_introlab_image() -> None:

@@ -80,11 +80,10 @@ RUN for package in ros-lyrical-rmw-zenoh-cpp ros-lyrical-zenoh-cpp-vendor; do \
 # и 14:42Z 20.12). Скрипт собирает их статически и пересобирает ядро той же версии из тех же исходников; меняются
 # только librtabmap_core и Version.h (сверка — в скрипте), rtabmap_ros образа остаётся. Страж —
 # tests/unit/docker/test_rtabmap_pointmatcher.py.
-ARG RTABMAP_CORE_REF=239e8469223b06b226ea625dc187860a51d75257
-ARG RTABMAP_CORE_SHA256=2d12cdf8c5d9465cd824f27bb55d8ccf0f864ba385c13fdac81af84c41adfbab
 # Под qemu на сборочной машине g++ на файл libpointmatcher берёт ~1 ГБ; 8 потоков — с запасом по памяти.
 ARG RTABMAP_BUILD_JOBS=8
 COPY rtabmap/rtabmap_pointmatcher.sh /tmp/rtabmap_pointmatcher.sh
+# Шаг 1 — libnabo и libpointmatcher (под qemu ~30 мин). Отдельный слой: сбой сверки ядра ниже его не выбрасывает.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         libboost-thread-dev \
@@ -97,8 +96,12 @@ RUN apt-get update && \
         curl \
         ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \
-    RTABMAP_PREFIX=/usr/local RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
-        RTABMAP_CMAKE_ARGS="-DWITH_OPENGV=ON" JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh && \
+    JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh deps
+# Шаг 2 — ядро rtabmap той же версии с ними (под qemu ~45 мин). ARG исходников — здесь, чтобы их смена не трогала шаг 1.
+ARG RTABMAP_CORE_REF=239e8469223b06b226ea625dc187860a51d75257
+ARG RTABMAP_CORE_SHA256=2d12cdf8c5d9465cd824f27bb55d8ccf0f864ba385c13fdac81af84c41adfbab
+RUN RTABMAP_PREFIX=/usr/local RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+        RTABMAP_CMAKE_ARGS="-DWITH_OPENGV=ON" JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh core && \
     rm /tmp/rtabmap_pointmatcher.sh
 
 # Удаляем APT прокси конфигурацию после установки пакетов

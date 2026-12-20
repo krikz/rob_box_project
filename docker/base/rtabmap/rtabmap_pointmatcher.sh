@@ -14,7 +14,11 @@
 # сверяется, что новый Version.h отличается от установленного ровно строкой RTABMAP_POINTMATCHER (иначе сборка
 # стоит), а члены RegistrationIcp и Parameters от этого флага не зависят.
 #
-# Переменные (все обязательны, кроме JOBS):
+# Запуск: rtabmap_pointmatcher.sh deps|core|all (по умолчанию all). Два шага — два слоя Dockerfile: под qemu
+# libpointmatcher собирается ~30 мин, ядро ~45 мин, и сбой сверки ядра не должен выбрасывать собранный libpointmatcher.
+#   deps — libnabo и libpointmatcher в /usr/local;
+#   core — ядро rtabmap (нужны переменные ниже) поверх установленного.
+# Переменные шага core (обязательны, кроме JOBS):
 #   RTABMAP_PREFIX      — префикс установленного rtabmap: /usr/local (база introlab) или /opt/ros/lyrical (apt).
 #   RTABMAP_REF         — коммит или тег introlab/rtabmap, из которого собран установленный (см. Dockerfile).
 #   RTABMAP_SHA256      — sha256 архива codeload.github.com этого коммита/тега.
@@ -22,7 +26,11 @@
 #   JOBS                — параллельность make (по умолчанию nproc).
 set -euo pipefail
 
-: "${RTABMAP_PREFIX:?}" "${RTABMAP_REF:?}" "${RTABMAP_SHA256:?}"
+MODE="${1:-all}"
+case "$MODE" in
+    deps|core|all) ;;
+    *) echo "rtabmap_pointmatcher: режим $MODE — ждали deps, core или all" >&2; exit 2 ;;
+esac
 RTABMAP_CMAKE_ARGS="${RTABMAP_CMAKE_ARGS:-}"
 JOBS="${JOBS:-$(nproc)}"
 
@@ -49,102 +57,125 @@ defines() {  # активные #define RTABMAP_* файла Version.h, по о�
     grep -E '^[[:space:]]*#define[[:space:]]+RTABMAP_[A-Z0-9_]+' "$1" | awk '{print $2}' | sort -u
 }
 
-installed_version_h="$(find "$RTABMAP_PREFIX/include" -path '*/rtabmap-*/rtabmap/core/Version.h' | head -n 1)"
-installed_core="$(find "$RTABMAP_PREFIX/lib" -maxdepth 2 -type f -name 'librtabmap_core.so.*.*.*' | head -n 1)"
-test -n "$installed_version_h" && test -n "$installed_core" || {
-    echo "rtabmap_pointmatcher: в $RTABMAP_PREFIX нет установленного rtabmap (Version.h, librtabmap_core.so.X.Y.Z)" >&2
-    exit 1
-}
-if defines "$installed_version_h" | grep -qx RTABMAP_POINTMATCHER; then
-    echo "rtabmap_pointmatcher: $installed_core уже собран с libpointmatcher — пересборка не нужна" >&2
-    exit 1
-fi
-installed_version="$(sed -n 's/^#define RTABMAP_VERSION "\(.*\)"$/\1/p' "$installed_version_h")"
-echo "rtabmap_pointmatcher: установлен rtabmap $installed_version — $installed_core"
+build_deps() {
+    # ── libnabo (статически, -fPIC: войдёт в librtabmap_core.so) ──────────────────────────────────────────────────────
+    fetch "https://codeload.github.com/ethz-asl/libnabo/tar.gz/refs/tags/$LIBNABO_VERSION" "$LIBNABO_SHA256" "$work/libnabo"
+    cmake -S "$work/libnabo" -B "$work/build-nabo" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSHARED_LIBS=OFF -DLIBNABO_BUILD_DOXYGEN=OFF \
+        -DLIBNABO_BUILD_EXAMPLES=OFF -DLIBNABO_BUILD_TESTS=OFF -DLIBNABO_BUILD_PYTHON=OFF
+    cmake --build "$work/build-nabo" -j "$JOBS"
+    cmake --install "$work/build-nabo"
 
-# ── libnabo (статически, -fPIC: войдёт в librtabmap_core.so) ──────────────────────────────────────────────────────
-fetch "https://codeload.github.com/ethz-asl/libnabo/tar.gz/refs/tags/$LIBNABO_VERSION" "$LIBNABO_SHA256" "$work/libnabo"
-cmake -S "$work/libnabo" -B "$work/build-nabo" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSHARED_LIBS=OFF -DLIBNABO_BUILD_DOXYGEN=OFF \
-    -DLIBNABO_BUILD_EXAMPLES=OFF -DLIBNABO_BUILD_TESTS=OFF -DLIBNABO_BUILD_PYTHON=OFF
-cmake --build "$work/build-nabo" -j "$JOBS"
-cmake --install "$work/build-nabo"
-
-# ── libpointmatcher (статически, -fPIC) ──────────────────────────────────────────────────────────────────────────
-fetch "https://codeload.github.com/norlab-ulaval/libpointmatcher/tar.gz/refs/tags/$LIBPOINTMATCHER_VERSION" \
-    "$LIBPOINTMATCHER_SHA256" "$work/libpointmatcher"
-# Boost 1.89+ (в Resolute 1.90) не поставляет библиотеку boost_system (она только заголовки с 1.69) — компонент
-# «system» в find_package роняет cmake. Правка точечная; не сработала — сборка стоит.
-# Тот же список — в шаблоне libpointmatcherConfig.cmake, который читает cmake rtabmap.
-sed -i 's/COMPONENTS thread system program_options/COMPONENTS thread program_options/' \
-    "$work/libpointmatcher/CMakeLists.txt" "$work/libpointmatcher/libpointmatcherConfig.cmake.in"
-if grep -q 'COMPONENTS thread system' \
-        "$work/libpointmatcher/CMakeLists.txt" "$work/libpointmatcher/libpointmatcherConfig.cmake.in"; then
-    echo "rtabmap_pointmatcher: правка Boost в libpointmatcher не легла" >&2
-    exit 1
-fi
-cmake -S "$work/libpointmatcher" -B "$work/build-pm" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
-    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_EXAMPLES=OFF -DBUILD_EVALUATIONS=OFF \
-    -DBUILD_TESTS=OFF -DBUILD_PYTHON_MODULE=OFF
-cmake --build "$work/build-pm" -j "$JOBS"
-cmake --install "$work/build-pm"
-
-# ── ядро rtabmap той же версии, с libpointmatcher ────────────────────────────────────────────────────────────────
-fetch "https://codeload.github.com/introlab/rtabmap/tar.gz/$RTABMAP_REF" "$RTABMAP_SHA256" "$work/rtabmap"
-# Установленное ядро должно быть собрано из ЭТИХ исходников: в пределах одной версии (0.25.2 на master introlab)
-# заголовки меняются от коммита к коммиту, а rtabmap_ros в образе собран против установленных. Сверяем все публичные
-# заголовки ядра побайтно; разошлись — образ-основу обновили без RTABMAP_REF, сборка стоит.
-installed_core_include="$(dirname "$installed_version_h")"
-mismatched=0
-while IFS= read -r -d '' header; do
-    relative="${header#"$work/rtabmap/corelib/include/rtabmap/core/"}"
-    if ! cmp -s "$header" "$installed_core_include/$relative"; then
-        echo "rtabmap_pointmatcher: заголовок $relative в $RTABMAP_REF не тот, что установлен" >&2
-        mismatched=$((mismatched + 1))
-    fi
-done < <(find "$work/rtabmap/corelib/include/rtabmap/core" -type f \( -name '*.h' -o -name '*.hpp' \) -print0)
-if [ "$mismatched" -ne 0 ]; then
-    echo "rtabmap_pointmatcher: $mismatched заголовков ядра не совпали — RTABMAP_REF не от установленного rtabmap" >&2
-    exit 1
-fi
-# shellcheck disable=SC2086 # RTABMAP_CMAKE_ARGS — список опций
-cmake -S "$work/rtabmap" -B "$work/build-rtabmap" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$RTABMAP_PREFIX" -DWITH_POINTMATCHER=ON $RTABMAP_CMAKE_ARGS
-cmake --build "$work/build-rtabmap" --target rtabmap_core -j "$JOBS"
-
-new_version_h="$(find "$work/rtabmap" "$work/build-rtabmap" -path '*/rtabmap/core/Version.h' | head -n 1)"
-new_core="$(find "$work/rtabmap" "$work/build-rtabmap" -type f -name "librtabmap_core.so.$installed_version" | head -n 1)"
-test -n "$new_version_h" && test -n "$new_core" || {
-    echo "rtabmap_pointmatcher: сборка не дала Version.h или librtabmap_core.so.$installed_version" \
-        "(в архиве $RTABMAP_REF другая версия?)" >&2
-    exit 1
-}
-# Сверка ABI: тот же набор возможностей, плюс ровно RTABMAP_POINTMATCHER.
-added="$(comm -13 <(defines "$installed_version_h") <(defines "$new_version_h"))"
-removed="$(comm -23 <(defines "$installed_version_h") <(defines "$new_version_h"))"
-if [ "$added" != "RTABMAP_POINTMATCHER" ] || [ -n "$removed" ] || \
-   ! grep -qx "#define RTABMAP_VERSION \"$installed_version\"" "$new_version_h"; then
-    echo "rtabmap_pointmatcher: Version.h новой сборки отличается не только RTABMAP_POINTMATCHER" >&2
-    echo "  добавлено: ${added:-—}; пропало: ${removed:-—}" >&2
-    diff "$installed_version_h" "$new_version_h" >&2 || true
-    exit 1
-fi
-
-# Без отладочных таблиц, как пакетное: статические libnabo/libpointmatcher иначе добавляют ещё ~3 МБ.
-strip --strip-unneeded "$new_core"
-install -m 0644 "$new_core" "$installed_core"
-install -m 0644 "$new_version_h" "$installed_version_h"
-ldconfig
-
-# Проверка по существу: умолчания rtabmap теперь те же, что на Humble.
-LD_LIBRARY_PATH="$(dirname "$installed_core"):$RTABMAP_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    "$RTABMAP_PREFIX/bin/rtabmap-console" --params > "$work/params.txt" 2>/dev/null || true
-for expected in 'Icp/Strategy = "1"' 'Icp/PointToPlane = "true"' 'Icp/MaxCorrespondenceDistance = "0.1"'; do
-    if ! grep -qF "Param: $expected" "$work/params.txt"; then
-        echo "rtabmap_pointmatcher: rtabmap-console --params не показывает $expected" >&2
-        grep -E '^Param: Icp/(Strategy|PointToPlane|MaxCorrespondenceDistance) ' "$work/params.txt" >&2 || true
+    # ── libpointmatcher (статически, -fPIC) ──────────────────────────────────────────────────────────────────────────
+    fetch "https://codeload.github.com/norlab-ulaval/libpointmatcher/tar.gz/refs/tags/$LIBPOINTMATCHER_VERSION" \
+        "$LIBPOINTMATCHER_SHA256" "$work/libpointmatcher"
+    # Boost 1.89+ (в Resolute 1.90) не поставляет библиотеку boost_system (она только заголовки с 1.69) — компонент
+    # «system» в find_package роняет cmake. Правка точечная; не сработала — сборка стоит.
+    # Тот же список — в шаблоне libpointmatcherConfig.cmake, который читает cmake rtabmap.
+    sed -i 's/COMPONENTS thread system program_options/COMPONENTS thread program_options/' \
+        "$work/libpointmatcher/CMakeLists.txt" "$work/libpointmatcher/libpointmatcherConfig.cmake.in"
+    if grep -q 'COMPONENTS thread system' \
+            "$work/libpointmatcher/CMakeLists.txt" "$work/libpointmatcher/libpointmatcherConfig.cmake.in"; then
+        echo "rtabmap_pointmatcher: правка Boost в libpointmatcher не легла" >&2
         exit 1
     fi
-done
-echo "rtabmap_pointmatcher: $installed_core заменён сборкой с libpointmatcher $LIBPOINTMATCHER_VERSION;" \
-    "умолчания Icp/Strategy=1, PointToPlane=true, MaxCorrespondenceDistance=0.1"
+    cmake -S "$work/libpointmatcher" -B "$work/build-pm" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_EXAMPLES=OFF -DBUILD_EVALUATIONS=OFF \
+        -DBUILD_TESTS=OFF -DBUILD_PYTHON_MODULE=OFF
+    cmake --build "$work/build-pm" -j "$JOBS"
+    cmake --install "$work/build-pm"
+
+}
+
+build_core() {
+    # Окружение ROS: g2o, GTSAM и прочие зависимости ядра лежат в /opt/ros/<дистрибутив>. introlab собирал ядро после
+    # `source /ros_entrypoint.sh`; без него cmake их не находит, и Version.h теряет RTABMAP_G2O/GTSAM — сверка ниже
+    # останавливает такую сборку (так и было: прогон 50650677434, arm64).
+    local ros_setup="/opt/ros/${ROS_DISTRO:-lyrical}/setup.sh"
+    if [ -f "$ros_setup" ]; then
+        set +u
+        # shellcheck disable=SC1090
+        . "$ros_setup"
+        set -u
+    fi
+    : "${RTABMAP_PREFIX:?}" "${RTABMAP_REF:?}" "${RTABMAP_SHA256:?}"
+    installed_version_h="$(find "$RTABMAP_PREFIX/include" -path '*/rtabmap-*/rtabmap/core/Version.h' | head -n 1)"
+    installed_core="$(find "$RTABMAP_PREFIX/lib" -maxdepth 2 -type f -name 'librtabmap_core.so.*.*.*' | head -n 1)"
+    test -n "$installed_version_h" && test -n "$installed_core" || {
+        echo "rtabmap_pointmatcher: в $RTABMAP_PREFIX нет установленного rtabmap (Version.h, librtabmap_core.so.X.Y.Z)" >&2
+        exit 1
+    }
+    if defines "$installed_version_h" | grep -qx RTABMAP_POINTMATCHER; then
+        echo "rtabmap_pointmatcher: $installed_core уже собран с libpointmatcher — пересборка не нужна" >&2
+        exit 1
+    fi
+    installed_version="$(sed -n 's/^#define RTABMAP_VERSION "\(.*\)"$/\1/p' "$installed_version_h")"
+    echo "rtabmap_pointmatcher: установлен rtabmap $installed_version — $installed_core"
+
+    # ── ядро rtabmap той же версии, с libpointmatcher ────────────────────────────────────────────────────────────────
+    fetch "https://codeload.github.com/introlab/rtabmap/tar.gz/$RTABMAP_REF" "$RTABMAP_SHA256" "$work/rtabmap"
+    # Установленное ядро должно быть собрано из ЭТИХ исходников: в пределах одной версии (0.25.2 на master introlab)
+    # заголовки меняются от коммита к коммиту, а rtabmap_ros в образе собран против установленных. Сверяем все публичные
+    # заголовки ядра побайтно; разошлись — образ-основу обновили без RTABMAP_REF, сборка стоит.
+    installed_core_include="$(dirname "$installed_version_h")"
+    mismatched=0
+    while IFS= read -r -d '' header; do
+        relative="${header#"$work/rtabmap/corelib/include/rtabmap/core/"}"
+        if ! cmp -s "$header" "$installed_core_include/$relative"; then
+            echo "rtabmap_pointmatcher: заголовок $relative в $RTABMAP_REF не тот, что установлен" >&2
+            mismatched=$((mismatched + 1))
+        fi
+    done < <(find "$work/rtabmap/corelib/include/rtabmap/core" -type f \( -name '*.h' -o -name '*.hpp' \) -print0)
+    if [ "$mismatched" -ne 0 ]; then
+        echo "rtabmap_pointmatcher: $mismatched заголовков ядра не совпали — RTABMAP_REF не от установленного rtabmap" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC2086 # RTABMAP_CMAKE_ARGS — список опций
+    cmake -S "$work/rtabmap" -B "$work/build-rtabmap" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$RTABMAP_PREFIX" -DWITH_POINTMATCHER=ON $RTABMAP_CMAKE_ARGS
+    cmake --build "$work/build-rtabmap" --target rtabmap_core -j "$JOBS"
+
+    new_version_h="$(find "$work/rtabmap" "$work/build-rtabmap" -path '*/rtabmap/core/Version.h' | head -n 1)"
+    new_core="$(find "$work/rtabmap" "$work/build-rtabmap" -type f -name "librtabmap_core.so.$installed_version" | head -n 1)"
+    test -n "$new_version_h" && test -n "$new_core" || {
+        echo "rtabmap_pointmatcher: сборка не дала Version.h или librtabmap_core.so.$installed_version" \
+            "(в архиве $RTABMAP_REF другая версия?)" >&2
+        exit 1
+    }
+    # Сверка ABI: тот же набор возможностей, плюс ровно RTABMAP_POINTMATCHER.
+    added="$(comm -13 <(defines "$installed_version_h") <(defines "$new_version_h"))"
+    removed="$(comm -23 <(defines "$installed_version_h") <(defines "$new_version_h"))"
+    if [ "$added" != "RTABMAP_POINTMATCHER" ] || [ -n "$removed" ] || \
+       ! grep -qx "#define RTABMAP_VERSION \"$installed_version\"" "$new_version_h"; then
+        echo "rtabmap_pointmatcher: Version.h новой сборки отличается не только RTABMAP_POINTMATCHER" >&2
+        echo "  добавлено: ${added:-—}; пропало: ${removed:-—}" >&2
+        diff "$installed_version_h" "$new_version_h" >&2 || true
+        exit 1
+    fi
+
+    # Без отладочных таблиц, как пакетное: статические libnabo/libpointmatcher иначе добавляют ещё ~3 МБ.
+    strip --strip-unneeded "$new_core"
+    install -m 0644 "$new_core" "$installed_core"
+    install -m 0644 "$new_version_h" "$installed_version_h"
+    ldconfig
+
+    # Проверка по существу: умолчания rtabmap теперь те же, что на Humble.
+    LD_LIBRARY_PATH="$(dirname "$installed_core"):$RTABMAP_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        "$RTABMAP_PREFIX/bin/rtabmap-console" --params > "$work/params.txt" 2>/dev/null || true
+    for expected in 'Icp/Strategy = "1"' 'Icp/PointToPlane = "true"' 'Icp/MaxCorrespondenceDistance = "0.1"'; do
+        if ! grep -qF "Param: $expected" "$work/params.txt"; then
+            echo "rtabmap_pointmatcher: rtabmap-console --params не показывает $expected" >&2
+            grep -E '^Param: Icp/(Strategy|PointToPlane|MaxCorrespondenceDistance) ' "$work/params.txt" >&2 || true
+            exit 1
+        fi
+    done
+    echo "rtabmap_pointmatcher: $installed_core заменён сборкой с libpointmatcher $LIBPOINTMATCHER_VERSION;" \
+        "умолчания Icp/Strategy=1, PointToPlane=true, MaxCorrespondenceDistance=0.1"
+}
+
+if [ "$MODE" != core ]; then
+    build_deps
+fi
+if [ "$MODE" != deps ]; then
+    build_core
+fi
