@@ -1,0 +1,273 @@
+"""Кнопка «Анимация» собирает ролик движком feed-studio — тем же, что делает сюжет и дайджест (20.12).
+
+К черновику о карточке «кто перед роботом» кнопка дала GIF на четыре секунды старым рисовальщиком карточек, а ждали
+ролик «как в сюжете»: клип медиатеки по теме, заголовок, мысли, финал, трек. Движок зовётся как в слоте сюжета,
+только лента — одно событие (PR поста), а заголовок и мысли — из текста поста, уже проверенного кодом студии.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts" / "telegram"))
+
+import studio_feed_reel as feed_reel  # noqa: E402
+import studio_motion as motion  # noqa: E402
+import studio_video as video  # noqa: E402
+
+FACT = {
+    "kind": "merged_pr",
+    "key": "pr:6166",
+    "claim": "PR #6166 влит в develop: feat(quest): карточка «кто перед роботом» на видео мостика и пульта (#5767)",
+    "source": "PR #6166 (https://github.com/krikz/rob_box_project/pull/6166)",
+    "merged_at": "2026-12-17T21:47:43Z",
+}
+POST = {
+    "id": "p20261220-246",
+    "title": "Карточка «кто перед роботом» на видео мостика и пульта",
+    "fact_keys": ["pr:6166"],
+    "fact_dicts": [FACT],
+    "tags": ["#роббокс", "#какэтоработает", "#честность"],
+    "message_id": 333,
+    "message_kind": "media",
+    "body_html": (
+        "<b>Робот теперь показывает, кто перед ним</b>\n\n"
+        "На экране мостика и цветной камеры пульта появилась карточка с фотографией, именем, кличкой и числом "
+        "встреч.\n\n"
+        "Робот выбирает самого крупного узнанного человека.\n\n"
+        "<blockquote expandable>Проверили в VR-эмуляторе и на пульте. В шлеме и на настоящем роботе пока не "
+        "проверяли.</blockquote>\n\n"
+        "#роббокс #какэтоработает #честность"
+    ),
+}
+HEADLINE = "Робот теперь показывает, кто перед ним"
+POINTS = [
+    "На экране мостика и цветной камеры пульта появилась карточка с фотографией, именем, кличкой и числом встреч.",
+    "Робот выбирает самого крупного узнанного человека.",
+    "В шлеме и на настоящем роботе пока не проверяли.",
+]
+
+
+class Progress:
+    def __init__(self):
+        self.lines, self.finished, self.failed = [], None, None
+
+    def step(self, text, action=""):
+        self.lines.append(text)
+
+    def note(self, text):
+        self.lines.append(text)
+
+    def set_why(self, why):
+        pass
+
+    def finish(self, text="Готово"):
+        self.finished = text
+
+    def fail(self, reason):
+        self.failed = reason
+
+
+class Engine:
+    """Подставка feedstudio.cli: пишет те же файлы, что движок, и помнит команды."""
+
+    def __init__(self, story_code=0, render_code=0):
+        self.story_code, self.render_code = story_code, render_code
+        self.calls, self.story_events = [], None
+
+    def __call__(self, cmd, **kwargs):
+        assert cmd[1:3] == ["-m", "feedstudio.cli"] and kwargs["stdin"] is subprocess.DEVNULL
+        args = cmd[3:]
+        self.calls.append((args, kwargs))
+        if args[0] == "render":
+            if not self.render_code:
+                Path(args[2]).write_bytes(b"mp4")
+            return subprocess.CompletedProcess(cmd, self.render_code, "", "не собрались куски" if self.render_code else "")
+        events, board_path = Path(args[args.index("--events") + 1]), Path(args[args.index("--out") + 1])
+        if not events.exists():  # первый вызов: движок сам собирает события окна и сохраняет их
+            rows = [{"id": "gh:krikz/rob_box_project:pr:6166", "kind": "merged_pr", "title": "feat(quest): карточка"},
+                    {"id": "gh:krikz/rob_box_project:pr:6167", "kind": "merged_pr", "title": "fix(nav): чужой PR той же минуты"}]  # fmt: skip
+            events.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        self.story_events = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+        if self.story_code:
+            return subprocess.CompletedProcess(cmd, self.story_code, "сюжета нет: кухня", "")
+        board = {
+            "id": "robbox-story-2026-12-17", "kind": "story", "channel": "robbox", "theme": "led", "topics": ["bridge"],
+            "clips": ["bridge-overview"] if "--media" in args else [],
+            "scenes": [{"type": "clip", "title": "Показывать, кого робот распознал", "points": []},
+                       {"type": "outro", "title": "РОББОКС"}],
+        }  # fmt: skip
+        board_path.write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """Движок, медиатека и worktree develop на месте — как на хосте студии."""
+    engine = tmp_path / "feed-studio"
+    (engine / "feedstudio").mkdir(parents=True)
+    (engine / "feedstudio" / "cli.py").write_text("", encoding="utf-8")
+    (tmp_path / "library").mkdir()
+    (tmp_path / "develop" / "docs" / "assets" / "animations").mkdir(parents=True)
+    config = {"dir": str(engine), "profile": "profiles/robbox/profile.json", "brand": "profiles/robbox/brand.json",
+              "assets": "docs/assets/animations", "media": str(tmp_path / "library"), "workers": 4}  # fmt: skip
+    (tmp_path / "feed-studio.json").write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setenv("STUDIO_DIGEST_CONFIG", str(tmp_path / "feed-studio.json"))
+    monkeypatch.setenv("STUDIO_DEVELOP_WORKTREE", str(tmp_path / "develop"))
+    monkeypatch.setenv("STUDIO_FEED_REEL", "1")
+    return tmp_path
+
+
+def test_the_reel_needs_the_engine_a_merged_pr_and_a_headline(home, monkeypatch):
+    assert feed_reel.possible(POST, [])
+    assert not feed_reel.possible(dict(POST, fact_keys=[], fact_dicts=[]), []), "пост не про влитый PR"
+    assert not feed_reel.possible(dict(POST, body_html="без заголовка"), []), "на ролик нечего вынести"
+    run = dict(FACT, kind="robot_run", key="run:depot")
+    assert not feed_reel.possible(dict(POST, fact_keys=["run:depot"], fact_dicts=[run]), [])
+    (home / "feed-studio" / "feedstudio" / "cli.py").unlink()
+    assert not feed_reel.possible(POST, []), "движка на машине нет"
+
+
+def test_the_engine_gets_one_event_and_the_board_gets_the_post_text(home):
+    engine, progress = Engine(), Progress()
+    work = home / "run" / "media" / "video"
+    inbox = home / "run" / "media" / "inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "track.mp3").write_bytes(b"mp3")
+    path, reason = feed_reel.build(POST, [], work, progress, music=feed_reel.music_source(inbox), run=engine)
+    assert reason == "" and path == work / "p20261220-246-reel.mp4" and path.read_bytes() == b"mp4"
+
+    collect, story, render = [args for args, _ in engine.calls]
+    assert collect[0] == "story" and "--media" not in collect, "первый вызов только собирает события окна"
+    assert collect[collect.index("--since") + 1] == "2026-12-17T21:46:43Z"
+    assert collect[collect.index("--until") + 1] == "2026-12-17T21:48:43Z", "минута до и после влития PR"
+    assert "--write" not in collect + story, "текст — из поста, модель движка не зовём"
+    assert [row["id"] for row in engine.story_events] == ["gh:krikz/rob_box_project:pr:6166"], "чужой PR отсеян"
+    assert story[story.index("--media") + 1] == str(home / "library")
+
+    board = json.loads((work / "p20261220-246-reel.board.json").read_text(encoding="utf-8"))
+    assert board["id"] == "robbox-post-p20261220-246"
+    assert board["scenes"][0]["title"] == HEADLINE and board["scenes"][0]["points"] == POINTS
+    assert board["scenes"][1] == {"type": "outro", "title": "РОББОКС"}, "финал движка не трогаем"
+
+    assert render[:3] == ["render", str(work / "p20261220-246-reel.board.json"), str(path)]
+    assert render[render.index("--assets") + 1] == str(home / "develop" / "docs" / "assets" / "animations")
+    assert render[render.index("--music") + 1] == str(inbox) and render[render.index("--workers") + 1] == "4"
+    kwargs = engine.calls[0][1]
+    assert kwargs["cwd"] == str(home / "feed-studio") and str(home / "feed-studio") in kwargs["env"]["PYTHONPATH"]
+    assert any("тема bridge, клип — bridge-overview" in line for line in progress.lines)
+    assert feed_reel.manifest(path) == {
+        "board": "robbox-post-p20261220-246", "kind": "story", "channel": "robbox", "topics": ["bridge"],
+        "clips": ["bridge-overview"], "media": str(path),
+    }  # fmt: skip
+
+
+def test_a_kitchen_pr_and_a_failed_render_are_reasons_not_crashes(home):
+    work = home / "work"
+    path, reason = feed_reel.build(POST, [], work, Progress(), run=Engine(story_code=3))
+    assert path is None and "кухня" in reason
+    path, reason = feed_reel.build(POST, [], work, Progress(), run=Engine(render_code=1))
+    assert path is None and "не собрал ролик" in reason and "не собрались куски" in reason
+    assert feed_reel.build(dict(POST, fact_keys=[], fact_dicts=[]), [], work, Progress(), run=Engine())[0] is None
+
+
+def test_a_stale_events_file_is_not_reused(home):
+    """Движок читает готовый файл событий вместо сбора: вчерашний файл от другой правки убираем."""
+    work = home / "work"
+    work.mkdir()
+    (work / "p20261220-246-reel.events-all.jsonl").write_text('{"id": "gh:x:pr:1"}\n', encoding="utf-8")
+    path, reason = feed_reel.build(POST, [], work, Progress(), run=Engine())
+    assert reason == "" and path is not None
+
+
+def test_the_button_takes_the_engine_reel_first_and_it_is_always_mp4(home):
+    options = video.feasible(POST, [], [])
+    assert options == ["post_card", "reel"]
+    plan = video.plan_by_code(POST, "анимацию", [], options, [])
+    assert plan["template"] == "reel" and plan["copy"] == feed_reel.copy_mark(POST, [])
+    assert video.plan_format(plan, "gif") == "mp4", "по кнопке «Анимация» ролик со звуком — MP4, не GIF"
+    assert video.plan_format({"template": "post_card"}, "gif") == "gif"
+    shorter = dict(POST, body_html="<b>Робот показывает, кто перед ним</b>\n\nКарточка на мостике.\n\n#роббокс")
+    again = video.plan_by_code(shorter, "анимацию", [], options, [])
+    assert video.fingerprint(again, "mp4", []) != video.fingerprint(plan, "mp4", []), "текст поправили — ролик новый"
+
+
+def test_without_the_engine_the_button_still_gives_the_post_card(monkeypatch):
+    assert video.feasible(POST, [], []) == ["post_card"], "в тестах и без движка ролик не предлагается"
+    assert video.plan_by_code(POST, "анимацию", [], ["post_card"], [])["template"] == "post_card"
+
+
+def test_a_failed_reel_falls_back_to_the_post_card(home, monkeypatch):
+    pytest.importorskip("PIL")
+    monkeypatch.setattr(feed_reel, "build", lambda *args, **kwargs: (None, "движок не собрал раскадровку: boom"))
+    progress = Progress()
+    (home / "work").mkdir()
+    ctx = video.Context(gate=None, work=home / "work", facts=[], record=POST, progress=progress)
+    path, reason = video.build_reel({"template": "reel", "runs": [], "title": "t"}, "gif", ctx, [])
+    assert reason == "" and path.name == "p20261220-246-post-card.gif"
+    assert any("не вышел: движок не собрал раскадровку: boom" in line for line in progress.lines)
+
+
+def test_the_inbox_goes_before_the_last_track_and_no_music_is_respected(home, monkeypatch):
+    inbox = home / "run" / "media" / "inbox"
+    track = home / "last.mp3"
+    track.write_bytes(b"mp3")
+    assert feed_reel.music_source(inbox, str(track)) == str(track), "треков в папке нет — последний принятый"
+    inbox.mkdir(parents=True)
+    (inbox / "a.mp3").write_bytes(b"mp3")
+    assert feed_reel.music_source(inbox, str(track)) == str(inbox)
+    assert feed_reel.music_source(home / "none", str(home / "gone.mp3")) == ""
+    seen = []
+
+    def fake_build(record, facts, work, progress, music="", run=None):
+        seen.append(music)
+        return work / "x.mp4", ""
+
+    monkeypatch.setattr(feed_reel, "build", fake_build)
+    ctx = video.Context(gate=None, work=home / "run" / "media" / "video", facts=[], record=POST, progress=Progress())
+    video.build_reel({"template": "reel", "music": str(track)}, "mp4", ctx, [])
+    video.build_reel({"template": "reel", "music": str(track), "no_music": True}, "mp4", ctx, [])
+    assert seen == [str(inbox), ""], "треки студии — из папки; «без музыки» — без трека"
+
+
+class Bot:
+    def __init__(self):
+        self.calls = []
+
+    def send_media(self, chat_id, path, caption="", keyboard=None, above=False):
+        self.calls.append(("sendMedia", str(path), caption))
+        return {"ok": True, "result": {"message_id": 900}}
+
+    def delete_message(self, chat_id, message_id):
+        self.calls.append(("deleteMessage", message_id))
+        return {"ok": True}
+
+
+def test_the_animate_button_sends_the_draft_with_the_reel_and_remembers_what_was_shown(home, monkeypatch):
+    work = home / "run" / "media" / "video"
+    saved = {}
+
+    def fake_build(plan, fmt, ctx, catalog):
+        saved["fmt"] = fmt
+        path, reason = feed_reel.build(ctx.record, ctx.facts, ctx.work, ctx.progress, run=Engine())
+        return path, reason
+
+    monkeypatch.setattr(motion.material, "runs_catalog", lambda gate: ([], ""))
+    monkeypatch.setattr(motion.video, "build", fake_build)
+    monkeypatch.setattr(motion.jobs, "run_dir", lambda: home / "run")
+    monkeypatch.setattr(motion.jobs, "save_fields", lambda state_path, post_id, fields: saved.update(fields=fields))
+    monkeypatch.setattr(motion.st, "load_state", lambda path: {})
+    bot, progress = Bot(), Progress()
+    assert motion.refine_motion(bot, home / "state.json", dict(POST), [], "animate", progress, 495039871, gate=object())
+    assert saved["fmt"] == "mp4"
+    reel = str(work / "p20261220-246-reel.mp4")
+    assert [call[:2] for call in bot.calls] == [("sendMedia", reel), ("deleteMessage", 333)]
+    fields = saved["fields"]
+    assert fields["media_path"] == reel and fields["message_id"] == 900 and fields["last_motion"]["template"] == "reel"
+    assert fields["feed_studio"]["topics"] == ["bridge"] and fields["feed_studio"]["media"] == reel
+    assert progress.finished.startswith("Готово: ролик") and "следующим сообщением" in progress.finished

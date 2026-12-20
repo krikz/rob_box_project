@@ -1,0 +1,194 @@
+"""Ролик к посту движком feed-studio: клип медиатеки по теме, заголовок и мысли поста, финал, трек.
+
+20.12: кнопка «Анимация» в черновике собирала GIF старым рисовальщиком карточек, а ролики, которые
+нравятся (сюжет и дайджест), делает движок feed-studio. Кнопка теперь идёт тем же движком:
+
+  1. события GitHub узким окном вокруг влития PR поста — собирает сам движок (формат событий его);
+  2. `story` по одному событию — тема канала, клип медиатеки, пометки «иллюстрация / стенд»; без модели;
+  3. заголовок и мысли раскадровки — из текста поста, который уже проверил код студии;
+  4. `render` — MP4 с оформлением канала, обложкой и треком.
+
+Движка нет, тема PR — кухня, клипа нет или рендер упал — причина строкой: вызывающий собирает карточку поста.
+Версию движка эта кнопка не трогает: её закрепляет и выкачивает слот сюжета (studio_digest.sh).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+import studio_feed_ledger as feed_ledger
+import studio_media as smedia
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WINDOW = timedelta(seconds=60)  # окно сбора событий вокруг влития PR: в нём один-два PR, а не неделя ленты
+NOTHING_TO_SHOW = 3  # код движка «сюжета нет»: событие есть, но для канала это кухня
+POINT_MAX = 120  # знаков в строке под заголовком ролика: длиннее — пять строк мелкого текста
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+BOARD_SUFFIX = ".board.json"
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("STUDIO_DIGEST_CONFIG") or REPO_ROOT / "docker" / "studio" / "feed-studio.json")
+
+
+def load_config() -> dict:
+    try:
+        config = json.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def pr_fact(record: dict, facts: list) -> dict:
+    """Влитый PR, о котором пост: у него есть время влития — по нему движок найдёт событие."""
+    keys = set(record.get("fact_keys") or [])
+    for fact in list(record.get("fact_dicts") or []) + list(facts or []):
+        key = str(fact.get("key") or "")
+        if key in keys and fact.get("kind") == "merged_pr" and key.startswith("pr:") and _merged_at(fact):
+            return fact
+    return {}
+
+
+def _merged_at(fact: dict) -> Optional[datetime]:
+    try:
+        return datetime.strptime(str(fact.get("merged_at") or ""), TIME_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def post_copy(record: dict, facts: list) -> tuple:
+    """(заголовок, мысли) ролика — те же, что на карточке поста: текст уже проверен кодом студии."""
+    spec = smedia.card_spec(record, facts)
+    if spec is None:
+        return "", []
+    return spec["headline"], [smedia._clip(line["text"], POINT_MAX) for line in spec["lines"]]
+
+
+def copy_mark(record: dict, facts: list) -> str:
+    """Отпечаток текста ролика: поправили пост — ролик собирается заново, а не берётся прежний."""
+    headline, points = post_copy(record, facts)
+    return hashlib.sha1(json.dumps([headline, points], ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+
+def possible(record: dict, facts: list) -> bool:
+    """Можно ли собрать ролик движком: движок на месте, пост — про влитый PR, у поста есть заголовок и мысль."""
+    if os.environ.get("STUDIO_FEED_REEL") == "0":
+        return False
+    config = load_config()
+    engine = Path(str(config.get("dir") or ""))
+    if not config.get("dir") or not (engine / "feedstudio" / "cli.py").is_file():
+        return False
+    return bool(pr_fact(record, facts)) and bool(post_copy(record, facts)[0])
+
+
+def music_source(inbox: Path, fallback: str = "") -> str:
+    """Треки, которые Шифу прислал студии (движок чередует их сам); нет — последний принятый трек."""
+    if inbox.is_dir() and any(inbox.glob("*.mp3")):
+        return str(inbox)
+    return fallback if fallback and Path(fallback).is_file() else ""
+
+
+def apply_copy(board: dict, record: dict, facts: list) -> dict:
+    """Заголовок и мысли первой сцены — из поста; id раскадровки — по черновику (тема и трек чередуются по нему)."""
+    headline, points = post_copy(record, facts)
+    for scene in board.get("scenes") or []:
+        if scene.get("type") != "outro":
+            scene["title"], scene["points"] = headline, points
+            break
+    board["id"] = f"{board.get('channel') or 'studio'}-post-{record.get('id')}"
+    return board
+
+
+def manifest(video: Path) -> dict:
+    """Связь ролика с раскадровкой для журнала показанного: тема и клипы не повторятся в сюжете следом."""
+    try:
+        board = json.loads(Path(video).with_name(Path(video).stem + BOARD_SUFFIX).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return feed_ledger.from_board(board, str(video))
+
+
+def _tail(done) -> str:
+    text = (getattr(done, "stderr", "") or "") + (getattr(done, "stdout", "") or "")
+    lines = [line.strip() for line in str(text).splitlines() if line.strip()]
+    return lines[-1][:200] if lines else f"код {getattr(done, 'returncode', '?')}"
+
+
+def build(record: dict, facts: list, work: Path, progress, music: str = "", run=subprocess.run) -> tuple:
+    """Собрать ролик. (путь к MP4 или None, причина)."""
+    config = load_config()
+    engine = Path(str(config.get("dir") or ""))
+    fact = pr_fact(record, facts)
+    merged = _merged_at(fact)
+    if not config or merged is None:
+        return None, "нет движка feed-studio или пост не про влитый PR"
+    number = str(fact["key"]).split(":", 1)[1]
+    stem = f"{record.get('id') or 'post'}-reel"
+    work.mkdir(parents=True, exist_ok=True)
+    collected, events = work / f"{stem}.events-all.jsonl", work / f"{stem}.events.jsonl"
+    board_path, out = work / f"{stem}{BOARD_SUFFIX}", work / f"{stem}.mp4"
+    for stale in (collected, events, board_path):
+        stale.unlink(missing_ok=True)  # готовый файл событий движок не собирает заново, а читает
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(engine), os.environ.get("PYTHONPATH", "")]))
+
+    def engine_run(args: list, timeout: int):
+        cmd = [sys.executable, "-m", "feedstudio.cli", *args]
+        return run(cmd, cwd=str(engine), env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    window = [
+        "--profile", str(config.get("profile") or ""),
+        "--since", (merged - WINDOW).strftime(TIME_FORMAT),
+        "--until", (merged + WINDOW).strftime(TIME_FORMAT),
+        "--out", str(board_path),
+    ]  # fmt: skip
+    progress.step(f"Движок feed-studio: ищу событие PR #{number} в ленте", "typing")
+    done = engine_run(["story", *window, "--events", str(collected)], 180)
+    if done.returncode not in (0, NOTHING_TO_SHOW) or not collected.is_file():
+        return None, f"движок не собрал события: {_tail(done)}"
+    own = [line for line in collected.read_text(encoding="utf-8").splitlines() if _is_pr_event(line, number)]
+    if not own:
+        return None, f"движок не нашёл PR #{number} среди событий в минуту его влития"
+    events.write_text("\n".join(own) + "\n", encoding="utf-8")
+    media = str(config.get("media") or "")
+    story = ["story", *window, "--events", str(events)] + (["--media", media] if media and Path(media).is_dir() else [])
+    done = engine_run(story, 180)
+    if done.returncode == NOTHING_TO_SHOW:
+        return None, "для канала этот PR — кухня: сюжета движок в нём не видит"
+    if done.returncode != 0 or not board_path.is_file():
+        return None, f"движок не собрал раскадровку: {_tail(done)}"
+    board = apply_copy(json.loads(board_path.read_text(encoding="utf-8")), record, facts)
+    board_path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    clips = ", ".join(board.get("clips") or []) or "без клипа"
+    progress.note(f"Движок feed-studio: тема {', '.join(board.get('topics') or ['?'])}, клип — {clips}")
+    develop = Path(os.environ.get("STUDIO_DEVELOP_WORKTREE") or REPO_ROOT.parent / "rob_box_develop")
+    assets = develop / str(config.get("assets") or "")
+    if not assets.is_dir():
+        assets = REPO_ROOT / str(config.get("assets") or "")
+    render = [
+        "render", str(board_path), str(out),
+        "--brand", str(config.get("brand") or ""),
+        "--assets", str(assets),
+        "--workers", str(config.get("workers") or 4),
+        "--crf", "22",
+    ]  # fmt: skip
+    if music:
+        render += ["--music", music]
+    progress.step("Движок feed-studio: собираю ролик" + (" с треком" if music else " без звука"), "record_video")
+    done = engine_run(render, 600)
+    if done.returncode != 0 or not out.is_file():
+        return None, f"движок не собрал ролик: {_tail(done)}"
+    return out, ""
+
+
+def _is_pr_event(line: str, number: str) -> bool:
+    try:
+        return str(json.loads(line).get("id") or "").endswith(f":pr:{number}")
+    except ValueError:
+        return False
