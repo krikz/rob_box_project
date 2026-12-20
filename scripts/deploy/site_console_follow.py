@@ -4,34 +4,50 @@
 Зачем. Консоль площадки (контейнер ``rob-box-quest-site`` на сборочной машине) собирается отдельно от плат робота
 и выкаткой не обновляется: после выкатки её меняли руками — образ с коммита чекаута, замена, проверка. На Lyrical
 отставшая консоль не просто старая: ключ темы несёт хеш типа, и тему или службу с изменённым сообщением она молча
-не слышит. Шаг выкатки ставит консоль на образ того же коммита, что платы, — когда это безопасно.
+не слышит. Шаг выкатки держит консоль и клон стека площадки на том же коммите, что платы, — когда это безопасно.
 
 Запуск — шаг выкатки, раннер на сборочной машине (сеансы считает ``site_gateway_follow.sh sessions``):
 
     python3 scripts/deploy/site_console_follow.py follow --commit <sha> --headset-sessions <N|unknown>
 
 Скрипт идёт из чекаута выкатываемого коммита. Стек площадки он берёт из каталога ``SITE_HOME`` (по умолчанию
-``/home/ros2/rob_box_site``): ``repo/docker/site/compose.site.yaml``, ``site.env``, ``logs/``. Раннеру этот каталог
-нужен тем же путём, что на машине: пути томов compose отдаёт docker машины.
+``/home/ros2/rob_box_site``): клон ``repo/`` (в нём ``docker/site/compose.site.yaml`` и всё, что консоль берёт с
+диска томом), ``site.env``, ``logs/``. Раннеру этот каталог нужен тем же путём, что на машине: пути томов compose
+отдаёт docker машины.
+
+Та же ли консоль. Не по тегу, а по отпечатку входов образа (#6543): ``SOURCE_HASH`` по группам ``source_hash``
+записи ``quest`` в ``docker/build-manifest.yaml``, формула — ``scripts/ci/source_hash.sh``. Образ несёт его меткой
+``rob-box.source-hash``. Отпечаток чекаута равен метке работающей консоли, дистрибутив и архитектура те же — консоль
+та же по содержимому, образ под новый коммит не нужен. Нет метки, отпечаток не посчитан или другой — тем же образ
+не считается (Боцман, 20.12.2026).
+
+Клон стека следует за чекаутом, как ``~/rob_box_project`` на платах: файлы, которые консоль берёт томом, всегда того
+же коммита, что образ. git в клоне — от владельца клона (раннер — root: ``setpriv`` на uid и gid каталога), чтобы
+файлы остались его. Клон с правками руками шаг не двигает.
 
 Что делает, по порядку; на любом «нет» — строка и выход без изменений:
 
 1. Консоль работает, её тег в ``site.env`` вида ``dev-<коммит>-<платформа>``. Тег другого вида ставили руками —
    такой образ шаг не трогает.
-2. Образ консоли с нужного коммита — не тот, что работает. Тот же — делать нечего.
-3. Образ есть: локально или в реестре. Сам шаг образ не собирает — его делает сборка. Нет образа — «консоль отстала».
-   У образа с меткой коммита (``org.opencontainers.image.revision``) метка обязана назвать этот коммит.
-4. Файлы стека в ``SITE_HOME`` те же, что в коммите: сам compose-файл и всё, что консоль берёт с диска томом.
-   Разные — «нужен человек»: новый образ на прежних файлах — несогласованный набор (runbook, раздел 3.5).
-   Файлы других служб площадки (роутер, ворота, сторож) шаг не трогает и о разнице только предупреждает.
-5. Сеансов шлема нет: ни по счёту раннера (соединения на 443 и 8443), ни по ``/healthz`` самой консоли
-   (``sessions_active``). Есть или счёт раннера неизвестен — «консоль ждёт»: замена рвёт сеанс на 30–40 с.
-6. Журнал прежней консоли — в ``logs/`` (строка с PIN в файл не попадает). Затем ``docker compose up -d --no-deps``
-   одной службы консоли с новым тегом: роутер и ворота площадки не пересоздаются.
+2. Скрипт идёт из чекаута коммита (с ним сверяются файлы и считается отпечаток).
+3. Образ: тот же по содержимому (отпечаток) или по тегу — остаётся. Иначе нужен образ коммита: есть локально или в
+   реестре (шаг образ не собирает — нет образа: «консоль отстала»); его метка отпечатка, если есть, равна отпечатку
+   чекаута, а метка коммита (``org.opencontainers.image.revision``) называет этот коммит.
+4. Файлы консоли: compose-файл и всё, что консоль берёт томом из клона, сверяются с чекаутом. Образ тот же и файлы
+   те же — консоль не трогается, только клон встаёт на коммит.
+5. Иначе замена. Сеансов шлема нет: ни по счёту раннера (соединения на 443 и 8443), ни по ``/healthz`` самой консоли
+   (``sessions_active``). Есть или счёт раннера неизвестен — «консоль ждёт»: замена рвёт сеанс на 30–40 с. Клон
+   чистый (``git status``) — иначе «нужен человек».
+6. Журнал прежней консоли — в ``logs/`` (строка с PIN в файл не попадает). Клон — на коммит (``git fetch`` коммита,
+   если его нет, ``git checkout --detach``). Затем ``docker compose up -d --no-deps`` одной службы консоли: роутер и
+   ворота площадки не пересоздаются; образ тот же — с ``--force-recreate``, чтобы консоль взяла новые файлы.
 7. Проверка: ``healthy``; ``/healthz`` отвечает ``ok``; если прежняя консоль слышала робота — слышит и новая.
-   Нет — откат на прежний образ. Расхождение версий сообщений (``robot.type_mismatch``, #6448) откатом не лечится:
-   предупреждение с именами тем, новый образ остаётся.
+   Нет — откат: клон на прежний коммит, прежний образ. Расхождение версий сообщений (``robot.type_mismatch``,
+   #6448) откатом не лечится: предупреждение с именами тем, новый образ остаётся.
 8. Тег в ``site.env`` (прежний файл — рядом, ``site.env.bak-<время>``).
+
+Роутер, ворота и сторож площадки читают свои файлы из того же клона, но только на старте. Шаг их не перезапускает:
+если их файлы в коммите другие — предупреждение «перезапустить руками».
 
 Итог выкатки скрипт не красит: сбой — строка ``::warning``, код 0. Код 2 — неверные аргументы.
 
@@ -43,13 +59,14 @@
 
 Порядок пробы — docs/runbooks/quest-site-probe.md, раздел 9.1.
 
-Тесты: scripts/deploy/tests/test_site_console_follow.py (docker подставной).
+Тесты: scripts/deploy/tests/test_site_console_follow.py (docker и git подставные).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -74,6 +91,15 @@ DEFAULT_WS_PORT = "8766"
 ROBOT_HEARD_MAX_AGE_MS = 5000
 #: Метка образа с коммитом, из которого он собран (ставит сборка).
 REVISION_LABEL = "org.opencontainers.image.revision"
+#: Метки отпечатка входов образа (#6543): ставят последние строки docker/sound/quest/Dockerfile.
+FINGERPRINT_LABEL = "rob-box.source-hash"
+DISTRO_LABEL = "rob-box.ros-distro"
+FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+#: Запись образа консоли в манифесте сборки: по её группам source_hash считается отпечаток чекаута.
+MANIFEST_PI = "sound"
+MANIFEST_SERVICE = "quest"
+#: Имя образа консоли в compose-файле: ``…:quest-<дистрибутив>-<тег>``.
+IMAGE_DISTRO = re.compile(r":quest-(?P<distro>[a-z]+)-")
 #: Переменные ``site.env`` с такими словами в имени — секреты: их значений в журнале шага быть не должно.
 SECRET_NAME = re.compile(r"PIN|PASSWORD|TOKEN|SECRET|KEY", re.IGNORECASE)
 WARNING_TITLE = "Консоль площадки (#6302)"
@@ -196,18 +222,60 @@ def short_list(names: list[str], limit: int = 5) -> str:
     return shown if len(names) <= limit else f"{shown} и ещё {len(names) - limit}"
 
 
+def last_line(output: str) -> str:
+    """Последняя непустая строка вывода — причина отказа для предупреждения."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return lines[-1] if lines else "без вывода"
+
+
+def source_hash_spec(workspace: Path) -> str:
+    """Спецификация отпечатка консоли по чекауту — та же, что gen_build_matrix отдаёт сборке (нужен PyYAML)."""
+    path = workspace / "scripts" / "ci" / "gen_build_matrix.py"
+    spec = importlib.util.spec_from_file_location("gen_build_matrix_for_site_console", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"нет {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    manifest = module.load_manifest(workspace / "docker" / "build-manifest.yaml")
+    services = module.services_for_pi(manifest, MANIFEST_PI)
+    context = module.build_context(manifest, docker_tag="dev")
+    value = module.matrix_entry(MANIFEST_SERVICE, services, context)["source_hash_spec"]
+    if not value.strip():
+        raise ValueError(f"у {MANIFEST_SERVICE} в манифесте нет групп source_hash")
+    return value
+
+
+def default_euid() -> int:
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid() if geteuid else -1
+
+
+@dataclass(frozen=True)
+class ImageIdentity:
+    """Что образ говорит о себе: отпечаток входов (пусто — метки нет), дистрибутив и архитектура."""
+
+    fingerprint: str
+    distro: str
+    arch: str
+
+
 class ConsoleFollow:
     """Один проход шага. Все обращения к docker — через ``run``; тесты подставляют свой."""
 
     def __init__(self, settings: Settings, run: Run = run_command, report: Optional[Report] = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-                 stamp: Callable[[], str] = lambda: time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())) -> None:
+                 stamp: Callable[[], str] = lambda: time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()),
+                 spec_reader: Callable[[Path], str] = source_hash_spec, euid: Callable[[], int] = default_euid,
+                 owner: Optional[Callable[[], Optional[tuple[int, int]]]] = None) -> None:
         self.settings = settings
         self.run = run
         self.report = report or Report()
         self.sleep = sleep
         self.clock = clock
         self.stamp = stamp
+        self.spec_reader = spec_reader
+        self.euid = euid
+        self._owner = owner
         self._ws_port = DEFAULT_WS_PORT
 
     # --- docker ---------------------------------------------------------------------------------------------------
@@ -236,9 +304,18 @@ class ConsoleFollow:
             env=env, cwd=settings.stack_dir, timeout=timeout,
         )
 
-    def stack_model(self, env: dict[str, str]) -> Optional[dict]:
-        """Стек площадки, как его видит compose: образы и тома служб."""
-        code, out = self.compose("config", "--format", "json", env=env, timeout=120.0)
+    def stack_model(self, env: dict[str, str], root: Optional[Path] = None) -> Optional[dict]:
+        """Стек площадки, как его видит compose: образы и тома служб. ``root`` — корень, чей compose-файл читать
+        (по умолчанию клон стека); пути томов compose отдаёт от каталога этого файла."""
+        if root is None:
+            code, out = self.compose("config", "--format", "json", env=env, timeout=120.0)
+        else:
+            settings = self.settings
+            compose_path = root / "docker" / "site" / settings.compose_file
+            code, out = self.docker(
+                "compose", "-p", settings.project, "-f", str(compose_path), "config", "--format", "json",
+                env=env, cwd=compose_path.parent, timeout=120.0,
+            )
         if code != 0:
             return None
         try:
@@ -297,56 +374,124 @@ class ConsoleFollow:
             )
             return
         self._ws_port = site_env.get("QUEST_WS_PORT", DEFAULT_WS_PORT)
+        head = self.workspace_head(commit)
+        if head is None:
+            return
 
-        model = self.stack_model(self.compose_env(site_env, tag_want))
-        service = ((model or {}).get("services") or {}).get(settings.service) or {}
-        image_want = service.get("image")
-        if not image_want:
-            report.warn(
-                f"compose не назвал образ службы {settings.service} в {settings.stack_dir / settings.compose_file} — "
-                "консоль не трогаю"
-            )
-            return
-        if image_want == image_now:
-            report.note(f"образ тот же ({image_now}) — не трогаю")
-            return
-        if image_want.replace(tag_want, tag_now) != image_now:
+        # Что работает: тот ли образ, что compose клона даёт по тегу из site.env (иначе откатываться некуда).
+        model_now = self.stack_model(self.compose_env(site_env, tag_now))
+        expected_now = (((model_now or {}).get("services") or {}).get(settings.service) or {}).get("image")
+        if expected_now != image_now:
             report.warn(
                 f"нужен человек: в site.env тег {tag_now}, а работает {image_now} — консоль ставили не из site.env. "
                 f"Куда откатываться, шаг не знает — не трогаю ({RUNBOOK})"
             )
             return
-        if not self.image_available(image_want):
+        # Что нужно: compose-файл чекаута — тома служб в нём названы путями чекаута.
+        model = self.stack_model(self.compose_env(site_env, tag_want), root=settings.workspace)
+        image_want = (((model or {}).get("services") or {}).get(settings.service) or {}).get("image")
+        if not image_want:
             report.warn(
-                f"консоль отстала: работает {image_now}, а образа {image_want} нет ни локально, ни в реестре. "
-                "Шаг образ не собирает: python3 scripts/ci/build_site_image.py --tag dev-<коммит>"
+                f"compose-файл коммита {head[:9]} не назвал образ службы {settings.service} — консоль не трогаю"
             )
             return
-        revision = self.image_revision(image_want)
-        if revision and not (revision.startswith(commit) or commit.startswith(revision)):
+
+        fingerprint, unknown_why = self.checkout_fingerprint()
+        identity_now = self.image_identity(image_now)
+        same_by_content = bool(fingerprint) and identity_now is not None and identity_now.fingerprint == fingerprint
+        distro = IMAGE_DISTRO.search(image_want)
+        if same_by_content and identity_now is not None:
+            arch_want = (TAG_PATTERN.match(tag_want).group("suffix") or "").lstrip("-")  # type: ignore[union-attr]
+            same_by_content = identity_now.distro == (distro.group("distro") if distro else "") and (
+                not arch_want or identity_now.arch == arch_want
+            )
+        same_image = image_want == image_now or same_by_content
+        mounts = self.console_mounts(model)
+        clone_head, dirty, clone_problem = self.clone_status(mounts)
+        if clone_problem:
+            report.warn(f"нужен человек: {clone_problem} — консоль и клон стека не трогаю ({RUNBOOK})")
+            return
+        console_diff, others_diff = self.mounted_differences(model)
+        fingerprint_text = (
+            f"отпечаток входов {fingerprint[:12]}" if fingerprint else f"отпечаток чекаута не посчитан: {unknown_why}"
+        )
+
+        if same_image and not console_diff:
+            moved = ""
+            if clone_head != head:
+                problem = self.move_clone(head)
+                if problem is not None:
+                    report.warn(
+                        f"консоль та же, но клон стека не встал на {head[:9]} ({problem}): файлы роутера и ворот "
+                        f"площадки — прежнего коммита {clone_head[:9]} ({RUNBOOK})"
+                    )
+                    return
+                moved = f"; клон стека {clone_head[:9]} → {head[:9]}"
+                self.warn_others(others_diff, head)
+            why = fingerprint_text if image_want != image_now else "тег коммита"
+            report.note(f"консоль та же по содержимому ({why}), файлы консоли те же: {image_now} — не трогаю{moved}")
+            return
+
+        if dirty:
             report.warn(
-                f"нужен человек: образ {image_want} по метке собран с коммита {revision[:9]}, а выкатывается "
-                f"{commit[:9]} — консоль не трогаю"
+                f"нужен человек: в клоне стека правки руками в файлах консоли ({len(dirty)}: {short_list(dirty)}). "
+                f"Клон и консоль не трогаю ({RUNBOOK})"
             )
             return
-        if not self.stack_files_agree(model, commit):
+        if clone_head == head and console_diff:
+            report.warn(
+                f"нужен человек: клон стека на коммите {head[:9]}, а файлы консоли в нём другие ({len(console_diff)}: "
+                f"{short_list(console_diff)}) — консоль не трогаю ({RUNBOOK})"
+            )
             return
+        if same_image:
+            image_target, tag_target = image_now, tag_now
+        else:
+            image_target, tag_target = image_want, tag_want
+            if not self.image_available(image_want):
+                running = (identity_now.fingerprint[:12] if identity_now and identity_now.fingerprint else "метки нет")
+                report.warn(
+                    f"консоль отстала: работает {image_now} (отпечаток: {running}), а в коммите другие входы "
+                    f"({fingerprint_text}), образа {image_want} нет ни локально, ни в реестре. "
+                    "Шаг образ не собирает: python3 scripts/ci/build_site_image.py --tag dev-<коммит>"
+                )
+                return
+            identity_want = self.image_identity(image_want)
+            if identity_want is not None and identity_want.fingerprint and fingerprint and (
+                identity_want.fingerprint != fingerprint
+            ):
+                report.warn(
+                    f"нужен человек: образ {image_want} собран из других входов (отпечаток "
+                    f"{identity_want.fingerprint[:12]}), чем в коммите {head[:9]} ({fingerprint[:12]}) — консоль не "
+                    "трогаю"
+                )
+                return
+            revision = self.image_revision(image_want)
+            if revision and not (revision.startswith(commit) or commit.startswith(revision)):
+                report.warn(
+                    f"нужен человек: образ {image_want} по метке собран с коммита {revision[:9]}, а выкатывается "
+                    f"{commit[:9]} — консоль не трогаю"
+                )
+                return
         health_now = self.health()
         inside = (health_now or {}).get("sessions_active")
         if isinstance(inside, int) and not isinstance(inside, bool) and inside > 0:
             report.warn(
-                f"консоль ждёт: по её /healthz в ней сеансов: {inside}; {image_now} → {image_want}. Заменит следующая "
-                f"выкатка или человек руками ({RUNBOOK})"
+                f"консоль ждёт: по её /healthz в ней сеансов: {inside}; {image_now} → {image_target}. Заменит "
+                f"следующая выкатка или человек руками ({RUNBOOK})"
             )
             return
         if sessions != "0":
             known = sessions.isdigit()
             report.warn(
                 f"консоль ждёт: {'в ней сеансов: ' + sessions + ' (шлем)' if known else 'число сеансов неизвестно'}; "
-                f"{image_now} → {image_want}. Заменит следующая выкатка или человек руками ({RUNBOOK})"
+                f"{image_now} → {image_target}. Заменит следующая выкатка или человек руками ({RUNBOOK})"
             )
             return
-        self.replace(site_env, tag_now, tag_want, image_now, image_want, self.robot_heard(health_now))
+        self.replace(
+            site_env, tag_now, tag_target, image_now, image_target, self.robot_heard(health_now),
+            clone_from=clone_head, clone_to=head, others=others_diff,
+        )
 
     def image_available(self, image: str) -> bool:
         code, _ = self.docker("image", "inspect", "-f", "{{.Id}}", image, timeout=60.0)
@@ -363,69 +508,185 @@ class ConsoleFollow:
         revision = out.strip().lower() if code == 0 else ""
         return revision if re.fullmatch(r"[0-9a-f]{7,40}", revision) else ""
 
-    def stack_files_agree(self, model: dict, commit: str) -> bool:
-        """Файлы стека в ``SITE_HOME`` те же, что в выкатываемом коммите. Скрипт идёт из чекаута этого коммита."""
+    def image_identity(self, image: str) -> Optional[ImageIdentity]:
+        """Метки отпечатка и архитектура образа; ``None`` — образа нет."""
+        code, out = self.docker(
+            "image", "inspect", "-f", "{{json .Config.Labels}}|{{.Architecture}}", image, timeout=60.0,
+        )
+        if code != 0:
+            return None
+        labels_text, _, arch = out.strip().rpartition("|")
+        try:
+            labels = json.loads(labels_text or "null") or {}
+        except ValueError:
+            labels = {}
+        if not isinstance(labels, dict):
+            labels = {}
+        fingerprint = str(labels.get(FINGERPRINT_LABEL) or "")
+        return ImageIdentity(
+            fingerprint=fingerprint if FINGERPRINT_PATTERN.match(fingerprint) else "",
+            distro=str(labels.get(DISTRO_LABEL) or ""),
+            arch=arch.strip(),
+        )
+
+    def checkout_fingerprint(self) -> tuple[str, str]:
+        """Отпечаток входов консоли по чекауту: (отпечаток, "") или ("", почему не посчитан)."""
+        workspace = self.settings.workspace
+        try:
+            spec = self.spec_reader(workspace)
+        except Exception as error:  # noqa: BLE001 — любой отказ значит «отпечатка нет», а не падение шага
+            return "", f"спецификация не прочитана ({type(error).__name__}: {error})"
+        code, out = self.run(
+            ["bash", str(workspace / "scripts" / "ci" / "source_hash.sh"), spec], cwd=str(workspace), timeout=120.0,
+        )
+        value = out.strip()
+        if code != 0 or not FINGERPRINT_PATTERN.match(value):
+            return "", f"source_hash.sh: код {code}, {last_line(out)}"
+        return value, ""
+
+    def workspace_head(self, commit: str) -> Optional[str]:
+        """Полный коммит чекаута, из которого идёт скрипт; ``None`` — это не чекаут выкатываемого коммита."""
         settings, report = self.settings, self.report
-        code, head = self.run(
+        code, out = self.run(
             ["git", "-c", "safe.directory=*", "-C", str(settings.workspace), "rev-parse", "HEAD"], timeout=30.0,
         )
-        head = head.strip()
-        if code != 0 or not head.startswith(commit[:7]):
+        head = out.strip().lower()
+        if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", head) or not head.startswith(commit):
             here = head[:9] if code == 0 else "git не ответил"
             report.warn(
                 f"скрипт идёт не из чекаута коммита {commit[:9]} (здесь {here}): сверить файлы стека не с чем — "
                 "консоль не трогаю"
             )
-            return False
-        ours = settings.workspace / "docker" / "site" / settings.compose_file
-        if tree_difference(ours, settings.stack_dir / settings.compose_file):
-            report.warn(
-                f"нужен человек: {settings.compose_file} в коммите {commit[:9]} не тот, что в {settings.stack_dir}. "
-                f"Стек площадки меняют с разбором ({RUNBOOK}) — консоль не трогаю"
+            return None
+        return head
+
+    def relative_mounts(self, service: dict) -> list[str]:
+        """Тома службы из чекаута — путями от корня репозитория. Тома не из чекаута (сокет docker) не в счёт."""
+        found: list[str] = []
+        for mount in service.get("volumes") or []:
+            if mount.get("type") != "bind":
+                continue
+            try:
+                relative = Path(str(mount.get("source", ""))).relative_to(self.settings.workspace)
+            except ValueError:
+                continue
+            found.append(relative.as_posix())
+        return found
+
+    def console_mounts(self, model: dict) -> list[str]:
+        """Что консоль берёт из клона: compose-файл и её тома."""
+        settings = self.settings
+        service = (model.get("services") or {}).get(settings.service) or {}
+        return [f"docker/site/{settings.compose_file}", *self.relative_mounts(service)]
+
+    def mounted_differences(self, model: dict) -> tuple[list[str], list[str]]:
+        """Файлы, которые в чекауте не те, что в клоне: (консоли, других служб площадки). Пути — от корня клона.
+
+        Compose-файл — общий: его разница нужна консоли (её служба могла поменяться) и названа у других служб
+        (их шаг не пересоздаёт).
+        """
+        settings = self.settings
+        console: list[str] = []
+        others: list[str] = []
+        compose_name = f"docker/site/{settings.compose_file}"
+        if tree_difference(settings.workspace / compose_name, settings.clone_root / compose_name):
+            console.append(compose_name)
+            others.append(compose_name)
+        for name, service in sorted((model.get("services") or {}).items()):
+            for relative in self.relative_mounts(service):
+                changed = tree_difference(settings.workspace / relative, settings.clone_root / relative)
+                names = [f"{relative}/{item}".rstrip("/.") for item in changed]
+                (console if name == settings.service else others).extend(names)
+        return sorted(set(console)), sorted(set(others))
+
+    def warn_others(self, others: list[str], head: str) -> None:
+        if others:
+            self.report.warn(
+                f"клон стека на коммите {head[:9]}, а в нём другие файлы роутера, ворот или сторожа площадки "
+                f"({len(others)}: {short_list(others)}). Эти службы читают их только на старте, шаг их не "
+                f"перезапускает — перезапустить руками ({RUNBOOK})"
             )
-            return False
-        console_diff: list[str] = []
-        others_diff: list[str] = []
-        for name, service in sorted(model["services"].items()):
-            for mount in service.get("volumes") or []:
-                source = Path(str(mount.get("source", "")))
-                if mount.get("type") != "bind":
-                    continue
-                try:
-                    relative = source.relative_to(settings.clone_root)
-                except ValueError:
-                    continue  # том не из клона стека: в коммите его нет, сверять не с чем
-                changed = tree_difference(settings.workspace / relative, source)
-                names = [f"{relative.as_posix()}/{item}".rstrip("/.") for item in changed]
-                (console_diff if name == settings.service else others_diff).extend(names)
-        if console_diff:
-            names = sorted(set(console_diff))
-            report.warn(
-                f"нужен человек: файлы, которые консоль берёт с диска, в коммите {commit[:9]} другие ({len(names)}: "
-                f"{short_list(names)}). Новый образ на прежних файлах — несогласованный набор; замена — {RUNBOOK}"
-            )
-            return False
-        if others_diff:
-            names = sorted(set(others_diff))
-            report.warn(
-                f"в коммите {commit[:9]} другие файлы роутера, ворот или сторожа площадки ({len(names)}: "
-                f"{short_list(names)}). Шаг их не трогает — применить руками ({RUNBOOK}); консоль меняю"
-            )
-        return True
+
+    # --- клон стека -----------------------------------------------------------------------------------------------
+
+    def clone_owner(self) -> Optional[tuple[int, int]]:
+        if self._owner is not None:
+            return self._owner()
+        try:
+            info = self.settings.clone_root.stat()
+        except OSError:
+            return None
+        return info.st_uid, info.st_gid
+
+    def git_clone(self, *args: str, timeout: float = 120.0) -> tuple[int, str]:
+        """git в клоне стека от его владельца: файлы остаются его, ``safe.directory`` не нужен."""
+        settings = self.settings
+        owner = self.clone_owner()
+        if owner is None:
+            return 127, f"клон {settings.clone_root} не читается"
+        command = ["git", "-C", str(settings.clone_root), *args]
+        euid = self.euid()
+        if euid != owner[0]:
+            if euid != 0:
+                return 126, f"раннер (uid {euid}) не владелец клона (uid {owner[0]}) и не root"
+            command = ["setpriv", f"--reuid={owner[0]}", f"--regid={owner[1]}", "--clear-groups", "--", *command]
+        env = dict(os.environ, HOME=str(settings.site_home), GIT_TERMINAL_PROMPT="0")
+        return self.run(command, env=env, timeout=timeout)
+
+    def clone_status(self, paths: list[str]) -> tuple[str, list[str], str]:
+        """(HEAD клона, правки руками в этих путях, причина отказа). Причина не пуста — состояние клона неизвестно.
+
+        Правка — изменённый, новый или игнорируемый git файл: всё, чего нет в коммите, консоль взяла бы с диска.
+        """
+        code, out = self.git_clone("rev-parse", "HEAD", timeout=30.0)
+        head = out.strip().lower()
+        if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
+            return "", [], f"git rev-parse в клоне стека: {last_line(out)}"
+        code, out = self.git_clone(
+            "status", "--porcelain", "--untracked-files=all", "--ignored", "--", *paths, timeout=60.0,
+        )
+        if code != 0:
+            return head, [], f"git status в клоне стека: {last_line(out)}"
+        dirty = sorted(line[3:].strip() for line in out.splitlines() if len(line) > 3)
+        return head, dirty, ""
+
+    def move_clone(self, commit: str) -> Optional[str]:
+        """Клон на коммит. ``None`` — встал; иначе причина: git отказал до смены файлов, клон там, где был."""
+        code, _ = self.git_clone("cat-file", "-e", f"{commit}^{{commit}}", timeout=30.0)
+        if code != 0:
+            code, out = self.git_clone("fetch", "--quiet", "--no-recurse-submodules", "origin", commit, timeout=300.0)
+            if code != 0:
+                return f"git fetch {commit[:9]}: {last_line(out)}"
+        code, out = self.git_clone("checkout", "--quiet", "--detach", commit, timeout=120.0)
+        if code != 0:
+            return f"git checkout {commit[:9]}: {last_line(out)}"
+        return None
+
+    # --- замена ---------------------------------------------------------------------------------------------------
 
     def replace(self, site_env: dict[str, str], tag_now: str, tag_want: str, image_now: str, image_want: str,
-                heard_before: bool) -> None:
+                heard_before: bool, *, clone_from: str, clone_to: str, others: list[str]) -> None:
         report = self.report
         saved = self.save_journal(tag_now, "")
+        what = f"{image_now} → {image_want}" if image_want != image_now else f"{image_now} заново: файлы консоли другие"
         report.note(
-            f"{image_now} → {image_want}; сеансов нет, файлы стека те же"
+            f"{what}; сеансов нет"
             + (f"; журнал прежней консоли — {saved}" if saved else "; журнал прежней консоли сохранить не удалось")
         )
+        moved = clone_from != clone_to
+        if moved:
+            problem = self.move_clone(clone_to)
+            if problem is not None:
+                report.warn(
+                    f"клон стека не встал на {clone_to[:9]} ({problem}) — консоль не трогаю, она прежняя ({RUNBOOK})"
+                )
+                return
         started = self.clock()
-        problem = self.bring_up(site_env, tag_want, image_want, heard_before)
+        problem = self.bring_up(site_env, tag_want, image_want, heard_before, recreate=image_want == image_now)
         if problem is None:
             waited = self.clock() - started
-            self.write_tag(tag_now, tag_want)
+            if tag_want != tag_now:
+                self.write_tag(tag_now, tag_want)
             mismatch = ((self.health() or {}).get("robot") or {}).get("type_mismatch")
             if isinstance(mismatch, list) and mismatch:
                 report.warn(
@@ -433,30 +694,41 @@ class ConsoleFollow:
                     f"({len(mismatch)}: {short_list([str(item) for item in mismatch])}). Эти темы и службы молча не "
                     "работают; откат не поможет — нужны образы плат и консоли с одного коммита"
                 )
+            if moved:
+                self.warn_others(others, clone_to)
             report.note(
                 f"заменена: {image_want}, healthy за {waited:.0f} с"
+                + (f"; клон стека {clone_from[:9]} → {clone_to[:9]}" if moved else "")
                 + ("; робота слышит" if heard_before else "; робота не слышала и прежняя")
                 + ("; версии сообщений совпали" if mismatch == [] else "")
             )
             return
         failed_log = self.save_journal(tag_want, "_failed")
-        back = self.bring_up(site_env, tag_now, image_now, False)
-        if back is None:
+        clone_back = self.move_clone(clone_from) if moved else None
+        back = self.bring_up(site_env, tag_now, image_now, False, recreate=True)
+        if back is None and clone_back is None:
             report.warn(
-                f"замена не удалась: {problem}. Откатил на {image_now}, консоль healthy"
+                f"замена не удалась: {problem}. Откатил на {image_now}"
+                + (f", клон стека — на {clone_from[:9]}" if moved else "")
+                + ", консоль healthy"
                 + (f"; журнал новой консоли — {failed_log}" if failed_log else "")
             )
-        else:
-            report.warn(
-                f"ЗАМЕНА НЕ УДАЛАСЬ И ОТКАТ НЕ ПРОШЁЛ: {problem}; откат на {image_now}: {back}. Консоль площадки не "
-                f"работает — поднимать руками ({RUNBOOK})"
-            )
+            return
+        report.warn(
+            f"ЗАМЕНА НЕ УДАЛАСЬ И ОТКАТ НЕ ПРОШЁЛ: {problem}; откат на {image_now}: {back or 'встала'}"
+            + (f"; клон стека на {clone_from[:9]}: {clone_back}" if clone_back else "")
+            + f". Консоль площадки не работает или работает на чужих файлах — поднимать руками ({RUNBOOK})"
+        )
 
-    def bring_up(self, site_env: dict[str, str], tag: str, image: str, need_robot: bool) -> Optional[str]:
-        """Поставить консоль на образ с этим тегом и дождаться её. ``None`` — встала; иначе — что не так."""
+    def bring_up(self, site_env: dict[str, str], tag: str, image: str, need_robot: bool,
+                 recreate: bool = False) -> Optional[str]:
+        """Поставить консоль на образ с этим тегом и дождаться её. ``None`` — встала; иначе — что не так.
+
+        ``recreate`` — тот же образ: compose сам консоль не пересоздаст, а ей нужно взять новые файлы с диска.
+        """
         settings = self.settings
         code, out = self.compose(
-            "up", "-d", "--no-deps", "--pull", "never", settings.service,
+            "up", "-d", "--no-deps", "--pull", "never", *(["--force-recreate"] if recreate else []), settings.service,
             env=self.compose_env(site_env, tag), timeout=300.0,
         )
         if code != 0:
