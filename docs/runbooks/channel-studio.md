@@ -440,7 +440,7 @@ Telegram не отвечает (`getMe`), бот пробует снова ра�
 «Видео» (просьба Шифу или кнопка-предложение моста) даёт MP4 ≤ 50 МБ, «Анимация» — GIF ≤ 2 МБ. Всё делает код
 (`studio_motion.refine_motion` → `studio_video`):
 
-1. **Материал** — песочница `ros2@10.1.1.250:/home/ros2/rob_box_hilvideo/out` через гейт студии (ключ
+1. **Материал** — песочница `ros2@192.168.2.132:/home/ros2/rob_box_hilvideo/out` (адрес в сети площадки; `10.1.1.250` — сеть робота, с builder недоступна) через гейт студии (ключ
    `~/.ssh/studio_ro`, `ls` и `scp -O` одного файла; `studio_material.Gate`). Прогон — каталог с `maprec/poses.csv`;
    корень `out/` с `frames/` и `route.log` — прогон `depot` (вид сверху). Скачанное кэшируется в
    `docker/studio/run/media/video/material/<прогон>/`. Подписи «до/после» знает код (`KNOWN_RUNS`: `shisyun_s1` —

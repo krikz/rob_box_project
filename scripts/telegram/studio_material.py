@@ -21,7 +21,10 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-SANDBOX = os.environ.get("STUDIO_HIL_HOST", "ros2@10.1.1.250")
+# Песочница — по адресу в сети площадки: хост студии стоит в 192.168.2.0/24, а 10.1.1.250 — её адрес во
+# внутренней сети робота, туда с хоста студии пути нет (роутер робота свою сеть наружу не маршрутизирует).
+# С этим адресом каталог прогонов не открывался вовсе, и ролики «по прогонам» оставались без материала.
+SANDBOX = os.environ.get("STUDIO_HIL_HOST", "ros2@192.168.2.132")
 HIL_OUT = os.environ.get("STUDIO_HIL_OUT", "/home/ros2/rob_box_hilvideo/out")
 KEY = Path(os.environ.get("STUDIO_RO_KEY", str(Path.home() / ".ssh" / "studio_ro")))
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
