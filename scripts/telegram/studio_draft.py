@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -68,6 +69,23 @@ def pick_media(facts: list, fact: Optional[dict] = None) -> str:
     return own[0]["source"] if own else ""
 
 
+def with_evidence(fact: dict, fetch=None) -> dict:
+    """Тема — PR, собранный без описания (до 20.12): дочитать описание, чтобы текст было из чего писать.
+
+    20.12 черновик по одному заголовку PR вышел пустым: «Подробности реализации и проверки пока не выносим
+    в пост», — а в описании было, что показывает карточка и что на роботе она ещё не проверена.
+    Нет сети или описания — факт как был.
+    """
+    match = re.fullmatch(r"pr:(\d+)", str(fact.get("key") or ""))
+    if fact.get("kind") != "merged_pr" or fact.get("evidence") or not match:
+        return fact
+    import studio_facts
+
+    read = fetch or (lambda number: studio_facts.pr_body(studio_facts.DEFAULT_REPO, number))
+    evidence = studio_facts.pr_evidence(read(match.group(1)))
+    return {**fact, "evidence": evidence} if evidence else fact
+
+
 def build_post(
     facts: list, model: str = st.DEFAULT_MODEL, repo_root: Path = st.REPO_ROOT, shifu_rules: Optional[list] = None
 ) -> dict:
@@ -77,6 +95,7 @@ def build_post(
     fact = pick_fact(facts)
     if not fact:
         return {"error": "нечего показывать"}
+    fact = with_evidence(fact)
     import studio_media
 
     claim = (fact.get("claim") or "").strip()
