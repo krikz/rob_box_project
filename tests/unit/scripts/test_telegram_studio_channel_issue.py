@@ -384,7 +384,7 @@ def test_watcher_routes_issue_buttons_only_from_the_owner_and_keeps_robbox_draft
 def test_wrapper_passes_the_channel_and_engine_pin_carries_the_reel_mode():
     wrapper = (REPO / "scripts" / "telegram" / "studio_reel.sh").read_text(encoding="utf-8")
     assert "set -euo pipefail" in wrapper and "set -x" not in wrapper
-    assert 'exec python3 scripts/telegram/studio_channel_issue.py run "$@"' in wrapper
+    assert 'exec "$STUDIO_PYTHON" scripts/telegram/studio_channel_issue.py run "$@"' in wrapper
     config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
     assert re.fullmatch(r"[0-9a-f]{40}", config["ref"])
     assert channels.load(REPO / "docker" / "studio" / "channels.json"), "реестр читается кодом приёма"

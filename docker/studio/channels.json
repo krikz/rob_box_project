@@ -1,5 +1,5 @@
 {
- "comment": "Другие каналы студии (#6374, #6380). Приём: aliases — слова-приметы в подписи файла или в тексте перед файлами (сравнение с начала слова, без учёта регистра); media — папка медиатеки канала на хосте студии: фото и видео ложатся в incoming/, музыка — в music/. Выпуск: profile и brand — в движке feed-studio (profiles/<id>), folder — папка материала внутри media, count — клипов в выпуске, publish_to — канал Telegram, где бот студии администратор; публикация только кнопкой владельца. Журнал показанного — media/ledger.json, черновики — media/drafts/.",
+ "comment": "Другие каналы студии (#6374, #6380, #6310). Приём: aliases — слова-приметы в подписи файла или в тексте перед файлами (сравнение с начала слова, без учёта регистра); media — папка медиатеки канала на хосте студии: фото и видео ложатся в incoming/, музыка — в music/. Выпуск: profile и brand — в движке feed-studio (profiles/<id>), folder — папка материала внутри media, count — клипов в выпуске, publish_to — канал Telegram, где бот канала (или бот студии) администратор; публикация только кнопкой хозяина. Свой бот: bot_token_env — имя переменной с его токеном в docker/studio/.env.secrets (сам токен в git не попадает); пока переменная пуста, канал работает через бота студии. Хозяева канала — media/owners.json на хосте (нет файла — Шифу). Журнал показанного — media/ledger.json, черновики — media/drafts/.",
  "channels": [
   {
    "id": "grishkoski",
@@ -15,7 +15,8 @@
    "brand": "profiles/grishkoski/brand.json",
    "folder": "incoming",
    "count": 5,
-   "publish_to": "@GrishkoSki"
+   "publish_to": "@GrishkoSki",
+   "bot_token_env": "GRISHKOSKI_BOT_TOKEN"
   }
  ]
 }

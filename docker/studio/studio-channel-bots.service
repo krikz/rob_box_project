@@ -1,0 +1,33 @@
+# Студия: боты других каналов (#6310) — у канала свой бот и свои хозяева, студия одна.
+#
+# Каналы и имена переменных с токенами — docker/studio/channels.json (bot_token_env), токены — в
+# docker/studio/.env.secrets. Канал без токена работает через бота студии (studio-watch), как раньше;
+# если токенов нет ни у одного канала, сервис просто ждёт и не перезапускается по кругу.
+# Отдельно от studio-watch: у каждого бота свой long-poll, сбой бота канала не трогает кнопки РОББОКСа.
+#
+# Ставит scripts/telegram/studio_install.sh: подставляет корень репо вместо @REPO_ROOT@,
+# кладёт файл в ~/.config/systemd/user/ и (STUDIO_ENABLE_SERVICE=1) включает сервис.
+# Новый токен в .env.secrets подхватывается перезапуском: systemctl --user restart studio-channel-bots
+# Журнал: journalctl --user -u studio-channel-bots -f
+
+[Unit]
+Description=Студия: боты других каналов (кнопки, файлы и хозяева каналов)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+# Секреты — только из файла на машине (0600, в git не попадает).
+EnvironmentFile=@REPO_ROOT@/docker/studio/.env.secrets
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 @REPO_ROOT@/scripts/telegram/studio_channel_bot.py watch --state @REPO_ROOT@/docker/studio/state.json --timeout 50
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=20
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

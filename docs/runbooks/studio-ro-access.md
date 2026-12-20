@@ -54,7 +54,7 @@
 2. Сухой прогон: ничего не меняет, печатает строку и пути.
 
    ```bash
-   scripts/studio/install_ro_key.sh 10.1.1.250 studio_ro.pub
+   scripts/studio/install_ro_key.sh 192.168.2.132 studio_ro.pub
    ```
 
 3. Сверить с хостом корни из профиля: существуют ли каталоги и нет ли в них людей. Для katana каталоги артефактов
@@ -78,7 +78,7 @@
 ## 3. Как проверить (с builder, ключом студии)
 
 ```bash
-H=ros2@10.1.1.250
+H=ros2@192.168.2.132   # песочница в сети площадки; 10.1.1.250 — её адрес в сети робота, с builder недоступен
 ssh -i ~/.ssh/studio_ro $H 'ls -la /home/ros2/rob_box_hilvideo/out'        # список
 scp -O -i ~/.ssh/studio_ro $H:/home/ros2/rob_box_hilvideo/out/route.log .  # -O обязателен: legacy scp
 ssh -i ~/.ssh/studio_ro ros2@10.1.1.10 'docker logs --tail 50 nav2'
