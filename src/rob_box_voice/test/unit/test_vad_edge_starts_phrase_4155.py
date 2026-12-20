@@ -167,3 +167,49 @@ def test_without_a_vad_rise_nothing_goes_to_stt(audio_module):
     node = _segmenter(audio_module, clock, events)
     _run(node, clock, set(), 6.0)
     assert events == []
+
+
+_HEARD = b"\x64\x00" * (len(CHUNK) // 2)
+_PLAYBACK = b"\x00\x10" * (len(CHUNK) // 2)
+
+
+def _greeting_capture(module, more_vad=(), *, active_at_start=False):
+    """Два всплеска VAD до TTS (#6515, 20.12 08:34:43Z). В тесте шаг 100 мс, три секунды на продолжение."""
+    clock, events = _Clock(), []
+    node = _segmenter(module, clock, events)
+    node.speech_continuation = 3.0
+    delivered = []
+    # Заглушка AudioData общая с сырым звуком: фиксировать байты именно при публикации фразы.
+    node.speech_audio_pub.publish.side_effect = lambda msg: delivered.append((clock.t, bytes(msg.data)))
+    ticks = set(range(20, 29)) | {33} | set(more_vad)
+    if active_at_start:
+        ticks.update(range(33, 39))
+    for step in range(84):
+        clock.t = round(step * TICK_S, 6)
+        if step == 37:
+            node._on_robot_speech(True)
+        if step == 64:
+            node._on_robot_speech(False)
+        block = _PLAYBACK if 37 <= step < 64 else _HEARD
+        node.respeaker.get_vad.return_value = step in ticks
+        node.audio_callback(block, len(block) // 2, None, 0)
+        node.check_vad_and_doa()
+    node.speech_audio_pub.publish.assert_called_once()
+    return delivered[0]
+
+
+def test_robot_greeting_in_silent_tail_does_not_reach_stt_or_biometrics(audio_module):
+    published_at, buf = _greeting_capture(audio_module)
+    # Последний положительный VAD в 3,3 с, до TTS. Публикация всё так же в 6,3 с, длина та же:
+    # по ней STT определяет время начала фразы. Звук до старта TTS остаётся побайтно.
+    assert published_at == 6.3
+    assert len(buf) == 58 * len(CHUNK)
+    assert buf[: 31 * len(CHUNK)] == _HEARD * 31
+    assert not any(buf[31 * len(CHUNK):]), "в хвост после последнего VAD попал голос робота"
+
+
+@pytest.mark.parametrize("more_vad, active_at_start", [({45}, False), (set(), True)])
+def test_barge_in_or_ongoing_voice_keeps_the_entire_phrase_across_playback(audio_module, more_vad, active_at_start):
+    published_at, buf = _greeting_capture(audio_module, more_vad, active_at_start=active_at_start)
+    assert published_at == (6.8 if active_at_start else 7.5)
+    assert buf == _HEARD * 31 + _PLAYBACK * 27 + _HEARD * (5 if active_at_start else 12)

@@ -858,8 +858,13 @@ class AudioNode(Node):
         Эхо собственного голоса после реплики режет stt_node: фраза,
         чей голос звучал только в эхо-окне, проходит лишь ясным стопом
         с вейком (core/echo_window.py).
+
+        Если VAD к началу воспроизведения уже молчит, отмечаем границу
+        в записи (#6515). Только в самом конце фразы и только если голос
+        не вернулся, speech_split заменит этот хвост тишиной.
         """
         if speaking:
+            speech_split.note_playback_start(self)
             self.get_logger().info(
                 "🔇 [issue 993] TTS активен — VAD пропускает речь "
                 "(barge-in через wake-word gate)"
