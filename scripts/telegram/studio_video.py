@@ -65,7 +65,10 @@ LANDSCAPE_MARKERS = ("горизонтальн", "альбомн", "широки
 COMPARE_RE = re.compile(r"до\s+и\s+после|до[^\w]{0,3}после|после[^\w]{0,3}до|до\s+сверху|до\s+был[оа]")
 # Слова просьбы про заезды робота: только с ними ролик к посту не про прогоны берётся из песочницы.
 RUN_REQUEST_MARKERS = ("прогон", "заезд", "маршрут", "склад", "дрейф")
-RUNLESS_TEMPLATES = ("timeline", "post_card")  # ролики без материала песочницы — из фактов и текста поста
+# Ролики без материала песочницы — из текста поста и фактов. Первой — карточка самого поста: таймлайн правок
+# той же области — не про пост (20.12 «Анимация» к посту о карточке «кто перед роботом» собрала список пяти
+# правок мостика, от которого в картинке только что ушли кнопкой «Медиа»).
+RUNLESS_TEMPLATES = ("post_card", "timeline")
 TITLE_MAX = 90
 MP4_SIZE, MP4_FPS, MP4_SECONDS, HOLD_SECONDS = (1280, 720), 20, 30, 3
 GIF_SIZE, GIF_FPS, GIF_SECONDS = (640, 360), 10, 14
@@ -543,7 +546,7 @@ def build_timeline(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
 
 def build_post_card(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
     """Карточка самого поста в движении: заголовок, затем главная мысль (infographic.py, шаблон card)."""
-    spec = smedia.card_spec(ctx.record, ctx.facts)
+    spec = smedia.fitting_card_spec(ctx.record, ctx.facts)
     if spec is None:
         return None, "в тексте поста нет заголовка и главной мысли для карточки"
     spec.pop("background", None)  # как у таймлайна: фото-подложка в GIF на 64 цвета идёт полосами

@@ -51,6 +51,10 @@ class Bot:
         self.calls.append(("editMessageMedia", str(path), message_id))
         return {"ok": True, "result": {"message_id": message_id}}
 
+    def delete_message(self, chat_id, message_id):
+        self.calls.append(("deleteMessage", message_id))
+        return {"ok": True}
+
 
 class Progress:
     """Подставка индикатора: только запоминает, что сказали."""
@@ -93,7 +97,6 @@ def wire(monkeypatch, tmp_path):
         return built, ""
 
     monkeypatch.setattr(motion.video, "build", fake_build)
-    monkeypatch.setattr(motion.jobs, "update_draft", lambda bot, record, chat_id, new_media=None: (True, ""))
     monkeypatch.setattr(motion.jobs, "run_dir", lambda: tmp_path)
 
     def fake_save(state_path, post_id, fields):
@@ -109,6 +112,7 @@ def delivered_record(built: Path, fingerprint: str, request: str) -> dict:
         "id": "p20261114-559",
         "message_id": 161,
         "message_kind": "media",
+        "media_path": str(built),  # ролик уже стоит медиа черновика
         "title": "Робот прошёл склад",
         "fact_keys": [f"robot_run:{RUN}"],
         "last_motion": {

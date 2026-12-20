@@ -134,31 +134,29 @@ def refine_motion(
     last_request = str(last.get("request") or "")
     now_request = (request or "").strip()
     same_intent = last_request == now_request
-    should_send = (not already) or again or (not same_intent)
+    draft_shows_it = record.get("media_path") == str(path) and record.get("message_kind") == "media"
+    should_send = (not already) or again or (not same_intent) or not draft_shows_it
     sent_to_chat = False
+    updated = dict(record, media_path=str(path), media_choice=choice)
     if should_send:
-        progress.step(f"Присылаю {kind} в чат: {path.name}, {render.mb(size)}", "upload_video")
-        # Видео — отдельным сообщением, а не правкой старой картинки: Telegram
-        # кэширует превью сообщения, и после editMessageMedia клиент продолжает
-        # показывать старую картинку («бот не прислал видео», Шифу, 07.11).
-        sent = bot.send_media(chat_id, path, caption=f"Черновик {post_id}: {kind} · {plan['template']}")
-        if not sent.get("ok"):
-            progress.fail(sent.get("description") or "Telegram не принял файл")
+        progress.step(f"Присылаю черновик с роликом: {path.name}, {render.mb(size)}", "upload_video")
+        # Ролик приходит самим черновиком — последним сообщением, с подписью-постом и кнопками. Раньше он шёл
+        # отдельным сообщением, а черновик правился на месте: Telegram кэширует превью, и после
+        # editMessageMedia клиент показывал старую картинку («бот не прислал видео», Шифу, 07.11).
+        ok, why = jobs.update_draft(bot, updated, chat_id, new_media=path)
+        if not ok:
+            progress.fail(why or "Telegram не принял файл")
             return False
         # reply на ролик — это reply на черновик (studio_intent.message_ids).
-        video_message_id = (sent.get("result") or {}).get("message_id")
+        video_message_id = updated.get("message_id")
         sent_to_chat = True
     else:
-        progress.note("Этот ролик уже присылан под эту же просьбу — второй раз не отправляю")
-    # Черновик приводим к тому же виду: правка не обязательна — видео уже доставлено.
-    updated = dict(record, media_path=str(path), media_choice=choice)
-    ok, why = jobs.update_draft(bot, updated, chat_id, new_media=path)
-    if not ok:
-        progress.note(f"Черновик оставил как есть: {why}")
+        progress.note("Этот ролик уже в черновике под эту же просьбу — второй раз не отправляю")
     jobs.save_fields(
         state_path,
         post_id,
-        {
+        (jobs.message_fields(updated) if sent_to_chat else {})
+        | {
             "media_path": str(path),
             "media_choice": choice,
             "message_kind": "media",
@@ -184,8 +182,9 @@ def refine_motion(
         # Индикатор не должен врать: в чат ничего не ушло — так и говорим.
         progress.finish(f"Ролик по этой просьбе уже присылан, нового не слал: {path.name}, {render.mb(size)}")
         return True
+    where = "черновик с ним — следующим сообщением"
     if reused:
-        progress.finish(f"Готово: {kind} в чате, {render.mb(size)}, готовый ролик — заново не монтировал")
+        progress.finish(f"Готово: {kind}, {render.mb(size)}, готовый ролик — заново не монтировал; {where}")
     else:
-        progress.finish(f"Готово: {kind} в чате, {render.mb(size)}, собрано за {build_seconds} с")
+        progress.finish(f"Готово: {kind}, {render.mb(size)}, собрано за {build_seconds} с; {where}")
     return True
