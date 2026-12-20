@@ -275,6 +275,13 @@ def test_smoother_chain_is_on_by_default_in_sim_and_on_the_robot():
     assert "NAV2_PARAMS_OVERLAYS" not in env
 
 
+def test_bare_behavior_footprint_is_on_by_default_in_sim_and_on_the_robot():
+    # #6302, опыт «тупик» 20.12.2026: поведения на контуре корпуса без footprint_padding — и на роботе, и в симе;
+    # в симе тот же выключатель под своим именем, как у сглаживателя.
+    assert _env(SIM_COMPOSE["nav2"])["NAV2_BEHAVIOR_BARE_FOOTPRINT"] == "${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}"
+    assert _env(MAIN_COMPOSE["nav2"])["NAV2_BEHAVIOR_BARE_FOOTPRINT"] == "${NAV2_BEHAVIOR_BARE_FOOTPRINT:-true}"
+
+
 # ── Видео картографии: rtabmap в mapping только в симе ───────────────────────
 
 

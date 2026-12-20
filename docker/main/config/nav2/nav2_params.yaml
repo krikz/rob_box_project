@@ -472,6 +472,9 @@ behavior_server:
     # Nav2 1.5 (#6302): у сервера две карты, ключи Humble costmap_topic / footprint_topic он не читает.
     # Spin, BackUp и DriveOnHeading берут local (getResourceInfo() == LOCAL).
     local_costmap_topic: local_costmap/costmap_raw
+    # Контур карты — с footprint_padding 0.03. С NAV2_BEHAVIOR_BARE_FOOTPRINT=true (compose робота и сим, #6302,
+    # опыт «тупик» 20.12.2026) start_nav2_direct.sh даёт серверу -p local_footprint_topic:=behavior_footprint:
+    # контур корпуса без запаса (scripts/nav2/behavior_footprint.py). Этот ключ остаётся для false.
     local_footprint_topic: local_costmap/published_footprint
     cycle_frequency: 10.0
     behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
