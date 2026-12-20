@@ -282,6 +282,13 @@ def test_bare_behavior_footprint_is_on_by_default_in_sim_and_on_the_robot():
     assert _env(MAIN_COMPOSE["nav2"])["NAV2_BEHAVIOR_BARE_FOOTPRINT"] == "${NAV2_BEHAVIOR_BARE_FOOTPRINT:-true}"
 
 
+def test_speed_overlay_is_off_by_default_in_sim_and_on_the_robot():
+    # Вопрос владельца 20.12.2026 о скорости (#6302): оверлей 0.25 м/с включают на полу строкой в .env — сам набор
+    # быстрее не едет. Сим — тот же файл под своим выключателем.
+    assert _env(SIM_COMPOSE["nav2"])["NAV2_SPEED_OVERLAY"] == "${SIM_SPEED_OVERLAY:-}"
+    assert _env(MAIN_COMPOSE["nav2"])["NAV2_SPEED_OVERLAY"] == "${NAV2_SPEED_OVERLAY:-}"
+
+
 # ── Видео картографии: rtabmap в mapping только в симе ───────────────────────
 
 

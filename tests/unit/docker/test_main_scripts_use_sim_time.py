@@ -110,7 +110,7 @@ kill() { :; }
 
 SIM_SWITCHES = (
     "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "NAV2_BEHAVIOR_BARE_FOOTPRINT",
-    "RTABMAP_START_MODE",
+    "NAV2_SPEED_OVERLAY", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
     "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
@@ -816,6 +816,49 @@ def test_nav2_bad_bare_footprint_switch_fails_loudly():
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "yes"})
     assert r.returncode != 0
     assert "NAV2_BEHAVIOR_BARE_FOOTPRINT='yes'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
+
+
+# ── Оверлей скорости (вопрос владельца 20.12.2026, #6302) ─────────────────────
+# NAV2_SPEED_OVERLAY ставит compose (по умолчанию пусто — команды узлов как до 20.12,
+# test_nav2_without_flag_is_unchanged). Задан — его файл последним --params-file у каждого узла; файла нет — громкий
+# отказ, узлы не стартуют.
+
+SPEED_OVERLAY = "/config/nav2/speed_025.yaml"  # стенд считает /config/* существующим
+
+
+def test_nav2_speed_overlay_goes_last_on_every_node():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SPEED_OVERLAY": SPEED_OVERLAY})
+    assert r.returncode == 0, r.stdout
+    lines = nav2_node_lines(r.stdout)
+    assert len(lines) == len(NAV2_NODES) + 1
+    for line in lines:
+        assert f"--params-file {PARAMS} --params-file {SPEED_OVERLAY} " in line, line
+    assert f"Скорость: оверлей '{SPEED_OVERLAY}'" in r.stdout
+
+
+def test_nav2_speed_overlay_beats_sim_overlays_and_speed_zones():
+    a = (SIM_NAV2 / "footprint_urdf.yaml").as_posix()
+    mask = "/config/nav2/speed_mask.yaml"
+    r = run_script(
+        "nav2/start_nav2_direct.sh",
+        {"NAV2_SPEED_OVERLAY": SPEED_OVERLAY, "NAV2_PARAMS_OVERLAYS": a, "NAV2_SPEED_MASK_YAML": mask},
+    )
+    assert r.returncode == 0, r.stdout
+    expected = (
+        f"--params-file {PARAMS} --params-file {a} --params-file /config/nav2/speed_zones.yaml "
+        f"--params-file {SPEED_OVERLAY} "
+    )
+    for line in nav2_node_lines(r.stdout):
+        if _is_speed_mask_line(line):
+            continue
+        assert expected in line, line
+
+
+def test_nav2_missing_speed_overlay_fails_loudly():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SPEED_OVERLAY": "/nonexistent/speed.yaml"})
+    assert r.returncode != 0
+    assert "NAV2_SPEED_OVERLAY='/nonexistent/speed.yaml'" in r.stdout
     assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
 
 
