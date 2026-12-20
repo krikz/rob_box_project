@@ -1,0 +1,316 @@
+# Первое испытание робота на ROS 2 Lyrical: порядок, проверки, откат (#6302)
+
+| Поле | Значение |
+|---|---|
+| Статус | **Черновик порядка.** Испытание не проводилось. Стенд на Lyrical поднимается только по слову владельца |
+| Дата | 2026-12-20 |
+| Ведёт | Штурман (`vector`) — порядок, стенд HIL, навигация. Разделы плат написали хозяева (имена в заголовках) |
+| Эпик | #6302; сводка по навигации — комментарий от 20.12.2026 03:00 МСК в эпике |
+
+Робот стоит на кирпичах: колёса крутятся, корпус не едет. Испытание — это стенд HIL: мир симулятора на песочнице
+кормит робота сканом и одометрией, платы работают настоящие. Процедуры стенда — `docs/runbooks/hil-checks.md`,
+`docs/runbooks/hil-turns.md`, `docs/runbooks/hil-building.md`.
+
+## 1. Что уже известно
+
+Измерено в симуляторе на песочнице (19–20.12.2026, RTF 1.0, по одному прогону на строку; серия по два прохода идёт):
+
+| мир | Humble | Lyrical, вершина ветки |
+|---|---|---|
+| polygon (4 прохода 0.9–1.1 м) | 4 из 4; 20.2 / 14.7 / 14.4 / 14.5 с | 4 из 4; 19.9 / 14.4 / 14.3 / 15.0 с |
+| turn90 | 49.5 с, восстановлений 0 | 49.0 с, восстановлений 0 |
+| dead_end (3 цели) | 1 из 3 | 1 из 3 |
+
+Чего симулятор не показывает и что покажет только стенд:
+
+- образы под процессоры плат (ARM64) на настоящих платах не запускались;
+- нагрузка `controller_server` на Main Pi и пропуски его такта;
+- отставание одометрии по лидару на плате (на Humble было 0.07–0.64 с, #5315) и работа узла поправки TF
+  (`docker/main/scripts/rtabmap/odom_tf_ahead.py`, #6440) при таком отставании;
+- шесть доработок Nav2 из `docker/main/nav2/*.patch` на Lyrical не применяются (образ ставит Nav2 1.5.4 из apt):
+  воспроизводятся ли их беды на 1.5 — вопрос к стенду (раздел 5).
+
+## 2. Условия допуска
+
+Испытание начинается, когда верно всё:
+
+1. Образы трёх плат и консоли собраны **одним набором с одного коммита ветки**, базы — с закреплённой версией
+   `rmw_zenoh` (#6446). Версия `rmw_zenoh` у консоли и у плат одна (раздел 8.4 `docs/runbooks/quest-site-probe.md`).
+2. Проба всего линка «робот — шлюз — ворота — площадка» на этом наборе — `ПРОБА ЛИНКА: OK`
+   (раздел 8.3 того же документа).
+3. Серия симулятора на вершине ветки не хуже Humble по числу взятых целей.
+4. Скрипты стенда зовут окружение дистрибутива стенда (`HIL_ROS_DISTRO`), самотест `scripts/hil/tests/test_hil.sh` зелёный.
+5. Робот на Humble исправен перед началом: откат — возврат к этому состоянию, а не починка на ходу.
+6. Слово владельца на подъём стенда на Lyrical. Окна выкаток develop в это время нет.
+
+Проверки набора образов (Боцман):
+
+| что | как проверяется |
+|---|---|
+| набор собран одним заходом с одного коммита | «L: Build All Services» с ветки, `build_base_images=true`: базы с pin → `msgs` → три платы. Во всех `docker/*/.image-versions.test` один тег `test-<коммит>` |
+| версия `rmw_zenoh` в наборе одна, библиотека связана | в каждом образе `dpkg-query -W ros-lyrical-rmw-zenoh-cpp` и `ldd -r /opt/ros/lyrical/lib/librmw_zenoh_cpp.so` без `undefined symbol` и `not found`. Сегодня делаю руками на katana (9 образов из 9 сошлись, см. мои записи 00:06Z, 00:15Z, 00:39Z), страж — отдельным PR |
+| пины набора лежат в реестре | katana, чекаут на коммите набора: `bash scripts/ci/verify_prod_local_tags.sh test` — код 0 |
+| образ и чекаут — одно (`nav2`: дерево и настройки из чекаута, узлы из образа) | сухой прогон: `gh workflow run "L-Deploy and Verify.yml" --ref feature/lyrical -f environment=test -f registry_source=local -f dry_run=true` — шаг «Verify images are built from the checkout sources» зелёный. Правка `docker/main/nav2/**` после сборки набора = пересборка `nav2` |
+
+## 3. Переключение (Боцман)
+
+Humble и Lyrical друг друга не слышат: ключ темы несёт хеш типа, сообщения теряются молча. Поэтому три платы и
+консоль площадки переключаются **одним шагом** и откатываются одним шагом.
+
+Плата узнаёт дистрибутив из чекаута: `docker/<плата>/.env` (`ROS_DISTRO`) и compose; образы — по пинам
+`docker/<плата>/.image-versions.test` ветки, реестр — katana. Переключение — обычная выкатка «L: Deploy and Verify» с
+ветки `feature/lyrical`; откат — та же выкатка с точки возврата Humble. Отдельного механизма нет.
+
+**Чего выкатке не хватает (на 20.12.2026).** Платы она переводит по очереди — Vision, Sound, Main: около 40 с граф
+смешанный. Нужен страж смены дистрибутива: снять стеки трёх плат, потом поднять. До него шаг можно выполнять только с
+ручным снятием трёх стеков перед запуском — тогда робот без графа все 4–5 минут выкатки, а не полторы. Испытание
+идёт уже со стражем. Строки 3–5 подготовки ниже — тоже будущий скрипт платы (удержание и предзагрузка образов,
+снимок и восстановление данных); до него они делаются руками.
+
+### 3.1. Подготовка: робот работает на Humble, ничего не останавливается
+
+| № | что | команда | зачем |
+|---|---|---|---|
+| 1 | точка возврата в git | `git push origin <коммит плат>:refs/heads/rollback/humble-<дата>`; коммит плат — `git -C ~/rob_box_project rev-parse HEAD` на Main Pi | выкатке нужна ветка, а не sha; develop к откату уйдёт вперёд, а вернуться надо в то же состояние |
+| 2 | точка возврата в реестре | указатель `rollback` в `krikz/rob_box/release` на релиз сборки, которая стоит на роботе (сейчас `dev-a2c6e05-1548`), и `RELEASE_CHANNELS="dev test stable rollback"` в cron katana | ночная уборка реестра держит по 5 сборок на службу; без указателя теги Humble уйдут, и откат упадёт на шаге Pull |
+| 3 | образы Humble не уберёт уборка плат | на каждой плате список образов работающих контейнеров по digest → `/opt/rob_box/releases/rollback-humble/<плата>/.chuangong-images` | после перевода контейнеров Humble нет, и шаг «Cleanup Docker Artifacts» удалит их образы (8–12 ГБ на плату). Скрипт уборки не трогает образы из таких списков (#4375). Зуб, твоё «не убирать до конца испытания» — этим и делается |
+| 4 | образы Lyrical лежат на платах заранее | на каждой плате `docker pull 192.168.2.122:5000/krikz/rob_box:<служба>-lyrical-test-<коммит>` по пинам платы, плюс такой же список удержания | иначе выкатка сначала меняет чекаут, потом качает 5–8 ГБ на плату, и всё это время контейнеры Humble работают поверх файлов Lyrical |
+| 5 | снимок данных | копия на плате с суммами sha256: Main `docker/main/maps` (2,4 МБ), Vision `docker/vision/data/faces` и `data/observations` (11 МБ), Sound `docker/sound/data/voice` (2,1 ГБ), `cache/tts`, `data/admin_audit`. Базы SQLite — через резервное копирование SQLite, а не `cp` | Lyrical может переписать файл так, что Humble его не откроет. Первый кандидат — база RTAB-Map. Мотор, подтверди или сними |
+| 6 | снимок состояния | с каждой платы: `docker ps --format '{{.Names}} {{.Image}} {{.Status}}'`, `git rev-parse HEAD`, `cat docker/<плата>/.deployed.env` → каталог испытания | с чем сравнивать после отката |
+
+Место на платах есть: свободно Main 82 ГБ, Vision 93 ГБ, Sound 188 ГБ; набор Humble занимает 10 / 8 / 12 ГБ.
+
+### 3.2. Шаг переключения
+
+| № | что | команда |
+|---|---|---|
+| 1 | допуск к выкатке | мой `predeploy_check`: стенд свободен, сеансов шлема 0, цель навигации не активна, робот на Humble исправен (условие 5 раздела 2) |
+| 2 | перевод трёх плат | `gh workflow run "L-Deploy and Verify.yml" --ref feature/lyrical -f environment=test -f registry_source=local -f restart_scope=all -f triggered_by_agent=vector2 -f triggered_by_reason="Lyrical: первое испытание, слово владельца <время>"` |
+| 3 | консоль площадки | Шкипер, раздел 4.4. Начинает, когда выкатка дошла до «Wait for Container Initialization» |
+| 4 | проверки плат | раздел 4 |
+
+Что выкатка делает по порядку: предпроверки пинов и исходников → коммит на трёх платах → чекаут, хостовые файлы, Pull
+(секунды: образы уже лежат) → страж смены дистрибутива: снять стеки Main → Sound → Vision → поднять Vision → Sound →
+Main → шлюз площадки берёт правила ветки → уборка → проверки контейнеров, журналов и тем.
+
+Время: вся выкатка 4–6 минут (на Humble с `restart_scope=all` — 4 мин 10 с); робот без графа ROS — около полутора
+минут со стражем. Это оценка по прогонам Humble: первый старт контейнеров Lyrical на плате не мерил никто.
+
+Проверки журналов и тем в самой выкатке писались под Humble: красный итог или карточка «выкатка с замечаниями» на
+первом прогоне сами по себе не отказ — решают проверки раздела 4. Приветствие при старте прозвучит; тихий старт —
+только по слову владельца.
+
+## 4. Проверки после переключения
+
+Каждый хозяин платы даёт 5–10 проверок: команда, что считать нормой, что считать отказом. Проверки читают,
+ничего не меняют.
+
+### 4.1. Main Pi без навигации (Мотор)
+
+Все команды — на Main Pi, через 2–3 минуты после подъёма (rtabmap грузит карту). `ros_tool.sh` — клиент роутера
+платы, следа в узлах не оставляет; на Lyrical работает после #6420. Мотор и лидар проверяются стоя: первая команда
+колёсам — в лестнице навигации (4.5).
+
+| № | что | команда | норма | отказ |
+|---|---|---|---|---|
+| 1 | состав и образы | `docker ps --filter label=com.docker.compose.project=main --format '{{.Names}}\t{{.Image}}\t{{.Status}}'` | все службы Main на `*-lyrical-test-<коммит>` одного коммита; `Up`, у служб с healthcheck — `(healthy)` | `Restarting`; `unhealthy` дольше 2 мин; образ другого коммита |
+| 2 | одна версия `rmw_zenoh` | `for c in $(docker ps --filter label=com.docker.compose.project=main --format '{{.Names}}'); do printf '%s ' $c; docker exec $c dpkg-query -W -f='${Version}\n' ros-lyrical-rmw-zenoh-cpp 2>/dev/null \|\| echo -; done` | у всех ROS-контейнеров `0.10.9-1resolute…` (#6446); у `zenoh-router`, `cadvisor`, `promtail` — `-` | разные версии у двух контейнеров |
+| 3 | `ros2-control`: CAN и контроллеры | `docker logs ros2-control 2>&1 \| grep -E 'CAN controller state\|BUS-OFF\|ERROR' \| tail -5`; `docker exec ros2-control tail -5 /tmp/spawner.log`; `docker exec ros2-control /ros_scripts/ros_tool.sh -t 20 ros2 control list_controllers` | `ERROR-ACTIVE`; `diff_drive_controller` и `joint_state_broadcaster` — `active` | `BUS-OFF`/`ERROR-PASSIVE`, контроллер не `active`, `Failed` в спавнере |
+| 4 | колёса и одометрия колёс (робот стоит) | `docker exec ros2-control /ros_scripts/ros_tool.sh -t 15 ros2 topic hz /diff_drive_controller/odom`; `… -t 15 ros2 topic echo --once /joint_states` | ≈50 Гц (`update_rate`/`publish_rate` 50); 4 колеса, скорости ≈0 | < 40 Гц, нет темы, колесо с ненулевой скоростью на месте |
+| 5 | предел команды колёс ±28 рад/с (#6390) | `docker exec robot-state-publisher grep -c '<param name="max">28' /tmp/rob_box.urdf` | `4` | `0` — URDF собран без #6390: колёса режутся на ±10 рад/с ≈ 1,14 м/с |
+| 6 | лидар | `docker logs lslidar 2>&1 \| grep -E 'Lidar is N10\|open_port\|Successfully initialize\|не найден'`; `docker exec lslidar /ros_scripts/ros_tool.sh -t 15 ros2 topic hz /scan` | `open_port … OK`, `Successfully initialize driver`; частота как на Humble (снять там же до переключения) | `open_port … ERROR`, «адаптер … не найден», нет `/scan` |
+| 7 | описание робота и TF лидара | `docker logs robot-state-publisher 2>&1 \| grep -E 'URDF generated\|ERROR'`; `docker exec robot-state-publisher /ros_scripts/ros_tool.sh -t 15 ros2 run tf2_ros tf2_echo base_footprint lslidar_n10` | `URDF generated successfully (N lines)`; сдвиг лидара тот же, что на Humble | ошибка `xacro`; `tf2_echo` не находит кадр |
+| 8 | **звено `icp_odom → odom` и отставание одометрии** (#6440, #6463) | `docker exec rtabmap /ros_scripts/ros_tool.sh -t 25 python3 /scripts/odom_tf_ahead.py probe --seconds 15` | JSON с `"ok": true`: `link_rate_hz` ≈ 20, `link_lead` медиана ≈ +100 мс, `link_samples_behind_now` 0, `odometry_rate_hz` ≈ частоте скана. **`odometry_lag` (медиана, p95, max) — записать в отчёт**: это первый замер отставания на плате под Lyrical (на Humble 0,07–0,64 с, #5315) | `"ok": false`. Если `link_samples_behind_now` > 0 — звено шлёт и `icp_odometry`: `publish_tf_odom:=false` не дошёл. Если `odometry_lag` p95 > 1 с — узел будет молчать (`--stale 1.0`) |
+| 9 | `rtabmap`: служба и карта | `docker inspect -f '{{.State.Health.Status}}' rtabmap`; `docker logs rtabmap 2>&1 \| grep -E 'patch_rtabmap_launch\]\|process_guard\]\|odom_tf_ahead\]\|Failed\|ERROR' \| tail -8`; `docker exec rtabmap /ros_scripts/ros_tool.sh -t 20 ros2 topic hz /rtabmap/info` | `healthy`; `Patched …` или `Already fully patched`; «сторож процессов: rtabmap, icp_odometry, odom_tf_ahead»; «шлю icp_odom → odom»; `/rtabmap/info` идёт (≈1 Гц в localization) | `unhealthy`; «молчу» дольше минуты при живом лидаре; нет `/rtabmap/info`; «Failed to open database» — карта не открылась |
+| 10 | `teleop`, сторожа, `health-agent`, `perception` | `docker logs proximity-guard 2>&1 \| tail -3`; `docker logs followpath-watchdog 2>&1 \| grep -E '#4458\|#5379'`; `curl -s localhost:9108/containers \| python3 -m json.tool \| head -40`; `for c in teleop proximity-guard followpath-watchdog perception; do printf '%s ' $c; docker logs $c 2>&1 \| grep -cE 'Traceback\|AttributeError'; done` | «зона корпуса …» без повторяющегося «нет свежих скана или одометрии»; оба сторожа подняты; агент перечисляет службы Main `healthy`; `Traceback`/`AttributeError` — 0 | «нет свежих скана или одометрии» дольше минуты; `AttributeError` (`.warn` у rclpy Lyrical); агент не отвечает |
+| 11 | нагрузка (в отчёт) | `docker exec rtabmap ps -o pid,%cpu,rss,comm -C rtabmap,icp_odometry,odom_tf_ahead`; `docker stats --no-stream` | `odom_tf_ahead` — единицы процентов одного ядра, `rtabmap`/`icp_odometry` — как на Humble | `odom_tf_ahead` > 15 % ядра — сказать Мотору, это не откат |
+
+Для строки 8 нужна подкоманда `probe` узла поправки (#6463). Без неё — замена:
+`docker exec rtabmap /ros_scripts/ros_tool.sh -t 20 ros2 run tf2_ros tf2_monitor icp_odom odom` (частота звена;
+отставание одометрии тогда не измерить).
+
+Не проверено до испытания: живые CAN, VESC и лидар N10 на Lyrical; открытие нынешней карты робота rtabmap Lyrical
+(версии ядра rtabmap и `rtabmap_ros` те же, что на Humble, но настоящую базу не открывали); выход `icp_odometry` по
+SIGINT на плате.
+
+### 4.2. Vision Pi (Сокол)
+
+Где: Vision Pi (`ssh ros2@10.1.1.21`). Команды ROS — через `docker exec <контейнер> /ros_scripts/ros_tool.sh …`
+(окружение ROS он подключает сам, #6420); у `ros2 topic list/echo` — `--no-daemon`. После подъёма стека ждать
+2 минуты (льготный срок сторожа кадров OAK-D). Сцена для проверок 4–8: человек в 1.5–2.5 м перед роботом, метка
+AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
+
+| # | что | команда | норма | отказ → откат |
+|---|---|---|---|---|
+| 1 | контейнеры и образы | `docker ps --filter label=com.docker.compose.project=vision --format '{{.Names}} {{.Image}} {{.Status}}'` и `docker inspect -f '{{.Name}} {{.RestartCount}}' oak-d ceiling-camera led-matrix vision-hailo vision-face` | `oak-d`, `ceiling-camera`, `led-matrix`, `vision-hailo`, `vision-face`, `zenoh-router`, `health-agent` — `Up … (healthy)`, образы `*-lyrical-test-<коммит>`, перезапусков 0–1 | `unhealthy`/`Restarting` или >3 перезапусков за 5 мин у любой из пяти служб зрения |
+| 2 | OAK-D: кадры цвета и глубины | `docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic hz /camera/camera/color/image_raw` (10 с), то же для `/camera/camera/depth/image_rect_raw` | ≈5 Гц оба (`i_fps: 5.0`; публикатор ленивый — кадры идут, пока есть подписчик) | 0 Гц 30 с подряд; в `docker logs oak-d` — `X_LINK_ERROR`, «No devices detected», «Device discovery failed» |
+| 3 | OAK-D: размер и кадр | `… ros2 topic echo --once --no-daemon /camera/camera/color/camera_info` (поля `width`, `height`, `header.frame_id`) | 1280×720, `camera_color_optical_frame` | другой размер или кадр — сломан перенос конфига v3 |
+| 4 | OAK-D: IMU | `… ros2 topic hz /camera/camera/imu` | идёт; **записать частоту** — у v3 по умолчанию ≈400 Гц против ≈248 на v2 (Мотору — для `imu_filter_madgwick`) | 0 Гц |
+| 5 | глубина в метрах | человек на рулетке 2,0 м: `docker exec vision-hailo /ros_scripts/ros_tool.sh ros2 topic echo --no-daemon /perception/observations` → `distance_m` при `class_name: person` | 2,0–2,25 м (на Humble с `low_bandwidth: false` было +0,05…0,19 м), `position_status: ok` | ×2–2,5 (ступенчатая глубина, как при `low_bandwidth: true`) или постоянно `position_valid: false` |
+| 6 | AprilTag OAK-D | метка в кадре: `docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic echo --once --no-daemon /detections` | id метки, поза ≈ рулетке; без метки тишина — норма | метка в кадре, детекций нет 30 с |
+| 7 | потолочная камера | `docker exec ceiling-camera /ros_scripts/ros_tool.sh ros2 topic hz /ceiling_camera/image_raw`; `docker logs ceiling-camera 2>&1 \| grep -E 'ERROR\|filesystem_error\|not found after'` | ≈15 Гц; в журнале пусто (кроме «calibration file not found», если калибровки нет); при `CEILING_APRILTAG_ENABLED=true` идёт `/ceiling_tags/seen` | 0 Гц или `/dev/video0 not found` |
+| 8 | Hailo-8 | на хосте `hailortcli scan`; `docker logs vision-hailo 2>&1 \| grep 'Vision Hailo node started'` (то же `vision-face`); `… ros2 topic hz /vision/hailo/events` с человеком в кадре | устройство `hailo8`; `mode=real` (не `stub`); события ≈ частоте кадров, пока человек в кадре (пустая сцена — тишина, это норма) | `mode=stub` при `HAILO_ENABLED=true`, «HEF loader failed», ошибка `import hailo_platform` |
+| 9 | лица | знакомый человек в кадре: `docker logs vision-face --since 2m 2>&1 \| grep -i -E 'face\|speaker'` | узнаёт по имени, как на Humble | падения узла `vision_face` (`process has died`) |
+| 10 | LED-лицо | `docker logs led-matrix --since 2m 2>&1 \| grep face.metrics`; глазами — матрица | лицо на матрице; `fps≈25`; сцены сменяются (`wakeup → idle_stare → …`) | матрица тёмная/мусор, `Failed to open SPI device`, нет `face.metrics` |
+
+Записать, не критерий отката: `docker stats --no-stream` (`oak-d` на Humble — 75–81 % ядра), `vcgencmd measure_temp`
+(ниже 75 °C), частоту IMU (у драйвера v3 по умолчанию около 400 Гц против 248 на v2 — Мотору для
+`imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble.
+
+### 4.3. Sound Pi
+
+#### Образы и службы (Зуб)
+
+Всё на Sound Pi (`ros2@10.1.1.22`), только чтение журналов и `docker`. Опорные числа сняты на роботе на Humble
+20.12.2026 (выкатка №105) этими же командами. Под ARM64 образы Sound на Lyrical к моменту записи не собирались; на
+железе ReSpeaker, динамик, плата датчиков и Lyrical ещё не встречались — пункты 4, 5 и 8 как раз про это.
+
+| № | Проверка | Норма | Отказ → откат |
+|---|---|---|---|
+| 1 | `docker ps --format '{{.Names}} {{.Status}} {{.Image}}' \| sort` | 11 контейнеров; `(healthy)` у десяти не позже 3 мин (у `promtail-sound` проверки здоровья нет). Теги набора у пяти наших образов: `voice-assistant`, `supervisor` (два контейнера: `avatar-supervisor`, `avatar-arbiter`), `telegram-bot` (три: `telegram-bot`, `health-agent-sound`, `health-alert`), `supercollider`, `perception` (`sensor-bridge`) | `unhealthy` или `Restarting` через 3 мин; у любого из пяти остался образ `-humble-` |
+| 2 | `for c in $(docker ps --format '{{.Names}}' \| sort); do echo "$c $(docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}}' $c)"; done` — через 10 мин после старта | у всех `0 false` | счётчик перезапусков растёт или `true`. Следить за тесными пределами памяти: `sensor-bridge` на Humble занимает 94 из 128 МиБ, `health-alert` 15 из 64, `health-agent-sound` 10 из 64 — на Python 3.14 расход не мерил |
+| 3 | `for c in voice-assistant avatar-supervisor avatar-arbiter telegram-bot sensor-bridge; do echo "$c: $(docker exec $c bash -c 'echo $ROS_DISTRO $RMW_IMPLEMENTATION; python3 -V; dpkg-query -W -f="\${Version}" ros-$ROS_DISTRO-rmw-zenoh-cpp' \| tr '\n' ' ')"; done` | пять одинаковых строк: `lyrical rmw_zenoh_cpp Python 3.14.x 0.10.9-…` (на Humble сейчас: `humble rmw_zenoh_cpp Python 3.10.12 0.1.11-1jammy…`). Версия `rmw_zenoh` до хвоста сборки — та же, что на Main и Vision | версии расходятся между контейнерами или платами: на Lyrical такие узлы видят друг друга в графе и молча не обмениваются |
+| 4 | `docker logs voice-assistant 2>&1 \| grep -E 'ReSpeaker найден\|ReSpeaker LED подключен\|ReSpeaker USB подключен\|Используется аудио устройство\|Sound playback\|TTS playback'` и `… \| grep -c -E 'PortAudioError\|USBError\|NoBackendError'` | шесть строк: `✓ ReSpeaker найден`; `[led_node]: ✓ ReSpeaker LED подключен`; `[sound_node]: ✅ Sound playback: ALSA default device → dmix_respeaker`; `[audio_node]: ✓ ReSpeaker USB подключен для VAD/DoA`; `[audio_node]: ✓ Используется аудио устройство index=0`; `[tts_node]: ✅ TTS playback: … dmix_respeaker`. Счётчик ошибок — 0 | нет любой из шести через 2 мин или счётчик не 0. Это первая встреча PortAudio из исходников и pyusb под 3.14 с настоящей платой |
+| 5 | `docker logs supercollider 2>&1 \| grep -E 'JACK running\|sample rate\|SuperCollider 3 server ready\|Connected jack:out_'` | пять строк: `JACK running…`, `SC_AudioDriver: sample rate = 16000`, `SuperCollider 3 server ready.`, `Connected jack:out_1 -> system:playback_1`, `…out_2 -> system:playback_2` | JACK не поднялся, нет `server ready`, порты не соединены — музыка и звуки-ответы молчат |
+| 6 | `docker logs avatar-supervisor 2>&1 \| grep 'avatar_supervisor started'`; `docker logs avatar-arbiter 2>&1 \| grep 'avatar_arbiter started'`; у обоих `… \| grep -c 'Traceback (most recent call last)'` | `avatar_supervisor started: mode=active, …`; `avatar_arbiter started: mode=active, …, typed_services=True`; трасс 0 | нет строки старта через 1 мин или есть трасса: через арбитра идут команды движения от голоса и консоли |
+| 7 | `docker logs telegram-bot 2>&1 \| grep -E 'TelegramNode: thin ROS 2 bridge\|metrics server listening'`; затем сообщение владельца боту и `… \| grep 'tg-in' \| tail -1` | обе строки старта; `📨 [tg-in] chat_id=… text=…` не позже 5 с после сообщения | нет `[tg-in]`: робот не слышит чат, и агенты теряют связь с владельцем — их сообщения ходят через этот же контейнер |
+| 8 | `docker logs sensor-bridge 2>&1 \| grep -E 'perception_bridge up\|sensor hub: firmware\|sensor hub reports' \| tail -3` | `perception_bridge up (port=/dev/sensor_hub … stub=False …)`; `sensor hub: firmware 3.1.0, protocol 1, …`; `sensor hub reports real sensors` | `stub=True` или нет строки `firmware`: последовательный порт платы датчиков не открылся |
+| 9 | `docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list \| wc -l` и то же с `node list` | на Humble сейчас 233 темы и 62 узла со всех трёх плат. На Lyrical число будет другим (Nav2 1.5 именует иначе) — записать при первом запуске как новую опору | `ModuleNotFoundError: ros2cli` (ушло бы исправление #6420) или тем меньше сотни: Sound видит только себя |
+| 10 | `docker logs --tail 1 health-alert` | `container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0` (число контейнеров на наборе испытания может отличаться — записать) | `красных сейчас` не 0 или `узлов отвечает 2 из 3` дольше 2 мин |
+
+Не отказ (есть и на Humble): в `supercollider` — `FAILURE IN SERVER /n_free Node … not found`, `Zeroconf: failed to create client`, `Buffer UGen: no buffer data`; в `telegram-bot` — `Exception happened while polling for updates` с трассой `httpx` (обрыв долгого опроса, сегодня один раз за два часа), `audio_common_msgs недоступен — /radio выключен`; в `sensor-bridge` — `sensor hub errors: adc_reference` (перемычка на плате, не ПО); в `voice-assistant` — `HPFONOFF: write_parameter вернул False`.
+
+Для отката: на Sound Pi лежат образы `*-humble-dev-<коммит>` последней выкатки — до конца испытания их не убирать,
+откат Sound — это `compose up` на них без скачивания.
+
+#### Ход диалога (Баюн)
+
+Всё на Sound Pi, контейнер `voice-assistant`. Опорные числа: робот на Humble 20.12.2026 — `healthy`, 46 % одного ядра,
+1.77 ГиБ из 5, смертей узлов 0; проба хода на ПК на образе Lyrical — 10 узлов, трасс 0, пять реплик из пяти `finished`.
+
+| № | Проверка (команда — только чтение) | Норма | Отказ → откат |
+|---|---|---|---|
+| 1 | `docker inspect -f '{{.State.Health.Status}}' voice-assistant` | `healthy` не позже 2 мин от старта (проверка здоровья смотрит и возраст отметки захвата звука) | `unhealthy` через 2 мин |
+| 2 | `docker logs voice-assistant 2>&1 \| grep -c "process started with pid"` и `… grep -c "process has died"` | 10 стартов, 0 смертей | узел падает и поднимается по кругу |
+| 3 | `docker logs voice-assistant 2>&1 \| grep -c "Traceback (most recent call last)"` | 0 | любая трасса из `rob_box_voice` / `rob_box_mcp_tools` / ядра |
+| 4 | строки старта в журнале: `▶ Захват аудио запущен`, `✅ dialog_node v2: personality`, `🎙️ speaker_id_node ready`, `TTS provider_state → 'minimax' (… reason: startup)`, `🔐 /mcp/execute: аутентификация включена` | все пять есть | нет любой из них через 2 мин; строка `[assembly] … provider … unavailable` (ключи не дошли до контейнера) |
+| 5 | человек в 1–2 м говорит «Роббокс, привет»; `docker logs --since 1m voice-assistant \| grep -E "🎤 STT|\[turn\]|SpeechEvent"` | за 10 с: `🎤 STT: …` → `📊 [turn] … stage=done status=finished … llm_provider=deepseek` → `SpeechEvent started` → `SpeechEvent finished … spoken_chars` = `text_len`; ответ слышен из динамика | нет `🎤 STT` (робот не слышит); `status` не `finished`; `SpeechEvent rejected`; `synthesized` есть, а `started` нет дольше 5 с |
+| 6 | «Роббокс, который час?» | в журнале `stage=executing`, затем `llm_calls=2`; робот называет время | ход кончился без `executing` или с отказом тула: связь `dialog_node` ↔ `mcp_server` (`/mcp/execute` → `/mcp/result`) не работает |
+| 7 | после п. 5: `… grep "SpeechEvent synthesized"` | `provider=minimax` | `💀 minimax помечен мёртвым` с причиной `TypeError` / `ImportError` (код, а не сеть). Сетевая причина — не отказ, а пометка: робот говорит через Yandex или Silero |
+| 8 | `docker stats --no-stream voice-assistant` через 5 мин покоя | память до 2,5 ГиБ, ЦП до 80 % одного ядра | память выше 4 ГиБ или в журнале `exit code -9` |
+| 9 | сообщение боту в Telegram (контейнер `telegram-bot`) | ответ за 15 с; в журнале `voice-assistant`: `💬 [tg-agent] … stage=done status=finished` | ответа нет |
+
+Без человека у робота пункты 5–6 заменяет `scripts/robot_dev/inject.sh "Роббокс, привет"` — робот ответит вслух; так
+проверяется всё, кроме микрофона и распознавания.
+
+Не отказ: `⚠ Renardo samples missing` и строки `Music stack …`, пока не поднялся `supercollider`; ошибки
+`opentelemetry … exporting traces`, если машина мониторинга недоступна.
+
+До испытания в ветку должны приехать синхронизацией из develop #6451 и #6454: без них при быстром отказе обеих облачных
+озвучек очередь речи запирается и робот молчит до перезапуска узла (#6450).
+
+### 4.4. Консоль площадки и шлюз (Шкипер)
+
+Где: машина площадки katana (`ssh ros2@10.1.1.249`), шлюз — на Main Pi. Команды ROS в консоли — через
+`docker exec rob-box-quest-site /ros_scripts/ros_tool.sh -t 9 …`. Числа нормы в строке 6 сняты 20.12.2026 на боевой
+консоли Humble этими же командами: `/scan` 10.0 Гц, цветная камера 5.0 Гц, потолочная 4.8 Гц.
+
+До испытания (входит в условия допуска раздела 2), всё на katana:
+
+| что | команда | норма |
+|---|---|---|
+| образ консоли набора | `python3 scripts/ci/build_site_image.py --tag dev-<коммит набора>` из рабочего дерева на этом коммите (6–8 мин: база собирается из того же коммита, с pin #6446) | в итоге: «проверка образа» без отказов, `rmw_zenoh образа: 0.10.9-…`, «Теги робота до и после: N, изменений нет» |
+| проба всего линка на этом образе | раздел 8.3 `docs/runbooks/quest-site-probe.md`: `compose.link-trial.yaml` + `link_trial_robot.py` + `link_trial_check.py` (22 с) | `ПРОБА ЛИНКА: OK`, 18 из 18 |
+
+Шаг переключения консоли — по разделу 8.4 `docs/runbooks/quest-site-probe.md`: сеансов шлема 0 → журнал прежней консоли
+сохранён → клон стека на коммит набора, тег в `site.env` → `up`. Консоль недоступна 30–40 с, весь шаг 2–3 минуты.
+Правила шлюза приезжают выкаткой Main, отдельного шага нет.
+
+Проверки после переключения (только чтение; ждать минуту после `healthy` консоли):
+
+| # | что | команда | норма | отказ → откат |
+|---|---|---|---|---|
+| 1 | консоль: образ и здоровье | `docker inspect rob-box-quest-site --format '{{.Config.Image}} {{.State.Health.Status}} {{.RestartCount}}'` | `…quest-lyrical-dev-<коммит набора>-amd64`, `healthy` не позже 60 с, перезапусков 0 | не `healthy` через 2 мин или счётчик перезапусков растёт |
+| 2 | версия `rmw_zenoh` одна | katana: `docker exec rob-box-quest-site bash -c 'dpkg-query -W "ros-${ROS_DISTRO}-rmw-zenoh-cpp"'`; Main Pi: то же в `lslidar` | версия автора одна (0.10.9), хвост синхронизации может отличаться | разные версии автора (0.10.9 против 0.10.10) — набор собран не разом |
+| 3 | шлюз на Main Pi взял правила ветки | `docker exec zenoh-site-gateway grep -c '_buf_cpu' /tmp/zenoh_site_gateway.json5`; `docker inspect zenoh-site-gateway --format '{{.State.Health.Status}}'`; `curl -s http://127.0.0.1:8001/@/local/router \| grep -o -E '"whatami": ?"router"' \| wc -l` | 12 строк (не 0); `healthy`; соседей-роутеров 2 | 0 строк и пересоздание (`up -d --force-recreate`, раздел 3.4) не помогло; сосед один дольше 2 мин |
+| 4 | консоль слышит робота, руль виден, версии сообщений совпали | `curl -s http://127.0.0.1:8766/healthz` | `robot.age_ms` 0…500; `supervisor_service: ok`; `type_mismatch: []` (поле появится в образе после синхронизации с #6448; нет поля — смотреть журнал, строка 5) | `age_ms: -1` при поднятом Main; `missing` дольше минуты после лечения по 3.8; непустой `type_mismatch` — консоль и платы собраны с разных определений сообщений |
+| 5 | журнал консоли чист | `docker logs rob-box-quest-site 2>&1 \| grep -v PIN \| grep -c -E 'Traceback\|разные версии сообщений'` | 0 | трасса из `rob_box_quest`; строка «разные версии сообщений» |
+| 6 | данные идут через шлюз — и те, что на Lyrical шли бы по второму ключу | три раза `docker exec rob-box-quest-site /ros_scripts/ros_tool.sh -t 9 ros2 topic hz <тема>` для `/scan`, `/camera/camera/color/image_raw/compressed`, `/ceiling_camera/image_raw/compressed` | ≈10 Гц; ≈5 Гц; ≈5 Гц (издатель 15, шлюз прореживает) | `/scan` идёт, а камер нет 30 с — шлюз на старых правилах (строка 3); после пересоздания шлюза всё ещё нет — откат. Потолочная 15 Гц — не откат: записать, правило прореживания не сработало |
+| 7 | службы и подписки робота дошли до площадки | с ПК: `python3 scripts/quest/site_tables_check.py --gateway-ssh ros2@<Main Pi> --site-ssh ros2@10.1.1.249` — **только когда перезапуски кончились** (опрос таблиц во время объявлений вешает роутер, раздел 3.8) | код 0, «нет у площадки 0» | после лечения по 3.8 (перезапуск ворот, повтор сверки) у площадки по-прежнему нет служб |
+| 8 | мостик рисуется | вход на `https://quest.rob_box.local/` с ПК или эмулятора шлема, PIN | «РОБОТ: НА СВЯЗИ», кадр цветной камеры, плитка `РУЛЬ` — «СВОБОДЕН»; мой пульт (`console_programs_check`) — 26 программ ×4, ошибок страницы 0 | страница не открывается, мостик пуст, `РУЛЬ` — «НЕТ СЛУЖБЫ» при `supervisor_service: ok` |
+| 9 | руль с мостика (робот на кирпичах; по слову владельца, после проверок плат) | взять руль на мостике, тронуть стик, «СТОП», отпустить руль | `РУЛЬ` — «МОЙ»; колёса на кирпичах отзываются; «СТОП» останавливает; после отпускания — «СВОБОДЕН» | заявка на руль без ответа; «СТОП» не останавливает — **немедленный откат** |
+
+Цель с карты мостика (принята → едет → доехал, отмена) проверяется в лестнице навигации (4.5): до неё консоль проверена
+пробой линка на «роботе»-заглушке, на настоящем Nav2 1.5.4 — впервые на стенде.
+
+Откат консоли: те же шаги 8.4 с тегом Humble (`QUEST_TAG=dev-01b4065-amd64`, клон на `01b406505`), 2–3 минуты. Шлюз при
+откате не трогаем. Проверка отката — строки 1, 4, 6 таблицы.
+
+Записать, не критерий отката: время от `up` до `healthy`; `docker stats --no-stream rob-box-quest-site`; `robot.age_ms` в покое.
+
+### 4.5. Навигация (Штурман)
+
+Проверки идут лестницей: следующая ступень — только после зелёной предыдущей.
+
+| № | Что | Норма | Отказ |
+|---|---|---|---|
+| 1 | Узлы Nav2 активны, healthcheck контейнера `nav2` зелёный | все узлы `active` | узел не активировался |
+| 2 | В журнале `nav2` за минуту простоя нет `Transform timeout`, `Extrapolation Error`, `Segmentation fault` | 0 строк | любая из строк |
+| 3 | Гейт подъёма стенда (`scripts/hil/hil.sh`, §5.1 в его шапке): у темы команд контроллера и у выхода `twist_mux` ровно по одному подписчику | стенд поднялся | сим погашен гейтом |
+| 4 | Одна цель по прямой на стенде | взята | не взята за срок |
+| 5 | **Вторая** цель подряд (на ней `bt_navigator` падал до #6431) | взята, `bt_navigator` жив | падение узла |
+| 6 | Пропуски такта: строки `Control loop missed its desired rate` в журнале `nav2` за ступени 4–5 | единицы (в симуляторе 0–2 на мир) | каждый такт |
+| 7 | Доля ядра у `controller_server` за ступени 4–5 | сравнить с Humble (16.12.2026: 31 % ядра, 0.3 % пропусков на маршруте этажа) | заметно выше — записать число, решает владелец |
+| 8 | Поворот за угол (`docs/runbooks/hil-turns.md`) | взят без восстановлений или с теми же, что на Humble | хуже Humble |
+| 9 | Отмена цели оператором | робот встал, строки `Failed to get result … in node halt` нет | команда скорости продолжает идти |
+
+## 5. Доработки Nav2: нужны ли они на 1.5
+
+Шесть доработок перенесены на 1.5.4 и лежат в черновике #6411; на первое испытание образ идёт **без них**. По каждой
+стенд отвечает на один вопрос: воспроизводится ли на Nav2 1.5 беда, ради которой она сделана.
+
+| доработка | беда | сценарий стенда (по карточке) | итог |
+|---|---|---|---|
+| `controller_progress_abort` (#4694) | отказ контроллера не доходит до дерева, цель висит до срока клиента | повтор цели M1 на Depot — `scripts/hil/repeat/run_m1_repeat.sh` | |
+| `controller_stuck_against` (#5003, #5512, #5551) | корпус упёрся и стоит до 30 с (в #5003 — до срока 200 с), отъезд не запускается | цель за стеной — `scripts/hil/goal_behind_wall/goal_behind_wall.sh`; сцена `dead_end` | |
+| `navfn_refuse_unknown_tail` (#4771) | путь до цели проложен через неизвестное за стеной, которую лидар уже видел (Depot, цели M1 / M4 / R3) | маршрут Depot — `docs/runbooks/hil-video.md` | |
+| `navfn_gradient_origin` (#4682) | путь у стены Depot не строится («Failed to create a plan from potential») | `scripts/hil/diagnostics/run_depot_pathcalc.sh` | |
+| `costmap_publish_on_clear` (#5101) | отъезд отменяется своей проверкой столкновения через 1–20 мс после очистки карты: читает копию со стеной, колёса не крутятся | сцена `dead_end`, счёт строк `Running backup` и `Collision Ahead` | |
+| `behavior_costmap_freshness` (#5003, стенд 12.12.2026) | отъезд едет по устаревшей копии карты: 17 попыток вдавили корпус в стену на 0.10 м | сцена `dead_end`, корпус задним углом у стены; мера — зазор по истинной позе | |
+
+Беда воспроизвелась — доработка остаётся и вливается из #6411. Не воспроизвелась за оговорённое число попыток —
+доработка и её тесты снимаются. Число попыток на сценарий назначается до прогона, не после.
+
+## 6. Откат (Боцман, консоль — Шкипер)
+
+Решение об откате одно на весь граф. Поводы: любой отказ из раздела 4; робот не отвечает на мостике дольше пяти
+минут; владелец сказал «стоп».
+
+| № | что | команда |
+|---|---|---|
+| 1 | возврат трёх плат | `gh workflow run "L-Deploy and Verify.yml" --ref rollback/humble-<дата> -f environment=staging -f registry_source=local -f restart_scope=all -f triggered_by_agent=vector2 -f triggered_by_reason="Lyrical: откат испытания"` |
+| 2 | консоль площадки | Шкипер: тег Humble, 2–3 мин |
+| 3 | данные | только если Humble не открыл своё: стек платы снять, каталог вернуть из снимка (скрипт из PR), стек поднять. Чтобы вернуться ровно в состояние «до» — вернуть все три каталога |
+| 4 | проверка отката | мой `postdeploy_probe` на коммите точки возврата: контейнеры, ядро диалога, пульт 20 Гц; сверка со снимком состояния (те же образы, те же `healthy`) |
+
+Время: 4–6 минут без скачивания — образы Humble лежат на платах (строка 3 подготовки, поэтому она обязательна; без
+неё откат качает набор с katana десятки минут). Выкатка отката сама вернёт шлюзу площадки правила Humble: шаг
+«Site gateway follows the checkout» сверяет конфиг с чекаутом и пересоздаёт шлюз. Списки удержания образов и точка
+возврата не убираются до конца испытаний.
+
+Не проверено: читает ли Humble базу RTAB-Map и память голоса после работы Lyrical с ними — отсюда снимок данных
+(строка 5 подготовки).
+
+## 7. Что записываем
+
+В каталог испытания: снимок до, журналы трёх плат и консоли за время испытания, итог каждой ступени раздела 4 и
+каждой строки раздела 5 с числами (время, восстановления, пропуски такта, доля ядра). Итог — комментарием в эпик
+и владельцу простыми словами.
+
+## 8. После испытания
+
+- Опись к уборке ветки — `docs/research/2026-12-20-lyrical-cleanup-inventory.md`; удаления идут отдельными PR, каждый
+  хозяин своё, после того как робот отъездил на Lyrical.
+- Кандидаты «своё заменить штатным из Nav2 1.5» (каждый — после своей проверки на стенде): чекер цели с
+  `xy_goal_tolerance_buffer` вместо компромисса `stateful: false`; штатный узел дерева `Spin` с `is_recovery="false"`
+  вместо своего `TurnSpin`; штатная отмена «сироты» в `BtActionNode::halt()` вместо обхода в тулах (#4435).
