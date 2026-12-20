@@ -115,3 +115,24 @@ def test_a_crowded_card_drops_lines_until_it_fits():
     fitted = smedia.fitting_card_spec(post, FACTS)
     assert 1 <= len(fitted["lines"]) < 3
     infographic.render({key: value for key, value in fitted.items() if key != "background"}, "wide")
+
+
+def test_the_robot_checking_a_point_is_not_a_note_about_testing():
+    """20.12, пост о поиске человека: «За один поиск он проверяет точку не больше 2 раз» встало оговоркой о проверке,
+    а «Проверяли на стенде HIL» — обычной мыслью. Оговорка — про испытание правки, а не про то, что проверяет робот."""
+    body = (
+        "<b>РОББОКС теперь умеет догонять человека по свежей встрече</b>\n\n"
+        "Робот сначала ищет знакомого поблизости. Если во время поиска записали новую встречу, он едет к её точке.\n\n"
+        "<blockquote expandable>Проверяли на стенде HIL 17.12. За один поиск он проверяет точку не больше 2 раз.</blockquote>\n\n"
+        "#роббокс #навигация #дневник"
+    )
+    lines = smedia.card_spec(dict(POST, body_html=body), FACTS)["lines"]
+    assert [(line["text"], line.get("tone")) for line in lines] == [
+        ("Робот сначала ищет знакомого поблизости.", None),
+        ("Если во время поиска записали новую встречу, он едет к её точке.", None),
+        ("Проверяли на стенде HIL 17.12.", "note"),
+    ], "один абзац — вторая мысль из его же второго предложения"
+    for phrase in ("Робот проверяет точку дважды.", "Он проверит дверь и поедет дальше."):
+        assert not smedia.CHECK_RE.search(phrase), phrase
+    for phrase in ("Проверено на стенде.", "На роботе не испытывали.", "Проверка в симуляторе прошла.", "В шлеме не проверяли."):
+        assert smedia.CHECK_RE.search(phrase), phrase

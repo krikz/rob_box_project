@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -317,6 +318,64 @@ def build(
         return None, f"движок не собрал ролик: {_tail(done)}"
     _remember_track(done, board, board_path, progress)
     return out, ""
+
+
+PR_ID = re.compile(r":pr:(\d+)$")
+
+
+def story_leads(count: int = 2, run=subprocess.run, now: Optional[datetime] = None) -> list:
+    """Главные события сильнейших непоказанных сюжетов движка за окно ленты, от сильного к слабому.
+
+    [{"key": "pr:N", "topics": [...], "channel": "...", "title": "..."}]. Тему дневника выбирает тот же
+    редактор, что и сюжет: по одному факту студия выбирала правку производительности недельной давности, когда
+    в ленте были экскурсия и подъезд к людям (#6307). Следующий сюжет получаем тем же вызовом `story`, пометив
+    тему предыдущего показанной. Движка нет, сеть упала, сюжетов нет — пустой список: выберет студия.
+    """
+    config = load_config()
+    engine = Path(str(config.get("dir") or ""))
+    if os.environ.get("STUDIO_FEED_REEL") == "0" or not (engine / "feedstudio" / "cli.py").is_file():
+        return []
+    now = now or datetime.now(timezone.utc)
+    try:
+        channel = json.loads((engine / str(config.get("profile") or "")).read_text(encoding="utf-8"))["id"]
+    except (OSError, ValueError, KeyError):
+        return []
+    queue = Path(os.environ.get("STUDIO_QUEUE_DIR") or REPO_ROOT / "docs" / "channel" / "queue")
+    state = Path(os.environ.get("STUDIO_STATE") or REPO_ROOT / "docker" / "studio" / "state.json")
+    quiet = lambda _line: None  # noqa: E731
+    # показанное по журналу движка плюс темы одобренных постов, которые ещё ждут слота
+    shown = feed_ledger.snapshot(queue, state, channel, out=quiet) + feed_ledger.approved_entries(queue, channel, now, quiet)
+    engine_run = _engine(config, run)
+    leads = []
+    with tempfile.TemporaryDirectory(prefix="studio_leads_") as tmp:
+        work = Path(tmp)
+        window = [
+            "--profile", str(config.get("profile") or ""),
+            "--since", (now - timedelta(days=int(config.get("days") or 7))).strftime(TIME_FORMAT),
+            "--until", now.strftime(TIME_FORMAT),
+            "--events", str(work / "events.jsonl"),
+            "--ledger", str(work / "ledger.json"),
+        ]  # fmt: skip
+        for index in range(count):
+            (work / "ledger.json").write_text(json.dumps({"entries": shown}, ensure_ascii=False), encoding="utf-8")
+            board_path = work / f"board-{index}.json"
+            try:
+                done = engine_run(["story", *window, "--out", str(board_path)], 300)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            board = _read_board(board_path) if done.returncode == 0 else {}
+            scene = next((item for item in board.get("scenes") or [] if item.get("type") != "outro"), {})
+            numbers = [PR_ID.search(str(finding.get("id") or "")) for finding in scene.get("findings") or []]
+            numbers = [match.group(1) for match in numbers if match]
+            if not board.get("topics") or not numbers:
+                break
+            leads.append({"key": f"pr:{numbers[0]}", "topics": list(board["topics"]), "channel": channel,
+                          "title": str(scene.get("title") or "")})  # fmt: skip
+            # следующий вызов даст следующий сюжет: тема этого считается вышедшей
+            taken = (now - feed_ledger.PAST_MARGIN).isoformat()
+            shown = shown + [{"at": taken, "status": "published", "kind": "story", "board": f"lead-{index}",
+                              "channel": channel, "topics": list(board["topics"]), "clips": []}]  # fmt: skip
+    return leads
 
 
 def _is_pr_event(line: str, number: str) -> bool:

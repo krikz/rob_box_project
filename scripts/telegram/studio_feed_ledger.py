@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import channel_lib as lib
+
+
+# Запись «занято сейчас» ставим чуть в прошлое: окно сюжета кончается моментом раньше, чем снят снимок,
+# а события позже конца окна движок не учитывает.
+PAST_MARGIN = timedelta(minutes=5)
 
 
 def bound_manifest(value, media: str) -> dict:
@@ -57,6 +63,30 @@ def published_entries(queue_dir: Path, channel: str, out=print) -> list:
         if manifest.get("channel") == channel:
             entry = _entry(manifest, post.posted_at.isoformat(), "published")
             entries.append({**entry, "message_id": post.message_id})
+    return entries
+
+
+def approved_entries(queue_dir: Path, channel: str, now: datetime, out=print) -> list:
+    """Одобренные посты, которые ждут слота: тема и клипы уже заняты, хотя в канале их ещё нет.
+
+    В снимок журнала (``snapshot``) они не входят: журнал движка считает показом только подтверждённую
+    публикацию. Этим списком пользуется выбор темы дневника — чтобы не предложить ту же тему, что уже ждёт
+    выхода. Время записи — чуть раньше «сейчас»: будущую дату выхода движок не учитывает.
+    """
+    entries = []
+    for path in sorted(queue_dir.glob("[0-9]*-*.md")):
+        if lib.queue_number(path.name) is None:
+            continue
+        try:
+            post = lib.parse_post(path)
+            if post.status != "approved" or not post.feed_studio:
+                continue
+            manifest = bound_manifest(json.loads(post.feed_studio), post.media)
+        except (OSError, ValueError) as exc:
+            out(f"[studio-ledger] пропускаю запись очереди {path.name}: {type(exc).__name__}")
+            continue
+        if manifest.get("channel") == channel:
+            entries.append(_entry(manifest, (now - PAST_MARGIN).isoformat(), "published"))
     return entries
 
 

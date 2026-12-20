@@ -475,10 +475,14 @@ def draft_job(
     if not facts:
         progress.fail(f"фактов нет в {facts_path}")
         return False
-    topic = studio_draft.pick_fact(facts)
-    progress.note(f"Читаю факты сессии: {len(facts)}, тема — {topic.get('source', '?').split(' (')[0]}")
+    progress.note(f"Читаю факты сессии: {len(facts)}")
+    progress.step("Выбираю тему: спрашиваю редактора движка feed-studio, что в ленте главное")
+    state = st.load_state(state_path)
+    topic = studio_draft.pick_topic(facts, state)
+    by = f"сюжет движка «{', '.join(topic['story_topics'])}»" if topic.get("story_topics") else "по фактам студии"
+    progress.note(f"Тема — {topic.get('source', '?').split(' (')[0]} ({by})")
     progress.step(f"Пишу текст ({studio_draft.st.DEFAULT_MODEL})")
-    post = studio_draft.build_post(facts, shifu_rules=studio_rules.active(st.load_state(state_path)))
+    post = studio_draft.build_post(facts, shifu_rules=studio_rules.active(state), fact=topic)
     if post.get("error"):
         problems = "; ".join((post.get("problems") or [])[:3])
         progress.fail(f"{post['error']}{': ' + problems if problems else ''} (попыток: {post.get('attempts', 1)})")
@@ -495,7 +499,12 @@ def draft_job(
     if existing.get("queue_file") or existing.get("status") in ("approved", "rejected"):
         progress.fail(f"черновик {post['id']} уже {existing.get('status')} — второй не шлю")
         return False
-    _attach_media(post, facts, progress)
+    # Тему мог назвать редактор движка: её события в фактах сессии может и не быть — для даты на карточке добавляем.
+    known = any(fact.get("key") == topic.get("key") for fact in facts)
+    _attach_media(post, facts if known else facts + [topic], progress)
+    manifest = studio_draft.story_manifest(post, topic)
+    if manifest:
+        post["feed_studio"] = manifest  # журнал показанного: эту тему сюжет следом не возьмёт
     cs.register_post(state_path, post)
     progress.step("Отправляю черновик", "upload_photo" if post.get("media_path") else "typing")
     sent = cs.send_post(bot, post, chat_id, out=out)
