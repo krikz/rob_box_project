@@ -205,3 +205,17 @@ def test_audio_common_msgs_comes_from_apt_like_the_quest_console() -> None:
     assert ". /ws/install/setup.sh" in assistant[_index(VOICE_ASSISTANT, r"colcon build")], (
         "voice-assistant собирает узлы поверх рабочего пространства voice-base"
     )
+
+
+def test_voice_image_has_no_pixel_ring_and_the_ring_has_one_owner() -> None:
+    """#6407: ``pixel_ring`` стоял в образе без ``spidev`` и не импортировался ни на Humble, ни на Lyrical - его ветка
+    в ``ReSpeakerInterface`` не исполнялась. Кольцом ReSpeaker управляет ``led_node`` (``PixelRingLite`` по USB);
+    ``pixel_ring`` с зависимостями стал бы вторым источником команд кольцу."""
+    text = "\n".join(_instructions(VOICE_BASE))
+    assert "pixel_ring" not in text and "spidev" not in text, "pixel_ring вернулся в образ голоса"
+    assert "github.com/respeaker/usb_4_mic_array" in text, "tuning.py и dfu.py для ReSpeaker - остаются"
+    interface = REPO / "src" / "rob_box_voice" / "rob_box_voice" / "utils" / "respeaker_interface.py"
+    code = [line for line in interface.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+    assert not any("pixel_ring" in line for line in code), "ReSpeakerInterface снова трогает кольцо"
+    led_node = REPO / "src" / "rob_box_voice" / "rob_box_voice" / "led_node.py"
+    assert "PixelRingLite()" in led_node.read_text(encoding="utf-8"), "кольцо ведёт led_node"
