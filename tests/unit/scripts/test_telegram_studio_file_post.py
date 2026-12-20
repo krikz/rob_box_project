@@ -216,7 +216,7 @@ def test_words_become_a_draft_with_his_file_and_its_own_sound(env):
     assert "ОСОБОЕ В ЭТОМ ПОСТЕ: Пост выходит с файлом, который прислал товарищ Шифу (видео, 11 с)" in prompt
     said = "Это демо гипрожабы. Гипножаба. Звук не трогай, там говорит робот."
     assert f"Что на файле, со слов товарища Шифу: {said}" in prompt
-    assert "со звуком: это звук самой съёмки, музыка не наложена" in prompt
+    assert "Ролик — 11 с, со звуком самой съёмки." in prompt and "музыка не наложена" not in prompt
     assert "файл, который прислал товарищ Шифу, — пост выходит с ним" in prompt
     assert "Два зрачка меняют контур" in prompt and "не прогонял" not in prompt, "файл новее описания правки"
     done = bot.texts()[-1]

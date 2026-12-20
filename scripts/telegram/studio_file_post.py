@@ -298,7 +298,8 @@ def file_fact(intake: dict, info: dict) -> dict:
     words = " ".join(note.rstrip(". ") + "." for note in intake.get("notes") or [])
     lines = [f"Что на файле, со слов товарища Шифу: {words}"]
     if info.get("seconds"):
-        sound = {True: ", со звуком: это звук самой съёмки, музыка не наложена", False: ", без звука"}
+        # «Музыка не наложена» — для Шифу (итог в индикаторе), не для читателя: модель вставляла её в каждый текст.
+        sound = {True: ", со звуком самой съёмки", False: ", без звука"}
         lines.append(f"Ролик — {info['seconds']} с{sound.get(info.get('sound'), '')}.")
     lines += look.evidence(info.get("look") or {})  # что слышно в ролике — подсказка, с пометкой
     return {
