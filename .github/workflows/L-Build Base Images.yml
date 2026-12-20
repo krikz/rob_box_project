@@ -25,8 +25,9 @@ name: "L: Build Base Images"
 # Кэширование: registry-кеш buildx (<local>/rob_box_base:<имя>-buildcache,
 # mode=max), как у сервисов. force_rebuild → --no-cache.
 #
-# Пакеты RMW Zenoh для ARM64 и AMD64 лежат в docker/base/vendor/*.deb.
-# ARG RMW_ZENOH_VENDOR управляет выбором между этими .deb и ROS APT.
+# rmw_zenoh_cpp базы ставят из ROS APT своего дистрибутива (Lyrical — 0.10.x,
+# закреплён в Dockerfile баз); .deb Humble из docker/base/vendor убраны после
+# перевода робота (#6302), Humble живёт в ветке rollback/humble-2026-12-20.
 on:
   workflow_dispatch:  # Ручной запуск
     inputs:
