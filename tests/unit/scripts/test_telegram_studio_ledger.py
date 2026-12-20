@@ -117,3 +117,28 @@ def test_later_board_with_same_id_cannot_replace_the_queued_clip(tmp_path):
     lib.set_front_matter(queued, status="posted", posted_at=POSTED_AT.isoformat(), message_id=703)
     assert ledger.snapshot(queue, state_path, "robbox")[0]["clips"] == ["guest"]
     assert json.loads(lib.parse_post(queued).feed_studio)["media"] == post["media_path"]
+
+
+def test_slot_ledger_counts_posts_waiting_for_a_slot(tmp_path, capsys):
+    """Слот сюжета/дайджеста видит то же, что дневник: тема и клип одобренного поста, ждущего выхода, заняты.
+
+    22.12: сюжет собирается в 07:00Z, а одобренный пост о мостике со своим клипом выходит в 10:00Z того же дня.
+    """
+    post = draft(tmp_path)
+    queue = tmp_path / "queue"
+    state_path = tmp_path / "state.json"
+    studio.queue_post(post, queue, POSTED_AT)
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"id": "robbox"}), encoding="utf-8")
+    out = tmp_path / "ledger.json"
+    args = ["--queue", str(queue), "--state", str(state_path), "--profile", str(profile), "--out", str(out)]
+    assert ledger.main(args) == 0
+    entries = json.loads(out.read_text(encoding="utf-8"))["entries"]
+    assert [(entry["status"], entry["kind"], entry["topics"], entry["clips"]) for entry in entries] == [
+        ("published", "story", ["dialog"], ["guest"])
+    ]
+    assert "подтверждено в канале 0, ждут слота 1, частных черновиков 0" in capsys.readouterr().out
+    assert ledger.snapshot(queue, state_path, "robbox") == [], "журнал движка: ожидание слота — ещё не публикация"
+    profile.write_text(json.dumps({"id": "another-channel"}), encoding="utf-8")
+    assert ledger.main(args) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["entries"] == []
