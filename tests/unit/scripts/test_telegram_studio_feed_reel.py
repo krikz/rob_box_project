@@ -230,9 +230,17 @@ def test_the_engine_is_put_on_the_pinned_version_before_the_call(home):
     assert path is None and reason == "движок не встал на версию 435c5c0: fatal: unable to access github.com"
 
 
+# Версии движка, в которых есть флаги кнопки «Анимация» (story --only/--copy/--id, feed-studio#19). Новый пин —
+# сюда же с номером PR движка: тест помнит, на что опирается кнопка, а не прибивает один SHA.
+ENGINE_WITH_BUTTON_FLAGS = {
+    "435c5c011675e4ea18458df3ff46591f964883d5": "feed-studio#19",
+    "3e86fe5483c064d3d25599aa60593ae6ab1bdc06": "feed-studio#20 поверх #19: повтор при сбое GitHub",
+}
+
+
 def test_the_pin_supports_the_flags_the_button_uses():
     config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
-    assert config["ref"] == "435c5c011675e4ea18458df3ff46591f964883d5", "feed-studio#19: story --only/--copy/--id"
+    assert config["ref"] in ENGINE_WITH_BUTTON_FLAGS, "пин движка без story --only/--copy/--id (feed-studio#19)"
 
 
 def test_the_button_takes_the_engine_reel_first_and_it_is_always_mp4(home):
