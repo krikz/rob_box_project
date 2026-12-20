@@ -135,9 +135,23 @@ def test_backup_plugin_is_loaded_and_checks_collision():
     assert behavior["drive_on_heading"]["plugin"] == "nav2_behaviors::DriveOnHeading"
     assert behavior["simulate_ahead_time"] == 2.0
     assert "simulate_ahead_time" not in behavior["backup"]
-    # Spin/BackUp ищут позу в той же costmap, что и проверка столкновения.
-    assert behavior["costmap_topic"] == "local_costmap/costmap_raw"
-    assert behavior["global_frame"] == "odom"
+    # Spin/BackUp ищут позу в той же costmap, что и проверка столкновения. Nav2 1.5 (#6302): ключи локальной карты.
+    assert behavior["local_costmap_topic"] == "local_costmap/costmap_raw"
+    assert behavior["local_frame"] == "odom"
+
+
+def test_escape_speed_is_not_raised_by_the_minimum_speed_of_the_behavior():
+    """Отъезд едет со скоростью дерева, а не с «минимальной скоростью» поведения (#6302).
+
+    Nav2 1.5 (``drive_on_heading.hpp``): команда меньше ``minimum_speed`` поднимается до него, умолчание 0.10 м/с.
+    Дерево просит 0.025 м/с — не выше ``moving_v`` сторожа (0.03, комментарий к ClearThenEscape). С умолчанием BackUp
+    и DriveOnHeading пошли бы вчетверо быстрее и попали бы под другой порог сторожа. Проверено по коду 1.5.4;
+    в езде на 1.5 не мерено.
+    """
+    behavior = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))["behavior_server"]["ros__parameters"]
+    for plugin in ("backup", "drive_on_heading"):
+        minimum = behavior[plugin].get("minimum_speed", 0.10)
+        assert 0.0 < minimum <= BACKUP_SPEED_M_S, f"{plugin}.minimum_speed {minimum} поднимет команду дерева {BACKUP_SPEED_M_S}"
 
 
 def test_costmap_refills_before_the_escape_checks_for_collision():
@@ -153,5 +167,5 @@ def test_costmap_refills_before_the_escape_checks_for_collision():
     refill_s = 1.0 / costmap["update_frequency"] + 1.0 / costmap["publish_frequency"]
     assert refill_s < COSTMAP_REFILL_S
     behavior = doc["behavior_server"]["ros__parameters"]
-    assert behavior["costmap_topic"] == "local_costmap/costmap_raw"
+    assert behavior["local_costmap_topic"] == "local_costmap/costmap_raw"
     assert behavior["costmap_freshness_tolerance"] < COSTMAP_REFILL_S

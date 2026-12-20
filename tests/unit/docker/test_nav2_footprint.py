@@ -97,14 +97,21 @@ def test_spin_collision_check_is_on_at_node_level():
 
 
 def test_behaviors_take_pose_in_frame_of_their_costmap():
-    """Spin/BackUp (Humble 1.1.20) берут позу робота в global_frame behavior_server и ищут её
-    клетку в costmap из costmap_topic. Это local costmap — окно 5×5 м в odom. С global_frame
-    map при сдвиге map→odom больше полуокна поза вне сетки: «Pose Goes Off Grid. Collision
-    Ahead - Exiting Spin» (HIL 05.11, #4365, 2 из 2 в открытом месте).
+    """Spin/BackUp берут позу робота в кадре сервера и ищут её клетку в своей costmap.
+
+    Это local costmap — окно 5×5 м в odom. С кадром map при сдвиге map→odom больше полуокна поза вне сетки:
+    «Pose Goes Off Grid. Collision Ahead - Exiting Spin» (HIL 05.11, #4365, 2 из 2 в открытом месте).
+    Nav2 1.5 (#6302): карт у сервера две. Кадр локальной — ``local_frame`` (в Humble он назывался
+    ``global_frame``), тема — ``local_costmap_topic`` (была ``costmap_topic``). Ключи Humble сервер 1.5 не читает,
+    а ``global_frame`` теперь — кадр глобальной карты.
     """
     bs = _behavior()
-    assert bs["costmap_topic"].startswith("local_costmap/")
-    assert bs["global_frame"] == _costmap("local_costmap")["global_frame"]
+    assert bs["local_costmap_topic"].startswith("local_costmap/")
+    assert bs["local_footprint_topic"].startswith("local_costmap/")
+    assert bs["local_frame"] == _costmap("local_costmap")["global_frame"]
+    assert bs["global_frame"] == _costmap("global_costmap")["global_frame"]
+    for stale in ("costmap_topic", "footprint_topic"):
+        assert stale not in bs, f"{stale}: ключ Humble, behavior_server Nav2 1.5 его не читает"
 
 
 def test_dwb_path_align_forward_point_is_g1_value():
