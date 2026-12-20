@@ -73,14 +73,20 @@ class Progress:
 
 
 class Engine:
-    """Подставка feedstudio.cli: пишет те же файлы, что движок, и помнит команды."""
+    """Подставка feedstudio.cli: пишет те же файлы, что движок, и помнит команды (git — отдельно, в ``git``)."""
 
-    def __init__(self, story_code=0, render_code=0, render_out=""):
+    def __init__(self, story_code=0, render_code=0, render_out="", story_out="", review=None, head=""):
         self.story_code, self.render_code, self.render_out = story_code, render_code, render_out
-        self.calls, self.story_events = [], None
+        self.story_out, self.review, self.head = story_out, review, head
+        self.calls, self.git = [], []
 
     def __call__(self, cmd, **kwargs):
-        assert cmd[1:3] == ["-m", "feedstudio.cli"] and kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        if cmd[0] == "git":
+            self.git.append(cmd[3:])
+            out = self.head + "\n" if cmd[3] == "rev-parse" else ""
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        assert cmd[1:3] == ["-m", "feedstudio.cli"]
         args = cmd[3:]
         self.calls.append((args, kwargs))
         if args[0] == "render":
@@ -88,22 +94,18 @@ class Engine:
                 Path(args[2]).write_bytes(b"mp4")
             failed = "не собрались куски" if self.render_code else ""
             return subprocess.CompletedProcess(cmd, self.render_code, self.render_out, failed)
-        events, board_path = Path(args[args.index("--events") + 1]), Path(args[args.index("--out") + 1])
-        if not events.exists():  # первый вызов: движок сам собирает события окна и сохраняет их
-            rows = [{"id": "gh:krikz/rob_box_project:pr:6166", "kind": "merged_pr", "title": "feat(quest): карточка"},
-                    {"id": "gh:krikz/rob_box_project:pr:6167", "kind": "merged_pr", "title": "fix(nav): чужой PR той же минуты"}]  # fmt: skip
-            events.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        self.story_events = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
         if self.story_code:
-            return subprocess.CompletedProcess(cmd, self.story_code, "сюжета нет: кухня", "")
+            return subprocess.CompletedProcess(cmd, self.story_code, self.story_out or "сюжета нет: кухня", "")
+        copy = json.loads(Path(args[args.index("--copy") + 1]).read_text(encoding="utf-8"))
         board = {
-            "id": "robbox-story-2026-12-17", "kind": "story", "channel": "robbox", "theme": "led", "topics": ["bridge"],
+            "id": args[args.index("--id") + 1], "kind": "story", "channel": "robbox",
+            "theme": args[args.index("--theme") + 1] if "--theme" in args else "led", "topics": ["bridge"],
             "clips": ["bridge-overview"] if "--media" in args else [],
-            "scenes": [{"type": "clip", "title": "Показывать, кого робот распознал", "points": []},
+            "scenes": [{"type": "clip", "title": copy["title"], "points": copy["points"]},
                        {"type": "outro", "title": "РОББОКС"}],
+            "copy_review": self.review or {"state": "checked", "source": "external", "problems": []},
         }  # fmt: skip
-        board_path.write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+        Path(args[args.index("--out") + 1]).write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
@@ -113,6 +115,8 @@ def home(tmp_path, monkeypatch):
     engine = tmp_path / "feed-studio"
     (engine / "feedstudio").mkdir(parents=True)
     (engine / "feedstudio" / "cli.py").write_text("", encoding="utf-8")
+    (engine / "profiles" / "robbox").mkdir(parents=True)
+    (engine / "profiles" / "robbox" / "profile.json").write_text(json.dumps({"id": "robbox"}), encoding="utf-8")
     (tmp_path / "library").mkdir()
     (tmp_path / "develop" / "docs" / "assets" / "animations").mkdir(parents=True)
     config = {"dir": str(engine), "profile": "profiles/robbox/profile.json", "brand": "profiles/robbox/brand.json",
@@ -143,13 +147,16 @@ def test_the_engine_gets_one_event_and_the_board_gets_the_post_text(home):
     path, reason = feed_reel.build(POST, [], work, progress, music=feed_reel.music_source(inbox), run=engine)
     assert reason == "" and path == work / "p20261220-246-reel.mp4" and path.read_bytes() == b"mp4"
 
-    collect, story, render = [args for args, _ in engine.calls]
-    assert collect[0] == "story" and "--media" not in collect, "первый вызов только собирает события окна"
-    assert collect[collect.index("--since") + 1] == "2026-12-17T21:46:43Z"
-    assert collect[collect.index("--until") + 1] == "2026-12-17T21:48:43Z", "минута до и после влития PR"
-    assert "--write" not in collect + story, "текст — из поста, модель движка не зовём"
-    assert [row["id"] for row in engine.story_events] == ["gh:krikz/rob_box_project:pr:6166"], "чужой PR отсеян"
-    assert story[story.index("--media") + 1] == str(home / "library")
+    story, render = [args for args, _ in engine.calls]
+    assert story[0] == "story" and story[story.index("--only") + 1] == "gh:krikz/rob_box_project:pr:6166"
+    assert story[story.index("--since") + 1] == "2026-12-17T21:46:43Z"
+    assert story[story.index("--until") + 1] == "2026-12-17T21:48:43Z", "минута до и после влития PR"
+    assert "--write" not in story and "--events" not in story, "текст — из поста, модель движка не зовём"
+    assert json.loads(Path(story[story.index("--copy") + 1]).read_text(encoding="utf-8")) == {
+        "title": HEADLINE, "points": POINTS,
+    }  # fmt: skip
+    assert story[story.index("--id") + 1] == "robbox-post-p20261220-246", "id канала — из профиля движка"
+    assert story[story.index("--media") + 1] == str(home / "library") and "--theme" not in story
 
     board = json.loads((work / "p20261220-246-reel.board.json").read_text(encoding="utf-8"))
     assert board["id"] == "robbox-post-p20261220-246"
@@ -162,28 +169,70 @@ def test_the_engine_gets_one_event_and_the_board_gets_the_post_text(home):
     kwargs = engine.calls[0][1]
     assert kwargs["cwd"] == str(home / "feed-studio") and str(home / "feed-studio") in kwargs["env"]["PYTHONPATH"]
     assert any("тема bridge, клип — bridge-overview" in line for line in progress.lines)
+    assert not any("Движок отметил" in line for line in progress.lines)
     assert feed_reel.manifest(path) == {
         "board": "robbox-post-p20261220-246", "kind": "story", "channel": "robbox", "topics": ["bridge"],
         "clips": ["bridge-overview"], "media": str(path),
     }  # fmt: skip
 
 
-def test_a_kitchen_pr_and_a_failed_render_are_reasons_not_crashes(home):
+def test_a_kitchen_pr_a_missing_event_and_a_failed_render_are_reasons_not_crashes(home):
     work = home / "work"
     path, reason = feed_reel.build(POST, [], work, Progress(), run=Engine(story_code=3))
     assert path is None and "кухня" in reason
+    absent = Engine(story_code=3, story_out="сюжета нет: в окне нет событий gh:krikz/rob_box_project:pr:6166")
+    path, reason = feed_reel.build(POST, [], work, Progress(), run=absent)
+    assert path is None and reason == "движок не нашёл PR #6166 среди событий в минуту его влития"
     path, reason = feed_reel.build(POST, [], work, Progress(), run=Engine(render_code=1))
     assert path is None and "не собрал ролик" in reason and "не собрались куски" in reason
     assert feed_reel.build(dict(POST, fact_keys=[], fact_dicts=[]), [], work, Progress(), run=Engine())[0] is None
 
 
-def test_a_stale_events_file_is_not_reused(home):
-    """Движок читает готовый файл событий вместо сбора: вчерашний файл от другой правки убираем."""
+def test_a_stale_board_is_not_taken_for_a_new_one(home):
+    """Движок упал, а раскадровка прошлого раза лежит рядом: её нельзя принять за новую."""
     work = home / "work"
     work.mkdir()
-    (work / "p20261220-246-reel.events-all.jsonl").write_text('{"id": "gh:x:pr:1"}\n', encoding="utf-8")
-    path, reason = feed_reel.build(POST, [], work, Progress(), run=Engine())
+    (work / "p20261220-246-reel.board.json").write_text('{"id": "old"}', encoding="utf-8")
+    broken = Engine(story_code=1, story_out="Traceback: boom")
+    path, reason = feed_reel.build(POST, [], work, Progress(), run=broken)
+    assert path is None and reason == "движок не собрал раскадровку: Traceback: boom"
+
+
+def test_the_engine_review_of_the_reel_text_is_shown(home):
+    problem = "сцена 1: опиши само действие вместо «тул»: «тулы»"
+    review = {"state": "needs_edit", "source": "external", "problems": [problem]}
+    progress = Progress()
+    path, reason = feed_reel.build(POST, [], home / "work", progress, run=Engine(review=review))
+    assert reason == "" and path is not None, "текст поста уже проверен студией — ролик собирается"
+    assert "Движок отметил в тексте ролика: сцена 1: опиши само действие вместо «тул»: «тулы»" in progress.lines
+
+
+def test_the_engine_is_put_on_the_pinned_version_before_the_call(home):
+    """Код кнопки приезжает сразу после влития, а каталог движка выставлял только слот сюжета."""
+    config = json.loads((home / "feed-studio.json").read_text(encoding="utf-8"))
+    config["ref"] = "435c5c011675e4ea18458df3ff46591f964883d5"
+    (home / "feed-studio.json").write_text(json.dumps(config), encoding="utf-8")
+    behind = Engine(head="8cfa643ee6fcb80df46803a101cd7e177a10368e")
+    path, reason = feed_reel.build(POST, [], home / "work", Progress(), run=behind)
     assert reason == "" and path is not None
+    checkout = ["checkout", "-q", "--detach", config["ref"]]
+    assert behind.git == [["rev-parse", "HEAD"], ["fetch", "-q", "origin"], checkout]
+    pinned = Engine(head=config["ref"])
+    feed_reel.build(POST, [], home / "work", Progress(), run=pinned)
+    assert pinned.git == [["rev-parse", "HEAD"]], "уже на версии — ни fetch, ни checkout"
+
+    def offline(cmd, **kwargs):
+        if cmd[0] == "git" and cmd[3] == "fetch":
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to access github.com")
+        return behind(cmd, **kwargs)
+
+    path, reason = feed_reel.build(POST, [], home / "work", Progress(), run=offline)
+    assert path is None and reason == "движок не встал на версию 435c5c0: fatal: unable to access github.com"
+
+
+def test_the_pin_supports_the_flags_the_button_uses():
+    config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
+    assert config["ref"] == "435c5c011675e4ea18458df3ff46591f964883d5", "feed-studio#19: story --only/--copy/--id"
 
 
 def test_the_button_takes_the_engine_reel_first_and_it_is_always_mp4(home):
