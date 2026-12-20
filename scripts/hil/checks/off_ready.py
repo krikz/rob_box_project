@@ -161,6 +161,7 @@ def verdict(before: str, after_status: str, after_ready: str) -> str:
     """ok | warn | fail — то же тройное решение, что раньше у ``svc_verdict``, плюс готовность.
 
     Сервис без HEALTHCHECK (``none``) судится по ``running``, как раньше.
+    Был ``running:unhealthy`` до HIL и остался ``running``/``unhealthy`` — warn: off его не ухудшил.
     До HIL был ``healthy``, после off не ``healthy`` — fail, даже если контейнер ``running``.
     До HIL готовность неизвестна, а сейчас не ``healthy`` — не ok (нельзя сказать «в бою»).
     """
@@ -172,6 +173,10 @@ def verdict(before: str, after_status: str, after_ready: str) -> str:
     before_status = before_status.strip() or "running"
     prior = before_ready(before_health)
     if after_status != "running" and before_status != "running" and prior != "healthy":
+        return "warn"
+    # Был running, но unhealthy и до on — и остался таким же: HIL его не сломал, это не провал off (испытание
+    # Lyrical 20.12.2026: nav2 и vision-face упали до стенда, off держал замок, и его снимали руками).
+    if after_status == "running" and after_ready == "unhealthy" and before_status == "running" and prior == "unhealthy":
         return "warn"
     return "fail"
 
@@ -189,11 +194,13 @@ def decide(
     returned_at: Optional[datetime],
     now: Optional[datetime] = None,
 ) -> tuple[str, str]:
-    """Пара (слово, причина). Слово: ready|wait|fail|unknown.
+    """Пара (слово, причина). Слово: ready|wait|warn|fail|unknown.
 
     ``unknown`` — до HIL готовность не записана, а сейчас сервис не healthy
     (старый PRE_STATE). Это не PASS и не «подожди ещё»: печатать «в боевом
     режиме» нельзя, замок не снимать.
+    ``warn`` — не работает и до on (``verdict``); причина — та же строка, что у fail: hil.sh берёт из неё готовность
+    и печатает предупреждение, а не «ready=none».
     """
     now = now or datetime.now(timezone.utc)
     state = inspect.get("State") or {}
@@ -204,12 +211,12 @@ def decide(
         return "ready", ""
     if word == "wait" and window_open(returned_at, now):
         return "wait", ""
-    if word == "warn":
-        return "warn", ""
     name = str(inspect.get("Name") or "?").lstrip("/")
     probe = health_log_output(
         (state.get("Health") or {}) if isinstance(state.get("Health"), dict) else {}
     )
+    if word == "warn":
+        return "warn", fail_reason(name, status, ready, probe)
     _, _, before_health = (before or "").partition(":")
     if before_ready(before_health) == UNKNOWN_BEFORE and ready not in (
         "healthy",
