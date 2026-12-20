@@ -456,3 +456,19 @@ def test_a_second_press_on_a_diary_reel_rebuilds_it_in_the_next_look(home):
     assert render[render.index("--theme") + 1] == "paper"
     assert json.loads((work / "p20261220-246-reel.board.json").read_text(encoding="utf-8"))["theme"] == "paper"
     assert "restyle" not in video.plan_by_code(dict(record, media_path=str(home / "card.png")), "", [], options, [])
+
+
+def test_a_story_draft_is_never_offered_a_timeline_of_unrelated_changes(home):
+    """У сюжета нет фактов студии: «таймлайн темы» собрался бы из любых свежих PR."""
+    import studio_media as smedia
+
+    record = _story_draft(home)
+    strangers = [
+        {"kind": "merged_pr", "key": f"pr:{number}", "claim": f"PR #{number} влит в develop: feat(nav): правка номер {number}",
+         "source": f"PR #{number} (u)", "merged_at": f"2026-12-2{number % 2}T10:00:00Z"}
+        for number in (6001, 6002, 6003)
+    ]  # fmt: skip
+    assert smedia.timeline_spec(record, strangers) is not None, "собрать можно — показывать нельзя"
+    assert smedia.options(record, strangers) == [smedia.OWN_REEL, "infographic:card"]
+    with_facts = dict(record, fact_keys=["pr:6001"])
+    assert "infographic:timeline" in smedia.options(with_facts, strangers)
