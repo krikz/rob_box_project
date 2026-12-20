@@ -92,17 +92,65 @@ def _produce(record: dict, facts: list, instruction: str, shifu_rules: Optional[
 
 
 def update_draft(bot, record: dict, chat_id: int, new_media: Optional[Path] = None) -> tuple:
-    """Обновить сообщение черновика на месте. (ok, причина)."""
+    """Показать новую версию черновика: прислать её последним сообщением, прежнее убрать. (ok, причина).
+
+    До 20.12 черновик правился на месте (решение 06.11). Индикатор работы приходил ниже и уводил черновик
+    с экрана, а картинку после editMessageMedia клиент ещё и показывал старую из кэша: кнопка нажата,
+    «Готово» есть, результата не видно. Теперь новая версия всегда внизу чата и одна: прежнее сообщение
+    удаляется, а если Telegram не даёт (старше 48 ч) — остаётся без кнопок с пометкой «новая версия ниже».
+
+    ``record`` получает новые message_id, message_kind и old_message_ids — вызывающий сохраняет их
+    (``message_fields``). Файл медиа пропал с диска — правим на месте, чтобы не потерять картинку в чате.
+    """
     post_id = str(record.get("id") or "")
-    message_id = record.get("message_id")
-    if not message_id:
+    old_id = record.get("message_id")
+    if not old_id:
         return False, "у черновика нет message_id — править нечего"
-    caption = cs.draft_caption(record)
-    keyboard = cs.post_keyboard(post_id)
+    old_kind = record.get("message_kind")
     if new_media is not None:
-        # editMessageMedia умеет и заменить текстовое сообщение медиа (Bot API 10.3).
-        result = bot.edit_message_media(chat_id, message_id, new_media, caption=caption, keyboard=keyboard)
-    elif record.get("message_kind") == "media":
+        record["media_path"] = str(new_media)
+    elif old_kind == "media" and smedia.resolve(record.get("media_path") or "") is None:
+        return _edit_in_place(bot, record, chat_id)
+    lines = []
+    cs.send_post(bot, record, chat_id, out=lines.append)
+    if record.get("message_id") in (None, old_id):
+        refused = [line.split(": ", 1)[1] for line in lines if line.startswith("черновик не отправлен: ")]
+        return False, (refused[0] if refused else "") or "Telegram не принял новую версию черновика"
+    record["old_message_ids"] = [m for m in (record.get("old_message_ids") or []) + [old_id] if m]
+    _retire_message(bot, chat_id, old_id, old_kind, post_id)
+    return True, ""
+
+
+# Поля сообщения черновика, которые update_draft меняет в записи: их сохраняет вызывающий.
+MESSAGE_FIELDS = ("message_id", "message_kind", "old_message_ids", "feed_studio_delivered")
+
+
+def message_fields(record: dict) -> dict:
+    return {key: record[key] for key in MESSAGE_FIELDS if record.get(key) is not None}
+
+
+def _retire_message(bot, chat_id: int, message_id: int, kind: Optional[str], post_id: str) -> None:
+    """Прежнее сообщение черновика: удалить; Telegram не даёт — снять кнопки и сказать, где новая версия."""
+    if bot.delete_message(chat_id, message_id).get("ok"):
+        return
+    note = f"<i>Черновик {cs.escape_html(post_id)}: новая версия — ниже</i>"
+    first, second = (
+        (bot.edit_message_caption, bot.edit_message_text)
+        if kind == "media"
+        else (bot.edit_message_text, bot.edit_message_caption)
+    )
+    result = first(chat_id, message_id, note)
+    description = (result.get("description") or "").lower()
+    if not result.get("ok") and ("no caption" in description or "no text" in description):
+        second(chat_id, message_id, note)  # запись говорила одно, а сообщение другое
+
+
+def _edit_in_place(bot, record: dict, chat_id: int) -> tuple:
+    """Правка подписи в том же сообщении — когда прислать заново нельзя, не потеряв картинку."""
+    caption = cs.draft_caption(record)
+    keyboard = cs.post_keyboard(str(record.get("id") or ""))
+    message_id = record.get("message_id")
+    if record.get("message_kind") == "media":
         result = bot.edit_message_caption(chat_id, message_id, caption, keyboard=keyboard)
     else:
         result = bot.edit_message_text(chat_id, message_id, caption, keyboard=keyboard)
@@ -214,7 +262,7 @@ def request_material(post_id: str, what: str) -> str:
 def refine_job(
     bot, state_path: Path, post_id: str, action: str, reply_to: Optional[int] = None, out=print, instruction: str = ""
 ) -> bool:
-    """Кнопки «Короче/Проще/Подача/Медиа»: индикатор шагов, работа, правка черновика на месте."""
+    """Кнопки «Короче/Проще/Подача/Медиа»: индикатор шагов, работа, новая версия черновика внизу чата."""
     chat_id = cs.SHIFU_CHAT_ID
     started = time.monotonic()
     progress = sp.Progress(bot, chat_id, f"Черновик {post_id}: {REFINE_LABELS.get(action, action)}", reply_to=reply_to)
@@ -341,7 +389,7 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
     if path is None:
         progress.fail(reason)
         return False
-    progress.step(f"Меняю медиа в черновике: {path.name}", "upload_photo")
+    progress.step(f"Присылаю черновик с новым медиа: {path.name}", "upload_photo")
     updated = dict(record, media_path=str(path), media_choice=choice)
     if not choice.startswith("infographic:"):
         updated["media_ref"] = choice
@@ -353,9 +401,11 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
         state_path,
         post_id,
         {k: updated.get(k) for k in ("media_path", "media_choice", "media_ref") if updated.get(k) is not None}
-        | {"message_kind": "media"},
+        | {"message_kind": "media"}
+        | message_fields(updated),
     )
-    progress.finish("Готово: медиа в черновике заменено")
+    label = smedia.variant_label(choice) if choice.startswith("infographic:") else path.name
+    progress.finish(f"Готово: черновик с новым медиа ({label}) — следующим сообщением")
     return True
 
 
@@ -382,15 +432,18 @@ def _refine_text(
     progress.set_why(produced.get("why") or "")
     if produced.get("why_problems"):
         progress.note(f"Пояснение модели не показываю: {produced['why_problems'][0]}")
-    progress.step("Правлю черновик на месте")
     updated = dict(record, body_html=produced.get("body_html") or "", tags=produced.get("tags") or record.get("tags"))
+    if updated["body_html"] == (record.get("body_html") or ""):
+        progress.fail("новая версия совпала со старой — второй раз тот же текст не шлю")
+        return False
+    progress.step("Присылаю новую версию черновика")
     ok, reason = update_draft(bot, updated, chat_id)
     if not ok:
         progress.fail(reason)
         return False
-    fields = {"body_html": updated["body_html"], "tags": updated["tags"], "message_kind": updated.get("message_kind")}
+    fields = {"body_html": updated["body_html"], "tags": updated["tags"]} | message_fields(updated)
     _save_fields(state_path, record["id"], {k: v for k, v in fields.items() if v is not None})
-    progress.finish("Готово: черновик поправлен на месте")
+    progress.finish("Готово: новая версия черновика — следующим сообщением")
     return True
 
 

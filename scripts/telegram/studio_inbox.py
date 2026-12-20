@@ -158,9 +158,11 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
         progress.fail(reason)
         return _done(state_path, post_id, "file", progress, started, out)
     fields = {"media_path": str(path), "media_choice": f"inbox:{path.name}", "message_kind": "media"}
+    fields |= jobs.message_fields(updated)
     jobs.save_fields(state_path, post_id, dict(fields, privacy_check=PRIVACY_NOTE))
     progress.finish(
-        f"Готово: файл {path.name} — медиа черновика {post_id}. Отметил: людей на кадре проверить до публикации"
+        f"Готово: файл {path.name} — медиа черновика {post_id}, черновик с ним — следующим сообщением. "
+        f"Отметил: людей на кадре проверить до публикации"
     )
     return _done(state_path, post_id, "file", progress, started, out, ok=True)
 

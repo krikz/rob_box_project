@@ -71,6 +71,10 @@ class Bot:
         self.calls.append(("sendMedia", str(path), caption))
         return {"ok": True, "result": {"message_id": 601}}
 
+    def delete_message(self, chat_id, message_id):
+        self.calls.append(("deleteMessage", message_id))
+        return {"ok": True}
+
     def send_chat_action(self, chat_id, action):
         self.calls.append(("sendChatAction", action))
         return {"ok": True}
@@ -285,14 +289,15 @@ def test_video_with_caption_goes_into_draft(env):
     bot = Bot([_message(caption="вот ролик с полигона", video=video_msg)], files={"F1": "videos/file_1.mp4"})
     assert studio.poll_once(bot, path, timeout=0, out=_quiet) == 1
     assert "getFile" in bot.names()
-    media = [c for c in bot.calls if c[0] == "editMessageMedia"]
-    assert media and media[0][2] == 77, "файл встал медиа того же черновика"
+    media = [c for c in bot.calls if c[0] == "sendMedia"]
+    assert len(media) == 1 and ("deleteMessage", 77) in bot.calls, "черновик с файлом пришёл заново, прежний убран"
     saved = Path(media[0][1])
     assert saved.parent == env / "run" / "media" / "inbox" and saved.suffix == ".mp4"
     progress = bot.texts()[-1]
-    assert "использую в черновике p1" in progress and "Готово" in progress
+    assert "использую в черновике p1" in progress and "Готово" in progress and "следующим сообщением" in progress
     record = st.load_state(path)["posts"]["p1"]
     assert record["media_choice"].startswith("inbox:") and record["privacy_check"]
+    assert record["message_id"] == 601 and record["old_message_ids"] == [77]
     assert st.load_state(path)["messages"][-1]["text"] == "вот ролик с полигона"
 
 
@@ -463,7 +468,8 @@ class FakeGate:
         return ""
 
 
-def test_animate_builds_gif_and_edits_same_draft(env, monkeypatch):
+def test_animate_builds_gif_and_sends_the_draft_with_it(env, monkeypatch):
+    """Анимация приходит самим черновиком — один раз, последним сообщением, с подписью-постом (20.12)."""
     pytest.importorskip("PIL")
     path = env / "state.json"
     _draft(path)
@@ -471,14 +477,17 @@ def test_animate_builds_gif_and_edits_same_draft(env, monkeypatch):
     monkeypatch.setattr(material, "Gate", lambda: gate)
     bot = Bot()
     assert jobs.refine_job(bot, path, "p1", studio.ACTION_ANIMATE, out=_quiet, instruction="сделай анимацию")
-    media = [c for c in bot.calls if c[0] == "editMessageMedia"]
-    assert media and media[0][2] == 77 and media[0][1].endswith(".gif")
+    media = [c for c in bot.calls if c[0] == "sendMedia"]
+    assert len(media) == 1 and media[0][1].endswith(".gif") and media[0][2].startswith("<i>Черновик p1</i>")
+    assert ("deleteMessage", 77) in bot.calls and "editMessageMedia" not in bot.names()
     assert Path(media[0][1]).stat().st_size <= render.GIF_LIMIT
     record = st.load_state(path)["posts"]["p1"]
     assert record["last_motion"]["template"] == "compare" and record["last_motion"]["format"] == "gif"
+    assert record["message_id"] == 601 and record["last_motion"]["message_id"] == 601
     assert any(r.endswith("shisyun_s1/maprec/poses.csv") for r in gate.fetched)
     progress = bot.texts()[-1]
-    assert "Прогон shisyun_s1: 60 строк позы" in progress and "Готово: анимация в чате" in progress
+    assert "Прогон shisyun_s1: 60 строк позы" in progress
+    assert "Готово: анимация" in progress and "следующим сообщением" in progress
 
 
 class FakeProc:
@@ -534,8 +543,8 @@ def test_video_action_builds_mp4_with_fake_ffmpeg(env, monkeypatch):
     monkeypatch.setattr(video.Context, "__init__", _ctx_with_popen(video.Context.__init__, FakeProc))
     bot = Bot()
     assert jobs.refine_job(bot, path, "p1", studio.ACTION_VIDEO, out=_quiet, instruction="ролик до/после")
-    media = [c for c in bot.calls if c[0] == "editMessageMedia"]
-    assert media[0][1].endswith(".mp4")
+    media = [c for c in bot.calls if c[0] == "sendMedia"]
+    assert len(media) == 1 and media[0][1].endswith(".mp4")
     assert st.load_state(path)["posts"]["p1"]["last_motion"]["bytes"] == 2048
 
 
