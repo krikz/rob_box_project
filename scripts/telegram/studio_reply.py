@@ -333,6 +333,41 @@ def _track_lines() -> list:
     ]
 
 
+QUEUE_SHOWN = 5  # одобренных постов в задании ответчика: дальше недели вперёд не заглядываем
+HEADLINE_RE = re.compile(r"<b>(.+?)</b>", re.S)
+
+
+def _headline(body: str) -> str:
+    """Тезис поста — первая жирная строка; нет её — начало текста."""
+    match = HEADLINE_RE.search(body or "")
+    text = re.sub(r"<[^>]+>", "", match.group(1) if match else (body or ""))
+    text = " ".join(text.split()).rstrip(".")
+    return text if len(text) <= 90 else text[:89].rsplit(" ", 1)[0] + "…"
+
+
+def _queue_lines() -> list:
+    """Очередь канала: что выйдет и когда, что вышло последним — из файлов очереди, а не со слов модели.
+
+    Разбор 20.12: в очереди стояли три поста на вт, чт и сб, а ответчик о ней не знал — на «что выйдет и когда?»
+    ему нечем было ответить, кроме выдумки. Сроки — те, что ставит очередь (``channel_studio.free_slot``).
+    """
+    queue = Path(os.environ.get("STUDIO_QUEUE_DIR") or REPO_ROOT / "docs" / "channel" / "queue")
+    try:
+        posts = lib.load_queue(queue) if queue.is_dir() else []
+    except (OSError, ValueError):
+        return []
+    approved = sorted((post for post in posts if post.status == "approved"), key=lambda post: post.not_before)
+    lines = ["Очередь канала (по одному посту в слот, вт/чт/сб в 11:00 по GMT+1; файлы очереди Шифу не называй):"]
+    lines += [f"— {lib.slot_text(post.not_before)}: «{_headline(post.body)}»" for post in approved[:QUEUE_SHOWN]]
+    if not approved:
+        lines.append("— одобренных постов в очереди нет: следующий выйдет, когда Шифу одобрит черновик")
+    posted = [post for post in posts if post.status == "posted" and post.posted_at]
+    if posted:
+        last = max(posted, key=lambda post: post.posted_at)
+        lines.append(f"Последний вышедший пост — {lib.slot_text(last.posted_at)}: «{_headline(last.body)}»")
+    return lines
+
+
 def discussed_idea(state: dict, idea_id: str = "") -> dict:
     """Идея или черновик, о которых идёт речь: указанный — или последняя идея на обсуждении.
 
@@ -386,6 +421,7 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
     else:
         lines.append("Идея на обсуждении не указана — ответь по общему состоянию студии.")
     lines.extend(_file_lines(state))
+    lines.extend(_queue_lines())
     music = (state or {}).get("music") or {}
     tracks = _track_lines()
     if tracks:
