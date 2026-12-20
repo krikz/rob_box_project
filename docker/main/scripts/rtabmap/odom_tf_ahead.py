@@ -27,6 +27,11 @@
     odom_tf_ahead.py run [--odom-topic /odom] [--guess-frame odom] [--ahead 0.1] [--rate 20] [--stale 1.0] \
                          [--ros-args ...]
     odom_tf_ahead.py selftest     # код 0, если узел может стартовать (rclpy, tf2_ros, nav_msgs есть)
+    odom_tf_ahead.py probe [--seconds 10]   # проба на плате (только чтение): частота и штамп звена, отставание /odom
+
+На плате проба идёт через ``ros_tool.sh`` (клиент роутера, без следа в узлах платы)::
+
+    docker exec rtabmap /ros_scripts/ros_tool.sh -t 25 python3 /scripts/odom_tf_ahead.py probe --seconds 15
 """
 
 from __future__ import annotations
@@ -323,6 +328,103 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     return 0
 
 
+def summarize_probe(
+    link_samples: Sequence[Tuple[int, int, Transform]],
+    odometry_samples: Sequence[Tuple[int, int]],
+    seconds: float,
+) -> dict:
+    """Сводка пробы: звено (время приёма, штамп, значение) и одометрия (время приёма, штамп), наносекунды.
+
+    ``lead`` — штамп звена минус время приёма: у узла поправки он положительный (≈ ``--ahead``), у звена со штампом
+    скана — отрицательный. ``odometry_lag`` — время приёма минус штамп ``/odom``: отставание лидарной одометрии.
+    """
+
+    def stats(values_ms: List[float]) -> dict:
+        if not values_ms:
+            return {}
+        ordered = sorted(values_ms)
+        return {
+            "median_ms": round(ordered[len(ordered) // 2], 1),
+            "p95_ms": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1),
+            "min_ms": round(ordered[0], 1),
+            "max_ms": round(ordered[-1], 1),
+        }
+
+    leads = [(stamp - received) / 1e6 for received, stamp, _value in link_samples]
+    lags = [(received - stamp) / 1e6 for received, stamp in odometry_samples]
+    result = {
+        "seconds": seconds,
+        "link_rate_hz": round(len(link_samples) / seconds, 1),
+        "link_lead": stats(leads),
+        "link_samples_behind_now": sum(1 for lead in leads if lead < 0),
+        "odometry_rate_hz": round(len(odometry_samples) / seconds, 1),
+        "odometry_lag": stats(lags),
+    }
+    if link_samples:
+        value = link_samples[-1][2]
+        yaw = math.degrees(2.0 * math.atan2(value.qz, value.qw))
+        result["last_correction"] = {"x": round(value.x, 3), "y": round(value.y, 3), "yaw_deg": round(yaw, 2)}
+    # Норма: звено идёт (≥ половины частоты узла), ни одной выборки со штампом позади (второго издателя нет), одометрия
+    # приходит. Пороги частот — от умолчаний узла и скана 10 Гц.
+    result["ok"] = bool(
+        link_samples
+        and result["link_rate_hz"] >= DEFAULT_RATE_HZ / 2
+        and result["link_samples_behind_now"] == 0
+        and odometry_samples
+    )
+    return result
+
+
+def run_probe(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int:
+    """Проба на плате или стенде (только чтение): частота и штамп звена, отставание ``/odom``. Печатает JSON."""
+    import json
+
+    import rclpy
+    from nav_msgs.msg import Odometry as OdometryMessage
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+    from rclpy.qos import QoSProfile
+    from rclpy.signals import SignalHandlerOptions
+    from rclpy.time import Time
+    from tf2_msgs.msg import TFMessage
+
+    stopping: List[int] = []
+    rclpy.init(args=list(ros_arguments), signal_handler_options=SignalHandlerOptions.NO)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda signum, _frame: stopping.append(signum))
+    node = Node(f"{PROCESS_NAME}_probe")
+    links: List[Tuple[int, int, Transform]] = []
+    odometry: List[Tuple[int, int]] = []
+
+    def on_tf(message: TFMessage) -> None:
+        received = node.get_clock().now().nanoseconds
+        for item in message.transforms:
+            if item.header.frame_id == arguments.parent and item.child_frame_id == arguments.child:
+                t, r = item.transform.translation, item.transform.rotation
+                value = Transform(t.x, t.y, t.z, r.x, r.y, r.z, r.w)
+                links.append((received, Time.from_msg(item.header.stamp).nanoseconds, value))
+
+    def on_odometry(message: OdometryMessage) -> None:
+        odometry.append((node.get_clock().now().nanoseconds, Time.from_msg(message.header.stamp).nanoseconds))
+
+    node.create_subscription(TFMessage, "/tf", on_tf, QoSProfile(depth=100))
+    node.create_subscription(OdometryMessage, arguments.odom_topic, on_odometry, 10)
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    deadline = time.monotonic() + arguments.seconds
+    try:
+        while not stopping and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.05)
+    finally:
+        try:
+            node.destroy_node()
+        finally:
+            rclpy.try_shutdown()
+    result = summarize_probe(links, odometry, arguments.seconds)
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return 0 if result["ok"] else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     ros_arguments: List[str] = []
@@ -338,7 +440,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run.add_argument("--rate", type=float, default=DEFAULT_RATE_HZ, help="сколько раз в секунду слать, Гц")
     run.add_argument("--stale", type=float, default=DEFAULT_STALE_S, help="молчать, если одометрии нет дольше, с")
     commands.add_parser("selftest", help="код 0, если узел может стартовать")
+    probe = commands.add_parser("probe", help="проба (только чтение): звено и отставание одометрии, JSON")
+    probe.add_argument("--seconds", type=float, default=10.0, help="сколько слушать, с")
+    probe.add_argument("--odom-topic", default=DEFAULT_ODOM_TOPIC, help="лидарная одометрия (nav_msgs/Odometry)")
+    probe.add_argument("--parent", default="icp_odom", help="кадр-родитель звена")
+    probe.add_argument("--child", default=DEFAULT_GUESS_FRAME, help="кадр-потомок звена")
     arguments = parser.parse_args(raw)
+    if arguments.command == "probe":
+        return run_probe(arguments, ros_arguments)
     if arguments.command == "selftest":
         try:
             import rclpy  # noqa: F401
