@@ -158,7 +158,9 @@ DRAFT_PENALTY = MAX_SCORE + STALE_PENALTY_MAX + 20
 # но темой не становится, пока есть обычные. Область считается кухней, только
 # если в скобках нет ничего, кроме кухни: «fix(nav,scripts)» — про навигацию.
 KITCHEN_PREFIXES = ("merge:", "merge ", "build:", "build(", "revert", "chore", "ci:", "ci(")
-KITCHEN_SCOPES = frozenset({"ci", "deploy", "scripts", "lint", "deps", "release", "build"})
+# studio — сама студия контента: ролики и посты, а не робот (20.12: «прогон — считать достигнутые цели» шёл бы
+# в дневник как новость навигации).
+KITCHEN_SCOPES = frozenset({"ci", "deploy", "scripts", "lint", "deps", "release", "build", "studio"})
 KITCHEN_PENALTY = DRAFT_PENALTY
 SCOPE_RE = re.compile(r"^[a-z]+\(([^)]*)\)")
 
