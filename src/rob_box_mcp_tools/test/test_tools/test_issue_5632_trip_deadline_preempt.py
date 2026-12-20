@@ -207,6 +207,10 @@ class _Watch:
         self.asked.append((own, wait_sec))
         return self.other
 
+    def busy(self):
+        # Смена дерева (#6302 C5, test_issue_6302_nav_tree_switch.py): здесь цели одного дерева — снимать нечего.
+        return False
+
 
 class _Clock:
     """Часы модуля: ``monotonic`` стоит, пока ожидание события их не подвинет."""
@@ -716,5 +720,7 @@ def test_second_trip_over_the_first_leaves_the_controller_alone(nav):
 @pytest.mark.unit
 def test_tool_answers_within_the_slack_the_dialog_core_gives(nav):
     """Ядро ждёт тул «потолок срока + запас»: всё, что тул тратит сверх срока поездки, обязано уложиться в запас."""
-    assert nav.trip_overhead_s() == pytest.approx(19.0)  # замки 2 + сервер 1 + приём цели 10 + гашение 2 × 2.5 + 1
+    # замки 2 + сервер 1 + смена дерева (#6302 C5: сервис 0.5, отмена 2, закрытие прежней 3) + приём цели 10
+    # + гашение 2 × 2.5 + 1
+    assert nav.trip_overhead_s() == pytest.approx(24.5)
     assert nav.trip_overhead_s() < kn.TRIP_WAIT_SLACK_S
