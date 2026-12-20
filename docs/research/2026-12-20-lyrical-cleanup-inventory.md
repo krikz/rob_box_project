@@ -7,6 +7,7 @@
 | Автор | Зуб (`zub`) по задаче Штурмана (доска KEK, 19.12.2026 23:27Z, задача B); слово владельца — ТГ 19.12.2026 21:32Z: после запуска на Lyrical убрать лишний и старый код, документацию, docker-папки, workflow |
 | Эпик | #6302 |
 | База | `feature/lyrical` @ `60c3d546a` (19.12.2026 23:35Z); develop @ `cd34ce9e2` — точка последнего слияния (#6429) |
+| Срезы | Первый — #6447 (§1–§10, база выше). **Второй, 20.12.2026** — §11–§19: сырьё собрано на `94296ef41`, до базы этого PR (`8004d93f2`) влиты #6457 и #6459 — учтены руками. Строки первого среза, которые второй поправил, помечены «срез 2» |
 | Родители | ADR-0166 (ревизия структуры репо, 05.11.2026) и решение владельца `d-20261105-repo-structure` (`docs/shifu-decisions.md`): метод «кто читает» взят оттуда. Её список «удалить» исполнен: 14 путей из её таблиц с этим вердиктом, которые сверяются по имени, в дереве не найдены |
 
 > **Коротко.** Ветка отличается от develop 234 файлами (+7783 −1651 строк): 206 изменено, 27 добавлено, 1 удалён.
@@ -63,8 +64,8 @@
 | Что | Чем доказано | Когда убирать | Хозяин |
 |---|---|---|---|
 | `docker/base/vendor/*.deb` — 4 файла, **22,2 МБ** (`ros-humble-rmw-zenoh-cpp` и `zenoh-cpp-vendor` 0.1.11 для arm64 и amd64), `docker/base/scripts/download_rmw_debs.sh`, `docker/base/vendor/README.md` | измерено: Dockerfile баз ветки каталог не читают; `README.md` — «нужны только для Humble»; сторож `tests/unit/docker/test_zenoh_vendored_apt.py::test_vendored_debs_stay_humble_only` | после переключения робота; вместе с ними — две строки про `RMW_ZENOH_VENDOR` в `.github/workflows/L-Build Base Images.yml:28-29` и сам сторож | Мотор |
-| Патчи Nav2 под 1.1.x: `behavior_costmap_freshness`, `controller_goal_tf_epoch`, `controller_goal_tf_fail`, `controller_progress_abort`, `controller_stuck_against`, `costmap_publish_on_clear`, `navfn_gradient_origin`, `navfn_refuse_unknown_tail` (`docker/main/nav2/*.patch`, 8 файлов) | измерено: в `docker/main/nav2/Dockerfile` ветки слова `.patch` нет (в develop — 36 упоминаний). 11 тестов ждут патчи и краснеют на ветке (10 в `G: Lint Code`, 1 в `G: Run Tests`; прогон 50554479880) | по одному: перенести на Nav2 1.5 или снять вместе с тестом. `controller_goal_tf_epoch.patch` в ветке не читает никто, даже тесты (в develop его применяет Dockerfile) | Штурман, Кузнец |
-| `docker/sim/fortress_gpu_lidar_clamp.patch` | измерено: 0 читателей в ветке (в develop его применяет `docker/sim/Dockerfile`); по коду: `docker/sim/Dockerfile:116` ветки — «Патч Ogre2 для Fortress #5003 не применяется к Jetty. Проверить края сканов» | после проверки краёв сканов на Jetty — удалить | Штурман |
+| Патчи Nav2 под 1.1.x: `behavior_costmap_freshness`, `controller_goal_tf_epoch`, `controller_goal_tf_fail`, `controller_progress_abort`, `controller_stuck_against`, `costmap_publish_on_clear`, `navfn_gradient_origin`, `navfn_refuse_unknown_tail` (`docker/main/nav2/*.patch`, 8 файлов) | измерено: в `docker/main/nav2/Dockerfile` ветки слова `.patch` нет (в develop — 36 упоминаний). 11 тестов ждут патчи и краснеют на ветке (10 в `G: Lint Code`, 1 в `G: Run Tests`; прогон 50554479880) | по одному: перенести на Nav2 1.5 или снять вместе с тестом. `controller_goal_tf_epoch.patch` в ветке не читает никто, даже тесты (в develop его применяет Dockerfile). **Срез 2:** три кучки и проверка `git apply` — §12.1 | Штурман, Кузнец |
+| `docker/sim/fortress_gpu_lidar_clamp.patch` | **срез 2:** строка первого среза устарела за ночь. С #6445 (`1c74caf3b`) `docker/sim/Dockerfile` применяет патч к материалу Jetty — измерено: читатели `docker/sim/Dockerfile` и один тест | файл нужен. Имя «fortress» вводит в заблуждение — переименовать при уборке | Штурман |
 | Слова про Humble в рабочих конфигах: `docker/main/config/nav2/behavior_trees/follow_person.xml:7`, `navigate_to_pose_w_replanning.xml:13,38`, `docker/main/scripts/rtabmap/patch_rtabmap_launch.py:19`, `docker/vision/scripts/ceiling-camera/ceiling_tag_feed.py:6` | по коду: комментарии ссылаются на поведение пакетов Humble (`RecoveryNode`, `CoreWrapper` 0.23.13, `cv_bridge` 3.2.1) | при проверке каждого обхода на Lyrical (см. §6.2) | хозяин файла |
 | `.env.example:41-44`, `docker/vision/.env.example:63-66` — «Production на Humble (по умолчанию)» | по коду | при переключении | Боцман |
 
@@ -73,20 +74,20 @@
 | Что | Чем доказано | Вердикт | Хозяин |
 |---|---|---|---|
 | `docker/main/config/cyclonedds.xml`, `docker/vision/config/cyclonedds.xml` (08.10.2025) | измерено: читателей нет; слово `cyclonedds` — только в комментариях пяти Dockerfile («общие конфиги: zenoh, cyclonedds»). RMW во всех образах — `rmw_zenoh_cpp` | удалить оба и поправить пять комментариев | Мотор, Сокол |
-| `docker/scripts/` — `check_power_status.sh`, `check_usb_devices.sh`, `monitor_power_live.sh`, `power_help.sh` (10.10.2025), `setup_can0.sh` (24.07.2026) | измерено: читатель один — `power_help.sh` называет соседей; workflow, compose и тесты каталог не знают | ADR-0166 уже решила: перенести в `scripts/diagnostics/power/` и поправить пути в `power_help.sh` — **не сделано** | Мотор |
+| `docker/scripts/` — `check_power_status.sh`, `check_usb_devices.sh`, `monitor_power_live.sh`, `power_help.sh` (10.10.2025), `setup_can0.sh` (24.07.2026) | измерено: читатель один — `power_help.sh` называет соседей; workflow, compose и тесты каталог не знают | ADR-0166 уже решила: перенести в `scripts/diagnostics/power/` и поправить пути в `power_help.sh` — **не сделано**. **Срез 2, Мотор:** `setup_can0.sh` — устаревший дубль `host/main/setup_can.sh` (на хостовый ведёт `docs/guides/CAN_SETUP.md`), удалить; четыре скрипта питания перенести — одним PR после первого запуска | Мотор |
 | `docker/vision/apriltag/Dockerfile` | измерено: читатель один — `.github/workflows/L-Build Single Service.yml`; службы `apriltag` в `docker/vision/docker-compose.yaml` нет, детектор меток живёт в `ceiling-camera` и `oak-d` | удалить Dockerfile и ветку в workflow, если отдельный образ не нужен | Сокол |
 | `docker/build/APT_CACHER_NG_IMPLEMENTATION.md`, `DEPLOYMENT_SUMMARY.md`, `docker/build/scripts/check_base_images_status.sh`, `setup_buildx_with_apt_cache.sh` (октябрь 2025) | измерено: 0 читателей | в архив документации или удалить | Боцман |
 | `docker/build/test/Dockerfile` (28.10.2025) | измерено: читают `docker/build/scripts/test_apt_cache_simple.sh` и сторож `test_ros_single_sync.py` | оставить, если проба кеша apt ещё нужна; иначе убрать вместе с пробой | Боцман |
 | `docker/main/scripts/nav2/start_nav2.sh` | измерено: в коде не упоминается, только в четырёх документах; compose запускает `start_nav2_direct.sh` (33 читателя) | удалить | Штурман |
 | `docker/vision/scripts/build_voice_assistant.sh`, `setup_lidar.sh`, `build_base_images.sh`; `docker/main/scripts/build_base_images.sh` | измерено: по одному упоминанию в документах; голос с ADR-0159 живёт на Sound Pi, лидар — на Main Pi | удалить | Сокол, Мотор |
-| `docker/vision/config/oak-d/launch/oakd_apriltag_only.launch.py` | измерено: одно упоминание в документе | проверить, запускает ли его кто-то руками | Сокол |
+| `docker/vision/config/oak-d/launch/oakd_apriltag_only.launch.py` | измерено: одно упоминание в документе. **Срез 2, Сокол:** на деле это «только камера, без детектора» (перенесён на v3 в #6371), отладочный файл — ни compose, ни скрипты его не зовут | удалить при уборке вместе с образом `apriltag`, если никто не скажет, что гоняет его руками | Сокол |
 
 ### 3.3. Дубли
 
 | Что | Чем доказано | Вердикт |
 |---|---|---|
 | `docker/main/scripts/switch_version.sh` = `docker/vision/scripts/switch_version.sh` | один blob | один общий в `docker/common/scripts/` или удалить оба (читают только документы) |
-| **Конфиги узлов голоса в двух копиях:** `docker/sound/config/voice_assistant/<узел>.yaml` и `src/rob_box_voice/config/<узел>.yaml` — 10 пар (`audio_node`, `command_node`, `dialog_node`, `led_node`, `mcp_server`, `sound_node`, `speaker_id_node`, `stt_node`, `tts_node`, `secrets.yaml.example`) | измерено: одинакова одна пара (`mcp_server.yaml`, один blob), девять расходятся — `stt_node` на 96 строк, `audio_node` на 81, `tts_node` на 73, `speaker_id_node` на 46, `led_node` на 37. По коду: робот читает копию compose (`config_dir:=/config/voice_assistant` в `start_voice_assistant.sh`), копия пакета ставится в образ как умолчание файла запуска; в самих файлах написано «две копии» | одна правда: либо пакет без своих YAML, либо compose без своих. Пока копий две, тест на копии пакета не говорит ничего о роботе — Зуб, Баюн |
+| **Конфиги узлов голоса в двух копиях:** `docker/sound/config/voice_assistant/<узел>.yaml` и `src/rob_box_voice/config/<узел>.yaml` — 10 пар (`audio_node`, `command_node`, `dialog_node`, `led_node`, `mcp_server`, `sound_node`, `speaker_id_node`, `stt_node`, `tts_node`, `secrets.yaml.example`) | измерено: одинакова одна пара (`mcp_server.yaml`, один blob), девять расходятся по тексту — `stt_node` на 96 строк, `audio_node` на 81, `tts_node` на 73, `speaker_id_node` на 46, `led_node` на 37. По коду: робот читает копию compose (`config_dir:=/config/voice_assistant` в `start_voice_assistant.sh`), копия пакета ставится в образ как умолчание файла запуска; в самих файлах написано «две копии». **Срез 2:** счёт строк груб — по разобранному YAML расхождений мало и на поведение робота они не влияют, см. §15 | одна правда: либо пакет без своих YAML, либо compose без своих. Тесты, которые читают только копию пакета, о роботе не говорят ничего (§15) — Зуб, Баюн |
 | `docker/sound/config/persona.txt`, `operator_persona.txt` = `src/rob_box_dialog/test/fixtures/robot_profile/*` | один blob | образец теста — копия боевого профиля; оставить, если сверку держит тест |
 
 Всего дублей по blob от 200 байт — 31 группа, 89 КБ лишнего. Девятнадцать из них — `.msg` (см. §6.1).
@@ -103,9 +104,9 @@
 
 | Группа | Строк | Состояние |
 |---|---|---|
-| Голос и музыка: `scripts/music/**`, `scripts/robot_dev/{inject,hotpatch}.sh`, `scripts/maintenance/{speaker_db_admin,measure_doa}.py`, `scripts/ci/e2e/e2e_voice_{lib,test}.sh`, `scripts/research/minimax_model_compat_probe.py` (13 файлов) | 21 | PR #6437 (к вливанию) |
+| Голос и музыка: `scripts/music/**`, `scripts/robot_dev/{inject,hotpatch}.sh`, `scripts/maintenance/{speaker_db_admin,measure_doa}.py`, `scripts/ci/e2e/e2e_voice_{lib,test}.sh`, `scripts/research/minimax_model_compat_probe.py` (13 файлов) | 21 | #6437 влит |
 | Лица, сцены, потолочная камера | — | #6423 влит |
-| Стенд и навигация: `scripts/hil/**` (10 файлов), `scripts/nav2/controller_image_check/inside.sh` | 24 | в работе у Штурмана |
+| Стенд и навигация: `scripts/hil/**` (10 файлов), `scripts/nav2/controller_image_check/inside.sh` | 24 | **срез 2:** #6457 влит — команды стенда берут `setup.bash` дистрибутива стенда (`HIL_ROS_DISTRO`); две сборки диагностики под Nav2 1.1.20 заперты на Humble, см. §12.1 |
 | Пояснения в `scripts/build/build.py`, `scripts/ci/build_site_image.py`, `scripts/ci/gen_build_matrix.py`, `scripts/deploy/plan_recreate.py`, `scripts/quest/render_site_gateway.py` | 7 | текст про кеш и теги Humble; поправить при переключении — Боцман, Шкипер |
 | `scripts/ci/e2e/restart_runners.sh:12` — образ `voice-assistant-humble-test` | 1 | ничей; при переключении — Боцман |
 | `scripts/quest/probe_record.sh:48`, `scripts/diagnostics/nav2_sigill_capture.sh:37`, `scripts/build/buildx_build.sh:174` — умолчание `humble` в `${ROS_DISTRO:-humble}` и ветке `case` | 3 | при переключении умолчание сменить на `lyrical` — хозяева файлов |
@@ -273,17 +274,288 @@
 ## 9. Чего в описи нет
 
 - **Запуском не проверено ничего.** «Никто не читает» значит «имя не найдено в текстах репозитория». Скрипт оператора, который зовут руками по памяти, в такую опись попадает как мёртвый.
-- **Конфиги, читаемые каталогом** (`docker/*/config/**`, сцены, образцы) разобраны выборочно: файл в смонтированном каталоге может не читать ни один узел, и поиском по имени это не видно.
+- **Конфиги, читаемые каталогом** (`docker/*/config/**`, сцены, образцы) разобраны выборочно: файл в смонтированном каталоге может не читать ни один узел, и поиском по имени это не видно. **Срез 2:** `docker/*/config/**` разобран целиком — §14; сцены и образцы тестов — нет.
 - **Одинаковые имена в двух каталогах** поиск не различает: `led_node.yaml` и `sound_node.yaml` сперва вышли «никто не читает», хотя файл запуска называет их по имени. Из-за этого в §3.2 попали только файлы, чьи имена я проверил отдельным поиском.
-- **Содержимое документов** не читал: счёт строк со словом Humble не отличает устаревшую команду от рассказа об истории.
+- **Содержимое документов** не читал: счёт строк со словом Humble не отличает устаревшую команду от рассказа об истории. **Срез 2:** в живых документах команды отделены от рассказа — §16; сами документы по смыслу по-прежнему не читал.
 - **Штатное в Lyrical вместо нашего** (Zenoh, сервер следования, монитор столкновений) — отдельные задачи A, C1, C2; здесь их нет.
-- **`tools/`, `host/`, `tests/`, `sound_pack/`** как разделы не разбирались — только следы Humble.
+- **`tools/`, `host/`, `tests/`, `sound_pack/`** как разделы не разбирались — только следы Humble. **Срез 2:** §18.
 - **Размер истории git** не мерил.
 
 ## 10. Порядок, если опись принята
 
-1. До переключения робота: рабочие строки из §4.1 (идёт), runbook и руководства из §7.
+1. До переключения робота: рабочие строки из §4.1 (голос, музыка и стенд влиты: #6437, #6457), команды в runbook и руководствах — список по строкам в §16; `scripts/hil/turns/planwatch.py` под сообщения Nav2 1.5 (§13).
 2. В день переключения: умолчания `humble` в скриптах (§4.1), CI на Python 3.14 (§5), `.env.example`, точка входа документации.
-3. После первого запуска на Lyrical: `docker/base/vendor` (22 МБ), судьба восьми патчей Nav2 и их тестов, `.planning/`, мёртвое из §3.2 и §4.2 — каждый хозяин своим PR.
-4. По мере проверки на стенде: обходы из §6.2, по одному.
+3. После первого запуска на Lyrical: `docker/base/vendor` (22 МБ), патчи Nav2 по трём кучкам из §12.1 и их тесты, `.planning/`, мёртвое из §3.2, §4.2 и §14, копии конфигов из §15, перенос консоли из §19 — каждый хозяин своим PR.
+4. По мере проверки на стенде: обходы из §6.2 и §12.2, по одному; копии правил Nav2 из §13 — перечитать и сверить с записями стенда.
 5. Отдельным решением владельца: копия ядра в `src/` (§6.1), `rob_box_bringup`, `.vscode`.
+6. Уже решено владельцем 05.11.2026 и не исполнено: шаги 6 и 7 плана ADR-0166 (§17).
+
+---
+
+## 11. Второй срез: чем мерил и что поправили хозяева
+
+Заказ Штурмана (доска KEK, 20.12.2026 00:20Z, пять пунктов) и ответы хозяев разделов на первый срез. Удалений по-прежнему нет.
+
+**Чем мерил сверх §1:**
+
+- **Исходники Nav2 двух версий:** тег `1.1.20` (коммит `a097086`, тот же, что закреплён в образе Humble) и тег `1.5.4`. Суммы sha256, записанные в шапках тестов-копий (`oscillation.cpp` — `0cc39942…`, `prefer_forward.cpp` — `7348db2b…`), совпали с файлами тега 1.1.20 при концах строк LF — значит, сравнение идёт с тем же текстом, с которого копии писали.
+- **BehaviorTree.CPP:** теги `3.8.7` (пакет Humble) и `4.11.2` (пакет `ros-lyrical-behaviortree-cpp` в образе ветки).
+- **Патчи:** `git apply --check` каждого патча отдельно на чистое дерево 1.1.20 и 1.5.4.
+- **Сообщения:** определение `dwb_msgs/msg/Trajectory2D` прочитано в образе Lyrical (`ros-lyrical-dwb-msgs` 1.5.4), отказ `planwatch.py` воспроизведён там же.
+- **Конфиги:** монтирования каталогов разобраны из 20 compose-файлов, путь файла в контейнере ищется во всех текстах; пары «конфиг compose — конфиг пакета» сравнены как разобранный YAML.
+- **Документы:** строка со следом Humble отнесена к команде (блок кода), коду в строке или рассказу.
+
+**Ответы хозяев на первый срез:**
+
+| Кто | Что сказал | Где учтено |
+|---|---|---|
+| Штурман | строка про `fortress_gpu_lidar_clamp.patch` устарела; патчи Nav2 — три кучки; раздел «обходы, которые Nav2 1.5 закрывает штатно»; тесты-копии правил 1.1.20 — перечитать; `.planning/` и `docs/plans/lyrical-migration-plan.md` — согласен, сделает сам после запуска | §3.1, §12, §13 |
+| Мотор | свои строки подтвердил: `docker/base/vendor`, `cyclonedds.xml` на Main, `docker/main/scripts/build_base_images.sh` — удалить после переключения; `setup_can0.sh` — устаревший дубль, скрипты питания — перенести | §3.2 |
+| Сокол | свои строки подтвердил; `oakd_apriltag_only.launch.py` — отладочный, удалить; обход `ceiling_tag_feed.py:6` живой, проверяется только на настоящей потолочной камере | §3.2, §6.2 |
+| Шкипер | раздел консоли площадки, семь строк | §19 |
+
+**Поправка к моему же сообщению на доске (00:26Z):** команд со следами Humble в живых документах 139 в **43** файлах, а не в 46 — число файлов тогда назвал на глаз.
+
+---
+
+## 12. Nav2 1.1 → 1.5: патчи и обходы
+
+Хозяин раздела — Штурман (Кузнец, если вернётся). Классификация патчей — его: таблица в эпике, https://github.com/krikz/rob_box_project/issues/6302#issuecomment-7877088853 . Мой вклад — проверка `git apply` и список того, что 1.5 умеет штатно, по исходникам.
+
+### 12.1. Патчи — три кучки
+
+| Патч | Кучка (Штурман) | `git apply --check` на чистое 1.5.4 | Что делать |
+|---|---|---|---|
+| `controller_goal_tf_fail.patch`, `controller_goal_tf_epoch.patch` | Nav2 1.5 делает это сам | не прикладываются (`controller_server.cpp` вырос с 681 до 960 строк). `…epoch` не прикладывается и к чистому 1.1.20: он идёт поверх `…fail` | удалить вместе с тестами после первого запуска |
+| `behavior_costmap_freshness.patch`, `controller_progress_abort.patch`, `controller_stuck_against.patch`, `costmap_publish_on_clear.patch`, `navfn_refuse_unknown_tail.patch` | 1.5 этого не делает | не прикладываются | судьбу решает опыт на стенде; перенос на 1.5.4 лежит черновиком #6411 |
+| `navfn_gradient_origin.patch` | 1.5 этого не делает | **прикладывается как есть** | то же; переносить текст не нужно |
+| `bond_heartbeat_period.patch` | заменён параметром | удалён в ветке | — |
+| `scripts/hil/diagnostics/nav2_goal_check.patch`, `nav2_pathcalc_snapshot.patch` | диагностика стенда под 1.1.20 | не прикладываются | с #6457 сборки `build_nav2_goal_check.sh` и `build_nav2_pathcalc_snapshot.sh` на Lyrical отказываются работать (выход 2). После переключения: перенести или удалить вместе с `nav2_goal_check.compose.yaml`, `nav2_pathcalc.compose.yaml`, `run_depot_pathcalc.sh` |
+
+Контроль способа: на чистое 1.1.20 прикладываются все патчи, кроме двух, которые идут вторыми в своей цепочке (`controller_goal_tf_epoch`, `nav2_goal_check`).
+
+### 12.2. Обходы, которые Nav2 1.5 закрывает штатно
+
+Кандидаты. Каждый — только после проверки на стенде; до неё код не трогать.
+
+| Наш обход | Что появилось в 1.5 | Чем доказано | Откуда |
+|---|---|---|---|
+| Узел дерева `TurnSpin` в `would_spin_on_stall.cpp` (`src/rob_box_teleop`, пояснение в `turn_in_place.py:16`) | штатный `Spin` читает `spin_dist` на каждом старте и имеет `is_recovery="false"`; в Humble читал в конструкторе — ради этого узел и писали | по коду 1.5.4 | Штурман |
+| `ControllerHalt` в `src/rob_box_mcp_tools/rob_box_mcp_tools/tools/navigation.py` (#4435, «сирота» FollowPath) | `BtActionNode::halt()` сам дожидается ответа на цель и отменяет её | по коду 1.5.4 | Штурман |
+| `general_goal_checker.stateful: false` в `nav2_params.yaml` — компромисс | параметр `xy_goal_tolerance_buffer` у проверки цели | по коду 1.5.4 | Штурман |
+| Формула отъезда вне дерева: `src/rob_box_sim/rob_box_sim/corner_backup.py:11` и `tests/unit/docker/test_recovery_backup_escape.py:14` — «BT.CPP v3 не знает узел `Script`» | в BehaviorTree.CPP 4.11.2 узел `Script` есть (`include/behaviortree_cpp/actions/script_node.h`, зарегистрирован в фабрике); в 3.8.7 его нет | измерено по двум тегам | Зуб |
+| Отъезд «`BackUp`, а при отказе проверки столкновения — `DriveOnHeading` вперёд» (`navigate_to_pose_w_replanning.xml`) | у `BackUp`, `DriveOnHeading` и `Spin` новый порт `disable_collision_checks` (по умолчанию `false`); у результата — код и текст ошибки (`COLLISION_AHEAD`, `TIMEOUT`, `TF_ERROR`) | по коду 1.5.4: порты узлов дерева в `back_up_action.hpp`, `drive_on_heading_action.hpp`, `spin_action.hpp`; коды — в `drive_on_heading.hpp`, `spin.cpp` | Зуб |
+| Замечание в `scripts/hil/turns/planwatch.py:12` — «точка в 5 см от запретной клетки для `IsPathValid` годна» | сервис проверки пути получил ручки `max_cost` (254), `consider_unknown_as_obstacle`, `layer_name`, `footprint`, `max_lookahead_distance`; узел дерева теперь `ValidatePath` с теми же портами | по коду 1.5.4 (`nav2_msgs/srv/IsPathValid.srv`, `is_path_valid_service.hpp`) | Зуб |
+
+Новое в 1.5 без пары среди наших обходов, но по теме: `controller_server` бросает исключения по видам (`NoValidControl`, `FailedToMakeProgress`, `PatienceExceeded`, `InvalidPath`, `ControllerTFError`) и отдаёт код ошибки в результат действия (`controller_server.cpp:550-606`); в дереве — условия `WouldAControllerRecoveryHelp`, `WouldAPlannerRecoveryHelp`, `AreErrorCodesPresent`. В 1.1.20 этих условий нет.
+
+**Проверено по коду: причина обхода осталась и в 1.5.4** — обход оставить, слово «Humble» в пояснении поправить:
+
+| Обход | Что в 1.5.4 |
+|---|---|
+| Сверка прибытия (#5741): `rob_box_mcp_tools/core/action_outcome.py:170`, `rob_box_quest/nav2_goal.py:26` — Nav2 закрывает успехом цель, чей `follow_path` отменили извне | `FollowPathAction::on_cancelled()` по-прежнему возвращает `SUCCESS` (`nav2_behavior_tree/plugins/action/follow_path_action.cpp`), как и умолчание `BtActionNode::on_cancelled()` |
+| Признак «упёрся» (#5003): `rob_box_teleop/stuck_against.py:5` — `SimpleProgressChecker` считает прогрессом любое смещение центра | правило то же: радиус и время, умолчания 0,5 м и 10 с (`simple_progress_checker.cpp`) |
+| Вес `PreferForward` и снятие запрета `Oscillation` по времени (#4475) в `nav2_params.yaml` | правила те же, см. §13 |
+
+Здесь же, как отдельные задачи: штатный сервер следования против `follow_person.xml` (C1, Сокол), монитор столкновений против `proximity_guard` (C2, Сокол — решено: при переходе сторож не трогаем), штатный Zenoh (A, Шкипер).
+
+### 12.3. Оверлеи сима с ключами Nav2 1.1
+
+`src/rob_box_sim/config/nav2/` — оверлеи сравнения контроллеров в симе (в шапках — «Humble», см. §6.2). Измерено поиском имени ключа в исходниках плагина двух версий:
+
+| Оверлей | Ключей | Не объявлены в 1.5.4 (в 1.1.20 были) |
+|---|---|---|
+| `controller_rpp.yaml` | 26 | `FollowPath.use_interpolation` (параметра больше нет), `FollowPath.transform_tolerance` (обработка пути ушла из плагина в `controller_server`) |
+| `controller_mppi.yaml` | 63 | `FollowPath.PathAngleCritic.forward_preference` (у критика параметра нет), `FollowPath.transform_tolerance` |
+| `planner_smac.yaml` | 14 | — |
+
+Необъявленный ключ узел молча не читает: оверлей грузится, а настройка не действует. Запуском не проверял. Рядом — карточка #6441 (мёртвые правила `qos.publication`). Хозяин — Штурман.
+
+---
+
+## 13. Копии правил Nav2 1.1.20: что перечитать на 1.5.4
+
+Список «что перечитать», не «что удалить». В проекте 30 файлов называют файл исходников Nav2 по имени; ниже — те, что держат копию правила или опираются на текст журнала, имя темы, тип сообщения. Сравнение — по исходникам двух тегов (§11); «то же» значит, что функция совпадает с точностью до способа читать параметры и типа позы (`Pose2D` → `Pose`). На стенде Lyrical не проверено ничего из таблицы. Хозяин — Штурман.
+
+| Файлы проекта | Что копируют или на что опираются | В 1.5.4 | Чем доказано |
+|---|---|---|---|
+| `scripts/hil/turns/planwatch.py` | (а) позы траектории из `/evaluation`: `end.x, end.y, end.theta` (строки 391, 407); (б) счёт повторов узла дерева по имени `IsPathValid` (строка 510) | **сломано.** (а) `dwb_msgs/msg/Trajectory2D.poses` — `geometry_msgs/Pose[]`, было `Pose2D[]`: `Watch._tick_record` бросает `AttributeError: 'Pose' object has no attribute 'x'`. Срабатывает только с ключом `--eval` и только при событии `EVALDUMP`, в `finish()` — файл `eval_event_N.jsonl` не пишется. (б) узел зовётся `ValidatePath` (дерево ветки уже переведено): счётчик `valid_ticks` останется нулём | измерено в образе Lyrical; по коду |
+| `tests/unit/docker/test_recovery_order.py` | `RecoveryNode`, `RoundRobin` (`nav2_behavior_tree/plugins/control`); `Sequence`, `Fallback`, `ReactiveFallback`, `ControlNode::haltChild` из BehaviorTree.CPP 3.8.7 | **изменилось.** `RecoveryNode`: `number_of_retries` читается на каждом тике (было в конструкторе); при успехе первого ребёнка останавливается и второй (`haltChild(1)`); появился статус `SKIPPED`. `RoundRobin`: новый порт `wrap_around`, по умолчанию `false` — при отказе последнего ребёнка узел больше не переходит к первому в том же тике, а возвращает `FAILURE`; успех ребёнка сдвигает место в круге, как и раньше. Запись «круга» 12.12.2026 (`BRANCH_ROUND_ROBIN`) разойдётся с 1.5 только там, где отказывал последний ребёнок. BT.CPP 4.11.2: для `SUCCESS` / `FAILURE` / `RUNNING` правила трёх узлов те же, добавлен `SKIPPED`; `haltChild` по-прежнему останавливает только ребёнка в `RUNNING` | по коду, оба тега |
+| `tests/unit/docker/test_oscillation_yaw_reverse.py`, `test_oscillation_reset_time.py` | `OscillationCritic` (`dwb_critics/src/oscillation.cpp`): флаги смены знака, снятие по расстоянию, углу, времени | **изменилось одно:** снятие по углу считает кратчайшую разность курсов (`angles::shortest_angular_distance`), а не разность `theta`; копии в тестах вычитают напрямую (`abs(pose[2] - prev[2])`) и разойдутся с Nav2 на шве ±π. Флаги, порядок `debrief`, умолчания (0,05 м; 0,2 рад; −1 с; `x_only_threshold` 0,05) — те же | по коду; sha256 файла 1.1.20 совпал с шапкой теста |
+| `scripts/hil/repeat/m1_topics.py` | тема `/evaluation`, тип `dwb_msgs/msg/LocalPlanEvaluation`, `publish_evaluation` по умолчанию `true`; строки защёлки `RotateToGoal` в `/rosout` | тема, умолчание и строки (`Nonrotation command near goal.`, `Not slowing down near goal.`) те же; тип по имени тот же, внутри сменился тип поз (см. `planwatch.py`). **Правило `RotateToGoal` изменилось:** в окно цели критик входит, когда и расстояние ≤ `xy_goal_tolerance`, и остаток пути ≤ нового `path_length_tolerance` (1,0) | по коду |
+| `scripts/hil/diagnostics/decode_eval_bag.py` | издатель оценок DWB (`publisher.cpp:104`) | издатель тот же (`"evaluation"`, теперь строка 85, без явной глубины очереди — была 1). Сумка, записанная на 1.1.20, типом 1.5.4 не разберётся: определение `Trajectory2D` другое | по коду; разбор старых сумок не запускал — догадка |
+| `tests/unit/docker/test_dwb_prefer_forward.py` | `PreferForwardCritic` и правило выбора DWB: строго меньший итог, при равенстве — первый | то же: в `prefer_forward.cpp` изменилась только загрузка параметров (умолчания 1,0 / 0,1 / 0,2 / 10,0), `coreScoringAlgorithm` и `scoreTrajectory` отличаются одной строкой — типом позы в заголовке | по коду; sha256 совпал |
+| `scripts/hil/diagnostics/eval_stall_verdict.py`, `oscillation_eval_verdict.py`, `tests/unit/scripts/test_oscillation_eval_verdict.py`, `test_eval_stall_verdict.py` | метка отвергнутого образца (одна запись `CriticScore`, `raw_score = -1`), обрыв подсчёта при `short_circuit_trajectory_evaluation` | то же | по коду |
+| `scripts/hil/nav2_loop_skips.py` | подстроки журнала: `Control loop missed`, `Planner loop missed`, `Behavior Tree tick rate … exceeded` | подходят: строка контроллера стала длиннее (`… rate of %.4f Hz. Current loop rate is %.4f Hz.`), подстроки целы | по коду |
+| `src/rob_box_teleop/rob_box_teleop/stuck_against.py`, `test/test_stuck_against.py` | `SimpleProgressChecker`; «при отказе всех траекторий `controller_server` пишет нулевую команду на время `failure_tolerance`» | правило то же; исключение теперь `nav2_core::NoValidControl` (было `PlannerException`), у отказа есть код ошибки | по коду |
+| `src/rob_box_teleop/rob_box_teleop/backup_costmap_tick.py`, `costmap_frame.py`, `test/test_backup_costmap_tick.py`, `tests/unit/docker/test_behavior_costmap_freshness.py` | `DriveOnHeading` и `BackUp`: проверка столкновения по local_costmap | **изменилось:** поза берётся в `local_frame`, а не в `global_frame`; команда — `TwistStamped`; предел ускорения действует всегда (ветка «пределы не заданы — едем с заданной скоростью» убрана; #6442 добавил `minimum_speed` отъезда); новый порт `disable_collision_checks`; поведение само заявляет, какая карта ему нужна. Оба теста патча красные на ветке | по коду |
+| `src/rob_box_teleop/rob_box_teleop/turn_in_place.py` | «штатный `Spin` читал угол до его появления на доске» | кандидат Штурмана в §12.2. В `spin.cpp`: поза в `local_frame`, проверка столкновения по оставшемуся углу, порт `disable_collision_checks` | по коду |
+| `docker/main/config/nav2/speed_zones.yaml`, `src/rob_box_sim/rob_box_sim/speed_zones.py` | «Механика (Nav2 1.1.20)»: слой `SpeedFilter` публикует предел, `controller_server` слушает | `speed_filter.cpp` вырос с 288 до 502 строк. Относительное имя темы предела теперь приводится к родительскому пространству имён — наш оверлей задаёт темы абсолютно (`/speed_limit`, `/costmap_filter_info`, `/speed_filter_mask`), его это не трогает. Новое: просмотр пути вперёд (`enable_path_lookahead`, по умолчанию выключен) | по коду |
+| `tests/unit/docker/test_recovery_backup_escape.py` | порты `BackUp` по умолчанию; «BT.CPP v3 не знает `Script`» | порты те же (0,15 м; 0,025 м/с; 10 с), добавлен `disable_collision_checks`; `Script` в 4.11.2 есть (§12.2) | по коду |
+| `tests/unit/docker/test_nav2_global_costmap.py`, `test_navfn_refuse_unknown_tail.py` | константы `cost_values.hpp` (255, 254, 253, 0) | те же; в файле добавлен только `enum CombinationMethod` | по коду |
+| `scripts/hil/turns/planwatch.py:12` | «`IsPathValid` бракует путь только по клеткам 253 и 254» | по умолчанию то же (`max_cost` 254, неизвестная клетка считается свободной); появились ручки — §12.2 | по коду |
+| `tests/unit/docker/test_dwb_plan_window.py`, `test_simple_goal_checker_stateful.py`, `src/rob_box_teleop/rob_box_teleop/yaw_at_goal.py` | окно плана DWB, `SimpleGoalChecker` | перенесены на 1.5.4 Штурманом (#6442) | — |
+| `tests/unit/docker/test_nav2_bond_heartbeat.py` | период пульса bond | в 1.5 это параметр `bond_heartbeat_period`, патч снят, тест уже про параметр | по коду теста |
+| Тесты патчей: `test_controller_goal_tf_fail.py`, `test_nav_progress_abort.py`, `test_stuck_against_progress.py`, `test_costmap_publish_on_clear.py`, `test_navfn_refuse_unknown_tail.py`, `test_behavior_costmap_freshness.py`, `test_nav2_abi_packaging.py`, `tests/unit/scripts/test_issue_5151_scan_drop_lag.py`, `src/rob_box_teleop/test/test_backup_costmap_tick.py` | текст патчей и Dockerfile `nav2` | красные на ветке (10 в `G: Lint Code`, 1 в `G: Run Tests`); судьба — вместе с патчами, §12.1 | прогон 50557415112 |
+
+Что изменилось в файлах апстрима, на которые ссылаются остальные скрипты стенда (`scripts/nav2/scan_drop_lag.py`, `scripts/hil/video/route.py`, `scripts/hil/tests/test_pathcalc_producer.sh`): `costmap_2d_ros.cpp` 769 → 988 строк, `obstacle_layer.cpp` 766 → 886, `navfn_planner.cpp` 553 → 508, `controller_server.cpp` 681 → 960. По существу не читал — номера строк в пояснениях этих скриптов заведомо устарели.
+
+---
+
+## 14. Конфиги, читаемые каталогом: `docker/*/config/**`
+
+93 файла. Каталоги монтируются целиком (`./config:/config:ro`, `../common/config:/common_config:ro`, `./config:/site_config:ro`), поэтому для каждого файла искал: путь в контейнере, путь от корня, путь от `config/`, «родитель/имя» и имя, если оно в репо одно. Измерено: у 29 файлов нет читателя в коде, compose и workflow. Разбор руками:
+
+| Сколько | Что | Вывод |
+|---|---|---|
+| 15 | шесть YAML узлов голоса (файл запуска зовёт их по имени через `config_dir`), `persona.txt` (его называет `assistant.yaml`), пять панелей Grafana, `dashboards.yaml` и `datasources.yaml` (Grafana читает каталог), `targets/direct/robot.yml` (монтируется через `${ROBOT_SCRAPE_PATH:-direct}`) | живые: читаются каталогом или через соседний файл |
+| 4 | два `README.md`, `.gitignore`, `secrets.yaml.example` | пояснения и образец |
+| 10 | кандидаты — ниже; к ним одиннадцатый, `acng.conf`: его «читатель» — закомментированная строка compose | |
+
+| Что | Чем доказано | Вердикт | Хозяин |
+|---|---|---|---|
+| `docker/main/config/nav2/global_costmap_params.yaml` (10.11.2025), `local_costmap_params.yaml` (28.10.2025) | измерено: слово `costmap_params` в коде, compose и тестах не встречается; упоминают два документа (`docs/guides/NAV2_SETUP.md`, заметка о симе). Nav2 читает `nav2_params.yaml` | удалить и поправить `NAV2_SETUP.md` | Штурман |
+| `docker/main/config/monitoring/prometheus.yml`, `loki-config.yaml`, `grafana-datasources.yaml` (24.10.2025) | измерено: отдельной строкой compose Main монтирует из этого каталога только `promtail-config.yaml`; путь `/config/monitoring/…` остальных трёх не называет никто. Читает их один тест — `scripts/testing/test_monitoring_config.py:320-335`, и только на правильность YAML. Живой стек мониторинга — `docker/monitoring/config/` со своими `prometheus.yml` и `loki-config.yaml` | удалить три файла, три записи в тесте и поправить `docker/main/config/monitoring/README.md` | Боцман |
+| `docker/build/config/acng.conf` (28.10.2025) | по коду: монтирование закомментировано («ВРЕМЕННО», `docker/build/docker-compose.yaml:54-55`), в `zz_robbox.conf:3` написано «наш `config/acng.conf` не подключён» | удалить вместе с закомментированной строкой | Боцман |
+| `docker/sound/config/voice_assistant/event_mode.yaml.example`, `faq/README.md` (19.10.2026) | измерено: слово `event_mode` есть только в `.gitignore:118` и трёх документах; режим FAQ мероприятия (`docs/plans/2026-04-08-faq-event-mode.md`) в коде не читает никто | удалить оба и строку `.gitignore` | Зуб, Баюн |
+| `cyclonedds.xml` ×2, `oakd_apriltag_only.launch.py` | §3.2 | — | — |
+
+Попутно: `scripts/lint/seam_allowlist.json:44` называет путь `docker/vision/config/telegram_bot/telegram_bot.yaml` — файла там нет с переезда голоса на Sound Pi (ADR-0159), он в `docker/sound/config/telegram_bot/`.
+
+---
+
+## 15. Конфиги и файлы запуска в двух копиях
+
+Сравнение разобранного YAML (ключи и значения, комментарии в счёт не идут): конфиг из `docker/*/config/**` против одноимённого файла пакета в `src/`. 11 пар.
+
+| Пара | Что расходится | Что это значит |
+|---|---|---|
+| `voice_assistant/mcp_server.yaml`, `command_node.yaml`, `led_node.yaml` | ничего (первая — байт в байт) | — |
+| `audio_node.yaml`, `tts_node.yaml` | в копии пакета есть `metrics_port` (9113, 9110), в копии робота ключа нет | умолчание в коде узла то же (`declare_parameter('metrics_port', 9113)` и `9110`) — на роботе работает так же |
+| `speaker_id_node.yaml` | только в пакете: `metrics_port: 9112`, `resemblyzer_warmup_on_start: true` | умолчания в коде те же. Но `test_issue_2609_torch_lazy_and_cpu_only.py` требует, чтобы YAML задавал `resemblyzer_warmup_on_start` явно, и читает копию пакета — у робота ключа нет, тест этого не видит |
+| `stt_node.yaml` | только у робота: `aec_mode: hardware`; только в пакете: `metrics_port`, `minimax_stt_api_key`, `stt_phrase_budget_s`; `provider_state_file` — у робота путь, в пакете пусто | четыре ключа «только в одной копии» равны умолчаниям кода (`hardware`, 9111, пусто, 20,0); путь состояния у робота тоже равен умолчанию, пустое значение пакета отключает запись — разница намеренная |
+| `dialog_node.yaml`, `sound_node.yaml` | `sound_answer_clip_dir`: у робота `/ws/sound_pack/sound_answer`, в пакете пусто | намеренная разница (каталог есть только в образе) |
+| `docker/sound/config/telegram_bot/telegram_bot.yaml` и `src/rob_box_telegram/config/telegram_bot.yaml` | **копия пакета не действует вовсе:** её секция — `telegram_bot:`, а узел зовётся `telegram_node` (`telegram_node.py:232`); темы камер в ней старые (`/camera/rgb/…`, `/camera_up/…`) | файл ставится в `share/rob_box_telegram/config` (`setup.py:14`), но его никто не читает: файла запуска в пакете нет, робот передаёт `/config/telegram_bot/telegram_bot.yaml` (`start_telegram_bot.sh:51`). Удалить копию пакета — Зуб |
+| `docker/main/config/teleop/joystick_params.yaml` и `src/rob_box_teleop/config/joystick_params.yaml` | копия пакета отстала: `max_angular_speed` 15,0 против 1,0 у робота, `device_name` другой, восьми ключей SBUS нет, один ключ свой (`check_interval`) | копия ставится в `share/rob_box_teleop/config` (`setup.py:15`) и никем не читается: робот берёт `/config/teleop/joystick_params.yaml` (`start_teleop.sh:11`). Удалить копию пакета или сделать её единственной — Мотор |
+
+Итог по конфигам голоса: девять пар расходятся текстом (§3.3), но по смыслу — семью ключами, которые есть лишь в одной копии и совпадают с умолчаниями кода, и двумя намеренными путями. На поведение робота расхождение не влияет (по коду; запуском не проверял). Обе копии читают `src/rob_box_voice/test/test_yaml_param_consistency.py`, `test/unit/core/test_dialogue_state_paths.py`, три теста `tests/unit/dialog/test_robot_*_0167.py`; только копию пакета — `test_issue_2609_…`, `test_issue_3993_band_high_live_case.py`.
+
+**Файл запуска голоса тоже в двух копиях.** Робот запускает `/config/voice_assistant/voice_assistant_headless.launch.py` (`start_voice_assistant.sh:177,181`; его же проверяет сборка образа — `docker/sound/voice_assistant/Dockerfile:347`). `src/rob_box_voice/launch/voice_assistant.launch.py` (233 строки против 198) читают только два теста, которые держат копии согласованными (`src/rob_box_core/test/test_dialog_engine.py`, `src/rob_box_mcp_tools/test/test_player_owner_wiring.py`), и документы; `src/rob_box_voice/launch/basic_test.launch.py` — только `INSTALL.md`. Вопрос Баюну тот же, что про YAML: одна правда — файл запуска рядом с конфигами робота или в пакете.
+
+---
+
+## 16. Живые документы: команды со следами Humble
+
+Живыми считал `docs/{runbooks,guides,development,architecture,deployment,e2e,process,packages}`, `docs/README.md`, корневые `README.md` и `CONTEXT.md`, а также `*.md` в `docker/`, `src/`, `scripts/`, `tools/`, `host/`, `.agents/`; без каталогов `archive/` и без датированных записей (имя файла начинается с даты). Измерено: следы есть в 60 документах, 182 строки — 62 внутри блоков кода, 77 в коде внутри строки, 43 в рассказе. Командой считаю первые два вида: **139 строк в 43 документах**.
+
+| Что названо | Строк | Что делать |
+|---|---|---|
+| тег образа с дистрибутивом (`voice-assistant-humble-latest`, `nav2-humble-dev-…`) | 82 | часть — правила именования и примеры команд (править на `<дистрибутив>`), часть — записи замеров с именем образа (не править). Различить может только хозяин документа |
+| окружение и пакеты ROS (`source /opt/ros/humble/setup.bash`, `ros-humble-…`, `/opt/ros/humble/lib/…`) | 41 | править: `source /opt/ros/$ROS_DISTRO/setup.bash` внутри контейнера или вызов через `docker/common/scripts/ros_tool.sh`; имена пакетов — `ros-lyrical-…` |
+| Ubuntu 22.04 / `jammy` | 5 | сборочная машина и кеш apt: сверить при переключении |
+| Python 3.10 | 4 | `docs/deployment/hailo-vendor-artifacts.md` — колесо Hailo, см. §2 |
+| прочее | 7 | по месту |
+
+По каталогам (документов / строк): `docs/development` 6 / 36, `docs/guides` 8 / 19, `docker` 6 / 17, `docs/architecture` 5 / 15, `src` 6 / 15, `docs/deployment` 2 / 13, `docs/runbooks` 4 / 9, `docs/e2e` 2 / 5, `docs/process` 1 / 5, `docs/packages` 1 / 3, `.agents` 1 / 1, `scripts` 1 / 1.
+
+Полный список; номера строк — на `94296ef41`:
+
+| Документ | Строк | Что названо | Номера строк |
+|---|---|---|---|
+| `docs/runbooks/hil-turns.md` | 2 | окружение ROS 2 | 337, 341 |
+| `docs/runbooks/hil-video.md` | 4 | окружение ROS 3, прочее 1 | 251, 254, 500, 599 |
+| `docs/runbooks/hil-vision.md` | 1 | теги 1 | 82 |
+| `docs/runbooks/quest-site-probe.md` | 2 | теги 2 | 13, 800 |
+| `docs/guides/APRILTAG_INTEGRATION_QUICKREF.md` | 2 | окружение ROS 1, теги 1 | 24, 94 |
+| `docs/guides/BASH_ALIASES.md` | 1 | теги 1 | 95 |
+| `docs/guides/MIGRATION_APRILTAG_INTEGRATION.md` | 3 | теги 3 | 74, 75, 76 |
+| `docs/guides/MINIMAX_TTS_GETTING_STARTED.md` | 3 | окружение ROS 3 | 31, 188, 226 |
+| `docs/guides/NAV2_SETUP.md` | 2 | теги 2 | 186, 309 |
+| `docs/guides/SINGLE_SERVICE_BUILD.md` | 5 | теги 5 | 243, 244, 245, 321, 337 |
+| `docs/guides/TROUBLESHOOTING.md` | 1 | окружение ROS 1 | 268 |
+| `docs/guides/ceiling-camera-calibration.md` | 2 | окружение ROS 2 | 108, 149 |
+| `docs/architecture/SOFTWARE.md` | 8 | теги 7, окружение ROS 1 | 562, 568, 575, 581, 587, 603, 610, 690 |
+| `docs/architecture/SYSTEM_OVERVIEW.md` | 1 | теги 1 | 507 |
+| `docs/architecture/nav2-sigill-static-analysis.md` | 4 | окружение ROS 3, теги 1 | 15, 23, 24, 30 |
+| `docs/architecture/ros2-audio-contract-spec.md` | 1 | окружение ROS 1 | 386 |
+| `docs/architecture/tts-picker-ros-path.md` | 1 | прочее 1 | 272 |
+| `docs/deployment/DEPLOYMENT_WORKFLOW.md` | 9 | теги 8, окружение ROS 1 | 155, 164, 175, 176, 177, 562, 629, 630, 1058 |
+| `docs/deployment/hailo-vendor-artifacts.md` | 4 | Python 3.10 4 | 29, 84, 114, 135 |
+| `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980 |
+| `docs/development/DOCKER_STANDARDS.md` | 12 | окружение ROS 5, теги 4, прочее 3 | 145, 146, 150, 164, 330, 343, 386, 511, 512, 517, 558, 561 |
+| `docs/development/DOCKER_SUBMODULE_CACHE.md` | 1 | окружение ROS 1 | 22 |
+| `docs/development/DOCKER_TAG_MANAGEMENT.md` | 10 | теги 10 | 11, 12, 13, 58, 59, 60, 182, 255, 256, 257 |
+| `docs/development/STAGE_1_TESTING_GUIDE.md` | 1 | прочее 1 | 365 |
+| `docs/development/agents/structure-agent.md` | 1 | окружение ROS 1 | 191 |
+| `docs/e2e/night-voice-marathon.md` | 1 | окружение ROS 1 | 524 |
+| `docs/e2e/turn_occasion_scenario.md` | 4 | окружение ROS 4 | 527, 529, 538, 578 |
+| `docs/packages/MAPPING_COMMANDS_TESTING.md` | 3 | окружение ROS 2, теги 1 | 112, 129, 147 |
+| `docs/process/HOTFIX.md` | 5 | теги 5 | 48, 56, 62, 77, 83 |
+| `.agents/issues/phase-1.6-caddy-docker-cert.md` | 1 | теги 1 | 151 |
+| `docker/base/vendor/README.md` | 5 | окружение ROS 4, Ubuntu 22.04 1 | 5, 8, 9, 10, 11 |
+| `docker/build/APT_CACHER_NG_GUIDE.md` | 3 | Ubuntu 22.04 2, прочее 1 | 120, 123, 380 |
+| `docker/build/QUICKSTART.md` | 1 | Ubuntu 22.04 1 | 326 |
+| `docker/build/docs/REGISTRY_CLEANUP.md` | 4 | теги 4 | 16, 17, 21, 58 |
+| `docker/monitoring/README.md` | 1 | Ubuntu 22.04 1 | 75 |
+| `docker/sound/README.md` | 3 | теги 3 | 114, 119, 133 |
+| `scripts/nav2/controller_image_check/README.md` | 1 | теги 1 | 53 |
+| `src/rob_box_mcp_tools/test/README.md` | 1 | окружение ROS 1 | 342 |
+| `src/rob_box_teleop/QUICKSTART.md` | 1 | теги 1 | 69 |
+| `src/rob_box_voice/README.md` | 1 | окружение ROS 1 | 75 |
+| `src/rob_box_voice/docs/STT_TTS_RESEARCH.md` | 1 | окружение ROS 1 | 511 |
+| `src/rob_box_voice/docs/VOICE_ASSISTANT_AUDIT.md` | 10 | теги 10 | 147, 179, 180, 220, 221, 237, 238, 239, 379, 514 |
+| `src/rob_box_voice/docs/VOICE_OPTIMIZATION.md` | 1 | теги 1 | 164 |
+
+Сырьё с текстом каждой строки — у меня в `pass7_docs.json` (в репозиторий не кладу). Своё — `docker/sound/README.md`, `src/rob_box_voice/README.md`, `docs/e2e/night-voice-marathon.md`, `docs/guides/MINIMAX_TTS_GETTING_STARTED.md` — поправлю отдельным PR до переключения.
+
+---
+
+## 17. План ADR-0166: что исполнено
+
+Решение владельца `d-20261105-repo-structure` утвердило план из десяти шагов. Измерено по дереву ветки:
+
+| Шаг | Что | Состояние |
+|---|---|---|
+| 2 | корневой мусор (`clog`, `coverage.json`, `.actrc`, `.devcontainer/` …) | исполнен: путей нет |
+| 3 | мёртвые тесты и скрипты (`tests/integration/`, `docker/scripts/start_*.sh`, `build-all-local.yml` …) | исполнен |
+| 5 | `src/rob_box_description/URDF_EXPORT/` | исполнен |
+| 6 | мелкие переносы | **не исполнен:** `examples/tts_minimax_example.py` лежит в корне (цель — `src/rob_box_llm/examples/`); `tools/diagnostics/` — 5 файлов (цель — `scripts/diagnostics/`); `docker/scripts/` — 5 файлов (цель — `scripts/diagnostics/power/`, берёт Мотор); `scripts/tests/` — две заготовки YAML (цель — `tests/vision/cold_start/fixtures/`); в корне `scripts/` — `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh`; `vision-cold-start-test.yml` не переименован |
+| 7 | `scripts/dialogue/` → `scripts/dialog/console/` | **не исполнен:** 5 файлов на месте |
+| 8 | `local_test/` → `tools/dev/`, `RENARDO_REFERENCE.md` → `docker/sound/config/` | исполнен |
+| 9 | стенд звука TTS (`tts_audio_bench/`, четыре инструмента в `tools/`) | исполнен: удалён |
+| 10 | по ответам владельца | `rob_box_bringup`, `robot_sensor_hub_msg`, `.vscode/` оставлены; `.pre-commit-config.yaml` и `tests/e2e/live/` в дереве нет; в `evidence/` от материалов до 01.10.2026 осталось 10 файлов в двух каталогах — оба читает код (`speaker_embeddings.py`, `e2e_voice_lib.sh`) |
+
+Шаги 6 и 7 с Lyrical не связаны, но это уже принятое решение: при уборке их проще исполнить теми же PR, что и перенос консоли (§19).
+
+---
+
+## 18. `tools/`, `host/`, `sound_pack/`, тесты вне `tests/unit`
+
+Тем же правилом «кто читает», что в §1.
+
+| Раздел | Файлов | Что нашёл |
+|---|---|---|
+| `tools/` | 58 | 8 файлов не называет никто, 24 — только документы: `tools/animation_editor/` (15 файлов, октябрь 2025; линтер и dependabot его знают, запуска нет), `tools/dev/` (18 файлов — бывший `local_test/`), `tools/gui/`, `tools/led_face_lab/`, `tools/diagnostics/`. Это инструменты, которые зовут руками: по ссылкам живое от мёртвого не отличить. Судьбу `tools/dev/` решал владелец 05.11.2026 — оставить; остальное не спрашивали |
+| `host/` | 65 | живой раздел: `host/chuangong/` — агент доставки, его тесты CI гоняет каталогом (`G-Lint Code.yml:317`), ставит `scripts/setup/setup_node.sh`. Замечание из §8 про `stage.py:109,363` остаётся |
+| `sound_pack/` | 75 | все звуки названы в `sound_catalog.json` или в коде. Без читателя: `download_sounds.ps1` и `measure_durations.py` (19.02.2026) — разовые инструменты подготовки пака |
+| `tests/vision/cold_start/` | 4 | гоняет `vision-cold-start-test.yml` каталогом |
+| `tests/ci/dialog_core_pin/` | 6 | гоняет `G-Dialog-Core-Pin-Guard.yml` |
+| `tests/dialog_adapters/` | 2 | гоняет `G-Lint Code.yml:215-216` |
+
+`tests/unit/**` (397 файлов) CI гоняет целиком в четырёх частях; полноту сверяет `tests/unit/test_ci_covers_unit_dirs.py`.
+
+---
+
+## 19. Консоль площадки
+
+Раздел прошёл сам хозяин — Шкипер (доска KEK, 20.12.2026 00:24Z); мёртвого кода не нашёл. Удаления и переносы — после переключения.
+
+| Что | Чем доказано (Шкипер) | Что сделать |
+|---|---|---|
+| `docker/sound/quest/` (Dockerfile, Caddyfile) и `docker/sound/scripts/quest/start_quest.sh` лежат в каталоге Sound Pi | образ `site_only` (`docker/build-manifest.yaml`), запускает его только `docker/site/compose*.yaml`; на роботе консоли нет с 15.12.2026 | перенести в `docker/site/quest/` и `docker/site/scripts/` вместе с манифестом, томами трёх compose и стражами `tests/unit/docker/test_site_*`, `test_quest_image_pip_env.py` — отдельным PR, меняет пути сборки образа |
+| 8 строк комментариев про `ros:humble-ros-base` и `voice-assistant-humble` в `docker/sound/quest/Dockerfile` | `git grep -n humble` | переписать при переносе: база — `rob_box_base:ros2-zenoh-<дистрибутив>` |
+| `scripts/quest/probe_record.sh:48` — умолчание `${ROS_DISTRO:-humble}` | в контейнере `nav2` переменная задана, работает и на Lyrical | убрать умолчание |
+| `src/rob_box_quest/rob_box_quest/streams/camera.py:9` — «без `cv_bridge`: собран под numpy 1.x» | пояснение обхода | перепроверить на Lyrical отдельной карточкой после запуска |
+| `docs/runbooks/quest-site-probe.md` — регламент вперемешку с дневником пробы Э1 | 780 строк, регламент — разделы 3, 5, 6, 8 | после переключения разделить: регламент площадки и история пробы → `docs/research/` |
+| образы `quest-humble-dev-*-amd64` и база `ros2-zenoh-humble-amd64` в реестре katana | список тегов реестра | оставить последний Humble на срок отката, остальное убрать |
+| каталог `~/rob_box_site_lyr_trial/` на katana | пробы до переноса в репозиторий | удалит после переключения |
