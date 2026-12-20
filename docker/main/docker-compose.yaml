@@ -544,6 +544,9 @@ services:
       # (#6302, опыт «тупик» 20.12.2026: с запасом 3 см на клетках 5 см в тупике заперты все отъезды). Карта и DWB
       # запас 0.03 сохраняют. false в .env — как до 20.12: поведения на контуре карты (start_nav2_direct.sh).
       - NAV2_BEHAVIOR_BARE_FOOTPRINT=${NAV2_BEHAVIOR_BARE_FOOTPRINT:-true}
+      # Скорость (вопрос владельца 20.12.2026, #6302): путь к оверлею, например /config/nav2/speed_025.yaml (0.25 м/с).
+      # Пусто — 0.15 м/с из nav2_params.yaml. Включение — строкой в .env и `docker compose up -d --no-deps nav2`.
+      - NAV2_SPEED_OVERLAY=${NAV2_SPEED_OVERLAY:-}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro

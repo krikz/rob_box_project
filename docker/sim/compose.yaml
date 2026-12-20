@@ -223,6 +223,7 @@ services:
       #   SIM_SMOOTH_CMD_VEL  true | false   (true; false — как на роботе сейчас)
       #   SIM_BEHAVIOR_BARE_FOOTPRINT  true | false  (true, как на роботе: поведения на контуре без footprint_padding;
       #                                              false — на контуре карты, как до 20.12; #6302)
+      #   SIM_SPEED_OVERLAY  путь к оверлею скорости, как на роботе: /config/nav2/speed_025.yaml (пусто — 0.15 м/с)
       NAV2_PARAMS_OVERLAYS: >-
         /sim_nav2/global_${SIM_GLOBAL_MAP:-static}.yaml
         /sim_nav2/controller_${SIM_CONTROLLER:-dwb}.yaml
@@ -230,6 +231,7 @@ services:
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
       NAV2_BEHAVIOR_BARE_FOOTPRINT: ${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}
+      NAV2_SPEED_OVERLAY: ${SIM_SPEED_OVERLAY:-}
       # #5484: дерево поведения приходит из чекаута, плагин дерева — из образа сима. Боевой скрипт запуска перед
       # узлами зовёт эту проверку: образ, собранный из других исходников плагина, nav2 не запускает и пишет,
       # что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.

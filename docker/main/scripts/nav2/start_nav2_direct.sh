@@ -66,6 +66,22 @@ case "${NAV2_SPEED_MASK_YAML:-}" in
         echo "Зоны скорости: маска '$NAV2_SPEED_MASK_YAML' + оверлей /config/nav2/speed_zones.yaml"
         ;;
 esac
+# NAV2_SPEED_OVERLAY (вопрос владельца 20.12.2026 о скорости, #6302) — путь к оверлею скорости в контейнере, например
+#   /config/nav2/speed_025.yaml: оба DWB и сглаживатель быстрее (что и почему — в шапке файла). Кладётся последним
+#   --params-file, после оверлеев сима и зон скорости: его ключи главнее. Пусто (по умолчанию) — скорость из
+#   nav2_params.yaml, команды узлов как до 20.12. Задан, а файла нет — не стартуем: ехать не с той скоростью, что
+#   заказали, молча нельзя. Включение на полу — строкой в .env и перезапуском одного nav2, без пересборки.
+case "${NAV2_SPEED_OVERLAY:-}" in
+    "") ;;
+    *)
+        if [ ! -f "$NAV2_SPEED_OVERLAY" ]; then
+            echo "❌ ОШИБКА: NAV2_SPEED_OVERLAY='$NAV2_SPEED_OVERLAY' не найден в контейнере" >&2
+            exit 1
+        fi
+        PARAMS_ARGS+=(--params-file "$NAV2_SPEED_OVERLAY")
+        echo "Скорость: оверлей '$NAV2_SPEED_OVERLAY' поверх nav2_params.yaml"
+        ;;
+esac
 CONTROLLER_REMAP=()
 BEHAVIOR_REMAP=()
 SMOOTHER_REMAP=()
