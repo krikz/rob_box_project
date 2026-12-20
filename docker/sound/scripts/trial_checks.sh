@@ -11,7 +11,8 @@
 # Строка на проверку: «[N] что: PASS|WARN|FAIL|INFO — подробности». --distro — какой дистрибутив ждём в контейнерах
 # (humble — сухой прогон до перевода). --min-age-min — сколько минут должен прожить младший контейнер, чтобы строка 2
 # (перезапуски) что-то значила (по умолчанию 10). ROB_BOX_REPO — чекаут платы (по умолчанию ~/rob_box_project),
-# SCORES_DIR — каталог пака партитур (по умолчанию /opt/rob_box/scores).
+# SCORES_DIR — каталог пака партитур (по умолчанию /opt/rob_box/scores). Строка 12 — состав образа голоса для
+# наборов после испытания: audio_common_msgs из apt (#6408), без pixel_ring (#6407), ядро диалога = пин чекаута.
 # Код выхода 1, если есть FAIL, иначе 0.
 set -uo pipefail
 
@@ -297,6 +298,42 @@ check_score_pack() {
     fi
 }
 
+check_voice_image() {
+    # Строка 12: что в образе голоса. Одна проба Python через ros_tool.sh (окружение ROS и окружение образа):
+    # откуда audio_common_msgs, есть ли pixel_ring, какая версия ядра диалога стоит.
+    local probe acm pixel core pin notes="" level=PASS
+    # shellcheck disable=SC2016  # код Python, раскрывать нечего
+    probe=$(docker exec voice-assistant /ros_scripts/ros_tool.sh -t 30 python3 -c \
+        'import importlib.metadata as md, importlib.util as iu, os; s = iu.find_spec("audio_common_msgs"); print(os.path.dirname(os.path.dirname(s.origin)) if s else "нет", iu.find_spec("pixel_ring") is not None, md.version("rob-box-dialog-core"))' \
+        2>/dev/null | tail -n 1)
+    read -r acm pixel core <<<"$probe"
+    pin=$(grep -o -m 1 'rob_box_dialog_core@v[0-9.]*' "$REPO_DIR/docker/sound/voice_assistant/Dockerfile" 2>/dev/null)
+    pin="${pin#rob_box_dialog_core@v}"
+    if [ -z "${core:-}" ]; then
+        verdict 12 "образ голоса" FAIL "проба не ответила: ${probe:-пусто}"
+        return
+    fi
+    case "$acm" in
+        "/opt/ros/$DISTRO/"*) ;;
+        /ws/install/*) notes="$notes audio_common_msgs из исходников, образ до #6596;"; level=WARN ;;
+        *) notes="$notes audio_common_msgs: $acm;"; level=FAIL ;;
+    esac
+    if [ "$pixel" = True ]; then
+        notes="$notes pixel_ring в образе, до #6609;"
+        [ "$level" = FAIL ] || level=WARN
+    fi
+    if [ "$core" != "$pin" ]; then
+        notes="$notes ядро $core, а пин чекаута ${pin:-не найден};"
+        [ "$level" = FAIL ] || level=WARN
+    fi
+    if [ "$level" = PASS ]; then
+        verdict 12 "образ голоса" PASS "audio_common_msgs из /opt/ros/$DISTRO, pixel_ring нет, ядро $core = пин чекаута"
+    else
+        notes="${notes# }"
+        verdict 12 "образ голоса" "$level" "${notes%;}"
+    fi
+}
+
 printf 'Sound Pi %s, %s UTC, чекаут %s, ждём дистрибутив %s\n' "$(hostname)" "$(date -u +%FT%TZ)" \
     "$(git -C "$REPO_DIR" rev-parse --short=9 HEAD 2>/dev/null)" "$DISTRO"
 load_logs voice-assistant supercollider avatar-supervisor avatar-arbiter telegram-bot sensor-bridge
@@ -311,5 +348,6 @@ check_sensors
 check_graph
 check_health_alert
 check_score_pack
+check_voice_image
 printf 'итог: FAIL %s\n' "$FAILS"
 [ "$FAILS" -eq 0 ]

@@ -73,6 +73,7 @@ case "$1" in
             exit 0
         fi
         case "$*" in
+            *find_spec*) cat "$FAKE_DIR/voice_image" ;;
             *"topic list"*) seq 1 "$(cat "$FAKE_DIR/topics")" | sed 's#^#/topic_#' ;;
             *"node list"*) seq 1 62 | sed 's#^#/node_#' ;;
         esac
@@ -114,6 +115,8 @@ LOGS = {
 }
 HEALTH_ALERT = "container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0"
 SHA = "18bdd6197de24d0995e5cb57dd4ec996a64a60bebac5e5f8a499833f288db375"
+CORE = "0.7.191"
+PIN_LINE = 'RUN pip3 install --no-cache-dir \\\n    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v{}"\n'
 
 
 def _started(minutes_ago: int) -> str:
@@ -133,6 +136,9 @@ def board(tmp_path: Path):
     lock = repo / "docker" / "vision" / "scripts" / "resource_pack" / "score_library.lock.json"
     lock.parent.mkdir(parents=True)
     lock.write_text(f'{{"version": "2026.12.20.1", "sha256": "{SHA}"}}\n', encoding="utf-8")
+    voice_dockerfile = repo / "docker" / "sound" / "voice_assistant" / "Dockerfile"
+    voice_dockerfile.parent.mkdir(parents=True)
+    voice_dockerfile.write_text(PIN_LINE.format(CORE), encoding="utf-8")
     scores = tmp_path / "scores"
     scores.mkdir()
     (scores / ".complete").write_text(f"{SHA}\nversion 2026.12.20.1\nscores 138627\n", encoding="utf-8")
@@ -154,6 +160,7 @@ def board(tmp_path: Path):
         logs(name, lines)
     (data / "logs_health-alert").write_text(HEALTH_ALERT + "\n", encoding="utf-8")
     (data / "topics").write_text("241", encoding="utf-8")
+    (data / "voice_image").write_text(f"/opt/ros/lyrical/lib/python3.14/site-packages False {CORE}\n", encoding="utf-8")
 
     def run(*args: str, via_stdin: bool = False) -> subprocess.CompletedProcess:
         env = dict(
@@ -176,6 +183,7 @@ def board(tmp_path: Path):
     run.logs = logs
     run.data = data
     run.scores = scores
+    run.repo = repo
     return run
 
 
@@ -195,7 +203,7 @@ def test_healthy_lyrical_board_passes_every_row(board):
     result = board()
     found = verdicts(result)
     assert result.returncode == 0, result.stdout + result.stderr
-    for number in ("1", "2", "3", "4", "5", "6", "7", "8", "10"):
+    for number in ("1", "2", "3", "4", "5", "6", "7", "8", "10", "12"):
         assert found[number] == "PASS", (number, result.stdout)
     assert found["9"] == "INFO" and "тем 241, узлов 62" in result.stdout
     assert found["11"] == "INFO" and "version 2026.12.20.1" in result.stdout
@@ -210,9 +218,9 @@ def test_chat_text_is_never_printed(board):
 
 
 def test_script_read_from_stdin_is_not_eaten_by_docker(board):
-    """`ssh … 'bash -s' < trial_checks.sh`: поддельный docker читает stdin — все одиннадцать строк всё равно есть."""
+    """`ssh … 'bash -s' < trial_checks.sh`: поддельный docker читает stdin — все двенадцать строк всё равно есть."""
     result = board(via_stdin=True)
-    assert sorted(verdicts(result), key=int) == [str(number) for number in range(1, 12)], result.stdout
+    assert sorted(verdicts(result), key=int) == [str(number) for number in range(1, 13)], result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -349,3 +357,34 @@ def test_bad_argument_prints_usage():
 def test_shellcheck_clean():
     result = subprocess.run(["shellcheck", "-S", "warning", str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout
+
+
+
+def test_voice_image_before_next_set_warns_row_12(board):
+    """Образ испытания 20.12 (`test-f067df2`, прогон на роботе 18:22:28Z): audio_common_msgs собран из исходников,
+    pixel_ring стоит — это не откат, а «набор ещё не приехал»."""
+    (board.data / "voice_image").write_text(
+        "/ws/install/audio_common_msgs/lib/python3.14/site-packages True 0.7.189\n", encoding="utf-8"
+    )
+    (board.repo / "docker" / "sound" / "voice_assistant" / "Dockerfile").write_text(
+        PIN_LINE.format("0.7.189"), encoding="utf-8"
+    )
+    result = board()
+    assert verdicts(result)["12"] == "WARN", result.stdout
+    assert "образ до #6596" in result.stdout and "до #6609" in result.stdout and "пин" not in result.stdout
+    assert result.returncode == 0, result.stdout
+
+
+def test_core_other_than_checkout_pin_warns_row_12(board):
+    (board.data / "voice_image").write_text("/opt/ros/lyrical/lib/python3.14/site-packages False 0.7.190\n", encoding="utf-8")
+    result = board()
+    assert verdicts(result)["12"] == "WARN"
+    assert "ядро 0.7.190, а пин чекаута 0.7.191" in result.stdout
+
+
+def test_silent_probe_or_missing_messages_fail_row_12(board):
+    (board.data / "voice_image").write_text("", encoding="utf-8")
+    result = board()
+    assert verdicts(result)["12"] == "FAIL" and result.returncode == 1
+    (board.data / "voice_image").write_text("нет False 0.7.191\n", encoding="utf-8")
+    assert verdicts(board())["12"] == "FAIL"
