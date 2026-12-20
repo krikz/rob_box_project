@@ -7,6 +7,7 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -282,9 +283,12 @@ def test_bridge_drops_offer_outside_schema():
 
 
 def test_video_with_caption_goes_into_draft(env):
-    """Разбор 06.11: видео с подписью студия молча пропускала — подпись лежит в caption, не в text."""
+    """Разбор 06.11: видео с подписью студия молча пропускала — подпись лежит в caption, не в text.
+
+    С черновиком сейчас работают (``active_at``): файл без reply идёт в него без вопроса.
+    """
     path = env / "state.json"
-    _draft(path)
+    _draft(path, active_at=time.time(), media_ref="docs/assets/old.gif")
     video_msg = {"file_id": "F1", "file_size": 3 * 1024 * 1024, "file_name": "test clip.mp4", "mime_type": "video/mp4"}
     bot = Bot([_message(caption="вот ролик с полигона", video=video_msg)], files={"F1": "videos/file_1.mp4"})
     assert studio.poll_once(bot, path, timeout=0, out=_quiet) == 1
@@ -297,13 +301,15 @@ def test_video_with_caption_goes_into_draft(env):
     assert "использую в черновике p1" in progress and "Готово" in progress and "следующим сообщением" in progress
     record = st.load_state(path)["posts"]["p1"]
     assert record["media_choice"].startswith("inbox:") and record["privacy_check"]
+    assert record["media_ref"] == "", "иначе публикатор взял бы прежний файл из репозитория, а не файл Шифу"
+    assert record["shifu_file"] == str(saved), "кнопка «Медиа» сможет вернуться к файлу Шифу"
     assert record["message_id"] == 601 and record["old_message_ids"] == [77]
     assert st.load_state(path)["messages"][-1]["text"] == "вот ролик с полигона"
 
 
 def test_file_over_bot_limit_gets_honest_answer(env):
     path = env / "state.json"
-    _draft(path)
+    _draft(path, active_at=time.time())
     big = {"file_id": "F2", "file_size": 25 * 1024 * 1024, "file_name": "big.mp4"}
     bot = Bot([_message(video=big)])
     studio.poll_once(bot, path, timeout=0, out=_quiet)

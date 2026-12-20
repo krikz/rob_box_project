@@ -28,8 +28,10 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "telegram"))
@@ -217,7 +219,9 @@ def _media_line(idea: dict) -> str:
     if choice in MEDIA_NAMES:
         return MEDIA_NAMES[choice]
     if choice.startswith("inbox:"):
-        return f"файл от Шифу ({choice.split(':', 1)[1]})"
+        video = path.lower().endswith((".mp4", ".mov"))
+        sound = ", звук в нём родной — музыку студия на него не клала" if video else ""
+        return f"файл от Шифу ({choice.split(':', 1)[1]}){sound}"
     if path.lower().endswith((".mp4", ".mov")):
         return "ролик"
     if path.lower().endswith(".gif"):
@@ -268,6 +272,35 @@ def _action_lines(idea: dict) -> list:
     if media and idea.get("message_id"):
         lines.append(f"— сейчас в черновике: {media}")
     return lines
+
+
+FILE_FRESH = 6 * 3600  # с: дольше о присланном файле ответчику не напоминаем
+FILE_STATES = {
+    "wait": "студия ждёт от Шифу слов, что на нём, — тогда соберёт с ним пост",
+    "settle": "студия собирает с ним пост: ждёт, не допишет ли Шифу ещё",
+    "build": "студия прямо сейчас собирает с ним пост — черновик придёт отдельным сообщением с кнопками",
+}
+
+
+def _file_lines(state: dict, now: Optional[float] = None) -> list:
+    """Последний файл от Шифу и что студия с ним делает.
+
+    Разбор 20.12: Шифу прислал видео, написал, что на нём, и попросил не трогать звук — модель отнесла это к
+    трекам студии («заменим музыку на трек …») и ответила, что черновика нет: о присланном файле она не знала.
+    """
+    intake = (state or {}).get("intake") or {}
+    now = time.time() if now is None else now
+    if not intake.get("name") or now - float(intake.get("at") or 0) > FILE_FRESH:
+        return []
+    kind = {"video": "видео", "animation": "GIF", "photo": "фото"}.get(str(intake.get("kind") or ""), "файл")
+    doing = FILE_STATES.get(str(intake.get("phase") or ""))
+    if not doing:
+        doing = f"он стоит в черновике {intake['post_id']}" if intake.get("post_id") else "пост с ним не собирали"
+    return [
+        f"Последний файл от Шифу: {kind} {intake['name']} — {doing}. Слова Шифу «это…», «на видео…», «звук не "
+        "трогай» — про этот файл, а не про треки студии: файл идёт в пост как есть, у видео звук родной. Музыку "
+        "не предлагай, пока о ней не просили."
+    ]
 
 
 def _track_lines() -> list:
@@ -334,6 +367,7 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
             lines.extend(actions)
     else:
         lines.append("Идея на обсуждении не указана — ответь по общему состоянию студии.")
+    lines.extend(_file_lines(state))
     music = (state or {}).get("music") or {}
     tracks = _track_lines()
     if tracks:

@@ -139,6 +139,21 @@ def with_evidence(fact: dict, fetch=None) -> dict:
     return {**fact, "evidence": evidence} if evidence else fact
 
 
+def write_text(idea: dict, facts: list, model: str = st.DEFAULT_MODEL, repo_root: Path = st.REPO_ROOT) -> tuple:
+    """Текст по идее: модель пишет, код проверяет; не прошло — один повтор с причиной. (итог, сколько попыток).
+
+    Черновик уходит всегда с медиа (решение Шифу 06.11): лимит — подпись 1024 знака.
+    """
+    produced = st.produce_post(idea, facts, model=model, repo_root=repo_root, has_media=True)
+    if produced.get("error") or produced.get("ok"):
+        return produced, 1
+    # Бриф: «не прошло — один повтор с причиной». Причину строит код (problems).
+    reason = "; ".join((produced.get("problems") or [])[:4])
+    instruction = f"Прошлая версия не прошла проверку кодом: {reason}. Исправь именно это."
+    idea["current_body"] = produced.get("body_html") or ""
+    return st.produce_post(idea, facts, model=model, repo_root=repo_root, instruction=instruction, has_media=True), 2
+
+
 def build_post(
     facts: list,
     model: str = st.DEFAULT_MODEL,
@@ -167,18 +182,7 @@ def build_post(
         # Правила Шифу к постам (studio_rules) — в задание каждого текста.
         "shifu_rules": shifu_rules or [],
     }
-    # Черновик уходит всегда с картинкой (решение Шифу 06.11): лимит — подпись 1024 знака.
-    produced = st.produce_post(idea, [fact], model=model, repo_root=repo_root, has_media=True)
-    attempts = 1
-    if not produced.get("error") and not produced.get("ok"):
-        # Бриф: «не прошло — один повтор с причиной». Причину строит код (problems).
-        reason = "; ".join((produced.get("problems") or [])[:4])
-        instruction = f"Прошлая версия не прошла проверку кодом: {reason}. Исправь именно это."
-        idea["current_body"] = produced.get("body_html") or ""
-        produced = st.produce_post(
-            idea, [fact], model=model, repo_root=repo_root, instruction=instruction, has_media=True
-        )
-        attempts = 2
+    produced, attempts = write_text(idea, [fact], model=model, repo_root=repo_root)
     if produced.get("error"):
         return {"error": produced["error"], "attempts": attempts}
     if not produced.get("ok"):
