@@ -43,7 +43,7 @@ REFERENCE_LINES = 3
 WORD_MIN = 7  # букв: короче — слишком общее слово; чужая правка в справке хуже, чем никакой
 TITLE_HITS_MAX = 6  # слово, которое есть в стольких заголовках и больше, ничего не различает
 FILE_KIND = "shifu_file"
-PHASE_WAIT, PHASE_SETTLE, PHASE_BUILD, PHASE_DONE = "wait", "settle", "build", "done"
+PHASE_DOWNLOAD, PHASE_WAIT, PHASE_SETTLE, PHASE_BUILD, PHASE_DONE = "download", "wait", "settle", "build", "done"
 KIND_WORDS = {"video": "видео", "animation": "GIF", "photo": "фото"}
 NOTE_CHARS = 500
 
@@ -72,28 +72,47 @@ BRIEF = (
 # --------------------------------------------------------------------------- заявка в состоянии (под замком)
 
 
-def open_intake(state: dict, path: Path, media: dict, message_id, caption: str, now: Optional[float] = None) -> dict:
-    """Запомнить файл как заявку на пост. Прежнюю заявку новая заменяет."""
+def expect(state: dict, media: dict, message_id, caption: str, now: Optional[float] = None) -> dict:
+    """Файл для нового поста только что пришёл и ещё качается: заявка открыта уже сейчас.
+
+    Шифу может дописать, что на файле, раньше, чем файл скачается, — эти слова тоже описание, а не разговор.
+    Прежнюю заявку новая заменяет.
+    """
     now = time.time() if now is None else now
     notes = [caption.strip()[:NOTE_CHARS]] if (caption or "").strip() else []
     state["intake"] = {
-        "path": str(path),
-        "name": Path(path).name,
+        "path": "",
+        "name": "",
         "kind": media.get("kind") or "",
         "message_id": message_id,
         "at": now,
         "notes": notes,
         "notes_at": now,
-        "phase": PHASE_SETTLE if notes else PHASE_WAIT,
+        "phase": PHASE_DOWNLOAD,
         "post_id": "",
     }
     return state["intake"]
 
 
+def open_intake(state: dict, path: Path, media: dict, message_id, caption: str, now: Optional[float] = None) -> dict:
+    """Файл скачан: заявка получает его путь и ждёт слов Шифу — или тишины, если слова уже есть."""
+    intake = state.get("intake") or {}
+    if intake.get("message_id") != message_id or intake.get("phase") != PHASE_DOWNLOAD:
+        intake = expect(state, media, message_id, caption, now)  # файл пришёл кнопкой «Новый пост с этим файлом»
+    intake.update(path=str(path), name=Path(path).name, phase=PHASE_SETTLE if intake["notes"] else PHASE_WAIT)
+    return intake
+
+
+def drop(state: dict, message_id) -> None:
+    """Файл не скачался или не годится в пост: заявки нет, слова Шифу дальше идут обычным путём."""
+    if (state.get("intake") or {}).get("message_id") == message_id:
+        state["intake"]["phase"] = PHASE_DONE
+
+
 def waiting(state: dict, now: Optional[float] = None) -> dict:
     """Заявка, которая ждёт слов Шифу (или тишины после них). Пусто — такой нет или она протухла."""
     intake = state.get("intake") or {}
-    if intake.get("phase") not in (PHASE_WAIT, PHASE_SETTLE):
+    if intake.get("phase") not in (PHASE_DOWNLOAD, PHASE_WAIT, PHASE_SETTLE):
         return {}
     now = time.time() if now is None else now
     if now - max(float(intake.get("at") or 0), float(intake.get("notes_at") or 0)) > WAIT:
@@ -127,7 +146,7 @@ def cancels(note: str) -> bool:
 
 
 def close(state: dict) -> None:
-    """Заявка закрыта без поста: слова Шифу дальше идут обычным путём."""
+    """Шифу отказался от поста: заявка закрыта, его слова дальше идут обычным путём."""
     if state.get("intake"):
         state["intake"]["phase"] = PHASE_DONE
 
@@ -154,7 +173,8 @@ def add_note(state: dict, note: str, now: Optional[float] = None) -> dict:
     intake = state["intake"]
     intake.setdefault("notes", []).append(note.strip()[:NOTE_CHARS])
     intake["notes_at"] = time.time() if now is None else now
-    intake["phase"] = PHASE_SETTLE
+    if intake.get("phase") != PHASE_DOWNLOAD:  # файл ещё качается — сборку начнёт accept, когда он ляжет на диск
+        intake["phase"] = PHASE_SETTLE
     return intake
 
 
@@ -333,6 +353,8 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
     import studio_jobs as jobs
 
     if smedia.kind_of(path) is None:
+        with cs.st.state_transaction(state_path) as state:
+            drop(state, message_id)
         progress.finish(f"Получил файл {path.name}, сохранил. Пост с ним не соберу: только фото, GIF, видео")
         jobs.report(state_path, "", "file", progress, started, out, True)
         return True
@@ -398,8 +420,8 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
         said = f"по словам «{' '.join(notes)[:80]}» пост не написать" if notes else "слов о файле нет"
         progress.fail(f"{said} — напиши, что на нём")
         return ""
-    if not path.is_file():
-        progress.fail(f"файла {path.name} уже нет на диске — пришли его ещё раз")
+    if not intake.get("path") or not path.is_file():
+        progress.fail(f"файла {path.name or 'от тебя'} нет на диске — пришли его ещё раз")
         return ""
     progress.note(f"Твои слова о файле: «{' '.join(notes)[:160]}»")
     progress.step("Ищу в проекте правки про это")

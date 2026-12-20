@@ -191,6 +191,10 @@ def _decide_file(state: dict, base: dict, media: dict, reply_to: Optional[int]) 
         data = f"studio:post:{cs.FILE_NEW_POST}:{cs.ACTION_FILE}"
         keyboard["inline_keyboard"].append([{"text": "Новый пост с этим файлом", "callback_data": data}])
         return dict(base, kind="ask", action=cs.ACTION_FILE, candidates=candidates, keyboard=keyboard)
+    if not post_id and media.get("kind") != "audio":
+        # Файл для нового поста: заявка открывается уже сейчас — слова, дописанные, пока он качается,
+        # не уйдут в разговор.
+        file_post.expect(state, media, base["message_id"], base["note"])
     note = base["note"] or media.get("name") or media["kind"]
     return dict(base, kind="file", post_id=post_id, media=media, caption=base["note"], note=note)
 

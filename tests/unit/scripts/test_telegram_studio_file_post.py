@@ -268,6 +268,75 @@ def test_words_without_a_trace_in_the_project_give_a_post_from_his_words_only(en
     assert "pending" not in st.load_state(path) or st.load_state(path)["pending"] == []
 
 
+def test_words_written_while_the_file_is_still_downloading_are_its_description(env):
+    """Заявка открывается, как только файл пришёл: слова, дописанные до конца скачивания, не уходят в разговор."""
+    tmp_path, prompts = env
+    path, bot = tmp_path / "state.json", Bot()
+    clip = video()["message"]
+    with st.state_transaction(path) as state:
+        assert messages.decide(state, 1, clip)["kind"] == "file"
+        assert state["intake"]["phase"] == "download" and state["intake"]["path"] == ""
+        assert messages.decide(state, 2, update(2, "Это демо Гипножабы")["message"])["kind"] == "describe"
+        assert state["intake"]["phase"] == "download", "сборку начнёт скачивание, когда файл ляжет на диск"
+    import studio_inbox
+
+    assert studio_inbox.attach_job(bot, path, "", studio_inbox.media_of(clip), "", 341, quiet) is True
+    assert len(bot.media()) == 1 and len(prompts) == 1 and "Это демо Гипножабы." in prompts[0]
+    assert not any("Напиши, что на нём" in text for text in bot.texts()), "слова уже есть — спрашивать нечего"
+
+
+def test_a_file_that_did_not_download_leaves_no_request(env):
+    tmp_path, _prompts = env
+    path, bot = tmp_path / "state.json", Bot()
+    big = update(1, video={"file_id": "big", "file_size": 25 * 1024 * 1024})
+    poll(bot, path, big)
+    assert "до 20.0 МБ" in bot.texts()[-1]
+    state = st.load_state(path)
+    assert state["intake"]["phase"] == "done" and not file_post.waiting(state)
+    assert messages.decide(state, 2, update(2, "Это демо Гипножабы")["message"])["kind"] == "talk"
+
+
+def test_the_build_waits_for_silence_and_takes_the_words_that_came_meanwhile(env, monkeypatch):
+    """Часы и сон — подставные: сборка ждёт 20 с тишины ПОСЛЕ последних слов, а не после первых."""
+    tmp_path, prompts = env
+    monkeypatch.setattr(file_post, "SETTLE", 20.0)
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, video())
+    now = [1000.0]
+    with st.state_transaction(path) as state:
+        file_post.add_note(state, WORDS[0], now=now[0])
+    naps = []
+
+    def sleep(seconds):
+        naps.append(seconds)
+        now[0] += seconds
+        if len(naps) == 3:  # Шифу дописал, пока сборка ждала
+            with st.state_transaction(path) as state:
+                file_post.add_note(state, WORDS[1], now=now[0])
+
+    assert file_post.build(bot, path, 341, quiet, sleep=sleep, clock=lambda: now[0]) is True
+    assert now[0] == 1026.0, "6 с до второго сообщения и 20 с тишины после него"
+    assert "Это демо гипрожабы. Гипножаба." in prompts[0] and len(bot.media()) == 1
+
+
+def test_the_wait_for_silence_has_a_ceiling(env, monkeypatch):
+    tmp_path, _prompts = env
+    monkeypatch.setattr(file_post, "SETTLE", 20.0)
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, video())
+    now = [1000.0]
+    with st.state_transaction(path) as state:
+        file_post.add_note(state, WORDS[1], now=now[0])
+
+    def sleep(seconds):  # Шифу пишет без остановки: каждые две секунды новое слово
+        now[0] += seconds
+        with st.state_transaction(path) as state:
+            file_post.add_note(state, "ещё", now=now[0])
+
+    assert file_post.build(bot, path, 341, quiet, sleep=sleep, clock=lambda: now[0]) is True
+    assert now[0] - 1000.0 == file_post.SETTLE_MAX, "дольше двух минут сборка не ждёт"
+
+
 # --------------------------------------------------------------------------- что ищем в истории
 
 
@@ -478,7 +547,7 @@ def test_a_restart_picks_up_the_request_that_was_being_built(env):
 def test_the_replier_knows_about_the_file(monkeypatch, tmp_path):
     monkeypatch.setattr(reply, "session_facts", lambda: [])
     monkeypatch.setenv("STUDIO_TMP", str(tmp_path))
-    intake = {"name": "341-file_15.mp4", "kind": "video", "phase": "wait", "at": time.time()}
+    intake = {"name": "341-file_15.mp4", "kind": "video", "phase": "wait", "at": time.time(), "message_id": 341}
     prompt = reply.build_prompt("а звук?", {}, {"intake": intake})
     assert "Последний файл от Шифу: видео 341-file_15.mp4 — студия ждёт от Шифу слов, что на нём" in prompt
     assert "про этот файл, а не про треки студии" in prompt and "Музыку не предлагай" in prompt
@@ -486,5 +555,7 @@ def test_the_replier_knows_about_the_file(monkeypatch, tmp_path):
     assert "он стоит в черновике p20261220-445" in reply.build_prompt("?", {}, {"intake": done})
     old = dict(intake, at=time.time() - reply.FILE_FRESH - 5)
     assert "Последний файл от Шифу" not in reply.build_prompt("?", {}, {"intake": old})
+    coming = dict(intake, name="", phase="download")
+    assert "Последний файл от Шифу: видео — студия его скачивает" in reply.build_prompt("?", {}, {"intake": coming})
     line = reply._media_line({"media_choice": "inbox:341-file_15.mp4", "media_path": "/run/341-file_15.mp4"})
     assert line == "файл от Шифу (341-file_15.mp4), звук в нём родной — музыку студия на него не клала"
