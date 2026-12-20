@@ -1139,6 +1139,35 @@ def validate_post(
         if pattern.search(body):
             problems.append(f"в тексте {what}")
     problems += code_name_problems(body)
+    problems += distorted_quotes(body, facts)
+    return problems
+
+
+# Цитата в посте — «сказал ровно так». 20.12, сухой прогон дневника: «…у точки аудиотория 101» вместо «аудитория 101»
+# из описания PR. Цитату, почти совпадающую с цитатой фактов, но не дословную, код отбивает с причиной.
+FACT_QUOTE_RE = re.compile(r"«([^«»]{12,})»")
+QUOTE_LIKENESS = 0.85
+
+
+def _quote_norm(text: str) -> str:
+    return " ".join((text or "").lower().replace("ё", "е").split())
+
+
+def distorted_quotes(body: str, facts: list) -> list:
+    """Цитаты фактов, переписанные не слово в слово. Своя цитата модели (ни на что не похожая) — не наше дело здесь."""
+    import difflib
+
+    parts = [part for fact in facts for part in [fact.get("claim") or "", *(fact.get("evidence") or [])]]
+    known = _quote_norm(" ".join(parts))
+    originals = {_quote_norm(quote): quote for quote in FACT_QUOTE_RE.findall(" ".join(parts))}
+    problems = []
+    for quote in FACT_QUOTE_RE.findall(re.sub(r"<[^>]+>", " ", body or "")):
+        said = _quote_norm(quote)
+        if said in known or not originals:
+            continue
+        best = max(originals, key=lambda original: difflib.SequenceMatcher(None, said, original).ratio())
+        if difflib.SequenceMatcher(None, said, best).ratio() >= QUOTE_LIKENESS:
+            problems.append(f"цитата не слово в слово: «{quote[:100]}» — в фактах «{originals[best][:100]}»")
     return problems
 
 
