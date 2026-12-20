@@ -63,7 +63,8 @@ STUDIO_CAN = """Что умеет студия канала (говори тол
   на экране; файлы больше 20 МБ бот не скачает (ограничение Telegram для ботов);
 - собирает вертикальный ролик 1080×1920 из клипов медиатеки: отрезок около 4 с из каждого клипа, подпись на экране,
   заголовок на первом клипе, финал с логотипом и контактом; звук исходных видео не берёт;
-- музыку берёт из присланных MP3: самый громкий отрезок, склейки — в долю такта; MP3 нет — ролик без звука;
+- музыку берёт из MP3, присланных хозяевами; их нет — подбирает сама в открытой библиотеке под настроение ролика
+  (лицензия CC BY или CC0, автор — строкой в посте); из трека — самый громкий отрезок, склейки — в долю такта;
 - черновик приходит всем хозяевам канала с кнопками «Опубликовать» и «Не выпускать»; в канал — только кнопкой;
 - бесплатная музыка для рекламного ролика: Pixabay Music (pixabay.com/music) и Mixkit (mixkit.co/free-stock-music) —
   без указания автора; Incompetech и Free Music Archive — с указанием автора в посте; лицензию проверять
@@ -83,6 +84,8 @@ PLAN_PROMPT = """Ты — редактор Telegram-канала {title}. Кан
 
 {studio_can}
 
+Про музыку в answer не пиши: её подбирает код после тебя и сам скажет хозяевам, какой трек поставил.
+
 Реши, что сделать:
 - просьба о ролике, черновике, выпуске («собери», «предложи», «проанализируй», «повеселее», «другие клипы») — план
   ролика в draft и короткий ответ, что ты сделал и почему;
@@ -100,11 +103,14 @@ PLAN_PROMPT = """Ты — редактор Telegram-канала {title}. Кан
 - подписи, заголовок и абзац — про детей и занятие, а не про съёмку: без слов «камера», «кадр», «крупный план»;
 - title — заголовок до {title_max} знаков; about — абзац поста до {about_max} знаков: тепло и по делу;
 - только то, что есть в подписях хозяина и в описании кадров: без выдуманных цифр, мест, имён и обещаний;
-  детей по именам не называй.
+  детей по именам не называй;
+- music — какая музыка подойдёт ролику: настроение по-русски и 1–3 английских слова для поиска трека
+  (upbeat, happy, acoustic, playful, winter, adventure…); свои MP3 хозяев студия поставит вместо подбора.
 
 Ответь строго JSON:
 {{"answer": "что сказать хозяевам: 1–3 предложения",
- "draft": null или {{"title": "…", "about": "…", "clips": [{{"name": "файл из списка", "start": 3.5, "caption": "…"}}]}}}}
+ "draft": null или {{"title": "…", "about": "…", "clips": [{{"name": "файл из списка", "start": 3.5, "caption": "…"}}],
+            "music": {{"mood": "…", "search": ["upbeat", "acoustic"]}}}}}}
 """
 
 LOOK_PROMPT = (
@@ -404,7 +410,12 @@ def check_plan(plan: dict, items: list) -> tuple:
             problems.append(f"{what} — про съёмку, а не про занятие: «{CAMERA_RE.search(words).group(0)}…»")
     if problems:
         return None, answer, problems
-    return {"pick": ",".join(picks), "copy": {"title": title, "captions": captions, "about": about}}, answer, []
+    music = draft.get("music") if isinstance(draft.get("music"), dict) else {}
+    import studio_music_finder as finder
+
+    brief = {"mood": _plain(music.get("mood"), 160), "search": finder.words_of(music.get("search")), "title": title}
+    copy = {"title": title, "captions": captions, "about": about}
+    return {"pick": ",".join(picks), "copy": copy, "music": brief}, answer, []
 
 
 def _plan_call(prompt: str) -> dict:
@@ -502,11 +513,13 @@ def handle(bot, channel: dict, chat_id: int, request: str, message_id: int, stat
         if draft is not None:
             copy = Path(work) / "copy.json"
             copy.write_text(json.dumps(draft["copy"], ensure_ascii=False), encoding="utf-8")
-        record.update(pick=(draft or {}).get("pick", ""), copy=(draft or {}).get("copy"), key=key)
+        record.update(pick=(draft or {}).get("pick", ""), copy=(draft or {}).get("copy"), music=(draft or {}).get("music"),
+                      key=key)  # fmt: skip
         try:
             issue_id = (run_issue or issue.run_issue)(
                 bot, cfg, channel, state_path, owners, key=key, pick=(draft or {}).get("pick", ""), copy=copy,
                 replace=True, via="channel", editors=editors or {"channel": bot}, out=out,
+                music_brief=(draft or {}).get("music"),
             )  # fmt: skip
         except issue.IssueError as error:
             record["issue_error"] = str(error)[:300]
@@ -519,12 +532,23 @@ def handle(bot, channel: dict, chat_id: int, request: str, message_id: int, stat
         bot.send_message(chat_id, (answer + "\n\n" if answer else "") + "Черновик не собрался — причина в журнале студии.",
                          parse_mode=None, reply_to=message_id)  # fmt: skip
         return "no-issue"
-    note = "" if draft is not None else (
+    note = _music_note(state_path, issue_id) + ("" if draft is not None else (
         "\n\nПлан модели не прошёл проверку, поэтому клипы и подписи выбрал движок сам: " + "; ".join(result["problems"][:3])
-    )  # fmt: skip
+    ))  # fmt: skip
     bot.send_message(chat_id, (answer or "Собрал черновик.") + note + f"\n\nЧерновик {issue_id} — в этом чате, кнопки под ним.",
                      parse_mode=None, reply_to=message_id)  # fmt: skip
     return "draft"
+
+
+def _music_note(state_path: Path, issue_id: str) -> str:
+    """Что с музыкой в собранном выпуске — со слов кода, а не модели: она пишет ответ до подбора трека."""
+    import studio_state as st
+
+    record = ((st.load_state(state_path) if state_path.exists() else {}).get("issues") or {}).get(issue_id) or {}
+    music = str(record.get("music") or "")
+    if music:
+        return f"\n\n{music} — подобрана студией под ролик; свой MP3 пришлите сюда, он будет в приоритете."
+    return "\n\nМузыку студия не подобрала — ролик без звука. Пришлите MP3 сюда, и следующий выпуск будет с ним."
 
 
 def start(bot, channel: dict, chat_id: int, request: str, message_id: int, state_path: Path, out=print,

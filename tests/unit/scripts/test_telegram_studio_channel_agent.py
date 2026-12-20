@@ -335,3 +335,35 @@ def test_an_old_cached_look_without_moments_is_described_again(ski):
     old = {item["name"]: {"seen": "старое", "size": item["path"].stat().st_size} for item in items}
     agent.save_looks(ski, old)
     assert all(item["look"] is None for item in agent.catalog(ski, seconds=seconds)), "описание без версии — заново"
+
+
+def test_the_editor_names_the_music_and_it_reaches_the_build(ski, tmp_path):
+    """Музыку подбирает студия (studio_music_finder): настроение и слова поиска даёт редактор, мусор отсекается."""
+    with_music = json.loads(json.dumps(PLAN))
+    with_music["draft"]["music"] = {"mood": "светлое, бодрое", "search": ["upbeat", "Счастье", "acoustic", "happy", "winter"]}
+    items = agent.catalog(ski, seconds=seconds)
+    draft, _answer, problems = agent.check_plan(with_music, items)
+    assert problems == [] and draft["music"] == {"mood": "светлое, бодрое", "search": ["upbeat", "acoustic", "happy"],
+                                                 "title": "Первый спуск без страха"}  # fmt: skip
+    _result, _bot, record = handle(ski, tmp_path, lambda prompt: with_music)
+    assert record["music_brief"]["search"] == ["upbeat", "acoustic", "happy"]
+    prompt = agent.build_prompt("собери", ski, items, {})
+    assert "\"music\": {\"mood\"" in prompt and "подбирает сама в открытой библиотеке" in prompt
+
+
+def test_the_reply_says_which_music_the_code_put_in(ski, tmp_path):
+    """Модель пишет ответ до подбора трека — про музыку говорит код (живая проба 20.12: «музыку подобрал», а её не было)."""
+    credit = "Музыка: «Carefree» — Kevin MacLeod (incompetech.com), CC BY 4.0"
+
+    def run(bot, cfg, channel, state_path, owners, **kwargs):
+        with st.state_transaction(state_path) as state:
+            state.setdefault("issues", {})["ski-2026W51-3"] = {"channel": "ski", "music": credit}
+        return "ski-2026W51-3"
+
+    bot = Bot()
+    agent.handle(bot, ski, SHIFU, "собери", 24, tmp_path / "state.json", out=lambda *_: None, call=lambda prompt: PLAN,
+                 look_call=looker([]), sheet=fake_sheet, seconds=seconds, run_issue=run, now=NOW)  # fmt: skip
+    assert f"{credit} — подобрана студией под ролик" in bot.said[-1][1]
+    _result, silent, _record = handle(ski, tmp_path / "other", lambda prompt: PLAN)
+    assert "Музыку студия не подобрала — ролик без звука" in silent.said[-1][1]
+    assert "Про музыку в answer не пиши" in agent.build_prompt("собери", ski, agent.catalog(ski, seconds=seconds), {})
