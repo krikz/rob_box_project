@@ -1,4 +1,4 @@
-"""Докстанция в симе (#6302, опыт 20.12.2026): мир polygon_dock, мост метки, стенд стыковок, параметры и оверлей.
+"""Докстанция в симе (#6302, опыт 20.12.2026): мир polygon_dock, стенд стыковок, параметры и оверлей.
 
 Сама стыковка — на песочнице (docker/sim/compose.dock.yaml), здесь — согласованность чисел и файлов.
 """
@@ -7,14 +7,13 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
 from rob_box_sim.world_sdf import boxes_from_sdf
 
 from rob_box_sim import apriltag_world as aw
-from rob_box_sim import dock_bench, dock_pose_relay
+from rob_box_sim import dock_bench
 
 REPO = Path(__file__).resolve().parents[3]
 WORLDS = REPO / "src" / "rob_box_sim" / "worlds"
@@ -71,12 +70,18 @@ def test_docking_params_backward_on_lidar_odometry():
     assert p["docks"] == ["home"]
 
 
-def test_relay_picks_tag_transform_by_child_frame():
-    assert dock_pose_relay.tag_frame(0) == "tag36h11:0"
-    tfs = [SimpleNamespace(child_frame_id="odom"), SimpleNamespace(child_frame_id="tag36h11:0", n=1),
-           SimpleNamespace(child_frame_id="tag36h11:21"), SimpleNamespace(child_frame_id="tag36h11:0", n=2)]
-    assert dock_pose_relay.pick_transform(tfs, "tag36h11:0").n == 2
-    assert dock_pose_relay.pick_transform(tfs[:1], "tag36h11:0") is None
+def test_tag_pose_is_the_robot_node_for_the_dock_tag():
+    """Позу метки в симе даёт узел робота ``dock_tag_pose`` (#6597/#6610), а не копия: сим проверяет тот же код."""
+    service = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))["services"]["dock-tag-pose"]
+    command = service["command"]
+    assert command[command.index("-m") + 1] == "rob_box_perception.dock_tag_pose_node"
+    assert f"tag_id:={aw.POLYGON_DOCK_TAG.tag_id}" in command and "use_sim_time:=true" in command
+    assert service["environment"]["PYTHONPATH"] == "/perception_src"
+    assert "../../src/rob_box_perception:/perception_src:ro" in service["volumes"]
+    node = REPO / "src" / "rob_box_perception" / "rob_box_perception" / "dock_tag_pose_node.py"
+    assert node.exists()
+    # Тема по умолчанию — та, что слушает SimpleChargingDock (use_external_detection_pose).
+    assert "'output_topic', 'detected_dock_pose'" in node.read_text(encoding="utf-8")
 
 
 def test_bench_miss_and_summary():

@@ -11,9 +11,10 @@
   метки робота).
 - Сервер стыковки `opennav_docking` 1.5.4 (в образе сима есть) с менеджером жизненного цикла — оверлей
   `docker/sim/compose.dock.yaml`, параметры `src/rob_box_sim/config/docking/docking_sim.yaml`.
-- Поза станции из метки: `apriltag_ros` кладёт позу метки только в TF; мост `rob_box_sim/dock_pose_relay.py` читает `/tf`
-  сам (буфер TF на Python не успевал, поиск на время детекции отставал на ~1 с) и пишет `/detected_dock_pose`. На роботе
-  мост — `dock_tag_pose` (#6597).
+- Поза станции из метки: `apriltag_ros` кладёт позу метки только в TF; узел робота `dock_tag_pose`
+  (`rob_box_perception`, #6597/#6610) читает `/tf` сам (буфер TF на Python не успевал, поиск на время детекции
+  отставал на ~1 с) и пишет `/detected_dock_pose`. В симе запускается тот же узел из исходников — сим проверяет код
+  станции, а не копию.
 - Стенд `rob_box_sim/dock_bench.py`: 5 стартов в комнате → `DockRobot` → промах по правде Gazebo → `UndockRobot`.
 
 Запуск (песочница, корень чекаута):

@@ -4,7 +4,8 @@
 #     docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile tags up -d --no-build
 # Серия стыковок (5 стартов, промах по правде Gazebo, CSV в SIM_RESULTS_DIR):
 #   docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile dockbench run --rm dock-bench
-# Модули моста и стенда монтируются файлами — пересобирать образ сима не нужно. Разбор: docs/research/2026-12-20-docking-sim.md.
+# Поза метки — узел робота dock_tag_pose (rob_box_perception, #6597/#6610) из исходников, стенд — файлом: пересобирать
+# образ сима не нужно. Разбор: docs/research/2026-12-20-docking-sim.md.
 
 x-dock-env: &dock_env
   ROBOT_ID: sim
@@ -43,16 +44,29 @@ services:
     depends_on:
       - nav2
 
-  # Мост метки станции → /detected_dock_pose (сим; на роботе — dock_tag_pose из rob_box_perception, #6597).
+  # Метка станции → /detected_dock_pose: тот же узел, что на роботе (dock_tag_pose из rob_box_perception, #6597/#6610),
+  # из исходников, как tagreloc в compose.loc.yaml. Метка станции — id 0 (rob_box_sim.apriltag_world.POLYGON_DOCK_TAG).
   dock-tag-pose:
     <<: *dock_service
     container_name: ${SIM_PREFIX:-rob-box-sim}-dock-tag-pose
-    environment: *dock_env
+    environment:
+      <<: *dock_env
+      PYTHONPATH: /perception_src
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
-      - ../../src/rob_box_sim/rob_box_sim/dock_pose_relay.py:/dock/dock_pose_relay.py:ro
-    command: [/ros_scripts/ros_with_namespace.sh, python3, -u, /dock/dock_pose_relay.py, "0"]
+      - ../../src/rob_box_perception:/perception_src:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -u
+      - -m
+      - rob_box_perception.dock_tag_pose_node
+      - --ros-args
+      - -p
+      - tag_id:=0
+      - -p
+      - use_sim_time:=true
     depends_on:
       - apriltag
 
