@@ -9,6 +9,11 @@
 # Переменные: STUDIO_REPO (корень репо), STUDIO_TIMEOUT (таймаут long-poll, с).
 set -euo pipefail
 
+# Системный Python хоста, а не интерпретатор крона Hermes (studio_env.sh): на нём работают studio-watch
+# и тесты, и только у него есть numpy (подложка карты в роликах прогонов).
+# shellcheck source=scripts/telegram/studio_env.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/studio_env.sh"
+
 STUDIO_REPO="${STUDIO_REPO:-/home/builder/hermes-share/rob_box_project}"
 SECRETS="$STUDIO_REPO/docker/studio/.env.secrets"
 # Long-poll на 50 с: при кроне раз в минуту бот слушает почти непрерывно,
@@ -44,5 +49,5 @@ if ! flock -n 9; then
     exit 0
 fi
 
-python3 scripts/telegram/channel_studio.py --state "$STUDIO_REPO/docker/studio/state.json" \
+"$STUDIO_PYTHON" scripts/telegram/channel_studio.py --state "$STUDIO_REPO/docker/studio/state.json" \
     poll --timeout "$TIMEOUT"
