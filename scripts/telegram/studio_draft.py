@@ -30,6 +30,8 @@ import studio_topic as topic  # noqa: E402
 # Порядок — по «плотности» события: влитый PR говорит читателю больше,
 # чем закрытый issue. Основной выбор делает studio_topic.rank — по интересности.
 KIND_PRIORITY = ("merged_pr", "media", "adr", "decisions", "run", "closed_issue")
+# Сюжеты движка, из которых дневник выбирает тему: второй по силе, затем третий; сильнейший — слоту сюжета.
+LEADS_ASKED = 3
 
 
 def pick_fact(facts: list) -> dict:
@@ -59,20 +61,22 @@ def pick_topic(facts: list, state: Optional[dict] = None, leads: Optional[list] 
     Разбор 20.12 (#6307): по одному факту следующей темой выходила правка производительности недельной давности
     («кадр камеры приходит в шлем размером под экран»), а в ленте были экскурсия и подъезд к людям — их видит
     редактор движка, который собирает сюжеты и дайджест. Берём ВТОРОЙ по силе непоказанный сюжет: сильнейший
-    в то же утро уйдёт слоту сюжета, и два черновика об одном не нужны. Сюжет один — берём его.
+    в то же утро уйдёт слоту сюжета, и два черновика об одном не нужны. Главное событие второго уже было — третий;
+    сильнейший — только когда заняты оба: черновик дневника даёт слоту лишь слабый штраф (множитель 0,895),
+    и сильнейшую тему слот взял бы всё равно. Сюжет один — берём его.
     Событие уже показано или отклонено, движка нет — выбор по фактам, как раньше.
     """
     if leads is None:
         import studio_feed_reel
 
-        leads = studio_feed_reel.story_leads()
+        leads = studio_feed_reel.story_leads(LEADS_ASKED)
     closed = set(studio_state.covered_keys(state or {}))
     for record in ((state or {}).get("posts") or {}).values():
         # одобренный пост ждёт слота, черновик ждёт решения: второй раз ту же тему не предлагаем
         if isinstance(record, dict) and record.get("status") in ("approved", "proposed"):
             closed.update(key for key in record.get("fact_keys") or [] if key)
     by_key = {fact.get("key"): fact for fact in facts or []}
-    for lead in list(leads[1:2]) + list(leads[:1]):
+    for lead in list(leads[1:]) + list(leads[:1]):
         key = str(lead.get("key") or "")
         if not key or key in closed:
             continue

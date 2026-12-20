@@ -137,8 +137,14 @@ def music_of(channel: dict) -> Optional[Path]:
 
 
 def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", title: str = "",
-          run: Runner = subprocess.run, out=print) -> Optional[dict]:
-    """Раскадровка, подпись и ролик выпуска в out_dir. None — материала нет (слот пропускается)."""
+          run: Runner = subprocess.run, out=print, copy: Optional[Path] = None, music_brief: Optional[dict] = None,
+          find_music=None) -> Optional[dict]:  # fmt: skip
+    """Раскадровка, подпись и ролик выпуска в out_dir. None — материала нет (слот пропускается).
+
+    ``copy`` — текст выпуска от редактора канала (``studio_channel_agent``): заголовок, подписи клипов, абзац
+    поста; движок проверяет его сам (``reel --copy``). Музыка: свои MP3 хозяев (``music/``), а если их нет —
+    студия подбирает трек сама (``studio_music_finder``; ``music_brief`` — настроение и слова поиска от редактора),
+    и в пост добавляется строка с автором — её требует лицензия CC BY."""
     media = channel["media"]
     folder = media / str(channel.get("folder") or "incoming")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -152,6 +158,8 @@ def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", tit
         args += ["--pick", pick]
     if title:
         args += ["--title", title]
+    if copy is not None:
+        args += ["--copy", str(copy)]
     made = engine(cfg, args, run=run)
     if made.returncode == NOTHING_TO_SHOW:
         out(f"[studio-issue] {channel['id']}: в {folder} нет материала для выпуска — слот без черновика")
@@ -161,16 +169,27 @@ def build(cfg: dict, channel: dict, out_dir: Path, key: str, pick: str = "", tit
     out((made.stdout or "").strip())
     args = ["render", str(board), str(video), "--brand", str(channel["brand"]), "--assets", str(folder),
             "--workers", str(int(cfg.get("workers") or 4))]  # fmt: skip
-    music = music_of(channel)
+    music, credit, source = music_of(channel), "", "own"
+    if music is None:
+        source = "none"
+        import studio_music_finder as finder
+
+        found = (find_music or finder.find)(channel, music_brief, out=out, call=finder.default_call())
+        if found:
+            (music, credit), source = found, "found"
     if music is not None:
         args += ["--music", str(music)]
     else:
-        out(f"[studio-issue] {channel['id']}: музыки в {media / 'music'} нет — ролик без звука")
+        out(f"[studio-issue] {channel['id']}: музыки в {media / 'music'} нет и подобрать не вышло — ролик без звука")
     rendered = engine(cfg, args, run=run)
     if rendered.returncode or not video.is_file():
         raise IssueError(f"движок не собрал ролик (код {rendered.returncode}): {(rendered.stderr or '').strip()[-300:]}")
     out((rendered.stdout or "").strip())
-    return {"board": board, "post": post, "video": video}
+    if credit:
+        # автор трека — последней строкой поста: в черновике и в канале одинаково
+        text = post.read_text(encoding="utf-8").rstrip()
+        post.write_text(text + "\n\n" + html.escape(credit, quote=False) + "\n", encoding="utf-8")
+    return {"board": board, "post": post, "video": video, "credit": credit, "music": source}
 
 
 def problems(caption: str, video: Path) -> list:
@@ -297,7 +316,8 @@ def share(bot, state_path: Path, channel: dict, chat_id: int, out=print) -> list
 def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry_run: bool = False, key: str = "",
               pick: str = "", title: str = "", now: Optional[datetime] = None, run: Runner = subprocess.run,
               out=print, replace: bool = False, via: str = "studio", editors: Optional[dict] = None,
-              legacy_chat: Optional[int] = None) -> Optional[str]:
+              legacy_chat: Optional[int] = None, copy: Optional[Path] = None,
+              music_brief: Optional[dict] = None) -> Optional[str]:
     """Собрать выпуск и прислать черновик. Возвращает имя выпуска; None — материала нет, неделя занята или сухой прогон.
 
     ``chat_id`` — чат или список чатов хозяев; ``via`` — чей бот шлёт («studio» — бот студии, «channel» — бот
@@ -306,11 +326,11 @@ def run_issue(bot, cfg: dict, channel: dict, state_path: Path, chat_id: int, dry
     chats = [chat_id] if isinstance(chat_id, int) else [int(item) for item in chat_id or []]
     with channel_lock(channel):
         return _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, now, run, out, replace, via,
-                          editors or {}, legacy_chat)  # fmt: skip
+                          editors or {}, legacy_chat, copy, music_brief)  # fmt: skip
 
 
 def _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, now, run, out, replace, via, editors,
-               legacy_chat) -> Optional[str]:  # fmt: skip
+               legacy_chat, copy=None, music_brief=None) -> Optional[str]:  # fmt: skip
     import studio_state as st
 
     moment = now or datetime.now(timezone.utc)
@@ -337,7 +357,8 @@ def _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, 
     issue_id = new_issue_id(channel["id"], key, taken | existing)
     # сухой прогон — в своей папке: файлы черновика, который ждёт кнопки, публикуются как есть и не должны меняться
     out_dir = drafts / "dry-run" / issue_id if dry_run else drafts / issue_id
-    files = build(cfg, channel, out_dir, key, pick=pick, title=title, run=run, out=out)
+    files = build(cfg, channel, out_dir, key, pick=pick, title=title, run=run, out=out, copy=copy,
+                  music_brief=music_brief)  # fmt: skip
     if files is None:
         return None
     post = files["post"].read_text(encoding="utf-8").strip()
@@ -368,7 +389,7 @@ def _run_issue(bot, cfg, channel, state_path, chats, dry_run, key, pick, title, 
         state.setdefault("issues", {})[issue_id] = {
             "channel": channel["id"], "key": key, "dir": str(out_dir), "status": "proposed",
             "message_id": message_id, "chat": int(first_chat), "messages": messages, "via": via, "file_id": file_id,
-            "at": st.now_iso(),
+            "at": st.now_iso(), "music": files.get("credit") or "", "music_source": files.get("music") or "none",
         }  # fmt: skip
     for old_id, old in replaced:
         # прежний черновик недели теряет кнопки: опубликовать неделю дважды нельзя

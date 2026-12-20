@@ -9,7 +9,9 @@
     «Не выпускать» под ним обрабатывает этот же бот, он же публикует в канал;
   * всё, что хозяин присылает боту канала, — материал этого канала: видео и фото — в ``incoming/``, музыка —
     в ``music/``; «Подпись: …» станет подписью клипа на экране, другие слова — заметкой к файлу;
-    текст без файла — просьба: записывается в ``requests.jsonl`` канала, бот честно говорит, что её разберёт Визуал;
+    текст без файла — просьба: записывается в ``requests.jsonl`` канала, разбирает её модель студии
+    (``studio_channel_agent``: ответ здесь и, если нужен ролик, черновик); агент выключен — бот честно говорит,
+    что просьбу разберёт Визуал;
   * незнакомому человеку бот вежливо отвечает, а хозяевам приходит вопрос с кнопками «Сделать хозяином» и «Нет»
     (о каждом человеке — не чаще раза в сутки). Новый хозяин сразу получает черновики, которые ждут решения.
     Бот не может написать первым тому, кто его не открывал: пока ни один хозяин не нажал «Старт» в боте канала,
@@ -106,7 +108,31 @@ def explicit_caption(text: str) -> str:
     return " ".join(match.group(1).split())[:320] if match else ""
 
 
+def _agent_on() -> bool:
+    import studio_channel_agent as agent
+
+    return agent.enabled()
+
+
+def _editors(bot) -> dict:
+    """Боты для правки заменённого черновика: свой и бот студии (до своего бота черновики канала слал он)."""
+    import channel_studio as cs
+    import studio_channel_issue as issue
+
+    editors = {"channel": bot}
+    studio = issue._studio_bot(cs)
+    if studio is not None:
+        editors["studio"] = studio
+    return editors
+
+
 def help_text(channel: dict) -> str:
+    wishes = (
+        "• Пожелания и вопросы пишите обычным сообщением — студия разберёт их сама: ответит здесь, а если нужен ролик — "
+        "соберёт новый черновик.\n\n"
+        if _agent_on()
+        else "• Пожелания пишите обычным сообщением — их разберёт Визуал и пришлёт новый вариант.\n\n"
+    )
     return (
         f"Это бот студии канала {channel['title']}.\n\n"
         "• Видео и фото для канала присылайте сюда — они лягут в медиатеку канала. Чтобы под клипом на ролике была "
@@ -114,8 +140,8 @@ def help_text(channel: dict) -> str:
         "• Музыку для роликов — тоже сюда.\n"
         "• Готовые черновики роликов приходят сюда с кнопками «Опубликовать» и «Не выпускать»; в канал ролик уходит "
         "только по кнопке.\n"
-        "• Пожелания пишите обычным сообщением — их разберёт Визуал и пришлёт новый вариант.\n\n"
-        f"Файлы больше {inbox.mb(inbox.BOT_FILE_LIMIT)} бот принять не может (ограничение Telegram для ботов) — "
+        + wishes
+        + f"Файлы больше {inbox.mb(inbox.BOT_FILE_LIMIT)} бот принять не может (ограничение Telegram для ботов) — "
         "пришлите покороче."
     )
 
@@ -314,7 +340,13 @@ def handle(bot, channel: dict, update: dict, studio_state: Path = STUDIO_STATE, 
         ask_pending(bot, channel, out, notify)  # хозяин открыл бота: вопросы, которые раньше до него не дошли
         return "help"
     if text:
-        channels.request_job(bot, chat_id, channel["id"], text, message.get("message_id"), out)
+        studio = _agent_on()
+        channels.request_job(bot, chat_id, channel["id"], text, message.get("message_id"), out, studio=studio)
+        if studio:
+            import studio_channel_agent as agent
+
+            agent.start(bot, channel, chat_id, text, message.get("message_id"), studio_state, out, editors=_editors(bot))
+            return "request-studio"
         return "request"
     what = inbox.unsupported_kind(message) or "такое сообщение"
     bot.send_message(chat_id, f"Получил {what}, но такое пока не принимаю. Присылайте видео, фото, музыку или текст.",

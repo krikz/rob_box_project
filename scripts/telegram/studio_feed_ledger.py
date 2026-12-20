@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import channel_lib as lib
@@ -70,8 +70,9 @@ def approved_entries(queue_dir: Path, channel: str, now: datetime, out=print) ->
     """Одобренные посты, которые ждут слота: тема и клипы уже заняты, хотя в канале их ещё нет.
 
     В снимок журнала (``snapshot``) они не входят: журнал движка считает показом только подтверждённую
-    публикацию. Этим списком пользуется выбор темы дневника — чтобы не предложить ту же тему, что уже ждёт
-    выхода. Время записи — чуть раньше «сейчас»: будущую дату выхода движок не учитывает.
+    публикацию. Этим списком пользуются выбор темы дневника (``story_leads``) и слот сюжета/дайджеста
+    (``main``) — чтобы не предложить ту же тему и тот же клип, что уже ждут выхода. Время записи — чуть
+    раньше «сейчас»: будущую дату выхода движок не учитывает.
     """
     entries = []
     for path in sorted(queue_dir.glob("[0-9]*-*.md")):
@@ -115,18 +116,25 @@ def snapshot(queue_dir: Path, state_path: Path, channel: str, out=print) -> list
     return entries + delivered_entries(state, channel)
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--queue", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     channel = json.loads(args.profile.read_text(encoding="utf-8"))["id"]
     entries = snapshot(args.queue, args.state, channel)
-    args.out.write_text(json.dumps({"entries": entries}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # Слот видит тот же журнал, что дневник: одобренный пост ждёт выхода — его тема и клип заняты. Иначе 22.12
+    # сюжет в 07:00Z мог повторить тему и клип поста, который выходит в 10:00Z, а дневник, взявший второй сюжет
+    # в расчёте, что первый уйдёт слоту, и слот считали бы по разным журналам.
+    waiting = approved_entries(args.queue, channel, datetime.now(timezone.utc))
+    args.out.write_text(json.dumps({"entries": entries + waiting}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     count = sum(entry["status"] == "published" for entry in entries)
-    print(f"[studio-ledger] {channel}: подтверждено в канале {count}, частных черновиков {len(entries) - count}")
+    print(
+        f"[studio-ledger] {channel}: подтверждено в канале {count}, ждут слота {len(waiting)}, "
+        f"частных черновиков {len(entries) - count}"
+    )
     return 0
 
 

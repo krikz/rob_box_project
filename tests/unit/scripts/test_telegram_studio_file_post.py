@@ -552,7 +552,7 @@ def test_the_replier_knows_about_the_file(monkeypatch, tmp_path):
     assert "Последний файл от Шифу: видео 341-file_15.mp4 — студия ждёт от Шифу слов, что на нём" in prompt
     assert "про этот файл, а не про треки студии" in prompt and "Музыку не предлагай" in prompt
     done = dict(intake, phase="done", post_id="p20261220-445")
-    assert "он стоит в черновике p20261220-445" in reply.build_prompt("?", {}, {"intake": done})
+    assert "он в черновике p20261220-445" in reply.build_prompt("?", {}, {"intake": done})
     old = dict(intake, at=time.time() - reply.FILE_FRESH - 5)
     assert "Последний файл от Шифу" not in reply.build_prompt("?", {}, {"intake": old})
     coming = dict(intake, name="", phase="download")

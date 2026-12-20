@@ -60,3 +60,38 @@ def test_long_headlines_are_cut_on_a_word():
     long = "<b>" + "очень длинный заголовок поста " * 6 + "</b>"
     assert reply._headline(long).endswith("…") and len(reply._headline(long)) <= 90
     assert reply._headline("без жирного заголовка") == "без жирного заголовка"
+
+
+def test_each_queued_post_says_what_it_comes_out_with(tmp_path, monkeypatch):
+    """20.12: про «Гипножабу» ответчик сказал «в ролике робот читает рэп» — это видео другого поста."""
+    monkeypatch.setenv("STUDIO_QUEUE_DIR", str(tmp_path))
+    tags = " #роббокс #дневник"
+    inbox = "/home/builder/run/media/inbox"
+    for name, day, media, title in (
+        ("903-post.md", "22", "/home/builder/run/media/video/p1-reel-b.mp4", "Робот показывает, кто перед ним"),
+        ("904-post.md", "24", f"{inbox}/341-file_15.mp4", "Гипножаба на лице робота"),
+        ("905-post.md", "26", f"{inbox}/351-file_16.mp4", "Робот читает рэп Химерой"),
+        ("906-post.md", "29", "/home/builder/run/media/p2-card.png", "Карточка"),
+    ):
+        post(tmp_path, name, "approved", f"2026-12-{day}T10:00:00Z", f"<b>{title}</b>" + tags)
+        path = tmp_path / name
+        path.write_text(path.read_text(encoding="utf-8").replace("media:\n", f"media: {media}\n"), encoding="utf-8")
+    lines = reply._queue_lines()
+    assert lines[1] == "— 22.12 в 11:00 по GMT+1: «Робот показывает, кто перед ним» — ролик студии"
+    assert lines[2] == "— 24.12 в 11:00 по GMT+1: «Гипножаба на лице робота» — видео от Шифу (341-file_15.mp4)"
+    assert lines[3] == "— 26.12 в 11:00 по GMT+1: «Робот читает рэп Химерой» — видео от Шифу (351-file_16.mp4)"
+    assert lines[4] == "— 29.12 в 11:00 по GMT+1: «Карточка» — картинка студии"
+
+
+def test_the_last_file_says_where_it_is_and_whether_it_was_looked_at():
+    import time
+
+    intake = {"name": "351-file_16.mp4", "kind": "video", "phase": "done", "post_id": "p2", "message_id": 351,
+              "at": time.time()}  # fmt: skip
+    state = {"intake": intake, "posts": {"p2": {"status": "approved"}}}
+    (line,) = reply._file_lines(state)
+    assert "он в посте p2: пост одобрен и стоит в очереди канала" in line
+    assert "Кадры и звук этого файла студия не разбирала — что на нём, известно только со слов Шифу" in line
+    looked = dict(intake, look={"seen": "Светодиодное лицо робота", "people": False})
+    (line,) = reply._file_lines({"intake": looked, "posts": {"p2": {"status": "proposed"}}})
+    assert "он в черновике p2" in line and "не разбирала" not in line and "Светодиодное лицо робота" in line
