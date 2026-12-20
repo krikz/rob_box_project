@@ -306,8 +306,12 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     name = f"{kind} {intake['name']}" if intake.get("name") else kind
     doing = FILE_STATES.get(str(intake.get("phase") or ""))
     if not doing:
-        doing = f"он стоит в черновике {intake['post_id']}" if intake.get("post_id") else "пост с ним не собирали"
+        doing = _file_post_words(state, str(intake.get("post_id") or ""))
     seen = intake.get("look") or {}
+    if not seen.get("seen") and not seen.get("speech") and intake.get("name"):
+        # 20.12 ответчик сказал «посмотреть содержимое не могу»: файл пришёл до разбора кадров, а модель решила,
+        # что студия не умеет вовсе. Говорим, как есть: этот файл не разбирали, новые разбираются.
+        doing += ". Кадры и звук этого файла студия не разбирала — что на нём, известно только со слов Шифу"
     if seen.get("seen"):
         people = {True: " В кадре, по её мнению, есть люди.", False: " Людей в кадре она не видит."}
         doing += f". Что видно на кадрах (описание модели студии): {seen['seen'][:300]}"
@@ -319,6 +323,29 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
         "трогай» — про этот файл, а не про треки студии: файл идёт в пост как есть, у видео звук родной. Музыку "
         "не предлагай, пока о ней не просили."
     ]
+
+
+def _file_post_words(state: dict, post_id: str) -> str:
+    """Где файл Шифу сейчас: в черновике на обсуждении или в одобренном посте очереди."""
+    if not post_id:
+        return "пост с ним не собирали"
+    record = ((state or {}).get("posts") or {}).get(post_id) or {}
+    if record.get("status") == "approved":
+        return f"он в посте {post_id}: пост одобрен и стоит в очереди канала"
+    return f"он в черновике {post_id}"
+
+
+def _media_words(media: str) -> str:
+    """Чем пост выйдет — словами: файл Шифу, ролик или картинка студии. Нет медиа — пусто."""
+    path = (media or "").replace("\\", "/")
+    name = path.rsplit("/", 1)[-1]
+    if not name:
+        return ""
+    if "/media/inbox/" in path:
+        return f"{'видео' if name.lower().endswith(('.mp4', '.mov')) else 'фото'} от Шифу ({name})"
+    if name.lower().endswith(".mp4"):
+        return "ролик студии"
+    return "анимация" if name.lower().endswith(".gif") else "картинка студии"
 
 
 def _track_lines() -> list:
@@ -358,7 +385,10 @@ def _queue_lines() -> list:
         return []
     approved = sorted((post for post in posts if post.status == "approved"), key=lambda post: post.not_before)
     lines = ["Очередь канала (по одному посту в слот, вт/чт/сб в 11:00 по GMT+1; файлы очереди Шифу не называй):"]
-    lines += [f"— {lib.slot_text(post.not_before)}: «{_headline(post.body)}»" for post in approved[:QUEUE_SHOWN]]
+    for post in approved[:QUEUE_SHOWN]:
+        # чем выйдет пост: без этого модель путала ролики двух постов («в Гипножабе робот читает рэп», 20.12)
+        media = _media_words(post.media)
+        lines.append(f"— {lib.slot_text(post.not_before)}: «{_headline(post.body)}»" + (f" — {media}" if media else ""))
     if not approved:
         lines.append("— одобренных постов в очереди нет: следующий выйдет, когда Шифу одобрит черновик")
     posted = [post for post in posts if post.status == "posted" and post.posted_at]
