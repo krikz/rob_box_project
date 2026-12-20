@@ -560,10 +560,16 @@ def test_source_hash_spec_keeps_group_order_for_multi_group_services():
     entry = gen_build_matrix.matrix_entry("quest", services, ctx)
     assert entry["source_hash_spec"].splitlines() == [
         "src/rob_box_quest/rob_box_quest\t*.py",
-        "src/rob_box_quest/webxr_client\t*.ts *.json *.html",
+        "src/rob_box_quest/webxr_client\t*.ts *.js *.mjs *.json *.jsonl *.html *.css *.svg *.glb *.hdr *.wasm",
         # ядра нет (#4932): в образе оно — пакет пина, не копия src/rob_box_core
         "src/rob_box_supervisor/rob_box_supervisor\t*.py",  # #5559: кодек /avatar/state
-        "src/rob_box_dialog_msgs\t*.msg *.srv CMakeLists.txt package.xml",  # ADR-0150 PR-2
+        # #6302: отпечаток входов образа площадки — всё, что Dockerfile копирует, сам Dockerfile, msgs и база
+        "src/rob_box_quest/package.xml src/rob_box_quest/setup.py src/rob_box_quest/setup.cfg "
+        "src/rob_box_quest/resource src/rob_box_supervisor/package.xml src/rob_box_supervisor/setup.py "
+        "src/rob_box_supervisor/setup.cfg src/rob_box_supervisor/resource docker/sound/quest/Dockerfile "
+        "docker/sound/quest/Caddyfile docker/sound/scripts/quest/start_quest.sh\t*",
+        "docker/msgs/Dockerfile src/rob_box_dialog_msgs src/rob_box_perception_msgs src/rob_box_supervisor_msgs\t*",
+        "docker/base/Dockerfile.ros2-zenoh docker/base/rmw_zenoh/default-configs.sha256\t*",
     ]
 
 

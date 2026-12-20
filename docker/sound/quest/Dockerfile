@@ -314,3 +314,15 @@ EXPOSE 8443
 # command работает напрямую: ros_with_namespace.sh → bash → start_quest.sh.
 # Raw-evidence: Vision Pi #32900725289+ logs показали только start_quest.sh
 # echo без единого "Robot ID:" от ros_with_namespace.sh.
+
+# Отпечаток входов образа (#6302). SOURCE_HASH считает scripts/build/build.py по группам source_hash записи quest в
+# docker/build-manifest.yaml: всё, что этот Dockerfile берёт из контекста, сам Dockerfile, образ сообщений и база
+# (полноту сверяет tests/unit/docker/test_quest_fingerprint.py). Шаг выкатки «консоль следует за чекаутом»
+# (scripts/deploy/site_console_follow.py) считает тот же отпечаток по чекауту и сравнивает с меткой работающей
+# консоли: равны — консоль та же по содержимому, образа под новый коммит не нужно. Нет метки или она пустая — образ
+# тем же не считается. Аргументы объявлены последними: смена отпечатка меняет только метки, слои выше берутся из кеша.
+ARG SOURCE_HASH=""
+ARG MSGS_IMAGE
+LABEL rob-box.source-hash="${SOURCE_HASH}" \
+      rob-box.ros-distro="${ROS_DISTRO}" \
+      rob-box.msgs-image="${MSGS_IMAGE}"

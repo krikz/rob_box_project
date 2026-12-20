@@ -19,7 +19,8 @@
    `ros2` (#6392). `--keep-base` оставляет базу из реестра — на случай, когда пересобрать её нечем (нет сети).
 3. Сверяет дайджесты тегов робота до и после сборки. Изменился хоть один — отказ: образы робота под linux/arm64
    и кеш их сборок этой сборке не принадлежат.
-4. Проверяет образ без запуска службы: архитектура, Caddy, импорт узла консоли и его зависимостей.
+4. Проверяет образ без запуска службы: архитектура, Caddy, импорт узла консоли и его зависимостей. И метку
+   отпечатка входов `rob-box.source-hash` (#6302): по ней шаг выкатки узнаёт, та же ли консоль по содержимому.
 
 Файлы `.image-versions.*` не меняет: тег площадки оператор ставит в `site.env` сам
 (docs/runbooks/quest-site-probe.md).
@@ -79,6 +80,12 @@ SMOKE_NODE_SNIPPET = (
     "rclpy.init(); node = QuestNode(); node.destroy_node(); rclpy.shutdown()"
 )
 SMOKE_NODE_TIMEOUT_S = 90
+# Метки отпечатка входов (#6302): ставят последние строки docker/sound/quest/Dockerfile, значение считает
+# scripts/build/build.py по группам source_hash записи quest в docker/build-manifest.yaml. По отпечатку шаг выкатки
+# «консоль следует за чекаутом» узнаёт, та же ли консоль по содержимому; образ без него шаг прежним не сочтёт.
+FINGERPRINT_LABEL = "rob-box.source-hash"
+DISTRO_LABEL = "rob-box.ros-distro"
+FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 SMOKE_SCRIPT = (
     r"""
 echo "arch $(uname -m)"
@@ -217,6 +224,23 @@ def smoke_failures(output: str, platform: str = PLATFORM) -> list[str]:
         failures.append(
             "узел QuestNode не создаётся" + (f": {reported[-1]}" if reported else "")
         )
+    return failures
+
+
+def fingerprint_failures(labels: dict[str, str] | None, ros_distro: str) -> list[str]:
+    """Что не так с метками отпечатка входов образа; пусто — в порядке."""
+    labels = labels or {}
+    failures = []
+    fingerprint = labels.get(FINGERPRINT_LABEL, "")
+    if not FINGERPRINT_PATTERN.match(fingerprint):
+        failures.append(
+            f"нет отпечатка входов в метке {FINGERPRINT_LABEL} (там {fingerprint!r}): образ собран из Dockerfile без "
+            "метки или сборка не передала SOURCE_HASH — шаг выкатки такую консоль прежней не сочтёт. "
+            "Образ из реестра старше метки — пересоберите: --rebuild"
+        )
+    distro = labels.get(DISTRO_LABEL, "")
+    if distro != ros_distro:
+        failures.append(f"метка {DISTRO_LABEL}: {distro!r}, а сборка под {ros_distro!r}")
     return failures
 
 
@@ -364,6 +388,12 @@ def build(
             )
 
 
+def image_labels(image: str) -> dict[str, str]:
+    """Метки образа (после smoke он уже скачан); нет меток — пустой словарь."""
+    output = run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image], capture=True)
+    return json.loads(output.strip() or "null") or {}
+
+
 def smoke(image: str) -> str:
     run(["docker", "pull", "--quiet", "--platform", PLATFORM, image])
     return run(
@@ -398,6 +428,7 @@ def summary_text(
     robot_count: int,
     base_line: str,
     rmw: str,
+    fingerprint: str = "",
 ) -> str:
     arch = arch_of(PLATFORM)
     return "\n".join(
@@ -415,6 +446,7 @@ def summary_text(
                 else "- rmw_zenoh образа: версия не определена — сверьте с платами робота вручную"
             ),
             f"- Теги робота до и после: {robot_count}, изменений нет",
+            f"- Отпечаток входов (`{FINGERPRINT_LABEL}`): `{fingerprint}`",
             "",
             "Для `site.env` площадки:",
             "",
@@ -496,9 +528,11 @@ def main(argv: list[str] | None = None) -> int:
                 "теги робота изменились за время сборки (не шла ли рядом сборка робота?):\n  "
                 + "\n  ".join(changed)
             )
-        output = smoke(f"{args.registry}/{REPOSITORY}:{name}")
+        image = f"{args.registry}/{REPOSITORY}:{name}"
+        output = smoke(image)
         print(output, flush=True)
-        failures = smoke_failures(output)
+        labels = image_labels(image)
+        failures = smoke_failures(output) + fingerprint_failures(labels, args.ros_distro)
         if failures:
             raise SiteImageError("образ не прошёл проверку: " + "; ".join(failures))
     except SiteImageError as error:
@@ -506,7 +540,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     text = summary_text(
-        tag, name, digest, built, commit, len(before), base_line, rmw_version(output)
+        tag,
+        name,
+        digest,
+        built,
+        commit,
+        len(before),
+        base_line,
+        rmw_version(output),
+        fingerprint=labels.get(FINGERPRINT_LABEL, ""),
     )
     print(text, flush=True)
     if args.summary:

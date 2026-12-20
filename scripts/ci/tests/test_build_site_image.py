@@ -41,6 +41,12 @@ GOOD_SMOKE = "\n".join(
         site.SMOKE_NODE_OK,
     ]
 )
+FINGERPRINT = "5b1f3c0d9a7e2b4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"
+GOOD_LABELS = {
+    "maintainer": "rob_box_project",
+    site.FINGERPRINT_LABEL: FINGERPRINT,
+    site.DISTRO_LABEL: "lyrical",
+}
 
 
 # ── чистые функции ────────────────────────────────────────────────────────────────────────────
@@ -171,6 +177,31 @@ def test_smoke_output_is_judged_line_by_line() -> None:
     )
     assert site.smoke_failures(broken) == ["не импортируется rob_box_quest.quest_node"]
     assert len(site.smoke_failures("")) == 3 + len(site.SMOKE_MODULES)
+
+
+def test_fingerprint_label_is_required_and_names_the_distribution() -> None:
+    """#6302: по метке шаг выкатки узнаёт консоль; без неё или с пустой меткой образ тем же не считается."""
+    assert site.fingerprint_failures(GOOD_LABELS, "lyrical") == []
+    broken_labels = (
+        {},
+        None,
+        {**GOOD_LABELS, site.FINGERPRINT_LABEL: ""},
+        {**GOOD_LABELS, site.FINGERPRINT_LABEL: "abc"},
+    )
+    for broken in broken_labels:
+        failures = site.fingerprint_failures(broken, "lyrical")
+        assert failures and site.FINGERPRINT_LABEL in failures[0] and "--rebuild" in failures[0], broken
+    assert site.fingerprint_failures({**GOOD_LABELS, site.DISTRO_LABEL: "humble"}, "lyrical") == [
+        f"метка {site.DISTRO_LABEL}: 'humble', а сборка под 'lyrical'"
+    ]
+
+
+def test_labels_are_the_ones_the_dockerfile_sets() -> None:
+    """Имена меток — те, что ставят последние строки Dockerfile консоли (полноту отпечатка сверяет
+    tests/unit/docker/test_quest_fingerprint.py)."""
+    dockerfile = (REPO_ROOT / "docker" / "sound" / "quest" / "Dockerfile").read_text(encoding="utf-8")
+    assert f'{site.FINGERPRINT_LABEL}="${{SOURCE_HASH}}"' in dockerfile
+    assert f'{site.DISTRO_LABEL}="${{ROS_DISTRO}}"' in dockerfile
 
 
 def test_image_whose_node_does_not_construct_is_named_with_the_reason() -> None:
@@ -463,13 +494,14 @@ def test_registry_that_does_not_answer_is_an_error_not_an_empty_list() -> None:
 @pytest.fixture()
 def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """main() на реестре-сервере. Сборка кладёт тег площадки в реестр; что ещё она делает, задаёт тест."""
-    calls: dict[str, list] = {"build": [], "smoke": []}
+    calls: dict[str, list] = {"build": [], "smoke": [], "labels": []}
     # base — дайджест базы после её сборки: тот же, что в реестре (сборка по кешу), пока тест не задал другой.
     behaviour = {
         "push": True,
         "also": lambda: None,
         "smoke": GOOD_SMOKE,
         "base": "sha256:site-base",
+        "labels": GOOD_LABELS,
     }
 
     def fake_build(repo_root, commit, tag, registry_address, ros_distro, build_base):
@@ -495,8 +527,13 @@ def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         calls["smoke"].append(image)
         return behaviour["smoke"]
 
+    def fake_labels(image):
+        calls["labels"].append(image)
+        return behaviour["labels"]
+
     monkeypatch.setattr(site, "build", fake_build)
     monkeypatch.setattr(site, "smoke", fake_smoke)
+    monkeypatch.setattr(site, "image_labels", fake_labels)
     # Коммит по тегу ищет настоящий git — это проверяют тесты ниже; здесь любой тег ведёт к COMMIT.
     monkeypatch.setattr(site, "resolve_commit", lambda _root, _short: COMMIT)
     summary = tmp_path / "summary.md"
@@ -537,6 +574,8 @@ def test_missing_site_tag_is_built_checked_and_reported(
     )
     assert "QUEST_TAG=dev-b8462e5-amd64\nQUEST_PLATFORM=linux/amd64" in text
     assert "Теги робота до и после: 4, изменений нет" in text
+    assert f"- Отпечаток входов (`rob-box.source-hash`): `{FINGERPRINT}`" in text
+    assert calls["labels"] == calls["smoke"]
     assert "::error::" not in capsys.readouterr().out
 
 
@@ -719,13 +758,26 @@ def test_image_that_fails_the_check_is_refused(flow, capsys) -> None:
     assert not summary.exists()
 
 
+def test_image_without_the_fingerprint_label_is_refused(flow, registry: Registry, capsys) -> None:
+    """#6302: образ из реестра старше метки (или Dockerfile её потерял) — отказ с подсказкой пересобрать."""
+    run, calls, behaviour, summary = flow
+    registry.tags[site.REPOSITORY][SITE_TAG] = "sha256:before-the-label"
+    behaviour["labels"] = {"maintainer": "rob_box_project"}
+    assert run("--tag", ROBOT_TAG) == 1
+    assert calls["build"] == []
+    out = capsys.readouterr().out
+    assert f"::error::образ не прошёл проверку: нет отпечатка входов в метке {site.FINGERPRINT_LABEL}" in out
+    assert "--rebuild" in out
+    assert not summary.exists()
+
+
 @pytest.mark.parametrize("tag", ["dev-b8462e5-amd64", "latest"])
 def test_wrong_tag_is_refused_before_the_registry_is_touched(
     flow, capsys, tag: str
 ) -> None:
     run, calls, _behaviour, _summary = flow
     assert run("--tag", tag) == 1
-    assert calls == {"build": [], "smoke": []}
+    assert calls == {"build": [], "smoke": [], "labels": []}
     assert "::error::тег" in capsys.readouterr().out
 
 
