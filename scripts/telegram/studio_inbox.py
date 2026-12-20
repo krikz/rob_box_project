@@ -160,6 +160,10 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
         )
         return _done(state_path, post_id, "file", progress, started, out, ok=True)
     record = (cs.st.load_state(state_path).get("posts") or {}).get(post_id) or {}
+    import studio_file_look as look
+
+    # Что на файле — студия смотрит сама (studio_file_look): Шифу видит итог, люди в кадре — предупреждение.
+    seen = look.watch(path, progress, jobs.run_dir() / "media" / "look")
     progress.step(f"Получил файл {path.name}, использую в черновике {post_id}", "upload_video")
     # media_ref — готовый файл из репозитория, публикатор берёт его раньше media_path: с прежним media_ref в канал
     # ушла бы старая картинка, а не файл Шифу, который стоит в черновике. shifu_file — чтобы «Медиа» к нему вернулась.
@@ -171,10 +175,12 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
         return _done(state_path, post_id, "file", progress, started, out)
     fields = dict(choice, message_kind="media")
     fields |= jobs.message_fields(updated)
-    jobs.save_fields(state_path, post_id, dict(fields, privacy_check=PRIVACY_NOTE))
+    if seen:
+        fields["file_look"] = look.kept(seen)
+    jobs.save_fields(state_path, post_id, dict(fields, privacy_check=look.privacy_note(seen) or PRIVACY_NOTE))
     progress.finish(
         f"Готово: файл {path.name} — медиа черновика {post_id}, черновик с ним — следующим сообщением. "
-        f"Отметил: людей на кадре проверить до публикации"
+        + look.people_line(seen, "Отметил: людей на кадре проверить до публикации")
     )
     return _done(state_path, post_id, "file", progress, started, out, ok=True)
 

@@ -271,6 +271,15 @@ def _action_lines(idea: dict) -> list:
     media = _media_line(idea)
     if media and idea.get("message_id"):
         lines.append(f"— сейчас в черновике: {media}")
+    seen = idea.get("file_look") or {}
+    if str(idea.get("media_choice") or "").startswith("inbox:") and (seen.get("seen") or seen.get("speech")):
+        # «Что там на видео?» — студия смотрела файл сама (studio_file_look); это описание модели, а не слова Шифу.
+        people = {True: " В кадре, по её мнению, есть люди.", False: " Людей в кадре она не видит."}
+        line = f"— что студия увидела в файле Шифу (описание модели): {seen.get('seen') or '—'}"
+        line += people.get(seen.get("people"), "")
+        if seen.get("speech"):
+            line += f" Речь (распознано автоматически, возможны ошибки): «{seen['speech'][:200]}»"
+        lines.append(line)
     return lines
 
 
