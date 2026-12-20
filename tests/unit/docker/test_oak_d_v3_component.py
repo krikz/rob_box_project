@@ -70,7 +70,8 @@ def test_driver_is_a_component_in_a_component_container():
     assert container["executable"] == "component_container"
     assert (container["namespace"], container["name"]) == ("camera", "camera_container")
 
-    drivers = [_keywords(call) for call in _calls(tree, "ComposableNode")]
+    nodes = [_keywords(call) for call in _calls(tree, "ComposableNode")]
+    drivers = [node for node in nodes if node.get("package") == "depthai_ros_driver"]
     assert len(drivers) == 1
     driver = drivers[0]
     assert driver["package"] == "depthai_ros_driver"
@@ -85,7 +86,46 @@ def test_driver_executable_is_not_started_directly():
     tree = ast.parse(LAUNCH.read_text(encoding="utf-8"))
     executables = [_keywords(call).get("executable") for call in _calls(tree, "Node")]
     assert "driver" not in executables, "исполняемый `driver`: pluginlib не находит pipeline_gen::RGBD"
-    assert executables == ["apriltag_node"]
+    assert executables == [], "отдельных процессов нет: драйвер и детектор меток — компоненты одного контейнера"
+
+
+def _module_constant(tree: ast.Module, name: str):
+    (value,) = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and any(getattr(target, "id", None) == name for target in node.targets)
+    ]
+    return ast.literal_eval(value)
+
+
+def test_apriltag_detector_is_a_component_next_to_the_driver_on_the_raw_frame():
+    """Метки — компонентом в контейнере драйвера, кадр внутри процесса без JPEG (оценка Lyrical 20.12.2026).
+
+    Отдельным процессом с ``image_transport: compressed`` детектор заставлял драйвер всё время кодировать JPEG
+    1280×720 5 Гц и искал углы меток по JPEG-артефактам.
+    """
+    tree = ast.parse(LAUNCH.read_text(encoding="utf-8"))
+    nodes = {kw["plugin"]: kw for kw in (_keywords(call) for call in _calls(tree, "ComposableNode"))}
+    assert set(nodes) == {"depthai_ros_driver::Driver", "AprilTagNode"}
+    tag = nodes["AprilTagNode"]
+    assert tag["package"] == "apriltag_ros"
+    # без namespace: компонент не наследует /camera контейнера, узел — /apriltag, ключ apriltag: в конфиге
+    assert tag["name"] == "apriltag" and "namespace" not in tag
+    assert tag["parameters"] == ["/config/apriltag/apriltag_config.yaml"]
+    assert dict(tag["remappings"]) == {
+        "image_rect": "/camera/camera/color/image_raw",
+        "camera_info": "/camera/camera/color/camera_info",
+        "detections": "/detections",
+    }
+    # кадр внутри процесса: у обоих узлов use_intra_process_comms
+    intra = _module_constant(tree, "INTRA_PROCESS")
+    assert intra == [{"use_intra_process_comms": True}]
+    for node in nodes.values():
+        assert getattr(node["extra_arguments"], "id", None) == "INTRA_PROCESS"
+    config = yaml.safe_load((VISION / "config" / "apriltag" / "apriltag_config.yaml").read_text(encoding="utf-8"))
+    params = config["apriltag"]["ros__parameters"]
+    assert params["image_transport"] == "raw"
+    assert params["family"] == "36h11" and params["size"] == 0.119
 
 
 def test_healthcheck_finds_the_component_container_but_not_itself():
