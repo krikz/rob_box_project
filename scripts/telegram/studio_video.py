@@ -571,7 +571,9 @@ def build_post_card(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
 
 def build_reel(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
     """Ролик движком feed-studio; не вышел — карточка самого поста, чтобы кнопка не осталась без результата."""
-    music = "" if plan.get("no_music") else feed_reel.music_source(ctx.work.parent / "inbox", str(plan.get("music") or ""))
+    # Трек назвали или просили другой — он (plan["track"]); иначе папка треков студии: движок чередует их сам.
+    chosen = str(plan.get("track") or "") or feed_reel.music_source(ctx.work.parent / "inbox", str(plan.get("music") or ""))
+    music = "" if plan.get("no_music") else chosen
     path, reason = feed_reel.build(ctx.record, ctx.facts, ctx.work, ctx.progress, music=music, run=ctx.run)
     if path is not None:
         return path, ""
@@ -769,6 +771,8 @@ def fingerprint(plan: dict, fmt: str, catalog: list) -> str:
             "material": [[run, kinds.get(run, "")] for run in runs],
             "music": str(plan.get("music") or ""),
             "copy": str(plan.get("copy") or ""),
+            "track": str(plan.get("track") or ""),
+            "no_music": bool(plan.get("no_music")),
         },
         ensure_ascii=False,
         sort_keys=True,

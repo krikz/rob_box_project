@@ -75,8 +75,8 @@ class Progress:
 class Engine:
     """Подставка feedstudio.cli: пишет те же файлы, что движок, и помнит команды."""
 
-    def __init__(self, story_code=0, render_code=0):
-        self.story_code, self.render_code = story_code, render_code
+    def __init__(self, story_code=0, render_code=0, render_out=""):
+        self.story_code, self.render_code, self.render_out = story_code, render_code, render_out
         self.calls, self.story_events = [], None
 
     def __call__(self, cmd, **kwargs):
@@ -86,7 +86,8 @@ class Engine:
         if args[0] == "render":
             if not self.render_code:
                 Path(args[2]).write_bytes(b"mp4")
-            return subprocess.CompletedProcess(cmd, self.render_code, "", "не собрались куски" if self.render_code else "")
+            failed = "не собрались куски" if self.render_code else ""
+            return subprocess.CompletedProcess(cmd, self.render_code, self.render_out, failed)
         events, board_path = Path(args[args.index("--events") + 1]), Path(args[args.index("--out") + 1])
         if not events.exists():  # первый вызов: движок сам собирает события окна и сохраняет их
             rows = [{"id": "gh:krikz/rob_box_project:pr:6166", "kind": "merged_pr", "title": "feat(quest): карточка"},
@@ -271,3 +272,79 @@ def test_the_animate_button_sends_the_draft_with_the_reel_and_remembers_what_was
     assert fields["media_path"] == reel and fields["message_id"] == 900 and fields["last_motion"]["template"] == "reel"
     assert fields["feed_studio"]["topics"] == ["bridge"] and fields["feed_studio"]["media"] == reel
     assert progress.finished.startswith("Готово: ролик") and "следующим сообщением" in progress.finished
+
+
+# --------------------------------------------------------------------------- звук ролика (20.12)
+
+TRACKS = ("181-We_are_driving.mp3", "268-Bondage_Fairies_-_1-0.mp3", "270-Cutsman_Horse_The_Band_Cover.mp3")
+ASKED = "Поменяй звуковой ряд там какая-то фигня на фоне играет"
+
+
+def _inbox(root: Path, names=TRACKS) -> Path:
+    inbox = root / "run" / "media" / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (inbox / name).write_bytes(b"mp3")
+    return inbox
+
+
+def test_words_about_sound_are_work_on_the_reel_not_small_talk():
+    """«Поменяй звуковой ряд» ушло в разговор, и бот ответил отпиской: слов про звук студия не знала."""
+    import studio_intent as intent
+
+    for phrase in (ASKED, "другой трек", "убери музыку", "смени мелодию", "без звука", "замени трек на bondage"):
+        assert intent.classify(phrase) == intent.ACTION_VIDEO, phrase
+    assert intent.classify("замени слово в заголовке") == intent.ACTION_EDIT
+    assert intent.classify("как дела у робота?") == ""
+
+
+def test_another_sound_is_the_next_track_and_a_text_edit_keeps_the_same(tmp_path):
+    inbox = _inbox(tmp_path)
+    assert feed_reel.pick_track(inbox, "", "") == ("", ""), "в первый раз трек выбирает движок"
+    kept, said = feed_reel.pick_track(inbox, TRACKS[2], "сделай покороче")
+    assert kept == str(inbox / TRACKS[2]) and said == f"Трек прежний: {TRACKS[2]}"
+    following, said = feed_reel.pick_track(inbox, TRACKS[2], ASKED)
+    assert following == str(inbox / TRACKS[0]) and said.startswith("Другой трек: 181-We_are_driving.mp3")
+    assert feed_reel.pick_track(inbox, TRACKS[0], "не та музыка, другую")[0] == str(inbox / TRACKS[1])
+    named, said = feed_reel.pick_track(inbox, TRACKS[0], "поставь трек cutsman")
+    assert named == str(inbox / TRACKS[2]) and said == f"Трек по названию: {TRACKS[2]}"
+    alone = _inbox(tmp_path / "one", names=TRACKS[:1])
+    only, said = feed_reel.pick_track(alone, TRACKS[0], "другой трек")
+    assert only == str(alone / TRACKS[0]) and "другого нет" in said
+    assert feed_reel.pick_track(tmp_path / "нет папки", "", "другой трек") == ("", "")
+
+
+def test_the_track_the_engine_played_is_remembered_next_to_the_reel(home):
+    engine = Engine(render_out="музыка: 268-Bondage_Fairies_-_1-0.mp3 с 56.0 с, склейки в долю: 2 из 2\nготово: x.mp4\n")
+    progress = Progress()
+    path, reason = feed_reel.build(POST, [], home / "work", progress, music="/треки", run=engine)
+    assert reason == "" and feed_reel.track_of(path) == "268-Bondage_Fairies_-_1-0.mp3"
+    assert "Трек: 268-Bondage_Fairies_-_1-0.mp3" in progress.lines
+    silent, _ = feed_reel.build(POST, [], home / "silent", Progress(), run=Engine())
+    assert feed_reel.track_of(silent) == "" and feed_reel.track_of(home / "нет.mp4") == ""
+
+
+def test_asking_for_another_sound_rebuilds_the_reel_with_the_next_track(home, monkeypatch):
+    inbox = _inbox(home)
+    engine = Engine(render_out=f"музыка: {TRACKS[0]} с 13.5 с\n")
+    context = video.Context
+    saved = {}
+    monkeypatch.setattr(motion.video, "Context", lambda *args, **kwargs: context(*args, run=engine, **kwargs))
+    monkeypatch.setattr(motion.video.render, "check_mp4", lambda path, run=None: ("проверил", ""))
+    monkeypatch.setattr(motion.material, "runs_catalog", lambda gate: ([], ""))
+    monkeypatch.setattr(motion.jobs, "run_dir", lambda: home / "run")
+    monkeypatch.setattr(motion.jobs, "save_fields", lambda state_path, post_id, fields: saved.update(fields=fields))
+    monkeypatch.setattr(motion.st, "load_state", lambda path: {})
+    record = dict(POST, last_motion={"track": TRACKS[2], "template": "reel"})
+    bot, progress = Bot(), Progress()
+    assert motion.refine_motion(bot, home / "state.json", record, [], "video", progress, 495039871, request=ASKED, gate=object())
+    render = [args for args, _ in engine.calls if args[0] == "render"][0]
+    assert render[render.index("--music") + 1] == str(inbox / TRACKS[0]), "после третьего трека — первый, по кругу"
+    assert saved["fields"]["last_motion"]["track"] == TRACKS[0]
+    assert any(line.startswith("Другой трек: ") for line in progress.lines)
+
+    quiet = Engine()
+    monkeypatch.setattr(motion.video, "Context", lambda *args, **kwargs: context(*args, run=quiet, **kwargs))
+    assert motion.refine_motion(Bot(), home / "state.json", record, [], "video", Progress(), 495039871, request="убери музыку", gate=object())
+    render = [args for args, _ in quiet.calls if args[0] == "render"][0]
+    assert "--music" not in render
