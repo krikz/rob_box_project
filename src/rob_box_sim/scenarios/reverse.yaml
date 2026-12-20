@@ -1,0 +1,35 @@
+# Сценарии хода назад стенда навигации (#6302, опыт Э3, 20.12.2026):
+#   python3 -m rob_box_sim.nav_bench --world <мир> --scenarios <этот файл>
+# (в образе сима — /ws/install/rob_box_sim/share/rob_box_sim/scenarios/reverse.yaml).
+#
+# Цель позади робота с тем же курсом: дерево разворота не делает («сдай назад»,
+# rob_box_teleop.turn_in_place.turn_before_follow) и отдаёт путь контроллеру FollowPathBackUp (#5444).
+# Что мерить: взята ли цель, боковой отступ корпуса от пути (поза Gazebo, <мир>_<цель>_truth.csv),
+# число восстановлений и смен знака w на метр.
+#
+# Замер 20.12.2026 (Nav2 1.5.4, по два прохода): с точкой выравнивания PathAlign впереди базы (+0.20)
+# dead_end — 2 ходки назад из 4, корпус уводило до 0.17 м; polygon — 0 из 4, срок 130 с. С точкой
+# позади базы (−0.20) — 4 из 4 и 4 из 4. Разбор — docs/research/2026-12-20-dwb-reverse-alignment-point.md.
+
+defaults:
+  timeout_base_s: 120
+  timeout_speed_mps: 0.1
+  stop_on_failure: true
+
+worlds:
+  # Прямой ход назад 2 м в закрытом коридоре 1.10 м в свету (от x = −3.94 до +0.56), две ходки.
+  dead_end:
+    stop_on_failure: false
+    goals:
+      - {name: back_2m_a, x: -2.0, y: 0.0, yaw: 0.0}
+      - {name: fwd_home, x: 0.0, y: 0.0, yaw: 0.0}
+      - {name: back_2m_b, x: -2.0, y: 0.0, yaw: 0.0}
+
+  # «Сдай назад и вбок» на открытом месте: комната у старта 3.45 × 5.9 м, до перегородки с проёмом 1.95 м.
+  polygon:
+    stop_on_failure: false
+    goals:
+      - {name: fwd_1m, x: 1.0, y: 0.0, yaw: 0.0}
+      - {name: back_left, x: 0.2, y: 0.8, yaw: 0.0}
+      - {name: fwd_again, x: 1.0, y: 0.8, yaw: 0.0}
+      - {name: back_right, x: 0.2, y: 0.0, yaw: 0.0}

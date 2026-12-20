@@ -1,0 +1,28 @@
+# Сценарий предповорота стенда навигации (#6302, опыт Э2б, 20.12.2026):
+#   python3 -m rob_box_sim.nav_bench --world polygon --scenarios <этот файл>
+# (в образе сима — /ws/install/rob_box_sim/share/rob_box_sim/scenarios/turn_around.yaml).
+#
+# Цели позади робота со встречным курсом: дерево перед FollowPath разворачивает корпус лицом к пути
+# (TurnThenFollow, угол считает rob_box_teleop.turn_in_place.turn_before_follow). В baseline.yaml таких
+# целей нет — там угол предповорота всегда 0.00. Что смотреть в журнале nav2: «Turning <угол> for spin
+# behavior» с ненулевым углом и «spin completed successfully»; восстановлений 0.
+#
+# Замер 20.12.2026 (Nav2 1.5.4, по два прохода на вариант): свой узел TurnSpin и штатный
+# Spin is_recovery="false" — одинаково: развороты ≈ ±π по 5.8 с, цели behind_* взяты за 9.6–10.4 с.
+# Цель side_left стоит на границе правила (курс цели ровно в 90° от курса робота): разворот там
+# случается или нет по знаку остатка курса после прошлой цели — это не отказ.
+
+defaults:
+  timeout_base_s: 120
+  timeout_speed_mps: 0.1
+  stop_on_failure: true
+
+worlds:
+  # Комната у старта 3.45 × 5.9 м, до перегородки с проёмом 0.9 м — 1.95 м.
+  polygon:
+    stop_on_failure: false
+    goals:
+      - {name: fwd_1m, x: 1.0, y: 0.0, yaw: 0.0}
+      - {name: behind_pi, x: -0.2, y: 0.0, yaw: 3.1416}
+      - {name: behind_back, x: 1.0, y: 0.0, yaw: 0.0}
+      - {name: side_left, x: 1.0, y: 1.5, yaw: 1.5708}
