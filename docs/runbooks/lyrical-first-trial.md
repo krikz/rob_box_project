@@ -95,7 +95,29 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 
 ### 4.3. Sound Pi
 
-#### Образы и службы — _заполняет Зуб_
+#### Образы и службы (Зуб)
+
+Всё на Sound Pi (`ros2@10.1.1.22`), только чтение журналов и `docker`. Опорные числа сняты на роботе на Humble
+20.12.2026 (выкатка №105) этими же командами. Под ARM64 образы Sound на Lyrical к моменту записи не собирались; на
+железе ReSpeaker, динамик, плата датчиков и Lyrical ещё не встречались — пункты 4, 5 и 8 как раз про это.
+
+| № | Проверка | Норма | Отказ → откат |
+|---|---|---|---|
+| 1 | `docker ps --format '{{.Names}} {{.Status}} {{.Image}}' \| sort` | 11 контейнеров; `(healthy)` у десяти не позже 3 мин (у `promtail-sound` проверки здоровья нет). Теги набора у пяти наших образов: `voice-assistant`, `supervisor` (два контейнера: `avatar-supervisor`, `avatar-arbiter`), `telegram-bot` (три: `telegram-bot`, `health-agent-sound`, `health-alert`), `supercollider`, `perception` (`sensor-bridge`) | `unhealthy` или `Restarting` через 3 мин; у любого из пяти остался образ `-humble-` |
+| 2 | `for c in $(docker ps --format '{{.Names}}' \| sort); do echo "$c $(docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}}' $c)"; done` — через 10 мин после старта | у всех `0 false` | счётчик перезапусков растёт или `true`. Следить за тесными пределами памяти: `sensor-bridge` на Humble занимает 94 из 128 МиБ, `health-alert` 15 из 64, `health-agent-sound` 10 из 64 — на Python 3.14 расход не мерил |
+| 3 | `for c in voice-assistant avatar-supervisor avatar-arbiter telegram-bot sensor-bridge; do echo "$c: $(docker exec $c bash -c 'echo $ROS_DISTRO $RMW_IMPLEMENTATION; python3 -V; dpkg-query -W -f="\${Version}" ros-$ROS_DISTRO-rmw-zenoh-cpp' \| tr '\n' ' ')"; done` | пять одинаковых строк: `lyrical rmw_zenoh_cpp Python 3.14.x 0.10.9-…` (на Humble сейчас: `humble rmw_zenoh_cpp Python 3.10.12 0.1.11-1jammy…`). Версия `rmw_zenoh` до хвоста сборки — та же, что на Main и Vision | версии расходятся между контейнерами или платами: на Lyrical такие узлы видят друг друга в графе и молча не обмениваются |
+| 4 | `docker logs voice-assistant 2>&1 \| grep -E 'ReSpeaker найден\|ReSpeaker LED подключен\|ReSpeaker USB подключен\|Используется аудио устройство\|Sound playback\|TTS playback'` и `… \| grep -c -E 'PortAudioError\|USBError\|NoBackendError'` | шесть строк: `✓ ReSpeaker найден`; `[led_node]: ✓ ReSpeaker LED подключен`; `[sound_node]: ✅ Sound playback: ALSA default device → dmix_respeaker`; `[audio_node]: ✓ ReSpeaker USB подключен для VAD/DoA`; `[audio_node]: ✓ Используется аудио устройство index=0`; `[tts_node]: ✅ TTS playback: … dmix_respeaker`. Счётчик ошибок — 0 | нет любой из шести через 2 мин или счётчик не 0. Это первая встреча PortAudio из исходников и pyusb под 3.14 с настоящей платой |
+| 5 | `docker logs supercollider 2>&1 \| grep -E 'JACK running\|sample rate\|SuperCollider 3 server ready\|Connected jack:out_'` | пять строк: `JACK running…`, `SC_AudioDriver: sample rate = 16000`, `SuperCollider 3 server ready.`, `Connected jack:out_1 -> system:playback_1`, `…out_2 -> system:playback_2` | JACK не поднялся, нет `server ready`, порты не соединены — музыка и звуки-ответы молчат |
+| 6 | `docker logs avatar-supervisor 2>&1 \| grep 'avatar_supervisor started'`; `docker logs avatar-arbiter 2>&1 \| grep 'avatar_arbiter started'`; у обоих `… \| grep -c 'Traceback (most recent call last)'` | `avatar_supervisor started: mode=active, …`; `avatar_arbiter started: mode=active, …, typed_services=True`; трасс 0 | нет строки старта через 1 мин или есть трасса: через арбитра идут команды движения от голоса и консоли |
+| 7 | `docker logs telegram-bot 2>&1 \| grep -E 'TelegramNode: thin ROS 2 bridge\|metrics server listening'`; затем сообщение владельца боту и `… \| grep 'tg-in' \| tail -1` | обе строки старта; `📨 [tg-in] chat_id=… text=…` не позже 5 с после сообщения | нет `[tg-in]`: робот не слышит чат, и агенты теряют связь с владельцем — их сообщения ходят через этот же контейнер |
+| 8 | `docker logs sensor-bridge 2>&1 \| grep -E 'perception_bridge up\|sensor hub: firmware\|sensor hub reports' \| tail -3` | `perception_bridge up (port=/dev/sensor_hub … stub=False …)`; `sensor hub: firmware 3.1.0, protocol 1, …`; `sensor hub reports real sensors` | `stub=True` или нет строки `firmware`: последовательный порт платы датчиков не открылся |
+| 9 | `docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list \| wc -l` и то же с `node list` | на Humble сейчас 233 темы и 62 узла со всех трёх плат. На Lyrical число будет другим (Nav2 1.5 именует иначе) — записать при первом запуске как новую опору | `ModuleNotFoundError: ros2cli` (ушло бы исправление #6420) или тем меньше сотни: Sound видит только себя |
+| 10 | `docker logs --tail 1 health-alert` | `container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0` (число контейнеров на наборе испытания может отличаться — записать) | `красных сейчас` не 0 или `узлов отвечает 2 из 3` дольше 2 мин |
+
+Не отказ (есть и на Humble): в `supercollider` — `FAILURE IN SERVER /n_free Node … not found`, `Zeroconf: failed to create client`, `Buffer UGen: no buffer data`; в `telegram-bot` — `Exception happened while polling for updates` с трассой `httpx` (обрыв долгого опроса, сегодня один раз за два часа), `audio_common_msgs недоступен — /radio выключен`; в `sensor-bridge` — `sensor hub errors: adc_reference` (перемычка на плате, не ПО); в `voice-assistant` — `HPFONOFF: write_parameter вернул False`.
+
+Для отката: на Sound Pi лежат образы `*-humble-dev-<коммит>` последней выкатки — до конца испытания их не убирать,
+откат Sound — это `compose up` на них без скачивания.
 
 #### Ход диалога (Баюн)
 
