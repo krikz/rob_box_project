@@ -193,6 +193,8 @@
           "robots/*/0/navigate_to_pose/_action/status/*/*",
           "robots/*/0/rtabmap/map/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/dock_robot/_action/**",
+          "robots/*/0/undock_robot/_action/**",
         ] },
       // Вызовы сервисов и действий с площадки. К темам запросов нет: добора пропущенного у площадки нет.
       { id: "site-calls", messages: ["query"],
@@ -202,6 +204,8 @@
           "robots/*/0/rtabmap/rtabmap/get_map/*/*",
           "robots/*/0/perception/people/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/dock_robot/_action/**",
+          "robots/*/0/undock_robot/_action/**",
         ] },
       // Ответы сервисов и действий; ответ с историей «защёлкнутой» темы несёт ключ самой темы.
       { id: "site-gets-replies", messages: ["reply"],
@@ -211,6 +215,8 @@
           "robots/*/0/rtabmap/rtabmap/get_map/*/*",
           "robots/*/0/perception/people/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/dock_robot/_action/**",
+          "robots/*/0/undock_robot/_action/**",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/llm_status/*/*",

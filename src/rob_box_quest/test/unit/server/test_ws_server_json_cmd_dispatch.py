@@ -52,6 +52,9 @@ EXPECTED_JSON_COMMANDS = {
     "face_list",
     "face_photo",
     "face_merge",
+    # #6302 — плитка «СТАНЦИЯ»: стыковка и съезд со станции, отмена.
+    "dock",
+    "dock_cancel",
 }
 
 

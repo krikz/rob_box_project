@@ -123,6 +123,10 @@ services:
 # Действия робота, которые вызывает площадка.
 actions:
   - /navigate_to_pose
+  # Плитка «СТАНЦИЯ» (#6302): стыковка opennav_docking (Nav2 1.5) — на станцию и со станции. Обратная связь —
+  # десятки байт на шаг управления, итог — одно сообщение.
+  - /dock_robot
+  - /undock_robot
 
 # Темы, чьи сообщения несут байтовый буфер — поле uint8[]: звук (AudioData) и сжатые кадры (CompressedImage).
 # На Lyrical rmw_zenoh шлёт такие сообщения не по ключу темы, а по ключу с участком буфера после хеша типа:
@@ -151,4 +155,6 @@ code_names:
   AVATAR_COMMAND_RESULT_TOPIC: /avatar/command_result
   battery_topic: /device/snapshot
   NAV2_ACTION_NAME: /navigate_to_pose
+  DOCK_ACTION_NAME: /dock_robot
+  UNDOCK_ACTION_NAME: /undock_robot
   VOICES_TOPIC: /voice/tts/voices
