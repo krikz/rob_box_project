@@ -228,6 +228,9 @@ class Threat:
 
 
 NO_THREAT = Threat()
+#: Угроза «вслепую» (#6456): скан или одометрия не приходят, а команда ведёт корпус вперёд или крутит.
+#: Запас до стопа ``-inf`` — зона «стоп»; расстояния нет (в журнале «до корпуса —»).
+BLIND_THREAT = Threat(slack=-math.inf)
 
 
 def _as_points(points) -> np.ndarray:
@@ -272,6 +275,23 @@ def nearest_threat(body: Body, points, vx: float, wz: float, th: Thresholds) -> 
         (float(p[i_tight, 0]), float(p[i_tight, 1])),
         float(gap[i_tight]),
     )
+
+
+def blind_threat(cmd: Optional[Tuple[float, float]], th: Thresholds) -> Threat:
+    """Угроза, когда сторож ослеп (#6456, вариант 2 владельца): данных о препятствиях нет.
+
+    Скан лидара или колёсная одометрия не приходили дольше ``STALE_S`` ноды. Раньше это была «угроза нет»: робот
+    продолжал ехать по команде вслепую. Теперь как у штатного ``nav2_collision_monitor`` (источник старше
+    ``source_timeout`` — STOP): команда в twist_mux ведёт корпус вперёд или крутит — стоп и держится, пока команда
+    толкает и данных нет. Команда «назад» стоп не держит, как у обычного стопа; ноль или нет свежей команды —
+    угрозы нет (стоящему роботу слепота не опасна, решение Шифу «только в движении»).
+    """
+    if cmd is None or not is_moving(cmd[0], cmd[1], th):
+        return NO_THREAT
+    v, w = cmd
+    if v < -th.moving_v and abs(w) <= th.moving_w:
+        return NO_THREAT
+    return BLIND_THREAT
 
 
 def assess(
@@ -527,6 +547,7 @@ __all__ = [
     "ALARM_LIGHTS",
     "Alarm",
     "AlarmScheduler",
+    "BLIND_THREAT",
     "Body",
     "CommandMux",
     "EFFECT_LIGHTS",
@@ -556,6 +577,7 @@ __all__ = [
     "ZONE_WARN",
     "ZoneTracker",
     "assess",
+    "blind_threat",
     "body_from_nav2_params",
     "classify",
     "closing_speed",

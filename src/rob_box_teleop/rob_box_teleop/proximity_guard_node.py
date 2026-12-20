@@ -54,7 +54,7 @@ from rob_box_teleop.ros_exit import shutdown_rclpy
 
 EMERGENCY_TOPIC = "cmd_vel_emergency"
 SOUND_TRIGGER_TOPIC = "/voice/sound/trigger"
-#: Скан или колёсная одометрия старше этого — данных нет (угрозы не видно, это пишется в журнал).
+#: Скан или колёсная одометрия старше этого — данных нет: сторож слеп, команда вперёд или разворот — стоп (#6456).
 STALE_S = 0.5
 
 _DEFAULTS = {
@@ -242,11 +242,12 @@ class ProximityGuardNode(Node):
         if blind != self._blind_logged:
             self._blind_logged = blind
             if blind:
-                self.get_logger().error(f"🛡️ нет свежих скана или одометрии (> {STALE_S} с) — зона НЕ контролируется")
+                self.get_logger().error(f"🛡️ нет свежих скана или одометрии (> {STALE_S} с) — зона НЕ контролируется: "
+                                        "команда вперёд или разворот — стоп, назад можно (#6456)")
             else:
                 self.get_logger().info("🛡️ скан и одометрия идут — зона под контролем")
         if blind:
-            return px.NO_THREAT
+            return px.blind_threat(self.mux.current(now), self.th)
         return px.assess(self.body, self._points, self._vel, self.mux.current(now), self.tracker.stopping, self.th)
 
     def _apply(self, effect: px.Effect) -> None:
