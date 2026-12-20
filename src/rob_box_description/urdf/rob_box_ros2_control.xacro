@@ -177,6 +177,13 @@
       <parameters>$(arg sim_drive_yaml)</parameters>
       <xacro:if value="${'$(arg sim_robot_param_node)' != ''}">
       <robot_param_node>$(arg sim_robot_param_node)</robot_param_node>
+      <!-- ros2_control Jazzy+ (Lyrical): менеджер контроллеров берёт URDF только из темы robot_description          -->
+      <!-- (ros2_control #1358, #1410), robot_param_node плагин gz_ros2_control 3.x не читает. В HIL на           -->
+      <!-- /robot_description лежит боевой URDF Main Pi с VescSystem, и Gazebo не поднимал контроллеры (испытание    -->
+      <!-- 20.12.2026, ступень 3). Менеджеру Gazebo — тема сим-RSP (rob_box_sim.hil.SIM_ROBOT_DESCRIPTION_TOPIC).   -->
+      <ros>
+        <remapping>/robot_description:=/sim/robot_description</remapping>
+      </ros>
       </xacro:if>
     </plugin>
   </gazebo>
