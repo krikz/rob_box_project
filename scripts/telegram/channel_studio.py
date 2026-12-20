@@ -314,6 +314,10 @@ class StudioBot:
             part.unlink(missing_ok=True)
         return ""
 
+    def delete_message(self, chat_id: int, message_id: int) -> dict:
+        """Убрать своё сообщение. Telegram отдаёт ошибку, если оно старше 48 ч, — решает вызывающий."""
+        return self._post("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     def edit_message_caption(
         self, chat_id: int, message_id: int, caption: str, keyboard: Optional[dict] = None
     ) -> dict:
@@ -362,8 +366,9 @@ def post_keyboard(post_id: str) -> dict:
     """Кнопки черновика: итерация текста, медиа и решение.
 
     Решение Шифу (06.11): на обсуждение приходит готовый пост, дальше
-    он крутится кнопками — «короче», «проще», «подача», «медиа» — и
-    правится на месте, без новых сообщений.
+    он крутится кнопками — «короче», «проще», «подача», «медиа». Черновик в чате
+    один, но с 20.12 новая версия приходит заново последним сообщением, а прежняя
+    убирается: правку на месте не было видно (studio_jobs.update_draft).
     """
     return keyboard(
         [
@@ -1324,8 +1329,8 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
     if not result.get("ok"):
         out(f"черновик не отправлен: {result.get('description')}")
         return 0
-    # message_id нужен для правки на месте: по кнопке «короче» текст меняется
-    # в том же сообщении, а не приходит новым.
+    # message_id — адрес черновика в чате: по нему кнопка находит запись, а новая
+    # версия убирает прежнее сообщение (studio_jobs.update_draft).
     message_id = (result.get("result") or {}).get("message_id")
     if message_id:
         post["message_id"] = message_id

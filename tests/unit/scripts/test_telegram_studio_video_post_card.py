@@ -72,6 +72,17 @@ def test_a_post_not_about_runs_gets_its_own_card_not_a_warehouse_run(request_tex
     assert plan["template"] == "post_card" and plan["runs"] == []
 
 
+def test_the_card_goes_before_a_timeline_of_the_same_area():
+    """20.12: «Анимация» к посту о карточке «кто перед роботом» собрала таймлайн пяти правок мостика."""
+    sibling = dict(FACTS[0], key="pr:4790", claim="PR #4790 влит в develop: feat(face): лицо щурится на ярком свете",
+                   source="PR #4790 (u)", merged_at="2026-11-15T10:00:00Z")  # fmt: skip
+    facts = FACTS + [sibling]
+    options = video.feasible(POST, facts, CATALOG)
+    assert "timeline" in options and "post_card" in options, "таймлайн той же области собрать можно"
+    plan = video.plan_by_code(POST, "анимацию", CATALOG, options, facts)
+    assert plan["template"] == "post_card"
+
+
 @pytest.mark.parametrize("request_text", ["покажи прогон сверху", "видео до и после", "самый длинный заезд по складу"])
 def test_asking_for_a_run_still_gets_the_run(request_text):
     options = video.feasible(POST, FACTS, CATALOG)
