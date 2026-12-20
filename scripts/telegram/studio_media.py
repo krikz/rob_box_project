@@ -151,9 +151,27 @@ INFOGRAPHIC_LABELS = {
 }
 
 
+# Ролик движка feed-studio, уже собранный для этого черновика: у сюжета и дайджеста — сам пост, у дневника —
+# ролик по кнопке «Анимация». Кнопка «Медиа» ходит по кругу и возвращается к нему: без этого после первого
+# нажатия ролик сюжета заменялся карточкой насовсем.
+OWN_REEL = "reel:own"
+
+
 def variant_label(choice: str) -> str:
     """Человеческое название варианта медиа — для строки прогресса."""
+    if choice == OWN_REEL:
+        return "ролик движка"
     return INFOGRAPHIC_LABELS.get(choice, "инфографика")
+
+
+def own_reel(post: dict) -> str:
+    """Путь к ролику движка этого черновика, если файл на месте; иначе пустая строка."""
+    motion = post.get("last_motion") or {}
+    candidates = [(post.get("feed_studio") or {}).get("media"), motion.get("path") if motion.get("template") == "reel" else ""]
+    for candidate in candidates:
+        if candidate and Path(str(candidate)).is_file() and kind_of(Path(str(candidate))):
+            return str(candidate)
+    return ""
 
 
 def is_public(text: str) -> bool:
@@ -558,7 +576,7 @@ def own_media(post: dict, facts: list) -> list:
 
 
 def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
-    """Варианты медиа по порядку: своё медиа поста, карточка цифр темы, карточка поста, таймлайн — последним.
+    """Варианты медиа по порядку: ролик движка, своё медиа поста, карточка цифр темы, карточка поста, таймлайн.
 
     Медиа из фактов — только своё (``own_media``): чужая картинка к посту не подходит.
     ``media_ref`` поста, который указывает на медиа-факт ДРУГОГО PR, — след старого выбора
@@ -571,7 +589,7 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
     own = [f["source"] for f in own_media(post, facts)]
     foreign = {f.get("source") for f in facts if f.get("kind") == "media"} - set(own)
     ref = post.get("media_ref") or ""
-    found = []
+    found = [OWN_REEL] if own_reel(post) else []
     for ref in ([ref] if ref not in foreign else []) + own:
         if ref and ref not in found and resolve(ref, repo_root) is not None and kind_of(Path(ref)):
             found.append(ref)
@@ -588,6 +606,8 @@ def next_option(post: dict, facts: list, repo_root: Path = REPO) -> Optional[str
     """Следующий вариант после текущего (по кругу). None — вариантов, кроме текущего, нет."""
     variants = options(post, facts, repo_root)
     current = post.get("media_choice") or post.get("media_ref") or ""
+    if OWN_REEL in variants and str(post.get("media_path") or "") == own_reel(post):
+        current = OWN_REEL  # сюжет приходит без media_choice, ролик по кнопке — с именем шаблона: это он и есть
     others = [v for v in variants if v != current]
     if not others:
         return None
@@ -605,6 +625,9 @@ def materialize(choice: str, post: dict, facts: list, out_dir: Path, repo_root: 
         return render_numbers(post, facts, out_dir)
     if choice == "infographic:card":
         return render_card(post, facts, out_dir)
+    if choice == OWN_REEL:
+        reel = own_reel(post)
+        return (Path(reel), "") if reel else (None, "ролика движка уже нет на диске")
     path = resolve(choice, repo_root)
     if path is None:
         return None, f"файла {choice} нет ни в клоне, ни в worktree develop"

@@ -225,7 +225,7 @@ def test_the_inbox_goes_before_the_last_track_and_no_music_is_respected(home, mo
     assert feed_reel.music_source(home / "none", str(home / "gone.mp3")) == ""
     seen = []
 
-    def fake_build(record, facts, work, progress, music="", run=None):
+    def fake_build(record, facts, work, progress, music="", run=None, theme=""):
         seen.append(music)
         return work / "x.mp4", ""
 
@@ -348,3 +348,111 @@ def test_asking_for_another_sound_rebuilds_the_reel_with_the_next_track(home, mo
     assert motion.refine_motion(Bot(), home / "state.json", record, [], "video", Progress(), 495039871, request="убери музыку", gate=object())
     render = [args for args, _ in quiet.calls if args[0] == "render"][0]
     assert "--music" not in render
+
+
+# --------------------------------------------------------------------------- ролик движка не теряется (20.12)
+
+STORY = {
+    "id": "s20261222",
+    "status": "proposed",
+    "title": "Робот учится поворачиваться к гостям на остановках",
+    "tags": ["#роббокс", "#дневник"],
+    "message_id": 400,
+    "message_kind": "media",
+    "body_html": "<b>Робот учится поворачиваться к гостям на остановках</b>\n\nЛидар подсказывает, где стоят люди.\n\n#роббокс #дневник",
+}
+
+
+def _story_draft(root: Path) -> dict:
+    """Черновик сюжета, как его присылает слот: ролик и раскадровка движка лежат в каталоге прогона."""
+    import studio_feed_ledger as feed_ledger
+
+    run = root / "run" / "media" / "story" / "2026-12-22" / "run-abc"
+    run.mkdir(parents=True)
+    board = {"id": "robbox-story-2026-12-22", "kind": "story", "channel": "robbox", "theme": "blueprint", "topics": ["dialog"],
+             "clips": ["bridge-guest"], "scenes": [{"type": "clip", "title": "Робот учится", "points": []}]}  # fmt: skip
+    (run / "board.json").write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+    (run / "story.mp4").write_bytes(b"mp4")
+    return dict(STORY, media_path=str(run / "story.mp4"), feed_studio=feed_ledger.from_board(board, str(run / "story.mp4")))
+
+
+def test_the_media_button_walks_past_the_reel_and_comes_back_to_it(home):
+    """Сюжет приходит с роликом; первое же «Медиа» заменяло его карточкой насовсем — в круге вариантов ролика не было."""
+    import studio_media as smedia
+
+    record = _story_draft(home)
+    reel = record["media_path"]
+    assert smedia.own_reel(record) == reel
+    assert smedia.options(record, []) == [smedia.OWN_REEL, "infographic:card"]
+    assert smedia.next_option(record, []) == "infographic:card", "у сюжета нет media_choice — текущий вариант и есть ролик"
+    on_card = dict(record, media_path=str(home / "card.png"), media_choice="infographic:card")
+    assert smedia.next_option(on_card, []) == smedia.OWN_REEL
+    assert smedia.materialize(smedia.OWN_REEL, on_card, [], home) == (Path(reel), "")
+    assert smedia.variant_label(smedia.OWN_REEL) == "ролик движка"
+    Path(reel).unlink()
+    assert smedia.own_reel(record) == "" and smedia.OWN_REEL not in smedia.options(record, [])
+    assert smedia.materialize(smedia.OWN_REEL, on_card, [], home)[0] is None
+
+
+def test_coming_back_to_the_reel_sends_it_and_does_not_leave_a_stale_media_ref(home, monkeypatch):
+    import studio_jobs as jobs
+    import studio_state as st
+
+    record = _story_draft(home)
+    on_card = dict(record, media_path=str(home / "card.png"), media_choice="infographic:card", media_ref="docs/old.png")
+    state_path = home / "state.json"
+    st.save_state(state_path, {"posts": {"s20261222": on_card}})
+    monkeypatch.setattr(jobs, "run_dir", lambda: home / "run")
+    bot, progress = Bot(), Progress()
+    assert jobs._refine_media(bot, state_path, on_card, [], progress, 495039871)
+    assert [call[:2] for call in bot.calls] == [("sendMedia", record["media_path"]), ("deleteMessage", 400)]
+    saved = st.load_state(state_path)["posts"]["s20261222"]
+    assert saved["media_choice"] == "reel:own" and saved["media_path"] == record["media_path"]
+    assert saved["media_ref"] == "", "иначе публикатор взял бы прежний файл вместо ролика"
+    assert "ролик движка" in progress.finished
+
+
+def test_animate_on_a_story_draft_gives_the_same_reel_in_the_next_look(home):
+    """У сюжета нет фактов студии: «Анимация» раньше меняла его ролик на карточку. Теперь — тот же ролик, другое оформление."""
+    record = _story_draft(home)
+    options = video.feasible(record, [], [])
+    assert "reel" in options and feed_reel.restyle_possible(record) and not feed_reel.possible(record, [])
+    plan = video.plan_by_code(record, "", [], options, [])
+    assert plan["template"] == "reel" and plan["restyle"] == "led", "после blueprint — led"
+    engine = Engine(render_out="музыка: track.mp3 с 3.0 с\n")
+    work = home / "run" / "media" / "video"
+    ctx = video.Context(gate=None, work=work, facts=[], record=record, progress=Progress(), run=engine)
+    path, reason = video.build_reel(plan, "mp4", ctx, [])
+    assert reason == "" and path == work / "s20261222-reel-led.mp4"
+    (render,) = [args for args, _ in engine.calls]
+    assert render[0] == "render" and render[render.index("--theme") + 1] == "led", "события заново не собираем"
+    board = json.loads((work / "s20261222-reel-led.board.json").read_text(encoding="utf-8"))
+    assert board["theme"] == "led" and board["scenes"][0]["title"] == "Робот учится", "текст сцен — как в раскадровке"
+    assert feed_reel.manifest(path)["topics"] == ["dialog"] and feed_reel.track_of(path) == "track.mp3"
+
+    spoken = video.plan_by_code(record, "другой трек", [], options, [])
+    assert "restyle" not in spoken, "просили звук — оформление не трогаем"
+    again = Engine()
+    ctx = video.Context(gate=None, work=work, facts=[], record=record, progress=Progress(), run=again)
+    path, reason = video.build_reel(dict(spoken, track="/треки/b.mp3"), "mp4", ctx, [])
+    assert path == work / "s20261222-reel-blueprint.mp4"
+    render = again.calls[0][0]
+    assert render[render.index("--theme") + 1] == "blueprint" and render[render.index("--music") + 1] == "/треки/b.mp3"
+
+
+def test_a_second_press_on_a_diary_reel_rebuilds_it_in_the_next_look(home):
+    work = home / "run" / "media" / "video"
+    first, _ = feed_reel.build(POST, [], work, Progress(), run=Engine())
+    record = dict(POST, media_path=str(first), last_motion={"template": "reel", "path": str(first)})
+    options = video.feasible(record, [], [])
+    plan = video.plan_by_code(record, "", [], options, [])
+    assert plan["restyle"] == "paper", "движок собрал в led — следующее paper"
+    assert video.fingerprint(plan, "mp4", []) != video.fingerprint({k: v for k, v in plan.items() if k != "restyle"}, "mp4", [])
+    engine = Engine()
+    ctx = video.Context(gate=None, work=work, facts=[], record=record, progress=Progress(), run=engine)
+    path, reason = video.build_reel(plan, "mp4", ctx, [])
+    assert reason == "" and path == first, "у дневника ролик собирается заново по тексту поста — на то же место"
+    render = [args for args, _ in engine.calls if args[0] == "render"][0]
+    assert render[render.index("--theme") + 1] == "paper"
+    assert json.loads((work / "p20261220-246-reel.board.json").read_text(encoding="utf-8"))["theme"] == "paper"
+    assert "restyle" not in video.plan_by_code(dict(record, media_path=str(home / "card.png")), "", [], options, [])

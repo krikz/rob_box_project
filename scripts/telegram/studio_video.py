@@ -103,7 +103,7 @@ def feasible(record: dict, facts: list, catalog: list) -> list:
         out.append("timeline")
     if smedia.card_spec(record, facts) is not None:
         out.append("post_card")
-    if feed_reel.possible(record, facts):
+    if feed_reel.possible(record, facts) or feed_reel.restyle_possible(record):
         out.append("reel")
     return out
 
@@ -204,6 +204,11 @@ def plan_by_code(record: dict, request: str, catalog: list, options: list, facts
         plan = {"template": runless[0], "runs": [], "title": _title(record)}
         if plan["template"] == "reel":
             plan["copy"] = feed_reel.copy_mark(record, facts or [])  # поправили текст — ролик собирается заново
+            shown = smedia.own_reel(record)
+            if shown and str(record.get("media_path") or "") == shown and not (request or "").strip():
+                # Ролик уже в черновике, а кнопку нажали снова без слов: тот же ролик в следующем оформлении.
+                # Со словами («другой трек») оформление не трогаем — меняем только то, о чём просили.
+                plan["restyle"] = feed_reel.next_theme(record)
         return plan
     if "compare" in options and (wants_compare or stacked or portrait):
         pair = material.pair_for(topic, catalog) if topic else []
@@ -574,7 +579,12 @@ def build_reel(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
     # Трек назвали или просили другой — он (plan["track"]); иначе папка треков студии: движок чередует их сам.
     chosen = str(plan.get("track") or "") or feed_reel.music_source(ctx.work.parent / "inbox", str(plan.get("music") or ""))
     music = "" if plan.get("no_music") else chosen
-    path, reason = feed_reel.build(ctx.record, ctx.facts, ctx.work, ctx.progress, music=music, run=ctx.run)
+    theme = str(plan.get("restyle") or "")
+    if feed_reel.pr_fact(ctx.record, ctx.facts):
+        path, reason = feed_reel.build(ctx.record, ctx.facts, ctx.work, ctx.progress, music=music, run=ctx.run, theme=theme)
+    else:
+        # сюжет и дайджест: событий поста у студии нет — тот же ролик из его раскадровки
+        path, reason = feed_reel.restyle(ctx.record, ctx.work, ctx.progress, music=music, theme=theme, run=ctx.run)
     if path is not None:
         return path, ""
     ctx.progress.note(f"Ролик движком feed-studio не вышел: {reason}. Собираю карточку поста")
@@ -773,6 +783,7 @@ def fingerprint(plan: dict, fmt: str, catalog: list) -> str:
             "copy": str(plan.get("copy") or ""),
             "track": str(plan.get("track") or ""),
             "no_music": bool(plan.get("no_music")),
+            "restyle": str(plan.get("restyle") or ""),
         },
         ensure_ascii=False,
         sort_keys=True,
