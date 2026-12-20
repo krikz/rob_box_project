@@ -122,11 +122,11 @@ def test_changed_tags_names_a_moved_and_a_vanished_tag() -> None:
     assert site.changed_tags(before, dict(before, extra="sha256:5")) == []
 
 
-def test_base_report_tells_unchanged_inputs_from_a_rebuild() -> None:
+def test_base_report_tells_a_cache_hit_from_a_rebuild() -> None:
     image = "`krikz/rob_box_base:ros2-zenoh-lyrical-amd64`"
     name = site.base_tag("lyrical")
     assert site.base_report(name, "sha256:1", "sha256:1", True) == (
-        f"База {image}: не изменилась (входы те же), `sha256:1`"
+        f"База {image}: не изменилась (сборка по кешу), `sha256:1`"
     )
     assert site.base_report(name, "sha256:1", "sha256:2", True) == (
         f"База {image}: пересобрана — было `sha256:1`, стало `sha256:2`"
@@ -495,7 +495,7 @@ def test_registry_that_does_not_answer_is_an_error_not_an_empty_list() -> None:
 def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """main() на реестре-сервере. Сборка кладёт тег площадки в реестр; что ещё она делает, задаёт тест."""
     calls: dict[str, list] = {"build": [], "smoke": [], "labels": []}
-    # base — дайджест базы после её сборки: тот же, что в реестре (входы те же), пока тест не задал другой.
+    # base — дайджест базы после её сборки: тот же, что в реестре (сборка по кешу), пока тест не задал другой.
     behaviour = {
         "push": True,
         "also": lambda: None,
@@ -565,7 +565,7 @@ def test_missing_site_tag_is_built_checked_and_reported(
     assert "`sha256:site-quest`" in text
     assert "Собран этим запуском" in text
     assert (
-        "- База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не изменилась (входы те же), `sha256:site-base`"
+        "- База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не изменилась (сборка по кешу), `sha256:site-base`"
         in text
     )
     assert (
