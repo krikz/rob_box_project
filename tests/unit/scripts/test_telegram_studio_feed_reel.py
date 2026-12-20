@@ -235,6 +235,7 @@ def test_the_engine_is_put_on_the_pinned_version_before_the_call(home):
 ENGINE_WITH_BUTTON_FLAGS = {
     "435c5c011675e4ea18458df3ff46591f964883d5": "feed-studio#19",
     "3e86fe5483c064d3d25599aa60593ae6ab1bdc06": "feed-studio#20 поверх #19: повтор при сбое GitHub",
+    "1d9425bc8be2d892625e0b20d8fcc6d2c7e13331": "feed-studio#21 поверх #20: сюжеты РОББОКСа — только PR в develop",
 }
 
 
