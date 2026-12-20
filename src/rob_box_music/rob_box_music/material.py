@@ -77,6 +77,16 @@ class MaterialStats:
 
 
 @dataclass(frozen=True)
+class PartVoice:
+    """Голос партии (#3526): skyline одной партии партитуры. Тема бывает внутри фактуры — в средней партии или в
+    верхнем голосе левой руки (Брамс, «Венгерский танец»; Григ, «В пещере горного короля» в начале), где общий skyline
+    и бас её не видят. ``name`` — «part:<номер партии>», ноты монофонны и идут по возрастанию ``beat``."""
+
+    name: str
+    events: Tuple[PitchEvent, ...]
+
+
+@dataclass(frozen=True)
 class ScoreMaterial:
     material_id: str  # "pdmx:<id>" | "local:<sha8 файла>"
     title: str
@@ -92,6 +102,7 @@ class ScoreMaterial:
     phrases: Tuple[Phrase, ...] = ()
     sections: Tuple[ScoreSection, ...] = ()
     stats: MaterialStats = field(default_factory=MaterialStats)
+    voices: Tuple[PartVoice, ...] = ()  # голоса партий, где может быть тема (#3526); пусто — только skyline и бас
 
 
 def license_usable(license: object) -> bool:
@@ -235,6 +246,23 @@ def _check_structure(m: ScoreMaterial) -> None:
                  f"bar={s.bar!r}, bars={s.bars!r}: нужны bar ≥ 0, bars > 0")
 
 
+#: Имена голосов, которые у материала уже есть: голос партии их не повторяет (``arrange.hook.voices``).
+_RESERVED_VOICES = ("melody", "bass")
+
+
+def _check_voices(m: ScoreMaterial) -> None:
+    seen = set()
+    for i, v in enumerate(m.voices):
+        at = f"voices[{i}]"
+        _require(isinstance(v, PartVoice), at, f"ожидается PartVoice, пришло {type(v).__name__}")
+        _require(isinstance(v.name, str) and bool(v.name.strip()) and v.name not in _RESERVED_VOICES, f"{at}.name",
+                 f"{v.name!r} — нужно непустое имя, не {_RESERVED_VOICES}")
+        _require(v.name not in seen, f"{at}.name", f"{v.name!r} повторяется")
+        seen.add(v.name)
+        _require(len(v.events) > 0, f"{at}.events", "пустой голос")
+        _check_pitches(v.events, f"{at}.events", monophonic=True)
+
+
 def _check_stats(m: ScoreMaterial) -> None:
     for name in ("key_fit", "unique_bar_share"):
         v = getattr(m.stats, name)
@@ -253,6 +281,7 @@ def validate_material(m: ScoreMaterial) -> None:
     _check_chords(m)
     _check_structure(m)
     _check_stats(m)
+    _check_voices(m)
 
 
 # ── JSON ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -264,7 +293,7 @@ def _event_json(e: PitchEvent) -> list:
 def to_dict(m: ScoreMaterial) -> Dict[str, Any]:
     """JSON-совместимый словарь материала (после :func:`validate_material`); ноты — компактные ``[midi, beat, dur, accent]``."""
     validate_material(m)
-    return {
+    out = {
         "schema": SCHEMA_VERSION, "material_id": m.material_id, "title": m.title, "composer": m.composer,
         "source": m.source, "license": m.license, "meter": list(m.meter), "bpm": m.bpm,
         "key": {"root": m.key.root, "mode": m.key.mode},
@@ -276,6 +305,11 @@ def to_dict(m: ScoreMaterial) -> Dict[str, Any]:
                   "key_fit": m.stats.key_fit, "unique_bar_share": m.stats.unique_bar_share,
                   "textures": dict(sorted(m.stats.textures.items()))},
     }
+    # Голоса партий (#3526): поле ``voices`` ``[[имя, [ноты…]], …]`` — только когда они есть. Материал без них даёт те
+    # же байты, что до #3526, а старое ядро (без поля ``voices``) такой JSON читает, просто без голосов.
+    if m.voices:
+        out["voices"] = [[v.name, [_event_json(e) for e in v.events]] for v in m.voices]
+    return out
 
 
 def to_json(m: ScoreMaterial) -> str:
@@ -300,6 +334,15 @@ def _row(rows: Any, name: str, size: int) -> list:
 
 def _events(data: Mapping[str, Any], name: str) -> Tuple[PitchEvent, ...]:
     return tuple(PitchEvent(r[0], r[1], r[2], r[3]) for r in _row(_field(data, name, list), name, 4))
+
+
+def _voices(data: Mapping[str, Any]) -> Tuple[PartVoice, ...]:
+    """Голоса партий из необязательного поля ``voices`` (#3526); поля нет — голосов нет (материалы до #3526)."""
+    if "voices" not in data:
+        return ()
+    rows = _row(_field(data, "voices", list), "voices", 2)
+    return tuple(PartVoice(r[0], tuple(PitchEvent(*e) for e in _row(r[1], f"voices[{i}].events", 4)))
+                 for i, r in enumerate(rows))
 
 
 def from_dict(data: Mapping[str, Any]) -> ScoreMaterial:
@@ -329,7 +372,8 @@ def _build(data: Mapping[str, Any]) -> ScoreMaterial:
         stats=MaterialStats(rating=stats.get("rating"), n_views=stats.get("n_views"),
                             complexity=stats.get("complexity"), key_fit=stats.get("key_fit"),
                             unique_bar_share=stats.get("unique_bar_share"),
-                            textures=dict(_field(stats, "textures", dict, "stats."))))
+                            textures=dict(_field(stats, "textures", dict, "stats."))),
+        voices=_voices(data))
     validate_material(material)
     return material
 
@@ -344,6 +388,6 @@ def from_json(text: str) -> ScoreMaterial:
 
 
 __all__ = ["BPM_RANGE", "CHORD_QUALITIES", "ChordSpan", "MaterialError", "MaterialStats", "PHRASE_RELATIONS",
-           "Phrase", "SCHEMA_VERSION", "SECTION_ORIGINS", "ScoreMaterial", "ScoreSection", "bar_beats",
+           "PartVoice", "Phrase", "SCHEMA_VERSION", "SECTION_ORIGINS", "ScoreMaterial", "ScoreSection", "bar_beats",
            "MeterMap", "from_dict", "from_json", "license_usable", "meter_map", "meter_pending", "to_dict", "to_json",
            "validate_material"]

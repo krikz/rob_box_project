@@ -120,3 +120,46 @@ def test_bar_beats():
     assert mt.bar_beats((3, 4)) == 3.0
     assert mt.bar_beats((6, 8)) == 3.0
     assert mt.bar_beats((2, 2)) == 4.0
+
+
+# ── голоса партий (#3526) ──────────────────────────────────────────────────────────────────────────────────────
+
+PART = mt.PartVoice("part:1", (PitchEvent(55, 0.0, 1.0), PitchEvent(57, 1.0, 1.0), PitchEvent(59, 2.0, 2.0)))
+
+
+def test_part_voices_round_trip_through_json():
+    m = make_material(voices=(PART,))
+    text = mt.to_json(m)
+    assert json.loads(text)["voices"] == [["part:1", [[55, 0.0, 1.0, 0], [57, 1.0, 1.0, 0], [59, 2.0, 2.0, 0]]]]
+    back = mt.from_json(text)
+    assert back == m and mt.to_json(back) == text
+
+
+def test_material_without_part_voices_keeps_its_json_bytes():
+    """Материал без голосов партий — тот же JSON, что до #3526: поля ``voices`` в нём нет, пак не меняется."""
+    text = mt.to_json(make_material())
+    assert "voices" not in json.loads(text)
+    assert mt.from_json(text).voices == ()
+
+
+@pytest.mark.parametrize("voices, path, fragment", [
+    ((mt.PartVoice("melody", PART.events),), "voices[0].name", "не"),
+    ((mt.PartVoice("", PART.events),), "voices[0].name", "непустое"),
+    ((PART, PART), "voices[1].name", "повторяется"),
+    ((mt.PartVoice("part:2", ()),), "voices[0].events", "пустой"),
+    ((mt.PartVoice("part:2", (PitchEvent(60, 1.0, 1.0), PitchEvent(62, 1.0, 1.0))),), "voices[0].events[1].beat",
+     "по возрастанию"),
+])
+def test_part_voices_are_validated_with_path_and_reason(voices, path, fragment):
+    with pytest.raises(mt.MaterialError) as err:
+        mt.validate_material(make_material(voices=voices))
+    assert err.value.path == path
+    assert fragment in err.value.reason
+
+
+def test_part_voices_with_broken_shape_are_refused_on_read():
+    data = json.loads(mt.to_json(make_material(voices=(PART,))))
+    data["voices"][0][1][0] = [55, 0.0, 1.0]
+    with pytest.raises(mt.MaterialError) as err:
+        mt.from_dict(data)
+    assert err.value.path == "voices[0].events[0]"

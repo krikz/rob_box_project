@@ -525,13 +525,17 @@ def pick_phrase(material: ScoreMaterial, anchor: Optional[int] = None) -> Phrase
 
 
 def voices(material: ScoreMaterial) -> Dict[str, Tuple[PitchEvent, ...]]:
-    """Голоса материала, где может быть тема: мелодия (skyline) и бас (низший голос, по ноте на онсет) — тема бывает
-    в низах (Григ: фаготы и виолончели). Внутренних голосов в ``ScoreMaterial`` нет (импортёр их не пишет)."""
+    """Голоса материала, где может быть тема: мелодия (skyline), бас (низший голос, по ноте на онсет) — тема бывает
+    в низах (Григ: фаготы и виолончели), — и голоса партий (``ScoreMaterial.voices``, #3526): тема внутри фактуры,
+    которую общий skyline и бас не видят. Порядок решает ничью (``theme_align.best_match``): мелодия, бас, партии."""
     bass: Dict[float, PitchEvent] = {}
     for e in material.bass:
         if e.beat not in bass or e.midi < bass[e.beat].midi:
             bass[e.beat] = e
-    return {"melody": material.melody, "bass": tuple(bass[b] for b in sorted(bass))}
+    out = {"melody": material.melody, "bass": tuple(bass[b] for b in sorted(bass))}
+    for voice in material.voices:
+        out.setdefault(voice.name, voice.events)
+    return out
 
 
 @functools.lru_cache(maxsize=256)
@@ -590,7 +594,7 @@ _MATCH_CACHE_MAX = 128
 
 def _theme_match_cached(material: ScoreMaterial, refs: Tuple[Tuple[int, ...], ...]
                         ) -> Optional[Tuple[float, str, float]]:
-    key = (material.material_id, hash((material.melody, material.bass)), refs)
+    key = (material.material_id, hash((material.melody, material.bass, material.voices)), refs)
     if key not in _MATCH_CACHE:
         if len(_MATCH_CACHE) >= _MATCH_CACHE_MAX:
             _MATCH_CACHE.pop(next(iter(_MATCH_CACHE)))
@@ -656,11 +660,10 @@ def for_theme(material: ScoreMaterial, rtttls: Sequence[str],
               match_min: float = kn.THEME_REF_MATCH_MIN) -> Tuple[ScoreMaterial, Optional[int]]:
     """Материал и такт главного мотива по RTTTL-эталонам того же произведения (общий механизм, не под одну пьесу):
     голос и место, где контур эталона совпал не меньше ``match_min`` (сет — ``knowledge.THEME_REF_MATCH_MIN``, одиночная
-    пьеса — ``knowledge.CLASSIC_REF_MATCH_MIN``); тема в басу — бас
+    пьеса — ``knowledge.CLASSIC_REF_MATCH_MIN``); тема в басу или в голосе партии (#3526) — этот голос
     становится мелодией материала (хук, тема, гармония и бас трека берут одно отображение). Эталонов нет — материал
     как есть, ``None`` (первое проведение, :func:`pick_phrase`). Эталон есть, а совпадения мало — главного мотива в
-    голосах материала нет (тема во внутреннем голосе): :class:`HookError`, трек берёт RTTTL-хук темы, а не
-    неузнаваемую фразу. Исход — в лог."""
+    голосах материала нет: :class:`HookError`, трек берёт RTTTL-хук темы, а не неузнаваемую фразу. Исход — в лог."""
     match = _theme_match_cached(material, tuple(reference_contours(rtttls)))
     if match is None:
         return material, None
