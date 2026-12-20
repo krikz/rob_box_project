@@ -256,9 +256,9 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 | # | что | команда | норма | отказ → откат |
 |---|---|---|---|---|
 | 1 | контейнеры и образы | `docker ps --filter label=com.docker.compose.project=vision --format '{{.Names}} {{.Image}} {{.Status}}'` и `docker inspect -f '{{.Name}} {{.RestartCount}}' oak-d ceiling-camera led-matrix vision-hailo vision-face` | `oak-d`, `ceiling-camera`, `led-matrix`, `vision-hailo`, `vision-face`, `zenoh-router-vision`, `health-agent-vision` — `Up … (healthy)`, образы `*-lyrical-test-<коммит>`, перезапусков 0–1 | `unhealthy`/`Restarting` или >3 перезапусков за 5 мин у любой из пяти служб зрения |
-| 2 | OAK-D: кадры цвета и глубины | `docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic hz /camera/camera/color/image_raw` (10 с), то же для `/camera/camera/depth/image_rect_raw` | ≈5 Гц оба (`i_fps: 5.0`; публикатор ленивый — кадры идут, пока есть подписчик) | 0 Гц 30 с подряд; в `docker logs oak-d` — `X_LINK_ERROR`, «No devices detected», «Device discovery failed» |
+| 2 | OAK-D: кадры цвета и глубины | `docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic hz /camera/camera/color/image_raw` (10 с), то же для `/camera/camera/depth/image_rect_raw` | ≈5 Гц оба (`i_fps: 5.0`; публикатор ленивый — кадры идут, пока есть подписчик); в `/tmp/oak_driver.log` контейнера — «Driver … connected!», `USB SPEED: HIGH`, `Device type: OAK-D-LITE`, «Driver ready!» (второй заход 20.12: 5,02 / 5,01 Гц) | 0 Гц 30 с подряд; в `docker logs oak-d` — `X_LINK_ERROR`, «No devices detected», «Device discovery failed». Узнаваемые отказы v3 (первый заход 20.12, #6540): «Failed to find device after booting, X_LINK_DEVICE_NOT_FOUND» — нет тома `/run/udev:ro`; «no factory exists for it» (`pipeline_gen::RGBD`) — драйвер запущен исполняемым `driver`, а не компонентом; «No available sensor config … 1280x720» — размер обработки стерео больше 640×480 моно OV7251 |
 | 3 | OAK-D: размер и кадр | `… ros2 topic echo --once --no-daemon /camera/camera/color/camera_info` (поля `width`, `height`, `header.frame_id`) | 1280×720, `camera_color_optical_frame` | другой размер или кадр — сломан перенос конфига v3 |
-| 4 | OAK-D: IMU | `… ros2 topic hz /camera/camera/imu` | идёт; **записать частоту** — у v3 по умолчанию ≈400 Гц против ≈248 на v2 (Мотору — для `imu_filter_madgwick`) | 0 Гц |
+| 4 | OAK-D: IMU | `… ros2 topic hz /camera/camera/imu` | идёт; **записать частоту** — на Lyrical (v3, OAK-D-LITE) 224,8 Гц, на Humble (v2) 246,8 Гц (20.12; Мотору — для `imu_filter_madgwick`) | 0 Гц |
 | 5 | глубина в метрах | человек на рулетке 2,0 м: `docker exec vision-hailo /ros_scripts/ros_tool.sh ros2 topic echo --no-daemon /perception/observations` → `distance_m` при `class_name: person` | 2,0–2,25 м (на Humble с `low_bandwidth: false` было +0,05…0,19 м), `position_status: ok` | ×2–2,5 (ступенчатая глубина, как при `low_bandwidth: true`) или постоянно `position_valid: false` |
 | 6 | AprilTag OAK-D | метка в кадре: `docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic echo --once --no-daemon /detections` | id метки, поза ≈ рулетке; без метки тишина — норма | метка в кадре, детекций нет 30 с |
 | 7 | потолочная камера | `docker exec ceiling-camera /ros_scripts/ros_tool.sh ros2 topic hz /ceiling_camera/image_raw`; `docker logs ceiling-camera 2>&1 \| grep -E 'ERROR\|filesystem_error\|not found after'` | ≈15 Гц; в журнале пусто (кроме «calibration file not found», если калибровки нет); при `CEILING_APRILTAG_ENABLED=true` идёт `/ceiling_tags/seen` | 0 Гц или `/dev/video0 not found` |
@@ -266,9 +266,14 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 | 9 | лица | знакомый человек в кадре: `docker logs vision-face --since 2m 2>&1 \| grep -E 'Узнавание лица\|Встреча'` | «Узнавание лица включено»; узнаёт по имени, как на Humble | падения узла `vision_face` (`process has died`) |
 | 10 | LED-лицо | `docker logs led-matrix --since 2m 2>&1 \| grep face.metrics`; глазами — матрица | лицо на матрице; `fps≈25`; сцены сменяются (`wakeup → idle_stare → …`) | матрица тёмная/мусор; нет `/dev/spidev0.0` на хосте; в журнале `Failed to open SPI device` (печатает библиотека pi5neo и идёт дальше — драйвер всё равно пишет «LED matrix initialized»; без `PYTHONUNBUFFERED` строка может появиться только при остановке), `Failed to initialize LED matrix`, `Error displaying`, `Running in simulation mode`; нет `face.metrics` |
 
-Записать, не критерий отката: `docker stats --no-stream` (`oak-d` на Humble — 75–81 % ядра), `vcgencmd measure_temp`
-(ниже 75 °C), частоту IMU (у драйвера v3 по умолчанию около 400 Гц против 248 на v2 — Мотору для
-`imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble.
+Записать, не критерий отката: `docker stats --no-stream` (`oak-d` на Humble — 75–81 % ядра; 20.12: Humble 69,9 %,
+Lyrical 66,6 %), `vcgencmd measure_temp` (ниже 75 °C; 20.12 — 69,2 °C на обоих), частоту IMU (20.12: Lyrical 224,8 Гц,
+Humble 246,8 Гц — Мотору для `imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble.
+
+Камера на роботе — **OAK-D-LITE** (моно OV7251, только 640×480), не OAK-D. На Lyrical (depthai 3.13, depthai-ros 3.5.0)
+драйвер идёт компонентом `depthai_ros_driver::Driver` в `/camera/camera_container` (healthcheck `oak-d` — по
+`component_container`), USB 2.0 (`i_usb_speed: HIGH` — на SUPER камера не загружается), размер обработки стерео
+640×480, выровненная к цвету глубина — 1280×720. Разбор первого захода — PR #6540.
 
 ### 4.3. Sound Pi
 
