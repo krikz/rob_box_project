@@ -174,25 +174,206 @@ def test_whitelist_equals_what_the_console_node_uses() -> None:
     )
 
 
-# Типы сообщений с полем uint8[]: rmw_zenoh Lyrical шлёт их по ключу с участком буфера (проба 19.12.2026 в образе
-# консоли: у издателей и подписчиков этих типов роутер видит второй ключ …/_buf_cpu; у Odometry, LaserScan, String,
-# OccupancyGrid, сообщений диалога, служб и действия Nav2 его нет).
-BYTE_BUFFER_TYPES = {"AudioData", "CompressedImage", "Image", "PointCloud2", "UInt8MultiArray"}
+# Какие сообщения несут байтовый буфер. В Lyrical поле ``uint8[]`` — это ``rosidl::Buffer``, и rmw_zenoh шлёт такие
+# сообщения по ключу с участком буфера (проба 19.12.2026 в образе консоли: у издателей и подписчиков AudioData и
+# CompressedImage роутер видит второй ключ …/_buf_cpu; у Odometry, LaserScan, String, OccupancyGrid, сообщений диалога,
+# служб и действия Nav2 его нет). Заголовки Lyrical подтверждают: ``rosidl::Buffer`` стоит у ``uint8[]``
+# (CompressedImage, Image, PointCloud2, UInt8MultiArray) и не стоит у ``int8[]`` (OccupancyGrid) и у массива
+# постоянной длины ``uint8[16]`` (UUID цели действия).
+#
+# Тест решает по определению сообщения, а не по имени типа. Считает с запасом: последовательность ``uint8``, ``byte``
+# или ``char`` (и с пределом длины) у самого типа или у вложенного. Лишняя строка в byte_buffers — правило шлюза для
+# ключа, которого нет; забытая — тема, которая на Lyrical молча не доходит.
+
+REPO_MSG_DEFINITIONS = {
+    f"{path.parent.parent.name}/{path.stem}": path.read_text(encoding="utf-8")
+    for path in sorted(REPO.glob("src/*/msg/*.msg"))
+}
+
+# Чужие типы: несут ли они байтовый буфер. Определений этих пакетов в репозитории нет, поэтому — таблица. Снята
+# 20.12.2026 разбором установленных .msg в образе консоли Lyrical (``quest-lyrical-dev-2d29591``) тем же правилом.
+# Нового чужого типа в узле консоли или в сообщении репозитория здесь нет — красный тест: посмотри определение
+# (``ros2 interface show <пакет>/msg/<Тип>``) и допиши строку.
+EXTERNAL_TYPE_HAS_BUFFER = {
+    "audio_common_msgs/AudioData": True,
+    "sensor_msgs/CompressedImage": True,
+    "sensor_msgs/Image": True,
+    "sensor_msgs/PointCloud2": True,
+    "std_msgs/UInt8MultiArray": True,
+    "action_msgs/GoalStatusArray": False,
+    "builtin_interfaces/Time": False,
+    "geometry_msgs/Point": False,
+    "geometry_msgs/PolygonStamped": False,
+    "geometry_msgs/Pose": False,
+    "geometry_msgs/PoseWithCovarianceStamped": False,
+    "geometry_msgs/Twist": False,
+    "nav_msgs/OccupancyGrid": False,
+    "nav_msgs/Odometry": False,
+    "nav_msgs/Path": False,
+    "sensor_msgs/BatteryState": False,
+    "sensor_msgs/LaserScan": False,
+    "std_msgs/Header": False,
+    "std_msgs/String": False,
+    # VescState — числа; пакета в образе консоли нет, определение — в драйвере VESC на Main Pi.
+    "vesc_msgs/VescStateStamped": False,
+}
+
+# Типы, которые узел берёт не строкой ``from <пакет>.msg import``: выражение в коде -> несёт ли буфер.
+TYPE_EXPRESSION_HAS_BUFFER = {
+    # NavigateToPose.Impl.FeedbackMessage: позы, времена и числа; идентификатор цели — uint8[16], массив
+    # постоянной длины.
+    "feedback": False,
+}
+
+MSG_PRIMITIVES = {
+    "bool", "byte", "char", "float32", "float64", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64",
+    "uint64", "string", "wstring",
+}  # fmt: skip
+BYTE_BASES = {"uint8", "byte", "char"}
+MSG_FIELD_TYPE = re.compile(r"^(?P<base>[A-Za-z0-9_/]+?)(?:<=\d+)?(?P<array>\[[^\]]*\])?$")
 
 
-def _byte_buffer_topics() -> set[str]:
-    """Темы узла консоли, у которых тип сообщения несёт байтовый буфер, — имена как в коде."""
-    found: set[str] = set()
+def _msg_field_types(definition: str) -> list[str]:
+    """Типы полей определения ``.msg``; комментарии и константы пропущены."""
+    types = []
+    for raw in definition.splitlines():
+        parts = raw.split("#", 1)[0].split()
+        if len(parts) < 2 or "=" in parts[1] or (len(parts) > 2 and parts[2].startswith("=")):
+            continue
+        types.append(parts[0])
+    return types
+
+
+def carries_byte_buffer(
+    type_key: str, definitions: dict[str, str], external: dict[str, bool], seen: frozenset[str] = frozenset()
+) -> bool:
+    """Несёт ли тип ``пакет/Тип`` байтовый буфер: последовательность байтов у него или у вложенного типа."""
+    if type_key in external:
+        return external[type_key]
+    assert type_key in definitions, (
+        f"тип сообщения {type_key} не описан: его нет ни среди .msg репозитория, ни в EXTERNAL_TYPE_HAS_BUFFER. "
+        "Посмотри определение и допиши строку: забытая тема с uint8[] на Lyrical шлюз молча не пропускает (#6302)"
+    )
+    if type_key in seen:
+        return False
+    package = type_key.split("/", 1)[0]
+    for field_type in _msg_field_types(definitions[type_key]):
+        match = MSG_FIELD_TYPE.match(field_type)
+        assert match is not None, f"{type_key}: не разобрал тип поля {field_type!r}"
+        base, array = match.group("base"), match.group("array")
+        if base in BYTE_BASES:
+            # [] и [<=N] — последовательность; [16] — массив постоянной длины, буфером он не становится.
+            if array is not None and not array[1:-1].isdigit():
+                return True
+            continue
+        if base in MSG_PRIMITIVES:
+            continue
+        nested = base if "/" in base else f"{package}/{base}"
+        if carries_byte_buffer(nested, definitions, external, seen | {type_key}):
+            return True
+    return False
+
+
+def _message_imports(tree: ast.Module) -> dict[str, str]:
+    """Имя в коде -> ``пакет/Тип`` по строкам ``from <пакет>.msg import <Тип> [as <имя>]`` файла."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.endswith(".msg"):
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{node.module[: -len('.msg')]}/{alias.name}"
+    return names
+
+
+def _console_message_types() -> list[tuple[str, str, ast.expr]]:
+    """Темы узла консоли: (выражение типа в коде, ``пакет/Тип`` или ``""``, имя темы как в коде)."""
+    found = []
     for tree in _trees().values():
+        imports = _message_imports(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
             if node.func.attr not in ("create_publisher", "create_subscription") or len(node.args) < 2:
                 continue
-            type_name = ast.unparse(node.args[0]).rsplit(".", 1)[-1]
-            if type_name in BYTE_BUFFER_TYPES:
-                found.add(_name_in_code(node.args[1]))
+            expression = ast.unparse(node.args[0])
+            found.append((expression, imports.get(expression.rsplit(".", 1)[-1], ""), node.args[1]))
     return found
+
+
+def _byte_buffer_topics() -> set[str]:
+    """Темы узла консоли, у которых тип сообщения несёт байтовый буфер, — имена как в коде."""
+    found: set[str] = set()
+    for expression, type_key, topic in _console_message_types():
+        if type_key:
+            carries = carries_byte_buffer(type_key, REPO_MSG_DEFINITIONS, EXTERNAL_TYPE_HAS_BUFFER)
+        else:
+            assert expression in TYPE_EXPRESSION_HAS_BUFFER, (
+                f"узел консоли берёт тип сообщения из выражения `{expression}`, а не импортом из <пакет>.msg. "
+                "Допиши его в TYPE_EXPRESSION_HAS_BUFFER: несёт ли тип поле uint8[] (#6302)"
+            )
+            carries = TYPE_EXPRESSION_HAS_BUFFER[expression]
+        if carries:
+            found.add(_name_in_code(topic))
+    return found
+
+
+def test_every_message_type_of_the_console_node_is_resolved_to_its_definition() -> None:
+    """Сверка по определению работает, только пока тест видит, какой тип стоит за именем в коде."""
+    types = _console_message_types()
+    assert len(types) >= 40, "разбор узла нашёл слишком мало издателей и подписок — тест читает не тот код?"
+    by_expression = sorted({expression for expression, type_key, _ in types if not type_key})
+    assert by_expression == sorted(TYPE_EXPRESSION_HAS_BUFFER), by_expression
+    resolved = {type_key for _, type_key, _ in types if type_key}
+    # Свои сообщения разбираются по .msg, чужие названы в таблице; заодно — таблица без лишних строк узла.
+    own = {key for key in resolved if key in REPO_MSG_DEFINITIONS}
+    assert {"rob_box_dialog_msgs/SpeechRequest", "rob_box_perception_msgs/VisionEvent"} <= own
+    assert (resolved - own) <= set(EXTERNAL_TYPE_HAS_BUFFER), sorted(resolved - own - set(EXTERNAL_TYPE_HAS_BUFFER))
+
+
+def test_a_message_carries_a_byte_buffer_by_its_definition_not_by_its_name() -> None:
+    external = {"sensor_msgs/CompressedImage": True, "std_msgs/Header": False}
+    definitions = {
+        "pkg/Plain": (
+            "std_msgs/Header header\nfloat32[] ranges\nint8[] cells\nstring<=16 name\nuint8 KIND_A=1\nuint8 kind"
+        ),
+        "pkg/Bytes": "uint8[] data  # сырые байты",
+        "pkg/Bounded": "uint8[<=64] data",
+        "pkg/Octets": "byte[] data",
+        "pkg/Chars": "char[] data",
+        "pkg/FixedId": "uint8[16] uuid",
+        "pkg/Wraps": "string note\nBytes payload",
+        "pkg/WrapsList": "pkg/Wraps[] items",
+        "pkg/WithFrame": "sensor_msgs/CompressedImage frame",
+        "pkg/Loop": "Loop[] children\nuint32 depth",
+    }
+    carries = {name: carries_byte_buffer(name, definitions, external) for name in definitions}
+    assert carries == {
+        "pkg/Plain": False,
+        "pkg/Bytes": True,
+        "pkg/Bounded": True,
+        "pkg/Octets": True,
+        "pkg/Chars": True,
+        "pkg/FixedId": False,
+        "pkg/Wraps": True,
+        "pkg/WrapsList": True,
+        "pkg/WithFrame": True,
+        "pkg/Loop": False,
+    }
+    with pytest.raises(AssertionError, match="не описан"):
+        carries_byte_buffer("other_msgs/Unknown", definitions, external)
+    with pytest.raises(AssertionError, match="не описан"):
+        carries_byte_buffer("pkg/UsesUnknown", {**definitions, "pkg/UsesUnknown": "other_msgs/Unknown item"}, external)
+
+
+def test_repo_messages_are_classified_by_their_own_definitions() -> None:
+    """Опора на настоящие .msg: конверт речи несёт ``uint8[]``, запрос речи и детекция — нет."""
+    carries = {
+        name: carries_byte_buffer(name, REPO_MSG_DEFINITIONS, EXTERNAL_TYPE_HAS_BUFFER) for name in REPO_MSG_DEFINITIONS
+    }
+    assert len(carries) >= 25
+    assert carries["rob_box_dialog_msgs/SpeechEnvelope"] is True
+    assert carries["rob_box_dialog_msgs/SpeechRequest"] is False
+    assert carries["rob_box_perception_msgs/VisionEvent"] is False
+    assert carries["robot_sensor_hub_msg/DeviceSnapshot"] is False
 
 
 def test_byte_buffer_topics_equal_the_console_node_types() -> None:
