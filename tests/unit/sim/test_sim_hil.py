@@ -79,6 +79,32 @@ def test_sim_rsp_is_not_robot_rsp():
     assert dict(hil.SIM_TF_REMAPS) == {"/tf": "/sim/tf", "/tf_static": "/sim/tf_static"}
 
 
+def test_hil_gazebo_controller_manager_reads_sim_robot_description():
+    """Испытание 20.12.2026, ступень 3: в ros2_control Jazzy+ менеджер берёт URDF только из темы.
+
+    Без переназначения менеджер Gazebo брал из /robot_description боевой URDF Main Pi с VescSystem
+    («class vesc_nexus/VescSystemHardwareInterface … does not exist»), и контроллеры сима не включались.
+    Переназначение — только в HIL-ветке xacro (sim_robot_param_node задан), обычный сим берёт свой URDF.
+    """
+    from pathlib import Path
+    import re
+
+    xacro = (
+        Path(__file__).resolve().parents[3]
+        / "src/rob_box_description/urdf/rob_box_ros2_control.xacro"
+    ).read_text(encoding="utf-8")
+    hil_block = re.search(
+        r"<xacro:if value=\"\$\{'\$\(arg sim_robot_param_node\)' != ''\}\">(.*?)</xacro:if>",
+        xacro,
+        re.S,
+    )
+    assert hil_block, "нет HIL-ветки с sim_robot_param_node в rob_box_ros2_control.xacro"
+    remaps = re.findall(r"<remapping>\s*([^<]+?)\s*</remapping>", hil_block.group(1))
+    assert f"/robot_description:={hil.SIM_ROBOT_DESCRIPTION_TOPIC}" in remaps
+    outside = xacro.replace(hil_block.group(0), "")
+    assert "<remapping>/robot_description" not in outside
+
+
 def test_watch_ok_with_one_gazebo_controller():
     v = hil.watch_verdict(ROBOT_GRAPH + GAZEBO_GRAPH)
     assert v.ok, v.reason
