@@ -403,12 +403,14 @@ def test_sim_guard_reads_robot_sources_and_robot_config():
     svc = SIM_COMPOSE[GUARD]
     volumes = {volume.split(":")[1]: volume.split(":")[0] for volume in svc["volumes"]}
     search_path = _env(svc)["PYTHONPATH"].split(":")
-    for package in ("rob_box_teleop", "rob_box_core", "rob_box_nav_common"):
+    for package in ("rob_box_teleop", "rob_box_nav_common"):
         mounted = [target for target, source in volumes.items() if source == f"../../src/{package}/{package}"]
         assert len(mounted) == 1, package
         parent, _, leaf = mounted[0].rpartition("/")
         assert leaf == package and parent in search_path, (package, mounted[0], search_path)
         assert (REPO_ROOT / "src" / package / package / "__init__.py").is_file(), package
+    # Ядро диалога — пакет по пину (#4932), копию src/rob_box_core CI убирает: сторожу без тревоги оно не нужно.
+    assert not any("rob_box_core" in source for source in volumes.values())
     assert volumes["/config"] == "../main/config"
     node = (REPO_ROOT / "src" / "rob_box_teleop" / "rob_box_teleop" / "proximity_guard_node.py").read_text(
         encoding="utf-8"

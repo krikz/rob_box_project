@@ -310,10 +310,10 @@ services:
   # робот встал бы стопом защиты посреди поворота; опыты скорости не видели стопов в проёмах (#6629 п. 3). Включён,
   # как на роботе; прогон без сторожа: docker compose … up -d --scale proximity-guard=0
   # Не `extends`, как и followpath-watchdog: боевой запуск берёт пакет из образа teleop, в образе сима его нет —
-  # исходники rob_box_teleop, rob_box_core, rob_box_nav_common идут томами из чекаута. Корпус (и ось разворота
+  # исходники rob_box_teleop и rob_box_nav_common идут томами из чекаута. Корпус (и ось разворота
   # rotation_center_x, #6629) — из боевого /config/nav2/nav2_params.yaml, входы mux — из боевого twist_mux.yaml.
-  # alarm_outputs=false: мигалка и голос — сообщения диалога, в образе сима их нет; стоп в cmd_vel_emergency
-  # (twist_mux, priority 255) и журнал зоны — как на роботе.
+  # alarm_outputs=false: мигалка и голос — ядро диалога (rob_box_core по пину) и его сообщения, в образе сима их
+  # нет; стоп в cmd_vel_emergency (twist_mux, priority 255) и журнал зоны — как на роботе.
   proximity-guard:
     <<: *sim_service
     container_name: ${SIM_PREFIX:-rob-box-sim}-proximity-guard
@@ -322,13 +322,12 @@ services:
       RMW_IMPLEMENTATION: rmw_zenoh_cpp
       ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
       ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
-      PYTHONPATH: /opt/rob_box/teleop:/opt/rob_box/core:/opt/rob_box/nav_common
+      PYTHONPATH: /opt/rob_box/teleop:/opt/rob_box/nav_common
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
       - ../main/config:/config:ro
       - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
-      - ../../src/rob_box_core/rob_box_core:/opt/rob_box/core/rob_box_core:ro
       - ../../src/rob_box_nav_common/rob_box_nav_common:/opt/rob_box/nav_common/rob_box_nav_common:ro
     command:
       - /ros_scripts/ros_with_namespace.sh

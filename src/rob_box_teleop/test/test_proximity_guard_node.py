@@ -378,3 +378,13 @@ def test_alarm_outputs_are_on_by_default(node_params, monkeypatch):
     assert n.alarm_outputs is True
     assert prepared == ["expression", "speech"]
     assert guard.SOUND_TRIGGER_TOPIC in {topic for topic, _ in n.publishers}
+
+
+def test_without_the_dialog_core_the_guard_runs_only_with_alarm_outputs_off(node_params, monkeypatch):
+    """Ядро диалога (rob_box_core по пину) в образе сима не стоит: без тревоги узел живёт, с тревогой — не стартует."""
+    monkeypatch.setattr(guard, "_CORE_MISSING", ImportError("No module named 'rob_box_core'"))
+    node_params.update(footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"), alarm_outputs=False)
+    assert guard.ProximityGuardNode().alarm_outputs is False
+    node_params.update(alarm_outputs=True)
+    with pytest.raises(RuntimeError, match="rob_box_core"):
+        guard.ProximityGuardNode()

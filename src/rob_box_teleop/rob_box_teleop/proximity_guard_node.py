@@ -46,9 +46,18 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 
-from rob_box_core import expression_client, speech_client
-from rob_box_core.speech_client import SYSTEM_AGENT
-from rob_box_core.utterance import Utterance
+try:
+    from rob_box_core import expression_client, speech_client
+    from rob_box_core.speech_client import SYSTEM_AGENT
+    from rob_box_core.utterance import Utterance
+except ImportError as _core_missing:
+    # Ядро диалога нужно только тревоге (мигалка, голос). Стек сима (#6629) его не ставит и запускает узел с
+    # alarm_outputs=false; с тревогой и без ядра узел не стартует (ProximityGuardNode.__init__) — не молчит.
+    expression_client = speech_client = Utterance = None
+    SYSTEM_AGENT = "system"
+    _CORE_MISSING: Optional[ImportError] = _core_missing
+else:
+    _CORE_MISSING = None
 from rob_box_nav_common.tf_lookup import stop_listening
 
 from rob_box_teleop import proximity as px
@@ -109,6 +118,8 @@ class ProximityGuardNode(Node):
         # сообщений диалога (rob_box_dialog_msgs) и платы Sound. На роботе — true, как было.
         self.declare_parameter("alarm_outputs", True)
         self.alarm_outputs = bool(self._p("alarm_outputs"))
+        if self.alarm_outputs and _CORE_MISSING is not None:
+            raise RuntimeError(f"alarm_outputs=true, но ядра диалога (rob_box_core) нет: {_CORE_MISSING}")
         self._muted_logged_zone = px.ZONE_CLEAR
         self.th = px.Thresholds(min_points=int(self._p("min_points")),
                                 **{k: float(self._p(k)) for k in _THRESHOLD_KEYS})
