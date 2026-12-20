@@ -127,6 +127,7 @@ def reader_title(claim: str, limit: int = 90) -> str:
     match = PR_CLAIM_RE.match(text)
     if match:
         text = CONVENTIONAL_RE.sub("", match.group(2)).strip()
+    text = ISSUE_REF_RE.sub("", text).strip()  # «(#3780 C)» — номер карточки читателю не нужен (20.12)
     text = text[:limit].rstrip(" .,:;")
     return text[:1].upper() + text[1:]
 
