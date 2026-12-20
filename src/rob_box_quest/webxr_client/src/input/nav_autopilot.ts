@@ -11,6 +11,7 @@
 // Чистая логика без DOM и сокета; `main.ts` применяет решения (руль отпускает `releaseFloorAndDisarm`).
 
 import { isGoalLive, type NavState } from "../nav/nav_state";
+import { isDockLive, type DockAction, type DockState } from "../state/dock";
 
 /** Пояснение на плитке «УПРАВЛЕНИЕ», пока автопилот ведёт цель (две строки по 11 знаков, `armNoteLines`). */
 export const AUTOPILOT_NOTE = "автопилот: к цели";
@@ -40,4 +41,34 @@ export function autopilotHandover(event: unknown, nav: NavState, hold: FloorHold
 /** Цель, отданная автопилоту, ещё жива: плитка пишет «автопилот», а взять руль — значит её отменить. */
 export function autopilotGoalLive(seq: number | null, nav: NavState): boolean {
   return seq !== null && isGoalLive(nav) && nav.goal?.seq === seq;
+}
+
+// ── Стыковка (#6302, плитка «СТАНЦИЯ») ─────────────────────────────────────
+// Подъезд к станции — цель Nav2, заезд — контроллер сервера стыковки; оба слышны роботу только без замка руля.
+// Поэтому после `dock_ack` мостик отдаёт руль так же, как после `nav_goal_ack`, а взять руль — значит отменить
+// стыковку.
+
+/** Пояснение на плитке «УПРАВЛЕНИЕ», пока автопилот ведёт стыковку или съезд. */
+export const DOCK_AUTOPILOT_NOTES: Record<DockAction, string> = {
+  dock: "автопилот: на станцию",
+  undock: "автопилот: со станции"
+};
+
+export const DOCK_AUTOPILOT_TOAST = "Руль отдан автопилоту: робот идёт к станции. Взять руль — значит отменить стыковку.";
+
+/**
+ * Отдать ли руль автопилоту по событию консоли о стыковке. `dock` — состояние уже после события. Возвращает номер
+ * команды, которую повёл автопилот, или `null`: не «команда ушла в сервер стыковки», не наша живая команда или руль
+ * и так не у нас.
+ */
+export function dockHandover(event: unknown, dock: DockState, hold: FloorHold): number | null {
+  const ack = event as { type?: unknown; seq?: unknown } | null;
+  if (ack?.type !== "dock_ack" || typeof ack.seq !== "number") return null;
+  if (!isDockLive(dock) || dock.seq !== ack.seq) return null;
+  return hold.armed || hold.requested || hold.floorMine ? ack.seq : null;
+}
+
+/** Стыковка, отданная автопилоту, ещё идёт. */
+export function dockAutopilotLive(seq: number | null, dock: DockState): boolean {
+  return seq !== null && isDockLive(dock) && dock.seq === seq;
 }

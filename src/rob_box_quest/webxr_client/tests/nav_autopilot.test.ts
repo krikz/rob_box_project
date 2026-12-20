@@ -120,7 +120,10 @@ describe("main.ts: проводка автопилота (#5761)", () => {
     const block = codeLines(bracedBlock(source, /function syncArmHud\(\): void \{/));
     expect(block).toContain("if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) autopilotSeq = null;");
     expect(block).toContain(
-      "bridge.setArmState(state, operatorStop.active ? \"СТОП\" : autopilotSeq !== null ? AUTOPILOT_NOTE : armNote);"
+      "autopilotSeq !== null ? AUTOPILOT_NOTE : dockAutopilotSeq !== null && dock.action ? DOCK_AUTOPILOT_NOTES[dock.action] : armNote;"
     );
+    expect(block).toContain("bridge.setArmState(state, operatorStop.active ? \"СТОП\" : autopilotNote);");
+    // Стыковка, отданная автопилоту (#6302), — та же плитка: «автопилот: на станцию».
+    expect(block).toContain("if (!dockAutopilotLive(dockAutopilotSeq, dock)) dockAutopilotSeq = null;");
   });
 });

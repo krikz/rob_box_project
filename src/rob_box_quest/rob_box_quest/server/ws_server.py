@@ -50,6 +50,7 @@ from .audio_slots import prune_audio_slots
 from .client_journal import json_cmd_client_journal
 from .client_report import json_cmd_client_report
 from .faces_cmd import json_cmd_face_list, json_cmd_face_merge, json_cmd_face_photo
+from .dock_cmd import json_cmd_dock_cancel, make_json_cmd_dock
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
@@ -3286,6 +3287,9 @@ JSON_CMD_HANDLERS.update(
         "face_list": json_cmd_face_list,
         "face_photo": json_cmd_face_photo,
         "face_merge": json_cmd_face_merge,
+        # Плитка «СТАНЦИЯ» (#6302): стыковка — с гейтом руля, как nav_goal; отмена — без гейта, как nav_cancel.
+        "dock": make_json_cmd_dock(_session_holds_teleop_floor),
+        "dock_cancel": json_cmd_dock_cancel,
     }
 )
 
