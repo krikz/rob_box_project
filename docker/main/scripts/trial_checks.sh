@@ -363,14 +363,16 @@ check_rtabmap() {
 }
 
 check_guards() {
-    local name count traces="" stale agent
+    local name count traces="" guard agent
     for name in teleop proximity-guard followpath-watchdog perception; do
         count=$(docker logs "$name" 2>&1 | grep -cE 'Traceback|AttributeError')
         if [ "${count:-0}" -gt 0 ]; then
             traces="$traces $name=$count"
         fi
     done
-    stale=$(docker logs --since 2m proximity-guard 2>&1 | grep -c 'нет свежих скана или одометрии')
+    # Сторож корпуса пишет только смену состояния: судим по последней строке, а не по счёту за 2 мин (испытание
+    # 20.12 10:51Z: одна строка «НЕ контролируется» при старте и тишина — сторож был слеп всё время).
+    guard=$(docker logs proximity-guard 2>&1 | grep -E 'зона под контролем|зона НЕ контролируется' | tail -1)
     agent=$(curl -s --max-time 5 localhost:9108/containers | python3 -c '
 import json, sys
 try:
@@ -382,15 +384,18 @@ print(len(containers), " ".join(bad))
 ' 2>/dev/null)
     if [ -n "$traces" ]; then
         verdict 10 "teleop, сторожа, health-agent, perception" FAIL "Traceback/AttributeError:$traces"
-    elif [ "${stale:-0}" -gt 0 ]; then
-        verdict 10 "teleop, сторожа, health-agent, perception" FAIL "«нет свежих скана или одометрии» за 2 мин: $stale"
+    elif printf '%s' "$guard" | grep -q 'НЕ контролируется'; then
+        verdict 10 "teleop, сторожа, health-agent, perception" FAIL \
+            "сторож корпуса слеп: «нет свежих скана или одометрии — зона НЕ контролируется» — последнее его состояние"
+    elif [ -z "$guard" ]; then
+        verdict 10 "teleop, сторожа, health-agent, perception" WARN "сторож корпуса не сообщил состояние зоны"
     elif [ -z "$agent" ]; then
         verdict 10 "teleop, сторожа, health-agent, perception" FAIL "health-agent не ответил на :9108/containers"
     elif [ -n "${agent#* }" ]; then
         verdict 10 "teleop, сторожа, health-agent, perception" WARN "трасс 0; health-agent: не healthy — ${agent#* }"
     else
         verdict 10 "teleop, сторожа, health-agent, perception" PASS \
-            "трасс 0, «нет свежих» за 2 мин 0, health-agent: контейнеров ${agent%% *}, все running и healthy/без проверки"
+            "трасс 0, сторож корпуса: зона под контролем, health-agent: контейнеров ${agent%% *}, все running и healthy/без проверки"
     fi
     {
         docker logs proximity-guard 2>&1 | tail -2

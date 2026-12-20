@@ -368,6 +368,23 @@ def test_map_that_did_not_open_fails_row_9(board):
     assert verdicts(board())["9"][0] == "FAIL"
 
 
+def test_blind_body_guard_fails_row_10_by_its_last_state(board):
+    # Испытание 20.12 10:51Z: одна строка «НЕ контролируется» при старте и тишина — сторож пишет только смену
+    # состояния, поэтому счёт за последние 2 минуты давал 0 и строку засчитывал как норму.
+    board.logs(
+        "proximity-guard",
+        "[ERROR] [proximity_guard]: 🛡️ нет свежих скана или одометрии (> 0.5 с) — зона НЕ контролируется\n",
+    )
+    level, details = verdicts(board())["10"]
+    assert level == "FAIL" and "сторож корпуса слеп" in details
+    board.logs(
+        "proximity-guard",
+        "[ERROR] [proximity_guard]: 🛡️ нет свежих скана или одометрии (> 0.5 с) — зона НЕ контролируется\n"
+        "[INFO] [proximity_guard]: 🛡️ скан и одометрия идут — зона под контролем\n",
+    )
+    assert verdicts(board())["10"][0] == "PASS"
+
+
 def test_traces_stale_guard_and_silent_agent_fail_row_10(board):
     board.logs("teleop", "AttributeError: 'RcutilsLogger' object has no attribute 'warn'\n")
     assert "teleop=1" in verdicts(board())["10"][1]
