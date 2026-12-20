@@ -45,7 +45,7 @@
   ros__parameters:
     # Какие транспорты image_transport объявлять (image_common 6.x на Lyrical: <тема>.enable_pub_plugins, по умолчанию
     # все пять — raw, compressed, compressedDepth, theora, zstd). Берут: сырой цвет — vision-hailo, vision-face;
-    # compressed цвета — apriltag (apriltag_config.yaml: image_transport compressed), консоль и telegram; глубину —
+    # compressed цвета — консоль и telegram (детектор меток с #6575 берёт сырой внутри процесса); глубину —
     # сырую vision-hailo, compressedDepth — консоль и telegram (шлюз площадки пропускает только compressed и
     # compressedDepth: docker/main/config/site_gateway/whitelist.yaml). theora и zstd не берёт никто — на роботе
     # 20.12.2026 было 6 лишних тем у OAK-D. Имена параметров сверены на роботе: ros2 param list /camera/camera.
