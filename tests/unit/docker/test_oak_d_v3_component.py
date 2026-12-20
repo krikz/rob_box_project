@@ -12,6 +12,9 @@
    компонентом ``depthai_ros_driver::Driver`` в ``rclcpp_components/component_container``
    (``share/depthai_ros_driver/launch/driver.launch.py``) — так и у нас.
 3. **Скорость USB.** С ``SUPER`` камера после заливки прошивки сразу сбрасывается в загрузчик, с ``HIGH`` — встаёт.
+4. **Моно-камеры OAK-D-LITE** (OV7251) — только 640×480. v3 просит их размером обработки стерео
+   (``depth.i_width/i_height``); с 1280×720: «Camera(2) - No available sensor config». С 640×480 — «Driver ready!»,
+   цвет и глубина по 5 Гц, глубина выровнена к RGB и выходит 1280×720 (camera_info глубины, 12:03Z).
 """
 
 import ast
@@ -113,3 +116,13 @@ def test_image_build_checks_the_container_and_the_component():
     assert "ros2 pkg executables rclcpp_components | grep -qx 'rclcpp_components component_container'" in text
     assert "ros2 component types | grep -qx '  depthai_ros_driver::Driver'" in text
     assert "ros2 pkg executables depthai_ros_driver | grep -qx 'depthai_ros_driver driver'" not in text
+
+
+def test_stereo_processing_size_fits_the_oak_d_lite_mono_sensors():
+    params = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))["/camera/camera"]["ros__parameters"]
+    depth = params["depth"]
+    assert (depth["i_width"], depth["i_height"]) == (640, 480), "OV7251 у OAK-D-LITE — только 640×480"
+    # глубина выровнена к цвету: выходит его размером, это и ждёт gaze.py (STATUS_DEPTH_SIZE_MISMATCH иначе)
+    assert depth["i_aligned"] is True
+    assert depth["i_board_socket_id"] == 0
+    assert (params["color"]["i_width"], params["color"]["i_height"]) == (1280, 720)

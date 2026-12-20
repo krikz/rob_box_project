@@ -117,8 +117,13 @@
       i_alpha_scaling: 0.0
       i_aligned: true                  # Align depth to RGB frame for RGBD SLAM (v2: i_align_depth)
       i_board_socket_id: 0             # выравнивание к CAM_A (RGB)
-      i_width: 1280                    # v2: camera.i_stereo_width / i_stereo_height
-      i_height: 720
+      # Размер ОБРАБОТКИ стерео: им v3 запрашивает кадры моно-камер. На роботе OAK-D-LITE (драйвер: «Device type:
+      # OAK-D-LITE»), моно OV7251 умеют только 640×480; с 1280×720 (как было с v2: camera.i_stereo_width) драйвер
+      # падает «Camera(2) - No available sensor config … Request 0: size: 1280x720» (испытание 20.12.2026 11:56Z).
+      # Выровненная к RGB глубина (i_aligned) всё равно выходит размером цвета: camera_info глубины 1280×720,
+      # camera_color_optical_frame (опыт 12:03Z) — gaze.py vision-hailo берёт глубину только размера кадра цвета.
+      i_width: 640
+      i_height: 480
     infra1:    # rs_compat: моно-камера стерео
       i_low_bandwidth: false
       i_fps: 5.0
