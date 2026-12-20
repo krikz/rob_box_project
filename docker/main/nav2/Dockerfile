@@ -80,6 +80,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 #   older than costmap_freshness_tolerance; past the skip limit it fails closed
 #   (#5003). behavior_server keeps the copy's stamp itself: a member in
 #   CostmapSubscriber would change a layout stock Nav2 binaries share.
+# nav2_common (the nav2_package() CMake macro) is a build tool: the runtime image has no apt package of it, so
+# colcon builds it from the same tag first; nothing of it is copied to /opt/ros.
 # NAV2_PATCH_SET chooses what is rebuilt (docs/research/2026-12-20-nav2-1.5.4-patch-bugs.md):
 # - light (default): nav2_controller and nav2_navfn_planner with the first four
 #   patches — their bugs are in the 1.5.4 code. Leaf packages: no other Nav2
@@ -125,7 +127,7 @@ RUN for package in nav2-controller nav2-navfn-planner \
     && rm -rf /var/lib/apt/lists/*
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix && \
     colcon build --base-paths /tmp/nav2-fix/src/navigation2 \
-        --packages-select nav2_navfn_planner nav2_controller \
+        --packages-select nav2_common nav2_navfn_planner nav2_controller \
         \$(if [ '${NAV2_PATCH_SET}' = full ]; then echo nav2_costmap_2d nav2_behaviors; fi) \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF" \
     && : install-rebuilt-begin \
