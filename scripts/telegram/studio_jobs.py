@@ -205,7 +205,8 @@ _save_fields = save_fields
 
 
 def report(state_path: Path, post_id: str, action: str, progress, started: float, out, ok: bool) -> None:
-    """Итог работы в журнал и в состояние: причина неудачи — в state.posts[id].last_error (#4513).
+    """Итог работы в журнал и в состояние: причина неудачи — в state.posts[id].last_error (#4513),
+    удачная работа — в last_done.
 
     Раньше журнал писал «не вышло за 13.5 с» без причины, а причина жила только в индикаторе у Шифу.
     """
@@ -224,6 +225,12 @@ def report(state_path: Path, post_id: str, action: str, progress, started: float
         if ok:
             record.pop("last_error", None)
             record["active_at"] = time.time()
+            # Что сделано последним — словами индикатора: по этому ответчик скажет, где результат.
+            record["last_done"] = {
+                "at": st.now_iso(),
+                "action": action,
+                "result": str(getattr(progress, "result", "") or "")[:300],
+            }
             return
         record["last_error"] = {
             "at": st.now_iso(),
