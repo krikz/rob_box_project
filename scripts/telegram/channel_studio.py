@@ -54,6 +54,7 @@ ACTION_ANIMATE = "animate"  # «Анимация»: GIF ≤ 2 МБ (studio_motio
 ACTION_VIDEO = "video"  # «Видео»: MP4 ≤ 50 МБ по просьбе Шифу или кнопке-предложению моста (#4513)
 ACTION_FREEFORM = "edit"  # свободный текст Шифу к черновику (кнопкой — только «к какому черновику?»)
 ACTION_FILE = "file"  # файл от Шифу в черновик (кнопкой — только «к какому черновику?»)
+FILE_NEW_POST = "new"  # вместо id черновика в той же кнопке: «новый пост с этим файлом»
 ACTION_POST = "post"  # «Пришли пост»: прислать собранный черновик (текст + медиа) в чат
 
 # Чем переделать пост по кнопке Шифу (решение Шифу, 06.11).
@@ -314,6 +315,10 @@ class StudioBot:
             part.unlink(missing_ok=True)
         return ""
 
+    def delete_message(self, chat_id: int, message_id: int) -> dict:
+        """Убрать своё сообщение. Telegram отдаёт ошибку, если оно старше 48 ч, — решает вызывающий."""
+        return self._post("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     def edit_message_caption(
         self, chat_id: int, message_id: int, caption: str, keyboard: Optional[dict] = None
     ) -> dict:
@@ -362,8 +367,9 @@ def post_keyboard(post_id: str) -> dict:
     """Кнопки черновика: итерация текста, медиа и решение.
 
     Решение Шифу (06.11): на обсуждение приходит готовый пост, дальше
-    он крутится кнопками — «короче», «проще», «подача», «медиа» — и
-    правится на месте, без новых сообщений.
+    он крутится кнопками — «короче», «проще», «подача», «медиа». Черновик в чате
+    один, но с 20.12 новая версия приходит заново последним сообщением, а прежняя
+    убирается: правку на месте не было видно (studio_jobs.update_draft).
     """
     return keyboard(
         [
@@ -452,6 +458,34 @@ def next_slot(now: Optional[datetime] = None) -> datetime:
     return now + timedelta(days=7)
 
 
+def free_slot(queue_dir: Path, now: Optional[datetime] = None) -> datetime:
+    """Слот, в который новый пост действительно выйдет: ближайший, не занятый уже одобренными постами.
+
+    Публикатор выпускает один пост за запуск — первый по номеру одобренный с наступившим сроком, и не чаще
+    раза в 48 ч (``channel_lib.next_post``). Разбор 20.12: второй одобренный за день пост получил тот же
+    ``not_before``, что и первый, и студия пообещала обоим вторник — выйти же второй мог только в четверг.
+    Здесь тот же порядок проигрывается вперёд по слотам: кто выйдет раньше нового поста, тот и занимает слот.
+    """
+    now = now or datetime.now(timezone.utc)
+    try:
+        posts = lib.load_queue(queue_dir)
+    except (OSError, ValueError):
+        return next_slot(now)  # очередь не читается — прежнее поведение; файл поста всё равно ляжет
+    ahead = [post.not_before for post in posts if post.status == "approved"]  # по номеру — в порядке выхода
+    last = lib.last_posted_at(posts)
+    anchor = last.replace(minute=0, second=0, microsecond=0) if last is not None else None
+    slot = next_slot(now)
+    for _ in range(len(ahead) + 8):
+        if anchor is None or slot - anchor >= lib.MIN_GAP:
+            due = [index for index, not_before in enumerate(ahead) if not_before <= slot]
+            if not due:
+                return slot
+            ahead.pop(due[0])
+            anchor = slot
+        slot = next_slot(slot)
+    return slot
+
+
 def queued_slot(path: Path) -> Optional[datetime]:
     """Срок поста — из его файла очереди (not_before), а не «ближайший слот сейчас».
 
@@ -505,7 +539,7 @@ def queue_post(post: dict, queue_dir: Path, now: Optional[datetime] = None) -> O
     number = _queue_number(queue_dir, post_id)
     slug = re.sub(r"[^a-z0-9]+", "-", (post.get("title") or post_id).lower()).strip("-")[:40] or "post"
     path = queue_dir / f"{number:03d}-{slug}.md"
-    slot = next_slot(now)
+    slot = free_slot(queue_dir, now)
     # Инфографика студии живёт в docker/studio/run/media (media_path), готовое медиа — в репо (media_ref).
     media = post.get("media_ref") or post.get("media_path") or ""
     head = [
@@ -792,8 +826,10 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
             if not pending.get("media"):
                 runner.submit(key, _say, bot, "Файл, о котором спрашивал, уже не найти — пришли его ещё раз.")
                 return 1
+            # «Новый пост с этим файлом»: черновика нет — файл станет заявкой (studio_file_post).
+            post_id = "" if item_id == FILE_NEW_POST else item_id
             runner.submit(
-                key, studio_inbox.attach_job, bot, state_path, item_id, pending["media"],
+                key, studio_inbox.attach_job, bot, state_path, post_id, pending["media"],
                 pending.get("text", ""), pending.get("message_id"), out,
             )  # fmt: skip
             return 1
@@ -990,7 +1026,7 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
             )
     answer, offer = split_reply(run_reply_agent(text, idea))
     if not answer:
-        answer = "Не смог ответить сейчас — модель не дала ответа, который прошёл бы проверку."
+        answer = "Модель сейчас не ответила — это сбой студии, а не отказ: причина записана в журнал."
     buttons = None
     if post and offer:
         # Модель предлагает действие полем offer, кнопку строит код (#4513).
@@ -1002,8 +1038,8 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
     elif post:
         # Подсказку строит код, а не модель: как править черновик — знает студия, а не LLM.
         answer += (
-            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «ролик до/после», «убери …») пиши прямо сюда — "
-            "студия сделает её на месте."
+            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «другой трек», «убери …») пиши прямо сюда — "
+            "студия сделает её и пришлёт черновик заново."
         )
     elif offer and candidates:
         # Неясно, о каком из черновиков речь: не пустота вместо обещанной кнопки, а выбор кнопками —
@@ -1075,16 +1111,27 @@ def discussed_idea(state: dict) -> dict:
 
 
 def run_reply_agent(text: str, idea: dict) -> str:
-    """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом)."""
+    """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом).
+
+    Модель иногда молчит или отвечает не по схеме: одна повторная попытка. Причина пустого ответа — в журнал
+    сервиса (stderr): 20.12 на просьбу про звук ушла отписка «модель не дала ответа», а почему — узнать было негде.
+    """
     script = Path(__file__).with_name("studio_reply.py")
     cmd = ["python3", str(script), "--message", text, "--json"]
     if idea.get("id"):
         cmd += ["--idea-id", idea["id"]]
-    try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return (done.stdout or "").strip()
+    for attempt in (1, 2):
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"ответчик: попытка {attempt} — {type(exc).__name__}", file=sys.stderr, flush=True)
+            continue
+        answer = (done.stdout or "").strip()
+        if answer:
+            return answer
+        reason = (done.stderr or "").strip().splitlines()[-1:] or [f"код {done.returncode}, вывода нет"]
+        print(f"ответчик: попытка {attempt} без ответа — {reason[0][:300]}", file=sys.stderr, flush=True)
+    return ""
 
 
 WATCH_LOCK = Path(os.environ.get("STUDIO_WATCH_LOCK", "/tmp/studio-poll.lock"))
@@ -1129,6 +1176,14 @@ def watch(
     runner = JobRunner(threaded=True, out=out)
     total = 0
     try:
+        try:
+            import studio_file_post
+
+            # Сервис перезапускает каждая выкатка: заявка по файлу Шифу, которая в этот момент собиралась,
+            # не теряется.
+            studio_file_post.resume(bot, state_path, runner, out)
+        except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
+            out(f"[studio-watch] заявку по файлу поднять не удалось: {type(exc).__name__}: {exc}")
         while True:
             try:
                 total += poll_once(bot, state_path, timeout=timeout, out=out, runner=runner)
@@ -1324,8 +1379,8 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
     if not result.get("ok"):
         out(f"черновик не отправлен: {result.get('description')}")
         return 0
-    # message_id нужен для правки на месте: по кнопке «короче» текст меняется
-    # в том же сообщении, а не приходит новым.
+    # message_id — адрес черновика в чате: по нему кнопка находит запись, а новая
+    # версия убирает прежнее сообщение (studio_jobs.update_draft).
     message_id = (result.get("result") or {}).get("message_id")
     if message_id:
         post["message_id"] = message_id
@@ -1450,6 +1505,13 @@ POST_FIELDS = (
     # Полные факты черновика: нужны, чтобы вернуть событие в ожидание,
     # если товарищ Шифу не ответил (TTL).
     "fact_dicts",
+    # Пост по файлу Шифу (studio_file_post): слова Шифу и справка — факты только этого черновика; особое задание
+    # тексту; сам файл — чтобы кнопка «Медиа» могла к нему вернуться.
+    "own_facts",
+    "brief",
+    "file_notes",
+    "shifu_file",
+    "file_look",
     "show",
     "message_id",
     "message_kind",

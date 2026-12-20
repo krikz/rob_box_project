@@ -217,3 +217,53 @@ def test_equal_materials_with_replaced_pitches_do_not_hit_a_stale_cache():
     scrambled = replace(mat, melody=tuple(replace(e, midi=60 + (k * 5) % 7) for k, e in enumerate(mat.melody)),
                         bass=())
     assert _score(scrambled) < _score(mat)
+
+
+def _best_match_without_early_exit(voices, refs):
+    """``best_match`` до раннего выхода: полный перебор голосов и эталонов."""
+    best = None
+    for name, voice in voices.items():
+        idx = ta._voice_index(voice)
+        for ref in dict.fromkeys(tuple(r) for r in refs):
+            if len(ref) < 2 or len(voice) < len(ref):
+                continue
+            share, start = ta._share(voice, idx, ref)
+            if best is None or share > best[0]:
+                best = (share, name, start)
+    return best
+
+
+def test_early_exit_gives_the_same_answer_as_the_full_search():
+    """Ранний выход на годности ``PERFECT`` итог не меняет: совпадения, ничьи, промахи — на одних и тех же голосах."""
+    import random
+
+    rng = random.Random(3526)
+    refs = [ta.pitches(_contour(_MOTIF)), ta.pitches(_contour(_MOTIF[:7])), ta.pitches(_contour([60, 62, 64, 65]))]
+    cases = 0
+    for _ in range(60):
+        voices = {}
+        for name in ("melody", "bass", "part:1", "part:2"):
+            notes = [rng.randrange(48, 84) for _ in range(rng.randrange(4, 60))]
+            if rng.random() < 0.4:
+                at = rng.randrange(len(notes) + 1)
+                shift = rng.randrange(-12, 13)
+                notes[at:at] = [m + shift for m in _MOTIF]
+            voices[name] = notes
+        assert ta.best_match(voices, refs) == _best_match_without_early_exit(voices, refs)
+        cases += 1
+    assert cases == 60
+
+
+def test_a_perfect_match_stops_the_search(monkeypatch):
+    """Мотив целиком в мелодии: бас и партии уже не считаются (ничья всё равно за мелодией)."""
+    seen = []
+    share = ta._share
+
+    def counted(voice, idx, ref):
+        seen.append(tuple(voice))
+        return share(voice, idx, ref)
+
+    monkeypatch.setattr(ta, "_share", counted)
+    voices = {"melody": _padded(_MOTIF), "bass": _padded(_MOTIF), "part:1": _padded(_MOTIF[:5])}
+    assert ta.best_match(voices, [ta.pitches(_contour(_MOTIF))]) == (ta.PERFECT, "melody", 12)
+    assert seen == [tuple(voices["melody"])]

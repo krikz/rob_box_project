@@ -175,8 +175,9 @@ def test_rule_rewrites_the_draft_with_rule_in_the_prompt(run_env, monkeypatch): 
     assert st.load_state(path)["rules"][0]["text"] == " ".join(RULE.split())
 
 
-def test_text_draft_recorded_as_media_is_edited_as_it_really_is(tmp_path):
-    """Живая проверка 09.11: запись «media», а в Telegram текст — правка не падает, сообщение получает ролик."""
+def test_text_draft_recorded_as_media_gets_the_clip_whatever_the_old_message_was(tmp_path):
+    """Живая проверка 09.11: запись «media», а в Telegram текст. Новая версия приходит заново с роликом,
+    прежнее сообщение убирается — его настоящий вид больше не мешает. Файла нет — правим то, что есть на деле."""
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(b"mp4")
 
@@ -188,8 +189,14 @@ def test_text_draft_recorded_as_media_is_edited_as_it_really_is(tmp_path):
     bot = RealTextMessage()
     record = {"id": "p1", "message_id": 77, "message_kind": "media", "media_path": str(clip), "body_html": "x"}
     assert jobs.update_draft(bot, record, SHIFU) == (True, "")
-    assert [c for c in bot.calls if c[0] == "editMessageMedia" and c[1] == str(clip) and c[2] == 77]
-    assert record["message_kind"] == "media"
+    assert [c for c in bot.calls if c[0] == "sendMedia" and c[1] == str(clip)]
+    assert ("deleteMessage", 77) in bot.calls
+    assert record["message_kind"] == "media" and record["message_id"] != 77 and record["old_message_ids"] == [77]
+
+    gone = {"id": "p1", "message_id": 78, "message_kind": "media", "media_path": str(tmp_path / "gone.mp4"), "body_html": "x"}
+    assert jobs.update_draft(bot, gone, SHIFU) == (True, "")
+    assert [c for c in bot.calls if c[0] == "editMessageText" and c[2] == 78], "ролика на диске нет — правка на месте"
+    assert gone["message_kind"] == "text" and gone["message_id"] == 78
 
 
 # --------------------------------------------------------------------------- 4. раскладка и reply на ролик

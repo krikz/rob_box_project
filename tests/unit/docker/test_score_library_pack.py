@@ -305,6 +305,51 @@ def test_new_version_replaces_files_in_the_same_directory(builder, fetcher, tmp_
     assert json.loads((target / "LIBRARY.json").read_text(encoding="utf-8"))["version"] == "2026.10.08.1"
 
 
+def _tiny_pack(path: Path, *, duplicate: bool = False) -> list[str]:
+    # Порядок намеренно не алфавитный. В конце может повториться самый первый файл.
+    entries = [
+        ("pdmx_z.json", b"{}"),
+        ("score_index.db", b"index"),
+        ("pdmx_a.json", b"{}"),
+        ("LIBRARY.json", b'{"version":"sample","scores":2}'),
+    ]
+    if duplicate:
+        entries.append(entries[0])
+    with tarfile.open(path, "w:gz") as tar:
+        for name, payload in entries:
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    return [name for name, _ in entries]
+
+
+def test_extract_preserves_archive_order(fetcher, tmp_path):
+    archive = tmp_path / "scores.tar.gz"
+    expected = _tiny_pack(archive)
+    assert fetcher.extract(archive, tmp_path / "stage", {"version": "sample", "scores": 2}) == expected
+
+
+def test_hook_rejects_nonadjacent_duplicate_before_install(fetcher, tmp_path):
+    archive = tmp_path / "scores.tar.gz"
+    _tiny_pack(archive, duplicate=True)
+    payload = archive.read_bytes()
+    lock = {
+        "version": "sample",
+        "registry": "http://registry.test",
+        "repository": "test/scores",
+        "scores": 2,
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "size": len(payload),
+    }
+    target = tmp_path / "scores"
+    target.mkdir()
+    (target / "pdmx_z.json").write_bytes(b"previous")
+    with pytest.raises(fetcher.PackError, match="недопустимый элемент 'pdmx_z[.]json'"):
+        fetcher.apply(lock, target, opener=serving(payload))
+    assert (target / "pdmx_z.json").read_bytes() == b"previous"
+    assert [item.name for item in target.iterdir()] == ["pdmx_z.json"]
+
+
 def test_hook_rejects_nested_or_hidden_members(builder, fetcher, tmp_path):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:

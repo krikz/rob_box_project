@@ -251,6 +251,7 @@
 | `nodes` | схема узлов (3 Pi и что на каком) | `nodes: [{name, role, items}]`, `source` |
 | `before_after` | было → стало или цель → факт | `pairs: [{label, before, after, status, note, source}]` |
 | `timeline` | таймлайн недели (влитые фичи) | `events: [{date, text, source}]` |
+| `card` | карточка поста: заголовок и 1–3 мысли; `tone: note` — оговорка «где проверено» другим цветом | `headline`, `lines: [{text, source, tone?}]` |
 
 Общие поля: `title`, `subtitle`. **У каждой цифры есть `source`** (файл репо с разделом или issue); без него генератор
 отказывается рисовать (`SpecError`). Источник печатается в подвале картинки. Числа берём из репо и прогонов, на память не вписываем:
