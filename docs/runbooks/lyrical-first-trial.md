@@ -268,7 +268,10 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 
 Записать, не критерий отката: `docker stats --no-stream` (`oak-d` на Humble — 75–81 % ядра; 20.12: Humble 69,9 %,
 Lyrical 51,6–66,6 %), `vcgencmd measure_temp` (ниже 75 °C; 20.12 — 69,2–69,7 °C), частоту IMU (20.12: Lyrical 224,8–232,3 Гц,
-Humble 246,8 Гц — Мотору для `imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble.
+Humble 246,8 Гц — Мотору для `imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble
+(20.12: `camera_info` fx 919,1 против 1007,2 на Humble — v3 с `i_resize_mode: CROP` берёт всю ширину сенсора, v2 в
+режиме 1080P брал середину 1920 из 2104 точек; поле зрения шире — 69,7° × 42,8° против 64,9° × 39,3°, предметы в кадре
+на 8,7 % мельче: на столько же короче дальность меток AprilTag и порога лица `min_face_px`).
 
 Камера на роботе — **OAK-D-LITE** (моно OV7251, только 640×480), не OAK-D. На Lyrical (depthai 3.13, depthai-ros 3.5.0)
 драйвер идёт компонентом `depthai_ros_driver::Driver` в `/camera/camera_container` (healthcheck `oak-d` — по
