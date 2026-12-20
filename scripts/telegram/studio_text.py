@@ -1217,9 +1217,34 @@ def distorted_words(body: str, notes: list, facts: list) -> list:
     return problems
 
 
+# Строка факта о файле с распознанной речью (studio_file_look.evidence): речь в посте только пересказом.
+SPEECH_LINE = "Речь в ролике (распознано автоматически"
+QUOTE_RE = re.compile(r"«([^»]{12,})»")
+
+
+def quoted_speech(body: str, facts: list) -> list:
+    """Распознанную речь процитировали: живая проба 20.12 — «только что разучился» вместо «только что проснулся».
+
+    Whisper ошибается в словах, а цитата в посте — это «робот сказал ровно так». Пересказ («робот здоровается и
+    говорит, что готов к приключениям») — можно. Короткие кавычки — названия («Гипножаба», «бр-р-р») — не цитаты.
+    """
+    lines = [line for fact in facts for line in fact.get("evidence") or [] if line.startswith(SPEECH_LINE)]
+    spoken = [quote for line in lines for quote in re.findall(r"«([^»]+)»", line)]
+    heard = {_norm(word) for quote in spoken for word in WORD_RE.findall(quote) if len(word) >= 4}
+    if not heard:
+        return []
+    for quote in QUOTE_RE.findall(re.sub(r"<[^>]+>", " ", body or "")):
+        words = [_norm(word) for word in WORD_RE.findall(quote) if len(word) >= 4]
+        matched = [word for word in words if word in heard or any(_same_word(word, other) for other in heard)]
+        if len(words) >= 3 and 2 * len(matched) >= len(words):
+            return [f"речь из ролика не цитируй — распознавание ошибается в словах; перескажи смысл: «{quote[:60]}»"]
+    return []
+
+
 def file_post_problems(body: str, notes: list, facts: list) -> list:
-    """Проверки поста по файлу Шифу: искажённые его слова, оговорки о проверках, имена из кода даже в ``<code>``."""
-    problems = distorted_words(body, notes, facts)
+    """Проверки поста по файлу Шифу: искажённые его слова, оговорки о проверках, имена из кода даже в ``<code>``,
+    цитаты распознанной речи."""
+    problems = distorted_words(body, notes, facts) + quoted_speech(body, facts)
     if not FILE_CHECK_RE.search(" ".join(notes or [])):
         plain = " ".join(re.sub(r"<[^>]+>", " ", body or "").split())
         said = [sentence for sentence in SENTENCE_RE.split(plain) if FILE_CHECK_RE.search(sentence)]
