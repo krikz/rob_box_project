@@ -408,6 +408,11 @@ export class MockRobot {
   readonly nav: SimNavigator;
   /** Сервер стыковки симулятора (sim_dock.ts, #6302): шаги по времени. */
   readonly dock: SimDock;
+  /**
+   * Виден ли «узлу консоли» сервер стыковки (`robot_status.dock_service`, #6302). Проверить плитку без сервера:
+   * `__robBoxSim.robot.dockService = "missing"` — кнопки «СТАНЦИИ» гаснут, строка «НЕТ СТЫКОВКИ».
+   */
+  dockService: "ok" | "missing" | "unknown" = "ok";
   /** Последний teleop_twist — телеоп перебивает навигацию (twist_mux 90 > 10). */
   lastTeleopMs = -Infinity;
   /**
@@ -1095,6 +1100,7 @@ function dockCmd({ robot, session, cmd }: MockCommandContext): void {
   if (seq === null || (action !== "dock" && action !== "undock")) return nack(NAV_NACK.badPayload);
   if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return nack(NAV_NACK.floorHeld);
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
+  if (robot.dockService !== "ok") return nack("dock_unavailable");
   if (robot.dock.busy()) return nack("dock_busy");
   robot.nav.cancel(robot.now());
   // Как у консоли: «ушло в сервер стыковки» раньше, чем сервер ответил «принял».
@@ -1239,7 +1245,8 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         // Робот симулятора живёт в том же процессе, что и «консоль»: его одометрия всегда свежая.
         robotAgeMs: 0,
         supervisorService: robot.supervisorService,
-        typeMismatchCount: robot.typeMismatchCount
+        typeMismatchCount: robot.typeMismatchCount,
+        dockService: robot.dockService
       })
   },
   // Рамки детекций (#6037): человек ходит по кадру главного экрана, чашка стоит на месте; 5 Гц, как консоль.

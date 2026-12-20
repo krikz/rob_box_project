@@ -43,6 +43,8 @@ class StatusAggregator:
     robot_seen_monotonic: Optional[float] = None
     # Видна ли узлу служба /supervisor/execute: "ok" | "missing" | "unknown" (core/service_watch.py, #5817).
     supervisor_service: str = "unknown"
+    # Видит ли узел сервер стыковки робота (/dock_robot): те же слова (drive_goals.report_dock_service, #6302).
+    dock_service: str = "unknown"
     # Темы и службы, по которым консоль и робот не слышат друг друга из-за разных версий сообщения
     # (core/type_watch.py, #6302).
     type_mismatch: tuple[str, ...] = ()
@@ -70,6 +72,10 @@ class StatusAggregator:
     def set_supervisor_service(self, state: str) -> None:
         """Видимость службы руля и режимов, как её сосчитал ``ServiceWatch`` (#5817)."""
         self.supervisor_service = str(state)
+
+    def set_dock_service(self, state: str) -> None:
+        """Видимость сервера стыковки робота (плитка «СТАНЦИЯ», #6302)."""
+        self.dock_service = str(state)
 
     def set_type_mismatch(self, topics: tuple[str, ...]) -> None:
         """Темы и службы с разными версиями сообщения у консоли и робота, как их нашёл ``TypeWatcher`` (#6302)."""
@@ -125,6 +131,7 @@ class StatusAggregator:
             robot_age_ms=self.robot_age_ms(now_monotonic),
             supervisor_service=self.supervisor_service,
             type_mismatch_count=len(self.type_mismatch),
+            dock_service=self.dock_service,
             battery_pct=self.battery_pct if self.battery_pct is not None else -1,
             battery_v=self.battery_v,
             wifi_rssi=self.wifi_rssi if self.wifi_rssi is not None else 0,

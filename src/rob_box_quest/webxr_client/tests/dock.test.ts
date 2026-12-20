@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   DOCK_BUTTON_WORDS,
+  DOCK_NO_SERVER_LINE,
   DOCK_REASONS_WITH_TEXT,
   DOCK_TITLE,
   INITIAL_DOCK_STATE,
@@ -50,6 +51,8 @@ import {
 import { CONSOLE_HEIGHT_M, OPERATOR_EYE_HEIGHT_M, consolePoint, consolePose, dmm, sightAngles } from "../src/scene/console_layout";
 import { STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_H_M, STREAMS_PANEL_W_M } from "../src/scene/streams_panel";
 import { SIM_DOCK_STEPS, SIM_UNDOCK_MS, SimDock } from "../src/dev/sim_dock";
+import { encodeRobotStatus } from "../src/dev/sim_encoders";
+import { parseRobotStatus } from "../src/scene/status_hud";
 
 const sent = reduceDock(INITIAL_DOCK_STATE, { kind: "sent", seq: 7, action: "dock" });
 
@@ -174,6 +177,39 @@ describe("слова плитки", () => {
     expect(dockView(INITIAL_DOCK_STATE, { connected: true, stop: true }).canSend).toBe(false);
     const live = reduceDock(sent, status("active"));
     expect(dockView(live, { connected: true, stop: false })).toMatchObject({ live: true, canSend: false });
+  });
+});
+
+describe("сервер стыковки у робота (robot_status.dock_service)", () => {
+  const link = { connected: true, stop: false };
+
+  it("сервера нет — кнопки гаснут, строка «НЕТ СТЫКОВКИ»; идущую стыковку можно отменить", () => {
+    expect(dockView(INITIAL_DOCK_STATE, { ...link, server: "missing" })).toEqual({
+      line: DOCK_NO_SERVER_LINE,
+      level: "unknown",
+      live: false,
+      canSend: false
+    });
+    const live = reduceDock(sent, status("active"));
+    expect(dockView(live, { ...link, server: "missing" })).toMatchObject({ live: true, canSend: false });
+    // Итог прежней стыковки остаётся на плитке, а нажать снова нельзя.
+    const done = reduceDock(sent, status("succeeded"));
+    expect(dockView(done, { ...link, server: "missing" })).toMatchObject({ line: "НА СТАНЦИИ", canSend: false });
+  });
+
+  it("сервер виден или узел о нём не знает — кнопки как раньше", () => {
+    for (const server of ["ok", "unknown", undefined] as const) {
+      expect(dockView(INITIAL_DOCK_STATE, { ...link, server }).canSend, String(server)).toBe(true);
+    }
+  });
+
+  it("поле разбирается из robot_status; у старого узла его нет", () => {
+    const base = {
+      batteryPct: 80, batteryV: null, wifiRssi: 0, mode: "idle", velLinear: 0, velAngular: 0, tsMs: 1, robotAgeMs: 0
+    };
+    expect(parseRobotStatus(encodeRobotStatus({ ...base, dockService: "missing" }))!.dock_service).toBe("missing");
+    expect(parseRobotStatus(encodeRobotStatus({ ...base, dockService: "ok" }))!.dock_service).toBe("ok");
+    expect("dock_service" in parseRobotStatus(encodeRobotStatus(base))!).toBe(false);
   });
 });
 
@@ -418,6 +454,14 @@ describe("main.ts: проводка плитки «СТАНЦИЯ»", () => {
       "sendCmd(dockCancelCommand());",
       "}"
     ]);
+  });
+
+  it("сервер стыковки из robot_status доходит до плитки", () => {
+    const note = codeLines(bracedBlock(source, /function noteRobotStatus\(status: RobotStatus \| null\): void \{/));
+    expect(note).toContain("dockServer = status?.dock_service ?? \"unknown\";");
+    expect(source).toContain(
+      "bridge.setDock(dockView(dock, { connected: !disconnected, stop: operatorStop.active, server: dockServer }));"
+    );
   });
 
   it("гейт стыковки создаётся до сокета", () => {

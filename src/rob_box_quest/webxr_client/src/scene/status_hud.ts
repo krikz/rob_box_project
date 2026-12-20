@@ -46,7 +46,7 @@ export {
 
 /**
  * robot_status (0x1201), meta-quest-api.md §4 + поля battery_v (Wave 3.A), robot_age_ms (#5768),
- * supervisor_service (#5817) и type_mismatch_count (#6302).
+ * supervisor_service (#5817), type_mismatch_count и dock_service (#6302).
  */
 export interface RobotStatus {
   battery_pct: number;
@@ -69,6 +69,11 @@ export interface RobotStatus {
    * собран не с того коммита, что платы. 0 — расхождений нет или узел поля не шлёт. Имена — в `/healthz` узла.
    */
   type_mismatch_count: number;
+  /**
+   * Виден ли узлу консоли сервер стыковки робота (#6302, плитка «СТАНЦИЯ»): те же слова, что у `supervisor_service`.
+   * Поля нет — узел старше; плитка тогда кнопки не гасит.
+   */
+  dock_service?: SupervisorService;
 }
 
 export type SupervisorService = "ok" | "missing" | "unknown";
@@ -104,7 +109,8 @@ export function parseRobotStatus(payload: Uint8Array): RobotStatus | null {
     ts_ms: num(map.ts_ms, 0),
     robot_age_ms: num(map.robot_age_ms, -1),
     supervisor_service: supervisorService(map.supervisor_service),
-    type_mismatch_count: Math.max(0, Math.floor(num(map.type_mismatch_count, 0)))
+    type_mismatch_count: Math.max(0, Math.floor(num(map.type_mismatch_count, 0))),
+    ...(map.dock_service !== undefined ? { dock_service: supervisorService(map.dock_service) } : {})
   };
 }
 

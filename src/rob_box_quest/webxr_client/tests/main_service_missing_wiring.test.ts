@@ -59,6 +59,8 @@ describe("main.ts: the alert follows what the console node says about the robot'
 
     expect(body).toEqual([
       "bridge.setRobotStatus(status);",
+      // #6302: сервер стыковки — плитке «СТАНЦИЯ»; до раннего выхода, чтобы он не пропускал перемену.
+      "dockServer = status?.dock_service ?? \"unknown\";",
       "const missing = serviceMissing(status);",
       "if (missing === robotServiceMissing) return;",
       "robotServiceMissing = missing;",

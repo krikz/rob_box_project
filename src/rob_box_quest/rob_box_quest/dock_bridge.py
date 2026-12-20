@@ -156,6 +156,14 @@ class DockBridge:
         log.info("quest dock: cancel %s seq=%d", active.action, active.seq)
         return True
 
+    def server_ready(self) -> Optional[bool]:
+        """Виден ли узлу сервер стыковки (действие ``/dock_robot``); ``None`` — спросить не вышло (узел закрывается)."""
+        try:
+            ready = self._clients[ACTION_DOCK].server_is_ready()
+        except Exception:  # noqa: BLE001 — граф недоступен: это «не знаю», а не «нет»
+            return None
+        return ready if isinstance(ready, bool) else None
+
     def has_active(self) -> bool:
         with self._lock:
             return self._active is not None
