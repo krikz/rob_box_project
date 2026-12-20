@@ -77,6 +77,10 @@ python3() {
         echo "$START_POSE_ANSWER"
         return
     fi
+    # behavior_footprint.py --print (#6302): BARE_FOOTPRINT_PRINT=fail — голый контур не прочитан (код 2).
+    if [[ "$1" == /scripts/behavior_footprint.py && "$2" == --print && "${BARE_FOOTPRINT_PRINT:-}" == fail ]]; then
+        return 2
+    fi
     echo "RUN: python3 $*"
     # active_db.py record (#4346) стоит на выводе launch и пропускает его дальше как есть.
     if [[ "$1" == /scripts/active_db.py && "$2" == record ]]; then cat; fi
@@ -105,7 +109,8 @@ kill() { :; }
 """
 
 SIM_SWITCHES = (
-    "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "RTABMAP_START_MODE",
+    "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "NAV2_BEHAVIOR_BARE_FOOTPRINT",
+    "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
     "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
@@ -757,6 +762,61 @@ def test_nav2_bad_smoother_switch_fails_loudly():
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SMOOTH_CMD_VEL": "yes"})
     assert r.returncode != 0
     assert "NAV2_SMOOTH_CMD_VEL='yes'" in r.stdout
+
+
+# ── Голый контур поведениям (#6302, опыт «тупик» 20.12.2026) ─────────────────
+# NAV2_BEHAVIOR_BARE_FOOTPRINT ставит compose (робот и сим, по умолчанию true). Без переменной команды узлов — ровно
+# как до 20.12 (test_nav2_without_flag_is_unchanged): сервер поведений на контуре карты, публикатора нет.
+
+BARE_PUBLISHER = "RUN: python3 /scripts/behavior_footprint.py " + PARAMS
+BARE_TOPIC_ARG = "-p local_footprint_topic:=behavior_footprint"
+
+
+def test_nav2_bare_footprint_publisher_and_behavior_server_topic():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "true"})
+    assert r.returncode == 0, r.stdout
+    assert BARE_PUBLISHER + " --ros-args -r __node:=behavior_footprint" in commands(r.stdout)
+    behavior = _nav2_cmd(r.stdout, "nav2_behaviors behavior_server")
+    assert f"--params-file {PARAMS} {BARE_TOPIC_ARG} -r __node:=behavior_server" in behavior
+    # -p после --params-file: значение из командной строки главнее файла (так же use_sim_time в симе).
+    others = [line for line in nav2_node_lines(r.stdout) if "behavior_server" not in line]
+    assert not any("local_footprint_topic" in line for line in others)
+    assert "Поведениям — контур корпуса без footprint_padding" in r.stdout
+
+
+def test_nav2_bare_footprint_reads_the_same_overlays_as_the_nodes():
+    a, b = (SIM_NAV2 / "global_static.yaml").as_posix(), (SIM_NAV2 / "footprint_radius.yaml").as_posix()
+    r = run_script(
+        "nav2/start_nav2_direct.sh",
+        {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "true", "NAV2_PARAMS_OVERLAYS": f"{a} {b}", "USE_SIM_TIME": "true"},
+    )
+    assert r.returncode == 0, r.stdout
+    assert (
+        f"{BARE_PUBLISHER} {a} {b} --ros-args -p use_sim_time:=true -r __node:=behavior_footprint" in commands(r.stdout)
+    )
+    assert f"RUN: python3 /scripts/behavior_footprint.py --print {PARAMS} {a} {b}" in r.stdout
+
+
+def test_nav2_bare_footprint_unreadable_keeps_the_map_outline():
+    r = run_script(
+        "nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "true", "BARE_FOOTPRINT_PRINT": "fail"}
+    )
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == nav2_expected("")
+    assert "голый контур поведениям не прочитан" in r.stdout
+
+
+def test_nav2_bare_footprint_off_is_the_old_command():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "false"})
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == nav2_expected("")
+
+
+def test_nav2_bad_bare_footprint_switch_fails_loudly():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "yes"})
+    assert r.returncode != 0
+    assert "NAV2_BEHAVIOR_BARE_FOOTPRINT='yes'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
 
 
 # ── Зоны скорости: SpeedFilter включается только с маской (решение Шифу 10.11) ──

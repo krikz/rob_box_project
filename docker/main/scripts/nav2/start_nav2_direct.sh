@@ -83,6 +83,30 @@ case "${NAV2_SMOOTH_CMD_VEL:-false}" in
         ;;
 esac
 
+# NAV2_BEHAVIOR_BARE_FOOTPRINT=true (#6302, опыт «тупик» 20.12.2026) — Spin, BackUp и DriveOnHeading проверяют
+#   столкновение по контуру корпуса БЕЗ footprint_padding. Карта и DWB свой запас 0.03 сохраняют. Контур публикует
+#   behavior_footprint.py из тех же файлов параметров (footprint локальной карты), сервер поведений получает его тему.
+#   Зачем — в docstring behavior_footprint.py: в тупике проверка с запасом на клетках 5 см запирает все отъезды.
+#   Контур не прочитан — поведения остаются на контуре карты, как без переменной: ехать можно, только с прежним
+#   тупиком. Без переменной (или false) — как до 20.12. На роботе её ставит compose (по умолчанию true), в симе —
+#   SIM_BEHAVIOR_BARE_FOOTPRINT.
+BEHAVIOR_FOOTPRINT_ARGS=()
+case "${NAV2_BEHAVIOR_BARE_FOOTPRINT:-false}" in
+    false) ;;
+    true)
+        if BARE_FOOTPRINT="$(python3 /scripts/behavior_footprint.py --print "$PARAMS" "${OVERLAYS[@]}")"; then
+            BEHAVIOR_FOOTPRINT_ARGS=(-p local_footprint_topic:=behavior_footprint)
+            echo "Поведениям — контур корпуса без footprint_padding: $BARE_FOOTPRINT"
+        else
+            echo "ВНИМАНИЕ: голый контур поведениям не прочитан — Spin/BackUp/DriveOnHeading на контуре карты с запасом"
+        fi
+        ;;
+    *)
+        echo "❌ ОШИБКА: NAV2_BEHAVIOR_BARE_FOOTPRINT='$NAV2_BEHAVIOR_BARE_FOOTPRINT' — только true или false" >&2
+        exit 1
+        ;;
+esac
+
 # Ожидание готовности одометрии (топик /odom публикуется diff_drive_controller
 # одновременно с TF odom → base_footprint). Без этого local_costmap при
 # активации логирует "Invalid frame ID \"odom\" ... frame does not exist" —
@@ -210,11 +234,21 @@ ros2 run nav2_bt_navigator bt_navigator \
     -r /tf:=tf \
     -r /tf_static:=tf_static &
 
+# Голый контур поведениям (NAV2_BEHAVIOR_BARE_FOOTPRINT выше) — до сервера поведений, чтобы контур уже шёл, когда
+# тот подпишется. Узел живёт столько же, сколько узлы Nav2, и останавливается тем же stop_nodes.
+if [ "${#BEHAVIOR_FOOTPRINT_ARGS[@]}" -gt 0 ]; then
+    python3 /scripts/behavior_footprint.py "$PARAMS" "${OVERLAYS[@]}" \
+        --ros-args \
+        "${SIM_TIME_ROS_ARGS[@]}" \
+        -r __node:=behavior_footprint &
+fi
+
 ros2 run nav2_behaviors behavior_server \
     --ros-args \
     "${PARAMS_ARGS[@]}" \
     "${SIM_TIME_ROS_ARGS[@]}" \
     "${BEHAVIOR_REMAP[@]}" \
+    "${BEHAVIOR_FOOTPRINT_ARGS[@]}" \
     -r __node:=behavior_server \
     -r /tf:=tf \
     -r /tf_static:=tf_static &
