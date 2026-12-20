@@ -93,7 +93,35 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 (ниже 75 °C), частоту IMU (у драйвера v3 по умолчанию около 400 Гц против 248 на v2 — Мотору для
 `imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble.
 
-### 4.3. Sound Pi — _заполняют Зуб (образы) и Баюн (ход диалога)_
+### 4.3. Sound Pi
+
+#### Образы и службы — _заполняет Зуб_
+
+#### Ход диалога (Баюн)
+
+Всё на Sound Pi, контейнер `voice-assistant`. Опорные числа: робот на Humble 20.12.2026 — `healthy`, 46 % одного ядра,
+1.77 ГиБ из 5, смертей узлов 0; проба хода на ПК на образе Lyrical — 10 узлов, трасс 0, пять реплик из пяти `finished`.
+
+| № | Проверка (команда — только чтение) | Норма | Отказ → откат |
+|---|---|---|---|
+| 1 | `docker inspect -f '{{.State.Health.Status}}' voice-assistant` | `healthy` не позже 2 мин от старта (проверка здоровья смотрит и возраст отметки захвата звука) | `unhealthy` через 2 мин |
+| 2 | `docker logs voice-assistant 2>&1 \| grep -c "process started with pid"` и `… grep -c "process has died"` | 10 стартов, 0 смертей | узел падает и поднимается по кругу |
+| 3 | `docker logs voice-assistant 2>&1 \| grep -c "Traceback (most recent call last)"` | 0 | любая трасса из `rob_box_voice` / `rob_box_mcp_tools` / ядра |
+| 4 | строки старта в журнале: `▶ Захват аудио запущен`, `✅ dialog_node v2: personality`, `🎙️ speaker_id_node ready`, `TTS provider_state → 'minimax' (… reason: startup)`, `🔐 /mcp/execute: аутентификация включена` | все пять есть | нет любой из них через 2 мин; строка `[assembly] … provider … unavailable` (ключи не дошли до контейнера) |
+| 5 | человек в 1–2 м говорит «Роббокс, привет»; `docker logs --since 1m voice-assistant \| grep -E "🎤 STT|\[turn\]|SpeechEvent"` | за 10 с: `🎤 STT: …` → `📊 [turn] … stage=done status=finished … llm_provider=deepseek` → `SpeechEvent started` → `SpeechEvent finished … spoken_chars` = `text_len`; ответ слышен из динамика | нет `🎤 STT` (робот не слышит); `status` не `finished`; `SpeechEvent rejected`; `synthesized` есть, а `started` нет дольше 5 с |
+| 6 | «Роббокс, который час?» | в журнале `stage=executing`, затем `llm_calls=2`; робот называет время | ход кончился без `executing` или с отказом тула: связь `dialog_node` ↔ `mcp_server` (`/mcp/execute` → `/mcp/result`) не работает |
+| 7 | после п. 5: `… grep "SpeechEvent synthesized"` | `provider=minimax` | `💀 minimax помечен мёртвым` с причиной `TypeError` / `ImportError` (код, а не сеть). Сетевая причина — не отказ, а пометка: робот говорит через Yandex или Silero |
+| 8 | `docker stats --no-stream voice-assistant` через 5 мин покоя | память до 2,5 ГиБ, ЦП до 80 % одного ядра | память выше 4 ГиБ или в журнале `exit code -9` |
+| 9 | сообщение боту в Telegram (контейнер `telegram-bot`) | ответ за 15 с; в журнале `voice-assistant`: `💬 [tg-agent] … stage=done status=finished` | ответа нет |
+
+Без человека у робота пункты 5–6 заменяет `scripts/robot_dev/inject.sh "Роббокс, привет"` — робот ответит вслух; так
+проверяется всё, кроме микрофона и распознавания.
+
+Не отказ: `⚠ Renardo samples missing` и строки `Music stack …`, пока не поднялся `supercollider`; ошибки
+`opentelemetry … exporting traces`, если машина мониторинга недоступна.
+
+До испытания в ветку должны приехать синхронизацией из develop #6451 и #6454: без них при быстром отказе обеих облачных
+озвучек очередь речи запирается и робот молчит до перезапуска узла (#6450).
 
 ### 4.4. Консоль площадки и шлюз — _заполняет Шкипер_
 
