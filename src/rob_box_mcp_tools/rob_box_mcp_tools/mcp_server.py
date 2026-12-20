@@ -397,7 +397,7 @@ def _attach_speech_duck(node: Any, runtime: Any) -> Optional[SpeechDuck]:
 
     ``/voice/speech/event`` (владелец речи ``tts_node``) и ``/audio/vad`` (``audio_node``, фронты) →
     :class:`SpeechDuck` → ``/n_set 999 duck 0|1``; таймер снимает реплики с потерянным финалом и отпускает музыку
-    после удержания голоса. Без звукового сервера — нечего приглушать, подписок нет.
+    после удержания голоса, а в покое стоит (#6604). Без звукового сервера — нечего приглушать, подписок нет.
     """
     if runtime is None:
         return None
@@ -412,7 +412,7 @@ def _attach_speech_duck(node: Any, runtime: Any) -> Optional[SpeechDuck]:
     node.create_subscription(SpeechEvent, "/voice/speech/event",
                              lambda msg: duck.on_event(kinds.get(int(msg.kind), ""), msg.speech_id,
                                                        int(msg.duration_ms)), 20)
-    node.create_timer(TICK_S, duck.tick)
+    duck.idle_timer(node.create_timer(TICK_S, duck.tick))
     node.get_logger().info("🔉 приглушение музыки под речь: /voice/speech/event → /n_set 999 duck "
                            + " ".join(f"{k}={v:g}" for k, v in controls.items()))
     if voice is not None:

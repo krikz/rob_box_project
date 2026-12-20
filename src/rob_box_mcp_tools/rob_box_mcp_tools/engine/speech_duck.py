@@ -46,7 +46,9 @@ _LOG = logging.getLogger(__name__)
 GRACE_S = 3.0
 #: Срок реплики без известной длительности (``duration_ms = 0``), с.
 UNKNOWN_DURATION_S = 60.0
-#: Период :meth:`SpeechDuck.tick` на ноде, с: удержание голоса человека отпускается с точностью до него.
+#: Период :meth:`SpeechDuck.tick` на ноде, с: удержание голоса человека отпускается с точностью до него. Таймер тикает,
+#: только пока у приглушения есть дело (:attr:`SpeechDuck.busy`, :meth:`SpeechDuck.idle_timer`, #6604): в покое он
+#: будил исполнитель ``mcp_server`` 4 раза в секунду - две трети его пробуждений, каждое - перебор сотни сущностей.
 TICK_S = 0.25
 #: Финалы реплики (имена ``SpeechEvent.KIND_*`` в нижнем регистре).
 _ENDS = ("finished", "cancelled", "rejected")
@@ -145,11 +147,46 @@ class SpeechDuck:
         self._active: Dict[str, float] = {}  # speech_id → срок, после которого финал считается потерянным
         self._speech_ended_at = float("-inf")  # когда кончилась последняя реплика: от неё считается эхо-окно
         self._level: Optional[str] = None  # кто держит ручку сейчас: SPEECH | VOICE | None (отпущена)
+        self._timer: Any = None  # таймер tick ноды (``cancel``/``reset``/``is_canceled``): в покое стоит
+        self._timer_lock = threading.Lock()  # решение «остановить» и «запустить» таймер - по одному
 
     @property
     def ducked(self) -> bool:
         """Последнее отправленное состояние ручки ``duck``."""
         return self._level is not None
+
+    @property
+    def busy(self) -> bool:
+        """Есть дело для :meth:`tick`: звучит реплика (срок её финала), всплеск VAD ждёт решения или сброса по сроку,
+        голос человека держит ручку (с удержанием)."""
+        with self._lock:
+            gate = self._gate
+            return bool(self._active) or (gate is not None and (gate.vad_high or gate.voiced))
+
+    def idle_timer(self, timer: Any) -> None:
+        """Таймер :meth:`tick` ноды (rclpy ``Timer``): в покое останавливается, событие речи или VAD запускает снова.
+
+        ``None`` (подставная нода) - тикает, кто зовёт :meth:`tick` сам. Снятия сущности нет - только ``cancel`` и
+        ``reset``: гонки снятия на ходу (#5631) тут не бывает.
+        """
+        self._timer = timer
+        self._rest()
+
+    def _rest(self) -> None:
+        """Дела нет - остановить таймер. Под своей блокировкой: событие между проверкой и остановкой его запустит."""
+        if self._timer is None:
+            return
+        with self._timer_lock:
+            if not self.busy:
+                self._timer.cancel()
+
+    def _wake(self) -> None:
+        """Событие дало дело - запустить остановленный таймер (первый тик - через :data:`TICK_S`)."""
+        if self._timer is None:
+            return
+        with self._timer_lock:
+            if self._timer.is_canceled() and self.busy:
+                self._timer.reset()
 
     def on_event(self, kind: str, speech_id: str, duration_ms: int = 0) -> None:
         """``SpeechEvent``: ``started`` — реплика звучит; ``finished``/``cancelled``/``rejected`` — нет."""
@@ -165,6 +202,7 @@ class SpeechDuck:
             else:
                 return
         self._apply(f"{kind} speech_id={speech_id[:8]}")
+        self._wake()
 
     def on_vad(self, high: bool) -> None:
         """``/audio/vad`` (``audio_node``, только фронты): ``True`` — человек заговорил, ``False`` — VAD отпустил."""
@@ -174,6 +212,7 @@ class SpeechDuck:
         with self._lock:
             self._gate.edge(bool(high), now)
         self._refresh_voice(now, "vad")
+        self._wake()
 
     def tick(self) -> None:
         """Снять реплики, чей финал не пришёл к сроку (громко: это сбой владельца речи), и довести голос человека:
@@ -189,6 +228,7 @@ class SpeechDuck:
             self._log.warning(f"⚠️ [duck] финал реплики не пришёл к сроку: {', '.join(s[:8] for s in lost)} — снято")
             self._apply("lost")
         self._refresh_voice(now, "tick")
+        self._rest()
 
     def _note_speech_end(self) -> None:
         """Под блокировкой: кончилась последняя реплика — открыть эхо-окно."""
