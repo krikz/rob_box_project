@@ -177,7 +177,8 @@ def test_ollama_is_addressed_over_the_network() -> None:
 def test_sensor_bridge_is_opt_in_and_runs_only_the_bridge_node() -> None:
     svc = _compose(SOUND)["services"]["sensor-bridge"]
     assert svc["profiles"] == ["sensors"], "sensor-bridge не должен стартовать по умолчанию"
-    assert svc["mem_limit"] == "128m"
+    # 192m (#6302): на Lyrical узел занял 107.9 МиБ из прежних 128 — кеш графа rmw_zenoh растёт вместе с графом робота
+    assert svc["mem_limit"] == svc["memswap_limit"] == "192m"
     env = _env(svc)
     assert env["SENSOR_UART_PORT"] == "/dev/sensor_hub"
     assert env["SENSOR_UART_BAUD"] == "115200"
