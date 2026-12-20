@@ -183,8 +183,9 @@ def test_only_the_echo_tail_keeps_the_stop_only_window(began_s, verdict):
     assert admission.verdict == verdict
 
 
-def test_voice_in_the_tail_still_passes_only_a_clear_stop(window, clock):
-    """Голос начался в хвосте эха (0,3 с) — стоп-окно как раньше: вейк без стопа молчит, стоп с вейком проходит."""
+def test_voice_in_the_tail_passes_a_stop_or_a_wake_the_robot_did_not_say(window, clock):
+    """Голос начался в хвосте эха (0,3 с) — стоп-окно как раньше: фраза без вейка молчит, стоп с вейком проходит; с
+    #6557 проходит и вейк, которого в реплике робота не было («…гипножабый робот» после «Сейчас вайб обычный…»)."""
     _robot(
         window,
         clock,
@@ -199,7 +200,8 @@ def test_voice_in_the_tail_still_passes_only_a_clear_stop(window, clock):
     clock.at(14.9)
     admission = window.admit(duration_s=4.5)
     assert admission.verdict == ew.STOP_ONLY
-    assert not admission.keeps(VIBE_ASK, WAKE)
+    assert not admission.keeps("ну поменяй себе вайп гипножабый", WAKE)
+    assert admission.keeps(VIBE_ASK, WAKE)
     assert admission.keeps("робот стоп", WAKE)
 
 
