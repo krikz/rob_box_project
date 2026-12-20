@@ -122,6 +122,8 @@ def _sandbox():
             "08:37:55.117 GOAL_START M7 target=(0.5,-2.0,0) sim=860.90 frame=1120",
             "08:37:55.900 TRACK sim=861.01 x=0.000 y=0.000 yaw=0.0",
         ]
+        # все семь целей достигнуты: «прошёл склад: 7 целей маршрута» — правда
+        + [f"08:40:0{index}.000 GOAL_END M{index} result=STATUS_SUCCEEDED sim=1000.0 frame=1300" for index in range(1, 8)]
     )
     files = {
         f"{run_base}/maprec/meta.json": json.dumps(
@@ -147,16 +149,28 @@ def _sandbox():
 # Живая песочница 13.11: два настоящих прогона склада и пять отладочных
 # повторов одного замера baseline_m1 (debug r3/r5/r7, diag, recur1).
 # Время окончания — как на живой песочнице: по нему решается свежесть.
+# Цели — (поставлено, достигнуто) по route.log с песочницы 20.12: у depot4495 5 из 10,
+# у depot4682 2 из 10 (3 STATUS_ABORTED, 5 TIMEOUT), у baseline_m1 — ни одной.
 LIVE_RUNS = {
-    "depot4495_20261111T182530Z": (10, 1406, 915, "2026-11-11T18:56:32Z"),
-    "depot4682_20261111T191857Z": (10, 1561, 1193, "2026-11-11T19:18:57Z"),
-    "depot4682_baseline_m1_20261111T224053Z": (1, 222, 153, "2026-11-11T22:40:53Z"),
-    "depot4682_baseline_m1_debug_20261111T230136Z_r3": (1, 222, 160, "2026-11-11T23:01:36Z"),
-    "depot4682_baseline_m1_debug_20261111T230136Z_r5": (1, 22, 1, "2026-11-11T23:01:36Z"),
-    "depot4682_baseline_m1_debug_20261111T230136Z_r7": (1, 36, 8, "2026-11-11T23:01:36Z"),
-    "depot4682_baseline_m1_diag_20261112T002656Z": (1, 149, 108, "2026-11-12T00:26:56Z"),
-    "depot4682_baseline_m1_recur1_20261112T004740Z": (1, 150, 105, "2026-11-12T00:47:40Z"),
+    "depot4495_20261111T182530Z": ((10, 5), 1406, 915, "2026-11-11T18:56:32Z"),
+    "depot4682_20261111T191857Z": ((10, 2), 1561, 1193, "2026-11-11T19:18:57Z"),
+    "depot4682_baseline_m1_20261111T224053Z": ((1, 0), 222, 153, "2026-11-11T22:40:53Z"),
+    "depot4682_baseline_m1_debug_20261111T230136Z_r3": ((1, 0), 222, 160, "2026-11-11T23:01:36Z"),
+    "depot4682_baseline_m1_debug_20261111T230136Z_r5": ((1, 0), 22, 1, "2026-11-11T23:01:36Z"),
+    "depot4682_baseline_m1_debug_20261111T230136Z_r7": ((1, 0), 36, 8, "2026-11-11T23:01:36Z"),
+    "depot4682_baseline_m1_diag_20261112T002656Z": ((1, 0), 149, 108, "2026-11-12T00:26:56Z"),
+    "depot4682_baseline_m1_recur1_20261112T004740Z": ((1, 0), 150, 105, "2026-11-12T00:47:40Z"),
 }
+
+
+def _route(started: int, reached: int) -> str:
+    """route.log прогона: поставлено ``started`` целей, первые ``reached`` достигнуты, остальные — TIMEOUT."""
+    lines = []
+    for index in range(started):
+        result = "STATUS_SUCCEEDED" if index < reached else "TIMEOUT"
+        lines.append(f"08:24:1{index % 10}.873 GOAL_START M{index} target=(0,0,0) sim={index}.0 frame={index}")
+        lines.append(f"08:25:1{index % 10}.873 GOAL_END M{index} result={result} sim={index}.5 frame={index}")
+    return "\n".join(lines)
 
 
 def _live_sandbox():
@@ -164,11 +178,9 @@ def _live_sandbox():
     base = material.HIL_OUT
     files = {}
     dirs = {base: list(LIVE_RUNS)}
-    for run_id, (goals, sim_s, snapshots, ended) in LIVE_RUNS.items():
+    for run_id, ((started, reached), sim_s, snapshots, ended) in LIVE_RUNS.items():
         run_base = f"{base}/{run_id}"
-        route = "\n".join(
-            f"08:24:1{index}.873 GOAL_START M{index} target=(0,0,0) sim=1.0 frame={index}" for index in range(goals)
-        )
+        route = _route(started, reached)
         files[f"{run_base}/maprec/meta.json"] = json.dumps(
             {"map_snapshots": snapshots, "pose_rows": snapshots * 15, "sim_s": float(sim_s)}
         )
@@ -292,8 +304,8 @@ def test_robot_run_collector_survives_a_raising_gate(tmp_path):
 # --------------------------------------------------------------------------- 6. медиа по теме
 
 
-def test_numbers_card_goes_before_the_generic_timeline():
-    """Карточка цифр темы — раньше общего таймлайна влитых PR."""
+def test_numbers_card_goes_first_and_unrelated_prs_are_no_timeline():
+    """Карточка цифр темы — первая; таймлайн из чужих PR к посту про прогон не предлагается (20.12)."""
     facts = [
         _robot_run(),
         _pr(4600, "навигация: карта склада", merged="2026-11-12T09:00:00Z"),
@@ -301,11 +313,9 @@ def test_numbers_card_goes_before_the_generic_timeline():
     ]
     post = {"id": "p1", "fact_keys": ["robot_run:" + RUN_ID]}
 
-    variants = smedia.options(post, facts)
-
-    assert "infographic:numbers" in variants
-    assert "infographic:timeline" in variants
-    assert variants.index("infographic:numbers") < variants.index("infographic:timeline")
+    assert smedia.options(post, facts) == ["infographic:numbers"]
+    post["body_html"] = "<b>Робот прошёл склад</b>\n\nСемь целей маршрута за одну ночь.\n\n#роббокс #навигация"
+    assert smedia.options(post, facts) == ["infographic:numbers", "infographic:card"], "последней — карточка поста"
 
 
 def test_numbers_card_is_built_from_the_topic_own_numbers():
@@ -364,33 +374,36 @@ def test_draft_pr_does_not_become_the_topic():
 
 
 def test_debug_variants_of_one_measurement_do_not_become_separate_facts(tmp_path):
-    """Пять отладочных повторов baseline_m1 — это один замер, а не пять тем.
+    """Пять отладочных повторов baseline_m1 — это один замер, а не пять тем; ни одной цели они не достигли — не материал.
 
-    Настоящие прогоны склада (depot4495 и depot4682, по 10 целей) остаются
-    каждый своим фактом — это тот самый материал, ради которого всё затевалось.
+    Настоящие прогоны склада (depot4495 и depot4682) остаются каждый своим фактом — это тот самый материал,
+    ради которого всё затевалось. Отладочный замер baseline_m1 до цели не дошёл: его ключ — в ``withdrawn``,
+    сессия уберёт из ожидания факт, собранный о нём по старому счёту (20.12).
     """
-    facts = facts_mod.collect_robot_runs(gate=_live_sandbox(), cache_dir=tmp_path / "cache")
+    withdrawn = []
+    facts = facts_mod.collect_robot_runs(gate=_live_sandbox(), cache_dir=tmp_path / "cache", withdrawn=withdrawn)
 
     run_ids = [fact["run_id"] for fact in facts]
-    assert len(facts) == 3, run_ids
-    assert "depot4495_20261111T182530Z" in run_ids
-    assert "depot4682_20261111T191857Z" in run_ids
-    # Из baseline_m1 остался один факт — и это обычный прогон, а не debug.
-    baseline = [fact for fact in facts if "baseline_m1" in fact["run_id"]]
-    assert len(baseline) == 1
-    assert "debug" not in baseline[0]["run_id"]
-    assert "diag" not in baseline[0]["run_id"]
-    assert "recur" not in baseline[0]["run_id"]
+    assert sorted(run_ids) == ["depot4495_20261111T182530Z", "depot4682_20261111T191857Z"], run_ids
+    assert "robot_run:depot4682_baseline_m1_20261111T224053Z" in withdrawn
+    assert not any("baseline_m1" in run_id for run_id in run_ids)
 
 
 def test_debug_variants_do_not_push_the_real_runs_out(tmp_path):
-    """Настоящие прогоны склада выигрывают у отладочных повторов и по баллам."""
+    """Настоящие прогоны склада выигрывают у отладочных повторов и по баллам — и говорят, сколько целей достигнуто."""
     facts = facts_mod.collect_robot_runs(gate=_live_sandbox(), cache_dir=tmp_path / "cache")
 
     ranked = topic.rank(facts)
 
-    assert ranked[0]["run_id"] == "depot4682_20261111T191857Z"
-    assert "10 целей маршрута" in ranked[0]["claim"]
+    assert {fact["run_id"] for fact in ranked} == {"depot4495_20261111T182530Z", "depot4682_20261111T191857Z"}
+    claims = {fact["run_id"]: fact["claim"] for fact in ranked}
+    assert claims["depot4682_20261111T191857Z"].startswith(
+        "Прогон робота на складе в симуляторе 11.11: достигнуто 2 из 10 целей маршрута"
+    )
+    assert claims["depot4495_20261111T182530Z"].startswith(
+        "Прогон робота на складе в симуляторе 11.11: достигнуто 5 из 10 целей маршрута"
+    )
+    assert not any("прошёл склад" in claim for claim in claims.values()), "не дошёл до всех целей — не «прошёл»"
 
 
 # ------------------------------------------------------- 11. минуты в утверждении
@@ -445,3 +458,115 @@ def test_robot_run_fact_has_key_and_numbers_card_builds_by_it(tmp_path):
     assert spec is not None
     assert [item["value"] for item in spec["items"]] == [7, 1406, 915]
     assert smedia.chosen_fact(post, facts)["key"] == fact["key"]
+
+
+# ---------------------------------------------- 13. давность и кухня (#6307)
+
+FACE_SLEEP = "feat(face): сон лица по пустому кадру и тишине 10 минут (#3780 C)"
+WHO_IS_THERE = "feat(quest): карточка «кто перед роботом» на видео мостика и пульта (#5767)"
+
+
+def _face_sleep(merged):
+    """PR #4802 сессии 20.12: 17 файлов и своя графика — карточка ADR-0174."""
+    fact = _pr(4802, FACE_SLEEP, paths=[f"src/rob_box_animations/f{i}.py" for i in range(17)], merged=merged)
+    media = {
+        "kind": "media",
+        "claim": "Новое медиа: docs/adr/0174-face-social-sleep.md",
+        "source": "docs/adr/0174-face-social-sleep.md",
+        "visible": True,
+        "key": "pr:4802",
+    }
+    return [fact, media]
+
+
+def _week_of_20_12():
+    """Темы недели сессии 20.12: карточка «кто перед роботом» (18 файлов) и самый свежий факт списка."""
+    return [
+        _pr(6166, WHO_IS_THERE, paths=[f"src/rob_box_quest/f{i}.py" for i in range(18)], merged="2026-12-17T10:00:00Z"),
+        _pr(6495, "fix(telegram): сбой опроса не оставляет задач недоигранными", merged="2026-12-20T04:18:14Z"),
+    ]
+
+
+def test_month_old_topic_loses_to_a_topic_of_this_week():
+    """Регрессия #6307: черновик 20.12 вышел про PR #4802, влитый 17.11.
+
+    Без давности он выигрывает 78 : 74 — масштаб обоих почти в потолке, а у старого есть своя картинка.
+    Месяц давности стоит ему больше этих четырёх баллов, и темой становится карточка этой недели.
+    """
+    facts = _face_sleep("2026-11-17T19:39:38Z") + _week_of_20_12()
+
+    assert topic.rank(facts)[0]["key"] == "pr:6166"
+    assert topic.stale_penalty(facts[0], topic.newest_time(facts)) == topic.STALE_PENALTY_MAX
+
+
+def test_within_a_week_freshness_still_does_not_choose():
+    """Контракт #4702 цел: та же пара на одной неделе — выигрывает тема с картинкой, а не самая свежая."""
+    facts = _face_sleep("2026-12-14T19:39:38Z") + _week_of_20_12()
+
+    assert topic.rank(facts)[0]["key"] == "pr:4802"
+
+
+def test_age_is_counted_from_the_newest_fact_not_from_the_clock():
+    """Давность меряется от самого свежего факта списка: тот же список — тот же выбор в любой день."""
+    facts = _face_sleep("2026-11-17T19:39:38Z") + _week_of_20_12()
+    newest = topic.newest_time(facts)
+
+    assert newest == topic._time_key(facts[-1])
+    assert topic.stale_penalty(facts[2], newest) == 0  # 17.12 от 20.12 — три дня
+    assert topic.stale_penalty(facts[1], newest) == 0  # медиа без даты штрафа не получает
+
+
+def test_shown_topic_stays_below_an_unshown_one_of_any_age():
+    """Показанная тема ниже любой непоказанной — и месячной давности тоже: штраф за повтор больше суммы."""
+    paths = [f"src/rob_box_nav/file{i}.py" for i in range(20)]
+    shown = dict(_pr(6400, "навигация: маршрут по складу и карта", paths=paths, merged="2026-12-20T00:00:00Z"), attempts=1)
+    stale = _pr(4500, "fix(voice): тихий отказ распознавания", merged="2026-11-01T00:00:00Z")
+
+    assert [fact["key"] for fact in topic.rank([shown, stale])] == ["pr:4500", "pr:6400"]
+
+
+def test_repository_kitchen_is_not_a_topic_but_stays_in_the_list():
+    """Синхронизация веток и правка скриптов на 25–30 файлов не обходят правку поведения робота на три файла."""
+    sync = _pr(
+        6464,
+        "merge: develop (50840fcb1) → feature/lyrical — синхронизация №5 (#6302)",
+        paths=[f"f{i}" for i in range(30)],
+        merged="2026-12-20T01:19:01Z",
+    )
+    scripts = _pr(
+        6437,
+        "fix(scripts): скрипты голоса и музыки берут дистрибутив ROS и версию Python",
+        paths=[f"scripts/f{i}.sh" for i in range(25)],
+        merged="2026-12-19T22:00:00Z",
+    )
+    dialog = _pr(
+        6185,
+        "feat(dialog): ядро 0.7.138 — поездка к точке, которой нет на карте",
+        paths=["a.py", "b.py", "c.py"],
+        merged="2026-12-18T12:00:00Z",
+    )
+
+    ranked = topic.rank([sync, scripts, dialog])
+
+    assert ranked[0]["key"] == "pr:6185"
+    assert len(ranked) == 3
+
+
+def test_kitchen_is_told_by_type_and_by_a_scope_of_only_kitchen():
+    """Кухня — тип правки (merge, build, chore, ci) или область только из кухни; смешанная область — не кухня."""
+    for title in (
+        "merge: develop (7c3678782) → feature/lyrical — синхронизация №7 (#6302)",
+        "build(nav2): патчи Nav2 1.5.4 — набор NAV2_PATCH_SET",
+        "fix(ci): страж набора rmw_zenoh",
+        "fix(deploy): снимок данных в шаге остановки",
+        "chore(deps): обновление зависимостей",
+        "PR #6437 влит в develop: fix(scripts): скрипты голоса и музыки берут дистрибутив ROS",
+    ):
+        assert topic.is_kitchen(title), title
+    for title in (
+        "fix(nav,scripts): разворот у стены и скрипт стенда",
+        "feat(quest,voice): цель маршрута на доске задач",
+        WHO_IS_THERE,
+        "fix(dialog): настоящая причина отказа музыки в голосе",
+    ):
+        assert not topic.is_kitchen(title), title

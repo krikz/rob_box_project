@@ -31,7 +31,7 @@ async def test_healthz_reports_the_robot_link_from_the_status_aggregator():
         body = await response.json()
     assert response.status == 200
     assert body["status"] == "ok"
-    assert body["robot"] == {"age_ms": 2500, "supervisor_service": "missing"}
+    assert body["robot"] == {"age_ms": 2500, "supervisor_service": "missing", "type_mismatch": []}
 
 
 @pytest.mark.asyncio
@@ -45,4 +45,29 @@ async def test_healthz_without_a_source_keeps_its_old_shape():
 
 def test_link_health_before_any_odometry_says_the_robot_was_never_heard():
     status = StatusAggregator()
-    assert status.link_health(now_monotonic=5.0) == {"age_ms": -1, "supervisor_service": "unknown"}
+    assert status.link_health(now_monotonic=5.0) == {
+        "age_ms": -1,
+        "supervisor_service": "unknown",
+        "type_mismatch": [],
+    }
+
+
+def test_link_health_names_the_topics_with_another_message_version():
+    """Темы, которые молча не идут из-за разных версий сообщения, — оператору в /healthz (#6302)."""
+    status = StatusAggregator()
+    status.set_type_mismatch(("/teleop_heartbeat", "/voice/speech/event"))
+    assert status.link_health(now_monotonic=5.0)["type_mismatch"] == ["/teleop_heartbeat", "/voice/speech/event"]
+    status.set_type_mismatch(())
+    assert status.link_health(now_monotonic=5.0)["type_mismatch"] == []
+
+
+def test_robot_status_carries_how_many_topics_have_another_message_version():
+    """Мостику — число: ячейка «ВЕРСИИ» таблицы статуса. Имена остаются в /healthz и в журнале узла (#6302)."""
+    import msgpack
+
+    status = StatusAggregator()
+    assert msgpack.unpackb(status.payload(), raw=False)["type_mismatch_count"] == 0
+    status.set_type_mismatch(("/teleop_heartbeat", "/voice/speech/event", "/supervisor/execute"))
+    assert msgpack.unpackb(status.payload(), raw=False)["type_mismatch_count"] == 3
+    status.set_type_mismatch(())
+    assert msgpack.unpackb(status.payload(), raw=False)["type_mismatch_count"] == 0

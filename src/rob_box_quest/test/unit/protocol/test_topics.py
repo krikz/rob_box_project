@@ -127,6 +127,28 @@ class TestRobotStatusPayload:
             )
             assert msgpack.unpackb(payload, raw=False)["supervisor_service"] == state
 
+    def test_type_mismatch_count_is_zero_unless_given(self):
+        """``type_mismatch_count`` — аддитивное поле (#6302): без значения — 0, расхождений версий сообщений нет."""
+        payload = encode_robot_status(
+            battery_pct=85, wifi_rssi=0, mode="idle", vel_linear=0.0, vel_angular=0.0, ts_ms=1
+        )
+        assert msgpack.unpackb(payload, raw=False)["type_mismatch_count"] == 0
+
+    @pytest.mark.parametrize(("given", "sent"), [(0, 0), (1, 1), (7, 7), (-3, 0)])
+    def test_type_mismatch_count_goes_out_as_a_whole_number_not_below_zero(self, given, sent):
+        payload = encode_robot_status(
+            battery_pct=85,
+            wifi_rssi=0,
+            mode="idle",
+            vel_linear=0.0,
+            vel_angular=0.0,
+            ts_ms=1,
+            type_mismatch_count=given,
+        )
+        decoded = msgpack.unpackb(payload, raw=False)
+        assert decoded["type_mismatch_count"] == sent
+        assert isinstance(decoded["type_mismatch_count"], int)
+
 
 class TestPersonDetectionsPayload:
     """person_detections: msgpack, контракт задаём в Phase 1 для Phase 2."""

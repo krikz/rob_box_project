@@ -14,6 +14,10 @@
 * срок :data:`FOLLOW_MAX_S` - так же, исход ``timeout``;
 * Nav2 отказал (путь перекрыт) - исход Nav2; цель сняла следующая команда - ``preempted``, молча.
 
+Своё дерево у цели - и правило Nav2 о вытеснении (#6302, C5): цель с другим деревом идущую не вытесняет, а получает
+ABORTED. Поэтому перед целью слежения идущая поездка снимается (``navigation._switch_tree``), а поездка, которую звали
+во время слежения, так же снимает слежение - тогда его исход ``preempted``, а не «остановился».
+
 Подписки (кадры зрения, лидар) и слушатель TF живут только пока едем (:class:`FollowFeed`).
 """
 
@@ -33,7 +37,7 @@ from ..core import approach as ap
 from ..core import follow as fl
 from ..map_pose import BASE_FRAME, MAP_FRAME, MapPose, POSE_STATUS_OK, OnDemandTf
 from . import approach as approach_tools
-from .navigation import _GOAL_LEDGER, _nav_failure, _preempted_by, _with_target
+from .navigation import _GOAL_LEDGER, _nav_failure, _preempted_by, _switch_tree, _with_target
 
 #: Тема ``GoalUpdater`` (``goal_updater_topic`` bt_navigator, по умолчанию ``goal_update``).
 GOAL_UPDATE_TOPIC = "/goal_update"
@@ -273,15 +277,24 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         return pose
 
     def _start(self, plan: ap.ApproachPlan, frame_id: str):
-        """Цель слежения в Nav2: ``(метка, goal_handle, будущее итога)`` или отказ."""
+        """Цель слежения в Nav2: ``(метка, goal_handle, будущее итога)`` или отказ.
+
+        Идёт поездка с деревом по умолчанию - сначала она снимается (#6302, C5): с другим деревом Nav2 цель слежения
+        не принял бы, а поездка ехала бы дальше.
+        """
         from nav2_msgs.action import NavigateToPose  # noqa: PLC0415
 
         if not self.nav_client.wait_for_server(timeout_sec=1.0):
             return _nav_failure(ao.NAV_SERVER_UNAVAILABLE)
         goal = NavigateToPose.Goal()
-        goal.pose = self._goal_message(plan, frame_id)
         goal.behavior_tree = FOLLOW_TREE
-        mark = _GOAL_LEDGER.sent()
+        mark = _GOAL_LEDGER.sent(FOLLOW_TREE)
+        refused = _switch_tree(getattr(self, "goal_watch", None), FOLLOW_TREE, mark, self.node.get_logger())
+        if refused is not None:
+            _GOAL_LEDGER.withdrawn(mark)
+            _GOAL_LEDGER.closed(mark)
+            return refused
+        goal.pose = self._goal_message(plan, frame_id)
         future = self.nav_client.send_goal_async(goal)
         accepted = wait_future(future, timeout_sec=GOAL_ACCEPT_TIMEOUT_S) and future.result() is not None
         handle = future.result() if accepted else None
@@ -425,8 +438,10 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         summary = self._summary(begun, updates)
         guard = watch.guard_lost_reason() if watch is not None and hasattr(watch, "guard_lost_reason") else None
         # «Стой» снимает цель (CANCELED); сама цель слежения не завершается (KeepRunningUntilFailure), но успех -
-        # тоже конец слежения, а не отказ.
-        if status == ao.GOAL_STATUS_SUCCEEDED or (status == ao.GOAL_STATUS_CANCELED and guard is None):
+        # тоже конец слежения, а не отказ. CANCELED после цели другого тула - не «стой»: слежение сняла поездка с
+        # другим деревом (#6302, C5), это вытеснение - ниже, молча.
+        replaced = _GOAL_LEDGER.superseded(mark)
+        if status == ao.GOAL_STATUS_SUCCEEDED or (status == ao.GOAL_STATUS_CANCELED and guard is None and not replaced):
             return _follow_result(FOLLOW_STOPPED, target, **summary)
         outcome = ao.classify_nav_status(status)
         if guard is not None and ao.guard_outcome_supported():

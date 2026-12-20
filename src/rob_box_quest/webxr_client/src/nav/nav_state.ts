@@ -104,6 +104,14 @@ function reduceStatus(state: NavState, a: Extract<NavAction, { kind: "status" }>
  */
 export const REASON_FAR_FROM_GOAL = "far_from_goal";
 
+/**
+ * Начало причины отказа, которую назвал сам Nav2: `error_code` итога цели (Nav2 1.5, Lyrical; у Nav2 Humble
+ * итог пуст и таких причин нет). Имя строит сервер из констант установленного nav2_msgs —
+ * `nav2_error_<источник>_<константа>` (core/nav_goal.py: nav2_error_names); код, у которого имени нет, идёт
+ * числом: `nav2_error_4242`.
+ */
+export const NAV2_ERROR_PREFIX = "nav2_error_";
+
 const REASON_TEXT: Record<string, string> = {
   floor_held: "руль у другого",
   // Цель ждала свободный руль, а арбитр его не выдал (#5766, input/goal_floor.ts).
@@ -112,12 +120,57 @@ const REASON_TEXT: Record<string, string> = {
   nav2_unavailable: "Nav2 недоступен",
   bad_frame: "не тот кадр",
   bad_payload: "битая цель",
-  nav2_rejected: "Nav2 отказал"
+  nav2_rejected: "Nav2 отказал",
+  // Консоль сама закрыла цель: от Nav2 15 с нет ни обратной связи, ни итога (nav2_goal.py).
+  nav2_timeout: "Nav2 молчит",
+
+  // Дальше — причины самого Nav2. Текст есть у навигатора, планировщика и контроллера: это они отвечают
+  // оператору на «почему не поехал». Остальные (сглаживание, манёвры восстановления, новые коды) идут как
+  // есть — см. reasonText.
+  nav2_error_navigator_unknown: "сбой Nav2",
+  nav2_error_navigator_failed_to_load_behavior_tree: "дерево не загружено",
+  nav2_error_navigator_tf_error: "нет TF",
+  nav2_error_navigator_timeout: "таймаут Nav2",
+  // Узел дерева не отдал работу серверу Nav2: тот отказал или не ответил.
+  nav2_error_goal_rejected: "сервер Nav2 отказал",
+  nav2_error_send_goal_failure: "сервер Nav2 молчит",
+  nav2_error_planner_unknown: "сбой планировщика",
+  nav2_error_planner_invalid_planner: "нет планировщика",
+  nav2_error_planner_tf_error: "планировщик: нет TF",
+  nav2_error_planner_start_outside_map: "робот вне карты",
+  nav2_error_planner_goal_outside_map: "цель вне карты",
+  nav2_error_planner_start_occupied: "робот в препятствии",
+  nav2_error_planner_goal_occupied: "цель в препятствии",
+  nav2_error_planner_timeout: "поиск пути: таймаут",
+  nav2_error_planner_no_valid_path: "нет пути",
+  nav2_error_controller_unknown: "сбой контроллера",
+  nav2_error_controller_invalid_controller: "нет контроллера",
+  nav2_error_controller_tf_error: "контроллер: нет TF",
+  nav2_error_controller_invalid_path: "путь негоден",
+  // Контроллер не находит допустимой команды: сразу (no_valid_control) или дольше своего терпения.
+  nav2_error_controller_patience_exceeded: "нет манёвра",
+  nav2_error_controller_no_valid_control: "нет манёвра",
+  // Сторож продвижения: робот не сдвинулся на нужное расстояние за отведённое время.
+  nav2_error_controller_failed_to_make_progress: "застрял",
+  nav2_error_controller_controller_timed_out: "таймаут контроллера",
+  nav2_error_controller_timeout: "таймаут контроллера"
 };
+
+/**
+ * Причины, у которых есть русский текст: по ним тест раскладки проверяет, что строка влезает в ячейку «ЦЕЛЬ».
+ * Отсюда и длина текста — не больше 19 знаков: в две колонки наименьшим кеглем входит 31 знак, 12 из них
+ * занимает «НЕ ПРИНЯТО: ».
+ */
+export const REASONS_WITH_TEXT: readonly string[] = Object.keys(REASON_TEXT);
 
 export function reasonText(reason: string | null): string {
   if (!reason) return "";
-  return REASON_TEXT[reason] ?? reason;
+  const known = REASON_TEXT[reason];
+  if (known !== undefined) return known;
+  if (!reason.startsWith(NAV2_ERROR_PREFIX)) return reason;
+  // Причина Nav2 без своего текста: слова самого Nav2 без служебного начала, код без имени — «код N».
+  const rest = reason.slice(NAV2_ERROR_PREFIX.length);
+  return /^\d+$/.test(rest) ? `код Nav2 ${rest}` : rest.replace(/_/g, " ");
 }
 
 /** Строка NAV для status-HUD. `null` — навигации нет, строку не показываем. */

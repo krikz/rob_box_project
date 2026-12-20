@@ -624,7 +624,9 @@ def on_chat_stop(node: Any, msg: Any) -> None:
         node.get_logger().info(f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: ходов нет, останавливать нечего")
         return
     acted = any(ref in node._chat_send.acted for ref, _future in running)
-    for _ref, future in running:
+    # Сначала снять очередь с хвоста, последним — ход, держащий замок чата. Между двумя cancel()
+    # цикл asyncio может отработать отмену: отпусти замок первым — следующий ход уже уйдёт к модели.
+    for _ref, future in reversed(running):
         future.cancel()
     said = chat_reply.STOPPED_AFTER_ACTION_TEXT if acted else chat_reply.STOPPED_TEXT
     node._chat_send(channel_ref(chat_id), said, running[0][0] or uuid.uuid4().hex, kind=chat_reply.STOPPED_KIND)

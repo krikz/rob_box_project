@@ -7,6 +7,11 @@
 # Секреты — из docker/studio/.env.secrets (в git не попадает).
 set -euo pipefail
 
+# Системный Python хоста, а не интерпретатор крона Hermes (studio_env.sh): на нём работают studio-watch
+# и тесты, и только у него есть numpy (подложка карты в роликах прогонов).
+# shellcheck source=scripts/telegram/studio_env.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/studio_env.sh"
+
 STUDIO_REPO="${STUDIO_REPO:-/home/builder/hermes-share/rob_box_project}"
 SECRETS="$STUDIO_REPO/docker/studio/.env.secrets"
 
@@ -41,7 +46,7 @@ fi
 
 PUBLISH_RC=0
 # set -e убьёт скрипт на ненулевом коде до записи в PUBLISH_RC — ловим явно.
-python3 scripts/telegram/channel_post.py --transport direct || PUBLISH_RC=$?
+"$STUDIO_PYTHON" scripts/telegram/channel_post.py --transport direct || PUBLISH_RC=$?
 
 # Код возврата скрипта — это код публикации, и только он (его видит крон). Блок ниже — отчёт об очереди,
 # на код возврата он не влияет.

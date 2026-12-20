@@ -233,6 +233,32 @@ jobs:
           echo ""
           echo "🚀 Next: On Raspberry Pi, set IMAGE_TAG=local and pull from 10.1.1.5:5000"
 
+      # === Страж набора (#6302): во всех образах робота одна версия rmw_zenoh, и её библиотека связана ===
+      # Образ службы собирается сам по себе и делает dist-upgrade. На Lyrical rmw_zenoh ставится из apt: образы
+      # разных дней могли бы получить разные версии, а узлы с разным rmw_zenoh друг друга не слышат — молча.
+      # Версия читается из /var/lib/dpkg/status образа (образ не запускается), `ldd -r` идёт в образе под
+      # эмуляцией. Расхождение красит прогон: такой набор на робота не идёт. Идёт, только когда собраны все три
+      # платы: по части набора сравнивать нечего. Тесты: scripts/ci/tests/test_check_rmw_zenoh_set.py.
+      - name: "Set guard: checkout (#6302)"
+        if: ${{ !cancelled() && needs.build-main-services.result == 'success' && needs.build-sound-services.result == 'success' && needs.build-vision-services.result == 'success' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          submodules: false
+          clean: true
+
+      - name: "Set guard: one rmw_zenoh in every image (#6302)"
+        id: set-guard
+        if: ${{ !cancelled() && needs.build-main-services.result == 'success' && needs.build-sound-services.result == 'success' && needs.build-vision-services.result == 'success' }}
+        env:
+          DOCKER_TAG: ${{ needs.build-main-services.outputs.docker_tag }}
+        run: |
+          python3 -c "import yaml" 2>/dev/null \
+            || python3 -m pip install --quiet --no-cache-dir --user pyyaml \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml
+          python3 scripts/ci/check_rmw_zenoh_set.py \
+            --docker-tag "$DOCKER_TAG" --image-tag "${DOCKER_TAG}-${GITHUB_SHA::7}" --prefix "$LOCAL_PREFIX"
+
       # === Подписанный релиз (ADR-0168 §5 п. 2, #4375; решение Шифу 09.11: «если это нам не сломает работу») ===
       # Три шага ниже — ПОСЛЕДНИЕ в последнем job'е и все с continue-on-error: провал релиза не красит
       # Build All и ничего не меняет для L: Deploy and Verify (деплой берёт .image-versions.* как раньше,
@@ -249,6 +275,7 @@ jobs:
           MAIN_RESULT: ${{ needs.build-main-services.result }}
           SOUND_RESULT: ${{ needs.build-sound-services.result }}
           VISION_RESULT: ${{ needs.build-vision-services.result }}
+          SET_GUARD: ${{ steps.set-guard.outcome }}
         run: |
           echo "enabled=false" >> "$GITHUB_OUTPUT"
           if [ "${GH_REF}" != "refs/heads/develop" ]; then
@@ -257,6 +284,12 @@ jobs:
           fi
           if [ "${MAIN_RESULT}" != "success" ] || [ "${SOUND_RESULT}" != "success" ] || [ "${VISION_RESULT}" != "success" ]; then
             echo "::warning::Релиз не собран: сборка Pi не вся зелёная (main=${MAIN_RESULT} sound=${SOUND_RESULT} vision=${VISION_RESULT})."
+            exit 0
+          fi
+          # #6302: набор, в котором образы несут разный rmw_zenoh, релизом не становится — указатель канала
+          # на него не сдвигается.
+          if [ "${SET_GUARD}" != "success" ]; then
+            echo "::warning::Релиз не собран: страж набора не прошёл (одна версия rmw_zenoh во всех образах; итог шага: ${SET_GUARD})."
             exit 0
           fi
           if [ "${HAS_SIGNING_KEY}" != "true" ]; then

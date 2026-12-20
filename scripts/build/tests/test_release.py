@@ -650,6 +650,87 @@ def test_publish_then_agent_sees_release(tmp_path, built):
     assert rec["available"] == "2026.11.09-1" and rec["release_git"] == "b704404"
 
 
+# --- ручные указатели: релиз, который надо уметь скачать после того, как канал ушёл вперёд (#6302)
+
+
+def _published(tmp_path, built):
+    out, _public = _signed_dir(tmp_path, built)
+    transport = FakeTransport()
+    registry = Registry("http://10.1.1.249:5000", transport)
+    digest = release_py.publish_release_dir(out, registry)
+    return registry, transport, digest
+
+
+def test_point_puts_the_same_manifest_under_the_pointer(tmp_path, built):
+    """Те же байты манифеста: digest указателя равен digest релиза, подпись и бандлы — те же блобы."""
+    registry, transport, digest = _published(tmp_path, built)
+
+    pointed, body = release_py.point_release(registry, "2026.11.09-1", "rollback")
+
+    assert pointed == digest and body["release"] == "2026.11.09-1"
+    assert transport.manifests[(rf.RELEASE_REPO, "rollback")] == transport.manifests[(rf.RELEASE_REPO, "2026.11.09-1")]
+    assert registry.manifest_digest(rf.RELEASE_REPO, "rollback") == digest
+
+
+def test_point_refuses_a_build_channel_and_an_unknown_name(tmp_path, built):
+    """Каналы dev/test/stable двигает сборка: рукой их сдвигать нельзя, уборка и агент верят им как сборке."""
+    registry, transport, _digest = _published(tmp_path, built)
+    before = dict(transport.manifests)
+
+    for pointer in ("dev", "stable", "my-pointer"):
+        with pytest.raises(release_py.BuildError, match="руками ставятся только rollback, humble-final"):
+            release_py.point_release(registry, "2026.11.09-1", pointer)
+
+    assert transport.manifests == before
+
+
+def test_point_needs_a_release_name_not_another_pointer(tmp_path, built):
+    """`--release dev` поставил бы указатель на то, куда канал смотрит сейчас, без имени в журнале."""
+    registry, _transport, _digest = _published(tmp_path, built)
+
+    with pytest.raises(release_py.BuildError, match="это указатель, а не имя релиза"):
+        release_py.point_release(registry, "dev", "rollback")
+
+
+def test_point_refuses_what_is_not_a_release(tmp_path, built):
+    registry, transport, _digest = _published(tmp_path, built)
+    transport.manifests[(rf.RELEASE_REPO, "image-by-mistake")] = b'{"layers": [{"mediaType": "application/x"}]}'
+
+    with pytest.raises(release_py.BuildError, match="лежит не релиз"):
+        release_py.point_release(registry, "image-by-mistake", "rollback")
+    with pytest.raises(registry_module.RegistryError, match="HTTP 404"):
+        release_py.point_release(registry, "never-built", "rollback")
+
+
+def test_pointers_show_where_each_one_looks(tmp_path, built):
+    registry, _transport, _digest = _published(tmp_path, built)
+    release_py.point_release(registry, "2026.11.09-1", "humble-final")
+
+    state = dict(release_py.pointer_state(registry))
+
+    assert list(state) == ["dev", "test", "stable", "rollback", "humble-final"]
+    assert state["dev"]["release"] == "2026.11.09-1" and state["humble-final"]["release"] == "2026.11.09-1"
+    assert state["test"] is None and state["stable"] is None and state["rollback"] is None
+
+
+def test_cli_point_and_pointers(tmp_path, built, monkeypatch, capsys):
+    registry, _transport, digest = _published(tmp_path, built)
+    monkeypatch.setattr(release_py, "Registry", lambda _url: registry)
+
+    assert release_py.main(["point", "--release", "2026.11.09-1", "--as", "rollback", "--registry", "http://x"]) == 0
+    pointed = capsys.readouterr().out
+    assert release_py.main(["pointers", "--registry", "http://x"]) == 0
+    listed = capsys.readouterr().out
+    assert release_py.main(["point", "--release", "never-built", "--as", "rollback", "--registry", "http://x"]) == 1
+    failed = capsys.readouterr().err
+
+    assert pointed.startswith("rollback → 2026.11.09-1 (git b704404, ") and pointed.rstrip().endswith(digest)
+    assert "dev (канал сборки) → 2026.11.09-1 (git b704404, " in listed
+    assert "rollback (ручной) → 2026.11.09-1 (git b704404, " in listed
+    assert "humble-final (ручной): нет" in listed and "test (канал сборки): нет" in listed
+    assert "ERROR: " in failed and "HTTP 404" in failed
+
+
 def test_compose_images_rejects_unknown_template():
     with pytest.raises(release_py.BuildError):
         release_py.compose_images(

@@ -141,6 +141,10 @@ def run_gh(args: list, repo: str) -> list:
         data = json.loads(proc.stdout or "[]")
     except ValueError:
         return []
+    if isinstance(data, dict):
+        # «gh pr view --json» и «gh issue view --json» отдают объект, а не список: без этого восстановление
+        # потерянных фактов (refetch_fact_by_key) всегда возвращало пусто
+        return [data]
     return data if isinstance(data, list) else []
 
 
@@ -214,12 +218,14 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
     number = int(match.group(2))
     if match.group(1) == "pr":
         rows = run_gh(
-            ["pr", "view", str(number), "--repo", repo, "--json", "number,title,body,mergedAt,files,url"],
+            ["pr", "view", str(number), "--repo", repo, "--json", "number,title,body,mergedAt,files,url,baseRefName"],
             repo,
         )
         if not rows:
             return {}
         pr = rows[0] if isinstance(rows[0], dict) else {}
+        if str(pr.get("baseRefName") or DIARY_BASE) != DIARY_BASE:
+            return {}  # не в develop — не факт дневника
         paths = [f.get("path", "") for f in (pr.get("files") or [])]
         title = pr.get("title", "")
         body = (pr.get("body") or "")[:600]
@@ -228,17 +234,21 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
             "claim": f"PR #{pr.get('number')} влит в develop: {title}",
             "source": f"PR #{pr.get('number')} ({pr.get('url', '')})",
             "merged_at": pr.get("mergedAt"),
+            "base": DIARY_BASE,
             "paths": paths[:20],
+            "evidence": pr_evidence(pr.get("body") or ""),
             "visible": (not is_boring(title)) and visible(title + " " + body + " " + " ".join(paths)),
             "key": key,
         }
     rows = run_gh(
-        ["issue", "view", str(number), "--repo", repo, "--json", "number,title,body,closedAt,url,comments"],
+        ["issue", "view", str(number), "--repo", repo, "--json", "number,title,body,closedAt,url,comments,stateReason"],
         repo,
     )
     if not rows:
         return {}
     issue = rows[0] if isinstance(rows[0], dict) else {}
+    if str(issue.get("stateReason") or ISSUE_DONE) != ISSUE_DONE:
+        return {}  # закрыт без выполнения — не событие для поста
     comments = issue.get("comments") or []
     evidence = []
     for comment in comments:
@@ -250,6 +260,7 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
         "claim": f"Issue #{issue.get('number')} закрыт: {issue.get('title')}",
         "source": f"issue #{issue.get('number')} ({issue.get('url', '')})",
         "closed_at": issue.get("closedAt"),
+        "state_reason": ISSUE_DONE,
         "evidence": evidence[:3],
         "visible": visible(issue.get("title", "")),
         "key": key,
@@ -319,8 +330,95 @@ def covered_from_posts(queue_dir: Path, facts: list) -> set:
     return covered
 
 
+# Факт говорит «PR влит в develop» — значит, и брать только PR в develop. 20.12 темой дневника чуть не стал
+# PR #6411 из ветки перехода на Lyrical: на роботе его нет, а пост сказал бы, что есть.
+DIARY_BASE = "develop"
+
+
+# Описание PR — то, что модель вправе сказать сверх заголовка. 20.12 пост по одному заголовку вышел пустым
+# («подробности реализации пока не выносим в пост»), хотя в описании PR было, что именно видно и где проверено.
+# Берём пункты описания без кухни: пути и код, команды тестов, ссылки, слова владельца из переписки, имена сессий.
+EVIDENCE_MAX_LINES = 8
+EVIDENCE_LINE_CHARS = 240
+EVIDENCE_SKIP_RE = re.compile(
+    r"(?i)^(refs?|closes?|fixes?|resolves?|docs?|co-authored-by)\b[: ]|vitest|pytest|flake8|\btsc\b|budget|"
+    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал"
+)
+EVIDENCE_PRIVATE_RE = re.compile(r"(?i)владел|шифу")  # слова владельца из личной переписки — не в канал
+EVIDENCE_CHECK_RE = re.compile(r"(?i)провер")  # где проверено и где нет — держим и сверх лимита строк
+EVIDENCE_SPECIAL = ("#", "|", ">", "<", "![")  # заголовки, таблицы, цитаты, HTML, картинки
+BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+CODE_SPAN_RE = re.compile(r"`[^`]*`")
+CODE_GROUP_RE = re.compile(r"\s*\([^()]*`[^()]*\)")  # «(`streams/detections.py`)», «(0,3 ширины, `card.ts`)»
+LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+ISSUE_REF_RE = re.compile(r"\s*\(?#\d+\)?")
+
+
+def _plain_code(match) -> str:
+    """`РАМКИ` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем."""
+    inner = match.group(0).strip("`").strip()
+    return inner if re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner) else ""
+
+
+def _pr_items(body: str) -> list:
+    """Пункты и абзацы описания: строки, перенесённые внутри пункта, склеиваем обратно."""
+    items, fenced = [], False
+    for raw in (body or "").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            items.append("")
+            continue
+        if fenced or not stripped:
+            items.append("")
+            continue
+        new_item = BULLET_RE.match(stripped) or stripped.startswith(EVIDENCE_SPECIAL)
+        if new_item or not items or not items[-1] or items[-1].startswith(EVIDENCE_SPECIAL):
+            items.append(stripped)
+        else:
+            items[-1] += " " + stripped
+    return [item for item in items if item]
+
+
+def _evidence_line(text: str) -> str:
+    line = BULLET_RE.sub("", text.strip())
+    line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
+    line = CODE_GROUP_RE.sub("", line)
+    if len(CODE_SPAN_RE.findall(line)) > 1:
+        return ""  # пункт про код: топики, классы, команды — кухня
+    line = ISSUE_REF_RE.sub("", CODE_SPAN_RE.sub(_plain_code, line))
+    line = re.sub(r"\s+([:;,.])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
+    if len(line) > EVIDENCE_LINE_CHARS:
+        head = line[:EVIDENCE_LINE_CHARS]
+        sentence = head.rfind(". ")
+        line = head[: sentence + 1] if sentence >= 80 else head.rsplit(" ", 1)[0] + "…"
+    return line
+
+
+def pr_evidence(body: str) -> list:
+    """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
+    lines = []
+    for item in _pr_items(body):
+        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item) or EVIDENCE_PRIVATE_RE.search(item):
+            continue
+        line = _evidence_line(item)
+        if len(line) >= 12 and not line.endswith(":"):  # «Проверки на стенде:» — заголовок списка, не факт
+            lines.append(line)
+    keep = lines[:EVIDENCE_MAX_LINES]
+    # «На роботе не проверено» важнее любой детали: без этой строки пост выдал бы симулятор за робота.
+    keep += [line for line in lines[EVIDENCE_MAX_LINES:] if EVIDENCE_CHECK_RE.search(line)]
+    return keep
+
+
+def pr_body(repo: str, number) -> str:
+    """Описание PR одним запросом. Нет сети или ответа — пустая строка."""
+    rows = run_gh(["pr", "view", str(number), "--repo", repo, "--json", "body"], repo)
+    first = rows[0] if rows and isinstance(rows[0], dict) else {}
+    return str(first.get("body") or "")
+
+
 def collect_merged_prs(repo: str, since: str) -> list:
-    """Влитые в develop PR с прошлой сессии: заголовок, тело, изменённые пути."""
+    """Влитые в develop PR с прошлой сессии: заголовок, тело, изменённые пути. PR в другие ветки — не факт дневника."""
     prs = run_gh(
         [
             "pr",
@@ -329,10 +427,12 @@ def collect_merged_prs(repo: str, since: str) -> list:
             repo,
             "--state",
             "merged",
+            "--base",
+            DIARY_BASE,
             "--search",
             f"merged:>={since}",
             "--json",
-            "number,title,body,mergedAt,files,url",
+            "number,title,body,mergedAt,files,url,baseRefName",
             "--limit",
             "40",
         ],
@@ -343,21 +443,53 @@ def collect_merged_prs(repo: str, since: str) -> list:
         paths = [f.get("path", "") for f in (pr.get("files") or [])]
         title = pr.get("title", "")
         body = (pr.get("body") or "")[:600]
+        if str(pr.get("baseRefName") or DIARY_BASE) != DIARY_BASE:
+            continue
         facts.append(
             {
                 "kind": "merged_pr",
                 "claim": f"PR #{pr.get('number')} влит в develop: {title}",
                 "source": f"PR #{pr.get('number')} ({pr.get('url', '')})",
                 "merged_at": pr.get("mergedAt"),
+                "base": DIARY_BASE,
                 "paths": paths[:20],
+                "evidence": pr_evidence(pr.get("body") or ""),
                 "visible": (not is_boring(title)) and visible(title + " " + body + " " + " ".join(paths)),
             }
         )
     return facts
 
 
-def collect_closed_issues(repo: str, since: str) -> list:
-    """Закрытые issue с комментариями-доказательствами: только те, где в комментариях есть цифры или run_id."""
+def not_develop_prs(repo: str, numbers: list, query=None) -> tuple:
+    """(ключи PR, влитых не в develop; ключи проверенных PR в develop). Один запрос GraphQL на 100 номеров.
+
+    Для фактов, которые ждут с прошлых сессий: сборщик брал PR в любую ветку. Нет ответа — ничего не снимаем."""
+    owner, _, name = repo.partition("/")
+    run = query or (lambda text: run_gh(["api", "graphql", "-f", f"query={text}"], repo))
+    other, develop_keys = set(), set()
+    unique = sorted({int(number) for number in numbers if str(number).isdigit()})
+    for start in range(0, len(unique), 100):
+        batch = unique[start:start + 100]
+        fields = " ".join(f"p{number}: pullRequest(number: {number}) {{ baseRefName }}" for number in batch)
+        rows = run(f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+        repository = (((rows or [{}])[0] or {}).get("data") or {}).get("repository") or {}
+        for alias, value in repository.items():
+            base = (value or {}).get("baseRefName")
+            if not base or not alias.startswith("p"):
+                continue
+            (develop_keys if base == DIARY_BASE else other).add(f"pr:{alias[1:]}")
+    return other, develop_keys
+
+
+# Issue закрыт как сделанный. «Не будем делать» (NOT_PLANNED) и дубликат — не событие для поста: «Issue закрыт:
+# живое лицо — фон-эффекты» читается как «сделали», а его закрыли без выполнения (20.12: 9 из 182 таких фактов).
+ISSUE_DONE = "COMPLETED"
+
+
+def collect_closed_issues(repo: str, since: str, withdrawn: Optional[list] = None) -> list:
+    """Закрытые как сделанные issue с комментариями-доказательствами: только те, где в комментариях есть цифры или run_id.
+
+    Закрытые без выполнения — не факт; их ключи — в ``withdrawn`` (если такой факт уже ждёт, сессия его уберёт)."""
     issues = run_gh(
         [
             "issue",
@@ -369,7 +501,7 @@ def collect_closed_issues(repo: str, since: str) -> list:
             "--search",
             f"closed:>={since}",
             "--json",
-            "number,title,body,closedAt,url,comments",
+            "number,title,body,closedAt,url,comments,stateReason",
             "--limit",
             "40",
         ],
@@ -377,6 +509,11 @@ def collect_closed_issues(repo: str, since: str) -> list:
     )
     facts = []
     for issue in issues:
+        reason = str(issue.get("stateReason") or "")
+        if reason and reason != ISSUE_DONE:
+            if withdrawn is not None:
+                withdrawn.append(f"issue:{issue.get('number')}")
+            continue
         comments = issue.get("comments") or []
         evidence = []
         for comment in comments:
@@ -391,11 +528,34 @@ def collect_closed_issues(repo: str, since: str) -> list:
                 "claim": f"Issue #{issue.get('number')} закрыт: {issue.get('title')}",
                 "source": f"issue #{issue.get('number')} ({issue.get('url', '')})",
                 "closed_at": issue.get("closedAt"),
+                "state_reason": reason or ISSUE_DONE,
                 "evidence": evidence[:3],
                 "visible": visible(issue.get("title", "")),
             }
         )
     return facts
+
+
+def not_done_issues(repo: str, numbers: list, query=None) -> tuple:
+    """(ключи issue, закрытых без выполнения; ключи проверенных как сделанные). Одним запросом GraphQL на 100 номеров.
+
+    Нужна для фактов, которые ждут с прошлых сессий: они собраны до того, как сборщик смотрел причину закрытия.
+    Нет сети или ответа — ничего не снимаем (молча не теряем факт)."""
+    owner, _, name = repo.partition("/")
+    run = query or (lambda text: run_gh(["api", "graphql", "-f", f"query={text}"], repo))
+    not_done, done = set(), set()
+    unique = sorted({int(number) for number in numbers if str(number).isdigit()})
+    for start in range(0, len(unique), 100):
+        batch = unique[start:start + 100]
+        fields = " ".join(f"i{number}: issue(number: {number}) {{ stateReason }}" for number in batch)
+        rows = run(f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+        repository = (((rows or [{}])[0] or {}).get("data") or {}).get("repository") or {}
+        for alias, value in repository.items():
+            reason = (value or {}).get("stateReason")
+            if not reason or not alias.startswith("i"):
+                continue
+            (done if reason == ISSUE_DONE else not_done).add(f"issue:{alias[1:]}")
+    return not_done, done
 
 
 def collect_runs(repo: str, since: str) -> list:
@@ -433,9 +593,10 @@ def collect_runs(repo: str, since: str) -> list:
 
 
 def _route_goals(text: str) -> int:
-    """Сколько целей маршрута прошёл робот: строки журнала с меткой GOAL_START.
+    """Сколько целей маршрута было ПОСТАВЛЕНО: строки журнала с меткой GOAL_START.
 
     Метка стоит вторым полем после времени: «08:24:17.873 GOAL_START M1 target=…».
+    Сколько из них робот достиг — ``_route_outcome``.
     """
     goals = 0
     for line in (text or "").splitlines():
@@ -443,6 +604,30 @@ def _route_goals(text: str) -> int:
         if len(parts) >= 2 and parts[1] == "GOAL_START":
             goals += 1
     return goals
+
+
+ROUTE_SUCCESS = ("STATUS_SUCCEEDED", "SUCCEEDED")  # result= у GOAL_END, когда робот дошёл до цели
+
+
+def _route_outcome(text: str) -> tuple:
+    """(поставлено целей, достигнуто): GOAL_START и GOAL_END с ``result=STATUS_SUCCEEDED``.
+
+    Разбор 20.12: факт считал «прошёл» все поставленные цели. Пост 17.11 в канале сказал «дошёл до 10 целей
+    маршрута» про прогон, где достигнуты 2 из 10 (3 STATUS_ABORTED, 5 TIMEOUT), а факт «10 целей, 41 с» — про
+    прогон, где все 10 отклонены (REJECTED) и робот не сдвинулся.
+    """
+    started = reached = 0
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if parts[1] == "GOAL_START":
+            started += 1
+        elif parts[1] == "GOAL_END":
+            result = next((part.split("=", 1)[1] for part in parts[2:] if part.startswith("result=")), "")
+            if result in ROUTE_SUCCESS:
+                reached += 1
+    return started, reached
 
 
 def _read_json(path: Path) -> dict:
@@ -474,8 +659,11 @@ RUN_REV_RE = re.compile(r"_r\d+$")
 # «Робот прошёл склад», у замера дрейфа локализации — своя. Жёсткое «склад»
 # для любого прогона было бы враньём, если на песочнице появится не-складский
 # замер (например shisyun_s1 — это дрейф, а не проход склада).
-RUN_LEADS = {"drift": "Замер локализации на складе"}
-RUN_LEAD_DEFAULT = "Робот прошёл склад"
+# Все прогоны песочницы — в симуляторе (HIL, Gazebo): «прошёл склад» без этого читается как настоящий склад.
+RUN_LEADS = {"drift": "Замер локализации на складе в симуляторе"}
+RUN_LEAD_DEFAULT = "Робот прошёл склад в симуляторе"
+RUN_LEAD_PARTIAL = "Прогон робота на складе в симуляторе"  # дошёл не до всех целей: «прошёл склад» было бы неправдой
+DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T")
 # Роль прогона в паре «до/после» — слово из подписи прогона.
 RUN_ROLE_WORDS = {"before": "до", "after": "после"}
 
@@ -497,10 +685,10 @@ def _run_root(run_id: str) -> tuple:
     return "_".join(parts), marked
 
 
-def _run_lead(item: dict) -> str:
-    """Подпись прогона для читателя — по типу замера, а не всегда «склад»."""
+def _run_lead(item: dict, complete: bool = True) -> str:
+    """Подпись прогона для читателя — по типу замера, а не всегда «склад»; «прошёл» — только если дошёл до всех целей."""
     topic = str(item.get("topic") or "")
-    lead = RUN_LEADS.get(topic, RUN_LEAD_DEFAULT)
+    lead = RUN_LEADS.get(topic, RUN_LEAD_DEFAULT if complete else RUN_LEAD_PARTIAL)
     role = RUN_ROLE_WORDS.get(str(item.get("role") or ""))
     if role:
         lead += f" ({role})"
@@ -519,8 +707,11 @@ def _run_claim(numbers: dict, lead: str) -> str:
     пост отклонится с «число 23 не найдено среди фактов», хотя по сути верен.
     """
     parts = []
-    goals = numbers.get("goals")
-    if goals:
+    goals = numbers.get("goals")  # достигнуто
+    total = numbers.get("goals_set") or goals  # поставлено
+    if goals and total and total > goals:
+        parts.append(f"достигнуто {goals} из {total} {_plural(total, 'цели маршрута', 'целей маршрута', 'целей маршрута')}")
+    elif goals:
         parts.append(f"{goals} {_plural(goals, 'цель маршрута', 'цели маршрута', 'целей маршрута')}")
     sim = numbers.get("sim_s")
     if sim:
@@ -557,7 +748,7 @@ def _plural(number: int, one: str, few: str, many: str) -> str:
     return many
 
 
-def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None) -> list:
+def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None, withdrawn: Optional[list] = None) -> list:
     """Прогоны робота с песочницы — как факты студии (issue #4702).
 
     Разбор 13.11: за неделю робот ездил по складу, а в фактах прогонов не было
@@ -572,6 +763,10 @@ def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None) -> list:
     Числа берутся из файлов САМОГО прогона: ``maprec/meta.json`` (снимки карты,
     строки поз, секунды симуляции) и ``route.log`` (цели маршрута). Файлы
     кэшируются на диске, чтобы сессия не качала одно и то же каждый день.
+
+    Прогон, где робот достиг меньше ``material.MIN_GOALS`` целей, — не материал (ADR-0171 §2а: отладочные
+    заходы и незавершённое не показываем). Его ключ уходит в ``withdrawn``: факт о нём, собранный раньше
+    по старому счёту, сессия убирает из ожидания.
     """
     facts = []
     source = ROBOT_RUN_SOURCE if smedia.is_public(ROBOT_RUN_SOURCE) else "журнал прогонов"
@@ -608,14 +803,16 @@ def collect_robot_runs(gate=None, cache_dir: Optional[Path] = None) -> list:
             # Из одного корня остаётся один представитель: самый свежий по
             # времени окончания, иначе порядок был бы случайным.
             chosen = sorted(clean, key=lambda member: member[1])[-1]
-            facts.append(_robot_run_fact(chosen[2], gate_obj, cache, source))
+            fact = _robot_run_fact(chosen[2], gate_obj, cache, source, withdrawn)
+            if fact:
+                facts.append(fact)
             continue
         # Отладочных вариантов несколько: берём самый полный из них (по
         # времени симуляции), чтобы факт не потерялся, если обычного прогона
         # на песочнице уже нет.
         best = None
         for _marked, run_id, item in members:
-            fact = _robot_run_fact(item, gate_obj, cache, source)
+            fact = _robot_run_fact(item, gate_obj, cache, source, withdrawn)
             if not fact:
                 continue
             if best is None or _run_scale(fact) > _run_scale(best):
@@ -635,11 +832,11 @@ def _run_scale(fact: dict) -> tuple:
     )
 
 
-def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str) -> Optional[dict]:
+def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str, withdrawn: Optional[list] = None) -> Optional[dict]:
     """Факт о прогоне с песочницы: числа САМОГО прогона, без его идентификатора.
 
-    Пустой результат — прогон не удалось прочитать (нет meta.json и т.п.):
-    сессия продолжает работать, причина уходит в stderr.
+    Пустой результат — прогон не удалось прочитать (нет meta.json и т.п.) или он не материал (достигнуто меньше
+    ``material.MIN_GOALS`` целей; тогда его ключ — в ``withdrawn``): сессия продолжает работать, причина — в stderr.
     """
     run_id = str(item.get("id") or "")
     local = cache / run_id
@@ -660,21 +857,32 @@ def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str) -> Optional[
     except Exception as exc:  # noqa: BLE001 — один прогон не должен ронять сбор
         print(f"прогон {run_id}: файлы не забраны ({type(exc).__name__}: {exc})", file=sys.stderr)
         return None
-    goals = 0
+    started = reached = 0
     if route_path.is_file():
-        goals = _route_goals(route_path.read_text(encoding="utf-8", errors="ignore"))
+        started, reached = _route_outcome(route_path.read_text(encoding="utf-8", errors="ignore"))
+    if reached < material.MIN_GOALS:
+        print(f"прогон {run_id}: достигнуто целей {reached} из {started} — не материал", file=sys.stderr)
+        if withdrawn is not None:
+            withdrawn.append(fact_key({"kind": "robot_run", "run_id": run_id}))
+        return None
     numbers = {
-        "goals": goals,
+        "goals": reached,
+        "goals_set": started,
         "map_snapshots": int(meta.get("map_snapshots") or 0),
         "pose_rows": int(meta.get("pose_rows") or 0),
         "sim_s": int(meta.get("sim_s") or 0),
     }
-    claim = _run_claim(numbers, _run_lead(item))
-    if not claim:
-        return None
     ended = ""
     if end_path.is_file():
         ended = end_path.read_text(encoding="utf-8", errors="ignore").strip()
+    lead = _run_lead(item, complete=reached >= started)
+    day = DATE_RE.match(ended)
+    if day:
+        # Дата прогона — в самом утверждении: прогон месячной давности не должен читаться как вчерашний (20.12).
+        lead += f" {day.group(3)}.{day.group(2)}"
+    claim = _run_claim(numbers, lead)
+    if not claim:
+        return None
     fact = {
         "kind": "robot_run",
         "claim": claim,
@@ -881,14 +1089,17 @@ def main() -> int:
     if not since:
         since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    # Ключи событий, которые не материал: прогоны, где цели не достигнуты, issue, закрытые без выполнения.
+    # Факты о них, собранные раньше, сессия убирает из ожидания.
+    withdrawn: list = []
     facts = []
     facts += collect_merged_prs(args.repo, since)
-    facts += collect_closed_issues(args.repo, since)
+    facts += collect_closed_issues(args.repo, since, withdrawn)
     facts += collect_runs(args.repo, since[:10])
     # Прогоны робота с песочницы (issue #4702): за неделю робот ездил по
     # складу, а в фактах прогонов не было — тема выбиралась из одних PR.
     # Без ключа или без песочницы сборщик молча отдаёт пустой список.
-    facts += collect_robot_runs()
+    facts += collect_robot_runs(withdrawn=withdrawn)
     # Факты о файлах и медиа читаются из worktree на origin/develop: рабочая ветка
     # студии свежих материалов не содержит (требование координатора, 06.11).
     source_root = develop.ensure_develop_worktree(REPO_ROOT, out=lambda _m: None) or REPO_ROOT
@@ -916,9 +1127,31 @@ def main() -> int:
     # предложила бы снова. Поэтому факт из ожидания не добавляется вторым, а его
     # счётчик переносится на свежий.
     fresh_by_key = {fact.get("key"): fact for fact in facts}
+    # Issue из ожидания, собранные до того, как сборщик смотрел причину закрытия: проверяем одним запросом.
+    unchecked = {
+        fact.get("key"): fact
+        for fact in st.pending_facts(state)
+        if str(fact.get("key") or "").startswith("issue:") and not fact.get("state_reason")
+    }
+    if unchecked:
+        not_done, done = not_done_issues(args.repo, [key.split(":", 1)[1] for key in unchecked])
+        withdrawn += sorted(not_done)
+        for key in done:
+            unchecked[key]["state_reason"] = ISSUE_DONE  # уйдёт в ожидание с фактом: второй раз не спрашиваем
+    # PR из ожидания, собранные, когда сборщик брал любую ветку: в develop ли они влиты — одним запросом.
+    unbased = {
+        fact.get("key"): fact
+        for fact in st.pending_facts(state)
+        if str(fact.get("key") or "").startswith("pr:") and not fact.get("base")
+    }
+    if unbased:
+        other, develop_keys = not_develop_prs(args.repo, [key.split(":", 1)[1] for key in unbased])
+        withdrawn += sorted(other)
+        for key in develop_keys:
+            unbased[key]["base"] = DIARY_BASE
     for fact in st.pending_facts(state):
         key = fact.get("key")
-        if not key or key in closed:
+        if not key or key in closed or key in withdrawn:
             continue
         current = fresh_by_key.get(key)
         if current is None:
@@ -952,6 +1185,7 @@ def main() -> int:
         "fact_count": len(fresh),
         "closed_count": len(closed),
         "deferred": sorted(set(deferred)),
+        "withdrawn": sorted(set(withdrawn)),
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0

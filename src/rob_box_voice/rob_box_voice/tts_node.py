@@ -108,7 +108,7 @@ from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import headset_audio, tts_cut, tts_pieces, tts_stream
+from .core import headset_audio, play_order, tts_cut, tts_pieces, tts_stream
 from .core.minimax_warmup import start_minimax_warmup
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
@@ -1626,6 +1626,9 @@ class TTSNode(Node):
         # «активный чанк», за которым должен встать operator (инвариант 8a:
         # врезка ≠ прерывание — активный чанк никогда не трогается).
         self._pending_seqs: Dict[str, int] = {}
+        # Слоты, освобождённые раньше своей очереди (отказ синтеза, пустой текст): ворота пройдут их, когда дойдут
+        # (``core.play_order``).
+        self._released_seqs: set[int] = set()
         self._play_active_seq: Optional[int] = None
         # Issue #2553 — batch_id чанка, который сейчас играет (или ``None``,
         # если ``_play_active_seq`` тоже ``None``). Хранится отдельно от
@@ -2866,19 +2869,12 @@ class TTSNode(Node):
     def _resolve_operator_priority_slot(self, target: int) -> int:
         """Cascade-shift pending seqs so ``target`` is free for an operator.
 
-        If ``target`` is already taken by another pending ``speech_id``,
-        every pending seq ``>= target`` is bumped by +1 (their relative
-        FIFO order among themselves is preserved — they just all move
-        one slot back to make room). Repeats until ``target`` is free.
+        If ``target`` is already taken, every slot ``>= target`` is bumped by +1 (the relative FIFO order is
+        preserved - they all move one slot back to make room). Slots released ahead of their turn move together
+        with the pending ones (``core.play_order.make_room``).
         Must be called under ``self._play_order_cond`` (see caller).
         """
-        taken = set(self._pending_seqs.values())
-        while target in taken:
-            for sid, seq in list(self._pending_seqs.items()):
-                if seq >= target:
-                    self._pending_seqs[sid] = seq + 1
-            taken = set(self._pending_seqs.values())
-        return target
+        return play_order.make_room(self, target)
 
     def _run_synthesis_worker(
         self,
@@ -2953,36 +2949,18 @@ class TTSNode(Node):
     def _release_play_seq(
         self, play_seq: int | None, speech_id: str | None = None
     ) -> None:
-        """Освободить FIFO-очередь воспроизведения (безопасно для None).
+        """Освободить слот очереди воспроизведения (безопасно для None).
 
-        Вызывается при ЛЮБОМ выходе из _synthesize_and_play после синтеза:
-        после play_audio (finally), при dialogue-check, при STOP-check.
-        Без этого _next_play_seq застревает и все следующие фразы ждут
-        очередь вечно (live 12:28 «робот замолчал после barge-in»).
+        Вызывается при ЛЮБОМ выходе из _synthesize_and_play: после play_audio (finally), при отмене, при STOP и из
+        общего обработчика ошибки - в том числе до своей очереди и повторно. Слот запоминается свободным, а ворота
+        идут дальше, только когда свободны все слоты перед ним: правила - в ``core.play_order`` (там же, почему
+        простое «+1» запирало очередь и робот молчал до перезапуска узла).
 
-        ``speech_id`` (issue #1996, optional keyword — backward-compat
-        with old positional-only callers/tests): when given, also drops
-        ``_pending_seqs[speech_id]`` unconditionally (this request's
-        synthesis/playback is over, whatever slot it currently holds —
-        the key is unique per ``speech_id`` so there is no risk of
-        stomping someone else's entry). ``_play_active_seq`` is a
-        single shared value, though, so it is only cleared when it
-        still equals the ``play_seq`` being released — otherwise we'd
-        risk erasing the active-seq marker of a *different* chunk that
-        started playing after this one failed/was cancelled.
+        ``speech_id`` называет реплику: её живой слот берётся из ``_pending_seqs`` (после врезки оператора
+        локальный ``play_seq`` мог устареть). ``_play_active_seq`` сбрасывается, только если он ещё равен
+        ``play_seq``: иначе стёрлась бы отметка другой реплики, которая начала играть позже.
         """
-        if play_seq is not None:
-            with self._play_order_cond:
-                self._next_play_seq += 1
-                if speech_id is not None:
-                    self._pending_seqs.pop(speech_id, None)
-                if self._play_active_seq == play_seq:
-                    self._play_active_seq = None
-                    # Issue #2553 — параллельно сбрасываем
-                    # ``_active_batch_id`` чтобы babble-retry guard видел
-                    # «TTS idle» и не блокировал следующий chunk.
-                    self._active_batch_id = None
-                self._play_order_cond.notify_all()
+        play_order.release(self, play_seq, speech_id)
 
     # ── Issue #1083: цепочка приоритетов TTS (minimax → yandex → silero) ────
 
@@ -4639,6 +4617,8 @@ class TTSNode(Node):
         )
         # 🔴 FIX (12:28): ошибка ПОСЛЕ gate (resample/play) тоже должна
         # освободить FIFO-очередь — иначе следующие фразы ждут вечно.
+        # Сюда же приходят отказ ДО ворот (пустой текст, отказ синтеза) и ошибка после ``finally`` воспроизведения,
+        # где слот уже освобождён: ``core.play_order.release`` держит счёт в обоих случаях.
         release = getattr(self, "_release_play_seq", None)
         if release is not None:
             release(play_seq, speech_id=speech_id)

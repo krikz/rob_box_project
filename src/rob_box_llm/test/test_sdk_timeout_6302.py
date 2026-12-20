@@ -1,10 +1,10 @@
 """Per-phase timeouts reach the OpenAI SDK in the SDK's own type (rob_box_project#6302, `vector` 19.12.2026).
 
-OpenAI SDK 3 is built on ``httpx2`` and rejects ``httpx.Timeout`` (``TypeError: Invalid timeout: expected …
-httpx2.Timeout, got httpx.Timeout``). The providers build per-phase timeouts with ``httpx.Timeout`` (MiniMax
-``DEFAULT_TIMEOUT``, the harness wrapper) - on such an SDK (Sound on Python 3.14, any fresh venv) no MiniMax client
-could be constructed. ``sdk_timeout`` rebuilds the phases as ``openai.Timeout``; on an ``httpx`` SDK that is the same
-``httpx.Timeout`` and nothing changes.
+OpenAI SDK 3 is built on ``httpx2``, and ``httpx2`` 2.18 rejects a foreign ``httpx.Timeout`` (``TypeError: Invalid
+timeout: expected … httpx2.Timeout, got httpx.Timeout``). The providers build per-phase timeouts with
+``httpx.Timeout`` (MiniMax ``DEFAULT_TIMEOUT``, the harness wrapper) - with such an ``httpx2`` (any fresh install, on
+any Python) no MiniMax client could be constructed. ``sdk_timeout`` rebuilds the phases as ``openai.Timeout``; on an
+``httpx`` SDK that is the same ``httpx.Timeout`` and nothing changes.
 """
 
 import httpx

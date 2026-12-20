@@ -43,6 +43,9 @@ class StatusAggregator:
     robot_seen_monotonic: Optional[float] = None
     # Видна ли узлу служба /supervisor/execute: "ok" | "missing" | "unknown" (core/service_watch.py, #5817).
     supervisor_service: str = "unknown"
+    # Темы и службы, по которым консоль и робот не слышат друг друга из-за разных версий сообщения
+    # (core/type_watch.py, #6302).
+    type_mismatch: tuple[str, ...] = ()
 
     def update_velocity(self, linear: float, angular: float, now_monotonic: Optional[float] = None) -> None:
         """Сообщение одометрии: скорость и отметка «робот на связи».
@@ -68,14 +71,25 @@ class StatusAggregator:
         """Видимость службы руля и режимов, как её сосчитал ``ServiceWatch`` (#5817)."""
         self.supervisor_service = str(state)
 
+    def set_type_mismatch(self, topics: tuple[str, ...]) -> None:
+        """Темы и службы с разными версиями сообщения у консоли и робота, как их нашёл ``TypeWatcher`` (#6302)."""
+        self.type_mismatch = tuple(topics)
+
     def link_health(self, now_monotonic: Optional[float] = None) -> dict[str, Any]:
         """Слышен ли робот и видна ли служба руля — поле ``robot`` в ``/healthz`` консоли.
 
         Его читает сторож площадки (#5847, ``docker/site/scripts/site_gate_watchdog.py``): связь шлюза с воротами
         есть, а робот консоли не слышен или служба руля не видна — ворота перезапускаются. Админку роутера сторож
         не опрашивает: её опрос во время объявлений вешает zenohd 1.10 (eclipse-zenoh/zenoh#2581).
+
+        ``type_mismatch`` — темы и службы, которые молча не работают из-за разных версий сообщения (#6302). Сторож
+        его не читает: это оператору, после замены образа консоли или плат.
         """
-        return {"age_ms": self.robot_age_ms(now_monotonic), "supervisor_service": self.supervisor_service}
+        return {
+            "age_ms": self.robot_age_ms(now_monotonic),
+            "supervisor_service": self.supervisor_service,
+            "type_mismatch": list(self.type_mismatch),
+        }
 
     def update_battery(
         self, pct: Optional[float] = None, volts: Optional[float] = None, primary: bool = False
@@ -110,6 +124,7 @@ class StatusAggregator:
         return encode_robot_status(
             robot_age_ms=self.robot_age_ms(now_monotonic),
             supervisor_service=self.supervisor_service,
+            type_mismatch_count=len(self.type_mismatch),
             battery_pct=self.battery_pct if self.battery_pct is not None else -1,
             battery_v=self.battery_v,
             wifi_rssi=self.wifi_rssi if self.wifi_rssi is not None else 0,

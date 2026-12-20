@@ -92,6 +92,8 @@ on:
       # bind-томами сервиса, или контейнер старше суток. Стек не снимается; план не составился — как all.
       # all — как раньше: `compose down` и `up --force-recreate` всего стека платы.
       # Умолчание changed — с 17.12.2026: выкатки №46–№50 с ним, контейнеры в порядке, пересоздано 10–16 из 36.
+      # Выкатка, которая меняет дистрибутив ROS (#6302), идёт только с all: шаг «Distro switch check» остановит её
+      # с changed до первого изменения на роботе, а с all три стека снимаются до первого старта.
       restart_scope:
         description: 'Какие контейнеры пересоздать: changed — только изменившиеся (умолчание); all — весь стек, как раньше'
         required: false
@@ -434,6 +436,22 @@ jobs:
             echo "hil_locked=true" >> "$GITHUB_OUTPUT"
           fi
           exit "$rc"
+
+      # #6302: смена дистрибутива ROS. Плата берёт дистрибутив из чекаута (docker/<плата>/.env), поэтому выкатка
+      # с ветки другого дистрибутива и есть переключение. Узлы разных дистрибутивов друг друга не слышат: ключ темы
+      # несёт хеш типа, сообщения теряются молча. Шаг сравнивает дистрибутив работающих контейнеров каждой платы с
+      # чекаутом выкатки. Дистрибутив меняется, а restart_scope не all — отказ здесь, до первого изменения на
+      # роботе: с changed платы пересоздавали бы контейнеры по одной. Тесты: scripts/deploy/tests/test_distro_switch.py,
+      # scripts/ci/tests/test_deploy_distro_switch_step.py.
+      - name: "[All Pi] Distro switch check (#6302)"
+        id: distro_switch
+        if: '!inputs.dry_run'
+        env:
+          RESTART_SCOPE: ${{ inputs.restart_scope }}
+        run: |
+          DISTRO_SWITCH_SSH="sshpass -p open ssh -o LogLevel=ERROR $SSH_OPTS" \
+            bash scripts/deploy/distro_switch.sh check "$RESTART_SCOPE" \
+              "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
 
       - name: Dry Run Notice
         if: inputs.dry_run
@@ -933,6 +951,27 @@ jobs:
 
       # ==================== ОСТАНОВКА И ЗАПУСК: VISION → SOUND → MAIN (ADR-0159 §3.4) ====================
       # Сюда выкатка доходит, только если подготовка и Pull прошли на всех трёх платах (#3660).
+
+      # #6302: при смене дистрибутива стеки трёх плат снимаются здесь, до первого старта. Без этого шага платы
+      # переводились бы по очереди (Vision → Sound → Main), и около 40 с граф был бы смешанным (прогон 49896574508:
+      # Vision поднята в 20:26:16, Main — в 20:26:52). Шаг стоит после Pull на всех трёх платах: образы нового
+      # дистрибутива уже лежат локально. Main снимается первой — на ней моторы. Шаги «Stop Containers» ниже после
+      # него снимать нечего, старт идёт в прежнем порядке. Плата не сняла стек — выкатка останавливается: поднимать
+      # остальные на новом дистрибутиве рядом с ней нельзя.
+      # После остановки каждой платы снимается копия её данных (scripts/deploy/data_snapshot.sh): карты и база
+      # RTAB-Map, галерея лиц, память голоса. Программы нового дистрибутива могут переписать файл так, что прежние
+      # его не откроют, а откат образов данные не возвращает. Снимок лежит на плате в ~/robbox-snapshots под
+      # именем switch-<откуда>-to-<куда>-<номер запуска>. Снимок не снят — выкатка останавливается.
+      - name: "[All Pi] Distro switch: stop all stacks before the first start (#6302)"
+        if: ${{ !inputs.dry_run && steps.distro_switch.outputs.switching == 'true' }}
+        env:
+          SWITCH_FROM: ${{ steps.distro_switch.outputs.from }}
+          SWITCH_TO: ${{ steps.distro_switch.outputs.to }}
+        run: |
+          DISTRO_SWITCH_SSH="sshpass -p open ssh $SSH_OPTS" DISTRO_SWITCH_SUDO_PASSWORD=open \
+            bash scripts/deploy/distro_switch.sh stop \
+              --snapshot "switch-${SWITCH_FROM}-to-${SWITCH_TO}-${GITHUB_RUN_ID}" \
+              "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
 
       # ==================== TIME SYNC ====================
 

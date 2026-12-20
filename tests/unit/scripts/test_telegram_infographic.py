@@ -20,6 +20,10 @@ FIXTURES = {
     "table": {"columns": ["a", "b"], "rows": [["1", {"text": "x", "status": "ok"}]], "source": SRC},
     "nodes": {"nodes": [{"name": "A", "items": ["x"]}, {"name": "B", "items": ["y"]}], "source": SRC},
     "before_after": {"pairs": [{"label": "l", "before": "64", "after": "25", "source": SRC}]},
+    "card": {
+        "headline": "Робот засыпает, когда кадр пустой и вокруг тихо",
+        "lines": [{"text": "Условие сна: пустой кадр и 10 минут тишины.", "source": SRC}],
+    },
     "timeline": {
         "events": [{"date": "05.11", "text": "t", "source": SRC}, {"date": "06.11", "text": "u", "source": SRC}]
     },

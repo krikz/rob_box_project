@@ -2,7 +2,13 @@
 // что в ячейках, какая из трёх занимает шестую, где ячейки лежат и каким кеглем влезает текст.
 
 import { describe, it, expect } from "vitest";
-import { INITIAL_NAV_STATE, REASON_FAR_FROM_GOAL, navStatusLine, type NavPhase } from "../src/nav/nav_state";
+import {
+  INITIAL_NAV_STATE,
+  REASON_FAR_FROM_GOAL,
+  REASONS_WITH_TEXT,
+  navStatusLine,
+  type NavPhase
+} from "../src/nav/nav_state";
 import { HUD_STRIP_SLOTS, HUD_STRIP_Y, HUD_STRIP_Z } from "../src/scene/captain_bridge";
 import { dmm } from "../src/scene/console_layout";
 import {
@@ -24,6 +30,7 @@ import {
   FPS_SHOW_STEP,
   RTT_SHOW_STEP_MS,
   SPEED_DEADBAND_MPS,
+  VERSIONS_LABEL,
   WARN_PLAQUE_MS,
   WHEEL_NO_ARBITER,
   WHEEL_NO_SERVICE,
@@ -35,6 +42,7 @@ import {
   robotLinkLevel,
   rttShowStep,
   serviceMissing,
+  typeMismatchCount,
   steadyShown,
   valueRoomPx,
   type StatusCellsInput,
@@ -54,6 +62,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   ts_ms: 1_700_000_000_000,
   robot_age_ms: 40,
   supervisor_service: "ok",
+  type_mismatch_count: 0,
   ...over
 });
 
@@ -311,6 +320,44 @@ describe("таблица статуса: шестая ячейка — по ва
     const plain = formatStatusCells(input()).slice(0, 5);
     expect(formatStatusCells(input({ navLine: nav, pageStale: true })).slice(0, 5)).toEqual(plain);
   });
+
+  // #6302: у консоли и робота разные версии сообщений. На Lyrical такие темы и службы молча не работают: робот
+  // «на связи», а часть данных не идёт. Узел консоли считает их сам (robot_status.type_mismatch_count).
+  it("версии сообщений разные — ячейка «ВЕРСИИ» с числом тем, красным", () => {
+    expect(sixth({ status: status({ type_mismatch_count: 3 }) })).toEqual({ label: "ВЕРСИИ", value: "разные: 3", level: "bad" });
+    expect(sixth({ status: status({ type_mismatch_count: 1 }) }).value).toBe("разные: 1");
+    expect(VERSIONS_LABEL).toBe("ВЕРСИИ");
+  });
+
+  it("цель важнее версий, версии важнее устаревшей страницы и кадров", () => {
+    const mismatched = status({ type_mismatch_count: 2 });
+    expect(sixth({ status: mismatched, navLine: nav, pageStale: true }).label).toBe("ЦЕЛЬ");
+    expect(sixth({ status: mismatched, pageStale: true }).label).toBe(VERSIONS_LABEL);
+    expect(sixth({ status: mismatched }).label).toBe(VERSIONS_LABEL);
+  });
+
+  it("расхождений нет, статуса нет или в поле не число — ячейки «ВЕРСИИ» нет", () => {
+    expect(sixth({ status: null }).label).toBe("КАДРЫ");
+    for (const count of [0, -1, Number.NaN, 0.4]) {
+      expect(sixth({ status: status({ type_mismatch_count: count }) }).label, String(count)).toBe("КАДРЫ");
+    }
+    expect(typeMismatchCount(status({ type_mismatch_count: 2.9 }))).toBe(2);
+    expect(typeMismatchCount(null)).toBe(0);
+  });
+
+  it("ячейка «ВЕРСИИ» с версиями не трогает остальные пять и влезает целиком не мельче 20 dmm", () => {
+    const plain = formatStatusCells(input()).slice(0, 5);
+    expect(formatStatusCells(input({ status: status({ type_mismatch_count: 4 }) })).slice(0, 5)).toEqual(plain);
+    for (const count of [1, 9, 12, 99]) {
+      const lines = formatStatusCells(input({ status: status({ type_mismatch_count: count }) }));
+      const placed = layoutStatusCells(lines, false).cells;
+      const last = placed[placed.length - 1];
+      expect(last.line.label).toBe(VERSIONS_LABEL);
+      const fitted = fitText(last.line.value, valueRoomPx(last.w, VERSIONS_LABEL));
+      expect(fitted.text, String(count)).toBe(`разные: ${count}`);
+      expect(fitted.px * dmmPerPx(), String(count)).toBeGreaterThanOrEqual(20);
+    }
+  });
 });
 
 describe("таблица статуса: раскладка", () => {
@@ -363,9 +410,13 @@ describe("таблица статуса: раскладка", () => {
   });
 
   it("строки навигации мостика: каждая влезает целиком — в одну колонку или в две", () => {
-    // Строки берём у самого мостика: все фазы цели, все причины отказа с русским текстом и одна без него.
+    // Строки берём у самого мостика: все фазы цели и все причины отказа с русским текстом — список причин
+    // отдаёт сам nav_state.ts, новая причина попадёт сюда без правки теста. К ним — код Nav2 без имени.
     const phases: NavPhase[] = ["sending", "sent", "accepted", "active", "succeeded", "aborted", "canceled", "rejected", "nacked", "unknown"];
-    const reasons = [null, "floor_held", "emergency_active", "nav2_unavailable", "bad_frame", "bad_payload", "nav2_rejected", "nav2_timeout", REASON_FAR_FROM_GOAL];
+    expect(REASONS_WITH_TEXT).toContain("floor_held");
+    expect(REASONS_WITH_TEXT).toContain("nav2_error_planner_no_valid_path");
+    expect(REASONS_WITH_TEXT.length).toBeGreaterThanOrEqual(30);
+    const reasons = [null, ...REASONS_WITH_TEXT, "nav2_error_65535", REASON_FAR_FROM_GOAL];
     const navLines: StatusLine[] = [navStatusLine(INITIAL_NAV_STATE, true)!];
     for (const phase of phases) {
       for (const reason of reasons) {
