@@ -61,7 +61,11 @@ audio_node:
     vad_threshold: 3.5
 ```
 
-**Секреты:** Скопировать `config/voice_assistant/secrets.yaml.example` → `secrets.yaml` и заполнить API ключи.
+**Секреты** — не в YAML: ключи (`MINIMAX_API_KEY`, `DEEPSEEK_API_KEY`, `YANDEX_API_KEY`, токены Telegram и др.) узлы
+берут из окружения, а compose кладёт их туда из `docker/sound/.env.secrets` (`env_file`). Шаблон —
+`.env.secrets.template` (см. начало файла); выкатка проверяет, что файл на плате есть и без заглушек
+(`L-Deploy and Verify.yml`, шаг «[Sound Pi] Check .env.secrets»). Файл `secrets.yaml` не читает ни один узел —
+его образец убран (#6302, опись уборки §14).
 
 ### Требования к железу
 
