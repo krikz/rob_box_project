@@ -397,9 +397,10 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
         progress.fail(reason)
         return False
     progress.step(f"Присылаю черновик с новым медиа: {path.name}", "upload_photo")
-    updated = dict(record, media_path=str(path), media_choice=choice)
-    if not choice.startswith("infographic:"):
-        updated["media_ref"] = choice
+    # media_ref — только готовый файл из репозитория: публикатор берёт его раньше media_path. Картинка студии
+    # или ролик движка — media_ref пустой, иначе в канал ушёл бы прежний файл, а не тот, что в черновике.
+    from_repo = not choice.startswith("infographic:") and choice != smedia.OWN_REEL
+    updated = dict(record, media_path=str(path), media_choice=choice, media_ref=choice if from_repo else "")
     ok, reason = update_draft(bot, updated, chat_id, new_media=path)
     if not ok:
         progress.fail(reason)
@@ -411,7 +412,7 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
         | {"message_kind": "media"}
         | message_fields(updated),
     )
-    label = smedia.variant_label(choice) if choice.startswith("infographic:") else path.name
+    label = path.name if from_repo else smedia.variant_label(choice)
     progress.finish(f"Готово: черновик с новым медиа ({label}) — следующим сообщением")
     return True
 

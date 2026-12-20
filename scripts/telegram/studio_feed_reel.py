@@ -166,10 +166,111 @@ def _tail(done) -> str:
     return lines[-1][:200] if lines else f"код {getattr(done, 'returncode', '?')}"
 
 
-def build(record: dict, facts: list, work: Path, progress, music: str = "", run=subprocess.run) -> tuple:
-    """Собрать ролик. (путь к MP4 или None, причина)."""
-    config = load_config()
+THEMES = ("neon", "blueprint", "led", "paper")  # оформления движка (feedstudio.themes), по кругу
+
+
+def board_of(video: Path) -> Optional[Path]:
+    """Раскадровка ролика: у ролика кнопки — рядом (`<имя>.board.json`), у сюжета и дайджеста — `board.json` каталога."""
+    for candidate in (Path(video).with_name(Path(video).stem + BOARD_SUFFIX), Path(video).with_name("board.json")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _read_board(path: Optional[Path]) -> dict:
+    try:
+        board = json.loads(path.read_text(encoding="utf-8")) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return board if isinstance(board, dict) else {}
+
+
+def next_theme(record: dict) -> str:
+    """Следующее оформление после того, что стоит в ролике черновика; ролика или темы нет — первое."""
+    reel = smedia.own_reel(record)
+    current = str(_read_board(board_of(Path(reel)) if reel else None).get("theme") or "")
+    return THEMES[(THEMES.index(current) + 1) % len(THEMES)] if current in THEMES else THEMES[0]
+
+
+def restyle_possible(record: dict) -> bool:
+    """У черновика уже есть ролик движка с раскадровкой — его можно собрать заново в другом оформлении или с другим треком."""
+    if os.environ.get("STUDIO_FEED_REEL") == "0":
+        return False
+    engine = Path(str(load_config().get("dir") or ""))
+    reel = smedia.own_reel(record)
+    return bool(reel) and board_of(Path(reel)) is not None and (engine / "feedstudio" / "cli.py").is_file()
+
+
+def _render(engine_run, config: dict, board_path: Path, out: Path, music: str, theme: str):
+    develop = Path(os.environ.get("STUDIO_DEVELOP_WORKTREE") or REPO_ROOT.parent / "rob_box_develop")
+    assets = develop / str(config.get("assets") or "")
+    if not assets.is_dir():
+        assets = REPO_ROOT / str(config.get("assets") or "")
+    render = [
+        "render", str(board_path), str(out),
+        "--brand", str(config.get("brand") or ""),
+        "--assets", str(assets),
+        "--workers", str(config.get("workers") or 4),
+        "--crf", "22",
+    ]  # fmt: skip
+    if theme:
+        render += ["--theme", theme]
+    if music:
+        render += ["--music", music]
+    return engine_run(render, 600)
+
+
+def _engine(config: dict, run):
     engine = Path(str(config.get("dir") or ""))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(engine), os.environ.get("PYTHONPATH", "")]))
+
+    def engine_run(args: list, timeout: int):
+        cmd = [sys.executable, "-m", "feedstudio.cli", *args]
+        return run(cmd, cwd=str(engine), env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    return engine_run
+
+
+def _remember_track(done, board: dict, board_path: Path, progress) -> None:
+    """Какой трек движок положил под ролик — чтобы «поменяй звук» взял следующий, а правка текста — тот же."""
+    played = MUSIC_LINE.search(str(getattr(done, "stdout", "") or ""))
+    board[TRACK_KEY] = Path(played.group(1)).name if played else ""
+    board_path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    if played:
+        progress.note(f"Трек: {board[TRACK_KEY]}")
+
+
+def restyle(record: dict, work: Path, progress, music: str = "", theme: str = "", run=subprocess.run) -> tuple:
+    """Тот же ролик заново: та же раскадровка, другое оформление (``theme``) или другой трек. (путь или None, причина).
+
+    Для сюжета и дайджеста — единственный путь: события у них свои, заново их не собрать. Текст сцен остаётся
+    тем, что в раскадровке.
+    """
+    config = load_config()
+    reel = smedia.own_reel(record)
+    source = board_of(Path(reel)) if reel else None
+    board = _read_board(source)
+    if not config or not board:
+        return None, "у черновика нет ролика движка с раскадровкой"
+    theme = theme or str(board.get("theme") or "")
+    board["theme"] = theme
+    stem = f"{record.get('id') or 'post'}-reel-{theme or 'same'}"
+    work.mkdir(parents=True, exist_ok=True)
+    board_path, out = work / f"{stem}{BOARD_SUFFIX}", work / f"{stem}.mp4"
+    board_path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    progress.step(f"Движок feed-studio: тот же ролик, оформление {theme or 'прежнее'}" + (", с треком" if music else ", без звука"), "record_video")
+    done = _render(_engine(config, run), config, board_path, out, music, theme)
+    if done.returncode != 0 or not out.is_file():
+        return None, f"движок не собрал ролик: {_tail(done)}"
+    _remember_track(done, board, board_path, progress)
+    return out, ""
+
+
+def build(
+    record: dict, facts: list, work: Path, progress, music: str = "", run=subprocess.run, theme: str = ""
+) -> tuple:
+    """Собрать ролик по PR поста. (путь к MP4 или None, причина). ``theme`` — оформление; пусто — выбирает движок."""
+    config = load_config()
     fact = pr_fact(record, facts)
     merged = _merged_at(fact)
     if not config or merged is None:
@@ -181,12 +282,7 @@ def build(record: dict, facts: list, work: Path, progress, music: str = "", run=
     board_path, out = work / f"{stem}{BOARD_SUFFIX}", work / f"{stem}.mp4"
     for stale in (collected, events, board_path):
         stale.unlink(missing_ok=True)  # готовый файл событий движок не собирает заново, а читает
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(engine), os.environ.get("PYTHONPATH", "")]))
-
-    def engine_run(args: list, timeout: int):
-        cmd = [sys.executable, "-m", "feedstudio.cli", *args]
-        return run(cmd, cwd=str(engine), env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-
+    engine_run = _engine(config, run)
     window = [
         "--profile", str(config.get("profile") or ""),
         "--since", (merged - WINDOW).strftime(TIME_FORMAT),
@@ -209,32 +305,17 @@ def build(record: dict, facts: list, work: Path, progress, music: str = "", run=
     if done.returncode != 0 or not board_path.is_file():
         return None, f"движок не собрал раскадровку: {_tail(done)}"
     board = apply_copy(json.loads(board_path.read_text(encoding="utf-8")), record, facts)
+    if theme:
+        board["theme"] = theme
     board_path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
     clips = ", ".join(board.get("clips") or []) or "без клипа"
-    progress.note(f"Движок feed-studio: тема {', '.join(board.get('topics') or ['?'])}, клип — {clips}")
-    develop = Path(os.environ.get("STUDIO_DEVELOP_WORKTREE") or REPO_ROOT.parent / "rob_box_develop")
-    assets = develop / str(config.get("assets") or "")
-    if not assets.is_dir():
-        assets = REPO_ROOT / str(config.get("assets") or "")
-    render = [
-        "render", str(board_path), str(out),
-        "--brand", str(config.get("brand") or ""),
-        "--assets", str(assets),
-        "--workers", str(config.get("workers") or 4),
-        "--crf", "22",
-    ]  # fmt: skip
-    if music:
-        render += ["--music", music]
+    look = f", оформление {board.get('theme')}" if board.get("theme") else ""
+    progress.note(f"Движок feed-studio: тема {', '.join(board.get('topics') or ['?'])}, клип — {clips}{look}")
     progress.step("Движок feed-studio: собираю ролик" + (" с треком" if music else " без звука"), "record_video")
-    done = engine_run(render, 600)
+    done = _render(engine_run, config, board_path, out, music, theme)
     if done.returncode != 0 or not out.is_file():
         return None, f"движок не собрал ролик: {_tail(done)}"
-    played = MUSIC_LINE.search(str(getattr(done, "stdout", "") or ""))
-    if played:
-        # какой трек движок положил под ролик — чтобы «поменяй звук» взял следующий, а правка текста — тот же
-        board[TRACK_KEY] = Path(played.group(1)).name
-        board_path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
-        progress.note(f"Трек: {board[TRACK_KEY]}")
+    _remember_track(done, board, board_path, progress)
     return out, ""
 
 
