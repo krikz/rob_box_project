@@ -6,7 +6,7 @@
 родитель — сам кадр камеры, цепочка не нужна. Выход — ``geometry_msgs/PoseStamped`` в ``/detected_dock_pose``
 (``SimpleChargingDock`` с ``use_external_detection_pose: true``), заголовок — как у преобразования.
 
-На роботе — узел ``dock_tag_pose`` пакета ``rob_box_perception`` (#6597); этот модуль — только для сима, без сборки
+На роботе — узел ``dock_tag_pose`` пакета ``rob_box_perception`` (#6597; с #6610 читает ``/tf`` так же); этот модуль — только для сима, без сборки
 образа (``docker/sim/compose.dock.yaml`` монтирует файл).
 
     python3 dock_pose_relay.py [id метки, 0]
@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import sys
+
+from rob_box_sim.ros_exit import shutdown_rclpy
 
 TAG_FAMILY = "tag36h11"
 
@@ -36,6 +38,7 @@ def pick_transform(transforms, frame: str):
 def main(argv: list[str] | None = None) -> int:
     import rclpy
     from geometry_msgs.msg import PoseStamped
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from tf2_msgs.msg import TFMessage
 
@@ -67,7 +70,16 @@ def main(argv: list[str] | None = None) -> int:
                 self.get_logger().info(f"{frame} в {tf.header.frame_id}: {t.x:.3f} {t.y:.3f} {t.z:.3f} (#{self.count})")
 
     rclpy.init()
-    rclpy.spin(Relay())
+    node = None
+    try:
+        node = Relay()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass  # штатная остановка: сигнал или контекст, закрытый обработчиком сигнала rclpy
+    finally:
+        if node is not None:
+            node.destroy_node()
+        shutdown_rclpy(rclpy)
     return 0
 
 

@@ -18,7 +18,7 @@ from rob_box_sim import dock_bench, dock_pose_relay
 
 REPO = Path(__file__).resolve().parents[3]
 WORLDS = REPO / "src" / "rob_box_sim" / "worlds"
-PARAMS = REPO / "src" / "rob_box_sim" / "config" / "nav2" / "docking_sim.yaml"
+PARAMS = REPO / "src" / "rob_box_sim" / "config" / "docking" / "docking_sim.yaml"
 OVERLAY = REPO / "docker" / "sim" / "compose.dock.yaml"
 
 

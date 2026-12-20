@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+from rob_box_sim.ros_exit import shutdown_rclpy
+
 DOCKED = (-1.0164, 1.0, 0.0)
 STARTS = (
     (1.2, -1.8, 0.0),
@@ -90,47 +92,49 @@ def main(argv: list[str] | None = None) -> int:
             return res.result() if res.done() else None
 
     rclpy.init()
-    node = Bench()
-    for client in (node.nav, node.dock, node.undock):
-        if not client.wait_for_server(timeout_sec=60):
-            print("нет сервера действия", client._action_name, file=sys.stderr)
-            return 2
-    rows = []
-    for i, (x, y, yaw) in enumerate(STARTS, 1):
-        goal = NavigateToPose.Goal()
-        goal.pose = PoseStamped()
-        goal.pose.header.frame_id = "map"
-        goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
-        goal.pose.pose.orientation.z, goal.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
-        nav = node.run(node.nav, goal, 150)
-        t0 = time.time()
-        dg = DockRobot.Goal()
-        dg.use_dock_id, dg.dock_id, dg.navigate_to_staging_pose = True, a.dock_id, True
-        dres = node.run(node.dock, dg, 240)
-        elapsed = time.time() - t0
-        for _ in range(20):
-            rclpy.spin_once(node, timeout_sec=0.05)
-        err_xy, err_yaw = miss(node.truth)
-        r = dres.result if dres else None
-        ug = UndockRobot.Goal()
-        ug.dock_type = "simple_charging_dock"
-        ures = node.run(node.undock, ug, 60)
-        row = {
-            "label": a.label, "run": i, "start_x": x, "start_y": y, "start_yaw_deg": round(math.degrees(yaw)),
-            "nav_status": nav.status if nav else None, "docked": bool(r and r.success),
-            "error_code": r.error_code if r else None, "retries": r.num_retries if r else None,
-            "time_s": round(elapsed, 1), "err_xy_m": round(err_xy, 3), "err_yaw_deg": round(err_yaw, 1),
-            "undocked": bool(ures and ures.result.success),
-        }
-        rows.append(row)
-        print("RUN", row, flush=True)
-    a.out.mkdir(parents=True, exist_ok=True)
-    with open(a.out / f"dock_{a.label}.csv", "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=FIELDS)
-        w.writeheader()
-        w.writerows(rows)
-    print("SUMMARY", summary(rows), flush=True)
-    rclpy.shutdown()
+    try:
+        node = Bench()
+        for client in (node.nav, node.dock, node.undock):
+            if not client.wait_for_server(timeout_sec=60):
+                print("нет сервера действия", client._action_name, file=sys.stderr)
+                return 2
+        rows = []
+        for i, (x, y, yaw) in enumerate(STARTS, 1):
+            goal = NavigateToPose.Goal()
+            goal.pose = PoseStamped()
+            goal.pose.header.frame_id = "map"
+            goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
+            goal.pose.pose.orientation.z, goal.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            nav = node.run(node.nav, goal, 150)
+            t0 = time.time()
+            dg = DockRobot.Goal()
+            dg.use_dock_id, dg.dock_id, dg.navigate_to_staging_pose = True, a.dock_id, True
+            dres = node.run(node.dock, dg, 240)
+            elapsed = time.time() - t0
+            for _ in range(20):
+                rclpy.spin_once(node, timeout_sec=0.05)
+            err_xy, err_yaw = miss(node.truth)
+            r = dres.result if dres else None
+            ug = UndockRobot.Goal()
+            ug.dock_type = "simple_charging_dock"
+            ures = node.run(node.undock, ug, 60)
+            row = {
+                "label": a.label, "run": i, "start_x": x, "start_y": y, "start_yaw_deg": round(math.degrees(yaw)),
+                "nav_status": nav.status if nav else None, "docked": bool(r and r.success),
+                "error_code": r.error_code if r else None, "retries": r.num_retries if r else None,
+                "time_s": round(elapsed, 1), "err_xy_m": round(err_xy, 3), "err_yaw_deg": round(err_yaw, 1),
+                "undocked": bool(ures and ures.result.success),
+            }
+            rows.append(row)
+            print("RUN", row, flush=True)
+        a.out.mkdir(parents=True, exist_ok=True)
+        with open(a.out / f"dock_{a.label}.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+        print("SUMMARY", summary(rows), flush=True)
+    finally:
+        shutdown_rclpy(rclpy)
     return 0
 
 

@@ -10,7 +10,7 @@
   collision; лидар на 0,59 м её не видит) и метка tag36h11 id 0 на стене над базой (центр 0,55 м, размер 0,119 м — как
   метки робота).
 - Сервер стыковки `opennav_docking` 1.5.4 (в образе сима есть) с менеджером жизненного цикла — оверлей
-  `docker/sim/compose.dock.yaml`, параметры `src/rob_box_sim/config/nav2/docking_sim.yaml`.
+  `docker/sim/compose.dock.yaml`, параметры `src/rob_box_sim/config/docking/docking_sim.yaml`.
 - Поза станции из метки: `apriltag_ros` кладёт позу метки только в TF; мост `rob_box_sim/dock_pose_relay.py` читает `/tf`
   сам (буфер TF на Python не успевал, поиск на время детекции отставал на ~1 с) и пишет `/detected_dock_pose`. На роботе
   мост — `dock_tag_pose` (#6597).

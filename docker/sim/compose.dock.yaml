@@ -29,7 +29,7 @@ services:
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
-      - ../../src/rob_box_sim/config/nav2/docking_sim.yaml:/dock_config/docking_sim.yaml:ro
+      - ../../src/rob_box_sim/config/docking/docking_sim.yaml:/dock_config/docking_sim.yaml:ro
     command:
       - /ros_scripts/ros_with_namespace.sh
       - bash
