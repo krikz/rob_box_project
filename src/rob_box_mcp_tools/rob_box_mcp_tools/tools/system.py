@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
     from rcl_interfaces.srv import GetParameters, SetParameters
 
-from .. import telemetry_feed
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 
 
@@ -749,6 +748,9 @@ class GetRobotStatusTool(MCPTool):
             # Динамический импорт ROS 2 модулей для поддержки unit тестов
             from nav_msgs.msg import Odometry
             from sensor_msgs.msg import BatteryState
+
+            # Подача - модуль хоста робота: у сухого стенда пакет rob_box_mcp_tools - из ядра, подачи в нём нет.
+            from .. import telemetry_feed  # noqa: PLC0415
 
             telemetry_feed.subscribe(self.node, Odometry, self.ODOM_TOPIC, self._on_odom, 10)
             telemetry_feed.subscribe(self.node, BatteryState, self.BATTERY_TOPIC, self._on_battery, 10)
