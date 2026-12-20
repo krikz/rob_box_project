@@ -49,6 +49,9 @@ services:
   dock-tag-pose:
     <<: *dock_service
     container_name: ${SIM_PREFIX:-rob-box-sim}-dock-tag-pose
+    # Вместе с детектором меток (профиль tags): без него сервис ссылался бы на неопределённый apriltag, и compose
+    # отказывал бы в любом запуске без --profile tags (`run dock-bench` с одним профилем dockbench).
+    profiles: ["tags"]
     environment:
       <<: *dock_env
       PYTHONPATH: /perception_src

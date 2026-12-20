@@ -107,3 +107,38 @@ def test_overlay_mounts_existing_files_and_runs_server_with_lifecycle_manager():
     cmd = " ".join(services["docking"]["command"])
     assert "opennav_docking" in cmd and "lifecycle_manager_docking" in cmd and "autostart:=true" in cmd
     assert services["dock-bench"]["profiles"] == ["dockbench"]
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """SafeLoader + теги слияния compose (``!override`` / ``!reset``), как в tests/unit/docker/test_sim_compose.py."""
+
+
+def _compose_passthrough(loader, node):
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)
+
+
+_ComposeLoader.add_constructor("!override", _compose_passthrough)
+_ComposeLoader.add_constructor("!reset", _compose_passthrough)
+
+
+def test_overlay_services_depend_only_on_services_of_their_profiles():
+    """compose отказывает целиком, если включённый сервис ссылается на выключенный профилем: 20.12
+    `--profile dockbench run dock-bench` падал на «dock-tag-pose depends on undefined service apriltag».
+
+    Зависимость включена всегда, когда включён сервис: у неё нет профилей, или каждый профиль сервиса есть у неё."""
+    base_text = (OVERLAY.parent / "compose.yaml").read_text(encoding="utf-8")
+    base = yaml.load(base_text, Loader=_ComposeLoader)["services"]  # noqa: S506 — SafeLoader
+    overlay_text = OVERLAY.read_text(encoding="utf-8")
+    overlay = yaml.load(overlay_text, Loader=_ComposeLoader)["services"]  # noqa: S506 — SafeLoader
+    services = {**base, **overlay}
+    for name, service in overlay.items():
+        own = set(service.get("profiles", []))
+        for dependency in service.get("depends_on", []):
+            theirs = set(services[dependency].get("profiles", []))
+            assert not theirs or (own and own <= theirs), (
+                f"{name} → {dependency}: {sorted(own)} против {sorted(theirs)}"
+            )

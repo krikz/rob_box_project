@@ -34,6 +34,7 @@ docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --prof
 | задом (`backward`, `rotate_to_dock`), по метке, `fixed_frame: odom` | сервер «успех», а промах 32 см |
 | задом, по метке, `fixed_frame: icp_odom`, ICP на PCL (`hil-lyrical-f067df2`) | 3/3: 5,0–7,5 см, курс 4,4–8,5°, 24–41 с |
 | задом, по метке, `fixed_frame: icp_odom`, ICP на libpointmatcher (`pm-lyrical-02d9d30`, #6581) | 5/5: медиана 5,4 см (макс 6,6), курс медиана 7,8° (макс 10,2°), время медиана 27 с |
+| то же оверлеем целиком (`compose.dock.yaml` + `dock_bench.py`, поза метки — узел робота `dock_tag_pose`), `pm-lyrical-02d9d30` | 5/5: медиана 6,4 см (макс 7,9), курс медиана 8,9° (макс 12,0°), время медиана 28 с; отъезд 5/5 |
 
 Что из этого следует:
 
@@ -42,9 +43,13 @@ docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --prof
 2. **Поворот метки — свой.** У `apriltag_ros` ось z метки смотрит к камере: `external_detection_rotation_pitch: +1.5708`
    (в образце `nav2_bringup` 1.5.4 — −1.57, под другой детектор). Сдвиг `external_detection_translation_x` — минус
    расстояние от плоскости метки до базы робота, стоящего на станции.
-3. **Курс 5–10° при заезде задом** — не одометрия (на libpointmatcher тот же), а подъезд: порог стыковки
+3. **Курс 5–12° при заезде задом** — не одометрия (на libpointmatcher тот же), а подъезд: порог стыковки
    `docking_threshold` проверяет только место. Для контактов станции решаем с железом: ловители (воронка) или
    настройка подъезда (дальше промежуточная точка, `k_phi`/`k_delta`, меньший порог) — опыт позже.
+
+Оверлей целиком (20.12, 18:07–18:12Z, песочница, проект `dock`): `up --profile tags`, затем `--profile dockbench run
+--rm dock-bench` — CSV `dock_overlay.csv`. Пока камера смотрит от станции (разворот перед заездом задом), сервер пишет
+«Lost detection … timeout exceeded» и доезжает по последней позе в `icp_odom` — так и задумано для `rotate_to_dock`.
 
 ## Для станции в железе
 
