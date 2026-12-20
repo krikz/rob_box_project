@@ -108,6 +108,23 @@ def test_console_health_out_of_shape_is_an_error(payload: object) -> None:
         wd.parse_console_health(payload)
 
 
+@pytest.mark.parametrize(
+    ("payload", "on"),
+    [
+        ({**_healthz(), "hil": {"on": True, "world": "building_recess", "since": 1797550000.0}}, True),
+        ({**_healthz(), "hil": {"on": False, "world": None, "since": None}}, False),
+        (_healthz(), False),
+        ({**_healthz(), "hil": {"on": "true"}}, False),
+        ({**_healthz(), "hil": True}, False),
+        (["hil"], False),
+    ],
+    ids=["стенд", "стенда нет", "консоль старше #6565", "on строкой", "hil не словарь", "список"],
+)
+def test_console_hil_field_is_read_defensively(payload: object, on: bool) -> None:
+    """Стенд — только явное ``hil.on is True``: что угодно другое — обычные правила (#6565)."""
+    assert wd.parse_console_hil(payload) is on
+
+
 # --- опрос ---
 
 
@@ -134,6 +151,18 @@ def test_observe_reads_links_console_and_router_without_the_router_admin_space()
     seen = wd.observe(wd.Config(), FakeRouter("healthy"), fetch=fetch, read_text=lambda path: PROC_NET_TCP)
     assert seen == wd.Observation(links=(GATE_LINK,), robot_age_ms=55, supervisor_service="ok", router_health="healthy")
     assert asked == ["http://127.0.0.1:8766/healthz"]
+
+
+def test_observe_takes_the_hil_stand_from_the_same_answer() -> None:
+    asked = []
+
+    def fetch(url: str, timeout: float) -> object:
+        asked.append(url)
+        return {**_healthz(68000, "ok"), "hil": {"on": True, "world": "building_recess", "since": 1.0}}
+
+    seen = wd.observe(wd.Config(), FakeRouter("healthy"), fetch=fetch, read_text=lambda path: PROC_NET_TCP)
+    assert seen.hil_on is True and seen.robot_age_ms == 68000
+    assert len(asked) == 1, "одно обращение к консоли за опрос"
 
 
 def test_observe_turns_every_failure_into_an_error_field() -> None:
@@ -172,6 +201,7 @@ class World:
         healthy: tuple[tuple[float, float], ...] = (),
         link_from: float = 0.0,
         trouble: str = "silent",
+        hil: tuple[tuple[float, float], ...] = (),
     ) -> None:
         self.port = 50000
         self.down_until = -1.0
@@ -181,6 +211,7 @@ class World:
         self.healthy = healthy
         self.link_from = link_from
         self.trouble = trouble
+        self.hil = hil
 
     def robot_ok(self, now: float) -> bool:
         return (self.healed_at is not None and now >= self.healed_at) or any(a <= now < b for a, b in self.healthy)
@@ -188,12 +219,22 @@ class World:
     def look(self, now: float) -> object:
         linked = now >= self.link_from and now >= self.down_until
         links = (f"127.0.0.1:{self.port}",) if linked else ()
+        hil_on = any(a <= now < b for a, b in self.hil)
         if self.robot_ok(now):
-            return wd.Observation(links=links, robot_age_ms=40, supervisor_service="ok", router_health="healthy")
+            return wd.Observation(
+                links=links, robot_age_ms=40, supervisor_service="ok", router_health="healthy", hil_on=hil_on
+            )
         if self.trouble == "missing":
-            return wd.Observation(links=links, robot_age_ms=40, supervisor_service="missing", router_health="healthy")
+            return wd.Observation(
+                links=links, robot_age_ms=40, supervisor_service="missing", router_health="healthy", hil_on=hil_on
+            )
+        service = "ok" if self.trouble == "silent_on_stand" else "unknown"
         return wd.Observation(
-            links=links, robot_age_ms=int(now * 1000) + 60000, supervisor_service="unknown", router_health="healthy"
+            links=links,
+            robot_age_ms=int(now * 1000) + 60000,
+            supervisor_service=service,
+            router_health="healthy",
+            hil_on=hil_on,
         )
 
     def act(self, now: float, action: str) -> None:
@@ -300,6 +341,34 @@ def test_new_trouble_after_recovery_gets_fresh_attempts() -> None:
     world = World(healthy=((1000.0, 2000.0),))
     _drive(world, 3600)
     assert world.restarts == [60, 360, 660, 2060, 2360, 2660]
+
+
+def test_robot_on_the_hil_stand_is_not_a_link_failure() -> None:
+    """20.12.2026 13:16:29–13:17:47Z: на стенде ``ros2-control`` робота стоит, одометрии нет дольше минуты — сторож
+    перезапустил ворота. Консоль знает, что робот на стенде (``/hil/state``): ворота не трогаем, пока стенд (#6565)."""
+    world = World(healthy=((0.0, 30.0), (900.0, 1e9)), trouble="silent_on_stand", hil=((40.0, 900.0),))
+    lines = _drive(world, 1200)
+    assert world.restarts == []
+    assert any("робот на стенде HIL" in line and "ворота не трогаю" in line for _, line in lines)
+    # Минута молчания до первого /hil/state (тема приходит не сразу) — тоже не повод: счёт беды начинается заново.
+    late = World(healthy=((0.0, 30.0),), trouble="silent_on_stand", hil=((85.0, 1e9),))
+    _drive(late, 1200)
+    assert late.restarts == []
+
+
+def test_stand_without_the_steering_service_is_still_trouble() -> None:
+    """Невидимая служба руля — беда связи шлюза и на стенде: стенд её не объясняет (#5772)."""
+    world = World(heal_on=1, trouble="missing", hil=((0.0, 1e9),))
+    lines = _drive(world, 600)
+    assert world.restarts == [60]
+    assert any(line.startswith("служба руля supervisor/execute консоли не видна 60 с") for _, line in lines)
+
+
+def test_after_the_stand_silence_counts_again() -> None:
+    """Стенд снят, а одометрии нет — обычные правила: минута, перезапуск ворот."""
+    world = World(healthy=((0.0, 30.0),), trouble="silent_on_stand", hil=((30.0, 300.0),))
+    _drive(world, 600)
+    assert world.restarts == [360]
 
 
 def _steps(observations: list, settings=None) -> list:
@@ -623,7 +692,7 @@ def test_watchdog_never_asks_the_router_admin_space() -> None:
 def test_console_healthz_carries_what_the_watchdog_reads() -> None:
     """Поле robot в /healthz консоли — из StatusAggregator.link_health (#5847)."""
     node = (QUEST / "quest_node.py").read_text(encoding="utf-8")
-    assert "build_app(self.ws_server, robot_health=self._status.link_health)" in node
+    assert "build_app(self.ws_server, robot_health=self._status.link_health, hil_health=self._hil_state.health)" in node
     status = (QUEST / "streams" / "status.py").read_text(encoding="utf-8")
     # Два поля, которые читает сторож; рядом с ними консоль вправе отдавать и другие (сторож лишних не замечает).
     link_health = status[status.index("def link_health(") :].split("\n    def ", 1)[0]
@@ -631,6 +700,10 @@ def test_console_healthz_carries_what_the_watchdog_reads() -> None:
     assert '"supervisor_service": self.supervisor_service' in link_health
     server = (QUEST / "server" / "ws_server.py").read_text(encoding="utf-8")
     assert 'body["robot"] = robot_health()' in server
+    # Стенд HIL (#6565): поле hil — из HilStateRelay.health; сторож читает только hil.on.
+    assert 'body["hil"] = hil_health()' in server
+    hil_source = (QUEST / "core" / "hil_state.py").read_text(encoding="utf-8")
+    assert 'return {"on": on, "world": self._world if on else None, "since": self._since if on else None}' in hil_source
     assert wd.parse_console_health({"robot": {"age_ms": -1, "supervisor_service": "unknown"}}) == (-1, "unknown")
     with_more = {"robot": {"age_ms": 40, "supervisor_service": "ok", "type_mismatch": ["/teleop_heartbeat"]}}
     assert wd.parse_console_health(with_more) == (40, "ok"), "поле, которого сторож не знает, ему не мешает"

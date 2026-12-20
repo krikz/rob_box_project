@@ -40,7 +40,22 @@ async def test_healthz_without_a_source_keeps_its_old_shape():
     async with TestClient(TestServer(build_app(server))) as client:
         body = await (await client.get("/healthz")).json()
     assert body["status"] == "ok"
-    assert "robot" not in body
+    assert "robot" not in body and "hil" not in body
+
+
+@pytest.mark.asyncio
+async def test_healthz_reports_the_hil_stand_for_the_site_watchdog():
+    """Робот на стенде HIL — одометрия молчит по замыслу стенда; сторож площадки читает это здесь (#6565)."""
+    server = WSSServer(bridge=NoOpBridge(), pin=PIN)
+    app = build_app(
+        server,
+        robot_health=lambda: {"age_ms": 68000, "supervisor_service": "ok", "type_mismatch": []},
+        hil_health=lambda: {"on": True, "world": "building_recess", "since": 1797550000.0},
+    )
+    async with TestClient(TestServer(app)) as client:
+        body = await (await client.get("/healthz")).json()
+    assert body["hil"] == {"on": True, "world": "building_recess", "since": 1797550000.0}
+    assert body["robot"]["age_ms"] == 68000
 
 
 def test_link_health_before_any_odometry_says_the_robot_was_never_heard():

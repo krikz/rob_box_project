@@ -15,6 +15,10 @@
 Консоль шлёт клиентам событие ``hil_state`` на каждое сообщение со стенда (раз в 2 с — вошедший позже узнаёт не
 позже чем через 2 с) и одно ``on: false``, когда тема замолчала или пришло ``on: false``.
 
+То же отдаётся полем ``hil`` ответа ``/healthz`` (:meth:`HilStateRelay.health`, #6565): по нему сторож площадки
+(``docker/site/scripts/site_gate_watchdog.py``) знает, что одометрия робота молчит по замыслу стенда — ``ros2-control``
+робота остановлен, — и ворота не перезапускает. 20.12.2026 13:17:42Z сторож перезапустил их во время ``hil.sh on``.
+
 Отдельный модуль, а не методы ``QuestNode``: класс-бюджет ADR-0145.
 """
 
@@ -71,6 +75,8 @@ class HilStateRelay:
         self._now = now
         self._last_on: Optional[float] = None
         self._last_note: Optional[str] = None
+        self._world: Optional[str] = None
+        self._since: Optional[float] = None
 
     def _note(self, note: Optional[str]) -> None:
         if note is not None and note != self._last_note:
@@ -99,9 +105,20 @@ class HilStateRelay:
             self._off()
             return
         self._last_on = self._now()
+        self._world = state["world"]
+        self._since = state["since"]
         self._send(state)
 
     def on_timer(self) -> None:
         """Колбэк таймера 1 Гц: тема со стенда замолчала дольше :data:`HIL_STALE_S` — стенда нет."""
         if self._last_on is not None and self._now() - self._last_on > HIL_STALE_S:
             self._off()
+
+    def health(self) -> dict[str, Any]:
+        """Поле ``hil`` ответа ``/healthz`` (#6565): ``on`` — ``on: true`` со стенда моложе :data:`HIL_STALE_S`.
+
+        Зовётся из потока сервера ``/healthz``, пишется из потока ROS: читаются только ссылки на неизменяемые значения.
+        """
+        last_on = self._last_on
+        on = last_on is not None and self._now() - last_on <= HIL_STALE_S
+        return {"on": on, "world": self._world if on else None, "since": self._since if on else None}
