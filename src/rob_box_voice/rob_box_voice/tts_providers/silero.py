@@ -73,13 +73,18 @@ class SileroTTSProvider(BaseTTSProvider):
         Issue #2609 — torch импортируется ЗДЕСЬ, не на уровне модуля: основной провайдер ноды облачный, torch нужен
         только когда Silero реально звучит. Ошибка импорта torch пробрасывается (громко), ошибка модели — в лог и
         ``False``: нода честно сообщит отказ синтеза.
+
+        Поток, пришедший во время загрузки, ждёт её и получает ту же модель (#6452): раньше он сразу получал
+        ``False``, и фразы, пришедшие за секунды ленивой загрузки, отвергались со словами «не удалось загрузить
+        модель». Если загрузка, которую он ждал, сорвалась, он пробует сам - как пробовал бы следующий вызов.
         """
         if self.model is not None:
             return True
-        if not self._loading.acquire(blocking=False):
-            self._logger.warning("⏳ Silero модель уже загружается...")
-            return False
-        try:
+        if self._loading.locked():
+            self._logger.warning("⏳ Silero модель уже загружается - жду её")
+        with self._loading:
+            if self.model is not None:  # модель поднял поток, которого ждали
+                return True
             self._logger.info("🔄 Загрузка Silero TTS v5...")
             try:
                 import torch  # noqa: PLC0415 — lazy import by design (#2609)
@@ -102,8 +107,6 @@ class SileroTTSProvider(BaseTTSProvider):
                 self._logger.error(f"❌ Ошибка загрузки Silero: {e}")
                 self.model = None
             return self.model is not None
-        finally:
-            self._loading.release()
 
     def _load_from_resource_pack(self) -> Any:
         """Модель только из ресурсного пака (ADR-0125); сетевого torch.hub нет намеренно (ADR-0018)."""
