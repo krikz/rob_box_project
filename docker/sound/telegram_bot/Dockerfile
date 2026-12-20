@@ -157,6 +157,8 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 # Ядро уже в site-packages и в --packages-select не входит.
 # Lyrical (#6302): узел обязан получить шебанг окружения базы (его даёт обёртка colcon из PATH), иначе
 # python-telegram-bot, vosk и ядро диалога ему не видны - проверяем сразу после сборки.
+# Рабочий каталог /ws задаётся здесь один раз: второй `WORKDIR /ws` в конце давал тот же пустой слой, и при сборке
+# из кеша BuildKit ставил обеим записям истории одно время — digest образа менялся без смены слоёв (#6302).
 WORKDIR /ws
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
@@ -164,5 +166,3 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     rm -rf /ws/log && \
     { head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
         || { echo "telegram_node: шебанг $(head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; }
-
-WORKDIR /ws
