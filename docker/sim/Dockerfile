@@ -14,8 +14,9 @@
 # собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484).
 #
 # Отличия от образов робота (arm64, ghcr.io/krikz/rob_box_base:*):
-#   * rtabmap — бинарь ros-lyrical-rtabmap-ros из репозитория ROS, а не
-#     introlab3it/rtabmap_ros:lyrical-latest (docker/base/Dockerfile.rtabmap);
+#   * rtabmap — бинарь ros-lyrical-rtabmap-ros из репозитория ROS (0.23.14), а не
+#     introlab3it/rtabmap_ros:lyrical-latest (0.25.2, docker/base/Dockerfile.rtabmap); ядро, как и на роботе,
+#     пересобрано с libpointmatcher (слой в конце файла);
 #   * rmw_zenoh_cpp — пакет Lyrical из ROS APT.
 FROM ros:lyrical-ros-base
 
@@ -154,6 +155,29 @@ RUN /bin/bash -c "source /opt/ros/lyrical/setup.bash && cd /tmp/turn-bt && \
       -lrclcpp_action -lnav2_msgs__rosidl_typesupport_cpp -laction_msgs__rosidl_typesupport_cpp" \
     && rm -rf /tmp/turn-bt
 RUN . /opt/ros/lyrical/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("librob_box_would_spin_on_stall_bt_node.so")'
+
+# ICP одометрии — через libpointmatcher, как на роботе (docker/base/Dockerfile.rtabmap, #6302): ros-lyrical-rtabmap
+# собран без него (в Lyrical libpointmatcher не выпущен), и умолчания ICP другие — PCL, PointToPlane=false,
+# MaxCorrespondenceDistance 0,05. Тот же скрипт пересобирает ядро 0.23.14 из тега, с которого выпущен пакет, и меняет
+# только librtabmap_core и Version.h; rtabmap_ros из apt остаётся. RealSense2 выключен: в пакете его нет, а
+# librealsense2 в образе есть — без флага Version.h разошёлся бы с пакетным, и скрипт остановил бы сборку.
+# Слой в конце файла: кеш слоёв выше не сбрасывается. Пакет rtabmap в apt обновился — тег и sha256 ниже тоже
+# (заголовки и версия сверяются, сборка встанет).
+ARG RTABMAP_CORE_REF=0.23.14-lyrical
+ARG RTABMAP_CORE_SHA256=c7f44d93672877f61bafd374a816467fa1d35db6126b549da4d4ca268c0f673e
+COPY docker/base/rtabmap/rtabmap_pointmatcher.sh /tmp/rtabmap_pointmatcher.sh
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libboost-thread-dev \
+        libboost-program-options-dev \
+        libboost-date-time-dev \
+        libboost-chrono-dev \
+        libyaml-cpp-dev \
+        libeigen3-dev \
+        cmake \
+    && rm -rf /var/lib/apt/lists/* \
+    && RTABMAP_PREFIX=/opt/ros/lyrical RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+        RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF" JOBS=8 bash /tmp/rtabmap_pointmatcher.sh \
+    && rm /tmp/rtabmap_pointmatcher.sh
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]
