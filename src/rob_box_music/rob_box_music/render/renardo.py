@@ -480,7 +480,9 @@ def _song_line(slot: str, role: str, part: Part, track: Track) -> str:
     notes = _list("None" if c[0] is None else _note(c) for c in seq)
     durs = _list(_exact(c[1]) for c in seq)
     sus = _list(_exact(c[2]) for c in seq)
-    opts = [f"dur={durs}, sus={sus}, scale=Scale.chromatic, root=0, oct=0"] + _tail(track, role, part, (), False)
+    # песня звучит на высоте нот автора: синт, который сам опускает ноту, поднят на столько же (#3526)
+    lift = kn.SYNTH_OCTAVE_DROP.get(part.synth_or_sample, 0)
+    opts = [f"dur={durs}, sus={sus}, scale=Scale.chromatic, root=0, oct={lift}"] + _tail(track, role, part, (), False)
     return f"{slot} >> {part.synth_or_sample}({notes}, " + ", ".join(opts) + ")"
 
 

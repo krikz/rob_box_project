@@ -97,9 +97,14 @@ class Player:
         self.stopped_at.append(self.clock.beat)
 
 
-#: Все синты тембров v2 всех стилей (``Style.timbres``): сервер-заглушка знает их все.
-V2_SYNTHS = frozenset(x for fam in (*(f for st in kn.STYLES.values() for f in st.timbres.values()), kn.SONG_TIMBRES)
-                      for synths in fam.values() for x in synths)
+#: Все синты тембров v2 всех стилей (``Style.timbres``) и песни, и лиды инструментов заказа (``INSTRUMENTS``,
+#: ADR-0157 §2.4): сервер-заглушка знает их все, как scsynth робота - все SynthDef. Лиды - отдельно: с ядра 0.7.191
+#: лид песни - только ``pluck``, и ``karp`` арфы ни в одном тембре больше не встречается.
+V2_SYNTHS = frozenset(
+    {x for fam in (*(f for st in kn.STYLES.values() for f in st.timbres.values()), kn.SONG_TIMBRES)
+     for synths in fam.values() for x in synths}
+    | {instrument.synth for instrument in kn.INSTRUMENTS.values() if instrument.synth}
+)
 
 
 class Log:
