@@ -17,7 +17,8 @@
 
 Клиентам — событие ``nav_activity``: при смене цели сразу, пока цель в работе — не реже раза в :data:`HEARTBEAT_S`
 (остаток пути), и одно ``active: false``, когда целей не осталось. Цель, которую дала сама консоль (план мостика, руль
-автопилоту: ``nav2_goal.Nav2GoalBridge``), помечена ``source: "console"`` — на «ГОЛОВЕ» она «с пульта» (разбор записи
+автопилоту: ``nav2_goal.Nav2GoalBridge``; подъезд к станции стыковки, начатой с мостика, #6302), помечена
+``source: "console"`` — на «ГОЛОВЕ» она «с пульта» (разбор записи
 шлема 18.12.2026, bridgeqa: «показывать текущую цель и источник»). Чистая логика без ROS: поля сообщений читаются через
 ``getattr``, тесты подсовывают простые объекты. Отдельный модуль, а не методы ``QuestNode``: класс-бюджет ADR-0145.
 """
@@ -128,6 +129,10 @@ class NavActivityRelay:
         #: Идентификатор цели консоли, принятой Nav2 (``Nav2GoalBridge.active_goal_key``); мост к Nav2 узел заводит
         #: позже этого объекта, поэтому — атрибут, а не параметр конструктора.
         self.own_goal: Optional[Callable[[], Optional[str]]] = None
+        #: Идёт стыковка, начатая из консоли (плитка «СТАНЦИЯ», #6302; ``DriveGoals.dock_active``). Подъезд к станции —
+        #: цель Nav2 сервера стыковки, её идентификатора консоль не знает: пока стыковка идёт, цель в работе — тоже
+        #: «с пульта».
+        self.console_docking: Optional[Callable[[], bool]] = None
 
     def on_status(self, message: Any) -> None:
         """Колбэк ``_action/status``: сменилась цель в работе — событие сразу."""
@@ -179,7 +184,7 @@ class NavActivityRelay:
             return {"active": False}
         now = self._now()
         state: dict[str, Any] = {"active": True, "age_s": round(max(0.0, now - self._goal_since), 1)}
-        if self.own_goal is not None and self.own_goal() == self._goal:
+        if self._console_drives():
             state["source"] = "console"
         end = self._plan_end
         if end is not None and self._plan_at is not None and self._plan_at >= self._goal_since - PLAN_SLACK_S:
@@ -192,6 +197,12 @@ class NavActivityRelay:
             if self._recoveries is not None:
                 state["recoveries"] = self._recoveries
         return state
+
+    def _console_drives(self) -> bool:
+        """Цель в работе поставила консоль: своя цель Nav2 или подъезд её стыковки."""
+        if self.own_goal is not None and self.own_goal() == self._goal:
+            return True
+        return self.console_docking is not None and bool(self.console_docking())
 
     def _distance_settled(self, now: float) -> bool:
         """Остатку новой цели можно верить: обратная связь пришла после пути этой цели или цель идёт дольше срока."""

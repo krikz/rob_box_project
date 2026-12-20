@@ -2390,6 +2390,8 @@ class QuestNode(Node):
         # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
         # целей нет.
         self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)
+        # Подъезд к станции при стыковке с мостика (#6302) — тоже «с пульта».
+        self._nav_activity.console_docking = self.bridge.goals.dock_active
         self._camera_subs = DemandDrivenSubscriptions(
             self, self._camera_factories, detections_demand(local_layers_demand(self.ws_server.has_subscribers))
         )
