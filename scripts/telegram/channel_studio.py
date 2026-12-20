@@ -1050,7 +1050,7 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
             f"(«{OFFER_LABELS[offer]}»)."
         )
     elif offer:
-        answer += "\n\nЧерновика на обсуждении нет — делать это не над чем."
+        answer += "\n\n" + no_draft_line(state)
     if message_id:
         bot.edit_message_text(SHIFU_CHAT_ID, message_id, answer, keyboard=buttons, parse_mode=None)
     else:
@@ -1076,6 +1076,20 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
         _apply(current)
     out(f"ответ отправлен: {answer[:60]}")
     return True
+
+
+def no_draft_line(state: dict) -> str:
+    """Модель предложила действие, а черновика нет. Пост по файлу Шифу не собрался — как собрать его заново.
+
+    20.12 после неудачной сборки ответ звал «нажми post», а код дописывал «делать это не над чем»: Шифу три раза
+    просил сделать пост, и ни одна из его просьб в сборку не ушла.
+    """
+    import studio_file_post as file_post  # здесь: studio_file_post сам импортирует этот модуль
+
+    intake = file_post.waiting(state)
+    if intake.get("failed"):
+        return f"Пост с твоим файлом {intake.get('name') or ''} не собрался. {file_post.RETRY_HINT}, кнопка не нужна."
+    return "Черновика на обсуждении нет — делать это не над чем."
 
 
 OFFER_LABELS = {
