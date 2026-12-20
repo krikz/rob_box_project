@@ -57,6 +57,34 @@ def test_off_grid_melody_is_heard_note_for_note():
     assert program.form_beats == 24.0
 
 
+def test_song_bass_sounds_at_its_written_pitch():
+    """#3526: SynthDef ``bass`` сам берёт ``freq / 4`` — песня поднимает его на ``SYNTH_OCTAVE_DROP`` октав, и бас
+    звучит на высоте нот (без подъёма ноты 38..47 звучали 18–31 Гц — хлопками вместо тона). Лид не поднимается."""
+    track = song_track(material(), seed=1)
+    assert track.parts["bass"].synth_or_sample == "bass" and kn.SYNTH_OCTAVE_DROP["bass"] == 2
+    assert track.parts["bass"].level_db == kn.SONG_ROLE_LEVEL_DB["bass"]
+    assert track.parts["lead"].synth_or_sample == "pluck", "маримбу на её потолке amp (−59.3) в песне не слышно"
+    assert track.parts["lead"].level_db == kn.SONG_ROLE_LEVEL_DB["lead"] == -44.0, "тема впереди - у потолка pluck"
+    program = render(track, "A")
+    _p, events = program_events(program.code, program.form_beats)
+    bass = sorted((e.beat, int(e.midi)) for e in events if e.slot == program.slots["bass"])
+    assert bass == sorted((p.beat, p.midi + 24) for p in track.parts["bass"].pitches)
+    assert kn.SYNTH_OCTAVE_DROP.get(track.parts["lead"].synth_or_sample, 0) == 0
+    lead = sorted(int(e.midi) for e in events if e.slot == program.slots["lead"])
+    assert lead == sorted(p.midi for p in track.parts["lead"].pitches)
+
+
+def test_octave_drop_table_matches_the_synthdefs():
+    """Таблица ``SYNTH_OCTAVE_DROP`` — то, что делает SynthDef renardo: ``freq / 4`` — две октавы вниз."""
+    renardo_lib = pytest.importorskip("renardo_lib")
+    from pathlib import Path
+
+    defs = Path(renardo_lib.__file__).parent / "SynthDefManagement" / "sclang_code" / "scsynth"
+    for synth, octaves in kn.SYNTH_OCTAVE_DROP.items():
+        code = (defs / f"{synth}.scd").read_text(encoding="utf-8").replace(" ", "")
+        assert f"freq=(freq/{2 ** octaves})" in code or f"freq=freq/{2 ** octaves}" in code, synth
+
+
 def test_long_melody_is_one_full_verse():
     long_lead = LEAD * 20  # 40 тактов
     track = song_track(material(lead=long_lead, bass=BASS * 20, pad=PAD * 20), seed=2)

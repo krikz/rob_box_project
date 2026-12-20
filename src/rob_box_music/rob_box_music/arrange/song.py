@@ -31,8 +31,10 @@ from . import harmony, hook as hooks, mix, pad, rhythm
 #: Песня не стыкуется в DJ-сете; переход — только чтобы трек прошёл валидатор модели.
 SONG_TRANSITION = Transition(8, 4, False)
 SONG_ENERGY = 3
-#: Стиль песни: бочка и уровни ролей (ADR-0153 §4.3: песенная форма стилей — второй шаг; пока стиль по умолчанию).
-SONG_STYLE = kn.STYLES[kn.DEFAULT_STYLE]
+#: Стиль песни: бочка и уровни ролей (ADR-0153 §4.3: песенная форма стилей — второй шаг; пока стиль по умолчанию) с
+#: уровнями песни поверх (``knowledge.SONG_ROLE_LEVEL_DB``: бас на высоте нот тише клубного, #3526).
+SONG_STYLE = replace(kn.STYLES[kn.DEFAULT_STYLE],
+                     role_level_db={**kn.STYLES[kn.DEFAULT_STYLE].role_level_db, **kn.SONG_ROLE_LEVEL_DB})
 #: Ноты партии ``harmonize``: ``(midi | None, доли)``; у пэда вместо midi — кортеж аккорда.
 Line = Sequence[Tuple[object, float]]
 
