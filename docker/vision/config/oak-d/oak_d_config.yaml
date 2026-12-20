@@ -42,7 +42,12 @@
 /camera/camera:
   ros__parameters:
     driver:
-      i_usb_speed: "SUPER"
+      # HIGH (USB 2.0), а не SUPER: на Lyrical (depthai 3.13) с SUPER камера после заливки прошивки сразу
+      # сбрасывается в загрузчик (03e7:2485, f63b не появляется), с HIGH — загружается и отдаётся драйверу
+      # (испытание 20.12.2026 11:04Z и 11:11Z, «USB SPEED: HIGH»). Полосы хватает: MJPEG цвета + глубина 16UC1
+      # на 5 Гц — около 10 МБ/с при ~35 МБ/с у USB 2.0. На Humble (v2) стоял SUPER — почему v3 на нём не
+      # встаёт (порт/кабель USB3 или прошивка v3), не разобрано.
+      i_usb_speed: "HIGH"
       i_enable_ir: false
       r_laser_dot_intensity: 0.0
       r_floodlight_intensity: 0.0
@@ -112,8 +117,13 @@
       i_alpha_scaling: 0.0
       i_aligned: true                  # Align depth to RGB frame for RGBD SLAM (v2: i_align_depth)
       i_board_socket_id: 0             # выравнивание к CAM_A (RGB)
-      i_width: 1280                    # v2: camera.i_stereo_width / i_stereo_height
-      i_height: 720
+      # Размер ОБРАБОТКИ стерео: им v3 запрашивает кадры моно-камер. На роботе OAK-D-LITE (драйвер: «Device type:
+      # OAK-D-LITE»), моно OV7251 умеют только 640×480; с 1280×720 (как было с v2: camera.i_stereo_width) драйвер
+      # падает «Camera(2) - No available sensor config … Request 0: size: 1280x720» (испытание 20.12.2026 11:56Z).
+      # Выровненная к RGB глубина (i_aligned) всё равно выходит размером цвета: camera_info глубины 1280×720,
+      # camera_color_optical_frame (опыт 12:03Z) — gaze.py vision-hailo берёт глубину только размера кадра цвета.
+      i_width: 640
+      i_height: 480
     infra1:    # rs_compat: моно-камера стерео
       i_low_bandwidth: false
       i_fps: 5.0

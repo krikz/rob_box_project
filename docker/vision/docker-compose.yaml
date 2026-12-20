@@ -105,6 +105,11 @@ services:
       - ./scripts/oak-d:/scripts:ro
       - ./config/oak-d/launch:/config/oak-d/launch:ro
       - /dev/bus/usb:/dev/bus/usb
+      # depthai 3.x из apt (ros-lyrical-depthai) ищет камеру системным libusb с udev. После загрузки прошивки
+      # MyriadX перенумеровывается (03e7:2485 → 03e7:f63b), и без базы udev хоста libusb в контейнере новый узел
+      # не видит: «Failed to find device after booting, X_LINK_DEVICE_NOT_FOUND» (испытание Lyrical 20.12.2026
+      # 11:04Z; с этим томом в 11:11Z — «connected», luxonis/depthai-ros#560). depthai 2.x на Humble нёс свой libusb.
+      - /run/udev:/run/udev:ro
       - /dev/shm:/dev/shm
     # Integrated AprilTag detection: OAK-D container now handles both camera and AprilTag detection
     # This eliminates the need for a separate apriltag container and reduces Vision Pi resource usage
@@ -130,9 +135,11 @@ services:
     # Лечит сам сторож: stale → выход, start_oak_d.sh гасит launch,
     # `restart: unless-stopped` поднимает контейнер (autoheal в репо нет).
     healthcheck:
-      # depthai_ros_driver 3.x (Lyrical, #6302): исполняемый файл драйвера — `driver` (компонент Driver), а не
-      # `camera_node` v2; путь процесса …/lib/depthai_ros_driver/driver.
-      test: ["CMD-SHELL", "pgrep -f '[d]epthai_ros_driver/driver' && python3 /scripts/oak_frame_watchdog.py check || exit 1"]
+      # depthai_ros_driver 3.x (Lyrical, #6302): драйвер — компонент depthai_ros_driver::Driver в контейнере
+      # компонентов /camera/camera_container (oakd_with_apriltag.launch.py), процесс —
+      # …/lib/rclcpp_components/component_container … -r __node:=camera_container. Исполняемый `driver` не годится:
+      # pluginlib не находит в нём pipeline_gen::RGBD (испытание 20.12.2026 11:11Z).
+      test: ["CMD-SHELL", "pgrep -f '[c]omponent_container.*__node:=camera_container' && python3 /scripts/oak_frame_watchdog.py check || exit 1"]
       interval: 30s
       timeout: 10s
       start_period: 90s

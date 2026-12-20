@@ -22,13 +22,16 @@ def main() -> int:
     depth_params = ros_params["depth"]
 
     # depthai_ros_driver 3.x (Lyrical, #6302): секции v3 — driver/pipeline_gen, ISP-параметров v2 нет;
-    # размер цвета задаёт сам i_width × i_height, глубина выровнена по RGB тем же размером.
+    # размер цвета задаёт сам i_width × i_height. У глубины i_width × i_height — размер ОБРАБОТКИ стерео (им v3
+    # просит кадры моно-камер): у OAK-D-LITE моно OV7251 — только 640×480. Выровненная к RGB глубина выходит
+    # размером цвета (camera_info глубины 1280×720 на роботе, 20.12.2026 12:03Z).
     assert "camera" not in ros_params, "секция camera: — это v2; на v3 — driver: и pipeline_gen:"
     assert ros_params["driver"]["i_rs_compat"] is True
     assert ros_params["pipeline_gen"]["i_pipeline_type"] == "RGBD"
-    assert depth_params["i_width"] == 1280
-    assert depth_params["i_height"] == 720
+    assert depth_params["i_width"] == 640
+    assert depth_params["i_height"] == 480
     assert depth_params["i_aligned"] is True
+    assert depth_params["i_board_socket_id"] == 0
     assert color_params["i_width"] == 1280
     assert color_params["i_height"] == 720
     assert not {"i_resolution", "i_output_isp", "i_isp_num", "i_isp_den"} & set(color_params)
