@@ -245,3 +245,48 @@ def test_vision_hailo_launch_smoke_returns_launch_description():
     assert 'confidence_threshold' in names
     assert 'input_topic' in names
     assert 'nms_iou_threshold' not in names
+
+
+def _process_exited(node):
+    """Событие «процесс узла завершился» для обработчиков launch (без запуска процесса)."""
+    from launch.events.process import ProcessExited
+
+    return ProcessExited(
+        action=node,
+        name=f'{node.node_executable}-1',
+        cmd=[node.node_executable],
+        cwd=None,
+        env=None,
+        pid=1,
+        returncode=1,
+    )
+
+
+def test_vision_face_launch_shuts_down_when_face_node_exits():
+    """Смерть vision_face гасит весь launch, падение observe_node — нет (#6302, испытание 20.12.2026).
+
+    observe_node (#6158) живёт в том же launch. Без обработчика launch переживал узел лиц: после
+    fail-fast «камера не дала кадр за 10 с» контейнер не выходил, ``restart: unless-stopped`` не
+    срабатывал, vision-face висел unhealthy без лиц до ручного перезапуска.
+    """
+    from launch import LaunchContext
+    from launch.actions import RegisterEventHandler, Shutdown
+    from launch_ros.actions import Node
+
+    ld = _load_vision_face_launch().generate_launch_description()
+    nodes = {entity.node_executable: entity for entity in ld.entities if isinstance(entity, Node)}
+    assert set(nodes) == {'vision_face', 'observe_node'}
+    handlers = [entity.event_handler for entity in ld.entities if isinstance(entity, RegisterEventHandler)]
+
+    face_exit = _process_exited(nodes['vision_face'])
+    matching = [handler for handler in handlers if handler.matches(face_exit)]
+    assert len(matching) == 1, 'на выход vision_face должен отвечать ровно один обработчик'
+    actions = matching[0].handle(face_exit, LaunchContext())
+    assert any(isinstance(action, Shutdown) for action in actions), (
+        'выход vision_face обязан гасить launch (Shutdown) — иначе контейнер не перезапустится'
+    )
+
+    observe_exit = _process_exited(nodes['observe_node'])
+    assert not any(handler.matches(observe_exit) for handler in handlers), (
+        'падение observe_node не должно гасить узел лиц'
+    )
