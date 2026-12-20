@@ -139,7 +139,7 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         pending = state["pending_request"]
         pending["text"] = f"{pending.get('text') or ''} {note}".strip()
         return dict(base, kind="nodraft", answer=file_post.QUESTION_ANSWER)
-    if file_post.takes(state, note, reply_to):
+    if file_post.takes(state, note, reply_to) and not _about_drafts(note, reply_to, state):
         if file_post.cancels(note):
             file_post.close(state)
             return dict(base, kind="nodraft", answer=file_post.CANCEL_ANSWER)
@@ -153,6 +153,19 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
             return dict(base, kind="talk", reply_to=reply_to)
         action = intent.ACTION_EDIT
     return _decide_action(state, base, action, reply_to)
+
+
+def _about_drafts(note: str, reply_to: Optional[int], state: dict) -> bool:
+    """«Опубликуй», «пришли пост» — команды черновикам, а не описание присланного файла.
+
+    Пока файл ждёт слов (до получаса), всё остальное Шифу пишет о нём: «без музыки», «обрежь начало» — тоже. Но
+    публикация и «пришли пост» про файл не бывают: без reply на файл они идут черновикам обычным путём. Черновиков
+    нет — описанием остаётся и это.
+    """
+    request = state.get("intake") or {}
+    if reply_to is not None and reply_to in (request.get("message_id"), request.get("ask_message_id")):
+        return False
+    return intent.classify(note) in (intent.ACTION_PUBLISH, intent.ACTION_POST) and bool(intent.drafts(state))
 
 
 def _decide_rule(state: dict, base: dict, reply_to: Optional[int]) -> dict:
