@@ -293,6 +293,25 @@ for launch_arg in "${LAUNCH_ARGS[@]}"; do
     fi
 done
 
+# ── Поправка icp_odom → odom «сейчас + δ» (#6302) ──────────────────────────
+# Nav2 1.5 (Lyrical) ждёт звено icp_odom → odom на штамп позы робота до transform_tolerance, а icp_odometry шлёт его
+# со штампом скана — с отставанием одометрии (0,07–0,64 с на роботе, #5315): контур управления в симе шёл 4,7 Гц
+# вместо 20. С publish_tf_odom:=false в команде сервиса звено шлёт odom_tf_ahead.py — та же поправка со штампом
+# «сейчас + δ», а при мёртвой одометрии молчит (описание — в самом скрипте). Он обязательный процесс: без него нет
+# звена, без звена нет навигации, поэтому его ждут сторож процессов и healthcheck сервиса.
+TF_AHEAD_ARGS=()
+TF_AHEAD=""
+for launch_arg in "${LAUNCH_ARGS[@]}"; do
+    case "$launch_arg" in
+        publish_tf_odom:=false) TF_AHEAD=1 ;;
+        odom_topic:=*) TF_AHEAD_ARGS+=(--odom-topic "${launch_arg#odom_topic:=}") ;;
+        odom_guess_frame_id:=*) TF_AHEAD_ARGS+=(--guess-frame "${launch_arg#odom_guess_frame_id:=}") ;;
+    esac
+done
+if [ -n "$TF_AHEAD" ]; then
+    REQUIRED_PROCESSES+=(odom_tf_ahead)
+fi
+
 # Вывод launch идёт через active_db.py record: строки дальше как есть, путь подтверждённой загрузки — в
 # файл состояния. Только stdout: узлы пишут через launch именно туда. Подстановка процесса, а не конвейер:
 # $! остаётся PID самого launch — его ждёт wait -n и ему уходит SIGINT. Скрипт не запускается (старый
@@ -314,6 +333,16 @@ else
     "${LAUNCH_COMMAND[@]}" &
 fi
 LAUNCH_PID=$!
+TF_AHEAD_PID=""
+if [ -n "$TF_AHEAD" ]; then
+    if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
+        TF_AHEAD_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")
+    fi
+    # Своя сессия zenoh — свой файл конфига: общий файл launch wrapper не перезаписывает. exec в wrapper — $! = узел.
+    ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_odom_tf_ahead.json5 \
+        /ros_scripts/ros_with_namespace.sh python3 /scripts/odom_tf_ahead.py run "${TF_AHEAD_ARGS[@]}" &
+    TF_AHEAD_PID=$!
+fi
 python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
 GUARD_PID=$!
 
@@ -364,6 +393,10 @@ stop_launch() {
     kill -TERM "$GUARD_PID" 2>/dev/null
     if [ -n "$POSE_KEEPER_PID" ]; then
         kill -TERM "$POSE_KEEPER_PID" 2>/dev/null
+    fi
+    # Поправку больше никто не ждёт: узел выходит по SIGTERM сам, без ожидания (записывать ему нечего).
+    if [ -n "$TF_AHEAD_PID" ]; then
+        kill -TERM "$TF_AHEAD_PID" 2>/dev/null
     fi
     # Launch уже вышел сам (упали все его узлы, ошибка в аргументах), и основной wait забрал его статус: ждать
     # некого. Без этой проверки wait ниже остался бы с одним таймером, и контейнер без узлов стоял бы весь срок

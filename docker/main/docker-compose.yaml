@@ -253,6 +253,10 @@ services:
       # узла: с odom_frame_id — 9 единичных сообщений /tf за 0,33 с, без него — 0; поездка с перезапуском в пути и
       # проход 12 кабинетов — в #5769.
       - odom_topic:=/odom
+      # Звено icp_odom -> odom шлёт не icp_odometry (со штампом скана), а odom_tf_ahead.py из start_rtabmap.sh —
+      # та же поправка со штампом «сейчас + 0,1 с»: Nav2 1.5 иначе ждёт его на каждый запрос (#6302). Издатель звена
+      # один; узел — обязательный процесс (healthcheck ниже и сторож процессов в start_rtabmap.sh).
+      - publish_tf_odom:=false
       # IMU: imu_topic:= и wait_imu_to_init:= дописывает start_rtabmap.sh из
       # RTABMAP_IMU_TOPIC (см. environment). OAK-D публикует СЫРОЙ IMU в
       # /camera/camera/imu (~248 Гц, frame camera_imu_frame), orientation = единичный
@@ -295,7 +299,7 @@ services:
     # без проверки. Проба — по именам процессов, без ROS-узла (#5242). Перезапуск делает сторож в
     # start_rtabmap.sh (docker/common/scripts/process_guard.py); эта проба — чтобы отказ был виден снаружи.
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null"]
+      test: ["CMD-SHELL", "pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null && pgrep -x odom_tf_ahead >/dev/null"]
       interval: 15s
       timeout: 5s
       start_period: 60s

@@ -51,6 +51,14 @@ _spec = importlib.util.spec_from_file_location("process_guard", GUARD_PATH)
 process_guard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(process_guard)
 
+TF_AHEAD = ROOT / "docker" / "main" / "scripts" / "rtabmap" / "odom_tf_ahead.py"
+_tf_spec = importlib.util.spec_from_file_location("odom_tf_ahead", TF_AHEAD)
+odom_tf_ahead = importlib.util.module_from_spec(_tf_spec)
+sys.modules.setdefault("odom_tf_ahead", odom_tf_ahead)  # dataclass ищет свой модуль в sys.modules
+_tf_spec.loader.exec_module(odom_tf_ahead)
+#: Имя узла поправки для сторожа и healthcheck — то, что узел сам пишет в свой ``comm``.
+TF_AHEAD_NAME = odom_tf_ahead.PROCESS_NAME
+
 BASH = shutil.which("bash")
 linux_only = pytest.mark.skipif(sys.platform != "linux" or BASH is None, reason="нужны Linux /proc и bash")
 
@@ -214,6 +222,13 @@ python3() {
         local command="$2"
         shift 2
         "$REAL_PYTHON" "$REPO_COMMON/scripts/process_guard.py" "$command" --interval 0.2 --grace 10 "$@"
+    elif [[ "$1" == /scripts/odom_tf_ahead.py ]]; then
+        # Узел поправки icp_odom → odom (#6302): подставной процесс с тем же comm, как узлы launch. Аргументы и PID —
+        # в файлы, их проверяет тест. exec: $! в скрипте — PID самого узла, как на роботе.
+        shift
+        printf '%s\n' "$@" > "$DUMMY_DIR/odom_tf_ahead.argv"
+        echo "$BASHPID" > "$DUMMY_DIR/odom_tf_ahead.pid"
+        exec "$REAL_PYTHON" -c "$FAKE_NODE" odom_tf_ahead
     elif [[ "$1" == /scripts/pose_keeper.py && -n "${REPO_POSE_KEEPER:-}" ]]; then
         # Настоящий сторож позы (#5323). supervise — через exec: $! в скрипте обязан быть PID самой обвязки,
         # как на роботе, где python3 — исполняемый файл, а не функция оболочки.
@@ -293,13 +308,16 @@ def kill_quietly(pid: int) -> None:
         pass
 
 
-def start_live_script(tmp_path: Path, save_s: float = 0.0, pose_keeper: bool = False) -> subprocess.Popen:
+def start_live_script(
+    tmp_path: Path, save_s: float = 0.0, pose_keeper: bool = False, extra_args: tuple = ()
+) -> subprocess.Popen:
     """``start_rtabmap.sh`` с командой сервиса на подставном launch; узлы и их PID — в ``tmp_path``.
 
     ``pose_keeper`` — запустить настоящую обвязку сторожа позы. Её узлу подсунут ``rclpy``, который не
     импортируется: так на любой машине узел падает сразу, а файл состояния лежит в ``tmp_path``.
+    ``extra_args`` — ещё аргументы команды сервиса (``publish_tf_odom:=false`` — с узлом поправки, #6302).
     """
-    foreign = process_guard.running_names() & {"rtabmap", "icp_odometry"}
+    foreign = process_guard.running_names() & {"rtabmap", "icp_odometry", "odom_tf_ahead"}
     if foreign:
         pytest.skip(f"на хосте уже есть процессы {sorted(foreign)} — тест не отличит их от своих")
     fake_ros2 = tmp_path / "bin" / "ros2"
@@ -335,7 +353,15 @@ def start_live_script(tmp_path: Path, save_s: float = 0.0, pose_keeper: bool = F
                 "PYTHONPATH": no_ros.as_posix(),
             }
         )
-    args = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "icp_odometry:=true", "use_sim_time:=false"]
+    args = [
+        "ros2",
+        "launch",
+        "rtabmap_launch",
+        "rtabmap.launch.py",
+        "icp_odometry:=true",
+        "use_sim_time:=false",
+        *extra_args,
+    ]
     return subprocess.Popen(
         [BASH, "-c", LIVE_PRELUDE, "bash", *args],
         env=env,
@@ -358,7 +384,7 @@ def wait_live_nodes(tmp_path: Path, script: subprocess.Popen) -> list:
 
 
 def finish_live_script(tmp_path: Path, script: subprocess.Popen) -> None:
-    for name in ("rtabmap", "icp_odometry"):
+    for name in ("rtabmap", "icp_odometry", "odom_tf_ahead"):
         pid_file = tmp_path / f"{name}.pid"
         if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip():
             kill_quietly(int(pid_file.read_text(encoding="utf-8").strip()))
@@ -520,6 +546,86 @@ def test_pose_keeper_that_cannot_run_leaves_rtabmap_alone_and_goes_with_it(tmp_p
         finish_live_script(tmp_path, script)
 
 
+# ── Узел поправки icp_odom → odom (#6302) ───────────────────────────────────
+
+#: Команда сервиса с узлом поправки: звено шлёт он, а не icp_odometry.
+TF_AHEAD_ARGS = ("odom_topic:=/odom", "odom_guess_frame_id:=odom", "publish_tf_odom:=false")
+
+
+def wait_tf_ahead(tmp_path: Path, script: subprocess.Popen) -> int:
+    """Дождаться подставного узла поправки и вернуть его PID."""
+    pid = pid_from(tmp_path / "odom_tf_ahead.pid")
+    wait_for_names({TF_AHEAD_NAME})
+    time.sleep(1.0)  # несколько сверок сторожа при живом узле
+    assert script.poll() is None, f"скрипт вышел при живом узле поправки (код {script.returncode})"
+    return pid
+
+
+@linux_only
+def test_start_script_runs_the_correction_node_as_a_required_process(tmp_path: Path) -> None:
+    script = start_live_script(tmp_path, save_s=0.3, extra_args=TF_AHEAD_ARGS)
+    try:
+        wait_live_nodes(tmp_path, script)
+        tf_ahead = wait_tf_ahead(tmp_path, script)
+        # Узлу переданы тема одометрии и кадр колёс из команды сервиса.
+        argv = (tmp_path / "odom_tf_ahead.argv").read_text(encoding="utf-8").splitlines()
+        assert argv == ["run", "--odom-topic", "/odom", "--guess-frame", "odom"], argv
+        os.kill(tf_ahead, signal.SIGKILL)  # узел поправки умер: звена нет — навигация стоит
+        assert script.wait(timeout=20) != 0
+        saved = (tmp_path / "rtabmap.saved").exists()
+        finish_live_script(tmp_path, script)
+        output = script.stdout.read()
+        assert f"нет обязательных процессов: {TF_AHEAD_NAME}" in output, output
+        assert "перезапуск контейнера" in output
+        assert saved, output  # rtabmap остановлен штатно, база дописана
+    finally:
+        finish_live_script(tmp_path, script)
+
+
+@linux_only
+def test_docker_stop_takes_the_correction_node_along(tmp_path: Path) -> None:
+    script = start_live_script(tmp_path, save_s=0.3, extra_args=TF_AHEAD_ARGS)
+    try:
+        wait_live_nodes(tmp_path, script)
+        tf_ahead = wait_tf_ahead(tmp_path, script)
+        script.send_signal(signal.SIGTERM)  # docker stop
+        code = script.wait(timeout=30)
+        saved = (tmp_path / "rtabmap.saved").exists()
+        orphans = wait_until_gone([tf_ahead])
+        finish_live_script(tmp_path, script)
+        output = script.stdout.read()
+        assert code == 143, output
+        assert saved, output
+        assert not orphans, f"узел поправки пережил скрипт:\n{output}"
+    finally:
+        finish_live_script(tmp_path, script)
+
+
+@linux_only
+def test_without_the_switch_icp_odometry_keeps_its_own_link(tmp_path: Path) -> None:
+    # Без publish_tf_odom:=false звено шлёт icp_odometry, как на Humble: второго издателя не появляется.
+    script = start_live_script(tmp_path)
+    try:
+        wait_live_nodes(tmp_path, script)
+        assert not (tmp_path / "odom_tf_ahead.argv").exists()
+        assert TF_AHEAD_NAME not in process_guard.running_names()
+    finally:
+        finish_live_script(tmp_path, script)
+
+
+def test_start_script_wires_the_correction_node_to_the_switch() -> None:
+    script = START_SCRIPT.read_text(encoding="utf-8")
+    assert "publish_tf_odom:=false) TF_AHEAD=1 ;;" in script
+    assert f"REQUIRED_PROCESSES+=({TF_AHEAD_NAME})" in script
+    # Узел стартует до сторожа процессов (иначе $! сторожа был бы не тем) и гасится вместе с ним.
+    assert script.index("/scripts/odom_tf_ahead.py run") < script.index("python3 /ros_scripts/process_guard.py run")
+    assert 'kill -TERM "$TF_AHEAD_PID"' in script
+    # Своя сессия zenoh: конфиг launch wrapper не перезаписывает.
+    assert "ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_odom_tf_ahead.json5" in script
+    # Имя помещается в comm — иначе pgrep -x и сторож его не найдут.
+    assert len(TF_AHEAD_NAME) <= process_guard.COMM_LIMIT
+
+
 # ── Compose и база ───────────────────────────────────────────────────────────
 
 
@@ -538,11 +644,14 @@ def test_healthcheck_names_the_same_processes_as_the_start_script() -> None:
     assert all(check[:2] == ["pgrep", "-x"] and len(check) == 3 for check in checks), checks
     in_healthcheck = {check[2] for check in checks}
 
-    # Стартовый скрипт требует rtabmap всегда и icp_odometry — при icp_odometry:=true в команде сервиса.
+    # Стартовый скрипт требует rtabmap всегда, icp_odometry — при icp_odometry:=true в команде сервиса, узел поправки
+    # icp_odom → odom (#6302) — при publish_tf_odom:=false: тогда звено шлёт только он.
     in_start_script = {"rtabmap"}
     if "icp_odometry:=true" in service["command"]:
         in_start_script.add("icp_odometry")
-    assert in_healthcheck == in_start_script == {"rtabmap", "icp_odometry"}
+    if "publish_tf_odom:=false" in service["command"]:
+        in_start_script.add(TF_AHEAD_NAME)
+    assert in_healthcheck == in_start_script == {"rtabmap", "icp_odometry", TF_AHEAD_NAME}
 
     # Имена должны помещаться в comm, иначе pgrep -x их не найдёт.
     assert all(len(name) <= process_guard.COMM_LIMIT for name in in_healthcheck)
