@@ -292,8 +292,8 @@ def test_robot_run_collector_survives_a_raising_gate(tmp_path):
 # --------------------------------------------------------------------------- 6. медиа по теме
 
 
-def test_numbers_card_goes_before_the_generic_timeline():
-    """Карточка цифр темы — раньше общего таймлайна влитых PR."""
+def test_numbers_card_goes_first_and_unrelated_prs_are_no_timeline():
+    """Карточка цифр темы — первая; таймлайн из чужих PR к посту про прогон не предлагается (20.12)."""
     facts = [
         _robot_run(),
         _pr(4600, "навигация: карта склада", merged="2026-11-12T09:00:00Z"),
@@ -301,11 +301,9 @@ def test_numbers_card_goes_before_the_generic_timeline():
     ]
     post = {"id": "p1", "fact_keys": ["robot_run:" + RUN_ID]}
 
-    variants = smedia.options(post, facts)
-
-    assert "infographic:numbers" in variants
-    assert "infographic:timeline" in variants
-    assert variants.index("infographic:numbers") < variants.index("infographic:timeline")
+    assert smedia.options(post, facts) == ["infographic:numbers"]
+    post["body_html"] = "<b>Робот прошёл склад</b>\n\nСемь целей маршрута за одну ночь.\n\n#роббокс #навигация"
+    assert smedia.options(post, facts) == ["infographic:numbers", "infographic:card"], "последней — карточка поста"
 
 
 def test_numbers_card_is_built_from_the_topic_own_numbers():

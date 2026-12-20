@@ -2,7 +2,8 @@
 """Инфографика канала @robbox_project в одном стиле: палитра, шрифт и подложка как у аватара и обложек.
 
 Шаблоны: numbers (цифры), table (таблица результатов), nodes (схема узлов), before_after (было → стало),
-timeline (таймлайн). Вход — JSON или YAML, выход — PNG (и GIF с поэлементным появлением, `--gif`).
+timeline (таймлайн), card (карточка поста: заголовок и главная мысль). Вход — JSON или YAML, выход — PNG
+(и GIF с поэлементным появлением, `--gif`).
 Правило честности: у каждой цифры есть источник (файл или issue), без него генератор отказывается рисовать.
 Стиль и формат данных описаны в docs/process/telegram-channel.md; примеры — docs/channel/infographics/.
 
@@ -39,8 +40,10 @@ SIZES = {"card": (1000, 560), "wide": (1280, 720)}
 RED = (248, 113, 113)
 TEXT = (235, 238, 245)
 MARGIN = 90
-LIMITS = {"numbers": (2, 4), "nodes": (2, 4), "before_after": (1, 4), "timeline": (2, 6), "table": (1, 7)}
+LIMITS = {"numbers": (2, 4), "nodes": (2, 4), "before_after": (1, 4), "timeline": (2, 6), "table": (1, 7), "card": (1, 2)}
 TEMPLATES = tuple(LIMITS)
+# Где у шаблона список элементов (у card — строки под заголовком).
+ITEMS_KEY = {"numbers": "items", "nodes": "nodes", "before_after": "pairs", "timeline": "events", "table": "rows", "card": "lines"}
 
 
 class SpecError(ValueError):
@@ -63,11 +66,13 @@ def validate_spec(spec: dict) -> None:
         raise SpecError(f"template должен быть из {TEMPLATES}, а не {kind!r}")
     if not spec.get("title"):
         raise SpecError("нет title")
-    key = {"numbers": "items", "nodes": "nodes", "before_after": "pairs", "timeline": "events", "table": "rows"}[kind]
+    key = ITEMS_KEY[kind]
     items = spec.get(key) or []
     lo, hi = LIMITS[kind]
     if not lo <= len(items) <= hi:
         raise SpecError(f"{kind}: {key} должно быть {lo}–{hi}, а их {len(items)}")
+    if kind == "card" and not spec.get("headline"):
+        raise SpecError("card: нужен headline — заголовок поста")
     if kind == "table":
         if not spec.get("source"):
             raise SpecError("table: нужен source (файл или issue) для таблицы")
@@ -86,7 +91,7 @@ def sources_of(spec: dict) -> list:
     out = []
     if spec.get("source"):
         out.append(spec["source"])
-    key = {"numbers": "items", "before_after": "pairs", "timeline": "events"}.get(spec["template"])
+    key = {"numbers": "items", "before_after": "pairs", "timeline": "events", "card": "lines"}.get(spec["template"])
     for it in spec.get(key, []) if key else []:
         if it["source"] not in out:
             out.append(it["source"])
@@ -190,12 +195,55 @@ def draw_timeline(d, spec, size, reveal):
         d.text((MARGIN + 190, y - 2), ev["text"], font=font(24), fill=mix(TEXT, a))
 
 
+def draw_card(d, spec, size, reveal):
+    """Карточка поста: заголовок крупно, под ним главная мысль с акцентной чертой. Не влезает — LayoutError."""
+    w, h = size
+    wide = w >= 1200
+    big, small = font(52 if wide else 40), font(30 if wide else 24)
+    step_big, step_small = (64, 40) if wide else (50, 32)
+    limit = h - 140  # ниже — подвал с источником и знак РОББОКС
+    heading = balanced(d, spec["headline"], big, w - 2 * MARGIN)
+    if len(heading) > 3:
+        raise LayoutError("card: заголовок длиннее трёх строк")
+    y = 232 if wide else 222
+    for line in heading:
+        d.text((MARGIN, y), line, font=big, fill=mix(TEXT, reveal))
+        y += step_big
+    y += 18
+    for i, item in enumerate(spec["lines"]):
+        a = reveal - 1 - i  # строки появляются после заголовка
+        lines = wrap(d, item["text"], small, w - 2 * MARGIN - 30)
+        if y + step_small * len(lines) > limit:
+            raise LayoutError("card: строки под заголовком не помещаются до подвала")
+        d.rounded_rectangle([MARGIN, y + 4, MARGIN + 6, y + step_small * len(lines) - 6], radius=3, fill=mix(GREEN, a))
+        for line in lines:
+            d.text((MARGIN + 28, y), line, font=small, fill=mix(CYAN, a))
+            y += step_small
+        y += 14
+
+
+def balanced(d, text: str, fnt, width: int) -> list:
+    """Перенос строк поровну: самая узкая ширина, при которой строк столько же, — без одинокого слова внизу."""
+    lines = wrap(d, text, fnt, width)
+    if len(lines) < 2:
+        return lines
+    low, high = width // 2, width
+    while high - low > 8:
+        middle = (low + high) // 2
+        if len(wrap(d, text, fnt, middle)) == len(lines):
+            high = middle
+        else:
+            low = middle
+    return wrap(d, text, fnt, high)
+
+
 DRAWERS = {
     "numbers": draw_numbers,
     "table": draw_table,
     "nodes": draw_nodes,
     "before_after": draw_before_after,
     "timeline": draw_timeline,
+    "card": draw_card,
 }
 
 
@@ -213,13 +261,7 @@ def render(
 
 
 def render_gif(spec: dict, out: Path, size_name: str = "card") -> None:
-    n = len(
-        spec[
-            {"numbers": "items", "nodes": "nodes", "before_after": "pairs", "timeline": "events", "table": "rows"}[
-                spec["template"]
-            ]
-        ]
-    )
+    n = len(spec[ITEMS_KEY[spec["template"]]]) + (1 if spec["template"] == "card" else 0)  # у карточки — ещё заголовок
     steps = 4  # кадров на появление одного элемента
     frames = [render(spec, size_name, k / steps) for k in range(n * steps + 1)]
     pal = frames[-1].quantize(colors=64, method=Image.MEDIANCUT)
