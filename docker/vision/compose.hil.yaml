@@ -23,7 +23,7 @@
 #   HIL_DECODER_SCRIPT    декодер на хосте Vision Pi (hil.sh: /tmp/hil/camera_decoder.py)
 # Необязательные:
 #   HIL_SIM_VISION_HZ     сырых кадров в секунду узлам зрения (5 - как у цветного потока настоящей камеры)
-#   HIL_SIM_VISION_HFOV   угол камеры сима по горизонтали, рад (1.133 - сенсор oak_rgb_sensor в rob_box.xacro)
+#   HIL_SIM_VISION_HFOV   угол камеры сима по горизонтали, рад (1.2165 - сенсор oak_rgb_sensor в rob_box.xacro)
 
 services:
   vision-hailo:
@@ -70,6 +70,6 @@ services:
       - /ros_scripts/ros_with_namespace.sh
       - bash
       - -c
-      - source /opt/ros/lyrical/setup.bash && exec python3 /camera_decoder.py --hz ${HIL_SIM_VISION_HZ:-5} --hfov ${HIL_SIM_VISION_HFOV:-1.133}
+      - source /opt/ros/lyrical/setup.bash && exec python3 /camera_decoder.py --hz ${HIL_SIM_VISION_HZ:-5} --hfov ${HIL_SIM_VISION_HFOV:-1.2165}
     mem_limit: 512m
     restart: "no"
