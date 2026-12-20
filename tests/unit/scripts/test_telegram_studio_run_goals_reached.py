@@ -76,7 +76,8 @@ def test_partial_run_says_how_many_goals_were_reached_and_a_failed_run_is_withdr
     assert [fact["run_id"] for fact in facts] == ["depot4682_tfdepth1_pr4750_20261116T1508Z"]
     fact = facts[0]
     assert fact["claim"] == (
-        "Прогон робота на складе: достигнуто 3 из 6 целей маршрута, 1453 с симуляции (24 минуты), 966 снимков карты"
+        "Прогон робота на складе в симуляторе 16.11: достигнуто 3 из 6 целей маршрута, 1453 с симуляции (24 минуты), "
+        "966 снимков карты"
     )
     assert fact["numbers"]["goals"] == 3 and fact["numbers"]["goals_set"] == 6
     assert withdrawn == ["robot_run:depot4682_pr4750_20261116T132732Z_r1"], "все 10 целей отклонены — не материал"
@@ -93,7 +94,7 @@ def test_complete_run_keeps_the_short_claim_and_one_goal_is_not_material(tmp_pat
         cache_dir=tmp_path, withdrawn=withdrawn,
     )  # fmt: skip
     assert [fact["claim"] for fact in facts] == [
-        "Робот прошёл склад: 4 цели маршрута, 1453 с симуляции (24 минуты), 966 снимков карты"
+        "Робот прошёл склад в симуляторе 16.11: 4 цели маршрута, 1453 с симуляции (24 минуты), 966 снимков карты"
     ]
     assert withdrawn == ["robot_run:depot5001_m1yaw_20261201T1100Z"], "одна цель — отладочный заход (ADR-0171 §2а)"
 

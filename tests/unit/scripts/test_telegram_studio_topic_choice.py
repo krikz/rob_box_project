@@ -397,8 +397,12 @@ def test_debug_variants_do_not_push_the_real_runs_out(tmp_path):
 
     assert {fact["run_id"] for fact in ranked} == {"depot4495_20261111T182530Z", "depot4682_20261111T191857Z"}
     claims = {fact["run_id"]: fact["claim"] for fact in ranked}
-    assert claims["depot4682_20261111T191857Z"].startswith("Прогон робота на складе: достигнуто 2 из 10 целей маршрута")
-    assert claims["depot4495_20261111T182530Z"].startswith("Прогон робота на складе: достигнуто 5 из 10 целей маршрута")
+    assert claims["depot4682_20261111T191857Z"].startswith(
+        "Прогон робота на складе в симуляторе 11.11: достигнуто 2 из 10 целей маршрута"
+    )
+    assert claims["depot4495_20261111T182530Z"].startswith(
+        "Прогон робота на складе в симуляторе 11.11: достигнуто 5 из 10 целей маршрута"
+    )
     assert not any("прошёл склад" in claim for claim in claims.values()), "не дошёл до всех целей — не «прошёл»"
 
 
