@@ -1,5 +1,6 @@
 # depthai_ros_driver 3.5.0 (ROS 2 Lyrical, ros-lyrical-depthai-ros) configuration — API v3 (#6302)
-# Node path: /camera/camera (namespace='camera', name='camera'), исполняемый файл `driver`.
+# Node path: /camera/camera (namespace='camera', name='camera'), компонент depthai_ros_driver::Driver
+# в /camera/camera_container (#6540; исполняемый `driver` на 3.5.0 не находит фабрику конвейера RGBD).
 # Topics published with driver.i_rs_compat:true (те же, что на v2.12.2-humble):
 #   /camera/camera/color/image_raw      — colour image
 #   /camera/camera/color/camera_info    — colour camera_info
@@ -21,8 +22,9 @@
 #   camera.i_enable_preview, color.i_interleaved, color.i_keep_preview_aspect_ratio → в v3 нет, убраны.
 #   color.i_low_bandwidth: true — MJPEG на камере, как на v2 (i_low_bandwidth_profile 4 = MJPEG явно:
 #     H.264/H.265 драйвер на хосте в raw не декодирует).
-# НЕ ПРОВЕРЕНО НА ЖЕЛЕЗЕ: поле зрения цвета после requestOutput против ISP 1080P·2/3, частота IMU
-# (v3 по умолчанию акселерометр 480 Гц, гироскоп 400 Гц; на v2 было ≈248 Гц), фокус 76 на этой линзе.
+# ПРОВЕРЕНО НА ЖЕЛЕЗЕ 20.12.2026 (испытание Lyrical, OAK-D-LITE): поле зрения цвета шире, чем на v2 — fx 919,1
+# против 1007,2 (69,7° × 42,8° против 64,9° × 39,3°, предметы на 8,7 % мельче); IMU 224,8–232,3 Гц (на v2 —
+# 246,8); фокус 76 — владелец узнан по лицу (0,821), метки детектятся.
 #
 # Bandwidth optimizations (2026-03-03):
 #   color.i_low_bandwidth: true  — on-chip MJPEG encoding on OAK-D before USB transfer
@@ -73,7 +75,8 @@
       i_publish_topic: true
       i_width: 1280                    # 1280x720 для оценки позы AprilTag (как ISP 1080P·2/3 на v2)
       i_height: 720
-      i_resize_mode: "CROP"            # по умолчанию v3: вырез 16:9, как сенсорный режим 1080P на v2 (сверить FOV на железе)
+      i_resize_mode: "CROP"            # по умолчанию v3: вырез 16:9 по всей ширине сенсора; v2 (1080P) брал середину
+                                       # 1920 из 2104 точек — на v3 поле зрения шире (20.12: fx 919 против 1007)
       # Фокус зафиксирован (#5729, робот 14–15.12.2026). В автофокусе камера в темноте перенастраивает объектив
       # раз в ~105 с: метка AprilTag на 2–8 с «уезжает» на величину до 7 см, часть кадров детектор отдаёт с ложной
       # позой (наклон +17° вместо −1°), и в localization это скачок позы робота на 0.4 м и 17°. Дважды за ночь

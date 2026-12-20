@@ -158,7 +158,7 @@ check_oak_imu() {
     if [ -z "$rate" ]; then
         verdict 4 "OAK-D: IMU" FAIL "$(no_data_reason)"
     else
-        verdict 4 "OAK-D: IMU" INFO "$rate Гц — записать (v3 по умолчанию ≈400, v2 давал ≈248; Мотору для imu_filter_madgwick)"
+        verdict 4 "OAK-D: IMU" INFO "$rate Гц — записать (20.12: Lyrical 224,8–232,3, Humble 246,8; Мотору для imu_filter_madgwick)"
     fi
 }
 
