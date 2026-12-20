@@ -165,6 +165,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     import rclpy
     from geometry_msgs.msg import PoseWithCovarianceStamped
     from rclpy.duration import Duration
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from rclpy.time import Time
@@ -223,7 +224,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
                 f"{config.frames_needed} кадра подряд, пауза {config.cooldown_s:.0f} с; жду раскладку")
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

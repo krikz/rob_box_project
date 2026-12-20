@@ -39,6 +39,7 @@ from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import Log
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from rob_box_perception.battery_state import voltage_from_battery_state
@@ -725,7 +726,7 @@ def main(args=None):
 
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

@@ -32,6 +32,7 @@ import time
 
 import rclpy
 from rclpy.callback_groups import CallbackGroup
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from rob_box_core.message_gate import gated_callback_group
@@ -122,7 +123,7 @@ def main(args=None):
     node = BatteryStateNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

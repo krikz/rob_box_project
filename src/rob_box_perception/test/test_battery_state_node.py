@@ -87,6 +87,7 @@ _noop = lambda *a, **k: None  # noqa: E731
 _module('rclpy', init=_noop, shutdown=_noop, spin=_noop)
 _module('rclpy.node', Node=_FakeNode)
 _module('rclpy.callback_groups', CallbackGroup=_CallbackGroup)
+_module('rclpy.executors', ExternalShutdownException=type('ExternalShutdownException', (Exception,), {}))
 _module('sensor_msgs')
 _module('sensor_msgs.msg', BatteryState=_BatteryState)
 
