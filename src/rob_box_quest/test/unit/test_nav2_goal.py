@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import logging
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -20,9 +22,11 @@ from rob_box_quest.core.nav_goal import (
     NavGoalRequest,
 )
 from rob_box_quest.nav2_goal import (
+    NAV2_ACTION_NAME,
     NAV2_TIMEOUT_REASON,
     Nav2GoalBridge,
     build_navigate_to_pose_goal,
+    create_nav2_goal_bridge,
     feedback_pose_xy,
 )
 
@@ -83,7 +87,7 @@ class _Clock:
         return self.t
 
 
-def _make(ready=True, result_timeout_s=15.0, robot_pose=None):
+def _make(ready=True, result_timeout_s=15.0, robot_pose=None, error_names=None):
     client = _Client(ready)
     events = []
     terminals = []
@@ -94,6 +98,7 @@ def _make(ready=True, result_timeout_s=15.0, robot_pose=None):
         emit=events.append,
         on_terminal=lambda: terminals.append(True),
         robot_pose=robot_pose,
+        error_names=error_names,
         clock=clock,
         wall_ms=lambda: 123,
         result_timeout_s=result_timeout_s,
@@ -600,3 +605,220 @@ def test_active_goal_key_is_the_accepted_goal_uuid_until_the_end():
     assert bridge.active_goal_key() == bytes(range(16)).hex()
     handle.result_future.complete(SimpleNamespace(status=4))
     assert bridge.active_goal_key() is None
+
+
+# --- причина отказа из итога цели: Nav2 1.5 называет её сам (error_code / error_msg) -------------
+#
+# Nav2 Humble отдаёт пустой итог (``std_msgs/Empty result``) — причины нет, оператор видит «сдался».
+
+ERROR_NAMES = {
+    208: "nav2_error_planner_no_valid_path",
+    105: "nav2_error_controller_failed_to_make_progress",
+}
+NAV_LOGGER = "rob_box_quest.nav2_goal"
+
+
+def _result(status, error_code=None, error_msg=""):
+    """Ответ на цель: с ``error_code`` — итог Nav2 1.5, без него — пустой итог Nav2 Humble."""
+    result = SimpleNamespace(result=SimpleNamespace())
+    if error_code is not None:
+        result = SimpleNamespace(error_code=error_code, error_msg=error_msg)
+    return SimpleNamespace(status=status, result=result)
+
+
+def _warnings(caplog):
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_aborted_goal_carries_the_reason_nav2_named(caplog):
+    bridge, client, events, terminals, _ = _make(error_names=ERROR_NAMES)
+    _, handle = _accepted(bridge, client, REQ)
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        nav2_words = "GridBased: failed to create plan,\n no valid path found"
+        handle.result_future.complete(_result(6, 208, nav2_words))
+    assert events[-1] == {
+        "type": "nav_status", "state": "aborted", "seq": 1, "x": 2.0, "y": 3.0, "yaw": 0.5, "ts_ms": 123,
+        "reason": "nav2_error_planner_no_valid_path",
+    }
+    assert terminals == [True]
+    assert not bridge.has_active_goal()
+    # В журнале — и причина, и код, и слова самого Nav2 одной строкой.
+    (warning,) = _warnings(caplog)
+    assert "seq=1" in warning
+    assert "nav2_error_planner_no_valid_path" in warning
+    assert "208" in warning
+    assert "GridBased: failed to create plan, no valid path found" in warning
+
+
+def test_aborted_goal_of_nav2_without_error_codes_has_no_reason(caplog):
+    """Nav2 Humble: итог пуст — событие такое же, как до появления причин."""
+    bridge, client, events, _, _ = _make(error_names={})
+    _, handle = _accepted(bridge, client, REQ)
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        handle.result_future.complete(_result(6))
+    assert _states(events)[-1] == "aborted"
+    assert "reason" not in events[-1]
+    assert _warnings(caplog) == []
+
+
+def test_aborted_goal_with_the_none_code_has_no_reason(caplog):
+    """Nav2 1.5 сдался, но кода не поставил (``NONE``) — причину не выдумываем."""
+    bridge, client, events, _, _ = _make(error_names=ERROR_NAMES)
+    _, handle = _accepted(bridge, client, REQ)
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        handle.result_future.complete(_result(6, 0, ""))
+    assert _states(events)[-1] == "aborted"
+    assert "reason" not in events[-1]
+    assert _warnings(caplog) == []
+
+
+def test_error_code_outside_the_table_reaches_the_client_as_a_number():
+    bridge, client, events, _, _ = _make(error_names=ERROR_NAMES)
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(_result(6, 4242, "something new"))
+    assert events[-1]["reason"] == "nav2_error_4242"
+
+
+def test_bridge_without_a_table_still_reports_the_code():
+    bridge, client, events, _, _ = _make()
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(_result(6, 105, "Failed to make progress"))
+    assert events[-1]["reason"] == "nav2_error_105"
+
+
+def test_non_terminal_result_with_an_error_code_is_aborted_with_that_reason():
+    bridge, client, events, _, _ = _make(error_names=ERROR_NAMES)
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(_result(0, 105, "Failed to make progress"))
+    assert _states(events)[-1] == "aborted"
+    assert events[-1]["reason"] == "nav2_error_controller_failed_to_make_progress"
+
+
+@pytest.mark.parametrize("status,state", [(4, "succeeded"), (5, "canceled")])
+def test_only_an_aborted_goal_takes_its_reason_from_the_result(status, state, caplog):
+    """«Доехал» и «отменено» — не отказ: код в итоге, даже если он там есть, причиной не становится."""
+    bridge, client, events, _, _ = _make(error_names=ERROR_NAMES)
+    _, handle = _accepted(bridge, client, REQ)
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        handle.result_future.complete(_result(status, 208, "stale"))
+    assert _states(events)[-1] == state
+    assert "reason" not in events[-1]
+    assert _warnings(caplog) == []
+
+
+def test_succeeded_far_from_the_goal_keeps_its_own_reason():
+    """Сверка прибытия (#5741) сильнее кода в итоге: Nav2 сказал «доехал», причина — «не у цели»."""
+    bridge, client, events, _, _ = _make(error_names=ERROR_NAMES)
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(5.4, x=7.4, y=3.0))
+    handle.result_future.complete(_result(4, 208, "stale"))
+    assert events[-1]["state"] == "aborted"
+    assert events[-1]["reason"] == ABORT_FAR_FROM_GOAL
+
+
+def test_result_that_cannot_be_read_keeps_its_transport_reason():
+    bridge, client, events, _, _ = _make(error_names=ERROR_NAMES)
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(exc=RuntimeError("link lost"))
+    assert _states(events)[-1] == "aborted"
+    assert events[-1]["reason"] == "result_failed: link lost"
+
+
+def test_preempted_goal_result_with_an_error_code_is_dropped_silently(caplog):
+    """Итог вытесненной цели никому не уходит — и «Nav2 сдался» про неё в журнал не пишется."""
+    bridge, client, events, terminals, _ = _make(error_names=ERROR_NAMES)
+    _, old_handle = _accepted(bridge, client, REQ)
+    bridge.send_goal(NavGoalRequest(seq=2, x=5.0, y=5.0, yaw=0.0))
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        old_handle.result_future.complete(_result(6, 105, "Failed to make progress"))
+    assert [(e["seq"], e["state"]) for e in events] == [(1, "accepted")]
+    assert terminals == []
+    assert _warnings(caplog) == []
+    assert bridge.has_active_goal()
+
+
+class _FakeGoal:
+    def __init__(self):
+        self.pose = SimpleNamespace(
+            header=SimpleNamespace(frame_id="", stamp=None),
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+                orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+            ),
+        )
+
+
+def _install_fake_ros(monkeypatch, result_constants):
+    """Подложить ``nav2_msgs.action`` и ``rclpy.action``: мост соберётся на них, как на настоящих."""
+    made = {}
+
+    def action_client(node, action_type, name):
+        made["args"] = (node, action_type, name)
+        made["client"] = _Client()
+        return made["client"]
+
+    def action(constants):
+        return SimpleNamespace(Goal=_FakeGoal, Result=type("Result", (), dict(constants)))
+
+    actions = ModuleType("nav2_msgs.action")
+    for action_name, constants in result_constants.items():
+        setattr(actions, action_name, action(constants))
+    nav2_msgs = ModuleType("nav2_msgs")
+    nav2_msgs.action = actions
+    rclpy_action = ModuleType("rclpy.action")
+    rclpy_action.ActionClient = action_client
+    rclpy = ModuleType("rclpy")
+    rclpy.action = rclpy_action
+    for name, module in (
+        ("nav2_msgs", nav2_msgs), ("nav2_msgs.action", actions), ("rclpy", rclpy), ("rclpy.action", rclpy_action),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    return made, actions
+
+
+def _fake_node():
+    clock = SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: "stamp"))
+    return SimpleNamespace(get_clock=lambda: clock)
+
+
+def test_created_bridge_names_reasons_by_the_installed_nav2_msgs(monkeypatch, caplog):
+    """Таблица причин берётся из установленного ``nav2_msgs`` при сборке моста — чисел в коде консоли нет."""
+    made, actions = _install_fake_ros(
+        monkeypatch,
+        {
+            "NavigateToPose": {"NONE": 0, "TF_ERROR": 9002},
+            "ComputePathToPose": {"NONE": 0, "NO_VALID_PATH": 208},
+            "FollowPath": {"NONE": 0, "FAILED_TO_MAKE_PROGRESS": 105},
+        },
+    )
+    events = []
+    node = _fake_node()
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        bridge = create_nav2_goal_bridge(node, emit=events.append)
+    assert made["args"] == (node, actions.NavigateToPose, NAV2_ACTION_NAME)
+    assert any("error_code" in record.getMessage() and ": 3" in record.getMessage() for record in caplog.records)
+    for seq, code, reason in (
+        (1, 208, "nav2_error_planner_no_valid_path"),
+        (2, 105, "nav2_error_controller_failed_to_make_progress"),
+        (3, 9002, "nav2_error_navigator_tf_error"),
+    ):
+        _, handle = _accepted(bridge, made["client"], NavGoalRequest(seq=seq, x=1.0, y=1.0, yaw=0.0))
+        handle.result_future.complete(_result(6, code, "why"))
+        assert (events[-1]["seq"], events[-1]["state"], events[-1]["reason"]) == (seq, "aborted", reason)
+    # Цель ушла в Nav2 настоящим сообщением из того же пакета.
+    goal = made["client"].sent[0][0]
+    assert isinstance(goal, _FakeGoal)
+    assert goal.pose.header.frame_id == "map"
+
+
+def test_created_bridge_on_nav2_without_error_codes_says_so_and_gives_no_reason(monkeypatch, caplog):
+    """Nav2 Humble: констант в итогах нет — мост так и пишет в журнал, отказ остаётся без причины."""
+    made, _ = _install_fake_ros(monkeypatch, {"NavigateToPose": {}, "ComputePathToPose": {}, "FollowPath": {}})
+    events = []
+    with caplog.at_level(logging.INFO, logger=NAV_LOGGER):
+        bridge = create_nav2_goal_bridge(_fake_node(), emit=events.append)
+    assert any("без кода" in record.getMessage() for record in caplog.records)
+    _, handle = _accepted(bridge, made["client"], REQ)
+    handle.result_future.complete(_result(6))
+    assert events[-1]["state"] == "aborted"
+    assert "reason" not in events[-1]
