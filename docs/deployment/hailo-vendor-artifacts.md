@@ -26,7 +26,7 @@ git-lfs, release-ассеты) — `docs/plans/2026-09-15-resource-pack.md` §4.
 |---|---|---|
 | `hailort-pcie-driver_4.24.0_all.deb` | Developer Zone, скачивание | **Vision Pi**, хостовый DKMS-драйвер |
 | `hailort_4.24.0_arm64.deb` | Developer Zone, скачивание | **Vision Pi** (`hailortcli`) и как источник `.so` |
-| `hailort-4.24.0-cp310-cp310-linux_aarch64.whl` | Developer Zone, скачивание | **build-хост**, Python-биндинг `hailo_platform` в образ |
+| `hailort-4.24.0-cp310-cp310-linux_aarch64.whl` | Developer Zone, скачивание | **build-хост**, Python-биндинг `hailo_platform` в образ Humble (Python 3.10, до переключения) |
 | `hailort-4.24.0-cp314-cp314-linux_aarch64.whl` | **собирается из исходников** hailo-ai/hailort v4.24.0, §8 | **build-хост**, `hailo_platform` в образ Lyrical (Python 3.14) |
 | `libhailort.so.4.24.0` | **извлекается вручную** из `hailort_4.24.0_arm64.deb` | **build-хост**, рантайм-библиотека в образ |
 
@@ -77,11 +77,13 @@ find /tmp/hailort-extract -name 'libhailort.so*'
 
 ### 4.1 Build-хост (katana)
 
-Нужны два файла — wheel и `.so`:
+Нужны колесо под Python образа и `.so`. Образы Lyrical (Python 3.14) берут колесо cp314 (§8), образы Humble
+(Python 3.10, develop до переключения) — cp310; пока собираются обе линии, в каталоге лежат оба колеса:
 
 ```bash
 sudo mkdir -p /opt/rob_box/vendor
-sudo cp hailort-4.24.0-cp310-cp310-linux_aarch64.whl /opt/rob_box/vendor/
+sudo cp hailort-4.24.0-cp314-cp314-linux_aarch64.whl /opt/rob_box/vendor/   # Lyrical
+sudo cp hailort-4.24.0-cp310-cp310-linux_aarch64.whl /opt/rob_box/vendor/   # Humble, до переключения
 sudo cp libhailort.so.4.24.0 /opt/rob_box/vendor/
 sudo chmod 0644 /opt/rob_box/vendor/*
 ```
@@ -125,8 +127,9 @@ sudo cp hailort_4.24.0_arm64.deb /opt/rob_box/vendor/
 ## 5. Проверка
 
 ```bash
-# Build-хост: оба файла на месте
-ls -la /opt/rob_box/vendor/hailort-4.24.0-cp310-cp310-linux_aarch64.whl \
+# Build-хост: колесо своей линии и библиотека на месте (cp314 — Lyrical, cp310 — Humble)
+ls -la /opt/rob_box/vendor/hailort-4.24.0-cp314-cp314-linux_aarch64.whl \
+       /opt/rob_box/vendor/hailort-4.24.0-cp310-cp310-linux_aarch64.whl \
        /opt/rob_box/vendor/libhailort.so.4.24.0
 
 # Vision Pi: драйвер поднялся и видит чип
@@ -140,9 +143,10 @@ ADR-0089 §9. Импорт `hailo_platform` в acceptance **не входит**:
 
 ### Контрольные суммы
 
-Эталонные sha256 в проекте пока **не зафиксированы** — ни для одного из
-четырёх файлов. Снять их надо один раз, при следующем контакте с
-Developer Zone, и записать в манифест ресурсов, когда он появится:
+Эталонные sha256 файлов Developer Zone в проекте пока **не зафиксированы**.
+Снять их надо один раз, при следующем контакте с Developer Zone, и записать
+в манифест ресурсов, когда он появится. Колесо cp314 собираем сами — его
+сумма зафиксирована в §8.
 
 ```bash
 sha256sum hailort-pcie-driver_4.24.0_all.deb \
