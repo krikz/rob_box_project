@@ -236,6 +236,7 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
             "merged_at": pr.get("mergedAt"),
             "base": DIARY_BASE,
             "paths": paths[:20],
+            "evidence": pr_evidence(pr.get("body") or ""),
             "visible": (not is_boring(title)) and visible(title + " " + body + " " + " ".join(paths)),
             "key": key,
         }
@@ -334,6 +335,88 @@ def covered_from_posts(queue_dir: Path, facts: list) -> set:
 DIARY_BASE = "develop"
 
 
+# Описание PR — то, что модель вправе сказать сверх заголовка. 20.12 пост по одному заголовку вышел пустым
+# («подробности реализации пока не выносим в пост»), хотя в описании PR было, что именно видно и где проверено.
+# Берём пункты описания без кухни: пути и код, команды тестов, ссылки, слова владельца из переписки, имена сессий.
+EVIDENCE_MAX_LINES = 8
+EVIDENCE_LINE_CHARS = 240
+EVIDENCE_SKIP_RE = re.compile(
+    r"(?i)^(refs?|closes?|fixes?|resolves?|docs?|co-authored-by)\b[: ]|vitest|pytest|flake8|\btsc\b|budget|"
+    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал"
+)
+EVIDENCE_PRIVATE_RE = re.compile(r"(?i)владел|шифу")  # слова владельца из личной переписки — не в канал
+EVIDENCE_CHECK_RE = re.compile(r"(?i)провер")  # где проверено и где нет — держим и сверх лимита строк
+EVIDENCE_SPECIAL = ("#", "|", ">", "<", "![")  # заголовки, таблицы, цитаты, HTML, картинки
+BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+CODE_SPAN_RE = re.compile(r"`[^`]*`")
+CODE_GROUP_RE = re.compile(r"\s*\([^()]*`[^()]*\)")  # «(`streams/detections.py`)», «(0,3 ширины, `card.ts`)»
+LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+ISSUE_REF_RE = re.compile(r"\s*\(?#\d+\)?")
+
+
+def _plain_code(match) -> str:
+    """`РАМКИ` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем."""
+    inner = match.group(0).strip("`").strip()
+    return inner if re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner) else ""
+
+
+def _pr_items(body: str) -> list:
+    """Пункты и абзацы описания: строки, перенесённые внутри пункта, склеиваем обратно."""
+    items, fenced = [], False
+    for raw in (body or "").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            items.append("")
+            continue
+        if fenced or not stripped:
+            items.append("")
+            continue
+        new_item = BULLET_RE.match(stripped) or stripped.startswith(EVIDENCE_SPECIAL)
+        if new_item or not items or not items[-1] or items[-1].startswith(EVIDENCE_SPECIAL):
+            items.append(stripped)
+        else:
+            items[-1] += " " + stripped
+    return [item for item in items if item]
+
+
+def _evidence_line(text: str) -> str:
+    line = BULLET_RE.sub("", text.strip())
+    line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
+    line = CODE_GROUP_RE.sub("", line)
+    if len(CODE_SPAN_RE.findall(line)) > 1:
+        return ""  # пункт про код: топики, классы, команды — кухня
+    line = ISSUE_REF_RE.sub("", CODE_SPAN_RE.sub(_plain_code, line))
+    line = re.sub(r"\s+([:;,.])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
+    if len(line) > EVIDENCE_LINE_CHARS:
+        head = line[:EVIDENCE_LINE_CHARS]
+        sentence = head.rfind(". ")
+        line = head[: sentence + 1] if sentence >= 80 else head.rsplit(" ", 1)[0] + "…"
+    return line
+
+
+def pr_evidence(body: str) -> list:
+    """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
+    lines = []
+    for item in _pr_items(body):
+        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item) or EVIDENCE_PRIVATE_RE.search(item):
+            continue
+        line = _evidence_line(item)
+        if len(line) >= 12 and not line.endswith(":"):  # «Проверки на стенде:» — заголовок списка, не факт
+            lines.append(line)
+    keep = lines[:EVIDENCE_MAX_LINES]
+    # «На роботе не проверено» важнее любой детали: без этой строки пост выдал бы симулятор за робота.
+    keep += [line for line in lines[EVIDENCE_MAX_LINES:] if EVIDENCE_CHECK_RE.search(line)]
+    return keep
+
+
+def pr_body(repo: str, number) -> str:
+    """Описание PR одним запросом. Нет сети или ответа — пустая строка."""
+    rows = run_gh(["pr", "view", str(number), "--repo", repo, "--json", "body"], repo)
+    first = rows[0] if rows and isinstance(rows[0], dict) else {}
+    return str(first.get("body") or "")
+
+
 def collect_merged_prs(repo: str, since: str) -> list:
     """Влитые в develop PR с прошлой сессии: заголовок, тело, изменённые пути. PR в другие ветки — не факт дневника."""
     prs = run_gh(
@@ -370,6 +453,7 @@ def collect_merged_prs(repo: str, since: str) -> list:
                 "merged_at": pr.get("mergedAt"),
                 "base": DIARY_BASE,
                 "paths": paths[:20],
+                "evidence": pr_evidence(pr.get("body") or ""),
                 "visible": (not is_boring(title)) and visible(title + " " + body + " " + " ".join(paths)),
             }
         )
