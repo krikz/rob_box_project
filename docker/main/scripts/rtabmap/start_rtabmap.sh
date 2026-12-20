@@ -311,6 +311,12 @@ done
 if [ -n "$TF_AHEAD" ]; then
     REQUIRED_PROCESSES+=(odom_tf_ahead)
 fi
+# Позу колёс узел берёт из колёсной одометрии, а не из всего /tf (≈120 сообщений в секунду на роботе; 4.1 второго
+# захода 20.12: узел ел 19 % ядра Main Pi). RTABMAP_WHEEL_ODOM_TOPIC=off — как у сторожа позы ниже: звенья из /tf.
+case "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}" in
+    off) TF_AHEAD_ARGS+=(--wheel-odom-topic "") ;;
+    *) TF_AHEAD_ARGS+=(--wheel-odom-topic "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}") ;;
+esac
 
 # Вывод launch идёт через active_db.py record: строки дальше как есть, путь подтверждённой загрузки — в
 # файл состояния. Только stdout: узлы пишут через launch именно туда. Подстановка процесса, а не конвейер:

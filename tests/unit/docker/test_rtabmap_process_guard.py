@@ -567,9 +567,12 @@ def test_start_script_runs_the_correction_node_as_a_required_process(tmp_path: P
     try:
         wait_live_nodes(tmp_path, script)
         tf_ahead = wait_tf_ahead(tmp_path, script)
-        # Узлу переданы тема одометрии и кадр колёс из команды сервиса.
+        # Узлу переданы тема одометрии и кадр колёс из команды сервиса и тема колёсной одометрии (поза колёс без
+        # разбора всего /tf, #6552; RTABMAP_WHEEL_ODOM_TOPIC, по умолчанию /diff_drive_controller/odom).
         argv = (tmp_path / "odom_tf_ahead.argv").read_text(encoding="utf-8").splitlines()
-        assert argv == ["run", "--odom-topic", "/odom", "--guess-frame", "odom"], argv
+        assert argv == [
+            "run", "--odom-topic", "/odom", "--guess-frame", "odom", "--wheel-odom-topic", "/diff_drive_controller/odom",
+        ], argv
         os.kill(tf_ahead, signal.SIGKILL)  # узел поправки умер: звена нет — навигация стоит
         assert script.wait(timeout=20) != 0
         saved = (tmp_path / "rtabmap.saved").exists()
