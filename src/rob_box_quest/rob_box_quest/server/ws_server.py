@@ -3360,11 +3360,17 @@ def close_sessions_on_client_silence(server: "WSSServer") -> int:
     return scheduled
 
 
-def build_app(server: WSSServer, robot_health: Optional[Callable[[], Dict[str, Any]]] = None):
+def build_app(
+    server: WSSServer,
+    robot_health: Optional[Callable[[], Dict[str, Any]]] = None,
+    hil_health: Optional[Callable[[], Dict[str, Any]]] = None,
+):
     """Собрать aiohttp Application: /healthz + /quest WS endpoint.
 
     ``robot_health`` — поле ``robot`` ответа ``/healthz``: как давно слышен робот и видна ли служба руля
     (``StatusAggregator.link_health``). По нему сторож площадки решает, перезапускать ли ворота (#5847).
+    ``hil_health`` — поле ``hil``: робот на стенде HIL (``HilStateRelay.health``) — тогда одометрия молчит по замыслу
+    стенда, и сторож ворота не трогает (#6565).
     """
     web = _import_aiohttp_web()
 
@@ -3376,6 +3382,8 @@ def build_app(server: WSSServer, robot_health: Optional[Callable[[], Dict[str, A
         }
         if robot_health is not None:
             body["robot"] = robot_health()
+        if hil_health is not None:
+            body["hil"] = hil_health()
         return web.json_response(body)
 
     async def quest_ws(request):

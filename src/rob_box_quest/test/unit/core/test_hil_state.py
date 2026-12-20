@@ -67,3 +67,19 @@ def test_explicit_off_and_notes_once() -> None:
     box.relay.on_message(_msg("мусор"))
     box.relay.on_message(_msg("мусор"))
     assert box.warnings == ["🧪 [ADR-0178] стенд HIL: /hil/state: не версия 1 или нет on"]
+
+
+def test_health_for_the_site_watchdog_follows_the_stand() -> None:
+    """Поле ``hil`` в /healthz (#6565): по нему сторож площадки не путает молчание одометрии на стенде с обрывом."""
+    box = _Box()
+    assert box.relay.health() == {"on": False, "world": None, "since": None}
+    box.relay.on_message(_msg(ON))
+    assert box.relay.health() == {"on": True, "world": "building_recess", "since": 1797550000.0}
+    box.clock += hs.HIL_STALE_S
+    assert box.relay.health()["on"] is True, "на границе срока стенд ещё есть — как у on_timer"
+    box.clock += 0.5
+    # Тема замолчала — стенда нет, даже если таймер ещё не сработал.
+    assert box.relay.health() == {"on": False, "world": None, "since": None}
+    box.relay.on_message(_msg(ON))
+    box.relay.on_message(_msg({"v": 1, "on": False}))
+    assert box.relay.health()["on"] is False
