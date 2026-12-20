@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
@@ -47,7 +48,7 @@ sys.path.insert(0, str(REPO_ROOT / "host" / "chuangong"))
 
 from chuangong import minisign  # noqa: E402
 from chuangong import release_format as rf  # noqa: E402
-from chuangong.registry import Registry, RegistryError  # noqa: E402
+from chuangong.registry import MANIFEST_ACCEPT, Registry, RegistryError  # noqa: E402
 
 BUILD_MANIFEST = "docker/build-manifest.yaml"
 RESOURCE_PACK_MANIFEST = "docker/vision/scripts/resource_pack/manifest.yaml"
@@ -632,9 +633,24 @@ def publish_release_dir(out: Path, registry: Registry, channel_tag: bool = True)
     return rf.oci_digest(manifest)
 
 
+def _manifest_bytes(registry: Registry, repo: str, ref: str) -> tuple[str, bytes]:
+    """(digest, байты манифеста). Байты нужны, чтобы положить тот же манифест под другим тегом.
+
+    `Registry.get_manifest` отдаёт разобранный JSON: его пересборка дала бы другой digest. Запрос идёт тем же
+    транспортом, что у Registry; код агента обновления ради этого не меняется.
+    """
+    response = registry.t.open(
+        "GET", f"{registry.base}/v2/{repo}/manifests/{ref}", {"Accept": MANIFEST_ACCEPT}, None
+    )
+    if response.status != 200:
+        raise RegistryError(f"манифест {repo}:{ref}: HTTP {response.status}")
+    raw = response.read()
+    return "sha256:" + hashlib.sha256(raw).hexdigest(), raw
+
+
 def _release_under(registry: Registry, ref: str) -> tuple[str, bytes, dict[str, Any]]:
     """(digest манифеста, его байты, release.yaml) релиза под тегом; не релиз — BuildError."""
-    digest, raw = registry.get_manifest_bytes(rf.RELEASE_REPO, ref)
+    digest, raw = _manifest_bytes(registry, rf.RELEASE_REPO, ref)
     try:
         layers = json.loads(raw).get("layers") or []
     except ValueError as exc:

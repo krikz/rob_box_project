@@ -79,11 +79,8 @@ class Registry:
 
     # --- чтение -------------------------------------------------------------------------------------------
 
-    def get_manifest_bytes(self, repo: str, ref: str) -> tuple[str, bytes]:
-        """(digest, байты манифеста). digest считается по байтам ответа, а не по заголовку.
-
-        Байты нужны, чтобы положить тот же манифест под другим тегом: пересборка JSON дала бы другой digest.
-        """
+    def get_manifest(self, repo: str, ref: str) -> tuple[str, dict[str, Any]]:
+        """(digest, манифест). digest считается по байтам ответа, а не по заголовку."""
         resp = self._open("GET", self._url(repo, "manifests", ref), {"Accept": MANIFEST_ACCEPT})
         if resp.status != 200:
             raise RegistryError(f"манифест {repo}:{ref}: HTTP {resp.status}")
@@ -91,11 +88,6 @@ class Registry:
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
         if ref.startswith("sha256:") and ref != digest:
             raise RegistryError(f"манифест {repo}@{ref}: реестр отдал другие байты ({digest})")
-        return digest, raw
-
-    def get_manifest(self, repo: str, ref: str) -> tuple[str, dict[str, Any]]:
-        """(digest, манифест). digest считается по байтам ответа, а не по заголовку."""
-        digest, raw = self.get_manifest_bytes(repo, ref)
         try:
             return digest, json.loads(raw)
         except ValueError as exc:
