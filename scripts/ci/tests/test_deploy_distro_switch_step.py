@@ -52,6 +52,12 @@ while [ "$#" -gt 0 ] && [ "$1" != run ]; do shift; done
 shift
 "$@"
 """
+FAKE_DATA_SNAPSHOT = r"""#!/usr/bin/env bash
+case "$1" in
+    dirs) echo data ;;
+    take) echo "data_snapshot[${FAKE_BOARD##*/}] take $2 $3 sudo=$SUDO_PASSWORD" >> "$FAKE_LOG" ;;
+esac
+"""
 
 
 def _steps() -> list[dict]:
@@ -125,6 +131,7 @@ def _robot(tmp_path: Path, running: str) -> dict[str, str]:
         deploy = board / "home" / "rob_box_project" / "scripts" / "deploy"
         deploy.mkdir(parents=True)
         (deploy / "stop_report.sh").write_text(FAKE_STOP_REPORT, encoding="utf-8", newline="\n")
+        (deploy / "data_snapshot.sh").write_text(FAKE_DATA_SNAPSHOT, encoding="utf-8", newline="\n")
         (board / "home" / "rob_box_project" / "docker" / role).mkdir(parents=True)
         (board / "ids").write_text(f"{role}01\n{role}02\n", encoding="utf-8", newline="\n")
         (board / "env").write_text(f"ROS_DISTRO={running}\nPATH=/usr/bin\n\nPATH=/usr/bin\n", encoding="utf-8")
@@ -203,7 +210,7 @@ def test_switch_with_all_scope_passes_and_tells_the_stop_step(tmp_path):
 def test_stop_step_takes_three_stacks_down_main_first(tmp_path):
     env = _robot(tmp_path, running=_other_distro())
 
-    rc, calls, output = _run(tmp_path, STOP, env)
+    rc, calls, output = _run(tmp_path, STOP, env, SWITCH_FROM="humble", SWITCH_TO="lyrical", GITHUB_RUN_ID="1")
 
     assert rc == 0, output
     downs = [call for call in calls if call.startswith("stop_report[")]
@@ -213,3 +220,27 @@ def test_stop_step_takes_three_stacks_down_main_first(tmp_path):
     ]
     for address in BOARDS.values():
         assert (tmp_path / "boards" / address / "ids").read_text(encoding="utf-8") == ""
+
+
+def test_stop_step_names_the_snapshot_after_the_direction_and_the_run() -> None:
+    step = _steps()[_index(STOP)]
+    assert step["env"] == {
+        "SWITCH_FROM": "${{ steps.distro_switch.outputs.from }}",
+        "SWITCH_TO": "${{ steps.distro_switch.outputs.to }}",
+    }
+    assert '--snapshot "switch-${SWITCH_FROM}-to-${SWITCH_TO}-${GITHUB_RUN_ID}"' in step["run"]
+
+
+@needs_bash
+def test_stop_step_takes_a_data_snapshot_on_every_board(tmp_path):
+    env = _robot(tmp_path, running=_other_distro())
+
+    rc, calls, output = _run(
+        tmp_path, STOP, env, SWITCH_FROM=_other_distro(), SWITCH_TO=_checkout_distro(), GITHUB_RUN_ID="50562635287"
+    )
+
+    assert rc == 0, output
+    name = f"switch-{_other_distro()}-to-{_checkout_distro()}-50562635287"
+    assert [call for call in calls if call.startswith("data_snapshot[")] == [
+        f"data_snapshot[{BOARDS[role]}] take {name} {role} sudo=open" for role in ("main", "sound", "vision")
+    ]

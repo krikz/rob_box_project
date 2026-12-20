@@ -958,11 +958,19 @@ jobs:
       # дистрибутива уже лежат локально. Main снимается первой — на ней моторы. Шаги «Stop Containers» ниже после
       # него снимать нечего, старт идёт в прежнем порядке. Плата не сняла стек — выкатка останавливается: поднимать
       # остальные на новом дистрибутиве рядом с ней нельзя.
+      # После остановки каждой платы снимается копия её данных (scripts/deploy/data_snapshot.sh): карты и база
+      # RTAB-Map, галерея лиц, память голоса. Программы нового дистрибутива могут переписать файл так, что прежние
+      # его не откроют, а откат образов данные не возвращает. Снимок лежит на плате в ~/robbox-snapshots под
+      # именем switch-<откуда>-to-<куда>-<номер запуска>. Снимок не снят — выкатка останавливается.
       - name: "[All Pi] Distro switch: stop all stacks before the first start (#6302)"
         if: ${{ !inputs.dry_run && steps.distro_switch.outputs.switching == 'true' }}
+        env:
+          SWITCH_FROM: ${{ steps.distro_switch.outputs.from }}
+          SWITCH_TO: ${{ steps.distro_switch.outputs.to }}
         run: |
-          DISTRO_SWITCH_SSH="sshpass -p open ssh $SSH_OPTS" \
+          DISTRO_SWITCH_SSH="sshpass -p open ssh $SSH_OPTS" DISTRO_SWITCH_SUDO_PASSWORD=open \
             bash scripts/deploy/distro_switch.sh stop \
+              --snapshot "switch-${SWITCH_FROM}-to-${SWITCH_TO}-${GITHUB_RUN_ID}" \
               "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
 
       # ==================== TIME SYNC ====================
