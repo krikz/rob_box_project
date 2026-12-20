@@ -315,8 +315,8 @@ def visible_text(spec: dict) -> list:
     )
 
 
-# Карточка поста: последний вариант, когда своего медиа, цифр и таймлайна темы нет. Всё на ней — из текста
-# самого поста (его уже проверил код): заголовок и главная мысль, а рубрика — по хэштегу.
+# Карточка поста — первая картинка черновика, когда своего медиа и цифр темы нет. Всё на ней — из текста самого
+# поста (его уже проверил код): заголовок, одна-две главные мысли и оговорка «где проверено»; рубрика — по хэштегу.
 CARD_RUBRICS = (
     ("#какэтоработает", "Как это работает"),
     ("#цифры", "РОББОКС в цифрах"),
@@ -326,41 +326,76 @@ CARD_RUBRICS = (
 CARD_TITLE = "Дневник РОББОКСа"
 CARD_SUBTITLE = "что поменялось в роботе"
 CARD_HEADLINE_MAX = 110  # знаков: три строки крупного шрифта
-CARD_LINE_MAX = 170  # знаков главной мысли: три строки под заголовком
+CARD_LINE_MAX = 170  # знаков одной мысли: три строки под заголовком
+CARD_LINES_MAX = 3  # мыслей под заголовком: главная, деталь и оговорка о проверке
 BOLD_RE = re.compile(r"^\s*<b>(.+?)</b>", re.DOTALL)
 QUOTE_RE = re.compile(r"<blockquote[^>]*>(.+?)</blockquote>", re.DOTALL)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
 SENTENCE_RE = re.compile(r"(.+?[.!?…])(?:\s|$)")
+CHECK_RE = re.compile(r"(?i)провер|испыт")  # «проверили в симуляторе», «на роботе не испытывали»
+NOT_RE = re.compile(r"(?i)\bне\b")
 
 
 def _plain(fragment: str) -> str:
     return " ".join(html.unescape(HTML_TAG_RE.sub(" ", fragment or "")).split())
 
 
-def _first_sentence(text: str, limit: int = CARD_LINE_MAX) -> str:
-    match = SENTENCE_RE.match(text or "")
-    sentence = (match.group(1) if match else text or "").strip()
+def _clip(sentence: str, limit: int = CARD_LINE_MAX) -> str:
+    sentence = (sentence or "").strip()
     if len(sentence) <= limit:
         return sentence
     cut = sentence[: limit - 1].rsplit(" ", 1)[0]
     return cut.rstrip(" ,.;:—-") + "…"
 
 
-def card_spec(post: dict, facts: list) -> Optional[dict]:
+def _sentences(text: str) -> list:
+    found = [part.strip() for part in SENTENCE_RE.findall(text or "")]
+    return found or ([text.strip()] if (text or "").strip() else [])
+
+
+def _first_sentence(text: str, limit: int = CARD_LINE_MAX) -> str:
+    return _clip((_sentences(text) or [""])[0], limit)
+
+
+def _checked_line(body: str) -> str:
+    """Где проверено: сначала честное «на роботе ещё не проверяли», иначе — первое предложение о проверке."""
+    found = [s for s in _sentences(HASHTAG_RE.sub(" ", _plain(body))) if CHECK_RE.search(s)]
+    negative = [s for s in found if NOT_RE.search(s)]
+    return _clip((negative or found or [""])[0])
+
+
+def card_lines(body: str, bold_end: int, max_lines: int = CARD_LINES_MAX) -> list:
+    """Строки карточки из текста поста: главная мысль, деталь, оговорка о проверке. Лишнее отбрасываем с середины.
+
+    Главная мысль — первое предложение после заголовка, а не начало раскрывающейся цитаты: 20.12 на карточке
+    стояло «Проверили в VR-эмуляторе и на пульте», а что изменилось — осталось в подписи.
+    """
+    quote = QUOTE_RE.search(body)
+    outside = QUOTE_RE.sub("\n\n", body[bold_end:])
+    paragraphs = [HASHTAG_RE.sub(" ", _plain(part)).strip() for part in re.split(r"\n\s*\n", outside)]
+    thoughts = [_first_sentence(part) for part in paragraphs if part]
+    if quote:
+        thoughts.append(_first_sentence(_plain(quote.group(1))))
+    checked = _checked_line(body[bold_end:])
+    main = [line for line in dict.fromkeys(thoughts) if line and line != checked and is_public(line)]
+    lines = [{"text": line, "source": TIMELINE_SOURCE} for line in main[:2]]
+    if checked and is_public(checked):
+        lines.append({"text": checked, "source": TIMELINE_SOURCE, "tone": "note"})
+    while len(lines) > max(1, max_lines):
+        lines.pop(1 if len(lines) > 2 or lines[-1].get("tone") else -1)  # деталь уходит раньше оговорки
+    return lines
+
+
+def card_spec(post: dict, facts: list, max_lines: int = CARD_LINES_MAX) -> Optional[dict]:
     """Карточка поста для infographic.py (card) или None, если в тексте нет заголовка и мысли для неё."""
     body = post.get("body_html") or ""
     bold = BOLD_RE.match(body)
     headline = _plain(bold.group(1)) if bold else ""
     if not headline or len(headline) > CARD_HEADLINE_MAX or not is_public(headline):
         return None
-    quote = QUOTE_RE.search(body)
-    if quote:
-        thought = _first_sentence(_plain(quote.group(1)))
-    else:
-        rest = QUOTE_RE.sub(" ", body[bold.end():])
-        thought = _first_sentence(HASHTAG_RE.sub(" ", _plain(rest)).strip())
-    if not thought or not is_public(thought):
+    lines = card_lines(body, bold.end(), max_lines)
+    if not lines:
         return None
     tags = post.get("tags") or lib.extract_tags(body)
     title = next((label for tag, label in CARD_RUBRICS if tag in tags), CARD_TITLE)
@@ -373,9 +408,28 @@ def card_spec(post: dict, facts: list) -> Optional[dict]:
         "title": title,
         "subtitle": subtitle,
         "headline": headline,
-        "lines": [{"text": thought, "source": TIMELINE_SOURCE}],
+        "lines": lines,
         "background": {"slug": slug, "prompt": "cached studio background"},
     }
+
+
+def fitting_card_spec(post: dict, facts: list) -> Optional[dict]:
+    """Карточка с наибольшим числом строк, которое помещается на широком холсте. None — карточки нет."""
+    try:
+        import infographic
+    except ImportError:
+        return card_spec(post, facts)  # нет Pillow — мерить нечем; причину назовёт тот, кто будет рисовать
+    spec = None
+    for count in range(CARD_LINES_MAX, 0, -1):
+        spec = card_spec(post, facts, max_lines=count)
+        if spec is None:
+            return None
+        try:
+            infographic.render({key: value for key, value in spec.items() if key != "background"}, "wide")
+        except infographic.LayoutError:
+            continue
+        return spec
+    return spec  # и одна строка не влезла: пусть рисующий назовёт причину
 
 
 def _cached_background(cfg: dict):
@@ -444,7 +498,7 @@ def render_numbers(post: dict, facts: list, out_dir: Path) -> tuple:
 
 def render_card(post: dict, facts: list, out_dir: Path) -> tuple:
     """Нарисовать карточку самого поста: заголовок и главная мысль. (путь или None, причина при неудаче)."""
-    spec = card_spec(post, facts)
+    spec = fitting_card_spec(post, facts)
     if spec is None:
         return None, "в тексте поста нет заголовка и главной мысли для карточки"
     hidden = [text for text in visible_text(spec) if not is_public(text)]
@@ -504,15 +558,15 @@ def own_media(post: dict, facts: list) -> list:
 
 
 def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
-    """Варианты медиа по порядку: своё медиа поста, карточка цифр темы, таймлайн — последним.
+    """Варианты медиа по порядку: своё медиа поста, карточка цифр темы, карточка поста, таймлайн — последним.
 
     Медиа из фактов — только своё (``own_media``): чужая картинка к посту не подходит.
     ``media_ref`` поста, который указывает на медиа-факт ДРУГОГО PR, — след старого выбора
     (у p20261109-810 в записи остался график дрейфа из #4508): он тоже отбрасывается.
 
-    Порядок (issue #4702): карточка цифр темы, таймлайн PR той же темы, карточка самого поста.
-    Общего таймлайна «что влито за день» к посту больше нет: пост про голос получал картинку
-    про несвязанные PR (#4702), а 20.12 пост про сон лица — пять чужих PR того же дня.
+    Общего таймлайна «что влито за день» к посту нет (issue #4702): только PR той же темы. Но и он — не про сам
+    пост: 20.12 черновик о карточке «кто перед роботом» дважды пришёл со списком пяти правок мостика, и оба раза
+    картинку сменили кнопкой «Медиа» через 6 и 20 секунд. Первой идёт карточка самого поста, таймлайн — по кнопке.
     """
     own = [f["source"] for f in own_media(post, facts)]
     foreign = {f.get("source") for f in facts if f.get("kind") == "media"} - set(own)
@@ -523,10 +577,10 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
             found.append(ref)
     if numbers_spec(post, facts) is not None:
         found.append("infographic:numbers")
-    if timeline_spec(post, facts) is not None:
-        found.append("infographic:timeline")
     if card_spec(post, facts) is not None:
         found.append("infographic:card")
+    if timeline_spec(post, facts) is not None:
+        found.append("infographic:timeline")
     return found
 
 

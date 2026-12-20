@@ -193,7 +193,7 @@ def test_media_press_is_answered_then_media_replaced_in_place(run_env):
     assert media_calls and media_calls[0][2] == 77, "медиа меняется в том же сообщении"
     assert media_calls[0][1].endswith(".png")
     record = st.load_state(path)["posts"]["p1"]
-    assert record["message_kind"] == "media" and record["media_choice"] == "infographic:timeline"
+    assert record["message_kind"] == "media" and record["media_choice"] == "infographic:card", "первой — карточка поста"
     progress_texts = [c[1] for c in bot.calls if c[0] in ("sendMessage", "editMessageText")]
     assert "Готово" in progress_texts[-1]
     assert "Рисую инфографику" in progress_texts[-1]
