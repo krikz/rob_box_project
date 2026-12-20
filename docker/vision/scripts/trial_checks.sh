@@ -263,13 +263,20 @@ check_faces() {
 }
 
 check_led() {
-    local metrics fps failures
+    local metrics fps failures spi_device="${SPI_DEVICE:-/dev/spidev0.0}"
     metrics=$(docker logs --since 2m led-matrix 2>&1 | grep 'face.metrics' | tail -n 1)
-    failures=$(docker logs led-matrix 2>&1 | grep -E 'Failed to initialize LED matrix|Running in simulation mode|Matrix not initialized' \
+    # «Failed to open SPI device» печатает библиотека pi5neo (print, не журнал узла) и идёт дальше: драйвер всё равно
+    # пишет «LED matrix initialized». В led-matrix нет PYTHONUNBUFFERED, поэтому строка может дойти до журнала только
+    # при остановке — устройство SPI на хосте смотрим отдельно.
+    failures=$(docker logs led-matrix 2>&1 \
+        | grep -E 'Failed to open SPI device|Failed to initialize LED matrix|Error displaying|Running in simulation mode|Matrix not initialized' \
         | tail -n 2 | tr '\n' ' ')
+    if [ ! -e "$spi_device" ]; then
+        failures="нет $spi_device на хосте${failures:+; $failures}"
+    fi
     fps=$(printf '%s\n' "$metrics" | sed -n 's/.* fps=\([0-9.]*\).*/\1/p')
     if [ -n "$failures" ]; then
-        verdict 10 "LED-лицо" FAIL "журнал: $failures"
+        verdict 10 "LED-лицо" FAIL "${failures% }"
     elif [ -z "$metrics" ]; then
         verdict 10 "LED-лицо" FAIL "строки face.metrics за 2 мин нет"
     elif in_range "${fps:-0}" 20 40; then

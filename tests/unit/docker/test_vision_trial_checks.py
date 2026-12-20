@@ -91,6 +91,8 @@ def board(tmp_path: Path):
     fake_bin.mkdir()
     data = tmp_path / "board"
     data.mkdir()
+    spi = tmp_path / "spidev0.0"
+    spi.touch()
     (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
     (fake_bin / "hailortcli").write_text("#!/bin/bash\necho 'Hailo Devices:'\necho '[-] Device: 0001:01:00.0'\n", encoding="utf-8")
     (fake_bin / "vcgencmd").write_text("#!/bin/bash\necho \"temp=61.2'C\"\n", encoding="utf-8")
@@ -132,13 +134,14 @@ def board(tmp_path: Path):
     (data / "logs_oak-d").write_text("[INFO] [oak]: Camera ready\n", encoding="utf-8")
 
     def run(*args: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data))
+        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data), SPI_DEVICE=str(spi))
         return subprocess.run(
             [BASH, str(SCRIPT), "--seconds", "1", *args], capture_output=True, text=True, env=env, timeout=60
         )
 
     run.data = data
     run.ros = ros
+    run.spi = spi
     return run
 
 
@@ -187,6 +190,26 @@ def test_led_driver_in_simulation_fails_row_10(board):
         "face.metrics scene=idle fps=25.0\nRunning in simulation mode (pi5neo not available)\n", encoding="utf-8"
     )
     assert lines(board())["10"] == "FAIL"
+
+
+def test_pi5neo_spi_failure_print_fails_row_10(board):
+    # pi5neo печатает это сам и не бросает: драйвер всё равно пишет «LED matrix initialized».
+    (board.data / "logs_led-matrix").write_text(
+        "[led_matrix_driver]: LED matrix initialized with 1000 kHz SPI speed\n"
+        "face.metrics scene=idle fps=25.0\n"
+        "[led_matrix_driver-1] Failed to open SPI device: [Errno 2] No such file or directory\n",
+        encoding="utf-8",
+    )
+    result = board()
+    assert lines(result)["10"] == "FAIL"
+    assert "Failed to open SPI device" in result.stdout
+
+
+def test_missing_spi_device_on_host_fails_row_10(board):
+    board.spi.unlink()
+    result = board()
+    assert lines(result)["10"] == "FAIL"
+    assert "spidev0.0 на хосте" in result.stdout
 
 
 def test_unhealthy_container_fails_row_1(board):
