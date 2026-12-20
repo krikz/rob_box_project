@@ -4,7 +4,7 @@
 |---|---|
 | Статус | **Черновик порядка.** Испытание не проводилось. Стенд на Lyrical поднимается только по слову владельца |
 | Дата | 2026-12-20 |
-| Ведёт | Штурман (`vector`) — порядок, стенд HIL, навигация. Разделы плат заполняют хозяева (помечено) |
+| Ведёт | Штурман (`vector`) — порядок, стенд HIL, навигация. Разделы плат написали хозяева (имена в заголовках) |
 | Эпик | #6302; сводка по навигации — комментарий от 20.12.2026 03:00 МСК в эпике |
 
 Робот стоит на кирпичах: колёса крутятся, корпус не едет. Испытание — это стенд HIL: мир симулятора на песочнице
@@ -43,31 +43,95 @@
 5. Робот на Humble исправен перед началом: откат — возврат к этому состоянию, а не починка на ходу.
 6. Слово владельца на подъём стенда на Lyrical. Окна выкаток develop в это время нет.
 
-## 3. Переключение
+Проверки набора образов (Боцман):
+
+| что | как проверяется |
+|---|---|
+| набор собран одним заходом с одного коммита | «L: Build All Services» с ветки, `build_base_images=true`: базы с pin → `msgs` → три платы. Во всех `docker/*/.image-versions.test` один тег `test-<коммит>` |
+| версия `rmw_zenoh` в наборе одна, библиотека связана | в каждом образе `dpkg-query -W ros-lyrical-rmw-zenoh-cpp` и `ldd -r /opt/ros/lyrical/lib/librmw_zenoh_cpp.so` без `undefined symbol` и `not found`. Сегодня делаю руками на katana (9 образов из 9 сошлись, см. мои записи 00:06Z, 00:15Z, 00:39Z), страж — отдельным PR |
+| пины набора лежат в реестре | katana, чекаут на коммите набора: `bash scripts/ci/verify_prod_local_tags.sh test` — код 0 |
+| образ и чекаут — одно (`nav2`: дерево и настройки из чекаута, узлы из образа) | сухой прогон: `gh workflow run "L-Deploy and Verify.yml" --ref feature/lyrical -f environment=test -f registry_source=local -f dry_run=true` — шаг «Verify images are built from the checkout sources» зелёный. Правка `docker/main/nav2/**` после сборки набора = пересборка `nav2` |
+
+## 3. Переключение (Боцман)
 
 Humble и Lyrical друг друга не слышат: ключ темы несёт хеш типа, сообщения теряются молча. Поэтому три платы и
-консоль площадки переключаются **одним шагом** и откатываются одним шагом. Смешанного графа не бывает.
+консоль площадки переключаются **одним шагом** и откатываются одним шагом.
 
-Порядок шага (исполняет Боцман, консоль — Шкипер):
+Плата узнаёт дистрибутив из чекаута: `docker/<плата>/.env` (`ROS_DISTRO`) и compose; образы — по пинам
+`docker/<плата>/.image-versions.test` ветки, реестр — katana. Переключение — обычная выкатка «L: Deploy and Verify» с
+ветки `feature/lyrical`; откат — та же выкатка с точки возврата Humble. Отдельного механизма нет.
 
-1. Замок стенда свободен, сеансов шлема нет, робот молчит.
-2. Снимок состояния Humble: теги образов трёх плат, `docker ps` по платам, версии — в каталог испытания.
-3. Платы переводятся на набор Lyrical. _Команды и теги — заполняет Боцман._
-4. Консоль площадки и правила шлюза — по разделу 8.4 `docs/runbooks/quest-site-probe.md`.
-5. Проверки плат (раздел 4). Любой отказ из графы «отказ» — откат (раздел 6), без починки на месте.
+**Чего выкатке не хватает (на 20.12.2026).** Платы она переводит по очереди — Vision, Sound, Main: около 40 с граф
+смешанный. Нужен страж смены дистрибутива: снять стеки трёх плат, потом поднять. До него шаг можно выполнять только с
+ручным снятием трёх стеков перед запуском — тогда робот без графа все 4–5 минут выкатки, а не полторы. Испытание
+идёт уже со стражем. Строки 3–5 подготовки ниже — тоже будущий скрипт платы (удержание и предзагрузка образов,
+снимок и восстановление данных); до него они делаются руками.
+
+### 3.1. Подготовка: робот работает на Humble, ничего не останавливается
+
+| № | что | команда | зачем |
+|---|---|---|---|
+| 1 | точка возврата в git | `git push origin <коммит плат>:refs/heads/rollback/humble-<дата>`; коммит плат — `git -C ~/rob_box_project rev-parse HEAD` на Main Pi | выкатке нужна ветка, а не sha; develop к откату уйдёт вперёд, а вернуться надо в то же состояние |
+| 2 | точка возврата в реестре | указатель `rollback` в `krikz/rob_box/release` на релиз сборки, которая стоит на роботе (сейчас `dev-a2c6e05-1548`), и `RELEASE_CHANNELS="dev test stable rollback"` в cron katana | ночная уборка реестра держит по 5 сборок на службу; без указателя теги Humble уйдут, и откат упадёт на шаге Pull |
+| 3 | образы Humble не уберёт уборка плат | на каждой плате список образов работающих контейнеров по digest → `/opt/rob_box/releases/rollback-humble/<плата>/.chuangong-images` | после перевода контейнеров Humble нет, и шаг «Cleanup Docker Artifacts» удалит их образы (8–12 ГБ на плату). Скрипт уборки не трогает образы из таких списков (#4375). Зуб, твоё «не убирать до конца испытания» — этим и делается |
+| 4 | образы Lyrical лежат на платах заранее | на каждой плате `docker pull 192.168.2.122:5000/krikz/rob_box:<служба>-lyrical-test-<коммит>` по пинам платы, плюс такой же список удержания | иначе выкатка сначала меняет чекаут, потом качает 5–8 ГБ на плату, и всё это время контейнеры Humble работают поверх файлов Lyrical |
+| 5 | снимок данных | копия на плате с суммами sha256: Main `docker/main/maps` (2,4 МБ), Vision `docker/vision/data/faces` и `data/observations` (11 МБ), Sound `docker/sound/data/voice` (2,1 ГБ), `cache/tts`, `data/admin_audit`. Базы SQLite — через резервное копирование SQLite, а не `cp` | Lyrical может переписать файл так, что Humble его не откроет. Первый кандидат — база RTAB-Map. Мотор, подтверди или сними |
+| 6 | снимок состояния | с каждой платы: `docker ps --format '{{.Names}} {{.Image}} {{.Status}}'`, `git rev-parse HEAD`, `cat docker/<плата>/.deployed.env` → каталог испытания | с чем сравнивать после отката |
+
+Место на платах есть: свободно Main 82 ГБ, Vision 93 ГБ, Sound 188 ГБ; набор Humble занимает 10 / 8 / 12 ГБ.
+
+### 3.2. Шаг переключения
+
+| № | что | команда |
+|---|---|---|
+| 1 | допуск к выкатке | мой `predeploy_check`: стенд свободен, сеансов шлема 0, цель навигации не активна, робот на Humble исправен (условие 5 раздела 2) |
+| 2 | перевод трёх плат | `gh workflow run "L-Deploy and Verify.yml" --ref feature/lyrical -f environment=test -f registry_source=local -f restart_scope=all -f triggered_by_agent=vector2 -f triggered_by_reason="Lyrical: первое испытание, слово владельца <время>"` |
+| 3 | консоль площадки | Шкипер, раздел 4.4. Начинает, когда выкатка дошла до «Wait for Container Initialization» |
+| 4 | проверки плат | раздел 4 |
+
+Что выкатка делает по порядку: предпроверки пинов и исходников → коммит на трёх платах → чекаут, хостовые файлы, Pull
+(секунды: образы уже лежат) → страж смены дистрибутива: снять стеки Main → Sound → Vision → поднять Vision → Sound →
+Main → шлюз площадки берёт правила ветки → уборка → проверки контейнеров, журналов и тем.
+
+Время: вся выкатка 4–6 минут (на Humble с `restart_scope=all` — 4 мин 10 с); робот без графа ROS — около полутора
+минут со стражем. Это оценка по прогонам Humble: первый старт контейнеров Lyrical на плате не мерил никто.
+
+Проверки журналов и тем в самой выкатке писались под Humble: красный итог или карточка «выкатка с замечаниями» на
+первом прогоне сами по себе не отказ — решают проверки раздела 4. Приветствие при старте прозвучит; тихий старт —
+только по слову владельца.
 
 ## 4. Проверки после переключения
 
 Каждый хозяин платы даёт 5–10 проверок: команда, что считать нормой, что считать отказом. Проверки читают,
 ничего не меняют.
 
-### 4.1. Main Pi без навигации — _заполняет Мотор_
+### 4.1. Main Pi без навигации (Мотор)
 
-Обязательно среди проверок:
+Все команды — на Main Pi, через 2–3 минуты после подъёма (rtabmap грузит карту). `ros_tool.sh` — клиент роутера
+платы, следа в узлах не оставляет; на Lyrical работает после #6420. Мотор и лидар проверяются стоя: первая команда
+колёсам — в лестнице навигации (4.5).
 
-- контейнер `rtabmap` — `healthy`, процесс `odom_tf_ahead` жив; звено TF `icp_odom → odom` идёт 20 раз в секунду со
-  штампом впереди часов (без него `controller_server` ждёт TF каждый такт — в симуляторе 4.7 Гц вместо 20);
-- отставание одометрии по лидару на плате — число, с которым сравнивается порог молчания узла (1 с).
+| № | что | команда | норма | отказ |
+|---|---|---|---|---|
+| 1 | состав и образы | `docker ps --filter label=com.docker.compose.project=main --format '{{.Names}}\t{{.Image}}\t{{.Status}}'` | все службы Main на `*-lyrical-test-<коммит>` одного коммита; `Up`, у служб с healthcheck — `(healthy)` | `Restarting`; `unhealthy` дольше 2 мин; образ другого коммита |
+| 2 | одна версия `rmw_zenoh` | `for c in $(docker ps --filter label=com.docker.compose.project=main --format '{{.Names}}'); do printf '%s ' $c; docker exec $c dpkg-query -W -f='${Version}\n' ros-lyrical-rmw-zenoh-cpp 2>/dev/null \|\| echo -; done` | у всех ROS-контейнеров `0.10.9-1resolute…` (#6446); у `zenoh-router`, `cadvisor`, `promtail` — `-` | разные версии у двух контейнеров |
+| 3 | `ros2-control`: CAN и контроллеры | `docker logs ros2-control 2>&1 \| grep -E 'CAN controller state\|BUS-OFF\|ERROR' \| tail -5`; `docker exec ros2-control tail -5 /tmp/spawner.log`; `docker exec ros2-control /ros_scripts/ros_tool.sh -t 20 ros2 control list_controllers` | `ERROR-ACTIVE`; `diff_drive_controller` и `joint_state_broadcaster` — `active` | `BUS-OFF`/`ERROR-PASSIVE`, контроллер не `active`, `Failed` в спавнере |
+| 4 | колёса и одометрия колёс (робот стоит) | `docker exec ros2-control /ros_scripts/ros_tool.sh -t 15 ros2 topic hz /diff_drive_controller/odom`; `… -t 15 ros2 topic echo --once /joint_states` | ≈50 Гц (`update_rate`/`publish_rate` 50); 4 колеса, скорости ≈0 | < 40 Гц, нет темы, колесо с ненулевой скоростью на месте |
+| 5 | предел команды колёс ±28 рад/с (#6390) | `docker exec robot-state-publisher grep -c '<param name="max">28' /tmp/rob_box.urdf` | `4` | `0` — URDF собран без #6390: колёса режутся на ±10 рад/с ≈ 1,14 м/с |
+| 6 | лидар | `docker logs lslidar 2>&1 \| grep -E 'Lidar is N10\|open_port\|Successfully initialize\|не найден'`; `docker exec lslidar /ros_scripts/ros_tool.sh -t 15 ros2 topic hz /scan` | `open_port … OK`, `Successfully initialize driver`; частота как на Humble (снять там же до переключения) | `open_port … ERROR`, «адаптер … не найден», нет `/scan` |
+| 7 | описание робота и TF лидара | `docker logs robot-state-publisher 2>&1 \| grep -E 'URDF generated\|ERROR'`; `docker exec robot-state-publisher /ros_scripts/ros_tool.sh -t 15 ros2 run tf2_ros tf2_echo base_footprint lslidar_n10` | `URDF generated successfully (N lines)`; сдвиг лидара тот же, что на Humble | ошибка `xacro`; `tf2_echo` не находит кадр |
+| 8 | **звено `icp_odom → odom` и отставание одометрии** (#6440, #6463) | `docker exec rtabmap /ros_scripts/ros_tool.sh -t 25 python3 /scripts/odom_tf_ahead.py probe --seconds 15` | JSON с `"ok": true`: `link_rate_hz` ≈ 20, `link_lead` медиана ≈ +100 мс, `link_samples_behind_now` 0, `odometry_rate_hz` ≈ частоте скана. **`odometry_lag` (медиана, p95, max) — записать в отчёт**: это первый замер отставания на плате под Lyrical (на Humble 0,07–0,64 с, #5315) | `"ok": false`. Если `link_samples_behind_now` > 0 — звено шлёт и `icp_odometry`: `publish_tf_odom:=false` не дошёл. Если `odometry_lag` p95 > 1 с — узел будет молчать (`--stale 1.0`) |
+| 9 | `rtabmap`: служба и карта | `docker inspect -f '{{.State.Health.Status}}' rtabmap`; `docker logs rtabmap 2>&1 \| grep -E 'patch_rtabmap_launch\]\|process_guard\]\|odom_tf_ahead\]\|Failed\|ERROR' \| tail -8`; `docker exec rtabmap /ros_scripts/ros_tool.sh -t 20 ros2 topic hz /rtabmap/info` | `healthy`; `Patched …` или `Already fully patched`; «сторож процессов: rtabmap, icp_odometry, odom_tf_ahead»; «шлю icp_odom → odom»; `/rtabmap/info` идёт (≈1 Гц в localization) | `unhealthy`; «молчу» дольше минуты при живом лидаре; нет `/rtabmap/info`; «Failed to open database» — карта не открылась |
+| 10 | `teleop`, сторожа, `health-agent`, `perception` | `docker logs proximity-guard 2>&1 \| tail -3`; `docker logs followpath-watchdog 2>&1 \| grep -E '#4458\|#5379'`; `curl -s localhost:9108/containers \| python3 -m json.tool \| head -40`; `for c in teleop proximity-guard followpath-watchdog perception; do printf '%s ' $c; docker logs $c 2>&1 \| grep -cE 'Traceback\|AttributeError'; done` | «зона корпуса …» без повторяющегося «нет свежих скана или одометрии»; оба сторожа подняты; агент перечисляет службы Main `healthy`; `Traceback`/`AttributeError` — 0 | «нет свежих скана или одометрии» дольше минуты; `AttributeError` (`.warn` у rclpy Lyrical); агент не отвечает |
+| 11 | нагрузка (в отчёт) | `docker exec rtabmap ps -o pid,%cpu,rss,comm -C rtabmap,icp_odometry,odom_tf_ahead`; `docker stats --no-stream` | `odom_tf_ahead` — единицы процентов одного ядра, `rtabmap`/`icp_odometry` — как на Humble | `odom_tf_ahead` > 15 % ядра — сказать Мотору, это не откат |
+
+Для строки 8 нужна подкоманда `probe` узла поправки (#6463). Без неё — замена:
+`docker exec rtabmap /ros_scripts/ros_tool.sh -t 20 ros2 run tf2_ros tf2_monitor icp_odom odom` (частота звена;
+отставание одометрии тогда не измерить).
+
+Не проверено до испытания: живые CAN, VESC и лидар N10 на Lyrical; открытие нынешней карты робота rtabmap Lyrical
+(версии ядра rtabmap и `rtabmap_ros` те же, что на Humble, но настоящую базу не открывали); выход `icp_odometry` по
+SIGINT на плате.
 
 ### 4.2. Vision Pi (Сокол)
 
@@ -217,21 +281,31 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 Беда воспроизвелась — доработка остаётся и вливается из #6411. Не воспроизвелась за оговорённое число попыток —
 доработка и её тесты снимаются. Число попыток на сценарий назначается до прогона, не после.
 
-## 6. Откат
+## 6. Откат (Боцман, консоль — Шкипер)
 
-Решение об откате одно на весь граф. Поводы: любой отказ из раздела 4; робот не отвечает на мостике дольше
-пяти минут; владелец сказал «стоп».
+Решение об откате одно на весь граф. Поводы: любой отказ из раздела 4; робот не отвечает на мостике дольше пяти
+минут; владелец сказал «стоп».
 
-1. Платы возвращаются на набор Humble из снимка шага 2 раздела 3. _Команды — заполняет Боцман._
-2. Консоль — раздел 8.5 `docs/runbooks/quest-site-probe.md`. Шлюз можно не трогать: правила ветки Lyrical
-   пропускают ключи обоих дистрибутивов.
-3. Проверка: робот на Humble здоров так же, как до испытания (тот же список, что в снимке).
+| № | что | команда |
+|---|---|---|
+| 1 | возврат трёх плат | `gh workflow run "L-Deploy and Verify.yml" --ref rollback/humble-<дата> -f environment=staging -f registry_source=local -f restart_scope=all -f triggered_by_agent=vector2 -f triggered_by_reason="Lyrical: откат испытания"` |
+| 2 | консоль площадки | Шкипер: тег Humble, 2–3 мин |
+| 3 | данные | только если Humble не открыл своё: стек платы снять, каталог вернуть из снимка (скрипт из PR), стек поднять. Чтобы вернуться ровно в состояние «до» — вернуть все три каталога |
+| 4 | проверка отката | мой `postdeploy_probe` на коммите точки возврата: контейнеры, ядро диалога, пульт 20 Гц; сверка со снимком состояния (те же образы, те же `healthy`) |
+
+Время: 4–6 минут без скачивания — образы Humble лежат на платах (строка 3 подготовки, поэтому она обязательна; без
+неё откат качает набор с katana десятки минут). Выкатка отката сама вернёт шлюзу площадки правила Humble: шаг
+«Site gateway follows the checkout» сверяет конфиг с чекаутом и пересоздаёт шлюз. Списки удержания образов и точка
+возврата не убираются до конца испытаний.
+
+Не проверено: читает ли Humble базу RTAB-Map и память голоса после работы Lyrical с ними — отсюда снимок данных
+(строка 5 подготовки).
 
 ## 7. Что записываем
 
 В каталог испытания: снимок до, журналы трёх плат и консоли за время испытания, итог каждой ступени раздела 4 и
 каждой строки раздела 5 с числами (время, восстановления, пропуски такта, доля ядра). Итог — комментарием в эпик
-#6302 и владельцу простыми словами.
+и владельцу простыми словами.
 
 ## 8. После испытания
 
