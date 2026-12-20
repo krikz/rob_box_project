@@ -1,26 +1,36 @@
 """Поза метки станции зарядки для ``opennav_docking``: TF метки -> ``PoseStamped`` (#6302).
 
 ``apriltag_ros`` (christianrauch, 3.4.0 на Lyrical) кладёт в ``/detections`` только id, углы и
-гомографию - позы метки там нет. Поза есть только в TF: ``<кадр камеры> -> tag36h11:<id>``
-(``AprilTagNode.cpp``: ``child_frame_id`` - ``family->name + ":" + id``), тот же узел и тот же
-кадр. ``SimpleChargingDock`` с ``use_external_detection_pose: true`` ждёт
+гомографию - позы метки там нет. Поза есть только в ``/tf``: ``<кадр камеры> -> tag36h11:<id>``
+(``AprilTagNode.cpp``: ``child_frame_id`` - ``family->name + ":" + id``, заголовок - кадр и
+время изображения). ``SimpleChargingDock`` с ``use_external_detection_pose: true`` ждёт
 ``geometry_msgs/PoseStamped`` в теме ``detected_dock_pose`` (``nav2_docking/README.md`` 1.5.4).
 Здесь - чистое ядро моста; узел - :mod:`rob_box_perception.dock_tag_pose_node`.
 
-Ось z метки у ``apriltag_ros`` 3.4.0 развёрнута к камере (``pose_estimation.cpp``) - та же
-договорённость, что у ``image_proc/TrackMarkerNode`` и ``isaac_ros``, под которую в Nav2 заданы
-умолчания ``external_detection_rotation_*``.
+Преобразование метки берётся прямо из сообщения ``/tf``, без поиска в буфере tf2: в симе
+докстанции буфер Python-слушателя отставал от ``/detections`` на ~1 с («Lookup would require
+extrapolation into the future»), а сообщение ``/tf`` с меткой приходит сразу (возраст позы
+~0,01 с; Штурман, 20.12.2026). Родитель - сам кадр камеры, цепочка не нужна.
+
+Ось z метки у ``apriltag_ros`` 3.4.0 развёрнута из метки к камере (``pose_estimation.cpp``);
+в симе станция встала с ``external_detection_rotation_roll: -1.5708``, ``pitch: 1.5708``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional, Tuple
+from typing import Iterable, Optional, Protocol, Tuple
 
 Vector3 = Tuple[float, float, float]
 Quaternion = Tuple[float, float, float, float]
-#: lookup(родительский кадр, кадр метки, метка времени) -> (перенос, поворот) или None без TF.
-Lookup = Callable[[str, str, object], Optional[Tuple[Vector3, Quaternion]]]
+
+
+class _Stamped(Protocol):
+    """То, что нужно от ``geometry_msgs/TransformStamped`` (поля как у сообщения)."""
+
+    header: object
+    child_frame_id: str
+    transform: object
 
 
 @dataclass(frozen=True)
@@ -48,29 +58,22 @@ def tag_frame(family: str, tag_id: int) -> str:
     return f'{family}:{int(tag_id)}'
 
 
-def dock_tag_pose(
-    frame_id: str,
-    stamp: object,
-    detection_ids: Iterable[int],
-    tag_id: int,
-    family: str,
-    lookup: Lookup,
-) -> Optional[DockTagPose]:
-    """Поза метки станции, если она есть в кадре и её TF известен на время кадра; иначе None.
+def dock_tag_pose(transforms: Iterable[_Stamped], frame: str) -> Optional[DockTagPose]:
+    """Поза метки ``frame`` из преобразований одного сообщения ``/tf``; нет такой метки - None.
 
-    ``frame_id`` и ``stamp`` - заголовок ``AprilTagDetectionArray`` (кадр камеры и время кадра):
-    в нём ``apriltag_ros`` публикует TF метки, поэтому поза - в кадре камеры, а в свой fixed
-    frame её переводит ``docking_server``.
+    Поза - в кадре родителя (кадре камеры) с его меткой времени: в свой fixed frame её
+    переводит ``docking_server``. Если метка в сообщении дважды, берётся последняя.
     """
-    if int(tag_id) not in {int(i) for i in detection_ids}:
-        return None
-    found = lookup(frame_id, tag_frame(family, tag_id), stamp)
+    found = None
+    for stamped in transforms:
+        if stamped.child_frame_id == frame:
+            found = stamped
     if found is None:
         return None
-    position, orientation = found
+    t, r = found.transform.translation, found.transform.rotation
     return DockTagPose(
-        frame_id=frame_id,
-        stamp=stamp,
-        position=tuple(position),
-        orientation=tuple(orientation),
+        frame_id=found.header.frame_id,
+        stamp=found.header.stamp,
+        position=(t.x, t.y, t.z),
+        orientation=(r.x, r.y, r.z, r.w),
     )

@@ -2,6 +2,7 @@
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 import pytest
 import yaml
@@ -13,18 +14,19 @@ REPO = PKG.parents[1]
 NODE = PKG / 'rob_box_perception' / 'dock_tag_pose_node.py'
 APRILTAG_CONFIG = REPO / 'docker' / 'vision' / 'config' / 'apriltag' / 'apriltag_config.yaml'
 CAMERA = 'camera_color_optical_frame'
-STAMP = object()  # метка времени кадра: ядро только передаёт её дальше
-FOUND = ((1.2, -0.1, 0.9), (0.0, 0.0, 0.0, 1.0))
+STAMP = NS(sec=12, nanosec=5)
 
 
-class _Tf:
-
-    def __init__(self, found=FOUND):
-        self.found, self.calls = found, []
-
-    def __call__(self, parent, child, stamp):
-        self.calls.append((parent, child, stamp))
-        return self.found
+def _tf(child, parent=CAMERA, xyz=(1.2, -0.1, 0.9), q=(0.0, 0.0, 0.0, 1.0), stamp=STAMP):
+    """TransformStamped из сообщения /tf - те же поля, что у geometry_msgs."""
+    return NS(
+        header=NS(frame_id=parent, stamp=stamp),
+        child_frame_id=child,
+        transform=NS(
+            translation=NS(x=xyz[0], y=xyz[1], z=xyz[2]),
+            rotation=NS(x=q[0], y=q[1], z=q[2], w=q[3]),
+        ),
+    )
 
 
 @pytest.mark.parametrize('family', ['36h11', 'tag36h11', ' tag36h11 '])
@@ -39,24 +41,29 @@ def test_tag_frame_refuses_an_unset_tag(family, tag_id):
         tag_frame(family, tag_id)
 
 
-def test_no_dock_tag_in_the_frame_gives_no_pose_and_no_tf_lookup():
-    tf = _Tf()
-    assert dock_tag_pose(CAMERA, STAMP, [21, 22], 7, '36h11', tf) is None
-    assert tf.calls == []
+def test_dock_tag_pose_is_the_tag_transform_in_the_camera_frame_at_the_frame_time():
+    message = [_tf('base_link', parent='odom'), _tf('tag36h11:21'), _tf('tag36h11:0')]
+    pose = dock_tag_pose(message, 'tag36h11:0')
+    assert pose == DockTagPose(CAMERA, STAMP, (1.2, -0.1, 0.9), (0.0, 0.0, 0.0, 1.0))
 
 
-def test_dock_tag_pose_is_the_tag_tf_in_the_camera_frame_at_the_frame_time():
-    tf = _Tf()
-    pose = dock_tag_pose(CAMERA, STAMP, [21, 7], 7, '36h11', tf)
-    assert tf.calls == [(CAMERA, 'tag36h11:7', STAMP)]
-    assert pose == DockTagPose(CAMERA, STAMP, FOUND[0], FOUND[1])
+def test_no_dock_tag_in_the_message_gives_no_pose():
+    others = [_tf('base_link', parent='odom'), _tf('tag36h11:21')]
+    assert dock_tag_pose(others, 'tag36h11:0') is None
+    assert dock_tag_pose([], 'tag36h11:0') is None
 
 
-def test_tag_seen_but_tf_missing_gives_no_pose():
-    assert dock_tag_pose(CAMERA, STAMP, [7], 7, '36h11', _Tf(found=None)) is None
+def test_the_last_transform_of_the_tag_in_a_message_wins():
+    later = NS(sec=12, nanosec=9)
+    message = [
+        _tf('tag36h11:0', xyz=(1.0, 0.0, 0.0)),
+        _tf('tag36h11:0', xyz=(2.0, 0.0, 0.0), stamp=later),
+    ]
+    pose = dock_tag_pose(message, 'tag36h11:0')
+    assert pose.position == (2.0, 0.0, 0.0) and pose.stamp is later
 
 
-def test_robot_detector_family_gives_the_frames_the_bridge_looks_up():
+def test_robot_detector_family_gives_the_frames_the_bridge_looks_for():
     config = yaml.safe_load(APRILTAG_CONFIG.read_text(encoding='utf-8'))
     params = config['apriltag']['ros__parameters']
     assert tag_frame(params['family'], 7) == 'tag36h11:7'
@@ -65,8 +72,9 @@ def test_robot_detector_family_gives_the_frames_the_bridge_looks_up():
     assert 'tag' not in params, 'tag.ids в конфиге детектора OAK-D отрезает остальные метки'
 
 
-def test_node_defaults_match_opennav_docking():
-    tree = ast.parse(NODE.read_text(encoding='utf-8'))
+def test_node_reads_tf_messages_directly_without_a_tf2_buffer():
+    source = NODE.read_text(encoding='utf-8')
+    tree = ast.parse(source)
     declared = {}
     for call in ast.walk(tree):
         if isinstance(call, ast.Call) and getattr(call.func, 'attr', None) == 'declare_parameter':
@@ -75,6 +83,8 @@ def test_node_defaults_match_opennav_docking():
     # SimpleChargingDock (use_external_detection_pose) слушает detected_dock_pose в своём
     # пространстве имён
     assert declared['output_topic'] == 'detected_dock_pose'
-    assert declared['detections_topic'] == '/detections'
+    assert declared['tf_topic'] == '/tf'
     assert declared['tag_id'] == -1, 'без явного id узел не должен угадывать метку станции'
     assert declared['family'] == 'tag36h11'
+    # буфер tf2 в симе отставал от метки на ~1 с - поиска в буфере быть не должно
+    assert 'TransformListener' not in source and 'lookup_transform' not in source
