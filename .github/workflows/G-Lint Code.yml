@@ -1095,6 +1095,13 @@ jobs:
           shellcheck scripts/studio/studio_ro_gate.sh scripts/studio/install_ro_key.sh \
             scripts/studio/tests/test_studio_ro_gate.sh
 
+      # #6428: горячая заливка на робот (scripts/robot_dev/hotpatch.sh). Фейковые ssh и docker: dirty-флаг chuangong,
+      # site-packages того Python, что в контейнере, умолчание PACKAGES без пакетов ядра. Раньше тест не звал ни один
+      # workflow (опись docs/research/2026-12-20-lyrical-cleanup-inventory.md §4.4).
+      - name: "Robot hotpatch (issue #6428)"
+        run: |
+          bash scripts/robot_dev/tests/test_hotpatch.sh
+
       - name: Lint shell scripts
         run: |
           echo "::group::ShellCheck"

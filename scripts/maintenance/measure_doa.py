@@ -486,6 +486,10 @@ def _run_measure(args: argparse.Namespace) -> int:
 
 
 def _run_summary(args: argparse.Namespace) -> int:
+    if not os.path.exists(args.csv):
+        # measure без единого замера файла не создаёт («записано 0 строк»): данных нет — код 2, не трассировка (#6428).
+        print(f"[measure_doa] нет файла {args.csv}: замеров не было", file=sys.stderr)
+        return 2
     segs = segments_from_rows(read_csv(args.csv))
     if not segs:
         print("[measure_doa] в CSV нет замеров", file=sys.stderr)

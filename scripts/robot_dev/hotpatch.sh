@@ -10,7 +10,8 @@
 #   scripts/robot_dev/hotpatch.sh logs   [SINCE]      # хвост логов контейнера (SINCE — docker logs --since, по умолчанию 5m)
 #
 # Хост — Sound Pi (ADR-0159): voice-assistant, supercollider и avatar-supervisor живут там, не на Vision Pi.
-# Переменные: ROBOT (ros2@10.1.1.22), CONTAINER (voice-assistant), PACKAGES ("rob_box_music rob_box_mcp_tools"),
+# Переменные: ROBOT (ros2@10.1.1.22), CONTAINER (voice-assistant), PACKAGES ("rob_box_mcp_tools"; пакеты /ws/install —
+# пакеты ядра вроде rob_box_music живут в окружении и приходят пином ядра, их hotpatch не заливает, #6428),
 # NO_RESTART=1 — только залить, COMPOSE_DIR (/home/ros2/rob_box_project/docker/sound),
 # CHUANGONG_DIRTY_FLAG (/var/lib/chuangong/dirty) — флаг dirty на хосте для chuangong (ADR-0168 §dirty).
 set -euo pipefail
@@ -18,7 +19,7 @@ export MSYS_NO_PATHCONV=1
 
 ROBOT="${ROBOT:-ros2@10.1.1.22}"
 CONTAINER="${CONTAINER:-voice-assistant}"
-PACKAGES="${PACKAGES:-rob_box_music rob_box_mcp_tools}"
+PACKAGES="${PACKAGES:-rob_box_mcp_tools}"
 COMPOSE_DIR="${COMPOSE_DIR:-/home/ros2/rob_box_project/docker/sound}"
 # Путь, который читает chuangong.agent.Config.dirty_flag (host/chuangong/.../agent.py).
 CHUANGONG_DIRTY_FLAG="${CHUANGONG_DIRTY_FLAG:-/var/lib/chuangong/dirty}"
@@ -46,6 +47,7 @@ container_site_packages() {  # $1 = пакет
   case "$found" in
     "" | *$'\n'*)
       echo "в $CONTAINER нужен ровно один каталог $pattern, найдено: ${found:-ничего}" >&2
+      [ -n "$found" ] || echo "  $pkg нет в /ws/install: пакеты ядра (rob_box_music, rob_box_core, …) ставятся пином ядра в окружение — hotpatch их не заливает (#6428)" >&2
       return 1
       ;;
   esac
