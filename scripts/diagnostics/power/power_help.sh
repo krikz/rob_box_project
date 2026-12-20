@@ -12,7 +12,7 @@ cat << 'EOF'
    Полная проверка состояния системы
    
    Использование:
-   ./docker/scripts/check_power_status.sh
+   ./scripts/diagnostics/power/check_power_status.sh
    
    Показывает: режим питания, троттлинг, температуру, USB,
                 память, диск, сеть
@@ -23,7 +23,7 @@ cat << 'EOF'
    Детальный анализ USB устройств
    
    Использование:
-   ./docker/scripts/check_usb_devices.sh
+   ./scripts/diagnostics/power/check_usb_devices.sh
    
    Показывает: топологию USB, энергопотребление каждого
                 устройства, специфичные устройства (OAK-D,
@@ -35,11 +35,11 @@ cat << 'EOF'
    Мониторинг в реальном времени с автообновлением
    
    Использование:
-   ./docker/scripts/monitor_power_live.sh [интервал_сек]
+   ./scripts/diagnostics/power/monitor_power_live.sh [интервал_сек]
    
    Примеры:
-   ./docker/scripts/monitor_power_live.sh        # каждые 2 сек
-   ./docker/scripts/monitor_power_live.sh 5      # каждые 5 сек
+   ./scripts/diagnostics/power/monitor_power_live.sh        # каждые 2 сек
+   ./scripts/diagnostics/power/monitor_power_live.sh 5      # каждые 5 сек
    
    Выход: Ctrl+C
 
@@ -100,13 +100,13 @@ cat << 'EOF'
 📞 УДАЛЕННЫЙ МОНИТОРИНГ:
 
 Main Pi (10.1.1.20):
-  ssh ros2@10.1.1.20 '/home/ros2/rob_box_project/docker/scripts/check_power_status.sh'
+  ssh ros2@10.1.1.20 '/home/ros2/rob_box_project/scripts/diagnostics/power/check_power_status.sh'
 
 Vision Pi (10.1.1.21):
-  ssh ros2@10.1.1.21 '/home/ros2/rob_box_project/docker/scripts/check_usb_devices.sh'
+  ssh ros2@10.1.1.21 '/home/ros2/rob_box_project/scripts/diagnostics/power/check_usb_devices.sh'
 
 Непрерывный мониторинг:
-  watch -n 5 "ssh ros2@10.1.1.20 './docker/scripts/check_power_status.sh'"
+  watch -n 5 "ssh ros2@10.1.1.20 '/home/ros2/rob_box_project/scripts/diagnostics/power/check_power_status.sh'"
 
 ═══════════════════════════════════════════════════════════════════
 EOF

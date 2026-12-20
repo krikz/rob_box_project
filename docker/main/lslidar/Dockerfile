@@ -108,7 +108,7 @@ RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
 # Собираем все пакеты из репозитория
 # ВАЖНО: конфиги и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
-# - ./config:/config/shared:ro (общие конфиги: zenoh, cyclonedds)
+# - ./config:/config/shared:ro (общие конфиги: zenoh)
 # - ./lslidar/config:/config/lslidar:ro (конфиги lslidar)
 # - ./lslidar/scripts:/scripts:ro (скрипт запуска)
 #
