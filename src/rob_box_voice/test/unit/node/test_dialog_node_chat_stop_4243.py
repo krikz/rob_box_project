@@ -244,6 +244,29 @@ def _loop_idle(made):
         asyncio.run_coroutine_threadsafe(asyncio.sleep(0), made._loop).result(timeout=10)
 
 
+def test_stopping_one_turn_does_not_let_the_queue_start_between_cancellations(monkeypatch):
+    # Между двумя Future.cancel() в потоке ROS цикл ноды успевает отработать отмену. Если первым снять
+    # идущий ход, он отпустит замок чата и пустит ждущий ход в LLM до того, как «стоп» дойдёт до него.
+    llm = _LLM([_reply(SAY)] * 3, hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        first = _say(made, "первый вопрос", REF)
+        _wait(llm.started)
+        second = _say(made, "второй вопрос", "tg:42:701")
+        third = _say(made, "третий вопрос", "tg:42:702")
+        _loop_idle(made)  # оба ждущих хода уже в очереди за замком чата
+        # Последний callback Future вызывается внутри cancel(), после передачи отмены в цикл ноды.
+        first.add_done_callback(lambda _: _loop_idle(made))
+        _stop(made)
+        assert all(turn.cancelled() for turn in (first, second, third))
+        assert sorted(o.speech_id for o in _turn_ends(made, 3)) == [REF, "tg:42:701", "tg:42:702"]
+        stopped = [o.speech_id for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND]
+        assert stopped == [REF]
+        assert llm.calls == 1, "отмена идущего хода пустила следующий в LLM"
+    finally:
+        made.shutdown()
+
+
 def test_stop_before_the_loop_took_the_turn_still_ends_it_once(monkeypatch):
     # «Стоп» пришёл раньше, чем цикл ноды взял ход в работу. На Python 3.14 задача хода снимается до первого шага:
     # ни тела, ни его finally — «конец хода» не уходил, индикатор в чате не гас (#6302). До 3.12 тело успевало
