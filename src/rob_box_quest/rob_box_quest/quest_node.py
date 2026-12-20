@@ -99,7 +99,7 @@ from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
 from .dock_bridge import create_dock_bridge  # noqa: E402
-from .drive_goals import DriveGoals  # noqa: E402
+from .drive_goals import DriveGoals, report_dock_service  # noqa: E402
 from .core.dock import DEFAULT_DOCK_ID, DEFAULT_DOCK_TYPE  # noqa: E402
 from .streams.nav_path import (  # noqa: E402
     NAV_PATH_FRAME,
@@ -2956,6 +2956,14 @@ class QuestNode(Node):
         report_service_visibility(
             self._service_watch,
             self._srv_execute,
+            not self.ws_server._arbiter_floor.is_silent(),
+            self._status,
+            self.get_logger(),
+            time.monotonic(),
+        )
+        # Виден ли сервер стыковки (#6302): плитка «СТАНЦИЯ» по robot_status.dock_service, то же правило.
+        report_dock_service(
+            self.bridge.goals,
             not self.ws_server._arbiter_floor.is_silent(),
             self._status,
             self.get_logger(),

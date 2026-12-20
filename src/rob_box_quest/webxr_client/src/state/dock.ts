@@ -243,13 +243,19 @@ export function dockReasonText(reason: string | null): string {
 
 export type DockLevel = "idle" | "ok" | "warn" | "bad" | "unknown";
 
+/** Виден ли узлу консоли сервер стыковки робота (`robot_status.dock_service`); старый узел поля не шлёт — `unknown`. */
+export type DockServer = "ok" | "missing" | "unknown";
+
+/** Строка плитки, пока ничего не идёт, а сервера стыковки у робота нет (станции пока нет). */
+export const DOCK_NO_SERVER_LINE = "НЕТ СТЫКОВКИ";
+
 /** Что показать: строка состояния, её тон и какие кнопки доступны. */
 export interface DockView {
   line: string;
   level: DockLevel;
   /** Идёт стыковка или съезд — показать «ОТМЕНА» вместо «НА СТАНЦИЮ» / «СО СТАНЦИИ». */
   live: boolean;
-  /** «НА СТАНЦИЮ» / «СО СТАНЦИИ» можно нажать: связь есть, стопа нет, ничего не идёт. */
+  /** «НА СТАНЦИЮ» / «СО СТАНЦИИ» можно нажать: связь есть, стопа нет, ничего не идёт, сервер стыковки не пропал. */
   canSend: boolean;
 }
 
@@ -294,9 +300,19 @@ export function dockLine(state: DockState): { line: string; level: DockLevel } {
   }
 }
 
-export function dockView(state: DockState, link: { connected: boolean; stop: boolean }): DockView {
+export function dockView(
+  state: DockState,
+  link: { connected: boolean; stop: boolean; server?: DockServer }
+): DockView {
   const live = isDockLive(state);
-  return { ...dockLine(state), live, canSend: link.connected && !link.stop && !live };
+  // Сервера нет — нажимать незачем: консоль ответила бы «нет стыковки». «Неизвестно» кнопки не гасит: узел старше
+  // или робот не слышен (о нём уже говорит таблица статуса).
+  const noServer = link.server === "missing";
+  const shown =
+    noServer && state.phase === "idle"
+      ? { line: DOCK_NO_SERVER_LINE, level: "unknown" as DockLevel }
+      : dockLine(state);
+  return { ...shown, live, canSend: link.connected && !link.stop && !live && !noServer };
 }
 
 function withReason(head: string, reason: string | null): string {

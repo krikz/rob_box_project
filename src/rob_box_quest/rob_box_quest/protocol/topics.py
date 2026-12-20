@@ -86,6 +86,7 @@ def encode_robot_status(
     robot_age_ms: int = -1,
     supervisor_service: str = "unknown",
     type_mismatch_count: int = 0,
+    dock_service: str = "unknown",
 ) -> bytes:
     """Encode robot_status (1 Hz) → MessagePack.
 
@@ -104,6 +105,10 @@ def encode_robot_status(
     ``type_mismatch_count`` — аддитивное поле (#6302): сколько тем и служб консоль и робот не слышат друг у друга
     из-за разных версий сообщения (``core/type_watch.py``). Имена — в ``/healthz`` узла (``robot.type_mismatch``) и в
     его журнале; оператору на мостике хватает числа: «часть данных робота не идёт, нужен образ консоли с коммита плат».
+
+    ``dock_service`` — аддитивное поле (#6302): видит ли узел сервер стыковки робота (действие ``/dock_robot``) — те же
+    слова, что у ``supervisor_service``. ``"missing"`` — робот слышен, а сервера нет (станции пока нет): плитка
+    «СТАНЦИЯ» не даёт нажать «НА СТАНЦИЮ» впустую.
     """
     return msgpack.packb(
         {
@@ -117,6 +122,7 @@ def encode_robot_status(
             "robot_age_ms": int(robot_age_ms),
             "supervisor_service": str(supervisor_service),
             "type_mismatch_count": max(0, int(type_mismatch_count)),
+            "dock_service": str(dock_service),
         },
         use_bin_type=True,
     )

@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 
 from .core.dock import NACK_DOCK_UNAVAILABLE
 from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest
+from .core.service_watch import ServiceWatch
 
 
 class DriveGoals:
@@ -25,6 +26,9 @@ class DriveGoals:
         self._is_emergency = is_emergency
         self.nav2: Optional[Any] = None
         self.dock: Optional[Any] = None
+        # Виден ли сервер стыковки робота: то же правило, что у службы руля (#5817) — ``missing`` после трёх
+        # проверок подряд при слышном роботе, ``unknown`` — спросить нечем или робот не слышен.
+        self._dock_watch = ServiceWatch()
 
     # --- nav-цель (#3151) ------------------------------------------------------
 
@@ -74,6 +78,16 @@ class DriveGoals:
         self._log.info(f"⚓ dock_cancel от {client_id}")
         return self.dock.cancel()
 
+    @property
+    def dock_service(self) -> str:
+        """``ok`` / ``missing`` / ``unknown`` — для ``robot_status.dock_service``."""
+        return self._dock_watch.state
+
+    def observe_dock_server(self, robot_heard: bool, now: float) -> Any:
+        """Раз в секунду: виден ли сервер стыковки. Возвращает событие перемены (``ServiceWatchEvent``) или ``None``."""
+        visible = self.dock.server_ready() if self.dock is not None else None
+        return self._dock_watch.observe(visible, robot_heard, now)
+
     def dock_active(self) -> bool:
         """Идёт стыковка или съезд, начатые из консоли (сторож моста: консоль управляла роботом)."""
         return self.dock is not None and self.dock.has_active()
@@ -94,3 +108,16 @@ class DriveGoals:
         for goal in (self.nav2, self.dock):
             if goal is not None:
                 goal.check_timeout()
+
+
+def report_dock_service(goals: DriveGoals, robot_heard: bool, status: Any, logger: Any, now: float) -> None:
+    """Таймер статуса узла (1 Гц): сервер стыковки робота виден? Итог — в ``robot_status.dock_service``, перемена — в
+    журнал. Пока станции нет, «не виден» — норма, поэтому строка информационная, не предупреждение."""
+    event = goals.observe_dock_server(robot_heard, now)
+    status.set_dock_service(goals.dock_service)
+    if event is None:
+        return
+    if event.kind == "lost":
+        logger.info("quest dock: сервер стыковки (/dock_robot) узлу не виден — плитка «СТАНЦИЯ» не даёт нажать «НА СТАНЦИЮ»")
+    else:
+        logger.info(f"quest dock: сервер стыковки снова виден (не был виден {event.missing_s:.0f} с)")

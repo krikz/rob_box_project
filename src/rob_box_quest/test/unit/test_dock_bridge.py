@@ -389,6 +389,20 @@ def test_emit_failure_does_not_break_the_ros_callback(caplog):
     assert any("socket closed" in record.getMessage() for record in caplog.records)
 
 
+def test_server_ready_asks_the_dock_client_and_never_raises():
+    bridge, dock_client, _, _, _ = _make()
+    assert bridge.server_ready() is True
+    dock_client.ready = False
+    assert bridge.server_ready() is False
+
+    class _Broken(_Client):
+        def server_is_ready(self):
+            raise RuntimeError("context invalid")
+
+    broken = DockBridge(_Broken(), _Client(), lambda: "g", lambda: "u", lambda event: None)
+    assert broken.server_ready() is None
+
+
 # --- цели и сборка на «настоящих» классах -------------------------------------------
 
 

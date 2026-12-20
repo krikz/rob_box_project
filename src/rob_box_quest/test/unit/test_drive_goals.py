@@ -5,7 +5,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from rob_box_quest.core.nav_goal import NavGoalRequest
-from rob_box_quest.drive_goals import DriveGoals
+from rob_box_quest.drive_goals import DriveGoals, report_dock_service
 
 REQ = NavGoalRequest(seq=1, x=1.0, y=2.0, yaw=0.0)
 
@@ -114,3 +114,52 @@ def test_dock_active_comes_from_the_docking_bridge():
     goals, _ = _goals()
     goals.dock = _dock(active=True)
     assert goals.dock_active() is True
+
+
+class _Status:
+    def __init__(self):
+        self.dock_service = None
+
+    def set_dock_service(self, state):
+        self.dock_service = state
+
+
+def test_dock_server_visibility_is_unknown_without_a_bridge_or_a_silent_robot():
+    goals, _ = _goals()
+    assert goals.observe_dock_server(robot_heard=True, now=1.0) is None
+    assert goals.dock_service == "unknown"
+    goals.dock = _dock()
+    goals.dock.server_ready.return_value = False
+    for second in range(5):
+        goals.observe_dock_server(robot_heard=False, now=float(second))
+    assert goals.dock_service == "unknown", "робот не слышен — про сервер стыковки не говорим"
+
+
+def test_dock_server_missing_after_three_checks_and_back():
+    goals, _ = _goals()
+    goals.dock = _dock()
+    goals.dock.server_ready.return_value = False
+    events = [goals.observe_dock_server(robot_heard=True, now=float(second)) for second in range(3)]
+    assert goals.dock_service == "missing"
+    assert [e.kind for e in events if e is not None] == ["lost"]
+    goals.dock.server_ready.return_value = True
+    event = goals.observe_dock_server(robot_heard=True, now=10.0)
+    assert goals.dock_service == "ok"
+    assert event is not None and event.kind == "restored"
+
+
+def test_report_dock_service_writes_robot_status_and_logs_changes_as_info():
+    goals, _ = _goals()
+    goals.dock = _dock()
+    goals.dock.server_ready.return_value = False
+    status = _Status()
+    logger = MagicMock()
+    for second in range(3):
+        report_dock_service(goals, True, status, logger, float(second))
+    assert status.dock_service == "missing"
+    assert logger.info.call_count == 1 and "не виден" in logger.info.call_args.args[0]
+    logger.warning.assert_not_called()
+    goals.dock.server_ready.return_value = True
+    report_dock_service(goals, True, status, logger, 5.0)
+    assert status.dock_service == "ok"
+    assert "снова виден" in logger.info.call_args.args[0]

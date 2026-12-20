@@ -60,6 +60,7 @@ import {
   isDockEvent,
   isDockLive,
   reduceDock,
+  type DockServer,
   type DockState,
   type DockUpdate
 } from "./state/dock";
@@ -683,6 +684,8 @@ export function bootstrap(opts: BootstrapOptions): {
   const dockFloor = new GoalFloorGate<DockCmd>(DOCK_REPLIES);
   let dock: DockState = INITIAL_DOCK_STATE;
   let nextDockSeq = firstDockSeq();
+  // Виден ли узлу консоли сервер стыковки робота (robot_status.dock_service); узел старше поля не шлёт.
+  let dockServer: DockServer = "unknown";
   let padHeld = false;
   const desktopTeleop = createDesktopTeleop({
     fsm,
@@ -1970,6 +1973,8 @@ export function bootstrap(opts: BootstrapOptions): {
    */
   function noteRobotStatus(status: RobotStatus | null): void {
     bridge.setRobotStatus(status);
+    // #6302: сервер стыковки робота — плитке «СТАНЦИЯ» (кнопки гаснут, пока его нет).
+    dockServer = status?.dock_service ?? "unknown";
     const missing = serviceMissing(status);
     if (missing === robotServiceMissing) return;
     robotServiceMissing = missing;
@@ -2873,7 +2878,7 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   function showDock(): void {
-    bridge.setDock(dockView(dock, { connected: !disconnected, stop: operatorStop.active }));
+    bridge.setDock(dockView(dock, { connected: !disconnected, stop: operatorStop.active, server: dockServer }));
   }
 
   /**
