@@ -101,10 +101,15 @@ class _Halt:
         return ao.CANCEL_CONFIRMED
 
 
-def _cancel_reply(canceling=1):
-    """Ответ сервиса отмены: принято, ``canceling`` целей снимается."""
+def _goal_info(number):
+    return types.SimpleNamespace(goal_id=types.SimpleNamespace(uuid=[number] * 16))
+
+
+def _cancel_reply(*numbers):
+    """Ответ сервиса отмены: принято, снимаются цели ``numbers`` (по умолчанию одна, №9)."""
     call = ao.Outcome(ao.SVC_OK, True)
-    return call, types.SimpleNamespace(return_code=ao.CANCEL_ERROR_NONE, goals_canceling=[object()] * canceling)
+    canceling = [_goal_info(number) for number in (numbers or (9,))]
+    return call, types.SimpleNamespace(return_code=ao.CANCEL_ERROR_NONE, goals_canceling=canceling)
 
 
 class _TreeWatch:
@@ -126,8 +131,8 @@ class _TreeWatch:
         self.events.append(("cancel",))
         return self.cancel
 
-    def wait_idle(self, wait_sec):
-        self.waits.append(wait_sec)
+    def wait_idle(self, wait_sec, goals=()):
+        self.waits.append((wait_sec, list(goals)))
         if self.closes:
             self._busy = False
         return not self._busy
@@ -149,7 +154,8 @@ def test_trip_over_a_follow_takes_the_follow_down_first(nav):
     try:
         result = _drive(nav, _NavClient(events), watch)
         assert events == [("cancel",), ("send", nav.DEFAULT_TREE)]
-        assert watch.waits == [nav._TREE_SWITCH_WAIT_SEC]
+        # Ждём и «у Nav2 нет незавершённых», и снятую отменой цель №9 завершённой.
+        assert watch.waits == [(nav._TREE_SWITCH_WAIT_SEC, [bytes([9] * 16)])]
         assert result.success is True
         # Вызов слежения видит свою цель снятой новой — и молчит (``preempted``), а не говорит «остановился».
         assert nav._GOAL_LEDGER.superseded(following) is True
@@ -231,6 +237,27 @@ def test_follow_over_a_follow_is_left_to_nav2(nav):
         nav._GOAL_LEDGER.closed(following)
 
 
+@pytest.mark.unit
+def test_follow_that_survived_a_trip_is_still_taken_down_by_the_next_trip(nav):
+    """Ревью Баюна (#6492): «поездка → иди за мной → езжай на кухню». Вызов первой поездки вернулся (``preempted``), его
+    метка закрыта, а слежение идёт: следующая поездка обязана снять и его."""
+    events = []
+    ledger = nav._GOAL_LEDGER
+    trip = ledger.sent(nav.DEFAULT_TREE)
+    following = ledger.sent(FOLLOW_TREE)
+    watch = _TreeWatch(events)
+    try:
+        assert nav._switch_tree(watch, FOLLOW_TREE, following, MagicMock()) is None
+        assert watch.cancels == 1
+        ledger.closed(trip)  # вызов первой поездки вернулся, слежение идёт
+        assert ledger.running_tree(exclude=0) == FOLLOW_TREE
+        watch._busy = True
+        assert _drive(nav, _NavClient(events), watch).success is True
+        assert watch.cancels == 2 and events[-2:] == [("cancel",), ("send", nav.DEFAULT_TREE)]
+    finally:
+        ledger.closed(following)
+
+
 # ---------------------------------------------------------------- не снялась — честный отказ
 
 
@@ -293,6 +320,18 @@ def test_goal_is_stamped_after_the_switch(nav):
 
 
 @pytest.mark.unit
+def test_ledger_keeps_the_tree_of_an_open_call_after_the_older_call_returns(nav):
+    """``_standing`` чистится под вопрос «кто кого вытеснил», дерево - свойство открытого вызова."""
+    ledger = nav.GoalLedger()
+    trip = ledger.sent()
+    follow = ledger.sent(FOLLOW_TREE)
+    ledger.closed(trip)
+    assert ledger.superseded(follow) is False and ledger.running_tree(exclude=0) == FOLLOW_TREE
+    ledger.closed(follow)
+    assert ledger.running_tree(exclude=0) is None and ledger._trees == {}
+
+
+@pytest.mark.unit
 def test_ledger_knows_the_tree_of_the_newest_live_goal(nav):
     ledger = nav.GoalLedger()
     assert ledger.running_tree(exclude=0) is None
@@ -350,6 +389,35 @@ def test_watch_waits_until_nav2_is_free(nav, monkeypatch):
     )
     started = now[0]
     assert watch.wait_idle(0.5) is False and 0.5 <= now[0] - started <= 0.5 + nav._PREEMPT_STATUS_POLL_SEC
+
+
+@pytest.mark.unit
+def test_watch_waits_for_the_canceled_goal_even_before_the_status_shows_it(nav, monkeypatch):
+    """Ревью Баюна (#6492): отмену приняли раньше, чем тема состояния показала цель. «Незавершённых нет» тогда ложь:
+    ждём, пока снятая цель не придёт завершённой."""
+    watch = nav.NavGoalWatch(MagicMock())
+    canceled = bytes([7] * 16)
+    now, sleeps = [100.0], []
+
+    def sleep(seconds):
+        now[0] += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            watch.on_status(_array(_entry(7, ao.GOAL_STATUS_CANCELING)))
+        if len(sleeps) == 5:
+            watch.on_status(_array(_entry(7, ao.GOAL_STATUS_CANCELED)))
+
+    monkeypatch.setattr(nav, "time", types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    assert watch.busy() is False  # тема о цели ещё ничего не сказала
+    assert watch.wait_idle(3.0, [canceled]) is True and len(sleeps) == 5
+
+
+@pytest.mark.unit
+def test_watch_remembers_a_bounded_number_of_finished_goals(nav):
+    watch = nav.NavGoalWatch(MagicMock())
+    for number in range(nav._DONE_GOALS_MEMORY + 20):
+        watch.on_status(_array(_entry(number % 250, ao.GOAL_STATUS_SUCCEEDED)))
+    assert len(watch._done) == nav._DONE_GOALS_MEMORY
 
 
 @pytest.mark.unit
