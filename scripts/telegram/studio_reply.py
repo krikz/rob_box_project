@@ -298,6 +298,13 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     doing = FILE_STATES.get(str(intake.get("phase") or ""))
     if not doing:
         doing = f"он стоит в черновике {intake['post_id']}" if intake.get("post_id") else "пост с ним не собирали"
+    seen = intake.get("look") or {}
+    if seen.get("seen"):
+        people = {True: " В кадре, по её мнению, есть люди.", False: " Людей в кадре она не видит."}
+        doing += f". Что видно на кадрах (описание модели студии): {seen['seen'][:300]}"
+        doing += people.get(seen.get("people"), "")
+    if seen.get("speech"):
+        doing += f" Речь в ролике (распознано автоматически, возможны ошибки): «{seen['speech'][:200]}»"
     return [
         f"Последний файл от Шифу: {name} — {doing}. Слова Шифу «это…», «на видео…», «звук не "
         "трогай» — про этот файл, а не про треки студии: файл идёт в пост как есть, у видео звук родной. Музыку "
