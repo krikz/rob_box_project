@@ -91,7 +91,20 @@ def test_bench_miss_and_summary():
             {"docked": True, "err_xy_m": 0.07, "err_yaw_deg": 8.0, "time_s": 41.0},
             {"docked": False, "err_xy_m": 0.5, "err_yaw_deg": 0.0, "time_s": 90.0}]
     assert dock_bench.summary(rows).startswith("docked 2/3")
+    assert "undock" not in dock_bench.summary(rows), "строки без замера съезда — без счёта съезда"
     assert dock_bench.summary([]) == "docked 0/0"
+
+
+def test_undock_without_motion_is_a_hollow_success():
+    """Проба Шкипера 20.12: после стыковки с промахом больше docking_threshold сервер пишет «Robot is not in the dock,
+    no need to undock» и закрывает съезд успехом без хода. Стенд судит съезд по правде Gazebo."""
+    moved = {"docked": True, "err_xy_m": 0.03, "err_yaw_deg": 1.0, "time_s": 25.0, "undocked": True,
+             "undock_moved_m": 0.62}
+    hollow = dict(moved, undock_moved_m=0.004)
+    failed = dict(moved, undocked=False, undock_moved_m=0.0)
+    assert [dock_bench.undock_verdict(r) for r in (moved, hollow, failed)] == ["moved", "hollow", "failed"]
+    assert dock_bench.summary([moved, hollow, failed]).endswith("undock moved 1/3 (hollow 1, failed 1)")
+    assert "undock_moved_m" in dock_bench.FIELDS
 
 
 def test_overlay_mounts_existing_files_and_runs_server_with_lifecycle_manager():
