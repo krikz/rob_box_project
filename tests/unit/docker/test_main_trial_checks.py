@@ -207,6 +207,7 @@ def board(tmp_path: Path):
     answer("ros2-control", "/diff_drive_controller/odom", hz(50.02), rc=124)
     answer("ros2-control", "/joint_states", joint_states())
     answer("ros2-control", "Controller Manager Activity", diagnostics())
+    answer("ros2-control", "/controller_manager/statistics/values", hz(50.01), rc=124)
     answer("robot-state-publisher", "/tmp/rob_box.urdf", "4\n")
     answer("lslidar", "/scan", hz(10.03), rc=124)
     answer("robot-state-publisher", "tf2_echo", TF_ECHO, rc=124)
@@ -377,6 +378,18 @@ def test_row_4_reports_the_recent_controller_manager_cycle(board):
     assert level == "WARN" and "цикл CM 41.3 ± 2.0 Гц из 50" in details, details
     board.answer("ros2-control", "Controller Manager Activity", diagnostics(average=49.9, deviation=6.1))
     assert verdicts(board())["4"][0] == "WARN"
+
+
+def test_row_4_checks_that_controller_manager_statistics_flow_when_subscribed(board):
+    """#6612: pal_statistics с опросом 200 Гц — статистика при подписчике идёт с частотой цикла; нет или < 40 Гц — WARN."""
+    level, details = verdicts(board())["4"]
+    assert level == "PASS" and "статистика CM 50.010 Гц" in details, details
+    board.answer("ros2-control", "/controller_manager/statistics/values", hz(12.5), rc=124)
+    level, details = verdicts(board())["4"]
+    assert level == "WARN" and "статистика CM при подписчике 12.500 Гц — меньше 40" in details, details
+    board.answer("ros2-control", "/controller_manager/statistics/values", "", rc=124)
+    level, details = verdicts(board())["4"]
+    assert level == "WARN" and "статистика CM при подписчике: сообщений за" in details, details
 
 
 def test_row_4_falls_back_to_since_start_statistics_or_says_there_are_none(board):

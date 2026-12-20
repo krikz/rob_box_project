@@ -273,7 +273,7 @@ cm_periodicity() {
 }
 
 check_wheels() {
-    local rate joints names velocities moving cm cm_note="" cm_off=0
+    local rate joints names velocities moving cm cm_note="" cm_off=0 stats_rate
     ros_in ros2-control 15 ros2 topic echo --once \
         --filter "any('Controller Manager Activity' in s.name for s in m.status)" /diagnostics
     cm=$(cm_periodicity "$ROS_OUT")
@@ -283,6 +283,19 @@ check_wheels() {
         cm_note=$(printf '%s\n' "$cm" | awk '{printf "; цикл CM %.1f ± %.1f Гц из %s", $2, $3, $1}')
     else
         cm_note="; диагностики цикла CM нет"
+    fi
+    # Статистика менеджера при подписчике (#6612: pal_statistics с опросом 200 Гц вместо 2000 Гц). Без подписчика она
+    # не публикуется вовсе, поэтому проверяем под нагрузкой `ros2 topic hz`: должна идти с частотой цикла.
+    ros_in ros2-control "$WINDOW" ros2 topic hz /controller_manager/statistics/values
+    stats_rate=$(rate_of "$ROS_OUT")
+    if [ -z "$stats_rate" ]; then
+        cm_off=1
+        cm_note="$cm_note; статистика CM при подписчике: $(no_data_reason "$WINDOW")"
+    elif ! in_range "$stats_rate" 40 1000; then
+        cm_off=1
+        cm_note="$cm_note; статистика CM при подписчике ${stats_rate} Гц — меньше 40"
+    else
+        cm_note="$cm_note; статистика CM ${stats_rate} Гц"
     fi
     ros_in ros2-control "$WINDOW" ros2 topic hz /diff_drive_controller/odom
     rate=$(rate_of "$ROS_OUT")
