@@ -851,12 +851,6 @@ cd ~/rob_box_project/docker/main
 **Рекомендации**:
 - ✅ **ОСТАВИТЬ** - используется Dockerfile для запуска камеры
 
-#### 11. `docker/vision/scripts/apriltag/start_apriltag.sh` - Старт AprilTag детекции
-**Местоположение**: `docker/vision/scripts/apriltag/start_apriltag.sh`  
-**Назначение**: Запуск AprilTag детектора внутри контейнера  
-**Рекомендации**:
-- ✅ **ОСТАВИТЬ** - используется Dockerfile для запуска AprilTag
-
 ---
 
 ## Анализ последних изменений
@@ -1079,7 +1073,6 @@ wsl sshpass -p 'open' ssh -o StrictHostKeyChecking=no ros2@10.1.1.20 'docker ps'
 5. **docker/vision/update_and_restart.sh** - deployment Vision Pi
 6. **docker/main/update_and_restart.sh** - deployment Main Pi
 7. **docker/vision/scripts/oak-d/start_oak_d.sh** - запуск камеры (используется Dockerfile)
-8. **docker/vision/scripts/apriltag/start_apriltag.sh** - запуск AprilTag (используется Dockerfile)
 
 ### ⚠️ УСТАРЕЛИ / ТРЕБУЮТ ПЕРЕСМОТРА
 1. **docker/vision/monitor_camera_startup.sh** - дублирует realtime_monitor.sh

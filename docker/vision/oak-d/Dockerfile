@@ -52,7 +52,7 @@ RUN --mount=type=bind,source=config/oak-d/launch,target=/config/oak-d/launch \
 
 # ВАЖНО: Launch файлы и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
-# - ./config:/config:ro (общие конфиги: zenoh, cyclonedds)
+# - ./config:/config:ro (общие конфиги: zenoh)
 # - ./config/oak-d:/config/oak-d:ro (конфиги и launch файлы oak-d)
 # - ./scripts/oak-d:/scripts:ro (скрипт запуска)
 

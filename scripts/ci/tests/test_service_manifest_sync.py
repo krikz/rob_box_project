@@ -659,7 +659,7 @@ def _run_dependents_step(
         ("sound", "supervisor", ""),
         ("sound", "telegram-bot", ""),
         ("main", "nav2", ""),
-        ("vision", "apriltag", ""),  # в выборе одиночной сборки есть, в манифесте нет
+        ("vision", "apriltag", ""),  # сервиса нет в манифесте (образ apriltag удалён 20.12.2026, #6302)
     ],
 )
 def test_dependents_step_names_everything_built_on_top(tmp_path, pi_type, image_name, expected):

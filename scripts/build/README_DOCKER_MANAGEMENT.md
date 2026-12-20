@@ -95,7 +95,6 @@ Image tag: dev
 **Vision Pi:**
 - `oak-d` - OAK-D camera driver
 - `lslidar` - LSLIDAR N10 driver
-- `apriltag` - AprilTag detector
 - `led-matrix` - LED matrix driver
 - `voice-assistant` - Voice assistant + animations
 - `perception` - Perception & dialogue system
