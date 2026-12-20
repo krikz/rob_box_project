@@ -1,5 +1,6 @@
 """Зона безопасности вокруг корпуса (#4365): геометрия, «в движении», гистерезис, мигалки и звук."""
 
+from dataclasses import replace
 import math
 from pathlib import Path
 
@@ -73,6 +74,46 @@ def test_rotation_closes_on_a_point_off_the_corner():
     x, y = BODY.x_max - 0.05, BODY.y_min - 0.05
     assert px.closing_speed(BODY, x, y, 0.0, -1.0) > 0.0
     assert px.closing_speed(BODY, x, y, 0.0, 1.0) < 0.0
+
+
+# -- ось разворота (#6629) ----------------------------------------------------------------------
+
+#: Ось разворота в Gazebo — у задних колёс (правда симулятора, Кузнец 20.12.2026); на роботе — по замеру на полу.
+SIM_AXIS = -0.146
+
+
+def test_rotation_axis_is_read_next_to_the_footprint_and_defaults_to_base_footprint():
+    doc = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))
+    params = doc["local_costmap"]["local_costmap"]["ros__parameters"]
+    params.pop(px.NAV2_ROTATION_CENTER_KEY, None)
+    assert px.body_from_nav2_params(doc).rotation_center_x == 0.0
+    params[px.NAV2_ROTATION_CENTER_KEY] = SIM_AXIS
+    body = px.body_from_nav2_params(doc)
+    assert body.rotation_center_x == pytest.approx(SIM_AXIS)
+    assert replace(body, rotation_center_x=0.0) == BODY
+
+
+def test_spin_speed_of_a_hull_point_is_measured_from_the_rotation_axis():
+    """Разворот вокруг задней оси: передний угол идёт быстрее, задний — медленнее, чем вокруг ``base_footprint``."""
+    behind = replace(BODY, rotation_center_x=SIM_AXIS)
+    front, rear = (0.30, BODY.y_max + 0.05), (-0.30, BODY.y_max + 0.05)
+    assert px.closing_speed(BODY, *front, 0.0, 1.0) == pytest.approx(0.30)
+    assert px.closing_speed(behind, *front, 0.0, 1.0) == pytest.approx(0.30 - SIM_AXIS)
+    assert px.closing_speed(BODY, *rear, 0.0, 1.0) == pytest.approx(-0.30)
+    assert px.closing_speed(behind, *rear, 0.0, 1.0) == pytest.approx(-0.30 - SIM_AXIS)
+    # Поступательная скорость от оси не зависит.
+    assert px.closing_speed(behind, *ahead(0.3), 0.3, 0.0) == pytest.approx(0.3)
+
+
+def test_spin_threat_beside_the_hull_between_the_axis_and_the_center():
+    """Борт между задней осью и ``base_footprint`` при развороте влево идёт на точку сбоку; вокруг
+    ``base_footprint`` он шёл бы от неё — сторож её не видел."""
+    behind = replace(BODY, rotation_center_x=SIM_AXIS)
+    side = [(-0.08 + 0.01 * k, BODY.y_max + 0.06) for k in range(3)]
+    assert px.nearest_threat(BODY, side, 0.0, 1.0, TH) == px.NO_THREAT
+    threat = px.nearest_threat(behind, side, 0.0, 1.0, TH)
+    assert threat.gap == pytest.approx(0.06)
+    assert threat.slack == pytest.approx(0.06 - TH.spin_stop_m)  # ближе spin_stop_m — стоп
 
 
 # -- угроза: только в движении и только по ходу -----------------------------------------------

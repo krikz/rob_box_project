@@ -133,7 +133,8 @@ class ProximityGuardNode(Node):
         self.create_timer(1.0 / float(self._p("rate_hz")), self._on_tick)
         self.get_logger().info(
             f"🛡️ зона корпуса: x[{self.body.x_min:.3f}, {self.body.x_max:.3f}] y[{self.body.y_min:.3f}, "
-            f"{self.body.y_max:.3f}]; внимание < {self.th.warn_m:.2f} м, стоп < {self.th.stop_m:.2f} м в коридоре хода "
+            f"{self.body.y_max:.3f}], ось разворота x={self.body.rotation_center_x:.3f}; "
+            f"внимание < {self.th.warn_m:.2f} м, стоп < {self.th.stop_m:.2f} м в коридоре хода "
             f"(± {self.th.corridor_margin_m:.2f} м), < {self.th.side_stop_m:.2f} м сбоку, "
             f"< {self.th.spin_stop_m:.2f} м на развороте; только в движении (|v| > {self.th.moving_v}, "
             f"|w| > {self.th.moving_w}); стоп держится, пока толкает команда из "
