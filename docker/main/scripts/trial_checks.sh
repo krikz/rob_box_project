@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+# Проверки Main Pi в первом испытании Lyrical — раздел 4.1 docs/runbooks/lyrical-first-trial.md (#6302).
+#
+#   bash docker/main/scripts/trial_checks.sh [--commit <коммит набора>] [--distro lyrical] [--seconds N]
+#   с ПК: ssh ros2@<Main Pi> 'bash -s -- --commit <коммит набора>' < docker/main/scripts/trial_checks.sh
+#
+# Запускать на Main Pi через 2–3 минуты после подъёма стека (rtabmap грузит карту). Робот стоит: колёсам — ни одной
+# команды. Только чтение: docker inspect/logs/stats, dpkg-query и короткие команды ROS через /ros_scripts/ros_tool.sh —
+# клиент роутера платы, следа в узлах не оставляет (#6420). Ничего не перезапускает и не пишет.
+#
+# Строка на каждую проверку: «[N] что: PASS|WARN|FAIL|INFO — подробности», под ней с отступом — сырьё для отчёта.
+# --commit — коммит набора (образы *-<дистрибутив>-test-<коммит>); без него сверяется только, что коммит у всех один.
+# --seconds — окно `ros2 topic hz` и пробы одометрии (по умолчанию 15 с); весь прогон — около двух минут.
+# Код выхода 1, если есть FAIL, иначе 0.
+set -uo pipefail
+
+COMMIT=""
+DISTRO="lyrical"
+WINDOW=15
+
+usage() {
+    if [ -f "${BASH_SOURCE[0]:-}" ]; then
+        sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    else
+        echo "trial_checks.sh [--commit <коммит набора>] [--distro lyrical] [--seconds N]" >&2
+    fi
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --commit) COMMIT="${2:-}"; shift 2 || usage ;;
+        --distro) DISTRO="${2:-}"; shift 2 || usage ;;
+        --seconds) WINDOW="${2:-}"; shift 2 || usage ;;
+        *) usage ;;
+    esac
+done
+case "$WINDOW" in "" | *[!0-9]*) usage ;; esac
+case "$DISTRO" in "" | *[!a-z]*) usage ;; esac
+if [ -n "$COMMIT" ] && ! printf '%s' "$COMMIT" | grep -qE '^[0-9a-f]{7,40}$'; then
+    usage
+fi
+
+# Службы Main на образах с дистрибутивом в теге (compose: восемь образов набора; imu-filter — на образе rtabmap;
+# proximity-guard, followpath-watchdog, health-agent — на образе teleop) и служебные контейнеры со своими тегами.
+DISTRO_SERVICES=(twist-mux robot-state-publisher rtabmap imu-filter ros2-control lslidar perception nav2 teleop
+    proximity-guard followpath-watchdog health-agent)
+PLATFORM_SERVICES=(zenoh-router cadvisor promtail)
+# rmw_zenoh набора (#6446): Lyrical — 0.10.9 из ROS APT для Resolute; Humble — закреплённая 0.1.11.
+case "$DISTRO" in
+    lyrical) RMW_ZENOH_SERIES="0.10.9-" ;;
+    humble) RMW_ZENOH_SERIES="0.1.11-" ;;
+    *) RMW_ZENOH_SERIES="" ;;
+esac
+
+FAILS=0
+verdict() {
+    # verdict <N> <что> <PASS|WARN|FAIL|INFO> <подробности>
+    printf '[%s] %s: %s — %s\n' "$1" "$2" "$3" "$4"
+    if [ "$3" = "FAIL" ]; then
+        FAILS=$((FAILS + 1))
+    fi
+}
+
+evidence() {
+    # Сырьё под строкой проверки: с отступом, без цветов, не длиннее 220 знаков.
+    sed 's/\x1b\[[0-9;]*m//g' | grep . | cut -c1-220 | sed 's/^/    /'
+}
+
+nocolor() {
+    sed 's/\x1b\[[0-9;]*m//g'
+}
+
+ROS_OUT=""
+ROS_RC=0
+ros_in() {
+    # ros_in <контейнер> <секунды> <команда ROS…>: вывод — в ROS_OUT, код ros_tool.sh — в ROS_RC (без подоболочки,
+    # иначе код теряется).
+    local container="$1" seconds="$2"
+    shift 2
+    ROS_OUT=$(docker exec "$container" /ros_scripts/ros_tool.sh -t "$seconds" "$@" 2>&1)
+    ROS_RC=$?
+}
+
+rate_of() {
+    # Последнее «average rate: X» вывода `ros2 topic hz`; пусто — сообщений не было.
+    printf '%s\n' "$1" | awk '/average rate:/ {rate = $3} END {if (rate != "") print rate}'
+}
+
+in_range() {
+    # in_range <число> <от> <до>
+    awk -v value="$1" -v low="$2" -v high="$3" 'BEGIN {exit !(value >= low && value <= high)}'
+}
+
+no_data_reason() {
+    # Почему `ros_tool.sh` не дал данных: нехватка памяти контейнера (код 3) — не отказ темы.
+    if [ "${ROS_RC:-0}" = "3" ]; then
+        printf 'ros_tool.sh не запустился: мало памяти в контейнере (код 3)'
+    else
+        printf 'сообщений за %s с нет' "$1"
+    fi
+}
+
+probe_summary() {
+    # Сводка JSON пробы odom_tf_ahead.py одним вызовом python3: «ok|p95|подробности» (поля, которых нет, — «?»).
+    PROBE_JSON="$1" python3 - <<'PY' 2>/dev/null
+import json
+import os
+
+
+def get(data, path):
+    for key in path.split("."):
+        if not isinstance(data, dict) or key not in data:
+            return "?"
+        data = data[key]
+    return data
+
+
+try:
+    data = json.loads(os.environ["PROBE_JSON"])
+except ValueError:
+    raise SystemExit(1)
+details = "звено {} Гц, lead {} мс, позади {}; /odom {} Гц, лаг медиана {} / p95 {} / max {} мс".format(
+    get(data, "link_rate_hz"),
+    get(data, "link_lead.median_ms"),
+    get(data, "link_samples_behind_now"),
+    get(data, "odometry_rate_hz"),
+    get(data, "odometry_lag.median_ms"),
+    get(data, "odometry_lag.p95_ms"),
+    get(data, "odometry_lag.max_ms"),
+)
+if data.get("odometry_lag_share"):
+    details += "; доля старше 0,3 / 1 с: {} / {}".format(
+        get(data, "odometry_lag_share.over_300ms"), get(data, "odometry_lag_share.over_1000ms")
+    )
+print("{}|{}|{}".format("true" if data.get("ok") is True else "false", get(data, "odometry_lag.p95_ms"), details))
+PY
+}
+
+check_containers() {
+    local name line status health restarts image tag problems="" warn=""
+    local -a commits=()
+    for name in "${DISTRO_SERVICES[@]}" "${PLATFORM_SERVICES[@]}"; do
+        line=$(docker inspect -f \
+            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}' \
+            "$name" 2>/dev/null) || line="absent|none|0|"
+        IFS='|' read -r status health restarts image <<<"$line"
+        if [ "$status" != "running" ]; then
+            problems="$problems $name=$status"
+            continue
+        fi
+        case "$health" in
+            unhealthy) problems="$problems $name=unhealthy" ;;
+            starting) warn="$warn $name=starting" ;;
+        esac
+        if [ "${restarts:-0}" -gt 3 ]; then
+            problems="$problems $name:перезапусков=$restarts"
+        elif [ "${restarts:-0}" -ge 2 ]; then
+            warn="$warn $name:перезапусков=$restarts"
+        fi
+        case " ${DISTRO_SERVICES[*]} " in
+            *" $name "*)
+                tag="${image##*:}"
+                case "$tag" in
+                    *-"$DISTRO"-*) commits+=("${tag##*-}") ;;
+                    *) problems="$problems $name:образ=$tag" ;;
+                esac
+                ;;
+        esac
+    done
+    local distinct count
+    distinct=$(printf '%s\n' "${commits[@]}" | grep . | sort -u | tr '\n' ' ')
+    distinct="${distinct% }"
+    count=$(printf '%s\n' "${commits[@]}" | grep . | sort -u | grep -c .)
+    if [ -n "$problems" ]; then
+        verdict 1 "состав и образы" FAIL "${problems# }"
+    elif [ "$count" -gt 1 ]; then
+        verdict 1 "состав и образы" FAIL "образы Main с разных коммитов: $distinct"
+    elif [ -n "$COMMIT" ] && [ "${COMMIT:0:${#distinct}}" != "$distinct" ] && [ "${distinct:0:${#COMMIT}}" != "$COMMIT" ]; then
+        verdict 1 "состав и образы" FAIL "образы Main с коммита $distinct, ждали $COMMIT"
+    elif [ -n "$warn" ]; then
+        verdict 1 "состав и образы" WARN "${warn# }; коммит образов $distinct"
+    else
+        verdict 1 "состав и образы" PASS \
+            "${#DISTRO_SERVICES[@]} служб на *-$DISTRO-*-$distinct и ${#PLATFORM_SERVICES[@]} служебных — running"
+    fi
+}
+
+check_rmw_zenoh() {
+    local name version missing=""
+    local -a versions=()
+    for name in "${DISTRO_SERVICES[@]}"; do
+        version=$(docker exec "$name" dpkg-query -W -f='${Version}' "ros-$DISTRO-rmw-zenoh-cpp" 2>/dev/null)
+        # Ошибку exec docker пишет в stdout — версией считается только вид N.N.N.
+        if printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            versions+=("$version")
+        else
+            missing="$missing $name"
+        fi
+    done
+    local distinct count
+    distinct=$(printf '%s\n' "${versions[@]}" | grep . | sort -u | tr '\n' ' ')
+    distinct="${distinct% }"
+    count=$(printf '%s\n' "${versions[@]}" | grep . | sort -u | grep -c .)
+    if [ -n "$missing" ]; then
+        verdict 2 "одна версия rmw_zenoh" FAIL "нет ros-$DISTRO-rmw-zenoh-cpp:$missing"
+    elif [ "$count" -ne 1 ]; then
+        verdict 2 "одна версия rmw_zenoh" FAIL "разные версии: $distinct"
+    elif [ -n "$RMW_ZENOH_SERIES" ] && [ "${distinct#"$RMW_ZENOH_SERIES"}" = "$distinct" ]; then
+        verdict 2 "одна версия rmw_zenoh" FAIL "$distinct — ждали серию ${RMW_ZENOH_SERIES%-}"
+    else
+        verdict 2 "одна версия rmw_zenoh" PASS "$distinct у ${#versions[@]} контейнеров"
+    fi
+}
+
+controller_state() {
+    # controller_state <вывод list_controllers без цветов> <имя>: столбец состояния. Формат Lyrical — «имя тип
+    # состояние», Humble — «имя[тип] состояние»; «inactive» содержит «active», поэтому только целый столбец.
+    printf '%s\n' "$1" | awk -v name="$2" '{first = $1; sub(/\[.*/, "", first)} first == name {print $NF}'
+}
+
+check_ros2_control() {
+    local can bad failed listing dd jsb level=PASS details
+    can=$(docker logs ros2-control 2>&1 | nocolor | grep -E 'CAN controller state' | tail -1 \
+        | sed 's/.*CAN controller state: *//')
+    bad=$(docker logs --tail 2000 ros2-control 2>&1 | grep -cE 'BUS-OFF|ERROR-PASSIVE')
+    failed=$(docker exec ros2-control grep -c 'Failed' /tmp/spawner.log 2>/dev/null)
+    ros_in ros2-control 20 ros2 control list_controllers
+    listing=$(printf '%s\n' "$ROS_OUT" | nocolor)
+    dd=$(controller_state "$listing" diff_drive_controller)
+    jsb=$(controller_state "$listing" joint_state_broadcaster)
+    details="CAN ${can:-?}; diff_drive_controller=${dd:-нет}, joint_state_broadcaster=${jsb:-нет}"
+    if [ "$dd" != active ] || [ "$jsb" != active ]; then
+        level=FAIL
+    fi
+    if [ "${bad:-0}" -gt 0 ]; then
+        level=FAIL
+        details="$details; BUS-OFF/ERROR-PASSIVE в хвосте журнала: $bad"
+    elif [ -n "$can" ] && [ "$can" != "ERROR-ACTIVE" ]; then
+        level=FAIL
+    elif [ -z "$can" ] && [ "$level" = PASS ]; then
+        level=WARN
+        details="$details (строки «CAN controller state» в журнале нет)"
+    fi
+    if [ "${failed:-0}" -gt 0 ] && [ "$level" = PASS ]; then
+        # Контроллеры active — спавнер дожал после повтора; записать, но это не отказ.
+        level=WARN
+        details="$details; «Failed» в /tmp/spawner.log: $failed"
+    fi
+    verdict 3 "ros2-control: CAN и контроллеры" "$level" "$details"
+    printf '%s\n' "$listing" | grep -E 'controller|broadcaster' | evidence
+}
+
+check_wheels() {
+    local rate joints names velocities moving
+    ros_in ros2-control "$WINDOW" ros2 topic hz /diff_drive_controller/odom
+    rate=$(rate_of "$ROS_OUT")
+    ros_in ros2-control 15 ros2 topic echo --once /joint_states
+    joints="$ROS_OUT"
+    # Разбор YAML `ros2 topic echo`: секция начинается строкой «ключ:», значения — строки «- …».
+    names=$(printf '%s\n' "$joints" | awk '/^[a-z_]+:/ {section = $1} section == "name:" && /^- / {count++} END {print count + 0}')
+    velocities=$(printf '%s\n' "$joints" | awk '/^[a-z_]+:/ {section = $1} section == "velocity:" && /^- / {printf "%s ", $2}')
+    moving=$(printf '%s\n' "$velocities" | awk '{for (i = 1; i <= NF; i++) if ($i > 0.1 || $i < -0.1) n++} END {print n + 0}')
+    if [ -z "$rate" ]; then
+        verdict 4 "колёса и одометрия колёс (робот стоит)" FAIL "/diff_drive_controller/odom: $(no_data_reason "$WINDOW")"
+    elif ! in_range "$rate" 40 1000; then
+        verdict 4 "колёса и одометрия колёс (робот стоит)" FAIL "/diff_drive_controller/odom ${rate} Гц — меньше 40"
+    elif [ "$names" -ne 4 ]; then
+        verdict 4 "колёса и одометрия колёс (робот стоит)" FAIL "odom ${rate} Гц; в /joint_states колёс: $names, ждали 4"
+    elif [ "$moving" -gt 0 ]; then
+        verdict 4 "колёса и одометрия колёс (робот стоит)" FAIL "odom ${rate} Гц; колесо крутится на месте: ${velocities% }"
+    else
+        verdict 4 "колёса и одометрия колёс (робот стоит)" PASS "odom ${rate} Гц; 4 колеса, скорости ${velocities% }"
+    fi
+}
+
+check_wheel_limit() {
+    local count
+    count=$(docker exec robot-state-publisher grep -c '<param name="max">28' /tmp/rob_box.urdf 2>/dev/null)
+    count=${count:-0}
+    if [ "$count" = 4 ]; then
+        verdict 5 "предел команды колёс ±28 рад/с (#6390)" PASS "4 строки max 28"
+    else
+        verdict 5 "предел команды колёс ±28 рад/с (#6390)" FAIL \
+            "строк max 28: $count, ждали 4 — URDF без #6390, колёса режутся на ±10 рад/с ≈ 1,14 м/с"
+    fi
+}
+
+check_lidar() {
+    local log rate
+    log=$(docker logs lslidar 2>&1 | nocolor | grep -E 'Lidar is N10|open_port|Successfully initialize|не найден' | tail -4)
+    ros_in lslidar "$WINDOW" ros2 topic hz /scan
+    rate=$(rate_of "$ROS_OUT")
+    if printf '%s\n' "$log" | grep -qE 'open_port .* ERROR|не найден'; then
+        verdict 6 "лидар" FAIL "порт не открыт: $(printf '%s\n' "$log" | grep -E 'ERROR|не найден' | tail -1)"
+    elif ! printf '%s\n' "$log" | grep -qE 'open_port .* OK'; then
+        verdict 6 "лидар" FAIL "в журнале lslidar нет «open_port … OK»"
+    elif [ -z "$rate" ]; then
+        verdict 6 "лидар" FAIL "/scan: $(no_data_reason "$WINDOW")"
+    elif in_range "$rate" 9 11; then
+        verdict 6 "лидар" PASS "/scan ${rate} Гц (сравнить с Humble)"
+    else
+        verdict 6 "лидар" WARN "/scan ${rate} Гц — N10 даёт ≈10 Гц"
+    fi
+    printf '%s\n' "$log" | evidence
+}
+
+check_lidar_tf() {
+    local urdf translation rotation
+    urdf=$(docker logs robot-state-publisher 2>&1 | nocolor | grep -E 'URDF generated' | tail -1)
+    ros_in robot-state-publisher 15 ros2 run tf2_ros tf2_echo base_footprint lslidar_n10
+    translation=$(printf '%s\n' "$ROS_OUT" | grep -m1 'Translation' | sed 's/.*Translation: *//')
+    rotation=$(printf '%s\n' "$ROS_OUT" | grep -m1 'Rotation: in Quaternion' | sed 's/.*Quaternion[^[]*//')
+    if [ -z "$translation" ]; then
+        verdict 7 "описание робота и TF лидара" FAIL "tf2_echo не нашёл base_footprint → lslidar_n10 за 15 с"
+    elif [ -z "$urdf" ]; then
+        verdict 7 "описание робота и TF лидара" WARN "TF лидара $translation, но в журнале нет «URDF generated»"
+    else
+        verdict 7 "описание робота и TF лидара" PASS \
+            "сдвиг $translation, поворот (xyzw) ${rotation:-?} — сравнить с Humble; ${urdf##*URDF }"
+    fi
+}
+
+check_odometry_link() {
+    local probe summary ok p95 details
+    ros_in rtabmap $((WINDOW + 10)) python3 /scripts/odom_tf_ahead.py probe --seconds "$WINDOW"
+    probe=$(printf '%s\n' "$ROS_OUT" | grep -E '^\{' | tail -1)
+    summary=$(probe_summary "$probe")
+    if [ -z "$probe" ] || [ -z "$summary" ]; then
+        verdict 8 "звено icp_odom → odom и отставание одометрии" FAIL \
+            "пробы нет: $(printf '%s\n' "$ROS_OUT" | tail -1 | cut -c1-160)"
+        return
+    fi
+    IFS='|' read -r ok p95 details <<<"$summary"
+    if [ "$ok" != true ]; then
+        verdict 8 "звено icp_odom → odom и отставание одометрии" FAIL "ok=false: $details"
+    elif [ "$p95" != "?" ] && in_range "$p95" 1000 1000000000; then
+        verdict 8 "звено icp_odom → odom и отставание одометрии" FAIL "p95 лага больше 1 с — узел будет молчать: $details"
+    else
+        verdict 8 "звено icp_odom → odom и отставание одометрии" PASS "$details"
+    fi
+    printf '%s\n' "$probe" | evidence
+}
+
+check_rtabmap() {
+    local health log rate
+    health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' rtabmap 2>/dev/null)
+    log=$(docker logs rtabmap 2>&1 | nocolor)
+    ros_in rtabmap 20 ros2 topic hz /rtabmap/info
+    rate=$(rate_of "$ROS_OUT")
+    if printf '%s\n' "$log" | grep -q 'Failed to open database'; then
+        verdict 9 "rtabmap: служба и карта" FAIL "«Failed to open database» — карта не открылась"
+    elif [ "$health" != healthy ]; then
+        verdict 9 "rtabmap: служба и карта" FAIL "health=${health:-нет контейнера}"
+    elif [ -z "$rate" ]; then
+        verdict 9 "rtabmap: служба и карта" FAIL "/rtabmap/info: $(no_data_reason 20)"
+    elif ! printf '%s\n' "$log" | grep -q 'сторож процессов: rtabmap, icp_odometry, odom_tf_ahead'; then
+        verdict 9 "rtabmap: служба и карта" WARN "healthy, /rtabmap/info ${rate} Гц, но сторож не ждёт odom_tf_ahead"
+    else
+        verdict 9 "rtabmap: служба и карта" PASS "healthy, /rtabmap/info ${rate} Гц, сторож ждёт odom_tf_ahead"
+    fi
+    printf '%s\n' "$log" | grep -E 'patch_rtabmap_launch\]|process_guard\]|odom_tf_ahead\]|Failed|ERROR' | tail -8 | evidence
+}
+
+check_guards() {
+    local name count traces="" guard agent
+    for name in teleop proximity-guard followpath-watchdog perception; do
+        count=$(docker logs "$name" 2>&1 | grep -cE 'Traceback|AttributeError')
+        if [ "${count:-0}" -gt 0 ]; then
+            traces="$traces $name=$count"
+        fi
+    done
+    # Сторож корпуса пишет только смену состояния: судим по последней строке, а не по счёту за 2 мин (испытание
+    # 20.12 10:51Z: одна строка «НЕ контролируется» при старте и тишина — сторож был слеп всё время).
+    guard=$(docker logs proximity-guard 2>&1 | grep -E 'зона под контролем|зона НЕ контролируется' | tail -1)
+    agent=$(curl -s --max-time 5 localhost:9108/containers | python3 -c '
+import json, sys
+try:
+    containers = json.load(sys.stdin).get("containers", [])
+except ValueError:
+    sys.exit(1)
+bad = [c.get("name") for c in containers if c.get("health") not in ("healthy", "none") or c.get("state") != "running"]
+print(len(containers), " ".join(bad))
+' 2>/dev/null)
+    if [ -n "$traces" ]; then
+        verdict 10 "teleop, сторожа, health-agent, perception" FAIL "Traceback/AttributeError:$traces"
+    elif printf '%s' "$guard" | grep -q 'НЕ контролируется'; then
+        verdict 10 "teleop, сторожа, health-agent, perception" FAIL \
+            "сторож корпуса слеп: «нет свежих скана или одометрии — зона НЕ контролируется» — последнее его состояние"
+    elif [ -z "$guard" ]; then
+        verdict 10 "teleop, сторожа, health-agent, perception" WARN "сторож корпуса не сообщил состояние зоны"
+    elif [ -z "$agent" ]; then
+        verdict 10 "teleop, сторожа, health-agent, perception" FAIL "health-agent не ответил на :9108/containers"
+    elif [ -n "${agent#* }" ]; then
+        verdict 10 "teleop, сторожа, health-agent, perception" WARN "трасс 0; health-agent: не healthy — ${agent#* }"
+    else
+        verdict 10 "teleop, сторожа, health-agent, perception" PASS \
+            "трасс 0, сторож корпуса: зона под контролем, health-agent: контейнеров ${agent%% *}, все running и healthy/без проверки"
+    fi
+    {
+        docker logs proximity-guard 2>&1 | tail -2
+        docker logs followpath-watchdog 2>&1 | grep -E '#4458|#5379' | tail -2
+    } | evidence
+}
+
+check_load() {
+    local processes
+    processes=$(docker exec rtabmap ps -o %cpu=,rss=,comm= -C rtabmap,icp_odometry,odom_tf_ahead 2>/dev/null \
+        | awk '{printf "%s %s%% %d МБ; ", $3, $1, $2 / 1024}')
+    verdict 11 "нагрузка (в отчёт)" INFO "${processes%; }"
+    docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' 2>/dev/null | sort | evidence
+    if docker exec rtabmap ps -o %cpu=,comm= -C odom_tf_ahead 2>/dev/null | awk '$1 > 15 {found = 1} END {exit !found}'; then
+        echo "    odom_tf_ahead больше 15 % ядра — сказать Мотору (не откат)"
+    fi
+}
+
+echo "Main Pi $(hostname), $(date -u +%Y-%m-%dT%H:%M:%SZ) UTC, ждём $DISTRO${COMMIT:+, коммит $COMMIT}, окно $WINDOW с"
+check_containers
+check_rmw_zenoh
+check_ros2_control
+check_wheels
+check_wheel_limit
+check_lidar
+check_lidar_tf
+check_odometry_link
+check_rtabmap
+check_guards
+check_load
+echo "Итог: FAIL — $FAILS"
+[ "$FAILS" -eq 0 ]

@@ -1,0 +1,427 @@
+"""Проверки Main Pi в первом испытании Lyrical — docker/main/scripts/trial_checks.sh (#6302, раздел 4.1).
+
+Робот не нужен: ``docker`` и ``curl`` подменены на PATH. Поддельный ``docker`` отвечает из каталога платы так, как
+ответила бы Main Pi: ``inspect`` — статус и образ, ``exec`` — по подстроке команды (``list_controllers``, тема
+``ros2 topic hz``, ``dpkg-query`` …), ``logs`` — журнал, ``stats`` — снимок нагрузки. Ответы строк 2 и 3 сняты с
+сухого прогона на Humble 20.12.2026 09:17Z: ошибка exec у контейнера без ``dpkg-query`` идёт в stdout, а
+``ros2 control list_controllers`` красит имя и состояние даже без терминала.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "docker" / "main" / "scripts" / "trial_checks.sh"
+RUNBOOK = REPO / "docs" / "runbooks" / "lyrical-first-trial.md"
+COMPOSE = REPO / "docker" / "main" / "docker-compose.yaml"
+
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash Linux")
+
+COMMIT = "0f996a7"
+REGISTRY = "192.168.2.122:5000/krikz/rob_box"
+IMAGES = {
+    "twist-mux": "twist-mux",
+    "robot-state-publisher": "robot-state-publisher",
+    "rtabmap": "rtabmap",
+    "imu-filter": "rtabmap",
+    "ros2-control": "ros2-control",
+    "lslidar": "lslidar",
+    "perception": "perception",
+    "nav2": "nav2",
+    "teleop": "teleop",
+    "proximity-guard": "teleop",
+    "followpath-watchdog": "teleop",
+    "health-agent": "teleop",
+}
+PLATFORM = {
+    "zenoh-router": f"{REGISTRY}:zenoh-router-1.10.2-pr2835",
+    "cadvisor": "gcr.io/cadvisor/cadvisor:v0.52.1",
+    "promtail": "grafana/promtail:3.6.11",
+}
+NO_HEALTHCHECK = {"imu-filter", "lslidar", "robot-state-publisher", "promtail"}
+
+FAKE_DOCKER = r"""#!/usr/bin/env python3
+# Ответы Main Pi — из $FAKE_DIR (см. test_main_trial_checks.py).
+import json
+import os
+import sys
+from pathlib import Path
+
+data = Path(os.environ["FAKE_DIR"])
+args = sys.argv[1:]
+if args[0] == "inspect":
+    path = data / f"inspect_{args[-1]}"
+    if not path.exists():
+        sys.exit(1)
+    status, health, restarts, image = path.read_text(encoding="utf-8").strip().split("|")
+    template = args[args.index("-f") + 1]
+    print(f"{status}|{health}|{restarts}|{image}" if "|" in template else health)
+elif args[0] == "exec":
+    rest = [arg for arg in args[1:] if arg != "-i"]
+    container, command = rest[0], " ".join(rest[1:])
+    for entry in json.loads((data / "exec.json").read_text(encoding="utf-8")):
+        if entry["container"] in (container, "*") and entry["match"] in command:
+            sys.stdout.write(entry["out"])
+            sys.exit(entry.get("rc", 0))
+    sys.exit(1)
+elif args[0] == "logs":
+    path = data / f"logs_{args[-1]}"
+    if path.exists():
+        sys.stdout.write(path.read_text(encoding="utf-8"))
+elif args[0] == "stats":
+    print("rtabmap 41.20% 256.7MiB / 15.6GiB")
+    print("nav2 28.97% 391.8MiB / 15.6GiB")
+"""
+
+FAKE_CURL = r"""#!/bin/bash
+[ -f "$FAKE_DIR/agent.json" ] || exit 7
+cat "$FAKE_DIR/agent.json"
+"""
+
+GREEN, CYAN, END = "\x1b[92m", "\x1b[96m", "\x1b[0m"
+
+
+def hz(rate: float) -> str:
+    return f"average rate: {rate:.3f}\n\tmin: 0.019s max: 0.021s std dev: 0.00050s window: 50\n"
+
+
+def controllers(diff_drive: str = "active", broadcaster: str = "active") -> str:
+    """Вывод ``ros2 control list_controllers`` Lyrical: цвета bcolors вокруг имени и состояния."""
+
+    def line(name: str, kind: str, state: str) -> str:
+        color = GREEN if state == "active" else CYAN
+        return f"{color}{name:<23}{END} {kind:<43}  {color}{state:<8}{END}\n"
+
+    return line("joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", broadcaster) + line(
+        "diff_drive_controller", "diff_drive_controller/DiffDriveController", diff_drive
+    )
+
+
+def joint_states(velocity: float = 0.0) -> str:
+    names = "\n".join(f"- {side}_wheel_joint" for side in ("left_front", "right_front", "left_rear", "right_rear"))
+    return (
+        "header:\n  stamp:\n    sec: 1797760000\n    nanosec: 0\n  frame_id: ''\n"
+        f"name:\n{names}\nposition:\n- 1.5\n- 2.5\n- 1.4\n- 2.6\n"
+        f"velocity:\n- {velocity}\n- 0.0\n- 0.0\n- 0.0\neffort:\n- 0.0\n- 0.0\n- 0.0\n- 0.0\n---\n"
+    )
+
+
+TF_ECHO = (
+    "At time 1797760000.100000000\n"
+    "- Translation: [-0.171, -0.000, 0.591]\n"
+    "- Rotation: in Quaternion (xyzw) [0.000, 0.000, 0.000, 1.000]\n"
+)
+
+
+def probe(ok: bool = True, p95: float = 154.1, share: dict | None = None) -> str:
+    result = {
+        "seconds": 1.0,
+        "link_rate_hz": 20.0,
+        "link_lead": {"median_ms": 100.2, "p95_ms": 101.0, "min_ms": 99.0, "max_ms": 104.0},
+        "link_samples_behind_now": 0 if ok else 12,
+        "odometry_rate_hz": 10.1,
+        "odometry_lag": {"median_ms": 138.2, "p95_ms": p95, "min_ms": 120.0, "max_ms": max(p95, 178.7)},
+        "odometry_lag_share": share if share is not None else {"over_300ms": 0.0, "over_1000ms": 0.0},
+        "ok": ok,
+    }
+    return json.dumps(result, ensure_ascii=False) + "\n"
+
+
+@pytest.fixture()
+def board(tmp_path: Path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    data = tmp_path / "board"
+    data.mkdir()
+    (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
+    (fake_bin / "curl").write_text(FAKE_CURL, encoding="utf-8")
+    for tool in fake_bin.iterdir():
+        tool.chmod(0o755)
+
+    def inspect(name: str, image: str, status: str = "running", health: str | None = None, restarts: int = 0) -> None:
+        health = health or ("none" if name in NO_HEALTHCHECK else "healthy")
+        (data / f"inspect_{name}").write_text(f"{status}|{health}|{restarts}|{image}\n", encoding="utf-8")
+
+    for name, image in IMAGES.items():
+        inspect(name, f"{REGISTRY}:{image}-lyrical-test-{COMMIT}")
+    for name, image in PLATFORM.items():
+        inspect(name, image)
+
+    responses: list[dict] = []
+
+    def answer(container: str, match: str, out: str, rc: int = 0) -> None:
+        """Ответ на `docker exec <container> … <match> …`; более поздний ответ перекрывает прежний."""
+        responses.insert(0, {"container": container, "match": match, "out": out, "rc": rc})
+        (data / "exec.json").write_text(json.dumps(responses, ensure_ascii=False), encoding="utf-8")
+
+    answer("*", "dpkg-query", "0.10.9-1resolute.20261210.231843")
+    answer("ros2-control", "/tmp/spawner.log", "0\n", rc=1)
+    answer("ros2-control", "list_controllers", controllers())
+    answer("ros2-control", "/diff_drive_controller/odom", hz(50.02), rc=124)
+    answer("ros2-control", "/joint_states", joint_states())
+    answer("robot-state-publisher", "/tmp/rob_box.urdf", "4\n")
+    answer("lslidar", "/scan", hz(10.03), rc=124)
+    answer("robot-state-publisher", "tf2_echo", TF_ECHO, rc=124)
+    answer("rtabmap", "odom_tf_ahead.py probe", probe())
+    answer("rtabmap", "/rtabmap/info", hz(0.92), rc=124)
+    answer("rtabmap", "rss=", " 25.9 190496 icp_odometry\n  6.4 219056 rtabmap\n  2.1  40960 odom_tf_ahead\n")
+    answer("rtabmap", "%cpu=,comm= -C odom_tf_ahead", "  2.1 odom_tf_ahead\n")
+
+    logs = {
+        "ros2-control": "   CAN controller state: ERROR-ACTIVE\n",
+        "lslidar": (
+            "[lslidar_driver_node-1] [INFO] [lslidar_driver_node]: Lidar is N10\n"
+            "[lslidar_driver_node-1] open_port /dev/ttyACM0 OK !\n"
+            "[lslidar_driver_node-1] [INFO] [lslidar_driver_node]: Successfully initialize driver...\n"
+        ),
+        "robot-state-publisher": "URDF generated successfully (475 lines)\n",
+        "rtabmap": (
+            "[patch_rtabmap_launch] ✅ Patched /opt/ros/lyrical/share/rtabmap_launch/launch/rtabmap.launch.py\n"
+            "[process_guard] сторож процессов: rtabmap, icp_odometry, odom_tf_ahead; сверка раз в 2 с, срок на старт 60 с\n"
+            "[odom_tf_ahead] шлю icp_odom → odom со штампом «сейчас + 0.10 с»\n"
+        ),
+        "proximity-guard": "[INFO] [proximity_guard]: 🛡️ скан и одометрия идут — зона под контролем\n",
+        "followpath-watchdog": "[INFO] [followpath_watchdog]: #5379 локализация жива: /odom ровно\n",
+        "teleop": "[INFO] [joystick_control_node]: ✅ SBUS connected on /dev/ttyACM1\n",
+        "perception": "[INFO] [perception]: ready\n",
+    }
+    for name, text in logs.items():
+        (data / f"logs_{name}").write_text(text, encoding="utf-8")
+    # container_agent.describe: у контейнера без healthcheck "health" — "none".
+    agent = {
+        "containers": [
+            {"name": name, "state": "running", "health": "none" if name in NO_HEALTHCHECK else "healthy"}
+            for name in [*IMAGES, *PLATFORM]
+        ]
+    }
+    (data / "agent.json").write_text(json.dumps(agent), encoding="utf-8")
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data))
+        arguments = list(args) or ["--commit", COMMIT, "--seconds", "1"]
+        return subprocess.run([BASH, str(SCRIPT), *arguments], capture_output=True, text=True, env=env, timeout=60)
+
+    run.data = data
+    run.inspect = inspect
+    run.answer = answer
+    run.logs = lambda name, text: (data / f"logs_{name}").write_text(text, encoding="utf-8")
+    return run
+
+
+VERDICT = re.compile(r"^\[(\d+)\] .*?: (PASS|WARN|FAIL|INFO) — (.*)$")
+
+
+def verdicts(result: subprocess.CompletedProcess) -> dict[str, tuple[str, str]]:
+    """Строка каждой проверки: номер → (вердикт, подробности)."""
+    found: dict[str, tuple[str, str]] = {}
+    for line in result.stdout.splitlines():
+        match = VERDICT.match(line)
+        if match:
+            found.setdefault(match.group(1), (match.group(2), match.group(3)))
+    return found
+
+
+def test_healthy_board_passes_every_row(board):
+    result = board()
+    found = verdicts(result)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(found, key=int) == [str(number) for number in range(1, 12)]
+    for number in map(str, range(1, 11)):
+        assert found[number][0] == "PASS", (number, result.stdout)
+    assert found["11"][0] == "INFO"
+    assert "Итог: FAIL — 0" in result.stdout
+    assert "12 служб на *-lyrical-*-0f996a7" in found["1"][1]
+    assert "0.10.9-1resolute.20261210.231843 у 12 контейнеров" in found["2"][1]
+    assert "odom 50.020 Гц" in found["4"][1]
+    assert "/scan 10.030 Гц" in found["6"][1]
+    assert "[-0.171, -0.000, 0.591]" in found["7"][1]
+    assert "p95 154.1" in found["8"][1] and "доля старше 0,3 / 1 с: 0.0 / 0.0" in found["8"][1]
+    assert "icp_odometry 25.9% 186 МБ" in found["11"][1]
+
+
+def test_image_of_another_commit_or_mixed_commits_fail_row_1(board):
+    assert verdicts(board("--commit", "9802613", "--seconds", "1"))["1"][0] == "FAIL"
+    board.inspect("nav2", f"{REGISTRY}:nav2-lyrical-test-9802613")
+    level, details = verdicts(board())["1"]
+    assert level == "FAIL" and "разных коммитов" in details
+
+
+def test_missing_humble_and_unhealthy_containers_fail_row_1(board):
+    (board.data / "inspect_lslidar").unlink()
+    board.inspect("teleop", f"{REGISTRY}:teleop-humble-dev-25ad4d0")
+    board.inspect("rtabmap", f"{REGISTRY}:rtabmap-lyrical-test-{COMMIT}", health="unhealthy")
+    level, details = verdicts(board())["1"]
+    assert level == "FAIL"
+    assert "lslidar=absent" in details and "teleop:образ=teleop-humble-dev-25ad4d0" in details
+    assert "rtabmap=unhealthy" in details
+
+
+def test_platform_containers_keep_their_own_tags(board):
+    # zenoh-router на своём теге, cadvisor и promtail — сторонние образы: это не «образ другого коммита».
+    assert verdicts(board())["1"][0] == "PASS"
+
+
+def test_container_without_dpkg_query_is_not_a_second_version(board):
+    # Сухой прогон на Humble 09:17Z: docker пишет ошибку exec в stdout, прежний разбор принял «OCI» за версию.
+    board.answer(
+        "nav2",
+        "dpkg-query",
+        'OCI runtime exec failed: exec failed: unable to start container process: exec: "dpkg-query"\n',
+        rc=126,
+    )
+    level, details = verdicts(board())["2"]
+    assert level == "FAIL" and details == "нет ros-lyrical-rmw-zenoh-cpp: nav2"
+
+
+def test_two_versions_or_humble_series_fail_row_2(board):
+    board.answer("lslidar", "dpkg-query", "0.10.8-1resolute.20261101.000000")
+    assert "разные версии" in verdicts(board())["2"][1]
+    board.answer("*", "dpkg-query", "0.1.11-1jammy.20261106.124730")
+    board.answer("lslidar", "dpkg-query", "0.1.11-1jammy.20261106.124730")
+    level, details = verdicts(board())["2"]
+    assert level == "FAIL" and "ждали серию 0.10.9" in details
+
+
+def test_inactive_controller_fails_row_3_despite_the_word_active_inside(board):
+    board.answer("ros2-control", "list_controllers", controllers(diff_drive="inactive"))
+    level, details = verdicts(board())["3"]
+    assert level == "FAIL" and "diff_drive_controller=inactive" in details
+
+
+def test_humble_list_controllers_format_is_read_too(board):
+    board.answer(
+        "ros2-control",
+        "list_controllers",
+        "diff_drive_controller[diff_drive_controller/DiffDriveController] active\n"
+        "joint_state_broadcaster[joint_state_broadcaster/JointStateBroadcaster] active\n",
+    )
+    assert verdicts(board())["3"][0] == "PASS"
+
+
+def test_bus_off_fails_and_spawner_retry_only_warns(board):
+    board.answer("ros2-control", "/tmp/spawner.log", "2\n")
+    level, details = verdicts(board())["3"]
+    assert level == "WARN" and "«Failed» в /tmp/spawner.log: 2" in details
+    board.logs("ros2-control", "CAN controller state: ERROR-ACTIVE\n[ERROR] CAN bus state BUS-OFF\n")
+    assert verdicts(board())["3"][0] == "FAIL"
+
+
+def test_wheel_turning_in_place_or_slow_odometry_fail_row_4(board):
+    board.answer("ros2-control", "/joint_states", joint_states(velocity=0.8))
+    level, details = verdicts(board())["4"]
+    assert level == "FAIL" and "колесо крутится на месте" in details
+    board.answer("ros2-control", "/joint_states", joint_states())
+    board.answer("ros2-control", "/diff_drive_controller/odom", hz(31.0), rc=124)
+    assert "меньше 40" in verdicts(board())["4"][1]
+
+
+def test_urdf_without_6390_fails_row_5_with_a_single_count(board):
+    board.answer("robot-state-publisher", "/tmp/rob_box.urdf", "0\n", rc=1)
+    level, details = verdicts(board())["5"]
+    assert level == "FAIL" and details.startswith("строк max 28: 0, ждали 4")
+
+
+def test_lidar_port_error_fails_and_odd_rate_warns(board):
+    board.answer("lslidar", "/scan", hz(7.5), rc=124)
+    assert verdicts(board())["6"][0] == "WARN"
+    board.logs("lslidar", "[lslidar_driver_node-1] open_port /dev/ttyACM0 ERROR !\n")
+    board.answer("lslidar", "/scan", "", rc=124)
+    assert verdicts(board())["6"][0] == "FAIL"
+
+
+def test_missing_lidar_frame_fails_row_7(board):
+    board.answer("robot-state-publisher", "tf2_echo", "Waiting for transform base_footprint -> lslidar_n10\n", rc=124)
+    assert verdicts(board())["7"][0] == "FAIL"
+
+
+def test_probe_not_ok_or_stale_odometry_fail_row_8(board):
+    board.answer("rtabmap", "odom_tf_ahead.py probe", probe(ok=False), rc=1)
+    assert verdicts(board())["8"][0] == "FAIL"
+    board.answer("rtabmap", "odom_tf_ahead.py probe", probe(p95=1250.0, share={"over_300ms": 0.4, "over_1000ms": 0.1}))
+    level, details = verdicts(board())["8"]
+    assert level == "FAIL" and "узел будет молчать" in details and "0.4 / 0.1" in details
+
+
+def test_probe_on_an_old_checkout_is_reported_not_crashed(board):
+    board.answer("rtabmap", "odom_tf_ahead.py probe", "python3: can't open file '/scripts/odom_tf_ahead.py'\n", rc=2)
+    level, details = verdicts(board())["8"]
+    assert level == "FAIL" and "пробы нет" in details
+
+
+def test_memory_refusal_of_ros_tool_is_named(board):
+    board.answer("lslidar", "/scan", "ros_tool.sh: мало памяти\n", rc=3)
+    assert "мало памяти в контейнере (код 3)" in verdicts(board())["6"][1]
+
+
+def test_map_that_did_not_open_fails_row_9(board):
+    board.logs("rtabmap", "[ERROR] Failed to open database /maps/rtabmap.db\n")
+    assert verdicts(board())["9"][0] == "FAIL"
+
+
+def test_blind_body_guard_fails_row_10_by_its_last_state(board):
+    # Испытание 20.12 10:51Z: одна строка «НЕ контролируется» при старте и тишина — сторож пишет только смену
+    # состояния, поэтому счёт за последние 2 минуты давал 0 и строку засчитывал как норму.
+    board.logs(
+        "proximity-guard",
+        "[ERROR] [proximity_guard]: 🛡️ нет свежих скана или одометрии (> 0.5 с) — зона НЕ контролируется\n",
+    )
+    level, details = verdicts(board())["10"]
+    assert level == "FAIL" and "сторож корпуса слеп" in details
+    board.logs(
+        "proximity-guard",
+        "[ERROR] [proximity_guard]: 🛡️ нет свежих скана или одометрии (> 0.5 с) — зона НЕ контролируется\n"
+        "[INFO] [proximity_guard]: 🛡️ скан и одометрия идут — зона под контролем\n",
+    )
+    assert verdicts(board())["10"][0] == "PASS"
+
+
+def test_traces_stale_guard_and_silent_agent_fail_row_10(board):
+    board.logs("teleop", "AttributeError: 'RcutilsLogger' object has no attribute 'warn'\n")
+    assert "teleop=1" in verdicts(board())["10"][1]
+    board.logs("teleop", "ok\n")
+    agent = json.loads((board.data / "agent.json").read_text(encoding="utf-8"))
+    agent["containers"][0]["health"] = "unhealthy"
+    (board.data / "agent.json").write_text(json.dumps(agent), encoding="utf-8")
+    level, details = verdicts(board())["10"]
+    assert level == "WARN" and details.endswith("не healthy — twist-mux")
+    (board.data / "agent.json").unlink()
+    assert "health-agent не ответил" in verdicts(board())["10"][1]
+
+
+def test_bad_arguments_print_usage(board):
+    for arguments in (["--seconds", "x"], ["--commit", "zzz"], ["--what"]):
+        result = board(*arguments)
+        assert result.returncode == 2 and "trial_checks.sh" in result.stderr
+
+
+def test_service_lists_match_compose():
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    names = {spec.get("container_name", name): spec.get("image", "") for name, spec in services.items()}
+    script = SCRIPT.read_text(encoding="utf-8")
+    distro = re.search(r"DISTRO_SERVICES=\(([^)]*)\)", script).group(1).split()
+    platform = re.search(r"PLATFORM_SERVICES=\(([^)]*)\)", script).group(1).split()
+    with_distro = {name for name, image in names.items() if "${ROS_DISTRO" in image}
+    assert set(distro) == with_distro
+    assert set(platform) <= set(names) - with_distro
+    assert set(distro) == set(IMAGES) and set(platform) == set(PLATFORM)
+
+
+def test_runbook_points_to_the_script():
+    section = RUNBOOK.read_text(encoding="utf-8").split("### 4.1.", 1)[1].split("### 4.2.", 1)[0]
+    assert "docker/main/scripts/trial_checks.sh" in section
+
+
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="нет shellcheck")
+def test_shellcheck_is_clean():
+    result = subprocess.run(["shellcheck", "-S", "warning", str(SCRIPT)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout

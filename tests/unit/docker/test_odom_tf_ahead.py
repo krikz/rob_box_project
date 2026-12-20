@@ -252,7 +252,18 @@ def test_probe_summary_accepts_the_node_link_and_measures_the_odometry_lag() -> 
     assert result["link_rate_hz"] == 20.0
     assert result["link_lead"]["median_ms"] == 100.0 and result["link_samples_behind_now"] == 0
     assert result["odometry_lag"]["median_ms"] == 150.0
+    assert result["odometry_lag_share"] == {"over_300ms": 0.0, "over_1000ms": 0.0}
     assert result["last_correction"] == {"x": 0.3, "y": -0.1, "yaw_deg": 5.0}
+
+
+def test_probe_summary_counts_the_share_of_odometry_older_than_the_stuck_and_stale_thresholds() -> None:
+    # Порог «упёрся» (#6411) — 0,3 с, тишина узла — 1 с: доля, а не только p95 и max (просьба Штурмана, 20.12).
+    link = [(seconds(100.0 + i * 0.05), seconds(100.1 + i * 0.05), Transform()) for i in range(100)]
+    lags = [0.15] * 16 + [0.45] * 3 + [1.2]
+    odometry = [(seconds(100.0 + i * 0.1), seconds(100.0 + i * 0.1 - lag)) for i, lag in enumerate(lags)]
+    result = tf_ahead.summarize_probe(link, odometry, 5.0)
+    assert result["odometry_lag_share"] == {"over_300ms": 0.2, "over_1000ms": 0.05}
+    assert tf_ahead.summarize_probe(link, [], 5.0)["odometry_lag_share"] == {}
 
 
 def test_probe_summary_flags_a_second_publisher_with_the_scan_stamp() -> None:
