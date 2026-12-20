@@ -375,11 +375,13 @@ def test_parse_iso_returns_none_on_garbage():
 
 
 def test_delivery_filter_understands_z_suffix():
-    """Фильтр доставки разбирает метку `Z` — иначе спам каждый день."""
+    """Фильтр доставки разбирает метку `Z` — иначе спам каждый день. Разбор — studio_state.parse_iso."""
     script = (REPO / "scripts" / "telegram" / "studio_session.sh").read_text(
         encoding="utf-8"
     )
-    assert '.replace("Z", "+00:00")' in script
+    assert "st.delivery_too_soon(sys.argv[1])" in script
+    now = datetime(2026, 12, 19, 2, 0, 47, tzinfo=timezone.utc)
+    assert st.delivery_too_soon("2026-12-18T02:01:09Z", now=now), "метка с Z разобрана: прошли сутки — рано"
 
 
 # ------------------------------------------------------------------ 8. Разбор 27.11 (#5251)

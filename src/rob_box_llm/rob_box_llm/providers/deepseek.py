@@ -246,12 +246,14 @@ def sdk_timeout(value: Any) -> Any:
     """Timeout in the type the installed OpenAI SDK accepts.
 
     A number or ``None`` passes through. A per-phase timeout object is rebuilt as ``openai.Timeout`` - the type of the
-    HTTP library this SDK is built on: OpenAI SDK 3 moved from ``httpx`` to ``httpx2`` and rejects ``httpx.Timeout``
-    (``TypeError: Invalid timeout: expected … httpx2.Timeout, got httpx.Timeout``). The providers and their callers
-    build per-phase timeouts with ``httpx.Timeout`` (MiniMax ``DEFAULT_TIMEOUT``, the harness wrapper), so on such an
-    SDK no LLM client could be constructed at all (rob_box_project#6302: Sound on Python 3.14 resolves
-    ``openai`` to an ``httpx2`` build; the robot on 3.10 still gets an ``httpx`` one, where ``openai.Timeout`` is
-    ``httpx.Timeout`` and nothing changes)."""
+    HTTP library this SDK is built on. OpenAI SDK 3 moved from ``httpx`` to ``httpx2``, and ``httpx2`` 2.18 rejects a
+    foreign ``httpx.Timeout`` (``TypeError: Invalid timeout: expected … httpx2.Timeout, got httpx.Timeout``). The
+    providers and their callers build per-phase timeouts with ``httpx.Timeout`` (MiniMax ``DEFAULT_TIMEOUT``, the
+    harness wrapper), so with such an ``httpx2`` no LLM client could be constructed at all (rob_box_project#6302:
+    found on Python 3.14, where a fresh install took ``httpx2`` 2.18.1). It does not depend on the Python version: the
+    robot on 3.10 runs SDK 3.69 on ``httpx2`` 2.14, which still took the foreign type and honoured its phases
+    (checked 19.12.2026), and would break the same way on the next fresh install. On an ``httpx`` SDK (1-2)
+    ``openai.Timeout`` is ``httpx.Timeout`` and nothing changes."""
     if value is None or isinstance(value, (int, float, _SdkTimeout)):
         return value
     phases = {name: getattr(value, name, None) for name in ("connect", "read", "write", "pool")}

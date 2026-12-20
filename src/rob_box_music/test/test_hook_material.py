@@ -144,3 +144,20 @@ def test_reference_without_match_refuses_the_material_and_no_reference_keeps_it(
     with pytest.raises(hooks.HookError, match="главного мотива"):
         hooks.for_theme(m, ["other:d=4,o=4,b=120:c,c,c,c,c,c,c,c,c,c,c,c"])
     assert hooks.for_theme(m, []) == (m, None)
+
+
+def test_theme_in_a_part_voice_becomes_the_melody():
+    """#3526: мотив эталона только в голосе партии — не в skyline и не в басу (тема внутри фактуры, «Венгерский
+    танец» Брамса, начало «Горного короля» Грига). Голос партии становится мелодией материала; без голосов партий
+    тот же материал не узнаётся."""
+    m = _phrase_material([mt.Phrase(b, 4, "new") for b in range(0, 16, 4)])
+    inner = tuple(replace(e, midi=e.midi - 12, beat=e.beat - 16.0) for e in m.melody if 32.0 <= e.beat < 56.0)
+    scales = tuple(PitchEvent(72 + (i % 2), i * 2.0, 2.0, 2) for i in range(32))
+    drone = tuple(PitchEvent(36, i * 4.0, 4.0, 2) for i in range(16))
+    plain = replace(m, melody=scales, bass=drone)
+    with pytest.raises(hooks.HookError, match="главного мотива"):
+        hooks.for_theme(plain, [REF])
+    voiced = replace(plain, voices=(mt.PartVoice("part:1", inner),))
+    assert list(hooks.voices(voiced)) == ["melody", "bass", "part:1"]
+    themed, anchor = hooks.for_theme(voiced, [REF])
+    assert anchor == 4 and themed.melody == inner

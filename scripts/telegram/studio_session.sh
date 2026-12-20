@@ -8,6 +8,11 @@
 # Секреты — из docker/studio/.env.secrets (в git не попадает).
 set -euo pipefail
 
+# Системный Python хоста, а не интерпретатор крона Hermes (studio_env.sh): на нём работают studio-watch
+# и тесты, и только у него есть numpy (подложка карты в роликах прогонов).
+# shellcheck source=scripts/telegram/studio_env.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/studio_env.sh"
+
 STUDIO_REPO="${STUDIO_REPO:-/home/builder/hermes-share/rob_box_project}"
 SECRETS="$STUDIO_REPO/docker/studio/.env.secrets"
 WORK="$STUDIO_REPO/docker/studio/run"
@@ -50,7 +55,7 @@ mkdir -p "$WORK"
 
 # 1) Протухшие черновики — в expired, их факты — обратно в pending.
 echo "[studio-session] 0/3 проверяю протухшие черновики"
-python3 - "$STUDIO_REPO/docker/studio/state.json" "$STUDIO_REPO/scripts/telegram" <<'PY'
+"$STUDIO_PYTHON" - "$STUDIO_REPO/docker/studio/state.json" "$STUDIO_REPO/scripts/telegram" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[2])
@@ -72,9 +77,9 @@ PY
 FACTS="$WORK/facts.json"
 
 echo "[studio-session] 1/3 собираю факты"
-python3 scripts/telegram/studio_facts.py --no-save --state "$STUDIO_REPO/docker/studio/state.json" > "$FACTS"
+"$STUDIO_PYTHON" scripts/telegram/studio_facts.py --no-save --state "$STUDIO_REPO/docker/studio/state.json" > "$FACTS"
 
-VISIBLE=$(python3 - "$FACTS" <<'PY'
+VISIBLE=$("$STUDIO_PYTHON" - "$FACTS" <<'PY'
 import json
 import sys
 
@@ -93,7 +98,7 @@ fi
 # собранные — кладутся в ожидание. Иначе метка last_session сдвинется, и
 # повторный сбор их уже не вернёт (фильтр merged:>=since): факт просто
 # исчезнет (разбор 11.11).
-python3 - "$FACTS" "$STUDIO_REPO/docker/studio/state.json" "$STUDIO_REPO/scripts/telegram" <<'PY'
+"$STUDIO_PYTHON" - "$FACTS" "$STUDIO_REPO/docker/studio/state.json" "$STUDIO_REPO/scripts/telegram" <<'PY'
 import json
 import sys
 
@@ -110,7 +115,7 @@ PY
 # Частота доставки: не чаще раза в 48 ч. Это ограничение сообщений Шифу,
 # а не подготовки: факты собраны, и если доставка сейчас не положена —
 # они остаются в pending и уйдут в следующий раз (черновик протухнет по TTL).
-LAST_DELIVERY=$(python3 - "$STUDIO_REPO/docker/studio/state.json" <<'PY'
+LAST_DELIVERY=$("$STUDIO_PYTHON" - "$STUDIO_REPO/docker/studio/state.json" <<'PY'
 import json
 import sys
 
@@ -122,25 +127,16 @@ except (OSError, ValueError):
 PY
 )
 
-TOO_SOON=$(python3 - "$LAST_DELIVERY" <<'PY'
+TOO_SOON=$("$STUDIO_PYTHON" - "$LAST_DELIVERY" "$STUDIO_REPO/scripts/telegram" <<'PY'
 import sys
-from datetime import datetime, timezone
 
-if len(sys.argv) < 2 or not sys.argv[1]:
-    print("no")
-    raise SystemExit(0)
-try:
-    # Метки времени пишутся с суффиксом "Z" (now_iso). Python до 3.11 такой
-    # суффикс не понимает — без замены фильтр молча считал бы, что доставка
-    # положена всегда, и Шифу получал бы черновик каждый день.
-    last = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
-except ValueError:
-    print("no")
-    raise SystemExit(0)
-if last.tzinfo is None:
-    last = last.replace(tzinfo=timezone.utc)
-hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
-print("yes" if hours < 48 else "no")
+sys.path.insert(0, sys.argv[2])
+import studio_state as st
+
+# Считается от часа прошлой доставки, а не от секунды (studio_state.delivery_too_soon): метка ставится
+# в конце прошлой сессии (02:01), и через двое суток выходило 47:59 — черновик приходил раз в трое суток.
+# Метки нет или она битая — доставка положена.
+print("yes" if st.delivery_too_soon(sys.argv[1]) else "no")
 PY
 )
 
@@ -152,7 +148,7 @@ fi
 echo "[studio-session] 2/3 готовый пост: текст (MiniMax) → проверка кодом → медиа → Шифу"
 # Один шаг с индикатором: Шифу видит этапы в одном сообщении, черновик приходит с графикой.
 # Не собралось — индикатор показывает, на каком шаге и почему; сессия выходит с кодом 1.
-if ! python3 scripts/telegram/channel_studio.py --state "$STUDIO_REPO/docker/studio/state.json" \
+if ! "$STUDIO_PYTHON" scripts/telegram/channel_studio.py --state "$STUDIO_REPO/docker/studio/state.json" \
     draft --facts "$FACTS"; then
     echo "[studio-session] черновик не собран или не отправлен — причина в индикаторе у Шифу"
     exit 1
@@ -162,7 +158,7 @@ fi
 # Пишем через studio_state: там атомарная запись и блокировка, а в этом heredoc
 # state.json переписывался целиком мимо обоих — и затирал правки опроса.
 # Второй аргумент — каталог модулей: без него sys.argv[2] падал IndexError и метка не двигалась.
-python3 - "$STUDIO_REPO/docker/studio/state.json" "$STUDIO_REPO/scripts/telegram" <<'PY'
+"$STUDIO_PYTHON" - "$STUDIO_REPO/docker/studio/state.json" "$STUDIO_REPO/scripts/telegram" <<'PY'
 import sys
 from datetime import datetime, timezone
 

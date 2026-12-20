@@ -40,9 +40,11 @@ Design notes
 
 from __future__ import annotations
 
+import importlib
 from typing import Any, Iterator
 
 import httpx
+import openai
 import pytest
 import respx
 
@@ -86,6 +88,63 @@ def _scrub_minimax_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for var in ("MINIMAX_API_KEY", "MINIMAX_GROUP_ID"):
         monkeypatch.delenv(var, raising=False)
+
+
+# ---------------------------------------------------------------------------
+# OpenAI SDK на httpx2 -> respx
+# ---------------------------------------------------------------------------
+
+#: Заголовки ответа, которые после чтения тела в память уже неверны: тело раскодировано и отдаётся целиком.
+_BODY_FRAMING = (b"content-encoding", b"content-length", b"transfer-encoding")
+
+
+def sdk_http() -> Any:
+    """Библиотека HTTP, на которой собран установленный OpenAI SDK: ``httpx`` (SDK 1-2) или ``httpx2`` (SDK 3)."""
+    if issubclass(openai.Timeout, httpx.Timeout):
+        return httpx
+    return importlib.import_module("httpx2")
+
+
+def relay_to_httpx(sdk: Any) -> Any:
+    """Замена ``AsyncHTTPTransport.handle_async_request`` библиотеки SDK: тот же запрос уходит через ``httpx``.
+
+    Ответ и ошибка транспорта возвращаются в типах библиотеки SDK - SDK различает таймаут и обрыв по своим классам.
+    Запрос без маршрута (``AllMockedAssertionError`` respx) для SDK 3 - отказ соединения: SDK 1-2 заворачивал в
+    ``APIConnectionError`` любое исключение транспорта, SDK 3 - только ошибки своей библиотеки HTTP.
+    """
+
+    async def handle_async_request(_transport: Any, request: Any) -> Any:
+        relayed = httpx.Request(
+            request.method, str(request.url), headers=request.headers.raw, content=await request.aread()
+        )
+        try:
+            async with httpx.AsyncClient() as client:
+                answer = await client.send(relayed)
+                body = await answer.aread()
+        except httpx.TransportError as error:
+            raise getattr(sdk, type(error).__name__)(str(error), request=request) from error
+        except respx.models.AllMockedAssertionError as error:
+            raise sdk.ConnectError(str(error), request=request) from error
+        headers = [(name, value) for name, value in answer.headers.raw if name.lower() not in _BODY_FRAMING]
+        return sdk.Response(answer.status_code, headers=headers, content=body, request=request)
+
+    return handle_async_request
+
+
+@pytest.fixture(autouse=True)
+def _sdk_requests_reach_respx(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Запросы OpenAI SDK доходят до ``respx`` и на SDK 3.
+
+    SDK 3 ходит через ``httpx2``, а ``respx`` перехватывает только ``httpx``: мимо него запрос SDK уходил в настоящую
+    сеть - 27 тестов ``test_minimax_provider_httpx.py`` стучались в api.minimax.io (ключ-заглушка, ответ 401;
+    rob_box_project#6302). Поэтому CI держал для тестов ``openai<3.0``, а робот работает на SDK 3 - проводной слой
+    проверялся не на том SDK. Здесь транспорт ``httpx2`` на время теста пересылает запрос в ``httpx``, где его и
+    встречает ``respx``. Без активного маршрутизатора ``respx`` запрос пойдёт в сеть так же, как на SDK с ``httpx``.
+    На SDK с ``httpx`` ничего не подменяется.
+    """
+    sdk = sdk_http()
+    if sdk is not httpx:
+        monkeypatch.setattr(sdk.AsyncHTTPTransport, "handle_async_request", relay_to_httpx(sdk))
 
 
 # ---------------------------------------------------------------------------
