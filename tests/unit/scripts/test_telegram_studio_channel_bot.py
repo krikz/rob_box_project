@@ -47,6 +47,7 @@ def ski(tmp_path, monkeypatch):
     }]}, ensure_ascii=False), encoding="utf-8")  # fmt: skip
     monkeypatch.setenv("STUDIO_CHANNELS", str(path))
     monkeypatch.setenv("SKI_BOT_TOKEN", "123:test-only")
+    monkeypatch.setenv("STUDIO_CHANNEL_AGENT", "0")  # просьбы словами — старый путь; модель студии: test_..._channel_agent
     monkeypatch.setattr(channels, "NOTICE_INTERVAL", 0.0)
     monkeypatch.setattr(lib, "video_meta", lambda video: {"width": 1080, "height": 1920, "duration": 22, "supports_streaming": True})
     monkeypatch.setattr(bots, "USERNAMES", {})
