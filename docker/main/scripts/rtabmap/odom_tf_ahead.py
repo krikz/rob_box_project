@@ -52,6 +52,8 @@ DEFAULT_GUESS_FRAME = "odom"
 DEFAULT_AHEAD_S = 0.10
 DEFAULT_RATE_HZ = 20.0
 DEFAULT_STALE_S = 1.0
+#: Пороги доли старых сообщений /odom в пробе, мс: 300 — признак «упёрся» контроллера (#6411), 1000 — ``--stale``.
+ODOMETRY_LAG_THRESHOLDS_MS = (300, 1000)
 #: Ковариация, которой ``OdometryROS`` помечает пустую позу потерявшейся одометрии (``BAD_COVARIANCE``).
 LOST_COVARIANCE = 9999.0
 #: Скачок часов узла назад больше этого — сброс состояния (сброс сима). Меньший — дрожание часов, не сброс.
@@ -359,6 +361,13 @@ def summarize_probe(
         "link_samples_behind_now": sum(1 for lead in leads if lead < 0),
         "odometry_rate_hz": round(len(odometry_samples) / seconds, 1),
         "odometry_lag": stats(lags),
+        # Доля сообщений /odom старше порогов: 0,3 с — признак «упёрся» контроллера (#6411), 1 с — --stale узла.
+        "odometry_lag_share": {
+            f"over_{threshold}ms": round(sum(1 for lag in lags if lag > threshold) / len(lags), 3)
+            for threshold in ODOMETRY_LAG_THRESHOLDS_MS
+        }
+        if lags
+        else {},
     }
     if link_samples:
         value = link_samples[-1][2]
