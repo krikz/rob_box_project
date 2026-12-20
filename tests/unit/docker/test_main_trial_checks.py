@@ -91,8 +91,8 @@ cat "$FAKE_DIR/agent.json"
 GREEN, CYAN, END = "\x1b[92m", "\x1b[96m", "\x1b[0m"
 
 
-def hz(rate: float) -> str:
-    return f"average rate: {rate:.3f}\n\tmin: 0.019s max: 0.021s std dev: 0.00050s window: 50\n"
+def hz(rate: float, max_gap: float = 0.021) -> str:
+    return f"average rate: {rate:.3f}\n\tmin: 0.019s max: {max_gap:.3f}s std dev: 0.00050s window: 50\n"
 
 
 def controllers(diff_drive: str = "active", broadcaster: str = "active", battery: str | None = "active") -> str:
@@ -414,6 +414,19 @@ def test_urdf_without_6390_fails_row_5_with_a_single_count(board):
     board.answer("robot-state-publisher", "/tmp/rob_box.urdf", "0\n", rc=1)
     level, details = verdicts(board())["5"]
     assert level == "FAIL" and details.startswith("строк max 28: 0, ждали 4")
+
+
+def test_gaps_longer_than_the_blind_guard_threshold_warn_rows_4_and_6(board):
+    """#6614: сторож корпуса даёт стоп, когда одометрия колёс или скан старше 0,5 с по приходу — промежуток длиннее
+    на стоящем роботе записываем WARN: на ходу был бы стоп."""
+    found = verdicts(board())
+    assert found["4"][0] == "PASS" and "макс. промежуток odom 0.021 с" in found["4"][1]
+    assert found["6"][0] == "PASS" and "макс. промежуток 0.021 с" in found["6"][1]
+    board.answer("ros2-control", "/diff_drive_controller/odom", hz(49.7, max_gap=0.62), rc=124)
+    board.answer("lslidar", "/scan", hz(9.9, max_gap=0.71), rc=124)
+    found = verdicts(board())
+    assert found["4"][0] == "WARN" and "промежуток odom колёс до 0.620 с" in found["4"][1], found["4"]
+    assert found["6"][0] == "WARN" and "промежуток до 0.710 с" in found["6"][1], found["6"]
 
 
 def test_lidar_port_error_fails_and_odd_rate_warns(board):
