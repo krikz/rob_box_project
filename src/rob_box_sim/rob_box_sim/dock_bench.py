@@ -26,7 +26,10 @@ STARTS = (
     (0.3, 0.0, 0.0),
 )
 FIELDS = ("label", "run", "start_x", "start_y", "start_yaw_deg", "nav_status", "docked", "error_code", "retries",
-          "time_s", "err_xy_m", "err_yaw_deg", "undocked")
+          "time_s", "err_xy_m", "err_yaw_deg", "undocked", "undock_moved_m")
+#: Съезд, сдвинувший базу по правде меньше этого, — пустой успех: сервер счёл робота «не на станции»
+#: (``isDocked()`` по своей оценке, промах больше ``docking_threshold``) и съезд не выполнял (проба Шкипера 20.12).
+UNDOCK_MOVED_MIN_M = 0.10
 
 
 def wrap(angle: float) -> float:
@@ -46,8 +49,22 @@ def summary(rows: list[dict]) -> str:
     yaws = sorted(abs(r["err_yaw_deg"]) for r in ok)
     times = sorted(r["time_s"] for r in ok)
     mid = len(ok) // 2
-    return (f"docked {len(ok)}/{len(rows)}; err_xy median {errs[mid]:.3f} max {errs[-1]:.3f} m; "
+    text = (f"docked {len(ok)}/{len(rows)}; err_xy median {errs[mid]:.3f} max {errs[-1]:.3f} m; "
             f"|yaw| median {yaws[mid]:.1f} max {yaws[-1]:.1f}°; time median {times[mid]:.1f} s")
+    verdicts = [undock_verdict(r) for r in rows if "undock_moved_m" in r]
+    if verdicts:
+        text += (f"; undock moved {verdicts.count('moved')}/{len(verdicts)}"
+                 f" (hollow {verdicts.count('hollow')}, failed {verdicts.count('failed')})")
+    return text
+
+
+def undock_verdict(row: dict) -> str:
+    """Съезд по правде: ``moved`` — сервер ответил успехом и база ушла не меньше ``UNDOCK_MOVED_MIN_M``;
+    ``hollow`` — успех без хода (сервер счёл робота «не на станции»); ``failed`` — сервер ответил отказом."""
+    if not row.get("undocked"):
+        return "failed"
+    moved = row.get("undock_moved_m")
+    return "moved" if moved is not None and moved >= UNDOCK_MOVED_MIN_M else "hollow"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -115,15 +132,19 @@ def main(argv: list[str] | None = None) -> int:
                 rclpy.spin_once(node, timeout_sec=0.05)
             err_xy, err_yaw = miss(node.truth)
             r = dres.result if dres else None
+            before_undock = node.truth
             ug = UndockRobot.Goal()
             ug.dock_type = "simple_charging_dock"
             ures = node.run(node.undock, ug, 60)
+            for _ in range(20):
+                rclpy.spin_once(node, timeout_sec=0.05)
+            undock_moved = math.hypot(node.truth[0] - before_undock[0], node.truth[1] - before_undock[1])
             row = {
                 "label": a.label, "run": i, "start_x": x, "start_y": y, "start_yaw_deg": round(math.degrees(yaw)),
                 "nav_status": nav.status if nav else None, "docked": bool(r and r.success),
                 "error_code": r.error_code if r else None, "retries": r.num_retries if r else None,
                 "time_s": round(elapsed, 1), "err_xy_m": round(err_xy, 3), "err_yaw_deg": round(err_yaw, 1),
-                "undocked": bool(ures and ures.result.success),
+                "undocked": bool(ures and ures.result.success), "undock_moved_m": round(undock_moved, 3),
             }
             rows.append(row)
             print("RUN", row, flush=True)
