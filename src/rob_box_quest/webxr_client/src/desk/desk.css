@@ -257,7 +257,10 @@ body.desk[data-desk-theme="light"] {
 #desk #d-places button { flex-shrink: 0; }
 #desk #d-places button:first-child { margin-left: auto; }
 #desk #d-places button:last-child { margin-right: auto; }
-.d-drive { flex: none; display: flex; align-items: center; justify-content: space-between; gap: clamp(10px, 2.2vw, 45px); padding: 17px 22px; }
+.d-drive { flex: none; display: flex; align-items: center; justify-content: space-between; gap: clamp(10px, 2.2vw, 45px); padding: 17px 22px; container: drive / inline-size; }
+/* Блок «Станция» (#6302) занял место в полосе: мини-план прячется, когда ему остаётся меньше ~120 px (ширина
+   содержимого полосы до 785 px) — иначе он сжимался в полоску. План открывается кнопкой «План» над экраном. */
+@container drive (max-width: 785px) { #d-mini { display: none; } }
 .d-command, .d-speeds { display: grid; gap: 8px; }
 .d-command { min-width: 132px; }
 .d-command svg, .d-speeds svg, #desk h3 svg { color: var(--secondary); }
