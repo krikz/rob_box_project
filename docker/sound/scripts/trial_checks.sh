@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# Проверки Sound Pi в первом испытании Lyrical — раздел 4.3 «Образы и службы» docs/runbooks/lyrical-first-trial.md
+# (#6302).
+#
+#   bash ~/rob_box_project/docker/sound/scripts/trial_checks.sh [--distro lyrical|humble] [--min-age-min N]
+#   ssh ros2@10.1.1.22 'bash -s -- --distro lyrical' < docker/sound/scripts/trial_checks.sh   # с ПК, чекаут платы старше
+#
+# Запускать на Sound Pi после подъёма стека. Только чтение: docker ps/inspect/logs/stats, `docker exec … bash -c` без
+# ROS, одна пара `ros2 topic list` / `ros2 node list` через /ros_scripts/ros_tool.sh (клиент роутера платы, следа в
+# узлах не оставляет, #6420), маркер пака партитур и `df`. Ничего не перезапускает и не пишет, звука и движения нет.
+# Строка на проверку: «[N] что: PASS|WARN|FAIL|INFO — подробности». --distro — какой дистрибутив ждём в контейнерах
+# (humble — сухой прогон до перевода). --min-age-min — сколько минут должен прожить младший контейнер, чтобы строка 2
+# (перезапуски) что-то значила (по умолчанию 10). ROB_BOX_REPO — чекаут платы (по умолчанию ~/rob_box_project),
+# SCORES_DIR — каталог пака партитур (по умолчанию /opt/rob_box/scores).
+# Код выхода 1, если есть FAIL, иначе 0.
+set -uo pipefail
+
+DISTRO=lyrical
+MIN_AGE_MIN=10
+REPO_DIR="${ROB_BOX_REPO:-$HOME/rob_box_project}"
+SCORES="${SCORES_DIR:-/opt/rob_box/scores}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --distro) DISTRO="$2"; shift 2 ;;
+        --min-age-min) MIN_AGE_MIN="$2"; shift 2 ;;
+        *) sed -n '2,17p' "${BASH_SOURCE[0]:-/dev/null}" >&2; exit 2 ;;
+    esac
+done
+
+# Одиннадцать контейнеров Sound (раздел 4.3, строка 1). У promtail-sound проверки здоровья нет.
+CONTAINERS=(zenoh-router-sound supercollider voice-assistant avatar-supervisor avatar-arbiter telegram-bot sensor-bridge
+    cadvisor-sound health-agent-sound health-alert promtail-sound)
+# Контейнеры на образах набора с дистрибутивом в теге: voice-assistant, supervisor (×2), telegram-bot (×3), perception.
+DISTRO_IMAGES=(voice-assistant avatar-supervisor avatar-arbiter telegram-bot health-agent-sound health-alert sensor-bridge)
+ROS_CONTAINERS=(voice-assistant avatar-supervisor avatar-arbiter telegram-bot sensor-bridge)
+
+# Скрипт идёт из stdin (`bash -s`): ни одна команда docker не должна читать его продолжение.
+docker() {
+    command docker "$@" </dev/null
+}
+
+FAILS=0
+verdict() {
+    printf '[%s] %s: %s — %s\n' "$1" "$2" "$3" "$4"
+    if [ "$3" = "FAIL" ]; then
+        FAILS=$((FAILS + 1))
+    fi
+}
+
+now_s=$(date -u +%s)
+age_min() {
+    # Минуты с момента старта контейнера (StartedAt в RFC 3339).
+    local started
+    started=$(docker inspect -f '{{.State.StartedAt}}' "$1" 2>/dev/null) || { echo -1; return; }
+    echo $(((now_s - $(date -u -d "$started" +%s)) / 60))
+}
+
+# Журнал контейнера читается один раз. Не `docker logs | grep -q`: под pipefail ранний выход grep даёт SIGPIPE
+# писателю, и найденная строка выглядела бы ненайденной.
+declare -A LOGS=()
+load_logs() {
+    local name
+    for name in "$@"; do
+        LOGS[$name]=$(docker logs --timestamps "$name" 2>&1)
+    done
+}
+
+log_count() {
+    # log_count <контейнер> <шаблон grep -E>: сколько строк журнала подходит.
+    grep -c -E -- "$2" <<<"${LOGS[$1]:-}"
+}
+
+log_has() {
+    [ "$(log_count "$1" "$2")" -gt 0 ]
+}
+
+check_containers() {
+    local name line status health restarts image problems="" warn="" humble="" age youngest=100000
+    local -a commits=()
+    for name in "${CONTAINERS[@]}"; do
+        line=$(docker inspect -f \
+            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}' \
+            "$name" 2>/dev/null) || line="absent|none|0|"
+        IFS='|' read -r status health restarts image <<<"$line"
+        if [ "$status" != "running" ]; then
+            problems="$problems $name=$status"
+            continue
+        fi
+        age=$(age_min "$name")
+        if [ "$age" -lt "$youngest" ]; then
+            youngest=$age
+        fi
+        case "$health" in
+            unhealthy) problems="$problems $name=unhealthy" ;;
+            starting)
+                if [ "$age" -ge 3 ]; then
+                    problems="$problems $name=starting(${age}мин)"
+                else
+                    warn="$warn $name=starting"
+                fi
+                ;;
+            none)
+                [ "$name" = promtail-sound ] || problems="$problems $name:нет_проверки_здоровья"
+                ;;
+        esac
+        case " ${DISTRO_IMAGES[*]} " in
+            *" $name "*)
+                case "$image" in
+                    *-"$DISTRO"-*) commits+=("${image##*-}") ;;
+                    *-humble-*) humble="$humble $name=${image##*:}" ;;
+                    *) problems="$problems $name:образ=${image##*:}" ;;
+                esac
+                ;;
+        esac
+    done
+    if [ -n "$humble" ]; then
+        problems="$problems образ_humble:$humble"
+    fi
+    local distinct count supercollider
+    distinct=$(printf '%s\n' "${commits[@]}" | sort -u | tr '\n' ' ')
+    distinct="${distinct% }"
+    count=$(printf '%s\n' "${commits[@]}" | sort -u | grep -c .)
+    supercollider=$(docker inspect -f '{{.Config.Image}}' supercollider 2>/dev/null)
+    if [ -n "$problems" ]; then
+        verdict 1 "контейнеры и образы" FAIL "${problems# }"
+    elif [ "$count" -gt 1 ]; then
+        verdict 1 "контейнеры и образы" FAIL "образы Sound с разных коммитов: $distinct"
+    elif [ -n "$warn" ]; then
+        verdict 1 "контейнеры и образы" WARN "${warn# } (моложе 3 мин) — повторить; коммит образов $distinct"
+    else
+        verdict 1 "контейнеры и образы" PASS "11 running, 10 healthy; образы *-${DISTRO}-*-${distinct}; supercollider ${supercollider##*:}"
+    fi
+    YOUNGEST_MIN=$youngest
+}
+
+check_restarts() {
+    local name line restarts oom bad="" mem
+    for name in "${CONTAINERS[@]}"; do
+        line=$(docker inspect -f '{{.RestartCount}} {{.State.OOMKilled}}' "$name" 2>/dev/null) || continue
+        read -r restarts oom <<<"$line"
+        if [ "$restarts" != 0 ] || [ "$oom" != false ]; then
+            bad="$bad $name:$restarts/$oom"
+        fi
+    done
+    mem=$(docker stats --no-stream --format '{{.Name}}={{.MemUsage}}' sensor-bridge health-alert health-agent-sound 2>/dev/null \
+        | sed 's/ //g' | tr '\n' ' ')
+    if [ -n "$bad" ]; then
+        verdict 2 "перезапуски и OOM" FAIL "${bad# } (перезапусков/OOMKilled); память: ${mem% }"
+    elif [ "${YOUNGEST_MIN:-0}" -lt "$MIN_AGE_MIN" ]; then
+        verdict 2 "перезапуски и OOM" INFO "пока 0/false у всех, но младшему контейнеру ${YOUNGEST_MIN} мин < $MIN_AGE_MIN — повторить; память: ${mem% }"
+    else
+        verdict 2 "перезапуски и OOM" PASS "0/false у всех (младшему ${YOUNGEST_MIN} мин); память: ${mem% }"
+    fi
+}
+
+check_versions() {
+    local name line lines="" distinct
+    for name in "${ROS_CONTAINERS[@]}"; do
+        # shellcheck disable=SC2016  # переменные раскрывает bash в контейнере, не здесь
+        line=$(docker exec "$name" bash -c \
+            'echo "$ROS_DISTRO $RMW_IMPLEMENTATION $(python3 -V 2>&1) $(dpkg-query -W -f="\${Version}" ros-$ROS_DISTRO-rmw-zenoh-cpp 2>/dev/null)"' \
+            2>/dev/null) || line="не ответил"
+        lines="$lines$name: $line"$'\n'
+    done
+    distinct=$(printf '%s' "$lines" | sed 's/^[^:]*: //' | sort -u | grep -c .)
+    if [ "$distinct" -ne 1 ]; then
+        verdict 3 "дистрибутив, rmw, Python, rmw_zenoh" FAIL "строки разные: $(printf '%s' "$lines" | tr '\n' ';')"
+    elif ! [[ "${lines%%$'\n'*}" == *": $DISTRO rmw_zenoh_cpp Python "* ]]; then
+        verdict 3 "дистрибутив, rmw, Python, rmw_zenoh" FAIL "не $DISTRO/rmw_zenoh_cpp: $(printf '%s' "$lines" | head -n 1)"
+    else
+        verdict 3 "дистрибутив, rmw, Python, rmw_zenoh" PASS "пять одинаковых: $(printf '%s' "$lines" | head -n 1 | sed 's/^[^:]*: //') — сверить rmw_zenoh с Main и Vision"
+    fi
+}
+
+check_audio() {
+    local missing="" errors pattern label
+    local -a checks=(
+        '✓ ReSpeaker найден|ReSpeaker найден'
+        'ReSpeaker LED подключен|led_node: LED'
+        'Sound playback: ALSA default device|sound_node: ALSA'
+        'ReSpeaker USB подключен для VAD/DoA|audio_node: USB'
+        'Используется аудио устройство index=|audio_node: устройство'
+        'TTS playback:|tts_node: playback'
+    )
+    local item
+    for item in "${checks[@]}"; do
+        pattern="${item%%|*}"
+        label="${item#*|}"
+        log_has voice-assistant "$pattern" || missing="$missing «$label»"
+    done
+    errors=$(log_count voice-assistant 'PortAudioError|USBError|NoBackendError')
+    if [ -n "$missing" ] || [ "${errors:-0}" -gt 0 ]; then
+        verdict 4 "ReSpeaker, PortAudio, ALSA" FAIL "нет строк:${missing:- нет}; PortAudioError/USBError/NoBackendError: ${errors:-?}"
+    else
+        verdict 4 "ReSpeaker, PortAudio, ALSA" PASS "шесть строк есть, ошибок звука 0"
+    fi
+}
+
+check_supercollider() {
+    local missing="" item
+    for item in 'JACK running' 'sample rate = 16000' 'SuperCollider 3 server ready' \
+        'Connected jack:out_1 -> system:playback_1' 'Connected jack:out_2 -> system:playback_2'; do
+        log_has supercollider "$item" || missing="$missing «$item»"
+    done
+    if [ -n "$missing" ]; then
+        verdict 5 "JACK и scsynth" FAIL "нет строк:$missing"
+    else
+        verdict 5 "JACK и scsynth" PASS "JACK, 16 кГц, server ready, оба выхода соединены"
+    fi
+}
+
+check_supervisor() {
+    local problems="" tracebacks
+    log_has avatar-supervisor 'avatar_supervisor started: mode=active' || problems="$problems нет «avatar_supervisor started: mode=active»;"
+    log_has avatar-arbiter 'avatar_arbiter started: mode=active.*typed_services=True' \
+        || problems="$problems нет «avatar_arbiter started: mode=active, …, typed_services=True»;"
+    tracebacks=$(($(log_count avatar-supervisor 'Traceback \(most recent call last\)') + $(log_count avatar-arbiter 'Traceback \(most recent call last\)')))
+    if [ "$tracebacks" -gt 0 ]; then
+        problems="$problems трасс $tracebacks;"
+    fi
+    if [ -n "$problems" ]; then
+        verdict 6 "супервизор и арбитр" FAIL "${problems# }"
+    else
+        verdict 6 "супервизор и арбитр" PASS "оба started mode=active, typed_services=True, трасс 0"
+    fi
+}
+
+check_telegram() {
+    local problems="" last destroyed
+    log_has telegram-bot 'TelegramNode: thin ROS 2 bridge' || problems="$problems нет «TelegramNode: thin ROS 2 bridge»;"
+    log_has telegram-bot 'metrics server listening' || problems="$problems нет «metrics server listening»;"
+    # Время последней входящей строки чата — без текста сообщения.
+    last=$(grep '\[tg-in\]' <<<"${LOGS[telegram-bot]:-}" | tail -n 1 | cut -c1-19)
+    destroyed=$(log_count telegram-bot 'Task was destroyed but it is pending')
+    if [ -n "$problems" ]; then
+        verdict 7 "бот Telegram" FAIL "${problems# }"
+    else
+        verdict 7 "бот Telegram" PASS "старт есть; последний [tg-in]: ${last:-с этого старта не было} — сообщение владельца по согласованию; «Task was destroyed»: $destroyed (#6491)"
+    fi
+}
+
+check_sensors() {
+    local up firmware real
+    up=$(grep -E 'perception_bridge up' <<<"${LOGS[sensor-bridge]:-}" | tail -n 1)
+    firmware=$(grep -E 'sensor hub: firmware' <<<"${LOGS[sensor-bridge]:-}" | tail -n 1)
+    real=$(log_count sensor-bridge 'sensor hub reports real sensors')
+    if [ -z "$up" ] || [[ "$up" == *stub=True* ]] || [ -z "$firmware" ]; then
+        verdict 8 "плата датчиков" FAIL "up: ${up:-нет}; firmware: ${firmware:-нет}"
+    elif [ "${real:-0}" -eq 0 ]; then
+        verdict 8 "плата датчиков" WARN "нет «sensor hub reports real sensors»; ${firmware##*]: }"
+    else
+        verdict 8 "плата датчиков" PASS "stub=False; ${firmware##*]: }"
+    fi
+}
+
+check_graph() {
+    local topics nodes rc_t rc_n out
+    out=$(docker exec voice-assistant /ros_scripts/ros_tool.sh -t 20 ros2 topic list 2>&1)
+    rc_t=$?
+    topics=$(printf '%s\n' "$out" | grep -c '^/')
+    if [[ "$out" == *ModuleNotFoundError* ]]; then
+        verdict 9 "граф ROS с Sound" FAIL "ros2cli не импортируется: $(grep -m 1 ModuleNotFoundError <<<"$out")"
+        return
+    fi
+    out=$(docker exec voice-assistant /ros_scripts/ros_tool.sh -t 20 ros2 node list 2>&1)
+    rc_n=$?
+    nodes=$(printf '%s\n' "$out" | grep -c '^/')
+    if [ "$topics" -lt 100 ]; then
+        verdict 9 "граф ROS с Sound" FAIL "тем $topics (код $rc_t), узлов $nodes (код $rc_n) — Sound видит только себя?"
+    else
+        verdict 9 "граф ROS с Sound" INFO "тем $topics, узлов $nodes — новая опора (Humble 20.12: 233 и 62)"
+    fi
+}
+
+check_health_alert() {
+    local line
+    line=$(docker logs --tail 1 health-alert 2>&1)
+    if [[ "$line" == *"узлов отвечает 3 из 3"* && "$line" == *"красных сейчас 0"* ]]; then
+        verdict 10 "health-alert" PASS "${line#*container_alert: }"
+    else
+        verdict 10 "health-alert" FAIL "${line:-пусто} — повторить через 2 мин, прежде чем решать"
+    fi
+}
+
+check_score_pack() {
+    local lock marker expected first df_h df_i
+    lock="$REPO_DIR/docker/vision/scripts/resource_pack/score_library.lock.json"
+    marker="$SCORES/.complete"
+    expected=$(grep -m 1 -o '[0-9a-f]\{64\}' "$lock" 2>/dev/null)
+    first=$(head -n 1 "$marker" 2>/dev/null)
+    df_h=$(df -h --output=used,avail,pcent "$SCORES" 2>/dev/null | tail -n 1 | tr -s ' ')
+    df_i=$(df --output=iused,iavail,ipcent "$SCORES" 2>/dev/null | tail -n 1 | tr -s ' ')
+    if [ -n "$expected" ] && [ "$first" = "$expected" ]; then
+        verdict 11 "пак партитур" INFO "версия по lock чекаута ($(sed -n '2p' "$marker")); место:${df_h}; inode:${df_i}"
+    else
+        verdict 11 "пак партитур" WARN "маркер ${first:0:12}… ≠ lock ${expected:0:12}… — запись soft, сет по теме на RTTTL; место:${df_h}; inode:${df_i}"
+    fi
+}
+
+printf 'Sound Pi %s, %s UTC, чекаут %s, ждём дистрибутив %s\n' "$(hostname)" "$(date -u +%FT%TZ)" \
+    "$(git -C "$REPO_DIR" rev-parse --short=9 HEAD 2>/dev/null)" "$DISTRO"
+load_logs voice-assistant supercollider avatar-supervisor avatar-arbiter telegram-bot sensor-bridge
+check_containers
+check_restarts
+check_versions
+check_audio
+check_supercollider
+check_supervisor
+check_telegram
+check_sensors
+check_graph
+check_health_alert
+check_score_pack
+printf 'итог: FAIL %s\n' "$FAILS"
+[ "$FAILS" -eq 0 ]

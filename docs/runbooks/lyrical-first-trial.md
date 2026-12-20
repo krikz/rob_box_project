@@ -278,6 +278,13 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 20.12.2026 (выкатка №105) этими же командами. Под ARM64 образы Sound на Lyrical к моменту записи не собирались; на
 железе ReSpeaker, динамик, плата датчиков и Lyrical ещё не встречались — пункты 4, 5 и 8 как раз про это.
 
+Одной командой — строки 1–10 таблицы и маркер пака партитур, только чтение, около 15 секунд: `bash
+~/rob_box_project/docker/sound/scripts/trial_checks.sh` на Sound Pi (чекаут платы старше скрипта — с ПК: `ssh
+ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка на проверку: `PASS`/`FAIL` — норма и отказ
+таблицы, `WARN` — не норма, но и не откат, `INFO` — записать (строка 9 — новая опора; строка 2 — повторить, пока
+младшему контейнеру меньше 10 минут). Код выхода 1, если есть `FAIL`. Сухой прогон на Humble (`--distro humble`)
+20.12.2026 09:16Z — 12 с; строка 1 там отказ по делу: `sensor-bridge` на образе прошлой выкатки.
+
 | № | Проверка | Норма | Отказ → откат |
 |---|---|---|---|
 | 1 | `docker ps --format '{{.Names}} {{.Status}} {{.Image}}' \| sort` | 11 контейнеров; `(healthy)` у десяти не позже 3 мин (у `promtail-sound` проверки здоровья нет). Теги набора у пяти наших образов: `voice-assistant`, `supervisor` (два контейнера: `avatar-supervisor`, `avatar-arbiter`), `telegram-bot` (три: `telegram-bot`, `health-agent-sound`, `health-alert`), `supercollider`, `perception` (`sensor-bridge`) | `unhealthy` или `Restarting` через 3 мин; у любого из пяти остался образ `-humble-` |
