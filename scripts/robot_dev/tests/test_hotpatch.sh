@@ -13,7 +13,7 @@
 #       python3.14, #6302); нет каталога или их два — отказ с кодом 2;
 #   5. ветка revert снимает флаг;
 #   6. status и logs флаг не ставят и не снимают;
-#   7. ROBOT по умолчанию не сменён (ros2@10.1.1.22).
+#   7. ROBOT по умолчанию не сменён (ros2@10.1.1.22); PACKAGES по умолчанию — без пакетов ядра (#6428).
 #
 # Запуск: bash scripts/robot_dev/tests/test_hotpatch.sh
 
@@ -173,6 +173,7 @@ push_demo push_none || rc=$?
 check "push пакета без site-packages в контейнере: код 2" '[ "$rc" -eq 2 ]'
 NEED="нужен ровно один каталог /ws/install/demo_pkg/lib/python3\*/site-packages"
 check "push пакета без site-packages: причина названа" 'grep -q "$NEED, найдено: ничего" "$WORK/push_none.err"'
+check "push пакета без site-packages: подсказка про пакеты ядра (#6428)" 'grep -q "ставятся пином ядра" "$WORK/push_none.err"'
 
 mkdir -p "$INSTALL/lib/python3.10/site-packages/demo_pkg" "$INSTALL/lib/python3.14/site-packages/demo_pkg"
 rc=0
@@ -207,6 +208,12 @@ if grep -F 'ROBOT="${ROBOT:-ros2@10.1.1.22}"' "$HOTPATCH" >/dev/null; then
   ok "ROBOT default ros2@10.1.1.22 в hotpatch.sh"
 else
   ko "ROBOT default ros2@10.1.1.22 в hotpatch.sh"
+fi
+# #6428: rob_box_music с выноса ядра (#4932) не в /ws/install — push по умолчанию падал на первом пакете.
+if grep -F 'PACKAGES="${PACKAGES:-rob_box_mcp_tools}"' "$HOTPATCH" >/dev/null; then
+  ok "PACKAGES по умолчанию — rob_box_mcp_tools, без пакетов ядра"
+else
+  ko "PACKAGES по умолчанию — rob_box_mcp_tools, без пакетов ядра"
 fi
 if grep -F 'CHUANGONG_DIRTY_FLAG="${CHUANGONG_DIRTY_FLAG:-/var/lib/chuangong/dirty}"' "$HOTPATCH" >/dev/null; then
   ok "CHUANGONG_DIRTY_FLAG default /var/lib/chuangong/dirty"

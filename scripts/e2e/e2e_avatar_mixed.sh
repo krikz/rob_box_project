@@ -45,9 +45,11 @@ log "=========================================="
 # Step 0: supervisor запущен в mode=active (НЕ monitor — иначе
 # SetAvatarMode/AcquireFloor отвечают success=true, applied=false).
 log "Step 0: supervisor mode=active"
-if ! docker exec "$SUPERVISOR_CONTAINER" bash -lc 'ros2 param get /avatar_supervisor mode' 2>/dev/null | grep -q active; then
-    docker exec "$SUPERVISOR_CONTAINER" bash -lc \
-        'ros2 param set /avatar_supervisor mode active' \
+# ros2 — через ros_tool.sh (#6420, #6428): `bash -lc` окружение ROS не подключает (/root/.bashrc выходит на пустом
+# PS1), на Humble `ros2` не находился, на Lyrical падал без ros2cli.
+ROS_TOOL=/ros_scripts/ros_tool.sh
+if ! docker exec "$SUPERVISOR_CONTAINER" "$ROS_TOOL" ros2 param get /avatar_supervisor mode --no-daemon 2>/dev/null | grep -q active; then
+    docker exec "$SUPERVISOR_CONTAINER" "$ROS_TOOL" ros2 param set /avatar_supervisor mode active --no-daemon \
         2>/dev/null || e2e_step_fail "supervisor_mode_active"
 fi
 e2e_step_ok "supervisor_mode_active"

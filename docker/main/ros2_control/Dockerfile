@@ -135,6 +135,41 @@ RUN . /opt/ros/lyrical/setup.sh && \
 # сам `source /ws/install/setup.bash`. Без флага colcon кладёт настоящие копии.
 # Каждый следующий colcon build находит уже собранные пакеты в /ws/install.
 
+# --- 1б. pal_statistics с опросом 200 Гц вместо 2000 Гц (#6302, доска KEK 17:07Z). Менеджер 6.14 безусловно
+# запускает два потока публикации статистики (introspection и ~/statistics, controller_manager.cpp строки 762, 765),
+# а поток pal_statistics ждёт данных опросом `rclcpp::WallRate rate(2000)` — 2000 пробуждений в секунду на поток, даже
+# без подписчиков (публикует он только при них). На Main Pi эти два потока ели вдвое больше ЦП, чем сам цикл колёс
+# (top -H 17:05Z: по 3:00 за час против 0:54 у RT-потока), на ПК — 7,8 % ядра против 2,1 % с правкой. Пересобираем
+# библиотеку ТОЙ ЖЕ версии, меняя одну константу в .cpp; заголовки сверяются с установленными (раскладка классов та
+# же — controller_manager собран против них). Сменилась версия пакета в apt — сборка стоит: обнови версию и sha256.
+# Опрос 200 Гц: статистика уходит не позже чем через 5 мс после цикла (цикл — 20 мс).
+ARG PAL_STATISTICS_VERSION=2.8.2
+ARG PAL_STATISTICS_SHA256=a05368e58e3fd8c428a165f238c7a7e11b9368a985717b8acb7c353c83677021
+RUN installed="$(dpkg-query -W -f='${Version}' ros-lyrical-pal-statistics)" && \
+    case "$installed" in \
+        "$PAL_STATISTICS_VERSION"-*) ;; \
+        *) echo "pal_statistics: в образе $installed, закреплена $PAL_STATISTICS_VERSION — обнови" \
+                "PAL_STATISTICS_VERSION и PAL_STATISTICS_SHA256" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL --retry 5 --retry-delay 3 -o /tmp/pal_statistics.tar.gz \
+        "https://codeload.github.com/pal-robotics/pal_statistics/tar.gz/refs/tags/$PAL_STATISTICS_VERSION" && \
+    echo "$PAL_STATISTICS_SHA256  /tmp/pal_statistics.tar.gz" | sha256sum -c - && \
+    mkdir -p /ws_pal/src && \
+    tar -xzf /tmp/pal_statistics.tar.gz -C /ws_pal/src --strip-components=1 \
+        "pal_statistics-$PAL_STATISTICS_VERSION/pal_statistics" && \
+    sed -i 's/rclcpp::WallRate rate(2000);/rclcpp::WallRate rate(200);/' \
+        /ws_pal/src/pal_statistics/src/pal_statistics.cpp && \
+    grep -q 'rclcpp::WallRate rate(200);' /ws_pal/src/pal_statistics/src/pal_statistics.cpp && \
+    for header in $(cd /ws_pal/src/pal_statistics/include && find . -name '*.hpp'); do \
+        cmp -s "/ws_pal/src/pal_statistics/include/$header" "/opt/ros/lyrical/include/pal_statistics/$header" || \
+            { echo "pal_statistics: заголовок $header не тот, что установлен" >&2; exit 1; }; \
+    done && \
+    . /opt/ros/lyrical/setup.sh && \
+    cd /ws_pal && \
+    colcon build --packages-select pal_statistics --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && \
+    strip --strip-unneeded /ws_pal/install/pal_statistics/lib/libpal_statistics.so && \
+    rm -rf /tmp/pal_statistics.tar.gz /ws_pal/build /ws_pal/log
+
 # --- 2. vesc_msgs (vesc_nexus — отдельный репозиторий, пакеты в vesc_nexus/src/).
 COPY src/vesc_nexus/src/vesc_msgs /ws/src/vesc_msgs
 RUN . /opt/ros/lyrical/setup.sh && \
@@ -241,6 +276,20 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 # обязан пересечь шов (план §2.2). /ws/src и /ws/build не копируются.
 COPY --from=builder /ws/install /ws/install
 
+# pal_statistics с опросом 200 Гц (слой 1б builder-стадии) — поверх пакетной библиотеки той же версии. Версия пакета
+# в рантайме сверяется ниже: другая синхронизация apt здесь и в builder — сборка стоит.
+ARG PAL_STATISTICS_VERSION=2.8.2
+COPY --from=builder /ws_pal/install/pal_statistics/lib/libpal_statistics.so /opt/ros/lyrical/lib/libpal_statistics.so
+RUN installed="$(dpkg-query -W -f='${Version}' ros-lyrical-pal-statistics)" && \
+    case "$installed" in \
+        "$PAL_STATISTICS_VERSION"-*) ;; \
+        *) echo "pal_statistics: в рантайме $installed, собрана $PAL_STATISTICS_VERSION" >&2; exit 1 ;; \
+    esac && \
+    { dpkg --verify ros-lyrical-pal-statistics > /tmp/pal-verify.txt || true; } && \
+    grep -q '/opt/ros/lyrical/lib/libpal_statistics.so$' /tmp/pal-verify.txt && \
+    rm /tmp/pal-verify.txt && \
+    echo "OK: libpal_statistics.so $PAL_STATISTICS_VERSION с опросом 200 Гц (dpkg видит замену)"
+
 # Проверка сборки в рантайм-образе (#6302, условие Мотора): пакет находится, плагин железа зарегистрирован в индексе
 # pluginlib, а его библиотека грузится со всеми зависимостями (dlopen с RTLD_NOW — нехватка символа другой
 # синхронизации ROS валит сборку здесь, а не запуск ros2-control на роботе).
@@ -250,6 +299,8 @@ RUN . /opt/ros/lyrical/setup.sh && . /ws/install/setup.sh && \
     grep -q 'name="vesc_nexus/VescSystemHardwareInterface"' "$prefix/share/vesc_nexus/vesc_nexus_plugins.xml" && \
     python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' \
         "$prefix/lib/libvesc_hardware_interface.so" && \
+    python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' \
+        /opt/ros/lyrical/lib/libcontroller_manager.so && \
     echo "OK: vesc_nexus в $prefix, плагин vesc_nexus/VescSystemHardwareInterface грузится"
 
 WORKDIR /ws

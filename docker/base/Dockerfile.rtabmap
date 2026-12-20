@@ -1,6 +1,10 @@
 # Базовый образ для RTAB-Map SLAM
 # Наследуется от официального образа RTAB-Map и добавляет Zenoh
 # #5255. Зафиксирован индекс linux/arm64 + linux/amd64 от 05.12.2026.
+# Из чего он собран (provenance-аттестации индекса и его основы introlab3it/rtabmap:resolute): rtabmap_ros
+# 0a9e48f5e557 (introlab/rtabmap_ros, docker/lyrical/latest), ядро rtabmap 0.25.2 — 239e8469223b (introlab/rtabmap,
+# docker/resolute), установлено в /usr/local. Ядро пересобирается ниже с libpointmatcher из тех же исходников:
+# сменил digest — смени RTABMAP_CORE_REF/RTABMAP_CORE_SHA256 (сборка сверит заголовки и встанет, если забыл).
 FROM introlab3it/rtabmap_ros:lyrical-latest@sha256:978f5e765520bbe72d57dddede174b9cfe509010f14c4e9da535ed7b5b85f610
 
 # Build arguments
@@ -69,6 +73,33 @@ RUN for package in ros-lyrical-rmw-zenoh-cpp ros-lyrical-zenoh-cpp-vendor; do \
     done && \
     sed 's|  |  /opt/ros/lyrical/share/rmw_zenoh_cpp/config/|' /tmp/rmw_zenoh-default-configs.sha256 | sha256sum -c - && \
     rm /tmp/rmw_zenoh-default-configs.sha256
+
+# ICP одометрии — через libpointmatcher, как на Humble (#6302). В Lyrical libpointmatcher и libnabo не выпущены, и
+# introlab собрал ядро без них: умолчания rtabmap молча сменились на PCL (Icp/Strategy 1→0, PointToPlane true→false,
+# MaxCorrespondenceDistance 0,1→0,05), icp_odometry на Pi 5 — 65–100 % ядра против 26 % на Humble (доска KEK 14:17Z
+# и 14:42Z 20.12). Скрипт собирает их статически и пересобирает ядро той же версии из тех же исходников; меняются
+# только librtabmap_core и Version.h (сверка — в скрипте), rtabmap_ros образа остаётся. Страж —
+# tests/unit/docker/test_rtabmap_pointmatcher.py.
+ARG RTABMAP_CORE_REF=239e8469223b06b226ea625dc187860a51d75257
+ARG RTABMAP_CORE_SHA256=2d12cdf8c5d9465cd824f27bb55d8ccf0f864ba385c13fdac81af84c41adfbab
+# Под qemu на сборочной машине g++ на файл libpointmatcher берёт ~1 ГБ; 8 потоков — с запасом по памяти.
+ARG RTABMAP_BUILD_JOBS=8
+COPY rtabmap/rtabmap_pointmatcher.sh /tmp/rtabmap_pointmatcher.sh
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libboost-thread-dev \
+        libboost-program-options-dev \
+        libboost-date-time-dev \
+        libboost-chrono-dev \
+        libyaml-cpp-dev \
+        libeigen3-dev \
+        cmake \
+        curl \
+        ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    RTABMAP_PREFIX=/usr/local RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+        RTABMAP_CMAKE_ARGS="-DWITH_OPENGV=ON" JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh && \
+    rm /tmp/rtabmap_pointmatcher.sh
 
 # Удаляем APT прокси конфигурацию после установки пакетов
 RUN rm -f /etc/apt/apt.conf.d/02proxy

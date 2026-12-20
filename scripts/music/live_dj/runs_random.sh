@@ -1,16 +1,26 @@
 #!/bin/bash
-# на Sound Pi: nohup bash /tmp/cc_runs_random.sh <каталог> [seed] &
+# на Sound Pi: скопировать каталог live_dj целиком (или задать THEMES_FILE) и
+#   nohup bash <каталог live_dj>/runs_random.sh <каталог результата> [seed] &
 # Как runs.sh, но 5 СЛУЧАЙНЫХ мелодий из RTTTL-архива (ADR-0149 §7.1, A16): тема = название мелодии.
 # Сид выбора печатается и пишется в index.txt первой строкой - публиковать вместе с результатом.
 # Темы выбирает diversity.py --pick (хост или контейнер voice-assistant с rob_box_mcp_tools); можно задать вручную:
 #   THEMES_FILE=/tmp/themes.txt (по теме на строку, 5 строк).
 D="${1:?usage: runs_random.sh <result_dir> [seed]}"; SEED="${2:-$(date +%s)}"
+HERE=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$D"; mkdir -p "$D"
 if [ -n "$THEMES_FILE" ]; then
   mapfile -t THEMES < "$THEMES_FILE"
 else
+  # diversity.py и v2log.py в образе нет (#6428): Dockerfile копирует только src/, compose каталог scripts/ не
+  # монтирует. Кладём их в контейнер на время выбора - как dj_set_v2.sh кладёт accept.py.
+  for f in diversity.py v2log.py; do
+    [ -f "$HERE/$f" ] || { echo "рядом со скриптом нет $f: скопируй каталог live_dj целиком или задай THEMES_FILE" >&2; exit 2; }
+  done
+  docker exec voice-assistant mkdir -p /tmp/live_dj
+  docker cp "$HERE/diversity.py" voice-assistant:/tmp/live_dj/diversity.py
+  docker cp "$HERE/v2log.py" voice-assistant:/tmp/live_dj/v2log.py
   # \${ROS_DISTRO:-lyrical} экранирован: его подставляет оболочка контейнера (дистрибутив образа), $SEED - этот скрипт.
-  mapfile -t THEMES < <(docker exec -e PYTHONUTF8=1 voice-assistant bash -lc "source /opt/ros/\${ROS_DISTRO:-lyrical}/setup.bash; source /ws/install/setup.bash; python3 /ws/scripts/music/live_dj/diversity.py --pick 5 --seed $SEED")
+  mapfile -t THEMES < <(docker exec -e PYTHONUTF8=1 voice-assistant bash -lc "source /opt/ros/\${ROS_DISTRO:-lyrical}/setup.bash; source /ws/install/setup.bash; cd /tmp/live_dj && python3 diversity.py --pick 5 --seed $SEED")
 fi
 [ "${#THEMES[@]}" -eq 5 ] || { echo "нужно 5 тем, получено ${#THEMES[@]}" >&2; exit 1; }
 echo "=== SEED $SEED themes: ${THEMES[*]}" | tee -a "$D"/index.txt

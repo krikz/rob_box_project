@@ -10,22 +10,8 @@ import time
 
 _log = logging.getLogger(__name__)
 
-# Pixel ring для LED индикации
-# Optional dependency: `pixel_ring` (ReSpeaker 4-Mic Array LED control) requires
-# the `spidev` kernel binding, which is unavailable in many deployment environments
-# (containers without /dev/spidev, non-Pi hosts). When missing, we degrade gracefully
-# to INFO so the LED ring is silently disabled while the rest of the audio stack
-# keeps running.
-try:
-    from pixel_ring import usb_pixel_ring_v2
-    PIXEL_RING_AVAILABLE = True
-except (ImportError, IOError) as e:
-    _log.info(
-        "pixel_ring not available on this platform "
-        "(ReSpeaker LED functions disabled, but software animation continues): %s",
-        e,
-    )
-    PIXEL_RING_AVAILABLE = False
+# Кольцо светодиодов ReSpeaker ведёт led_node (PixelRingLite по USB), не этот класс (#6407): пакет pixel_ring
+# в образе не импортировался (нет spidev), и его ветка здесь не исполнялась никогда.
 
 
 class ReSpeakerInterface:
@@ -70,7 +56,6 @@ class ReSpeakerInterface:
 
     def __init__(self):
         self.dev: Optional[usb.core.Device] = None
-        self.pixel_ring = None
         self._connected = False
 
     def connect(self) -> bool:
@@ -83,29 +68,9 @@ class ReSpeakerInterface:
             # НЕ делаем dev.reset()! Это убивает audio interface!
             # В test_jsk_simple.py работало БЕЗ reset, а с ним - Pipe errors
 
-            # Инициализация pixel_ring для LED (если доступен)
-            if PIXEL_RING_AVAILABLE:
-                try:
-                    self.pixel_ring = usb_pixel_ring_v2.PixelRing(self.dev)
-                    # "Думающий" режим во время инициализации
-                    self.pixel_ring.set_brightness(10)
-                    self.pixel_ring.think()
-                    print("✓ Pixel ring инициализирован")
-                except Exception as e:
-                    print(f"Pixel ring ошибка: {e}")
-
             # Sleep для стабилизации (как в jsk, но БЕЗ reset)
             print("Ожидание стабилизации USB (5 сек)...")
             time.sleep(5)
-
-            # Переключить LED в режим "трассировки" (DoA индикация)
-            if self.pixel_ring:
-                try:
-                    self.pixel_ring.set_brightness(20)
-                    self.pixel_ring.trace()
-                    print("✓ Pixel ring в режиме трассировки")
-                except Exception as e:
-                    print(f"Pixel ring trace ошибка: {e}")
 
             self._connected = True
             return True

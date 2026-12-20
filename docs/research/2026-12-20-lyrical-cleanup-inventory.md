@@ -73,14 +73,14 @@
 
 | Что | Чем доказано | Вердикт | Хозяин |
 |---|---|---|---|
-| `docker/main/config/cyclonedds.xml`, `docker/vision/config/cyclonedds.xml` (08.10.2025) | измерено: читателей нет; слово `cyclonedds` — только в комментариях пяти Dockerfile («общие конфиги: zenoh, cyclonedds»). RMW во всех образах — `rmw_zenoh_cpp` | удалить оба и поправить пять комментариев | Мотор, Сокол |
+| `docker/main/config/cyclonedds.xml`, `docker/vision/config/cyclonedds.xml` (08.10.2025) | измерено: читателей нет; слово `cyclonedds` — только в комментариях пяти Dockerfile («общие конфиги: zenoh, cyclonedds»). RMW во всех образах — `rmw_zenoh_cpp` | удалить оба и поправить пять комментариев **Исполнено:** Main — #6559, Vision — #6566 | Мотор, Сокол |
 | `docker/scripts/` — `check_power_status.sh`, `check_usb_devices.sh`, `monitor_power_live.sh`, `power_help.sh` (10.10.2025), `setup_can0.sh` (24.07.2026) | измерено: читатель один — `power_help.sh` называет соседей; workflow, compose и тесты каталог не знают | ADR-0166 уже решила: перенести в `scripts/diagnostics/power/` и поправить пути в `power_help.sh` — **не сделано**. **Срез 2, Мотор:** `setup_can0.sh` — устаревший дубль `host/main/setup_can.sh` (на хостовый ведёт `docs/guides/CAN_SETUP.md`), удалить; четыре скрипта питания перенести — одним PR после первого запуска | Мотор |
-| `docker/vision/apriltag/Dockerfile` | измерено: читатель один — `.github/workflows/L-Build Single Service.yml`; службы `apriltag` в `docker/vision/docker-compose.yaml` нет, детектор меток живёт в `ceiling-camera` и `oak-d` | удалить Dockerfile и ветку в workflow, если отдельный образ не нужен | Сокол |
+| `docker/vision/apriltag/Dockerfile` | измерено: читатель один — `.github/workflows/L-Build Single Service.yml`; службы `apriltag` в `docker/vision/docker-compose.yaml` нет, детектор меток живёт в `ceiling-camera` и `oak-d` | удалить Dockerfile и ветку в workflow, если отдельный образ не нужен **Исполнено:** #6566 (с веткой в workflow и скриптом запуска) | Сокол |
 | `docker/build/APT_CACHER_NG_IMPLEMENTATION.md`, `DEPLOYMENT_SUMMARY.md`, `docker/build/scripts/check_base_images_status.sh`, `setup_buildx_with_apt_cache.sh` (октябрь 2025) | измерено: 0 читателей | в архив документации или удалить | Боцман |
 | `docker/build/test/Dockerfile` (28.10.2025) | измерено: читают `docker/build/scripts/test_apt_cache_simple.sh` и сторож `test_ros_single_sync.py` | оставить, если проба кеша apt ещё нужна; иначе убрать вместе с пробой | Боцман |
 | `docker/main/scripts/nav2/start_nav2.sh` | измерено: в коде не упоминается, только в четырёх документах; compose запускает `start_nav2_direct.sh` (33 читателя) | удалить | Штурман |
-| `docker/vision/scripts/build_voice_assistant.sh`, `setup_lidar.sh`, `build_base_images.sh`; `docker/main/scripts/build_base_images.sh` | измерено: по одному упоминанию в документах; голос с ADR-0159 живёт на Sound Pi, лидар — на Main Pi | удалить | Сокол, Мотор |
-| `docker/vision/config/oak-d/launch/oakd_apriltag_only.launch.py` | измерено: одно упоминание в документе. **Срез 2, Сокол:** на деле это «только камера, без детектора» (перенесён на v3 в #6371), отладочный файл — ни compose, ни скрипты его не зовут | удалить при уборке вместе с образом `apriltag`, если никто не скажет, что гоняет его руками | Сокол |
+| `docker/vision/scripts/build_voice_assistant.sh`, `setup_lidar.sh`, `build_base_images.sh`; `docker/main/scripts/build_base_images.sh` | измерено: по одному упоминанию в документах; голос с ADR-0159 живёт на Sound Pi, лидар — на Main Pi | удалить **Исполнено:** Vision — #6566, Main — #6559 | Сокол, Мотор |
+| `docker/vision/config/oak-d/launch/oakd_apriltag_only.launch.py` | измерено: одно упоминание в документе. **Срез 2, Сокол:** на деле это «только камера, без детектора» (перенесён на v3 в #6371), отладочный файл — ни compose, ни скрипты его не зовут | удалить при уборке вместе с образом `apriltag`, если никто не скажет, что гоняет его руками **Исполнено:** #6566 | Сокол |
 
 ### 3.3. Дубли
 
@@ -151,9 +151,11 @@
 
 Карточка #6428: `scripts/music/live_dj/runs_random.sh` зовёт `diversity.py`, которого нет в контейнере; умолчание `scripts/robot_dev/hotpatch.sh` называет `rob_box_music`, которого нет в `/ws/install`; `scripts/e2e/e2e_avatar_mixed.sh` зовёт `ros2` без окружения.
 
+**Исполнено 20.12.2026 (#6428):** `runs_random.sh` кладёт `diversity.py` и `v2log.py` в контейнер на время выбора тем; умолчание `hotpatch.sh` — `rob_box_mcp_tools`, на пакет ядра — подсказка; `e2e_avatar_mixed.sh` зовёт `ros2` через `/ros_scripts/ros_tool.sh`; `measure_doa.py summary` без файла отвечает кодом 2.
+
 ### 4.4. Тесты, которые никто не запускает
 
-Измерено: workflow называют тесты этих каталогов по одному файлу, и пяти имён среди них нет — `scripts/robot_dev/tests/test_hotpatch.sh`, `scripts/hil/tests/test_created_rm.sh`, `scripts/e2e/tests/test_gh_dispatch_and_start_from.sh`, `scripts/setup/tests/test_setup_chuangong_defaults.py`, `scripts/setup/tests/clean_os/`. Решение владельца 05.11.2026 есть: такие тесты прогнать по одному, живые подключить к CI, мёртвые удалить. `test_hotpatch.sh` прогнан 19.12.2026 (22 проверки на вершине ветки, 35 — с PR #6437; все зелёные) — подключить; остальные четыре не запускал — хозяева разделов.
+Измерено: workflow называют тесты этих каталогов по одному файлу, и пяти имён среди них нет — `scripts/robot_dev/tests/test_hotpatch.sh`, `scripts/hil/tests/test_created_rm.sh`, `scripts/e2e/tests/test_gh_dispatch_and_start_from.sh`, `scripts/setup/tests/test_setup_chuangong_defaults.py`, `scripts/setup/tests/clean_os/`. Решение владельца 05.11.2026 есть: такие тесты прогнать по одному, живые подключить к CI, мёртвые удалить. `test_hotpatch.sh` прогнан 19.12.2026 (22 проверки на вершине ветки, 35 — с PR #6437; все зелёные) — подключить; остальные четыре не запускал — хозяева разделов. **Исполнено 20.12.2026 (#6428):** `test_hotpatch.sh` подключён к `G: Lint Code` (job «Shell Scripts»), 37 проверок зелёные.
 
 ---
 
@@ -169,7 +171,7 @@
 | `B-Build CI Image.yml:6-15` — правила тегов «пока develop и main на Humble» | по коду: в файле написано «пересмотреть» | при слиянии ветки в develop |
 | Имена задач и ссылки «Unit Tests (ROS2 Humble)» в комментариях `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-TTS-Provider-Tests`, `G-Run Tests.yml:872` | по коду: задача уже называется «Unit Tests (ROS2 Lyrical)» | поправить текст |
 | `L-Deploy and Verify.yml:190,217` — образы `*-humble-latest`, `voice-resources-humble-local` в комментариях | по коду | поправить текст |
-| `L-Build Single Service.yml` — ветка образа `apriltag` | см. §3.2 | вместе с Dockerfile |
+| `L-Build Single Service.yml` — ветка образа `apriltag` | см. §3.2 **Исполнено:** #6566 | вместе с Dockerfile |
 
 ---
 

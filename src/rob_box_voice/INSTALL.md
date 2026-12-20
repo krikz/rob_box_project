@@ -16,11 +16,7 @@ git clone https://github.com/respeaker/usb_4_mic_array.git
 cd usb_4_mic_array
 sudo pip install -r requirements.txt
 
-# pixel_ring для LED
-cd ~/
-git clone https://github.com/respeaker/pixel_ring.git
-cd pixel_ring
-sudo python setup.py install
+# pixel_ring не нужен: кольцом светодиодов управляет led_node (PixelRingLite по USB), #6407
 ```
 
 ### 2. Настройка udev правил
