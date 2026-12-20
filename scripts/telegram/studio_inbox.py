@@ -6,6 +6,7 @@
     только ``text`` и видео с подписью молча пропускала;
   * файл скачивается через ``getFile``: ботам доступны файлы до 20 МБ. Больше — честный ответ, не тишина;
   * файл кладётся в ``run/media/inbox/``; индикатор пишет «Получил файл X, использую в черновике Y»;
+  * черновика для файла нет — файл становится заявкой на пост: студия собирает его сама (``studio_file_post``);
   * перед публикацией людей на присланном материале проверяют по правилу приватности канала
     (``docs/process/telegram-channel.md``): запись черновика получает ``privacy_check``.
 
@@ -143,8 +144,11 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
         )
         return _done(state_path, post_id, "file", progress, started, out, ok=True)
     if not post_id:
-        progress.finish(f"Получил файл {path.name}. Черновика на обсуждении нет — положил в inbox, возьму в следующий")
-        return _done(state_path, post_id, "file", progress, started, out, ok=True)
+        # Черновика для файла нет — файл сам становится заявкой на пост. До 20.12 он ложился в ящик со словами
+        # «возьму в следующий», и никто его оттуда не брал.
+        import studio_file_post
+
+        return studio_file_post.accept(bot, state_path, path, media, caption, message_id, progress, started, out)
     if smedia.kind_of(path) is None:
         progress.finish(
             f"Получил файл {path.name}, сохранил. В черновик {post_id} такой тип не ставлю: только фото, GIF, видео"
@@ -152,12 +156,15 @@ def attach_job(bot, state_path: Path, post_id: str, media: dict, caption: str, m
         return _done(state_path, post_id, "file", progress, started, out, ok=True)
     record = (cs.st.load_state(state_path).get("posts") or {}).get(post_id) or {}
     progress.step(f"Получил файл {path.name}, использую в черновике {post_id}", "upload_video")
-    updated = dict(record, id=post_id, media_path=str(path), media_choice=f"inbox:{path.name}")
+    # media_ref — готовый файл из репозитория, публикатор берёт его раньше media_path: с прежним media_ref в канал
+    # ушла бы старая картинка, а не файл Шифу, который стоит в черновике. shifu_file — чтобы «Медиа» к нему вернулась.
+    choice = {"media_path": str(path), "media_choice": f"inbox:{path.name}", "media_ref": "", "shifu_file": str(path)}
+    updated = dict(record, id=post_id, **choice)
     ok, reason = jobs.update_draft(bot, updated, cs.SHIFU_CHAT_ID, new_media=path)
     if not ok:
         progress.fail(reason)
         return _done(state_path, post_id, "file", progress, started, out)
-    fields = {"media_path": str(path), "media_choice": f"inbox:{path.name}", "message_kind": "media"}
+    fields = dict(choice, message_kind="media")
     fields |= jobs.message_fields(updated)
     jobs.save_fields(state_path, post_id, dict(fields, privacy_check=PRIVACY_NOTE))
     progress.finish(

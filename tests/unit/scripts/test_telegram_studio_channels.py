@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ import studio_messages as messages  # noqa: E402
 import studio_state as st  # noqa: E402
 
 NOW = 1_797_700_000.0
+IN_WORK = time.time()  # с черновиком работают прямо сейчас: файл без reply идёт в него без вопроса
 
 
 @pytest.fixture
@@ -51,7 +53,8 @@ def message(message_id=11, text="", caption="", video=True, group="", **extra):
 
 
 def draft_state():
-    return {"posts": {"p1": {"status": "proposed", "body_html": "не менять", "message_id": 5}}}
+    draft = {"status": "proposed", "body_html": "не менять", "message_id": 5, "active_at": IN_WORK}
+    return {"posts": {"p1": draft}}
 
 
 def test_without_a_registry_everything_goes_the_old_way(tmp_path, monkeypatch):
@@ -85,7 +88,7 @@ def test_a_captioned_file_for_another_channel_never_reaches_the_live_draft(regis
     assert decision["caption"] == "учимся через игру" and decision["media"]["file_id"] == "file-11"
     assert state["posts"] == draft_state()["posts"], "черновик РОББОКСа не тронут"
     assert "messages" not in state, "в разговор о черновиках чужой материал не пишется"
-    # обычный файл без приметы и без окна — по-прежнему к черновику
+    # обычный файл без приметы и без окна — по-прежнему к черновику, с которым сейчас работают
     state = draft_state()
     assert messages.decide(state, 5, message(caption="Это к черновику"))["kind"] == "file"
     # явная команда медиатеки РОББОКСа сильнее приметы

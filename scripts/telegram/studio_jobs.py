@@ -59,8 +59,19 @@ def load_run_facts(path: Optional[Path] = None) -> list:
 
 
 def _own_facts(record: dict, facts: list) -> list:
-    keys = set(record.get("fact_keys") or [])
-    return [f for f in facts if f.get("key") in keys]
+    """Факты черновика: свои (``own_facts``) как есть, остальные по ключам — из фактов сессии, а которых там нет,
+    из самой записи (``fact_dicts``).
+
+    Раньше — только из фактов сессии. У черновика, чьей темы в них нет (тема редактора движка, пост по файлу
+    Шифу), своих фактов выходило ноль, и правка текста шла по ВСЕМ фактам сессии — сотням чужих.
+    """
+    own = list(record.get("own_facts") or [])
+    have = {fact.get("key") for fact in own}
+    keys = set(record.get("fact_keys") or []) - have
+    session = [fact for fact in facts if fact.get("key") in keys]
+    have |= {fact.get("key") for fact in session}
+    stored = [f for f in record.get("fact_dicts") or [] if f.get("key") in keys and f.get("key") not in have]
+    return own + session + stored
 
 
 def _check_line(checks: dict) -> str:
@@ -74,6 +85,9 @@ def _check_line(checks: dict) -> str:
     return line
 
 
+check_line = _check_line
+
+
 def _produce(record: dict, facts: list, instruction: str, shifu_rules: Optional[list] = None) -> dict:
     """Переписать текст поста моделью; проверка — кодом (studio_text.produce_post)."""
     import studio_text
@@ -83,6 +97,9 @@ def _produce(record: dict, facts: list, instruction: str, shifu_rules: Optional[
         "show": record.get("show") or record.get("title", ""),
         "deadline": record.get("deadline", ""),
         "media_ref": record.get("media_ref", ""),
+        # что за медиа у черновика и особое задание поста (пост по файлу Шифу) — правка текста их не теряет
+        "media_choice": record.get("media_choice", ""),
+        "brief": record.get("brief", ""),
         "fact_keys": record.get("fact_keys") or [],
         "current_body": record.get("body_html") or "",
         "shifu_rules": shifu_rules or [],
@@ -306,10 +323,10 @@ def _refine(
         )
         return False
     facts = load_run_facts()
-    if not facts and action not in NO_FACTS_ACTIONS + FACTS_FREE_ACTIONS:
+    own = _own_facts(record, facts)
+    if not facts and not own and action not in NO_FACTS_ACTIONS + FACTS_FREE_ACTIONS:
         progress.fail("факты сессии не найдены (docker/studio/run/facts.json)")
         return False
-    own = _own_facts(record, facts)
     progress.note(f"Беру черновик и факты сессии: своих {len(own)} из {len(facts)}")
     if action in NO_FACTS_ACTIONS:
         import studio_motion
@@ -399,7 +416,7 @@ def _refine_media(bot, state_path: Path, record: dict, facts: list, progress, ch
     progress.step(f"Присылаю черновик с новым медиа: {path.name}", "upload_photo")
     # media_ref — только готовый файл из репозитория: публикатор берёт его раньше media_path. Картинка студии
     # или ролик движка — media_ref пустой, иначе в канал ушёл бы прежний файл, а не тот, что в черновике.
-    from_repo = not choice.startswith("infographic:") and choice != smedia.OWN_REEL
+    from_repo = not choice.startswith(("infographic:", smedia.SHIFU_FILE)) and choice != smedia.OWN_REEL
     updated = dict(record, media_path=str(path), media_choice=choice, media_ref=choice if from_repo else "")
     ok, reason = update_draft(bot, updated, chat_id, new_media=path)
     if not ok:

@@ -157,11 +157,29 @@ INFOGRAPHIC_LABELS = {
 OWN_REEL = "reel:own"
 
 
+# Файл, который Шифу прислал для этого черновика. Он тоже в круге кнопки «Медиа»: после карточки или ролика
+# к нему можно вернуться, не присылая заново. Вариант — «inbox:<имя файла>», путь — в записи (``shifu_file``).
+SHIFU_FILE = "inbox:"
+
+
 def variant_label(choice: str) -> str:
     """Человеческое название варианта медиа — для строки прогресса."""
     if choice == OWN_REEL:
         return "ролик движка"
+    if choice.startswith(SHIFU_FILE):
+        return "файл от Шифу"
     return INFOGRAPHIC_LABELS.get(choice, "инфографика")
+
+
+def shifu_file(post: dict) -> str:
+    """Путь к файлу от Шифу для этого черновика, если он на месте; иначе пустая строка.
+
+    У записей до ``shifu_file`` файл известен, только пока он и есть медиа черновика (``media_choice``).
+    """
+    path = str(post.get("shifu_file") or "")
+    if not path and str(post.get("media_choice") or "").startswith(SHIFU_FILE):
+        path = str(post.get("media_path") or "")
+    return path if path and Path(path).is_file() and kind_of(Path(path)) else ""
 
 
 def own_reel(post: dict) -> str:
@@ -581,7 +599,7 @@ def own_media(post: dict, facts: list) -> list:
 
 
 def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
-    """Варианты медиа по порядку: ролик движка, своё медиа поста, карточка цифр темы, карточка поста, таймлайн.
+    """Варианты медиа по порядку: файл от Шифу, ролик движка, своё медиа поста, цифры темы, карточка, таймлайн.
 
     Медиа из фактов — только своё (``own_media``): чужая картинка к посту не подходит.
     ``media_ref`` поста, который указывает на медиа-факт ДРУГОГО PR, — след старого выбора
@@ -594,7 +612,10 @@ def options(post: dict, facts: list, repo_root: Path = REPO) -> list:
     own = [f["source"] for f in own_media(post, facts)]
     foreign = {f.get("source") for f in facts if f.get("kind") == "media"} - set(own)
     ref = post.get("media_ref") or ""
-    found = [OWN_REEL] if own_reel(post) else []
+    sent = shifu_file(post)
+    found = [SHIFU_FILE + Path(sent).name] if sent else []
+    if own_reel(post):
+        found.append(OWN_REEL)
     for ref in ([ref] if ref not in foreign else []) + own:
         if ref and ref not in found and resolve(ref, repo_root) is not None and kind_of(Path(ref)):
             found.append(ref)
@@ -635,6 +656,11 @@ def materialize(choice: str, post: dict, facts: list, out_dir: Path, repo_root: 
     if choice == OWN_REEL:
         reel = own_reel(post)
         return (Path(reel), "") if reel else (None, "ролика движка уже нет на диске")
+    if choice.startswith(SHIFU_FILE):
+        sent = shifu_file(post)
+        if sent and Path(sent).name == choice[len(SHIFU_FILE) :]:  # noqa: E203
+            return Path(sent), ""
+        return None, "файла от Шифу уже нет на диске — пришли его ещё раз"
     path = resolve(choice, repo_root)
     if path is None:
         return None, f"файла {choice} нет ни в клоне, ни в worktree develop"

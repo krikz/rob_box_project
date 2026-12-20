@@ -617,6 +617,8 @@ def media_line(idea: dict) -> str:
     parts = []
     if ref:
         parts.append(ref)
+    if choice.startswith("inbox:"):
+        parts.append("файл, который прислал товарищ Шифу, — пост выходит с ним; текст не должен с ним спорить")
     if choice.startswith("compare:") or ":stacked" in choice or ":side_by_side" in choice:
         parts.append("ролик «до/после» с замерами дрейфа локализации на складе Depot (HIL)")
         parts.append(
@@ -1140,7 +1142,9 @@ def build_post_prompt(idea: dict, facts: list, rules: str, instruction: str = ""
         f"ЧТО ПОКАЗАТЬ: {idea.get('show', '')}\n"
         f"СРОК: {idea.get('deadline', '')}\n"
         f"МЕДИА: {media_line(idea)}\n\n"
-        f"ФАКТЫ:\n{extract_fact_text(facts)}\n\n"
+        # Особое задание поста (пост по файлу Шифу, studio_file_post): о чём писать и чего не утверждать.
+        + (f"ОСОБОЕ В ЭТОМ ПОСТЕ: {idea['brief']}\n\n" if idea.get("brief") else "")
+        + f"ФАКТЫ:\n{extract_fact_text(facts)}\n\n"
     )
     if instruction:
         current = idea.get("current_body") or ""

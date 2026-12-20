@@ -54,6 +54,7 @@ ACTION_ANIMATE = "animate"  # «Анимация»: GIF ≤ 2 МБ (studio_motio
 ACTION_VIDEO = "video"  # «Видео»: MP4 ≤ 50 МБ по просьбе Шифу или кнопке-предложению моста (#4513)
 ACTION_FREEFORM = "edit"  # свободный текст Шифу к черновику (кнопкой — только «к какому черновику?»)
 ACTION_FILE = "file"  # файл от Шифу в черновик (кнопкой — только «к какому черновику?»)
+FILE_NEW_POST = "new"  # вместо id черновика в той же кнопке: «новый пост с этим файлом»
 ACTION_POST = "post"  # «Пришли пост»: прислать собранный черновик (текст + медиа) в чат
 
 # Чем переделать пост по кнопке Шифу (решение Шифу, 06.11).
@@ -825,8 +826,10 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
             if not pending.get("media"):
                 runner.submit(key, _say, bot, "Файл, о котором спрашивал, уже не найти — пришли его ещё раз.")
                 return 1
+            # «Новый пост с этим файлом»: черновика нет — файл станет заявкой (studio_file_post).
+            post_id = "" if item_id == FILE_NEW_POST else item_id
             runner.submit(
-                key, studio_inbox.attach_job, bot, state_path, item_id, pending["media"],
+                key, studio_inbox.attach_job, bot, state_path, post_id, pending["media"],
                 pending.get("text", ""), pending.get("message_id"), out,
             )  # fmt: skip
             return 1
@@ -1173,6 +1176,14 @@ def watch(
     runner = JobRunner(threaded=True, out=out)
     total = 0
     try:
+        try:
+            import studio_file_post
+
+            # Сервис перезапускает каждая выкатка: заявка по файлу Шифу, которая в этот момент собиралась,
+            # не теряется.
+            studio_file_post.resume(bot, state_path, runner, out)
+        except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
+            out(f"[studio-watch] заявку по файлу поднять не удалось: {type(exc).__name__}: {exc}")
         while True:
             try:
                 total += poll_once(bot, state_path, timeout=timeout, out=out, runner=runner)
@@ -1494,6 +1505,11 @@ POST_FIELDS = (
     # Полные факты черновика: нужны, чтобы вернуть событие в ожидание,
     # если товарищ Шифу не ответил (TTL).
     "fact_dicts",
+    # Пост по файлу Шифу (studio_file_post): слова Шифу и справка — факты только этого черновика; особое задание
+    # тексту; сам файл — чтобы кнопка «Медиа» могла к нему вернуться.
+    "own_facts",
+    "brief",
+    "shifu_file",
     "show",
     "message_id",
     "message_kind",
