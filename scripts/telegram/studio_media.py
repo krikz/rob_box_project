@@ -128,8 +128,13 @@ def reader_title(claim: str, limit: int = 90) -> str:
     if match:
         text = CONVENTIONAL_RE.sub("", match.group(2)).strip()
     text = ISSUE_REF_RE.sub("", text).strip()  # «(#3780 C)» — номер карточки читателю не нужен (20.12)
+    text = CODE_LEAD_RE.sub("", text)  # «find_person v2 — подъехать к человеку…» → «подъехать к человеку…»
     text = text[:limit].rstrip(" .,:;")
     return text[:1].upper() + text[1:]
+
+
+# Имя из кода в начале заголовка PR: «find_person v2 — …», «face_node: …». Читателю нужно то, что после него.
+CODE_LEAD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+(?:\s+v\d+)?\s*(?:—|–|-|:)\s+(?=\S)")
 
 
 # Подвал картинки виден в канале: номеров PR там нет (решение Шифу 07.11). Номер PR остаётся в поле
