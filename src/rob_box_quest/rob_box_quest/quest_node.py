@@ -94,6 +94,7 @@ from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_
 from .log_setup import configure_package_logging
 from .map_start_fetch import MapStartFetcher
 from .supervisor_call import call_supervisor, report_service_visibility
+from .type_watcher import TypeWatcher
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -2311,6 +2312,9 @@ class QuestNode(Node):
         self._latest_odom: Optional[Odometry] = None
         self._status = StatusAggregator()
         self._service_watch = ServiceWatch()
+        # Сверка типов тем с графом ROS (#6302): на Lyrical узлы с разными версиями одного сообщения молча не
+        # слышат друг друга. Темы с расхождением — в /healthz консоли и в журнале.
+        self._type_watcher = TypeWatcher(self, self._status.set_type_mismatch)
         # Заряд робота — /battery_state (battery_state_publisher, #5558). Разбор живёт в агрегаторе
         # статуса (streams/status.py); когда этот источник дал заряд, запасные его не перебивают.
         self._battery_state_sub = self.create_subscription(
