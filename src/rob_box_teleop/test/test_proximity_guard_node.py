@@ -313,3 +313,30 @@ def test_tf_listener_stays_while_the_lidar_mount_is_unknown(fresh_node):
     assert n._tf_listener is listener
     assert "destroyed_subscriptions" not in n.__dict__
     assert len(n._points) == 0
+
+
+def blind(n, seconds, cmd):
+    """``seconds`` тактов без скана и одометрии (лидар или колёса замолчали), команда Nav2 ``cmd``."""
+    for _ in range(round(seconds / 0.05)):
+        n.clock += 0.05
+        subscription(n, "cmd_vel")(twist(cmd))
+        n._on_tick()
+
+
+def test_blind_guard_stops_a_forward_command_until_scan_and_odometry_return(node):
+    """#6456: на ходу пропали скан и одометрия — стоп держится, пока команда толкает вперёд и данных нет."""
+    drive(node, 1.0, 0.10, 0.10, gap=2.0)  # едем, стена далеко — чисто
+    assert not node.tracker.stopping
+    sent = len(stops(node))
+    blind(node, 1.0, 0.10)  # данных нет дольше STALE_S, Nav2 ведёт вперёд
+    assert node.tracker.stopping
+    assert len(stops(node)) > sent  # нулевой Twist в cmd_vel_emergency
+    assert "#6456" in str(node.get_logger().error.call_args)
+    drive(node, 2.5, 0.0, 0.10, gap=2.0)  # данные вернулись, впереди чисто — стоп отпущен
+    assert not node.tracker.stopping
+
+
+def test_blind_guard_lets_the_robot_back_off(node):
+    drive(node, 1.0, 0.10, 0.10, gap=2.0)
+    blind(node, 1.0, -0.10)
+    assert not node.tracker.stopping

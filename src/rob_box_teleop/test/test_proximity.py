@@ -510,3 +510,43 @@ def test_command_mux_picks_the_freshest_highest_priority_source_like_twist_mux()
     assert mux.current(0.6) == (-0.1, 0.0)  # пульт свеж (timeout 0.5) — он
     assert mux.current(0.8) == (0.15, 0.0)  # пульт протух — снова Nav2
     assert mux.current(1.1) is None  # и Nav2 протух
+
+
+# -- слепота (#6456): скан или одометрия не приходят ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cmd, stop",
+    [
+        ((0.20, 0.0), True),  # вперёд
+        ((0.0, 0.5), True),  # разворот на месте — углы корпуса заметают круг
+        ((-0.10, 0.3), True),  # назад с поворотом — тоже крутит
+        ((-0.10, 0.0), False),  # назад — можно, как у обычного стопа
+        ((0.0, 0.0), False),  # ноль — стоящему слепота не опасна
+        (None, False),  # свежей команды нет
+    ],
+)
+def test_blind_guard_stops_forward_and_turning_commands_only(cmd, stop):
+    zone = px.classify(px.blind_threat(cmd, TH), TH)
+    assert (zone == px.ZONE_STOP) is stop
+
+
+def test_blind_stop_has_no_distance_in_the_log():
+    tracker = px.ZoneTracker(TH)
+    tr = tracker.update(0.0, px.blind_threat((0.2, 0.0), TH))
+    assert tr.zone == px.ZONE_STOP
+    assert px.describe(tr) == "зона clear → stop (до корпуса —)"
+
+
+def test_blind_stop_releases_after_the_hold_once_the_command_stops():
+    tracker = px.ZoneTracker(TH)
+    tracker.update(0.0, px.blind_threat((0.2, 0.0), TH))
+    t = 0.0
+    while t < TH.stop_hold_s:  # команда толкает вперёд — стоп держится
+        t += 0.05
+        tracker.update(t, px.blind_threat((0.2, 0.0), TH))
+        assert tracker.stopping
+    while t < TH.stop_hold_s + TH.release_s + 0.1:  # команда снята — стоп отпускается за release_s
+        t += 0.05
+        tracker.update(t, px.blind_threat(None, TH))
+    assert not tracker.stopping
