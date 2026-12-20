@@ -143,12 +143,19 @@ def takes(state: dict, note: str, reply_to: Optional[int] = None, now: Optional[
 
 CANCEL_WORDS = ("отмена", "отмени", "не надо", "не нужно", "не делай", "не собирай", "забей", "передумал")
 CANCEL_ANSWER = "Понял: пост с этим файлом не собираю. Файл сохранён — пришли его снова, когда понадобится."
+# «Не надо музыку», «звук не нужен» — просьба о самом файле, а не отказ от поста (20.12 Шифу просил оставить звук).
+ABOUT_FILE_RE = re.compile(r"(?i)музык|звук|трек|голос|подпис|текст|обрез|кадр")
 
 
 def cancels(note: str) -> bool:
-    """«Не надо», «отмена» в ответ на вопрос о файле — не описание, а отказ от поста."""
+    """«Не надо», «отмена» в ответ на вопрос о файле — не описание, а отказ от поста.
+
+    Только короткая реплика (до трёх слов) и не о самом файле: «не надо музыку» — просьба, её место в описании.
+    """
     low = " ".join((note or "").lower().split())
-    return len(low) <= 40 and any(word in low for word in CANCEL_WORDS)
+    if len(low.split()) > 3 or ABOUT_FILE_RE.search(low):
+        return False
+    return any(word in low for word in CANCEL_WORDS)
 
 
 def close(state: dict) -> None:
