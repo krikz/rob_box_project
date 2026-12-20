@@ -72,6 +72,17 @@ def test_a_post_not_about_runs_gets_its_own_card_not_a_warehouse_run(request_tex
     assert plan["template"] == "post_card" and plan["runs"] == []
 
 
+def test_the_card_goes_before_a_timeline_of_the_same_area():
+    """20.12: «Анимация» к посту о карточке «кто перед роботом» собрала таймлайн пяти правок мостика."""
+    sibling = dict(FACTS[0], key="pr:4790", claim="PR #4790 влит в develop: feat(face): лицо щурится на ярком свете",
+                   source="PR #4790 (u)", merged_at="2026-11-15T10:00:00Z")  # fmt: skip
+    facts = FACTS + [sibling]
+    options = video.feasible(POST, facts, CATALOG)
+    assert "timeline" in options and "post_card" in options, "таймлайн той же области собрать можно"
+    plan = video.plan_by_code(POST, "анимацию", CATALOG, options, facts)
+    assert plan["template"] == "post_card"
+
+
 @pytest.mark.parametrize("request_text", ["покажи прогон сверху", "видео до и после", "самый длинный заезд по складу"])
 def test_asking_for_a_run_still_gets_the_run(request_text):
     options = video.feasible(POST, FACTS, CATALOG)
@@ -117,7 +128,9 @@ def test_video_of_the_card_holds_the_finished_picture(tmp_path):
     ctx = video.Context(gate=None, work=tmp_path, facts=FACTS, record=POST, progress=Progress())
     path, reason = video.build({"template": "post_card", "runs": []}, "mp4", ctx, CATALOG)
     assert reason == "" and path.suffix == ".mp4"
-    assert 3.8 <= _duration(path) <= 4.3, "секунда появления и три секунды готовой карточки"
+    elements = len(smedia.fitting_card_spec(POST, FACTS)["lines"]) + 1  # заголовок и строки появляются по очереди
+    appear = elements * 0.5
+    assert appear + 2.8 <= _duration(path) <= appear + 3.3, "полсекунды на элемент и три секунды готовой карточки"
 
 
 def test_gif_to_mp4_keeps_the_last_frame_in_the_studio_and_in_the_album(tmp_path, monkeypatch):

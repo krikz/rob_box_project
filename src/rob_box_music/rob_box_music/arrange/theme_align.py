@@ -39,6 +39,8 @@ SEED_WINDOWS = 3
 SEED_TOLERANCE = 3
 #: Транспозиций (по высотному классу) на окно: самые частые среди голосов кластера.
 OFFSETS_PER_WINDOW = 2
+#: Годность выше не бывает (доля эталона, ``0..1``): найдя её, :func:`best_match` дальше не ищет.
+PERFECT = 1.0
 
 
 def pitches(contour: Sequence[int]) -> List[int]:
@@ -155,7 +157,11 @@ def best_match(voices: Mapping[str, Sequence[int]], refs: Sequence[Sequence[int]
                ) -> Optional[Tuple[float, str, int]]:
     """Лучшая годность эталонов ``refs`` (высоты нот, :func:`pitches`) среди голосов ``voices`` (высоты нот):
     ``(годность, голос, номер ноты начала)``. Голос короче эталона не рассматривается; нет ни одной пары — ``None``.
-    Ничья — голос раньше в ``voices``, затем раньше в пьесе."""
+    Ничья — голос раньше в ``voices``, затем раньше в пьесе.
+
+    Годность :data:`PERFECT` — потолок: лучший результат заменяет только строго большая годность, поэтому, найдя
+    её, перебор кончается — итог тот же, а остальные голоса и эталоны не считаются (rob_box_project#3526: материал с
+    голосами партий выбирался до ≈0,4 с)."""
     best: Optional[Tuple[float, str, int]] = None
     unique = list(dict.fromkeys(tuple(r) for r in refs))
     for name, voice in voices.items():
@@ -166,6 +172,8 @@ def best_match(voices: Mapping[str, Sequence[int]], refs: Sequence[Sequence[int]
             share, start = _share(voice, idx, ref)
             if best is None or share > best[0]:
                 best = (share, name, start)
+                if share >= PERFECT:
+                    return best
     return best
 
 
@@ -176,4 +184,5 @@ def contour_fit(steps: Sequence[int], ref_steps: Sequence[int]) -> float:
     return got[0] if got else 0.0
 
 
-__all__ = ["GAP", "OFFSETS_PER_WINDOW", "SEED_TOLERANCE", "SEED_WINDOWS", "best_match", "contour_fit", "pitches"]
+__all__ = ["GAP", "OFFSETS_PER_WINDOW", "PERFECT", "SEED_TOLERANCE", "SEED_WINDOWS", "best_match", "contour_fit",
+           "pitches"]

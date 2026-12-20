@@ -43,6 +43,10 @@ class Bot:
         self.calls.append(("editMessageMedia", str(path), message_id))
         return {"ok": True, "result": {"message_id": message_id}}
 
+    def delete_message(self, chat_id, message_id):
+        self.calls.append(("deleteMessage", message_id))
+        return {"ok": True}
+
 
 class Progress:
     """Подставка индикатора: только запоминает, что сказали."""
@@ -85,7 +89,6 @@ def wire(monkeypatch, tmp_path):
         return built, ""
 
     monkeypatch.setattr(motion.video, "build", fake_build)
-    monkeypatch.setattr(motion.jobs, "update_draft", lambda bot, record, chat_id, new_media=None: (True, ""))
     monkeypatch.setattr(motion.jobs, "run_dir", lambda: tmp_path)
 
     def fake_save(state_path, post_id, fields):
@@ -190,16 +193,23 @@ def test_missing_file_rebuilds(wire, tmp_path):
 # ------------------------------------------------------------------ доставка
 
 
-def test_video_goes_as_new_message(wire):
-    """Ролик приходит отдельным сообщением, а не только правкой черновика."""
+def test_video_comes_as_the_draft_itself_below(wire):
+    """Ролик приходит самим черновиком — новым сообщением, один раз; прежнее сообщение убирается.
+
+    Правка на месте не годится: Telegram кэширует превью, и клиент показывает старую картинку (07.11);
+    отдельное сообщение с роликом плюс правка черновика — два места, куда смотреть (20.12).
+    """
     calls, built = wire
     bot, progress = Bot(), Progress()
 
     assert motion.refine_motion(bot, Path("state.json"), {"id": "p1", "message_id": 40}, [], "video", progress, 495039871) is True
     media_calls = [c for c in bot.calls if c[0] == "sendMedia"]
-    assert media_calls, "ролик не отправлен отдельным сообщением"
-    assert media_calls[0][1] == str(built)
-    assert "видео" in media_calls[0][2]
+    assert len(media_calls) == 1, "ролик должен прийти один раз — самим черновиком"
+    assert media_calls[0][1] == str(built) and media_calls[0][2].startswith("<i>Черновик p1</i>")
+    assert ("deleteMessage", 40) in bot.calls and "editMessageMedia" not in [c[0] for c in bot.calls]
+    _, fields = calls["saved"]
+    assert fields["message_id"] == 777 and fields["old_message_ids"] == [40] and fields["last_motion"]["message_id"] == 777
+    assert "следующим сообщением" in progress.finished
 
 
 def test_failed_upload_is_not_reported_as_done(wire):

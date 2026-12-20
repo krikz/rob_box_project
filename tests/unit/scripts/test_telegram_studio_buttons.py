@@ -86,6 +86,10 @@ class Bot:
         self.calls.append(("editMessageMedia", str(path), message_id, caption))
         return {"ok": True}
 
+    def delete_message(self, chat_id, message_id):
+        self.calls.append(("deleteMessage", message_id))
+        return {"ok": True}
+
     def send_media(self, chat_id, path, caption="", keyboard=None, above=False):
         self.calls.append(("sendMedia", str(path), caption, keyboard))
         return self._ok()
@@ -181,7 +185,12 @@ def test_refine_press_does_not_create_empty_record(tmp_path):
 # --------------------------------------------------------------------------- 2. «Медиа»
 
 
-def test_media_press_is_answered_then_media_replaced_in_place(run_env):
+def test_media_press_is_answered_then_the_draft_comes_again_below(run_env):
+    """«Медиа» нажата — черновик с новой картинкой приходит последним сообщением, прежний убран (20.12).
+
+    Раньше картинка менялась в том же сообщении: индикатор «Готово» приходил ниже и уводил черновик с экрана,
+    а клиент ещё и показывал старое превью из кэша — результата нажатия не было видно.
+    """
     path = run_env / "state.json"
     _draft(path)
     bot = Bot([_press("p1", "media")])
@@ -189,14 +198,34 @@ def test_media_press_is_answered_then_media_replaced_in_place(run_env):
     names = bot.names()
     assert names[0] == "answerCallbackQuery" and bot.calls[0][1] == "Делаю…"
     assert "sendChatAction" in names
-    media_calls = [c for c in bot.calls if c[0] == "editMessageMedia"]
-    assert media_calls and media_calls[0][2] == 77, "медиа меняется в том же сообщении"
-    assert media_calls[0][1].endswith(".png")
+    sent = [c for c in bot.calls if c[0] == "sendMedia"]
+    assert len(sent) == 1 and sent[0][1].endswith(".png"), "черновик с новым медиа приходит заново"
+    assert sent[0][2].startswith("<i>Черновик p1</i>") and sent[0][3]["inline_keyboard"], "с подписью-постом и кнопками"
+    assert ("deleteMessage", 77) in bot.calls, "прежнее сообщение убрано"
+    assert names.index("sendMedia") < names.index("deleteMessage"), "сначала новая версия, потом уборка"
+    assert "editMessageMedia" not in names
     record = st.load_state(path)["posts"]["p1"]
-    assert record["message_kind"] == "media" and record["media_choice"] == "infographic:timeline"
+    assert record["message_kind"] == "media" and record["media_choice"] == "infographic:card", "первой — карточка поста"
+    assert record["message_id"] not in (None, 77) and record["old_message_ids"] == [77]
     progress_texts = [c[1] for c in bot.calls if c[0] in ("sendMessage", "editMessageText")]
-    assert "Готово" in progress_texts[-1]
+    assert "Готово" in progress_texts[-1] and "следующим сообщением" in progress_texts[-1]
     assert "Рисую инфографику" in progress_texts[-1]
+
+
+def test_a_message_telegram_will_not_delete_loses_its_buttons_and_points_below(run_env):
+    path = run_env / "state.json"
+    _draft(path)
+
+    class TooOld(Bot):
+        def delete_message(self, chat_id, message_id):
+            self.calls.append(("deleteMessage", message_id))
+            return {"ok": False, "description": "Bad Request: message can't be deleted"}
+
+    bot = TooOld([_press("p1", "media")])
+    studio.poll_once(bot, path, timeout=0, out=lambda _m: None)
+    notes = [c for c in bot.calls if c[0] == "editMessageText" and c[2] == 77]
+    assert notes and "новая версия — ниже" in notes[-1][1], "старое сообщение осталось без кнопок и с пометкой"
+    assert st.load_state(path)["posts"]["p1"]["message_id"] != 77
 
 
 def test_media_press_without_draft_says_why(run_env):
@@ -213,13 +242,15 @@ def test_media_failure_from_telegram_is_reported(run_env):
     _draft(path)
 
     class Refusing(Bot):
-        def edit_message_media(self, *a, **k):
+        def send_media(self, *a, **k):
             return {"ok": False, "description": "Bad Request: wrong file"}
 
     bot = Refusing([_press("p1", "media")])
     studio.poll_once(bot, path, timeout=0, out=lambda _m: None)
     last = [c[1] for c in bot.calls if c[0] in ("sendMessage", "editMessageText")][-1]
-    assert "Меняю медиа" in last and "wrong file" in last
+    assert "Присылаю черновик с новым медиа" in last and "wrong file" in last
+    assert "deleteMessage" not in bot.names(), "новая версия не ушла — прежний черновик остаётся"
+    assert st.load_state(path)["posts"]["p1"]["message_id"] == 77
 
 
 # --------------------------------------------------------------------------- 3. ответ без ожидания
@@ -527,7 +558,10 @@ def test_draft_in_question_prefers_reply_then_freshest_and_does_not_guess():
 
 
 def test_free_text_edits_latest_draft_in_place(run_env, monkeypatch):
-    """«Убери номера PR» в личке — правка черновика на месте, а не болтовня."""
+    """«Убери номера PR» в личке — правка черновика, а не болтовня.
+
+    Файла картинки на диске уже нет: прислать черновик заново значило бы потерять её в чате — правим подпись на месте.
+    """
     path = run_env / "state.json"
     _draft(path, message_kind="media", media_path=str(run_env / "a.png"))
     seen = {}
@@ -557,6 +591,36 @@ def test_free_text_edits_latest_draft_in_place(run_env, monkeypatch):
     captions = [c for c in bot.calls if c[0] == "editMessageCaption"]
     assert captions and captions[0][2] == 77
     assert st.load_state(path)["posts"]["p1"]["body_html"].startswith("<b>Сторож</b> честный")
+
+
+def test_text_button_sends_the_new_version_below_and_keeps_the_picture(run_env, monkeypatch):
+    """«Короче» — новая версия приходит последним сообщением с той же картинкой; тот же текст второй раз не шлём."""
+    path = run_env / "state.json"
+    picture = run_env / "a.png"
+    picture.write_bytes(b"png")
+    _draft(path, message_kind="media", media_path=str(picture))
+    body = {"text": "<b>Сторож</b> честный. #роббокс #навигация"}
+
+    def fake_produce(record, facts, instruction, shifu_rules=None):
+        return {"body_html": body["text"], "tags": ["#роббокс", "#навигация"], "problems": [], "ok": True, "why": "",
+                "why_problems": [], "checks": {"numbers": 0, "numbers_ok": 0, "length": 30}}  # fmt: skip
+
+    monkeypatch.setattr(jobs, "_produce", fake_produce)
+    bot = Bot([_press("p1", "shorter")])
+    studio.poll_once(bot, path, timeout=0, out=lambda _m: None)
+    sent = [c for c in bot.calls if c[0] == "sendMedia"]
+    assert len(sent) == 1 and sent[0][1] == str(picture) and "честный" in sent[0][2]
+    assert ("deleteMessage", 77) in bot.calls and "editMessageCaption" not in bot.names()
+    record = st.load_state(path)["posts"]["p1"]
+    assert record["body_html"] == body["text"] and record["message_id"] != 77 and record["old_message_ids"] == [77]
+    final = [c[1] for c in bot.calls if c[0] in ("sendMessage", "editMessageText")][-1]
+    assert "новая версия черновика — следующим сообщением" in final
+
+    again = Bot([_press("p1", "shorter", update_id=2)])
+    studio.poll_once(again, path, timeout=0, out=lambda _m: None)
+    assert "sendMedia" not in again.names() and "deleteMessage" not in again.names()
+    final = [c[1] for c in again.calls if c[0] in ("sendMessage", "editMessageText")][-1]
+    assert "совпала со старой" in final
 
 
 def test_free_text_without_reply_is_conversation_not_edit(run_env, monkeypatch):

@@ -15,8 +15,11 @@
   * постабельность (POSTABILITY_BONUS) — есть ли своя картинка к теме;
   * повтор (REPEAT_PENALTY) — тему, которую уже показывали, уводят в конец
     очереди (факт из ленты при этом НЕ исчезает — решение Шифу 06.11);
-  * свежесть — только последний признак, когда баллы равны: при равенстве
-    свежий факт приоритетнее старого (в баллы свежесть не входит).
+  * кухня (KITCHEN_PENALTY) — синхронизация веток, сборка, скрипты, CI и
+    выкатка темой не становятся, но из ленты не уходят (#6307);
+  * давность (STALE_PENALTY_*) — неделю свежесть тему не выбирает, старше
+    недели факт теряет баллы по дням (#6307); при равенстве баллов свежий
+    факт по-прежнему приоритетнее старого.
 
 Модуль чистый: ни сети, ни модели, ни файлов. Только функции и числа.
 """
@@ -95,14 +98,28 @@ INTEREST_WORDS = (
 # графикой, и картинка совпадает с темой.
 POSTABILITY_BONUS = 10
 
+# --- давность -----------------------------------------------------------------
+# Неделю свежесть тему не выбирает (п. 2 контракта #4702: решают вид, масштаб и
+# интерес). Старше недели факт теряет баллы за каждый день, но не больше
+# STALE_PENALTY_MAX. Разбор #6307 (20.12): масштаб упирается в потолок у любого PR
+# от 20 файлов, и черновик 20.12 вышел про PR #4802 от 17.11 — 78 баллов против
+# 74 у восьми тем этой недели; свежесть до сравнения не доходила.
+# Возраст меряется от самого свежего факта списка, а не по часам: выбор остаётся
+# чистой функцией фактов. Факт без даты штрафа не получает — его возраст неизвестен.
+FRESH_DAYS = 7
+STALE_PENALTY_PER_DAY = 3
+STALE_PENALTY_MAX = 60
+SECONDS_PER_DAY = 86400
+
 # --- повтор -------------------------------------------------------------------
 # Тему, которую уже показывали и не взяли, предлагают снова, но в самом конце
-# очереди. Штраф больше любой суммы баллов (60 + 40 + 20 + 10 = 130), поэтому
-# показанная тема всегда ниже любой непоказанной, а порядок между показанными
-# остаётся прежним. Из ленты факт при этом НЕ исчезает (решение Шифу 06.11):
-# когда остальные темы закончатся, до неё очередь дойдёт.
+# очереди. Штраф больше любой суммы баллов (60 + 40 + 20 + 10 = 130) вместе с
+# наибольшим штрафом за давность, поэтому показанная тема всегда ниже любой
+# непоказанной, даже месячной давности, а порядок между показанными остаётся
+# прежним. Из ленты факт при этом НЕ исчезает (решение Шифу 06.11): когда
+# остальные темы закончатся, до неё очередь дойдёт.
 MAX_SCORE = 130  # вид события + масштаб + интерес + своя графика
-REPEAT_PENALTY = MAX_SCORE + 20
+REPEAT_PENALTY = MAX_SCORE + STALE_PENALTY_MAX + 20
 
 # Минимальная длина утверждения: короткое («новый ADR») — не тема для поста.
 MIN_CLAIM_CHARS = 20
@@ -129,7 +146,35 @@ DRAFT_PREFIXES = ("wip ", "wip:", "[wip]", "(wip)")
 CLAIM_MARKER = "влит в develop:"
 # Штраф уводит черновик на самое дно: он остаётся в списке (факт из очереди
 # не убирается), но темой поста не становится, пока есть обычные темы.
-DRAFT_PENALTY = MAX_SCORE + 20
+DRAFT_PENALTY = MAX_SCORE + STALE_PENALTY_MAX + 20
+
+# --- кухня ----------------------------------------------------------------------
+# Правка «про репозиторий» — синхронизация веток, сборка, скрипты, CI, выкатка —
+# не тема поста (#6307, п. 2): читатель её не видит. studio_facts отсекает часть
+# таких правок по типу (BORING_PREFIXES), но «merge: develop → feature/lyrical»,
+# «build(…)» и правки с областью scripts/ci/deploy проходили в ленту видимыми и
+# по числу файлов стояли вровень с темами недели (19–20.12: синхронизация №5 —
+# 70 баллов, «fix(scripts)» — 74). Как и черновик, такой факт остаётся в ленте,
+# но темой не становится, пока есть обычные. Область считается кухней, только
+# если в скобках нет ничего, кроме кухни: «fix(nav,scripts)» — про навигацию.
+KITCHEN_PREFIXES = ("merge:", "merge ", "build:", "build(", "revert", "chore", "ci:", "ci(")
+# studio — сама студия контента: ролики и посты, а не робот (20.12: «прогон — считать достигнутые цели» шёл бы
+# в дневник как новость навигации).
+KITCHEN_SCOPES = frozenset({"ci", "deploy", "scripts", "lint", "deps", "release", "build", "studio"})
+KITCHEN_PENALTY = DRAFT_PENALTY
+SCOPE_RE = re.compile(r"^[a-z]+\(([^)]*)\)")
+
+
+def _title(text: str) -> str:
+    """Заголовок правки: из утверждения факта («PR #N влит в develop: …») снимается префикс вида факта."""
+    body = (text or "").strip()
+    marker = body.lower().find(CLAIM_MARKER)
+    if marker >= 0:
+        # Отдельно, а не прямо в срез: black ставит перед «:» пробел, а flake8
+        # (E203) за это ругается.
+        start = marker + len(CLAIM_MARKER)
+        body = body[start:].strip()
+    return body
 
 
 def is_draft(text: str) -> bool:
@@ -138,14 +183,22 @@ def is_draft(text: str) -> bool:
     Работает и с заголовком PR, и с утверждением факта («PR #N влит в develop:
     WIP …») — ради этого снимается префикс вида факта.
     """
-    body = (text or "").strip()
-    marker = body.lower().find(CLAIM_MARKER)
-    if marker >= 0:
-        # Отдельно, а не прямо в срез: black ставит перед «:» пробел, а flake8
-        # (E203) за это ругается.
-        start = marker + len(CLAIM_MARKER)
-        body = body[start:].strip()
-    return body.lower().startswith(DRAFT_PREFIXES)
+    return _title(text).lower().startswith(DRAFT_PREFIXES)
+
+
+def is_kitchen(text: str) -> bool:
+    """Правка про репозиторий, а не про робота: синхронизация, сборка, скрипты, CI, выкатка (#6307).
+
+    Как и is_draft, понимает и заголовок PR, и утверждение факта.
+    """
+    body = _title(text).lower()
+    if body.startswith(KITCHEN_PREFIXES):
+        return True
+    match = SCOPE_RE.match(body)
+    if not match:
+        return False
+    scopes = {scope.strip() for scope in match.group(1).split(",") if scope.strip()}
+    return bool(scopes) and scopes <= KITCHEN_SCOPES
 
 
 def kind_score(fact: dict) -> int:
@@ -206,19 +259,48 @@ def draft_penalty(fact: dict) -> int:
     return 0
 
 
-def score(fact: dict, facts: list) -> int:
+def kitchen_penalty(fact: dict) -> int:
+    """Штраф за правку про репозиторий (#6307): влитый PR синхронизации, сборки, скриптов, CI, выкатки."""
+    if fact.get("kind") == "merged_pr" and is_kitchen(fact.get("claim") or ""):
+        return KITCHEN_PENALTY
+    return 0
+
+
+def newest_time(facts: list) -> float | None:
+    """Момент самого свежего события в списке: от него меряется давность (секунды эпохи)."""
+    moments = [_time_key(fact) for fact in facts or [] if _fact_time(fact) is not None]
+    return max(moments) if moments else None
+
+
+def stale_penalty(fact: dict, newest: float | None) -> int:
+    """Штраф за давность: неделю — ничего, дальше STALE_PENALTY_PER_DAY за день, не больше STALE_PENALTY_MAX."""
+    if newest is None or _fact_time(fact) is None:
+        return 0
+    age_days = (newest - _time_key(fact)) / SECONDS_PER_DAY
+    if age_days <= FRESH_DAYS:
+        return 0
+    return min(int((age_days - FRESH_DAYS) * STALE_PENALTY_PER_DAY), STALE_PENALTY_MAX)
+
+
+def score(fact: dict, facts: list, newest: float | None = None) -> int:
     """Итоговые баллы факта: чем больше, тем интереснее тема.
 
-    Свежесть сюда НЕ входит: при равенстве баллов решает она, но сама по себе
-    свежесть тему не выбирает (иначе свежий мелкий fix снова победил бы).
+    Свежесть в пределах недели сюда НЕ входит: при равенстве баллов решает она,
+    но сама по себе свежесть тему не выбирает (иначе свежий мелкий fix снова
+    победил бы). Факт старше недели теряет баллы за давность — от самого свежего
+    факта списка (``newest``; не задан — считается по ``facts``).
     """
+    if newest is None:
+        newest = newest_time(facts)
     return (
         kind_score(fact)
         + scale_score(fact)
         + interest_score(fact)
         + postability_score(fact, facts)
+        - stale_penalty(fact, newest)
         - repeat_penalty(fact)
         - draft_penalty(fact)
+        - kitchen_penalty(fact)
     )
 
 
@@ -231,7 +313,8 @@ def rank(facts: list) -> list:
     usable = [f for f in facts or [] if _claim_len(f) >= MIN_CLAIM_CHARS]
     if not usable:
         return []
-    rows = [(score(fact, usable), _time_key(fact), index, fact) for index, fact in enumerate(usable)]
+    newest = newest_time(usable)
+    rows = [(score(fact, usable, newest), _time_key(fact), index, fact) for index, fact in enumerate(usable)]
     rows.sort(key=lambda row: (-row[0], -row[1], row[2]))
     return [row[3] for row in rows]
 

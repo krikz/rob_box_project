@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -617,6 +618,8 @@ def media_line(idea: dict) -> str:
     parts = []
     if ref:
         parts.append(ref)
+    if choice.startswith("inbox:"):
+        parts.append("файл, который прислал товарищ Шифу, — пост выходит с ним; текст не должен с ним спорить")
     if choice.startswith("compare:") or ":stacked" in choice or ":side_by_side" in choice:
         parts.append("ролик «до/после» с замерами дрейфа локализации на складе Depot (HIL)")
         parts.append(
@@ -656,14 +659,28 @@ def build_prompt(facts: list, rules: str, media_ref: str = "") -> str:
     )
 
 
-def call_minimax(prompt: str, model: str = DEFAULT_MODEL, api_key: Optional[str] = None, timeout: int = 240) -> dict:
-    """MiniMax → JSON. Ошибка — не исключение наружу, а {"error": ...}."""
+def call_minimax(
+    prompt: str,
+    model: str = DEFAULT_MODEL,
+    api_key: Optional[str] = None,
+    timeout: int = 240,
+    image: Optional[bytes] = None,
+) -> dict:
+    """MiniMax → JSON. Ошибка — не исключение наружу, а {"error": ...}.
+
+    ``image`` — JPEG, который модель видит вместе с заданием (лист кадров файла Шифу, studio_file_look). Проба 20.12:
+    MiniMax-M3.1-Flash описывает кадры по картинке в сообщении за ~9 с.
+    """
     key = api_key or os.environ.get("MINIMAX_API_KEY", "")
     if not key:
         return {"error": "MINIMAX_API_KEY не задан"}
+    content = prompt
+    if image is not None:
+        picture = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
+        content = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": picture}}]
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": content}],
         "temperature": 0.3,
         "max_tokens": 8000,
         **thinking_params(model),
@@ -1121,6 +1138,123 @@ def validate_post(
     for pattern, what in lib.POST_FORBIDDEN:
         if pattern.search(body):
             problems.append(f"в тексте {what}")
+    problems += code_name_problems(body)
+    return problems
+
+
+# Имя из кода: слова через подчёркивание («find_person», «person_detections»). Читателю оно ничего не говорит.
+# Адрес канала («@robbox_project») и ссылка («github.com/…/rob_box_project») — не имена из кода.
+CODE_NAME_RE = re.compile(r"(?<![@/.\w-])[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+(?![\w/])")
+CODE_SPAN_RE = re.compile(r"<(code|pre)\b[^>]*>.*?</\1>", re.S | re.I)
+
+
+def code_name_problems(body: str) -> list:
+    """Имена из кода в тексте поста: вне ``<code>`` им не место, а в заголовке — и в ``<code>`` тоже.
+
+    Заготовка дневника 20.12 вышла с тезисом «Find_person v2: робот умеет подъехать к человеку…»: модель взяла
+    имя навыка из заголовка PR. Задание и раньше просило ставить имена узлов и параметров в ``<code>``, только
+    если без них не понять, — теперь это проверяет код, и не прошедший текст получает повтор с причиной.
+    """
+    headline = (body or "").strip().split("\n", 1)[0]
+    in_headline = sorted(set(CODE_NAME_RE.findall(re.sub(r"<[^>]+>", " ", headline))))
+    problems = [f"в заголовке имя из кода «{name}» — заголовок пишется словами" for name in in_headline]
+    outside = CODE_SPAN_RE.sub(" ", body or "")
+    for name in sorted(set(CODE_NAME_RE.findall(re.sub(r"<[^>]+>", " ", outside))) - set(in_headline)):
+        problems.append(f"в тексте имя из кода «{name}» — назови по-человечески или поставь в <code>")
+    return problems
+
+
+# Пост по файлу Шифу (studio_file_post): что код проверяет сверх обычного. Разбор 20.12, ролик с рэпом: модель
+# написала «химрой» вместо «химерой», «живую проверку на настоящем роботе пока не делали» под видео с настоящим
+# роботом и <code>chimera_perform</code> — оговорку и имя она взяла из справки по старой правке.
+FILE_CHECK_RE = re.compile(r"(?i)провер|прогон|испыт|тестир")
+WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
+DISTORT_MIN = 5  # букв: короче слова не сверяем — «реп» и «рэп» пусть остаются, как написал Шифу
+SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _norm(word: str) -> str:
+    return word.lower().replace("ё", "е")
+
+
+def _distance(first: str, second: str) -> int:
+    """Расстояние Левенштейна: сколько букв вставить, убрать или заменить."""
+    previous = list(range(len(second) + 1))
+    for row, char in enumerate(first, 1):
+        current = [row]
+        for column, other in enumerate(second, 1):
+            current.append(min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (char != other)))
+        previous = current
+    return previous[-1]
+
+
+def _same_word(first: str, second: str) -> bool:
+    """Одно слово в разных формах: общее начало от четырёх букв, различие только в окончании (до трёх букв)."""
+    common = 0
+    for char, other in zip(first, second):
+        if char != other:
+            break
+        common += 1
+    return common >= 4 and len(first) - common <= 3 and len(second) - common <= 3
+
+
+def distorted_words(body: str, notes: list, facts: list) -> list:
+    """Слова Шифу, которые модель исказила: «химрой» вместо «химерой».
+
+    Форма слова («Химеры» при «химерой») — не искажение; слово, которое есть в фактах в любой форме, тоже: Шифу
+    мог опечататься («гипрожаба»), а модель — поправить его по справке («Гипножаба»).
+    """
+    source = {_norm(word) for word in WORD_RE.findall(" ".join(notes or [])) if len(word) >= DISTORT_MIN}
+    parts = [part for fact in facts for part in [fact.get("claim") or "", *(fact.get("evidence") or [])]]
+    known = {_norm(word) for word in WORD_RE.findall(" ".join(parts)) if len(word) >= DISTORT_MIN} | source
+    problems = []
+    for word in dict.fromkeys(_norm(word) for word in WORD_RE.findall(re.sub(r"<[^>]+>", " ", body or ""))):
+        if len(word) < DISTORT_MIN or word in known or any(_same_word(word, other) for other in known):
+            continue
+        close = sorted(other for other in source if other[:2] == word[:2] and _distance(word, other) <= 2)
+        if close:
+            problems.append(f"слово «{word}» искажено — у Шифу «{close[0]}»: напиши его, как у него")
+    return problems
+
+
+# Строка факта о файле с распознанной речью (studio_file_look.evidence): речь в посте только пересказом.
+SPEECH_LINE = "Речь в ролике (распознано автоматически"
+QUOTE_RE = re.compile(r"«([^»]{12,})»")
+
+
+def quoted_speech(body: str, facts: list) -> list:
+    """Распознанную речь процитировали: живая проба 20.12 — «только что разучился» вместо «только что проснулся».
+
+    Whisper ошибается в словах, а цитата в посте — это «робот сказал ровно так». Пересказ («робот здоровается и
+    говорит, что готов к приключениям») — можно. Короткие кавычки — названия («Гипножаба», «бр-р-р») — не цитаты.
+    """
+    lines = [line for fact in facts for line in fact.get("evidence") or [] if line.startswith(SPEECH_LINE)]
+    spoken = [quote for line in lines for quote in re.findall(r"«([^»]+)»", line)]
+    heard = {_norm(word) for quote in spoken for word in WORD_RE.findall(quote) if len(word) >= 4}
+    if not heard:
+        return []
+    for quote in QUOTE_RE.findall(re.sub(r"<[^>]+>", " ", body or "")):
+        words = [_norm(word) for word in WORD_RE.findall(quote) if len(word) >= 4]
+        matched = [word for word in words if word in heard or any(_same_word(word, other) for other in heard)]
+        if len(words) >= 3 and 2 * len(matched) >= len(words):
+            return [f"речь из ролика не цитируй — распознавание ошибается в словах; перескажи смысл: «{quote[:60]}»"]
+    return []
+
+
+def file_post_problems(body: str, notes: list, facts: list) -> list:
+    """Проверки поста по файлу Шифу: искажённые его слова, оговорки о проверках, имена из кода даже в ``<code>``,
+    цитаты распознанной речи."""
+    problems = distorted_words(body, notes, facts) + quoted_speech(body, facts)
+    if not FILE_CHECK_RE.search(" ".join(notes or [])):
+        plain = " ".join(re.sub(r"<[^>]+>", " ", body or "").split())
+        said = [sentence for sentence in SENTENCE_RE.split(plain) if FILE_CHECK_RE.search(sentence)]
+        if said:
+            problems.append(
+                f"про проверки в посте по присланному файлу не пиши — файл сам показывает, что есть: «{said[0][:90]}»"
+            )
+    names = sorted(set(CODE_NAME_RE.findall(re.sub(r"<[^>]+>", " ", body or ""))))
+    if names:
+        problems.append(f"в посте по присланному файлу имён из кода нет совсем, даже в <code>: «{names[0]}»")
     return problems
 
 
@@ -1140,7 +1274,9 @@ def build_post_prompt(idea: dict, facts: list, rules: str, instruction: str = ""
         f"ЧТО ПОКАЗАТЬ: {idea.get('show', '')}\n"
         f"СРОК: {idea.get('deadline', '')}\n"
         f"МЕДИА: {media_line(idea)}\n\n"
-        f"ФАКТЫ:\n{extract_fact_text(facts)}\n\n"
+        # Особое задание поста (пост по файлу Шифу, studio_file_post): о чём писать и чего не утверждать.
+        + (f"ОСОБОЕ В ЭТОМ ПОСТЕ: {idea['brief']}\n\n" if idea.get("brief") else "")
+        + f"ФАКТЫ:\n{extract_fact_text(facts)}\n\n"
     )
     if instruction:
         current = idea.get("current_body") or ""
@@ -1160,6 +1296,9 @@ def build_post_prompt(idea: dict, facts: list, rules: str, instruction: str = ""
         "Канал — про поведение робота: пиши, что изменилось для робота и для читателя. Номеров и ссылок "
         "PR и issue, имён веток, типов коммитов вроде fix(...) и файлов репозитория в тексте НЕТ — "
         "такой текст отбивает проверка кодом. "
+        "Если в фактах сказано, где проверено и где ещё нет (симулятор, шлем, настоящий робот), так и напиши: "
+        "проверку в симуляторе не выдавай за работу на роботе. Пустых фраз вроде «подробности пока не выносим "
+        "в пост» не пиши: сказать нечего — пиши короче. "
         "Без эмодзи-цепочек и восклицаний. "
         f"Весь текст вместе с хештегами — не больше {CAPTION_TARGET} знаков: пост уходит подписью к "
         "картинке (лимит Telegram 1024). Хештеги — 2–4, только из словаря канала, последней строкой. "
@@ -1195,6 +1334,8 @@ def produce_post(
         tags = lib.extract_tags(body)
     own = facts if idea.get("fact_keys") else None
     problems = validate_post(body, tags, facts, has_media=has_media, own_facts=own)
+    if idea.get("file_notes"):
+        problems += file_post_problems(body, idea["file_notes"], facts)
     raw_why = result.get("why")
     why = raw_why.strip() if isinstance(raw_why, str) else ""
     why_problems = check_why(why, facts, own_facts=own)

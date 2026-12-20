@@ -63,7 +63,11 @@ def test_the_post_of_20_12_gets_its_own_card_not_a_stranger_timeline():
     spec = smedia.card_spec(POST, FACTS)
     assert spec["title"] == "Как это работает" and spec["subtitle"] == "17.11 · что поменялось в роботе"
     assert spec["headline"] == "Робот засыпает, когда кадр пустой и вокруг тихо"
-    assert spec["lines"] == [{"text": "Условие сна: пустой кадр и 10 минут тишины.", "source": smedia.TIMELINE_SOURCE}]
+    assert [line["text"] for line in spec["lines"]] == [
+        "Пока камера не видит никого и тишина длится 10 минут, лицо робота уходит в сон.",
+        "Условие сна: пустой кадр и 10 минут тишины.",
+    ], "главная мысль — первое предложение после заголовка, цитата — деталь"
+    assert all(line["source"] == smedia.TIMELINE_SOURCE and "tone" not in line for line in spec["lines"])
     assert all(smedia.is_public(text) for text in smedia.visible_text(spec))
     shown = " ".join(smedia.visible_text(spec))
     assert "Nav2" not in shown and "#4802" not in shown and "3780" not in shown
@@ -75,7 +79,7 @@ def test_a_timeline_of_the_same_topic_is_kept_and_reads_by_date():
     assert spec is not None
     assert [event["pr"] for event in spec["events"]] == ["#4790", "#4802"], "та же карточка, от старого к новому"
     assert [event["date"] for event in spec["events"]] == ["15.11", "17.11"]
-    assert smedia.options(POST, facts) == ["infographic:timeline", "infographic:card"]
+    assert smedia.options(POST, facts) == ["infographic:card", "infographic:timeline"], "таймлайн — по кнопке «Медиа»"
 
 
 def test_english_pr_titles_never_reach_the_picture():

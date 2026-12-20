@@ -15,12 +15,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import studio_state  # noqa: E402
 import studio_text as st  # noqa: E402
 import studio_topic as topic  # noqa: E402
 
@@ -51,6 +53,58 @@ def pick_fact(facts: list) -> dict:
     return facts[0] if facts else {}
 
 
+def pick_topic(facts: list, state: Optional[dict] = None, leads: Optional[list] = None, refetch=None) -> dict:
+    """Тема дневника: главное событие сюжета, который выбрал редактор движка feed-studio; иначе — ``pick_fact``.
+
+    Разбор 20.12 (#6307): по одному факту следующей темой выходила правка производительности недельной давности
+    («кадр камеры приходит в шлем размером под экран»), а в ленте были экскурсия и подъезд к людям — их видит
+    редактор движка, который собирает сюжеты и дайджест. Берём ВТОРОЙ по силе непоказанный сюжет: сильнейший
+    в то же утро уйдёт слоту сюжета, и два черновика об одном не нужны. Сюжет один — берём его.
+    Событие уже показано или отклонено, движка нет — выбор по фактам, как раньше.
+    """
+    if leads is None:
+        import studio_feed_reel
+
+        leads = studio_feed_reel.story_leads()
+    closed = set(studio_state.covered_keys(state or {}))
+    for record in ((state or {}).get("posts") or {}).values():
+        # одобренный пост ждёт слота, черновик ждёт решения: второй раз ту же тему не предлагаем
+        if isinstance(record, dict) and record.get("status") in ("approved", "proposed"):
+            closed.update(key for key in record.get("fact_keys") or [] if key)
+    by_key = {fact.get("key"): fact for fact in facts or []}
+    for lead in list(leads[1:2]) + list(leads[:1]):
+        key = str(lead.get("key") or "")
+        if not key or key in closed:
+            continue
+        fact = by_key.get(key)
+        if fact is None:
+            if refetch is None:
+                import studio_facts
+
+                def refetch(wanted):
+                    return studio_facts.refetch_fact_by_key(studio_facts.DEFAULT_REPO, wanted)
+
+            fact = refetch(key)
+        if fact and len((fact.get("claim") or "").strip()) >= topic.MIN_CLAIM_CHARS:
+            return {**fact, "key": key, "story_topics": list(lead.get("topics") or []), "story_channel": lead.get("channel") or ""}
+    return pick_fact(facts)
+
+
+def story_manifest(post: dict, fact: dict) -> dict:
+    """Запись для журнала показанного: тему дневника редактор движка не возьмёт в сюжет следом."""
+    media = str(post.get("media_path") or "")
+    if not media or not fact.get("story_topics") or not fact.get("story_channel"):
+        return {}
+    return {
+        "board": f"{fact['story_channel']}-post-{post.get('id')}",
+        "kind": "story",
+        "channel": fact["story_channel"],
+        "topics": list(fact["story_topics"]),
+        "clips": [],
+        "media": media,
+    }
+
+
 def pick_media(facts: list, fact: Optional[dict] = None) -> str:
     """Материал поста — из его же факта или из того же PR (правило — ``studio_media.own_media``).
 
@@ -68,15 +122,52 @@ def pick_media(facts: list, fact: Optional[dict] = None) -> str:
     return own[0]["source"] if own else ""
 
 
+def with_evidence(fact: dict, fetch=None) -> dict:
+    """Тема — PR, собранный без описания (до 20.12): дочитать описание, чтобы текст было из чего писать.
+
+    20.12 черновик по одному заголовку PR вышел пустым: «Подробности реализации и проверки пока не выносим
+    в пост», — а в описании было, что показывает карточка и что на роботе она ещё не проверена.
+    Нет сети или описания — факт как был.
+    """
+    match = re.fullmatch(r"pr:(\d+)", str(fact.get("key") or ""))
+    if fact.get("kind") != "merged_pr" or fact.get("evidence") or not match:
+        return fact
+    import studio_facts
+
+    read = fetch or (lambda number: studio_facts.pr_body(studio_facts.DEFAULT_REPO, number))
+    evidence = studio_facts.pr_evidence(read(match.group(1)))
+    return {**fact, "evidence": evidence} if evidence else fact
+
+
+def write_text(idea: dict, facts: list, model: str = st.DEFAULT_MODEL, repo_root: Path = st.REPO_ROOT) -> tuple:
+    """Текст по идее: модель пишет, код проверяет; не прошло — один повтор с причиной. (итог, сколько попыток).
+
+    Черновик уходит всегда с медиа (решение Шифу 06.11): лимит — подпись 1024 знака.
+    """
+    produced = st.produce_post(idea, facts, model=model, repo_root=repo_root, has_media=True)
+    if produced.get("error") or produced.get("ok"):
+        return produced, 1
+    # Бриф: «не прошло — один повтор с причиной». Причину строит код (problems).
+    reason = "; ".join((produced.get("problems") or [])[:4])
+    instruction = f"Прошлая версия не прошла проверку кодом: {reason}. Исправь именно это."
+    idea["current_body"] = produced.get("body_html") or ""
+    return st.produce_post(idea, facts, model=model, repo_root=repo_root, instruction=instruction, has_media=True), 2
+
+
 def build_post(
-    facts: list, model: str = st.DEFAULT_MODEL, repo_root: Path = st.REPO_ROOT, shifu_rules: Optional[list] = None
+    facts: list,
+    model: str = st.DEFAULT_MODEL,
+    repo_root: Path = st.REPO_ROOT,
+    shifu_rules: Optional[list] = None,
+    fact: Optional[dict] = None,
 ) -> dict:
-    """Собрать готовый пост: факт → идея → текст → проверка."""
-    if not facts:
+    """Собрать готовый пост: факт → идея → текст → проверка. ``fact`` — уже выбранная тема (``pick_topic``)."""
+    if not facts and not fact:
         return {"error": "нет фактов"}
-    fact = pick_fact(facts)
+    fact = fact or pick_fact(facts)
     if not fact:
         return {"error": "нечего показывать"}
+    fact = with_evidence(fact)
     import studio_media
 
     claim = (fact.get("claim") or "").strip()
@@ -91,18 +182,7 @@ def build_post(
         # Правила Шифу к постам (studio_rules) — в задание каждого текста.
         "shifu_rules": shifu_rules or [],
     }
-    # Черновик уходит всегда с картинкой (решение Шифу 06.11): лимит — подпись 1024 знака.
-    produced = st.produce_post(idea, [fact], model=model, repo_root=repo_root, has_media=True)
-    attempts = 1
-    if not produced.get("error") and not produced.get("ok"):
-        # Бриф: «не прошло — один повтор с причиной». Причину строит код (problems).
-        reason = "; ".join((produced.get("problems") or [])[:4])
-        instruction = f"Прошлая версия не прошла проверку кодом: {reason}. Исправь именно это."
-        idea["current_body"] = produced.get("body_html") or ""
-        produced = st.produce_post(
-            idea, [fact], model=model, repo_root=repo_root, instruction=instruction, has_media=True
-        )
-        attempts = 2
+    produced, attempts = write_text(idea, [fact], model=model, repo_root=repo_root)
     if produced.get("error"):
         return {"error": produced["error"], "attempts": attempts}
     if not produced.get("ok"):

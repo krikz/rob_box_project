@@ -218,12 +218,14 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
     number = int(match.group(2))
     if match.group(1) == "pr":
         rows = run_gh(
-            ["pr", "view", str(number), "--repo", repo, "--json", "number,title,body,mergedAt,files,url"],
+            ["pr", "view", str(number), "--repo", repo, "--json", "number,title,body,mergedAt,files,url,baseRefName"],
             repo,
         )
         if not rows:
             return {}
         pr = rows[0] if isinstance(rows[0], dict) else {}
+        if str(pr.get("baseRefName") or DIARY_BASE) != DIARY_BASE:
+            return {}  # не в develop — не факт дневника
         paths = [f.get("path", "") for f in (pr.get("files") or [])]
         title = pr.get("title", "")
         body = (pr.get("body") or "")[:600]
@@ -232,7 +234,9 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
             "claim": f"PR #{pr.get('number')} влит в develop: {title}",
             "source": f"PR #{pr.get('number')} ({pr.get('url', '')})",
             "merged_at": pr.get("mergedAt"),
+            "base": DIARY_BASE,
             "paths": paths[:20],
+            "evidence": pr_evidence(pr.get("body") or ""),
             "visible": (not is_boring(title)) and visible(title + " " + body + " " + " ".join(paths)),
             "key": key,
         }
@@ -326,8 +330,157 @@ def covered_from_posts(queue_dir: Path, facts: list) -> set:
     return covered
 
 
+# Факт говорит «PR влит в develop» — значит, и брать только PR в develop. 20.12 темой дневника чуть не стал
+# PR #6411 из ветки перехода на Lyrical: на роботе его нет, а пост сказал бы, что есть.
+DIARY_BASE = "develop"
+
+
+# Описание PR — то, что модель вправе сказать сверх заголовка. 20.12 пост по одному заголовку вышел пустым
+# («подробности реализации пока не выносим в пост»), хотя в описании PR было, что именно видно и где проверено.
+# Берём пункты описания без кухни: пути и код, команды тестов, ссылки, слова владельца из переписки, имена сессий.
+EVIDENCE_MAX_LINES = 8
+EVIDENCE_LINE_CHARS = 240
+EVIDENCE_SKIP_RE = re.compile(
+    r"(?i)^(refs?|closes?|fixes?|resolves?|docs?|co-authored-by)\b[: ]|vitest|pytest|flake8|\btsc\b|budget|"
+    r"\bpassed\b|https?://|\bkek\b|\bvector\d*\b|штурман|боцман|сокол|кузнец|шкипер|визуал|мутаци"
+)
+EVIDENCE_PRIVATE_RE = re.compile(r"(?i)владел|шифу")  # слова владельца из личной переписки — не в канал
+EVIDENCE_CHECK_RE = re.compile(r"(?i)провер")  # где проверено и где нет — держим и сверх лимита строк
+EVIDENCE_SPECIAL = ("#", "|", ">", "<", "![")  # заголовки, таблицы, цитаты, HTML, картинки
+BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+CODE_SPAN_RE = re.compile(r"`[^`]*`")
+CODE_GROUP_RE = re.compile(r"\s*\([^()]*`[^()]*\)")  # «(`streams/detections.py`)», «(0,3 ширины, `card.ts`)»
+LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+ISSUE_REF_RE = re.compile(r"\s*\(#\d+\s[^\W\d_]\)|\s*\(?#\d+\)?")  # «(#5767)», «#5767», «(#3780 Б)»
+
+
+def _plain_code(match) -> str:
+    """`РАМКИ` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем."""
+    inner = match.group(0).strip("`").strip()
+    return inner if re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner) else ""
+
+
+def _pr_items(body: str) -> list:
+    """[(заголовок раздела, пункт)]: строки, перенесённые внутри пункта, склеиваем; раздел — последний «## …»."""
+    items, fenced, heading = [], False, ""
+    for raw in (body or "").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            items.append((heading, ""))
+            continue
+        if fenced or not stripped:
+            items.append((heading, ""))
+            continue
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip().lower()
+            items.append((heading, ""))
+            continue
+        new_item = BULLET_RE.match(stripped) or stripped.startswith(EVIDENCE_SPECIAL)
+        if new_item or not items or not items[-1][1] or items[-1][1].startswith(EVIDENCE_SPECIAL):
+            items.append((heading, stripped))
+        else:
+            items[-1] = (items[-1][0], items[-1][1] + " " + stripped)
+    return [(section, item) for section, item in items if item]
+
+
+# Слова владельца из личной переписки в канал не идут. Но выбрасывать из-за одного «по просьбе Шифу» весь абзац —
+# терять само описание: 20.12 от абзаца о том, как выглядит «Гипножаба», в задании модели не осталось ничего,
+# и про анимацию было известно одно — что на роботе её не прогоняли.
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[«\"`(]?[A-ZА-ЯЁ0-9])")
+PRONOUN_RE = re.compile(r"(?i)\b(он|его|ему|ним|нём|нем)\b")  # «он просил», «по его слову» — про владельца
+LONG_QUOTE_RE = re.compile(r"«[^»]{20,}»")  # короткие кавычки — названия («Гипножаба», «бр-р-р»), длинные — речь
+KITCHEN_SENTENCE_RE = re.compile(r"(?i)координатор|\bревью\b|баюн")  # кому оставлен PR, чьё ревью — кухня
+
+
+def _public_sentences(item: str) -> str:
+    """Пункт без слов владельца: предложение о нём убираем, остальные остаются — если в них нет его речи.
+
+    После упоминания владельца «он просил…» и длинная цитата в кавычках — тоже его слова: такие предложения
+    уходят вместе с первым. Туда же обрубки: кусок с непарной кавычкой (разрез пришёлся внутрь цитаты) и
+    подводка к блоку кода («По фактам студии тема —»).
+    """
+    sentences = SENTENCE_SPLIT_RE.split(item)
+    private = any(EVIDENCE_PRIVATE_RE.search(sentence) for sentence in sentences)
+    kept = []
+    for sentence in sentences:
+        if EVIDENCE_PRIVATE_RE.search(sentence) or KITCHEN_SENTENCE_RE.search(sentence):
+            continue
+        broken = sentence.count("«") != sentence.count("»") or sentence.rstrip().endswith(("—", "–", ":"))
+        if private and (broken or PRONOUN_RE.search(sentence) or LONG_QUOTE_RE.search(sentence)):
+            continue
+        kept.append(sentence)
+    return " ".join(kept)
+
+
+def _evidence_line(text: str) -> str:
+    line = BULLET_RE.sub("", text.strip())
+    line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
+    lead = CODE_SPAN_RE.match(line)
+    if lead and not _plain_code(lead):
+        return ""  # подлежащее пункта — код: без него остаётся обрубок («перегенерирован.», «— шар домой»)
+    line = CODE_GROUP_RE.sub("", line)
+    if len(CODE_SPAN_RE.findall(line)) > 1:
+        return ""  # пункт про код: топики, классы, команды — кухня
+    line = ISSUE_REF_RE.sub("", CODE_SPAN_RE.sub(_plain_code, line))
+    line = re.sub(r"\s+([:;,.])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
+    if len(line) > EVIDENCE_LINE_CHARS:
+        head = line[:EVIDENCE_LINE_CHARS]
+        sentence = head.rfind(". ")
+        line = head[: sentence + 1] if sentence >= 80 else head.rsplit(" ", 1)[0] + "…"
+    return line
+
+
+# Раздел «Проверка» в описании PR — список команд и счётчиков (тесты, мутации, журналы). Читателю из него нужно
+# одно: ГДЕ проверено. Раздел «Не проверено» нужен целиком — это граница, за которую пост заходить не должен.
+CHECK_SECTION_RE = re.compile(r"(?i)провер|тест|test|check")
+UNCHECKED_SECTION_RE = re.compile(r"(?i)не\s+провер|не\s+сделан|не\s+покрыт|границы\s+провер")
+WHERE_CHECKED_RE = re.compile(r"(?i)симулятор|эмулятор|стенд|\bhil\b|шлем|робот|вживую|в\s+железе")
+UNCHECKED_PREFIX = "Не проверено: "
+
+
+def _unchecked_line(item: str) -> str:
+    """Пункт раздела «Не проверено». Есть слова владельца — оставляем только, ГДЕ не проверено (до двоеточия)."""
+    text = BULLET_RE.sub("", item.strip())
+    if EVIDENCE_PRIVATE_RE.search(text):
+        if ": " not in text:
+            return ""
+        text = text.split(": ", 1)[0] + "."
+    line = _evidence_line(text)
+    return UNCHECKED_PREFIX + line[:1].lower() + line[1:] if len(line) >= 6 else ""
+
+
+def pr_evidence(body: str) -> list:
+    """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
+    lines = []
+    for section, item in _pr_items(body):
+        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item):
+            continue
+        if UNCHECKED_SECTION_RE.search(section):
+            line = _unchecked_line(item)
+        else:
+            item = _public_sentences(item)
+            if CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
+                continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
+            line = _evidence_line(item)
+        # «Проверки на стенде:» — заголовок списка, «По фактам студии тема —» — подводка к блоку кода: не факты
+        if len(line) >= 12 and not line.endswith((":", "—", "–")):
+            lines.append(line)
+    keep = lines[:EVIDENCE_MAX_LINES]
+    # «На роботе не проверено» важнее любой детали: без этой строки пост выдал бы симулятор за робота.
+    keep += [line for line in lines[EVIDENCE_MAX_LINES:] if EVIDENCE_CHECK_RE.search(line)]
+    return keep
+
+
+def pr_body(repo: str, number) -> str:
+    """Описание PR одним запросом. Нет сети или ответа — пустая строка."""
+    rows = run_gh(["pr", "view", str(number), "--repo", repo, "--json", "body"], repo)
+    first = rows[0] if rows and isinstance(rows[0], dict) else {}
+    return str(first.get("body") or "")
+
+
 def collect_merged_prs(repo: str, since: str) -> list:
-    """Влитые в develop PR с прошлой сессии: заголовок, тело, изменённые пути."""
+    """Влитые в develop PR с прошлой сессии: заголовок, тело, изменённые пути. PR в другие ветки — не факт дневника."""
     prs = run_gh(
         [
             "pr",
@@ -336,10 +489,12 @@ def collect_merged_prs(repo: str, since: str) -> list:
             repo,
             "--state",
             "merged",
+            "--base",
+            DIARY_BASE,
             "--search",
             f"merged:>={since}",
             "--json",
-            "number,title,body,mergedAt,files,url",
+            "number,title,body,mergedAt,files,url,baseRefName",
             "--limit",
             "40",
         ],
@@ -350,17 +505,42 @@ def collect_merged_prs(repo: str, since: str) -> list:
         paths = [f.get("path", "") for f in (pr.get("files") or [])]
         title = pr.get("title", "")
         body = (pr.get("body") or "")[:600]
+        if str(pr.get("baseRefName") or DIARY_BASE) != DIARY_BASE:
+            continue
         facts.append(
             {
                 "kind": "merged_pr",
                 "claim": f"PR #{pr.get('number')} влит в develop: {title}",
                 "source": f"PR #{pr.get('number')} ({pr.get('url', '')})",
                 "merged_at": pr.get("mergedAt"),
+                "base": DIARY_BASE,
                 "paths": paths[:20],
+                "evidence": pr_evidence(pr.get("body") or ""),
                 "visible": (not is_boring(title)) and visible(title + " " + body + " " + " ".join(paths)),
             }
         )
     return facts
+
+
+def not_develop_prs(repo: str, numbers: list, query=None) -> tuple:
+    """(ключи PR, влитых не в develop; ключи проверенных PR в develop). Один запрос GraphQL на 100 номеров.
+
+    Для фактов, которые ждут с прошлых сессий: сборщик брал PR в любую ветку. Нет ответа — ничего не снимаем."""
+    owner, _, name = repo.partition("/")
+    run = query or (lambda text: run_gh(["api", "graphql", "-f", f"query={text}"], repo))
+    other, develop_keys = set(), set()
+    unique = sorted({int(number) for number in numbers if str(number).isdigit()})
+    for start in range(0, len(unique), 100):
+        batch = unique[start:start + 100]
+        fields = " ".join(f"p{number}: pullRequest(number: {number}) {{ baseRefName }}" for number in batch)
+        rows = run(f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+        repository = (((rows or [{}])[0] or {}).get("data") or {}).get("repository") or {}
+        for alias, value in repository.items():
+            base = (value or {}).get("baseRefName")
+            if not base or not alias.startswith("p"):
+                continue
+            (develop_keys if base == DIARY_BASE else other).add(f"pr:{alias[1:]}")
+    return other, develop_keys
 
 
 # Issue закрыт как сделанный. «Не будем делать» (NOT_PLANNED) и дубликат — не событие для поста: «Issue закрыт:
@@ -541,9 +721,11 @@ RUN_REV_RE = re.compile(r"_r\d+$")
 # «Робот прошёл склад», у замера дрейфа локализации — своя. Жёсткое «склад»
 # для любого прогона было бы враньём, если на песочнице появится не-складский
 # замер (например shisyun_s1 — это дрейф, а не проход склада).
-RUN_LEADS = {"drift": "Замер локализации на складе"}
-RUN_LEAD_DEFAULT = "Робот прошёл склад"
-RUN_LEAD_PARTIAL = "Прогон робота на складе"  # дошёл не до всех целей: «прошёл склад» было бы неправдой
+# Все прогоны песочницы — в симуляторе (HIL, Gazebo): «прошёл склад» без этого читается как настоящий склад.
+RUN_LEADS = {"drift": "Замер локализации на складе в симуляторе"}
+RUN_LEAD_DEFAULT = "Робот прошёл склад в симуляторе"
+RUN_LEAD_PARTIAL = "Прогон робота на складе в симуляторе"  # дошёл не до всех целей: «прошёл склад» было бы неправдой
+DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T")
 # Роль прогона в паре «до/после» — слово из подписи прогона.
 RUN_ROLE_WORDS = {"before": "до", "after": "после"}
 
@@ -752,12 +934,17 @@ def _robot_run_fact(item: dict, gate_obj, cache: Path, source: str, withdrawn: O
         "pose_rows": int(meta.get("pose_rows") or 0),
         "sim_s": int(meta.get("sim_s") or 0),
     }
-    claim = _run_claim(numbers, _run_lead(item, complete=reached >= started))
-    if not claim:
-        return None
     ended = ""
     if end_path.is_file():
         ended = end_path.read_text(encoding="utf-8", errors="ignore").strip()
+    lead = _run_lead(item, complete=reached >= started)
+    day = DATE_RE.match(ended)
+    if day:
+        # Дата прогона — в самом утверждении: прогон месячной давности не должен читаться как вчерашний (20.12).
+        lead += f" {day.group(3)}.{day.group(2)}"
+    claim = _run_claim(numbers, lead)
+    if not claim:
+        return None
     fact = {
         "kind": "robot_run",
         "claim": claim,
@@ -1013,6 +1200,17 @@ def main() -> int:
         withdrawn += sorted(not_done)
         for key in done:
             unchecked[key]["state_reason"] = ISSUE_DONE  # уйдёт в ожидание с фактом: второй раз не спрашиваем
+    # PR из ожидания, собранные, когда сборщик брал любую ветку: в develop ли они влиты — одним запросом.
+    unbased = {
+        fact.get("key"): fact
+        for fact in st.pending_facts(state)
+        if str(fact.get("key") or "").startswith("pr:") and not fact.get("base")
+    }
+    if unbased:
+        other, develop_keys = not_develop_prs(args.repo, [key.split(":", 1)[1] for key in unbased])
+        withdrawn += sorted(other)
+        for key in develop_keys:
+            unbased[key]["base"] = DIARY_BASE
     for fact in st.pending_facts(state):
         key = fact.get("key")
         if not key or key in closed or key in withdrawn:
