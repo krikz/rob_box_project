@@ -949,7 +949,8 @@ def test_rebuild_base_builds_even_over_the_image_of_its_inputs(
         tmp_path, registry.address, "lyrical", site.BASE_BUILD, BASE_COMMAND
     )
     assert outcome == site.BaseOutcome("built", INPUTS_TAG)
-    assert commands[1:] == [BASE_COMMAND]
+    # Без кеша: build.py с пропуском по входам (#6665) иначе не стал бы собирать.
+    assert commands[1:] == [[*BASE_COMMAND, "--no-cache"]]
 
 
 def test_commit_older_than_the_inputs_tag_builds_its_base(
@@ -1075,10 +1076,12 @@ def test_commit_is_found_by_its_short_name_and_a_missing_one_is_refused(repo) ->
         site.resolve_commit(root, "0123abc")
 
 
-def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) -> None:
+def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(
+    repo, registry: Registry
+) -> None:
     root, first, log = repo
-    outcome = site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", site.BASE_BUILD)
-    assert outcome == site.BaseOutcome("built", INPUTS_TAG)
+    outcome = site.build(root, first, ROBOT_TAG, registry.address, "lyrical", site.BASE_BY_INPUTS)
+    assert outcome == site.BaseOutcome("built", INPUTS_TAG), "образа входов в реестре нет — база собирается"
     base, service = _entries(log)
     (generator,) = _entries(log, "gen")
     assert generator["argv"] == GENERATOR_ARGUMENTS[1:]
@@ -1087,7 +1090,7 @@ def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) ->
         "--platform",
         "linux/amd64",
         "--registry",
-        "127.0.0.1:5000",
+        registry.address,
         "--ros-distro",
         "lyrical",
         "--push",

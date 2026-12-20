@@ -11,7 +11,7 @@ name: "L: Build Site Image"
 #   - теги результата — с хвостом -amd64 (#5576), образы и кеш сборок робота не меняются: скрипт сверяет
 #     дайджесты тегов робота до и после и отказывает при любом изменении;
 #   - база ros2-zenoh под amd64 — по хешу входов (#6657): образ тех же входов уже в реестре — не собирается,
-#     плавающие теги -amd64 переводятся на него; rebuild_base — собрать всё равно (новый upstream);
+#     плавающие теги -amd64 переводятся на него; rebuild_base — собрать заново без кеша (новый upstream);
 #   - файлы .image-versions.* не меняются: тег площадки оператор ставит в site.env сам
 #     (docs/runbooks/quest-site-probe.md).
 #
@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       rebuild_base:
-        description: 'Собрать и базу ros2-zenoh под amd64, даже если образ её входов уже в реестре (новый upstream)'
+        description: 'Собрать базу ros2-zenoh под amd64 заново, без кеша, даже при образе её входов в реестре'
         required: false
         type: boolean
         default: false

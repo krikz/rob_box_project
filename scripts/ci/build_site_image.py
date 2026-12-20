@@ -20,9 +20,9 @@
    сборки (19.12.2026 образ консоли на Lyrical дважды молча собрался на старой базе: без окружения pip, #6378, и
    без обёртки `ros2`, #6392), откат правки — прежнюю. А повтор сборки не ставит под консоль базу из свежего apt,
    когда кеш сборки пропал: `rmw_zenoh` у консоли и у плат робота должен совпадать. Коммит старше #6657 (тега
-   входов генератор не называет) — база собирается каждый раз, как раньше. `--rebuild-base` собирает базу и при
-   теге входов в реестре (новый upstream). `--keep-base` оставляет базу из реестра — на случай, когда пересобрать
-   её нечем (нет сети).
+   входов генератор не называет) — база собирается каждый раз, как раньше. `--rebuild-base` собирает базу заново,
+   без кеша (`build.py … --no-cache`), и при теге входов в реестре — новый upstream. `--keep-base` оставляет базу
+   из реестра — на случай, когда пересобрать её нечем (нет сети).
 3. Сверяет дайджесты тегов робота до и после сборки. Изменился хоть один — отказ: образы робота под linux/arm64
    и кеш их сборок этой сборке не принадлежат.
 4. Проверяет образ без запуска службы: архитектура, Caddy, импорт узла консоли и его зависимостей. И метку
@@ -65,7 +65,7 @@ GENERATOR = "scripts/ci/gen_build_matrix.py"
 POINT_TAGS = "scripts/ci/point_base_tags.py"
 BUILD_MANIFEST = "docker/build-manifest.yaml"
 # Что делать с базой. BASE_BY_INPUTS — не собирать, если образ её входов уже в реестре; BASE_BUILD — собрать в любом
-# случае (--rebuild-base); BASE_KEEP — не трогать (--keep-base, тег базы в реестре есть).
+# случае и без кеша (--rebuild-base); BASE_KEEP — не трогать (--keep-base, тег базы в реестре есть).
 BASE_BY_INPUTS = "inputs"
 BASE_BUILD = "build"
 BASE_KEEP = "keep"
@@ -447,7 +447,9 @@ def prepare_base(
         )
         print(output, end="", flush=True)
         return BaseOutcome("inputs", inputs_tag)
-    run(base_command, cwd=tree)
+    # --rebuild-base собирает без кеша: иначе build.py с пропуском по входам (#6665) не стал бы собирать
+    # вовсе, а с кешем те же слои apt вернулись бы как были.
+    run([*base_command, "--no-cache"] if mode == BASE_BUILD else base_command, cwd=tree)
     return BaseOutcome("built", inputs_tag)
 
 
@@ -581,7 +583,7 @@ def main(argv: list[str] | None = None) -> int:
     base.add_argument(
         "--rebuild-base",
         action="store_true",
-        help="собрать базу, даже если образ её входов уже в реестре (новый upstream)",
+        help="собрать базу заново, без кеша, даже если образ её входов уже в реестре (новый upstream)",
     )
     parser.add_argument(
         "--registry", default=os.environ.get("BUILD_LOCAL_REGISTRY", "localhost:5000")
