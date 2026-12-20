@@ -90,10 +90,14 @@ class StatusAggregator:
 
         ``type_mismatch`` — темы и службы, которые молча не работают из-за разных версий сообщения (#6302). Сторож
         его не читает: это оператору, после замены образа консоли или плат.
+
+        ``dock_service`` — виден ли консоли сервер стыковки робота (``/dock_robot``, плитка «СТАНЦИЯ»), те же слова, что
+        у ``supervisor_service``. Сторож его тоже не читает: так проверка после выкатки видит станцию без шлема.
         """
         return {
             "age_ms": self.robot_age_ms(now_monotonic),
             "supervisor_service": self.supervisor_service,
+            "dock_service": self.dock_service,
             "type_mismatch": list(self.type_mismatch),
         }
 
