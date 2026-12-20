@@ -294,15 +294,21 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 Всё на Sound Pi, контейнер `voice-assistant`. Опорные числа: робот на Humble 20.12.2026 — `healthy`, 46 % одного ядра,
 1.77 ГиБ из 5, смертей узлов 0; проба хода на ПК на образе Lyrical — 10 узлов, трасс 0, пять реплик из пяти `finished`.
 
+Одной командой — `docker/sound/scripts/trial_dialog_checks.sh`, только чтение `docker inspect/logs/stats`; текст людей,
+ответов робота и аргументы тулов не печатает. Чекаут набора его не содержит — копия идёт с ПК:
+`ssh ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_dialog_checks.sh` — строки 1–4 и 8 по журналу с последнего
+старта контейнера; после условленного действия (п. 5, 6, 9 или `inject.sh`) — с `'bash -s -- --since 2m'`, тогда ещё
+5–7 и 9 по этому окну. Строка на проверку `PASS/WARN/FAIL/INFO`, код выхода 1 при `FAIL`.
+
 | № | Проверка (команда — только чтение) | Норма | Отказ → откат |
 |---|---|---|---|
 | 1 | `docker inspect -f '{{.State.Health.Status}}' voice-assistant` | `healthy` не позже 2 мин от старта (проверка здоровья смотрит и возраст отметки захвата звука) | `unhealthy` через 2 мин |
-| 2 | `docker logs voice-assistant 2>&1 \| grep -c "process started with pid"` и `… grep -c "process has died"` | 10 стартов, 0 смертей | узел падает и поднимается по кругу |
-| 3 | `docker logs voice-assistant 2>&1 \| grep -c "Traceback (most recent call last)"` | 0 | любая трасса из `rob_box_voice` / `rob_box_mcp_tools` / ядра |
+| 2 | `docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' voice-assistant)" voice-assistant 2>&1 \| grep -c "process started with pid"` и `… grep -c -E "process has died\|has finished cleanly"` — с последнего старта: после `docker restart` журнал хранит и прошлый запуск с его остановкой | 10 стартов, 0 смертей | узел падает и поднимается по кругу. Смерти на остановке (`pa_jack.c:820: Terminate: Assertion` и код −6, Humble 19.12 14:39Z) — не отказ |
+| 3 | то же окно: `… grep -c "Traceback (most recent call last)"` | 0 | любая трасса из `rob_box_voice` / `rob_box_mcp_tools` / ядра |
 | 4 | строки старта в журнале: `▶ Захват аудио запущен`, `✅ dialog_node v2: personality`, `🎙️ speaker_id_node ready`, `TTS provider_state → 'minimax' (… reason: startup)`, `🔐 /mcp/execute: аутентификация включена` | все пять есть | нет любой из них через 2 мин; строка `[assembly] … provider … unavailable` (ключи не дошли до контейнера) |
 | 5 | человек в 1–2 м говорит «Роббокс, привет»; `docker logs --since 1m voice-assistant \| grep -E "🎤 STT|\[turn\]|SpeechEvent"` | за 10 с: `🎤 STT: …` → `📊 [turn] … stage=done status=finished … llm_provider=deepseek` → `SpeechEvent started` → `SpeechEvent finished … spoken_chars` = `text_len`; ответ слышен из динамика | нет `🎤 STT` (робот не слышит); `status` не `finished`; `SpeechEvent rejected`; `synthesized` есть, а `started` нет дольше 5 с |
-| 6 | «Роббокс, который час?» | в журнале `stage=executing`, затем `llm_calls=2`; робот называет время | ход кончился без `executing` или с отказом тула: связь `dialog_node` ↔ `mcp_server` (`/mcp/execute` → `/mcp/result`) не работает |
-| 7 | после п. 5: `… grep "SpeechEvent synthesized"` | `provider=minimax` | `💀 minimax помечен мёртвым` с причиной `TypeError` / `ImportError` (код, а не сеть). Сетевая причина — не отказ, а пометка: робот говорит через Yandex или Silero |
+| 6 | «Роббокс, который час?» | в журнале `📥 Запрос выполнения: get_current_time` → `✅ Инструмент get_current_time выполнен успешно`, затем `📊 [turn] … llm_calls=2`; робот называет время. Стадия `executing` — только в теме `/dialog/turn_event`, в журнал она не пишется | запрос без исхода, `🚫 Отклонён неаутентифицированный /mcp/execute` или `❌ Инструмент … завершился с ошибкой`: связь `dialog_node` ↔ `mcp_server` (`/mcp/execute` → `/mcp/result`) не работает |
+| 7 | после п. 5: `… grep "SpeechEvent synthesized"` | `provider=minimax` у первой `synthesized` реплики (`provider=prefetch` — повтор уже синтезированного звука) | `💀 minimax помечен мёртвым` с причиной `TypeError` / `ImportError` (код, а не сеть). Сетевая причина — не отказ, а пометка: робот говорит через Yandex или Silero |
 | 8 | `docker stats --no-stream voice-assistant` через 5 мин покоя | память до 2,5 ГиБ, ЦП до 80 % одного ядра | память выше 4 ГиБ или в журнале `exit code -9` |
 | 9 | сообщение боту в Telegram (контейнер `telegram-bot`) | ответ за 15 с; в журнале `voice-assistant`: `💬 [tg-agent] … stage=done status=finished` | ответа нет |
 
