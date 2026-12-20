@@ -455,8 +455,15 @@ def _evidence_line(text: str) -> str:
 # Раздел «Проверка» в описании PR — список команд и счётчиков (тесты, мутации, журналы). Читателю из него нужно
 # одно: ГДЕ проверено. Раздел «Не проверено» нужен целиком — это граница, за которую пост заходить не должен.
 CHECK_SECTION_RE = re.compile(r"(?i)провер|тест|test|check")
+CHECK_LEAD_RE = re.compile(r"(?i)^\W*провер")  # «Проверки локально: …» — абзац о проверках без раздела «## Проверка»
 UNCHECKED_SECTION_RE = re.compile(r"(?i)не\s+провер|не\s+сделан|не\s+покрыт|границы\s+провер")
 WHERE_CHECKED_RE = re.compile(r"(?i)симулятор|эмулятор|стенд|\bhil\b|шлем|робот|вживую|в\s+железе")
+# Строка про тесты, гарды, CI — кухня, если в ней не сказано, ГДЕ проверено: «тесты разворота под каталог робота» —
+# не «на роботе», хотя слово «робот» в ней есть (20.12, сухой прогон дневника по PR #6285).
+TEST_TALK_RE = re.compile(r"(?i)\bтест(?:ы|ов|ам|ами|ах)?\b|\bгард(?:ы|ов|ам|ами|ах)?\b|монорепо|\bCI\b")
+CHECKED_ON_RE = re.compile(
+    r"(?i)на\s+(?:\w+\s+)?робот|в\s+симулятор|на\s+стенд|в\s+(?:vr-)?эмулятор|\bhil\b|в\s+(?:\w+\s+)?шлем|вживую|в\s+железе"
+)
 UNCHECKED_PREFIX = "Не проверено: "
 
 
@@ -475,14 +482,24 @@ def pr_evidence(body: str) -> list:
     """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
     lines = []
     for section, item in _pr_items(body):
-        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item):
+        if item.startswith(EVIDENCE_SPECIAL):
+            continue
+        if EVIDENCE_SKIP_RE.search(item):
+            # «На роботе — не проверено: после выкатки — стенд у vector» — граница проверки важнее имени агента:
+            # без неё пост по PR #6285 вышел с «проверка прошла» (20.12). Оставляем, ГДЕ не проверено.
+            head = BULLET_RE.sub("", item.strip()).split(": ", 1)[0]
+            if UNCHECKED_SECTION_RE.search(head) and not EVIDENCE_SKIP_RE.search(head):
+                lines.append(_evidence_line(head.rstrip(" .—–") + "."))
             continue
         if UNCHECKED_SECTION_RE.search(section):
             line = _unchecked_line(item)
         else:
             item = _public_sentences(item)
-            if CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
-                continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
+            about_checks = CHECK_SECTION_RE.search(section) or CHECK_LEAD_RE.search(item)
+            if about_checks and not (WHERE_CHECKED_RE.search(item) or UNCHECKED_SECTION_RE.search(item)):
+                continue  # «Мутации: 20 правок — пойманы все», «Проверки локально: тесты пина — OK» — кухня проверки
+            if TEST_TALK_RE.search(item) and not (CHECKED_ON_RE.search(item) or UNCHECKED_SECTION_RE.search(item)):
+                continue  # «0.7.170 — тесты разворота под каталог робота»: про тесты, а не про то, что умеет робот
             line = _evidence_line(item)
         # «Проверки на стенде:» — заголовок списка, «По фактам студии тема —» — подводка к блоку кода: не факты
         if len(line) >= 12 and not line.endswith((":", "—", "–")):
