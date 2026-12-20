@@ -251,6 +251,91 @@ def test_unreadable_channel_release_blocks(storage):
     assert any("канала dev не прочитан" in line for line in lines), lines
 
 
+def run_guard_as_cleanup_does(storage: Storage, monkeypatch, capsys, channels=None):
+    """Сторож так, как его зовёт cleanup_registry.sh: список указателей — из окружения или умолчание."""
+    monkeypatch.delenv("RELEASE_REPO", raising=False)
+    if channels is None:
+        monkeypatch.delenv("RELEASE_CHANNELS", raising=False)
+    else:
+        monkeypatch.setenv("RELEASE_CHANNELS", channels)
+    code = guard.main([str(storage.v2)])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def release_missing_an_image_under(storage: Storage, pointer: str) -> None:
+    """Релиз под указателем: один образ остался без тега, второго в реестре уже нет."""
+    old = storage.image("krikz/rob_box", "svc v1")
+    storage.image("krikz/rob_box", "svc v2", ("svc-humble-dev",))
+    gone = "sha256:" + "0" * 64
+    storage.release(
+        ("dev-aaaaaaa-1", pointer),
+        {
+            "svc": LOCAL + "krikz/rob_box@" + old,
+            "other": LOCAL + "krikz/rob_box@" + gone,
+        },
+    )
+
+
+@pytest.mark.parametrize("pointer", ["rollback", "humble-final"])
+def test_hand_set_pointer_holds_what_is_left_of_its_release(
+    storage, monkeypatch, capsys, pointer
+):
+    # #6302: как «просто релиз» такой набор не защищён (тест выше), и --delete-untagged унёс бы остаток точки
+    # возврата. Под ручным указателем остаток держится так же, как под каналом сборки.
+    release_missing_an_image_under(storage, pointer)
+    code, lines = run_guard_as_cleanup_does(storage, monkeypatch, capsys)
+    assert code == guard.UNSAFE, lines
+    assert any(
+        line.startswith(f"  - канал {pointer}: образ krikz/rob_box@") for line in lines
+    ), lines
+    assert any(
+        f"указатели каналов: {pointer}; скачиваются целиком: 0" in line
+        for line in lines
+    ), lines
+
+
+@pytest.mark.parametrize("pointer", ["rollback", "humble-final"])
+def test_unreadable_release_under_a_hand_set_pointer_blocks(
+    storage, monkeypatch, capsys, pointer
+):
+    storage.release((pointer,), {}, layer_type="application/octet-stream")
+    code, lines = run_guard_as_cleanup_does(storage, monkeypatch, capsys)
+    assert code == guard.UNSAFE, lines
+    assert any(f"канала {pointer} не прочитан" in line for line in lines), lines
+
+
+def test_release_channels_from_the_environment_replace_the_default(
+    storage, monkeypatch, capsys
+):
+    release_missing_an_image_under(storage, "rollback")
+    code, lines = run_guard_as_cleanup_does(
+        storage, monkeypatch, capsys, channels="dev"
+    )
+    assert code == guard.SAFE, lines
+    assert any("указатели каналов: нет" in line for line in lines), lines
+
+
+def test_default_pointers_are_the_same_in_the_guard_the_tag_cleanup_and_release_py():
+    """Указатель, который можно поставить, держат оба: уборка тегов и сторож сборки мусора (#6302)."""
+    sys.path.insert(0, str(ROOT / "host" / "chuangong"))
+    spec = importlib.util.spec_from_file_location(
+        "release_for_gc_guard", ROOT / "scripts" / "build" / "release.py"
+    )
+    release_py = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_py)
+    expected = list(release_py.BUILD_CHANNELS + release_py.HELD_POINTERS)
+    assert guard.DEFAULT_CHANNELS.split() == expected
+
+    found = [
+        line
+        for line in SCRIPT.read_text(encoding="utf-8").splitlines()
+        if line.startswith("RELEASE_CHANNELS = os.environ.get(")
+    ]
+    assert len(found) == 1, found
+    cleanup_default = found[0].split('"RELEASE_CHANNELS", "', 1)[1].split('"', 1)[0]
+    assert cleanup_default == guard.DEFAULT_CHANNELS
+
+
 def test_missing_storage(tmp_path):
     code, lines = guard.check(tmp_path / "nothing", "krikz/rob_box/release", ["dev"])
     assert code == guard.UNREADABLE, lines
