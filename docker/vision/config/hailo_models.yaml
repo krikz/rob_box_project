@@ -56,7 +56,15 @@ vision_hailo_node:
   # Сколько секунд ждать первый кадр от real-источника (ADR-0104,
   # capability-honest). При hailo_enabled=true нода fail-fast'ит
   # если источник не отдал кадр за это время.
-  first_frame_timeout_sec: 10.0
+  # 120, а не 10 (#4532): без кадра контейнер выходит, docker поднимает его
+  # снова — с 10 с круг шёл каждые ~15 с, каждый старт — новый узел zenoh
+  # (#5242: короткоживущие узлы растят память роутеров). Робот 20.12.2026
+  # 10:50–11:57Z (камера ещё не работала на Lyrical): 254 перезапуска
+  # vision-hailo за час. 120 с — больше льготы старта сторожа OAK-D (90 с):
+  # медленный старт камеры узел пережидает без рестарта, мёртвая камера —
+  # один рестарт в ~2 мин. Пока кадра нет, healthcheck честно красный
+  # (нет heartbeat).
+  first_frame_timeout_sec: 120.0
 
   # Публикация VisionEvent.
   output_topic: /vision/hailo/events
@@ -109,8 +117,9 @@ vision_face_node:
   gaze_source: oak_d
   input_topic: /camera/camera/color/image_raw
 
-  # Сколько секунд ждать первый кадр (capability-honest).
-  first_frame_timeout_sec: 10.0
+  # Сколько секунд ждать первый кадр (capability-honest). 120 — как у
+  # vision_hailo_node (#4532, см. там).
+  first_frame_timeout_sec: 120.0
 
   # Тот же топик, что у person-детекции (issue #2599 acceptance).
   output_topic: /vision/hailo/events
