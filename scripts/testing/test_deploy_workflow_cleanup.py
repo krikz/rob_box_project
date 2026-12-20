@@ -211,6 +211,21 @@ def test_voice_resource_pack_goes_to_sound_and_hef_stays_on_vision():
     assert "env.vision_pi_ip" in hef and "yolov8n-hef,retinaface-hef,arcface-hef" in hef
 
 
+def test_resource_pack_runs_with_a_terminal_so_a_cancelled_run_stops_it():
+    """#6302, 20.12.2026: отмену отката в 11:37:50Z команда пака на Sound пережила — у неё не было терминала, SIGHUP
+    при обрыве ssh не пришёл, она работала дальше и поставила бы старый пак поверх нового — её сняли руками через
+    минуту. С `ssh -tt` у команды свой терминал:
+    отмена прогона рвёт ssh, и плата снимает её. Касается каждого вызова apply_resource_pack.sh по ssh."""
+    calls = []
+    for name, body in _steps(WORKFLOW_PATH.read_text(encoding="utf-8")):
+        joined = re.sub(r"\\\s*\n\s*", " ", body)
+        code = [line for line in joined.splitlines() if not line.strip().startswith("#")]
+        calls += [(name, line) for line in code if "$RESOURCE_PACK" in line and "sshpass" in line]
+    assert len(calls) >= 3, f"вызовов пака по ssh меньше трёх (HEF, STT/TTS, сэмплы и партитуры): {calls}"
+    without_terminal = [name for name, line in calls if not re.search(r"\bssh -tt\b", line)]
+    assert not without_terminal, f"пак по ssh без терминала (-tt): {without_terminal}"
+
+
 def test_sound_pi_checks_host_secrets_before_stopping_the_stack():
     names = [name for name, _ in _steps(WORKFLOW_PATH.read_text(encoding="utf-8"))]
     secrets = next(i for i, n in enumerate(names) if n.startswith("[Sound Pi] Check .env.secrets"))
