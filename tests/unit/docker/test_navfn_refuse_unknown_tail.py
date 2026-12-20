@@ -8,8 +8,9 @@ known frontier is free. That flag stays true. The refusal is in the planner:
 a path that crosses lethal, or unknown after a seen wall (cost >= 253), is not
 returned. planner_server then ABORTs ComputePathToPose and does not publish
 /plan (Humble validatePath + publishPlan order). Lyrical (#6302, Nav2 1.5.4):
-the same exception lands in planner_server's catch (std::exception) → UNKNOWN,
-before publishPlan.
+the refusal is nav2_core::NoValidPathCouldBeFound, so planner_server answers
+NO_VALID_PATH (208) before publishPlan, not UNKNOWN (200) from its catch
+(std::exception). The console names 208 «нет пути» (#6472).
 
 This module does not build NavFn and does not drive the robot.
 """
@@ -144,6 +145,17 @@ def test_patch_refuses_tail_and_does_not_flip_allow_unknown():
     assert "std::memcpy" in text
 
 
+def test_refusal_is_no_valid_path_not_unknown():
+    """#6302: planner_server 1.5.4 maps NoValidPathCouldBeFound to NO_VALID_PATH (208).
+
+    A std::runtime_error falls into its catch (std::exception) and becomes UNKNOWN (200):
+    the operator would read «сбой планировщика» for a path refused at a seen wall.
+    """
+    text = PATCH.read_text(encoding="utf-8")
+    assert "+    throw nav2_core::NoValidPathCouldBeFound(tail_refusal);" in text
+    assert "throw std::runtime_error(tail_refusal)" not in text
+
+
 def test_dockerfile_builds_pinned_navfn_with_its_patches():
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert "navfn_refuse_unknown_tail.patch" in df
@@ -212,4 +224,31 @@ def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
     create = after.split("NavfnPlanner::isPlannerOutOfDate", 1)[0]
     assert "pathTailBlocked(path" in create
     assert create.rfind("pathTailBlocked(path") < create.rfind("return path;")
-    assert "throw std::runtime_error(tail_refusal)" in create
+    assert "throw nav2_core::NoValidPathCouldBeFound(tail_refusal)" in create
+    assert "throw std::runtime_error(tail_refusal)" not in create
+
+
+def test_pinned_planner_server_maps_no_valid_path_to_208():
+    """Fetch pinned planner_server/nav2_core and prove the mapping the refusal relies on (needs network)."""
+    root = (
+        "https://raw.githubusercontent.com/ros-navigation/navigation2/"
+        f"{PINNED_COMMIT}/"
+    )
+    sources = {}
+    for rel in (
+        "nav2_planner/src/planner_server.cpp",
+        "nav2_core/include/nav2_core/planner_exceptions.hpp",
+        "nav2_navfn_planner/src/navfn_planner.cpp",
+    ):
+        try:
+            with urllib.request.urlopen(root + rel, timeout=30) as resp:
+                sources[rel] = resp.read().decode("utf-8")
+        except Exception as exc:  # noqa: BLE001 — honest fail if upstream unreachable
+            pytest.fail(f"could not fetch pinned Nav2 source {rel}: {exc}")
+    assert "class NoValidPathCouldBeFound" in sources["nav2_core/include/nav2_core/planner_exceptions.hpp"]
+    server = sources["nav2_planner/src/planner_server.cpp"]
+    compute_plan = server[server.index("PlannerServer::computePlan()"):]
+    catch = compute_plan.index("catch (nav2_core::NoValidPathCouldBeFound")
+    assert "ActionToPoseResult::NO_VALID_PATH" in compute_plan[catch:catch + 300]
+    # NavFn 1.5.4 already throws this class elsewhere: the header is in scope without a new include.
+    assert "nav2_core::NoValidPathCouldBeFound" in sources["nav2_navfn_planner/src/navfn_planner.cpp"]

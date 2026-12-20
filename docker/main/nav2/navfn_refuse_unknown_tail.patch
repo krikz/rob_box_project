@@ -49,11 +49,11 @@
  
 +  // #4694/#4771: a path whose tail sits in unknown/lethal beyond a lidar-seen wall
 +  // must not be handed to the controller. The exception aborts ComputePathToPose
-+  // in planner_server (catch std::exception → UNKNOWN) before /plan is published.
++  // in planner_server as NO_VALID_PATH (208) before /plan is published (#6302).
 +  // Refusal text names branch, cell, cost_navfn/cost_live, path_n/index, head/tail xy.
 +  std::string tail_refusal;
 +  if (!path.poses.empty() && pathTailBlocked(path, &tail_refusal)) {
-+    throw std::runtime_error(tail_refusal);
++    throw nav2_core::NoValidPathCouldBeFound(tail_refusal);
 +  }
    return path;
  }
