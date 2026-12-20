@@ -12,11 +12,17 @@
    коммит, во временном рабочем дереве git; рабочий каталог не переключается. Тег робота с тем же коммитом не
    нужен: сборка робота образ quest не собирает (site_only, #5848), а правка только консоли её и не запускает.
 2. Собирает цепочку `scripts/build/build.py … --platform linux/amd64` того же коммита: базу `ros2-zenoh`, образ
-   сообщений и службу. Теги получают хвост `-amd64` (#5576). База собирается каждый раз: когда её исходники в
-   коммите те же, сборка проходит по кешу и дайджест не меняется; когда `docker/base/Dockerfile.ros2-zenoh`
-   изменился — консоль встаёт на новую базу, а не на ту, что осталась в реестре от прежней сборки. 19.12.2026
-   образ консоли на Lyrical дважды молча собрался на старой базе: без окружения pip (#6378) и без обёртки
-   `ros2` (#6392). `--keep-base` оставляет базу из реестра — на случай, когда пересобрать её нечем (нет сети).
+   сообщений и службу. Теги получают хвост `-amd64` (#5576). База — по хешу своих входов, как у баз робота
+   (#6657): генератор коммита называет тег `ros2-zenoh-<distro>-in-<хеш12>-amd64`. Такой тег уже в реестре —
+   база с этими входами собрана: скрипт её не собирает, а переводит на неё плавающие теги `-amd64`
+   (`scripts/ci/point_base_tags.py`, те же байты манифеста). Тега нет — база собирается и получает его. Так
+   правка `docker/base/Dockerfile.ros2-zenoh` даёт консоли новую базу, а не ту, что осталась в реестре от прежней
+   сборки (19.12.2026 образ консоли на Lyrical дважды молча собрался на старой базе: без окружения pip, #6378, и
+   без обёртки `ros2`, #6392), откат правки — прежнюю. А повтор сборки не ставит под консоль базу из свежего apt,
+   когда кеш сборки пропал: `rmw_zenoh` у консоли и у плат робота должен совпадать. Коммит старше #6657 (тега
+   входов генератор не называет) — база собирается каждый раз, как раньше. `--rebuild-base` собирает базу и при
+   теге входов в реестре (новый upstream). `--keep-base` оставляет базу из реестра — на случай, когда пересобрать
+   её нечем (нет сети).
 3. Сверяет дайджесты тегов робота до и после сборки. Изменился хоть один — отказ: образы робота под linux/arm64
    и кеш их сборок этой сборке не принадлежат.
 4. Проверяет образ без запуска службы: архитектура, Caddy, импорт узла консоли и его зависимостей. И метку
@@ -38,6 +44,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 SERVICE = "quest"
 # База образа quest — как в docker/build-manifest.yaml (pis.sound.services.quest); сверяет тест.
@@ -53,6 +60,15 @@ GUARDED_PREFIXES = {
     REPOSITORY: (SERVICE + "-", "msgs-"),
     BASE_REPOSITORY: (BASE_FAMILY + "-",),
 }
+# Из дерева коммита (#6657): генератор называет тег базы по хешу входов, второй скрипт переводит на него плавающие теги.
+GENERATOR = "scripts/ci/gen_build_matrix.py"
+POINT_TAGS = "scripts/ci/point_base_tags.py"
+BUILD_MANIFEST = "docker/build-manifest.yaml"
+# Что делать с базой. BASE_BY_INPUTS — не собирать, если образ её входов уже в реестре; BASE_BUILD — собрать в любом
+# случае (--rebuild-base); BASE_KEEP — не трогать (--keep-base, тег базы в реестре есть).
+BASE_BY_INPUTS = "inputs"
+BASE_BUILD = "build"
+BASE_KEEP = "keep"
 
 TAG_PATTERN = re.compile(r"^[a-z]+-([0-9a-f]{7,40})$")
 MANIFEST_TYPES = ", ".join(
@@ -171,8 +187,33 @@ def changed_tags(before: dict[str, str], after: dict[str, str]) -> list[str]:
     ]
 
 
+class BaseOutcome(NamedTuple):
+    """Что сделал запуск с базой.
+
+    `action`: "built" — собрал; "inputs" — не собирал, образ её входов уже лежал в реестре, плавающие теги смотрят на
+    него; "kept" — не трогал. `inputs_tag` — тег базы по хешу входов; пусто — коммит старше #6657.
+    """
+
+    action: str
+    inputs_tag: str = ""
+
+
+def base_mode(keep_base: bool, rebuild_base: bool, base_in_registry: bool) -> str:
+    """Что делать с базой при сборке службы. Без базы службу не собрать: --keep-base действует, только когда тег базы
+    в реестре есть."""
+    if keep_base and base_in_registry:
+        return BASE_KEEP
+    return BASE_BUILD if rebuild_base else BASE_BY_INPUTS
+
+
+def split_image(image: str) -> tuple[str, str]:
+    """`<реестр>/<репозиторий>:<тег>` → (репозиторий, тег)."""
+    repository, _, tag = image.partition("/")[2].rpartition(":")
+    return repository, tag
+
+
 def base_report(
-    name: str, before: str | None, after: str | None, attempted: bool
+    name: str, before: str | None, after: str | None, outcome: BaseOutcome
 ) -> str:
     """Что стало с базой за этот запуск — одной строкой для журнала и итога.
 
@@ -180,13 +221,22 @@ def base_report(
     кеш сборки пропал и база собралась заново из свежих пакетов apt, — поэтому строка называет оба дайджеста.
     """
     image = f"`{BASE_REPOSITORY}:{name}`"
-    if not attempted:
+    inputs = f"`{outcome.inputs_tag}`"
+    if outcome.action == "kept":
         return f"База {image}: не собиралась, в реестре `{after}`"
+    if outcome.action == "inputs":
+        if before == after:
+            return f"База {image}: не собиралась — образ её входов {inputs} уже в реестре, `{after}`"
+        return (
+            f"База {image}: не собиралась — переведена на образ её входов {inputs}: "
+            f"было `{before}`, стало `{after}`"
+        )
+    tail = f"; тег входов {inputs}" if outcome.inputs_tag else ""
     if before is None:
-        return f"База {image}: собрана этим запуском, `{after}`"
+        return f"База {image}: собрана этим запуском, `{after}`{tail}"
     if before == after:
-        return f"База {image}: не изменилась (сборка по кешу), `{after}`"
-    return f"База {image}: пересобрана — было `{before}`, стало `{after}`"
+        return f"База {image}: не изменилась (сборка по кешу), `{after}`{tail}"
+    return f"База {image}: пересобрана — было `{before}`, стало `{after}`{tail}"
 
 
 def rmw_version(output: str) -> str:
@@ -351,14 +401,64 @@ def resolve_commit(repo_root: Path, short: str) -> str:
     return result.stdout.strip()
 
 
+def base_inputs(tree: Path, ros_distro: str) -> tuple[str, list[str]]:
+    """Образ базы по хешу её входов и плавающие теги — от генератора дерева коммита (#6657).
+
+    ("", []) — коммит старше тега входов: генератор его не называет, и базу остаётся собрать.
+    """
+    output = run(
+        [
+            sys.executable,
+            GENERATOR,
+            "--manifest",
+            BUILD_MANIFEST,
+            "--mode",
+            "base",
+            "--ros-distro",
+            ros_distro,
+            "--platform",
+            PLATFORM,
+        ],
+        cwd=tree,
+        capture=True,
+    )
+    entries = json.loads(output).get(BASE_FAMILY) or []
+    if not entries:
+        raise SiteImageError(f"генератор коммита не называет базу {BASE_FAMILY}: {GENERATOR} --mode base")
+    entry = entries[0]
+    floating = [line for line in entry.get("floating_tags", "").splitlines() if line]
+    return entry.get("image", ""), floating
+
+
+def prepare_base(
+    tree: Path, registry: str, ros_distro: str, mode: str, base_command: list[str]
+) -> BaseOutcome:
+    """База перед службой: собрать или поставить плавающие теги на образ тех же входов, что уже лежит в реестре."""
+    if mode == BASE_KEEP:
+        return BaseOutcome("kept")
+    image, floating = base_inputs(tree, ros_distro)
+    inputs_tag = split_image(image)[1] if image else ""
+    if mode == BASE_BY_INPUTS and image and registry_digest(registry, *split_image(image)):
+        print(f"Образ входов базы уже в реестре ({image}) — сборка базы не нужна", flush=True)
+        output = run(
+            [sys.executable, POINT_TAGS, "--image", image, *floating, "--registry-url", f"http://{registry}"],
+            cwd=tree,
+            capture=True,
+        )
+        print(output, end="", flush=True)
+        return BaseOutcome("inputs", inputs_tag)
+    run(base_command, cwd=tree)
+    return BaseOutcome("built", inputs_tag)
+
+
 def build(
     repo_root: Path,
     commit: str,
     tag: str,
     registry: str,
     ros_distro: str,
-    build_base: bool,
-) -> None:
+    mode: str,
+) -> BaseOutcome:
     """Сборка из временного рабочего дерева на коммите тега. Дерево убирается при любом исходе.
 
     База идёт первой и из того же дерева: её Dockerfile — часть коммита, как и исходники службы.
@@ -377,9 +477,10 @@ def build(
                 ros_distro,
                 "--push",
             ]
-            if build_base:
-                run([*builder, "base", BASE_FAMILY, *common], cwd=tree)
+            base_command = [*builder, "base", BASE_FAMILY, *common]
+            outcome = prepare_base(tree, registry, ros_distro, mode, base_command)
             run([*builder, "service", SERVICE, "--docker-tag", tag, *common], cwd=tree)
+            return outcome
         finally:
             subprocess.run(  # noqa: S603
                 ["git", "worktree", "remove", "--force", str(tree)],
@@ -471,10 +572,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="пересобрать, даже если тег уже в реестре",
     )
-    parser.add_argument(
+    base = parser.add_mutually_exclusive_group()
+    base.add_argument(
         "--keep-base",
         action="store_true",
         help="не пересобирать базу, если её тег уже в реестре (образ может встать на базу другого коммита)",
+    )
+    base.add_argument(
+        "--rebuild-base",
+        action="store_true",
+        help="собрать базу, даже если образ её входов уже в реестре (новый upstream)",
     )
     parser.add_argument(
         "--registry", default=os.environ.get("BUILD_LOCAL_REGISTRY", "localhost:5000")
@@ -502,10 +609,10 @@ def main(argv: list[str] | None = None) -> int:
         base_name = base_tag(args.ros_distro)
         base_before = registry_digest(args.registry, BASE_REPOSITORY, base_name)
         built = args.rebuild or in_registry is None
-        # Без базы службу не собрать, поэтому --keep-base действует, только когда тег базы в реестре есть.
-        build_base = built and not (args.keep_base and base_before is not None)
+        mode = base_mode(args.keep_base, args.rebuild_base, base_before is not None)
+        outcome = BaseOutcome("kept")
         if built:
-            build(repo_root, commit, tag, args.registry, args.ros_distro, build_base)
+            outcome = build(repo_root, commit, tag, args.registry, args.ros_distro, mode)
         else:
             print(
                 f"Тег уже в реестре ({in_registry}) — сборка не нужна. Пересобрать: --rebuild",
@@ -519,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
             base_name,
             base_before,
             registry_digest(args.registry, BASE_REPOSITORY, base_name),
-            build_base,
+            outcome,
         )
         print(base_line, flush=True)
         changed = changed_tags(before, robot_digests(args.registry))
