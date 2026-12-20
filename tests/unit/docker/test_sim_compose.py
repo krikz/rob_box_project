@@ -299,3 +299,66 @@ def test_mapping_overlay_changes_only_bench_route_and_adds_recorder():
     assert "rob_box_sim.map_recorder" in rec["command"]
     script = (SIM / "record_mapping.sh").read_text(encoding="utf-8")
     assert "SIM_RTABMAP_MODE=mapping" in script and "compose.mapping.yaml" in script
+
+
+# ── Сторож сирот FollowPath и финальный подъезд (#6302) ─────────────────────────
+
+WATCHDOG = "followpath-watchdog"
+WATCHDOG_START = MAIN / "scripts" / "teleop" / "start_followpath_watchdog.sh"
+
+
+def _ros_parameters(command: list) -> dict:
+    """Параметры узла из команды: пары ``-p имя:=значение``."""
+    values = [command[index + 1] for index, item in enumerate(command[:-1]) if item == "-p"]
+    return dict(value.split(":=", 1) for value in values)
+
+
+def test_sim_runs_the_followpath_watchdog_of_the_robot():
+    """Узел — тот же, что запускает боевой скрипт; стартует штатным ``up``, без профиля."""
+    assert WATCHDOG in MAIN_COMPOSE, "на роботе контейнера больше нет — в симе он тоже не нужен"
+    svc = SIM_COMPOSE[WATCHDOG]
+    assert "profiles" not in svc
+    command = svc["command"]
+    assert command[0] == "/ros_scripts/ros_with_namespace.sh"
+    module = command[command.index("-m") + 1]
+    start = WATCHDOG_START.read_text(encoding="utf-8")
+    assert f"exec python3 -m {module} --ros-args" in start
+    # Проба здоровья — та же, что у контейнера робота.
+    assert svc["healthcheck"]["test"] == MAIN_COMPOSE[WATCHDOG]["healthcheck"]["test"]
+
+
+def test_sim_watchdog_gets_the_parameters_of_the_robot_start_script():
+    start = WATCHDOG_START.read_text(encoding="utf-8")
+    parameters = _ros_parameters(SIM_COMPOSE[WATCHDOG]["command"])
+    assert parameters["use_sim_time"] == "true"
+    # Срок сироты — умолчание боевого скрипта.
+    default = re.search(r"orphan_timeout_s:=\"\$\{ORPHAN_TIMEOUT_S:-([0-9.]+)\}\"", start)
+    assert default, "боевой скрипт больше не задаёт orphan_timeout_s"
+    assert parameters["orphan_timeout_s"] == default.group(1)
+    # Сторож локализации включён, как на роботе (LOCALIZATION_GUARD:-on), и выключается переменной сима.
+    assert 'case "${LOCALIZATION_GUARD:-on}"' in start
+    assert parameters["localization_guard_enabled"] == "${SIM_LOCALIZATION_GUARD:-true}"
+    # Все параметры, что передаёт боевой скрипт, переданы и здесь.
+    passed_by_robot = set(re.findall(r"-p ([a-z_]+):=", start))
+    assert passed_by_robot <= set(parameters), passed_by_robot - set(parameters)
+
+
+def test_sim_watchdog_reads_robot_sources_and_robot_nav2_params():
+    """Пакеты узла идут из чекаута (в образе сима их нет), допуски цели — из боевого nav2_params.yaml."""
+    svc = SIM_COMPOSE[WATCHDOG]
+    volumes = {volume.split(":")[1]: volume.split(":")[0] for volume in svc["volumes"]}
+    search_path = _env(svc)["PYTHONPATH"].split(":")
+    for package in ("rob_box_teleop", "rob_box_nav_common"):
+        mounted = [target for target, source in volumes.items() if source == f"../../src/{package}/{package}"]
+        assert len(mounted) == 1, package
+        parent, _, leaf = mounted[0].rpartition("/")
+        assert leaf == package and parent in search_path, (package, mounted[0], search_path)
+        assert (REPO_ROOT / "src" / package / package / "__init__.py").is_file(), package
+    assert volumes["/config"] == "../main/config"
+    assert (MAIN / "config" / "nav2" / "nav2_params.yaml").is_file()
+    assert all(volume.endswith(":ro") for volume in svc["volumes"])
+
+
+def test_sim_watchdog_starts_after_nav2_and_the_mux():
+    """Подъезд шлёт команду в twist_mux, сторож отменяет цели controller_server: оба должны быть подняты."""
+    assert {"nav2", "twist-mux"} <= _depends(SIM_COMPOSE[WATCHDOG])

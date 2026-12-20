@@ -106,10 +106,14 @@ sys.path.insert(0, sys.argv[3])
 import studio_state as st
 
 with open(sys.argv[1], encoding="utf-8") as handle:
-    facts = json.load(handle).get("visible_facts") or []
+    payload = json.load(handle)
+facts = payload.get("visible_facts") or []
+# Прогоны, которые по счёту достигнутых целей — не материал: их факты, собранные по старому счёту, — из ожидания.
+withdrawn = set(payload.get("withdrawn") or [])
 with st.state_transaction(sys.argv[2]) as state:
     st.keep_collected(state, facts)
-print(f"  собрано в ожидание: {len(facts)}")
+    st.drop_pending(state, withdrawn)
+print(f"  собрано в ожидание: {len(facts)}" + (f"; снято не-материала: {len(withdrawn)}" if withdrawn else ""))
 PY
 
 # Частота доставки: не чаще раза в 48 ч. Это ограничение сообщений Шифу,

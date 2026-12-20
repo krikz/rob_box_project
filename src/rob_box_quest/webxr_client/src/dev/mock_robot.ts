@@ -372,6 +372,11 @@ export class MockRobot {
    * берут кликом стика, как у настоящего робота.
    */
   private floorFree: boolean;
+  /**
+   * Сколько тем и служб «консоль» и «робот» не слышат друг у друга из-за разных версий сообщения (#6302): идёт в
+   * `robot_status.type_mismatch_count`. Поле можно менять на ходу — так симулятор показывает ячейку «ВЕРСИИ».
+   */
+  typeMismatchCount = 0;
 
   /** Голос, которым «робот» говорит сейчас: меняется командой `set_voice` (issue #5827). */
   activeVoiceId = "sim_robot";
@@ -1198,7 +1203,8 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         tsMs: robot.now(),
         // Робот симулятора живёт в том же процессе, что и «консоль»: его одометрия всегда свежая.
         robotAgeMs: 0,
-        supervisorService: robot.supervisorService
+        supervisorService: robot.supervisorService,
+        typeMismatchCount: robot.typeMismatchCount
       })
   },
   // Рамки детекций (#6037): человек ходит по кадру главного экрана, чашка стоит на месте; 5 Гц, как консоль.

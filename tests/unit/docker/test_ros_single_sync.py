@@ -47,8 +47,19 @@ def _run_blocks(text: str) -> list[str]:
     return blocks
 
 
+def _install_commands(block: str) -> list[str]:
+    """Команды ``apt-get install`` слоя с их аргументами — до следующего ``&&``, ``||``, ``;`` или конца слоя.
+
+    Пакет ROS считается только здесь: слой, который сверяет версии через ``dpkg-query ros-…`` и ставит одни
+    инструменты сборки (Nav2 из исходников, #6302), пакетов ROS не ставит.
+    """
+    joined = re.sub(r"\\\s*\n", " ", block)
+    joined = "\n".join(line for line in joined.split("\n") if not line.strip().startswith("#"))
+    return re.findall(r"apt-get\s+install\b(.*?)(?=&&|\|\||;|$)", joined, flags=re.S)
+
+
 def _installs_ros(block: str) -> bool:
-    return "apt-get install" in block and bool(ROS_PACKAGE.search(block))
+    return any(ROS_PACKAGE.search(command) for command in _install_commands(block))
 
 
 def _upgrades_before_install(block: str) -> bool:
@@ -67,6 +78,22 @@ def test_ros_packages_end_up_in_one_sync(dockerfile: Path) -> None:
             f"{dockerfile.relative_to(REPO)}: слой ставит пакеты ROS без dist-upgrade, и позже его нет — "
             f"ядро базового образа останется другой синхронизации:\n{block[:400]}"
         )
+
+
+def test_version_check_of_ros_packages_is_not_an_install() -> None:
+    """Слой сверяет версии пакетов ROS и ставит инструменты сборки — пакетов ROS он не ставит."""
+    check_only = (
+        'RUN version=$(dpkg-query -W ros-${ROS_DISTRO}-nav2-controller) \\\n'
+        '    && apt-get update && apt-get install -y \\\n'
+        '    build-essential \\\n'
+        '    patch \\\n'
+        '    && mkdir -p /tmp/src'
+    )
+    assert not _installs_ros(check_only)
+    installs = 'RUN apt-get update && apt-get install -y \\\n    curl \\\n    ros-${ROS_DISTRO}-twist-mux \\\n    && rm -rf /x'
+    assert _installs_ros(installs)
+    after_other = 'RUN apt-get install -y curl && echo ros-lyrical-x && apt-get install -y ros-lyrical-nav2-msgs'
+    assert _installs_ros(after_other)
 
 
 def test_rule_sees_the_layers_it_guards() -> None:

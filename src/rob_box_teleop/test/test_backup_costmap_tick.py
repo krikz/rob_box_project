@@ -74,17 +74,18 @@ def test_fail_closed_does_not_drive_on_an_empty_stale_copy():
 
 
 def _added_by_file(text: str) -> dict[str, str]:
-    """Добавленные строки патча, разобранные по файлу (``diff -ruN a/... b/...``)."""
+    """Добавленные строки патча, разобранные по файлу (заголовок ``+++ b/<путь>``).
+
+    Годится и для ``diff -ruN`` (штамп времени после табуляции), и для ``git diff`` (#6302).
+    """
     files: dict[str, list[str]] = {}
     current: str | None = None
     for line in text.splitlines():
-        if line.startswith("diff -ruN "):
-            current = line.split()[-1]
-            if current.startswith("b/"):
-                current = current[2:]
+        if line.startswith("+++ b/"):
+            current = line[len("+++ b/") :].split("\t")[0].strip()
             files.setdefault(current, [])
             continue
-        if current is None or line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
+        if current is None or line.startswith("---") or line.startswith("@@") or line.startswith("diff "):
             continue
         if line.startswith("+"):
             files[current].append(line[1:])
@@ -140,10 +141,9 @@ def test_image_ships_the_backup_library_not_only_drive_on_heading():
 def test_patch_applies_and_backup_sees_the_server_hook(tmp_path: Path):
     """Патч ложится на pinned-исходник, и BackUp компилирует вызов сервера (нужна сеть)."""
     src = tmp_path / "navigation2"
-    base = "https://raw.githubusercontent.com/ros-navigation/navigation2/a097086719c88f781aa59788eca29ac6ca5e56db"
+    # Nav2 1.5.4, Lyrical (#6302).
+    base = "https://raw.githubusercontent.com/ros-navigation/navigation2/c98a7dbad3e9b5f196cdc8b6384b3355d311150d"
     files = (
-        "nav2_costmap_2d/include/nav2_costmap_2d/costmap_subscriber.hpp",
-        "nav2_costmap_2d/src/costmap_subscriber.cpp",
         "nav2_behaviors/include/nav2_behaviors/behavior_server.hpp",
         "nav2_behaviors/src/behavior_server.cpp",
         "nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp",

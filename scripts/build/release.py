@@ -7,6 +7,8 @@
     release.py verify  --dir out/ --pubkey release.pub    # подпись + схема + sha256 бандлов
     release.py image-versions --dir out/ --role vision    # текст .image-versions.<tag> из релиза (stdout)
     release.py publish --dir out/ --registry http://localhost:5000 [--no-channel-tag]
+    release.py point   --release dev-a2c6e05-1548 --as rollback --registry http://localhost:5000
+    release.py pointers --registry http://localhost:5000  # куда смотрят указатели каналов и ручные
 
 Что в релизе (формат — host/chuangong/chuangong/release_format.py, единственный источник):
   * образы роли по digest — список сервисов берётся из docker/<роль>/docker-compose.yaml (то, что роль реально
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
@@ -45,7 +48,7 @@ sys.path.insert(0, str(REPO_ROOT / "host" / "chuangong"))
 
 from chuangong import minisign  # noqa: E402
 from chuangong import release_format as rf  # noqa: E402
-from chuangong.registry import Registry  # noqa: E402
+from chuangong.registry import MANIFEST_ACCEPT, Registry, RegistryError  # noqa: E402
 
 BUILD_MANIFEST = "docker/build-manifest.yaml"
 RESOURCE_PACK_MANIFEST = "docker/vision/scripts/resource_pack/manifest.yaml"
@@ -93,6 +96,14 @@ _OWN_STATIC_IMAGE = re.compile(
 )
 # digest образа: плавающий тег и пустая строка сюда не проходят (сборка отказывает).
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# Указатели каналов двигает сборка (publish). Эти — ручные (`point`), для релиза, который надо уметь скачать и
+# после того, как канал ушёл вперёд (#6302):
+#   rollback      точка возврата перед сменой дистрибутива ROS — релиз, который стоит на роботе;
+#   humble-final  последний релиз на Humble, когда робот переведён окончательно.
+# Ночная уборка реестра держит образы релиза под любым из них: тот же список стоит умолчанием RELEASE_CHANNELS в
+# docker/build/scripts/cleanup_registry.sh (сверяет tests/unit/scripts/test_cleanup_registry_floating_tags.py).
+BUILD_CHANNELS = ("dev", "test", "stable")
+HELD_POINTERS = ("rollback", "humble-final")
 
 
 class BuildError(RuntimeError):
@@ -622,6 +633,63 @@ def publish_release_dir(out: Path, registry: Registry, channel_tag: bool = True)
     return rf.oci_digest(manifest)
 
 
+def _manifest_bytes(registry: Registry, repo: str, ref: str) -> tuple[str, bytes]:
+    """(digest, байты манифеста). Байты нужны, чтобы положить тот же манифест под другим тегом.
+
+    `Registry.get_manifest` отдаёт разобранный JSON: его пересборка дала бы другой digest. Запрос идёт тем же
+    транспортом, что у Registry; код агента обновления ради этого не меняется.
+    """
+    response = registry.t.open(
+        "GET", f"{registry.base}/v2/{repo}/manifests/{ref}", {"Accept": MANIFEST_ACCEPT}, None
+    )
+    if response.status != 200:
+        raise RegistryError(f"манифест {repo}:{ref}: HTTP {response.status}")
+    raw = response.read()
+    return "sha256:" + hashlib.sha256(raw).hexdigest(), raw
+
+
+def _release_under(registry: Registry, ref: str) -> tuple[str, bytes, dict[str, Any]]:
+    """(digest манифеста, его байты, release.yaml) релиза под тегом; не релиз — BuildError."""
+    digest, raw = _manifest_bytes(registry, rf.RELEASE_REPO, ref)
+    try:
+        layers = json.loads(raw).get("layers") or []
+    except ValueError as exc:
+        raise BuildError(f"{rf.RELEASE_REPO}:{ref} — манифест не JSON") from exc
+    layer = next((item for item in layers if item.get("mediaType") == rf.MT_RELEASE), None)
+    if layer is None:
+        raise BuildError(f"{rf.RELEASE_REPO}:{ref} — под этим тегом лежит не релиз")
+    body = registry.get_blob(rf.RELEASE_REPO, layer["digest"], max_size=4 * 1024 * 1024)
+    return digest, raw, rf.loads(body)
+
+
+def point_release(registry: Registry, release: str, pointer: str) -> tuple[str, dict[str, Any]]:
+    """Поставить ручной указатель на релиз, уже лежащий в реестре. Возвращает (digest, release.yaml).
+
+    Под указатель кладутся те же байты манифеста: digest совпадает с digest самого релиза.
+    """
+    if pointer not in HELD_POINTERS:
+        raise BuildError(
+            f"указатель {pointer!r}: руками ставятся только {', '.join(HELD_POINTERS)}; "
+            f"указатели каналов ({', '.join(BUILD_CHANNELS)}) двигает сборка"
+        )
+    digest, raw, body = _release_under(registry, release)
+    if body["release"] != release:
+        raise BuildError(f"под тегом {release!r} лежит релиз {body['release']!r} — это указатель, а не имя релиза")
+    registry.put_manifest(rf.RELEASE_REPO, pointer, raw, rf.MT_MANIFEST)
+    return digest, body
+
+
+def pointer_state(registry: Registry) -> list[tuple[str, dict[str, Any] | None]]:
+    """[(указатель, release.yaml или None)] для каналов сборки и ручных указателей."""
+    state: list[tuple[str, dict[str, Any] | None]] = []
+    for pointer in BUILD_CHANNELS + HELD_POINTERS:
+        if not registry.manifest_exists(rf.RELEASE_REPO, pointer):
+            state.append((pointer, None))
+            continue
+        state.append((pointer, _release_under(registry, pointer)[2]))
+    return state
+
+
 # --- CLI ------------------------------------------------------------------------------------------------------
 
 
@@ -774,7 +842,29 @@ def _parser() -> argparse.ArgumentParser:
     u.add_argument("--dir", required=True)
     u.add_argument("--registry", required=True)
     u.add_argument("--no-channel-tag", action="store_true")
+    t = sub.add_parser("point")
+    t.add_argument("--release", required=True, help="имя релиза в реестре, например dev-a2c6e05-1548")
+    t.add_argument("--as", dest="pointer", required=True, choices=HELD_POINTERS)
+    t.add_argument("--registry", required=True)
+    o = sub.add_parser("pointers")
+    o.add_argument("--registry", required=True)
     return p
+
+
+def cmd_point(args: argparse.Namespace) -> int:
+    digest, body = point_release(Registry(args.registry), args.release, args.pointer)
+    print(f"{args.pointer} → {body['release']} (git {body['git']}, {body['created']}), {digest}")
+    return 0
+
+
+def cmd_pointers(args: argparse.Namespace) -> int:
+    for pointer, body in pointer_state(Registry(args.registry)):
+        kind = "канал сборки" if pointer in BUILD_CHANNELS else "ручной"
+        if body is None:
+            print(f"{pointer} ({kind}): нет")
+        else:
+            print(f"{pointer} ({kind}) → {body['release']} (git {body['git']}, {body['created']})")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -789,6 +879,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_verify(args)
         if args.cmd == "image-versions":
             return cmd_image_versions(args)
+        if args.cmd == "point":
+            return cmd_point(args)
+        if args.cmd == "pointers":
+            return cmd_pointers(args)
         print(
             publish_release_dir(
                 Path(args.dir),
@@ -797,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
-    except (BuildError, rf.ReleaseError, minisign.SignatureError) as exc:
+    except (BuildError, rf.ReleaseError, minisign.SignatureError, RegistryError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

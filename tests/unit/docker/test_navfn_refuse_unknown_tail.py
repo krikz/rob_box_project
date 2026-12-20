@@ -7,7 +7,9 @@ not reach a goal that still sits in unscanned space, even when the path to the
 known frontier is free. That flag stays true. The refusal is in the planner:
 a path that crosses lethal, or unknown after a seen wall (cost >= 253), is not
 returned. planner_server then ABORTs ComputePathToPose and does not publish
-/plan (Humble validatePath + publishPlan order).
+/plan (Humble validatePath + publishPlan order). Lyrical (#6302, Nav2 1.5.4):
+the same exception lands in planner_server's catch (std::exception) → UNKNOWN,
+before publishPlan.
 
 This module does not build NavFn and does not drive the robot.
 """
@@ -26,7 +28,7 @@ NAV2_DIR = REPO / "docker" / "main" / "nav2"
 PATCH = NAV2_DIR / "navfn_refuse_unknown_tail.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM = (
     "https://raw.githubusercontent.com/ros-navigation/navigation2/"
     f"{PINNED_COMMIT}/nav2_navfn_planner/"
@@ -142,13 +144,14 @@ def test_patch_refuses_tail_and_does_not_flip_allow_unknown():
     assert "std::memcpy" in text
 
 
-def test_dockerfile_builds_pinned_navfn_with_both_patches():
+def test_dockerfile_builds_pinned_navfn_with_its_patches():
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert "navfn_refuse_unknown_tail.patch" in df
-    assert "controller_goal_tf_fail.patch" in df
+    assert "navfn_gradient_origin.patch" in df
     assert PINNED_COMMIT in df
     assert "libnav2_navfn_planner.so" in df
-    assert "--packages-select nav2_controller nav2_navfn_planner" in df
+    select = df[df.index("--packages-select") : df.index("--cmake-args")]
+    assert "nav2_navfn_planner" in select
 
 
 def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
@@ -173,7 +176,7 @@ def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
     assert "return path;" in before
 
     result = subprocess.run(
-        ["patch", "-p1", "--forward", "--batch"],
+        ["patch", "-p1", "--forward", "--batch", "--fuzz=0"],
         cwd=src_root,
         input=PATCH.read_text(encoding="utf-8"),
         text=True,
@@ -200,9 +203,11 @@ def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
     assert "path_n=" in after
     assert "head_xy=" in after
     assert "navfn_cost_snap_" in after
-    # Snapshot is taken under the same lock window as setCostmap, then unlocked.
-    assert "std::memcpy(navfn_cost_snap_.get(), costmap_->getCharMap()" in after
-    assert "lock.unlock();" in after
+    # Snapshot right after setCostmap. Nav2 1.5 holds the costmap lock through
+    # createPlan (no unlock before planning), so the tail check reads under it too.
+    set_costmap = after.index("planner_->setCostmap(costmap_->getCharMap(), true, params_->allow_unknown);")
+    assert set_costmap < after.index("std::memcpy(navfn_cost_snap_.get(), costmap_->getCharMap()")
+    assert "costmap_lock(" in after.split("NavfnPlanner::isPlannerOutOfDate", 1)[0]
     # Refusal sits in createPlan, before the path is returned to planner_server.
     create = after.split("NavfnPlanner::isPlannerOutOfDate", 1)[0]
     assert "pathTailBlocked(path" in create

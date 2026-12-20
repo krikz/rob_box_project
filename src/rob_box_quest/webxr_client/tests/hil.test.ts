@@ -22,7 +22,8 @@ function status(ageMs: number): RobotStatus {
     vel_angular: 0,
     ts_ms: 1,
     robot_age_ms: ageMs,
-    supervisor_service: "ok"
+    supervisor_service: "ok",
+    type_mismatch_count: 0
   } as RobotStatus;
 }
 

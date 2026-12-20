@@ -687,7 +687,7 @@ class TelegramNode(Node):
             asyncio.set_event_loop(loop)
             try:
                 loop.run_until_complete(self._run_telegram(token))
-                loop.close()
+                polling_guard.close_loop(loop, self.get_logger())
                 return
             except Exception as e:  # noqa: BLE001 — any death of polling must retry, not go quiet
                 attempt += 1
@@ -701,7 +701,9 @@ class TelegramNode(Node):
                     if polling_guard.is_conflict(e)
                     else f"Bot crashed ({attempt}): {e}. Retry in {d:.0f}s"
                 )
-                loop.close()
+                # Не голый loop.close(): работник эха и задачи приложения доигрываются, иначе трасса в журнале
+                # на каждый сбой связи и неснятый индикатор хода (#6491).
+                polling_guard.close_loop(loop, self.get_logger())
                 self._retry_sleep(d)
 
     async def _run_telegram(self, token: str) -> None:
@@ -759,9 +761,9 @@ class TelegramNode(Node):
                     )
                     raise RuntimeError("telegram polling task ended")
         finally:
-            if self._echo_task is not None:
-                self._echo_task.cancel()
-                self._echo_task = None
+            # Дождаться работника эха, а не только отменить: на отмене он снимает индикатор хода в чате (#6491).
+            echo_task, self._echo_task = self._echo_task, None
+            await polling_guard.cancel_and_wait(echo_task, self.get_logger())
             await app.updater.stop()
             await app.stop()
             await app.shutdown()

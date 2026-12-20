@@ -85,6 +85,7 @@ def encode_robot_status(
     battery_v: float | None = None,
     robot_age_ms: int = -1,
     supervisor_service: str = "unknown",
+    type_mismatch_count: int = 0,
 ) -> bytes:
     """Encode robot_status (1 Hz) → MessagePack.
 
@@ -99,6 +100,10 @@ def encode_robot_status(
     ``supervisor_service`` — аддитивное поле (#5817): видна ли узлу служба ``/supervisor/execute``, через которую
     идут руль и режимы: ``"ok"``, ``"missing"`` (робот слышен, а службы нет — руль с мостика не возьмётся) или
     ``"unknown"`` (робот не слышен либо узел не проверял).
+
+    ``type_mismatch_count`` — аддитивное поле (#6302): сколько тем и служб консоль и робот не слышат друг у друга
+    из-за разных версий сообщения (``core/type_watch.py``). Имена — в ``/healthz`` узла (``robot.type_mismatch``) и в
+    его журнале; оператору на мостике хватает числа: «часть данных робота не идёт, нужен образ консоли с коммита плат».
     """
     return msgpack.packb(
         {
@@ -111,6 +116,7 @@ def encode_robot_status(
             "ts_ms": int(ts_ms),
             "robot_age_ms": int(robot_age_ms),
             "supervisor_service": str(supervisor_service),
+            "type_mismatch_count": max(0, int(type_mismatch_count)),
         },
         use_bin_type=True,
     )
