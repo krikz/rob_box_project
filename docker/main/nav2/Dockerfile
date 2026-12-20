@@ -56,6 +56,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     ros-${ROS_DISTRO}-behaviortree-cpp \
     python3-dev \
     python3-yaml \
+    # Сборка своих плагинов против apt Nav2 (rob_box_nav2_plugins, #6302)
+    build-essential \
+    cmake \
+    ros-${ROS_DISTRO}-ament-cmake \
     # Дополнительные зависимости
     ros-${ROS_DISTRO}-navigation2 \
     && rm -rf /var/lib/apt/lists/*
@@ -86,6 +90,23 @@ RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt &&
       -lrclcpp_action -lnav2_msgs__rosidl_typesupport_cpp -laction_msgs__rosidl_typesupport_cpp" \
     && rm -rf /tmp/turn-bt
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("librob_box_would_spin_on_stall_bt_node.so")'
+# #6302: признак «упёрся» (#5003, #5512, #5551) — плагин штатного интерфейса nav2_core::ProgressChecker, а не
+# патч nav2_controller: собирается против apt Nav2 этого образа и ставится в /opt/ros рядом с ним (индекс ament —
+# pluginlib находит его без своего setup.bash), пересборки Nav2 нет. Включается вложением в штатный
+# nav2_controller::CompositeProgressChecker — оверлей docker/main/config/nav2/progress_checker_stuck_against.yaml.
+# Мерило — scripts/nav2/controller_image_check (8 сцен).
+COPY rob_box_nav2_plugins /tmp/rob-box-nav2-plugins/rob_box_nav2_plugins
+RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash \
+    && cmake -S /tmp/rob-box-nav2-plugins/rob_box_nav2_plugins -B /tmp/rob-box-nav2-plugins/build \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/ros/${ROS_DISTRO} -DBUILD_TESTING=OFF \
+    && cmake --build /tmp/rob-box-nav2-plugins/build -j \$(nproc) \
+    && cmake --install /tmp/rob-box-nav2-plugins/build" \
+    && rm -rf /tmp/rob-box-nav2-plugins
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
+    && deps=$(LC_ALL=C ldd -r /opt/ros/${ROS_DISTRO}/lib/libstuck_against_progress_checker.so 2>&1) \
+    && if echo "$deps" | grep -Eq 'not found|undefined symbol:'; then echo "$deps"; exit 1; fi \
+    && python3 -c "import sys; from ament_index_python import get_resources; sys.exit('rob_box_nav2_plugins' not in get_resources('nav2_core__pluginlib__plugin'))" \
+    || { echo "FAIL: rob_box_nav2_plugins is not a loadable nav2_core plugin package in the image (#6302)" >&2; exit 1; }
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
 # Создание рабочих директорий

@@ -1,0 +1,8 @@
+<library path="stuck_against_progress_checker">
+  <class type="rob_box_nav2_plugins::StuckAgainstProgressChecker" base_class_type="nav2_core::ProgressChecker">
+    <description>
+      No progress when the base stands pressed against an obstacle (#5003, #5512, #5551). Nest it with the
+      stock SimpleProgressChecker in nav2_controller::CompositeProgressChecker.
+    </description>
+  </class>
+</library>

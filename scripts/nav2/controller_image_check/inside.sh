@@ -13,6 +13,13 @@ export ROS_LOG_DIR=/out/roslog
 export RCUTILS_LOGGING_BUFFERED_STREAM=0
 mkdir -p /out/roslog
 
+# CHECK_PARAMS_OVERLAY: a yaml inside the image (e.g. /config/nav2/progress_checker_stuck_against.yaml) laid over
+# nav2_params.yaml, as NAV2_PARAMS_OVERLAYS does in start_nav2_direct.sh.
+overlay=()
+if [ -n "${CHECK_PARAMS_OVERLAY:-}" ]; then
+    overlay=(--params-file "$CHECK_PARAMS_OVERLAY")
+fi
+
 if [ "$#" -eq 0 ]; then
     read -r -a scenes <<<"$(python3 /check/world.py --list)"
     set -- "${scenes[@]}"
@@ -23,8 +30,8 @@ for scenario in "$@"; do
     out="/out/$scenario"
     rm -rf "$out"
     mkdir -p "$out"
-    /opt/ros/humble/lib/nav2_controller/controller_server --ros-args \
-        --params-file /config/nav2/nav2_params.yaml \
+    "/opt/ros/${ROS_DISTRO:-humble}/lib/nav2_controller/controller_server" --ros-args \
+        --params-file /config/nav2/nav2_params.yaml "${overlay[@]}" \
         -r cmd_vel:=cmd_vel_nav \
         -r /tf:=tf \
         -r /tf_static:=tf_static \

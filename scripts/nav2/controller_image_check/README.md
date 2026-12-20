@@ -19,7 +19,10 @@ costmap; стенду нужен час робота. Эта проверка и
 scripts/nav2/controller_image_check/run.sh <образ> <каталог для записей> [сцена...]
 ```
 
-Образ — arm64; на машине x86 docker нужен qemu binfmt (на katana есть). Без сцен идут все. На каждую сцену — свежий
+Образ — arm64; на машине x86 docker нужен qemu binfmt (на katana есть). Образ amd64 — `CHECK_PLATFORM=linux/amd64`.
+Узел берётся из `/opt/ros/$ROS_DISTRO` образа (Humble и Lyrical). `CHECK_PARAMS_OVERLAY=/config/nav2/<файл>.yaml` —
+оверлей параметров поверх `nav2_params.yaml`, как `NAV2_PARAMS_OVERLAYS` у `start_nav2_direct.sh`; например признак
+«упёрся» плагином: `CHECK_PARAMS_OVERLAY=/config/nav2/progress_checker_stuck_against.yaml`. Без сцен идут все. На каждую сцену — свежий
 `controller_server` и строка `PASS`/`FAIL` со статусом цели и временем до него; код выхода 1, если хоть одна сцена не
 совпала с ожиданием. В каталоге записей на сцену:
 
@@ -66,6 +69,25 @@ katana, qemu. До правки — образ робота `nav2-humble-dev-4e5
 До правки — 5 сцен из 8, с правкой — 8 из 8. В запертых сценах DWB даёт поворот, пока угол корпуса не подойдёт к стене,
 и дальше оставляет шаги сетки скоростей ниже мёртвой зоны (0,0154 и 0,0462 рад/с) — корпус стоит. Это та же картина,
 что в журналах стенда HIL 12.12 (#5551).
+
+## Прогон 20.12.2026: Nav2 1.5.4 (Lyrical)
+
+ПК, amd64 нативно, `--cpus 2`. Голый 1.5.4 — образ сима `rob_box_sim:lyr6302-nav2` (Nav2 из apt); перенос патча —
+сборка #6411; плагин — `docker/main/nav2/rob_box_nav2_plugins`, собранный против того же apt Nav2, с оверлеем
+`docker/main/config/nav2/progress_checker_stuck_against.yaml` (штатный `CompositeProgressChecker`: штатный
+`SimpleProgressChecker` 0,08 м / 30 с и `StuckAgainstProgressChecker`). Разбор — `docs/research/2026-12-20-nav2-1.5.4-patch-bugs.md`.
+
+| Сцена | Голый 1.5.4 | 1.5.4 + перенос патча (#6411) | Голый 1.5.4 + плагин | Голый 1.5.4 + `PoseProgressChecker` 0,08 м / 0,2 рад / 5 с |
+|---|---|---|---|---|
+| `wall_stall` | **FAIL** штатный срыв через 30,02 с | срыв «turn in place» через 5,08 с | срыв «turn in place» через 5,10 с | срыв через 5,06 с |
+| `side_wall_stall` | **FAIL** 30,04 с | 5,11 с | 5,11 с | 5,06 с |
+| `held_wall` | **FAIL** 30,02 с | 5,10 с | 5,11 с | 5,19 с |
+| `held_no_wall` | 30,06 с | 30,11 с | 30,07 с | **5,03 с** |
+| `creep` | 30,06 с | 30,09 с | 30,04 с | **5,08 с** |
+| `no_wall` / `wall_far` / `along_wall` | 2,51 / 2,67 / 6,71 с | 2,56 / 2,53 / 6,79 с | 2,53 / 2,51 / 6,78 с | 2,65 / 2,83 / 6,77 с |
+
+Голый 1.5.4 — 5 из 8, как Humble до правки; перенос и плагин — 8 из 8. Штатный `PoseProgressChecker` с коротким сроком
+ловит упор так же быстро, но рвёт `FollowPath` и там, где стены нет.
 
 ## Чего проверка не показывает
 
