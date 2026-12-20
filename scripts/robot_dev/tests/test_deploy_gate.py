@@ -307,3 +307,174 @@ def test_check_boards_reports_every_board_when_one_hangs(monkeypatch, capsys):
     assert "main: контейнеров 1, healthy 1" in printed
     assert "vision: контейнеров 1, healthy 1" in printed
     assert "sound: код 124: ssh ros2@10.1.1.12: нет ответа за 60 с" in printed
+
+
+TRIAL_SHA = "0f996a7dc724fec52d220c06ee849b50a66143a5"
+PIN_SHA = "a3ef5f65535f3a27aa274133f7d42fa199262789"
+
+
+def build_record(**overrides):
+    return {
+        "name": "L: Build All Services",
+        "headBranch": "feature/lyrical",
+        "headSha": TRIAL_SHA,
+        "status": "completed",
+        "conclusion": "success",
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"name": "L: Build Single Service"},
+        {"headBranch": "develop"},
+        {"headSha": "0f996a7"},
+        {"conclusion": "failure"},
+        {"status": "in_progress"},
+    ],
+)
+def test_trial_rejects_non_release_builds(wrong):
+    with pytest.raises(ValueError):
+        gate.trial_build_sha(123, build_record(**wrong))
+
+
+def push_ci(name, **overrides):
+    return {
+        "name": name,
+        "status": "completed",
+        "conclusion": "success",
+        "event": "push",
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        [],
+        [push_ci("L: Build All Services", event="workflow_dispatch")],
+        [push_ci("G: Run Tests", event="pull_request")],
+        [push_ci("G: Run Tests", conclusion="skipped")],
+        [push_ci("G: Run Tests", status="in_progress")],
+        [push_ci("G: Run Tests"), push_ci("another test", conclusion="failure")],
+    ],
+)
+def test_trial_needs_actual_push_checks(wrong):
+    assert gate.trial_ci_problems([push_ci("G: Lint Code"), *wrong])
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "# no pins", "A_TAG=", "A_TAG=x\nA_TAG=y", "A_TAG", "A=x"]
+)
+def test_trial_rejects_empty_duplicate_or_malformed_pins(bad):
+    with pytest.raises(ValueError):
+        gate.trial_pins(bad)
+
+
+def fake_trial_git(
+    monkeypatch, *, extra_path="", sound="B_TAG=test-0f996a7", branch="feature/lyrical"
+):
+    paths = [f"docker/{role}/.image-versions.test" for role in gate.ROLES]
+
+    def fake_git(op, *args):
+        if op == "fetch":
+            assert args[-1] == branch
+            return ""
+        if op == "rev-parse":
+            assert args == (f"origin/{branch}",)
+            return PIN_SHA + "\n"
+        if op == "merge-base":
+            assert args == ("--is-ancestor", TRIAL_SHA, PIN_SHA)
+            return ""
+        if op == "diff":
+            assert args[-2:] == (TRIAL_SHA, PIN_SHA)
+            return "\n".join(paths) + "\n" + extra_path
+        assert op == "show"
+        sha, path = args[0].split(":")
+        assert path in paths
+        if sha == TRIAL_SHA:
+            return "A_TAG=test-9802613\nB_TAG=test-9802613"
+        assert sha == PIN_SHA
+        final = sound if path.startswith("docker/sound/") else "B_TAG=test-0f996a7"
+        return f"# pins\nA_TAG=test-0f996a7\n{final}"
+
+    monkeypatch.setattr(gate, "git", fake_git)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extra_path": "docker/main/nav2/Dockerfile"},
+        {"extra_path": "docker/main/.image-versions.dev"},
+        {"sound": "B_TAG=test-9802613"},
+        {"sound": "B_TAG=dev-0f996a7"},
+        {"sound": ""},
+        {"sound": "C_TAG=test-0f996a7"},
+    ],
+)
+def test_trial_rejects_drift_even_if_other_boards_match(monkeypatch, change):
+    fake_trial_git(monkeypatch, **change)
+    problems = []
+    gate.check_trial_checkout(TRIAL_SHA, problems)
+    assert problems
+
+
+def test_lyrical_pre_uses_trial_run_and_keeps_robot_checks(monkeypatch, capsys):
+    calls = []
+
+    def gh_json(args):
+        if args[:2] == ["run", "view"]:
+            assert args[2] == "123"
+            return build_record()
+        assert args[:2] == ["run", "list"]
+        assert args[args.index("--commit") + 1] == TRIAL_SHA
+        assert args[args.index("--branch") + 1] == "feature/lyrical"
+        return [push_ci("G: Lint Code"), push_ci("G: Run Tests")]
+
+    monkeypatch.setattr(gate, "gh_json", gh_json)
+    fake_trial_git(monkeypatch)
+    monkeypatch.setattr(gate, "check_boards", lambda problems: calls.append("boards"))
+    monkeypatch.setattr(gate, "check_dialog", lambda problems: calls.append("dialog"))
+    monkeypatch.setattr(
+        gate, "check_develop_runs", lambda problems: calls.append("develop")
+    )
+    monkeypatch.setattr(
+        gate, "check_images_vs_checkout", lambda problems: calls.append("dev tags")
+    )
+    assert gate.main(["pre", "--lyrical-build", "123"]) == 0
+    assert calls == ["boards", "dialog"]
+    assert "test-0f996a7" in capsys.readouterr().out
+    calls.clear()
+    assert gate.main(["pre"]) == 0
+    assert calls == ["develop", "boards", "dialog", "dev tags"]
+
+
+def test_trial_gate_does_not_ignore_a_board_failure(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "check_trial", lambda run_id, problems, frozen: None)
+    monkeypatch.setattr(
+        gate, "check_boards", lambda problems: problems.append("есть hil.lock")
+    )
+    monkeypatch.setattr(gate, "check_dialog", lambda problems: None)
+    assert gate.main(["pre", "--lyrical-build", "123"]) == 1
+    assert "есть hil.lock" in capsys.readouterr().out
+
+
+def test_frozen_branch_matches_checked_commit(monkeypatch):
+    fake_trial_git(monkeypatch, branch="trial/lyrical-0f996a7")
+    problems = []
+    gate.check_trial_checkout(TRIAL_SHA, problems, PIN_SHA)
+    assert problems == []
+
+
+@pytest.mark.parametrize("wrong_sha", [PIN_SHA[:9], TRIAL_SHA, "", "0" * 40])
+def test_frozen_branch_rejects_moved_ref_and_abbreviations(monkeypatch, wrong_sha):
+    fake_trial_git(monkeypatch, branch="trial/lyrical-0f996a7")
+    with pytest.raises(ValueError, match="нужна вершина"):
+        gate.check_trial_checkout(TRIAL_SHA, [], wrong_sha)
+
+
+def test_cannot_freeze_develop_by_accident():
+    with pytest.raises(SystemExit) as failure:
+        gate.main(["pre", "--frozen", PIN_SHA])
+    assert failure.value.code == 2
