@@ -351,7 +351,7 @@ BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
 CODE_SPAN_RE = re.compile(r"`[^`]*`")
 CODE_GROUP_RE = re.compile(r"\s*\([^()]*`[^()]*\)")  # «(`streams/detections.py`)», «(0,3 ширины, `card.ts`)»
 LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-ISSUE_REF_RE = re.compile(r"\s*\(?#\d+\)?")
+ISSUE_REF_RE = re.compile(r"\s*\(#\d+\s[^\W\d_]\)|\s*\(?#\d+\)?")  # «(#5767)», «#5767», «(#3780 Б)»
 
 
 def _plain_code(match) -> str:
@@ -384,9 +384,41 @@ def _pr_items(body: str) -> list:
     return [(section, item) for section, item in items if item]
 
 
+# Слова владельца из личной переписки в канал не идут. Но выбрасывать из-за одного «по просьбе Шифу» весь абзац —
+# терять само описание: 20.12 от абзаца о том, как выглядит «Гипножаба», в задании модели не осталось ничего,
+# и про анимацию было известно одно — что на роботе её не прогоняли.
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[«\"`(]?[A-ZА-ЯЁ0-9])")
+PRONOUN_RE = re.compile(r"(?i)\b(он|его|ему|ним|нём|нем)\b")  # «он просил», «по его слову» — про владельца
+LONG_QUOTE_RE = re.compile(r"«[^»]{20,}»")  # короткие кавычки — названия («Гипножаба», «бр-р-р»), длинные — речь
+KITCHEN_SENTENCE_RE = re.compile(r"(?i)координатор|\bревью\b|баюн")  # кому оставлен PR, чьё ревью — кухня
+
+
+def _public_sentences(item: str) -> str:
+    """Пункт без слов владельца: предложение о нём убираем, остальные остаются — если в них нет его речи.
+
+    После упоминания владельца «он просил…» и длинная цитата в кавычках — тоже его слова: такие предложения
+    уходят вместе с первым. Туда же обрубки: кусок с непарной кавычкой (разрез пришёлся внутрь цитаты) и
+    подводка к блоку кода («По фактам студии тема —»).
+    """
+    sentences = SENTENCE_SPLIT_RE.split(item)
+    private = any(EVIDENCE_PRIVATE_RE.search(sentence) for sentence in sentences)
+    kept = []
+    for sentence in sentences:
+        if EVIDENCE_PRIVATE_RE.search(sentence) or KITCHEN_SENTENCE_RE.search(sentence):
+            continue
+        broken = sentence.count("«") != sentence.count("»") or sentence.rstrip().endswith(("—", "–", ":"))
+        if private and (broken or PRONOUN_RE.search(sentence) or LONG_QUOTE_RE.search(sentence)):
+            continue
+        kept.append(sentence)
+    return " ".join(kept)
+
+
 def _evidence_line(text: str) -> str:
     line = BULLET_RE.sub("", text.strip())
     line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
+    lead = CODE_SPAN_RE.match(line)
+    if lead and not _plain_code(lead):
+        return ""  # подлежащее пункта — код: без него остаётся обрубок («перегенерирован.», «— шар домой»)
     line = CODE_GROUP_RE.sub("", line)
     if len(CODE_SPAN_RE.findall(line)) > 1:
         return ""  # пункт про код: топики, классы, команды — кухня
@@ -426,13 +458,13 @@ def pr_evidence(body: str) -> list:
             continue
         if UNCHECKED_SECTION_RE.search(section):
             line = _unchecked_line(item)
-        elif EVIDENCE_PRIVATE_RE.search(item):
-            continue
-        elif CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
-            continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
         else:
+            item = _public_sentences(item)
+            if CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
+                continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
             line = _evidence_line(item)
-        if len(line) >= 12 and not line.endswith(":"):  # «Проверки на стенде:» — заголовок списка, не факт
+        # «Проверки на стенде:» — заголовок списка, «По фактам студии тема —» — подводка к блоку кода: не факты
+        if len(line) >= 12 and not line.endswith((":", "—", "–")):
             lines.append(line)
     keep = lines[:EVIDENCE_MAX_LINES]
     # «На роботе не проверено» важнее любой детали: без этой строки пост выдал бы симулятор за робота.
