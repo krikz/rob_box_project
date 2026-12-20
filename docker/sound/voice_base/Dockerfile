@@ -15,7 +15,7 @@ ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:rtabmap
 # consumers (voice-assistant) переиспользуют. Bump при изменении apt-слоя —
 # voice-assistant наследует через BASE_IMAGE=$LOCAL_PREFIX:voice-base-$ROS-$TAG
 # (см. .github/workflows/L-Build Pi Services.yml build-voice-assistant).
-ARG BUILD_VERSION=2026-12-19-6302-lyrical-py314
+ARG BUILD_VERSION=2026-12-20-6408-audio-common-msgs-apt
 
 FROM ${BASE_IMAGE}
 
@@ -81,6 +81,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     ros-${ROS_DISTRO}-nav2-msgs \
     ros-${ROS_DISTRO}-control-msgs \
     ros-${ROS_DISTRO}-rtabmap-msgs \
+    # #6408: audio_common_msgs из apt, как у quest и CI-образа (раньше - git clone ветки ros2 без закрепа).
+    ros-${ROS_DISTRO}-audio-common-msgs \
     ros-${ROS_DISTRO}-ament-cmake \
     ros-${ROS_DISTRO}-rosidl-default-generators \
     ros-${ROS_DISTRO}-rosidl-default-runtime \
@@ -243,25 +245,20 @@ RUN echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="2886", ATTR{idProduct}=="0018", MOD
 # открытый вопрос плана §13.5, отдельным решением.
 
 # ============================================================================
-# Клонирование и сборка audio_common_msgs
+# Рабочее пространство /ws/install (audio_common_msgs - из apt, #6408)
 # ============================================================================
-RUN mkdir -p /ws/src && \
-    cd /ws/src && \
-    git clone -b ros2 --depth 1 https://github.com/ros-drivers/audio_common.git && \
-    cd audio_common && \
-    find . -maxdepth 1 -type d ! -name '.' ! -name '.git' ! -name 'audio_common_msgs' -exec rm -rf {} + && \
-    echo "✅ audio_common_msgs prepared for building"
-
+# Раньше здесь собирался audio_common_msgs из `git clone -b ros2` без закрепа (плюс `rosdep update && rosdep install
+# || true` - сеть на сборке): правка .msg в чужой ветке сменила бы хэш типа (на Lyrical он входит в ключ топика),
+# и голос перестал бы слышать консоль quest, которая берёт пакет из apt. Теперь пакет в apt-слое выше, в /opt/ros.
+# Собирать нечего, но /ws/install нужен: voice-assistant кладёт туда rob_box_*_msgs из образа msgs и уже на сборке
+# читает его скрипты (`. /ws/install/setup.sh`). colcon на пустом /ws создаёт только скрипты setup.*.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
-    rosdep update && \
-    rosdep install --from-paths /ws/src/audio_common/audio_common_msgs --ignore-src -r -y || true
-
-RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    mkdir -p /ws/src && \
     cd /ws && \
-    colcon build \
-    --packages-select audio_common_msgs \
-    --cmake-args \
-      -DCMAKE_BUILD_TYPE=Release
+    colcon build && \
+    rm -rf /ws/build /ws/log && \
+    test -f /ws/install/setup.sh && \
+    test "$(ros2 pkg prefix audio_common_msgs)" = "/opt/ros/${ROS_DISTRO}"
 
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
     echo "source /ws/install/setup.bash" >> /root/.bashrc

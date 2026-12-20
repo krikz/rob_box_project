@@ -69,7 +69,7 @@ LABEL org.opencontainers.image.description="AI voice assistant with ReSpeaker"
 LABEL org.opencontainers.image.source="https://github.com/krikz/rob_box_project"
 
 # Тяжёлые зависимости, Python runtime, STT/TTS модели, ReSpeaker drivers и
-# audio_common_msgs уже собраны в voice-base. Здесь остаётся только app-layer.
+# audio_common_msgs (apt, #6408) уже в voice-base. Здесь остаётся только app-layer.
 
 # Renardo sample packs вынесены в отдельный voice-resources image.
 # Это не инвалидирует app-layer при изменениях исходников voice/animations.
@@ -185,8 +185,9 @@ RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
 #     наследует его FROM и сам типы не пересобирает (#2081 / #2089).
 #   - rob_box_dialog_msgs: типы диалога v2 (ADR-0150 PR-2, #3687).
 #   - rob_box_perception_msgs: события восприятия.
-# Копируем ПО ПАКЕТУ, а не /ws/install целиком: в /ws/install уже лежит
-# audio_common_msgs из voice-base со своими setup-скриптами, их не затираем.
+# Копируем ПО ПАКЕТУ, а не /ws/install целиком: в /ws/install уже лежат
+# setup-скрипты рабочего пространства voice-base (audio_common_msgs там с #6408
+# нет - он из apt, в /opt/ros), их не затираем.
 # Скрипты colcon в /ws/install находят пакеты перебором каталогов.
 COPY --from=msgs /ws/install/rob_box_supervisor_msgs /ws/install/rob_box_supervisor_msgs
 COPY --from=msgs /ws/install/rob_box_dialog_msgs /ws/install/rob_box_dialog_msgs
