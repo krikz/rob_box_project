@@ -20,15 +20,15 @@
 
 ## 1. Что понадобится
 
-- Рабочий ROS 2 Humble workspace с собранными пакетами `rob_box_llm` + `rob_box_voice`.
+- Рабочий ROS 2 workspace с собранными пакетами `rob_box_llm` + `rob_box_voice`: Lyrical с #6302, до перевода робота — Humble.
 - Учётная запись MiniMax с выпущенным API-ключом.
 - Сетевой доступ из робота (или dev-машины) до `api.minimax.io:443`.
-- Python 3.10 (используется ROS Humble).
+- Python 3.14 (образы Lyrical на Ubuntu 26.04); на Humble — 3.10.
 
 Проверить, что workspace собран:
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash   # Humble — /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 pkg list | grep -E 'rob_box_(llm|voice)'
 ```
@@ -185,7 +185,7 @@ if __name__ == "__main__":
 Запуск:
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 export MINIMAX_API_KEY="eyJhbGciOi..."
 export MINIMAX_GROUP_ID="1234567890..."
 ros2 run rob_box_voice minimax_say.py  # или python3 ./minimax_say.py
@@ -223,7 +223,7 @@ tts_node:
 ### 6.2 Запуск
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 source install/setup.bash
 export MINIMAX_API_KEY="eyJhbGciOi..."
 export MINIMAX_GROUP_ID="1234567890..."

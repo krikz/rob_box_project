@@ -71,8 +71,8 @@ LEDNode              CommandNode     Animations
 ### 1. Зависимости
 
 ```bash
-# ROS2 пакеты
-sudo apt install ros-humble-audio-common-msgs
+# ROS2 пакеты (Lyrical — ros-lyrical-audio-common-msgs 0.4.0 из apt; до перевода робота — ros-humble-…)
+sudo apt install ros-${ROS_DISTRO}-audio-common-msgs
 
 # Python зависимости
 pip install pyaudio sounddevice numpy pyusb grpcio openai pyyaml
