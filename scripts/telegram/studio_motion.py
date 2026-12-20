@@ -1,8 +1,8 @@
-"""Кнопки «Анимация» и «Видео» черновика: план → материал → монтаж → editMessageMedia того же сообщения.
+"""Кнопки «Анимация» и «Видео» черновика: план → материал → монтаж → черновик с роликом последним сообщением.
 
 Работа идёт в потоке JobRunner (вне опроса и вне замка состояния), шаги — в индикаторе studio_progress.
-«Анимация» даёт GIF ≤ 2 МБ, «Видео» — MP4 ≤ 50 МБ (решение Шифу, #4513). Что собрать, решает
-studio_video (код, модель — только выбор между возможными шаблонами).
+«Анимация» даёт GIF ≤ 2 МБ, «Видео» — MP4 ≤ 50 МБ (решение Шифу, #4513); ролик движка feed-studio — всегда
+MP4. Что собрать, решает studio_video (код, модель — только выбор между возможными шаблонами).
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import channel_studio as cs
+import studio_feed_reel as feed_reel
 import studio_jobs as jobs
 import studio_material as material
 import studio_render as render
@@ -83,8 +84,9 @@ def refine_motion(
         progress.fail(why)
         return False
     progress.note(f"Шаблон {plan['template']} {plan.get('runs') or ''}: {why}")
-    kind = "видео" if fmt == "mp4" else "анимация"
     plan = video.normalize_plan(plan)
+    fmt = video.plan_format(plan, fmt)  # ролик движка feed-studio — всегда MP4, и по кнопке «Анимация»
+    kind = "ролик" if plan["template"] == "reel" else ("видео" if fmt == "mp4" else "анимация")
     # Трек: Шифу прислал MP3 в личку — студия помнит его и кладёт под ролик
     # («нуб музычку надо наложить на водосик», 07.11). Без трека в ролике звук
     # не появится: монтаж без аудиодорожки.
@@ -98,6 +100,8 @@ def refine_motion(
     if wants_music and not music_path:
         progress.fail("трека нет — пришли MP3 в личку, наложу на ролик")
         return False
+    if no_music:
+        plan["no_music"] = True
     if music_path and not no_music:
         plan["music"] = music_path
         progress.note(f"Трек: {Path(music_path).name}")
@@ -138,6 +142,10 @@ def refine_motion(
     should_send = (not already) or again or (not same_intent) or not draft_shows_it
     sent_to_chat = False
     updated = dict(record, media_path=str(path), media_choice=choice)
+    # Ролик движка feed-studio идёт в журнал показанного, как сюжет: его тема и клип не повторятся следом.
+    reel_manifest = feed_reel.manifest(path) if plan["template"] == "reel" else {}
+    if reel_manifest:
+        updated["feed_studio"] = reel_manifest
     if should_send:
         progress.step(f"Присылаю черновик с роликом: {path.name}, {render.mb(size)}", "upload_video")
         # Ролик приходит самим черновиком — последним сообщением, с подписью-постом и кнопками. Раньше он шёл
@@ -156,6 +164,7 @@ def refine_motion(
         state_path,
         post_id,
         (jobs.message_fields(updated) if sent_to_chat else {})
+        | ({"feed_studio": reel_manifest} if reel_manifest else {})
         | {
             "media_path": str(path),
             "media_choice": choice,
