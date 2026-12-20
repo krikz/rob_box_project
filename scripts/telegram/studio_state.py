@@ -58,6 +58,30 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# Через сколько часов сессии снова можно прислать Шифу черновик (правило «не чаще раза в 48 ч»).
+DELIVERY_GAP_HOURS = 48
+
+
+def hours_since_slot(since: datetime, now: datetime) -> float:
+    """Часы от начала часа метки до now.
+
+    Кроны студии идут по часам (сессия — 02:00Z), а метки ставятся через секунды или минуту после начала:
+    доставка в 02:01:09, а сессия через двое суток стартует в 02:00:47 — это 47:59. Считая от секунды,
+    правило «48 ч» работало как «72 ч»: черновик приходил раз в трое суток (09, 12, 15, 18.12), а прежний
+    протухал на сутки позже задуманного."""
+    return (now - since.replace(minute=0, second=0, microsecond=0)).total_seconds() / 3600.0
+
+
+def delivery_too_soon(last: str, now: Optional[datetime] = None, hours: float = DELIVERY_GAP_HOURS) -> bool:
+    """Черновик Шифу сейчас не положен: с прошлой доставки (``last_delivery``) не прошло ``hours`` часов.
+
+    Метки нет или она не читается — доставка положена (так было и в сессии до этой функции)."""
+    when = parse_iso(last or "")
+    if when is None:
+        return False
+    return hours_since_slot(when, now or datetime.now(timezone.utc)) < hours
+
+
 def draft_seen_at(record: dict) -> Optional[datetime]:
     """Когда черновик последний раз показали Шифу или трогали по его слову. Нет ни одной метки — None.
 
@@ -264,7 +288,8 @@ def expire_stale_drafts(
             if undated is not None:
                 undated.append(post_id)
             continue
-        hours = (current - seen).total_seconds() / 3600.0
+        # от начала часа касания: черновик сессии 02:01 протухает в сессию через двое суток (02:00), а не через трое
+        hours = hours_since_slot(seen, current)
         if hours < ttl_hours:
             continue
         record["status"] = "expired"
