@@ -21,7 +21,9 @@
 * службы: руль ``/supervisor/execute``, лица ``/perception/people`` (снимок — ``uint8[]`` на 150 КБ), карта
   ``/rtabmap/rtabmap/get_map`` (решётка одним ответом — так консоль берёт карту, раз истории темы у неё нет);
   служба вне белого списка — площадка ответа получить не должна;
-* действие ``navigate_to_pose``: цель с x < 0 отвергает, остальные «проезжает» за 3 с с обратной связью.
+* действие ``navigate_to_pose``: цель с x < 0 отвергает; от цели с y < −0,5 отказывается после первой обратной
+  связи — «пути нет», в итоге код ошибки планировщика и слова (так отказывает Nav2 1.5; у Nav2 Humble итог пуст);
+  остальные «проезжает» за 3 с с обратной связью.
 
 Сверку со стороны площадки делает ``link_trial_check.py``.
 """
@@ -34,7 +36,7 @@ import time
 
 import rclpy
 from audio_common_msgs.msg import AudioData
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from nav_msgs.srv import GetMap
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -71,6 +73,9 @@ PHOTO_BYTES = 150_000
 MAP_SIDE = 10
 NAV_STEPS = 10
 NAV_STEP_S = 0.3
+# От цели с y ниже этого «робот» отказывается, как планировщик, не нашедший пути. То же число у сверки.
+NAV_NO_PATH_BELOW_Y = -0.5
+NAV_NO_PATH_MESSAGE = "link trial: no valid path to the goal"
 
 
 def pattern(size: int, seed: int = 0) -> bytes:
@@ -190,8 +195,22 @@ class LinkTrialRobot(Node):
             feedback.distance_remaining = math.hypot(goal.x, goal.y) * (NAV_STEPS - step) / NAV_STEPS
             goal_handle.publish_feedback(feedback)
             time.sleep(NAV_STEP_S)
+            if goal.y < NAV_NO_PATH_BELOW_Y:
+                goal_handle.abort()
+                return self._no_path_result()
         goal_handle.succeed()
         return NavigateToPose.Result()
+
+    @staticmethod
+    def _no_path_result():
+        """Итог «пути нет». Nav2 1.5 кладёт в него код действия, на котором дерево сдалось, и слова; число кода —
+        из ``nav2_msgs``. У Nav2 Humble полей кода в итоге нет — он остаётся пустым."""
+        result = NavigateToPose.Result()
+        code = getattr(ComputePathToPose.Result, "NO_VALID_PATH", None)
+        if code is not None and hasattr(result, "error_code"):
+            result.error_code = code
+            result.error_msg = NAV_NO_PATH_MESSAGE
+        return result
 
 
 def main() -> None:
