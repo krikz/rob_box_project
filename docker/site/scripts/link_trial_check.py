@@ -26,6 +26,8 @@
 * службы руля и лиц отвечают, снимок на 150 КБ цел; служба вне белого списка не отвечает;
 * цель Nav2 через мост консоли ``Nav2GoalBridge``: принята, обратная связь, «доехал»; отмена; отказ сервера;
   отказ «пути нет» — с причиной, которую называет сам Nav2 1.5 (код ошибки в итоге цели, #6472);
+* стыковка через мост консоли ``DockBridge`` (плитка «СТАНЦИЯ», #6302): «встал» с шагами, отмена, съезд и отказ
+  «станции нет в базе» с причиной по коду сервера; образ без моста стыковки или без ``DockRobot`` — пропуск, не отказ;
 * сама консоль пробы (её ``/healthz``): слышит «робота» и не нашла тем с другой версией сообщения.
 """
 
@@ -91,6 +93,10 @@ NAV_NO_PATH_BELOW_Y = -0.5
 # Причина ``nav_status``, которой мост консоли называет код планировщика ``NO_VALID_PATH`` из итога цели Nav2 1.5
 # (``rob_box_quest/core/nav_goal.py``, #6472); на мостике под неё текст «СДАЛСЯ: нет пути».
 NAV_NO_PATH_REASON = "nav2_error_planner_no_valid_path"
+
+# Станция в базе «робота» и причина, которой мост консоли называет код DOCK_NOT_IN_DB (core/dock.py). То же у «робота».
+DOCK_ID = "home"
+DOCK_NOT_IN_DB_REASON = "dock_not_in_db"
 
 # /healthz консоли пробы: сверка идёт в сети роутера площадки, где узел консоли слушает петлевой адрес
 # (WS_PORT в compose.link-trial.yaml).
@@ -374,6 +380,76 @@ def check_nav2(listener: Listener, report: Report) -> None:
     )
 
 
+def check_dock(listener: Listener, report: Report) -> None:
+    """Стыковка через мост консоли (#6302): тот же ``DockBridge``, что у плитки «СТАНЦИЯ», — через шлюз к «роботу»."""
+    try:
+        from rob_box_quest.dock_bridge import create_dock_bridge
+    except ImportError:
+        report.line("стыковка", True, "образ консоли старше #6630 — моста стыковки нет, проверять нечего")
+        return
+    events: list[dict] = []
+    bridge = create_dock_bridge(listener, emit=events.append, dock_id=DOCK_ID)
+    wrong = create_dock_bridge(listener, emit=events.append, dock_id=DOCK_ID + "-nope")
+    if bridge is None or wrong is None:
+        report.line("стыковка", True, "в образе нет DockRobot (Nav2 Humble) — проверять нечего")
+        return
+
+    def states(seq: int) -> list[str]:
+        return [event["state"] for event in events if event.get("seq") == seq]
+
+    def finished(seq: int) -> bool:
+        return any(state in TERMINAL_STATES for state in states(seq))
+
+    def wait(predicate, limit_s: float) -> bool:
+        deadline = time.monotonic() + limit_s
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def send(target, seq: int, action: str, limit_s: float = 20.0):
+        """Пока сервер стыковки площадке не виден, мост отвечает dock_unavailable — повторяем."""
+        deadline = time.monotonic() + limit_s
+        while True:
+            nack = target.send(seq, action)
+            if nack is None or time.monotonic() >= deadline:
+                return nack
+            time.sleep(0.2)
+
+    nack = send(bridge, 1, "dock")
+    wait(lambda: finished(1), 20.0)
+    got = states(1)
+    steps = [event.get("step") for event in events if event.get("seq") == 1 and event.get("step")]
+    report.line(
+        "стыковка: принята, шаги, встал",
+        STATE_ACCEPTED in got and got[-1:] == [STATE_SUCCEEDED] and "controlling" in steps,
+        f"{' → '.join(got) or f'событий нет (ответ моста: {nack})'}; шаги: {', '.join(dict.fromkeys(steps)) or 'нет'}",
+    )
+
+    send(bridge, 2, "dock")
+    wait(lambda: STATE_ACTIVE in states(2), 10.0)
+    bridge.cancel()
+    wait(lambda: finished(2), 20.0)
+    got = states(2)
+    report.line("стыковка: отмена оператором", got[-1:] == [STATE_CANCELED], " → ".join(got) or "событий нет")
+
+    send(bridge, 3, "undock")
+    wait(lambda: finished(3), 20.0)
+    got = states(3)
+    report.line("съезд со станции", got[-1:] == [STATE_SUCCEEDED], " → ".join(got) or "событий нет")
+
+    send(wrong, 4, "dock")
+    wait(lambda: finished(4), 20.0)
+    got = states(4)
+    reasons = [event.get("reason") for event in events if event.get("seq") == 4 and event["state"] == STATE_ABORTED]
+    report.line(
+        "стыковка: отказ «станции нет в базе» с причиной от сервера",
+        got[-1:] == [STATE_ABORTED] and reasons == [DOCK_NOT_IN_DB_REASON],
+        f"{' → '.join(got) or 'событий нет'}; причина: {reasons[0] if reasons and reasons[0] else 'нет'}",
+    )
+
+
 def abort_reason_expectation() -> tuple[str, Optional[str]]:
     """Что ждать от отказа «пути нет»: имя проверки и причину в ``nav_status``.
 
@@ -438,6 +514,7 @@ def main() -> int:
         check_topics(listener, report)
         check_services(listener, report, people, heard_before)
         check_nav2(listener, report)
+        check_dock(listener, report)
         check_console(report)
     finally:
         executor.shutdown(timeout_sec=2.0)

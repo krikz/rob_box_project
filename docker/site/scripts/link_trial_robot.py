@@ -23,7 +23,10 @@
   служба вне белого списка — площадка ответа получить не должна;
 * действие ``navigate_to_pose``: цель с x < 0 отвергает; от цели с y < −0,5 отказывается после первой обратной
   связи — «пути нет», в итоге код ошибки планировщика и слова (так отказывает Nav2 1.5; у Nav2 Humble итог пуст);
-  остальные «проезжает» за 3 с с обратной связью.
+  остальные «проезжает» за 3 с с обратной связью;
+* действия стыковки ``dock_robot`` / ``undock_robot`` (opennav_docking, плитка «СТАНЦИЯ», #6302; только в образе с
+  ``DockRobot`` — Nav2 1.5): станцию не из базы (не ``home``) отказывает кодом ``DOCK_NOT_IN_DB``; к ``home``
+  «стыкуется» за 3 с с обратной связью по шагам (подъезд, поиск станции, заезд); съезд — за 1 с.
 
 Сверку со стороны площадки делает ``link_trial_check.py``.
 """
@@ -51,6 +54,11 @@ from std_srvs.srv import Trigger
 from rob_box_perception_msgs.srv import People
 from rob_box_supervisor_msgs.srv import ExecuteCommand
 
+try:  # Nav2 1.5 (Lyrical); у Nav2 Humble действий стыковки нет — «робот» их не обслуживает.
+    from nav2_msgs.action import DockRobot, UndockRobot
+except ImportError:  # pragma: no cover — образ Humble
+    DockRobot = UndockRobot = None
+
 ODOM_TOPIC = "/odom"
 COLOR_TOPIC = "/camera/camera/color/image_raw/compressed"
 CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
@@ -76,6 +84,12 @@ NAV_STEP_S = 0.3
 # От цели с y ниже этого «робот» отказывается, как планировщик, не нашедший пути. То же число у сверки.
 NAV_NO_PATH_BELOW_Y = -0.5
 NAV_NO_PATH_MESSAGE = "link trial: no valid path to the goal"
+# Станция в базе «робота» (как dock_id консоли по умолчанию, core/dock.py). Другую он не знает. То же у сверки.
+DOCK_ID = "home"
+DOCK_STEP_S = 0.3
+DOCK_STEPS_PER_STATE = 3
+UNDOCK_S = 1.0
+DOCK_NOT_IN_DB_MESSAGE = "link trial: no such dock"
 
 
 def pattern(size: int, seed: int = 0) -> bytes:
@@ -113,6 +127,23 @@ class LinkTrialRobot(Node):
             cancel_callback=lambda _goal: CancelResponse.ACCEPT,
             callback_group=group,
         )
+        if DockRobot is not None:
+            self._dock = ActionServer(
+                self,
+                DockRobot,
+                "dock_robot",
+                execute_callback=self._dock_run,
+                cancel_callback=lambda _goal: CancelResponse.ACCEPT,
+                callback_group=group,
+            )
+            self._undock = ActionServer(
+                self,
+                UndockRobot,
+                "undock_robot",
+                execute_callback=self._undock_run,
+                cancel_callback=lambda _goal: CancelResponse.ACCEPT,
+                callback_group=group,
+            )
         self._frame = pattern(FRAME_BYTES)
         self._audio = pattern(AUDIO_BYTES, seed=3)
         self.create_timer(1.0 / BASE_HZ, self._tick, callback_group=group)
@@ -200,6 +231,45 @@ class LinkTrialRobot(Node):
                 return self._no_path_result()
         goal_handle.succeed()
         return NavigateToPose.Result()
+
+    def _dock_run(self, goal_handle):
+        """Стыковка: станция не из базы — отказ кодом сервера; ``home`` — шаги подъезд → поиск → заезд и «встал»."""
+        result = DockRobot.Result()
+        if goal_handle.request.dock_id != DOCK_ID:
+            result.success = False
+            result.error_code = DockRobot.Result.DOCK_NOT_IN_DB
+            result.error_msg = DOCK_NOT_IN_DB_MESSAGE
+            goal_handle.abort()
+            return result
+        started = time.monotonic()
+        states = (
+            DockRobot.Feedback.NAV_TO_STAGING_POSE,
+            DockRobot.Feedback.INITIAL_PERCEPTION,
+            DockRobot.Feedback.CONTROLLING,
+        )
+        for state in states:
+            for _ in range(DOCK_STEPS_PER_STATE):
+                if goal_handle.is_cancel_requested:
+                    goal_handle.canceled()
+                    result.success = False
+                    return result
+                feedback = DockRobot.Feedback()
+                feedback.state = state
+                elapsed = time.monotonic() - started
+                feedback.docking_time.sec = int(elapsed)
+                feedback.docking_time.nanosec = int((elapsed % 1.0) * 1e9)
+                goal_handle.publish_feedback(feedback)
+                time.sleep(DOCK_STEP_S)
+        goal_handle.succeed()
+        result.success = True
+        return result
+
+    def _undock_run(self, goal_handle):
+        time.sleep(UNDOCK_S)
+        goal_handle.succeed()
+        result = UndockRobot.Result()
+        result.success = True
+        return result
 
     @staticmethod
     def _no_path_result():

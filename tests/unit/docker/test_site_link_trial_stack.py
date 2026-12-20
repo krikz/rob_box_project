@@ -174,6 +174,7 @@ def test_robot_and_check_agree_and_the_topics_sit_on_the_right_side_of_the_white
         "PHOTO_BYTES",
         "MAP_SIDE",
         "NAV_NO_PATH_BELOW_Y",
+        "DOCK_ID",
     )
     for name in shared:
         assert robot[name] == check[name], name
@@ -196,6 +197,9 @@ def test_robot_and_check_agree_and_the_topics_sit_on_the_right_side_of_the_white
     for service in ("/supervisor/execute", "/perception/people"):
         assert f'"{service}"' in source and service in whitelist["services"], service
     assert '"navigate_to_pose"' in source and "/navigate_to_pose" in whitelist["actions"]
+    # Плитка «СТАНЦИЯ» (#6302): действия стыковки «робота» — в белом списке, как у консоли.
+    for action in ("dock_robot", "undock_robot"):
+        assert f'"{action}"' in source and f"/{action}" in whitelist["actions"], action
     assert "cmd_vel" not in source, "«робот» пробы не издаёт руля"
 
 
@@ -234,3 +238,17 @@ def test_the_abort_reason_the_check_expects_is_the_code_the_robot_sends() -> Non
     # Nav2 без кодов ошибок (Humble) и образ консоли старше #6472 пробу не роняют: отказ доходит без причины.
     assert '"error_code" not in NavigateToPose.Result.get_fields_and_field_types()' in check_source
     assert 'hasattr(nav_goal, "nav2_error_names")' in check_source
+
+
+def test_the_dock_refusal_the_check_expects_is_the_code_the_robot_sends() -> None:
+    """Отказ «станции нет в базе» (#6302): «робот» ставит код DOCK_NOT_IN_DB по имени константы, сверка ждёт причину,
+    которой мост консоли называет этот код (имя константы строчными, core/dock.py: dock_error_names)."""
+    robot_source = ROBOT.read_text(encoding="utf-8")
+    check_source = CHECK.read_text(encoding="utf-8")
+    assert "result.error_code = DockRobot.Result.DOCK_NOT_IN_DB" in robot_source
+    assert _constants(CHECK)["DOCK_NOT_IN_DB_REASON"] == "dock_not_in_db"
+    # Станцию не из базы сверка просит у моста с другим dock_id, «робот» знает только DOCK_ID.
+    assert "dock_id != DOCK_ID" in robot_source and 'dock_id=DOCK_ID + "-nope"' in check_source
+    # Образ консоли без моста стыковки (до #6630) и Nav2 без DockRobot (Humble) пробу не роняют.
+    assert "from rob_box_quest.dock_bridge import create_dock_bridge" in check_source
+    assert "except ImportError:" in check_source and "DockRobot = UndockRobot = None" in robot_source
