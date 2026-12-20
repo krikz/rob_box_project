@@ -85,6 +85,8 @@ def test_hil_runs_only_router_and_gazebo_on_sandbox():
     assert active == {"zenoh-router", "gazebo"}
     for name in NAV_SERVICES:
         assert SIM_HIL[name]["profiles"] == ["sim-only"], name
+    # Сторож сирот в HIL — контейнер робота (оверлей main ниже); его копия на песочнице отменяла бы те же цели.
+    assert SIM_HIL["followpath-watchdog"]["profiles"] == ["sim-only"]
     assert SIM_HIL["gazebo"]["depends_on"] == ["zenoh-router"]
 
 
