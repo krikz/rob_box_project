@@ -38,6 +38,16 @@ controller_manager:
     diff_drive_controller:
       type: diff_drive_controller/DiffDriveController
 
+    # ═══════════════════════════════════════════════════════════════
+    # Battery State Broadcaster
+    # ═══════════════════════════════════════════════════════════════
+    # Напряжение батареи (интерфейс battery/voltage из vesc_nexus) -> sensor_msgs/BatteryState в
+    # /battery_state_broadcaster/battery_state; его читает battery_state_node (-> /battery_state).
+    # Lyrical (#6302): joint_state_broadcaster ros2_controllers 6.x больше не публикует /dynamic_joint_states
+    # (ros2_controllers #2187), откуда напряжение брали на Humble, — без этого контроллера заряд «неизвестен».
+    battery_state_broadcaster:
+      type: battery_state_broadcaster/BatteryStateBroadcaster
+
 
 # ═══════════════════════════════════════════════════════════════════
 # Diff Drive Controller Configuration
@@ -150,8 +160,24 @@ diff_drive_controller:
 joint_state_broadcaster:
   ros__parameters:
     # Дополнительные параметры (обычно не требуются)
-    # Broadcaster автоматически публикует все joint states из hardware interface
+    # Broadcaster публикует /joint_states (position, velocity, effort колёс). /dynamic_joint_states в
+    # ros2_controllers 6.x (Lyrical) он больше не публикует — батарея идёт через battery_state_broadcaster.
     use_local_topics: false
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Battery State Broadcaster Configuration (ros2_controllers 6.11, #6302)
+# ═══════════════════════════════════════════════════════════════════
+battery_state_broadcaster:
+  ros__parameters:
+    # vesc_nexus отдаёт батарею интерфейсом battery/voltage — его читает режим sensor_name (в 6.11 помечен
+    # устаревшим). Режим batteries ждёт <батарея>/battery_voltage: это переименование интерфейса в vesc_nexus,
+    # сделать, когда sensor_name уберут.
+    sensor_name: battery
+    # Напряжение нужно раз в полсекунды (battery_state_node публикует 2 Гц): 5 Гц вместо 50 Гц цикла менеджера.
+    update_rate: 5
+    # 10S4P Li-ion (sensor_msgs/BatteryState: POWER_SUPPLY_TECHNOLOGY_LION = 2).
+    power_supply_technology: 2
 
 
 # ═══════════════════════════════════════════════════════════════════

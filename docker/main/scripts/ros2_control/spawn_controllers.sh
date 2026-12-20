@@ -26,6 +26,13 @@ ros2 run controller_manager spawner joint_state_broadcaster --param-file "$CONTR
 echo "Spawning diff_drive_controller..."
 ros2 run controller_manager spawner diff_drive_controller --param-file "$CONTROLLER_PARAMS"
 
+# 3. Battery State Broadcaster - напряжение батареи (sensor_msgs/BatteryState) для battery_state_node. В Lyrical
+# joint_state_broadcaster не публикует /dynamic_joint_states, откуда оно шло на Humble (#6302). Сбой не роняет запуск:
+# колёса уже под управлением, а «заряд неизвестен» видно в /battery_state (present=false).
+echo "Spawning battery_state_broadcaster..."
+ros2 run controller_manager spawner battery_state_broadcaster --param-file "$CONTROLLER_PARAMS" \
+    || echo "⚠️  battery_state_broadcaster не поднялся (exit code $?): /battery_state будет present=false"
+
 echo "✅ All controllers spawned and activated!"
 
 # Проверяем статус. Команда `ros2 control list_controllers` для этого не годится: она ходит через демон ros2 и

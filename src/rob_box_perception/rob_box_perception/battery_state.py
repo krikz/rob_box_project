@@ -1,14 +1,14 @@
-"""Батарея из ros2_control: разбор DynamicJointState и поля BatteryState (#4001, #4002).
+"""Батарея из ros2_control: напряжение из BatteryState и поля BatteryState (#4001, #4002).
 
 Чистые функции без ROS-импортов (тестируются обычным ``pytest``): узлы
 (``context_aggregator_node``, ``battery_state_node``) только достают сообщение
 и публикуют результат.
 
-Откуда напряжение. ``vesc_nexus`` отдаёт батарею в ros2_control как joint
-``battery`` с state-интерфейсом ``voltage`` (вольты шины, 10S Li-ion). В
-``control_msgs/DynamicJointState`` имя joint лежит в ``joint_names[i]``, а
-``interface_values[i].interface_names`` содержит только имя интерфейса
-(``voltage``), поэтому строки ``battery/voltage`` там не бывает.
+Откуда напряжение. ``vesc_nexus`` отдаёт батарею в ros2_control интерфейсом
+``battery/voltage`` (вольты шины, 10S Li-ion), ``battery_state_broadcaster``
+(ros2_controllers 6.11) публикует его в ``sensor_msgs/BatteryState``. На Humble
+напряжение доставали из ``control_msgs/DynamicJointState``, но в Lyrical
+``joint_state_broadcaster`` этот топик не публикует (#2187, #6302).
 
 Шкала и кривая. ``sensor_msgs/BatteryState.percentage`` по конвенции ROS
 лежит в 0..1. Кривая «вольты -> заряд» и пороги живут в ОДНОМ месте,
@@ -31,10 +31,6 @@ from typing import NamedTuple, Optional
 
 from rob_box_core.battery import valid_voltage, voltage_to_fraction
 
-#: joint и интерфейс батареи в ros2_control (vesc_nexus).
-BATTERY_JOINT = 'battery'
-BATTERY_INTERFACE = 'voltage'
-
 #: Через сколько секунд без свежего напряжения считаем данные устаревшими.
 DEFAULT_STALE_S = 5.0
 
@@ -56,26 +52,13 @@ class BatteryFields(NamedTuple):
 NO_BATTERY = BatteryFields(present=False, voltage=_NAN, percentage=_NAN)
 
 
-def extract_battery_voltage(joint_names, interface_values) -> Optional[float]:
-    """Напряжение из полей ``DynamicJointState`` (``None`` - батареи нет).
-
-    ``joint_names[i]`` соответствует ``interface_values[i]``; порядок joints
-    произвольный, ищем по имени.
-    """
-    for joint, iv in zip(joint_names, interface_values):
-        if joint != BATTERY_JOINT:
-            continue
-        for name, value in zip(iv.interface_names, iv.values):
-            if name == BATTERY_INTERFACE:
-                return valid_voltage(value)
-    return None
-
-
 def voltage_from_battery_state(present, voltage) -> Optional[float]:
     """Напряжение из полей ``sensor_msgs/BatteryState`` (``None`` - данных нет).
 
-    Обратная сторона ``battery_fields``: при устаревшем замере издатель ставит
-    ``present=False`` и NaN, и читатель не должен принять это за ноль вольт.
+    Читают и ``/battery_state_broadcaster/battery_state`` (там NaN, если замера нет),
+    и наш ``/battery_state`` - обратная сторона ``battery_fields``: при устаревшем
+    замере издатель ставит ``present=False`` и NaN, и читатель не должен принять это
+    за ноль вольт.
     """
     if not present:
         return None

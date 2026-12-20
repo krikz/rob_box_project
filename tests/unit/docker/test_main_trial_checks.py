@@ -95,16 +95,21 @@ def hz(rate: float) -> str:
     return f"average rate: {rate:.3f}\n\tmin: 0.019s max: 0.021s std dev: 0.00050s window: 50\n"
 
 
-def controllers(diff_drive: str = "active", broadcaster: str = "active") -> str:
-    """Вывод ``ros2 control list_controllers`` Lyrical: цвета bcolors вокруг имени и состояния."""
+def controllers(diff_drive: str = "active", broadcaster: str = "active", battery: str | None = "active") -> str:
+    """Вывод ``ros2 control list_controllers`` Lyrical: цвета bcolors вокруг имени и состояния.
+
+    ``battery=None`` — контроллера батареи в списке нет (набор до #6302)."""
 
     def line(name: str, kind: str, state: str) -> str:
         color = GREEN if state == "active" else CYAN
-        return f"{color}{name:<23}{END} {kind:<43}  {color}{state:<8}{END}\n"
+        return f"{color}{name:<25}{END} {kind:<47}  {color}{state:<8}{END}\n"
 
-    return line("joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", broadcaster) + line(
+    listing = line("joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", broadcaster) + line(
         "diff_drive_controller", "diff_drive_controller/DiffDriveController", diff_drive
     )
+    if battery is not None:
+        listing += line("battery_state_broadcaster", "battery_state_broadcaster/BatteryStateBroadcaster", battery)
+    return listing
 
 
 def joint_states(velocity: float = 0.0) -> str:
@@ -303,9 +308,23 @@ def test_humble_list_controllers_format_is_read_too(board):
         "ros2-control",
         "list_controllers",
         "diff_drive_controller[diff_drive_controller/DiffDriveController] active\n"
-        "joint_state_broadcaster[joint_state_broadcaster/JointStateBroadcaster] active\n",
+        "joint_state_broadcaster[joint_state_broadcaster/JointStateBroadcaster] active\n"
+        "battery_state_broadcaster[battery_state_broadcaster/BatteryStateBroadcaster] active\n",
     )
     assert verdicts(board())["3"][0] == "PASS"
+
+
+def test_battery_broadcaster_absent_or_inactive_only_warns(board):
+    """#6302: без battery_state_broadcaster заряд «неизвестен» — видно в строке 3, но колёсам это не отказ."""
+    board.answer("ros2-control", "list_controllers", controllers(battery=None))
+    level, details = verdicts(board())["3"]
+    assert level == "WARN" and "battery_state_broadcaster=нет" in details
+    board.answer("ros2-control", "list_controllers", controllers(battery="inactive"))
+    level, details = verdicts(board())["3"]
+    assert level == "WARN" and "battery_state_broadcaster=inactive" in details
+    board.answer("ros2-control", "list_controllers", controllers())
+    level, details = verdicts(board())["3"]
+    assert level == "PASS" and "battery_state_broadcaster=active" in details
 
 
 def test_bus_off_fails_and_spawner_retry_only_warns(board):

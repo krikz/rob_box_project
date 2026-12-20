@@ -1,9 +1,9 @@
-"""Батарея из ros2_control: разбор DynamicJointState и поля BatteryState (#4001, #4002).
+"""Батарея из ros2_control: напряжение из BatteryState и поля BatteryState (#4001, #4002).
 
-Чистая логика без ROS: ``rob_box_perception.battery_state``. Сообщения строятся
-``SimpleNamespace`` по структуре ``control_msgs/DynamicJointState``: имя joint
-в ``joint_names[i]``, а ``interface_values[i].interface_names`` хранит только имя
-интерфейса (``voltage``).
+Чистая логика без ROS: ``rob_box_perception.battery_state``. Напряжение приходит
+полями ``sensor_msgs/BatteryState`` (``present``, ``voltage``) - и от
+``battery_state_broadcaster``, и из нашего ``/battery_state``. Разбор
+``control_msgs/DynamicJointState`` убран: в Lyrical этот топик не публикуется (#6302).
 
 Запуск:
     python -m pytest src/rob_box_perception/test/unit/test_battery_state.py -v --no-cov
@@ -15,7 +15,6 @@ import importlib
 import math
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,69 +28,17 @@ for _root in (_PKG_ROOT, _CORE_ROOT):
 bs = importlib.import_module('rob_box_perception.battery_state')
 
 
-def _iv(names, values):
-    return SimpleNamespace(interface_names=list(names), values=list(values))
-
-
-def _wheel():
-    return _iv(['position', 'velocity'], [1.0, 0.5])
-
-
-def _battery(volts, interface='voltage'):
-    return _iv([interface], [volts])
-
-
 # ---------------------------------------------------------------------------
-# extract_battery_voltage: сопоставление joint_names[i] <-> interface_values[i]
-# ---------------------------------------------------------------------------
-
-def test_extracts_voltage_from_battery_joint():
-    joints = ['left_front_wheel_joint', 'battery']
-    ivs = [_wheel(), _battery(41.0)]
-    assert bs.extract_battery_voltage(joints, ivs) == 41.0
-
-
-def test_joint_order_does_not_matter():
-    joints = ['battery', 'left_front_wheel_joint', 'right_front_wheel_joint']
-    ivs = [_battery(40.2), _wheel(), _wheel()]
-    assert bs.extract_battery_voltage(joints, ivs) == pytest.approx(40.2)
-
-
-def test_no_battery_joint_returns_none():
-    joints = ['left_front_wheel_joint', 'right_front_wheel_joint']
-    ivs = [_wheel(), _wheel()]
-    assert bs.extract_battery_voltage(joints, ivs) is None
-
-
-def test_voltage_of_other_joint_is_not_taken():
-    """Интерфейс voltage у чужого joint - не напряжение батареи."""
-    joints = ['left_front_wheel_joint', 'battery']
-    ivs = [_battery(12.0), _iv(['temperature'], [30.0])]
-    assert bs.extract_battery_voltage(joints, ivs) is None
-
-
-def test_old_bug_string_is_not_in_interface_names():
-    """Регресс #4001: строка 'battery/voltage' в interface_names не ищется и не нужна."""
-    joints = ['battery']
-    assert bs.extract_battery_voltage(joints, [_battery(41.0)]) == 41.0
-    assert bs.extract_battery_voltage(joints, [_battery(41.0, 'battery/voltage')]) is None
-
-
-def test_empty_message():
-    assert bs.extract_battery_voltage([], []) is None
-
-
-@pytest.mark.parametrize('bad', [0.0, -3.0, float('nan'), float('inf')])
-def test_invalid_voltage_values_are_none(bad):
-    assert bs.extract_battery_voltage(['battery'], [_battery(bad)]) is None
-
-
-# ---------------------------------------------------------------------------
-# voltage_from_battery_state: читатель /battery_state (#5301)
+# voltage_from_battery_state: читатель BatteryState (#5301, #6302)
 # ---------------------------------------------------------------------------
 
 def test_reader_takes_voltage_of_present_battery():
     assert bs.voltage_from_battery_state(True, 41.0) == 41.0
+
+
+def test_reader_takes_broadcaster_message_without_measurement_as_no_data():
+    """battery_state_broadcaster: present=True всегда, нет замера - NaN в voltage."""
+    assert bs.voltage_from_battery_state(True, float('nan')) is None
 
 
 def test_reader_ignores_voltage_when_not_present():
