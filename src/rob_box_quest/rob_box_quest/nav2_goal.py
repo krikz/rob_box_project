@@ -33,6 +33,12 @@ JSON_CMD), колбэки future/feedback — из ROS executor. Общее со
 ``far_from_goal`` и расстоянием. Свежей позы нет — сверять не с чем, ответ
 Nav2 остаётся как есть.
 
+Причина отказа. Nav2 1.5 (Lyrical) называет её сам: в итоге цели лежат ``error_code`` и ``error_msg`` —
+код действия, на котором дерево поведения сдалось (планировщик не нашёл пути, контроллер не видит хода…).
+Мост переводит код в причину ``nav_status`` по таблице из установленного ``nav2_msgs``
+(``core.nav_goal.nav2_error_names``), сообщение Nav2 пишет в журнал. У Nav2 Humble итог пуст — причины
+нет, как и раньше: оператор видит «сдался» без пояснения.
+
 Тестируется без rclpy: ``Nav2GoalBridge`` принимает action-клиент и
 фабрику goal-сообщений извне (см. test/unit/test_nav2_goal.py).
 """
@@ -44,7 +50,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from .core.nav_goal import (
     ABORT_FAR_FROM_GOAL,
@@ -61,6 +67,9 @@ from .core.nav_goal import (
     RateGate,
     distance_to_goal,
     is_far_from_goal,
+    nav2_error_message,
+    nav2_error_names,
+    nav2_error_reason,
     nav_status_event,
     state_from_goal_status,
     yaw_to_quaternion_zw,
@@ -121,6 +130,23 @@ def feedback_pose_xy(feedback: Any) -> Optional[tuple[float, float]]:
     return float(x), float(y)
 
 
+def reason_from_nav2(response: Any, error_names: Mapping[int, str], seq: int) -> Optional[str]:
+    """Причина отказа из итога цели, если Nav2 назвал её сам (``error_code``); сообщение Nav2 — в журнал.
+
+    ``None`` — кода в итоге нет (Nav2 Humble) или он нулевой: причина осталась неизвестной.
+    """
+    result = getattr(response, "result", None)
+    reason = nav2_error_reason(result, error_names)
+    if reason is None:
+        return None
+    message = nav2_error_message(result)
+    log.warning(
+        "quest nav: goal seq=%d — Nav2 сдался: %s (код %d)%s",
+        seq, reason, result.error_code, f" — {message}" if message else "",
+    )
+    return reason
+
+
 class Nav2GoalBridge:
     """Одна активная nav-цель за раз; события → ``emit(dict)``."""
 
@@ -132,18 +158,23 @@ class Nav2GoalBridge:
         *,
         on_terminal: Optional[Callable[[], None]] = None,
         robot_pose: Optional[Callable[[], Optional[tuple[float, float, float]]]] = None,
+        error_names: Optional[Mapping[int, str]] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         result_timeout_s: float = NAV2_RESULT_TIMEOUT_S,
     ) -> None:
         """``robot_pose`` — поза робота в ``map`` и её возраст: ``(x, y, возраст_с)`` или ``None``, если
         позы нет. Нужна для сверки прибытия, когда у цели не было обратной связи (#5741).
+
+        ``error_names`` — «код ошибки Nav2 → причина» (``core.nav_goal.nav2_error_names``); без неё код
+        уходит клиенту числом.
         """
         self._client = action_client
         self._make_goal = make_goal
         self._emit = emit
         self._on_terminal = on_terminal
         self._robot_pose = robot_pose
+        self._error_names: Mapping[int, str] = dict(error_names or {})
         self._clock = clock
         self._wall_ms = wall_ms
         self._result_timeout_s = float(result_timeout_s)
@@ -291,19 +322,23 @@ class Nav2GoalBridge:
         )
 
     def _on_result(self, token: int, future: Any) -> None:
+        active = self._current(token)
+        if active is None:
+            return  # цель уже вытеснена новой
         reason: Optional[str] = None
+        response: Any = None
         try:
-            state = state_from_goal_status(future.result().status)
+            response = future.result()
+            state = state_from_goal_status(response.status)
         except Exception as exc:  # noqa: BLE001
             state, reason = None, f"result_failed: {exc}"
         if state not in TERMINAL_STATES:
             # Result без терминального статуса — не выдумываем успех.
             state = STATE_ABORTED
         distance: Optional[float] = None
-        if state == STATE_SUCCEEDED:
-            active = self._current(token)
-            if active is None:
-                return  # цель уже вытеснена новой
+        if state == STATE_ABORTED and reason is None:
+            reason = reason_from_nav2(response, self._error_names, active.req.seq)
+        elif state == STATE_SUCCEEDED:
             robot_xy, source = self._robot_xy_now(active)
             distance = distance_to_goal(active.req, robot_xy)
             if is_far_from_goal(distance):
@@ -409,16 +444,24 @@ def create_nav2_goal_bridge(
     тогда честно отвергаются ``nav2_unavailable``, а не падает нода.
     """
     try:
+        import nav2_msgs.action as nav2_actions  # type: ignore[import-not-found]
         from nav2_msgs.action import NavigateToPose  # type: ignore[import-not-found]
         from rclpy.action import ActionClient  # type: ignore[import-not-found]
     except ImportError as exc:
         log.warning("quest nav: nav2_msgs/rclpy.action недоступны (%s) — nav_goal будет nack", exc)
         return None
     client = ActionClient(node, NavigateToPose, NAV2_ACTION_NAME)
+    error_names = nav2_error_names(nav2_actions)
+    log.info(
+        "quest nav: причин отказа, которые называет сам Nav2 (error_code итога цели): %d%s",
+        len(error_names), "" if error_names else " — у этого Nav2 итог цели без кода",
+    )
 
     def make_goal(req: NavGoalRequest) -> Any:
         return build_navigate_to_pose_goal(
             NavigateToPose.Goal, req, node.get_clock().now().to_msg()
         )
 
-    return Nav2GoalBridge(client, make_goal, emit, on_terminal=on_terminal, robot_pose=robot_pose)
+    return Nav2GoalBridge(
+        client, make_goal, emit, on_terminal=on_terminal, robot_pose=robot_pose, error_names=error_names
+    )

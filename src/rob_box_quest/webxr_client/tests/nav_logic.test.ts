@@ -15,8 +15,10 @@ import {
 } from "../src/nav/nav_goal_gesture";
 import {
   INITIAL_NAV_STATE,
+  NAV2_ERROR_PREFIX,
   REASON_FAR_FROM_GOAL,
   navStatusLine,
+  reasonText,
   reduceNav,
   isGoalLive,
   type NavState
@@ -235,9 +237,38 @@ describe("reduceNav / navStatusLine", () => {
   it("прочие причины отказа Nav2 остаются «СДАЛСЯ»", () => {
     let s = reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal });
     s = reduceNav(s, status("aborted", 1, 3, "nav2_timeout"));
-    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "СДАЛСЯ: nav2_timeout", level: "bad" });
+    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "СДАЛСЯ: Nav2 молчит", level: "bad" });
+    // Причина, которой клиент не знает, показывается как пришла — не прячется.
+    s = reduceNav(reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal }), status("aborted", 1, null, "bt_tick_overrun"));
+    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "СДАЛСЯ: bt_tick_overrun", level: "bad" });
     s = reduceNav(reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal }), status("aborted"));
     expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "СДАЛСЯ", level: "bad" });
+  });
+  // Nav2 1.5 (Lyrical) называет причину отказа сам: сервер шлёт её именем константы nav2_msgs.
+  it("причина самого Nav2 — словами оператора: нет пути, застрял, цель в препятствии", () => {
+    const aborted = (reason: string): string | undefined =>
+      navStatusLine(
+        reduceNav(reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal }), status("aborted", 1, null, reason)),
+        false
+      )?.value;
+    expect(aborted("nav2_error_planner_no_valid_path")).toBe("СДАЛСЯ: нет пути");
+    expect(aborted("nav2_error_planner_goal_occupied")).toBe("СДАЛСЯ: цель в препятствии");
+    expect(aborted("nav2_error_controller_failed_to_make_progress")).toBe("СДАЛСЯ: застрял");
+    expect(aborted("nav2_error_controller_no_valid_control")).toBe("СДАЛСЯ: нет манёвра");
+    expect(aborted("nav2_error_navigator_tf_error")).toBe("СДАЛСЯ: нет TF");
+  });
+  it("причина Nav2 без своего текста — слова Nav2 без служебного начала, код без имени — числом", () => {
+    expect(reasonText("nav2_error_spin_collision_ahead")).toBe("spin collision ahead");
+    expect(reasonText("nav2_error_4242")).toBe("код Nav2 4242");
+    expect(reasonText(`${NAV2_ERROR_PREFIX}smoother_failed_to_smooth_path`)).toBe("smoother failed to smooth path");
+    // Свои выводы консоли о Nav2 под это правило не попадают.
+    expect(reasonText("nav2_unavailable")).toBe("Nav2 недоступен");
+    expect(reasonText("nav2_rejected")).toBe("Nav2 отказал");
+    expect(reasonText(null)).toBe("");
+  });
+  it("начало причины Nav2 то же, что у сервера", () => {
+    // rob_box_quest/core/nav_goal.py: NAV2_REASON_PREFIX.
+    expect(NAV2_ERROR_PREFIX).toBe("nav2_error_");
   });
   it("причина «далеко от цели» называется так же, как у сервера", () => {
     // rob_box_quest/core/nav_goal.py: ABORT_FAR_FROM_GOAL.
