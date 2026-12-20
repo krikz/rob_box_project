@@ -116,23 +116,26 @@ def extract(archive: pathlib.Path, staging: pathlib.Path, lock: Lock) -> List[st
     """Распаковать плоский архив в ``staging``; проверить состав против lock-файла. Возвращает имена файлов."""
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
-    names: List[str] = []
+    # Порядок архива нужен установщику. В списке проверка дублей на каждом шаге
+    # требует миллиарды сравнений для полной библиотеки. Словарь сохраняет порядок.
+    names: Dict[str, None] = {}
     with tarfile.open(archive, mode="r:gz") as tar:
-        for member in tar.getmembers():
+        # Читаем файл сразу: getmembers() сначала распаковывает весь gzip до конца.
+        for member in tar:
             name = member.name
             if not member.isfile() or "/" in name or "\\" in name or name.startswith(".") or name in names:
                 raise PackError(f"в архиве недопустимый элемент {name!r} (ждём плоский список файлов)")
             source = tar.extractfile(member)
             with source, (staging / name).open("wb") as out:
                 shutil.copyfileobj(source, out)
-            names.append(name)
+            names[name] = None
     if INDEX_FILE not in names or LIBRARY_FILE not in names:
         raise PackError(f"в архиве нет {INDEX_FILE} или {LIBRARY_FILE}")
     summary = json.loads((staging / LIBRARY_FILE).read_text(encoding="utf-8"))
     if summary.get("version") != lock["version"] or summary.get("scores") != lock["scores"]:
         raise PackError(f"{LIBRARY_FILE} архива: версия {summary.get('version')} / партитур {summary.get('scores')}, "
                         f"lock: {lock['version']} / {lock['scores']}")
-    return names
+    return list(names)
 
 
 def install(staging: pathlib.Path, target: pathlib.Path, names: Sequence[str]) -> None:
