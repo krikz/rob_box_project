@@ -122,25 +122,16 @@ except (OSError, ValueError):
 PY
 )
 
-TOO_SOON=$(python3 - "$LAST_DELIVERY" <<'PY'
+TOO_SOON=$(python3 - "$LAST_DELIVERY" "$STUDIO_REPO/scripts/telegram" <<'PY'
 import sys
-from datetime import datetime, timezone
 
-if len(sys.argv) < 2 or not sys.argv[1]:
-    print("no")
-    raise SystemExit(0)
-try:
-    # Метки времени пишутся с суффиксом "Z" (now_iso). Python до 3.11 такой
-    # суффикс не понимает — без замены фильтр молча считал бы, что доставка
-    # положена всегда, и Шифу получал бы черновик каждый день.
-    last = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
-except ValueError:
-    print("no")
-    raise SystemExit(0)
-if last.tzinfo is None:
-    last = last.replace(tzinfo=timezone.utc)
-hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
-print("yes" if hours < 48 else "no")
+sys.path.insert(0, sys.argv[2])
+import studio_state as st
+
+# Считается от часа прошлой доставки, а не от секунды (studio_state.delivery_too_soon): метка ставится
+# в конце прошлой сессии (02:01), и через двое суток выходило 47:59 — черновик приходил раз в трое суток.
+# Метки нет или она битая — доставка положена.
+print("yes" if st.delivery_too_soon(sys.argv[1]) else "no")
 PY
 )
 

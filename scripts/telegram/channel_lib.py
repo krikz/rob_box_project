@@ -250,7 +250,10 @@ def next_post(posts: list, now: datetime, min_gap: timedelta = MIN_GAP) -> NextP
     причина берётся из тех же данных, что и выбор поста.
     """
     last = last_posted_at(posts)
-    gap_until = last + min_gap if last is not None and now - last < min_gap else None
+    # Пауза считается от часа прошлой публикации: слот — 10:00Z, а метка ставится через полминуты (10:00:39).
+    # От секунды следующий слот через двое суток (10:00:30) выходил 47:59 — и вторник → четверг не проходил.
+    anchor = last.replace(minute=0, second=0, microsecond=0) if last is not None else None
+    gap_until = anchor + min_gap if anchor is not None and now - anchor < min_gap else None
     approved = [post for post in posts if post.status == "approved"]  # posts отсортированы по номеру
     if not approved:
         return NextPost(reason=SKIP_NO_APPROVED, last=last, gap_until=gap_until)
