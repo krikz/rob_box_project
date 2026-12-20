@@ -157,15 +157,16 @@ nano .env.secrets
 
 ### Шаг 3.1: Настройка QEMU (только для x86_64)
 
-Если build machine на x86_64, необходимо настроить QEMU для кросс-компиляции ARM64 образов:
+Если build machine на x86_64, образы ARM64 собираются под эмуляцией QEMU. Обработчик arm64 ставит
+`scripts/binfmt_qemu.sh` из образа `tonistiigi/binfmt`, закреплённого по digest (QEMU 10.2.3). sudo не нужен.
 
 ```bash
-# Установка QEMU
-sudo apt-get update
-sudo apt-get install -y qemu-user-static binfmt-support
+cd ~/rob_box_project/docker/build
+bash scripts/binfmt_qemu.sh install
+bash scripts/binfmt_qemu.sh status      # ожидается: стоит закреплённый QEMU 10.2.3
 
-# Регистрация QEMU для multi-arch builds
-docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+# Регистрация живёт до перезагрузки — вернуть её при загрузке, один раз в cron пользователя:
+( crontab -l 2>/dev/null; echo '@reboot bash $HOME/rob_box_project/docker/build/scripts/binfmt_qemu.sh ensure >> $HOME/robbox_binfmt_qemu.log 2>&1' ) | crontab -
 
 # Проверка
 docker buildx ls
@@ -175,6 +176,11 @@ docker buildx ls
 docker buildx create --name multiarch --driver docker-container --use
 docker buildx inspect --bootstrap
 ```
+
+Пакетный `qemu-user-static` из Ubuntu 22.04 (QEMU 6.2) для образов ROS 2 Lyrical не годится: GNU tar из
+Ubuntu 26.04 под ним не распаковывает архив с каталогами (`Cannot mkdir: Function not implemented`, сборка
+`ceiling-camera` 19.12.2026, #6302). Образы Humble под QEMU 10.2.3 собираются как прежде. Прежний совет
+(`multiarch/qemu-user-static --reset -p yes`) убран: версия QEMU в нём не закреплена и с Lyrical не проверялась.
 
 **Примечание:** Сборка ARM64 образов на x86_64 будет медленнее (эмуляция через QEMU), но всё равно быстрее чем использование GitHub Actions из-за локального APT cache и registry.
 
@@ -359,6 +365,24 @@ bash ~/rob_box_project/docker/build/scripts/checkout_lag.sh && cat /tmp/robbox_b
 ```
 
 Ожидайте строки `behind_build=0` и `behind_monitoring=0` сразу после `git pull`.
+
+### После перезагрузки машины
+
+При загрузке служба `binfmt-support` возвращает пакетный QEMU 6.2. Закреплённый QEMU ставит обратно строка
+`@reboot` из шага 3.1: она ждёт docker до десяти минут и пишет в `~/robbox_binfmt_qemu.log`. До первой сборки
+проверьте итог:
+
+```bash
+bash ~/rob_box_project/docker/build/scripts/binfmt_qemu.sh status
+tail -5 ~/robbox_binfmt_qemu.log
+```
+
+`стоит пакетный qemu-user-static` — запустите `binfmt_qemu.sh install`, когда на раннерах нет сборок: команда на
+секунды снимает обработчик. Признак в сборке — `Cannot mkdir: Function not implemented` на шаге с `tar` у образа
+Lyrical. Вернуть пакетный QEMU, если под новым сломалась сборка: `binfmt_qemu.sh rollback`.
+
+Закрытые артефакты поставщика (`/opt/rob_box/vendor`) перезагрузку переживают. Копии в `/tmp` — нет: `/tmp`
+система чистит при загрузке.
 
 ### Очистка старых образов
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 #: Единственный кадр, который принимает мост (см. шапку).
 NAV_GOAL_FRAME: str = "map"
@@ -53,6 +53,30 @@ ARRIVAL_MAX_DISTANCE_M: float = 1.0
 
 #: Поза робота старше этого для сверки прибытия не годится, с: робот мог от неё уехать.
 ARRIVAL_POSE_MAX_AGE_S: float = 3.0
+
+#: Начало причины ``nav_status{state:"aborted"}``, которую назвал сам Nav2 (``error_code`` итога цели).
+#: Свои выводы консоли о Nav2 (``nav2_unavailable``, ``nav2_rejected``, ``nav2_timeout``) так не начинаются.
+NAV2_REASON_PREFIX = "nav2_error_"
+
+#: Чьи коды ошибок доходят до итога ``NavigateToPose`` и как назвать источник в причине: действие
+#: ``nav2_msgs`` → слово. Дерево поведения кладёт код упавшего действия на доску, навигатор отдаёт в итог цели
+#: наименьший ненулевой. Сами числа здесь не записаны — их читает ``nav2_error_names`` из установленного
+#: ``nav2_msgs`` (в Nav2 1.5: 100-е — ``FollowPath``, 200-е — ``ComputePathToPose``, 700-е — ``Spin``…),
+#: поэтому таблица не разойдётся с Nav2 при обновлении. В Nav2 Humble кодов нет вовсе: итог пуст.
+NAV2_ERROR_SOURCES: tuple[tuple[str, str], ...] = (
+    ("NavigateToPose", "navigator"),
+    ("ComputePathToPose", "planner"),
+    ("FollowPath", "controller"),
+    ("SmoothPath", "smoother"),
+    ("Spin", "spin"),
+    ("BackUp", "backup"),
+    ("DriveOnHeading", "drive_on_heading"),
+    ("Wait", "wait"),
+    ("AssistedTeleop", "assisted_teleop"),
+)
+
+#: Сообщение Nav2 об ошибке (``error_msg``) в журнале консоли не длиннее этого, знаков.
+NAV2_ERROR_MSG_MAX_CHARS: int = 300
 
 # action_msgs/msg/GoalStatus (числа из IDL, чтобы не тянуть action_msgs в
 # чистый модуль): 1 ACCEPTED, 2 EXECUTING, 3 CANCELING, 4 SUCCEEDED,
@@ -141,6 +165,74 @@ def is_far_from_goal(distance_m: Optional[float]) -> bool:
 def state_from_goal_status(code: int) -> Optional[str]:
     """action_msgs GoalStatus → wire-состояние. ``None`` — UNKNOWN (0) и мусор."""
     return _GOAL_STATUS_TO_STATE.get(int(code))
+
+
+def _result_error_constants(result_cls: Any) -> dict[str, int]:
+    """Именованные коды ошибок итога действия: константы ``ИМЯ = число > 0`` класса сообщения.
+
+    Нуль — ``NONE``, отрицательные и ``…__DEFAULT`` — не коды, а значения по умолчанию других полей.
+    """
+    found: dict[str, int] = {}
+    for name in dir(result_cls):
+        if name.startswith("_") or not name.isupper() or name.endswith("__DEFAULT"):
+            continue
+        value = getattr(result_cls, name, None)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            continue
+        found[name] = value
+    return found
+
+
+def nav2_error_names(actions: Any) -> dict[int, str]:
+    """Таблица «код ошибки Nav2 → причина ``nav_status``» из модуля ``nav2_msgs.action``.
+
+    Причина — ``nav2_error_<источник>_<имя константы>``: ``nav2_error_planner_no_valid_path``,
+    ``nav2_error_controller_failed_to_make_progress``. Код, который под одним именем объявляют несколько
+    действий (``GOAL_REJECTED``, ``SEND_GOAL_FAILURE`` — их ставит узел дерева, а не сервер), источника не
+    несёт: ``nav2_error_goal_rejected``. Код, под которым действия понимают разное, в таблицу не попадает —
+    причина тогда честно числом (``nav2_error_reason``). Действия без кодов (Nav2 Humble) дают пустую таблицу.
+    """
+    by_code: dict[int, set[tuple[str, str]]] = {}
+    for action_name, source in NAV2_ERROR_SOURCES:
+        result_cls = getattr(getattr(actions, action_name, None), "Result", None)
+        if result_cls is None:
+            continue
+        for name, code in _result_error_constants(result_cls).items():
+            by_code.setdefault(code, set()).add((source, name.lower()))
+    table: dict[int, str] = {}
+    for code, owners in by_code.items():
+        names = {name for _, name in owners}
+        if len(names) != 1:
+            continue
+        name = next(iter(names))
+        if len(owners) == 1:
+            source = next(iter(owners))[0]
+            table[code] = f"{NAV2_REASON_PREFIX}{source}_{name}"
+        else:
+            table[code] = f"{NAV2_REASON_PREFIX}{name}"
+    return table
+
+
+def nav2_error_reason(result: Any, names: Mapping[int, str]) -> Optional[str]:
+    """Причина, которую назвал Nav2 в итоге цели (``error_code``); ``None`` — кода нет или он нулевой.
+
+    Код, которого нет в таблице, не прячется: ``nav2_error_<число>``.
+    """
+    code = getattr(result, "error_code", None)
+    if isinstance(code, bool) or not isinstance(code, int) or code == 0:
+        return None
+    return names.get(code, f"{NAV2_REASON_PREFIX}{code}")
+
+
+def nav2_error_message(result: Any) -> str:
+    """Сообщение Nav2 об ошибке (``error_msg`` итога цели) одной строкой для журнала; нет — пустая строка."""
+    message = getattr(result, "error_msg", None)
+    if not isinstance(message, str):
+        return ""
+    flat = " ".join(message.split())
+    if len(flat) <= NAV2_ERROR_MSG_MAX_CHARS:
+        return flat
+    return flat[: NAV2_ERROR_MSG_MAX_CHARS - 1] + "…"
 
 
 def yaw_to_quaternion_zw(yaw: float) -> tuple[float, float]:

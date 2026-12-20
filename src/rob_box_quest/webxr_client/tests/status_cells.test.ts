@@ -2,7 +2,13 @@
 // что в ячейках, какая из трёх занимает шестую, где ячейки лежат и каким кеглем влезает текст.
 
 import { describe, it, expect } from "vitest";
-import { INITIAL_NAV_STATE, REASON_FAR_FROM_GOAL, navStatusLine, type NavPhase } from "../src/nav/nav_state";
+import {
+  INITIAL_NAV_STATE,
+  REASON_FAR_FROM_GOAL,
+  REASONS_WITH_TEXT,
+  navStatusLine,
+  type NavPhase
+} from "../src/nav/nav_state";
 import { HUD_STRIP_SLOTS, HUD_STRIP_Y, HUD_STRIP_Z } from "../src/scene/captain_bridge";
 import { dmm } from "../src/scene/console_layout";
 import {
@@ -363,9 +369,13 @@ describe("таблица статуса: раскладка", () => {
   });
 
   it("строки навигации мостика: каждая влезает целиком — в одну колонку или в две", () => {
-    // Строки берём у самого мостика: все фазы цели, все причины отказа с русским текстом и одна без него.
+    // Строки берём у самого мостика: все фазы цели и все причины отказа с русским текстом — список причин
+    // отдаёт сам nav_state.ts, новая причина попадёт сюда без правки теста. К ним — код Nav2 без имени.
     const phases: NavPhase[] = ["sending", "sent", "accepted", "active", "succeeded", "aborted", "canceled", "rejected", "nacked", "unknown"];
-    const reasons = [null, "floor_held", "emergency_active", "nav2_unavailable", "bad_frame", "bad_payload", "nav2_rejected", "nav2_timeout", REASON_FAR_FROM_GOAL];
+    expect(REASONS_WITH_TEXT).toContain("floor_held");
+    expect(REASONS_WITH_TEXT).toContain("nav2_error_planner_no_valid_path");
+    expect(REASONS_WITH_TEXT.length).toBeGreaterThanOrEqual(30);
+    const reasons = [null, ...REASONS_WITH_TEXT, "nav2_error_65535", REASON_FAR_FROM_GOAL];
     const navLines: StatusLine[] = [navStatusLine(INITIAL_NAV_STATE, true)!];
     for (const phase of phases) {
       for (const reason of reasons) {
