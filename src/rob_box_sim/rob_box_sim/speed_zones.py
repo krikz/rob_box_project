@@ -2,16 +2,22 @@
 
 Скорость движения задаётся зонами: у стен и в проёмах 0.10–0.15 м/с, в открытом зале
 без ограничения (базовая ``max_vel_x``). Механика — штатный ``nav2_costmap_2d::SpeedFilter``
-(Humble 1.1.20): слой local_costmap читает маску (``nav_msgs/OccupancyGrid`` в кадре ``map``)
-и публикует ``nav2_msgs/SpeedLimit`` в ``/speed_limit``; ``controller_server`` подписан и
-пропорционально ужимает ``max_vel_x`` / ``max_speed_xy`` / ``max_vel_theta`` DWB. Маску
-публикует ``nav2_map_server`` (``map_server`` + ``costmap_filter_info_server``) из PGM+YAML.
+(Nav2 1.5.4, как и в Humble 1.1.20): фильтр local_costmap читает маску (``nav_msgs/OccupancyGrid``
+в кадре ``map``) и публикует ``nav2_msgs/SpeedLimit`` в ``/speed_limit``; ``controller_server``
+подписан и пропорционально ужимает ``max_vel_x`` / ``max_speed_xy`` / ``max_vel_theta`` DWB
+(только вниз). Маску публикует ``nav2_map_server`` (``map_server`` + ``costmap_filter_info_server``)
+из PGM+YAML; оверлей Nav2 — ``docker/main/config/nav2/speed_zones.yaml``.
 
-Значения маски (режим Scale, ``base: 0.0``, ``multiplier: 0.01``):
+Значения маски (``base: 0.0``, ``multiplier: 0.01``):
 
 - ``0`` — нет ограничения (открытый зал, базовая скорость);
 - ``10`` — теснота (свободный коридор уже ``tight_width``): 0.10 м/с;
 - ``15`` — у стен (ближе ``near_dist`` к препятствию): 0.15 м/с.
+
+В PGM клетка пишется яркостью режима Scale map_server (:func:`cell_to_pixel`), а не самим
+значением. До #6302 (C5, 20.12.2026) писалось значение: пиксели 0, 10, 15 — почти чёрные,
+map_server делал из них клетку 100 = 1.0 м/с, выше ``max_speed_xy``, и маска не ограничивала
+ничего — в том числе в HIL 10–11.11 (research/2026-11-05-nav2-hil-tuning.md §13).
 
 Правило зон. «Теснота» — по ширине свободного коридора в клетке: лучи в четырёх осях до
 ближайшей занятой клетки, ``width = min(луч_влево + луч_вправо, луч_вверх + луч_вниз)``.
@@ -230,14 +236,26 @@ def cell_to_pixel(cell: int) -> int:
     return int(round(255.0 * (1.0 - occ)))
 
 
+#: Яркость PGM для каждого значения клетки 0..100 (режим Scale map_server).
+_PIXEL_OF_CELL = np.array([cell_to_pixel(cell) for cell in range(101)], dtype=np.uint8)
+
+
 def write_mask_pgm(mask: np.ndarray, path: Path) -> None:
-    """PGM (P5): строка 0 — верх карты (максимальный y), как читает map_server."""
+    """PGM (P5): строка 0 — верх карты (максимальный y), как читает map_server.
+
+    Пиксель — яркость :func:`cell_to_pixel`: yaml маски объявляет ``mode: scale``, и map_server
+    переводит яркость в клетку по порогам (nav2_map_server map_io.cpp). Значение клетки само по себе
+    пикселем быть не может: 0..15 — почти чёрное, это клетка 100.
+    """
     h, w = mask.shape
+    cells = np.asarray(mask)
+    if cells.size and (cells.min() < 0 or cells.max() > 100):
+        raise ValueError(f"клетки маски вне 0..100: {cells.min()}..{cells.max()}")
     # map_server кладёт пиксель y в строку height-1-y: переварачиваем.
-    img = np.flipud(mask)
+    img = _PIXEL_OF_CELL[np.flipud(cells).astype(np.intp)]
     with open(path, "wb") as fh:
         fh.write(f"P5\n{w} {h}\n255\n".encode("ascii"))
-        fh.write(bytes(int(v) for v in img.reshape(-1)))
+        fh.write(img.tobytes())
 
 
 def write_mask_yaml(mask: np.ndarray, resolution: float, origin_x: float, origin_y: float, path: Path,

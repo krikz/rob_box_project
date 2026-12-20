@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -20,6 +21,8 @@ from rob_box_sim.speed_zones import (
     distance_to_occupied_m,
     grid_from_boxes,
     grid_from_map,
+    save_mask,
+    write_mask_pgm,
     zones_mask,
 )
 from rob_box_sim.map_check import OccupancyGrid
@@ -176,3 +179,78 @@ class TestCellToPixel:
         for pixel in (255, 220, 192):
             occ = 1.0 - pixel / 255.0
             assert occ < FREE_THRESH or pixel == 255
+
+
+def map_server_scale_cells(pgm: Path, free_thresh: float, occupied_thresh: float) -> np.ndarray:
+    """Клетки, как их отдаёт map_server в режиме Scale (nav2_map_server/src/map_io.cpp, Nav2 1.5.4, loadMapFromFile).
+
+    Яркость g: occ = 1 − g/255 (float, negate 0); occ ≥ occupied_thresh → 100; occ ≤ free_thresh → 0; между —
+    round((occ − free_thresh) / (occupied_thresh − free_thresh) · 100). Строка 0 PGM — верх карты: в сетке она
+    последняя (colwise().reverse()). Код генератора здесь не переиспользуется.
+    """
+    data = pgm.read_bytes()
+    magic, size, maxval, body = data.split(b"\n", 3)
+    assert magic == b"P5" and maxval == b"255"
+    width, height = (int(value) for value in size.split())
+    pixels = np.frombuffer(body, dtype=np.uint8).reshape(height, width)
+    free = np.float32(free_thresh)
+    occupied = np.float32(occupied_thresh)
+    span = np.float32(occupied_thresh - free_thresh)
+    lookup = np.full(256, -1, dtype=np.int16)
+    for g in range(256):
+        occ = np.float32(1.0) - np.float32(g) / np.float32(255.0)
+        if occ >= occupied:
+            lookup[g] = 100
+        if occ <= free:
+            lookup[g] = 0
+        if free < occ < occupied:
+            lookup[g] = int(math.floor(float((occ - free) / span * np.float32(100.0)) + 0.5))
+    return np.flipud(lookup[pixels])
+
+
+def read_mask_yaml(path: Path) -> dict:
+    """YAML маски генератора: плоские строки «ключ: значение»."""
+    fields = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+class TestMaskFile:
+    """Маска на диске — то, что увидит фильтр: PGM + YAML через map_server (#6302, C5)."""
+
+    def test_saved_mask_reads_back_through_map_server_scale(self, tmp_path):
+        # До C5 писатель клал в PGM значение клетки: 0, 10, 15 — почти чёрные, map_server отдавал 100 = 1.0 м/с
+        # всюду, и фильтр не ограничивал ничего (стенд C5 в образе сима: 115 200 клеток из 115 200 = 100).
+        mask = np.zeros((4, 6), dtype=np.uint8)
+        mask[0, 0] = 15  # низ-лево карты
+        mask[0, 1:3] = 10
+        mask[2, 2] = 10
+        mask[3, 5] = 15  # верх-право: проверка переворота строк
+        save_mask(mask, 0.05, -1.0, -2.0, tmp_path / "zones")
+        meta = read_mask_yaml(tmp_path / "zones.yaml")
+        assert meta["mode"] == "scale"
+        assert meta["negate"] == "0"
+        assert float(meta["free_thresh"]) == FREE_THRESH
+        assert float(meta["occupied_thresh"]) == OCC_THRESH
+        cells = map_server_scale_cells(
+            tmp_path / meta["image"], float(meta["free_thresh"]), float(meta["occupied_thresh"])
+        )
+        assert cells.tolist() == mask.astype(np.int16).tolist()
+
+    def test_generated_zones_read_back(self, tmp_path):
+        # Маска из геометрии: зал с колонной и проходом — все три значения в одной маске.
+        occupied = np.zeros((60, 80), dtype=bool)
+        occupied[0, :] = occupied[-1, :] = True
+        occupied[:, 0] = occupied[:, -1] = True
+        occupied[20:40, 30:34] = True
+        mask = zones_mask(occupied, 0.05)
+        assert set(np.unique(mask).tolist()) == {0, 10, 15}
+        save_mask(mask, 0.05, 0.0, 0.0, tmp_path / "hall")
+        cells = map_server_scale_cells(tmp_path / "hall.pgm", FREE_THRESH, OCC_THRESH)
+        assert cells.tolist() == mask.astype(np.int16).tolist()
+
+    def test_cell_out_of_range_refused(self, tmp_path):
+        with pytest.raises(ValueError):
+            write_mask_pgm(np.array([[101]], dtype=np.int16), tmp_path / "bad.pgm")
