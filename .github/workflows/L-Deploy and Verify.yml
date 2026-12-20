@@ -437,6 +437,27 @@ jobs:
           fi
           exit "$rc"
 
+      # #6302: замок выкаток. После испытания Lyrical робот живёт на ветке испытания до решения владельца, а выкатка
+      # develop с restart_scope=all штатно вернула бы его на Humble («Distro switch check» останавливает только
+      # changed). Файл /etc/rob_box/deploy-freeze на Main Pi называет ветки, с которых выкатка разрешена
+      # (scripts/deploy/check_deploy_freeze.sh). Шаг стоит до «Distro switch check» и до любых изменений на платах.
+      # Выход 1 — замок (намеренный отказ: пишем в output, «Deployment Summary» не заводит по нему карточку деплоя),
+      # 2 — Main Pi молчит (настоящий сбой). Входа-обхода нет: снять замок — удалить файл, разрешить ветку —
+      # дописать в него строку allow:, по слову владельца или координатора. Ветка — через окружение шага.
+      - name: "[Main Pi] Deploy freeze (#6302)"
+        id: deploy_freeze
+        if: '!inputs.dry_run'
+        env:
+          DEPLOY_REF: ${{ github.ref_name }}
+        run: |
+          rc=0
+          bash scripts/deploy/check_deploy_freeze.sh "$DEPLOY_REF" \
+            sshpass -p 'open' ssh -o LogLevel=ERROR $SSH_OPTS ros2@${{ env.main_pi_ip }} || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "freeze_locked=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+
       # #6302: смена дистрибутива ROS. Плата берёт дистрибутив из чекаута (docker/<плата>/.env), поэтому выкатка
       # с ветки другого дистрибутива и есть переключение. Узлы разных дистрибутивов друг друга не слышат: ключ темы
       # несёт хеш типа, сообщения теряются молча. Шаг сравнивает дистрибутив работающих контейнеров каждой платы с
@@ -2001,6 +2022,12 @@ jobs:
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo "Выкладки не было, проверять нечего; карточку деплоя не трогаем (run красный сам по себе)."
             echo "deploy_status=hil_locked" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.deploy_freeze.outputs.freeze_locked }}" = "true" ]; then
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "⏸️  DEPLOY SKIPPED: замок выкаток на Main Pi (/etc/rob_box/deploy-freeze, #6302)"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Выкладки не было: ветка запуска не разрешена замком; карточку деплоя не трогаем (run красный сам по себе)."
+            echo "deploy_status=freeze_locked" >> "$GITHUB_OUTPUT"
           elif [ "${{ job.status }}" = "cancelled" ]; then
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo "⚠️  DEPLOYMENT RUN CANCELLED OR SKIPPED"
