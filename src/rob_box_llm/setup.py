@@ -16,11 +16,10 @@ setup(
         # recommended way to bootstrap a contributor's venv — keeps
         # runtime deps separate from the testing stack so production
         # images don't ship with pytest/respx installed.
-        # openai<3.0 pinned here because respx doesn't support httpx2 yet
-        # (https://github.com/lundberg/respx/pull/317). Production code
-        # is NOT affected — it uses openai>=1.0 without upper bound.
+        # openai comes from install_requires, without an upper bound: the
+        # tests run on the SDK the robot has (SDK 3 on httpx2). respx only
+        # intercepts httpx; test/conftest.py relays SDK requests to it.
         "dev": [
-            "openai>=1.0,<3.0",
             "pytest>=7.4",
             "pytest-asyncio>=0.21",
             "pytest-cov>=4.0",
