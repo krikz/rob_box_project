@@ -94,6 +94,12 @@ services:
   # GitHub Actions Self-Hosted Runners (множественные для параллельной работы)
   # Регистрация: ./scripts/register_runner.sh
   # Требует: GITHUB_TOKEN, GITHUB_OWNER, GITHUB_REPO в .env.secrets
+  #
+  # /opt/rob_box/vendor раннеры сборки (метка rob-box) видят только для чтения (#6302). Там закрытые артефакты
+  # поставщика, которые не лежат в git: колёса HailoRT и libhailort.so (docs/deployment/hailo-vendor-artifacts.md).
+  # Раннер — контейнер: без этого тома он видел бы из файлов сборочной машины только /tmp, а /tmp система чистит
+  # при загрузке. До этой правки сборка vision-hailo держалась на копии файлов в /tmp.
+  # Новый том действует после пересоздания раннеров: docker compose up -d --no-deps github-runner-N.
 
   # Runner 1 - основной
   github-runner-1:
@@ -106,6 +112,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner1:/runner
       - /tmp:/tmp  # Для временных файлов сборки
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -133,6 +140,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner2:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -160,6 +168,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner3:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -187,6 +196,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner4:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -214,6 +224,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner5:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -241,6 +252,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner6:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -268,6 +280,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner7:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -295,6 +308,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/runner8:/runner
       - /tmp:/tmp
+      - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
