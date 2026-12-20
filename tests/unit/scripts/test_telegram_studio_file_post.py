@@ -637,3 +637,15 @@ def test_the_responder_knows_the_build_failed_and_offers_no_button(env, monkeypa
     with st.state_transaction(path) as current:
         current["intake"]["phase"] = "done"
     assert studio.no_draft_line(st.load_state(path)) == "Черновика на обсуждении нет — делать это не над чем."
+
+
+def test_a_question_with_a_plain_request_to_build_is_about_the_file(env, monkeypatch):
+    """20.12: «А слов тебе моих не хватает? … сделай черновик уже» — вопрос, но и прямая просьба собрать пост."""
+    path, _bot = fail_once(env, monkeypatch)
+    state = st.load_state(path)
+    note = "А слов тебе моих не хватает? Ну сделай черновик уже"
+    assert messages.decide(state, 5, update(5, note)["message"])["kind"] == "describe"
+    assert state["intake"]["notes"][-1] == note
+    assert messages.decide(state, 6, update(6, "а когда выйдет пост про карточку?")["message"])["kind"] == "talk"
+    assert file_post.BUILD_RE.search("Собери пост с этим видео?")
+    assert not file_post.BUILD_RE.search("сделай гипножабу на постоянку?"), "«постоянку» — не пост"
