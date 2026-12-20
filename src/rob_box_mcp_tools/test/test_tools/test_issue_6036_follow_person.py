@@ -374,7 +374,7 @@ class _TreeWatch:
         self._busy = False
         return ao.Outcome(ao.SVC_OK, True), types.SimpleNamespace(return_code=0, goals_canceling=[object()])
 
-    def wait_idle(self, wait_sec):
+    def wait_idle(self, wait_sec, goals=()):
         return not self._busy
 
 

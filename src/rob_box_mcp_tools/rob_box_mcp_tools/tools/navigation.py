@@ -32,9 +32,12 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, 
 from ..core.action_outcome import (
     CANCEL_CONFIRMED,
     CANCEL_NO_ACTIVE_GOAL,
+    GOAL_STATUS_ABORTED,
     GOAL_STATUS_ACCEPTED,
+    GOAL_STATUS_CANCELED,
     GOAL_STATUS_CANCELING,
     GOAL_STATUS_EXECUTING,
+    GOAL_STATUS_SUCCEEDED,
     NAV_ABORTED,
     NAV_CANCELED,
     NAV_LOCALIZATION_GUARD,
@@ -121,6 +124,9 @@ DEFAULT_TREE = ""
 # Снимаемая (CANCELING) тоже занята: пока она не закрыта, новая цель для Nav2 - вытеснение, и он отверг бы её так же.
 NAV_CANCEL_SRV = "/navigate_to_pose/_action/cancel_goal"
 _BUSY_GOAL_STATUSES = (GOAL_STATUS_ACCEPTED, GOAL_STATUS_EXECUTING, GOAL_STATUS_CANCELING)
+_DONE_GOAL_STATUSES = (GOAL_STATUS_SUCCEEDED, GOAL_STATUS_CANCELED, GOAL_STATUS_ABORTED)
+# Сколько последних завершённых целей помнит сторож: снятые смена дерева ждёт по идентификаторам из ответа отмены.
+_DONE_GOALS_MEMORY = 64
 _TREE_SWITCH_CANCEL_TIMEOUT_SEC = 2.0
 # Стенд C5 (Nav2 1.5.4, 20.12.2026): отмена закрывала цель за доли секунды; срок - с запасом на нагрузку Main Pi.
 _TREE_SWITCH_WAIT_SEC = 3.0
@@ -340,15 +346,21 @@ class GoalLedger:
 
     def running_tree(self, exclude: int) -> Optional[str]:
         """Дерево самой новой цели тулов этого процесса, которую Nav2 может вести сейчас: вызов не вернулся, цель не
-        отвергнута. ``None`` - такой нет. ``exclude`` - своя метка."""
+        отвергнута. ``None`` - такой нет. ``exclude`` - своя метка.
+
+        Дерево - свойство открытого вызова, а не «стоящей» метки: ``_standing`` отвечает на вопрос «кто кого вытеснил»
+        и чистится под него. Слежение, пережившее чужую поездку, из ``_standing`` уходит, когда её вызов вернулся, а
+        идёт по-прежнему (ревью Баюна, #6492).
+        """
         with self._lock:
-            live = [mark for mark in self._open & self._standing if mark != exclude]
-            return self._trees.get(max(live), DEFAULT_TREE) if live else None
+            live = [mark for mark in self._open if mark != exclude and mark in self._trees]
+            return self._trees[max(live)] if live else None
 
     def withdrawn(self, mark: int) -> None:
         """Nav2 цель не принял."""
         with self._lock:
             self._standing.discard(mark)
+            self._trees.pop(mark, None)  # вести её Nav2 не может
 
     def superseded(self, mark: int) -> bool:
         """После цели ``mark`` тулы отправили ещё одну, и Nav2 её не отверг."""
@@ -359,10 +371,9 @@ class GoalLedger:
         """Вызов с целью ``mark`` вернулся."""
         with self._lock:
             self._open.discard(mark)
+            self._trees.pop(mark, None)
             oldest = min(self._open, default=None)
             self._standing = set() if oldest is None else {other for other in self._standing if other > oldest}
-            self._trees = {other: tree for other, tree in self._trees.items()
-                           if other in self._open or other in self._standing}
 
 
 #: Один учёт на процесс: у каждого тула свой ``ActionClient``, а сервер у них общий.
@@ -396,6 +407,7 @@ class NavGoalWatch:
         self._lock = threading.Lock()
         self._active: tuple = ()
         self._busy: tuple = ()
+        self._done: dict = {}  # последние завершённые цели: идентификатор -> True, по порядку прихода
         self._cancel_client = None
         try:
             self._cancel_client = node.create_client(CancelGoal, NAV_CANCEL_SRV)
@@ -414,13 +426,16 @@ class NavGoalWatch:
             node.get_logger().warning(f"#5632 состояние целей NavigateToPose без подписки: {exc}")
 
     def on_status(self, message) -> None:
-        active, busy = [], []
+        active, busy, done = [], [], []
         for entry in getattr(message, "status_list", ()):
             status = getattr(entry, "status", None)
-            if status not in _BUSY_GOAL_STATUSES:
+            if status not in _BUSY_GOAL_STATUSES and status not in _DONE_GOAL_STATUSES:
                 continue
             goal = _uuid_bytes(getattr(entry, "goal_info", None))
             if goal is None:  # цель без читаемого идентификатора за чужую не считаем
+                continue
+            if status in _DONE_GOAL_STATUSES:
+                done.append(goal)
                 continue
             busy.append(goal)
             if status in _ACTIVE_GOAL_STATUSES:
@@ -428,20 +443,33 @@ class NavGoalWatch:
         with self._lock:
             self._active = tuple(active)
             self._busy = tuple(busy)
+            for goal in done:
+                self._done[goal] = True
+            while len(self._done) > _DONE_GOALS_MEMORY:
+                self._done.pop(next(iter(self._done)))
 
     def busy(self) -> bool:
         """У Nav2 есть незавершённая цель: принята, выполняется или ещё снимается."""
         with self._lock:
             return bool(self._busy)
 
-    def wait_idle(self, wait_sec: float) -> bool:
-        """Ждать, пока у Nav2 не останется незавершённых целей, не дольше ``wait_sec``; ``True`` - дождались."""
+    def wait_idle(self, wait_sec: float, goals=()) -> bool:
+        """Ждать, пока у Nav2 не останется незавершённых целей, а цели ``goals`` (идентификаторы байтами) не придут
+        завершёнными; не дольше ``wait_sec``. ``True`` - дождались.
+
+        ``goals`` - снятые отменой: если её приняли раньше, чем тема состояния успела показать цель, «незавершённых нет»
+        было бы ложью, и своя цель ушла бы, пока прежняя ещё снимается (ревью Баюна, #6492).
+        """
         deadline = time.monotonic() + max(0.0, wait_sec)
-        while self.busy():
+        while not self._idle(goals):
             if time.monotonic() >= deadline:
                 return False
             time.sleep(_PREEMPT_STATUS_POLL_SEC)
         return True
+
+    def _idle(self, goals) -> bool:
+        with self._lock:
+            return not self._busy and all(goal in self._done for goal in goals)
 
     def cancel_all(self):
         """Снять все цели ``NavigateToPose``: ``(исход вызова, ответ)``; клиента нет - ``None``."""
@@ -535,9 +563,9 @@ def _switch_tree(watch: Optional[NavGoalWatch], tree: str, mark: int, logger) ->
 
     Дерево идущей цели - по учёту целей этого процесса (:class:`GoalLedger`); цели тулов там нет, а у Nav2 цель есть -
     это цель мимо тулов (карта мостика, ``/goal_pose``), у неё дерево по умолчанию. Дерево то же - ничего не делаем,
-    Nav2 вытеснит сам, без остановки. Другое - отмена всех целей и ожидание, пока у Nav2 не останется незавершённых;
-    прежний вызов тула видит свою метку вытесненной (метка новой цели уже в учёте) и молчит. Сторожа или клиента
-    отмены нет (тул собран в обход конструктора) - как до C5.
+    Nav2 вытеснит сам, без остановки. Другое - отмена всех целей и ожидание, пока у Nav2 не останется незавершённых,
+    а снятые отменой не придут завершёнными; прежний вызов тула видит свою метку вытесненной (метка новой цели уже в
+    учёте) и молчит. Сторожа или клиента отмены нет (тул собран в обход конструктора) - как до C5.
 
     Возвращает ``None`` - своя цель может уходить, иначе отказ (``NAV_NO_RESPONSE``, причина в ``tree_switch``).
     """
@@ -558,7 +586,8 @@ def _switch_tree(watch: Optional[NavGoalWatch], tree: str, mark: int, logger) ->
     outcome = classify_cancel_response(response)
     if outcome.kind not in (CANCEL_CONFIRMED, CANCEL_NO_ACTIVE_GOAL):
         return _switch_refusal(outcome.kind, outcome.error or outcome.kind)
-    if not watch.wait_idle(_TREE_SWITCH_WAIT_SEC):
+    canceled = [goal for goal in map(_uuid_bytes, getattr(response, "goals_canceling", None) or ()) if goal is not None]
+    if not watch.wait_idle(_TREE_SWITCH_WAIT_SEC, canceled):
         return _switch_refusal("still_busy", f"прежняя цель не закрылась за {_TREE_SWITCH_WAIT_SEC:.0f} с")
     return None
 
