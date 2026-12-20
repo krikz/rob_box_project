@@ -36,7 +36,6 @@ ARG VESC_NEXUS_SHA=unknown
 FROM ${BASE_IMAGE} AS builder
 
 ARG BUILD_VERSION
-ARG VESC_NEXUS_SHA
 ARG APT_PROXY=""
 
 # apt-cacher-ng на build-хосте. Раннер передаёт APT_PROXY этому сервису
@@ -91,22 +90,40 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 WORKDIR /ws
 RUN mkdir -p src
 
-# Инвалидация кэша при изменении субмодуля vesc_nexus
-# Этот ARG используется для принудительной пересборки при обновлении субмодуля
-RUN echo "Building with vesc_nexus SHA: ${VESC_NEXUS_SHA}"
+# Сборка — четырьмя слоями, от редко меняющегося к часто меняющемуся (#6302, сборка 50625489112): правка одного
+# URDF/xacro пересобирала всё одним RUN — apt и rosdep (~4,4 мин под эмуляцией), vesc_msgs (3:07), vesc_nexus (3:28)
+# и rob_box_description (18 с), 11 минут. Теперь каждый слой пересобирается, только когда меняется его вход:
+#   1. зависимости — только по package.xml трёх пакетов;
+#   2. vesc_msgs;
+#   3. vesc_nexus — и при смене SHA субмодуля (VESC_NEXUS_SHA);
+#   4. rob_box_description.
+# vesc_msgs и vesc_nexus копируются из одного чекаута сабмодуля src/vesc_nexus — заголовки одной ревизии.
 
-# Копируем vesc_nexus пакеты (vesc_msgs и vesc_nexus) из их src/
-# vesc_nexus - это отдельный репозиторий, пакеты находятся в vesc_nexus/src/
-COPY src/vesc_nexus/src/vesc_msgs /ws/src/vesc_msgs
-COPY src/vesc_nexus/src/vesc_nexus /ws/src/vesc_nexus
-
-# Копируем rob_box_description (URDF с ros2_control блоком)
-COPY src/rob_box_description /ws/src/rob_box_description
-
-# Установка зависимостей через rosdep и сборка пакетов
 # Явно задаём ROS_DISTRO для rosidl_generator_rs (Rust IDL)
 ENV ROS_DISTRO=lyrical
-#
+
+# --- 1. Зависимости: rosdep читает только package.xml, исходники ему не нужны.
+COPY src/vesc_nexus/src/vesc_msgs/package.xml /ws/src/vesc_msgs/package.xml
+COPY src/vesc_nexus/src/vesc_nexus/package.xml /ws/src/vesc_nexus/package.xml
+COPY src/rob_box_description/package.xml /ws/src/rob_box_description/package.xml
+# apt-get update ОБЯЗАТЕЛЕН перед rosdep: apt-блок выше заканчивается
+# `rm -rf /var/lib/apt/lists/*`, а rosdep install внутри вызывает
+# `apt-get install` — без списков он падает с «Unable to locate package»
+# (реально поймано на katana, run 35617451547, build-ros2-control:
+# E: Unable to locate package ros-lyrical-xacro). До шва этого не было
+# видно: xacro ставился явным apt-блоком, и rosdep'у нечего было
+# доустанавливать. Там, где rosdep стоит с `|| true`, эта же дыра молча
+# превращала его в no-op.
+# dist-upgrade перед rosdep — одна синхронизация ROS на образ (#6351, tests/unit/docker/test_ros_single_sync.py): слой
+# берётся из кеша отдельно от apt-блока выше, и без него rosdep мог бы доставить пакет другой синхронизации, чем ядро.
+RUN . /opt/ros/lyrical/setup.sh && \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
+    rosdep update && \
+    rosdep install --from-paths src --ignore-src -r -y \
+        --skip-keys "rviz2 joint_state_publisher joint_state_publisher_gui serial_driver" && \
+    rm -rf /var/lib/apt/lists/*
+
 # УБРАН --symlink-install (урок пилота led_matrix, распространённый здесь на
 # ament_cmake и проверенный экспериментально в базовом ros2-zenoh образе):
 # с этим флагом colcon кладёт в /ws/install не файлы, а symlink'и наружу —
@@ -116,21 +133,34 @@ ENV ROS_DISTRO=lyrical
 # Через шов идёт только /ws/install: без /ws/src URDF/xacro у
 # rob_box_description оказались бы битыми ссылками, а без /ws/build ломается
 # сам `source /ws/install/setup.bash`. Без флага colcon кладёт настоящие копии.
-# apt-get update ОБЯЗАТЕЛЕН перед rosdep: apt-блок выше заканчивается
-# `rm -rf /var/lib/apt/lists/*`, а rosdep install внутри вызывает
-# `apt-get install` — без списков он падает с «Unable to locate package»
-# (реально поймано на katana, run 35617451547, build-ros2-control:
-# E: Unable to locate package ros-lyrical-xacro). До шва этого не было
-# видно: xacro ставился явным apt-блоком, и rosdep'у нечего было
-# доустанавливать. Там, где rosdep стоит с `|| true`, эта же дыра молча
-# превращала его в no-op.
+# Каждый следующий colcon build находит уже собранные пакеты в /ws/install.
+
+# --- 2. vesc_msgs (vesc_nexus — отдельный репозиторий, пакеты в vesc_nexus/src/).
+COPY src/vesc_nexus/src/vesc_msgs /ws/src/vesc_msgs
 RUN . /opt/ros/lyrical/setup.sh && \
-    apt-get update && \
-    rosdep update && \
-    rosdep install --from-paths src --ignore-src -r -y \
-        --skip-keys "rviz2 joint_state_publisher joint_state_publisher_gui serial_driver" && \
     colcon build \
-    --packages-select vesc_msgs vesc_nexus rob_box_description \
+    --packages-select vesc_msgs \
+    --cmake-args \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+# --- 3. vesc_nexus. Инвалидация кэша при изменении субмодуля vesc_nexus. ARG объявлен здесь, а не в начале стадии:
+# аргумент сборки участвует в ключе кеша всех RUN после своего объявления, и смена SHA пересобирала бы слои 1–2.
+ARG VESC_NEXUS_SHA
+RUN echo "Building with vesc_nexus SHA: ${VESC_NEXUS_SHA}"
+COPY src/vesc_nexus/src/vesc_nexus /ws/src/vesc_nexus
+RUN . /opt/ros/lyrical/setup.sh && \
+    colcon build \
+    --packages-select vesc_nexus \
+    --cmake-args \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+# --- 4. rob_box_description (URDF с ros2_control блоком) — меняется чаще всех, поэтому последним.
+COPY src/rob_box_description /ws/src/rob_box_description
+RUN . /opt/ros/lyrical/setup.sh && \
+    colcon build \
+    --packages-select rob_box_description \
     --cmake-args \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
@@ -210,6 +240,17 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 # colcon workspace из builder-стадии — единственный продукт сборки, который
 # обязан пересечь шов (план §2.2). /ws/src и /ws/build не копируются.
 COPY --from=builder /ws/install /ws/install
+
+# Проверка сборки в рантайм-образе (#6302, условие Мотора): пакет находится, плагин железа зарегистрирован в индексе
+# pluginlib, а его библиотека грузится со всеми зависимостями (dlopen с RTLD_NOW — нехватка символа другой
+# синхронизации ROS валит сборку здесь, а не запуск ros2-control на роботе).
+RUN . /opt/ros/lyrical/setup.sh && . /ws/install/setup.sh && \
+    prefix="$(ros2 pkg prefix vesc_nexus)" && \
+    test -f "$prefix/share/ament_index/resource_index/hardware_interface__pluginlib__plugin/vesc_nexus" && \
+    grep -q 'name="vesc_nexus/VescSystemHardwareInterface"' "$prefix/share/vesc_nexus/vesc_nexus_plugins.xml" && \
+    python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' \
+        "$prefix/lib/libvesc_hardware_interface.so" && \
+    echo "OK: vesc_nexus в $prefix, плагин vesc_nexus/VescSystemHardwareInterface грузится"
 
 WORKDIR /ws
 
