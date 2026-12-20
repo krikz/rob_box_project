@@ -1,0 +1,255 @@
+"""Проверки Vision Pi в первом испытании Lyrical — docker/vision/scripts/trial_checks.sh (#6302, раздел 4.2).
+
+Робот не нужен: ``docker``, ``hailortcli`` и ``vcgencmd`` подменены на PATH. Поддельный ``docker`` отвечает из
+каталога с записями — так, как ответила бы плата: ``docker inspect`` статус и образ, ``docker exec … ros_tool.sh``
+вывод ``ros2 topic hz`` / ``ros2 topic echo``, ``docker logs`` журнал.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "docker" / "vision" / "scripts" / "trial_checks.sh"
+RUNBOOK = REPO / "docs" / "runbooks" / "lyrical-first-trial.md"
+COMPOSE = REPO / "docker" / "vision" / "docker-compose.yaml"
+
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash Linux")
+
+TAG = "192.168.2.122:5000/krikz/rob_box:{service}-lyrical-test-9802613"
+SERVICES = ["oak-d", "ceiling-camera", "led-matrix", "vision-hailo", "vision-face"]
+
+FAKE_DOCKER = r"""#!/bin/bash
+# Ответы платы — из $FAKE_DIR (см. test_vision_trial_checks.py).
+key() { printf '%s' "$1" | tr '/' '_'; }
+case "$1" in
+    inspect)
+        name="${*: -1}"
+        [ -f "$FAKE_DIR/inspect_$name" ] || exit 1
+        cat "$FAKE_DIR/inspect_$name"
+        ;;
+    exec)
+        container="$2"
+        topic="${*: -1}"
+        file="$FAKE_DIR/ros_$(key "$container$topic")"
+        [ -f "$file" ] && cat "$file"
+        [ -f "$file.rc" ] && exit "$(cat "$file.rc")"
+        exit 124
+        ;;
+    logs)
+        name="${*: -1}"
+        [ -f "$FAKE_DIR/logs_$name" ] && cat "$FAKE_DIR/logs_$name"
+        exit 0
+        ;;
+    stats)
+        echo "oak-d=78.12%"
+        ;;
+esac
+"""
+
+
+def hz(rate: float) -> str:
+    return f"average rate: {rate:.3f}\n\tmin: 0.190s max: 0.210s std dev: 0.00500s window: 10\n"
+
+
+CAMERA_INFO = """header:
+  stamp:
+    sec: 1797740000
+    nanosec: 0
+  frame_id: camera_color_optical_frame
+height: 720
+width: 1280
+distortion_model: rational_polynomial
+---
+"""
+
+OBSERVATION = """header:
+  stamp:
+    sec: 1797740000
+    nanosec: 0
+  frame_id: camera_color_optical_frame
+source: oak_d
+class_name: person
+confidence: 0.81
+distance_m: 2.08
+position_valid: true
+position_status: ok
+---
+"""
+
+
+@pytest.fixture()
+def board(tmp_path: Path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    data = tmp_path / "board"
+    data.mkdir()
+    spi = tmp_path / "spidev0.0"
+    spi.touch()
+    (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
+    (fake_bin / "hailortcli").write_text("#!/bin/bash\necho 'Hailo Devices:'\necho '[-] Device: 0001:01:00.0'\n", encoding="utf-8")
+    (fake_bin / "vcgencmd").write_text("#!/bin/bash\necho \"temp=61.2'C\"\n", encoding="utf-8")
+    for tool in fake_bin.iterdir():
+        tool.chmod(0o755)
+
+    def ros(container: str, topic: str, text: str, rc: int = 124) -> None:
+        name = "ros_" + (container + topic).replace("/", "_")
+        (data / name).write_text(text, encoding="utf-8")
+        (data / f"{name}.rc").write_text(str(rc), encoding="utf-8")
+
+    for service in SERVICES:
+        (data / f"inspect_{service}").write_text(f"running|healthy|0|{TAG.format(service=service)}\n", encoding="utf-8")
+    for name, image in (("zenoh-router-vision", "zenoh-router-1.10.2-pr2835"), ("health-agent-vision", "led-matrix-lyrical-test-9802613")):
+        (data / f"inspect_{name}").write_text(f"running|none|0|ghcr.io/krikz/rob_box:{image}\n", encoding="utf-8")
+    ros("oak-d", "/camera/camera/color/image_raw", hz(5.01))
+    ros("oak-d", "/camera/camera/depth/image_rect_raw", hz(4.98))
+    ros("oak-d", "/camera/camera/color/camera_info", CAMERA_INFO, rc=0)
+    ros("oak-d", "/camera/camera/imu", hz(398.7))
+    ros("oak-d", "/detections", "")
+    ros("vision-hailo", "/perception/observations", OBSERVATION, rc=0)
+    ros("vision-hailo", "/vision/hailo/events", hz(4.9))
+    ros("ceiling-camera", "/ceiling_camera/image_raw", hz(15.02))
+    (data / "logs_vision-hailo").write_text(
+        "[INFO] [vision_hailo]: Vision Hailo node started (mode=real, loader=HEFLoader, ...)\n", encoding="utf-8"
+    )
+    (data / "logs_vision-face").write_text(
+        "[INFO] [vision_face]: Vision Hailo node started (mode=real, loader=RecognizingFaceLoader, ...)\n"
+        "[INFO] [vision_face]: Узнавание лица включено: hef=/models/arcface.hef, режим приватности=workshop\n"
+        "[INFO] [vision_face]: 👤 Встреча: … (person=p17 sim=0.81 new=False)\n",
+        encoding="utf-8",
+    )
+    (data / "logs_led-matrix").write_text(
+        "[INFO] [face]: face.metrics scene=idle_stare fps=25.1 render_ms_avg=6.2 face.peak_ma=310\n", encoding="utf-8"
+    )
+    (data / "logs_ceiling-camera").write_text(
+        "[WARN] [camera_info_manager]: Camera calibration file /calib/ceiling.yaml not found\n", encoding="utf-8"
+    )
+    (data / "logs_oak-d").write_text("[INFO] [oak]: Camera ready\n", encoding="utf-8")
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data), SPI_DEVICE=str(spi))
+        return subprocess.run(
+            [BASH, str(SCRIPT), "--seconds", "1", *args], capture_output=True, text=True, env=env, timeout=60
+        )
+
+    run.data = data
+    run.ros = ros
+    run.spi = spi
+    return run
+
+
+VERDICT = re.compile(r"^\[(\S+)\] .*?: (PASS|WARN|FAIL|INFO) — ")
+
+
+def lines(result: subprocess.CompletedProcess) -> dict[str, str]:
+    """Первая строка каждой проверки: номер → вердикт."""
+    verdicts: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        match = VERDICT.match(line)
+        if match:
+            verdicts.setdefault(match.group(1), match.group(2))
+    return verdicts
+
+
+def test_healthy_board_passes_every_automatic_row(board):
+    result = board()
+    verdicts = lines(result)
+    assert result.returncode == 0, result.stdout
+    for number in ("1", "2", "3", "7", "8", "10"):
+        assert verdicts[number] == "PASS", (number, result.stdout)
+    for number in ("4", "5", "6", "9"):
+        assert verdicts[number] == "INFO", (number, result.stdout)
+    assert "398.700 Гц" in result.stdout
+    assert "distance_m=2.08" in result.stdout
+    assert "Итог: FAIL — 0" in result.stdout
+
+
+def test_no_oak_frames_and_xlink_error_fail_row_2(board):
+    board.ros("oak-d", "/camera/camera/color/image_raw", "")
+    (board.data / "logs_oak-d").write_text("[ERROR] [oak]: X_LINK_ERROR on stream rgb\n", encoding="utf-8")
+    result = board()
+    assert lines(result)["2"] == "FAIL"
+    assert "X_LINK_ERROR" in result.stdout
+    assert result.returncode == 1
+
+
+def test_stub_mode_fails_hailo_row(board):
+    (board.data / "logs_vision-hailo").write_text("Vision Hailo node started (mode=stub, loader=StubLoader)\n", encoding="utf-8")
+    assert lines(board())["8"] == "FAIL"
+
+
+def test_led_driver_in_simulation_fails_row_10(board):
+    (board.data / "logs_led-matrix").write_text(
+        "face.metrics scene=idle fps=25.0\nRunning in simulation mode (pi5neo not available)\n", encoding="utf-8"
+    )
+    assert lines(board())["10"] == "FAIL"
+
+
+def test_pi5neo_spi_failure_print_fails_row_10(board):
+    # pi5neo печатает это сам и не бросает: драйвер всё равно пишет «LED matrix initialized».
+    (board.data / "logs_led-matrix").write_text(
+        "[led_matrix_driver]: LED matrix initialized with 1000 kHz SPI speed\n"
+        "face.metrics scene=idle fps=25.0\n"
+        "[led_matrix_driver-1] Failed to open SPI device: [Errno 2] No such file or directory\n",
+        encoding="utf-8",
+    )
+    result = board()
+    assert lines(result)["10"] == "FAIL"
+    assert "Failed to open SPI device" in result.stdout
+
+
+def test_missing_spi_device_on_host_fails_row_10(board):
+    board.spi.unlink()
+    result = board()
+    assert lines(result)["10"] == "FAIL"
+    assert "spidev0.0 на хосте" in result.stdout
+
+
+def test_unhealthy_container_fails_row_1(board):
+    (board.data / "inspect_vision-face").write_text(f"running|unhealthy|5|{TAG.format(service='vision-face')}\n", encoding="utf-8")
+    result = board()
+    assert lines(result)["1"] == "FAIL"
+    assert "vision-face=unhealthy" in result.stdout
+
+
+def test_humble_image_fails_row_1(board):
+    (board.data / "inspect_oak-d").write_text("running|healthy|0|ghcr.io/krikz/rob_box:oak-d-humble-dev-1712ad1\n", encoding="utf-8")
+    assert lines(board())["1"] == "FAIL"
+
+
+def test_wrong_camera_info_fails_row_3(board):
+    board.ros("oak-d", "/camera/camera/color/camera_info", CAMERA_INFO.replace("1280", "640").replace("720", "480"), rc=0)
+    assert lines(board())["3"] == "FAIL"
+
+
+def test_ros_tool_out_of_memory_is_named(board):
+    board.ros("ceiling-camera", "/ceiling_camera/image_raw", "ros_tool: мало памяти\n", rc=3)
+    result = board()
+    assert lines(result)["7"] == "FAIL"
+    assert "мало памяти в контейнере (код 3)" in result.stdout
+
+
+def test_bad_argument_prints_usage():
+    result = subprocess.run([BASH, str(SCRIPT), "--bogus"], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2
+    assert "trial_checks.sh" in result.stderr
+
+
+def test_names_match_compose_and_runbook():
+    compose = COMPOSE.read_text(encoding="utf-8")
+    for name in SERVICES + ["zenoh-router-vision", "health-agent-vision"]:
+        assert f"container_name: {name}" in compose, name
+    assert "docker/vision/scripts/trial_checks.sh" in RUNBOOK.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="нет shellcheck")
+def test_shellcheck_clean():
+    result = subprocess.run(["shellcheck", "-S", "warning", str(SCRIPT)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout
