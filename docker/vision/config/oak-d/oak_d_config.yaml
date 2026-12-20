@@ -42,7 +42,12 @@
 /camera/camera:
   ros__parameters:
     driver:
-      i_usb_speed: "SUPER"
+      # HIGH (USB 2.0), а не SUPER: на Lyrical (depthai 3.13) с SUPER камера после заливки прошивки сразу
+      # сбрасывается в загрузчик (03e7:2485, f63b не появляется), с HIGH — загружается и отдаётся драйверу
+      # (испытание 20.12.2026 11:04Z и 11:11Z, «USB SPEED: HIGH»). Полосы хватает: MJPEG цвета + глубина 16UC1
+      # на 5 Гц — около 10 МБ/с при ~35 МБ/с у USB 2.0. На Humble (v2) стоял SUPER — почему v3 на нём не
+      # встаёт (порт/кабель USB3 или прошивка v3), не разобрано.
+      i_usb_speed: "HIGH"
       i_enable_ir: false
       r_laser_dot_intensity: 0.0
       r_floodlight_intensity: 0.0

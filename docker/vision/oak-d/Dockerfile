@@ -39,12 +39,15 @@ RUN rm -f /etc/apt/apt.conf.d/02proxy
 # файл запуска в образ не копируется — его монтирует compose из docker/vision/config/oak-d. Здесь тот же файл
 # подключается из контекста сборки (docker/vision) только на время этой команды и читается тем `ros2`, которым пойдёт
 # старт: файл или его импорт, которых этот интерпретатор не видит, роняют сборку, а не контейнер на плате.
-# --show-args узлы не запускает. `ros2 pkg executables` — что оба узла файла запуска установлены: драйвер depthai-ros
-# v3 (`driver`, не `camera_node` v2) и детектор `apriltag_node`.
+# --show-args узлы не запускает. Дальше — что всё из файла запуска установлено: контейнер компонентов
+# (`rclcpp_components component_container`), компонент драйвера depthai-ros v3 `depthai_ros_driver::Driver` в индексе
+# компонентов (`ros2 component types`; исполняемый `driver` не годится — pluginlib не находит в нём pipeline_gen::RGBD,
+# испытание 20.12.2026) и детектор `apriltag_node`.
 RUN --mount=type=bind,source=config/oak-d/launch,target=/config/oak-d/launch \
     . /opt/ros/lyrical/setup.sh && \
     ros2 launch /config/oak-d/launch/oakd_with_apriltag.launch.py --show-args >/dev/null && \
-    ros2 pkg executables depthai_ros_driver | grep -qx 'depthai_ros_driver driver' && \
+    ros2 pkg executables rclcpp_components | grep -qx 'rclcpp_components component_container' && \
+    ros2 component types | grep -qx '  depthai_ros_driver::Driver' && \
     ros2 pkg executables apriltag_ros | grep -qx 'apriltag_ros apriltag_node'
 
 # ВАЖНО: Launch файлы и скрипты НЕ копируются в образ!
