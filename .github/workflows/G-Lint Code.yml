@@ -284,6 +284,9 @@ jobs:
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
       # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
       # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
+      # test_check_rmw_zenoh_set.py — страж набора: одна версия rmw_zenoh во всех образах робота и связанная
+      # библиотека (#6302); скрипт настоящий, docker подставной. test_build_all_set_guard_step.py — как страж
+      # включён в L: Build All Services.
       # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_binfmt_qemu.py — обработчик arm64 сборочной машины из закреплённого образа (#6302):
@@ -345,6 +348,8 @@ jobs:
             scripts/ci/tests/test_deploy_prepare_before_stop.py \
             scripts/ci/tests/test_deploy_sensor_bridge_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
+            scripts/ci/tests/test_build_all_set_guard_step.py \
+            scripts/ci/tests/test_check_rmw_zenoh_set.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_architecture_audit_board_targets.py \

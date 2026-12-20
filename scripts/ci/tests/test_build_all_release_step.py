@@ -123,6 +123,7 @@ def _run_gate(tmp_path: Path, **overrides: str) -> tuple[subprocess.CompletedPro
             "MAIN_RESULT": "success",
             "SOUND_RESULT": "success",
             "VISION_RESULT": "success",
+            "SET_GUARD": "success",
             "GITHUB_OUTPUT": str(out),
         }
     )
@@ -149,6 +150,23 @@ def test_gate_skips_when_a_pi_build_failed(tmp_path):
     assert proc.returncode == 0
     assert "::warning::" in proc.stdout
     assert _enabled(output) == "enabled=false"
+
+
+@pytest.mark.parametrize("outcome", ["failure", "skipped", ""])
+def test_gate_skips_when_the_set_guard_did_not_pass(tmp_path, outcome):
+    """#6302: набор с разным rmw_zenoh в образах релизом не становится — указатель канала на него не сдвигается."""
+    proc, output = _run_gate(tmp_path, SET_GUARD=outcome)
+    assert proc.returncode == 0
+    assert "::warning::" in proc.stdout and "страж набора" in proc.stdout
+    assert _enabled(output) == "enabled=false"
+
+
+def test_gate_reads_the_outcome_of_the_set_guard_step():
+    assert _gate()["env"]["SET_GUARD"] == "${{ steps.set-guard.outcome }}"
+    steps = _jobs()["summary"]["steps"]
+    guard = next(index for index, step in enumerate(steps) if step.get("id") == "set-guard")
+    gate = next(index for index, step in enumerate(steps) if step.get("id") == "release-gate")
+    assert guard < gate, "итог стража читается после него"
 
 
 @pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/feat/x", "refs/tags/v1.0.0"])
