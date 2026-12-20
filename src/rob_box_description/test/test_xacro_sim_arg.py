@@ -189,7 +189,8 @@ def test_sim_camera_like_oak_d_in_low_resolution(env, args):
     assert sensor.findtext("topic") == "camera/color/image_raw"
     assert float(sensor.findtext("update_rate")) == 5.0
     assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("640", "360")
-    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(640 / 1007.2)) < 1e-3
+    # K цвета робота на Lyrical (v3, 20.12.2026): fx 919.1 при 1280×720; на Humble (v2) было 1007.2
+    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(640 / 919.1)) < 1e-3
     assert sensor.findtext("pose").split() == ["0", "0", "0", "0", "0", "0"]
 
 

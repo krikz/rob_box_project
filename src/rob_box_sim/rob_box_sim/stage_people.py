@@ -82,7 +82,7 @@ SIT_WIDTH = 0.5
 CAMERA_X = -0.1079
 CAMERA_Z = 0.1143 + 0.4567
 CAMERA_TILT = math.radians(15.0)
-CAMERA_HFOV = 1.133
+CAMERA_HFOV = 1.2165
 CAMERA_ASPECT = 16 / 9
 #: Запас кадра: манекен «виден», если до края кадра остаётся эта доля половины поля зрения.
 VIEW_MARGIN = 0.05

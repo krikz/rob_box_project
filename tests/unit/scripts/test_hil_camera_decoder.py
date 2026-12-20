@@ -68,7 +68,8 @@ def test_default_rate_is_the_rate_of_the_real_colour_stream():
 def test_intrinsics_of_the_sim_camera():
     fx, fy, cx, cy = cd.intrinsics(1280, 720, cd.DEFAULT_HFOV)
     assert fx == fy == pytest.approx(640 / math.tan(cd.DEFAULT_HFOV / 2))
-    assert fx == pytest.approx(1006.2, abs=0.1)
+    # как K цвета робота на Lyrical (v3, 20.12.2026): fx 919,1; с углом Humble (1.133) было 1006,2
+    assert fx == pytest.approx(919.1, abs=0.1)
     assert (cx, cy) == (640.0, 360.0)
     # Вдвое меньший кадр - вдвое меньший фокус: угол тот же.
     assert cd.intrinsics(640, 360, cd.DEFAULT_HFOV)[0] == pytest.approx(fx / 2)
