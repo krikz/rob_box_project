@@ -60,6 +60,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
@@ -730,7 +731,7 @@ def main(args: Optional[List[str]] = None) -> None:
     node = VisionHailoNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

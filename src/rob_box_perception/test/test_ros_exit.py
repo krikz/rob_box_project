@@ -6,6 +6,11 @@ failed to shutdown: rcl_shutdown already called`` - контекст уже за
 Узлы под проверкой - все ``main`` пакета с ``rclpy.init``, не перечнем: ``observe_node`` (#6158),
 ``vision_hailo_node`` и ``vision_face_node`` перечень пропустил (``if rclpy.ok(): rclpy.shutdown()`` /
 ``rclpy.try_shutdown()``).
+
+Lyrical (#6302): обработчик сигнала rclpy закрывает контекст, и ``rclpy.spin`` бросает ``ExternalShutdownException``, а
+не ``KeyboardInterrupt``. Проба 20.12.2026 в образе ``rob_box_sim:lyr6302-nav2`` (rmw_zenoh_cpp, свой роутер):
+``dock_tag_pose_node`` под SIGINT и SIGTERM (``docker stop``) - 4 остановки из 4 с трассой этого исключения и кодом 1.
+Узел, что живёт в ``rclpy.spin``, ловит оба.
 """
 
 import ast
@@ -18,9 +23,9 @@ from rob_box_perception.ros_exit import ALREADY_SHUT_DOWN, CONTEXT_INVALID, publ
 PKG = Path(__file__).resolve().parents[1] / "rob_box_perception"
 #: Узлы на 18.12.2026 - проверка, что поиск их видит (сам перечень под проверкой собирается поиском).
 KNOWN = {
-    "battery_state_node.py", "ceiling_relocalization_node.py", "context_aggregator_node.py", "health_monitor.py",
-    "observe_node.py", "perception_bridge.py", "tag_relocalization_node.py", "vision_face_node.py",
-    "vision_hailo_node.py",
+    "battery_state_node.py", "ceiling_relocalization_node.py", "context_aggregator_node.py", "dock_tag_pose_node.py",
+    "health_monitor.py", "observe_node.py", "perception_bridge.py", "tag_relocalization_node.py",
+    "vision_face_node.py", "vision_hailo_node.py",
 }
 
 
@@ -94,3 +99,32 @@ def test_main_closes_rclpy_only_through_the_helper(name):
               and c.func.value.id == "rclpy" and c.func.attr in ("shutdown", "try_shutdown")]
     assert direct == [], "прямой rclpy.shutdown / try_shutdown гонку с обработчиком SIGINT не закрывает"
     assert any(isinstance(c.func, ast.Name) and c.func.id == "shutdown_rclpy" for c in calls)
+
+
+def _spins(main) -> bool:
+    return any(
+        isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name)
+        and c.func.value.id == "rclpy" and c.func.attr == "spin"
+        for c in ast.walk(main)
+    )
+
+
+#: Узлы, что живут в ``rclpy.spin`` до сигнала.
+SPINNERS = tuple(name for name in MAINS if _spins(_main(PKG / name)))
+
+
+def test_the_long_lived_nodes_spin():
+    assert {"dock_tag_pose_node.py", "vision_face_node.py", "vision_hailo_node.py"} <= set(SPINNERS)
+
+
+@pytest.mark.parametrize("name", SPINNERS)
+def test_spinning_nodes_treat_an_external_shutdown_as_a_stop(name):
+    """``rclpy.spin`` после закрытия контекста обработчиком сигнала бросает ``ExternalShutdownException``, а не
+    ``KeyboardInterrupt``: узел, что ловит только второе, падает с трассой и кодом 1."""
+    main = _main(PKG / name)
+    caught = {
+        ast.unparse(handler.type)
+        for node in ast.walk(main) if isinstance(node, ast.Try)
+        for handler in node.handlers if handler.type is not None
+    }
+    assert any("ExternalShutdownException" in names for names in caught), caught

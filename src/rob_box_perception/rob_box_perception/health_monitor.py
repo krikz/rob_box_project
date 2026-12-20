@@ -13,6 +13,7 @@ import time
 
 from rcl_interfaces.msg import Log
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rob_box_perception.ros_exit import shutdown_rclpy
 from std_msgs.msg import String
@@ -165,7 +166,7 @@ def main(args=None):
 
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

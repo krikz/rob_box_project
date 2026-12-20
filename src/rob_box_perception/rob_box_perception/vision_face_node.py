@@ -679,12 +679,13 @@ class VisionFaceNode(VisionHailoNode):
 def main(args: Optional[List[str]] = None) -> None:
     """Entrypoint console_script (см. setup.py)."""
     import rclpy
+    from rclpy.executors import ExternalShutdownException
 
     rclpy.init(args=args)
     node = VisionFaceNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

@@ -28,6 +28,7 @@ from rob_box_perception.ros_exit import shutdown_rclpy
 def main(argv=None) -> int:
     import rclpy
     from geometry_msgs.msg import PoseStamped
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from tf2_msgs.msg import TFMessage
@@ -71,7 +72,7 @@ def main(argv=None) -> int:
     node.create_subscription(TFMessage, tf_topic, on_tf, tf_qos)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     node.destroy_node()
     shutdown_rclpy(rclpy)

@@ -25,6 +25,7 @@ import time
 from typing import Any, Dict, Optional
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rob_box_perception.sensor_hub import messages as hub
 from rob_box_perception.ros_exit import shutdown_rclpy
@@ -389,7 +390,7 @@ def main(args=None) -> None:
     node = PerceptionBridge()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
