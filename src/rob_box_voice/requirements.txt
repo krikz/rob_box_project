@@ -7,7 +7,7 @@ numpy>=2.5.4
 pydub>=0.25.1  # MP3 processing для sound effects
 
 # === USB интерфейс для ReSpeaker ===
-pyusb>=1.3.1
+pyusb==1.0.2  # #6403: как в образе и на роботе; 1.3.x на единственной плате не проверялся
 # pixel-ring и spidev не нужны: кольцо ReSpeaker ведёт led_node (PixelRingLite по USB), #6407
 
 # === STT (Speech-to-Text) ===

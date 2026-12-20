@@ -15,7 +15,7 @@ ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:rtabmap
 # consumers (voice-assistant) переиспользуют. Bump при изменении apt-слоя —
 # voice-assistant наследует через BASE_IMAGE=$LOCAL_PREFIX:voice-base-$ROS-$TAG
 # (см. .github/workflows/L-Build Pi Services.yml build-voice-assistant).
-ARG BUILD_VERSION=2026-12-20-6407-no-pixel-ring
+ARG BUILD_VERSION=2026-12-20-6403-pyusb-1.0.2-no-usb-4-mic-array
 
 FROM ${BASE_IMAGE}
 
@@ -191,20 +191,14 @@ RUN --mount=type=cache,target=/root/.cache,sharing=locked \
     rm /tmp/requirements.txt
 
 # ============================================================================
-# ReSpeaker: tuning.py и dfu.py (usb_4_mic_array)
+# ReSpeaker: клона usb_4_mic_array в образе нет (#6403)
 # ============================================================================
-# pixel_ring здесь больше не ставится (#6407). Он стоял без spidev (`pip3 install --no-deps`, на Humble —
-# `setup.py install`) и не импортировался ни на Humble, ни на Lyrical, так что ветка usb_pixel_ring_v2 в
-# respeaker_interface.py не исполнялась никогда. Кольцом ReSpeaker управляет led_node своим PixelRingLite
-# по USB. С зависимостями pixel_ring стал бы вторым источником команд кольцу.
-RUN cd /tmp && \
-    git clone --depth 1 https://github.com/respeaker/usb_4_mic_array.git && \
-    cd usb_4_mic_array && \
-    pip3 install --retries 5 --timeout 120 -r requirements.txt && \
-    cp tuning.py /usr/local/bin/ && \
-    cp dfu.py /usr/local/bin/ && \
-    chmod +x /usr/local/bin/tuning.py /usr/local/bin/dfu.py && \
-    cd / && rm -rf /tmp/usb_4_mic_array
+# Раньше здесь клонировался https://github.com/respeaker/usb_4_mic_array без закрепа и ставился его
+# requirements.txt целиком: pyusb==1.0.2 поверх нашего незакреплённого и click==7.0 (конфликт с
+# yandex-ai-studio-sdk, которому нужен click>=8). Из клона в образ шли только tuning.py и dfu.py — ручные
+# инструменты записи параметров и перепрошивки платы; код робота их не зовёт (ReSpeakerInterface и led_node
+# ходят в USB сами), а запись в единственную плату по слову владельца не делаем. pixel_ring убран в #6407.
+# pyusb теперь закреплён в requirements.txt этого образа — та же 1.0.2, что работает на роботе.
 
 # ============================================================================
 # udev правила для ReSpeaker USB device
