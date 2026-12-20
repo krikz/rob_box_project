@@ -30,6 +30,17 @@ bt_navigator:
     plugin_lib_names:
     # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
     - rob_box_would_spin_on_stall_bt_node
+    # Nav2 1.5 (#6302): код и текст отказа в итоге NavigateToPose/NavigateThroughPoses навигатор берёт с доски,
+    # из ключей <префикс>_error_code / <префикс>_error_msg — их пишут узлы действий деревьев (error_code_id,
+    # error_msg в behavior_trees/*.xml). Без явного списка — WARN при старте, который выкатка приняла за CRITICAL.
+    # Из нескольких кодов в итог идёт меньший: follow_path (1xx) раньше compute_path (2xx) и восстановлений (7xx).
+    error_code_name_prefixes:
+    - backup
+    - compute_path
+    - drive_on_heading
+    - follow_path
+    - spin
+    - wait
 
 controller_server:
   ros__parameters:

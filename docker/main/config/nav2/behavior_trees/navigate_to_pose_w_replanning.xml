@@ -68,7 +68,7 @@
                     <!-- Nav2 1.5 (#6302): IsPathValid стал ValidatePath (тот же сервис is_path_valid планировщика). -->
                     <ValidatePath path="{path}"/>
                   </ReactiveSequence>
-                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
                 </Fallback>
                 <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
               </RecoveryNode>
@@ -114,7 +114,7 @@
                   <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
                 </Fallback>
                 <TurnSpin spin_dist="{turn_spin_dist}"/>
-                <FollowPath path="{path}" controller_id="{follow_controller}"/>
+                <FollowPath path="{path}" controller_id="{follow_controller}" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}"/>
               </Sequence>
               <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
                    Годный путь дерево не пересчитывает (#4682), и после срыва на доске лежит
@@ -135,7 +135,7 @@
                    восстановление, как раньше. -->
               <Sequence name="ClearThenReplan">
                 <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
-                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
               </Sequence>
             </RecoveryNode>
           </PipelineSequence>
@@ -171,22 +171,22 @@
             <Sequence name="ClearThenEscape">
               <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
               <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-              <Wait name="CostmapRefills" wait_duration="1"/>
+              <Wait name="CostmapRefills" wait_duration="1" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
               <Fallback name="BackUpElseForward">
-                <BackUp backup_dist="0.15" backup_speed="0.025"/>
-                <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10"/>
+                <BackUp backup_dist="0.15" backup_speed="0.025" error_code_id="{backup_error_code}" error_msg="{backup_error_msg}"/>
+                <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10" error_code_id="{drive_on_heading_error_code}" error_msg="{drive_on_heading_error_msg}"/>
               </Fallback>
             </Sequence>
           </ReactiveFallback>
         </RecoveryNode>
         <ReactiveFallback name="SpinFallback">
           <GoalUpdated/>
-          <Spin spin_dist="1.57"/>
+          <Spin spin_dist="1.57" error_code_id="{spin_error_code}" error_msg="{spin_error_msg}"/>
         </ReactiveFallback>
       </RecoveryNode>
       <ReactiveFallback name="WaitFallback">
         <GoalUpdated/>
-        <Wait wait_duration="5"/>
+        <Wait wait_duration="5" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>
