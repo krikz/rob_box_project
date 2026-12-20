@@ -166,7 +166,7 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
-from . import hil_pace, waypoints_topic
+from . import hil_pace, telemetry_feed, waypoints_topic
 from .mapping_state import MappingState
 from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
@@ -565,6 +565,11 @@ class MCPServer(Node):
         # Поза робота в кадре map для точек и «где ты» (#4390): TF map ← base_footprint,
         # слушатель /tf только на время запроса (постоянный жёг CPU, mcp-server-cpu-loop-2026-08-22).
         self.map_pose_source = MapPoseSource(lambda: OnDemandTf(self))
+
+        # Подача телеметрии (#6604): /odom (10 Гц) и /battery_state тулов - в своём узле и своём исполнителе. В
+        # исполнителе сервера каждое сообщение будило перебор сотни его сущностей: главный поток - 24,5 % ядра Sound
+        # Pi. До регистрации тулов: они подписываются при создании (без подачи - подписка самой ноды).
+        self.telemetry_feed = telemetry_feed.attach(self)
 
         # Регистрация инструментов
         self._register_tools()
@@ -1679,6 +1684,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        telemetry_feed.close(node)
         node.destroy_node()
         shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
