@@ -38,7 +38,7 @@ def _eye():
 
 
 def _slam2d_default():
-    """Единица на x/y/yaw, эпсилоны slam2d на z/крен/тангаж (Rtabmap.cpp:4226-4231, тег 0.24.2)."""
+    """Единица на x/y/yaw, эпсилоны slam2d на z/крен/тангаж (Rtabmap.cpp:4257-4263, rtabmap 0.25.2)."""
     cov = _eye()
     cov[14] = SLAM2D_LINEAR_EPSILON
     cov[21] = SLAM2D_ANGULAR_EPSILON

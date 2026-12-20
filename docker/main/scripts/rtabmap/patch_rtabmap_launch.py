@@ -9,14 +9,14 @@ show exactly what runs.
 
 Why not ``cfg:=rtabmap.ini`` (removed in #4495, it was never applied):
   * rtabmap reads only the ``[Core]`` section of the ini, keys like ``Icp\\PointToPlane``
-    (rtabmap 0.24.2 corelib/src/Parameters.cpp, ``readINIImpl()``). Our file had ``[Icp]``,
+    (rtabmap 0.25.2 corelib/src/Parameters.cpp, ``readINIImpl()``). Our file had ``[Icp]``,
     ``[Odom]``, ... sections, and both nodes logged
     ``readINIImpl() Section "Core" in /config/rtabmap/rtabmap.ini doesn't exist``
     (Main Pi, ``docker logs rtabmap``, 06.11). ``ros2 param get`` and the HIL rtabmap.db
     showed rtabmap defaults instead of the ini values.
   * Even a working ini is invisible to ``ros2 param get`` on the rtabmap node: CoreWrapper
     declares ROS parameters with rtabmap DEFAULTS and only explicit overrides change them
-    (rtabmap_ros 0.23.13-humble rtabmap_slam/src/CoreWrapper.cpp, ``onInit``).
+    (rtabmap_ros 0.23.13 rtabmap_slam/src/CoreWrapper.cpp, ``onInit``).
   * CoreWrapper rewrites ``config_path`` with ALL its parameters on shutdown
     (``CoreWrapper::saveParameters``): the ini is a file rtabmap itself owns, not a config.
   Priority, when both exist: explicit ROS parameter > ini ``[Core]`` > rtabmap default.
@@ -43,7 +43,11 @@ LAUNCH_FILE = "/opt/ros/lyrical/share/rtabmap_launch/launch/rtabmap.launch.py"
 SENTINEL = '"Mem/IncrementalMemory"'
 
 # ── Parameters (the only place; decisions per parameter — docs/research/2026-11-05-nav2-hil-tuning.md §9.6) ──
-# Everything not listed runs with the rtabmap default (rtabmap 0.24.2, Parameters.h) on a NEW database.
+# Everything not listed runs with the rtabmap default (rtabmap 0.25.2, Parameters.h) on a NEW database.
+# Versions (#6302): the base images (Humble and Lyrical, introlab index of 05.12.2026, #5255) carry rtabmap 0.25.2 -
+# introlab master, there is no 0.25.2 tag; checked against 239e846 (01.12.2026, the last master commit before the
+# index) - and rtabmap_ros 0.23.13 of the ros2 branch, checked against 0a9e48f (05.12.2026). Earlier comments read
+# the 0.24.2 tag and 0.23.13-humble: what they say about readINIImpl() and CoreWrapper holds in both.
 # On an EXISTING database the node restores every parameter not listed here from the database itself
 # (``Update RTAB-Map parameter "..."="..." from database`` in the node log, CoreWrapper ``onInit``): the map
 # carries the parameters it was recorded with. An explicit entry here always wins. So a parameter whose

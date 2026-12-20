@@ -91,6 +91,20 @@ RUN test "$(git -C lslidar_ros2_driver rev-parse HEAD)" = "$LSLIDAR_DRIVER_COMMI
     grep -qxF 'target_link_libraries(lslidar_driver_node rclcpp::rclcpp ${std_msgs_TARGETS} ${lslidar_msgs_TARGETS} ${sensor_msgs_TARGETS} diagnostic_updater::diagnostic_updater pcl_conversions::pcl_conversions)' "$f" && \
     ! grep -rq ament_target_dependencies lslidar_ros2_driver
 
+# Остановка (#6302). Драйвер ставит свой обработчик SIGINT (my_hander в lslidar_driver.cc): печать номера сигнала и
+# abort(). Любая остановка узла кончалась SIGABRT с дампом памяти (для launch — «process has died … exit code -6»).
+# Убрать обработчик мало: rclcpp ловит SIGINT, но цикл чтения порта (receive_data → polling) rclcpp::ok() не смотрит и
+# без данных от лидара не выходит никогда. Поэтому обработчик остаётся, только вместо abort() — _exit(0): выход сразу,
+# как и был, но с кодом 0 и без дампа. Узел ничего не пишет на диск, сессию zenoh роутер закрывает по разрыву — как и
+# после abort(). Замер 20.12.2026 (образ Lyrical amd64, порт — pty без данных): как было — код 134 (2 из 2); без
+# обработчика — процесс жив и через 10 с после SIGINT; с _exit(0) — код 0 сразу (2 из 2). Правка — под текст коммита
+# 8bb760c8f6: abort() в файле ровно один, в обработчике; иначе сборка остановится здесь.
+RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
+    test "$(grep -c 'abort();' "$f")" = 1 && \
+    sed -i 's/abort();/_exit(0);/' "$f" && \
+    test "$(grep -c '_exit(0);' "$f")" = 1 && \
+    ! grep -q 'abort()' "$f"
+
 # Собираем все пакеты из репозитория
 # ВАЖНО: конфиги и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
