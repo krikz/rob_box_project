@@ -124,10 +124,13 @@ def fit_gif(make_frames: Callable, out: Path, fps: int, limit: int = GIF_LIMIT):
 
 
 def gif_to_mp4(gif: Path, out: Path, run: Callable = subprocess.run) -> str:
-    """Готовый GIF (инфографика) → MP4, когда просили видео. Пустая строка — успех."""
+    """Готовый GIF (инфографика) → MP4, когда просили видео. Пустая строка — успех.
+
+    Без постоянной частоты кадров ffmpeg теряет длительность последнего кадра GIF, а у инфографики это и есть показ
+    готовой картинки (2,5–3 с): ролик карточки поста выходил на 1,05 с вместо 4 с. ``fps=25`` её сохраняет."""
     cmd = [
-        "ffmpeg", "-y", "-loglevel", "error", "-i", str(gif),
-        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-c:v", "libx264", "-crf", "23",
+        "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(gif),
+        "-vf", "fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-c:v", "libx264", "-crf", "23",
         "-movflags", "+faststart", str(out),
     ]  # fmt: skip
     try:

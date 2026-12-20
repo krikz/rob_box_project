@@ -260,13 +260,14 @@ def render(
     return img
 
 
-def render_gif(spec: dict, out: Path, size_name: str = "card") -> None:
+def render_gif(spec: dict, out: Path, size_name: str = "card", steps: int = 4, frame_ms: int = 70,
+               hold_ms: int = 2500) -> None:  # fmt: skip
+    """Элементы появляются по очереди: ``steps`` кадров по ``frame_ms`` на элемент, последний кадр — ``hold_ms``."""
     n = len(spec[ITEMS_KEY[spec["template"]]]) + (1 if spec["template"] == "card" else 0)  # у карточки — ещё заголовок
-    steps = 4  # кадров на появление одного элемента
     frames = [render(spec, size_name, k / steps) for k in range(n * steps + 1)]
     pal = frames[-1].quantize(colors=64, method=Image.MEDIANCUT)
     q = [f.quantize(palette=pal, dither=no_dither()) for f in frames]
-    durs = [70] * (len(q) - 1) + [2500]
+    durs = [frame_ms] * (len(q) - 1) + [hold_ms]
     q[0].save(out, save_all=True, append_images=q[1:], duration=durs, loop=0, optimize=True, disposal=1)
 
 

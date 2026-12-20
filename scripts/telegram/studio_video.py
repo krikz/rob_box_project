@@ -15,7 +15,10 @@
   * ``side_by_side`` — два прогона бок о бок в одном масштабе: где робот на самом деле, где думает, ошибка позы;
   * ``top_view`` — вид сверху с картой rtabmap и врезкой камеры (compose.py) по кадрам прогона;
   * ``animated_card`` — карточка «было → стало» с цифрами, которые код посчитал по позе прогонов;
-  * ``timeline`` — таймлайн влитых PR сессии с поэлементным появлением.
+  * ``timeline`` — таймлайн PR той же темы с поэлементным появлением;
+  * ``post_card`` — карточка самого поста: заголовок и главная мысль появляются по очереди. Пост не про заезды
+    и Шифу не просил прогон — ролик из самого поста, а не из чужого заезда песочницы (20.12: с тех пор как
+    каталог песочницы снова читается, к посту про сон лица годились бы любые прогоны склада).
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ import studio_media as smedia
 import studio_render as render
 
 REPO = Path(__file__).resolve().parents[2]
-TEMPLATES = ("compare", "top_view", "run_view", "animated_card", "timeline")
+TEMPLATES = ("compare", "top_view", "run_view", "animated_card", "timeline", "post_card")
 # Семейство «сравнение двух прогонов»: раскладка и ориентация — параметры,
 # а не отдельные шаблоны. Так студия сама собирает и «бок о бок», и
 # «до сверху, после снизу», и то же самое в вертикальном кадре (Шифу, 07.11).
@@ -48,6 +51,7 @@ TEMPLATE_HELP = {
     "run_view": "вид сверху по позам одного прогона: робот и его след на карте",
     "animated_card": "карточка «было → стало» с цифрами ошибки позы, посчитанными по прогонам",
     "timeline": "таймлайн влитых PR сессии, строки появляются по очереди",
+    "post_card": "карточка самого поста: заголовок и главная мысль появляются по очереди",
 }
 COMPARE_MARKERS = ("до/после", "до и после", "до-после", "бок о бок", "было/стало", "было и стало", "сравн")
 TOP_MARKERS = ("сверху", "камер", "карт")
@@ -59,6 +63,9 @@ STACK_MARKERS = ("стопкой", "столбиком", "в столбик", "�
 SIDE_MARKERS = ("рядом", "бок о бок", "слева", "справа")
 LANDSCAPE_MARKERS = ("горизонтальн", "альбомн", "широкий кадр")
 COMPARE_RE = re.compile(r"до\s+и\s+после|до[^\w]{0,3}после|после[^\w]{0,3}до|до\s+сверху|до\s+был[оа]")
+# Слова просьбы про заезды робота: только с ними ролик к посту не про прогоны берётся из песочницы.
+RUN_REQUEST_MARKERS = ("прогон", "заезд", "маршрут", "склад", "дрейф")
+RUNLESS_TEMPLATES = ("timeline", "post_card")  # ролики без материала песочницы — из фактов и текста поста
 TITLE_MAX = 90
 MP4_SIZE, MP4_FPS, MP4_SECONDS, HOLD_SECONDS = (1280, 720), 20, 30, 3
 GIF_SIZE, GIF_FPS, GIF_SECONDS = (640, 360), 10, 14
@@ -86,6 +93,8 @@ def feasible(record: dict, facts: list, catalog: list) -> list:
         out.append("run_view")
     if smedia.timeline_spec(record, facts) is not None:
         out.append("timeline")
+    if smedia.card_spec(record, facts) is not None:
+        out.append("post_card")
     return out
 
 
@@ -170,6 +179,19 @@ def plan_by_code(record: dict, request: str, catalog: list, options: list, facts
     # Просьба Шифу «самый длинный заезд» перебивает тему: это явное указание.
     own_run = run_for_request(request, facts or [], run_of_post(record, facts or []))
     kinds = {item.get("id"): item.get("kind") for item in catalog or []}
+    asked = low.replace("карточк", "")  # «сделай карточку» — не про карту склада («карт»)
+    about_runs = (
+        bool(own_run)
+        or bool(topic)
+        or wants_compare
+        or stacked
+        or portrait
+        or any(m in asked for m in TOP_MARKERS + RUN_REQUEST_MARKERS)
+    )
+    runless = [name for name in RUNLESS_TEMPLATES if name in options]
+    if runless and not about_runs:
+        # Пост не про заезды, и Шифу прогон не просил: ролик — из самого поста, а не из чужого заезда склада.
+        return {"template": runless[0], "runs": [], "title": _title(record)}
     if "compare" in options and (wants_compare or stacked or portrait):
         pair = material.pair_for(topic, catalog) if topic else []
         runs = pair or _default_runs("compare", catalog)
@@ -519,13 +541,24 @@ def build_timeline(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
     return _infographic(spec, fmt, ctx, f"{ctx.record['id']}-timeline")
 
 
-def _infographic(spec: dict, fmt: str, ctx: Context, stem: str) -> tuple:
+def build_post_card(plan: dict, fmt: str, ctx: Context, catalog: list) -> tuple:
+    """Карточка самого поста в движении: заголовок, затем главная мысль (infographic.py, шаблон card)."""
+    spec = smedia.card_spec(ctx.record, ctx.facts)
+    if spec is None:
+        return None, "в тексте поста нет заголовка и главной мысли для карточки"
+    spec.pop("background", None)  # как у таймлайна: фото-подложка в GIF на 64 цвета идёт полосами
+    # заголовок и мысль проявляются по полсекунды: в четыре кадра по 70 мс карточка «мигала» за 0,6 с
+    return _infographic(spec, fmt, ctx, f"{ctx.record['id']}-post-card", steps=10, frame_ms=50, hold_ms=3000)
+
+
+def _infographic(spec: dict, fmt: str, ctx: Context, stem: str, **pace) -> tuple:
+    """Анимированная инфографика: GIF, а для видео — MP4 из него. ``pace`` — темп появления (render_gif)."""
     ctx.progress.step("Рисую анимированную инфографику (infographic.py, GIF)", "upload_video")
     gif = ctx.work / f"{stem}.gif"
     try:
         import infographic
 
-        infographic.render_gif(spec, gif, "wide")
+        infographic.render_gif(spec, gif, "wide", **pace)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 — нет шрифта или Pillow: причина в индикатор
         return None, f"инфографика не нарисовалась: {exc}"
     size = gif.stat().st_size
@@ -657,6 +690,7 @@ BUILDERS = {
     "run_view": build_run_view,
     "animated_card": build_card,
     "timeline": build_timeline,
+    "post_card": build_post_card,
 }
 
 
