@@ -87,6 +87,8 @@ def test_hil_runs_only_router_and_gazebo_on_sandbox():
         assert SIM_HIL[name]["profiles"] == ["sim-only"], name
     # Сторож сирот в HIL — контейнер робота (оверлей main ниже); его копия на песочнице отменяла бы те же цели.
     assert SIM_HIL["followpath-watchdog"]["profiles"] == ["sim-only"]
+    # Сторож корпуса в HIL — тоже контейнер робота (#6629): копия на песочнице слала бы стоп мимо него.
+    assert SIM_HIL["proximity-guard"]["profiles"] == ["sim-only"]
     assert SIM_HIL["gazebo"]["depends_on"] == ["zenoh-router"]
 
 

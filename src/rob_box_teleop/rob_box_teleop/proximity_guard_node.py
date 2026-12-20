@@ -17,7 +17,9 @@
   уходят на настоящего робота (#4470; по умолчанию звучат):
   вместо них одна строка в журнал на вход в зону; мигалка и стоп работают как всегда;
 * голос: фраза кода (``Utterance``) в ``SpeechRequest`` через ``speech_client``, автор ``system`` — как у
-  joystick_control_node; озвучивает владелец голоса на Sound Pi.
+  joystick_control_node; озвучивает владелец голоса на Sound Pi;
+* ``alarm_outputs:=false`` — без мигалки, писка и голоса, только стоп и журнал зоны: стек сима
+  (``docker/sim/compose.yaml``, #6629), где нет сообщений диалога и платы Sound.
 
 Какие каналы, когда и на сколько — решает ``proximity.AlarmScheduler`` (одно событие тревоги на зону).
 
@@ -44,9 +46,18 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 
-from rob_box_core import expression_client, speech_client
-from rob_box_core.speech_client import SYSTEM_AGENT
-from rob_box_core.utterance import Utterance
+try:
+    from rob_box_core import expression_client, speech_client
+    from rob_box_core.speech_client import SYSTEM_AGENT
+    from rob_box_core.utterance import Utterance
+except ImportError as _core_missing:
+    # Ядро диалога нужно только тревоге (мигалка, голос). Стек сима (#6629) его не ставит и запускает узел с
+    # alarm_outputs=false; с тревогой и без ядра узел не стартует (ProximityGuardNode.__init__) — не молчит.
+    expression_client = speech_client = Utterance = None
+    SYSTEM_AGENT = "system"
+    _CORE_MISSING: Optional[ImportError] = _core_missing
+else:
+    _CORE_MISSING = None
 from rob_box_nav_common.tf_lookup import stop_listening
 
 from rob_box_teleop import proximity as px
@@ -103,6 +114,12 @@ class ProximityGuardNode(Node):
         # HIL = USE_SIM_TIME=true (как у остального стека), глушит HIL_GUARD_SOUND=off; параметр — для переопределения.
         self.declare_parameter("hil_mute_alarm", px.hil_mute_sound(os.environ))
         self.hil_mute = bool(self._p("hil_mute_alarm"))
+        # Мигалка, писк и голос. false — только стоп в cmd_vel_emergency и журнал зоны: стек сима (#6629), где нет
+        # сообщений диалога (rob_box_dialog_msgs) и платы Sound. На роботе — true, как было.
+        self.declare_parameter("alarm_outputs", True)
+        self.alarm_outputs = bool(self._p("alarm_outputs"))
+        if self.alarm_outputs and _CORE_MISSING is not None:
+            raise RuntimeError(f"alarm_outputs=true, но ядра диалога (rob_box_core) нет: {_CORE_MISSING}")
         self._muted_logged_zone = px.ZONE_CLEAR
         self.th = px.Thresholds(min_points=int(self._p("min_points")),
                                 **{k: float(self._p(k)) for k in _THRESHOLD_KEYS})
@@ -122,9 +139,13 @@ class ProximityGuardNode(Node):
         self._tf_buffer = tf2_ros.Buffer()
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self._stop_pub = self.create_publisher(Twist, EMERGENCY_TOPIC, 10)
-        self._sound_pub = self.create_publisher(String, SOUND_TRIGGER_TOPIC, 10)
-        expression_client.prepare(self, "request")
-        speech_client.prepare(self, "request")
+        if self.alarm_outputs:
+            self._sound_pub = self.create_publisher(String, SOUND_TRIGGER_TOPIC, 10)
+            expression_client.prepare(self, "request")
+            speech_client.prepare(self, "request")
+        else:
+            self._sound_pub = None
+            self.get_logger().info("🛡️ мигалка, писк и голос выключены (alarm_outputs=false): стоп и журнал зоны")
         self.create_subscription(LaserScan, str(self._p("scan_topic")), self._on_scan, 10)
         self.create_subscription(Odometry, str(self._p("odom_topic")), self._on_odom, 10)
         self.mux = px.CommandMux(self._mux_sources(str(self._p("twist_mux_file"))))
@@ -210,7 +231,11 @@ class ProximityGuardNode(Node):
             self._log_transition(tr, threat)
         if self.tracker.stopping:
             self._stop_pub.publish(Twist())
-        kept, muted = px.split_hil_effects(self.alarms.tick(now, self.tracker.zone), self.hil_mute)
+        effects = self.alarms.tick(now, self.tracker.zone)
+        if self.alarm_outputs:
+            kept, muted = px.split_hil_effects(effects, self.hil_mute)
+        else:
+            kept, muted = [], list(effects)
         self._log_muted(muted)
         for effect in kept:
             self._apply(effect)
@@ -225,7 +250,10 @@ class ProximityGuardNode(Node):
         self._muted_logged_zone = zone
         if muted:
             what = ", ".join(f"{e.kind}:{e.name!r}" for e in muted)
-            self.get_logger().info(f"🛡️ HIL: зона {zone}, на настоящий робот не уходит (HIL_GUARD_SOUND=off): {what}")
+            if self.alarm_outputs:
+                self.get_logger().info(f"🛡️ HIL: зона {zone}, на настоящий робот не уходит (HIL_GUARD_SOUND=off): {what}")
+            else:
+                self.get_logger().info(f"🛡️ зона {zone}, тревога не уходит (alarm_outputs=false): {what}")
 
     def _log_transition(self, tr: px.Transition, threat: px.Threat) -> None:
         point = threat.stop_point if tr.zone == px.ZONE_STOP else threat.point

@@ -376,3 +376,59 @@ def test_sim_watchdog_reads_robot_sources_and_robot_nav2_params():
 def test_sim_watchdog_starts_after_nav2_and_the_mux():
     """Подъезд шлёт команду в twist_mux, сторож отменяет цели controller_server: оба должны быть подняты."""
     assert {"nav2", "twist-mux"} <= _depends(SIM_COMPOSE[WATCHDOG])
+
+
+# ── Сторож корпуса (#6629 п. 3) ─────────────────────────────────────────────────
+
+GUARD = "proximity-guard"
+GUARD_START = MAIN / "scripts" / "teleop" / "start_proximity_guard.sh"
+
+
+def test_sim_runs_the_proximity_guard_of_the_robot():
+    """Тот же узел, что запускает боевой скрипт; стартует штатным ``up``, без профиля (как на роботе — всегда)."""
+    assert GUARD in MAIN_COMPOSE, "на роботе сторожа больше нет — в симе он тоже не нужен"
+    svc = SIM_COMPOSE[GUARD]
+    assert "profiles" not in svc
+    command = svc["command"]
+    assert command[0] == "/ros_scripts/ros_with_namespace.sh"
+    module = command[command.index("-m") + 1]
+    assert f"exec python3 -m {module} --ros-args" in GUARD_START.read_text(encoding="utf-8")
+    assert svc["healthcheck"]["test"] == MAIN_COMPOSE[GUARD]["healthcheck"]["test"]
+
+
+def test_sim_guard_keeps_the_stop_and_drops_only_the_alarm_outputs():
+    """Мигалка и голос — сообщения диалога, в образе сима их нет; стоп и пороги — умолчания узла, как на роботе."""
+    start = GUARD_START.read_text(encoding="utf-8")
+    parameters = _ros_parameters(SIM_COMPOSE[GUARD]["command"])
+    assert parameters == {"use_sim_time": "true", "alarm_outputs": "false"}
+    # Пороги боевой скрипт не передаёт — умолчания узла; если начнёт, сим должен получить их же.
+    assert set(re.findall(r"-p ([a-z_]+):=", start)) <= set(parameters)
+
+
+def test_sim_guard_reads_robot_sources_and_robot_config():
+    """Пакеты узла — из чекаута (в образе сима их нет); корпус и входы mux — из боевых nav2_params и twist_mux."""
+    svc = SIM_COMPOSE[GUARD]
+    volumes = {volume.split(":")[1]: volume.split(":")[0] for volume in svc["volumes"]}
+    search_path = _env(svc)["PYTHONPATH"].split(":")
+    for package in ("rob_box_teleop", "rob_box_nav_common"):
+        mounted = [target for target, source in volumes.items() if source == f"../../src/{package}/{package}"]
+        assert len(mounted) == 1, package
+        parent, _, leaf = mounted[0].rpartition("/")
+        assert leaf == package and parent in search_path, (package, mounted[0], search_path)
+        assert (REPO_ROOT / "src" / package / package / "__init__.py").is_file(), package
+    # Ядро диалога — пакет по пину (#4932), копию src/rob_box_core CI убирает: сторожу без тревоги оно не нужно.
+    assert not any("rob_box_core" in source for source in volumes.values())
+    assert volumes["/config"] == "../main/config"
+    node = (REPO_ROOT / "src" / "rob_box_teleop" / "rob_box_teleop" / "proximity_guard_node.py").read_text(
+        encoding="utf-8"
+    )
+    for key, path in (("footprint_file", "nav2/nav2_params.yaml"), ("twist_mux_file", "twist_mux/twist_mux.yaml")):
+        assert f'"{key}": "/config/{path}"' in node, key
+        assert (MAIN / "config" / path).is_file(), path
+    assert all(volume.endswith(":ro") for volume in svc["volumes"])
+
+
+def test_sim_guard_starts_with_the_mux_and_the_scan():
+    """Стоп идёт в twist_mux (cmd_vel_emergency), скан и одометрию даёт Gazebo — вместо lslidar и ros2-control робота."""
+    assert {"twist-mux", "gazebo"} <= _depends(SIM_COMPOSE[GUARD])
+    assert "lslidar" in _depends(MAIN_COMPOSE[GUARD])
