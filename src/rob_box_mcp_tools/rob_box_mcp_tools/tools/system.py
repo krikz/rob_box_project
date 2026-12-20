@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
     from rcl_interfaces.srv import GetParameters, SetParameters
 
+from .. import telemetry_feed
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 
 
@@ -727,6 +728,9 @@ class GetRobotStatusTool(MCPTool):
     Подписки создаются при инициализации инструмента, execute() отдаёт
     последние полученные значения. Если топик не публикует данные — в ответе
     явная ошибка/пометка недоступности вместо hardcoded заглушки.
+
+    Подписки — через подачу телеметрии сервера (``telemetry_feed``, #6604): /odom приходит 10 раз в секунду,
+    и в исполнителе сервера каждое сообщение будило бы перебор всех его сущностей.
     """
 
     # Топики ROS для реальных данных
@@ -746,8 +750,8 @@ class GetRobotStatusTool(MCPTool):
             from nav_msgs.msg import Odometry
             from sensor_msgs.msg import BatteryState
 
-            self.node.create_subscription(Odometry, self.ODOM_TOPIC, self._on_odom, 10)
-            self.node.create_subscription(BatteryState, self.BATTERY_TOPIC, self._on_battery, 10)
+            telemetry_feed.subscribe(self.node, Odometry, self.ODOM_TOPIC, self._on_odom, 10)
+            telemetry_feed.subscribe(self.node, BatteryState, self.BATTERY_TOPIC, self._on_battery, 10)
 
     def _on_odom(self, msg):
         """Сохранить последнюю позицию из /odom (nav_msgs/Odometry)."""
