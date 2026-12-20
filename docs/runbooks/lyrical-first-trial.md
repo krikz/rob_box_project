@@ -429,6 +429,20 @@ ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка 
    неподвижная точка на оси корпуса. Сим — −0,146 м (задняя ось). Ось у задней оси — `max_vel_theta` и
    `max_rotational_vel` 0,5 рад/с или `spin_stop_m` 0,13 (счёт Мотора 20.12: при 0,6 рад/с защита не успевает
    ~2,4 см); ось у базы — 0,6 остаётся.
+   Замер — `docker/main/scripts/rtabmap/rotation_axis.py`: крутит сам через вход twist_mux `/cmd_vel_web`, по
+   обороту ICP в обе стороны. Пульт не вооружён (иначе `/joystick_lock` глушит вход), вокруг корпуса свободно
+   ≥ 0,5 м:
+
+   ```
+   docker exec rtabmap /ros_scripts/ros_tool.sh -t 120 python3 /scripts/rotation_axis.py measure --drive 0.3 --save /tmp/axis_03.json
+   docker exec rtabmap /ros_scripts/ros_tool.sh -t 90 python3 /scripts/rotation_axis.py measure --drive 0.6 --save /tmp/axis_06.json
+   ```
+
+   Годен — `"ok": true` (курс ≥ 270°, σ оси ≤ 1 см, невязка ≤ 2 см). `rotation_center_x.measured` — значение ключа
+   `rotation_center_x` в `docker/main/config/nav2/nav2_params.yaml`, `spin_safety.max_rate` — до какой скорости
+   разворота успевает сторож, `yaw_ratio.wheel_separation_suggested` — проверка калибровки `wheel_separation`.
+   Без кручения скрипт только слушает (`measure --seconds 60`, крутят с пульта); запись разбирается заново
+   `rotation_axis.py analyze <файл>`.
 2. **Первый разворот ICP** (libpointmatcher, #6581): разворот 180° и обратно, поза после возврата против исходной —
    в симе 4–6 мм и 0,6° против 0,06–0,86 м на PCL.
 3. **Скорость** (вопрос владельца 20.12): предложение — по A/B Кузнеца в симе (0,15 / 0,25 / 0,30 м/с) и счёту
