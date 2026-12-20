@@ -13,11 +13,15 @@ cache» в humble — общий ярлык любого исключения fu
 
 Исходник пина качается из того же коммита, что собирает образ
 (docker/main/nav2/Dockerfile). Сети нет — тест честно падает, не пропускается.
+Lyrical (#6302, Nav2 1.5.4): то же самое другими вызовами — допуск через
+declare_or_get_parameter, буфер через nav2::create_transform_buffer (без cache_time),
+фильтр через nav2::create_message_filter с transform_tolerance.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import re
 import urllib.request
 from pathlib import Path
 
@@ -28,7 +32,7 @@ REPO = Path(__file__).resolve().parents[3]
 NAV2_PARAMS = REPO / "docker/main/config/nav2/nav2_params.yaml"
 DOCKERFILE = REPO / "docker/main/nav2/Dockerfile"
 MODULE = REPO / "scripts/nav2/scan_drop_lag.py"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 NAV2_RAW = f"https://raw.githubusercontent.com/ros-navigation/navigation2/{PINNED_COMMIT}"
 GEOMETRY2_RAW = "https://raw.githubusercontent.com/ros2/geometry2/humble"
 
@@ -81,20 +85,22 @@ def test_pinned_costmap_declares_tolerance_and_builds_buffer_without_cache_time(
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert PINNED_COMMIT in df
     src = _fetch(f"{NAV2_RAW}/nav2_costmap_2d/src/costmap_2d_ros.cpp")
-    assert src.count('declare_parameter("transform_tolerance"') == 2
+    assert len(re.findall(r'declare_or_get_parameter\(\s*"transform_tolerance"', src)) == 1
     assert "tf_buffer_duration" not in src
-    built = src.index("tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());")
-    # Конструктор без второго аргумента: cache_time остаётся дефолтом tf2.
-    assert "cache_time" not in src[built : built + 80]
+    assert "tf_buffer_ = nav2::create_transform_buffer(this, callback_group_);" in src
+    # Буфер строит nav2_ros_common. Конструктор без второго аргумента: cache_time остаётся дефолтом tf2.
+    factories = _fetch(f"{NAV2_RAW}/nav2_ros_common/include/nav2_ros_common/tf2_factories.hpp")
+    built = factories.index("std::make_shared<nav2::TransformBuffer>(node->get_clock());")
+    assert "cache_time" not in factories[built : built + 80]
 
 
 def test_pinned_obstacle_layer_passes_tolerance_as_filter_timeout():
-    """7-й аргумент MessageFilter — transform_tolerance, не отдельный таймаут."""
+    """Таймаут фильтра — transform_tolerance, не отдельный (Nav2 1.5: create_message_filter)."""
     src = _fetch(f"{NAV2_RAW}/nav2_costmap_2d/plugins/obstacle_layer.cpp")
-    call = src.index("std::make_shared<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>>(")
-    window = src[call : call + 400]
+    call = src.index("auto filter = nav2::create_message_filter<sensor_msgs::msg::LaserScan>(")
+    window = src[call : call + 200]
     assert "tf2::durationFromSec(transform_tolerance)" in window
-    assert src.index("setTolerance(rclcpp::Duration::from_seconds(0.05))") > call
+    assert src.index("setTolerance(", call) > call
 
 
 def test_humble_maps_every_wait_exception_to_the_same_reason_string():

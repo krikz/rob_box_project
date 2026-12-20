@@ -6,6 +6,10 @@ costmap_raw публикуется на 2 Гц, очистка отвечает 
 миллисекунд после clear читает копию ещё со стеной. Патч: копия старше допуска
 из конфига пропускает тик (до лимита), а не абортит; за лимитом проверка
 закрывается отказом. Решение — C++ в behavior_server (ADR-0148).
+
+Lyrical (#6302, Nav2 1.5.4): штамп копии ведёт сам behavior_server своей подпиской на
+те же темы (полная карта и приращения). CostmapSubscriber патч не трогает: новое поле
+в нём сменило бы раскладку класса, который делят стоковые бинарники Nav2.
 """
 
 from __future__ import annotations
@@ -20,14 +24,10 @@ NAV2_DIR = REPO / "docker" / "main" / "nav2"
 PATCH = NAV2_DIR / "behavior_costmap_freshness.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
 PARAMS = NAV2_DIR.parent / "config" / "nav2" / "nav2_params.yaml"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM = f"https://raw.githubusercontent.com/ros-navigation/navigation2/{PINNED_COMMIT}"
 
 PINNED_FILES = {
-    "nav2_costmap_2d/include/nav2_costmap_2d/costmap_subscriber.hpp": (
-        f"{UPSTREAM}/nav2_costmap_2d/include/nav2_costmap_2d/costmap_subscriber.hpp"
-    ),
-    "nav2_costmap_2d/src/costmap_subscriber.cpp": f"{UPSTREAM}/nav2_costmap_2d/src/costmap_subscriber.cpp",
     "nav2_behaviors/include/nav2_behaviors/behavior_server.hpp": (
         f"{UPSTREAM}/nav2_behaviors/include/nav2_behaviors/behavior_server.hpp"
     ),
@@ -85,6 +85,23 @@ def test_tolerance_comes_from_config_and_is_declared_once():
     assert "costmap_freshness_tolerance: 0.6" in params
 
 
+def test_stamp_is_kept_by_the_server_and_costmap_subscriber_layout_stays():
+    """ABI: CostmapSubscriber не меняется; штамп — в behavior_server, по обеим темам копии."""
+    text = PATCH.read_text(encoding="utf-8")
+    files = [line[len("+++ b/") :] for line in text.splitlines() if line.startswith("+++ b/")]
+    assert files, "patch has no files"
+    assert all(path.startswith("nav2_behaviors/") for path in files), files
+    added = _added(text)
+    assert "std::atomic<int64_t> local_costmap_stamp_ns_{0};" in added
+    assert "local_costmap_topic," in added
+    assert 'local_costmap_topic + "_updates",' in added
+    assert "nav2::qos::LatchedSubscriptionQoS(3)" in added
+    assert "recordLocalCostmapStamp(msg->header.stamp);" in added
+    # Свежесть считается от штампа сервера, не от CostmapSubscriber.
+    assert "local_costmap_stamp_ns_.load()" in added
+    assert "getStamp()" not in added
+
+
 def test_dockerfile_builds_behaviors_and_ships_the_patched_libs():
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert "behavior_costmap_freshness.patch" in df
@@ -129,7 +146,7 @@ def test_patch_applies_on_pinned_behaviors(tmp_path: Path):
     assert "declare_parameter(kCostmapFreshnessParam, rclcpp::ParameterValue(0.6));" in server
     loop = (src / "nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp").read_text(encoding="utf-8")
     skip = loop.index("Costmap copy stale - skipping collision tick")
-    cycle = loop.index("switch (onCycleUpdate())")
+    cycle = loop.index("ResultStatus on_cycle_update_result = onCycleUpdate();")
     assert skip < cycle
     backup = (src / "nav2_behaviors/plugins/back_up.cpp").read_text(encoding="utf-8")
     # Тело шаблона — в заголовке: TU BackUp эмитит слабое определение. В .cpp

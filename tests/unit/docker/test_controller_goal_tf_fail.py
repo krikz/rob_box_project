@@ -4,16 +4,17 @@ Upstream (commit a0970867, nav2_controller/src/controller_server.cpp isGoalReach
 transformPose return value is discarded; on failure transformed_end_pose stays
 default-constructed (0,0,0). Goal checker then compares the robot to the origin.
 
+Lyrical (#6302): Nav2 1.5.4 fails closed itself. transformedPlanAndGoal() throws
+ControllerTFError when the end pose cannot be transformed, before isGoalReached()
+runs, and computeControl turns it into a TF_ERROR result. The Humble patch
+(controller_goal_tf_fail.patch) is not applied in the Lyrical image.
+
 This module does NOT build controller_server and does NOT run a live route.
-It locks: (1) the decision must fail closed on TF error; (2) the Docker patch
-must apply to the pinned source and be wired into the nav2 image.
 """
 
 from __future__ import annotations
 
 import math
-import re
-import subprocess
 import urllib.request
 from pathlib import Path
 
@@ -21,9 +22,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
-PATCH = NAV2_DIR / "controller_goal_tf_fail.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM_URL = (
     f"https://raw.githubusercontent.com/ros-navigation/navigation2/"
     f"{PINNED_COMMIT}/nav2_controller/src/controller_server.cpp"
@@ -85,81 +85,47 @@ def test_fixed_model_rejects_tf_fail():
     assert is_goal_reached_fixed(goal, goal, transform_ok=True)
 
 
-def test_patch_file_checks_transform_pose_return():
-    text = PATCH.read_text(encoding="utf-8")
-    assert "if (!nav_2d_utils::transformPose(" in text
-    assert "return false;" in text
-    assert "nav2_controller/src/controller_server.cpp" in text
-    # Must not weaken goal checker tolerances
-    assert "xy_goal_tolerance" not in text
-    assert "yaw_goal_tolerance" not in text
-
-
-def test_dockerfile_builds_pinned_controller_with_patch():
+def test_lyrical_image_does_not_apply_the_humble_goal_tf_patch():
     df = DOCKERFILE.read_text(encoding="utf-8")
-    assert "controller_goal_tf_fail.patch" in df
+    copied = df[df.index("COPY controller_progress_abort.patch") : df.index("RUN for package in")]
+    assert "controller_goal_tf_fail.patch" not in copied
+    assert "controller_goal_tf_epoch.patch" not in copied
+    # Причина записана рядом со сборкой Nav2.
+    assert "controller_goal_tf_fail (Nav2 1.5 throws ControllerTFError" in df
+
+
+def test_dockerfile_builds_pinned_controller():
+    df = DOCKERFILE.read_text(encoding="utf-8")
     assert PINNED_COMMIT in df
     assert "libcontroller_server_core.so" in df
-    assert "--packages-select nav2_controller" in df
+    select = df[df.index("--packages-select") : df.index("--cmake-args")]
+    assert "nav2_controller" in select
 
 
-def test_patch_applies_to_pinned_upstream_controller_server(tmp_path: Path):
-    """Fetch pinned controller_server.cpp and prove patch applies (needs network)."""
-    src_root = tmp_path / "navigation2"
-    target = src_root / "nav2_controller" / "src" / "controller_server.cpp"
-    target.parent.mkdir(parents=True)
+def _fetch(url: str) -> str:
     try:
-        with urllib.request.urlopen(UPSTREAM_URL, timeout=30) as resp:
-            body = resp.read()
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            return resp.read().decode("utf-8")
     except Exception as exc:  # noqa: BLE001 — honest fail if upstream unreachable
         pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
-    target.write_bytes(body)
 
-    before = target.read_text(encoding="utf-8")
-    assert "nav_2d_utils::transformPose(" in before
-    # Unpatched: call is not under `if (!...transformPose`
-    unpatched_block = (
-        "  nav_2d_utils::transformPose(\n"
-        "    costmap_ros_->getTfBuffer(), costmap_ros_->getGlobalFrameID(),\n"
-        "    end_pose_, transformed_end_pose, tolerance);"
-    )
-    assert unpatched_block in before
 
-    result = subprocess.run(
-        ["patch", "-p1", "--forward", "--batch"],
-        cwd=src_root,
-        input=PATCH.read_text(encoding="utf-8"),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-    after = target.read_text(encoding="utf-8")
-    assert unpatched_block not in after
-    assert (
-        "  if (!nav_2d_utils::transformPose(\n"
-        "      costmap_ros_->getTfBuffer(), costmap_ros_->getGlobalFrameID(),\n"
-        "      end_pose_, transformed_end_pose, tolerance))\n"
-        "  {\n"
-        "    return false;\n"
-        "  }"
-    ) in after
-
-    # Apply the production goal-check patches in Dockerfile order. The HIL probe uses the earlier version.
-    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    goal_patches = re.findall(r"-p1 </tmp/(controller_goal_\w+\.patch)", dockerfile)
-    assert goal_patches[0] == PATCH.name
-    for name in goal_patches[1:]:
-        subprocess.run(["git", "apply", str(NAV2_DIR / name)], cwd=src_root, check=True, capture_output=True)
-    source = target.read_text(encoding="utf-8")
-    start = source.index("bool ControllerServer::isGoalReached()")
-    end = source.index("bool ControllerServer::getRobotPose", start)
-    checker = source[start:end]
-    assert "lookupTransform(" in checker
-    assert "end_pose_.header.frame_id, costmap_ros_->getBaseFrameID(), tf2::TimePointZero" in checker
-    assert "nav_2d_utils::transformPose(" not in checker  # falls back to latest on extrapolation
-    assert "common.nanoseconds() == 0 || common > odom_stamp || odom_stamp > check_time" in checker
-    assert "(check_time - common).seconds() > costmap_ros_->getTransformTolerance()" in checker
-    assert "pose.pose, end_pose_.pose" in checker
-    assert "catch (const tf2::TransformException &)" in checker
+def test_pinned_upstream_fails_closed_on_goal_tf():
+    """Nav2 1.5.4: failed goal transform throws before the goal check (needs network)."""
+    source = _fetch(UPSTREAM_URL)
+    start = source.index("void ControllerServer::transformedPlanAndGoal()")
+    transform = source[start : source.index("\n}\n", start)]
+    assert "if (!nav2_util::transformPoseInTargetFrame(" in transform
+    assert 'throw nav2_core::ControllerTFError("Failed to transform end pose to global frame");' in transform
+    # Цикл: план и цель пересчитываются до проверки цели.
+    loop = source[source.index("void ControllerServer::computeControl()") :]
+    assert loop.index("transformedPlanAndGoal();") < loop.index("if (isGoalReached())")
+    # Проверка цели читает только успешно переведённую позу цели.
+    checker = source[
+        source.index("bool ControllerServer::isGoalReached()") : source.index("bool ControllerServer::getRobotPose")
+    ]
+    assert "transformed_end_pose_.pose" in checker
+    assert "end_pose_.pose" not in checker.replace("transformed_end_pose_.pose", "")
+    # Отказ TF доходит до клиента кодом TF_ERROR.
+    catch = loop[loop.index("} catch (nav2_core::ControllerTFError & e) {") :]
+    assert "result->error_code = Action::Result::TF_ERROR;" in catch[: catch.index("return;")]
