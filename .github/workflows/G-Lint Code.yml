@@ -249,9 +249,12 @@ jobs:
       # манифест с workflow, эти тесты проверяют сам генератор
       # (load_manifest/topo_layers/wave_entries/
       # image_versions_map) на синтетических мини-манифестах. План §4.3.
+      # Второй файл — хеш входов базовых образов (тег <база>-<distro>-in-<хеш>): повтор сборки базы
+      # при всех слоях из кеша давал новый digest, и сервисы теряли кеш FROM (прогон 50661414856).
       - name: Build-manifest generator self-tests (docs/plans/2026-09-15-service-manifest.md)
         run: |
           python -m pytest scripts/ci/tests/test_gen_build_matrix.py \
+            scripts/ci/tests/test_base_input_hashes.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -427,10 +430,12 @@ jobs:
       # host-gateway и упал на docker-container билдере, заведённом
       # композитом. Guard: базы собираются только через композит (→
       # scripts/build/buildx_build.sh), состав — из docker/build-manifest.yaml.
-      # Второй файл — локальный раннер workflow-шагов (scripts/ci/run_workflow_job.py).
+      # Второй файл — локальный раннер workflow-шагов (scripts/ci/run_workflow_job.py). Третий — перевод
+      # плавающих тегов базы на образ по хешу входов, когда сборка не нужна (реестр — фейк в памяти).
       - name: L-Build Base Images + local-run guards (run 36351952819)
         run: |
           python -m pytest tests/unit/test_l_build_base_images.py tests/unit/test_run_workflow_job.py \
+            scripts/ci/tests/test_point_base_tags.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
