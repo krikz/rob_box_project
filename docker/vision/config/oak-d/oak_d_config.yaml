@@ -49,13 +49,10 @@
     # сырую vision-hailo, compressedDepth — консоль и telegram (шлюз площадки пропускает только compressed и
     # compressedDepth: docker/main/config/site_gateway/whitelist.yaml). theora и zstd не берёт никто — на роботе
     # 20.12.2026 было 6 лишних тем у OAK-D. Имена параметров сверены на роботе: ros2 param list /camera/camera.
-    camera:
-      color:
-        image_raw:
-          enable_pub_plugins: ["image_transport/raw", "image_transport/compressed"]
-      depth:
-        image_rect_raw:
-          enable_pub_plugins: ["image_transport/raw", "image_transport/compressedDepth"]
+    # Ключи плоские, с точками (rcl их принимает): вложенная секция camera: — это v2, её запрещает
+    # scripts/testing/test_vision_camera_pipeline.py; camera. в имени — от пространства имён узла /camera.
+    camera.color.image_raw.enable_pub_plugins: ["image_transport/raw", "image_transport/compressed"]
+    camera.depth.image_rect_raw.enable_pub_plugins: ["image_transport/raw", "image_transport/compressedDepth"]
     driver:
       # HIGH (USB 2.0), а не SUPER: на Lyrical (depthai 3.13) с SUPER камера после заливки прошивки сразу
       # сбрасывается в загрузчик (03e7:2485, f63b не появляется), с HIGH — загружается и отдаётся драйверу
