@@ -379,6 +379,42 @@ def test_ros_tool_out_of_memory_is_named(board):
     assert "мало памяти в контейнере (код 3)" in result.stdout
 
 
+def ceiling_tags_line(result: subprocess.CompletedProcess) -> str:
+    found = [line for line in result.stdout.splitlines() if line.startswith("[7] метки потолка")]
+    assert len(found) == 1, result.stdout
+    return found[0]
+
+
+def test_ceiling_tag_detector_off_is_only_noted(board):
+    result = board()
+    assert result.returncode == 0, result.stdout
+    assert ": INFO — детектор выключен (CEILING_APRILTAG_ENABLED=не задан)" in ceiling_tags_line(result)
+
+
+def test_ceiling_tags_seen_names_the_tags_in_view(board):
+    # Робот 21.12.2026 17:42Z, опыт с детектором: строка узла ceiling_tags_seen как её печатает `ros2 topic echo`.
+    board.ros("ceiling-camera", "CEILING_APRILTAG_ENABLED", "true\n", rc=0)
+    board.ros("oak-d", "/ceiling_tags/seen", 'data: \'{"t":1797875011.524,"ids":[79,107]}\'\n---\n', rc=0)
+    result = board()
+    assert result.returncode == 0, result.stdout
+    assert ": PASS — /ceiling_tags/seen: в кадре метки 79,107" in ceiling_tags_line(result)
+
+
+def test_ceiling_tags_seen_without_tags_still_passes(board):
+    board.ros("ceiling-camera", "CEILING_APRILTAG_ENABLED", "true\n", rc=0)
+    board.ros("oak-d", "/ceiling_tags/seen", 'data: \'{"t":1797875011.524,"ids":[]}\'\n---\n', rc=0)
+    assert ": PASS — /ceiling_tags/seen идёт, меток в кадре нет" in ceiling_tags_line(board())
+
+
+def test_silent_ceiling_tags_with_the_detector_on_fail(board):
+    board.ros("ceiling-camera", "CEILING_APRILTAG_ENABLED", "true\n", rc=0)
+    result = board()
+    assert result.returncode == 1, result.stdout
+    line = ceiling_tags_line(result)
+    assert ": FAIL — детектор включён, а /ceiling_tags/seen за 1 с молчит" in line
+    assert lines(result)["7"] == "PASS", "строка камеры от детектора не зависит"
+
+
 def test_bad_argument_prints_usage():
     result = subprocess.run([BASH, str(SCRIPT), "--bogus"], capture_output=True, text=True, timeout=30)
     assert result.returncode == 2
