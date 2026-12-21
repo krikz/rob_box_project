@@ -186,7 +186,7 @@ def test_analysis_gives_erpm_scale_wheel_base_and_lidar_yaw(floor_result):
     assert all(value == pytest.approx(7.7, abs=0.2) for value in lateral)
     assert result["lateral_deg"] == pytest.approx(7.7, abs=0.2)
     assert "ход: настоящая = +0.08" in result["summary"]
-    assert "разобрано шагов 14 из 14" in result["summary"]
+    assert "разобрано шагов 16 из 16" in result["summary"]
 
 
 def test_short_step_is_not_analyzed_and_warned():
@@ -293,3 +293,10 @@ def test_robot_is_read_from_the_main_config():
     assert robot.wheel_separation == pytest.approx(1.11)
     assert robot.footprint == tool.FALLBACK_FOOTPRINT
     assert robot.rotation_center_x == pytest.approx(-0.02)
+
+
+def test_slowest_default_step_is_the_nav2_backup_speed_with_a_long_timeout():
+    """0,025 м/с — отъезд дерева Nav2: срок шага ≥ 15 с, чтобы честные 0,025 успели проехать 0,25 м."""
+    steps = tool.build_steps(tool.DEFAULT_SPEEDS, (), tool.DEFAULT_DISTANCE, 1.0)
+    assert steps[0].command == 0.025 and steps[1].command == -0.025
+    assert steps[0].timeout_s >= 15.0
