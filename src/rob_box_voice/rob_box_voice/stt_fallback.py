@@ -354,6 +354,11 @@ class ProviderPolicy:
             ``None`` - вызов один и укладывается в ``timeout_s`` (Vosk). Меньше ``timeout_s`` не бывает.
         timeout_per_audio_s: прибавка срока на секунду звука фразы (#6691); 0 - срок от длины не зависит.
         timeout_margin_s: запас к сроку по длине звука (#6691), см. :func:`audio_timeout_s`.
+        accept_late: ответ, вернувшийся позже ``timeout_s``, - ответ, а не ``timeout`` (#6691). Для провайдера, у
+            которого каждый проход сам ограничен сроком: у Yandex две фазы gRPC (REAL_TIME, затем FULL_DATA), каждая
+            со своим дедлайном ``timeout_s``, и вернувшийся вызов уже уложился в них. Мягкий срок на весь вызов мерил
+            обе фазы сроком одной: 4 из 12 «таймаутов» за 17–21.12 - готовый ответ за 5,08–5,46 с, выброшенный,
+            после чего живой Yandex считался мёртвым и фразу слушал MiniMax.
     """
 
     timeout_s: float = DEFAULT_YANDEX_TIMEOUT_S
@@ -363,6 +368,7 @@ class ProviderPolicy:
     call_limit_s: Optional[float] = None
     timeout_per_audio_s: float = 0.0
     timeout_margin_s: float = 0.0
+    accept_late: bool = False
 
     @property
     def hang_limit_s(self) -> float:
@@ -736,6 +742,7 @@ def _measure(
     name: str,
     limit_s: Optional[float] = None,
     on_late: Optional[Callable[[Watched], None]] = None,
+    accept_late: bool = False,
 ) -> tuple[Optional[str], int, Optional[str], Optional[BaseException]]:
     """Запустить ``call`` под сторожем: soft-timeout ``timeout_s`` и жёсткий предел ``limit_s``.
 
@@ -770,8 +777,9 @@ def _measure(
         return None, elapsed_ms, f"timeout>{timeout_s}s", watched.exc
     if watched.exc is not None:
         return None, elapsed_ms, repr(watched.exc)[:200], watched.exc
-    if elapsed_ms > timeout_s * 1000:
-        # Возможно вернулся какой-то текст, но поздно — фиксируем timeout.
+    if elapsed_ms > timeout_s * 1000 and not accept_late:
+        # Возможно вернулся какой-то текст, но поздно — фиксируем timeout. Кроме провайдера, чьи проходы сами
+        # ограничены сроком (``ProviderPolicy.accept_late``, #6691): вернулся - значит уложился.
         return None, elapsed_ms, f"timeout>{timeout_s}s", None
     return watched.value, elapsed_ms, None, None
 
@@ -926,6 +934,7 @@ def _run_provider(
             name=provider.name,
             limit_s=policy.hang_limit_s,
             on_late=lambda outcome, name=provider.name: _note_late_outcome(dead_cache, guard, name, outcome),
+            accept_late=policy.accept_late,
         )
         reason, text = _classify_attempt(text, error, min_text_chars)
         reason, screen_note = _screen_fallback_text(reason, text, attempts)

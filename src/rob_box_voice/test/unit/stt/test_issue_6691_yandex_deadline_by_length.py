@@ -4,8 +4,13 @@
 только MiniMax (пусто). Loki 17–21.12: ответ Yandex приходит через ~0,275 с на секунду звука + 0,32 с; с плоским
 сроком 5 с фразы 8–15 с упирались в срок (максимум ok 5,03 с).
 
+Вторая половина: 4 из 12 «таймаутов» за 17–21.12 — вовсе не таймауты. Обе фазы Yandex (REAL_TIME → FULL_DATA) вернули
+ответ за 5,08–5,46 с суммарно, каждая — в своём дедлайне gRPC, но мягкий срок цепочки мерил обе фазы сроком одной и
+выбрасывал готовый ответ (``ProviderPolicy.accept_late``).
+
 Проверяем поведение: формулу срока; политику цепочки (мягкий срок, худший случай вызова и сторож растут вместе); саму
-цепочку на медленном поддельном провайдере; дедлайн gRPC у ``stt_node`` — тот же, что у политики цепочки.
+цепочку на медленном поддельном провайдере; дедлайн gRPC у ``stt_node`` — тот же, что у политики цепочки; две фазы,
+ответившие позже срока одной фазы, — ответ, а не таймаут.
 
 Без ROS: rclpy/std_msgs/vosk/grpc — заглушки, как в ``test_issue_4175_yandex_deadline_keeps_final.py``.
 """
@@ -152,12 +157,46 @@ def test_long_phrase_answered_within_its_own_deadline_is_accepted():
 
 
 def test_short_phrase_keeps_the_flat_deadline():
-    """Фраза 1 с, срок прежние 0,2 с: тот же медленный ответ — таймаут и фолбек, как до #6691."""
+    """Фраза 1 с, срок прежние 0,2 с, у провайдера нет своих дедлайнов на проход: медленный ответ — таймаут и фолбек."""
     yandex = _Slow("yandex", 0.3, "робот привет")
     _text, attempts, cache, minimax = _run_chain(_pcm(1.0), yandex)
     assert (attempts[0].provider, attempts[0].reason) == ("yandex", "timeout")
     assert minimax.calls == 1
     assert cache.is_dead("yandex")
+
+
+def test_late_answer_of_a_provider_with_own_phase_deadlines_is_an_answer():
+    """``accept_late``: вызов вернулся позже ``timeout_s`` (две фазы по своему дедлайну) — это ответ.
+
+    Пустой ответ при выключенном фолбеке на пустом: цепочка кончается на Yandex, он не «мёртв», MiniMax не зовётся.
+    """
+    yandex = _Slow("yandex", 0.3, "")
+    minimax = _Slow("minimax", 0.0, "чужой текст")
+    cache = ProviderDeadCache(ttl_s=300.0, transient_ttl_s=30.0)
+    policies = {
+        "yandex": ProviderPolicy(timeout_s=0.2, accept_late=True, hang_grace_s=1.0),
+        "minimax": ProviderPolicy(timeout_s=1.0),
+    }
+    text, attempts = select_recognition(
+        [yandex, minimax],
+        _pcm(1.0),
+        policies=policies,
+        dead_cache=cache,
+        max_total_s=None,
+        fallback_on_empty=False,
+    )
+    assert text is None
+    assert [(attempt.provider, attempt.reason) for attempt in attempts] == [("yandex", "empty")]
+    assert minimax.calls == 0
+    assert not cache.is_dead("yandex")
+
+
+def test_late_text_of_a_provider_with_own_phase_deadlines_is_accepted():
+    yandex = _Slow("yandex", 0.3, PHRASE)
+    policies = {"yandex": ProviderPolicy(timeout_s=0.2, accept_late=True, hang_grace_s=1.0)}
+    text, attempts = select_recognition([yandex], _pcm(1.0), policies=policies, max_total_s=None)
+    assert text == PHRASE
+    assert [(attempt.provider, attempt.reason) for attempt in attempts] == [("yandex", "ok")]
 
 
 # ── stt_node: дедлайн gRPC тот же, что у политики цепочки ─────────────────────────────────────────────────────────
@@ -240,13 +279,13 @@ def _recording_stub(events):
     return SimpleNamespace(RecognizeStreaming=MagicMock(side_effect=streaming)), deadlines
 
 
-def _node(module, *, scaled: bool):
+def _node(module, *, scaled: bool, chain=("yandex",), minimax_text=None):
     """STTNode без ROS: параметры срока — как в ``stt_node.yaml`` (``scaled``) или без них (узел из ``__new__``)."""
     node = module.STTNode.__new__(module.STTNode)
     params = {
-        "stt_provider_chain": ["yandex"],
-        "minimax_stt_enabled": False,
-        "minimax_stt_api_key": "",
+        "stt_provider_chain": list(chain),
+        "minimax_stt_enabled": minimax_text is not None,
+        "minimax_stt_api_key": "FAKE" if minimax_text is not None else "",
         "minimax_stt_api_key_env": "MINIMAX_API_KEY_UNSET_FOR_TESTS_6691",
         "minimax_stt_timeout_s": 1.0,
         "minimax_stt_max_retries": 0,
@@ -269,6 +308,9 @@ def _node(module, *, scaled: bool):
     node._offer_interrupt = lambda text: None
     node.yandex_channel = SimpleNamespace(close=lambda: None)
     node.initialize_yandex = lambda: None  # шов создания gRPC-канала: сеть в тесте не нужна
+    if minimax_text is not None:
+        node._minimax_calls = []
+        node._recognize_minimax = lambda audio_bytes: node._minimax_calls.append(1) or minimax_text
     return node
 
 
@@ -319,3 +361,47 @@ def test_long_phrase_deadline_exceeded_names_its_own_deadline(stt_node_module):
     node.yandex_stub = SimpleNamespace(RecognizeStreaming=MagicMock(side_effect=streaming))
     with pytest.raises(stt_node_module.STTTimeoutError, match=r"8\.25"):
         node._recognize_yandex_phase(_pcm(15.0), phase="REAL_TIME", enable_speech_analysis=True)
+
+
+def _two_phase_stub(delays):
+    """Стаб Yandex: каждый проход через свою задержку отдаёт пустой final и EOU (шум, как на роботе 07:37Z)."""
+    deadlines = []
+
+    def streaming(gen, metadata=None, timeout=None):
+        delay = delays[len(deadlines)]
+        deadlines.append(timeout)
+
+        def _iter():
+            time.sleep(delay)
+            yield _event("final", "")
+            yield _event("eou_update")
+
+        return _iter()
+
+    return SimpleNamespace(RecognizeStreaming=MagicMock(side_effect=streaming)), deadlines
+
+
+def test_two_phases_answering_past_one_phase_deadline_are_an_answer_not_a_timeout(stt_node_module):
+    """Робот 07:37:13Z: REAL_TIME пусто за 4,35 с, FULL_DATA пусто за 0,73 с — 5,08 с при сроке фазы 5 с.
+
+    Было ``yandex:timeout`` → Yandex «мёртв» 30 с и фраза у MiniMax. Теперь ``empty``: фолбек на пустом выключен,
+    Yandex жив.
+    """
+    node = _node(stt_node_module, scaled=False, chain=("yandex", "minimax"), minimax_text="чужой текст")
+    node.yandex_timeout_s = 0.2
+    node.yandex_stub, deadlines = _two_phase_stub([0.15, 0.1])
+
+    text, attempts = node._recognize_with_fallback(_pcm(2.0))
+
+    assert len(deadlines) == 2  # обе фазы прошли, каждая — в своём дедлайне
+    assert [(attempt.provider, attempt.reason) for attempt in attempts] == [("yandex", "empty")]
+    assert attempts[0].latency_ms > 200  # дольше срока одной фазы: без accept_late это был бы timeout
+    assert text is None
+    assert node._minimax_calls == []
+    assert not node._provider_dead_cache.is_dead("yandex")
+
+
+def test_node_yandex_policy_accepts_late_answers_and_minimax_does_not(stt_node_module):
+    policies = _node(stt_node_module, scaled=True, chain=("yandex", "minimax"), minimax_text="")._provider_policies()
+    assert policies["yandex"].accept_late is True
+    assert policies["minimax"].accept_late is False

@@ -1481,7 +1481,8 @@ class STTNode(Node):
                 retry_backoff_s=self.retry_backoff_s,
                 call_limit_s=_minimax_call_limit_s(self),
             ),
-            # Срок Yandex растёт с длиной фразы (#6691): та же формула, что у дедлайна gRPC (_recognize_yandex_phase).
+            # #6691: срок Yandex растёт с длиной фразы - та же формула, что у дедлайна gRPC (_recognize_yandex_phase);
+            # каждая из двух фаз сама ограничена дедлайном, поэтому вернувшийся ответ принимается (accept_late).
             "yandex": ProviderPolicy(
                 timeout_s=self.yandex_timeout_s,
                 max_retries=self.yandex_max_retries,
@@ -1489,6 +1490,7 @@ class STTNode(Node):
                 call_limit_s=yandex_call_limit_s(self.yandex_timeout_s),
                 timeout_per_audio_s=self.yandex_timeout_per_audio_s,
                 timeout_margin_s=self.yandex_timeout_margin_s,
+                accept_late=True,
             ),
             # Vosk: повтор мусора даст тот же мусор. Таймаут берём
             # с запасом — на Pi холодный прогон бывает ~2-4с.
