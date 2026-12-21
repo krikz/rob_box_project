@@ -364,7 +364,7 @@ def handle(
     progress.step("Готовлю задачу и файлы")
     root = prepare(job, notes, files, history)
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
-    progress.step("Работаю над ней (до 25 мин)")
+    progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
     result = run(root, runner, quota)
     answer, post, found = collect(root)
     if post is not None and found:
