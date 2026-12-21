@@ -42,6 +42,13 @@ GOOD_SMOKE = "\n".join(
     ]
 )
 FINGERPRINT = "5b1f3c0d9a7e2b4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"
+# Тег базы по хешу входов (#6657) — как его называет генератор коммита для linux/amd64.
+INPUTS_TAG = "ros2-zenoh-lyrical-in-0123456789ab-amd64"
+INPUTS_IMAGE = f"localhost:5000/krikz/rob_box_base:{INPUTS_TAG}"
+FLOATING_TAGS = [
+    "localhost:5000/krikz/rob_box_base:ros2-zenoh-lyrical-latest-amd64",
+    "localhost:5000/krikz/rob_box_base:ros2-zenoh-lyrical-amd64",
+]
 GOOD_LABELS = {
     "maintainer": "rob_box_project",
     site.FINGERPRINT_LABEL: FINGERPRINT,
@@ -125,18 +132,55 @@ def test_changed_tags_names_a_moved_and_a_vanished_tag() -> None:
 def test_base_report_tells_a_cache_hit_from_a_rebuild() -> None:
     image = "`krikz/rob_box_base:ros2-zenoh-lyrical-amd64`"
     name = site.base_tag("lyrical")
-    assert site.base_report(name, "sha256:1", "sha256:1", True) == (
+    built = site.BaseOutcome("built")
+    assert site.base_report(name, "sha256:1", "sha256:1", built) == (
         f"База {image}: не изменилась (сборка по кешу), `sha256:1`"
     )
-    assert site.base_report(name, "sha256:1", "sha256:2", True) == (
+    assert site.base_report(name, "sha256:1", "sha256:2", built) == (
         f"База {image}: пересобрана — было `sha256:1`, стало `sha256:2`"
     )
-    assert site.base_report(name, None, "sha256:2", True) == (
+    assert site.base_report(name, None, "sha256:2", built) == (
         f"База {image}: собрана этим запуском, `sha256:2`"
     )
-    assert site.base_report(name, "sha256:1", "sha256:1", False) == (
+    assert site.base_report(name, "sha256:1", "sha256:1", site.BaseOutcome("kept")) == (
         f"База {image}: не собиралась, в реестре `sha256:1`"
     )
+
+
+def test_base_report_names_the_image_of_the_inputs() -> None:
+    """#6657: база с теми же входами не собирается — строка говорит, на какой образ смотрят плавающие теги."""
+    image = "`krikz/rob_box_base:ros2-zenoh-lyrical-amd64`"
+    name = site.base_tag("lyrical")
+    inputs = site.BaseOutcome("inputs", INPUTS_TAG)
+    assert site.base_report(name, "sha256:1", "sha256:1", inputs) == (
+        f"База {image}: не собиралась — образ её входов `{INPUTS_TAG}` уже в реестре, `sha256:1`"
+    )
+    assert site.base_report(name, "sha256:2", "sha256:1", inputs) == (
+        f"База {image}: не собиралась — переведена на образ её входов `{INPUTS_TAG}`: "
+        "было `sha256:2`, стало `sha256:1`"
+    )
+    assert site.base_report(name, "sha256:1", "sha256:2", site.BaseOutcome("built", INPUTS_TAG)) == (
+        f"База {image}: пересобрана — было `sha256:1`, стало `sha256:2`; тег входов `{INPUTS_TAG}`"
+    )
+
+
+@pytest.mark.parametrize(
+    ("keep_base", "rebuild_base", "base_in_registry", "mode"),
+    [
+        (False, False, True, "inputs"),
+        (False, False, False, "inputs"),
+        (False, True, True, "build"),
+        (True, False, True, "keep"),
+        # Без базы службу не собрать: --keep-base без тега базы в реестре — как обычный запуск.
+        (True, False, False, "inputs"),
+    ],
+)
+def test_base_mode(keep_base: bool, rebuild_base: bool, base_in_registry: bool, mode: str) -> None:
+    assert site.base_mode(keep_base, rebuild_base, base_in_registry) == mode
+
+
+def test_image_reference_is_split_into_repository_and_tag() -> None:
+    assert site.split_image(INPUTS_IMAGE) == ("krikz/rob_box_base", INPUTS_TAG)
 
 
 def test_rmw_version_is_read_from_the_smoke_output() -> None:
@@ -495,33 +539,38 @@ def test_registry_that_does_not_answer_is_an_error_not_an_empty_list() -> None:
 def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """main() на реестре-сервере. Сборка кладёт тег площадки в реестр; что ещё она делает, задаёт тест."""
     calls: dict[str, list] = {"build": [], "smoke": [], "labels": []}
-    # base — дайджест базы после её сборки: тот же, что в реестре (сборка по кешу), пока тест не задал другой.
+    # base — дайджест базы после сборки: тот же, что в реестре (сборка по кешу), пока тест не задал другой.
+    # base_action — что сделала с базой сборка, если трогала её: собрала или нашла образ тех же входов (#6657).
     behaviour = {
         "push": True,
         "also": lambda: None,
         "smoke": GOOD_SMOKE,
         "base": "sha256:site-base",
+        "base_action": "built",
         "labels": GOOD_LABELS,
     }
 
-    def fake_build(repo_root, commit, tag, registry_address, ros_distro, build_base):
+    def fake_build(repo_root, commit, tag, registry_address, ros_distro, mode):
         calls["build"].append(
             {
                 "commit": commit,
                 "tag": tag,
-                "build_base": build_base,
+                "mode": mode,
                 "ros_distro": ros_distro,
             }
         )
-        if build_base:
+        outcome = site.BaseOutcome("kept")
+        if mode != site.BASE_KEEP:
             registry.tags[site.BASE_REPOSITORY][site.base_tag(ros_distro)] = behaviour[
                 "base"
             ]
+            outcome = site.BaseOutcome(behaviour["base_action"], INPUTS_TAG)
         if behaviour["push"]:
             registry.tags[site.REPOSITORY][
                 site.service_tag(tag, ros_distro)
             ] = "sha256:site-quest"
         behaviour["also"]()
+        return outcome
 
     def fake_smoke(image):
         calls["smoke"].append(image)
@@ -555,7 +604,7 @@ def test_missing_site_tag_is_built_checked_and_reported(
         {
             "commit": COMMIT,
             "tag": ROBOT_TAG,
-            "build_base": True,
+            "mode": "inputs",
             "ros_distro": "lyrical",
         }
     ]
@@ -565,7 +614,8 @@ def test_missing_site_tag_is_built_checked_and_reported(
     assert "`sha256:site-quest`" in text
     assert "Собран этим запуском" in text
     assert (
-        "- База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не изменилась (сборка по кешу), `sha256:site-base`"
+        "- База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не изменилась (сборка по кешу), `sha256:site-base`; "
+        f"тег входов `{INPUTS_TAG}`"
         in text
     )
     assert (
@@ -586,7 +636,7 @@ def test_base_changed_in_the_commit_is_rebuilt_and_both_digests_are_reported(
     run, calls, behaviour, summary = flow
     behaviour["base"] = "sha256:site-base-of-this-commit"
     assert run("--tag", ROBOT_TAG) == 0
-    assert calls["build"][0]["build_base"] is True
+    assert calls["build"][0]["mode"] == "inputs"
     line = (
         "База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: пересобрана — "
         "было `sha256:site-base`, стало `sha256:site-base-of-this-commit`"
@@ -601,7 +651,7 @@ def test_first_base_of_a_distribution_is_reported_as_built(
     run, calls, _behaviour, summary = flow
     del registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-lyrical-amd64"]
     assert run("--tag", ROBOT_TAG) == 0
-    assert calls["build"][0]["build_base"] is True
+    assert calls["build"][0]["mode"] == "inputs"
     assert (
         "База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: собрана этим запуском, `sha256:site-base`"
         in summary.read_text(encoding="utf-8")
@@ -614,7 +664,7 @@ def test_keep_base_leaves_the_base_of_the_registry_and_says_so(
     run, calls, behaviour, summary = flow
     behaviour["base"] = "sha256:must-not-appear"
     assert run("--tag", ROBOT_TAG, "--keep-base") == 0
-    assert calls["build"][0]["build_base"] is False
+    assert calls["build"][0]["mode"] == "keep"
     assert (
         registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-lyrical-amd64"]
         == "sha256:site-base"
@@ -631,7 +681,37 @@ def test_keep_base_still_builds_a_base_that_is_not_in_the_registry(
     run, calls, _behaviour, _summary = flow
     del registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-lyrical-amd64"]
     assert run("--tag", ROBOT_TAG, "--keep-base") == 0
-    assert calls["build"][0]["build_base"] is True, "без базы службу не собрать"
+    assert calls["build"][0]["mode"] == "inputs", "без базы службу не собрать"
+
+
+def test_base_of_the_same_inputs_is_not_built_and_the_summary_names_its_image(
+    flow, registry: Registry
+) -> None:
+    """#6657: образ входов базы уже в реестре — база не собирается, итог называет тег входов."""
+    run, calls, behaviour, summary = flow
+    behaviour["base_action"] = "inputs"
+    assert run("--tag", ROBOT_TAG) == 0
+    assert calls["build"][0]["mode"] == "inputs"
+    assert (
+        "- База `krikz/rob_box_base:ros2-zenoh-lyrical-amd64`: не собиралась — образ её входов "
+        f"`{INPUTS_TAG}` уже в реестре, `sha256:site-base`"
+        in summary.read_text(encoding="utf-8")
+    )
+
+
+def test_rebuild_base_flag_builds_the_base_over_the_image_of_its_inputs(flow) -> None:
+    run, calls, _behaviour, _summary = flow
+    assert run("--tag", ROBOT_TAG, "--rebuild-base") == 0
+    assert calls["build"][0]["mode"] == "build"
+
+
+def test_keep_base_and_rebuild_base_together_are_refused(flow, capsys) -> None:
+    run, calls, _behaviour, _summary = flow
+    with pytest.raises(SystemExit) as refused:
+        run("--tag", ROBOT_TAG, "--keep-base", "--rebuild-base")
+    assert refused.value.code == 2
+    assert calls["build"] == []
+    assert "--rebuild-base" in capsys.readouterr().err
 
 
 def test_image_that_does_not_name_its_rmw_zenoh_is_reported_for_a_manual_check(
@@ -792,6 +872,120 @@ def test_registry_down_is_refused_before_the_build(
     assert "не отвечает" in capsys.readouterr().out
 
 
+# ── база по хешу входов (#6657): что зовёт prepare_base ──────────────────────────────────────
+
+BASE_COMMAND = ["python3", "scripts/build/build.py", "base", "ros2-zenoh", "--push"]
+GENERATOR_ARGUMENTS = [
+    site.GENERATOR,
+    "--manifest",
+    "docker/build-manifest.yaml",
+    "--mode",
+    "base",
+    "--ros-distro",
+    "lyrical",
+    "--platform",
+    "linux/amd64",
+]
+
+
+@pytest.fixture()
+def base_calls(monkeypatch: pytest.MonkeyPatch):
+    """site.run подставной: генератор отвечает элементом базы, остальные команды только записываются."""
+    commands: list[list[str]] = []
+    entry = {
+        "name": "ros2-zenoh",
+        "image": INPUTS_IMAGE,
+        "floating_tags": "\n".join(FLOATING_TAGS),
+    }
+
+    def fake_run(command: list[str], cwd: Path | None = None, capture: bool = False) -> str:
+        commands.append(command)
+        if site.GENERATOR in command:
+            return json.dumps({"ros2-zenoh": [entry]})
+        return ""
+
+    monkeypatch.setattr(site, "run", fake_run)
+    return commands, entry
+
+
+def test_base_of_the_same_inputs_is_not_built_but_the_floating_tags_point_at_it(
+    base_calls, registry: Registry, tmp_path: Path
+) -> None:
+    commands, _entry = base_calls
+    registry.tags[site.BASE_REPOSITORY][INPUTS_TAG] = "sha256:inputs"
+    outcome = site.prepare_base(
+        tmp_path, registry.address, "lyrical", site.BASE_BY_INPUTS, BASE_COMMAND
+    )
+    assert outcome == site.BaseOutcome("inputs", INPUTS_TAG)
+    generator, point = commands
+    assert generator[1:] == GENERATOR_ARGUMENTS
+    assert point[1:] == [
+        site.POINT_TAGS,
+        "--image",
+        INPUTS_IMAGE,
+        *FLOATING_TAGS,
+        "--registry-url",
+        f"http://{registry.address}",
+    ]
+
+
+def test_base_whose_inputs_are_not_in_the_registry_is_built(
+    base_calls, registry: Registry, tmp_path: Path
+) -> None:
+    commands, _entry = base_calls
+    outcome = site.prepare_base(
+        tmp_path, registry.address, "lyrical", site.BASE_BY_INPUTS, BASE_COMMAND
+    )
+    assert outcome == site.BaseOutcome("built", INPUTS_TAG)
+    assert commands[1:] == [BASE_COMMAND]
+
+
+def test_rebuild_base_builds_even_over_the_image_of_its_inputs(
+    base_calls, registry: Registry, tmp_path: Path
+) -> None:
+    commands, _entry = base_calls
+    registry.tags[site.BASE_REPOSITORY][INPUTS_TAG] = "sha256:inputs"
+    outcome = site.prepare_base(
+        tmp_path, registry.address, "lyrical", site.BASE_BUILD, BASE_COMMAND
+    )
+    assert outcome == site.BaseOutcome("built", INPUTS_TAG)
+    # Без кеша: build.py с пропуском по входам (#6665) иначе не стал бы собирать.
+    assert commands[1:] == [[*BASE_COMMAND, "--no-cache"]]
+
+
+def test_commit_older_than_the_inputs_tag_builds_its_base(
+    base_calls, registry: Registry, tmp_path: Path
+) -> None:
+    """Генератор коммита старше #6657 тега входов не называет — база собирается каждый раз, как раньше."""
+    commands, entry = base_calls
+    del entry["image"]
+    del entry["floating_tags"]
+    outcome = site.prepare_base(
+        tmp_path, registry.address, "lyrical", site.BASE_BY_INPUTS, BASE_COMMAND
+    )
+    assert outcome == site.BaseOutcome("built", "")
+    assert commands[1:] == [BASE_COMMAND]
+
+
+def test_generator_that_does_not_name_the_base_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(site, "run", lambda command, cwd=None, capture=False: "{}")
+    with pytest.raises(site.SiteImageError, match="не называет базу ros2-zenoh"):
+        site.prepare_base(tmp_path, "127.0.0.1:1", "lyrical", site.BASE_BY_INPUTS, BASE_COMMAND)
+
+
+def test_keep_base_touches_neither_the_generator_nor_the_registry(
+    base_calls, tmp_path: Path
+) -> None:
+    commands, _entry = base_calls
+    outcome = site.prepare_base(
+        tmp_path, "127.0.0.1:1", "lyrical", site.BASE_KEEP, BASE_COMMAND
+    )
+    assert outcome == site.BaseOutcome("kept")
+    assert commands == []
+
+
 # ── настоящий git: рабочее дерево на коммите образа робота ────────────────────────────────────
 
 
@@ -808,19 +1002,34 @@ def _git(repo: Path, *arguments: str) -> str:
 
 @pytest.fixture()
 def repo(tmp_path: Path) -> tuple[Path, str, Path]:
-    """Репозиторий с двумя коммитами. build.py первого пишет в журнал аргументы, каталог и свою метку."""
+    """Репозиторий с двумя коммитами. build.py первого пишет в журнал аргументы, каталог и свою метку.
+
+    Генератор и перевод тегов (#6657) тоже пишут в журнал; генератор называет тег входов базы.
+    """
     root = tmp_path / "repo"
     log = tmp_path / "build.log"
     (root / "scripts" / "build").mkdir(parents=True)
+    (root / "scripts" / "ci").mkdir(parents=True)
     stub = (
         "import json, os, pathlib, sys\n"
         "MARK = 'первый коммит'\n"
         f"with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
-        "    entry = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'mark': MARK}\n"
+        "    entry = {'tool': 'build', 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'mark': MARK}\n"
         "    handle.write(json.dumps(entry, ensure_ascii=False) + '\\n')\n"
         "sys.exit(int(os.environ.get('STUB_BUILD_RC', '0')))\n"
     )
     (root / "scripts" / "build" / "build.py").write_text(stub, encoding="utf-8")
+    entry = {"name": "ros2-zenoh", "image": INPUTS_IMAGE, "floating_tags": "\n".join(FLOATING_TAGS)}
+    logged = (
+        "import json, os, sys\n"
+        f"with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
+        "    entry = {'tool': TOOL, 'argv': sys.argv[1:], 'cwd': os.getcwd()}\n"
+        "    handle.write(json.dumps(entry, ensure_ascii=False) + '\\n')\n"
+    )
+    generator = "TOOL = 'gen'\n" + logged + f"print(json.dumps({{'ros2-zenoh': [{entry!r}]}}))\n"
+    point = "TOOL = 'point'\n" + logged + "print('ros2-zenoh-lyrical-amd64: уже sha256:inputs')\n"
+    (root / "scripts" / "ci" / "gen_build_matrix.py").write_text(generator, encoding="utf-8")
+    (root / "scripts" / "ci" / "point_base_tags.py").write_text(point, encoding="utf-8")
     _git(root, "init", "--quiet", "--initial-branch=develop")
     _git(root, "add", "-A")
     _git(root, "commit", "--quiet", "-m", "first")
@@ -831,8 +1040,12 @@ def repo(tmp_path: Path) -> tuple[Path, str, Path]:
     return root, first, log
 
 
-def _entries(log: Path) -> list[dict]:
-    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+def _entries(log: Path, tool: str = "build") -> list[dict]:
+    """Записи журнала одного подставного скрипта: build.py, генератора (gen) или перевода тегов (point)."""
+    if not log.exists():
+        return []
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return [entry for entry in entries if entry["tool"] == tool]
 
 
 def test_default_tag_is_the_last_commit_of_the_branch(repo) -> None:
@@ -863,15 +1076,21 @@ def test_commit_is_found_by_its_short_name_and_a_missing_one_is_refused(repo) ->
         site.resolve_commit(root, "0123abc")
 
 
-def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) -> None:
+def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(
+    repo, registry: Registry
+) -> None:
     root, first, log = repo
-    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", build_base=True)
+    outcome = site.build(root, first, ROBOT_TAG, registry.address, "lyrical", site.BASE_BY_INPUTS)
+    assert outcome == site.BaseOutcome("built", INPUTS_TAG), "образа входов в реестре нет — база собирается"
     base, service = _entries(log)
+    (generator,) = _entries(log, "gen")
+    assert generator["argv"] == GENERATOR_ARGUMENTS[1:]
+    assert generator["cwd"] == base["cwd"], "тег входов называет генератор того же коммита"
     common = [
         "--platform",
         "linux/amd64",
         "--registry",
-        "127.0.0.1:5000",
+        registry.address,
         "--ros-distro",
         "lyrical",
         "--push",
@@ -892,8 +1111,30 @@ def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) ->
 
 def test_base_is_skipped_on_request(repo) -> None:
     root, first, log = repo
-    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", build_base=False)
+    outcome = site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", site.BASE_KEEP)
+    assert outcome == site.BaseOutcome("kept")
     assert [entry["argv"][0] for entry in _entries(log)] == ["service"]
+    assert _entries(log, "gen") == []
+
+
+def test_base_of_the_same_inputs_is_not_built_in_the_temporary_tree(
+    repo, registry: Registry
+) -> None:
+    """#6657: тег входов уже в реестре — плавающие теги на него переводит скрипт того же коммита, базы нет."""
+    root, first, log = repo
+    registry.tags[site.BASE_REPOSITORY][INPUTS_TAG] = "sha256:inputs"
+    outcome = site.build(root, first, ROBOT_TAG, registry.address, "lyrical", site.BASE_BY_INPUTS)
+    assert outcome == site.BaseOutcome("inputs", INPUTS_TAG)
+    assert [entry["argv"][0] for entry in _entries(log)] == ["service"]
+    (point,) = _entries(log, "point")
+    assert point["argv"] == [
+        "--image",
+        INPUTS_IMAGE,
+        *FLOATING_TAGS,
+        "--registry-url",
+        f"http://{registry.address}",
+    ]
+    assert point["cwd"] == _entries(log)[0]["cwd"]
 
 
 def test_failed_build_is_an_error_and_the_tree_is_still_removed(
@@ -902,7 +1143,7 @@ def test_failed_build_is_an_error_and_the_tree_is_still_removed(
     root, first, log = repo
     monkeypatch.setenv("STUB_BUILD_RC", "3")
     with pytest.raises(site.SiteImageError, match="кодом 3"):
-        site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", build_base=True)
+        site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", site.BASE_BUILD)
     assert len(_entries(log)) == 1, "после отказа базы служба не собирается"
     assert _git(root, "worktree", "list").count("\n") == 0
 
@@ -944,3 +1185,18 @@ def test_workflow_runs_the_script_on_a_full_clone_and_writes_no_pins() -> None:
     assert "image-versions.sh" not in text, "пины образов робота этот workflow не пишет"
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
+
+
+def test_workflow_passes_the_base_rebuild_on_request_only() -> None:
+    """#6657: базу с теми же входами workflow не пересобирает, пока об этом не попросили входом rebuild_base."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    # PyYAML читает ключ `on` как True.
+    rebuild_base = workflow[True]["workflow_dispatch"]["inputs"]["rebuild_base"]
+    assert rebuild_base["type"] == "boolean" and rebuild_base["default"] is False
+    step = next(
+        step
+        for step in workflow["jobs"]["build-site-image"]["steps"]
+        if "build_site_image.py" in step.get("run", "")
+    )
+    assert step["env"]["REBUILD_BASE"] == "${{ inputs.rebuild_base }}"
+    assert 'if [ "$REBUILD_BASE" = "true" ]; then\n  arguments+=(--rebuild-base)' in step["run"]

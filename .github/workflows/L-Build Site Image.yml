@@ -10,6 +10,8 @@ name: "L: Build Site Image"
 #   - исходники — коммит тега dev-<коммит> (пусто — последний коммит ветки), во временном рабочем дереве git;
 #   - теги результата — с хвостом -amd64 (#5576), образы и кеш сборок робота не меняются: скрипт сверяет
 #     дайджесты тегов робота до и после и отказывает при любом изменении;
+#   - база ros2-zenoh под amd64 — по хешу входов (#6657): образ тех же входов уже в реестре — не собирается,
+#     плавающие теги -amd64 переводятся на него; rebuild_base — собрать заново без кеша (новый upstream);
 #   - файлы .image-versions.* не меняются: тег площадки оператор ставит в site.env сам
 #     (docs/runbooks/quest-site-probe.md).
 #
@@ -26,6 +28,11 @@ on:
         default: ''
       rebuild:
         description: 'Пересобрать, даже если тег площадки уже лежит в реестре'
+        required: false
+        type: boolean
+        default: false
+      rebuild_base:
+        description: 'Собрать базу ros2-zenoh под amd64 заново, без кеша, даже при образе её входов в реестре'
         required: false
         type: boolean
         default: false
@@ -69,6 +76,7 @@ jobs:
         env:
           DOCKER_TAG: ${{ inputs.docker_tag }}
           REBUILD: ${{ inputs.rebuild }}
+          REBUILD_BASE: ${{ inputs.rebuild_base }}
         run: |
           arguments=()
           if [ -n "$DOCKER_TAG" ]; then
@@ -76,5 +84,8 @@ jobs:
           fi
           if [ "$REBUILD" = "true" ]; then
             arguments+=(--rebuild)
+          fi
+          if [ "$REBUILD_BASE" = "true" ]; then
+            arguments+=(--rebuild-base)
           fi
           python3 scripts/ci/build_site_image.py "${arguments[@]}" --summary "$GITHUB_STEP_SUMMARY"
