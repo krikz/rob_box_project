@@ -124,6 +124,7 @@ def test_sample_takes_depth_at_the_tag_and_compares_z_not_range():
     line = tc.tag_depth_line("tag36h11:21", depth)
     assert line.startswith("tag36h11:21 стерео: n=1 z метки 1.400 м, z глубины 1.415 м")
     assert "разница +0.015 м (+1.1 %), окно ±19 точек" in line
+    assert line.endswith("сторона метки по глубине 0.120 м (в конфиге 0.119)")
 
 
 @pytest.mark.parametrize(
@@ -159,6 +160,13 @@ def test_depth_line_reports_the_median_difference_and_the_skips():
     # Ступенчатая глубина ×2 видна сразу: разница в метр с лишним, а не в сантиметры.
     assert "n=3 z метки 1.400 м, z глубины 2.900 м, разница +1.500 м (+107.1 %)" in line
     assert line.endswith("пропущено: дыра в глубине 2")
+
+
+def test_depth_line_names_the_tag_side_the_depth_implies():
+    # Робот 21.12.2026, метка 21: поза 1,408 м, глубина и лидар 1,896 м — метка 16 см при 0,119 в конфиге.
+    depth = tc.TagDepth()
+    depth.add(1.408, 1.896, 19)
+    assert "сторона метки по глубине 0.160 м (в конфиге 0.119)" in tc.tag_depth_line("tag36h11:21", depth)
     assert tc.tag_depth_line("tag36h11:7", tc.TagDepth()) == "tag36h11:7 стерео: замеров нет"
 
 
