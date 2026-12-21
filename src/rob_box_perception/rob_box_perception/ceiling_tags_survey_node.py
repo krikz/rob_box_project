@@ -173,6 +173,8 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        # Контекст уже закрыт сигналом: журнал узла в /rosout не уйдёт — последняя сводка в stdout.
+        runner.log = lambda _level, line: print(f"[ceiling_tags_survey] {line}", flush=True)
         runner.flush()
         node.destroy_node()
         shutdown_rclpy(rclpy)
