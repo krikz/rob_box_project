@@ -7,7 +7,8 @@ default-constructed (0,0,0). Goal checker then compares the robot to the origin.
 Lyrical (#6302): Nav2 1.5.4 fails closed itself. transformedPlanAndGoal() throws
 ControllerTFError when the end pose cannot be transformed, before isGoalReached()
 runs, and computeControl turns it into a TF_ERROR result. The Humble patch
-(controller_goal_tf_fail.patch) is not applied in the Lyrical image.
+(controller_goal_tf_fail.patch) is not applied in the Lyrical image; it was removed
+from develop and lives on the rollback/humble-2026-12-20 branch.
 
 This module does NOT build controller_server and does NOT run a live route.
 """

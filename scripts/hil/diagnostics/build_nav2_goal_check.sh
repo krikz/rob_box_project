@@ -2,16 +2,18 @@
 # Build the HIL probe in the same Nav2 image that will load it.
 set -euo pipefail
 
-# Диагностика написана под Nav2 Humble 1.1.20 (коммит ниже и патчи того времени). В ветке Lyrical патчи
+# Диагностика написана под Nav2 Humble 1.1.20 (коммит ниже и патчи того времени). В Lyrical патчи
 # docker/main/nav2 перенесены на Nav2 1.5.4 (#6302) и на эти исходники не ложатся; сам диагностический патч на
-# 1.5.4 не перенесён. Нужна диагностика на Humble - запускайте из чекаута develop с HIL_ROS_DISTRO=humble.
+# 1.5.4 не перенесён, а controller_goal_tf_fail.patch из develop удалён (Nav2 1.5 закрывает отказ TF сам).
+# Нужна диагностика на Humble - запускайте этот скрипт из чекаута ветки rollback/humble-2026-12-20 (там он без
+# этой проверки и с патчами 1.1.20); из develop с HIL_ROS_DISTRO=humble сборка упадёт на отсутствующем патче.
 if [ "${HIL_ROS_DISTRO:-lyrical}" != humble ]; then
     echo "$(basename "$0"): диагностика под Nav2 Humble 1.1.20, на Lyrical (Nav2 1.5.4) не перенесена (#6302)" >&2
     exit 2
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-COMMIT=a097086719c88f781aa59788eca29ac6ca5e56db # Пин Nav2 Humble (develop); в ветке Lyrical Nav2 - 1.5.4.
+COMMIT=a097086719c88f781aa59788eca29ac6ca5e56db # Пин Nav2 Humble (rollback/humble-2026-12-20); в develop Nav2 - 1.5.4.
 : "${M1_GOAL_PROBE_DIR:?Set a fresh external workspace}"
 : "${M1_GOAL_PROBE_IMAGE:?Set the local Nav2 image or image ID}"
 image_id=$(docker image inspect -f '{{.Id}}' "$M1_GOAL_PROBE_IMAGE")

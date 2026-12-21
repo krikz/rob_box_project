@@ -78,7 +78,7 @@
 | `docker/vision/apriltag/Dockerfile` | измерено: читатель один — `.github/workflows/L-Build Single Service.yml`; службы `apriltag` в `docker/vision/docker-compose.yaml` нет, детектор меток живёт в `ceiling-camera` и `oak-d` | удалить Dockerfile и ветку в workflow, если отдельный образ не нужен **Исполнено:** #6566 (с веткой в workflow и скриптом запуска) | Сокол |
 | `docker/build/APT_CACHER_NG_IMPLEMENTATION.md`, `DEPLOYMENT_SUMMARY.md`, `docker/build/scripts/check_base_images_status.sh`, `setup_buildx_with_apt_cache.sh` (октябрь 2025) | измерено: 0 читателей | в архив документации или удалить | Боцман |
 | `docker/build/test/Dockerfile` (28.10.2025) | измерено: читают `docker/build/scripts/test_apt_cache_simple.sh` и сторож `test_ros_single_sync.py` | оставить, если проба кеша apt ещё нужна; иначе убрать вместе с пробой | Боцман |
-| `docker/main/scripts/nav2/start_nav2.sh` | измерено: в коде не упоминается, только в четырёх документах; compose запускает `start_nav2_direct.sh` (33 читателя) | удалить | Штурман |
+| `docker/main/scripts/nav2/start_nav2.sh` | измерено: в коде не упоминается, только в четырёх документах; compose запускает `start_nav2_direct.sh` (33 читателя) | удалить **Исполнено:** #6816 (Кузнец) | Штурман |
 | `docker/vision/scripts/build_voice_assistant.sh`, `setup_lidar.sh`, `build_base_images.sh`; `docker/main/scripts/build_base_images.sh` | измерено: по одному упоминанию в документах; голос с ADR-0159 живёт на Sound Pi, лидар — на Main Pi | удалить **Исполнено:** Vision — #6566, Main — #6559 | Сокол, Мотор |
 | `docker/vision/config/oak-d/launch/oakd_apriltag_only.launch.py` | измерено: одно упоминание в документе. **Срез 2, Сокол:** на деле это «только камера, без детектора» (перенесён на v3 в #6371), отладочный файл — ни compose, ни скрипты его не зовут | удалить при уборке вместе с образом `apriltag`, если никто не скажет, что гоняет его руками **Исполнено:** #6566 | Сокол |
 | `docker/sound/scripts/voice_assistant/fix_respeaker_noise.sh` (24.10.2025) | **срез 5 (Зуб, 21.12), измерено:** в контейнер монтируется каталогом (`./scripts/voice_assistant:/scripts:ro`), но имя называет только отчёт `docs/reports/RESPEAKER_WHITE_NOISE_INVESTIGATION.md`; ни узлы, ни `start_voice_assistant.sh`, ни workflow его не зовут. Тишину после звука делают сами узлы — `sound_node.cleanup_playback_noise`, `tts_node` (проверяет `src/rob_box_voice/test/unit/sound/test_sound_selection_playback.py`) | удалить **Исполнено:** #6817 | Зуб |
@@ -356,8 +356,8 @@
 
 | Патч | Кучка (Штурман) | `git apply --check` на чистое 1.5.4 | Что делать |
 |---|---|---|---|
-| `controller_goal_tf_fail.patch`, `controller_goal_tf_epoch.patch` | Nav2 1.5 делает это сам | не прикладываются (`controller_server.cpp` вырос с 681 до 960 строк). `…epoch` не прикладывается и к чистому 1.1.20: он идёт поверх `…fail` | удалить вместе с тестами после первого запуска |
-| `behavior_costmap_freshness.patch`, `controller_progress_abort.patch`, `controller_stuck_against.patch`, `costmap_publish_on_clear.patch`, `navfn_refuse_unknown_tail.patch` | 1.5 этого не делает | не прикладываются | судьбу решает опыт на стенде; перенос на 1.5.4 лежит черновиком #6411 |
+| `controller_goal_tf_fail.patch`, `controller_goal_tf_epoch.patch` | Nav2 1.5 делает это сам | не прикладываются (`controller_server.cpp` вырос с 681 до 960 строк). `…epoch` не прикладывается и к чистому 1.1.20: он идёт поверх `…fail` | удалить вместе с тестами после первого запуска  **Исполнено:** #6816 — оба патча удалены (копии — в ветке `rollback/humble-2026-12-20`); тест `test_controller_goal_tf_fail.py` остаётся: он про 1.5.4 (отказ TF закрыт штатно), а не про патч; подсказка `build_nav2_goal_check.sh` — на ветку отката |
+| `behavior_costmap_freshness.patch`, `controller_progress_abort.patch`, `controller_stuck_against.patch`, `costmap_publish_on_clear.patch`, `navfn_refuse_unknown_tail.patch` | 1.5 этого не делает | не прикладываются | судьбу решает опыт на стенде; перенос на 1.5.4 лежит черновиком #6411  **Исполнено:** #6411 — все шесть патчей (с `navfn_gradient_origin`) перенесены на 1.5.4 и накладываются в образе (`docker/main/nav2/Dockerfile`, `NAV2_PATCH_SET`), тесты патчей зелёные; #6571 — отказ NavFn кодом 208. Отметил Кузнец 21.12 |
 | `navfn_gradient_origin.patch` | 1.5 этого не делает | **прикладывается как есть** | то же; переносить текст не нужно |
 | `bond_heartbeat_period.patch` | заменён параметром | удалён в ветке | — |
 | `scripts/hil/diagnostics/nav2_goal_check.patch`, `nav2_pathcalc_snapshot.patch` | диагностика стенда под 1.1.20 | не прикладываются | с #6457 сборки `build_nav2_goal_check.sh` и `build_nav2_pathcalc_snapshot.sh` на Lyrical отказываются работать (выход 2). После переключения: перенести или удалить вместе с `nav2_goal_check.compose.yaml`, `nav2_pathcalc.compose.yaml`, `run_depot_pathcalc.sh` |
@@ -400,6 +400,8 @@
 | `planner_smac.yaml` | 14 | — |
 
 Необъявленный ключ узел молча не читает: оверлей грузится, а настройка не действует. Запуском не проверял. Рядом — карточка #6441 (мёртвые правила `qos.publication`, §20). Хозяин оверлеев — Штурман.
+
+**Исполнено:** #6467 — оверлеи переписаны под 1.5.4 (`max_linear_vel` вместо `desired_linear_vel`, `mode` у `PathAngleCritic`, модель движения плагином), страж `tests/unit/docker/test_sim_nav2_overlays.py` сверяет каждый ключ с объявлениями плагина 1.5.4; шапки уже без «Humble». Отметил Кузнец 21.12.
 
 ---
 
@@ -444,7 +446,7 @@
 
 | Что | Чем доказано | Вердикт | Хозяин |
 |---|---|---|---|
-| `docker/main/config/nav2/global_costmap_params.yaml` (10.11.2025), `local_costmap_params.yaml` (28.10.2025) | измерено: слово `costmap_params` в коде, compose и тестах не встречается; упоминают два документа (`docs/guides/NAV2_SETUP.md`, заметка о симе). Nav2 читает `nav2_params.yaml` | удалить и поправить `NAV2_SETUP.md` | Штурман |
+| `docker/main/config/nav2/global_costmap_params.yaml` (10.11.2025), `local_costmap_params.yaml` (28.10.2025) | измерено: слово `costmap_params` в коде, compose и тестах не встречается; упоминают два документа (`docs/guides/NAV2_SETUP.md`, заметка о симе). Nav2 читает `nav2_params.yaml` | удалить и поправить `NAV2_SETUP.md` **Исполнено:** #6816 (Кузнец) | Штурман |
 | `docker/main/config/monitoring/prometheus.yml`, `loki-config.yaml`, `grafana-datasources.yaml` (24.10.2025) | измерено: отдельной строкой compose Main монтирует из этого каталога только `promtail-config.yaml`; путь `/config/monitoring/…` остальных трёх не называет никто. Читает их один тест — `scripts/testing/test_monitoring_config.py:320-335`, и только на правильность YAML. Живой стек мониторинга — `docker/monitoring/config/` со своими `prometheus.yml` и `loki-config.yaml` | удалить три файла, три записи в тесте и поправить `docker/main/config/monitoring/README.md` | Боцман |
 | `docker/build/config/acng.conf` (28.10.2025) | по коду: монтирование закомментировано («ВРЕМЕННО», `docker/build/docker-compose.yaml:54-55`), в `zz_robbox.conf:3` написано «наш `config/acng.conf` не подключён» | удалить вместе с закомментированной строкой | Боцман |
 | `docker/sound/config/voice_assistant/event_mode.yaml.example`, `faq/README.md` (19.10.2026) | измерено: слово `event_mode` есть только в `.gitignore:118` и трёх документах; режим FAQ мероприятия (`docs/plans/2026-04-08-faq-event-mode.md`) в коде не читает никто | удалить оба и строку `.gitignore`. **Исполнено:** #6556 | Зуб, Баюн |
