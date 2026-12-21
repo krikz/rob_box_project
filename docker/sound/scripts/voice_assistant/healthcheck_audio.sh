@@ -27,7 +27,7 @@
 #     test: ["CMD-SHELL", "/scripts/healthcheck_audio.sh"]
 #     interval: 15s
 #     timeout: 5s
-#     start_period: 20s
+#     start_period: 120s
 #     retries: 3
 
 set -eo pipefail
@@ -45,8 +45,9 @@ fi
 if [ ! -f "$HEARTBEAT_FILE" ]; then
     # Честный FAIL (AGENTS.md), не «поверим на слово»: без heartbeat-файла
     # мы ничего не знаем о состоянии захвата. start_period в docker-compose
-    # (20s) даёт ноде время его создать при старте — до истечения
-    # start_period провалы healthcheck не считаются в retries.
+    # (120s) даёт ноде время его создать при старте — до истечения
+    # start_period провалы healthcheck не считаются в retries. Файл прошлого
+    # сеанса на старте убирает start_voice_assistant.sh.
     echo "[healthcheck_audio] FAIL: heartbeat-файл $HEARTBEAT_FILE не найден — захват ещё не поднялся" >&2
     exit 1
 fi

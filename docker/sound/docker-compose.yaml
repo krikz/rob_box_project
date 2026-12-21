@@ -369,11 +369,15 @@ services:
     # pgrep-проверке возраст heartbeat-файла, который audio_node
     # обновляет, пока захват реально жив (см.
     # AudioNode._touch_audio_heartbeat, audio_stall_timeout_s=5.0 default).
+    # start_period — под настоящий старт: до захвата контейнер ждёт роутер и грузит палитру sclang. Замер 21.12.2026,
+    # «Захват аудио запущен» от старта контейнера: 39 с при выкатке, 58 с и 93 с на двух холодных включениях (во
+    # втором случае sclang простоял 36 с между шагами часов, #5349). С прежними 20 с окно кончалось на 65-й секунде,
+    # и голос на включении был unhealthy, хотя просто ещё стартовал.
     healthcheck:
       test: ["CMD-SHELL", "/scripts/healthcheck_audio.sh"]
       interval: 15s
       timeout: 5s
-      start_period: 20s
+      start_period: 120s
       retries: 3
     labels:
       logging: "promtail"

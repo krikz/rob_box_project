@@ -11,6 +11,12 @@ echo "=========================================="
 source /opt/ros/${ROS_DISTRO}/setup.bash
 source /ws/install/setup.bash
 
+# Файл heartbeat прошлого сеанса переживает перезапуск контейнера: /tmp — его собственный слой. Пока захват не
+# поднялся, healthcheck_audio.sh читал возраст старого файла и писал «захват завис» (21.12.2026, включение питания:
+# «heartbeat старше 2157s» — это были 36 минут без питания, а не зависание). Без файла проверка отвечает как есть:
+# «захват ещё не поднялся».
+rm -f "${AUDIO_HEARTBEAT_FILE:-/tmp/rob_box_audio_heartbeat}"
+
 # Проверка подключения ReSpeaker
 echo "Проверка ReSpeaker USB device..."
 if lsusb | grep -q "2886:0018"; then
