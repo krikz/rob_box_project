@@ -153,6 +153,28 @@ def diagnostics(average: float = 49.998, deviation: float = 0.21, recent: bool =
     )
 
 
+def hardware_status(silent: tuple = ()) -> str:
+    """``ros2 topic echo --once /vescsystem/hardware_status`` (vesc_nexus 2.2.0, #6619): устройство на колесо,
+    ``health_status`` 1 — OK, 4 — ERROR (статусы VESC молчат)."""
+    devices = ""
+    for joint, can_id in (("left_front", 49), ("right_front", 94), ("left_rear", 81), ("right_rear", 124)):
+        name = f"{joint}_wheel_joint"
+        bad = name in silent
+        devices += (
+            f"- header:\n    stamp:\n      sec: 0\n      nanosec: 0\n    frame_id: ''\n  device_id: {name}\n"
+            f"  hardware_status:\n  - health_status: {4 if bad else 1}\n    error_domain: {'[2]' if bad else '[]'}\n"
+            f"    operational_mode: 0\n    power_state: 0\n    connectivity_status: {2 if bad else 1}\n"
+            f"    manufacturer: VESC\n    model: CAN id {can_id}\n    firmware_version: ''\n    state_details:\n"
+            f"    - key: status_age_ms\n      value: '{850 if bad else 18}'\n"
+            f"    - key: fail_stop\n      value: '{'true' if silent else 'false'}'\n"
+            "  canopen_states: []\n  ethercat_states: []\n  vda5050_states: []\n"
+        )
+    return (
+        "header:\n  stamp:\n    sec: 1797780000\n    nanosec: 0\n  frame_id: ''\nhardware_id: VescSystem\n"
+        f"hardware_device_states:\n{devices}---\n"
+    )
+
+
 TF_ECHO = (
     "At time 1797760000.100000000\n"
     "- Translation: [-0.171, -0.000, 0.591]\n"
@@ -208,6 +230,7 @@ def board(tmp_path: Path):
     answer("ros2-control", "/joint_states", joint_states())
     answer("ros2-control", "Controller Manager Activity", diagnostics())
     answer("ros2-control", "/controller_manager/statistics/values", hz(50.01), rc=124)
+    answer("ros2-control", "/vescsystem/hardware_status", hardware_status())
     answer("robot-state-publisher", "/tmp/rob_box.urdf", "4\n")
     answer("lslidar", "/scan", hz(10.03), rc=124)
     answer("robot-state-publisher", "tf2_echo", TF_ECHO, rc=124)
@@ -335,6 +358,21 @@ def test_inactive_controller_fails_row_3_despite_the_word_active_inside(board):
     board.answer("ros2-control", "list_controllers", controllers(diff_drive="inactive"))
     level, details = verdicts(board())["3"]
     assert level == "FAIL" and "diff_drive_controller=inactive" in details
+
+
+def test_silent_vesc_in_hardware_status_fails_row_3(board):
+    """#6619: статусы VESC молчат — драйвер держит все колёса на нуле. В строке 3 — отказ и какой VESC."""
+    assert "HardwareStatus: 4 VESC OK" in verdicts(board())["3"][1]
+    board.answer("ros2-control", "/vescsystem/hardware_status", hardware_status(silent=("left_rear_wheel_joint",)))
+    level, details = verdicts(board())["3"]
+    assert level == "FAIL" and "VESC не OK (HardwareStatus): left_rear_wheel_joint" in details
+
+
+def test_missing_hardware_status_only_warns(board):
+    """Темы нет (драйвер старше vesc_nexus 2.2.0, в URDF нет status_publish_rate): сторожа не видно — WARN, не отказ."""
+    board.answer("ros2-control", "/vescsystem/hardware_status", "", rc=124)
+    level, details = verdicts(board())["3"]
+    assert level == "WARN" and "HardwareStatus нет (сообщений за 12 с нет)" in details
 
 
 def test_humble_list_controllers_format_is_read_too(board):
