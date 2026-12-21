@@ -189,16 +189,16 @@
 
 ## 5. `.github/workflows/**`
 
-Измерено: 32 workflow в дереве, все запускались в декабре. GitHub помнит ещё два, которых в дереве нет: `G-Agent-Mode-Tests.yml` (последний прогон 15.08.2026) и `L-Build-On-Branch-Push.yml` (22.08.2026) — выключить в настройках репозитория. Хозяин раздела — Боцман.
+Измерено: 32 workflow в дереве, все запускались в декабре. GitHub помнит ещё два, которых в дереве нет: `G-Agent-Mode-Tests.yml` (последний прогон 15.08.2026) и `L-Build-On-Branch-Push.yml` (22.08.2026) — выключить в настройках репозитория. **Исполнено 21.12:** оба выключены (`gh workflow disable`, состояние `disabled_manually`). Хозяин раздела — Боцман.
 
 | Что | Чем доказано | Когда |
 |---|---|---|
-| `python-version: '3.10'  # ROS Humble uses Python 3.10` — `G-Lint Code.yml:63,170,688,736`, `G-CC-Ref-Remote-Verify.yml:53` | по коду. В `G-Lint Code` на Python 3.10 идут четыре задачи: «Python Code Quality», «Offline Unit Tests», «Offline Unit Tests — tests/unit 1–4», «Repo Guards (lint)». Python робота на Lyrical — 3.14 | при переключении: 3.14. До него код ветки обязан жить на обоих |
-| `runs-on: ubuntu-22.04` — девять задач в восьми workflow: `G-Bridge-Protocol-Drift`, `G-Check-Container-Status-Tests`, `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-Run Tests` ×2, `G-TTS-Provider-Tests`, `G-WebXR-gltf-verify` | по коду | при переключении: образ CI Lyrical или `ubuntu-24.04` |
+| `python-version: '3.10'  # ROS Humble uses Python 3.10` — `G-Lint Code.yml:63,170,688,736`, `G-CC-Ref-Remote-Verify.yml:53` | по коду. В `G-Lint Code` на Python 3.10 идут четыре задачи: «Python Code Quality», «Offline Unit Tests», «Offline Unit Tests — tests/unit 1–4», «Repo Guards (lint)». Python робота на Lyrical — 3.14 | при переключении: 3.14. До него код ветки обязан жить на обоих **Исполнено:** #6810 (офлайн-тесты на CPython 3.14.11 — зелёные) |
+| `runs-on: ubuntu-22.04` — девять задач в восьми workflow: `G-Bridge-Protocol-Drift`, `G-Check-Container-Status-Tests`, `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-Run Tests` ×2, `G-TTS-Provider-Tests`, `G-WebXR-gltf-verify` | по коду | при переключении: образ CI Lyrical или `ubuntu-24.04` **Исполнено:** #6814 (`ubuntu-24.04`; задаче проверки контейнеров — свой Python, системный на 24.04 под PEP 668) |
 | `G-Dialog-Core-Package.yml:12` — «3.10 — Python робота (ROS Humble)» в матрице | по коду | добавить 3.14, 3.10 снять после переключения — Баюн |
-| `B-Build CI Image.yml:6-15` — правила тегов «пока develop и main на Humble» | по коду: в файле написано «пересмотреть» | при слиянии ветки в develop |
-| Имена задач и ссылки «Unit Tests (ROS2 Humble)» в комментариях `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-TTS-Provider-Tests`, `G-Run Tests.yml:872` | по коду: задача уже называется «Unit Tests (ROS2 Lyrical)» | поправить текст |
-| `L-Deploy and Verify.yml:190,217` — образы `*-humble-latest`, `voice-resources-humble-local` в комментариях | по коду | поправить текст |
+| `B-Build CI Image.yml:6-15` — правила тегов «пока develop и main на Humble» | по коду: в файле написано «пересмотреть» | при слиянии ветки в develop **Исполнено:** #6809 — источник `develop`, теги те же; первая сборка из `develop` 21.12 (50904343885) — smoke-тест прошёл |
+| Имена задач и ссылки «Unit Tests (ROS2 Humble)» в комментариях `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-TTS-Provider-Tests`, `G-Run Tests.yml:872` | по коду: задача уже называется «Unit Tests (ROS2 Lyrical)» | поправить текст **Исполнено:** `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard` — #6828; в `G-TTS-Provider-Tests` строки уже нет; `G-PR-Contract-Drift-Bot:7` и `G-Run Tests` («до 13.12.2026 … внутри Unit Tests (ROS2 Humble)») — история, оставлены |
+| `L-Deploy and Verify.yml:190,217` — образы `*-humble-latest`, `voice-resources-humble-local` в комментариях | по коду | поправить текст **Оставлено (Боцман):** это записи инцидентов #1379 и #4653 — имена образов тех дней; переписать — исказить историю |
 | `L-Build Single Service.yml` — ветка образа `apriltag` | см. §3.2 **Исполнено:** #6566 | вместе с Dockerfile |
 
 ---
