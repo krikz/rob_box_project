@@ -146,7 +146,7 @@
 | `scripts/utils/view_wheel_front_right_filtered.py` | 2026-07-24 | 0 |
 | `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 |
 
-Ещё четыре без ссылок, но свежее: `scripts/ci/update-workflows.sh`, `scripts/ci/e2e/yts.py` (05.11.2026), `scripts/robot_dev/nav2_scan_drop_hist.sh`, `scripts/robot_dev/rtabmap_covariance_check.sh` (23.11.2026).
+Ещё четыре без ссылок, но свежее: `scripts/ci/update-workflows.sh`, `scripts/ci/e2e/yts.py` (05.11.2026), `scripts/robot_dev/nav2_scan_drop_hist.sh`, `scripts/robot_dev/rtabmap_covariance_check.sh` (23.11.2026). **Исполнено (`scripts/robot_dev`, Зуб, 21.12):** #6824 — `nav2_scan_drop_hist.sh` (разбор лога для #5151) и `rtabmap_covariance_check.sh` (приёмка #5161) удалены: обе карточки закрыты 12.12, «удаляй» — Кузнец и Мотор (доска 21:42Z, 21:25Z).
 
 ### 4.3. Сломано и на Humble
 
