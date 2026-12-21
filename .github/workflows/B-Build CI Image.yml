@@ -1,26 +1,25 @@
 name: "B: Build CI Image"
 
 # Сборка CI-образа ghcr.io/krikz/rob-box-ci:lyrical (ROS 2 Lyrical на Ubuntu 26.04 Resolute и все зависимости
-# тестов) — его берут G: Run Tests и G: Lint Code на PR в feature/lyrical (#6302).
+# тестов) — его берут G: Run Tests и G: Lint Code (#6302).
 #
-# Пока develop и main на Humble, а feature/lyrical на Lyrical (#6302, раздел 2):
-#   * ИСТОЧНИК СБОРКИ — ТОЛЬКО feature/lyrical: собирается тот коммит ветки, что запустил workflow (push в
-#     feature/lyrical или ручной запуск «Use workflow from: feature/lyrical»). Запуск из другой ветки — отказ до
-#     сборки. Раньше этот файл (копия из develop) при ручном запуске собирал develop и писал тег :develop.
-#   * ТЕГИ — только lyrical и lyrical-<sha>. Теги :humble и :develop пишет файл develop (и cron main по нему);
-#     этот файл их не трогает.
-#   * schedule здесь нет: GitHub берёт cron только из файла ветки по умолчанию (main), то есть из версии Humble.
-#
-# При переключении develop на Lyrical (раздел 6 #6302) этот файл приходит в develop — тогда источник и теги
-# пересмотреть: cron main до релиза develop→main соберёт docker/ci/Dockerfile develop под тегом :humble.
+# С 21.12.2026 develop и main на Lyrical (перевод #6302, #6777):
+#   * ИСТОЧНИК СБОРКИ — ТОЛЬКО develop: собирается тот коммит ветки, что запустил workflow (push в develop,
+#     меняющий docker/ci/ или этот файл, или ручной запуск «Use workflow from: develop»). Запуск из другой ветки —
+#     отказ до сборки: ветки PR и feature/lyrical (только чтение до 27.12, потом удаляется) образ не перезаписывают.
+#     До перевода источником была feature/lyrical — после её заморозки правка docker/ci/Dockerfile в develop
+#     образ не пересобирала бы (опись уборки, §5).
+#   * ТЕГИ — только lyrical и lyrical-<sha>. Теги :humble и :develop образа Humble больше никто не пишет —
+#     они остаются как есть (ветка maint/humble).
+#   * schedule нет: образ меняется только вместе с docker/ci/.
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - feature/lyrical
+      - develop
     paths:
-      - 'docker/ci/Dockerfile'
+      - 'docker/ci/**'
       - '.github/workflows/B-Build CI Image.yml'
 
 permissions:
@@ -33,18 +32,18 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Only feature/lyrical
+      - name: Only develop
         env:
           TRIGGER_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          if [ "$TRIGGER_REF" != "refs/heads/feature/lyrical" ]; then
-            echo "::error::Образ rob-box-ci:lyrical собирается только из feature/lyrical, запуск из $TRIGGER_REF"
+          if [ "$TRIGGER_REF" != "refs/heads/develop" ]; then
+            echo "::error::Образ rob-box-ci:lyrical собирается только из develop, запуск из $TRIGGER_REF"
             exit 1
           fi
 
-      # Собираем тот коммит, что запустил workflow: push — его sha, dispatch — вершина feature/lyrical.
-      - name: Checkout feature/lyrical
+      # Собираем тот коммит, что запустил workflow: push — его sha, dispatch — вершина develop.
+      - name: Checkout develop
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -58,7 +57,7 @@ jobs:
           echo "short=${sha:0:7}" >> "$GITHUB_OUTPUT"
           grep -q 'ros-lyrical-ros-base' docker/ci/Dockerfile \
             || { echo "::error::docker/ci/Dockerfile не Lyrical"; exit 1; }
-          echo "Источник сборки: feature/lyrical @ ${sha}"
+          echo "Источник сборки: develop @ ${sha}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -125,6 +124,6 @@ jobs:
             "
           {
             echo "### rob-box-ci:lyrical"
-            echo "- source: feature/lyrical @ \`$SOURCE_SHA\`"
+            echo "- source: develop @ \`$SOURCE_SHA\`"
             echo "- digest: \`${{ steps.build.outputs.digest }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
