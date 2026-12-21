@@ -69,6 +69,15 @@ class Criteria:
     # по построению. Замер: 24 цели этажа — 0.09–0.27 м, 65 целей Depot — до 0.252 м. Решение передано
     # исполнителю владельцем 09.12.2026; до него здесь стояло предложение 0.5 м.
     arrive_m: float = 0.32
+    # #6825: точки ставятся на карте, «доехал» судится по позе карты у GOAL_END (что видят Nav2 и пользователь),
+    # а расхождение карты с истиной — отдельно: локализация у цели не дальше loc_at_goal_m (допуск чекера Nav2
+    # 0.25 м — дальше робот стоит не там, где говорит). Этаж 21.12: карта повёрнута на 0.12° — 0.11 м на x 49;
+    # по истине южные кабинеты 0.35 м (недоезд 0.25 по подъезду + сдвиг), по карте — 0.23–0.26.
+    loc_at_goal_m: float = 0.25
+    # «доехал» по позе карты (#6825) — так судит прогон этажа (``verdicts``, ``--arrive-by map``); False — по истине
+    arrive_by_map: bool = False
+    # замер позы у GOAL_END: ближайший парный замер maprec не дальше этого по времени
+    goal_sample_s: float = 1.0
     # нашёл себя: ошибка оценки держится в found_pos_m / found_yaw_deg не меньше found_hold_s,
     # и случилось это не позже found_budget_s sim-секунд после события (старт стека, телепорт).
     found_pos_m: float = 0.35
@@ -390,6 +399,9 @@ class GoalEnd:
     dur_s: float
     err_m: float
     recoveries: int
+    # #6825: поза карты у GOAL_END до цели и карта против истины (route.py пишет с 21.12; раньше — None)
+    map_err_m: float | None = None
+    loc_err_m: float | None = None
 
 
 def parse_events(lines: Iterable[str]) -> list[Event]:
@@ -407,6 +419,17 @@ def parse_events(lines: Iterable[str]) -> list[Event]:
     return out
 
 
+_GOAL_END_POSE_RE = re.compile(r"\bmap_err=(\S+) loc_err=(\S+)")
+
+
+def _finite(text: str) -> float | None:
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def parse_goal_ends(lines: Iterable[str]) -> list[GoalEnd]:
     out = []
     for line in lines:
@@ -414,8 +437,19 @@ def parse_goal_ends(lines: Iterable[str]) -> list[GoalEnd]:
         if not m:
             continue
         name, raw, sim, dur, err, em, rec = m.groups()
+        pose = _GOAL_END_POSE_RE.search(line)
+        map_err, loc_err = (_finite(pose.group(1)), _finite(pose.group(2))) if pose else (None, None)
         out.append(
-            GoalEnd(name, GoalOutcome.from_route(name, raw, int(em)), float(sim), float(dur), float(err), int(rec))
+            GoalEnd(
+                name,
+                GoalOutcome.from_route(name, raw, int(em)),
+                float(sim),
+                float(dur),
+                float(err),
+                int(rec),
+                map_err,
+                loc_err,
+            )
         )
     return out
 
@@ -465,10 +499,43 @@ ARRIVED, FALSE_SUCCESS, FAILED = "ARRIVED", "FALSE_SUCCESS", "FAILED"
 NAV2_REACHED = frozenset({"SUCCEEDED", "OUTSIDE_TOLERANCE"})
 
 
-def arrival(goal: GoalEnd, crit: Criteria = Criteria()) -> str:
-    """ARRIVED — Nav2 «дошёл» и истина у точки; FALSE_SUCCESS — Nav2 «дошёл», а робот не там; FAILED — не дошёл."""
+@dataclass(frozen=True)
+class GoalPose:
+    """Поза у ``GOAL_END`` по замеру maprec: ошибка позы карты до точки и ошибка локализации (карта − истина), м."""
+
+    map_err_m: float
+    loc_err_m: float
+
+
+def goal_pose(goal: GoalEnd, samples: Sequence, crit: Criteria = Criteria(), points: dict | None = None):
+    """``GoalPose`` цели: из строки ``GOAL_END`` (``map_err``/``loc_err``, route.py с 21.12), иначе по ближайшему
+    парному замеру maprec (не дальше ``goal_sample_s``); нет ни того ни другого — ``None``.
+
+    Цель уходит в Nav2 координатами точки этажа в кадре ``map`` (``route.py``), поэтому ошибка позы карты — от
+    оценки до этих же чисел.
+    """
+    if goal.map_err_m is not None and goal.loc_err_m is not None:
+        return GoalPose(goal.map_err_m, goal.loc_err_m)
+    point = (points if points is not None else points_by_name()).get(goal.name)
+    near = [s for s in _paired(samples) if abs(s.t - goal.sim) <= crit.goal_sample_s]
+    if point is None or not near:
+        return None
+    s = min(near, key=lambda s: abs(s.t - goal.sim))
+    return GoalPose(
+        math.hypot(s.estimate[0] - point.x, s.estimate[1] - point.y),
+        math.hypot(s.estimate[0] - s.truth[0], s.estimate[1] - s.truth[1]),
+    )
+
+
+def arrival(goal: GoalEnd, crit: Criteria = Criteria(), pose: GoalPose | None = None) -> str:
+    """ARRIVED — Nav2 «дошёл» и робот у точки; FALSE_SUCCESS — Nav2 «дошёл», а робот не там; FAILED — не дошёл.
+
+    С ``pose`` (#6825): у точки — по позе карты, и локализация не дальше ``loc_at_goal_m``. Без неё — по истине.
+    """
     if goal.outcome.result not in NAV2_REACHED:
         return FAILED
+    if pose is not None:
+        return ARRIVED if pose.map_err_m <= crit.arrive_m and pose.loc_err_m <= crit.loc_at_goal_m else FALSE_SUCCESS
     return ARRIVED if goal.err_m <= crit.arrive_m else FALSE_SUCCESS
 
 
@@ -641,11 +708,19 @@ def _pct(k: int, n: int) -> str:
     return f"{k}/{n} ({100.0 * k / n:.0f} %)" if n else "0/0"
 
 
-def route_verdict(block: str, goals: Sequence[GoalEnd], crit: Criteria = Criteria()) -> Verdict:
-    """Доля доездов, время в пути, стопы защиты и восстановления. PASS — доехал до каждой точки."""
+def route_verdict(
+    block: str, goals: Sequence[GoalEnd], crit: Criteria = Criteria(), samples: Sequence = ()
+) -> Verdict:
+    """Доля доездов, время в пути, стопы защиты и восстановления. PASS — доехал до каждой точки.
+
+    ``samples`` (maprec) с ``crit.arrive_by_map`` (#6825) — «доехал» по позе карты и строка локализации у целей;
+    иначе — по истине.
+    """
     if not goals:
         return Verdict(block, NOT_TRIGGERED, ("целей не было",))
-    kinds = [arrival(g, crit) for g in goals]
+    points = points_by_name()
+    poses = [goal_pose(g, samples, crit, points) if crit.arrive_by_map else None for g in goals]
+    kinds = [arrival(g, crit, p) for g, p in zip(goals, poses)]
     ok = kinds.count(ARRIVED)
     durs = sorted(g.dur_s for g in goals)
     facts = [
@@ -659,8 +734,23 @@ def route_verdict(block: str, goals: Sequence[GoalEnd], crit: Criteria = Criteri
             f"вне допуска чекера Nav2 по истине: {len(outside)} (ошибка до {max(g.err_m for g in outside):.2f} м): "
             + " ".join(g.name for g in outside)
         )
+    measured = [p for p in poses if p is not None]
+    if measured:
+        map_errs = sorted(p.map_err_m for p in measured)
+        loc_errs = sorted(p.loc_err_m for p in measured)
+        facts.append(
+            f"у цели по карте: медиана {statistics.median(map_errs):.2f}, макс {map_errs[-1]:.2f} м "
+            f"(планка {crit.arrive_m:.2f}); локализация (карта − истина): медиана {statistics.median(loc_errs):.2f}, "
+            f"макс {loc_errs[-1]:.2f} м (планка {crit.loc_at_goal_m:.2f}); по позе карты {len(measured)}/{len(goals)}"
+        )
+
+    def why(g, p):
+        if p is None:
+            return f"{g.name}({g.outcome.result},{g.err_m:.2f}м)"
+        return f"{g.name}({g.outcome.result},карта {p.map_err_m:.2f}м,локализация {p.loc_err_m:.2f}м)"
+
     for kind in (FALSE_SUCCESS, FAILED):
-        bad = [f"{g.name}({g.outcome.result},{g.err_m:.2f}м)" for g, k in zip(goals, kinds) if k == kind]
+        bad = [why(g, p) for g, p, k in zip(goals, poses, kinds) if k == kind]
         if bad:
             facts.append(f"{kind}: " + " ".join(bad))
     return Verdict(block, PASS if ok == len(goals) else FAIL, tuple(facts))
@@ -976,11 +1066,11 @@ def evaluate(
     route_goals = [g for s in of("route") for g in s.goals]
     surveyed = any(e.kind.startswith("SURVEY_") for s in of("map") for e in s.events)
     return [
-        survey_verdict(of("map")) if surveyed else route_verdict("map", map_goals, crit),
+        survey_verdict(of("map")) if surveyed else route_verdict("map", map_goals, crit, samples),
         drift_verdict(of("map"), samples, crit, block="map_drift"),
         map_cover_verdict(map_grid, crit),
         registry_verdict(tool_results),
-        route_verdict("route", route_goals, crit),
+        route_verdict("route", route_goals, crit, samples),
         drift_verdict(of("route"), samples, crit),
         fix_verdict("restart", of("restart"), samples, crit),
         fix_verdict("global_loc", of("start"), samples, crit),
@@ -1050,6 +1140,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--starts", type=int, default=6)
     ap.add_argument("--seed", type=int, default=4468)
     ap.add_argument("--voice", type=int, default=0)
+    ap.add_argument(
+        "--arrive-by",
+        choices=("map", "truth"),
+        default="map",
+        help="verdicts: «доехал» по позе карты у GOAL_END и локализация отдельно (#6825) или по истине Gazebo",
+    )
     a = ap.parse_args(argv)
     if a.cmd == "tour":
         print(" ".join(explore_tour()))
@@ -1076,7 +1172,9 @@ def main(argv: list[str] | None = None) -> int:
         print("ESTIMATE " + json.dumps(est, ensure_ascii=False))
     else:
         events, goals, samples, tools = load_run(Path(a.args[0]))
-        for v in evaluate(events, goals, samples, tool_results=tools, map_grid=load_map_grid(Path(a.args[0]))):
+        crit = Criteria(arrive_by_map=a.arrive_by == "map")
+        verdicts = evaluate(events, goals, samples, crit, tool_results=tools, map_grid=load_map_grid(Path(a.args[0])))
+        for v in verdicts:
             print(v.line())
     return 0
 

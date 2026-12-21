@@ -45,6 +45,12 @@ YAW_GOAL_TOLERANCE = 0.22
 # YAW_GOAL_TOLERANCE выше, не эта планка.
 ACCEPT_XY_TOLERANCE = 0.32
 ACCEPT_YAW_TOLERANCE = 0.35
+# #6825: чем мерить «у точки». truth — истина Gazebo (Depot, решение выше). map — поза карты у GOAL_END: точки
+# этажа ставятся на карте, и робот говорит о себе по ней; расхождение карты с истиной — отдельной причиной loc,
+# если больше допуска чекера (дальше робот стоит не там, где говорит). Этаж 21.12: карта повёрнута на 0.12°,
+# у южных кабинетов истина 0.35 м при 0.23–0.26 по карте. Выбор — ROUTE_ACCEPT_FRAME (по умолчанию truth).
+ACCEPT_FRAMES = ("truth", "map")
+ACCEPT_LOC_TOLERANCE = XY_GOAL_TOLERANCE
 # #5151: имя историческое. tf_buffer_duration в yaml узел не читает (пин a0970867,
 # costmap_2d_ros.cpp:181 — буфер без cache_time, дефолт tf2 10 с). 30 с — предел ожидания
 # кадра odom→base_footprint и active навигатора до первой цели, не TIMEOUT цели и не кэш TF.
@@ -99,6 +105,18 @@ def hil_result(nav_status, gt, goal):
     return nav_status if inside_sent_goal(gt, goal) else "OUTSIDE_TOLERANCE"
 
 
+def goal_end_errors(map_pose, gt, goal):
+    """У GOAL_END (#6825): поза карты до отправленной цели (м, рад) и карта против истины (м). Нет позы — nan."""
+    nan = float("nan")
+    if map_pose is None:
+        return {"map_err": nan, "map_yaw_err": nan, "loc_err": nan}
+    return {
+        "map_err": math.dist(map_pose[:2], goal[:2]),
+        "map_yaw_err": yaw_err_rad(map_pose[2], goal[2]),
+        "loc_err": math.dist(map_pose[:2], gt[:2]) if gt else nan,
+    }
+
+
 def _over(err, tol):
     """Ошибка больше допуска. Нет числа или nan — тоже промах, не выдуманный ноль."""
     return err is None or not math.isfinite(err) or err > tol
@@ -111,8 +129,19 @@ def _over(err, tol):
 _ACCEPT_OK_STATUS = frozenset({"STATUS_SUCCEEDED", "OUTSIDE_TOLERANCE"})
 
 
-def _accept_fail_reasons(nav_status, xy_err, yaw_err, dur, timeout):
-    """Почему точка не прошла приёмку. Пустой список — PASS. TIMEOUT не переименовываем."""
+def accept_frame(environ=None):
+    """``ROUTE_ACCEPT_FRAME``: truth (по умолчанию) или map; иное — отказ, а не тихая подмена."""
+    frame = (environ if environ is not None else os.environ).get("ROUTE_ACCEPT_FRAME", "truth") or "truth"
+    if frame not in ACCEPT_FRAMES:
+        raise ValueError(f"ROUTE_ACCEPT_FRAME={frame!r}: нужно одно из {ACCEPT_FRAMES}")
+    return frame
+
+
+def _accept_fail_reasons(nav_status, xy_err, yaw_err, dur, timeout, loc_err=None):
+    """Почему точка не прошла приёмку. Пустой список — PASS. TIMEOUT не переименовываем.
+
+    ``loc_err`` (приёмка по позе карты, #6825) — расхождение карты с истиной; больше допуска чекера — ``loc``.
+    """
     reasons = []
     if nav_status == "TIMEOUT" or dur is None or not math.isfinite(dur) or dur > timeout:
         reasons.append("timeout")
@@ -122,29 +151,36 @@ def _accept_fail_reasons(nav_status, xy_err, yaw_err, dur, timeout):
         reasons.append("xy")
     if _over(yaw_err, ACCEPT_YAW_TOLERANCE):
         reasons.append("yaw")
+    if loc_err is not None and _over(loc_err, ACCEPT_LOC_TOLERANCE):
+        reasons.append("loc")
     return reasons
 
 
-def accept_point(nav_status, xy_err, yaw_err, dur, timeout=TIMEOUT):
+def accept_point(nav_status, xy_err, yaw_err, dur, timeout=TIMEOUT, loc_err=None):
     """Приёмка одной точки Depot по истине Gazebo (docs/shifu-decisions.md#d-20261120-depot-gt-032-035).
 
     PASS только если Nav2 сообщил успех (STATUS_SUCCEEDED или OUTSIDE_TOLERANCE —
     успех вне допуска чекера), xy ≤ 0.32 м, |yaw| ≤ 0.35 рад и dur ≤ TIMEOUT (200 с).
     ``hil_result`` не трогает: тот считает допуск goal checker.
     Вернуть ``(verdict, reasons)``: ``("PASS", [])`` либо
-    ``("FAIL", ["timeout"|"not_succeeded"|"xy"|"yaw", ...])``.
+    ``("FAIL", ["timeout"|"not_succeeded"|"xy"|"yaw"|"loc", ...])``. Приёмка по позе карты (#6825): ``xy_err`` /
+    ``yaw_err`` — от позы карты, ``loc_err`` — карта против истины.
     """
-    reasons = _accept_fail_reasons(nav_status, xy_err, yaw_err, dur, timeout)
+    reasons = _accept_fail_reasons(nav_status, xy_err, yaw_err, dur, timeout, loc_err)
     return ("FAIL", reasons) if reasons else ("PASS", [])
 
 
-def acceptance_line(rows):
+def acceptance_line(rows, frame="truth"):
     """Итог маршрута: ``ПРИЁМКА (0.32 м / 0.35 рад): N/M PASS`` и FAIL с причиной.
 
-    ``rows`` — ``(name, "PASS"|"FAIL", reasons)``. ``N/M`` — сколько точек проехали.
+    ``rows`` — ``(name, "PASS"|"FAIL", reasons)``. ``N/M`` — сколько точек проехали. ``frame`` map (#6825) —
+    в заголовке «по позе карты» и планка локализации.
     """
     passed = sum(1 for _name, verdict, _reasons in rows if verdict == "PASS")
-    head = f"ПРИЁМКА ({ACCEPT_XY_TOLERANCE:.2f} м / {ACCEPT_YAW_TOLERANCE:.2f} рад): {passed}/{len(rows)} PASS"
+    bar = f"{ACCEPT_XY_TOLERANCE:.2f} м / {ACCEPT_YAW_TOLERANCE:.2f} рад"
+    if frame == "map":
+        bar += f" по позе карты, локализация {ACCEPT_LOC_TOLERANCE:.2f} м"
+    head = f"ПРИЁМКА ({bar}): {passed}/{len(rows)} PASS"
     fails = [f"{name} FAIL ({', '.join(reasons)})" for name, verdict, reasons in rows if verdict != "PASS"]
     return head if not fails else head + "; " + "; ".join(fails)
 
@@ -416,12 +452,18 @@ def _send(n, cl, name, goal, target, last_pose, timeout, stop):
     yaw_err = yaw_err_rad(n.gt[2], last_pose[2]) if n.gt else float("nan")
     dur = e_sim - s_sim
     result = hil_result(result, n.gt, last_pose)
-    verdict, reasons = accept_point(result, err, yaw_err, dur, timeout)
+    errs = goal_end_errors(n.map_pose(), n.gt, last_pose)
+    frame = accept_frame()
+    if frame == "map":
+        verdict, reasons = accept_point(result, errs["map_err"], errs["map_yaw_err"], dur, timeout, errs["loc_err"])
+    else:
+        verdict, reasons = accept_point(result, err, yaw_err, dur, timeout)
     em = n.em_episodes - em0
     why = ",".join(reasons) if reasons else "-"
     print(
         f"{ts()} GOAL_END {name} result={result} sim={e_sim:.2f} frame={e_fr} dur_sim={dur:.1f} "
-        f"err={err:.3f} em_episodes={em} recoveries={n.recoveries} gt={n.gt} accept={verdict} why={why}",
+        f"err={err:.3f} em_episodes={em} recoveries={n.recoveries} gt={n.gt} accept={verdict} why={why} "
+        f"map_err={errs['map_err']:.3f} loc_err={errs['loc_err']:.3f} accept_frame={frame}",
         flush=True,
     )
     return result, em, (verdict, reasons)
@@ -457,6 +499,7 @@ def run_lane(n, cl, name, poses, timeout, stop=None):
 
 
 def main():
+    accept_frame()  # ROUTE_ACCEPT_FRAME проверить до первой цели
     rclpy.init()
     n = Mon()
     cl = wait_ready(n)
@@ -473,7 +516,7 @@ def main():
         t1 = time.time()
         while time.time() - t1 < 1.5:
             rclpy.spin_once(n, timeout_sec=0.05)
-    print(acceptance_line(points), flush=True)
+    print(acceptance_line(points, accept_frame()), flush=True)
     rclpy.shutdown()
 
 
