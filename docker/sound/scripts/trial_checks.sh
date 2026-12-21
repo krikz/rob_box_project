@@ -11,7 +11,8 @@
 # Строка на проверку: «[N] что: PASS|WARN|FAIL|INFO — подробности». --distro — какой дистрибутив ждём в контейнерах
 # (humble — сухой прогон до перевода). --min-age-min — сколько минут должен прожить младший контейнер, чтобы строка 2
 # (перезапуски) что-то значила (по умолчанию 10). ROB_BOX_REPO — чекаут платы (по умолчанию ~/rob_box_project),
-# SCORES_DIR — каталог пака партитур (по умолчанию /opt/rob_box/scores). Строка 12 — состав образа голоса для
+# SCORES_DIR — каталог пака партитур (по умолчанию /opt/rob_box/scores), SENSOR_HUB_DEVICE — устройство платы датчиков
+# на Sound Pi (по умолчанию /dev/sensor_hub). Строка 12 — состав образа голоса для
 # наборов после испытания: audio_common_msgs из apt (#6408), без pixel_ring (#6407), ядро диалога = пин чекаута.
 # Код выхода 1, если есть FAIL, иначе 0.
 set -uo pipefail
@@ -275,12 +276,38 @@ check_telegram() {
 }
 
 check_sensors() {
-    local up firmware real
-    up=$(grep -E 'perception_bridge up' <<<"${LOGS[sensor-bridge]:-}" | tail -n 1)
-    firmware=$(grep -E 'sensor hub: firmware' <<<"${LOGS[sensor-bridge]:-}" | tail -n 1)
-    real=$(log_count sensor-bridge 'sensor hub reports real sensors')
-    if [ -z "$up" ] || [[ "$up" == *stub=True* ]] || [ -z "$firmware" ]; then
+    # Журнал контейнера копится с его создания, а плату могут снять или потерять позже: 21.12.2026 её вынули из USB,
+    # и строка «sensor hub: firmware» прошлой загрузки давала PASS. Идём по журналу по порядку: «is gone» и «is not
+    # there yet» отменяют всё, что плата сказала о себе раньше; «opened» и новый старт узла начинают счёт заново.
+    local state up firmware real gone device note
+    state=$(awk '
+        /Sensor UART .* is not there yet/ { waiting = 1; gone = $0 }
+        /perception_bridge up/ { up = $0; firmware = ""; real = 0; if (!waiting) gone = ""; waiting = 0 }
+        /Sensor UART .* is gone/ { gone = $0; firmware = ""; real = 0 }
+        /Sensor UART .* opened; talking/ { gone = ""; firmware = ""; real = 0 }
+        /sensor hub: firmware/ { firmware = $0 }
+        /sensor hub reports real sensors/ { real = 1 }
+        /sensor hub is in SIMULATION mode/ { real = 0 }
+        END { printf "%s\n%s\n%s\n%s\n", up, firmware, real + 0, gone }
+    ' <<<"${LOGS[sensor-bridge]:-}")
+    {
+        IFS= read -r up
+        IFS= read -r firmware
+        IFS= read -r real
+        IFS= read -r gone
+    } <<<"$state"
+    device="${SENSOR_HUB_DEVICE:-/dev/sensor_hub}"
+    if [ -e "$device" ]; then
+        note="$device на Sound Pi есть"
+    else
+        note="$device на Sound Pi нет"
+    fi
+    if [ -z "$up" ] || [[ "$up" == *stub=True* ]]; then
         verdict 8 "плата датчиков" FAIL "up: ${up:-нет}; firmware: ${firmware:-нет}"
+    elif [ -n "$gone" ]; then
+        verdict 8 "плата датчиков" FAIL "платы нет, мост её ждёт: ${gone##*]: }; $note"
+    elif [ -z "$firmware" ]; then
+        verdict 8 "плата датчиков" FAIL "порт открыт, плата о себе не сказала: firmware нет; $note"
     elif [ "${real:-0}" -eq 0 ]; then
         verdict 8 "плата датчиков" WARN "нет «sensor hub reports real sensors»; ${firmware##*]: }"
     else
