@@ -13,7 +13,7 @@ import os
 import random
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import rclpy
@@ -119,6 +119,29 @@ def dispatch_sound_stop(node, data: str) -> None:
         return
     if body.startswith("{"):
         abort_chimera(node, body)
+
+
+def load_effect_sounds(node, directory: str) -> Tuple[int, int]:
+    """mp3 эффектов из ``directory`` в ``node.sounds``; вернуть ``(загружено, mp3 в каталоге)``.
+
+    Рядом с mp3 лежат README, каталог звуков и скрипты подготовки пака — в счёт «из скольки» они не идут: строка
+    «54/62» читалась как восемь потерянных звуков при восьми файлах не-mp3. Битый mp3 в словарь не попадает и
+    остаётся виден в счёте и строкой ошибки с именем файла.
+    """
+    mp3_files = [filename for filename in os.listdir(directory) if filename.endswith(".mp3")]
+    loaded = 0
+    for filename in mp3_files:
+        sound_name = filename.replace(".mp3", "")
+        try:
+            audio = AudioSegment.from_mp3(os.path.join(directory, filename))
+            if node.volume_db != 0:
+                audio = audio + node.volume_db
+            node.sounds[sound_name] = audio
+            loaded += 1
+            node.get_logger().info(f"  ✓ {sound_name}: {len(audio)}ms, {audio.frame_rate}Hz")
+        except Exception as e:
+            node.get_logger().error(f"  ❌ Ошибка загрузки {filename}: {e}")
+    return loaded, len(mp3_files)
 
 
 def load_chimera_clips(node, directory: str) -> int:
@@ -311,28 +334,8 @@ class SoundNode(SoundRequestsMixin, Node):
             self.get_logger().warning(f"⚠️ Файл catalog.json не найден: {catalog_path}")
 
         # mp3 эффектов. Клипы Химеры уже загружены из package_dir() в начале метода.
-        loaded_count = 0
-        for filename in os.listdir(self.sound_pack_dir):
-            if filename.endswith(".mp3"):
-                sound_name = filename.replace(".mp3", "")
-                filepath = os.path.join(self.sound_pack_dir, filename)
-
-                try:
-                    # Загрузить MP3
-                    audio = AudioSegment.from_mp3(filepath)
-
-                    # Применить регулировку громкости
-                    if self.volume_db != 0:
-                        audio = audio + self.volume_db
-
-                    self.sounds[sound_name] = audio
-                    loaded_count += 1
-                    self.get_logger().info(f"  ✓ {sound_name}: {len(audio)}ms, {audio.frame_rate}Hz")
-
-                except Exception as e:
-                    self.get_logger().error(f"  ❌ Ошибка загрузки {filename}: {e}")
-
-        self.get_logger().info(f"✅ Загружено звуков: {loaded_count}/{len(os.listdir(self.sound_pack_dir))}")
+        loaded_count, mp3_count = load_effect_sounds(self, self.sound_pack_dir)
+        self.get_logger().info(f"✅ Загружено звуков: {loaded_count}/{mp3_count}")
         clips = load_answer_clips(self)
         if clips:
             self.get_logger().info(f"✅ Клипов режима «отвечай звуками»: {clips}")
