@@ -248,10 +248,10 @@ M1_GOAL_PROBE_DIR="$HOME/rob_box_hil/m1-goal-probe" M1_YAWATGOAL_ISOLATE=1 \
 M1_REPEAT_SHORT_CIRCUIT=false M1_REPEAT_TRANS_STOPPED=0.03 \
     bash scripts/hil/repeat/run_m1_repeat.sh
 
-# В окружении ROS2 Humble с сообщениями, после off. /run содержит артефакты попытки.
+# В окружении ROS 2 (Lyrical) с сообщениями, после off. /run содержит артефакты попытки.
 docker run --rm --network none --entrypoint /bin/bash \
     -v "$M1_REPEAT_OUT:/run:ro" -v "$PWD/scripts/hil/diagnostics:/diag:ro" rob_box_sim:hil \
-    -c 'source /opt/ros/humble/setup.bash && python3 /diag/compare_goal_check.py /run' \
+    -c 'source /opt/ros/lyrical/setup.bash && python3 /diag/compare_goal_check.py /run' \
     >"$M1_REPEAT_OUT/goal_check_comparison.json"
 ```
 
@@ -497,7 +497,7 @@ docker exec rob-box-hil-gazebo ign topic -t /rob_box/guests -m ignition.msgs.Str
 ```bash
 params=$(printf '%s' '{"turn": false}' | base64 -w0)
 docker exec -i voice-assistant bash -lc \
-  "source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - face_group $params 40" \
+  "source /opt/ros/lyrical/setup.bash; source /ws/install/setup.bash; python3 - face_group $params 40" \
   < scripts/music/live_check_mcp_call.py
 ```
 
@@ -596,7 +596,7 @@ scripts/hil/hil.sh on
 Истина пишется без узла ROS (граф робота не трогаем), на песочнице:
 
 ```bash
-docker exec rob-box-hil-gazebo bash -c 'source /opt/ros/humble/setup.bash;
+docker exec rob-box-hil-gazebo bash -c 'source /opt/ros/lyrical/setup.bash;
     exec ign topic -e --json-output -t /model/rob_box/ground_truth/odom' > truth.jsonl &     # 20 сообщений в секунду
 # ... заезд ...
 docker exec rob-box-hil-gazebo pkill -f ground_truth/odom

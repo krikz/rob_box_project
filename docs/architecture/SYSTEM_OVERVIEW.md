@@ -504,7 +504,7 @@ Sound Pi (до ADR-0159 PR-7 — Vision Pi) обслуживает **внешн�
 ```
 docker/
 ├── base/                        # Базовые образы
-│   ├── ros2-humble-base/       # ROS 2 + Zenoh
+│   ├── Dockerfile.ros2-zenoh   # ROS 2 Lyrical + Zenoh
 │   └── ros2-dev-base/          # + dev tools
 ├── main/                        # Main Pi сервисы
 │   ├── docker-compose.yaml

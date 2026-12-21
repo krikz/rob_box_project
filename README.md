@@ -13,7 +13,7 @@
   <br/><sub>Лицо ровера на NeoPixel-матрицах. Картинка из репозитория <a href="https://github.com/krikz/ros2leds/blob/main/docs/images/rover.gif">ros2leds</a>.</sub>
 </div>
 
-РОББОКС — образовательный проект робота-доставщика для помещений. Три Raspberry Pi 5 на борту, ROS 2 Humble,
+РОББОКС — образовательный проект робота-доставщика для помещений. Три Raspberry Pi 5 на борту, ROS 2 Lyrical,
 Docker, Zenoh. Репозиторий ведёт товарищ Шифу; код и документы пишут люди и AI-агенты по правилам из [AGENTS.md](AGENTS.md).
 
 ## Что умеет
@@ -57,7 +57,7 @@ Docker, Zenoh. Репозиторий ведёт товарищ Шифу; код
 - **Привод:** 4 колеса 10″ от электросамоката, 4× VESC на CAN, драйвер [vesc_nexus](https://github.com/krikz/vesc_nexus) (сабмодуль).
 - **Датчики:** OAK-D-Lite, лидар LSLIDAR N10, ReSpeaker Mic Array v2.0, плата ESP32 [robot_sensor_hub](https://github.com/krikz/robot_sensor_hub).
 - **Питание:** две гироскутерные батареи smartONE 10S2P Li-ion, 36 В номинал, 42 В заряженные ([HARDWARE.md](docs/architecture/HARDWARE.md)).
-- **ПО:** ROS 2 Humble, Zenoh (`rmw_zenoh_cpp`), Docker Compose. Каталоги `config/` и `scripts/` монтируются volumes, а не копируются в образ.
+- **ПО:** ROS 2 Lyrical (с 21.12.2026; последний Humble — ветка `maint/humble`, метка `humble-last`), Zenoh (`rmw_zenoh_cpp`), Docker Compose. Каталоги `config/` и `scripts/` монтируются volumes, а не копируются в образ.
 
 ## Архитектура
 

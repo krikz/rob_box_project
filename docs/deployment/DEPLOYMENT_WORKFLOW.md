@@ -152,7 +152,7 @@ python scripts/robot_dev/deploy_gate.py post f13f3d132
 деплой падает до любых изменений контейнеров, работающий стек сохранён.
 
 Для production `IMAGE_TAG=latest`, и проверяются не плавающие
-`*-humble-latest`, а пины `*-latest-<sha>` из
+`*-<дистрибутив>-latest` (с 21.12.2026 — `lyrical`), а пины `*-latest-<sha>` из
 `docker/{main,vision,sound}/.image-versions.latest` того же checkout'а.
 Плавающего тега (`latest`, `dev`, `test`, `local` без суффикса sha) в этих
 файлах быть не должно: предпроверка такой пин отвергает.
@@ -626,8 +626,8 @@ cd ~/rob_box_project/docker/<роль> && bash ../../scripts/deploy/deployed_env
 cd ~/rob_box_project/docker/<роль> && bash ../../scripts/deploy/deployed_env.sh exec docker compose up -d --pull never
 ```
 
-Зачем. С одним `.env` юнит собирал имена образов с голым тегом канала (`…-humble-dev`), а деплой
-ставит SHA-теги (`…-humble-dev-31dca63`). Образов с голым тегом на плате нет, а юнит при остановке
+Зачем. С одним `.env` юнит собирал имена образов с голым тегом канала (`…-<дистрибутив>-dev`), а деплой
+ставит SHA-теги (`…-<дистрибутив>-dev-31dca63`). Образов с голым тегом на плате нет, а юнит при остановке
 делает `compose down` — после штатной перезагрузки стек не поднялся бы (Sound Pi, 09.12.2026, #5324).
 
 Пока новый юнит не установлен, на плате работает старый: перезагружать её штатно нельзя.
@@ -1055,7 +1055,7 @@ Permission denied (publickey,password)
 3. Проверить что контейнеры запустились: `docker ps`
 4. Вручную проверить топики:
    ```bash
-   docker exec oak-d bash -c 'source /opt/ros/humble/setup.bash && ros2 topic list'
+   docker exec oak-d bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && ros2 topic list'
    ```
 
 ### Проблема: Workflow создает false positive issues
