@@ -757,12 +757,11 @@ def test_stale_route_is_not_the_shared_out_log():
 
 
 def test_goal_env_selects_route_point():
-    """M1_REPEAT_GOAL=R7: то же имя в runvideo.sh, GOAL_SEND и в grep GOAL_END."""
+    """M1_REPEAT_GOAL=R7: то же имя в runvideo.sh и в GOAL_SEND (grep GOAL_END был только у пробы goal-checker, убрана)."""
     script = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
     assert 'GOAL="${M1_REPEAT_GOAL:-M1}"' in script
     assert "./runvideo.sh '$GOAL'" in script
     assert 'log "GOAL_SEND run_id=$RUN_ID goal=$GOAL' in script
-    assert 'GOAL_END $GOAL result=' in script
     assert "^[MR][0-9]{1,2}$" in script
 
 
