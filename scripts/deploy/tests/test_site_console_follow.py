@@ -118,6 +118,8 @@ class FakeSite:
             self.env_file.chmod(0o600)
         self.container: dict | None = {"status": "running", "image": IMAGE_OLD}
         self.images = {IMAGE_OLD, IMAGE_NEW}
+        # Порядок выдачи `docker images` — новые первыми; в нём же шаг ищет образ того же отпечатка.
+        self.image_order: list[str] = [IMAGE_NEW, IMAGE_OLD]
         self.registry: set[str] = set()
         self.health_of = {IMAGE_OLD: health(), IMAGE_NEW: health()}
         # Сколько опросов консоль с этим образом ещё не healthy; None — не встаёт вовсе.
@@ -129,6 +131,7 @@ class FakeSite:
         # Метки образов (отпечаток входов, дистрибутив) и архитектура; None — образ без меток.
         self.labels: dict[str, dict | None] = {IMAGE_OLD: labels(FP_OLD), IMAGE_NEW: labels(FP_NEW)}
         self.arch = "amd64"
+        self.arch_of: dict[str, str] = {}
         # Отпечаток чекаута, который «посчитает» source_hash.sh; None — скрипт упал.
         self.fingerprint: str | None = FP_NEW
         self.spec_error: Exception | None = None
@@ -191,12 +194,19 @@ class FakeSite:
                 return 1, "Error: No such image"
             if args[4] == "{{json .Config.Labels}}|{{.Architecture}}":
                 found = self.labels.get(args[-1])
-                return 0, f"{json.dumps(found)}|{self.arch}\n"
+                return 0, f"{json.dumps(found)}|{self.arch_of.get(args[-1], self.arch)}\n"
             if "Config.Labels" in args[4]:
                 assert follow.REVISION_LABEL in args[4], args
                 label = self.revision_label.get(args[-1])
                 return (1, "template: index of untyped nil") if label is None else (0, label + "\n")
             return 0, "sha256:abc\n"
+        if verb == "images":
+            assert args[2] == "--filter" and args[4:] == ["--format", "{{.Repository}}:{{.Tag}}"], args
+            wanted = args[3].removeprefix(f"label={follow.FINGERPRINT_LABEL}=")
+            return 0, "".join(
+                f"{image}\n" for image in self.image_order
+                if image in self.images and (self.labels.get(image) or {}).get(follow.FINGERPRINT_LABEL) == wanted
+            )
         if verb == "pull":
             if args[-1] in self.registry:
                 self.images.add(args[-1])
@@ -535,6 +545,77 @@ def test_no_image_for_the_commit_means_the_console_is_behind(site: FakeSite) -> 
     assert "консоль отстала" in warning and IMAGE_NEW in warning and "build_site_image.py" in warning
     assert FP_OLD[:12] in warning and FP_NEW[:12] in warning
     assert not any(call[1] == "logs" for call in site.calls if call[0] == "docker")
+
+
+TWIN_TAG = "dev-fcf3295-amd64"
+TWIN = f"{PREFIX}:quest-lyrical-{TWIN_TAG}"
+
+
+def with_twin(site: FakeSite, image: str = TWIN, **label_overrides) -> None:
+    """Образа коммита выкатки нет, зато в демоне есть образ другого коммита (вершина ветки до пинов)."""
+    site.images.discard(IMAGE_NEW)
+    site.images.add(image)
+    site.image_order.insert(0, image)
+    site.labels[image] = {**labels(FP_NEW), **label_overrides}
+    site.health_of[image] = health()
+    site.unhealthy_polls[image] = 1
+
+
+def test_image_of_the_same_fingerprint_stands_in_for_the_missing_image_of_the_commit(site: FakeSite) -> None:
+    """Набор №4, 21.12.2026: образ консоли собирали руками с коммита ветки испытания, хотя сверху только пины."""
+    with_twin(site)
+    report = site.follow()
+    assert site.container["image"] == TWIN and site.env_tag == TWIN_TAG and site.clone_head == COMMIT_NEW
+    assert warnings(report) == []
+    expected = f"образа {IMAGE_NEW} нет — беру {TWIN}: тот же отпечаток входов {FP_NEW[:12]}"
+    assert any(expected in line for line in report.lines)
+
+
+@pytest.mark.parametrize(
+    ("image", "overrides"),
+    [
+        (TWIN, {follow.FINGERPRINT_LABEL: FP_OLD}),
+        (TWIN, {follow.DISTRO_LABEL: "humble"}),
+        (f"{PREFIX}:quest-lyrical-dev-fcf3295-arm64", {}),
+        (f"{PREFIX}:quest-humble-{TWIN_TAG}", {}),
+        (f"other.registry/krikz/rob_box:quest-lyrical-{TWIN_TAG}", {}),
+        (f"{PREFIX}:quest-lyrical-latest", {}),
+    ],
+    ids=[
+        "other-fingerprint",
+        "other-distro-label",
+        "other-platform",
+        "other-distro-name",
+        "other-repository",
+        "no-commit-tag",
+    ],
+)
+def test_image_that_is_not_the_same_by_content_does_not_stand_in(site: FakeSite, image: str, overrides: dict) -> None:
+    with_twin(site, image, **overrides)
+    report = site.follow()
+    assert untouched(site)
+    (warning,) = warnings(report)
+    assert "консоль отстала" in warning and "с тем же отпечатком в демоне нет" in warning
+
+
+def test_without_a_checkout_fingerprint_no_image_stands_in(site: FakeSite) -> None:
+    with_twin(site)
+    site.fingerprint = None
+    report = site.follow()
+    assert untouched(site)
+    assert not [call for call in site.calls if call[:2] == ["docker", "images"]], "искать по пустому отпечатку нечего"
+    assert "консоль отстала" in warnings(report)[0]
+
+
+def test_twin_of_another_architecture_is_skipped_for_the_next_one(site: FakeSite) -> None:
+    """Образы с меткой того же отпечатка, но другой архитектуры (по ошибке) пропускаются — берётся следующий годный."""
+    older = f"{PREFIX}:quest-lyrical-dev-1234567-amd64"
+    with_twin(site, older)
+    with_twin(site)
+    site.arch_of = {TWIN: "arm64"}
+    report = site.follow()
+    assert site.container["image"] == older and site.env_tag == "dev-1234567-amd64"
+    assert warnings(report) == []
 
 
 def test_image_of_the_commit_built_from_other_inputs_needs_a_human(site: FakeSite) -> None:
