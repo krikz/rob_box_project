@@ -18,6 +18,8 @@ UNIT = REPO_ROOT / "host" / "sound" / "robbox-sound.service"
 
 # Замер 07.11: на холодном старте роутер не успел за 30 + 20 x 5 = 130 с.
 MIN_WAIT_SECONDS = 180
+# Замер 21.12.2026 (включение питания): адрес eth0 по DHCP — на 47-й секунде загрузки Sound Pi.
+ETH0_ADDRESS_SECONDS = 47
 
 
 def _seconds(value: str) -> int:
@@ -37,6 +39,21 @@ def test_zenoh_router_waits_long_enough_for_cold_start() -> None:
     hc = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]["healthcheck"]
     window = _seconds(hc["start_period"]) + hc["retries"] * _seconds(hc["interval"])
     assert window >= MIN_WAIT_SECONDS, f"окно ожидания роутера {window} с < {MIN_WAIT_SECONDS} с"
+
+
+def test_zenoh_router_waits_for_eth0_address_inside_health_window() -> None:
+    """Включение питания 21.12.2026: адрес eth0 пришёл на 47-й секунде загрузки, zenohd до этого выходил сразу
+    (8 перезапусков), и `compose up` юнита дважды упал. Старт роутера ждёт адрес сам; ждать он должен дольше замера
+    и меньше окна healthcheck — иначе compose объявит роутер unhealthy раньше, чем скрипт запустит zenohd."""
+    router = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]
+    env = dict(item.split("=", 1) for item in router["environment"])
+    default = re.fullmatch(r"\$\{ZENOH_LISTEN_WAIT_S:-(\d+)\}", env["ZENOH_LISTEN_WAIT_S"])
+    assert default, env["ZENOH_LISTEN_WAIT_S"]
+    wait = int(default.group(1))
+    hc = router["healthcheck"]
+    window = _seconds(hc["start_period"]) + hc["retries"] * _seconds(hc["interval"])
+    assert wait >= 2 * ETH0_ADDRESS_SECONDS, f"ожидание адреса {wait} с — меньше двух замеров по {ETH0_ADDRESS_SECONDS} с"
+    assert wait < window, f"ожидание адреса {wait} с не меньше окна healthcheck {window} с"
 
 
 def test_unit_retries_after_failed_compose_up() -> None:
