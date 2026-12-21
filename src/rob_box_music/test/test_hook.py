@@ -81,6 +81,45 @@ def test_slow_ringtone_is_scaled_to_the_track_tempo():
     assert all((e.beat * 4).is_integer() for e in slow.notes)
 
 
+#: 16-е с восьмой в конце каждой доли, темп 125: в треке 85 bpm ближайшая степень двойки — ×0.5, то есть 32-е (#6342).
+BUSY = "busy:d=16,o=5,b=125:" + ",".join(["c,e,8g,e,f,8a,g,e,8c6,b,g,8a"] * 6)
+
+
+def test_time_scale_keeps_the_common_note_on_the_grid_6342():
+    """#6342: с нотами мелодии множитель не дробит её мельче сетки; без нот (материал партитуры) — прежний."""
+    _n, bpm, notes = parse_rtttl(BUSY)
+    assert hooks.time_scale(bpm, 85) == 0.5, "без нот — ближайшая степень двойки"
+    assert hooks.time_scale(bpm, 85, notes) == 1.0, "16-е остаются 16-ми, а не 32-ми"
+    assert hooks.time_scale(bpm, 132, notes) == hooks.time_scale(bpm, 132) == 1.0, "уже на сетке — без изменений"
+    assert hooks.time_scale(bpm, 85, [(m, 2 * d) for m, d in notes]) == 0.5, "восьмые ×0.5 — 16-е: множитель прежний"
+    assert hooks.time_scale(bpm, 85, [(m, d / 2) for m, d in notes]) == 2.0
+    assert hooks.time_scale(bpm, 85, [(m, d / 16) for m, d in notes]) == 4.0, "потолок ×4"
+    assert hooks.time_scale(bpm, 85, [(None, 1.0)]) == 0.5, "одни паузы — мерить нечего"
+    assert hooks.time_scale(bpm, 85, [(60, 0.25), (62, 0.5), (64, 0.25), (65, 0.5)]) == 1.0, "поровну — по короткой"
+    assert hooks.time_scale(0, 85, notes) == 1.0
+
+
+def test_fast_ringtone_in_a_slow_track_keeps_its_rhythm_6342():
+    """Ритм «две 16-е и восьмая» в треке 85 bpm: при ×0.5 ноты шли подряд по шагу сетки и ритм пропадал."""
+    hook, _key = hooks.from_rtttl(BUSY, "busy", 85, 0, "major")
+    _n, _bpm, notes = parse_rtttl(BUSY)
+    melody = [m for m, _d in notes if m is not None][:len(hook.notes)]
+    assert _intervals([e.midi for e in hook.notes]) == _intervals(melody)
+    assert [(e.beat, e.dur_beats) for e in hook.notes[:6]] == [
+        (0.0, 0.25), (0.25, 0.25), (0.5, 0.5), (1.0, 0.25), (1.25, 0.25), (1.5, 0.5)]
+    assert hooks.hook_defect(BUSY, 85) == 0.0, "нот короче шага сетки нет — мелодия не отодвигается в очереди"
+    assert hooks.hook_defect(BUSY, 132) == 0.0
+
+
+def test_theme_version_measures_a_recording_with_the_scale_of_its_hook_6342():
+    """Длина записи в тактах трека считается тем же множителем, каким пойдёт её хук: «busy» в треке 85 bpm — 6 тактов
+    16-ми (×1), а не 3 такта 32-ми (×0.5), и запись того же начала восьмыми на 4 такта её не длиннее."""
+    slow = "busy_slow:d=8,o=5,b=62:" + ",".join(["c,e,4g,e,f,4a,g,e,4c6,b,g,4a"] * 2)
+    _n, slow_bpm, slow_notes = parse_rtttl(slow)
+    assert hooks.time_scale(slow_bpm, 85, slow_notes) == 1.0
+    assert hooks.theme_version("busy", {"busy": BUSY, "busy_slow": slow}, 85) == "busy"
+
+
 def test_short_melody_becomes_phrase_and_answer_in_the_scale():
     hook, key = hooks.from_rtttl(SHORT, "short", 132, 4, "minor")
     phrase = [e for e in hook.notes if e.beat < hooks.PHRASE_BARS * BEATS_PER_BAR]
