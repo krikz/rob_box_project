@@ -157,7 +157,7 @@ def test_deploy_and_architecture_audit_do_not_pick_the_file_up() -> None:
 def test_cloud_names_lead_to_the_fake_clouds(modules) -> None:
     hosts = _constants(SCRIPTS / "orchestrate.py")["CLOUD_HOSTS"]
     assert _services(TRIAL)["turn-voice"]["extra_hosts"] == [f"{host}:127.0.0.1" for host in hosts]
-    assert "api.deepseek.com" in hosts and "api.telegram.org" in hosts
+    assert {"api.deepseek.com", "api.telegram.org"} <= set(hosts)  # имена из списка, не разбор URL (CodeQL #123/#124)
 
 
 # ── то же, что у платы ──────────────────────────────────────────────────────────────────────────────────────────────
