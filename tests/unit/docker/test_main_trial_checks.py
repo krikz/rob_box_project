@@ -256,6 +256,9 @@ def board(tmp_path: Path):
     answer("robot-state-publisher", "tf2_echo", TF_ECHO, rc=124)
     answer("rtabmap", "odom_tf_ahead.py probe", probe())
     answer("rtabmap", "/rtabmap/info", hz(0.92), rc=124)
+    # Коридор (#6678): ядро с правкой 0001, пороги icp_odometry подставлены.
+    answer("rtabmap", "OdomF2M/ScanInitMinComplexity", "String value is: 0.02\n")
+    answer("rtabmap", "Icp/PointToPlaneMinComplexity", "String value is: 0.20\n")
     answer("rtabmap", "rss=", " 25.9 190496 icp_odometry\n  6.4 219056 rtabmap\n  2.1  40960 odom_tf_ahead\n")
     answer("rtabmap", "%cpu=,comm= -C odom_tf_ahead", "  2.1 odom_tf_ahead\n")
 
@@ -336,6 +339,7 @@ def test_healthy_board_passes_every_row(board):
     assert "/scan 10.030 Гц" in found["6"][1]
     assert "[-0.171, -0.000, 0.591]" in found["7"][1]
     assert "p95 154.1" in found["8"][1] and "доля старше 0,3 / 1 с: 0.0 / 0.0" in found["8"][1]
+    assert "коридор: пороги 0.20 / 0.02" in found["9"][1]
     assert "icp_odometry 25.9% 186 МБ" in found["11"][1]
 
 
@@ -559,6 +563,24 @@ def test_long_rtabmap_log_keeps_the_process_guard_line_found(board):
     assert len((head + tail).encode()) > 4 * 65536
     level, details = verdicts(board())["9"]
     assert level == "PASS", details
+
+
+def test_core_without_corridor_patch_is_named_in_row_9(board):
+    # Набор №3: ядро без правки 0001 — порог 0.02 по умолчанию, это не отказ (4.1 21.12).
+    message = "Parameter(s) 'OdomF2M/ScanInitMinComplexity' not available on node\n"
+    board.answer("rtabmap", "OdomF2M/ScanInitMinComplexity", message, rc=1)
+    board.answer("rtabmap", "Icp/PointToPlaneMinComplexity", "String value is: 0.02\n")
+    level, details = verdicts(board())["9"]
+    assert level == "PASS" and "коридор: ядро без правки 0001, порог совмещения 0.02" in details
+
+
+def test_patched_core_without_corridor_thresholds_warns_row_9(board):
+    board.answer("rtabmap", "Icp/PointToPlaneMinComplexity", "String value is: 0.02\n")
+    level, details = verdicts(board())["9"]
+    assert level == "WARN" and "пороги коридора 0.02 / 0.02 вместо 0.20 / 0.02" in details
+    board.answer("rtabmap", "OdomF2M/ScanInitMinComplexity", "ros_tool.sh: мало памяти\n", rc=3)
+    level, details = verdicts(board())["9"]
+    assert level == "PASS" and "пороги icp_odometry не прочитаны" in details
 
 
 def test_map_that_did_not_open_fails_row_9(board):

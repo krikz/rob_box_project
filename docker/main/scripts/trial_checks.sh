@@ -466,12 +466,43 @@ check_odometry_link() {
     printf '%s\n' "$probe" | evidence
 }
 
+param_value() {
+    # Значение из вывода `ros2 param get`: «String value is: 0.20» → 0.20; параметра нет — пусто.
+    awk '/value is:/ {print $NF}' <<<"$1"
+}
+
+corridor_thresholds() {
+    # Коридор (#6678): ядро rtabmap с правкой 0001 знает OdomF2M/ScanInitMinComplexity, patch_rtabmap_launch ставит
+    # icp_odometry пороги 0.20 (совмещение) и 0.02 (первый кадр). В CORRIDOR — подробность для строки 9, в
+    # CORRIDOR_WARN — несогласие: ядро с правкой, а пороги не те.
+    local init_out init p2p
+    CORRIDOR=""
+    CORRIDOR_WARN=""
+    ros_in rtabmap 20 ros2 param get /rtabmap/icp_odometry OdomF2M/ScanInitMinComplexity
+    init_out="$ROS_OUT"
+    init=$(param_value "$init_out")
+    ros_in rtabmap 20 ros2 param get /rtabmap/icp_odometry Icp/PointToPlaneMinComplexity
+    p2p=$(param_value "$ROS_OUT")
+    if [ -z "$init" ]; then
+        if grep -q 'not available' <<<"$init_out"; then
+            CORRIDOR="; коридор: ядро без правки 0001, порог совмещения ${p2p:-?}"
+        else
+            CORRIDOR="; коридор: пороги icp_odometry не прочитаны"
+        fi
+    elif [ -n "$p2p" ] && in_range "$p2p" 0.199 0.201 && in_range "$init" 0.0199 0.0201; then
+        CORRIDOR="; коридор: пороги 0.20 / 0.02"
+    else
+        CORRIDOR_WARN="ядро с правкой 0001, но пороги коридора ${p2p:-?} / $init вместо 0.20 / 0.02 — patch_rtabmap_launch"
+    fi
+}
+
 check_rtabmap() {
     local health log rate
     health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' rtabmap 2>/dev/null)
     log=$(docker logs rtabmap 2>&1 | nocolor)
     ros_in rtabmap 20 ros2 topic hz /rtabmap/info
     rate=$(rate_of "$ROS_OUT")
+    corridor_thresholds
     # Журналы — в grep только here-string: в `printf … | grep -q` под pipefail grep выходит на первом совпадении,
     # printf ловит SIGPIPE (код 141), и условие переворачивается (4.1 набора №3 21.12: «сторож не ждёт odom_tf_ahead»
     # при строке сторожа в журнале rtabmap).
@@ -482,9 +513,12 @@ check_rtabmap() {
     elif [ -z "$rate" ]; then
         verdict 9 "rtabmap: служба и карта" FAIL "/rtabmap/info: $(no_data_reason 20)"
     elif ! grep -q 'сторож процессов: rtabmap, icp_odometry, odom_tf_ahead' <<<"$log"; then
-        verdict 9 "rtabmap: служба и карта" WARN "healthy, /rtabmap/info ${rate} Гц, но сторож не ждёт odom_tf_ahead"
+        verdict 9 "rtabmap: служба и карта" WARN \
+            "healthy, /rtabmap/info ${rate} Гц, но сторож не ждёт odom_tf_ahead${CORRIDOR_WARN:+; $CORRIDOR_WARN}$CORRIDOR"
+    elif [ -n "$CORRIDOR_WARN" ]; then
+        verdict 9 "rtabmap: служба и карта" WARN "healthy, /rtabmap/info ${rate} Гц; $CORRIDOR_WARN"
     else
-        verdict 9 "rtabmap: служба и карта" PASS "healthy, /rtabmap/info ${rate} Гц, сторож ждёт odom_tf_ahead"
+        verdict 9 "rtabmap: служба и карта" PASS "healthy, /rtabmap/info ${rate} Гц, сторож ждёт odom_tf_ahead$CORRIDOR"
     fi
     printf '%s\n' "$log" | grep -E 'patch_rtabmap_launch\]|process_guard\]|odom_tf_ahead\]|Failed|ERROR' | tail -8 | evidence
 }
