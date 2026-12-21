@@ -41,6 +41,10 @@ NAV_LOCALIZATION_LOST = "localization_lost"
 #: (``rob_box_nav_common.localization_guard_status``). Вид исхода — контракт с ядром диалога (``kn.NAV_FAILURE_OUTCOMES``,
 #: ядро 0.7.85): пока пин ядра его не знает, тул отдаёт прежнее ``canceled`` (:func:`guard_outcome_supported`).
 NAV_LOCALIZATION_GUARD = "localization_guard"
+#: Цель снял сторож продвижения к цели (#6753): путь до неё не сокращался — цель за стеной, к ней не пробраться
+#: (``rob_box_nav_common.goal_progress_status``). Вид исхода — контракт с ядром диалога (``kn.NAV_FAILURE_OUTCOMES``,
+#: ``kn.NAV_GOAL_STALLED``): пока пин ядра его не знает, тул отдаёт прежнее ``canceled`` (:func:`stall_outcome_supported`).
+NAV_GOAL_STALLED = "goal_stalled"
 #: twist_mux глушит cmd_vel (priority 10): /joystick_lock или /teleop_lock = True (залипший замок, timeout 0.0).
 NAV_LOCK_HELD = "lock_held"
 #: Замка ещё не видели: «свободно» и «занято» одинаково не доказаны (#4694, #3789).
@@ -119,6 +123,20 @@ if guard_outcome_supported():
     _NAV_FAILURES[NAV_LOCALIZATION_GUARD] = (
         "Цель снял сторож локализации: /odom или поза узла карты молчат (#5379)",
         "Не доехал: потерял, где нахожусь на карте, — стою",
+    )
+
+
+def stall_outcome_supported() -> bool:
+    """Знает ли пин ядра вид исхода :data:`NAV_GOAL_STALLED` (фраза «Не доехал до точки …: к ней не пробраться —
+    остановился.»). Не знает — тул говорит ``canceled``, как до #6753; правило то же, что у
+    :func:`guard_outcome_supported`."""
+    return NAV_GOAL_STALLED in kn.NAV_FAILURE_OUTCOMES
+
+
+if stall_outcome_supported():
+    _NAV_FAILURES[NAV_GOAL_STALLED] = (
+        "Цель снял сторож продвижения: путь до неё не сокращался (#6753)",
+        "Не доехал: к точке не пробраться — остановился",
     )
 
 

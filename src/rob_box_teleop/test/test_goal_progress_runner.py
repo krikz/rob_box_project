@@ -13,7 +13,7 @@ from rob_box_nav_common import goal_progress_status as progress_status
 from rob_box_nav_common.follow_path_halt import NAV_CMD_VEL_TOPIC
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop.followpath_watchdog_node import PARENT_STATUS_TOPICS, FollowPathWatchdogNode
-from rob_box_teleop.goal_progress_runner import PLAN_TOPIC, path_length
+from rob_box_teleop.goal_progress_runner import GOAL_UPDATE_TOPIC, PLAN_TOPIC, path_length
 from rob_box_teleop.yaw_at_goal_node import ODOM_TOPIC
 
 _TO_POSE = PARENT_STATUS_TOPICS[0][1]
@@ -76,10 +76,11 @@ def watched(node_params):
     return node
 
 
-def _drive(node, seconds, step_xy, plans=None):
+def _drive(node, seconds, step_xy, plans=None, goal_updates=False):
     """``seconds`` секунд тактов по 0.1 с.
 
-    Одометрия сдвигается на ``step_xy(t)`` за такт; ``plans`` — {секунда от начала: длина плана}.
+    Одометрия сдвигается на ``step_xy(t)`` за такт; ``plans`` — {секунда от начала: длина плана};
+    ``goal_updates`` — тул слежения шлёт точку цели в ``/goal_update`` 4 раза в секунду.
     """
     start = node.clock["t"]
     position = [0.0, 0.0]
@@ -89,6 +90,8 @@ def _drive(node, seconds, step_xy, plans=None):
         elapsed = round(t - start, 6)
         if plans and round(elapsed, 1) in plans:
             _plan(node, plans[round(elapsed, 1)])
+        if goal_updates and step % 3 == 0:
+            _send(node, GOAL_UPDATE_TOPIC, types.SimpleNamespace())
         dx, dy = step_xy(elapsed)
         position[0] += dx
         position[1] += dy
@@ -180,3 +183,32 @@ def test_disabled_runner_neither_listens_nor_cancels(node_params):
     _status(node, 1, fo.STATUS_EXECUTING)
     node._tick()
     assert not any(topic == progress_status.TOPIC for topic, _ in node.publishers)
+
+
+def test_follow_goal_is_not_judged(watched):
+    """Слежение (#6036): человек стоит — цель в точке робота, остаток около нуля минуту; цель не снимается."""
+    _status(watched, 1, fo.STATUS_EXECUTING)
+    plans = {float(second) / 2: 0.0 for second in range(0, 121)}  # путь к свежей цели 2 раза в секунду
+    _drive(watched, 60.0, lambda t: (0.0, 0.0), plans=plans, goal_updates=True)
+    assert _cancels(watched) == 0
+    infos = " ".join(str(c.args[0]) for c in watched.get_logger().info.call_args_list)
+    assert infos.count("цель слежения") == 1
+
+
+def test_follow_behind_a_walking_person_is_not_judged(watched):
+    """Человек идёт — робот держится на дистанции: остаток 1.2 м всё время, а робот едет."""
+    _status(watched, 1, fo.STATUS_EXECUTING)
+    plans = {float(second) / 2: 1.2 for second in range(0, 121)}
+    _drive(watched, 60.0, lambda t: (0.015, 0.0), plans=plans, goal_updates=True)
+    assert _cancels(watched) == 0
+
+
+def test_goal_after_a_follow_is_judged_again(watched):
+    """Слежение кончилось; следующая обычная цель (принята позже последнего ``/goal_update``) — под сторожем."""
+    _status(watched, 1, fo.STATUS_EXECUTING)
+    _drive(watched, 5.0, lambda t: (0.0, 0.0), plans={0.5: 0.0}, goal_updates=True)
+    watched.clock["t"] = 110.0
+    _status(watched, 2, fo.STATUS_EXECUTING, stamp_sec=110)
+    plans = {float(second): 10.0 for second in range(0, 61)}
+    _drive(watched, 60.0, lambda t: (0.015, 0.0) if int(t) % 2 == 0 else (-0.015, 0.0), plans=plans)
+    assert _cancels(watched) == 1

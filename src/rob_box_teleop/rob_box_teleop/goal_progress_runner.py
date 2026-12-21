@@ -10,7 +10,10 @@
 * остаток = длина плана − пройдено с его прихода (не меньше нуля). TF не нужен: слушатель TF в Python съедает треть
   ядра Main Pi в движении (#5301). На записанных рядах сима оценка по одометрии даёт тот же итог, что остаток от позы:
   37 честных целей — ни одного срабатывания, цель за стеной — снята на 36–155-й секунде вместо 200-й;
-* цель — последняя живая ``navigate_to_pose``. ``navigate_through_poses`` не трогаем: там путь через точки.
+* цель — последняя живая ``navigate_to_pose``. ``navigate_through_poses`` не трогаем: там путь через точки. Цель
+  слежения (#6036, дерево ``follow_person.xml``) тоже не судим: тул ведёт её точкой в ``/goal_update`` за человеком,
+  она сама не завершается, и остаток до неё не обязан сокращаться (человек стоит — остаток около нуля, идёт — держится
+  на дистанции слежения). Признак — пришедший после приёма цели ``/goal_update``: туда пишет только слежение.
 
 Сработало (один раз на цель) — ноль скорости от имени Nav2 (``HaltTwist``), отмена целей ``navigate_to_pose``
 (нулевой ``goal_id`` — «все цели», как у сторожа локализации), строка ``#6753`` в журнал и защёлкнутое срабатывание в
@@ -25,6 +28,7 @@ import time
 from typing import Callable, Optional
 
 from action_msgs.srv import CancelGoal
+from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
@@ -34,6 +38,8 @@ from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop import goal_progress as gp
 
 PLAN_TOPIC = "/plan"
+#: Точка цели слежения (``GoalUpdater`` в ``follow_person.xml``; пишет ``rob_box_mcp_tools.tools.follow``).
+GOAL_UPDATE_TOPIC = "/goal_update"
 NAV_TO_POSE = "navigate_to_pose"
 NAV_TO_POSE_CANCEL_SRV = "/navigate_to_pose/_action/cancel_goal"
 
@@ -80,6 +86,9 @@ class GoalProgressRunner:
         self._travelled = 0.0
         self._last_sample: Optional[tuple] = None
         self._pending_cancel: Optional[str] = None
+        #: Последний ``/goal_update`` по часам ноды и цель, признанная целью слежения (о ней — одна строка журнала).
+        self._goal_update_at: Optional[float] = None
+        self._following: Optional[str] = None
         #: Настенные часы для времени на шине (подменяют тесты).
         self.wall = time.time
         self._client = None
@@ -88,6 +97,7 @@ class GoalProgressRunner:
             node.get_logger().info("#6753 сторож продвижения к цели выключен (goal_progress_enabled=false)")
             return
         node.create_subscription(Path, PLAN_TOPIC, self._on_plan, 10)
+        node.create_subscription(PoseStamped, GOAL_UPDATE_TOPIC, self._on_goal_update, 10)
         self._client = node.create_client(CancelGoal, NAV_TO_POSE_CANCEL_SRV)
         latched = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
@@ -109,6 +119,20 @@ class GoalProgressRunner:
             return
         self._plan = (self._now(), path_length(points))
         self._travelled = 0.0
+
+    def _on_goal_update(self, _msg) -> None:
+        self._goal_update_at = self._now()
+
+    def _is_followed(self, goal: tuple) -> bool:
+        """Цель слежения: после её приёма приходил ``/goal_update``."""
+        if self._goal_update_at is None or self._goal_update_at < goal[1] - 0.5:
+            return False
+        if self._following != goal[0]:
+            self._following = goal[0]
+            self._node.get_logger().info(
+                f"#6753 {NAV_TO_POSE} {goal[0]}: цель слежения ({GOAL_UPDATE_TOPIC}) — продвижение не сужу"
+            )
+        return True
 
     def _take_odom(self) -> None:
         """Новый замер одометрии (по времени замера) — к пройденному отрезок от прошлого."""
@@ -145,6 +169,8 @@ class GoalProgressRunner:
         self._take_odom()
         if self._pending_cancel is not None:
             self._cancel(self._pending_cancel)
+            return
+        if self._is_followed(goal):
             return
         decision = gp.update(self.state, goal[0], now, self.remaining(goal[1]), self._config)
         self.state = decision.state

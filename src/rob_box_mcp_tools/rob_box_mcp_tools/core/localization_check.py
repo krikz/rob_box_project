@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
@@ -53,6 +54,11 @@ class LocalizationLimits:
 
 
 LIMITS = LocalizationLimits()
+
+#: Допуск часов для срабатывания сторожа продвижения без ``goal_id`` (:meth:`LocalizationTrack.goal_stalled`): сторож
+#: снимает цель не раньше чем через ``goal_progress_patience_s`` (30 с) после её приёма, так что прошлое срабатывание от
+#: своего отличается на десятки секунд.
+STALL_CLOCK_SLACK_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,42 @@ class LocalizationTrack:
         #: Сторож локализации (#5379): последнее его состояние за поездку и причина, если он был закрыт хоть раз.
         self._guard_state: Optional[str] = None
         self._guard_lost_reason: Optional[str] = None
+        #: Сторож продвижения к цели (#6753): цель поездки (hex ``goal_id``, когда Nav2 её принял), начало поездки по
+        #: настенным часам и его срабатывания за поездку.
+        self._goal_id: Optional[str] = None
+        self._started_wall = time.time()
+        self._stalls: list = []
+
+    def on_goal_accepted(self, goal_id: str) -> None:
+        """Nav2 принял цель поездки: ``goal_id`` — hex ``goal_id.uuid``, как в срабатывании сторожа продвижения."""
+        with self._lock:
+            self._goal_id = goal_id
+
+    def on_goal_progress(self, event: Dict[str, Any]) -> None:
+        """Срабатывание сторожа продвижения (``/navigation/goal_progress``, разобранное ``goal_progress_status.parse``)."""
+        with self._lock:
+            self._stalls.append(dict(event))
+
+    def goal_stalled(self) -> Optional[Dict[str, Any]]:
+        """Срабатывание сторожа продвижения о цели этой поездки или ``None``.
+
+        Тема защёлкнута: подписка поездки сразу получает прошлое срабатывание — о чужой цели. Своё узнаётся по
+        ``goal_id``; цель без него (Nav2 ещё не принял, у ответа нет поля) — по времени: отправлено не раньше начала
+        поездки (настенные часы, допуск :data:`STALL_CLOCK_SLACK_S`).
+        """
+        with self._lock:
+            return self._own_stall()
+
+    def _own_stall(self) -> Optional[Dict[str, Any]]:
+        for event in reversed(self._stalls):
+            if self._goal_id is not None:
+                if event.get("goal_id") == self._goal_id:
+                    return dict(event)
+                continue
+            sent = event.get("t")
+            if isinstance(sent, (int, float)) and sent >= self._started_wall - STALL_CLOCK_SLACK_S:
+                return dict(event)
+        return None
 
     def on_guard(self, state: str, reason: str = "") -> None:
         """Состояние сторожа локализации (``/navigation/localization_guard``): ``lost`` | ``alive`` и причина."""
@@ -144,6 +186,9 @@ class LocalizationTrack:
                 detail["guard"] = self._guard_state
             if self._guard_lost_reason is not None:
                 detail["guard_lost_reason"] = self._guard_lost_reason
+            stall = self._own_stall()
+            if stall is not None:
+                detail["goal_stalled"] = stall_fields(stall)
             if self._odom_frames == 0 and self._last_map_to_odom is None:
                 return LocalizationVerdict(LOC_UNCHECKED, detail)
             if self._odom_lost():
@@ -151,6 +196,11 @@ class LocalizationTrack:
             if self._jumps:
                 return LocalizationVerdict(LOC_MAP_JUMP, detail)
             return LocalizationVerdict(LOC_CONFIDENT, detail)
+
+
+def stall_fields(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Числа срабатывания сторожа продвижения для данных исхода и журнала: остаток, лучший остаток, сколько без продвижения."""
+    return {key: event.get(key) for key in ("remaining_m", "best_m", "stalled_s")}
 
 
 def map_to_odom_from_stats(keys, values) -> Optional[Tuple[float, float, float]]:
