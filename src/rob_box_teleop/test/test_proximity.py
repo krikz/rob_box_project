@@ -35,7 +35,9 @@ def straight(gap):
 
 def test_body_is_read_from_the_same_nav2_footprint_as_the_costmap():
     body = px.body_from_nav2_params(yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8")))
-    assert body == BODY
+    assert replace(body, rotation_center_x=0.0) == BODY
+    # Ось разворота — замер на полу 21.12.2026 (rotation_axis.py, #6638): у самой base_footprint.
+    assert body.rotation_center_x == pytest.approx(-0.02)
 
 
 def test_gap_is_measured_from_the_hull_not_from_the_center():
