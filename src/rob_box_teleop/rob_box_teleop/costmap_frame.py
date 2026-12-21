@@ -1,7 +1,8 @@
 """Сверка кадра costmap с позой перед проверкой столкновения (#5101).
 
 behavior_server читает ``local_costmap/costmap_raw`` и решает «Collision Ahead»
-по контуру footprint (Humble ``drive_on_heading.hpp``). Карта публикуется
+по контуру footprint (``drive_on_heading.hpp``; в Nav2 1.5.4 — ``local_collision_checker_``, поза в
+``local_frame``). Карта публикуется
 только в цикле обновления (5 Гц, ``costmap_2d_ros.cpp``), а очистка
 ``clearEntirely`` сбрасывает её в память и ответ сервиса отдаёт сразу, не
 дожидаясь публикации. Поэтому на тике BackUp (10 Гц), который идёт через
