@@ -37,13 +37,16 @@ import numpy as np
 from rob_box_core.speech_client import ANY_AGENT, PRIORITY_OPERATOR_U8, VOICE_OWNER_AGENT
 from rob_box_dialog import knowledge as kn
 
+from .demand_timer import DemandTimer
 from .speech_timing import PREFETCH_PROVIDER, Presynth, at_delay_s
 from .voice_owner import agent_voice
 
 FRAME_MS = 40
 #: ``SpeechCancel.boundary``: резать по границе из запроса (``boundary=sentence`` — на конце предложения) или сразу.
 CANCEL_AS_REQUESTED, CANCEL_NOW = 0, 1
-#: Шаг таймера владельца: прогресс по предложениям и отмена на границе.
+#: Шаг таймера владельца: прогресс по предложениям и отмена на границе. Таймер тикает, только пока реплика играет
+#: (:meth:`SpeechLedger.playing`, ``core.demand_timer``, #6604): в покое он будил исполнитель ``tts_node`` 10 раз в
+#: секунду впустую.
 TICK_S = 0.1
 #: Запись без перехода дольше этого - потерянная (воркер упал до финала).
 STALE_RECORD_S = 300.0
@@ -288,6 +291,11 @@ class SpeechLedger:
         with self._lock:
             return self._records.pop(speech_id, None)
 
+    def playing(self) -> bool:
+        """Есть дело для тика владельца: реплика играет (прогресс по предложениям) или ждёт отмены на границе."""
+        with self._lock:
+            return any(r.state == "playing" or r.stop_at is not None for r in self._records.values())
+
 
 class SpeechOwner:
     """События, огибающая и отмена владельца речи ``tts_node``."""
@@ -300,6 +308,8 @@ class SpeechOwner:
         self._envelope_pub: Any = None
         self._msgs: Any = None
         self.presynth = Presynth()
+        #: Тик — только пока реплика играет (#6604); запускает его :meth:`started`.
+        self._ticker = DemandTimer(self.tick, busy=self.ledger.playing)
 
     def attach(self) -> None:
         """Подписки и публикаторы ``/voice/speech/*`` на ноде-владельце."""
@@ -310,7 +320,7 @@ class SpeechOwner:
         self._envelope_pub = node.create_publisher(msg.SpeechEnvelope, "/voice/speech/envelope", 10)
         node.create_subscription(msg.SpeechRequest, "/voice/speech/request", self.on_request, 10)
         node.create_subscription(msg.SpeechCancel, "/voice/speech/cancel", self.on_cancel, 10)
-        node.create_timer(TICK_S, self.tick)
+        self._ticker.bind(node.create_timer(TICK_S, self._ticker.tick))
 
     def on_request(self, msg: Any) -> None:
         chunk = chunk_from_request(msg)
@@ -400,6 +410,7 @@ class SpeechOwner:
         if duration_s is None:
             duration_s = len(audio) / sample_rate if sample_rate else 0.0
         self.ledger.mark(rec.speech_id, "playing", duration_s)
+        self._ticker.wake()
         rec.t0_ns = self._publish_envelope(rec, audio, sample_rate)
         self._emit("started", rec, duration_ms=int(duration_s * 1000))
         return True
