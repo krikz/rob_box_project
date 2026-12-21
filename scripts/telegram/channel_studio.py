@@ -1027,6 +1027,8 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
     answer, offer = split_reply(run_reply_agent(text, idea))
     if not answer:
         answer = "Модель сейчас не ответила — это сбой студии, а не отказ: причина записана в журнал."
+    if not post and not candidates:
+        answer, offer = without_buttons(answer, offer, state)
     buttons = None
     if post and offer:
         # Модель предлагает действие полем offer, кнопку строит код (#4513).
@@ -1049,8 +1051,6 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
             f"\n\nЧерновиков на обсуждении несколько — выбери кнопкой ниже, с каким это сделать "
             f"(«{OFFER_LABELS[offer]}»)."
         )
-    elif offer:
-        answer += "\n\n" + no_draft_line(state)
     if message_id:
         bot.edit_message_text(SHIFU_CHAT_ID, message_id, answer, keyboard=buttons, parse_mode=None)
     else:
@@ -1089,7 +1089,34 @@ def no_draft_line(state: dict) -> str:
     intake = file_post.waiting(state)
     if intake.get("failed"):
         return f"Пост с твоим файлом {intake.get('name') or ''} не собрался. {file_post.RETRY_HINT}, кнопка не нужна."
-    return "Черновика на обсуждении нет — делать это не над чем."
+    refused = file_post.rejected(state)
+    if refused:
+        return (
+            f"Файл {refused['name']} студия не берёт: пост она собирает из фото, GIF или видео. "
+            "Пришли ролик или картинку и напиши, что на них, — соберу пост, кнопка для этого не нужна."
+        )
+    return NO_DRAFT_LINE
+
+
+NO_DRAFT_LINE = "Черновика сейчас нет, поэтому и кнопки нет. Пришли фото, GIF или видео и напиши, что на них, — соберу пост."
+# Фраза ответа модели, которая зовёт нажать кнопку: «Нажми post — …», «Кнопка ниже…», «жми animate».
+BUTTON_SENTENCE = re.compile(
+    r"[^.!?…\n]*(?:\b(?:на)?жм(?:и|ите|у|ёшь|ешь|ёт|ет)\b|\bнажат(?:ь|ия|ие|ием)\b|\bкнопк\w*)[^.!?…\n]*[.!?…]?",
+    re.IGNORECASE,
+)
+
+
+def without_buttons(answer: str, offer: str, state: dict) -> tuple:
+    """Черновика нет — кнопки не будет: фразы «нажми …» из ответа модели убираются, вместо них — что сработает.
+
+    21.12 (и так же 20.12): «Материалы приняли… Нажми animate — студия соберёт пролёт», а код тут же дописывал
+    «Черновика на обсуждении нет — делать это не над чем». Шифу: «Где нажать и зачем, если я уже написал». Возвращает
+    (ответ, offer); offer всегда пустой — строить кнопку не над чем.
+    """
+    kept = re.sub(r"[ \t]{2,}", " ", BUTTON_SENTENCE.sub("", answer)).strip().lstrip(".,;:—–- ")
+    if not BUTTON_SENTENCE.search(answer) and not offer:
+        return answer, ""
+    return (f"{kept}\n\n" if kept else "") + no_draft_line(state), ""
 
 
 OFFER_LABELS = {
