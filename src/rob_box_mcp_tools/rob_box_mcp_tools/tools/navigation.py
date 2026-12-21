@@ -252,6 +252,23 @@ def twist_mux_locks(node) -> TwistMuxLocks:
     return known[1]
 
 
+#: Остановка от имени Nav2 по узлам: ``id(узла) -> (узел, HaltTwist)`` — как замки выше.
+_HALT_TWISTS: dict = {}
+
+
+def halt_twist(node) -> HaltTwist:
+    """Нулевая скорость от имени Nav2 (``HaltTwist``): одна пара издателей ``/cmd_vel`` и ``/cmd_vel_nav`` на узел.
+
+    Своя пара у каждого тула поездки (``ControllerHalt``) давала узлу ``mcp_server`` по девять издателей на обе темы
+    (рантайм-аудит 21.12.2026, прогон 50912142237; 12.12 — по четыре): девять писателей в графе для одного и того же
+    нуля. Издатели создаются сразу (первое сообщение нового издателя теряется), поэтому кэш, а не создание по месту.
+    """
+    known = _HALT_TWISTS.get(id(node))
+    if known is None:
+        known = _HALT_TWISTS[id(node)] = (node, HaltTwist(node, Twist))
+    return known[1]
+
+
 def _nav_failure(kind: str, status: Optional[int] = None) -> MCPToolResult:
     """Неуспех навигации: ошибку и фразу строит код (ADR-0148), не LLM."""
     outcome = nav_outcome(kind, status)
@@ -613,7 +630,7 @@ class ControllerHalt:
     def __init__(self, node):
         self._node = node
         self._cancel_client = node.create_client(CancelGoal, _FOLLOW_PATH_CANCEL_SRV)
-        self._halt_twist = HaltTwist(node, Twist)
+        self._halt_twist = halt_twist(node)  # одна пара издателей на узел, сколько бы тулов ни было
 
     def __call__(self, reason: str, rounds: int = _HALT_ROUNDS_ON_FAILURE) -> str:
         kinds = []
