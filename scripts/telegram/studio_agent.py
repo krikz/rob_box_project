@@ -119,7 +119,8 @@ def prepare(job: str, notes: list, files: list, history: list) -> Path:
         target = root / "in" / source.name
         if source.is_file():
             shutil.copy2(source, target)
-        listed.append({"name": source.name, "caption": item.get("caption") or "", "bytes": target.stat().st_size if target.exists() else 0})
+        size = target.stat().st_size if target.exists() else 0
+        listed.append({"name": source.name, "caption": item.get("caption") or "", "bytes": size})
     (root / "prompt.md").write_text(prompt(job, notes, listed, history), encoding="utf-8")
     return root
 
@@ -177,8 +178,9 @@ def collect(root: Path) -> tuple:
         return answer, None, [f"post.json не читается: {type(exc).__name__}"]
     body = str(data.get("body_html") or "").strip()
     media = _media(out, str(data.get("media") or ""))
+    first = re.sub(r"<[^>]+>", "", body.splitlines()[0] if body else "")[:90]
     post = {
-        "title": str(data.get("title") or "").strip() or re.sub(r"<[^>]+>", "", body.splitlines()[0] if body else "")[:90],
+        "title": str(data.get("title") or "").strip() or first,
         "body_html": body,
         "tags": lib.extract_tags(body),
         "media_path": str(media) if media else "",
@@ -208,8 +210,9 @@ def _media(out: Path, name: str) -> Optional[Path]:
 def problems(post: dict, root: Path) -> list:
     """Проблемы черновика глазами публикатора (тот же lib.validate)."""
     draft = lib.Post(
-        path=Path(f"{root.name}.md"), status="approved", media=post["media_path"], not_before=datetime.now(timezone.utc),
-        message_id=None, posted_at=None, hashtags=list(post["tags"]), body=post["body_html"],
+        path=Path(f"{root.name}.md"), status="approved", media=post["media_path"],
+        not_before=datetime.now(timezone.utc), message_id=None, posted_at=None, hashtags=list(post["tags"]),
+        body=post["body_html"],
     )  # fmt: skip
     return lib.validate(draft, root)
 
@@ -251,7 +254,9 @@ def handle(bot, state_path: Path, notes: list, files: list, out=print, runner: C
             handle_file.writelines(f"- {item}\n" for item in found)
         result = run(root, runner)
         answer, post, found = collect(root)
-    out(f"[studio-agent] задача {job}: код {result.get('code')}, {result.get('seconds')} с, пост {'есть' if post else 'нет'}, замечаний {len(found)}")
+    made = "есть" if post else "нет"
+    code, seconds = result.get("code"), result.get("seconds")
+    out(f"[studio-agent] задача {job}: код {code}, {seconds} с, пост {made}, замечаний {len(found)}")
     if post is None and not answer:
         progress.fail(result.get("reason") or "агент закончил без ответа и без поста")
         return False

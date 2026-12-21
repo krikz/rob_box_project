@@ -655,7 +655,8 @@ def test_a_question_with_a_plain_request_to_build_is_about_the_file(env, monkeyp
 
 
 def scan(update_id=1):
-    document = {"file_id": "scan_1", "file_name": "cloud.ply", "file_size": 1600 * 1024, "mime_type": "application/octet-stream"}
+    document = {"file_id": "scan_1", "file_name": "cloud.ply", "file_size": 1600 * 1024,
+                "mime_type": "application/octet-stream"}  # fmt: skip
     return update(update_id, document=document, caption="Сокол: само облако (PLY, 1,6 МБ)")
 
 
@@ -713,7 +714,6 @@ def test_the_responder_is_told_there_is_no_draft_and_no_button(env, monkeypatch)
     assert "кнопок под твоим ответом не будет" not in reply.build_prompt("сделай пост", {}, drafts)
 
 
-
 def test_with_the_agent_on_a_file_the_studio_cannot_use_goes_to_the_agent(env, monkeypatch):
     """#6765: при STUDIO_AGENT=1 PLY — не отказ, а задача агенту студии вместе со словами Шифу."""
     import studio_agent
@@ -721,7 +721,11 @@ def test_with_the_agent_on_a_file_the_studio_cannot_use_goes_to_the_agent(env, m
     tmp_path, prompts = env
     monkeypatch.setenv("STUDIO_AGENT", "1")
     taken = []
-    monkeypatch.setattr(studio_agent, "take", lambda bot, path, runner, note="", file=None, out=None: taken.append(file))
+
+    def take(bot, path, runner, note="", file=None, out=None):
+        taken.append(file)
+
+    monkeypatch.setattr(studio_agent, "take", take)
     path, bot = tmp_path / "state.json", Bot()
     poll(bot, path, scan())
     assert "передал агенту студии" in bot.texts()[-1] and "не соберу" not in bot.texts()[-1]
@@ -736,7 +740,11 @@ def test_with_the_agent_on_his_words_go_to_the_agent_not_to_the_responder(env, m
     tmp_path, _prompts = env
     monkeypatch.setenv("STUDIO_AGENT", "1")
     taken = []
-    monkeypatch.setattr(studio_agent, "take", lambda bot, path, runner, note="", file=None, out=None: taken.append(note))
+
+    def take(bot, path, runner, note="", file=None, out=None):
+        taken.append(note)
+
+    monkeypatch.setattr(studio_agent, "take", take)
     monkeypatch.setattr(studio, "reply_to_shifu", lambda *args, **kwargs: pytest.fail("ответчик без рук не зовётся"))
     path, bot = tmp_path / "state.json", Bot()
     poll(bot, path, update(1, "Сделай пролёт изнутри кабинета по скану"))

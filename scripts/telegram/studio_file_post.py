@@ -138,7 +138,8 @@ def reject(state: dict, message_id, path: Path, now: Optional[float] = None) -> 
     «Материалы приняли… Нажми animate» — о непринятом файле он не знал, кнопки не было.
     """
     drop(state, message_id)
-    state["rejected_file"] = {"name": Path(path).name, "message_id": message_id, "at": time.time() if now is None else now}
+    at = time.time() if now is None else now
+    state["rejected_file"] = {"name": Path(path).name, "message_id": message_id, "at": at}
 
 
 def rejected(state: dict, now: Optional[float] = None) -> dict:
@@ -146,7 +147,8 @@ def rejected(state: dict, now: Optional[float] = None) -> dict:
     item = (state or {}).get("rejected_file") or {}
     now = time.time() if now is None else now
     at = float(item.get("at") or 0)
-    if not item.get("name") or now - at > REJECTED_FRESH or float(((state or {}).get("intake") or {}).get("at") or 0) > at:
+    newer_file = float(((state or {}).get("intake") or {}).get("at") or 0) > at
+    if not item.get("name") or now - at > REJECTED_FRESH or newer_file:
         return {}
     return item
 

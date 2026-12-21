@@ -79,7 +79,8 @@ def hermes(tmp_path, post=None, answer="Сделал пролёт по скан�
         (out / "answer.txt").write_text(answer, encoding="utf-8")
         if post is not None:
             (out / "flight.mp4").write_bytes(b"\x00" * 2048)
-            (out / "post.json").write_text(json.dumps(post(len(calls or [])) if callable(post) else post, ensure_ascii=False), encoding="utf-8")
+            data = post(len(calls or [])) if callable(post) else post
+            (out / "post.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "готово", "")
 
     return runner
@@ -87,8 +88,8 @@ def hermes(tmp_path, post=None, answer="Сделал пролёт по скан�
 
 def test_the_task_reaches_the_agent_with_his_words_files_and_the_sandbox_paths(env):
     tmp_path, scan = env
-    root = agent.prepare("a20261221-162656", ["Сделай пролёт изнутри кабинета"], [{"path": str(scan), "caption": "Сокол: облако"}],
-                         ["Шифу: где пост?"])  # fmt: skip
+    files = [{"path": str(scan), "caption": "Сокол: облако"}]
+    root = agent.prepare("a20261221-162656", ["Сделай пролёт изнутри кабинета"], files, ["Шифу: где пост?"])
     assert (root / "in" / "352-cloud.ply").read_bytes() == scan.read_bytes()
     prompt = (root / "prompt.md").read_text(encoding="utf-8")
     assert "/jobs/a20261221-162656/in/352-cloud.ply" in prompt and "подпись: «Сокол: облако»" in prompt
@@ -127,7 +128,8 @@ def test_a_good_post_becomes_a_draft_with_buttons_and_his_answer(env):
 
 def test_a_post_with_problems_goes_back_to_the_agent_once(env):
     tmp_path, scan = env
-    bad = {"title": "x", "body_html": "<b>Пост</b>\n\nPR #6241 влит. #роббокс #какэтоработает", "media": "out/flight.mp4"}
+    kitchen = "<b>Пост</b>\n\nPR #6241 влит. #роббокс #какэтоработает"
+    bad = {"title": "x", "body_html": kitchen, "media": "out/flight.mp4"}
     good = {"title": "Пост", "body_html": BODY, "media": "out/flight.mp4"}
     calls = []
     bot = Bot()
@@ -140,11 +142,12 @@ def test_a_post_with_problems_goes_back_to_the_agent_once(env):
 def test_media_outside_the_task_is_refused(env):
     tmp_path, scan = env
     root = agent.prepare("a2", ["пролёт"], [], [])
-    (root / "out" / "post.json").write_text(json.dumps({"title": "t", "body_html": BODY, "media": "/etc/passwd"}), encoding="utf-8")
+    draft = root / "out" / "post.json"
+    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "/etc/passwd"}), encoding="utf-8")
     (root / "out" / "answer.txt").write_text("Готово, черновик выше.", encoding="utf-8")
     answer, post, found = agent.collect(root)
     assert post["media_path"] == "" and found and "не в out/" in found[0]
-    (root / "out" / "post.json").write_text(json.dumps({"title": "t", "body_html": BODY, "media": "../in/x.mp4"}), encoding="utf-8")
+    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "../in/x.mp4"}), encoding="utf-8")
     (root / "in" / "x.mp4").write_bytes(b"\x00")
     assert agent.collect(root)[2], "выход из out/ по ../ не проходит"
 

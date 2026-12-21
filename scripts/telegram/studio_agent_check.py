@@ -13,7 +13,9 @@ def problems(post_path: Path) -> list:
     data = json.loads(post_path.read_text(encoding="utf-8"))
     body = str(data.get("body_html") or "")
     media = str(data.get("media") or "")
-    media_path = (post_path.parent.parent / media) if media and not media.startswith("/") else Path(media) if media else None
+    media_path = None
+    if media:
+        media_path = Path(media) if media.startswith("/") else post_path.parent.parent / media
     draft = lib.Post(
         path=Path("agent.md"), status="approved", media=str(media_path) if media_path else "",
         not_before=datetime.now(timezone.utc), message_id=None, posted_at=None,
