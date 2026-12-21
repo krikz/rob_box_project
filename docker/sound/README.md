@@ -187,8 +187,8 @@ docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /audi
 # Direction of Arrival
 docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /audio/direction
 
-# Animation trigger
-docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /animations/trigger
+# События звуков (started → finished | skipped)
+docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /voice/sound/event
 ```
 
 ## Troubleshooting
