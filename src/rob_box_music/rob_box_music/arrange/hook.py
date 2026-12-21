@@ -58,12 +58,32 @@ class HookError(ValueError):
     """Мелодия не годится в хук трека (коротка, вне лада, не помещается в регистр) — берётся другая."""
 
 
-def time_scale(melody_bpm: float, track_bpm: float) -> float:
-    """Множитель долей темы: степень двойки, ближайшая к ``track_bpm / melody_bpm`` (¼…4)."""
+def _common_duration(notes: "Notes") -> float:
+    """Самая частая длительность звучащих нот (в долях мелодии); поровну — короче. Одни паузы — бесконечность."""
+    counts: Dict[float, int] = {}
+    for midi, beats in notes:
+        if midi is not None:
+            counts[round(beats, 6)] = counts.get(round(beats, 6), 0) + 1
+    return min(counts, key=lambda d: (-counts[d], d)) if counts else math.inf
+
+
+def time_scale(melody_bpm: float, track_bpm: float, notes: Optional["Notes"] = None) -> float:
+    """Множитель долей темы: степень двойки, ближайшая к ``track_bpm / melody_bpm`` (¼…4).
+
+    ``notes`` — ноты мелодии RTTTL: множитель не дробит её мельче сетки (#6342). Пока самая частая длительность её
+    звучащих нот (:func:`_common_duration`) после множителя короче шага сетки (16-я), множитель удваивается, не выше 4:
+    16-е ринг-тона 125 bpm в треке 85 bpm при ×0.5 — 32-е, две ноты на шаг сетки, вторая съезжает на следующий; при ×1
+    они остаются 16-ми. Материал партитуры идёт без ``notes``: его множитель общий с гармонией и басом
+    (:func:`material_scale`)."""
     if melody_bpm <= 0:
         return 1.0
     power = round(math.log2(track_bpm / melody_bpm))
-    return 2.0 ** max(-2, min(2, power))
+    scale = 2.0 ** max(-2, min(2, power))
+    if notes is not None:
+        common = _common_duration(notes)
+        while common * scale < STEP_BEATS - 1e-9 and scale < 4.0:
+            scale *= 2.0
+    return scale
 
 
 def _onsets(notes: Sequence[Tuple[Optional[int], float]], scale: float,
@@ -233,7 +253,7 @@ def from_rtttl(rtttl: str, melody_id: str, bpm: int, root: int, mode: str,
     theme = None
     if theme_max > 0 and theme_rtttl and theme_rtttl != rtttl:
         _n, theme_bpm, theme_notes = parse_rtttl(fix_octaves(theme_rtttl, melody_id))  # разбирается: theme_version
-        ratio = time_scale(theme_bpm, bpm) / time_scale(melody_bpm, bpm)
+        ratio = time_scale(theme_bpm, bpm, theme_notes) / time_scale(melody_bpm, bpm, notes)
         first = next(m for m, _d in notes if m is not None)
         offset = (first - next(m for m, _d in theme_notes if m is not None) + 6) % 12 - 6
         theme = ([(None if m is None else m + offset, d * ratio) for m, d in theme_notes], ())
@@ -261,7 +281,7 @@ def hook_defect(rtttl: str, bpm: int) -> float:
     sounding = [(m, d) for m, d in notes if m is not None]
     if not sounding:
         return 0.0
-    scale = time_scale(melody_bpm, bpm)
+    scale = time_scale(melody_bpm, bpm, notes)
     fast = sum(d * scale < STEP_BEATS - 1e-9 for _m, d in sounding)
     return min(1.0, (_returning_leaps([m for m, _d in sounding]) + fast) / len(sounding))
 
@@ -279,7 +299,7 @@ def theme_version(melody_id: str, melodies: Mapping[str, str], bpm: int) -> str:
             _n, melody_bpm, notes = parse_rtttl(melodies[name])
         except ValueError:
             return -1.0
-        return sum(d for _m, d in notes) * time_scale(melody_bpm, bpm)
+        return sum(d for _m, d in notes) * time_scale(melody_bpm, bpm, notes)
 
     same = [n for n, r in melodies.items() if n == melody_id or (
         ref is not None and (c := _ref_contour(r)) is not None
@@ -312,7 +332,7 @@ def from_notes(notes: Notes, melody_bpm: float, melody_id: str, bpm: int, root: 
               hook.key_fit, hook.bars)
     if theme_max <= 0 or (answered and theme is None):
         return hook, key  # короткая мелодия RTTTL с ответом — тема и есть хук
-    onsets = _onsets(theme[0] if theme else notes, time_scale(melody_bpm, bpm), bars)
+    onsets = _onsets(theme[0] if theme else notes, time_scale(melody_bpm, bpm, None if bars else notes), bars)
     cuts = (theme[1] if theme else ()) or _even_cuts(onsets, hook.bars)
     return with_theme(hook, key, onsets, cuts, theme_max, shift, register), key
 
@@ -372,7 +392,8 @@ def _theme_events(notes: List[Tuple[float, float, int]], ends: Sequence[float], 
 def _hook(notes: Notes, melody_bpm: float, melody_id: str, bpm: int, root: int, mode: str,
           register: Tuple[int, int], known_key: Optional[Key] = None,
           material: bool = False) -> Tuple[Hook, Key, int, bool]:
-    bars, cut, answered = _window(_onsets(notes, time_scale(melody_bpm, bpm), material))
+    scale = time_scale(melody_bpm, bpm, None if material else notes)
+    bars, cut, answered = _window(_onsets(notes, scale, material))
     _check_musical(cut)
     pitches = [m for _b, _d, m in cut]
     tonic, hook_mode = ((kn.ROOTS[known_key.root], known_key.mode) if known_key
