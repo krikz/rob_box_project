@@ -61,7 +61,7 @@ permissions:
 jobs:
   core-package:
     name: Dialog core package (Python ${{ matrix.python }})
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false

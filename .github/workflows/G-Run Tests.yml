@@ -571,7 +571,7 @@ jobs:
   # timeout-minutes 15 и убил job после зелёных тестов (run 44476445101).
   urdf-sim-arg:
     name: URDF sim-arg (rob_box_description)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: ghcr.io/krikz/rob-box-ci:lyrical
@@ -608,7 +608,7 @@ jobs:
   # apt-get внутри unit-tests съедает его срок.
   controllers-on-mock:
     name: Controllers on mock (ros2_control Lyrical)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: ghcr.io/krikz/rob-box-ci:lyrical
@@ -940,7 +940,7 @@ jobs:
   # tests/unit/test_music_tests_have_their_own_job.py.
   music-unit-tests:
     name: Unit Tests (rob_box_music)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
       image: ghcr.io/krikz/rob-box-ci:lyrical
