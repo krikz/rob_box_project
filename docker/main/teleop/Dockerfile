@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Локальная сборка: docker build --build-arg BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh \
 #                               --build-arg MSGS_IMAGE=<образ docker/msgs/Dockerfile>
-ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh-humble-latest
+ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh-lyrical-latest
 
 # Общий образ ROS-сообщений (docker/msgs/Dockerfile): src/rob_box_*_msgs
 # компилируются ОДИН раз за прогон, а не в каждом образе (rosidl под qemu —
@@ -34,7 +34,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Install joy node from ROS 2 packages and Serial dependencies
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-${ROS_DISTRO}-joy \
     ros-${ROS_DISTRO}-joy-linux \
     joystick \

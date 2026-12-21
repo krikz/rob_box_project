@@ -8,7 +8,7 @@ FROM ${BASE_IMAGE}
 
 # ВАЖНО: Конфиги НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
-# - ./config:/config/shared:ro (общие конфиги: zenoh, cyclonedds)
+# - ./config:/config/shared:ro (общие конфиги: zenoh)
 # - ./rtabmap/config:/config/rtabmap:ro (конфиг rtabmap)
 
 # CMD будет задан в docker-compose.yaml

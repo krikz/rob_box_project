@@ -18,6 +18,7 @@ costmap: yaw был только тиком в route.log, выход контр�
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Iterable, List, Mapping, Sequence, Tuple
 
@@ -96,7 +97,7 @@ BEFORE_GOAL_FILES: Tuple[str, ...] = (
 
 # ros2 param get /controller_server <name>. Имя в файле обязательно (Тигр: безымянные
 # «Double value is» не доказывают, какой параметр есть какой).
-NAMED_PARAMS: Tuple[str, ...] = (
+_COMMON_PARAMS: Tuple[str, ...] = (
     "FollowPath.max_vel_x",
     "FollowPath.PathAlign.forward_point_distance",
     "progress_checker.movement_time_allowance",
@@ -110,6 +111,12 @@ NAMED_PARAMS: Tuple[str, ...] = (
     "FollowPath.Oscillation.oscillation_reset_dist",
     "FollowPath.Oscillation.oscillation_reset_angle",
     "FollowPath.Oscillation.oscillation_reset_time",
+)
+# Nav2 1.5: у проверки цели и у RotateToGoal независимые пороги остатка пути.
+# Последний читает параметр самого DWB, а не FollowPath.RotateToGoal.*.
+NAMED_PARAMS = _COMMON_PARAMS + (
+    "general_goal_checker.path_length_tolerance",
+    "FollowPath.path_length_tolerance",
 )
 
 # Вход twist DWB: controller_server своего odom_topic не задаёт, читает /odom
@@ -214,12 +221,30 @@ def recording_drops(gaps: Sequence[Mapping[str, object]]) -> List[Mapping[str, o
 
 
 def record_argv(out_dir: str, topics: Sequence[str] | None = None) -> List[str]:
-    """Аргументы ``ros2 bag record -o <out> <topics...>``. Без живого ros2."""
+    """Аргументы ``ros2 bag record -o <out> --topics <topics...>``. Без живого ros2.
+
+    Темы идут после ``--topics``: в Lyrical позиционных тем у ``ros2 bag record`` нет.
+    """
     names = list(topics) if topics is not None else repeat_bag_topics()
     missing = [t for t in REPEAT_EXTRA_TOPICS if t not in names]
     if missing:
         raise ValueError("repeat bag missing required topics: " + " ".join(missing))
-    return ["ros2", "bag", "record", "-o", out_dir, *names]
+    return ["ros2", "bag", "record", "-o", out_dir, "--topics", *names]
+
+
+_GOAL_NAME_RE = re.compile(r"""\bname:\s*["']?([A-Za-z0-9_]+)["']?""")
+
+
+def goals_file_names(text: str) -> List[str]:
+    """Имена точек файла целей ``route.py`` (``goals:`` с name/x/y/yaw), по порядку.
+
+    Без PyYAML: на машине, с которой запускают стенд, его может не быть, а нужно только имя.
+    Комментарии отбрасываются; годятся обе записи — ``- {name: M1, …}`` и ``- name: M1``.
+    """
+    names: List[str] = []
+    for line in (text or "").splitlines():
+        names.extend(_GOAL_NAME_RE.findall(line.split("#", 1)[0]))
+    return names
 
 
 def sha256_text(text: str) -> str:
@@ -335,12 +360,17 @@ def format_named_param(name: str, raw: str) -> str:
     return f"{name}={value}"
 
 
+def named_params(ros_distro: str) -> Tuple[str, ...]:
+    """Обязательные параметры для захвата и разбора. В Humble (Nav2 1.1) порогов длины нет."""
+    return _COMMON_PARAMS if ros_distro == "humble" else NAMED_PARAMS
+
+
 def format_params_file(
-    named: Sequence[Tuple[str, str]], overlays: Iterable[str] = ()
+    named: Sequence[Tuple[str, str]], overlays: Iterable[str] = (), *, ros_distro: str = "lyrical"
 ) -> str:
     """params.txt: каждая строка с именем параметра. Нет ответа — ``name=missing``."""
     lines = [format_named_param(name, raw) for name, raw in named]
-    for required in NAMED_PARAMS:
+    for required in named_params(ros_distro):
         if not any(line.startswith(required + "=") for line in lines):
             lines.append(f"{required}=missing")
     lines.extend(
@@ -356,8 +386,8 @@ def format_params_file(
     return "\n".join(lines) + "\n"
 
 
-def params_missing_names(text: str) -> List[str]:
-    """Имена из NAMED_PARAMS, которых нет в params.txt или значение пустое/missing."""
+def params_missing_names(text: str, *, ros_distro: str = "lyrical") -> List[str]:
+    """Каких обязательных имён нет в params.txt или значение пустое/missing."""
     found = {}
     for line in (text or "").splitlines():
         if "=" not in line:
@@ -365,7 +395,7 @@ def params_missing_names(text: str) -> List[str]:
         name, _, value = line.partition("=")
         found[name.strip()] = value.strip()
     missing = []
-    for name in NAMED_PARAMS:
+    for name in named_params(ros_distro):
         value = found.get(name, "")
         if not value or value == "missing":
             missing.append(name)

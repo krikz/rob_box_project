@@ -21,11 +21,11 @@
 # Потребители на базе rtabmap (voice-assistant) — тот же Ubuntu 22.04,
 # Python 3.10 и ROS humble, ABI которого стабилен внутри дистрибутива.
 
-ARG BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh-humble
+ARG BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh-lyrical
 
 FROM ${BASE_IMAGE} AS build
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 
 WORKDIR /ws
 COPY src/rob_box_dialog_msgs /ws/src/rob_box_dialog_msgs

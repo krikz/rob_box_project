@@ -1,0 +1,14 @@
+# Depot, точки ЗА стеной зала — координаты до переноса на пол (5469624b8, 17.11.2026).
+# Нужны для одной проверки: доработка navfn_refuse_unknown_tail (#4771) — путь к цели в неизвестном
+# за увиденной стеной. 17.11 (bag depot4694_20261117T1235Z) M1, M4 и R3 по этим координатам кончились
+# TIMEOUT 200 с у стены. Обычный маршрут Depot берёт точки из GOALS route.py; этот файл подключается
+# только явно: M1_REPEAT_GOALS_FILE=<этот файл> bash scripts/hil/repeat/run_m1_repeat.sh.
+# Координаты — мир Gazebo (спавн (0, 0, 0): map = мир), yaw в радианах, как в building.goals.yaml.
+world: depot
+frame: world
+spawn: {x: 0.0, y: 0.0, yaw: 0.0}
+goals:
+  - {name: M1, x: -6.0, y: 4.0, yaw: 0.0}
+  - {name: M4, x: -6.0, y: -4.5, yaw: 3.1416}
+  - {name: R3, x: -9.0, y: 4.0, yaw: 1.5708}
+  - {name: R4, x: -9.0, y: -4.5, yaw: -1.5708}

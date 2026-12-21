@@ -36,7 +36,6 @@ import pytest
 # из-за ``/home/builder/rob_box_project/.worktrees/...``).
 REPO_ROOT = Path(__file__).resolve().parents[5]
 TTS_NODE_SRC = REPO_ROOT / "src/rob_box_voice/rob_box_voice/tts_node.py"
-SRC_YAML = REPO_ROOT / "src/rob_box_voice/config/tts_node.yaml"
 DOCKER_YAML = REPO_ROOT / "docker/sound/config/voice_assistant/tts_node.yaml"
 
 # Пара → (YAML-ключ, declare_parameter-имя, тип default).
@@ -66,29 +65,6 @@ def _parse_declares_and_helpers():
         node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
     }
     return declares, helpers
-
-
-def _parse_yaml_keys() -> set[str]:
-    """Читаем YAML-ключи (внутри tts_node.ros__parameters), статически.
-
-    Не используем PyYAML — нам нужен только плоский набор ключей,
-    регекспом достаточно (формат стабильный — см. test_yaml_param_consistency).
-    """
-    keys = set()
-    in_params = False
-    for line in SRC_YAML.read_text(encoding="utf-8").splitlines():
-        stripped = line.split("#", 1)[0].rstrip()
-        if re.match(r"^\s*ros__parameters:\s*$", stripped):
-            in_params = True
-            continue
-        if in_params:
-            m = re.match(r"^\s+([a-z_][a-z0-9_]*)\s*:", stripped)
-            if m:
-                keys.add(m.group(1))
-            elif stripped and not stripped.startswith(" ") and stripped.endswith(":"):
-                # Новая секция верхнего уровня — выходим
-                in_params = False
-    return keys
 
 
 def test_new_keys_declared_in_tts_node():
@@ -233,15 +209,6 @@ def test_normalize_minimax_emotion_validates_minimax_t2a_v2():
         )
 
 
-def test_yaml_src_contains_all_new_keys():
-    """YAML-конфиг содержит все 5 новых ключей (иначе тест consistency упадёт)."""
-    keys = _parse_yaml_keys()
-    for yaml_key, _, _ in NEW_KEYS:
-        assert yaml_key in keys, (
-            f"YAML-ключ {yaml_key!r} отсутствует в src/rob_box_voice/config/tts_node.yaml"
-        )
-
-
 def test_yaml_docker_contains_all_new_keys():
     """Docker live-конфиг (production) содержит все 5 новых ключей."""
     keys = set()
@@ -265,6 +232,6 @@ def test_yaml_docker_contains_all_new_keys():
 
 
 def test_dead_yandex_ssml_aware_param_is_gone():
-    """#4240: мёртвый ``yandex_ssml_aware`` нет ни в коде ноды, ни в обоих YAML."""
-    for path in (TTS_NODE_SRC, SRC_YAML, DOCKER_YAML):
+    """#4240: мёртвый ``yandex_ssml_aware`` нет ни в коде ноды, ни в YAML робота (копий в пакете нет, #6302)."""
+    for path in (TTS_NODE_SRC, DOCKER_YAML):
         assert "yandex_ssml_aware" not in path.read_text(encoding="utf-8"), path

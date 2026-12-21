@@ -1,5 +1,5 @@
 #!/bin/bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 
 # Устанавливаем переменные для оптимизации сжатия изображений
 export COMPRESSED_IMAGE_TRANSPORT_JPEG_QUALITY=80
@@ -16,7 +16,7 @@ cd /config/oak-d/launch
 # на свежем устройстве. Тот же сторож отвечает за healthcheck в compose.
 # Лог драйвера — файл, не pipe: сторож читает оттуда X_LINK_ERROR сам (ADR-0148).
 : > /tmp/oak_driver.log
-ros2 launch oakd_with_apriltag.launch.py >> /tmp/oak_driver.log 2>&1 &
+ros2 launch /config/oak-d/launch/oakd_with_apriltag.launch.py >> /tmp/oak_driver.log 2>&1 &
 LAUNCH_PID=$!
 python3 /scripts/oak_frame_watchdog.py run &
 WATCHDOG_PID=$!

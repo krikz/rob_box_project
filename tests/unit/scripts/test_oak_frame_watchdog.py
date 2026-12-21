@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -125,7 +126,8 @@ def test_note_xlink_error_missing_log_keeps_offset(tmp_path: Path) -> None:
 def test_start_script_feeds_driver_log_to_watchdog() -> None:
     start = (OAK / "start_oak_d.sh").read_text(encoding="utf-8")
     assert "/tmp/oak_driver.log" in start
-    assert "ros2 launch oakd_with_apriltag.launch.py >> /tmp/oak_driver.log 2>&1 &" in start
+    # Драйвер в фоне, его вывод — в журнал, который читает сторож (путь к файлу запуска — любой).
+    assert re.search(r"^ros2 launch \S*oakd_with_apriltag\.launch\.py >> /tmp/oak_driver\.log 2>&1 &$", start, re.M)
 
 
 def test_compose_healthcheck_uses_frames_and_covers_grace() -> None:
@@ -233,3 +235,17 @@ def test_run_ends_quietly_when_the_signal_stopped_ros() -> None:
     run_source = source[source.index("def run()"):source.index("def main(")]
     assert "except (KeyboardInterrupt, ExternalShutdownException):" in run_source
     assert "close_ros(rclpy, node)" in run_source and "rclpy.shutdown()" not in run_source
+
+
+def test_vision_nodes_wait_out_the_camera_start_grace() -> None:
+    """#4532: узлы зрения ждут первый кадр дольше льготы старта сторожа OAK-D.
+
+    С 10 с без кадра контейнер vision-hailo/vision-face выходил и поднимался снова каждые ~15 с (робот 20.12.2026
+    10:50–11:57Z — 254 перезапуска vision-hailo за час, каждый — новый узел zenoh, #5242). Ожидание дольше льготы
+    сторожа: медленный старт камеры узел пережидает без рестарта.
+    """
+    config = yaml.safe_load(
+        (REPO_ROOT / "docker" / "vision" / "config" / "hailo_models.yaml").read_text(encoding="utf-8")
+    )
+    for node in ("vision_hailo_node", "vision_face_node"):
+        assert config[node]["first_frame_timeout_sec"] > GRACE, node

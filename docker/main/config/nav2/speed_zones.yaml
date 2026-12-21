@@ -5,27 +5,37 @@
 # ``python3 -m rob_box_sim.speed_zones``, маска пересчитывается после смены карты).
 # Сценарий HIL — scripts/hil/speed (run_scene.sh, SPEED_ZONES=1).
 #
-# Механика (Nav2 1.1.20): слой ``filter_mask`` local_costmap читает маску
-# (nav_msgs/OccupancyGrid в кадре ``map`` + CostmapFilterInfo от
-# ``costmap_filter_info_server``) и публикует nav2_msgs/SpeedLimit в /speed_limit при
-# смене зоны под роботом; controller_server подписан (speed_limit_topic) и ужимает
-# max_vel_x / max_speed_xy / max_vel_theta DWB пропорционально (только вниз).
+# Механика (Nav2 1.5.4): фильтр ``filter_mask`` local_costmap читает маску (nav_msgs/OccupancyGrid
+# в кадре ``map``) и CostmapFilterInfo от ``costmap_filter_info_server`` (start_nav2_direct.sh:
+# SPEED_FILTER_ABSOLUTE, base 0.0, multiplier 0.01, тема маски /speed_filter_mask — тему фильтр берёт
+# из этого сообщения, своего ключа темы маски у него нет) и при смене предела под роботом публикует
+# nav2_msgs/SpeedLimit в /speed_limit; controller_server подписан (speed_limit_topic) и ужимает
+# max_speed_xy / max_vel_x / max_vel_theta DWB пропорционально, только вниз: предел не ниже
+# max_speed_xy ничего не меняет.
 # Маска: 0 — без ограничения (открытый зал, базовая max_vel_x), 10 — 0.10 м/с
 # (коридор уже tight_width), 15 — 0.15 м/с (у стен ближе near_dist).
-# multiplier 0.01, base 0.0 (режим SPEED_FILTER_ABSOLUTE).
+#
+# Фильтр — в списке filters, а не в plugins (Nav2 1.5.4 costmap_2d_ros.cpp: два списка, фильтры
+# идут после слоёв, по копии карты). Слои local_costmap оверлей не трогает: plugins остаётся из
+# nav2_params.yaml, и новый слой там не пропадёт молча при включённых зонах. Стенд C5 (#6302,
+# 20.12.2026, образ сима и amd64-сборка боевого образа nav2): с filters и с прежним plugins
+# одинаково — предел 0.10 на въезде в полосу маски 10, снят на выезде, команда в полосе ≤ 0.10.
+# Ключи фильтра Nav2 1.5.4 (speed_filter.cpp, costmap_filter.cpp): enabled, filter_info_topic,
+# transform_tolerance, speed_limit_topic и упреждение по пути enable_path_lookahead (по умолчанию
+# выключено) с max_decel, min_lookahead, max_lookahead, path_topic, odom_topic. Держит
+# tests/unit/docker/test_nav2_speed_zones_overlay.py.
 controller_server:
   ros__parameters:
-    # Штатная подписка controller_server на лимиты; топик публикует слой filter_mask
+    # Штатная подписка controller_server на лимиты; топик публикует фильтр filter_mask
     # (absolute — один и тот же с обеих сторон).
     speed_limit_topic: "/speed_limit"
 
 local_costmap:
   local_costmap:
     ros__parameters:
-      plugins: ["voxel_layer", "inflation_layer", "filter_mask"]
+      filters: ["filter_mask"]
       filter_mask:
         plugin: "nav2_costmap_2d::SpeedFilter"
         filter_info_topic: "/costmap_filter_info"
-        mask_topic: "/speed_filter_mask"
         speed_limit_topic: "/speed_limit"
         transform_tolerance: 0.5

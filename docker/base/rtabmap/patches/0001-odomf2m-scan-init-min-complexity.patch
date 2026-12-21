@@ -1,0 +1,38 @@
+От: vector5 (Мотор), #6302 — коридор и ICP-одометрия.
+Отдельный порог сложности скана для первого ключевого кадра F2M: OdomF2M/ScanInitMinComplexity (отрицательный —
+как Icp/PointToPlaneMinComplexity, прежнее поведение). Зачем: порог регистрации 0,20 включает защиту от коридора
+(ось коридора — из колёс; сим 21.12.2026: 20 м — 1,3 см вместо остановки на 9,1 м), но тот же порог на первом
+кадре не даёт одометрии встать посреди ровного коридора: rtabmap_ros (OdometryROS) до первого кадра кладёт
+догадку TF в позу и отдаёт в process() пустую, а F2M без непустой догадки кадр низкой сложности не берёт.
+Накладывается rtabmap_pointmatcher.sh после сверки заголовков; установленные заголовки остаются прежними.
+
+--- a/corelib/include/rtabmap/core/Parameters.h
++++ b/corelib/include/rtabmap/core/Parameters.h
+@@ -545,6 +545,7 @@
+     RTABMAP_PARAM(OdomF2M, ScanSubtractRadius,  float, 0.05,  "[Geometry] Radius used to filter points of a new added scan to local map. This could match the voxel size of the scans.");
+     RTABMAP_PARAM(OdomF2M, ScanSubtractAngle,   float, 45,    uFormat("[Geometry] Max angle (degrees) used to filter points of a new added scan to local map (when \"%s\">0). 0 means any angle.", kOdomF2MScanSubtractRadius().c_str()).c_str());
+     RTABMAP_PARAM(OdomF2M, ScanRange,           float, 0,     "[Geometry] Distance Range used to filter points of local map (when > 0). 0 means local map is updated using time and not range.");
++    RTABMAP_PARAM(OdomF2M, ScanInitMinComplexity, float, -1.0, "[Geometry] Minimum structural complexity of the scan to initialize the first key frame without a motion guess (see Icp/PointToPlaneMinComplexity). Negative means the same value as Icp/PointToPlaneMinComplexity, 0 disables the check.");
+     RTABMAP_PARAM(OdomF2M, ValidDepthRatio,     float, 0.75,  "If a new frame has points without valid depth, they are added to local feature map only if points with valid depth on total points is over this ratio. Setting to 1 means no points without valid depth are added to local feature map.");
+ #if defined(RTABMAP_G2O) || defined(RTABMAP_ORB_SLAM)
+     RTABMAP_PARAM(OdomF2M, BundleAdjustment,          int, 1, uFormat("Local bundle adjustment. Value matches the %s parameter: 0=disabled (TORO is not BA-capable), 1=g2o, 2=GTSAM, 3=Ceres, 4=cvsba.", kOptimizerStrategy().c_str()));
+--- a/corelib/src/odometry/OdometryF2M.cpp
++++ b/corelib/src/odometry/OdometryF2M.cpp
+@@ -1451,6 +1451,17 @@
+ 						bool p2n = Parameters::defaultIcpPointToPlane();
+ 						Parameters::parse(parameters_, Parameters::kIcpPointToPlane(), p2n);
+ 						Parameters::parse(parameters_, Parameters::kIcpPointToPlaneMinComplexity(), minComplexity);
++						// The first key frame has its own gate (OdomF2M/ScanInitMinComplexity, negative = the
++						// registration's one). A higher Icp/PointToPlaneMinComplexity keeps the corridor protection
++						// of the registration, but with the same gate here the odometry could not initialize in such
++						// a corridor: the guess frame is folded into the pose before the first frame (rtabmap_ros
++						// OdometryROS), so no motion guess reaches this point, standing still or moving.
++						float initMinComplexity = Parameters::defaultOdomF2MScanInitMinComplexity();
++						Parameters::parse(parameters_, Parameters::kOdomF2MScanInitMinComplexity(), initMinComplexity);
++						if(initMinComplexity >= 0.0f)
++						{
++							minComplexity = initMinComplexity;
++						}
+ 						if(p2n && minComplexity>0.0f)
+ 						{
+ 							if(lastFrame_->sensorData().laserScanRaw().hasNormals())

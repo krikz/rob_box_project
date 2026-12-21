@@ -11,7 +11,7 @@
 здесь свой, тот же, что в rob_box_sim.camera_stream). Решения - чистые функции, тест
 tests/unit/scripts/test_hil_camera_decoder.py; узел - тонкая rclpy-обёртка :func:`main`.
 
-  python3 camera_decoder.py --hz 5 --hfov 1.133
+  python3 camera_decoder.py --hz 5 --hfov 1.2165
 
 Замер на стенде 14.12.2026 (Vision Pi 5, кадр 1280x720): 5 сырых кадров в секунду, декод 8 мс на кадр, 16 % ядра.
 """
@@ -31,7 +31,7 @@ INFO_TOPIC = "/camera/camera/color/camera_info"
 #: Частота сырых кадров по умолчанию - как у цветного потока настоящей камеры (oak_d_config.yaml: i_fps 5).
 DEFAULT_HZ = 5.0
 #: Угол передней камеры сима по горизонтали, рад (rob_box.xacro, сенсор oak_rgb_sensor). Тест сверяет с xacro.
-DEFAULT_HFOV = 1.133
+DEFAULT_HFOV = 1.2165
 #: Доля периода, которую кадру прощают: штампы сенсора Gazebo дрожат на наносекунды.
 PERIOD_SLACK = 0.1
 #: Строка журнала о первом отданном кадре. По ней hil.sh on понимает, что узлам зрения есть что читать

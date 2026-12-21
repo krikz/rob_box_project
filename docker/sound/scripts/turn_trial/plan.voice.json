@@ -1,0 +1,16 @@
+{
+  "wait_dialog_s": 420,
+  "settle_s": 130,
+  "tail_s": 45,
+  "steps": [
+    {
+      "at_s": 0,
+      "say": "Роббокс, привет"
+    },
+    {
+      "at_s": 40,
+      "say": "Роббокс, который час?",
+      "tool": "get_current_time"
+    }
+  ]
+}

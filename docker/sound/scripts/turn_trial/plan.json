@@ -1,0 +1,29 @@
+{
+  "wait_dialog_s": 420,
+  "settle_s": 130,
+  "tail_s": 45,
+  "steps": [
+    {
+      "at_s": 0,
+      "say": "Роббокс, привет"
+    },
+    {
+      "at_s": 30,
+      "tars": "ТАРС, привет"
+    },
+    {
+      "at_s": 60,
+      "tars": "ТАРС, который час?",
+      "tool": "get_current_time"
+    },
+    {
+      "at_s": 90,
+      "mark": "telegram_go"
+    },
+    {
+      "at_s": 150,
+      "say": "Роббокс, который час?",
+      "tool": "get_current_time"
+    }
+  ]
+}

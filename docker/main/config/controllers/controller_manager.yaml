@@ -8,6 +8,18 @@ controller_manager:
     # Частота обновления controller manager (Hz)
     update_rate: 50  # 50 Hz = 20ms cycle time
 
+    # Диагностика цикла (ros2_control 6.14, #3749): уровни периодичности и времени исполнения менеджера,
+    # контроллеров и железа в /diagnostics судятся по последним 10 с, а не по всему времени с запуска —
+    # медленный такт на старте не держит WARN до конца работы. Статистика с запуска остаётся, недавняя
+    # добавляется ключами periodicity.recent.* (её читает 4.1, docker/main/scripts/trial_checks.sh, строка 4).
+    diagnostics:
+      controller_manager:
+        window_duration: 10.0
+      controllers:
+        window_duration: 10.0
+      hardware_components:
+        window_duration: 10.0
+
     # FIX: Явно указываем топик robot_description
     robot_description_topic: /robot_description
 
@@ -37,6 +49,16 @@ controller_manager:
 
     diff_drive_controller:
       type: diff_drive_controller/DiffDriveController
+
+    # ═══════════════════════════════════════════════════════════════
+    # Battery State Broadcaster
+    # ═══════════════════════════════════════════════════════════════
+    # Напряжение батареи (интерфейс battery/battery_voltage из vesc_nexus) -> sensor_msgs/BatteryState в
+    # /battery_state_broadcaster/battery_state; его читает battery_state_node (-> /battery_state).
+    # Lyrical (#6302): joint_state_broadcaster ros2_controllers 6.x больше не публикует /dynamic_joint_states
+    # (ros2_controllers #2187), откуда напряжение брали на Humble, — без этого контроллера заряд «неизвестен».
+    battery_state_broadcaster:
+      type: battery_state_broadcaster/BatteryStateBroadcaster
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -71,9 +93,6 @@ diff_drive_controller:
     # Радиус колеса в метрах (9" колёса с редукторами: диаметр 9" = 0.2286м → радиус 0.1143м)
     wheel_radius: 0.1143  # замер 2026-02-23
 
-    # Количество колес с каждой стороны
-    wheels_per_side: 2
-
     # ───────────────────────────────────────────────────────────────
     # Odometry Configuration
     # ───────────────────────────────────────────────────────────────
@@ -94,14 +113,15 @@ diff_drive_controller:
     # (scripts/ros2_control/render_controller_config.py). TF-издатель тот же.
     open_loop: true
 
-    # Публиковать одометрию
-    publish_rate: 50.0  # Hz
+    # Частота одометрии — частота цикла менеджера (update_rate 50 Гц выше): параметра publish_rate в diff_drive 6.x
+    # нет (ros2_controllers #2259), как и wheels_per_side (#958) — колёса по бортам считаются по спискам выше.
 
     # ───────────────────────────────────────────────────────────────
     # Velocity Commands
     # ───────────────────────────────────────────────────────────────
-    # Подписываться на /cmd_vel (а не /cmd_vel_stamped)
-    use_stamped_vel: false
+    # Lyrical (#6302): diff_drive_controller 6.x слушает только ~/cmd_vel (TwistStamped), параметра use_stamped_vel
+    # больше нет. Штамп ставит twist_stamper на выходе twist_mux (docker/main/scripts/twist_mux/start_twist_mux.sh);
+    # cmd_vel_timeout считается от этого штампа.
 
     # Таймаут команды - остановка если нет команд
     cmd_vel_timeout: 0.5  # seconds
@@ -109,23 +129,21 @@ diff_drive_controller:
     # ───────────────────────────────────────────────────────────────
     # Velocity Limits
     # ───────────────────────────────────────────────────────────────
+    # diff_drive_controller 6.x (Lyrical, ros2_controllers #1315): флагов has_*_limits нет — предел, не заданный
+    # числом (NaN по умолчанию), выключен; min_acceleration нет — торможение задаёт max_deceleration (<= 0).
+    # Разгон и торможение — по модулю одинаковые, как на Humble; назад (max_*_reverse) не задано — ограничитель
+    # control_toolbox берёт то же симметрично. Рывок (max_jerk/min_jerk) не задан — без предела.
     # Линейная скорость (вперед/назад)
-    linear.x.has_velocity_limits: true
     linear.x.max_velocity: 1.5        # m/s (TODO: настроить после тестов)
     linear.x.min_velocity: -1.5       # m/s
-    linear.x.has_acceleration_limits: true
     linear.x.max_acceleration: 1.0    # m/s²
-    linear.x.min_acceleration: -1.0   # m/s²
-    linear.x.has_jerk_limits: false
+    linear.x.max_deceleration: -1.0   # m/s²
 
     # Угловая скорость (повороты)
-    angular.z.has_velocity_limits: true
     angular.z.max_velocity: 3.0       # rad/s (~172°/с) — реалистичный предел для 62 кг скид-стира
     angular.z.min_velocity: -3.0      # rad/s
-    angular.z.has_acceleration_limits: true
     angular.z.max_acceleration: 3.0   # rad/s² — плавнее для скид-стира
-    angular.z.min_acceleration: -3.0  # rad/s²
-    angular.z.has_jerk_limits: false
+    angular.z.max_deceleration: -3.0  # rad/s²
 
     # ───────────────────────────────────────────────────────────────
     # Advanced Settings
@@ -135,9 +153,6 @@ diff_drive_controller:
 
     # Опубликовывать limited velocity
     publish_limited_velocity: true
-
-    # Опубликовывать wheel TF (отключено, т.к. robot_state_publisher делает это)
-    publish_wheel_data: false
 
     # Velocity rolling window (фильтр скорости)
     velocity_rolling_window_size: 10
@@ -149,8 +164,28 @@ diff_drive_controller:
 joint_state_broadcaster:
   ros__parameters:
     # Дополнительные параметры (обычно не требуются)
-    # Broadcaster автоматически публикует все joint states из hardware interface
+    # Broadcaster публикует /joint_states (position, velocity, effort колёс). /dynamic_joint_states в
+    # ros2_controllers 6.x (Lyrical) он больше не публикует — батарея идёт через battery_state_broadcaster.
     use_local_topics: false
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Battery State Broadcaster Configuration (ros2_controllers 6.11, #6302)
+# ═══════════════════════════════════════════════════════════════════
+battery_state_broadcaster:
+  ros__parameters:
+    # Режим batteries: контроллер читает <батарея>/battery_voltage — vesc_nexus отдаёт его с krikz/vesc_nexus#13
+    # (минимум напряжения по VESC, CAN STATUS_5). Устаревший режим sensor_name (интерфейс battery/voltage) в 6.11
+    # из файла не настроить: batteries обязателен, sensor_name требует его пустым, а «batteries: []» парсер
+    # параметров ROS 2 не принимает. Набор №3 21.12: «parameter 'batteries' is not initialized» — контроллер
+    # не поднялся, /battery_state не было.
+    batteries: [battery]
+    # Напряжение нужно раз в полсекунды (battery_state_node публикует 2 Гц): 5 Гц вместо 50 Гц цикла менеджера.
+    update_rate: 5
+    # Остальные интерфейсы батареи (температура, ток, заряд…) выключены по умолчанию: VESC их не меряет.
+    battery:
+      # 10S4P Li-ion (sensor_msgs/BatteryState: POWER_SUPPLY_TECHNOLOGY_LION = 2).
+      power_supply_technology: 2
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -172,7 +207,8 @@ joint_state_broadcaster:
 #    - Проверьте максимальную скорость VESC
 #
 # 4. Topics:
-#    - Входящие: /cmd_vel (geometry_msgs/Twist)
+#    - Входящие: /diff_drive_controller/cmd_vel (geometry_msgs/TwistStamped) от twist_stamper;
+#      источники пишут Twist в twist_mux, его выход — /diff_drive_controller/cmd_vel_unstamped (#6302)
 #    - Исходящие: /diff_drive_controller/odom (nav_msgs/Odometry, frame odom),
 #      TF odom→base_footprint, /joint_states
 #      (/odom публикует не этот контроллер, а rtabmap icp_odometry)

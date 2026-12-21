@@ -13,6 +13,8 @@ RUN_ID="${PATHCALC_RUN_ID:-depot4682_pathcalc_$(date -u +%Y%m%dT%H%M%SZ)}"
 MAIN="${HIL_MAIN_HOST:-ros2@10.1.1.10}"
 SANDBOX="${HIL_SANDBOX_HOST:-ros2@10.1.1.250}"
 SANDBOX_REPO="${HIL_SANDBOX_REPO:-/home/ros2/rob_box_hilvideo}"
+# Дистрибутив ROS стенда (#6302; умолчание то же, что в scripts/hil/hil.conf).
+HIL_ROS_DISTRO="${HIL_ROS_DISTRO:-lyrical}"
 DIAG_LIB="${PATHCALC_DIAG_LIB:-/home/ros2/rob_box_hil/nav2_diag_4682_snapshot/install/nav2_navfn_planner/lib/libnav2_navfn_planner.so}"
 SNAPSHOT_PATH=/tmp/nav2_pathcalc_snapshot.bin
 # Команда ROS идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь у процессов робота
@@ -59,7 +61,7 @@ capture_pathcalc_snapshot() {
 capture_pathcalc() {
     main "docker logs nav2 2>&1" >"$ART/nav2_error.log" 2>&1
     grep -E 'calcPath|best_pose|potarr|stc|reason|Failed to create a plan from potential' "$ART/nav2_error.log" >"$ART/calcPath_error.log" || true
-    main "docker exec nav2 /ros_scripts/ros_tool.sh -t 60 bash -c \"source /opt/ros/humble/setup.bash; echo REQUEST_UTC=\\\$(date -u +%FT%TZ); echo REQUEST_ROS; ros2 topic echo /clock --once; ros2 service call /global_costmap/get_costmap nav2_msgs/srv/GetCostmap '{}'; rc=\\\$?; echo RESPONSE_UTC=\\\$(date -u +%FT%TZ); echo RESPONSE_ROS; ros2 topic echo /clock --once; exit \\\$rc\"" >"$ART/get_costmap_error.log" 2>&1
+    main "docker exec nav2 /ros_scripts/ros_tool.sh -t 60 bash -c \"source /opt/ros/$HIL_ROS_DISTRO/setup.bash; echo REQUEST_UTC=\\\$(date -u +%FT%TZ); echo REQUEST_ROS; ros2 topic echo /clock --once; ros2 service call /global_costmap/get_costmap nav2_msgs/srv/GetCostmap '{}'; rc=\\\$?; echo RESPONSE_UTC=\\\$(date -u +%FT%TZ); echo RESPONSE_ROS; ros2 topic echo /clock --once; exit \\\$rc\"" >"$ART/get_costmap_error.log" 2>&1
     local costmap_rc=$?
     echo "GET_COSTMAP_RC=$costmap_rc $(date -u +%FT%TZ)" >>"$ART/monitor_verdict.log"
     [ "$costmap_rc" -eq 0 ] || return 1
@@ -133,7 +135,7 @@ check_lifecycle() {
     for ((i = 1; i <= LIFECYCLE_ATTEMPTS; i++)); do
         not_ready=0
         for node in bt_navigator planner_server controller_server smoother_server; do
-            state=$(main "docker exec nav2 /ros_scripts/ros_tool.sh bash -c \"source /opt/ros/humble/setup.bash; ros2 lifecycle get /$node\"" 2>&1)
+            state=$(main "docker exec nav2 /ros_scripts/ros_tool.sh bash -c \"source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 lifecycle get /$node\"" 2>&1)
             rc=$?
             printf 'attempt=%s node=%s rc=%s\n%s\n' "$i" "$node" "$rc" "$state" >>"$ART/lifecycle_active.log"
             if [ "$rc" -ne 0 ] || ! grep -q '^active \[3\]$' <<<"$state"; then not_ready=1; fi
@@ -141,7 +143,7 @@ check_lifecycle() {
         [ "$not_ready" -eq 0 ] && return 0
         sleep 5
     done
-    main "docker exec nav2 /ros_scripts/ros_tool.sh bash -c \"source /opt/ros/humble/setup.bash; ros2 service list | grep -E 'bt_navigator|planner_server|controller_server|smoother_server'\"" >"$ART/lifecycle_services.log" 2>&1 || true
+    main "docker exec nav2 /ros_scripts/ros_tool.sh bash -c \"source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 service list | grep -E 'bt_navigator|planner_server|controller_server|smoother_server'\"" >"$ART/lifecycle_services.log" 2>&1 || true
     return 1
 }
 
@@ -187,7 +189,7 @@ for ATTEMPT in 1 2 3; do
         exit 33
     fi
     main "docker exec nav2 rm -f $SNAPSHOT_PATH $SNAPSHOT_PATH.tmp" || exit 34
-    sandbox "mkdir -p '$REMOTE_OUT'; docker exec -d rob-box-hil-gazebo $SIM_TOOL bash -c 'echo \$\$ >$CONTAINER_OUT/recorder.pid; exec ros2 bag record -o $CONTAINER_OUT/bag /rosout /evaluation /scan /odom /diff_drive_controller/odom /tf /tf_static /rtabmap/info /rtabmap/odom_info /rtabmap/map /sim/ground_truth/odom /plan /cmd_vel /cmd_vel_emergency /global_costmap/costmap_raw /local_costmap/costmap_raw >$CONTAINER_OUT/bag.log 2>&1'" || exit 31
+    sandbox "mkdir -p '$REMOTE_OUT'; docker exec -d rob-box-hil-gazebo $SIM_TOOL bash -c 'echo \$\$ >$CONTAINER_OUT/recorder.pid; exec ros2 bag record -o $CONTAINER_OUT/bag --topics /rosout /evaluation /scan /odom /diff_drive_controller/odom /tf /tf_static /rtabmap/info /rtabmap/odom_info /rtabmap/map /sim/ground_truth/odom /plan /cmd_vel /cmd_vel_emergency /global_costmap/costmap_raw /local_costmap/costmap_raw >$CONTAINER_OUT/bag.log 2>&1'" || exit 31
     sleep 8
     sandbox "test -d '$REMOTE_OUT/bag' && echo BAG_RECORDING_DIRECTORY_PRESENT; tail -20 '$REMOTE_OUT/bag.log'" >"$ART/bag_start.log" 2>&1 || exit 31
     sandbox "cd '$SANDBOX_REPO' && CAMERAS=0 ./runvideo.sh M1" >"$ART/runvideo.log" 2>&1 &

@@ -1,4 +1,4 @@
-# HailoRT python wheel (hailort-4.24.0-cp310-cp310-linux_aarch64.whl) —
+# HailoRT python wheel (hailort-4.24.0-cp3XX-cp3XX-linux_aarch64.whl: cp314 на Lyrical, cp310 на Humble) —
 # артефакт Hailo Developer Zone (аккаунт), НЕ коммитим в git.
 # Кладётся workflow'ом в build-context из /opt/rob_box/vendor/ на build-машине.
 *.whl

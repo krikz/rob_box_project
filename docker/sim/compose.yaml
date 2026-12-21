@@ -1,4 +1,4 @@
-# Профиль «sim»: РОББОКС в Gazebo Fortress с боевым стеком навигации Main Pi (amd64).
+# Профиль «sim»: РОББОКС в Gazebo Jetty с боевым стеком навигации Main Pi (amd64).
 #
 # План: docs/research/2026-11-04-gazebo-sim-navigation.md §6, шаг 2.
 #
@@ -21,6 +21,9 @@
 #   * restart: "no" — упавший узел виден сразу, а не перезапуском.
 # Вместо ros2-control и lslidar — сервис gazebo: колёсами управляет тот же
 # diff_drive_controller (gz_ros2_control), /scan даёт gpu_lidar Gazebo.
+# Сторож сирот FollowPath с финальным подъездом к цели (followpath-watchdog) — тот же узел, что на роботе, из
+# исходников чекаута (#6302): без него цели с доворотом у точки сим берёт не так, как робот. Сторож корпуса
+# (proximity-guard) — тоже из исходников (#6629): стоп защиты в симе тот же, что на роботе.
 #
 # Запуск из корня репо (песочница 10.1.1.250, Intel iGPU — card1):
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
@@ -41,7 +44,7 @@
 #   SIM_DRI_CARD       DRM-карта для EGL Gazebo    (/dev/dri/card0)
 #   SIM_DRI_RENDER     render-node                 (/dev/dri/renderD128)
 #   SIM_WORLD          мир из src/rob_box_sim/worlds без .sdf (polygon):
-#                      polygon | polygon_tags | turn90 | corridor | low_obstacle | dead_end | building |
+#                      polygon | polygon_tags | polygon_dock | turn90 | corridor | low_obstacle | dead_end | building |
 #                      local/<мир из карты робота>
 #   SIM_SPAWN_X/_Y/_YAW поза спавна робота в мире (0 0 0)
 #   SIM_CAMERA         true — камера OAK-D в URDF и мост картинки (false: рендер дорог, RTF)
@@ -53,6 +56,7 @@
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
 #   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
 #   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с плагином дерева, собранным из других исходников (#5484)
+#   SIM_LOCALIZATION_GUARD  false — без сторожа локализации в узле followpath-watchdog (true, как на роботе; #5379)
 #
 # Теги (#4346): мир polygon_tags + SIM_CAMERA=true + профиль tags (apriltag_node):
 #   SIM_WORLD=polygon_tags SIM_CAMERA=true docker compose -f docker/sim/compose.yaml --profile tags up -d
@@ -62,7 +66,7 @@
 # SIM_RTABMAP_MODE=mapping — старт сразу в картографии с пустой базой (видео
 # картографии, docker/sim/record_mapping.sh). Или переключить тем же сервисом, что на роботе:
 #   docker exec <SIM_PREFIX>-rtabmap /ros_scripts/ros_with_namespace.sh \
-#     bash -c 'source /opt/ros/humble/setup.bash &&
+#     bash -c 'source /opt/ros/lyrical/setup.bash &&
 #              ros2 service call /rtabmap/rtabmap/set_mode_mapping std_srvs/srv/Empty'
 
 name: rob_box_sim
@@ -89,7 +93,7 @@ x-sim-env: &sim_env
   SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
   SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}
   # Образы робота — aarch64; в amd64-образе каталог библиотек x86_64-linux-gnu.
-  LD_LIBRARY_PATH: /opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/x86_64-linux-gnu:/opt/ros/humble/lib
+  LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/lib
 
 x-sim-service: &sim_service
   image: ${SIM_IMAGE:-rob_box_sim:local}
@@ -218,12 +222,17 @@ services:
       #   SIM_FOOTPRINT   urdf | radius      (urdf — замер 0.61×0.605, как на роботе; radius — круг 0.45, «было»)
       #   SIM_GLOBAL_MAP  static | none      (static — карта rtabmap; none — как на роботе)
       #   SIM_SMOOTH_CMD_VEL  true | false   (true; false — как на роботе сейчас)
+      #   SIM_BEHAVIOR_BARE_FOOTPRINT  true | false  (true, как на роботе: поведения на контуре без footprint_padding;
+      #                                              false — на контуре карты, как до 20.12; #6302)
+      #   SIM_SPEED_OVERLAY  путь к оверлею скорости, как на роботе: /config/nav2/speed_025.yaml (пусто — 0.15 м/с)
       NAV2_PARAMS_OVERLAYS: >-
         /sim_nav2/global_${SIM_GLOBAL_MAP:-static}.yaml
         /sim_nav2/controller_${SIM_CONTROLLER:-dwb}.yaml
         /sim_nav2/planner_${SIM_PLANNER:-navfn}.yaml
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
+      NAV2_BEHAVIOR_BARE_FOOTPRINT: ${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}
+      NAV2_SPEED_OVERLAY: ${SIM_SPEED_OVERLAY:-}
       # #5484: дерево поведения приходит из чекаута, плагин дерева — из образа сима. Боевой скрипт запуска перед
       # узлами зовёт эту проверку: образ, собранный из других исходников плагина, nav2 не запускает и пишет,
       # что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
@@ -247,10 +256,108 @@ services:
       - twist-mux
       - gazebo
 
+  # Сторож сирот FollowPath и финальный подъезд к цели YawAtGoal (rob_box_teleop.followpath_watchdog_node) — на
+  # роботе это контейнер followpath-watchdog, он в стеке main всегда. До 20.12.2026 в стеке сима его не было, и цель,
+  # у которой нужен доворот у точки, сим и робот брали по-разному: «сдай назад и вбок» — срок 130 с без узла и
+  # 14.6–16.3 с с ним; разворот в тупике 1.10 м — 2 из 12 без узла (#6302,
+  # docs/research/2026-12-20-dwb-reverse-alignment-point.md §5).
+  # Не `extends`: боевой запуск (docker/main/scripts/teleop/start_followpath_watchdog.sh) берёт пакет из образа
+  # teleop (/workspace/install), в образе сима его нет. Узел и его параметры — те же; исходники rob_box_teleop и
+  # rob_box_nav_common идут томами из чекаута, как у nav2 (#4475). Допуски цели узел читает из боевого
+  # /config/nav2/nav2_params.yaml, как на роботе (оверлеи сима он не видит — как не видит их и робот).
+  #   SIM_LOCALIZATION_GUARD  true | false  (true, как на роботе) — сторож локализации в том же узле (#5379)
+  # Прогон без узла (как шли замеры до 20.12.2026): docker compose … up -d --scale followpath-watchdog=0
+  followpath-watchdog:
+    <<: *sim_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-followpath-watchdog
+    environment:
+      <<: *sim_env
+      RMW_IMPLEMENTATION: rmw_zenoh_cpp
+      ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      PYTHONPATH: /opt/rob_box/teleop:/opt/rob_box/nav_common
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../main/config:/config:ro
+      - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
+      - ../../src/rob_box_nav_common/rob_box_nav_common:/opt/rob_box/nav_common/rob_box_nav_common:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -m
+      - rob_box_teleop.followpath_watchdog_node
+      - --ros-args
+      - -p
+      - use_sim_time:=true
+      - -p
+      - orphan_timeout_s:=1.5
+      - -p
+      - localization_guard_enabled:=${SIM_LOCALIZATION_GUARD:-true}
+      - --log-level
+      - info
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.followpath_watchdog_node' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      - zenoh-router
+      - twist-mux
+      - nav2
+
+  # Сторож корпуса (rob_box_teleop.proximity_guard_node, #4365, #6456) — на роботе контейнер proximity-guard, в стеке
+  # main всегда. До 20.12.2026 в стеке сима его не было: разворот DWB у цели в тесноте кончался в симе касанием, а
+  # робот встал бы стопом защиты посреди поворота; опыты скорости не видели стопов в проёмах (#6629 п. 3). Включён,
+  # как на роботе; прогон без сторожа: docker compose … up -d --scale proximity-guard=0
+  # Не `extends`, как и followpath-watchdog: боевой запуск берёт пакет из образа teleop, в образе сима его нет —
+  # исходники rob_box_teleop и rob_box_nav_common идут томами из чекаута. Корпус (и ось разворота
+  # rotation_center_x, #6629) — из боевого /config/nav2/nav2_params.yaml, входы mux — из боевого twist_mux.yaml.
+  # alarm_outputs=false: мигалка и голос — ядро диалога (rob_box_core по пину) и его сообщения, в образе сима их
+  # нет; стоп в cmd_vel_emergency (twist_mux, priority 255) и журнал зоны — как на роботе.
+  proximity-guard:
+    <<: *sim_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-proximity-guard
+    environment:
+      <<: *sim_env
+      RMW_IMPLEMENTATION: rmw_zenoh_cpp
+      ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      PYTHONPATH: /opt/rob_box/teleop:/opt/rob_box/nav_common
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../main/config:/config:ro
+      - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
+      - ../../src/rob_box_nav_common/rob_box_nav_common:/opt/rob_box/nav_common/rob_box_nav_common:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -m
+      - rob_box_teleop.proximity_guard_node
+      - --ros-args
+      - -p
+      - use_sim_time:=true
+      - -p
+      - alarm_outputs:=false
+      - --log-level
+      - info
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.proximity_guard_node' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      - zenoh-router
+      - twist-mux
+      - gazebo
+
   # AprilTag, как в контейнере oak-d робота (docker/vision/config/oak-d/launch/
   # oakd_with_apriltag.launch.py): тот же узел apriltag_node, тот же apriltag_config.yaml,
   # выход /detections → rtabmap (tag_topic:=/detections). Отличия сима — только аргументами:
-  #   * image_transport raw: картинка Gazebo несжатая (на роботе — compressed по Zenoh);
+  #   * image_transport raw: картинка Gazebo несжатая (на роботе тоже raw — внутри процесса драйвера);
   #   * detector.decimate 1.0: кадр 640×360 вдвое меньше боевого 1280×720, где decimate 2.0, —
   #     детектор видит столько же пикселей;
   #   * size — SIM_APRILTAG_SIZE (0.119, как на роботе).

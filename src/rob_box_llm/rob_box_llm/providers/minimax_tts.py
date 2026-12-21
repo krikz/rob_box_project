@@ -43,6 +43,7 @@ from rob_box_llm.errors import (
     TTSRateLimitError,
     TTSTimeoutError,
 )
+from rob_box_llm.http_keepalive import DEFAULT_KEEPALIVE_EXPIRY_S
 from rob_box_llm.tts import (
     TTSAudio,
     TTSChunk,
@@ -855,6 +856,9 @@ class MiniMaxTTSProvider(BaseTTSProvider):
             limits=httpx.Limits(
                 max_connections=DEFAULT_MAX_CONNECTIONS,
                 max_keepalive_connections=DEFAULT_MAX_KEEPALIVE_CONNECTIONS,
+                # rob_box_project#6719: соединение держим между репликами (сервер — не меньше 130 с), не 5 с
+                # по умолчанию httpx: иначе почти каждая озвучка заново делает TLS, в приступ сети — 7–15 с
+                keepalive_expiry=DEFAULT_KEEPALIVE_EXPIRY_S,
             ),
         )
 

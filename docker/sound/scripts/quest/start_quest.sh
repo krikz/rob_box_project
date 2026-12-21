@@ -30,7 +30,7 @@ echo "=========================================="
 
 # Source ROS2 (humble по умолчанию; переопределяется через ENV сборки)
 # shellcheck disable=SC1091
-source /opt/ros/${ROS_DISTRO:-humble}/setup.bash
+source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash
 
 # Если rob_box_quest когда-то войдёт в общий workspace (вместо pip-пакета),
 # подхватим его. Сейчас rob_box_quest — отдельный Python-пакет, ставится

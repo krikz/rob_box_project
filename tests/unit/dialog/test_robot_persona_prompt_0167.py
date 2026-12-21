@@ -21,9 +21,9 @@ REPO = Path(__file__).resolve().parents[3]
 CONFIG = REPO / "docker" / "sound" / "config"
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "personality_prompt_develop_4d9c774.txt"
 DIALOG_NODE = REPO / "src" / "rob_box_voice" / "rob_box_voice" / "dialog_node.py"
+#: YAML узла — только у робота (#6302: копий в пакете нет).
 YAMLS = (
     CONFIG / "voice_assistant" / "dialog_node.yaml",
-    REPO / "src" / "rob_box_voice" / "config" / "dialog_node.yaml",
 )
 
 pytestmark = pytest.mark.skipif(not (CONFIG / "assistant.yaml").is_file(), reason="нет docker/ (без профиля робота)")

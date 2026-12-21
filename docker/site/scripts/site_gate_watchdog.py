@@ -26,6 +26,8 @@
 * соединение шлюза одно и живёт не меньше ``SITE_WATCHDOG_SESSION_MIN_S``, консоль отвечает, а робот молчит (одометрии
   нет дольше 5 с) или служба руля не видна — и так дольше ``SITE_WATCHDOG_SILENCE_S`` → ворота: стоп,
   ``SITE_WATCHDOG_HOLD_S``, старт;
+* робот на стенде HIL (поле ``hil`` в ``/healthz`` консоли, #6565) — молчание одометрии не беда: ``ros2-control``
+  робота на стенде остановлен, пока не поднимутся контроллеры сима. Невидимая служба руля — беда и на стенде;
 * каждое действие — не чаще раза в ``SITE_WATCHDOG_COOLDOWN_S`` и не больше ``SITE_WATCHDOG_MAX_ATTEMPTS`` раз на одну
   беду: беда кончается, когда роутер снова здоров / робот снова слышен со службой; дальше — только журнал;
 * без соединения шлюза (робот выключен, нет сети, шлюз завис), при нескольких шлюзах и без ответа консоли — только
@@ -95,6 +97,7 @@ class Observation:
     console_error: str | None = None
     robot_age_ms: int | None = None
     supervisor_service: str | None = None
+    hil_on: bool = False
     router_health: str | None = None
     router_error: str | None = None
 
@@ -274,7 +277,7 @@ class GateGuard:
                 f"консоль не ответила ({seen.console_error}) — не знаю, слышен ли робот; ворота не трогаю",
             )
             return
-        trouble = trouble_text(seen.robot_age_ms, seen.supervisor_service)
+        trouble = trouble_text(seen.robot_age_ms, seen.supervisor_service, seen.hil_on)
         if trouble is None:
             self._on_robot_ok(verdict, now, seen)
         else:
@@ -294,6 +297,15 @@ class GateGuard:
     def _on_robot_ok(self, verdict: Verdict, now: float, seen: Observation) -> None:
         self._trouble_since = None
         link_age = now - min(self._born.values())
+        if seen.hil_on and trouble_text(seen.robot_age_ms, seen.supervisor_service) is not None:
+            self._journal.say(
+                verdict,
+                now,
+                "hil",
+                "робот на стенде HIL (консоль слышит /hil/state): одометрия молчит по замыслу стенда, служба руля"
+                f" видна; соединение шлюза видно {link_age:.0f} с — ворота не трогаю",
+            )
+            return
         if self._attempts.count and self._attempts.last is not None:
             self._journal.force(
                 verdict,
@@ -354,11 +366,11 @@ class GateGuard:
         return f"{self._settings.report_every_s / 60:.0f} мин"
 
 
-def trouble_text(robot_age_ms: int | None, supervisor_service: str | None) -> str | None:
-    """Что не так с роботом у консоли; ``None`` — всё в порядке."""
-    if robot_age_ms is None or robot_age_ms < 0:
+def trouble_text(robot_age_ms: int | None, supervisor_service: str | None, hil_on: bool = False) -> str | None:
+    """Что не так с роботом у консоли; ``None`` — всё в порядке. На стенде HIL одометрия не в счёт (#6565)."""
+    if not hil_on and (robot_age_ms is None or robot_age_ms < 0):
         return "консоль не слышала робота ни разу"
-    if robot_age_ms > ROBOT_SILENT_MS:
+    if not hil_on and robot_age_ms is not None and robot_age_ms > ROBOT_SILENT_MS:
         return f"робот молчит (одометрия {robot_age_ms / 1000:.0f} с назад)"
     if supervisor_service == "missing":
         return "служба руля supervisor/execute консоли не видна"
@@ -410,6 +422,12 @@ def parse_console_health(payload: object) -> tuple[int, str]:
     if not isinstance(age_ms, int) or isinstance(age_ms, bool) or not isinstance(service, str):
         raise ValueError(f"поле robot в /healthz не по форме: {str(robot)[:120]}")
     return age_ms, service
+
+
+def parse_console_hil(payload: object) -> bool:
+    """Поле ``hil`` ответа ``/healthz`` (#6565): робот на стенде HIL. Нет поля (консоль старше), не по форме — нет."""
+    hil = payload.get("hil") if isinstance(payload, dict) else None
+    return isinstance(hil, dict) and hil.get("on") is True
 
 
 def fetch_json(url: str, timeout: float) -> object:
@@ -493,9 +511,9 @@ def observe(
     except (OSError, ValueError) as error:
         values["links_error"] = f"соединения шлюзов не прочитаны: {type(error).__name__}: {error}"[:300]
     try:
-        values["robot_age_ms"], values["supervisor_service"] = parse_console_health(
-            fetch(config.console_health, HTTP_TIMEOUT_S)
-        )
+        payload = fetch(config.console_health, HTTP_TIMEOUT_S)
+        values["robot_age_ms"], values["supervisor_service"] = parse_console_health(payload)
+        values["hil_on"] = parse_console_hil(payload)
     except (OSError, ValueError) as error:
         values["console_error"] = f"{type(error).__name__}: {error}"[:300]
     try:

@@ -143,11 +143,129 @@ def test_router_connect_list_with_two_endpoints(tmp_path: Path) -> None:
     {"ZENOH_LISTEN_IP": "10.1.1.11", "ZENOH_CONNECT_ENDPOINTS": "tcp/a:1,"},
     {"ZENOH_LISTEN_IP": "10.1.1.11", "ZENOH_CONNECT_ENDPOINTS": 'tcp/a:1"'},
     {"ROBOT_ID": "", "ZENOH_LISTEN_IP": "10.1.1.10", "ZENOH_CONNECT_ENDPOINTS": "tcp/a:1"},
-], ids=["no-listen-ip", "listen-not-ipv4", "no-connect", "empty-item", "quote", "empty-robot-id"])
+    {"ZENOH_LISTEN_IP": "10.1.1.12", "ZENOH_CONNECT_ENDPOINTS": "tcp/a:1", "ZENOH_LISTEN_WAIT_S": "3m"},
+], ids=["no-listen-ip", "listen-not-ipv4", "no-connect", "empty-item", "quote", "empty-robot-id", "wait-not-seconds"])
 def test_router_fails_loudly_on_bad_env(env: dict[str, str], tmp_path: Path) -> None:
     res = _render_router(tmp_path, env)
     assert res.returncode != 0
     assert "ОШИБКА" in res.stderr
+
+
+# --- Ожидание адреса перед стартом zenohd (Sound Pi, включение питания 21.12.2026) ---------------------------------
+#
+# У Sound Pi eth0 в netplan необязателен, docker поднимает роутер раньше DHCP, zenohd без адреса выходит.
+# Скрипт с ZENOH_LISTEN_WAIT_S > 0 ждёт адрес сам. Тесты исполняют настоящий скрипт до строки `exec /zenohd`;
+# команду ip подменяет файл в PATH: адрес в её выводе появляется с заданного вызова.
+
+FAKE_IP = '''#!/bin/sh
+# Подмена `ip -4 -o addr show`: строки как у busybox в образе роутера.
+calls="$FAKE_IP_STATE/calls"
+count=$(cat "$calls" 2>/dev/null || echo 0)
+count=$((count + 1))
+echo "$count" > "$calls"
+echo "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever"
+if [ "$count" -ge "$FAKE_IP_UP_FROM_CALL" ]; then
+    echo "2: eth0    inet $FAKE_IP_ADDRESS/24 brd 10.1.1.255 scope global dynamic eth0\\       valid_lft 6434sec"
+fi
+'''
+
+# Нет /zenohd на машине теста: sh отвечает кодом 127 — скрипт дошёл до запуска роутера.
+NO_ZENOHD = 127
+NEVER = 1_000_000
+
+
+def _start_router(
+    tmp_path: Path, env: dict[str, str], *, up_from_call: int, address: str = "10.1.1.12"
+) -> tuple[subprocess.CompletedProcess, int]:
+    """Скрипт без ZENOH_RENDER_ONLY. Возвращает результат и число вызовов подменной ip."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_ip = bin_dir / "ip"
+    fake_ip.write_text(FAKE_IP, encoding="utf-8", newline="\n")
+    fake_ip.chmod(0o755)
+    full_env = {
+        "PATH": bin_dir.as_posix() + os.pathsep + os.environ.get("PATH", ""),
+        "ZENOH_ROUTER_TEMPLATE": ROUTER_TEMPLATE.as_posix(),
+        "ZENOH_ROUTER_CONFIG_OUT": (tmp_path / "router.json5").as_posix(),
+        "ZENOH_LISTEN_IP": "10.1.1.12",
+        "ZENOH_CONNECT_ENDPOINTS": "tcp/10.1.1.10:7447#iface=eth0",
+        "FAKE_IP_STATE": tmp_path.as_posix(),
+        "FAKE_IP_UP_FROM_CALL": str(up_from_call),
+        "FAKE_IP_ADDRESS": address,
+        **env,
+    }
+    res = subprocess.run(
+        [SH, ROUTER_SCRIPT.as_posix()], env=full_env, capture_output=True, text=True,
+        encoding="utf-8", check=False, timeout=60,
+    )
+    calls = tmp_path / "calls"
+    return res, int(calls.read_text(encoding="utf-8")) if calls.exists() else 0
+
+
+needs_no_zenohd = pytest.mark.skipif(Path("/zenohd").exists(), reason="на машине есть /zenohd: скрипт запустил бы его")
+
+
+@needs_sh
+@needs_no_zenohd
+def test_router_waits_until_listen_address_appears(tmp_path: Path) -> None:
+    res, _ = _start_router(tmp_path, {"ZENOH_LISTEN_WAIT_S": "30"}, up_from_call=3)
+    assert res.returncode == NO_ZENOHD, res.stdout + res.stderr
+    lines = res.stdout.splitlines()
+    waiting = next(i for i, line in enumerate(lines) if "жду адрес 10.1.1.12" in line)
+    arrived = next(i for i, line in enumerate(lines) if "адрес 10.1.1.12 появился через 2 с" in line)
+    launch = lines.index("Запуск Zenoh Router...")
+    assert waiting < arrived < launch, res.stdout
+    assert "нет на интерфейсах" not in res.stderr
+
+
+@needs_sh
+@needs_no_zenohd
+def test_router_starts_at_once_when_address_is_already_there(tmp_path: Path) -> None:
+    res, _ = _start_router(tmp_path, {"ZENOH_LISTEN_WAIT_S": "30"}, up_from_call=1)
+    assert res.returncode == NO_ZENOHD, res.stdout + res.stderr
+    assert "Запуск Zenoh Router..." in res.stdout
+    assert "жду адрес" not in res.stdout and "появился" not in res.stdout
+
+
+@needs_sh
+@needs_no_zenohd
+def test_router_starts_anyway_when_address_never_comes(tmp_path: Path) -> None:
+    """Срок вышел — zenohd запускается: причину («Address not available») назовёт он сам, как и раньше."""
+    res, _ = _start_router(tmp_path, {"ZENOH_LISTEN_WAIT_S": "2"}, up_from_call=NEVER)
+    assert res.returncode == NO_ZENOHD, res.stdout + res.stderr
+    assert "адреса 10.1.1.12 нет на интерфейсах за 2 с" in res.stderr
+    assert "Запуск Zenoh Router..." in res.stdout
+    assert "появился" not in res.stdout
+
+
+@needs_sh
+@needs_no_zenohd
+def test_router_wait_does_not_take_a_longer_address_for_its_own(tmp_path: Path) -> None:
+    """10.1.1.120 — не 10.1.1.12: сравнение идёт до косой черты маски, а не по началу строки."""
+    res, _ = _start_router(tmp_path, {"ZENOH_LISTEN_WAIT_S": "1"}, up_from_call=1, address="10.1.1.120")
+    assert res.returncode == NO_ZENOHD, res.stdout + res.stderr
+    assert "адреса 10.1.1.12 нет на интерфейсах за 1 с" in res.stderr
+
+
+@needs_sh
+@needs_no_zenohd
+@pytest.mark.parametrize("env", [{}, {"ZENOH_LISTEN_WAIT_S": "0"}], ids=["unset", "zero"])
+def test_router_does_not_wait_unless_asked(env: dict[str, str], tmp_path: Path) -> None:
+    """Main и Vision Pi ожидание не задают: их роутер стартует как раньше, адрес никто не спрашивает."""
+    res, ip_calls = _start_router(tmp_path, env, up_from_call=NEVER)
+    assert res.returncode == NO_ZENOHD, res.stdout + res.stderr
+    assert ip_calls == 0
+    assert "жду адрес" not in res.stdout and "нет на интерфейсах" not in res.stderr
+
+
+@pytest.mark.parametrize("pi", sorted(EXPECTED))
+def test_only_sound_router_waits_for_its_address(pi: str) -> None:
+    """eth0 необязателен в netplan только у Sound Pi (scripts/setup/setup_node.sh, ADR-0159)."""
+    router_env = _env(_compose(pi)["services"]["zenoh-router"])
+    if pi == "sound":
+        assert int(router_env["ZENOH_LISTEN_WAIT_S"]) > 0
+    else:
+        assert "ZENOH_LISTEN_WAIT_S" not in router_env
 
 
 def _ros_services(pi: str) -> dict[str, dict]:
@@ -275,6 +393,22 @@ def test_templates_carry_no_keys_that_zenoh_calls_deprecated(template: Path) -> 
         depth += stripped.count("{") - stripped.count("}")
     assert "router" in keys and "interests" in keys, f"{template.name}: блок routing разобран неверно: {keys}"
     assert "peer" not in keys, f"{template.name}: вернулся блок routing.peer (mode, linkstate)"
+
+
+@pytest.mark.parametrize("template", [ROUTER_TEMPLATE, SESSION_TEMPLATE], ids=["router", "session"])
+def test_templates_have_no_rules_by_keys_that_never_match(template: Path) -> None:
+    """#6441: правила qos.publication по ключам rt/… не совпадали ни с одним ключом темы и не действовали.
+
+    У узла rmw_zenoh ключ темы — <домен>/<тема>/<тип>/<хеш> (Humble 0.1.x и Lyrical 0.10.9), на роутере — с
+    приставкой сессии robots/<ROBOT_ID>/…; приставки rt/ нет нигде. Комментарии шаблона не в счёт.
+    """
+    live = [
+        line
+        for line in template.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("//")
+    ]
+    dead = [line.strip() for line in live if re.search(r"[\"']rt/", line)]
+    assert dead == [], f"{template.name}: ключи rt/… не совпадут ни с одной темой: {dead}"
 
 
 def test_router_template_has_no_storage_manager() -> None:

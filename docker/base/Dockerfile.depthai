@@ -1,85 +1,109 @@
-# Базовый образ для DepthAI (OAK-D camera)
-# Наследуется от официального образа Luxonis и добавляет Zenoh
-# ВАЖНО: humble-latest стал amd64-only с 27.02.2026 (перешёл на v3 API)
-# Пинируем v2.12.2-humble — последняя v2 версия с поддержкой arm64 + amd64
-FROM luxonis/depthai-ros:v2.12.2-humble
+# Базовый образ DepthAI (OAK-D camera) для ROS 2 Lyrical — из бинарных пакетов packages.ros.org.
+#
+# С синхронизации resolute 15–17.12.2026 в packages.ros.org есть ros-lyrical-depthai-ros 3.5.0
+# (depthai_ros_driver, depthai_bridge, depthai_ros_msgs, depthai_descriptions) и ros-lyrical-depthai
+# (depthai-core) 3.13.0 под arm64 и amd64 (#6302). Раньше здесь собирались из исходников
+# depthai-core + depthai-ros (ветка feature/lyrical_support@1c731b4, core v3.7.1): часы сборки
+# под QEMU и разнобой синхронизаций — depthai собирался против ROS базового образа, а dist-upgrade шёл
+# ПОСЛЕ сборки, то есть библиотеки depthai линковались к одной синхронизации, а работали с другой.
+# Теперь dist-upgrade и установка — одним слоем: depthai и ядро ROS из одной синхронизации.
+#
+# depthai-ros 3.x — API v3: исполняемый файл драйвера `driver` (компонент depthai_ros_driver::Driver),
+# параметры `driver.*` / `pipeline_gen.*` вместо `camera.*` v2. Конфиг камеры робота — docker/vision/config/oak-d.
+#
+# Сборка: docker buildx build --platform linux/arm64 \
+#           -f docker/base/Dockerfile.depthai -t rob_box_base:depthai-lyrical docker/base
 
-# Build arguments
-#   APT_PROXY        — адрес apt-cacher-ng (опциональный)
-#   RMW_ZENOH_VENDOR — true: использовать локальные .deb для ARM64 или AMD64 из vendor/.
-#                      false: установить из официального репозитория ROS APT.
+ARG ROS_DISTRO=lyrical
+FROM ros:${ROS_DISTRO}-ros-base
+
+# Повторно объявляем ARG после FROM, чтобы он был доступен в RUN/ENV ниже
+ARG ROS_DISTRO=lyrical
+# Build argument для APT кэша (опциональный)
 ARG APT_PROXY=""
-ARG RMW_ZENOH_VENDOR=true
 
 # Настройка APT прокси если указан и доступен
-# Проверяем доступность прокси перед настройкой
 RUN if [ -n "$APT_PROXY" ]; then \
         PROXY_HOST=$(echo "$APT_PROXY" | sed 's|.*://\([^:/]*\).*|\1|'); \
         PROXY_PORT=$(echo "$APT_PROXY" | sed 's|.*://[^:]*:\([0-9]*\).*|\1|'); \
-        echo "🔍 Checking proxy availability at $PROXY_HOST:$PROXY_PORT..."; \
+        echo "Checking APT proxy $PROXY_HOST:$PROXY_PORT..."; \
         if timeout 5 bash -c "cat < /dev/null > /dev/tcp/$PROXY_HOST/$PROXY_PORT" 2>/dev/null; then \
             echo "Acquire::http::Proxy \"$APT_PROXY\";" > /etc/apt/apt.conf.d/02proxy; \
             echo "Acquire::http::Timeout \"10\";" >> /etc/apt/apt.conf.d/02proxy; \
             echo "Acquire::Retries \"3\";" >> /etc/apt/apt.conf.d/02proxy; \
             # Pipeline-Depth 0 обязателен под qemu: с включённым
             # конвейером (по умолчанию 10 и у apt, и у apt-cacher-ng)
-            # метод apt зависает намертво. Поймано 21.09.2026 на katana:
-            # apt-get висел 68 минут с НУЛЁМ секунд CPU, два сокета к
-            # прокси в CLOSE-WAIT с Recv-Q=1, процесс
-            # qemu-binfmt/aarch64 /usr/lib/apt/methods/store — живой, но
-            # ничего не делает.
+            # метод apt зависает намертво. Поймано 21.09.2026 на katana.
             echo "Acquire::http::Pipeline-Depth \"0\";" >> /etc/apt/apt.conf.d/02proxy; \
-            echo "✅ Using APT proxy: $APT_PROXY"; \
+            echo "Using APT proxy: $APT_PROXY"; \
         else \
-            echo "⚠️  APT proxy not accessible, will use direct connection"; \
+            echo "APT proxy not accessible, using direct connection"; \
         fi \
     fi
 
-# Обновляем ключ ROS 2 (может быть устаревшим в базовом образе)
-RUN curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | \
-    gpg --batch --yes --no-tty --dearmor -o /usr/share/keyrings/ros2-latest-archive-keyring.gpg
+# rmw_zenoh — версия автора закреплена (#6302). На Lyrical пакет идёт из apt, и каждый образ службы делает свой
+# dist-upgrade (#6351): без pin версия в образе — та, что была в apt в час его сборки. Поведение на проводе меняется
+# патч-выпуском (с 0.10.5 сообщения с uint8[] идут вторым ключом …/_buf_cpu — шлюз площадки их не пропускал, #6409),
+# и пересобранная позже служба молча перестала бы слышать соседей. Pin на версию автора, а не на сборку синхронизации:
+# та же версия, пересобранная новой синхронизацией ROS, проходит (её ABI согласован с остальным ROS), новая — нет.
+# Обновление — осознанно: RMW_ZENOH_VERSION + эталон штатных конфигов (rmw_zenoh/default-configs.sha256) + пересборка
+# всех баз и служб разом. Pin лежит до установки — действует и на dist-upgrade образов служб на этой базе.
+# Страж — tests/unit/docker/test_base_rmw_zenoh_pin.py.
+ARG RMW_ZENOH_VERSION=0.10.9
+RUN printf 'Package: ros-%s-rmw-zenoh-cpp ros-%s-zenoh-cpp-vendor\nPin: version %s-*\nPin-Priority: 1001\n' \
+        "$ROS_DISTRO" "$ROS_DISTRO" "$RMW_ZENOH_VERSION" > /etc/apt/preferences.d/rmw-zenoh
 
-# Устанавливаем Zenoh middleware и дополнительные плагины.
-# Issue #5242: фиксируем RMW на 0.1.11 (Zenoh 1.10.1 с исправлениями).
-COPY vendor/. /tmp/rmw-zenoh-vendor/
-RUN set -eux; \
-    arch=$(dpkg --print-architecture); \
-    case "$arch" in \
-      arm64) rmw_version=0.1.11-1jammy.20261106.124730; vendor_version=0.1.11-1jammy.20261027.195405;; \
-      amd64) rmw_version=0.1.11-1jammy.20261105.191826; vendor_version=0.1.11-1jammy.20261031.173316;; \
-      *) echo "unsupported arch: $arch" >&2; exit 1;; \
-    esac; \
-    case "$RMW_ZENOH_VENDOR" in \
-      true) \
-        set -- "/tmp/rmw-zenoh-vendor/ros-humble-rmw-zenoh-cpp_${rmw_version}_${arch}.deb" \
-               "/tmp/rmw-zenoh-vendor/ros-humble-zenoh-cpp-vendor_${vendor_version}_${arch}.deb"; \
-        if [ ! -f "$1" ] || [ ! -f "$2" ]; then \
-          echo "Missing vendored Zenoh .deb for $arch (RMW_ZENOH_VENDOR=false uses ROS APT)" >&2; \
-          exit 1; \
-        fi;; \
-      false) set -- 'ros-humble-rmw-zenoh-cpp=0.1.11-1jammy.*' 'ros-humble-zenoh-cpp-vendor=0.1.11-1jammy.*';; \
-      *) echo "RMW_ZENOH_VENDOR must be true or false" >&2; exit 1;; \
-    esac; \
-    apt-get update; \
-    apt-get install -y curl ca-certificates; \
-    if [ "$RMW_ZENOH_VENDOR" = true ]; then \
-        # Load the bundled archives before APT resolves package dependencies.
-        dpkg --unpack "$2" "$1"; \
-        set -- --fix-broken "ros-humble-zenoh-cpp-vendor=${vendor_version}" "ros-humble-rmw-zenoh-cpp=${rmw_version}"; \
-    fi; \
-    apt-get install -y "$@" ros-humble-compressed-depth-image-transport; \
-    rm -rf /tmp/rmw-zenoh-vendor /var/lib/apt/lists/*
+# DepthAI (драйвер, мост, сообщения, описания) + Zenoh middleware + compressed depth transport.
+# dist-upgrade в том же слое: базовый ros:lyrical-ros-base и пакеты apt — из одной синхронизации.
+# Версии фиксирует синхронизация resolute на момент сборки; проверка ниже роняет сборку, если драйвера нет.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ros-${ROS_DISTRO}-depthai-ros-driver \
+        ros-${ROS_DISTRO}-depthai-bridge \
+        ros-${ROS_DISTRO}-depthai-ros-msgs \
+        ros-${ROS_DISTRO}-depthai-descriptions \
+        ros-${ROS_DISTRO}-rmw-zenoh-cpp \
+        ros-${ROS_DISTRO}-compressed-depth-image-transport \
+    && rm -rf /var/lib/apt/lists/* && \
+    . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    ros2 pkg executables depthai_ros_driver | grep -qx "depthai_ros_driver driver" && \
+    dpkg-query -W -f='${Package} ${Version}\n' \
+        ros-${ROS_DISTRO}-depthai-ros-driver ros-${ROS_DISTRO}-depthai ros-${ROS_DISTRO}-rmw-zenoh-cpp \
+        | tee /depthai_versions.txt
 
-# Удаляем APT прокси конфигурацию после установки пакетов
+# Сборка базы сверяет, что встала закреплённая версия (в apt её уже нет — пришла новая: сборка стоит, а не тихо едет
+# дальше) и что штатные конфиги пакета те же, с которыми сверены наши docker/common/config/zenoh_*_config.json5
+# (предложение Шкипера, доска KEK 19.12). Сменили их авторы — сверить наши конфиги с новыми и обновить эталон.
+COPY rmw_zenoh/default-configs.sha256 /tmp/rmw_zenoh-default-configs.sha256
+RUN for package in "ros-${ROS_DISTRO}-rmw-zenoh-cpp" "ros-${ROS_DISTRO}-zenoh-cpp-vendor"; do \
+        installed="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
+        case "$installed" in \
+            "$RMW_ZENOH_VERSION"-*) ;; \
+            *) echo "rmw_zenoh: $package $installed, закреплена $RMW_ZENOH_VERSION — обнови RMW_ZENOH_VERSION," \
+                    "эталон штатных конфигов и пересобери все базы и службы разом" >&2; exit 1 ;; \
+        esac; \
+    done && \
+    sed "s|  |  /opt/ros/${ROS_DISTRO}/share/rmw_zenoh_cpp/config/|" /tmp/rmw_zenoh-default-configs.sha256 | sha256sum -c - && \
+    rm /tmp/rmw_zenoh-default-configs.sha256
+
+# Уборка: убираем прокси-конфиг
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
-# Устанавливаем переменные окружения для Zenoh
+# Точка входа: source ROS, чтобы OAK-D сервис (CMD /scripts/start_oak_d.sh) видел depthai_ros_driver.
+# Отдельного рабочего пространства /depthai_ws больше нет — всё в /opt/ros/${ROS_DISTRO}.
+RUN printf '#!/bin/bash\nset -e\nsource /opt/ros/%s/setup.bash\nexec "$@"\n' "${ROS_DISTRO}" > /entrypoint.sh && \
+    chmod +x /entrypoint.sh
+
+# Переменные окружения для Zenoh. LD_LIBRARY_PATH — как раньше, без /depthai_ws/install/lib: процессы,
+# стартующие без setup.bash, видят zenohc из zenoh_cpp_vendor (каталог aarch64 на amd64 просто пуст).
 ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp \
-    ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
     RUST_LOG=zenoh=info \
-    LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+    LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO}/lib
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["bash"]
 
 # Метаданные образа
 LABEL maintainer="rob_box_project" \
-      description="Base DepthAI image with Zenoh for OAK-D camera" \
-      version="1.0"
+      description="Base DepthAI image (ros-lyrical-depthai-ros from packages.ros.org) with Zenoh for OAK-D camera" \
+      version="2.0"

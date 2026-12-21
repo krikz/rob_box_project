@@ -10,7 +10,7 @@
   ``g:<имя>:x,y,yaw@таймаут``                          — NavigateToPose;
   ``o:<имя>:x,y,yaw@таймаут[,после_м[,впереди_м]]``     — едем к цели; когда пройдено ``после_м`` (3.0) и
       скорость ≥ 0.9·vmax (или пройдено ещё 3 м), перед носом в ``впереди_м`` (1.5) появляется стенка
-      3 × 0.2 × 1 м (``ign service /world/<w>/create``); после остановки цель отменяется, стенка убирается.
+      3 × 0.2 × 1 м (``gz service /world/<w>/create``); после остановки цель отменяется, стенка убирается.
 После первой проваленной цели ``g`` остальные цели — SKIPPED (робот уже не там, где ждёт набор).
 
 Метрики считает ``speed_verdict`` (там же пороги). Пишет ``<out>/result.json`` (список задач) и ``track.csv``.
@@ -172,7 +172,7 @@ def parse_tasks(spec: str) -> list[dict]:
 
 
 def gz_world() -> str:
-    out = subprocess.run(["ign", "service", "-l"], capture_output=True, text=True, timeout=20).stdout
+    out = subprocess.run(["gz", "service", "-l"], capture_output=True, text=True, timeout=20).stdout
     for line in out.splitlines():
         if line.startswith("/world/") and line.endswith("/create"):
             return line.split("/")[2]
@@ -194,14 +194,14 @@ def wall_sdf(b) -> str:
 def gz_call(world: str, service: str, reqtype: str, req: str) -> bool:
     r = subprocess.run(
         [
-            "ign",
+            "gz",
             "service",
             "-s",
             f"/world/{world}/{service}",
             "--reqtype",
             reqtype,
             "--reptype",
-            "ignition.msgs.Boolean",
+            "gz.msgs.Boolean",
             "--timeout",
             "5000",
             "--req",
@@ -259,7 +259,7 @@ class Runner:
         ok = self.send(task["goal"])
         status, recov = self.wait(t0, task["timeout"], hook=st.step) if ok else ("REJECTED", 0)
         if st.wall is not None:
-            st.removed = gz_call(self.world, "remove", "ignition.msgs.Entity", f'name: "{WALL_NAME}" type: MODEL')
+            st.removed = gz_call(self.world, "remove", "gz.msgs.Entity", f'name: "{WALL_NAME}" type: MODEL')
             spin_for(self.nav, self.rec, 2.0)
         res = self.metrics(task, t0, w0, status, recov, extra_boxes=(st.wall,) if st.wall else ())
         res["obstacle"] = st.report()
@@ -338,7 +338,7 @@ class ObstacleState:
     def _spawn(self) -> None:
         _, x, y, yaw = self.r.rec.truth[-1]
         wall = sv.wall_ahead(Pose2D(x, y, yaw), self.task["ahead_m"])
-        self.spawned = gz_call(self.r.world, "create", "ignition.msgs.EntityFactory", f'sdf: "{wall_sdf(wall)}"')
+        self.spawned = gz_call(self.r.world, "create", "gz.msgs.EntityFactory", f'sdf: "{wall_sdf(wall)}"')
         self.wall = wall
         self.wall_ahead_m = self.task["ahead_m"]
         self.t_spawn = self.r.rec.truth[-1][0]  # штамп правды после ответа сервиса

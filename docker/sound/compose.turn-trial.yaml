@@ -1,0 +1,238 @@
+# Проба хода диалога на одной машине без сети (#6302): реплика → dialog_node → модель → речь → tts_node, вызов тула
+# через mcp_server, команда оператора ТАРС, чат Telegram. Образы, конфиги и стартовые скрипты — штатные, из этой
+# ветки; облака (DeepSeek, MiniMax, Telegram) — подставные, на 127.0.0.1 самой пробы.
+#
+# Зачем. Юнит-тесты проверяют узлы по одному и на подменах rclpy. Что узлы разных контейнеров слышат друг друга через
+# роутер zenoh и ход доходит от реплики до звука, раньше показывал только робот. Проба делает это на ПК за семь минут:
+# первой же пробой на образах Lyrical 19.12.2026 нашёлся дефект очереди речи, от которого робот замолкал до
+# перезапуска узла (#6450), — юнит-тесты его не видели.
+#
+# Чего проба НЕ проверяет: микрофон ReSpeaker и распознавание, звук в динамик (ALSA здесь отбрасывает звук), настоящие
+# облака, связь с платами Main и Vision. Это показывает только робот.
+#
+# Закрыта от всего остального. У контейнера голоса сети нет вовсе (network_mode: none), остальные сидят в его сетевом
+# пространстве: ни к роботу, ни к стенду, ни в интернет проба выйти не может. Ключи — заглушки, вписанные сюда: из
+# окружения машины и из .env.secrets проба ничего не берёт. Устройства и сокет Docker не монтируются.
+#
+# Порядок целиком — docs/runbooks/sound-turn-trial.md. Коротко:
+#
+#   export TURN_TRIAL_VOICE_IMAGE=<образ voice-assistant>     TURN_TRIAL_SUPERVISOR_IMAGE=<образ supervisor>
+#   export TURN_TRIAL_TELEGRAM_IMAGE=<образ telegram-bot>     TURN_TRIAL_ROUTER_IMAGE=<образ zenoh-router>
+#   export TURN_TRIAL_MODELS=<каталог с silero/v5_ru.pt и vosk-model-small-ru-0.22>
+#   export TURN_TRIAL_OUT=<пустой каталог для следов пробы>
+#   docker/sound/scripts/turn_trial/run.sh
+#
+# Файл назван compose.turn-trial.yaml, а не docker-compose.yaml: деплой и аудит архитектуры читают
+# docker/*/docker-compose*.y*ml, а этот стек они запускать и проверять не должны.
+#
+# Обязательные переменные (умолчаний нет):
+#   TURN_TRIAL_VOICE_IMAGE       образ voice-assistant под архитектуру этой машины
+#   TURN_TRIAL_ROUTER_IMAGE      образ роутера (тот же zenoh-router-1.10.2-pr2835, что на роботе)
+#   TURN_TRIAL_MODELS            каталог моделей: запасной синтез Silero и Vosk (на роботе это /opt/rob_box/models)
+#   TURN_TRIAL_OUT               каталог следов пробы; проба стирает в нём свои прошлые журналы
+# Для профилей tars и telegram (run.sh без --voice-only включает оба и требует обе переменные; у compose они с
+# умолчанием-пустышкой, потому что compose подставляет переменные и в службы выключенных профилей):
+#   TURN_TRIAL_SUPERVISOR_IMAGE  образ supervisor (супервизор ТАРС и арбитр)
+#   TURN_TRIAL_TELEGRAM_IMAGE    образ telegram-bot
+
+name: turn-trial
+
+# Окружение узлов ROS — как у служб docker-compose.yaml; роутер и подставные облака — на 127.0.0.1 пробы.
+x-trial-ros: &trial-ros
+  ROS_DOMAIN_ID: "0"
+  ROS_DISTRO: lyrical
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+  ZENOH_ROUTER_CHECK_ATTEMPTS: "10"
+  RUST_LOG: zenoh=info
+  ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+  ROBOT_ID: TURNTRIAL01
+  ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
+  ZENOH_LISTEN_IP: 127.0.0.1
+  PYTHONUNBUFFERED: "1"
+  ROB_BOX_TOOL_CATALOG: /config/tool_catalog.json
+  # Пробный корень TLS подставных облаков: его кладёт orchestrate.py, узлы доверяют только ему.
+  SSL_CERT_FILE: /out/tls/ca.pem
+
+# Ключи облаков — заглушки. Настоящих в пробе нет и быть не должно: запросы уходят подставным облакам.
+x-trial-keys: &trial-keys
+  DEEPSEEK_API_KEY: sk-turn-trial-not-a-key
+  MINIMAX_API_KEY: turn-trial-not-a-key
+  MINIMAX_GROUP_ID: turn-trial
+  YANDEX_API_KEY: turn-trial-not-a-key
+  YANDEX_FOLDER_ID: turn-trial
+
+x-trial-logs: &trial-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "2"
+
+services:
+  # Контейнер голоса: тот же образ и те же тома конфигов, что у voice-assistant. Сам ничего не запускает — ждёт;
+  # штатный вход (ros_with_namespace.sh → start_voice_assistant.sh) в нём запускает orchestrate.py по команде run.sh.
+  # Звуковой карты и ReSpeaker нет: privileged, devices и ipc: host у пробы убраны, ALSA отбрасывает звук.
+  turn-voice:
+    image: ${TURN_TRIAL_VOICE_IMAGE:?задай образ voice-assistant}
+    container_name: turn-trial-voice
+    logging: *trial-logs
+    init: true
+    network_mode: none
+    # Имена облаков ведут на подставные облака пробы; файл hosts общий у всех контейнеров пробы.
+    extra_hosts:
+      - "api.deepseek.com:127.0.0.1"
+      - "api.minimax.io:127.0.0.1"
+      - "api.telegram.org:127.0.0.1"
+    cpus: 2
+    mem_limit: 5g
+    memswap_limit: 5g
+    environment:
+      <<: [*trial-ros, *trial-keys]
+      ALSA_CARD: ReSpeaker
+      TTS_CACHE_DIR: /cache/tts
+      TZ: Europe/Moscow
+      ROBOT_TIMEZONE: Europe/Moscow
+      USE_SKILLS: "true"
+      OPENAI_LOG: info
+      MCP_SPIN_DIAG: "0"
+      RENARDO_REF_PATH: /renardo_ref/RENARDO_REFERENCE.md
+      RENARDO_SAMPLES_PATH: /root/.config/renardo/samples
+      ROB_BOX_MCP_TOKEN_FILE: /data/.mcp_token
+      # Адреса мониторинга и Ollama — боевые умолчания: в пробе они недостижимы, как на роботе без площадки.
+      OLLAMA_BASE_URL: http://10.1.1.11:11434
+      PROMETHEUS_URL: http://192.168.2.122:9090
+      LOKI_URL: http://192.168.2.122:3100
+      GRAFANA_URL: http://192.168.2.122:3000
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://192.168.2.122:4317
+    volumes:
+      - ./config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ./scripts/voice_assistant:/scripts:ro
+      - ./scripts/turn_trial:/trial:ro
+      - ./scripts/turn_trial/asound.null.conf:/etc/asound.conf:ro
+      - ../../sound_pack:/ws/sound_pack:ro
+      - ./config/RENARDO_REFERENCE.md:/renardo_ref/RENARDO_REFERENCE.md:ro
+      - ${TURN_TRIAL_MODELS:?задай каталог моделей}:/models:ro
+      - turn-data:/data
+      - ${TURN_TRIAL_OUT:?задай каталог следов пробы}:/out
+    tmpfs:
+      - /cache
+      - /var/log/rob_box_admin
+    entrypoint: ["sleep", "infinity"]
+    restart: "no"
+
+  # Роутер платы: образ, конфиг и стартовый скрипт — как у zenoh-router. Соседних плат в пробе нет: адрес для
+  # ZENOH_CONNECT_ENDPOINTS — закрытый порт на 127.0.0.1, роутер пробует его и работает дальше.
+  turn-router:
+    image: ${TURN_TRIAL_ROUTER_IMAGE:?задай образ zenoh-router}
+    container_name: turn-trial-router
+    logging: *trial-logs
+    network_mode: "service:turn-voice"
+    mem_limit: 128m
+    memswap_limit: 128m
+    environment:
+      RUST_LOG: zenoh=info
+      ZENOH_LISTEN_IP: 127.0.0.1
+      ZENOH_CONNECT_ENDPOINTS: tcp/127.0.0.1:17447
+    volumes:
+      - ../common/config:/common_config:ro
+      - ../common/scripts/zenoh-router:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/start_zenoh_router.sh"]
+    restart: "no"
+
+  # Супервизор ТАРС: образ, окружение, тома и стартовый скрипт — как у supervisor. /data — общий том с голосом
+  # (секрет /mcp/execute и память оператора), как на роботе. Стартует по отметке готовности подставных облаков.
+  turn-supervisor:
+    profiles: ["tars"]
+    image: ${TURN_TRIAL_SUPERVISOR_IMAGE:-set-turn-trial-supervisor-image}
+    container_name: turn-trial-supervisor
+    logging: *trial-logs
+    init: true
+    stop_signal: SIGINT
+    network_mode: "service:turn-voice"
+    mem_limit: 512m
+    memswap_limit: 768m
+    environment:
+      <<: [*trial-ros, *trial-keys]
+      AVATAR_SUPERVISOR_MODE: active
+      ROB_BOX_VOICE_PRESETS_YAML: /config/voice_presets.yaml
+      PROMETHEUS_URL: http://192.168.2.122:9090
+      LOKI_URL: http://192.168.2.122:3100
+      GRAFANA_URL: http://192.168.2.122:3000
+      TINI_KILL_PROCESS_GROUP: "1"
+    volumes:
+      - ./config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ./scripts/supervisor:/scripts:ro
+      - turn-data:/data
+      - ${TURN_TRIAL_OUT:?задай каталог следов пробы}:/out:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        until [ -f /out/marks/ready ]; do sleep 1; done;
+        exec /ros_scripts/ros_with_namespace.sh /bin/bash /scripts/start_supervisor.sh
+    restart: "no"
+
+  # Арбитр управления: тот же образ, что у супервизора, стартовый скрипт start_arbiter.sh — как у avatar-arbiter.
+  turn-arbiter:
+    profiles: ["tars"]
+    image: ${TURN_TRIAL_SUPERVISOR_IMAGE:-set-turn-trial-supervisor-image}
+    container_name: turn-trial-arbiter
+    logging: *trial-logs
+    init: true
+    stop_signal: SIGINT
+    network_mode: "service:turn-voice"
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment:
+      <<: *trial-ros
+      AVATAR_ARBITER_MODE: active
+      TINI_KILL_PROCESS_GROUP: "1"
+    volumes:
+      - ./config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ./scripts/supervisor:/scripts:ro
+      - ${TURN_TRIAL_OUT:?задай каталог следов пробы}:/out:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        until [ -f /out/marks/ready ]; do sleep 1; done;
+        exec /ros_scripts/ros_with_namespace.sh /bin/bash /scripts/start_arbiter.sh
+    restart: "no"
+
+  # Бот Telegram: образ, тома и стартовый скрипт — как у telegram-bot. Токен и разрешённый человек — пробные:
+  # api.telegram.org здесь — подставное облако, оно шлёт боту два сообщения от человека 4242.
+  turn-telegram:
+    profiles: ["telegram"]
+    image: ${TURN_TRIAL_TELEGRAM_IMAGE:-set-turn-trial-telegram-image}
+    container_name: turn-trial-telegram
+    logging: *trial-logs
+    init: true
+    stop_signal: SIGINT
+    network_mode: "service:turn-voice"
+    mem_limit: 512m
+    memswap_limit: 640m
+    environment:
+      <<: [*trial-ros, *trial-keys]
+      TELEGRAM_BOT_TOKEN: "4242:turn-trial-not-a-token"
+      TELEGRAM_ALLOWED_USERS: "4242"
+      TINI_KILL_PROCESS_GROUP: "1"
+    volumes:
+      - ./config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ./scripts/telegram_bot:/scripts:ro
+      - ${TURN_TRIAL_MODELS:?задай каталог моделей}:/models:ro
+      - ${TURN_TRIAL_OUT:?задай каталог следов пробы}:/out:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        until [ -f /out/marks/ready ]; do sleep 1; done;
+        exec /ros_scripts/ros_with_namespace.sh /scripts/start_telegram_bot.sh
+    restart: "no"
+
+volumes:
+  # /data голоса и супервизора: секрет /mcp/execute, память, состояние озвучки. Живёт один прогон (down -v).
+  turn-data:

@@ -7,6 +7,7 @@ on:
     branches:
       - develop
       - main
+      - feature/lyrical
     paths:
       - '**.py'           # Python файлы
       - '**.yaml'         # YAML конфигурации
@@ -22,6 +23,7 @@ on:
     # docs-only PR здесь пропускать нельзя.
     branches:
       - develop
+      - feature/lyrical
   workflow_dispatch:  # Ручной запуск
 
 permissions:
@@ -247,9 +249,12 @@ jobs:
       # манифест с workflow, эти тесты проверяют сам генератор
       # (load_manifest/topo_layers/wave_entries/
       # image_versions_map) на синтетических мини-манифестах. План §4.3.
+      # Второй файл — хеш входов базовых образов (тег <база>-<distro>-in-<хеш>): повтор сборки базы
+      # при всех слоях из кеша давал новый digest, и сервисы теряли кеш FROM (прогон 50661414856).
       - name: Build-manifest generator self-tests (docs/plans/2026-09-15-service-manifest.md)
         run: |
           python -m pytest scripts/ci/tests/test_gen_build_matrix.py \
+            scripts/ci/tests/test_base_input_hashes.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -312,6 +317,9 @@ jobs:
       # старта с ключом restart_scope исполняются как написаны в workflow, с подставными sshpass и скриптами платы.
       # test_site_gateway_follow.py — шлюз площадки следует за чекаутом (#6207): скрипт идёт через bash, docker
       # подставной, стартовый скрипт шлюза и его конфиг настоящие; test_deploy_site_gateway_step.py — шаг деплоя.
+      # test_site_console_follow.py — консоль площадки следует за чекаутом (#6302): site_console_follow.py ставит
+      # консоль на образ выкатываемого коммита и откатывает, если она не встала; docker и git подставные;
+      # test_deploy_site_console_step.py — шаг выкатки, который его зовёт, исполняется как написан в workflow.
       # test_distro_switch.py — смена дистрибутива ROS одним шагом для трёх плат (#6302): distro_switch.sh идёт
       # через bash, команда до платы и docker подставные; test_deploy_distro_switch_step.py — шаги выкатки,
       # которые его зовут, исполняются как написаны в workflow.
@@ -340,6 +348,8 @@ jobs:
             scripts/ci/tests/test_deploy_restart_scope_step.py \
             scripts/deploy/tests/test_site_gateway_follow.py \
             scripts/ci/tests/test_deploy_site_gateway_step.py \
+            scripts/deploy/tests/test_site_console_follow.py \
+            scripts/ci/tests/test_deploy_site_console_step.py \
             scripts/deploy/tests/test_distro_switch.py \
             scripts/ci/tests/test_deploy_distro_switch_step.py \
             scripts/deploy/tests/test_check_deploy_freeze.py \
@@ -422,10 +432,14 @@ jobs:
       # host-gateway и упал на docker-container билдере, заведённом
       # композитом. Guard: базы собираются только через композит (→
       # scripts/build/buildx_build.sh), состав — из docker/build-manifest.yaml.
-      # Второй файл — локальный раннер workflow-шагов (scripts/ci/run_workflow_job.py).
+      # Второй файл — локальный раннер workflow-шагов (scripts/ci/run_workflow_job.py). Третий — перевод
+      # плавающих тегов базы на образ по хешу входов, когда сборка не нужна (реестр — фейк в памяти).
+      # Четвёртый — строка об отставании базы от upstream в итоге job'а (Docker Hub подставной).
       - name: L-Build Base Images + local-run guards (run 36351952819)
         run: |
           python -m pytest tests/unit/test_l_build_base_images.py tests/unit/test_run_workflow_job.py \
+            scripts/ci/tests/test_point_base_tags.py \
+            scripts/ci/tests/test_base_upstream_report.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -1094,6 +1108,13 @@ jobs:
           bash scripts/studio/tests/test_studio_ro_gate.sh
           shellcheck scripts/studio/studio_ro_gate.sh scripts/studio/install_ro_key.sh \
             scripts/studio/tests/test_studio_ro_gate.sh
+
+      # #6428: горячая заливка на робот (scripts/robot_dev/hotpatch.sh). Фейковые ssh и docker: dirty-флаг chuangong,
+      # site-packages того Python, что в контейнере, умолчание PACKAGES без пакетов ядра. Раньше тест не звал ни один
+      # workflow (опись docs/research/2026-12-20-lyrical-cleanup-inventory.md §4.4).
+      - name: "Robot hotpatch (issue #6428)"
+        run: |
+          bash scripts/robot_dev/tests/test_hotpatch.sh
 
       - name: Lint shell scripts
         run: |

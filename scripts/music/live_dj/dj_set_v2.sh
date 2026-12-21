@@ -11,7 +11,8 @@ OUT=${1:?каталог результата}; DUR=${2:-1200}; THEME=${3:-кос
 HERE=$(cd "$(dirname "$0")" && pwd)
 VA="docker exec voice-assistant bash -c"
 VAI="docker exec -i voice-assistant bash -c"  # -i: без него stdin (< скрипт) не доходит до python3 -
-ROS='source /opt/ros/humble/setup.bash; source /ws/install/setup.bash'
+# Одинарные кавычки: ${ROS_DISTRO:-lyrical} подставляет оболочка контейнера (дистрибутив образа), не хоста.
+ROS='source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash; source /ws/install/setup.bash'
 mkdir -p "$OUT"
 rms() { python3 - "$1" <<'PY'
 import sys, wave, array, math

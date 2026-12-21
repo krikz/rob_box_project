@@ -61,6 +61,11 @@ services:
     environment:
       - RUST_LOG=zenoh=info
       - *zenoh_listen_ip  # listen tcp/<IP>:7447
+      # Сколько секунд старт роутера ждёт адрес eth0 (docker/common/scripts/zenoh-router/start_zenoh_router.sh).
+      # У Sound Pi eth0 в netplan необязателен (ADR-0159), network-online.target его адрес не ждёт, и docker
+      # поднимает роутер раньше DHCP: включение питания 21.12.2026 — 8 перезапусков роутера и два сбоя юнита.
+      # Меньше окна healthcheck ниже (210 с): пока скрипт ждёт, `compose up` ждёт healthy, а не падает.
+      - ZENOH_LISTEN_WAIT_S=${ZENOH_LISTEN_WAIT_S:-180}
       # Куда подключается роутер (через запятую): Main Pi и Vision Pi по
       # Gigabit Ethernet, #iface=eth0 — принудительно через eth0, не WiFi
       - ZENOH_CONNECT_ENDPOINTS=${ZENOH_CONNECT_ENDPOINTS:-tcp/10.1.1.10:7447#iface=eth0,tcp/10.1.1.11:7447#iface=eth0}
@@ -76,6 +81,8 @@ services:
       # #4531: холодный старт без RTC (часы прыгают, eth0 поднимается позже docker).
       # `compose up -d` ждёт healthy роутера один раз, поэтому окно большое:
       # 60 с start_period + 30 x 5 с. Дальше повторяет юнит (host/sound/robbox-sound.service).
+      # Окно работает, только пока контейнер жив: адрес eth0 ждёт сам скрипт старта
+      # (ZENOH_LISTEN_WAIT_S выше), иначе zenohd выходит сразу, и ждать compose нечего.
       retries: 30
       start_period: 60s
     labels:
@@ -176,7 +183,7 @@ services:
   voice-assistant:
     # Tag tracked in docker/sound/.image-versions.{env} — updated by CI after each build
     # Format: VOICE_ASSISTANT_TAG=env-gitsha (e.g. test-abc1234) → immutable, pinned to specific build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:voice-assistant-${ROS_DISTRO:-humble}-${VOICE_ASSISTANT_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:voice-assistant-${ROS_DISTRO:-lyrical}-${VOICE_ASSISTANT_TAG:-${IMAGE_TAG}}
     container_name: voice-assistant
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
@@ -190,7 +197,7 @@ services:
       - /dev/bus/usb:/dev/bus/usb  # USB для ReSpeaker
     environment:
       - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=humble  # Для source /opt/ros/$ROS_DISTRO/setup.bash
+      - ROS_DISTRO=lyrical  # Для source /opt/ros/$ROS_DISTRO/setup.bash
       - RMW_IMPLEMENTATION=rmw_zenoh_cpp
       - ZENOH_ROUTER_CHECK_ATTEMPTS=10
       - RUST_LOG=zenoh=info
@@ -362,11 +369,15 @@ services:
     # pgrep-проверке возраст heartbeat-файла, который audio_node
     # обновляет, пока захват реально жив (см.
     # AudioNode._touch_audio_heartbeat, audio_stall_timeout_s=5.0 default).
+    # start_period — под настоящий старт: до захвата контейнер ждёт роутер и грузит палитру sclang. Замер 21.12.2026,
+    # «Захват аудио запущен» от старта контейнера: 39 с при выкатке, 58 с и 93 с на двух холодных включениях (во
+    # втором случае sclang простоял 36 с между шагами часов, #5349). С прежними 20 с окно кончалось на 65-й секунде,
+    # и голос на включении был unhealthy, хотя просто ещё стартовал.
     healthcheck:
       test: ["CMD-SHELL", "/scripts/healthcheck_audio.sh"]
       interval: 15s
       timeout: 5s
-      start_period: 20s
+      start_period: 120s
       retries: 3
     labels:
       logging: "promtail"
@@ -383,7 +394,7 @@ services:
   # voice-assistant image (pytorch/renardo не пересобираются).
   supervisor:
     # supervisor-образ тегируется по IMAGE_TAG (манифест: image_versions: false)
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supervisor-${ROS_DISTRO:-humble}-${SUPERVISOR_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supervisor-${ROS_DISTRO:-lyrical}-${SUPERVISOR_TAG:-${IMAGE_TAG}}
     container_name: avatar-supervisor
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -396,7 +407,7 @@ services:
     memswap_limit: 768m
     environment:
       - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=humble
+      - ROS_DISTRO=lyrical
       - RMW_IMPLEMENTATION=rmw_zenoh_cpp
       - ZENOH_ROUTER_CHECK_ATTEMPTS=10
       - RUST_LOG=zenoh=info
@@ -477,7 +488,7 @@ services:
   # второй копии скрипта нет: start_arbiter.sh лежит рядом со start_supervisor.sh
   # в ./scripts/supervisor (общий каталог, монтируется в /scripts у обоих).
   avatar-arbiter:
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supervisor-${ROS_DISTRO:-humble}-${SUPERVISOR_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supervisor-${ROS_DISTRO:-lyrical}-${SUPERVISOR_TAG:-${IMAGE_TAG}}
     container_name: avatar-arbiter
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -490,7 +501,7 @@ services:
     memswap_limit: 512m
     environment:
       - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=humble
+      - ROS_DISTRO=lyrical
       - RMW_IMPLEMENTATION=rmw_zenoh_cpp
       - ZENOH_ROUTER_CHECK_ATTEMPTS=10
       - RUST_LOG=zenoh=info
@@ -534,7 +545,7 @@ services:
   # --remove-orphans`) раньше, чем поднимает Sound.
   telegram-bot:
     # Tag tracked in docker/sound/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-humble}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-lyrical}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
     container_name: telegram-bot
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -601,7 +612,7 @@ services:
   # его ставит scripts/setup/setup_node.sh (роль sound), дальше держит scripts/deploy/sync_host_files.sh.
   sensor-bridge:
     # Tag tracked in docker/sound/.image-versions.{env} — PERCEPTION_TAG пишет та же сборка, что и для Main Pi
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-lyrical}-${PERCEPTION_TAG:-${IMAGE_TAG}}
     container_name: sensor-bridge
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -610,8 +621,12 @@ services:
     profiles: ["sensors"]
     pull_policy: if_not_present
     network_mode: host
-    mem_limit: 128m
-    memswap_limit: 128m
+    # 192m (#6302). Замеры docker stats на роботе: Humble 13.12 — 58 МиБ; Humble 20.12 — 97 МиБ (233 темы, 62 узла);
+    # Lyrical 20.12, второй заход испытания — 107.9 МиБ (261 тема, 65 узлов). Растёт с графом робота (rmw_zenoh держит
+    # кеш графа) и, возможно, со временем работы. При прежних 128m запас был 20 МиБ: ещё немного роста — и ядро
+    # убивает мост платы датчиков по OOM.
+    mem_limit: 192m
+    memswap_limit: 192m
     # Живой /dev платы вместо `devices:` (#5611). `devices:` запоминает номер устройства при создании
     # контейнера: без платы контейнер не создать, а после перетыкания (плата стала ttyACM1) старый
     # контейнер её не видит. Здесь каталог /dev виден целиком и только на чтение, а открыть в нём
@@ -622,7 +637,7 @@ services:
       - 'c 188:* rmw'  # ttyUSB*: конвертеры CP210x, CH340, FT232, PL2303
     environment:
       - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=humble
+      - ROS_DISTRO=lyrical
       - RMW_IMPLEMENTATION=rmw_zenoh_cpp
       - ZENOH_ROUTER_CHECK_ATTEMPTS=10
       - RUST_LOG=zenoh=info
@@ -646,7 +661,7 @@ services:
       - /ros_scripts/ros_with_namespace.sh
       - /bin/bash
       - -c
-      - source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && exec ros2 run rob_box_perception perception_bridge
+      - source /opt/ros/lyrical/setup.bash && source /ws/install/setup.bash && exec ros2 run rob_box_perception perception_bridge
     depends_on:
       zenoh-router:
         condition: service_healthy
@@ -702,7 +717,7 @@ services:
   # агент обязан отвечать и тогда, когда роутер красный.
   health-agent:
     # Образ telegram-bot — ради python3: он уже стоит на Sound Pi, своего образа агенту не нужно.
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-humble}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-lyrical}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
     container_name: health-agent-sound
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
@@ -736,7 +751,7 @@ services:
   # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется.
   health-alert:
     # Образ telegram-bot — ради python3: он уже стоит на Sound Pi, своего образа сторожу не нужно.
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-humble}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-lyrical}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
     container_name: health-alert
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.

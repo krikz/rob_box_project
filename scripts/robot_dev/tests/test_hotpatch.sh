@@ -9,9 +9,11 @@
 #   2. set_chuangong_dirty_flag через подмену SSH создаёт файл;
 #   3. clear_chuangong_dirty_flag удаляет файл;
 #   4. ветка push (PACKAGES= NO_RESTART=1) вызывает запись флага;
+#   4b. push пакета кладёт его в site-packages того Python, что стоит в контейнере (в образе Lyrical это
+#       python3.14, #6302); нет каталога или их два — отказ с кодом 2;
 #   5. ветка revert снимает флаг;
 #   6. status и logs флаг не ставят и не снимают;
-#   7. ROBOT по умолчанию не сменён (ros2@10.1.1.22).
+#   7. ROBOT по умолчанию не сменён (ros2@10.1.1.22); PACKAGES по умолчанию — без пакетов ядра (#6428).
 #
 # Запуск: bash scripts/robot_dev/tests/test_hotpatch.sh
 
@@ -79,8 +81,9 @@ case "${1:-}" in
       snippet="${3:-}"
       snippet="${snippet//\/ws/$S\/ws}"
       mkdir -p "$S/ws"
-      bash -c "$snippet"
-      exit $?
+      # Вывод — как из контейнера: пути /ws/..., без каталога подставного состояния.
+      bash -c "$snippet" | sed "s|$S/ws|/ws|g"
+      exit "${PIPESTATUS[0]}"
     fi
     exit 0
     ;;
@@ -137,6 +140,49 @@ check "push использует подмену SSH (log не пуст)" '[ -s "
 check "push ssh-host только ROBOT-строка" \
   '! grep -vE "^ros2@10\\.1\\.1\\.22\\|" "$FAKE_SSH_LOG" | grep -q .'
 
+# ── 4b. push пакета: версию Python в пути называет контейнер (#6302) ───────
+mkdir -p "$WORK/repo/src/demo_pkg/demo_pkg"
+echo "NEW = 1" >"$WORK/repo/src/demo_pkg/demo_pkg/new.py"
+git -C "$WORK/repo" init -q
+git -C "$WORK/repo" add -A
+git -C "$WORK/repo" -c user.name=test -c user.email=test@example.invalid commit -q -m init
+INSTALL="$FAKE_STATE/ws/install/demo_pkg"
+push_demo() {  # $1 = имя для файлов вывода; код возврата — как у hotpatch.sh
+  local rc=0
+  (PACKAGES="demo_pkg" NO_RESTART=1 hotpatch_main push "$WORK/repo") >"$WORK/$1.out" 2>"$WORK/$1.err" || rc=$?
+  return "$rc"
+}
+for py in python3.14 python3.10; do
+  site="$INSTALL/lib/$py/site-packages"
+  rm -rf "$INSTALL"
+  mkdir -p "$site/demo_pkg"
+  echo "OLD = 1" >"$site/demo_pkg/old.py"
+  rc=0
+  push_demo "push_$py" || rc=$?
+  check "push пакета, образ с $py: код 0" '[ "$rc" -eq 0 ]'
+  check "push пакета, образ с $py: новый файл в site-packages этого Python" '[ -f "$site/demo_pkg/new.py" ]'
+  check "push пакета, образ с $py: прежний каталог пакета заменён" '[ ! -e "$site/demo_pkg/old.py" ]'
+  check "push пакета, образ с $py: в выводе путь контейнера" \
+    'grep -qF "→ demo_pkg залит в voice-assistant:/ws/install/demo_pkg/lib/$py/site-packages" "$WORK/push_$py.out"'
+done
+
+rm -rf "$INSTALL"
+mkdir -p "$INSTALL/lib"
+rc=0
+push_demo push_none || rc=$?
+check "push пакета без site-packages в контейнере: код 2" '[ "$rc" -eq 2 ]'
+NEED="нужен ровно один каталог /ws/install/demo_pkg/lib/python3\*/site-packages"
+check "push пакета без site-packages: причина названа" 'grep -q "$NEED, найдено: ничего" "$WORK/push_none.err"'
+check "push пакета без site-packages: подсказка про пакеты ядра (#6428)" 'grep -q "ставятся пином ядра" "$WORK/push_none.err"'
+
+mkdir -p "$INSTALL/lib/python3.10/site-packages/demo_pkg" "$INSTALL/lib/python3.14/site-packages/demo_pkg"
+rc=0
+push_demo push_two || rc=$?
+check "push пакета при двух Python в контейнере: код 2" '[ "$rc" -eq 2 ]'
+check "push пакета при двух Python: причина названа" 'grep -q "$NEED, найдено: /ws/install" "$WORK/push_two.err"'
+check "push пакета при двух Python: ничего не залито" '! find "$INSTALL" -name new.py | grep -q .'
+rm -rf "$INSTALL"
+
 # ── 5. ветка revert снимает флаг ──────────────────────────────────────────
 printf 'hotpatch\n' >"$FLAG"
 : >"$FAKE_SSH_LOG"
@@ -162,6 +208,12 @@ if grep -F 'ROBOT="${ROBOT:-ros2@10.1.1.22}"' "$HOTPATCH" >/dev/null; then
   ok "ROBOT default ros2@10.1.1.22 в hotpatch.sh"
 else
   ko "ROBOT default ros2@10.1.1.22 в hotpatch.sh"
+fi
+# #6428: rob_box_music с выноса ядра (#4932) не в /ws/install — push по умолчанию падал на первом пакете.
+if grep -F 'PACKAGES="${PACKAGES:-rob_box_mcp_tools}"' "$HOTPATCH" >/dev/null; then
+  ok "PACKAGES по умолчанию — rob_box_mcp_tools, без пакетов ядра"
+else
+  ko "PACKAGES по умолчанию — rob_box_mcp_tools, без пакетов ядра"
 fi
 if grep -F 'CHUANGONG_DIRTY_FLAG="${CHUANGONG_DIRTY_FLAG:-/var/lib/chuangong/dirty}"' "$HOTPATCH" >/dev/null; then
   ok "CHUANGONG_DIRTY_FLAG default /var/lib/chuangong/dirty"

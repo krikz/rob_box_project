@@ -178,6 +178,37 @@ def test_vesc_without_wheel_joints_says_so():
     assert report["wheels"] == {} and "нет данных по колёсам" in ri.vesc_message(report).lower()
 
 
+def test_joint_state_becomes_interfaces_of_each_wheel():
+    """#6302: в Lyrical колёса берутся из /joint_states (JSB 6.x не публикует /dynamic_joint_states)."""
+    names, values = ri.interfaces_from_joint_state(
+        ["left_front_wheel_joint", "right_front_wheel_joint"],
+        {"position": [3.0, 2.0], "velocity": [1.5, -1.0], "effort": [0.4, 0.3]},
+    )
+    report = ri.vesc_report(ri.vesc_from_joint_states(names, values))
+    assert report["wheels"]["front_left"]["raw"] == {"position": 3.0, "velocity": 1.5, "effort": 0.4}
+    assert report["wheels"]["front_right"]["raw"] == {"position": 2.0, "velocity": -1.0, "effort": 0.3}
+
+
+def test_joint_state_without_some_fields_has_no_such_interfaces():
+    """Пустой массив effort - интерфейса нет, а не ноль."""
+    names, values = ri.interfaces_from_joint_state(["left_rear_wheel_joint"], {"position": [1.0], "velocity": [0.5]})
+    assert values[0].interface_names == ("position", "velocity") and values[0].values == (1.0, 0.5)
+
+
+@pytest.mark.parametrize(
+    ("present", "voltage", "pack"),
+    [(True, 39.5, 39.5), (False, 39.5, None), (True, float("nan"), None), (True, 0.0, None)],
+)
+def test_pack_voltage_comes_from_battery_state_only_when_measured(present, voltage, pack):
+    names, values = ri.with_battery_voltage(
+        *ri.interfaces_from_joint_state(["left_front_wheel_joint"], {"velocity": [1.0]}), present, voltage
+    )
+    report = ri.vesc_report(ri.vesc_from_joint_states(names, values))
+    assert report["pack_voltage_v"] == pack
+    if pack is not None:
+        assert f"{pack} В" in ri.vesc_message(report) and "/battery_state" in ri.vesc_message(report)
+
+
 # ------------------------------------------------------------------------------------------------------------- тулы
 
 
@@ -276,7 +307,7 @@ def test_vesc_tool_reads_joint_states_from_ros_not_can(monkeypatch):
         ri.RosProbe, "read_joint_states", lambda self, timeout_s=2.0: (names, [iv(velocity=2.0), iv(voltage=39.0)])
     )
     result = ros_admin.VescTelemetryTool(make_node()).execute()
-    assert result.success and result.data["source"] == "/dynamic_joint_states"
+    assert result.success and result.data["source"] == "/joint_states"
     assert result.data["pack_voltage_v"] == 39.0 and "current_a" in result.data["missing"]
 
 

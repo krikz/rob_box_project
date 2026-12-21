@@ -636,7 +636,7 @@ def test_the_responder_knows_the_build_failed_and_offers_no_button(env, monkeypa
     assert "сделай пост" in answer and "341-file_15.mp4" in answer and "не над чем" not in answer
     with st.state_transaction(path) as current:
         current["intake"]["phase"] = "done"
-    assert studio.no_draft_line(st.load_state(path)) == "Черновика на обсуждении нет — делать это не над чем."
+    assert studio.no_draft_line(st.load_state(path)) == studio.NO_DRAFT_LINE
 
 
 def test_a_question_with_a_plain_request_to_build_is_about_the_file(env, monkeypatch):
@@ -649,3 +649,65 @@ def test_a_question_with_a_plain_request_to_build_is_about_the_file(env, monkeyp
     assert messages.decide(state, 6, update(6, "а когда выйдет пост про карточку?")["message"])["kind"] == "talk"
     assert file_post.BUILD_RE.search("Собери пост с этим видео?")
     assert not file_post.BUILD_RE.search("сделай гипножабу на постоянку?"), "«постоянку» — не пост"
+
+
+# --------------------------------------------------------------------------- случай 21.12: PLY и кнопка, которой нет
+
+
+def scan(update_id=1):
+    document = {"file_id": "scan_1", "file_name": "cloud.ply", "file_size": 1600 * 1024, "mime_type": "application/octet-stream"}
+    return update(update_id, document=document, caption="Сокол: само облако (PLY, 1,6 МБ)")
+
+
+def test_a_file_the_studio_cannot_use_is_remembered_for_the_responder(env):
+    """21.12 Шифу переслал PLY-скан: студия ответила «пост с ним не соберу», а ответчик — «Материалы приняли»."""
+    tmp_path, prompts = env
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, scan())
+    assert "Пост с ним не соберу" in bot.texts()[-1] and not prompts and not bot.media()
+    state = st.load_state(path)
+    refused = state["rejected_file"]
+    assert refused["name"].endswith(".ply") and refused["message_id"] == 341
+    assert file_post.rejected(state) == refused
+    (line,) = reply._file_lines(state)
+    assert refused["name"] in line and "не берёт" in line and "Не пиши, что материалы приняты" in line
+    answer = studio.no_draft_line(state)
+    assert refused["name"] in answer and "фото, GIF или видео" in answer and "не над чем" not in answer
+
+    poll(bot, path, video(2))
+    later = st.load_state(path)
+    assert not file_post.rejected(later), "после него пришло видео — о PLY ответчику больше не говорим"
+    assert "не берёт" not in reply._file_lines(later)[0]
+    assert not file_post.rejected(state, now=refused["at"] + file_post.REJECTED_FRESH + 1), "старый отказ забыт"
+
+
+def test_without_a_draft_the_answer_does_not_send_him_to_a_button(env, monkeypatch):
+    """«Нажми animate — студия соберёт пролёт» без черновика: кнопки нет, а код дописывал «делать не над чем»."""
+    tmp_path, _prompts = env
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, scan())
+    model = {
+        "answer": "Материалы приняли: облако точек. Нажми animate — студия соберёт пролёт внутри кабинета.",
+        "offer": "animate",
+    }
+    monkeypatch.setattr(studio, "run_reply_agent", lambda text, idea: json.dumps(model, ensure_ascii=False))
+    studio.reply_to_shifu(bot, path, "Сделай пролёт по скану", out=quiet)
+    final = bot.calls[-1]
+    assert final[0] == "editMessageText"
+    assert "Нажми" not in final[1] and "animate" not in final[1] and "не над чем" not in final[1]
+    assert final[1].startswith("Материалы приняли: облако точек.") and "студия не берёт" in final[1]
+    assert not st.load_state(path).get("pending_request"), "предлагать кнопку не над чем — просьба не запоминается"
+
+    plain = {"answer": "Скан — хорошая тема для поста.", "offer": "none"}
+    monkeypatch.setattr(studio, "run_reply_agent", lambda text, idea: json.dumps(plain, ensure_ascii=False))
+    studio.reply_to_shifu(bot, path, "Как тебе скан?", out=quiet)
+    assert bot.calls[-1][1] == "Скан — хорошая тема для поста.", "ответ без кнопок не трогаем"
+
+
+def test_the_responder_is_told_there_is_no_draft_and_no_button(env, monkeypatch):
+    tmp_path, _prompts = env
+    monkeypatch.setattr(reply, "session_facts", lambda: [])
+    empty = reply.build_prompt("сделай пост", {}, {})
+    assert "кнопок под твоим ответом не будет" in empty and "не пиши «нажми …»" in empty
+    drafts = {"posts": {"p1": {"id": "p1", "status": "proposed", "body_html": "<b>x</b>"}}}
+    assert "кнопок под твоим ответом не будет" not in reply.build_prompt("сделай пост", {}, drafts)

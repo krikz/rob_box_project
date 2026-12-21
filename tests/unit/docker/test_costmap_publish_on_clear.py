@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
 PATCH = NAV2_DIR / "costmap_publish_on_clear.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM = f"https://raw.githubusercontent.com/ros-navigation/navigation2/{PINNED_COMMIT}/nav2_costmap_2d"
 
 
@@ -49,7 +49,9 @@ def test_patch_publishes_before_the_service_returns():
     assert "void publishCostmapNow();" in text
     assert "costmap_.publishCostmapNow();" in text
     # Публикация — в обработчике полной очистки, после сброса и до конца функции.
-    cb = text.index("clearEntirely();")
+    # Nav2 1.5: clearEntirely(plugins) возвращает успех; публикуем только сброшенную карту.
+    cb = text.index("response->success = clearEntirely(request->plugins);")
+    assert "if (response->success) {" in text
     pub = text.index("costmap_.publishCostmapNow();")
     assert cb < pub
 
@@ -80,3 +82,5 @@ def test_patch_applies_on_pinned_costmap(tmp_path: Path):
     ros = (src / "nav2_costmap_2d/src/costmap_2d_ros.cpp").read_text(encoding="utf-8")
     assert "Costmap2DROS::publishCostmapNow()" in ros
     assert "costmap_publisher_->publishCostmap();" in ros
+    # Nav2 1.5: расписание публикаций (next_publish_time_) патч не сдвигает, last_publish_ в 1.5 нет.
+    assert "last_publish_" not in ros

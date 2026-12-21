@@ -19,8 +19,9 @@
 #      пробный роутер погашен, на Pi ничего не менялось;
 #   4. on при существующем замке — отказ, моторы не трогаются;
 #   5. on, если в графе два /controller_manager — сим гасится, выход 1;
-#   5b. on, если у /diff_drive_controller/cmd_vel_unstamped два подписчика (§5.1) —
-#      сим гасится, выход 1;
+#   5b. on, если у /diff_drive_controller/cmd_vel (команды контроллера, TwistStamped) два подписчика
+#      или у /diff_drive_controller/cmd_vel_unstamped (выход twist_mux) не ровно один штамповщик
+#      twist_stamper (§5.1, Lyrical #6302) — сим гасится, выход 1;
 #   5c. таймаут /controller_manager (#5138): три разные причины и сырьё в выводе —
 #      (а) контейнер перезапускался, (б) жив, но нет ни /clock, ни /sim/ground_truth/odom,
 #      (в) модель есть (/clock и ground_truth), а /diff_drive_controller/odom нет.
@@ -292,9 +293,14 @@ detections:
                         seq -f '/filler/topic_%05g/with/a/reasonably/long/name' 1 6000 ;;
                     *) printf '%s\n' "$FAKE_TOPICS" ;;
                 esac ;;
-            *"topic info"*)  # §5.1: Subscription count cmd_vel_unstamped (FAKE_CMD_VEL_SUBS, умолч. 1)
+            *"topic info"*"cmd_vel_unstamped"*)  # §5.1: выход twist_mux слушает штамповщик (FAKE_STAMPER_SUBS, умолч. 1)
                 [ -n "${FAKE_ZENOH_LOG:-}" ] && echo "INFO zenoh::net::runtime: Using ZID: 1a2b3c"
                 echo "Type: geometry_msgs/msg/Twist"
+                echo "Publisher count: 1"
+                echo "Subscription count: ${FAKE_STAMPER_SUBS:-1}" ;;
+            *"topic info"*)  # §5.1: команды контроллера /diff_drive_controller/cmd_vel (FAKE_CMD_VEL_SUBS, умолч. 1)
+                [ -n "${FAKE_ZENOH_LOG:-}" ] && echo "INFO zenoh::net::runtime: Using ZID: 1a2b3c"
+                echo "Type: geometry_msgs/msg/TwistStamped"
                 echo "Publisher count: 1"
                 echo "Subscription count: ${FAKE_CMD_VEL_SUBS:-1}" ;;
             *"control list_controllers"*)  # #5295: состояние контроллеров сима
@@ -833,20 +839,37 @@ run_hil on FAKE_CM=2; rc=$?
 check "on при двух /controller_manager: выход 1, сим погашен" \
     '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ]'
 
-# ── 5b. два подписчика cmd_vel_unstamped (§5.1) ───────────────────────────
+# ── 5b. подписчики тем команд (§5.1, Lyrical #6302) ───────────────────────
+# Контроллеры слушают /diff_drive_controller/cmd_vel (TwistStamped): два подписчика — рядом с Gazebo ещё
+# слушает ros2-control робота. По cmd_vel_unstamped второй контроллер не виден: её слушает twist_stamper.
 reset_state
 run_hil on FAKE_CMD_VEL_SUBS=2; rc=$?
-check "on при двух подписчиках cmd_vel_unstamped: выход 1, сим погашен" \
-    '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "cmd_vel_unstamped подписчиков: 2" "$WORK/out.log"'
+check "on при двух подписчиках команд контроллера: выход 1, сим погашен" \
+    '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "/diff_drive_controller/cmd_vel подписчиков: 2 (ждали 1)" "$WORK/out.log"'
 reset_state
 run_hil on >/dev/null
 run_hil status; rc=$?
-check "status: один подписчик cmd_vel_unstamped (rc=$rc)" \
-    'grep -qE "cmd_vel_unstamped подписчиков: 1 \(норма" "$WORK/out.log"'
+check "status: по одному подписчику команд контроллера и выхода twist_mux (rc=$rc)" \
+    'grep -qE "/diff_drive_controller/cmd_vel подписчиков: 1 \(норма" "$WORK/out.log" && grep -qE "cmd_vel_unstamped подписчиков: 1 \(норма" "$WORK/out.log"'
 reset_state
 run_hil on FAKE_ZENOH_LOG=1 FAKE_CMD_VEL_SUBS=2 >/dev/null; rc=$?
-check "on: два подписчика cmd_vel_unstamped ловятся и при zenoh-логе (rc=$rc)" \
-    '[ "$rc" -eq 1 ] && grep -q "cmd_vel_unstamped подписчиков: 2" "$WORK/out.log"'
+check "on: два подписчика команд контроллера ловятся и при zenoh-логе (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && grep -q "/diff_drive_controller/cmd_vel подписчиков: 2" "$WORK/out.log"'
+# Один контроллер, но штамповщиков два: каждая команда пришла бы контроллеру дважды.
+reset_state
+run_hil on FAKE_STAMPER_SUBS=2; rc=$?
+check "on при двух штамповщиках на выходе twist_mux: выход 1, сим погашен (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "cmd_vel_unstamped подписчиков: 2 (ждали 1 — штамповщик twist_stamper)" "$WORK/out.log"'
+# Штамповщика нет: гейт ждёт срок и называет причину — команды до сима не дойдут.
+reset_state
+run_hil on FAKE_STAMPER_SUBS=0; rc=$?
+check "on без штамповщика на выходе twist_mux: выход 1, причина названа (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && [ ! -f "$WORK/state/t-hil-gazebo" ] && grep -q "штамповщик twist_stamper робота не слушает выход twist_mux" "$WORK/out.log"'
+# Норма: по одному подписчику обеих тем — в строке успеха названы обе.
+reset_state
+run_hil on FAKE_CMD_VEL_SUBS=1 FAKE_STAMPER_SUBS=1; rc=$?
+check "on: по одному подписчику обеих тем — гейт пройден (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "/diff_drive_controller/cmd_vel подписчиков: 1, /diff_drive_controller/cmd_vel_unstamped подписчиков: 1 (twist_stamper)" "$WORK/out.log"'
 
 # ── 5c. таймаут гейта контроллера называет причину и оставляет сырьё (#5138) ──
 # FAKE_CM=0: счётчик не становится 1, за HIL_WAIT_CM_S=5 гейт истекает.
@@ -971,7 +994,7 @@ check "гейт: Creating — контейнер снят, робот возвр
     '[ ! -f "$WORK/state/t-hil-gazebo" ] && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ]'
 
 # ── 5f. контроллеры сима: «HIL включён» только с active (#5295) ───────────
-# Гейт §5.1 проходит и с выключенными контроллерами: /controller_manager один, подписку на cmd_vel_unstamped
+# Гейт §5.1 проходит и с выключенными контроллерами: /controller_manager один, подписку на cmd_vel
 # diff_drive_controller создаёт на configure. Depot 09.12.2026: «HIL включён», а TF odom нет.
 # Один контроллер выключен — включается сам, и только он.
 reset_state
@@ -1354,17 +1377,17 @@ run_video() {  # run_video <скрипт> [VAR=val ...]; лог docker — $WORK
         bash "$REPO_ROOT/scripts/hil/video/$sc" > "$WORK/vout.txt" 2>&1
 }
 run_video runvideo.sh; rc=$?
-check "runvideo.sh по умолчанию CAMERAS=1: подписчики запущены, в конце убиты по ign-transport-topic (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && grep -q "ign topic -e -t /sim/video/video_top" "$WORK/vlog.txt" && grep -q "pkill -f ign-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=1" "$WORK/vout.txt"'
+check "runvideo.sh по умолчанию CAMERAS=1: подписчики запущены, в конце убиты по gz-transport-topic (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "gz topic -e -t /sim/video/video_top" "$WORK/vlog.txt" && grep -q "pkill -f gz-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=1" "$WORK/vout.txt"'
 run_video runvideo.sh CAMERAS=0; rc=$?
 check "runvideo.sh CAMERAS=0: подписчиков камер нет (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && ! grep -q "ign topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
+    '[ "$rc" -eq 0 ] && ! grep -q "gz topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
 run_video runcoverage.sh; rc=$?
 check "runcoverage.sh по умолчанию CAMERAS=0: подписчиков нет, старые гасятся (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && ! grep -q "ign topic" "$WORK/vlog.txt" && grep -q "pkill -f ign-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
+    '[ "$rc" -eq 0 ] && ! grep -q "gz topic" "$WORK/vlog.txt" && grep -q "pkill -f gz-transport-topic" "$WORK/vlog.txt" && grep -qx "CAMERAS=0" "$WORK/vout.txt"'
 run_video runcoverage.sh CAMERAS=1; rc=$?
 check "runcoverage.sh CAMERAS=1: подписчики запущены (rc=$rc)" \
-    '[ "$rc" -eq 0 ] && grep -q "ign topic -e -t /sim/video/video_chase" "$WORK/vlog.txt"'
+    '[ "$rc" -eq 0 ] && grep -q "gz topic -e -t /sim/video/video_chase" "$WORK/vlog.txt"'
 run_video runvideo.sh CAMERAS=2; rc=$?
 check "runvideo.sh CAMERAS=2: отказ, docker не вызывался (rc=$rc)" '[ "$rc" -eq 2 ] && [ ! -s "$WORK/vlog.txt" ]'
 
@@ -1446,8 +1469,13 @@ check "on при ненулевой пробе (rc=$rc): отказ, side effect
 reset_state
 run_hil on FAKE_E2E_MODE='Boolean value is: False'; rc=$?
 check "on при e2e_mode=false: штатно, выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
-check "e2e-проба поднимает ROS environment внутри docker exec" \
-    'grep -q "source /opt/ros/humble/setup.bash" "$WORK/ssh.log" && grep -q "source /ws/install/setup.bash" "$WORK/ssh.log"'
+check "e2e-проба поднимает ROS environment внутри docker exec (дистрибутив стенда по умолчанию - lyrical)" \
+    'grep -q "source /opt/ros/lyrical/setup.bash" "$WORK/ssh.log" && grep -q "source /ws/install/setup.bash" "$WORK/ssh.log" && ! grep -q "/opt/ros/humble" "$WORK/ssh.log"'
+# Дистрибутив стенда задаёт HIL_ROS_DISTRO (#6302): команды в контейнерах зовут setup.bash именно его.
+reset_state
+run_hil on FAKE_E2E_MODE='Boolean value is: False' HIL_ROS_DISTRO=humble; rc=$?
+check "HIL_ROS_DISTRO=humble: команды стенда зовут /opt/ros/humble/setup.bash (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "source /opt/ros/humble/setup.bash" "$WORK/ssh.log" && ! grep -q "/opt/ros/lyrical" "$WORK/ssh.log"'
 reset_state
 run_hil on >/dev/null
 : > "$WORK/docker.log"; : > "$WORK/ssh.log"
@@ -1720,7 +1748,7 @@ L_VISION_PIN=$(line_of "vision|.*remote_pi.sh 'pin' '$WORK/vision' '$WORK/remote
 L_GAZEBO_UP=$(line_of "up -d --no-build zenoh-router gazebo" "$WORK/ssh.log")
 L_CEIL_UP=$(grep -n -F -- "$CEIL_UP" "$WORK/ssh.log" | head -n 1 | cut -d: -f1)
 L_CEIL_SOURCE=$(line_of "vision|.*remote_pi.sh 'env' 'ceiling-camera' 'HIL_CEILING_SOURCE'" "$WORK/ssh.log")
-L_CEIL_PROBE=$(line_of "vision|docker exec 'ceiling-camera' /ros_scripts/ros_tool.sh -t '60' bash -c 'source /opt/ros/humble/setup.bash && ros2 topic echo --once /ceiling_camera/apriltag/detections'" "$WORK/ssh.log")
+L_CEIL_PROBE=$(line_of "vision|docker exec 'ceiling-camera' /ros_scripts/ros_tool.sh -t '60' bash -c 'source /opt/ros/lyrical/setup.bash && ros2 topic echo --once /ceiling_camera/apriltag/detections'" "$WORK/ssh.log")
 check "on с потолочной камерой: Vision остановлен → образы закреплены → сим → ceiling-camera с оверлеем → её метка → выдача детектора" \
     '[ -n "$L_VISION_STOP" ] && [ -n "$L_VISION_PIN" ] && [ -n "$L_GAZEBO_UP" ] && [ -n "$L_CEIL_UP" ] && [ -n "$L_CEIL_SOURCE" ] && [ -n "$L_CEIL_PROBE" ] && [ "$L_VISION_STOP" -lt "$L_VISION_PIN" ] && [ "$L_VISION_PIN" -lt "$L_GAZEBO_UP" ] && [ "$L_GAZEBO_UP" -lt "$L_CEIL_UP" ] && [ "$L_CEIL_UP" -lt "$L_CEIL_SOURCE" ] && [ "$L_CEIL_SOURCE" -lt "$L_CEIL_PROBE" ]'
 check "on с потолочной камерой: песочнице — флаг и частота, оверлей доставлен таким, как в репозитории, ros_tool.sh проверен и на Vision" \
@@ -1733,7 +1761,7 @@ check "on с потолочной камерой: «потолочная кам�
     '[ -n "$L_CEIL_OK" ] && [ -n "$L_HIL_ON" ] && [ "$L_CEIL_OK" -lt "$L_HIL_ON" ]'
 L_CEIL_JPEG=$(line_of "✅ JPEG потолка для консоли и шлема: /ceiling_camera/image_raw/compressed объявлена" "$WORK/out.log")
 check "on с потолочной камерой: JPEG для шлема проверен через ros_tool.sh после выдачи детектора, «объявлена» — до «HIL включён» (#5887)" \
-    'grep -q "^vision|docker exec .ceiling-camera. /ros_scripts/ros_tool.sh -t 20 bash -c .source /opt/ros/humble/setup.bash && ros2 topic info /ceiling_camera/image_raw/compressed" "$WORK/ssh.log" && [ -n "$L_CEIL_JPEG" ] && [ "$L_CEIL_OK" -lt "$L_CEIL_JPEG" ] && [ "$L_CEIL_JPEG" -lt "$L_HIL_ON" ]'
+    'grep -q "^vision|docker exec .ceiling-camera. /ros_scripts/ros_tool.sh -t 20 bash -c .source /opt/ros/lyrical/setup.bash && ros2 topic info /ceiling_camera/image_raw/compressed" "$WORK/ssh.log" && [ -n "$L_CEIL_JPEG" ] && [ "$L_CEIL_OK" -lt "$L_CEIL_JPEG" ] && [ "$L_CEIL_JPEG" -lt "$L_HIL_ON" ]'
 run_hil status; rc=$?
 check "status в сеансе с потолочной камерой: источник кадров ceiling-camera — sim (rc=$rc)" \
     'grep -q "ceiling-camera HIL_CEILING_SOURCE=sim" "$WORK/out.log"'

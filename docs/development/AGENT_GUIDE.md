@@ -640,8 +640,9 @@ sshpass -p 'open' ssh ros2@10.1.1.22 \
 > `docker/vision/scripts/force_publish.sh`,
 > `docker/vision/config/start_*.sh`) в репозитории больше **не существуют**.
 > Актуальные стартовые скрипты сервисов — в `docker/main/scripts/<svc>/` и
-> `docker/vision/scripts/<svc>/`; в `docker/scripts/` — утилиты питания и CAN (`check_power_status.sh`,
-> `check_usb_devices.sh`, `monitor_power_live.sh` и др.) — эта секция описывает
+> `docker/vision/scripts/<svc>/`; утилиты питания (`check_power_status.sh`, `check_usb_devices.sh`,
+> `monitor_power_live.sh`, `power_help.sh`) — в `scripts/diagnostics/power/`, CAN поднимает
+> `host/main/setup_can.sh` (#6302, уборка после перевода) — эта секция описывает
 > снапшот на 2025-10-09 и оставлена как историческая справка, не как текущий
 > инвентарь. Из перечисленного ниже актуальны только
 > `docker/vision/update_and_restart.sh` и `docker/main/update_and_restart.sh`.
@@ -850,12 +851,6 @@ cd ~/rob_box_project/docker/main
 **Назначение**: Запуск ноды OAK-D внутри контейнера  
 **Рекомендации**:
 - ✅ **ОСТАВИТЬ** - используется Dockerfile для запуска камеры
-
-#### 11. `docker/vision/scripts/apriltag/start_apriltag.sh` - Старт AprilTag детекции
-**Местоположение**: `docker/vision/scripts/apriltag/start_apriltag.sh`  
-**Назначение**: Запуск AprilTag детектора внутри контейнера  
-**Рекомендации**:
-- ✅ **ОСТАВИТЬ** - используется Dockerfile для запуска AprilTag
 
 ---
 
@@ -1079,7 +1074,6 @@ wsl sshpass -p 'open' ssh -o StrictHostKeyChecking=no ros2@10.1.1.20 'docker ps'
 5. **docker/vision/update_and_restart.sh** - deployment Vision Pi
 6. **docker/main/update_and_restart.sh** - deployment Main Pi
 7. **docker/vision/scripts/oak-d/start_oak_d.sh** - запуск камеры (используется Dockerfile)
-8. **docker/vision/scripts/apriltag/start_apriltag.sh** - запуск AprilTag (используется Dockerfile)
 
 ### ⚠️ УСТАРЕЛИ / ТРЕБУЮТ ПЕРЕСМОТРА
 1. **docker/vision/monitor_camera_startup.sh** - дублирует realtime_monitor.sh

@@ -10,4 +10,4 @@ services:
     build: !reset null
     environment:
       NAV2_BT_PLUGIN_CHECK: ""
-      LD_LIBRARY_PATH: /opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib

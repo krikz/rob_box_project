@@ -51,7 +51,7 @@ defaults:
 env:
   COMPOSE_DIR: docker/vision
   TEST_DIR: tests/vision/cold_start
-  ROS_DISTRO: humble
+  ROS_DISTRO: lyrical
   IMAGE_TAG: cold-start-test
   # TEST-NET-1 (RFC 5737) — гарантированно не маршрутизируемый диапазон.
   # Используется для override-bad-registry сценария.

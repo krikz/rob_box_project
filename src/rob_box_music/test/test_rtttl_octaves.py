@@ -92,7 +92,9 @@ def test_defect_counts_returning_leaps_and_notes_shorter_than_a_sixteenth():
     spike = "t:d=8,o=5,b=120:c5,e5,g5,c7,g5,e5,c5,e5,g5,c5"
     assert hooks.hook_defect(spike, 120) == 0.1  # один выброс из десяти нот
     fast = "t:d=32,o=5,b=120:c5,e5,g5,e5"
-    assert hooks.hook_defect(fast, 120) == 1.0  # 32-е = 1/8 доли < 1/16 сетки при темпе трека
+    assert hooks.hook_defect(fast, 120) == 0.0  # #6342: 32-е — частая нота, множитель ×2 делает их 16-ми
+    mixed = "t:d=8,o=5,b=120:c5,e5,g5,e5,32c5,32e5,c5,e5"
+    assert hooks.hook_defect(mixed, 120) == 0.25  # две 32-е из восьми нот: 1/8 доли < 1/16 сетки при темпе трека
     assert 0.0 < hooks.hook_defect(CELEBRAT, 125) < 0.5
     assert hooks.hook_defect("not rtttl", 125) == 0.0
 

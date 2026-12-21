@@ -15,14 +15,12 @@ docker/
 │   ├── config/                  # ✅ Конфиги (общие в корне, специфичные в подпапках)
 │   │   ├── zenoh_router_config.json5        # Общий для всех
 │   │   ├── zenoh_session_config.json5       # Общий для всех
-│   │   ├── cyclonedds.xml                   # Общий для всех
 │   │   ├── rtabmap/                         # Специфичные для rtabmap
 │   │   │   └── rtabmap_config.yaml
 │   │   └── robot_state_publisher/           # Специфичные для RSP
 │   │       └── (будущие конфиги)
 │   ├── scripts/                 # ✅ Скрипты (утилиты в корне, запуск в подпапках)
 │   │   ├── update_and_restart.sh            # Утилитарный
-│   │   ├── build_base_images.sh             # Утилитарный
 │   │   ├── rtabmap/                         # Скрипты запуска rtabmap
 │   │   │   └── start_rtabmap.sh
 │   │   └── robot_state_publisher/           # Скрипты запуска RSP
@@ -52,14 +50,12 @@ docker/
     ├── config/                  # ✅ Конфиги (общие в корне, специфичные в подпапках)
     │   ├── zenoh_router_config.json5        # Общий для всех
     │   ├── zenoh_session_config.json5       # Общий для всех
-    │   ├── cyclonedds.xml                   # Общий для всех
     │   ├── audio/                           # Shared audio config for voice stack
     │   │   └── asound.conf
     │   ├── oak-d/                           # Специфичные для OAK-D
     │   │   ├── oak_d_config.yaml
     │   │   └── launch/
-    │   │       ├── oakd_with_apriltag.launch.py
-    │   │       └── oakd_apriltag_only.launch.py
+    │   │       └── oakd_with_apriltag.launch.py
     │   ├── apriltag/                        # Специфичные для AprilTag
     │   │   └── apriltag_config.yaml
     │   ├── ceiling-camera/                  # Специфичные для Ceiling Camera
@@ -79,9 +75,7 @@ docker/
     │   ├── diagnose.sh                      # Утилитарный
     │   ├── monitor_camera_startup.sh        # Утилитарный
     │   ├── realtime_monitor.sh              # Утилитарный
-    │   ├── setup_lidar.sh                   # Утилитарный
     │   ├── force_publish.sh                 # Утилитарный
-    │   ├── build_base_images.sh             # Утилитарный
     │   ├── switch_version.sh                # Утилитарный
     │   ├── oak-d/                           # Скрипты запуска OAK-D
     │   │   └── start_oak_d.sh
@@ -97,10 +91,8 @@ docker/
     │   │   └── start_led_matrix.sh
     │   ├── ceiling-camera/                  # Скрипты запуска Ceiling Camera
     │   │   └── start_ceiling_camera.sh
-    │   ├── lslidar/                         # Скрипты запуска LSLIDAR
-    │   │   └── start_lslidar.sh
-    │   └── apriltag/                        # Скрипты запуска AprilTag
-    │       └── start_apriltag.sh
+    │   └── lslidar/                         # Скрипты запуска LSLIDAR
+    │       └── start_lslidar.sh
     ├── oak-d/                   # ✅ ТОЛЬКО Dockerfile
     │   └── Dockerfile
     ├── ceiling-camera/          # ✅ ТОЛЬКО Dockerfile
@@ -176,16 +168,13 @@ FROM ${BASE_IMAGE}
 
 #### Сборка базовых образов:
 
-**Main Pi:**
-```bash
-cd ~/rob_box_project/docker/main
-./scripts/build_base_images.sh
-```
+Базы собираются тем же путём, что и в CI (`L: Build Base Images`): состав, теги и build-args — из
+`docker/build-manifest.yaml` (секция `base_images`), движок — `scripts/build/buildx_build.sh`.
 
-**Vision Pi:**
 ```bash
-cd ~/rob_box_project/docker/vision
-./scripts/build_base_images.sh
+cd ~/rob_box_project
+scripts/build/build.py base all           # все базы (pcl — после ros2-zenoh)
+scripts/build/build.py base rtabmap       # одна база
 ```
 
 **Когда пересобирать базовые образы:**
@@ -355,7 +344,6 @@ docker/<env>/scripts/
 ├── diagnose.sh                    # ✅ Утилитарные скрипты в корне
 ├── monitor.sh
 ├── update_and_restart.sh
-├── build_base_images.sh
 └── <service>/                     # ✅ Скрипты запуска в подпапках
     └── start_service.sh
 ```

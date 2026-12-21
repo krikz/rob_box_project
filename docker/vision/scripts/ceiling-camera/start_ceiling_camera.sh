@@ -1,5 +1,11 @@
 #!/bin/bash
-source /opt/ros/humble/setup.bash
+# setup.bash читает AMENT_TRACE_SETUP_FILES без дефолта и падает под nounset.
+set +u
+source /opt/ros/lyrical/setup.bash
+# usb_cam 0.8.1 собран в образ: бинарного ros-lyrical-usb-cam в apt нет.
+if [ -f /ws/install/setup.bash ]; then
+  source /ws/install/setup.bash
+fi
 
 # Устанавливаем переменные для оптимизации сжатия изображений
 export COMPRESSED_IMAGE_TRANSPORT_JPEG_QUALITY=85
@@ -20,8 +26,8 @@ if [ ! -e /dev/video0 ]; then
   exit 1
 fi
 
-# AprilTag на потолочной камере — только по флагу (compose: CEILING_APRILTAG_ENABLED,
-# по умолчанию false). Детектор идёт фоном: камера — главный сервис контейнера,
+# AprilTag на потолочной камере — только по флагу (compose: CEILING_APRILTAG_ENABLED, в compose по
+# умолчанию true с #6760; без переменной — false, как в стенде). Детектор идёт фоном: камера — главный сервис контейнера,
 # падение детектора её не роняет (healthcheck смотрит на usb_cam).
 if [ "${CEILING_APRILTAG_ENABLED:-false}" = "true" ]; then
   echo "CEILING_APRILTAG_ENABLED=true: запускаю ceiling_apriltag.launch.py"

@@ -75,6 +75,8 @@ import {
   type StreamsPanelHandle
 } from "./streams_panel";
 import type { SubscriptionsView } from "../state/subscription_manager";
+import type { DockView } from "../state/dock";
+import { createDockTile, DOCK_TARGET_PREFIX, type DockTileCommand } from "./dock_tile";
 import { ARM_HUD_TITLE, ARM_HUD_WORDS, armNoteLines, type ArmHudState } from "../state/supervisor_state";
 import { streamTitle } from "../state/bridge_words";
 import {
@@ -410,6 +412,11 @@ export interface CaptainBridgeOptions {
   /** #3151: короткое уведомление навигационного слоя (тост). */
   onNavNotify?(text: string, level: "info" | "warn"): void;
   /**
+   * Плитка «СТАНЦИЯ» (#6302): оператор нажал «НА СТАНЦИЮ», «СО СТАНЦИИ» или «ОТМЕНА». Сцена транспорта не знает:
+   * руль под команду и саму команду решает вызывающий (main.ts).
+   */
+  onDockCommand?(command: DockTileCommand): void;
+  /**
    * Optional override for the environment base URL. Defaults to
    * `/models/environment/`. Pass `null` to disable environment loading
    * (e.g. unit tests that only exercise panels/LiDAR).
@@ -502,6 +509,8 @@ export interface CaptainBridgeHandle {
   /** Плитка TELEOP: состояние взвода и руля и строка-пояснение (почему руль не выдан или снят). */
   setArmState(state: ArmHudState, note?: string): void;
   setStopAction(action: StopAction | null): void;
+  /** Плитка «СТАНЦИЯ» (#6302): состояние стыковки и какие кнопки доступны. */
+  setDock(view: DockView): void;
   /** Status HUD на стене (слева вверху): battery / Wi-Fi / speed / RTT. */
   statusHud: StatusHud;
   /**
@@ -804,6 +813,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           if (id === "emergency:acquire") opts.onStopAction?.("acquire");
           return;
         }
+        // Плитка «СТАНЦИЯ» (dock:*, #6302): недоступная кнопка нажатие глотает.
+        if (id.startsWith(DOCK_TARGET_PREFIX)) {
+          const command = dockTile.select(id);
+          if (command !== null) opts.onDockCommand?.(command);
+          return;
+        }
         // #3151: кнопка отмены nav-цели (nav:*).
         if (id.startsWith("nav:")) {
           navLayer.handleSelect(id);
@@ -925,6 +940,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // перерегистрируются при каждой пересборке хит-мешей.
   const streamsPanel = createStreamsPanel();
   consoleRig.add(streamsPanel.object);
+
+  // Плитка «СТАНЦИЯ» (#6302): мини-пульт докстанции справа от центра, между полом перед роботом и «ПОТОКАМИ».
+  const dockTile = createDockTile();
+  consoleRig.add(dockTile.object);
+  for (const t of dockTile.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
   // Сворачивание пультов (console_fold.ts): кнопка «СКРЫТЬ» в углу каждого
   // пульта и вкладка «ПОКАЗАТЬ …» на её месте. В шлеме это единственный
@@ -2011,6 +2033,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     consoleFolds.dispose();
     voicePipeline.dispose();
     streamsPanel.dispose();
+    dockTile.dispose();
     voiceIndicator.dispose();
     tars1Panel.dispose();
     roomDock?.dispose();
@@ -2076,6 +2099,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setControllerActive,
     setArmState,
     setStopAction,
+    setDock: (view: DockView) => dockTile.setView(view),
     statusHud,
     videoTopics,
     ingestPanelFrame,

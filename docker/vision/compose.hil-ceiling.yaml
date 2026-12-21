@@ -27,7 +27,7 @@ services:
       - bash
       - -c
       - >-
-        source /opt/ros/humble/setup.bash &&
+        source /opt/ros/lyrical/setup.bash &&
         { ros2 run image_transport republish raw compressed --ros-args -r __node:=hil_ceiling_jpeg
         -r in:=/ceiling_camera/image_raw -r out/compressed:=/ceiling_camera/image_raw/compressed & } &&
         exec ros2 launch /config/ceiling-camera/launch/ceiling_apriltag.launch.py

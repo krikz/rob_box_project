@@ -1,7 +1,8 @@
 # OAK-D Camera - использует специализированный базовый образ depthai
-# Базовый образ luxonis/depthai-ros уже содержит все необходимое для OAK-D
-# Локальная сборка: docker build --build-arg BASE_IMAGE=rob_box_base:depthai
-ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:depthai
+# Базовый образ собран из исходников (depthai-core + depthai-ros на Lyrical),
+# уже содержит rmw-zenoh, image-transport, opencv, depthai.
+# Локальная сборка: docker build --build-arg BASE_IMAGE=rob_box_base:depthai-lyrical
+ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:depthai-lyrical
 FROM ${BASE_IMAGE}
 
 # Все необходимые зависимости (rmw-zenoh, image-transport, opencv, depthai) 
@@ -27,16 +28,31 @@ RUN if [ -n "$APT_PROXY" ]; then \
 
 # Установка AprilTag пакетов для интеграции детекции в OAK-D контейнер
 # Это позволяет избежать отдельного контейнера и снизить нагрузку на Vision Pi
-RUN apt-get update && apt-get install -y \
-    ros-humble-apriltag-ros \
-    ros-humble-image-transport-plugins \
-    ros-humble-cv-bridge \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
+    ros-lyrical-apriltag-ros \
+    ros-lyrical-image-transport-plugins \
+    ros-lyrical-cv-bridge \
     && rm -rf /var/lib/apt/lists/* 
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
+# Сторож старта (#6302). start_oak_d.sh запускает `ros2 launch /config/oak-d/launch/oakd_with_apriltag.launch.py`;
+# файл запуска в образ не копируется — его монтирует compose из docker/vision/config/oak-d. Здесь тот же файл
+# подключается из контекста сборки (docker/vision) только на время этой команды и читается тем `ros2`, которым пойдёт
+# старт: файл или его импорт, которых этот интерпретатор не видит, роняют сборку, а не контейнер на плате.
+# --show-args узлы не запускает. Дальше — что всё из файла запуска установлено: контейнер компонентов
+# (`rclcpp_components component_container`), компонент драйвера depthai-ros v3 `depthai_ros_driver::Driver` в индексе
+# компонентов (`ros2 component types`; исполняемый `driver` не годится — pluginlib не находит в нём pipeline_gen::RGBD,
+# испытание 20.12.2026) и детектор `apriltag_node`.
+RUN --mount=type=bind,source=config/oak-d/launch,target=/config/oak-d/launch \
+    . /opt/ros/lyrical/setup.sh && \
+    ros2 launch /config/oak-d/launch/oakd_with_apriltag.launch.py --show-args >/dev/null && \
+    ros2 pkg executables rclcpp_components | grep -qx 'rclcpp_components component_container' && \
+    ros2 component types | grep -qx '  depthai_ros_driver::Driver' && \
+    ros2 pkg executables apriltag_ros | grep -qx 'apriltag_ros apriltag_node'
+
 # ВАЖНО: Launch файлы и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
-# - ./config:/config:ro (общие конфиги: zenoh, cyclonedds)
+# - ./config:/config:ro (общие конфиги: zenoh)
 # - ./config/oak-d:/config/oak-d:ro (конфиги и launch файлы oak-d)
 # - ./scripts/oak-d:/scripts:ro (скрипт запуска)
 

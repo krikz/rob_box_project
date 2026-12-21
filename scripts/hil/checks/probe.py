@@ -458,7 +458,7 @@ def cmd_wall(n, a):
 
 def _gz_world():
     """Имя мира Gazebo: единственный сервис ``/world/<имя>/create``."""
-    out = subprocess.run(["ign", "service", "-l"], capture_output=True, text=True, timeout=20).stdout
+    out = subprocess.run(["gz", "service", "-l"], capture_output=True, text=True, timeout=20).stdout
     for line in out.splitlines():
         if line.startswith("/world/") and line.endswith("/create"):
             return line.split("/")[2]
@@ -476,8 +476,8 @@ def _spawn_wall(world, name, cx, cy, yaw, sx=0.2, sy=3.0, height=1.0):
         "<material><ambient>0.8 0.2 0.2 1</ambient></material></visual></link></model></sdf>"
     )
     r = subprocess.run(
-        ["ign", "service", "-s", f"/world/{world}/create", "--reqtype", "ignition.msgs.EntityFactory",
-         "--reptype", "ignition.msgs.Boolean", "--timeout", "5000", "--req", f'sdf: "{sdf}"'],
+        ["gz", "service", "-s", f"/world/{world}/create", "--reqtype", "gz.msgs.EntityFactory",
+         "--reptype", "gz.msgs.Boolean", "--timeout", "5000", "--req", f'sdf: "{sdf}"'],
         capture_output=True, text=True, timeout=15,
     )
     return "true" in r.stdout
@@ -502,8 +502,8 @@ def cmd_corner(n, a):
     if spawned:
         cmd_wall(n, a)
         subprocess.run(
-            ["ign", "service", "-s", f"/world/{world}/remove", "--reqtype", "ignition.msgs.Entity",
-             "--reptype", "ignition.msgs.Boolean", "--timeout", "5000", "--req", 'name: "corner_wall"'],
+            ["gz", "service", "-s", f"/world/{world}/remove", "--reqtype", "gz.msgs.Entity",
+             "--reptype", "gz.msgs.Boolean", "--timeout", "5000", "--req", 'name: "corner_wall"'],
             capture_output=True, text=True, timeout=15,
         )
 

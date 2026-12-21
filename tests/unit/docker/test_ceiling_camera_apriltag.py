@@ -8,7 +8,7 @@
 * пути, которые launch-файл и скрипт ждут в контейнере, через тома compose
   указывают на настоящие файлы репо;
 * детектор потолка не пишет в ``/detections`` и общий ``/tf`` OAK-D;
-* флаг включения по умолчанию выключен;
+* флаг включения по умолчанию включён, и памяти контейнеру хватает на детектор (#6760);
 * camera_info совпадает по размеру с режимом usb_cam, frame_id кадров — оптический
   кадр из URDF;
 * ``ceiling_calib.py`` пишет YAML, который читается как camera_info, и (при
@@ -39,7 +39,6 @@ APRILTAG_OAK = VISION / "config" / "apriltag" / "apriltag_config.yaml"
 CAMERA_PARAMS = VISION / "config" / "ceiling-camera" / "camera_params.yaml"
 CAMERA_INFO = VISION / "config" / "ceiling-camera" / "ceiling_camera.yaml"
 URDF_GOLDEN = REPO_ROOT / "src" / "rob_box_description" / "test" / "golden" / "rob_box_real.urdf"
-ZENOH = REPO_ROOT / "docker" / "common" / "config" / "zenoh_session_config.json5"
 
 
 def _load_module(name: str, path: Path):
@@ -153,11 +152,21 @@ def _container_to_host(container_path: str) -> Path:
     return (VISION / src / rel).resolve()
 
 
-def test_apriltag_flag_is_off_by_default():
-    raw = _env(_service())["CEILING_APRILTAG_ENABLED"]
+def test_apriltag_flag_is_on_by_default_and_the_container_has_room_for_it():
+    """С #6760 детектор меток потолка включён по умолчанию (консоль и шлем ждут /ceiling_tags/seen).
+
+    Робот 21.12.2026: камера одна — 180–200 MiB, с детектором — до 470 MiB по docker stats; прежние 512m
+    оставляли 40 MiB до OOM-kill, а под ним погибла бы и сама камера (usb_cam — PID службы).
+    """
+    service = _service()
+    raw = _env(service)["CEILING_APRILTAG_ENABLED"]
     m = re.fullmatch(r"\$\{CEILING_APRILTAG_ENABLED:-(\w+)\}", raw)
     assert m, raw
-    assert m.group(1) == "false"
+    assert m.group(1) == "true"
+    limit = str(service["mem_limit"])
+    assert re.fullmatch(r"\d+m", limit), limit
+    assert int(limit[:-1]) >= 768
+    assert str(service["memswap_limit"]) == limit
 
 
 def test_start_script_launches_detector_only_under_flag():
@@ -231,14 +240,6 @@ def test_feed_is_throttled_to_5hz_or_less():
     assert 0 < rate <= 5.0
 
 
-def test_new_topics_fall_under_droppable_zenoh_qos():
-    """Картинка 5 Гц не должна душить транспорт: префикс rt/ceiling_camera/** → drop."""
-    text = ZENOH.read_text(encoding="utf-8")
-    assert '"rt/ceiling_camera/**"' in text
-    for topic in dict(_apriltag_node()["remappings"]).values():
-        assert topic.startswith("/ceiling_camera/")
-
-
 # ------------------------------------------------------- конфиг apriltag
 
 
@@ -298,8 +299,12 @@ def test_usb_cam_frame_id_is_the_urdf_optical_frame():
 
 
 def test_dockerfile_installs_detector():
+    # Дистрибутив — из манифеста сборки (defaults.ros_distro), а не зашитый humble: на feature/lyrical
+    # образ ставит ros-lyrical-apriltag-ros (#6302), на develop — ros-humble-…
+    manifest = yaml.safe_load((REPO_ROOT / "docker" / "build-manifest.yaml").read_text(encoding="utf-8"))
+    distro = manifest["defaults"]["ros_distro"]
     text = (VISION / "ceiling-camera" / "Dockerfile").read_text(encoding="utf-8")
-    assert "ros-humble-apriltag-ros" in text
+    assert f"ros-{distro}-apriltag-ros" in text
     assert "python3-numpy" in text
 
 

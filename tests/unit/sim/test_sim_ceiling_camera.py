@@ -68,7 +68,7 @@ def test_sensor_exists_only_under_its_own_flag_inside_the_sim_block():
 def test_sensor_hangs_on_the_ceiling_camera_link_and_speaks_in_its_optical_frame():
     block = _sensor_block()
     assert '<gazebo reference="ceiling_camera_link">' in block
-    assert "<ignition_frame_id>ceiling_camera_optical_frame</ignition_frame_id>" in block
+    assert "<frame_id>ceiling_camera_optical_frame</frame_id>" in block
     assert "<topic>ceiling_camera/image_raw</topic>" in block
     assert "<format>L8</format>" in block
     assert "<update_rate>$(optenv SIM_CEILING_CAMERA_HZ 5)</update_rate>" in block

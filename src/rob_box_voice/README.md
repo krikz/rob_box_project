@@ -71,8 +71,8 @@ LEDNode              CommandNode     Animations
 ### 1. Зависимости
 
 ```bash
-# ROS2 пакеты
-sudo apt install ros-humble-audio-common-msgs
+# ROS2 пакеты (Lyrical — ros-lyrical-audio-common-msgs из apt; до перевода робота — ros-humble-…)
+sudo apt install ros-${ROS_DISTRO}-audio-common-msgs
 
 # Python зависимости
 pip install pyaudio sounddevice numpy pyusb grpcio openai pyyaml
@@ -87,10 +87,7 @@ git clone https://github.com/respeaker/usb_4_mic_array.git
 cd usb_4_mic_array
 sudo pip install -r requirements.txt
 
-# Установить pixel_ring для LED
-git clone https://github.com/respeaker/pixel_ring.git
-cd pixel_ring
-sudo python setup.py install
+# pixel_ring не нужен: кольцом светодиодов управляет led_node (PixelRingLite по USB), #6407
 
 # Настроить udev правило
 sudo cp config/60-respeaker.rules /etc/udev/rules.d/
@@ -120,7 +117,7 @@ source install/setup.bash
 Для максимальной автономности и минимальной зависимости от интернета:
 
 ```yaml
-# config/stt_node.yaml
+# docker/sound/config/voice_assistant/stt_node.yaml (пример схемы)
 
 stt_node:
   provider: "vosk"  # Основной: быстрый, offline
@@ -162,14 +159,15 @@ dialogue_node:
 
 ### Основные параметры
 
-Каждая нода читает свой файл — `config/<node>.yaml` (ADR-0004,
-issue #1004). Монолитного `voice_assistant.yaml` нет: вложенные
+Каждая нода читает свой файл `<node>.yaml` из `config_dir` (ADR-0004,
+issue #1004). Копия одна — `docker/sound/config/voice_assistant/` (на роботе том
+`/config/voice_assistant`); YAML узлов в пакете нет (#6302). Монолитного `voice_assistant.yaml` нет: вложенные
 секции `<node>:` в общем файле превращались в dotted-параметры
 `dialogue_node.llm_provider`, которых `get_parameter("llm_provider")`
 не находил, и нода молча работала на дефолтах.
 
 ```yaml
-# config/audio_node.yaml
+# docker/sound/config/voice_assistant/audio_node.yaml (пример схемы)
 audio_node:
   sample_rate: 16000
   channels: 1
@@ -202,14 +200,9 @@ led_node:
 
 ### API ключи
 
-Создать `config/secrets.yaml`:
-
-```yaml
-yandex_api_key: "YOUR_YANDEX_API_KEY"
-deepseek_api_key: "YOUR_DEEPSEEK_API_KEY"
-```
-
-**⚠️ Не коммитить secrets.yaml в git!**
+Ключи — не в YAML: узлы берут их из окружения (`MINIMAX_API_KEY`, `DEEPSEEK_API_KEY`, `YANDEX_API_KEY`, …), на
+роботе compose кладёт их из `docker/sound/.env.secrets` (`env_file`; шаблон — `docker/sound/.env.secrets.template`).
+Файл `secrets.yaml` не читает ни один узел.
 
 ### Цепочка STT-провайдеров: `minimax → yandex → vosk`
 
@@ -218,7 +211,7 @@ deepseek_api_key: "YOUR_DEEPSEEK_API_KEY"
 > Операторский гайд по MiniMax: [`docs/architecture/minimax-stt-provider.md`](../../docs/architecture/minimax-stt-provider.md).
 
 Порядок = приоритет, задаётся ROS-параметром `stt_provider_chain`
-(`config/stt_node.yaml` — единственное зеркало, отдельного
+(`docker/sound/config/voice_assistant/stt_node.yaml` — единственное место, отдельного
 `stt_chain.yaml` больше нет):
 
 | # | Провайдер | Тип | timeout | retries | Когда работает |
@@ -316,8 +309,10 @@ timeout, non-JSON, отсутствие поля `text`, фабрику `maybe_f
 ### Все ноды (launch file)
 
 ```bash
-ros2 launch rob_box_voice voice_assistant.launch.py
+ros2 launch rob_box_voice voice_assistant.launch.py config_dir:=$HOME/rob_box_project/docker/sound/config/voice_assistant
 ```
+
+`config_dir` обязателен: YAML узлов живут только в `docker/sound/config/voice_assistant` (#6302).
 
 ### Отдельные ноды для отладки
 
@@ -567,12 +562,9 @@ rob_box_voice/
 │       ├── audio_utils.py      # Утилиты аудио
 │       ├── llm_client.py       # DeepSeek API client
 │       └── cache_manager.py    # Кэширование TTS
-├── config/
-│   ├── audio_node.yaml         # По файлу на ноду (ADR-0004)
-│   ├── dialogue_node.yaml
-│   ├── stt_node.yaml
-│   ├── tts_node.yaml           # ... и так далее
-│   └── secrets.yaml.example    # Шаблон для API ключей
+├── config/                     # YAML узлов здесь нет: docker/sound/config/voice_assistant (#6302)
+│   ├── accent_replacements.json
+│   └── sound_answer_manifest.json
 ├── launch/
 │   └── voice_assistant.launch.py
 ├── prompts/

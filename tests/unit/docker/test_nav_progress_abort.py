@@ -12,6 +12,9 @@ Humble ``SimpleActionServer::work()`` после возврата ``computeContr
 только текущую; ``work()`` принимает pending, ``progress_checker_->reset()``
 даёт ещё 30 с. Дерево recovery не видит. Патч: на abort ``terminate_all()``,
 pending тоже абортится, callback возвращается, BT получает FAILURE.
+
+Lyrical (#6302, Nav2 1.5.4): ``work()`` в nav2_ros_common устроен так же, а у
+``computeControl`` девять веток отказа — ``terminate_all(result)`` во всех девяти.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
 PATCH = NAV2_DIR / "controller_progress_abort.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM_URL = (
     f"https://raw.githubusercontent.com/ros-navigation/navigation2/"
     f"{PINNED_COMMIT}/nav2_controller/src/controller_server.cpp"
@@ -161,10 +164,10 @@ def test_patch_uses_terminate_all_and_does_not_touch_success_path():
         for line in text.splitlines()
         if line.startswith("-") and not line.startswith("---")
     )
-    assert "terminate_all()" in added
-    assert "terminate_all(result)" in added
-    assert removed.count("terminate_current()") == 1
-    assert "terminate_current(result)" in removed
+    # Nav2 1.5: девять веток отказа computeControl, все с результатом.
+    assert added.count("action_server_->terminate_all(result);") == 9
+    assert removed.count("action_server_->terminate_current(result);") == 9
+    assert "terminate_current()" not in removed
     assert "succeeded_current" not in text
     assert "xy_goal_tolerance" not in text
     assert "PathAlign" not in text
@@ -175,13 +178,19 @@ def test_dockerfile_applies_progress_abort_patch_on_pinned_controller():
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert "controller_progress_abort.patch" in df
     assert PINNED_COMMIT in df
-    assert df.index("controller_goal_tf_fail.patch") < df.index(
-        "controller_progress_abort.patch"
-    )
+    # Патч попадает в сборку контроллера и до подмены его библиотеки.
+    assert df.index("controller_progress_abort.patch") < df.index("libcontroller_server_core.so")
+    select = df[df.index("--packages-select") : df.index("--cmake-args")]
+    assert "nav2_controller" in select
 
 
-def test_patch_applies_after_goal_tf_patch(tmp_path: Path):
-    """Оба патча ложатся на pinned controller_server.cpp (нужна сеть)."""
+def _compute_control(source: str) -> str:
+    start = source.index("void ControllerServer::computeControl()")
+    return source[start : source.index("double ControllerServer::waitForCostmap()", start)]
+
+
+def test_patch_applies_on_pinned_controller(tmp_path: Path):
+    """Патч ложится на pinned controller_server.cpp Nav2 1.5.4 (нужна сеть)."""
     src_root = tmp_path / "navigation2"
     target = src_root / "nav2_controller" / "src" / "controller_server.cpp"
     target.parent.mkdir(parents=True)
@@ -192,26 +201,24 @@ def test_patch_applies_after_goal_tf_patch(tmp_path: Path):
         pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
     target.write_bytes(body)
     before = target.read_text(encoding="utf-8")
-    assert before.count("action_server_->terminate_current();") == 5
-    assert "catch (nav2_core::PlannerException & e)" in before
+    control = _compute_control(before)
+    assert control.count("} catch (") == 9
+    assert control.count("action_server_->terminate_current(result);") == 9
 
-    tf_patch = (NAV2_DIR / "controller_goal_tf_fail.patch").read_text(encoding="utf-8")
-    for patch_text in (tf_patch, PATCH.read_text(encoding="utf-8")):
-        result = subprocess.run(
-            ["patch", "-p1", "--forward", "--batch"],
-            cwd=src_root,
-            input=patch_text,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
+    result = subprocess.run(
+        ["patch", "-p1", "--forward", "--batch", "--fuzz=0"],
+        cwd=src_root,
+        input=PATCH.read_text(encoding="utf-8"),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
     after = target.read_text(encoding="utf-8")
-    assert "action_server_->terminate_all();" in after
-    assert "action_server_->terminate_all(result);" in after
-    assert (
-        after.count("action_server_->terminate_current();")
-        == before.count("action_server_->terminate_current();") - 1
-    )
-    assert "if (!nav_2d_utils::transformPose(" in after
+    control = _compute_control(after)
+    assert control.count("action_server_->terminate_all(result);") == 9
+    assert "action_server_->terminate_current(result);" not in control
+    # Отказ неверной подменённой цели в updateGlobalPath патч не трогает.
+    assert after.count("action_server_->terminate_current(result);") == 4
+    assert after.count("action_server_->succeeded_current();") == before.count("action_server_->succeeded_current();")

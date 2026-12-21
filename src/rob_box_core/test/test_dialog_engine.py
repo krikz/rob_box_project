@@ -17,9 +17,14 @@ import yaml
 from rob_box_core import dialog_engine as de
 
 REPO = Path(__file__).resolve().parents[3]
-CONFIG_DIRS = (
-    REPO / "docker" / "sound" / "config" / "voice_assistant",
-    REPO / "src" / "rob_box_voice" / "config",
+#: Каталоги конфигов узлов, в которых они есть. У робота YAML узлов только в
+#: ``docker/sound/config/voice_assistant``; копию в пакете ``src/rob_box_voice/config`` убрал rob_box_project#6650
+#: (каталог остался ради json). Отбор по файлу, а не по каталогу: тест проходит и с копией пакета, и без неё —
+#: ядру не нужно знать раскладку монорепо.
+CONFIG_DIRS = tuple(
+    d
+    for d in (REPO / "docker" / "sound" / "config" / "voice_assistant", REPO / "src" / "rob_box_voice" / "config")
+    if (d / "mcp_server.yaml").is_file()
 )
 LAUNCHES = {
     "headless": REPO / "docker" / "sound" / "config" / "voice_assistant" / "voice_assistant_headless.launch.py",
@@ -140,7 +145,8 @@ def test_launch_dialog_node_gets_the_music_chooser_of_the_mcp_server(monkeypatch
 
 
 def test_shared_params_of_both_config_copies_are_the_live_music_chooser():
-    """Обе копии каталога конфигов дают ``dialog_node`` режим выбирателя из своего ``mcp_server.yaml``."""
+    """Каталоги конфигов (``CONFIG_DIRS``) дают ``dialog_node`` режим выбирателя из своего ``mcp_server.yaml``."""
+    assert CONFIG_DIRS, "нет ни одного каталога с mcp_server.yaml — тесту нужен чекаут робота (docker/sound/config)"
     for config_dir in CONFIG_DIRS:
         mcp = yaml.safe_load((config_dir / "mcp_server.yaml").read_text(encoding="utf-8"))
         assert de.shared_params(config_dir) == {"music_chooser": mcp["mcp_server"]["ros__parameters"]["music_chooser"]}

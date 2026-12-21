@@ -24,7 +24,7 @@ defaults:
     local: localhost:5000/krikz/rob_box
     local_registry_host: localhost:5000
   base_registry: localhost:5000/krikz/rob_box_base
-  ros_distro: humble
+  ros_distro: lyrical
   platform: linux/arm64
   apt_proxy: http://host.docker.internal:3142
 
@@ -247,18 +247,49 @@ pis:
           family: ros2-zenoh
         source_hash:
           arg: SOURCE_HASH
+          # Отпечаток входов образа площадки (#6302): всё, что Dockerfile берёт из контекста строками COPY, сам
+          # Dockerfile, образ сообщений и база. Образ несёт его меткой rob-box.source-hash (последние строки
+          # Dockerfile); шаг выкатки «консоль следует за чекаутом» считает отпечаток по чекауту и по метке решает,
+          # нужен ли консоли новый образ. Полноту сверяет tests/unit/docker/test_quest_fingerprint.py: новый файл
+          # или каталог в COPY без группы здесь — красный тест, а не консоль, которая молча не обновилась.
           groups:
             - paths: [src/rob_box_quest/rob_box_quest]
               extensions: [".py"]
+            # Клиент шлема: Vite собирает статику из всего каталога — код, стили, модели, текстуры, wasm.
             - paths: [src/rob_box_quest/webxr_client]
-              extensions: [".ts", ".json", ".html"]
+              extensions: [".ts", ".js", ".mjs", ".json", ".jsonl", ".html", ".css", ".svg", ".glb", ".hdr", ".wasm"]
             # Ядра (src/rob_box_core) в хеше нет: в образе оно — пакет пина (#4932), его смену ловит Dockerfile.
             # #5559: quest_node разбирает /avatar/state кодеком супервизора.
             - paths: [src/rob_box_supervisor/rob_box_supervisor]
               extensions: [".py"]
-            # ADR-0150 PR-2 (#3687): quest_node читает SpeakerResult.
-            - paths: [src/rob_box_dialog_msgs]
-              extensions: [".msg", ".srv", "CMakeLists.txt", "package.xml"]
+            # Обвязка colcon обоих пакетов, Caddy, скрипт запуска и сам Dockerfile (в нём пин ядра диалога).
+            - paths:
+                - src/rob_box_quest/package.xml
+                - src/rob_box_quest/setup.py
+                - src/rob_box_quest/setup.cfg
+                - src/rob_box_quest/resource
+                - src/rob_box_supervisor/package.xml
+                - src/rob_box_supervisor/setup.py
+                - src/rob_box_supervisor/setup.cfg
+                - src/rob_box_supervisor/resource
+                - docker/sound/quest/Dockerfile
+                - docker/sound/quest/Caddyfile
+                - docker/sound/scripts/quest/start_quest.sh
+              extensions: ["*"]
+            # Образ сообщений — те же файлы, что его тег (msgs_image_ref в scripts/ci/gen_build_matrix.py):
+            # Dockerfile и пакеты msgs_image.packages целиком. На Lyrical ключ темы несёт хеш типа: консоль с
+            # другим определением сообщения тему или службу молча не слышит. ADR-0150 PR-2 (#3687): SpeakerResult.
+            - paths:
+                - docker/msgs/Dockerfile
+                - src/rob_box_dialog_msgs
+                - src/rob_box_perception_msgs
+                - src/rob_box_supervisor_msgs
+              extensions: ["*"]
+            # База ros2-zenoh: её Dockerfile с пином rmw_zenoh (#6446) и файл, который она копирует.
+            - paths:
+                - docker/base/Dockerfile.ros2-zenoh
+                - docker/base/rmw_zenoh/default-configs.sha256
+              extensions: ["*"]
         tag:
           ros_distro: true
         # Консоли на роботе с #5848 нет (ADR-0178 Э3): образ quest нужен только площадке,

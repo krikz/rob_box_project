@@ -1,9 +1,10 @@
 --- a/nav2_navfn_planner/include/nav2_navfn_planner/navfn_planner.hpp
 +++ b/nav2_navfn_planner/include/nav2_navfn_planner/navfn_planner.hpp
-@@ -127,6 +127,17 @@
+@@ -134,6 +134,17 @@ protected:
+     const geometry_msgs::msg::Pose & goal,
      nav_msgs::msg::Path & plan);
  
-   /**
++  /**
 +   * @brief True when the path crosses lethal, or unknown after a lidar-seen wall.
 +   *
 +   * Seen wall is cost >= 253 and not NO_INFORMATION (inscribed/lethal). Unknown
@@ -14,11 +15,10 @@
 +  bool pathTailBlocked(
 +    const nav_msgs::msg::Path & path, std::string * reason) const;
 +
-+  /**
+   /**
     * @brief Compute the potential, or navigation cost, at a given point in the world
     *        must call computePotential first
-    * @param world_point Point in world coordinate frame
-@@ -202,6 +213,13 @@
+@@ -200,6 +211,13 @@ protected:
    // Global Costmap
    nav2_costmap_2d::Costmap2D * costmap_;
  
@@ -41,30 +41,31 @@
 +#include <stdexcept>
 +#include <cstring>
  
- #include "builtin_interfaces/msg/duration.hpp"
  #include "nav2_navfn_planner/navfn.hpp"
-@@ -184,6 +186,14 @@
+ #include "nav2_util/costmap.hpp"
+@@ -201,6 +203,14 @@ nav_msgs::msg::Path NavfnPlanner::createPlan(
    std::cout << "It took " << time_span.count() * 1000 << std::endl;
  #endif
  
 +  // #4694/#4771: a path whose tail sits in unknown/lethal beyond a lidar-seen wall
-+  // must not be handed to the controller. Empty plan → planner_server ABORT,
-+  // and /plan is not published (Humble validatePath + publishPlan order).
++  // must not be handed to the controller. The exception aborts ComputePathToPose
++  // in planner_server as NO_VALID_PATH (208) before /plan is published (#6302).
 +  // Refusal text names branch, cell, cost_navfn/cost_live, path_n/index, head/tail xy.
 +  std::string tail_refusal;
 +  if (!path.poses.empty() && pathTailBlocked(path, &tail_refusal)) {
-+    throw std::runtime_error(tail_refusal);
++    throw nav2_core::NoValidPathCouldBeFound(tail_refusal);
 +  }
    return path;
  }
  
-@@ -240,6 +250,27 @@
+@@ -251,6 +261,28 @@ NavfnPlanner::makePlan(
  
-   planner_->setCostmap(costmap_->getCharMap(), true, allow_unknown_);
+   planner_->setCostmap(costmap_->getCharMap(), true, params_->allow_unknown);
  
 +  // #4771 diagnostics: keep the ROS char-map NavFn just copied (not costarr,
-+  // which is transformed). pathTailBlocked reads cost_navfn from this snapshot
-+  // after unlock; cost_live is a fresh getCost. Mutex is not held across plan.
++  // which is transformed). pathTailBlocked reads cost_navfn from this snapshot;
++  // cost_live is a fresh getCost. Nav2 1.5 createPlan holds the costmap lock
++  // through the tail check, so both agree unless a layer writes without it.
 +  {
 +    const unsigned int sx = costmap_->getSizeInCellsX();
 +    const unsigned int sy = costmap_->getSizeInCellsY();
@@ -83,10 +84,10 @@
 +    }
 +  }
 +
-   lock.unlock();
- 
    int map_start[2];
-@@ -433,6 +464,149 @@
+   map_start[0] = mx;
+   map_start[1] = my;
+@@ -438,6 +470,149 @@ NavfnPlanner::getPlanFromPotential(
    return !plan.poses.empty();
  }
  
@@ -200,7 +201,7 @@
 +    if (!costmap_->worldToMap(wx, wy, mx, my)) {
 +      continue;
 +    }
-+    // cost_live: what the refusal check reads after unlock (may race with layers).
++    // cost_live: what the refusal check reads (live getCost under the createPlan lock).
 +    const unsigned char cost_live = costmap_->getCost(mx, my);
 +    const unsigned char cost_navfn = cost_navfn_at(mx, my, cost_live);
 +    if (cost_live == nav2_costmap_2d::LETHAL_OBSTACLE) {

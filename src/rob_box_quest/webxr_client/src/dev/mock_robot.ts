@@ -15,6 +15,7 @@
 //   SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR → STATE_UPDATE;
 //   SUBSCRIBE.max_hz (#3150) — прореживание стрима + эхо в subscribe_ack;
 //   nav_goal / nav_cancel + стрим nav_path (#3151) — sim_nav.ts;
+//   dock / dock_cancel (плитка «СТАНЦИЯ», #6302) — sim_dock.ts;
 //   стримы costmap_local и nav_local_path (#5660) — sim_local_nav.ts.
 //
 // Расширение (Nav2, max_hz — отдельными карточками):
@@ -57,6 +58,7 @@ import {
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { stampJpeg } from "../state/frame_stamp";
 import { SimNavigator } from "./sim_nav";
+import { SimDock } from "./sim_dock";
 import { SimMind } from "./sim_mind";
 import { SimObserve } from "./sim_observe";
 import { SimTaskDraft } from "./sim_task_draft";
@@ -404,6 +406,13 @@ export class MockRobot {
   supervisorSinceMs: number;
   /** Nav2 симулятора (sim_nav.ts): цель, план, pure-pursuit. */
   readonly nav: SimNavigator;
+  /** Сервер стыковки симулятора (sim_dock.ts, #6302): шаги по времени. */
+  readonly dock: SimDock;
+  /**
+   * Виден ли «узлу консоли» сервер стыковки (`robot_status.dock_service`, #6302). Проверить плитку без сервера:
+   * `__robBoxSim.robot.dockService = "missing"` — кнопки «СТАНЦИИ» гаснут, строка «НЕТ СТЫКОВКИ».
+   */
+  dockService: "ok" | "missing" | "unknown" = "ok";
   /** Последний teleop_twist — телеоп перебивает навигацию (twist_mux 90 > 10). */
   lastTeleopMs = -Infinity;
   /**
@@ -472,6 +481,7 @@ export class MockRobot {
       drive: (v, w) => this.setCommandVelocity(v, w),
       emit: (ev) => this.broadcastEvent(ev)
     });
+    this.dock = new SimDock((ev) => this.broadcastEvent(ev));
     for (const [name, h] of Object.entries(DEFAULT_COMMANDS)) this.commands.set(name, h);
     for (const [topic, s] of Object.entries(DEFAULT_STREAMS)) this.streams.set(topic, s);
   }
@@ -629,8 +639,9 @@ export class MockRobot {
   }
 
   emergencyStop(session: MockSession): void {
-    // quest_node.emergency_stop (#3151): аварийный стоп отменяет и nav-цель.
+    // quest_node.emergency_stop (#3151): аварийный стоп отменяет и nav-цель, и стыковку (#6302).
     this.nav.cancel(this.now());
+    this.dock.cancel(this.now());
     this.stopOwner ??= `quest:${session.sessionId}`;
     this.stopSequence++;
     this.broadcastEvent(this.stopEvent());
@@ -747,6 +758,7 @@ export class MockRobot {
     if (tasks) this.broadcastEvent(tasks);
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
     if (tags) this.broadcastEvent(tags);
+    this.dock.step(now);
     this.pumpHil(now);
     this.pumpNavActivity(now);
     for (const session of this.sessions) this.pumpStreams(session, now);
@@ -1029,6 +1041,12 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
     const hadGoal = robot.nav.cancel(robot.now());
     session.sendEvent({ type: "nav_cancel_ack", had_goal: hadGoal });
   },
+  dock: dockCmd,
+  // Отмена — без руля, как nav_cancel (server/dock_cmd.py).
+  dock_cancel: ({ robot, session }) => {
+    const hadGoal = robot.dock.cancel(robot.now());
+    session.sendEvent({ type: "dock_cancel_ack", had_goal: hadGoal });
+  },
   // Сводка и журнал клиента: настоящий сервер пишет их в свой журнал и не отвечает; симулятору писать некуда.
   client_report: () => undefined,
   client_journal: () => undefined
@@ -1065,6 +1083,29 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
   robot.consoleNavGoal = robot.nav.activeGoal();
   session.sendEvent({ type: "nav_goal_ack", seq });
+}
+
+/**
+ * dock (server/dock_cmd.py + QuestBridge.dock): seq — целое, action — dock | undock; без руля → floor_held; стоп →
+ * emergency_active; идёт другая → dock_busy. Своя nav-цель снимается, как у настоящей консоли.
+ */
+function dockCmd({ robot, session, cmd }: MockCommandContext): void {
+  const seq = typeof cmd.seq === "number" && Number.isInteger(cmd.seq) ? cmd.seq : null;
+  const nack = (reason: string): void => {
+    const ev: Record<string, unknown> = { type: "dock_nack", reason };
+    if (seq !== null) ev.seq = seq;
+    session.sendEvent(ev);
+  };
+  const action = cmd.action;
+  if (seq === null || (action !== "dock" && action !== "undock")) return nack(NAV_NACK.badPayload);
+  if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return nack(NAV_NACK.floorHeld);
+  if (robot.isEmergency()) return nack(NAV_NACK.emergency);
+  if (robot.dockService !== "ok") return nack("dock_unavailable");
+  if (robot.dock.busy()) return nack("dock_busy");
+  robot.nav.cancel(robot.now());
+  // Как у консоли: «ушло в сервер стыковки» раньше, чем сервер ответил «принял».
+  session.sendEvent({ type: "dock_ack", seq, action });
+  robot.dock.start(seq, action, robot.now());
 }
 
 /** Какая это команда супервизору: имена v1 (`supervisor_*`) и v2 (`avatar_*`) значат одно и то же. */
@@ -1204,7 +1245,8 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         // Робот симулятора живёт в том же процессе, что и «консоль»: его одометрия всегда свежая.
         robotAgeMs: 0,
         supervisorService: robot.supervisorService,
-        typeMismatchCount: robot.typeMismatchCount
+        typeMismatchCount: robot.typeMismatchCount,
+        dockService: robot.dockService
       })
   },
   // Рамки детекций (#6037): человек ходит по кадру главного экрана, чашка стоит на месте; 5 Гц, как консоль.

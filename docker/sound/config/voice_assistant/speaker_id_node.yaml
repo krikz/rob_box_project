@@ -22,12 +22,10 @@ speaker_id_node:
     name_confidence_min_gap: 0.15
     register_match_threshold: 0.75
     # Issue #2747 — растущая галерея по непрерывности сессии (НЕ по
-    # акустическому порогу — отклонён на реальных данных робота, см.
-    # src/rob_box_voice/config/speaker_id_node.yaml, тот же смысл, этот
-    # файл — живой конфиг деплоя, держим в синхроне).
+    # акустическому порогу — отклонён на реальных данных робота).
     gallery_warmup_size: 5
     gallery_growth_session_gap_sec: 30.0
-    # Issue #2829 (ADR-0131 PR-2) -- см. src/rob_box_voice/config/speaker_id_node.yaml
+    # Issue #2829 (ADR-0131 PR-2)
     growth_owner_min_score: 0.65
     # Issue #3858 (решение Шифу 22.10, «режим мастерской» для голоса) — незнакомому голосу заводится профиль без
     # имени, с кличкой; когда человек представится, имя достаётся этому же профилю. Гейт — речь не короче

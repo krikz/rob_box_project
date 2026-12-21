@@ -13,7 +13,7 @@ ros_admin.py - админские тулы ЧТЕНИЯ ROS-графа (issue #4
 * :class:`TopicPublishTool` - ``topic_publish(topic, fields, count, confirm)``: публикация с предохранителем в коде
   (запрет движения, приводов, навигации и служебных топиков по имени и типу, проверка полей по интерфейсу, журнал).
 * :class:`VescTelemetryTool` - ``vesc_telemetry()``: напряжение/ток/обороты/температуры колёс из ROS
-  (``/dynamic_joint_states``), НЕ с CAN; чего в ROS нет, о том тул прямо говорит.
+  (``/joint_states`` и ``/battery_state``), НЕ с CAN; чего в ROS нет, о том тул прямо говорит.
 
 Числа и фразы строит :mod:`rob_box_mcp_tools.ros_introspect` (ADR-0148): модель получает готовый текст и данные.
 Свойства тулов (``llm_visible``, ``slice`` ...) литералами в каждом классе: каталог читает их через AST.

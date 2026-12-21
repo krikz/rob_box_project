@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
 PATCH = NAV2_DIR / "controller_stuck_against.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM_CPP = (
     f"https://raw.githubusercontent.com/ros-navigation/navigation2/"
     f"{PINNED_COMMIT}/nav2_controller/src/controller_server.cpp"
@@ -43,7 +43,8 @@ UPSTREAM_MAIN = (
     f"https://raw.githubusercontent.com/ros-navigation/navigation2/" f"{PINNED_COMMIT}/nav2_controller/src/main.cpp"
 )
 
-THROW = 'throw nav2_core::PlannerException("Failed to make progress: stuck against obstacle")'
+# Nav2 1.5: отказ прогресса — FailedToMakeProgress (код FAILED_TO_MAKE_PROGRESS), как у штатной проверки.
+THROW = 'throw nav2_core::FailedToMakeProgress("Failed to make progress: stuck against obstacle")'
 # #5021: ни одного вызова CPython в том, что линкуется в controller_server.
 CPYTHON = re.compile(r"Py_Initialize|Py_IsInitialized|PyGILState_Ensure|PyRun_SimpleString")
 # Вызов проверки из конструктора или on_configure. Тик computeAndPublishVelocity
@@ -204,7 +205,7 @@ def test_locked_turn_in_place_is_in_the_patch_with_the_numbers_of_its_python_twi
     assert "stuckNearBody(" in scan
     assert "++cells >= kSpinMinCells" in scan
     # Дереву — тот же отказ прогресса, журналу — свой текст: по нему разбор отличает один признак от другого.
-    assert 'throw nav2_core::PlannerException(' in added
+    assert "throw nav2_core::FailedToMakeProgress(" in added
     assert '"Failed to make progress: stuck against obstacle, turn in place");' in added
     assert added.index("if (stuck_spin_) {") < added.index(THROW)
 
@@ -276,14 +277,14 @@ def _patched_tree(tmp_path: Path) -> Path:
     hpp.write_bytes(_fetch(UPSTREAM_HPP))
     cmake.write_bytes(_fetch(UPSTREAM_CMAKE))
     main.write_bytes(_fetch(UPSTREAM_MAIN))
+    # Lyrical (#6302): controller_goal_tf_fail не накладывается — Nav2 1.5 закрывает отказ TF сам.
     order = (
-        "controller_goal_tf_fail.patch",
         "controller_progress_abort.patch",
         "controller_stuck_against.patch",
     )
     for name in order:
         result = subprocess.run(
-            ["patch", "-p1", "--forward", "--batch"],
+            ["patch", "-p1", "--forward", "--batch", "--fuzz=0"],
             cwd=src_root,
             input=(NAV2_DIR / name).read_text(encoding="utf-8"),
             text=True,
@@ -295,7 +296,7 @@ def _patched_tree(tmp_path: Path) -> Path:
 
 
 def test_patch_applies_after_existing_controller_patches(tmp_path: Path):
-    """Все три патча контроллера ложатся на pinned-исходник по порядку (нужна сеть)."""
+    """Оба патча контроллера ложатся на pinned-исходник по порядку (нужна сеть)."""
     src_root = _patched_tree(tmp_path)
     cpp = src_root / "nav2_controller" / "src" / "controller_server.cpp"
     hpp = src_root / "nav2_controller" / "include" / "nav2_controller" / "controller_server.hpp"
@@ -306,9 +307,11 @@ def test_patch_applies_after_existing_controller_patches(tmp_path: Path):
     assert "stuckAgainstReset();" in after
     assert "have_last_cmd_ = true;" in after
     # Прежний отказ по радиусу патч не убрал.
-    assert 'throw nav2_core::PlannerException("Failed to make progress");' in after
+    assert 'throw nav2_core::FailedToMakeProgress("Failed to make progress");' in after
     # Проверка упора — после записи команды этого тика, не до compute:
-    # ноль из catch (DWB NoLegalTrajectoriesException) иначе не виден.
+    # ноль из catch (NoValidControl в пределах failure_tolerance) иначе не виден.
+    # И до публикации: команда тика, на котором признан упор, не уходит.
+    assert after.index("Failed to make progress: stuck against obstacle") < after.index("publishVelocity(cmd_vel_2d);")
     assert after.index("have_last_cmd_ = true;") < after.index("Failed to make progress: stuck against obstacle")
     header = hpp.read_text(encoding="utf-8")
     assert "bool stuckAgainstObstacle(" in header
@@ -318,10 +321,9 @@ def test_patch_applies_after_existing_controller_patches(tmp_path: Path):
     assert "Python3::Python" not in cmake_text
     assert "find_package(Python3" not in cmake_text
     # #5021: конструктор не инициализирует проверку до spin.
-    ctor = after.index('RCLCPP_INFO(get_logger(), "Creating controller server");')
     assert "stuckAgainstInit" not in after
-    assert after.index('declare_parameter("controller_frequency", 20.0);', ctor) < after.index(
-        "void ControllerServer::computeAndPublishVelocity()"
-    )
+    # Nav2 1.5: параметры сервера — в ParameterHandler; stuck_progress_frame патч объявляет в on_configure.
+    configure = after.index("ControllerServer::on_configure(")
+    assert configure < after.index('"stuck_progress_frame"') < after.index("ControllerServer::on_activate(")
     main = (src_root / "nav2_controller" / "src" / "main.cpp").read_text(encoding="utf-8")
     assert "stuckAgainst" not in main

@@ -1,20 +1,16 @@
 # Базовый образ для RTAB-Map SLAM
 # Наследуется от официального образа RTAB-Map и добавляет Zenoh
-#
-# Апстрим закреплён по digest (#5255). `humble-latest` — плавающий тег: пересборка базы 25.11.2026 молча
-# привезла ревизию rtabmap_ros с ошибкой в icp_odometry (аварийный выход на `!hasPendingData_`), и робот
-# девять суток стоял без одометрии. Этот digest — сборка апстрима от 05.12.2026 01:01Z, первая с исправлением
-# introlab/rtabmap_ros 0a9e48f5e (#1483). Обновление апстрима — осознанная правка этой строки:
-#   docker buildx imagetools inspect introlab3it/rtabmap_ros:humble-latest   # взять Digest индекса
-# и прогон HIL до деплоя. Гард: tests/unit/docker/test_rtabmap_process_guard.py.
-FROM introlab3it/rtabmap_ros:humble-latest@sha256:25c10972cbeb6b0e8adbba905edae1c57dc1daf7838793247fc781b5223b9852
+# #5255. Зафиксирован индекс linux/arm64 + linux/amd64 от 05.12.2026.
+# Из чего он собран (provenance-аттестации индекса и его основы introlab3it/rtabmap:resolute): rtabmap_ros
+# 0a9e48f5e557 (introlab/rtabmap_ros, docker/lyrical/latest), ядро rtabmap 0.25.2 — 239e8469223b (introlab/rtabmap,
+# docker/resolute), установлено в /usr/local. Ядро пересобирается ниже с libpointmatcher из тех же исходников:
+# сменил digest — смени RTABMAP_CORE_REF/RTABMAP_CORE_SHA256 (сборка сверит заголовки и встанет, если забыл).
+FROM introlab3it/rtabmap_ros:lyrical-latest@sha256:978f5e765520bbe72d57dddede174b9cfe509010f14c4e9da535ed7b5b85f610
 
 # Build arguments
-#   APT_PROXY        — адрес apt-cacher-ng (опциональный)
-#   RMW_ZENOH_VENDOR — true: использовать локальные .deb для ARM64 или AMD64 из vendor/.
-#                      false: установить из официального репозитория ROS APT.
+#   APT_PROXY — адрес apt-cacher-ng (опциональный)
+# Для Resolute используем пакет ros-lyrical-rmw-zenoh-cpp из ROS APT.
 ARG APT_PROXY=""
-ARG RMW_ZENOH_VENDOR=true
 
 # Настройка APT прокси если указан и доступен
 # Проверяем доступность прокси перед настройкой
@@ -40,45 +36,108 @@ RUN if [ -n "$APT_PROXY" ]; then \
         fi \
     fi
 
-# Установка плагинов для сжатия изображений и Zenoh.
-# Issue #5242: фиксируем RMW на 0.1.11 (Zenoh 1.10.1 с исправлениями).
-COPY vendor/. /tmp/rmw-zenoh-vendor/
-RUN set -eux; \
-    arch=$(dpkg --print-architecture); \
-    case "$arch" in \
-      arm64) rmw_version=0.1.11-1jammy.20261106.124730; vendor_version=0.1.11-1jammy.20261027.195405;; \
-      amd64) rmw_version=0.1.11-1jammy.20261105.191826; vendor_version=0.1.11-1jammy.20261031.173316;; \
-      *) echo "unsupported arch: $arch" >&2; exit 1;; \
-    esac; \
-    case "$RMW_ZENOH_VENDOR" in \
-      true) \
-        set -- "/tmp/rmw-zenoh-vendor/ros-humble-rmw-zenoh-cpp_${rmw_version}_${arch}.deb" \
-               "/tmp/rmw-zenoh-vendor/ros-humble-zenoh-cpp-vendor_${vendor_version}_${arch}.deb"; \
-        if [ ! -f "$1" ] || [ ! -f "$2" ]; then \
-          echo "Missing vendored Zenoh .deb for $arch (RMW_ZENOH_VENDOR=false uses ROS APT)" >&2; \
-          exit 1; \
-        fi;; \
-      false) set -- 'ros-humble-rmw-zenoh-cpp=0.1.11-1jammy.*' 'ros-humble-zenoh-cpp-vendor=0.1.11-1jammy.*';; \
-      *) echo "RMW_ZENOH_VENDOR must be true or false" >&2; exit 1;; \
-    esac; \
-    apt-get update; \
-    apt-get install -y curl ca-certificates; \
-    if [ "$RMW_ZENOH_VENDOR" = true ]; then \
-        # Load the bundled archives before APT resolves package dependencies.
-        dpkg --unpack "$2" "$1"; \
-        set -- --fix-broken "ros-humble-zenoh-cpp-vendor=${vendor_version}" "ros-humble-rmw-zenoh-cpp=${rmw_version}"; \
-    fi; \
-    apt-get install -y "$@" ros-humble-image-transport-plugins ros-humble-compressed-image-transport ros-humble-theora-image-transport; \
-    rm -rf /tmp/rmw-zenoh-vendor /var/lib/apt/lists/*
+# rmw_zenoh — версия автора закреплена (#6302). На Lyrical пакет идёт из apt, и каждый образ службы делает свой
+# dist-upgrade (#6351): без pin версия в образе — та, что была в apt в час его сборки. Поведение на проводе меняется
+# патч-выпуском (с 0.10.5 сообщения с uint8[] идут вторым ключом …/_buf_cpu — шлюз площадки их не пропускал, #6409),
+# и пересобранная позже служба молча перестала бы слышать соседей. Pin на версию автора, а не на сборку синхронизации:
+# та же версия, пересобранная новой синхронизацией ROS, проходит (её ABI согласован с остальным ROS), новая — нет.
+# Обновление — осознанно: RMW_ZENOH_VERSION + эталон штатных конфигов (rmw_zenoh/default-configs.sha256) + пересборка
+# всех баз и служб разом. Pin лежит до установки — действует и на dist-upgrade образов служб на этой базе.
+# Страж — tests/unit/docker/test_base_rmw_zenoh_pin.py.
+ARG RMW_ZENOH_VERSION=0.10.9
+RUN printf 'Package: ros-lyrical-rmw-zenoh-cpp ros-lyrical-zenoh-cpp-vendor\nPin: version %s-*\nPin-Priority: 1001\n' \
+        "$RMW_ZENOH_VERSION" > /etc/apt/preferences.d/rmw-zenoh
+
+# Установка плагинов для сжатия изображений и Zenoh
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
+    apt-get install -y \
+        ros-lyrical-image-transport-plugins \
+        ros-lyrical-compressed-image-transport \
+        ros-lyrical-theora-image-transport \
+        ros-lyrical-rmw-zenoh-cpp \
+        python3-pip \
+        python3-venv \
+        && rm -rf /var/lib/apt/lists/*
+
+# Сборка базы сверяет, что встала закреплённая версия (в apt её уже нет — пришла новая: сборка стоит, а не тихо едет
+# дальше) и что штатные конфиги пакета те же, с которыми сверены наши docker/common/config/zenoh_*_config.json5
+# (предложение Шкипера, доска KEK 19.12). Сменили их авторы — сверить наши конфиги с новыми и обновить эталон.
+COPY rmw_zenoh/default-configs.sha256 /tmp/rmw_zenoh-default-configs.sha256
+RUN for package in ros-lyrical-rmw-zenoh-cpp ros-lyrical-zenoh-cpp-vendor; do \
+        installed="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
+        case "$installed" in \
+            "$RMW_ZENOH_VERSION"-*) ;; \
+            *) echo "rmw_zenoh: $package $installed, закреплена $RMW_ZENOH_VERSION — обнови RMW_ZENOH_VERSION," \
+                    "эталон штатных конфигов и пересобери все базы и службы разом" >&2; exit 1 ;; \
+        esac; \
+    done && \
+    sed 's|  |  /opt/ros/lyrical/share/rmw_zenoh_cpp/config/|' /tmp/rmw_zenoh-default-configs.sha256 | sha256sum -c - && \
+    rm /tmp/rmw_zenoh-default-configs.sha256
+
+# ICP одометрии — через libpointmatcher, как на Humble (#6302). В Lyrical libpointmatcher и libnabo не выпущены, и
+# introlab собрал ядро без них: умолчания rtabmap молча сменились на PCL (Icp/Strategy 1→0, PointToPlane true→false,
+# MaxCorrespondenceDistance 0,1→0,05), icp_odometry на Pi 5 — 65–100 % ядра против 26 % на Humble (доска KEK 14:17Z
+# и 14:42Z 20.12). Скрипт собирает их статически и пересобирает ядро той же версии из тех же исходников; меняются
+# только librtabmap_core и Version.h (сверка — в скрипте), rtabmap_ros образа остаётся. Страж —
+# tests/unit/docker/test_rtabmap_pointmatcher.py.
+# Под qemu на сборочной машине g++ на файл libpointmatcher берёт ~1 ГБ; 8 потоков — с запасом по памяти.
+ARG RTABMAP_BUILD_JOBS=8
+COPY rtabmap/rtabmap_pointmatcher.sh /tmp/rtabmap_pointmatcher.sh
+# Шаг 1 — libnabo и libpointmatcher (под qemu ~30 мин). Отдельный слой: сбой сверки ядра ниже его не выбрасывает.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libboost-thread-dev \
+        libboost-program-options-dev \
+        libboost-date-time-dev \
+        libboost-chrono-dev \
+        libyaml-cpp-dev \
+        libeigen3-dev \
+        cmake \
+        curl \
+        ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh deps
+# Шаг 2 — ядро rtabmap той же версии с ними (под qemu ~45 мин). ARG исходников — здесь, чтобы их смена не трогала шаг 1.
+# Наши правки ядра (docker/base/rtabmap/patches, #6302) — тоже здесь: их смена пересобирает только ядро. 0001 — порог
+# сложности первого кадра F2M (OdomF2M/ScanInitMinComplexity): с ним icp_odometry держит порог коридора 0,20
+# (docker/main/scripts/rtabmap/patch_rtabmap_launch.py) и встаёт посреди ровного коридора.
+COPY rtabmap/patches /tmp/rtabmap_patches
+ARG RTABMAP_CORE_REF=239e8469223b06b226ea625dc187860a51d75257
+ARG RTABMAP_CORE_SHA256=2d12cdf8c5d9465cd824f27bb55d8ccf0f864ba385c13fdac81af84c41adfbab
+RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/* && \
+    RTABMAP_PREFIX=/usr/local RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+        RTABMAP_CMAKE_ARGS="-DWITH_OPENGV=ON" JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh core && \
+    rm -rf /tmp/rtabmap_pointmatcher.sh /tmp/rtabmap_patches
 
 # Удаляем APT прокси конфигурацию после установки пакетов
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
+# Пакеты pip — в окружении поверх системного Python (#6302; так же CI-образ, #6355). На Resolute модули Python
+# ставит Debian без RECORD, и pip их не заменяет («uninstall-no-record-file»), а PEP 668 не даёт ставить в систему
+# без --break-system-packages. Окружение с --system-site-packages видит rclpy, пакеты ROS и модули Debian; pip в нём
+# системного не трогает и не ставит заново то, что уже есть. python3 и pip в PATH — из окружения.
+# colcon в окружении — обёртка над colcon_core из apt: узлы Python, которые colcon соберёт в образах на этой базе,
+# получают шебанг окружения и видят пакеты pip.
+# ros2 в окружении — обёртка над ros2cli из apt тем же приёмом: `ros2 launch` исполняет launch-файл в своём процессе,
+# и с шебангом /usr/bin/python3 файл, импортирующий пакет pip (ядро диалога у голоса), падал ModuleNotFoundError на
+# старте контейнера при зелёной сборке (находка Зуба, доска KEK 20:02Z). /opt/ros/lyrical/bin — в PATH сразу после
+# окружения: setup.bash (и ros_entrypoint.sh) уже стоящий в PATH каталог вперёд не переносит, обёртка остаётся первой.
+# Страж — tests/unit/docker/test_base_python_venv.py.
+ENV VIRTUAL_ENV=/opt/robbox-venv
+RUN python3 -m venv --system-site-packages "$VIRTUAL_ENV" && \
+    if python3 -c "import colcon_core" 2>/dev/null; then \
+        printf '%s\n' "#!$VIRTUAL_ENV/bin/python3" 'import sys' 'from colcon_core.command import main' 'sys.exit(main())' \
+            > "$VIRTUAL_ENV/bin/colcon" && chmod 755 "$VIRTUAL_ENV/bin/colcon"; \
+    fi && \
+    printf '%s\n' "#!$VIRTUAL_ENV/bin/python3" 'import sys' 'from ros2cli.cli import main' 'sys.exit(main())' \
+        > "$VIRTUAL_ENV/bin/ros2" && chmod 755 "$VIRTUAL_ENV/bin/ros2" && \
+    "$VIRTUAL_ENV/bin/python3" -c "import sys; assert sys.prefix == '$VIRTUAL_ENV', sys.prefix"
+ENV PATH=/opt/robbox-venv/bin:/opt/ros/lyrical/bin:$PATH
+
 # Устанавливаем переменные окружения для Zenoh
 ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp \
-    ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
     RUST_LOG=zenoh=info \
-    LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib \
+    LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib \
     QT_QPA_PLATFORM=offscreen
 
 # Метаданные образа

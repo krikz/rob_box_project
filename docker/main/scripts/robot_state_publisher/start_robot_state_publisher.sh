@@ -1,11 +1,8 @@
 #!/bin/bash
 set -e
 
-# Zenoh config уже настроен через ros_with_namespace.sh wrapper в docker-compose.yaml
-echo "ZENOH_SESSION_CONFIG_URI=$ZENOH_SESSION_CONFIG_URI"
-
 # Source ROS 2
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 
 # USE_SIM_TIME=true только в профиле docker/sim (Gazebo); на роботе false.
 source /ros_scripts/use_sim_time.sh

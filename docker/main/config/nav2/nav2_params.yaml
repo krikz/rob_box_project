@@ -4,6 +4,7 @@
 
 bt_navigator:
   ros__parameters:
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
     use_sim_time: false
     global_frame: map
     robot_base_frame: base_footprint
@@ -15,9 +16,8 @@ bt_navigator:
     # не блокирует (узел возвращает RUNNING), поэтому 1 с безопасна. Дыру сужает, но не закрывает:
     # остаток гасит ControllerHalt в rob_box_mcp_tools/tools/navigation.py.
     default_server_timeout: 1000
-    enable_groot_monitoring: false
-    groot_zmq_publisher_port: 1666
-    groot_zmq_server_port: 1667
+    # Nav2 1.5 (#6302): ключей Groot верхнего уровня (enable_groot_monitoring, groot_zmq_*_port) больше нет — мониторинг
+    # включается у навигатора (navigate_to_pose.enable_groot_monitoring, по умолчанию false). Здесь он не нужен.
     default_nav_to_pose_bt_xml: "/config/nav2/behavior_trees/navigate_to_pose_w_replanning.xml"
     default_nav_through_poses_bt_xml: "/config/nav2/behavior_trees/navigate_through_poses.xml"
     # #4607: порог «впереди стена» для corner_backup.corner_escape. Тот же stop_m,
@@ -25,66 +25,47 @@ bt_navigator:
     # Не отдельная константа угла. В BT не читается: Humble не знает Script,
     # recovery NavigateToPose — прежний Spin (прогон 18:47Z).
     backup_stop_m: 0.20
+    # Nav2 1.5 (Lyrical, #6302) сам грузит все свои узлы BT; здесь — только свои. Список узлов Nav2 давал
+    # «ID [ComputePathToPose] already registered», и bt_navigator не конфигурировался.
     plugin_lib_names:
-    - nav2_compute_path_to_pose_action_bt_node
-    - nav2_compute_path_through_poses_action_bt_node
-    - nav2_smooth_path_action_bt_node
-    - nav2_follow_path_action_bt_node
-    - nav2_spin_action_bt_node
     # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
     - rob_box_would_spin_on_stall_bt_node
-    - nav2_wait_action_bt_node
-    - nav2_back_up_action_bt_node
-    - nav2_drive_on_heading_bt_node
-    - nav2_clear_costmap_service_bt_node
-    - nav2_is_stuck_condition_bt_node
-    - nav2_goal_reached_condition_bt_node
-    - nav2_goal_updated_condition_bt_node
-    - nav2_globally_updated_goal_condition_bt_node
-    - nav2_is_path_valid_condition_bt_node
-    - nav2_initial_pose_received_condition_bt_node
-    - nav2_reinitialize_global_localization_service_bt_node
-    - nav2_rate_controller_bt_node
-    - nav2_distance_controller_bt_node
-    - nav2_speed_controller_bt_node
-    - nav2_truncate_path_action_bt_node
-    - nav2_truncate_path_local_action_bt_node
-    - nav2_goal_updater_node_bt_node
-    - nav2_recovery_node_bt_node
-    - nav2_pipeline_sequence_bt_node
-    - nav2_round_robin_node_bt_node
-    - nav2_transform_available_condition_bt_node
-    - nav2_time_expired_condition_bt_node
-    - nav2_path_expiring_timer_condition
-    - nav2_distance_traveled_condition_bt_node
-    - nav2_single_trigger_bt_node
-    - nav2_goal_updated_controller_bt_node
-    - nav2_is_battery_low_condition_bt_node
-    - nav2_navigate_through_poses_action_bt_node
-    - nav2_navigate_to_pose_action_bt_node
-    - nav2_remove_passed_goals_action_bt_node
-    - nav2_planner_selector_bt_node
-    - nav2_controller_selector_bt_node
-    - nav2_goal_checker_selector_bt_node
-    - nav2_controller_cancel_bt_node
-    - nav2_path_longer_on_approach_bt_node
-    - nav2_wait_cancel_bt_node
-    - nav2_spin_cancel_bt_node
-    - nav2_back_up_cancel_bt_node
-    - nav2_drive_on_heading_cancel_bt_node
+    # Nav2 1.5 (#6302): код и текст отказа в итоге NavigateToPose/NavigateThroughPoses навигатор берёт с доски,
+    # из ключей <префикс>_error_code / <префикс>_error_msg — их пишут узлы действий деревьев (error_code_id,
+    # error_msg в behavior_trees/*.xml). Без явного списка — WARN при старте, который выкатка приняла за CRITICAL.
+    # Из нескольких кодов в итог идёт меньший: follow_path (1xx) раньше compute_path (2xx) и восстановлений (7xx).
+    error_code_name_prefixes:
+    - backup
+    - compute_path
+    - drive_on_heading
+    - follow_path
+    - spin
+    - wait
 
 controller_server:
   ros__parameters:
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
     use_sim_time: false
-    controller_frequency: 20.0  # High frequency for responsive control, ICP latency handled by transform_tolerance
+    # Lyrical (#6302): Nav2 1.5 по умолчанию пишет TwistStamped; twist_mux и остальные источники — на Twist,
+    # штамп ставит twist_stamper на выходе mux (start_twist_mux.sh). У трёх узлов с cmd_vel — false.
+    enable_stamped_cmd_vel: false
+    # 20 Гц. Nav2 1.5 (#6302) каждый такт переводит путь и цель из map в odom НА ШТАМП ПОЗЫ РОБОТА и ждёт этот TF до
+    # transform_tolerance local costmap (в 1.1 при отставании брал последний известный). Звено icp_odom → odom
+    # приходит со штампом скана: без поправки «вперёд» такт ждёт её каждый раз — сим 19.12.2026: 4.7 Гц вместо 20,
+    # ожидание 60–121 мс на запрос; на роботе звено отставало на 0.07–0.64 с (#5315). Лечится не здесь: поправку надо
+    # публиковать со штампом «вперёд», как rtabmap делает с map → icp_odom (tf_tolerance) — отдельная правка (#6302).
+    controller_frequency: 20.0
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.001
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.3
     # Ускоренный stuck проверяет сдвиг по здоровой scan-одометрии /odom, препятствие — по local costmap.
     stuck_progress_frame: icp_odom
-    progress_checker_plugin: "progress_checker"
+    # Nav2 1.5 (#6302): список, а не одно имя. Ключ Humble progress_checker_plugin сервер 1.5 не читает.
+    progress_checker_plugins: ["progress_checker"]
     goal_checker_plugins: ["general_goal_checker"]
+    # Nav2 1.5 (#6302): отрезок пути для контроллера режет сам controller_server (блок PathHandler ниже), а не DWB.
+    path_handler_plugins: ["PathHandler"]
     # FollowPathBackUp — тот же DWB без штрафа за ход назад, для пути позади без разворота (#5444, блок ниже).
     controller_plugins: ["FollowPath", "FollowPathBackUp"]
     progress_checker:
@@ -92,11 +73,15 @@ controller_server:
       required_movement_radius: 0.08  # Increased from 0.05 - more relaxed progress check
       movement_time_allowance: 30.0  # Increased from 20.0 - more time for smoother motion
     general_goal_checker:
-      # Humble 1.1.20 SimpleGoalChecker: stateful защёлкивает check_xy_ и не
-      # сбрасывает при уходе за xy (isGoalReached). reset() только на новый path.
-      # Depot M1 18.11: заход в 0.25 м ~0.6 с, уход до 0.486 м, yaw 10.7° внутри
-      # 0.20 рад → STATUS_SUCCEEDED. xy_goal_tolerance_buffer в Humble нет.
-      # false = xy и yaw одновременно (компромисс: осцилляция у цели, Nav2 #5166).
+      # SimpleGoalChecker: stateful защёлкивает check_xy_ и не сбрасывает при уходе за xy
+      # (isGoalReached). reset() только на новый path.
+      # Depot M1 18.11 (Nav2 1.1): заход в 0.25 м ~0.6 с, уход до 0.486 м, yaw 10.7° внутри
+      # 0.20 рад → STATUS_SUCCEEDED. false = xy и yaw одновременно (компромисс: осцилляция
+      # у цели, Nav2 #5166).
+      # Nav2 1.5 (#6302): появился xy_goal_tolerance_buffer — при stateful уход дальше допуск + буфер
+      # возвращает проверку xy, то есть дыру M1 закрывает штатно (модель —
+      # tests/unit/docker/test_simple_goal_checker_stateful.py). Переход на stateful: true с буфером —
+      # отдельным решением после прогона в симе; пока оставлено как на Humble.
       stateful: false
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.25  # Increased from 0.15 - don't overshoot trying to be too precise
@@ -104,6 +89,30 @@ controller_server:
       # Планка по истине 0.35 рад (d-20261120-depot-gt-032-035), наблюдаемый дрейф курса
       # до 0.11 рад (Gate 2, 60 целей): 0.22 + 0.11 ≈ 0.33 < 0.35. xy не сужаем.
       yaw_goal_tolerance: 0.22
+    # Отрезок пути, который контроллер получает на такт (nav2_controller/plugins/feasible_path_handler.cpp, 1.5.4):
+    # начало — ближайшая к роботу точка среди первых max_robot_pose_search_dist метров хранимого пути (по умолчанию
+    # половина local costmap, 2.5 м); конец — prune_distance метров ПО ПУТИ от начала, но не дальше окна local costmap.
+    # Всё до начала стирается каждый такт. В Nav2 1.1 это делал DWB (transformGlobalPlan) ключами prune_distance 0.5 /
+    # forward_prune_distance 1.25; в 1.5 у DWB этих ключей нет, а prune_distance здесь значит другое — длину отрезка
+    # ВПЕРЁД (прежний forward_prune_distance), по пути, а не по прямой от робота.
+    # Почему 1.25, а не умолчание 2.0. Конец отрезка — точка, до которой GoalDist и GoalAlign считают расстояние, и
+    # считают его по клеткам local costmap: |Δx| + |Δy| в кадре odom, стены не в счёт (dwb_critics map_grid.cpp).
+    # Траектория DWB при 0.15 м/с и sim_time 1.5 с — три-четыре клетки. Если конец отрезка у двери лежит уже за углом
+    # в коридоре, ход в дверь это расстояние не уменьшает: HIL 08.12.2026 (Nav2 1.1, конец в 2.0 м по прямой), этаж,
+    # выезд из библиотеки — «стоять» 43.2, «вперёд» 43.4, «назад» 43.7; DWB стоит и пятится, цель отказана 3 раза
+    # из 3. С концом в 1.25 м — «вперёд» 22.0, «стоять» 23.8, «назад» 26.7, 5 выездов из 5.
+    # На записи того такта правило 1.5 даёт награду ходу в дверь и при 2.0 (конец в 1.47 м по прямой), и при 1.25
+    # (1.06 м) — tests/unit/docker/test_dwb_plan_window.py. 1.25 оставлено как проверенное на стенде; на 1.5 в езде
+    # ещё не мерено [не проверено].
+    # Старый путь (посчитан раньше, чем робот уехал): начало ищется только в первых 2.5 м пути. Робот дальше 5 м от
+    # начала пути (2.5 м поиска + 2.5 м окна) — отрезок пуст, «Resulting plan has 0 poses in it», и в 1.5 FollowPath
+    # отказывает сразу (INVALID_PATH, терпения failure_tolerance на это нет). Выручает пересчёт пути в дереве (#5292).
+    PathHandler:
+      plugin: "nav2_controller::FeasiblePathHandler"
+      prune_distance: 1.25
+      # Разворот пути на месте и реверс контроллеру отдаёт дерево (WouldSpinOnStall, FollowPathBackUp) — не обработчик.
+      enforce_path_inversion: false
+      enforce_path_rotation: false
     FollowPath:
       plugin: "dwb_core::DWBLocalPlanner"
       debug_trajectory_details: true
@@ -135,32 +144,12 @@ controller_server:
       sim_time: 1.5  # Increased from 1.2 - plan smoother trajectories
       linear_granularity: 0.05
       angular_granularity: 0.025
-      transform_tolerance: 0.5  # Increased from 0.3 - tolerate ICP latency
-      # Отрезок пути, который DWB отдаёт критикам (dwb_local_planner.cpp, transformGlobalPlan, Nav2 1.1.20):
-      # начало — первая точка ближе prune_distance, конец — первая ОТ НАЧАЛА точка дальше
-      # forward_prune_distance. При умолчаниях 2.0 / 2.0 начало лежит ровно на пороге, и зубец пути в
-      # 1–2 см обрывает отрезок на первой же точке: критики получают одну точку в 2 м позади робота, DWB
-      # выбирает ход назад, а Oscillation после смены знака v запирает ход вперёд. HIL turn90 08.12 (#5276):
-      # при 2.0 / 2.0 — 7 из 15 прогонов с командой «назад» через 2 м после поворота, 2 провала;
-      # при 1.0 / 2.0 — 0 из 8, все восемь чисто.
-      # Конец отрезка — ещё и точка, до которой GoalDist и GoalAlign считают расстояние, и считают его по клеткам
-      # local costmap: |Δx| + |Δy| в кадре odom, стены не в счёт (dwb_critics map_grid.cpp). Траектория DWB при
-      # 0.15 м/с и sim_time 1.5 с — три-четыре клетки. При 2.0 м конец отрезка у двери лежит уже за углом в
-      # коридоре, и ход в дверь это расстояние не уменьшает: «стоять» 43.2, «вперёд» 43.4, «назад» 43.7 (HIL 08.12,
-      # этаж, выезд из библиотеки) — DWB стоит и пятится, Oscillation запирает ход вперёд, цель отказана 3 раза
-      # из 3. Те же образцы с концом отрезка в 1.25 м: «вперёд» 22.0, «стоять» 23.8, «назад» 26.7. HIL с 1.25 и
-      # разворотом лицом к двери (turn_in_place.turn_before_follow): 5 выездов из 5 без срыва FollowPath.
-      # Начало 0.5 м: хвост позади робота критикам не нужен, запас до конца 0.75 м зубцу не достать. С коротким
-      # началом DWB сам «проматывает» старый путь только на ~3 м (шесть тактов по prune_distance до
-      # failure_tolerance) — дальше выручает пересчёт пути в дереве (#5292), без него порог не уменьшать.
-      # Копия правил и запись такта — tests/unit/docker/test_dwb_plan_window.py; разбор —
-      # docs/research/2026-11-05-nav2-hil-tuning.md §15.3.
-      prune_distance: 0.5
-      forward_prune_distance: 1.25
+      # Nav2 1.5 (#6302): transform_tolerance, prune_distance, forward_prune_distance, prune_plan и
+      # shorten_transformed_plan у DWB убраны — отрезок пути режет PathHandler выше, допуск TF берётся из
+      # transform_tolerance local costmap. Сюда их не возвращать: 1.5 такие ключи молча не читает.
       xy_goal_tolerance: 0.25  # Match general_goal_checker
       trans_stopped_velocity: 0.03  # Don't classify slow arc motion as a full stop
       short_circuit_trajectory_evaluation: true
-      stateful: true
       # ObstacleFootprint вместо BaseObstacle: BaseObstacle смотрит одну клетку под
       # центром (с прямоугольником это вписанный радиус 0.30 — углы 0.43 не видит),
       # ObstacleFootprint — все клетки контура габарита по траектории.
@@ -237,8 +226,9 @@ controller_server:
     # с критиком 8.6–16.9 с и 6–17 смен знака скорости (11–12.12.2026), этим контроллером — 6.7–6.9 с и ни одной
     # в четырёх прогонах из четырёх (12.12.2026); turn90, door_turn и маршрут 12 кабинетов — без изменений.
     # Разбор — docs/research/2026-11-05-nav2-hil-tuning.md §16.8.
-    # Блок не настраивают отдельно: меняешь FollowPath — меняй и здесь. Равенство всех ключей, кроме критика,
-    # держит tests/unit/docker/test_nav2_backup_controller.py; пояснения к числам — у FollowPath.
+    # Блок не настраивают отдельно: меняешь FollowPath — меняй и здесь. Равенство всех ключей, кроме критика и знака
+    # точки выравнивания PathAlign (пояснение у ключа), держит tests/unit/docker/test_nav2_backup_controller.py;
+    # пояснения к остальным числам — у FollowPath.
     # Якорей YAML здесь нет: разборщик параметров ROS 2 (rcl_yaml_param_parser) их не понимает.
     FollowPathBackUp:
       plugin: "dwb_core::DWBLocalPlanner"
@@ -263,13 +253,9 @@ controller_server:
       sim_time: 1.5
       linear_granularity: 0.05
       angular_granularity: 0.025
-      transform_tolerance: 0.5
-      prune_distance: 0.5
-      forward_prune_distance: 1.25
       xy_goal_tolerance: 0.25
       trans_stopped_velocity: 0.03
       short_circuit_trajectory_evaluation: true
-      stateful: true
       critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
       ObstacleFootprint.scale: 0.04
       RotateToGoal.scale: 8.0
@@ -278,7 +264,19 @@ controller_server:
       Oscillation.scale: 0.5
       Oscillation.oscillation_reset_time: 0.5
       PathAlign.scale: 48.0
-      PathAlign.forward_point_distance: 0.20
+      # Знак — единственное, кроме критика PreferForward, чем блок отличается от FollowPath (#6302, опыт Э3).
+      # PathAlign оценивает не базу, а точку на оси корпуса в forward_point_distance от неё (dwb_critics,
+      # alignment_util.cpp: pose + d·(cos θ, sin θ)). Точка ВПЕРЕДИ базы держит корпус на пути при ходе вперёд, а
+      # при ходе назад раскачивает: чтобы прижать её к пути, нос идёт к оси, хвост — от оси, и корпус пятится
+      # дальше от пути. Сим 20.12.2026 (Nav2 1.5.4; увод виден и на 1.1.20):
+      #   ход назад 2 м в коридоре 1.10 м — с +0.20 взято 2 ходки из 6, корпус уводило до 0.17 м;
+      #     с −0.20 — 6 из 6, отступ ≤ 0.05 м, восстановлений 0 (в том числе со сторожем и YawAtGoal в стеке);
+      #   «сдай назад и вбок» на открытом месте — выигрыша нет: с узлом финального подъезда цель берётся при
+      #     обоих знаках (4 из 4 за 14.6–16.3 с и 4 из 4 за 11.9–17.8 с). Правка — про ход назад вдоль стен.
+      # То же «корпус уводит к стене» видел стенд 08.12 (rob_box_teleop/turn_in_place.py). Знак — по назначению
+      # блока: он ведёт путь, который уходит назад. Модель знака — tests/unit/docker/
+      # test_dwb_reverse_alignment_point.py; замеры — docs/research/2026-12-20-dwb-reverse-alignment-point.md.
+      PathAlign.forward_point_distance: -0.20
       GoalAlign.scale: 12.0
       GoalDist.scale: 20.0
       PathDist.scale: 32.0
@@ -296,6 +294,8 @@ local_costmap:
       height: 5
       resolution: 0.05
       transform_tolerance: 1.0  # #5151: таймаут MessageFilter costmap (obstacle_layer.cpp, 7-й аргумент), не кэш TF.
+      # Nav2 1.5 (#6302): это же число — сколько controller_server ЖДЁТ TF map → odom на штамп позы робота
+      # (controller_server.cpp: transform_tolerance_ = costmap_ros_->getTransformTolerance()); у DWB своего допуска нет.
       # Живой замер 23.11: лаг дропа min 1.00027 с при этом значении; скан отстаёт на 5–10 мс.
       # Поднимать без новой гистограммы нельзя: 1.0 уже сидит на границе таймаута.
       # #5151: ключ мёртвый. Costmap2DROS пина a0970867 объявляет только transform_tolerance
@@ -310,6 +310,12 @@ local_costmap:
       # Вписанный радиус 0.3025, описанный 0.43 (был круг robot_radius 0.45:
       # в проём 0.9 м центр не пускал, сим шаг 6 — DWB 5/15 против 25/25).
       footprint: "[[0.3064, 0.3025], [0.3064, -0.3025], [-0.3036, -0.3025], [-0.3036, 0.3025]]"
+      # Ось разворота на месте — x точки корпуса, вокруг которой он крутится, в base_footprint (#6629, #6638).
+      # Читают сторож (rob_box_teleop/proximity.py) и rotation_axis.py; узлы Nav2 ключ не читают, нет ключа — 0.
+      # Замер на полу 21.12.2026 (мастерская, rotation_axis.py measure --drive 0.3): −0.022 м, по направлениям
+      # −0.042 / +0.004, с поправкой курса лидара −7.7° — −0.020. Ось у базы, а не у задней оси, как в симе
+      # Gazebo (−0.146). Сторож при ней успевает до 0.575 рад/с настоящей скорости разворота.
+      rotation_center_x: -0.02
       # Запас 3 см (с 06.11 снова 0.03: безопасность не ослабляем, проём ограничен 0.90 м —
       # docs/shifu-decisions.md). Сим 04.11 (по 3 прогона polygon/turn90/dead_end): 0.01 — тупик 1.1 м
       # 2/3 и зазор 0.043; 0.03 — всё 3/3, зазор в тупике 0.081; от 0.05 — проём 0.8
@@ -437,11 +443,12 @@ global_costmap:
 
 planner_server:
   ros__parameters:
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
     expected_planner_frequency: 20.0
     use_sim_time: false
     planner_plugins: ["GridBased"]
     GridBased:
-      plugin: "nav2_navfn_planner/NavfnPlanner"
+      plugin: "nav2_navfn_planner::NavfnPlanner"
       # R4 Depot: смещение конца пути на 0.15 м позволило завершить цель в 0.34 м от запроса.
       tolerance: 0.0  # NavFn строит путь до запрошенных XY или сообщает об отказе.
       use_astar: true
@@ -453,6 +460,7 @@ planner_server:
 
 smoother_server:
   ros__parameters:
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
     use_sim_time: false
     smoother_plugins: ["simple_smoother"]
     simple_smoother:
@@ -463,25 +471,45 @@ smoother_server:
 
 behavior_server:
   ros__parameters:
-    costmap_topic: local_costmap/costmap_raw
-    footprint_topic: local_costmap/published_footprint
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
+    # Lyrical (#6302): Nav2 1.5 по умолчанию пишет TwistStamped; twist_mux и остальные источники — на Twist,
+    # штамп ставит twist_stamper на выходе mux (start_twist_mux.sh). У трёх узлов с cmd_vel — false.
+    enable_stamped_cmd_vel: false
+    # Nav2 1.5 (#6302): у сервера две карты, ключи Humble costmap_topic / footprint_topic он не читает.
+    # Spin, BackUp и DriveOnHeading берут local (getResourceInfo() == LOCAL).
+    local_costmap_topic: local_costmap/costmap_raw
+    # Контур карты — с footprint_padding 0.03. С NAV2_BEHAVIOR_BARE_FOOTPRINT=true (compose робота и сим, #6302,
+    # опыт «тупик» 20.12.2026) start_nav2_direct.sh даёт серверу -p local_footprint_topic:=behavior_footprint:
+    # контур корпуса без запаса (scripts/nav2/behavior_footprint.py). Этот ключ остаётся для false.
+    local_footprint_topic: local_costmap/published_footprint
     cycle_frequency: 10.0
     behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
     spin:
-      plugin: "nav2_behaviors/Spin"
+      plugin: "nav2_behaviors::Spin"
       # simulate_ahead_time здесь НЕ ставить: Spin (Humble, spin.cpp) читает его без
       # префикса плагина — ниже, на уровне behavior_server. Ключ spin.simulate_ahead_time
       # (0.0 с 28.02.2026) Nav2 не читал, проверка всё время шла с 0.5 с.
+    # minimum_speed (Nav2 1.5, drive_on_heading.hpp): команда меньше этого числа ПОДНИМАЕТСЯ до него, умолчание
+    # 0.10 м/с. Дерево просит отъезд на 0.025 м/с — не выше moving_v сторожа (0.03, proximity.py), см. комментарий
+    # к ClearThenEscape в navigate_to_pose_w_replanning.xml. С умолчанием отъезд пошёл бы вчетверо быстрее и по другому
+    # порогу сторожа. 0.02 — ниже скорости дерева: команда остаётся 0.025. Равенство держит
+    # tests/unit/docker/test_recovery_backup_escape.py.
+    # Ускорения: умолчания 2.5 / −2.5 м/с² за такт 0.1 с дают сразу полную скорость, как в 1.1; разгон сглаживает
+    # velocity_smoother.
     backup:
-      plugin: "nav2_behaviors/BackUp"
+      plugin: "nav2_behaviors::BackUp"
+      minimum_speed: 0.02
     drive_on_heading:
-      plugin: "nav2_behaviors/DriveOnHeading"
+      plugin: "nav2_behaviors::DriveOnHeading"
+      minimum_speed: 0.02
     wait:
-      plugin: "nav2_behaviors/Wait"
-    # odom, как local costmap (costmap_topic выше): Spin/BackUp ищут позу робота в этой
-    # costmap. С map при сдвиге map→odom больше полуокна (2.5 м) — «Pose Goes Off Grid.
-    # Collision Ahead - Exiting Spin» без всякого препятствия (HIL 05.11, #4365).
-    global_frame: odom
+      plugin: "nav2_behaviors::Wait"
+    # odom, как local costmap (local_costmap_topic выше): Spin/BackUp ищут позу робота в этой costmap. С map при
+    # сдвиге map→odom больше полуокна (2.5 м) — «Pose Goes Off Grid. Collision Ahead - Exiting Spin» без всякого
+    # препятствия (HIL 05.11, #4365). Nav2 1.5 (#6302): этот кадр называется local_frame; global_frame теперь — кадр
+    # второй, глобальной карты сервера (ей наши три поведения не пользуются), и «odom» в нём значил бы не то.
+    local_frame: odom
+    global_frame: map
     robot_base_frame: base_footprint
     transform_tolerance: 0.5  # Increased for ICP latency tolerance
     use_sim_time: false
@@ -504,6 +532,7 @@ behavior_server:
 
 waypoint_follower:
   ros__parameters:
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
     use_sim_time: false
     loop_rate: 20
     stop_on_failure: false
@@ -525,7 +554,11 @@ waypoint_follower:
 # выполняют). Это и мёртвую зону проверяет tests/unit/docker/test_nav2_velocity_smoother_chain.py.
 velocity_smoother:
   ros__parameters:
+    bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
     use_sim_time: false
+    # Lyrical (#6302): Nav2 1.5 по умолчанию пишет TwistStamped; twist_mux и остальные источники — на Twist,
+    # штамп ставит twist_stamper на выходе mux (start_twist_mux.sh). У трёх узлов с cmd_vel — false.
+    enable_stamped_cmd_vel: false
     smoothing_frequency: 20.0
     scale_velocities: false
     # OPEN_LOOP: отсчёт от своей прошлой команды, а не от одометрии. С CLOSED_LOOP шаг разгона за такт
@@ -548,6 +581,11 @@ velocity_smoother:
 
 lifecycle_manager_navigation:
   ros__parameters:
+    # #5301 → Lyrical (#6302): пульс bond раз в 0.5 с у менеджера и у каждого сервера (в Nav2 1.5 это
+    # параметр bond_heartbeat_period, по умолчанию 0.25; в Humble был литерал 0.1 и патч
+    # nav2_util/nav2_lifecycle_manager). Тот же период — у узлов маски скорости (start_nav2_direct.sh).
+    # Сверяет tests/unit/docker/test_nav2_bond_heartbeat.py.
+    bond_heartbeat_period: 0.5
     use_sim_time: false
     autostart: true
     node_names: [

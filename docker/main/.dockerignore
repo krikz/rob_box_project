@@ -6,6 +6,9 @@
 !robot_state_publisher/
 !zenoh-router/
 !../src/rob_box_description/
+# Файл запуска лидара — только для сторожа старта в lslidar/Dockerfile (RUN --mount=type=bind): в образ не копируется,
+# на плате его монтирует compose.
+!config/lslidar/
 
 # Исключаем ненужные файлы внутри директорий
 **/__pycache__

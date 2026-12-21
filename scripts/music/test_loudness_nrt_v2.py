@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import argparse
 import random
 import struct
 import sys
@@ -94,6 +95,20 @@ def test_frame_code_swaps_synth_and_constant_amp():
     assert {e.synth for e in events} == {"ambi"}
 
 
+@pytest.mark.parametrize(
+    ("synth", "octaves", "step"), [("bass", 2, 0), ("jbass", 2, 0), ("subbass", 0, 7), ("wobblebass", 0, 0)]
+)
+def test_frame_code_lifts_a_note_dropping_synth_like_the_render(synth, octaves, step):
+    """rob_box_project#6593: ``bass``/``jbass`` (``freq / 4``) рендер поднимает на две октавы, ``subbass``
+    (``freq / 3``) — на ступень +7; замер рамки — так же."""
+    code = nrt.load_frame()["programs"]["bass"]["D"]
+    out = nrt.frame_code(code, synth)
+    assert f"root={step}, oct={octaves}," in out
+    _program, events = nrt.program_events(out)
+    _program, plain = nrt.program_events(code)
+    assert sorted(e.midi for e in events) == sorted(e.midi + 12 * octaves + step for e in plain)
+
+
 def _tone(*freqs: float, seconds: float = 2.0):
     t = np.arange(int(seconds * SR)) / SR
     return sum(np.sin(2 * np.pi * f * t) for f in freqs)
@@ -147,3 +162,38 @@ def test_brightness_band_share():
     assert nrt.brightness(lo)["bright_share"] < 0.01
     assert nrt.brightness(hi)["bright_share"] > 0.99
     assert nrt.brightness(lo + hi)["centroid_hz"] == pytest.approx(1150, abs=30)
+
+
+# ── Каталог renardo_lib (#6302: путь зависит от Python образа) ───────────────────────────────────────────────
+
+
+def _rig_args(tmp_path: Path, renardo=None) -> argparse.Namespace:
+    return argparse.Namespace(renardo=renardo, samples=str(tmp_path / "samples"), out=str(tmp_path / "out"),
+                              sclang="sclang", scsynth="scsynth", timeout=1.0)
+
+
+def test_renardo_directory_defaults_to_the_package_installed_in_this_python(tmp_path, monkeypatch):
+    """Каталог пакета зависит от Python образа (в образе Lyrical — окружение), поэтому в скрипт не зашит."""
+    package = tmp_path / "site-packages" / "renardo_lib"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("raise RuntimeError('импорт поднимает Renardo')\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(package.parent))
+    monkeypatch.delitem(sys.modules, "renardo_lib", raising=False)
+
+    assert nrt.installed_renardo() == package
+    assert nrt._rig(_rig_args(tmp_path)).renardo == package
+    assert "renardo_lib" not in sys.modules, "пакет найден без импорта"
+
+
+def test_explicit_renardo_directory_wins_over_the_installed_package(tmp_path, monkeypatch):
+    monkeypatch.setattr(nrt, "installed_renardo", lambda: tmp_path / "installed")
+    assert nrt._rig(_rig_args(tmp_path, renardo=str(tmp_path / "wheel" / "renardo_lib"))).renardo == (
+        tmp_path / "wheel" / "renardo_lib"
+    )
+
+
+def test_missing_renardo_package_is_reported_before_anything_is_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(nrt, "installed_renardo", lambda: None)
+    with pytest.raises(SystemExit, match="--renardo"):
+        nrt._rig(_rig_args(tmp_path))
+    assert not (tmp_path / "out").exists()

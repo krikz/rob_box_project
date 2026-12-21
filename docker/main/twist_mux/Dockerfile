@@ -1,7 +1,7 @@
 # twist_mux для мультиплексирования команд скорости
 # Приоритизирует команды от разных источников (joystick > nav2)
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh
 
 FROM ${BASE_IMAGE}
@@ -28,9 +28,11 @@ RUN if [ -n "$APT_PROXY" ]; then \
         fi \
     fi
 
-# Установка twist_mux
-RUN apt-get update && apt-get install -y \
+# Установка twist_mux и twist_stamper. Lyrical (#6302): diff_drive_controller принимает только TwistStamped,
+# а источники команд пишут Twist — штамп времени ставит twist_stamper на выходе mux (start_twist_mux.sh).
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-${ROS_DISTRO}-twist-mux \
+    ros-${ROS_DISTRO}-twist-stamper \
     && rm -rf /var/lib/apt/lists/*
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 

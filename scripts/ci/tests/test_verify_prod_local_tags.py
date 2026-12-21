@@ -59,10 +59,10 @@ PROD_PINS = {
     for component, pins in STAGING_PINS.items()
 }
 # В registry есть 14 из 16 prod-тегов; у teleop и quest — только плавающие.
-PROD_MISSING = {"teleop-humble-latest-b2e7144", "quest-humble-latest-b2e7144"}
+PROD_MISSING = {"teleop-lyrical-latest-b2e7144", "quest-lyrical-latest-b2e7144"}
 
 
-def _image_name(pin_var: str, ros_distro: str = "humble") -> str:
+def _image_name(pin_var: str, ros_distro: str = "lyrical") -> str:
     return f"{pin_var[: -len('_TAG')].lower().replace('_', '-')}-{ros_distro}"
 
 
@@ -201,12 +201,22 @@ def test_missing_pin_fails_closed_before_any_ssh(tmp_path, registry):
     assert "✅ teleop" not in proc.stdout
 
 
+def test_humble_tag_cannot_satisfy_lyrical_preflight(tmp_path, registry):
+    root = _repo_copy(tmp_path, {"main": {"TELEOP_TAG": "dev-abc1234"}}, "dev")
+    addr = registry({"teleop-humble-dev-abc1234"})
+
+    proc = _run(root, "dev", addr)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "teleop-lyrical-dev-abc1234" in proc.stdout
+
+
 def test_floating_pin_is_rejected(tmp_path, registry):
     """Пин `latest` вместо `latest-<sha>` — плавающий тег: ::error, rc 1,
     даже если такой образ в registry есть."""
     pins = {"main": {"TELEOP_TAG": "latest"}}
     root = _repo_copy(tmp_path, pins, "latest")
-    addr = registry({"teleop-humble-latest"})
+    addr = registry({"teleop-lyrical-latest"})
 
     proc = _run(root, "latest", addr)
 
@@ -280,7 +290,7 @@ def test_only_a_tag_without_variables_counts_as_static(tmp_path, registry):
     compose_text = (
         "services:\n"
         "  built:\n"
-        "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}\n"
+        "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-lyrical}-${TELEOP_TAG:-${IMAGE_TAG}}\n"
         "  channel:\n"
         "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supercollider-${IMAGE_TAG:-local}\n"
         "  fixed:\n"
@@ -300,9 +310,9 @@ def test_only_a_tag_without_variables_counts_as_static(tmp_path, registry):
 
 
 def test_image_name_rule_matches_compose():
-    """Правило `<VAR>_TAG → <var-with-dashes>-humble` — не догадка: каждый пин
+    """Правило `<VAR>_TAG → <var-with-dashes>-lyrical` — не догадка: каждый пин
     из настоящих .image-versions.* обязан встречаться в compose своего компонента
-    именно как `image: …:<имя>-${ROS_DISTRO:-humble}-${VAR:-…}`. Пинов образов площадки в этих файлах нет
+    именно как `image: …:<имя>-${ROS_DISTRO:-lyrical}-${VAR:-…}`. Пинов образов площадки в этих файлах нет
     (консоль quest — site_only, #5848; её строку образа сверяет test_service_manifest_sync.py)."""
     checked = 0
     for pin_file in sorted((ROOT / "docker").glob("*/.image-versions.*")):
@@ -318,7 +328,7 @@ def test_image_name_rule_matches_compose():
             if not var.endswith("_TAG"):
                 continue
             base = var[: -len("_TAG")].lower().replace("_", "-")
-            needle = "}:" + base + "-${ROS_DISTRO:-humble}-${" + var + ":-"
+            needle = "}:" + base + "-${ROS_DISTRO:-lyrical}-${" + var + ":-"
             assert needle in compose_text, (
                 f"{pin_file}: {var} → {base}, но в {compose} нет строки образа "
                 f"с этой парой (правило имени разошлось с compose)"
@@ -331,7 +341,7 @@ def test_production_pins_are_sha_suffixes_not_floating():
     """Production-деплой берёт пины из docker/*/.image-versions.latest
     (workflow: environment=production → IMAGE_TAG=latest). Каждый *_TAG обязан
     быть latest-<sha>, не плавающим latest/dev/test/local: иначе local+production
-    снова выкачает голый *-humble-latest, как в инциденте #4653."""
+    снова выкачает голый *-lyrical-latest, как в инциденте #4653."""
     floating = {"latest", "dev", "test", "local"}
     checked = 0
     for pin_file in sorted((ROOT / "docker").glob("*/.image-versions.latest")):

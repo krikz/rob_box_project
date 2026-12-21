@@ -67,9 +67,9 @@ def test_drive_limits_stay_within_the_chassis_limiter():
     """Выше ограничителя ``diff_drive_controller`` нельзя: одометрия open_loop интегрирует команду до него."""
     chassis = yaml.safe_load(CONTROLLERS.read_text(encoding="utf-8"))["diff_drive_controller"]["ros__parameters"]
     accel, decel = yag.drive_accel_from_nav2(_nav2())
-    assert chassis["linear.x.has_acceleration_limits"] is True
+    # diff_drive_controller 6.x (#6302): флагов has_*_limits нет, торможение шасси — max_deceleration (<= 0).
     assert accel <= float(chassis["linear.x.max_acceleration"])
-    assert decel <= abs(float(chassis["linear.x.min_acceleration"]))
+    assert decel <= abs(float(chassis["linear.x.max_deceleration"]))
 
 
 @pytest.mark.parametrize("key", ["max_accel", "max_decel"])

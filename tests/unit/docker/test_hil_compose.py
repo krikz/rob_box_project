@@ -85,6 +85,10 @@ def test_hil_runs_only_router_and_gazebo_on_sandbox():
     assert active == {"zenoh-router", "gazebo"}
     for name in NAV_SERVICES:
         assert SIM_HIL[name]["profiles"] == ["sim-only"], name
+    # Сторож сирот в HIL — контейнер робота (оверлей main ниже); его копия на песочнице отменяла бы те же цели.
+    assert SIM_HIL["followpath-watchdog"]["profiles"] == ["sim-only"]
+    # Сторож корпуса в HIL — тоже контейнер робота (#6629): копия на песочнице слала бы стоп мимо него.
+    assert SIM_HIL["proximity-guard"]["profiles"] == ["sim-only"]
     assert SIM_HIL["gazebo"]["depends_on"] == ["zenoh-router"]
 
 
@@ -187,11 +191,13 @@ def test_main_overlay_touches_only_nav_loop():
         allowed = {"USE_SIM_TIME"} | ({"RTABMAP_START_MODE"} if name == "rtabmap" else set())
         allowed |= {"HIL_GUARD_SOUND"} if name == "proximity-guard" else set()
         # + robot-state-publisher (#5790): наклон камеры в URDF робота на время HIL - тот же, что у камеры сима.
-        allowed |= {"CAMERA_TILT_UP_DEG"} if name == "robot-state-publisher" else set()
+        # + курс лидара (#6715): на роботе звено lslidar_n10 повёрнуто на -7,7°, лидар Gazebo идеальный - в HIL 0.
+        allowed |= {"CAMERA_TILT_UP_DEG", "LIDAR_MOUNT_YAW_DEG"} if name == "robot-state-publisher" else set()
         if name == "proximity-guard":
             assert _env(svc)["HIL_GUARD_SOUND"] == "${HIL_GUARD_SOUND:-off}"
         if name == "robot-state-publisher":
             assert _env(svc)["CAMERA_TILT_UP_DEG"] == "${HIL_CAMERA_TILT_UP_DEG:-0}"
+            assert _env(svc)["LIDAR_MOUNT_YAW_DEG"] == "0"
         assert set(_env(svc)) == allowed, name
 
 

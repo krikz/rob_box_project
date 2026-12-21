@@ -81,7 +81,6 @@ on:
           - oak-d
           - led-matrix
           - ceiling-camera
-          - apriltag
           - vision-hailo
           # zenoh-router здесь нет: его образ (eclipse/zenoh с исправлением,
           # ADR-0179) собирает отдельный workflow "L: Build Zenoh Router" из
@@ -110,7 +109,7 @@ env:
   GHCR_REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/krikz/rob_box
   LOCAL_PREFIX: localhost:5000/krikz/rob_box
-  ROS_DISTRO: humble
+  ROS_DISTRO: lyrical
 
 permissions:
   contents: write  # Required for git push of .image-versions files
@@ -310,13 +309,6 @@ jobs:
                   BUILD_CONTEXT="docker/vision"
                   BASE_IMAGE="localhost:5000/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO}"
                   ;;
-                "apriltag")
-                  SERVICE_NAME="apriltag"
-                  IMAGE_NAME="apriltag"
-                  DOCKERFILE="docker/vision/apriltag/Dockerfile"
-                  BUILD_CONTEXT="docker/vision"
-                  BASE_IMAGE="localhost:5000/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO}"
-                  ;;
                 "vision-hailo"|"vision_hailo")
                   # ADR-0089 Phase 1 (issue #2349): AI HAT+ 26 TOPS
                   # inference. Stub-режим поверх ros2-zenoh базы (как quest).
@@ -440,7 +432,7 @@ jobs:
           GEN=(python3 scripts/ci/gen_build_matrix.py
             --manifest docker/build-manifest.yaml
             --pi "$PI_TYPE")
-          # Сервиса вне манифеста (apriltag) правило не касается: зависимых у него нет.
+          # Сервиса вне манифеста правило не касается: зависимых у него нет.
           MANIFEST_SERVICES=" $("${GEN[@]}" --mode services --format shell) "
           case "$MANIFEST_SERVICES" in
             *" ${IMAGE_NAME} "*) ;;
@@ -513,7 +505,8 @@ jobs:
           mkdir -p docker/vision/vision-hailo/wheels
           # Канонично — /opt/rob_box/vendor. Fallback — /tmp (проброшен в runner'ы).
           # Нужны ОБА: wheel (python) + libhailort.so.4.24.0 (из .deb).
-          for f in hailort-4.24.0-cp310-cp310-linux_aarch64.whl libhailort.so.4.24.0; do
+          # feature/lyrical: Python 3.14 → колесо cp314 (hailo-vendor-artifacts.md §8, #6302).
+          for f in hailort-4.24.0-cp314-cp314-linux_aarch64.whl libhailort.so.4.24.0; do
             if [ -f "/opt/rob_box/vendor/${f}" ]; then
               cp "/opt/rob_box/vendor/${f}" docker/vision/vision-hailo/wheels/
             elif [ -f "/tmp/${f}" ]; then
@@ -776,7 +769,6 @@ jobs:
           echo "  - oak-d"
           echo "  - led-matrix (led_matrix)"
           echo "  - ceiling-camera"
-          echo "  - apriltag"
           echo ""
           echo "Base images:"
           echo "  - ros2-zenoh"

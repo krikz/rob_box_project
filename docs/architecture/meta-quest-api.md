@@ -144,7 +144,7 @@ payload. Он не является частью текущего wire-прот�
 | `lidar_2d` | `stream_id` из `subscribe_ack` | little-endian float32: `[angle_min, angle_max, angle_inc, range_min, range_max, time_increment, scan_time, n_points]` + `n_points × float32 ranges` + `n_points × float32 intensities` (соответствует `sensor_msgs/LaserScan` ROS2 msg). **`n_points` — тоже float32**, весь заголовок однороден: читать его как uint32 нельзя |
 | `lidar_3d` | `stream_id` из `subscribe_ack` | zstd-compressed MessagePack: подвыборка PointCloud2 до 10k точек, `{n_points, frame_id, fields: ["x","y","z","intensity"], points: [[x,y,z,i], ...]}` |
 | `map_2d` | `stream_id` из `subscribe_ack` | MessagePack `{resolution, width, height, origin_x, origin_y, robot_x, robot_y, robot_yaw, ts_ms, png?}` — SLAM-решётка `/rtabmap/map` как RGBA PNG + поза робота из tf `map → base_link`. Поле `png` необязательно: кадр БЕЗ него — лёгкое обновление позы (5 Гц, ~140 байт), кадр С ним — новая картинка карты. `robot_*` = `null`, если tf ещё не собрался |
-| `robot_status` | `stream_id` из `subscribe_ack` | MessagePack `{battery_pct, battery_v, wifi_rssi, mode, vel_linear, vel_angular, ts_ms, robot_age_ms, supervisor_service, type_mismatch_count}` — 1 Hz. `battery_pct` = `-1`, `battery_v` = `null` — источника заряда нет. `wifi_rssi` — уровень сигнала Wi-Fi **машины, где работает узел** (`/proc/net/wireless`), дБм; `0` — источника нет. У консоли площадки источник выключен (`wifi_iface: none`): там это сигнал площадки, а не робота (issue #5768). `robot_age_ms` — сколько миллисекунд назад узел получил `/odom` робота; `-1` — ещё не получал. У консоли площадки это показатель линка робот — площадка: мостик показывает его ячейкой «РОБОТ». Поле необязательное: без него (узел старше #5768) клиент показывает «—». `supervisor_service` — видна ли узлу служба `/supervisor/execute`, через которую идут руль и режимы (§5.2): `"ok"`; `"missing"` — служба не видна три проверки подряд (проверка раз в секунду), а арбитр при этом слышен; `"unknown"` — арбитр молчит, узел ещё не проверял или спросить нечем. При `missing` мостик пишет в ячейке «РУЛЬ» «НЕТ СЛУЖБЫ» и ставит строку тревоги «Служба руля не видна — руль недоступен»; свой уже взятый руль остаётся «МОЙ». Поле необязательное: без него (узел старше #5817) клиент считает `unknown` и ничего не показывает (issue #5817). `type_mismatch_count` — сколько тем и служб узел консоли и робот не слышат друг у друга из-за разных версий сообщения (сверка типов узла с графом ROS раз в 15 с; на Lyrical такие темы молча не работают — образ консоли собран не с того коммита, что платы). Больше нуля — мостик пишет в шестой ячейке таблицы «ВЕРСИИ: разные: N» красным (цель навигации важнее). Имена тем — в `/healthz` узла (`robot.type_mismatch`) и в его журнале. Поле необязательное: без него клиент считает 0 (эпик #6302) |
+| `robot_status` | `stream_id` из `subscribe_ack` | MessagePack `{battery_pct, battery_v, wifi_rssi, mode, vel_linear, vel_angular, ts_ms, robot_age_ms, supervisor_service, type_mismatch_count, dock_service}` — 1 Hz. `battery_pct` = `-1`, `battery_v` = `null` — источника заряда нет. `wifi_rssi` — уровень сигнала Wi-Fi **машины, где работает узел** (`/proc/net/wireless`), дБм; `0` — источника нет. У консоли площадки источник выключен (`wifi_iface: none`): там это сигнал площадки, а не робота (issue #5768). `robot_age_ms` — сколько миллисекунд назад узел получил `/odom` робота; `-1` — ещё не получал. У консоли площадки это показатель линка робот — площадка: мостик показывает его ячейкой «РОБОТ». Поле необязательное: без него (узел старше #5768) клиент показывает «—». `supervisor_service` — видна ли узлу служба `/supervisor/execute`, через которую идут руль и режимы (§5.2): `"ok"`; `"missing"` — служба не видна три проверки подряд (проверка раз в секунду), а арбитр при этом слышен; `"unknown"` — арбитр молчит, узел ещё не проверял или спросить нечем. При `missing` мостик пишет в ячейке «РУЛЬ» «НЕТ СЛУЖБЫ» и ставит строку тревоги «Служба руля не видна — руль недоступен»; свой уже взятый руль остаётся «МОЙ». Поле необязательное: без него (узел старше #5817) клиент считает `unknown` и ничего не показывает (issue #5817). `type_mismatch_count` — сколько тем и служб узел консоли и робот не слышат друг у друга из-за разных версий сообщения (сверка типов узла с графом ROS раз в 15 с; на Lyrical такие темы молча не работают — образ консоли собран не с того коммита, что платы). Больше нуля — мостик пишет в шестой ячейке таблицы «ВЕРСИИ: разные: N» красным (цель навигации важнее). Имена тем — в `/healthz` узла (`robot.type_mismatch`) и в его журнале. Поле необязательное: без него клиент считает 0 (эпик #6302). `dock_service` — виден ли узлу сервер стыковки робота (действие `/dock_robot`, opennav_docking): те же слова и то же правило, что у `supervisor_service`. При `missing` плитка «СТАНЦИЯ» гасит кнопки и пишет «НЕТ СТЫКОВКИ» (станции у робота пока нет); идущую стыковку отменить можно. Поле необязательное: без него клиент кнопки не гасит (#6302). То же слово — в `/healthz` узла (`robot.dock_service`) |
 | `voice_state` | `stream_id` из `subscribe_ack` | MessagePack `{state: "idle"\|"listening"\|"thinking"\|"speaking"\|"denied", ts_ms, utterance_id?, holder_id?, detail?}` — event-driven. См. §6 `JSON_EVENT{type:voice_state}` для семантики `denied`/`holder_id`/`detail` (добавлены в PR #1930 + #1933 под аудит G8/G19, см. issue #1912). |
 | `person_detections` | `stream_id` из `subscribe_ack` | MessagePack `{ts_ms, detections: [{id, cls, x, y, z, w, h, conf, name?, pid?}]}` — рамки детектора робота (`/vision/hailo/events`, #6037): `x, y` — центр, `w, h` — размер (доли кадра главной камеры), `z` — расстояние, м (−1 — неизвестно), `cls` — класс COCO или `face` (`name` — узнанное лицо, `pid` — id человека в базе лиц, `embedding_id`, не длиннее 64 знаков, #5767); кадры ≤5 Гц, пустой кадр — рамки погасить (`streams/detections.py`) |
 | `nav_path` (topic_id `0x1104`) | `stream_id` из `subscribe_ack` | MessagePack `{frame: "map", n, xy: bin, ts_ms}` — глобальный план Nav2 из `/plan` (`nav_msgs/Path`, публикует `planner_server`). `xy` — `n` пар little-endian float32 `[x0, y0, x1, y1, …]` в кадре `map`, прорежено до ≤ 200 точек (первая и последняя сохраняются). `n = 0` — «пути нет» (цель завершилась), клиент гасит линию. Путь не в `map` сервер не шлёт. Клиент сам кладёт точки в `base_link` по позе из `map_2d` (issue #3151). План идёт от любой цели Nav2, не только поставленной из шлема: путь своей цели клиент держит, пока она жива, чужой — пока кадры свежее 3 с (issue #5660) |
@@ -333,6 +333,8 @@ payload. Он не является частью текущего wire-прот�
 | `preview_voice` | implemented | Phase 2 / AV-27 | preview audio events + `BINARY_FRAME` |
 | `nav_goal` | implemented | Captain Bridge волна 2 / #3151 | `nav_goal_ack` или `nav_goal_nack`; дальше `nav_status` (Nav2 `navigate_to_pose`) |
 | `nav_cancel` | implemented | Captain Bridge волна 2 / #3151 | `nav_cancel_ack`; итог — `nav_status{state:"canceled"}` |
+| `dock` | implemented | Lyrical / #6302 | `dock_ack` или `dock_nack`; дальше `dock_status` (opennav_docking `dock_robot` / `undock_robot`) |
+| `dock_cancel` | implemented | Lyrical / #6302 | `dock_cancel_ack`; итог — `dock_status{state:"canceled"}` |
 | `client_report` | implemented | #5539 / #5579 | строка `quest: client_report …` в журнале узла; ответа нет (§7) |
 | `client_journal` | implemented | #5672 | строки `quest: client_journal …` в журнале узла; ответа нет (§7) |
 | `face_list` / `face_photo` | implemented | ADR-0135 / #6033, #6051, #6103 | список лиц (сегодня / все / без имени / кандидаты на склейку — `filter: "candidates"`, группы похожих лиц по всей базе: в строках `group`, `similarity`, `same_name`, в событии `groups`; страницы по 30 — `offset`, у владельца фильтр `all@30`) и снимок лица у владельца лиц `/perception/people` (`People.srv` OP_LIST / OP_PHOTO) → события `face_list` / `face_photo`, когда служба ответит (срок 8 с, не больше 4 вызовов в полёте; `rob_box_quest/faces_relay.py`) |
@@ -643,6 +645,34 @@ Phase 2 (R10). Сервер отвечает `JSON_EVENT{type: "stream_list", it
 «Взять руль»), — сначала `nav_cancel`, затем заявка на руль: иначе цель проснулась бы,
 как только руль отпустят.
 
+#### Докстанция с мостика (`dock` / `dock_cancel`, issue #6302)
+
+```json
+{ "cmd": "dock", "ts_ms": 1234567890, "seq": 5, "action": "dock" }
+{ "cmd": "dock", "ts_ms": 1234567890, "seq": 6, "action": "undock" }
+{ "cmd": "dock_cancel", "ts_ms": 1234567890 }
+```
+
+- `action: "dock"` — встать на станцию: сервер зовёт действие `dock_robot` (`nav2_msgs/DockRobot`, opennav_docking
+  Nav2 1.5) по имени станции из своей базы (`use_dock_id`, `dock_id` — параметр узла консоли, по умолчанию
+  `home`), с подъездом к точке ожидания (`navigate_to_staging_pose`, срок подъезда 120 с). `action: "undock"` —
+  съехать: `undock_robot` (`nav2_msgs/UndockRobot`) с типом станции (`dock_type`, по умолчанию
+  `simple_charging_dock`). Станция у робота одна, поэтому шлем шлёт только «что сделать».
+- Гейт — тот же, что у `nav_goal`: держатель `teleop_floor` (`dock_nack{reason:"floor_held"}`) и emergency lock
+  (`emergency_active`). Нет сервера стыковки или `DockRobot` в образе (Humble) — `dock_unavailable`; идёт другая
+  стыковка или съезд — `dock_busy` (одна за раз). Своя nav-цель консоли снимается перед стыковкой: подъезд к станции —
+  цель Nav2, и она вытеснила бы нашу.
+- `dock_cancel` — без floor-гейта (как `nav_cancel`). `stop_emergency`, срабатывание сторожа и новая `nav_goal`
+  тоже отменяют стыковку. Сторож моста считает идущую стыковку «консоль управляла роботом» (§7).
+- Руль после `dock_ack` — как после `nav_goal_ack` (автопилот, issue #5761): клиент снимает взвод и отпускает руль,
+  иначе замок руля глушит подъезд и заезд. Взять руль, пока стыковка идёт, — сначала `dock_cancel`.
+
+Клиент мостика: в шлеме — мини-пульт «СТАНЦИЯ» справа от центра в полосе пультов
+(`webxr_client/src/scene/dock_tile.ts`), на пульте `?desk=1` — блок «Станция» рядом с управлением; кнопки
+«НА СТАНЦИЮ» / «СО СТАНЦИИ», пока стыковка идёт — «ОТМЕНА». Строка состояния — по `dock_status`: шаг стыковки
+(«ЕДУ К СТАНЦИИ», «ИЩУ СТАНЦИЮ», «ЗАЕЗЖАЮ», «ЖДУ ЗАРЯД»), итог («НА СТАНЦИИ», «СЪЕХАЛ», «НЕ ВСТАЛ: не вижу
+станцию»).
+
 ### 5.1. Supervisor-команды (Phase 2, subprotocol `robbox-quest-v2`)
 
 Те же 4 supervisor-команды из §3 (`0x30`–`0x33`) доступны как `JSON_CMD`
@@ -807,6 +837,22 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 // журнале узла консоли. На мостике — «СДАЛСЯ: нет пути», «СДАЛСЯ: застрял». У Nav2 Humble итог цели пуст:
 // reason у такого aborted нет, как и раньше.
 { "type": "nav_cancel_ack", "had_goal": true, "ts_ms": 1234567890 }
+
+// issue #6302: докстанция. ack/nack/cancel_ack — только запросившей сессии; dock_status — broadcast всем.
+{ "type": "dock_ack",        "seq": 5, "action": "dock", "ts_ms": 1234567890 }   // ушло в сервер стыковки, НЕ «стыкуемся»
+{ "type": "dock_nack",       "seq": 5, "reason": "bad_payload"|"floor_held"|"emergency_active"|"dock_unavailable"|"dock_busy", "ts_ms": 1234567890 }
+{ "type": "dock_status",     "state": "accepted"|"rejected"|"active"|"succeeded"|"aborted"|"canceled",
+                             "seq": 5, "action": "dock"|"undock", "step": "controlling", "retries": 1, "elapsed_s": 12.5,
+                             "reason": "...", "ts_ms": 1234567890 }
+// active — обратная связь DockRobot, ≤ 2 Гц: step — шаг (DockRobot.Feedback.state по имени константы строчными:
+// nav_to_staging_pose, initial_perception, controlling, wait_for_charge, retry), retries — повторов, elapsed_s —
+// сколько идёт стыковка. У съезда обратной связи нет. Подъезд к точке ожидания — обычная цель Nav2: в это время
+// сервер стыковки молчит.
+// reason у aborted — код итога по имени константы установленного nav2_msgs строчными: "dock_not_in_db",
+// "dock_not_valid", "failed_to_stage", "failed_to_detect_dock", "failed_to_control", "failed_to_charge", "timeout",
+// "unknown"; код без имени — "dock_error_<код>". "dock_timeout" — консоль сама закрыла стыковку: сервер молчит дольше
+// 150 с (съезд — 60 с). rejected — "dock_rejected". Сообщение сервера (error_msg) — в журнале узла консоли.
+{ "type": "dock_cancel_ack", "had_goal": true, "ts_ms": 1234567890 }
 
 // issue #5698: сохранённые точки навигации активной карты реестра — broadcast всем: при изменении
 // и раз в 5 с (вошедший позже получает список не дольше чем через 5 с). Источник — тема робота
@@ -976,9 +1022,10 @@ QuestNode alert timer 1 Гц):**
   (`server/client_silence.py`, issue #5642): от клиента в последние 2,9 с
   (порог сторожа + 1,4 с запаса) шли
   команды `teleop_twist` с зажатым dead-man, либо руль у арбитра числится за
-  сеансом консоли, либо жива цель Nav2, поставленная из консоли. Тогда —
+  сеансом консоли, либо жива цель Nav2, поставленная из консоли, либо идёт
+  стыковка или съезд со станции из консоли (issue #6302). Тогда —
   нулевая команда в `cmd_vel_emergency`, блокировка руля до нового HELLO и
-  отмена своей цели (цель Nav2, поставленная с мостика, при настоящем обрыве
+  отмена своей цели и стыковки (цель Nav2, поставленная с мостика, при настоящем обрыве
   связи живёт 1,5 с вместо прежних 0,6 с). Сеанс, который только смотрел, робота не трогает:
   иначе заминка связи у зрителя ставит автономную поездку (стенд HIL
   13.12.2026: 0,6 с стоянки посреди цели Nav2). Сторож моста проверяет чаще
@@ -1355,3 +1402,5 @@ architect, issue #2196):
 | 2026-12-18 | issue #6221 | Плоская страница в шлеме, которую не трогали 5 мин (`FLAT_IDLE_MS`), — тоже ожидание: браузер Quest не прячет её, когда шлем засыпает (§4.1). Пульт `?desk=1` этого правила не знает. Кадры и команды не менялись. |
 | 2026-12-20 | эпик #6302 (Lyrical) | `nav_status{state:"aborted"}`: причина отказа от самого Nav2 — `reason: "nav2_error_<источник>_<константа>"` из `error_code` итога цели (Nav2 1.5: планировщик не нашёл пути, контроллер не видит хода, нет TF…), имена — из констант установленного `nav2_msgs` (§6). У Nav2 Humble итог пуст, причины нет, как раньше. На мостике у причин навигатора, планировщика и контроллера русский текст; `nav2_timeout` теперь «Nav2 молчит». Набор полей события не менялся. |
 | 2026-12-20 | эпик #6302 (Lyrical) | `robot_status`: новое необязательное поле `type_mismatch_count` — сколько тем и служб узел консоли и робот не слышат друг у друга из-за разных версий сообщения (§4). Больше нуля — на мостике ячейка «ВЕРСИИ: разные: N». Имена — по-прежнему в `/healthz` узла и в журнале. Остальные поля не менялись. |
+| 2026-12-20 | issue #6302 | Докстанция с мостика: команды `dock` {`seq`, `action`: `dock` или `undock`} и `dock_cancel` (→ opennav_docking `dock_robot` / `undock_robot`), события `dock_ack` / `dock_nack` / `dock_status` / `dock_cancel_ack` (§5, §6); каталог моста — ядро `v0.7.192`. Сторож моста считает идущую стыковку «консоль управляла роботом» (§7). Прежние форматы не менялись. |
+| 2026-12-21 | issue #6302 | `robot_status`: новое необязательное поле `dock_service` — виден ли узлу сервер стыковки робота (§4); плитка «СТАНЦИЯ» гасит кнопки, пока его нет. Прежние форматы не менялись. |

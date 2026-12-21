@@ -3,22 +3,24 @@ Launch file для базового тестирования AudioNode и LEDNod
 
 Issue #1004 fix (ADR-0004): каждый Node грузит СВОЙ per-node YAML
 (audio_node.yaml / led_node.yaml), а не общий voice_assistant.yaml.
+YAML узлов живут только в docker/sound/config/voice_assistant (#6302): ``config_dir`` обязателен.
 """
 
 from launch import LaunchDescription
 from launch_ros.actions import Node
 from launch.actions import DeclareLaunchArgument, LogInfo
-from launch.substitutions import LaunchConfiguration
-from ament_index_python.packages import get_package_share_directory
-import os
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 
 
 def generate_launch_description():
-    # Путь к per-node конфигам (issue #1004).
-    pkg_dir = get_package_share_directory('rob_box_voice')
-    config_dir = os.path.join(pkg_dir, 'config')
-    audio_node_yaml = os.path.join(config_dir, 'audio_node.yaml')
-    led_node_yaml = os.path.join(config_dir, 'led_node.yaml')
+    # Путь к per-node конфигам (issue #1004): каталог робота, копий в пакете нет (#6302).
+    config_dir_arg = DeclareLaunchArgument(
+        'config_dir',
+        description='Каталог YAML узлов: docker/sound/config/voice_assistant (на роботе /config/voice_assistant)'
+    )
+    config_dir = LaunchConfiguration('config_dir')
+    audio_node_yaml = PathJoinSubstitution([config_dir, 'audio_node.yaml'])
+    led_node_yaml = PathJoinSubstitution([config_dir, 'led_node.yaml'])
 
     # Аргументы
     use_sim_time_arg = DeclareLaunchArgument(
@@ -55,6 +57,7 @@ def generate_launch_description():
     )
     
     return LaunchDescription([
+        config_dir_arg,
         use_sim_time_arg,
         LogInfo(msg=['Запуск rob_box_voice базовых нод...']),
         audio_node,

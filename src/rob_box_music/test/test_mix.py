@@ -32,11 +32,13 @@ def _track(seed, track_no=1):
 
 
 def _events(track):
+    """События по ролям; нота — та, что слышно (подъём синта ``knowledge.synth_lift_semitones``, rob_box_project#6593)."""
     program, events = program_of(track, "A")
     slot_role = {slot: role for role, slot in program.slots.items()}
     by_role = defaultdict(list)
     for ev in events:
-        by_role[slot_role[ev.slot]].append(ev)
+        lift = kn.synth_lift_semitones(ev.synth) if ev.midi is not None else 0  # удар без высоты — как есть
+        by_role[slot_role[ev.slot]].append(replace(ev, midi=ev.midi - lift) if lift else ev)
     return by_role
 
 

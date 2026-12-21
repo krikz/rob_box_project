@@ -33,12 +33,19 @@ docker-container билдер берёт FROM из registry, а не из лок
 Поэтому по умолчанию push в локальный registry включён, если он отвечает
 (`--push` / `--no-push` — явно). Без registry: `docker run -d -p 5000:5000
 --restart=always --name registry registry:2`.
+
+База с неизменёнными входами не собирается, как в CI (#6657): тег по хешу
+входов (`<база>-<distro>-in-<хеш>`) уже в реестре, куда идёт push, — плавающие
+теги базы переводятся на него (scripts/ci/point_base_tags.py). Повтор сборки
+при всех слоях из кеша дал бы новый digest, и сервисы, консоль площадки в том
+числе, потеряли бы кеш FROM. Собрать заново — `--no-cache`.
 """
 
 from __future__ import annotations
 
 import argparse
 import functools
+import importlib.util
 import json
 import os
 import shlex
@@ -53,6 +60,15 @@ MANIFEST = REPO_ROOT / "docker" / "build-manifest.yaml"
 GEN = REPO_ROOT / "scripts" / "ci" / "gen_build_matrix.py"
 BUILDX = REPO_ROOT / "scripts" / "build" / "buildx_build.sh"
 SOURCE_HASH = REPO_ROOT / "scripts" / "ci" / "source_hash.sh"
+POINT_BASE_TAGS = REPO_ROOT / "scripts" / "ci" / "point_base_tags.py"
+MANIFEST_ACCEPT = ", ".join(
+    (
+        "application/vnd.docker.distribution.manifest.v2+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.oci.image.index.v1+json",
+    )
+)
 PRE_BUILD_HOOKS = {
     "fetch_hailort_wheel": REPO_ROOT / "scripts" / "ci" / "fetch_hailort_wheel.sh"
 }
@@ -143,6 +159,46 @@ def registry_up(host: str) -> bool:
         return False
 
 
+def input_image_in_registry(entry: dict, registry: str) -> bool:
+    """База с такими входами уже в реестре: тег `image` элемента базы отвечает 200.
+
+    Спрашиваем только у реестра, куда идёт push: тег входов называет реестр из
+    манифеста, в другом его не ищем. У сервисов `floating_tags` нет — для них
+    всегда False. Реестр не ответил — False: база соберётся, как раньше.
+    """
+    image = entry.get("image", "")
+    if not image or not entry.get("floating_tags"):
+        return False
+    host, _, rest = image.partition("/")
+    if host != registry or ":" not in rest:
+        return False
+    repo, tag = rest.rsplit(":", 1)
+    request = urllib.request.Request(  # noqa: S310 — локальный registry
+        f"http://{host}/v2/{repo}/manifests/{tag}", method="HEAD", headers={"Accept": MANIFEST_ACCEPT}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10):  # noqa: S310
+            return True
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+@functools.lru_cache(maxsize=None)
+def _point_base_tags():
+    spec = importlib.util.spec_from_file_location("point_base_tags", POINT_BASE_TAGS)
+    assert spec is not None and spec.loader is not None, POINT_BASE_TAGS
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def point_floating_tags(entry: dict) -> list[str]:
+    """Плавающие теги базы → образ её входов (тот же манифест). Строки «было → стало» для журнала."""
+    module = _point_base_tags()
+    registry = module.Registry("http://" + entry["image"].split("/", 1)[0])
+    return module.point(registry, entry["image"], entry["floating_tags"].splitlines())
+
+
 def build_env(entry: dict, args: argparse.Namespace, push: bool) -> dict[str, str]:
     build_args = [a for a in entry["build_args"].splitlines() if a]
     if entry.get("source_hash_arg"):
@@ -180,6 +236,16 @@ def run_one(entry: dict, args: argparse.Namespace, push: bool) -> bool:
             print(f"  pre_build: bash {PRE_BUILD_HOOKS[hook].relative_to(REPO_ROOT)}")
         for k, v in env.items():
             print(f"  {k}={shlex.quote(v)}")
+        return True
+    if push and not args.no_cache and input_image_in_registry(entry, args.registry):
+        print(f"  входы базы не менялись — сборка не нужна: {entry['image']}", flush=True)
+        module = _point_base_tags()
+        try:
+            for line in point_floating_tags(entry):
+                print(f"  {line}", flush=True)
+        except (module.PointError, module.RegistryError) as exc:
+            print(f"  ❌ плавающие теги не переведены: {exc}", flush=True)
+            return False
         return True
     if hook:
         subprocess.run(["bash", str(PRE_BUILD_HOOKS[hook])], check=True, cwd=REPO_ROOT)

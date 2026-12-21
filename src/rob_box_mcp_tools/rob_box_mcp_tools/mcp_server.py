@@ -166,7 +166,7 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
-from . import hil_pace, waypoints_topic
+from . import hil_pace, telemetry_feed, waypoints_topic
 from .mapping_state import MappingState
 from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
@@ -397,7 +397,7 @@ def _attach_speech_duck(node: Any, runtime: Any) -> Optional[SpeechDuck]:
 
     ``/voice/speech/event`` (владелец речи ``tts_node``) и ``/audio/vad`` (``audio_node``, фронты) →
     :class:`SpeechDuck` → ``/n_set 999 duck 0|1``; таймер снимает реплики с потерянным финалом и отпускает музыку
-    после удержания голоса. Без звукового сервера — нечего приглушать, подписок нет.
+    после удержания голоса, а в покое стоит (#6604). Без звукового сервера — нечего приглушать, подписок нет.
     """
     if runtime is None:
         return None
@@ -412,7 +412,7 @@ def _attach_speech_duck(node: Any, runtime: Any) -> Optional[SpeechDuck]:
     node.create_subscription(SpeechEvent, "/voice/speech/event",
                              lambda msg: duck.on_event(kinds.get(int(msg.kind), ""), msg.speech_id,
                                                        int(msg.duration_ms)), 20)
-    node.create_timer(TICK_S, duck.tick)
+    duck.idle_timer(node.create_timer(TICK_S, duck.tick))
     node.get_logger().info("🔉 приглушение музыки под речь: /voice/speech/event → /n_set 999 duck "
                            + " ".join(f"{k}={v:g}" for k, v in controls.items()))
     if voice is not None:
@@ -565,6 +565,11 @@ class MCPServer(Node):
         # Поза робота в кадре map для точек и «где ты» (#4390): TF map ← base_footprint,
         # слушатель /tf только на время запроса (постоянный жёг CPU, mcp-server-cpu-loop-2026-08-22).
         self.map_pose_source = MapPoseSource(lambda: OnDemandTf(self))
+
+        # Подача телеметрии (#6604): /odom (10 Гц) и /battery_state тулов - в своём узле и своём исполнителе. В
+        # исполнителе сервера каждое сообщение будило перебор сотни его сущностей: главный поток - 24,5 % ядра Sound
+        # Pi. До регистрации тулов: они подписываются при создании (без подачи - подписка самой ноды).
+        self.telemetry_feed = telemetry_feed.attach(self)
 
         # Регистрация инструментов
         self._register_tools()
@@ -1679,6 +1684,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        telemetry_feed.close(node)
         node.destroy_node()
         shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 

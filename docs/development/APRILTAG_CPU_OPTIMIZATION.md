@@ -1,5 +1,11 @@
 # AprilTag CPU Optimization Guide
 
+> **Lyrical (20.12.2026, #6575):** детектор `apriltag_ros` — компонент `AprilTagNode` в контейнере камеры
+> `/camera/camera_container` (`docker/vision/config/oak-d/launch/oakd_with_apriltag.launch.py`) и берёт **сырой**
+> кадр внутри процесса (`use_intra_process_comms`), `image_transport: raw`. Замер на роботе 15:55–16:01Z:
+> контейнер камеры 46,6–50,5 % ядра → 36,8–38,1 %, память 465 → 345 МиБ, `/detections` те же 5 Гц. Отдельного
+> процесса `apriltag_node` больше нет; разделы ниже — история (Humble) и параметры детектора, которые в силе.
+
 ## Проблема
 
 AprilTag детекция потребляет ~169% CPU на Raspberry Pi Vision (1.7 ядра ARM).
@@ -55,11 +61,10 @@ detector:
 i_fps: 3.0  # Еще меньше нагрузка
 ```
 
-#### 2. Использование сжатых изображений
-```yaml
-image_transport: compressed
-```
-Может помочь если узким местом является передача данных.
+#### 2. Сжатые изображения — больше не нужны
+На Humble детектор жил отдельным процессом и брал `image_transport: compressed`: драйвер всё время кодировал
+JPEG 1280×720 ради меток, детектор декодировал его обратно. С Lyrical (#6575) детектор в одном процессе с
+драйвером и берёт сырой кадр без кодирования — это и дешевле, и точнее (углы без JPEG-артефактов).
 
 #### 3. Миграция на `dai.node.AprilTag` (долгосрочно)
 Переход на встроенный AprilTag ноду DepthAI:
@@ -71,7 +76,14 @@ image_transport: compressed
 
 ## Тестирование
 
-### До оптимизации
+### Lyrical: детектор внутри контейнера камеры
+```bash
+# На Vision Pi: отдельного процесса apriltag_node нет — смотрим контейнер камеры целиком
+docker stats --no-stream oak-d
+# 20.12.2026: 36,8–38,1 % ядра (драйвер + детектор), /detections 5 Гц
+```
+
+### До оптимизации (Humble, отдельный процесс)
 ```bash
 # На Vision Pi
 top -p $(pgrep apriltag_node)

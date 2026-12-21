@@ -7,7 +7,7 @@
 # get_parameter("foo") в ноде находит foo БЕЗ префикса.
 #
 # Все ключи соответствуют declare_parameter() в audio_node.py 1:1.
-# Значения синхронизированы с src/rob_box_voice/config/audio_node.yaml.
+# Копия одна — эта (#6302: YAML узлов в пакете rob_box_voice больше нет).
 
 audio_node:
   ros__parameters:

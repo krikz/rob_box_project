@@ -59,7 +59,8 @@ SIGTERM_HANDLER = re.compile(r"signal\.signal\(\s*signal\.SIGTERM")
 # Опорные сервисы: если разбор сломается и начнёт считать всё подряд «self», тест это покажет.
 KNOWN = {
     ("main", "zenoh-router"): "plain",
-    ("main", "twist-mux"): "run",
+    # Lyrical (#6302): start_twist_mux.sh держит twist_mux и twist_stamper и сам пересылает им остановку.
+    ("main", "twist-mux"): "self",
     ("main", "ros2-control"): "run",
     ("main", "imu-filter"): "run",
     ("main", "perception"): "launch",

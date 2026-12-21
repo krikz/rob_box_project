@@ -189,8 +189,12 @@ class TwistMuxLocks:
         try:
             from std_msgs.msg import Bool  # noqa: PLC0415 — лениво: модуль импортируется в CI без ROS
 
-            node.create_subscription(Bool, JOYSTICK_LOCK_TOPIC, self._on(JOYSTICK_LOCK_TOPIC), 10)
-            node.create_subscription(Bool, TELEOP_LOCK_TOPIC, self._on(TELEOP_LOCK_TOPIC), 10)
+            from .. import telemetry_feed  # noqa: PLC0415 — модуль хоста робота, как Bool выше
+
+            # Через подачу телеметрии сервера (#6604): замки — 2×20 Гц, в исполнителе сервера это 40 пробуждений в
+            # секунду с перебором всех его сущностей — главный поток mcp_server на роботе 16,3 % после #6608.
+            telemetry_feed.subscribe(node, Bool, JOYSTICK_LOCK_TOPIC, self._on(JOYSTICK_LOCK_TOPIC), 10)
+            telemetry_feed.subscribe(node, Bool, TELEOP_LOCK_TOPIC, self._on(TELEOP_LOCK_TOPIC), 10)
         except Exception as exc:  # noqa: BLE001 — нет пакета = замка не видно, цель не слать
             node.get_logger().warning(f"#4694 замки twist_mux без подписок: {exc}")
 
@@ -239,7 +243,8 @@ def twist_mux_locks(node) -> TwistMuxLocks:
     """Замки ``twist_mux`` узла: одна пара подписок на узел, сколько бы тулов поездки их ни просило (#6035).
 
     Оба замка публикуются 20 Гц, а обратный вызов rclpy стоит около миллисекунды ЦП (#5473): своя пара подписок у
-    каждого тула поездки - 40 вызовов в секунду на тул впустую, ответ у всех один и тот же.
+    каждого тула поездки - 40 вызовов в секунду на тул впустую, ответ у всех один и тот же. Подписки - через подачу
+    телеметрии сервера (``telemetry_feed``, #6604), не в его исполнителе.
     """
     known = _TWIST_LOCKS.get(id(node))
     if known is None:

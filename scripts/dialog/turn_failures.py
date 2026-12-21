@@ -20,7 +20,8 @@
 * :data:`NO_SPEECH` — «ход без речи»: ход закончился (``📊 [turn]``), за :data:`SPEECH_GRACE_S` после конца у него нет
   ни начатой, ни ждущей очереди реплики, нет выступления, не зазвучал тул, который звучит сам
   (:data:`SOUNDING_TOOLS`), и законной причины молчать нет (:func:`legit_silence`):
-  ход тишины, перебитый ход, ответ текстом в чат, пас модели на подхват бэклога, Tier-1 без фразы
+  ход тишины, перебитый ход, ответ текстом в чат, пас модели на подхват бэклога, рефлекс голого вейка
+  (:func:`bare_wake_reflex`), Tier-1 без фразы
   (``turn.tier1_phrase``), ответ одним звуком или лицом на просьбу. Причина — чем ход кончился
   (:func:`silence_reason`).
 
@@ -85,6 +86,12 @@ TIER1_SILENT_KINDS: Tuple[str, ...] = ("stop_speech", "silence", "unsilence", "a
 STOP_ALL_KIND = "stop_all"
 #: Стадии конца хода, которые молчат законно: ход тишины и перебитый ход.
 SILENT_STAGES: Tuple[str, ...] = (kn.SILENCED_TURN_STAGE, "cancelled")
+#: Ход-рефлекс голого вейка (``address.BARE_WAKE``: «Робот» без слов, бэклог пуст): ход кончается на первой стадии
+#: (``finished`` на ``addressed``) без модели и без речи — по замыслу (``test_bare_wake_is_reflex_only_zero_llm`` ядра).
+#: Ответ ему — рефлекс стадии ``knowledge.REFLEXES["addressed"]``: звук «услышал» и кольцо к говорящему. Живой робот
+#: 14–21.12.2026 (Loki ``voice-assistant``): 6 из 7 вердиктов «ход без речи» — такое голое «робот», после которого
+#: человек говорил дальше уже с вейком.
+REFLEX_STAGE = kn.TURN_STAGES[0]
 #: Закрытие реплики без звука (``speech_owner``): встала в очередь, но не прозвучала.
 SPEECH_DEAD: Tuple[str, ...] = ("rejected", "cancelled")
 #: Класс тула «прочитал данные» (``knowledge.TOOL_CLASSES``): прочитал и ответил одним звуком — слова были должны
@@ -157,14 +164,21 @@ class _Turn:
 
 
 def legit_silence(turn: _Turn) -> bool:
-    """Ход молчит законно: тишина, перебивание, ответ текстом в чат, пас модели на подхват бэклога, Tier-1 без фразы,
-    ответ одним звуком или лицом на просьбу (данных ход не читал, ``turn.sound_owed``)."""
-    if turn.stage in SILENT_STAGES or turn.agent == kn.TEXT_CHANNEL_AGENT or turn.passed:
+    """Ход молчит законно: тишина, перебивание, ответ текстом в чат, пас модели на подхват бэклога, рефлекс голого
+    вейка, Tier-1 без фразы, ответ одним звуком или лицом на просьбу (данных ход не читал, ``turn.sound_owed``)."""
+    if turn.stage in SILENT_STAGES or turn.agent == kn.TEXT_CHANNEL_AGENT or turn.passed or bare_wake_reflex(turn):
         return True
     if turn.tier1:
         return tier1_silent(turn.tier1, turn.tools)
     tools = turn.tool_names()
     return bool(tools) and tools <= set(kn.SILENT_DONE_TOOLS)
+
+
+def bare_wake_reflex(turn: _Turn) -> bool:
+    """Ход голого вейка: кончился на стадии :data:`REFLEX_STAGE` исходом ``finished``, без тулов и Tier-1 — его ответ
+    рефлекс стадии (звук «услышал», кольцо), слов он не должен. Упавший ход кончается ``failed`` — он сюда не попадает.
+    """
+    return turn.stage == REFLEX_STAGE and turn.status == "finished" and not turn.tools and not turn.tier1
 
 
 def tier1_silent(kind: str, tools: Sequence[Tuple[str, str]]) -> bool:

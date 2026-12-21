@@ -25,7 +25,9 @@ const paths = {
   speed: "M3 18a10 10 0 1 1 18 0H3z M12 14l5-6",
   turn: "M4 10a8 8 0 1 1 2 8 M4 4v6h6",
   scan: "M3 8V3h5 M16 3h5v5 M3 16v5h5 M16 21h5v-5 M8 8h8v8H8z",
-  messages: "M3 4h18v13H9l-6 4z M7 9h10M7 13h6"
+  messages: "M3 4h18v13H9l-6 4z M7 9h10M7 13h6",
+  // Докстанция (#6302): вилка зарядки.
+  dock: "M9 2v5 M15 2v5 M6 7h12v4a6 6 0 0 1-12 0z M12 17v5"
 };
 export function icon(name: keyof typeof paths) {
   return `<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"

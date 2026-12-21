@@ -31,7 +31,12 @@ async def test_healthz_reports_the_robot_link_from_the_status_aggregator():
         body = await response.json()
     assert response.status == 200
     assert body["status"] == "ok"
-    assert body["robot"] == {"age_ms": 2500, "supervisor_service": "missing", "type_mismatch": []}
+    assert body["robot"] == {
+        "age_ms": 2500,
+        "supervisor_service": "missing",
+        "dock_service": "unknown",
+        "type_mismatch": [],
+    }
 
 
 @pytest.mark.asyncio
@@ -40,7 +45,22 @@ async def test_healthz_without_a_source_keeps_its_old_shape():
     async with TestClient(TestServer(build_app(server))) as client:
         body = await (await client.get("/healthz")).json()
     assert body["status"] == "ok"
-    assert "robot" not in body
+    assert "robot" not in body and "hil" not in body
+
+
+@pytest.mark.asyncio
+async def test_healthz_reports_the_hil_stand_for_the_site_watchdog():
+    """Робот на стенде HIL — одометрия молчит по замыслу стенда; сторож площадки читает это здесь (#6565)."""
+    server = WSSServer(bridge=NoOpBridge(), pin=PIN)
+    app = build_app(
+        server,
+        robot_health=lambda: {"age_ms": 68000, "supervisor_service": "ok", "type_mismatch": []},
+        hil_health=lambda: {"on": True, "world": "building_recess", "since": 1797550000.0},
+    )
+    async with TestClient(TestServer(app)) as client:
+        body = await (await client.get("/healthz")).json()
+    assert body["hil"] == {"on": True, "world": "building_recess", "since": 1797550000.0}
+    assert body["robot"]["age_ms"] == 68000
 
 
 def test_link_health_before_any_odometry_says_the_robot_was_never_heard():
@@ -48,8 +68,18 @@ def test_link_health_before_any_odometry_says_the_robot_was_never_heard():
     assert status.link_health(now_monotonic=5.0) == {
         "age_ms": -1,
         "supervisor_service": "unknown",
+        "dock_service": "unknown",
         "type_mismatch": [],
     }
+
+
+def test_link_health_says_whether_the_docking_server_is_seen():
+    """Станция без шлема: проверка после выкатки читает видимость сервера стыковки в /healthz (#6302)."""
+    status = StatusAggregator()
+    status.set_dock_service("missing")
+    assert status.link_health(now_monotonic=5.0)["dock_service"] == "missing"
+    status.set_dock_service("ok")
+    assert status.link_health(now_monotonic=5.0)["dock_service"] == "ok"
 
 
 def test_link_health_names_the_topics_with_another_message_version():

@@ -185,13 +185,15 @@ def face_env(live_env: Sequence[str]) -> Dict[str, str]:
 
 
 def _ros(cmd: str) -> List[str]:
-    return ["bash", "-lc", f"source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && {cmd}"]
+    # $ROS_DISTRO раскрывает bash внутри контейнера (переменная задана в образе) — дистрибутив образа, не хоста.
+    return ["bash", "-lc", f"source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash && {cmd}"]
 
 
 def speaker_cmd() -> List[str]:
     return _ros(
         "exec ros2 run rob_box_voice speaker_id_node --ros-args "
-        "--params-file $(ros2 pkg prefix rob_box_voice)/share/rob_box_voice/config/speaker_id_node.yaml "
+        # YAML узлов — только у робота (#6302): каталог монтируется в /config/voice_assistant, как у voice-assistant.
+        "--params-file /config/voice_assistant/speaker_id_node.yaml "
         "-p db_path:=/replay/voice/speakers.db "
         "-p memory_db_path:=/replay/voice/harness_voice.db "
         "-p voice_facts_db_path:=/replay/voice/voice_memory.db "
@@ -219,7 +221,8 @@ def build_plan(
          ("/tmp/hailort_uds.sock", "/tmp/hailort_uds.sock", "rw")],
         ["/dev/hailo0:/dev/hailo0"],
     )
-    voice = Container("voice", voice_image, speaker_cmd(), ros_env(), [replay_vol])
+    voice_config_vol = (os.path.join(repo, "docker", "sound", "config", "voice_assistant"), "/config/voice_assistant", "ro")
+    voice = Container("voice", voice_image, speaker_cmd(), ros_env(), [replay_vol, voice_config_vol])
     decoder = Container(
         "decoder", face_image, _ros("exec python3 /scene_set/decoder_node.py"), ros_env(), [replay_vol, tools_vol]
     )

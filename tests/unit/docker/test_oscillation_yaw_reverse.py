@@ -1,138 +1,61 @@
 """Oscillation блокирует реверс курса на стоянке у цели (#4682).
 
-Механизм — nav2_dwb_critics/src/oscillation.cpp, тег 1.1.20
-(sha256 0cc39942d7b18e35610a6cccc4c0dc68f93baae88ffa9e146127f553c3249dae).
-Смена знака wz взводит флаг, и противоположный знак объявляется осцилляцией,
-пока корпус не уедет на oscillation_reset_dist (0.05 м) или не повернётся на
-oscillation_reset_angle (0.2 рад). x_only_threshold (0.05) отслеживает wz
-только при |vx| <= 0.05, то есть как раз на стоянке.
+Повтор M1 (m1repeat_20261118T222220Z, Nav2 1.1.20): на стоянке 22:27:38..22:28:09
+команда прыгала wz −0.6 ↔ +0.3 при vx=0, XY не двигался. В /evaluation части тактов
+положительная полуось wz оборвана на Oscillation. Ниже не воспроизведение /cmd_vel,
+а пример на тех же скоростях: в debrief попадает только допустимая команда.
 
-Повтор M1 (m1repeat_20261118T222220Z): на стоянке 22:27:38..22:28:09 команда
-прыгала wz −0.6 ↔ +0.3 при vx=0, XY не двигался. Воспроизведение тех же правил
-по /cmd_vel дало 259 тактов, где wz>0 был бы отвергнут, первый — 22:27:37.424.
-В /evaluation тех тактов положительная полуось wz оборвана на Oscillation.
-
-Здесь не исходник Nav2, а точная копия его правил: исходника в репо нет,
-пакетный .so патчем не проверяется. Тест фиксирует, какое правило режет реверс
-и какое минимальное изменение его отпускает, не отключая защиту.
+Модель Nav2 1.5.4 общая с #4475 (dwb_oscillation.py). Изолируем сброс по углу:
+как в повторе M1, сброс по времени выключен. Это не настройка робота сегодня.
 """
 
 from __future__ import annotations
 
-import math
-
-RESET_DIST = 0.05
-RESET_ANGLE = 0.2
-X_ONLY = 0.05
+import pytest
+from dwb_oscillation import Oscillation
 
 
-class Trend:
-    def __init__(self):
-        self.sign = 0
-        self.positive_only = False
-        self.negative_only = False
-
-    def reset(self):
-        self.sign = 0
-        self.positive_only = False
-        self.negative_only = False
-
-    def update(self, velocity):
-        flipped = False
-        if velocity < 0.0:
-            if self.sign > 0:
-                self.negative_only = True
-                flipped = True
-            self.sign = -1
-        elif velocity > 0.0:
-            if self.sign < 0:
-                self.positive_only = True
-                flipped = True
-            self.sign = 1
-        return flipped
-
-    def oscillating(self, velocity):
-        return (self.positive_only and velocity < 0.0) or (self.negative_only and velocity > 0.0)
+def _reverse_blocked(critic: Oscillation, yaws: tuple[float, ...], direction: int = 1) -> list[tuple[bool, bool]]:
+    """Запрет возврата к начальному знаку wz до и после debrief каждого такта."""
+    result = []
+    reverse = direction * 0.3
+    for tick, yaw in enumerate(yaws):
+        critic.prepare((0.0, 0.0, direction * yaw))
+        chosen = reverse if tick == 0 else direction * -0.6
+        assert not critic.rejects(0.0, chosen), "нельзя выбирать отвергнутую команду"
+        before = critic.rejects(0.0, reverse)
+        critic.debrief(0.0, chosen, now=0.05 * tick)
+        result.append((before, critic.rejects(0.0, reverse)))
+    return result
 
 
-class Oscillation:
-    """Копия OscillationCritic::debrief/scoreTrajectory, без ROS."""
-
-    def __init__(self, reset_angle=RESET_ANGLE, x_only=X_ONLY):
-        self.reset_angle = reset_angle
-        self.x_only = x_only
-        self.theta = Trend()
-        self.prev = None
-
-    def debrief(self, vx, wz, pose):
-        # Порядок из oscillation.cpp: resetAvailable() смотрит флаги и позу
-        # прошлого такта, и только потом setOscillationFlags пишет текущую
-        # команду. Иначе поворот, накопленный до команды, флаг не снимает.
-        if self.prev and (self.theta.positive_only or self.theta.negative_only):
-            dist = math.hypot(pose[0] - self.prev[0], pose[1] - self.prev[1])
-            if dist > RESET_DIST or abs(pose[2] - self.prev[2]) > self.reset_angle:
-                self.theta.reset()
-        if self.x_only < 0.0 or abs(vx) <= self.x_only:
-            if self.theta.update(wz):
-                self.prev = pose
-
-    def rejects(self, wz):
-        return self.theta.oscillating(wz)
-
-
-def _drive(critic, commands):
-    """commands: (vx, wz, pose).
-
-    Порядок как в контроллере: scoreTrajectory смотрит флаг, оставленный
-    прошлым debrief, и только потом debrief записывает текущую команду.
-    """
-    rejected = 0
-    for vx, wz, pose in commands:
-        critic.debrief(vx, wz, pose)
-        if wz > 0.0 and critic.rejects(wz):
-            rejected += 1
-    return rejected
-
-
-# Стоянка: корпус на месте, курс за каждый такт сдвигается меньше порога
-# 0.2 рад. Команда крутит в минус, потом нужен реверс в плюс. Так было
-# 22:27:38..22:28:09: wz прыгал −0.6 ↔ +0.3, XY не двигался.
-STALL = [
-    (0.0, -0.6, (0.0, 0.0, 0.00)),
-    (0.0, 0.3, (0.0, 0.0, -0.04)),
-    (0.0, -0.6, (0.0, 0.0, -0.02)),
-    (0.0, 0.3, (0.0, 0.0, -0.06)),
-]
+STALL = (0.0, 0.02, -0.02)
 
 
 def test_current_rules_reject_the_yaw_reverse_while_standing():
-    # Курс сдвинулся максимум на 0.06 рад — меньше 0.2, XY не двигался.
-    # Флаг взводится на возврате к минусу и держится: второй реверс в плюс
-    # отвергнут. Первый реверс флаг ещё не застал — его режет следующий такт.
-    rejected = _drive(Oscillation(), STALL)
-    assert rejected == 1
+    # Смена знака на втором такте. Оттуда до третьего — 0.04 рад при пороге 0.2.
+    assert _reverse_blocked(Oscillation(), STALL) == [(False, False), (False, True), (True, True)]
 
 
 def test_reset_angle_below_the_stall_swing_lets_the_reverse_through():
-    # Корпус между сменой знака и следующим реверсом повернулся на 0.04 рад.
-    # Порог 0.03 это видит и снимает флаг до проверки реверса.
-    rejected = _drive(Oscillation(reset_angle=0.03), STALL)
-    assert rejected == 0
-
-    # Защита жива и при новом пороге, если корпус не повернулся и не проехал:
-    # флаг не снимается, возврат к прежнему знаку режется.
-    stuck = [
-        (0.0, -0.6, (0.0, 0.0, 0.0)),
-        (0.0, 0.3, (0.0, 0.0, 0.0)),
-        (0.0, -0.6, (0.0, 0.0, 0.0)),
-        (0.0, 0.3, (0.0, 0.0, 0.0)),
-    ]
-    assert _drive(Oscillation(reset_angle=0.03), stuck) == 1
+    # Поворот на 0.04 рад снимает флаг при пороге 0.03, но только ДЛЯ СЛЕДУЮЩЕГО такта.
+    assert _reverse_blocked(Oscillation(oscillation_reset_angle=0.03), STALL)[-1] == (True, False)
+    assert _reverse_blocked(Oscillation(oscillation_reset_angle=0.03), (0.0, 0.0, 0.0))[-1] == (True, True)
 
 
 def test_x_only_threshold_does_not_help_while_standing():
-    # На стоянке |vx|=0 <= любого положительного порога, wz отслеживается.
-    # Поднять порог — не лечит. Лечит только порог < 0, но он отключит
-    # отслеживание wz всегда, и на ходу тоже.
-    rejected = _drive(Oscillation(x_only=0.0), STALL)
-    assert rejected == 1
+    # На стоянке |vx|=0. При отрицательном пороге wz отслеживается и на ходу.
+    for threshold in (0.0, -1.0):
+        assert _reverse_blocked(Oscillation(x_only_threshold=threshold), STALL)[-1] == (True, True)
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_crossing_pi_is_not_a_full_turn(direction):
+    # Сверено с OscillationCritic 1.5.4: от взвода на −3.10 до +3.10 всего 0.083 рад,
+    # до +2.90 уже 0.283 рад. Сбрасывать запрет при самом переходе через ±π рано.
+    assert _reverse_blocked(Oscillation(), (-3.11, -3.10, 3.10, 2.90), direction) == [
+        (False, False),
+        (False, True),
+        (True, True),
+        (True, False),
+    ]

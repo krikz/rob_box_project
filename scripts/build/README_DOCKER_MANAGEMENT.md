@@ -16,7 +16,7 @@ source scripts/build/set-docker-tags.sh
 
 # После выполнения будут установлены переменные окружения:
 # - IMAGE_TAG (latest, dev, test, rc-X.Y.Z)
-# - ROS_DISTRO (humble)
+# - ROS_DISTRO (lyrical)
 # - SERVICE_IMAGE_PREFIX (ghcr.io/krikz/rob_box)
 ```
 
@@ -55,12 +55,12 @@ Image tag: dev
 ✅ Docker теги настроены успешно!
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Будут использоваться образы с тегом: -humble-dev
+Будут использоваться образы с тегом: -lyrical-dev
 
 Примеры:
-  - ghcr.io/krikz/rob_box:voice-assistant-humble-dev
-  - ghcr.io/krikz/rob_box:oak-d-humble-dev
-  - ghcr.io/krikz/rob_box:rtabmap-humble-dev
+  - ghcr.io/krikz/rob_box:voice-assistant-lyrical-dev
+  - ghcr.io/krikz/rob_box:oak-d-lyrical-dev
+  - ghcr.io/krikz/rob_box:rtabmap-lyrical-dev
 ```
 
 ---
@@ -95,7 +95,6 @@ Image tag: dev
 **Vision Pi:**
 - `oak-d` - OAK-D camera driver
 - `lslidar` - LSLIDAR N10 driver
-- `apriltag` - AprilTag detector
 - `led-matrix` - LED matrix driver
 - `voice-assistant` - Voice assistant + animations
 - `perception` - Perception & dialogue system
@@ -112,8 +111,8 @@ Image tag: dev
 # Тег образа (по умолчанию: local)
 export IMAGE_TAG=local
 
-# ROS дистрибутив (по умолчанию: humble)
-export ROS_DISTRO=humble
+# ROS дистрибутив (по умолчанию: lyrical)
+export ROS_DISTRO=lyrical
 
 # Платформа (по умолчанию: linux/arm64)
 export PLATFORM=linux/arm64
@@ -128,18 +127,18 @@ export PLATFORM=linux/arm64
 Ветка: develop
 Платформа: linux/arm64
 Тег: local
-ROS дистрибутив: humble
+ROS дистрибутив: lyrical
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 📦 Сборка сервиса: voice-assistant
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Контекст: /path/to/rob_box_project
 Dockerfile: /path/to/docker/sound/voice_assistant/Dockerfile
-Образ: ghcr.io/krikz/rob_box:voice-assistant-humble-local
+Образ: ghcr.io/krikz/rob_box:voice-assistant-lyrical-local
 
 [build output...]
 
-✅ Успешно собран: ghcr.io/krikz/rob_box:voice-assistant-humble-local
+✅ Успешно собран: ghcr.io/krikz/rob_box:voice-assistant-lyrical-local
 ```
 
 **Производительность:**
@@ -187,7 +186,7 @@ git commit -m "feat: implement awesome feature"
 git push origin feature/my-awesome-feature
 
 # 7. GitHub Actions автоматически:
-#    - Соберёт образ с тегом -humble-test
+#    - Соберёт образ с тегом -lyrical-test
 #    - Запустит тесты
 #    - Мерджнет в develop если успешно
 ```
@@ -300,7 +299,7 @@ docker-compose config | grep image:
 **Симптомы:**
 ```
 docker-compose pull
-ERROR: pull access denied for ghcr.io/krikz/rob_box:voice-assistant-humble-wrong
+ERROR: pull access denied for ghcr.io/krikz/rob_box:voice-assistant-lyrical-wrong
 ```
 
 **Решение:**

@@ -199,13 +199,14 @@ def test_nav2_overlays_mounted_and_exist_for_every_choice():
 
 
 def test_mppi_checks_footprint_only_with_polygon_footprint():
-    # С кругом robot_radius MPPI с consider_footprint=true не конфигурируется (замер шага 6).
+    # С кругом robot_radius MPPI с consider_footprint=true не конфигурируется (замер шага 6). В Nav2 1.5 критик
+    # препятствий — CostCritic (#6302): при несовпадении с габаритом costmap он пишет «Inconsistent configuration».
     def mppi_flag(*names):
         flag = None
         for n in names:
             doc = yaml.safe_load((SIM_NAV2 / n).read_text(encoding="utf-8"))
             fp = doc.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
-            flag = fp.get("ObstaclesCritic", {}).get("consider_footprint", flag)
+            flag = fp.get("CostCritic", {}).get("consider_footprint", flag)
         return flag
 
     assert mppi_flag("controller_mppi.yaml", "footprint_radius.yaml") is False
@@ -244,8 +245,9 @@ def test_nav2_overlays_touch_only_compared_sections_and_name_plugin():
         "controller_dwb": "dwb_core::DWBLocalPlanner",
         "controller_mppi": "nav2_mppi_controller::MPPIController",
         "controller_rpp": "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController",
-        "planner_navfn": "nav2_navfn_planner/NavfnPlanner",
-        "planner_smac": "nav2_smac_planner/SmacPlanner2D",
+        # Nav2 1.5 (#6302): имена плагинов через «::».
+        "planner_navfn": "nav2_navfn_planner::NavfnPlanner",
+        "planner_smac": "nav2_smac_planner::SmacPlanner2D",
     }
 
 
@@ -273,6 +275,20 @@ def test_smoother_chain_is_on_by_default_in_sim_and_on_the_robot():
     assert "NAV2_PARAMS_OVERLAYS" not in env
 
 
+def test_bare_behavior_footprint_is_on_by_default_in_sim_and_on_the_robot():
+    # #6302, опыт «тупик» 20.12.2026: поведения на контуре корпуса без footprint_padding — и на роботе, и в симе;
+    # в симе тот же выключатель под своим именем, как у сглаживателя.
+    assert _env(SIM_COMPOSE["nav2"])["NAV2_BEHAVIOR_BARE_FOOTPRINT"] == "${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}"
+    assert _env(MAIN_COMPOSE["nav2"])["NAV2_BEHAVIOR_BARE_FOOTPRINT"] == "${NAV2_BEHAVIOR_BARE_FOOTPRINT:-true}"
+
+
+def test_speed_overlay_is_off_by_default_in_sim_and_on_the_robot():
+    # Вопрос владельца 20.12.2026 о скорости (#6302): оверлей 0.25 м/с включают на полу строкой в .env — сам набор
+    # быстрее не едет. Сим — тот же файл под своим выключателем.
+    assert _env(SIM_COMPOSE["nav2"])["NAV2_SPEED_OVERLAY"] == "${SIM_SPEED_OVERLAY:-}"
+    assert _env(MAIN_COMPOSE["nav2"])["NAV2_SPEED_OVERLAY"] == "${NAV2_SPEED_OVERLAY:-}"
+
+
 # ── Видео картографии: rtabmap в mapping только в симе ───────────────────────
 
 
@@ -297,3 +313,122 @@ def test_mapping_overlay_changes_only_bench_route_and_adds_recorder():
     assert "rob_box_sim.map_recorder" in rec["command"]
     script = (SIM / "record_mapping.sh").read_text(encoding="utf-8")
     assert "SIM_RTABMAP_MODE=mapping" in script and "compose.mapping.yaml" in script
+
+
+# ── Сторож сирот FollowPath и финальный подъезд (#6302) ─────────────────────────
+
+WATCHDOG = "followpath-watchdog"
+WATCHDOG_START = MAIN / "scripts" / "teleop" / "start_followpath_watchdog.sh"
+
+
+def _ros_parameters(command: list) -> dict:
+    """Параметры узла из команды: пары ``-p имя:=значение``."""
+    values = [command[index + 1] for index, item in enumerate(command[:-1]) if item == "-p"]
+    return dict(value.split(":=", 1) for value in values)
+
+
+def test_sim_runs_the_followpath_watchdog_of_the_robot():
+    """Узел — тот же, что запускает боевой скрипт; стартует штатным ``up``, без профиля."""
+    assert WATCHDOG in MAIN_COMPOSE, "на роботе контейнера больше нет — в симе он тоже не нужен"
+    svc = SIM_COMPOSE[WATCHDOG]
+    assert "profiles" not in svc
+    command = svc["command"]
+    assert command[0] == "/ros_scripts/ros_with_namespace.sh"
+    module = command[command.index("-m") + 1]
+    start = WATCHDOG_START.read_text(encoding="utf-8")
+    assert f"exec python3 -m {module} --ros-args" in start
+    # Проба здоровья — та же, что у контейнера робота.
+    assert svc["healthcheck"]["test"] == MAIN_COMPOSE[WATCHDOG]["healthcheck"]["test"]
+
+
+def test_sim_watchdog_gets_the_parameters_of_the_robot_start_script():
+    start = WATCHDOG_START.read_text(encoding="utf-8")
+    parameters = _ros_parameters(SIM_COMPOSE[WATCHDOG]["command"])
+    assert parameters["use_sim_time"] == "true"
+    # Срок сироты — умолчание боевого скрипта.
+    default = re.search(r"orphan_timeout_s:=\"\$\{ORPHAN_TIMEOUT_S:-([0-9.]+)\}\"", start)
+    assert default, "боевой скрипт больше не задаёт orphan_timeout_s"
+    assert parameters["orphan_timeout_s"] == default.group(1)
+    # Сторож локализации включён, как на роботе (LOCALIZATION_GUARD:-on), и выключается переменной сима.
+    assert 'case "${LOCALIZATION_GUARD:-on}"' in start
+    assert parameters["localization_guard_enabled"] == "${SIM_LOCALIZATION_GUARD:-true}"
+    # Все параметры, что передаёт боевой скрипт, переданы и здесь.
+    passed_by_robot = set(re.findall(r"-p ([a-z_]+):=", start))
+    assert passed_by_robot <= set(parameters), passed_by_robot - set(parameters)
+
+
+def test_sim_watchdog_reads_robot_sources_and_robot_nav2_params():
+    """Пакеты узла идут из чекаута (в образе сима их нет), допуски цели — из боевого nav2_params.yaml."""
+    svc = SIM_COMPOSE[WATCHDOG]
+    volumes = {volume.split(":")[1]: volume.split(":")[0] for volume in svc["volumes"]}
+    search_path = _env(svc)["PYTHONPATH"].split(":")
+    for package in ("rob_box_teleop", "rob_box_nav_common"):
+        mounted = [target for target, source in volumes.items() if source == f"../../src/{package}/{package}"]
+        assert len(mounted) == 1, package
+        parent, _, leaf = mounted[0].rpartition("/")
+        assert leaf == package and parent in search_path, (package, mounted[0], search_path)
+        assert (REPO_ROOT / "src" / package / package / "__init__.py").is_file(), package
+    assert volumes["/config"] == "../main/config"
+    assert (MAIN / "config" / "nav2" / "nav2_params.yaml").is_file()
+    assert all(volume.endswith(":ro") for volume in svc["volumes"])
+
+
+def test_sim_watchdog_starts_after_nav2_and_the_mux():
+    """Подъезд шлёт команду в twist_mux, сторож отменяет цели controller_server: оба должны быть подняты."""
+    assert {"nav2", "twist-mux"} <= _depends(SIM_COMPOSE[WATCHDOG])
+
+
+# ── Сторож корпуса (#6629 п. 3) ─────────────────────────────────────────────────
+
+GUARD = "proximity-guard"
+GUARD_START = MAIN / "scripts" / "teleop" / "start_proximity_guard.sh"
+
+
+def test_sim_runs_the_proximity_guard_of_the_robot():
+    """Тот же узел, что запускает боевой скрипт; стартует штатным ``up``, без профиля (как на роботе — всегда)."""
+    assert GUARD in MAIN_COMPOSE, "на роботе сторожа больше нет — в симе он тоже не нужен"
+    svc = SIM_COMPOSE[GUARD]
+    assert "profiles" not in svc
+    command = svc["command"]
+    assert command[0] == "/ros_scripts/ros_with_namespace.sh"
+    module = command[command.index("-m") + 1]
+    assert f"exec python3 -m {module} --ros-args" in GUARD_START.read_text(encoding="utf-8")
+    assert svc["healthcheck"]["test"] == MAIN_COMPOSE[GUARD]["healthcheck"]["test"]
+
+
+def test_sim_guard_keeps_the_stop_and_drops_only_the_alarm_outputs():
+    """Мигалка и голос — сообщения диалога, в образе сима их нет; стоп и пороги — умолчания узла, как на роботе."""
+    start = GUARD_START.read_text(encoding="utf-8")
+    parameters = _ros_parameters(SIM_COMPOSE[GUARD]["command"])
+    assert parameters == {"use_sim_time": "true", "alarm_outputs": "false"}
+    # Пороги боевой скрипт не передаёт — умолчания узла; если начнёт, сим должен получить их же.
+    assert set(re.findall(r"-p ([a-z_]+):=", start)) <= set(parameters)
+
+
+def test_sim_guard_reads_robot_sources_and_robot_config():
+    """Пакеты узла — из чекаута (в образе сима их нет); корпус и входы mux — из боевых nav2_params и twist_mux."""
+    svc = SIM_COMPOSE[GUARD]
+    volumes = {volume.split(":")[1]: volume.split(":")[0] for volume in svc["volumes"]}
+    search_path = _env(svc)["PYTHONPATH"].split(":")
+    for package in ("rob_box_teleop", "rob_box_nav_common"):
+        mounted = [target for target, source in volumes.items() if source == f"../../src/{package}/{package}"]
+        assert len(mounted) == 1, package
+        parent, _, leaf = mounted[0].rpartition("/")
+        assert leaf == package and parent in search_path, (package, mounted[0], search_path)
+        assert (REPO_ROOT / "src" / package / package / "__init__.py").is_file(), package
+    # Ядро диалога — пакет по пину (#4932), копию src/rob_box_core CI убирает: сторожу без тревоги оно не нужно.
+    assert not any("rob_box_core" in source for source in volumes.values())
+    assert volumes["/config"] == "../main/config"
+    node = (REPO_ROOT / "src" / "rob_box_teleop" / "rob_box_teleop" / "proximity_guard_node.py").read_text(
+        encoding="utf-8"
+    )
+    for key, path in (("footprint_file", "nav2/nav2_params.yaml"), ("twist_mux_file", "twist_mux/twist_mux.yaml")):
+        assert f'"{key}": "/config/{path}"' in node, key
+        assert (MAIN / "config" / path).is_file(), path
+    assert all(volume.endswith(":ro") for volume in svc["volumes"])
+
+
+def test_sim_guard_starts_with_the_mux_and_the_scan():
+    """Стоп идёт в twist_mux (cmd_vel_emergency), скан и одометрию даёт Gazebo — вместо lslidar и ros2-control робота."""
+    assert {"twist-mux", "gazebo"} <= _depends(SIM_COMPOSE[GUARD])
+    assert "lslidar" in _depends(MAIN_COMPOSE[GUARD])

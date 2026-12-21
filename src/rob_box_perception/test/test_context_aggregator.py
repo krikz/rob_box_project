@@ -119,6 +119,10 @@ _mock_rclpy_node = _types.ModuleType('rclpy.node')
 _mock_rclpy_node.Node = _FakeNode
 sys.modules['rclpy.node'] = _mock_rclpy_node
 
+_mock_rclpy_executors = _types.ModuleType('rclpy.executors')
+_mock_rclpy_executors.ExternalShutdownException = type('ExternalShutdownException', (Exception,), {})
+sys.modules['rclpy.executors'] = _mock_rclpy_executors
+
 _interfaces = _types.ModuleType('rcl_interfaces')
 
 

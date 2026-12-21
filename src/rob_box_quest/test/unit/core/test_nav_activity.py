@@ -173,6 +173,17 @@ def test_console_goal_is_marked_source_console() -> None:
     assert "source" not in box.relay.state()
 
 
+def test_approach_of_console_docking_is_marked_source_console() -> None:
+    """Плитка «СТАНЦИЯ» (#6302): подъезд к станции — цель Nav2 сервера стыковки; пока идёт стыковка консоли — «с пульта»."""
+    box = _Box()
+    docking = {"active": True}
+    box.relay.console_docking = lambda: docking["active"]
+    box.relay.on_status(_status((GOAL_B, 2)))
+    assert box.sent[-1]["source"] == "console"
+    docking["active"] = False
+    assert "source" not in box.relay.state()
+
+
 def test_without_console_bridge_no_source() -> None:
     box = _Box()
     box.relay.on_status(_status((GOAL_A, 2)))

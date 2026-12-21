@@ -64,7 +64,7 @@ from rob_box_core.speech_segmentation import (
     PhraseSegmenter,
 )
 
-from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest, pose_with_age  # noqa: E402
+from .core.nav_goal import NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
 from .core.service_watch import ServiceWatch
 from .core.tars_status import TarsStatusRelay, tars_voice  # noqa: E402
@@ -98,6 +98,9 @@ from .type_watcher import TypeWatcher
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
+from .dock_bridge import create_dock_bridge  # noqa: E402
+from .drive_goals import DriveGoals, report_dock_service  # noqa: E402
+from .core.dock import DEFAULT_DOCK_ID, DEFAULT_DOCK_TYPE  # noqa: E402
 from .streams.nav_path import (  # noqa: E402
     NAV_PATH_FRAME,
     NavPathThrottle,
@@ -541,6 +544,9 @@ class QuestBridge:
         # /plan → nav_path. ``_nav2`` = None в unit-тестах и в образе без
         # nav2_msgs — тогда nav_goal честно nack'ается nav2_unavailable.
         self._nav2: Optional[Nav2GoalBridge] = None
+        # Цели консоли — nav-цель и стыковка со станцией (#6302): правила у них общие (drive_goals.py). Команды
+        # стыковки берут объект как ``bridge.goals`` (server/dock_cmd.py), как экран «ЛИЦА» — ``bridge.faces``.
+        self.goals = DriveGoals(node.get_logger(), lambda: self._teleop.is_emergency)
         self._nav_path_throttle = NavPathThrottle()
         self._nav_path_frame_warned = False
 
@@ -602,7 +608,7 @@ class QuestBridge:
     def emergency_stop(self) -> None:
         """Зафиксировать emergency lock (клиент прислал stop_emergency).
 
-        #3151: вместе с телеопом отменяем и nav-цель. cmd_vel_emergency —
+        #3151: вместе с телеопом отменяем и nav-цель, #6302 — и стыковку. cmd_vel_emergency —
         один Twist с timeout 0.1 с в twist_mux, после которого Nav2 снова
         выиграл бы мультиплексор и поехал дальше. Watchdog-трип (оператор
         пропал) идёт сюда же: цель, выставленная из VR, без оператора не
@@ -610,8 +616,8 @@ class QuestBridge:
         """
         self._teleop.emergency_stop()
         self._publish_zero()
-        if self._nav2 is not None and self._nav2.cancel():
-            self._node.get_logger().warning("🛑 emergency: nav-цель отменена")
+        for stopped in self.goals.stop_all():
+            self._node.get_logger().warning(f"🛑 emergency: отменена {stopped}")
 
     def publish_frame(self, ui_name: str, payload: bytes) -> None:
         """Bridge.publish_frame — пересылает payload в WS-подписчикам."""
@@ -1196,30 +1202,19 @@ class QuestBridge:
     def attach_nav2(self, nav2: Optional[Nav2GoalBridge]) -> None:
         """Подключить мост к Nav2 (создаётся в QuestNode после ws_server)."""
         self._nav2 = nav2
+        self.goals.nav2 = nav2
 
     def nav_goal(self, client_id: str, req: NavGoalRequest) -> Optional[str]:
-        """Bridge.nav_goal: emergency lock → nack; иначе цель в Nav2."""
-        if self._teleop.is_emergency:
-            return NACK_EMERGENCY
-        if self._nav2 is None:
-            return NACK_NAV2_UNAVAILABLE
-        self._node.get_logger().info(
-            f"🧭 nav_goal от {client_id}: seq={req.seq} "
-            f"map=({req.x:.2f}, {req.y:.2f}) yaw={req.yaw:.2f}"
-        )
-        return self._nav2.send_goal(req)
+        """Bridge.nav_goal: emergency lock → nack; иначе цель в Nav2 (правила — drive_goals.py)."""
+        return self.goals.nav_goal(client_id, req)
 
     def nav_cancel(self, client_id: str) -> bool:
         """Bridge.nav_cancel: ``False`` — активной цели не было."""
-        if self._nav2 is None:
-            return False
-        self._node.get_logger().info(f"🧭 nav_cancel от {client_id}")
-        return self._nav2.cancel()
+        return self.goals.nav_cancel(client_id)
 
     def nav2_check_timeout(self) -> None:
-        """Тик таймера хоста (#3151): оборвать зависшую цель, если Nav2 молчит."""
-        if self._nav2 is not None:
-            self._nav2.check_timeout()
+        """Тик таймера хоста (#3151): оборвать зависшую цель или стыковку (#6302), если их сервер молчит."""
+        self.goals.check_timeout()
 
     def on_nav_path(self, msg) -> None:
         """ROS /plan (nav_msgs/Path) → nav_path (0x1104), ≤ 2 Гц, ≤ 200 точек.
@@ -1641,6 +1636,7 @@ def _on_client_silence(node: "QuestNode", now: float) -> None:
         command_age_s=bridge._teleop.command_age_s(now),
         arbiter_holder=node.ws_server._arbiter_floor.holder(),
         nav_goal_active=bridge._nav2 is not None and bridge._nav2.has_active_goal(),
+        dock_active=bridge.goals.dock_active(),
     )
     if driving:
         node.get_logger().warning("🛑 Watchdog tripped — emergency stop (Quest client silent)")
@@ -1711,6 +1707,9 @@ class QuestNode(Node):
         # (issue #5831: пока издатель виден, список не стареет). По умолчанию 300 с; 0 — «никогда не
         # протухает, всегда отдавать последний latched-payload».
         self.declare_parameter("voices_cache_ttl_sec", 300)
+        # Докстанция (#6302): имя станции в базе docking_server и её тип (сим Штурмана 20.12.2026 — эти же).
+        self.declare_parameter("dock_id", DEFAULT_DOCK_ID)
+        self.declare_parameter("dock_type", DEFAULT_DOCK_TYPE)
 
         log_pin = bool(self.get_parameter("log_pin").value)
         self._battery_v_empty = float(self.get_parameter("battery_voltage_empty").value)
@@ -2381,9 +2380,18 @@ class QuestNode(Node):
             robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
         )
         self.bridge.attach_nav2(nav2)
+        # Плитка «СТАНЦИЯ» (#6302): opennav_docking DockRobot/UndockRobot; станция одна — имя и тип из параметров.
+        self.bridge.goals.dock = create_dock_bridge(
+            self,
+            emit=self.ws_server.broadcast_json_event,
+            dock_id=str(self.get_parameter("dock_id").value),
+            dock_type=str(self.get_parameter("dock_type").value),
+        )
         # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
         # целей нет.
         self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)
+        # Подъезд к станции при стыковке с мостика (#6302) — тоже «с пульта».
+        self._nav_activity.console_docking = self.bridge.goals.dock_active
         self._camera_subs = DemandDrivenSubscriptions(
             self, self._camera_factories, detections_demand(local_layers_demand(self.ws_server.has_subscribers))
         )
@@ -2953,6 +2961,14 @@ class QuestNode(Node):
             self.get_logger(),
             time.monotonic(),
         )
+        # Виден ли сервер стыковки (#6302): плитка «СТАНЦИЯ» по robot_status.dock_service, то же правило.
+        report_dock_service(
+            self.bridge.goals,
+            not self.ws_server._arbiter_floor.is_silent(),
+            self._status,
+            self.get_logger(),
+            time.monotonic(),
+        )
         try:
             payload = self._status.payload()
             self.bridge.publish_frame("robot_status", payload)
@@ -3266,8 +3282,8 @@ class QuestNode(Node):
 
         from aiohttp import web as _aiohttp_web
 
-        # /healthz отдаёт и связь с роботом: её читает сторож площадки (#5847).
-        app = build_app(self.ws_server, robot_health=self._status.link_health)
+        # /healthz отдаёт и связь с роботом, и стенд HIL: их читает сторож площадки (#5847, #6565).
+        app = build_app(self.ws_server, robot_health=self._status.link_health, hil_health=self._hil_state.health)
 
         def _runner() -> None:
             self._aio_loop = asyncio.new_event_loop()

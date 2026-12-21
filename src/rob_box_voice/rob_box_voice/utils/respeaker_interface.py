@@ -10,22 +10,8 @@ import time
 
 _log = logging.getLogger(__name__)
 
-# Pixel ring для LED индикации
-# Optional dependency: `pixel_ring` (ReSpeaker 4-Mic Array LED control) requires
-# the `spidev` kernel binding, which is unavailable in many deployment environments
-# (containers without /dev/spidev, non-Pi hosts). When missing, we degrade gracefully
-# to INFO so the LED ring is silently disabled while the rest of the audio stack
-# keeps running.
-try:
-    from pixel_ring import usb_pixel_ring_v2
-    PIXEL_RING_AVAILABLE = True
-except (ImportError, IOError) as e:
-    _log.info(
-        "pixel_ring not available on this platform "
-        "(ReSpeaker LED functions disabled, but software animation continues): %s",
-        e,
-    )
-    PIXEL_RING_AVAILABLE = False
+# Кольцо светодиодов ReSpeaker ведёт led_node (PixelRingLite по USB), не этот класс (#6407): пакет pixel_ring
+# в образе не импортировался (нет spidev), и его ветка здесь не исполнялась никогда.
 
 
 class ReSpeakerInterface:
@@ -36,15 +22,18 @@ class ReSpeakerInterface:
     PRODUCT_ID = 0x0018
 
     # Параметры для tuning
-    # Формат как в jsk-ros-pkg: parameter_name -> (parameter_id, offset, type)
+    # Формат как в jsk-ros-pkg: parameter_name -> (parameter_id, offset, type). Адреса - ровно таблица Seeed
+    # (respeaker/usb_4_mic_array, tuning.py, PARAMETERS). #6403: ECHOONOFF и NLATTENONOFF стояли (18, 6) и (18, 1) -
+    # таких адресов у Seeed нет; чтение ECHOONOFF по (18, 6) 19.12.2026 20:21Z повесило XVF-3000 на роботе
+    # (USBError 110, затем Errno 5 на всех чтениях): робот не слышал 16,5 минут до перезагрузки Sound Pi.
     PARAMETERS = {
         'DOAANGLE': (21, 0, 'int'),        # Direction of Arrival (0-360°)
         'VOICEACTIVITY': (19, 32, 'int'),  # Voice Activity Detection (0/1)
         'SPEECHDETECTED': (19, 22, 'int'), # Speech detection status
         'AGCONOFF': (19, 0, 'int'),        # AGC on/off
         'AECFREEZEONOFF': (18, 7, 'int'),  # AEC Freeze control (0=adaptive, 1=frozen)
-        'ECHOONOFF': (18, 6, 'int'),       # Echo cancellation on/off
-        'NLATTENONOFF': (18, 1, 'int'),    # Non-linear AEC attenuation on/off
+        'ECHOONOFF': (19, 14, 'int'),      # Echo suppression on/off (Seeed tuning.py)
+        'NLATTENONOFF': (19, 18, 'int'),   # Non-linear echo attenuation on/off (Seeed tuning.py)
         # Issue #1117 round-2: high-pass filter.
         # Параметр group=18, offset=27 (см. /tmp/issue_1117_assets/
         # usb_4_mic_array_tuning.py PARAMETERS['HPFONOFF']).
@@ -70,7 +59,6 @@ class ReSpeakerInterface:
 
     def __init__(self):
         self.dev: Optional[usb.core.Device] = None
-        self.pixel_ring = None
         self._connected = False
 
     def connect(self) -> bool:
@@ -83,29 +71,9 @@ class ReSpeakerInterface:
             # НЕ делаем dev.reset()! Это убивает audio interface!
             # В test_jsk_simple.py работало БЕЗ reset, а с ним - Pipe errors
 
-            # Инициализация pixel_ring для LED (если доступен)
-            if PIXEL_RING_AVAILABLE:
-                try:
-                    self.pixel_ring = usb_pixel_ring_v2.PixelRing(self.dev)
-                    # "Думающий" режим во время инициализации
-                    self.pixel_ring.set_brightness(10)
-                    self.pixel_ring.think()
-                    print("✓ Pixel ring инициализирован")
-                except Exception as e:
-                    print(f"Pixel ring ошибка: {e}")
-
             # Sleep для стабилизации (как в jsk, но БЕЗ reset)
             print("Ожидание стабилизации USB (5 сек)...")
             time.sleep(5)
-
-            # Переключить LED в режим "трассировки" (DoA индикация)
-            if self.pixel_ring:
-                try:
-                    self.pixel_ring.set_brightness(20)
-                    self.pixel_ring.trace()
-                    print("✓ Pixel ring в режиме трассировки")
-                except Exception as e:
-                    print(f"Pixel ring trace ошибка: {e}")
 
             self._connected = True
             return True
@@ -170,41 +138,17 @@ class ReSpeakerInterface:
             print(f"Ошибка чтения параметра {param_name}: {e}")
             return None
 
+    #: Запись параметров в плату выключена (#6403). Прежний код не записал ни разу: кортеж таблицы уходил в
+    #: ``ctrl_transfer`` целиком как ``wValue`` - ``TypeError`` до передачи (две строки ошибки на каждом старте
+    #: ``audio_node``), а протокол Seeed другой (``wValue=0, wIndex=id``, данные ``struct.pack('iii', offset, value, 1)``).
+    #: Робот всегда работал на значениях прошивки. Включить запись в единственную плату - решение владельца, и тогда -
+    #: протоколом Seeed и с проверкой чтением; до того в плату не уходит ни одного байта.
+    WRITES_ENABLED = False
+
     def write_parameter(self, param_name: str, value: int) -> bool:
-        """
-        Записать параметр в ReSpeaker
-
-        Args:
-            param_name: Имя параметра
-            value: Значение
-
-        Returns:
-            True если успешно
-        """
-        if not self.is_connected():
-            return False
-
-        try:
-            param_id = self.PARAMETERS.get(param_name)
-            if param_id is None:
-                return False
-
-            # Запись через USB control transfer
-            data = value.to_bytes(4, byteorder='little')
-            self.dev.ctrl_transfer(
-                usb.util.CTRL_OUT | usb.util.CTRL_TYPE_VENDOR | usb.util.CTRL_RECIPIENT_DEVICE,
-                0,  # request
-                param_id,  # value (parameter ID)
-                0x1C,  # index
-                data,
-                timeout=1000
-            )
-
-            return True
-
-        except Exception as e:
-            print(f"Ошибка записи параметра {param_name}: {e}")
-            return False
+        """Записать параметр в ReSpeaker - выключено (:data:`WRITES_ENABLED`, #6403): всегда ``False``, в USB ничего
+        не уходит. Вызывающий (``configure_dsp``, ``configure_aec`` …) честно видит «не записано»."""
+        return False
 
     def get_doa(self) -> Optional[int]:
         """Получить Direction of Arrival (0-360°)."""

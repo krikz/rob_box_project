@@ -25,8 +25,22 @@ name: "L: Build Base Images"
 # Кэширование: registry-кеш buildx (<local>/rob_box_base:<имя>-buildcache,
 # mode=max), как у сервисов. force_rebuild → --no-cache.
 #
-# Пакеты RMW Zenoh для ARM64 и AMD64 лежат в docker/base/vendor/*.deb.
-# ARG RMW_ZENOH_VENDOR управляет выбором между этими .deb и ROS APT.
+# Тег по хешу входов (`image` элемента, `<имя>-<distro>-in-<хеш12>`): хеш —
+# по Dockerfile базы, файлам, которые он копирует из docker/base, и хешам баз
+# из depends_on (gen_build_matrix.base_input_hashes). Такой тег уже в реестре —
+# база с этими входами собрана: job её НЕ собирает, а переводит на него
+# плавающие теги (scripts/ci/point_base_tags.py — тот же манифест, digest не
+# меняется). Повтор сборки при всех слоях из кеша давал новый digest (время в
+# истории образа плывёт, прогон 50661414856: ros2-zenoh и pcl), и следующий
+# «Build All» пересобирал с нуля всё, что стоит на базе. Новый upstream
+# (ros:lyrical-ros-base по плавающему тегу) база берёт правкой своих входов
+# или force_rebuild — сама при любом запуске больше не подхватывает. Чтобы
+# отставание было видно, job пишет в итог строку: digest upstream сейчас и
+# собрана ли база на нём (scripts/ci/base_upstream_report.py, без сборки).
+#
+# rmw_zenoh_cpp базы ставят из ROS APT своего дистрибутива (Lyrical — 0.10.x,
+# закреплён в Dockerfile баз); .deb Humble из docker/base/vendor убраны после
+# перевода робота (#6302), Humble живёт в ветке rollback/humble-2026-12-20.
 on:
   workflow_dispatch:  # Ручной запуск
     inputs:
@@ -61,7 +75,7 @@ env:
   GHCR_REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/krikz/rob_box_base
   LOCAL_PREFIX: localhost:5000/krikz/rob_box_base
-  ROS_DISTRO: humble
+  ROS_DISTRO: lyrical
 
 jobs:
   prepare:
@@ -106,7 +120,27 @@ jobs:
           submodules: recursive
           clean: true
 
+      # Тег входов в реестре → сборки нет (см. шапку). force_rebuild — собираем всегда.
+      - name: Check registry for ${{ matrix.name }} inputs
+        id: inputs
+        env:
+          IMAGE: ${{ matrix.image }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          REPO="${IMAGE#*/}"
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 force_rebuild — собираем заново: ${IMAGE}"
+          elif bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "✅ входы не менялись — сборка не нужна: ${IMAGE}"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 образа с такими входами в реестре нет — собираем: ${IMAGE}"
+          fi
+
       - name: Build ${{ matrix.name }} base image
+        if: steps.inputs.outputs.build == 'true'
         uses: ./.github/actions/l-build-service
         with:
           service-name: ${{ matrix.name }}
@@ -119,6 +153,36 @@ jobs:
           # push_to_registry=false → только --load в daemon, без docker push.
           load: ${{ !inputs.push_to_registry && 'true' || 'false' }}
           no-cache: ${{ inputs.force_rebuild && 'true' || 'false' }}
+
+      - name: Point floating tags at the ${{ matrix.name }} input image
+        if: steps.inputs.outputs.build != 'true' && (inputs.push_to_registry == true || inputs.push_to_registry == 'true')
+        env:
+          IMAGE: ${{ matrix.image }}
+          FLOATING_TAGS: ${{ matrix.floating_tags }}
+        run: |
+          mapfile -t TAGS <<< "$FLOATING_TAGS"
+          python3 scripts/ci/point_base_tags.py --image "$IMAGE" "${TAGS[@]}"
+
+      - name: Verify ${{ matrix.name }} input image is in registry
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          REPO="${IMAGE#*/}"
+          bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
+
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
 
   # Сборка базового образа RTAB-Map (для SLAM)
   build-rtabmap:
@@ -134,7 +198,27 @@ jobs:
           submodules: recursive
           clean: true
 
+      # Тег входов в реестре → сборки нет (см. шапку). force_rebuild — собираем всегда.
+      - name: Check registry for ${{ matrix.name }} inputs
+        id: inputs
+        env:
+          IMAGE: ${{ matrix.image }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          REPO="${IMAGE#*/}"
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 force_rebuild — собираем заново: ${IMAGE}"
+          elif bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "✅ входы не менялись — сборка не нужна: ${IMAGE}"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 образа с такими входами в реестре нет — собираем: ${IMAGE}"
+          fi
+
       - name: Build ${{ matrix.name }} base image
+        if: steps.inputs.outputs.build == 'true'
         uses: ./.github/actions/l-build-service
         with:
           service-name: ${{ matrix.name }}
@@ -147,6 +231,36 @@ jobs:
           # push_to_registry=false → только --load в daemon, без docker push.
           load: ${{ !inputs.push_to_registry && 'true' || 'false' }}
           no-cache: ${{ inputs.force_rebuild && 'true' || 'false' }}
+
+      - name: Point floating tags at the ${{ matrix.name }} input image
+        if: steps.inputs.outputs.build != 'true' && (inputs.push_to_registry == true || inputs.push_to_registry == 'true')
+        env:
+          IMAGE: ${{ matrix.image }}
+          FLOATING_TAGS: ${{ matrix.floating_tags }}
+        run: |
+          mapfile -t TAGS <<< "$FLOATING_TAGS"
+          python3 scripts/ci/point_base_tags.py --image "$IMAGE" "${TAGS[@]}"
+
+      - name: Verify ${{ matrix.name }} input image is in registry
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          REPO="${IMAGE#*/}"
+          bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
+
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
 
   # Сборка базового образа DepthAI (для OAK-D камеры)
   build-depthai:
@@ -162,7 +276,27 @@ jobs:
           submodules: recursive
           clean: true
 
+      # Тег входов в реестре → сборки нет (см. шапку). force_rebuild — собираем всегда.
+      - name: Check registry for ${{ matrix.name }} inputs
+        id: inputs
+        env:
+          IMAGE: ${{ matrix.image }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          REPO="${IMAGE#*/}"
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 force_rebuild — собираем заново: ${IMAGE}"
+          elif bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "✅ входы не менялись — сборка не нужна: ${IMAGE}"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 образа с такими входами в реестре нет — собираем: ${IMAGE}"
+          fi
+
       - name: Build ${{ matrix.name }} base image
+        if: steps.inputs.outputs.build == 'true'
         uses: ./.github/actions/l-build-service
         with:
           service-name: ${{ matrix.name }}
@@ -175,6 +309,36 @@ jobs:
           # push_to_registry=false → только --load в daemon, без docker push.
           load: ${{ !inputs.push_to_registry && 'true' || 'false' }}
           no-cache: ${{ inputs.force_rebuild && 'true' || 'false' }}
+
+      - name: Point floating tags at the ${{ matrix.name }} input image
+        if: steps.inputs.outputs.build != 'true' && (inputs.push_to_registry == true || inputs.push_to_registry == 'true')
+        env:
+          IMAGE: ${{ matrix.image }}
+          FLOATING_TAGS: ${{ matrix.floating_tags }}
+        run: |
+          mapfile -t TAGS <<< "$FLOATING_TAGS"
+          python3 scripts/ci/point_base_tags.py --image "$IMAGE" "${TAGS[@]}"
+
+      - name: Verify ${{ matrix.name }} input image is in registry
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          REPO="${IMAGE#*/}"
+          bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
+
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
 
   # Сборка базового образа PCL (для лидаров): FROM ros2-zenoh → needs.
   build-pcl:
@@ -190,7 +354,27 @@ jobs:
           submodules: recursive
           clean: true
 
+      # Тег входов в реестре → сборки нет (см. шапку). force_rebuild — собираем всегда.
+      - name: Check registry for ${{ matrix.name }} inputs
+        id: inputs
+        env:
+          IMAGE: ${{ matrix.image }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          REPO="${IMAGE#*/}"
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 force_rebuild — собираем заново: ${IMAGE}"
+          elif bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "✅ входы не менялись — сборка не нужна: ${IMAGE}"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "🔨 образа с такими входами в реестре нет — собираем: ${IMAGE}"
+          fi
+
       - name: Build ${{ matrix.name }} base image
+        if: steps.inputs.outputs.build == 'true'
         uses: ./.github/actions/l-build-service
         with:
           service-name: ${{ matrix.name }}
@@ -203,6 +387,36 @@ jobs:
           # push_to_registry=false → только --load в daemon, без docker push.
           load: ${{ !inputs.push_to_registry && 'true' || 'false' }}
           no-cache: ${{ inputs.force_rebuild && 'true' || 'false' }}
+
+      - name: Point floating tags at the ${{ matrix.name }} input image
+        if: steps.inputs.outputs.build != 'true' && (inputs.push_to_registry == true || inputs.push_to_registry == 'true')
+        env:
+          IMAGE: ${{ matrix.image }}
+          FLOATING_TAGS: ${{ matrix.floating_tags }}
+        run: |
+          mapfile -t TAGS <<< "$FLOATING_TAGS"
+          python3 scripts/ci/point_base_tags.py --image "$IMAGE" "${TAGS[@]}"
+
+      - name: Verify ${{ matrix.name }} input image is in registry
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          REPO="${IMAGE#*/}"
+          bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${IMAGE##*:}" "${REPO%%:*}"
+
+      # Справка в итог job'а: отстала ли база от upstream (сама она его больше не подхватывает).
+      - name: Upstream of ${{ matrix.name }} (справка, на исход не влияет)
+        if: inputs.push_to_registry == true || inputs.push_to_registry == 'true'
+        continue-on-error: true
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: ${{ matrix.build_args }}
+        run: |
+          python3 scripts/ci/base_upstream_report.py --name "$NAME" --dockerfile "$DOCKERFILE" \
+            --image "$IMAGE" --build-args "$BUILD_ARGS" --summary "$GITHUB_STEP_SUMMARY"
 
   # Итоговая сводка
   summary:
@@ -221,6 +435,8 @@ jobs:
           echo "  pcl: ${{ needs.build-pcl.result }}"
           echo ""
           echo "📦 Images pushed to: ${LOCAL_REGISTRY}"
+          echo "ℹ️  База с неизменёнными входами не собирается: её плавающие теги"
+          echo "   переводятся на <имя>-${ROS_DISTRO}-in-<хеш входов> (журнал job'а базы)."
           echo ""
           echo "🏷️ Tags:"
           echo "  - ${LOCAL_PREFIX}:ros2-zenoh-${ROS_DISTRO}-latest"

@@ -1,8 +1,8 @@
 """Дерево NavigateToPose не пересчитывает годный путь каждую секунду.
 
 HIL Depot 16.11 (#4682): у стены x≈−3.5 план раз в секунду менял обход
-(север / юг), робот метался и не доезжал M4, R3, R4. Плагин IsPathValid
-уже подключён. Контракт — дерево Humble
+(север / юг), робот метался и не доезжал M4, R3, R4. Плагин проверки пути
+уже подключён (Humble — IsPathValid, Nav2 1.5 — ValidatePath, #6302). Контракт — дерево Humble
 navigate_w_recovery_and_replanning_only_if_path_becomes_invalid:
 новый план только если цель обновилась или текущий путь не годен.
 """
@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
+from nav2_bt_plugins import loaded_bt_plugins
 
 REPO = Path(__file__).resolve().parents[3]
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
@@ -37,7 +38,7 @@ def test_params_load_this_tree_and_the_path_check_plugin():
     assert bt["default_nav_to_pose_bt_xml"].endswith(
         "navigate_to_pose_w_replanning.xml"
     )
-    assert "nav2_is_path_valid_condition_bt_node" in bt["plugin_lib_names"]
+    assert "validate_path_action_bt_node" in loaded_bt_plugins(bt)
 
 
 def test_compute_path_runs_only_when_goal_changed_or_path_invalid():
@@ -53,7 +54,7 @@ def test_compute_path_runs_only_when_goal_changed_or_path_invalid():
     assert gate is not None
     inverter = gate.find("Inverter")
     assert inverter is not None and inverter.find("GlobalUpdatedGoal") is not None
-    valid = gate.find("IsPathValid")
+    valid = gate.find("ValidatePath")
     assert valid is not None and valid.get("path") == "{path}"
     compute = fallback.find("ComputePathToPose")
     assert compute is not None
@@ -65,9 +66,10 @@ def test_follow_path_retry_gets_a_fresh_path_from_the_robot():
     """Перед повтором FollowPath путь считается заново (#5292).
 
     Годный путь в обычной езде не пересчитывается (тест выше), но после срыва FollowPath
-    прежний путь начинается у точки старта, а DWB 1.1.20 ищет начало отрезка только в
-    первых ``prune_distance`` метрах пути и не дальше порога от робота
-    (``test_dwb_plan_window.window``). Робот уехал дальше — отрезок пуст, повтор обречён.
+    прежний путь начинается у точки старта, а обработчик пути Nav2 1.5 ищет начало отрезка
+    только в первых ``max_robot_pose_search_dist`` метрах пути и отдаёт лишь точки внутри
+    local costmap (``test_dwb_plan_window.window``). Робот уехал дальше — отрезок пуст,
+    FollowPath отказывает сразу (INVALID_PATH), повтор обречён.
     """
     follow = _root().find(".//PipelineSequence[@name='NavigateWithReplanning']/RecoveryNode[@name='FollowPath']")
     assert follow is not None and follow.get("number_of_retries") == "1"
@@ -84,27 +86,23 @@ def test_follow_path_retry_gets_a_fresh_path_from_the_robot():
     assert attempt.find("FollowPath").get("path") == compute.get("path") == "{path}"
 
 
-def test_old_path_far_behind_gives_dwb_an_empty_window():
-    """Правило DWB, из-за которого повтор со старым путём обречён: длинный путь, робот у его конца."""
-    from test_dwb_plan_window import window  # копия transformGlobalPlan 1.1.20
+def test_old_path_far_behind_gives_the_controller_an_empty_window():
+    """Правило обработчика пути, из-за которого повтор со старым путём обречён: длинный путь, робот у его конца."""
+    from test_dwb_plan_window import _robot_settings, _window_for_robot  # копия FeasiblePathHandler 1.5.4
 
-    doc = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
-    follow = doc["controller_server"]["ros__parameters"]["FollowPath"]
-    local = doc["local_costmap"]["local_costmap"]["ros__parameters"]
-    prune = follow.get("prune_distance", 2.0)
-    forward = follow.get("forward_prune_distance", 2.0)
-    half = max(local["width"], local["height"]) / 2.0
+    settings = _robot_settings()
     path = [(index * 0.05, 0.0) for index in range(26 * 20 + 1)]  # 26 м по прямой, шаг 5 см
-    # Робот в начале пути и в паре метров от него — отрезок есть.
-    for x in (0.0, 0.5, prune + min(half, prune) - 0.1):
-        begin, end = window(path, (x, 0.1), prune, forward, half)
+    # Робот в начале пути и в паре метров от него — отрезок есть и начинается у робота.
+    for x in (0.0, 0.5, settings["search_distance"] - 0.1):
+        begin, end = _window_for_robot(path, (x, 0.1), settings)
         assert end > begin, x
-    # Робот на 25-м метре (HIL 08.12, цель stairs): в первых prune метрах пути нет точки ближе порога.
-    begin, end = window(path, (25.0, 0.4), prune, forward, half)
-    assert begin == end, "DWB нашёл бы место на старом пути — тогда правка дерева не нужна"
+        assert abs(path[begin][0] - x) < 0.06, x
+    # Робот на 25-м метре (HIL 08.12, цель stairs): в первых метрах пути нет точки внутри local costmap.
+    begin, end = _window_for_robot(path, (25.0, 0.4), settings)
+    assert begin == end, "обработчик нашёл бы место на старом пути — тогда правка дерева не нужна"
     # Свежий путь от робота — отрезок есть.
     fresh = [(25.0 + index * 0.05, 0.4) for index in range(40)]
-    begin, end = window(fresh, (25.0, 0.4), prune, forward, half)
+    begin, end = _window_for_robot(fresh, (25.0, 0.4), settings)
     assert end - begin >= 20
 
 

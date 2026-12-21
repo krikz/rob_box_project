@@ -447,7 +447,8 @@ def test_quest_is_a_site_only_image():
     """Консоли на роботе с #5848 нет (ADR-0178 Э3): образ quest нужен только площадке (linux/amd64,
     build_site_image.py). Сборка робота его не собирает (site_only) и пина в .image-versions.* не держит:
     17.12.2026 этот шаг стоил каждой сборке Sound 287 с. Стек площадки берёт тег из site.env — без
-    умолчания: голый quest-humble-dev молча взял бы старый образ.
+    умолчания: голый quest-<дистрибутив>-dev молча взял бы старый образ. Дистрибутив в имени образа — из
+    манифеста (defaults.ros_distro), а не зашитый: тест один для Humble и для Lyrical (#6302).
     """
     manifest = gen_build_matrix.load_manifest(MANIFEST_PATH)
     quest = _services("sound")["quest"]
@@ -459,7 +460,9 @@ def test_quest_is_a_site_only_image():
     sound_compose = (REPO_ROOT / "docker" / "sound" / "docker-compose.yaml").read_text(encoding="utf-8")
     assert "quest-${ROS_DISTRO" not in sound_compose, "консоль quest вернулась в стек Sound Pi (#5848)"
     site_compose = (REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8")
-    image = next(line for line in site_compose.splitlines() if ":quest-humble-" in line)
+    image_name = f":quest-{manifest['defaults']['ros_distro']}-"
+    image = next((line for line in site_compose.splitlines() if image_name in line), "")
+    assert image, f"в docker/site/compose.site.yaml нет образа {image_name}… (дистрибутив манифеста)"
     assert "${QUEST_TAG:?" in image, image
     assert "${IMAGE_TAG" not in image, image
     for suffix in ("dev", "test", "latest"):
@@ -656,7 +659,7 @@ def _run_dependents_step(
         ("sound", "supervisor", ""),
         ("sound", "telegram-bot", ""),
         ("main", "nav2", ""),
-        ("vision", "apriltag", ""),  # в выборе одиночной сборки есть, в манифесте нет
+        ("vision", "apriltag", ""),  # сервиса нет в манифесте (образ apriltag удалён 20.12.2026, #6302)
     ],
 )
 def test_dependents_step_names_everything_built_on_top(tmp_path, pi_type, image_name, expected):

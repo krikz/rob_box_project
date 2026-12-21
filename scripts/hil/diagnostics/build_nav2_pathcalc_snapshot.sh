@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Диагностика написана под Nav2 Humble 1.1.20 (коммит ниже и патчи того времени). В ветке Lyrical патчи
+# docker/main/nav2 перенесены на Nav2 1.5.4 (#6302) и на эти исходники не ложатся; сам диагностический патч на
+# 1.5.4 не перенесён. Нужна диагностика на Humble - запускайте из чекаута develop с HIL_ROS_DISTRO=humble.
+if [ "${HIL_ROS_DISTRO:-lyrical}" != humble ]; then
+    echo "$(basename "$0"): диагностика под Nav2 Humble 1.1.20, на Lyrical (Nav2 1.5.4) не перенесена (#6302)" >&2
+    exit 2
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 COMMIT=a097086719c88f781aa59788eca29ac6ca5e56db
 WORKSPACE="${PATHCALC_DIAG_WS:-/home/ros2/rob_box_hil/nav2_diag_4682_snapshot}"

@@ -159,7 +159,7 @@ case "${1:-}" in
         # Подписчики камер прогона Depot (video_top, video_chase) держат рендер - гасим их. Подписчика камеры съёмки
         # (/sim/video/chase, его держит sim.launch.py) не трогаем: без него камера молчит, а после возврата сенсор
         # догоняет счёт кадров, и sim-время стенда стоит (14.12.2026: 48 с на 1340 кадров, #5773).
-        docker exec "$G" pkill -f 'ign-transport-topic .*/sim/video/video_' || true
+        docker exec "$G" pkill -f 'gz-transport-topic .*/sim/video/video_' || true
         docker exec "$G" test -f /cov/rob_box_sim/building_run.py || exit 1
         if [ "$MODE" = server ]; then
             # Новый код шагов — новый сервер. Старт процесса ROS здесь, до первой цели блока, а не на каждом шаге.

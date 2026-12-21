@@ -61,7 +61,11 @@ audio_node:
     vad_threshold: 3.5
 ```
 
-**Секреты:** Скопировать `config/voice_assistant/secrets.yaml.example` → `secrets.yaml` и заполнить API ключи.
+**Секреты** — не в YAML: ключи (`MINIMAX_API_KEY`, `DEEPSEEK_API_KEY`, `YANDEX_API_KEY`, токены Telegram и др.) узлы
+берут из окружения, а compose кладёт их туда из `docker/sound/.env.secrets` (`env_file`). Шаблон —
+`.env.secrets.template` (см. начало файла); выкатка проверяет, что файл на плате есть и без заглушек
+(`L-Deploy and Verify.yml`, шаг «[Sound Pi] Check .env.secrets»). Файл `secrets.yaml` не читает ни один узел —
+его образец убран (#6302, опись уборки §14).
 
 ### Требования к железу
 
@@ -109,15 +113,22 @@ docker compose down
 
 ### Пересборка образа
 
-```bash
-# Voice assistant
-docker build -t ghcr.io/krikz/rob_box:voice-assistant-humble-latest \
-  -f voice_assistant/Dockerfile \
-  ../..
+Образы собираются тем же путём, что в CI: `docker/build-manifest.yaml` → `scripts/build/build.py` →
+`scripts/build/buildx_build.sh`. Ручной `docker build` в обход манифеста не даёт тех же тегов и аргументов сборки.
 
-# Загрузка в registry
-docker push ghcr.io/krikz/rob_box:voice-assistant-humble-latest
+```bash
+# Из корня репозитория
+scripts/build/build.py pi sound                     # все образы Sound
+scripts/build/build.py service voice-assistant      # один сервис (Pi ищется сам)
+scripts/build/build.py service voice-assistant --platform linux/amd64   # проба на ПК: тег с хвостом -amd64
+scripts/build/build.py service voice-assistant --dry-run                # показать BUILD_*, не собирать
 ```
+
+Тег — `<сервис>-<дистрибутив>-<--docker-tag>`, по умолчанию
+`localhost:5000/krikz/rob_box:voice-assistant-lyrical-local`, с `--platform linux/amd64` — `…-lyrical-local-amd64`.
+Дистрибутив с #6302 — `lyrical`, для Humble — `--ros-distro humble`. Compose берёт
+`voice-assistant-${ROS_DISTRO:-lyrical}-${VOICE_ASSISTANT_TAG:-${IMAGE_TAG}}`. Теги набора пишет CI сборки в
+`docker/sound/.image-versions.*` (коммиты `ci: sound SHA tags → …`).
 
 ### Тестирование локально
 
@@ -130,11 +141,10 @@ docker run -it --rm \
   --device /dev/bus/usb \
   -v $(pwd)/config:/config \
   -v $(pwd)/../../sound_pack:/ws/sound_pack:ro \
-  ghcr.io/krikz/rob_box:voice-assistant-humble-latest \
+  localhost:5000/krikz/rob_box:voice-assistant-lyrical-local-amd64 \
   /bin/bash
 
-# Внутри контейнера
-source /ws/install/setup.bash
+# Внутри контейнера (точка входа образа уже сделала `source /ws/install/setup.bash`)
 ros2 launch rob_box_voice voice_assistant.launch.py
 ```
 
@@ -163,18 +173,22 @@ EOF
 
 ### Мониторинг ROS2 топиков
 
+На хосте Sound Pi ROS нет. Короткие команды запускаются в контейнере через `/ros_scripts/ros_tool.sh`: он сам ставит
+окружение ROS и ходит клиентом роутера платы, следов в узлах не оставляет (`docs/development/DOCKER_STANDARDS.md`,
+раздел про `ros_tool.sh`). `-t` — остановить через столько секунд.
+
 ```bash
 # Voice state
-ros2 topic echo /voice/state
+docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /voice/state
 
 # Audio VAD
-ros2 topic echo /audio/vad
+docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /audio/vad
 
 # Direction of Arrival
-ros2 topic echo /audio/direction
+docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /audio/direction
 
 # Animation trigger
-ros2 topic echo /animations/trigger
+docker exec voice-assistant /ros_scripts/ros_tool.sh -t 10 ros2 topic echo /animations/trigger
 ```
 
 ## Troubleshooting

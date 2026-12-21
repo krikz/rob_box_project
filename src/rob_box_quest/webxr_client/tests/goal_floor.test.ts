@@ -194,7 +194,7 @@ describe("main.ts: проводка цели при свободном руле 
     expect(tick).toContain("if (goalStep.send) sendCmd(goalStep.send);");
     expect(tick).toContain("if (goalStep.refuse) bridge.nav.handleEvent(goalStep.refuse);");
     expect(tick).toContain("if (goalStep.release) releaseGoalFloor();");
-    expect(tick).toContain("const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding());");
+    expect(tick).toContain("const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding() || dockFloor.holding());");
   });
 
   it("руль под цель отпускается, только если оператор не взвёл стик", () => {

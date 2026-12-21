@@ -8,17 +8,30 @@ echo "Waiting for controller_manager to be ready..."
 sleep 5
 
 # Source ROS2
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 
 echo "Loading and activating controllers..."
 
+# Lyrical (#6302): controller_manager 6.x создаёт узел контроллера без глобальных аргументов и не отдаёт ему свой
+# --params-file. Файл параметров контроллерам называет spawner (--param-file) — тот же, что у ros2_control_node
+# (start_ros2_control.sh передаёт путь первым аргументом: после DIFF_DRIVE_OPEN_LOOP это отрисованная копия).
+# Без него diff_drive_controller не инициализируется: wheel_separation = 0.
+CONTROLLER_PARAMS="${1:?путь к файлу параметров контроллеров (CONTROLLER_CONFIG из start_ros2_control.sh)}"
+
 # 1. Joint State Broadcaster - публикует /joint_states
 echo "Spawning joint_state_broadcaster..."
-ros2 run controller_manager spawner joint_state_broadcaster
+ros2 run controller_manager spawner joint_state_broadcaster --param-file "$CONTROLLER_PARAMS"
 
 # 2. Differential Drive Controller - управляет колесами
 echo "Spawning diff_drive_controller..."
-ros2 run controller_manager spawner diff_drive_controller
+ros2 run controller_manager spawner diff_drive_controller --param-file "$CONTROLLER_PARAMS"
+
+# 3. Battery State Broadcaster - напряжение батареи (sensor_msgs/BatteryState) для battery_state_node. В Lyrical
+# joint_state_broadcaster не публикует /dynamic_joint_states, откуда оно шло на Humble (#6302). Сбой не роняет запуск:
+# колёса уже под управлением, а «заряд неизвестен» видно в /battery_state (present=false).
+echo "Spawning battery_state_broadcaster..."
+ros2 run controller_manager spawner battery_state_broadcaster --param-file "$CONTROLLER_PARAMS" \
+    || echo "⚠️  battery_state_broadcaster не поднялся (exit code $?): /battery_state будет present=false"
 
 echo "✅ All controllers spawned and activated!"
 

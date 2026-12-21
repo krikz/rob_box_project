@@ -176,7 +176,8 @@ ros2 run rob_box_perception health_monitor
 - Количество ошибок и предупреждений
 - Последние ERROR/WARN от всех нод
 - Статус системы (HEALTHY/DEGRADED/CRITICAL)
-- Обновляется каждые 5 секунд
+- Статус проверяется каждые 5 секунд; отчёт печатается при смене статуса, новой ошибке или предупреждении
+  и раз в `report_heartbeat_sec` (по умолчанию 600 с)
 - `/apriltag/detections` (apriltag_msgs/AprilTagDetectionArray) - AprilTag маркеры
 - `/voice/stt/utterance` (rob_box_dialog_msgs/Utterance) - что сказал пользователь
 - `/voice/speech/request` (rob_box_dialog_msgs/SpeechRequest, агент `personality`) - что говорит робот (dialog v2)
@@ -308,7 +309,7 @@ ros2 launch rob_box_perception internal_dialogue.launch.py
 ros2 run rob_box_perception health_monitor
 ```
 
-**Показывает каждые 5 секунд:**
+**Показывает при изменениях и раз в 10 минут (`report_heartbeat_sec`); статус и звуки — каждые 5 секунд:**
 ```
 ======================================================================
 🏥 HEALTH REPORT

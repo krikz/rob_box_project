@@ -245,6 +245,9 @@ body.desk[data-desk-theme="light"] {
 #d-route { color: var(--mint); font-size: 12px; margin-left: auto; }
 #d-route:empty { display: none; }
 #desk #d-cancel { color: var(--danger); border-color: var(--danger-line); }
+/* Плитка «СТАНЦИЯ» (#6302): отмена — тем же тоном, что отмена цели. */
+#desk #d-dock-cancel { color: var(--danger); border-color: var(--danger-line); }
+.d-dock small { min-height: 1.2em; max-width: 160px; }
 #d-mini { width: clamp(132px, 15vw, 245px); height: 112px; overflow: hidden; border-radius: 9px; border: 1px solid var(--edge); margin-left: auto; }
 #d-map { display: block; width: 100%; height: 100%; cursor: zoom-in; background: #0e1016; }
 #d-plan-slot #d-map { flex: 1; min-height: 0; height: 0; cursor: crosshair; }
@@ -254,7 +257,10 @@ body.desk[data-desk-theme="light"] {
 #desk #d-places button { flex-shrink: 0; }
 #desk #d-places button:first-child { margin-left: auto; }
 #desk #d-places button:last-child { margin-right: auto; }
-.d-drive { flex: none; display: flex; align-items: center; justify-content: space-between; gap: clamp(10px, 2.2vw, 45px); padding: 17px 22px; }
+.d-drive { flex: none; display: flex; align-items: center; justify-content: space-between; gap: clamp(10px, 2.2vw, 45px); padding: 17px 22px; container: drive / inline-size; }
+/* Блок «Станция» (#6302) занял место в полосе: мини-план прячется, когда ему остаётся меньше ~120 px (ширина
+   содержимого полосы до 785 px) — иначе он сжимался в полоску. План открывается кнопкой «План» над экраном. */
+@container drive (max-width: 785px) { #d-mini { display: none; } }
 .d-command, .d-speeds { display: grid; gap: 8px; }
 .d-command { min-width: 132px; }
 .d-command svg, .d-speeds svg, #desk h3 svg { color: var(--secondary); }

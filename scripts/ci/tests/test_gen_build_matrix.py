@@ -465,8 +465,8 @@ def test_tag_formula_includes_ros_distro_by_default():
     services, ctx = _real("vision")
     entry = gen_build_matrix.matrix_entry("oak-d", services, ctx)
     assert entry["tags"].splitlines() == [
-        "ghcr.io/krikz/rob_box:oak-d-humble-dev",
-        "localhost:5000/krikz/rob_box:oak-d-humble-dev",
+        "ghcr.io/krikz/rob_box:oak-d-lyrical-dev",
+        "localhost:5000/krikz/rob_box:oak-d-lyrical-dev",
     ]
 
 
@@ -480,7 +480,7 @@ def test_tag_formula_omits_ros_distro_for_supercollider():
         "ghcr.io/krikz/rob_box:supercollider-dev",
         "localhost:5000/krikz/rob_box:supercollider-dev",
     ]
-    assert "humble" not in entry["tags"]
+    assert "lyrical" not in entry["tags"]
 
 
 # --- build-args ------------------------------------------------------------
@@ -490,7 +490,7 @@ def test_base_family_resolves_to_base_registry():
     services, ctx = _real("main")
     entry = gen_build_matrix.matrix_entry("lslidar", services, ctx)
     assert (
-        "BASE_IMAGE=localhost:5000/krikz/rob_box_base:pcl-humble"
+        "BASE_IMAGE=localhost:5000/krikz/rob_box_base:pcl-lyrical"
         in entry["build_args"].splitlines()
     )
 
@@ -502,7 +502,7 @@ def test_base_service_resolves_to_local_prefix_tag_of_that_service():
     services, ctx = _real("sound")
     entry = gen_build_matrix.matrix_entry("supervisor", services, ctx)
     assert (
-        "BASE_IMAGE=localhost:5000/krikz/rob_box:voice-assistant-humble-dev"
+        "BASE_IMAGE=localhost:5000/krikz/rob_box:voice-assistant-lyrical-dev"
         in entry["build_args"].splitlines()
     )
     assert entry["depends_on"] == "voice-assistant"
@@ -560,10 +560,16 @@ def test_source_hash_spec_keeps_group_order_for_multi_group_services():
     entry = gen_build_matrix.matrix_entry("quest", services, ctx)
     assert entry["source_hash_spec"].splitlines() == [
         "src/rob_box_quest/rob_box_quest\t*.py",
-        "src/rob_box_quest/webxr_client\t*.ts *.json *.html",
+        "src/rob_box_quest/webxr_client\t*.ts *.js *.mjs *.json *.jsonl *.html *.css *.svg *.glb *.hdr *.wasm",
         # ядра нет (#4932): в образе оно — пакет пина, не копия src/rob_box_core
         "src/rob_box_supervisor/rob_box_supervisor\t*.py",  # #5559: кодек /avatar/state
-        "src/rob_box_dialog_msgs\t*.msg *.srv CMakeLists.txt package.xml",  # ADR-0150 PR-2
+        # #6302: отпечаток входов образа площадки — всё, что Dockerfile копирует, сам Dockerfile, msgs и база
+        "src/rob_box_quest/package.xml src/rob_box_quest/setup.py src/rob_box_quest/setup.cfg "
+        "src/rob_box_quest/resource src/rob_box_supervisor/package.xml src/rob_box_supervisor/setup.py "
+        "src/rob_box_supervisor/setup.cfg src/rob_box_supervisor/resource docker/sound/quest/Dockerfile "
+        "docker/sound/quest/Caddyfile docker/sound/scripts/quest/start_quest.sh\t*",
+        "docker/msgs/Dockerfile src/rob_box_dialog_msgs src/rob_box_perception_msgs src/rob_box_supervisor_msgs\t*",
+        "docker/base/Dockerfile.ros2-zenoh docker/base/rmw_zenoh/default-configs.sha256\t*",
     ]
 
 
@@ -640,9 +646,9 @@ def test_cli_tags_shell_format_prints_var_and_tag(capsys):
     )
     assert rc == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert "NAV2_TAG nav2-humble-dev" in lines
+    assert "NAV2_TAG nav2-lyrical-dev" in lines
     # Все 8 сервисов Main Pi, включая teleop (TELEOP_TAG, как NAV2_TAG).
-    assert "TELEOP_TAG teleop-humble-dev" in lines
+    assert "TELEOP_TAG teleop-lyrical-dev" in lines
     assert len(lines) == 8
     # phantom-поле MICRO_ROS_AGENT_TAG не принадлежит ни одному сервису —
     # генератор его не печатает, значит Phase 3 перестаёт его обновлять.
@@ -665,7 +671,7 @@ def test_sound_tags_skip_the_site_only_quest(capsys):
     assert rc == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert not any(line.startswith("QUEST_TAG") for line in lines)
-    assert "VOICE_ASSISTANT_TAG voice-assistant-humble-dev" in lines
+    assert "VOICE_ASSISTANT_TAG voice-assistant-lyrical-dev" in lines
 
 
 def test_cli_services_shell_format(capsys):
@@ -699,7 +705,7 @@ def _msgs_repo(tmp_path: Path) -> tuple[dict, Path]:
         "defaults": {
             "registry": {"ghcr": "ghcr.io/x/r", "local": "localhost:5000/x/r"},
             "base_registry": "localhost:5000/x/r_base",
-            "ros_distro": "humble",
+            "ros_distro": "lyrical",
             "apt_proxy": "http://proxy:3142",
         },
         "msgs_image": {
@@ -714,14 +720,14 @@ def _msgs_repo(tmp_path: Path) -> tuple[dict, Path]:
 
 def _ref(manifest: dict, root: Path) -> str:
     return gen_build_matrix.msgs_image_ref(
-        manifest, local_prefix="localhost:5000/x/r", ros_distro="humble", repo_root=root
+        manifest, local_prefix="localhost:5000/x/r", ros_distro="lyrical", repo_root=root
     )
 
 
 def test_msgs_tag_is_stable_and_follows_msg_content(tmp_path):
     manifest, root = _msgs_repo(tmp_path)
     first = _ref(manifest, root)
-    assert first.startswith("localhost:5000/x/r:msgs-humble-")
+    assert first.startswith("localhost:5000/x/r:msgs-lyrical-")
     assert _ref(manifest, root) == first, "тег обязан быть детерминирован"
 
     (root / "src" / "demo_msgs" / "msg" / "Ping.msg").write_text("string text\nint32 n\n")
@@ -765,7 +771,7 @@ def test_msgs_image_flag_without_section_is_rejected(tmp_path):
 def test_services_with_msgs_image_get_the_build_arg_others_do_not():
     manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
     ctx = gen_build_matrix.build_context(manifest, docker_tag="dev")
-    assert ctx.msgs_image.startswith("localhost:5000/krikz/rob_box:msgs-humble-")
+    assert ctx.msgs_image.startswith("localhost:5000/krikz/rob_box:msgs-lyrical-")
     for pi in manifest["pis"]:
         services = gen_build_matrix.services_for_pi(manifest, pi)
         for name, svc in services.items():
@@ -812,7 +818,7 @@ def test_cli_msgs_mode_prints_build_entry(capsys):
     assert entry["name"] == "msgs"
     assert entry["tags"] == entry["image"]
     assert entry["dockerfile"] == "docker/msgs/Dockerfile"
-    assert "BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh-humble" in (
+    assert "BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh-lyrical" in (
         entry["build_args"].splitlines()
     )
 
@@ -918,7 +924,7 @@ def test_partial_build_gives_a_service_the_same_parameters_as_the_full_one():
     assert [[entry["name"] for entry in wave] for wave in partial] == [["voice-assistant"], ["supervisor"]]
     assert partial[0][0] == full["voice-assistant"]
     assert partial[1][0] == full["supervisor"]
-    assert "BASE_IMAGE=localhost:5000/krikz/rob_box:voice-assistant-humble-dev" in partial[1][0]["build_args"]
+    assert "BASE_IMAGE=localhost:5000/krikz/rob_box:voice-assistant-lyrical-dev" in partial[1][0]["build_args"]
 
 
 def test_real_manifest_dependents():
@@ -971,8 +977,8 @@ def test_cli_only_limits_waves_tags_and_services(capsys, only):
     )
     assert rc == 0
     assert out.splitlines() == [
-        "SUPERVISOR_TAG supervisor-humble-dev",
-        "VOICE_ASSISTANT_TAG voice-assistant-humble-dev",
+        "SUPERVISOR_TAG supervisor-lyrical-dev",
+        "VOICE_ASSISTANT_TAG voice-assistant-lyrical-dev",
     ]
 
     rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "services", "--format", "shell", "--only", only)
@@ -1190,7 +1196,114 @@ def test_local_build_dry_run_shows_the_platform_and_its_tags(capsys):
     shown = capsys.readouterr().out
     assert code == 0
     assert "BUILD_PLATFORM=linux/amd64" in shown
-    assert "ros2-zenoh-humble-amd64" in shown and "ros2-zenoh-humble-latest-amd64" in shown
+    assert "ros2-zenoh-lyrical-amd64" in shown and "ros2-zenoh-lyrical-latest-amd64" in shown
+
+
+# База с неизменёнными входами не собирается и локально (#6657): консоль площадки строит базу через build.py.
+
+
+def _build_args(**overrides):
+    defaults = {
+        "platform": "linux/arm64",
+        "registry": "localhost:5000",
+        "no_registry_cache": False,
+        "ros_distro": None,
+        "no_cache": False,
+        "progress": "plain",
+        "dry_run": False,
+    }
+    return build_py.argparse.Namespace(**{**defaults, **overrides})
+
+
+def _zenoh_base(platform=None):
+    return {entry["name"]: entry for entry in build_py.base_entries(None, platform)}["ros2-zenoh"]
+
+
+def test_local_base_with_its_inputs_in_registry_is_not_built(monkeypatch, capsys):
+    entry = _zenoh_base(_AMD64)
+    assert entry["image"].endswith("-amd64") and "-in-" in entry["image"]
+    asked, built = [], []
+    monkeypatch.setattr(build_py, "input_image_in_registry", lambda e, registry: asked.append(registry) or True)
+    monkeypatch.setattr(build_py, "point_floating_tags", lambda e: [f"{tag}: уже sha256:1" for tag in e["floating_tags"].splitlines()])
+    monkeypatch.setattr(build_py.subprocess, "run", lambda *a, **k: built.append(a))
+    assert build_py.run_one(entry, _build_args(platform=_AMD64), push=True) is True
+    assert asked == ["localhost:5000"] and built == []
+    shown = capsys.readouterr().out
+    assert f"входы базы не менялись — сборка не нужна: {entry['image']}" in shown
+    assert "ros2-zenoh-lyrical-latest-amd64: уже sha256:1" in shown
+
+
+@pytest.mark.parametrize(
+    ("push", "no_cache"),
+    [(False, False), (True, True)],
+    ids=["load-only", "no-cache"],
+)
+def test_local_base_is_built_without_push_or_with_no_cache(monkeypatch, push, no_cache):
+    entry = _zenoh_base()
+    monkeypatch.setattr(build_py, "input_image_in_registry", lambda e, registry: True)
+    monkeypatch.setattr(build_py, "point_floating_tags", lambda e: pytest.fail("теги переводить не должны"))
+    calls = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(build_py.subprocess, "run", lambda command, **kwargs: calls.append(command) or Done())
+    assert build_py.run_one(entry, _build_args(no_cache=no_cache), push=push) is True
+    assert calls == [["bash", str(build_py.BUILDX)]]
+
+
+def test_input_image_is_asked_only_for_a_base_and_its_own_registry(monkeypatch):
+    seen = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        seen.append((request.get_method(), request.full_url))
+        return Answer()
+
+    monkeypatch.setattr(build_py.urllib.request, "urlopen", urlopen)
+    entry = _zenoh_base()
+    repo_tag = entry["image"].split("/", 1)[1]
+    assert build_py.input_image_in_registry(entry, "localhost:5000") is True
+    assert seen == [("HEAD", "http://localhost:5000/v2/" + repo_tag.replace(":", "/manifests/", 1))]
+    assert build_py.input_image_in_registry(entry, "10.1.1.249:5000") is False
+    service = {e["name"]: e for e in build_py.pi_entries("sound", "dev", None)}["telegram-bot"]
+    assert build_py.input_image_in_registry(service, "localhost:5000") is False
+    assert len(seen) == 1
+
+
+def test_input_image_missing_or_registry_down_means_build(monkeypatch):
+    entry = _zenoh_base()
+
+    def missing(request, timeout):
+        raise build_py.urllib.error.HTTPError(request.full_url, 404, "not found", {}, None)
+
+    monkeypatch.setattr(build_py.urllib.request, "urlopen", missing)
+    assert build_py.input_image_in_registry(entry, "localhost:5000") is False
+
+    def down(request, timeout):
+        raise build_py.urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(build_py.urllib.request, "urlopen", down)
+    assert build_py.input_image_in_registry(entry, "localhost:5000") is False
+
+
+def test_failed_retag_fails_the_local_base(monkeypatch, capsys):
+    entry = _zenoh_base()
+    module = build_py._point_base_tags()
+    monkeypatch.setattr(build_py, "input_image_in_registry", lambda e, registry: True)
+
+    def broken(e):
+        raise module.PointError("реестр ответил HTTP 500")
+
+    monkeypatch.setattr(build_py, "point_floating_tags", broken)
+    assert build_py.run_one(entry, _build_args(), push=True) is False
+    assert "плавающие теги не переведены: реестр ответил HTTP 500" in capsys.readouterr().out
 
 
 # --- site_only (#5848): образ только площадки ----------------------------------------------

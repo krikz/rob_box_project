@@ -303,3 +303,14 @@ def test_summary_cli_exit_2_on_insufficient_data(tmp_path):
     )
     assert res.returncode == 2
     assert "НЕДОСТАТОЧНО ДАННЫХ" in res.stdout
+
+
+def test_summary_cli_exit_2_without_csv(tmp_path):
+    """#6428: measure без единого замера файла не создаёт — summary отвечает кодом 2 «данных нет», не трассировкой."""
+    csv_path = tmp_path / "never_written.csv"
+    res = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "summary", "--csv", str(csv_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert res.returncode == 2, res.stderr
+    assert "замеров не было" in res.stderr and "Traceback" not in res.stderr

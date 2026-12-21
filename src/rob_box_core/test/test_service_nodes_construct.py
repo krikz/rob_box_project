@@ -70,7 +70,11 @@ ROS_PARAMETERS = {
     ("rob_box_perception.vision_face_node", "VisionFaceNode"): {"first_frame_timeout_sec": 0.2},
     ("rob_box_perception.vision_hailo_node", "VisionHailoNode"): {"first_frame_timeout_sec": 0.2},
 }
-OWN_TEST = {"rob_box_quest.quest_node": "src/rob_box_quest/test/unit/test_quest_node_constructs.py"}
+OWN_TEST = {
+    "rob_box_quest.quest_node": "src/rob_box_quest/test/unit/test_quest_node_constructs.py",
+    # Узел без класса: main() собирает Node сам; расчёт позы станции по метке — свой тест.
+    "rob_box_perception.dock_tag_pose_node": "src/rob_box_perception/test/test_dock_tag_pose.py",
+}
 NOT_A_NODE = {"scripts.configure_respeaker_aec": "настройка микрофона, узла не создаёт"}
 
 REPORT_MARK = "NODE_CONSTRUCT_REPORT "

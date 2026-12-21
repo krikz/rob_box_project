@@ -174,6 +174,239 @@ def test_whitelist_equals_what_the_console_node_uses() -> None:
     )
 
 
+# Какие сообщения несут байтовый буфер. В Lyrical поле ``uint8[]`` — это ``rosidl::Buffer``, и rmw_zenoh шлёт такие
+# сообщения по ключу с участком буфера (проба 19.12.2026 в образе консоли: у издателей и подписчиков AudioData и
+# CompressedImage роутер видит второй ключ …/_buf_cpu; у Odometry, LaserScan, String, OccupancyGrid, сообщений диалога,
+# служб и действия Nav2 его нет). Заголовки Lyrical подтверждают: ``rosidl::Buffer`` стоит у ``uint8[]``
+# (CompressedImage, Image, PointCloud2, UInt8MultiArray) и не стоит у ``int8[]`` (OccupancyGrid) и у массива
+# постоянной длины ``uint8[16]`` (UUID цели действия).
+#
+# Тест решает по определению сообщения, а не по имени типа. Считает с запасом: последовательность ``uint8``, ``byte``
+# или ``char`` (и с пределом длины) у самого типа или у вложенного. Лишняя строка в byte_buffers — правило шлюза для
+# ключа, которого нет; забытая — тема, которая на Lyrical молча не доходит.
+
+REPO_MSG_DEFINITIONS = {
+    f"{path.parent.parent.name}/{path.stem}": path.read_text(encoding="utf-8")
+    for path in sorted(REPO.glob("src/*/msg/*.msg"))
+}
+
+# Чужие типы: несут ли они байтовый буфер. Определений этих пакетов в репозитории нет, поэтому — таблица. Снята
+# 20.12.2026 разбором установленных .msg в образе консоли Lyrical (``quest-lyrical-dev-2d29591``) тем же правилом.
+# Нового чужого типа в узле консоли или в сообщении репозитория здесь нет — красный тест: посмотри определение
+# (``ros2 interface show <пакет>/msg/<Тип>``) и допиши строку.
+EXTERNAL_TYPE_HAS_BUFFER = {
+    "audio_common_msgs/AudioData": True,
+    "sensor_msgs/CompressedImage": True,
+    "sensor_msgs/Image": True,
+    "sensor_msgs/PointCloud2": True,
+    "std_msgs/UInt8MultiArray": True,
+    "action_msgs/GoalStatusArray": False,
+    "builtin_interfaces/Time": False,
+    "geometry_msgs/Point": False,
+    "geometry_msgs/PolygonStamped": False,
+    "geometry_msgs/Pose": False,
+    "geometry_msgs/PoseWithCovarianceStamped": False,
+    "geometry_msgs/Twist": False,
+    "nav_msgs/OccupancyGrid": False,
+    "nav_msgs/Odometry": False,
+    "nav_msgs/Path": False,
+    "sensor_msgs/BatteryState": False,
+    "sensor_msgs/LaserScan": False,
+    "std_msgs/Header": False,
+    "std_msgs/String": False,
+    # VescState — числа; пакета в образе консоли нет, определение — в драйвере VESC на Main Pi.
+    "vesc_msgs/VescStateStamped": False,
+}
+
+# Типы, которые узел берёт не строкой ``from <пакет>.msg import``: выражение в коде -> несёт ли буфер.
+TYPE_EXPRESSION_HAS_BUFFER = {
+    # NavigateToPose.Impl.FeedbackMessage: позы, времена и числа; идентификатор цели — uint8[16], массив
+    # постоянной длины.
+    "feedback": False,
+}
+
+MSG_PRIMITIVES = {
+    "bool", "byte", "char", "float32", "float64", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64",
+    "uint64", "string", "wstring",
+}  # fmt: skip
+BYTE_BASES = {"uint8", "byte", "char"}
+MSG_FIELD_TYPE = re.compile(r"^(?P<base>[A-Za-z0-9_/]+?)(?:<=\d+)?(?P<array>\[[^\]]*\])?$")
+
+
+def _msg_field_types(definition: str) -> list[str]:
+    """Типы полей определения ``.msg``; комментарии и константы пропущены."""
+    types = []
+    for raw in definition.splitlines():
+        parts = raw.split("#", 1)[0].split()
+        if len(parts) < 2 or "=" in parts[1] or (len(parts) > 2 and parts[2].startswith("=")):
+            continue
+        types.append(parts[0])
+    return types
+
+
+def carries_byte_buffer(
+    type_key: str, definitions: dict[str, str], external: dict[str, bool], seen: frozenset[str] = frozenset()
+) -> bool:
+    """Несёт ли тип ``пакет/Тип`` байтовый буфер: последовательность байтов у него или у вложенного типа."""
+    if type_key in external:
+        return external[type_key]
+    assert type_key in definitions, (
+        f"тип сообщения {type_key} не описан: его нет ни среди .msg репозитория, ни в EXTERNAL_TYPE_HAS_BUFFER. "
+        "Посмотри определение и допиши строку: забытая тема с uint8[] на Lyrical шлюз молча не пропускает (#6302)"
+    )
+    if type_key in seen:
+        return False
+    package = type_key.split("/", 1)[0]
+    for field_type in _msg_field_types(definitions[type_key]):
+        match = MSG_FIELD_TYPE.match(field_type)
+        assert match is not None, f"{type_key}: не разобрал тип поля {field_type!r}"
+        base, array = match.group("base"), match.group("array")
+        if base in BYTE_BASES:
+            # [] и [<=N] — последовательность; [16] — массив постоянной длины, буфером он не становится.
+            if array is not None and not array[1:-1].isdigit():
+                return True
+            continue
+        if base in MSG_PRIMITIVES:
+            continue
+        nested = base if "/" in base else f"{package}/{base}"
+        if carries_byte_buffer(nested, definitions, external, seen | {type_key}):
+            return True
+    return False
+
+
+def _message_imports(tree: ast.Module) -> dict[str, str]:
+    """Имя в коде -> ``пакет/Тип`` по строкам ``from <пакет>.msg import <Тип> [as <имя>]`` файла."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.endswith(".msg"):
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{node.module[: -len('.msg')]}/{alias.name}"
+    return names
+
+
+def _console_message_types() -> list[tuple[str, str, ast.expr]]:
+    """Темы узла консоли: (выражение типа в коде, ``пакет/Тип`` или ``""``, имя темы как в коде)."""
+    found = []
+    for tree in _trees().values():
+        imports = _message_imports(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr not in ("create_publisher", "create_subscription") or len(node.args) < 2:
+                continue
+            expression = ast.unparse(node.args[0])
+            found.append((expression, imports.get(expression.rsplit(".", 1)[-1], ""), node.args[1]))
+    return found
+
+
+def _byte_buffer_topics() -> set[str]:
+    """Темы узла консоли, у которых тип сообщения несёт байтовый буфер, — имена как в коде."""
+    found: set[str] = set()
+    for expression, type_key, topic in _console_message_types():
+        if type_key:
+            carries = carries_byte_buffer(type_key, REPO_MSG_DEFINITIONS, EXTERNAL_TYPE_HAS_BUFFER)
+        else:
+            assert expression in TYPE_EXPRESSION_HAS_BUFFER, (
+                f"узел консоли берёт тип сообщения из выражения `{expression}`, а не импортом из <пакет>.msg. "
+                "Допиши его в TYPE_EXPRESSION_HAS_BUFFER: несёт ли тип поле uint8[] (#6302)"
+            )
+            carries = TYPE_EXPRESSION_HAS_BUFFER[expression]
+        if carries:
+            found.add(_name_in_code(topic))
+    return found
+
+
+def test_every_message_type_of_the_console_node_is_resolved_to_its_definition() -> None:
+    """Сверка по определению работает, только пока тест видит, какой тип стоит за именем в коде."""
+    types = _console_message_types()
+    assert len(types) >= 40, "разбор узла нашёл слишком мало издателей и подписок — тест читает не тот код?"
+    by_expression = sorted({expression for expression, type_key, _ in types if not type_key})
+    assert by_expression == sorted(TYPE_EXPRESSION_HAS_BUFFER), by_expression
+    resolved = {type_key for _, type_key, _ in types if type_key}
+    # Свои сообщения разбираются по .msg, чужие названы в таблице; заодно — таблица без лишних строк узла.
+    own = {key for key in resolved if key in REPO_MSG_DEFINITIONS}
+    assert {"rob_box_dialog_msgs/SpeechRequest", "rob_box_perception_msgs/VisionEvent"} <= own
+    assert (resolved - own) <= set(EXTERNAL_TYPE_HAS_BUFFER), sorted(resolved - own - set(EXTERNAL_TYPE_HAS_BUFFER))
+
+
+def test_a_message_carries_a_byte_buffer_by_its_definition_not_by_its_name() -> None:
+    external = {"sensor_msgs/CompressedImage": True, "std_msgs/Header": False}
+    definitions = {
+        "pkg/Plain": (
+            "std_msgs/Header header\nfloat32[] ranges\nint8[] cells\nstring<=16 name\nuint8 KIND_A=1\nuint8 kind"
+        ),
+        "pkg/Bytes": "uint8[] data  # сырые байты",
+        "pkg/Bounded": "uint8[<=64] data",
+        "pkg/Octets": "byte[] data",
+        "pkg/Chars": "char[] data",
+        "pkg/FixedId": "uint8[16] uuid",
+        "pkg/Wraps": "string note\nBytes payload",
+        "pkg/WrapsList": "pkg/Wraps[] items",
+        "pkg/WithFrame": "sensor_msgs/CompressedImage frame",
+        "pkg/Loop": "Loop[] children\nuint32 depth",
+    }
+    carries = {name: carries_byte_buffer(name, definitions, external) for name in definitions}
+    assert carries == {
+        "pkg/Plain": False,
+        "pkg/Bytes": True,
+        "pkg/Bounded": True,
+        "pkg/Octets": True,
+        "pkg/Chars": True,
+        "pkg/FixedId": False,
+        "pkg/Wraps": True,
+        "pkg/WrapsList": True,
+        "pkg/WithFrame": True,
+        "pkg/Loop": False,
+    }
+    with pytest.raises(AssertionError, match="не описан"):
+        carries_byte_buffer("other_msgs/Unknown", definitions, external)
+    with pytest.raises(AssertionError, match="не описан"):
+        carries_byte_buffer("pkg/UsesUnknown", {**definitions, "pkg/UsesUnknown": "other_msgs/Unknown item"}, external)
+
+
+def test_repo_messages_are_classified_by_their_own_definitions() -> None:
+    """Опора на настоящие .msg: конверт речи несёт ``uint8[]``, запрос речи и детекция — нет."""
+    carries = {
+        name: carries_byte_buffer(name, REPO_MSG_DEFINITIONS, EXTERNAL_TYPE_HAS_BUFFER) for name in REPO_MSG_DEFINITIONS
+    }
+    assert len(carries) >= 25
+    assert carries["rob_box_dialog_msgs/SpeechEnvelope"] is True
+    assert carries["rob_box_dialog_msgs/SpeechRequest"] is False
+    assert carries["rob_box_perception_msgs/VisionEvent"] is False
+    assert carries["robot_sensor_hub_msg/DeviceSnapshot"] is False
+
+
+def test_byte_buffer_topics_equal_the_console_node_types() -> None:
+    """Забытая тема со звуком или кадром на Humble работает, а на Lyrical шлюз её молча не пропускает (#6302)."""
+    whitelist = gateway.load_whitelist(WHITELIST)
+    in_code = _resolved(_byte_buffer_topics(), whitelist["code_names"])
+    assert in_code, "разбор узла не нашёл ни одной темы со звуком или кадром — тест читает не тот код?"
+    listed = set(whitelist["byte_buffers"])
+    assert listed == in_code, (
+        f"byte_buffers в {WHITELIST.relative_to(REPO).as_posix()} разошёлся с узлом консоли: "
+        f"в узле есть, в списке нет: {sorted(in_code - listed)}; в списке есть, в узле нет: {sorted(listed - in_code)}. "
+        f"Поправь список и собери конфиг: {WRITE_COMMAND}"
+    )
+
+
+def test_byte_buffer_topics_get_both_keys_in_their_direction() -> None:
+    whitelist = gateway.load_whitelist(WHITELIST)
+    domain = whitelist["domain_id"]
+    rules = {rule["id"]: rule["keys"] for rule in gateway.site_rules(whitelist)}
+    for name in whitelist["byte_buffers"]:
+        rule_id = "site-sends" if name in whitelist["to_robot"] else "site-receives"
+        other = "site-receives" if rule_id == "site-sends" else "site-sends"
+        topic, buffer = gateway.topic_key(domain, name), gateway.buffer_key(domain, name)
+        assert buffer == topic + BUFFER
+        position = rules[rule_id].index(topic)
+        assert rules[rule_id][position + 1] == buffer, f"{name}: ключ буфера стоит сразу за ключом темы"
+        assert buffer not in rules[other], f"{name}: ключ буфера попал в обратное направление"
+    plain = sorted(set(whitelist["to_robot"] + whitelist["from_robot"]) - set(whitelist["byte_buffers"]))
+    every_key = [key for keys in rules.values() for key in keys]
+    for name in plain:
+        assert gateway.buffer_key(domain, name) not in every_key, f"{name}: темы без буфера второй ключ не получают"
+
+
 def _string_constants(package: Path) -> dict[str, set[str]]:
     constants: dict[str, set[str]] = {}
     for path in sorted(package.rglob("*.py")):
@@ -288,6 +521,10 @@ def _wire(name: str, kind: str = "std_msgs::msg::dds_::String_") -> str:
 
 
 HISTORY = "/@adv/pub/0123456789abcdef0123456789abcdef/12/_"
+# Участок ключа сообщения с байтовым буфером (rmw_zenoh Lyrical) и типы, у которых он есть.
+BUFFER = "/" + gateway.BUFFER_CHUNK
+IMAGE_TYPE = "sensor_msgs::msg::dds_::CompressedImage_"
+AUDIO_TYPE = "audio_common_msgs::msg::dds_::AudioData_"
 
 # Вид сообщения, направление на линке к площадке (ingress — от площадки), ключ, проходит ли.
 POLICY = [
@@ -326,6 +563,17 @@ POLICY = [
     ("reply", "egress", _wire("/navigate_to_pose/_action/get_result", "x::action::dds_::N_GetResult_"), True),
     ("put", "egress", _wire("/navigate_to_pose/_action/feedback", "x::action::dds_::N_FeedbackMessage_"), True),
     ("query", "ingress", _wire("/follow_path/_action/send_goal", "x::action::dds_::F_SendGoal_"), False),
+    # Байтовые буферы на Lyrical (#6302): кадр и звук идут по ключу с участком _buf_cpu после хеша типа.
+    ("put", "egress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + BUFFER, True),
+    ("put", "ingress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + BUFFER, False),
+    ("put", "egress", _wire("/avatar/tts/audio", AUDIO_TYPE) + BUFFER, True),
+    ("put", "ingress", _wire("/avatar/voice_in", AUDIO_TYPE) + BUFFER, True),
+    ("put", "egress", _wire("/avatar/voice_in", AUDIO_TYPE) + BUFFER, False),
+    # Тема без буфера второго ключа не получает; чужая тема и другой вид буфера не проходят.
+    ("put", "egress", _wire("/odom") + BUFFER, False),
+    ("put", "egress", _wire("/tf") + BUFFER, False),
+    ("put", "egress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + "/_buf_gpu", False),
+    ("put", "egress", _wire("/camera/camera/color/image_raw/compressed", IMAGE_TYPE) + BUFFER + "/extra", False),
     # Граф ROS виден целиком; объявления подписчиков проходят.
     ("liveliness_token", "egress", "robots/RBXU100001/@ros2_lv/0/aa/1/2/MP/%/%/node/%odom/t/h/q", True),
     ("declare_subscriber", "ingress", _wire("/odom"), True),
@@ -347,7 +595,12 @@ def test_data_rules_of_the_site_link_name_exact_keys() -> None:
         for key in rule["keys"]:
             assert key.startswith(prefix), f"{rule['id']}: {key}"
             tail = key[len(prefix) :]
-            exact = tail.endswith("/*/*") or tail.endswith("/_action/**") or tail.endswith("/*/*/@adv/**")
+            exact = (
+                tail.endswith("/*/*")
+                or tail.endswith("/*/*" + BUFFER)
+                or tail.endswith("/_action/**")
+                or tail.endswith("/*/*/@adv/**")
+            )
             assert exact and "**" not in tail.rsplit("/", 1)[0].replace("/@adv", ""), f"{rule['id']}: {key}"
 
 
@@ -439,7 +692,8 @@ def test_voice_for_the_headset_has_its_own_delivery_classes() -> None:
     for rule_id, topics in VOICE_CLASSES.items():
         for topic in topics:
             assert topic in whitelist["from_robot"], f"{topic} нет в from_robot белого списка: правило {rule_id} пустое"
-        assert rules[rule_id]["keys"] == [gateway.topic_key(domain, topic) for topic in topics], rule_id
+        # Тема с байтовым буфером (звук) стоит в правиле обоими ключами: иначе на Lyrical она осталась бы в общем классе.
+        assert rules[rule_id]["keys"] == [key for topic in topics for key in gateway.topic_keys(whitelist, topic)], rule_id
     rank = {rule_id: ZENOH_PRIORITIES.index(rules[rule_id]["overwrite"]["priority"]) for rule_id in VOICE_CLASSES}
     # Меньше номер — старше класс. Запрос и описание раньше звука, событие «договорил» — позже, всё раньше общего потока.
     assert rank["site-voice-head"] < rank["site-voice-audio"] < rank["site-voice-tail"] < ZENOH_PRIORITIES.index(
@@ -542,7 +796,9 @@ def test_only_the_ceiling_camera_is_downsampled_and_only_towards_the_site() -> N
         assert fragment in item["text"], fragment
     whitelist = gateway.load_whitelist()
     assert CEILING_TOPIC in whitelist["from_robot"], f"{CEILING_TOPIC} нет в from_robot белого списка: правило пустое"
-    assert [key for key, _ in item["rules"]] == [gateway.topic_key(whitelist["domain_id"], CEILING_TOPIC)]
+    # Кадр — сообщение с байтовым буфером: правил два, на ключ темы (Humble) и на ключ буфера (Lyrical).
+    assert CEILING_TOPIC in whitelist["byte_buffers"]
+    assert [key for key, _ in item["rules"]] == gateway.topic_keys(whitelist, CEILING_TOPIC)
 
 
 def test_downsampling_threshold_sits_between_camera_frames() -> None:
@@ -550,7 +806,9 @@ def test_downsampling_threshold_sits_between_camera_frames() -> None:
     периода камеры даёт рывки: на стенде freq 5.0 при 15 кадрах/с пропускал то третий кадр, то четвёртый."""
     parameters = yaml.safe_load(CEILING_CAMERA_PARAMS.read_text(encoding="utf-8"))["/**"]["ros__parameters"]
     framerate = float(parameters["framerate"])
-    ((_, freq),) = _downsampling_items()["site-ceiling-camera"]["rules"]
+    thresholds = {freq for _, freq in _downsampling_items()["site-ceiling-camera"]["rules"]}
+    assert len(thresholds) == 1, f"у ключа темы и ключа буфера один порог: {sorted(thresholds)}"
+    (freq,) = thresholds
     periods = framerate / freq  # порог в периодах кадра камеры
     step = int(periods) + 1  # какой по счёту кадр после пропущенного проходит
     assert 0.25 <= periods % 1 <= 0.75, (
@@ -571,6 +829,10 @@ def test_downsampling_threshold_sits_between_camera_frames() -> None:
         ({"actions": ["/navigate_to_pose/"]}, "не полное имя ROS"),
         ({"code_names": {"X": "/нет_в_списке"}}, "нет ни в одном разделе"),
         ({"version": 2}, "version: 1"),
+        ({"byte_buffers": ["/нет_в_списке"]}, "byte_buffers"),
+        ({"byte_buffers": ["/voice/tts/voices"]}, "нужна тема из разделов to_robot, from_robot"),
+        ({"byte_buffers": ["/avatar/voice_in", "/avatar/voice_in"]}, "назван дважды"),
+        ({"byte_buffers": "/avatar/voice_in"}, "список имён тем"),
     ],
 )
 def test_whitelist_mistakes_are_refused(tmp_path: Path, patch: dict, reason: str) -> None:

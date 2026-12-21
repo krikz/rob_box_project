@@ -140,6 +140,22 @@ class TestGetRobotStatusTool:
         assert mock_node.get_subscription("/odom") is not None
         assert mock_node.get_subscription("/battery_state") is not None
 
+    def test_subscriptions_go_through_the_server_telemetry_feed(self, mock_node):
+        """#6604: у сервера есть подача - /odom и /battery_state слушает её узел, нода сервера не подписывается."""
+        from rob_box_mcp_tools import telemetry_feed
+
+        server = Mock()
+        server.telemetry_feed = telemetry_feed.TelemetryFeed(mock_node, Mock())
+        tool = GetRobotStatusTool(server, wait_timeout_sec=0.0)
+
+        server.create_subscription.assert_not_called()
+        assert server.telemetry_feed.topics() == {"/odom": 1, "/battery_state": 1}
+        mock_node.get_subscription("/odom").callback(_make_odom_msg(x=4.0, y=-1.0))
+        mock_node.get_subscription("/battery_state").callback(_make_battery_msg(percentage=0.5))
+        result = tool.execute()
+        assert result.success is True
+        assert result.data["position"]["x"] == 4.0 and result.data["battery_level"] == pytest.approx(50.0)
+
     def test_execute_without_data_returns_error(self, mock_node):
         """Без сообщений из топиков — понятная ошибка, а не hardcoded заглушка."""
         tool = GetRobotStatusTool(mock_node, wait_timeout_sec=0.0)

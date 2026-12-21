@@ -727,6 +727,9 @@ class GetRobotStatusTool(MCPTool):
     Подписки создаются при инициализации инструмента, execute() отдаёт
     последние полученные значения. Если топик не публикует данные — в ответе
     явная ошибка/пометка недоступности вместо hardcoded заглушки.
+
+    Подписки — через подачу телеметрии сервера (``telemetry_feed``, #6604): /odom приходит 10 раз в секунду,
+    и в исполнителе сервера каждое сообщение будило бы перебор всех его сущностей.
     """
 
     # Топики ROS для реальных данных
@@ -746,8 +749,11 @@ class GetRobotStatusTool(MCPTool):
             from nav_msgs.msg import Odometry
             from sensor_msgs.msg import BatteryState
 
-            self.node.create_subscription(Odometry, self.ODOM_TOPIC, self._on_odom, 10)
-            self.node.create_subscription(BatteryState, self.BATTERY_TOPIC, self._on_battery, 10)
+            # Подача - модуль хоста робота: у сухого стенда пакет rob_box_mcp_tools - из ядра, подачи в нём нет.
+            from .. import telemetry_feed  # noqa: PLC0415
+
+            telemetry_feed.subscribe(self.node, Odometry, self.ODOM_TOPIC, self._on_odom, 10)
+            telemetry_feed.subscribe(self.node, BatteryState, self.BATTERY_TOPIC, self._on_battery, 10)
 
     def _on_odom(self, msg):
         """Сохранить последнюю позицию из /odom (nav_msgs/Odometry)."""

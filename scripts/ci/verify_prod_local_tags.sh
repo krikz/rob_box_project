@@ -100,7 +100,7 @@ declare -A seen=()
 
 for pin_file in "${pin_files[@]}"; do
     component="$(basename "$(dirname "$pin_file")")"
-    ros_distro="humble"
+    ros_distro="lyrical"
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line#"${line%%[![:space:]]*}"}"   # lstrip
         line="${line%"${line##*[![:space:]]}"}"   # rstrip

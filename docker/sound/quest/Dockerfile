@@ -40,11 +40,11 @@ ARG BUILDER_IMAGE=node:20-alpine
 # см. raw-evidence #32894150667). Бинарь ~45 MB, кешируется отдельно.
 ARG CADDY_BUILDER=caddy:2-alpine
 # Runtime: rob_box_base:ros2-zenoh-{DISTRO} — лёгкая база (ros:humble-ros-base
-# + rmw_zenoh_cpp). /opt/ros/humble/setup.sh и rclpy здесь уже есть
+# + rmw_zenoh_cpp). /opt/ros/lyrical/setup.sh и rclpy здесь уже есть
 # (нужны quest_node для publish Twist / subscribe LaserScan, Odometry).
 # ARCH-quest (#2278): раньше стоял voice-assistant-humble-... — это тянуло
 # ~10 GB pytorch/Renardo/vosk; rob_box_base:ros2-zenoh — это ~250 MB.
-ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO:-humble}
+ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO:-lyrical}
 
 # ============================================================
 # Stage 1: Vite build webxr_client
@@ -83,7 +83,7 @@ FROM ${BASE_IMAGE}
 
 # ARG обязательно переобъявить в новом FROM — иначе ${ROS_DISTRO} пустой
 # и '/opt/ros//setup.sh' не находится (raw-evidence #32899426873 step:25).
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 
 # Katana (build-машина): прямого доступа к apt-репозиториям нет — как и
 # dl-cdn (alpine), прямые запросы дают "GPG error: ... At least one invalid
@@ -130,25 +130,26 @@ RUN if [ -n "$APT_PROXY" ]; then \
 #   3. libgl1, libglib2.0-0 — opencv-python-headless wheel для arm64
 #      (pip-cv2) линкуется с libGL.so.1; на минимальной Ubuntu-base без
 #      этого imencode падает `libGL.so.1: cannot open shared object file`.
-#   4. ros-humble-{ament-cmake,rosidl-default-generators,rosidl-default-runtime}
+#   4. ros-lyrical-{ament-cmake,rosidl-default-generators,rosidl-default-runtime}
 #      — нужны для colcon-сборки rob_box_supervisor_msgs (ament_cmake пакет,
 #      IDL генерируется rosidl). Без них colcon build supervisor_msgs падает
 #      `Could not find ament_cmake`.
-#   5. ros-humble-{std-msgs,sensor-msgs,geometry-msgs,nav-msgs,builtin-interfaces}
+#   5. ros-lyrical-{std-msgs,sensor-msgs,geometry-msgs,nav-msgs,builtin-interfaces}
 #      — rosidl-зависимости rob_box_supervisor_msgs (CMakeLists.txt) +
 #      exec_depend rob_box_quest. Без них find_package(...) в CMake или
 #      rclpy-импорт в quest_node падают ModuleNotFoundError.
-#   6. ros-humble-audio-common-msgs — quest_node импортирует
+#   6. ros-lyrical-audio-common-msgs — quest_node импортирует
 #      `from audio_common_msgs.msg import AudioData` (для /avatar/voice_in).
-#      Есть в apt (поиск `apt-cache show ros-humble-audio-common-msgs`),
+#      Есть в apt (поиск `apt-cache show ros-lyrical-audio-common-msgs`),
 #      весия 0.4.0. Раньше собиралось из upstream в voice_base (см. там
 #      коммент "пакет недоступен через apt для Humble" — это устарело,
 #      в jammy-pockets он появился; apt быстрее git clone + colcon build).
-#   7. ros-humble-nav2-msgs (issue #3151) — action NavigateToPose для nav-цели
+#   7. ros-lyrical-nav2-msgs (issue #3151) — action NavigateToPose для nav-цели
 #      из VR (rob_box_quest/nav2_goal.py). Импорт ленивый: без пакета нода
 #      жива, но nav_goal отвечает nack nav2_unavailable. Тот же apt-пакет
 #      уже ставят docker/main/nav2 и docker/sound/voice_base.
 RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       openssl \
       curl \
@@ -168,34 +169,38 @@ RUN apt-get update -qq \
  && rm -rf /var/lib/apt/lists/* \
  && rm -f /etc/apt/apt.conf.d/02proxy
 
-# Python runtime-deps. ros2-zenoh база — Ubuntu 22.04 (jammy), системный pip
-# 22.0.2 (из apt python3-pip). НЕ ставим --break-system-packages: (1) эта опция
-# появилась в pip>=23.0, а jammy-pip её не знает ("no such option", run
-# #34395422773); (2) PEP 668 / EXTERNALLY-MANAGED на Ubuntu 22.04 отсутствует
-# (он появился в 23.04+), поэтому флаг тут и не нужен.
+# Python runtime-deps — в окружении /opt/robbox-venv поверх системного Python (#6302). Окружение несёт база
+# ros2-zenoh (docker/base/Dockerfile.ros2-zenoh, #6378; страж — tests/unit/docker/test_base_python_venv.py): python3 и
+# pip3 в PATH — из него, apt python3-venv тоже там. База на Lyrical — Ubuntu 26.04 (Resolute): системный Python там
+# «externally managed» (PEP 668), и первая сборка консоли упала на `pip3 install --upgrade pip` (katana, 19.12.2026:
+# «externally-managed-environment»); с --break-system-packages pip упирается в модули Debian без RECORD — их нельзя
+# ни обновить, ни заменить («uninstall-no-record-file», так падал CI-образ, #6355). Окружение с
+# --system-site-packages видит ROS, numpy и colcon из Debian, а pip ставит только в него.
+# colcon ниже зовётся интерпретатором окружения, поэтому `ros2 run rob_box_quest quest_node` стартует тоже им и
+# видит эти пакеты.
 #   - aiohttp>=3.9: WS-сервер в ws_server.py (использует asyncio + WebSocket).
 #   - msgpack: rob_box_core.bridge_protocol + rob_box_quest.protocol.topics.
-#   - opencv-python-headless (>=4.8, собран под numpy 2.x): camera_rear JPEG
-#     (numpy → cv2.imencode) + depth_compressed_to_jpeg + occupancy.png.
-#     На arm64 pip-wheel pre-built — не собираем из исходников (иначе
-#     opencv contrib сборка = ~15 мин на Pi-раннере).
-# pip3 --no-cache-dir — экономия места (apt уже почистил apt lists).
+#   - opencv-python-headless (>=4.8, колесо abi3): camera_rear JPEG (numpy → cv2.imencode) +
+#     depth_compressed_to_jpeg + occupancy.png. numpy остаётся системным (Resolute: 2.3.5, против него собраны
+#     пакеты ROS): колесу хватает numpy>=2, своего оно в окружение не ставит.
+# Слой сверяет и то, и другое: pip идёт в окружение базы (иначе база его потеряла — сборка падает здесь, а не узел на
+# старте) и numpy остался системным. pip3 --no-cache-dir — экономия места (apt уже почистил apt lists).
 RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
       "aiohttp>=3.9.1,<4.0" \
       "msgpack>=1.0.0" \
-      "opencv-python-headless>=4.8.0"
+      "opencv-python-headless>=4.8.0" \
+ && python3 -c "import sys, numpy; assert sys.prefix == '/opt/robbox-venv', sys.prefix; assert numpy.__file__.startswith('/usr/lib/python3/dist-packages/'), numpy.__file__"
 
 # Ядро диалога из публичного пакета (ADR-0167 Ш3, #4932 шаг 2): rob_box_core ставится pip'ом по тегу — тем же, что у
 # voice-assistant и telegram-bot (равенство пинов сверяет tests/unit/docker/test_dialog_core_pin_agreement.py), — а не
-# colcon'ом из копии src/rob_box_core. Модули ложатся в site-packages; quest_node и кодек супервизора берут оттуда
-# bridge_protocol, speech_segmentation, speech_client, voice_state, avatar_command, speaker_wire. Подъём пина — одной
-# строкой во всех Dockerfile сразу; кеш слоя сбрасывает сама смена строки.
+# colcon'ом из копии src/rob_box_core. Модули ложатся в site-packages окружения; quest_node и кодек супервизора берут
+# оттуда bridge_protocol, speech_segmentation, speech_client, voice_state, avatar_command, speaker_wire. Подъём пина —
+# одной строкой во всех Dockerfile сразу; кеш слоя сбрасывает сама смена строки.
 #
-# apt python3-pip базы ros2-zenoh (Ubuntu 22.04) — pip 22.0.2: имя из PEP 621-метаданных ядра он не читает и
-# отбрасывает direct-URL («metadata has 'unknown'», #4940). Как в telegram-bot — сначала свежий pip, отдельным слоем.
-RUN pip3 install --no-cache-dir --upgrade pip
+# Свежий pip отдельным слоем (#4940: pip 22 базы Humble не читал имя из PEP 621) здесь не нужен: в окружении —
+# pip Resolute, он метаданные ядра и direct-URL понимает.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.190"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.197"
 
 # IDL-пакеты rob_box_supervisor_msgs и rob_box_dialog_msgs — готовые из общего
 # образа msgs (stage `msgs` в шапке), а не компиляцией здесь. Нужны оба:
@@ -274,11 +279,16 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 # ARCH-quest (#2278): лёгкая сборка поверх ros2-zenoh (~250 MB base), без
 # тяжёлого pytorch/renardo/vosk-слоя — только pure-Python, ~30-60 сек.
 # WORKDIR=/ws обязателен — colcon ищет пакеты в $PWD/src.
+# colcon — интерпретатором окружения (`python3 -m colcon`, а не /usr/bin/colcon): строку запуска узла
+# (`#!…/python3` в install/…/lib/rob_box_quest/quest_node) setuptools берёт от того, кто собирает. Соберёт системный
+# Python — `ros2 run` поднимет узел им, без пакетов окружения: ModuleNotFoundError aiohttp на старте (#6302).
+# Последняя строка слоя это и сверяет.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && . /ws/install/setup.sh \
- && colcon build \
+ && python3 -m colcon build \
         --packages-select rob_box_supervisor rob_box_quest \
-        --cmake-args -DCMAKE_BUILD_TYPE=Release
+        --cmake-args -DCMAKE_BUILD_TYPE=Release \
+ && head -n 1 /ws/install/rob_box_quest/lib/rob_box_quest/quest_node | grep -q '^#!/opt/robbox-venv/bin/python'
 
 # Caddyfile + entry-script
 COPY docker/sound/quest/Caddyfile        /etc/caddy/Caddyfile
@@ -304,3 +314,15 @@ EXPOSE 8443
 # command работает напрямую: ros_with_namespace.sh → bash → start_quest.sh.
 # Raw-evidence: Vision Pi #32900725289+ logs показали только start_quest.sh
 # echo без единого "Robot ID:" от ros_with_namespace.sh.
+
+# Отпечаток входов образа (#6302). SOURCE_HASH считает scripts/build/build.py по группам source_hash записи quest в
+# docker/build-manifest.yaml: всё, что этот Dockerfile берёт из контекста, сам Dockerfile, образ сообщений и база
+# (полноту сверяет tests/unit/docker/test_quest_fingerprint.py). Шаг выкатки «консоль следует за чекаутом»
+# (scripts/deploy/site_console_follow.py) считает тот же отпечаток по чекауту и сравнивает с меткой работающей
+# консоли: равны — консоль та же по содержимому, образа под новый коммит не нужно. Нет метки или она пустая — образ
+# тем же не считается. Аргументы объявлены последними: смена отпечатка меняет только метки, слои выше берутся из кеша.
+ARG SOURCE_HASH=""
+ARG MSGS_IMAGE
+LABEL rob-box.source-hash="${SOURCE_HASH}" \
+      rob-box.ros-distro="${ROS_DISTRO}" \
+      rob-box.msgs-image="${MSGS_IMAGE}"

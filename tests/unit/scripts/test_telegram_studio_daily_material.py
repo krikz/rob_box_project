@@ -673,7 +673,7 @@ def test_offer_without_any_draft_is_an_honest_no(tmp_path, monkeypatch):
     """Черновиков нет — кнопки нет, и об этом сказано."""
     _path, answer, keyboard = _talk(tmp_path, monkeypatch, {})
 
-    assert keyboard is None and "Черновика на обсуждении нет" in answer
+    assert keyboard is None and answer.endswith(studio.NO_DRAFT_LINE) and "кнопки нет" in answer
 
 
 def test_router_hands_reply_to_over_to_the_talk(tmp_path, monkeypatch):

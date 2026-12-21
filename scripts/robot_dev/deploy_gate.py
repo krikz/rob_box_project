@@ -503,6 +503,10 @@ def check_images_vs_checkout(problems: list[str]) -> None:
 
 
 LYRICAL_BRANCH = "feature/lyrical"
+# Ветка полной сборки → канал её пинов (`docker/<плата>/.image-versions.<канал>`, теги `<канал>-<sha7>`).
+# Наборы №1–4 собирались с feature/lyrical (`test-…`); после перевода Lyrical в develop (план «Lyrical — основная
+# линия», шаг 3) набор собирается с develop и пишет `dev-…`. Ветка испытания по-прежнему `trial/lyrical-<sha7>`.
+TRIAL_CHANNELS = {LYRICAL_BRANCH: "test", "develop": "dev"}
 TRIAL_CHECKS = {"G: Lint Code", "G: Run Tests"}
 
 
@@ -510,12 +514,12 @@ def trial_build_sha(run_id: int, run: dict) -> str:
     """Принимаем весь набор одной сборки с ветки испытания, не сборку одной службы."""
     if (
         run["name"] != "L: Build All Services"
-        or run["headBranch"] != LYRICAL_BRANCH
+        or run["headBranch"] not in TRIAL_CHANNELS
         or run["status"] != "completed"
         or run["conclusion"] != "success"
         or not re.fullmatch(r"[0-9a-f]{40}", run["headSha"])
     ):
-        raise ValueError(f"{run_id} — не успешная полная сборка {LYRICAL_BRANCH}")
+        raise ValueError(f"{run_id} — не успешная полная сборка {' или '.join(TRIAL_CHANNELS)}")
     return run["headSha"]
 
 
@@ -537,6 +541,89 @@ def trial_ci_problems(runs: list[dict]) -> list[str]:
     )
 
 
+# «G: Run Tests» на push идёт только при правке путей из своего фильтра (`on.push.paths`). Коммит сборки, который
+# фильтр не задел (21.12.2026: слияние `develop` со студией, #6697), своего прогона не получает, и допуск стоял бы
+# «НЕЛЬЗЯ» навсегда. Тогда вердикт берётся у ближайшего предка по первой линии, где прогон был: он должен быть
+# зелёным, а между ним и коммитом сборки — ни одного пути под фильтр.
+RUN_TESTS = "G: Run Tests"
+RUN_TESTS_WORKFLOW = ".github/workflows/G-Run Tests.yml"
+INHERIT_DEPTH = 30
+
+
+def push_paths(workflow: str) -> list[str] | None:
+    """Шаблоны `on.push.paths` workflow (простой разбор YAML этого репозитория); None — фильтра нет или он чужого вида."""
+    in_on = in_push = in_paths = False
+    on_indent = push_indent = paths_indent = -1
+    paths: list[str] = []
+    for raw in workflow.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if in_paths:
+            if indent > paths_indent and stripped.startswith("- "):
+                paths.append(stripped[2:].split(" #", 1)[0].strip().strip("'\""))
+                continue
+            break
+        if not in_on:
+            if indent == 0 and stripped in ("on:", "'on':", '"on":'):
+                in_on, on_indent = True, indent
+            continue
+        if indent <= on_indent:
+            break
+        if not in_push:
+            if stripped == "push:":
+                in_push, push_indent = True, indent
+            continue
+        if indent <= push_indent:
+            break
+        if stripped == "paths:":
+            in_paths, paths_indent = True, indent
+    return paths or None
+
+
+def path_matches(path: str, pattern: str) -> bool:
+    """Глоб GitHub: `**` — любые символы, `*` — любые, кроме `/`."""
+    regex = re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    return re.fullmatch(regex, path) is not None
+
+
+def inherited_run_tests(built: str, branch: str = LYRICAL_BRANCH) -> str | None:
+    """Предок `built` на `branch`, чей зелёный push-прогон «G: Run Tests» покрывает и `built`; None — нельзя."""
+    paths = push_paths(git("show", f"{built}:{RUN_TESTS_WORKFLOW}"))
+    if not paths or any(mark in pattern for pattern in paths for mark in "?[]!+"):
+        return None
+    repo = repository()
+    ancestors = git("rev-list", "--first-parent", f"--max-count={INHERIT_DEPTH}", built).split()[1:]
+    for sha in ancestors:
+        runs = gh_json(
+            [
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--branch",
+                branch,
+                "--commit",
+                sha,
+                "--workflow",
+                RUN_TESTS,
+                "--json",
+                "status,conclusion,event",
+            ]
+        )
+        pushed = [item for item in runs if item.get("event") == "push"]
+        if not pushed:
+            continue
+        if not any(item.get("status") == "completed" and item.get("conclusion") == "success" for item in pushed):
+            return None
+        changed = git("diff", "--no-renames", "--name-only", sha, built).split()
+        if any(path_matches(path, pattern) for path in changed for pattern in paths):
+            return None
+        return sha
+    return None
+
+
 def trial_pins(contents: str) -> dict[str, str]:
     pins = {}
     for row in contents.splitlines():
@@ -552,18 +639,22 @@ def trial_pins(contents: str) -> dict[str, str]:
 
 
 def check_trial_checkout(
-    built: str, problems: list[str], frozen: str | None = None
+    built: str,
+    problems: list[str],
+    frozen: str | None = None,
+    source: str = LYRICAL_BRANCH,
 ) -> None:
-    """Сверяем содержимое git, а не подписи коммитов [skip ci]."""
-    branch = LYRICAL_BRANCH if frozen is None else f"trial/lyrical-{built[:7]}"
+    """Сверяем содержимое git, а не подписи коммитов [skip ci]. `source` — ветка полной сборки."""
+    channel = TRIAL_CHANNELS[source]
+    branch = source if frozen is None else f"trial/lyrical-{built[:7]}"
     git("fetch", "--quiet", "origin", branch)
     head = git("rev-parse", f"origin/{branch}").strip()
     if frozen is not None and frozen != head:
         raise ValueError(f"{branch}: нужна вершина {frozen}, в git {head}")
     git("merge-base", "--is-ancestor", built, head)
-    paths = {f"docker/{role}/.image-versions.test" for role in ROLES}
+    paths = {f"docker/{role}/.image-versions.{channel}" for role in ROLES}
     changed = set(git("diff", "--no-renames", "--name-only", built, head).splitlines())
-    tag = f"test-{built[:7]}"
+    tag = f"{channel}-{built[:7]}"
     print(f"  {branch}: чекаут {head[:9]}, ждём {tag}")
     if changed - paths:
         problems.append(
@@ -593,7 +684,8 @@ def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
         ]
     )
     built = trial_build_sha(run_id, details)
-    print(f"  полная сборка {run_id}, исходники {built[:9]}")
+    source = details["headBranch"]
+    print(f"  полная сборка {run_id} с {source}, исходники {built[:9]}")
     runs = gh_json(
         [
             "run",
@@ -601,7 +693,7 @@ def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
             "--repo",
             repo,
             "--branch",
-            LYRICAL_BRANCH,
+            source,
             "--commit",
             built,
             "--limit",
@@ -610,8 +702,19 @@ def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
             "name,status,conclusion,event",
         ]
     )
-    problems.extend(trial_ci_problems(runs))
-    check_trial_checkout(built, problems, frozen)
+    found = trial_ci_problems(runs)
+    missing = f"нет успешной проверки push: {RUN_TESTS}"
+    ran = any(item["name"] == RUN_TESTS and item["event"] == "push" for item in runs)
+    if missing in found and not ran:
+        donor = inherited_run_tests(built, source)
+        if donor:
+            found.remove(missing)
+            print(
+                f"  {RUN_TESTS}: на {built[:9]} не запускался (фильтр путей), вердикт {donor[:9]} — "
+                "между ними правок под фильтр нет"
+            )
+    problems.extend(found)
+    check_trial_checkout(built, problems, frozen, source)
 
 
 def command_pre(
@@ -710,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
         "--lyrical-build",
         type=int,
         metavar="RUN_ID",
-        help="вместо develop сверить CI и пины feature/lyrical с полной сборкой RUN_ID",
+        help="сверить CI и пины ветки полной сборки RUN_ID (feature/lyrical — test-…, develop — dev-…)",
     )
     pre.add_argument(
         "--frozen",

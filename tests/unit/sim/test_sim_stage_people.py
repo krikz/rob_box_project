@@ -204,16 +204,17 @@ def _standing(x, y, height=1.72, sits=False):
 
 def test_camera_sees_a_standing_person_only_from_a_distance():
     """Замер кадром сима 14.12.2026 (камера ещё горизонтально): с точки кабинета у ближнего манекена в кадре одни
-    ноги. Камера на 0,57 м, половина кадра по высоте - 19,7°; на проставке ось поднята на 15° (#5790): макушка 1,72 м
-    входит в кадр с 1,6 м от камеры (горизонтально было с 3,4 м)."""
+    ноги. Камера на 0,57 м, половина кадра по высоте - 21,4° (на Lyrical; на Humble драйвер v2 резал кадр - 19,7°);
+    на проставке ось поднята на 15° (#5790): макушка 1,72 м входит в кадр с 1,6 м от камеры (горизонтально было
+    с 3,4 м)."""
     robot = Pose2D(0.0, 0.0, 0.0)
     assert sp.camera_blind_to(_standing(3.6, 0.0), robot, []) is None
     assert sp.camera_blind_to(_standing(2.0, 0.0), robot, []) is None
     assert "выше кадра" in sp.camera_blind_to(_standing(1.5, 0.0), robot, [])
-    # сидящий ниже: его видно с полутора метров
+    # сидящий ниже: его видно примерно с метра (с углом камеры Humble - с полутора)
     assert sp.camera_blind_to(_standing(2.5, 0.0, sits=True), robot, []) is None
     assert sp.camera_blind_to(_standing(1.5, 0.0, sits=True), robot, []) is None
-    assert "выше кадра" in sp.camera_blind_to(_standing(1.0, 0.0, sits=True), robot, [])
+    assert "выше кадра" in sp.camera_blind_to(_standing(0.8, 0.0, sits=True), robot, [])
 
 
 def test_camera_does_not_see_aside_behind_or_through_furniture():

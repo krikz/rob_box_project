@@ -2,8 +2,8 @@
 """ros_introspect.py - чтение ROS-графа для админских тулов пульта TG и ТАРС (issue #4516, шаг 1: только чтение).
 
 Один модуль знает: какие типы сообщений отдаются только сводкой (картинки, облака точек), какие потолки у чтения
-топика (число сообщений, окно замера, длина текста), как считаются ``hz`` и ``bw`` и как из ``/dynamic_joint_states``
-достаются данные по колёсам. Тулы (``tools/ros_admin.py``) только зовут эти функции и отдают модели готовый текст и
+топика (число сообщений, окно замера, длина текста), как считаются ``hz`` и ``bw`` и как из ``/joint_states`` и
+``/battery_state`` достаются данные по колёсам. Тулы (``tools/ros_admin.py``) только зовут эти функции и отдают модели готовый текст и
 данные: числа считает код, модель их не выдумывает (ADR-0148).
 
 Чистая часть (потолки, ``RateMeter``, ``summarize_*``, ``vesc_*``) не импортирует rclpy и гоняется в unit-тестах.
@@ -201,7 +201,7 @@ def graph_message(kind: str, data: Dict[str, Any]) -> str:
 # VESC: данные по колёсам из ROS (не с can0)
 # ----------------------------------------------------------------------------------------------------------------
 
-#: Колёса: joint ros2_control -> метка (как ``wheel_labels`` в vesc_config.yaml).
+#: Колёса: joint ros2_control (``rob_box_ros2_control.xacro``) -> метка.
 WHEEL_JOINTS: Dict[str, str] = {
     "left_front_wheel_joint": "front_left",
     "right_front_wheel_joint": "front_right",
@@ -209,9 +209,49 @@ WHEEL_JOINTS: Dict[str, str] = {
     "right_rear_wheel_joint": "rear_right",
 }
 WHEEL_ORDER: Tuple[str, ...] = ("front_left", "front_right", "rear_left", "rear_right")
-#: Топик состояния ros2_control и joint батареи (источник напряжения пакета, ADR перцепции battery_state).
-JOINT_STATES_TOPIC = "/dynamic_joint_states"
+#: Топик состояния колёс ros2_control (joint_state_broadcaster: position, velocity, effort). До Lyrical тул читал
+#: ``/dynamic_joint_states`` (там же было напряжение joint ``battery``), но joint_state_broadcaster ros2_controllers 6.x
+#: его не публикует (#2187, #6302).
+JOINT_STATES_TOPIC = "/joint_states"
+#: Напряжение пакета - из ``/battery_state`` (battery_state_node, 2 Гц; present=False - данных нет).
+BATTERY_STATE_TOPIC = "/battery_state"
 BATTERY_JOINT = "battery"
+#: Поля ``sensor_msgs/JointState`` -> имена интерфейсов ros2_control.
+_JOINT_STATE_FIELDS: Tuple[Tuple[str, str], ...] = (("position", "position"), ("velocity", "velocity"), ("effort", "effort"))
+
+
+@dataclass(frozen=True)
+class InterfaceValues:
+    """Интерфейсы одного joint в форме ``control_msgs/InterfaceValue``: ``vesc_from_joint_states`` читает её."""
+
+    interface_names: Tuple[str, ...]
+    values: Tuple[float, ...]
+
+
+def interfaces_from_joint_state(
+    names: Sequence[str], fields: Dict[str, Sequence[float]]
+) -> Tuple[List[str], List[InterfaceValues]]:
+    """``sensor_msgs/JointState`` -> ``(joint_names, interface_values)``.
+
+    ``fields`` - массивы сообщения по имени поля (``position``, ``velocity``, ``effort``). Массив короче ``name`` или
+    пустой - у этого joint такого интерфейса нет (так JointState и задуман).
+    """
+    interface_values = []
+    for index in range(len(names)):
+        present = [(iface, fields[field][index]) for field, iface in _JOINT_STATE_FIELDS
+                   if index < len(fields.get(field, ()))]
+        interface_values.append(
+            InterfaceValues(tuple(i for i, _ in present), tuple(float(v) for _, v in present)))
+    return list(names), interface_values
+
+
+def with_battery_voltage(
+    joint_names: List[str], interface_values: List[InterfaceValues], present: bool, voltage: Any
+) -> Tuple[List[str], List[InterfaceValues]]:
+    """Добавить joint ``battery`` с интерфейсом ``voltage`` из ``sensor_msgs/BatteryState``, если замер есть."""
+    if not present or not isinstance(voltage, (int, float)) or not math.isfinite(voltage) or voltage <= 0:
+        return joint_names, interface_values
+    return joint_names + [BATTERY_JOINT], interface_values + [InterfaceValues(("voltage",), (float(voltage),))]
 #: Что просили показать -> какие имена полей считаются этим измерением (имя в ROS не выдумываем: берём то, что есть).
 VESC_MEASURES: Dict[str, Tuple[str, ...]] = {
     "voltage_v": ("voltage_input", "input_voltage", "voltage", "vin"),
@@ -287,14 +327,14 @@ _MEASURE_TITLES = {
 def vesc_message(report: Dict[str, Any]) -> str:
     """Готовый текст телеметрии: числа из отчёта, отсутствующее названо отсутствующим."""
     if not report["wheels"]:
-        return "В ROS нет данных по колёсам: в /dynamic_joint_states не нашлось joint колёс."
+        return f"В ROS нет данных по колёсам: в {JOINT_STATES_TOPIC} не нашлось joint колёс."
     lines = []
     for label, row in report["wheels"].items():
         raw = ", ".join(f"{k}={v}" for k, v in row["raw"].items()) or "интерфейсов нет"
         got = ", ".join(f"{_MEASURE_TITLES[m]} {row[m]}" for m in VESC_MEASURES if row[m] is not None)
         lines.append(f"{label}: {got + '; ' if got else ''}интерфейсы ROS: {raw}")
     if report["pack_voltage_v"] is not None:
-        lines.append(f"напряжение пакета (joint battery): {report['pack_voltage_v']} В")
+        lines.append(f"напряжение пакета ({BATTERY_STATE_TOPIC}): {report['pack_voltage_v']} В")
     if report["missing"]:
         names = ", ".join(_MEASURE_TITLES[m] for m in report["missing"])
         lines.append(f"Нет данных: {names} ({VESC_MISSING_HINT}).")
@@ -407,7 +447,8 @@ class RosProbe:
             return f"[не удалось разобрать сообщение: {type(exc).__name__}]"
 
     def read_joint_states(self, timeout_s: float = 2.0) -> Optional[Tuple[Sequence[str], Sequence[Any]]]:
-        """Одно сообщение ``/dynamic_joint_states`` -> ``(joint_names, interface_values)`` или ``None``."""
+        """Одно сообщение ``/joint_states`` (+ напряжение из ``/battery_state``, если есть) ->
+        ``(joint_names, interface_values)`` или ``None``."""
         from rclpy.serialization import deserialize_message  # noqa: PLC0415
 
         type_name = self.topic_type(JOINT_STATES_TOPIC)
@@ -417,4 +458,13 @@ class RosProbe:
         if not samples:
             return None
         msg = deserialize_message(samples[0].raw, load_message_type(type_name))
-        return list(msg.joint_names), list(msg.interface_values)
+        fields = {field: list(getattr(msg, field)) for field, _ in _JOINT_STATE_FIELDS}
+        joint_names, interface_values = interfaces_from_joint_state(list(msg.name), fields)
+        battery_type = self.topic_type(BATTERY_STATE_TOPIC)
+        if battery_type is not None:
+            battery = self.collect(BATTERY_STATE_TOPIC, battery_type, 1, timeout_s)
+            if battery:
+                state = deserialize_message(battery[0].raw, load_message_type(battery_type))
+                joint_names, interface_values = with_battery_voltage(
+                    joint_names, interface_values, state.present, state.voltage)
+        return joint_names, interface_values
