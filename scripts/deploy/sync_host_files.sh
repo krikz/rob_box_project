@@ -84,6 +84,10 @@
 #      /var/log/robbox/boot-trace/: холодный старт Vision Pi после пропажи питания идёт 2–7 минут, и медленно уже
 #      в initramfs (#4533). При первой установке юнит включается, но не запускается: сработает со следующей
 #      загрузки. Позже скрипт его не включает и не выключает. Признак — ядро считает давление (/proc/pressure/io).
+#  13. Лишние службы платы. host/<роль>/masked-units.txt — список служб, которые на этой плате не нужны и
+#      тормозят холодный старт (#4533; пока только Vision Pi: snapd, ModemManager, udisks2, apport). Ещё не
+#      замаскированные — `systemctl mask --now`: маска и остановка, контейнеры не трогаются. Службы, которых на
+#      плате нет, пропускаются. Маску скрипт не снимает: убрать строку из списка — снять руками (`unmask`).
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -185,6 +189,7 @@ BOOT_TRACE_SRC="$REPO/host/common/boot-trace"
 BOOT_TRACE_SCRIPT_DST="$root/usr/local/sbin/robbox-boot-trace"
 BOOT_TRACE_UNIT="robbox-boot-trace.service"
 BOOT_TRACE_PSI="$root/proc/pressure/io"
+MASKED_UNITS_SRC="$REPO/host/$role/masked-units.txt"
 
 pending=0
 synced=0
@@ -1005,6 +1010,66 @@ sync_boot_trace() {
     fi
 }
 
+# Имена служб из списка роли: без комментариев и пустых строк.
+masked_units_wanted() {
+    sed -e 's/#.*//' "$MASKED_UNITS_SRC" | awk 'NF {print $1}'
+}
+
+# Маска — ссылка на /dev/null в /etc/systemd/system (так её ставит `systemctl mask`).
+unit_masked() { [ "$(readlink "$SYSTEMD_DIR/$1" 2> /dev/null)" = "/dev/null" ]; }
+
+# Служба на плате есть: файл юнита в каталогах systemd (сама маска не в счёт).
+unit_present() {
+    local dir
+    for dir in "$root/usr/lib/systemd/system" "$root/lib/systemd/system" "$SYSTEMD_DIR"; do
+        if [ -e "$dir/$1" ] && [ "$(readlink "$dir/$1" 2> /dev/null)" != "/dev/null" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+sync_masked_units() {
+    local name="лишние службы платы" unit masked=0
+    local -a todo=()
+    if [ ! -f "$MASKED_UNITS_SRC" ]; then
+        echo "= $name: в чекауте нет host/$role/masked-units.txt — пропуск"
+        return 0
+    fi
+    while read -r unit; do
+        if unit_masked "$unit"; then
+            masked=$((masked + 1))
+        elif unit_present "$unit"; then
+            todo+=("$unit")
+        fi
+    done < <(masked_units_wanted)
+    if [ "${#todo[@]}" -eq 0 ]; then
+        if [ "$masked" -eq 0 ]; then
+            echo "= $name: служб из host/$role/masked-units.txt на плате нет"
+        else
+            echo "= $name: замаскированы ($masked, host/$role/masked-units.txt)"
+        fi
+        return 0
+    fi
+    echo "~ $name: не замаскированы ${todo[*]} — на плате не нужны и тормозят холодный старт (#4533)"
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root systemctl mask --now "${todo[@]}"; then
+        echo "✗ $name: systemctl mask --now не удался" >&2
+        return 1
+    fi
+    for unit in "${todo[@]}"; do
+        if ! unit_masked "$unit"; then
+            echo "✗ $name: $unit после маскировки не замаскирован" >&2
+            return 1
+        fi
+    done
+    synced=$((synced + 1))
+    echo "  замаскированы и остановлены: ${todo[*]}; контейнеры не трогались"
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -1017,9 +1082,10 @@ sync_sensor_hub_udev || failed=$((failed + 1))
 sync_tcp_pacing || failed=$((failed + 1))
 sync_arp_sysctl || failed=$((failed + 1))
 sync_boot_trace || failed=$((failed + 1))
+sync_masked_units || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 12. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 13. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
