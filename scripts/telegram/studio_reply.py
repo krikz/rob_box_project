@@ -298,8 +298,19 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     Разбор 20.12: Шифу прислал видео, написал, что на нём, и попросил не трогать звук — модель отнесла это к
     трекам студии («заменим музыку на трек …») и ответила, что черновика нет: о присланном файле она не знала.
     """
-    intake = (state or {}).get("intake") or {}
+    import studio_file_post as file_post  # здесь: studio_file_post тянет channel_studio
+
     now = time.time() if now is None else now
+    refused = file_post.rejected(state, now)
+    if refused:
+        # 21.12: два PLY-скана студия не взяла («пост с ним не соберу»), а ответчик написал «Материалы приняли».
+        return [
+            f"Последний файл от Шифу: {refused['name']} — студия такие файлы не берёт: пост она собирает только из "
+            "фото, GIF или видео, и Шифу уже получил от неё «пост с ним не соберу». Не пиши, что материалы приняты, "
+            "не обещай по этому файлу пост или ролик и не предлагай кнопок. Скажи прямо, что этот файл студия не "
+            "умеет, и что сработает: фото, GIF или видео с его словами."
+        ]
+    intake = (state or {}).get("intake") or {}
     if not intake.get("message_id") or now - float(intake.get("at") or 0) > FILE_FRESH:
         return []
     kind = {"video": "видео", "animation": "GIF", "photo": "фото"}.get(str(intake.get("kind") or ""), "файл")
@@ -458,6 +469,12 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
             lines.extend(actions)
     else:
         lines.append("Идея на обсуждении не указана — ответь по общему состоянию студии.")
+        if not any((post or {}).get("status") == "proposed" for post in ((state or {}).get("posts") or {}).values()):
+            # 20.12 и 21.12: «Нажми post / animate», а черновика нет — кнопки тоже нет, Шифу искал её и злился.
+            lines.append(
+                "Черновика сейчас нет — кнопок под твоим ответом не будет: offer — none, и не пиши «нажми …». "
+                "Пост студия собирает сама, когда Шифу присылает фото, GIF или видео и пишет, что на них."
+            )
     lines.extend(_file_lines(state))
     lines.extend(_queue_lines())
     music = (state or {}).get("music") or {}

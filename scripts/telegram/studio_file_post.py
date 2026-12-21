@@ -127,6 +127,30 @@ def drop(state: dict, message_id) -> None:
         state["intake"]["phase"] = PHASE_DONE
 
 
+# Сколько ответчик и «черновика нет» помнят непринятый файл: столько же, сколько ответчик помнит присланный.
+REJECTED_FRESH = 6 * 3600
+
+
+def reject(state: dict, message_id, path: Path, now: Optional[float] = None) -> None:
+    """Файл не годится в пост (не фото, не GIF, не видео): заявки нет, но что именно не подошло — помнится.
+
+    21.12 Шифу переслал два PLY-скана мастерской: студия ответила «пост с ним не соберу», а ответчик следом написал
+    «Материалы приняли… Нажми animate» — о непринятом файле он не знал, кнопки не было.
+    """
+    drop(state, message_id)
+    state["rejected_file"] = {"name": Path(path).name, "message_id": message_id, "at": time.time() if now is None else now}
+
+
+def rejected(state: dict, now: Optional[float] = None) -> dict:
+    """Последний непринятый файл, если он свежий и после него не пришёл другой файл; иначе пусто."""
+    item = (state or {}).get("rejected_file") or {}
+    now = time.time() if now is None else now
+    at = float(item.get("at") or 0)
+    if not item.get("name") or now - at > REJECTED_FRESH or float(((state or {}).get("intake") or {}).get("at") or 0) > at:
+        return {}
+    return item
+
+
 def waiting(state: dict, now: Optional[float] = None) -> dict:
     """Заявка, которая ждёт слов Шифу (или тишины после них). Пусто — такой нет или она протухла.
 
@@ -409,7 +433,7 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
 
     if smedia.kind_of(path) is None:
         with cs.st.state_transaction(state_path) as state:
-            drop(state, message_id)
+            reject(state, message_id, path)
         progress.finish(f"Получил файл {path.name}, сохранил. Пост с ним не соберу: только фото, GIF, видео")
         jobs.report(state_path, "", "file", progress, started, out, True)
         return True
