@@ -884,7 +884,6 @@ HERE=$1
 ART=$2
 HIL_ROS_DISTRO=$3
 timeout_key=$4
-GOAL_PROBE_DIR=
 RUN_ID=sample
 M1_REPEAT_SHORT_CIRCUIT=true
 M1_REPEAT_XY_GOAL_TOL=
@@ -939,7 +938,6 @@ set -uo pipefail
 HERE=$1
 ART=$2
 HIL_ROS_DISTRO=lyrical
-GOAL_PROBE_DIR=
 RUN_ID=sample
 M1_REPEAT_SHORT_CIRCUIT=true
 M1_REPEAT_XY_GOAL_TOL=
@@ -1067,52 +1065,6 @@ def test_hil_lock_ownership_requires_exact_token_and_map_path(found, expected):
     )
     result = subprocess.run(["bash", "-c", f'LOCK_TEXT="{found}"\n' + harness], capture_output=True, text=True)
     assert result.returncode == expected, result.stderr
-
-
-@pytest.mark.parametrize(
-    ("logging_status", "route_status", "expected"),
-    [
-        (1, "TIMEOUT", "GOAL_CHECK_LOGS_UNREADABLE"),
-        (0, "STATUS_SUCCEEDED", "GOAL_CHECK_TRACE_MISSING"),
-        (0, "OUTSIDE_TOLERANCE", "GOAL_CHECK_TRACE_MISSING"),
-    ],
-)
-def test_goal_probe_incomplete_without_readable_trace(logging_status, route_status, expected, tmp_path):
-    (tmp_path / "route.log").write_text(f"GOAL_END M1 result={route_status} sim=2.0\n", encoding="utf-8")
-    harness = (
-        "set -uo pipefail\n"
-        'ART="$PWD"\nBAG_CLOSE_WAIT=1\nREMOTE_OUT=/test\nCONTAINER_OUT=/test\n'
-        "G=gazebo\nNAV2_CONTAINER=nav2\nGOAL_PROBE_DIR=/test\nGOAL=M1\n" + _sim_tool_line() + "\n"
-        "sandbox() { return 0; }\ncopy_bag_to_host() { return 0; }\n"
-        f'main() {{ printf "%s\\n" "controller log"; return {logging_status}; }}\n'
-        'log() { printf "%s\\n" "$*"; }\n'
-        + _fn_body("pull_before_off")
-        + "\npull_before_off\n"
-    )
-    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, cwd=tmp_path)
-    assert result.returncode == 1, result.stderr
-    assert expected in result.stdout
-
-
-def test_goal_end_of_other_point_is_not_this_goals_reach(tmp_path):
-    """GOAL=R7, а в route.log GOAL_END M1: чужой вердикт не выдаём за достижение цели."""
-    (tmp_path / "route.log").write_text(
-        "GOAL_END M1 result=STATUS_SUCCEEDED sim=2.0\n", encoding="utf-8"
-    )
-    harness = (
-        "set -uo pipefail\n"
-        'ART="$PWD"\nBAG_CLOSE_WAIT=1\nREMOTE_OUT=/test\nCONTAINER_OUT=/test\n'
-        "G=gazebo\nNAV2_CONTAINER=nav2\nGOAL_PROBE_DIR=/test\nGOAL=R7\nHERE=/test\n" + _sim_tool_line() + "\n"
-        "sandbox() { return 0; }\ncopy_bag_to_host() { return 0; }\n"
-        'main() { printf "%s\\n" "controller log"; return 0; }\n'
-        'log() { printf "%s\\n" "$*"; }\n'
-        + _fn_body("pull_before_off")
-        + "\npull_before_off\n"
-    )
-    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, cwd=tmp_path)
-    assert result.returncode == 1, result.stderr
-    assert "GOAL_CHECK_TRACE_NO_REACH" in result.stdout
-    assert "GOAL_CHECK_TRACE_MISSING" not in result.stdout
 
 
 def test_off_ok_and_missing_bag_are_different_codes(tmp_path):
