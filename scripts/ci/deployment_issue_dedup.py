@@ -32,6 +32,11 @@ WARNING_MATCH_RE = re.compile(r"\b(warn|warning)\b", re.IGNORECASE)
 # (issue #3664 п.1: INFO-проба GCE-провайдера cadvisor давала critical на каждом
 # деплое — на Raspberry Pi нет /sys/class/dmi/id/product_name и не будет).
 KLOG_LINE_RE = re.compile(r"^([IWEF])\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+ \S+:\d+\]")
+# Уровень в начале строки ROS 2 / RTAB-Map: «[INFO] …», «[node-6] [WARN] …», «[rtabmap-2] [ WARN] (…)».
+# Перед уровнем — не больше одного префикса процесса ``ros2 launch`` (``[имя-N]``); сводка health_monitor
+# («[health_monitor-3]   [ERROR] node (5s ago): …») тоже подходит: уровень в ней — уровень исходной строки.
+ROS_LEVEL_RE = re.compile(r"^(?:\[[^\]\s]+\]\s+)?\[\s*(DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s*\]")
+ROS_LEVELS = {"DEBUG": "D", "INFO": "I", "WARN": "W", "WARNING": "W", "ERROR": "E", "FATAL": "F"}
 
 # Строки, которые по тексту похожи на ошибку, но относятся к ИЗВЕСТНЫМ проблемам
 # мониторинга, у каждой из которых есть своя issue. Они понижаются с critical до
@@ -1040,6 +1045,17 @@ def _klog_level(line: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _ros_level(line: str) -> str | None:
+    """Уровень строки журнала ROS 2 или RTAB-Map (D/I/W/E/F) или None, если уровня в начале строки нет.
+
+    ``[INFO] [stamp] [node]: …``, ``[node-6] [WARN] [stamp] [node]: …`` (вывод ``ros2 launch``),
+    ``[rtabmap-2] [ WARN] (2026-12-20 14:00:01.123) Rtabmap.cpp…`` — уровень ставит сам эмиттер. 21.12
+    ``[sound_node] [INFO] … 🔔 Триггер: error`` (имя звука) шёл в сводку выкатки critical (#6546, тот же класс).
+    """
+    match = ROS_LEVEL_RE.match(_strip_ansi(line))
+    return ROS_LEVELS[match.group(1).upper()] if match else None
+
+
 def _critical_exclude_patterns(log_text: str, scope: str) -> list[str]:
     patterns = list(CRITICAL_EXCLUDE_COMMON)
     # The bare "Segmentation fault (Address not mapped to object
@@ -1152,17 +1168,19 @@ def _classify_error_like_line(
     """Серьёзность строки, похожей по тексту на ошибку: "critical" | "warning" | None.
 
     None — шум: текст не похож на ошибку, либо строка в исключениях, либо это
-    klog-INFO (слово «Error» в тексте INFO-строки ошибкой её не делает).
+    INFO/DEBUG klog или ROS 2 (слово «Error» в тексте INFO-строки ошибкой её не делает).
     "warning" — понижение: klog-WARNING (эмиттер сам назвал её предупреждением)
     или известная проблема мониторинга из CRITICAL_DEMOTED_TO_WARNING. Уровень
     решает код по формату строки, а не по тому, что в ней написано (ADR-0148).
     """
     if not CRITICAL_MATCH_RE.search(line):
         return None
-    level = _klog_level(line)
-    if level == "I" or _matches_any(exclude_patterns, line):
+    klog = _klog_level(line)
+    # INFO/DEBUG ROS 2 — не проблема при любых словах в тексте. А вот WARN ROS 2 сам по себе не понижаем:
+    # голос пишет настоящие отказы на WARN (смерть провайдера TTS, UNAUTHENTICATED у STT — тесты card_noise).
+    if klog == "I" or _ros_level(line) in ("D", "I") or _matches_any(exclude_patterns, line):
         return None
-    if level == "W" or _matches_any(demoted_patterns, line):
+    if klog == "W" or _matches_any(demoted_patterns, line):
         return "warning"
     return "critical"
 
