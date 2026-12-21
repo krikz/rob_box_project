@@ -31,6 +31,10 @@ on:
       - '.github/actions/**'
       - 'docker/build-manifest.yaml'
       - 'docker/vision/scripts/vision-hailo/**'
+      # controllers-on-mock: конфиг контроллеров Main, их запуск и драйвер колёс (интерфейсы vesc_nexus).
+      - 'docker/main/config/controllers/**'
+      - 'docker/main/scripts/ros2_control/**'
+      - 'src/vesc_nexus'
   pull_request:
     # #3922: PR-триггер только на develop. Вечный PR develop->main (#3713)
     # получает synchronize на каждый push в develop, и проверка гонялась ещё
@@ -597,6 +601,37 @@ jobs:
           timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -p no:launch_ros -o addopts= \
             src/rob_box_description/test/
 
+  # Контроллеры Main на mock-железе (#6302): тот же controller_manager.yaml и тот же spawner, что у службы
+  # ros2-control на роботе, против контроллеров версии из apt. Набор №3 (21.12.2026) довёз до робота
+  # battery_state_broadcaster, который ros2_controllers 6.11 не загрузил («parameter 'batteries' is not
+  # initialized», #6682) — конфиг контроллера до этого задания не загружал никто. Отдельный job, как urdf-sim-arg:
+  # apt-get внутри unit-tests съедает его срок.
+  controllers-on-mock:
+    name: Controllers on mock (ros2_control Lyrical)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/krikz/rob-box-ci:lyrical
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          # Список интерфейсов батареи — из исходника vesc_nexus (без подмодуля — прежний список).
+          submodules: recursive
+      - name: Controllers of Main on mock hardware
+        run: |
+          set -eo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ros-lyrical-ros2-control ros-lyrical-diff-drive-controller \
+            ros-lyrical-joint-state-broadcaster ros-lyrical-battery-state-broadcaster
+          source /opt/ros/lyrical/setup.bash
+          timeout 420 python3 scripts/ci/check_controllers_on_mock.py
+
   # ============================================================================
   # Integration Tests (optional, only on develop/main)
   # ============================================================================
@@ -924,7 +959,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, integration-tests]
+    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
     if: always()
 
     steps:
@@ -942,5 +977,6 @@ jobs:
             --suite "Unit Tests (rob_box_music)=${{ needs.music-unit-tests.result }}" \
             --suite "E2E Contract Guards=${{ needs.e2e-contract-guards.result }}" \
             --suite "URDF sim-arg=${{ needs.urdf-sim-arg.result }}" \
+            --suite "Controllers on mock=${{ needs.controllers-on-mock.result }}" \
             --integration-result "${{ needs.integration-tests.result }}" \
             | tee -a "$GITHUB_STEP_SUMMARY"
