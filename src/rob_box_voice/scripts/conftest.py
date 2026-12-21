@@ -5,7 +5,7 @@
 """Pytest configuration for ``scripts/``.
 
 Files in this directory have the ``test_*.py`` prefix so humans can run them as
-manual CLI smoke tests (e.g. ``python scripts/test_yandex_v3.py``), but they
+manual CLI smoke tests (e.g. ``python scripts/test_respeaker.py``), but they
 are **not** unit tests. They depend on optional hardware and services — ReSpeaker
 USB arrays, ``sounddevice``, ``grpc``, Yandex Cloud, OpenAI/MiniMax TTS — that
 are unavailable in CI.
