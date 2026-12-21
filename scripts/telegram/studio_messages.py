@@ -95,6 +95,12 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
         if decision.get("post_id"):
             _action(bot, state_path, decision, runner, out)
     else:
+        import studio_agent  # здесь: studio_agent сам тянет channel_studio и studio_reply
+
+        if studio_agent.enabled():
+            # #6765: слова Шифу получает агент с инструментами в песочнице, а не ответчик без рук
+            studio_agent.take(bot, state_path, runner, note=decision["note"], out=out)
+            return 1
         # reply_to едет и в разговор: по нему и по словам Шифу ответ и кнопка выбирают черновик (#5251).
         runner.submit("reply", cs.reply_to_shifu, bot, state_path, decision["note"], out, decision.get("reply_to"))
     return 1

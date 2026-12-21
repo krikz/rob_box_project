@@ -1,0 +1,199 @@
+"""Агент чата студии (#6765, ADR-0177 фаза 2): задача в песочнице, проверка итога кодом, черновик с кнопками.
+
+21.12 Шифу переслал PLY-сканы мастерской: ответчик без инструментов ответил «нажми animate», кнопки не было. Шифу:
+«не надо делать самому — учи студию работать со всем; Гермес сделал бы без вопросов». Hermes и Telegram — подставки.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts" / "telegram"))
+
+import studio_agent as agent  # noqa: E402
+import studio_state as st  # noqa: E402
+
+BODY = (
+    "<b>Робот снял мастерскую в 3D</b>\n\nРобот повернулся на месте, а камера глубины записала комнату.\n\n"
+    "<blockquote expandable>Кадры нарисованы по точкам скана, это не съёмка камерой.</blockquote>\n\n"
+    "#роббокс #какэтоработает"
+)
+
+
+class Bot:
+    def __init__(self):
+        self.calls = []
+
+    def send_message(self, chat_id, text, keyboard=None, parse_mode="HTML", reply_to=None):
+        self.calls.append(("sendMessage", text, keyboard))
+        return {"ok": True, "result": {"message_id": 700 + len(self.calls)}}
+
+    def edit_message_text(self, chat_id, message_id, text, keyboard=None, parse_mode="HTML"):
+        self.calls.append(("editMessageText", text, keyboard))
+        return {"ok": True}
+
+    def send_chat_action(self, chat_id, action):
+        return {"ok": True}
+
+    def send_media(self, chat_id, path, caption="", keyboard=None, above=False):
+        self.calls.append(("sendMedia", str(path), caption, keyboard))
+        return {"ok": True, "result": {"message_id": 801}}
+
+    def texts(self):
+        return [call[1] for call in self.calls if call[0] in ("sendMessage", "editMessageText")]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setattr(agent, "JOBS", tmp_path / "jobs")
+    monkeypatch.setenv("STUDIO_TMP", str(run))
+    monkeypatch.setattr(agent.cs, "SHIFU_CHAT_ID", 1)
+    original = agent.sp.Progress.__init__
+
+    def fast(self, *args, **kwargs):
+        kwargs.setdefault("min_interval", 0.0)
+        kwargs.setdefault("sleep", lambda _s: None)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(agent.sp.Progress, "__init__", fast)
+    scan = tmp_path / "inbox" / "352-cloud.ply"
+    scan.parent.mkdir()
+    scan.write_bytes(b"ply\nformat binary_little_endian 1.0\n")
+    return tmp_path, scan
+
+
+def hermes(tmp_path, post=None, answer="Сделал пролёт по скану: ролик 15 с и пост, черновик выше.", calls=None):
+    """Подставка запуска Hermes: пишет итог в out/ задачи, как это делает агент в песочнице."""
+
+    def runner(cmd, **kwargs):
+        root = Path(cmd[cmd.index("--in") + 1])
+        if calls is not None:
+            calls.append((cmd, (root / "prompt.md").read_text(encoding="utf-8")))
+        out = root / "out"
+        (out / "answer.txt").write_text(answer, encoding="utf-8")
+        if post is not None:
+            (out / "flight.mp4").write_bytes(b"\x00" * 2048)
+            (out / "post.json").write_text(json.dumps(post(len(calls or [])) if callable(post) else post, ensure_ascii=False), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "готово", "")
+
+    return runner
+
+
+def test_the_task_reaches_the_agent_with_his_words_files_and_the_sandbox_paths(env):
+    tmp_path, scan = env
+    root = agent.prepare("a20261221-162656", ["Сделай пролёт изнутри кабинета"], [{"path": str(scan), "caption": "Сокол: облако"}],
+                         ["Шифу: где пост?"])  # fmt: skip
+    assert (root / "in" / "352-cloud.ply").read_bytes() == scan.read_bytes()
+    prompt = (root / "prompt.md").read_text(encoding="utf-8")
+    assert "/jobs/a20261221-162656/in/352-cloud.ply" in prompt and "подпись: «Сокол: облако»" in prompt
+    assert "«Сделай пролёт изнутри кабинета»" in prompt and "Шифу: где пост?" in prompt
+    assert "{JOB}" not in prompt and "/jobs/a20261221-162656/out/answer.txt" in prompt
+    assert "не проси его нажимать кнопки" in prompt, "бриф агента — из репозитория"
+
+
+def test_hermes_runs_in_the_agent_profile_with_the_terminal_only(env):
+    tmp_path, scan = env
+    calls = []
+    root = agent.prepare("a1", ["пролёт"], [], [])
+    result = agent.run(root, hermes(tmp_path, calls=calls))
+    cmd = calls[0][0]
+    assert result["code"] == 0 and cmd[cmd.index("--profile") + 1] == "studioagent"
+    assert cmd[cmd.index("-t") + 1] == "terminal", "file, code_execution и браузер работали бы вне песочницы"
+    assert "--yolo" in cmd and (root / "hermes.out").read_text(encoding="utf-8") == "готово"
+
+
+def test_a_good_post_becomes_a_draft_with_buttons_and_his_answer(env):
+    tmp_path, scan = env
+    path = tmp_path / "state.json"
+    bot = Bot()
+    post = {"title": "Робот снял мастерскую в 3D", "body_html": BODY, "media": "out/flight.mp4"}
+    assert agent.handle(bot, path, ["Сделай пролёт"], [{"path": str(scan), "caption": ""}], lambda *_: None,
+                        runner=hermes(tmp_path, post)) is True  # fmt: skip
+    (sent,) = [call for call in bot.calls if call[0] == "sendMedia"]
+    assert sent[1].startswith(str(tmp_path / "run" / "media" / "agent")) and "Робот снял мастерскую в 3D" in sent[2]
+    assert sent[3], "у черновика кнопки"
+    state = st.load_state(path)
+    (record,) = state["posts"].values()
+    assert record["status"] == "proposed" and record["tags"] == ["#роббокс", "#какэтоработает"]
+    assert bot.texts()[-1] == "Сделал пролёт по скану: ролик 15 с и пост, черновик выше."
+    assert "Нажми" not in " ".join(bot.texts())
+
+
+def test_a_post_with_problems_goes_back_to_the_agent_once(env):
+    tmp_path, scan = env
+    bad = {"title": "x", "body_html": "<b>Пост</b>\n\nPR #6241 влит. #роббокс #какэтоработает", "media": "out/flight.mp4"}
+    good = {"title": "Пост", "body_html": BODY, "media": "out/flight.mp4"}
+    calls = []
+    bot = Bot()
+    ok = agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None,
+                      runner=hermes(tmp_path, lambda n: bad if n == 1 else good, calls=calls))  # fmt: skip
+    assert ok is True and len(calls) == 2
+    assert "## Проверка нашла в out/post.json" in calls[1][1]
+
+
+def test_media_outside_the_task_is_refused(env):
+    tmp_path, scan = env
+    root = agent.prepare("a2", ["пролёт"], [], [])
+    (root / "out" / "post.json").write_text(json.dumps({"title": "t", "body_html": BODY, "media": "/etc/passwd"}), encoding="utf-8")
+    (root / "out" / "answer.txt").write_text("Готово, черновик выше.", encoding="utf-8")
+    answer, post, found = agent.collect(root)
+    assert post["media_path"] == "" and found and "не в out/" in found[0]
+    (root / "out" / "post.json").write_text(json.dumps({"title": "t", "body_html": BODY, "media": "../in/x.mp4"}), encoding="utf-8")
+    (root / "in" / "x.mp4").write_bytes(b"\x00")
+    assert agent.collect(root)[2], "выход из out/ по ../ не проходит"
+
+
+def test_no_answer_and_no_post_is_an_honest_failure(env):
+    tmp_path, _scan = env
+    bot = Bot()
+
+    def silent(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "API error: 529 overloaded")
+
+    assert agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None, runner=silent) is False
+    assert "Не вышло" in bot.texts()[-1] and "529 overloaded" in bot.texts()[-1]
+
+
+def test_words_and_files_arriving_together_are_one_task(env, monkeypatch):
+    tmp_path, scan = env
+    seen = []
+    monkeypatch.setattr(agent, "handle", lambda bot, path, notes, files, out: seen.append((notes, files)))
+    monkeypatch.setattr(agent, "SETTLE", 0.0)
+
+    class Runner:
+        def __init__(self):
+            self.jobs = []
+
+        def submit(self, key, func, *args):
+            self.jobs.append((func, args))
+
+    runner = Runner()
+    agent._PENDING.update(notes=[], files=[], at=0.0, running=False)
+    agent.take(None, tmp_path / "state.json", runner, note="Сделай пролёт")
+    agent.take(None, tmp_path / "state.json", runner, file={"path": str(scan), "caption": "Сокол: облако"})
+    assert len(runner.jobs) == 1, "вторая порция ждёт ту же задачу"
+    func, args = runner.jobs[0]
+    func(*args, sleep=lambda _s: None)
+    assert seen == [(["Сделай пролёт"], [{"path": str(scan), "caption": "Сокол: облако"}])]
+    assert agent._PENDING["running"] is False
+
+
+def test_the_switch_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("STUDIO_AGENT", raising=False)
+    assert agent.enabled() is False
+    monkeypatch.setenv("STUDIO_AGENT", "1")
+    assert agent.enabled() is True
+
+
+def test_the_agent_profile_keeps_tokens_and_network_out_of_the_sandbox():
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "backend: docker" in config and "docker_network: false" in config
+    assert ".env.secrets" not in config and "/docker/studio:" not in config, "секреты студии в песочницу не монтируются"
+    setup = (REPO / "docker" / "studio" / "agent" / "setup.sh").read_text(encoding="utf-8")
+    assert "grep -v '^MINIMAX_API_KEY$'" in setup, "в .env профиля — только ключ модели"

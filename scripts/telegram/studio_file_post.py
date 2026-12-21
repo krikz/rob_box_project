@@ -432,8 +432,16 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
     import studio_jobs as jobs
 
     if smedia.kind_of(path) is None:
+        import studio_agent  # здесь: studio_agent тянет channel_studio
+
         with cs.st.state_transaction(state_path) as state:
             reject(state, message_id, path)
+        if studio_agent.enabled():
+            # #6765: файл не фото и не видео (21.12 — PLY-скан мастерской) — не отказ, а задача агенту
+            progress.finish(f"Получил файл {path.name} — передал агенту студии вместе с твоими словами")
+            studio_agent.take(bot, state_path, None, file={"path": str(path), "caption": caption}, out=out)
+            jobs.report(state_path, "", "file", progress, started, out, True)
+            return True
         progress.finish(f"Получил файл {path.name}, сохранил. Пост с ним не соберу: только фото, GIF, видео")
         jobs.report(state_path, "", "file", progress, started, out, True)
         return True

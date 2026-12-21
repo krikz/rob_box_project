@@ -1,0 +1,36 @@
+# Агент чата студии (#6765, ADR-0177 фаза 2). Терминал — только песочница robbox-studio-agent:dev без сети;
+# в .env этого профиля — только ключ модели. Токены ботов и секреты студии сюда не кладутся.
+model:
+  default: MiniMax-M4
+  provider: minimax
+  base_url: ''
+agent:
+  max_turns: 80
+terminal:
+  backend: docker
+  docker_image: robbox-studio-agent:dev
+  cwd: /jobs
+  timeout: 600
+  home_mode: auto
+  container_cpu: 4
+  container_memory: 6144
+  container_disk: 20480
+  container_persistent: false
+  docker_network: false
+  docker_run_as_host_user: true
+  docker_mount_cwd_to_workspace: false
+  docker_persist_across_processes: false
+  docker_volumes:
+    - ${HOME}/studio-agent/jobs:/jobs
+    - ${HOME}/feed-studio:/engine:ro
+    - ${HOME}/feed-studio-media/robbox:/media:ro
+    - ${HOME}/hermes-share/rob_box_project/docs:/repo/docs:ro
+    - ${HOME}/hermes-share/rob_box_project/scripts/telegram:/repo/scripts/telegram:ro
+    - ${HOME}/hermes-share/rob_box_project/docker/studio/run/facts.json:/repo/facts.json:ro
+  lifetime_seconds: 1800
+web:
+  backend: ddgs
+memory:
+  memory_enabled: false
+approvals:
+  mode: off

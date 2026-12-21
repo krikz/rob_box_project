@@ -711,3 +711,33 @@ def test_the_responder_is_told_there_is_no_draft_and_no_button(env, monkeypatch)
     assert "кнопок под твоим ответом не будет" in empty and "не пиши «нажми …»" in empty
     drafts = {"posts": {"p1": {"id": "p1", "status": "proposed", "body_html": "<b>x</b>"}}}
     assert "кнопок под твоим ответом не будет" not in reply.build_prompt("сделай пост", {}, drafts)
+
+
+
+def test_with_the_agent_on_a_file_the_studio_cannot_use_goes_to_the_agent(env, monkeypatch):
+    """#6765: при STUDIO_AGENT=1 PLY — не отказ, а задача агенту студии вместе со словами Шифу."""
+    import studio_agent
+
+    tmp_path, prompts = env
+    monkeypatch.setenv("STUDIO_AGENT", "1")
+    taken = []
+    monkeypatch.setattr(studio_agent, "take", lambda bot, path, runner, note="", file=None, out=None: taken.append(file))
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, scan())
+    assert "передал агенту студии" in bot.texts()[-1] and "не соберу" not in bot.texts()[-1]
+    (file,) = taken
+    assert file["path"].endswith(".ply") and file["caption"] == "Сокол: само облако (PLY, 1,6 МБ)"
+    assert not prompts, "старый писатель поста по файлу не зовётся"
+
+
+def test_with_the_agent_on_his_words_go_to_the_agent_not_to_the_responder(env, monkeypatch):
+    import studio_agent
+
+    tmp_path, _prompts = env
+    monkeypatch.setenv("STUDIO_AGENT", "1")
+    taken = []
+    monkeypatch.setattr(studio_agent, "take", lambda bot, path, runner, note="", file=None, out=None: taken.append(note))
+    monkeypatch.setattr(studio, "reply_to_shifu", lambda *args, **kwargs: pytest.fail("ответчик без рук не зовётся"))
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, update(1, "Сделай пролёт изнутри кабинета по скану"))
+    assert taken == ["Сделай пролёт изнутри кабинета по скану"]
