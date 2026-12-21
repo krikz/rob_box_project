@@ -265,13 +265,17 @@ check_telegram() {
     local problems="" last destroyed
     log_has telegram-bot 'TelegramNode: thin ROS 2 bridge' || problems="$problems нет «TelegramNode: thin ROS 2 bridge»;"
     log_has telegram-bot 'metrics server listening' || problems="$problems нет «metrics server listening»;"
+    # Рация /radio (AV-23, #6408): без audio_common_msgs в образе узел пишет это на старте и живёт без рации.
+    if log_has telegram-bot 'audio_common_msgs недоступен'; then
+        problems="$problems рация /radio выключена: в образе нет audio_common_msgs (#6408);"
+    fi
     # Время последней входящей строки чата — без текста сообщения.
     last=$(grep '\[tg-in\]' <<<"${LOGS[telegram-bot]:-}" | tail -n 1 | cut -c1-19)
     destroyed=$(log_count telegram-bot 'Task was destroyed but it is pending')
     if [ -n "$problems" ]; then
         verdict 7 "бот Telegram" FAIL "${problems# }"
     else
-        verdict 7 "бот Telegram" PASS "старт есть; последний [tg-in]: ${last:-с этого старта не было} — сообщение владельца по согласованию; «Task was destroyed»: $destroyed (#6491)"
+        verdict 7 "бот Telegram" PASS "старт есть, рация /radio не выключена; последний [tg-in]: ${last:-с этого старта не было} — сообщение владельца по согласованию; «Task was destroyed»: $destroyed (#6491)"
     fi
 }
 

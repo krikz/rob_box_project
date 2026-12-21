@@ -54,10 +54,18 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # wget/unzip отсюда убраны вместе со ступенью скачивания Vosk (см. ниже):
 # больше их в этом образе не использовал никто — ни start_telegram_bot.sh,
 # ни healthcheck, ни код ноды.
-RUN apt-get update && apt-get install -y \
+# ros-${ROS_DISTRO}-audio-common-msgs — рация /radio (AV-23, #1915, #6408): telegram_node публикует голосовое
+# из Telegram в /avatar/voice_in типом audio_common_msgs/AudioData. Импорт в telegram_node.py мягкий: без пакета
+# узел стартовал, писал «audio_common_msgs недоступен — /radio выключен» и молча жил без рации (так было на
+# роботе 19.12 и 21.12.2026). Пакет из apt, как в voice-base и quest: на Lyrical хэш типа входит в ключ топика,
+# у слушателя (sound_node в voice-assistant) и у этого образа он должен быть из одного источника.
+# dist-upgrade перед install — правило одной синхронизации ROS (#6302, tests/unit/docker/test_ros_single_sync.py):
+# install уже стоящее ядро базы не обновляет, а пакет ROS новой синхронизации поверх старого ядра расходится в ABI.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     python3-msgpack \
     ffmpeg \
+    ros-${ROS_DISTRO}-audio-common-msgs \
     && rm -rf /var/lib/apt/lists/*
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
@@ -157,6 +165,8 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 # Ядро уже в site-packages и в --packages-select не входит.
 # Lyrical (#6302): узел обязан получить шебанг окружения базы (его даёт обёртка colcon из PATH), иначе
 # python-telegram-bot, vosk и ядро диалога ему не видны - проверяем сразу после сборки.
+# Там же - что audio_common_msgs из /opt/ros и импортируется интерпретатором окружения, как его импортирует узел:
+# без этого пропажа пакета снова видна только по WARN в журнале робота (#6408).
 # Рабочий каталог /ws задаётся здесь один раз: второй `WORKDIR /ws` в конце давал тот же пустой слой, и при сборке
 # из кеша BuildKit ставил обеим записям истории одно время — digest образа менялся без смены слоёв (#6302).
 WORKDIR /ws
@@ -164,5 +174,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     colcon build --packages-select rob_box_supervisor rob_box_telegram && \
     rm -rf /ws/log && \
+    test "$(ros2 pkg prefix audio_common_msgs)" = "/opt/ros/${ROS_DISTRO}" && \
+    python3 -c "from audio_common_msgs.msg import AudioData" && \
     { head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
         || { echo "telegram_node: шебанг $(head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; }

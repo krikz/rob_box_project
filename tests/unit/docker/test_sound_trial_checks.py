@@ -346,6 +346,23 @@ def test_traceback_in_supervisor_fails_row_6(board):
     assert verdicts(result)["6"] == "FAIL" and "трасс 1" in result.stdout
 
 
+def test_radio_switched_off_fails_row_7(board):
+    """#6408: образ telegram-bot без audio_common_msgs — узел жив, а рация /radio выключена; строка 7 это видит."""
+    radio_off = (
+        "[WARN] [telegram_node]: audio_common_msgs недоступен — /radio выключен, голосовые из Telegram публиковаться "
+        "не будут"
+    )
+    board.logs("telegram-bot", LOGS["telegram-bot"] + [radio_off])
+    result = board()
+    assert verdicts(result)["7"] == "FAIL" and "рация /radio выключена" in result.stdout and "#6408" in result.stdout
+    assert result.returncode == 1
+
+
+def test_healthy_bot_says_radio_is_on_row_7(board):
+    result = board()
+    assert verdicts(result)["7"] == "PASS" and "рация /radio не выключена" in result.stdout
+
+
 def test_stub_sensor_hub_fails_row_8(board):
     board.logs("sensor-bridge", [line.replace("stub=False", "stub=True") for line in LOGS["sensor-bridge"]])
     assert verdicts(board())["8"] == "FAIL"
