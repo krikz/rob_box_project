@@ -50,7 +50,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.14'  # Python робота на Lyrical
 
       - name: CC-budget ref-card remote verify (R-1d)
         env:
