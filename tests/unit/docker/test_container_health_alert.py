@@ -984,9 +984,9 @@ def test_agent_reads_the_boot_id_of_the_board(tmp_path):
 # --- сторож: жар и питание платы (#5409) ------------------------------------------------------------------------
 
 
-def board(temp, now=(), since_boot=(), fan=(4, 4)):
+def board(temp, under_voltage=False, fan=(4, 4)):
     """Блок платы снимка агента (``container_agent.read_board``)."""
-    record = {"temp_c": temp, "throttled": "0x0", "throttled_now": list(now), "throttled_since_boot": list(since_boot)}
+    record = {"temp_c": temp, "under_voltage": under_voltage}
     if fan:
         record["fan_state"], record["fan_state_max"] = fan
     return record
@@ -1029,30 +1029,30 @@ def test_short_heat_is_silent_and_wobbling_on_the_threshold_still_counts():
     assert robot.sent == ["🔴 Сторож: на роботе красное\nVision Pi — горячо 5 мин: 80.6 °C, вентилятор 3/4"]
 
 
-def test_throttling_now_is_heat_even_below_80_and_sagging_power_is_not():
+def test_sagging_power_is_not_heat():
     robot = Robot()
-    robot.set("sound", box("telegram-bot"), board=board(76.0, now=["soft_temp_limit", "throttled"], fan=None))
-    robot.run(5 * 60 + 30)
-    assert robot.sent == [
-        "🔴 Сторож: на роботе красное\nSound Pi — горячо 5 мин: 76.0 °C, сейчас: мягкий предел температуры, троттлинг"
-    ]
-    calm = Robot()
-    calm.set("sound", box("telegram-bot"), board=board(60.0, now=["under_voltage"], fan=None))
-    calm.run(3600)
-    assert not any("горячо" in message for message in calm.sent)
+    robot.set("sound", box("telegram-bot"), boot_id="boot-1", board=board(76.0, under_voltage=True, fan=None))
+    robot.run(3600)
+    assert not any("горячо" in message for message in robot.sent)
+    assert len(robot.sent) == 1 and "просадка питания" in robot.sent[0]
 
 
-def test_under_voltage_since_boot_is_said_once_per_boot():
+def test_under_voltage_is_said_once_per_boot():
     robot = Robot()
-    sagged = board(60.0, since_boot=["under_voltage"], fan=None)
+    sagged = board(60.0, under_voltage=True, fan=None)
     robot.set("sound", box("telegram-bot"), boot_id="boot-1", board=sagged)
     robot.run(30)
     assert robot.sent == [
         "🔴 Сторож: на роботе красное\n"
-        "Sound Pi — просадка питания с загрузки платы (60.0 °C): проверь блок питания и провод"
+        "Sound Pi — просадка питания (60.0 °C, просадка питания): проверь блок питания и провод; "
+        "до перезагрузки платы больше о ней не скажу"
     ]
+    # Просадка мигает: прошла и вернулась — второе сообщение ничего не добавит.
+    robot.set("sound", box("telegram-bot"), boot_id="boot-1", board=board(60.0, fan=None))
+    robot.run(3600)
+    robot.set("sound", box("telegram-bot"), boot_id="boot-1", board=sagged)
     robot.run(24 * 3600)
-    assert len(robot.sent) == 1, "флаг прошивки держится до перезагрузки — повторять нечего"
+    assert len(robot.sent) == 1, "в одну загрузку — одно сообщение"
     robot.set("sound", box("telegram-bot"), boot_id="boot-2", board=sagged)
     robot.run(30)
     assert len(robot.sent) == 2 and "просадка питания" in robot.sent[1]
@@ -1095,7 +1095,7 @@ def test_agent_board_block_reaches_the_rules():
     assert rules.due(state, T0 + rules.ALERT_AFTER_S)["hot"] == ["main"]
 
 
-# --- плата: температура, вентилятор, троттлинг (#5409) ----------------------------------------------------------
+# --- плата: температура, вентилятор, просадка питания (#5409) ---------------------------------------------------
 
 
 def _sysfs(root, files):
@@ -1119,26 +1119,34 @@ VISION_SYSFS = {
     "class/hwmon/hwmon2/name": "pwmfan",
     "class/hwmon/hwmon2/fan1_input": "9520",
     "class/hwmon/hwmon3/name": "rpi_volt",
+    "class/hwmon/hwmon3/in0_lcrit_alarm": "0",
+    # Слово прошивки на плате есть, но агенту читать его нельзя (см. тест ниже).
     "devices/platform/soc/soc:firmware/get_throttled": "0",
 }
 
 
-def test_agent_reads_board_temperature_fan_and_throttling(tmp_path):
+def test_agent_reads_board_temperature_fan_and_voltage_alarm(tmp_path):
     board = agent.read_board(_sysfs(tmp_path, VISION_SYSFS))
-    assert board == {
-        "temp_c": 73.8,
-        "fan_state": 3,
-        "fan_state_max": 4,
-        "fan_rpm": 9520,
-        "throttled": "0x0",
-        "throttled_now": [],
-        "throttled_since_boot": [],
-    }
+    assert board == {"temp_c": 73.8, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9520, "under_voltage": False}
     assert agent.SYS_ROOT == "/sys"
 
 
-def test_agent_finds_main_firmware_on_kernel_6_14_and_decodes_throttling(tmp_path):
-    # Main: ядро 6.14 кладёт прошивку в soc@107c000000, первый cooling_device — не вентилятор, а PCIe.
+def test_agent_never_reads_the_deprecated_firmware_word(tmp_path, monkeypatch):
+    # 21.12: первое чтение get_throttled после загрузки — WARNING ядра со стеком и taint «W» на всех трёх платах.
+    opened = []
+    original = agent._read_sys
+
+    def recording(path):
+        opened.append(path)
+        return original(path)
+
+    monkeypatch.setattr(agent, "_read_sys", recording)
+    agent.read_board(_sysfs(tmp_path, VISION_SYSFS))
+    assert opened and not any(path.endswith("get_throttled") for path in opened)
+
+
+def test_agent_on_main_picks_the_fan_and_the_voltage_alarm(tmp_path):
+    # Main: первый cooling_device — не вентилятор, а PCIe; rpi_volt — hwmon3, просадка была за последний опрос.
     root = _sysfs(
         tmp_path,
         {
@@ -1152,19 +1160,17 @@ def test_agent_finds_main_firmware_on_kernel_6_14_and_decodes_throttling(tmp_pat
             "class/thermal/cooling_device1/max_state": "4",
             "class/hwmon/hwmon2/name": "pwmfan",
             "class/hwmon/hwmon2/fan1_input": "9273",
-            "devices/platform/soc@107c000000/soc@107c000000:firmware/get_throttled": "50005",
+            "class/hwmon/hwmon3/name": "rpi_volt",
+            "class/hwmon/hwmon3/in0_lcrit_alarm": "1",
         },
     )
     board = agent.read_board(root)
     assert board["fan_state"] == 3 and board["fan_state_max"] == 4 and board["fan_rpm"] == 9273
-    # 0x50005: сейчас — просадка питания и троттлинг; с загрузки — то же самое.
-    assert board["throttled"] == "0x50005"
-    assert board["throttled_now"] == ["under_voltage", "throttled"]
-    assert board["throttled_since_boot"] == ["under_voltage", "throttled"]
+    assert board["under_voltage"] is True
 
 
 def test_agent_board_without_fan_or_without_sysfs_is_partial_not_an_error(tmp_path):
-    # Sound Pi: вентилятора нет — нет и полей fan_*; файла прошивки нет — нет полей троттлинга.
+    # Sound Pi: вентилятора нет — нет и полей fan_*; нет rpi_volt — нет поля under_voltage.
     sound = _sysfs(
         tmp_path / "sound",
         {"class/thermal/thermal_zone0/type": "cpu-thermal", "class/thermal/thermal_zone0/temp": "62800"},
@@ -1177,7 +1183,8 @@ def test_agent_board_without_fan_or_without_sysfs_is_partial_not_an_error(tmp_pa
         {
             "class/thermal/thermal_zone0/type": "cpu-thermal",
             "class/thermal/thermal_zone0/temp": "n/a",
-            "devices/platform/soc/soc:firmware/get_throttled": "zz",
+            "class/hwmon/hwmon3/name": "rpi_volt",
+            "class/hwmon/hwmon3/in0_lcrit_alarm": "zz",
         },
     )
     assert agent.read_board(broken) == {}
@@ -1185,26 +1192,21 @@ def test_agent_board_without_fan_or_without_sysfs_is_partial_not_an_error(tmp_pa
 
 def test_board_line_for_loki():
     assert agent.format_board(
-        {"temp_c": 71.6, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9273, "throttled": "0x0",
-         "throttled_now": [], "throttled_since_boot": []}
-    ) == "board: temp=71.6C fan=3/4 rpm=9273 throttled=0x0"
-    assert agent.format_board({"temp_c": 62.8, "throttled": "0x0"}) == "board: temp=62.8C fan=- rpm=- throttled=0x0"
-    assert agent.format_board(
-        {"temp_c": 80.1, "throttled": "0x80008", "throttled_now": ["soft_temp_limit"],
-         "throttled_since_boot": ["soft_temp_limit"]}
-    ) == "board: temp=80.1C fan=- rpm=- throttled=0x80008 now=soft_temp_limit since_boot=soft_temp_limit"
-    assert agent.format_board({}) == "board: temp=- fan=- rpm=- throttled=-"
+        {"temp_c": 71.6, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9273, "under_voltage": False}
+    ) == "board: temp=71.6C fan=3/4 rpm=9273 undervoltage=0"
+    assert agent.format_board({"temp_c": 62.8, "under_voltage": True}) == "board: temp=62.8C fan=- rpm=- undervoltage=1"
+    assert agent.format_board({}) == "board: temp=- fan=- rpm=- undervoltage=-"
 
 
 def test_board_line_goes_to_the_log_every_minute(capsys):
     pauses = []
     agent.log_board_forever(read=lambda: {"temp_c": 70.0}, sleep=pauses.append, ticks=3)
-    assert capsys.readouterr().out.splitlines() == ["board: temp=70.0C fan=- rpm=- throttled=-"] * 3
+    assert capsys.readouterr().out.splitlines() == ["board: temp=70.0C fan=- rpm=- undervoltage=-"] * 3
     assert pauses == [agent.BOARD_LOG_EVERY_S] * 3 and agent.BOARD_LOG_EVERY_S == 60.0
 
 
 def test_agent_serves_board_alone_and_inside_the_snapshot():
-    board = {"temp_c": 73.8, "throttled": "0x0", "throttled_now": [], "throttled_since_boot": []}
+    board = {"temp_c": 73.8, "under_voltage": False}
     handler = agent.make_handler("vision", "vision", "", get=lambda path: [], board=lambda: dict(board))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
