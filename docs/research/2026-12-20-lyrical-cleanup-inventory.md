@@ -76,7 +76,7 @@
 | `docker/main/config/cyclonedds.xml`, `docker/vision/config/cyclonedds.xml` (08.10.2025) | измерено: читателей нет; слово `cyclonedds` — только в комментариях пяти Dockerfile («общие конфиги: zenoh, cyclonedds»). RMW во всех образах — `rmw_zenoh_cpp` | удалить оба и поправить пять комментариев **Исполнено:** Main — #6559, Vision — #6566 | Мотор, Сокол |
 | `docker/scripts/` — `check_power_status.sh`, `check_usb_devices.sh`, `monitor_power_live.sh`, `power_help.sh` (10.10.2025), `setup_can0.sh` (24.07.2026) | измерено: читатель один — `power_help.sh` называет соседей; workflow, compose и тесты каталог не знают | ADR-0166 уже решила: перенести в `scripts/diagnostics/power/` и поправить пути в `power_help.sh` — **не сделано**. **Срез 2, Мотор:** `setup_can0.sh` — устаревший дубль `host/main/setup_can.sh` (на хостовый ведёт `docs/guides/CAN_SETUP.md`), удалить; четыре скрипта питания перенести — одним PR после первого запуска. **Исполнено:** #6559 | Мотор |
 | `docker/vision/apriltag/Dockerfile` | измерено: читатель один — `.github/workflows/L-Build Single Service.yml`; службы `apriltag` в `docker/vision/docker-compose.yaml` нет, детектор меток живёт в `ceiling-camera` и `oak-d` | удалить Dockerfile и ветку в workflow, если отдельный образ не нужен **Исполнено:** #6566 (с веткой в workflow и скриптом запуска) | Сокол |
-| `docker/build/APT_CACHER_NG_IMPLEMENTATION.md`, `DEPLOYMENT_SUMMARY.md`, `docker/build/scripts/check_base_images_status.sh`, `setup_buildx_with_apt_cache.sh` (октябрь 2025) | измерено: 0 читателей | в архив документации или удалить | Боцман |
+| `docker/build/APT_CACHER_NG_IMPLEMENTATION.md`, `DEPLOYMENT_SUMMARY.md`, `docker/build/scripts/check_base_images_status.sh`, `setup_buildx_with_apt_cache.sh` (октябрь 2025) | измерено: 0 читателей | в архив документации или удалить **Исполнено:** удалены, #6818 | Боцман |
 | `docker/build/test/Dockerfile` (28.10.2025) | измерено: читают `docker/build/scripts/test_apt_cache_simple.sh` и сторож `test_ros_single_sync.py` | оставить, если проба кеша apt ещё нужна; иначе убрать вместе с пробой | Боцман |
 | `docker/main/scripts/nav2/start_nav2.sh` | измерено: в коде не упоминается, только в четырёх документах; compose запускает `start_nav2_direct.sh` (33 читателя) | удалить **Исполнено:** #6816 (Кузнец) | Штурман |
 | `docker/vision/scripts/build_voice_assistant.sh`, `setup_lidar.sh`, `build_base_images.sh`; `docker/main/scripts/build_base_images.sh` | измерено: по одному упоминанию в документах; голос с ADR-0159 живёт на Sound Pi, лидар — на Main Pi | удалить **Исполнено:** Vision — #6566, Main — #6559 | Сокол, Мотор |
@@ -121,10 +121,10 @@
 
 | Файл | Последний коммит | Упоминаний в документах |
 |---|---|---|
-| `docker/build/scripts/check_base_images_status.sh` | 2025-10-29 | 0 |
-| `docker/build/scripts/delete_robot_state_publisher.sh` | 2026-07-27 | 1 |
+| `docker/build/scripts/check_base_images_status.sh` | 2025-10-29 | 0 **Исполнено:** #6818 |
+| `docker/build/scripts/delete_robot_state_publisher.sh` | 2026-07-27 | 1 **Исполнено:** #6818 |
 | `docker/build/scripts/push_to_local_registry.sh` | 2026-07-27 | 2 |
-| `docker/build/scripts/setup_buildx_with_apt_cache.sh` | 2025-10-26 | 0 |
+| `docker/build/scripts/setup_buildx_with_apt_cache.sh` | 2025-10-26 | 0 **Исполнено:** #6818 |
 | `docker/build/scripts/update_and_restart.sh` | 2025-10-26 | 4 |
 | `docker/main/scripts/build_base_images.sh` | 2025-10-20 | 1 |
 | `docker/main/scripts/switch_version.sh` | 2026-07-27 | 1 |
@@ -146,7 +146,7 @@
 | `scripts/utils/view_wheel_front_right_filtered.py` | 2026-07-24 | 0 |
 | `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 |
 
-Ещё четыре без ссылок, но свежее: `scripts/ci/update-workflows.sh`, `scripts/ci/e2e/yts.py` (05.11.2026), `scripts/robot_dev/nav2_scan_drop_hist.sh`, `scripts/robot_dev/rtabmap_covariance_check.sh` (23.11.2026). **Исполнено (`scripts/robot_dev`, Зуб, 21.12):** #6824 — `nav2_scan_drop_hist.sh` (разбор лога для #5151) и `rtabmap_covariance_check.sh` (приёмка #5161) удалены: обе карточки закрыты 12.12, «удаляй» — Кузнец и Мотор (доска 21:42Z, 21:25Z).
+Ещё четыре без ссылок, но свежее: `scripts/ci/update-workflows.sh`, `scripts/ci/e2e/yts.py` (05.11.2026), `scripts/robot_dev/nav2_scan_drop_hist.sh`, `scripts/robot_dev/rtabmap_covariance_check.sh` (23.11.2026). **Исполнено (`scripts/robot_dev`, Зуб, 21.12):** #6824 — `nav2_scan_drop_hist.sh` (разбор лога для #5151) и `rtabmap_covariance_check.sh` (приёмка #5161) удалены: обе карточки закрыты 12.12, «удаляй» — Кузнец и Мотор (доска 21:42Z, 21:25Z). `scripts/ci/update-workflows.sh` — **Исполнено:** удалён, #6818.
 
 ### 4.3. Сломано и на Humble
 
