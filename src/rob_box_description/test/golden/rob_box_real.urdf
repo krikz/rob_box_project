@@ -208,7 +208,7 @@
   <joint name="lslidar_n10_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lslidar_n10"/>
-    <origin rpy="0 0 0" xyz="-0.170806 -0.000331 0.4765"/>
+    <origin rpy="0 0 -0.13439035240356337" xyz="-0.170806 -0.000331 0.4765"/>
   </joint>
   <gazebo reference="lslidar_n10">
     <sensor name="lslidar_n10_sensor" type="gpu_lidar">
