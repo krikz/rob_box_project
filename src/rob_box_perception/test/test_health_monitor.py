@@ -545,6 +545,29 @@ class TestHealthMonitor(unittest.TestCase):
         self.assertEqual(self._sounds(), ['confused', 'error'])
 
     @patch('builtins.print')
+    def test_recovery_after_critical_inside_the_pause_is_heard(self, mock_print):
+        """Тест: CRITICAL → DEGRADED в паузе → HEALTHY — возврат слышно: о случае сказал error."""
+        self.node.sound_pub.publish = MagicMock()
+        self._errors_at(6, time.time())
+        self.node.print_report()  # DEGRADED: confused, пауза пошла
+        log_msg = Log()
+        log_msg.level = 50
+        log_msg.name = 'crash_node'
+        log_msg.msg = 'System crash'
+        log_msg.stamp = self.node.get_clock().now().to_msg()
+        self.node.on_log(log_msg)
+        self.node.print_report()  # CRITICAL: error
+        # FATAL ушёл из истории, свежих ERROR ≥ 5 — DEGRADED внутри паузы, молча.
+        self.node.errors = [e for e in self.node.errors if e['level'] != 'FATAL']
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '⚠️  DEGRADED')
+        self.assertEqual(self._sounds(), ['confused', 'error'])
+        self._age_all_errors(120)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '✅ HEALTHY')
+        self.assertEqual(self._sounds(), ['confused', 'error', 'cute'])
+
+    @patch('builtins.print')
     def test_status_is_tracked_with_sounds_off(self, mock_print):
         """Тест: без звуков статус всё равно ведётся — гистерезис работает и молча."""
         self.node.enable_sounds = False

@@ -145,11 +145,13 @@ class HealthMonitor(Node):
             self._play_sound('error')
             self._alarm_sounded = True
         elif status == '⚠️  DEGRADED':
+            # В паузе флаг не трогаем: после error (CRITICAL → DEGRADED) о случае уже сказали.
+            # Из HEALTHY сюда приходят с флагом False — тихий случай остаётся тихим.
             paused = self._alarm_at is not None and now - self._alarm_at < self.sound_pause_sec
-            self._alarm_sounded = not paused
-            if self._alarm_sounded:
+            if not paused:
                 self._play_sound('confused')
                 self._alarm_at = now
+                self._alarm_sounded = True
         else:
             # Возврат: звук, только если о случае сказали; первый HEALTHY после старта — молча.
             if self.last_status is not None and self._alarm_sounded:
