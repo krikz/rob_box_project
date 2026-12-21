@@ -10,7 +10,7 @@
            NavigateElseEscape — навигация; сорвалась — отъезд (ClearThenEscape) и вторая попытка.
            NavigateElseSpin   — всё предыдущее; сорвалось — Spin на 90° и всё предыдущее ещё раз.
            NavigateRecovery   — всё предыдущее; сорвалось — Wait 5 с и всё предыдущее ещё раз.
-         RecoveryNode (nav2_behavior_tree, Humble) обнуляет свой счётчик сам, и на успехе первого
+         RecoveryNode (nav2_behavior_tree, в 1.1 и в 1.5.4) обнуляет свой счётчик сам, и на успехе первого
          ребёнка, и на отказе: каждая цель начинает лестницу с первой ступени, чем бы ни кончилась
          прошлая. Отказ действия — отказ его ступени: не прошёл отъезд в обе стороны — сразу Spin;
          не прошёл Spin — сразу Wait и вторая половина лестницы; не прошёл и второй Spin — отказ
@@ -56,7 +56,7 @@
           <PipelineSequence name="NavigateWithReplanning">
             <!-- #4682: не пересчитывать годный путь каждый герц. У стены Depot
                  план раз в секунду менял обход, робот метался и не доезжал.
-                 Дерево Humble navigate_w_recovery_and_replanning_only_if_path_becomes_invalid:
+                 Дерево Nav2 navigate_w_recovery_and_replanning_only_if_path_becomes_invalid (есть и в 1.5.4):
                  новый план только если цель обновилась или IsPathValid отказал. -->
             <RateController hz="1.0">
               <RecoveryNode number_of_retries="1" name="ComputePathToPose">
@@ -90,9 +90,11 @@
                  Угла нет — узел FAILURE, доска получает 0: Spin behavior_server на
                  0 рад сразу SUCCEEDED (spin.cpp, remaining_yaw < 1e-6) и колёс не
                  трогает.
-                 TurnSpin, а не штатный Spin: тот в Humble читает spin_dist один раз,
-                 в конструкторе, когда ключа на доске ещё нет, и остаётся с углом 0
+                 TurnSpin, а не штатный Spin: тот в Humble читал spin_dist один раз,
+                 в конструкторе, когда ключа на доске ещё нет, и оставался с углом 0
                  (HIL 08.12: узел записал угол, behavior_server получил «Turning 0.00»).
+                 В 1.5.4 штатный Spin читает порт на каждом старте и знает is_recovery —
+                 замена TurnSpin на него: кандидат (опись уборки §12.2), только после сима.
                  TurnSpin читает порт на каждом старте и счётчик восстановлений не
                  трогает: разворот до курса — не recovery; счётчик и внешние
                  восстановления — только после провала progress (FollowPath) или

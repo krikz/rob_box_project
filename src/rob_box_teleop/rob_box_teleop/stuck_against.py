@@ -2,7 +2,7 @@
 
 Внешний recovery NavigateToPose (ClearThenEscape, #5000) тикается только на
 FAILURE ветки, а она падает лишь после двух подряд отказов FollowPath.
-Humble ``SimpleProgressChecker`` считает прогрессом любое смещение центра
+``SimpleProgressChecker`` (Humble и Nav2 1.5.4) считает прогрессом любое смещение центра
 больше ``required_movement_radius`` (0.08 м) за ``movement_time_allowance``
 (30 с). У стены DWB даёт это смещение вдоль стены, а упёртый нос при
 ненулевой команде центр почти не двигает — до внешнего цикла не доходит
