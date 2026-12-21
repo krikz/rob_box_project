@@ -61,6 +61,9 @@ setup(
             # #6302, докстанция: метка станции (TF apriltag_ros) → detected_dock_pose для opennav_docking.
             'dock_tag_pose = '
             'rob_box_perception.dock_tag_pose_node:main',
+            # #6760: раскладка меток потолка активной карты (/maps/<база>.tags.json) → /ceiling_tags/layout.
+            'ceiling_tags_layout = '
+            'rob_box_perception.ceiling_tags_layout_node:main',
         ],
     },
 )

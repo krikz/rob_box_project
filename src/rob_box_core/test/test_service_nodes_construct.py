@@ -74,6 +74,8 @@ OWN_TEST = {
     "rob_box_quest.quest_node": "src/rob_box_quest/test/unit/test_quest_node_constructs.py",
     # Узел без класса: main() собирает Node сам; расчёт позы станции по метке — свой тест.
     "rob_box_perception.dock_tag_pose_node": "src/rob_box_perception/test/test_dock_tag_pose.py",
+    # Узел без класса: main() собирает Node сам; выбор раскладки активной карты — свой тест (#6760).
+    "rob_box_perception.ceiling_tags_layout_node": "src/rob_box_perception/test/test_ceiling_tags_layout.py",
 }
 NOT_A_NODE = {"scripts.configure_respeaker_aec": "настройка микрофона, узла не создаёт"}
 

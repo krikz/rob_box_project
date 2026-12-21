@@ -490,6 +490,9 @@ services:
       - ../common/config:/common_config:ro
       - ./scripts/perception:/scripts:ro
       - /dev/shm:/dev/shm
+      # Раскладка меток потолка активной карты (#6760): ceiling_tags_layout читает /maps/.active_db и
+      # /maps/<база>.tags.json. Только чтение: карты и состояние пишет rtabmap.
+      - ./maps:/maps:ro
     # Memory limits отключены для Raspberry Pi (kernel не поддерживает cgroup memory limits)
     # mem_limit: 512m  # Perception - лёгкий контейнер
     # memswap_limit: 768m
@@ -504,7 +507,7 @@ services:
       # #3869, #5611), а на Main Pi был заглушкой без порта.
       # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
       # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
-      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' && pgrep -f '[l]ib/rob_box_perception/ceiling_tags_layout' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
