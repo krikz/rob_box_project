@@ -114,7 +114,7 @@ FALLBACK_FOOTPRINT: Tuple[Tuple[float, float], ...] = (
     (-0.3036, -0.3025),
     (-0.3036, 0.3025),
 )
-FALLBACK_WHEEL_SEPARATION = 1.11
+FALLBACK_WHEEL_SEPARATION = 0.67
 FALLBACK_DECEL = 3.0
 NAV2_FOOTPRINT_PATH = ("local_costmap", "local_costmap", "ros__parameters", "footprint")
 #: Ось разворота робота в том же разделе nav2_params, что и ``footprint`` (#6629, доска KEK 19:27Z 20.12.2026):
