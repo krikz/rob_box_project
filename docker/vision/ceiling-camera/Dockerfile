@@ -125,6 +125,42 @@ replace_once(
     "CameraInfoManager",
 )
 PY
+# Штамп кадра (#6751). Выпуск 0.8.1 в get_epoch_time_shift_us() делит микросекунды на 1000, и штамп уходит в
+# прошлое на дробную часть секунды, которая была на часах при старте узла (робот, 21.12.2026: кадры на 0,65 с
+# раньше колёсной одометрии; в main upstream эта строка уже исправлена). Сам сдвиг «монотонные часы → время
+# суток» выпуск считает один раз в конструкторе. Vision без RTC: chrony двигает её часы шагом уже после загрузки
+# (21.12 — на 3705 с через три минуты), и узел, стартовавший раньше шага, метил бы кадры старым временем до
+# перезапуска. Поэтому сдвиг берётся заново на каждом кадре: это два чтения часов на 15 кадров в секунду.
+# Блок отдельный и с меткой usb-cam-stamp: его исполняет tests/unit/docker/test_ceiling_camera_stamp.py.
+RUN set -eux; \
+    python3 - << 'PY'
+# usb-cam-stamp
+from pathlib import Path
+root = Path("/ws/src/usb_cam")
+
+def replace_exactly(path, old, new, label, expected):
+    text = path.read_text()
+    count = text.count(old)
+    if count != expected:
+        raise SystemExit(f"{label}: expected {expected} matches in {path}, found {count}")
+    path.write_text(text.replace(old, new))
+
+replace_exactly(
+    root / "include/usb_cam/utils.hpp",
+    "epoch_time.tv_sec * 1000000 + epoch_time.tv_usec / 1000.0;",
+    "epoch_time.tv_sec * 1000000 + epoch_time.tv_usec;",
+    "epoch_us",
+    1,
+)
+# Два места: чтение кадра через mmap и через userptr.
+replace_exactly(
+    root / "src/usb_cam.cpp",
+    "calc_img_timestamp(buf.timestamp, m_epoch_time_shift_us);",
+    "calc_img_timestamp(\n        buf.timestamp, usb_cam::utils::get_epoch_time_shift_us());",
+    "calc_img_timestamp",
+    2,
+)
+PY
 # set +u только на source: setup.bash читает AMENT_TRACE_SETUP_FILES без
 # дефолта и падает под nounset (тот же приём, что docker/ci/Dockerfile).
 RUN bash -c "set -eux; set +u; source /opt/ros/lyrical/setup.bash; set -u; \
