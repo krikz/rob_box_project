@@ -1199,6 +1199,113 @@ def test_local_build_dry_run_shows_the_platform_and_its_tags(capsys):
     assert "ros2-zenoh-lyrical-amd64" in shown and "ros2-zenoh-lyrical-latest-amd64" in shown
 
 
+# База с неизменёнными входами не собирается и локально (#6657): консоль площадки строит базу через build.py.
+
+
+def _build_args(**overrides):
+    defaults = {
+        "platform": "linux/arm64",
+        "registry": "localhost:5000",
+        "no_registry_cache": False,
+        "ros_distro": None,
+        "no_cache": False,
+        "progress": "plain",
+        "dry_run": False,
+    }
+    return build_py.argparse.Namespace(**{**defaults, **overrides})
+
+
+def _zenoh_base(platform=None):
+    return {entry["name"]: entry for entry in build_py.base_entries(None, platform)}["ros2-zenoh"]
+
+
+def test_local_base_with_its_inputs_in_registry_is_not_built(monkeypatch, capsys):
+    entry = _zenoh_base(_AMD64)
+    assert entry["image"].endswith("-amd64") and "-in-" in entry["image"]
+    asked, built = [], []
+    monkeypatch.setattr(build_py, "input_image_in_registry", lambda e, registry: asked.append(registry) or True)
+    monkeypatch.setattr(build_py, "point_floating_tags", lambda e: [f"{tag}: уже sha256:1" for tag in e["floating_tags"].splitlines()])
+    monkeypatch.setattr(build_py.subprocess, "run", lambda *a, **k: built.append(a))
+    assert build_py.run_one(entry, _build_args(platform=_AMD64), push=True) is True
+    assert asked == ["localhost:5000"] and built == []
+    shown = capsys.readouterr().out
+    assert f"входы базы не менялись — сборка не нужна: {entry['image']}" in shown
+    assert "ros2-zenoh-lyrical-latest-amd64: уже sha256:1" in shown
+
+
+@pytest.mark.parametrize(
+    ("push", "no_cache"),
+    [(False, False), (True, True)],
+    ids=["load-only", "no-cache"],
+)
+def test_local_base_is_built_without_push_or_with_no_cache(monkeypatch, push, no_cache):
+    entry = _zenoh_base()
+    monkeypatch.setattr(build_py, "input_image_in_registry", lambda e, registry: True)
+    monkeypatch.setattr(build_py, "point_floating_tags", lambda e: pytest.fail("теги переводить не должны"))
+    calls = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(build_py.subprocess, "run", lambda command, **kwargs: calls.append(command) or Done())
+    assert build_py.run_one(entry, _build_args(no_cache=no_cache), push=push) is True
+    assert calls == [["bash", str(build_py.BUILDX)]]
+
+
+def test_input_image_is_asked_only_for_a_base_and_its_own_registry(monkeypatch):
+    seen = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        seen.append((request.get_method(), request.full_url))
+        return Answer()
+
+    monkeypatch.setattr(build_py.urllib.request, "urlopen", urlopen)
+    entry = _zenoh_base()
+    repo_tag = entry["image"].split("/", 1)[1]
+    assert build_py.input_image_in_registry(entry, "localhost:5000") is True
+    assert seen == [("HEAD", "http://localhost:5000/v2/" + repo_tag.replace(":", "/manifests/", 1))]
+    assert build_py.input_image_in_registry(entry, "10.1.1.249:5000") is False
+    service = {e["name"]: e for e in build_py.pi_entries("sound", "dev", None)}["telegram-bot"]
+    assert build_py.input_image_in_registry(service, "localhost:5000") is False
+    assert len(seen) == 1
+
+
+def test_input_image_missing_or_registry_down_means_build(monkeypatch):
+    entry = _zenoh_base()
+
+    def missing(request, timeout):
+        raise build_py.urllib.error.HTTPError(request.full_url, 404, "not found", {}, None)
+
+    monkeypatch.setattr(build_py.urllib.request, "urlopen", missing)
+    assert build_py.input_image_in_registry(entry, "localhost:5000") is False
+
+    def down(request, timeout):
+        raise build_py.urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(build_py.urllib.request, "urlopen", down)
+    assert build_py.input_image_in_registry(entry, "localhost:5000") is False
+
+
+def test_failed_retag_fails_the_local_base(monkeypatch, capsys):
+    entry = _zenoh_base()
+    module = build_py._point_base_tags()
+    monkeypatch.setattr(build_py, "input_image_in_registry", lambda e, registry: True)
+
+    def broken(e):
+        raise module.PointError("реестр ответил HTTP 500")
+
+    monkeypatch.setattr(build_py, "point_floating_tags", broken)
+    assert build_py.run_one(entry, _build_args(), push=True) is False
+    assert "плавающие теги не переведены: реестр ответил HTTP 500" in capsys.readouterr().out
+
+
 # --- site_only (#5848): образ только площадки ----------------------------------------------
 
 

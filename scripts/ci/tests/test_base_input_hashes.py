@@ -93,15 +93,20 @@ def test_every_file_of_the_base_context_feeds_some_base_hash():
 # --- хеш на синтетическом репозитории ----------------------------------------
 
 
+def _write(path: Path, text: str) -> None:
+    """Байты как есть: write_text на Windows сам пишет CRLF, и тест «чекаут с CRLF» получил бы \\r\\r\\n."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 def _repo(tmp_path: Path) -> tuple[Path, dict]:
     base = tmp_path / "docker" / "base"
     (base / "shared").mkdir(parents=True)
     (base / "only_c").mkdir()
-    (base / "Dockerfile.a").write_text("FROM upstream:tag\nCOPY shared/conf.txt /etc/conf.txt\n")
-    (base / "Dockerfile.b").write_text("ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nRUN true\n")
-    (base / "Dockerfile.c").write_text("FROM upstream:tag\nCOPY shared/conf.txt only_c/ /opt/\n")
-    (base / "shared" / "conf.txt").write_text("one\ntwo\n")
-    (base / "only_c" / "build.sh").write_text("#!/bin/sh\necho c\n")
+    _write(base / "Dockerfile.a", "FROM upstream:tag\nCOPY shared/conf.txt /etc/conf.txt\n")
+    _write(base / "Dockerfile.b", "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nRUN true\n")
+    _write(base / "Dockerfile.c", "FROM upstream:tag\nCOPY shared/conf.txt only_c/ /opt/\n")
+    _write(base / "shared" / "conf.txt", "one\ntwo\n")
+    _write(base / "only_c" / "build.sh", "#!/bin/sh\necho c\n")
     manifest = {
         "defaults": {
             "base_registry": "localhost:5000/krikz/rob_box_base",
@@ -130,7 +135,7 @@ def test_editing_a_copied_file_changes_its_bases_and_their_dependents(tmp_path):
     root, manifest = _repo(tmp_path)
     before = _hashes(root, manifest)
     assert len(set(before.values())) == 3
-    (root / "docker" / "base" / "shared" / "conf.txt").write_text("one\nthree\n")
+    _write(root / "docker" / "base" / "shared" / "conf.txt", "one\nthree\n")
     after = _hashes(root, manifest)
     assert {name for name in before if before[name] != after[name]} == {"a", "b", "c"}
 
@@ -138,7 +143,7 @@ def test_editing_a_copied_file_changes_its_bases_and_their_dependents(tmp_path):
 def test_editing_a_file_of_one_base_leaves_the_others(tmp_path):
     root, manifest = _repo(tmp_path)
     before = _hashes(root, manifest)
-    (root / "docker" / "base" / "only_c" / "build.sh").write_text("#!/bin/sh\necho changed\n")
+    _write(root / "docker" / "base" / "only_c" / "build.sh", "#!/bin/sh\necho changed\n")
     after = _hashes(root, manifest)
     assert {name for name in before if before[name] != after[name]} == {"c"}
 
@@ -147,7 +152,7 @@ def test_editing_a_dockerfile_changes_it_and_what_is_built_from_it(tmp_path):
     root, manifest = _repo(tmp_path)
     before = _hashes(root, manifest)
     dockerfile = root / "docker" / "base" / "Dockerfile.a"
-    dockerfile.write_text(dockerfile.read_text() + "RUN apt-get install -y something\n")
+    _write(dockerfile, dockerfile.read_bytes().decode("utf-8") + "RUN apt-get install -y something\n")
     after = _hashes(root, manifest)
     assert {name for name in before if before[name] != after[name]} == {"a", "b"}
 
@@ -155,7 +160,7 @@ def test_editing_a_dockerfile_changes_it_and_what_is_built_from_it(tmp_path):
 def test_files_outside_the_copy_list_do_not_count(tmp_path):
     root, manifest = _repo(tmp_path)
     before = _hashes(root, manifest)
-    (root / "docker" / "base" / "README.md").write_text("notes\n")
+    _write(root / "docker" / "base" / "README.md", "notes\n")
     (root / "docker" / "base" / "only_c" / "__pycache__").mkdir()
     (root / "docker" / "base" / "only_c" / "__pycache__" / "x.pyc").write_bytes(b"\0")
     assert _hashes(root, manifest) == before
