@@ -255,15 +255,62 @@ def face_asked(text: str) -> bool:
     return has_word(text or "", kn.FACE_SHOW_STEMS) and has_word(text or "", kn.FACE_SHOW_WHAT_STEMS)
 
 
+#: Формы таблицы движения, что просьба сами по себе: всё, кроме неопределённых (rob_box_project#6742).
+_MOTION_FINITE_FORMS: Tuple[str, ...] = tuple(form for form in kn.MOTION_VERB_FORMS
+                                              if form not in kn.MOTION_VERB_INFINITIVES)
+
+
 def motion_named(text: str) -> bool:
     """Назвал ли человек движение базы глаголом («поезжай», «двигайся», «повернись»): основой
     ``knowledge.MOTION_VERB_STEMS`` или точной формой ``MOTION_VERB_FORMS`` («съезди», «сходи», «объехать» - у них
     основа цепляет чужое слово, rob_box_project#5755). Восприятие («посмотри налево»)
     и голые направления движение не открывают; «повернись глазами» — взгляд, а не поворот базы. «Едет в точку зал»
-    первым словом реплики - тоже команда: так распознаватель отдаёт «едь» (:func:`motion_led`)."""
-    if has_word(text or "", kn.MOTION_VERB_STEMS) or has_form(text or "", kn.MOTION_VERB_FORMS) or motion_led(text):
+    первым словом реплики - тоже команда: так распознаватель отдаёт «едь» (:func:`motion_led`). Неопределённая форма и
+    поворот - только просьбой (:func:`infinitive_asked`, :func:`turn_asked`, rob_box_project#6742): «готов проехать
+    метр» и «развернулся» - рассказ о роботе, а не команда."""
+    said = text or ""
+    if has_word(said, kn.MOTION_VERB_STEMS) or has_form(said, _MOTION_FINITE_FORMS) or motion_led(said):
         return True
-    return has_word(text or "", kn.MOTION_TURN_STEMS) and not has_word(text or "", kn.MOTION_EYES_STEMS)
+    if infinitive_asked(said):
+        return True
+    return turn_asked(said) and not has_word(said, kn.MOTION_EYES_STEMS)
+
+
+def infinitive_asked(text: str) -> bool:
+    """Просит ли реплика езды неопределённой формой (``knowledge.MOTION_VERB_INFINITIVES``, rob_box_project#6742):
+    формой правит слово просьбы («можешь съездить», «надо бы доехать»), за ней «бы» или она голова реплики
+    («проехать метр вперёд»). «Робот стоит на страте готов проехать метр» - рассказ, не просьба."""
+    words = name_tokens(text or "")
+    return any(word in kn.MOTION_VERB_INFINITIVES and _infinitive_governed(words, index)
+               for index, word in enumerate(words))
+
+
+def turn_asked(text: str) -> bool:
+    """Просит ли реплика повернуть базу (rob_box_project#6742): слово на основу ``knowledge.MOTION_TURN_STEMS`` формой
+    просьбы - повелительное, второе лицо, «мы»; неопределённая форма - по правилу :func:`infinitive_asked`. Прошедшее,
+    третье лицо, причастие и деепричастие (``MOTION_TURN_TOLD_ENDINGS``: «развернулся», «повернётся») - рассказ."""
+    words = name_tokens(text or "")
+    for index, word in enumerate(words):
+        stem = next((stem for stem in kn.MOTION_TURN_STEMS if word.startswith(stem)), None)
+        if stem is None:
+            continue
+        ending = word[len(stem):].split("-")[0]
+        if ending in kn.MOTION_TURN_TOLD_ENDINGS:
+            continue
+        if ending not in kn.MOTION_TURN_INFINITIVE_ENDINGS or _infinitive_governed(words, index):
+            return True
+    return False
+
+
+def _infinitive_governed(words: Sequence[str], index: int) -> bool:
+    """Неопределённая форма на месте ``index`` - просьба: слово просьбы ``knowledge.MOTION_REQUEST_LEADS`` не дальше
+    ``MOTION_REQUEST_REACH`` слов перед ней, «бы» сразу за ней или перед ней только служебные ``MOTION_LEAD_FILLER``."""
+    before = words[max(0, index - kn.MOTION_REQUEST_REACH):index]
+    if set(before) & set(kn.MOTION_REQUEST_LEADS):
+        return True
+    if words[index + 1:index + 2] and words[index + 1] in kn.MOTION_REQUEST_AFTER:
+        return True
+    return all(word in kn.MOTION_LEAD_FILLER for word in words[:index])
 
 
 def follow_named(text: str) -> bool:

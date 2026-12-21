@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 # of using a ``TYPE_CHECKING`` guard only) so ``BaseTTSProvider`` is a
 # concrete runtime subclass — important for ``isinstance(x, TTSProvider)``
 # checks performed by existing call sites after the migration.
+from rob_box_llm.http_keepalive import DEFAULT_KEEPALIVE_EXPIRY_S  # noqa: E402
 from rob_box_llm.tts import TTSProvider  # noqa: E402
 
 
@@ -298,6 +299,8 @@ class BaseTTSProvider(TTSProvider):
             limits=httpx.Limits(
                 max_connections=DEFAULT_MAX_CONNECTIONS,
                 max_keepalive_connections=DEFAULT_MAX_KEEPALIVE_CONNECTIONS,
+                # rob_box_project#6719: соединение держим между репликами, не 5 с по умолчанию httpx
+                keepalive_expiry=DEFAULT_KEEPALIVE_EXPIRY_S,
             ),
         )
 
