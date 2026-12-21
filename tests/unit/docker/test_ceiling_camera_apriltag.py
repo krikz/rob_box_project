@@ -8,7 +8,7 @@
 * пути, которые launch-файл и скрипт ждут в контейнере, через тома compose
   указывают на настоящие файлы репо;
 * детектор потолка не пишет в ``/detections`` и общий ``/tf`` OAK-D;
-* флаг включения по умолчанию выключен;
+* флаг включения по умолчанию включён, и памяти контейнеру хватает на детектор (#6760);
 * camera_info совпадает по размеру с режимом usb_cam, frame_id кадров — оптический
   кадр из URDF;
 * ``ceiling_calib.py`` пишет YAML, который читается как camera_info, и (при
@@ -152,11 +152,21 @@ def _container_to_host(container_path: str) -> Path:
     return (VISION / src / rel).resolve()
 
 
-def test_apriltag_flag_is_off_by_default():
-    raw = _env(_service())["CEILING_APRILTAG_ENABLED"]
+def test_apriltag_flag_is_on_by_default_and_the_container_has_room_for_it():
+    """С #6760 детектор меток потолка включён по умолчанию (консоль и шлем ждут /ceiling_tags/seen).
+
+    Робот 21.12.2026: камера одна — 180–200 MiB, с детектором — до 470 MiB по docker stats; прежние 512m
+    оставляли 40 MiB до OOM-kill, а под ним погибла бы и сама камера (usb_cam — PID службы).
+    """
+    service = _service()
+    raw = _env(service)["CEILING_APRILTAG_ENABLED"]
     m = re.fullmatch(r"\$\{CEILING_APRILTAG_ENABLED:-(\w+)\}", raw)
     assert m, raw
-    assert m.group(1) == "false"
+    assert m.group(1) == "true"
+    limit = str(service["mem_limit"])
+    assert re.fullmatch(r"\d+m", limit), limit
+    assert int(limit[:-1]) >= 768
+    assert str(service["memswap_limit"]) == limit
 
 
 def test_start_script_launches_detector_only_under_flag():

@@ -1,7 +1,7 @@
 """AprilTag на потолочной камере: кормушка (5 Гц, mono8) + apriltag_node + «вижу сейчас» (#5888).
 
 Запускается из start_ceiling_camera.sh, только когда CEILING_APRILTAG_ENABLED=true
-(docker/vision/docker-compose.yaml, по умолчанию выключено).
+(docker/vision/docker-compose.yaml, по умолчанию включено с #6760).
 
 Отдельно от AprilTag OAK-D (oakd_with_apriltag.launch.py → /detections):
 у камер разные frame_id, а rtabmap и context_aggregator ждут в /detections

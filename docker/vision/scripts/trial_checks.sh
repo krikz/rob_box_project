@@ -284,6 +284,30 @@ check_ceiling() {
     verdict 7 "потолочная камера" "$level" "$details${errors:+; журнал: $errors}"
 }
 
+check_ceiling_tags() {
+    # Метки потолка (#5888, #6760): с детектором узел ceiling_tags_seen издаёт /ceiling_tags/seen не реже раза в 2 с,
+    # даже когда меток в кадре нет. Тишина при включённом флаге — детектор упал. Слушает oak-d: у ceiling-camera
+    # память занята детектором, лишний процесс ros2 ей ни к чему.
+    local flag data ids
+    flag=$(docker exec ceiling-camera printenv CEILING_APRILTAG_ENABLED 2>/dev/null)
+    if [ "$flag" != "true" ]; then
+        verdict 7 "метки потолка" INFO "детектор выключен (CEILING_APRILTAG_ENABLED=${flag:-не задан}) — /ceiling_tags/seen не издаётся"
+        return
+    fi
+    ros_in oak-d "$WINDOW" ros2 topic echo --once /ceiling_tags/seen
+    data=$(printf '%s\n' "$ROS_OUT" | sed -n "s/^data: '\(.*\)'\$/\1/p" | head -n 1)
+    if [ -z "$data" ]; then
+        verdict 7 "метки потолка" FAIL "детектор включён, а /ceiling_tags/seen за ${WINDOW} с молчит — смотри docker logs ceiling-camera (ceiling_tag_feed, ceiling_apriltag, ceiling_tags_seen)"
+        return
+    fi
+    ids=$(printf '%s' "$data" | sed -n 's/.*"ids":\[\([^]]*\)\].*/\1/p')
+    if [ -n "$ids" ]; then
+        verdict 7 "метки потолка" PASS "/ceiling_tags/seen: в кадре метки $ids"
+    else
+        verdict 7 "метки потолка" PASS "/ceiling_tags/seen идёт, меток в кадре нет (под меткой потолка будут номера)"
+    fi
+}
+
 check_hailo() {
     local scan level=PASS details="" name started
     if command -v hailortcli >/dev/null 2>&1; then
@@ -401,6 +425,7 @@ check_oak_imu
 check_depth
 check_apriltag
 check_ceiling
+check_ceiling_tags
 check_hailo
 check_faces
 check_led
