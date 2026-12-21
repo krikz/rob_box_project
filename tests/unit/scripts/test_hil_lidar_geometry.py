@@ -39,6 +39,12 @@ def test_preflight_checks_the_lidar_right_after_the_camera():
     assert '"$REPO_ROOT/docker/main/compose.hil.yaml"' in body
 
 
+def test_same_origin_reads_numbers_in_the_c_locale():
+    # Песочница и платы в русской локали: mawk без LC_ALL=C читает «-0.134» как «-0», и любые углы «совпадают»
+    # (проверено 21.12 на песочнице, mawk 1.3.4).
+    assert "LC_ALL=C awk" in _function("same_origin")
+
+
 def test_overlay_gives_the_value_hil_sh_reads():
     found = YAW_LINE.findall(OVERLAY.read_text(encoding="utf-8"))
     assert found == ["0"], found

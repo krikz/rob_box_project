@@ -995,24 +995,21 @@ check_camera_geometry() {
 
 # Два <origin rpy=".." xyz=".."/> равны по числам: «0» и «0.0» — одно и то же, допуск 1e-6 (#6715).
 same_origin() {
-    awk -v a="$1" -v b="$2" '
-        function numbers(s, out,    r, x, n, i, all) {
-            if (s !~ /rpy="/ || s !~ /xyz="/) return 0
-            r = s; sub(/.*rpy="/, "", r); sub(/".*/, "", r)
-            x = s; sub(/.*xyz="/, "", x); sub(/".*/, "", x)
-            n = split(r " " x, all, " ")
-            for (i = 1; i <= n; i++) out[i] = all[i] + 0
-            return n
+    # LC_ALL=C: в русской локали mawk читает «-0.134» как «-0» (десятичная запятая) - и любые углы «совпадают».
+    LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN {
+        if (a !~ /rpy="/ || a !~ /xyz="/ || b !~ /rpy="/ || b !~ /xyz="/) exit 1
+        ra = a; sub(/.*rpy="/, "", ra); sub(/".*/, "", ra)
+        xa = a; sub(/.*xyz="/, "", xa); sub(/".*/, "", xa)
+        rb = b; sub(/.*rpy="/, "", rb); sub(/".*/, "", rb)
+        xb = b; sub(/.*xyz="/, "", xb); sub(/".*/, "", xb)
+        if (split(ra " " xa, pa, " ") != 6 || split(rb " " xb, pb, " ") != 6) exit 1
+        for (i = 1; i <= 6; i++) {
+            d = (pa[i] + 0) - (pb[i] + 0)
+            if (d < 0) d = -d
+            if (d > 1e-6) exit 1
         }
-        BEGIN {
-            if (numbers(a, pa) != 6 || numbers(b, pb) != 6) exit 1
-            for (i = 1; i <= 6; i++) {
-                d = pa[i] - pb[i]
-                if (d < 0) d = -d
-                if (d > 1e-6) exit 1
-            }
-            exit 0
-        }'
+        exit 0
+    }'
 }
 
 # Лидар в HIL (#6715): на роботе URDF ставит lslidar_n10 на −7,7° (ноль данных N10), лидар Gazebo идеальный —
