@@ -1,4 +1,4 @@
-FROM ubuntu:22.04
+FROM ubuntu:26.04
 
 # Build argument для APT кэша
 ARG APT_PROXY=""

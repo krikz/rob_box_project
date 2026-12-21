@@ -73,7 +73,7 @@ docker/build/
 ├── .env.secrets                 # GitHub токены (не в git!)
 ├── config/                      # Конфигурации сервисов
 │   ├── registry-config.yml      # Docker Registry настройки
-│   └── acng.conf                # APT Cache настройки
+│   └── zz_robbox.conf           # Дополнение к конфигу APT Cache (повторы, тайм-аут)
 ├── scripts/                     # Утилиты
 │   ├── setup.sh                 # Первоначальная настройка
 │   ├── check_status.sh          # Проверка статуса
@@ -225,12 +225,12 @@ scp docker/build/scripts/configure_raspberry_pi.sh ros2@10.1.1.21:~
 # На Main Pi (10.1.1.20)
 ssh ros2@10.1.1.20
 chmod +x configure_raspberry_pi.sh
-BUILD_MACHINE_IP=10.1.1.5 ./configure_raspberry_pi.sh
+BUILD_MACHINE_IP=192.168.2.122 ./configure_raspberry_pi.sh
 
 # На Vision Pi (10.1.1.21)
 ssh ros2@10.1.1.21
 chmod +x configure_raspberry_pi.sh
-BUILD_MACHINE_IP=10.1.1.5 ./configure_raspberry_pi.sh
+BUILD_MACHINE_IP=192.168.2.122 ./configure_raspberry_pi.sh
 ```
 
 Скрипт настроит:
@@ -245,7 +245,7 @@ BUILD_MACHINE_IP=10.1.1.5 ./configure_raspberry_pi.sh
 services:
   oak-d:
     # Вместо ghcr.io используем локальный registry
-    image: 10.1.1.5:5000/krikz/rob_box:oak-d-lyrical-latest
+    image: 192.168.2.122:5000/krikz/rob_box:oak-d-lyrical-latest
     # Или автоматически пробовать оба варианта (см. ниже)
 ```
 
@@ -480,7 +480,7 @@ docker logs build-apt-cache
 # 2. Проблемы с правами на директорию
 #    → sudo chown -R 1000:1000 ./data/apt-cache
 # 3. Поврежденный конфиг
-#    → Проверьте config/acng.conf на синтаксические ошибки
+#    → Проверьте config/zz_robbox.conf на синтаксические ошибки
 
 # Пересоздать контейнер:
 docker compose down apt-cacher-ng
@@ -489,7 +489,7 @@ docker compose up -d apt-cacher-ng
 
 ### Registry недоступен с Raspberry Pi
 
-**Проблема:** `Error response from daemon: Get "http://10.1.1.5:5000/v2/": dial tcp 10.1.1.5:5000: connect: connection refused`
+**Проблема:** `Error response from daemon: Get "http://192.168.2.122:5000/v2/": dial tcp 192.168.2.122:5000: connect: connection refused`
 
 **Решение:**
 ```bash
@@ -504,8 +504,8 @@ sudo ufw allow 5000/tcp
 netstat -tlnp | grep 5000
 
 # На Raspberry Pi проверьте connectivity
-ping 10.1.1.5
-curl http://10.1.1.5:5000/v2/
+ping 192.168.2.122
+curl http://192.168.2.122:5000/v2/
 ```
 
 ### APT cache не работает
@@ -516,14 +516,14 @@ curl http://10.1.1.5:5000/v2/
 ```bash
 # На Raspberry Pi проверьте конфигурацию
 cat /etc/apt/apt.conf.d/02proxy
-# Должно быть: Acquire::http::Proxy "http://10.1.1.5:3142";
+# Должно быть: Acquire::http::Proxy "http://192.168.2.122:3142";
 
 # Проверьте доступность
-curl http://10.1.1.5:3142/acng-report.html
+curl http://192.168.2.122:3142/acng-report.html
 
 # Проверьте что proxy используется
 apt-get update
-# В выводе должно быть: "Get:1 http://10.1.1.5:3142/..."
+# В выводе должно быть: "Get:1 http://192.168.2.122:3142/..."
 ```
 
 ### Медленная сборка образов
@@ -536,7 +536,7 @@ apt-get update
 docker exec build-github-runner env | grep APT
 
 # 2. Проверьте статистику кэша
-curl http://10.1.1.5:3142/acng-report.html
+curl http://192.168.2.122:3142/acng-report.html
 
 # 3. Убедитесь что используется GitHub Actions cache
 # В workflow должно быть:
