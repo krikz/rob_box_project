@@ -26,12 +26,20 @@ def track_for(seed, deck="A", hooked=None, genre=None):
                      melodies=MELODIES if hooked else None, deck=deck, genre=genre)
 
 
+def heard(ev):
+    """Событие с нотой, которую слышно: синт из ``SYNTH_OCTAVE_DROP`` сам опускает ``freq``, программа поднимает ему
+    ``oct`` на столько же (rob_box_project#6593) — на слух звучит нота модели."""
+    if ev.midi is None:  # удар ударных или файла — без высоты
+        return ev
+    return replace(ev, midi=ev.midi - 12 * kn.SYNTH_OCTAVE_DROP.get(ev.synth, 0))
+
+
 def _events(track, deck="A"):
     program, events = program_of(track, deck)
     slot_role = {slot: role for role, slot in program.slots.items()}
     by_role = defaultdict(list)
     for ev in events:
-        by_role[slot_role[ev.slot]].append(ev)
+        by_role[slot_role[ev.slot]].append(heard(ev))
     return program, by_role
 
 
@@ -54,6 +62,29 @@ def test_events_equal_the_model(seed):
         heard = sorted((e.beat, e.midi, e.sus_beats) for e in by_role[role] if e.detune == 0 and e.pan <= 0)
         model = sorted((p.beat, p.midi, p.dur_beats) for p in track.parts[role].pitches)
         assert heard == model, role
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_bass_synth_that_drops_its_note_is_lifted_back(seed):
+    """rob_box_project#6593: SynthDef ``bass``/``jbass`` сам берёт ``freq / 4``. Программа поднимает такой синт на
+    ``SYNTH_OCTAVE_DROP`` октав — нота в программе выше модели ровно на столько, на слух звучит нота модели (клубный бас
+    36..52 — 65–165 Гц, а не 16–41 Гц хлопками). Остальные басы и прочие роли — без подъёма."""
+    track = track_for(seed)
+    program, events = program_of(track, "A")
+    synth = track.parts["bass"].synth_or_sample
+    lift = kn.SYNTH_OCTAVE_DROP.get(synth, 0)
+    bass = sorted({(e.beat, e.midi) for e in events if e.slot == program.slots["bass"] and e.detune == 0})
+    assert bass == sorted({(p.beat, p.midi + 12 * lift) for p in track.parts["bass"].pitches})
+    line = next(text for text in program.code.splitlines() if f">> {synth}(" in text)
+    assert f"oct={lift}," in line
+    for role in ("lead", "pad"):
+        assert kn.SYNTH_OCTAVE_DROP.get(track.parts[role].synth_or_sample, 0) == 0, role
+
+
+def test_seeds_cover_lifted_and_plain_bass():
+    """Проверка выше видит оба случая: и бас с подъёмом, и без."""
+    lifts = {kn.SYNTH_OCTAVE_DROP.get(track_for(seed).parts["bass"].synth_or_sample, 0) for seed in SEEDS}
+    assert lifts == {0, 2}, lifts
 
 
 @pytest.mark.parametrize("seed", SEEDS)

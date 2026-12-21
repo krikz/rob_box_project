@@ -240,7 +240,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # led_matrix. Установка ядра ниже идёт с --prefix — там проверка PEP 668 не действует.
 RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.195" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.196" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \

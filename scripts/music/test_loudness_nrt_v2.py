@@ -95,6 +95,17 @@ def test_frame_code_swaps_synth_and_constant_amp():
     assert {e.synth for e in events} == {"ambi"}
 
 
+@pytest.mark.parametrize(("synth", "lift"), [("bass", 2), ("jbass", 2), ("subbass", 0), ("wobblebass", 0)])
+def test_frame_code_measures_a_note_dropping_synth_at_its_written_pitch(synth, lift):
+    """rob_box_project#6593: ``bass``/``jbass`` сами берут ``freq / 4``; рендер поднимает их на две октавы — замер тоже."""
+    code = nrt.load_frame()["programs"]["bass"]["D"]
+    out = nrt.frame_code(code, synth)
+    assert f"oct={lift}," in out and (lift == 0 or "oct=0" not in out)
+    _program, events = nrt.program_events(out)
+    _program, plain = nrt.program_events(code)
+    assert sorted(e.midi for e in events) == sorted(e.midi + 12 * lift for e in plain)
+
+
 def _tone(*freqs: float, seconds: float = 2.0):
     t = np.arange(int(seconds * SR)) / SR
     return sum(np.sin(2 * np.pi * f * t) for f in freqs)

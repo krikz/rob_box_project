@@ -200,7 +200,7 @@ RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
 # Свежий pip отдельным слоем (#4940: pip 22 базы Humble не читал имя из PEP 621) здесь не нужен: в окружении —
 # pip Resolute, он метаданные ядра и direct-URL понимает.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.195"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.196"
 
 # IDL-пакеты rob_box_supervisor_msgs и rob_box_dialog_msgs — готовые из общего
 # образа msgs (stage `msgs` в шапке), а не компиляцией здесь. Нужны оба:
