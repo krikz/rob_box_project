@@ -475,9 +475,13 @@
 	<!-- ≈ 7,7°. Признаки, все одного знака: прямой ход 1,27 и 1,05 м (рулетка: вбок не ушёл) ICP уводил влево на     -->
 	<!-- 6,5–8,9°; глубина OAK-D против лидара — 7–8°; ось разворота на месте по ICP смещена вбок на +24 мм и       -->
 	<!-- становится +4 мм при этой поправке. Проверка: прямой проезд — курс смещения по ICP ≈ 0.                    -->
-	<xacro:property name="lidar_mount_yaw_deg" value="-7.7"/>
+	<!-- Только робот (#6715, доводка под HIL): сим - идеальный лидар, 0 при sim:=true (xacro сима зашит в образ,        -->
+	<!-- docker/sim/Dockerfile). Стенд HIL собирает URDF робота с LIDAR_MOUNT_YAW_DEG=0 (docker/main/compose.hil.yaml):    -->
+	<!-- TF робота совпадает с лидаром Gazebo. Фото сверху: стрелка N10 к голове ~3°, остальное - ноль внутри лидара.      -->
+	<xacro:property name="lidar_mount_yaw_deg" value="$(optenv LIDAR_MOUNT_YAW_DEG -7.7)"/>
+	<xacro:property name="lidar_mount_yaw" value="${0.0 if is_sim else radians(float(lidar_mount_yaw_deg))}"/>
 	<xacro:lidar name="lslidar_n10" parent_link="base_link" origin_xyz="-0.170806 -0.000331 0.4765"
-	             origin_rpy="${'0 0 %r' % radians(lidar_mount_yaw_deg)}" topic_name="/scan"/>
+	             origin_rpy="${'0 0 %r' % lidar_mount_yaw}" topic_name="/scan"/>
 	<!-- OAK-D-Lite камера на проставке 15° (#5790, решение владельца 15.12.2026). Проставка — клин под камерой, те же  -->
 	<!-- винты в пазах Body17 головы; xyz и угол из модели переходника OAKD_SPACER (Fusion, vector3). До проставки   -->
 	<!-- было: xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" (Fusion 360 исправленный экспорт).                        -->
