@@ -51,6 +51,12 @@ _COLUMNS = ("material_id", "title", "composer", "genres", "rating", "n_ratings",
 #: Поля словарного индекса: слова названия и слова композитора — раздельно.
 TITLE, COMPOSER = "title", "composer"
 _CYR_RE = re.compile(r"[а-яё]", re.IGNORECASE)
+#: Звуковые ключи известных композиторов (``knowledge.COMPOSER_RU``). Решая, композитор ли слово заказа
+#: (:meth:`ScoreIndex.composer_role`), поле «композитор» совпадает с ним началом слова (падеж: «чайковского» →
+#: «tchaikovsky») только у них; у прочих — только целым словом. Живой робот 21.12 (#6831): «сыграй горного короля
+#: Грига» — «короля» (``korol``) началом совпало с «Alex Koroli», стало композитором, и жёсткий фильтр композитора
+#: (#3604) сыграл «CyÐep гyÐ» вместо Грига.
+_KNOWN_COMPOSER_KEYS = frozenset(sound_key(word) for name in kn.COMPOSER_RU for word in title_key(name).split())
 
 
 def _keys(text: str, memo: Dict[str, str]) -> Set[str]:
@@ -98,22 +104,24 @@ class ScoreIndex:
                     self._genres.setdefault(genre, []).append(i)
         self._sorted_keys = {name: sorted(words) for name, words in self._fields.items()}
 
-    def _word(self, key: str, start: str = "", by_start: bool = False, fields: Sequence[str] = (TITLE, COMPOSER)
-              ) -> Set[int]:
+    def _word(self, key: str, start: str = "", by_start: bool = False, fields: Sequence[str] = (TITLE, COMPOSER),
+              known: Optional[frozenset] = None) -> Set[int]:
         """Строки со словом ``key`` (или ``start``) в полях ``fields``; ``by_start`` — и словом, начинающимся с
-        ``start`` (падеж, «интерстеллара»), не длиннее на :data:`search._PREFIX_SLACK` букв."""
+        ``start`` (падеж, «интерстеллара»), не длиннее на :data:`search._PREFIX_SLACK` букв; ``known`` — началом
+        совпадают только эти слова поля (:data:`_KNOWN_COMPOSER_KEYS`)."""
         out: Set[int] = set()
         for name in fields:
             words, keys = self._fields[name], self._sorted_keys[name]
             out.update(words.get(key, ()), words.get(start, ()) if start else ())
             i = bisect.bisect_left(keys, start) if by_start and start else len(keys)
             while i < len(keys) and keys[i].startswith(start):
-                if len(keys[i]) - len(start) <= _PREFIX_SLACK:
+                if len(keys[i]) - len(start) <= _PREFIX_SLACK and (known is None or keys[i] in known):
                     out.update(words[keys[i]])
                 i += 1
         return out
 
-    def _phrase(self, text: str, fields: Sequence[str] = (TITLE, COMPOSER)) -> Set[int]:
+    def _phrase(self, text: str, fields: Sequence[str] = (TITLE, COMPOSER),
+                known: Optional[frozenset] = None) -> Set[int]:
         """Строки, где есть все слова строки поиска; длинное слово (> :data:`search._WHOLE_WORD_MAX`) — и по
         началу, короткое — только целым («bach» ≠ «Bachelor»)."""
         keys = [sound_key(w) for w in title_key(text).split()]
@@ -121,20 +129,24 @@ class ScoreIndex:
             return set()
         rows: Optional[Set[int]] = None
         for key, word in zip(keys, title_key(text).split()):
-            hits = self._word(key, key, len(word) > _WHOLE_WORD_MAX, fields)
+            hits = self._word(key, key, len(word) > _WHOLE_WORD_MAX, fields, known)
             rows = hits if rows is None else rows & hits
             if not rows:
                 return set()
         return rows or set()
 
-    def _spelled(self, word: WorkWord, field: str) -> Set[int]:
-        """Строки, где в поле ``field`` есть слово заказа (любое написание, целым словом или началом)."""
-        return set().union(*(self._phrase(s, (field,)) for s in word.spellings))
+    def _spelled(self, word: WorkWord, field: str, known: Optional[frozenset] = None) -> Set[int]:
+        """Строки, где в поле ``field`` есть слово заказа (любое написание, целым словом или началом; ``known`` —
+        началом только эти слова поля)."""
+        return set().union(*(self._phrase(s, (field,), known) for s in word.spellings))
 
     def composer_role(self, word: WorkWord) -> Optional[bool]:
         """Слово заказа — имя композитора: в поле «композитор» оно встречается чаще, чем в названиях («bach» —
-        у тысяч партитур Баха, «toccata» — в названиях). Ни там ни там — ``None`` (решает каталог RTTTL)."""
-        composer, title = len(self._spelled(word, COMPOSER)), len(self._spelled(word, TITLE))
+        у тысяч партитур Баха, «toccata» — в названиях). Ни там ни там — ``None`` (решает каталог RTTTL). Поле
+        «композитор» считается целым словом, началом — только у известных композиторов (:data:`_KNOWN_COMPOSER_KEYS`,
+        #6831): «короля» — не «Koroli»."""
+        composer = len(self._spelled(word, COMPOSER, _KNOWN_COMPOSER_KEYS))
+        title = len(self._spelled(word, TITLE))
         return composer > title if composer or title else None
 
     def composer_core(self, words: Sequence[WorkWord]) -> Tuple[WorkWord, ...]:
