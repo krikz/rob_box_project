@@ -175,13 +175,25 @@ def run(command: Sequence[str], env: Dict[str, str], timeout: float) -> subproce
         return subprocess.CompletedProcess(list(command), 124, output, "timeout")
 
 
+#: Типы тем проверки. С типом ``ros2 topic echo --once`` ждёт сообщение до срока; без типа он сразу выходит с кодом 1,
+#: пока тема не видна в графе («Could not determine the type», CI 21.12: прогон 50771887402, Сокол).
+TOPIC_TYPES = {
+    "/battery_state_broadcaster/battery_state": "sensor_msgs/msg/BatteryState",
+    "/diff_drive_controller/odom": "nav_msgs/msg/Odometry",
+    "/joint_states": "sensor_msgs/msg/JointState",
+}
+RETRY_PAUSE_S = 3.0
+
+
 def echo_once(topic: str, env: Dict[str, str], attempts: int = 2) -> subprocess.CompletedProcess:
-    """Одно сообщение темы; вторая попытка — если первая не дождалась (обнаружение узлов на загруженном раннере)."""
-    result = run(["ros2", "topic", "echo", "--once", topic], env, ECHO_TIMEOUT_S)
+    """Одно сообщение темы с явным типом; вторая попытка через паузу — если первая не дождалась."""
+    command = ["ros2", "topic", "echo", "--once", topic, TOPIC_TYPES[topic]]
+    result = run(command, env, ECHO_TIMEOUT_S)
     for _ in range(attempts - 1):
         if result.returncode == 0 and result.stdout.strip():
             break
-        result = run(["ros2", "topic", "echo", "--once", topic], env, ECHO_TIMEOUT_S)
+        time.sleep(RETRY_PAUSE_S)
+        result = run(command, env, ECHO_TIMEOUT_S)
     return result
 
 
@@ -265,7 +277,9 @@ def check(config: Path, golden: Path, rmw: str, workdir: Path) -> int:
             if result.returncode == 0 and result.stdout.strip():
                 say(f"{topic}: идёт")
             else:
-                failures.append(f"{topic}: сообщений за {ECHO_TIMEOUT_S} с нет (код {result.returncode})")
+                failures.append(
+                    f"{topic}: сообщений за {ECHO_TIMEOUT_S} с нет (код {result.returncode}: {first_lines(result)})"
+                )
     finally:
         for process in reversed(processes):
             stop(process)

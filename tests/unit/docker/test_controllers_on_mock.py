@@ -86,3 +86,13 @@ def test_ci_runs_the_check():
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/ci/check_controllers_on_mock.py" in workflow
     assert "docker/main/config/controllers/**" in workflow
+
+
+def test_every_checked_topic_is_echoed_with_its_type():
+    # Без типа `ros2 topic echo --once` сразу выходит с кодом 1, пока тема не видна в графе (CI 21.12, Сокол).
+    source = SCRIPT.read_text(encoding="utf-8")
+    checked = set(re.findall(r'echo_once\(\s*"([^"]+)"', source)) | set(
+        re.findall(r'for topic in \(([^)]*)\)', source)[0].replace('"', "").replace(" ", "").split(",")
+    )
+    checked.discard("")
+    assert checked == set(CHECK.TOPIC_TYPES), checked
