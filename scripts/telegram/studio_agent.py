@@ -179,6 +179,15 @@ def quota_used(fetch: Optional[Callable] = None) -> Optional[dict]:
     return {"percent": percent, "reset": end.strftime("%H:%M UTC"), "seconds": left}
 
 
+# Окружение Hermes — только эти переменные. studio-watch держит в окружении токены ботов (.env.secrets), а агенту
+# они не нужны: ключ модели Hermes берёт из .env своего профиля (ADR-0177: «агент не видит токен бота»).
+CLEAN_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "DOCKER_HOST", "TZ")
+
+
+def clean_env() -> dict:
+    return {name: os.environ[name] for name in CLEAN_ENV if name in os.environ}
+
+
 def _command(root: Path) -> list:
     return [
         HERMES, "--profile", PROFILE, "chat", "--query-file", str(root / "prompt.md"), "-Q", "--yolo",
@@ -194,7 +203,8 @@ def run(root: Path, runner: Optional[Callable] = None, quota: Callable = quota_u
     cmd, started = _command(root), clock()
     if runner is not None:
         try:
-            done = runner(cmd, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+            options = {"capture_output": True, "text": True, "timeout": TIMEOUT, "stdin": subprocess.DEVNULL}
+            done = runner(cmd, env=clean_env(), **options)
         except subprocess.TimeoutExpired:
             return {"code": -1, "seconds": round(clock() - started), "reason": f"агент не уложился в {TIMEOUT} с"}
         stdout, stderr, code, reason = done.stdout or "", done.stderr or "", done.returncode, ""
@@ -213,7 +223,7 @@ def _watched(cmd: list, root: Path, quota: Callable, clock, started: float) -> t
     """Процесс Hermes, которого останавливает срок или занятое окно модели. (stdout, stderr, код, причина)."""
     live_out, live_err = root / "hermes.live.out", root / "hermes.live.err"
     with open(live_out, "w+", encoding="utf-8") as out, open(live_err, "w+", encoding="utf-8") as err:
-        process = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, stdin=subprocess.DEVNULL)
+        process = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, stdin=subprocess.DEVNULL, env=clean_env())
         reason = ""
         while process.poll() is None:
             try:

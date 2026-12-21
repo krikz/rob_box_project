@@ -98,11 +98,20 @@ def test_the_task_reaches_the_agent_with_his_words_files_and_the_sandbox_paths(e
     assert "не проси его нажимать кнопки" in prompt, "бриф агента — из репозитория"
 
 
-def test_hermes_runs_in_the_agent_profile_with_the_terminal_only(env):
+def test_hermes_runs_in_the_agent_profile_with_the_terminal_only(env, monkeypatch):
     tmp_path, scan = env
     calls = []
+    envs = []
+    monkeypatch.setenv("TG_STUDIO_BOT_TOKEN", "123:secret")
     root = agent.prepare("a1", ["пролёт"], [], [])
-    result = agent.run(root, hermes(tmp_path, calls=calls))
+    inner = hermes(tmp_path, calls=calls)
+
+    def runner(cmd, **kwargs):
+        envs.append(kwargs["env"])
+        return inner(cmd, **kwargs)
+
+    result = agent.run(root, runner)
+    assert "TG_STUDIO_BOT_TOKEN" not in envs[0] and "PATH" in envs[0], "токены studio-watch агенту не передаются"
     cmd = calls[0][0]
     assert result["code"] == 0 and cmd[cmd.index("--profile") + 1] == "studioagent"
     assert cmd[cmd.index("-t") + 1] == "terminal", "file, code_execution и браузер работали бы вне песочницы"

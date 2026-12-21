@@ -6,6 +6,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-numpy python3-pil python3-scipy ffmpeg \
        fonts-dejavu-core fonts-noto-color-emoji imagemagick file bc jq ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY assets/fonts/PTSans-Bold.ttf /usr/share/fonts/truetype/ptsans/PTSans-Bold.ttf
+COPY PTSans-Bold.ttf /usr/share/fonts/truetype/ptsans/PTSans-Bold.ttf
 RUN fc-cache -f >/dev/null 2>&1 || true
 WORKDIR /work
