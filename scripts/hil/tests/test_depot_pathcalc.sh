@@ -180,6 +180,8 @@ check "0/3: выход 4 EVIDENCE_INSUFFICIENT (rc=$rc)" \
     '[ "$rc" -eq 4 ] && grep -q "EVIDENCE_INSUFFICIENT recurrences=0/3" "$WORK/out-none/verdict.log"'
 check "0/3: ровно 3 M1 и 3 on/off" \
     '[ "$(grep -c "runvideo.sh M1" "$WORK/ssh-none.log")" -eq 3 ] && [ "$(grep -c "hil on" "$WORK/hil-none.log")" -eq 3 ] && [ "$(grep -c "hil off" "$WORK/hil-none.log")" -eq 3 ]'
+check "0/3: темы bag идут через --topics (Lyrical не берёт позиционные)" \
+    'grep -Eq "ros2 bag record -o [^ ]+/bag --topics /rosout " "$WORK/ssh-none.log" && ! grep -Eq "ros2 bag record -o [^ ]+/bag /" "$WORK/ssh-none.log"'
 check "0/3: нет ложного route PASS и R5 не запускается" \
     '! grep -Eq "ROUTE_PASS|VERDICT PASS|runvideo.sh.*R5" "$WORK/out-none/verdict.log" "$WORK/ssh-none.log"'
 

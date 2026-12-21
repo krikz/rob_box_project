@@ -220,12 +220,15 @@ def recording_drops(gaps: Sequence[Mapping[str, object]]) -> List[Mapping[str, o
 
 
 def record_argv(out_dir: str, topics: Sequence[str] | None = None) -> List[str]:
-    """Аргументы ``ros2 bag record -o <out> <topics...>``. Без живого ros2."""
+    """Аргументы ``ros2 bag record -o <out> --topics <topics...>``. Без живого ros2.
+
+    Темы идут после ``--topics``: в Lyrical позиционных тем у ``ros2 bag record`` нет.
+    """
     names = list(topics) if topics is not None else repeat_bag_topics()
     missing = [t for t in REPEAT_EXTRA_TOPICS if t not in names]
     if missing:
         raise ValueError("repeat bag missing required topics: " + " ".join(missing))
-    return ["ros2", "bag", "record", "-o", out_dir, *names]
+    return ["ros2", "bag", "record", "-o", out_dir, "--topics", *names]
 
 
 def sha256_text(text: str) -> str:

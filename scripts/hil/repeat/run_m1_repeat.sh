@@ -606,7 +606,9 @@ sandbox "mkdir -p '$REMOTE_OUT'" || { log "REMOTE_OUT_FAIL"; exit 31; }
 python3 -X utf8 -c 'import sys; sys.path.insert(0, sys.argv[1]); from m1_topics import bag_qos_overrides_yaml; open(sys.argv[2], "w", encoding="utf-8").write(bag_qos_overrides_yaml())' \
     "$HERE" "$ART/bag_qos.yaml"
 scp -q -o BatchMode=yes "$ART/bag_qos.yaml" "$SANDBOX:$REMOTE_OUT/bag_qos.yaml" || { log "BAG_QOS_SCP_FAIL"; exit 31; }
-sandbox "docker exec -d $(printf '%q' "$G") $SIM_TOOL bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
+# Темы — только через --topics: в Lyrical `ros2 bag record` позиционных тем не принимает
+# («unrecognized arguments», каталог bag не появляется, прогон кончается BAG_DIR_ABSENT).
+sandbox "docker exec -d $(printf '%q' "$G") $SIM_TOOL bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag --topics $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
     || { log "BAG_RECORD_FAIL"; exit 31; }
 sleep 5
 sandbox "test -d '$REMOTE_OUT/bag' && echo BAG_RECORDING_DIRECTORY_PRESENT" >"$ART/bag_start.log" 2>&1 \

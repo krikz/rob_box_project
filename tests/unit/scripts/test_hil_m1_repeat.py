@@ -66,7 +66,9 @@ def test_bag_qos_is_reliable_so_evaluation_is_not_dropped():
 
 def test_record_argv_refuses_list_without_required():
     argv = topics.record_argv("/tmp/bag")
-    assert argv[:5] == ["ros2", "bag", "record", "-o", "/tmp/bag"]
+    # В Lyrical темы принимаются только после --topics: позиционные — «unrecognized arguments».
+    assert argv[:6] == ["ros2", "bag", "record", "-o", "/tmp/bag", "--topics"]
+    assert argv[6:] == topics.repeat_bag_topics()
     assert "/cmd_vel_yaw" in argv
     with pytest.raises(ValueError, match="cmd_vel_yaw"):
         topics.record_argv("/tmp/bag", topics.BASE_BAG_TOPICS)
@@ -561,6 +563,8 @@ def test_script_uses_world_gate_and_pulls_before_off():
     off_at = script.index('bash "$HIL_CMD" off', pull_at)
     assert pull_at < off_at
     assert "ros2 bag record" in script
+    assert "/bag --topics $TOPICS " in script
+    assert "/bag $TOPICS" not in script
     assert "topics_line" in script
     assert "nav2.log" in script
     assert "recovery.txt" in script
