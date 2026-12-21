@@ -22,15 +22,18 @@ class ReSpeakerInterface:
     PRODUCT_ID = 0x0018
 
     # Параметры для tuning
-    # Формат как в jsk-ros-pkg: parameter_name -> (parameter_id, offset, type)
+    # Формат как в jsk-ros-pkg: parameter_name -> (parameter_id, offset, type). Адреса - ровно таблица Seeed
+    # (respeaker/usb_4_mic_array, tuning.py, PARAMETERS). #6403: ECHOONOFF и NLATTENONOFF стояли (18, 6) и (18, 1) -
+    # таких адресов у Seeed нет; чтение ECHOONOFF по (18, 6) 19.12.2026 20:21Z повесило XVF-3000 на роботе
+    # (USBError 110, затем Errno 5 на всех чтениях): робот не слышал 16,5 минут до перезагрузки Sound Pi.
     PARAMETERS = {
         'DOAANGLE': (21, 0, 'int'),        # Direction of Arrival (0-360°)
         'VOICEACTIVITY': (19, 32, 'int'),  # Voice Activity Detection (0/1)
         'SPEECHDETECTED': (19, 22, 'int'), # Speech detection status
         'AGCONOFF': (19, 0, 'int'),        # AGC on/off
         'AECFREEZEONOFF': (18, 7, 'int'),  # AEC Freeze control (0=adaptive, 1=frozen)
-        'ECHOONOFF': (18, 6, 'int'),       # Echo cancellation on/off
-        'NLATTENONOFF': (18, 1, 'int'),    # Non-linear AEC attenuation on/off
+        'ECHOONOFF': (19, 14, 'int'),      # Echo suppression on/off (Seeed tuning.py)
+        'NLATTENONOFF': (19, 18, 'int'),   # Non-linear echo attenuation on/off (Seeed tuning.py)
         # Issue #1117 round-2: high-pass filter.
         # Параметр group=18, offset=27 (см. /tmp/issue_1117_assets/
         # usb_4_mic_array_tuning.py PARAMETERS['HPFONOFF']).
@@ -135,41 +138,17 @@ class ReSpeakerInterface:
             print(f"Ошибка чтения параметра {param_name}: {e}")
             return None
 
+    #: Запись параметров в плату выключена (#6403). Прежний код не записал ни разу: кортеж таблицы уходил в
+    #: ``ctrl_transfer`` целиком как ``wValue`` - ``TypeError`` до передачи (две строки ошибки на каждом старте
+    #: ``audio_node``), а протокол Seeed другой (``wValue=0, wIndex=id``, данные ``struct.pack('iii', offset, value, 1)``).
+    #: Робот всегда работал на значениях прошивки. Включить запись в единственную плату - решение владельца, и тогда -
+    #: протоколом Seeed и с проверкой чтением; до того в плату не уходит ни одного байта.
+    WRITES_ENABLED = False
+
     def write_parameter(self, param_name: str, value: int) -> bool:
-        """
-        Записать параметр в ReSpeaker
-
-        Args:
-            param_name: Имя параметра
-            value: Значение
-
-        Returns:
-            True если успешно
-        """
-        if not self.is_connected():
-            return False
-
-        try:
-            param_id = self.PARAMETERS.get(param_name)
-            if param_id is None:
-                return False
-
-            # Запись через USB control transfer
-            data = value.to_bytes(4, byteorder='little')
-            self.dev.ctrl_transfer(
-                usb.util.CTRL_OUT | usb.util.CTRL_TYPE_VENDOR | usb.util.CTRL_RECIPIENT_DEVICE,
-                0,  # request
-                param_id,  # value (parameter ID)
-                0x1C,  # index
-                data,
-                timeout=1000
-            )
-
-            return True
-
-        except Exception as e:
-            print(f"Ошибка записи параметра {param_name}: {e}")
-            return False
+        """Записать параметр в ReSpeaker - выключено (:data:`WRITES_ENABLED`, #6403): всегда ``False``, в USB ничего
+        не уходит. Вызывающий (``configure_dsp``, ``configure_aec`` …) честно видит «не записано»."""
+        return False
 
     def get_doa(self) -> Optional[int]:
         """Получить Direction of Arrival (0-360°)."""
