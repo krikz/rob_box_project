@@ -273,4 +273,4 @@ def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
 
 def test_the_profile_compresses_context_early():
     config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
-    assert "compression:\n  enabled: true\n  threshold: 0.06" in config and "max_turns: 40" in config
+    assert "compression:\n  enabled: true\n  threshold: 0.2" in config and "max_turns: 40" in config
