@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -41,9 +42,16 @@ PROFILE = os.environ.get("STUDIO_AGENT_PROFILE", "studioagent")
 HERMES = os.environ.get("STUDIO_AGENT_HERMES", str(Path.home() / ".local" / "bin" / "hermes"))
 BRIEF = Path(__file__).with_name("studio_agent_brief.md")
 SETTLE = float(os.environ.get("STUDIO_AGENT_SETTLE", "20"))  # с тишины: текст и файлы следом — одна задача
-RUN_BUDGET = 1500  # с на работу агента
+RUN_BUDGET = 1200  # с на работу агента
 TIMEOUT = RUN_BUDGET + 300
-MAX_TURNS = 80
+MAX_TURNS = 40
+# Сторож расхода модели. 21.12 проба агента за 18 мин съела 5-часовое окно тарифа MiniMax целиком (66 вызовов,
+# 5,8 млн токенов на входе) — до сброса молчали студия и Hermes на этом ключе. Окно занято больше START_PERCENT —
+# задача не стартует; во время работы окно перевалило за STOP_PERCENT — агент останавливается.
+QUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent"
+START_PERCENT = 50
+STOP_PERCENT = 80
+POLL = 30  # с между проверками окна во время работы
 HISTORY = 8
 MEDIA_EXT = tuple(sorted(lib.VIDEO_EXT)) + (".jpg", ".jpeg", ".png", ".gif")
 
@@ -103,6 +111,14 @@ def _loop(bot, state_path: Path, out, sleep: Callable[[float], None] = time.slee
 # --------------------------------------------------------------------------- задача
 
 
+def _again(bot, state_path: Path, notes: list, files: list, out) -> None:
+    """Задача, отложенная до сброса окна модели, — снова в очередь агента."""
+    for note in notes:
+        take(bot, state_path, None, note=note, out=out)
+    for item in files:
+        take(bot, state_path, None, file=item, out=out)
+
+
 def job_id(now: Optional[datetime] = None) -> str:
     now = now or datetime.now(timezone.utc)
     return now.strftime("a%Y%m%d-%H%M%S")
@@ -142,24 +158,87 @@ def prompt(job: str, notes: list, files: list, history: list) -> str:
     return "\n".join(lines)
 
 
-def run(root: Path, runner: Callable = subprocess.run) -> dict:
-    """Hermes в профиле агента: {"code", "seconds"}; вывод — в hermes.out / hermes.err задачи."""
-    cmd = [
+def quota_used(fetch: Optional[Callable] = None) -> Optional[dict]:
+    """Окно тарифа модели: {"percent", "reset"} — сколько занято и когда сброс (UTC). None — узнать не удалось."""
+    key = os.environ.get("MINIMAX_API_KEY", "")
+    if not key and fetch is None:
+        return None
+    try:
+        if fetch is not None:
+            data = fetch()
+        else:
+            request = urllib.request.Request(QUOTA_URL, headers={"Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(request, timeout=20) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        window = next(item for item in data.get("model_remains") or [] if item.get("model_name") == "general")
+        percent = int(str(window.get("current_interval_used_percent") or "0").rstrip("%"))
+        end = datetime.fromtimestamp(int(window.get("end_time") or 0) / 1000, timezone.utc)
+    except (OSError, ValueError, StopIteration, TypeError, AttributeError):
+        return None
+    left = max(0.0, (end - datetime.now(timezone.utc)).total_seconds())
+    return {"percent": percent, "reset": end.strftime("%H:%M UTC"), "seconds": left}
+
+
+def _command(root: Path) -> list:
+    return [
         HERMES, "--profile", PROFILE, "chat", "--query-file", str(root / "prompt.md"), "-Q", "--yolo",
         "-t", "terminal", "--max-turns", str(MAX_TURNS), "--run-budget", str(RUN_BUDGET), "--in", str(root),
     ]  # fmt: skip
-    started = time.monotonic()
-    try:
-        done = runner(cmd, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return {"code": -1, "seconds": round(time.monotonic() - started), "reason": f"агент не уложился в {TIMEOUT} с"}
-    (root / "hermes.out").write_text(done.stdout or "", encoding="utf-8")
-    (root / "hermes.err").write_text(done.stderr or "", encoding="utf-8")
-    result = {"code": done.returncode, "seconds": round(time.monotonic() - started)}
-    if done.returncode != 0:
-        tail = (done.stderr or done.stdout or "").strip().splitlines()[-1:] or [f"код {done.returncode}"]
-        result["reason"] = tail[0][:300]
+
+
+def run(root: Path, runner: Optional[Callable] = None, quota: Callable = quota_used, clock=time.monotonic) -> dict:
+    """Hermes в профиле агента: {"code", "seconds"[, "reason"]}; вывод — в hermes.out / hermes.err задачи.
+
+    ``runner`` — подставка вида subprocess.run (тесты). Боевой путь — процесс со сторожем окна модели.
+    """
+    cmd, started = _command(root), clock()
+    if runner is not None:
+        try:
+            done = runner(cmd, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return {"code": -1, "seconds": round(clock() - started), "reason": f"агент не уложился в {TIMEOUT} с"}
+        stdout, stderr, code, reason = done.stdout or "", done.stderr or "", done.returncode, ""
+    else:
+        stdout, stderr, code, reason = _watched(cmd, root, quota, clock, started)
+    (root / "hermes.out").write_text(stdout, encoding="utf-8")
+    (root / "hermes.err").write_text(stderr, encoding="utf-8")
+    result = {"code": code, "seconds": round(clock() - started)}
+    if code != 0:
+        tail = (stderr or stdout).strip().splitlines()[-1:] or [f"код {code}"]
+        result["reason"] = reason or tail[0][:300]
     return result
+
+
+def _watched(cmd: list, root: Path, quota: Callable, clock, started: float) -> tuple:
+    """Процесс Hermes, которого останавливает срок или занятое окно модели. (stdout, stderr, код, причина)."""
+    live_out, live_err = root / "hermes.live.out", root / "hermes.live.err"
+    with open(live_out, "w+", encoding="utf-8") as out, open(live_err, "w+", encoding="utf-8") as err:
+        process = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, stdin=subprocess.DEVNULL)
+        reason = ""
+        while process.poll() is None:
+            try:
+                process.wait(timeout=POLL)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if clock() - started > TIMEOUT:
+                reason = f"агент не уложился в {TIMEOUT} с"
+            window = quota()
+            if window and window["percent"] >= STOP_PERCENT:
+                reason = f"остановил агента: окно модели занято на {window['percent']} %, сброс в {window['reset']}"
+            if reason:
+                process.terminate()
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                break
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+    code = process.returncode if not reason else -1
+    return stdout, stderr, code, reason
 
 
 def collect(root: Path) -> tuple:
@@ -234,25 +313,37 @@ def deliver(bot, state_path: Path, root: Path, post: dict, out=print) -> str:
     return post_id
 
 
-def handle(bot, state_path: Path, notes: list, files: list, out=print, runner: Callable = subprocess.run) -> bool:
+def handle(
+    bot, state_path: Path, notes: list, files: list, out=print, runner: Optional[Callable] = None,
+    quota: Callable = quota_used,
+) -> bool:
     """Одна задача: каталог → агент → проверка (одна правка по замечаниям) → черновик и ответ Шифу."""
     state = cs.st.load_state(state_path)
     history = reply.conversation_history(state, HISTORY)
     job = job_id()
     title = (notes[0] if notes else f"файл {Path(files[0]['path']).name}")[:60]
     progress = sp.Progress(bot, cs.SHIFU_CHAT_ID, f"Студия: {title}")
+    progress.step("Смотрю запас модели")
+    window = quota()
+    if window and window["percent"] >= START_PERCENT:
+        # не отказ: задача ждёт сброса окна и стартует сама
+        progress.fail(f"окно модели занято на {window['percent']} % — начну сам после сброса в {window['reset']}")
+        later = threading.Timer(window.get("seconds", 0) + 120, _again, args=(bot, state_path, notes, files, out))
+        later.daemon = True
+        later.start()
+        return False
     progress.step("Готовлю задачу и файлы")
     root = prepare(job, notes, files, history)
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
     progress.step("Работаю над ней (до 25 мин)")
-    result = run(root, runner)
+    result = run(root, runner, quota)
     answer, post, found = collect(root)
     if post is not None and found:
         progress.step("Правлю пост по замечаниям проверки")
         with (root / "prompt.md").open("a", encoding="utf-8") as handle_file:
             handle_file.write("\n\n## Проверка нашла в out/post.json — исправь и проверь снова\n")
             handle_file.writelines(f"- {item}\n" for item in found)
-        result = run(root, runner)
+        result = run(root, runner, quota)
         answer, post, found = collect(root)
     made = "есть" if post else "нет"
     code, seconds = result.get("code"), result.get("seconds")

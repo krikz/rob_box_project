@@ -115,7 +115,7 @@ def test_a_good_post_becomes_a_draft_with_buttons_and_his_answer(env):
     bot = Bot()
     post = {"title": "Робот снял мастерскую в 3D", "body_html": BODY, "media": "out/flight.mp4"}
     assert agent.handle(bot, path, ["Сделай пролёт"], [{"path": str(scan), "caption": ""}], lambda *_: None,
-                        runner=hermes(tmp_path, post)) is True  # fmt: skip
+                        runner=hermes(tmp_path, post), quota=lambda: None) is True  # fmt: skip
     (sent,) = [call for call in bot.calls if call[0] == "sendMedia"]
     assert sent[1].startswith(str(tmp_path / "run" / "media" / "agent")) and "Робот снял мастерскую в 3D" in sent[2]
     assert sent[3], "у черновика кнопки"
@@ -134,7 +134,8 @@ def test_a_post_with_problems_goes_back_to_the_agent_once(env):
     calls = []
     bot = Bot()
     ok = agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None,
-                      runner=hermes(tmp_path, lambda n: bad if n == 1 else good, calls=calls))  # fmt: skip
+                      runner=hermes(tmp_path, lambda n: bad if n == 1 else good, calls=calls),
+                      quota=lambda: None)  # fmt: skip
     assert ok is True and len(calls) == 2
     assert "## Проверка нашла в out/post.json" in calls[1][1]
 
@@ -159,7 +160,8 @@ def test_no_answer_and_no_post_is_an_honest_failure(env):
     def silent(cmd, **kwargs):
         return subprocess.CompletedProcess(cmd, 1, "", "API error: 529 overloaded")
 
-    assert agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None, runner=silent) is False
+    assert agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None, runner=silent,
+                        quota=lambda: None) is False  # fmt: skip
     assert "Не вышло" in bot.texts()[-1] and "529 overloaded" in bot.texts()[-1]
 
 
@@ -200,3 +202,56 @@ def test_the_agent_profile_keeps_tokens_and_network_out_of_the_sandbox():
     assert ".env.secrets" not in config and "/docker/studio:" not in config, "секреты студии в песочницу не монтируются"
     setup = (REPO / "docker" / "studio" / "agent" / "setup.sh").read_text(encoding="utf-8")
     assert "grep -v '^MINIMAX_API_KEY$'" in setup, "в .env профиля — только ключ модели"
+
+
+QUOTA = {"model_remains": [
+    {"model_name": "general", "end_time": 1797883200000, "current_interval_used_percent": "100%"},
+    {"model_name": "video", "end_time": 1797897600000, "current_interval_used_percent": "0%"},
+]}  # fmt: skip
+
+
+def test_the_model_window_is_read_from_the_plan():
+    """21.12 проба агента съела 5-часовое окно MiniMax за 18 мин: до сброса молчали студия и Hermes на ключе."""
+    window = agent.quota_used(fetch=lambda: QUOTA)
+    assert window["percent"] == 100 and window["reset"] == "20:00 UTC"
+    assert agent.quota_used(fetch=lambda: {"model_remains": []}) is None, "окна нет — сторож не мешает"
+
+
+def test_a_busy_model_window_postpones_the_task_instead_of_burning_it(env, monkeypatch):
+    tmp_path, scan = env
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, func, args=()):
+            timers.append((delay, func, args))
+            self.daemon = False
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(agent.threading, "Timer", Timer)
+    bot = Bot()
+
+    def never(cmd, **kwargs):
+        raise AssertionError("агент при занятом окне не запускается")
+
+    busy = {"percent": 64, "reset": "20:00 UTC", "seconds": 600}
+    path = tmp_path / "state.json"
+    assert agent.handle(bot, path, ["пролёт"], [], lambda *_: None, runner=never, quota=lambda: busy) is False
+    assert "занято на 64 %" in bot.texts()[-1] and "начну сам после сброса в 20:00 UTC" in bot.texts()[-1]
+    ((delay, func, args),) = timers
+    assert delay == 720 and func is agent._again and args[2] == ["пролёт"]
+
+
+def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):
+    tmp_path, _scan = env
+    root = agent.prepare("a3", ["пролёт"], [], [])
+    monkeypatch.setattr(agent, "_command", lambda root: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(agent, "POLL", 0.1)
+    result = agent.run(root, quota=lambda: {"percent": 85, "reset": "20:00 UTC", "seconds": 60})
+    assert result["code"] == -1 and "занято на 85 %" in result["reason"] and result["seconds"] < 30
+
+
+def test_the_profile_compresses_context_early():
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "compression:\n  enabled: true\n  threshold: 0.06" in config and "max_turns: 40" in config

@@ -5,7 +5,7 @@ model:
   provider: minimax
   base_url: ''
 agent:
-  max_turns: 80
+  max_turns: 40
 terminal:
   backend: docker
   docker_image: robbox-studio-agent:dev
@@ -34,3 +34,10 @@ memory:
   memory_enabled: false
 approvals:
   mode: off
+# 21.12 проба без сжатия раздула контекст до 200 тыс. токенов на вызов и съела окно тарифа за 18 мин.
+compression:
+  enabled: true
+  threshold: 0.06
+  target_ratio: 0.03
+  protect_last_n: 8
+  protect_first_n: 2
