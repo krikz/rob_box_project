@@ -159,6 +159,31 @@
 
 **Срез 3, 20.12.2026 (#6650):** `src/rob_box_voice/test/test_yaml_param_consistency.py` — сторож #1004 «каждый ключ YAML объявлен узлом» — не собирается вовсе: `src/rob_box_voice/test/conftest.py` исключает все `test/test_*.py` верхнего уровня (`collect_ignore_glob`), а `pytest.ini` пакета берёт только `test/unit`. Без прогона он сгнил: на `feature/lyrical` @ `79c781570` — 5 падений, все ложные: `sound_answer_clip_dir` узел `sound_node` объявляет через константу `core/sound_answer.py:CLIP_DIR_PARAM`, `voice_state_file` — помощник `core/voice_owner.py:139`, а тест ищет только литерал в файле узла; ещё один ждал давно удалённый `voice_assistant.yaml`. #6650 убрал проверки копии пакета (3 падения), осталось 2 ложных. Что сделать: перенести в `test/unit` и научить видеть объявления через константы и помощников — Зуб, ревью Баюна. **Исполнено:** #6687 — файл в `test/unit/core/`, разбор через `ast` видит константы и помощников пакета, 15 проверок зелёные.
 
+**Срез 4, 21.12.2026:** то же правило `collect_ignore_glob` выключает не один файл, а все 18 `src/rob_box_voice/test/test_*.py` верхнего уровня: CI зовёт pytest на каталог `test/`, и до них сбор не доходит. Прогнал каждый отдельно (файл путём в командной строке — так запрет сбора не действует), образ голоса на Lyrical, вершина `feature/lyrical` @ `d6e0a4d0e`: 400 passed, 72 failed, 1 skipped.
+
+| Файл | Один, с ROS Lyrical |
+|---|---|
+| `test_audio_node.py` | 6 passed |
+| `test_audio_node_echo.py` | 47 passed |
+| `test_audio_node_first_capture.py` | 14 passed |
+| `test_command_node.py` | 22 failed, 10 passed |
+| `test_copyright.py` | 1 skipped |
+| `test_flake8.py` | 1 failed |
+| `test_identity_seam.py` | 4 passed |
+| `test_issue_2701_audio_watchdog.py` | 19 passed |
+| `test_led_node.py` | 2 failed, 39 passed |
+| `test_pep257.py` | 1 failed |
+| `test_query_queue_standalone.py` | 4 passed |
+| `test_resampling.py` | 1 passed |
+| `test_sound_node.py` | 4 failed, 28 passed |
+| `test_stt_dead_cache.py` | 43 passed |
+| `test_stt_fallback.py` | 2 failed, 60 passed |
+| `test_stt_node_fallback.py` | 19 failed, 93 passed |
+| `test_stt_node_router.py` | 1 failed, 32 passed |
+| `test_tts_node.py` | 20 failed |
+
+Что из падений — гниль тестов, а что — моё окружение (нет ALSA и платы), не разбирал. Решение владельца от 05.11.2026 то же: живое перенести в `test/unit` и подключить, мёртвое удалить. Хозяева: звук (`test_sound_node.py`) — Зуб; узлы голоса, STT и TTS — Баюн; `test_led_node.py` — кто ведёт кольцо. `test_copyright.py`, `test_flake8.py`, `test_pep257.py` — заготовки `ament`, их работу делают линтеры `G: Lint Code`.
+
 ---
 
 ## 5. `.github/workflows/**`
