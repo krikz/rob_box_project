@@ -1,7 +1,7 @@
 # Vision Pi image versions — test (feature/* branches)
 # Managed automatically by CI (L-Build Single Service workflow)
 
-OAK_D_TAG=test-3930482
-LED_MATRIX_TAG=test-3930482
-CEILING_CAMERA_TAG=test-3930482
-VISION_HAILO_TAG=test-3930482
+OAK_D_TAG=test-249dd30
+LED_MATRIX_TAG=test-249dd30
+CEILING_CAMERA_TAG=test-249dd30
+VISION_HAILO_TAG=test-249dd30
