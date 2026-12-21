@@ -32,6 +32,8 @@ G="${G:-rob-box-hil-gazebo}"
 # у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
 SIM_TOOL=(/ros_scripts/ros_tool.sh -m peer /entrypoint.sh)
 GOALS="${ROUTE_GOALS_FILE:-/sim_worlds/building.goals.yaml}"
+# #6825: точки этажа стоят на карте — приёмка route.py по позе карты, расхождение карты с истиной — отдельно (loc).
+ACCEPT_FRAME="${ROUTE_ACCEPT_FRAME:-map}"
 STEPS="$D/out/building/steps"
 MODE="${BUILDING_STEP_MODE:-server}"
 # Сервер шагов (#5317). Значения — те же, что в rob_box_sim/step_spool.py (сверяет тест test_sim_step_spool.py).
@@ -172,7 +174,7 @@ case "${1:-}" in
         shift 2
         mkdir -p "$STEPS"
         # shellcheck disable=SC2016
-        docker exec -e ROUTE_GOALS_FILE="$GOALS" "$G" "${SIM_TOOL[@]}" bash -c \
+        docker exec -e ROUTE_GOALS_FILE="$GOALS" -e ROUTE_ACCEPT_FRAME="$ACCEPT_FRAME" "$G" "${SIM_TOOL[@]}" bash -c \
             'PYTHONPATH=/cov:$PYTHONPATH exec python3 -u /building_step.py "$@"' _ "$@" 2>&1 \
             | grep --line-buffered -v -i -E "zenoh|^\s*$" > "$STEPS/$label.log"
         echo "${PIPESTATUS[0]}" > "$STEPS/$label.rc"
@@ -201,7 +203,7 @@ case "${1:-}" in
         echo "$$" > "$SERVER_PID"
         printf '%s server start token=%s\n' "$(date -u +%FT%TZ)" "${2:?метка запуска}" >> "$SERVER_LOG"
         # shellcheck disable=SC2016
-        docker exec -e ROUTE_GOALS_FILE="$GOALS" "$G" "${SIM_TOOL[@]}" bash -c \
+        docker exec -e ROUTE_GOALS_FILE="$GOALS" -e ROUTE_ACCEPT_FRAME="$ACCEPT_FRAME" "$G" "${SIM_TOOL[@]}" bash -c \
             'PYTHONPATH=/cov:$PYTHONPATH exec python3 -u /building_step.py serve "$1" "$2"' _ "$SPOOL" "$2" 2>&1 \
             | bash "$0" demux
         printf '%s server exit token=%s rc=%s\n' "$(date -u +%FT%TZ)" "$2" "${PIPESTATUS[0]}" >> "$SERVER_LOG"

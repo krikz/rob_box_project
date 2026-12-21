@@ -256,6 +256,49 @@ def test_route_verdict_names_points_outside_the_checker_tolerance():
     assert "вне допуска" not in clean.line()
 
 
+
+def _sample(t, truth_xy, est_xy):
+    lm = br._loc()
+    return lm.Sample(t, (truth_xy[0], truth_xy[1], 0.0), (est_xy[0], est_xy[1], 0.0))
+
+
+def test_floor_arrival_by_map_pose_and_localization_line():
+    """#6825, этаж 21.12: карта повёрнута на 0.12° — у южного кабинета истина 0.35 м от точки (FAIL по истине),
+    а по карте робот встал на границе допуска чекера 0.25 м. «Доехал» — по карте, сдвиг карты — строкой локализации."""
+    p = br.points_by_name()["room_210"]
+    goals = br.parse_goal_ends([goal_end("room_210", res="OUTSIDE_TOLERANCE", sim=50.0, err=0.35)])
+    assert br.route_verdict("route", goals).status == br.FAIL  # по истине, как раньше
+    samples = [_sample(49.9, (p.x, p.y + 0.35), (p.x, p.y + 0.24)), _sample(55.0, (0.0, 0.0), (9.0, 9.0))]
+    pose = br.goal_pose(goals[0], samples)
+    assert pose.map_err_m == pytest.approx(0.24) and pose.loc_err_m == pytest.approx(0.11)
+    assert br.route_verdict("route", goals, samples=samples).status == br.FAIL  # без ключа — по истине
+    verdict = br.route_verdict("route", goals, br.Criteria(arrive_by_map=True), samples)
+    assert verdict.status == br.PASS
+    assert "у цели по карте: медиана 0.24, макс 0.24 м (планка 0.32)" in verdict.line()
+    assert "локализация (карта − истина): медиана 0.11, макс 0.11 м (планка 0.25); по позе карты 1/1" in verdict.line()
+
+
+def test_floor_arrival_fails_when_localization_is_off():
+    """Робот «у точки» по карте, а истина в 0.4 м от оценки: Nav2 «дошёл», а робот не там."""
+    p = br.points_by_name()["room_210"]
+    goals = br.parse_goal_ends([goal_end("room_210", sim=50.0, err=0.5)])
+    samples = [_sample(50.2, (p.x + 0.5, p.y), (p.x + 0.1, p.y))]
+    verdict = br.route_verdict("route", goals, br.Criteria(arrive_by_map=True), samples)
+    assert verdict.status == br.FAIL
+    assert "FALSE_SUCCESS: room_210(SUCCEEDED,карта 0.10м,локализация 0.40м)" in verdict.line()
+
+
+def test_floor_arrival_falls_back_to_truth_without_a_sample_or_point():
+    """Нет замера рядом с GOAL_END (дальше goal_sample_s) или точки нет на этаже — судит истина, как раньше."""
+    p = br.points_by_name()["room_210"]
+    goals = br.parse_goal_ends([goal_end("room_210", sim=50.0, err=0.35), goal_end("nowhere", sim=60.0, err=0.1)])
+    samples = [_sample(52.0, (p.x, p.y), (p.x, p.y)), _sample(60.0, (0.0, 0.0), (0.0, 0.0))]
+    assert br.goal_pose(goals[0], samples) is None
+    assert br.goal_pose(goals[1], samples) is None
+    assert [br.arrival(g) for g in goals] == [br.FALSE_SUCCESS, br.ARRIVED]
+    assert br.route_verdict("route", goals, br.Criteria(arrive_by_map=True), samples).status == br.FAIL
+
+
 TOOLS_LOG = """2026-11-10T09:00:00Z TOOL start_mapping {"map_name": "здание"}
 [live_check] /mcp/execute subscribers=1
 {"tool_name": "start_mapping", "request_id": "r1", "result": {"success": true, "message": "Начинаю"}}
@@ -333,3 +376,30 @@ def test_step_script_uses_module_not_own_rules():
     # съёмка: маршрут и руление — из building_survey, шаг своих правил не держит
     for needle in ("bs.survey_route()", "bs.steer(", "bs.turn_to(", "bs.Drive()", "bs.StallPolicy()"):
         assert needle in text
+
+
+def test_cli_verdicts_judge_the_floor_by_map_pose(monkeypatch, capsys):
+    """Прогон этажа (``verdicts``) судит «доехал» по позе карты; ``--arrive-by truth`` — по истине, как до #6825."""
+    seen = []
+
+    def fake_evaluate(events, goals, samples, crit=br.Criteria(), **kwargs):
+        seen.append(crit.arrive_by_map)
+        return []
+
+    monkeypatch.setattr(br, "load_run", lambda out: ([], [], [], []))
+    monkeypatch.setattr(br, "load_map_grid", lambda out: None)
+    monkeypatch.setattr(br, "evaluate", fake_evaluate)
+    assert br.main(["verdicts", "/tmp/run"]) == 0
+    assert br.main(["verdicts", "/tmp/run", "--arrive-by", "truth"]) == 0
+    assert seen == [True, False]
+
+
+def test_floor_arrival_takes_map_pose_from_the_goal_end_line():
+    """route.py с 21.12 пишет в GOAL_END map_err и loc_err — они важнее замеров maprec; nan — как нет числа."""
+    line = goal_end("room_210", res="OUTSIDE_TOLERANCE", sim=50.0, err=0.35) + " accept=FAIL why=xy map_err=0.240 loc_err=0.110"
+    goal = br.parse_goal_ends([line])[0]
+    assert (goal.map_err_m, goal.loc_err_m) == (0.24, 0.11)
+    assert br.goal_pose(goal, []) == br.GoalPose(0.24, 0.11)
+    assert br.arrival(goal, br.Criteria(arrive_by_map=True), br.goal_pose(goal, [])) == br.ARRIVED
+    blind = br.parse_goal_ends([goal_end("room_210", sim=50.0) + " map_err=nan loc_err=nan"])[0]
+    assert (blind.map_err_m, blind.loc_err_m) == (None, None)
