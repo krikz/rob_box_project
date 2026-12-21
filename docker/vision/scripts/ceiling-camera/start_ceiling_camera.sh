@@ -26,8 +26,8 @@ if [ ! -e /dev/video0 ]; then
   exit 1
 fi
 
-# AprilTag на потолочной камере — только по флагу (compose: CEILING_APRILTAG_ENABLED,
-# по умолчанию false). Детектор идёт фоном: камера — главный сервис контейнера,
+# AprilTag на потолочной камере — только по флагу (compose: CEILING_APRILTAG_ENABLED, в compose по
+# умолчанию true с #6760; без переменной — false, как в стенде). Детектор идёт фоном: камера — главный сервис контейнера,
 # падение детектора её не роняет (healthcheck смотрит на usb_cam).
 if [ "${CEILING_APRILTAG_ENABLED:-false}" = "true" ]; then
   echo "CEILING_APRILTAG_ENABLED=true: запускаю ceiling_apriltag.launch.py"

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import replace
 
@@ -27,11 +28,12 @@ def track_for(seed, deck="A", hooked=None, genre=None):
 
 
 def heard(ev):
-    """Событие с нотой, которую слышно: синт из ``SYNTH_OCTAVE_DROP`` сам опускает ``freq``, программа поднимает ему
-    ``oct`` на столько же (rob_box_project#6593) — на слух звучит нота модели."""
+    """Событие с нотой, которую слышно: синт сам опускает ``freq``, программа поднимает ему ``oct``/``root``
+    (``knowledge.synth_lift_semitones``, rob_box_project#6593) — на слух звучит нота модели (``subbass`` — октавой ниже,
+    та же ступень)."""
     if ev.midi is None:  # удар ударных или файла — без высоты
         return ev
-    return replace(ev, midi=ev.midi - 12 * kn.SYNTH_OCTAVE_DROP.get(ev.synth, 0))
+    return replace(ev, midi=ev.midi - kn.synth_lift_semitones(ev.synth))
 
 
 def _events(track, deck="A"):
@@ -66,25 +68,32 @@ def test_events_equal_the_model(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_bass_synth_that_drops_its_note_is_lifted_back(seed):
-    """rob_box_project#6593: SynthDef ``bass``/``jbass`` сам берёт ``freq / 4``. Программа поднимает такой синт на
-    ``SYNTH_OCTAVE_DROP`` октав — нота в программе выше модели ровно на столько, на слух звучит нота модели (клубный бас
-    36..52 — 65–165 Гц, а не 16–41 Гц хлопками). Остальные басы и прочие роли — без подъёма."""
+    """rob_box_project#6593: SynthDef ``bass``/``jbass`` сам берёт ``freq / 4``, ``subbass`` — ``freq / 3``. Программа
+    поднимает такой синт (``oct`` из ``SYNTH_OCTAVE_DROP``, ``root`` из ``SYNTH_ROOT_LIFT``) — нота в программе выше
+    модели ровно на ``synth_lift_semitones``: ``bass``/``jbass`` звучат на высоте нот (65–165 Гц, а не 16–41 Гц
+    хлопками), ``subbass`` — на верной ступени октавой ниже. Остальные басы и прочие роли — без подъёма."""
     track = track_for(seed)
     program, events = program_of(track, "A")
     synth = track.parts["bass"].synth_or_sample
-    lift = kn.SYNTH_OCTAVE_DROP.get(synth, 0)
+    lift = kn.synth_lift_semitones(synth)
     bass = sorted({(e.beat, e.midi) for e in events if e.slot == program.slots["bass"] and e.detune == 0})
-    assert bass == sorted({(p.beat, p.midi + 12 * lift) for p in track.parts["bass"].pitches})
+    assert bass == sorted({(p.beat, p.midi + lift) for p in track.parts["bass"].pitches})
     line = next(text for text in program.code.splitlines() if f">> {synth}(" in text)
-    assert f"oct={lift}," in line
+    assert f"root={kn.SYNTH_ROOT_LIFT.get(synth, 0)}, oct={kn.SYNTH_OCTAVE_DROP.get(synth, 0)}," in line
     for role in ("lead", "pad"):
-        assert kn.SYNTH_OCTAVE_DROP.get(track.parts[role].synth_or_sample, 0) == 0, role
+        assert kn.synth_lift_semitones(track.parts[role].synth_or_sample) == 0, role
 
 
-def test_seeds_cover_lifted_and_plain_bass():
-    """Проверка выше видит оба случая: и бас с подъёмом, и без."""
-    lifts = {kn.SYNTH_OCTAVE_DROP.get(track_for(seed).parts["bass"].synth_or_sample, 0) for seed in SEEDS}
-    assert lifts == {0, 2}, lifts
+def test_seeds_cover_every_kind_of_bass_lift():
+    """Проверка выше видит все случаи: бас на две октавы вверх, саб на ступень (+7) и бас без подъёма."""
+    lifts = {kn.synth_lift_semitones(track_for(seed).parts["bass"].synth_or_sample) for seed in SEEDS}
+    assert lifts == {0, 7, 24}, lifts
+
+
+def test_root_lift_puts_subbass_on_the_written_step_an_octave_lower():
+    """``subbass``: −12·log2(3) (``freq / 3``) + 7 = октава вниз без 2 центов — та же ступень, что в модели."""
+    heard = -12.0 * math.log2(3.0) + kn.synth_lift_semitones("subbass")
+    assert abs(heard + 12.0) < 0.03, heard
 
 
 @pytest.mark.parametrize("seed", SEEDS)

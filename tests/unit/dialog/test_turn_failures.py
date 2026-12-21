@@ -170,6 +170,30 @@ def test_model_pass_on_backlog_pickup_is_silent_by_right():
     assert tf.detect(turn(0.0, extra=[E(0.5, tf.PASSED)])) == []
 
 
+def test_bare_wake_reflex_is_silent_by_right():
+    """Голое «робот» при пустом бэклоге: ход кончается на ``addressed`` без модели, ответ — рефлекс стадии (звук
+    «услышал», кольцо). Живой робот 14–21.12: 6 из 7 вердиктов «ход без речи» были такими."""
+    assert tf.detect(turn(0.0, stage=tf.REFLEX_STAGE)) == []
+
+
+def test_turn_closed_on_addressed_with_a_tool_or_a_failure_still_owes_words():
+    """Рефлекс — только пустой ход: с тулом или с отказом на первой стадии молчание остаётся сбоем."""
+    tool = [E(0.5, tf.EXECUTED, "t1", "navigate_to_waypoint", "done")]
+    assert kinds(tf.detect(turn(0.0, stage=tf.REFLEX_STAGE, extra=tool))) == [(tf.NO_SPEECH, "actions_only")]
+    assert kinds(tf.detect(turn(0.0, stage=tf.REFLEX_STAGE, status="failed"))) == [(tf.NO_SPEECH, "empty")]
+
+
+def test_bare_wake_from_the_robot_log_is_not_a_failure():
+    """Строки ``voice-assistant`` 21.12.2026 09:20:47Z (текст реплики «Робот» в адаптер не идёт)."""
+    log = [
+        "[dialog_node-3] [INFO] [1797844847.727000000] [dialog_node]: 🗒️ [backlog] pickup n=0 speakers=- "
+        "turn=9495e23dc047",
+        "[dialog_node-3] [INFO] [1797844847.735000000] [dialog_node]: 📊 [turn] turn_id=9495e23dc047 epoch=0 "
+        "agent=personality stage=addressed status=finished latency_ms=2 llm_calls=0 llm_provider=- tokens=0 reason=-",
+    ]
+    assert tf.detect(tf.events_from_log(log)) == []
+
+
 def test_perform_speaks_through_its_owner():
     assert tf.detect(turn(0.0, extra=[E(0.5, tf.PERFORM, "t1")])) == []
 
