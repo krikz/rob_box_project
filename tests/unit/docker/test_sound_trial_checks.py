@@ -152,6 +152,8 @@ def board(tmp_path: Path):
     voice_dockerfile.write_text(PIN_LINE.format(CORE), encoding="utf-8")
     scores = tmp_path / "scores"
     scores.mkdir()
+    hub_device = tmp_path / "sensor_hub"
+    hub_device.write_text("", encoding="utf-8")
     (scores / ".complete").write_text(f"{SHA}\nversion 2026.12.20.1\nscores 138627\n", encoding="utf-8")
 
     def container(
@@ -181,6 +183,7 @@ def board(tmp_path: Path):
             FAKE_DIR=str(data),
             ROB_BOX_REPO=str(repo),
             SCORES_DIR=str(scores),
+            SENSOR_HUB_DEVICE=str(hub_device),
         )
         if via_stdin:
             command = [BASH, "-s", "--", *args]
@@ -196,6 +199,7 @@ def board(tmp_path: Path):
     run.data = data
     run.scores = scores
     run.repo = repo
+    run.hub_device = hub_device
     return run
 
 
@@ -345,6 +349,64 @@ def test_traceback_in_supervisor_fails_row_6(board):
 def test_stub_sensor_hub_fails_row_8(board):
     board.logs("sensor-bridge", [line.replace("stub=False", "stub=True") for line in LOGS["sensor-bridge"]])
     assert verdicts(board())["8"] == "FAIL"
+
+
+# Журнал sensor-bridge копится с создания контейнера. 21.12.2026 плату датчиков вынули из USB (11:00:48Z), после
+# включения питания её на шине не было, а строка 8 давала PASS по «sensor hub: firmware» прошлого подключения.
+HUB_GONE = "[ERROR] [perception_bridge]: Sensor UART /dev/sensor_hub is gone; waiting for the sensor hub to come back"
+HUB_NOT_YET = "[WARN] [perception_bridge]: Sensor UART /dev/sensor_hub is not there yet; waiting for the sensor hub"
+HUB_OPENED = "[INFO] [perception_bridge]: Sensor UART /dev/sensor_hub opened; talking to the sensor hub"
+HUB_UP, HUB_FIRMWARE, HUB_REAL = LOGS["sensor-bridge"]
+
+
+def _row_8(result: subprocess.CompletedProcess) -> str:
+    return next(line for line in result.stdout.splitlines() if line.startswith("[8] "))
+
+
+def test_sensor_hub_pulled_out_fails_row_8(board):
+    board.logs("sensor-bridge", [HUB_UP, HUB_FIRMWARE, HUB_REAL, HUB_GONE])
+    board.hub_device.unlink()
+    result = board()
+    row = _row_8(result)
+    assert verdicts(result)["8"] == "FAIL", row
+    assert "платы нет" in row and "is gone" in row and "на Sound Pi нет" in row
+    assert "итог: FAIL 1" in result.stdout
+
+
+def test_sensor_hub_absent_after_power_on_fails_row_8_despite_old_firmware_line(board):
+    board.logs("sensor-bridge", [HUB_UP, HUB_FIRMWARE, HUB_REAL, HUB_GONE, HUB_NOT_YET, HUB_UP])
+    board.hub_device.unlink()
+    row = _row_8(board())
+    assert row.startswith("[8] плата датчиков: FAIL"), row
+    assert "is not there yet" in row and "firmware 3.1.0" not in row
+
+
+def test_sensor_hub_plugged_back_passes_row_8(board):
+    board.logs("sensor-bridge", [HUB_UP, HUB_FIRMWARE, HUB_REAL, HUB_GONE, HUB_OPENED, HUB_FIRMWARE, HUB_REAL])
+    assert verdicts(board())["8"] == "PASS"
+
+
+def test_sensor_hub_reopened_but_silent_fails_row_8(board):
+    board.logs("sensor-bridge", [HUB_UP, HUB_FIRMWARE, HUB_REAL, HUB_GONE, HUB_OPENED])
+    row = _row_8(board())
+    assert row.startswith("[8] плата датчиков: FAIL"), row
+    assert "firmware нет" in row and "на Sound Pi есть" in row
+
+
+def test_sensor_hub_present_at_restart_after_a_start_without_it_passes_row_8(board):
+    board.logs("sensor-bridge", [HUB_NOT_YET, HUB_UP, HUB_UP, HUB_FIRMWARE, HUB_REAL])
+    assert verdicts(board())["8"] == "PASS"
+
+
+def test_sensor_hub_found_after_a_start_without_it_passes_row_8(board):
+    board.logs("sensor-bridge", [HUB_NOT_YET, HUB_UP, HUB_OPENED, HUB_FIRMWARE, HUB_REAL])
+    assert verdicts(board())["8"] == "PASS"
+
+
+def test_sensor_hub_back_in_simulation_only_warns_row_8(board):
+    simulation = "[WARN] [perception_bridge]: sensor hub is in SIMULATION mode: /sensors/data carries synthetic values"
+    board.logs("sensor-bridge", [HUB_UP, HUB_FIRMWARE, HUB_REAL, HUB_GONE, HUB_OPENED, HUB_FIRMWARE, simulation])
+    assert verdicts(board())["8"] == "WARN"
 
 
 def test_sound_sees_only_itself_fails_row_9(board):
