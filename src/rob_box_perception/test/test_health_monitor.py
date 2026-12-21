@@ -473,6 +473,110 @@ class TestHealthMonitor(unittest.TestCase):
         self.assertEqual(self.node.last_status, '🚨 CRITICAL')
         self.assertEqual(self.node.sound_pub.publish.call_args[0][0].data, 'error')
 
+    def _errors_at(self, count, moment):
+        """Добавить count ошибок ERROR с отметкой времени moment."""
+        for i in range(count):
+            self._error(f'Error {i}')
+            self.node.errors[-1]['time'] = moment
+
+    def _age_all_errors(self, seconds):
+        for error in self.node.errors:
+            error['time'] = time.time() - seconds
+
+    def _sounds(self):
+        return [call[0][0].data for call in self.node.sound_pub.publish.call_args_list]
+
+    def test_sound_pause_parameter(self):
+        """Тест: пауза тревоги — параметр, по умолчанию 5 минут."""
+        self.assertTrue(self.node.has_parameter('sound_pause_sec'))
+        self.assertEqual(self.node.sound_pause_sec, 300.0)
+
+    @patch('builtins.print')
+    def test_degraded_holds_until_a_minute_without_errors(self, mock_print):
+        """Тест: из DEGRADED в HEALTHY — только после минуты без ERROR (гистерезис)."""
+        self.node.sound_pub.publish = MagicMock()
+        now = time.time()
+        self._errors_at(6, now)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '⚠️  DEGRADED')
+        # Четыре ошибки постарели, две свежие: ниже порога, но минуты тишины ещё не было.
+        for error in self.node.errors[:4]:
+            error['time'] = now - 120
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '⚠️  DEGRADED')
+        self.assertEqual(self._sounds(), ['confused'])
+        self._age_all_errors(120)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '✅ HEALTHY')
+        self.assertEqual(self._sounds(), ['confused', 'cute'])
+
+    @patch('builtins.print')
+    def test_degraded_alarm_not_more_often_than_the_pause(self, mock_print):
+        """Тест: тревога DEGRADED — не чаще sound_pause_sec; без неё нет и звука возврата."""
+        self.node.sound_pub.publish = MagicMock()
+        for _ in range(2):
+            self._errors_at(6, time.time())
+            self.node.print_report()  # DEGRADED
+            self._age_all_errors(120)
+            self.node.print_report()  # HEALTHY
+        # Второй случай пришёл сразу за первым — молча, и возврат из него тоже молча.
+        self.assertEqual(self._sounds(), ['confused', 'cute'])
+        self.assertEqual(self.node.last_status, '✅ HEALTHY')
+        # Пауза прошла — следующий случай снова слышно.
+        self.node._alarm_at -= self.node.sound_pause_sec + 1
+        self._errors_at(6, time.time())
+        self.node.print_report()
+        self.assertEqual(self._sounds(), ['confused', 'cute', 'confused'])
+
+    @patch('builtins.print')
+    def test_critical_sounds_even_inside_the_pause(self, mock_print):
+        """Тест: CRITICAL звучит всегда — пауза тревоги DEGRADED его не глушит."""
+        self.node.sound_pub.publish = MagicMock()
+        self._errors_at(6, time.time())
+        self.node.print_report()
+        log_msg = Log()
+        log_msg.level = 50
+        log_msg.name = 'crash_node'
+        log_msg.msg = 'System crash'
+        log_msg.stamp = self.node.get_clock().now().to_msg()
+        self.node.on_log(log_msg)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '🚨 CRITICAL')
+        self.assertEqual(self._sounds(), ['confused', 'error'])
+
+    @patch('builtins.print')
+    def test_recovery_after_critical_inside_the_pause_is_heard(self, mock_print):
+        """Тест: CRITICAL → DEGRADED в паузе → HEALTHY — возврат слышно: о случае сказал error."""
+        self.node.sound_pub.publish = MagicMock()
+        self._errors_at(6, time.time())
+        self.node.print_report()  # DEGRADED: confused, пауза пошла
+        log_msg = Log()
+        log_msg.level = 50
+        log_msg.name = 'crash_node'
+        log_msg.msg = 'System crash'
+        log_msg.stamp = self.node.get_clock().now().to_msg()
+        self.node.on_log(log_msg)
+        self.node.print_report()  # CRITICAL: error
+        # FATAL ушёл из истории, свежих ERROR ≥ 5 — DEGRADED внутри паузы, молча.
+        self.node.errors = [e for e in self.node.errors if e['level'] != 'FATAL']
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '⚠️  DEGRADED')
+        self.assertEqual(self._sounds(), ['confused', 'error'])
+        self._age_all_errors(120)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '✅ HEALTHY')
+        self.assertEqual(self._sounds(), ['confused', 'error', 'cute'])
+
+    @patch('builtins.print')
+    def test_status_is_tracked_with_sounds_off(self, mock_print):
+        """Тест: без звуков статус всё равно ведётся — гистерезис работает и молча."""
+        self.node.enable_sounds = False
+        self.node.sound_pub.publish = MagicMock()
+        self._errors_at(6, time.time())
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '⚠️  DEGRADED')
+        self.assertFalse(self.node.sound_pub.publish.called)
+
 
 if __name__ == '__main__':
     unittest.main()
