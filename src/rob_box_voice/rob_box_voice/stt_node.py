@@ -114,8 +114,9 @@ except ImportError:  # pragma: no cover — модуль всегда есть �
 # заменил vosk → minimax → yandex из ADR-0091 §2.2. Принцип прежний:
 # облака вперёд за качеством, локальная модель — последний рубеж,
 # который работает всегда. Значение обязано совпадать с
-# ``stt_provider_chain`` в обоих stt_node.yaml (гард:
-# test/test_yaml_param_consistency.py) — YAML перекрывает дефолт
+# ``stt_provider_chain`` в stt_node.yaml робота
+# (docker/sound/config/voice_assistant, после #6650 копия одна; гард:
+# test/unit/core/test_yaml_param_consistency.py) — YAML перекрывает дефолт
 # ``declare_parameter``, и рассинхрон молча врал бы в dev-окружении.
 DEFAULT_STT_PROVIDER_CHAIN = ["yandex", "minimax", "vosk"]
 
