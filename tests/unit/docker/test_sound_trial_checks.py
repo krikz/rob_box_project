@@ -62,8 +62,14 @@ case "$1" in
         esac
         ;;
     logs)
-        if [ "$2" = --tail ]; then
-            tail -n "$3" "$FAKE_DIR/logs_$name" 2>/dev/null
+        # `docker logs [--timestamps] [--tail N] <контейнер>`: отметки времени уже лежат в записи журнала.
+        lines=""
+        while [ $# -gt 1 ]; do
+            [ "$1" = --tail ] && lines="$2"
+            shift
+        done
+        if [ -n "$lines" ]; then
+            tail -n "$lines" "$FAKE_DIR/logs_$name" 2>/dev/null
         else
             cat "$FAKE_DIR/logs_$name" 2>/dev/null
         fi
@@ -351,6 +357,53 @@ def test_health_alert_red_fails_row_10(board):
         "container_alert: жив — узлов отвечает 2 из 3, контейнеров 30, красных сейчас 1\n", encoding="utf-8"
     )
     assert verdicts(board())["10"] == "FAIL"
+
+
+RED_AT_START = (
+    "container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 4: "
+    "sound/avatar-arbiter, sound/avatar-supervisor, sound/telegram-bot, sound/voice-assistant"
+)
+
+
+def _alert_line(board, text: str, minutes_ago: int) -> str:
+    """Последняя строка журнала сторожа с отметкой времени; возвращает, когда ждать следующую «жив»."""
+    written = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) - dt.timedelta(minutes=minutes_ago)
+    stamp = written.strftime("%Y-%m-%dT%H:%M:%S.006190143Z")
+    (board.data / "logs_health-alert").write_text(f"{stamp} {text}\n", encoding="utf-8")
+    return (written + dt.timedelta(minutes=10)).strftime("%H:%M:%SZ")
+
+
+def test_first_alert_line_after_cold_start_is_info_row_10(board):
+    """Холодный старт Sound 21.12.2026: первая «жив» легла через секунду после старта сторожа, стек ещё поднимался."""
+    board.container("health-alert", age=1)
+    following = _alert_line(board, RED_AT_START, minutes_ago=1)
+    result = board()
+    assert verdicts(result)["10"] == "INFO", result.stdout
+    row = next(line for line in result.stdout.splitlines() if line.startswith("[10]"))
+    assert f"следующая около {following}" in row and "красных сейчас 4" in row
+    assert result.returncode == 0 and "итог: FAIL 0" in result.stdout, result.stdout
+
+
+def test_red_alert_line_of_an_old_watchdog_fails_row_10_with_the_next_time(board):
+    board.container("health-alert", age=15)
+    following = _alert_line(board, RED_AT_START, minutes_ago=5)
+    result = board()
+    assert verdicts(result)["10"] == "FAIL", result.stdout
+    row = next(line for line in result.stdout.splitlines() if line.startswith("[10]"))
+    assert f"следующая около {following}" in row and "раз в 10 мин" in row
+
+
+def test_sent_message_as_the_last_line_of_a_young_watchdog_still_fails_row_10(board):
+    board.container("health-alert", age=1)
+    _alert_line(board, "Красный дольше 5 минут: sound/voice-assistant", minutes_ago=0)
+    assert verdicts(board())["10"] == "FAIL"
+
+
+def test_green_alert_line_with_a_stamp_passes_row_10(board):
+    _alert_line(board, HEALTH_ALERT, minutes_ago=3)
+    result = board()
+    row = next(line for line in result.stdout.splitlines() if line.startswith("[10]"))
+    assert verdicts(result)["10"] == "PASS" and row.endswith("PASS — " + HEALTH_ALERT.split("container_alert: ")[1])
 
 
 def test_old_score_pack_only_warns(board):

@@ -298,9 +298,9 @@ Humble 246,8 Гц — Мотору для `imu_filter_madgwick`), поле зр�
 Одной командой — строки 1–10 и 12 таблицы и маркер пака партитур, только чтение, около 15 секунд: `bash
 ~/rob_box_project/docker/sound/scripts/trial_checks.sh` на Sound Pi (чекаут платы старше скрипта — с ПК: `ssh
 ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка на проверку: `PASS`/`FAIL` — норма и отказ
-таблицы, `WARN` — не норма, но и не откат, `INFO` — записать (строка 9 — новая опора; строка 2 — повторить, пока
-младшему контейнеру меньше 10 минут). Код выхода 1, если есть `FAIL`. Сухой прогон на Humble (`--distro humble`)
-20.12.2026 09:16Z — 12 с; строка 1 там отказ по делу: `sensor-bridge` на образе прошлой выкатки.
+таблицы, `WARN` — не норма, но и не откат, `INFO` — записать (строка 9 — новая опора; строки 2 и 10 — повторить,
+пока младшему контейнеру и сторожу меньше 10 минут). Код выхода 1, если есть `FAIL`. Сухой прогон на Humble
+(`--distro humble`) 20.12.2026 09:16Z — 12 с; строка 1 там отказ по делу: `sensor-bridge` на образе прошлой выкатки.
 
 | № | Проверка | Норма | Отказ → откат |
 |---|---|---|---|
@@ -313,10 +313,20 @@ ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка 
 | 7 | `docker logs telegram-bot 2>&1 \| grep -E 'TelegramNode: thin ROS 2 bridge\|metrics server listening'`; затем сообщение владельца боту и `… \| grep 'tg-in' \| tail -1` | обе строки старта; `📨 [tg-in] chat_id=… text=…` не позже 5 с после сообщения | нет `[tg-in]`: робот не слышит чат, и агенты теряют связь с владельцем — их сообщения ходят через этот же контейнер |
 | 8 | `docker logs sensor-bridge 2>&1 \| grep -E 'perception_bridge up\|sensor hub: firmware\|sensor hub reports' \| tail -3` | `perception_bridge up (port=/dev/sensor_hub … stub=False …)`; `sensor hub: firmware 3.1.0, protocol 1, …`; `sensor hub reports real sensors` | `stub=True` или нет строки `firmware`: последовательный порт платы датчиков не открылся |
 | 9 | `docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list \| wc -l` и то же с `node list` | на Humble сейчас 233 темы и 62 узла со всех трёх плат. На Lyrical число будет другим (Nav2 1.5 именует иначе) — записать при первом запуске как новую опору | `ModuleNotFoundError: ros2cli` (ушло бы исправление #6420) или тем меньше сотни: Sound видит только себя |
-| 10 | `docker logs --tail 1 health-alert` | `container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0` (число контейнеров на наборе испытания может отличаться — записать) | `красных сейчас` не 0 или `узлов отвечает 2 из 3` дольше 2 мин |
+| 10 | `docker logs -t --tail 1 health-alert` | `container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0` (число контейнеров на наборе испытания может отличаться — записать). Строку «жив» сторож пишет раз в 10 мин, первую — через секунду после своего старта: это снимок на минуту записи. После холодного старта платы в первой строке красные все, кто ещё поднимался (21.12.2026: в 08:28:59Z четыре красных, следующая строка в 08:39:12Z — `красных сейчас 0`); пока сторожу меньше 10 мин, это `INFO` — повторить после следующей строки | `красных сейчас` не 0 или `узлов отвечает 2 из 3` в строке сторожа, которому больше 10 мин. Владельцу сторож пишет сам — когда контейнер красный дольше 5 мин |
 | 12 | `docker exec voice-assistant /ros_scripts/ros_tool.sh python3 -c …` (одна проба: откуда `audio_common_msgs`, есть ли `pixel_ring`, версия `rob-box-dialog-core`) — для наборов после испытания | `audio_common_msgs` из `/opt/ros/lyrical` (#6408), `pixel_ring` нет (#6407), ядро = пин `docker/sound/voice_assistant/Dockerfile` чекаута. На наборе испытания `test-f067df2` — `WARN`: пакет из `/ws/install`, `pixel_ring` есть (прогон 20.12 18:22:28Z) | `audio_common_msgs` не найден или проба не ответила — `FAIL`; ядро не по пину — `WARN`, сверить набор |
 
 Не отказ (есть и на Humble): в `supercollider` — `FAILURE IN SERVER /n_free Node … not found`, `Zeroconf: failed to create client`, `Buffer UGen: no buffer data`; в `telegram-bot` — `Exception happened while polling for updates` с трассой `httpx` (обрыв долгого опроса, сегодня один раз за два часа), `audio_common_msgs недоступен — /radio выключен`; в `sensor-bridge` — `sensor hub errors: adc_reference` (перемычка на плате, не ПО); в `voice-assistant` — `HPFONOFF: write_parameter вернул False`.
+
+Холодный старт Sound Pi на Lyrical — 21.12.2026, набор №3, `sudo reboot` в 08:28:12Z: плата загрузилась в 08:28:36Z,
+юнит `robbox-sound` отработал с 08:28:52Z по 08:29:04Z (`ActiveState=active`, `Result=success`, в журнале `deployed_env:
+окружение: запись деплоя .deployed.env … — все образы на плате`, строк `No such image` нет), те же 11 контейнеров на тех
+же образах `healthy` к 08:29:49Z (опрос раз в 10 с), приветствие `Загрузка завершена, все узлы на месте. Готов к
+работе!` в 08:29:49Z; `trial_checks.sh` в 08:39:27Z — `FAIL 0`. Не отказ после загрузки платы: `docker stats` у
+`sensor-bridge` показывает 153 из 192 МиБ вместо 117 до перезагрузки. 82 МиБ из них — файловый кэш: из контейнеров с ROS
+этот после загрузки стартует первым (08:28:51Z, остальных в 08:28:57Z создаёт юнит), и прочитанные им файлы записаны на
+его cgroup (`memory.stat`: `anon` 91 МиБ, `file` 82 МиБ; `memory.events`: `max 0`, `oom_kill 0`). Под нажимом кэш
+вытесняется, до предела дело не дошло.
 
 Для отката: на Sound Pi лежат образы `*-humble-dev-<коммит>` последней выкатки — до конца испытания их не убирать,
 откат Sound — это `compose up` на них без скачивания.
