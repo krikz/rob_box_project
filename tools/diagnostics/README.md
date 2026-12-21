@@ -37,5 +37,5 @@ python3 tools/diagnostics/vesc_can_plot.py can_1506Z.log.gz --png wheels.png --c
 ```
 
 ## Требования
-- ROS 2 Humble
+- ROS 2 Lyrical
 - Активное окружение: `source install/setup.bash`

@@ -24,7 +24,7 @@
 
 ## 1. Что понадобится
 
-- Python 3.10+ (используется ROS Humble в проде; локально для проверки достаточно 3.10+).
+- Python 3.10+ (в образах робота — 3.14, ROS 2 Lyrical с 21.12.2026; CI ядра — 3.10–3.12; локально для проверки достаточно 3.10+).
 - Учётная запись [MiniMax](https://platform.minimaxi.com/user-center/basic-information/interface-key) с выпущенным API-ключом.
 - Сетевой доступ до `api.minimax.io:443`.
 - Рабочий workspace `rob_box_project` (ветка `feature/harness-p0-foundation` или новее).

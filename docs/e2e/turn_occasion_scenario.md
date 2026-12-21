@@ -524,9 +524,9 @@ payload, который `_handle_meeting` строит для `OccasionGate.may_
 
 ```bash
 docker exec vision-face bash -lc \
-  'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 node list'
+  'source /opt/ros/lyrical/setup.bash; source /ws/install/setup.bash; ros2 node list'
 docker exec voice-assistant bash -lc \
-  'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; ros2 node list'
+  'source /opt/ros/lyrical/setup.bash; source /ws/install/setup.bash; ros2 node list'
 ```
 
 **`ros2 topic echo` на этом стеке ненадёжен** (`!rclpy.ok()`, дохлый
@@ -535,7 +535,7 @@ docker exec voice-assistant bash -lc \
 
 ```bash
 docker exec vision-face bash -lc \
-  'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; \
+  'source /opt/ros/lyrical/setup.bash; source /ws/install/setup.bash; \
    ros2 topic echo --no-daemon /vision/hailo/events rob_box_perception_msgs/msg/VisionEvent'
 ```
 
@@ -575,7 +575,7 @@ except KeyboardInterrupt:
 
 ```bash
 docker exec -it vision-face bash -lc \
-  'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 /path/watch_face_events.py'
+  'source /opt/ros/lyrical/setup.bash; source /ws/install/setup.bash; python3 /path/watch_face_events.py'
 ```
 
 **Галерея лиц** — `/data/faces/` внутри контейнера, смонтирована с
