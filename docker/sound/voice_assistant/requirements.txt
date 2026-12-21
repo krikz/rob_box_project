@@ -48,7 +48,7 @@ pillow
 # USB interface for ReSpeaker (used in audio_node.py)
 # =============================================================================
 # #6403: та же версия, что в voice-base (работает на роботе); без закрепа здесь требование «уже выполнено» и так.
-pyusb==1.0.2
+pyusb==1.3.1
 
 # =============================================================================
 # Machine Learning (PyTorch for Silero TTS)
@@ -117,9 +117,9 @@ scikit-learn
 # `coverage.types` (Tracer API). Debian Bullseye ships coverage 6.2 без
 # `types` submodule → AttributeError: module 'coverage' has no attribute
 # 'types' → embed_audio returns None. Pin coverage>=7.18.0 (где types.Tracer
-# сохранён). Также pin pyyaml>=6.0.4 (resemblyzer models.yaml требует C-парсер).
+# сохранён). Также pin pyyaml>=6.0.5 (resemblyzer models.yaml требует C-парсер).
 coverage>=7.18.0
-pyyaml>=6.0.4
+pyyaml>=6.0.5
 
 # =============================================================================
 # gRPC for Yandex Cloud API v3 (STT + TTS)
@@ -128,7 +128,7 @@ pyyaml>=6.0.4
 # =============================================================================
 grpcio
 grpcio-tools
-# Рамка protobuf - та, что требует yandexcloud (`protobuf<7,>=6.31.1`). Без неё pip стартует со свежего
+# Рамка protobuf - та, что требует yandexcloud (`protobuf>=7.37.1,<8`). Без неё pip стартует со свежего
 # grpcio-tools (ему нужен protobuf>=7.35) и перебирает версии yandexcloud, click, uvicorn десятками минут
 # (проба 19.12.2026). С рамкой подбор занимает пару минут: protobuf 6.33.6, grpcio-tools 1.81.2 - как на Humble.
 # Снять, когда yandexcloud разрешит protobuf 7.
@@ -142,8 +142,8 @@ yandex-cloud-ml-sdk  # Yandex Cloud TTS/STT gRPC API v3 (anton voice!)
 # develop already pins openai 3.x, so the lyrical ceiling openai-agents<0.21
 # (needed only while openai stayed on 2.x) is obsolete. Keep develop's pair.
 # =============================================================================
-openai>=3.67.0,<4.0.0
-openai-agents>=0.27.0,<1.0.0
+openai>=3.74.1,<4.0.0
+openai-agents>=0.28.0,<1.0.0
 # =============================================================================
 # Music synthesis: Renardo (Python FoxDot successor) + SuperCollider via OSC
 # Used in: rob_box_mcp_tools/tools/music.py (engine/renardo_runtime.py, stop_music...)
