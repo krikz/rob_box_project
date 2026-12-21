@@ -79,7 +79,8 @@ if sample_rate != target_rate:
 
 ## Testing
 
-Test file: `src/rob_box_voice/test/test_resampling.py`
+Test file: `src/rob_box_voice/test/unit/utils/test_resample.py` (until 21.12.2026 — `test/test_resampling.py`,
+which checked its own copy of the function and was not collected by CI)
 
 Results:
 - ✅ Resampling from 22050 Hz to 16000 Hz works correctly
