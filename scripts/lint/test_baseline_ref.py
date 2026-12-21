@@ -85,6 +85,12 @@ class BaselineRefTest(unittest.TestCase):
         self.assertEqual(ref, "origin/main")
         self.assertIn("::warning", stderr.getvalue())
 
+    def test_a_single_branch_clone_still_gets_the_ref(self) -> None:
+        """Клон одной ветки: refspec у remote только на неё, обычный «git fetch origin develop» ref не создаёт."""
+        git(self.clone, "config", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature")
+        self.assertEqual(self.resolve(), "origin/develop")
+        git(self.clone, "rev-parse", "--verify", "origin/develop")
+
     def test_wiring_guard_keeps_an_existing_ref(self) -> None:
         git(self.clone, "fetch", "-q", "--no-tags", "origin", "develop")
         self.assertEqual(script_test_wiring.ensure_ref("origin/develop", cwd=self.clone), "origin/develop")

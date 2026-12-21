@@ -42,13 +42,18 @@ def remote_has(branch: str, remote: str = "origin", cwd: Path = REPO) -> bool:
 
 
 def fetch(branch: str, remote: str = "origin", cwd: Path = REPO) -> str:
-    """Подтянуть ветку так же, как гарды делали сами: ``git fetch --no-tags <remote> <branch>``."""
-    done = _git(["fetch", "--no-tags", remote, branch], cwd)
+    """Подтянуть ветку в ``refs/remotes/<remote>/<branch>`` явным refspec.
+
+    Гарды раньше делали ``git fetch --no-tags origin develop`` и рассчитывали, что ref обновится сам: так бывает,
+    только если у remote настроен refspec ``refs/heads/*``. В клоне одной ветки (``--single-branch``) ref не
+    появлялся вовсе. Явный refspec не зависит от настройки клона.
+    """
+    ref = f"{remote}/{branch}"
+    done = _git(["fetch", "--no-tags", remote, f"+refs/heads/{branch}:refs/remotes/{ref}"], cwd)
     if done.returncode != 0:
         raise BaselineError(f"git fetch {remote} {branch}: {done.stderr.strip()[-300:]}")
-    ref = f"{remote}/{branch}"
     if _git(["rev-parse", "--verify", "--quiet", ref], cwd).returncode != 0:
-        raise BaselineError(f"после git fetch нет {ref}: у {remote} нет refspec refs/remotes/{remote}/*")
+        raise BaselineError(f"после git fetch нет {ref}")
     return ref
 
 
