@@ -31,8 +31,10 @@
    такой образ шаг не трогает.
 2. Скрипт идёт из чекаута коммита (с ним сверяются файлы и считается отпечаток).
 3. Образ: тот же по содержимому (отпечаток) или по тегу — остаётся. Иначе нужен образ коммита: есть локально или в
-   реестре (шаг образ не собирает — нет образа: «консоль отстала»); его метка отпечатка, если есть, равна отпечатку
-   чекаута, а метка коммита (``org.opencontainers.image.revision``) называет этот коммит.
+   реестре; его метка отпечатка, если есть, равна отпечатку чекаута, а метка коммита
+   (``org.opencontainers.image.revision``) называет этот коммит. Образа коммита нет — годится образ из демона машины
+   с тем же отпечатком входов (тег другого коммита: пины ветки испытания входы консоли не трогают), в ``site.env``
+   встаёт его тег. Нет и такого — «консоль отстала»: шаг образ не собирает.
 4. Файлы консоли: compose-файл и всё, что консоль берёт томом из клона, сверяются с чекаутом. Образ тот же и файлы
    те же — консоль не трогается, только клон встаёт на коммит.
 5. Иначе замена. Сеансов шлема нет: ни по счёту раннера (соединения на 443 и 8443), ни по ``/healthz`` самой консоли
@@ -463,32 +465,14 @@ class ConsoleFollow:
         if same_image:
             image_target, tag_target = image_now, tag_now
         else:
-            image_target, tag_target = image_want, tag_want
-            if not self.image_available(image_want):
-                running = (identity_now.fingerprint[:12] if identity_now and identity_now.fingerprint else "метки нет")
-                report.warn(
-                    f"консоль отстала: работает {image_now} (отпечаток: {running}), а в коммите другие входы "
-                    f"({fingerprint_text}), образа {image_want} нет ни локально, ни в реестре. "
-                    "Шаг образ не собирает: python3 scripts/ci/build_site_image.py --tag dev-<коммит>"
-                )
+            running = identity_now.fingerprint[:12] if identity_now and identity_now.fingerprint else "метки нет"
+            chosen = self.image_for_commit(
+                image_want, tag_want, commit, head, fingerprint,
+                lag=f"работает {image_now} (отпечаток: {running}), а в коммите другие входы ({fingerprint_text})",
+            )
+            if chosen is None:
                 return
-            identity_want = self.image_identity(image_want)
-            if identity_want is not None and identity_want.fingerprint and fingerprint and (
-                identity_want.fingerprint != fingerprint
-            ):
-                report.warn(
-                    f"нужен человек: образ {image_want} собран из других входов (отпечаток "
-                    f"{identity_want.fingerprint[:12]}), чем в коммите {head[:9]} ({fingerprint[:12]}) — консоль не "
-                    "трогаю"
-                )
-                return
-            revision = self.image_revision(image_want)
-            if revision and not (revision.startswith(commit) or commit.startswith(revision)):
-                report.warn(
-                    f"нужен человек: образ {image_want} по метке собран с коммита {revision[:9]}, а выкатывается "
-                    f"{commit[:9]} — консоль не трогаю"
-                )
-                return
+            image_target, tag_target = chosen
         health_now = self.health()
         inside = (health_now or {}).get("sessions_active")
         if isinstance(inside, int) and not isinstance(inside, bool) and inside > 0:
@@ -508,6 +492,79 @@ class ConsoleFollow:
             site_env, tag_now, tag_target, image_now, image_target, self.robot_heard(health_now),
             clone_from=clone_head, clone_to=head, others=others_diff,
         )
+
+    def image_for_commit(
+        self, image_want: str, tag_want: str, commit: str, head: str, fingerprint: str, *, lag: str
+    ) -> Optional[tuple[str, str]]:
+        """Образ, на который встаёт консоль, и его тег для ``site.env``; ``None`` — не встаёт (причина в журнале шага).
+
+        Образ коммита выкатки: есть локально или в реестре, собран из тех же входов и с этого коммита. Его нет —
+        образ того же отпечатка из демона машины (:meth:`twin_image`): пины ветки испытания входы консоли не трогают.
+        """
+        report = self.report
+        if not self.image_available(image_want):
+            twin = self.twin_image(image_want, tag_want, fingerprint)
+            if twin is not None:
+                report.note(f"образа {image_want} нет — беру {twin[0]}: тот же отпечаток входов {fingerprint[:12]}")
+                return twin
+            report.warn(
+                f"консоль отстала: {lag}, образа {image_want} нет ни локально, ни в реестре, и образа с тем же "
+                "отпечатком в демоне нет. Шаг образ не собирает: python3 scripts/ci/build_site_image.py "
+                "--tag dev-<коммит>"
+            )
+            return None
+        identity_want = self.image_identity(image_want)
+        if identity_want is not None and identity_want.fingerprint and fingerprint and (
+            identity_want.fingerprint != fingerprint
+        ):
+            report.warn(
+                f"нужен человек: образ {image_want} собран из других входов (отпечаток "
+                f"{identity_want.fingerprint[:12]}), чем в коммите {head[:9]} ({fingerprint[:12]}) — консоль не "
+                "трогаю"
+            )
+            return None
+        revision = self.image_revision(image_want)
+        if revision and not (revision.startswith(commit) or commit.startswith(revision)):
+            report.warn(
+                f"нужен человек: образ {image_want} по метке собран с коммита {revision[:9]}, а выкатывается "
+                f"{commit[:9]} — консоль не трогаю"
+            )
+            return None
+        return image_want, tag_want
+
+    def twin_image(self, image_want: str, tag_want: str, fingerprint: str) -> Optional[tuple[str, str]]:
+        """Образ консоли из демона машины с тем же отпечатком входов, что у чекаута: (образ, тег); ``None`` — нет.
+
+        Тот же репозиторий и тот же вид имени (``quest-<дистрибутив>-dev-<коммит>-<платформа>``), метки отпечатка и
+        дистрибутива и архитектура — как у нужного образа. Отпечаток покрывает все входы образа (#6543), поэтому образ
+        другого коммита с ним тот же по содержимому: так образ, собранный с вершины ветки, годится ветке испытания,
+        где сверху только пины (#6302). Из нескольких — первый в выдаче ``docker images`` (самый новый).
+        """
+        match = TAG_PATTERN.match(tag_want)
+        repository, _, name_want = image_want.rpartition(":")
+        distro = IMAGE_DISTRO.search(image_want)
+        if not fingerprint or match is None or distro is None or not name_want.endswith(tag_want):
+            return None
+        head = name_want[: len(name_want) - len(tag_want)]
+        suffix = match.group("suffix") or ""
+        code, out = self.docker(
+            "images", "--filter", f"label={FINGERPRINT_LABEL}={fingerprint}", "--format", "{{.Repository}}:{{.Tag}}",
+            timeout=60.0,
+        )
+        if code != 0:
+            return None
+        for candidate in (line.strip() for line in out.splitlines()):
+            found_repository, _, found_name = candidate.rpartition(":")
+            tag = found_name[len(head):]
+            found = TAG_PATTERN.match(tag) if found_name.startswith(head) else None
+            if found_repository != repository or found is None or (found.group("suffix") or "") != suffix:
+                continue
+            identity = self.image_identity(candidate)
+            if identity is not None and identity.fingerprint == fingerprint and identity.distro == distro.group(
+                "distro"
+            ) and (not suffix or identity.arch == suffix.lstrip("-")):
+                return candidate, tag
+        return None
 
     def image_available(self, image: str) -> bool:
         code, _ = self.docker("image", "inspect", "-f", "{{.Id}}", image, timeout=60.0)
