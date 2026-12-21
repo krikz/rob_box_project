@@ -40,6 +40,11 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
+try:  # python -m unittest scripts.lint.… из корня репозитория
+    from scripts.lint import baseline_ref
+except ImportError:  # python scripts/lint/script_test_wiring.py
+    import baseline_ref  # type: ignore[no-redef]
+
 REPO = Path(__file__).resolve().parents[2]
 ALLOW = Path(__file__).resolve().with_name("script_test_wiring_allow.json")
 #: Каталоги, которые CI целиком не гоняет. Каталог, который идёт целиком, сюда не вписывать: его файлы
@@ -58,12 +63,14 @@ def _git(args: Sequence[str], cwd: Path = REPO) -> str:
     return out.stdout
 
 
-def ensure_ref(ref: str, cwd: Path = REPO) -> None:
-    """Подтянуть ``ref``, если его ещё нет локально.
+def ensure_ref(ref: str, cwd: Path = REPO) -> str:
+    """Подтянуть ``ref``, если его ещё нет локально; вернуть ref, с которым сверяться.
 
     CI чекаутит SHA, а не ветку: без fetch ``origin/develop`` может
     отсутствовать, и гард упал бы ошибкой git, а не вердиктом. Fetch
     узкий (одна ветка), сеть нужна только когда ref не резолвится.
+    ``develop`` на origin нет (GitHub удаляет его после релиза) — опора
+    ``origin/main`` с предупреждением (``baseline_ref``, #6672).
     """
     probe = subprocess.run(
         ["git", "-C", str(cwd), "rev-parse", "--verify", "--quiet", ref],
@@ -71,13 +78,12 @@ def ensure_ref(ref: str, cwd: Path = REPO) -> None:
         text=True,
     )
     if probe.returncode == 0:
-        return
+        return ref
     if ref == "origin/develop":
-        subprocess.run(
-            ["git", "-C", str(cwd), "fetch", "--no-tags", "origin", "develop"],
-            check=True,
-        )
-        return
+        try:
+            return baseline_ref.resolve(cwd=cwd)
+        except baseline_ref.BaselineError as exc:
+            raise ValueError(str(exc)) from exc
     raise subprocess.CalledProcessError(probe.returncode, ["git", "rev-parse", ref])
 
 
@@ -194,8 +200,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--allow", type=Path, default=ALLOW)
     args = ap.parse_args(argv)
     try:
-        ensure_ref(args.ref)
-        code, message = check(args.ref, allow_path=args.allow)
+        ref = ensure_ref(args.ref)
+        code, message = check(ref, allow_path=args.allow)
     except (subprocess.CalledProcessError, ValueError, json.JSONDecodeError) as exc:
         print(f"FAIL: гард не смог провериться: {exc}", file=sys.stderr)
         return 1

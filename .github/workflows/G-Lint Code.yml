@@ -575,6 +575,7 @@ jobs:
 
       # Issue #5176: новый test_*.py в scripts/ci/tests обязан быть назван в каком-нибудь workflow или в
       # allowlist с непустой причиной: этот каталог целиком не идёт нигде. Hard gate.
+      # Нет develop на origin (удалён после релиза) — гард сверяется с origin/main и предупреждает (#6672).
       # tests/unit/scripts и tests/unit/e2e_scripts сторож больше не судит (#5628): каталог tests/unit идёт
       # целиком, это сверяет tests/unit/test_ci_covers_unit_dirs.py.
       - name: Script-test wiring guard (issue #5176)
@@ -675,8 +676,8 @@ jobs:
   # Repo guards
   # Тяжёлые гарды репозитория: CC-budget, class-size, seam-without-consumer,
   # Docker/compose + resource-pack, Dialog topic ownership (+ self-tests), ADR-namespace.
-  # ADR-namespace guard сам делает `git fetch origin develop` внутри шага
-  # (он последний в job'е), отдельный fetch не нужен.
+  # ADR-namespace guard сам подтягивает опору внутри шага (baseline_ref.py: develop, без него — main, #6672;
+  # он последний в job'е), отдельный fetch не нужен.
   # ============================================================================
   # ============================================================================
   # tests/unit целиком, четырьмя долями разом (ADR-0057: каталог, а не список файлов).
@@ -856,12 +857,14 @@ jobs:
       # на занятом в своём домене номере должен фейлить lint ещё до merge-gate.
       # Скрипт локальный, 13/13 регресс-тестов зелёные
       # (scripts/lint/tests/test_validate_adr_namespace.sh, +3 для AF).
-      # Сам скрипт ждёт git fetch origin develop (на runner checkout
-      # без push контекста — нужна явная выборка ref'а).
+      # Сам скрипт ждёт подтянутую опору (на runner checkout без push контекста — нужна явная выборка ref'а).
+      # Опору выбирает baseline_ref.py: origin/develop, а если develop на origin нет (GitHub удаляет его после
+      # релизного PR) — origin/main с ::warning::, а не падение всех прогонов (#6672). Тест опоры — здесь же.
       - name: ADR-namespace collision guard (ADR-AF-0030)
         run: |
-          git fetch --no-tags origin develop
-          bash scripts/lint/validate_adr_namespace.sh --ref origin/develop
+          python -m unittest scripts.lint.test_baseline_ref -v
+          BASE="$(python scripts/lint/baseline_ref.py)"
+          bash scripts/lint/validate_adr_namespace.sh --ref "$BASE"
 
   # ============================================================================
   # YAML Linting
