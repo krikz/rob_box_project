@@ -31,7 +31,6 @@ updates:
       - "/docker/main/perception"
       - "/docker/sound/voice_base"
       - "/docker/sound/voice_assistant"
-      - "/tools/animation_editor"
     schedule:
       interval: "weekly"
       day: "monday"

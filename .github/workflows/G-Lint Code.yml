@@ -112,7 +112,6 @@ jobs:
             src/rob_box_voice/ \
             src/rob_box_animations/ \
             src/ros2leds/ \
-            tools/animation_editor/ \
             scripts/ \
             || echo "::error::Code formatting issues found. Run 'black .' to fix."
           echo "::endgroup::"
@@ -125,7 +124,6 @@ jobs:
             src/rob_box_voice/ \
             src/rob_box_animations/ \
             src/ros2leds/ \
-            tools/animation_editor/ \
             scripts/ \
             --max-line-length=120 \
             --extend-ignore=E203,W503,E501 \
@@ -142,7 +140,6 @@ jobs:
             src/rob_box_voice/ \
             src/rob_box_animations/ \
             src/ros2leds/ \
-            tools/animation_editor/ \
             scripts/ \
             --profile black \
             || echo "::warning::Import sorting issues. Run 'isort .' to fix."
