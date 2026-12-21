@@ -290,7 +290,8 @@ def test_robot_is_read_from_the_main_config():
     robot = tool.load_robot(str(CONFIG_DIR))
     assert robot.notes == ()
     assert robot.wheel_radius == pytest.approx(0.1143)
-    assert robot.wheel_separation == pytest.approx(1.11)
+    assert robot.wheel_separation == pytest.approx(0.67)  # колея на развороте по eRPM и ICP, пол 21.12 (#6733)
+    assert robot.wheel_separation == pytest.approx(tool.FALLBACK_WHEEL_SEPARATION)
     assert robot.footprint == tool.FALLBACK_FOOTPRINT
     assert robot.rotation_center_x == pytest.approx(-0.02)
 

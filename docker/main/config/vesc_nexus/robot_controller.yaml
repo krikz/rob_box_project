@@ -93,16 +93,16 @@ diff_drive_controller:
     # Линейная скорость (м/с)
     linear:
       x:
-        max_velocity: 2.0           # м/с (~7.2 км/ч максимум)
-        min_velocity: -2.0          # Назад
+        max_velocity: 1.0           # м/с — потолок колеса 2,15 м/с при 41 В, wheel_cmd_limit 15 рад/с (#6733)
+        min_velocity: -1.0          # Назад
         max_acceleration: 1.0       # м/с²
         max_deceleration: -1.0
 
     # Угловая скорость (рад/с)
     angular:
       z:
-        max_velocity: 3.0           # рад/с (~172°/с)
-        min_velocity: -3.0
+        max_velocity: 2.0           # рад/с; при колее 0,380 внешнему колесу 1,38 м/с (#6733)
+        min_velocity: -2.0
         max_acceleration: 2.0       # рад/с²
         max_deceleration: -2.0
 
