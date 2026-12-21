@@ -42,7 +42,7 @@ SITE_WORKFLOW = REPO / ".github" / "workflows" / "L-Build Site Image.yml"
 SITE_BUILDER = "scripts/ci/build_site_image.py"
 # Ветки, чьи чекауты выкатывают с консолью площадки Lyrical: линия переноса и — после перехода — develop.
 PUSH_BRANCHES = ["feature/lyrical", "develop"]
-QUEST_DOCKERFILE = "docker/sound/quest/Dockerfile"
+QUEST_DOCKERFILE = "docker/site/quest/Dockerfile"
 SERVICE = "quest"
 LABEL_NAME = "rob-box.source-hash"
 # Не попадают в образ: документация и служебные файлы git. Сборщик клиента (Vite) их не берёт в статику.
@@ -153,14 +153,14 @@ def test_groups_are_read_as_the_build_reads_them() -> None:
 
 def test_every_file_the_dockerfile_copies_changes_the_fingerprint() -> None:
     sources = _copy_sources(REPO / QUEST_DOCKERFILE)
-    assert "docker/sound/scripts/quest/start_quest.sh" in sources, "разбор COPY потерял строки Dockerfile"
+    assert "docker/site/quest/scripts/start_quest.sh" in sources, "разбор COPY потерял строки Dockerfile"
     missing: list[str] = []
     for source in sources:
         files = _files_of(source)
         assert files, f"COPY {source}: в git нет ни одного файла по этому пути — сборка упадёт"
         missing += [name for name in files if _in_image(name) and not _covered(name)]
     assert not missing, (
-        "файлы, которые docker/sound/quest/Dockerfile копирует в образ, не покрыты группами source_hash записи quest "
+        "файлы, которые docker/site/quest/Dockerfile копирует в образ, не покрыты группами source_hash записи quest "
         "(docker/build-manifest.yaml) — их правка не изменит отпечаток, и шаг выкатки сочтёт консоль прежней: "
         f"{missing[:20]}"
     )

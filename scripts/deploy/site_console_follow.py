@@ -94,7 +94,7 @@ DEFAULT_WS_PORT = "8766"
 ROBOT_HEARD_MAX_AGE_MS = 5000
 #: Метка образа с коммитом, из которого он собран (ставит сборка).
 REVISION_LABEL = "org.opencontainers.image.revision"
-#: Метки отпечатка входов образа (#6543): ставят последние строки docker/sound/quest/Dockerfile.
+#: Метки отпечатка входов образа (#6543): ставят последние строки docker/site/quest/Dockerfile.
 FINGERPRINT_LABEL = "rob-box.source-hash"
 DISTRO_LABEL = "rob-box.ros-distro"
 FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{64}$")

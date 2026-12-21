@@ -176,7 +176,7 @@ Quest-сцене. Ориентир — **≤ 200 ms** (meta-quest-api.md §7).
 3. Разница = latency.
 
 Если > 200 ms — проверить `flush_interval -1` в Caddyfile
-(см. `docker/sound/quest/Caddyfile` §reverse_proxy).
+(см. `docker/site/quest/Caddyfile` §reverse_proxy).
 
 ---
 

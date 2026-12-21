@@ -26,7 +26,7 @@ from tests.unit.core_source import CORE_PACKAGES
 
 REPO = Path(__file__).resolve().parents[3]
 QUEST_SRC = REPO / "src" / "rob_box_quest" / "rob_box_quest"
-QUEST_DOCKERFILE = REPO / "docker" / "sound" / "quest" / "Dockerfile"
+QUEST_DOCKERFILE = REPO / "docker" / "site" / "quest" / "Dockerfile"
 MSGS_DOCKERFILE = REPO / "docker" / "msgs" / "Dockerfile"
 MANIFEST = REPO / "docker" / "build-manifest.yaml"
 
@@ -108,12 +108,12 @@ def test_every_imported_project_package_is_in_the_image() -> None:
             continue
         if package in CORE_PACKAGES:
             assert CORE_PIN_INSTALL.search(dockerfile), (
-                f"{where} импортирует {package} (ядро диалога), а docker/sound/quest/Dockerfile не ставит "
+                f"{where} импортирует {package} (ядро диалога), а docker/site/quest/Dockerfile не ставит "
                 "rob-box-dialog-core по пину"
             )
             continue
         assert package in built_here, (
-            f"{where} импортирует {package}, а docker/sound/quest/Dockerfile его не собирает "
+            f"{where} импортирует {package}, а docker/site/quest/Dockerfile его не собирает "
             f"(--packages-select: {sorted(built_here)}) и в образе msgs его нет ({sorted(from_msgs_image)})"
         )
         assert f"COPY src/{package}/{package} /ws/src/{package}/{package}" in dockerfile, (
@@ -137,7 +137,7 @@ def test_sources_of_built_packages_rebuild_the_image() -> None:
 def test_dialog_core_comes_from_the_pin_not_from_the_copy() -> None:
     """#4932 шаг 2: ядро в образе — пакет пина. Копия src/ не собирается, не копируется и не стоит в хеше исходников."""
     dockerfile = QUEST_DOCKERFILE.read_text(encoding="utf-8")
-    assert CORE_PIN_INSTALL.search(dockerfile), "docker/sound/quest/Dockerfile не ставит rob-box-dialog-core по пину"
+    assert CORE_PIN_INSTALL.search(dockerfile), "docker/site/quest/Dockerfile не ставит rob-box-dialog-core по пину"
     built_here = _colcon_selected(QUEST_DOCKERFILE)
     source_paths = _quest_source_paths()
     for package in sorted(CORE_PACKAGES):

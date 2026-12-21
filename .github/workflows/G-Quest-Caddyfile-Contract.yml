@@ -10,10 +10,10 @@ name: "G: Quest Caddyfile Contract"
 #   «красивым PASS», от которого он должен защищать (ADR-0018).
 #
 # Что проверяем:
-#   docker/sound/quest/Caddyfile склеивает HTTPS (443/8443) с aiohttp-
+#   docker/site/quest/Caddyfile склеивает HTTPS (443/8443) с aiohttp-
 #   приложением quest_node. Оба маршрута (/healthz и /quest) отдаёт ОДНО
 #   приложение (server/ws_server.py::build_app), поэтому обязаны смотреть в
-#   один upstream-порт = WS_PORT из docker-compose.
+#   один upstream-порт = WS_PORT из docker/site/compose.site.yaml.
 #
 #   Регресс, который это ловит (t_0b926b23): /healthz проксировался на :8765 —
 #   порт соседнего voice-action-server (host-network), который тоже отвечает
@@ -34,8 +34,8 @@ on:
       - main
       - 'feature/**'
     paths:
-      - 'docker/sound/quest/Caddyfile'
-      - 'docker/sound/docker-compose.yaml'
+      - 'docker/site/quest/Caddyfile'
+      - 'docker/site/compose.site.yaml'
       - 'tools/dev/test_quest_caddyfile.py'
       - 'tools/dev/quest_smoke_lib.py'
       - 'tools/dev/test_quest_smoke_lib.py'
@@ -49,8 +49,8 @@ on:
       - develop
       - 'feature/**'
     paths:
-      - 'docker/sound/quest/Caddyfile'
-      - 'docker/sound/docker-compose.yaml'
+      - 'docker/site/quest/Caddyfile'
+      - 'docker/site/compose.site.yaml'
       - 'tools/dev/test_quest_caddyfile.py'
       - 'tools/dev/quest_smoke_lib.py'
       - 'tools/dev/test_quest_smoke_lib.py'

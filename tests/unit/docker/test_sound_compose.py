@@ -74,15 +74,16 @@ def test_moved_files_left_vision() -> None:
         "scripts/supervisor/start_supervisor.sh",
         # волна 2 (PR-7): арбитр берёт свой скрипт рядом со start_supervisor.sh
         "scripts/supervisor/start_arbiter.sh",
-        "scripts/quest/start_quest.sh",
         "scripts/telegram_bot/start_telegram_bot.sh",
         "config/telegram_bot/telegram_bot.yaml",
-        "quest/Dockerfile",
-        "quest/Caddyfile",
         "telegram_bot/Dockerfile",
     ):
         assert not (VISION / rel).exists(), f"docker/vision/{rel} вернулся"
         assert (SOUND / rel).exists(), f"docker/sound/{rel} нет"
+    # Консоль Quest уехала дальше — на площадку (21.12.2026): ни на Vision, ни на Sound её файлов нет.
+    for rel in ("scripts/quest/start_quest.sh", "quest/Dockerfile", "quest/Caddyfile"):
+        assert not (VISION / rel).exists(), f"docker/vision/{rel} вернулся"
+        assert not (SOUND / rel).exists(), f"docker/sound/{rel} вернулся — консоль живёт в docker/site"
     # каталоги supervisor/quest/telegram на Vision не должны остаться даже пустыми
     for rel in ("scripts/supervisor", "scripts/quest", "scripts/telegram_bot", "quest", "telegram_bot"):
         assert not (VISION / rel).exists(), f"docker/vision/{rel} остался"
@@ -131,11 +132,12 @@ def test_zenoh_router_of_sound_pi() -> None:
 
 
 def test_quest_console_lives_on_the_site_only() -> None:
-    """Консоль Quest — сервис площадки (ADR-0178 Э3, #5848): на Sound Pi её нет, а образ и скрипт — здесь.
+    """Консоль Quest — сервис площадки (ADR-0178 Э3, #5848): на роботе её нет, образ и скрипт — в docker/site.
 
-    Образ консоли собирается из docker/sound/quest/Dockerfile (под площадку — scripts/ci/build_site_image.py),
-    стек площадки берёт отсюда же скрипт запуска и конфиги. До #5848 каждая выкатка поднимала на роботе вторую
-    консоль рядом с консолью площадки — два quest_node на одного робота (ADR-0178 §4).
+    Образ консоли собирается из docker/site/quest/Dockerfile (под площадку — scripts/ci/build_site_image.py),
+    скрипт запуска — docker/site/quest/scripts; с Sound стек площадки берёт только конфиги (voice_presets.yaml).
+    До #5848 каждая выкатка поднимала на роботе вторую консоль рядом с консолью площадки — два quest_node на
+    одного робота (ADR-0178 §4).
     """
     for pi in ("sound", "vision", "main"):
         services = _compose(REPO_ROOT / "docker" / pi)["services"]
@@ -146,10 +148,12 @@ def test_quest_console_lives_on_the_site_only() -> None:
     site = yaml.safe_load((REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8"))
     site_quest = site["services"]["quest"]
     assert site_quest["container_name"] == "rob-box-quest-site"
-    assert "../sound/scripts/quest:/scripts:ro" in site_quest["volumes"]
-    assert (SOUND / "scripts/quest/start_quest.sh").is_file()
-    dockerfile = (SOUND / "quest" / "Dockerfile").read_text(encoding="utf-8")
-    assert "docker/sound/quest/Caddyfile" in dockerfile and "docker/vision" not in dockerfile.replace("Vision Pi", "")
+    site_dir = REPO_ROOT / "docker" / "site"
+    assert "./quest/scripts:/scripts:ro" in site_quest["volumes"]
+    assert (site_dir / "quest" / "scripts" / "start_quest.sh").is_file()
+    dockerfile = (site_dir / "quest" / "Dockerfile").read_text(encoding="utf-8")
+    assert "docker/site/quest/Caddyfile" in dockerfile
+    assert "docker/sound/quest" not in dockerfile and "docker/vision" not in dockerfile.replace("Vision Pi", "")
 
 def test_wave2_telegram_bot_reads_host_resources_that_exist_on_sound() -> None:
     bot = _compose(SOUND)["services"]["telegram-bot"]

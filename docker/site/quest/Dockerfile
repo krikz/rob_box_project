@@ -1,34 +1,26 @@
 # syntax=docker/dockerfile:1.7
-# Dockerfile для Meta Quest WebXR-консоли (Phase 1.6, ADR-0027)
+# Консоль Meta Quest (WebXR) площадки — образ `quest` (ADR-0027, ADR-0178).
 #
-# Лёгкий runtime поверх ros2-zenoh базы (НЕ voice-assistant!):
+# Образ нужен только площадке: на роботе консоли нет с 15.12.2026 (#5848, `site_only` в docker/build-manifest.yaml).
+# Собирает его scripts/ci/build_site_image.py под linux/amd64 (руками или «L: Build Site Image»), запускает
+# docker/site/compose.site.yaml. До 21.12.2026 файлы лежали в docker/sound/ (консоль жила на Sound Pi).
+#
+# Лёгкий runtime поверх ros2-zenoh базы (НЕ voice-assistant):
 #   - Stage 1 (builder): node:20-alpine собирает webxr_client (Vite).
 #   - Stage 1.5: caddy:2-alpine даёт бинарь caddy (~45 MB, offline-safe).
-#   - Stage 2 (runtime): rob_box_base:ros2-zenoh-humble + apt ros-* пакеты
+#   - Stage 2 (runtime): rob_box_base:ros2-zenoh-<дистрибутив> + apt ros-* пакеты
 #     (ament_cmake/rosidl/audio_common_msgs/std/sensor/geometry/nav-msgs)
 #     + pip aiohttp/msgpack/opencv-python-headless + pip ядро диалога
 #     rob-box-dialog-core по пину (rob_box_core, #4932) + colcon build
 #     rob_box_supervisor + rob_box_quest.
 #
-# ARCH-quest (#2278): ранее наследовались от voice-assistant-humble-...
-# (RUNTIME_IMAGE). Это тянуло ~10 GB pytorch/Renardo/vosk в образ,
-# build-quest = 5m40s (run #34342854085) + deploy на Vision Pi тянул эти
-# слои по сети. rob_box_quest нужен только rclpy + aiohttp + msgpack +
-# opencv-python-headless + caddy-бинарь — всё это есть в ros2-zenoh
-# базе либо ставится парой apt-get/pip3 строк. База rob_box_base:ros2-zenoh
-# — это ros:humble-ros-base + rmw_zenoh_cpp (zenoh-роутинг, нужный
-# quest_node для /cmd_vel_quest и /odom подписок). Итоговый образ ~200 MB
-# вместо ~10 GB, build параллельно с voice-assistant (нет needs-зависимости).
-#
-# Зависимость от webxr_client: Phase 1.4/1.5 должны быть merged в
-# текущую ветку ДО сборки этого образа (build контекст — корень репо,
-# см. docker/sound/supervisor/Dockerfile как эталон по структуре).
-# Когда Phase 1.5 приедет в develop — этот Dockerfile начнёт собираться
-# «как есть». До тех пор CI на нём даст ошибку COPY про отсутствующий
-# путь — это явный сигнал зависимости, не silent degradation (ADR-0018).
+# ARCH-quest (#2278): раньше образ наследовался от voice-assistant (RUNTIME_IMAGE) и тянул ~10 GB
+# pytorch/Renardo/vosk. rob_box_quest нужен только rclpy + aiohttp + msgpack + opencv-python-headless +
+# caddy-бинарь — всё это есть в ros2-zenoh базе (ros:<дистрибутив>-ros-base + rmw_zenoh_cpp) либо ставится парой
+# строк apt/pip. Итоговый образ — сотни мегабайт, а не ~10 GB.
 #
 # Источники истины:
-#   - docs/adr/0027-meta-quest-ar-control.md §4.1, §4.5
+#   - docs/adr/0027-meta-quest-ar-control.md §4.1, §4.5; docs/adr/0178-quest-console-as-site-service.md
 #   - docs/architecture/meta-quest-api.md §1, §3
 #   - docker/base/Dockerfile.ros2-zenoh (база)
 #   - docker/sound/supervisor/Dockerfile (паттерн COPY-этапов)
@@ -39,11 +31,9 @@ ARG BUILDER_IMAGE=node:20-alpine
 # Его COPY в runtime layer — не apk add (dl-cdn на Katana отрезан,
 # см. raw-evidence #32894150667). Бинарь ~45 MB, кешируется отдельно.
 ARG CADDY_BUILDER=caddy:2-alpine
-# Runtime: rob_box_base:ros2-zenoh-{DISTRO} — лёгкая база (ros:humble-ros-base
-# + rmw_zenoh_cpp). /opt/ros/lyrical/setup.sh и rclpy здесь уже есть
+# Runtime: rob_box_base:ros2-zenoh-<дистрибутив> — лёгкая база (ros:<дистрибутив>-ros-base
+# + rmw_zenoh_cpp). /opt/ros/${ROS_DISTRO}/setup.sh и rclpy здесь уже есть
 # (нужны quest_node для publish Twist / subscribe LaserScan, Odometry).
-# ARCH-quest (#2278): раньше стоял voice-assistant-humble-... — это тянуло
-# ~10 GB pytorch/Renardo/vosk; rob_box_base:ros2-zenoh — это ~250 MB.
 ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO:-lyrical}
 
 # ============================================================
@@ -116,7 +106,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # ARCH-quest (#2278): ставим ТОЛЬКО нужные apt-пакеты поверх
-# ros2-zenoh базы. ros2-zenoh = ros:humble-ros-base + rmw_zenoh_cpp, поэтому
+# ros2-zenoh базы. ros2-zenoh = ros:<дистрибутив>-ros-base + rmw_zenoh_cpp, поэтому
 # rclpy + zenoh-транспорт уже есть. Не ставим:
 #   - pytorch / renardo / vosk / silero / resemblyzer / supercollider / etc.
 #     Всё это нужно только voice-assistant (TTS/STT/LED-анимации), но НЕ
@@ -141,9 +131,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 #   6. ros-lyrical-audio-common-msgs — quest_node импортирует
 #      `from audio_common_msgs.msg import AudioData` (для /avatar/voice_in).
 #      Есть в apt (поиск `apt-cache show ros-lyrical-audio-common-msgs`),
-#      весия 0.4.0. Раньше собиралось из upstream в voice_base (см. там
-#      коммент "пакет недоступен через apt для Humble" — это устарело,
-#      в jammy-pockets он появился; apt быстрее git clone + colcon build).
+#      версия 0.4.0. apt быстрее git clone + colcon build.
 #   7. ros-lyrical-nav2-msgs (issue #3151) — action NavigateToPose для nav-цели
 #      из VR (rob_box_quest/nav2_goal.py). Импорт ленивый: без пакета нода
 #      жива, но nav_goal отвечает nack nav2_unavailable. Тот же apt-пакет
@@ -219,7 +207,7 @@ COPY --from=webxr-builder /build/dist /srv/quest_static
 # ============================================================
 # Сборка rob_box_quest (ament_python) — образец supervisor/Dockerfile
 # ============================================================
-# /ws/src в ros2-zenoh базе НЕ существует (это ros:humble-ros-base без
+# /ws/src в ros2-zenoh базе НЕ существует (это ros:<дистрибутив>-ros-base без
 # colcon-workspace). Создаём заранее, иначе COPY на /ws/src/... упадёт
 # "no such file or directory". voice_assistant/Dockerfile делает это в
 # WORKDIR+RUN mkdir -p в самом начале — мы следуем тому же паттерну.
@@ -291,11 +279,11 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && head -n 1 /ws/install/rob_box_quest/lib/rob_box_quest/quest_node | grep -q '^#!/opt/robbox-venv/bin/python'
 
 # Caddyfile + entry-script
-COPY docker/sound/quest/Caddyfile        /etc/caddy/Caddyfile
-COPY docker/sound/scripts/quest/start_quest.sh /scripts/start_quest.sh
+COPY docker/site/quest/Caddyfile               /etc/caddy/Caddyfile
+COPY docker/site/quest/scripts/start_quest.sh  /scripts/start_quest.sh
 RUN chmod +x /scripts/start_quest.sh
 
-# /etc/caddy — rob_box_base:ros2-zenoh (ros:humble-ros-base) его НЕ
+# /etc/caddy — rob_box_base:ros2-zenoh (ros:<дистрибутив>-ros-base) его НЕ
 # содержит, но COPY /etc/caddy/Caddyfile автоматически создаст родительскую
 # директорию. start_quest.sh пишет серты в /certs (volume).
 

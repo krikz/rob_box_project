@@ -582,10 +582,10 @@
 
 | Что | Чем доказано (Шкипер) | Что сделать |
 |---|---|---|
-| `docker/sound/quest/` (Dockerfile, Caddyfile) и `docker/sound/scripts/quest/start_quest.sh` лежат в каталоге Sound Pi | образ `site_only` (`docker/build-manifest.yaml`), запускает его только `docker/site/compose*.yaml`; на роботе консоли нет с 15.12.2026 | перенести в `docker/site/quest/` и `docker/site/scripts/` вместе с манифестом, томами трёх compose и стражами `tests/unit/docker/test_site_*`, `test_quest_image_pip_env.py` — отдельным PR, меняет пути сборки образа |
-| 8 строк комментариев про `ros:humble-ros-base` и `voice-assistant-humble` в `docker/sound/quest/Dockerfile` | `git grep -n humble` | переписать при переносе: база — `rob_box_base:ros2-zenoh-<дистрибутив>` |
-| `scripts/quest/probe_record.sh:48` — умолчание `${ROS_DISTRO:-humble}` | в контейнере `nav2` переменная задана, работает и на Lyrical | убрать умолчание |
-| `src/rob_box_quest/rob_box_quest/streams/camera.py:9` — «без `cv_bridge`: собран под numpy 1.x» | пояснение обхода | перепроверить на Lyrical отдельной карточкой после запуска |
+| `docker/sound/quest/` (Dockerfile, Caddyfile) и `docker/sound/scripts/quest/start_quest.sh` лежат в каталоге Sound Pi | образ `site_only` (`docker/build-manifest.yaml`), запускает его только `docker/site/compose*.yaml`; на роботе консоли нет с 15.12.2026 | **сделано 21.12.2026:** всё в `docker/site/quest/` (Dockerfile, Caddyfile, `scripts/start_quest.sh` — не в `docker/site/scripts/`: тот каталог томом берут ворота, и шаг выкатки просил бы перезапустить их из-за скрипта консоли) — с манифестом, томами трёх compose, фильтрами workflow и стражами |
+| 8 строк комментариев про `ros:humble-ros-base` и `voice-assistant-humble` в `docker/sound/quest/Dockerfile` | `git grep -n humble` | **сделано 21.12.2026** при переносе |
+| `scripts/quest/probe_record.sh:48` — умолчание `${ROS_DISTRO:-humble}` | в контейнере `nav2` переменная задана, работает и на Lyrical | **сделано 21.12.2026**: без `ROS_DISTRO` — понятная ошибка |
+| `src/rob_box_quest/rob_box_quest/streams/camera.py:9` — «без `cv_bridge`: собран под numpy 1.x» | пояснение обхода | **проверено 21.12.2026** на `quest-lyrical-dev-162145b-amd64`: numpy 2.3.5, пакета `cv_bridge` в образе нет — кадр по-прежнему numpy + `cv2.imencode`; пояснение переписано |
 | `docs/runbooks/quest-site-probe.md` — регламент вперемешку с дневником пробы Э1 | 780 строк, регламент — разделы 3, 5, 6, 8 | после переключения разделить: регламент площадки и история пробы → `docs/research/` |
 | образы `quest-humble-dev-*-amd64` и база `ros2-zenoh-humble-amd64` в реестре katana | список тегов реестра | оставить последний Humble на срок отката, остальное убрать |
 | каталог `~/rob_box_site_lyr_trial/` на katana | пробы до переноса в репозиторий | удалит после переключения |
