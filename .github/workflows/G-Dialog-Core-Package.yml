@@ -8,7 +8,7 @@ name: "G: Dialog Core Package"
 #     ядро в прогоне взято из пакета (ROB_BOX_CORE_FROM_PACKAGE=1);
 #   * сухой стенд и консоль (tests/unit/dialog: фейковая LLM за настоящим мостом команд) и dry_marathon.py --list;
 #   * гард пина (#4938): тот же venv как ROB_BOX_DIALOG_CORE_PREFIX, проба импорта из site-packages
-#     (в Unit Tests (ROS2 Humble) venv нет — там тест пропускается, здесь обязан пройти, не skip).
+#     (в Unit Tests (ROS2 Lyrical) venv нет — там тест пропускается, здесь обязан пройти, не skip).
 # 3.10 - Python робота (ROS Humble), 3.11/3.12 - критерий П4 эпика #4236 (колонка, консоль на Windows).
 #
 # Локально (из корня чекаута):
@@ -121,7 +121,7 @@ jobs:
           "$VENV/bin/pytest" -v -p no:cacheprovider -o addopts= tests/unit/dialog
           "$VENV/bin/python" scripts/dialog/dry_marathon.py --acts 1 --list
 
-      # #4938: гард пина. В Unit Tests (ROS2 Humble) venv нет — там тест пропускается.
+      # #4938: гард пина. В Unit Tests (ROS2 Lyrical) venv нет — там тест пропускается.
       # Здесь префикс есть, и тот же тест обязан пройти, не skip. Префикс — не packaging/
       # этого чекаута: проба сверяет тег Dockerfile в direct_url, а локальная установка
       # пишет file://. Ставим git-тег, как образ (install_pin.sh влит в #4939).
