@@ -1,10 +1,10 @@
 # План миграции: ROS 2 Humble Hawksbill → ROS 2 Lyrical Luth
 
-> **Статус:** 📋 План (обсуждён 2026-07-27)  
+> **Статус:** 🗄️ Исторический — план попытки перехода 27.07.2026, в таком виде не исполнялся. Переход сделан эпиком #6302: `develop` = Lyrical с 21.12.2026 (PR #6777, `50dddbcbd`); испытание — [runbooks/lyrical-first-trial.md](../runbooks/lyrical-first-trial.md), что нового в Lyrical — [research/2026-12-20-lyrical-new-features.md](../research/2026-12-20-lyrical-new-features.md)  
 > **Ветка:** `feature/lyrical` ← `develop` (Humble)  
 > **Дата:** 2026-07-27  
 > **Автор:** AI-assisted planning  
-> **Решения:** [05-CONTEXT.md](../.planning/phases/05-lyrical-migration/05-CONTEXT.md)
+> **Решения:** `05-CONTEXT.md` прошлой попытки — каталог `.planning/` удалён (ADR-0163, опись уборки `docs/research/2026-12-20-lyrical-cleanup-inventory.md` §2), есть в git-истории
 
 ---
 
@@ -269,4 +269,4 @@ RUN echo "source ${WS}/install/setup.bash" >> /root/.bashrc
 ---
 
 *План создан на основе успешного опыта миграции humble→kilted (ветка `feature/kilted`, 13 коммитов, ~200 файлов).*
-*Обсуждён и скорректирован 2026-07-27. Решения зафиксированы в `.planning/phases/05-lyrical-migration/05-CONTEXT.md`.*
+*Обсуждён и скорректирован 2026-07-27. Решения были в `.planning/phases/05-lyrical-migration/05-CONTEXT.md` (каталог удалён, есть в git-истории).*
