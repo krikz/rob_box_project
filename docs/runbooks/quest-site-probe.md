@@ -46,8 +46,8 @@
 3. Владелец у робота. Робот стоит на подставке: колёса не касаются пола.
 4. На трёх платах чекаут `develop` не старше PR со стеком площадки. На katana стек стоит в своём каталоге —
    отдельном клоне `develop` (`~/rob_box_site/repo`): общий `~/rob_box_project` там обновлять нельзя, им
-   пользуются раннеры сборки. Клону хватает каталогов `docker/site`, `docker/common`, `docker/sound/config`,
-   `docker/sound/scripts/quest`. Консоль берёт эти каталоги томами, а не из образа. Перед запуском консоли
+   пользуются раннеры сборки. Клону хватает каталогов `docker/site` (в нём и скрипт запуска консоли `docker/site/quest/scripts`),
+   `docker/common`, `docker/sound/config`. Консоль берёт эти каталоги томами, а не из образа. Перед запуском консоли
    поставьте клон на коммит её образа (раздел 3.5).
 5. Канал Wi-Fi katana проверен, пока katana в сети площадки без провода. На katana, из клона `develop`:
 
@@ -274,7 +274,7 @@ docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort
 ### 3.5. katana: консоль
 
 Скрипты запуска и шаблоны zenoh консоль берёт из клона томами: `docker/common/scripts`, `docker/common/config`,
-`docker/sound/config`, `docker/sound/scripts/quest`. Из образа они не берутся. Клон старше образа — новая консоль
+`docker/sound/config`, `docker/site/quest/scripts`. Из образа они не берутся. Клон старше образа — новая консоль
 работает со старыми скриптами и шаблонами. 14.12.2026 клон отстал от образа на 119 коммитов: консоль из образа
 `dev-4fc9670` печатала два предупреждения zenoh об устаревших ключах, убранных из шаблона днём раньше (#5699).
 
@@ -285,7 +285,7 @@ set -a; . ~/rob_box_site/site.env; set +a
 commit=$(echo "$QUEST_TAG" | sed -E 's/^dev-([0-9a-f]+).*/\1/')
 git -C ~/rob_box_site/repo fetch origin
 git -C ~/rob_box_site/repo checkout --detach "$commit"
-git -C ~/rob_box_site/repo diff --stat "$commit" -- docker/site docker/common docker/sound/config docker/sound/scripts/quest
+git -C ~/rob_box_site/repo diff --stat "$commit" -- docker/site docker/common docker/sound/config
 ```
 
 Проверка: команда `checkout` печатает `HEAD is now at <хеш>`; последняя команда ничего не печатает. Команда

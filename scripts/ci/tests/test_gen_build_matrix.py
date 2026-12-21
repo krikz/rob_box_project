@@ -566,8 +566,8 @@ def test_source_hash_spec_keeps_group_order_for_multi_group_services():
         # #6302: отпечаток входов образа площадки — всё, что Dockerfile копирует, сам Dockerfile, msgs и база
         "src/rob_box_quest/package.xml src/rob_box_quest/setup.py src/rob_box_quest/setup.cfg "
         "src/rob_box_quest/resource src/rob_box_supervisor/package.xml src/rob_box_supervisor/setup.py "
-        "src/rob_box_supervisor/setup.cfg src/rob_box_supervisor/resource docker/sound/quest/Dockerfile "
-        "docker/sound/quest/Caddyfile docker/sound/scripts/quest/start_quest.sh\t*",
+        "src/rob_box_supervisor/setup.cfg src/rob_box_supervisor/resource docker/site/quest/Dockerfile "
+        "docker/site/quest/Caddyfile docker/site/quest/scripts/start_quest.sh\t*",
         "docker/msgs/Dockerfile src/rob_box_dialog_msgs src/rob_box_perception_msgs src/rob_box_supervisor_msgs\t*",
         "docker/base/Dockerfile.ros2-zenoh docker/base/rmw_zenoh/default-configs.sha256\t*",
     ]

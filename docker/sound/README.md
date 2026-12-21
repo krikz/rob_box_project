@@ -9,7 +9,7 @@ LED-кольцо) и TTL-USB конвертер сенсорного хаба.
 | `voice-assistant`, `supercollider` | — | перенесены из `docker/vision` (`voice-action-server` удалён в ADR-0150 PR-7c ч.4в) |
 | `supervisor` (`avatar-supervisor`, ТАРС) | — | перенесён из `docker/vision` (ADR-0159 В8): пишет в тот же `data/voice/harness_voice.db`, что и `voice-assistant` |
 | `avatar-arbiter` | — | волна 2 (PR-7, В9, решение Шифу 20.10): образ `supervisor`, скрипт `docker/sound/scripts/supervisor/start_arbiter.sh` рядом со `start_supervisor.sh` |
-| ~~`quest`~~ | — | с 15.12.2026 не здесь: WebXR-консоль Meta Quest — сервис площадки, `docker/site/compose.site.yaml` (ADR-0178 Э3, #5848). Здесь остались её образ (`quest/Dockerfile`, `quest/Caddyfile`) и скрипт `scripts/quest/start_quest.sh` |
+| ~~`quest`~~ | — | с 15.12.2026 не здесь: WebXR-консоль Meta Quest — сервис площадки, `docker/site/compose.site.yaml` (ADR-0178 Э3, #5848). Её образ и скрипт запуска с 21.12.2026 тоже там: `docker/site/quest/` и `docker/site/quest/scripts/start_quest.sh` |
 | `telegram-bot` | — | волна 2: операторский Telegram-интерфейс, метрики `:9101`; список лиц — у владельца `/perception/people` на Vision Pi (#3655), диск не монтируется |
 | `sensor-bridge` | `sensors` | образ `perception`, нода `perception_bridge`; на роботе деплой поднимает его всегда, плату (`/dev/sensor_hub`) мост ждёт сам и переживает её перетыкание |
 | `cadvisor`, `promtail` | `monitoring` | как на Vision, лейбл `host: sound-pi` |

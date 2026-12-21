@@ -19,7 +19,7 @@ import shlex
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-QUEST_DOCKERFILE = REPO / "docker" / "sound" / "quest" / "Dockerfile"
+QUEST_DOCKERFILE = REPO / "docker" / "site" / "quest" / "Dockerfile"
 BASE_FAMILY = "ros2-zenoh"
 BASE_DOCKERFILE = REPO / "docker" / "base" / f"Dockerfile.{BASE_FAMILY}"
 VENV = "/opt/robbox-venv"

@@ -243,7 +243,7 @@ def test_fingerprint_label_is_required_and_names_the_distribution() -> None:
 def test_labels_are_the_ones_the_dockerfile_sets() -> None:
     """Имена меток — те, что ставят последние строки Dockerfile консоли (полноту отпечатка сверяет
     tests/unit/docker/test_quest_fingerprint.py)."""
-    dockerfile = (REPO_ROOT / "docker" / "sound" / "quest" / "Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (REPO_ROOT / "docker" / "site" / "quest" / "Dockerfile").read_text(encoding="utf-8")
     assert f'{site.FINGERPRINT_LABEL}="${{SOURCE_HASH}}"' in dockerfile
     assert f'{site.DISTRO_LABEL}="${{ROS_DISTRO}}"' in dockerfile
 

@@ -41,7 +41,7 @@ def avatar_state_codec() -> Optional[Codec]:
         except ImportError as exc:
             log.error(
                 "нет пакета rob_box_supervisor (%s): /avatar/state не разобрать — режим и владельцы "
-                "руля и голоса до шлема не дойдут. Пакет должен быть в образе quest (docker/sound/quest/Dockerfile)",
+                "руля и голоса до шлема не дойдут. Пакет должен быть в образе quest (docker/site/quest/Dockerfile)",
                 exc,
             )
             _codec = None

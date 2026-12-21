@@ -194,7 +194,7 @@ def test_audio_common_msgs_comes_from_apt_like_the_quest_console() -> None:
     instructions = _instructions(VOICE_BASE)
     package = "ros-${ROS_DISTRO}-audio-common-msgs"
     assert package in " ".join(line for line in instructions if "apt-get install" in line), "audio_common_msgs не из apt"
-    quest = _instructions(SOUND / "quest" / "Dockerfile")
+    quest = _instructions(REPO / "docker" / "site" / "quest" / "Dockerfile")
     assert package in " ".join(line for line in quest if "apt-get install" in line), "у консоли quest другой источник"
     text = "\n".join(instructions)
     assert "audio_common.git" not in text and "rosdep" not in text, "сборка audio_common_msgs из исходников вернулась"
