@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611,
-# #5711, #5952).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #4533, #5324, #5349, #5364, #5384, #5535,
+# #5611, #5711, #5952).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -78,6 +78,12 @@
 #      После установки — `sysctl -p` с этим файлом и сверка действующих значений; если ядро их не
 #      приняло, возвращаются прежний файл и прежние значения. Затем плата спрашивает шлюз с основного
 #      интерфейса (`ip neigh del` и один ping): по этому запросу роутер переучивает адрес платы сразу.
+#  12. Запись первых минут загрузки. host/common/boot-trace/robbox-boot-trace.sh → /usr/local/sbin/robbox-boot-trace,
+#      юнит robbox-boot-trace.service → /etc/systemd/system/; затем `systemctl daemon-reload`. Служба раз в секунду
+#      до 600-й секунды работы ядра пишет давление по диску, счётчики SD-карты и флаги питания в
+#      /var/log/robbox/boot-trace/: холодный старт Vision Pi после пропажи питания идёт 2–7 минут, и медленно уже
+#      в initramfs (#4533). При первой установке юнит включается, но не запускается: сработает со следующей
+#      загрузки. Позже скрипт его не включает и не выключает. Признак — ядро считает давление (/proc/pressure/io).
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -91,7 +97,8 @@
 # роли: файл, написанный руками или пакетом, остаётся как есть. Правило udev платы датчиков
 # обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
 # отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc). Файл ARP
-# ставится, если на плате есть каталог /etc/sysctl.d.
+# ставится, если на плате есть каталог /etc/sysctl.d. Запись загрузки — если ядро платы считает давление
+# (/proc/pressure/io).
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -174,6 +181,10 @@ TCP_PACING_SRC="$REPO/host/main/net/$TCP_PACING_UNIT"
 ARP_SYSCTL_SRC="$REPO/host/common/sysctl/60-robbox-arp.conf"
 ARP_SYSCTL_DIR="$root/etc/sysctl.d"
 ARP_SYSCTL_DST="$ARP_SYSCTL_DIR/60-robbox-arp.conf"
+BOOT_TRACE_SRC="$REPO/host/common/boot-trace"
+BOOT_TRACE_SCRIPT_DST="$root/usr/local/sbin/robbox-boot-trace"
+BOOT_TRACE_UNIT="robbox-boot-trace.service"
+BOOT_TRACE_PSI="$root/proc/pressure/io"
 
 pending=0
 synced=0
@@ -926,6 +937,74 @@ sync_arp_sysctl() {
 }
 
 
+# Что из файлов записи загрузки не совпадает с чекаутом: скрипт, юнит.
+boot_trace_differs() {
+    local differs=""
+    if ! cmp -s "$BOOT_TRACE_SRC/robbox-boot-trace.sh" "$BOOT_TRACE_SCRIPT_DST"; then
+        differs="скрипт"
+    fi
+    if ! cmp -s "$BOOT_TRACE_SRC/$BOOT_TRACE_UNIT" "$SYSTEMD_DIR/$BOOT_TRACE_UNIT"; then
+        differs="${differs:+$differs, }$BOOT_TRACE_UNIT"
+    fi
+    printf '%s' "$differs"
+}
+
+sync_boot_trace() {
+    local name="запись загрузки robbox-boot-trace" differs first_install=0
+    if [ ! -f "$BOOT_TRACE_SRC/robbox-boot-trace.sh" ]; then
+        echo "= $name: в чекауте нет host/common/boot-trace/robbox-boot-trace.sh — пропуск"
+        return 0
+    fi
+    if [ ! -f "$BOOT_TRACE_PSI" ]; then
+        echo "— $name: ядро не считает давление (нет /proc/pressure/io) — пропуск"
+        return 0
+    fi
+    differs="$(boot_trace_differs)"
+    if [ -z "$differs" ]; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$SYSTEMD_DIR/$BOOT_TRACE_UNIT" ]; then
+        first_install=1
+        echo "~ $name: на плате нет — чем занят диск в первые минуты холодного старта, не видно (#4533)"
+    else
+        echo "~ $name: отличается от чекаута ($differs)"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -D -m 0755 "$BOOT_TRACE_SRC/robbox-boot-trace.sh" "$BOOT_TRACE_SCRIPT_DST"; then
+        echo "✗ $name: установка скрипта не удалась" >&2
+        return 1
+    fi
+    if ! as_root install -m 0644 "$BOOT_TRACE_SRC/$BOOT_TRACE_UNIT" "$SYSTEMD_DIR/$BOOT_TRACE_UNIT"; then
+        echo "✗ $name: установка $BOOT_TRACE_UNIT не удалась" >&2
+        return 1
+    fi
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файлы установлены, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    # Первая установка включает юнит, но не запускает: запись нужна с начала загрузки, а сейчас плата давно
+    # работает. Позже скрипт его не включает и не выключает: выключенный руками остаётся выключенным.
+    if [ "$first_install" -eq 1 ] && ! as_root systemctl enable "$BOOT_TRACE_UNIT"; then
+        echo "✗ $name: файлы установлены, но юнит не включился" >&2
+        return 1
+    fi
+    differs="$(boot_trace_differs)"
+    if [ -n "$differs" ]; then
+        echo "✗ $name: после установки всё ещё отличается от чекаута ($differs)" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    if [ "$first_install" -eq 1 ]; then
+        echo "  установлены $BOOT_TRACE_SCRIPT_DST и $BOOT_TRACE_UNIT; юнит включён, запишет следующую загрузку"
+    else
+        echo "  обновлены $BOOT_TRACE_SCRIPT_DST и $BOOT_TRACE_UNIT; юнит не включался и не выключался"
+    fi
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -937,9 +1016,10 @@ sync_chrony_conf || failed=$((failed + 1))
 sync_sensor_hub_udev || failed=$((failed + 1))
 sync_tcp_pacing || failed=$((failed + 1))
 sync_arp_sysctl || failed=$((failed + 1))
+sync_boot_trace || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 11. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 12. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
