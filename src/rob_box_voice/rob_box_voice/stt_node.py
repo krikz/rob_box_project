@@ -322,6 +322,7 @@ from rob_box_dialog import address  # noqa: E402 — как соседние и�
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
+from rob_box_voice.core import yandex_phases  # noqa: E402 — #6702, порядок проходов Yandex
 
 
 def _run_recognition(
@@ -459,6 +460,8 @@ class STTNode(Node):
     #: У узла без них (собранного ``__new__`` в тестах) срок от длины не зависит, как до #6691.
     yandex_timeout_per_audio_s: float = 0.0
     yandex_timeout_margin_s: float = 0.0
+    #: Порядок проходов Yandex (#6702) — из параметра ``yandex_phase_order``; у узла без него — прежний.
+    yandex_phase_order: tuple = yandex_phases.DEFAULT_ORDER
 
     def __init__(self, *, occasion_gate: OccasionGate | None = None) -> None:
         # ADR-0101 §3.3.5 / Issue #2536 / PR-E: «unclear cooldown» идёт
@@ -524,6 +527,8 @@ class STTNode(Node):
         # max(yandex_timeout_s, per_audio·длина + margin), см. stt_fallback.audio_timeout_s.
         self.declare_parameter("yandex_timeout_per_audio_s", YANDEX_TIMEOUT_PER_AUDIO_S)
         self.declare_parameter("yandex_timeout_margin_s", YANDEX_TIMEOUT_MARGIN_S)
+        # #6702: порядок проходов по готовой фразе; второй — только при пустом первом (core/yandex_phases.py).
+        self.declare_parameter("yandex_phase_order", list(yandex_phases.DEFAULT_ORDER))
         self.declare_parameter("yandex_max_retries", DEFAULT_YANDEX_MAX_RETRIES)
         self.declare_parameter("retry_backoff_s", 1.0)
         self.declare_parameter("min_text_chars", DEFAULT_MIN_TEXT_CHARS)
@@ -618,6 +623,7 @@ class STTNode(Node):
         self.yandex_timeout_s: float = float(self.get_parameter("yandex_timeout_s").value)
         self.yandex_timeout_per_audio_s = float(self.get_parameter("yandex_timeout_per_audio_s").value)
         self.yandex_timeout_margin_s = float(self.get_parameter("yandex_timeout_margin_s").value)
+        self.yandex_phase_order = yandex_phases.parse_order(self.get_parameter("yandex_phase_order").value)
         self.yandex_max_retries: int = int(self.get_parameter("yandex_max_retries").value)
         self.retry_backoff_s: float = float(self.get_parameter("retry_backoff_s").value)
         self.min_text_chars: int = int(self.get_parameter("min_text_chars").value)
@@ -1674,38 +1680,24 @@ class STTNode(Node):
                 "непроверенная гипотеза, усиление НЕ применяется"
             )
 
-        # Фаза 1: REAL_TIME + speech_analysis (production-настройки, нужны
-        # для speaker_tag и «булька» — issue #1077/#1251).
-        text_phase1 = self._recognize_yandex_phase(
-            audio_bytes,
-            phase="REAL_TIME",
-            enable_speech_analysis=True,
+        # Проходы по ``yandex_phase_order`` (#6702), второй — только при пустом первом (#1477). REAL_TIME — со
+        # speech_analysis (speaker_tag, partial для перебивания); FULL_DATA разбирает всю фразу одним проходом, без
+        # streaming EOU — устойчив к гонкам EOU на коротких фразах с pre-roll и в 3–5 раз быстрее на готовой фразе.
+        text, phase = yandex_phases.first_text(
+            self.yandex_phase_order,
+            lambda name: self._recognize_yandex_phase(
+                audio_bytes,
+                phase=name,
+                enable_speech_analysis=name == yandex_phases.REAL_TIME,
+            ),
+            on_next=lambda done, following: self.get_logger().info(
+                f"📊 [issue 1477] {done}=empty → {following}"
+            ),
         )
-        if text_phase1:
-            return text_phase1
-
-        # Issue #1477 — фаза 2 fallback: FULL_DATA без speech_analysis.
-        # FULL_DATA обрабатывает всю фразу целиком, без streaming EOU —
-        # устойчив к гонкам EOU на коротких фразах с pre-roll. Без
-        # speech_analysis (он несовместим с FULL_DATA — speaker_labeling
-        # требует, а speaker_analysis для FULL_DATA не даёт полезных
-        # дополнительных событий). speaker_tag сбрасывается (Vosk-fallback
-        # ниже тоже без tag).
-        self.get_logger().info("📊 [issue 1477] phase1=empty → фаза 2 (FULL_DATA без speech_analysis)")
-        text_phase2 = self._recognize_yandex_phase(
-            audio_bytes,
-            phase="FULL_DATA",
-            enable_speech_analysis=False,
-        )
-        if text_phase2:
-            # Получили текст через FULL_DATA — speaker_tag сбрасываем
-            # (фаза без speech_analysis его не вернёт).
+        if phase != yandex_phases.REAL_TIME:
+            # Текст не от REAL_TIME (или его нет): speaker_tag даёт только speech_analysis, Vosk-фолбек тоже без tag.
             self._last_speaker_tag = None
-            return text_phase2
-
-        # Не распознано — сбрасываем tag, fallback на Vosk без tag.
-        self._last_speaker_tag = None
-        return None
+        return text
 
     def _recognize_yandex_phase(
         self,
