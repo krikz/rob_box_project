@@ -48,7 +48,7 @@ permissions:
 jobs:
   test-check-container-status:
     name: Bash test (mocked sshpass + docker inspect)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
 
     steps:
@@ -57,13 +57,23 @@ jobs:
         with:
           fetch-depth: 1
 
+      # На ubuntu-24.04 системный python3 «externally managed» (PEP 668): pip в него не ставит.
+      # Python для pytest ниже — свой, той же версии, что у робота на Lyrical.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
       - name: Install dependencies
         run: |
           set -euo pipefail
           # jq обязателен (workflow L-Deploy and Verify уже полагается
-          # на него). На ubuntu-22.04 его нет по умолчанию.
+          # на него); ставим явно, не полагаясь на образ раннера.
           sudo apt-get update -qq
           sudo apt-get install -y jq shellcheck
+          # Регрессионные bash-тесты зовут python3 с PyYAML: на ubuntu-22.04 он был в системном Python раннера,
+          # в Python от setup-python его нет.
+          python3 -m pip install --quiet pyyaml pytest
 
       - name: shellcheck (info-level lint)
         run: |
