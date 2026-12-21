@@ -116,7 +116,7 @@ from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from rob_box_dialog_msgs.srv import DialogControl
 from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
-from rob_box_voice.core import alone_feed, long_speech_face
+from rob_box_voice.core import alone_feed, call_response, long_speech_face
 from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SpeechAsClip,
@@ -780,7 +780,8 @@ class DialogNode(Node):
         on_sound_answer(self._sound_answer, msg)
 
     def _subscribe(self) -> None:
-        self.create_subscription(UtteranceMsg, "/voice/stt/utterance", self._on_utterance, 10)
+        # Пароль-отзыв без вейка (#6706) отвечается кодом раньше адресации; остальное — в _on_utterance.
+        self.create_subscription(UtteranceMsg, "/voice/stt/utterance", call_response.guard(self, self._on_utterance), 10)
         self.create_subscription(SpeakerResult, "/voice/speaker/result", self._on_speaker, 10)
         self.create_subscription(SpeechEvent, "/voice/speech/event", self._on_speech_event, 10)
         self.create_subscription(SoundEvent, "/voice/sound/event", self._on_sound_event, 10)
