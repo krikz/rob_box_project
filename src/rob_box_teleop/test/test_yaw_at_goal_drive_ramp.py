@@ -598,12 +598,12 @@ def test_finished_follow_path_is_a_descent_too(watchdog):
 
 
 def test_turn_winds_down_by_its_own_limit(watchdog):
-    """Доворот 0.4 рад/с, FollowPath закончился: курс сходит по 0.1 рад/с за такт."""
+    """Доворот упёрся в max_vel_theta 0.3 рад/с (#6783), FollowPath закончился: курс сходит по 0.1 рад/с за такт."""
     _stand(watchdog, AT_POINT_FACING_AWAY)
     _tick(watchdog, _SILENT_TICKS + 4)
     _status(watchdog, FOLLOW_STATUS_TOPIC, fo.STATUS_SUCCEEDED)
     _tick(watchdog, 20)
-    assert [wz for _vx, wz in _commands(watchdog)] == pytest.approx([-0.1, -0.2, -0.3, -0.4, -0.3, -0.2, -0.1, 0.0])
+    assert [wz for _vx, wz in _commands(watchdog)] == pytest.approx([-0.1, -0.2, -0.3, -0.3, -0.2, -0.1, 0.0])
     assert watchdog._yaw._floor is False
 
 

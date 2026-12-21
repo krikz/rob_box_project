@@ -170,6 +170,34 @@ def test_short_phrases_are_left_to_the_word_rules(heard, line):
     assert ew.echo_of(heard, [ew.Spoken("s1", line)], WAKE) is None
 
 
+@pytest.mark.parametrize("heard", ["осторожно", "осторожная"], ids=["слово-в-слово", "ошибка-stt"])
+def test_echo_of_a_one_word_line_is_echo(window, clock, heard):
+    """21.12: «Осторожно!» сторожа зоны звучало 6 раз, эхо 4 раза ушло в бэклог («осторожно» ×3, «осторожная»)."""
+    admission = _heard_over(window, clock, "Осторожно!", sid="5a4f8c13")
+    echo = admission.echo(heard, WAKE, 4.10)
+    assert echo is not None and echo.speech_id == "5a4f8c13"
+    assert echo.note.startswith("🔁 [echo] фраза — вся реплика робота из одного слова (#6770) speech_id=5a4f8c13")
+
+
+def test_named_voice_saying_the_same_word_is_a_human(window, clock):
+    """Как у начала реплики (#6418): голос, узнанный по имени, — человек."""
+    admission = _heard_over(window, clock, "Осторожно!", sid="5a4f8c13")
+    assert admission.echo("осторожно", WAKE, 4.10, human_voice=True) is None
+
+
+@pytest.mark.parametrize(
+    "line, heard",
+    [
+        ("Осторожно, тут ступенька.", "осторожно"),
+        ("Да.", "да"),
+        ("Осторожно!", "спасибо"),
+    ],
+    ids=["первое-слово-длинной-реплики", "короткое-слово", "другое-слово"],
+)
+def test_one_word_rule_needs_the_whole_line_and_the_same_word(window, clock, line, heard):
+    assert _heard_over(window, clock, line, sid="s1").echo(heard, WAKE, 4.10) is None
+
+
 def _sellers(needle: str, hay: str) -> int:
     """Полная таблица Селлерса без отсечки — образец для :func:`substring_edits`."""
     column = list(range(len(needle) + 1))

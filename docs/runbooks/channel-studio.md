@@ -440,6 +440,26 @@ Telegram не отвечает (`getMe`), бот пробует снова ра�
 
 Выключить подбор — `STUDIO_MUSIC_AUTO=0` (ролик без звука, как раньше).
 
+## Агент чата студии (#6765, ADR-0177 фаза 2)
+
+Разговор Шифу и файлы не фото/GIF/видео (PLY, PDF…) получает агент Hermes с терминалом в песочнице, а не ответчик
+без инструментов. Включается переменной `STUDIO_AGENT=1` у studio-watch (drop-in), без неё всё идёт по-старому.
+
+```bash
+bash docker/studio/agent/setup.sh          # образ robbox-studio-agent:dev и профиль Hermes studioagent
+bash docker/studio/agent/setup.sh enable   # + STUDIO_AGENT=1 в studio-watch, перезапуск сервиса
+bash docker/studio/agent/setup.sh disable  # откат: разговор снова у старого ответчика
+```
+
+- Задачи — `~/studio-agent/jobs/<id>`: `prompt.md` (бриф `scripts/telegram/studio_agent_brief.md` + задача),
+  `in/` (файлы Шифу), `work/` (черновики агента), `out/answer.txt`, `out/post.json`, `hermes.out`, `hermes.err`.
+  Журнал: `journalctl --user -u studio-watch | grep studio-agent`.
+- Песочница: без сети, свой uid; на чтение — движок `~/feed-studio`, медиатека, `docs/`, `scripts/telegram/`,
+  `facts.json`; токенов ботов и `.env.secrets` в ней нет.
+- **Ключ MiniMax общий с роботом.** Сторож смотрит окно тарифа: занято ≥ 40 % — задача ждёт сброса сама, неделя ≥ 60 % —
+  не стартует; во время работы 60 % окна — агент останавливается. Остаток окна вручную:
+  `curl -H "Authorization: Bearer $MINIMAX_API_KEY" https://api.minimax.io/backend/account/token_plan/remains_percent`.
+
 ## Кнопки на черновике
 
 Черновик — **одно сообщение**: медиа (готовый файл из develop, карточка цифр темы, таймлайн PR той же темы

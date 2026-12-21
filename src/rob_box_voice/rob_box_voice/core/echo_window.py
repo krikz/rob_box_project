@@ -157,8 +157,13 @@ ECHO_WORD_SHARE = 0.6
 #: отдаёт короткой фразой. Фраза ровно из стольких слов, чей голос звучал поверх речи робота, — эхо, если это первые
 #: слова реплики. Замер по Loki (15–19.12.2026: 821 реплика робота, 2373 принятые фразы): из 7 принятых фраз в одно-два
 #: слова, чьи слова идут в реплике подряд, 6 — её начало (пять двухсловных и «добрый»), седьмая — ответ человека «да»
-#: из середины реплики. Одно слово не трогаем: совпасть с первым словом реплики человек может запросто.
+#: из середины реплики. Одно слово не трогаем: совпасть с первым словом реплики человек может запросто. Кроме реплики
+#: из одного слова целиком (#6770): «Осторожно!» сторожа зоны 21.12 звучало 6 раз, 4 раза его эхо («осторожно»,
+#: «осторожная») ушло в бэклог репликой человека.
 ECHO_OPENING_WORDS = 2
+#: Реплика из одного слова сверяется, только если в слове столько букв и больше: «да» и «нет» человек скажет
+#: поверх такого же короткого ответа робота запросто.
+ECHO_SINGLE_WORD_LETTERS = 4
 #: Эхо буквами (#6770): фраза — эхо, если после правок букв (вставка, удаление, замена) не больше этой доли её букв она
 #: становится куском реплики робота (:func:`letter_edits`). Замер по Loki (``voice-assistant``, 14–21.12.2026, всё, что
 #: хранит Loki: 1904 принятые фразы, 135 рядом с речью робота): эхо с ошибками STT — 4–24 % правок («джойстик подключен
@@ -358,17 +363,36 @@ def echo_of(
 
 def opening_of(text: str, over: Sequence[Spoken]) -> Optional[Echo]:
     """Эхо начала реплики (#6418): фраза из :data:`ECHO_OPENING_WORDS` слов — первые слова реплики робота, поверх
-    которой звучал её голос (``over``). ``None`` — не оно: фраза идёт как раньше."""
+    которой звучал её голос (``over``). Или эхо реплики из одного слова целиком (#6770, «Осторожно!» сторожа зоны):
+    фраза из одного слова — то же слово с точностью до :data:`ECHO_LETTER_EDITS` правок букв. ``None`` — не оно: фраза
+    идёт как раньше."""
     said = tuple(name_tokens(text))
-    if len(said) != ECHO_OPENING_WORDS:
-        return None
     for line in over:
-        if tuple(name_tokens(line.text)[: len(said)]) == said:
+        words = tuple(name_tokens(line.text))
+        if len(said) == ECHO_OPENING_WORDS and words[: len(said)] == said:
             return Echo(
                 f"🔁 [echo] фраза — первые слова речи робота speech_id={line.speech_id} — не беру ({text!r})",
                 line.speech_id,
             )
+        if _same_single_word(said, words):
+            return Echo(
+                f"🔁 [echo] фраза — вся реплика робота из одного слова (#6770) speech_id={line.speech_id} — не беру "
+                f"({text!r}, робот: {line.text!r})",
+                line.speech_id,
+            )
     return None
+
+
+def _same_single_word(said: Sequence[str], words: Sequence[str]) -> bool:
+    """Фраза и реплика — по одному слову, и это одно слово с ошибкой STT не больше доли :data:`ECHO_LETTER_EDITS` букв
+    («осторожная» на «Осторожно!» — 2 правки на 10 букв)."""
+    if len(said) != 1 or len(words) != 1:
+        return False
+    heard, line = _letters(said[0]), _letters(words[0])
+    limit = int(ECHO_LETTER_EDITS * len(heard))
+    if len(heard) < ECHO_SINGLE_WORD_LETTERS or len(line) > len(heard) + limit:
+        return False
+    return substring_edits(heard, line, limit) <= limit
 
 
 @dataclass(frozen=True)

@@ -138,7 +138,8 @@ def reject(state: dict, message_id, path: Path, now: Optional[float] = None) -> 
     «Материалы приняли… Нажми animate» — о непринятом файле он не знал, кнопки не было.
     """
     drop(state, message_id)
-    state["rejected_file"] = {"name": Path(path).name, "message_id": message_id, "at": time.time() if now is None else now}
+    at = time.time() if now is None else now
+    state["rejected_file"] = {"name": Path(path).name, "message_id": message_id, "at": at}
 
 
 def rejected(state: dict, now: Optional[float] = None) -> dict:
@@ -146,7 +147,8 @@ def rejected(state: dict, now: Optional[float] = None) -> dict:
     item = (state or {}).get("rejected_file") or {}
     now = time.time() if now is None else now
     at = float(item.get("at") or 0)
-    if not item.get("name") or now - at > REJECTED_FRESH or float(((state or {}).get("intake") or {}).get("at") or 0) > at:
+    newer_file = float(((state or {}).get("intake") or {}).get("at") or 0) > at
+    if not item.get("name") or now - at > REJECTED_FRESH or newer_file:
         return {}
     return item
 
@@ -432,8 +434,16 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
     import studio_jobs as jobs
 
     if smedia.kind_of(path) is None:
+        import studio_agent  # здесь: studio_agent тянет channel_studio
+
         with cs.st.state_transaction(state_path) as state:
             reject(state, message_id, path)
+        if studio_agent.enabled():
+            # #6765: файл не фото и не видео (21.12 — PLY-скан мастерской) — не отказ, а задача агенту
+            progress.finish(f"Получил файл {path.name} — передал агенту студии вместе с твоими словами")
+            studio_agent.take(bot, state_path, None, file={"path": str(path), "caption": caption}, out=out)
+            jobs.report(state_path, "", "file", progress, started, out, True)
+            return True
         progress.finish(f"Получил файл {path.name}, сохранил. Пост с ним не соберу: только фото, GIF, видео")
         jobs.report(state_path, "", "file", progress, started, out, True)
         return True
