@@ -356,7 +356,7 @@
 | Патч | Кучка (Штурман) | `git apply --check` на чистое 1.5.4 | Что делать |
 |---|---|---|---|
 | `controller_goal_tf_fail.patch`, `controller_goal_tf_epoch.patch` | Nav2 1.5 делает это сам | не прикладываются (`controller_server.cpp` вырос с 681 до 960 строк). `…epoch` не прикладывается и к чистому 1.1.20: он идёт поверх `…fail` | удалить вместе с тестами после первого запуска |
-| `behavior_costmap_freshness.patch`, `controller_progress_abort.patch`, `controller_stuck_against.patch`, `costmap_publish_on_clear.patch`, `navfn_refuse_unknown_tail.patch` | 1.5 этого не делает | не прикладываются | судьбу решает опыт на стенде; перенос на 1.5.4 лежит черновиком #6411 |
+| `behavior_costmap_freshness.patch`, `controller_progress_abort.patch`, `controller_stuck_against.patch`, `costmap_publish_on_clear.patch`, `navfn_refuse_unknown_tail.patch` | 1.5 этого не делает | не прикладываются | судьбу решает опыт на стенде; перенос на 1.5.4 лежит черновиком #6411  **Исполнено:** #6411 — все шесть патчей (с `navfn_gradient_origin`) перенесены на 1.5.4 и накладываются в образе (`docker/main/nav2/Dockerfile`, `NAV2_PATCH_SET`), тесты патчей зелёные; #6571 — отказ NavFn кодом 208. Отметил Кузнец 21.12 |
 | `navfn_gradient_origin.patch` | 1.5 этого не делает | **прикладывается как есть** | то же; переносить текст не нужно |
 | `bond_heartbeat_period.patch` | заменён параметром | удалён в ветке | — |
 | `scripts/hil/diagnostics/nav2_goal_check.patch`, `nav2_pathcalc_snapshot.patch` | диагностика стенда под 1.1.20 | не прикладываются | с #6457 сборки `build_nav2_goal_check.sh` и `build_nav2_pathcalc_snapshot.sh` на Lyrical отказываются работать (выход 2). После переключения: перенести или удалить вместе с `nav2_goal_check.compose.yaml`, `nav2_pathcalc.compose.yaml`, `run_depot_pathcalc.sh` |
@@ -399,6 +399,8 @@
 | `planner_smac.yaml` | 14 | — |
 
 Необъявленный ключ узел молча не читает: оверлей грузится, а настройка не действует. Запуском не проверял. Рядом — карточка #6441 (мёртвые правила `qos.publication`, §20). Хозяин оверлеев — Штурман.
+
+**Исполнено:** #6467 — оверлеи переписаны под 1.5.4 (`max_linear_vel` вместо `desired_linear_vel`, `mode` у `PathAngleCritic`, модель движения плагином), страж `tests/unit/docker/test_sim_nav2_overlays.py` сверяет каждый ключ с объявлениями плагина 1.5.4; шапки уже без «Humble». Отметил Кузнец 21.12.
 
 ---
 
