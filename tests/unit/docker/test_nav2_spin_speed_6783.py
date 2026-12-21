@@ -55,11 +55,11 @@ def test_guard_threshold_at_this_speed_leaves_room_to_turn() -> None:
 def test_turn_spin_before_follow_path_fits_its_time_allowance() -> None:
     behaviors = _params()["behavior_server"]["ros__parameters"]
     need = _turn_time(math.pi, behaviors["max_rotational_vel"], behaviors["rotational_acc_lim"])
-    assert need > DEFAULT_SPIN_ALLOWANCE_S, "при 0.3 рад/с разворот на π дольше 10 с — срок TurnSpin нужен явно"
+    assert need > DEFAULT_SPIN_ALLOWANCE_S, "при 0.3 рад/с разворот на π дольше 10 с — срок разворота нужен явно"
     for tree in TREES:
         text = (NAV2 / "behavior_trees" / tree).read_text(encoding="utf-8")
-        found = re.findall(r'<TurnSpin\b[^>]*time_allowance="([0-9.]+)"', text)
-        assert found, f"{tree}: TurnSpin без time_allowance — по умолчанию 10 с"
+        found = re.findall(r'<Spin\b[^>]*spin_dist="\{turn_spin_dist\}"[^>]*time_allowance="([0-9.]+)"', text)
+        assert found, f"{tree}: разворот до курса (Spin TurnToPath) без time_allowance — по умолчанию 10 с"
         assert all(float(value) >= need + 2.0 for value in found), (tree, found, need)
 
 
@@ -69,6 +69,8 @@ def test_recovery_spin_fits_default_allowance() -> None:
         text = (NAV2 / "behavior_trees" / tree).read_text(encoding="utf-8")
         for match in re.finditer(r"<Spin\b([^>]*)/>", text):
             attributes = match.group(1)
+            if "{turn_spin_dist}" in attributes:
+                continue  # разворот до курса: угол с доски, срок — тест выше
             angle = float(re.search(r'spin_dist="([0-9.]+)"', attributes).group(1))
             allowance_match = re.search(r'time_allowance="([0-9.]+)"', attributes)
             allowance = float(allowance_match.group(1)) if allowance_match else DEFAULT_SPIN_ALLOWANCE_S

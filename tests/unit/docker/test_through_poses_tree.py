@@ -42,7 +42,6 @@ PLUGIN_OF = {
     "ComputePathThroughPoses": "nav2_compute_path_through_poses_action_bt_node",
     "ClearEntireCostmap": "nav2_clear_costmap_service_bt_node",
     "WouldSpinOnStall": "rob_box_would_spin_on_stall_bt_node",
-    "TurnSpin": "rob_box_would_spin_on_stall_bt_node",
     "FollowPath": "nav2_follow_path_action_bt_node",
     "GoalUpdated": "nav2_goal_updated_condition_bt_node",
     "Wait": "nav2_wait_action_bt_node",

@@ -372,7 +372,7 @@
 
 | Наш обход | Что появилось в 1.5 | Чем доказано | Откуда |
 |---|---|---|---|
-| Узел дерева `TurnSpin` в `would_spin_on_stall.cpp` (`src/rob_box_teleop`, пояснение в `turn_in_place.py:16`) | штатный `Spin` читает `spin_dist` на каждом старте и имеет `is_recovery="false"`; в Humble читал в конструкторе — ради этого узел и писали | по коду 1.5.4 | Штурман |
+| Узел дерева `TurnSpin` в `would_spin_on_stall.cpp` (`src/rob_box_teleop`, пояснение в `turn_in_place.py:16`) | штатный `Spin` читает `spin_dist` на каждом старте и имеет `is_recovery="false"`; в Humble читал в конструкторе — ради этого узел и писали | по коду 1.5.4 | Штурман. **PR:** #PRNUM (Кузнец) — оба дерева на штатном `Spin is_recovery="false"`, класс `TurnSpin` снят; сим 20.12 — развороты те же, вливать после стенда HIL |
 | `ControllerHalt` в `src/rob_box_mcp_tools/rob_box_mcp_tools/tools/navigation.py` (#4435, «сирота» FollowPath) | `BtActionNode::halt()` сам дожидается ответа на цель и отменяет её | по коду 1.5.4 | Штурман |
 | `general_goal_checker.stateful: false` в `nav2_params.yaml` — компромисс | параметр `xy_goal_tolerance_buffer` у проверки цели | по коду 1.5.4 | Штурман |
 | Формула отъезда вне дерева: `src/rob_box_sim/rob_box_sim/corner_backup.py:11` и `tests/unit/docker/test_recovery_backup_escape.py:14` — «BT.CPP v3 не знает узел `Script`» | в BehaviorTree.CPP 4.11.2 узел `Script` есть (`include/behaviortree_cpp/actions/script_node.h`, зарегистрирован в фабрике); в 3.8.7 его нет | измерено по двум тегам | Зуб |
