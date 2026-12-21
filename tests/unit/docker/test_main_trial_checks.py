@@ -380,6 +380,22 @@ def test_set_with_one_changed_image_passes_row_1_without_commit(board):
         assert "12 служб на *-lyrical-*-0f996a7" in details and "twist-mux:f067df2" in details
 
 
+def test_set_from_develop_with_dev_tags_passes_row_1(board):
+    # Набор №6 21.12 (с develop, пины dev-398f599): сменённые службы под dev-<набор>, нетронутые — под прежними
+    # test-тегами, а под dev-<набор> у них тот же образ. Раньше строка искала только test-<набор> и давала FAIL.
+    for name, image in IMAGES.items():
+        if image in ("rtabmap", "nav2", "lslidar", "twist-mux"):
+            previous = f"{REGISTRY}:{image}-lyrical-test-f067df2"
+            board.inspect(name, previous)
+            board.image(f"{REGISTRY}:{image}-lyrical-dev-{COMMIT}", same_as=previous)
+        else:
+            board.inspect(name, f"{REGISTRY}:{image}-lyrical-dev-{COMMIT}")
+    for arguments in (["--seconds", "1"], ["--commit", COMMIT, "--seconds", "1"]):
+        level, details = verdicts(board(*arguments))["1"]
+        assert level == "PASS", details
+        assert "12 служб на *-lyrical-*-0f996a7" in details and "nav2:f067df2" in details
+
+
 def test_previous_tag_with_another_image_or_without_the_set_tag_fails_row_1(board):
     board.inspect("nav2", f"{REGISTRY}:nav2-lyrical-test-f067df2")
     level, details = verdicts(board())["1"]
