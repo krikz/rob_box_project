@@ -54,11 +54,15 @@
       <!-- Калибровка 2026-02-28: 0.08→0.04→0.05 -->
       <param name="min_duty">0.05</param>
       
-      <!-- Режим управления моторами: "duty" или "rpm" -->
+      <!-- Режим управления моторами: "duty", "speed" или "rpm" -->
       <!-- duty: открытый контур, отправляет duty cycle (% напряжения) -->
+      <!-- speed (vesc_nexus 2.3.0, #6733): duty по калибровке max_rps × U_bat/max_rps_voltage плюс ограниченный ПИ -->
+      <!--   по eRPM колеса; min_duty не применяется. ПРОБА на кирпичах 21.12 — ветка vector5/speed-probe-6733.       -->
       <!-- rpm: замкнутый контур, отправляет целевой ERPM, VESC PID держит скорость -->
       <!-- rpm пока вызывает дребезг моторов на низких ERPM (hall interp + PID tuning) -->
-      <param name="control_mode">duty</param>
+      <param name="control_mode">speed</param>
+      <!-- Напряжение, при котором сняты max_rps колёс: запись CAN 21.12 14:57Z (пол) и 15:06Z (кирпичи), 41,2 В. -->
+      <param name="max_rps_voltage">41.0</param>
 
       <!-- Сторож статусов VESC (#6619, vesc_nexus 2.2.0): нет STATUS дольше status_timeout у любого VESC — ноль всем -->
       <!-- колёсам, назад после status_recovery ровных статусов у всех. Без него прошивка держит последнюю команду   -->
@@ -83,7 +87,7 @@
       <!-- VESC Configuration -->
       <param name="can_id">49</param>              <!-- CAN ID в VESC Tool -->
       <param name="poles">30</param>               <!-- Количество полюсов мотора -->
-      <param name="max_rps">16.1772</param>            <!-- Калибровка 2026-02-28: ratio=1.22@0.2m/s×5s, max_rps=10×1.22 -->
+      <param name="max_rps">8.6</param>               <!-- speed: настоящий наклон duty → обороты, 7740 eRPM при 41 В (пол 21.12: 7570–7760; было 16.1772 для duty) -->
     </joint>
 
     <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -99,7 +103,7 @@
       
       <param name="can_id">94</param>
       <param name="poles">30</param>
-      <param name="max_rps">16.1772</param>            <!-- Калибровка 2026-02-28: ratio=1.22@0.2m/s×5s -->
+      <param name="max_rps">8.6</param>               <!-- speed: настоящий наклон duty → обороты, 7740 eRPM при 41 В (пол 21.12: 7570–7760; было 16.1772 для duty) -->
     </joint>
 
     <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -115,7 +119,7 @@
       
       <param name="can_id">81</param>
       <param name="poles">30</param>
-      <param name="max_rps">16.1772</param>            <!-- Калибровка 2026-02-28: ratio=1.22@0.2m/s×5s -->
+      <param name="max_rps">8.6</param>               <!-- speed: настоящий наклон duty → обороты, 7740 eRPM при 41 В (пол 21.12: 7570–7760; было 16.1772 для duty) -->
     </joint>
 
     <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -131,7 +135,7 @@
       
       <param name="can_id">124</param>
       <param name="poles">30</param>
-      <param name="max_rps">16.1772</param>            <!-- Калибровка 2026-02-28: ratio=1.22@0.2m/s×5s -->
+      <param name="max_rps">8.6</param>               <!-- speed: настоящий наклон duty → обороты, 7740 eRPM при 41 В (пол 21.12: 7570–7760; было 16.1772 для duty) -->
     </joint>
   </ros2_control>
   </xacro:unless>
