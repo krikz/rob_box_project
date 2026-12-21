@@ -4,6 +4,8 @@
 **Статус**: Завершён  
 **Область**: vesc_nexus, diff_drive_controller, ros2_control
 
+> **Поправка 21.12.2026 (#6733).** Настройки, прочитанные из самих VESC по CAN (`krikz/vesc_nexus` `tools/read_mcconf.py`), показывают другое, чем написано ниже. Плата — **VESC 6** (`hw 60`), прошивка **6.05**. Все четыре мотора работают в **FOC по датчикам Холла** (`foc_sensor_mode` 2), а не без датчиков: таблицы холлов откалиброваны, наблюдатель включается выше `foc_sl_erpm` 4000. Рывки на малой скорости шли от `foc_hall_interp_erpm` 150 (ниже — угол ротора ступенями по 60°); 21.12 записано 50. Привод с того же дня — режим `speed` (регулятор скорости колеса в `vesc_nexus` 2.3.0, `max_rps` 8,6, колея 0,67). Числа калибровки ниже (`max_rps`, `wheel_separation`, `min_duty`) — история.
+
 ---
 
 ## 1. Текущая конфигурация Rob Box
@@ -254,6 +256,8 @@ if (fabsf(motor->m_speed_pid_set_rpm) < conf_now->s_pid_min_erpm) {
 > "Very low speed operation (depending on how low) will always be a problem with hall sensors, even if they are perfectly spaced and/or perfectly calibrated. The reason is that there are no updates between the discrete 60 degree position updates. If you are operating on too low speeds there is no other choice than using some sort of encoder with higher resolution."
 
 Для **sensorless** (наш случай) ситуация **ещё хуже**: observer теряет точность фазы при ERPM < ~500-1000, что делает PID-контроль нестабильным.
+
+*Поправка 21.12.2026: «наш случай» неверно — моторы Rob Box работают по холлам (`foc_sensor_mode` 2), см. поправку в начале. Ограничение Веддера выше про 60° между обновлениями холлов относится к нам прямо; интерполяция холлов включается выше `foc_hall_interp_erpm`.*
 
 #### Issue #864 — аналогичный кейс (дифференциальный робот):
 
