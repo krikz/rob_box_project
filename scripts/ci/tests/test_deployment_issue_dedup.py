@@ -417,6 +417,35 @@ def test_extract_relevant_log_line_ignores_sound_sample_named_error() -> None:
     assert line is None
 
 
+def test_extract_relevant_log_line_ignores_any_ros_info_line_with_error_words() -> None:
+    """21.12, выкатка набора №3: «🔔 Триггер: error» (имя звука) в INFO-строке sound_node шло в сводку critical."""
+    for log_text in (
+        "[sound_node-6] [INFO] [1797807230.123456789] [sound_node]: 🔔 Триггер: error",
+        "[INFO] [1797807230.123456789] [example_node]: retry after failure: exception handled",
+        "[rtabmap-2] [ INFO] (2026-12-21 06:53:53.123) Rtabmap.cpp:1234::process() error ratio 0.1",
+        "\x1b[32m[INFO] [1797807230.1] [example_node]: error count 0\x1b[0m",
+        "[example_node-1] [DEBUG] [1797807230.1] [example_node]: Failed to parse optional field",
+    ):
+        assert MODULE.extract_relevant_log_line(log_text, scope="sound", severity="critical") is None, log_text
+
+
+def test_ros_error_and_warn_lines_keep_their_severity() -> None:
+    """Понижается только INFO/DEBUG: на WARN голос пишет и настоящие отказы (card_noise), ERROR — critical."""
+    error = "[example_node-6] [ERROR] [1797807230.123456789] [example_node]: Failed to open the device"
+    warn = "[example_node-1] [WARN] [1797807230.123456789] [example_node]: backend error: connection refused"
+    assert MODULE.extract_relevant_log_line(error, scope="sound", severity="critical") == error
+    assert MODULE.extract_relevant_log_line(warn, scope="sound", severity="critical") == warn
+
+
+def test_ros_level_reads_the_tag_only_at_the_start_of_the_line() -> None:
+    assert MODULE._ros_level("[tts_node-4] [INFO] [1.0] [tts_node]: ok") == "I"
+    assert MODULE._ros_level("[rtabmap-2] [ WARN] (2026-12-21) Rtabmap.cpp: x") == "W"
+    assert MODULE._ros_level("[health_monitor-3]   [ERROR] node (5s ago): boom") == "E"
+    assert MODULE._ros_level("Traceback (most recent call last):") is None
+    assert MODULE._ros_level("stream=[[ERROR] audio capture failed]") is None
+    assert MODULE._ros_level("[a] [b] [INFO] text") is None
+
+
 def test_extract_relevant_log_line_ignores_workflow_section_headers() -> None:
     critical_log = "=== supercollider CRITICAL ERRORS ===\nFAILURE IN SERVER /g_new negative node IDs are reserved"
     warning_log = (
