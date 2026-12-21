@@ -74,7 +74,7 @@ from typing import Mapping, Optional
 
 from rob_box_teleop.proximity import Thresholds
 
-# Как SimpleGoalChecker (Humble): stateful, цель принята только если |dyaw| ≤ допуск.
+# Как SimpleGoalChecker (Humble и Nav2 1.5.4): stateful, цель принята только если |dyaw| ≤ допуск.
 CHECKER_PLUGIN = "nav2_controller::SimpleGoalChecker"
 # DWB: скорости боевого FollowPath. Не выдумываем — читаем из того же файла.
 PLANNER_PLUGIN = "dwb_core::DWBLocalPlanner"
