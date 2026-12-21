@@ -4,7 +4,7 @@ stt_fallback — Pure-Python логика STT-fallback (issue #979).
 
 Этот модуль НЕ импортирует rclpy/vosk/grpc — только stdlib. Это позволяет
 тестировать retry/timeout/short-phrase/metric-логику без ROS2 окружения
-(см. ``test/test_stt_fallback.py``).
+(см. ``test/unit/stt/test_stt_fallback.py``).
 
 Контекст issue #979
 -------------------
