@@ -23,7 +23,8 @@
 Обрыв потока ПОСЛЕ начала звука честно закрывает реплику ошибкой ``minimax_stream_broken`` (не ``finished``):
 хвост фразы не прозвучал, и молча делать вид, что прозвучал, нельзя (capability-honest, tts-extension-points).
 Так же закрывается поток, вставший посреди реплики (:class:`StallWatch`, #6747): буфер пуст, звука нет
-:data:`STALL_WAIT_S` - динамик не молчит без конца, и очередь речи идёт дальше.
+:data:`STALL_WAIT_S` - динамик не молчит без конца, и очередь речи идёт дальше; MiniMax после этого отдыхает,
+как после молчания до первого звука (:class:`StreamStalled`).
 Одну фразу оператору из этого факта говорит ``tts_cut`` (ADR-0148), не текст LLM.
 
 В шлем (#5710) идёт тот же поток: :func:`open_for_headset` ждёт первый звук, затем ``headset_audio.publish_stream``
@@ -70,6 +71,11 @@ STALL_WAIT_S = 5.0
 
 class NoFirstAudio(TTSTimeoutError):
     """Поток не дал звука к сроку, и сам провайдер об отказе не сообщил: класс отказа - ``timeout``, а не ``down``."""
+
+
+class StreamStalled(TTSTimeoutError):
+    """Поток встал посреди реплики (:class:`StallWatch`, #6747): тот же класс отказа ``timeout``, что у молчания до
+    первого звука, - провайдер отдыхает по лестнице узла, а не считается упавшим."""
 
 
 def first_audio_wait(node: Any, left_s: float) -> float:
@@ -351,6 +357,7 @@ def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: flo
         node.get_logger().warning(f"⚠️ [#6747] поток MiniMax встал на {stall.stalled_s:.1f} с посреди реплики "
                                   f"speech_id={(speech_id or '')[:8]} после {stream.duration_s:.1f} с звука — обрываю")
         stream.cancel()
+        _rest_after_stall(node, stall.stalled_s)
         return BROKEN, round(stream.duration_s, 2)
     if outcome != "done":
         stream.cancel()
@@ -359,6 +366,17 @@ def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: flo
             f"⚠️ [#3930] поток MiniMax оборвался после {stream.duration_s:.1f} с звука: {stream.error}")
         outcome = BROKEN
     return outcome, round(stream.duration_s, 2)
+
+
+def _rest_after_stall(node: Any, stalled_s: float) -> None:
+    """Вставший поток - отказ провайдера: MiniMax отдыхает по лестнице узла (``_mark_provider_dead``: 30 → 120 →
+    300 с), и фраза об обрыве с ближайшими репликами идут запасным провайдером, а не в тот же застой (#6747).
+    Медленные реплики идут полосами (#5749): следующая за такой в пределах двух минут медленная в половине случаев.
+    Узел без отметки отказов (проверки) - ничего."""
+    mark_dead = getattr(node, "_mark_provider_dead", None)
+    if mark_dead is not None:
+        mark_dead("minimax", StreamStalled(f"MiniMax stream: встал на {stalled_s:.1f} с посреди реплики",
+                                           provider="minimax"))
 
 
 def allowed(node: Any, sink: str) -> bool:

@@ -11,6 +11,7 @@ import time
 from unittest.mock import MagicMock
 
 import numpy as np
+from rob_box_llm.errors import TTSTimeoutError
 
 from rob_box_voice.core import tts_stream
 from rob_box_voice.core.tts_stream import PcmStream, StallWatch
@@ -135,6 +136,26 @@ def test_stalled_stream_ends_the_reply_as_broken_and_frees_the_queue():
     assert "[#6747]" in warning and "e0f77679" in warning and "обрываю" in warning
 
 
+def test_stalled_stream_rests_minimax_so_the_next_reply_goes_to_the_spare_provider():
+    """Фраза об обрыве и ответ, ждавший в очереди, не должны идти в тот же застой: отказ класса «таймаут»."""
+    stream, node = PcmStream(SR), _node(0.05)
+    stream.put(_speech(0.86))
+    tts_stream.play_local(node, stream, "e0f77679-aaaa", 1.0, _Owner(), _player)
+    node._mark_provider_dead.assert_called_once()
+    name, error = node._mark_provider_dead.call_args.args
+    assert name == "minimax"
+    assert isinstance(error, tts_stream.StreamStalled) and isinstance(error, TTSTimeoutError)
+    assert "посреди реплики" in str(error)
+
+
+def test_node_without_failure_marks_still_ends_the_stalled_reply():
+    stream, node = PcmStream(SR), _node(0.05)
+    node._mark_provider_dead = None
+    stream.put(_speech(0.86))
+    outcome, _ = tts_stream.play_local(node, stream, "sid-bare", 1.0, _Owner(), _player)
+    assert outcome == tts_stream.BROKEN
+
+
 def test_stream_that_finishes_plays_out_as_before():
     stream, node = PcmStream(SR), _node(0.05)
     stream.put(_speech(1.0))
@@ -142,6 +163,7 @@ def test_stream_that_finishes_plays_out_as_before():
     outcome, _ = tts_stream.play_local(node, stream, "sid-ok", 1.0, _Owner(), _player)
     assert outcome == "done"
     assert not any("[#6747]" in str(call.args[0]) for call in node.get_logger().warning.call_args_list)
+    node._mark_provider_dead.assert_not_called()
 
 
 def test_cancelled_reply_is_a_stop_not_a_broken_stream():
