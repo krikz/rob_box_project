@@ -151,7 +151,7 @@ exactly `[vosk]` is a legitimate offline-only mode.
 pytest test/unit/stt/test_minimax_provider.py -v
 
 # Chain, dead cache and error mapping
-pytest test/test_stt_dead_cache.py test/test_stt_node_fallback.py -v
+pytest test/unit/stt/test_stt_dead_cache.py test/test_stt_node_fallback.py -v
 ```
 
 Coverage includes the **real response bodies captured from the robot**

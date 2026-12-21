@@ -34,7 +34,7 @@ import pytest
 
 from rob_box_harness.memory.sqlite_voice import SQLiteVoiceMemory
 
-_PKG_ROOT = Path(__file__).resolve().parents[1] / "rob_box_voice"
+_PKG_ROOT = Path(__file__).resolve().parents[3] / "rob_box_voice"
 
 # Фейковые пакеты, чтобы относительный импорт ``from .speaker_embeddings``
 # внутри identity_seam.py резолвился без выполнения utils/__init__.py (pyaudio).
