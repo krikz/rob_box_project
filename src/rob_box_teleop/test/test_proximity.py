@@ -115,7 +115,7 @@ def test_spin_threat_beside_the_hull_between_the_axis_and_the_center():
     assert px.nearest_threat(BODY, side, 0.0, 1.0, TH) == px.NO_THREAT
     threat = px.nearest_threat(behind, side, 0.0, 1.0, TH)
     assert threat.gap == pytest.approx(0.06)
-    assert threat.slack == pytest.approx(0.06 - TH.spin_stop_m)  # ближе spin_stop_m — стоп
+    assert threat.slack == pytest.approx(0.06 - px.spin_stop(1.0, TH))  # ближе порога разворота — стоп
 
 
 # -- угроза: только в движении и только по ходу -----------------------------------------------
@@ -366,6 +366,52 @@ def test_turning_in_place_by_a_wall_stops_only_near_the_corner(corner_gap, zone)
     assert [zone_at(side, (0.0, 0.0, 0.0), 0.0, w) for w in (0.5, -0.5)] == [zone, zone]
 
 
+# -- разворот на месте: порог от скорости разворота (#6783) ---------------------------------------------------------
+
+#: Худший путь угла корпуса от точки скана до остановки колёс, м, при колее 0.67 (доска KEK 21.12 17:12Z):
+#: сторож до нулевого Twist 0.03–0.15 с (замер на Main 16:53Z) плюс спад колеса на кирпичах (Мотор 17:10Z).
+SPIN_STOP_TRAVEL_M = {0.3: 0.036, 0.6: 0.079, 1.0: 0.130}
+
+
+@pytest.mark.parametrize(
+    "w,limit", [(0.0, 0.05), (0.2, 0.05), (0.3, 0.059), (-0.3, 0.059), (0.6, 0.098), (-0.6, 0.098), (1.0, 0.15)]
+)
+def test_spin_stop_grows_with_the_turn_rate(w, limit):
+    """Разворот Nav2 0.3 рад/с — 0.059 м, 0.6 — 0.098 м, джойстик 1.0 — 0.15 м; не меньше 0.05 м, знак не важен."""
+    assert px.spin_stop(w, TH) == pytest.approx(limit)
+
+
+@pytest.mark.parametrize("w", sorted(SPIN_STOP_TRAVEL_M))
+def test_spin_stop_covers_the_measured_stop_travel(w):
+    """Порог выше худшего пути угла до остановки не меньше чем на 1.9 см на каждой замеренной скорости."""
+    assert px.spin_stop(w, TH) - SPIN_STOP_TRAVEL_M[w] >= 0.019 - 1e-9
+
+
+@pytest.mark.parametrize("w,zone", [(0.3, px.ZONE_WARN), (-0.3, px.ZONE_WARN), (0.6, px.ZONE_STOP), (1.0, px.ZONE_STOP)])
+def test_slow_spin_by_a_wall_at_007_goes_on_a_fast_one_stops(w, zone):
+    """Сим 21.12 (#6783, ``dead_end``): DWB крутится у стены с зазором 0.07–0.11 м, а постоянный порог 0.10 м
+    обрывал такой разворот (4 из 6 на 0.3 рад/с). Теперь на 0.3 рад/с стопа нет — угол до остановки пройдёт
+    не больше 3.6 см; на 0.6 рад/с и быстрее — стоп, как было."""
+    side = wall(-2.0, 2.0, BODY.y_max + 0.07, BODY.y_max + 0.17)
+    assert zone_at(side, (0.0, 0.0, 0.0), 0.0, w) == zone
+
+
+def test_held_stop_takes_the_spin_threshold_from_the_command():
+    """Стоящий в стопе робот крутится только по команде: порог разворота — от её скорости."""
+    side = wall(-2.0, 2.0, BODY.y_max + 0.07, BODY.y_max + 0.17)
+    fast = px.assess(BODY, side, (0.0, 0.0), (0.0, 0.6), True, TH)
+    slow = px.assess(BODY, side, (0.0, 0.0), (0.0, 0.3), True, TH)
+    assert fast.slack == pytest.approx(0.07 - 0.098)
+    assert slow.slack == pytest.approx(0.07 - 0.059)
+
+
+def test_straight_driving_thresholds_do_not_depend_on_the_turn_rate():
+    """Порог от скорости — только на развороте на месте: коридор хода и борт как были."""
+    points = np.array([ahead(0.3), (0.0, BODY.y_max + 0.3)])
+    for w in (0.0, 0.3, 1.0):
+        assert list(px.stop_limits(BODY, points, 0.15, w, TH)) == [TH.stop_m, TH.side_stop_m]
+
+
 def test_logged_hil_stops_replayed_through_the_corridor_rule():
     """Все 466 входов в stop из HIL 05.11 (точка, v, w — как напечатала нода): в проёмах 1.0/0.9/0.8 м, в углу и на
     развороте почти ничего не остаётся, лоб в стену и задний ход в стену — стопят как раньше. Точку лога подаём
@@ -489,7 +535,13 @@ def test_thresholds_reject_side_or_spin_stop_beyond_stop():
     with pytest.raises(ValueError):
         px.Thresholds(side_stop_m=0.25)
     with pytest.raises(ValueError):
-        px.Thresholds(spin_stop_m=0.0)
+        px.Thresholds(spin_stop_min_m=0.0)
+    with pytest.raises(ValueError):
+        px.Thresholds(spin_stop_min_m=0.25)
+    with pytest.raises(ValueError):
+        px.Thresholds(spin_stop_base_m=-0.01)
+    with pytest.raises(ValueError):
+        px.Thresholds(spin_stop_per_radps=float("nan"))
     with pytest.raises(ValueError):
         px.Thresholds(corridor_margin_m=-0.01)
 

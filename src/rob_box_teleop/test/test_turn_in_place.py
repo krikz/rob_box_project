@@ -2,8 +2,8 @@
 
 Факты HIL — docs/research/2026-11-05-nav2-hil-tuning.md §8 и §10, не новый замер:
 робот лицом в перегородку, путь есть, прогресс 0; в тупике 1.1 м Spin на 180° падает
-«Collision Ahead», потому что оборот вокруг задней оси не влезает. Зазор курса —
-spin_stop_m защиты (0.10 м): нового порога тест не вводит.
+«Collision Ahead», потому что оборот вокруг задней оси не влезает. Зазор курса — 0.10 м
+(`clearance_m` узла BT `WouldSpinOnStall`): не меньше порога защиты на любом развороте Nav2.
 """
 
 import math
@@ -26,7 +26,7 @@ from rob_box_teleop.turn_in_place import (
 from rob_box_teleop.turn_then_follow import FOLLOW, SPIN, next_bt_node
 
 BODY = px.Body(-0.3036, 0.3064, -0.3025, 0.3025)
-CLEARANCE_M = px.Thresholds().spin_stop_m  # 0.10, решение Шифу 05.11
+CLEARANCE_M = 0.10  # прежний spin_stop_m защиты, решение Шифу 05.11; с #6783 порог защиты — spin_stop(w)
 # Ближе порога — «нос в стене». Дальше — курс уже свободный, Spin не нужен.
 WALL_AHEAD_M = 0.05
 OPEN_AHEAD_M = 0.40
@@ -160,18 +160,23 @@ def test_base_frame_scan_uses_zero_yaw_not_map_heading():
 
 
 def test_clearance_is_the_guard_spin_stop_not_a_new_threshold():
-    """Порог зазора — spin_stop_m защиты. Боевой yaml не ослабляет габарит и не трогает PathAlign."""
+    """Зазор не меньше порога защиты на развороте с любым пределом Nav2 (#6783: порог растёт со скоростью).
+    Боевой yaml не ослабляет габарит и не трогает PathAlign."""
     from pathlib import Path
 
     repo = Path(__file__).resolve().parents[3]
     doc = yaml.safe_load((repo / "docker/main/config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
     local = doc["local_costmap"]["local_costmap"]["ros__parameters"]
     assert local["footprint_padding"] == 0.03
-    follow = doc["controller_server"]["ros__parameters"]["FollowPath"]
+    controller = doc["controller_server"]["ros__parameters"]
+    follow = controller["FollowPath"]
     assert follow["PathAlign.forward_point_distance"] == 0.20
     planner = doc["planner_server"]["ros__parameters"]["GridBased"]
     assert planner["allow_unknown"] is True
-    assert CLEARANCE_M == 0.10
+    spin_limits = [controller[name]["max_vel_theta"] for name in ("FollowPath", "FollowPathBackUp")]
+    spin_limits.append(doc["behavior_server"]["ros__parameters"]["max_rotational_vel"])
+    guard = px.Thresholds()
+    assert all(px.spin_stop(limit, guard) <= CLEARANCE_M for limit in spin_limits), spin_limits
 
 
 # --- путь уходит назад (#4475, HIL 08.12: цель позади — DWB едет к ней задом) ---------------

@@ -5,8 +5,9 @@
 * «внимание» — препятствие ближе ``warn_m`` = 0.40 м от КОРПУСА: маячок «дорожные работы» и мерный бипер
   заднего хода, без голоса;
 * «стоп» — ближе ``stop_m`` = 0.20 м в коридоре хода (полоса корпуса ± 5 см впереди/сзади по ходу), ближе
-  ``side_stop_m`` = 0.08 м для косяков и бортов сбоку, ``spin_stop_m`` = 0.10 м при развороте на месте
-  (HIL 05.11, #4365): нулевой Twist в ``cmd_vel_emergency`` (twist_mux priority 255), маячок,
+  ``side_stop_m`` = 0.08 м для косяков и бортов сбоку (HIL 05.11, #4365), при развороте на месте — по скорости
+  разворота, ``max(0.05, 0.02 + 0.13·|w|)`` м (#6783; было 0.10 м при любой): нулевой Twist в
+  ``cmd_vel_emergency`` (twist_mux priority 255), маячок,
   частый бипер и голосом «Осторожно!» — одним событием тревоги, с одним началом и одним концом (решение Шифу 04.11).
 
 Расстояние считается от прямоугольника корпуса (footprint из ``nav2_params.yaml``), а не от центра.
@@ -159,7 +160,14 @@ class Thresholds:
       сзади при v < 0 — туда корпус въедет;
     * ``side_stop_m`` — прочие точки при ходе (косяк сбоку, угол, борт): корпус проходит мимо, тормозим только
       у самого касания;
-    * ``spin_stop_m`` — разворот на месте (|v| ≤ ``moving_v``, |w| > ``moving_w``): углы корпуса заметают круг.
+    * ``spin_stop(w)`` — разворот на месте (|v| ≤ ``moving_v``, |w| > ``moving_w``): углы корпуса заметают круг,
+      порог растёт со скоростью разворота (#6783): ``max(spin_stop_min_m, spin_stop_base_m + spin_stop_per_radps·|w|)``.
+      Цепочка стопа замерена 21.12 (доска KEK 16:53Z, 17:12Z): от точки скана до нулевого Twist 0.03–0.15 с, спад
+      колеса на кирпичах 12 мм на 0.3 рад/с и 26–29 мм на 0.6. Угол корпуса (0.445 м от оси при колее 0.67)
+      проходит до остановки в худшем 3.6 см на 0.3 рад/с, 7.9 см на 0.6, 13.0 см на 1.0 — порог выше на 1.9–2.3 см.
+      Прежние постоянные 0.10 м на медленном развороте Nav2 в тесноте обрывали допустимый разворот (сим ``dead_end``
+      4 из 6 на 0.3 рад/с, с порогом от скорости — 9 из 9), а выше 0.6 рад/с не успевали.
+      Скорость — из колёсной одометрии: порог верен, пока одометрия знает настоящую колею (0.67, #6778).
 
     «Внимание» (``warn_m``) — по всем точкам, к которым едет корпус, без коридора: это только маячок и бипер,
     движению не мешает, а у косяка сбоку оператору как раз нужно слышать, что тесно.
@@ -168,7 +176,11 @@ class Thresholds:
     warn_m: float = 0.40
     stop_m: float = 0.20
     side_stop_m: float = 0.08
-    spin_stop_m: float = 0.10
+    #: Разворот на месте: порог ``max(spin_stop_min_m, spin_stop_base_m + spin_stop_per_radps·|w|)``, м (#6783).
+    spin_stop_min_m: float = 0.05
+    spin_stop_base_m: float = 0.02
+    #: м на рад/с.
+    spin_stop_per_radps: float = 0.13
     corridor_margin_m: float = 0.05
     #: Зона отпускается, только когда препятствие дальше порога на этот запас.
     release_margin_m: float = 0.05
@@ -188,11 +200,14 @@ class Thresholds:
     def __post_init__(self) -> None:
         if not 0.0 < self.stop_m < self.warn_m:
             raise ValueError(f"нужно 0 < stop_m < warn_m, получено stop_m={self.stop_m}, warn_m={self.warn_m}")
-        for name in ("side_stop_m", "spin_stop_m"):
+        for name in ("side_stop_m", "spin_stop_min_m"):
             if not 0.0 < getattr(self, name) <= self.stop_m:
                 raise ValueError(
                     f"нужно 0 < {name} ≤ stop_m, получено {name}={getattr(self, name)}, " f"stop_m={self.stop_m}"
                 )
+        for name in ("spin_stop_base_m", "spin_stop_per_radps"):
+            if not getattr(self, name) >= 0.0:
+                raise ValueError(f"нужно {name} ≥ 0, получено {getattr(self, name)}")
         if self.corridor_margin_m < 0.0:
             raise ValueError(f"corridor_margin_m ≥ 0, получено {self.corridor_margin_m}")
         if self.min_points < 1:
@@ -204,11 +219,16 @@ def is_moving(vx: float, wz: float, th: Thresholds) -> bool:
     return abs(vx) > th.moving_v or abs(wz) > th.moving_w
 
 
-def stop_limits(body: Body, points: np.ndarray, vx: float, th: Thresholds) -> np.ndarray:
+def spin_stop(wz: float, th: Thresholds) -> float:
+    """Порог стопа на развороте на месте со скоростью ``wz`` (рад/с), м (#6783)."""
+    return max(th.spin_stop_min_m, th.spin_stop_base_m + th.spin_stop_per_radps * abs(wz))
+
+
+def stop_limits(body: Body, points: np.ndarray, vx: float, wz: float, th: Thresholds) -> np.ndarray:
     """Порог стопа для каждой точки, м: коридор хода — ``stop_m``, прочие — ``side_stop_m``;
-    разворот на месте (|v| ≤ ``moving_v``) — ``spin_stop_m`` для всех."""
+    разворот на месте (|v| ≤ ``moving_v``) — ``spin_stop(wz)`` для всех."""
     if abs(vx) <= th.moving_v:
-        return np.full(len(points), th.spin_stop_m)
+        return np.full(len(points), spin_stop(wz, th))
     x, y = points[:, 0], points[:, 1]
     band = (y >= body.y_min - th.corridor_margin_m) & (y <= body.y_max + th.corridor_margin_m)
     ahead = x > body.x_max if vx > 0.0 else x < body.x_min
@@ -275,7 +295,7 @@ def nearest_threat(body: Body, points, vx: float, wz: float, th: Thresholds) -> 
     if int(keep.sum()) < th.min_points:
         return NO_THREAT
     p, gap = p[keep], gap[keep]
-    slack = gap - stop_limits(body, p, vx, th)
+    slack = gap - stop_limits(body, p, vx, wz, th)
     k = th.min_points - 1
     i_near, i_tight = _kth(gap, k), _kth(slack, k)
     return Threat(
@@ -601,6 +621,7 @@ __all__ = [
     "parse_footprint",
     "scan_points",
     "severity",
+    "spin_stop",
     "split_hil_effects",
     "stop_limits",
     "yaw_from_quaternion",

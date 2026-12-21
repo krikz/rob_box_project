@@ -253,8 +253,8 @@ def guard_rule_gap(
     """Зазор до стенки по правилу защиты (#4438) по правде (t, x, y, yaw) в окне [t0, t1].
 
     Для каждой позы точки контура стенки переводятся в ``base_footprint``, порог каждой точки даёт
-    ``proximity.stop_limits`` (коридор хода — ``stop_m``, сбоку — ``side_stop_m``, разворот — ``spin_stop_m``),
-    скорость вдоль курса — по соседним позам правды. ``guard_margin_m`` — наименьший запас «зазор − порог»
+    ``proximity.stop_limits`` (коридор хода — ``stop_m``, сбоку — ``side_stop_m``, разворот — ``spin_stop(w)``),
+    скорость вдоль курса и разворота — по соседним позам правды. ``guard_margin_m`` — наименьший запас «зазор − порог»
     (меньше 0 — правило нарушено), ``guard_gap_m`` и ``guard_limit_m`` — зазор и порог в этой точке.
     """
     import numpy as np
@@ -268,13 +268,14 @@ def guard_rule_gap(
             continue
         _, x, y, yaw = b
         vx = ((b[1] - a[1]) * math.cos(yaw) + (b[2] - a[2]) * math.sin(yaw)) / dt
+        wz = math.remainder(yaw - a[3], 2.0 * math.pi) / dt
         c, s = math.cos(yaw), math.sin(yaw)
         dx, dy = pts[:, 0] - x, pts[:, 1] - y
         local = np.column_stack([c * dx + s * dy, -s * dx + c * dy])
         qx = np.clip(local[:, 0], body.x_min, body.x_max)
         qy = np.clip(local[:, 1], body.y_min, body.y_max)
         gaps = np.hypot(local[:, 0] - qx, local[:, 1] - qy)
-        limits = mod.stop_limits(body, local, vx, th)
+        limits = mod.stop_limits(body, local, vx, wz, th)
         i = int(np.argmin(gaps - limits))
         cand = (float(gaps[i] - limits[i]), float(gaps[i]), float(limits[i]), b[0])
         best = cand if best is None or cand[0] < best[0] else best
