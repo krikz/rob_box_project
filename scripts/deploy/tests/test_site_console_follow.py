@@ -731,6 +731,36 @@ def test_files_of_the_router_and_the_gate_differ_the_console_still_moves_with_a_
     assert "zenoh_site_router.json5" in warning and "перезапустить руками" in warning
 
 
+@pytest.mark.parametrize("name", sorted(follow.PROBE_ONLY_FILES))
+def test_a_probe_file_in_the_gate_directory_asks_no_restart(site: FakeSite, name: str) -> None:
+    """Набор №4, 21.12.2026: в коммите другие link_trial_*.py — шаг просил «перезапустить руками» ворота и сторожа,
+    которые эти файлы не читают. Файл пробы приходит с клоном молча."""
+    site.change(site.workspace, name, "# проба, новая версия\n")
+    report = site.follow()
+    assert site.container["image"] == IMAGE_NEW and site.clone_head == COMMIT_NEW
+    assert warnings(report) == []
+    assert (site.clone / name).read_text(encoding="utf-8") == "# проба, новая версия\n"
+
+
+def test_a_start_script_of_the_gate_still_asks_a_restart_next_to_a_probe_file(site: FakeSite) -> None:
+    site.change(site.workspace, "docker/site/scripts/link_trial_check.py", "# проба\n")
+    site.change(site.workspace, "docker/site/scripts/start_site_gate.sh", "#!/bin/sh\n# новое\n")
+    (warning,) = warnings(site.follow())
+    assert "start_site_gate.sh" in warning and "link_trial_check.py" not in warning and "(1: " in warning
+
+
+def test_every_file_of_the_site_scripts_is_a_start_script_or_a_probe() -> None:
+    """Новый файл в docker/site/scripts не должен тихо выпасть из сверки: он либо стартовый скрипт службы площадки
+    (его называет compose.site.yaml), либо файл пробы из PROBE_ONLY_FILES."""
+    scripts = REPO_ROOT / "docker" / "site" / "scripts"
+    on_disk = {f"docker/site/scripts/{path.name}" for path in scripts.iterdir() if path.is_file()}
+    compose_text = (REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8")
+    started = {name for name in on_disk if f"/scripts/{Path(name).name}" in compose_text}
+    assert started, "compose.site.yaml не называет ни одного стартового скрипта — сверка устарела"
+    assert not (started & follow.PROBE_ONLY_FILES), "стартовый скрипт службы не может быть файлом пробы"
+    assert on_disk == started | follow.PROBE_ONLY_FILES
+
+
 def test_many_differing_files_of_other_services_are_counted_and_only_the_first_are_named(site: FakeSite) -> None:
     for index in range(9):
         site.change(site.workspace, f"docker/site/config/extra_{index}.json5")
