@@ -918,9 +918,8 @@ export function bootstrap(opts: BootstrapOptions): {
     if (on === wakeListenEnabled) return;
     wakeListenEnabled = on;
     voiceCapture.setWakeGate({ enabled: on, suppressed: !on ? true : false });
-    // Сервер должен знать: иначе мост продолжит публиковать «лишний»
-    // /avatar/wake_stream{state:active}, и наблюдатели (e2e-тесты,
-    // dashboard) зафиксируют активный wake там, где клиент его выключил.
+    // Сервер должен знать: мост держит флаг wake-канала и при выключении
+    // сбрасывает недособранную фразу, иначе она склеится со следующей (#2135).
     sendCmd({ cmd: on ? "voice_listen_start" : "voice_listen_stop", ts_ms: Date.now() });
   }
 

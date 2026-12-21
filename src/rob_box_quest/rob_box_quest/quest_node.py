@@ -95,7 +95,6 @@ from .log_setup import configure_package_logging
 from .map_start_fetch import MapStartFetcher
 from .supervisor_call import call_supervisor, report_service_visibility
 from .type_watcher import TypeWatcher
-from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
 from .dock_bridge import create_dock_bridge  # noqa: E402
@@ -407,7 +406,6 @@ class QuestBridge:
         sound_stop_pub=None,
         stt_in_pub=None,
         quest_wake_pub=None,  # issue #1992: /audio/quest_wake (wake-канал → stt_node)
-        wake_stream_pub=None,  # ADR-0071 step 5a: /avatar/wake_stream observability
         set_voice_mode_pub=None,
         set_voice_pub=None,
         preview_voice_pub=None,
@@ -439,9 +437,6 @@ class QuestBridge:
         # при вейке «ТАРС», целевая §7.1/§9.1). None в unit-тестах моста →
         # publish_quest_wake_audio no-op.
         self._quest_wake_pub = quest_wake_pub
-        # ADR-0071 step 5a: wake-channel observability.
-        # None в unit-тестах моста → set_wake_stream_state no-op.
-        self._wake_stream_pub = wake_stream_pub
         self._wake_active = False
         # issue #2135: сегментатор wake-потока. До него мост публиковал
         # КАЖДЫЙ 20мс-кадр отдельным AudioData, а stt_node распознаёт каждое
@@ -787,11 +782,10 @@ class QuestBridge:
             self._wake_audio_window_bytes = 0
 
     def set_wake_stream_state(self, active: bool) -> None:
-        """JSON_CMD {cmd: voice_listen_start/stop} (ADR-0071 step 5а).
+        """JSON_CMD {cmd: voice_listen_start/stop} (ADR-0071 step 5а): серверный флаг wake-канала. Идемпотентно.
 
-        Обновляет серверный флаг wake-канала и публикует latched-событие
-        /avatar/wake_stream{state:active|paused} для наблюдателей
-        (дашборд, e2e-тесты). Идемпотентно.
+        Тему ``/avatar/wake_stream`` для наблюдателей узел больше не издаёт (21.12.2026): слушателей у неё не было ни в
+        коде, ни на живом графе (аудит после Lyrical).
         """
         prev = getattr(self, "_wake_active", False)
         if prev == active:
@@ -801,15 +795,6 @@ class QuestBridge:
             # issue #2135: тумблер выключен — недособранная фраза больше
             # никому не адресована, иначе она склеится со следующим start.
             self.reset_wake_audio()
-        if self._wake_stream_pub is not None:
-            msg = String()
-            msg.data = json.dumps(
-                {
-                    "state": "active" if active else "paused",
-                    "ts_ms": int(time.time() * 1000),
-                }
-            )
-            self._wake_stream_pub.publish(msg)
         self._node.get_logger().info(
             f"quest: wake stream {'active' if active else 'paused'}"
         )
@@ -1668,15 +1653,6 @@ class QuestNode(Node):
         self.declare_parameter("ws_host", "0.0.0.0")
         self.declare_parameter("ws_port", 8765)
         self.declare_parameter("log_pin", True)
-        # Wave 3.A / R8 — live-телеметрия для HUD мостика.
-        # Топик JSON-снапшота с батареей (std_msgs/String). Сегодня его никто
-        # не публикует (ADR-0010 §4 — firmware сенсор-борда не готов), поэтому
-        # имя вынесено в параметр: появится источник — хватит смены топика.
-        self.declare_parameter("battery_json_topic", "/device/snapshot")
-        # Границы пакета для перевода вольт → проценты. 0 = не переводить
-        # (HUD покажет вольты). Угадывать химию/число банок нельзя.
-        self.declare_parameter("battery_voltage_empty", 0.0)
-        self.declare_parameter("battery_voltage_full", 0.0)
         # Wi-Fi RSSI читаем локально на Vision Pi — это тот же линк, по
         # которому идёт WSS до Quest. Пустое имя = первый интерфейс в таблице.
         self.declare_parameter("wifi_iface", "")
@@ -1712,8 +1688,6 @@ class QuestNode(Node):
         self.declare_parameter("dock_type", DEFAULT_DOCK_TYPE)
 
         log_pin = bool(self.get_parameter("log_pin").value)
-        self._battery_v_empty = float(self.get_parameter("battery_voltage_empty").value)
-        self._battery_v_full = float(self.get_parameter("battery_voltage_full").value)
         self._wifi_iface = str(self.get_parameter("wifi_iface").value) or None
         self._require_teleop_floor = bool(
             self.get_parameter("require_teleop_floor").value
@@ -1776,12 +1750,6 @@ class QuestNode(Node):
         # VOLATILE, depth=10) — переиспользуем _VOICE_QOS.
         self._quest_wake_pub = self.create_publisher(
             AudioData, "/audio/quest_wake", _VOICE_QOS
-        )
-        # ADR-0071 step 5a: wake-channel (stream_id=2) observability.
-        # Latched-событие {state: active|paused} для дашборда и e2e-тестов.
-        # Публикуется из set_wake_stream_state (JSON_CMD voice_listen_*).
-        self._wake_stream_pub = self.create_publisher(
-            String, "/avatar/wake_stream", _RE
         )
         # voice_mode → супервизор (ADR-0028 S5): /avatar/set_voice_mode.
         self._set_voice_mode_pub = self.create_publisher(
@@ -2286,36 +2254,15 @@ class QuestNode(Node):
             "state": "idle",
             "detail": None,
         }
-        # Батарея, запасные источники (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
-        # На роботе оба молчат; основной источник — /battery_state, подписка ниже, у агрегатора статуса.
-        # vesc_msgs есть не в каждом образе (пакет собирается на Main Pi),
-        # поэтому подписка опциональная — без него остаётся JSON-путь.
-        battery_topic = str(self.get_parameter("battery_json_topic").value)
-        self._battery_json_sub = self.create_subscription(
-            String, battery_topic, self._on_battery_json, _RE
-        )
-        self._vesc_state_sub = None
-        try:
-            from vesc_msgs.msg import VescStateStamped  # noqa: WPS433
-
-            self._vesc_state_sub = self.create_subscription(
-                VescStateStamped,
-                "/sensors/motor_state/front_left",
-                self._on_vesc_state,
-                _RE,
-            )
-        except ImportError:
-            self.get_logger().info(
-                "vesc_msgs unavailable — battery voltage from JSON snapshot only"
-            )
         self._latest_odom: Optional[Odometry] = None
         self._status = StatusAggregator()
         self._service_watch = ServiceWatch()
         # Сверка типов тем с графом ROS (#6302): на Lyrical узлы с разными версиями одного сообщения молча не
         # слышат друг друга. Темы с расхождением — в /healthz консоли и в журнале.
         self._type_watcher = TypeWatcher(self, self._status.set_type_mismatch)
-        # Заряд робота — /battery_state (battery_state_publisher, #5558). Разбор живёт в агрегаторе
-        # статуса (streams/status.py); когда этот источник дал заряд, запасные его не перебивают.
+        # Заряд робота — /battery_state (battery_state_publisher, #5558), единственный источник: запасные (JSON
+        # ``/device/snapshot`` и VESC ``/sensors/motor_state/front_left``) молчали — у первого нет издателя, у второго
+        # нет vesc_msgs в образе консоли; убраны 21.12.2026 (аудит после Lyrical). Разбор — в streams/status.py.
         self._battery_state_sub = self.create_subscription(
             BatteryState, "/battery_state", self._status.on_battery_state, _RE
         )
@@ -2348,7 +2295,6 @@ class QuestNode(Node):
             sound_stop_pub=self._sound_stop_pub,
             stt_in_pub=self._stt_in_pub,
             quest_wake_pub=self._quest_wake_pub,
-            wake_stream_pub=self._wake_stream_pub,
             set_voice_mode_pub=self._set_voice_mode_pub,
             set_voice_pub=self._set_voice_pub,
             preview_voice_pub=self._preview_voice_pub,
@@ -2914,29 +2860,6 @@ class QuestNode(Node):
         now = time.monotonic()
         if self.bridge.watchdog_consume_trip(now):
             _on_client_silence(self, now)
-
-    def _on_battery_json(self, msg: String) -> None:
-        """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""
-        import json as _json
-
-        try:
-            data = _json.loads(msg.data)
-        except (TypeError, ValueError):
-            return
-        if not isinstance(data, dict):
-            return
-        pct, volts = parse_battery_json(data)
-        if pct is None:
-            pct = voltage_to_pct(volts, self._battery_v_empty, self._battery_v_full)
-        self._status.update_battery(pct=pct, volts=volts)
-
-    def _on_vesc_state(self, msg: Any) -> None:
-        """VESC state → напряжение пакета (единственный живой источник)."""
-        volts = getattr(getattr(msg, "state", None), "voltage_input", None)
-        if volts is None:
-            return
-        pct = voltage_to_pct(float(volts), self._battery_v_empty, self._battery_v_full)
-        self._status.update_battery(pct=pct, volts=float(volts))
 
     def _on_avatar_state_msg(self, msg: String) -> None:
         """ROS subscription /avatar/state → Bridge.on_avatar_state.
