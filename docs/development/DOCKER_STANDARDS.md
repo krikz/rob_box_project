@@ -76,7 +76,6 @@ docker/
     │   ├── monitor_camera_startup.sh        # Утилитарный
     │   ├── realtime_monitor.sh              # Утилитарный
     │   ├── force_publish.sh                 # Утилитарный
-    │   ├── switch_version.sh                # Утилитарный
     │   ├── oak-d/                           # Скрипты запуска OAK-D
     │   │   └── start_oak_d.sh
     │   ├── voice_assistant/                 # Скрипты запуска Voice Assistant
