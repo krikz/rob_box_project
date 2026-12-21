@@ -437,6 +437,14 @@ def test_ros_error_and_warn_lines_keep_their_severity() -> None:
     assert MODULE.extract_relevant_log_line(warn, scope="sound", severity="critical") == warn
 
 
+def test_a_line_without_a_level_is_still_judged_by_its_words() -> None:
+    """Печать health_monitor под префиксом launch уровня не имеет: CRITICAL в ней остаётся critical (21.12 за ней
+    стоял настоящий отказ battery_state_broadcaster)."""
+    status = "[health_monitor-3] Status: \U0001f6a8 CRITICAL"
+    assert MODULE._ros_level(status) is None
+    assert MODULE.extract_relevant_log_line(status, scope="main", severity="critical") == status
+
+
 def test_ros_level_reads_the_tag_only_at_the_start_of_the_line() -> None:
     assert MODULE._ros_level("[tts_node-4] [INFO] [1.0] [tts_node]: ok") == "I"
     assert MODULE._ros_level("[rtabmap-2] [ WARN] (2026-12-21) Rtabmap.cpp: x") == "W"
