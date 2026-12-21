@@ -60,7 +60,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       - name: Install linting tools
@@ -167,7 +167,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       - name: Install linting tools
@@ -721,7 +721,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       # Окружение - то же, в каком каталог шёл внутри unit-offline-tests: к его шагу там уже стояли пакеты
@@ -769,7 +769,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       - name: Install linting tools
