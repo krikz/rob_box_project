@@ -26,7 +26,6 @@ to_robot:
   - /avatar/voice_in
   - /audio/quest_in
   - /audio/quest_wake
-  - /avatar/wake_stream
   - /avatar/set_voice_mode
   - /avatar/set_voice
   - /avatar/preview_voice
@@ -46,8 +45,6 @@ from_robot:
   - /camera/camera/depth/image_rect_raw/compressedDepth
   - /ceiling_camera/image_raw/compressed
   - /battery_state
-  - /device/snapshot
-  - /sensors/motor_state/front_left
   - /avatar/tts/audio
   - /avatar/tts/audio_meta
   - /avatar/stt/result
@@ -153,7 +150,6 @@ code_names:
   speech_client.SPEECH_EVENT_TOPIC: /voice/speech/event
   AVATAR_TARS_STAGE_TOPIC: /avatar/tars/stage
   AVATAR_COMMAND_RESULT_TOPIC: /avatar/command_result
-  battery_topic: /device/snapshot
   NAV2_ACTION_NAME: /navigate_to_pose
   DOCK_ACTION_NAME: /dock_robot
   UNDOCK_ACTION_NAME: /undock_robot

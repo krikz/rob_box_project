@@ -63,7 +63,6 @@ PARAMETER_OF = {
     "self._avatar_tts_audio_topic": "avatar_tts_audio_topic",
     "self._avatar_tts_audio_meta_topic": "avatar_tts_audio_meta_topic",
     "self._avatar_stt_result_topic": "avatar_stt_result_topic",
-    "battery_topic": "battery_json_topic",
 }
 
 
