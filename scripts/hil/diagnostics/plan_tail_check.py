@@ -17,6 +17,12 @@
         --entrypoint bash $HIL_SIM_IMAGE -c 'source /opt/ros/lyrical/setup.bash && \\
         python3 /scripts/hil/diagnostics/plan_tail_check.py /data/bag --events'
     # → PLAN_TAIL_SUMMARY plans=… blocked=… lethal_on_path=… unknown_after_seen_wall=… no_costmap=…
+    #     touched_unknown=… touched_wall=… goal_unknown=… exposed=…
+
+«blocked=0» само по себе ничего не говорит: путь по сплошь известному полу правило не испытывает. Поэтому на каждый
+путь считается ещё и то, что он трогал (``path_exposure``), а в итоге — ``exposed``: сколько путей сочетали
+неизвестное с клеткой стены или кончались в неизвестном. ``exposed=0`` — запись беду не проверяла (Depot 21.12:
+точки на полу, 9 путей, ни одного такого), и об этом печатается строка PLAN_TAIL_NOTE.
 """
 
 from __future__ import annotations
@@ -53,6 +59,20 @@ def tail_blocked(costs: Sequence[int]) -> tuple[str | None, int | None]:
     if unknown_after_wall is not None:
         return "unknown_after_seen_wall", unknown_after_wall
     return None, None
+
+
+def path_exposure(costs: Sequence[int]) -> dict[str, int]:
+    """Что путь трогал: клеток неизвестного, клеток увиденной стены, цель в неизвестном, испытано ли правило (0/1).
+
+    Правило ``tail_blocked`` срабатывает на неизвестном после стены. Путь, на котором нет ни того, ни другого,
+    оно пропускает не потому, что беды нет, а потому, что проверять нечего. ``exposed`` = 1, если на пути есть
+    неизвестное и при этом есть клетка стены либо путь кончается в неизвестном (цель в необследованном).
+    """
+    unknown = sum(1 for cost in costs if cost == UNKNOWN)
+    seen_wall = sum(1 for cost in costs if cost >= SEEN_WALL and cost != UNKNOWN)
+    goal_unknown = 1 if costs and costs[-1] == UNKNOWN else 0
+    exposed = 1 if unknown and (seen_wall or goal_unknown) else 0
+    return {"unknown": unknown, "seen_wall": seen_wall, "goal_unknown": goal_unknown, "exposed": exposed}
 
 
 def world_to_map(wx: float, wy: float, origin_x: float, origin_y: float, resolution: float, size_x: int, size_y: int):
@@ -116,11 +136,22 @@ def read_bag(bag: Path):
         yield stamp * 1e-9, topic, deserialize_message(raw, classes[topic])
 
 
-def scan_bag(bag: Path, events: bool) -> dict[str, int]:
-    counts = {"plans": 0, "blocked": 0, "lethal_on_path": 0, "unknown_after_seen_wall": 0, "no_costmap": 0}
+def scan_stream(stream, events: bool) -> dict[str, int]:
+    """Счёт по потоку ``(время, топик, сообщение)``: правило и то, что пути трогали. Чтения bag здесь нет."""
+    counts = {
+        "plans": 0,
+        "blocked": 0,
+        "lethal_on_path": 0,
+        "unknown_after_seen_wall": 0,
+        "no_costmap": 0,
+        "touched_unknown": 0,
+        "touched_wall": 0,
+        "goal_unknown": 0,
+        "exposed": 0,
+    }
     grid = None
     grid_time = None
-    for stamp, topic, message in read_bag(bag):
+    for stamp, topic, message in stream:
         if topic == COSTMAP_TOPIC:
             meta = message.metadata
             grid = (
@@ -138,18 +169,41 @@ def scan_bag(bag: Path, events: bool) -> dict[str, int]:
             counts["no_costmap"] += 1
             continue
         points = [(pose.pose.position.x, pose.pose.position.y) for pose in message.poses]
-        branch, index, on_map = check_plan(points, grid)
+        costs = path_costs(points, grid)
+        branch, index = tail_blocked(costs)
+        exposure = path_exposure(costs)
         if branch is not None:
             counts["blocked"] += 1
             counts[branch] += 1
+        counts["touched_unknown"] += 1 if exposure["unknown"] else 0
+        counts["touched_wall"] += 1 if exposure["seen_wall"] else 0
+        counts["goal_unknown"] += exposure["goal_unknown"]
+        counts["exposed"] += exposure["exposed"]
         if events:
             verdict = "blocked" if branch else "ok"
             where = f" branch={branch} index={index}" if branch else ""
+            goal_cost = costs[-1] if costs else "none"
             print(
-                f"PLAN_TAIL t={stamp:.3f} poses={len(points)} on_map={on_map} verdict={verdict}{where} "
+                f"PLAN_TAIL t={stamp:.3f} poses={len(points)} on_map={len(costs)} verdict={verdict}{where} "
+                f"unknown={exposure['unknown']} seen_wall={exposure['seen_wall']} goal_cost={goal_cost} "
                 f"costmap_age={stamp - grid_time:.2f}s"
             )
     return counts
+
+
+def scan_bag(bag: Path, events: bool) -> dict[str, int]:
+    return scan_stream(read_bag(bag), events)
+
+
+def exposure_note(counts: dict[str, int]) -> str | None:
+    """Строка-предупреждение, когда запись беду не проверяла: пути есть, а испытанных правилом — ни одного."""
+    checked = counts["plans"] - counts["no_costmap"]
+    if checked > 0 and counts["exposed"] == 0:
+        return (
+            f"PLAN_TAIL_NOTE exposed=0 из {checked}: ни один путь не сочетал неизвестное с клеткой стены и не кончался "
+            "в неизвестном — правило на этой записи не испытано, blocked=0 беду не опровергает"
+        )
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,6 +213,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     counts = scan_bag(args.bag, args.events)
     print("PLAN_TAIL_SUMMARY " + " ".join(f"{key}={value}" for key, value in counts.items()))
+    note = exposure_note(counts)
+    if note:
+        print(note)
     return 0
 
 

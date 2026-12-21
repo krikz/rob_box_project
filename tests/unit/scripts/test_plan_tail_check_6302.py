@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location(
@@ -68,3 +69,76 @@ def test_points_off_the_map_are_skipped_like_the_patch():
     points = [(-5.0, 0.0), (0.5, 0.5), (1.5, 0.5), (9.0, 0.5), (2.5, 0.5)]
     assert plan_tail.path_costs(points, grid) == [FREE, INSCRIBED, UNKNOWN]
     assert plan_tail.check_plan(points, grid) == ("unknown_after_seen_wall", 2, 3)
+
+
+def test_path_on_known_floor_is_not_exposed_to_the_rule():
+    # Depot 21.12, точки на полу: путь по известному, у цели одна неизвестная клетка, стены на пути нет.
+    assert plan_tail.path_exposure([FREE, 40, 29, 29]) == {
+        "unknown": 0,
+        "seen_wall": 0,
+        "goal_unknown": 0,
+        "exposed": 0,
+    }
+    assert plan_tail.path_exposure([FREE, 40, UNKNOWN, 29])["exposed"] == 0
+    assert plan_tail.path_exposure([])["exposed"] == 0
+
+
+def test_path_into_the_unexplored_or_past_a_wall_is_exposed():
+    # Цель в необследованном: правило путь смотрело и пропустило — это испытание, не пустой проход.
+    assert plan_tail.path_exposure([FREE, FREE, UNKNOWN, UNKNOWN]) == {
+        "unknown": 2,
+        "seen_wall": 0,
+        "goal_unknown": 1,
+        "exposed": 1,
+    }
+    # Неизвестное и клетка стены на одном пути — тоже испытание, даже если цель известна.
+    assert plan_tail.path_exposure([UNKNOWN, FREE, INSCRIBED, 60])["exposed"] == 1
+    assert plan_tail.path_exposure([FREE, INSCRIBED, UNKNOWN, UNKNOWN])["seen_wall"] == 1
+
+
+def _costmap(cells, stamp=0.0):
+    metadata = NS(origin=NS(position=NS(x=0.0, y=0.0)), resolution=1.0, size_x=len(cells), size_y=1)
+    return stamp, plan_tail.COSTMAP_TOPIC, NS(metadata=metadata, data=bytes(cells))
+
+
+def _plan(cell_indexes, stamp=1.0):
+    poses = [NS(pose=NS(position=NS(x=index + 0.5, y=0.5))) for index in cell_indexes]
+    return stamp, plan_tail.PLAN_TOPIC, NS(poses=poses)
+
+
+def test_stream_on_known_floor_counts_no_exposed_plans_and_says_so(capsys):
+    stream = [_costmap([FREE, 40, 29, UNKNOWN]), _plan([0, 1, 2]), _plan([1, 2], stamp=2.0)]
+    counts = plan_tail.scan_stream(stream, events=True)
+    assert counts["plans"] == 2
+    assert counts["blocked"] == 0
+    assert counts["exposed"] == 0
+    assert counts["touched_unknown"] == 0
+    assert "unknown=0 seen_wall=0 goal_cost=29" in capsys.readouterr().out
+    note = plan_tail.exposure_note(counts)
+    assert note is not None
+    assert "exposed=0 из 2" in note
+    assert "беду не опровергает" in note
+
+
+def test_stream_with_a_goal_behind_a_seen_wall_is_blocked_and_exposed():
+    # Сцена 17.11: цель за стеной — хвост в 255 за клеткой 253.
+    stream = [_costmap([FREE, 40, INSCRIBED, UNKNOWN, UNKNOWN]), _plan([0, 1, 2, 3, 4])]
+    counts = plan_tail.scan_stream(stream, events=False)
+    assert counts["blocked"] == 1
+    assert counts["unknown_after_seen_wall"] == 1
+    assert counts["exposed"] == 1
+    assert counts["goal_unknown"] == 1
+    assert counts["touched_wall"] == 1
+    assert plan_tail.exposure_note(counts) is None
+
+
+def test_plan_before_any_costmap_is_not_called_unexposed():
+    counts = plan_tail.scan_stream([_plan([0, 1])], events=False)
+    assert counts["no_costmap"] == 1
+    # Проверенных путей нет вовсе — предупреждать о «неиспытанном правиле» не о чем.
+    assert plan_tail.exposure_note(counts) is None
+
+
+def test_summary_keeps_the_old_fields_first():
+    counts = plan_tail.scan_stream([], events=False)
+    assert list(counts)[:5] == ["plans", "blocked", "lethal_on_path", "unknown_after_seen_wall", "no_costmap"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import os
 import subprocess
 import sys
 import time
@@ -763,6 +764,80 @@ def test_goal_env_selects_route_point():
     assert 'log "GOAL_SEND run_id=$RUN_ID goal=$GOAL' in script
     assert 'GOAL_END $GOAL result=' in script
     assert "^[MR][0-9]{1,2}$" in script
+
+
+def test_goals_file_names_reads_both_notations():
+    flow = (
+        "goals:\n"
+        "  - {name: M1, x: -6.0, y: 4.0, yaw: 0.0}  # name: ZZ в комментарии не считается\n"
+        "  - {name: 'R3', x: -9.0, y: 4.0}\n"
+    )
+    block = "goals:\n  - name: M4\n    x: -6.0\n    y: -4.5\n"
+    assert topics.goals_file_names(flow) == ["M1", "R3"]
+    assert topics.goals_file_names(block) == ["M4"]
+    assert topics.goals_file_names("") == []
+
+
+def test_depot_behind_wall_goals_are_the_points_before_the_move_to_the_floor():
+    """#4771 — цель за стеной. Координаты прогона 17.11 (до 5469624b8); нынешние точки route.py стоят на полу."""
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load((ROOT / "scripts/hil/video/depot_behind_wall.goals.yaml").read_text(encoding="utf-8"))
+    behind_wall = {goal["name"]: (goal["x"], goal["y"]) for goal in doc["goals"]}
+    assert behind_wall == {"M1": (-6.0, 4.0), "M4": (-6.0, -4.5), "R3": (-9.0, 4.0), "R4": (-9.0, -4.5)}
+    assert topics.goals_file_names(
+        (ROOT / "scripts/hil/video/depot_behind_wall.goals.yaml").read_text(encoding="utf-8")
+    ) == ["M1", "M4", "R3", "R4"]
+    route = (ROOT / "scripts/hil/video/route.py").read_text(encoding="utf-8")
+    # Точки маршрута — на полу: файл за стеной их не подменяет, он подключается только явно.
+    assert '("M1", -3.7, 4.0, 0)' in route
+    assert '("M4", -3.5, -4.5, 0)' in route
+    assert '("R3", -3.7, 2.34, 90)' in route
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "файла нет"),
+        ("goals:\n  - {name: M4, x: -6.0, y: -4.5}\n", "точки M1 в файле нет"),
+    ],
+)
+def test_goals_file_is_refused_before_the_stand_is_touched(tmp_path, content, message):
+    """Плохой файл точек — выход 2 до ssh и до каталога артефактов: `hil.sh on` не зовётся."""
+    goals = tmp_path / "goals.yaml"
+    if content is not None:
+        goals.write_text(content, encoding="utf-8")
+    out = tmp_path / "out"
+    called = tmp_path / "remote_called"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for tool in ("ssh", "scp"):
+        fake = fake_bin / tool
+        fake.write_text(f'#!/usr/bin/env bash\necho "$0 $*" >>"{called}"\nexit 1\n', encoding="utf-8")
+        fake.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if key != "HIL_CONF"}
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+    env["M1_REPEAT_OUT"] = str(out)
+    env["M1_REPEAT_GOALS_FILE"] = str(goals)
+    result = subprocess.run(
+        ["bash", str(REPEAT / "run_m1_repeat.sh")], env=env, text=True, capture_output=True, timeout=30
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert message in result.stderr
+    assert not called.exists()
+    assert not out.exists()
+
+
+def test_goals_file_goes_to_the_run_directory_and_to_route():
+    script = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
+    # Проверка файла — до включения стенда; сам файл — в каталог прогона, маршруту — путь внутри контейнера сима.
+    assert script.index('GOALS_FILE="${M1_REPEAT_GOALS_FILE:-}"') < script.index('bash "$HIL_CMD" on')
+    assert 'scp -q -o BatchMode=yes "$ART/goals.yaml" "$SANDBOX:$REMOTE_OUT/goals.yaml"' in script
+    assert "ROUTE_GOALS_FILE='$CONTAINER_OUT/goals.yaml'" in script
+    assert "./runvideo.sh '$GOAL'" in script
+    # Паспорт прогона: цель по имени; координаты M1 — только когда точка взята из route.py.
+    assert "goal_name=%s" in script
+    assert "goals_file=%s" in script
+    assert script.count("goal=(-3.7,4.0,0)") == 2  # условная строка паспорта и комментарий о прежней ошибке
 
 
 def test_shell_syntax_ok():

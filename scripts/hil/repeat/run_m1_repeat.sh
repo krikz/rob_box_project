@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Повторный одиночный прогон точки маршрута с расширенной записью (#4694).
 # M1_REPEAT_GOAL — имя точки route.py (M1..M6, R1..R7), по умолчанию M1.
+# M1_REPEAT_GOALS_FILE — файл точек (goals: name/x/y/yaw в радианах) вместо GOALS route.py: локальный путь,
+#   скрипт сам кладёт его в каталог прогона на песочнице. Нужен для точки вне пола — цель за стеной,
+#   беда #4771: scripts/hil/video/depot_behind_wall.goals.yaml. Имя точки — то же M1_REPEAT_GOAL.
 #
 # Условия сопоставимости с прогоном 18.11 16:26Z (/tmp/hil_m1_stall):
 #   Depot (HIL_EXPECT_WORLD=depot, гейт scripts/hil/hil.sh как есть),
@@ -15,6 +18,8 @@
 #
 #   M1_REPEAT_OUT=/tmp/hil_m1_repeat bash scripts/hil/repeat/run_m1_repeat.sh
 #   M1_REPEAT_OUT=/tmp/hil_r7 M1_REPEAT_GOAL=R7 bash scripts/hil/repeat/run_m1_repeat.sh
+#   M1_REPEAT_OUT=/tmp/hil_wall M1_REPEAT_GOALS_FILE=scripts/hil/video/depot_behind_wall.goals.yaml \
+#       bash scripts/hil/repeat/run_m1_repeat.sh
 #
 # Не берёт /tmp/hil.lock сам: замок берёт hil.sh on. Если замок уже есть — выход 20, стенд не трогаем.
 set -uo pipefail
@@ -74,6 +79,14 @@ GOAL="${M1_REPEAT_GOAL:-M1}"
     printf 'M1_REPEAT_GOAL=%s: ждали имя точки route.py (M1..M6, R1..R7)\n' "$GOAL" >&2
     exit 2
 }
+# Файл точек проверяем здесь, до `hil.sh on`: без точки в файле route.py упал бы уже на включённом стенде.
+GOALS_FILE="${M1_REPEAT_GOALS_FILE:-}"
+if [ -n "$GOALS_FILE" ]; then
+    [ -f "$GOALS_FILE" ] || { printf 'M1_REPEAT_GOALS_FILE=%s: файла нет\n' "$GOALS_FILE" >&2; exit 2; }
+    python3 -X utf8 -c 'import sys; sys.path.insert(0, sys.argv[1]); from m1_topics import goals_file_names; raise SystemExit(0 if sys.argv[3] in goals_file_names(open(sys.argv[2], encoding="utf-8").read()) else 1)' \
+        "$HERE" "$GOALS_FILE" "$GOAL" \
+        || { printf 'M1_REPEAT_GOALS_FILE=%s: точки %s в файле нет\n' "$GOALS_FILE" "$GOAL" >&2; exit 2; }
+fi
 
 SSHO=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=6)
 ART="$M1_REPEAT_OUT"
@@ -358,7 +371,11 @@ PY
     {
         cat "$ART/params_values.txt"
         printf '%s\n' "$overlays"
-        printf 'goal=(-3.7,4.0,0)\n'
+        # Координаты знает route.py (или файл точек): истина — target в GOAL_START route.log. Раньше здесь
+        # для любой точки стояло goal=(-3.7,4.0,0) — у M4 и R3 в паспорте была цель M1.
+        printf 'goal_name=%s\n' "${GOAL:-M1}"
+        printf 'goals_file=%s\n' "${GOALS_FILE:-route.py}"
+        if [ "${GOAL:-M1}" = M1 ] && [ -z "${GOALS_FILE:-}" ]; then printf 'goal=(-3.7,4.0,0)\n'; fi
         printf 'spawn=(0.0,0.0,0.0)\n'
         printf 'expect_world=depot\n'
         printf 'run_id=%s\n' "$RUN_ID"
@@ -609,6 +626,11 @@ sandbox "mkdir -p '$REMOTE_OUT'" || { log "REMOTE_OUT_FAIL"; exit 31; }
 python3 -X utf8 -c 'import sys; sys.path.insert(0, sys.argv[1]); from m1_topics import bag_qos_overrides_yaml; open(sys.argv[2], "w", encoding="utf-8").write(bag_qos_overrides_yaml())' \
     "$HERE" "$ART/bag_qos.yaml"
 scp -q -o BatchMode=yes "$ART/bag_qos.yaml" "$SANDBOX:$REMOTE_OUT/bag_qos.yaml" || { log "BAG_QOS_SCP_FAIL"; exit 31; }
+if [ -n "$GOALS_FILE" ]; then
+    cp "$GOALS_FILE" "$ART/goals.yaml" || { log "GOALS_FILE_COPY_FAIL"; exit 31; }
+    scp -q -o BatchMode=yes "$ART/goals.yaml" "$SANDBOX:$REMOTE_OUT/goals.yaml" || { log "GOALS_FILE_SCP_FAIL"; exit 31; }
+    log "GOALS_FILE $GOALS_FILE -> $CONTAINER_OUT/goals.yaml"
+fi
 # Темы — только через --topics: в Lyrical `ros2 bag record` позиционных тем не принимает
 # («unrecognized arguments», каталог bag не появляется, прогон кончается BAG_DIR_ABSENT).
 sandbox "docker exec -d $(printf '%q' "$G") $SIM_TOOL bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag --topics $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
@@ -699,7 +721,10 @@ log "GOAL_SEND run_id=$RUN_ID goal=$GOAL after BEFORE_GOAL_OK and PARAMS_NUMERIC
 # cp: cannot stat '.../out/m1repeat_20261119T185434Z/route.log' → ARTIFACTS_INCOMPLETE rc=1.
 sandbox "mkdir -p '$REMOTE_OUT'; rm -f '$REMOTE_OUT/route.log'"
 SANDBOX_T0=$(sandbox "date +%s" 2>/dev/null) || SANDBOX_T0=0
-sandbox "cd '$SANDBOX_REPO' && CAMERAS=0 ROUTE_LOG='$REMOTE_OUT/route.log' ./runvideo.sh '$GOAL'" >"$ART/runvideo.log" 2>&1 || true
+ROUTE_ENV="CAMERAS=0 ROUTE_LOG='$REMOTE_OUT/route.log'"
+# runvideo.sh передаёт ROUTE_GOALS_FILE в route.py: точки из файла вместо GOALS. Путь — внутри контейнера сима.
+[ -z "$GOALS_FILE" ] || ROUTE_ENV="$ROUTE_ENV ROUTE_GOALS_FILE='$CONTAINER_OUT/goals.yaml'"
+sandbox "cd '$SANDBOX_REPO' && $ROUTE_ENV ./runvideo.sh '$GOAL'" >"$ART/runvideo.log" 2>&1 || true
 # Старый общий лог (прошлый заезд, yaw_std утащил GOAL 07:28 от clean_003) не копируем:
 # mtime не раньше старта runvideo — значит, файл перезаписан этим прогоном.
 ROUTE_COPIED=0
