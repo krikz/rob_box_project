@@ -414,14 +414,18 @@ def load_frame(path: Path = FRAME_FILE) -> Dict[str, Any]:
 def frame_code(code: str, synth: Optional[str] = None, amp: Optional[float] = None) -> str:
     """Программа рамки 29.09 с другим синтом слоя и/или постоянным ``amp`` (весь блок звучит).
 
-    Синт, который сам опускает ноту (``knowledge.SYNTH_OCTAVE_DROP``: ``bass``/``jbass`` — ``freq / 4``), поднят на
-    столько же октав, как его играет рендер (``render.renardo``, rob_box_project#6593): замер — на высоте нот."""
+    Синт, который сам опускает ноту, поднят так же, как его играет рендер (``render.renardo``, rob_box_project#6593):
+    ``oct`` из ``knowledge.SYNTH_OCTAVE_DROP`` (``bass``/``jbass`` — ``freq / 4``), ``root`` из ``SYNTH_ROOT_LIFT``
+    (``subbass`` — ``freq / 3``, +7 — та же ступень октавой ниже). Замер — в шкале таблицы громкости."""
     if synth:
         code = re.sub(r"^(p[1-3]) >> \w+\(", rf"\1 >> {synth}(", code, count=1, flags=re.M)
     player = re.search(r"^p[1-3] >> (\w+)\(", code, flags=re.M)
-    lift = kn.SYNTH_OCTAVE_DROP.get(player.group(1), 0) if player else 0
-    if lift:
-        code = re.sub(r"\boct=0\b", f"oct={lift}", code)
+    name = player.group(1) if player else ""
+    octaves, step = kn.SYNTH_OCTAVE_DROP.get(name, 0), kn.SYNTH_ROOT_LIFT.get(name, 0)
+    if octaves:
+        code = re.sub(r"\boct=0\b", f"oct={octaves}", code)
+    if step:
+        code = re.sub(r"\broot=0\b", f"root={step}", code)
     if amp is not None:
         code = re.sub(r"\bamp=[0-9.]+", f"amp={amp:g}", code)
     return code

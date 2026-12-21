@@ -83,6 +83,10 @@ def test_octave_drop_table_matches_the_synthdefs():
     for synth, octaves in kn.SYNTH_OCTAVE_DROP.items():
         code = (defs / f"{synth}.scd").read_text(encoding="utf-8").replace(" ", "")
         assert f"freq=(freq/{2 ** octaves})" in code or f"freq=freq/{2 ** octaves}" in code, synth
+    # rob_box_project#6593: subbass — freq / 3; подъём ступени +7 оставляет ту же ступень октавой ниже
+    for synth in kn.SYNTH_ROOT_LIFT:
+        code = (defs / f"{synth}.scd").read_text(encoding="utf-8").replace(" ", "")
+        assert "freq=freq/3;" in code, synth
 
 
 def test_long_melody_is_one_full_verse():
