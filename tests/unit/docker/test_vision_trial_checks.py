@@ -351,6 +351,23 @@ def test_same_image_under_the_previous_tag_passes_row_1(board):
     assert "*-lyrical-*-9802613; тот же образ под прежним тегом: ceiling-camera:f067df2" in result.stdout
 
 
+def test_set_from_develop_with_dev_tags_passes_row_1(board):
+    # Набор №6 21.12 (с develop, пины dev-398f599): сменённые службы под dev-<набор>, oak-d не пересобирался и остался
+    # под test-3930482, а под dev-<набор> у него тот же образ. Раньше строка искала только test-<набор> и давала WARN.
+    for service in SERVICES:
+        (board.data / f"inspect_{service}").write_text(
+            f"running|healthy|0|{TAG.format(service=service).replace('test-', 'dev-')}|sha256:{service}\n", encoding="utf-8"
+        )
+    previous = TAG.format(service="oak-d").replace("9802613", "3930482")
+    (board.data / "inspect_oak-d").write_text(f"running|healthy|0|{previous}|sha256:oak\n", encoding="utf-8")
+    (board.data / "images").write_text(
+        f"{TAG.format(service='oak-d').replace('test-', 'dev-')} sha256:oak\n", encoding="utf-8"
+    )
+    result = board()
+    assert lines(result)["1"] == "PASS", result.stdout
+    assert "*-lyrical-*-9802613; тот же образ под прежним тегом: oak-d:3930482" in result.stdout
+
+
 def test_previous_tag_with_another_image_warns_row_1(board):
     previous = TAG.format(service="ceiling-camera").replace("9802613", "f067df2")
     inspect = board.data / "inspect_ceiling-camera"
