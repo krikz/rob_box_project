@@ -102,9 +102,15 @@ ssh ros2@10.1.1.22 'docker logs --tail 50 health-alert'
 # Плата сейчас
 curl -s http://10.1.1.21:9108/board
 
-# История в Loki (Grafana → Explore → Loki): температура по платам, среднее за 5 минут
-avg_over_time({container=~"health-agent.*"} |= "board: " | regexp "temp=(?P<temp>[0-9.]+)C" | unwrap temp [5m]) by (host)
+# История в Loki (Grafana → Explore → Loki): температура по платам, среднее за 5 минут.
+# `__error__=""` отбрасывает строки без числа (у Sound нет вентилятора: `fan=- rpm=-`).
+avg_over_time({container=~"health-agent.*"} |= "board: " | regexp "temp=(?P<temp>[0-9.]+)C" | unwrap temp | __error__="" [5m]) by (host)
 ```
+
+Готовая доска Grafana — «Платы: температура, вентилятор, питание» (`rob_box_boards`,
+`docker/monitoring/config/grafana/provisioning/dashboards/rob_box_boards.json`): температура с линиями 75 и
+80 °C, ступень и обороты вентилятора, минуты с просадкой питания, сообщения сторожа о платах и сырые строки
+`board:`.
 
 ## Если сторож мешает
 
