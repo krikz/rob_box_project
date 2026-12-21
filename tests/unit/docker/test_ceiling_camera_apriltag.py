@@ -234,6 +234,15 @@ def test_detector_reads_what_the_feed_publishes():
     assert _container_to_host(feed_node["arguments"][0]) == (SCRIPTS / "ceiling_tag_feed.py").resolve()
 
 
+def test_feed_publishes_reliable_so_a_reliable_detector_matches_on_any_rmw():
+    """Аудит после Lyrical (21.12, прогон 50912142237): ``ceiling_tag_feed`` издавал BEST_EFFORT, ``ceiling_apriltag``
+    подписан RELIABLE — в DDS такие не стыкуются. Выход кормушки — RELIABLE (годится и подписчикам BEST_EFFORT)."""
+    src = (SCRIPTS / "ceiling_tag_feed.py").read_text(encoding="utf-8")
+    assert re.search(r"feed_qos = QoSProfile\(depth=1, reliability=ReliabilityPolicy\.RELIABLE\)", src)
+    publishers = re.findall(r"create_publisher\((\w+), f\"\{out_ns\}/(\w+)\", (\w+)\)", src)
+    assert publishers == [("Image", "image", "feed_qos"), ("CameraInfo", "camera_info", "feed_qos")]
+
+
 def test_feed_is_throttled_to_5hz_or_less():
     (feed_node,) = [n for n in _launch_nodes() if n.get("name") == "ceiling_tag_feed"]
     rate = feed_node["parameters"][0]["rate_hz"]
