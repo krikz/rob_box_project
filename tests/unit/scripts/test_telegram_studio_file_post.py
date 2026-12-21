@@ -559,3 +559,93 @@ def test_the_replier_knows_about_the_file(monkeypatch, tmp_path):
     assert "Последний файл от Шифу: видео — студия его скачивает" in reply.build_prompt("?", {}, {"intake": coming})
     line = reply._media_line({"media_choice": "inbox:341-file_15.mp4", "media_path": "/run/341-file_15.mp4"})
     assert line == "файл от Шифу (341-file_15.mp4), звук в нём родной — музыку студия на него не клала"
+
+
+# --------------------------------------------------------------------------- 20.12: сборка не вышла, Шифу вернулся
+
+
+def fail_once(env, monkeypatch):
+    """Файл с подписью, текст модели не прошёл проверку дважды: заявка ждёт с причиной."""
+    tmp_path, _prompts = env
+    bad = {"body_html": "<b>Робот проехал 12 метров</b>\n\n#роббокс #дневник", "tags": ["#роббокс", "#дневник"]}
+    monkeypatch.setattr(studio_text, "call_minimax", lambda prompt, **kw: dict(bad))
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, video(caption="Это демо Гипножабы"))
+    return path, bot
+
+
+def age(path, seconds):
+    """Заявка «постарела»: Шифу вернулся через ``seconds``."""
+    with st.state_transaction(path) as state:
+        state["intake"]["at"] = state["intake"]["notes_at"] = time.time() - seconds
+
+
+def test_a_failed_build_says_how_to_retry_and_keeps_the_reason(env, monkeypatch):
+    path, bot = fail_once(env, monkeypatch)
+    assert "Не вышло" in bot.texts()[-1] and file_post.RETRY_HINT in bot.texts()[-1] and not bot.media()
+    intake = st.load_state(path)["intake"]
+    assert intake["phase"] == "wait" and "число «12» не найдено среди фактов" in intake["failed"]
+
+
+def test_his_words_an_hour_after_a_failed_build_rebuild_the_post(env, monkeypatch):
+    """20.12 Шифу вернулся через 48 минут: «вот мой видосик», «сделай пост» ушли модели-мосту, поста не было."""
+    _tmp_path, prompts = env
+    path, bot = fail_once(env, monkeypatch)
+    age(path, 48 * 60)
+    good = {"body_html": BODY, "tags": ["#роббокс", "#какэтоработает"]}
+    monkeypatch.setattr(studio_text, "call_minimax", lambda prompt, **kw: prompts.append(prompt) or dict(good))
+    poll(bot, path, update(5, "Сделай прикольный пост"))
+    assert len(bot.media()) == 1, "его просьба собрала пост заново"
+    intake = st.load_state(path)["intake"]
+    assert intake["phase"] == "done" and "failed" not in intake
+    assert "Что на файле, со слов товарища Шифу: Это демо Гипножабы. Сделай прикольный пост." in prompts[-1]
+
+
+def test_a_failed_request_still_expires(env, monkeypatch):
+    path, _bot = fail_once(env, monkeypatch)
+    age(path, file_post.RETRY_WAIT + 5)
+    state = st.load_state(path)
+    assert not file_post.waiting(state)
+    assert messages.decide(state, 5, update(5, "Сделай прикольный пост")["message"])["kind"] != "describe"
+
+
+def test_his_paste_of_the_studio_indicator_is_not_his_words(env):
+    tmp_path, _prompts = env
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, video())
+    state = st.load_state(path)
+    pasted = (
+        "Вот ты чот пытался\n"
+        "Пост с твоим файлом: 341-file_15.mp4\n"
+        "✓ Твои слова о файле: «Это демо гипрожабы»\n"
+        "✓ Смотрю кадры и слушаю звук: на кадрах робот\n"
+        "✗ Пишу текст (MiniMax-M3.1-Flash)\n"
+        "Не вышло на шаге «Пишу текст»: не прошёл проверку"
+    )
+    assert messages.decide(state, 2, update(2, pasted)["message"])["kind"] == "describe"
+    assert state["intake"]["notes"] == ["Вот ты чот пытался"], "шаги и кадры — слова студии, не его"
+
+
+def test_the_responder_knows_the_build_failed_and_offers_no_button(env, monkeypatch):
+    path, _bot = fail_once(env, monkeypatch)
+    state = st.load_state(path)
+    (line,) = reply._file_lines(state)
+    assert "собрать с ним пост у студии не вышло" in line and "не предлагай post" in line
+    assert "ждёт от Шифу слов" not in line, "описание он уже дал"
+    answer = studio.no_draft_line(state)
+    assert "сделай пост" in answer and "341-file_15.mp4" in answer and "не над чем" not in answer
+    with st.state_transaction(path) as current:
+        current["intake"]["phase"] = "done"
+    assert studio.no_draft_line(st.load_state(path)) == "Черновика на обсуждении нет — делать это не над чем."
+
+
+def test_a_question_with_a_plain_request_to_build_is_about_the_file(env, monkeypatch):
+    """20.12: «А слов тебе моих не хватает? … сделай черновик уже» — вопрос, но и прямая просьба собрать пост."""
+    path, _bot = fail_once(env, monkeypatch)
+    state = st.load_state(path)
+    note = "А слов тебе моих не хватает? Ну сделай черновик уже"
+    assert messages.decide(state, 5, update(5, note)["message"])["kind"] == "describe"
+    assert state["intake"]["notes"][-1] == note
+    assert messages.decide(state, 6, update(6, "а когда выйдет пост про карточку?")["message"])["kind"] == "talk"
+    assert file_post.BUILD_RE.search("Собери пост с этим видео?")
+    assert not file_post.BUILD_RE.search("сделай гипножабу на постоянку?"), "«постоянку» — не пост"

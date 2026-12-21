@@ -14,6 +14,8 @@
     как справку. Что на файле — модель знает только со слов Шифу;
   * файл уходит в черновик как есть: у видео родной звук, музыку студия на него не кладёт;
   * сервис перезапустили, пока заявка ждала тишины или собиралась, — сборку поднимает ``resume``.
+  * сборка не вышла — заявка ждёт слов Шифу ``RETRY_WAIT``, а не полчаса: 20.12 он вернулся через 48 минут
+    («сделай пост»), и его слова ушли модели-мосту, которая собрать пост не может и выдумала кнопку.
 
 Не сделано: альбом (несколько фото одним сообщением) — заявкой становится последний файл.
 """
@@ -34,6 +36,10 @@ import studio_media as smedia
 import studio_progress as sp
 
 WAIT = 30 * 60.0  # с: сколько файл ждёт слов Шифу; дальше его слова — снова обычный разговор
+# с: столько ждёт заявка, сборка которой не вышла. Шифу уже описал файл и ждёт пост — его следующие слова («сделай
+# пост», «вот мой видосик») про этот файл, даже через час. Черновик, который трогали позже, важнее (``takes``).
+RETRY_WAIT = 12 * 3600.0
+RETRY_HINT = "Напиши «сделай пост» или что поправить — соберу заново"
 SETTLE = 20.0  # с тишины после последних слов: Шифу пишет несколькими сообщениями (20.12 — три за 32 с)
 SETTLE_MAX = 120.0  # с: дольше не ждём, даже если он всё ещё пишет
 HISTORY_DAYS = 60  # насколько назад искать правки о том же
@@ -51,6 +57,12 @@ NOTE_CHARS = 500
 WORD_RE = re.compile(r"[a-zа-я]+")
 MERGE_RE = re.compile(r"^Merge pull request #(\d+) from ")
 HEADLINE_RE = re.compile(r"^\s*<b>(.+?)</b>", re.S)
+# Строки индикатора студии (studio_progress): 20.12 Шифу вставил в ответ индикатор неудачной сборки целиком. Это
+# слова студии (её шаги, что она увидела на кадрах), а не его слова о файле — в описание они не идут.
+INDICATOR_LINE_RE = re.compile(r"^\s*(?:[✓✗⏳]|Не вышло\b|Готово:|Пост с твоим файлом:)")
+# Прямая просьба собрать пост: «сделай черновик уже», «собери пост». 20.12 Шифу писал её вместе с вопросом
+# («А слов тебе моих не хватает? … сделай черновик уже») — вопрос не делает её разговором.
+BUILD_RE = re.compile(r"(?i)\b(?:сделай|собери|делай|давай|напиши)\b[^.?!\n]{0,40}?\b(?:пост|черновик)\w{0,3}\b")
 # Справка — о том, что это за функция. Строки о проверках (где проверено, где нет) к присланной съёмке не относятся:
 # 20.12 «живой прогон на роботе не делал» из справки стало в посте «живую проверку на настоящем роботе пока не
 # делали» — под видео с настоящим роботом. Строки с именами из кода тоже мимо: читателю они ничего не говорят.
@@ -116,12 +128,16 @@ def drop(state: dict, message_id) -> None:
 
 
 def waiting(state: dict, now: Optional[float] = None) -> dict:
-    """Заявка, которая ждёт слов Шифу (или тишины после них). Пусто — такой нет или она протухла."""
+    """Заявка, которая ждёт слов Шифу (или тишины после них). Пусто — такой нет или она протухла.
+
+    Сборка по заявке уже не вышла (``failed``) — ждёт ``RETRY_WAIT``: Шифу описал файл и ждёт пост.
+    """
     intake = state.get("intake") or {}
     if intake.get("phase") not in (PHASE_DOWNLOAD, PHASE_WAIT, PHASE_SETTLE):
         return {}
     now = time.time() if now is None else now
-    if now - max(float(intake.get("at") or 0), float(intake.get("notes_at") or 0)) > WAIT:
+    window = RETRY_WAIT if intake.get("failed") else WAIT
+    if now - max(float(intake.get("at") or 0), float(intake.get("notes_at") or 0)) > window:
         return {}
     return intake
 
@@ -129,11 +145,12 @@ def waiting(state: dict, now: Optional[float] = None) -> dict:
 def takes(state: dict, note: str, reply_to: Optional[int] = None, now: Optional[float] = None) -> bool:
     """Эти слова Шифу — про присланный файл?
 
-    Да, если файл ждёт слов, а слова — не вопрос. Ответ на чужое сообщение — не про файл. Черновик, который
-    трогали уже после файла, важнее: слова без reply уходят к нему обычным путём.
+    Да, если файл ждёт слов, а слова — не вопрос. Вопрос с прямой просьбой собрать пост («слов не хватает? сделай
+    черновик уже») — тоже про файл. Ответ на чужое сообщение — не про файл. Черновик, который трогали уже после
+    файла, важнее: слова без reply уходят к нему обычным путём.
     """
     intake = waiting(state, now)
-    if not intake or not (note or "").strip() or "?" in note:
+    if not intake or not (note or "").strip() or ("?" in note and not BUILD_RE.search(note)):
         return False
     if reply_to is not None:
         return reply_to in (intake.get("message_id"), intake.get("ask_message_id"))
@@ -183,12 +200,25 @@ def answers_question(state: dict, note: str, reply_to: Optional[int] = None, now
 
 
 def add_note(state: dict, note: str, now: Optional[float] = None) -> dict:
+    """Слова Шифу о файле — в заявку; строки индикатора студии, вставленные в его ответ, — не его слова.
+
+    Сборку слова начинают в любом случае: «сделай пост» после неудачной сборки — просьба собрать заново.
+    """
     intake = state["intake"]
-    intake.setdefault("notes", []).append(note.strip()[:NOTE_CHARS])
+    words = own_words(note)
+    notes = intake.setdefault("notes", [])
+    if words:
+        notes.append(words[:NOTE_CHARS])
     intake["notes_at"] = time.time() if now is None else now
     if intake.get("phase") != PHASE_DOWNLOAD:  # файл ещё качается — сборку начнёт accept, когда он ляжет на диск
         intake["phase"] = PHASE_SETTLE
     return intake
+
+
+def own_words(note: str) -> str:
+    """Слова Шифу без строк индикатора студии («✓ …», «Не вышло …», «Пост с твоим файлом: …»)."""
+    kept = [line for line in (note or "").splitlines() if not INDICATOR_LINE_RE.match(line)]
+    return "\n".join(kept).strip()
 
 
 # --------------------------------------------------------------------------- справка: правки проекта о том же
@@ -422,7 +452,7 @@ def build(
         progress.fail(f"{type(exc).__name__}: {exc}")
     if not post_id and progress.failure is None:
         progress.fail("работа закончилась без результата")
-    _release(state_path, message_id, post_id)
+    _release(state_path, message_id, post_id, (progress.failure or {}).get("reason") or "")
     jobs.report(state_path, post_id, "file", progress, started, out, bool(post_id))
     return bool(post_id)
 
@@ -463,7 +493,9 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
     post = compose(intake, background, studio_rules.active(cs.st.load_state(state_path)), info)
     if post.get("error"):
         problems = "; ".join((post.get("problems") or [])[:3])
-        progress.fail(f"{post['error']}{': ' + problems if problems else ''} (попыток: {post.get('attempts', 1)})")
+        progress.fail(
+            f"{post['error']}{': ' + problems if problems else ''} (попыток: {post.get('attempts', 1)}). {RETRY_HINT}"
+        )
         return ""
     progress.step("Проверяю цифры и имена по фактам")
     progress.note(jobs.check_line(post.get("checks") or {}))
@@ -522,8 +554,9 @@ def _settle(state_path: Path, message_id, sleep, clock) -> dict:
         return dict(intake)
 
 
-def _release(state_path: Path, message_id, post_id: str) -> None:
-    """Сборка кончилась. Пост есть — заявка закрыта; нет — она снова ждёт слов Шифу: он может дописать."""
+def _release(state_path: Path, message_id, post_id: str, failure: str = "") -> None:
+    """Сборка кончилась. Пост есть — заявка закрыта; нет — она снова ждёт слов Шифу (``RETRY_WAIT``) с причиной:
+    он может дописать или попросить собрать заново, а ответчик — сказать, почему поста нет."""
     with cs.st.state_transaction(state_path) as state:
         intake = state.get("intake") or {}
         if intake.get("message_id") != message_id:
@@ -531,8 +564,9 @@ def _release(state_path: Path, message_id, post_id: str) -> None:
         intake.pop("building", None)
         if post_id:
             intake.update(phase=PHASE_DONE, post_id=post_id)
+            intake.pop("failed", None)
         else:
-            intake.update(phase=PHASE_WAIT, at=time.time())
+            intake.update(phase=PHASE_WAIT, at=time.time(), failed=(failure or "сборка не вышла")[:300])
 
 
 def job_key(message_id) -> str:
