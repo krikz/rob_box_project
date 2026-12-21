@@ -71,6 +71,9 @@ jobs:
           # на него); ставим явно, не полагаясь на образ раннера.
           sudo apt-get update -qq
           sudo apt-get install -y jq shellcheck
+          # Регрессионные bash-тесты зовут python3 с PyYAML: на ubuntu-22.04 он был в системном Python раннера,
+          # в Python от setup-python его нет.
+          python3 -m pip install --quiet pyyaml pytest
 
       - name: shellcheck (info-level lint)
         run: |
