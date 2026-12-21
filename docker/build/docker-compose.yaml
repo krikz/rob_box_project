@@ -99,6 +99,10 @@ services:
   # поставщика, которые не лежат в git: колёса HailoRT и libhailort.so (docs/deployment/hailo-vendor-artifacts.md).
   # Раннер — контейнер: без этого тома он видел бы из файлов сборочной машины только /tmp, а /tmp система чистит
   # при загрузке. До этой правки сборка vision-hailo держалась на копии файлов в /tmp.
+  # /home/ros2/rob_box_site — стек площадки (консоль quest, роутер и шлюз) тем же путём, на запись (#6302). Шаг
+  # «консоль следует за чекаутом» выкатки (scripts/deploy/site_console_follow.py, раннер root, git — от владельца
+  # каталога) двигает клон стека и пишет site.env и logs/. Пути томов compose площадки разворачивает демон машины,
+  # поэтому путь внутри раннера обязан совпадать с путём на машине.
   # Новый том действует после пересоздания раннеров: docker compose up -d --no-deps github-runner-N.
 
   # Runner 1 - основной
@@ -113,6 +117,7 @@ services:
       - ./data/runner1:/runner
       - /tmp:/tmp  # Для временных файлов сборки
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -141,6 +146,7 @@ services:
       - ./data/runner2:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -169,6 +175,7 @@ services:
       - ./data/runner3:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -197,6 +204,7 @@ services:
       - ./data/runner4:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -225,6 +233,7 @@ services:
       - ./data/runner5:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -253,6 +262,7 @@ services:
       - ./data/runner6:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -281,6 +291,7 @@ services:
       - ./data/runner7:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов
@@ -309,6 +320,7 @@ services:
       - ./data/runner8:/runner
       - /tmp:/tmp
       - /opt/rob_box/vendor:/opt/rob_box/vendor:ro  # закрытые артефакты поставщика (#6302)
+      - /home/ros2/rob_box_site:/home/ros2/rob_box_site  # стек площадки: шаг консоли выкатки двигает клон и site.env (#6302)
     env_file:
       - .env.secrets
       - .env.local  # Локальные настройки для базовых образов

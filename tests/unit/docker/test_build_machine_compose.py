@@ -10,6 +10,9 @@
 19.12.2026 (#6302) нашёлся третий: раннеры сборки — контейнеры и каталога ``/opt/rob_box/vendor`` сборочной
 машины не видели. Сборка ``vision-hailo`` брала колесо HailoRT и ``libhailort.so`` из ``/tmp``, куда их когда-то
 скопировали руками, а ``/tmp`` система чистит при загрузке: после перезагрузки машины сборка упала бы на хуке.
+
+21.12.2026 (#6302): шаг выкатки «консоль следует за чекаутом» идёт на раннере и двигает стек площадки, а каталога
+``/home/ros2/rob_box_site`` раннеры не видели — консоль после каждой выкатки ставили руками.
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ COMPOSE = REPO / "docker" / "build" / "docker-compose.yaml"
 CALLERS = (REPO / ".github" / "workflows", REPO / "scripts" / "ci")
 #: Каталог закрытых артефактов поставщика на сборочной машине (docs/deployment/hailo-vendor-artifacts.md §4.1).
 VENDOR_DIR = "/opt/rob_box/vendor"
+#: Стек площадки на сборочной машине: умолчание SITE_HOME в scripts/deploy/site_console_follow.py (feature/lyrical).
+SITE_DIR = "/home/ros2/rob_box_site"
 HAILO_HOOK = REPO / "scripts" / "ci" / "fetch_hailort_wheel.sh"
 
 
@@ -101,3 +106,17 @@ def test_the_e2e_runner_is_not_a_build_runner():
 def test_the_hailo_hook_reads_the_directory_the_runners_mount():
     """Хук и compose называют один каталог: разойдутся — хук снова останется с одним /tmp."""
     assert f'"{VENDOR_DIR}/${{f}}"' in HAILO_HOOK.read_text(encoding="utf-8")
+
+
+def test_every_build_runner_sees_the_site_stack_writable_at_the_same_path():
+    """Шаг консоли выкатки двигает клон стека площадки и пишет site.env: каталог нужен на запись и тем же путём —
+    пути томов compose площадки разворачивает демон машины, а не раннер."""
+    for name, service in _build_runners().items():
+        volumes = service["volumes"]
+        assert f"{SITE_DIR}:{SITE_DIR}" in volumes, f"{name}: {volumes}"
+        assert f"{SITE_DIR}:{SITE_DIR}:ro" not in volumes, name
+
+
+def test_the_e2e_runner_does_not_get_the_site_stack():
+    volumes = _services()["github-runner-e2e"]["volumes"]
+    assert not [volume for volume in volumes if str(volume).startswith(SITE_DIR)], volumes
