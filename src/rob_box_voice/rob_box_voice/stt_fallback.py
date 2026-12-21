@@ -34,7 +34,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Callable,
@@ -153,6 +153,35 @@ YANDEX_STT_PHASES = 2
 def yandex_call_limit_s(timeout_s: float) -> float:
     """Худший случай одного вызова Yandex STT: ``YANDEX_STT_PHASES`` фаз по дедлайну ``timeout_s`` каждая."""
     return YANDEX_STT_PHASES * float(timeout_s)
+
+
+# #6691 — срок Yandex растёт с длиной фразы. Loki 17–21.12.2026, 1480 фраз: ответ Yandex приходит через
+# ~0,275 с на секунду звука + 0,32 с (остаток p99 1,7 с, максимум 2,7 с), пустой ответ — так же. С одним сроком 5 с
+# на любую фразу длинные (до 15 с, предел фразы ``audio_node``) упирались в срок: максимум ok 5,03 с, 7 из 8
+# таймаутов — на фразах от 4,8 с, и каждый таймаут выключал живой Yandex на 30–120 с (лестница кэша «мёртвых»).
+# Срок на фразу — max(``yandex_timeout_s``, 0,45·d + 1,5): до ~7,8 с прежний, на 15 с — 8,25 с, выше худшего
+# наблюдённого (0,275·15 + 0,32 + 2,7 ≈ 7,2 с).
+YANDEX_TIMEOUT_PER_AUDIO_S = 0.45
+YANDEX_TIMEOUT_MARGIN_S = 1.5
+
+#: Звук фразы в цепочке — PCM int16 LE mono: байт на отсчёт и частота по умолчанию.
+PCM_SAMPLE_BYTES = 2
+DEFAULT_SAMPLE_RATE = 16000
+
+
+def audio_timeout_s(timeout_s: float, audio_s: float, per_audio_s: float, margin_s: float) -> float:
+    """Срок вызова на фразу длиной ``audio_s`` с: не меньше ``timeout_s`` и не меньше ``per_audio_s·audio_s + margin_s``.
+
+    ``per_audio_s`` не больше нуля — срок от длины фразы не зависит (#6691).
+    """
+    if per_audio_s <= 0.0 or audio_s <= 0.0:
+        return float(timeout_s)
+    return max(float(timeout_s), per_audio_s * audio_s + margin_s)
+
+
+def pcm_seconds(audio_bytes: bytes, sample_rate: int = DEFAULT_SAMPLE_RATE) -> float:
+    """Длина фразы PCM int16 mono в секундах."""
+    return len(audio_bytes) / PCM_SAMPLE_BYTES / max(int(sample_rate), 1)
 
 
 def http_call_limit_s(timeout: Any) -> float:
@@ -323,6 +352,13 @@ class ProviderPolicy:
         call_limit_s: сколько один вызов ``recognize()`` идёт в худшем случае по СВОИМ таймаутам провайдера
             (стадии HTTP у MiniMax - :func:`http_call_limit_s`; две фазы Yandex - :func:`yandex_call_limit_s`).
             ``None`` - вызов один и укладывается в ``timeout_s`` (Vosk). Меньше ``timeout_s`` не бывает.
+        timeout_per_audio_s: прибавка срока на секунду звука фразы (#6691); 0 - срок от длины не зависит.
+        timeout_margin_s: запас к сроку по длине звука (#6691), см. :func:`audio_timeout_s`.
+        accept_late: ответ, вернувшийся позже ``timeout_s``, - ответ, а не ``timeout`` (#6691). Для провайдера, у
+            которого каждый проход сам ограничен сроком: у Yandex две фазы gRPC (REAL_TIME, затем FULL_DATA), каждая
+            со своим дедлайном ``timeout_s``, и вернувшийся вызов уже уложился в них. Мягкий срок на весь вызов мерил
+            обе фазы сроком одной: 4 из 12 «таймаутов» за 17–21.12 - готовый ответ за 5,08–5,46 с, выброшенный,
+            после чего живой Yandex считался мёртвым и фразу слушал MiniMax.
     """
 
     timeout_s: float = DEFAULT_YANDEX_TIMEOUT_S
@@ -330,6 +366,9 @@ class ProviderPolicy:
     retry_backoff_s: float = DEFAULT_RETRY_BACKOFF_S
     hang_grace_s: float = DEFAULT_HANG_GRACE_S
     call_limit_s: Optional[float] = None
+    timeout_per_audio_s: float = 0.0
+    timeout_margin_s: float = 0.0
+    accept_late: bool = False
 
     @property
     def hang_limit_s(self) -> float:
@@ -339,6 +378,18 @@ class ProviderPolicy:
         ответ - ``timeout`` (текст отброшен), поздняя ошибка - ``error`` со своим классом (квота/ключ не теряются).
         """
         return max(self.timeout_s, self.call_limit_s or 0.0) + max(0.0, self.hang_grace_s)
+
+    def for_audio(self, audio_s: float) -> "ProviderPolicy":
+        """Политика на фразу длиной ``audio_s`` с (#6691): срок - :func:`audio_timeout_s`, худший случай вызова
+        (``call_limit_s``; у Yandex - две фазы по сроку) растёт в той же доле, с ним и предел сторожа. Срок не
+        вырос - та же политика.
+        """
+        timeout = audio_timeout_s(self.timeout_s, audio_s, self.timeout_per_audio_s, self.timeout_margin_s)
+        if timeout <= self.timeout_s or self.timeout_s <= 0.0:
+            return self
+        scale = timeout / self.timeout_s
+        call_limit = None if self.call_limit_s is None else self.call_limit_s * scale
+        return replace(self, timeout_s=timeout, call_limit_s=call_limit)
 
 
 class ProviderDeadCache:
@@ -691,6 +742,7 @@ def _measure(
     name: str,
     limit_s: Optional[float] = None,
     on_late: Optional[Callable[[Watched], None]] = None,
+    accept_late: bool = False,
 ) -> tuple[Optional[str], int, Optional[str], Optional[BaseException]]:
     """Запустить ``call`` под сторожем: soft-timeout ``timeout_s`` и жёсткий предел ``limit_s``.
 
@@ -725,8 +777,9 @@ def _measure(
         return None, elapsed_ms, f"timeout>{timeout_s}s", watched.exc
     if watched.exc is not None:
         return None, elapsed_ms, repr(watched.exc)[:200], watched.exc
-    if elapsed_ms > timeout_s * 1000:
-        # Возможно вернулся какой-то текст, но поздно — фиксируем timeout.
+    if elapsed_ms > timeout_s * 1000 and not accept_late:
+        # Возможно вернулся какой-то текст, но поздно — фиксируем timeout. Кроме провайдера, чьи проходы сами
+        # ограничены сроком (``ProviderPolicy.accept_late``, #6691): вернулся - значит уложился.
         return None, elapsed_ms, f"timeout>{timeout_s}s", None
     return watched.value, elapsed_ms, None, None
 
@@ -881,6 +934,7 @@ def _run_provider(
             name=provider.name,
             limit_s=policy.hang_limit_s,
             on_late=lambda outcome, name=provider.name: _note_late_outcome(dead_cache, guard, name, outcome),
+            accept_late=policy.accept_late,
         )
         reason, text = _classify_attempt(text, error, min_text_chars)
         reason, screen_note = _screen_fallback_text(reason, text, attempts)
@@ -1051,6 +1105,7 @@ def select_recognition(
     clock: Callable[[], float] = time.monotonic,
     guard: Optional[HangGuard] = None,
     fallback_on_empty: bool = True,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
 ) -> tuple[Optional[str], List[STTAttempt]]:
     """Прогнать цепочку провайдеров по приоритету, с retry и фолбеком.
 
@@ -1097,6 +1152,9 @@ def select_recognition(
             ответа (``empty``). ``True`` — прежнее поведение; микрофон
             диалога его выключает (параметр ``stt_fallback_on_empty``
             stt_node): пустой ответ — шум, эхо или музыка, а не отказ.
+        sample_rate: Частота ``audio_bytes``: по длине фразы политика с
+            ``timeout_per_audio_s`` растит срок провайдера (#6691,
+            :meth:`ProviderPolicy.for_audio`).
 
     Returns:
         ``(text, attempts)``. ``text`` — первый непустой НЕ-короткий результат
@@ -1114,6 +1172,7 @@ def select_recognition(
     live = _live_providers(providers, dead_cache, attempts)
     last_index = len(live) - 1
     deadline = None if max_total_s is None else clock() + max_total_s
+    audio_s = pcm_seconds(audio_bytes, sample_rate)
 
     for index, provider in enumerate(live):
         if (
@@ -1133,7 +1192,7 @@ def select_recognition(
         _log_handoff(attempts, provider, guard)
         policy = _policy_for(
             provider, index, policies, timeout_s, max_retries, retry_backoff_s
-        )
+        ).for_audio(audio_s)
         _prepare_provider(provider)
         text = _run_provider(
             provider,
