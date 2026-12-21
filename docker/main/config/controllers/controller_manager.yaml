@@ -53,7 +53,7 @@ controller_manager:
     # ═══════════════════════════════════════════════════════════════
     # Battery State Broadcaster
     # ═══════════════════════════════════════════════════════════════
-    # Напряжение батареи (интерфейс battery/voltage из vesc_nexus) -> sensor_msgs/BatteryState в
+    # Напряжение батареи (интерфейс battery/battery_voltage из vesc_nexus) -> sensor_msgs/BatteryState в
     # /battery_state_broadcaster/battery_state; его читает battery_state_node (-> /battery_state).
     # Lyrical (#6302): joint_state_broadcaster ros2_controllers 6.x больше не публикует /dynamic_joint_states
     # (ros2_controllers #2187), откуда напряжение брали на Humble, — без этого контроллера заряд «неизвестен».
@@ -174,14 +174,18 @@ joint_state_broadcaster:
 # ═══════════════════════════════════════════════════════════════════
 battery_state_broadcaster:
   ros__parameters:
-    # vesc_nexus отдаёт батарею интерфейсом battery/voltage — его читает режим sensor_name (в 6.11 помечен
-    # устаревшим). Режим batteries ждёт <батарея>/battery_voltage: это переименование интерфейса в vesc_nexus,
-    # сделать, когда sensor_name уберут.
-    sensor_name: battery
+    # Режим batteries: контроллер читает <батарея>/battery_voltage — vesc_nexus отдаёт его с krikz/vesc_nexus#13
+    # (минимум напряжения по VESC, CAN STATUS_5). Устаревший режим sensor_name (интерфейс battery/voltage) в 6.11
+    # из файла не настроить: batteries обязателен, sensor_name требует его пустым, а «batteries: []» парсер
+    # параметров ROS 2 не принимает. Набор №3 21.12: «parameter 'batteries' is not initialized» — контроллер
+    # не поднялся, /battery_state не было.
+    batteries: [battery]
     # Напряжение нужно раз в полсекунды (battery_state_node публикует 2 Гц): 5 Гц вместо 50 Гц цикла менеджера.
     update_rate: 5
-    # 10S4P Li-ion (sensor_msgs/BatteryState: POWER_SUPPLY_TECHNOLOGY_LION = 2).
-    power_supply_technology: 2
+    # Остальные интерфейсы батареи (температура, ток, заряд…) выключены по умолчанию: VESC их не меряет.
+    battery:
+      # 10S4P Li-ion (sensor_msgs/BatteryState: POWER_SUPPLY_TECHNOLOGY_LION = 2).
+      power_supply_technology: 2
 
 
 # ═══════════════════════════════════════════════════════════════════
