@@ -22,12 +22,11 @@ import json
 import os
 import re
 import sqlite3
-import sys
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-sys.path.insert(0, os.path.join(_ROOT, "src", "rob_box_music"))
+# rob_box_music — из окружения (пин робота) или чекаута ядра на PYTHONPATH (#4932, scripts/music/core_music.py)
 
 from rob_box_music.arrange import hook as hooks  # noqa: E402
 from rob_box_music.material import from_dict  # noqa: E402

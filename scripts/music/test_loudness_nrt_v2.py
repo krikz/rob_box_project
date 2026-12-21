@@ -1,6 +1,6 @@
 """Юнит-тесты харнесса ``loudness_nrt_v2.py`` без SuperCollider (issue #3422, ADR-0152 §7 PR-2).
 
-``python -m pytest scripts/music/test_loudness_nrt_v2.py -v`` (нужны numpy и ``src/rob_box_music`` в пути —
+``python -m pytest scripts/music/test_loudness_nrt_v2.py -v`` (нужны numpy и пакет ``rob_box_music`` из пина или чекаута ядра на ``PYTHONPATH`` (``scripts/music/core_music.py``, #4932) —
 харнесс добавляет его сам).
 """
 

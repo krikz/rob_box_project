@@ -11,7 +11,8 @@
 * отчёт ``--report``: сколько файлов принято, кто и почему отказан (M1), файлов/с (M7).
 
 Только офлайн, на хосте/katana: ``pip install music21`` (зависимость скрипта; в образ робота и в ``requirements``
-рантайма она не входит). ``PYTHONPATH`` — на ``src/rob_box_music`` (editable-пакет может смотреть в другой чекаут).
+рантайма она не входит). ``rob_box_music`` — пин или чекаут ядра на ``PYTHONPATH``
+(``scripts/music/core_music.py``, #4932).
 
     python scripts/music/score_import.py <каталог|файл>... --out-dir lib/ --db voice_memory.db \\
         [--pdmx-csv PDMX.csv] [--license PD] [--jobs 8] [--report]

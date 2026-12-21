@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Собрать JSON-инвентарь сэмпл-пака (Sonic Pi / MuldjordKit) из lock-файла и скачанных файлов.
 
-Каталог — данные рядом с ``sample_dave.json``: ``src/rob_box_music/rob_box_music/data/sample_<пак>.json``.
+Каталог — данные рядом с ``sample_dave.json``: ``rob_box_music/data/sample_<пак>.json`` в чекауте ядра
+(krikz/rob_box_dialog_core; ``PYTHONPATH=<чекаут>/src/rob_box_music``, :mod:`core_music`).
 Состав берётся из lock-файла Ресурсного пака (``docker/vision/scripts/resource_pack/<пак>.lock.json``),
 длительность/каналы/пик/RMS — со скачанных файлов (``--dir``: каталог, куда фетчер положил пак, либо
 ручная выгрузка по ``dest`` из lock). Роль (kick/snare/tom/hat/ride/crash/break/loop/…) — таблица правил
@@ -13,7 +14,7 @@
     python scripts/music/build_sample_pack_catalog.py muldjord --dir <каталог пака>
 
 Пока ни один пак в генератор (ADR-0153 S3/S5) не подключён: только данные. Тест
-``src/rob_box_music/test/test_sample_pack_catalogs.py`` держит каталог равным lock-файлу.
+``test/test_sample_pack_catalogs.py`` ядра держит каталог равным lock-файлу.
 """
 
 from __future__ import annotations
@@ -26,9 +27,11 @@ import re
 import sys
 from typing import Dict, Sequence, Tuple
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import core_music  # noqa: E402 — пакет rob_box_music из окружения или чекаута ядра (#4932)
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACK_DIR = REPO_ROOT / "docker" / "vision" / "scripts" / "resource_pack"
-DATA_DIR = REPO_ROOT / "src" / "rob_box_music" / "rob_box_music" / "data"
 
 #: Роли каталога. Первые восемь — барабанные, остальные — всё прочее из пака (генератор их не берёт).
 ROLES: Tuple[str, ...] = (
@@ -161,8 +164,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("pack", choices=sorted(PACKS))
     parser.add_argument("--dir", required=True, type=pathlib.Path, help="каталог с файлами пака (по dest из lock)")
     args = parser.parse_args(argv)
+    out = core_music.data_dir(write=True) / str(PACKS[args.pack]["out"])  # куда писать — до разбора пака
     catalog = build(args.pack, args.dir)
-    out = DATA_DIR / str(PACKS[args.pack]["out"])
     out.write_text(json.dumps(catalog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     roles: Dict[str, int] = {}
     for info in catalog["samples"].values():  # type: ignore[union-attr]

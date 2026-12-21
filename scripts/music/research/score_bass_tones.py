@@ -8,7 +8,7 @@
 
     python scripts/music/research/score_material_probe.py <каталог> <файлы…> --out stats.json
     python scripts/music/research/score_bass_tones.py stats.json \
-        --write-table src/rob_box_music/rob_box_music/data/bass_tones.json
+        --write-table <чекаут ядра>/src/rob_box_music/rob_box_music/data/bass_tones.json
 """
 
 from __future__ import annotations

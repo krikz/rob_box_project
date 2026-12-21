@@ -7,9 +7,8 @@
 нет Renardo, нет старта на границе такта (Clock.latency 0.5 с + до такта ≈ 1.9 с при 130 BPM).
 Библиотека партитур (ADR-0154 PR-5) — ``ROB_BOX_SCORE_LIBRARY=<каталог>``; без неё сет берёт хуки RTTTL.
 
-Запуск из корня репо (пакеты своего чекаута):
-    PYTHONUTF8=1 PYTHONPATH="src/rob_box_music;src/rob_box_core;src/rob_box_voice;src/rob_box_harness;\
-src/rob_box_mcp_tools" python scripts/music/live_dj/router_offline.py [фраза ...]
+Запуск из корня репо (пакеты робота — из чекаута, ядро — пакет пина, #4932):
+    PYTHONUTF8=1 PYTHONPATH="src/rob_box_voice;src/rob_box_mcp_tools" python scripts/music/live_dj/router_offline.py [фраза ...]
 """
 
 from __future__ import annotations

@@ -28,8 +28,7 @@ import typing
 from datetime import datetime
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src" / "rob_box_music"))  # пакет этого чекаута, не editable-установка основного
+# rob_box_music — из окружения (пин робота) или чекаута ядра на PYTHONPATH (#4932, scripts/music/core_music.py)
 
 #: Стили прогона s7 (тот же порядок, что в таблице SETS скрипта s7_styles.sh).
 STYLES = [

@@ -10,7 +10,7 @@
 
     python scripts/music/research/score_markov_harmony.py stats.json
     python scripts/music/research/score_markov_harmony.py stats.json \
-        --write-table src/rob_box_music/rob_box_music/data/progression_transitions.json
+        --write-table <чекаут ядра>/src/rob_box_music/rob_box_music/data/progression_transitions.json
 
 ``--write-table`` — таблица ``knowledge.PROGRESSION_TRANSITIONS`` по ВСЕМ партитурам (ADR-0154 §3.4, PR-3).
 Оговорка: эмиссия здесь (:func:`emissions`) считает трезвучия от C, а не от тоники партитуры — вклад мелодии в

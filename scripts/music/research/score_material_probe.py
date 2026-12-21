@@ -17,7 +17,7 @@
 Разбор партитуры живёт в ``scripts/music/score_import.py`` (ADR-0154 PR-2); здесь — только исследовательская
 статистика и сравнение с нашим аранжировщиком.
 
-Запуск (нужен ``pip install music21``; ``PYTHONPATH`` на ``src/rob_box_music``):
+Запуск (нужен ``pip install music21``; ``rob_box_music`` — пин или чекаут ядра на ``PYTHONPATH``, #4932):
 
     python scripts/music/research/score_material_probe.py <каталог|файл>... [--out stats.json] [--limit N]
 
