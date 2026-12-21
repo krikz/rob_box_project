@@ -69,7 +69,7 @@ def test_real_base_dockerfiles_copy_what_we_expect():
     }
     assert found == {
         "ros2-zenoh": ["rmw_zenoh/default-configs.sha256"],
-        "rtabmap": ["rmw_zenoh/default-configs.sha256", "rtabmap/rtabmap_pointmatcher.sh"],
+        "rtabmap": ["rmw_zenoh/default-configs.sha256", "rtabmap/rtabmap_pointmatcher.sh", "rtabmap/patches"],
         "depthai": ["rmw_zenoh/default-configs.sha256"],
         "pcl": [],
     }
