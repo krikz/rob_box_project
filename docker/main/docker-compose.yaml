@@ -1,5 +1,5 @@
 # Использует переменные из .env файла:
-# - ROS_DISTRO: версия ROS 2 (humble, jazzy, и т.д.)
+# - ROS_DISTRO: версия ROS 2 (lyrical; линия Humble — метка humble-last, #6302)
 # - IMAGE_TAG: тег ветки (latest, dev, rc-X.Y.Z)
 # - BASE_IMAGE_PREFIX: ghcr.io/krikz/rob_box_base
 # - SERVICE_IMAGE_PREFIX: ghcr.io/krikz/rob_box
@@ -279,8 +279,8 @@ services:
       - use_sim_time:=false
       # Параметры RTAB-Map (Grid/*, Icp/*, Odom/* …) — только в scripts/rtabmap/patch_rtabmap_launch.py
       # (#4495). cfg:=rtabmap.ini удалён: rtabmap читает из ini лишь секцию [Core], файл не применялся.
-      # deskewing=true у icp_odometry — там же (#4617): stock launch его не задаёт, узел humble
-      # по умолчанию false. odom_guess_frame_id выше — кадр, по которому узел выпрямляет скан.
+      # deskewing=true у icp_odometry — там же (#4617): stock launch его не задаёт, узел (rtabmap_odom 0.23.13,
+      # он же в образе Lyrical) по умолчанию false. odom_guess_frame_id выше — кадр, по которому узел выпрямляет скан.
       # Вокселизация cloud_map: уменьшает размер сообщения в ~100-1000x.
       # Предотвращает переполнение Zenoh TCP буфера при loop closure.
       # 0.3 = 3x крупнее вокселей чем 0.1 → ~27x меньше точек → ~27x меньший publish.
