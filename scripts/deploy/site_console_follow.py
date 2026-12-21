@@ -105,6 +105,17 @@ IMAGE_DISTRO = re.compile(r":quest-(?P<distro>[a-z]+)-")
 SECRET_NAME = re.compile(r"PIN|PASSWORD|TOKEN|SECRET|KEY", re.IGNORECASE)
 WARNING_TITLE = "Консоль площадки (#6302)"
 RUNBOOK = "docs/runbooks/quest-site-probe.md, раздел 3.5"
+# Файлы проб в docker/site/scripts. Каталог целиком берут томом ворота и сторож площадки, но читают они только свои
+# стартовые скрипты; пробы (runbook консоли, разделы 8.2, 8.3, 9.1) зовут эти файлы сами. Их разница перезапуска служб
+# площадки не просит: в выкатке набора №4 (21.12.2026) шаг попросил «перезапустить руками» из-за link_trial_*.py.
+# Что каждый файл каталога — либо стартовый скрипт службы площадки, либо здесь, сверяет тест.
+PROBE_ONLY_FILES = frozenset(
+    {
+        "docker/site/scripts/link_trial_check.py",
+        "docker/site/scripts/link_trial_robot.py",
+        "docker/site/scripts/trial_robot_probe.py",
+    }
+)
 
 Run = Callable[..., "tuple[int, str]"]
 
@@ -601,7 +612,10 @@ class ConsoleFollow:
             for relative in self.relative_mounts(service):
                 changed = tree_difference(settings.workspace / relative, settings.clone_root / relative)
                 names = [f"{relative}/{item}".rstrip("/.") for item in changed]
-                (console if name == settings.service else others).extend(names)
+                if name == settings.service:
+                    console.extend(names)
+                else:
+                    others.extend(path for path in names if path not in PROBE_ONLY_FILES)
         return sorted(set(console)), sorted(set(others))
 
     def warn_others(self, others: list[str], head: str) -> None:
