@@ -49,7 +49,8 @@
 Роутер, ворота и сторож площадки читают свои файлы из того же клона, но только на старте. Шаг их не перезапускает:
 если их файлы в коммите другие — предупреждение «перезапустить руками».
 
-Итог выкатки скрипт не красит: сбой — строка ``::warning``, код 0. Код 2 — неверные аргументы.
+Итог выкатки скрипт не красит: сбой — строка ``::warning``, «консоль ждёт» — ``::notice``, код 0. Код 2 — неверные
+аргументы. В выкатке его зовёт шаг «[katana] Site console follows the checkout (#6302)» сразу после шага шлюза.
 
 Проба шага без боевой консоли — на пробном стеке (``docker/site/compose.trial.yaml``): имена берутся из окружения.
 
@@ -169,6 +170,10 @@ class Report:
 
     def note(self, text: str) -> None:
         self._say(f"консоль площадки: {text}")
+
+    def notice(self, text: str) -> None:
+        """Не сбой, а отложенная замена («консоль ждёт»): видно в итоге выкатки, но не жёлтым."""
+        self._say(f"::notice title={WARNING_TITLE}::{text}")
 
     def warn(self, text: str) -> None:
         self._say(f"::warning title={WARNING_TITLE}::{text}")
@@ -476,14 +481,14 @@ class ConsoleFollow:
         health_now = self.health()
         inside = (health_now or {}).get("sessions_active")
         if isinstance(inside, int) and not isinstance(inside, bool) and inside > 0:
-            report.warn(
+            report.notice(
                 f"консоль ждёт: по её /healthz в ней сеансов: {inside}; {image_now} → {image_target}. Заменит "
                 f"следующая выкатка или человек руками ({RUNBOOK})"
             )
             return
         if sessions != "0":
             known = sessions.isdigit()
-            report.warn(
+            report.notice(
                 f"консоль ждёт: {'в ней сеансов: ' + sessions + ' (шлем)' if known else 'число сеансов неизвестно'}; "
                 f"{image_now} → {image_target}. Заменит следующая выкатка или человек руками ({RUNBOOK})"
             )

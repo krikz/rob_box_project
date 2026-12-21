@@ -1367,6 +1367,32 @@ jobs:
             "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
             || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
 
+      # #6302, ADR-0178: консоль площадки (контейнер rob-box-quest-site на сборочной машине) выкатка тоже не поднимает,
+      # а на Lyrical отставшая консоль молча не слышит тем с изменённым сообщением. Шаг ставит её на образ коммита
+      # запуска (dev-<коммит>-amd64, его собирает «L: Build Site Image» / scripts/ci/build_site_image.py) и двигает клон
+      # стека площадки на тот же коммит — scripts/deploy/site_console_follow.py, если это безопасно: образ того коммита
+      # есть, файлы клона не правили руками, в консоли нет сеанса. Сеанс есть или счёт неизвестен — «консоль ждёт»
+      # (::notice), замену сделает следующая выкатка или человек. Раннер — на той же машине, в сети хоста; каталог
+      # площадки ему смонтирован тем же путём (docker/build/docker-compose.yaml, #6689). Нет каталога — предупреждение
+      # «консоль — руками». Итог выкатки шаг не красит. Тесты: scripts/deploy/tests/test_site_console_follow.py,
+      # scripts/ci/tests/test_deploy_site_console_step.py.
+      - name: "[katana] Site console follows the checkout (#6302)"
+        if: '!inputs.dry_run'
+        env:
+          SITE_HOME: /home/ros2/rob_box_site
+        run: |
+          if [ ! -d "$SITE_HOME/repo/.git" ] || [ ! -f "$SITE_HOME/site.env" ]; then
+            echo "::warning title=Консоль площадки (#6302)::каталог площадки $SITE_HOME раннеру не виден — консоль ставьте руками: python3 scripts/deploy/site_console_follow.py follow --commit $GITHUB_SHA --headset-sessions <N> (docs/runbooks/quest-site-probe.md, раздел 9)"
+            exit 0
+          fi
+          sessions="$(bash scripts/deploy/site_gateway_follow.sh sessions)" || sessions=unknown
+          case "$sessions" in
+            '' | *[!0-9]*) sessions=unknown ;;
+          esac
+          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          python3 scripts/deploy/site_console_follow.py follow --commit "$GITHUB_SHA" --headset-sessions "$sessions" \
+            || echo "::warning title=Консоль площадки (#6302)::шаг не выполнен (скрипт вернул ошибку) — проверьте консоль руками"
+
       # ==================== INITIALIZATION WAIT ====================
 
       - name: "Wait for Container Initialization"
