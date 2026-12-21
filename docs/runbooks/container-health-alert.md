@@ -64,6 +64,34 @@ ssh ros2@10.1.1.22 'docker exec health-alert python3 /ros_scripts/health/contain
 ssh ros2@10.1.1.22 'docker logs --tail 50 health-alert'
 ```
 
+## Температура плат (#5409)
+
+Агент заодно читает из sysfs температуру платы, ступень и обороты вентилятора и слово троттлинга прошивки
+(`get_throttled`). `vcgencmd` не нужен: на Main (ядро 6.14) он не работает вовсе — нет `/dev/vcio`.
+
+- `GET http://<узел>:9108/board` — блок платы; он же — поле `board` в снимке `/containers`. Чего на плате нет,
+  того нет и в блоке: у Sound Pi нет вентилятора — нет полей `fan_*`.
+- Раз в минуту агент печатает в свой журнал строку
+  `board: temp=73.8C fan=3/4 rpm=9520 throttled=0x0` (при троттлинге — ещё `now=…` и `since_boot=…`).
+  Loki хранит её 7 суток: это история температуры плат. В Prometheus её нет: новый порт на роботе — это
+  новые пробросы на роутере, решение — в #5409.
+
+| поле | откуда | смысл |
+|---|---|---|
+| `temp_c` | `/sys/class/thermal/thermal_zone*` с `type` = `cpu-thermal` | температура SoC, °C |
+| `fan_state`, `fan_state_max` | `/sys/class/thermal/cooling_device*` с `type` = `pwm-fan` | ступень вентилятора: пороги Pi 5 — 50 / 60 / 67,5 / 75 °C |
+| `fan_rpm` | `/sys/class/hwmon/hwmon*` с `name` = `pwmfan`, `fan1_input` | обороты |
+| `throttled` | `/sys/devices/platform/soc*/…:firmware/get_throttled` | слово прошивки, hex |
+| `throttled_now`, `throttled_since_boot` | биты 0–3 и 16–19 слова | `under_voltage`, `freq_capped`, `throttled`, `soft_temp_limit` |
+
+```bash
+# Плата сейчас
+curl -s http://10.1.1.21:9108/board
+
+# История в Loki (Grafana → Explore → Loki): температура по платам, среднее за 5 минут
+avg_over_time({container=~"health-agent.*"} |= "board: " | regexp "temp=(?P<temp>[0-9.]+)C" | unwrap temp [5m]) by (host)
+```
+
 ## Если сторож мешает
 
 Плановые работы, при которых контейнеры гасят надолго: `ssh ros2@10.1.1.22 'docker stop health-alert'`, после работ —
