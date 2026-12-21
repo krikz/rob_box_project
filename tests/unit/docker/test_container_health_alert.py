@@ -54,11 +54,13 @@ def box(
     return record
 
 
-def snap(host, *containers, hil=False, boot_id=None):
-    """Снимок агента. Без ``boot_id`` — как от агента до #5392."""
+def snap(host, *containers, hil=False, boot_id=None, board=None):
+    """Снимок агента. Без ``boot_id`` — как от агента до #5392, без ``board`` — как до #5409."""
     snapshot = {"host": host, "project": host, "time": 0.0, "hil_locked": hil, "containers": list(containers)}
     if boot_id is not None:
         snapshot["boot_id"] = boot_id
+    if board is not None:
+        snapshot["board"] = board
     return snapshot
 
 
@@ -91,8 +93,8 @@ class Robot:
             self.now += TICK
             alert.tick(self.state, self.agents, self.now, self._fetch, self._send)
 
-    def set(self, host, *containers, hil=False, boot_id=None):
-        self.snapshots[host] = snap(host, *containers, hil=hil, boot_id=boot_id)
+    def set(self, host, *containers, hil=False, boot_id=None, board=None):
+        self.snapshots[host] = snap(host, *containers, hil=hil, boot_id=boot_id, board=board)
 
 
 UNHEALTHY_NAV2 = box("nav2", health="unhealthy", reason="nav2 healthcheck: /planner_server is 'inactive', want active")
@@ -977,6 +979,120 @@ def test_agent_reads_the_boot_id_of_the_board(tmp_path):
     assert agent.read_boot_id(str(tmp_path / "missing")) == ""
     assert agent.BOOT_ID_PATH == "/proc/sys/kernel/random/boot_id"
     assert agent.describe({"Name": "/nav2"})["id"] == ""
+
+
+# --- сторож: жар и питание платы (#5409) ------------------------------------------------------------------------
+
+
+def board(temp, now=(), since_boot=(), fan=(4, 4)):
+    """Блок платы снимка агента (``container_agent.read_board``)."""
+    record = {"temp_c": temp, "throttled": "0x0", "throttled_now": list(now), "throttled_since_boot": list(since_boot)}
+    if fan:
+        record["fan_state"], record["fan_state_max"] = fan
+    return record
+
+
+def test_hot_board_for_five_minutes_gives_one_message_and_cooling_one_more():
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", box("nav2"), box("rtabmap"), board=board(81.5))
+    robot.run(4 * 60 + 30)
+    assert robot.sent == []
+    robot.run(60)
+    assert robot.sent == ["🔴 Сторож: на роботе красное\nMain Pi — горячо 5 мин: 81.5 °C, вентилятор 4/4"]
+    robot.run(3600)
+    assert len(robot.sent) == 1
+    # Между порогами (75–80 °C) плата не «остыла»: зазор против мигания.
+    robot.set("main", box("nav2"), box("rtabmap"), board=board(77.0))
+    robot.run(600)
+    assert len(robot.sent) == 1
+    robot.set("main", box("nav2"), box("rtabmap"), board=board(70.0, fan=(2, 4)))
+    robot.run(90)
+    assert len(robot.sent) == 1
+    robot.run(60)
+    assert robot.sent[1] == "🟢 Сторож: вернулось\nMain Pi остыла: 70.0 °C, вентилятор 2/4"
+
+
+def test_short_heat_is_silent_and_wobbling_on_the_threshold_still_counts():
+    robot = Robot()
+    robot.set("vision", box("oak-d"), board=board(80.4, fan=(3, 4)))
+    robot.run(4 * 60)
+    robot.set("vision", box("oak-d"), board=board(73.0, fan=(3, 4)))
+    robot.run(3600)
+    assert robot.sent == []
+    # 79–81 °C: ниже 80 жар не кончается (кончается ниже 75), выше — горячо сейчас.
+    for _ in range(6):
+        robot.set("vision", box("oak-d"), board=board(79.2, fan=(3, 4)))
+        robot.run(30)
+        robot.set("vision", box("oak-d"), board=board(80.6, fan=(3, 4)))
+        robot.run(30)
+    assert robot.sent == ["🔴 Сторож: на роботе красное\nVision Pi — горячо 5 мин: 80.6 °C, вентилятор 3/4"]
+
+
+def test_throttling_now_is_heat_even_below_80_and_sagging_power_is_not():
+    robot = Robot()
+    robot.set("sound", box("telegram-bot"), board=board(76.0, now=["soft_temp_limit", "throttled"], fan=None))
+    robot.run(5 * 60 + 30)
+    assert robot.sent == [
+        "🔴 Сторож: на роботе красное\nSound Pi — горячо 5 мин: 76.0 °C, сейчас: мягкий предел температуры, троттлинг"
+    ]
+    calm = Robot()
+    calm.set("sound", box("telegram-bot"), board=board(60.0, now=["under_voltage"], fan=None))
+    calm.run(3600)
+    assert not any("горячо" in message for message in calm.sent)
+
+
+def test_under_voltage_since_boot_is_said_once_per_boot():
+    robot = Robot()
+    sagged = board(60.0, since_boot=["under_voltage"], fan=None)
+    robot.set("sound", box("telegram-bot"), boot_id="boot-1", board=sagged)
+    robot.run(30)
+    assert robot.sent == [
+        "🔴 Сторож: на роботе красное\n"
+        "Sound Pi — просадка питания с загрузки платы (60.0 °C): проверь блок питания и провод"
+    ]
+    robot.run(24 * 3600)
+    assert len(robot.sent) == 1, "флаг прошивки держится до перезагрузки — повторять нечего"
+    robot.set("sound", box("telegram-bot"), boot_id="boot-2", board=sagged)
+    robot.run(30)
+    assert len(robot.sent) == 2 and "просадка питания" in robot.sent[1]
+    # Агент без boot_id (старый) — сказать «раз на загрузку» нельзя, молчим.
+    old = Robot()
+    old.set("sound", box("telegram-bot"), board=sagged)
+    old.run(3600)
+    assert old.sent == []
+
+
+def test_heat_is_heard_under_hil_and_old_agents_say_nothing_about_the_board():
+    robot = Robot()
+    robot.set("main", box("nav2"), box("rtabmap"), hil=True, board=board(82.0))
+    robot.run(5 * 60 + 30)
+    assert robot.sent == ["🔴 Сторож: на роботе красное\nMain Pi — горячо 5 мин: 82.0 °C, вентилятор 4/4"]
+    quiet = Robot()  # снимки без блока board, как от агента до #5409
+    quiet.run(24 * 3600)
+    assert quiet.sent == []
+    assert rules.describe_board({}) == "нет данных"
+
+
+def test_silent_board_is_not_hot_and_resume_and_clock_step_keep_heat_honest():
+    state = rules.new_state()
+    rules.observe(state, {"main": snap("main", board=board(85.0))}, T0)
+    rules.observe(state, {"main": None}, T0 + 30)
+    assert state["hosts"]["main"]["hot_now"] is False, "о молчащей плате скажет «не отвечает», а не «горячо»"
+    rules.resume(state)
+    assert state["hosts"]["main"]["hot_since"] is None, "о жаре ещё не сказано — отсчёт заново"
+    rules.observe(state, {"main": snap("main", board=board(85.0))}, T0 + 60)
+    rules.shift_clock(state, 3600.0)
+    assert state["hosts"]["main"]["hot_since"] == T0 + 60 + 3600.0
+
+
+def test_agent_board_block_reaches_the_rules():
+    get = lambda path: []  # noqa: E731
+    snapshot = agent.snapshot("main", "main", get=get, boot_id=lambda: "boot-1", board=lambda: board(83.0))
+    state = rules.new_state()
+    rules.observe(state, {"main": snapshot}, T0)
+    rules.observe(state, {"main": snapshot}, T0 + rules.ALERT_AFTER_S)
+    assert rules.due(state, T0 + rules.ALERT_AFTER_S)["hot"] == ["main"]
 
 
 # --- плата: температура, вентилятор, троттлинг (#5409) ----------------------------------------------------------
