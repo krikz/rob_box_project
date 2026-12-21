@@ -23,7 +23,6 @@ AI голосовой ассистент с DeepSeek, Vosk STT, Silero TTS.
 - [**MAPPING_COMMANDS_TESTING.md**](MAPPING_COMMANDS_TESTING.md) - Тестирование команд
 
 ### Разработка:
-- [**CUSTOM_TTS_TRAINING.md**](../../src/rob_box_voice/docs/CUSTOM_TTS_TRAINING.md) - Тренировка кастомного голоса
 - [**SILERO_QUICK_START.md**](../../src/rob_box_voice/docs/SILERO_QUICK_START.md) - Быстрый старт Silero TTS
 - [**STT_TTS_QUICK_REFERENCE.md**](../../src/rob_box_voice/docs/STT_TTS_QUICK_REFERENCE.md) - Справочник STT/TTS
 
