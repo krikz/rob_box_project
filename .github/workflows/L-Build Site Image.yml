@@ -17,8 +17,41 @@ name: "L: Build Site Image"
 #
 # Отдельный workflow, а не вход `platform` у «L: Build Single Service»: там запись .image-versions и волны
 # зависимых сервисов, которые под другую платформу пришлось бы выключать условиями.
+#
+# Пуш в feature/lyrical или develop, который меняет входы образа консоли, собирает её сам (#6302): шаг выкатки
+# «консоль следует за чекаутом» берёт из демона katana образ с тем же отпечатком (#6743), и между «Build All» и
+# выкаткой набора ручной сборки консоли больше нет — ветка испытания несёт исходник сборки и пины, входы консоли
+# у неё те же. Фильтр путей — группы source_hash записи quest в docker/build-manifest.yaml, сам манифест (в нём
+# формула отпечатка), скрипт сборки и этот файл; полноту сверяет tests/unit/docker/test_quest_fingerprint.py.
 
 on:
+  push:
+    branches:
+      - feature/lyrical
+      - develop
+    paths:
+      - 'src/rob_box_quest/rob_box_quest/**'
+      - 'src/rob_box_quest/webxr_client/**'
+      - 'src/rob_box_quest/package.xml'
+      - 'src/rob_box_quest/setup.py'
+      - 'src/rob_box_quest/setup.cfg'
+      - 'src/rob_box_quest/resource/**'
+      - 'src/rob_box_supervisor/rob_box_supervisor/**'
+      - 'src/rob_box_supervisor/package.xml'
+      - 'src/rob_box_supervisor/setup.py'
+      - 'src/rob_box_supervisor/setup.cfg'
+      - 'src/rob_box_supervisor/resource/**'
+      - 'docker/sound/quest/**'
+      - 'docker/sound/scripts/quest/**'
+      - 'docker/msgs/**'
+      - 'src/rob_box_dialog_msgs/**'
+      - 'src/rob_box_perception_msgs/**'
+      - 'src/rob_box_supervisor_msgs/**'
+      - 'docker/base/Dockerfile.ros2-zenoh'
+      - 'docker/base/rmw_zenoh/**'
+      - 'docker/build-manifest.yaml'
+      - 'scripts/ci/build_site_image.py'
+      - '.github/workflows/L-Build Site Image.yml'
   workflow_dispatch:
     inputs:
       docker_tag:
