@@ -147,14 +147,19 @@ print("{}|{}|{}".format("true" if data.get("ok") is True else "false", get(data,
 PY
 }
 
+same_commit() {
+    # same_commit <a> <b>: один и тот же коммит — короткий хеш и полный, в любом порядке.
+    [ -n "$1" ] && [ -n "$2" ] && { [ "${1:0:${#2}}" = "$2" ] || [ "${2:0:${#1}}" = "$1" ]; }
+}
+
 check_containers() {
-    local name line status health restarts image tag problems="" warn=""
-    local -a commits=()
+    local name line status health restarts image image_id tag problems="" warn=""
+    local -a commits=() names=() refs=() ids=()
     for name in "${DISTRO_SERVICES[@]}" "${PLATFORM_SERVICES[@]}"; do
         line=$(docker inspect -f \
-            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}' \
-            "$name" 2>/dev/null) || line="absent|none|0|"
-        IFS='|' read -r status health restarts image <<<"$line"
+            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}|{{.Image}}' \
+            "$name" 2>/dev/null) || line="absent|none|0||"
+        IFS='|' read -r status health restarts image image_id <<<"$line"
         if [ "$status" != "running" ]; then
             problems="$problems $name=$status"
             continue
@@ -172,12 +177,43 @@ check_containers() {
             *" $name "*)
                 tag="${image##*:}"
                 case "$tag" in
-                    *-"$DISTRO"-*) commits+=("${tag##*-}") ;;
+                    *-"$DISTRO"-*)
+                        commits+=("${tag##*-}")
+                        names+=("$name")
+                        refs+=("$image")
+                        ids+=("$image_id")
+                        ;;
                     *) problems="$problems $name:образ=$tag" ;;
                 esac
                 ;;
         esac
     done
+    # Выкатка с restart_scope=changed (plan_recreate.py --restore-tags) оставляет службе прежний тег, когда под тегом
+    # набора тот же образ (тот же ID): такой контейнер — на образе набора (4.1 набора №3 21.12: twist-mux и lslidar
+    # под test-f067df2 при наборе test-3930482). Коммит набора — из --commit, без него — у большинства служб.
+    local target="" target_tag="" expected_id="" retagged="" i
+    if [ -n "$COMMIT" ]; then
+        target="$COMMIT"
+    elif [ "${#commits[@]}" -gt 0 ]; then
+        target=$(printf '%s\n' "${commits[@]}" | sort | uniq -c | sort -rn | awk 'NR == 1 {print $2}')
+    fi
+    for i in "${!commits[@]}"; do
+        if same_commit "${commits[$i]}" "$target"; then
+            target_tag="${commits[$i]}"
+            break
+        fi
+    done
+    [ -n "$target_tag" ] || target_tag="${target:0:7}"
+    for i in "${!commits[@]}"; do
+        if [ -n "$target_tag" ] && ! same_commit "${commits[$i]}" "$target"; then
+            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$target_tag" 2>/dev/null)
+            if [ -n "$expected_id" ] && [ "$expected_id" = "${ids[$i]}" ]; then
+                retagged="$retagged ${names[$i]}:${commits[$i]}"
+                commits[i]="$target_tag"
+            fi
+        fi
+    done
+    retagged="${retagged:+; тот же образ под прежним тегом:$retagged}"
     local distinct count
     distinct=$(printf '%s\n' "${commits[@]}" | grep . | sort -u | tr '\n' ' ')
     distinct="${distinct% }"
@@ -189,10 +225,10 @@ check_containers() {
     elif [ -n "$COMMIT" ] && [ "${COMMIT:0:${#distinct}}" != "$distinct" ] && [ "${distinct:0:${#COMMIT}}" != "$COMMIT" ]; then
         verdict 1 "состав и образы" FAIL "образы Main с коммита $distinct, ждали $COMMIT"
     elif [ -n "$warn" ]; then
-        verdict 1 "состав и образы" WARN "${warn# }; коммит образов $distinct"
+        verdict 1 "состав и образы" WARN "${warn# }; коммит образов $distinct$retagged"
     else
         verdict 1 "состав и образы" PASS \
-            "${#DISTRO_SERVICES[@]} служб на *-$DISTRO-*-$distinct и ${#PLATFORM_SERVICES[@]} служебных — running"
+            "${#DISTRO_SERVICES[@]} служб на *-$DISTRO-*-$distinct и ${#PLATFORM_SERVICES[@]} служебных — running$retagged"
     fi
 }
 
@@ -377,9 +413,9 @@ check_lidar() {
     ros_in lslidar "$WINDOW" ros2 topic hz /scan
     rate=$(rate_of "$ROS_OUT")
     gap=$(max_gap_of "$ROS_OUT")
-    if printf '%s\n' "$log" | grep -qE 'open_port .* ERROR|не найден'; then
-        verdict 6 "лидар" FAIL "порт не открыт: $(printf '%s\n' "$log" | grep -E 'ERROR|не найден' | tail -1)"
-    elif ! printf '%s\n' "$log" | grep -qE 'open_port .* OK'; then
+    if grep -qE 'open_port .* ERROR|не найден' <<<"$log"; then
+        verdict 6 "лидар" FAIL "порт не открыт: $(grep -E 'ERROR|не найден' <<<"$log" | tail -1)"
+    elif ! grep -qE 'open_port .* OK' <<<"$log"; then
         verdict 6 "лидар" FAIL "в журнале lslidar нет «open_port … OK»"
     elif [ -z "$rate" ]; then
         verdict 6 "лидар" FAIL "/scan: $(no_data_reason "$WINDOW")"
@@ -436,13 +472,16 @@ check_rtabmap() {
     log=$(docker logs rtabmap 2>&1 | nocolor)
     ros_in rtabmap 20 ros2 topic hz /rtabmap/info
     rate=$(rate_of "$ROS_OUT")
-    if printf '%s\n' "$log" | grep -q 'Failed to open database'; then
+    # Журналы — в grep только here-string: в `printf … | grep -q` под pipefail grep выходит на первом совпадении,
+    # printf ловит SIGPIPE (код 141), и условие переворачивается (4.1 набора №3 21.12: «сторож не ждёт odom_tf_ahead»
+    # при строке сторожа в журнале rtabmap).
+    if grep -q 'Failed to open database' <<<"$log"; then
         verdict 9 "rtabmap: служба и карта" FAIL "«Failed to open database» — карта не открылась"
     elif [ "$health" != healthy ]; then
         verdict 9 "rtabmap: служба и карта" FAIL "health=${health:-нет контейнера}"
     elif [ -z "$rate" ]; then
         verdict 9 "rtabmap: служба и карта" FAIL "/rtabmap/info: $(no_data_reason 20)"
-    elif ! printf '%s\n' "$log" | grep -q 'сторож процессов: rtabmap, icp_odometry, odom_tf_ahead'; then
+    elif ! grep -q 'сторож процессов: rtabmap, icp_odometry, odom_tf_ahead' <<<"$log"; then
         verdict 9 "rtabmap: служба и карта" WARN "healthy, /rtabmap/info ${rate} Гц, но сторож не ждёт odom_tf_ahead"
     else
         verdict 9 "rtabmap: служба и карта" PASS "healthy, /rtabmap/info ${rate} Гц, сторож ждёт odom_tf_ahead"
@@ -472,7 +511,7 @@ print(len(containers), " ".join(bad))
 ' 2>/dev/null)
     if [ -n "$traces" ]; then
         verdict 10 "teleop, сторожа, health-agent, perception" FAIL "Traceback/AttributeError:$traces"
-    elif printf '%s' "$guard" | grep -q 'НЕ контролируется'; then
+    elif grep -q 'НЕ контролируется' <<<"$guard"; then
         verdict 10 "teleop, сторожа, health-agent, perception" FAIL \
             "сторож корпуса слеп: «нет свежих скана или одометрии — зона НЕ контролируется» — последнее его состояние"
     elif [ -z "$guard" ]; then

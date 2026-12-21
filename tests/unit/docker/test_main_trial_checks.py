@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -52,6 +53,7 @@ NO_HEALTHCHECK = {"imu-filter", "lslidar", "robot-state-publisher", "promtail"}
 
 FAKE_DOCKER = r"""#!/usr/bin/env python3
 # Ответы Main Pi — из $FAKE_DIR (см. test_main_trial_checks.py).
+import hashlib
 import json
 import os
 import sys
@@ -59,13 +61,31 @@ from pathlib import Path
 
 data = Path(os.environ["FAKE_DIR"])
 args = sys.argv[1:]
-if args[0] == "inspect":
+
+
+def image_id(ref):
+    # ID образа: из images.json (тест задал), иначе свой у каждого тега.
+    images = data / "images.json"
+    known = json.loads(images.read_text(encoding="utf-8")) if images.exists() else {}
+    return known.get(ref) or "sha256:" + hashlib.sha256(ref.encode()).hexdigest()
+
+
+if args[:2] == ["image", "inspect"]:
+    ref = args[-1]
+    images = data / "images.json"
+    known = json.loads(images.read_text(encoding="utf-8")) if images.exists() else {}
+    on_board = {path.read_text(encoding="utf-8").strip().split("|")[3] for path in data.glob("inspect_*")}
+    if ref not in known and ref not in on_board:
+        print(f"Error response from daemon: No such image: {ref}", file=sys.stderr)
+        sys.exit(1)
+    print(image_id(ref))
+elif args[0] == "inspect":
     path = data / f"inspect_{args[-1]}"
     if not path.exists():
         sys.exit(1)
     status, health, restarts, image = path.read_text(encoding="utf-8").strip().split("|")
     template = args[args.index("-f") + 1]
-    print(f"{status}|{health}|{restarts}|{image}" if "|" in template else health)
+    print(f"{status}|{health}|{restarts}|{image}|{image_id(image)}" if "|" in template else health)
 elif args[0] == "exec":
     rest = [arg for arg in args[1:] if arg != "-i"]
     container, command = rest[0], " ".join(rest[1:])
@@ -273,8 +293,16 @@ def board(tmp_path: Path):
         arguments = list(args) or ["--commit", COMMIT, "--seconds", "1"]
         return subprocess.run([BASH, str(SCRIPT), *arguments], capture_output=True, text=True, env=env, timeout=60)
 
+    def image(ref: str, same_as: str) -> None:
+        """Образ под тегом ``ref`` с тем же ID, что у ``same_as`` (перетег при restart_scope=changed)."""
+        images = data / "images.json"
+        known = json.loads(images.read_text(encoding="utf-8")) if images.exists() else {}
+        known[ref] = "sha256:" + hashlib.sha256(same_as.encode()).hexdigest()
+        images.write_text(json.dumps(known), encoding="utf-8")
+
     run.data = data
     run.inspect = inspect
+    run.image = image
     run.answer = answer
     run.logs = lambda name, text: (data / f"logs_{name}").write_text(text, encoding="utf-8")
     return run
@@ -316,6 +344,29 @@ def test_image_of_another_commit_or_mixed_commits_fail_row_1(board):
     board.inspect("nav2", f"{REGISTRY}:nav2-lyrical-test-9802613")
     level, details = verdicts(board())["1"]
     assert level == "FAIL" and "разных коммитов" in details
+
+
+def test_same_image_under_the_previous_tag_passes_row_1(board):
+    # restart_scope=changed (plan_recreate.py --restore-tags): под тегом набора тот же образ — службе оставлен прежний
+    # тег. 4.1 набора №3 21.12: twist-mux и lslidar под test-f067df2 при наборе test-3930482 — не «разные коммиты».
+    for name in ("twist-mux", "lslidar"):
+        previous = f"{REGISTRY}:{name}-lyrical-test-f067df2"
+        board.inspect(name, previous)
+        board.image(f"{REGISTRY}:{name}-lyrical-test-{COMMIT}", same_as=previous)
+    for arguments in (["--commit", COMMIT, "--seconds", "1"], ["--seconds", "1"]):
+        level, details = verdicts(board(*arguments))["1"]
+        assert level == "PASS", details
+        assert "12 служб на *-lyrical-*-0f996a7" in details
+        assert "тот же образ под прежним тегом: twist-mux:f067df2 lslidar:f067df2" in details
+
+
+def test_previous_tag_with_another_image_or_without_the_set_tag_fails_row_1(board):
+    board.inspect("nav2", f"{REGISTRY}:nav2-lyrical-test-f067df2")
+    level, details = verdicts(board())["1"]
+    assert level == "FAIL" and "разных коммитов" in details, details
+    board.image(f"{REGISTRY}:nav2-lyrical-test-{COMMIT}", same_as=f"{REGISTRY}:nav2-lyrical-test-9802613")
+    level, details = verdicts(board())["1"]
+    assert level == "FAIL" and "разных коммитов" in details, details
 
 
 def test_missing_humble_and_unhealthy_containers_fail_row_1(board):
@@ -497,6 +548,17 @@ def test_probe_on_an_old_checkout_is_reported_not_crashed(board):
 def test_memory_refusal_of_ros_tool_is_named(board):
     board.answer("lslidar", "/scan", "ros_tool.sh: мало памяти\n", rc=3)
     assert "мало памяти в контейнере (код 3)" in verdicts(board())["6"][1]
+
+
+def test_long_rtabmap_log_keeps_the_process_guard_line_found(board):
+    # Журнал rtabmap за часы работы — сотни КБ, строка сторожа — в начале. `printf | grep -q` под pipefail ловил
+    # SIGPIPE и давал WARN «сторож не ждёт odom_tf_ahead» (4.1 набора №3 21.12).
+    head = (board.data / "logs_rtabmap").read_text(encoding="utf-8")
+    tail = "".join(f"[rtabmap-2] [INFO] [rtabmap]: rtabmap (1{index:05d}): Rate=1.00s, Limit=0.000s\n" for index in range(6000))
+    board.logs("rtabmap", head + tail)
+    assert len((head + tail).encode()) > 4 * 65536
+    level, details = verdicts(board())["9"]
+    assert level == "PASS", details
 
 
 def test_map_that_did_not_open_fails_row_9(board):
