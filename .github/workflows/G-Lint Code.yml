@@ -1067,9 +1067,11 @@ jobs:
 
       # Issue #5381: cron-скрипт сборочной машины и шаг деплоя, который читает его файл из /tmp машины.
       # Шаг деплоя не должен исполнять этот файл — замечание shellcheck здесь блокирует.
+      # #6302: уборка копий образов в демоне сборочной машины удаляет теги — замечание shellcheck тоже блокирует.
       - name: Build machine checkout lag (issue #5381)
         run: |
           shellcheck docker/build/scripts/checkout_lag.sh scripts/ci/report_build_checkout_lag.sh
+          shellcheck docker/build/scripts/cleanup_daemon_images.sh
 
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата
