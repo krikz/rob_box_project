@@ -130,3 +130,50 @@ def test_sim_rebuilds_the_packaged_version_after_the_last_upgrade() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+-lyrical", _arg(SIM, "RTABMAP_CORE_REF"))
     # В пакете RealSense2 выключен, а librealsense2 в образе сима есть: без флага Version.h разойдётся.
     assert 'RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF"' in instructions[run]
+
+
+
+# ── Правки ядра (#6302) ──────────────────────────────────────────────────────
+
+PATCHES = ROOT / "docker" / "base" / "rtabmap" / "patches"
+SCAN_INIT_PATCH = PATCHES / "0001-odomf2m-scan-init-min-complexity.patch"
+
+
+def test_core_patches_are_applied_after_the_header_check() -> None:
+    """Правки ложатся на исходники после побайтной сверки заголовков с установленными: установленные заголовки
+    остаются прежними (rtabmap_ros образа собран против них), не легла — сборка стоит."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    header_check = text.index("заголовков ядра не совпали")
+    applying = text.index('patch -d "$work/rtabmap" -p1 --forward --batch')
+    building = text.index('cmake -S "$work/rtabmap"')
+    assert header_check < applying < building
+    assert 'не легла на $RTABMAP_REF" >&2' in text
+    # Правка 0001 — новый параметр ядра; сборка сверяет, что он виден в rtabmap-console --params.
+    assert 'OdomF2M/ScanInitMinComplexity = "-1.0"' in text
+
+
+@pytest.mark.parametrize(
+    ("path", "copy_source"),
+    [(BASE, "rtabmap/patches"), (SIM, "docker/base/rtabmap/patches")],
+)
+def test_both_images_copy_the_patches_for_the_core_step_only(path: Path, copy_source: str) -> None:
+    deps, core, instructions = _runs_of_script(path)
+    copies = [n for n, i in enumerate(instructions) if i == f"COPY {copy_source} /tmp/rtabmap_patches"]
+    assert len(copies) == 1, f"{path.name}: правки ядра — одним COPY"
+    # После шага deps: правка ядра не пересобирает libpointmatcher (под qemu ~30 мин).
+    assert deps < copies[0] < core
+    assert "patch" in instructions[core].split("--no-install-recommends", 1)[1].split("&&", 1)[0]
+    assert "rm -rf /tmp/rtabmap_pointmatcher.sh /tmp/rtabmap_patches" in instructions[core]
+
+
+def test_scan_init_patch_adds_one_parameter_and_one_gate() -> None:
+    """0001: OdomF2M/ScanInitMinComplexity (умолчание -1 — как Icp/PointToPlaneMinComplexity, прежнее поведение) и
+    порог первого кадра F2M из него. Только два файла ядра; CRLF контекста Parameters.h — как у апстрима."""
+    raw = SCAN_INIT_PATCH.read_bytes()
+    files = re.findall(rb"^\+\+\+ b/(\S+)", raw, flags=re.MULTILINE)
+    assert files == [b"corelib/include/rtabmap/core/Parameters.h", b"corelib/src/odometry/OdometryF2M.cpp"]
+    added = [line for line in raw.split(b"\n") if line.startswith(b"+") and not line.startswith(b"+++")]
+    assert any(b"RTABMAP_PARAM(OdomF2M, ScanInitMinComplexity, float, -1.0," in line for line in added)
+    assert any(b"Parameters::kOdomF2MScanInitMinComplexity()" in line for line in added)
+    assert not [line for line in raw.split(b"\n") if line.startswith(b"-") and not line.startswith(b"---")], \
+        "правка только добавляет строки"

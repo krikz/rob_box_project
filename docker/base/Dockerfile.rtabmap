@@ -98,11 +98,16 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh deps
 # Шаг 2 — ядро rtabmap той же версии с ними (под qemu ~45 мин). ARG исходников — здесь, чтобы их смена не трогала шаг 1.
+# Наши правки ядра (docker/base/rtabmap/patches, #6302) — тоже здесь: их смена пересобирает только ядро. 0001 — порог
+# сложности первого кадра F2M (OdomF2M/ScanInitMinComplexity): с ним icp_odometry держит порог коридора 0,20
+# (docker/main/scripts/rtabmap/patch_rtabmap_launch.py) и встаёт посреди ровного коридора.
+COPY rtabmap/patches /tmp/rtabmap_patches
 ARG RTABMAP_CORE_REF=239e8469223b06b226ea625dc187860a51d75257
 ARG RTABMAP_CORE_SHA256=2d12cdf8c5d9465cd824f27bb55d8ccf0f864ba385c13fdac81af84c41adfbab
-RUN RTABMAP_PREFIX=/usr/local RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/* && \
+    RTABMAP_PREFIX=/usr/local RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
         RTABMAP_CMAKE_ARGS="-DWITH_OPENGV=ON" JOBS="$RTABMAP_BUILD_JOBS" bash /tmp/rtabmap_pointmatcher.sh core && \
-    rm /tmp/rtabmap_pointmatcher.sh
+    rm -rf /tmp/rtabmap_pointmatcher.sh /tmp/rtabmap_patches
 
 # Удаляем APT прокси конфигурацию после установки пакетов
 RUN rm -f /etc/apt/apt.conf.d/02proxy

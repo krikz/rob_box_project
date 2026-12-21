@@ -167,6 +167,50 @@ def test_icp_odometry_deskewing_is_enabled_as_bool(tmp_path):
     assert '"deskewing": "True"' not in icp
 
 
+
+def test_corridor_thresholds_only_with_the_patched_core(tmp_path):
+    """#6302: Icp/PointToPlaneMinComplexity 0.20 — только вместе с порогом первого кадра OdomF2M/ScanInitMinComplexity
+    (правка ядра 0001). Ядро без правки — ни того, ни другого: один порог 0.20 запер бы одометрию в коридоре."""
+    module = load_module()
+    assert module.ICP_CORRIDOR_PARAMS == {
+        "Icp/PointToPlaneMinComplexity": "0.20",
+        "OdomF2M/ScanInitMinComplexity": "0.02",
+    }
+    launch_file = tmp_path / "rtabmap.launch.py"
+    module.LAUNCH_FILE = str(launch_file)
+
+    launch_file.write_text(_ICP_AND_RTABMAP_NODES, encoding="utf-8")
+    assert module.patch(core_has_gate=True) is True
+    patched = launch_file.read_text(encoding="utf-8")
+    icp, rtabmap = _icp_block(patched), patched[patched.index("executable='rtabmap'") :]
+    for key, value in module.ICP_CORRIDOR_PARAMS.items():
+        assert f'"{key}": "{value}"' in icp and f'"{key}"' not in rtabmap, key
+    assert '"Odom/ResetCountdown": "1"' in icp and '"deskewing": True' in icp
+
+    launch_file.write_text(_ICP_AND_RTABMAP_NODES, encoding="utf-8")
+    assert module.patch(core_has_gate=False) is True
+    icp = _icp_block(launch_file.read_text(encoding="utf-8"))
+    for key in module.ICP_CORRIDOR_PARAMS:
+        assert f'"{key}"' not in icp, key
+    assert '"Odom/ResetCountdown": "1"' in icp
+
+
+def test_patched_core_is_recognised_by_its_parameter_key(tmp_path):
+    """Правку ядра видно по ключу параметра в librtabmap_core: макрос RTABMAP_PARAM кладёт строку ключа в библиотеку."""
+    module = load_module()
+    plain = tmp_path / "plain" / "librtabmap_core.so.0.25.2"
+    patched = tmp_path / "patched" / "librtabmap_core.so.0.25.2"
+    plain.parent.mkdir()
+    patched.parent.mkdir()
+    plain.write_bytes(b"\x7fELF ... Icp/PointToPlaneMinComplexity ... OdomF2M/ScanRange ...")
+    patched.write_bytes(b"\x7fELF ... OdomF2M/ScanRange ... OdomF2M/ScanInitMinComplexity ...")
+    assert module.core_has_scan_init_gate((str(plain.parent / "librtabmap_core.so.*"),)) is False
+    assert module.core_has_scan_init_gate((str(patched.parent / "librtabmap_core.so.*"),)) is True
+    assert module.core_has_scan_init_gate((str(tmp_path / "missing" / "librtabmap_core.so.*"),)) is False
+    # Пути установки: база робота (/usr/local, introlab) и apt (сим).
+    assert "/usr/local/lib/librtabmap_core.so.*" in module.CORE_LIBRARY_GLOBS
+    assert any(pattern.startswith("/opt/ros/") for pattern in module.CORE_LIBRARY_GLOBS)
+
 def test_icp_patch_skips_launch_without_icp_node():
     module = load_module()
     content = 'Node(parameters=[{\n    "Mem/IncrementalMemory": LaunchConfiguration("Mem/IncrementalMemory"),\n}])\n'

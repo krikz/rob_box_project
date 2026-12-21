@@ -174,11 +174,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake \
     && rm -rf /var/lib/apt/lists/* \
     && JOBS=8 bash /tmp/rtabmap_pointmatcher.sh deps
+# Правки ядра — те же, что у робота (docker/base/rtabmap/patches, #6302): ложатся и на 0.23.14-lyrical.
+COPY docker/base/rtabmap/patches /tmp/rtabmap_patches
 ARG RTABMAP_CORE_REF=0.23.14-lyrical
 ARG RTABMAP_CORE_SHA256=c7f44d93672877f61bafd374a816467fa1d35db6126b549da4d4ca268c0f673e
-RUN RTABMAP_PREFIX=/opt/ros/lyrical RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
+RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/* \
+    && RTABMAP_PREFIX=/opt/ros/lyrical RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
         RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF" JOBS=8 bash /tmp/rtabmap_pointmatcher.sh core \
-    && rm /tmp/rtabmap_pointmatcher.sh
+    && rm -rf /tmp/rtabmap_pointmatcher.sh /tmp/rtabmap_patches
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]
