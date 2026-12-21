@@ -334,11 +334,11 @@ nav2 можно дать правленый код, не трогая чекау
 
 - **плагин дерева** (`docker/main/nav2/would_spin_on_stall.cpp`) собирается на Main Pi тем же образом nav2 и той
   же командой `g++`, что в `docker/main/nav2/Dockerfile` — компилятор и заголовки в образе есть, сборка идёт
-  полминуты. Готовый `.so` монтируется файлом поверх `/opt/ros/humble/lib/librob_box_would_spin_on_stall_bt_node.so`:
+  полминуты. Готовый `.so` монтируется файлом поверх `/opt/ros/lyrical/lib/librob_box_would_spin_on_stall_bt_node.so`:
 
   ```bash
   ssh ros2@<main> 'docker run --rm --entrypoint /bin/bash -v /tmp/hil/опыт:/work \
-      "$(docker inspect -f "{{.Config.Image}}" nav2)" -c "source /opt/ros/humble/setup.bash && cd /work/src && g++ …"'
+      "$(docker inspect -f "{{.Config.Image}}" nav2)" -c "source /opt/ros/lyrical/setup.bash && cd /work/src && g++ …"'
   ```
 
 - **дерево и конфиг** — файлом поверх `/config/nav2/...` (каталог `/config` смонтирован из чекаута только на чтение,

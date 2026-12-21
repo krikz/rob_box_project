@@ -495,6 +495,8 @@
 
 По каталогам (документов / строк): `docs/development` 6 / 36, `docs/guides` 8 / 19, `docker` 6 / 17, `docs/architecture` 5 / 15, `src` 6 / 15, `docs/deployment` 2 / 13, `docs/runbooks` 4 / 9, `docs/e2e` 2 / 5, `docs/process` 1 / 5, `docs/packages` 1 / 3, `.agents` 1 / 1, `scripts` 1 / 1.
 
+**Исполнено:** #6823 — 26 документов: `README.md`, `docs/architecture/{README,SOFTWARE,SYSTEM_OVERVIEW}.md`, `docs/deployment/DEPLOYMENT_WORKFLOW.md`, `docs/development/{AGENT_GUIDE,DOCKER_STANDARDS,DOCKER_TAG_MANAGEMENT,DOCKER_SUBMODULE_CACHE,TEST_COVERAGE_STRATEGY}.md`, `docs/development/agents/structure-agent.md`, `docs/guides/{NAV2_SETUP,QUICK_START,TROUBLESHOOTING,BASH_ALIASES,SINGLE_SERVICE_BUILD,harness-quickstart}.md`, `docs/runbooks/{hil-turns,hil-video}.md`, `docs/e2e/turn_occasion_scenario.md`, `docs/packages/MAPPING_COMMANDS_TESTING.md`, `scripts/dialogue/README.md`, `src/rob_box_mcp_tools/test/README.md`, `src/rob_box_teleop/{README,QUICKSTART}.md`, `tools/diagnostics/README.md` (`tools/gui/` удалён в #6815). Не тронуто намеренно: записи замеров и разборов с именами образов, датированные документы, история релизов (`docs/process/HOTFIX.md`), объяснения поведения Humble (CONTEXT.md, meta-quest-api.md, §13 — Кузнец), документы хозяев разделов `docker/build/*`, `quest-site-probe.md` (Шкипер, там Humble — откат), `hailo-vendor-artifacts.md` (колесо Hailo, Сокол) (Штурман).
+
 Полный список; номера строк — на `94296ef41`:
 
 | Документ | Строк | Что названо | Номера строк |

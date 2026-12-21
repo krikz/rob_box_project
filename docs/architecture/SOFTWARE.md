@@ -63,13 +63,13 @@ graph TD
 
 | Компонент | Технология | Версия | Назначение |
 |-----------|------------|--------|------------|
-| **OS** | Ubuntu Server | 22.04 ARM64 | Базовая ОС для Raspberry Pi |
-| **ROS** | ROS 2 Humble | 2023 LTS | Робототехический фреймворк |
+| **OS** | Ubuntu Server | 25.04 ARM64 (плата Main, замер 21.12.2026); в образах — Ubuntu 26.04, Python 3.14 | Базовая ОС для Raspberry Pi |
+| **ROS** | ROS 2 Lyrical | 2026 LTS | Робототехический фреймворк |
 | **Middleware** | Zenoh | 0.11+ | Распределённая связь |
 | **Контейнеризация** | Docker | 24.0+ | Изоляция сервисов |
 | **Оркестрация** | Docker Compose | 2.20+ | Управление контейнерами |
 | **SLAM** | RTAB-Map | 0.21+ | Картография и локализация |
-| **Navigation** | Nav2 | Humble | Планирование траектории |
+| **Navigation** | Nav2 | 1.5.4 (Lyrical) | Планирование траектории |
 | **Vision** | DepthAI / OpenCV | Latest | Обработка изображений |
 | **Build System** | colcon | Latest | Сборка ROS 2 пакетов |
 
@@ -559,32 +559,32 @@ ros2 service call /led_matrix/clear std_srvs/srv/Trigger
 - **Healthcheck**: `wget http://localhost:8000/@/local/router`
 
 #### twist-mux
-- **Образ**: `ghcr.io/krikz/rob_box:twist-mux-humble-latest`
+- **Образ**: `ghcr.io/krikz/rob_box:twist-mux-lyrical-latest`
 - **Назначение**: Мультиплексирование команд скорости с приоритетами
 - **Приоритеты**: 1. Nav2, 2. Teleop, 3. Joystick
 - **Конфигурация**: `config/twist_mux/twist_mux.yaml`
 
 #### rtabmap
-- **Образ**: `ghcr.io/krikz/rob_box:rtabmap-humble-latest`
+- **Образ**: `ghcr.io/krikz/rob_box:rtabmap-lyrical-latest`
 - **Назначение**: SLAM картография и локализация
 - **Входы**: `/scan`, `/camera/color/image_raw`, `/camera/depth/image_rect_raw`, `/odom`
 - **Выходы**: `/map`, `/rtabmap/localization_pose`, `/rtabmap/cloud_map`
 - **Persistent данные**: `./maps:/root/.ros/rtabmap`
 
 #### lslidar
-- **Образ**: `ghcr.io/krikz/rob_box:lslidar-humble-latest`
+- **Образ**: `ghcr.io/krikz/rob_box:lslidar-lyrical-latest`
 - **Назначение**: Драйвер LS LiDAR N10
 - **Выход**: `/scan` (sensor_msgs/LaserScan) @ 10 Hz
 - **Параметры**: `config/lslidar/lslidar.yaml`
 
 #### nav2 (future)
-- **Образ**: `ghcr.io/krikz/rob_box:nav2-humble-latest`
+- **Образ**: `ghcr.io/krikz/rob_box:nav2-lyrical-latest`
 - **Назначение**: Автономная навигация
 - **Компоненты**: planner, controller, bt_navigator, lifecycle_manager
 - **Параметры**: `config/nav2/nav2_params.yaml`
 
-#### vesc-driver
-- **Образ**: `ghcr.io/krikz/rob_box:vesc-humble-latest`
+#### ros2-control (VESC)
+- **Образ**: `ghcr.io/krikz/rob_box:ros2-control-lyrical-latest` (драйвер — подмодуль `src/vesc_nexus`)
 - **Назначение**: Управление VESC по CAN
 - **Устройство**: `/dev/spidev0.0` (MCP2515 CAN hat)
 - **Privileged**: Да (доступ к SPI)
@@ -600,18 +600,15 @@ ros2 service call /led_matrix/clear std_srvs/srv/Trigger
 - **Connect**: `tcp/10.1.1.10:7447`
 
 #### oak-d
-- **Образ**: `ghcr.io/krikz/rob_box:oak-d-humble-latest`
+- **Образ**: `ghcr.io/krikz/rob_box:oak-d-lyrical-latest`
 - **Назначение**: Драйвер OAK-D Lite камеры
 - **Выходы**: `/camera/color/image_raw`, `/camera/depth/image_rect_raw`, camera_info
 - **Устройства**: `/dev/bus/usb` (privileged mode)
 - **Конфигурация**: `config/oak-d/oak_d_config.yaml`
 
-#### apriltag
-- **Образ**: `ghcr.io/krikz/rob_box:apriltag-humble-latest`
-- **Назначение**: Детекция AprilTag маркеров
-- **Вход**: `/camera/color/image_raw`, `/camera/color/camera_info`
-- **Выходы**: `/apriltag/detections`, `/tf` (трансформы маркеров)
-- **Семейство тегов**: tag36h11
+#### apriltag (убран)
+- Отдельного образа и службы `apriltag` нет (уборка #6566): детектор меток tag36h11 живёт в `ceiling-camera`
+  (метки потолка, `/ceiling_camera/apriltag/*`) и в `oak-d` (метка станции).
 
 ---
 
@@ -687,7 +684,7 @@ Main Pi (peer mode)                Vision Pi (client mode)
 
 #### Установка
 ```bash
-sudo apt install ros-humble-rmw-zenoh-cpp
+sudo apt install ros-lyrical-rmw-zenoh-cpp
 ```
 
 #### Использование
