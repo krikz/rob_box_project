@@ -340,6 +340,11 @@ def warnings(report) -> list[str]:
     return [line for line in report.lines if line.startswith("::warning")]
 
 
+def notices(report) -> list[str]:
+    """«Консоль ждёт» — не сбой: строка ``::notice``, в итоге выкатки не жёлтая."""
+    return [line for line in report.lines if line.startswith("::notice")]
+
+
 def untouched(site: FakeSite) -> bool:
     return (
         site.ups == []
@@ -544,8 +549,9 @@ def test_image_of_the_commit_built_from_other_inputs_needs_a_human(site: FakeSit
 def test_console_waits_while_a_headset_is_in_or_unknown(site: FakeSite, sessions: str, words: str) -> None:
     report = site.follow(sessions=sessions)
     assert untouched(site)
-    (warning,) = warnings(report)
-    assert "консоль ждёт" in warning and words in warning
+    (notice,) = notices(report)
+    assert "консоль ждёт" in notice and words in notice
+    assert warnings(report) == [], "ждать сеанса — не сбой выкатки"
 
 
 def test_console_waits_when_its_own_healthz_reports_a_session(site: FakeSite) -> None:
@@ -553,13 +559,14 @@ def test_console_waits_when_its_own_healthz_reports_a_session(site: FakeSite) ->
     site.health_of[IMAGE_OLD] = health(sessions=1)
     report = site.follow(sessions="0")
     assert untouched(site)
-    (warning,) = warnings(report)
-    assert "консоль ждёт" in warning and "/healthz" in warning and "сеансов: 1" in warning
+    (notice,) = notices(report)
+    assert "консоль ждёт" in notice and "/healthz" in notice and "сеансов: 1" in notice
+    assert warnings(report) == []
 
 
 def test_old_console_that_does_not_answer_healthz_is_judged_by_the_runner_count(site: FakeSite) -> None:
     site.health_of[IMAGE_OLD] = None
-    assert untouched(site) and "консоль ждёт" in warnings(site.follow(sessions="3"))[0]
+    assert untouched(site) and "консоль ждёт" in notices(site.follow(sessions="3"))[0]
     report = site.follow(sessions="0")
     assert site.container["image"] == IMAGE_NEW and "не слышала и прежняя" in report.lines[-1]
 
