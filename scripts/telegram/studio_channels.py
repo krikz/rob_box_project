@@ -252,14 +252,15 @@ def notice_text(channel: dict, count: int, last: Path, own_bot: bool = False) ->
     )
 
 
-def request_job(bot, chat_id: int, channel_id: str, text: str, message_id: int, out=print) -> bool:
-    """Записать слова Шифу про другой канал и честно сказать, что сам бот их пока не выполняет."""
+def request_job(bot, chat_id: int, channel_id: str, text: str, message_id: int, out=print, studio: bool = False) -> bool:
+    """Записать слова хозяина канала. ``studio`` — просьбу разберёт модель студии (``studio_channel_agent``);
+    иначе честно сказать, что сам бот её не выполняет и разберёт Визуал."""
     channel = find(load(), channel_id)
     if channel is None:
         bot.send_message(chat_id, f"Канала {channel_id} нет в реестре студии — просьбу не записал.", parse_mode=None)
         return False
-    line = json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "message_id": message_id, "text": text[:2000]},
-                      ensure_ascii=False)  # fmt: skip
+    line = json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "chat": chat_id, "message_id": message_id,
+                       "text": text[:2000]}, ensure_ascii=False)  # fmt: skip
     try:
         with (channel["media"] / "requests.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
@@ -270,6 +271,16 @@ def request_job(bot, chat_id: int, channel_id: str, text: str, message_id: int, 
             parse_mode=None, reply_to=message_id,
         )  # fmt: skip
         return False
+    if studio:
+        bot.send_message(
+            chat_id,
+            f"Принял для канала {channel['title']}. Студия разбирает просьбу: посмотрит медиатеку и ответит здесь, "
+            "а если нужен ролик — пришлёт черновик (обычно 2–4 минуты).",
+            parse_mode=None,
+            reply_to=message_id,
+        )
+        out(f"[studio-channels] {channel_id}: просьба из сообщения {message_id} — студии")
+        return True
     bot.send_message(
         chat_id,
         f"Записал для канала {channel['title']}. Сам бот такие просьбы пока не выполняет — её разберёт Визуал "

@@ -225,3 +225,31 @@ def test_the_draft_job_writes_the_engine_topic_and_remembers_it_for_the_journal(
     assert record["feed_studio"]["topics"] == ["nav"] and record["feed_studio"]["media"] == record["media_path"]
     progress = [call[1] for call in bot.calls if call[0] in ("sendMessage", "editMessageText")][-1]
     assert "Тема — PR #6290 (сюжет движка «nav»)" in progress
+
+
+def test_when_the_second_story_was_already_told_the_diary_takes_the_third_not_the_strongest():
+    """Сильнейший дневник берёт, только когда заняты и второй, и третий.
+
+    У черновика дневника в журнале слота лишь слабый штраф (множитель 0,895): возьми дневник сильнейшую тему,
+    слот сюжета в 07:00Z предложил бы Шифу второй черновик о том же.
+    """
+    third = {"key": "pr:6166", "topics": ["bridge"], "channel": "robbox", "title": "Карточка «кто перед роботом»"}
+    facts = FACTS + [pr(6166, "feat(bridge): карточка показывает, кто перед роботом")]
+    second_told = {"covered": {"pr:6290": {}}}
+    picked = draft.pick_topic(facts, second_told, leads=LEADS + [third])
+    assert picked["key"] == "pr:6166" and picked["story_topics"] == ["bridge"]
+    both_told = {"covered": {"pr:6290": {}}, "posts": {"p1": {"status": "proposed", "fact_keys": ["pr:6166"]}}}
+    assert draft.pick_topic(facts, both_told, leads=LEADS + [third])["key"] == "pr:6285", "заняты оба — тогда сильнейший"
+    assert draft.pick_topic(facts, {}, leads=LEADS + [third])["key"] == "pr:6290", "второй свободен — берём второй"
+
+
+def test_the_diary_asks_the_engine_for_three_stories(monkeypatch):
+    asked = []
+
+    def story_leads(count=2):
+        asked.append(count)
+        return []
+
+    monkeypatch.setattr(feed_reel, "story_leads", story_leads)
+    assert draft.pick_topic(FACTS, {})["key"] == "pr:5794", "движок молчит — выбор по фактам"
+    assert asked == [draft.LEADS_ASKED] == [3]

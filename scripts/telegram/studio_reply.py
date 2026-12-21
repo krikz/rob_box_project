@@ -305,9 +305,21 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     kind = {"video": "видео", "animation": "GIF", "photo": "фото"}.get(str(intake.get("kind") or ""), "файл")
     name = f"{kind} {intake['name']}" if intake.get("name") else kind
     doing = FILE_STATES.get(str(intake.get("phase") or ""))
+    if intake.get("phase") == "wait" and intake.get("failed"):
+        # 20.12: сборка не вышла, а ответчик говорил «студия ждёт описание» (Шифу его уже дал) и звал нажать post —
+        # кнопки нет. Собрать заново студия может сама: по его следующим словам о файле.
+        doing = (
+            f"собрать с ним пост у студии не вышло ({str(intake['failed'])[:200]}). Шифу уже написал, что на файле. "
+            "Его следующие слова о файле или «сделай пост» студия сама возьмёт и соберёт пост заново — кнопок для "
+            "этого нет: не предлагай post и не проси ничего нажимать"
+        )
     if not doing:
-        doing = f"он стоит в черновике {intake['post_id']}" if intake.get("post_id") else "пост с ним не собирали"
+        doing = _file_post_words(state, str(intake.get("post_id") or ""))
     seen = intake.get("look") or {}
+    if not seen.get("seen") and not seen.get("speech") and intake.get("name"):
+        # 20.12 ответчик сказал «посмотреть содержимое не могу»: файл пришёл до разбора кадров, а модель решила,
+        # что студия не умеет вовсе. Говорим, как есть: этот файл не разбирали, новые разбираются.
+        doing += ". Кадры и звук этого файла студия не разбирала — что на нём, известно только со слов Шифу"
     if seen.get("seen"):
         people = {True: " В кадре, по её мнению, есть люди.", False: " Людей в кадре она не видит."}
         doing += f". Что видно на кадрах (описание модели студии): {seen['seen'][:300]}"
@@ -321,6 +333,29 @@ def _file_lines(state: dict, now: Optional[float] = None) -> list:
     ]
 
 
+def _file_post_words(state: dict, post_id: str) -> str:
+    """Где файл Шифу сейчас: в черновике на обсуждении или в одобренном посте очереди."""
+    if not post_id:
+        return "пост с ним не собирали"
+    record = ((state or {}).get("posts") or {}).get(post_id) or {}
+    if record.get("status") == "approved":
+        return f"он в посте {post_id}: пост одобрен и стоит в очереди канала"
+    return f"он в черновике {post_id}"
+
+
+def _media_words(media: str) -> str:
+    """Чем пост выйдет — словами: файл Шифу, ролик или картинка студии. Нет медиа — пусто."""
+    path = (media or "").replace("\\", "/")
+    name = path.rsplit("/", 1)[-1]
+    if not name:
+        return ""
+    if "/media/inbox/" in path:
+        return f"{'видео' if name.lower().endswith(('.mp4', '.mov')) else 'фото'} от Шифу ({name})"
+    if name.lower().endswith(".mp4"):
+        return "ролик студии"
+    return "анимация" if name.lower().endswith(".gif") else "картинка студии"
+
+
 def _track_lines() -> list:
     """Треки студии для роликов — MP3, которые Шифу прислал боту."""
     inbox = Path(os.environ.get("STUDIO_TMP") or REPO_ROOT / "docker" / "studio" / "run") / "media" / "inbox"
@@ -331,6 +366,44 @@ def _track_lines() -> list:
         f"Треки студии для роликов: {', '.join(names[:8])}. Новый трек у Шифу не проси. Другой звук — слова "
         "«другой трек» или «трек <слово из названия>», «без музыки» — без звука; ещё один MP3 — прислать боту."
     ]
+
+
+QUEUE_SHOWN = 5  # одобренных постов в задании ответчика: дальше недели вперёд не заглядываем
+HEADLINE_RE = re.compile(r"<b>(.+?)</b>", re.S)
+
+
+def _headline(body: str) -> str:
+    """Тезис поста — первая жирная строка; нет её — начало текста."""
+    match = HEADLINE_RE.search(body or "")
+    text = re.sub(r"<[^>]+>", "", match.group(1) if match else (body or ""))
+    text = " ".join(text.split()).rstrip(".")
+    return text if len(text) <= 90 else text[:89].rsplit(" ", 1)[0] + "…"
+
+
+def _queue_lines() -> list:
+    """Очередь канала: что выйдет и когда, что вышло последним — из файлов очереди, а не со слов модели.
+
+    Разбор 20.12: в очереди стояли три поста на вт, чт и сб, а ответчик о ней не знал — на «что выйдет и когда?»
+    ему нечем было ответить, кроме выдумки. Сроки — те, что ставит очередь (``channel_studio.free_slot``).
+    """
+    queue = Path(os.environ.get("STUDIO_QUEUE_DIR") or REPO_ROOT / "docs" / "channel" / "queue")
+    try:
+        posts = lib.load_queue(queue) if queue.is_dir() else []
+    except (OSError, ValueError):
+        return []
+    approved = sorted((post for post in posts if post.status == "approved"), key=lambda post: post.not_before)
+    lines = ["Очередь канала (по одному посту в слот, вт/чт/сб в 11:00 по GMT+1; файлы очереди Шифу не называй):"]
+    for post in approved[:QUEUE_SHOWN]:
+        # чем выйдет пост: без этого модель путала ролики двух постов («в Гипножабе робот читает рэп», 20.12)
+        media = _media_words(post.media)
+        lines.append(f"— {lib.slot_text(post.not_before)}: «{_headline(post.body)}»" + (f" — {media}" if media else ""))
+    if not approved:
+        lines.append("— одобренных постов в очереди нет: следующий выйдет, когда Шифу одобрит черновик")
+    posted = [post for post in posts if post.status == "posted" and post.posted_at]
+    if posted:
+        last = max(posted, key=lambda post: post.posted_at)
+        lines.append(f"Последний вышедший пост — {lib.slot_text(last.posted_at)}: «{_headline(last.body)}»")
+    return lines
 
 
 def discussed_idea(state: dict, idea_id: str = "") -> dict:
@@ -386,6 +459,7 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
     else:
         lines.append("Идея на обсуждении не указана — ответь по общему состоянию студии.")
     lines.extend(_file_lines(state))
+    lines.extend(_queue_lines())
     music = (state or {}).get("music") or {}
     tracks = _track_lines()
     if tracks:
