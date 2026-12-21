@@ -34,7 +34,7 @@ class DummyJointStatePublisher(Node):
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         
-        # Все continuous joints (колеса) - naming matches robot_controller.yaml
+        # Все continuous joints (колеса) - naming matches docker/main/config/controllers/controller_manager.yaml
         msg.name = [
             'left_rear_wheel_joint',
             'left_front_wheel_joint',

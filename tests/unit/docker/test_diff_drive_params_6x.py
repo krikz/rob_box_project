@@ -5,7 +5,8 @@
 ``has_jerk_limits`` (ros2_controllers #1315: незаданный предел — NaN — выключен), ``min_acceleration`` (торможение —
 ``max_deceleration``), ``publish_rate`` (#2259), ``wheels_per_side`` (#958). Поведение при этом совпало с Humble
 случайно: ограничитель control_toolbox 6.5 при незаданном торможении берёт разгон симметрично. А ``max_jerk: 0.0`` при
-``has_jerk_limits: false`` (bringup-конфиг) из «выключено» стал пределом рывка 0 — разгон с места запрещён.
+``has_jerk_limits: false`` (бывший bringup-конфиг, удалён 21.12) из «выключено» стал пределом рывка 0 — разгон с места
+запрещён.
 
 Страж: ключи наших файлов — из списка версии; рывок не ноль; разгон и торможение шасси по модулю равны, как на Humble
 (проверено портом ``RateLimiter::set_params``/``limit_first_derivative`` из
@@ -20,7 +21,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 ROBOT = ROOT / "docker/main/config/controllers/controller_manager.yaml"  # служба ros2-control на роботе
-BRINGUP = ROOT / "docker/main/config/vesc_nexus/robot_controller.yaml"  # rob_box_bringup/rob_box_control.launch.py
 SIM_DRIVE = ROOT / "src/rob_box_sim/config/sim_drive.yaml"  # сим поверх ROBOT
 
 # https://github.com/ros-controls/ros2_controllers/blob/6.11.1/diff_drive_controller/src/diff_drive_controller_parameter.yaml
@@ -77,13 +77,13 @@ def _diff_drive(path: Path) -> dict:
     return _flat(yaml.safe_load(path.read_text(encoding="utf-8"))["diff_drive_controller"]["ros__parameters"])
 
 
-@pytest.mark.parametrize("path", [ROBOT, BRINGUP, SIM_DRIVE], ids=["robot", "bringup", "sim"])
+@pytest.mark.parametrize("path", [ROBOT, SIM_DRIVE], ids=["robot", "sim"])
 def test_only_parameters_the_lyrical_controller_declares(path: Path) -> None:
     unknown = sorted(set(_diff_drive(path)) - DIFF_DRIVE_6_11 - CONTROLLER_6_14)
     assert not unknown, f"{path.relative_to(ROOT)}: diff_drive_controller 6.11 молча проигнорирует {unknown}"
 
 
-@pytest.mark.parametrize("path", [ROBOT, BRINGUP], ids=["robot", "bringup"])
+@pytest.mark.parametrize("path", [ROBOT], ids=["robot"])
 def test_jerk_limit_is_not_zero(path: Path) -> None:
     """Ноль — не «выключено», а предел: ``RateLimiter`` выключает только NaN."""
     params = _diff_drive(path)

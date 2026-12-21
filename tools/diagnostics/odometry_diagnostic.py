@@ -213,7 +213,7 @@ class OdometryDiagnostic:
         print("   2. Проверьте количество полюсов мотора в спецификации")
         print("   3. Обновите значения в:")
         print("      - src/rob_box_description/urdf/rob_box_ros2_control.xacro (параметры драйвера VESC)")
-        print("      - docker/main/config/vesc_nexus/robot_controller.yaml")
+        print("      - docker/main/config/controllers/controller_manager.yaml (diff_drive_controller)")
 
 
 def run_diagnostic_scenarios():
