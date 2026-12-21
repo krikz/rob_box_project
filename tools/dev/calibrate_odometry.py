@@ -212,7 +212,8 @@ class OdometryCalibrator(Node):
                 gear_est = odom_value / real_distance
                 print("  ⚠️  Ошибка >300%! Возможно gear_ratio не учтён.")
                 print(f"  ⚠️  Оценка gear_ratio: {gear_est:.1f}")
-                print(f"  📝  Добавьте gear_ratio: {gear_est:.1f} в vesc_config.yaml")
+                print(f"  📝  Проверьте gear_ratio (оценка {gear_est:.1f}) в")
+                print("       src/rob_box_description/urdf/rob_box_ros2_control.xacro")
             elif error_pct > 10:
                 print("  ⚠️  Ошибка >10%. Нужна корректировка wheel_radius")
                 print("  📝  Обновите два файла:")

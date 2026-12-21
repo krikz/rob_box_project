@@ -77,8 +77,8 @@ docker logs ros2-control --tail 50
 ls /dev/ttyACM*
 # Обычно VESC: /dev/ttyACM0 или /dev/ttyACM1
 
-# 3. Убедиться что порт правильный в конфиге
-grep "vesc\|serial" ~/rob_box_project/docker/main/config/ros2_control/vesc_config.yaml
+# 3. Убедиться, что CAN-интерфейс и CAN ID верные: драйвер берёт их только из URDF
+grep -n "can_interface\|can_id" ~/rob_box_project/src/rob_box_description/urdf/rob_box_ros2_control.xacro
 
 # 4. Перезапустить ros2-control
 docker compose restart ros2-control
