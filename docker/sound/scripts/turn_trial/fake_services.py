@@ -284,6 +284,7 @@ def main() -> None:
     _journal_dir.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", 443), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2  # TLS 1.0/1.1 клиентам робота не нужны (CodeQL #122)
     context.load_cert_chain(cert_file, key_file)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     journal({"event": "listening", "address": "127.0.0.1:443"})
