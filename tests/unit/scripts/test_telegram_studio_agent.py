@@ -214,7 +214,8 @@ def test_the_agent_profile_keeps_tokens_and_network_out_of_the_sandbox():
 
 
 QUOTA = {"model_remains": [
-    {"model_name": "general", "end_time": 1797883200000, "current_interval_used_percent": "100%"},
+    {"model_name": "general", "end_time": 1797883200000, "current_interval_used_percent": "100%",
+     "current_weekly_used_percent": "11%"},
     {"model_name": "video", "end_time": 1797897600000, "current_interval_used_percent": "0%"},
 ]}  # fmt: skip
 
@@ -222,7 +223,7 @@ QUOTA = {"model_remains": [
 def test_the_model_window_is_read_from_the_plan():
     """21.12 проба агента съела 5-часовое окно MiniMax за 18 мин: до сброса молчали студия и Hermes на ключе."""
     window = agent.quota_used(fetch=lambda: QUOTA)
-    assert window["percent"] == 100 and window["reset"] == "20:00 UTC"
+    assert window["percent"] == 100 and window["week"] == 11 and window["reset"] == "20:00 UTC"
     assert agent.quota_used(fetch=lambda: {"model_remains": []}) is None, "окна нет — сторож не мешает"
 
 
@@ -244,7 +245,7 @@ def test_a_busy_model_window_postpones_the_task_instead_of_burning_it(env, monke
     def never(cmd, **kwargs):
         raise AssertionError("агент при занятом окне не запускается")
 
-    busy = {"percent": 64, "reset": "20:00 UTC", "seconds": 600}
+    busy = {"percent": 64, "week": 11, "reset": "20:00 UTC", "seconds": 600}
     path = tmp_path / "state.json"
     assert agent.handle(bot, path, ["пролёт"], [], lambda *_: None, runner=never, quota=lambda: busy) is False
     assert "занято на 64 %" in bot.texts()[-1] and "начну сам после сброса в 20:00 UTC" in bot.texts()[-1]
@@ -257,8 +258,17 @@ def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):
     root = agent.prepare("a3", ["пролёт"], [], [])
     monkeypatch.setattr(agent, "_command", lambda root: [sys.executable, "-c", "import time; time.sleep(60)"])
     monkeypatch.setattr(agent, "POLL", 0.1)
-    result = agent.run(root, quota=lambda: {"percent": 85, "reset": "20:00 UTC", "seconds": 60})
-    assert result["code"] == -1 and "занято на 85 %" in result["reason"] and result["seconds"] < 30
+    result = agent.run(root, quota=lambda: {"percent": 65, "week": 11, "reset": "20:00 UTC", "seconds": 60})
+    assert result["code"] == -1 and "занято на 65 %" in result["reason"] and result["seconds"] < 30
+    assert "модель нужна роботу" in result["reason"]
+
+
+def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
+    tmp_path, _scan = env
+    bot = Bot()
+    week = {"percent": 5, "week": 75, "reset": "20:00 UTC", "seconds": 600}
+    assert agent.handle(bot, tmp_path / "s.json", ["пролёт"], [], lambda *_: None, quota=lambda: week) is False
+    assert "недельный запас модели израсходован на 75 %" in bot.texts()[-1]
 
 
 def test_the_profile_compresses_context_early():

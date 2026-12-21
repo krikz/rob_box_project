@@ -47,10 +47,13 @@ TIMEOUT = RUN_BUDGET + 300
 MAX_TURNS = 40
 # Сторож расхода модели. 21.12 проба агента за 18 мин съела 5-часовое окно тарифа MiniMax целиком (66 вызовов,
 # 5,8 млн токенов на входе) — до сброса молчали студия и Hermes на этом ключе. Окно занято больше START_PERCENT —
-# задача не стартует; во время работы окно перевалило за STOP_PERCENT — агент останавливается.
+# задача не стартует; во время работы окно перевалило за STOP_PERCENT — агент останавливается. Ключ тот же у
+# Личности и голоса робота (сверено 21.12), поэтому пороги низкие: робот важнее ролика.
 QUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent"
-START_PERCENT = 50
-STOP_PERCENT = 80
+START_PERCENT = 40
+STOP_PERCENT = 60
+WEEK_START_PERCENT = 60  # то же для недельного окна
+WEEK_STOP_PERCENT = 70
 POLL = 30  # с между проверками окна во время работы
 HISTORY = 8
 MEDIA_EXT = tuple(sorted(lib.VIDEO_EXT)) + (".jpg", ".jpeg", ".png", ".gif")
@@ -172,11 +175,23 @@ def quota_used(fetch: Optional[Callable] = None) -> Optional[dict]:
                 data = json.loads(response.read().decode("utf-8"))
         window = next(item for item in data.get("model_remains") or [] if item.get("model_name") == "general")
         percent = int(str(window.get("current_interval_used_percent") or "0").rstrip("%"))
+        week = int(str(window.get("current_weekly_used_percent") or "0").rstrip("%"))
         end = datetime.fromtimestamp(int(window.get("end_time") or 0) / 1000, timezone.utc)
     except (OSError, ValueError, StopIteration, TypeError, AttributeError):
         return None
     left = max(0.0, (end - datetime.now(timezone.utc)).total_seconds())
-    return {"percent": percent, "reset": end.strftime("%H:%M UTC"), "seconds": left}
+    return {"percent": percent, "week": week, "reset": end.strftime("%H:%M UTC"), "seconds": left}
+
+
+def _busy(window: Optional[dict], five_hours: int, week: int) -> str:
+    """Причина не работать по окнам тарифа; пусто — можно."""
+    if not window:
+        return ""
+    if window["percent"] >= five_hours:
+        return f"окно модели занято на {window['percent']} %"
+    if window.get("week", 0) >= week:
+        return f"недельный запас модели израсходован на {window['week']} %"
+    return ""
 
 
 # Окружение Hermes — только эти переменные. studio-watch держит в окружении токены ботов (.env.secrets), а агенту
@@ -233,9 +248,9 @@ def _watched(cmd: list, root: Path, quota: Callable, clock, started: float) -> t
                 pass
             if clock() - started > TIMEOUT:
                 reason = f"агент не уложился в {TIMEOUT} с"
-            window = quota()
-            if window and window["percent"] >= STOP_PERCENT:
-                reason = f"остановил агента: окно модели занято на {window['percent']} %, сброс в {window['reset']}"
+            busy = _busy(quota(), STOP_PERCENT, WEEK_STOP_PERCENT)
+            if busy:
+                reason = f"остановил агента: {busy} — модель нужна роботу"
             if reason:
                 process.terminate()
                 try:
@@ -335,9 +350,13 @@ def handle(
     progress = sp.Progress(bot, cs.SHIFU_CHAT_ID, f"Студия: {title}")
     progress.step("Смотрю запас модели")
     window = quota()
-    if window and window["percent"] >= START_PERCENT:
-        # не отказ: задача ждёт сброса окна и стартует сама
-        progress.fail(f"окно модели занято на {window['percent']} % — начну сам после сброса в {window['reset']}")
+    busy = _busy(window, START_PERCENT, WEEK_START_PERCENT)
+    if busy and window.get("week", 0) >= WEEK_START_PERCENT:
+        progress.fail(f"{busy} — модель бережём для робота, задачу без тебя не начну")
+        return False
+    if busy:
+        # не отказ: задача ждёт сброса 5-часового окна и стартует сама
+        progress.fail(f"{busy} — начну сам после сброса в {window['reset']}")
         later = threading.Timer(window.get("seconds", 0) + 120, _again, args=(bot, state_path, notes, files, out))
         later.daemon = True
         later.start()
