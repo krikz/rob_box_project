@@ -61,6 +61,19 @@ def stamp(t):
     return SimpleNamespace(sec=int(t), nanosec=int(round((t - int(t)) * 1e9)))
 
 
+#: Поле потолочной камеры (калибровка 11.12): 26,6° × 20,2°; метка 0,119 м на 1,6 м — ещё ~2° от центра до края.
+HALF_FOV_X_DEG, HALF_FOV_Y_DEG, TAG_HALF_DEG = 13.3, 10.1, 2.1
+
+
+def in_frame(seen):
+    """Метка целиком в кадре настоящей камеры — иначе детектор её не найдёт."""
+    if seen.z <= 0.0:
+        return False
+    across = abs(math.degrees(math.atan2(seen.x, seen.z)))
+    along = abs(math.degrees(math.atan2(seen.y, seen.z)))
+    return across <= HALF_FOV_X_DEG - TAG_HALF_DEG and along <= HALF_FOV_Y_DEG - TAG_HALF_DEG
+
+
 # -- метка в карте ------------------------------------------------------------------------------------------------
 
 
@@ -92,7 +105,7 @@ def drive(survey, path, tags, camera=CAMERA, pose_noise=(0.0, 0.0), seed=7):
         noisy = (x + rng.gauss(0, pose_noise[0]), y + rng.gauss(0, pose_noise[0]), yaw + rng.gauss(0, pose_noise[1]))
         for tag_id, tag in tags.items():
             seen = detection((x, y, yaw), tag)
-            if off_axis_deg(seen) < 40.0:  # поле зрения камеры
+            if in_frame(seen):
                 verdicts.append(survey.observe(t, tag_id, seen, camera, noisy))
     return verdicts
 
@@ -106,7 +119,7 @@ def test_slow_pass_under_two_tags_recovers_the_layout_to_a_centimetre():
     """Проезд 0,1 м/с, 5 кадров/с, поза rtabmap с шумом 1 см и 0,5°: обе метки в раскладке ближе 1 см и 1°."""
     survey = CeilingTagSurvey()
     verdicts = drive(survey, straight(0.0, 4.0, 0.0), {107: TAG_A, 108: TAG_B}, pose_noise=(0.01, math.radians(0.5)))
-    assert verdicts.count(KEPT) >= 40
+    assert verdicts.count(KEPT) >= 30
     assert verdicts.count(OFF_AXIS) > 0  # въезд и выезд — края кадра
     layout = survey.layout(size=0.119, map_name="place-test")
     assert set(layout["tags"]) == {"107", "108"}
@@ -191,7 +204,7 @@ def test_runner_takes_the_pose_at_the_frame_stamp_and_writes_the_layout():
         if child == "ceiling_camera_optical_frame":
             return CAMERA, None
         t = round(when.sec + when.nanosec * 1e-9, 3)
-        if t > 25.0:  # rtabmap перестал издавать map
+        if 14.0 < t < 14.6:  # rtabmap на миг не издал map
             return None
         pose = poses[t]
         return base_frame(pose), when
@@ -208,7 +221,7 @@ def test_runner_takes_the_pose_at_the_frame_stamp_and_writes_the_layout():
     )
     for t, x, y, yaw in path:
         seen = detection((x, y, yaw), TAG_A)
-        if off_axis_deg(seen) < 40.0:
+        if in_frame(seen):
             runner.on_tags(
                 [
                     ("tag36h11:107", "ceiling_camera_optical_frame", stamp(t), seen),
