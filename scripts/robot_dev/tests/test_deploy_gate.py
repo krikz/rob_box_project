@@ -478,3 +478,132 @@ def test_cannot_freeze_develop_by_accident():
     with pytest.raises(SystemExit) as failure:
         gate.main(["pre", "--frozen", PIN_SHA])
     assert failure.value.code == 2
+
+
+
+# --- «G: Run Tests» не запускался на коммите сборки: фильтр путей (#6697) ---------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DONOR_SHA = "6f56633d3c610b8c6d023ca268bdaa695859fe8c"
+BETWEEN_SHA = "1111111111111111111111111111111111111111"
+
+
+def test_push_paths_reads_the_real_run_tests_filter():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "G-Run Tests.yml").read_text(encoding="utf-8")
+    paths = gate.push_paths(workflow)
+    assert "src/*/**.py" in paths and "scripts/ci/**" in paths and "src/vesc_nexus" in paths
+    assert ".github/workflows/G-Run Tests.yml" in paths  # пробел в имени — часть пути
+    assert not any(path.startswith(("#", "'", '"')) or path.endswith(("'", '"')) for path in paths)
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        "on:\n  push:\n    branches: [develop]\n",
+        "on:\n  push:\n    paths-ignore:\n      - 'docs/**'\n",
+        "on:\n  workflow_dispatch:\n",
+    ],
+)
+def test_push_paths_none_without_a_paths_filter(workflow):
+    assert gate.push_paths(workflow) is None
+
+
+@pytest.mark.parametrize(
+    ("path", "pattern", "expected"),
+    [
+        ("src/rob_box_voice/rob_box_voice/stt_node.py", "src/*/**.py", True),
+        ("src/rob_box_voice/setup.py", "src/*/**.py", True),
+        ("scripts/telegram/studio_text.py", "src/*/**.py", False),
+        ("scripts/ci/tests/test_x.py", "scripts/ci/**", True),
+        ("scripts/cix/a.py", "scripts/ci/**", False),
+        ("src/vesc_nexus", "src/vesc_nexus", True),
+        ("src/vesc_nexus_extra", "src/vesc_nexus", False),
+        ("docker/build-manifest.yaml", "docker/build-manifest.yaml", True),
+        ("docker/main/config/controllers/x.yaml", "docker/main/config/controllers/**", True),
+    ],
+)
+def test_path_matches_github_globs(path, pattern, expected):
+    assert gate.path_matches(path, pattern) is expected
+
+
+def fake_inherit(monkeypatch, *, changed, donor_runs, workflow=None, depth_runs=None):
+    workflow = workflow or (REPO_ROOT / ".github" / "workflows" / "G-Run Tests.yml").read_text(encoding="utf-8")
+
+    def fake_git(op, *args):
+        if op == "show":
+            assert args == (f"{TRIAL_SHA}:{gate.RUN_TESTS_WORKFLOW}",)
+            return workflow
+        if op == "rev-list":
+            assert args[0] == "--first-parent" and args[-1] == TRIAL_SHA
+            return "\n".join([TRIAL_SHA, BETWEEN_SHA, DONOR_SHA]) + "\n"
+        assert op == "diff" and args[-2:] == (DONOR_SHA, TRIAL_SHA), (op, args)
+        return "\n".join(changed) + "\n"
+
+    def fake_gh(args):
+        sha = args[args.index("--commit") + 1]
+        assert args[args.index("--workflow") + 1] == gate.RUN_TESTS
+        assert args[args.index("--branch") + 1] == "feature/lyrical"
+        if sha == BETWEEN_SHA:
+            return depth_runs or []
+        assert sha == DONOR_SHA
+        return donor_runs
+
+    monkeypatch.setattr(gate, "git", fake_git)
+    monkeypatch.setattr(gate, "gh_json", fake_gh)
+
+
+def test_inherits_from_the_nearest_green_run_when_nothing_under_the_filter_changed(monkeypatch):
+    fake_inherit(
+        monkeypatch,
+        changed=["scripts/telegram/studio_text.py", "docker/build/docker-compose.yaml", "tests/unit/scripts/x.py"],
+        donor_runs=[push_ci(gate.RUN_TESTS)],
+    )
+    assert gate.inherited_run_tests(TRIAL_SHA) == DONOR_SHA
+
+
+@pytest.mark.parametrize(
+    ("changed", "donor_runs", "depth_runs"),
+    [
+        (["src/rob_box_voice/rob_box_voice/stt_node.py"], [push_ci("G: Run Tests")], None),
+        (["scripts/ci/gen_build_matrix.py"], [push_ci("G: Run Tests")], None),
+        (["docs/a.md"], [push_ci("G: Run Tests", conclusion="failure")], None),
+        (["docs/a.md"], [push_ci("G: Run Tests", status="in_progress", conclusion="")], None),
+        (["docs/a.md"], [push_ci("G: Run Tests")], [push_ci("G: Run Tests", conclusion="failure")]),
+    ],
+    ids=["src-changed", "ci-script-changed", "donor-red", "donor-running", "nearer-run-red"],
+)
+def test_no_inheritance_over_relevant_changes_or_a_red_run(monkeypatch, changed, donor_runs, depth_runs):
+    fake_inherit(monkeypatch, changed=changed, donor_runs=donor_runs, depth_runs=depth_runs)
+    assert gate.inherited_run_tests(TRIAL_SHA) is None
+
+
+def test_no_inheritance_for_a_filter_this_parser_does_not_trust(monkeypatch):
+    fake_inherit(
+        monkeypatch,
+        changed=["docs/a.md"],
+        donor_runs=[push_ci("G: Run Tests")],
+        workflow="on:\n  push:\n    paths:\n      - 'src/**'\n      - '!src/skip/**'\n",
+    )
+    assert gate.inherited_run_tests(TRIAL_SHA) is None
+
+
+def test_trial_gate_takes_the_inherited_verdict_only_when_tests_never_ran(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "inherited_run_tests", lambda built: DONOR_SHA)
+    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen: None)
+
+    def gh_json(args):
+        if args[:2] == ["run", "view"]:
+            return build_record()
+        return runs
+
+    monkeypatch.setattr(gate, "gh_json", gh_json)
+    runs = [push_ci("G: Lint Code")]
+    problems = []
+    gate.check_trial(123, problems, None)
+    assert problems == []
+    assert f"вердикт {DONOR_SHA[:9]}" in capsys.readouterr().out
+
+    runs = [push_ci("G: Lint Code"), push_ci("G: Run Tests", conclusion="failure")]
+    problems = []
+    gate.check_trial(123, problems, None)
+    assert problems, "красный прогон на самом коммите сборки наследованием не закрывается"

@@ -537,6 +537,89 @@ def trial_ci_problems(runs: list[dict]) -> list[str]:
     )
 
 
+# «G: Run Tests» на push идёт только при правке путей из своего фильтра (`on.push.paths`). Коммит сборки, который
+# фильтр не задел (21.12.2026: слияние `develop` со студией, #6697), своего прогона не получает, и допуск стоял бы
+# «НЕЛЬЗЯ» навсегда. Тогда вердикт берётся у ближайшего предка по первой линии, где прогон был: он должен быть
+# зелёным, а между ним и коммитом сборки — ни одного пути под фильтр.
+RUN_TESTS = "G: Run Tests"
+RUN_TESTS_WORKFLOW = ".github/workflows/G-Run Tests.yml"
+INHERIT_DEPTH = 30
+
+
+def push_paths(workflow: str) -> list[str] | None:
+    """Шаблоны `on.push.paths` workflow (простой разбор YAML этого репозитория); None — фильтра нет или он чужого вида."""
+    in_on = in_push = in_paths = False
+    on_indent = push_indent = paths_indent = -1
+    paths: list[str] = []
+    for raw in workflow.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if in_paths:
+            if indent > paths_indent and stripped.startswith("- "):
+                paths.append(stripped[2:].split(" #", 1)[0].strip().strip("'\""))
+                continue
+            break
+        if not in_on:
+            if indent == 0 and stripped in ("on:", "'on':", '"on":'):
+                in_on, on_indent = True, indent
+            continue
+        if indent <= on_indent:
+            break
+        if not in_push:
+            if stripped == "push:":
+                in_push, push_indent = True, indent
+            continue
+        if indent <= push_indent:
+            break
+        if stripped == "paths:":
+            in_paths, paths_indent = True, indent
+    return paths or None
+
+
+def path_matches(path: str, pattern: str) -> bool:
+    """Глоб GitHub: `**` — любые символы, `*` — любые, кроме `/`."""
+    regex = re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    return re.fullmatch(regex, path) is not None
+
+
+def inherited_run_tests(built: str) -> str | None:
+    """Предок `built`, чей зелёный push-прогон «G: Run Tests» покрывает и `built`; None — наследовать нельзя."""
+    paths = push_paths(git("show", f"{built}:{RUN_TESTS_WORKFLOW}"))
+    if not paths or any(mark in pattern for pattern in paths for mark in "?[]!+"):
+        return None
+    repo = repository()
+    ancestors = git("rev-list", "--first-parent", f"--max-count={INHERIT_DEPTH}", built).split()[1:]
+    for sha in ancestors:
+        runs = gh_json(
+            [
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--branch",
+                LYRICAL_BRANCH,
+                "--commit",
+                sha,
+                "--workflow",
+                RUN_TESTS,
+                "--json",
+                "status,conclusion,event",
+            ]
+        )
+        pushed = [item for item in runs if item.get("event") == "push"]
+        if not pushed:
+            continue
+        if not any(item.get("status") == "completed" and item.get("conclusion") == "success" for item in pushed):
+            return None
+        changed = git("diff", "--no-renames", "--name-only", sha, built).split()
+        if any(path_matches(path, pattern) for path in changed for pattern in paths):
+            return None
+        return sha
+    return None
+
+
 def trial_pins(contents: str) -> dict[str, str]:
     pins = {}
     for row in contents.splitlines():
@@ -610,7 +693,18 @@ def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
             "name,status,conclusion,event",
         ]
     )
-    problems.extend(trial_ci_problems(runs))
+    found = trial_ci_problems(runs)
+    missing = f"нет успешной проверки push: {RUN_TESTS}"
+    ran = any(item["name"] == RUN_TESTS and item["event"] == "push" for item in runs)
+    if missing in found and not ran:
+        donor = inherited_run_tests(built)
+        if donor:
+            found.remove(missing)
+            print(
+                f"  {RUN_TESTS}: на {built[:9]} не запускался (фильтр путей), вердикт {donor[:9]} — "
+                "между ними правок под фильтр нет"
+            )
+    problems.extend(found)
     check_trial_checkout(built, problems, frozen)
 
 
