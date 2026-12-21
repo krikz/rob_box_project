@@ -55,7 +55,7 @@ def test_tolerances_come_from_general_goal_checker_not_a_made_up_degree():
     follow = _params()["controller_server"]["ros__parameters"]["FollowPath"]
     assert xy == checker["xy_goal_tolerance"] == 0.25
     assert yaw == checker["yaw_goal_tolerance"] == pytest.approx(0.22)
-    assert omega == follow["max_vel_theta"] == pytest.approx(0.6)
+    assert omega == follow["max_vel_theta"] == pytest.approx(0.3)  # #6783
     assert speed == follow["max_speed_xy"] == pytest.approx(0.15)
     # 0.22 рад ≈ 12.6°. M2 28.5° и R3 57.1° вне допуска — checker честно не принял бы цель.
     assert yag.yaw_outside(M2_POSE[2], M2_GOAL[2], yaw)

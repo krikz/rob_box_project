@@ -122,7 +122,11 @@ controller_server:
       max_vel_y: 0.0
       # 0.6 (было 0.8): меньше заносит корму на косяк, когда DWB доворачивает в узком проёме
       # (HIL 05.11, #4365: t2 — проём 0.85 на восток 2/2, см. docs/research/2026-11-05-nav2-hil-tuning.md).
-      max_vel_theta: 0.6
+      # 0.3 (#6783, сим 21.12 на физике #6769): разворот на месте у стены должен уложиться в порог сторожа
+      # d(w) = max(0.05; 0.02 + 0.13·|w|) — на 0.3 это 0.059 м, а DWB крутится у стены с зазором 0.07–0.11 м.
+      # dead_end: 0.3 + d(w) — 9 целей из 9; 0.6 + d(w) — 2 из 3; 0.3 с прежним порогом 0.10 — 4 из 6.
+      # polygon и turn90 на 0.3 — за то же время, что на 0.6. Только вместе с d(w) в proximity.py.
+      max_vel_theta: 0.3
       min_speed_xy: 0.05  # 50 mm/s - minimum speed due to min_duty=0.06
       max_speed_xy: 0.15
       min_speed_theta: 0.0  # Allow fine heading corrections while still moving forward
@@ -237,7 +241,7 @@ controller_server:
       min_vel_y: 0.0
       max_vel_x: 0.15
       max_vel_y: 0.0
-      max_vel_theta: 0.6
+      max_vel_theta: 0.3  # как у FollowPath (#6783)
       min_speed_xy: 0.05
       max_speed_xy: 0.15
       min_speed_theta: 0.0
@@ -526,7 +530,7 @@ behavior_server:
     # этого допуска не решает столкновение: тик пропускается (до 3 раз), дальше
     # проверка закрывается отказом. Число живёт здесь, код его читает (ADR-0148).
     costmap_freshness_tolerance: 0.6
-    max_rotational_vel: 0.6  # Original value from e367f09
+    max_rotational_vel: 0.3  # #6783: как max_vel_theta DWB — разворот на месте в пороге сторожа d(w); было 0.6 (e367f09)
     min_rotational_vel: 0.2  # Allow slow spins
     rotational_acc_lim: 0.6  # Original value from e367f09, match DWB
 

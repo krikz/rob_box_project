@@ -1,5 +1,5 @@
 # Контроллер MPPI (nav2_mppi_controller, Nav2 1.5.4) для сравнения в симе, шаг 6. Лимиты как у DWB робота
-# (nav2_params.yaml: vx 0.15 / -0.1 м/с, wz 0.6 рад/с, ускорения 0.15 / -0.15 м/с² и 1.0 рад/с²). Критики и веса —
+# (nav2_params.yaml: vx 0.15 / -0.1 м/с, wz 0.3 рад/с, ускорения 0.15 / -0.15 м/с² и 1.0 рад/с²). Критики и веса —
 # типовой набор Nav2 1.5.4 для DiffDrive (nav2_bringup/params/nav2_params.yaml); batch_size уменьшен с 2000 до 1000:
 # на Main Pi полный набор может не уложиться в 20 Гц [догадка, не мерено]. model_dt равен периоду controller_server
 # (20 Гц) — иначе 1.5 не конфигурируется. Параметры DWB в FollowPath остаются от базового файла, MPPI их не читает.
@@ -24,7 +24,7 @@ controller_server:
       vx_max: 0.15
       vx_min: -0.1
       vy_max: 0.0
-      wz_max: 0.6
+      wz_max: 0.3
       ax_max: 0.15
       ax_min: -0.15
       az_max: 1.0

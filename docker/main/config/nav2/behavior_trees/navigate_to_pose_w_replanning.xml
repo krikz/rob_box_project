@@ -113,7 +113,7 @@
                                     controller_id="{follow_controller}"/>
                   <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
                 </Fallback>
-                <TurnSpin spin_dist="{turn_spin_dist}"/>
+                <TurnSpin spin_dist="{turn_spin_dist}" time_allowance="15"/>
                 <FollowPath path="{path}" controller_id="{follow_controller}" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}"/>
               </Sequence>
               <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
