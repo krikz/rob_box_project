@@ -190,29 +190,46 @@ check_containers() {
     done
     # Выкатка с restart_scope=changed (plan_recreate.py --restore-tags) оставляет службе прежний тег, когда под тегом
     # набора тот же образ (тот же ID): такой контейнер — на образе набора (4.1 набора №3 21.12: twist-mux и lslidar
-    # под test-f067df2 при наборе test-3930482). Коммит набора — из --commit, без него — у большинства служб.
-    local target="" target_tag="" expected_id="" retagged="" i
+    # под test-f067df2 при наборе test-3930482). Коммит набора — тот, к тегу которого сводятся все службы: своим тегом
+    # или тем же ID образа. С --commit кандидат один — он; без него — коммиты служб, начиная с самого частого (набор,
+    # где сменился один образ из двенадцати, — тоже набор).
+    local -a candidates=()
+    local candidate tag target="" retagged="" expected_id i
     if [ -n "$COMMIT" ]; then
-        target="$COMMIT"
+        tag="${COMMIT:0:7}"
+        for i in "${!commits[@]}"; do
+            if same_commit "${commits[$i]}" "$COMMIT"; then
+                tag="${commits[$i]}"
+                break
+            fi
+        done
+        candidates=("$tag")
     elif [ "${#commits[@]}" -gt 0 ]; then
-        target=$(printf '%s\n' "${commits[@]}" | sort | uniq -c | sort -rn | awk 'NR == 1 {print $2}')
+        mapfile -t candidates < <(printf '%s\n' "${commits[@]}" | sort | uniq -c | sort -rn | awk '{print $2}')
     fi
-    for i in "${!commits[@]}"; do
-        if same_commit "${commits[$i]}" "$target"; then
-            target_tag="${commits[$i]}"
+    for candidate in "${candidates[@]}"; do
+        retagged=""
+        for i in "${!commits[@]}"; do
+            [ "${commits[$i]}" != "$candidate" ] || continue
+            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$candidate" 2>/dev/null)
+            if [ -z "$expected_id" ] || [ "$expected_id" != "${ids[$i]}" ]; then
+                retagged="-"
+                break
+            fi
+            retagged="$retagged ${names[$i]}:${commits[$i]}"
+        done
+        if [ "$retagged" != "-" ]; then
+            target="$candidate"
             break
         fi
     done
-    [ -n "$target_tag" ] || target_tag="${target:0:7}"
-    for i in "${!commits[@]}"; do
-        if [ -n "$target_tag" ] && ! same_commit "${commits[$i]}" "$target"; then
-            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$target_tag" 2>/dev/null)
-            if [ -n "$expected_id" ] && [ "$expected_id" = "${ids[$i]}" ]; then
-                retagged="$retagged ${names[$i]}:${commits[$i]}"
-                commits[i]="$target_tag"
-            fi
-        fi
-    done
+    if [ -n "$target" ]; then
+        for i in "${!commits[@]}"; do
+            commits[i]="$target"
+        done
+    else
+        retagged=""
+    fi
     retagged="${retagged:+; тот же образ под прежним тегом:$retagged}"
     local distinct count
     distinct=$(printf '%s\n' "${commits[@]}" | grep . | sort -u | tr '\n' ' ')

@@ -76,13 +76,13 @@ log_has() {
 }
 
 check_containers() {
-    local name line status health restarts image problems="" warn="" humble="" age youngest=100000
-    local -a commits=()
+    local name line status health restarts image image_id problems="" warn="" humble="" age youngest=100000
+    local -a commits=() names=() refs=() ids=()
     for name in "${CONTAINERS[@]}"; do
         line=$(docker inspect -f \
-            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}' \
-            "$name" 2>/dev/null) || line="absent|none|0|"
-        IFS='|' read -r status health restarts image <<<"$line"
+            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}|{{.Image}}' \
+            "$name" 2>/dev/null) || line="absent|none|0||"
+        IFS='|' read -r status health restarts image image_id <<<"$line"
         if [ "$status" != "running" ]; then
             problems="$problems $name=$status"
             continue
@@ -107,7 +107,12 @@ check_containers() {
         case " ${DISTRO_IMAGES[*]} " in
             *" $name "*)
                 case "$image" in
-                    *-"$DISTRO"-*) commits+=("${image##*-}") ;;
+                    *-"$DISTRO"-*)
+                        commits+=("${image##*-}")
+                        names+=("$name")
+                        refs+=("$image")
+                        ids+=("$image_id")
+                        ;;
                     *-humble-*) humble="$humble $name=${image##*:}" ;;
                     *) problems="$problems $name:образ=${image##*:}" ;;
                 esac
@@ -117,6 +122,34 @@ check_containers() {
     if [ -n "$humble" ]; then
         problems="$problems образ_humble:$humble"
     fi
+    # Выкатка с restart_scope=changed (plan_recreate.py --restore-tags) оставляет службе прежний тег, когда под тегом
+    # набора тот же образ (тот же ID) — как у Main и Vision в наборе №3 21.12. Коммит набора — тот, к тегу которого
+    # сводятся все службы: своим тегом или тем же ID образа; кандидаты — коммиты служб, начиная с самого частого.
+    local -a candidates=()
+    local candidate retagged="" expected_id i
+    if [ "${#commits[@]}" -gt 0 ]; then
+        mapfile -t candidates < <(printf '%s\n' "${commits[@]}" | sort | uniq -c | sort -rn | awk '{print $2}')
+    fi
+    for candidate in "${candidates[@]}"; do
+        retagged=""
+        for i in "${!commits[@]}"; do
+            [ "${commits[$i]}" != "$candidate" ] || continue
+            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$candidate" 2>/dev/null)
+            if [ -z "$expected_id" ] || [ "$expected_id" != "${ids[$i]}" ]; then
+                retagged="-"
+                break
+            fi
+            retagged="$retagged ${names[$i]}:${commits[$i]}"
+        done
+        if [ "$retagged" != "-" ]; then
+            for i in "${!commits[@]}"; do
+                commits[i]="$candidate"
+            done
+            break
+        fi
+    done
+    [ "$retagged" != "-" ] || retagged=""
+    retagged="${retagged:+; тот же образ под прежним тегом:$retagged}"
     local distinct count supercollider
     distinct=$(printf '%s\n' "${commits[@]}" | sort -u | tr '\n' ' ')
     distinct="${distinct% }"
@@ -127,9 +160,10 @@ check_containers() {
     elif [ "$count" -gt 1 ]; then
         verdict 1 "контейнеры и образы" FAIL "образы Sound с разных коммитов: $distinct"
     elif [ -n "$warn" ]; then
-        verdict 1 "контейнеры и образы" WARN "${warn# } (моложе 3 мин) — повторить; коммит образов $distinct"
+        verdict 1 "контейнеры и образы" WARN "${warn# } (моложе 3 мин) — повторить; коммит образов $distinct$retagged"
     else
-        verdict 1 "контейнеры и образы" PASS "11 running, 10 healthy; образы *-${DISTRO}-*-${distinct}; supercollider ${supercollider##*:}"
+        verdict 1 "контейнеры и образы" PASS \
+            "11 running, 10 healthy; образы *-${DISTRO}-*-${distinct}; supercollider ${supercollider##*:}$retagged"
     fi
     YOUNGEST_MIN=$youngest
 }
