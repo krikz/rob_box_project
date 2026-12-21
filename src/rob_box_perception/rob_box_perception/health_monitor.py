@@ -54,7 +54,15 @@ class HealthMonitor(Node):
             String, '/voice/sound/trigger', 10
         )
 
-        # Таймер для отчётов
+        # Таймер отчётов: статус и звуки — каждые 5 с, а печать — только при изменении и пульсом.
+        # Полная сводка каждые 5 с давала ~14 400 строк в час — около 70 % журнала робота в Loki,
+        # и старые ошибки перепечатывались тысячи раз (разбор 21.12).
+        self.declare_parameter('report_heartbeat_sec', 600.0)
+        self.report_heartbeat_sec = float(
+            self.get_parameter('report_heartbeat_sec').value
+        )
+        self._printed = None  # что напечатано последним: статус и хвосты ошибок/предупреждений
+        self._printed_at = 0.0
         self.report_timer = self.create_timer(5.0, self.print_report)
 
         self.get_logger().info('🏥 Health Monitor запущен')
@@ -92,11 +100,7 @@ class HealthMonitor(Node):
                 self.warnings = self.warnings[-10:]
 
     def print_report(self):
-        """Печать отчёта о здоровье системы."""
-        print('\n' + '=' * 70)
-        print('🏥 HEALTH REPORT')
-        print('=' * 70)
-
+        """Оценить здоровье системы; напечатать отчёт, если что-то изменилось или пора пульсу."""
         # Статус
         now = time.time()
         in_grace = (now - self._start_time) < self._startup_grace_sec
@@ -122,6 +126,12 @@ class HealthMonitor(Node):
 
             self.last_status = status
 
+        if not self._should_print(status, now):
+            return
+
+        print('\n' + '=' * 70)
+        print('🏥 HEALTH REPORT')
+        print('=' * 70)
         print(f'Status: {status}')
         print(
             f'Total Errors: {len(self.errors)} '
@@ -147,6 +157,21 @@ class HealthMonitor(Node):
                 print(f"  [WARN] {w['node']} ({age}s ago): {w['msg'][:60]}")
 
         print('=' * 70)
+
+    def _should_print(self, status: str, now: float) -> bool:
+        """Печатать при смене статуса, новой ошибке или предупреждении и раз в пульс."""
+        key = (
+            status,
+            len(self.errors),
+            self.errors[-1]['time'] if self.errors else None,
+            len(self.warnings),
+            self.warnings[-1]['time'] if self.warnings else None,
+        )
+        if key == self._printed and now - self._printed_at < self.report_heartbeat_sec:
+            return False
+        self._printed = key
+        self._printed_at = now
+        return True
 
     def _play_sound(self, sound_name: str):
         """Проиграть звуковой эффект."""
