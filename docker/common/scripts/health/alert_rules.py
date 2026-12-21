@@ -23,11 +23,11 @@
 
 Плата (#5409, блок ``board`` снимка агента):
 
-* горячо — SoC от :data:`HOT_C` или прошивка троттлит сейчас (``throttled_now``, кроме просадки питания)
-  дольше :data:`ALERT_AFTER_S`; остыла — ниже :data:`COOL_C` и без троттлинга :data:`RECOVER_AFTER_S`.
-  Между порогами жар не начинается и не кончается: плата на пороге не мигает сообщениями;
-* просадка питания с загрузки платы (``throttled_since_boot`` — ``under_voltage``) — одно сообщение
-  на загрузку (``boot_id``), без «вернулось»: флаг прошивки держится до перезагрузки.
+* горячо — SoC от :data:`HOT_C` дольше :data:`ALERT_AFTER_S`; остыла — ниже :data:`COOL_C`
+  :data:`RECOVER_AFTER_S`. Между порогами жар не начинается и не кончается: плата на пороге не мигает
+  сообщениями. Троттлинг Pi 5 по жару — с 85 °C, выше порога: отдельного правила ему не нужно;
+* просадка питания (``under_voltage`` — ``in0_lcrit_alarm`` драйвера ``raspberrypi_hwmon``) — одно сообщение
+  на загрузку платы (``boot_id``), без «вернулось»: просадка мигает, и второе сообщение о ней ничего не добавит.
 
 Плату слышно и при замке HIL: стенд гасит контейнеры намеренно, а греет плату по-настоящему. Агент без
 блока ``board`` (старый) о плате ничего не говорит.
@@ -76,13 +76,6 @@ CLOCK_JUMP_S = 10.0
 HOT_C = 80.0
 #: Остыла — ниже этого: зазор 5 °C, чтобы плата на пороге не мигала сообщениями.
 COOL_C = 75.0
-#: Слова ``throttled_now`` агента по-русски; просадка питания — отдельное правило «с загрузки».
-THROTTLE_TITLES = {
-    "under_voltage": "просадка питания",
-    "freq_capped": "частота урезана",
-    "throttled": "троттлинг",
-    "soft_temp_limit": "мягкий предел температуры",
-}
 
 HOST_TITLES = {"main": "Main", "vision": "Vision", "sound": "Sound"}
 
@@ -233,16 +226,15 @@ def _number(value: Any) -> Optional[float]:
 
 
 def describe_board(board: Mapping[str, Any]) -> str:
-    """«81.5 °C, вентилятор 4/4, сейчас: троттлинг» — то, что агент знает о плате."""
+    """«81.5 °C, вентилятор 4/4, просадка питания» — то, что агент знает о плате."""
     parts = []
     temp = _number(board.get("temp_c"))
     if temp is not None:
         parts.append(f"{temp:.1f} °C")
     if "fan_state" in board and "fan_state_max" in board:
         parts.append(f"вентилятор {board['fan_state']}/{board['fan_state_max']}")
-    now_flags = [THROTTLE_TITLES.get(str(flag), str(flag)) for flag in board.get("throttled_now") or ()]
-    if now_flags:
-        parts.append("сейчас: " + ", ".join(now_flags))
+    if board.get("under_voltage") is True:
+        parts.append("просадка питания")
     return ", ".join(parts) or "нет данных"
 
 
@@ -252,9 +244,8 @@ def _observe_board(info: Dict[str, Any], board: Any, boot_id: str, now: float) -
         info["hot_now"] = False
         return
     temp = _number(board.get("temp_c"))
-    throttling = [flag for flag in board.get("throttled_now") or () if flag != "under_voltage"]
-    hot = bool(throttling) or (temp is not None and temp >= HOT_C)
-    cool = not throttling and temp is not None and temp < COOL_C
+    hot = temp is not None and temp >= HOT_C
+    cool = temp is not None and temp < COOL_C
     info["hot_now"] = hot
     if hot:
         info["hot_since"] = info.get("hot_since") if info.get("hot_since") is not None else now
@@ -268,7 +259,7 @@ def _observe_board(info: Dict[str, Any], board: Any, boot_id: str, now: float) -
             info["hot_since"] = None
     else:
         info["cool_since"] = None  # между порогами: жар не начинается и не кончается
-    if boot_id and "under_voltage" in (board.get("throttled_since_boot") or ()):
+    if boot_id and board.get("under_voltage") is True:
         info["power_boot"] = boot_id
         info["power_reason"] = describe_board(board)
 
@@ -486,8 +477,8 @@ def render(state: Mapping[str, Any], batch: Mapping[str, List[str]], now: float)
     for host in batch["power"]:
         info = state["hosts"][host]
         bad.append(
-            f"{_host_title(host)} — просадка питания с загрузки платы ({info.get('power_reason') or 'нет данных'}): "
-            "проверь блок питания и провод"
+            f"{_host_title(host)} — просадка питания ({info.get('power_reason') or 'нет данных'}): "
+            "проверь блок питания и провод; до перезагрузки платы больше о ней не скажу"
         )
     good: List[str] = []
     for host in batch["host_up"]:

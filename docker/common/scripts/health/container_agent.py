@@ -22,17 +22,21 @@ JSON. Только чтение, только ``GET``.
 
 ``GET /health`` — 200, если docker отвечает (healthcheck самого агента).
 
-``GET /board`` — температура, вентилятор и троттлинг платы (#5409, уровень «всегда, мало»)::
+``GET /board`` — температура, вентилятор и просадка питания платы (#5409, уровень «всегда, мало»)::
 
     {"host": "vision", "time": 1796660000.0,
-     "board": {"temp_c": 73.8, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9520,
-               "throttled": "0x0", "throttled_now": [], "throttled_since_boot": []}}
+     "board": {"temp_c": 73.8, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9520, "under_voltage": false}}
 
-Тот же блок ``board`` есть в снимке ``/containers``. Источник — sysfs, а не ``vcgencmd``: на Main (ядро 6.14)
-``/dev/vcio`` нет вовсе, а ядро отдаёт то же самое файлами. Чего на плате нет, того нет и в блоке: у Sound Pi нет
-вентилятора — нет ``fan_*``. Раз в минуту агент печатает строку ``board: temp=73.8C fan=3/4 rpm=9520
-throttled=0x0`` — Loki хранит по ней историю температуры плат (в Prometheus её нет: новый порт на роботе — это
-новые пробросы на роутере, см. #5409).
+Тот же блок ``board`` есть в снимке ``/containers``. Источник — классы sysfs ``thermal`` и ``hwmon``, а не ``vcgencmd``:
+на Main (ядро 6.14) ``/dev/vcio`` нет вовсе. Чего на плате нет, того нет и в блоке: у Sound Pi нет вентилятора — нет
+``fan_*``. Раз в минуту агент печатает строку ``board: temp=73.8C fan=3/4 rpm=9520 undervoltage=0`` — Loki хранит
+по ней историю температуры плат (в Prometheus её нет: новый порт на роботе — это новые пробросы на роутере, см. #5409).
+
+Слово прошивки ``…:firmware/get_throttled`` агент не читает. Ядро помечает его устаревшим: первое чтение после
+загрузки печатает ``WARNING … get_throttled_show`` со стеком и ставит ядру флаг taint ``W`` (21.12, все три платы).
+К тому же ``raspberrypi_hwmon`` раз в 2 с сам опрашивает прошивку и сбрасывает её «липкие» биты, так что «было с
+загрузки» в этом слове — на деле «за последние 2 с». Просадку питания отдаёт тот же драйвер: ``rpi_volt`` —
+``in0_lcrit_alarm``. Троттлинг Pi 5 по жару начинается с 85 °C — его видно по температуре.
 
 Только стандартная библиотека: агент запускается из образа, который уже стоит на Pi.
 """
@@ -64,9 +68,6 @@ ID_LENGTH = 12
 SYS_ROOT = "/sys"
 #: Строка ``board: …`` в журнал агента — раз в столько секунд: 1440 строк в сутки на плату.
 BOARD_LOG_EVERY_S = 60.0
-#: Биты ``get_throttled`` прошивки Raspberry Pi: младшие 16 — «сейчас», те же биты со сдвигом 16 — «было с загрузки».
-THROTTLED_FLAGS = ((0, "under_voltage"), (1, "freq_capped"), (2, "throttled"), (3, "soft_temp_limit"))
-THROTTLED_SINCE_BOOT_SHIFT = 16
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 #: Строки лога zenoh, которые rmw печатает в stdout любой пробы: к причине отказа они не относятся.
@@ -177,18 +178,8 @@ def _number(value: str, base: int = 10) -> Optional[int]:
         return None
 
 
-def find_throttled(root: str = SYS_ROOT) -> str:
-    """Файл ``get_throttled`` прошивки: ``soc/soc:firmware`` на ядре 6.8, ``soc@107c000000/…:firmware`` на 6.14."""
-    for bus in _children(os.path.join(root, "devices", "platform"), "soc"):
-        for node in _children(bus):
-            path = os.path.join(node, "get_throttled")
-            if node.endswith(":firmware") and os.path.isfile(path):
-                return path
-    return ""
-
-
 def read_board(root: str = SYS_ROOT) -> Dict[str, Any]:
-    """Температура, вентилятор и троттлинг платы из sysfs. Чего нет или не прочлось — того нет в ответе."""
+    """Температура, вентилятор и просадка питания платы из sysfs. Чего нет или не прочлось — того нет в ответе."""
     board: Dict[str, Any] = {}
     thermal = os.path.join(root, "class", "thermal")
     zone = _find_device(thermal, "thermal_zone", "type", "cpu-thermal")
@@ -202,36 +193,30 @@ def read_board(root: str = SYS_ROOT) -> Dict[str, Any]:
         if state is not None and top is not None:
             board["fan_state"] = state
             board["fan_state_max"] = top
-    hwmon = _find_device(os.path.join(root, "class", "hwmon"), "hwmon", "name", "pwmfan")
+    hwmon_class = os.path.join(root, "class", "hwmon")
+    hwmon = _find_device(hwmon_class, "hwmon", "name", "pwmfan")
     rpm = _number(_read_sys(os.path.join(hwmon, "fan1_input"))) if hwmon else None
     if rpm is not None:
         board["fan_rpm"] = rpm
-    throttled_path = find_throttled(root)
-    # Ядро печатает слово прошивки в шестнадцатеричном виде без 0x: «0», «50005».
-    throttled = _number(_read_sys(throttled_path), 16) if throttled_path else None
-    if throttled is not None:
-        board["throttled"] = f"0x{throttled:x}"
-        board["throttled_now"] = [name for bit, name in THROTTLED_FLAGS if throttled >> bit & 1]
-        board["throttled_since_boot"] = [
-            name for bit, name in THROTTLED_FLAGS if throttled >> (bit + THROTTLED_SINCE_BOOT_SHIFT) & 1
-        ]
+    # Просадка питания за последний опрос драйвера (раз в 2 с): 1 — была, 0 — нет.
+    volt = _find_device(hwmon_class, "hwmon", "name", "rpi_volt")
+    alarm = _number(_read_sys(os.path.join(volt, "in0_lcrit_alarm"))) if volt else None
+    if alarm is not None:
+        board["under_voltage"] = alarm != 0
     return board
 
 
 def format_board(board: Mapping[str, Any]) -> str:
-    """Строка для журнала и Loki: ``board: temp=71.6C fan=3/4 rpm=9273 throttled=0x0``; чего нет — ``-``."""
+    """Строка для журнала и Loki: ``board: temp=71.6C fan=3/4 rpm=9273 undervoltage=0``; чего нет — ``-``."""
     temp = f"{board['temp_c']}C" if "temp_c" in board else "-"
     fan = f"{board['fan_state']}/{board['fan_state_max']}" if "fan_state" in board else "-"
+    under_voltage = board.get("under_voltage")
     parts = [
         f"temp={temp}",
         f"fan={fan}",
         f"rpm={board.get('fan_rpm', '-')}",
-        f"throttled={board.get('throttled', '-')}",
+        f"undervoltage={'-' if under_voltage is None else int(bool(under_voltage))}",
     ]
-    if board.get("throttled_now"):
-        parts.append("now=" + ",".join(board["throttled_now"]))
-    if board.get("throttled_since_boot"):
-        parts.append("since_boot=" + ",".join(board["throttled_since_boot"]))
     return "board: " + " ".join(parts)
 
 
