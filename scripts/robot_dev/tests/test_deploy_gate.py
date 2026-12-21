@@ -328,7 +328,8 @@ def build_record(**overrides):
     "wrong",
     [
         {"name": "L: Build Single Service"},
-        {"headBranch": "develop"},
+        {"headBranch": "main"},
+        {"headBranch": "trial/lyrical-0f996a7"},
         {"headSha": "0f996a7"},
         {"conclusion": "failure"},
         {"status": "in_progress"},
@@ -337,6 +338,12 @@ def build_record(**overrides):
 def test_trial_rejects_non_release_builds(wrong):
     with pytest.raises(ValueError):
         gate.trial_build_sha(123, build_record(**wrong))
+
+
+@pytest.mark.parametrize("branch", ["feature/lyrical", "develop"])
+def test_trial_accepts_full_builds_of_both_sources(branch):
+    """После перевода Lyrical в develop (шаг 3 плана) набор собирается с develop."""
+    assert gate.trial_build_sha(123, build_record(headBranch=branch)) == TRIAL_SHA
 
 
 def push_ci(name, **overrides):
@@ -373,9 +380,11 @@ def test_trial_rejects_empty_duplicate_or_malformed_pins(bad):
 
 
 def fake_trial_git(
-    monkeypatch, *, extra_path="", sound="B_TAG=test-0f996a7", branch="feature/lyrical"
+    monkeypatch, *, extra_path="", sound=None, branch="feature/lyrical", channel="test"
 ):
-    paths = [f"docker/{role}/.image-versions.test" for role in gate.ROLES]
+    paths = [f"docker/{role}/.image-versions.{channel}" for role in gate.ROLES]
+    if sound is None:
+        sound = f"B_TAG={channel}-0f996a7"
 
     def fake_git(op, *args):
         if op == "fetch":
@@ -394,10 +403,10 @@ def fake_trial_git(
         sha, path = args[0].split(":")
         assert path in paths
         if sha == TRIAL_SHA:
-            return "A_TAG=test-9802613\nB_TAG=test-9802613"
+            return f"A_TAG={channel}-9802613\nB_TAG={channel}-9802613"
         assert sha == PIN_SHA
-        final = sound if path.startswith("docker/sound/") else "B_TAG=test-0f996a7"
-        return f"# pins\nA_TAG=test-0f996a7\n{final}"
+        final = sound if path.startswith("docker/sound/") else f"B_TAG={channel}-0f996a7"
+        return f"# pins\nA_TAG={channel}-0f996a7\n{final}"
 
     monkeypatch.setattr(gate, "git", fake_git)
 
@@ -472,6 +481,55 @@ def test_frozen_branch_rejects_moved_ref_and_abbreviations(monkeypatch, wrong_sh
     fake_trial_git(monkeypatch, branch="trial/lyrical-0f996a7")
     with pytest.raises(ValueError, match="нужна вершина"):
         gate.check_trial_checkout(TRIAL_SHA, [], wrong_sha)
+
+
+def test_develop_build_checks_dev_pins_on_its_frozen_trial_branch(monkeypatch, capsys):
+    fake_trial_git(monkeypatch, branch="trial/lyrical-0f996a7", channel="dev")
+    problems = []
+    gate.check_trial_checkout(TRIAL_SHA, problems, PIN_SHA, "develop")
+    assert problems == []
+    assert "ждём dev-0f996a7" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sound": "B_TAG=test-0f996a7"},
+        {"extra_path": "docker/main/.image-versions.test"},
+    ],
+    ids=["test-tag-in-dev-pins", "test-pins-file-touched"],
+)
+def test_develop_build_rejects_test_channel_pins(monkeypatch, change):
+    fake_trial_git(monkeypatch, branch="develop", channel="dev", **change)
+    problems = []
+    gate.check_trial_checkout(TRIAL_SHA, problems, None, "develop")
+    assert problems
+
+
+def test_develop_pre_queries_ci_of_develop(monkeypatch, capsys):
+    seen = {}
+
+    def gh_json(args):
+        if args[:2] == ["run", "view"]:
+            return build_record(headBranch="develop")
+        seen["branch"] = args[args.index("--branch") + 1]
+        return [push_ci("G: Lint Code")]
+
+    def inherited(built, branch):
+        seen["inherit"] = branch
+        return DONOR_SHA
+
+    def checkout(built, problems, frozen, source):
+        seen["checkout"] = (frozen, source)
+
+    monkeypatch.setattr(gate, "gh_json", gh_json)
+    monkeypatch.setattr(gate, "inherited_run_tests", inherited)
+    monkeypatch.setattr(gate, "check_trial_checkout", checkout)
+    problems = []
+    gate.check_trial(123, problems, PIN_SHA)
+    assert problems == []
+    assert seen == {"branch": "develop", "inherit": "develop", "checkout": (PIN_SHA, "develop")}
+    assert "с develop" in capsys.readouterr().out
 
 
 def test_cannot_freeze_develop_by_accident():
@@ -588,8 +646,8 @@ def test_no_inheritance_for_a_filter_this_parser_does_not_trust(monkeypatch):
 
 
 def test_trial_gate_takes_the_inherited_verdict_only_when_tests_never_ran(monkeypatch, capsys):
-    monkeypatch.setattr(gate, "inherited_run_tests", lambda built: DONOR_SHA)
-    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen: None)
+    monkeypatch.setattr(gate, "inherited_run_tests", lambda built, branch: DONOR_SHA)
+    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source: None)
 
     def gh_json(args):
         if args[:2] == ["run", "view"]:
