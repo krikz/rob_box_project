@@ -251,6 +251,7 @@ def board(tmp_path: Path):
     answer("ros2-control", "Controller Manager Activity", diagnostics())
     answer("ros2-control", "/controller_manager/statistics/values", hz(50.01), rc=124)
     answer("ros2-control", "/vescsystem/hardware_status", hardware_status())
+    answer("ros2-control", "/battery_state_broadcaster/battery_state", "40.8\n---\n")
     answer("robot-state-publisher", "/tmp/rob_box.urdf", "4\n")
     answer("lslidar", "/scan", hz(10.03), rc=124)
     answer("robot-state-publisher", "tf2_echo", TF_ECHO, rc=124)
@@ -466,7 +467,21 @@ def test_battery_broadcaster_absent_or_inactive_only_warns(board):
     assert level == "WARN" and "battery_state_broadcaster=inactive" in details
     board.answer("ros2-control", "list_controllers", controllers())
     level, details = verdicts(board())["3"]
-    assert level == "PASS" and "battery_state_broadcaster=active" in details
+    assert level == "PASS" and "battery_state_broadcaster=active" in details and "батарея 40.8 В" in details
+
+
+def test_battery_voltage_missing_or_implausible_only_warns(board):
+    # #6682: напряжение VESC (STATUS_5) → vesc_nexus → battery_state_broadcaster. NaN — замера нет; 0 или вне
+    # 28–43 В — не та цепочка; темы нет — сообщений нет. Колёсам не отказ.
+    for answer, expected in (
+        ("nan\n---\n", "напряжение батареи: NaN — VESC не шлют STATUS_5?"),
+        ("0.0\n---\n", "напряжение батареи: 0.0 В вне 28–43"),
+        ("55.2\n---\n", "напряжение батареи: 55.2 В вне 28–43"),
+        ("", "напряжение батареи: нет (сообщений за 12 с нет)"),
+    ):
+        board.answer("ros2-control", "/battery_state_broadcaster/battery_state", answer, rc=0 if answer else 124)
+        level, details = verdicts(board())["3"]
+        assert level == "WARN" and expected in details, (answer, details)
 
 
 def test_bus_off_fails_and_spawner_retry_only_warns(board):

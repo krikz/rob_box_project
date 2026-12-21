@@ -96,6 +96,9 @@ max_gap_of() {
 #: Сторож корпуса «вслепую» (proximity_guard, #6614) даёт стоп, когда скан или одометрия колёс старше 0,5 с — по
 #: приходу сообщения. Промежуток длиннее — на ходу был бы стоп; на стоящем роботе — признак, что запаса нет.
 GUARD_BLIND_S=0.5
+#: Батарея 10S4P Li-ion: 3,0–4,2 В на банку — 30–42 В; с запасом на погрешность VESC — 28–43 В.
+BATTERY_MIN_V=28
+BATTERY_MAX_V=43
 
 in_range() {
     # in_range <число> <от> <до>
@@ -283,7 +286,7 @@ controller_state() {
 }
 
 check_ros2_control() {
-    local can bad failed listing dd jsb bsb level=PASS details status devices silent
+    local can bad failed listing dd jsb bsb level=PASS details status devices silent volts
     can=$(docker logs ros2-control 2>&1 | nocolor | grep -E 'CAN controller state' | tail -1 \
         | sed 's/.*CAN controller state: *//')
     bad=$(docker logs --tail 2000 ros2-control 2>&1 | grep -cE 'BUS-OFF|ERROR-PASSIVE')
@@ -315,6 +318,26 @@ check_ros2_control() {
     if [ "$bsb" != active ] && [ "$level" = PASS ]; then
         # Напряжение батареи (#6302): без него /battery_state — «заряд неизвестен». Колёсам не мешает — не отказ.
         level=WARN
+    elif [ "$bsb" = active ]; then
+        # Напряжение по цепочке VESC (STATUS_5) → vesc_nexus → battery_state_broadcaster (#6682). 10S Li-ion — от 30 до
+        # 42 В; NaN, ноль или вне 28–43 В — замера нет или он не тот: заряд «неизвестен» — WARN, колёсам не отказ.
+        ros_in ros2-control 12 ros2 topic echo --once /battery_state_broadcaster/battery_state \
+            sensor_msgs/msg/BatteryState --field voltage
+        volts=$(awk '/^ *-?[0-9][0-9.]*([eE][-+]?[0-9]+)? *$/ {value = $1} END {print value}' <<<"$ROS_OUT")
+        if [ -n "$volts" ] && in_range "$volts" "$BATTERY_MIN_V" "$BATTERY_MAX_V"; then
+            details="$details; батарея $volts В"
+        else
+            if [ -n "$volts" ]; then
+                details="$details; напряжение батареи: $volts В вне $BATTERY_MIN_V–$BATTERY_MAX_V"
+            elif grep -qiw 'nan' <<<"$ROS_OUT"; then
+                details="$details; напряжение батареи: NaN — VESC не шлют STATUS_5?"
+            else
+                details="$details; напряжение батареи: нет ($(no_data_reason 12))"
+            fi
+            if [ "$level" = PASS ]; then
+                level=WARN
+            fi
+        fi
     fi
     # Сторож статусов VESC (#6619): HardwareStatus каждого колеса раз в секунду, health_status 1 — OK. VESC не OK —
     # его статусы молчат дольше status_timeout, и драйвер держит все колёса на нуле: отказ. Темы нет — драйвер старше
