@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -976,6 +979,135 @@ def test_agent_reads_the_boot_id_of_the_board(tmp_path):
     assert agent.describe({"Name": "/nav2"})["id"] == ""
 
 
+# --- плата: температура, вентилятор, троттлинг (#5409) ----------------------------------------------------------
+
+
+def _sysfs(root, files):
+    """Подменный sysfs: ``{"class/thermal/thermal_zone0/temp": "71600"}`` → файлы под ``root``."""
+    for relative, content in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content + "\n", encoding="ascii")
+    return str(root)
+
+
+# Снято с плат 21.12 09:12Z (только чтение sysfs): Vision — ядро 6.8, вентилятор на ступени 3 из 4.
+VISION_SYSFS = {
+    "class/thermal/thermal_zone0/type": "cpu-thermal",
+    "class/thermal/thermal_zone0/temp": "73800",
+    "class/thermal/cooling_device0/type": "pwm-fan",
+    "class/thermal/cooling_device0/cur_state": "3",
+    "class/thermal/cooling_device0/max_state": "4",
+    "class/hwmon/hwmon0/name": "cpu_thermal",
+    "class/hwmon/hwmon0/temp1_input": "72700",
+    "class/hwmon/hwmon2/name": "pwmfan",
+    "class/hwmon/hwmon2/fan1_input": "9520",
+    "class/hwmon/hwmon3/name": "rpi_volt",
+    "devices/platform/soc/soc:firmware/get_throttled": "0",
+}
+
+
+def test_agent_reads_board_temperature_fan_and_throttling(tmp_path):
+    board = agent.read_board(_sysfs(tmp_path, VISION_SYSFS))
+    assert board == {
+        "temp_c": 73.8,
+        "fan_state": 3,
+        "fan_state_max": 4,
+        "fan_rpm": 9520,
+        "throttled": "0x0",
+        "throttled_now": [],
+        "throttled_since_boot": [],
+    }
+    assert agent.SYS_ROOT == "/sys"
+
+
+def test_agent_finds_main_firmware_on_kernel_6_14_and_decodes_throttling(tmp_path):
+    # Main: ядро 6.14 кладёт прошивку в soc@107c000000, первый cooling_device — не вентилятор, а PCIe.
+    root = _sysfs(
+        tmp_path,
+        {
+            "class/thermal/thermal_zone0/type": "cpu-thermal",
+            "class/thermal/thermal_zone0/temp": "71600",
+            "class/thermal/cooling_device0/type": "PCIe_Port_Link_Speed_0002:00:00.0",
+            "class/thermal/cooling_device0/cur_state": "0",
+            "class/thermal/cooling_device0/max_state": "1",
+            "class/thermal/cooling_device1/type": "pwm-fan",
+            "class/thermal/cooling_device1/cur_state": "3",
+            "class/thermal/cooling_device1/max_state": "4",
+            "class/hwmon/hwmon2/name": "pwmfan",
+            "class/hwmon/hwmon2/fan1_input": "9273",
+            "devices/platform/soc@107c000000/soc@107c000000:firmware/get_throttled": "50005",
+        },
+    )
+    board = agent.read_board(root)
+    assert board["fan_state"] == 3 and board["fan_state_max"] == 4 and board["fan_rpm"] == 9273
+    # 0x50005: сейчас — просадка питания и троттлинг; с загрузки — то же самое.
+    assert board["throttled"] == "0x50005"
+    assert board["throttled_now"] == ["under_voltage", "throttled"]
+    assert board["throttled_since_boot"] == ["under_voltage", "throttled"]
+
+
+def test_agent_board_without_fan_or_without_sysfs_is_partial_not_an_error(tmp_path):
+    # Sound Pi: вентилятора нет — нет и полей fan_*; файла прошивки нет — нет полей троттлинга.
+    sound = _sysfs(
+        tmp_path / "sound",
+        {"class/thermal/thermal_zone0/type": "cpu-thermal", "class/thermal/thermal_zone0/temp": "62800"},
+    )
+    assert agent.read_board(sound) == {"temp_c": 62.8}
+    assert agent.read_board(str(tmp_path / "missing")) == {}
+    # Мусор в файле — поле пропадает, агент не падает.
+    broken = _sysfs(
+        tmp_path / "broken",
+        {
+            "class/thermal/thermal_zone0/type": "cpu-thermal",
+            "class/thermal/thermal_zone0/temp": "n/a",
+            "devices/platform/soc/soc:firmware/get_throttled": "zz",
+        },
+    )
+    assert agent.read_board(broken) == {}
+
+
+def test_board_line_for_loki():
+    assert agent.format_board(
+        {"temp_c": 71.6, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9273, "throttled": "0x0",
+         "throttled_now": [], "throttled_since_boot": []}
+    ) == "board: temp=71.6C fan=3/4 rpm=9273 throttled=0x0"
+    assert agent.format_board({"temp_c": 62.8, "throttled": "0x0"}) == "board: temp=62.8C fan=- rpm=- throttled=0x0"
+    assert agent.format_board(
+        {"temp_c": 80.1, "throttled": "0x80008", "throttled_now": ["soft_temp_limit"],
+         "throttled_since_boot": ["soft_temp_limit"]}
+    ) == "board: temp=80.1C fan=- rpm=- throttled=0x80008 now=soft_temp_limit since_boot=soft_temp_limit"
+    assert agent.format_board({}) == "board: temp=- fan=- rpm=- throttled=-"
+
+
+def test_board_line_goes_to_the_log_every_minute(capsys):
+    pauses = []
+    agent.log_board_forever(read=lambda: {"temp_c": 70.0}, sleep=pauses.append, ticks=3)
+    assert capsys.readouterr().out.splitlines() == ["board: temp=70.0C fan=- rpm=- throttled=-"] * 3
+    assert pauses == [agent.BOARD_LOG_EVERY_S] * 3 and agent.BOARD_LOG_EVERY_S == 60.0
+
+
+def test_agent_serves_board_alone_and_inside_the_snapshot():
+    board = {"temp_c": 73.8, "throttled": "0x0", "throttled_now": [], "throttled_since_boot": []}
+    handler = agent.make_handler("vision", "vision", "", get=lambda path: [], board=lambda: dict(board))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with urllib.request.urlopen(f"{base}/board", timeout=5) as response:
+            alone = json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(f"{base}/containers", timeout=5) as response:
+            whole = json.loads(response.read().decode("utf-8"))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert alone["host"] == "vision" and alone["board"] == board
+    assert whole["board"] == board and whole["containers"] == []
+    # Сторожу блок платы не мешает: снимок по-прежнему годен.
+    assert isinstance(whole["containers"], list)
+
+
 # --- compose: агент на каждой Pi, сторож на Sound -------------------------------------------------------------
 
 
@@ -1037,6 +1169,7 @@ def test_health_scripts_use_only_the_standard_library():
         "re",
         "socket",
         "sys",
+        "threading",
         "time",
         "typing",
         "urllib",

@@ -22,6 +22,18 @@ JSON. Только чтение, только ``GET``.
 
 ``GET /health`` — 200, если docker отвечает (healthcheck самого агента).
 
+``GET /board`` — температура, вентилятор и троттлинг платы (#5409, уровень «всегда, мало»)::
+
+    {"host": "vision", "time": 1796660000.0,
+     "board": {"temp_c": 73.8, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9520,
+               "throttled": "0x0", "throttled_now": [], "throttled_since_boot": []}}
+
+Тот же блок ``board`` есть в снимке ``/containers``. Источник — sysfs, а не ``vcgencmd``: на Main (ядро 6.14)
+``/dev/vcio`` нет вовсе, а ядро отдаёт то же самое файлами. Чего на плате нет, того нет и в блоке: у Sound Pi нет
+вентилятора — нет ``fan_*``. Раз в минуту агент печатает строку ``board: temp=73.8C fan=3/4 rpm=9520
+throttled=0x0`` — Loki хранит по ней историю температуры плат (в Prometheus её нет: новый порт на роботе — это
+новые пробросы на роутере, см. #5409).
+
 Только стандартная библиотека: агент запускается из образа, который уже стоит на Pi.
 """
 
@@ -33,6 +45,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -47,6 +60,13 @@ REASON_MAX = 200
 BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 #: Сколько знаков id контейнера уходит сторожу (как в ``docker ps``).
 ID_LENGTH = 12
+#: Корень sysfs. У контейнера он тот же, что у хоста (только чтение).
+SYS_ROOT = "/sys"
+#: Строка ``board: …`` в журнал агента — раз в столько секунд: 1440 строк в сутки на плату.
+BOARD_LOG_EVERY_S = 60.0
+#: Биты ``get_throttled`` прошивки Raspberry Pi: младшие 16 — «сейчас», те же биты со сдвигом 16 — «было с загрузки».
+THROTTLED_FLAGS = ((0, "under_voltage"), (1, "freq_capped"), (2, "throttled"), (3, "soft_temp_limit"))
+THROTTLED_SINCE_BOOT_SHIFT = 16
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 #: Строки лога zenoh, которые rmw печатает в stdout любой пробы: к причине отказа они не относятся.
@@ -124,6 +144,111 @@ def read_boot_id(path: str = BOOT_ID_PATH) -> str:
         return ""
 
 
+def _read_sys(path: str) -> str:
+    """Содержимое файла sysfs без пробелов по краям; не прочёлся — пустая строка."""
+    try:
+        with open(path, encoding="ascii") as handle:
+            return handle.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _children(directory: str, prefix: str = "") -> List[str]:
+    """Пути вложенных записей каталога с именем на ``prefix``, по порядку имён; каталога нет — пусто."""
+    try:
+        names = sorted(name for name in os.listdir(directory) if name.startswith(prefix))
+    except OSError:
+        return []
+    return [os.path.join(directory, name) for name in names]
+
+
+def _find_device(directory: str, prefix: str, name_file: str, wanted: str) -> str:
+    """Первое устройство класса (``thermal_zone*``, ``hwmon*``…), у которого в ``name_file`` записано ``wanted``."""
+    for entry in _children(directory, prefix):
+        if _read_sys(os.path.join(entry, name_file)) == wanted:
+            return entry
+    return ""
+
+
+def _number(value: str, base: int = 10) -> Optional[int]:
+    try:
+        return int(value, base)
+    except ValueError:
+        return None
+
+
+def find_throttled(root: str = SYS_ROOT) -> str:
+    """Файл ``get_throttled`` прошивки: ``soc/soc:firmware`` на ядре 6.8, ``soc@107c000000/…:firmware`` на 6.14."""
+    for bus in _children(os.path.join(root, "devices", "platform"), "soc"):
+        for node in _children(bus):
+            path = os.path.join(node, "get_throttled")
+            if node.endswith(":firmware") and os.path.isfile(path):
+                return path
+    return ""
+
+
+def read_board(root: str = SYS_ROOT) -> Dict[str, Any]:
+    """Температура, вентилятор и троттлинг платы из sysfs. Чего нет или не прочлось — того нет в ответе."""
+    board: Dict[str, Any] = {}
+    thermal = os.path.join(root, "class", "thermal")
+    zone = _find_device(thermal, "thermal_zone", "type", "cpu-thermal")
+    millidegrees = _number(_read_sys(os.path.join(zone, "temp"))) if zone else None
+    if millidegrees is not None:
+        board["temp_c"] = round(millidegrees / 1000.0, 1)
+    fan = _find_device(thermal, "cooling_device", "type", "pwm-fan")
+    if fan:
+        state = _number(_read_sys(os.path.join(fan, "cur_state")))
+        top = _number(_read_sys(os.path.join(fan, "max_state")))
+        if state is not None and top is not None:
+            board["fan_state"] = state
+            board["fan_state_max"] = top
+    hwmon = _find_device(os.path.join(root, "class", "hwmon"), "hwmon", "name", "pwmfan")
+    rpm = _number(_read_sys(os.path.join(hwmon, "fan1_input"))) if hwmon else None
+    if rpm is not None:
+        board["fan_rpm"] = rpm
+    throttled_path = find_throttled(root)
+    # Ядро печатает слово прошивки в шестнадцатеричном виде без 0x: «0», «50005».
+    throttled = _number(_read_sys(throttled_path), 16) if throttled_path else None
+    if throttled is not None:
+        board["throttled"] = f"0x{throttled:x}"
+        board["throttled_now"] = [name for bit, name in THROTTLED_FLAGS if throttled >> bit & 1]
+        board["throttled_since_boot"] = [
+            name for bit, name in THROTTLED_FLAGS if throttled >> (bit + THROTTLED_SINCE_BOOT_SHIFT) & 1
+        ]
+    return board
+
+
+def format_board(board: Mapping[str, Any]) -> str:
+    """Строка для журнала и Loki: ``board: temp=71.6C fan=3/4 rpm=9273 throttled=0x0``; чего нет — ``-``."""
+    temp = f"{board['temp_c']}C" if "temp_c" in board else "-"
+    fan = f"{board['fan_state']}/{board['fan_state_max']}" if "fan_state" in board else "-"
+    parts = [
+        f"temp={temp}",
+        f"fan={fan}",
+        f"rpm={board.get('fan_rpm', '-')}",
+        f"throttled={board.get('throttled', '-')}",
+    ]
+    if board.get("throttled_now"):
+        parts.append("now=" + ",".join(board["throttled_now"]))
+    if board.get("throttled_since_boot"):
+        parts.append("since_boot=" + ",".join(board["throttled_since_boot"]))
+    return "board: " + " ".join(parts)
+
+
+def log_board_forever(
+    read: Callable[[], Mapping[str, Any]] = read_board,
+    every: float = BOARD_LOG_EVERY_S,
+    sleep: Callable[[float], None] = time.sleep,
+    ticks: Optional[int] = None,
+) -> None:
+    """Печатать строку платы раз в ``every`` секунд (``ticks`` — сколько раз, для проверки; ``None`` — вечно)."""
+    done = 0
+    while ticks is None or done < ticks:
+        print(format_board(read()), flush=True)
+        done += 1
+        sleep(every)
+
+
 def snapshot(
     host: str,
     project: str,
@@ -131,6 +256,7 @@ def snapshot(
     get: Callable[[str], Any] = docker_get,
     now: Callable[[], float] = time.time,
     boot_id: Callable[[], str] = read_boot_id,
+    board: Callable[[], Dict[str, Any]] = read_board,
 ) -> Dict[str, Any]:
     """Снимок контейнеров compose-проекта ``project``. Ошибка docker — исключение: агент отдаст 503."""
     containers: List[Dict[str, Any]] = []
@@ -145,11 +271,18 @@ def snapshot(
         "time": now(),
         "hil_locked": bool(hil_lock) and os.path.exists(hil_lock),
         "boot_id": boot_id(),
+        "board": board(),
         "containers": containers,
     }
 
 
-def make_handler(host: str, project: str, hil_lock: str, get: Callable[[str], Any] = docker_get) -> type:
+def make_handler(
+    host: str,
+    project: str,
+    hil_lock: str,
+    get: Callable[[str], Any] = docker_get,
+    board: Callable[[], Dict[str, Any]] = read_board,
+) -> type:
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, payload: Any) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -163,7 +296,10 @@ def make_handler(host: str, project: str, hil_lock: str, get: Callable[[str], An
             path = self.path.split("?", 1)[0]
             try:
                 if path == "/containers":
-                    self._send(200, snapshot(host, project, hil_lock, get))
+                    self._send(200, snapshot(host, project, hil_lock, get, board=board))
+                elif path == "/board":
+                    # Без docker: плата отвечает о себе и тогда, когда docker лежит.
+                    self._send(200, {"host": host, "time": time.time(), "board": board()})
                 elif path == "/health":
                     get("/version")
                     self._send(200, {"ok": True})
@@ -189,6 +325,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     hil_lock = os.environ.get("HEALTH_AGENT_HIL_LOCK", "")
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(host, project, hil_lock))
     print(f"container_agent: host={host} project={project} port={port} hil_lock={hil_lock or '-'}", flush=True)
+    threading.Thread(target=log_board_forever, name="board-log", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
