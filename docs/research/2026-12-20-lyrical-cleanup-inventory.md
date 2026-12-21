@@ -567,7 +567,7 @@
 |---|---|---|
 | `tools/` | 58 | 8 файлов не называет никто, 24 — только документы: `tools/animation_editor/` (15 файлов, октябрь 2025; линтер и dependabot его знают, запуска нет), `tools/dev/` (18 файлов — бывший `local_test/`), `tools/gui/`, `tools/led_face_lab/`, `tools/diagnostics/`. Это инструменты, которые зовут руками: по ссылкам живое от мёртвого не отличить. Судьбу `tools/dev/` решал владелец 05.11.2026 — оставить; остальное не спрашивали |
 | `host/` | 65 | живой раздел: `host/chuangong/` — агент доставки, его тесты CI гоняет каталогом (`G-Lint Code.yml:317`), ставит `scripts/setup/setup_node.sh`. Замечание из §8 про `stage.py:109,363` остаётся |
-| `sound_pack/` | 75 | все звуки названы в `sound_catalog.json` или в коде. Без читателя: `download_sounds.ps1` и `measure_durations.py` (19.02.2026) — разовые инструменты подготовки пака |
+| `sound_pack/` | 75 | все звуки названы в `sound_catalog.json` или в коде. Без читателя: `download_sounds.ps1` и `measure_durations.py` (19.02.2026) — разовые инструменты подготовки пака. **Исполнено:** #6813 — оба удалены (первый ничего не качал, второй писал `durations.json`, который не читает никто); README пака — 54 MP3 |
 | `tests/vision/cold_start/` | 4 | гоняет `vision-cold-start-test.yml` каталогом |
 | `tests/ci/dialog_core_pin/` | 6 | гоняет `G-Dialog-Core-Pin-Guard.yml` |
 | `tests/dialog_adapters/` | 2 | гоняет `G-Lint Code.yml:215-216` |
