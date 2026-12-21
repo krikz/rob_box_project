@@ -21,6 +21,17 @@
 
 ``starting`` — ни красный, ни зелёный: он не обнуляет ни тот, ни другой счётчик.
 
+Плата (#5409, блок ``board`` снимка агента):
+
+* горячо — SoC от :data:`HOT_C` или прошивка троттлит сейчас (``throttled_now``, кроме просадки питания)
+  дольше :data:`ALERT_AFTER_S`; остыла — ниже :data:`COOL_C` и без троттлинга :data:`RECOVER_AFTER_S`.
+  Между порогами жар не начинается и не кончается: плата на пороге не мигает сообщениями;
+* просадка питания с загрузки платы (``throttled_since_boot`` — ``under_voltage``) — одно сообщение
+  на загрузку (``boot_id``), без «вернулось»: флаг прошивки держится до перезагрузки.
+
+Плату слышно и при замке HIL: стенд гасит контейнеры намеренно, а греет плату по-настоящему. Агент без
+блока ``board`` (старый) о плате ничего не говорит.
+
 Что считается стартом для правила «перезапускается по кругу» (#5392): новый запуск того же контейнера
 (``id`` не изменился) в ту же загрузку платы (``boot_id``), в которую он работал в прошлый раз. Деплой
 создаёт контейнер заново, перезагрузка платы запускает все контейнеры — это действия оператора, не круг.
@@ -60,6 +71,18 @@ MAX_LINES = 12
 #: Часы платы ушли от монотонных больше чем на столько за один такт — это шаг часов, а не ход времени.
 #: chrony правит малую разницу плавно; шаг он делает после включения платы без RTC (#5349).
 CLOCK_JUMP_S = 10.0
+#: Горячо (#5409): у Pi 5 вентилятор выходит на последнюю ступень при 75 °C, прошивка троттлит с 85 °C.
+#: 80 °C дольше пяти минут — охлаждение не справляется, а запас до троттлинга ещё есть.
+HOT_C = 80.0
+#: Остыла — ниже этого: зазор 5 °C, чтобы плата на пороге не мигала сообщениями.
+COOL_C = 75.0
+#: Слова ``throttled_now`` агента по-русски; просадка питания — отдельное правило «с загрузки».
+THROTTLE_TITLES = {
+    "under_voltage": "просадка питания",
+    "freq_capped": "частота урезана",
+    "throttled": "троттлинг",
+    "soft_temp_limit": "мягкий предел температуры",
+}
 
 HOST_TITLES = {"main": "Main", "vision": "Vision", "sound": "Sound"}
 
@@ -205,6 +228,51 @@ def _silence_host(state: Dict[str, Any], host: str) -> None:
             )
 
 
+def _number(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def describe_board(board: Mapping[str, Any]) -> str:
+    """«81.5 °C, вентилятор 4/4, сейчас: троттлинг» — то, что агент знает о плате."""
+    parts = []
+    temp = _number(board.get("temp_c"))
+    if temp is not None:
+        parts.append(f"{temp:.1f} °C")
+    if "fan_state" in board and "fan_state_max" in board:
+        parts.append(f"вентилятор {board['fan_state']}/{board['fan_state_max']}")
+    now_flags = [THROTTLE_TITLES.get(str(flag), str(flag)) for flag in board.get("throttled_now") or ()]
+    if now_flags:
+        parts.append("сейчас: " + ", ".join(now_flags))
+    return ", ".join(parts) or "нет данных"
+
+
+def _observe_board(info: Dict[str, Any], board: Any, boot_id: str, now: float) -> None:
+    """Жар и питание платы по блоку ``board`` агента. Нет блока — нет и суждения о плате."""
+    if not isinstance(board, Mapping):
+        info["hot_now"] = False
+        return
+    temp = _number(board.get("temp_c"))
+    throttling = [flag for flag in board.get("throttled_now") or () if flag != "under_voltage"]
+    hot = bool(throttling) or (temp is not None and temp >= HOT_C)
+    cool = not throttling and temp is not None and temp < COOL_C
+    info["hot_now"] = hot
+    if hot:
+        info["hot_since"] = info.get("hot_since") if info.get("hot_since") is not None else now
+        info["cool_since"] = None
+        info["hot_reason"] = describe_board(board)
+    elif cool:
+        info["cool_since"] = info.get("cool_since") if info.get("cool_since") is not None else now
+        info["cool_reason"] = describe_board(board)
+        # Жар без сообщения кончается, только когда плата продержалась прохладной.
+        if not info.get("hot_alerted") and now - info["cool_since"] >= RECOVER_AFTER_S:
+            info["hot_since"] = None
+    else:
+        info["cool_since"] = None  # между порогами: жар не начинается и не кончается
+    if boot_id and "under_voltage" in (board.get("throttled_since_boot") or ()):
+        info["power_boot"] = boot_id
+        info["power_reason"] = describe_board(board)
+
+
 def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str, Any]]], now: float) -> None:
     """Обновить таймеры. ``snapshots[host] is None`` — агент узла не ответил.
 
@@ -215,8 +283,11 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
         info = state["hosts"].setdefault(host, {"down_since": None, "down_alerted": False, "hil": False})
         if snapshot is None:
             info["down_since"] = info["down_since"] if info["down_since"] is not None else now
+            info["hot_now"] = False  # о плате, которая молчит, судить нечем: о ней скажет «не отвечает»
             continue  # контейнеры узла не трогаем: о них нечего знать, пока узел молчит
         info["down_since"] = None
+        # Плата — до замка HIL: стенд гасит контейнеры намеренно, а греет плату по-настоящему.
+        _observe_board(info, snapshot.get("board"), str(snapshot.get("boot_id") or ""), now)
         info["hil"] = robot_hil
         if info["hil"]:
             _silence_host(state, host)
@@ -264,6 +335,10 @@ def resume(state: Dict[str, Any]) -> None:
     for info in state["hosts"].values():
         if not info.get("down_alerted"):
             info["down_since"] = None
+        if info.get("hot_since") is not None and not info.get("hot_alerted"):
+            info["hot_since"] = None
+        if info.get("cool_since") is not None:
+            info["cool_since"] = None
     for record in state["containers"].values():
         if not record.get("alerted") and not record.get("muted"):
             record["red_since"] = None
@@ -283,7 +358,9 @@ def shift_clock(state: Dict[str, Any], delta: float) -> None:
         return value + delta if isinstance(value, (int, float)) and not isinstance(value, bool) else value
 
     for info in state["hosts"].values():
-        info["down_since"] = moved(info.get("down_since"))
+        for field in ("down_since", "hot_since", "cool_since"):
+            if field in info:
+                info[field] = moved(info[field])
     for record in state["containers"].values():
         for field in ("first_seen", "last_seen", "red_since", "green_since", "alerted_red_since"):
             record[field] = moved(record.get(field))
@@ -310,10 +387,13 @@ def due(state: Mapping[str, Any], now: float) -> Dict[str, List[str]]:
         "red": [],
         "flapping": [],
         "loop": [],
+        "hot": [],
+        "power": [],
         "host_up": [],
         "green": [],
         "stable": [],
         "loop_end": [],
+        "cool": [],
     }
     last_red, last_green = state.get("last_red_message"), state.get("last_green_message")
     bad_allowed = last_red is None or now - last_red >= RED_MESSAGE_EVERY_S
@@ -330,6 +410,19 @@ def due(state: Mapping[str, Any], now: float) -> Dict[str, List[str]]:
             batch["host_down"].append(host)
         if good_allowed and down_since is None and info.get("down_alerted"):
             batch["host_up"].append(host)
+        hot_since, cool_since = info.get("hot_since"), info.get("cool_since")
+        if (
+            bad_allowed
+            and info.get("hot_now")
+            and hot_since is not None
+            and not info.get("hot_alerted")
+            and now - hot_since >= ALERT_AFTER_S
+        ):
+            batch["hot"].append(host)
+        if good_allowed and info.get("hot_alerted") and cool_since is not None and now - cool_since >= RECOVER_AFTER_S:
+            batch["cool"].append(host)
+        if bad_allowed and info.get("power_boot") and info.get("power_boot") != info.get("power_alerted_boot"):
+            batch["power"].append(host)
 
     for key, record in sorted(state["containers"].items()):
         if not _watched(state, key):
@@ -386,6 +479,16 @@ def render(state: Mapping[str, Any], batch: Mapping[str, List[str]], now: float)
         bad.append(
             f"{_title(key)} — перезапускается по кругу: стартов {len(record['starts'])} за {_minutes(RESTART_WINDOW_S)}"
         )
+    for host in batch["hot"]:
+        info = state["hosts"][host]
+        reason = info.get("hot_reason") or "нет данных"
+        bad.append(f"{_host_title(host)} — горячо {_minutes(now - info['hot_since'])}: {reason}")
+    for host in batch["power"]:
+        info = state["hosts"][host]
+        bad.append(
+            f"{_host_title(host)} — просадка питания с загрузки платы ({info.get('power_reason') or 'нет данных'}): "
+            "проверь блок питания и провод"
+        )
     good: List[str] = []
     for host in batch["host_up"]:
         good.append(f"{_host_title(host)} снова отвечает")
@@ -399,6 +502,8 @@ def render(state: Mapping[str, Any], batch: Mapping[str, List[str]], now: float)
         good.append(f"{_title(key)} — зелёный {_minutes(FLAP_QUIET_S)} подряд, снова слежу как обычно")
     for key in batch["loop_end"]:
         good.append(f"{_title(key)} — перестал перезапускаться")
+    for host in batch["cool"]:
+        good.append(f"{_host_title(host)} остыла: {state['hosts'][host].get('cool_reason') or 'нет данных'}")
 
     messages = []
     if bad:
@@ -430,14 +535,21 @@ def acknowledge(state: Dict[str, Any], batch: Mapping[str, List[str]], now: floa
         state["containers"][key]["loop_alerted"] = True
     for key in batch["loop_end"]:
         state["containers"][key]["loop_alerted"] = False
+    for host in batch["hot"]:
+        state["hosts"][host]["hot_alerted"] = True
+    for host in batch["cool"]:
+        state["hosts"][host].update(hot_alerted=False, hot_since=None)
+    for host in batch["power"]:
+        info = state["hosts"][host]
+        info["power_alerted_boot"] = info.get("power_boot")
     if any(batch[kind] for kind in BAD_KINDS):
         state["last_red_message"] = now
     if any(batch[kind] for kind in GOOD_KINDS):
         state["last_green_message"] = now
 
 
-BAD_KINDS = ("host_down", "red", "flapping", "loop")
-GOOD_KINDS = ("host_up", "green", "stable", "loop_end")
+BAD_KINDS = ("host_down", "red", "flapping", "loop", "hot", "power")
+GOOD_KINDS = ("host_up", "green", "stable", "loop_end", "cool")
 
 
 def only(batch: Mapping[str, List[str]], kinds: Tuple[str, ...]) -> Dict[str, List[str]]:
