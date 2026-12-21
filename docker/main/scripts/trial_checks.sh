@@ -230,7 +230,7 @@ controller_state() {
 }
 
 check_ros2_control() {
-    local can bad failed listing dd jsb bsb level=PASS details
+    local can bad failed listing dd jsb bsb level=PASS details status devices silent
     can=$(docker logs ros2-control 2>&1 | nocolor | grep -E 'CAN controller state' | tail -1 \
         | sed 's/.*CAN controller state: *//')
     bad=$(docker logs --tail 2000 ros2-control 2>&1 | grep -cE 'BUS-OFF|ERROR-PASSIVE')
@@ -262,6 +262,27 @@ check_ros2_control() {
     if [ "$bsb" != active ] && [ "$level" = PASS ]; then
         # Напряжение батареи (#6302): без него /battery_state — «заряд неизвестен». Колёсам не мешает — не отказ.
         level=WARN
+    fi
+    # Сторож статусов VESC (#6619): HardwareStatus каждого колеса раз в секунду, health_status 1 — OK. VESC не OK —
+    # его статусы молчат дольше status_timeout, и драйвер держит все колёса на нуле: отказ. Темы нет — драйвер старше
+    # vesc_nexus 2.2.0 или в URDF нет status_publish_rate: сторожа не видно — WARN.
+    ros_in ros2-control 12 ros2 topic echo --once /vescsystem/hardware_status control_msgs/msg/HardwareStatus
+    status=$(printf '%s\n' "$ROS_OUT" | nocolor)
+    devices=$(printf '%s\n' "$status" | grep -c 'device_id:')
+    if [ "${devices:-0}" -gt 0 ]; then
+        silent=$(printf '%s\n' "$status" | awk '/device_id:/ {device = $NF} /health_status:/ && $NF != 1 {print device}' \
+            | sort -u | tr '\n' ' ')
+        if [ -n "$silent" ]; then
+            level=FAIL
+            details="$details; VESC не OK (HardwareStatus): ${silent% }"
+        else
+            details="$details; HardwareStatus: $devices VESC OK"
+        fi
+    else
+        details="$details; HardwareStatus нет ($(no_data_reason 12))"
+        if [ "$level" = PASS ]; then
+            level=WARN
+        fi
     fi
     verdict 3 "ros2-control: CAN и контроллеры" "$level" "$details"
     printf '%s\n' "$listing" | grep -E 'controller|broadcaster' | evidence
