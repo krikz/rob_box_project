@@ -18,6 +18,7 @@ costmap: yaw был только тиком в route.log, выход контр�
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Iterable, List, Mapping, Sequence, Tuple
 
@@ -229,6 +230,21 @@ def record_argv(out_dir: str, topics: Sequence[str] | None = None) -> List[str]:
     if missing:
         raise ValueError("repeat bag missing required topics: " + " ".join(missing))
     return ["ros2", "bag", "record", "-o", out_dir, "--topics", *names]
+
+
+_GOAL_NAME_RE = re.compile(r"""\bname:\s*["']?([A-Za-z0-9_]+)["']?""")
+
+
+def goals_file_names(text: str) -> List[str]:
+    """Имена точек файла целей ``route.py`` (``goals:`` с name/x/y/yaw), по порядку.
+
+    Без PyYAML: на машине, с которой запускают стенд, его может не быть, а нужно только имя.
+    Комментарии отбрасываются; годятся обе записи — ``- {name: M1, …}`` и ``- name: M1``.
+    """
+    names: List[str] = []
+    for line in (text or "").splitlines():
+        names.extend(_GOAL_NAME_RE.findall(line.split("#", 1)[0]))
+    return names
 
 
 def sha256_text(text: str) -> str:
