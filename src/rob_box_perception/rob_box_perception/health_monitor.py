@@ -54,7 +54,15 @@ class HealthMonitor(Node):
             String, '/voice/sound/trigger', 10
         )
 
-        # Таймер для отчётов
+        # Таймер отчётов: статус и звуки — каждые 5 с, а печать — только при изменении и пульсом.
+        # Полная сводка каждые 5 с давала ~14 400 строк в час — около 70 % журнала робота в Loki,
+        # и старые ошибки перепечатывались тысячи раз (разбор 21.12).
+        self.declare_parameter('report_heartbeat_sec', 600.0)
+        self.report_heartbeat_sec = float(
+            self.get_parameter('report_heartbeat_sec').value
+        )
+        self._printed = None  # что напечатано последним: статус и хвосты ошибок/предупреждений
+        self._printed_at = 0.0
         self.report_timer = self.create_timer(5.0, self.print_report)
 
         self.get_logger().info('🏥 Health Monitor запущен')
@@ -92,13 +100,14 @@ class HealthMonitor(Node):
                 self.warnings = self.warnings[-10:]
 
     def print_report(self):
-        """Печать отчёта о здоровье системы."""
-        print('\n' + '=' * 70)
-        print('🏥 HEALTH REPORT')
-        print('=' * 70)
-
-        # Статус
+        """Оценить здоровье системы; напечатать отчёт, если что-то изменилось или пора пульсу."""
         now = time.time()
+        status, recent_errors = self._evaluate(now)
+        if self._should_print(status, now):
+            self._print_report_text(status, recent_errors, now)
+
+    def _evaluate(self, now: float):
+        """Статус системы и звук при его смене; вернуть (статус, ошибок за последнюю минуту)."""
         in_grace = (now - self._start_time) < self._startup_grace_sec
         critical = sum(1 for e in self.errors if e['level'] == 'FATAL')
         recent_errors = sum(1 for e in self.errors if now - e['time'] < 60)
@@ -121,7 +130,13 @@ class HealthMonitor(Node):
                 self._play_sound('cute')
 
             self.last_status = status
+        return status, recent_errors
 
+    def _print_report_text(self, status: str, recent_errors: int, now: float):
+        """Напечатать отчёт: статус, счётчики, последние ошибки и предупреждения."""
+        print('\n' + '=' * 70)
+        print('🏥 HEALTH REPORT')
+        print('=' * 70)
         print(f'Status: {status}')
         print(
             f'Total Errors: {len(self.errors)} '
@@ -133,7 +148,7 @@ class HealthMonitor(Node):
         if self.errors:
             print('\n--- Recent Errors ---')
             for e in self.errors[-5:]:
-                age = int(time.time() - e['time'])
+                age = int(now - e['time'])
                 print(
                     f"  [{e['level']}] {e['node']} ({age}s ago): "
                     f"{e['msg'][:60]}"
@@ -143,10 +158,25 @@ class HealthMonitor(Node):
         if self.warnings:
             print('\n--- Recent Warnings ---')
             for w in self.warnings[-3:]:
-                age = int(time.time() - w['time'])
+                age = int(now - w['time'])
                 print(f"  [WARN] {w['node']} ({age}s ago): {w['msg'][:60]}")
 
         print('=' * 70)
+
+    def _should_print(self, status: str, now: float) -> bool:
+        """Печатать при смене статуса, новой ошибке или предупреждении и раз в пульс."""
+        key = (
+            status,
+            len(self.errors),
+            self.errors[-1]['time'] if self.errors else None,
+            len(self.warnings),
+            self.warnings[-1]['time'] if self.warnings else None,
+        )
+        if key == self._printed and now - self._printed_at < self.report_heartbeat_sec:
+            return False
+        self._printed = key
+        self._printed_at = now
+        return True
 
     def _play_sound(self, sound_name: str):
         """Проиграть звуковой эффект."""

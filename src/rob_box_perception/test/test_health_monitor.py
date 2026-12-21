@@ -417,6 +417,62 @@ class TestHealthMonitor(unittest.TestCase):
         # Должно быть: "Total Errors: 5 (последние 3 за минуту)"
         self.assertIn('3', calls)  # 3 свежих ошибки
 
+    def _error(self, text):
+        log_msg = Log()
+        log_msg.level = 40
+        log_msg.name = 'test_node'
+        log_msg.msg = text
+        log_msg.stamp = self.node.get_clock().now().to_msg()
+        self.node.on_log(log_msg)
+
+    @patch('builtins.print')
+    def test_report_is_not_reprinted_without_changes(self, mock_print):
+        """Тест: без изменений сводка не печатается заново (разбор 21.12: 70 % журнала робота)."""
+        self._error('Error once')
+        self.node.print_report()
+        printed = mock_print.call_count
+        self.assertGreater(printed, 0)
+        self.node.print_report()
+        self.node.print_report()
+        self.assertEqual(mock_print.call_count, printed)
+
+    @patch('builtins.print')
+    def test_new_error_prints_the_report_again(self, mock_print):
+        """Тест: новая ошибка печатает сводку заново."""
+        self.node.print_report()
+        printed = mock_print.call_count
+        self._error('Fresh error')
+        self.node.print_report()
+        self.assertGreater(mock_print.call_count, printed)
+        calls = ' '.join(str(call) for call in mock_print.call_args_list[printed:])
+        self.assertIn('Fresh error', calls)
+
+    @patch('builtins.print')
+    def test_heartbeat_prints_the_report_again(self, mock_print):
+        """Тест: раз в report_heartbeat_sec сводка печатается и без изменений."""
+        self.assertEqual(self.node.report_heartbeat_sec, 600.0)
+        self.node.print_report()
+        printed = mock_print.call_count
+        self.node._printed_at -= self.node.report_heartbeat_sec + 1
+        self.node.print_report()
+        self.assertGreater(mock_print.call_count, printed)
+
+    @patch('builtins.print')
+    def test_status_and_sounds_are_checked_even_when_quiet(self, mock_print):
+        """Тест: тишина в журнале не отключает звук при смене статуса."""
+        self.node.sound_pub.publish = MagicMock()
+        self.node.print_report()
+        self.node.print_report()
+        log_msg = Log()
+        log_msg.level = 50
+        log_msg.name = 'crash_node'
+        log_msg.msg = 'System crash'
+        log_msg.stamp = self.node.get_clock().now().to_msg()
+        self.node.on_log(log_msg)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '🚨 CRITICAL')
+        self.assertEqual(self.node.sound_pub.publish.call_args[0][0].data, 'error')
+
 
 if __name__ == '__main__':
     unittest.main()
