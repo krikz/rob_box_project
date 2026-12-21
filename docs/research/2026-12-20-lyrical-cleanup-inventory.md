@@ -256,6 +256,8 @@
 | `src/rob_box_voice/rob_box_voice/speaker_id_node.py:1239` | # и tts_node (volume_db и др.): валидирующий Humble-колбэк, тело |
 | `src/rob_box_voice/rob_box_voice/speaker_id_node.py:2230` | Humble даёт только ``add_on_set_parameters_callback`` — валидирующий |
 
+**Исполнено (nav2-часть, #6821, Кузнец 21.12):** сверено с исходниками Nav2 1.5.4 (`c98a7dba`), поправлены пояснения в `action_outcome.py:48,170`, `navigation.py` (#4435, вытеснение), `stuck_against.py:5`, `turn_in_place.py:16`, `yaw_at_goal.py:77`, `corner_backup.py:11`, а также `nav2_params.yaml` и оба дерева (§3.1). Причина осталась — «Humble и 1.5.4»; ушла — кандидат §12.2 у места. Не тронуты: `backup_costmap_tick.py`, `costmap_frame.py` (`DriveOnHeading` в 1.5.4 изменился, §13), `nav_bench.py`, `speed_zones.py` (уже «1.5.4, как и в Humble»), `would_spin_on_stall.cpp` (правка пересобрала бы образ).
+
 ### 6.3. Пакеты без образа
 
 | Пакет | Чем доказано | Вердикт |
