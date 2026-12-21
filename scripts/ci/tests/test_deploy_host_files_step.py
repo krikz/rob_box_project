@@ -58,12 +58,19 @@ def test_vision_sync_runs_after_its_unit_reinstall() -> None:
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
-def test_only_mainline_branches_change_host_files(role: str) -> None:
-    """Ветка e2e-раунда не откатывает агента и юнит на свой код: хостовые файлы следуют develop и main."""
+def test_only_mainline_and_lyrical_trial_branches_change_host_files(role: str) -> None:
+    """Ветка e2e-раунда не откатывает агента и юнит на свой код: хостовые файлы следуют develop, main и
+    веткам испытаний Lyrical ``trial/lyrical-*`` (исходник develop + только пины; на робота выкатывают их, #6302).
+    """
     _, body = _sync_step(role)
     condition = next(line for line in body.splitlines() if line.strip().startswith("if:"))
     assert "!inputs.dry_run" in condition
     assert "github.ref_name == 'develop'" in condition and "github.ref_name == 'main'" in condition
+    assert "startsWith(github.ref_name, 'trial/lyrical-')" in condition, (
+        "без trial/lyrical-* выкатка набора Lyrical не ставит хостовые файлы (набор №6: запись загрузки #6792)"
+    )
+    prefixes = re.findall(r"startsWith\(github\.ref_name, '([^']*)'\)", condition)
+    assert prefixes == ["trial/lyrical-"], f"хостовые файлы меняют только develop, main и trial/lyrical-*: {prefixes}"
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
