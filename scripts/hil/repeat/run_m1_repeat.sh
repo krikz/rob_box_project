@@ -328,6 +328,9 @@ from m1_topics import named_params
 print(*named_params(sys.argv[2]), sep="\n")
 PY
     ) || return 1
+    # Стенд запускают и из Git Bash: python под Windows печатает CRLF, и имя уходило в `ros2 param get`
+    # с «\r» на конце — все параметры списка «missing», цель не шлётся (PARAMS_INCOMPLETE, 21.12).
+    names=${names//$'\r'/}
     [ -n "$names" ] || return 1
     mapfile -t required <<<"$names"
     : >"$ART/params_raw.txt"
