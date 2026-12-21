@@ -61,6 +61,11 @@ services:
     environment:
       - RUST_LOG=zenoh=info
       - *zenoh_listen_ip  # listen tcp/<IP>:7447
+      # Сколько секунд старт роутера ждёт адрес eth0 (docker/common/scripts/zenoh-router/start_zenoh_router.sh).
+      # У Sound Pi eth0 в netplan необязателен (ADR-0159), network-online.target его адрес не ждёт, и docker
+      # поднимает роутер раньше DHCP: включение питания 21.12.2026 — 8 перезапусков роутера и два сбоя юнита.
+      # Меньше окна healthcheck ниже (210 с): пока скрипт ждёт, `compose up` ждёт healthy, а не падает.
+      - ZENOH_LISTEN_WAIT_S=${ZENOH_LISTEN_WAIT_S:-180}
       # Куда подключается роутер (через запятую): Main Pi и Vision Pi по
       # Gigabit Ethernet, #iface=eth0 — принудительно через eth0, не WiFi
       - ZENOH_CONNECT_ENDPOINTS=${ZENOH_CONNECT_ENDPOINTS:-tcp/10.1.1.10:7447#iface=eth0,tcp/10.1.1.11:7447#iface=eth0}
@@ -76,6 +81,8 @@ services:
       # #4531: холодный старт без RTC (часы прыгают, eth0 поднимается позже docker).
       # `compose up -d` ждёт healthy роутера один раз, поэтому окно большое:
       # 60 с start_period + 30 x 5 с. Дальше повторяет юнит (host/sound/robbox-sound.service).
+      # Окно работает, только пока контейнер жив: адрес eth0 ждёт сам скрипт старта
+      # (ZENOH_LISTEN_WAIT_S выше), иначе zenohd выходит сразу, и ждать compose нечего.
       retries: 30
       start_period: 60s
     labels:

@@ -329,7 +329,7 @@ ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка 
 | 5 | `docker logs supercollider 2>&1 \| grep -E 'JACK running\|sample rate\|SuperCollider 3 server ready\|Connected jack:out_'` | пять строк: `JACK running…`, `SC_AudioDriver: sample rate = 16000`, `SuperCollider 3 server ready.`, `Connected jack:out_1 -> system:playback_1`, `…out_2 -> system:playback_2` | JACK не поднялся, нет `server ready`, порты не соединены — музыка и звуки-ответы молчат |
 | 6 | `docker logs avatar-supervisor 2>&1 \| grep 'avatar_supervisor started'`; `docker logs avatar-arbiter 2>&1 \| grep 'avatar_arbiter started'`; у обоих `… \| grep -c 'Traceback (most recent call last)'` | `avatar_supervisor started: mode=active, …`; `avatar_arbiter started: mode=active, …, typed_services=True`; трасс 0 | нет строки старта через 1 мин или есть трасса: через арбитра идут команды движения от голоса и консоли |
 | 7 | `docker logs telegram-bot 2>&1 \| grep -E 'TelegramNode: thin ROS 2 bridge\|metrics server listening'`; затем сообщение владельца боту и `… \| grep 'tg-in' \| tail -1` | обе строки старта; `📨 [tg-in] chat_id=… text=…` не позже 5 с после сообщения | нет `[tg-in]`: робот не слышит чат, и агенты теряют связь с владельцем — их сообщения ходят через этот же контейнер |
-| 8 | `docker logs sensor-bridge 2>&1 \| grep -E 'perception_bridge up\|sensor hub: firmware\|sensor hub reports' \| tail -3` | `perception_bridge up (port=/dev/sensor_hub … stub=False …)`; `sensor hub: firmware 3.1.0, protocol 1, …`; `sensor hub reports real sensors` | `stub=True` или нет строки `firmware`: последовательный порт платы датчиков не открылся |
+| 8 | `ls -l /dev/sensor_hub; docker logs sensor-bridge 2>&1 \| grep -E 'perception_bridge up\|Sensor UART\|sensor hub: firmware\|sensor hub reports' \| tail -4` | `/dev/sensor_hub` есть; `perception_bridge up (port=/dev/sensor_hub … stub=False …)`; `sensor hub: firmware 3.1.0, protocol 1, …`; `sensor hub reports real sensors` | `stub=True` или нет строки `firmware`: последовательный порт платы датчиков не открылся. Последней идёт `Sensor UART … is gone` или `is not there yet` — платы нет на USB, мост её ждёт. Журнал копится с создания контейнера: строка `firmware` выше них — от прошлого подключения (21.12.2026 плату сняли, а проверка по старой строке давала PASS) |
 | 9 | `docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list \| wc -l` и то же с `node list` | на Humble сейчас 233 темы и 62 узла со всех трёх плат. На Lyrical число будет другим (Nav2 1.5 именует иначе) — записать при первом запуске как новую опору | `ModuleNotFoundError: ros2cli` (ушло бы исправление #6420) или тем меньше сотни: Sound видит только себя |
 | 10 | `docker logs -t --tail 1 health-alert` | `container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0` (число контейнеров на наборе испытания может отличаться — записать). Строку «жив» сторож пишет раз в 10 мин, первую — через секунду после своего старта: это снимок на минуту записи. После холодного старта платы в первой строке красные все, кто ещё поднимался (21.12.2026: в 08:28:59Z четыре красных, следующая строка в 08:39:12Z — `красных сейчас 0`); пока сторожу меньше 10 мин, это `INFO` — повторить после следующей строки | `красных сейчас` не 0 или `узлов отвечает 2 из 3` в строке сторожа, которому больше 10 мин. Владельцу сторож пишет сам — когда контейнер красный дольше 5 мин |
 | 12 | `docker exec voice-assistant /ros_scripts/ros_tool.sh python3 -c …` (одна проба: откуда `audio_common_msgs`, есть ли `pixel_ring`, версия `rob-box-dialog-core`) — для наборов после испытания | `audio_common_msgs` из `/opt/ros/lyrical` (#6408), `pixel_ring` нет (#6407), ядро = пин `docker/sound/voice_assistant/Dockerfile` чекаута. На наборе испытания `test-f067df2` — `WARN`: пакет из `/ws/install`, `pixel_ring` есть (прогон 20.12 18:22:28Z) | `audio_common_msgs` не найден или проба не ответила — `FAIL`; ядро не по пину — `WARN`, сверить набор |
@@ -479,6 +479,19 @@ ros2@10.1.1.22 'bash -s' < docker/sound/scripts/trial_checks.sh`). Строка 
 3. **Скорость** (вопрос владельца 20.12): предложение — по A/B Кузнеца в симе (0,15 / 0,25 / 0,30 м/с) и счёту
    Мотора (линейный стоп защиты успевает до ~0,33 м/с); на полу — прямая 5 м на предложенной скорости и стоп
    защиты перед коробкой.
+   **Сначала — как привод исполняет команду** (пол 21.12: команда 0,10 м/с дала 0,137, разворот 0,3 рад/с — 0,38;
+   канал duty без обратной связи, добавка `min_duty`; `odom` при `open_loop: true` — интеграл команды). Прогон
+   `docker/main/scripts/rtabmap/drive_calibration.py`, 2–3 мин в малом месте: ход 0,05/0,10/0,15/0,20 м/с
+   туда-обратно по 0,25 м и разворот 0,2/0,3/0,4 рад/с на ±90° по ICP, через `/cmd_vel_web`; перед пуском —
+   проверка места по скану (тесно — без хода или без разворота). Пульт не вооружён:
+
+   ```
+   docker exec rtabmap /ros_scripts/ros_tool.sh -t 240 python3 /scripts/drive_calibration.py measure --save /tmp/drive_calibration.json
+   ```
+
+   Итог — «настоящая = a + b·команда» для хода и разворота (множитель или добавка), eRPM/ICP на ходу (годится ли
+   одометрия по eRPM, `DIFF_DRIVE_OPEN_LOOP=false`), база колёс по eRPM для неё и уход вбок по ICP (курс лидара
+   после #6728 — около 0°). Запись разбирается заново `drive_calibration.py analyze <файл>`.
 4. **Глубина OAK-D и метка станции** (Сокол): человек на 1/2/3/4 м по рулетке против `distance_m`; поза метки
    станции против рулетки. На каждой отметке —
    `docker exec vision-hailo /ros_scripts/ros_tool.sh -t 40 python3 /scripts/tape_check.py --seconds 20 --truth <м>`

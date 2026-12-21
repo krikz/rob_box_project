@@ -1,11 +1,11 @@
 # Main Pi image versions — test (feature/* branches)
 # Managed automatically by CI (L-Build Single Service workflow)
 
-TWIST_MUX_TAG=test-7152764
-ROBOT_STATE_PUBLISHER_TAG=test-7152764
-RTABMAP_TAG=test-7152764
-ROS2_CONTROL_TAG=test-7152764
-LSLIDAR_TAG=test-7152764
-PERCEPTION_TAG=test-7152764
-NAV2_TAG=test-7152764
-TELEOP_TAG=test-7152764
+TWIST_MUX_TAG=test-a6f12b5
+ROBOT_STATE_PUBLISHER_TAG=test-a6f12b5
+RTABMAP_TAG=test-a6f12b5
+ROS2_CONTROL_TAG=test-a6f12b5
+LSLIDAR_TAG=test-a6f12b5
+PERCEPTION_TAG=test-a6f12b5
+NAV2_TAG=test-a6f12b5
+TELEOP_TAG=test-a6f12b5
