@@ -216,6 +216,73 @@ def test_set_before_6575_and_6573_is_named_but_does_not_fail(board):
     assert result.returncode == 0, result.stdout
 
 
+TAG_LINE = "tag36h11:48: n=40 медиана 1.964 м (p10 1.964, p90 1.965) xyz +0.361/+0.212/+1.919\n"
+#: Робот 21.12.2026 10:48Z: метка 48 верного размера — поза и глубина сошлись.
+STEREO_OK = (
+    "tape_check: 8 с\n" + TAG_LINE + "tag36h11:48 стерео: n=39 z метки 1.919 м, z глубины 1.909 м, "
+    "разница -0.010 м (-0.5 %), окно ±14 точек сторона метки по глубине 0.118 м (в конфиге 0.119)\n"
+)
+#: Робот 21.12.2026 10:31Z: метка 21 была 16 см при 0,119 в конфиге (#6715).
+STEREO_OFF = (
+    "tape_check: 8 с\ntag36h11:21: n=40 медиана 1.432 м (p10 1.432, p90 1.432) xyz +0.212/+0.160/+1.407\n"
+    "tag36h11:21 стерео: n=40 z метки 1.407 м, z глубины 1.896 м, разница +0.489 м (+34.7 %), окно ±19 точек "
+    "сторона метки по глубине 0.160 м (в конфиге 0.119)\n"
+)
+
+
+def tag_depth_line(result: subprocess.CompletedProcess) -> str:
+    found = [line for line in result.stdout.splitlines() if line.startswith("[6] глубина против позы метки")]
+    assert len(found) == 1, result.stdout
+    return found[0]
+
+
+def test_tag_in_view_confirms_the_depth_scale(board):
+    board.ros("oak-d", "/detections", hz(5.0))
+    board.ros("vision-hailo", "none", STEREO_OK, rc=0)
+    result = board()
+    assert result.returncode == 0, result.stdout
+    line = tag_depth_line(result)
+    assert ": PASS — tag36h11:48 стерео: n=39" in line and "(-0.5 %)" in line
+
+
+def test_tag_pose_far_from_the_depth_warns_and_names_the_two_suspects(board):
+    board.ros("oak-d", "/detections", hz(5.0))
+    board.ros("vision-hailo", "none", STEREO_OFF, rc=0)
+    result = board()
+    # WARN, не FAIL: виновата может быть метка, а не глубина — откатывать набор из-за этого нельзя.
+    assert result.returncode == 0, result.stdout
+    line = tag_depth_line(result)
+    assert ": WARN — " in line and "сторона метки по глубине 0.160 м" in line
+    assert "неверна глубина или размер метки в конфиге" in line and "#6715" in line
+
+
+def test_tag_closer_by_the_depth_warns_too(board):
+    board.ros("oak-d", "/detections", hz(5.0))
+    board.ros("vision-hailo", "none", STEREO_OK.replace("(-0.5 %)", "(-40.0 %)"), rc=0)
+    assert ": WARN — " in tag_depth_line(board())
+
+
+def test_two_tags_are_judged_by_the_worse_one(board):
+    board.ros("oak-d", "/detections", hz(5.0))
+    board.ros("vision-hailo", "none", STEREO_OK + STEREO_OFF.split("\n", 1)[1], rc=0)
+    line = tag_depth_line(board())
+    assert ": WARN — " in line and "tag36h11:48 стерео" in line and "; tag36h11:21 стерео" in line
+
+
+def test_checkout_before_6703_or_a_hole_in_the_depth_is_said_so(board):
+    board.ros("oak-d", "/detections", hz(5.0))
+    board.ros("vision-hailo", "none", "tape_check: 8 с\n" + TAG_LINE, rc=0)
+    line = tag_depth_line(board())
+    assert ": INFO — строки «стерео» нет" in line
+    board.ros("vision-hailo", "none", "tape_check: 8 с\n" + TAG_LINE + "tag36h11:48 стерео: замеров нет пропущено: дыра в глубине 40\n", rc=0)
+    assert ": INFO — строки «стерео» нет" in tag_depth_line(board())
+
+
+def test_no_tag_in_view_does_not_ask_for_the_depth(board):
+    result = board()
+    assert "глубина против позы метки" not in result.stdout
+
+
 def test_unreadable_detector_and_topics_are_said_so(board):
     board.ros("oak-d", "image_transport", "")
     board.ros("oak-d", "--no-daemon", "")

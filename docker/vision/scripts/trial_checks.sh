@@ -24,6 +24,8 @@ fi
 # Службы зрения (норма — Up, healthy, образ *-lyrical-*) и служебные контейнеры платы.
 VISION_SERVICES=(oak-d ceiling-camera led-matrix vision-hailo vision-face)
 PLATFORM_SERVICES=(zenoh-router-vision health-agent-vision)
+# Поза метки и глубина стерео в её точке расходятся больше — WARN (на роботе 21.12 с меткой верного размера −0,5 %).
+TAG_DEPTH_MAX_PERCENT=10
 
 FAILS=0
 verdict() {
@@ -222,6 +224,29 @@ apriltag_placement() {
     esac
 }
 
+check_tag_depth() {
+    # Глубина стерео в точке метки против позы метки — два независимых масштаба (#6715: метка 21 оказалась 16 см
+    # при 0,119 в конфиге, поза короче глубины на 26 %). Сошлись — глубина в метрах подтверждена без рулетки.
+    # tape_check.py смонтирован в vision-hailo из чекаута; до #6703 строки «стерео» в нём нет.
+    local stereo worst
+    ros_in vision-hailo 30 python3 /scripts/tape_check.py --seconds 8 --classes none
+    stereo=$(printf '%s\n' "$ROS_OUT" | grep ' стерео: n=')
+    if [ -z "$stereo" ]; then
+        verdict 6 "глубина против позы метки" INFO "строки «стерео» нет: tape_check.py в чекауте старше #6703, метка ушла из кадра или в окне нет глубины"
+        return
+    fi
+    worst=$(printf '%s\n' "$stereo" | sed -n 's/.*разница [-+0-9.]* м (\([-+0-9.]*\) %).*/\1/p' \
+        | awk '{value = ($1 < 0) ? -$1 : $1; if (value > worst) worst = value} END {if (NR) printf "%.1f", worst}')
+    stereo=$(printf '%s\n' "$stereo" | paste -sd ';' - | sed 's/;/; /g')
+    if [ -z "$worst" ]; then
+        verdict 6 "глубина против позы метки" INFO "$stereo — разницу в процентах не разобрал, судить глазами"
+    elif in_range "$worst" 0 "$TAG_DEPTH_MAX_PERCENT"; then
+        verdict 6 "глубина против позы метки" PASS "$stereo"
+    else
+        verdict 6 "глубина против позы метки" WARN "$stereo — расхождение больше ${TAG_DEPTH_MAX_PERCENT} %: неверна глубина или размер метки в конфиге, третий судья — рулетка или лидар (#6715)"
+    fi
+}
+
 check_apriltag() {
     local out rate placement
     ros_in oak-d "$WINDOW" ros2 topic hz /detections
@@ -230,6 +255,7 @@ check_apriltag() {
     placement=$(apriltag_placement)
     if [ -n "$rate" ]; then
         verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections $rate Гц — id и поза: ros2 topic echo --once /detections; $placement"
+        check_tag_depth
     else
         verdict 6 "AprilTag OAK-D (метка в кадре)" INFO "/detections: сообщений нет — без метки в кадре это норма; $placement"
     fi
