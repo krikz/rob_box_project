@@ -159,7 +159,7 @@ def arch_of(platform: str) -> str:
 
 
 def service_tag(tag: str, ros_distro: str, platform: str = PLATFORM) -> str:
-    """Имя тега службы под платформу площадки: `quest-humble-dev-b8462e5-amd64`."""
+    """Имя тега службы под платформу площадки: `quest-lyrical-dev-b8462e5-amd64`."""
     return f"{SERVICE}-{ros_distro}-{tag}-{arch_of(platform)}"
 
 

@@ -502,7 +502,7 @@ def msgs_image_ref(
     Хэш sha256 — по ссылке на базу, Dockerfile и всем файлам src/<пакет>:
     относительный путь + содержимое, CRLF → LF (чекаут на Windows и в CI
     обязан давать один и тот же тег). Пересборка самой базы тег не меняет:
-    ABI ROS humble внутри дистрибутива стабилен.
+    ABI ROS внутри одного дистрибутива стабилен.
     """
     section = manifest.get("msgs_image")
     if not section:
