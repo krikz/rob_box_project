@@ -37,6 +37,11 @@ DEFAULT_STALE_S = 5.0
 #: Постоянная времени EMA напряжения, секунды (0 - сглаживание выключено).
 DEFAULT_SMOOTHING_TAU_S = 45.0
 
+#: Как часто писать напряжение в журнал, секунды (0 - не писать). 21.12.2026 робот
+#: погас стоя через 21 мин после «54 %», а ряда напряжения не было ни в журналах,
+#: ни в метриках - разряд восстановить было не из чего. Строка в минуту даёт ряд в Loki.
+DEFAULT_LOG_PERIOD_S = 60.0
+
 _NAN = float('nan')
 
 
@@ -113,3 +118,49 @@ def battery_fields(volts, age_s: Optional[float], stale_s: float = DEFAULT_STALE
         return NO_BATTERY
     basis = valid_voltage(smoothed)
     return BatteryFields(True, volts, voltage_to_fraction(volts if basis is None else basis))
+
+
+class VoltageLog:
+    """Сводка напряжения для журнала: последнее, мин/макс сырых замеров за период, их число.
+
+    ``add(volts, now_s)`` - каждый валидный замер; ``take(now_s, smoothed, fraction)`` -
+    строка, когда с первого замера периода прошло ``period_s`` (копилка начинается
+    заново), иначе ``None``. Без замеров строки нет: где батареи нет (сим, стенд без
+    VESC), журнал не засоряется. Минимум за период - просадка под нагрузкой, сглаженное
+    значение - то, от чего считается процент.
+    """
+
+    def __init__(self, period_s: float = DEFAULT_LOG_PERIOD_S):
+        """Создать копилку с периодом ``period_s`` секунд (0 и меньше - не писать)."""
+        self.period_s = float(period_s)
+        self._clear()
+
+    def _clear(self) -> None:
+        self._since: Optional[float] = None
+        self._last: Optional[float] = None
+        self._low: Optional[float] = None
+        self._high: Optional[float] = None
+        self._count = 0
+
+    def add(self, volts: float, now_s: float) -> None:
+        """Учесть валидный замер ``volts`` в момент ``now_s``."""
+        if self._since is None:
+            self._since = now_s
+        self._last = volts
+        self._low = volts if self._low is None else min(self._low, volts)
+        self._high = volts if self._high is None else max(self._high, volts)
+        self._count += 1
+
+    def take(self, now_s: float, smoothed: Optional[float] = None,
+             fraction: Optional[float] = None) -> Optional[str]:
+        """Строка журнала, если период прошёл (и копилка пуста заново), иначе ``None``."""
+        if self.period_s <= 0.0 or self._since is None or now_s - self._since < self.period_s:
+            return None
+        basis = valid_voltage(smoothed)
+        smooth = '?' if basis is None else f'{basis:.2f} В'
+        percent = '?' if fraction is None or math.isnan(fraction) else f'{fraction * 100.0:.0f} %'
+        line = (f'батарея {self._last:.2f} В (сглаженное {smooth}, {percent}); '
+                f'за {now_s - self._since:.0f} с мин {self._low:.2f}, макс {self._high:.2f} В, '
+                f'замеров {self._count}')
+        self._clear()
+        return line

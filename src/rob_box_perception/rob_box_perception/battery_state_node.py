@@ -25,6 +25,9 @@
   (от напряжения, сглаженного EMA), present. Нет свежего напряжения -
   present=False и NaN (не «полная»).
 
+Раз в ``log_period`` секунд (60) пишет в журнал строку «батарея ... В»: последнее, сглаженное,
+процент, мин/макс за период - ряд разряда в Loki.
+
 Вся логика разбора и шкалы - в ``battery_state.py`` (чистые функции).
 """
 
@@ -39,9 +42,11 @@ from rob_box_core.message_gate import gated_callback_group
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.battery_state import (
     battery_fields,
+    DEFAULT_LOG_PERIOD_S,
     DEFAULT_SMOOTHING_TAU_S,
     DEFAULT_STALE_S,
     voltage_from_battery_state,
+    VoltageLog,
     VoltageSmoother,
 )
 
@@ -59,9 +64,12 @@ class BatteryStateNode(Node):
         # Постоянная времени EMA напряжения, с (0 - без сглаживания): процент
         # не должен прыгать от просадок под нагрузкой во время езды.
         self.declare_parameter('smoothing_tau', DEFAULT_SMOOTHING_TAU_S)
+        # Раз в столько секунд - строка «батарея ... В» в журнал (0 - не писать): ряд в Loki.
+        self.declare_parameter('log_period', DEFAULT_LOG_PERIOD_S)
 
         self._stale_s = float(self.get_parameter('stale_timeout').value)
         self._smoother = VoltageSmoother(float(self.get_parameter('smoothing_tau').value))
+        self._voltage_log = VoltageLog(float(self.get_parameter('log_period').value))
         self._voltage = None
         self._voltage_at = None  # time.monotonic() последнего валидного замера
 
@@ -86,6 +94,7 @@ class BatteryStateNode(Node):
             self._voltage = volts
             self._voltage_at = now
             self._smoother.update(volts, now)
+            self._voltage_log.add(volts, now)
 
     def publish_state(self):
         """Опубликовать BatteryState (present=False, если данных нет)."""
@@ -93,6 +102,9 @@ class BatteryStateNode(Node):
         if self._voltage_at is not None:
             age = time.monotonic() - self._voltage_at
         fields = battery_fields(self._voltage, age, self._stale_s, self._smoother.value)
+        line = self._voltage_log.take(time.monotonic(), self._smoother.value, fields.percentage)
+        if line is not None:
+            self.get_logger().info(line)
         if not fields.present:
             self._smoother.reset()  # данные устарели: следующая выборка - без задержки
         msg = BatteryState()

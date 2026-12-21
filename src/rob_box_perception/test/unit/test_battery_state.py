@@ -182,3 +182,36 @@ def test_smoother_tau_zero_is_passthrough():
     sm = bs.VoltageSmoother(tau_s=0.0)
     sm.update(41.0, 0.0)
     assert sm.update(38.0, 1.0) == 38.0
+
+
+# ---------------------------------------------------------------------------
+# VoltageLog: строка напряжения в журнал раз в период (ряд разряда в Loki, 21.12.2026)
+# ---------------------------------------------------------------------------
+
+def test_voltage_log_writes_once_per_period_with_min_max_and_count():
+    log = bs.VoltageLog(period_s=60.0)
+    for i, volts in enumerate((38.4, 37.1, 38.2)):
+        log.add(volts, 100.0 + 20.0 * i)
+    assert log.take(159.9, smoothed=38.3, fraction=0.55) is None
+    line = log.take(160.0, smoothed=38.3, fraction=0.55)
+    assert line == ('батарея 38.20 В (сглаженное 38.30 В, 55 %); '
+                    'за 60 с мин 37.10, макс 38.40 В, замеров 3')
+    # Копилка пуста: без новых замеров строки нет, следующий период - от первого нового замера.
+    assert log.take(400.0) is None
+    log.add(36.5, 401.0)
+    assert log.take(460.0) is None
+    assert log.take(461.0).startswith('батарея 36.50 В (сглаженное ?, ?); за 60 с мин 36.50')
+
+
+def test_voltage_log_is_silent_without_samples_and_when_disabled():
+    """Нет батареи (сим, стенд без VESC) - журнал не засоряется; период 0 - выключено."""
+    assert bs.VoltageLog(period_s=60.0).take(10_000.0) is None
+    off = bs.VoltageLog(period_s=0.0)
+    off.add(41.0, 0.0)
+    assert off.take(10_000.0) is None
+
+
+def test_voltage_log_marks_unknown_percent():
+    log = bs.VoltageLog(period_s=1.0)
+    log.add(41.0, 0.0)
+    assert '(сглаженное 41.00 В, ?)' in log.take(1.0, smoothed=41.0, fraction=float('nan'))

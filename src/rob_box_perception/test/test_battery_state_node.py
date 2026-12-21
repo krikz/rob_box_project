@@ -258,3 +258,19 @@ def test_smoothing_tau_zero_disables_smoothing(monkeypatch):
     n.on_battery_state(_battery(37.0))
     n.publish_state()
     assert n.publishers['/battery_state'].published[-1].percentage == pytest.approx(0.35)
+
+
+def test_voltage_goes_to_the_log_once_a_minute(node):
+    """Ряд разряда в Loki (21.12.2026 робот погас стоя, а напряжения в журналах не было)."""
+    logger = MagicMock()
+    node.get_logger = lambda: logger
+    for _ in range(120):  # 60 с публикаций по 0,5 с, замер к каждой
+        node.on_battery_state(_battery(38.2))
+        node.publish_state()
+        node.clock['t'] += 0.5
+    node.on_battery_state(_battery(37.0))
+    node.publish_state()
+    lines = [call.args[0] for call in logger.info.call_args_list]
+    assert len(lines) == 1
+    assert lines[0].startswith('батарея 37.00 В (сглаженное ')
+    assert 'за 60 с мин 37.00, макс 38.20 В, замеров 121' in lines[0]
