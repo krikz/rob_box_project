@@ -59,7 +59,9 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # узел стартовал, писал «audio_common_msgs недоступен — /radio выключен» и молча жил без рации (так было на
 # роботе 19.12 и 21.12.2026). Пакет из apt, как в voice-base и quest: на Lyrical хэш типа входит в ключ топика,
 # у слушателя (sound_node в voice-assistant) и у этого образа он должен быть из одного источника.
-RUN apt-get update && apt-get install -y \
+# dist-upgrade перед install — правило одной синхронизации ROS (#6302, tests/unit/docker/test_ros_single_sync.py):
+# install уже стоящее ядро базы не обновляет, а пакет ROS новой синхронизации поверх старого ядра расходится в ABI.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     python3-msgpack \
     ffmpeg \
