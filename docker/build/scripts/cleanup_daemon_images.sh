@@ -68,6 +68,12 @@ done
 now="${DAEMON_CLEANUP_NOW:-$(date +%s)}"
 min_age_seconds=$((min_age_hours * 3600))
 
+# Свободное место там, где демон держит образы, — чтобы итог назвал, сколько вернула уборка.
+docker_root="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)" || docker_root=""
+[ -d "$docker_root" ] || docker_root="/"
+free_bytes() { df -P -B1 "$docker_root" 2>/dev/null | awk 'NR == 2 {print $4}'; }
+free_before="$(free_bytes)"
+
 # --- образы, на которые ссылается любой контейнер ----------------------------
 containers="$(docker ps -aq --no-trunc 2>/dev/null)" || {
     echo "cleanup_daemon_images: docker ps не ответил — ничего не удаляю" >&2
@@ -175,7 +181,12 @@ done <<< "$listing"
 
 echo "итог: кандидатов $candidates; оставлены — контейнер $skipped_in_use, шаблон $skipped_kept, моложе ${min_age_hours} ч $skipped_young, время не прочитано $skipped_unknown"
 if [ "$apply" -eq 1 ]; then
-    echo "удалено $removed, отказов $failed"
+    free_after="$(free_bytes)"
+    freed="?"
+    if [[ "$free_before" =~ ^[0-9]+$ ]] && [[ "$free_after" =~ ^[0-9]+$ ]]; then
+        freed="$(awk -v a="$free_after" -v b="$free_before" 'BEGIN {printf "%.1f", (a - b) / 1e9}')"
+    fi
+    echo "удалено $removed, отказов $failed; свободно на $docker_root: было $((free_before / 1000000000)) ГБ, стало $((${free_after:-0} / 1000000000)) ГБ (+$freed ГБ)"
 else
     echo "только показ: ничего не удалено (--apply — удалить)"
 fi

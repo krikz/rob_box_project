@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -47,6 +48,8 @@ elif args[:2] == ["image", "ls"]:
 elif args[:2] == ["image", "inspect"]:
     image = next(i for i in state["images"] if i["id"] == args[-1])
     print(image["last_tag_time"] + "|" + image["created"])
+elif args[:1] == ["info"]:
+    print(os.environ.get("FAKE_DOCKER_ROOT", "/nonexistent"))
 elif args[:1] == ["rmi"]:
     repo, tag = args[1].rsplit(":", 1)
     image = next(i for i in state["images"] if i["repo"] == repo and i["tag"] == tag)
@@ -172,7 +175,8 @@ def test_apply_removes_exactly_the_candidates_by_tag(tmp_path):
     assert f"{LOCAL}:teleop-lyrical-test-f067df2" in left
     assert f"{LOCAL}:lslidar-lyrical-test-8004d93" in left
     assert "lscr.io/linuxserver/obsidian:latest" in left
-    assert "удалено 3, отказов 0" in result.stdout
+    summary = next(line for line in result.stdout.splitlines() if line.startswith("удалено 3, отказов 0; свободно на "))
+    assert re.search(r"было \d+ ГБ, стало \d+ ГБ \(\+-?\d+\.\d ГБ\)$", summary), summary
 
 
 def test_threshold_and_keep_patterns_come_from_arguments_and_environment(tmp_path):
@@ -194,7 +198,7 @@ def test_refused_rmi_is_reported_and_the_rest_goes_on(tmp_path):
     result, calls, after = _run(tmp_path, state, "--apply")
     assert result.returncode == 0
     assert f"не удалён {GHCR}:oak-d-humble-dev — docker rmi отказал" in result.stdout
-    assert "удалено 2, отказов 1" in result.stdout
+    assert "удалено 2, отказов 1; свободно на " in result.stdout
     assert f"{GHCR}:oak-d-humble-dev" in {f"{i['repo']}:{i['tag']}" for i in after["images"]}
 
 
