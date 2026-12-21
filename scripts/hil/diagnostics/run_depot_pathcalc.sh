@@ -189,7 +189,7 @@ for ATTEMPT in 1 2 3; do
         exit 33
     fi
     main "docker exec nav2 rm -f $SNAPSHOT_PATH $SNAPSHOT_PATH.tmp" || exit 34
-    sandbox "mkdir -p '$REMOTE_OUT'; docker exec -d rob-box-hil-gazebo $SIM_TOOL bash -c 'echo \$\$ >$CONTAINER_OUT/recorder.pid; exec ros2 bag record -o $CONTAINER_OUT/bag /rosout /evaluation /scan /odom /diff_drive_controller/odom /tf /tf_static /rtabmap/info /rtabmap/odom_info /rtabmap/map /sim/ground_truth/odom /plan /cmd_vel /cmd_vel_emergency /global_costmap/costmap_raw /local_costmap/costmap_raw >$CONTAINER_OUT/bag.log 2>&1'" || exit 31
+    sandbox "mkdir -p '$REMOTE_OUT'; docker exec -d rob-box-hil-gazebo $SIM_TOOL bash -c 'echo \$\$ >$CONTAINER_OUT/recorder.pid; exec ros2 bag record -o $CONTAINER_OUT/bag --topics /rosout /evaluation /scan /odom /diff_drive_controller/odom /tf /tf_static /rtabmap/info /rtabmap/odom_info /rtabmap/map /sim/ground_truth/odom /plan /cmd_vel /cmd_vel_emergency /global_costmap/costmap_raw /local_costmap/costmap_raw >$CONTAINER_OUT/bag.log 2>&1'" || exit 31
     sleep 8
     sandbox "test -d '$REMOTE_OUT/bag' && echo BAG_RECORDING_DIRECTORY_PRESENT; tail -20 '$REMOTE_OUT/bag.log'" >"$ART/bag_start.log" 2>&1 || exit 31
     sandbox "cd '$SANDBOX_REPO' && CAMERAS=0 ./runvideo.sh M1" >"$ART/runvideo.log" 2>&1 &

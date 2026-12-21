@@ -66,7 +66,9 @@ def test_bag_qos_is_reliable_so_evaluation_is_not_dropped():
 
 def test_record_argv_refuses_list_without_required():
     argv = topics.record_argv("/tmp/bag")
-    assert argv[:5] == ["ros2", "bag", "record", "-o", "/tmp/bag"]
+    # В Lyrical темы принимаются только после --topics: позиционные — «unrecognized arguments».
+    assert argv[:6] == ["ros2", "bag", "record", "-o", "/tmp/bag", "--topics"]
+    assert argv[6:] == topics.repeat_bag_topics()
     assert "/cmd_vel_yaw" in argv
     with pytest.raises(ValueError, match="cmd_vel_yaw"):
         topics.record_argv("/tmp/bag", topics.BASE_BAG_TOPICS)
@@ -561,6 +563,8 @@ def test_script_uses_world_gate_and_pulls_before_off():
     off_at = script.index('bash "$HIL_CMD" off', pull_at)
     assert pull_at < off_at
     assert "ros2 bag record" in script
+    assert "/bag --topics $TOPICS " in script
+    assert "/bag $TOPICS" not in script
     assert "topics_line" in script
     assert "nav2.log" in script
     assert "recovery.txt" in script
@@ -844,6 +848,59 @@ capture_params_after_ready
         assert f"{timeout_key}=missing" in values
         assert "PARAM_GET_TIMEOUT" not in values
         assert result.stderr.count(f"PARAM_GET_TIMEOUT {timeout_key}") == 2
+
+
+def test_param_names_survive_crlf_from_windows_python(tmp_path):
+    """Git Bash + python под Windows: список имён приходит с CRLF. В узел должно уйти чистое имя.
+
+    21.12: все имена списка, кроме последнего, уходили в ``ros2 param get`` с CR на конце — узел
+    такого параметра не знает, значение пустое, цель не шлётся (PARAMS_INCOMPLETE).
+    """
+    harness = (
+        _fn_body("param_get_once")
+        + _fn_body("capture_params_after_ready")
+        + r"""
+set -uo pipefail
+HERE=$1
+ART=$2
+HIL_ROS_DISTRO=lyrical
+GOAL_PROBE_DIR=
+RUN_ID=sample
+M1_REPEAT_SHORT_CIRCUIT=true
+M1_REPEAT_XY_GOAL_TOL=
+log() { echo "$*"; }
+sleep() { :; }
+# Список имён (скрипт со stdin: `python3 -X utf8 - …`) — с CRLF, как печатает python под Windows.
+python3() {
+    if [ "${3:-}" = - ]; then
+        command python3 "$@" | sed 's/\r$//; s/$/\r/'
+    else
+        command python3 "$@"
+    fi
+}
+# Узел знает только чистые имена: «\r» приходит сюда как $'…\r' и остаётся без ответа.
+ros2_in_nav2() {
+    local name=${1##* }
+    case "$name" in
+        *[!A-Za-z0-9_.]*) return 1 ;;
+        *) echo 'Double value is: 0.2' ;;
+    esac
+}
+capture_params_after_ready
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", harness, "capture", str(REPEAT), str(tmp_path)],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    values = (tmp_path / "params.txt").read_bytes().decode("utf-8")
+    assert "\r" not in values
+    assert "=missing" not in values
+    assert "FollowPath.max_vel_x=0.2" in values
+    assert topics.params_missing_names(values, ros_distro="lyrical") == []
 
 
 def test_local_pull_copies_bag_without_scp_dot(tmp_path):
