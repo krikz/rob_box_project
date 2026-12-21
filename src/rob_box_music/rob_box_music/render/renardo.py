@@ -2,7 +2,8 @@
 
 Подмножество Renardo: шесть присваиваний плеерам деки. Ударные — ``play("<сетка>")``
 по 16-м, тональные — список MIDI по 16-м (``None`` — пауза, кортеж — аккорд) в
-``Scale.chromatic`` с ``root=0, oct=0``. Секции — ``amp=var([...], [доли])`` по
+``Scale.chromatic`` с ``root=0, oct=0`` (синт, который сам опускает ноту, — ``oct`` из
+``knowledge.SYNTH_OCTAVE_DROP``: нота звучит на своей высоте, rob_box_project#6593). Секции — ``amp=var([...], [доли])`` по
 ``Section.roles`` от начала формы (``start=Clock.next_bar()`` — доля, где встают плееры), уровень ``amp`` — из
 уровня роли по модели громкости (``arrange.mix.level_amp``); акценты ×
 сайдчейн-огибающая ролей ``Mix.duck_roles`` — ``amplify=[...]`` (период списка свёрнут); бочка — ``sample=`` из
@@ -493,7 +494,9 @@ def _tonal_line(slot: str, role: str, part: Part, track: Track) -> str:
     sus = [c[1] if c else STEP_BEATS for c in pattern]
     accents = [c[2] if c else 0 for c in pattern]
     sus_text = _num(sus[0]) if len(set(sus)) == 1 else _list(_num(s) for s in sus)
-    opts = [f"dur=1/4, sus={sus_text}, scale=Scale.chromatic, root=0, oct=0"]
+    # ноты стиля звучат на своей высоте: синт, который сам опускает ноту, поднят на столько же (rob_box_project#6593)
+    lift = kn.SYNTH_OCTAVE_DROP.get(part.synth_or_sample, 0)
+    opts = [f"dur=1/4, sus={sus_text}, scale=Scale.chromatic, root=0, oct={lift}"]
     onsets = {c[2] for c in pattern if c}
     opts += _tail(track, role, part, accents, len(onsets) > 1)
     opts += _note_lpf(role, [c[3] if c else 0.0 for c in pattern], opts)
