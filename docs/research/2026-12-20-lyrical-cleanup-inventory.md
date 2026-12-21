@@ -429,6 +429,8 @@
 | `tests/unit/docker/test_nav2_bond_heartbeat.py` | период пульса bond | в 1.5 это параметр `bond_heartbeat_period`, патч снят, тест уже про параметр | по коду теста |
 | Тесты патчей: `test_controller_goal_tf_fail.py`, `test_nav_progress_abort.py`, `test_stuck_against_progress.py`, `test_costmap_publish_on_clear.py`, `test_navfn_refuse_unknown_tail.py`, `test_behavior_costmap_freshness.py`, `test_nav2_abi_packaging.py`, `tests/unit/scripts/test_issue_5151_scan_drop_lag.py`, `src/rob_box_teleop/test/test_backup_costmap_tick.py` | текст патчей и Dockerfile `nav2` | красные на ветке (10 в `G: Lint Code`, 1 в `G: Run Tests`); судьба — вместе с патчами, §12.1 | прогон 50557415112 |
 
+**Исполнено до уборки (отметил Кузнец 21.12):** `planwatch.py` — #6469 (позы `Pose`, узел `ValidatePath`); `test_oscillation_*` (кратчайшая разность курсов, модель `dwb_oscillation.py`) и `test_recovery_order.py` (шапка: записи Humble, отличия 1.5.4 — `RecoveryNode`, `RoundRobin.wrap_around`) — #6513; `yaw_at_goal.py`, `test_dwb_plan_window.py`, `test_simple_goal_checker_stateful.py` — #6442 (строка выше). Открыто из таблицы: `backup_costmap_tick.py` / `costmap_frame.py` (`DriveOnHeading` 1.5.4) — пояснения при следующей правке патча.
+
 Что изменилось в файлах апстрима, на которые ссылаются остальные скрипты стенда (`scripts/nav2/scan_drop_lag.py`, `scripts/hil/video/route.py`, `scripts/hil/tests/test_pathcalc_producer.sh`): `costmap_2d_ros.cpp` 769 → 988 строк, `obstacle_layer.cpp` 766 → 886, `navfn_planner.cpp` 553 → 508, `controller_server.cpp` 681 → 960. По существу не читал — номера строк в пояснениях этих скриптов заведомо устарели.
 
 ---
