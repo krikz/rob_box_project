@@ -469,6 +469,35 @@
 	             axis_xyz="0.0 -1.0 0.0"
 	             visual_origin_xyz="0.143797 0.195 -0.028767"/>
 
+	<!-- Боковое проскальзывание колёс в симе (#6629, замер на песочнице 21.12.2026). Трение Gazebo кулоново: вбок     -->
+	<!-- колесо либо стоит, либо скользит с полной силой. Тогда разворот на месте «прилипает» к более нагруженной оси -->
+	<!-- колёс. Центр масс шасси сима на 2,5 см позади середины базы — ось разворота −0,144 (задняя ось колёс); при    -->
+	<!-- центре масс +2 см вперёд — +0,146 (передняя ось). Живой робот на полу крутится около базы: −0,02…−0,08       -->
+	<!-- (rotation_axis.py, rotation_center_x в nav2_params.yaml). В симе передние углы заметали на 0,12 м больше, чем -->
+	<!-- на роботе, и разворот у стены (dead_end) кончался касанием. WheelSlip делает боковую силу пропорциональной    -->
+	<!-- скорости проскальзывания, как у шины: податливость вбок 1 — ось −0,021 на 0,3–1,0 рад/с, 0,2 — −0,105.       -->
+	<!-- Отношение правда/одометрия на развороте и на прямой не меняется (rob_box_sim.turn_calibration, 1,000): вдоль -->
+	<!-- колеса податливости нет, колею сима по-прежнему держит sim_drive.yaml. Только сим, робот не меняется.        -->
+	<xacro:if value="${is_sim}">
+		<xacro:property name="sim_wheel_slip_lateral" value="1.0"/>
+		<xacro:macro name="sim_wheel_slip" params="name">
+			<wheel link_name="${name}">
+				<slip_compliance_lateral>${sim_wheel_slip_lateral}</slip_compliance_lateral>
+				<slip_compliance_longitudinal>0.0</slip_compliance_longitudinal>
+				<wheel_normal_force>${round((sim_base_mass + 4 * sim_wheel_mass) * 9.81 / 4, 2)}</wheel_normal_force>
+				<wheel_radius>${wheel_radius}</wheel_radius>
+			</wheel>
+		</xacro:macro>
+		<gazebo>
+			<plugin filename="gz-sim-wheel-slip-system" name="gz::sim::systems::WheelSlip">
+				<xacro:sim_wheel_slip name="left_front_wheel"/>
+				<xacro:sim_wheel_slip name="left_rear_wheel"/>
+				<xacro:sim_wheel_slip name="right_front_wheel"/>
+				<xacro:sim_wheel_slip name="right_rear_wheel"/>
+			</plugin>
+		</gazebo>
+	</xacro:if>
+
 	<!-- Сенсоры - ОБНОВЛЕНО из Fusion 360 Export (исправленный экспорт 2e0e5f8) -->
 	<!-- LiDAR: Fusion 360 исправленный экспорт xyz="-0.170806 -0.000331 0.4765" -->
 	<!-- Курс лидара на корпусе (#6715, пол 21.12.2026): чертёж Fusion даёт 0°, на деле лидар повёрнут по часовой на  -->
