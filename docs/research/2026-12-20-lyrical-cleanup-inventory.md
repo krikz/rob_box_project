@@ -355,7 +355,7 @@
 
 | Патч | Кучка (Штурман) | `git apply --check` на чистое 1.5.4 | Что делать |
 |---|---|---|---|
-| `controller_goal_tf_fail.patch`, `controller_goal_tf_epoch.patch` | Nav2 1.5 делает это сам | не прикладываются (`controller_server.cpp` вырос с 681 до 960 строк). `…epoch` не прикладывается и к чистому 1.1.20: он идёт поверх `…fail` | удалить вместе с тестами после первого запуска |
+| `controller_goal_tf_fail.patch`, `controller_goal_tf_epoch.patch` | Nav2 1.5 делает это сам | не прикладываются (`controller_server.cpp` вырос с 681 до 960 строк). `…epoch` не прикладывается и к чистому 1.1.20: он идёт поверх `…fail` | удалить вместе с тестами после первого запуска  **Исполнено:** #6816 — оба патча удалены (копии — в ветке `rollback/humble-2026-12-20`); тест `test_controller_goal_tf_fail.py` остаётся: он про 1.5.4 (отказ TF закрыт штатно), а не про патч; подсказка `build_nav2_goal_check.sh` — на ветку отката |
 | `behavior_costmap_freshness.patch`, `controller_progress_abort.patch`, `controller_stuck_against.patch`, `costmap_publish_on_clear.patch`, `navfn_refuse_unknown_tail.patch` | 1.5 этого не делает | не прикладываются | судьбу решает опыт на стенде; перенос на 1.5.4 лежит черновиком #6411  **Исполнено:** #6411 — все шесть патчей (с `navfn_gradient_origin`) перенесены на 1.5.4 и накладываются в образе (`docker/main/nav2/Dockerfile`, `NAV2_PATCH_SET`), тесты патчей зелёные; #6571 — отказ NavFn кодом 208. Отметил Кузнец 21.12 |
 | `navfn_gradient_origin.patch` | 1.5 этого не делает | **прикладывается как есть** | то же; переносить текст не нужно |
 | `bond_heartbeat_period.patch` | заменён параметром | удалён в ветке | — |
