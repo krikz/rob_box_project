@@ -23,6 +23,10 @@ stt_node:
     # живой Yandex на 30–120 с. До ~7,8 с срок прежний, 15 с — 8,25 с.
     yandex_timeout_per_audio_s: 0.45
     yandex_timeout_margin_s: 1.5
+    # #6702: порядок проходов Yandex по готовой фразе; второй — только при пустом первом. REAL_TIME отвечает через
+    # ~0,28 с на секунду звука (+ partial для перебивания, speaker_tag — диагностика), FULL_DATA — за 0,2–0,6 с на
+    # любой длине (Loki 17–21.12, замер на шуме). Опыт FULL_DATA первым — только с согласия владельца.
+    yandex_phase_order: [REAL_TIME, FULL_DATA]
     yandex_max_retries: 1
     retry_backoff_s: 1.0
     min_text_chars: 3
