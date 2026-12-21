@@ -307,13 +307,31 @@ check_graph() {
     fi
 }
 
+# Строку «жив» сторож пишет раз в 10 мин (container_alert.py: STATUS_EVERY_TICKS × PERIOD_S = 20 × 30 с), первую — на
+# первом такте, через секунду после своего старта. Это снимок на минуту записи, а не «сейчас»: после холодного старта
+# в первой строке красные все контейнеры, что ещё поднимались, и следующие 10 мин другой строки в журнале нет.
+ALERT_STATUS_EVERY_MIN=10
+
 check_health_alert() {
-    local line
-    line=$(docker logs --tail 1 health-alert 2>&1)
-    if [[ "$line" == *"узлов отвечает 3 из 3"* && "$line" == *"красных сейчас 0"* ]]; then
-        verdict 10 "health-alert" PASS "${line#*container_alert: }"
+    local line stamp text written when="" age
+    line=$(docker logs --timestamps --tail 1 health-alert 2>&1)
+    stamp=${line%% *}
+    text=${line#*container_alert: }
+    if [[ "$text" == *"узлов отвечает 3 из 3"* && "$text" == *"красных сейчас 0"* ]]; then
+        verdict 10 "health-alert" PASS "$text"
+        return
+    fi
+    if [[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] && written=$(date -u -d "$stamp" +%s 2>/dev/null); then
+        when="строка от $(date -u -d "@$written" +%H:%M:%SZ), следующая около"
+        when="$when $(date -u -d "@$((written + ALERT_STATUS_EVERY_MIN * 60))" +%H:%M:%SZ) — "
+    fi
+    age=$(age_min health-alert)
+    if [[ "$text" == "жив — "* && "$age" -ge 0 && "$age" -lt "$ALERT_STATUS_EVERY_MIN" ]]; then
+        verdict 10 "health-alert" INFO \
+            "$text — ${when}сторожу $age мин, это его первая строка, стек ещё поднимался: повторить после следующей"
     else
-        verdict 10 "health-alert" FAIL "${line:-пусто} — повторить через 2 мин, прежде чем решать"
+        verdict 10 "health-alert" FAIL \
+            "${text:-пусто} — ${when}строка раз в $ALERT_STATUS_EVERY_MIN мин: повторить после следующей, прежде чем решать"
     fi
 }
 
