@@ -1,0 +1,276 @@
+"""Агент чата студии (#6765, ADR-0177 фаза 2): задача в песочнице, проверка итога кодом, черновик с кнопками.
+
+21.12 Шифу переслал PLY-сканы мастерской: ответчик без инструментов ответил «нажми animate», кнопки не было. Шифу:
+«не надо делать самому — учи студию работать со всем; Гермес сделал бы без вопросов». Hermes и Telegram — подставки.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "scripts" / "telegram"))
+
+import studio_agent as agent  # noqa: E402
+import studio_state as st  # noqa: E402
+
+BODY = (
+    "<b>Робот снял мастерскую в 3D</b>\n\nРобот повернулся на месте, а камера глубины записала комнату.\n\n"
+    "<blockquote expandable>Кадры нарисованы по точкам скана, это не съёмка камерой.</blockquote>\n\n"
+    "#роббокс #какэтоработает"
+)
+
+
+class Bot:
+    def __init__(self):
+        self.calls = []
+
+    def send_message(self, chat_id, text, keyboard=None, parse_mode="HTML", reply_to=None):
+        self.calls.append(("sendMessage", text, keyboard))
+        return {"ok": True, "result": {"message_id": 700 + len(self.calls)}}
+
+    def edit_message_text(self, chat_id, message_id, text, keyboard=None, parse_mode="HTML"):
+        self.calls.append(("editMessageText", text, keyboard))
+        return {"ok": True}
+
+    def send_chat_action(self, chat_id, action):
+        return {"ok": True}
+
+    def send_media(self, chat_id, path, caption="", keyboard=None, above=False):
+        self.calls.append(("sendMedia", str(path), caption, keyboard))
+        return {"ok": True, "result": {"message_id": 801}}
+
+    def texts(self):
+        return [call[1] for call in self.calls if call[0] in ("sendMessage", "editMessageText")]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setattr(agent, "JOBS", tmp_path / "jobs")
+    monkeypatch.setenv("STUDIO_TMP", str(run))
+    monkeypatch.setattr(agent.cs, "SHIFU_CHAT_ID", 1)
+    original = agent.sp.Progress.__init__
+
+    def fast(self, *args, **kwargs):
+        kwargs.setdefault("min_interval", 0.0)
+        kwargs.setdefault("sleep", lambda _s: None)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(agent.sp.Progress, "__init__", fast)
+    scan = tmp_path / "inbox" / "352-cloud.ply"
+    scan.parent.mkdir()
+    scan.write_bytes(b"ply\nformat binary_little_endian 1.0\n")
+    return tmp_path, scan
+
+
+def hermes(tmp_path, post=None, answer="Сделал пролёт по скану: ролик 15 с и пост, черновик выше.", calls=None):
+    """Подставка запуска Hermes: пишет итог в out/ задачи, как это делает агент в песочнице."""
+
+    def runner(cmd, **kwargs):
+        root = Path(cmd[cmd.index("--in") + 1])
+        if calls is not None:
+            calls.append((cmd, (root / "prompt.md").read_text(encoding="utf-8")))
+        out = root / "out"
+        (out / "answer.txt").write_text(answer, encoding="utf-8")
+        if post is not None:
+            (out / "flight.mp4").write_bytes(b"\x00" * 2048)
+            data = post(len(calls or [])) if callable(post) else post
+            (out / "post.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "готово", "")
+
+    return runner
+
+
+def test_the_task_reaches_the_agent_with_his_words_files_and_the_sandbox_paths(env):
+    tmp_path, scan = env
+    files = [{"path": str(scan), "caption": "Сокол: облако"}]
+    root = agent.prepare("a20261221-162656", ["Сделай пролёт изнутри кабинета"], files, ["Шифу: где пост?"])
+    assert (root / "in" / "352-cloud.ply").read_bytes() == scan.read_bytes()
+    prompt = (root / "prompt.md").read_text(encoding="utf-8")
+    assert "/jobs/a20261221-162656/in/352-cloud.ply" in prompt and "подпись: «Сокол: облако»" in prompt
+    assert "«Сделай пролёт изнутри кабинета»" in prompt and "Шифу: где пост?" in prompt
+    assert "{JOB}" not in prompt and "/jobs/a20261221-162656/out/answer.txt" in prompt
+    assert "не проси его нажимать кнопки" in prompt, "бриф агента — из репозитория"
+
+
+def test_hermes_runs_in_the_agent_profile_with_the_terminal_only(env, monkeypatch):
+    tmp_path, scan = env
+    calls = []
+    envs = []
+    monkeypatch.setenv("TG_STUDIO_BOT_TOKEN", "123:secret")
+    root = agent.prepare("a1", ["пролёт"], [], [])
+    inner = hermes(tmp_path, calls=calls)
+
+    def runner(cmd, **kwargs):
+        envs.append(kwargs["env"])
+        return inner(cmd, **kwargs)
+
+    result = agent.run(root, runner)
+    assert "TG_STUDIO_BOT_TOKEN" not in envs[0] and "PATH" in envs[0], "токены studio-watch агенту не передаются"
+    cmd = calls[0][0]
+    assert result["code"] == 0 and cmd[cmd.index("--profile") + 1] == "studioagent"
+    assert cmd[cmd.index("-t") + 1] == "terminal", "file, code_execution и браузер работали бы вне песочницы"
+    assert "--yolo" in cmd and (root / "hermes.out").read_text(encoding="utf-8") == "готово"
+
+
+def test_a_good_post_becomes_a_draft_with_buttons_and_his_answer(env):
+    tmp_path, scan = env
+    path = tmp_path / "state.json"
+    bot = Bot()
+    post = {"title": "Робот снял мастерскую в 3D", "body_html": BODY, "media": "out/flight.mp4"}
+    assert agent.handle(bot, path, ["Сделай пролёт"], [{"path": str(scan), "caption": ""}], lambda *_: None,
+                        runner=hermes(tmp_path, post), quota=lambda: None) is True  # fmt: skip
+    (sent,) = [call for call in bot.calls if call[0] == "sendMedia"]
+    assert sent[1].startswith(str(tmp_path / "run" / "media" / "agent")) and "Робот снял мастерскую в 3D" in sent[2]
+    assert sent[3], "у черновика кнопки"
+    state = st.load_state(path)
+    (record,) = state["posts"].values()
+    assert record["status"] == "proposed" and record["tags"] == ["#роббокс", "#какэтоработает"]
+    assert bot.texts()[-1] == "Сделал пролёт по скану: ролик 15 с и пост, черновик выше."
+    assert "Нажми" not in " ".join(bot.texts())
+
+
+def test_a_post_with_problems_goes_back_to_the_agent_once(env):
+    tmp_path, scan = env
+    kitchen = "<b>Пост</b>\n\nPR #6241 влит. #роббокс #какэтоработает"
+    bad = {"title": "x", "body_html": kitchen, "media": "out/flight.mp4"}
+    good = {"title": "Пост", "body_html": BODY, "media": "out/flight.mp4"}
+    calls = []
+    bot = Bot()
+    ok = agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None,
+                      runner=hermes(tmp_path, lambda n: bad if n == 1 else good, calls=calls),
+                      quota=lambda: None)  # fmt: skip
+    assert ok is True and len(calls) == 2
+    assert "## Проверка нашла в out/post.json" in calls[1][1]
+
+
+def test_media_outside_the_task_is_refused(env):
+    tmp_path, scan = env
+    root = agent.prepare("a2", ["пролёт"], [], [])
+    draft = root / "out" / "post.json"
+    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "/etc/passwd"}), encoding="utf-8")
+    (root / "out" / "answer.txt").write_text("Готово, черновик выше.", encoding="utf-8")
+    answer, post, found = agent.collect(root)
+    assert post["media_path"] == "" and found and "не в out/" in found[0]
+    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "../in/x.mp4"}), encoding="utf-8")
+    (root / "in" / "x.mp4").write_bytes(b"\x00")
+    assert agent.collect(root)[2], "выход из out/ по ../ не проходит"
+
+
+def test_no_answer_and_no_post_is_an_honest_failure(env):
+    tmp_path, _scan = env
+    bot = Bot()
+
+    def silent(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "API error: 529 overloaded")
+
+    assert agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None, runner=silent,
+                        quota=lambda: None) is False  # fmt: skip
+    assert "Не вышло" in bot.texts()[-1] and "529 overloaded" in bot.texts()[-1]
+
+
+def test_words_and_files_arriving_together_are_one_task(env, monkeypatch):
+    tmp_path, scan = env
+    seen = []
+    monkeypatch.setattr(agent, "handle", lambda bot, path, notes, files, out: seen.append((notes, files)))
+    monkeypatch.setattr(agent, "SETTLE", 0.0)
+
+    class Runner:
+        def __init__(self):
+            self.jobs = []
+
+        def submit(self, key, func, *args):
+            self.jobs.append((func, args))
+
+    runner = Runner()
+    agent._PENDING.update(notes=[], files=[], at=0.0, running=False)
+    agent.take(None, tmp_path / "state.json", runner, note="Сделай пролёт")
+    agent.take(None, tmp_path / "state.json", runner, file={"path": str(scan), "caption": "Сокол: облако"})
+    assert len(runner.jobs) == 1, "вторая порция ждёт ту же задачу"
+    func, args = runner.jobs[0]
+    func(*args, sleep=lambda _s: None)
+    assert seen == [(["Сделай пролёт"], [{"path": str(scan), "caption": "Сокол: облако"}])]
+    assert agent._PENDING["running"] is False
+
+
+def test_the_switch_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("STUDIO_AGENT", raising=False)
+    assert agent.enabled() is False
+    monkeypatch.setenv("STUDIO_AGENT", "1")
+    assert agent.enabled() is True
+
+
+def test_the_agent_profile_keeps_tokens_and_network_out_of_the_sandbox():
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "backend: docker" in config and "docker_network: false" in config
+    assert ".env.secrets" not in config and "/docker/studio:" not in config, "секреты студии в песочницу не монтируются"
+    setup = (REPO / "docker" / "studio" / "agent" / "setup.sh").read_text(encoding="utf-8")
+    assert "grep -v '^MINIMAX_API_KEY$'" in setup, "в .env профиля — только ключ модели"
+
+
+QUOTA = {"model_remains": [
+    {"model_name": "general", "end_time": 1797883200000, "current_interval_used_percent": "100%",
+     "current_weekly_used_percent": "11%"},
+    {"model_name": "video", "end_time": 1797897600000, "current_interval_used_percent": "0%"},
+]}  # fmt: skip
+
+
+def test_the_model_window_is_read_from_the_plan():
+    """21.12 проба агента съела 5-часовое окно MiniMax за 18 мин: до сброса молчали студия и Hermes на ключе."""
+    window = agent.quota_used(fetch=lambda: QUOTA)
+    assert window["percent"] == 100 and window["week"] == 11 and window["reset"] == "20:00 UTC"
+    assert agent.quota_used(fetch=lambda: {"model_remains": []}) is None, "окна нет — сторож не мешает"
+
+
+def test_a_busy_model_window_postpones_the_task_instead_of_burning_it(env, monkeypatch):
+    tmp_path, scan = env
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, func, args=()):
+            timers.append((delay, func, args))
+            self.daemon = False
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(agent.threading, "Timer", Timer)
+    bot = Bot()
+
+    def never(cmd, **kwargs):
+        raise AssertionError("агент при занятом окне не запускается")
+
+    busy = {"percent": 64, "week": 11, "reset": "20:00 UTC", "seconds": 600}
+    path = tmp_path / "state.json"
+    assert agent.handle(bot, path, ["пролёт"], [], lambda *_: None, runner=never, quota=lambda: busy) is False
+    assert "занято на 64 %" in bot.texts()[-1] and "начну сам после сброса в 20:00 UTC" in bot.texts()[-1]
+    ((delay, func, args),) = timers
+    assert delay == 720 and func is agent._again and args[2] == ["пролёт"]
+
+
+def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):
+    tmp_path, _scan = env
+    root = agent.prepare("a3", ["пролёт"], [], [])
+    monkeypatch.setattr(agent, "_command", lambda root: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(agent, "POLL", 0.1)
+    result = agent.run(root, quota=lambda: {"percent": 65, "week": 11, "reset": "20:00 UTC", "seconds": 60})
+    assert result["code"] == -1 and "занято на 65 %" in result["reason"] and result["seconds"] < 30
+    assert "модель нужна роботу" in result["reason"]
+
+
+def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
+    tmp_path, _scan = env
+    bot = Bot()
+    week = {"percent": 5, "week": 75, "reset": "20:00 UTC", "seconds": 600}
+    assert agent.handle(bot, tmp_path / "s.json", ["пролёт"], [], lambda *_: None, quota=lambda: week) is False
+    assert "недельный запас модели израсходован на 75 %" in bot.texts()[-1]
+
+
+def test_the_profile_compresses_context_early():
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "compression:\n  enabled: true\n  threshold: 0.06" in config and "max_turns: 40" in config
