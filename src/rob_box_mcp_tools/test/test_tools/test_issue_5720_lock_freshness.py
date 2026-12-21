@@ -98,6 +98,24 @@ def scene(nav):
 
 
 @pytest.mark.unit
+def test_locks_listen_through_the_server_telemetry_feed(nav):
+    """#6604: замки (2×20 Гц) слушает узел подачи телеметрии сервера, а не его большой исполнитель."""
+    from rob_box_mcp_tools import telemetry_feed
+
+    feed_node, server, clock = MagicMock(), MagicMock(), _Clock()
+    server.telemetry_feed = telemetry_feed.TelemetryFeed(feed_node, MagicMock())
+    locks = nav.TwistMuxLocks(server, wait_timeout_sec=0.0, clock=clock)
+
+    server.create_subscription.assert_not_called()
+    deliver = {call.args[1]: call.args[2] for call in feed_node.create_subscription.call_args_list}
+    assert sorted(deliver) == sorted([JOYSTICK, TELEOP])
+    deliver[JOYSTICK](types.SimpleNamespace(data=False))
+    deliver[TELEOP](types.SimpleNamespace(data=False))
+    clock.t += 0.05
+    assert locks.block() is None
+
+
+@pytest.mark.unit
 def test_fresh_free_locks_let_the_goal_through(scene):
     robot, clock, locks = scene
     robot.say(JOYSTICK, False)
