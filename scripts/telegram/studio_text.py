@@ -93,6 +93,56 @@ STOP_PROPER = {
 # Ложные срабатывания отсекаются стоп-словами (STOP_CYRILLIC) и фактами.
 CYRILLIC_NAME_RE = re.compile(r"\b[А-ЯЁ][а-яё]{2,}\b")
 
+# Имя латиницей и кириллицей — одно имя. Шифу пишет «нокия», «силеро», модель — «Nokia», «Silero»: 20.12 пост
+# по его видео дважды отбила проверка за «Nokia», и черновика не было вовсе. Сверяем по общему ключу:
+# кириллица — латиницей, неоднозначные латинские буквы сведены, двойные — в одну. Выдуманное имя («Sasha»
+# при фактах без «Саши») по-прежнему ловится: его нет ни в одной записи.
+_CYR_LAT = str.maketrans(
+    {
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i",
+        "й": "i", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t",
+        "у": "u", "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sh", "ъ": "", "ы": "i", "ь": "",
+        "э": "e", "ю": "iu", "я": "ia",
+    }
+)  # fmt: skip
+_LAT_FOLD = (
+    (re.compile(r"ph"), "f"),
+    (re.compile(r"ck"), "k"),
+    (re.compile(r"c(?=[eiy])"), "s"),
+    (re.compile(r"c(?!h)"), "k"),
+    (re.compile(r"x"), "ks"),
+    (re.compile(r"q"), "k"),
+    (re.compile(r"w"), "v"),
+    (re.compile(r"j"), "dzh"),
+    (re.compile(r"y"), "i"),
+    (re.compile(r"tz"), "ts"),
+)
+TRANSLIT_WORD_RE = re.compile(r"[a-zа-яё]+")
+TRANSLIT_MIN = 3  # букв: короче ключ ничего не различает
+
+
+def translit_key(word: str) -> str:
+    """Ключ слова для сверки латиницы с кириллицей: «Nokia» и «нокия» → «nokia», «Yandex» и «Яндекс» → «iandeks»."""
+    low = (word or "").lower()
+    if re.search(r"[а-яё]", low):
+        key = low.translate(_CYR_LAT)
+    else:
+        key = low
+        for pattern, replacement in _LAT_FOLD:
+            key = pattern.sub(replacement, key)
+    return re.sub(r"(.)\1+", r"\1", key)
+
+
+def translit_keys(blob: str) -> set:
+    """Ключи всех слов текста фактов (``translit_key``)."""
+    return {translit_key(word) for word in TRANSLIT_WORD_RE.findall(blob.lower()) if len(word) >= TRANSLIT_MIN}
+
+
+def known_in_other_script(name: str, keys: set) -> bool:
+    """Имя есть в фактах в другом письме: «Nokia» при «нокия», «Силеро» при «Silero»."""
+    return name.isalpha() and len(name) >= TRANSLIT_MIN and translit_key(name) in keys
+
+
 # Окончания, по которым видно, что слово — обычное глагольное слово, а не имя.
 # Без этого фильтра каждое предложение поста начиналось бы с «ложного имени»
 # («Проверяем», «Работает», «Сделали») и пост отклонялся бы впустую.
@@ -1010,10 +1060,11 @@ def check_against_facts(body: str, facts: list, own_facts: Optional[list] = None
             for part in [fact.get("claim", "") or "", fact.get("source", "") or "", *(fact.get("evidence", []) or [])]
         ]
     ).lower()
+    keys = translit_keys(blob)
     for match in PROPER_RE.findall(plain):
         if match in STOP_PROPER:
             continue
-        if match.lower() not in blob:
+        if match.lower() not in blob and not known_in_other_script(match, keys):
             problems.append(f"имя «{match}» не найдено среди фактов")
 
     for match in CYRILLIC_NAME_RE.findall(plain):
@@ -1037,7 +1088,7 @@ def check_against_facts(body: str, facts: list, own_facts: Optional[list] = None
         if not _looks_like_name(match, plain):
             # Обычное слово с заглавной буквы — не имя.
             continue
-        if lowered not in blob:
+        if lowered not in blob and not known_in_other_script(match, keys):
             problems.append(f"имя «{match}» не найдено среди фактов")
     return problems
 
@@ -1072,6 +1123,24 @@ def extract_tags(body: str) -> list:
     так правило хештегов одно на канал, а не по копии в каждом скрипте.
     """
     return lib.extract_tags(body)
+
+
+def with_tags(body: str, tags: list) -> str:
+    """Хештеги из поля ``tags``, которых нет в тексте, — в его последнюю строку.
+
+    Правило «хештеги последней строкой» модель знает, но 20.12 дважды подряд дала их только полем ``tags``, и пост
+    по видео Шифу не вышел вовсе. Дописать их — работа кода. Хештег не из словаря канала не дописывается: его
+    по-прежнему отбивает проверка.
+    """
+    missing = [tag for tag in dict.fromkeys(tags or []) if tag in lib.TAG_DICTIONARY and tag not in (body or "")]
+    if not missing or not (body or "").strip():
+        return body
+    lines = body.rstrip().split("\n")
+    last = lines[-1].strip()
+    if last and all(word.startswith("#") for word in last.split()):
+        lines[-1] = f"{last} {' '.join(missing)}"
+        return "\n".join(lines)
+    return body.rstrip() + "\n\n" + " ".join(missing)
 
 
 def validate_idea(idea: dict, facts: list) -> list:
@@ -1139,6 +1208,35 @@ def validate_post(
         if pattern.search(body):
             problems.append(f"в тексте {what}")
     problems += code_name_problems(body)
+    problems += distorted_quotes(body, facts)
+    return problems
+
+
+# Цитата в посте — «сказал ровно так». 20.12, сухой прогон дневника: «…у точки аудиотория 101» вместо «аудитория 101»
+# из описания PR. Цитату, почти совпадающую с цитатой фактов, но не дословную, код отбивает с причиной.
+FACT_QUOTE_RE = re.compile(r"«([^«»]{12,})»")
+QUOTE_LIKENESS = 0.85
+
+
+def _quote_norm(text: str) -> str:
+    return " ".join((text or "").lower().replace("ё", "е").split())
+
+
+def distorted_quotes(body: str, facts: list) -> list:
+    """Цитаты фактов, переписанные не слово в слово. Своя цитата модели (ни на что не похожая) — не наше дело здесь."""
+    import difflib
+
+    parts = [part for fact in facts for part in [fact.get("claim") or "", *(fact.get("evidence") or [])]]
+    known = _quote_norm(" ".join(parts))
+    originals = {_quote_norm(quote): quote for quote in FACT_QUOTE_RE.findall(" ".join(parts))}
+    problems = []
+    for quote in FACT_QUOTE_RE.findall(re.sub(r"<[^>]+>", " ", body or "")):
+        said = _quote_norm(quote)
+        if said in known or not originals:
+            continue
+        best = max(originals, key=lambda original: difflib.SequenceMatcher(None, said, original).ratio())
+        if difflib.SequenceMatcher(None, said, best).ratio() >= QUOTE_LIKENESS:
+            problems.append(f"цитата не слово в слово: «{quote[:100]}» — в фактах «{originals[best][:100]}»")
     return problems
 
 
@@ -1330,8 +1428,12 @@ def produce_post(
         return {"error": result["error"]}
     body = (result.get("body_html") or "").strip()
     tags = result.get("tags") or []
+    if isinstance(tags, str):
+        tags = tags.split()
+    tags = [tag for tag in tags if isinstance(tag, str)]
     if not tags:
         tags = lib.extract_tags(body)
+    body = with_tags(body, tags)
     own = facts if idea.get("fact_keys") else None
     problems = validate_post(body, tags, facts, has_media=has_media, own_facts=own)
     if idea.get("file_notes"):

@@ -354,10 +354,22 @@ LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 ISSUE_REF_RE = re.compile(r"\s*\(#\d+\s[^\W\d_]\)|\s*\(?#\d+\)?")  # «(#5767)», «#5767», «(#3780 Б)»
 
 
-def _plain_code(match) -> str:
-    """`РАМКИ` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем."""
+def _plain_code(match, strict: bool = False) -> str:
+    """`РАМКИ`, `Quest` — слово, его оставляем; `face_photo`, `?desk=1`, `a/b.ts` — код, убираем.
+
+    ``strict`` — для подлежащего пункта: там и одно слово латиницей строчными (`running`, `closer`) — имя поля или
+    режима, а не слово для читателя. В середине фразы такое слово оставляем: без него фраза рвётся («релиз под …»).
+    """
     inner = match.group(0).strip("`").strip()
-    return inner if re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner) else ""
+    if not re.fullmatch(r"[^\W_]+(?: [^\W_]+)*", inner):
+        return ""
+    return "" if strict and re.fullmatch(r"[a-z0-9 ]+", inner) else inner
+
+
+def _code_stub(sentence: str) -> bool:
+    """Обрывок вокруг имени из кода: «Поле `closer`.», «Режим `stop`.» — до трёх слов, одно из них — имя латиницей."""
+    names = [span.strip("`").strip() for span in CODE_SPAN_RE.findall(sentence)]
+    return len(sentence.split()) <= 3 and any(re.fullmatch(r"[a-z0-9_.]+", name) for name in names)
 
 
 def _pr_items(body: str) -> list:
@@ -413,17 +425,26 @@ def _public_sentences(item: str) -> str:
     return " ".join(kept)
 
 
+# Кухня внутри строки описания: время по UTC («17.12, 20:30Z» — читателю хватит даты) и номера внутренних сборок
+# в скобках («(образы №52, мир «Перемена»)»). 20.12 черновик дневника вынес их в текст как есть.
+TIME_Z_RE = re.compile(r"(?:,\s*|\s+в\s+|\s+)?\b\d{1,2}:\d{2}(?::\d{2})?Z\b")
+KITCHEN_NOTE_RE = re.compile(r"\s*\([^()]*№\s*\d+[^()]*\)")
+
+
 def _evidence_line(text: str) -> str:
     line = BULLET_RE.sub("", text.strip())
     line = re.sub(r"<[^>]+>", "", LINK_RE.sub(r"\1", line)).replace("**", "").replace("__", "")
     lead = CODE_SPAN_RE.match(line)
-    if lead and not _plain_code(lead):
+    if lead and not _plain_code(lead, strict=True):
         return ""  # подлежащее пункта — код: без него остаётся обрубок («перегенерирован.», «— шар домой»)
+    line = " ".join(part for part in SENTENCE_SPLIT_RE.split(line) if not _code_stub(part))
     line = CODE_GROUP_RE.sub("", line)
     if len(CODE_SPAN_RE.findall(line)) > 1:
         return ""  # пункт про код: топики, классы, команды — кухня
     line = ISSUE_REF_RE.sub("", CODE_SPAN_RE.sub(_plain_code, line))
-    line = re.sub(r"\s+([:;,.])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
+    line = KITCHEN_NOTE_RE.sub("", TIME_Z_RE.sub("", line))
+    line = re.sub(r"\s*\(\s*\)", "", line)  # «(09:26Z)» без времени — пустые скобки
+    line = re.sub(r"\s+([:;,.)])", r"\1", re.sub(r"\s{2,}", " ", line)).strip()
     if len(line) > EVIDENCE_LINE_CHARS:
         head = line[:EVIDENCE_LINE_CHARS]
         sentence = head.rfind(". ")
@@ -434,8 +455,15 @@ def _evidence_line(text: str) -> str:
 # Раздел «Проверка» в описании PR — список команд и счётчиков (тесты, мутации, журналы). Читателю из него нужно
 # одно: ГДЕ проверено. Раздел «Не проверено» нужен целиком — это граница, за которую пост заходить не должен.
 CHECK_SECTION_RE = re.compile(r"(?i)провер|тест|test|check")
+CHECK_LEAD_RE = re.compile(r"(?i)^\W*провер")  # «Проверки локально: …» — абзац о проверках без раздела «## Проверка»
 UNCHECKED_SECTION_RE = re.compile(r"(?i)не\s+провер|не\s+сделан|не\s+покрыт|границы\s+провер")
 WHERE_CHECKED_RE = re.compile(r"(?i)симулятор|эмулятор|стенд|\bhil\b|шлем|робот|вживую|в\s+железе")
+# Строка про тесты, гарды, CI — кухня, если в ней не сказано, ГДЕ проверено: «тесты разворота под каталог робота» —
+# не «на роботе», хотя слово «робот» в ней есть (20.12, сухой прогон дневника по PR #6285).
+TEST_TALK_RE = re.compile(r"(?i)\bтест(?:ы|ов|ам|ами|ах)?\b|\bгард(?:ы|ов|ам|ами|ах)?\b|монорепо|\bCI\b")
+CHECKED_ON_RE = re.compile(
+    r"(?i)на\s+(?:\w+\s+)?робот|в\s+симулятор|на\s+стенд|в\s+(?:vr-)?эмулятор|\bhil\b|в\s+(?:\w+\s+)?шлем|вживую|в\s+железе"
+)
 UNCHECKED_PREFIX = "Не проверено: "
 
 
@@ -454,14 +482,24 @@ def pr_evidence(body: str) -> list:
     """Пункты описания PR, которые можно сказать читателю: что изменилось и где проверено. Нет описания — []."""
     lines = []
     for section, item in _pr_items(body):
-        if item.startswith(EVIDENCE_SPECIAL) or EVIDENCE_SKIP_RE.search(item):
+        if item.startswith(EVIDENCE_SPECIAL):
+            continue
+        if EVIDENCE_SKIP_RE.search(item):
+            # «На роботе — не проверено: после выкатки — стенд у vector» — граница проверки важнее имени агента:
+            # без неё пост по PR #6285 вышел с «проверка прошла» (20.12). Оставляем, ГДЕ не проверено.
+            head = BULLET_RE.sub("", item.strip()).split(": ", 1)[0]
+            if UNCHECKED_SECTION_RE.search(head) and not EVIDENCE_SKIP_RE.search(head):
+                lines.append(_evidence_line(head.rstrip(" .—–") + "."))
             continue
         if UNCHECKED_SECTION_RE.search(section):
             line = _unchecked_line(item)
         else:
             item = _public_sentences(item)
-            if CHECK_SECTION_RE.search(section) and not (WHERE_CHECKED_RE.search(item) or EVIDENCE_CHECK_RE.search(item)):
-                continue  # «Мутации: 20 правок — пойманы все», «заливки по размерам за 25 с…» — кухня проверки
+            about_checks = CHECK_SECTION_RE.search(section) or CHECK_LEAD_RE.search(item)
+            if about_checks and not (WHERE_CHECKED_RE.search(item) or UNCHECKED_SECTION_RE.search(item)):
+                continue  # «Мутации: 20 правок — пойманы все», «Проверки локально: тесты пина — OK» — кухня проверки
+            if TEST_TALK_RE.search(item) and not (CHECKED_ON_RE.search(item) or UNCHECKED_SECTION_RE.search(item)):
+                continue  # «0.7.170 — тесты разворота под каталог робота»: про тесты, а не про то, что умеет робот
             line = _evidence_line(item)
         # «Проверки на стенде:» — заголовок списка, «По фактам студии тема —» — подводка к блоку кода: не факты
         if len(line) >= 12 and not line.endswith((":", "—", "–")):

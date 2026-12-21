@@ -278,3 +278,75 @@ def test_idea_with_invented_source_is_rejected():
     }
     problems = text_mod.validate_idea(idea, make_facts())
     assert any("не найден среди фактов" in p for p in problems)
+
+
+# --- 20.12: пост по видео Шифу дважды отбит за «Nokia» и хештеги только полем tags ----------------
+
+
+def file_facts():
+    """Слова Шифу о видео — кириллицей, как он пишет; справка — латиницей."""
+    return [
+        {
+            "claim": "Товарищ Шифу прислал видео для поста в канал",
+            "source": "личка студии, файл 358-file_17.mp4",
+            "evidence": [
+                "Что на файле, со слов товарища Шифу: робот играет мелодию нокия, отваливается минимакс, "
+                "озвучка переключается на Яндекс, потом на силеро.",
+                "Справка: голос робота — Yandex SpeechKit.",
+            ],
+        }
+    ]
+
+
+def test_a_name_in_latin_matches_his_cyrillic_spelling():
+    body = "Робот играет мелодию Nokia. Когда отваливается MiniMax, голос берёт Silero, а потом Яндекс."
+    assert text_mod.check_against_facts(body, file_facts()) == []
+
+
+def test_a_name_in_cyrillic_matches_the_latin_spelling_in_facts():
+    facts = [{"claim": "Голос робота — Yandex SpeechKit", "source": "PR #6001", "evidence": []}]
+    assert text_mod.check_against_facts("Голос робота даёт Яндекс.", facts) == []
+    assert any("Яндекс" in problem for problem in text_mod.check_against_facts("Голос даёт Яндекс.", make_facts()))
+
+
+def test_an_invented_name_is_still_rejected_in_either_script():
+    problems = text_mod.check_against_facts("Мелодию выбрал Sasha, а Саша её включил.", file_facts())
+    assert any("Sasha" in problem for problem in problems)
+    assert any("Саша" in problem for problem in problems)
+
+
+def test_translit_key_folds_both_scripts_to_one_key():
+    assert text_mod.translit_key("Nokia") == text_mod.translit_key("нокия") == "nokia"
+    assert text_mod.translit_key("Yandex") == text_mod.translit_key("Яндекс") == "iandeks"
+    assert text_mod.translit_key("Silero") == text_mod.translit_key("силеро")
+    assert text_mod.translit_key("Windows") == text_mod.translit_key("Виндовс")
+    assert text_mod.translit_key("Nokia") != text_mod.translit_key("Нико")
+
+
+def test_tags_only_in_the_field_go_to_the_last_line():
+    body = "<b>Робот не сломался</b>\n\nОзвучка отвалилась, голос переключился."
+    fixed = text_mod.with_tags(body, ["#роббокс", "#голос"])
+    assert fixed == body + "\n\n#роббокс #голос"
+    assert text_mod.validate_post(fixed, ["#роббокс", "#голос"], file_facts(), has_media=True) == []
+
+
+def test_missing_tags_join_an_existing_tag_line_and_unknown_tags_are_not_added():
+    body = "<b>Робот не сломался</b>\n\n#роббокс"
+    assert text_mod.with_tags(body, ["#роббокс", "#голос", "#придуманныйтег"]) == body + " #голос"
+    assert text_mod.with_tags(body, ["#роббокс"]) == body, "всё на месте — текст не трогаем"
+    assert text_mod.with_tags("", ["#роббокс"]) == ""
+
+
+def test_produce_post_passes_when_the_model_gave_tags_only_as_a_field(monkeypatch):
+    monkeypatch.setattr(
+        text_mod,
+        "call_minimax",
+        lambda prompt, **kwargs: {
+            "body_html": "<b>Робот не сломался</b>\n\nИграет Nokia, голос переходит на Silero.",
+            "tags": ["#роббокс", "#голос"],
+        },
+    )
+    idea = {"title": "Пост к файлу", "show": "видео", "deadline": "", "media_ref": ""}
+    produced = text_mod.produce_post(idea, file_facts(), has_media=True)
+    assert produced["ok"], produced["problems"]
+    assert produced["body_html"].endswith("\n\n#роббокс #голос")

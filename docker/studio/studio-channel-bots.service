@@ -27,7 +27,9 @@ Restart=always
 RestartSec=10
 KillSignal=SIGTERM
 TimeoutStopSec=20
-MemoryMax=1G
+# Ролик канала по просьбе хозяина (studio_channel_agent) собирается внутри сервиса: рендер из съёмки — пик 2,5 ГБ
+# (замер 20.12: 5 клипов 1080p, 4 процесса). При 1G OOM-killer убил сервис посреди сборки, хозяин ответа не получил.
+MemoryMax=4G
 
 [Install]
 WantedBy=default.target
