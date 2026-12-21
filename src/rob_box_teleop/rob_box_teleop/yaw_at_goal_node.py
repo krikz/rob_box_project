@@ -285,6 +285,11 @@ class YawAtGoal:
         if self._tf_listener is not None or self._ticks % self._odom_every == 0:
             self._odom_gate.open()
 
+    def odom_sample(self) -> Optional[tuple]:
+        """Последний замер колёсной одометрии ``(x, y, время)`` или ``None``: им считает пройденное сторож продвижения
+        к цели (#6753) — без второй подписки на поток 50 Гц."""
+        return None if self._odom is None else (self._odom[0], self._odom[1], self._odom[3])
+
     def _turn_rate(self, now: float) -> Optional[float]:
         """Угловая скорость шасси по свежей колёсной одометрии, иначе ``None``."""
         return None if self._fresh_odom(now) is None else self._odom_wz

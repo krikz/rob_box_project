@@ -13,6 +13,9 @@
 Каждое срабатывание пишется в журнал с ``goal_id`` и временем.
 Выход по SIGTERM (``docker stop``) — чистый: нода запускается без ``ros2 run`` и сама ловит SIGTERM.
 
+Там же сторож продвижения к цели (#6753, ``goal_progress_runner``): путь до цели ``navigate_to_pose`` не
+сокращается 30 с (цель за увиденной стеной) — цель снимается, а не бродит до срока клиента.
+
 Там же сторож локализации (#5379, шаг 2, ``localization_guard_runner``): пока ``/odom`` или поза узла карты
 молчат, цели навигации снимаются — робот не едет по карте, на которой себя не знает.
 """
@@ -31,6 +34,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, HaltTwist
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop.ros_exit import shutdown_rclpy
+from rob_box_teleop.goal_progress_runner import GoalProgressRunner
 from rob_box_teleop.localization_guard_runner import LocalizationGuardRunner
 from rob_box_teleop.yaw_at_goal_node import YawAtGoal
 
@@ -104,6 +108,8 @@ class FollowPathWatchdogNode(Node):
         self._loc_guard = LocalizationGuardRunner(
             self, lambda: self._parents, lambda: self._follow, self._cancel_client, self._halt_twist
         )
+        # #6753: путь до цели navigate_to_pose не сокращается (цель за стеной) — цель снимается раньше срока клиента.
+        self._progress = GoalProgressRunner(self, lambda: self._parents, self._halt_twist, self._yaw.odom_sample)
         sources = ", ".join(source for source, _ in PARENT_STATUS_TOPICS)
         self.get_logger().info(f"#4458 сторож сирот FollowPath: orphan_timeout_s={self._timeout} источники={sources}")
 
@@ -138,6 +144,7 @@ class FollowPathWatchdogNode(Node):
     def _tick(self) -> None:
         now = self._now()
         self._loc_guard.tick(now)
+        self._progress.tick(now)
         parents = tuple((source, goals) for source, goals in self._parents.items())
         decision = fo.decide(self._state, now, parents, self._follow, self._timeout)
         if decision.cancel and not self._cancel_client.service_is_ready():
