@@ -1263,8 +1263,9 @@ class STTNode(Node):
 
         ADR-0101 §3.3.5 / Issue #2536 (PR-E): решение принимает
         ``OccasionGate`` — ``Occasion(kind="unclear_acknowledgement")``
-        → ``may_speak`` → ``ALLOW``/``DEFER``. На ``ALLOW`` публикуем
-        SSML-payload, вызываем ``mark_consumed`` и обновляем
+        → ``may_speak`` → ``ALLOW``/``DEFER``. На ``ALLOW`` отдаём фразу
+        владельцу речи (``speech_client.say``: голый текст, эмоция ``confused``),
+        вызываем ``mark_consumed`` и обновляем
         ``self._last_unclear_at`` (метрика, уйдёт в PR-F когда выпилим
         прямое чтение ``unclear_cooldown_s``).
         """

@@ -17,6 +17,7 @@ issue #979.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from types import SimpleNamespace
@@ -182,20 +183,24 @@ def _ensure_optional_deps(monkeypatch):
     # mock-объекты от других test-файлов, например test_dialogue_shell).
     import rob_box_voice  # noqa: F401 — пакет уже импортирован; нужен для delattr
 
-    for cached in [
-        "rob_box_voice.stt_node",
-    ]:
-        sys.modules.pop(cached, None)
-        # sys.modules.pop() НЕ очищает атрибут пакета (rob_box_voice.stt_node):
-        # `from rob_box_voice import stt_node` вернёт СТАРЫЙ модуль со ссылками
-        # на mock прошлого теста (межтестовое загрязнение — видно в
-        # TestYandexSpeakerAnalysisConfig: во втором тесте StreamingOptions
-        # «не вызывался», т.к. вызовы шли в старый mock). Удаляем атрибут.
-        _leaf = cached.split(".")[-1]
-        if hasattr(rob_box_voice, _leaf):
-            delattr(rob_box_voice, _leaf)
+    # sys.modules.pop() НЕ очищает атрибут пакета (rob_box_voice.stt_node):
+    # `from rob_box_voice import stt_node` вернёт СТАРЫЙ модуль со ссылками
+    # на mock прошлого теста (межтестовое загрязнение — видно в
+    # TestYandexSpeakerAnalysisConfig: во втором тесте StreamingOptions
+    # «не вызывался», т.к. вызовы шли в старый mock). Удаляем и атрибут.
+    _forget_stt_node(rob_box_voice)
     _ensure_rclpy_mock(monkeypatch)
     yield
+    # И после теста: в test/unit этот файл делит процесс с другими тестами пакета - stt_node, собранный поверх
+    # заглушек rclpy, не должен достаться им из sys.modules (monkeypatch вернёт rclpy, но не выгрузит stt_node).
+    _forget_stt_node(rob_box_voice)
+
+
+def _forget_stt_node(package):
+    """Выгрузить ``rob_box_voice.stt_node``: из ``sys.modules`` и атрибут пакета."""
+    sys.modules.pop("rob_box_voice.stt_node", None)
+    if hasattr(package, "stt_node"):
+        delattr(package, "stt_node")
 
 
 # Импорт ПОСЛЕ autouse-фикстуры, чтобы она зарегистрировала mock-модули
@@ -778,10 +783,11 @@ class TestRecognizeWithFallback:
         stt_node.recognizer = MagicMock()
         stt_node.stt_fallback_on_empty = True  # #6214: фолбек на пустом ответе включён — проверяем склейку
         stt_node._recognize_yandex = MagicMock(return_value=None)
-        stt_node._recognize_vosk = MagicMock(return_value="стоп")  # 4 chars
+        # 4 буквы; не «стоп»: он в knowledge.SHORT_ANSWERS, порог длины его не касается
+        stt_node._recognize_vosk = MagicMock(return_value="окно")
 
         text, attempts = stt_node._recognize_with_fallback(b"\x00" * 1000)
-        assert text == "стоп"  # не None: rejected(short), не rejected(empty)
+        assert text == "окно"  # не None: rejected(short), не rejected(empty)
         assert attempts[-1].reason == "low_confidence"
 
 
@@ -802,7 +808,9 @@ class TestSpeakUnclear:
         assert stt_node._speech_client_pubs["request"].publish.call_count == 1
         payload = stt_node._speech_client_pubs["request"].publish.call_args[0][0].text
         assert "Не расслышал, скажи ещё раз" in payload
-        assert "<speak>" in payload
+        # speech_client.say отдаёт голый текст реплики, эмоция - отдельным полем запроса (не SSML)
+        assert "<speak>" not in payload
+        assert stt_node._speech_client_pubs["request"].publish.call_args[0][0].emotion == "confused"
 
     def test_cooldown_blocks_repeat(self, stt_node):
         stt_node._speech_client_pubs = {"request": MagicMock()}
@@ -844,8 +852,8 @@ class TestSpeakUnclear:
         """#4501: короткий rejected вне окна приветствия — одна фраза кода, не Utterance."""
         stt_node._speech_client_pubs = {"request": MagicMock()}
         stt_node._last_unclear_at = 0.0
-        # Короткий текст "не" (2 chars < min_text_chars=3) → rejected(short)
-        stt_node._recognize_with_fallback = MagicMock(return_value=("не", []))
+        # Обрывок "ро" (2 chars < min_text_chars=3) → rejected(short). Не «не»: оно в knowledge.SHORT_ANSWERS
+        stt_node._recognize_with_fallback = MagicMock(return_value=("ро", []))
         stt_node.utterance_pub = MagicMock()
         stt_node.state_pub = MagicMock()
 
@@ -857,13 +865,13 @@ class TestSpeakUnclear:
         assert stt_node._speech_client_pubs["request"].publish.call_count == 1
 
     def test_speech_audio_callback_vosk_garbage_asks_once_outside_greeting(self, stt_node):
-        """#4501: Yandex empty → Vosk «не» вне окна приветствия — одна фраза, не Utterance. Фолбек на пустом ответе
+        """#4501: Yandex empty → Vosk «ро» вне окна приветствия — одна фраза, не Utterance. Фолбек на пустом ответе
         здесь включён (#6214: по умолчанию выключен) — проверяется ветка мусора Vosk, а не цепочка."""
         stt_node.yandex_stub = MagicMock()
         stt_node.recognizer = MagicMock()
         stt_node.stt_fallback_on_empty = True
         stt_node._recognize_yandex = MagicMock(return_value=None)  # empty x2
-        stt_node._recognize_vosk = MagicMock(return_value="не")  # 2 chars мусор
+        stt_node._recognize_vosk = MagicMock(return_value="ро")  # 2 chars мусор (не «не» - это ответ да/нет)
         stt_node._speech_client_pubs = {"request": MagicMock()}
         stt_node.utterance_pub = MagicMock()
         stt_node.state_pub = MagicMock()
@@ -1340,6 +1348,17 @@ class TestTelemetryPhraseToAccept:
         assert telemetry == []
 
 
+def _pretend_vosk_model_dir(monkeypatch):
+    """Каталог модели Vosk «есть на диске»: ``os.path.isdir`` истинен для всего, что не настоящий файл.
+
+    Не голое ``lambda _p: True``: на Python 3.14 ``Path.is_dir()`` идёт через ``os.path.isdir``, и загрузчик профиля
+    продукта принимал настоящий файл ``assistant.yaml`` за каталог - ``…/assistant.yaml/assistant.yaml: файла нет``
+    (на 3.12 ``is_dir`` шёл через ``stat`` и подмену не видел).
+    """
+    is_file = os.path.isfile
+    monkeypatch.setattr("os.path.isdir", lambda path: not is_file(path))
+
+
 class TestVoskLazyLoad:
     """Issue #2609 — Vosk грузится при первом fallback, а не на старте.
 
@@ -1349,7 +1368,7 @@ class TestVoskLazyLoad:
 
     @staticmethod
     def _node_with_model_on_disk(monkeypatch):
-        monkeypatch.setattr("os.path.isdir", lambda _p: True)
+        _pretend_vosk_model_dir(monkeypatch)
         node = _make_stt_node_stub()
         from rob_box_voice import stt_node as stt_node_module
 
@@ -1402,7 +1421,7 @@ class TestVoskLazyLoad:
 
 def test_vosk_adapter_prepare_loads_model_outside_timeout(monkeypatch):
     """Issue #2609 — загрузка Vosk не должна съедать таймаут первой фразы."""
-    monkeypatch.setattr("os.path.isdir", lambda _p: True)
+    _pretend_vosk_model_dir(monkeypatch)
     node = _make_stt_node_stub()
     from rob_box_voice import stt_node as mod
 

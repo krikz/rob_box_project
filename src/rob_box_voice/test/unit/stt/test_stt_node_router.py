@@ -136,13 +136,18 @@ def _ensure_optional_deps(monkeypatch):
     """autouse: rclpy/vosk/grpc/yandex замоканы для каждого теста."""
     import rob_box_voice  # noqa: F401
 
-    for cached in ["rob_box_voice.stt_node"]:
-        sys.modules.pop(cached, None)
-        _leaf = cached.split(".")[-1]
-        if hasattr(rob_box_voice, _leaf):
-            delattr(rob_box_voice, _leaf)
+    _forget_stt_node(rob_box_voice)
     _ensure_rclpy_mock(monkeypatch)
     yield
+    # И после теста: stt_node поверх заглушек rclpy не должен достаться соседям по процессу (test/unit).
+    _forget_stt_node(rob_box_voice)
+
+
+def _forget_stt_node(package):
+    """Выгрузить ``rob_box_voice.stt_node``: из ``sys.modules`` и атрибут пакета."""
+    sys.modules.pop("rob_box_voice.stt_node", None)
+    if hasattr(package, "stt_node"):
+        delattr(package, "stt_node")
 
 
 def _make_node(**overrides):
@@ -527,17 +532,18 @@ class TestWakeRejectionLogging:
 
     def test_short_text_rejection_is_distinct_from_empty(self):
         node, infos, _warnings = self._node_with_log_capture()
-        _run_route(node, "wake", "не")
+        # Обрывок, а не «не»: «не» в knowledge.SHORT_ANSWERS и порог длины не проходит вовсе
+        _run_route(node, "wake", "ро")
         joined = " ".join(infos)
         assert "короткое" in joined
-        assert '"не"' in joined
+        assert '"ро"' in joined
         assert "пусто" not in joined
         assert "без operator-вейка" not in joined
 
     def test_wake_rejection_still_silent_no_unclear_prompt(self):
         """Инвариант 6a не тронут: на wake-сегменте робот не переспрашивает."""
         node, _infos, _warnings = self._node_with_log_capture()
-        _run_route(node, "wake", "не")
+        _run_route(node, "wake", "ро")
         node._maybe_speak_unclear.assert_not_called()
 
     def test_respeaker_short_text_outside_greeting_asks_once(self):
