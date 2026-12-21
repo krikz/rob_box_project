@@ -156,8 +156,8 @@ same_commit() {
 }
 
 check_containers() {
-    local name line status health restarts image image_id tag problems="" warn=""
-    local -a commits=() names=() refs=() ids=()
+    local name line status health restarts image image_id tag channel same candidate_channels problems="" warn=""
+    local -a commits=() channels=() names=() refs=() ids=()
     for name in "${DISTRO_SERVICES[@]}" "${PLATFORM_SERVICES[@]}"; do
         line=$(docker inspect -f \
             '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}|{{.Image}}' \
@@ -182,6 +182,8 @@ check_containers() {
                 case "$tag" in
                     *-"$DISTRO"-*)
                         commits+=("${tag##*-}")
+                        channel="${tag%-*}"
+                        channels+=("${channel##*-}")  # test | dev: канал пинов набора (с перевода на develop — dev)
                         names+=("$name")
                         refs+=("$image")
                         ids+=("$image_id")
@@ -212,10 +214,22 @@ check_containers() {
     fi
     for candidate in "${candidates[@]}"; do
         retagged=""
+        # Каналы тега набора: у служб на его коммите (набор с develop — dev-<sha>, ветки испытания — test-<sha>).
+        candidate_channels=""
+        for i in "${!commits[@]}"; do
+            [ "${commits[$i]}" = "$candidate" ] && candidate_channels="$candidate_channels ${channels[$i]}"
+        done
         for i in "${!commits[@]}"; do
             [ "${commits[$i]}" != "$candidate" ] || continue
-            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$candidate" 2>/dev/null)
-            if [ -z "$expected_id" ] || [ "$expected_id" != "${ids[$i]}" ]; then
+            same=""
+            for channel in $(printf '%s\n' $candidate_channels "${channels[$i]}" | awk '!seen[$0]++'); do
+                expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*-*}-$channel-$candidate" 2>/dev/null)
+                if [ -n "$expected_id" ] && [ "$expected_id" = "${ids[$i]}" ]; then
+                    same=1
+                    break
+                fi
+            done
+            if [ -z "$same" ]; then
                 retagged="-"
                 break
             fi
