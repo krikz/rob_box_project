@@ -78,7 +78,7 @@ except ImportError as exc:  # noqa: BLE001
 
 
 #: Топик, в котором TTSNode публикует готовые PCM-чанки.
-#: Совпадает с дефолтом src/rob_box_voice/config/tts_node.yaml:audio_topic.
+#: Совпадает с дефолтом docker/sound/config/voice_assistant/tts_node.yaml:audio_topic.
 DEFAULT_AUDIO_TOPIC = "/voice/audio/speech"
 
 #: Топик, в который speaker пишет «распознанную речь» от лица STT.

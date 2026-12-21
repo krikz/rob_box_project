@@ -574,7 +574,7 @@ class TestConfirm:
 #    Исправление: _guess_pkg_root() возвращает None вместо IndexError, когда
 #    предков не хватает, и _import_face_store() сначала пробует ОБЫЧНЫЙ
 #    импорт (работает, если пакет уже на PYTHONPATH — ровно так после
-#    `source /opt/ros/humble/setup.bash && source /ws/install/setup.bash`
+#    `source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash`
 #    внутри контейнера) и достраивает sys.path только запасным вариантом.
 # ============================================================================
 

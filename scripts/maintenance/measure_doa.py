@@ -29,7 +29,7 @@
 Запуск на Sound Pi (ReSpeaker там с ADR-0159; скрипт в контейнер не смонтирован — копируем):
     docker cp scripts/maintenance/measure_doa.py voice-assistant:/tmp/measure_doa.py
     docker exec -it voice-assistant bash -lc \\
-      'source /opt/ros/humble/setup.bash && \\
+      'source /opt/ros/$ROS_DISTRO/setup.bash && \\
        python3 /tmp/measure_doa.py measure --angle 90 --window-s 20 --splits 4 --csv /tmp/doa.csv'
     ... повторить для других углов (CSV дописывается) ...
     docker exec voice-assistant python3 /tmp/measure_doa.py summary --csv /tmp/doa.csv
@@ -413,7 +413,7 @@ def _run_measure(args: argparse.Namespace) -> int:
     except ImportError as e:
         print(
             f"[measure_doa] rclpy недоступен ({e}): measure запускается в контейнере "
-            "voice-assistant после `source /opt/ros/humble/setup.bash`",
+            "voice-assistant после `source /opt/ros/$ROS_DISTRO/setup.bash`",
             file=sys.stderr,
         )
         return 1
@@ -486,6 +486,10 @@ def _run_measure(args: argparse.Namespace) -> int:
 
 
 def _run_summary(args: argparse.Namespace) -> int:
+    if not os.path.exists(args.csv):
+        # measure без единого замера файла не создаёт («записано 0 строк»): данных нет — код 2, не трассировка (#6428).
+        print(f"[measure_doa] нет файла {args.csv}: замеров не было", file=sys.stderr)
+        return 2
     segs = segments_from_rows(read_csv(args.csv))
     if not segs:
         print("[measure_doa] в CSV нет замеров", file=sys.stderr)

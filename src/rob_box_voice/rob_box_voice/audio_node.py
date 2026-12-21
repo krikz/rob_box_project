@@ -362,9 +362,9 @@ class AudioNode(Node):
                     f'применён. Дефолт firmware = 3 (180Hz), режет «Р».'
                 )
             else:
-                self.get_logger().warning(
-                    '  HPFONOFF: write_parameter вернул False '
-                    '(устройство занято?). Используется дефолт firmware.'
+                self.get_logger().info(
+                    '  HPFONOFF: не записан — запись параметров ReSpeaker выключена (#6403), '
+                    'работает дефолт прошивки (3 = 180 Гц).'
                 )
         except Exception as e:  # noqa: BLE001 — фича не критична
             self.get_logger().warning(

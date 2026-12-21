@@ -195,8 +195,11 @@ def test_node_checks_name_the_node_executable() -> None:
     """
     main = _healthchecks(REPO_ROOT / "docker" / "main" / "docker-compose.yaml")
     sound = _healthchecks(REPO_ROOT / "docker" / "sound" / "docker-compose.yaml")
+    # Lyrical (#6302): в twist-mux два узла — mux и twist_stamper (штамп времени для diff_drive_controller), оба нужны.
+    assert main["twist-mux"] == (
+        "CMD-SHELL pgrep -f '[l]ib/twist_mux/twist_mux' && pgrep -f '[l]ib/twist_stamper/twist_stamper' || exit 1"
+    )
     expected = {
-        "twist-mux": "[l]ib/twist_mux/twist_mux",
         "ros2-control": "[l]ib/controller_manager/ros2_control_node",
         "teleop": "[l]ib/rob_box_teleop/joystick_control_node",
         "proximity-guard": "[r]ob_box_teleop.proximity_guard_node",

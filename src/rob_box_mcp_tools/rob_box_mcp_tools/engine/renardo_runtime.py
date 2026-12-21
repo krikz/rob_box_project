@@ -15,7 +15,8 @@
    эффекты ``effect_manager.reload()`` (live 05.08: без них ``reverb``/``volume`` not found — тишина),
    5 с на компиляцию, проба критичных синтов ``/s_new`` пачками (:mod:`.synth_probe`) с досылкой пропавших
    (до 3 раундов);
-5. подтверждённая палитра — строки прелоада ``SynthDef in scsynth: X`` из лога sclang (#2838).
+5. подтверждённая палитра — строки прелоада ``SynthDef in scsynth: X`` из лога sclang (#2838);
+6. клок Renardo опрашивает очередь раз в 10 мс, а не 0,1 мс (:func:`quiet_clock`, #6576).
 
 Шаги 1–4 на роботе долгие (с пробой по одному синту — 35 с), поэтому сервер тулов поднимает Renardo в фоне
 (:meth:`RenardoRuntime.boot_in_background`, #5636): тулы отвечают сразу, а заказ музыки до конца подъёма получает
@@ -94,6 +95,23 @@ def osc_message(address: str, *args: Any) -> bytes:
         else:
             msg.extend(struct.pack(">f", float(value)))
     return bytes(msg)
+
+
+#: ``TempoClock.run`` Renardo крутит ``sleep(sleep_values[CPU_USAGE])`` при ``sleep_values = [0.01, 0.001, 0.0001]``,
+#: и ``CPU_USAGE = 2`` по умолчанию (``renardo_lib/Settings/conf.py``): очередь опрашивается каждые 0,1 мс всю жизнь
+#: сервера тулов, с музыкой и без (#6576: ``mcp_server`` на Sound Pi — 31 % ядра, на ПК поток клока — 16 из 20 %).
+#: ``0`` — раз в 10 мс (каркас цикла на ПК: 4095 → 97 оборотов/с, 9,9 → 0,6 % ядра). Ритм не страдает: блок, взятый
+#: с опозданием, ``TempoClock.__run_block`` шлёт с меткой «доля + задержка», вычитая опоздание, а задержка клока —
+#: :data:`renardo_adapter.V2_CLOCK_LATENCY_S` (0,5 с), 10 мс в неё укладываются.
+CLOCK_CPU_USAGE = 0
+
+
+def quiet_clock(rt: Any) -> None:
+    """Клок Renardo — опрос очереди раз в 10 мс (:data:`CLOCK_CPU_USAGE`, #6576). Клока нет — ничего: подъём не
+    ломается из-за настройки скорости опроса."""
+    clock = getattr(rt, "Clock", None)
+    if clock is not None and hasattr(clock, "set_cpu_usage"):
+        clock.set_cpu_usage(CLOCK_CPU_USAGE)
 
 
 def _import_renardo() -> Any:
@@ -227,6 +245,7 @@ class RenardoRuntime:
                 self._server_confirmed = load_confirmed_synths(self._sclang_log_path)
                 try:
                     rt = _import_renardo()
+                    quiet_clock(rt)
                     if not rt.Server.booted:
                         rt.Server.init_connection()
                     self._attach_reply_listener(rt)

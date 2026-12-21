@@ -3,7 +3,8 @@
 Тонкая нода на Main Pi (контейнер ``proximity-guard`` на образе teleop). Решает всё ``rob_box_teleop.proximity``;
 нода подаёт туда скан и скорость и публикует решённое через готовые механизмы:
 
-* ``/scan`` (``LaserScan``) -> точки в ``base_footprint`` (поза лидара — из TF, статическая);
+* ``/scan`` (``LaserScan``) -> точки в ``base_footprint`` (поза лидара — из TF, статическая; перечитывается,
+  когда ``/tf_static`` издан заново);
 * ``/diff_drive_controller/odom`` (``Odometry``, 50 Гц) -> «в движении» и куда едет корпус. Колёсная одометрия,
   а не ``/odom``: тот публикует rtabmap icp_odometry (10 Гц, живёт вместе с rtabmap), см. controller_manager.yaml;
 * входы twist_mux (список и таймауты — из ``twist_mux.yaml``, кроме ``cmd_vel_emergency``) -> какая команда
@@ -17,7 +18,9 @@
   уходят на настоящего робота (#4470; по умолчанию звучат):
   вместо них одна строка в журнал на вход в зону; мигалка и стоп работают как всегда;
 * голос: фраза кода (``Utterance``) в ``SpeechRequest`` через ``speech_client``, автор ``system`` — как у
-  joystick_control_node; озвучивает владелец голоса на Sound Pi.
+  joystick_control_node; озвучивает владелец голоса на Sound Pi;
+* ``alarm_outputs:=false`` — без мигалки, писка и голоса, только стоп и журнал зоны: стек сима
+  (``docker/sim/compose.yaml``, #6629), где нет сообщений диалога и платы Sound.
 
 Какие каналы, когда и на сколько — решает ``proximity.AlarmScheduler`` (одно событие тревоги на зону).
 
@@ -44,9 +47,18 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 
-from rob_box_core import expression_client, speech_client
-from rob_box_core.speech_client import SYSTEM_AGENT
-from rob_box_core.utterance import Utterance
+try:
+    from rob_box_core import expression_client, speech_client
+    from rob_box_core.speech_client import SYSTEM_AGENT
+    from rob_box_core.utterance import Utterance
+except ImportError as _core_missing:
+    # Ядро диалога нужно только тревоге (мигалка, голос). Стек сима (#6629) его не ставит и запускает узел с
+    # alarm_outputs=false; с тревогой и без ядра узел не стартует (ProximityGuardNode.__init__) — не молчит.
+    expression_client = speech_client = Utterance = None
+    SYSTEM_AGENT = "system"
+    _CORE_MISSING: Optional[ImportError] = _core_missing
+else:
+    _CORE_MISSING = None
 from rob_box_nav_common.tf_lookup import stop_listening
 
 from rob_box_teleop import proximity as px
@@ -54,8 +66,13 @@ from rob_box_teleop.ros_exit import shutdown_rclpy
 
 EMERGENCY_TOPIC = "cmd_vel_emergency"
 SOUND_TRIGGER_TOPIC = "/voice/sound/trigger"
-#: Скан или колёсная одометрия старше этого — данных нет (угрозы не видно, это пишется в журнал).
+#: Скан или колёсная одометрия старше этого — данных нет: сторож слеп, команда вперёд или разворот — стоп (#6456).
 STALE_S = 0.5
+#: Позу лидара перечитываем не чаще: издатель, который шлёт ``/tf_static`` раз за разом, не заставит поднимать
+#: слушатель TF на каждом скане (#5301).
+MOUNT_REREAD_MIN_S = 5.0
+#: Сколько перечитывание ждёт новый TF молча; дольше — предупреждение (зона всё это время считается по прежней позе).
+MOUNT_REREAD_PATIENCE_S = 2.0
 
 _DEFAULTS = {
     "footprint_file": "/config/nav2/nav2_params.yaml",
@@ -93,6 +110,12 @@ def load_body(path: str) -> px.Body:
     return px.body_from_nav2_params(_load_yaml(path))
 
 
+def _same_mount(a: px.Mount, b: px.Mount) -> bool:
+    """Та же поза лидара: до 1 мм и 0,05° (шум записи чисел в URDF не считается сменой)."""
+    return (abs(a.x - b.x) < 1e-3 and abs(a.y - b.y) < 1e-3
+            and abs(math.remainder(a.yaw - b.yaw, 2.0 * math.pi)) < math.radians(0.05))
+
+
 class ProximityGuardNode(Node):
     """Скан + одометрия -> зона -> стоп, мигалка, звук."""
 
@@ -103,6 +126,12 @@ class ProximityGuardNode(Node):
         # HIL = USE_SIM_TIME=true (как у остального стека), глушит HIL_GUARD_SOUND=off; параметр — для переопределения.
         self.declare_parameter("hil_mute_alarm", px.hil_mute_sound(os.environ))
         self.hil_mute = bool(self._p("hil_mute_alarm"))
+        # Мигалка, писк и голос. false — только стоп в cmd_vel_emergency и журнал зоны: стек сима (#6629), где нет
+        # сообщений диалога (rob_box_dialog_msgs) и платы Sound. На роботе — true, как было.
+        self.declare_parameter("alarm_outputs", True)
+        self.alarm_outputs = bool(self._p("alarm_outputs"))
+        if self.alarm_outputs and _CORE_MISSING is not None:
+            raise RuntimeError(f"alarm_outputs=true, но ядра диалога (rob_box_core) нет: {_CORE_MISSING}")
         self._muted_logged_zone = px.ZONE_CLEAR
         self.th = px.Thresholds(min_points=int(self._p("min_points")),
                                 **{k: float(self._p(k)) for k in _THRESHOLD_KEYS})
@@ -117,14 +146,22 @@ class ProximityGuardNode(Node):
         self._odom_at = -math.inf
         self._blind_logged = False
 
-        import tf2_ros  # noqa: PLC0415 - TF нужен только живой ноде
-
-        self._tf_buffer = tf2_ros.Buffer()
-        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+        # Статический TF издан заново после того, как поза лидара взята (#6715): перечитать её на следующем скане.
+        self._mount_reissued = False
+        self._mount_read_at = -math.inf
+        self._reread_since = -math.inf
+        self._tf_buffer = None
+        self._tf_listener = None
+        self._start_tf()
+        self._watch_tf_static()
         self._stop_pub = self.create_publisher(Twist, EMERGENCY_TOPIC, 10)
-        self._sound_pub = self.create_publisher(String, SOUND_TRIGGER_TOPIC, 10)
-        expression_client.prepare(self, "request")
-        speech_client.prepare(self, "request")
+        if self.alarm_outputs:
+            self._sound_pub = self.create_publisher(String, SOUND_TRIGGER_TOPIC, 10)
+            expression_client.prepare(self, "request")
+            speech_client.prepare(self, "request")
+        else:
+            self._sound_pub = None
+            self.get_logger().info("🛡️ мигалка, писк и голос выключены (alarm_outputs=false): стоп и журнал зоны")
         self.create_subscription(LaserScan, str(self._p("scan_topic")), self._on_scan, 10)
         self.create_subscription(Odometry, str(self._p("odom_topic")), self._on_odom, 10)
         self.mux = px.CommandMux(self._mux_sources(str(self._p("twist_mux_file"))))
@@ -133,7 +170,8 @@ class ProximityGuardNode(Node):
         self.create_timer(1.0 / float(self._p("rate_hz")), self._on_tick)
         self.get_logger().info(
             f"🛡️ зона корпуса: x[{self.body.x_min:.3f}, {self.body.x_max:.3f}] y[{self.body.y_min:.3f}, "
-            f"{self.body.y_max:.3f}]; внимание < {self.th.warn_m:.2f} м, стоп < {self.th.stop_m:.2f} м в коридоре хода "
+            f"{self.body.y_max:.3f}], ось разворота x={self.body.rotation_center_x:.3f}; "
+            f"внимание < {self.th.warn_m:.2f} м, стоп < {self.th.stop_m:.2f} м в коридоре хода "
             f"(± {self.th.corridor_margin_m:.2f} м), < {self.th.side_stop_m:.2f} м сбоку, "
             f"< {self.th.spin_stop_m:.2f} м на развороте; только в движении (|v| > {self.th.moving_v}, "
             f"|w| > {self.th.moving_w}); стоп держится, пока толкает команда из "
@@ -171,28 +209,73 @@ class ProximityGuardNode(Node):
         self.mux.update(topic, self._now(), float(msg.linear.x), float(msg.angular.z))
 
     def _mount_for(self, frame: str) -> Optional[px.Mount]:
-        """Поза лидара в ``base_frame`` из TF (статическая — берётся один раз)."""
-        if self._mount is not None:
+        """Поза лидара в ``base_frame`` из TF: берётся на старте и заново — когда статический TF издан снова.
+
+        Пока новая поза не прочитана, скан считается по прежней: слепой сторож хуже сторожа со старым звеном.
+        """
+        reread = self._mount_reissued and self._now() - self._mount_read_at >= MOUNT_REREAD_MIN_S
+        if self._mount is not None and not reread:
             return self._mount
         import rclpy.time  # noqa: PLC0415
 
+        if self._tf_listener is None:
+            self._start_tf()
+            self._reread_since = self._now()
         try:
             tf = self._tf_buffer.lookup_transform(self.base_frame, frame, rclpy.time.Time())
         except Exception as exc:  # noqa: BLE001 - tf2 бросает несколько своих типов
-            self.get_logger().warning(f"нет TF {self.base_frame} ← {frame}: {exc}", throttle_duration_sec=5.0)
-            return None
+            # При перечитывании буфер нового слушателя пуст скан-другой — это не отказ; молчим, пока ждём недолго.
+            if self._mount is None or self._now() - self._reread_since > MOUNT_REREAD_PATIENCE_S:
+                self.get_logger().warning(f"нет TF {self.base_frame} ← {frame}: {exc}", throttle_duration_sec=5.0)
+            return self._mount
         t, q = tf.transform.translation, tf.transform.rotation
-        self._mount = px.Mount(t.x, t.y, px.yaw_from_quaternion(q.x, q.y, q.z, q.w))
-        self.get_logger().info(f"лидар {frame} в {self.base_frame}: x={t.x:.3f} y={t.y:.3f} "
-                               f"yaw={math.degrees(self._mount.yaw):.1f}°")
+        mount = px.Mount(t.x, t.y, px.yaw_from_quaternion(q.x, q.y, q.z, q.w))
+        told = f"x={mount.x:.3f} y={mount.y:.3f} yaw={math.degrees(mount.yaw):.1f}°"
+        if self._mount is None:
+            self.get_logger().info(f"лидар {frame} в {self.base_frame}: {told}")
+        elif _same_mount(self._mount, mount):
+            self.get_logger().info(f"статический TF издан заново, поза лидара {frame} та же: {told}")
+        else:
+            was = self._mount
+            self.get_logger().warning(
+                f"🛡️ поза лидара {frame} в {self.base_frame} изменилась: x={was.x:.3f} y={was.y:.3f} "
+                f"yaw={math.degrees(was.yaw):.1f}° → {told} — зона считается по новой")
+        self._mount = mount
+        self._mount_reissued = False
+        self._mount_read_at = self._now()
         self._stop_tf()
         return self._mount
+
+    def _start_tf(self) -> None:
+        """Слушатель TF: на старте и на время перечитывания позы лидара."""
+        import tf2_ros  # noqa: PLC0415 - TF нужен только живой ноде
+
+        self._tf_buffer = tf2_ros.Buffer()
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+
+    def _watch_tf_static(self) -> None:
+        """Своя подписка на ``/tf_static``: сообщение там — одно на издателя, а не 109 в секунду, как в ``/tf``.
+
+        Робот 21.12.2026 (#6715): курс лидара в URDF поправили на −7,7°, ``robot_state_publisher`` пересоздали —
+        а сторож, взявший позу на старте, считал бы зону по прежнему звену до своего перезапуска.
+        """
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+        from tf2_msgs.msg import TFMessage  # noqa: PLC0415
+
+        latched = QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(TFMessage, "/tf_static", self._on_tf_static, latched)
+
+    def _on_tf_static(self, _msg) -> None:
+        # До первой позы слушатель и так жив. Несколько издателей подряд сводятся в одно перечитывание.
+        if self._mount is not None:
+            self._mount_reissued = True
 
     def _stop_tf(self) -> None:
         """Поза лидара взята — TF узлу больше не нужен, подписки слушателя снимаются (#5301).
 
         Раньше слушатель жил всё время и разбирал каждое сообщение ``/tf`` (109 в секунду на
-        роботе), хотя преобразование статическое и берётся один раз.
+        роботе), хотя преобразование статическое. Остаётся только подписка ``_watch_tf_static``.
         """
         listener, self._tf_listener = self._tf_listener, None
         if listener is None:
@@ -209,7 +292,11 @@ class ProximityGuardNode(Node):
             self._log_transition(tr, threat)
         if self.tracker.stopping:
             self._stop_pub.publish(Twist())
-        kept, muted = px.split_hil_effects(self.alarms.tick(now, self.tracker.zone), self.hil_mute)
+        effects = self.alarms.tick(now, self.tracker.zone)
+        if self.alarm_outputs:
+            kept, muted = px.split_hil_effects(effects, self.hil_mute)
+        else:
+            kept, muted = [], list(effects)
         self._log_muted(muted)
         for effect in kept:
             self._apply(effect)
@@ -224,7 +311,10 @@ class ProximityGuardNode(Node):
         self._muted_logged_zone = zone
         if muted:
             what = ", ".join(f"{e.kind}:{e.name!r}" for e in muted)
-            self.get_logger().info(f"🛡️ HIL: зона {zone}, на настоящий робот не уходит (HIL_GUARD_SOUND=off): {what}")
+            if self.alarm_outputs:
+                self.get_logger().info(f"🛡️ HIL: зона {zone}, на настоящий робот не уходит (HIL_GUARD_SOUND=off): {what}")
+            else:
+                self.get_logger().info(f"🛡️ зона {zone}, тревога не уходит (alarm_outputs=false): {what}")
 
     def _log_transition(self, tr: px.Transition, threat: px.Threat) -> None:
         point = threat.stop_point if tr.zone == px.ZONE_STOP else threat.point
@@ -242,11 +332,12 @@ class ProximityGuardNode(Node):
         if blind != self._blind_logged:
             self._blind_logged = blind
             if blind:
-                self.get_logger().error(f"🛡️ нет свежих скана или одометрии (> {STALE_S} с) — зона НЕ контролируется")
+                self.get_logger().error(f"🛡️ нет свежих скана или одометрии (> {STALE_S} с) — зона НЕ контролируется: "
+                                        "команда вперёд или разворот — стоп, назад можно (#6456)")
             else:
                 self.get_logger().info("🛡️ скан и одометрия идут — зона под контролем")
         if blind:
-            return px.NO_THREAT
+            return px.blind_threat(self.mux.current(now), self.th)
         return px.assess(self.body, self._points, self._vel, self.mux.current(now), self.tracker.stopping, self.th)
 
     def _apply(self, effect: px.Effect) -> None:

@@ -1,36 +1,24 @@
 name: "B: Build CI Image"
 
-# Сборка CI-образа ghcr.io/krikz/rob-box-ci:humble (ROS2 Humble и все зависимости
-# тестов — экономит ~10 мин на каждом PR) по cron раз в неделю, по пушу в develop
-# и вручную. Образ ОДИН (тег :humble), его берёт G: Run Tests на PR в develop.
+# Сборка CI-образа ghcr.io/krikz/rob-box-ci:lyrical (ROS 2 Lyrical на Ubuntu 26.04 Resolute и все зависимости
+# тестов) — его берут G: Run Tests и G: Lint Code на PR в feature/lyrical (#6302).
 #
-# #4078, решение Шифу 27.10: ИСТОЧНИК СБОРКИ — ТОЛЬКО develop.
-# Что было: 27.10 cron (schedule) собрал :humble из docker/ci/Dockerfile ветки main,
-# где нет audio_common_msgs / nav2_msgs, и все G: Run Tests на PR в develop упали
-# до тестов. Теперь:
-#   * push — как и раньше только ветка develop; собирается запустивший коммит;
-#   * schedule и workflow_dispatch — checkout `ref: develop` ЯВНО. Без `ref` они
-#     собрали бы «ветку запуска»: у schedule это всегда ветка по умолчанию (main),
-#     у dispatch — ветка, выбранная в «Use workflow from»;
-#   * теги humble-<sha> / develop и label revision берутся от собранного коммита, а
-#     не от github.sha (у schedule он указывает на main и соврал бы про источник).
-# Тег :humble остаётся один — тега по ветке (humble-develop) нет.
+# Пока develop и main на Humble, а feature/lyrical на Lyrical (#6302, раздел 2):
+#   * ИСТОЧНИК СБОРКИ — ТОЛЬКО feature/lyrical: собирается тот коммит ветки, что запустил workflow (push в
+#     feature/lyrical или ручной запуск «Use workflow from: feature/lyrical»). Запуск из другой ветки — отказ до
+#     сборки. Раньше этот файл (копия из develop) при ручном запуске собирал develop и писал тег :develop.
+#   * ТЕГИ — только lyrical и lyrical-<sha>. Теги :humble и :develop пишет файл develop (и cron main по нему);
+#     этот файл их не трогает.
+#   * schedule здесь нет: GitHub берёт cron только из файла ветки по умолчанию (main), то есть из версии Humble.
 #
-# ОГОВОРКА про cron. GitHub берёт cron из файла workflow на ветке по умолчанию
-# (main): «Scheduled workflows run on the latest commit on the default branch»,
-# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
-# Поэтому правка этого файла в develop меняет вторничный cron (04:00 UTC) только
-# после релиза develop→main. До релиза cron работает по старому файлу main и снова
-# соберёт :humble с main — варианты на этот срок разбираются в #4078.
+# При переключении develop на Lyrical (раздел 6 #6302) этот файл приходит в develop — тогда источник и теги
+# пересмотреть: cron main до релиза develop→main соберёт docker/ci/Dockerfile develop под тегом :humble.
 
 on:
-  schedule:
-    # Каждый вторник в 04:00 UTC
-    - cron: '0 4 * * 2'
   workflow_dispatch:
   push:
     branches:
-      - develop
+      - feature/lyrical
     paths:
       - 'docker/ci/Dockerfile'
       - '.github/workflows/B-Build CI Image.yml'
@@ -41,31 +29,36 @@ permissions:
 
 jobs:
   build:
-    name: Build & Push CI Image
-    runs-on: ubuntu-22.04
+    name: Build & Push CI Image (Lyrical)
+    runs-on: ubuntu-24.04
 
     steps:
-      # Источник — всегда develop (шапка файла). push: тот самый коммит develop, что
-      # запустил сборку (фильтр branches выше пускает только develop); остальное —
-      # кончик develop. `github.ref` / `github.sha` источником НЕ считаются.
-      - name: Checkout develop
+      - name: Only feature/lyrical
+        env:
+          TRIGGER_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$TRIGGER_REF" != "refs/heads/feature/lyrical" ]; then
+            echo "::error::Образ rob-box-ci:lyrical собирается только из feature/lyrical, запуск из $TRIGGER_REF"
+            exit 1
+          fi
+
+      # Собираем тот коммит, что запустил workflow: push — его sha, dispatch — вершина feature/lyrical.
+      - name: Checkout feature/lyrical
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || 'develop' }}
+          ref: ${{ github.sha }}
 
-      # Что именно собираем: коммит из checkout, не github.sha. Теги и label ниже
-      # берут его отсюда; в логе остаётся след, откуда собран образ.
       - name: Source commit
         id: src
-        env:
-          TRIGGER_EVENT: ${{ github.event_name }}
-          TRIGGER_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "short=${sha:0:7}" >> "$GITHUB_OUTPUT"
-          echo "Источник сборки: develop @ ${sha} (триггер ${TRIGGER_EVENT}, workflow из ${TRIGGER_REF})"
+          grep -q 'ros-lyrical-ros-base' docker/ci/Dockerfile \
+            || { echo "::error::docker/ci/Dockerfile не Lyrical"; exit 1; }
+          echo "Источник сборки: feature/lyrical @ ${sha}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -77,24 +70,19 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # ── Metadata ──────────────────────────────────────────────────
-      # Тег ветки — константа develop: образ всегда с develop (раньше
-      # `type=ref,event=branch` у cron давал тег `main`). Label revision задаём явно:
-      # авто-label у schedule — sha main, а не собранного коммита.
       - name: Image metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/rob-box-ci
           tags: |
-            type=raw,value=humble
-            type=raw,value=humble-${{ steps.src.outputs.short }}
-            type=raw,value=develop
+            type=raw,value=lyrical
+            type=raw,value=lyrical-${{ steps.src.outputs.short }}
           labels: |
             org.opencontainers.image.revision=${{ steps.src.outputs.sha }}
 
-      # ── Build & push ───────────────────────────────────────────────
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: docker/ci
@@ -102,21 +90,30 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Кэш отдельный от образа Humble (#1497, #1503): слои дистрибутивов не смешиваются.
+          cache-from: type=gha,scope=rob-box-ci-lyrical
+          cache-to: type=gha,mode=max,scope=rob-box-ci-lyrical
 
-      # ── Verify ────────────────────────────────────────────────────
-      # setup.bash читает $AMENT_TRACE_SETUP_FILES без дефолта — под `set -u`
-      # падает («unbound variable»), поэтому -u снимаем только на source.
-      # `ros2 --version` в Humble нет (exit 2) — проверяем, что ros2 находит
-      # пакет. Уже раз чинили (4f957ffa2) и потеряли при мерже e434547e1.
+      # Проверка самого образа по digest (раздел 2 #6302): Resolute, ROS_DISTRO=lyrical, Python 3.14, rclpy,
+      # revision = собранный коммит. setup.bash читает $AMENT_TRACE_SETUP_FILES без умолчания — под `set -u`
+      # падает, поэтому -u снимаем только на source. `ros2 --version` в ROS 2 нет — проверяем пакеты.
       - name: Smoke test
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/rob-box-ci@${{ steps.build.outputs.digest }}
+          SOURCE_SHA: ${{ steps.src.outputs.sha }}
         run: |
-          docker pull ghcr.io/${{ github.repository_owner }}/rob-box-ci:humble
-          docker run --rm ghcr.io/${{ github.repository_owner }}/rob-box-ci:humble \
-            bash -c "
+          set -euo pipefail
+          docker pull "$IMAGE"
+          revision="$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")"
+          [ "$revision" = "$SOURCE_SHA" ] || { echo "::error::revision $revision != $SOURCE_SHA"; exit 1; }
+          docker run --rm "$IMAGE" bash -c "
               set -euo pipefail
-              set +u; source /opt/ros/humble/setup.bash; set -u
+              . /etc/os-release
+              [ \"\$VERSION_CODENAME\" = resolute ] || { echo \"os: \$VERSION_CODENAME\"; exit 1; }
+              set +u; source /opt/ros/lyrical/setup.bash; set -u
+              [ \"\$ROS_DISTRO\" = lyrical ] || { echo \"ROS_DISTRO: \$ROS_DISTRO\"; exit 1; }
+              python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
+              python3 -c 'import rclpy; print(\"rclpy\", rclpy.__file__)'
               python3 -c 'import pytest; assert pytest.__version__ >= \"8\"'
               python3 -c 'import openai, httpx; print(\"OK\")'
               python3 -c 'import cv2, msgpack, aiohttp, telegram, pytz, numpy; print(cv2.__version__, numpy.__version__)'
@@ -126,3 +123,8 @@ jobs:
               ros2 pkg prefix nav2_msgs
               echo '=== SMOKE TEST PASSED ==='
             "
+          {
+            echo "### rob-box-ci:lyrical"
+            echo "- source: feature/lyrical @ \`$SOURCE_SHA\`"
+            echo "- digest: \`${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

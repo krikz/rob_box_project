@@ -173,7 +173,8 @@ def overlay(world_text: str, cameras: Sequence[Camera], goals: Sequence[tuple[st
     idx = world_text.rfind("</world>")
     if idx < 0:
         raise ValueError("в SDF нет </world>")
-    if "ignition::gazebo::systems::Sensors" not in world_text:
+    # Старые имена ignition::… Jetty ещё грузит с предупреждением: так написаны миры worlds/local/ до порта (#6302).
+    if not any(name in world_text for name in ("gz::sim::systems::Sensors", "ignition::gazebo::systems::Sensors")):
         raise ValueError("в мире нет системы Sensors: камере нечем рендерить")
     extra = "".join(camera_model(c, frames_dir) for c in cameras)
     extra += "".join(goal_marker(n, g) for n, g in goals)

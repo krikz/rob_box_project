@@ -199,7 +199,6 @@ resources:
       определяется по худшему последствию, поэтому hard.
     consumers:
       - "stt_node (model_path, docker/sound/config/voice_assistant/stt_node.yaml:8)"
-      - "stt_node (src/rob_box_voice/config/stt_node.yaml:14)"
       - "telegram_node, VOSK_MODEL_PATH по умолчанию (src/rob_box_telegram/rob_box_telegram/voice_processor.py:40)"
 
   - name: silero-tts-v5-ru
@@ -442,12 +441,16 @@ resources:
   - name: hailort-whl
     type: gated
     kind: wheel
-    vendor_file: hailort-4.24.0-cp310-cp310-linux_aarch64.whl
+    # feature/lyrical (Python 3.14): колесо cp314. Hailo его не выпускает — собрано кросс-компиляцией из
+    # исходников hailo-ai/hailort v4.24.0 (63adffec) против libhailort.so.4.24.0 этого же пака:
+    # scripts/build/hailort_wheel_cross.sh, docs/deployment/hailo-vendor-artifacts.md §8 (#6302).
+    # Прежнее Humble-колесо cp310 (sha256 99da327b…e2a, 9 956 553 байта) лежит в паке рядом.
+    vendor_file: hailort-4.24.0-cp314-cp314-linux_aarch64.whl
     version: "4.24.0"
-    # Снято 21.09.2026 с /opt/rob_box/vendor на katana (9 956 553 байта).
-    sha256: "99da327b06a64ab8e5c87f09fc95cc68d2542d0f49b72369048ac003dc578e2a"
+    # Собрано 19.12.2026 (510 232 байта); на arm64 Lyrical import hailo_platform → 4.24.0.
+    sha256: "8c7beac86f81d96a6a319cd130d3db6b63ef814a294956c6d509c5e295603640"
     target_host: katana
-    target: docker/vision/vision-hailo/wheels/hailort-4.24.0-cp310-cp310-linux_aarch64.whl
+    target: docker/vision/vision-hailo/wheels/hailort-4.24.0-cp314-cp314-linux_aarch64.whl
     required: soft
     on_missing: degrade-build
     degrade_note: >

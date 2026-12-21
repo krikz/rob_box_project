@@ -21,7 +21,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 CONTAINER="${CONTAINER:-voice-assistant}"
 SCENES_DIR="${SCENES_DIR:-$HOME/scenes}"
 REPO="${REPO:-$HOME/rob_box_project}"
-ROS_ENV='source /opt/ros/humble/setup.bash && source /ws/install/setup.bash'
+# $ROS_DISTRO раскрывает bash контейнера (задан в образе), а не shell хоста: строка в одинарных кавычках.
+ROS_ENV='source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash'
 
 docker exec "$CONTAINER" rm -rf /tmp/scene_set
 docker cp "$HERE" "$CONTAINER:/tmp/scene_set"

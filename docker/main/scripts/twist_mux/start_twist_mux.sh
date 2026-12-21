@@ -56,7 +56,7 @@ echo "  L1. /joystick_lock    (priority:  51, sticky timeout 0.0) - joystick_con
 echo "  L2. /teleop_lock      (priority:  90, sticky timeout 0.0) - avatar_arbiter (ADR-0081 R1/R3)"
 echo ""
 echo "Output topic:"
-echo "  → /diff_drive_controller/cmd_vel_unstamped (to diff_drive_controller)"
+echo "  → /diff_drive_controller/cmd_vel_unstamped (Twist) → twist_stamper → /diff_drive_controller/cmd_vel (TwistStamped)"
 echo ""
 echo "Logic:"
 echo "  • Emergency stop → blocks everything"
@@ -78,8 +78,43 @@ if [ -n "${TWIST_MUX_CONFIG:-}" ]; then
     fi
     CONFIG_FILE="$TWIST_MUX_CONFIG"
 fi
-exec ros2 run twist_mux twist_mux \
+
+# Lyrical (#6302): diff_drive_controller 6.x слушает только ~/cmd_vel с TwistStamped (use_stamped_vel больше нет),
+# а источники команд (пульт, шлем, голос, доворот, Nav2 с enable_stamped_cmd_vel: false) пишут Twist. Поэтому
+# twist_mux остаётся на Twist (use_stamped:=false — у twist_mux 4.x по умолчанию true; задаём здесь, чтобы и
+# подменный файл HIL его получил), а штамп времени ставит twist_stamper на выходе. Тема выхода mux прежняя —
+# её читают наблюдатели. Часы у штампа те же, что у контроллера (use_sim_time): по возрасту штампа контроллер
+# тормозит по cmd_vel_timeout.
+# Оба процесса — в этом контейнере. Упал любой — гасим второй и выходим: docker поднимет контейнер заново
+# (restart: unless-stopped), а пока его нет, контроллер остановит колёса по cmd_vel_timeout.
+# Остановка (#5340): tini шлёт SIGINT всей группе — узлы rclpy/rclcpp и обёртки `ros2 run` ставят свой
+# обработчик и выходят. Ловушка нужна, чтобы оболочка не умерла первой: без неё bash по SIGINT выходит сразу,
+# tini завершает контейнер, и детей добивает SIGKILL. С ловушкой wait прерывается, оболочка пересылает SIGINT
+# (по SIGTERM узел rclpy на rmw_zenoh остаётся в spin, #5340) и ждёт обоих.
+children=()
+stop_children() {
+    trap - INT TERM
+    kill -INT "${children[@]}" 2>/dev/null
+}
+trap stop_children INT TERM
+ros2 run twist_stamper twist_stamper \
     --ros-args \
-    --params-file $CONFIG_FILE \
+    -r cmd_vel_in:=/diff_drive_controller/cmd_vel_unstamped \
+    -r cmd_vel_out:=/diff_drive_controller/cmd_vel \
+    -p frame_id:=base_link \
+    -p use_sim_time:="$USE_SIM_TIME" &
+children+=("$!")
+ros2 run twist_mux twist_mux \
+    --ros-args \
+    --params-file "$CONFIG_FILE" \
     -r cmd_vel_out:=/diff_drive_controller/cmd_vel_unstamped \
-    -p use_sim_time:="$USE_SIM_TIME"
+    -p use_stamped:=false \
+    -p use_sim_time:="$USE_SIM_TIME" &
+children+=("$!")
+set +e
+wait -n "${children[@]}"
+code=$?
+echo "twist_mux/twist_stamper: процесс вышел (код $code) — останавливаю второй" >&2
+stop_children
+wait
+exit "$code"

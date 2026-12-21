@@ -256,7 +256,62 @@ POLYGON_TAGS = (
     TagPlacement(22, -1.5 + _FACE, -1.0, 0.55, 0.0),
     TagPlacement(23, 10.5 - _FACE, 1.0, 0.55, math.pi),
 )
-TAG_WORLDS = {"polygon_tags": ("polygon", POLYGON_TAGS)}
+# polygon_dock — докстанция (слово владельца 20.12.2026: «будет зарядная станция», «откатать в симе»; #6302).
+#   0 — метка станции на восточной грани западной стены x=-1.5 (y=+1.0), лицом на восток, над базой станции;
+#   база — низкий ящик у той же стены (лидар на 0.59 м его не видит: станцию находит камера по метке).
+POLYGON_DOCK_TAG = TagPlacement(0, -1.5 + _FACE, 1.0, 0.55, 0.0)
+
+
+@dataclass(frozen=True)
+class DockPlacement:
+    """База докстанции: ящик на полу у стены, ``yaw`` — куда смотрит его лицевая грань (в комнату)."""
+
+    x: float
+    y: float
+    yaw: float
+    depth: float = 0.12
+    width: float = 0.40
+    height: float = 0.15
+    name: str = "charging_dock"
+
+    def front(self) -> tuple[float, float]:
+        """Середина лицевой грани на полу."""
+        return (self.x + math.cos(self.yaw) * self.depth / 2, self.y + math.sin(self.yaw) * self.depth / 2)
+
+
+POLYGON_DOCK = DockPlacement(-1.5 + 0.05 + 0.06, 1.0, 0.0)
+# Задняя половина габарита робота (footprint в nav2_params.yaml: x от -0.3036) и зазор до базы в стыковке.
+ROBOT_REAR_M = 0.3036
+DOCK_GAP_M = 0.01
+
+
+def docked_base_pose(dock: DockPlacement, rear: float = ROBOT_REAR_M, gap: float = DOCK_GAP_M) -> tuple[float, float, float]:
+    """Поза base_footprint робота, стоящего на станции задом (лицом в комнату): x, y, курс."""
+    fx, fy = dock.front()
+    d = rear + gap
+    return (fx + math.cos(dock.yaw) * d, fy + math.sin(dock.yaw) * d, dock.yaw)
+
+
+def dock_model_sdf(dock: DockPlacement) -> str:
+    """Статическая база станции с collision (робот упирается в неё, как в настоящую)."""
+    size = f"{dock.depth:.3f} {dock.width:.3f} {dock.height:.3f}"
+    pose = f"{dock.x:.4f} {dock.y:.4f} {dock.height / 2:.4f} 0 0 {dock.yaw:.6f}"
+    return f"""    <model name="{dock.name}">
+      <static>true</static>
+      <pose>{pose}</pose>
+      <link name="link">
+        <collision name="collision"><geometry><box><size>{size}</size></box></geometry></collision>
+        <visual name="visual">
+          <geometry><box><size>{size}</size></box></geometry>
+          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+"""
+
+
+TAG_WORLDS = {"polygon_tags": ("polygon", POLYGON_TAGS), "polygon_dock": ("polygon", (POLYGON_DOCK_TAG,))}
+WORLD_DOCKS = {"polygon_dock": POLYGON_DOCK}
 
 
 def write_tag_world(worlds_dir: Path, name: str) -> list[Path]:
@@ -264,7 +319,11 @@ def write_tag_world(worlds_dir: Path, name: str) -> list[Path]:
     base, tags = TAG_WORLDS[name]
     text = (worlds_dir / f"{base}.sdf").read_text(encoding="utf-8").replace("\r\n", "\n")
     out = [worlds_dir / f"{name}.sdf"]
-    out[0].write_text(add_tags(text, base, name, list(tags), SIM_WORLDS_MOUNT), encoding="utf-8", newline="\n")
+    world = add_tags(text, base, name, list(tags), SIM_WORLDS_MOUNT)
+    if name in WORLD_DOCKS:
+        note = "<!-- Докстанция (rob_box_sim.apriltag_world, #6302) -->\n"
+        world = world.replace("  </world>", f"    {note}{dock_model_sdf(WORLD_DOCKS[name])}  </world>", 1)
+    out[0].write_text(world, encoding="utf-8", newline="\n")
     (worlds_dir / TEXTURE_DIR).mkdir(exist_ok=True)
     for t in tags:
         path = worlds_dir / t.texture

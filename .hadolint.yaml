@@ -6,13 +6,20 @@
 ignored:
   - DL3008  # Pin versions in apt-get install
             # Причина: ROS packages часто не имеют фиксированных версий
-            # Мы полагаемся на версию базового образа (ros:humble-ros-base)
+            # Мы полагаемся на версию базового образа (ros:lyrical-ros-base)
   
   - DL3009  # Delete the apt-get lists after installing
             # Причина: Уже обработано в базовых образах
   
   - DL3015  # Avoid additional packages by specifying --no-install-recommends
             # Причина: Некоторые ROS зависимости требуют recommended packages
+
+  - DL3005  # Do not use apt-get dist-upgrade
+            # Причина (#6302): пакеты ROS одной синхронизации. Ядро в ros:lyrical-ros-base
+            # собрано раньше пакетов, которые ставят слои образа, и разные синхронизации
+            # расходятся в ABI (сим 19.12.2026: spawner — undefined symbol, gz_ros2_control —
+            # SIGSEGV). Слой с установкой ROS обновляет и стоящее ядро:
+            # tests/unit/docker/test_ros_single_sync.py.
   
   - SC2086  # Double quote to prevent globbing and word splitting
             # Причина: Shell scripts в RUN commands иногда требуют globbing

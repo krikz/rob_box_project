@@ -48,12 +48,16 @@
 #include <utility>
 #include <vector>
 
-#include "behaviortree_cpp_v3/bt_factory.h"
-#include "behaviortree_cpp_v3/condition_node.h"
+// lyrical ships BehaviorTree.CPP 4 (behaviortree_cpp), not v3.
+// NodeConfig is a typedef of the old NodeConfiguration; status()/PortsList
+// and BT_REGISTER_NODES keep the v3 names.
+#include "behaviortree_cpp/bt_factory.h"
+#include "behaviortree_cpp/condition_node.h"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "nav2_behavior_tree/bt_action_node.hpp"
 #include "nav2_msgs/action/spin.hpp"
+#include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 // Humble: Buffer::transform<PoseStamped> берёт tf2::getTimestamp / getFrameId /
@@ -104,7 +108,9 @@ public:
   WouldSpinOnStall(const std::string & name, const BT::NodeConfiguration & config)
   : BT::ConditionNode(name, config)
   {
-    node_ = config.blackboard->get<rclcpp::Node::SharedPtr>("node");
+    // Nav2 1.5 (Lyrical, #6302): на доске bt_navigator — nav2::LifecycleNode, не rclcpp::Node
+    // (иначе «Any::convert: no known safe conversion» при сборке дерева).
+    node_ = config.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
     tf_ = config.blackboard->get<std::shared_ptr<tf2_ros::Buffer>>("tf_buffer");
     node_->get_parameter_or("global_frame", global_frame_, std::string("map"));
     node_->get_parameter_or("robot_base_frame", base_frame_, std::string("base_footprint"));
@@ -113,7 +119,9 @@ public:
     callback_group_executor_.add_callback_group(callback_group_, node_->get_node_base_interface());
     rclcpp::SubscriptionOptions sub_option;
     sub_option.callback_group = callback_group_;
-    scan_sub_ = node_->create_subscription<sensor_msgs::msg::LaserScan>(
+    // Подписка базового rclcpp_lifecycle: у nav2::LifecycleNode своя create_subscription с другим порядком
+    // аргументов, и она скрывает базовую.
+    scan_sub_ = node_->rclcpp_lifecycle::LifecycleNode::create_subscription<sensor_msgs::msg::LaserScan>(
       "/scan", rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::LaserScan::ConstSharedPtr msg) {scan_ = msg;}, sub_option);
   }
@@ -330,7 +338,7 @@ private:
     return !way.empty();
   }
 
-  rclcpp::Node::SharedPtr node_;
+  nav2::LifecycleNode::SharedPtr node_;
   std::shared_ptr<tf2_ros::Buffer> tf_;
   rclcpp::CallbackGroup::SharedPtr callback_group_;
   rclcpp::executors::SingleThreadedExecutor callback_group_executor_;

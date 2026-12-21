@@ -6,6 +6,7 @@ on:
     branches:
       - develop
       - main
+      - feature/lyrical
     paths:
       - 'src/*/**.py'
       - 'src/*/test/**.py'
@@ -30,6 +31,10 @@ on:
       - '.github/actions/**'
       - 'docker/build-manifest.yaml'
       - 'docker/vision/scripts/vision-hailo/**'
+      # controllers-on-mock: конфиг контроллеров Main, их запуск и драйвер колёс (интерфейсы vesc_nexus).
+      - 'docker/main/config/controllers/**'
+      - 'docker/main/scripts/ros2_control/**'
+      - 'src/vesc_nexus'
   pull_request:
     # #3922: PR-триггер только на develop. Вечный PR develop->main (#3713)
     # получает synchronize на каждый push в develop, и проверка гонялась ещё
@@ -37,6 +42,7 @@ on:
     # head-коммите PR, merge-gate их видит.
     branches:
       - develop
+      - feature/lyrical
     # #3922: docs-only PR не гоняет colcon-прогон на 15 минут. Пропуск
     # только workflow-level `paths`: job-level `if:` даёт SKIPPED, а merge-gate
     # ждёт всё, что не SUCCESS. Порядок важен: паттерны применяются по очереди,
@@ -71,13 +77,13 @@ jobs:
   # Unit Tests
   # ============================================================================
   unit-tests:
-    name: Unit Tests (ROS2 Humble)
-    runs-on: ubuntu-22.04
+    name: Unit Tests (ROS2 Lyrical)
+    runs-on: ubuntu-24.04
     # Hard cap so a stuck linter / test can't burn hours of runner time
     # (see runs 1293/1300-1302: 6h+ hangs).
     timeout-minutes: 15
     container:
-      image: ghcr.io/krikz/rob-box-ci:humble
+      image: ghcr.io/krikz/rob-box-ci:lyrical
       options: --user root
     defaults:
       run:
@@ -111,9 +117,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: colcon-test-ws.tgz
-          key: colcon-humble-v6-unit-${{ runner.os }}-${{ hashFiles('src/*_msgs/**', 'src/*/package.xml', 'src/*/CMakeLists.txt', 'src/*/setup.py') }}
+          key: colcon-lyrical-v6-unit-${{ runner.os }}-${{ hashFiles('src/*_msgs/**', 'src/*/package.xml', 'src/*/CMakeLists.txt', 'src/*/setup.py') }}
           restore-keys: |
-            colcon-humble-v6-unit-${{ runner.os }}-
+            colcon-lyrical-v6-unit-${{ runner.os }}-
 
       - name: Dialog core from the Dockerfile pin
         # #4932 шаг 1: ядро диалога - пакетом по тегу из Dockerfile голоса, как в образе voice-assistant, а не
@@ -124,13 +130,13 @@ jobs:
         env:
           COLCON_CACHE_HIT: ${{ steps.colcon-cache.outputs.cache-hit }}
         run: |
-          source /opt/ros/humble/setup.bash
+          source /opt/ros/lyrical/setup.bash
 
           # rob_box_quest импортирует ``audio_common_msgs`` на верхнем уровне
           # (см. src/rob_box_quest/rob_box_quest/quest_node.py:43); без него
           # тесты падают с ModuleNotFoundError ещё на COLLECTION (issue #2232 —
           # CI не запускал rob_box_quest). Раньше пакет ставился apt'ом на
-          # каждом прогоне; он запечён в образ rob-box-ci:humble с #3923
+          # каждом прогоне; он запечён в образ rob-box-ci:lyrical с #3923
           # (#3929), поэтому здесь только проверка — без установки и без
           # ``|| true``. Если упало — образ откатился, смотреть B: Build CI Image.
           python3 -c "import audio_common_msgs.msg"
@@ -220,13 +226,15 @@ jobs:
       - name: Run unit tests
         run: |
           set -eo pipefail
-          source /opt/ros/humble/setup.bash
+          # Красный пакет шаг не обрывает (#6302): идём дальше, итог - в конце, отказы всех пакетов видны сразу.
+          STEP_RC=0
+          source /opt/ros/lyrical/setup.bash
           source ${{ github.workspace }}/test_ws/install/setup.bash
 
           cd ${{ github.workspace }}/test_ws
 
           # Force pip pytest 9.x (container has both apt 6.2.5 + pip 9.x)
-          export PYTHONPATH="/usr/local/lib/python3.10/dist-packages:$PYTHONPATH"
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
 
           # Anchor for tests that walk up the directory tree to find the repo
           # root (e.g. test_sclang_resyncs_after_scsynth_restart.py and friends
@@ -243,7 +251,7 @@ jobs:
           python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
 
           # Block launch_testing plugin (apt, compiled for pytest 6, crashes pytest 9)
-          printf '[tool:pytest]\naddopts = -p no:launch_testing\n' > ${{ github.workspace }}/test_ws/pytest.ini
+          printf '[tool:pytest]\naddopts = -p no:launch_testing -p no:launch_ros\n' > ${{ github.workspace }}/test_ws/pytest.ini
           python3 -c "import pytest; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
 
           # Runtime deps for unit tests (requests / pyyaml / pytz): в образе с
@@ -279,7 +287,7 @@ jobs:
           echo "=== pytest: rob_box_voice (timeout ${VOICE_TIMEOUT}s) ==="
           PYTEST_RC=0
           timeout "$VOICE_TIMEOUT" python3 -m pytest \
-            -p no:launch_testing \
+            -p no:launch_testing -p no:launch_ros \
             -p no:ament_flake8 -p no:ament_pep257 \
             -p no:ament_copyright -p no:ament_xmllint \
             -p no:ament_lint -p no:colcon_core \
@@ -295,7 +303,7 @@ jobs:
             echo "pytest timed out (${VOICE_TIMEOUT}s) - checking junitxml..."
             python3 -c "import xml.etree.ElementTree as ET; t=ET.parse('${XML}').getroot(); f=int(t.attrib.get('failures','0')); e=int(t.attrib.get('errors','0')); exit(0 if f==0 and e==0 else 1)" \
               && echo "✅ rob_box_voice passed (tests OK, shutdown hung)" \
-              || { echo "❌ rob_box_voice FAILED"; exit 1; }
+              || { echo "❌ rob_box_voice FAILED"; STEP_RC=1; }
           elif [ "$PYTEST_RC" = "124" ]; then
             # Убиты ДО pytest_sessionfinish — junitxml не существует, судить
             # по нему нечего.  Это НЕ «тесты упали»: это сам прогон не
@@ -305,10 +313,10 @@ jobs:
             echo "❌ rob_box_voice: pytest killed at ${VOICE_TIMEOUT}s before writing junitxml"
             echo "   (no test failed — the run itself did not fit the budget)"
             echo "   Суммарное время сьюта растёт; подними VOICE_TIMEOUT или разбей прогон."
-            exit 1
+            STEP_RC=1
           elif [ "$PYTEST_RC" != "0" ]; then
             echo "❌ rob_box_voice FAILED (rc=$PYTEST_RC)"
-            exit 1
+            STEP_RC=1
           else
             echo "✅ rob_box_voice passed"
           fi
@@ -340,9 +348,10 @@ jobs:
           done
           if [ "$TG_FAILED" != "0" ]; then
             echo "❌ rob_box_telegram tests FAILED"
-            exit 1
+            STEP_RC=1
+          else
+            echo "✅ rob_box_telegram passed"
           fi
-          echo "✅ rob_box_telegram passed"
 
           # rob_box_teleop: unit tests for joystick_control_node + pure
           # joystick_logic (issue #1344). rclpy is mocked in conftest.py —
@@ -351,26 +360,26 @@ jobs:
           echo "=== pytest: rob_box_teleop (issue #1344) ==="
           TELEOP_DIR="${{ github.workspace }}/test_ws/src/rob_box_teleop"
           ( cd "$TELEOP_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
               --tb=short --no-header \
-              "$TELEOP_DIR/test/" ) || { echo "❌ rob_box_teleop tests FAILED"; exit 1; }
-          echo "✅ rob_box_teleop passed"
+              "$TELEOP_DIR/test/" ) && echo "✅ rob_box_teleop passed" \
+            || { echo "❌ rob_box_teleop tests FAILED"; STEP_RC=1; }
 
           # rob_box_nav_common (#4932): остановка FollowPath, ворота подписки, адаптер tf2 — переехали из
           # rob_box_core. Чистый Python без ROS на уровне импорта; сборка — как зависимость rob_box_teleop.
           echo "=== pytest: rob_box_nav_common (#4932) ==="
           NAV_COMMON_DIR="${{ github.workspace }}/test_ws/src/rob_box_nav_common"
           ( cd "$NAV_COMMON_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
               --tb=short --no-header \
-              "$NAV_COMMON_DIR/test/" ) || { echo "❌ rob_box_nav_common tests FAILED"; exit 1; }
-          echo "✅ rob_box_nav_common passed"
+              "$NAV_COMMON_DIR/test/" ) && echo "✅ rob_box_nav_common passed" \
+            || { echo "❌ rob_box_nav_common tests FAILED"; STEP_RC=1; }
 
           # rob_box_core / rob_box_quest / rob_box_supervisor: pytest only
           # (issue #2232). Ранее CI их не запускал, из-за чего:
@@ -383,9 +392,9 @@ jobs:
           # ``timeout 240`` от hung-shutdown + junitxml для надёжного FAIL
           # гейта (а не «silent skipped»).
           #
-          # Runtime deps msgpack / aiohttp: ros-humble-ros-base их не тянет
-          # (они идут в ros-humble-* рантайм-пакетах, которые мы для тестов не
-          # ставим), поэтому запечены pip'ом в образ rob-box-ci:humble с #3923
+          # Runtime deps msgpack / aiohttp: ros-lyrical-ros-base их не тянет
+          # (они идут в ros-lyrical-* рантайм-пакетах, которые мы для тестов не
+          # ставим), поэтому запечены pip'ом в образ rob-box-ci:lyrical с #3923
           # (#3929). Если упало — образ откатился, смотреть B: Build CI Image.
           python3 -c "import msgpack, aiohttp"
 
@@ -402,31 +411,29 @@ jobs:
           ANIM_DIR="${{ github.workspace }}/test_ws/src/rob_box_animations"
           echo "=== pytest: rob_box_animations (timeout 240s) ==="
           ( cd "$ANIM_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
               -n "$XDIST_N" \
               --tb=short --no-header -q \
               --junitxml "${{ github.workspace }}/test_ws/build/rob_box_animations/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_animations FAILED"; exit 1; }
-          echo "✅ rob_box_animations passed"
+              test/ ) && echo "✅ rob_box_animations passed" \
+            || { echo "❌ rob_box_animations FAILED"; STEP_RC=1; }
 
           # rob_box_supervisor: тесты в test/unit/ (issue #2232: conftest.py
           # ставит mock-rclpy + std_srvs; без rclpy CI-окружения тесты
           # импортируют supervisor_node через stub).
           echo "=== pytest: rob_box_supervisor (timeout 240s) ==="
           ( cd "$SUP_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
+              -p no:launch_testing -p no:launch_ros \
               -p no:ament_flake8 -p no:ament_pep257 \
               -p no:ament_copyright -p no:ament_xmllint \
               -p no:ament_lint -p no:colcon_core \
               --tb=short --no-header -q \
               --junitxml "${{ github.workspace }}/test_ws/build/rob_box_supervisor/pytest.xml" \
-              test/unit/ ) \
-            || { echo "❌ rob_box_supervisor FAILED"; exit 1; }
-          echo "✅ rob_box_supervisor passed"
+              test/unit/ ) && echo "✅ rob_box_supervisor passed" \
+            || { echo "❌ rob_box_supervisor FAILED"; STEP_RC=1; }
 
           # rob_box_quest: conftest ставит ROS-моки + rob_box_core.* в
           # sys.modules. Per-file прогон, как rob_box_telegram (issue #1196
@@ -461,9 +468,10 @@ jobs:
           done
           if [ "$QUEST_FAILED" != "0" ]; then
             echo "❌ rob_box_quest tests FAILED"
-            exit 1
+            STEP_RC=1
+          else
+            echo "✅ rob_box_quest passed"
           fi
-          echo "✅ rob_box_quest passed"
 
           # rob_box_animations + rob_box_perception: split so a hang in one
           # package doesn't block the other.  Each wrapped in `timeout 300`
@@ -491,13 +499,13 @@ jobs:
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
             --ctest-args ' -LE' '^(copyright|flake8|pep257)$' \
-            || { echo "❌ rob_box_animations FAILED (rc=$?)"; exit 1; }
+            || { echo "❌ rob_box_animations FAILED (rc=$?)"; STEP_RC=1; }
 
           # rob_box_perception: ворота качества кропа и эмбеддер
           # (face_embedding / face_recognition) считают метрики через cv2 —
           # на Vision Pi он есть, в CI-образе раньше не было.  Без cv2 ворота честно
           # открываются (degraded), и 7 тестов, проверяющих сами ворота,
-          # падали.  headless-колесо 4.10.0.84 запечено в образ rob-box-ci:humble
+          # падали.  headless-колесо 4.10.0.84 запечено в образ rob-box-ci:lyrical
           # с #3923 (#3929): оно собрано с поддержкой numpy 1.21 из образа и не
           # тянет апгрейд numpy (новее — numpy 2).  Без `|| true`: если cv2 нет,
           # cv2-тесты ушли бы в skip — лучше красный job (образ откатился,
@@ -507,20 +515,28 @@ jobs:
           # Стилевые ament-линтеры (test_flake8 / test_pep257, маркер
           # `linter`) исключены: ≈370 flake8 и ≈750 pep257 замечаний
           # стилевого долга.  Pytest печатает их в строке «N deselected».
-          echo "=== colcon test: rob_box_perception (timeout 300s) ==="
+          # Прямой pytest, как у лица и супервизора (#6302): `colcon test` на Lyrical гнал unittest системным
+          # python3 - из 1400+ тестов не шёл ни один. Один процесс: стабы sys.modules откатывает conftest пакета.
+          PERC_DIR="${{ github.workspace }}/test_ws/src/rob_box_perception"
+          echo "=== pytest: rob_box_perception (timeout 300s) ==="
           echo "NOTE: ament linters (-m 'not linter') EXCLUDED — style debt, not gated here"
-          timeout 300 colcon test \
-            --packages-select rob_box_perception \
-            --event-handlers console_direct+ \
-            --return-code-on-test-failure \
-            --pytest-args ' -m' 'not linter' \
-            || { echo "❌ rob_box_perception FAILED (rc=$?)"; exit 1; }
+          ( cd "$PERC_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 300 python3 -m pytest \
+              -p no:launch_testing -p no:launch_ros \
+              -p no:ament_flake8 -p no:ament_pep257 \
+              -p no:ament_copyright -p no:ament_xmllint \
+              -p no:ament_lint -p no:colcon_core \
+              -m "not linter" --tb=short --no-header -q \
+              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_perception/pytest.xml" \
+              test/ ) && echo "✅ rob_box_perception passed" \
+            || { echo "❌ rob_box_perception FAILED"; STEP_RC=1; }
+
+          exit "$STEP_RC"
 
       - name: Display test results
         if: always()
         run: |
           set -eo pipefail
-          source /opt/ros/humble/setup.bash
+          source /opt/ros/lyrical/setup.bash
           cd ${{ github.workspace }}/test_ws
           # Информационный шаг — только показывает результаты. Гейтит шаг
           # «Run unit tests» выше (без `|| true`), здесь job не валим.
@@ -551,14 +567,14 @@ jobs:
           retention-days: 30
 
   # URDF sim-arg (docs/research/2026-11-04-gazebo-sim-navigation.md §6).
-  # Отдельный job: apt-get ros-humble-xacro внутри unit-tests съел остаток
+  # Отдельный job: apt-get ros-lyrical-xacro внутри unit-tests съел остаток
   # timeout-minutes 15 и убил job после зелёных тестов (run 44476445101).
   urdf-sim-arg:
     name: URDF sim-arg (rob_box_description)
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     container:
-      image: ghcr.io/krikz/rob-box-ci:humble
+      image: ghcr.io/krikz/rob-box-ci:lyrical
       options: --user root
     defaults:
       run:
@@ -570,26 +586,60 @@ jobs:
         run: |
           set -eo pipefail
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ros-humble-xacro
-          source /opt/ros/humble/setup.bash
+          apt-get install -y -qq --no-install-recommends ros-lyrical-xacro
+          source /opt/ros/lyrical/setup.bash
           command -v xacro
           # apt launch_testing собран под pytest 6 и падает на pytest 9
           # (run 44480562216: unknown hook pytest_launch_collect_makemodule).
           # -p no:launch_testing его не глушит — только удаление, как в unit-tests.
+          # Lyrical (#6302): pip в окружении CI-образа пакеты apt не удаляет, а без плагина launch_testing
+          # его хук реализует второй — launch_ros (launch_testing_ros) — и pytest падает той же ошибкой
+          # (run 50511603412). Поэтому глушим оба: -p no:launch_testing -p no:launch_ros.
           pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
           python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
-          export PYTHONPATH="/usr/local/lib/python3.10/dist-packages:$PYTHONPATH"
-          timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -o addopts= \
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
+          timeout 120 python3 -m pytest -v -p no:cacheprovider -p no:launch_testing -p no:launch_ros -o addopts= \
             src/rob_box_description/test/
+
+  # Контроллеры Main на mock-железе (#6302): тот же controller_manager.yaml и тот же spawner, что у службы
+  # ros2-control на роботе, против контроллеров версии из apt. Набор №3 (21.12.2026) довёз до робота
+  # battery_state_broadcaster, который ros2_controllers 6.11 не загрузил («parameter 'batteries' is not
+  # initialized», #6682) — конфиг контроллера до этого задания не загружал никто. Отдельный job, как urdf-sim-arg:
+  # apt-get внутри unit-tests съедает его срок.
+  controllers-on-mock:
+    name: Controllers on mock (ros2_control Lyrical)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/krikz/rob-box-ci:lyrical
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          # Список интерфейсов батареи — из исходника vesc_nexus (без подмодуля — прежний список).
+          submodules: recursive
+      - name: Controllers of Main on mock hardware
+        run: |
+          set -eo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ros-lyrical-ros2-control ros-lyrical-diff-drive-controller \
+            ros-lyrical-joint-state-broadcaster ros-lyrical-battery-state-broadcaster
+          source /opt/ros/lyrical/setup.bash
+          timeout 420 python3 scripts/ci/check_controllers_on_mock.py
 
   # ============================================================================
   # Integration Tests (optional, only on develop/main)
   # ============================================================================
   integration-tests:
     name: Integration Tests
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/krikz/rob-box-ci:humble
+      image: ghcr.io/krikz/rob-box-ci:lyrical
       options: --user root
     defaults:
       run:
@@ -608,14 +658,14 @@ jobs:
           path: |
             ${{ github.workspace }}/test_ws/build
             ${{ github.workspace }}/test_ws/install
-          key: colcon-humble-v3-${{ runner.os }}-${{ hashFiles('src/rob_box_voice/package.xml', 'src/rob_box_animations/package.xml', 'src/rob_box_perception/package.xml') }}
+          key: colcon-lyrical-v3-${{ runner.os }}-${{ hashFiles('src/rob_box_voice/package.xml', 'src/rob_box_animations/package.xml', 'src/rob_box_perception/package.xml') }}
           restore-keys: |
-            colcon-humble-${{ runner.os }}-
+            colcon-lyrical-${{ runner.os }}-
 
       - name: Build workspace
         run: |
           set -eo pipefail
-          source /opt/ros/humble/setup.bash
+          source /opt/ros/lyrical/setup.bash
           mkdir -p ${{ github.workspace }}/test_ws/src
           rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' src/ ${{ github.workspace }}/test_ws/src/
           # Из сабмодуля ros2leds берём только led_matrix_effects: чистый numpy, лицо (rob_box_animations)
@@ -641,13 +691,13 @@ jobs:
       - name: Run integration tests
         run: |
           set -eo pipefail
-          source /opt/ros/humble/setup.bash
+          source /opt/ros/lyrical/setup.bash
           source ${{ github.workspace }}/test_ws/install/setup.bash
 
           cd ${{ github.workspace }}/test_ws
 
           # Force pip pytest 9.x (container has both apt 6.2.5 + pip 9.x)
-          export PYTHONPATH="/usr/local/lib/python3.10/dist-packages:$PYTHONPATH"
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
 
           # Anchor for tests that walk up the directory tree to find the repo
           # root (e.g. test_sclang_resyncs_after_scsynth_restart.py and friends
@@ -668,7 +718,7 @@ jobs:
           python3 -m pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
 
           # Block launch_testing plugin (apt, compiled for pytest 6, crashes pytest 9)
-          printf '[tool:pytest]\naddopts = -p no:launch_testing\n' > ${{ github.workspace }}/test_ws/pytest.ini
+          printf '[tool:pytest]\naddopts = -p no:launch_testing -p no:launch_ros\n' > ${{ github.workspace }}/test_ws/pytest.ini
           python3 -c "import pytest; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
 
           # Ensure runtime deps for unit tests (defensive — Dockerfile already has these,
@@ -799,10 +849,10 @@ jobs:
   # локально запускается тем же скриптом.
   mcp-tools-unit-tests:
     name: Unit Tests (rob_box_mcp_tools)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
-      image: ghcr.io/krikz/rob-box-ci:humble
+      image: ghcr.io/krikz/rob-box-ci:lyrical
       options: --user root
     defaults:
       run:
@@ -814,12 +864,12 @@ jobs:
 
       - name: "Verify test dependencies (image #3923)"
         run: |
-          # Ничего не ставим: всё запечено в образ rob-box-ci:humble с #3923
+          # Ничего не ставим: всё запечено в образ rob-box-ci:lyrical с #3923
           # (#3929). Если шаг упал — образ откатился, смотреть B: Build CI Image.
           # nav2_msgs: rob_box_mcp_tools.tools.__init__ импортирует
           # navigation.py, а тот — nav2_msgs.action. Без пакета
           # test_animation.py и test_llm_integration.py падают на коллекции.
-          source /opt/ros/humble/setup.bash
+          source /opt/ros/lyrical/setup.bash
           ros2 pkg prefix nav2_msgs
           python3 -c "import httpx, openai, msgpack, aiohttp, requests, yaml, pytz"
 
@@ -830,12 +880,12 @@ jobs:
       - name: Run rob_box_mcp_tools tests
         run: |
           set -eo pipefail
-          source /opt/ros/humble/setup.bash
-          export PYTHONPATH="/usr/local/lib/python3.10/dist-packages:$PYTHONPATH"
+          source /opt/ros/lyrical/setup.bash
+          export PYTHONPATH="/usr/local/lib/python3.14/dist-packages:$PYTHONPATH"
           export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
           # launch_testing из apt собран под pytest 6 и роняет pytest 9.
           # Удалять ТОЛЬКО после source setup.bash: пакет лежит в
-          # /opt/ros/humble/..., без ROS-окружения pip его не видит — так
+          # /opt/ros/lyrical/..., без ROS-окружения pip его не видит — так
           # было в run 35963939649 (uninstall в шаге без source). Скрипт
           # вдобавок глушит плагины через -p no:*.
           pip uninstall -y launch_testing launch_testing_ros 2>/dev/null || true
@@ -866,7 +916,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     container:
-      image: ghcr.io/krikz/rob-box-ci:humble
+      image: ghcr.io/krikz/rob-box-ci:lyrical
       options: --user root
     defaults:
       run:
@@ -884,7 +934,7 @@ jobs:
         run: |
           set -eo pipefail
           export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
-          # Ничего не ставим: pytest 9 и pytest-xdist запечены в образ rob-box-ci:humble. Если шаг упал
+          # Ничего не ставим: pytest 9 и pytest-xdist запечены в образ rob-box-ci:lyrical. Если шаг упал
           # на этой строке - образ откатился, смотреть B: Build CI Image.
           python3 -c "import pytest, xdist; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
           bash scripts/testing/run_music_unit_tests.sh "${{ github.workspace }}/music_junit"
@@ -909,7 +959,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, integration-tests]
+    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
     if: always()
 
     steps:
@@ -927,5 +977,6 @@ jobs:
             --suite "Unit Tests (rob_box_music)=${{ needs.music-unit-tests.result }}" \
             --suite "E2E Contract Guards=${{ needs.e2e-contract-guards.result }}" \
             --suite "URDF sim-arg=${{ needs.urdf-sim-arg.result }}" \
+            --suite "Controllers on mock=${{ needs.controllers-on-mock.result }}" \
             --integration-result "${{ needs.integration-tests.result }}" \
             | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,9 +1,30 @@
-# depthai_ros_driver v2.12.2-humble configuration
-# Node path: /camera/camera (namespace='camera', name='camera')
-# Topics published with i_rs_compat:true:
+# depthai_ros_driver 3.5.0 (ROS 2 Lyrical, ros-lyrical-depthai-ros) configuration — API v3 (#6302)
+# Node path: /camera/camera (namespace='camera', name='camera'), компонент depthai_ros_driver::Driver
+# в /camera/camera_container (#6540; исполняемый `driver` на 3.5.0 не находит фабрику конвейера RGBD).
+# Topics published with driver.i_rs_compat:true (те же, что на v2.12.2-humble):
 #   /camera/camera/color/image_raw      — colour image
 #   /camera/camera/color/camera_info    — colour camera_info
 #   /camera/camera/depth/image_rect_raw — aligned depth (rs_compat renames stereo→depth)
+#   /camera/camera/imu                  — сырой IMU (rs_compat: без суффикса /data), frame camera_imu_frame
+#
+# ПЕРЕНОС v2 → v3 (Lyrical, #6302). На Lyrical есть только depthai-ros v3: секция `camera:` v2 разделена
+# на `driver:` (устройство, TF, rs_compat) и `pipeline_gen:` (тип конвейера, NN, IMU, диагностика).
+# Имена параметров сверены с исходниками depthai_ros_driver 3.5.0 (тег
+# release/lyrical/depthai_ros_driver/3.5.0-1, src/param_handlers/*.cpp, base_param_handler.hpp).
+#   camera.i_pipeline_type / i_nn_type / i_enable_imu / i_enable_diagnostics → pipeline_gen.*
+#   camera.i_usb_speed / i_enable_ir / i_rs_compat / i_publish_tf_from_calibration / i_tf_base_frame → driver.*
+#   camera.i_laser_dot_brightness / i_floodlight_brightness (0) → driver.r_laser_dot_intensity /
+#     r_floodlight_intensity (0.0; у OAK-D без IR не действуют)
+#   camera.i_stereo_width / i_stereo_height → depth.i_width / depth.i_height
+#   depth.i_align_depth → depth.i_aligned (+ depth.i_board_socket_id: 0 — к RGB, CAM_A)
+#   color.i_resolution / i_output_isp / i_isp_num / i_isp_den → v3 их нет: камера выдаёт i_width × i_height
+#     через requestOutput (i_resize_mode). 1280×720 — тот же размер, что ISP 1080P·2/3 на v2.
+#   camera.i_enable_preview, color.i_interleaved, color.i_keep_preview_aspect_ratio → в v3 нет, убраны.
+#   color.i_low_bandwidth: true — MJPEG на камере, как на v2 (i_low_bandwidth_profile 4 = MJPEG явно:
+#     H.264/H.265 драйвер на хосте в raw не декодирует).
+# ПРОВЕРЕНО НА ЖЕЛЕЗЕ 20.12.2026 (испытание Lyrical, OAK-D-LITE): поле зрения цвета шире, чем на v2 — fx 919,1
+# против 1007,2 (69,7° × 42,8° против 64,9° × 39,3°, предметы на 8,7 % мельче); IMU 224,8–232,3 Гц (на v2 —
+# 246,8); фокус 76 — владелец узнан по лицу (0,821), метки детектятся.
 #
 # Bandwidth optimizations (2026-03-03):
 #   color.i_low_bandwidth: true  — on-chip MJPEG encoding on OAK-D before USB transfer
@@ -16,47 +37,56 @@
 #
 # Resolution / FPS tradeoffs (2026-03-10):
 #   RGB stream now prioritizes AprilTag pose geometry over the old RTAB-Map RGBD bridge.
-#   Use ISP-based 1280x720 output to keep intrinsics consistent with a standard 16:9 path.
+#   1280x720 output keeps intrinsics consistent with a standard 16:9 path.
 #   Telegram still uses compressed transport from this topic, so 720p snapshots are acceptable.
 #   For RGBD alignment: width + height MUST be divisible by 16! 1280%16=0 ✓, 720%16=0 ✓
 
 /camera/camera:
   ros__parameters:
-    camera:
-      i_nn_type: none              # КРИТИЧЕСКИ ВАЖНО: отключаем нейронную сеть
-      i_pipeline_type: "RGBD"
-      i_stereo_width: 1280
-      i_stereo_height: 720          # Keep aligned depth geometry consistent with 1280x720 RGB output
-      i_fps: 5.0                   # 5fps: снижена нагрузка на CPU/Zenoh, достаточно для SLAM (снижено с 10fps)
+    # Какие транспорты image_transport объявлять (image_common 6.x на Lyrical: <тема>.enable_pub_plugins, по умолчанию
+    # все пять — raw, compressed, compressedDepth, theora, zstd). Берут: сырой цвет — vision-hailo, vision-face;
+    # compressed цвета — консоль и telegram (детектор меток с #6575 берёт сырой внутри процесса); глубину —
+    # сырую vision-hailo, compressedDepth — консоль и telegram (шлюз площадки пропускает только compressed и
+    # compressedDepth: docker/main/config/site_gateway/whitelist.yaml). theora и zstd не берёт никто — на роботе
+    # 20.12.2026 было 6 лишних тем у OAK-D. Имена параметров сверены на роботе: ros2 param list /camera/camera.
+    # Ключи плоские, с точками (rcl их принимает): вложенная секция camera: — это v2, её запрещает
+    # scripts/testing/test_vision_camera_pipeline.py; camera. в имени — от пространства имён узла /camera.
+    camera.color.image_raw.enable_pub_plugins: ["image_transport/raw", "image_transport/compressed"]
+    camera.depth.image_rect_raw.enable_pub_plugins: ["image_transport/raw", "image_transport/compressedDepth"]
+    driver:
+      # HIGH (USB 2.0), а не SUPER: на Lyrical (depthai 3.13) с SUPER камера после заливки прошивки сразу
+      # сбрасывается в загрузчик (03e7:2485, f63b не появляется), с HIGH — загружается и отдаётся драйверу
+      # (испытание 20.12.2026 11:04Z и 11:11Z, «USB SPEED: HIGH»). Полосы хватает: MJPEG цвета + глубина 16UC1
+      # на 5 Гц — около 10 МБ/с при ~35 МБ/с у USB 2.0. На Humble (v2) стоял SUPER — почему v3 на нём не
+      # встаёт (порт/кабель USB3 или прошивка v3), не разобрано.
+      i_usb_speed: "HIGH"
       i_enable_ir: false
-      i_laser_dot_brightness: 0
-      i_floodlight_brightness: 0
-      i_publish_tf_from_calibration: false
+      r_laser_dot_intensity: 0.0
+      r_floodlight_intensity: 0.0
+      i_rs_compat: true              # RealSense-совместимые имена топиков и секций:
+                                     # rgb→color, stereo→depth, моно-камеры → infra1/infra2
+      i_publish_tf_from_calibration: false   # TF камеры даёт URDF робота (rob_box_description)
+      i_tf_prefix: "camera"          # кадры camera_color_optical_frame, camera_imu_frame — как на v2
       i_tf_base_frame: "camera_link"
-      i_enable_imu: true           # IMU для RTAB-Map ICP odometry
-      i_enable_preview: false
+    pipeline_gen:
+      i_pipeline_type: "RGBD"
+      i_nn_type: "none"              # КРИТИЧЕСКИ ВАЖНО: отключаем нейронную сеть
+      i_enable_imu: true             # сырой IMU → imu_filter_madgwick на Main Pi
       i_enable_diagnostics: false
-      i_usb_speed: "SUPER"
-      i_rs_compat: true              # RealSense-совместимые имена топиков:
-                                   # rgb→color, stereo→depth
-                                   # ВАЖНО: секции параметров тоже переименовываются!
     color:    # rs_compat: rgb→color (секция параметров)
-      i_low_bandwidth: true            # H.264 on-chip encoding → ~300 KB/s s JPEG vs ~7 MB/s raw
+      i_low_bandwidth: true            # MJPEG on-chip encoding → ~300 KB/s vs ~7 MB/s raw
+      i_low_bandwidth_profile: 4       # 4 = MJPEG (хост декодирует в image_raw); H.264/H.265 — нельзя
       i_low_bandwidth_quality: 85      # 85% quality — достаточно для AprilTag + SLAM
       i_publish_compressed: false
       i_fps: 5.0                       # Снижено с 10fps: меньше CPU на rtabmap, меньше сетевая нагрузка
       i_max_q_size: 1                  # минимальный буфер, меньше задержка
-      i_interleaved: false
       i_board_socket_id: 0
       i_enable_lazy_publisher: true    # не публиковать без подписчиков
       i_publish_topic: true
-      i_keep_preview_aspect_ratio: true
-      i_resolution: "1080P"           # Explicit sensor mode for the ISP pipeline
-      i_width: 1280                    # ISP-scaled 1280x720 output for AprilTag pose estimation
+      i_width: 1280                    # 1280x720 для оценки позы AprilTag (как ISP 1080P·2/3 на v2)
       i_height: 720
-      i_output_isp: true               # Use the recommended ISP path instead of custom video crop
-      i_isp_num: 2
-      i_isp_den: 3
+      i_resize_mode: "CROP"            # по умолчанию v3: вырез 16:9 по всей ширине сенсора; v2 (1080P) брал середину
+                                       # 1920 из 2104 точек — на v3 поле зрения шире (20.12: fx 919 против 1007)
       # Фокус зафиксирован (#5729, робот 14–15.12.2026). В автофокусе камера в темноте перенастраивает объектив
       # раз в ~105 с: метка AprilTag на 2–8 с «уезжает» на величину до 7 см, часть кадров детектор отдаёт с ложной
       # позой (наклон +17° вместо −1°), и в localization это скачок позы робота на 0.4 м и 17°. Дважды за ночь
@@ -66,6 +96,7 @@
       # 130 метка в 1.4 м не читается). Вернуть автофокус: r_set_man_focus: false.
       # Для лиц (IMX214: 3.37 мм, f/2.2; пиксель кадра 3.36 мкм): при фокусе на 1.4 м круг нерезкости не больше
       # 1.1 px кадра от 0.7 м до бесконечности, на 0.5 м - 2 px при лице 300 px. Гиперфокальное для 1 px - 1.54 м.
+      # В v3 те же имена (ParamNames::SET_MAN_FOCUS / FOCUS), значение ставится в initialControl камеры.
       r_set_man_focus: true
       r_focus: 76
     depth:    # rs_compat: stereo→depth (секция параметров)
@@ -78,6 +109,8 @@
       # 8-битный MJPEG-disparity (subpixel выключается), хост переводит его в глубину как
       # baseline·10·P[0]/disp, где P[0] — fx camera_info RGB 1280×720, а disparity посчитан
       # в пикселях моно-сенсора. На устройстве (false) глубину считает сам StereoDepth.
+      # В v3 3.5.0 при low_bandwidth subpixel тоже выключается (stereo_param_handler: `i_subpixel … && !lowBandwidth`),
+      # то есть та же ступенчатая глубина — false обязателен и на Lyrical.
       # Цена: хост не декодирует MJPEG, зато по USB едет raw 16UC1; CPU oak-d ~75–81 % ядра
       # по 3 сэмплам docker stats — A/B-замер нагрузки ещё не сделан.
       # Потребители compressedDepth (quest_node, telegram_node) не затронуты: это плагин
@@ -93,17 +126,26 @@
       i_get_base_device_timestamp: false
       i_add_exposure_offset: false
       i_exposure_offset: 0
+      i_enable_alpha_scaling: false    # v3: i_alpha_scaling читается только при true
       i_alpha_scaling: 0.0
-      i_align_depth: true          # Align depth to RGB frame for RGBD SLAM
-    infra1:    # rs_compat: left→infra1
+      i_aligned: true                  # Align depth to RGB frame for RGBD SLAM (v2: i_align_depth)
+      i_board_socket_id: 0             # выравнивание к CAM_A (RGB)
+      # Размер ОБРАБОТКИ стерео: им v3 запрашивает кадры моно-камер. На роботе OAK-D-LITE (драйвер: «Device type:
+      # OAK-D-LITE»), моно OV7251 умеют только 640×480; с 1280×720 (как было с v2: camera.i_stereo_width) драйвер
+      # падает «Camera(2) - No available sensor config … Request 0: size: 1280x720» (испытание 20.12.2026 11:56Z).
+      # Выровненная к RGB глубина (i_aligned) всё равно выходит размером цвета: camera_info глубины 1280×720,
+      # camera_color_optical_frame (опыт 12:03Z) — gaze.py vision-hailo берёт глубину только размера кадра цвета.
+      i_width: 640
+      i_height: 480
+    infra1:    # rs_compat: моно-камера стерео
       i_low_bandwidth: false
       i_fps: 5.0
       i_max_q_size: 1
       i_enable_lazy_publisher: true    # не используется rtabmap напрямую
       i_publish_topic: false           # отключаем left/right raw — не нужны для SLAM
-    infra2:    # rs_compat: right→infra2
+    infra2:    # rs_compat: моно-камера стерео
       i_low_bandwidth: false
       i_fps: 5.0
       i_max_q_size: 1
       i_enable_lazy_publisher: true
-      i_publish_topic: false           # отключаем left/right raw — не нужны для SLAM
+      i_publish_topic: false

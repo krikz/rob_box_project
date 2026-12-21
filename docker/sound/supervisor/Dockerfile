@@ -19,12 +19,12 @@
 #   - docker/sound/voice_assistant/Dockerfile (база, эталон структуры)
 #   - docker/sound/docker-compose.yaml (zenoh-router как depends_on)
 
-ARG BASE_IMAGE=ghcr.io/krikz/rob_box:voice-assistant-humble-latest
+ARG BASE_IMAGE=ghcr.io/krikz/rob_box:voice-assistant-lyrical-latest
 ARG BUILD_VERSION=2026-08-25-supervisor-app-layer
 
 FROM ${BASE_IMAGE}
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 
 LABEL org.opencontainers.image.title="Avatar Supervisor (Sound Pi, Phase 1 monitor)"
 LABEL org.opencontainers.image.description="ADR-0028. Phase 1 monitor mode publishes /avatar/state."
@@ -81,12 +81,19 @@ RUN chmod +x /scripts/start_supervisor.sh
 # Шаг 5: пересборка ТОЛЬКО rob_box_supervisor (pytorch, rosidl
 # и т.п. уже из base image). rob_box_core и rob_box_supervisor_msgs
 # приходят согласованно из voice-assistant (issue #2279).
+# Lyrical (#6302): colcon в PATH - обёртка из окружения базы /opt/robbox-venv,
+# узлы получают его шебанг и видят пакеты pip (openai, ядро диалога).
+# Шебанг проверяем сразу после сборки.
 # ============================================================
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     colcon build \
         --packages-select rob_box_supervisor \
-        --cmake-args -DCMAKE_BUILD_TYPE=Release
+        --cmake-args -DCMAKE_BUILD_TYPE=Release && \
+    for node in supervisor_node avatar_arbiter; do \
+        head -n 1 "/ws/install/rob_box_supervisor/lib/rob_box_supervisor/${node}" | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
+            || { echo "${node}: шебанг $(head -n 1 "/ws/install/rob_box_supervisor/lib/rob_box_supervisor/${node}"), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; \
+    done
 
 # ============================================================
 # Метаданные + ENV

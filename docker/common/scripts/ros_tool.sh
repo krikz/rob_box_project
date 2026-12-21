@@ -48,7 +48,7 @@
 # Журнал zenoh команды — только ошибки (RUST_LOG=zenoh=error). Службы работают с zenoh=info, и zenoh пишет журнал
 # в stdout: у команды со своим узлом это пять лишних строк перед ответом. Другой уровень: ROS_TOOL_RUST_LOG.
 #
-# ROS_TOOL_RMW_LIBRARY и ROS_TOOL_CGROUP_ROOT переопределяются только для проверки вне контейнера.
+# ROS_TOOL_RMW_LIBRARY, ROS_TOOL_CGROUP_ROOT и ROS_TOOL_SETUP_ROOT переопределяются только для проверки вне контейнера.
 
 set -e
 
@@ -148,9 +148,12 @@ fi
 export ZENOH_CONFIG_OVERRIDE="${ZENOH_CONFIG_OVERRIDE:+$ZENOH_CONFIG_OVERRIDE;}$TOOL_OVERRIDE"
 export RUST_LOG="${ROS_TOOL_RUST_LOG:-zenoh=error}"
 
-# Окружение ROS: docker exec не проходит через точку входа образа.
-if ! command -v ros2 >/dev/null 2>&1; then
-    for setup in "/opt/ros/${ROS_DISTRO:-humble}/setup.bash" /ws/install/setup.bash; do
+# Окружение ROS: docker exec не проходит через точку входа образа. Признак готового окружения — AMENT_PREFIX_PATH,
+# его выставляет setup.bash. `ros2` в PATH признаком не служит: в образах Lyrical обёртка ros2 стоит в PATH самого
+# образа (/opt/robbox-venv/bin, #6392) и без окружения падает на `import ros2cli`.
+if [ -z "${AMENT_PREFIX_PATH:-}" ]; then
+    for setup in "${ROS_TOOL_SETUP_ROOT:-}/opt/ros/${ROS_DISTRO:-lyrical}/setup.bash" \
+        "${ROS_TOOL_SETUP_ROOT:-}/ws/install/setup.bash"; do
         if [ -f "$setup" ]; then
             set +e
             # shellcheck disable=SC1090  # путь зависит от образа
@@ -161,7 +164,7 @@ if ! command -v ros2 >/dev/null 2>&1; then
 fi
 
 # Старый rmw_zenoh переменную не читает и молча запустил бы команду в режиме peer. Молчать об этом нельзя.
-RMW_LIBRARY="${ROS_TOOL_RMW_LIBRARY:-/opt/ros/${ROS_DISTRO:-humble}/lib/librmw_zenoh_cpp.so}"
+RMW_LIBRARY="${ROS_TOOL_RMW_LIBRARY:-/opt/ros/${ROS_DISTRO:-lyrical}/lib/librmw_zenoh_cpp.so}"
 if [ -f "$RMW_LIBRARY" ] && ! grep -q -a ZENOH_CONFIG_OVERRIDE "$RMW_LIBRARY"; then
     echo "ros_tool.sh: rmw_zenoh этого образа не читает ZENOH_CONFIG_OVERRIDE — команда идёт в режиме peer" >&2
 fi

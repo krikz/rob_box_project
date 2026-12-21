@@ -28,10 +28,11 @@
 # ============================================================
 # Интерфейс шва здесь ШИРЕ, чем /ws/install (план §2.3):
 #   1. /ws/install            — продукт colcon build, идёт через COPY --from=builder.
-#   2. hailort .whl           — ГОТОВЫЙ cp310-wheel, компиляции не требует, поэтому
-#                               ставится ПРЯМО в рантайм-стадии, минуя builder
-#                               (план §2.3 п.3). ABI совпадает: обе стадии — один
-#                               и тот же BASE_IMAGE, один Python 3.10.
+#   2. hailort .whl           — ГОТОВОЕ колесо под Python образа (cp314 на Lyrical),
+#                               компиляции не требует, поэтому ставится ПРЯМО в
+#                               рантайм-стадии, минуя builder (план §2.3 п.3). ABI
+#                               совпадает: обе стадии — один и тот же BASE_IMAGE,
+#                               один Python.
 #   3. libhailort.so.4.24.0   — внешний бинарный артефакт (не продукт сборки),
 #                               ставится в рантайм-стадии рядом с wheel'ом: без
 #                               него `import hailo_platform` падает при старте.
@@ -57,7 +58,7 @@
 # site-packages переименовывается), проверяет import, а в рантайм идёт
 # `COPY --from=builder /pyinstall /usr/local` — независимо от поведения pip.
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO}
 
 # Общий образ ROS-сообщений (docker/msgs/Dockerfile): src/rob_box_*_msgs
@@ -72,7 +73,7 @@ FROM ${MSGS_IMAGE} AS msgs
 # ============================================================
 FROM ${BASE_IMAGE} AS builder
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 ARG APT_PROXY=""
 
 ENV ROS_DISTRO=${ROS_DISTRO} \
@@ -111,7 +112,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # rosidl-default-generators / ament-cmake / ament-cmake-python — build-only,
 # в рантайм не попадут. nav-msgs/control-msgs нужны и на генерации, и в
 # рантайме (в рантайм-стадии ставятся отдельно).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y --no-install-recommends \
         python3-pip \
         ros-${ROS_DISTRO}-rosidl-default-generators \
         ros-${ROS_DISTRO}-rosidl-default-runtime \
@@ -161,7 +162,7 @@ COPY src/rob_box_perception/package.xml /ws/src/rob_box_perception/
 # `rm -rf /var/lib/apt/lists/*`, а rosdep install внутри вызывает
 # `apt-get install` — без списков он падает с «Unable to locate package»
 # (реально поймано на katana, run 35617451547, build-ros2-control:
-# E: Unable to locate package ros-humble-xacro). До шва этого не было
+# E: Unable to locate package ros-lyrical-xacro). До шва этого не было
 # видно: xacro ставился явным apt-блоком, и rosdep'у нечего было
 # доустанавливать. Там, где rosdep стоит с `|| true`, эта же дыра молча
 # превращала его в no-op.
@@ -177,7 +178,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 COPY src/rob_box_perception/setup.py /ws/src/rob_box_perception/
 COPY src/rob_box_perception/setup.cfg /ws/src/rob_box_perception/
 COPY src/rob_box_perception/requirements.txt /tmp/perception_requirements.txt
-RUN pip3 install --retries 5 --timeout 120 --no-cache-dir --prefix=/pyinstall -r /tmp/perception_requirements.txt && \
+RUN pip3 install --break-system-packages --retries 5 --timeout 120 --no-cache-dir --prefix=/pyinstall -r /tmp/perception_requirements.txt && \
     rm /tmp/perception_requirements.txt && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
@@ -234,9 +235,12 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # понадобится зависимость. pip обновляется: apt pip 22.0.2 не читает PEP 621-метаданные ядра (#4940) — только в
 # builder-стадии, в рантайм едет лишь /pyinstall. Отдельный слой в конце стадии: подъём пина не пересобирает
 # colcon. Раскладка /pyinstall нормализуется так же, как в шаге 3.
-RUN pip3 install --no-cache-dir --upgrade pip && \
+# --break-system-packages: на Lyrical (Ubuntu 26.04, Python 3.14) системный pip помечен EXTERNALLY-MANAGED
+# (PEP 668), и обновление pip без флага падает «externally-managed-environment» (#6302). Тот же флаг, что у
+# led_matrix. Установка ядра ниже идёт с --prefix — там проверка PEP 668 не действует.
+RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.190" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.197" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \
@@ -256,7 +260,7 @@ RUN pip3 install --no-cache-dir --upgrade pip && \
 # ============================================================
 FROM ${BASE_IMAGE}
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 ARG APT_PROXY=""
 
 LABEL org.opencontainers.image.title="rob_box vision-hailo" \
@@ -293,13 +297,17 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # него `import rob_box_perception_msgs.msg` падает при старте ноды, а не при
 # сборке (план §2.2). nav-msgs/control-msgs не входят в ros-base.
 # numpy/opencv/yaml — рантайм-зависимости vision_hailo/vision_face нод.
+# netifaces/netaddr — зависимости колеса hailort (hailo_platform импортирует их при import): на Lyrical
+# (Python 3.14) колёс netifaces нет — ставим из apt Resolute, а колесо hailort — с --no-deps (#6302).
 # rosidl-default-generators / ament-cmake / ament-cmake-python СОЗНАТЕЛЬНО
 # отсутствуют — это build-only инструменты, они остались в builder-стадии.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y --no-install-recommends \
         python3-pip \
         python3-numpy \
         python3-opencv \
         python3-yaml \
+        python3-netifaces \
+        python3-netaddr \
         ros-${ROS_DISTRO}-rosidl-default-runtime \
         ros-${ROS_DISTRO}-nav-msgs \
         ros-${ROS_DISTRO}-control-msgs \
@@ -325,8 +333,14 @@ COPY --from=builder /ws/install /ws/install
 # Без wheel'а (HAILO_INSTALL_BINDING != whl) нода capability-honest деградирует
 # в stub — HAILO_ENABLED=true без биндинга НЕ даёт real inference.
 #
+# Колесо под Python образа: на Lyrical — cp314. Hailo его не выпускает, оно собрано кросс-компиляцией из
+# исходников hailo-ai/hailort v4.24.0 (scripts/build/hailort_wheel_cross.sh, docs/deployment/hailo-vendor-artifacts.md
+# §8) против того же libhailort.so.4.24.0 и лежит в вендор-паке рядом с cp310 (#6302). Имя выбирается по
+# интерпретатору: колесо чужой версии Python pip отвергнет невнятной ошибкой платформы, а здесь сборка падает
+# с понятной причиной и списком того, что лежит в /wheels.
+#
 # ПОЧЕМУ В РАНТАЙМ-СТАДИИ, А НЕ В BUILDER (план §2.3 п.2-3): wheel готовый
-# (cp310, prebuilt), компилятор ему не нужен; .so — внешний бинарь, не продукт
+# (prebuilt), компилятор ему не нужен; .so — внешний бинарь, не продукт
 # сборки. Гнать их через шов значило бы копировать в builder то, что builder'у
 # не нужно (`import hailo_platform` в rob_box_perception ленивый —
 # hailo_device.py:105, vision_hailo_loader.py:322 — colcon build его не
@@ -334,7 +348,10 @@ COPY --from=builder /ws/install /ws/install
 COPY docker/vision/vision-hailo/wheels/ /wheels/
 ARG HAILO_INSTALL_BINDING=none
 RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
-        pip3 install --no-cache-dir /wheels/hailort-4.24.0-cp310-cp310-linux_aarch64.whl && \
+        PYTAG="$(python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])')" && \
+        WHEEL="/wheels/hailort-4.24.0-${PYTAG}-${PYTAG}-linux_aarch64.whl" && \
+        { [ -f "${WHEEL}" ] || { echo "FATAL: нет ${WHEEL} (Python образа ${PYTAG}); в /wheels:"; ls -la /wheels; exit 1; }; } && \
+        pip3 install --break-system-packages --no-cache-dir --no-deps "${WHEEL}" && \
         install -m 0755 /wheels/libhailort.so.4.24.0 /usr/lib/ && \
         ln -sf libhailort.so.4.24.0 /usr/lib/libhailort.so && \
         ldconfig && \
@@ -343,6 +360,15 @@ RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
         echo "HAILO_INSTALL_BINDING=${HAILO_INSTALL_BINDING}: hailo_platform НЕ установлен (capability-honest stub, ADR-0099 §2.2)"; \
     fi && \
     rm -rf /wheels
+
+# Сторож старта (#6302): обе службы на этом образе стартуют `exec ros2 launch` — vision-hailo
+# (start_vision_hailo.sh → rob_box_perception vision_hailo.launch.py) и vision-face в compose
+# (start_vision_face.sh → rob_box_perception vision_face.launch.py). Файлы запуска и общая фабрика launch_factory
+# читаются тем `ros2`, которым пойдёт старт, со всеми импортами: иначе образ собирается зелёным, а контейнер падает
+# на старте. --show-args узлы не запускает.
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
+    ros2 launch rob_box_perception vision_hailo.launch.py --show-args > /dev/null && \
+    ros2 launch rob_box_perception vision_face.launch.py --show-args > /dev/null
 
 WORKDIR /ws
 

@@ -313,3 +313,185 @@ def test_tf_listener_stays_while_the_lidar_mount_is_unknown(fresh_node):
     assert n._tf_listener is listener
     assert "destroyed_subscriptions" not in n.__dict__
     assert len(n._points) == 0
+
+
+# -- #6715: статический TF издан заново — позу лидара перечитать --------------------------------------
+
+
+def _yawed_tf(yaw_deg, x=-0.171, y=0.0):
+    """Ответ ``lookup_transform``: лидар повёрнут вокруг вертикали на ``yaw_deg``."""
+    half = math.radians(yaw_deg) / 2.0
+    transform = types.SimpleNamespace(
+        translation=types.SimpleNamespace(x=x, y=y, z=0.48),
+        rotation=types.SimpleNamespace(x=0.0, y=0.0, z=math.sin(half), w=math.cos(half)),
+    )
+    return types.SimpleNamespace(transform=transform)
+
+
+def _settled(n):
+    """Нода после старта: поза лидара взята (курс 0), слушатель TF снят."""
+    n._tf_buffer.lookup_transform = lambda target, source, when: _mount_tf()
+    n._on_scan(wall_scan(1.0))
+    assert n._mount == px.Mount(-0.171, 0.0, 0.0) and n._tf_listener is None
+    n.get_logger().warning.reset_mock()
+    return n
+
+
+def test_guard_keeps_a_latched_subscription_to_static_tf_only(fresh_node):
+    """Подписка на /tf_static — защёлкнутая, как у издателя: иначе сообщение пересозданного RSP не придёт."""
+    import sys
+
+    qos = sys.modules["rclpy.qos"]
+    assert "/tf_static" in dict(fresh_node.subscriptions) and "/tf" not in dict(fresh_node.subscriptions)
+    assert qos.QoSProfile.call_args.kwargs["durability"] is qos.DurabilityPolicy.TRANSIENT_LOCAL
+    assert qos.QoSProfile.call_args.kwargs["reliability"] is qos.ReliabilityPolicy.RELIABLE
+
+
+def test_reissued_static_tf_makes_the_guard_take_the_new_lidar_yaw(fresh_node):
+    """Робот 21.12.2026: курс лидара в URDF −7,7°, RSP пересоздан — сторож берёт новую позу без перезапуска."""
+    n = _settled(fresh_node)
+    n._tf_buffer.lookup_transform = lambda target, source, when: _yawed_tf(-7.7)
+    n.clock = 60.0
+    subscription(n, "/tf_static")(object())
+    assert n._mount.yaw == 0.0  # до следующего скана — прежняя поза
+    n._on_scan(wall_scan(1.0))
+    assert n._mount.yaw == pytest.approx(math.radians(-7.7))
+    # Слушатель поднят на одно чтение и снова снят: /tf узлу по-прежнему не идёт.
+    assert n._tf_listener is None and len(n.destroyed_subscriptions) == 4
+    told = n.get_logger().warning.call_args[0][0]
+    assert "изменилась" in told and "yaw=0.0° → x=-0.171 y=0.000 yaw=-7.7°" in told
+    # Луч прямо по оси лидара (1,171 м) теперь ложится на 7,7° правее: (0,989; −0,157), а не (1,0; 0).
+    ahead = n._points[int(abs(n._points - [0.989, -0.157]).sum(axis=1).argmin())]
+    assert ahead == pytest.approx([0.989, -0.157], abs=0.01)
+
+
+def test_old_mount_keeps_the_guard_seeing_until_the_new_one_is_read(fresh_node):
+    """Новый TF ещё не дошёл: скан считается по прежней позе — сторож не слепнет и ждёт."""
+    n = _settled(fresh_node)
+
+    def not_yet(target, source, when):
+        raise RuntimeError("буфер пуст")
+
+    n._tf_buffer.lookup_transform = not_yet
+    n.clock = 60.0
+    subscription(n, "/tf_static")(object())
+    n._on_scan(wall_scan(1.0))
+    assert n._mount == px.Mount(-0.171, 0.0, 0.0) and len(n._points) > 0
+    assert n._tf_listener is not None
+    # Пустой буфер нового слушателя скан-другой — не отказ: молчим. Не пришёл за 2 с — говорим.
+    assert not n.get_logger().warning.called
+    n.clock = 62.5
+    n._on_scan(wall_scan(1.0))
+    assert "нет TF base_footprint ← laser" in n.get_logger().warning.call_args[0][0]
+    assert n._mount == px.Mount(-0.171, 0.0, 0.0) and len(n._points) > 0
+    n._tf_buffer.lookup_transform = lambda target, source, when: _yawed_tf(-7.7)
+    n._on_scan(wall_scan(1.0))
+    assert n._mount.yaw == pytest.approx(math.radians(-7.7)) and n._tf_listener is None
+
+
+def test_same_mount_after_a_reissue_is_one_quiet_reading(fresh_node):
+    """Статический TF издали заново без правки (перезапуск RSP, второй издатель): одно чтение, без тревоги."""
+    n = _settled(fresh_node)
+    n.clock = 60.0
+    for _ in range(2):
+        subscription(n, "/tf_static")(object())
+    n._on_scan(wall_scan(1.0))
+    assert not n.get_logger().warning.called
+    assert len(n.destroyed_subscriptions) == 4
+    n._on_scan(wall_scan(1.0))
+    assert len(n.destroyed_subscriptions) == 4
+
+
+def test_static_tf_sent_over_and_over_costs_one_reading_per_five_seconds(fresh_node):
+    """Издатель шлёт /tf_static раз в секунду: слушатель TF не поднимается на каждом скане (#5301)."""
+    n = _settled(fresh_node)
+    for tick in range(1, 100):  # 9,9 с сканов по 10 Гц, статический TF перед каждым
+        n.clock = tick * 0.1
+        subscription(n, "/tf_static")(object())
+        n._on_scan(wall_scan(1.0))
+    # Первая поза в 0 с, перечитывания в 5,0 с — и всё: по два снятия подписок на чтение.
+    assert len(n.destroyed_subscriptions) == 4
+
+
+def test_static_tf_before_the_first_mount_asks_for_nothing_extra(fresh_node):
+    """На старте слушатель и так жив: защёлкнутые сообщения до первой позы повторного чтения не заказывают."""
+    n = fresh_node
+    subscription(n, "/tf_static")(object())
+    assert n._mount_reissued is False
+    _settled(n)
+    assert len(n.destroyed_subscriptions) == 2
+
+
+def blind(n, seconds, cmd):
+    """``seconds`` тактов без скана и одометрии (лидар или колёса замолчали), команда Nav2 ``cmd``."""
+    for _ in range(round(seconds / 0.05)):
+        n.clock += 0.05
+        subscription(n, "cmd_vel")(twist(cmd))
+        n._on_tick()
+
+
+def test_blind_guard_stops_a_forward_command_until_scan_and_odometry_return(node):
+    """#6456: на ходу пропали скан и одометрия — стоп держится, пока команда толкает вперёд и данных нет."""
+    drive(node, 1.0, 0.10, 0.10, gap=2.0)  # едем, стена далеко — чисто
+    assert not node.tracker.stopping
+    sent = len(stops(node))
+    blind(node, 1.0, 0.10)  # данных нет дольше STALE_S, Nav2 ведёт вперёд
+    assert node.tracker.stopping
+    assert len(stops(node)) > sent  # нулевой Twist в cmd_vel_emergency
+    assert "#6456" in str(node.get_logger().error.call_args)
+    drive(node, 2.5, 0.0, 0.10, gap=2.0)  # данные вернулись, впереди чисто — стоп отпущен
+    assert not node.tracker.stopping
+
+
+def test_blind_guard_lets_the_robot_back_off(node):
+    drive(node, 1.0, 0.10, 0.10, gap=2.0)
+    blind(node, 1.0, -0.10)
+    assert not node.tracker.stopping
+
+
+# -- стек сима: без мигалки, писка и голоса (#6629) -----------------------------------------------------------------
+
+
+def test_without_alarm_outputs_only_the_stop_and_the_zone_log_remain(node_params, spoken, monkeypatch):
+    """Сим: сообщений диалога в образе нет — узел не создаёт их издателей, тревога не уходит, стоп — как в бою."""
+    prepared, lights = [], []
+    monkeypatch.setattr(guard.expression_client, "prepare", lambda *a, **kw: prepared.append("expression"))
+    monkeypatch.setattr(guard.speech_client, "prepare", lambda *a, **kw: prepared.append("speech"))
+    monkeypatch.setattr(guard.expression_client, "express", lambda *a, **kw: lights.append(kw["gesture"]))
+    node_params.update(
+        footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"),
+        twist_mux_file=str(CONFIG / "twist_mux" / "twist_mux.yaml"),
+        alarm_outputs=False,
+    )
+    n = guard.ProximityGuardNode()
+    n._mount = LIDAR
+    n.clock = 0.0
+    n._now = lambda: n.clock
+    assert prepared == []
+    assert guard.SOUND_TRIGGER_TOPIC not in {topic for topic, _ in n.publishers}
+    drive(n, 3.0, 0.10, 0.10)
+    assert n.tracker.stopping and len(stops(n)) > 0  # стоп — как в бою
+    assert lights == [] and spoken == []  # мигалки и «Осторожно!» нет
+    quiet = [c for c in n.get_logger().info.call_args_list if "alarm_outputs=false" in str(c)]
+    assert len(quiet) == 2  # строка старта и одна строка на вход в зону, без спама
+
+
+def test_alarm_outputs_are_on_by_default(node_params, monkeypatch):
+    prepared = []
+    monkeypatch.setattr(guard.expression_client, "prepare", lambda *a, **kw: prepared.append("expression"))
+    monkeypatch.setattr(guard.speech_client, "prepare", lambda *a, **kw: prepared.append("speech"))
+    node_params.update(footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"))
+    n = guard.ProximityGuardNode()
+    assert n.alarm_outputs is True
+    assert prepared == ["expression", "speech"]
+    assert guard.SOUND_TRIGGER_TOPIC in {topic for topic, _ in n.publishers}
+
+
+def test_without_the_dialog_core_the_guard_runs_only_with_alarm_outputs_off(node_params, monkeypatch):
+    """Ядро диалога (rob_box_core по пину) в образе сима не стоит: без тревоги узел живёт, с тревогой — не стартует."""
+    monkeypatch.setattr(guard, "_CORE_MISSING", ImportError("No module named 'rob_box_core'"))
+    node_params.update(footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"), alarm_outputs=False)
+    assert guard.ProximityGuardNode().alarm_outputs is False
+    node_params.update(alarm_outputs=True)
+    with pytest.raises(RuntimeError, match="rob_box_core"):
+        guard.ProximityGuardNode()

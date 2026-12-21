@@ -9,6 +9,10 @@
 Параметры второго блока записаны в ``nav2_params.yaml`` целиком: разборщик параметров ROS 2 якорей YAML не
 понимает, а собирать блок при старте контейнера — новая точка отказа у PID 1 nav2. Тест держит, что блоки не
 разошлись: настройка DWB, сделанная в одном, обязана попасть в другой.
+
+Второе отличие — знак точки выравнивания ``PathAlign`` (#6302, опыт Э3 20.12.2026): у контроллера хода назад она
+стоит позади базы на том же расстоянии. Впереди базы она при ходе назад уводит корпус от пути; почему и чем
+измерено — ``tests/unit/docker/test_dwb_reverse_alignment_point.py``.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ SIM_OVERLAYS = REPO / "src" / "rob_box_sim" / "config" / "nav2"
 FORWARD = "FollowPath"
 BACK_UP = "FollowPathBackUp"
 CRITIC = "PreferForward"
+ALIGN_POINT = "PathAlign.forward_point_distance"
 
 
 def _controller() -> dict:
@@ -37,6 +42,8 @@ def test_back_up_controller_is_follow_path_without_the_prefer_forward_critic():
     follow, back_up = controller[FORWARD], controller[BACK_UP]
     expected = {key: value for key, value in follow.items() if not key.startswith(CRITIC + ".")}
     expected["critics"] = [name for name in follow["critics"] if name != CRITIC]
+    # Точка выравнивания — та же по расстоянию, но позади базы: блок ведёт путь, который уходит назад (#6302).
+    expected[ALIGN_POINT] = -follow[ALIGN_POINT]
     differing = sorted(
         key for key in set(expected) | set(back_up) if expected.get(key, "нет") != back_up.get(key, "нет")
     )
@@ -47,6 +54,13 @@ def test_back_up_controller_is_follow_path_without_the_prefer_forward_critic():
     assert not [key for key in back_up if key.startswith(CRITIC + ".")]
     # Порядок критиков — порядок, в котором DWB их считает и обрывает оценку (short_circuit): тот же.
     assert back_up["critics"] == [name for name in follow["critics"] if name != CRITIC]
+
+
+def test_back_up_controller_aligns_by_a_point_behind_the_base():
+    """У боевого контроллера точка выравнивания впереди базы, у контроллера хода назад — позади, расстояние одно."""
+    controller = _controller()
+    assert controller[FORWARD][ALIGN_POINT] > 0.0
+    assert controller[BACK_UP][ALIGN_POINT] == -controller[FORWARD][ALIGN_POINT]
 
 
 def test_back_up_controller_still_may_drive_backwards_and_forwards():

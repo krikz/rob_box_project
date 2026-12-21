@@ -111,7 +111,7 @@ def test_plugin_is_loaded_and_calls_turn_before_follow():
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
     assert "librob_box_would_spin_on_stall_bt_node.so" in dockerfile
     assert "nav_msgs__rosidl_typesupport_cpp" in dockerfile
-    assert "-lpython3.10" in dockerfile
+    assert "-lpython3.14" in dockerfile  # Lyrical: Ubuntu 26.04, Python 3.14 (#6302)
     # Сим крутит тот же bt_navigator + plugin_lib_names — .so обязан быть в образе.
     sim_df = SIM_DOCKERFILE.read_text(encoding="utf-8")
     assert "librob_box_would_spin_on_stall_bt_node.so" in sim_df

@@ -17,10 +17,13 @@ Spin, отъезд; восьмой срыв навигации — отказ ц
 
 Здесь копия правил узлов управления, по которым ходят восстановления. Источники правил:
 
-* ``RecoveryNode`` и ``RoundRobin`` — ``nav2_behavior_tree/plugins/control`` на коммите Nav2, закреплённом в
-  образе (``a0970867``, 1.1.20);
-* ``Sequence``, ``Fallback``, ``ReactiveFallback`` и ``ControlNode::haltChild`` — BehaviorTree.CPP 3.8.7 (версия
-  пакета ``ros-humble-behaviortree-cpp-v3`` в образе ``nav2``, сверено 12.12.2026).
+* Записи — Humble: ``nav2_behavior_tree/plugins/control`` Nav2 1.1.20 (``a0970867``), BehaviorTree.CPP 3.8.7.
+* На Lyrical (Nav2 1.5.4, ``c98a7dba``, BehaviorTree.CPP 4.11.2) ``RecoveryNode`` читает число повторов
+  на каждом такте, а при успехе первого ребёнка явно останавливает второго перед общим сбросом. Для наших
+  деревьев (постоянное число повторов, нет SKIPPED) порядок тот же. ``haltChild`` по-прежнему зовёт ``halt``
+  только для RUNNING.
+* ``RoundRobin`` ниже воспроизводит старый круг, а не Lyrical: в 1.5.4 при ``wrap_around=false`` отказ
+  последнего ребёнка завершает круг без перехода к первому. В нынешних деревьях этого узла нет.
 
 Почему круг помнил место: ``RoundRobin`` на успехе ребёнка сам сдвигает номер на следующего и возвращает
 SUCCESS; обнуляет номер только его ``halt()``. А ``haltChild`` останавливает ребёнка, только если тот RUNNING:
@@ -71,7 +74,7 @@ class Node:
 
 
 class Control(Node):
-    """``BT::ControlNode`` 3.8.7: останавливает только детей в RUNNING, статус сбрасывает всем."""
+    """``BT::ControlNode`` 3.8.7 и 4.11.2: останавливает только детей в RUNNING, статус сбрасывает всем."""
 
     def halt_child(self, index: int) -> None:
         child = self.children[index]

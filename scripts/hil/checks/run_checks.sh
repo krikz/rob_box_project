@@ -195,7 +195,7 @@ guard_env() {
 expr_capture() {  # expr_capture <файл> <секунд>: запросы мигалки (ExpressionRequest) глазами Main Pi
     # Через ros_tool.sh (#5242): узел на плате робота — в режиме client и без своих /parameter_events. Время ограничивает
     # ключ -t: он шлёт SIGINT, и узел выходит сам. `timeout N` шлёт SIGTERM, от него узел CLI остаётся в контейнере.
-    rsh "$HIL_MAIN_HOST" "docker exec -e PYTHONUNBUFFERED=1 proximity-guard /ros_scripts/ros_tool.sh -t $2 bash -c 'source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash; exec ros2 topic echo /voice/expression/request' 2>&1" >"$1" || true
+    rsh "$HIL_MAIN_HOST" "docker exec -e PYTHONUNBUFFERED=1 proximity-guard /ros_scripts/ros_tool.sh -t $2 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; source /workspace/install/setup.bash; exec ros2 topic echo /voice/expression/request' 2>&1" >"$1" || true
 }
 zone_run() {  # zone_run <каталог>: наезд + raw (общая часть zone и guard_off)
     local d="$1" t0 epid
@@ -486,7 +486,7 @@ sc_host_cancel() {
     # В Humble у `ros2 action` команды cancel нет (info, list, send_goal). Отмена — сервисом действия: пустой запрос
     # (нулевой GoalInfo) отменяет все цели. Маркер кладётся ДО вызова: вердикт ищет конец родительской цели после
     # маркера, а сам вызов CLI идёт секунды. KILL по таймауту: узел CLI на SIGTERM висит на закрытии сессии zenoh.
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ $SIM_TOOL bash -lc \"source /opt/ros/humble/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ $SIM_TOOL bash -lc \"source /opt/ros/$HIL_ROS_DISTRO/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
         >"$d/cancel.txt" 2>&1 || true
     grace_sleep 8
     probe_stop

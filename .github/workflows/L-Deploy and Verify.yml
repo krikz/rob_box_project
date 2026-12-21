@@ -653,7 +653,11 @@ jobs:
           # в сыром логе шага.
           RESOURCE_PACK='~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh'
           rp_rc=0
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          # #6302, 20.12.2026: `-tt` — у команды на плате свой терминал. Отмена прогона рвёт ssh, плата шлёт SIGHUP,
+          # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
+          # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
+          # ставится следующей выкаткой заново.
+          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef" || rp_rc=$?
 
           HEF_MISSING=""
@@ -797,7 +801,11 @@ jobs:
           # Vision: HEF, и Sound: модели/сэмплы/партитуры; чекаут на Sound Pi полный).
           RESOURCE_PACK='~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh'
           rp_rc=0
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          # #6302, 20.12.2026: `-tt` — у команды на плате свой терминал. Отмена прогона рвёт ssh, плата шлёт SIGHUP,
+          # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
+          # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
+          # ставится следующей выкаткой заново.
+          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
@@ -853,7 +861,12 @@ jobs:
           # Vision: HEF, и Sound: модели/сэмплы/партитуры; чекаут на Sound Pi полный).
           RESOURCE_PACK='~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh'
           rp_rc=0
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}             "echo 'open' | sudo -S bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" || rp_rc=$?
+          # #6302, 20.12.2026: `-tt` — у команды на плате свой терминал. Отмена прогона рвёт ssh, плата шлёт SIGHUP,
+          # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
+          # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
+          # ставится следующей выкаткой заново.
+          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            "echo 'open' | sudo -S bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" || rp_rc=$?
 
           # Факт наличия проверяем отдельно от кода возврата (§11.5 плана):
           # маркер тот же, на котором стоит идемпотентность фетчера.
@@ -1353,6 +1366,32 @@ jobs:
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
             || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
+
+      # #6302, ADR-0178: консоль площадки (контейнер rob-box-quest-site на сборочной машине) выкатка тоже не поднимает,
+      # а на Lyrical отставшая консоль молча не слышит тем с изменённым сообщением. Шаг ставит её на образ коммита
+      # запуска (dev-<коммит>-amd64, его собирает «L: Build Site Image» / scripts/ci/build_site_image.py) и двигает клон
+      # стека площадки на тот же коммит — scripts/deploy/site_console_follow.py, если это безопасно: образ того коммита
+      # есть, файлы клона не правили руками, в консоли нет сеанса. Сеанс есть или счёт неизвестен — «консоль ждёт»
+      # (::notice), замену сделает следующая выкатка или человек. Раннер — на той же машине, в сети хоста; каталог
+      # площадки ему смонтирован тем же путём (docker/build/docker-compose.yaml, #6689). Нет каталога — предупреждение
+      # «консоль — руками». Итог выкатки шаг не красит. Тесты: scripts/deploy/tests/test_site_console_follow.py,
+      # scripts/ci/tests/test_deploy_site_console_step.py.
+      - name: "[katana] Site console follows the checkout (#6302)"
+        if: '!inputs.dry_run'
+        env:
+          SITE_HOME: /home/ros2/rob_box_site
+        run: |
+          if [ ! -d "$SITE_HOME/repo/.git" ] || [ ! -f "$SITE_HOME/site.env" ]; then
+            echo "::warning title=Консоль площадки (#6302)::каталог площадки $SITE_HOME раннеру не виден — консоль ставьте руками: python3 scripts/deploy/site_console_follow.py follow --commit $GITHUB_SHA --headset-sessions <N> (docs/runbooks/quest-site-probe.md, раздел 9)"
+            exit 0
+          fi
+          sessions="$(bash scripts/deploy/site_gateway_follow.sh sessions)" || sessions=unknown
+          case "$sessions" in
+            '' | *[!0-9]*) sessions=unknown ;;
+          esac
+          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          python3 scripts/deploy/site_console_follow.py follow --commit "$GITHUB_SHA" --headset-sessions "$sessions" \
+            || echo "::warning title=Консоль площадки (#6302)::шаг не выполнен (скрипт вернул ошибку) — проверьте консоль руками"
 
       # ==================== INITIALIZATION WAIT ====================
 

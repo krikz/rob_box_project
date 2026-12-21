@@ -339,3 +339,24 @@ def test_node_checks_the_service_every_status_tick_before_the_payload() -> None:
     init = next(node for node in node_class.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
     assignments = [ast.unparse(node) for node in ast.walk(init) if isinstance(node, ast.Assign)]
     assert "self._service_watch = ServiceWatch()" in assignments
+
+
+def test_node_checks_the_dock_server_on_the_same_tick_before_the_payload() -> None:
+    """Сервер стыковки (#6302) проверяется тем же тиком и тем же «слышен ли робот», что служба руля."""
+    source = (Path(rob_box_quest.__file__).parent / "quest_node.py").read_text(encoding="utf-8")
+    node_class = next(
+        node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name == "QuestNode"
+    )
+    timer = next(
+        node for node in node_class.body if isinstance(node, ast.FunctionDef) and node.name == "_on_status_timer"
+    )
+    calls = {ast.unparse(node.func): node for node in ast.walk(timer) if isinstance(node, ast.Call)}
+    assert calls["report_dock_service"].lineno < calls["self._status.payload"].lineno
+    arguments = [ast.unparse(argument) for argument in calls["report_dock_service"].args]
+    assert arguments == [
+        "self.bridge.goals",
+        "not self.ws_server._arbiter_floor.is_silent()",
+        "self._status",
+        "self.get_logger()",
+        "time.monotonic()",
+    ]

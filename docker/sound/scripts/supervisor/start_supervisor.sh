@@ -18,7 +18,7 @@ echo "  ADR-0028 §4.6"
 echo "=========================================="
 
 # Source ROS2 + workspace
-source /opt/ros/${ROS_DISTRO:-humble}/setup.bash
+source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash
 source /ws/install/setup.bash
 
 # Ждём Zenoh router (имя сервиса zenoh-router, container_name zenoh-router-vision)

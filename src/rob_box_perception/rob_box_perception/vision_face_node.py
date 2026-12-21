@@ -679,15 +679,20 @@ class VisionFaceNode(VisionHailoNode):
 def main(args: Optional[List[str]] = None) -> None:
     """Entrypoint console_script (см. setup.py)."""
     import rclpy
+    from rclpy.executors import ExternalShutdownException
 
     rclpy.init(args=args)
-    node = VisionFaceNode()
+    node = None
     try:
+        # Конструктор ждёт первый кадр (first_frame_timeout_sec, до 120 с): сигнал остановки в это время -
+        # ExternalShutdownException из spin_once, штатный выход, а не трасса и код 1.
+        node = VisionFaceNode()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.destroy_node()
+        if node is not None:
+            node.destroy_node()
         shutdown_rclpy(rclpy)
 
 

@@ -3,6 +3,7 @@ import type { CaptainBridgeOptions } from "../scene/captain_bridge";
 import type { RobotStatus, StatusHud } from "../scene/status_hud";
 import { readXrSnapshot } from "../diag/xr_snapshot";
 import { modeTitle } from "../state/bridge_words";
+import type { DockView } from "../state/dock";
 import { bindHold, mayDrive, type DeskInput } from "./controls";
 import { get, icon, put, sections, type Section } from "./ui";
 import { createVideo, screenMarkup, miniMap } from "./video";
@@ -30,6 +31,13 @@ const markup = `
         <div class="d-speeds">
           <div>${icon("speed")}<span id="d-linear">—</span> м/с</div>
           <div>${icon("turn")}<span id="d-angular">—</span> рад/с</div>
+        </div>
+        <div class="d-command d-dock">
+          <h3>${icon("dock")}Станция</h3>
+          <button id="d-dock" disabled>На станцию</button>
+          <button id="d-undock" disabled>Со станции</button>
+          <button id="d-dock-cancel" hidden>Отмена</button>
+          <small id="d-dock-state"></small>
         </div>
         ${miniMap}
       </div>
@@ -161,6 +169,22 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
   };
   const floor = get<HTMLButtonElement>("d-floor");
   floor.onclick = () => { input.floor(); floor.blur(); };
+  // Плитка «СТАНЦИЯ» (#6302): руль под команду и саму команду решает main.ts (onDockCommand).
+  const dockKeys = {
+    dock: get<HTMLButtonElement>("d-dock"),
+    undock: get<HTMLButtonElement>("d-undock"),
+    cancel: get<HTMLButtonElement>("d-dock-cancel")
+  };
+  for (const [command, key] of Object.entries(dockKeys) as Array<[keyof typeof dockKeys, HTMLButtonElement]>) {
+    key.onclick = () => { opts.onDockCommand?.(command); key.blur(); };
+  }
+  function setDock(view: DockView) {
+    dockKeys.dock.hidden = dockKeys.undock.hidden = view.live;
+    dockKeys.cancel.hidden = !view.live;
+    dockKeys.dock.disabled = dockKeys.undock.disabled = !view.canSend;
+    put("d-dock-state", view.line);
+    get("d-dock-state").classList.toggle("danger", view.level === "bad");
+  }
   const keys = directions.map((_, i) => get<HTMLButtonElement>("d-dir-" + i));
   const bindings = directions.map(([, x, z], i) =>
     bindHold(keys[i], () => input.drive(x, z), input.release));
@@ -220,7 +244,7 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
     return () => clearInterval(timer);
   }
   return {
-    ...panels, ...voice, ...video, wing, setRobotStatus, setArmState, statusHud, start,
+    ...panels, ...voice, ...video, wing, setRobotStatus, setArmState, setDock, statusHud, start,
     resetRoom() {
       panels.reset();
       voice.closeTtsPicker();

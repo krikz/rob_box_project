@@ -10,7 +10,7 @@
 # плана: generators build-only, runtime обязателен).
 #
 # ЧЕСТНАЯ ОГОВОРКА (план §2.1): BASE_IMAGE наследует build-essential/cmake/
-# colcon/rosdep/git/vcstool от ros:humble-ros-base (апстрим OSRF). Обе стадии
+# colcon/rosdep/git/vcstool от ros:lyrical-ros-base (апстрим OSRF). Обе стадии
 # стоят на одном и том же BASE_IMAGE, поэтому этот унаследованный тулчейн
 # остаётся и в рантайме. Шов убирает только то, что ДОБАВЛЯЕТ поверх базы сам
 # этот файл: rosidl-default-generators, ament-cmake, ament-cmake-python,
@@ -26,7 +26,7 @@
 # site-packages переименовывается), проверяет import, а в рантайм идёт
 # `COPY --from=builder /pyinstall /usr/local` — независимо от поведения pip.
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh
 
 # Общий образ ROS-сообщений (docker/msgs/Dockerfile): src/rob_box_*_msgs
@@ -79,7 +79,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # ament-cmake-python нужны только здесь — в рантайм они не попадут.
 # rosidl-default-runtime и msg-пакеты ставятся и тут (нужны как
 # find_package-зависимости при генерации), и в рантайм-стадии отдельно.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     # ROS 2 development packages needed for building message packages
     ros-${ROS_DISTRO}-rosidl-default-generators \
@@ -116,7 +116,7 @@ COPY src/rob_box_perception/package.xml /ws/src/rob_box_perception/
 # `rm -rf /var/lib/apt/lists/*`, а rosdep install внутри вызывает
 # `apt-get install` — без списков он падает с «Unable to locate package»
 # (реально поймано на katana, run 35617451547, build-ros2-control:
-# E: Unable to locate package ros-humble-xacro). До шва этого не было
+# E: Unable to locate package ros-lyrical-xacro). До шва этого не было
 # видно: xacro ставился явным apt-блоком, и rosdep'у нечего было
 # доустанавливать. Там, где rosdep стоит с `|| true`, эта же дыра молча
 # превращала его в no-op.
@@ -135,7 +135,7 @@ COPY docker/main/perception/requirements.txt /tmp/perception_requirements.txt
 # (см. шапку) + import-сторож: openai/pytz не должны пропасть уже на роботе,
 # а не в CI (класс регрессии из плана §10).
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
-    pip3 install --retries 5 --timeout 120 --prefix=/pyinstall -r /tmp/perception_requirements.txt && \
+    pip3 install --break-system-packages --retries 5 --timeout 120 --prefix=/pyinstall -r /tmp/perception_requirements.txt && \
     rm /tmp/perception_requirements.txt && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
@@ -224,7 +224,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # отсутствуют — это build-only инструменты.
 # apriltag-msgs (issue #4352): context_aggregator слушает /detections
 # (apriltag_msgs/AprilTagDetectionArray); без пакета подписки нет, теги не доходят до диалога.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     ros-${ROS_DISTRO}-rosidl-default-runtime \
     ros-${ROS_DISTRO}-control-msgs \
@@ -248,6 +248,12 @@ WORKDIR /ws
 # Source workspace в bashrc
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
     echo "source /ws/install/setup.bash" >> /root/.bashrc
+
+# Сторож старта (#6302): launch-файл службы (docker/main/scripts/perception/start_perception.sh — `exec ros2 launch`)
+# читается тем интерпретатором, которым пойдёт ros2 в контейнере, и все его импорты на месте. Иначе образ собирается
+# зелёным, а контейнер падает на старте (у голоса так было с ядром диалога из pip под системным python3).
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
+    ros2 launch rob_box_perception internal_dialogue_docker.launch.py --show-args > /dev/null
 
 # Версия пакета
 RUN echo "0.1.0-alpha" > /version.txt

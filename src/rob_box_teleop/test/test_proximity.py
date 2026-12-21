@@ -1,5 +1,6 @@
 """Зона безопасности вокруг корпуса (#4365): геометрия, «в движении», гистерезис, мигалки и звук."""
 
+from dataclasses import replace
 import math
 from pathlib import Path
 
@@ -34,7 +35,9 @@ def straight(gap):
 
 def test_body_is_read_from_the_same_nav2_footprint_as_the_costmap():
     body = px.body_from_nav2_params(yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8")))
-    assert body == BODY
+    assert replace(body, rotation_center_x=0.0) == BODY
+    # Ось разворота — замер на полу 21.12.2026 (rotation_axis.py, #6638): у самой base_footprint.
+    assert body.rotation_center_x == pytest.approx(-0.02)
 
 
 def test_gap_is_measured_from_the_hull_not_from_the_center():
@@ -73,6 +76,46 @@ def test_rotation_closes_on_a_point_off_the_corner():
     x, y = BODY.x_max - 0.05, BODY.y_min - 0.05
     assert px.closing_speed(BODY, x, y, 0.0, -1.0) > 0.0
     assert px.closing_speed(BODY, x, y, 0.0, 1.0) < 0.0
+
+
+# -- ось разворота (#6629) ----------------------------------------------------------------------
+
+#: Ось разворота в Gazebo — у задних колёс (правда симулятора, Кузнец 20.12.2026); на роботе — по замеру на полу.
+SIM_AXIS = -0.146
+
+
+def test_rotation_axis_is_read_next_to_the_footprint_and_defaults_to_base_footprint():
+    doc = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))
+    params = doc["local_costmap"]["local_costmap"]["ros__parameters"]
+    params.pop(px.NAV2_ROTATION_CENTER_KEY, None)
+    assert px.body_from_nav2_params(doc).rotation_center_x == 0.0
+    params[px.NAV2_ROTATION_CENTER_KEY] = SIM_AXIS
+    body = px.body_from_nav2_params(doc)
+    assert body.rotation_center_x == pytest.approx(SIM_AXIS)
+    assert replace(body, rotation_center_x=0.0) == BODY
+
+
+def test_spin_speed_of_a_hull_point_is_measured_from_the_rotation_axis():
+    """Разворот вокруг задней оси: передний угол идёт быстрее, задний — медленнее, чем вокруг ``base_footprint``."""
+    behind = replace(BODY, rotation_center_x=SIM_AXIS)
+    front, rear = (0.30, BODY.y_max + 0.05), (-0.30, BODY.y_max + 0.05)
+    assert px.closing_speed(BODY, *front, 0.0, 1.0) == pytest.approx(0.30)
+    assert px.closing_speed(behind, *front, 0.0, 1.0) == pytest.approx(0.30 - SIM_AXIS)
+    assert px.closing_speed(BODY, *rear, 0.0, 1.0) == pytest.approx(-0.30)
+    assert px.closing_speed(behind, *rear, 0.0, 1.0) == pytest.approx(-0.30 - SIM_AXIS)
+    # Поступательная скорость от оси не зависит.
+    assert px.closing_speed(behind, *ahead(0.3), 0.3, 0.0) == pytest.approx(0.3)
+
+
+def test_spin_threat_beside_the_hull_between_the_axis_and_the_center():
+    """Борт между задней осью и ``base_footprint`` при развороте влево идёт на точку сбоку; вокруг
+    ``base_footprint`` он шёл бы от неё — сторож её не видел."""
+    behind = replace(BODY, rotation_center_x=SIM_AXIS)
+    side = [(-0.08 + 0.01 * k, BODY.y_max + 0.06) for k in range(3)]
+    assert px.nearest_threat(BODY, side, 0.0, 1.0, TH) == px.NO_THREAT
+    threat = px.nearest_threat(behind, side, 0.0, 1.0, TH)
+    assert threat.gap == pytest.approx(0.06)
+    assert threat.slack == pytest.approx(0.06 - TH.spin_stop_m)  # ближе spin_stop_m — стоп
 
 
 # -- угроза: только в движении и только по ходу -----------------------------------------------
@@ -510,3 +553,43 @@ def test_command_mux_picks_the_freshest_highest_priority_source_like_twist_mux()
     assert mux.current(0.6) == (-0.1, 0.0)  # пульт свеж (timeout 0.5) — он
     assert mux.current(0.8) == (0.15, 0.0)  # пульт протух — снова Nav2
     assert mux.current(1.1) is None  # и Nav2 протух
+
+
+# -- слепота (#6456): скан или одометрия не приходят ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cmd, stop",
+    [
+        ((0.20, 0.0), True),  # вперёд
+        ((0.0, 0.5), True),  # разворот на месте — углы корпуса заметают круг
+        ((-0.10, 0.3), True),  # назад с поворотом — тоже крутит
+        ((-0.10, 0.0), False),  # назад — можно, как у обычного стопа
+        ((0.0, 0.0), False),  # ноль — стоящему слепота не опасна
+        (None, False),  # свежей команды нет
+    ],
+)
+def test_blind_guard_stops_forward_and_turning_commands_only(cmd, stop):
+    zone = px.classify(px.blind_threat(cmd, TH), TH)
+    assert (zone == px.ZONE_STOP) is stop
+
+
+def test_blind_stop_has_no_distance_in_the_log():
+    tracker = px.ZoneTracker(TH)
+    tr = tracker.update(0.0, px.blind_threat((0.2, 0.0), TH))
+    assert tr.zone == px.ZONE_STOP
+    assert px.describe(tr) == "зона clear → stop (до корпуса —)"
+
+
+def test_blind_stop_releases_after_the_hold_once_the_command_stops():
+    tracker = px.ZoneTracker(TH)
+    tracker.update(0.0, px.blind_threat((0.2, 0.0), TH))
+    t = 0.0
+    while t < TH.stop_hold_s:  # команда толкает вперёд — стоп держится
+        t += 0.05
+        tracker.update(t, px.blind_threat((0.2, 0.0), TH))
+        assert tracker.stopping
+    while t < TH.stop_hold_s + TH.release_s + 0.1:  # команда снята — стоп отпускается за release_s
+        t += 0.05
+        tracker.update(t, px.blind_threat(None, TH))
+    assert not tracker.stopping

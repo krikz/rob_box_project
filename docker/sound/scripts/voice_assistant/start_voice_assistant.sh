@@ -11,6 +11,12 @@ echo "=========================================="
 source /opt/ros/${ROS_DISTRO}/setup.bash
 source /ws/install/setup.bash
 
+# Файл heartbeat прошлого сеанса переживает перезапуск контейнера: /tmp — его собственный слой. Пока захват не
+# поднялся, healthcheck_audio.sh читал возраст старого файла и писал «захват завис» (21.12.2026, включение питания:
+# «heartbeat старше 2157s» — это были 36 минут без питания, а не зависание). Без файла проверка отвечает как есть:
+# «захват ещё не поднялся».
+rm -f "${AUDIO_HEARTBEAT_FILE:-/tmp/rob_box_audio_heartbeat}"
+
 # Проверка подключения ReSpeaker
 echo "Проверка ReSpeaker USB device..."
 if lsusb | grep -q "2886:0018"; then
@@ -177,6 +183,7 @@ if [ -f /config/voice_assistant/tts_node.yaml ]; then
     exec ros2 launch /config/voice_assistant/voice_assistant_headless.launch.py \
         config_dir:=/config/voice_assistant
 else
-    echo "Используется конфигурация по умолчанию (per-node YAML из образа)"
-    exec ros2 launch /config/voice_assistant/voice_assistant_headless.launch.py
+    # YAML узлов живут только в docker/sound/config/voice_assistant (#6302): в образе их нет, запускать не с чем.
+    echo "❌ нет /config/voice_assistant/tts_node.yaml — конфиги узлов голоса только в томе docker/sound/config/voice_assistant" >&2
+    exit 1
 fi

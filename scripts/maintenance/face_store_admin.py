@@ -112,8 +112,11 @@ entry point ``vision_face``) грузит ``/data/faces`` в память при
 ::
 
     docker exec vision-face bash -c \
-        "source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && \
-         python3 /tmp/face_store_admin.py list"
+        'source /opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash && \
+         python3 /tmp/face_store_admin.py list'
+
+(Кавычки одинарные: ``$ROS_DISTRO`` раскрывает bash контейнера — переменная
+задана в образе, ``lyrical`` на Lyrical; shell хоста её не знает.)
 
 Команда ОБЯЗАНА быть полной, с ОБОИМИ ``source`` — без них
 ``rob_box_perception`` не найден ВООБЩЕ, независимо от подкоманды: живой
@@ -223,7 +226,7 @@ import numpy as np
 # ``parents[2]`` кидал ``IndexError`` ДО разбора argparse, то есть падение
 # происходило даже на ``--help``. Порядок исправлен на обратный: СНАЧАЛА
 # пробуем обычный импорт (внутри контейнера ``rob_box_perception`` уже виден
-# на ``PYTHONPATH`` после ``source /opt/ros/humble/setup.bash && source
+# на ``PYTHONPATH`` после ``source /opt/ros/$ROS_DISTRO/setup.bash && source
 # /ws/install/setup.bash`` — sys.path вообще не нужен), и ТОЛЬКО если он не
 # сработал, пытаемся достроить путь от расположения этого файла — а если
 # посчитать этот путь невозможно (как для копии в ``/tmp`` — предков не
@@ -1084,9 +1087,9 @@ def build_parser() -> argparse.ArgumentParser:
             'ОБЯЗАН включать оба source, иначе "ModuleNotFoundError: No '
             "module named 'rob_box_perception'\" (пакет живёт в /ws/install, "
             'не /ros2_ws/install, и без source его нет на PYTHONPATH ни для '
-            'одной подкоманды): docker exec vision-face bash -c "source '
-            '/opt/ros/humble/setup.bash && source /ws/install/setup.bash && '
-            'python3 /tmp/face_store_admin.py list". См. docstring модуля '
+            "одной подкоманды): docker exec vision-face bash -c 'source "
+            "/opt/ros/$ROS_DISTRO/setup.bash && source /ws/install/setup.bash && "
+            "python3 /tmp/face_store_admin.py list'. См. docstring модуля "
             'для остальных оговорок (живая нода держит данные в памяти; '
             'путь внутри контейнера vision-face vs на хосте Vision Pi).'
         ),

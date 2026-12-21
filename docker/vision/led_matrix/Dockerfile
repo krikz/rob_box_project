@@ -23,7 +23,7 @@
 # сам colcon workspace /ws/install.
 #
 # ВНИМАНИЕ (план §2.1): BASE_IMAGE сам наследует build-essential/colcon/rosdep
-# от ros:humble-ros-base (апстрим OSRF) — эта стадия НЕ убирает унаследованный
+# от ros:lyrical-ros-base (апстрим OSRF) — эта стадия НЕ убирает унаследованный
 # тулчейн, только то, что этот файл добавляет поверх базы (build-essential,
 # python3-dev, libffi-dev, pip build-артефакты). Полное устранение тулчейна
 # требует отдельной облегчённой runtime-базы — вне скоупа этого пилота.
@@ -37,7 +37,7 @@
 # site-packages переименовывается), проверяет import, а в рантайм идёт
 # `COPY --from=builder /pyinstall /usr/local` — независимо от поведения pip.
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:ros2-zenoh
 ARG ROS2LEDS_SHA=unknown
 
@@ -101,8 +101,8 @@ RUN apt-get update && apt-get install -y \
 # только готовый результат в runtime-стадию (без компилятора, без pip-кеша,
 # без промежуточных .c/.o файлов сборки spidev). См. предупреждение о layout
 # в шапке файла — после pip ниже раскладка нормализуется в /pyinstall/lib/....
-RUN pip3 install --no-cache-dir --upgrade pip && \
-    pip3 install --no-cache-dir --prefix=/pyinstall \
+RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
+    pip3 install --break-system-packages --no-cache-dir --prefix=/pyinstall \
     pi5neo \
     spidev \
     numpy && \
@@ -162,7 +162,7 @@ COPY src/ros2leds/led_matrix_effects/package.xml /ws/src/led_matrix_effects/
 # `rm -rf /var/lib/apt/lists/*`, а rosdep install внутри вызывает
 # `apt-get install` — без списков он падает с «Unable to locate package»
 # (реально поймано на katana, run 35617451547, build-ros2-control:
-# E: Unable to locate package ros-humble-xacro). До шва этого не было
+# E: Unable to locate package ros-lyrical-xacro). До шва этого не было
 # видно: xacro ставился явным apt-блоком, и rosdep'у нечего было
 # доустанавливать. Там, где rosdep стоит с `|| true`, эта же дыра молча
 # превращала его в no-op.
@@ -189,7 +189,7 @@ COPY src/ros2leds/led_matrix_effects /ws/src/led_matrix_effects
 # локальной сборкой (amd64, тот же BASE_IMAGE): с --symlink-install colcon
 # для ament_python создаёт в /ws/install НЕ копии файлов, а symlink'и/egg-link
 # обратно в /ws/build и /ws/src (например,
-# install/led_matrix_driver/lib/python3.10/site-packages/led-matrix-driver.egg-link
+# install/led_matrix_driver/lib/python3.X/site-packages/led-matrix-driver.egg-link
 # указывает на /ws/src/led_matrix_driver; launch/config/package.xml в
 # install/.../share — тоже symlink'и на /ws/build/...). План §2.2 утверждает,
 # что интерфейс шва — это только /ws/install; при --symlink-install это
@@ -217,7 +217,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # pip здесь — уже обновлённый шагом pi5neo (apt pip 22.0.2 не читает PEP 621 ядра, #4940). Отдельный слой в
 # конце стадии: подъём пина не пересобирает spidev и colcon. Раскладка /pyinstall нормализуется так же, как выше.
 RUN pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.190" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.197" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \
@@ -276,7 +276,7 @@ LABEL org.opencontainers.image.source="https://github.com/krikz/ros2leds"
 # Установка runtime-зависимостей: SPI/GPIO инструменты и ROS2-пакеты для
 # Image messages. БЕЗ python3-dev/build-essential/libffi-dev — компилятор
 # в рантайме не нужен, C-расширение spidev уже собрано в builder-стадии.
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     python3-spidev \
     ros-${ROS_DISTRO}-sensor-msgs \
@@ -297,6 +297,12 @@ COPY --from=builder /ws/install /ws/install
 WORKDIR /ws
 RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
     echo "source /ws/install/setup.bash" >> /root/.bashrc
+
+# Сторож старта (#6302): start_led_matrix.sh — `exec ros2 launch rob_box_animations face_led_matrix.launch.py`.
+# Файл запуска и вложенный led_matrix_compositor_launch.py читаются тем `ros2`, которым пойдёт старт, со всеми
+# импортами: иначе образ собирается зелёным, а контейнер падает на старте. --show-args узлы не запускает.
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
+    ros2 launch rob_box_animations face_led_matrix.launch.py --show-args > /dev/null
 
 # ROS2 и Zenoh environment variables
 ENV ROS_DOMAIN_ID=0

@@ -419,6 +419,24 @@ def test_odom_trail_points_back_the_way_the_robot_came(tools):
 
 
 @pytest.mark.unit
+def test_odom_trail_listens_through_the_server_telemetry_feed(tools):
+    """#6604: след слушает /odom через подачу телеметрии сервера - не в его исполнителе."""
+    from rob_box_mcp_tools import telemetry_feed
+
+    feed_node = MagicMock()
+    server = MagicMock()
+    server.telemetry_feed = telemetry_feed.TelemetryFeed(feed_node, MagicMock())
+    trail = tools.face_group.OdomTrail(server)
+
+    server.create_subscription.assert_not_called()
+    (_msg_type, topic, deliver, _qos), _kwargs = feed_node.create_subscription.call_args
+    assert topic == tools.face_group.TRAIL_TOPIC == "/odom"
+    for step in range(31):
+        deliver(_odom(0.1 * step, 0.0))
+    assert trail.relative() == pytest.approx(math.pi, abs=0.01)
+
+
+@pytest.mark.unit
 def test_odom_trail_goes_stale_while_the_robot_stands(tools):
     # Стенд №93: экскурсия началась там, где робот простоял после прошлой пробы, - старый след не «шли следом».
     now = [100.0]

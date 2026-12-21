@@ -1,0 +1,91 @@
+# Оверлей docker/sim/compose.yaml: докстанция в симе (opennav_docking 1.5.4; #6302, опыт 20.12.2026).
+# Нужны мир polygon_dock, камера сима и детектор меток (профиль tags):
+#   SIM_WORLD=polygon_dock SIM_CAMERA=true SIM_RTABMAP_MODE=mapping \
+#     docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile tags up -d --no-build
+# Серия стыковок (5 стартов, промах по правде Gazebo, CSV в SIM_RESULTS_DIR):
+#   docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile dockbench run --rm dock-bench
+# Поза метки — узел робота dock_tag_pose (rob_box_perception, #6597/#6610) из исходников, стенд — файлом: пересобирать
+# образ сима не нужно. Разбор: docs/research/2026-12-20-docking-sim.md.
+
+x-dock-env: &dock_env
+  ROBOT_ID: sim
+  ZENOH_LISTEN_IP: 127.0.0.1
+  USE_SIM_TIME: "true"
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+  ZENOH_SESSION_CONFIG_URI: /tmp/zenoh_session_config.json5
+  ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+  LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/lib
+
+x-dock-service: &dock_service
+  image: ${SIM_IMAGE:-rob_box_sim:local}
+  network_mode: service:zenoh-router
+  restart: "no"
+
+services:
+  # Сервер стыковки и его менеджер жизненного цикла: в боевом наборе Nav2 их нет (станции пока нет).
+  docking:
+    <<: *dock_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-docking
+    environment: *dock_env
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../../src/rob_box_sim/config/docking/docking_sim.yaml:/dock_config/docking_sim.yaml:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - bash
+      - -c
+      - >-
+        ros2 run opennav_docking opennav_docking --ros-args -r __node:=docking_server
+        --params-file /dock_config/docking_sim.yaml &
+        sleep 3;
+        exec ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -r __node:=lifecycle_manager_docking
+        -p "node_names:=['docking_server']" -p autostart:=true -p use_sim_time:=true -p bond_timeout:=0.0
+    depends_on:
+      - nav2
+
+  # Метка станции → /detected_dock_pose: тот же узел, что на роботе (dock_tag_pose из rob_box_perception, #6597/#6610),
+  # из исходников, как tagreloc в compose.loc.yaml. Метка станции — id 0 (rob_box_sim.apriltag_world.POLYGON_DOCK_TAG).
+  dock-tag-pose:
+    <<: *dock_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-dock-tag-pose
+    # Вместе с детектором меток (профиль tags): без него сервис ссылался бы на неопределённый apriltag, и compose
+    # отказывал бы в любом запуске без --profile tags (`run dock-bench` с одним профилем dockbench).
+    profiles: ["tags"]
+    environment:
+      <<: *dock_env
+      PYTHONPATH: /perception_src
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../../src/rob_box_perception:/perception_src:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -u
+      - -m
+      - rob_box_perception.dock_tag_pose_node
+      - --ros-args
+      - -p
+      - tag_id:=0
+      - -p
+      - use_sim_time:=true
+    depends_on:
+      - apriltag
+
+  dock-bench:
+    <<: *dock_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-dock-bench
+    profiles: ["dockbench"]
+    user: "${SIM_UID:-0}:${SIM_GID:-0}"
+    environment:
+      <<: *dock_env
+      ROS_HOME: /tmp/ros
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../../src/rob_box_sim/rob_box_sim/dock_bench.py:/dock/dock_bench.py:ro
+      - ${SIM_RESULTS_DIR:-./results}:/results
+    command: [/ros_scripts/ros_with_namespace.sh, python3, -u, /dock/dock_bench.py, --label, "${SIM_BENCH_LABEL:-dock}"]
+    depends_on:
+      - docking

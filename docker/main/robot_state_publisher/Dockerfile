@@ -24,9 +24,9 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Установка специфичных пакетов для robot_state_publisher
-RUN apt-get update && apt-get install -y \
-    ros-humble-robot-state-publisher \
-    ros-humble-xacro \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
+    ros-lyrical-robot-state-publisher \
+    ros-lyrical-xacro \
     && rm -rf /var/lib/apt/lists/*
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
@@ -41,10 +41,6 @@ WORKDIR /workspace
 # ВАЖНО: URDF файлы и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
 # - ./config:/config:ro (конфиги Zenoh)
-# - ./scripts:/ros_scripts:ro (ros_with_namespace.sh wrapper)
 # - ./scripts/robot_state_publisher:/scripts:ro (start_robot_state_publisher.sh)
 # - ../../src/rob_box_description:/workspace/src/rob_box_description:ro (URDF)
-
-# Command задается в docker-compose.yaml через ros_with_namespace.sh wrapper
-# для генерации Zenoh session config с правильным namespace
 

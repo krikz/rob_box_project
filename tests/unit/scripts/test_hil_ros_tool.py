@@ -115,8 +115,8 @@ def test_sim_container_commands_share_one_prefix(path: Path) -> None:
         rest = SIM_TOOL_TIMED.sub("", line)
         for form in SIM_TOOL_FORMS:
             rest = rest.replace(form, "")
-        # `ign topic` — транспорт Gazebo, узла ROS нет.
-        if "/entrypoint.sh" in rest and "ign topic" not in rest:
+        # `gz topic` — транспорт Gazebo, узла ROS нет.
+        if "/entrypoint.sh" in rest and "gz topic" not in rest:
             bare.append((number, line.strip()[:120]))
     assert (
         bare == []
@@ -190,13 +190,13 @@ def test_preflight_refuses_checkouts_without_the_tool_script_before_the_robot_is
 def test_m1_repeat_commands_carry_their_time_limit_to_the_tool_script() -> None:
     text = M1_REPEAT.read_text(encoding="utf-8")
     # Команды CLI в контейнере nav2: срок — тот же, что у внешнего timeout на ssh.
-    assert "/ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/humble/setup.bash; $inner'" in text
+    assert "/ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; $inner'" in text
     assert 'timeout "$ROS2_CLI_TIMEOUT" ssh' in text, "внешний срок отпускает скрипт, если не отвечает ssh"
     assert (
-        "/ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/humble/setup.bash; ros2 run tf2_ros tf2_echo" in text
+        "/ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 run tf2_ros tf2_echo" in text
     )
-    assert "ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 topic info /cmd_vel_yaw" in text
-    assert "ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 node list --no-daemon'" in text
+    assert "ros_tool.sh -t 20 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 topic info /cmd_vel_yaw" in text
+    assert "ros_tool.sh -t 20 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 node list --no-daemon'" in text
     # Команда со сроком в контейнере сима: ключ -t идёт до /entrypoint.sh.
     assert 'SIM_TOOL_T="/ros_scripts/ros_tool.sh -m peer -t"' in text
     assert "$SIM_TOOL_T 15 /entrypoint.sh ros2 topic echo /sim/ground_truth/odom --once" in text

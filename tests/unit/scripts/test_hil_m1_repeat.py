@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import os
 import subprocess
 import sys
 import time
@@ -66,7 +67,9 @@ def test_bag_qos_is_reliable_so_evaluation_is_not_dropped():
 
 def test_record_argv_refuses_list_without_required():
     argv = topics.record_argv("/tmp/bag")
-    assert argv[:5] == ["ros2", "bag", "record", "-o", "/tmp/bag"]
+    # В Lyrical темы принимаются только после --topics: позиционные — «unrecognized arguments».
+    assert argv[:6] == ["ros2", "bag", "record", "-o", "/tmp/bag", "--topics"]
+    assert argv[6:] == topics.repeat_bag_topics()
     assert "/cmd_vel_yaw" in argv
     with pytest.raises(ValueError, match="cmd_vel_yaw"):
         topics.record_argv("/tmp/bag", topics.BASE_BAG_TOPICS)
@@ -237,6 +240,7 @@ def test_unreachable_ros2_cli_exits_37_not_hangs(tmp_path):
         "SSHO=()\n"
         "MAIN=unused\n"
         "NAV2_CONTAINER=nav2\n"
+        "HIL_ROS_DISTRO=lyrical\n"
         + "".join(fn)
         + "\ncli_rc=0\n"
         + "state=$(ros2_in_nav2 'ros2 lifecycle get /bt_navigator' 2>/dev/null) || cli_rc=$?\n"
@@ -276,7 +280,7 @@ def test_cli_time_limit_is_counted_inside_the_container_by_the_tool_script(tmp_p
         "set -uo pipefail\n"
         f"PATH={tmp_path}:$PATH\n"
         f"export SSH_ARGS={tmp_path}/ssh_args.txt\n"
-        "ROS2_CLI_TIMEOUT=15\nSSHO=()\nMAIN=main\nNAV2_CONTAINER=nav2\n"
+        "ROS2_CLI_TIMEOUT=15\nSSHO=()\nMAIN=main\nNAV2_CONTAINER=nav2\nHIL_ROS_DISTRO=lyrical\n"
         + _fn_body("ros2_in_nav2")
         + "\nros2_in_nav2 'ros2 lifecycle get /bt_navigator'\n"
     )
@@ -284,7 +288,7 @@ def test_cli_time_limit_is_counted_inside_the_container_by_the_tool_script(tmp_p
     assert (tmp_path / "ssh_args.txt").read_text(encoding="utf-8").splitlines() == [
         "main",
         "docker exec nav2 /ros_scripts/ros_tool.sh -t 15 bash -c "
-        "'source /opt/ros/humble/setup.bash; ros2 lifecycle get /bt_navigator'",
+        "'source /opt/ros/lyrical/setup.bash; ros2 lifecycle get /bt_navigator'",
     ]
 
 
@@ -317,6 +321,8 @@ def test_params_file_names_each_value():
             ("FollowPath.trans_stopped_velocity", "Double value is: 0.03"),
             ("general_goal_checker.xy_goal_tolerance", "Double value is: 0.25"),
             ("FollowPath.xy_goal_tolerance", "Double value is: 0.25"),
+            ("FollowPath.path_length_tolerance", "Double value is: 1.0"),
+            ("general_goal_checker.path_length_tolerance", "Double value is: 0.75"),
             ("FollowPath.RotateToGoal.scale", "Double value is: 8.0"),
             ("FollowPath.RotateToGoal.lookahead_time", "Double value is: 1.0"),
             ("FollowPath.Oscillation.scale", "Double value is: 0.5"),
@@ -558,9 +564,9 @@ def test_script_uses_world_gate_and_pulls_before_off():
     off_at = script.index('bash "$HIL_CMD" off', pull_at)
     assert pull_at < off_at
     assert "ros2 bag record" in script
+    assert "/bag --topics $TOPICS " in script
+    assert "/bag $TOPICS" not in script
     assert "topics_line" in script
-    assert "FollowPath.min_speed_xy" in script
-    assert "movement_time_allowance" in script
     assert "nav2.log" in script
     assert "recovery.txt" in script
     assert "dwb_publish.yaml" in script
@@ -760,6 +766,80 @@ def test_goal_env_selects_route_point():
     assert "^[MR][0-9]{1,2}$" in script
 
 
+def test_goals_file_names_reads_both_notations():
+    flow = (
+        "goals:\n"
+        "  - {name: M1, x: -6.0, y: 4.0, yaw: 0.0}  # name: ZZ в комментарии не считается\n"
+        "  - {name: 'R3', x: -9.0, y: 4.0}\n"
+    )
+    block = "goals:\n  - name: M4\n    x: -6.0\n    y: -4.5\n"
+    assert topics.goals_file_names(flow) == ["M1", "R3"]
+    assert topics.goals_file_names(block) == ["M4"]
+    assert topics.goals_file_names("") == []
+
+
+def test_depot_behind_wall_goals_are_the_points_before_the_move_to_the_floor():
+    """#4771 — цель за стеной. Координаты прогона 17.11 (до 5469624b8); нынешние точки route.py стоят на полу."""
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load((ROOT / "scripts/hil/video/depot_behind_wall.goals.yaml").read_text(encoding="utf-8"))
+    behind_wall = {goal["name"]: (goal["x"], goal["y"]) for goal in doc["goals"]}
+    assert behind_wall == {"M1": (-6.0, 4.0), "M4": (-6.0, -4.5), "R3": (-9.0, 4.0), "R4": (-9.0, -4.5)}
+    assert topics.goals_file_names(
+        (ROOT / "scripts/hil/video/depot_behind_wall.goals.yaml").read_text(encoding="utf-8")
+    ) == ["M1", "M4", "R3", "R4"]
+    route = (ROOT / "scripts/hil/video/route.py").read_text(encoding="utf-8")
+    # Точки маршрута — на полу: файл за стеной их не подменяет, он подключается только явно.
+    assert '("M1", -3.7, 4.0, 0)' in route
+    assert '("M4", -3.5, -4.5, 0)' in route
+    assert '("R3", -3.7, 2.34, 90)' in route
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "файла нет"),
+        ("goals:\n  - {name: M4, x: -6.0, y: -4.5}\n", "точки M1 в файле нет"),
+    ],
+)
+def test_goals_file_is_refused_before_the_stand_is_touched(tmp_path, content, message):
+    """Плохой файл точек — выход 2 до ssh и до каталога артефактов: `hil.sh on` не зовётся."""
+    goals = tmp_path / "goals.yaml"
+    if content is not None:
+        goals.write_text(content, encoding="utf-8")
+    out = tmp_path / "out"
+    called = tmp_path / "remote_called"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for tool in ("ssh", "scp"):
+        fake = fake_bin / tool
+        fake.write_text(f'#!/usr/bin/env bash\necho "$0 $*" >>"{called}"\nexit 1\n', encoding="utf-8")
+        fake.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if key != "HIL_CONF"}
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+    env["M1_REPEAT_OUT"] = str(out)
+    env["M1_REPEAT_GOALS_FILE"] = str(goals)
+    result = subprocess.run(
+        ["bash", str(REPEAT / "run_m1_repeat.sh")], env=env, text=True, capture_output=True, timeout=30
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert message in result.stderr
+    assert not called.exists()
+    assert not out.exists()
+
+
+def test_goals_file_goes_to_the_run_directory_and_to_route():
+    script = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
+    # Проверка файла — до включения стенда; сам файл — в каталог прогона, маршруту — путь внутри контейнера сима.
+    assert script.index('GOALS_FILE="${M1_REPEAT_GOALS_FILE:-}"') < script.index('bash "$HIL_CMD" on')
+    assert 'scp -q -o BatchMode=yes "$ART/goals.yaml" "$SANDBOX:$REMOTE_OUT/goals.yaml"' in script
+    assert "ROUTE_GOALS_FILE='$CONTAINER_OUT/goals.yaml'" in script
+    assert "./runvideo.sh '$GOAL'" in script
+    # Паспорт прогона: цель по имени; координаты M1 — только когда точка взята из route.py.
+    assert "goal_name=%s" in script
+    assert "goals_file=%s" in script
+    assert script.count("goal=(-3.7,4.0,0)") == 2  # условная строка паспорта и комментарий о прежней ошибке
+
+
 def test_shell_syntax_ok():
     subprocess.run(["bash", "-n", str(REPEAT / "run_m1_repeat.sh")], check=True)
 
@@ -782,6 +862,120 @@ def _fn_body(name: str) -> str:
             break
         out.append(line)
     return "".join(out)
+
+
+@pytest.mark.parametrize(
+    ("distro", "timeout_key"),
+    [
+        ("humble", ""),
+        ("lyrical", ""),
+        ("lyrical", "FollowPath.path_length_tolerance"),
+        ("humble", "FollowPath.max_vel_x"),
+    ],
+)
+def test_capture_controller_params_before_goal(tmp_path, distro, timeout_key):
+    """Реальные функции повтора. Вместо ssh — разные пороги двух плагинов или таймаут."""
+    harness = (
+        _fn_body("param_get_once")
+        + _fn_body("capture_params_after_ready")
+        + r"""
+set -uo pipefail
+HERE=$1
+ART=$2
+HIL_ROS_DISTRO=$3
+timeout_key=$4
+GOAL_PROBE_DIR=
+RUN_ID=sample
+M1_REPEAT_SHORT_CIRCUIT=true
+M1_REPEAT_XY_GOAL_TOL=
+log() { echo "$*"; }
+sleep() { :; }
+ros2_in_nav2() {
+    local name=${1##* }
+    [[ "$name" != "$timeout_key" ]] || return 124
+    case "$name" in
+        FollowPath.path_length_tolerance) echo 'Double value is: 1.0' ;;
+        general_goal_checker.path_length_tolerance) echo 'Double value is: 0.75' ;;
+        *) echo 'Double value is: 0.2' ;;
+    esac
+}
+capture_params_after_ready
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", harness, "capture", str(REPEAT), str(tmp_path), distro, timeout_key],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == (1 if timeout_key else 0), result.stdout + result.stderr
+    values = (tmp_path / "params.txt").read_text(encoding="utf-8")
+    assert "FollowPath.min_speed_xy=0.2" in values
+    assert "progress_checker.movement_time_allowance=0.2" in values
+    assert topics.params_missing_names(values, ros_distro=distro) == ([timeout_key] if timeout_key else [])
+    if distro == "humble":
+        assert "path_length_tolerance" not in values
+    else:
+        assert "general_goal_checker.path_length_tolerance=0.75" in values
+        if not timeout_key:
+            assert "FollowPath.path_length_tolerance=1.0" in values
+    if timeout_key:
+        assert f"{timeout_key}=missing" in values
+        assert "PARAM_GET_TIMEOUT" not in values
+        assert result.stderr.count(f"PARAM_GET_TIMEOUT {timeout_key}") == 2
+
+
+def test_param_names_survive_crlf_from_windows_python(tmp_path):
+    """Git Bash + python под Windows: список имён приходит с CRLF. В узел должно уйти чистое имя.
+
+    21.12: все имена списка, кроме последнего, уходили в ``ros2 param get`` с CR на конце — узел
+    такого параметра не знает, значение пустое, цель не шлётся (PARAMS_INCOMPLETE).
+    """
+    harness = (
+        _fn_body("param_get_once")
+        + _fn_body("capture_params_after_ready")
+        + r"""
+set -uo pipefail
+HERE=$1
+ART=$2
+HIL_ROS_DISTRO=lyrical
+GOAL_PROBE_DIR=
+RUN_ID=sample
+M1_REPEAT_SHORT_CIRCUIT=true
+M1_REPEAT_XY_GOAL_TOL=
+log() { echo "$*"; }
+sleep() { :; }
+# Список имён (скрипт со stdin: `python3 -X utf8 - …`) — с CRLF, как печатает python под Windows.
+python3() {
+    if [ "${3:-}" = - ]; then
+        command python3 "$@" | sed 's/\r$//; s/$/\r/'
+    else
+        command python3 "$@"
+    fi
+}
+# Узел знает только чистые имена: «\r» приходит сюда как $'…\r' и остаётся без ответа.
+ros2_in_nav2() {
+    local name=${1##* }
+    case "$name" in
+        *[!A-Za-z0-9_.]*) return 1 ;;
+        *) echo 'Double value is: 0.2' ;;
+    esac
+}
+capture_params_after_ready
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", harness, "capture", str(REPEAT), str(tmp_path)],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    values = (tmp_path / "params.txt").read_bytes().decode("utf-8")
+    assert "\r" not in values
+    assert "=missing" not in values
+    assert "FollowPath.max_vel_x=0.2" in values
+    assert topics.params_missing_names(values, ros_distro="lyrical") == []
 
 
 def test_local_pull_copies_bag_without_scp_dot(tmp_path):

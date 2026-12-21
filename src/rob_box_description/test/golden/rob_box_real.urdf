@@ -208,7 +208,7 @@
   <joint name="lslidar_n10_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lslidar_n10"/>
-    <origin rpy="0 0 0" xyz="-0.170806 -0.000331 0.4765"/>
+    <origin rpy="0 0 -0.13439035240356337" xyz="-0.170806 -0.000331 0.4765"/>
   </joint>
   <gazebo reference="lslidar_n10">
     <sensor name="lslidar_n10_sensor" type="gpu_lidar">
@@ -239,7 +239,7 @@
       <always_on>1</always_on>
       <visualize>true</visualize>
     </sensor>
-    <plugin filename="libignition-gazebo-sensors-system.so" name="ignition::gazebo::systems::Sensors">
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
   </gazebo>
@@ -406,15 +406,21 @@
       <!-- rpm: замкнутый контур, отправляет целевой ERPM, VESC PID держит скорость -->
       <!-- rpm пока вызывает дребезг моторов на низких ERPM (hall interp + PID tuning) -->
       <param name="control_mode">duty</param>
+      <!-- Сторож статусов VESC (#6619, vesc_nexus 2.2.0): нет STATUS дольше status_timeout у любого VESC — ноль всем -->
+      <!-- колёсам, назад после status_recovery ровных статусов у всех. Без него прошивка держит последнюю команду   -->
+      <!-- timeout_msec = 1 с. Состояние каждого VESC — /vescsystem/hardware_status (control_msgs/HardwareStatus),    -->
+      <!-- status_publish_rate раз в секунду; его читает 4.1 (docker/main/scripts/trial_checks.sh, строка 3).        -->
+      <param name="status_timeout">0.1</param>
+      <param name="status_recovery">0.5</param>
+      <param name="status_publish_rate">1.0</param>
     </hardware>
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <!-- Left Front Wheel -->
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="left_front_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <!-- м/с -->
-        <param name="max">10</param>
+        <param name="min">-28.0</param>
+        <param name="max">28.0</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -431,8 +437,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="right_front_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">-28.0</param>
+        <param name="max">28.0</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -446,8 +452,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="left_rear_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">-28.0</param>
+        <param name="max">28.0</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>
@@ -461,8 +467,8 @@
     <!-- ═══════════════════════════════════════════════════════════════ -->
     <joint name="right_rear_wheel_joint">
       <command_interface name="velocity">
-        <param name="min">-10</param>
-        <param name="max">10</param>
+        <param name="min">-28.0</param>
+        <param name="max">28.0</param>
       </command_interface>
       <state_interface name="velocity"/>
       <state_interface name="position"/>

@@ -149,6 +149,26 @@ class TestRobotStatusPayload:
         assert decoded["type_mismatch_count"] == sent
         assert isinstance(decoded["type_mismatch_count"], int)
 
+    def test_dock_service_is_unknown_unless_given(self):
+        """``dock_service`` — аддитивное поле (#6302): без значения — «неизвестно», плитка «СТАНЦИЯ» не гасит кнопки."""
+        payload = encode_robot_status(
+            battery_pct=85, wifi_rssi=0, mode="idle", vel_linear=0.0, vel_angular=0.0, ts_ms=1
+        )
+        assert msgpack.unpackb(payload, raw=False)["dock_service"] == "unknown"
+
+    def test_dock_service_goes_out_as_given(self):
+        for state in ("ok", "missing", "unknown"):
+            payload = encode_robot_status(
+                battery_pct=85,
+                wifi_rssi=0,
+                mode="idle",
+                vel_linear=0.0,
+                vel_angular=0.0,
+                ts_ms=1,
+                dock_service=state,
+            )
+            assert msgpack.unpackb(payload, raw=False)["dock_service"] == state
+
 
 class TestPersonDetectionsPayload:
     """person_detections: msgpack, контракт задаём в Phase 1 для Phase 2."""

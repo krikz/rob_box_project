@@ -12,6 +12,7 @@ This directory contains 4 specialized Grafana dashboards for the Rob Box demo st
 | **2. Navigation** | `demo_2_navigation.json` | 7 | RTAB-Map, Nav2, motors, LiDAR (~18 nodes) |
 | **3. Perception** | `demo_3_perception.json` | 5 | Cameras, sensors, perception (~10 nodes) |
 | **4. Voice** | `demo_4_voice.json` | 5 | Voice assistant, LED, Zenoh (~10 nodes) |
+| **Платы (#5409)** | `rob_box_boards.json` | 6 | Температура SoC, ступень и обороты вентилятора, просадка питания, сообщения сторожа — по строкам `board:` агентов здоровья в Loki |
 
 ### 📖 Documentation
 

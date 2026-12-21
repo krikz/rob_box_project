@@ -16,6 +16,7 @@
   <depend>geometry_msgs</depend>
   <!-- ADR-0130 §7 этап 1: точка наблюдения в base_link / map (observation_frames). -->
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
   <depend>control_msgs</depend>
   <!-- issue #4352: AprilTag-детекции /detections в context_aggregator. -->
   <exec_depend>apriltag_msgs</exec_depend>

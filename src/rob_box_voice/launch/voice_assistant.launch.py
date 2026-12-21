@@ -12,7 +12,6 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 from rob_box_core import dialog_engine
 
 
@@ -25,18 +24,18 @@ def generate_launch_description():
     dotted-параметры ``<node>.llm_provider``, которые нода
     ``get_parameter("llm_provider")`` НЕ читала — параметр всегда был
     default. Теперь каждый Node грузит СВОЙ per-node файл
-    (src/rob_box_voice/config/<node>.yaml), и ``get_parameter("foo")``
+    (``<config_dir>/<node>.yaml``), и ``get_parameter("foo")``
     находит foo напрямую.
+
+    ``config_dir`` обязателен (#6302): YAML узлов живут только в
+    ``docker/sound/config/voice_assistant`` (на роботе — ``/config/voice_assistant``),
+    копий в пакете нет.
     """
 
     # Аргументы
     config_dir_arg = DeclareLaunchArgument(
         'config_dir',
-        default_value=PathJoinSubstitution([
-            FindPackageShare('rob_box_voice'),
-            'config',
-        ]),
-        description='Directory with per-node ROS2 config YAMLs'
+        description='Каталог YAML узлов: docker/sound/config/voice_assistant (на роботе /config/voice_assistant)'
     )
 
     namespace_arg = DeclareLaunchArgument(

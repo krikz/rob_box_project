@@ -75,6 +75,8 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
+from rob_box_llm.http_keepalive import DEFAULT_KEEPALIVE_EXPIRY_S
+
 # STTAuthError / STTQuotaError из rob_box_voice.stt_fallback НЕ переносятся: цепочки select_recognition
 # в pip-ядре нет, её держит робот в rob_box_voice (ADR-0167 §2.1). См. recognise() ниже.
 
@@ -299,6 +301,12 @@ class MiniMaxSTTRedactedLogFilter(logging.Filter):
 _log = logging.getLogger(__name__)
 
 
+def _new_client(timeout: Any) -> httpx.Client:
+    """Свой HTTP-клиент провайдера: соединение держится между фразами (rob_box_project#6719), не 5 с по умолчанию
+    httpx — иначе почти каждая фраза заново делает TLS к иностранному хосту (в приступ сети — 7–15 с)."""
+    return httpx.Client(timeout=timeout, limits=httpx.Limits(keepalive_expiry=DEFAULT_KEEPALIVE_EXPIRY_S))
+
+
 # ---------------------------------------------------------------------------
 # Provider
 # ---------------------------------------------------------------------------
@@ -434,7 +442,7 @@ class MiniMaxSTTProvider:
 
     def __enter__(self) -> "MiniMaxSTTProvider":
         if self._client is None:
-            self._client = httpx.Client(timeout=self._timeout)
+            self._client = _new_client(self._timeout)
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -447,7 +455,7 @@ class MiniMaxSTTProvider:
 
     def _get_client(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(timeout=self._timeout)
+            self._client = _new_client(self._timeout)
         return self._client
 
     # -- core API --------------------------------------------------------

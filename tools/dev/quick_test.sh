@@ -3,7 +3,7 @@
 # Для тестирования разных конфигураций
 
 # Настройка ROS 2
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 
 # Middleware — CycloneDDS по умолчанию: проба идёт на этой машине, без робота.
 # Конфиг Zenoh для ноутбука убран (#5411).

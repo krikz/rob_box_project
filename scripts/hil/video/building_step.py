@@ -94,8 +94,8 @@ def teleport(n, x, y, yaw_deg, wait_wall_s=15.0):
     before = n.gt
     req = br.set_pose_request(MODEL, x, y, math.radians(yaw_deg))
     cmd = [
-        "ign", "service", "-s", f"/world/{WORLD}/set_pose", "--reqtype", "ignition.msgs.Pose",
-        "--reptype", "ignition.msgs.Boolean", "--timeout", "5000", "--req", req,
+        "gz", "service", "-s", f"/world/{WORLD}/set_pose", "--reqtype", "gz.msgs.Pose",
+        "--reptype", "gz.msgs.Boolean", "--timeout", "5000", "--req", req,
     ]  # fmt: skip
     rc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     t_end = time.time() + wait_wall_s

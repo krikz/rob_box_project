@@ -6,7 +6,7 @@ set -e
 echo "Starting Nav2 nodes directly..."
 
 # Source ROS2
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 # #4475: WouldSpinOnStall зовёт rob_box_teleop.turn_in_place.turn_before_follow — тот файл,
 # что проверяет pytest. Том compose кладёт пакет в /opt/rob_box/teleop.
 if [ -d /opt/rob_box/teleop/rob_box_teleop ]; then
@@ -66,6 +66,22 @@ case "${NAV2_SPEED_MASK_YAML:-}" in
         echo "Зоны скорости: маска '$NAV2_SPEED_MASK_YAML' + оверлей /config/nav2/speed_zones.yaml"
         ;;
 esac
+# NAV2_SPEED_OVERLAY (вопрос владельца 20.12.2026 о скорости, #6302) — путь к оверлею скорости в контейнере, например
+#   /config/nav2/speed_025.yaml: оба DWB и сглаживатель быстрее (что и почему — в шапке файла). Кладётся последним
+#   --params-file, после оверлеев сима и зон скорости: его ключи главнее. Пусто (по умолчанию) — скорость из
+#   nav2_params.yaml, команды узлов как до 20.12. Задан, а файла нет — не стартуем: ехать не с той скоростью, что
+#   заказали, молча нельзя. Включение на полу — строкой в .env и перезапуском одного nav2, без пересборки.
+case "${NAV2_SPEED_OVERLAY:-}" in
+    "") ;;
+    *)
+        if [ ! -f "$NAV2_SPEED_OVERLAY" ]; then
+            echo "❌ ОШИБКА: NAV2_SPEED_OVERLAY='$NAV2_SPEED_OVERLAY' не найден в контейнере" >&2
+            exit 1
+        fi
+        PARAMS_ARGS+=(--params-file "$NAV2_SPEED_OVERLAY")
+        echo "Скорость: оверлей '$NAV2_SPEED_OVERLAY' поверх nav2_params.yaml"
+        ;;
+esac
 CONTROLLER_REMAP=()
 BEHAVIOR_REMAP=()
 SMOOTHER_REMAP=()
@@ -79,6 +95,30 @@ case "${NAV2_SMOOTH_CMD_VEL:-false}" in
         ;;
     *)
         echo "❌ ОШИБКА: NAV2_SMOOTH_CMD_VEL='$NAV2_SMOOTH_CMD_VEL' — только true или false" >&2
+        exit 1
+        ;;
+esac
+
+# NAV2_BEHAVIOR_BARE_FOOTPRINT=true (#6302, опыт «тупик» 20.12.2026) — Spin, BackUp и DriveOnHeading проверяют
+#   столкновение по контуру корпуса БЕЗ footprint_padding. Карта и DWB свой запас 0.03 сохраняют. Контур публикует
+#   behavior_footprint.py из тех же файлов параметров (footprint локальной карты), сервер поведений получает его тему.
+#   Зачем — в docstring behavior_footprint.py: в тупике проверка с запасом на клетках 5 см запирает все отъезды.
+#   Контур не прочитан — поведения остаются на контуре карты, как без переменной: ехать можно, только с прежним
+#   тупиком. Без переменной (или false) — как до 20.12. На роботе её ставит compose (по умолчанию true), в симе —
+#   SIM_BEHAVIOR_BARE_FOOTPRINT.
+BEHAVIOR_FOOTPRINT_ARGS=()
+case "${NAV2_BEHAVIOR_BARE_FOOTPRINT:-false}" in
+    false) ;;
+    true)
+        if BARE_FOOTPRINT="$(python3 /scripts/behavior_footprint.py --print "$PARAMS" "${OVERLAYS[@]}")"; then
+            BEHAVIOR_FOOTPRINT_ARGS=(-p local_footprint_topic:=behavior_footprint)
+            echo "Поведениям — контур корпуса без footprint_padding: $BARE_FOOTPRINT"
+        else
+            echo "ВНИМАНИЕ: голый контур поведениям не прочитан — Spin/BackUp/DriveOnHeading на контуре карты с запасом"
+        fi
+        ;;
+    *)
+        echo "❌ ОШИБКА: NAV2_BEHAVIOR_BARE_FOOTPRINT='$NAV2_BEHAVIOR_BARE_FOOTPRINT' — только true или false" >&2
         exit 1
         ;;
 esac
@@ -210,11 +250,21 @@ ros2 run nav2_bt_navigator bt_navigator \
     -r /tf:=tf \
     -r /tf_static:=tf_static &
 
+# Голый контур поведениям (NAV2_BEHAVIOR_BARE_FOOTPRINT выше) — до сервера поведений, чтобы контур уже шёл, когда
+# тот подпишется. Узел живёт столько же, сколько узлы Nav2, и останавливается тем же stop_nodes.
+if [ "${#BEHAVIOR_FOOTPRINT_ARGS[@]}" -gt 0 ]; then
+    python3 /scripts/behavior_footprint.py "$PARAMS" "${OVERLAYS[@]}" \
+        --ros-args \
+        "${SIM_TIME_ROS_ARGS[@]}" \
+        -r __node:=behavior_footprint &
+fi
+
 ros2 run nav2_behaviors behavior_server \
     --ros-args \
     "${PARAMS_ARGS[@]}" \
     "${SIM_TIME_ROS_ARGS[@]}" \
     "${BEHAVIOR_REMAP[@]}" \
+    "${BEHAVIOR_FOOTPRINT_ARGS[@]}" \
     -r __node:=behavior_server \
     -r /tf:=tf \
     -r /tf_static:=tf_static &
@@ -248,10 +298,13 @@ ros2 run nav2_smoother smoother_server \
 # и costmap_filter_info_server (type=SPEED_FILTER_ABSOLUTE, base 0.0, multiplier 0.01).
 # Оба узла lifecycle — поднимает свой lifecycle_manager (autostart).
 if [ "$SPEED_ZONES_ON" = true ]; then
+    # Пульс bond — как у серверов в nav2_params.yaml (#5301, Lyrical: параметр bond_heartbeat_period, #6302).
+    NAV2_BOND_HEARTBEAT_S=0.5
     ros2 run nav2_map_server map_server \
         --ros-args \
         "${SIM_TIME_ROS_ARGS[@]}" \
         -r __node:=speed_mask_server \
+        -p bond_heartbeat_period:="$NAV2_BOND_HEARTBEAT_S" \
         -r map:=speed_filter_mask \
         -r /tf:=tf \
         -r /tf_static:=tf_static \
@@ -260,6 +313,7 @@ if [ "$SPEED_ZONES_ON" = true ]; then
         --ros-args \
         "${SIM_TIME_ROS_ARGS[@]}" \
         -r __node:=costmap_filter_info_server \
+        -p bond_heartbeat_period:="$NAV2_BOND_HEARTBEAT_S" \
         -p type:=2 \
         -p base:=0.0 \
         -p multiplier:=0.01 \
@@ -269,6 +323,7 @@ if [ "$SPEED_ZONES_ON" = true ]; then
         --ros-args \
         "${SIM_TIME_ROS_ARGS[@]}" \
         -r __node:=lifecycle_manager_speed_mask \
+        -p bond_heartbeat_period:="$NAV2_BOND_HEARTBEAT_S" \
         -p autostart:=true \
         -p node_names:=[speed_mask_server,costmap_filter_info_server] &
 fi

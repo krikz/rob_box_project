@@ -152,7 +152,7 @@ services:
   # (linux/arm64) под эмуляцией: задержка завышена, это проба, а не сервис.
   # Окружение и команда повторяют сервис quest из docker/sound/docker-compose.yaml; отличия подписаны.
   quest:
-    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:quest-humble-${QUEST_TAG:?задай тег образа quest}
+    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:quest-lyrical-${QUEST_TAG:?задай тег образа quest}
     # По умолчанию — родной образ площадки. Образ робота под эмуляцией (QUEST_PLATFORM=linux/arm64) годится
     # только для пробы линка: 12.12.2026 на katana Caddy под qemu упал за 8 минут, сторож сеанса сработал
     # ложно (#5408). Новых образов quest под arm64 сборка робота не делает (site_only, #5848).
@@ -169,7 +169,7 @@ services:
     memswap_limit: 1g
     environment:
       - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=humble
+      - ROS_DISTRO=lyrical
       - RMW_IMPLEMENTATION=rmw_zenoh_cpp
       - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
       - ROBOT_ID=${ROBOT_ID:?задай ID робота}

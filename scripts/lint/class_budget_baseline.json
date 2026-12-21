@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-12-20",
-  "base_sha": "01b406505b31c092e1576d60dcb6728f6c80bcba",
+  "created": "2026-12-21",
+  "base_sha": "2660f223d2672ac93653237867f7f3b5df821c16",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -36,7 +36,7 @@
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 161,
+      "wmc": 156,
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
@@ -68,7 +68,7 @@
       "methods": 32
     },
     "src/rob_box_voice/rob_box_voice/stt_node.py:STTNode": {
-      "wmc": 189,
+      "wmc": 188,
       "methods": 37
     },
     "src/rob_box_voice/rob_box_voice/tts_node.py:TTSNode": {

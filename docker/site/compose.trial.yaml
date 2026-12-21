@@ -1,0 +1,126 @@
+# Пробный стек консоли рядом с боевой (#6302): проверить образ консоли, не трогая стек площадки и робота.
+# Стоит на той же машине, что и стек площадки (katana), но в закрытой сети Docker: свой роутер zenoh, консоль — в его
+# сети. К роутеру площадки, воротам и роботу пробный стек не подключён и подключиться не может: сеть хоста он не
+# берёт, а оба роутера слушают только петлевой адрес — каждый своей сети.
+#
+# Зачем: образ консоли другого дистрибутива ROS (Humble ↔ Lyrical) с боевым роботом не заговорит — ключ темы
+# rmw_zenoh несёт хэш типа, и консоль одного дистрибутива робота другого не слышит. Проверить такой образ на боевом
+# стеке нельзя, а здесь можно: узел, Caddy, вход шлема, клиент мостика — и путь данных от издателя того же
+# дистрибутива (scripts/trial_robot_probe.py).
+#
+# Порядок целиком — docs/runbooks/quest-site-probe.md, раздел «Пробный стек и переключение дистрибутива». Коротко:
+#
+#   cd <каталог стека>/docker/site
+#   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest, dev-<коммит>-amd64>
+#   export ROBOT_ID=<ID робота> TRIAL_PIN=<PIN пробы, не боевой>
+#   docker compose -p site-trial -f compose.trial.yaml up -d
+#   curl -sk https://127.0.0.1:9443/healthz
+#   docker compose -p site-trial -f compose.trial.yaml down -v
+#
+# Файл назван compose.trial.yaml, а не docker-compose.yaml — по той же причине, что compose.site.yaml: деплой и аудит
+# архитектуры читают docker/*/docker-compose*.y*ml, а этот стек они запускать и проверять не должны.
+#
+# Обязательные переменные (умолчаний нет):
+#   SERVICE_IMAGE_PREFIX  откуда брать образы
+#   QUEST_TAG             тег образа quest под площадку: dev-<коммит>-amd64
+#   ROBOT_ID              пространство имён zenoh, в котором работает консоль
+#   TRIAL_PIN             PIN входа в пробную консоль. Не боевой: проба и боевая консоль — разные входы
+#
+# Необязательные:
+#   TRIAL_BIND            адрес этой машины, на котором открыть вход пробы (порт 9443). По умолчанию 127.0.0.1 —
+#                         только с самой машины. Адрес сети площадки нужен, чтобы зайти эмулятором шлема с ПК
+
+services:
+  # Роутер zenoh пробы: тот же образ и тот же конфиг, что у роутера площадки. Слушает 127.0.0.1 своей сети.
+  trial-router:
+    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:zenoh-router-1.10.2-pr2835-amd64
+    container_name: site-trial-router
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    init: true
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      - RUST_LOG=zenoh=info
+    volumes:
+      - ./config:/site_config:ro
+    command: ["-c", "/site_config/zenoh_site_router.json5"]
+    networks:
+      - trial
+    # Единственный порт пробы наружу: вход консоли (Caddy :8443 в сети роутера). Порты роутера не публикуются.
+    ports:
+      - "${TRIAL_BIND:-127.0.0.1}:9443:8443"
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/@/local/router || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+
+  # Консоль пробы. Окружение и команда — как у сервиса quest в compose.site.yaml; отличия подписаны.
+  trial-quest:
+    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:quest-lyrical-${QUEST_TAG:?задай тег образа quest}
+    platform: linux/amd64
+    container_name: site-trial-quest
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    pull_policy: if_not_present
+    # Отличие: сеть пробного роутера, а не сеть хоста. 127.0.0.1:7447 и :8002 здесь — пробный роутер.
+    network_mode: "service:trial-router"
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_DISTRO=lyrical
+      - RMW_IMPLEMENTATION=rmw_zenoh_cpp
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+      - ROBOT_ID=${ROBOT_ID:?задай ID робота}
+      - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
+      - ZENOH_LISTEN_IP=127.0.0.1
+      - ZENOH_ROUTER_CHECK_ATTEMPTS=10
+      - ZENOH_ROUTER_REST_URL=http://127.0.0.1:8002/@/local/router
+      - PYTHONUNBUFFERED=1
+      - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
+      - QUEST_HOST=quest.trial.local
+      # Отличие: в сертификат идёт адрес, на котором открыт вход пробы.
+      - QUEST_IP=${TRIAL_BIND:-127.0.0.1}
+      # Отличие: сертификат пробы живёт недолго, том с ним снимается вместе со стеком (down -v).
+      - CERT_DAYS=30
+      - WS_PORT=8766
+      - WS_HOST=127.0.0.1
+      - QUEST_ARBITER_STATE_MAX_AGE_S=3.5
+      - QUEST_WIFI_IFACE=none
+      # Отличие: свой PIN. Умолчания нет.
+      - QUEST_PIN=${TRIAL_PIN:?задай PIN входа в пробную консоль}
+    volumes:
+      - site-trial-certs:/certs
+      - ../sound/config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../sound/scripts/quest:/scripts:ro
+    command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
+    depends_on:
+      trial-router:
+        condition: service_healthy
+    # Отличие: проба не перезапускается сама — упавшую смотрят по журналу, а не по счётчику рестартов.
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsk --max-time 8 -o /dev/null https://127.0.0.1:8443/healthz || exit 1"]
+      interval: 10s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+
+networks:
+  trial:
+    driver: bridge
+
+volumes:
+  site-trial-certs:

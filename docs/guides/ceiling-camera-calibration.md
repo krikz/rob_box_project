@@ -65,8 +65,8 @@
 
    ```bash
    ssh ros2@10.1.1.21
-   docker exec -it ceiling-camera bash -c "source /opt/ros/humble/setup.bash && \
-       python3 /scripts/ceiling_calib.py capture --out /tmp/ceiling_calib --count 40 --every 2"
+   docker exec -it ceiling-camera bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && \
+       python3 /scripts/ceiling_calib.py capture --out /tmp/ceiling_calib --count 40 --every 2'
    docker cp ceiling-camera:/tmp/ceiling_calib ./ceiling_calib
    ```
 
@@ -102,10 +102,11 @@
 
 ### Вариант Б: `camera_calibration` с окном
 
-Для машины с ROS 2 Humble, дисплеем и Zenoh-сессией к роботу (например, katana):
+Для машины с ROS 2 (тем же дистрибутивом, что у робота: Lyrical после переключения, до него — Humble), дисплеем
+и Zenoh-сессией к роботу (например, katana):
 
 ```bash
-sudo apt install ros-humble-camera-calibration
+sudo apt install ros-${ROS_DISTRO}-camera-calibration
 ros2 run camera_calibration cameracalibrator --size 9x6 --square 0.019 \
     --ros-args -r image:=/ceiling_camera/image_raw -p camera:=/ceiling_camera
 ```
@@ -146,8 +147,8 @@ ros2 run camera_calibration cameracalibrator --size 9x6 --square 0.019 \
 CEILING_APRILTAG_ENABLED=true
 ```
 
-Затем `docker compose up -d ceiling-camera`. Нужен образ с `ros-humble-apriltag-ros`:
-его даёт сборка **Build All Services** после мёржа PR.
+Затем `docker compose up -d ceiling-camera`. Нужен образ с `ros-<дистрибутив>-apriltag-ros`: в образе Lyrical он
+есть (`docker/vision/ceiling-camera/Dockerfile`), его даёт сборка **Build All Services**.
 
 Цепочка внутри контейнера `ceiling-camera`
 (`docker/vision/config/ceiling-camera/launch/ceiling_apriltag.launch.py`):

@@ -86,7 +86,7 @@ permissions:
 env:
   LOCAL_REGISTRY: localhost:5000
   LOCAL_PREFIX: localhost:5000/krikz/rob_box
-  ROS_DISTRO: humble
+  ROS_DISTRO: lyrical
 
 jobs:
   # Issue #1560: диагностический gate для workflow_dispatch на protected branches
@@ -153,6 +153,7 @@ jobs:
     uses: ./.github/workflows/L-Build Base Images.yml
     with:
       push_to_registry: true
+    secrets: inherit
 
   # Общий образ ROS-сообщений — ОДИН раз на три Pi (иначе при правке .msg три
   # одинаковые компиляции шли бы наперегонки; rosidl под qemu — минуты на

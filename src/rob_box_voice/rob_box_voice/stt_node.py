@@ -50,17 +50,21 @@ try:
         DEFAULT_MIN_TEXT_CHARS,
         DEFAULT_YANDEX_MAX_RETRIES,
         DEFAULT_YANDEX_TIMEOUT_S,
+        YANDEX_TIMEOUT_MARGIN_S,
+        YANDEX_TIMEOUT_PER_AUDIO_S,
         ProviderDeadCache,
         ProviderPolicy,
         STTAuthError,
         STTDeadlineFinal,
         STTQuotaError,
         STTTimeoutError,
+        audio_timeout_s,
         effective_provider,
         http_call_limit_s,
         hung_providers,
         is_short_phrase,
         log_attempts,
+        pcm_seconds,
         select_recognition,
         yandex_call_limit_s,
     )
@@ -74,8 +78,18 @@ except ImportError:  # pragma: no cover — модуль всегда есть �
     DEFAULT_DEAD_TTL_S = 300.0
     DEFAULT_DEAD_TTL_TRANSIENT_S = 30.0
     DEFAULT_MAX_TOTAL_BUDGET_S = 20.0
+    YANDEX_TIMEOUT_PER_AUDIO_S = 0.45
+    YANDEX_TIMEOUT_MARGIN_S = 1.5
     ProviderDeadCache = None  # type: ignore[assignment]
     ProviderPolicy = None  # type: ignore[assignment]
+
+    def audio_timeout_s(timeout_s, audio_s, per_audio_s, margin_s):  # type: ignore[no-redef]
+        if per_audio_s <= 0.0 or audio_s <= 0.0:
+            return float(timeout_s)
+        return max(float(timeout_s), per_audio_s * audio_s + margin_s)
+
+    def pcm_seconds(audio_bytes, sample_rate=16000):  # type: ignore[no-redef]
+        return len(audio_bytes) / 2 / max(int(sample_rate), 1)
 
     class STTTimeoutError(TimeoutError):  # type: ignore[no-redef]
         pass
@@ -100,8 +114,9 @@ except ImportError:  # pragma: no cover — модуль всегда есть �
 # заменил vosk → minimax → yandex из ADR-0091 §2.2. Принцип прежний:
 # облака вперёд за качеством, локальная модель — последний рубеж,
 # который работает всегда. Значение обязано совпадать с
-# ``stt_provider_chain`` в обоих stt_node.yaml (гард:
-# test/test_yaml_param_consistency.py) — YAML перекрывает дефолт
+# ``stt_provider_chain`` в stt_node.yaml робота
+# (docker/sound/config/voice_assistant, после #6650 копия одна; гард:
+# test/unit/core/test_yaml_param_consistency.py) — YAML перекрывает дефолт
 # ``declare_parameter``, и рассинхрон молча врал бы в dev-окружении.
 DEFAULT_STT_PROVIDER_CHAIN = ["yandex", "minimax", "vosk"]
 
@@ -307,6 +322,7 @@ from rob_box_dialog import address  # noqa: E402 — как соседние и�
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
+from rob_box_voice.core import yandex_phases  # noqa: E402 — #6702, порядок проходов Yandex
 
 
 def _run_recognition(
@@ -343,6 +359,7 @@ def _run_recognition(
             max_total_s=node.stt_phrase_budget_s,
             guard=node._hang_guard,
             fallback_on_empty=fallback_on_empty,
+            sample_rate=node.sample_rate,
         )
     finally:
         node.yandex_language = saved_yandex
@@ -439,6 +456,13 @@ class STTNode(Node):
     #: Решение эхо-окна по фразе, которую распознаём сейчас (``_process_audio``). Вне распознавания и у шлема — открыто.
     _admission: echo_window.Admission = echo_window.OPEN
 
+    #: Срок Yandex по длине фразы (#6691) — из параметров ``yandex_timeout_per_audio_s``/``yandex_timeout_margin_s``.
+    #: У узла без них (собранного ``__new__`` в тестах) срок от длины не зависит, как до #6691.
+    yandex_timeout_per_audio_s: float = 0.0
+    yandex_timeout_margin_s: float = 0.0
+    #: Порядок проходов Yandex (#6702) — из параметра ``yandex_phase_order``; у узла без него — прежний.
+    yandex_phase_order: tuple = yandex_phases.DEFAULT_ORDER
+
     def __init__(self, *, occasion_gate: OccasionGate | None = None) -> None:
         # ADR-0101 §3.3.5 / Issue #2536 / PR-E: «unclear cooldown» идёт
         # через единый ``OccasionGate``. ``occasion_gate`` — optional kwarg:
@@ -499,6 +523,12 @@ class STTNode(Node):
         # gRPC deadline был ~1.3s, из-за чего валидные фразы после TTS
         # попадали на мусорный Vosk fallback.
         self.declare_parameter("yandex_timeout_s", DEFAULT_YANDEX_TIMEOUT_S)
+        # #6691: ответ Yandex идёт дольше на длинной фразе (~0,275 с на секунду звука) — срок на фразу
+        # max(yandex_timeout_s, per_audio·длина + margin), см. stt_fallback.audio_timeout_s.
+        self.declare_parameter("yandex_timeout_per_audio_s", YANDEX_TIMEOUT_PER_AUDIO_S)
+        self.declare_parameter("yandex_timeout_margin_s", YANDEX_TIMEOUT_MARGIN_S)
+        # #6702: порядок проходов по готовой фразе; второй — только при пустом первом (core/yandex_phases.py).
+        self.declare_parameter("yandex_phase_order", list(yandex_phases.DEFAULT_ORDER))
         self.declare_parameter("yandex_max_retries", DEFAULT_YANDEX_MAX_RETRIES)
         self.declare_parameter("retry_backoff_s", 1.0)
         self.declare_parameter("min_text_chars", DEFAULT_MIN_TEXT_CHARS)
@@ -591,6 +621,9 @@ class STTNode(Node):
         # wake-семплов; см. _route_wake_result / _log_wake_rejection).
         self._last_attempts: list = []
         self.yandex_timeout_s: float = float(self.get_parameter("yandex_timeout_s").value)
+        self.yandex_timeout_per_audio_s = float(self.get_parameter("yandex_timeout_per_audio_s").value)
+        self.yandex_timeout_margin_s = float(self.get_parameter("yandex_timeout_margin_s").value)
+        self.yandex_phase_order = yandex_phases.parse_order(self.get_parameter("yandex_phase_order").value)
         self.yandex_max_retries: int = int(self.get_parameter("yandex_max_retries").value)
         self.retry_backoff_s: float = float(self.get_parameter("retry_backoff_s").value)
         self.min_text_chars: int = int(self.get_parameter("min_text_chars").value)
@@ -790,7 +823,7 @@ class STTNode(Node):
             self.get_logger().error(f"❌ Ошибка инициализации Yandex STT: {e}")
             self.yandex_stub = None
 
-    def _on_yandex_stream_error(self, exc, context: str, segments=None) -> BaseException:
+    def _on_yandex_stream_error(self, exc, context: str, segments=None, *, timeout_s: float) -> BaseException:
         """gRPC-ошибка стрима Yandex STT → лог + типизированное исключение.
 
         Issue #2924: 23.09 с 23:22 по 23:39 каждый вызов стоял до дедлайна
@@ -809,7 +842,7 @@ class STTNode(Node):
         self.get_logger().warning(f"⚠️ [issue 1477] stream error: {exc.code()} {exc.details()} [#2924 {context}]")
         if exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
             self._reset_yandex_channel()
-        mapped = _map_grpc_error(exc, self.yandex_timeout_s, segments)
+        mapped = _map_grpc_error(exc, timeout_s, segments)
         if isinstance(mapped, STTDeadlineFinal):
             self._last_hypotheses = segments.hypotheses()
         return mapped
@@ -1230,8 +1263,9 @@ class STTNode(Node):
 
         ADR-0101 §3.3.5 / Issue #2536 (PR-E): решение принимает
         ``OccasionGate`` — ``Occasion(kind="unclear_acknowledgement")``
-        → ``may_speak`` → ``ALLOW``/``DEFER``. На ``ALLOW`` публикуем
-        SSML-payload, вызываем ``mark_consumed`` и обновляем
+        → ``may_speak`` → ``ALLOW``/``DEFER``. На ``ALLOW`` отдаём фразу
+        владельцу речи (``speech_client.say``: голый текст, эмоция ``confused``),
+        вызываем ``mark_consumed`` и обновляем
         ``self._last_unclear_at`` (метрика, уйдёт в PR-F когда выпилим
         прямое чтение ``unclear_cooldown_s``).
         """
@@ -1455,11 +1489,16 @@ class STTNode(Node):
                 retry_backoff_s=self.retry_backoff_s,
                 call_limit_s=_minimax_call_limit_s(self),
             ),
+            # #6691: срок Yandex растёт с длиной фразы - та же формула, что у дедлайна gRPC (_recognize_yandex_phase);
+            # каждая из двух фаз сама ограничена дедлайном, поэтому вернувшийся ответ принимается (accept_late).
             "yandex": ProviderPolicy(
                 timeout_s=self.yandex_timeout_s,
                 max_retries=self.yandex_max_retries,
                 retry_backoff_s=self.retry_backoff_s,
                 call_limit_s=yandex_call_limit_s(self.yandex_timeout_s),
+                timeout_per_audio_s=self.yandex_timeout_per_audio_s,
+                timeout_margin_s=self.yandex_timeout_margin_s,
+                accept_late=True,
             ),
             # Vosk: повтор мусора даст тот же мусор. Таймаут берём
             # с запасом — на Pi холодный прогон бывает ~2-4с.
@@ -1642,38 +1681,24 @@ class STTNode(Node):
                 "непроверенная гипотеза, усиление НЕ применяется"
             )
 
-        # Фаза 1: REAL_TIME + speech_analysis (production-настройки, нужны
-        # для speaker_tag и «булька» — issue #1077/#1251).
-        text_phase1 = self._recognize_yandex_phase(
-            audio_bytes,
-            phase="REAL_TIME",
-            enable_speech_analysis=True,
+        # Проходы по ``yandex_phase_order`` (#6702), второй — только при пустом первом (#1477). REAL_TIME — со
+        # speech_analysis (speaker_tag, partial для перебивания); FULL_DATA разбирает всю фразу одним проходом, без
+        # streaming EOU — устойчив к гонкам EOU на коротких фразах с pre-roll и в 3–5 раз быстрее на готовой фразе.
+        text, phase = yandex_phases.first_text(
+            self.yandex_phase_order,
+            lambda name: self._recognize_yandex_phase(
+                audio_bytes,
+                phase=name,
+                enable_speech_analysis=name == yandex_phases.REAL_TIME,
+            ),
+            on_next=lambda done, following: self.get_logger().info(
+                f"📊 [issue 1477] {done}=empty → {following}"
+            ),
         )
-        if text_phase1:
-            return text_phase1
-
-        # Issue #1477 — фаза 2 fallback: FULL_DATA без speech_analysis.
-        # FULL_DATA обрабатывает всю фразу целиком, без streaming EOU —
-        # устойчив к гонкам EOU на коротких фразах с pre-roll. Без
-        # speech_analysis (он несовместим с FULL_DATA — speaker_labeling
-        # требует, а speaker_analysis для FULL_DATA не даёт полезных
-        # дополнительных событий). speaker_tag сбрасывается (Vosk-fallback
-        # ниже тоже без tag).
-        self.get_logger().info("📊 [issue 1477] phase1=empty → фаза 2 (FULL_DATA без speech_analysis)")
-        text_phase2 = self._recognize_yandex_phase(
-            audio_bytes,
-            phase="FULL_DATA",
-            enable_speech_analysis=False,
-        )
-        if text_phase2:
-            # Получили текст через FULL_DATA — speaker_tag сбрасываем
-            # (фаза без speech_analysis его не вернёт).
+        if phase != yandex_phases.REAL_TIME:
+            # Текст не от REAL_TIME (или его нет): speaker_tag даёт только speech_analysis, Vosk-фолбек тоже без tag.
             self._last_speaker_tag = None
-            return text_phase2
-
-        # Не распознано — сбрасываем tag, fallback на Vosk без tag.
-        self._last_speaker_tag = None
-        return None
+        return text
 
     def _recognize_yandex_phase(
         self,
@@ -1688,7 +1713,16 @@ class STTNode(Node):
         - REAL_TIME + speech_analysis=True: production. speaker_tag, partials.
         - FULL_DATA + speech_analysis=False: fallback (issue #1477). Устойчив
           к EOU race, но без speaker_tag и partials.
+
+        Дедлайн прохода растёт с длиной фразы (#6691): та же формула, что у срока цепочки
+        (``ProviderPolicy.for_audio`` политики ``yandex``) — мягкий срок, сторож и дедлайн gRPC не расходятся.
         """
+        deadline_s = audio_timeout_s(
+            self.yandex_timeout_s,
+            pcm_seconds(audio_bytes, self.sample_rate),
+            self.yandex_timeout_per_audio_s,
+            self.yandex_timeout_margin_s,
+        )
 
         # Генератор для streaming запроса
         def gen():
@@ -1757,13 +1791,13 @@ class STTNode(Node):
             responses = self.yandex_stub.RecognizeStreaming(
                 gen(),
                 metadata=(("authorization", f"Api-Key {self.yandex_api_key}"),),
-                timeout=self.yandex_timeout_s,
+                timeout=deadline_s,
             )
         except grpc.RpcError as e:
             self.get_logger().warning(f"⚠️ [issue 1477] phase={phase} grpc error: {e.code()} {e.details()}")
             # Issue #2365 Phase 2 — типизируем код gRPC, чтобы кэш «мёртвых»
             # отличил кончившуюся квоту от моргнувшей сети (_map_grpc_error).
-            raise _map_grpc_error(e, self.yandex_timeout_s)
+            raise _map_grpc_error(e, deadline_s)
 
         # Обрабатываем ответы. Issue #2891: Yandex шлёт final/final_refinement
         # на КАЖДЫЙ сегмент фразы (сегменты режет его EOU) — собираем все,
@@ -1827,6 +1861,7 @@ class STTNode(Node):
                 f"segments={segments.segment_count} "
                 f"stream=[{segments.trace()}]",
                 segments,
+                timeout_s=deadline_s,
             )
 
         final_text = segments.text()

@@ -18,6 +18,10 @@
     # Image transport settings
     # Публикуем в raw, а сжатие будет через image_transport
     io_method: "mmap"
+    # Какие транспорты объявлять (image_common 6.x на Lyrical, параметр image_raw.enable_pub_plugins узла
+    # /ceiling_camera/usb_cam — сверено на роботе 20.12.2026; по умолчанию все пять). Берут: сырой — ceiling_tag_feed
+    # (метки потолка), compressed — консоль, telegram, gaze.py; compressedDepth, theora, zstd у цветной камеры не нужны.
+    image_raw.enable_pub_plugins: ["image_transport/raw", "image_transport/compressed"]
 
     # Auto exposure (можно настроить)
     autoexposure: true

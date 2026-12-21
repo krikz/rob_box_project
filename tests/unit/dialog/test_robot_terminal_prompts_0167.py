@@ -27,9 +27,9 @@ GOLDEN_OPERATOR = FIXTURES / "operator_rules_develop_e8bfb47.txt"
 DIALOG_NODE = REPO / "src" / "rob_box_voice" / "rob_box_voice" / "dialog_node.py"
 OPERATOR_TURNS = REPO / "src" / "rob_box_supervisor" / "rob_box_supervisor" / "operator_turns.py"
 SUPERVISOR_NODE = REPO / "src" / "rob_box_supervisor" / "rob_box_supervisor" / "supervisor_node.py"
+#: YAML узла — только у робота (#6302: копий в пакете нет).
 YAMLS = (
     CONFIG / "voice_assistant" / "dialog_node.yaml",
-    REPO / "src" / "rob_box_voice" / "config" / "dialog_node.yaml",
 )
 
 pytestmark = pytest.mark.skipif(not (CONFIG / "assistant.yaml").is_file(), reason="нет docker/ (без профиля робота)")

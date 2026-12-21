@@ -130,8 +130,8 @@ docker-compose up -d
 
 ### Удалены/Устарели
 
-- ❌ `docker/vision/apriltag/` - весь каталог больше не нужен
-- ❌ `docker/vision/scripts/apriltag/start_apriltag.sh` - больше не используется
+- ❌ `docker/vision/apriltag/` - весь каталог больше не нужен (удалён 20.12.2026, #6302) <!-- stale-paths: ignore -->
+- ❌ `docker/vision/scripts/apriltag/start_apriltag.sh` - больше не используется (удалён 20.12.2026) <!-- stale-paths: ignore -->
 - ❌ Секция `apriltag:` в `docker/vision/docker-compose.yaml`
 
 ### Изменены

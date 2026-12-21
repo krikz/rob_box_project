@@ -39,6 +39,7 @@ def main(argv=None) -> int:
     from apriltag_msgs.msg import AprilTagDetectionArray
     from geometry_msgs.msg import PoseWithCovarianceStamped
     from rclpy.duration import Duration
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.time import Time
     from tf2_ros import Buffer, TransformListener
@@ -121,7 +122,7 @@ def main(argv=None) -> int:
     node.create_subscription(AprilTagDetectionArray, "/detections", on_detections, 10)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     node.destroy_node()
     shutdown_rclpy(rclpy)

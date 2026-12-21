@@ -1,9 +1,10 @@
-# Планировщик Smac 2D (nav2_smac_planner, Humble) для сравнения в симе, шаг 6:
+# Планировщик Smac 2D (nav2_smac_planner, Nav2 1.5.4) для сравнения в симе, шаг 6:
 # turn90 — строит ли он путь за угол там, где NavFn отказывает.
+# Nav2 1.5 (#6302): все ключи 1.1 плагин 1.5.4 объявляет как были; страж — tests/unit/docker/test_sim_nav2_overlays.py.
 planner_server:
   ros__parameters:
     GridBased:
-      plugin: "nav2_smac_planner/SmacPlanner2D"
+      plugin: "nav2_smac_planner::SmacPlanner2D"
       tolerance: 0.25
       downsample_costmap: false
       downsampling_factor: 1

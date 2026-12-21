@@ -1,14 +1,14 @@
-"""Батарея из ros2_control: разбор DynamicJointState и поля BatteryState (#4001, #4002).
+"""Батарея из ros2_control: напряжение из BatteryState и поля BatteryState (#4001, #4002).
 
 Чистые функции без ROS-импортов (тестируются обычным ``pytest``): узлы
 (``context_aggregator_node``, ``battery_state_node``) только достают сообщение
 и публикуют результат.
 
-Откуда напряжение. ``vesc_nexus`` отдаёт батарею в ros2_control как joint
-``battery`` с state-интерфейсом ``voltage`` (вольты шины, 10S Li-ion). В
-``control_msgs/DynamicJointState`` имя joint лежит в ``joint_names[i]``, а
-``interface_values[i].interface_names`` содержит только имя интерфейса
-(``voltage``), поэтому строки ``battery/voltage`` там не бывает.
+Откуда напряжение. ``vesc_nexus`` отдаёт батарею в ros2_control интерфейсом
+``battery/voltage`` (вольты шины, 10S Li-ion), ``battery_state_broadcaster``
+(ros2_controllers 6.11) публикует его в ``sensor_msgs/BatteryState``. На Humble
+напряжение доставали из ``control_msgs/DynamicJointState``, но в Lyrical
+``joint_state_broadcaster`` этот топик не публикует (#2187, #6302).
 
 Шкала и кривая. ``sensor_msgs/BatteryState.percentage`` по конвенции ROS
 лежит в 0..1. Кривая «вольты -> заряд» и пороги живут в ОДНОМ месте,
@@ -31,15 +31,16 @@ from typing import NamedTuple, Optional
 
 from rob_box_core.battery import valid_voltage, voltage_to_fraction
 
-#: joint и интерфейс батареи в ros2_control (vesc_nexus).
-BATTERY_JOINT = 'battery'
-BATTERY_INTERFACE = 'voltage'
-
 #: Через сколько секунд без свежего напряжения считаем данные устаревшими.
 DEFAULT_STALE_S = 5.0
 
 #: Постоянная времени EMA напряжения, секунды (0 - сглаживание выключено).
 DEFAULT_SMOOTHING_TAU_S = 45.0
+
+#: Как часто писать напряжение в журнал, секунды (0 - не писать). 21.12.2026 робот
+#: погас стоя через 21 мин после «54 %», а ряда напряжения не было ни в журналах,
+#: ни в метриках - разряд восстановить было не из чего. Строка в минуту даёт ряд в Loki.
+DEFAULT_LOG_PERIOD_S = 60.0
 
 _NAN = float('nan')
 
@@ -56,26 +57,13 @@ class BatteryFields(NamedTuple):
 NO_BATTERY = BatteryFields(present=False, voltage=_NAN, percentage=_NAN)
 
 
-def extract_battery_voltage(joint_names, interface_values) -> Optional[float]:
-    """Напряжение из полей ``DynamicJointState`` (``None`` - батареи нет).
-
-    ``joint_names[i]`` соответствует ``interface_values[i]``; порядок joints
-    произвольный, ищем по имени.
-    """
-    for joint, iv in zip(joint_names, interface_values):
-        if joint != BATTERY_JOINT:
-            continue
-        for name, value in zip(iv.interface_names, iv.values):
-            if name == BATTERY_INTERFACE:
-                return valid_voltage(value)
-    return None
-
-
 def voltage_from_battery_state(present, voltage) -> Optional[float]:
     """Напряжение из полей ``sensor_msgs/BatteryState`` (``None`` - данных нет).
 
-    Обратная сторона ``battery_fields``: при устаревшем замере издатель ставит
-    ``present=False`` и NaN, и читатель не должен принять это за ноль вольт.
+    Читают и ``/battery_state_broadcaster/battery_state`` (там NaN, если замера нет),
+    и наш ``/battery_state`` - обратная сторона ``battery_fields``: при устаревшем
+    замере издатель ставит ``present=False`` и NaN, и читатель не должен принять это
+    за ноль вольт.
     """
     if not present:
         return None
@@ -130,3 +118,49 @@ def battery_fields(volts, age_s: Optional[float], stale_s: float = DEFAULT_STALE
         return NO_BATTERY
     basis = valid_voltage(smoothed)
     return BatteryFields(True, volts, voltage_to_fraction(volts if basis is None else basis))
+
+
+class VoltageLog:
+    """Сводка напряжения для журнала: последнее, мин/макс сырых замеров за период, их число.
+
+    ``add(volts, now_s)`` - каждый валидный замер; ``take(now_s, smoothed, fraction)`` -
+    строка, когда с первого замера периода прошло ``period_s`` (копилка начинается
+    заново), иначе ``None``. Без замеров строки нет: где батареи нет (сим, стенд без
+    VESC), журнал не засоряется. Минимум за период - просадка под нагрузкой, сглаженное
+    значение - то, от чего считается процент.
+    """
+
+    def __init__(self, period_s: float = DEFAULT_LOG_PERIOD_S):
+        """Создать копилку с периодом ``period_s`` секунд (0 и меньше - не писать)."""
+        self.period_s = float(period_s)
+        self._clear()
+
+    def _clear(self) -> None:
+        self._since: Optional[float] = None
+        self._last: Optional[float] = None
+        self._low: Optional[float] = None
+        self._high: Optional[float] = None
+        self._count = 0
+
+    def add(self, volts: float, now_s: float) -> None:
+        """Учесть валидный замер ``volts`` в момент ``now_s``."""
+        if self._since is None:
+            self._since = now_s
+        self._last = volts
+        self._low = volts if self._low is None else min(self._low, volts)
+        self._high = volts if self._high is None else max(self._high, volts)
+        self._count += 1
+
+    def take(self, now_s: float, smoothed: Optional[float] = None,
+             fraction: Optional[float] = None) -> Optional[str]:
+        """Строка журнала, если период прошёл (и копилка пуста заново), иначе ``None``."""
+        if self.period_s <= 0.0 or self._since is None or now_s - self._since < self.period_s:
+            return None
+        basis = valid_voltage(smoothed)
+        smooth = '?' if basis is None else f'{basis:.2f} В'
+        percent = '?' if fraction is None or math.isnan(fraction) else f'{fraction * 100.0:.0f} %'
+        line = (f'батарея {self._last:.2f} В (сглаженное {smooth}, {percent}); '
+                f'за {now_s - self._since:.0f} с мин {self._low:.2f}, макс {self._high:.2f} В, '
+                f'замеров {self._count}')
+        self._clear()
+        return line

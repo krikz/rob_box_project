@@ -14,7 +14,7 @@ def _state_response_ok(result) -> bool:
     """Ответ state service настоящий: код 0 и в stdout сообщение с ``stats`` и ``state``.
 
     Stderr в договор не входит. В отдельном симе контейнер живёт в сети ``network_mode: none`` (один ``lo``), и
-    каждый вызов ``ign`` печатает туда «Couldn't find a preferred IP via the getifaddrs() call…» при настоящем
+    каждый вызов ``gz`` печатает туда «Couldn't find a preferred IP via the getifaddrs() call…» при настоящем
     ответе в stdout. Пока пустой stderr был условием, ``joint_state_broadcaster`` в таком симе не запускался
     вовсе, а ``diff_drive_controller`` включался через 60 с - по истечении срока этого спаунера (#5793).
     Отказ сервиса виден по stdout: «Service call timed out» приходит без сообщения.
@@ -34,7 +34,7 @@ def _wait_for_gazebo_state(timeout_s: float) -> bool:
         remaining = deadline - time.monotonic()
         try:
             listed = subprocess.run(
-                ["ign", "service", "-l"],
+                ["gz", "service", "-l"],
                 capture_output=True,
                 text=True,
                 timeout=max(0.1, min(5.0, remaining)),
@@ -56,14 +56,14 @@ def _wait_for_gazebo_state(timeout_s: float) -> bool:
             try:
                 state = subprocess.run(
                     [
-                        "ign",
+                        "gz",
                         "service",
                         "-s",
                         service,
                         "--reqtype",
-                        "ignition.msgs.Empty",
+                        "gz.msgs.Empty",
                         "--reptype",
-                        "ignition.msgs.SerializedStepMap",
+                        "gz.msgs.SerializedStepMap",
                         "--timeout",
                         str(max(1, int(remaining * 1000))),
                         "--req",

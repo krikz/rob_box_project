@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from typing import Mapping
 
-#: Тема кадров камеры в ign-transport. В ROS и в сеть робота она не идёт.
+#: Тема кадров камеры в gz-transport. В ROS и в сеть робота она не идёт.
 CHASE_CAMERA_TOPIC = "/sim/video/chase"
 #: Имя файла кадра: Fortress пишет «модель::звено::сенсор_номер.png». Звено камеры и base_link слиты с корневым
 #: base_footprint (неподвижные соединения URDF), поэтому в имени он.

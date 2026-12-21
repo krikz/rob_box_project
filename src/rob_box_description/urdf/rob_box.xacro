@@ -227,7 +227,7 @@
 			<sensor name="${name}_sensor" type="gpu_lidar">
 				<pose>0 0 0.025 0 0 0</pose>
 				<topic>scan</topic>
-				<ignition_frame_id>${name}</ignition_frame_id>
+				<frame_id>${name}</frame_id>
 				<update_rate>10</update_rate>
 				<ray>
 					<scan>
@@ -290,7 +290,7 @@
 				<always_on>1</always_on>
 				<visualize>true</visualize>
 			</sensor>
-			<plugin filename="libignition-gazebo-sensors-system.so" name="ignition::gazebo::systems::Sensors">
+			<plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
 				<render_engine>ogre2</render_engine>
 			</plugin>
 		</gazebo>
@@ -469,9 +469,48 @@
 	             axis_xyz="0.0 -1.0 0.0"
 	             visual_origin_xyz="0.143797 0.195 -0.028767"/>
 
+	<!-- Боковое проскальзывание колёс в симе (#6629, замер на песочнице 21.12.2026). Трение Gazebo кулоново: вбок     -->
+	<!-- колесо либо стоит, либо скользит с полной силой. Тогда разворот на месте «прилипает» к более нагруженной оси -->
+	<!-- колёс. Центр масс шасси сима на 2,5 см позади середины базы — ось разворота −0,144 (задняя ось колёс); при    -->
+	<!-- центре масс +2 см вперёд — +0,146 (передняя ось). Живой робот на полу крутится около базы: −0,02…−0,08       -->
+	<!-- (rotation_axis.py, rotation_center_x в nav2_params.yaml). В симе передние углы заметали на 0,12 м больше, чем -->
+	<!-- на роботе, и разворот у стены (dead_end) кончался касанием. WheelSlip делает боковую силу пропорциональной    -->
+	<!-- скорости проскальзывания, как у шины: податливость вбок 1 — ось −0,021 на 0,3–1,0 рад/с, 0,2 — −0,105.       -->
+	<!-- Отношение правда/одометрия на развороте и на прямой не меняется (rob_box_sim.turn_calibration, 1,000): вдоль -->
+	<!-- колеса податливости нет, колею сима по-прежнему держит sim_drive.yaml. Только сим, робот не меняется.        -->
+	<xacro:if value="${is_sim}">
+		<xacro:property name="sim_wheel_slip_lateral" value="1.0"/>
+		<xacro:macro name="sim_wheel_slip" params="name">
+			<wheel link_name="${name}">
+				<slip_compliance_lateral>${sim_wheel_slip_lateral}</slip_compliance_lateral>
+				<slip_compliance_longitudinal>0.0</slip_compliance_longitudinal>
+				<wheel_normal_force>${round((sim_base_mass + 4 * sim_wheel_mass) * 9.81 / 4, 2)}</wheel_normal_force>
+				<wheel_radius>${wheel_radius}</wheel_radius>
+			</wheel>
+		</xacro:macro>
+		<gazebo>
+			<plugin filename="gz-sim-wheel-slip-system" name="gz::sim::systems::WheelSlip">
+				<xacro:sim_wheel_slip name="left_front_wheel"/>
+				<xacro:sim_wheel_slip name="left_rear_wheel"/>
+				<xacro:sim_wheel_slip name="right_front_wheel"/>
+				<xacro:sim_wheel_slip name="right_rear_wheel"/>
+			</plugin>
+		</gazebo>
+	</xacro:if>
+
 	<!-- Сенсоры - ОБНОВЛЕНО из Fusion 360 Export (исправленный экспорт 2e0e5f8) -->
 	<!-- LiDAR: Fusion 360 исправленный экспорт xyz="-0.170806 -0.000331 0.4765" -->
-	<xacro:lidar name="lslidar_n10" parent_link="base_link" origin_xyz="-0.170806 -0.000331 0.4765" origin_rpy="0 0 0" topic_name="/scan"/>
+	<!-- Курс лидара на корпусе (#6715, пол 21.12.2026): чертёж Fusion даёт 0°, на деле лидар повёрнут по часовой на  -->
+	<!-- ≈ 7,7°. Признаки, все одного знака: прямой ход 1,27 и 1,05 м (рулетка: вбок не ушёл) ICP уводил влево на     -->
+	<!-- 6,5–8,9°; глубина OAK-D против лидара — 7–8°; ось разворота на месте по ICP смещена вбок на +24 мм и       -->
+	<!-- становится +4 мм при этой поправке. Проверка: прямой проезд — курс смещения по ICP ≈ 0.                    -->
+	<!-- Только робот (#6715, доводка под HIL): сим - идеальный лидар, 0 при sim:=true (xacro сима зашит в образ,        -->
+	<!-- docker/sim/Dockerfile). Стенд HIL собирает URDF робота с LIDAR_MOUNT_YAW_DEG=0 (docker/main/compose.hil.yaml):    -->
+	<!-- TF робота совпадает с лидаром Gazebo. Фото сверху: стрелка N10 к голове ~3°, остальное - ноль внутри лидара.      -->
+	<xacro:property name="lidar_mount_yaw_deg" value="$(optenv LIDAR_MOUNT_YAW_DEG -7.7)"/>
+	<xacro:property name="lidar_mount_yaw" value="${0.0 if is_sim else radians(float(lidar_mount_yaw_deg))}"/>
+	<xacro:lidar name="lslidar_n10" parent_link="base_link" origin_xyz="-0.170806 -0.000331 0.4765"
+	             origin_rpy="${'0 0 %r' % lidar_mount_yaw}" topic_name="/scan"/>
 	<!-- OAK-D-Lite камера на проставке 15° (#5790, решение владельца 15.12.2026). Проставка — клин под камерой, те же  -->
 	<!-- винты в пазах Body17 головы; xyz и угол из модели переходника OAKD_SPACER (Fusion, vector3). До проставки   -->
 	<!-- было: xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" (Fusion 360 исправленный экспорт).                        -->
@@ -511,7 +550,7 @@
 			<always_on>1</always_on>
 			<update_rate>100</update_rate>
 			<topic>imu</topic>
-			<ignition_frame_id>camera_imu_frame</ignition_frame_id>
+			<frame_id>camera_imu_frame</frame_id>
 			<imu>
 				<angular_velocity>
 					<x><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev><bias_mean>0.0005</bias_mean><bias_stddev>0.0002</bias_stddev></noise></x>
@@ -530,7 +569,8 @@
 	<!-- sim_camera:=true (по умолчанию — переменная окружения SIM_CAMERA, иначе false):     -->
 	<!-- рендер камеры дорог, RTF без неё не трогаем. Камера Gazebo смотрит по +X звена      -->
 	<!-- camera_rgb_camera_frame, кадр сообщений — camera_color_optical_frame, как у робота. -->
-	<!-- HFOV 1.133 рад = 2·atan(640/1007.2) по K робота (1280×720, fx 1007.2). Разрешение   -->
+	<!-- HFOV 1.2165 рад = 2·atan(640/919.1) по K робота на Lyrical (1280×720, fx 919.1, 20.12.2026: драйвер v3   -->
+	<!-- берёт всю ширину сенсора; на Humble, v2, было fx 1007.2 и 1.133 рад). Разрешение                          -->
 	<!-- и частота ниже боевых (1280×720, 5 Гц): программный рендер песочницы при 1280×720    -->
 	<!-- 10 Гц давал RTF 0.12 (docs/runbooks/hil-video.md §0). 640×360 при decimate 1        -->
 	<!-- детектору — то же, что 1280×720 при боевом decimate 2.                              -->
@@ -546,9 +586,9 @@
 			<update_rate>$(optenv SIM_CAMERA_HZ 5)</update_rate>
 			<pose>0 0 0 0 0 $(optenv SIM_CAMERA_YAW_ERROR 0)</pose>
 			<topic>camera/color/image_raw</topic>
-			<ignition_frame_id>camera_color_optical_frame</ignition_frame_id>
+			<frame_id>camera_color_optical_frame</frame_id>
 			<camera>
-				<horizontal_fov>1.133</horizontal_fov>
+				<horizontal_fov>1.2165</horizontal_fov>
 				<image>
 					<width>$(optenv SIM_CAMERA_WIDTH 640)</width>
 					<height>$(optenv SIM_CAMERA_HEIGHT 360)</height>
@@ -581,7 +621,7 @@
 			<update_rate>$(optenv SIM_CEILING_CAMERA_HZ 5)</update_rate>
 			<pose>0 0 0 3.141592653589793 -1.5707963267948966 0</pose>
 			<topic>ceiling_camera/image_raw</topic>
-			<ignition_frame_id>ceiling_camera_optical_frame</ignition_frame_id>
+			<frame_id>ceiling_camera_optical_frame</frame_id>
 			<camera>
 				<horizontal_fov>0.4652</horizontal_fov>
 				<image>
@@ -656,7 +696,7 @@
 	<!-- Сим: истинная поза робота (для проверки, что робот реально едет:           -->
 	<!-- /odom у diff_drive_controller open_loop и считается из команд, а не из физики). -->
 	<gazebo>
-		<plugin filename="ignition-gazebo-odometry-publisher-system" name="ignition::gazebo::systems::OdometryPublisher">
+		<plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
 			<odom_frame>sim_world</odom_frame>
 			<robot_base_frame>base_footprint</robot_base_frame>
 			<odom_topic>/model/rob_box/ground_truth/odom</odom_topic>

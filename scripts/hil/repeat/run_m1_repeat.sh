@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Повторный одиночный прогон точки маршрута с расширенной записью (#4694).
 # M1_REPEAT_GOAL — имя точки route.py (M1..M6, R1..R7), по умолчанию M1.
+# M1_REPEAT_GOALS_FILE — файл точек (goals: name/x/y/yaw в радианах) вместо GOALS route.py: локальный путь,
+#   скрипт сам кладёт его в каталог прогона на песочнице. Нужен для точки вне пола — цель за стеной,
+#   беда #4771: scripts/hil/video/depot_behind_wall.goals.yaml. Имя точки — то же M1_REPEAT_GOAL.
 #
 # Условия сопоставимости с прогоном 18.11 16:26Z (/tmp/hil_m1_stall):
 #   Depot (HIL_EXPECT_WORLD=depot, гейт scripts/hil/hil.sh как есть),
@@ -15,6 +18,8 @@
 #
 #   M1_REPEAT_OUT=/tmp/hil_m1_repeat bash scripts/hil/repeat/run_m1_repeat.sh
 #   M1_REPEAT_OUT=/tmp/hil_r7 M1_REPEAT_GOAL=R7 bash scripts/hil/repeat/run_m1_repeat.sh
+#   M1_REPEAT_OUT=/tmp/hil_wall M1_REPEAT_GOALS_FILE=scripts/hil/video/depot_behind_wall.goals.yaml \
+#       bash scripts/hil/repeat/run_m1_repeat.sh
 #
 # Не берёт /tmp/hil.lock сам: замок берёт hil.sh on. Если замок уже есть — выход 20, стенд не трогаем.
 set -uo pipefail
@@ -32,6 +37,16 @@ HIL_LOCK=$(
     # shellcheck source=scripts/hil/hil.conf
     . "$ROOT/scripts/hil/hil.conf" || exit 2
     printf '%s' "$HIL_LOCK"
+) || exit 2
+# Дистрибутив ROS стенда (#6302) - из тех же настроек: команды в контейнерах робота зовут его setup.bash.
+HIL_ROS_DISTRO=$(
+    if [ -n "${HIL_CONF:-}" ]; then
+        # shellcheck source=/dev/null
+        . "$HIL_CONF" >/dev/null || exit 2
+    fi
+    # shellcheck source=scripts/hil/hil.conf
+    . "$ROOT/scripts/hil/hil.conf" || exit 2
+    printf '%s' "$HIL_ROS_DISTRO"
 ) || exit 2
 # Одинаковые run_id или пути карты не дают второму запуску права на чужой замок.
 HIL_RUN_TOKEN=$(python3 -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
@@ -55,7 +70,7 @@ REMOTE_OUT="$SANDBOX_REPO/out/${RUN_ID}"
 NAV_READY_TIMEOUT="${M1_NAV_READY_TIMEOUT:-180}"
 BAG_CLOSE_WAIT="${M1_BAG_CLOSE_WAIT:-40}"
 GOAL_PROBE_DIR="${M1_GOAL_PROBE_DIR:-}"
-GOAL_PROBE_TARGET=/opt/ros/humble/lib/libcontroller_server_core.so
+GOAL_PROBE_TARGET=/opt/ros/$HIL_ROS_DISTRO/lib/libcontroller_server_core.so
 GOAL_PROBE_MOUNT="/tmp/hil/goal_check_${RUN_ID}.so"
 # Цель прогона: имя точки route.py. То же имя уходит в runvideo.sh и в grep GOAL_END —
 # вердикт чужой цели не пройдёт. Полный список имён проверяет route.py на песочнице.
@@ -64,6 +79,14 @@ GOAL="${M1_REPEAT_GOAL:-M1}"
     printf 'M1_REPEAT_GOAL=%s: ждали имя точки route.py (M1..M6, R1..R7)\n' "$GOAL" >&2
     exit 2
 }
+# Файл точек проверяем здесь, до `hil.sh on`: без точки в файле route.py упал бы уже на включённом стенде.
+GOALS_FILE="${M1_REPEAT_GOALS_FILE:-}"
+if [ -n "$GOALS_FILE" ]; then
+    [ -f "$GOALS_FILE" ] || { printf 'M1_REPEAT_GOALS_FILE=%s: файла нет\n' "$GOALS_FILE" >&2; exit 2; }
+    python3 -X utf8 -c 'import sys; sys.path.insert(0, sys.argv[1]); from m1_topics import goals_file_names; raise SystemExit(0 if sys.argv[3] in goals_file_names(open(sys.argv[2], encoding="utf-8").read()) else 1)' \
+        "$HERE" "$GOALS_FILE" "$GOAL" \
+        || { printf 'M1_REPEAT_GOALS_FILE=%s: точки %s в файле нет\n' "$GOALS_FILE" "$GOAL" >&2; exit 2; }
+fi
 
 SSHO=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=6)
 ART="$M1_REPEAT_OUT"
@@ -89,7 +112,7 @@ ROS2_CLI_TIMEOUT="${M1_ROS2_CLI_TIMEOUT:-15}"
 ros2_in_nav2() {
     local inner="$1"
     timeout "$ROS2_CLI_TIMEOUT" ssh "${SSHO[@]}" "$MAIN" \
-        "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/humble/setup.bash; $inner'" \
+        "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; $inner'" \
         </dev/null
 }
 
@@ -125,8 +148,8 @@ param_get_once() {
     # timeout 15: run2 (0.005b) висел 30 мин, ros2 param get не вернулся. Нет числа — missing, не ждём.
     raw=$(ros2_in_nav2 "ros2 param get /controller_server $(printf '%q' "$pname")" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 124 ]; then
-        log "PARAM_GET_TIMEOUT $pname"
-        printf '%s' ""
+        # stdout забирает value=$(param_get_once ...). Журнал не должен заменить значение.
+        log "PARAM_GET_TIMEOUT $pname" >&2
         return 0
     fi
     printf 'PARAM %s\n%s\n' "$pname" "$raw" >>"$ART/params_raw.txt"
@@ -303,27 +326,29 @@ stop_resource_samplers() {
 
 # После active controller_server. Нет числа после двух попыток — name=missing, не баннер.
 capture_params_after_ready() {
-    local pname value attempt overlays
-    local -a goal_probe_params=()
+    local pname value attempt overlays names
+    local -a goal_probe_params=() required
     if [ -n "$GOAL_PROBE_DIR" ]; then
         goal_probe_params=(general_goal_checker.yaw_goal_tolerance general_goal_checker.stateful)
     fi
+    # Список общий с разбором params.txt. Не продолжаем с пустым списком при ошибке Python.
+    names=$(python3 -X utf8 - "$HERE" "$HIL_ROS_DISTRO" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from m1_topics import named_params
+
+print(*named_params(sys.argv[2]), sep="\n")
+PY
+    ) || return 1
+    # Стенд запускают и из Git Bash: python под Windows печатает CRLF, и имя уходило в `ros2 param get`
+    # с «\r» на конце — все параметры списка «missing», цель не шлётся (PARAMS_INCOMPLETE, 21.12).
+    names=${names//$'\r'/}
+    [ -n "$names" ] || return 1
+    mapfile -t required <<<"$names"
     : >"$ART/params_raw.txt"
     : >"$ART/params_values.txt"
-    for pname in \
-        FollowPath.max_vel_x \
-        FollowPath.PathAlign.forward_point_distance \
-        progress_checker.movement_time_allowance \
-        FollowPath.min_speed_xy \
-        FollowPath.trans_stopped_velocity \
-        general_goal_checker.xy_goal_tolerance \
-        FollowPath.xy_goal_tolerance \
-        FollowPath.RotateToGoal.scale \
-        FollowPath.RotateToGoal.lookahead_time \
-        FollowPath.Oscillation.scale \
-        FollowPath.Oscillation.oscillation_reset_dist \
-        FollowPath.Oscillation.oscillation_reset_angle \
-        FollowPath.Oscillation.oscillation_reset_time \
+    for pname in "${required[@]}" \
         FollowPath.publish_evaluation \
         FollowPath.publish_trajectories \
         FollowPath.publish_local_plan \
@@ -346,7 +371,11 @@ capture_params_after_ready() {
     {
         cat "$ART/params_values.txt"
         printf '%s\n' "$overlays"
-        printf 'goal=(-3.7,4.0,0)\n'
+        # Координаты знает route.py (или файл точек): истина — target в GOAL_START route.log. Раньше здесь
+        # для любой точки стояло goal=(-3.7,4.0,0) — у M4 и R3 в паспорте была цель M1.
+        printf 'goal_name=%s\n' "${GOAL:-M1}"
+        printf 'goals_file=%s\n' "${GOALS_FILE:-route.py}"
+        if [ "${GOAL:-M1}" = M1 ] && [ -z "${GOALS_FILE:-}" ]; then printf 'goal=(-3.7,4.0,0)\n'; fi
         printf 'spawn=(0.0,0.0,0.0)\n'
         printf 'expect_world=depot\n'
         printf 'run_id=%s\n' "$RUN_ID"
@@ -413,7 +442,7 @@ capture_before_goal() {
     printf 'pending\n' >"$ART/params.txt"
 
     # Старт map←base_footprint и GT. Нет кадра — none, ноль не подставляем (m1_topics).
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/humble/setup.bash; ros2 run tf2_ros tf2_echo map base_footprint'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 run tf2_ros tf2_echo map base_footprint'" \
         >"$ART/start_map_raw.txt" 2>&1 || true
     sandbox "docker exec $(printf '%q' "$G") $SIM_TOOL_T 15 /entrypoint.sh ros2 topic echo /sim/ground_truth/odom --once" \
         >"$ART/start_gt_raw.txt" 2>&1 || true
@@ -597,7 +626,14 @@ sandbox "mkdir -p '$REMOTE_OUT'" || { log "REMOTE_OUT_FAIL"; exit 31; }
 python3 -X utf8 -c 'import sys; sys.path.insert(0, sys.argv[1]); from m1_topics import bag_qos_overrides_yaml; open(sys.argv[2], "w", encoding="utf-8").write(bag_qos_overrides_yaml())' \
     "$HERE" "$ART/bag_qos.yaml"
 scp -q -o BatchMode=yes "$ART/bag_qos.yaml" "$SANDBOX:$REMOTE_OUT/bag_qos.yaml" || { log "BAG_QOS_SCP_FAIL"; exit 31; }
-sandbox "docker exec -d $(printf '%q' "$G") $SIM_TOOL bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
+if [ -n "$GOALS_FILE" ]; then
+    cp "$GOALS_FILE" "$ART/goals.yaml" || { log "GOALS_FILE_COPY_FAIL"; exit 31; }
+    scp -q -o BatchMode=yes "$ART/goals.yaml" "$SANDBOX:$REMOTE_OUT/goals.yaml" || { log "GOALS_FILE_SCP_FAIL"; exit 31; }
+    log "GOALS_FILE $GOALS_FILE -> $CONTAINER_OUT/goals.yaml"
+fi
+# Темы — только через --topics: в Lyrical `ros2 bag record` позиционных тем не принимает
+# («unrecognized arguments», каталог bag не появляется, прогон кончается BAG_DIR_ABSENT).
+sandbox "docker exec -d $(printf '%q' "$G") $SIM_TOOL bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag --topics $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
     || { log "BAG_RECORD_FAIL"; exit 31; }
 sleep 5
 sandbox "test -d '$REMOTE_OUT/bag' && echo BAG_RECORDING_DIRECTORY_PRESENT" >"$ART/bag_start.log" 2>&1 \
@@ -657,7 +693,7 @@ if [ "$cs_ready" != 1 ]; then
 fi
 # Граф до цели. detach: twist_mux не в подписчиках /cmd_vel_yaw. Иначе — есть.
 if [ "${YAW_MODE:-off}" = detach ]; then
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 topic info /cmd_vel_yaw --verbose --no-daemon'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 topic info /cmd_vel_yaw --verbose --no-daemon'" \
         >"$ART/cmd_vel_yaw_info.txt" 2>&1 || { log "YAW_GRAPH_UNREADABLE M1_NOT_SENT"; exit 36; }
     if grep -qx 'Node name: twist_mux' "$ART/cmd_vel_yaw_info.txt"; then
         log "YAW_MUX_STILL_SUBSCRIBED M1_NOT_SENT"
@@ -668,7 +704,7 @@ if [ "${YAW_MODE:-off}" = detach ]; then
          publisher && /^Node name: followpath_watchdog$/ {yaw=1}
          END {exit !(yaw && subscriptions)}' "$ART/cmd_vel_yaw_info.txt" \
         || { log "YAW_PUBLISHER_MISSING M1_NOT_SENT"; exit 36; }
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 node list --no-daemon'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; ros2 node list --no-daemon'" \
         >"$ART/mux_nodes.txt" 2>&1 || { log "YAW_GRAPH_UNREADABLE M1_NOT_SENT"; exit 36; }
     grep -Eq '(^|/)twist_mux$' "$ART/mux_nodes.txt" || { log "YAW_MUX_MISSING M1_NOT_SENT"; exit 36; }
     log "YAW_MUX_DETACHED publisher=followpath_watchdog"
@@ -685,7 +721,10 @@ log "GOAL_SEND run_id=$RUN_ID goal=$GOAL after BEFORE_GOAL_OK and PARAMS_NUMERIC
 # cp: cannot stat '.../out/m1repeat_20261119T185434Z/route.log' → ARTIFACTS_INCOMPLETE rc=1.
 sandbox "mkdir -p '$REMOTE_OUT'; rm -f '$REMOTE_OUT/route.log'"
 SANDBOX_T0=$(sandbox "date +%s" 2>/dev/null) || SANDBOX_T0=0
-sandbox "cd '$SANDBOX_REPO' && CAMERAS=0 ROUTE_LOG='$REMOTE_OUT/route.log' ./runvideo.sh '$GOAL'" >"$ART/runvideo.log" 2>&1 || true
+ROUTE_ENV="CAMERAS=0 ROUTE_LOG='$REMOTE_OUT/route.log'"
+# runvideo.sh передаёт ROUTE_GOALS_FILE в route.py: точки из файла вместо GOALS. Путь — внутри контейнера сима.
+[ -z "$GOALS_FILE" ] || ROUTE_ENV="$ROUTE_ENV ROUTE_GOALS_FILE='$CONTAINER_OUT/goals.yaml'"
+sandbox "cd '$SANDBOX_REPO' && $ROUTE_ENV ./runvideo.sh '$GOAL'" >"$ART/runvideo.log" 2>&1 || true
 # Старый общий лог (прошлый заезд, yaw_std утащил GOAL 07:28 от clean_003) не копируем:
 # mtime не раньше старта runvideo — значит, файл перезаписан этим прогоном.
 ROUTE_COPIED=0

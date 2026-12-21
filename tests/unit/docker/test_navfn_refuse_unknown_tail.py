@@ -7,7 +7,10 @@ not reach a goal that still sits in unscanned space, even when the path to the
 known frontier is free. That flag stays true. The refusal is in the planner:
 a path that crosses lethal, or unknown after a seen wall (cost >= 253), is not
 returned. planner_server then ABORTs ComputePathToPose and does not publish
-/plan (Humble validatePath + publishPlan order).
+/plan (Humble validatePath + publishPlan order). Lyrical (#6302, Nav2 1.5.4):
+the refusal is nav2_core::NoValidPathCouldBeFound, so planner_server answers
+NO_VALID_PATH (208) before publishPlan, not UNKNOWN (200) from its catch
+(std::exception). The console names 208 «нет пути» (#6472).
 
 This module does not build NavFn and does not drive the robot.
 """
@@ -26,7 +29,7 @@ NAV2_DIR = REPO / "docker" / "main" / "nav2"
 PATCH = NAV2_DIR / "navfn_refuse_unknown_tail.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
-PINNED_COMMIT = "a097086719c88f781aa59788eca29ac6ca5e56db"
+PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM = (
     "https://raw.githubusercontent.com/ros-navigation/navigation2/"
     f"{PINNED_COMMIT}/nav2_navfn_planner/"
@@ -104,7 +107,7 @@ def test_gridbased_requires_the_requested_endpoint():
 def test_allow_unknown_stays_true_and_costmap_still_tracks_unknown():
     doc = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
     grid = doc["planner_server"]["ros__parameters"]["GridBased"]
-    assert grid["plugin"] == "nav2_navfn_planner/NavfnPlanner"
+    assert grid["plugin"] == "nav2_navfn_planner::NavfnPlanner"  # Nav2 1.5: «::» (#6302)
     assert grid["allow_unknown"] is True
     global_cm = doc["global_costmap"]["global_costmap"]["ros__parameters"]
     assert global_cm["track_unknown_space"] is True
@@ -142,13 +145,25 @@ def test_patch_refuses_tail_and_does_not_flip_allow_unknown():
     assert "std::memcpy" in text
 
 
-def test_dockerfile_builds_pinned_navfn_with_both_patches():
+def test_refusal_is_no_valid_path_not_unknown():
+    """#6302: planner_server 1.5.4 maps NoValidPathCouldBeFound to NO_VALID_PATH (208).
+
+    A std::runtime_error falls into its catch (std::exception) and becomes UNKNOWN (200):
+    the operator would read «сбой планировщика» for a path refused at a seen wall.
+    """
+    text = PATCH.read_text(encoding="utf-8")
+    assert "+    throw nav2_core::NoValidPathCouldBeFound(tail_refusal);" in text
+    assert "throw std::runtime_error(tail_refusal)" not in text
+
+
+def test_dockerfile_builds_pinned_navfn_with_its_patches():
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert "navfn_refuse_unknown_tail.patch" in df
-    assert "controller_goal_tf_fail.patch" in df
+    assert "navfn_gradient_origin.patch" in df
     assert PINNED_COMMIT in df
     assert "libnav2_navfn_planner.so" in df
-    assert "--packages-select nav2_controller nav2_navfn_planner" in df
+    select = df[df.index("--packages-select") : df.index("--cmake-args")]
+    assert "nav2_navfn_planner" in select
 
 
 def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
@@ -173,7 +188,7 @@ def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
     assert "return path;" in before
 
     result = subprocess.run(
-        ["patch", "-p1", "--forward", "--batch"],
+        ["patch", "-p1", "--forward", "--batch", "--fuzz=0"],
         cwd=src_root,
         input=PATCH.read_text(encoding="utf-8"),
         text=True,
@@ -200,11 +215,40 @@ def test_patch_applies_to_pinned_upstream_navfn(tmp_path: Path):
     assert "path_n=" in after
     assert "head_xy=" in after
     assert "navfn_cost_snap_" in after
-    # Snapshot is taken under the same lock window as setCostmap, then unlocked.
-    assert "std::memcpy(navfn_cost_snap_.get(), costmap_->getCharMap()" in after
-    assert "lock.unlock();" in after
+    # Snapshot right after setCostmap. Nav2 1.5 holds the costmap lock through
+    # createPlan (no unlock before planning), so the tail check reads under it too.
+    set_costmap = after.index("planner_->setCostmap(costmap_->getCharMap(), true, params_->allow_unknown);")
+    assert set_costmap < after.index("std::memcpy(navfn_cost_snap_.get(), costmap_->getCharMap()")
+    assert "costmap_lock(" in after.split("NavfnPlanner::isPlannerOutOfDate", 1)[0]
     # Refusal sits in createPlan, before the path is returned to planner_server.
     create = after.split("NavfnPlanner::isPlannerOutOfDate", 1)[0]
     assert "pathTailBlocked(path" in create
     assert create.rfind("pathTailBlocked(path") < create.rfind("return path;")
-    assert "throw std::runtime_error(tail_refusal)" in create
+    assert "throw nav2_core::NoValidPathCouldBeFound(tail_refusal)" in create
+    assert "throw std::runtime_error(tail_refusal)" not in create
+
+
+def test_pinned_planner_server_maps_no_valid_path_to_208():
+    """Fetch pinned planner_server/nav2_core and prove the mapping the refusal relies on (needs network)."""
+    root = (
+        "https://raw.githubusercontent.com/ros-navigation/navigation2/"
+        f"{PINNED_COMMIT}/"
+    )
+    sources = {}
+    for rel in (
+        "nav2_planner/src/planner_server.cpp",
+        "nav2_core/include/nav2_core/planner_exceptions.hpp",
+        "nav2_navfn_planner/src/navfn_planner.cpp",
+    ):
+        try:
+            with urllib.request.urlopen(root + rel, timeout=30) as resp:
+                sources[rel] = resp.read().decode("utf-8")
+        except Exception as exc:  # noqa: BLE001 — honest fail if upstream unreachable
+            pytest.fail(f"could not fetch pinned Nav2 source {rel}: {exc}")
+    assert "class NoValidPathCouldBeFound" in sources["nav2_core/include/nav2_core/planner_exceptions.hpp"]
+    server = sources["nav2_planner/src/planner_server.cpp"]
+    compute_plan = server[server.index("PlannerServer::computePlan()"):]
+    catch = compute_plan.index("catch (nav2_core::NoValidPathCouldBeFound")
+    assert "ActionToPoseResult::NO_VALID_PATH" in compute_plan[catch:catch + 300]
+    # NavFn 1.5.4 already throws this class elsewhere: the header is in scope without a new include.
+    assert "nav2_core::NoValidPathCouldBeFound" in sources["nav2_navfn_planner/src/navfn_planner.cpp"]

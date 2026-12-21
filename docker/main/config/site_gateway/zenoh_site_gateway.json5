@@ -36,6 +36,10 @@
   //
   // Правила применяются все, по порядку, и поле пишет последнее подходящее (zenoh 1.10.2, проверено на стенде).
   // Голосовые правила называют режим сами: от порядка правил он не зависит.
+  //
+  // Звук для шлема — тема с байтовым буфером (whitelist.yaml, раздел byte_buffers). На Lyrical rmw_zenoh шлёт её по
+  // ключу с участком _buf_cpu после хеша типа (#6302), поэтому правило звука называет оба ключа. Без второго звук
+  // на Lyrical остался бы в общем классе data и снова терялся на занятом линке.
   qos: {
     network: [
       { id: "site-lossy", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
@@ -44,7 +48,8 @@
         key_exprs: ["robots/*/0/voice/speech/request/*/*", "robots/*/0/avatar/tts/audio_meta/*/*"],
         overwrite: { priority: "interactive_high", congestion_control: "drop" } },
       { id: "site-voice-audio", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
-        key_exprs: ["robots/*/0/avatar/tts/audio/*/*", "robots/*/0/avatar/preview_voice/audio/*/*"],
+        key_exprs: ["robots/*/0/avatar/tts/audio/*/*", "robots/*/0/avatar/tts/audio/*/*/_buf_cpu",
+                    "robots/*/0/avatar/preview_voice/audio/*/*"],
         overwrite: { priority: "interactive_low", congestion_control: "drop" } },
       { id: "site-voice-tail", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
         key_exprs: ["robots/*/0/voice/speech/event/*/*"],
@@ -77,9 +82,14 @@
   // периодами) — ровно каждый третий кадр. Частоту камеры тест читает из её конфига и порог сверяет.
   //
   // В zenoh 1.10.2 messages здесь — put, delete, query, reply. С другим словом или полем zenohd не стартует.
+  //
+  // Правил два, с одним порогом. Кадр — сообщение с байтовым буфером; на Lyrical он идёт по ключу с участком _buf_cpu
+  // после хеша типа (#6302), на Humble — по ключу темы. Без второго правила на Lyrical до площадки шли бы все 15
+  // кадров/с.
   downsampling: [
     { id: "site-ceiling-camera", link_protocols: ["ws"], flows: ["egress"], messages: ["put"],
-      rules: [{ key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*", freq: 6.0 }] },
+      rules: [{ key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*", freq: 6.0 },
+              { key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*/_buf_cpu", freq: 6.0 }] },
   ],
 
   // Правила доступа (ADR-0178 §2.5). Блок собран из whitelist.yaml. Запрет по умолчанию: в zenoh явный
@@ -112,8 +122,11 @@
           "robots/*/0/cmd_vel_emergency/*/*",
           "robots/*/0/teleop_heartbeat/*/*",
           "robots/*/0/avatar/voice_in/*/*",
+          "robots/*/0/avatar/voice_in/*/*/_buf_cpu",
           "robots/*/0/audio/quest_in/*/*",
+          "robots/*/0/audio/quest_in/*/*/_buf_cpu",
           "robots/*/0/audio/quest_wake/*/*",
+          "robots/*/0/audio/quest_wake/*/*/_buf_cpu",
           "robots/*/0/avatar/wake_stream/*/*",
           "robots/*/0/avatar/set_voice_mode/*/*",
           "robots/*/0/avatar/set_voice/*/*",
@@ -133,12 +146,16 @@
           "robots/*/0/local_costmap/published_footprint/*/*",
           "robots/*/0/rtabmap/localization_pose/*/*",
           "robots/*/0/camera/camera/color/image_raw/compressed/*/*",
+          "robots/*/0/camera/camera/color/image_raw/compressed/*/*/_buf_cpu",
           "robots/*/0/camera/camera/depth/image_rect_raw/compressedDepth/*/*",
+          "robots/*/0/camera/camera/depth/image_rect_raw/compressedDepth/*/*/_buf_cpu",
           "robots/*/0/ceiling_camera/image_raw/compressed/*/*",
+          "robots/*/0/ceiling_camera/image_raw/compressed/*/*/_buf_cpu",
           "robots/*/0/battery_state/*/*",
           "robots/*/0/device/snapshot/*/*",
           "robots/*/0/sensors/motor_state/front_left/*/*",
           "robots/*/0/avatar/tts/audio/*/*",
+          "robots/*/0/avatar/tts/audio/*/*/_buf_cpu",
           "robots/*/0/avatar/tts/audio_meta/*/*",
           "robots/*/0/avatar/stt/result/*/*",
           "robots/*/0/avatar/command_result/*/*",
@@ -159,6 +176,7 @@
           "robots/*/0/vision/frame_clear/*/*",
           "robots/*/0/perception/observe/result/*/*",
           "robots/*/0/perception/observe/mosaic/*/*",
+          "robots/*/0/perception/observe/mosaic/*/*/_buf_cpu",
           "robots/*/0/hil/state/*/*",
           "robots/*/0/navigate_to_pose/_action/feedback/*/*",
           "robots/*/0/avatar/state/*/*",
@@ -175,6 +193,8 @@
           "robots/*/0/navigate_to_pose/_action/status/*/*",
           "robots/*/0/rtabmap/map/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/dock_robot/_action/**",
+          "robots/*/0/undock_robot/_action/**",
         ] },
       // Вызовы сервисов и действий с площадки. К темам запросов нет: добора пропущенного у площадки нет.
       { id: "site-calls", messages: ["query"],
@@ -184,6 +204,8 @@
           "robots/*/0/rtabmap/rtabmap/get_map/*/*",
           "robots/*/0/perception/people/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/dock_robot/_action/**",
+          "robots/*/0/undock_robot/_action/**",
         ] },
       // Ответы сервисов и действий; ответ с историей «защёлкнутой» темы несёт ключ самой темы.
       { id: "site-gets-replies", messages: ["reply"],
@@ -193,6 +215,8 @@
           "robots/*/0/rtabmap/rtabmap/get_map/*/*",
           "robots/*/0/perception/people/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/dock_robot/_action/**",
+          "robots/*/0/undock_robot/_action/**",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/llm_status/*/*",

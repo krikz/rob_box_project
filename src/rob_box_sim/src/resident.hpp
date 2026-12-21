@@ -3,18 +3,18 @@
 #pragma once
 
 #include "activity.hpp"
-#include <ignition/gazebo/Model.hh>
-#include <ignition/gazebo/World.hh>
+#include <gz/sim/Model.hh>
+#include <gz/sim/World.hh>
 #include <map>
 #include <sstream>
 
 namespace rob_box {
 class Resident {
-  using V = ignition::math::Vector3d;
-  using Q = ignition::math::Quaterniond;
-  using P = ignition::math::Pose3d;
+  using V = gz::math::Vector3d;
+  using Q = gz::math::Quaterniond;
+  using P = gz::math::Pose3d;
   using Parts = std::map<std::string, P>;
-  std::map<std::string, ignition::gazebo::Model> models;
+  std::map<std::string, gz::sim::Model> models;
   std::string name, action;
   P base;
   double scale, drop;
@@ -28,7 +28,7 @@ class Resident {
 
   static P segment(V from, V to, V start, V end) {
     Q rotation;
-    rotation.From2Axes(to-from, end-start);
+    rotation.SetFrom2Axes(to-from, end-start);
     return P(start-rotation*from, rotation);
   }
 
@@ -127,7 +127,7 @@ class Resident {
     base = P(x,y,0,0,0,yaw);
   }
 
-  bool render(ignition::gazebo::World &world, ignition::gazebo::EntityComponentManager &ecm,
+  bool render(gz::sim::World &world, gz::sim::EntityComponentManager &ecm,
               double t, unsigned tick) {
     // Update quiet bystanders at 10 Hz, staggered across physics frames.
     if (!models.empty() && (action=="stand" || action=="sit") && (tick+portrait)%4) return true;
@@ -136,10 +136,10 @@ class Resident {
       if (inserted) {
         auto id = world.ModelByName(ecm, name+"_"+key);
         if (!id) {
-          ignerr << "[recess] missing " << name << "_" << key << "\n";
+          gzerr << "[recess] missing " << name << "_" << key << "\n";
           return false;
         }
-        it->second = ignition::gazebo::Model(id);
+        it->second = gz::sim::Model(id);
       }
       local.Pos() *= scale;
       it->second.SetWorldPoseCmd(ecm, base*local);

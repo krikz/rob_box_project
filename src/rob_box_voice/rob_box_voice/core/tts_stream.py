@@ -22,6 +22,9 @@
 
 Обрыв потока ПОСЛЕ начала звука честно закрывает реплику ошибкой ``minimax_stream_broken`` (не ``finished``):
 хвост фразы не прозвучал, и молча делать вид, что прозвучал, нельзя (capability-honest, tts-extension-points).
+Так же закрывается поток, вставший посреди реплики (:class:`StallWatch`, #6747): буфер пуст, звука нет
+:data:`STALL_WAIT_S` - динамик не молчит без конца, и очередь речи идёт дальше; MiniMax после этого отдыхает,
+как после молчания до первого звука (:class:`StreamStalled`).
 Одну фразу оператору из этого факта говорит ``tts_cut`` (ADR-0148), не текст LLM.
 
 В шлем (#5710) идёт тот же поток: :func:`open_for_headset` ждёт первый звук, затем ``headset_audio.publish_stream``
@@ -57,10 +60,22 @@ BROKEN = "minimax_stream_broken"
 #: за весь облачный срок (8,4-10 с). Медленные идут полосами: после такой реплики следующая в пределах двух минут
 #: медленная в половине случаев. Ждать весь срок незачем: остаток достаётся запасному облачному провайдеру.
 FIRST_AUDIO_WAIT_S = 4.0
+#: Сколько динамик ждёт следующий кусок потока посреди реплики, когда буфер уже пуст (#6747). Робот, 21.12.2026
+#: 14:49Z: поток MiniMax «капал» через прокси роутера с паузами короче срока чтения httpx - не рвался, и реплика
+#: молчала 78 с, а очередь речи стояла за ней. Нормальный поток идёт в 3-6 раз быстрее речи (спайк 23.10), так что
+#: 5 с тишины при пустом буфере - уже обрыв: реплика закрывается :data:`BROKEN`, хвост честно не прозвучал. Узел может
+#: задать свой ``minimax_stall_s`` (0 и меньше - ждать без предела, как до #6747). Шлем ждёт дольше
+#: (``headset_audio.STALL_S``): там куски уходят оператору, а не паузой посреди слова.
+STALL_WAIT_S = 5.0
 
 
 class NoFirstAudio(TTSTimeoutError):
     """Поток не дал звука к сроку, и сам провайдер об отказе не сообщил: класс отказа - ``timeout``, а не ``down``."""
+
+
+class StreamStalled(TTSTimeoutError):
+    """Поток встал посреди реплики (:class:`StallWatch`, #6747): тот же класс отказа ``timeout``, что у молчания до
+    первого звука, - провайдер отдыхает по лестнице узла, а не считается упавшим."""
 
 
 def first_audio_wait(node: Any, left_s: float) -> float:
@@ -68,6 +83,28 @@ def first_audio_wait(node: Any, left_s: float) -> float:
     (ноль и меньше - ждать весь остаток, как до #5749)."""
     limit = float(getattr(node, "minimax_first_audio_s", FIRST_AUDIO_WAIT_S))
     return min(left_s, limit) if limit > 0 else left_s
+
+
+class StallWatch:
+    """Встал ли поток посреди реплики (#6747): буфер динамика пуст, а новых кадров нет дольше ``limit_s``."""
+
+    def __init__(self, stream: "PcmStream", limit_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._stream, self._limit_s, self._clock = stream, float(limit_s), clock
+        self._frames = len(stream)
+        self._since = clock()
+        self.stalled_s = 0.0
+
+    def stalled(self) -> bool:
+        """``True`` - пора обрывать: при пустом буфере звук не шёл ``limit_s`` (пауза остаётся в ``stalled_s``).
+        Пока в буфере есть что играть, пришёл новый кусок или поток кончился - отсчёт начинается заново."""
+        frames, now = len(self._stream), self._clock()
+        if frames != self._frames or self._stream.done or self._stream.pending_s > 0:
+            self._frames, self._since = frames, now
+            return False
+        if self._limit_s <= 0 or now - self._since < self._limit_s:
+            return False
+        self.stalled_s = now - self._since
+        return True
 
 
 class PcmStream:
@@ -302,16 +339,26 @@ def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: flo
             owner.streamed(speech_id, None, stream.sample_rate, 0.0, stream.duration_s)
             told = True
 
+    stall = StallWatch(stream, float(getattr(node, "minimax_stall_s", STALL_WAIT_S)))
+
     def should_stop() -> bool:
         # STOP/барж-ин мог прийти между проверкой ``stop_requested`` и стартом потока: ``abort`` тогда
         # уже сброшен ``play_stream`` - флаг ноды ловит и это окно
-        return bool(owner.is_cancelled(speech_id) or getattr(node, "stop_requested", False))
+        if owner.is_cancelled(speech_id) or getattr(node, "stop_requested", False):
+            return True
+        return stall.stalled()  # поток встал посреди реплики (#6747): обрыв, а не молчание без конца
 
     outcome, underrun = playback(stream, stream.sample_rate, gain=gain, poll=poll, should_stop=should_stop)
     if underrun:
         gap_ms = underrun / stream.sample_rate * 1000
         node.get_logger().warning(f"⚠️ [#3930] поток MiniMax не успел за динамиком: тишина {gap_ms:.0f} мс "
                                   f"посреди реплики speech_id={(speech_id or '')[:8]}")
+    if stall.stalled_s:
+        node.get_logger().warning(f"⚠️ [#6747] поток MiniMax встал на {stall.stalled_s:.1f} с посреди реплики "
+                                  f"speech_id={(speech_id or '')[:8]} после {stream.duration_s:.1f} с звука — обрываю")
+        stream.cancel()
+        _rest_after_stall(node, stall.stalled_s)
+        return BROKEN, round(stream.duration_s, 2)
     if outcome != "done":
         stream.cancel()
     elif stream.error:
@@ -319,6 +366,17 @@ def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: flo
             f"⚠️ [#3930] поток MiniMax оборвался после {stream.duration_s:.1f} с звука: {stream.error}")
         outcome = BROKEN
     return outcome, round(stream.duration_s, 2)
+
+
+def _rest_after_stall(node: Any, stalled_s: float) -> None:
+    """Вставший поток - отказ провайдера: MiniMax отдыхает по лестнице узла (``_mark_provider_dead``: 30 → 120 →
+    300 с), и фраза об обрыве с ближайшими репликами идут запасным провайдером, а не в тот же застой (#6747).
+    Медленные реплики идут полосами (#5749): следующая за такой в пределах двух минут медленная в половине случаев.
+    Узел без отметки отказов (проверки) - ничего."""
+    mark_dead = getattr(node, "_mark_provider_dead", None)
+    if mark_dead is not None:
+        mark_dead("minimax", StreamStalled(f"MiniMax stream: встал на {stalled_s:.1f} с посреди реплики",
+                                           provider="minimax"))
 
 
 def allowed(node: Any, sink: str) -> bool:

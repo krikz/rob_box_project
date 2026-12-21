@@ -1,10 +1,11 @@
-"""Тесты BatteryStateNode (#4002): /dynamic_joint_states -> /battery_state.
+"""Тесты BatteryStateNode (#4002): /battery_state_broadcaster/battery_state -> /battery_state.
 
 Как и test_context_aggregator.py, ставит минимальные стабы ``rclpy`` /
-``control_msgs`` / ``sensor_msgs`` (conftest откатывает их после сбора),
-поэтому гоняется обычным ``pytest`` без ROS 2. Реальный rclpy-запуск узла
-здесь НЕ проверяется - только логика on_joint_states / publish_state и то,
-что подписка на 50 Гц поток стоит за воротами (#5301).
+``sensor_msgs`` (conftest откатывает их после сбора), поэтому гоняется обычным
+``pytest`` без ROS 2. Реальный rclpy-запуск узла здесь НЕ проверяется - только
+логика on_battery_state / publish_state и то, что подписка стоит за воротами (#5301).
+Вход - ``battery_state_broadcaster`` (Lyrical, #6302): ``/dynamic_joint_states``
+``joint_state_broadcaster`` 6.x не публикует.
 """
 
 from __future__ import annotations
@@ -86,21 +87,20 @@ _noop = lambda *a, **k: None  # noqa: E731
 _module('rclpy', init=_noop, shutdown=_noop, spin=_noop)
 _module('rclpy.node', Node=_FakeNode)
 _module('rclpy.callback_groups', CallbackGroup=_CallbackGroup)
-_module('control_msgs')
-_module('control_msgs.msg', DynamicJointState=type('DynamicJointState', (), {}))
+_module('rclpy.executors', ExternalShutdownException=type('ExternalShutdownException', (Exception,), {}))
 _module('sensor_msgs')
 _module('sensor_msgs.msg', BatteryState=_BatteryState)
 
 from rob_box_perception import battery_state_node as bsn  # noqa: E402
 
 
-def _joint_state(joints):
-    return SimpleNamespace(
-        joint_names=[name for name, _ in joints],
-        interface_values=[
-            SimpleNamespace(interface_names=[i for i, _ in ifaces], values=[v for _, v in ifaces])
-            for _, ifaces in joints
-        ])
+#: Вход узла: topic battery_state_broadcaster (ros2_controllers 6.11).
+INPUT = '/battery_state_broadcaster/battery_state'
+
+
+def _battery(volts, present=True):
+    """Сообщение battery_state_broadcaster: present=True всегда, нет замера - NaN."""
+    return SimpleNamespace(present=present, voltage=volts)
 
 
 @pytest.fixture
@@ -117,39 +117,39 @@ def _last(node):
 
 
 def test_wiring(node):
-    assert '/dynamic_joint_states' in node.subs
+    assert set(node.subs) == {INPUT}
     assert '/battery_state' in node.publishers
     assert node.timers and node.timers[0][0] == pytest.approx(0.5)
 
 
 def _take_one(node, msg):
     """Исполнитель rclpy: берёт сообщение, только если ворота пускают. True - узел разбудили."""
-    _, gate = node.sub_options['/dynamic_joint_states']
+    _, gate = node.sub_options[INPUT]
     if not (gate.can_execute(None) and gate.beginning_execution(None)):
         return False
-    node.on_joint_states(msg)
+    node.on_battery_state(msg)
     gate.ending_execution(None)
     return True
 
 
-def test_fast_topic_is_behind_a_gate_with_a_queue_of_one(node):
-    """#5301: 50 Гц поток не будит узел на каждое сообщение; в очереди - только свежее."""
-    depth, gate = node.sub_options['/dynamic_joint_states']
+def test_input_is_behind_a_gate_with_a_queue_of_one(node):
+    """#5301: поток не будит узел на каждое сообщение; в очереди - только свежее."""
+    depth, gate = node.sub_options[INPUT]
     assert depth == 1
     assert isinstance(gate, _CallbackGroup)
-    assert gate is node._joint_states_gate
+    assert gate is node._battery_gate
 
 
 def test_first_sample_is_taken_without_waiting_for_a_publish(node):
     """Ворота открыты со старта: первая публикация уже с напряжением."""
-    assert _take_one(node, _joint_state([('battery', [('voltage', 41.0)])])) is True
+    assert _take_one(node, _battery(41.0)) is True
     node.publish_state()
     assert _last(node).present is True and _last(node).voltage == 41.0
 
 
 def test_one_sample_per_publish(node):
-    """Между публикациями поток 50 Гц узел не будит; каждая публикация пускает одно сообщение."""
-    stream = [_joint_state([('battery', [('voltage', 40.0 + 0.01 * i)])]) for i in range(100)]
+    """Между публикациями поток узел не будит; каждая публикация пускает одно сообщение."""
+    stream = [_battery(40.0 + 0.01 * i) for i in range(100)]
     taken = sum(_take_one(node, msg) for msg in stream[:25])
     assert taken == 1
     node.publish_state()
@@ -161,21 +161,18 @@ def test_one_sample_per_publish(node):
 
 def test_no_messages_keeps_the_gate_open_and_ages_into_not_present(node):
     """Поток встал: ворота ждут открытыми, а замер стареет до present=False, как раньше."""
-    assert _take_one(node, _joint_state([('battery', [('voltage', 41.0)])])) is True
+    assert _take_one(node, _battery(41.0)) is True
     for _ in range(11):
         node.clock['t'] += 0.5
         node.publish_state()
     assert _last(node).present is False
-    assert _take_one(node, _joint_state([('battery', [('voltage', 36.0)])])) is True
+    assert _take_one(node, _battery(36.0)) is True
     node.publish_state()
     assert _last(node).present is True and _last(node).voltage == 36.0
 
 
 def test_publishes_voltage_and_fraction_when_fresh(node):
-    node.on_joint_states(_joint_state([
-        ('left_front_wheel_joint', [('position', 1.0)]),
-        ('battery', [('voltage', 41.0)]),
-    ]))
+    node.on_battery_state(_battery(41.0))
     node.publish_state()
     msg = _last(node)
     assert msg.present is True
@@ -194,14 +191,16 @@ def test_no_data_yet_is_not_present_and_not_full(node):
     assert math.isnan(msg.voltage)
 
 
-def test_message_without_battery_joint_publishes_no_data(node):
-    node.on_joint_states(_joint_state([('left_front_wheel_joint', [('position', 1.0)])]))
+def test_broadcaster_message_without_measurement_publishes_no_data(node):
+    """Интерфейс battery/voltage ещё NaN (VESC не прислал STATUS_5): заряд неизвестен, а не 0 %."""
+    node.on_battery_state(_battery(float('nan')))
     node.publish_state()
     assert _last(node).present is False
+    assert math.isnan(_last(node).percentage)
 
 
 def test_stale_voltage_turns_into_not_present(node):
-    node.on_joint_states(_joint_state([('battery', [('voltage', 41.0)])]))
+    node.on_battery_state(_battery(41.0))
     node.clock['t'] += 5.01
     node.publish_state()
     msg = _last(node)
@@ -210,27 +209,27 @@ def test_stale_voltage_turns_into_not_present(node):
 
 
 def test_recovers_after_fresh_sample(node):
-    node.on_joint_states(_joint_state([('battery', [('voltage', 41.0)])]))
+    node.on_battery_state(_battery(41.0))
     node.clock['t'] += 10.0
     node.publish_state()
     assert _last(node).present is False
-    node.on_joint_states(_joint_state([('battery', [('voltage', 36.0)])]))
+    node.on_battery_state(_battery(36.0))
     node.publish_state()
     assert _last(node).present is True
     assert _last(node).percentage == pytest.approx(0.15)  # 36 В = 3.6 В/банку
 
 
 def test_zero_voltage_sample_does_not_refresh(node):
-    node.on_joint_states(_joint_state([('battery', [('voltage', 0.0)])]))
+    node.on_battery_state(_battery(0.0))
     node.publish_state()
     assert _last(node).present is False
 
 
 def test_sag_under_load_is_smoothed_but_raw_voltage_published(node):
     """Просадка 41 -> 37 В на 2 с: voltage сырой, percentage почти не прыгает."""
-    node.on_joint_states(_joint_state([('battery', [('voltage', 41.0)])]))
+    node.on_battery_state(_battery(41.0))
     node.clock['t'] += 2.0
-    node.on_joint_states(_joint_state([('battery', [('voltage', 37.0)])]))
+    node.on_battery_state(_battery(37.0))
     node.publish_state()
     msg = _last(node)
     assert msg.voltage == 37.0
@@ -238,13 +237,13 @@ def test_sag_under_load_is_smoothed_but_raw_voltage_published(node):
 
 
 def test_first_sample_is_not_delayed_and_stale_resets_smoother(node):
-    node.on_joint_states(_joint_state([('battery', [('voltage', 41.0)])]))
+    node.on_battery_state(_battery(41.0))
     node.publish_state()
     assert _last(node).percentage == pytest.approx(0.90)
     node.clock['t'] += 60.0  # данные устарели -> история забыта
     node.publish_state()
     assert _last(node).present is False
-    node.on_joint_states(_joint_state([('battery', [('voltage', 36.0)])]))
+    node.on_battery_state(_battery(36.0))
     node.publish_state()
     assert _last(node).percentage == pytest.approx(0.15)  # без остатка от 41 В
 
@@ -254,8 +253,24 @@ def test_smoothing_tau_zero_disables_smoothing(monkeypatch):
     monkeypatch.setattr(bsn.time, 'monotonic', lambda: clock['t'])
     n = bsn.BatteryStateNode()
     n._smoother.tau_s = 0.0
-    n.on_joint_states(_joint_state([('battery', [('voltage', 41.0)])]))
+    n.on_battery_state(_battery(41.0))
     clock['t'] += 2.0
-    n.on_joint_states(_joint_state([('battery', [('voltage', 37.0)])]))
+    n.on_battery_state(_battery(37.0))
     n.publish_state()
     assert n.publishers['/battery_state'].published[-1].percentage == pytest.approx(0.35)
+
+
+def test_voltage_goes_to_the_log_once_a_minute(node):
+    """Ряд разряда в Loki (21.12.2026 робот погас стоя, а напряжения в журналах не было)."""
+    logger = MagicMock()
+    node.get_logger = lambda: logger
+    for _ in range(120):  # 60 с публикаций по 0,5 с, замер к каждой
+        node.on_battery_state(_battery(38.2))
+        node.publish_state()
+        node.clock['t'] += 0.5
+    node.on_battery_state(_battery(37.0))
+    node.publish_state()
+    lines = [call.args[0] for call in logger.info.call_args_list]
+    assert len(lines) == 1
+    assert lines[0].startswith('батарея 37.00 В (сглаженное ')
+    assert 'за 60 с мин 37.00, макс 38.20 В, замеров 121' in lines[0]

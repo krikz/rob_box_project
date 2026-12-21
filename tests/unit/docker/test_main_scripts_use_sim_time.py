@@ -77,6 +77,10 @@ python3() {
         echo "$START_POSE_ANSWER"
         return
     fi
+    # behavior_footprint.py --print (#6302): BARE_FOOTPRINT_PRINT=fail — голый контур не прочитан (код 2).
+    if [[ "$1" == /scripts/behavior_footprint.py && "$2" == --print && "${BARE_FOOTPRINT_PRINT:-}" == fail ]]; then
+        return 2
+    fi
     echo "RUN: python3 $*"
     # active_db.py record (#4346) стоит на выводе launch и пропускает его дальше как есть.
     if [[ "$1" == /scripts/active_db.py && "$2" == record ]]; then cat; fi
@@ -105,7 +109,8 @@ kill() { :; }
 """
 
 SIM_SWITCHES = (
-    "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "RTABMAP_START_MODE",
+    "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "NAV2_BEHAVIOR_BARE_FOOTPRINT",
+    "NAV2_SPEED_OVERLAY", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
     "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
@@ -217,11 +222,18 @@ def nav2_expected(sim_args: str) -> list[str]:
     return sorted(lines)
 
 
-TWIST_MUX_EXPECTED = [
-    "EXEC: ros2 run twist_mux twist_mux --ros-args --params-file "
-    "/config/twist_mux/twist_mux.yaml -r cmd_vel_out:=/diff_drive_controller/cmd_vel_unstamped "
-    "-p use_sim_time:=false"
-]
+# Lyrical (#6302): twist_mux на Twist (use_stamped:=false) и twist_stamper — штамп времени для diff_drive_controller,
+# который принимает только TwistStamped. Оба — фоном под одной оболочкой.
+TWIST_MUX_EXPECTED = sorted(
+    [
+        "RUN: ros2 run twist_mux twist_mux --ros-args --params-file "
+        "/config/twist_mux/twist_mux.yaml -r cmd_vel_out:=/diff_drive_controller/cmd_vel_unstamped "
+        "-p use_stamped:=false -p use_sim_time:=false",
+        "RUN: ros2 run twist_stamper twist_stamper --ros-args "
+        "-r cmd_vel_in:=/diff_drive_controller/cmd_vel_unstamped -r cmd_vel_out:=/diff_drive_controller/cmd_vel "
+        "-p frame_id:=base_link -p use_sim_time:=false",
+    ]
+)
 
 RTABMAP_EXPECTED = sorted(
     [
@@ -561,7 +573,7 @@ def test_twist_mux_sim_time():
     r = run_script("twist_mux/start_twist_mux.sh", {"USE_SIM_TIME": "true"})
     assert r.returncode == 0, r.stdout
     assert commands(r.stdout) == [
-        TWIST_MUX_EXPECTED[0].replace("use_sim_time:=false", "use_sim_time:=true")
+        line.replace("use_sim_time:=false", "use_sim_time:=true") for line in TWIST_MUX_EXPECTED
     ]
 
 
@@ -750,6 +762,104 @@ def test_nav2_bad_smoother_switch_fails_loudly():
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SMOOTH_CMD_VEL": "yes"})
     assert r.returncode != 0
     assert "NAV2_SMOOTH_CMD_VEL='yes'" in r.stdout
+
+
+# ── Голый контур поведениям (#6302, опыт «тупик» 20.12.2026) ─────────────────
+# NAV2_BEHAVIOR_BARE_FOOTPRINT ставит compose (робот и сим, по умолчанию true). Без переменной команды узлов — ровно
+# как до 20.12 (test_nav2_without_flag_is_unchanged): сервер поведений на контуре карты, публикатора нет.
+
+BARE_PUBLISHER = "RUN: python3 /scripts/behavior_footprint.py " + PARAMS
+BARE_TOPIC_ARG = "-p local_footprint_topic:=behavior_footprint"
+
+
+def test_nav2_bare_footprint_publisher_and_behavior_server_topic():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "true"})
+    assert r.returncode == 0, r.stdout
+    assert BARE_PUBLISHER + " --ros-args -r __node:=behavior_footprint" in commands(r.stdout)
+    behavior = _nav2_cmd(r.stdout, "nav2_behaviors behavior_server")
+    assert f"--params-file {PARAMS} {BARE_TOPIC_ARG} -r __node:=behavior_server" in behavior
+    # -p после --params-file: значение из командной строки главнее файла (так же use_sim_time в симе).
+    others = [line for line in nav2_node_lines(r.stdout) if "behavior_server" not in line]
+    assert not any("local_footprint_topic" in line for line in others)
+    assert "Поведениям — контур корпуса без footprint_padding" in r.stdout
+
+
+def test_nav2_bare_footprint_reads_the_same_overlays_as_the_nodes():
+    a, b = (SIM_NAV2 / "global_static.yaml").as_posix(), (SIM_NAV2 / "footprint_radius.yaml").as_posix()
+    r = run_script(
+        "nav2/start_nav2_direct.sh",
+        {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "true", "NAV2_PARAMS_OVERLAYS": f"{a} {b}", "USE_SIM_TIME": "true"},
+    )
+    assert r.returncode == 0, r.stdout
+    assert (
+        f"{BARE_PUBLISHER} {a} {b} --ros-args -p use_sim_time:=true -r __node:=behavior_footprint" in commands(r.stdout)
+    )
+    assert f"RUN: python3 /scripts/behavior_footprint.py --print {PARAMS} {a} {b}" in r.stdout
+
+
+def test_nav2_bare_footprint_unreadable_keeps_the_map_outline():
+    r = run_script(
+        "nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "true", "BARE_FOOTPRINT_PRINT": "fail"}
+    )
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == nav2_expected("")
+    assert "голый контур поведениям не прочитан" in r.stdout
+
+
+def test_nav2_bare_footprint_off_is_the_old_command():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "false"})
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == nav2_expected("")
+
+
+def test_nav2_bad_bare_footprint_switch_fails_loudly():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_BEHAVIOR_BARE_FOOTPRINT": "yes"})
+    assert r.returncode != 0
+    assert "NAV2_BEHAVIOR_BARE_FOOTPRINT='yes'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
+
+
+# ── Оверлей скорости (вопрос владельца 20.12.2026, #6302) ─────────────────────
+# NAV2_SPEED_OVERLAY ставит compose (по умолчанию пусто — команды узлов как до 20.12,
+# test_nav2_without_flag_is_unchanged). Задан — его файл последним --params-file у каждого узла; файла нет — громкий
+# отказ, узлы не стартуют.
+
+SPEED_OVERLAY = "/config/nav2/speed_025.yaml"  # стенд считает /config/* существующим
+
+
+def test_nav2_speed_overlay_goes_last_on_every_node():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SPEED_OVERLAY": SPEED_OVERLAY})
+    assert r.returncode == 0, r.stdout
+    lines = nav2_node_lines(r.stdout)
+    assert len(lines) == len(NAV2_NODES) + 1
+    for line in lines:
+        assert f"--params-file {PARAMS} --params-file {SPEED_OVERLAY} " in line, line
+    assert f"Скорость: оверлей '{SPEED_OVERLAY}'" in r.stdout
+
+
+def test_nav2_speed_overlay_beats_sim_overlays_and_speed_zones():
+    a = (SIM_NAV2 / "footprint_urdf.yaml").as_posix()
+    mask = "/config/nav2/speed_mask.yaml"
+    r = run_script(
+        "nav2/start_nav2_direct.sh",
+        {"NAV2_SPEED_OVERLAY": SPEED_OVERLAY, "NAV2_PARAMS_OVERLAYS": a, "NAV2_SPEED_MASK_YAML": mask},
+    )
+    assert r.returncode == 0, r.stdout
+    expected = (
+        f"--params-file {PARAMS} --params-file {a} --params-file /config/nav2/speed_zones.yaml "
+        f"--params-file {SPEED_OVERLAY} "
+    )
+    for line in nav2_node_lines(r.stdout):
+        if _is_speed_mask_line(line):
+            continue
+        assert expected in line, line
+
+
+def test_nav2_missing_speed_overlay_fails_loudly():
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SPEED_OVERLAY": "/nonexistent/speed.yaml"})
+    assert r.returncode != 0
+    assert "NAV2_SPEED_OVERLAY='/nonexistent/speed.yaml'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
 
 
 # ── Зоны скорости: SpeedFilter включается только с маской (решение Шифу 10.11) ──

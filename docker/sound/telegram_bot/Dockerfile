@@ -15,7 +15,7 @@ FROM ${MSGS_IMAGE} AS msgs
 
 FROM ${BASE_IMAGE}
 
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 
 LABEL org.opencontainers.image.title="Telegram Bot for Rob Box"
 LABEL org.opencontainers.image.description="Operator interface via Telegram for Rob Box autonomous rover"
@@ -42,7 +42,7 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # Системные зависимости (минимум)
 # ffmpeg — AV-23 (issue #1915): voice_transcode.ogg_to_pcm16k гоняет
 # через него OGG/Opus из Telegram в PCM 16k. Базовый образ
-# rob_box_base:ros2-zenoh идёт от ros:humble-ros-base и ffmpeg не
+# rob_box_base:ros2-zenoh идёт от ros:lyrical-ros-base и ffmpeg не
 # содержит; ffmpeg стоит только в voice_base, от которого этот
 # контейнер НЕ наследуется. Без этой строки _find_ffmpeg() бросает
 # VoiceTranscodeError на первом же голосовом с робота.
@@ -66,13 +66,19 @@ RUN rm -f /etc/apt/apt.conf.d/02proxy
 # закончился баланс, голосовые в Telegram молчали вместо деградации).
 # Тот же контракт, что у stt_node.py в rob_box_voice: Yandex — primary,
 # Vosk — fallback без сети/квоты.
+# Lyrical (#6302): пакеты идут в окружение базы (/opt/robbox-venv, docker/base/Dockerfile.ros2-zenoh). Флаг
+# --break-system-packages убран: без окружения установка должна упасть на PEP 668, а не писать в систему.
+# Требования - в кавычках: без них оболочка читала `>=3.9` как перенаправление вывода. Версии не действовали,
+# а в корне образа оставались файлы `=3.9`, `=10.0`, `=1.24`, `=0.20.0`, `=0.3.45` (в боевом образе Humble
+# лежат до сих пор, numpy там 1.21.5 при заявленном >=1.24). На Lyrical рамки выполняются сами: numpy 2.3.5
+# системный, остальное pip берёт свежим.
 RUN pip3 install --no-cache-dir \
-    python-telegram-bot[job-queue]==21.* \
-    aiohttp>=3.9 \
-    Pillow>=10.0 \
-    numpy>=1.24 \
-    prometheus_client>=0.20.0 \
-    vosk>=0.3.45 \
+    "python-telegram-bot[job-queue]==21.*" \
+    "aiohttp>=3.9" \
+    "Pillow>=10.0" \
+    "numpy>=1.24" \
+    "prometheus_client>=0.20.0" \
+    "vosk>=0.3.45" \
     && pip3 cache purge
 
 # ============================================================================
@@ -118,16 +124,11 @@ COPY --from=msgs /ws/install /ws/install
 # Пин совпадает с voice-assistant: тег v0.7.16. Ставится ДО colcon, чтобы сборка
 # хоста rob_box_telegram не затёрла ядро копией из src/.
 #
-# apt python3-pip на базе ros2-zenoh (Ubuntu 22.04) — это pip 22.0.2. Он не
-# читает имя из PEP 621-метаданных ядра (pyproject [project], setuptools>=77)
-# и пишет PKG-INFO «Name: unknown», после чего сам отбрасывает direct-URL:
-# «filename has 'rob-box-dialog-core', but metadata has 'unknown'»
-# (run 44544845438, job 135636006910, #4940). voice-assistant не падает:
-# voice_base заранее делает `pip3 install --upgrade pip` (Dockerfile:113).
-# Тот же приём здесь, отдельным слоем — до установки ядра.
-RUN pip3 install --no-cache-dir --upgrade pip
+# На Humble перед этим стоял слой `pip3 install --upgrade pip`: pip 22.0.2 из apt Ubuntu 22.04 не читал имя
+# из PEP 621-метаданных ядра и отбрасывал direct-URL (#4940). На Lyrical (#6302) слой убран: pip окружения
+# базы - 25.1, метаданные ядра читает, обновлять его незачем.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.190"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.197"
 
 WORKDIR /ws/src
 # ADR-0150 PR-2 (#3687): telegram_node публикует типизированный Utterance
@@ -154,10 +155,14 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 
 # Собираем ROS-хост и пакет, без которого нода не импортируется.
 # Ядро уже в site-packages и в --packages-select не входит.
+# Lyrical (#6302): узел обязан получить шебанг окружения базы (его даёт обёртка colcon из PATH), иначе
+# python-telegram-bot, vosk и ядро диалога ему не видны - проверяем сразу после сборки.
+# Рабочий каталог /ws задаётся здесь один раз: второй `WORKDIR /ws` в конце давал тот же пустой слой, и при сборке
+# из кеша BuildKit ставил обеим записям истории одно время — digest образа менялся без смены слоёв (#6302).
 WORKDIR /ws
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     colcon build --packages-select rob_box_supervisor rob_box_telegram && \
-    rm -rf /ws/log
-
-WORKDIR /ws
+    rm -rf /ws/log && \
+    { head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node | grep -qxF "#!${VIRTUAL_ENV}/bin/python3" \
+        || { echo "telegram_node: шебанг $(head -n 1 /ws/install/rob_box_telegram/lib/rob_box_telegram/telegram_node), нужен окружения ${VIRTUAL_ENV}" >&2; exit 1; }; }

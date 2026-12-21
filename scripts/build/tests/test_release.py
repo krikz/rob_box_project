@@ -116,17 +116,17 @@ def test_roles_take_images_from_their_compose(built):
         assert release["roles"][role]["images"][ROUTER_SERVICE] == f"{PREFIX}@{_fake_digest(ROUTER_TAG)}"
         assert not any("zenoh" in ext for ext in release["roles"][role]["external_images"]), role
     # *_TAG-сервисы — по SHA-тегу, остальные — по тегу канала (как compose берёт сегодня)
-    assert "oak-d-humble-dev-b704404" in asked
+    assert "oak-d-lyrical-dev-b704404" in asked
     assert EXTERNAL_IMAGE in asked  # resolve ключ — полный ref compose
     assert ROUTER_TAG in asked  # постоянный тег — как есть, без канала и коммита
     assert (
         "supercollider-dev" in asked
-        and "teleop-humble-dev-b704404" in asked
-        and "telegram-bot-humble-dev-b704404" in asked
+        and "teleop-lyrical-dev-b704404" in asked
+        and "telegram-bot-lyrical-dev-b704404" in asked
     )
     assert (
         release["roles"]["vision"]["images"]["oak-d"]
-        == f"{PREFIX}@{_fake_digest('oak-d-humble-dev-b704404')}"
+        == f"{PREFIX}@{_fake_digest('oak-d-lyrical-dev-b704404')}"
     )
 
 
@@ -257,7 +257,7 @@ def test_image_versions_from_release_match_current_files(built):
         assert set(got) == want, role
         assert set(got.values()) == {"dev-b704404"}
     pinned = release_py.image_versions_text(release, "vision", manifest, pinned=True)
-    assert f"OAK_D_TAG=dev-b704404@{_fake_digest('oak-d-humble-dev-b704404')}" in pinned
+    assert f"OAK_D_TAG=dev-b704404@{_fake_digest('oak-d-lyrical-dev-b704404')}" in pinned
 
 
 def _signed_dir(tmp_path, built):
@@ -282,7 +282,7 @@ def test_verify_refuses_substituted_digest(tmp_path, built):
     out, public = _signed_dir(tmp_path, built)
     path = out / rf.RELEASE_FILE
     text = path.read_text(encoding="utf-8")
-    good = _fake_digest("nav2-humble-dev-b704404").split(":")[1]
+    good = _fake_digest("nav2-lyrical-dev-b704404").split(":")[1]
     path.write_text(text.replace(good, "0" * 64), encoding="utf-8")
     with pytest.raises(minisign.SignatureError):
         release_py.verify_release_dir(out, public)
@@ -336,7 +336,7 @@ def test_verify_refuses_release_whose_images_compose_would_not_find(tmp_path, bu
 def test_unpinned_image_cannot_be_released(built):
     """Плавающий тег в images релиза — отказ (схема + сборка через require_digest)."""
     bad = copy.deepcopy(built[0])
-    bad["roles"]["main"]["images"]["nav2"] = f"{PREFIX}:nav2-humble-dev"
+    bad["roles"]["main"]["images"]["nav2"] = f"{PREFIX}:nav2-lyrical-dev"
     with pytest.raises(rf.ReleaseError):
         rf.dumps(bad)
 
@@ -496,7 +496,7 @@ def test_cli_build_sign_verify(tmp_path):
     manifest = release_py.GBM.load_manifest(REPO_ROOT / release_py.BUILD_MANIFEST)
     for name, spec in release_py.all_services(manifest).items():
         for tag in ("dev-b704404", "dev"):
-            t = release_py.image_tag_for(name, spec, tag, tag, "humble")
+            t = release_py.image_tag_for(name, spec, tag, tag, "lyrical")
             digests[t] = _fake_digest(t)
     # сторонние compose-образы — ключ = полный ref (как pin_external_image зовёт resolve)
     for role in rf.ROLES:
@@ -559,7 +559,7 @@ def test_cli_resolves_local_tags_and_external_refs(tmp_path, monkeypatch, capsys
     transport = FakeTransport()
     manifest = release_py.GBM.load_manifest(REPO_ROOT / release_py.BUILD_MANIFEST)
     for name, spec in release_py.all_services(manifest).items():
-        tag = release_py.image_tag_for(name, spec, "dev-b704404", "dev", "humble")
+        tag = release_py.image_tag_for(name, spec, "dev-b704404", "dev", manifest["defaults"]["ros_distro"])
         transport.manifests[(repo, tag)] = f'{{"tag":"{tag}"}}'.encode()
     transport.manifests[(repo, ROUTER_TAG)] = f'{{"tag":"{ROUTER_TAG}"}}'.encode()
     monkeypatch.setattr(registry_module.UrllibTransport, "open", lambda self, *args: transport.open(*args))
@@ -619,7 +619,7 @@ def test_cli_resolves_local_tags_and_external_refs(tmp_path, monkeypatch, capsys
     assert all(command[:-1] == ["docker", "buildx", "imagetools", "inspect", "--"] for command in external_commands)
     release = rf.loads(output.read_bytes())
     assert f"{ref}@{_fake_digest(ref)}" in release["roles"]["main"]["external_images"]
-    tag = "nav2-humble-dev-b704404"
+    tag = "nav2-lyrical-dev-b704404"
     digest = hashlib.sha256(transport.manifests[(repo, tag)]).hexdigest()
     assert release["roles"]["main"]["images"]["nav2"] == f"{PREFIX}@sha256:{digest}"
     router_digest = hashlib.sha256(transport.manifests[(repo, ROUTER_TAG)]).hexdigest()

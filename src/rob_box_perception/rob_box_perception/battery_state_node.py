@@ -2,43 +2,51 @@
 """
 Публикатор ``/battery_state`` (sensor_msgs/BatteryState) из ros2_control (#4002).
 
-Broadcaster-а батареи в ros2_controllers (Humble) нет: напряжение приходит
-только как joint ``battery`` / интерфейс ``voltage`` в ``/dynamic_joint_states``.
-Узел берёт его оттуда и публикует ``BatteryState`` для потребителей
-(``GetRobotStatusTool``, ``face_node``) на низкой частоте, не заставляя их
-слушать 50 Гц поток ros2_control.
+Напряжение батареи ``vesc_nexus`` отдаёт в ros2_control интерфейсом ``battery/voltage``.
+На Lyrical его публикует ``battery_state_broadcaster`` (ros2_controllers 6.11,
+5 Гц, ``docker/main/config/controllers/controller_manager.yaml``) в
+``/battery_state_broadcaster/battery_state``. На Humble узел брал его из
+``/dynamic_joint_states``, но ``joint_state_broadcaster`` 6.x этот топик больше не
+публикует (ros2_controllers #2187, #6302) - без смены входа заряд был бы «неизвестен».
 
-Сам узел этот поток тоже не разбирает целиком (#5301): подписка стоит за воротами
-(``rob_box_core.message_gate``), и исполнитель берёт из неё одно самое свежее сообщение
-на каждую публикацию. Обычная подписка будила узел 50 раз в секунду - 7.5 % ядра Main Pi
-ради числа, которое нужно раз в полсекунды; с воротами - 1.5 % (замер 09.12.2026).
+Процент у broadcaster-а линейный и в 0..100, поэтому ``/battery_state`` для потребителей
+(``GetRobotStatusTool``, ``face_node``, ``context_aggregator``) по-прежнему строит этот
+узел: кривая Li-ion 10S, сглаживание просадок под нагрузкой, «устарело» - ``present=False``.
+
+Подписка стоит за воротами (``rob_box_core.message_gate``, #5301): исполнитель берёт из неё
+одно самое свежее сообщение на каждую публикацию.
 
 Подписывается на:
-- /dynamic_joint_states (control_msgs/DynamicJointState), одно сообщение на публикацию
+- /battery_state_broadcaster/battery_state (sensor_msgs/BatteryState), одно сообщение
+  на публикацию
 
 Публикует:
 - /battery_state (sensor_msgs/BatteryState): voltage, percentage 0..1
   (от напряжения, сглаженного EMA), present. Нет свежего напряжения -
   present=False и NaN (не «полная»).
 
+Раз в ``log_period`` секунд (60) пишет в журнал строку «батарея ... В»: последнее, сглаженное,
+процент, мин/макс за период - ряд разряда в Loki.
+
 Вся логика разбора и шкалы - в ``battery_state.py`` (чистые функции).
 """
 
 import time
 
-from control_msgs.msg import DynamicJointState
-
 import rclpy
 from rclpy.callback_groups import CallbackGroup
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from rob_box_core.message_gate import gated_callback_group
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.battery_state import (
     battery_fields,
+    DEFAULT_LOG_PERIOD_S,
     DEFAULT_SMOOTHING_TAU_S,
     DEFAULT_STALE_S,
-    extract_battery_voltage,
+    voltage_from_battery_state,
+    VoltageLog,
     VoltageSmoother,
 )
 
@@ -46,7 +54,7 @@ from sensor_msgs.msg import BatteryState
 
 
 class BatteryStateNode(Node):
-    """``/dynamic_joint_states`` (battery/voltage) -> ``/battery_state``."""
+    """``/battery_state_broadcaster/battery_state`` (напряжение) -> ``/battery_state``."""
 
     def __init__(self):
         """Создать подписку и таймер публикации."""
@@ -56,9 +64,12 @@ class BatteryStateNode(Node):
         # Постоянная времени EMA напряжения, с (0 - без сглаживания): процент
         # не должен прыгать от просадок под нагрузкой во время езды.
         self.declare_parameter('smoothing_tau', DEFAULT_SMOOTHING_TAU_S)
+        # Раз в столько секунд - строка «батарея ... В» в журнал (0 - не писать): ряд в Loki.
+        self.declare_parameter('log_period', DEFAULT_LOG_PERIOD_S)
 
         self._stale_s = float(self.get_parameter('stale_timeout').value)
         self._smoother = VoltageSmoother(float(self.get_parameter('smoothing_tau').value))
+        self._voltage_log = VoltageLog(float(self.get_parameter('log_period').value))
         self._voltage = None
         self._voltage_at = None  # time.monotonic() последнего валидного замера
 
@@ -66,23 +77,24 @@ class BatteryStateNode(Node):
         # Ворота и глубина очереди 1 (#5301): исполнитель берёт самое свежее сообщение,
         # когда ворота открыты, остальные узел не будят. Открыты со старта, чтобы первая
         # публикация не ушла пустой; дальше их открывает каждая публикация.
-        self._joint_states_gate = gated_callback_group(CallbackGroup)
-        self._joint_states_gate.open()
+        self._battery_gate = gated_callback_group(CallbackGroup)
+        self._battery_gate.open()
         self.create_subscription(
-            DynamicJointState, '/dynamic_joint_states', self.on_joint_states, 1,
-            callback_group=self._joint_states_gate)
+            BatteryState, '/battery_state_broadcaster/battery_state', self.on_battery_state, 1,
+            callback_group=self._battery_gate)
         self._pub = self.create_publisher(BatteryState, '/battery_state', 10)
         rate = float(self.get_parameter('publish_rate').value)
         self.create_timer(1.0 / rate, self.publish_state)
 
-    def on_joint_states(self, msg: DynamicJointState):
-        """Запомнить последнее валидное напряжение батареи."""
-        volts = extract_battery_voltage(msg.joint_names, msg.interface_values)
+    def on_battery_state(self, msg: BatteryState):
+        """Запомнить последнее валидное напряжение батареи (NaN, ноль - не замер)."""
+        volts = voltage_from_battery_state(msg.present, msg.voltage)
         if volts is not None:
             now = time.monotonic()
             self._voltage = volts
             self._voltage_at = now
             self._smoother.update(volts, now)
+            self._voltage_log.add(volts, now)
 
     def publish_state(self):
         """Опубликовать BatteryState (present=False, если данных нет)."""
@@ -90,6 +102,9 @@ class BatteryStateNode(Node):
         if self._voltage_at is not None:
             age = time.monotonic() - self._voltage_at
         fields = battery_fields(self._voltage, age, self._stale_s, self._smoother.value)
+        line = self._voltage_log.take(time.monotonic(), self._smoother.value, fields.percentage)
+        if line is not None:
+            self.get_logger().info(line)
         if not fields.present:
             self._smoother.reset()  # данные устарели: следующая выборка - без задержки
         msg = BatteryState()
@@ -111,7 +126,7 @@ class BatteryStateNode(Node):
         self._pub.publish(msg)
         # Следующий замер - к следующей публикации: stale_timeout (5 с) с запасом
         # покрывает его возраст (период публикации, 0.5 с).
-        self._joint_states_gate.open()
+        self._battery_gate.open()
 
 
 def main(args=None):
@@ -120,7 +135,7 @@ def main(args=None):
     node = BatteryStateNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

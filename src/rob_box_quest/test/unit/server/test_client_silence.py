@@ -66,6 +66,12 @@ def test_own_nav_goal_counts() -> None:
     assert console_was_driving(command_age_s=None, arbiter_holder=None, nav_goal_active=True)
 
 
+def test_own_docking_counts() -> None:
+    """Стыковка с мостика (#6302) ведёт робота так же, как цель Nav2: подъезд к станции — та же цель."""
+    assert console_was_driving(command_age_s=None, arbiter_holder=None, nav_goal_active=False, dock_active=True)
+    assert not console_was_driving(command_age_s=None, arbiter_holder=None, nav_goal_active=False, dock_active=False)
+
+
 # --- возраст команды телеопа ------------------------------------------------
 
 
@@ -116,10 +122,11 @@ def _load_on_client_silence(closed_servers: list):
     return namespace["_on_client_silence"]
 
 
-def _node(*, command_age_s, arbiter_holder, nav_goal_active):
+def _node(*, command_age_s, arbiter_holder, nav_goal_active, dock_active=False):
     bridge = MagicMock()
     bridge._teleop.command_age_s.return_value = command_age_s
     bridge._nav2.has_active_goal.return_value = nav_goal_active
+    bridge.goals.dock_active.return_value = dock_active
     server = SimpleNamespace(_arbiter_floor=SimpleNamespace(holder=lambda: arbiter_holder))
     logger = MagicMock()
     return SimpleNamespace(bridge=bridge, ws_server=server, get_logger=lambda: logger), logger
@@ -166,6 +173,30 @@ def test_console_without_nav2_bridge_is_handled() -> None:
 
     node.bridge.emergency_stop.assert_called_once_with()
     assert closed == [node.ws_server]
+
+
+def test_silent_console_with_docking_in_progress_stops_the_robot() -> None:
+    """Стыковка с мостика без оператора не доезжает: аварийный стоп её и отменяет (#6302)."""
+    closed: list = []
+    on_client_silence = _load_on_client_silence(closed)
+    node, _logger = _node(command_age_s=None, arbiter_holder=None, nav_goal_active=False, dock_active=True)
+
+    on_client_silence(node, 100.0)
+
+    node.bridge.emergency_stop.assert_called_once_with()
+    assert closed == [node.ws_server]
+
+
+def test_docking_state_comes_from_the_console_goals() -> None:
+    """Идёт ли стыковка, узел спрашивает у целей консоли (``bridge.goals``, drive_goals.py) — один раз на тишину."""
+    closed: list = []
+    on_client_silence = _load_on_client_silence(closed)
+    node, _logger = _node(command_age_s=None, arbiter_holder=None, nav_goal_active=False)
+
+    on_client_silence(node, 100.0)
+
+    node.bridge.goals.dock_active.assert_called_once_with()
+    node.bridge.emergency_stop.assert_not_called()
 
 
 def test_node_watchdog_timer_hands_the_silence_to_the_rule() -> None:

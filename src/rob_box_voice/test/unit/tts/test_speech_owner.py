@@ -317,9 +317,11 @@ def test_output_latency_has_one_source():
     root = pathlib.Path(__file__).resolve().parents[5]
     tts_node = (root / "src/rob_box_voice/rob_box_voice/tts_node.py").read_text(encoding="utf-8")
     assert 'declare_parameter("output_latency_ms", SPEECH_OUTPUT_LATENCY_MS)' in tts_node
-    for yaml in root.glob("**/config/**/tts_node.yaml"):
-        if "node_modules" not in yaml.parts:
-            assert "output_latency_ms:" not in yaml.read_text(encoding="utf-8"), yaml
+    # Конфиг узла один — у робота (#6302). Не glob по дереву: в CI в install/…/share остаются висячие ссылки на
+    # удалённые копии пакета (тот же случай, что в setup.py, #3711), а копию в пакете сторожит
+    # test_dialogue_state_paths.py::test_package_ships_no_node_yaml.
+    yaml = root / "docker/sound/config/voice_assistant/tts_node.yaml"
+    assert "output_latency_ms:" not in yaml.read_text(encoding="utf-8"), yaml
 
 
 def test_cancel_now_overrides_sentence_boundary(setup):

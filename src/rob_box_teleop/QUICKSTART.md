@@ -54,7 +54,7 @@ source install/setup.bash
 
 # Запустить (нужен подключенный джойстик!)
 ros2 run rob_box_teleop joystick_control_node --ros-args \
-  --params-file src/rob_box_teleop/config/joystick_params.yaml
+  --params-file docker/main/config/teleop/joystick_params.yaml
 ```
 
 ### 3. Deploy на робота
@@ -167,8 +167,6 @@ docker-compose restart teleop
 src/rob_box_teleop/                 - ROS 2 пакет
 ├── rob_box_teleop/
 │   └── joystick_control_node.py    - Главная нода
-├── config/
-│   └── joystick_params.yaml        - Параметры
 ├── package.xml                     - Манифест пакета
 ├── setup.py                        - Python setup
 └── CMakeLists.txt                  - CMake config
@@ -177,7 +175,7 @@ docker/main/
 ├── teleop/
 │   └── Dockerfile                  - Образ контейнера
 ├── config/teleop/
-│   └── joystick_params.yaml        - Конфиг для Docker
+│   └── joystick_params.yaml        - Параметры узла (единственная копия)
 ├── scripts/teleop/
 │   └── start_teleop.sh             - Startup скрипт
 └── docker-compose.yaml             - Сервис teleop добавлен

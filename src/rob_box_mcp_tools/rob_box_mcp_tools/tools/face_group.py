@@ -9,8 +9,9 @@
 С ``turn=false`` только считает людей вокруг и называет, где они, не поворачиваясь.
 
 Группа - те, кто шёл следом: люди у направления на след робота (где он был 1,5 м назад), там никого - группа по
-направлению у следа или самая большая. След - точки ``/odom`` (ICP-одометрия rtabmap), подписка постоянная с запуска сервера: след нужен до
-первого вызова. Стенд №92: без следа робот у аудитории 101 повернулся к трём студентам, а гость стоял позади.
+направлению у следа или самая большая. След - точки ``/odom`` (ICP-одометрия rtabmap), подписка постоянная с запуска
+сервера: след нужен до первого вызова; подписка - через подачу телеметрии сервера (``telemetry_feed``, #6604), не в его
+исполнителе. Стенд №92: без следа робот у аудитории 101 повернулся к трём студентам, а гость стоял позади.
 
 Карта - ``/rtabmap/map``, та же, что у статического слоя Nav2. Подписка постоянная, заводится при первом вызове: карта
 приходит сохранённой (transient local) и меняется редко, а подписка, снятая на ходу, роняла исполнитель mcp_server.
@@ -27,6 +28,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+from .. import telemetry_feed
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
 from ..core import face_group as fg
@@ -135,7 +137,8 @@ class OdomTrail:
         if node is not None:
             from nav_msgs.msg import Odometry  # noqa: PLC0415 - ROS-типы только в рантайме ноды
 
-            node.create_subscription(Odometry, TRAIL_TOPIC, self.on_odom, 10)
+            # Через подачу телеметрии сервера (#6604): /odom 10 Гц не будит его большой исполнитель.
+            telemetry_feed.subscribe(node, Odometry, TRAIL_TOPIC, self.on_odom, 10)
 
     def on_odom(self, message: Any) -> None:
         covariance = float(message.pose.covariance[0])

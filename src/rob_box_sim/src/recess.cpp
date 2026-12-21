@@ -1,25 +1,25 @@
-// Fortress world system. All motion and pauses use physics time, never wall time.
+// Gazebo world system. All motion and pauses use physics time, never wall time.
 #include "recess.hpp"
 #include "resident.hpp"
 
-#include <ignition/gazebo/Model.hh>
-#include <ignition/gazebo/System.hh>
-#include <ignition/gazebo/Util.hh>
-#include <ignition/gazebo/World.hh>
-#include <ignition/msgs/stringmsg.pb.h>
-#include <ignition/plugin/Register.hh>
-#include <ignition/transport/Node.hh>
+#include <gz/sim/Model.hh>
+#include <gz/sim/System.hh>
+#include <gz/sim/Util.hh>
+#include <gz/sim/World.hh>
+#include <gz/msgs/stringmsg.pb.h>
+#include <gz/plugin/Register.hh>
+#include <gz/transport/Node.hh>
 #include <array>
 #include <mutex>
 #include <optional>
 #include <sstream>
 
 namespace rob_box {
-namespace sim = ignition::gazebo;
-using Pose = ignition::math::Pose3d;
+namespace sim = gz::sim;
+using Pose = gz::math::Pose3d;
 using ECM = sim::EntityComponentManager;
 
-// Operator commands for the guests: ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "follow"'
+// Operator commands for the guests: gz topic -t /rob_box/guests -m gz.msgs.StringMsg -p 'data: "follow"'
 // One guest only: 'data: "stay person_guest_2"'.
 constexpr char kGuestTopic[] = "/rob_box/guests";
 
@@ -74,11 +74,11 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
   Robot bot{};
   bool bound = false;
   double last = -1, elapsed = 0;
-  ignition::transport::Node node;
+  gz::transport::Node node;
   std::mutex mutex;
   std::vector<std::string> commands;
 
-  void OnCommand(const ignition::msgs::StringMsg &message) {
+  void OnCommand(const gz::msgs::StringMsg &message) {
     std::lock_guard<std::mutex> lock(mutex);
     commands.push_back(message.data());
   }
@@ -111,11 +111,11 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     if (students.empty()) throw std::invalid_argument("no students");
     if (guests && !node.Subscribe(kGuestTopic, &Recess::OnCommand, this))
       throw std::runtime_error(std::string("cannot subscribe to ") + kGuestTopic);
-    ignmsg << "[recess] " << students.size() - guests << " students, " << guests
+    gzmsg << "[recess] " << students.size() - guests << " students, " << guests
            << " guests, waiting for rob_box\n";
   } catch (const std::exception &error) {
     floor.reset();
-    ignerr << "[recess] invalid configuration: " << error.what() << "\n";
+    gzerr << "[recess] invalid configuration: " << error.what() << "\n";
   }
 
   void PreUpdate(const sim::UpdateInfo &info, ECM &ecm) override {
@@ -124,11 +124,11 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     if (last >= 0 && now >= last && now - last < .02499) return;
     auto robot = world.ModelByName(ecm, "rob_box");
     if (!robot) { last = -1; return; }
-    // Fortress loads world systems before it creates the models.
+    // Gazebo loads world systems before it creates the models.
     if (!bound) {
       for (auto &body : bodies) {
         if (!body.bind(world, ecm)) {
-          ignerr << "[recess] incomplete model " << body.name << "\n";
+          gzerr << "[recess] incomplete model " << body.name << "\n";
           floor.reset();
           return;
         }
@@ -169,15 +169,15 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     }
     for (const auto &word : pending) {
       int count = command(students, word, elapsed);
-      if (count < 0) ignerr << "[recess] unknown guest command '" << word << "'\n";
-      else ignmsg << "[recess] t=" << elapsed << " guests: " << word << " (" << count << ")\n";
+      if (count < 0) gzerr << "[recess] unknown guest command '" << word << "'\n";
+      else gzmsg << "[recess] t=" << elapsed << " guests: " << word << " (" << count << ")\n";
     }
     advance(*floor, students, bot, elapsed, dt);
     for (size_t i = 0; i < students.size(); ++i) {
       auto &b = bodies[i];
       auto &s = students[i];
       if (s.visit != seen[i].visit) {
-        ignmsg << "[recess] t=" << elapsed << " " << b.name << " " << visit_name(seen[i].visit) << " -> "
+        gzmsg << "[recess] t=" << elapsed << " " << b.name << " " << visit_name(seen[i].visit) << " -> "
                << visit_name(s.visit) << " at " << s.pos.x << " " << s.pos.y << "\n";
       }
       bool moving = s.walked > seen[i].walked;
@@ -188,7 +188,7 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
       b.render(ecm, s, moving);
       if (!moving && stride > 0 && !b.stride) {
         auto actual = sim::worldPose(b.parts[0].Entity(), ecm);
-        ignmsg << "[recess] t=" << elapsed << " " << b.name << " stopped at "
+        gzmsg << "[recess] t=" << elapsed << " " << b.name << " stopped at "
                << actual.Pos() << " target " << s.pos.x << " " << s.pos.y << "\n";
       }
     }
@@ -196,5 +196,5 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
 };
 }  // namespace rob_box
 
-IGNITION_ADD_PLUGIN(rob_box::Recess, ignition::gazebo::System,
-                    ignition::gazebo::ISystemConfigure, ignition::gazebo::ISystemPreUpdate)
+GZ_ADD_PLUGIN(rob_box::Recess, gz::sim::System,
+                    gz::sim::ISystemConfigure, gz::sim::ISystemPreUpdate)

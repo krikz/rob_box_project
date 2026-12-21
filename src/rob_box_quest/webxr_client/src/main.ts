@@ -36,9 +36,35 @@ import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
 import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
-import { AUTOPILOT_NOTE, AUTOPILOT_TOAST, autopilotGoalLive, autopilotHandover } from "./input/nav_autopilot";
-import { GoalFloorGate, goalCanceled, goalRefusal } from "./input/goal_floor";
-import type { NavCancelCmd, NavGoalCmd } from "./wire/protocol_generated";
+import {
+  AUTOPILOT_NOTE,
+  AUTOPILOT_TOAST,
+  DOCK_AUTOPILOT_NOTES,
+  DOCK_AUTOPILOT_TOAST,
+  autopilotGoalLive,
+  autopilotHandover,
+  dockAutopilotLive,
+  dockHandover
+} from "./input/nav_autopilot";
+import { DOCK_REPLIES, GoalFloorGate, goalCanceled, goalRefusal } from "./input/goal_floor";
+import type { DockCmd, NavCancelCmd, NavGoalCmd } from "./wire/protocol_generated";
+import {
+  INITIAL_DOCK_STATE,
+  REASON_NO_LINK,
+  dockCancelCommand,
+  dockCanceledUpdate,
+  dockCommand,
+  dockUpdateFromEvent,
+  dockView,
+  firstDockSeq,
+  isDockEvent,
+  isDockLive,
+  reduceDock,
+  type DockServer,
+  type DockState,
+  type DockUpdate
+} from "./state/dock";
+import type { DockTileCommand } from "./scene/dock_tile";
 import { DEFAULT_BINDINGS } from "./input/teleop_config";
 import { createVoiceCapture } from "./input/voice_capture";
 import { createXrBootstrap, type XrBootstrap } from "./xr_bootstrap";
@@ -577,6 +603,8 @@ export function bootstrap(opts: BootstrapOptions): {
     // полу, план этажа, кнопка отмены, Shift+G). submitNavCommand объявлен ниже — вызов только
     // по действию оператора, к тому времени bootstrap уже прошёл. Цель при свободном руле ждёт его выдачи (#5766).
     onNavCommand: (cmd) => submitNavCommand(cmd),
+    // #6302: плитка «СТАНЦИЯ» — «НА СТАНЦИЮ» / «СО СТАНЦИИ» / «ОТМЕНА»; руль под команду — как у цели (#5766).
+    onDockCommand: (command) => submitDockCommand(command),
     onEmergencyStop: () => emergencyStop("ui_button"),
     onStopAction: pressStopAction,
     onNavNotify: (text, level) => toast.show(text, { level, autoHideMs: 4000 }),
@@ -652,6 +680,12 @@ export function bootstrap(opts: BootstrapOptions): {
   let operatorStop = new EmergencyLock();
   // Цель с плана или жестом при свободном руле (#5766): заявка на руль, цель уходит после выдачи (input/goal_floor.ts).
   const goalFloor = new GoalFloorGate<NavGoalCmd>();
+  // Плитка «СТАНЦИЯ» (#6302): состояние стыковки (state/dock.ts) и тот же гейт руля под команду `dock`.
+  const dockFloor = new GoalFloorGate<DockCmd>(DOCK_REPLIES);
+  let dock: DockState = INITIAL_DOCK_STATE;
+  let nextDockSeq = firstDockSeq();
+  // Виден ли узлу консоли сервер стыковки робота (robot_status.dock_service); узел старше поля не шлёт.
+  let dockServer: DockServer = "unknown";
   let padHeld = false;
   const desktopTeleop = createDesktopTeleop({
     fsm,
@@ -1939,6 +1973,8 @@ export function bootstrap(opts: BootstrapOptions): {
    */
   function noteRobotStatus(status: RobotStatus | null): void {
     bridge.setRobotStatus(status);
+    // #6302: сервер стыковки робота — плитке «СТАНЦИЯ» (кнопки гаснут, пока его нет).
+    dockServer = status?.dock_service ?? "unknown";
     const missing = serviceMissing(status);
     if (missing === robotServiceMissing) return;
     robotServiceMissing = missing;
@@ -2077,6 +2113,9 @@ export function bootstrap(opts: BootstrapOptions): {
             // #3151: статус nav-цели после разрыва — не факт (ADR-0018). Цель, ждавшая руля, не уйдёт (#5766).
             goalFloor.drop();
             bridge.nav.onDisconnected();
+            // #6302: судьба стыковки после разрыва — не факт; команда, ждавшая руля, не уйдёт.
+            dockFloor.drop();
+            applyDock({ kind: "disconnected" });
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
             // То же с роботом: «на связи», заряд и ход сказала консоль, которой больше не слышно (#5768).
@@ -2120,6 +2159,8 @@ export function bootstrap(opts: BootstrapOptions): {
             renderSubs();
             goalFloor.drop(); // #5766
             bridge.nav.onDisconnected(); // #3151
+            dockFloor.drop(); // #6302
+            applyDock({ kind: "disconnected" });
             bridge.statusHud.setRtt(null);
             noteRobotStatus(null);
             disconnected = true;
@@ -2310,6 +2351,14 @@ export function bootstrap(opts: BootstrapOptions): {
             if (goalFloor.settle(event)) releaseGoalFloor();
             // #5761: цель ушла в Nav2, а руль у нас — замок руля глушил бы Nav2: руль отдаётся автопилоту.
             handOverToAutopilot(event);
+            return;
+          }
+          // #6302: dock_ack / dock_nack / dock_status / dock_cancel_ack — плитке «СТАНЦИЯ», тем же путём, что цель.
+          if (isDockEvent(event)) {
+            const update = dockUpdateFromEvent(event);
+            if (update) applyDock(update);
+            if (dockFloor.settle(event)) releaseGoalFloor();
+            handOverDockToAutopilot(event);
             return;
           }
           // Ответы на заявку и отпускание руля по стику (avatar_acquire_floor / avatar_release_floor). Состояние
@@ -2800,6 +2849,8 @@ export function bootstrap(opts: BootstrapOptions): {
   let shownArmHudState: ArmHudState = "disarmed";
   // Цель, которую ведёт автопилот (#5761): её номер, пока она жива; null — автопилот не ведёт.
   let autopilotSeq: number | null = null;
+  // То же для стыковки (#6302): номер команды `dock`, которую автопилот ведёт.
+  let dockAutopilotSeq: number | null = null;
 
   /**
    * Команда слоя навигации (#5766). Консоль площадки пропускает цель только от держателя руля: при свободном руле
@@ -2817,6 +2868,42 @@ export function bootstrap(opts: BootstrapOptions): {
     if (goalFloor.submit(cmd, claim, Date.now()) === "send") return sendCmd(cmd);
     if (sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() })) return true;
     goalFloor.drop();
+    return false;
+  }
+
+  /** Обновить состояние стыковки и плитку «СТАНЦИЯ» (#6302). */
+  function applyDock(update: DockUpdate): void {
+    dock = reduceDock(dock, update);
+    showDock();
+  }
+
+  function showDock(): void {
+    bridge.setDock(dockView(dock, { connected: !disconnected, stop: operatorStop.active, server: dockServer }));
+  }
+
+  /**
+   * Кнопка плитки «СТАНЦИЯ» (#6302). Консоль пропускает `dock` только от держателя руля, как цель: при свободном
+   * руле команда ждёт его выдачи, после `dock_ack` руль отдаётся автопилоту. «ОТМЕНА» уходит и без руля.
+   */
+  function submitDockCommand(command: DockTileCommand): boolean {
+    if (command === "cancel") {
+      const dropped = dockFloor.drop();
+      if (dropped.waiting) applyDock(dockCanceledUpdate(dropped.waiting));
+      if (dropped.claimed) releaseGoalFloor();
+      return sendCmd(dockCancelCommand());
+    }
+    if (isDockLive(dock)) return false;
+    const cmd = dockCommand(nextDockSeq++, command);
+    applyDock({ kind: "sent", seq: cmd.seq, action: cmd.action });
+    // При стопе консоль откажет сама («аварийный стоп») — руль под команду не берём, как под цель.
+    const claim: FloorLabel = operatorStop.active || disconnected ? "unknown" : currentClaim();
+    if (dockFloor.submit(cmd, claim, Date.now()) === "send") {
+      if (sendCmd(cmd)) return true;
+    } else if (sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() })) {
+      return true;
+    }
+    dockFloor.drop();
+    applyDock({ kind: "nack", seq: cmd.seq, reason: REASON_NO_LINK });
     return false;
   }
 
@@ -2840,8 +2927,27 @@ export function bootstrap(opts: BootstrapOptions): {
     toast.show(AUTOPILOT_TOAST, { level: "info", autoHideMs: ARM_NOTE_MS });
   }
 
+  /** Стыковка ушла в сервер стыковки, а руль у этого сеанса: отпустить руль, иначе замок руля глушит её (#6302). */
+  function handOverDockToAutopilot(event: unknown): void {
+    const seq = dockHandover(event, dock, {
+      armed,
+      requested: armRequestedAtMs !== null,
+      floorMine: currentClaim() === "my"
+    });
+    if (seq === null) return;
+    dockAutopilotSeq = seq;
+    resetDesktop();
+    releaseFloorAndDisarm();
+    toast.show(DOCK_AUTOPILOT_TOAST, { level: "info", autoHideMs: ARM_NOTE_MS });
+  }
+
   /** Руль берут, пока автопилот ведёт цель: цель отменяется, иначе она проснётся, когда руль отпустят (#5761). */
   function cancelAutopilotGoal(): void {
+    // Стыковку, отданную автопилоту (#6302), руль отменяет так же, как цель.
+    if (dockAutopilotLive(dockAutopilotSeq, dock)) {
+      dockAutopilotSeq = null;
+      sendCmd(dockCancelCommand());
+    }
     if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) return;
     autopilotSeq = null;
     bridge.nav.cancel();
@@ -2860,12 +2966,15 @@ export function bootstrap(opts: BootstrapOptions): {
   function syncArmHud(): void {
     if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
     if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) autopilotSeq = null;
+    if (!dockAutopilotLive(dockAutopilotSeq, dock)) dockAutopilotSeq = null;
     const state = armHudState(armed || fsm.getState() === "armed", fsm.hasFloor());
     const cue = armedCue(shownArmHudState, state);
     shownArmHudState = state;
     if (cue !== null) hapticCue(cue);
     syncStopButton();
-    bridge.setArmState(state, operatorStop.active ? "СТОП" : autopilotSeq !== null ? AUTOPILOT_NOTE : armNote);
+    const autopilotNote =
+      autopilotSeq !== null ? AUTOPILOT_NOTE : dockAutopilotSeq !== null && dock.action ? DOCK_AUTOPILOT_NOTES[dock.action] : armNote;
+    bridge.setArmState(state, operatorStop.active ? "СТОП" : autopilotNote);
   }
 
   /**
@@ -2912,6 +3021,9 @@ export function bootstrap(opts: BootstrapOptions): {
     // Цель, ждавшая руля, не уходит (#5766): на плане — «НЕ ПРИНЯТО: аварийный стоп».
     const droppedGoal = goalFloor.drop().waiting;
     if (droppedGoal) bridge.nav.handleEvent(goalRefusal(droppedGoal.seq, "emergency_active"));
+    // То же с командой стыковки, ждавшей руля (#6302); идущую стыковку консоль отменит сама.
+    const droppedDock = dockFloor.drop().waiting;
+    if (droppedDock) applyDock({ kind: "nack", seq: droppedDock.seq, reason: "emergency_active" });
     music?.guard(true, false);
     resetDesktop();
     armed = false;
@@ -3005,12 +3117,17 @@ export function bootstrap(opts: BootstrapOptions): {
       if (goalStep.send) sendCmd(goalStep.send);
       if (goalStep.refuse) bridge.nav.handleEvent(goalStep.refuse);
       if (goalStep.release) releaseGoalFloor();
+      // #6302: то же для команды стыковки.
+      const dockStep = dockFloor.tick(currentClaim(), Date.now());
+      if (dockStep.send) sendCmd(dockStep.send);
+      if (dockStep.refuse) applyDock({ kind: "nack", seq: dockStep.refuse.seq, reason: dockStep.refuse.reason });
+      if (dockStep.release) releaseGoalFloor();
       // AV-19: relay teleop_heartbeat 10 Гц пока FSM в armed (== ARM+floor).
       // Источник живости — клиент; сервер не генерирует heartbeat-ы сам
       // (иначе dead-man теряет смысл). Шлём через общий tick, чтобы
       // пользоваться одним event-loop и не плодить setInterval.
       // Руль без взвода держат пульт (#6123) и цель, ждущая ответа консоли (#5766).
-      const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding());
+      const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding() || dockFloor.holding());
       if (hb) sendCmd(hb);
     }
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
@@ -3020,6 +3137,8 @@ export function bootstrap(opts: BootstrapOptions): {
       else if (armConfirmExpired(armRequestedAtMs, Date.now())) disarmLocally(ARM_NOTES.noAnswer);
     }
     syncArmHud();
+    // Кнопки «СТАНЦИИ» зависят от связи и стопа, а не только от событий стыковки.
+    showDock();
   }
 
   // Стражи шагов цикла ввода (issue #5672). Оба цикла — на экране и в шлеме — назначают следующий кадр первой

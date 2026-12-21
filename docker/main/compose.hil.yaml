@@ -28,6 +28,9 @@ services:
       # Добавочный наклон камеры OAK-D к проставке, градусы (#5790): тот же, что у камеры сима на песочнице (hil.sh
       # передаёт HIL_CAMERA_TILT_UP_DEG и туда, и сюда) - TF робота base_link → камера совпадает с кадром сима.
       - CAMERA_TILT_UP_DEG=${HIL_CAMERA_TILT_UP_DEG:-0}
+      # Курс лидара (#6715): на роботе URDF ставит звено lslidar_n10 на -7,7° (ноль данных N10). Лидар Gazebo идеальный,
+      # xacro сима (sim:=true) даёт 0 - здесь тот же 0, иначе облако сима в base_link повернулось бы на 7,7°.
+      - LIDAR_MOUNT_YAW_DEG=0
 
   twist-mux:
     environment:

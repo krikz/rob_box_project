@@ -808,56 +808,12 @@
     },
   },
 
-  /// QoS overwrite: make large visualization topics droppable.
-  ///
-  /// Problem: rtabmap publishes cloud_map with RELIABLE QoS (CongestionControl::Block).
-  /// At loop closure, cloud_map can be 10-200MB. If the Zenoh router's TCP buffer fills
-  /// up (e.g. RViz subscriber on slow WiFi), Zenoh closes the entire transport session —
-  /// rtabmap loses ALL input topics (camera, lidar) and freezes.
-  /// On the receiving side (Vision Pi) the same happens after optimize_map/finish_mapping:
-  /// a full session queue closes the whole transport and kills ALL topics.
-  ///
-  /// Fix: override congestion_control to "drop" for ALL rtabmap output topics.
-  /// Covers cloud_map, cloud_obstacles, cloud_ground, cloud_empty_space, grid_map,
-  /// proj_map, mapData (heaviest at high WM), and any future rtabmap outputs.
-  /// The message will be silently skipped if the network is congested, but the
-  /// Zenoh transport stays alive. ROS2 subscribers see no QoS incompatibility.
-  /// Root cause: at WM=200+ loop closure triggers massive mapData + grid_map publish,
-  /// which with RELIABLE/CongestionControl::Block would freeze then kill transport.
-  qos: {
-    publication: [
-      {
-        key_exprs: [
-          "rt/rtabmap/**",
-        ],
-        config: {
-          congestion_control: "drop",
-        },
-      },
-      {
-        /// nav2 costmap topics can also be large/frequent and block transport.
-        key_exprs: [
-          "rt/local_costmap/**",
-          "rt/global_costmap/**",
-        ],
-        config: {
-          congestion_control: "drop",
-        },
-      },
-      {
-        /// OAK-D / ceiling cameras publish raw image streams (image_raw).
-        /// These are the heaviest Vision-Pi topics and, without drop, flood
-        /// the Zenoh router, stall RELIABLE cmd_vel delivery on Main Pi and
-        /// kill the transport (symptom: wheels stop, any new subscriber
-        /// re-syncs and they spin again — rmw_zenoh#1031 class).
-        key_exprs: [
-          "rt/camera/**",
-          "rt/ceiling_camera/**",
-        ],
-        config: {
-          congestion_control: "drop",
-        },
-      },
-    ],
-  },
+  /// Своих правил qos.publication здесь нет (#6441). rmw_zenoh сам ставит издателям
+  /// congestion control DROP, кроме RELIABLE + KEEP_ALL (тем — BLOCK): docs/design.md
+  /// пакета, раздел «Quality of Service». Прежний блок задавал drop по ключам rt/rtabmap/**,
+  /// rt/*costmap/**, rt/camera/**, rt/ceiling_camera/** — таких ключей нет ни на Humble
+  /// (rmw_zenoh 0.1.x), ни на Lyrical (0.10.9): у узла ключ темы <домен>/<тема>/<тип>/<хеш>.
+  /// Блок не действовал (замер ключей на роутере, 19.12.2026). Нужно своё правило — ключ
+  /// без приставки сессии, например "*/rtabmap/**"; у тем с uint8[] на Lyrical есть
+  /// второй ключ …/_buf_cpu, поэтому правило кончается на /**.
 }

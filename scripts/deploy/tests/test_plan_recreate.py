@@ -124,6 +124,71 @@ def test_same_image_under_a_new_tag_keeps_the_old_tag_and_a_changed_image_does_n
     assert any("VOICE_ASSISTANT_TAG" in note and "образ сменился" in note for note in plan.notes)
 
 
+def test_same_content_under_a_new_id_keeps_the_old_tag():
+    """20.12.2026: `telegram-bot` наборов `test-0f996a7` и `test-f067df2` — 35 одинаковых слоёв, отличие только в
+    `history[53].created`, а ID другой. Выкатка с `restart_scope=changed` пересоздавала его зря."""
+    state = _state()
+    state.image_contents = {"sha256:va-new": "same", "sha256:va-old": "same"}
+    plan = _plan(state)
+    assert plan.keep == {"NAV2_TAG": "dev-old", "VOICE_ASSISTANT_TAG": "dev-old"}
+    assert plan.force == {}
+    assert any(
+        "voice-assistant: ID образа под dev-new другой (va-new против va-old), содержимое то же" in note
+        for note in plan.notes
+    )
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [{"sha256:va-new": "a", "sha256:va-old": "b"}, {"sha256:va-new": "a"}, {"sha256:va-old": "a"}, {}],
+)
+def test_different_or_unknown_content_is_a_changed_image(contents):
+    state = _state()
+    state.image_contents = dict(contents)
+    plan = _plan(state)
+    assert "VOICE_ASSISTANT_TAG" not in plan.keep
+    assert any("VOICE_ASSISTANT_TAG" in note and "образ сменился" in note for note in plan.notes)
+
+
+def test_router_rebuilt_with_the_same_content_is_not_recreated():
+    state = _state()
+    state.image_ids[f"{PREFIX}:zenoh-router-1.10.2"] = "sha256:z-rebuilt"
+    assert any("роутер zenoh-router пересоздаётся" in note for note in _plan(state).notes), "ID другой, содержимое неизвестно"
+    state.image_contents = {"sha256:z-rebuilt": "k", "sha256:z": "k"}
+    plan = _plan(state)
+    assert not any("пересоздаётся" in note for note in plan.notes)
+    assert plan.force == {}
+
+
+def _inspect_item(**overrides):
+    """Ответ `docker image inspect` на один образ — только поля, которые читает сверка, и время сборки."""
+    item = {
+        "Id": "sha256:aaa",
+        "Created": "2026-12-20T08:48:14.322977223Z",
+        "RootFS": {"Type": "layers", "Layers": ["sha256:l1", "sha256:l2"]},
+        "Config": {"Env": ["A=1"], "Cmd": ["run"], "WorkingDir": "/ws", "Labels": {"rob-box.source-hash": "h"}},
+        "Os": "linux",
+        "Architecture": "arm64",
+        "Variant": "v8",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_content_key_ignores_build_time_and_id_but_not_layers_or_settings():
+    base = plan_recreate.content_key(_inspect_item())
+    assert plan_recreate.content_key(_inspect_item(Id="sha256:bbb", Created="2026-12-20T08:49:21.30039723Z")) == base
+    noisy = dict(_inspect_item()["Config"], Hostname="buildkitsandbox", Image="sha256:parent", Domainname="")
+    assert plan_recreate.content_key(_inspect_item(Config=noisy)) == base
+    assert plan_recreate.content_key(_inspect_item(RootFS={"Type": "layers", "Layers": ["sha256:l1", "sha256:l3"]})) != base
+    assert plan_recreate.content_key(_inspect_item(RootFS={"Type": "layers", "Layers": ["sha256:l2", "sha256:l1"]})) != base
+    changed_env = dict(_inspect_item()["Config"], Env=["A=2"])
+    assert plan_recreate.content_key(_inspect_item(Config=changed_env)) != base
+    changed_label = dict(_inspect_item()["Config"], Labels={"rob-box.source-hash": "other"})
+    assert plan_recreate.content_key(_inspect_item(Config=changed_label)) != base
+    assert plan_recreate.content_key(_inspect_item(Architecture="amd64")) != base
+
+
 def test_container_already_on_the_new_tag_needs_nothing():
     state = _state()
     state.containers["nav2"] = _container("nav2", "nav2", "dev-new", "sha256:nav2")
@@ -433,6 +498,8 @@ case "$*" in
     ref="${*: -1}"
     if grep -qxF "$ref" "$FAKE_DIR/missing" 2>/dev/null; then exit 1; fi
     case "$ref" in *voice-assistant*dev-new) echo sha256:va-new ;; *voice-assistant*) echo sha256:va-old ;; *) echo sha256:nav2 ;; esac ;;
+  "image inspect sha256:"*)
+    if [ -f "$FAKE_DIR/images.json" ]; then cat "$FAKE_DIR/images.json"; else echo "[]"; echo "Error: No such image" >&2; exit 1; fi ;;
   "tag "*) ;;
   "pull --quiet "*)
     ref="${*: -1}"
@@ -672,6 +739,31 @@ def test_board_read_pulls_a_missing_image_of_a_running_service_before_comparing(
     assert f"# скачан образ {_ref('nav2', 'dev-new')}" in result.stdout
     calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
     assert [call for call in calls if call.startswith("docker pull")] == [f"docker pull --quiet {_ref('nav2', 'dev-new')}"]
+
+
+@needs_posix
+def test_board_read_keeps_a_rebuilt_image_with_the_same_content(tmp_path):
+    """Новый ID, те же слои и настройки запуска: тег остаётся, в отчёте — почему. Сменились слои — образ другой."""
+    project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1))
+    same = {"RootFS": {"Type": "layers", "Layers": ["sha256:l1"]}, "Config": {"Cmd": ["run"]}, "Os": "linux"}
+    images = [
+        {"Id": "sha256:va-old", "Created": "2026-12-20T08:48:14Z", **same},
+        {"Id": "sha256:va-new", "Created": "2026-12-20T12:40:02Z", **same},
+        {"Id": "sha256:nav2", "Created": "2026-12-19T10:00:00Z", **dict(same, RootFS={"Layers": ["sha256:n1"]})},
+    ]
+    (tmp_path / "fake" / "images.json").write_text(json.dumps(images), encoding="utf-8")
+    result = _run_planner(project, env)
+    assert result.returncode == 0, result.stderr
+    assert "export VOICE_ASSISTANT_TAG=dev-old" in result.stdout
+    assert "export NAV2_TAG=dev-old" in result.stdout
+    assert "# voice-assistant: ID образа под dev-new другой (va-new против va-old), содержимое то же" in result.stdout
+
+    images[1]["RootFS"] = {"Type": "layers", "Layers": ["sha256:l2"]}
+    (tmp_path / "fake" / "images.json").write_text(json.dumps(images), encoding="utf-8")
+    result = _run_planner(project, env)
+    assert result.returncode == 0, result.stderr
+    assert "export VOICE_ASSISTANT_TAG" not in result.stdout
+    assert "VOICE_ASSISTANT_TAG: образ сменился (dev-old → dev-new)" in result.stdout
 
 
 @needs_posix

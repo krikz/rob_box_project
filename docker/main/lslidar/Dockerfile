@@ -6,17 +6,17 @@
 # §4.3 вариант «б» — ЛОКАЛЬНАЯ builder-стадия).
 #
 # ЧТО РЕАЛЬНО УХОДИТ ИЗ РАНТАЙМА этим швом:
-#   - ros-humble-rosidl-default-generators (кодогенератор .msg → .c/.cpp/.py)
-#   - ros-humble-ament-cmake (build-система)
+#   - ros-lyrical-rosidl-default-generators (кодогенератор .msg → .c/.cpp/.py)
+#   - ros-lyrical-ament-cmake (build-система)
 #   - libboost-dev, libboost-thread-dev (заголовки Boost; в рантайме нужна
-#     только разделяемая библиотека, см. libboost-thread1.74.0 ниже)
+#     только разделяемая библиотека, см. libboost-thread1.90.0 ниже)
 #   - /ws/src с клоном github.com/Lslidar/lslidar_ros2_driver и /ws/build
 #
 # Плюс изоляция сетевой зависимости: `git clone` с github.com/Lslidar живёт
 # только в builder-стадии — это и есть заявленный смысл этапа 5 плана.
 #
 # ЧТО НЕ УХОДИТ (план §2.1): компилятор, cmake, colcon, git наследуются от
-# ghcr.io/krikz/rob_box_base:pcl (через ros:humble-ros-base) и остаются в
+# ghcr.io/krikz/rob_box_base:pcl (через ros:lyrical-ros-base) и остаются в
 # рантайме — обе стадии на одном BASE_IMAGE. Образ НЕ «без компилятора».
 ARG BASE_IMAGE=ghcr.io/krikz/rob_box_base:pcl
 
@@ -61,13 +61,13 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # Все необходимые рантайм-пакеты (rmw-zenoh-cpp, PCL, diagnostic-updater,
 # libpcap, boost) уже установлены в базовом образе. Здесь — только то, что
 # нужно дополнительно ДЛЯ СБОРКИ драйвера.
-RUN apt-get update && apt-get install -y \
-    ros-humble-rosidl-default-generators \
-    ros-humble-rosidl-default-runtime \
-    ros-humble-builtin-interfaces \
-    ros-humble-std-msgs \
-    ros-humble-sensor-msgs \
-    ros-humble-ament-cmake \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
+    ros-lyrical-rosidl-default-generators \
+    ros-lyrical-rosidl-default-runtime \
+    ros-lyrical-builtin-interfaces \
+    ros-lyrical-std-msgs \
+    ros-lyrical-sensor-msgs \
+    ros-lyrical-ament-cmake \
     libboost-dev \
     libboost-thread-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -78,10 +78,37 @@ WORKDIR /ws/src
 # Клонируем LSLIDAR N10 драйвер (ветка M10P/N10P для N10)
 RUN git clone --depth 1 -b M10P/N10P https://github.com/Lslidar/lslidar_ros2_driver.git
 
+# Lyrical (#6302): в ament_cmake 2.8 функции ament_target_dependencies нет (в Kilted она устарела, в Lyrical удалена —
+# в пакете ament_cmake_target_dependencies остался только ament_get_recursive_properties.cmake). Драйвер зовёт её один
+# раз, и сборка падала: CMake Error «Unknown CMake command "ament_target_dependencies"». Тот же вызов — через цели,
+# которые эти пакеты экспортируют сами (сигнатура без PUBLIC/PRIVATE, как у target_link_libraries строкой выше).
+# Ветка M10P/N10P не меняется с 2023 г. (8bb760c8f6); правка написана под её текст: другой коммит драйвера или другой
+# текст строки — сборка остановится здесь, а не соберёт драйвер без зависимостей.
+ARG LSLIDAR_DRIVER_COMMIT=8bb760c8f66c1b6964caaf3cf6f7a2a0ea24cefa
+RUN test "$(git -C lslidar_ros2_driver rev-parse HEAD)" = "$LSLIDAR_DRIVER_COMMIT" && \
+    f=lslidar_ros2_driver/lslidar_driver/CMakeLists.txt && \
+    sed -i 's/^ament_target_dependencies(lslidar_driver_node rclcpp std_msgs lslidar_msgs sensor_msgs diagnostic_updater pcl_conversions)$/target_link_libraries(lslidar_driver_node rclcpp::rclcpp ${std_msgs_TARGETS} ${lslidar_msgs_TARGETS} ${sensor_msgs_TARGETS} diagnostic_updater::diagnostic_updater pcl_conversions::pcl_conversions)/' "$f" && \
+    grep -qxF 'target_link_libraries(lslidar_driver_node rclcpp::rclcpp ${std_msgs_TARGETS} ${lslidar_msgs_TARGETS} ${sensor_msgs_TARGETS} diagnostic_updater::diagnostic_updater pcl_conversions::pcl_conversions)' "$f" && \
+    ! grep -rq ament_target_dependencies lslidar_ros2_driver
+
+# Остановка (#6302). Драйвер ставит свой обработчик SIGINT (my_hander в lslidar_driver.cc): печать номера сигнала и
+# abort(). Любая остановка узла кончалась SIGABRT с дампом памяти (для launch — «process has died … exit code -6»).
+# Убрать обработчик мало: rclcpp ловит SIGINT, но цикл чтения порта (receive_data → polling) rclcpp::ok() не смотрит и
+# без данных от лидара не выходит никогда. Поэтому обработчик остаётся, только вместо abort() — _exit(0): выход сразу,
+# как и был, но с кодом 0 и без дампа. Узел ничего не пишет на диск, сессию zenoh роутер закрывает по разрыву — как и
+# после abort(). Замер 20.12.2026 (образ Lyrical amd64, порт — pty без данных): как было — код 134 (2 из 2); без
+# обработчика — процесс жив и через 10 с после SIGINT; с _exit(0) — код 0 сразу (2 из 2). Правка — под текст коммита
+# 8bb760c8f6: abort() в файле ровно один, в обработчике; иначе сборка остановится здесь.
+RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
+    test "$(grep -c 'abort();' "$f")" = 1 && \
+    sed -i 's/abort();/_exit(0);/' "$f" && \
+    test "$(grep -c '_exit(0);' "$f")" = 1 && \
+    ! grep -q 'abort()' "$f"
+
 # Собираем все пакеты из репозитория
 # ВАЖНО: конфиги и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
-# - ./config:/config/shared:ro (общие конфиги: zenoh, cyclonedds)
+# - ./config:/config/shared:ro (общие конфиги: zenoh)
 # - ./lslidar/config:/config/lslidar:ro (конфиги lslidar)
 # - ./lslidar/scripts:/scripts:ro (скрипт запуска)
 #
@@ -96,7 +123,7 @@ RUN git clone --depth 1 -b M10P/N10P https://github.com/Lslidar/lslidar_ros2_dri
 # на сборочном хосте под qemu).
 WORKDIR /ws
 SHELL ["/bin/bash", "-c"]
-RUN source /opt/ros/humble/setup.bash && \
+RUN source /opt/ros/lyrical/setup.bash && \
     colcon build --parallel-workers 1 --executor sequential
 
 # ============================================================
@@ -133,22 +160,44 @@ RUN if [ -n "$APT_PROXY" ]; then \
 
 # Рантайм-зависимости драйвера. БЕЗ rosidl-генераторов, ament-cmake и
 # -dev-пакетов Boost.
-# libboost-thread1.74.0 — разделяемая библиотека, к которой линкуется драйвер
+# libboost-thread1.90.0 — разделяемая библиотека, к которой линкуется драйвер
 # (раньше приходила транзитивно вместе с libboost-thread-dev). Версия в имени
-# пакета — жёсткая для Ubuntu 22.04 jammy, на которой стоит база humble;
-# при смене дистрибутива имя придётся обновить (сборка упадёт явно, не молча).
-RUN apt-get update && apt-get install -y \
-    ros-humble-rosidl-default-runtime \
-    ros-humble-builtin-interfaces \
-    ros-humble-std-msgs \
-    ros-humble-sensor-msgs \
-    libboost-thread1.74.0 \
+# пакета — жёсткая: Boost по умолчанию в Ubuntu 26.04 resolute (база Lyrical) —
+# 1.90 (libboost-thread-dev 1.90.0.1ubuntu3). На jammy (Humble) было 1.74.0,
+# в resolute такого пакета нет — apt падал «Unable to locate package» (#6302).
+# Сменится Boost по умолчанию — имя придётся обновить; проверка ниже (ldd после
+# COPY) не даст собрать образ, в котором драйвер не находит свою .so.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
+    ros-lyrical-rosidl-default-runtime \
+    ros-lyrical-builtin-interfaces \
+    ros-lyrical-std-msgs \
+    ros-lyrical-sensor-msgs \
+    libboost-thread1.90.0 \
     && rm -rf /var/lib/apt/lists/*
 
 # colcon workspace из builder-стадии — единственный продукт сборки, который
 # обязан пересечь шов (план §2.2). Клон драйвера (/ws/src) и /ws/build
 # в рантайм не попадают.
 COPY --from=builder /ws/install /ws/install
+
+# Шов builder → рантайм: каждая программа и библиотека драйвера находит свои .so. Без этой проверки
+# пропавшая библиотека (как libboost-thread при смене дистрибутива) всплывает только при старте узла на плате.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN source /opt/ros/lyrical/setup.bash && source /ws/install/setup.bash && \
+    missing="$( { find /ws/install -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null || true; } \
+        | { grep 'not found' || true; } | sort -u)" && \
+    if [ -n "$missing" ]; then echo "lslidar: не найдены библиотеки:" >&2; echo "$missing" >&2; exit 1; fi
+
+# Сторож старта (#6302). Контейнер стартует `exec ros2 launch /config/lslidar/lslidar_headless_launch.py`
+# (start_lslidar.sh); файл запуска в образ не копируется — его монтирует compose из docker/main/config/lslidar.
+# Здесь тот же файл подключается из контекста сборки (docker/main) только на время этой команды и читается тем
+# `ros2`, которым пойдёт старт: файл запуска или его импорт, которых этот интерпретатор не видит, роняют сборку,
+# а не контейнер на плате (так падал голос на Lyrical — находка Зуба, доска KEK 20:02Z). --show-args только читает
+# описание запуска, узлы не стартуют. `ros2 pkg executables` — что узел, который файл запускает, установлен.
+RUN --mount=type=bind,source=config/lslidar,target=/config/lslidar \
+    source /opt/ros/lyrical/setup.bash && source /ws/install/setup.bash && \
+    ros2 launch /config/lslidar/lslidar_headless_launch.py --show-args >/dev/null && \
+    ros2 pkg executables lslidar_driver | grep -x 'lslidar_driver lslidar_driver_node' >/dev/null
 
 WORKDIR /ws
 

@@ -6,7 +6,7 @@
 #                      пусто (по умолчанию в боевом compose) → IMU выключен: узел не стартует, контейнер спит,
 #                      чтобы restart: unless-stopped не крутил его по кругу.
 
-source /opt/ros/humble/setup.bash
+source /opt/ros/lyrical/setup.bash
 # USE_SIM_TIME=true только в профиле docker/sim (Gazebo); на роботе false.
 source /ros_scripts/use_sim_time.sh
 

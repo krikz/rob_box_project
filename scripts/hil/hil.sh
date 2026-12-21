@@ -28,8 +28,10 @@
 #      В контейнере gazebo сторож (docker/sim/hil_run.sh): при живом /controller_manager
 #      робота Gazebo не стартует, второй контроллер позже — Gazebo гасится;
 #   6. ждём: в графе ровно один /controller_manager, контейнер ros2-control не работает —
-#      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel_unstamped
-#      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов;
+#      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel (команды
+#      контроллера, TwistStamped) ровно один подписчик и у /diff_drive_controller/cmd_vel_unstamped
+#      (выход twist_mux) ровно один — штамповщик twist_stamper (§5.1). Иначе сим гасится, робот
+#      остаётся без моторов;
 #   7. контроллеры сима joint_state_broadcaster и diff_drive_controller — active (#5295): выключенные
 #      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой;
 #   8. при HIL_SIM_VISION=true (#5801) — зрение на кадре камеры сима: на Vision Pi поднимается декодер
@@ -208,7 +210,7 @@ e2e_probe() {
     # Одинарные кавычки в q('...') намеренны: этот скрипт раскрывается удалённым
     # bash -c на Sound Pi, локального раскрытия $( ) и $out здесь быть не должно.
     # shellcheck disable=SC2016
-    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
+    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash; "'source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
 }
 
 # e2e_guard: on/off пересоздают ${SOUND_SWITCH[@]} (docker compose up -d), а рекреация
@@ -274,7 +276,8 @@ pre_ready_of() {
 }
 
 # svc_verdict <имя> <статус после off> [готовность после off].
-# ok — running и (healthy|none); warn — не работает, но и до on не работал и не был healthy;
+# ok — running и (healthy|none); warn — не работает, но и до on не работал и не был healthy, или был running:unhealthy
+# до on и остался running/unhealthy;
 # fail — иначе, в том числе running+unhealthy. Готовность не передана — none (старые вызовы).
 svc_verdict() {
     local name="$1" after="$2" ready="${3:-none}" before prior
@@ -286,6 +289,9 @@ svc_verdict() {
     before=$(pre_status_of "$name")
     prior=$(pre_ready_of "$name")
     if [ "$after" != running ] && [ "$before" != running ] && [ "$prior" != healthy ]; then
+        echo warn
+    elif [ "$after" = running ] && [ "$ready" = unhealthy ] && [ "$before" = running ] && [ "$prior" = unhealthy ]; then
+        # Нерабочий и до on, таким и остался (испытание Lyrical 20.12.2026) — off его не ухудшил.
         echo warn
     else
         echo fail
@@ -624,7 +630,7 @@ vision_ceiling_up() {
         sleep 5
     done
     log "жду первую выдачу детектора меток потолка ($VISION_CEILING_DETECTIONS), до $HIL_VISION_FRAME_S с"
-    if ! out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t $(q "$HIL_VISION_FRAME_S") bash -c $(q "source /opt/ros/humble/setup.bash && ros2 topic echo --once $VISION_CEILING_DETECTIONS")"); then
+    if ! out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t $(q "$HIL_VISION_FRAME_S") bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash && ros2 topic echo --once $VISION_CEILING_DETECTIONS")"); then
         rsh "$HIL_VISION_HOST" "docker logs --tail 15 $(q "$VISION_CEILING") 2>&1" | sed 's/^/    /' >&2 || true
         die "Vision: за $HIL_VISION_FRAME_S с детектор меток потолка ничего не выдал — кадр потолочной камеры сима не дошёл до Vision Pi; журнал $VISION_CEILING выше"
     fi
@@ -632,7 +638,7 @@ vision_ceiling_up() {
     log "✅ потолочная камера работает на кадре сима: детектор выдал кадр, меток в нём $tags"
     # JPEG для консоли и шлема (#5887): без издателя панель потолка в шлеме пустая, но детектор меток работает —
     # предупреждение, не отказ.
-    if out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t 20 bash -c $(q "source /opt/ros/humble/setup.bash && ros2 topic info $VISION_CEILING_JPEG")") \
+    if out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t 20 bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash && ros2 topic info $VISION_CEILING_JPEG")") \
         && grep -q -E '^Publisher count: [1-9]' <<<"$out"; then
         log "✅ JPEG потолка для консоли и шлема: $VISION_CEILING_JPEG объявлена"
     else
@@ -757,13 +763,18 @@ sim_cm_count() {
     fi
     printf '%s\n' "$out" | grep -E '^[0-9]+$' | tail -n 1 | grep . || echo -
 }
-# Подписчики /diff_drive_controller/cmd_vel_unstamped (§5.1): норма HIL — 1 (только Gazebo).
-# «-» — gazebo не работает или topic info не ответил.
+# Подписчики тем команд (§5.1). Lyrical (#6302): diff_drive_controller 6.x слушает только
+# /diff_drive_controller/cmd_vel (TwistStamped) — контроллеры считаем по ней: норма HIL — 1 (только Gazebo),
+# два — ещё слушает ros2-control робота. Выход twist_mux /diff_drive_controller/cmd_vel_unstamped слушает уже
+# не контроллер, а штамповщик twist_stamper из контейнера twist-mux робота: норма — тоже 1; ни одного —
+# команды до сима не дойдут, два — каждая команда придёт контроллеру дважды. По одной теме unstamped второй
+# контроллер больше не виден. «-» — gazebo не работает или topic info не ответил.
+CMD_VEL_DRIVE="/diff_drive_controller/cmd_vel"
 CMD_VEL_UNSTAMPED="/diff_drive_controller/cmd_vel_unstamped"
-sim_cmd_vel_subs() {
+sim_topic_subs() {  # sim_topic_subs <тема>
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "$SIM_TOOL ros2 topic info $(q "$CMD_VEL_UNSTAMPED") 2>/dev/null") || rc=$?
+        "$SIM_TOOL ros2 topic info $(q "$1") 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
@@ -771,7 +782,7 @@ sim_cmd_vel_subs() {
     printf '%s\n' "$out" | sed -n 's/^Subscription count: *//p' | tail -n 1 | grep -E '^[0-9]+$' || echo -
 }
 # Контроллеры сима (#5295). Гейт выше проходит и с выключенными контроллерами: /controller_manager в графе
-# один, а подписку на cmd_vel_unstamped diff_drive_controller создаёт ещё на configure. Без active у него нет
+# один, а подписку на cmd_vel diff_drive_controller создаёт ещё на configure. Без active у него нет
 # одометрии и TF odom, без joint_state_broadcaster — joint_states: «HIL включён», а робот в симе не едет
 # (Depot 09.12.2026, дважды за ночь: песочница занята, spawner не дождался). Строки «имя состояние»;
 # «timeout» — проба не ответила за срок.
@@ -967,10 +978,10 @@ check_camera_geometry() {
     local tilt pick robot sim
     tilt=$(q "$HIL_CAMERA_TILT_UP_DEG")
     pick="grep -A3 'name=\"camera_joint\"' | grep -o '<origin[^>]*>'"
-    robot=$(rsh "$HIL_MAIN_HOST" "docker exec -e CAMERA_TILT_UP_DEG=$tilt robot-state-publisher bash -c 'source /opt/ros/humble/setup.bash && xacro $main_xacro' | $pick") || robot=""
+    robot=$(rsh "$HIL_MAIN_HOST" "docker exec -e CAMERA_TILT_UP_DEG=$tilt robot-state-publisher bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && xacro $main_xacro' | $pick") || robot=""
     [ -n "$robot" ] \
         || die "камера: URDF робота не собран (robot-state-publisher на $HIL_MAIN_HOST, $main_xacro) — сверить камеру робота и сима нечем"
-    sim=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e CAMERA_TILT_UP_DEG=$tilt --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | $pick") || sim=""
+    sim=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e CAMERA_TILT_UP_DEG=$tilt --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | $pick") || sim=""
     [ -n "$sim" ] \
         || die "камера: URDF сима не собран (образ $HIL_SIM_IMAGE на песочнице, $sim_xacro) — сверить камеру робота и сима нечем"
     [ "$robot" = "$sim" ] \
@@ -990,7 +1001,7 @@ check_ceiling_camera_support() {
     local sensors
     rsh "$HIL_SANDBOX_HOST" "grep -q 'ceiling_camera:=' $(q "$HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml")" \
         || die "потолочная камера сима: compose песочницы ($HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml) не передаёт ceiling_camera — обнови чекаут песочницы до develop или запусти с HIL_SIM_CEILING_CAMERA=false"
-    sensors=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e SIM_CEILING_CAMERA=true --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | grep -c 'ceiling_camera_sensor'") || sensors=0
+    sensors=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e SIM_CEILING_CAMERA=true --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | grep -c 'ceiling_camera_sensor'") || sensors=0
     [ "${sensors:-0}" -ge 1 ] \
         || die "потолочная камера сима: в URDF образа $HIL_SIM_IMAGE нет сенсора ceiling_camera_sensor — собери образ сима с develop (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .) или запусти с HIL_SIM_CEILING_CAMERA=false"
     log "потолочная камера сима: образ $HIL_SIM_IMAGE и чекаут песочницы её знают ($HIL_SIM_CEILING_CAMERA_HZ кадров в секунду)"
@@ -1239,8 +1250,8 @@ cmd_on() {
         esac
     fi
 
-    log "жду ровно один /controller_manager и одного подписчика $CMD_VEL_UNSTAMPED (§5.1), до $HIL_WAIT_CM_S с"
-    local deadline=$(( $(date +%s) + HIL_WAIT_CM_S )) cm gz subs
+    log "жду ровно один /controller_manager и по одному подписчику $CMD_VEL_DRIVE и $CMD_VEL_UNSTAMPED (§5.1), до $HIL_WAIT_CM_S с"
+    local deadline=$(( $(date +%s) + HIL_WAIT_CM_S )) cm gz subs stampers
     while :; do
         gz=$(sim_gazebo_state)
         case "$gz" in
@@ -1262,18 +1273,30 @@ cmd_on() {
             *" running "*) sim_down; die "ros2-control робота работает ($st) — Gazebo погашен; hil.sh off" ;;
         esac
         if [ "$cm" = 1 ]; then
-            # §5.1: один подписчик cmd_vel_unstamped (Gazebo); два — ещё слушает ros2-control.
-            subs=$(sim_cmd_vel_subs)
-            if [ "$subs" = 1 ]; then
-                log "✅ /controller_manager ровно один, $CMD_VEL_UNSTAMPED подписчиков: 1, ros2-control робота: ${st#ros2-control }"
-                break
-            fi
+            # §5.1: один подписчик команд контроллера (Gazebo); два — ещё слушает ros2-control робота.
+            subs=$(sim_topic_subs "$CMD_VEL_DRIVE")
+            stampers=
             if [ "$subs" = timeout ]; then
                 sim_gate_evidence
-                die "контейнер gazebo жив, проба подписчиков $CMD_VEL_UNSTAMPED не ответила за ${HIL_PROBE_TIMEOUT_S} с"
+                die "контейнер gazebo жив, проба подписчиков $CMD_VEL_DRIVE не ответила за ${HIL_PROBE_TIMEOUT_S} с"
             fi
-            if [ "$subs" != 0 ] && [ "$subs" != - ]; then
-                die "$CMD_VEL_UNSTAMPED подписчиков: $subs (ждали 1)"
+            if [ "$subs" != 1 ] && [ "$subs" != 0 ] && [ "$subs" != - ]; then
+                die "$CMD_VEL_DRIVE подписчиков: $subs (ждали 1)"
+            fi
+            if [ "$subs" = 1 ]; then
+                # Выход twist_mux слушает ровно один штамповщик twist_stamper (контейнер twist-mux робота).
+                stampers=$(sim_topic_subs "$CMD_VEL_UNSTAMPED")
+                if [ "$stampers" = 1 ]; then
+                    log "✅ /controller_manager ровно один, $CMD_VEL_DRIVE подписчиков: 1, $CMD_VEL_UNSTAMPED подписчиков: 1 (twist_stamper), ros2-control робота: ${st#ros2-control }"
+                    break
+                fi
+                if [ "$stampers" = timeout ]; then
+                    sim_gate_evidence
+                    die "контейнер gazebo жив, проба подписчиков $CMD_VEL_UNSTAMPED не ответила за ${HIL_PROBE_TIMEOUT_S} с"
+                fi
+                if [ "$stampers" != 0 ] && [ "$stampers" != - ]; then
+                    die "$CMD_VEL_UNSTAMPED подписчиков: $stampers (ждали 1 — штамповщик twist_stamper)"
+                fi
             fi
         elif [ "$cm" != 0 ] && [ "$cm" != - ]; then
             die "/controller_manager в графе: $cm (ждали 1)"
@@ -1281,7 +1304,10 @@ cmd_on() {
         if [ "$(date +%s)" -ge "$deadline" ]; then
             if [ "$cm" = 1 ]; then
                 sim_gate_evidence
-                die "за $HIL_WAIT_CM_S с у $CMD_VEL_UNSTAMPED не ровно 1 подписчик (сейчас ${subs:--})"
+                if [ "$subs" = 1 ]; then
+                    die "за $HIL_WAIT_CM_S с у $CMD_VEL_UNSTAMPED не ровно 1 подписчик (сейчас ${stampers:--}): штамповщик twist_stamper робота не слушает выход twist_mux — команды до сима не дойдут"
+                fi
+                die "за $HIL_WAIT_CM_S с у $CMD_VEL_DRIVE не ровно 1 подписчик (сейчас ${subs:--})"
             fi
             # #5138: сырьё и причина — пока контейнер жив. sim_down после, иначе логи уже не снять.
             _cm_inspect=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f 'Status={{.State.Status}} RestartCount={{.RestartCount}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}}' $(q "$HIL_SIM_PREFIX-gazebo")" 2>/dev/null | grep . || true)
@@ -1360,15 +1386,18 @@ svc_ready_word() {  # svc_ready_word <host> <контейнер>
 # off ждёт готовности: свежий Health.Status этого запуска, окно HIL_OFF_READY_S.
 # Пишет в OFF_READY_FAIL строки «имя<TAB>причина». Пусто — каждый сервис с HEALTHCHECK
 # вышел в healthy (или HEALTHCHECK нет и контейнер running). starting на границе окна —
-# ещё не готовность: последняя проба допишет fail.
+# ещё не готовность: последняя проба допишет fail. Не работает и до on (warn кода) — в OFF_READY_WARN
+# тем же видом: замок это не держит, но готовность печатается честно (#6302).
 # set -- здесь нельзя: затрёт позиционные параметры off.
 off_wait_ready() {  # off_wait_ready <момент возврата RFC3339>
     local returned="$1" deadline now host name line reason waiting names
     OFF_READY_FAIL=""
+    OFF_READY_WARN=""
     deadline=$(( $(date +%s) + HIL_OFF_READY_S ))
     while :; do
         now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
         OFF_READY_FAIL=""
+        OFF_READY_WARN=""
         waiting=0
         for host in "$HIL_MAIN_HOST" "$HIL_VISION_HOST" "$HIL_SOUND_HOST"; do
             case "$host" in
@@ -1383,6 +1412,9 @@ off_wait_ready() {  # off_wait_ready <момент возврата RFC3339>
                     fail*|unknown*)
                         reason=${line#*$'\t'}
                         OFF_READY_FAIL="${OFF_READY_FAIL}${name}"$'\t'"${reason}"$'\n' ;;
+                    warn$'\t'*)
+                        reason=${line#*$'\t'}
+                        OFF_READY_WARN="${OFF_READY_WARN}${name}"$'\t'"${reason}"$'\n' ;;
                 esac
             done
         done
@@ -1397,7 +1429,7 @@ off_wait_ready() {  # off_wait_ready <момент возврата RFC3339>
 # Слово healthy без пробы не печатаем: это была бы ложь (ADR-0018).
 off_fail_ready_of() {  # off_fail_ready_of <имя>
     local name="$1" row ready
-    row=$(printf '%s\n' "$OFF_READY_FAIL" | awk -F '\t' -v n="$name" '$1 == n { print; exit }')
+    row=$(printf '%s\n' "$OFF_READY_FAIL" "${OFF_READY_WARN:-}" | awk -F '\t' -v n="$name" '$1 == n { print; exit }')
     if [ -z "$row" ]; then
         # Нет строки FAIL. С HEALTHCHECK и свежим healthy модуль сказал ready —
         # печатаем healthy. Без HEALTHCHECK (до on none) — none. Не угадываем.
@@ -1659,7 +1691,8 @@ cmd_status() {
     case "$gz" in
         running*)
             echo "── /controller_manager в графе (сторож в gazebo): $(sim_cm_count) (норма HIL — 1)"
-            echo "── $CMD_VEL_UNSTAMPED подписчиков: $(sim_cmd_vel_subs) (норма HIL — 1)" ;;
+            echo "── $CMD_VEL_DRIVE подписчиков: $(sim_topic_subs "$CMD_VEL_DRIVE") (норма HIL — 1: контроллер Gazebo)"
+            echo "── $CMD_VEL_UNSTAMPED подписчиков: $(sim_topic_subs "$CMD_VEL_UNSTAMPED") (норма HIL — 1: twist_stamper)" ;;
         *) echo "── gazebo: $gz" ;;
     esac
 }

@@ -6,8 +6,8 @@
 - тема Gazebo ``/rob_box/guests``, строка ``enter`` | ``wait`` | ``follow`` | ``stay`` | ``reset``, всем сразу или одному
 по имени (отставший)::
 
-    ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "reset"'
-    ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "stay person_guest_2"'
+    gz topic -t /rob_box/guests -m gz.msgs.StringMsg -p 'data: "reset"'
+    gz topic -t /rob_box/guests -m gz.msgs.StringMsg -p 'data: "stay person_guest_2"'
 
 ``reset`` возвращает гостей в тамбур, войдут через свою задержку; ``enter`` - войти сейчас; ``wait`` - снова ждать
 робота там, где стоят. Движение и правила - ``src/recess.hpp`` (``visit``), проверка - ``tests/unit/sim/guests.cpp``.

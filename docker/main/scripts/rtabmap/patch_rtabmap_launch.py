@@ -9,14 +9,14 @@ show exactly what runs.
 
 Why not ``cfg:=rtabmap.ini`` (removed in #4495, it was never applied):
   * rtabmap reads only the ``[Core]`` section of the ini, keys like ``Icp\\PointToPlane``
-    (rtabmap 0.24.2 corelib/src/Parameters.cpp, ``readINIImpl()``). Our file had ``[Icp]``,
+    (rtabmap 0.25.2 corelib/src/Parameters.cpp, ``readINIImpl()``). Our file had ``[Icp]``,
     ``[Odom]``, ... sections, and both nodes logged
     ``readINIImpl() Section "Core" in /config/rtabmap/rtabmap.ini doesn't exist``
     (Main Pi, ``docker logs rtabmap``, 06.11). ``ros2 param get`` and the HIL rtabmap.db
     showed rtabmap defaults instead of the ini values.
   * Even a working ini is invisible to ``ros2 param get`` on the rtabmap node: CoreWrapper
     declares ROS parameters with rtabmap DEFAULTS and only explicit overrides change them
-    (rtabmap_ros 0.23.13-humble rtabmap_slam/src/CoreWrapper.cpp, ``onInit``).
+    (rtabmap_ros 0.23.13 rtabmap_slam/src/CoreWrapper.cpp, ``onInit``).
   * CoreWrapper rewrites ``config_path`` with ALL its parameters on shutdown
     (``CoreWrapper::saveParameters``): the ini is a file rtabmap itself owns, not a config.
   Priority, when both exist: explicit ROS parameter > ini ``[Core]`` > rtabmap default.
@@ -31,19 +31,25 @@ Patch 2 — migrate the AprilTag input remap from the deprecated internal topic 
   ``"tag_detections" input topic name for apriltag_msgs is deprecated``. Remapping the
   current name leaves the legacy subscription unmapped (no data, no warning).
 
-Patch 3 — :data:`ICP_ODOMETRY_PARAMS` into the icp_odometry Node dict.
+Patch 3 — :data:`ICP_ODOMETRY_PARAMS` into the icp_odometry Node dict, plus :data:`ICP_CORRIDOR_PARAMS` when the
+  core of the image carries patch 0001 (docker/base/rtabmap/patches, #6302).
 
 Usage:
   Called from start_rtabmap.sh before 'exec \"$@\"'.
 """
 
+import glob
 import sys
 
-LAUNCH_FILE = "/opt/ros/humble/share/rtabmap_launch/launch/rtabmap.launch.py"
+LAUNCH_FILE = "/opt/ros/lyrical/share/rtabmap_launch/launch/rtabmap.launch.py"
 SENTINEL = '"Mem/IncrementalMemory"'
 
 # ── Parameters (the only place; decisions per parameter — docs/research/2026-11-05-nav2-hil-tuning.md §9.6) ──
-# Everything not listed runs with the rtabmap default (rtabmap 0.24.2, Parameters.h) on a NEW database.
+# Everything not listed runs with the rtabmap default (rtabmap 0.25.2, Parameters.h) on a NEW database.
+# Versions (#6302): the base images (Humble and Lyrical, introlab index of 05.12.2026, #5255) carry rtabmap 0.25.2 -
+# introlab master, there is no 0.25.2 tag; checked against 239e846 (01.12.2026, the last master commit before the
+# index) - and rtabmap_ros 0.23.13 of the ros2 branch, checked against 0a9e48f (05.12.2026). Earlier comments read
+# the 0.24.2 tag and 0.23.13-humble: what they say about readINIImpl() and CoreWrapper holds in both.
 # On an EXISTING database the node restores every parameter not listed here from the database itself
 # (``Update RTAB-Map parameter "..."="..." from database`` in the node log, CoreWrapper ``onInit``): the map
 # carries the parameters it was recorded with. An explicit entry here always wins. So a parameter whose
@@ -102,6 +108,47 @@ ICP_ODOMETRY_PARAMS = {
     "deskewing": True,
 }
 
+# Corridor (#6302, sim 21.12.2026, board KEK 03:44Z): in a smooth corridor the lidar noise spreads the normals, the scan
+# complexity is ~0.10 (rooms 0.45-0.78), the default Icp/PointToPlaneMinComplexity 0.02 never fires, and point-to-plane
+# solves the corridor axis from noise: libpointmatcher odometry saw 0.44 m of 14.1 m. With 0.20 the registration takes
+# that axis from the wheel guess (20 m: 1.3 cm). The same threshold gates the first F2M key frame, and rtabmap_ros
+# passes no guess before it, so the odometry could not start or restart in such a corridor: OdomF2M/ScanInitMinComplexity
+# (core patch docker/base/rtabmap/patches/0001-odomf2m-scan-init-min-complexity.patch) keeps that gate at 0.02.
+# Injected only when the core of the image carries the patch (its key is in librtabmap_core): 0.20 without it would
+# lock the odometry in a corridor.
+ICP_CORRIDOR_PARAMS = {
+    "Icp/PointToPlaneMinComplexity": "0.20",
+    "OdomF2M/ScanInitMinComplexity": "0.02",
+}
+# Where rtabmap installs its core: /usr/local (introlab base of the robot), /opt/ros/<distro> (apt, sim).
+CORE_LIBRARY_GLOBS = (
+    "/usr/local/lib/librtabmap_core.so.*",
+    "/opt/ros/*/lib/librtabmap_core.so.*",
+    "/opt/ros/*/lib/*/librtabmap_core.so.*",
+)
+CORE_SCAN_INIT_KEY = b"OdomF2M/ScanInitMinComplexity"
+
+
+def core_has_scan_init_gate(globs=CORE_LIBRARY_GLOBS) -> bool:
+    """The installed librtabmap_core knows OdomF2M/ScanInitMinComplexity (core patch 0001)."""
+    for pattern in globs:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                with open(path, "rb") as library:
+                    if CORE_SCAN_INIT_KEY in library.read():
+                        return True
+            except OSError:
+                continue
+    return False
+
+
+def icp_odometry_params(core_has_gate: bool) -> dict:
+    """Parameters of the icp_odometry Node: the base set, plus the corridor thresholds with the patched core."""
+    params = dict(ICP_ODOMETRY_PARAMS)
+    if core_has_gate:
+        params.update(ICP_CORRIDOR_PARAMS)
+    return params
+
 # Patch 2: legacy remap -> current remap (AprilTag detections)
 LEGACY_REMAP = "(\"tag_detections\", LaunchConfiguration('tag_topic')),"
 CURRENT_REMAP = "(\"apriltag/detections\", LaunchConfiguration('tag_topic')),"
@@ -133,10 +180,11 @@ INJECTED_PARAMS = render_params(RTABMAP_PARAMS).lstrip("\n") + "\n"
 ICP_INJECTED_PARAMS = render_params(ICP_ODOMETRY_PARAMS)
 
 
-def patch_icp_odometry(content: str):
+def patch_icp_odometry(content: str, params: dict = None):
     """Patch 3: explicit parameters into the icp_odometry Node dict. Returns ``(content, patched)``.
 
-    Idempotent: looks for the sentinel only inside the icp_odometry Node block.
+    ``params`` — what to inject (default :data:`ICP_ODOMETRY_PARAMS`; :func:`patch` passes
+    :func:`icp_odometry_params`). Idempotent: looks for the sentinel only inside the icp_odometry Node block.
     No icp_odometry Node — warning, nothing changed.
     """
     start = content.find(ICP_NODE_MARKER)
@@ -153,11 +201,13 @@ def patch_icp_odometry(content: str):
         print("[patch_rtabmap_launch] WARN: icp_odometry parameters dict not found — skipping.", file=sys.stderr)
         return content, False
     at = start + opening + len(ICP_PARAMS_OPEN)
+    injected = ICP_INJECTED_PARAMS if params is None else render_params(params)
     print("[patch_rtabmap_launch] icp_odometry parameters injected (#4495).")
-    return content[:at] + ICP_INJECTED_PARAMS + content[at:], True
+    return content[:at] + injected + content[at:], True
 
 
-def patch() -> bool:
+def patch(core_has_gate: bool = None) -> bool:
+    """``core_has_gate`` — the core carries patch 0001 (default: look into librtabmap_core, :func:`core_has_scan_init_gate`)."""
     try:
         content = open(LAUNCH_FILE).read()
     except OSError as e:
@@ -194,8 +244,16 @@ def patch() -> bool:
         )
         return False
 
-    # ---- Patch 3: icp_odometry parameters (idempotent, #4495) ----
-    content, patched_icp = patch_icp_odometry(content)
+    # ---- Patch 3: icp_odometry parameters (idempotent, #4495; corridor thresholds — #6302) ----
+    if core_has_gate is None:
+        core_has_gate = core_has_scan_init_gate()
+    if core_has_gate:
+        print("[patch_rtabmap_launch] core has OdomF2M/ScanInitMinComplexity: corridor thresholds "
+              f"{ICP_CORRIDOR_PARAMS} for icp_odometry.")
+    else:
+        print("[patch_rtabmap_launch] core without OdomF2M/ScanInitMinComplexity (patch 0001): corridor thresholds "
+              "are not set, icp_odometry keeps Icp/PointToPlaneMinComplexity of rtabmap.")
+    content, patched_icp = patch_icp_odometry(content, icp_odometry_params(core_has_gate))
     patched_params = patched_params or patched_icp
 
     if not (patched_remap or patched_params):

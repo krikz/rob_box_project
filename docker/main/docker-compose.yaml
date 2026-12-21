@@ -67,10 +67,11 @@ services:
   # twist_mux - мультиплексирование команд скорости с приоритизацией
   twist-mux:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:twist-mux-${ROS_DISTRO:-humble}-${TWIST_MUX_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:twist-mux-${ROS_DISTRO:-lyrical}-${TWIST_MUX_TAG:-${IMAGE_TAG}}
     container_name: twist-mux
     logging: *container-logs
-    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    # Остановка (#5340, пояснение в начале файла): start_twist_mux.sh держит twist_mux и twist_stamper (#6302),
+    # ловит SIGINT и пересылает его обоим; init и группа — как у `ros2 run`.
     init: true
     stop_signal: SIGINT
     network_mode: host
@@ -82,7 +83,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
@@ -98,7 +99,8 @@ services:
       # Шаблон со скобкой и с путём исполняемого файла узла (#5561). Проверку запускает `sh -c "..."`, и
       # `pgrep -f twist_mux` находил саму эту оболочку: проверка не могла отказать. Слово без пути подходит ещё
       # и PID 1 (в его командной строке start_twist_mux.sh), и обёртке `ros2 run`. Так же — у остальных служб.
-      test: ["CMD-SHELL", "pgrep -f '[l]ib/twist_mux/twist_mux' || exit 1"]
+      # Lyrical (#6302): в контейнере ещё twist_stamper (штамп времени на выходе mux) — без него колёса стоят.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/twist_mux/twist_mux' && pgrep -f '[l]ib/twist_stamper/twist_stamper' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 15s
@@ -109,7 +111,7 @@ services:
   # Robot State Publisher - публикует TF дерево робота из URDF
   robot-state-publisher:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:robot-state-publisher-${ROS_DISTRO:-humble}-${ROBOT_STATE_PUBLISHER_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:robot-state-publisher-${ROS_DISTRO:-lyrical}-${ROBOT_STATE_PUBLISHER_TAG:-${IMAGE_TAG}}
     container_name: robot-state-publisher
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -124,7 +126,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
@@ -142,7 +144,7 @@ services:
 
   rtabmap:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-lyrical}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: rtabmap
     logging: *container-logs
     network_mode: host
@@ -162,7 +164,7 @@ services:
       # приёма размером с батч: потолок очереди 62 МиБ на процесс при 65535 и около 9 МиБ при 8192.
       - ZENOH_TX_BATCH_SIZE=8192
       # КРИТИЧНО: Путь к библиотекам Zenoh (vendor устанавливает в нестандартный путь)
-      - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-humble}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-humble}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-humble}/lib
+      - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-lyrical}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-lyrical}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-lyrical}/lib
       # IMU в оценке движения (решение Шифу 04.11: «заливаем, но пока не включаем»).
       # По умолчанию ВЫКЛЮЧЕНО: не задано или пусто → поведение как до 04.11
       # (start_rtabmap.sh подставит мёртвый /camera/imu/data, imu-filter спит).
@@ -251,6 +253,10 @@ services:
       # узла: с odom_frame_id — 9 единичных сообщений /tf за 0,33 с, без него — 0; поездка с перезапуском в пути и
       # проход 12 кабинетов — в #5769.
       - odom_topic:=/odom
+      # Звено icp_odom -> odom шлёт не icp_odometry (со штампом скана), а odom_tf_ahead.py из start_rtabmap.sh —
+      # та же поправка со штампом «сейчас + 0,1 с»: Nav2 1.5 иначе ждёт его на каждый запрос (#6302). Издатель звена
+      # один; узел — обязательный процесс (healthcheck ниже и сторож процессов в start_rtabmap.sh).
+      - publish_tf_odom:=false
       # IMU: imu_topic:= и wait_imu_to_init:= дописывает start_rtabmap.sh из
       # RTABMAP_IMU_TOPIC (см. environment). OAK-D публикует СЫРОЙ IMU в
       # /camera/camera/imu (~248 Гц, frame camera_imu_frame), orientation = единичный
@@ -293,7 +299,7 @@ services:
     # без проверки. Проба — по именам процессов, без ROS-узла (#5242). Перезапуск делает сторож в
     # start_rtabmap.sh (docker/common/scripts/process_guard.py); эта проба — чтобы отказ был виден снаружи.
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null"]
+      test: ["CMD-SHELL", "pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null && pgrep -x odom_tf_ahead >/dev/null"]
       interval: 15s
       timeout: 5s
       start_period: 60s
@@ -309,7 +315,7 @@ services:
   # Включение — RTABMAP_IMU_TOPIC=/imu/data в .env.
   # Замеры в симе: docs/research/2026-11-04-imu-madgwick-rtabmap.md.
   imu-filter:
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-lyrical}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: imu-filter
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -324,7 +330,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-humble}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-humble}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-humble}/lib
+      - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-lyrical}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-lyrical}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-lyrical}/lib
       - *rtabmap_imu_topic  # выход фильтра = вход rtabmap; пусто → фильтр выключен
       - IMU_FILTER_INPUT=${IMU_FILTER_INPUT:-/camera/camera/imu}  # сырой IMU OAK-D (Vision Pi)
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
@@ -345,7 +351,7 @@ services:
   # VESC Nexus работает как hardware_interface плагин
   ros2-control:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ros2-control-${ROS_DISTRO:-humble}-${ROS2_CONTROL_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ros2-control-${ROS_DISTRO:-lyrical}-${ROS2_CONTROL_TAG:-${IMAGE_TAG}}
     container_name: ros2-control
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
@@ -361,7 +367,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       # CAN интерфейс (can0 или can1)
       - CAN_INTERFACE=can0
       - CONTROLLER_CONFIG=/config/controllers/controller_manager.yaml
@@ -397,7 +403,7 @@ services:
   # LSLIDAR N10 - 2D LiDAR scanner
   lslidar:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:lslidar-${ROS_DISTRO:-humble}-${LSLIDAR_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:lslidar-${ROS_DISTRO:-lyrical}-${LSLIDAR_TAG:-${IMAGE_TAG}}
     container_name: lslidar
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
@@ -437,7 +443,7 @@ services:
   # Internal Dialogue Agent - система внутреннего диалога робота
   perception:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-lyrical}-${PERCEPTION_TAG:-${IMAGE_TAG}}
     container_name: perception
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
@@ -509,7 +515,7 @@ services:
   # Nav2 Navigation Stack - автономная навигация
   nav2:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:nav2-${ROS_DISTRO:-humble}-${NAV2_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:nav2-${ROS_DISTRO:-lyrical}-${NAV2_TAG:-${IMAGE_TAG}}
     container_name: nav2
     logging: *container-logs
     network_mode: host
@@ -526,7 +532,7 @@ services:
       # Батч zenoh 8192 вместо 65535 (#5242, ADR-0179 §4, опыт Э9): у пяти серверов nav2 та же непрочитанная
       # очередь /parameter_events слушателя TF, что у rtabmap (пояснение — у сервиса rtabmap).
       - ZENOH_TX_BATCH_SIZE=8192
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       # Зоны скорости (решение Шифу 10.11): путь к yaml маски SpeedFilter внутри контейнера.
       # Пусто — зоны выключены (как раньше); задан — nav2 требует маску на месте (start_nav2_direct.sh).
       - NAV2_SPEED_MASK_YAML=${NAV2_SPEED_MASK_YAML:-}
@@ -534,6 +540,13 @@ services:
       # behavior_server → cmd_vel_nav → velocity_smoother → cmd_vel. Команда меняется не быстрее пределов
       # velocity_smoother из nav2_params.yaml. false в .env — как до 11.12: контроллер пишет в twist_mux сам.
       - NAV2_SMOOTH_CMD_VEL=${NAV2_SMOOTH_CMD_VEL:-true}
+      # Поведения (Spin, BackUp, DriveOnHeading) проверяют столкновение по контуру корпуса без footprint_padding
+      # (#6302, опыт «тупик» 20.12.2026: с запасом 3 см на клетках 5 см в тупике заперты все отъезды). Карта и DWB
+      # запас 0.03 сохраняют. false в .env — как до 20.12: поведения на контуре карты (start_nav2_direct.sh).
+      - NAV2_BEHAVIOR_BARE_FOOTPRINT=${NAV2_BEHAVIOR_BARE_FOOTPRINT:-true}
+      # Скорость (вопрос владельца 20.12.2026, #6302): путь к оверлею, например /config/nav2/speed_025.yaml (0.25 м/с).
+      # Пусто — 0.15 м/с из nav2_params.yaml. Включение — строкой в .env и `docker compose up -d --no-deps nav2`.
+      - NAV2_SPEED_OVERLAY=${NAV2_SPEED_OVERLAY:-}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -610,7 +623,7 @@ services:
   # Teleoperation - джойстик управление роботом через SBUS
   teleop:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-lyrical}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: teleop
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
@@ -625,7 +638,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       # Адаптер приёмника пульта (USB-UART CH343): порт ищется по его USB-номеру, не по номеру ttyACM (#5677).
       # Чужой порт (лидар, плата датчиков) узел пульта не открывает. Другой адаптер - переопределить в .env платы.
       - SBUS_USB_ID=${SBUS_USB_ID:-1a86:55d3}
@@ -668,7 +681,7 @@ services:
   # ./config/nav2/nav2_params.yaml — тот же, что у Nav2.
   proximity-guard:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-lyrical}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: proximity-guard
     logging: *container-logs
     network_mode: host
@@ -680,7 +693,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -710,7 +723,7 @@ services:
   # и нулевой cmd_vel. Одно правило на голос, Quest и HIL. Образ — teleop. Всегда в стеке (без профиля).
   followpath-watchdog:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-lyrical}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: followpath-watchdog
     logging: *container-logs
     network_mode: host
@@ -722,7 +735,7 @@ services:
       - ROBOT_ID=${ROBOT_ID}
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
-      - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       # Сторож локализации (#5379, шаг 2): /odom молчит дольше 0,5 с или поза узла карты — дольше 10 с → цели
       # навигации снимаются, ноль скорости; снова можно после 1 с ровного /odom и новой позы узла. Пульт и руль
       # шлема не трогает. off — без него, как раньше.
@@ -754,7 +767,7 @@ services:
   # агент обязан отвечать и тогда, когда роутер красный.
   health-agent:
     # Образ teleop — ради python3: он уже стоит на Main Pi, своего образа агенту не нужно.
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-lyrical}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: health-agent
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.

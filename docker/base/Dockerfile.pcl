@@ -31,14 +31,15 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Установка зависимостей для работы с облаками точек
-RUN apt-get update && \
-    apt-get install -y \
+# DEBIAN_FRONTEND=noninteractive обязателен: libpcl-dev тянет пакеты с debconf-промптами
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
         # PCL (Point Cloud Library) для обработки облаков точек
         libpcl-dev \
-        ros-humble-pcl-conversions \
-        ros-humble-pcl-ros \
+        ros-lyrical-pcl-conversions \
+        ros-lyrical-pcl-ros \
         # Diagnostic updater для мониторинга состояния устройств
-        ros-humble-diagnostic-updater \
+        ros-lyrical-diagnostic-updater \
         # libpcap для захвата сетевых пакетов (Ethernet лидары)
         libpcap-dev \
         # Boost libraries (требуются для многих ROS пакетов и драйверов лидаров)

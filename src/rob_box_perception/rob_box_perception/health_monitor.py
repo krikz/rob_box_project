@@ -13,6 +13,7 @@ import time
 
 from rcl_interfaces.msg import Log
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rob_box_perception.ros_exit import shutdown_rclpy
 from std_msgs.msg import String
@@ -53,8 +54,26 @@ class HealthMonitor(Node):
             String, '/voice/sound/trigger', 10
         )
 
-        # Таймер для отчётов
+        # Таймер отчётов: статус и звуки — каждые 5 с, а печать — только при изменении и пульсом.
+        # Полная сводка каждые 5 с давала ~14 400 строк в час — около 70 % журнала робота в Loki,
+        # и старые ошибки перепечатывались тысячи раз (разбор 21.12).
+        self.declare_parameter('report_heartbeat_sec', 600.0)
+        self.report_heartbeat_sec = float(
+            self.get_parameter('report_heartbeat_sec').value
+        )
+        self._printed = None  # что напечатано последним: статус и хвосты ошибок/предупреждений
+        self._printed_at = 0.0
         self.report_timer = self.create_timer(5.0, self.print_report)
+
+        # Звук смены статуса — не на каждое мигание. Разбор Зуба 21.12: 168 звуков за 57 ч,
+        # 78 промежутков короче минуты — на пачках ошибок статус прыгал через порог
+        # «5 ERROR за минуту» туда и обратно. Тревога DEGRADED звучит не чаще раза
+        # в sound_pause_sec, CRITICAL — всегда.
+        self.declare_parameter('sound_pause_sec', 300.0)
+        self.sound_pause_sec = float(self.get_parameter('sound_pause_sec').value)
+        self._alarm_at = None  # когда последний раз прозвучала тревога DEGRADED
+        # Прозвучала ли тревога этого случая: без неё нет и звука возврата.
+        self._alarm_sounded = False
 
         self.get_logger().info('🏥 Health Monitor запущен')
         self.get_logger().info('   Слушаем /rosout...')
@@ -91,36 +110,59 @@ class HealthMonitor(Node):
                 self.warnings = self.warnings[-10:]
 
     def print_report(self):
-        """Печать отчёта о здоровье системы."""
+        """Оценить здоровье системы; напечатать отчёт, если что-то изменилось или пора пульсу."""
+        now = time.time()
+        status, recent_errors = self._evaluate(now)
+        if self._should_print(status, now):
+            self._print_report_text(status, recent_errors, now)
+
+    def _evaluate(self, now: float):
+        """Статус системы и звук при его смене; вернуть (статус, ошибок за последнюю минуту)."""
+        recent_errors = sum(1 for e in self.errors if now - e['time'] < 60)
+        status = self._status(now, recent_errors)
+        if status != self.last_status:
+            if self.enable_sounds:
+                self._announce(status, now)
+            self.last_status = status
+        return status, recent_errors
+
+    def _status(self, now: float, recent_errors: int) -> str:
+        """Статус: CRITICAL — есть FATAL; DEGRADED — от 5 ERROR за минуту и до минуты без ERROR."""
+        in_grace = (now - self._start_time) < self._startup_grace_sec
+        if any(e['level'] == 'FATAL' for e in self.errors):
+            return '🚨 CRITICAL'
+        if recent_errors >= 5 and not in_grace:
+            return '⚠️  DEGRADED'
+        if self.last_status == '⚠️  DEGRADED' and recent_errors > 0:
+            # Гистерезис: назад в HEALTHY — после минуты без новых ERROR,
+            # а не когда их стало 4 из 5.
+            return '⚠️  DEGRADED'
+        return '✅ HEALTHY'
+
+    def _announce(self, status: str, now: float):
+        """Звук смены статуса: error — всегда, confused — не чаще паузы, cute — после тревоги."""
+        if status == '🚨 CRITICAL':
+            self._play_sound('error')
+            self._alarm_sounded = True
+        elif status == '⚠️  DEGRADED':
+            # В паузе флаг не трогаем: после error (CRITICAL → DEGRADED) о случае уже сказали.
+            # Из HEALTHY сюда приходят с флагом False — тихий случай остаётся тихим.
+            paused = self._alarm_at is not None and now - self._alarm_at < self.sound_pause_sec
+            if not paused:
+                self._play_sound('confused')
+                self._alarm_at = now
+                self._alarm_sounded = True
+        else:
+            # Возврат: звук, только если о случае сказали; первый HEALTHY после старта — молча.
+            if self.last_status is not None and self._alarm_sounded:
+                self._play_sound('cute')
+            self._alarm_sounded = False
+
+    def _print_report_text(self, status: str, recent_errors: int, now: float):
+        """Напечатать отчёт: статус, счётчики, последние ошибки и предупреждения."""
         print('\n' + '=' * 70)
         print('🏥 HEALTH REPORT')
         print('=' * 70)
-
-        # Статус
-        now = time.time()
-        in_grace = (now - self._start_time) < self._startup_grace_sec
-        critical = sum(1 for e in self.errors if e['level'] == 'FATAL')
-        recent_errors = sum(1 for e in self.errors if now - e['time'] < 60)
-
-        if critical > 0:
-            status = '🚨 CRITICAL'
-        elif recent_errors >= 5 and not in_grace:
-            status = '⚠️  DEGRADED'
-        else:
-            status = '✅ HEALTHY'
-
-        # Звуковой сигнал при изменении статуса
-        if self.enable_sounds and status != self.last_status:
-            if status == '🚨 CRITICAL':
-                self._play_sound('error')
-            elif status == '⚠️  DEGRADED':
-                self._play_sound('confused')
-            elif status == '✅ HEALTHY' and self.last_status is not None:
-                # Восстановление
-                self._play_sound('cute')
-
-            self.last_status = status
-
         print(f'Status: {status}')
         print(
             f'Total Errors: {len(self.errors)} '
@@ -132,7 +174,7 @@ class HealthMonitor(Node):
         if self.errors:
             print('\n--- Recent Errors ---')
             for e in self.errors[-5:]:
-                age = int(time.time() - e['time'])
+                age = int(now - e['time'])
                 print(
                     f"  [{e['level']}] {e['node']} ({age}s ago): "
                     f"{e['msg'][:60]}"
@@ -142,10 +184,25 @@ class HealthMonitor(Node):
         if self.warnings:
             print('\n--- Recent Warnings ---')
             for w in self.warnings[-3:]:
-                age = int(time.time() - w['time'])
+                age = int(now - w['time'])
                 print(f"  [WARN] {w['node']} ({age}s ago): {w['msg'][:60]}")
 
         print('=' * 70)
+
+    def _should_print(self, status: str, now: float) -> bool:
+        """Печатать при смене статуса, новой ошибке или предупреждении и раз в пульс."""
+        key = (
+            status,
+            len(self.errors),
+            self.errors[-1]['time'] if self.errors else None,
+            len(self.warnings),
+            self.warnings[-1]['time'] if self.warnings else None,
+        )
+        if key == self._printed and now - self._printed_at < self.report_heartbeat_sec:
+            return False
+        self._printed = key
+        self._printed_at = now
+        return True
 
     def _play_sound(self, sound_name: str):
         """Проиграть звуковой эффект."""
@@ -165,7 +222,7 @@ def main(args=None):
 
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

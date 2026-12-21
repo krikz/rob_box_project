@@ -83,7 +83,7 @@ env:
   LOCAL_REGISTRY: localhost:5000
   IMAGE_PREFIX: ghcr.io/krikz/rob_box
   LOCAL_PREFIX: localhost:5000/krikz/rob_box
-  ROS_DISTRO: humble
+  ROS_DISTRO: lyrical
   PI: ${{ inputs.pi }}
   ONLY: ${{ inputs.only }}
 

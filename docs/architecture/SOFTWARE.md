@@ -818,7 +818,6 @@ export RCUTILS_LOGGING_BUFFERED_STREAM=1
 docker/main/config/
 ├── zenoh_router_config.json5       # Zenoh router (Main Pi)
 ├── zenoh_session_config.json5      # Zenoh session для ROS нод
-├── cyclonedds.xml                  # CycloneDDS (fallback)
 ├── twist_mux/
 │   └── twist_mux.yaml
 ├── rtabmap/

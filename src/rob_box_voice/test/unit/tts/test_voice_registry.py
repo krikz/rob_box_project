@@ -53,7 +53,7 @@ def test_default_voice_is_in_provider_list() -> None:
 
 
 def test_default_voice_matches_config() -> None:
-    # Должны совпадать с src/rob_box_voice/config/tts_node.yaml.
+    # Должны совпадать с docker/sound/config/voice_assistant/tts_node.yaml (конфиг робота, #6302).
     assert DEFAULT_VOICES["yandex"] == "anton"
     assert DEFAULT_VOICES["minimax"] == "male-qn-qingse"
     assert DEFAULT_VOICES["silero"] == "aidar"

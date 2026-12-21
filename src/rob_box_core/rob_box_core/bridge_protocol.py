@@ -689,6 +689,37 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "Ответ: nav_cancel_ack."
         ),
     ),
+    # --- Докстанция (rob_box_project#6302, владелец 20.12.2026): на зарядку из шлема ---------------
+    # Консоль зовёт действия opennav_docking (Nav2 1.5): DockRobot по имени станции из своих
+    # параметров (dock_id) и UndockRobot. Станция у робота одна, поэтому клиент шлёт только «что
+    # сделать»; имя и тип станции — дело консоли.
+    CommandSpec(
+        name="dock",
+        payload=_p({
+            "cmd": "dock",
+            "ts_ms": "int",
+            "seq": "int",
+            "action": {"type": "literal", "values": ["dock", "undock"]},
+        }),
+        subprotocol="any",
+        description=(
+            "Встать на станцию (opennav_docking DockRobot) или съехать с неё (UndockRobot). "
+            "Гейт тот же, что у nav_goal (teleop_floor + emergency lock): стыковка ведёт робота. "
+            "Ответ: dock_ack / dock_nack, дальше dock_status."
+        ),
+    ),
+    CommandSpec(
+        name="dock_cancel",
+        payload=_p({
+            "cmd": "dock_cancel",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        description=(
+            "Отменить стыковку или съезд. Без floor-гейта — как nav_cancel: отмена движения "
+            "не должна упираться в руль. Ответ: dock_cancel_ack."
+        ),
+    ),
     # --- Сводка клиента об отрисовке и связи (issues #5539, #5579) ----------
     # То, что видно только из шлема: длительность кадров, заливки текстур
     # посреди отрисовки, пауза таймера ping в главном потоке. Раз в десять
@@ -1220,6 +1251,78 @@ EVENTS: tuple[EventSpec, ...] = (
         description=(
             "Ответ на nav_cancel (#3151). had_goal=false — отменять было "
             "нечего; итог отмены придёт как nav_status{state:canceled}."
+        ),
+    ),
+    # --- Докстанция (rob_box_project#6302): статус стыковки ----------------------------------------
+    EventSpec(
+        name="dock_ack",
+        payload=_p({
+            "type": "dock_ack",
+            "seq": "int",
+            "action": {"type": "literal", "values": ["dock", "undock"]},
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Команда dock прошла гейт и ушла в opennav_docking. Это НЕ «сервер стыковки принял»: "
+            "принятие/отказ приходит отдельным dock_status."
+        ),
+    ),
+    EventSpec(
+        name="dock_nack",
+        payload=_p({
+            "type": "dock_nack",
+            "seq": "int?",
+            "reason": "str",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Команда dock отвергнута консолью до сервера стыковки: bad_payload | floor_held | "
+            "emergency_active | dock_unavailable | dock_busy."
+        ),
+    ),
+    EventSpec(
+        name="dock_status",
+        payload=_p({
+            "type": "dock_status",
+            "state": {
+                "type": "literal",
+                "values": ["accepted", "rejected", "active", "succeeded", "aborted", "canceled"],
+            },
+            "seq": "int",
+            "action": {"type": "literal", "values": ["dock", "undock"]},
+            "step": "str?",
+            "retries": "int?",
+            "elapsed_s": "float?",
+            "reason": "str?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Жизненный цикл стыковки или съезда, broadcast всем сессиям. active — обратная связь "
+            "DockRobot (≤ 2 Гц): step — шаг (nav_to_staging_pose | initial_perception | controlling | "
+            "wait_for_charge | retry), retries — повторов, elapsed_s — сколько идёт стыковка. "
+            "aborted{reason} — код итога DockRobot/UndockRobot по имени константы "
+            "(dock_not_in_db, failed_to_detect_dock, failed_to_charge…) или dock_timeout: консоль не "
+            "дождалась ни обратной связи, ни итога."
+        ),
+    ),
+    EventSpec(
+        name="dock_cancel_ack",
+        payload=_p({
+            "type": "dock_cancel_ack",
+            "had_goal": "bool",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на dock_cancel. had_goal=false — отменять было нечего; итог отмены придёт как "
+            "dock_status{state:canceled}."
         ),
     ),
 )

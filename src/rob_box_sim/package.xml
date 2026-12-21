@@ -3,7 +3,7 @@
 <package format="3">
   <name>rob_box_sim</name>
   <version>0.1.0</version>
-  <description>Gazebo Fortress simulation of Rob Box (ros_gz + gz_ros2_control): worlds, bridge, launch</description>
+  <description>Gazebo Jetty simulation of Rob Box (ros_gz + gz_ros2_control): worlds, bridge, launch</description>
 
   <maintainer email="krikz@example.com">krikz</maintainer>
   <license>MIT</license>
@@ -11,7 +11,10 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
-  <build_depend>libignition-gazebo6-dev</build_depend>
+  <depend>gz_sim_vendor</depend>
+  <depend>gz_plugin_vendor</depend>
+  <depend>gz_transport_vendor</depend>
+  <depend>gz_msgs_vendor</depend>
   <exec_depend>rob_box_description</exec_depend>
   <exec_depend>ros_gz_sim</exec_depend>
   <exec_depend>ros_gz_bridge</exec_depend>

@@ -99,7 +99,7 @@ def test_sim_lidar_is_full_circle_from_015m(sim_urdf):
     hi = float(sensor.findtext("ray/scan/horizontal/max_angle"))
     assert hi - lo == pytest.approx(2 * 3.14159265 * 359 / 360, abs=1e-4)
     assert float(sensor.findtext("ray/range/min")) == pytest.approx(0.15)
-    assert sensor.findtext("ignition_frame_id") == "lslidar_n10"
+    assert sensor.findtext("frame_id") == "lslidar_n10"
 
 
 def test_sim_has_imu_on_camera_imu_frame(sim_urdf):
@@ -149,6 +149,26 @@ def test_sim_wheel_friction_follows_wheel_axis(sim_urdf):
         assert g.findtext("fdir1") == "0 0 1", g.get("reference")
 
 
+def test_sim_wheels_slip_sideways_like_tyres(sim_urdf):
+    """#6629: при кулоновом трении сим крутится вокруг задней оси колёс (−0,144), живой робот — около базы (−0,02).
+
+    Система WheelSlip даёт боковую силу по скорости проскальзывания; податливость вбок 1 — ось сима −0,021
+    (песочница 21.12.2026, rob_box_sim.turn_calibration). Вдоль колеса податливости нет: колея сима — sim_drive.yaml.
+    """
+    plugin = sim_urdf.find("./gazebo/plugin[@filename='gz-sim-wheel-slip-system']")
+    assert plugin is not None
+    assert plugin.get("name") == "gz::sim::systems::WheelSlip"
+    wheels = {w.get("link_name"): w for w in plugin.findall("wheel")}
+    wheel_links = sorted(link.get("name") for link in sim_urdf.iter("link") if link.get("name", "").endswith("_wheel"))
+    assert sorted(wheels) == wheel_links
+    assert len(wheel_links) == 4
+    for name, wheel in wheels.items():
+        assert float(wheel.findtext("slip_compliance_lateral")) == pytest.approx(1.0), name
+        assert float(wheel.findtext("slip_compliance_longitudinal")) == pytest.approx(0.0), name
+        assert float(wheel.findtext("wheel_normal_force")) == pytest.approx((14.0 + 4 * 1.5) * 9.81 / 4), name
+        assert float(wheel.findtext("wheel_radius")) == pytest.approx(0.1143), name
+
+
 def test_real_robot_urdf_ignores_sim_drive_arg():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro("sim_drive_yaml:=/tmp/x.yaml") == golden
@@ -185,11 +205,12 @@ def test_sim_camera_like_oak_d_in_low_resolution(env, args):
     assert gz.get("reference") == "camera_rgb_camera_frame"
     sensor = gz.find("sensor")
     # кадр сообщений тот же, что у OAK-D робота: TF base_link → camera_color_optical_frame из URDF
-    assert sensor.findtext("ignition_frame_id") == "camera_color_optical_frame"
+    assert sensor.findtext("frame_id") == "camera_color_optical_frame"
     assert sensor.findtext("topic") == "camera/color/image_raw"
     assert float(sensor.findtext("update_rate")) == 5.0
     assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("640", "360")
-    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(640 / 1007.2)) < 1e-3
+    # K цвета робота на Lyrical (v3, 20.12.2026): fx 919.1 при 1280×720; на Humble (v2) было 1007.2
+    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(640 / 919.1)) < 1e-3
     assert sensor.findtext("pose").split() == ["0", "0", "0", "0", "0", "0"]
 
 
@@ -393,7 +414,7 @@ def test_ceiling_camera_looks_up_in_the_frame_of_the_robot_camera(env, args):
     assert sensor.get("type") == "camera" and sensor.get("name") == "ceiling_camera_sensor"
     # кадры - в темы usb_cam робота, в оптическом кадре его потолочной камеры (TF из того же URDF)
     assert sensor.findtext("topic") == "ceiling_camera/image_raw"
-    assert sensor.findtext("ignition_frame_id") == "ceiling_camera_optical_frame"
+    assert sensor.findtext("frame_id") == "ceiling_camera_optical_frame"
     assert urdf.find("link[@name='ceiling_camera_optical_frame']") is not None
     assert float(sensor.findtext("update_rate")) == 5.0
     assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("640", "480")

@@ -2,7 +2,7 @@
   Behavior Tree для навигации к точке с переplanированием
   Navigate to Pose with Replanning and Recovery
 -->
-<root main_tree_to_execute="MainTree">
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <!-- Внешние восстановления — лестница из трёх RecoveryNode (#5570). На каждой цели порядок
          один и тот же: отъезд, Spin, отъезд, Wait, отъезд, Spin, отъезд; восьмой срыв навигации —
@@ -65,9 +65,10 @@
                     <Inverter>
                       <GlobalUpdatedGoal/>
                     </Inverter>
-                    <IsPathValid path="{path}"/>
+                    <!-- Nav2 1.5 (#6302): IsPathValid стал ValidatePath (тот же сервис is_path_valid планировщика). -->
+                    <ValidatePath path="{path}"/>
                   </ReactiveSequence>
-                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
                 </Fallback>
                 <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
               </RecoveryNode>
@@ -113,16 +114,17 @@
                   <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
                 </Fallback>
                 <TurnSpin spin_dist="{turn_spin_dist}"/>
-                <FollowPath path="{path}" controller_id="{follow_controller}"/>
+                <FollowPath path="{path}" controller_id="{follow_controller}" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}"/>
               </Sequence>
               <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
                    Годный путь дерево не пересчитывает (#4682), и после срыва на доске лежит
-                   прежний — целиком, от точки старта. DWB 1.1.20 (transformGlobalPlan) ищет
-                   начало отрезка только в первых prune_distance метрах пути и за такт
-                   стирает столько же: старый путь он догоняет сам метра на три
-                   (tests/unit/docker/test_dwb_plan_window.py), дальше — «Resulting plan
-                   has 0 poses», «Controller patience exceeded», и так на каждом повторе
-                   до отказа цели.
+                   прежний — целиком, от точки старта. Обработчик пути controller_server
+                   (Nav2 1.5, FeasiblePathHandler) ищет начало отрезка только в первых 2.5 м
+                   пути и отдаёт лишь точки внутри local costmap: робот дальше пяти метров от
+                   начала старого пути — «Resulting plan has 0 poses in it», FollowPath
+                   отказывает сразу, и так на каждом повторе до отказа цели
+                   (tests/unit/docker/test_dwb_plan_window.py). В Nav2 1.1 то же делал DWB:
+                   догонял старый путь метра на три, дальше — «Controller patience exceeded».
                    HIL 08.12, этаж: путь 26 м, заминка у двери на 25-м метре — 106 строк
                    «0 poses» и ABORT; путь 13 м, робот в 0.33 м от цели — 87 строк и ABORT.
                    Свежий путь начинается у робота. Повтор один: второй срыв уходит во
@@ -133,7 +135,7 @@
                    восстановление, как раньше. -->
               <Sequence name="ClearThenReplan">
                 <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
-                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}" error_msg="{compute_path_error_msg}"/>
               </Sequence>
             </RecoveryNode>
           </PipelineSequence>
@@ -169,22 +171,22 @@
             <Sequence name="ClearThenEscape">
               <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
               <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-              <Wait name="CostmapRefills" wait_duration="1"/>
+              <Wait name="CostmapRefills" wait_duration="1" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
               <Fallback name="BackUpElseForward">
-                <BackUp backup_dist="0.15" backup_speed="0.025"/>
-                <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10"/>
+                <BackUp backup_dist="0.15" backup_speed="0.025" error_code_id="{backup_error_code}" error_msg="{backup_error_msg}"/>
+                <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10" error_code_id="{drive_on_heading_error_code}" error_msg="{drive_on_heading_error_msg}"/>
               </Fallback>
             </Sequence>
           </ReactiveFallback>
         </RecoveryNode>
         <ReactiveFallback name="SpinFallback">
           <GoalUpdated/>
-          <Spin spin_dist="1.57"/>
+          <Spin spin_dist="1.57" error_code_id="{spin_error_code}" error_msg="{spin_error_msg}"/>
         </ReactiveFallback>
       </RecoveryNode>
       <ReactiveFallback name="WaitFallback">
         <GoalUpdated/>
-        <Wait wait_duration="5"/>
+        <Wait wait_duration="5" error_code_id="{wait_error_code}" error_msg="{wait_error_msg}"/>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>

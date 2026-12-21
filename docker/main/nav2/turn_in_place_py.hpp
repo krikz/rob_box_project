@@ -14,17 +14,53 @@
 // ход назад. Пакет на томе старше образа (path_behind в нём нет) — false, как при пути
 // вперёд, со строкой в stderr узла; разворот при этом считается как раньше. Отказ самой
 // функции тоже печатается в stderr, а не глотается.
+//
+// Нити (#6302). Nav2 1.5 исполняет каждую цель в своей нити: SimpleActionServer::handle_accepted
+// запускает work() через std::async, и tick() второй цели приходит уже не из той нити, что
+// первой. C-API Python без состояния нити звать нельзя: с Python 3.12 оно thread-local, и
+// PyDict_New из новой нити падает (сим 19.12.2026, Lyrical, Python 3.14: первая цель взята,
+// на второй bt_navigator — Segmentation fault, адрес 0x10, кадр PyDict_New). В Python 3.10
+// состояние было общим на процесс, и вызов сходил с рук. Поэтому Py_Initialize сразу
+// отпускает GIL (PyEval_SaveThread), а каждый вызов берёт его через PyGILState_Ensure —
+// из какой бы нити ни пришёл. Проверка — tests/unit/docker/test_turn_in_place_bridge_threads.py.
 
 #pragma once
 
 #include <Python.h>
 
 #include <cmath>
+#include <mutex>
 #include <utility>
 #include <vector>
 
 namespace rob_box
 {
+
+// GIL на время одного вызова моста. Первый объект поднимает интерпретатор и отпускает GIL,
+// который Py_Initialize оставляет за позвавшей нитью: иначе вторая нить ждала бы его вечно.
+// Интерпретатор, поднятый кем-то ещё, не трогаем — его GIL держит хозяин.
+class PythonCall
+{
+public:
+  PythonCall()
+  {
+    static std::once_flag interpreter_started;
+    std::call_once(
+      interpreter_started, [] {
+        if (Py_IsInitialized() == 0) {
+          Py_Initialize();
+          PyEval_SaveThread();
+        }
+      });
+    state_ = PyGILState_Ensure();
+  }
+  ~PythonCall() {PyGILState_Release(state_);}
+  PythonCall(const PythonCall &) = delete;
+  PythonCall & operator=(const PythonCall &) = delete;
+
+private:
+  PyGILState_STATE state_;
+};
 
 inline bool free_heading_spin_rad(
   const std::vector<std::pair<double, double>> & points,
@@ -32,11 +68,10 @@ inline bool free_heading_spin_rad(
   double clearance_m, bool has_goal_yaw, double goal_yaw, double & spin_rad, bool & backward)
 {
   backward = false;
+  // До первого обращения к C-API и до конца функции: все выходы ниже отпускают GIL сами.
+  const PythonCall python_call;
   static bool ready = false;
   if (!ready) {
-    if (Py_IsInitialized() == 0) {
-      Py_Initialize();
-    }
     PyObject * module = PyImport_ImportModule("rob_box_teleop.turn_in_place");
     if (module == nullptr) {
       PyErr_Clear();

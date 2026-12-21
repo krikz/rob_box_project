@@ -40,8 +40,21 @@ builtin и namespace-пакеты), он есть, у ``types.ModuleType(...)``,
 Тестируемый модуль, импортированный поверх стабов, продолжает держать
 ссылки на них (``from rclpy.node import Node`` уже связан), так что
 тесты самого файла работают как раньше.
+
+Тот же хук откатывает и класс логгеров ``logging`` (#6302, Lyrical).
+``test_launch_factory.py`` при коллекции делает
+``pytest.importorskip('launch')``, а импорт ``launch.logging`` зовёт
+``logging.setLoggerClass(LaunchLogger)``; в ``launch`` 3.9 (Lyrical)
+``LaunchLogger.__init__`` ставит ``propagate = False``. Без отката все
+логгеры, созданные позже, — ``rob_box_perception.face_store`` и
+``rob_box_perception.face_misses`` импортируются при коллекции
+``test/unit/`` — до корневого логгера не доходят: ``caplog`` их записей
+не видит (pytest до 9.2 вешает перехватчик только на корневой), а
+предупреждение уходит в stderr через ``logging.lastResort``. Сам
+``launch`` свои логгеры, созданные при его импорте, оставляет себе.
 """
 
+import logging
 import sys
 
 import pytest
@@ -59,6 +72,7 @@ def pytest_make_collect_report(collector):
         yield
         return
     before = dict(sys.modules)
+    logger_class_before = logging.getLoggerClass()
     yield
     for name, module in list(sys.modules.items()):
         if before.get(name, _MISSING) is module or not _is_stub(module):
@@ -67,3 +81,5 @@ def pytest_make_collect_report(collector):
             sys.modules[name] = before[name]
         else:
             del sys.modules[name]
+    if logging.getLoggerClass() is not logger_class_before:
+        logging.setLoggerClass(logger_class_before)

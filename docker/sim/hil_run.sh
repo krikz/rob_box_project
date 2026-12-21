@@ -38,7 +38,7 @@ guard_pid=$!
 
 # Фоновые задачи неинтерактивного bash игнорируют SIGINT, поэтому launch гасим
 # SIGTERM. Не вышел за 20 с — выходим сами: скрипт — PID 1 контейнера, с его
-# выходом docker гасит и ign gazebo, и спаунеры.
+# выходом docker гасит и gz sim, и спаунеры.
 stop_launch() {
     kill -TERM "$launch_pid" 2>/dev/null
     for _ in $(seq 1 40); do

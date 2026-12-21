@@ -52,7 +52,7 @@ if [ ! -f /ws/install/setup.bash ]; then
     exit 1
 fi
 # shellcheck disable=SC1091
-source /opt/ros/${ROS_DISTRO:-humble}/setup.bash
+source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash
 # shellcheck disable=SC1091
 source /ws/install/setup.bash
 

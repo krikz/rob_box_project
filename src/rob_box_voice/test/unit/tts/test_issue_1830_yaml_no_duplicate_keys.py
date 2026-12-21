@@ -63,11 +63,8 @@ from pathlib import Path
 _PKG_ROOT = Path(__file__).resolve().parents[3]
 _REPO_ROOT = _PKG_ROOT.parent.parent
 
-# Canonical tts_node ROS YAML config files. Issue #1830 affects both:
-# - src/rob_box_voice/config/tts_node.yaml (used by ``ros2 launch`` from src)
-# - docker/sound/config/voice_assistant/tts_node.yaml (baked into image)
+# Canonical tts_node ROS YAML config: the robot's copy is the only one (#6302 — no node YAMLs in the package).
 _TTS_NODE_YAMLS: tuple[Path, ...] = (
-    _REPO_ROOT / 'src' / 'rob_box_voice' / 'config' / 'tts_node.yaml',
     _REPO_ROOT / 'docker' / 'sound' / 'config' / 'voice_assistant' / 'tts_node.yaml',
 )
 

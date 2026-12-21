@@ -1,9 +1,9 @@
-"""Батарея из ros2_control: разбор DynamicJointState и поля BatteryState (#4001, #4002).
+"""Батарея из ros2_control: напряжение из BatteryState и поля BatteryState (#4001, #4002).
 
-Чистая логика без ROS: ``rob_box_perception.battery_state``. Сообщения строятся
-``SimpleNamespace`` по структуре ``control_msgs/DynamicJointState``: имя joint
-в ``joint_names[i]``, а ``interface_values[i].interface_names`` хранит только имя
-интерфейса (``voltage``).
+Чистая логика без ROS: ``rob_box_perception.battery_state``. Напряжение приходит
+полями ``sensor_msgs/BatteryState`` (``present``, ``voltage``) - и от
+``battery_state_broadcaster``, и из нашего ``/battery_state``. Разбор
+``control_msgs/DynamicJointState`` убран: в Lyrical этот топик не публикуется (#6302).
 
 Запуск:
     python -m pytest src/rob_box_perception/test/unit/test_battery_state.py -v --no-cov
@@ -15,7 +15,6 @@ import importlib
 import math
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,69 +28,17 @@ for _root in (_PKG_ROOT, _CORE_ROOT):
 bs = importlib.import_module('rob_box_perception.battery_state')
 
 
-def _iv(names, values):
-    return SimpleNamespace(interface_names=list(names), values=list(values))
-
-
-def _wheel():
-    return _iv(['position', 'velocity'], [1.0, 0.5])
-
-
-def _battery(volts, interface='voltage'):
-    return _iv([interface], [volts])
-
-
 # ---------------------------------------------------------------------------
-# extract_battery_voltage: сопоставление joint_names[i] <-> interface_values[i]
-# ---------------------------------------------------------------------------
-
-def test_extracts_voltage_from_battery_joint():
-    joints = ['left_front_wheel_joint', 'battery']
-    ivs = [_wheel(), _battery(41.0)]
-    assert bs.extract_battery_voltage(joints, ivs) == 41.0
-
-
-def test_joint_order_does_not_matter():
-    joints = ['battery', 'left_front_wheel_joint', 'right_front_wheel_joint']
-    ivs = [_battery(40.2), _wheel(), _wheel()]
-    assert bs.extract_battery_voltage(joints, ivs) == pytest.approx(40.2)
-
-
-def test_no_battery_joint_returns_none():
-    joints = ['left_front_wheel_joint', 'right_front_wheel_joint']
-    ivs = [_wheel(), _wheel()]
-    assert bs.extract_battery_voltage(joints, ivs) is None
-
-
-def test_voltage_of_other_joint_is_not_taken():
-    """Интерфейс voltage у чужого joint - не напряжение батареи."""
-    joints = ['left_front_wheel_joint', 'battery']
-    ivs = [_battery(12.0), _iv(['temperature'], [30.0])]
-    assert bs.extract_battery_voltage(joints, ivs) is None
-
-
-def test_old_bug_string_is_not_in_interface_names():
-    """Регресс #4001: строка 'battery/voltage' в interface_names не ищется и не нужна."""
-    joints = ['battery']
-    assert bs.extract_battery_voltage(joints, [_battery(41.0)]) == 41.0
-    assert bs.extract_battery_voltage(joints, [_battery(41.0, 'battery/voltage')]) is None
-
-
-def test_empty_message():
-    assert bs.extract_battery_voltage([], []) is None
-
-
-@pytest.mark.parametrize('bad', [0.0, -3.0, float('nan'), float('inf')])
-def test_invalid_voltage_values_are_none(bad):
-    assert bs.extract_battery_voltage(['battery'], [_battery(bad)]) is None
-
-
-# ---------------------------------------------------------------------------
-# voltage_from_battery_state: читатель /battery_state (#5301)
+# voltage_from_battery_state: читатель BatteryState (#5301, #6302)
 # ---------------------------------------------------------------------------
 
 def test_reader_takes_voltage_of_present_battery():
     assert bs.voltage_from_battery_state(True, 41.0) == 41.0
+
+
+def test_reader_takes_broadcaster_message_without_measurement_as_no_data():
+    """battery_state_broadcaster: present=True всегда, нет замера - NaN в voltage."""
+    assert bs.voltage_from_battery_state(True, float('nan')) is None
 
 
 def test_reader_ignores_voltage_when_not_present():
@@ -235,3 +182,36 @@ def test_smoother_tau_zero_is_passthrough():
     sm = bs.VoltageSmoother(tau_s=0.0)
     sm.update(41.0, 0.0)
     assert sm.update(38.0, 1.0) == 38.0
+
+
+# ---------------------------------------------------------------------------
+# VoltageLog: строка напряжения в журнал раз в период (ряд разряда в Loki, 21.12.2026)
+# ---------------------------------------------------------------------------
+
+def test_voltage_log_writes_once_per_period_with_min_max_and_count():
+    log = bs.VoltageLog(period_s=60.0)
+    for i, volts in enumerate((38.4, 37.1, 38.2)):
+        log.add(volts, 100.0 + 20.0 * i)
+    assert log.take(159.9, smoothed=38.3, fraction=0.55) is None
+    line = log.take(160.0, smoothed=38.3, fraction=0.55)
+    assert line == ('батарея 38.20 В (сглаженное 38.30 В, 55 %); '
+                    'за 60 с мин 37.10, макс 38.40 В, замеров 3')
+    # Копилка пуста: без новых замеров строки нет, следующий период - от первого нового замера.
+    assert log.take(400.0) is None
+    log.add(36.5, 401.0)
+    assert log.take(460.0) is None
+    assert log.take(461.0).startswith('батарея 36.50 В (сглаженное ?, ?); за 60 с мин 36.50')
+
+
+def test_voltage_log_is_silent_without_samples_and_when_disabled():
+    """Нет батареи (сим, стенд без VESC) - журнал не засоряется; период 0 - выключено."""
+    assert bs.VoltageLog(period_s=60.0).take(10_000.0) is None
+    off = bs.VoltageLog(period_s=0.0)
+    off.add(41.0, 0.0)
+    assert off.take(10_000.0) is None
+
+
+def test_voltage_log_marks_unknown_percent():
+    log = bs.VoltageLog(period_s=1.0)
+    log.add(41.0, 0.0)
+    assert '(сглаженное 41.00 В, ?)' in log.take(1.0, smoothed=41.0, fraction=float('nan'))

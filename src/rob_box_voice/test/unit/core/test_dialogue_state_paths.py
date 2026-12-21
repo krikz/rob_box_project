@@ -33,10 +33,10 @@ COMPOSE = REPO_ROOT / "docker" / "sound" / "docker-compose.yaml"
 # node is `dialog_node` (v2); the v1 node and its two YAML copies are gone.
 CONFIGS = (
     REPO_ROOT / "docker" / "sound" / "config" / "voice_assistant" / "dialog_node.yaml",
-    REPO_ROOT / "src" / "rob_box_voice" / "config" / "dialog_node.yaml",
 )
 
-# Per ADR-0004 (issue #1004) every node reads its own `<node>.yaml`.
+# Per ADR-0004 (issue #1004) every node reads its own `<node>.yaml`. The node YAMLs live only in the robot's
+# config dir (#6302); the package config dir keeps data files (json) and must not grow a second copy again.
 PACKAGE_CONFIG_DIR = REPO_ROOT / "src" / "rob_box_voice" / "config"
 DEPLOYED_CONFIG_DIR = (
     REPO_ROOT / "docker" / "sound" / "config" / "voice_assistant"
@@ -94,11 +94,18 @@ def test_compose_mounts_the_data_volume() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "config_dir",
-    (PACKAGE_CONFIG_DIR, DEPLOYED_CONFIG_DIR),
-    ids=("package", "deployed"),
-)
+def test_package_ships_no_node_yaml() -> None:
+    """One truth for node configs (#6302): the robot's `docker/sound/config/voice_assistant`.
+
+    The package copy had no live reader on the robot and drifted from it (keys only in one copy, paths that differ),
+    while some tests read only the package copy and checked a config the robot never loads.
+    """
+    assert not sorted(p.name for p in PACKAGE_CONFIG_DIR.glob("*.yaml")), (
+        "node YAMLs belong to docker/sound/config/voice_assistant only — not to src/rob_box_voice/config"
+    )
+
+
+@pytest.mark.parametrize("config_dir", (DEPLOYED_CONFIG_DIR,), ids=("deployed",))
 def test_no_multi_node_yaml_in_the_config_dir(config_dir: Path) -> None:
     """No config file may configure more than one node.
 
@@ -134,14 +141,14 @@ def test_no_multi_node_yaml_in_the_config_dir(config_dir: Path) -> None:
     )
 
 
-def test_every_package_config_matches_a_node_name() -> None:
+def test_every_node_config_matches_a_node_name() -> None:
     """`<node>.yaml` must configure the node it is named after.
 
     A file whose only section is a *different* node is loaded for nobody:
     the launch file passes `config_dir/<node>.yaml` to that node alone.
     """
     mismatched = {}
-    for path in sorted(PACKAGE_CONFIG_DIR.glob("*_node.yaml")):
+    for path in sorted(DEPLOYED_CONFIG_DIR.glob("*_node.yaml")):
         with path.open(encoding="utf-8") as fh:
             loaded = yaml.safe_load(fh) or {}
         nodes = [
@@ -160,7 +167,7 @@ def test_every_package_config_matches_a_node_name() -> None:
 # wake_words: one declaration
 # ---------------------------------------------------------------------------
 
-ALL_CONFIG_DIRS = (PACKAGE_CONFIG_DIR, DEPLOYED_CONFIG_DIR)
+ALL_CONFIG_DIRS = (DEPLOYED_CONFIG_DIR,)
 
 
 def _node_params(path: Path):

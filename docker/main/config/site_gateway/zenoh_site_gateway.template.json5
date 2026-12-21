@@ -34,6 +34,10 @@
   //
   // Правила применяются все, по порядку, и поле пишет последнее подходящее (zenoh 1.10.2, проверено на стенде).
   // Голосовые правила называют режим сами: от порядка правил он не зависит.
+  //
+  // Звук для шлема — тема с байтовым буфером (whitelist.yaml, раздел byte_buffers). На Lyrical rmw_zenoh шлёт её по
+  // ключу с участком _buf_cpu после хеша типа (#6302), поэтому правило звука называет оба ключа. Без второго звук
+  // на Lyrical остался бы в общем классе data и снова терялся на занятом линке.
   qos: {
     network: [
       { id: "site-lossy", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
@@ -42,7 +46,8 @@
         key_exprs: ["robots/*/0/voice/speech/request/*/*", "robots/*/0/avatar/tts/audio_meta/*/*"],
         overwrite: { priority: "interactive_high", congestion_control: "drop" } },
       { id: "site-voice-audio", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
-        key_exprs: ["robots/*/0/avatar/tts/audio/*/*", "robots/*/0/avatar/preview_voice/audio/*/*"],
+        key_exprs: ["robots/*/0/avatar/tts/audio/*/*", "robots/*/0/avatar/tts/audio/*/*/_buf_cpu",
+                    "robots/*/0/avatar/preview_voice/audio/*/*"],
         overwrite: { priority: "interactive_low", congestion_control: "drop" } },
       { id: "site-voice-tail", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
         key_exprs: ["robots/*/0/voice/speech/event/*/*"],
@@ -75,9 +80,14 @@
   // периодами) — ровно каждый третий кадр. Частоту камеры тест читает из её конфига и порог сверяет.
   //
   // В zenoh 1.10.2 messages здесь — put, delete, query, reply. С другим словом или полем zenohd не стартует.
+  //
+  // Правил два, с одним порогом. Кадр — сообщение с байтовым буфером; на Lyrical он идёт по ключу с участком _buf_cpu
+  // после хеша типа (#6302), на Humble — по ключу темы. Без второго правила на Lyrical до площадки шли бы все 15
+  // кадров/с.
   downsampling: [
     { id: "site-ceiling-camera", link_protocols: ["ws"], flows: ["egress"], messages: ["put"],
-      rules: [{ key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*", freq: 6.0 }] },
+      rules: [{ key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*", freq: 6.0 },
+              { key_expr: "robots/*/0/ceiling_camera/image_raw/compressed/*/*/_buf_cpu", freq: 6.0 }] },
   ],
 
   // @@ACCESS_CONTROL@@

@@ -65,8 +65,8 @@ encode() {
 # а каталог кадров чистит cleanup уже после down.
 start_subscriber() {
     docker exec -d "$prefix-gazebo" /entrypoint.sh ros2 run ros_gz_bridge parameter_bridge \
-        '/sim/video/video_top@sensor_msgs/msg/Image[ignition.msgs.Image' \
-        '/sim/video/video_chase@sensor_msgs/msg/Image[ignition.msgs.Image'
+        '/sim/video/video_top@sensor_msgs/msg/Image[gz.msgs.Image' \
+        '/sim/video/video_chase@sensor_msgs/msg/Image[gz.msgs.Image'
 }
 
 # Кадры и видео пишет root контейнера: удалить кадры и отдать файлы владельцу хоста.

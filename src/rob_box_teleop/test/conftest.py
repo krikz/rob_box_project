@@ -214,6 +214,9 @@ def _install_ros_mocks():
         "nav_msgs": MagicMock(),
         "nav_msgs.msg": MagicMock(),
         "tf2_ros": tf2_mod,
+        # proximity_guard_node (#6715): своя подписка на /tf_static — только тип сообщения
+        "tf2_msgs": MagicMock(),
+        "tf2_msgs.msg": MagicMock(),
         # followpath_watchdog_node: статусы action. Числа статусов код не берёт из этого модуля.
         "action_msgs": MagicMock(),
         "action_msgs.msg": MagicMock(),

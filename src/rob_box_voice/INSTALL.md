@@ -16,11 +16,7 @@ git clone https://github.com/respeaker/usb_4_mic_array.git
 cd usb_4_mic_array
 sudo pip install -r requirements.txt
 
-# pixel_ring для LED
-cd ~/
-git clone https://github.com/respeaker/pixel_ring.git
-cd pixel_ring
-sudo python setup.py install
+# pixel_ring не нужен: кольцом светодиодов управляет led_node (PixelRingLite по USB), #6407
 ```
 
 ### 2. Настройка udev правил
@@ -113,7 +109,8 @@ ros2 run rob_box_voice led_node
 #### Вариант B: Launch file
 
 ```bash
-ros2 launch rob_box_voice basic_test.launch.py
+# config_dir обязателен: YAML узлов живут только в docker/sound/config/voice_assistant (#6302)
+ros2 launch rob_box_voice basic_test.launch.py config_dir:=$HOME/rob_box_project/docker/sound/config/voice_assistant
 ```
 
 ### 8. Проверка топиков

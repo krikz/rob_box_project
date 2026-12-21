@@ -1,6 +1,10 @@
 # Python dependencies for Voice Assistant (rob_box_voice)
 # Оптимизировано для ARM64 (Raspberry Pi 5)
 # Только реально используемые пакеты!
+#
+# ВНИМАНИЕ: этот файл не читает ни одна сборка. Образ voice-assistant ставит свои пакеты списком `pip3 install`
+# прямо в voice_assistant/Dockerfile, а тяжёлая база - из voice_base/requirements.txt. Правки здесь на образ
+# не влияют; файл держится в ногу с voice_base/requirements.txt, чтобы не врать читателю.
 
 # =============================================================================
 # Base utilities
@@ -28,7 +32,12 @@ pyaudio
 sounddevice
 soundfile
 pydub
-numpy==2.2.6
+# Python 3.13 убрал audioop из стандартной библиотеки, а pydub 0.25.1 без него не импортируется
+# (`No module named 'pyaudioop'`): sound_node падал бы на первой строке импортов. audioop-lts - тот же модуль
+# отдельным пакетом (колёса cp313-abi3 под aarch64 и x86_64).
+audioop-lts
+# numpy здесь НЕ ставится: на Lyrical (Ubuntu 26.04) он системный - apt python3-numpy 2.3.5, против него собраны
+# пакеты ROS. У numpy 2.2.6 колёс cp314 нет вовсе. Пара numpy+scipy приходит из apt, см. блок про scipy ниже.
 
 # =============================================================================
 # Image processing (for LED matrix animations)
@@ -38,7 +47,8 @@ pillow
 # =============================================================================
 # USB interface for ReSpeaker (used in audio_node.py)
 # =============================================================================
-pyusb
+# #6403: та же версия, что в voice-base (работает на роботе); без закрепа здесь требование «уже выполнено» и так.
+pyusb==1.0.2
 
 # =============================================================================
 # Machine Learning (PyTorch for Silero TTS)
@@ -70,10 +80,10 @@ pyusb
 # version label `+cpu` существует только на pytorch-индексе, поэтому точный пин
 # однозначно выбирает CPU-wheel: `torch.version.cuda is None`.
 #
-# Наличие колёс проверено на индексе (2026-09-16):
-#   torch-2.14.0+cpu-cp310-cp310-manylinux_2_28_aarch64.whl
-#   torchaudio-2.11.0+cpu-cp310-cp310-manylinux_2_28_aarch64.whl
-# (база ROS2 Humble / Ubuntu 22.04 = cp310).
+# Наличие колёс проверено на индексе (2026-12-19):
+#   torch-2.14.1+cpu-cp314-cp314-manylinux_2_28_aarch64.whl
+#   torchaudio-2.11.0+cpu-cp314-cp314-manylinux_2_28_aarch64.whl
+# (база ROS2 Lyrical / Ubuntu 26.04 = cp314; под x86_64 те же версии есть).
 #
 # Замер до пина (2026-09-15, dev-87f3818): tts_node RSS 866 MB, из них ~800 MB
 # — libtorch_cuda.so / libc10_cuda.so / libnvpl_blas_* / libarm_compute*.
@@ -81,12 +91,12 @@ pyusb
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.14.1+cpu
 torchaudio==2.11.0+cpu
-# Silero (офлайн-голос): scipy.signal и numpy ОБЯЗАНЫ быть парой. Голый `scipy` удовлетворялся
-# apt-пакетом python3-scipy 1.8.0 (собран под numpy 1.x), а pip ставил numpy 2.x ->
-# `_ARRAY_API not found` при импорте scipy.signal, Silero не грузится (03.11.2026).
-# scipy 1.15.3 - последняя ветка с колесом cp310 aarch64 и поддержкой numpy 2.
-# Не бампать вслепую (dependabot игнорирует numpy/scipy); сторож - в Dockerfile.
-scipy==1.15.3
+# Silero (офлайн-голос): scipy.signal и numpy ОБЯЗАНЫ быть парой. На Humble пару держали пины pip
+# (numpy 2.2.6 + scipy 1.15.3): apt-пакет python3-scipy 1.8.0 был собран под numpy 1.x и с numpy 2.x из pip
+# давал `_ARRAY_API not found` (03.11.2026). На Lyrical у этих пинов колёс cp314 нет, а пара в apt уже верная:
+# python3-numpy 2.3.5 + python3-scipy 1.16.3, собраны Ubuntu друг под друга. Оба ставит apt в
+# voice_base/Dockerfile; pip их не трогает, пока зависимости довольны (librosa: numpy>=2.3.0, numba: numpy<2.6).
+# Сторож в Dockerfile роняет сборку, если numpy или scipy приехали не из apt.
 
 # =============================================================================
 # Speech-to-Text: Vosk (offline, lightweight Russian STT)
@@ -118,12 +128,19 @@ pyyaml>=6.0.4
 # =============================================================================
 grpcio
 grpcio-tools
-protobuf
+# Рамка protobuf - та, что требует yandexcloud (`protobuf<7,>=6.31.1`). Без неё pip стартует со свежего
+# grpcio-tools (ему нужен protobuf>=7.35) и перебирает версии yandexcloud, click, uvicorn десятками минут
+# (проба 19.12.2026). С рамкой подбор занимает пару минут: protobuf 6.33.6, grpcio-tools 1.81.2 - как на Humble.
+# Снять, когда yandexcloud разрешит protobuf 7.
+protobuf>=6.31.1,<7
 yandex-cloud-ml-sdk  # Yandex Cloud TTS/STT gRPC API v3 (anton voice!)
 
 # =============================================================================
 # Dialogue system: OpenAI Agents SDK (wraps DeepSeek/Qwen via base_url)
 # Used in: rob_box_voice/dialogue_node.py
+#
+# develop already pins openai 3.x, so the lyrical ceiling openai-agents<0.21
+# (needed only while openai stayed on 2.x) is obsolete. Keep develop's pair.
 # =============================================================================
 openai>=3.67.0,<4.0.0
 openai-agents>=0.27.0,<1.0.0

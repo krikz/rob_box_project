@@ -24,6 +24,7 @@ dB RMS и доли энергии < 150 / 150–2000 / > 2000 Гц (``knowledge.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import os
@@ -411,9 +412,20 @@ def load_frame(path: Path = FRAME_FILE) -> Dict[str, Any]:
 
 
 def frame_code(code: str, synth: Optional[str] = None, amp: Optional[float] = None) -> str:
-    """Программа рамки 29.09 с другим синтом слоя и/или постоянным ``amp`` (весь блок звучит)."""
+    """Программа рамки 29.09 с другим синтом слоя и/или постоянным ``amp`` (весь блок звучит).
+
+    Синт, который сам опускает ноту, поднят так же, как его играет рендер (``render.renardo``, rob_box_project#6593):
+    ``oct`` из ``knowledge.SYNTH_OCTAVE_DROP`` (``bass``/``jbass`` — ``freq / 4``), ``root`` из ``SYNTH_ROOT_LIFT``
+    (``subbass`` — ``freq / 3``, +7 — та же ступень октавой ниже). Замер — в шкале таблицы громкости."""
     if synth:
         code = re.sub(r"^(p[1-3]) >> \w+\(", rf"\1 >> {synth}(", code, count=1, flags=re.M)
+    player = re.search(r"^p[1-3] >> (\w+)\(", code, flags=re.M)
+    name = player.group(1) if player else ""
+    octaves, step = kn.SYNTH_OCTAVE_DROP.get(name, 0), kn.SYNTH_ROOT_LIFT.get(name, 0)
+    if octaves:
+        code = re.sub(r"\boct=0\b", f"oct={octaves}", code)
+    if step:
+        code = re.sub(r"\broot=0\b", f"root={step}", code)
     if amp is not None:
         code = re.sub(r"\bamp=[0-9.]+", f"amp={amp:g}", code)
     return code
@@ -585,10 +597,24 @@ def clarity(rig: Rig, leads: Sequence[str], pads: Sequence[str]) -> Dict[str, An
     return {"bpm": CLARITY_BPM, "rows": rows}
 
 
+def installed_renardo() -> Optional[Path]:
+    """Каталог ``renardo_lib``, установленного в этом Python; пакета нет — ``None``.
+
+    Путь зависит от образа (в образе Lyrical это окружение ``/opt/robbox-venv``), поэтому в скрипт не зашит.
+    Пакет не импортируется: его импорт поднимает Renardo.
+    """
+    spec = importlib.util.find_spec("renardo_lib")
+    locations = list(spec.submodule_search_locations or ()) if spec else []
+    return Path(locations[0]) if locations else None
+
+
 def _rig(args: argparse.Namespace) -> Rig:
+    renardo = Path(args.renardo) if args.renardo else installed_renardo()
+    if renardo is None:
+        raise SystemExit("renardo_lib в этом Python не установлен — укажи каталог пакета: --renardo <путь>")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    return Rig(Path(args.renardo), Path(args.samples), out, args.sclang, args.scsynth, args.timeout)
+    return Rig(renardo, Path(args.samples), out, args.sclang, args.scsynth, args.timeout)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -598,7 +624,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode.add_argument("--sweep", nargs="+", metavar=("ROLE", "SYNTH"), help="роль и синты: dB, наклон, полосы")
     mode.add_argument("--track", type=int, metavar="SEED", help="трек v2: слои против модели")
     mode.add_argument("--clarity", nargs="+", metavar="SYNTH", help="читаемость темы лидами (pad:СИНТ — яркость пэда)")
-    parser.add_argument("--renardo", required=True, help="каталог пакета renardo_lib (установленный или из колеса)")
+    parser.add_argument("--renardo", help="каталог пакета renardo_lib; по умолчанию — установленный в этом Python")
     parser.add_argument("--samples", required=True, help="каталог 0_foxdot_default (недостающее скачивается)")
     parser.add_argument("--out", default="nrt_out")
     parser.add_argument("--roots", nargs="+", default=["A#", "D", "A", "E", "G"])

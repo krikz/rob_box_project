@@ -88,7 +88,7 @@ def test_sensor_publishes_to_the_topic_the_launch_subscribes_to():
     assert f"<topic>{sc.CHASE_CAMERA_TOPIC}</topic>" in xacro
     launch = LAUNCH.read_text(encoding="utf-8")
     assert "from rob_box_sim.stage_camera import CHASE_CAMERA_TOPIC, chase_camera_enabled" in launch
-    assert 'f"exec ign topic -e -t {CHASE_CAMERA_TOPIC} > /dev/null"' in launch
+    assert 'f"exec gz topic -e -t {CHASE_CAMERA_TOPIC} > /dev/null"' in launch
     # подписчик стоит в описании запуска до spawn: камера появляется вместе с роботом, подписчик уже ждёт
     assert launch.index("*chase_actions,") < launch.index("        spawn,\n        RegisterEventHandler")
     assert "chase_actions = [chase_subscriber] if chase_camera_enabled(os.environ) else []" in launch
@@ -104,9 +104,9 @@ def test_killed_subscriber_comes_back_by_itself():
 def test_stand_step_that_kills_old_camera_subscribers_spares_the_stage_one():
     """``building_remote.sh push`` гасит подписчиков камер прогона Depot; подписчик камеры съёмки под шаблон не попадает."""
     script = (REPO / "scripts" / "hil" / "building" / "building_remote.sh").read_text(encoding="utf-8")
-    patterns = re.findall(r"pkill -f '([^']*ign-transport-topic[^']*)'", script)
-    assert len(patterns) == 1 and "pkill -f ign-transport-topic" not in script
-    process = "/usr/libexec/gz/transport11/ign-transport-topic -e -t {}"
+    patterns = re.findall(r"pkill -f '([^']*gz-transport-topic[^']*)'", script)
+    assert len(patterns) == 1 and "pkill -f gz-transport-topic" not in script
+    process = "/opt/ros/lyrical/opt/gz_transport_vendor/libexec/gz/transport15/gz-transport-topic -e -t {}"
     assert re.search(patterns[0], process.format("/sim/video/video_top"))
     assert re.search(patterns[0], process.format("/sim/video/video_chase"))
     assert not re.search(patterns[0], process.format(sc.CHASE_CAMERA_TOPIC))
