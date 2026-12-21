@@ -633,8 +633,14 @@ jobs:
           timeout 420 python3 scripts/ci/check_controllers_on_mock.py
 
   # ============================================================================
-  # Integration Tests (optional, only on develop/main)
+  # Integration Tests (optional, only on develop/main; выключен, пока нет тестов)
   # ============================================================================
+  # 21.12.2026 (#6302, перевод develop на Lyrical): тестов с маркером `integration` в репозитории нет с `b091c61a5`
+  # (#1985 удалил test_integration_offline.py — ради него в списке rob_box_harness). На Humble pytest собирал 0 тестов
+  # (код 5), `colcon test` код 5 прощал — job был зелёной пустышкой. На Lyrical `colcon test` гонит unittest системным
+  # python3 (как было у unit-тестов до #6302): тот грузит все модули и падает на httpx/openai из /opt/ci-venv, и push
+  # в develop красный. Job выключен, пока тесты не появятся: включить — переменная репозитория
+  # ROB_BOX_INTEGRATION_TESTS=on. Выключенный job на push даёт `skipped`, сводка пишет «это не «интеграция прошла»».
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-24.04
@@ -644,7 +650,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
+    if: (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && vars.ROB_BOX_INTEGRATION_TESTS == 'on'
 
     steps:
       - name: Checkout code
@@ -725,17 +731,38 @@ jobs:
           # but a stale image may not. Pinned to known-good versions.)
           python3 -m pip install --quiet --no-cache-dir requests pyyaml pytz 2>/dev/null || true
 
-          # Run tests — NO `|| true`, failures MUST surface
-          # Filter to only tests marked @pytest.mark.integration.
-          # ``rob_box_harness`` is included because ``test_integration_offline.py``
-          # lives there (``pytestmark = pytest.mark.integration``); without it
-          # the -m filter would collect 0 tests for rob_box_voice alone and
-          # colcon would fail with exit code 5.
-          colcon test \
-            --packages-select rob_box_voice rob_box_harness \
-            --pytest-args '-m integration' \
-            --event-handlers console_direct+ \
-            --return-code-on-test-failure
+          # Прямой pytest по пакетам, как у unit-тестов (#6302): `colcon test` на Lyrical гонит unittest системным
+          # python3 — маркер не применяется, модули падают на импорте. Тесты только с маркером integration. Job
+          # включают, когда такие тесты есть: 0 собранных (код 5) во всех пакетах сразу — провал, а не зелёная
+          # пустышка; число прошедших — строкой по каждому пакету.
+          STEP_RC=0
+          TOTAL=0
+          for PKG in rob_box_voice rob_box_harness; do
+            PKG_DIR="${{ github.workspace }}/test_ws/src/$PKG"
+            XML="${{ github.workspace }}/test_ws/build/$PKG/pytest_integration.xml"
+            mkdir -p "$(dirname "$XML")"
+            echo "=== pytest -m integration: $PKG ==="
+            RC=0
+            ( cd "$PKG_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 900 python3 -m pytest \
+                -p no:launch_testing -p no:launch_ros \
+                -p no:ament_flake8 -p no:ament_pep257 \
+                -p no:ament_copyright -p no:ament_xmllint \
+                -p no:ament_lint -p no:colcon_core \
+                -m integration --tb=short --no-header -q \
+                --junitxml "$XML" test/ ) || RC=$?
+            PASSED=$(python3 -c "import sys, xml.etree.ElementTree as E; r = E.parse(sys.argv[1]).getroot(); s = r if r.tag == 'testsuite' else r.find('testsuite'); print(int(s.get('tests', 0)) - int(s.get('failures', 0)) - int(s.get('errors', 0)) - int(s.get('skipped', 0)))" "$XML" 2>/dev/null || echo 0)
+            echo "$PKG: pytest код $RC, прошло тестов с маркером integration: $PASSED"
+            TOTAL=$((TOTAL + PASSED))
+            if [ "$RC" -ne 0 ] && [ "$RC" -ne 5 ]; then
+              echo "❌ $PKG: integration FAILED"
+              STEP_RC=1
+            fi
+          done
+          if [ "$TOTAL" -eq 0 ]; then
+            echo "❌ ни одного теста с маркером integration не прошло — job включён зря (ROB_BOX_INTEGRATION_TESTS)"
+            STEP_RC=1
+          fi
+          exit "$STEP_RC"
 
   # ============================================================================
   # E2E Contract Guards (shell)
