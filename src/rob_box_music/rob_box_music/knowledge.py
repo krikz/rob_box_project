@@ -799,7 +799,10 @@ LAYER_MEASURED_DB: Mapping[str, Tuple[float, Mapping[str, float]]] = {
     # рендер. Было на опущенной на две октавы высоте: −24.4 и −32.9 (харнесс без подъёма повторил: −24.34 / −32.87).
     # Разброс по 5 тоникам 0.06 дБ, наклон ``amp`` 0.94 / 0.99.
     "bass": (0.4, {"bass": -20.81, "retrobass": -41.9, "dub": -24.8,
-                   "jbass": -28.94, "wobblebass": -35.7, "tb303": -36.2, "subbass": -42.7, "moogbass": -56.3,
+                   # 21.12 (rob_box_project#6593, та же рамка и харнесс): ``subbass`` с подъёмом ступени +7
+                   # (:data:`SYNTH_ROOT_LIFT`) — −41.27, разброс по тоникам 0.33 дБ, наклон 2.0;
+                   # было −42.7 (повтор −42.69)
+                   "jbass": -28.94, "wobblebass": -35.7, "tb303": -36.2, "subbass": -41.27, "moogbass": -56.3,
                    # 07.10 (ADR-0153 S2, ``--sweep bass``, katana, образ 41596e9): 8-битный бас chiptune;
                    # ``square`` на потолке ``amp`` −46.2 дБ (цель роли −32) — в семьи не идёт, ``pulse`` −37.5
                    "square": -59.33, "pulse": -44.05}),
@@ -841,7 +844,8 @@ LAYER_BANDS: Mapping[str, Mapping[str, Tuple[float, float, float]]] = {
         # ``bass`` и ``jbass`` — полосы на опущенной высоте (до rob_box_project#6593). На высоте нот замер 20.12 даёт
         # ``bass`` (0.617, 0.382, 0.001) и ``jbass`` (0.688, 0.312, 0.0), но вход A9 и критерий палитры
         # (:data:`BASS_MIN_LOW`) сняты по записям робота с басом на опущенной высоте: полосы перевести вместе с ними,
-        # по записи клубных треков на роботе (решение Баюна 20.12).
+        # по записи клубных треков на роботе (решение Баюна 20.12). ``subbass`` с подъёмом ступени +7 —
+        # (0.949, 0.051, 0.0) (замер 21.12), до записи — тоже прежние.
         "bass": (0.957, 0.043, 0.0), "retrobass": (0.589, 0.411, 0.0), "dub": (0.999, 0.001, 0.0),
         "jbass": (0.994, 0.006, 0.0), "wobblebass": (0.9, 0.099, 0.001), "tb303": (0.521, 0.472, 0.007),
         "subbass": (0.996, 0.004, 0.0), "moogbass": (0.99, 0.01, 0.0),
@@ -2504,6 +2508,19 @@ SONG_TIMBRES: Mapping[str, Tuple[str, ...]] = {"lead": ("pluck",), "bass": ("bas
 #: #6593). Песня — с 0.7.191, стили — с rob_box_project#6593: громкость (:data:`LAYER_MEASURED_DB`) перемерена на
 #: высоте нот, полосы (:data:`LAYER_BANDS`) и A9 — пока прежние, до записи на роботе.
 SYNTH_OCTAVE_DROP: Mapping[str, int] = {"bass": 2, "jbass": 2}
+#: Подъём ступени, полутоны (``root=`` программы), синту, который опускает ноту не на целые октавы: ``subbass`` берёт
+#: ``freq / 3`` (``subbass.scd``) — это −19.02 полутона, дуодецима вниз: звучала НЕ ТА ступень (B2 → E1, D2 → G0;
+#: под аккордом си — ми). +7 оставляет ноту на октаву ниже записанной (−12.02, на 2 цента ниже) — ступень верная,
+#: регистр саба прежний: доля низа 0.949 (замер 21.12, rob_box_project#6593) ≥ :data:`BASS_MIN_LOW`. Подъём до
+#: высоты нот (+19) дал бы долю низа 0.669 — саб перестал бы быть сабом и выпал бы из семей тембров.
+SYNTH_ROOT_LIFT: Mapping[str, int] = {"subbass": 7}
+
+
+def synth_lift_semitones(synth: str) -> int:
+    """На сколько полутонов рендер поднимает ноту синта (:data:`SYNTH_OCTAVE_DROP` и :data:`SYNTH_ROOT_LIFT`)."""
+    return 12 * SYNTH_OCTAVE_DROP.get(synth, 0) + SYNTH_ROOT_LIFT.get(synth, 0)
+
+
 #: Уровни песни поверх стиля песни (клуба): тема впереди, бас под ней. Лид −44 — потолок ``pluck`` (−43.8).
 #: Бас −38 в старой шкале и лид ``pluck`` −44: RMS бас −31.7, лид −35.9, пэд −42.3 dBFS — вариант, который владелец
 #: слушал 20.12 без замечаний; при басе −42 и лиде ``marimba`` (−49.0 dBFS) — «маримбу не слышно» (#3526).
@@ -2527,7 +2544,8 @@ SONG_SCORE_PAD: Tuple[int, int] = (55, 76)
 __all__ += [
     "FORM_CLUB", "FORM_SONG", "SONG_DRUM_SYMBOLS", "SONG_KEY_FIT_MIN", "SONG_MAX_BARS", "SONG_REGISTERS",
     "SONG_SCORE_BPM", "SONG_SCORE_DRUMS", "SONG_SCORE_PAD", "SONG_SCORE_HATS", "SONG_SCORE_VERSE_BARS", "SONG_TARGET_BARS",
-    "SONG_ROLE_LEVEL_DB", "SONG_TIMBRES", "SONG_VERSES", "SYNTH_OCTAVE_DROP",
+    "SONG_ROLE_LEVEL_DB", "SONG_TIMBRES", "SONG_VERSES", "SYNTH_OCTAVE_DROP", "SYNTH_ROOT_LIFT",
+    "synth_lift_semitones",
 ]
 
 
