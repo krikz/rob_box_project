@@ -201,7 +201,7 @@ def graph_message(kind: str, data: Dict[str, Any]) -> str:
 # VESC: данные по колёсам из ROS (не с can0)
 # ----------------------------------------------------------------------------------------------------------------
 
-#: Колёса: joint ros2_control -> метка (как ``wheel_labels`` в vesc_config.yaml).
+#: Колёса: joint ros2_control (``rob_box_ros2_control.xacro``) -> метка.
 WHEEL_JOINTS: Dict[str, str] = {
     "left_front_wheel_joint": "front_left",
     "right_front_wheel_joint": "front_right",

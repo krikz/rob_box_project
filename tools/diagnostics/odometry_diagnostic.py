@@ -212,7 +212,7 @@ class OdometryDiagnostic:
         print("   1. Измерьте физический радиус колеса линейкой")
         print("   2. Проверьте количество полюсов мотора в спецификации")
         print("   3. Обновите значения в:")
-        print("      - docker/main/config/vesc_nexus/vesc_config.yaml")
+        print("      - src/rob_box_description/urdf/rob_box_ros2_control.xacro (параметры драйвера VESC)")
         print("      - docker/main/config/vesc_nexus/robot_controller.yaml")
 
 

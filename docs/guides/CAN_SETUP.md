@@ -124,11 +124,14 @@ echo "CAN_INTERFACE=can0" >> docker/main/.env
 
 ### Настройка VESC CAN IDs
 
-В `docker/main/config/vesc_nexus/vesc_config.yaml`:
+Драйвер `vesc_nexus` (плагин ros2_control) берёт параметры только из блока `<ros2_control>` URDF —
+`src/rob_box_description/urdf/rob_box_ros2_control.xacro`: CAN-интерфейс — `<param name="can_interface">` в `<hardware>`,
+CAN ID — `<param name="can_id">` в каждом `<joint>`:
 
-```yaml
-can_interface: "can0"  # или can1
-vesc_ids: [49, 124, 81, 94]  # [FL, FR, RL, RR]
+```xml
+<param name="can_interface">can0</param>
+<!-- left_front 49, right_front 94, left_rear 81, right_rear 124 -->
+<param name="can_id">49</param>
 ```
 
 **Установка CAN ID через VESC Tool:**
