@@ -170,7 +170,7 @@ class Plan:
 def pin_variable(raw_image: str) -> str | None:
     """Переменная-пин сервиса: единственная `*_TAG`, кроме IMAGE_TAG, и её выражение `${…}` стоит в конце строки.
 
-    `${SERVICE_IMAGE_PREFIX:-…}:nav2-${ROS_DISTRO:-humble}-${NAV2_TAG:-${IMAGE_TAG}}` → NAV2_TAG.
+    `${SERVICE_IMAGE_PREFIX:-…}:nav2-${ROS_DISTRO:-lyrical}-${NAV2_TAG:-${IMAGE_TAG}}` → NAV2_TAG.
     """
     names = [name for name in VAR_REFERENCE.findall(raw_image) if name.endswith("_TAG") and name != CHANNEL_VAR]
     if len(set(names)) != 1:
