@@ -38,6 +38,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_mcp_tools.face_sightings_node", "FaceSightingsNode"),
     ("rob_box_mcp_tools.mcp_server", "MCPServer"),
     ("rob_box_perception.context_aggregator_node", "ContextAggregatorNode"),
+    ("rob_box_perception.dock_tag_pose_node", "DockTagPoseNode"),
     ("rob_box_perception.health_monitor", "HealthMonitor"),
     ("rob_box_perception.observe_node", "ObserveNode"),
     ("rob_box_perception.perception_bridge", "PerceptionBridge"),
@@ -67,6 +68,8 @@ NOT_IN_CI = {
 # Параметры ROS для отдельных узлов. Узлы зрения без камеры ждут первый кадр 10 с (`first_frame_timeout_sec`)
 # и уходят в заглушку; тесту хватает 0,2 с - путь в конструкторе тот же, задание CI не ждёт лишние 10 с.
 ROS_PARAMETERS = {
+    # Метка станции задана - узел создаёт подписку на /tf и издатель, как в симе (compose.dock.yaml).
+    ("rob_box_perception.dock_tag_pose_node", "DockTagPoseNode"): {"tag_id": 0},
     ("rob_box_perception.vision_face_node", "VisionFaceNode"): {"first_frame_timeout_sec": 0.2},
     ("rob_box_perception.vision_hailo_node", "VisionHailoNode"): {"first_frame_timeout_sec": 0.2},
 }

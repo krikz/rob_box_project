@@ -21,38 +21,39 @@ from __future__ import annotations
 
 import sys
 
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from tf2_msgs.msg import TFMessage
+
 from rob_box_perception.dock_tag_pose import dock_tag_pose, tag_frame
 from rob_box_perception.ros_exit import shutdown_rclpy
 
+# QoS как у издателей /tf (tf2_ros: надёжная доставка, глубина 100, без хранения)
+TF_QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
 
-def main(argv=None) -> int:
-    import rclpy
-    from geometry_msgs.msg import PoseStamped
-    from rclpy.executors import ExternalShutdownException
-    from rclpy.node import Node
-    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-    from tf2_msgs.msg import TFMessage
 
-    rclpy.init(args=argv)
-    node = Node('dock_tag_pose')
-    tag_id = int(node.declare_parameter('tag_id', -1).value)
-    family = str(node.declare_parameter('family', 'tag36h11').value)
-    tf_topic = str(node.declare_parameter('tf_topic', '/tf').value)
-    output_topic = str(node.declare_parameter('output_topic', 'detected_dock_pose').value)
-    log = node.get_logger()
-    try:
-        frame = tag_frame(family, tag_id)
-    except ValueError as error:
-        log.error(f'dock_tag_pose: {error} - позу станции не публикую')
-        node.destroy_node()
-        shutdown_rclpy(rclpy)
-        return 1
+class DockTagPoseNode(Node):
+    """Подписка на ``/tf`` и издатель позы станции. ``frame`` - ``None``, если ``tag_id`` не задан."""
 
-    pub = node.create_publisher(PoseStamped, output_topic, 10)
-    log.info(f'dock_tag_pose: метка {frame} из {tf_topic} -> {pub.topic_name}')
+    def __init__(self) -> None:
+        super().__init__('dock_tag_pose')
+        tag_id = int(self.declare_parameter('tag_id', -1).value)
+        family = str(self.declare_parameter('family', 'tag36h11').value)
+        tf_topic = str(self.declare_parameter('tf_topic', '/tf').value)
+        output_topic = str(self.declare_parameter('output_topic', 'detected_dock_pose').value)
+        try:
+            self.frame: str | None = tag_frame(family, tag_id)
+        except ValueError as error:
+            self.get_logger().error(f'dock_tag_pose: {error} - позу станции не публикую')
+            self.frame = None
+            return
+        self._pub = self.create_publisher(PoseStamped, output_topic, 10)
+        self.create_subscription(TFMessage, tf_topic, self._on_tf, TF_QOS)
+        self.get_logger().info(f'dock_tag_pose: метка {self.frame} из {tf_topic} -> {self._pub.topic_name}')
 
-    def on_tf(msg):
-        pose = dock_tag_pose(msg.transforms, frame)
+    def _on_tf(self, msg) -> None:
+        pose = dock_tag_pose(msg.transforms, self.frame)
         if pose is None:
             return
         out = PoseStamped()
@@ -61,15 +62,19 @@ def main(argv=None) -> int:
         out.pose.position.x, out.pose.position.y, out.pose.position.z = pose.position
         orientation = out.pose.orientation
         orientation.x, orientation.y, orientation.z, orientation.w = pose.orientation
-        pub.publish(out)
+        self._pub.publish(out)
 
-    # QoS как у издателей /tf (tf2_ros: надёжная доставка, глубина 100, без хранения)
-    tf_qos = QoSProfile(
-        depth=100,
-        reliability=ReliabilityPolicy.RELIABLE,
-        durability=DurabilityPolicy.VOLATILE,
-    )
-    node.create_subscription(TFMessage, tf_topic, on_tf, tf_qos)
+
+def main(argv=None) -> int:
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+
+    rclpy.init(args=argv)
+    node = DockTagPoseNode()
+    if node.frame is None:
+        node.destroy_node()
+        shutdown_rclpy(rclpy)
+        return 1
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
