@@ -495,6 +495,8 @@
 
 По каталогам (документов / строк): `docs/development` 6 / 36, `docs/guides` 8 / 19, `docker` 6 / 17, `docs/architecture` 5 / 15, `src` 6 / 15, `docs/deployment` 2 / 13, `docs/runbooks` 4 / 9, `docs/e2e` 2 / 5, `docs/process` 1 / 5, `docs/packages` 1 / 3, `.agents` 1 / 1, `scripts` 1 / 1.
 
+**Исполнено, часть 1:** #6823 — 13 документов: `README.md`, `docs/architecture/{README,SOFTWARE,SYSTEM_OVERVIEW}.md`, `docs/deployment/DEPLOYMENT_WORKFLOW.md`, `docs/development/{AGENT_GUIDE,DOCKER_STANDARDS,DOCKER_TAG_MANAGEMENT}.md`, `docs/guides/{NAV2_SETUP,QUICK_START,TROUBLESHOOTING}.md`, `docs/runbooks/{hil-turns,hil-video}.md`; записи замеров с именами образов не тронуты (Штурман).
+
 Полный список; номера строк — на `94296ef41`:
 
 | Документ | Строк | Что названо | Номера строк |
