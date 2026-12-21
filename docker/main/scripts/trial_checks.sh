@@ -437,13 +437,14 @@ check_wheels() {
 
 check_wheel_limit() {
     local count
-    count=$(docker exec robot-state-publisher grep -c '<param name="max">28' /tmp/rob_box.urdf 2>/dev/null)
+    # ±15 рад/с с #6733 (потолок колеса 18,8 рад/с при честном max_rps 8,6); до него было ±28 (#6390), ещё раньше ±10.
+    count=$(docker exec robot-state-publisher grep -c '<param name="max">15' /tmp/rob_box.urdf 2>/dev/null)
     count=${count:-0}
     if [ "$count" = 4 ]; then
-        verdict 5 "предел команды колёс ±28 рад/с (#6390)" PASS "4 строки max 28"
+        verdict 5 "предел команды колёс ±15 рад/с (#6390, #6733)" PASS "4 строки max 15"
     else
-        verdict 5 "предел команды колёс ±28 рад/с (#6390)" FAIL \
-            "строк max 28: $count, ждали 4 — URDF без #6390, колёса режутся на ±10 рад/с ≈ 1,14 м/с"
+        verdict 5 "предел команды колёс ±15 рад/с (#6390, #6733)" FAIL \
+            "строк max 15: $count, ждали 4 — URDF не этого набора (до #6733 — ±28, до #6390 — ±10 рад/с ≈ 1,14 м/с)"
     fi
 }
 

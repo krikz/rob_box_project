@@ -49,9 +49,9 @@ def test_mock_urdf_swaps_the_plugin_and_adds_what_vesc_nexus_exports_itself():
         assert set(states) == {"position", "velocity", "effort"}, joint.get("name")
         for element in states.values():
             assert element.find("param[@name='initial_value']").text == "0.0"
-        # Команда и пределы ±28 рад/с (#6390) — как в URDF робота.
+        # Команда и пределы ±15 рад/с (#6390, #6733: потолок колеса 18,8 рад/с) — как в URDF робота.
         command = joint.find("command_interface[@name='velocity']")
-        assert command.find("param[@name='max']").text == "28.0"
+        assert command.find("param[@name='max']").text == "15.0"
     sensors = system.findall("sensor")
     assert [sensor.get("name") for sensor in sensors] == ["battery"]
     battery = {element.get("name"): element for element in sensors[0].findall("state_interface")}

@@ -536,7 +536,7 @@ def test_wheel_turning_in_place_or_slow_odometry_fail_row_4(board):
 def test_urdf_without_6390_fails_row_5_with_a_single_count(board):
     board.answer("robot-state-publisher", "/tmp/rob_box.urdf", "0\n", rc=1)
     level, details = verdicts(board())["5"]
-    assert level == "FAIL" and details.startswith("строк max 28: 0, ждали 4")
+    assert level == "FAIL" and details.startswith("строк max 15: 0, ждали 4")
 
 
 def test_gaps_longer_than_the_blind_guard_threshold_warn_rows_4_and_6(board):
