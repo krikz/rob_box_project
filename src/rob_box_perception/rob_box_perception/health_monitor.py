@@ -65,6 +65,16 @@ class HealthMonitor(Node):
         self._printed_at = 0.0
         self.report_timer = self.create_timer(5.0, self.print_report)
 
+        # Звук смены статуса — не на каждое мигание. Разбор Зуба 21.12: 168 звуков за 57 ч,
+        # 78 промежутков короче минуты — на пачках ошибок статус прыгал через порог
+        # «5 ERROR за минуту» туда и обратно. Тревога DEGRADED звучит не чаще раза
+        # в sound_pause_sec, CRITICAL — всегда.
+        self.declare_parameter('sound_pause_sec', 300.0)
+        self.sound_pause_sec = float(self.get_parameter('sound_pause_sec').value)
+        self._alarm_at = None  # когда последний раз прозвучала тревога DEGRADED
+        # Прозвучала ли тревога этого случая: без неё нет и звука возврата.
+        self._alarm_sounded = False
+
         self.get_logger().info('🏥 Health Monitor запущен')
         self.get_logger().info('   Слушаем /rosout...')
 
@@ -108,29 +118,43 @@ class HealthMonitor(Node):
 
     def _evaluate(self, now: float):
         """Статус системы и звук при его смене; вернуть (статус, ошибок за последнюю минуту)."""
-        in_grace = (now - self._start_time) < self._startup_grace_sec
-        critical = sum(1 for e in self.errors if e['level'] == 'FATAL')
         recent_errors = sum(1 for e in self.errors if now - e['time'] < 60)
-
-        if critical > 0:
-            status = '🚨 CRITICAL'
-        elif recent_errors >= 5 and not in_grace:
-            status = '⚠️  DEGRADED'
-        else:
-            status = '✅ HEALTHY'
-
-        # Звуковой сигнал при изменении статуса
-        if self.enable_sounds and status != self.last_status:
-            if status == '🚨 CRITICAL':
-                self._play_sound('error')
-            elif status == '⚠️  DEGRADED':
-                self._play_sound('confused')
-            elif status == '✅ HEALTHY' and self.last_status is not None:
-                # Восстановление
-                self._play_sound('cute')
-
+        status = self._status(now, recent_errors)
+        if status != self.last_status:
+            if self.enable_sounds:
+                self._announce(status, now)
             self.last_status = status
         return status, recent_errors
+
+    def _status(self, now: float, recent_errors: int) -> str:
+        """Статус: CRITICAL — есть FATAL; DEGRADED — от 5 ERROR за минуту и до минуты без ERROR."""
+        in_grace = (now - self._start_time) < self._startup_grace_sec
+        if any(e['level'] == 'FATAL' for e in self.errors):
+            return '🚨 CRITICAL'
+        if recent_errors >= 5 and not in_grace:
+            return '⚠️  DEGRADED'
+        if self.last_status == '⚠️  DEGRADED' and recent_errors > 0:
+            # Гистерезис: назад в HEALTHY — после минуты без новых ERROR,
+            # а не когда их стало 4 из 5.
+            return '⚠️  DEGRADED'
+        return '✅ HEALTHY'
+
+    def _announce(self, status: str, now: float):
+        """Звук смены статуса: error — всегда, confused — не чаще паузы, cute — после тревоги."""
+        if status == '🚨 CRITICAL':
+            self._play_sound('error')
+            self._alarm_sounded = True
+        elif status == '⚠️  DEGRADED':
+            paused = self._alarm_at is not None and now - self._alarm_at < self.sound_pause_sec
+            self._alarm_sounded = not paused
+            if self._alarm_sounded:
+                self._play_sound('confused')
+                self._alarm_at = now
+        else:
+            # Возврат: звук, только если о случае сказали; первый HEALTHY после старта — молча.
+            if self.last_status is not None and self._alarm_sounded:
+                self._play_sound('cute')
+            self._alarm_sounded = False
 
     def _print_report_text(self, status: str, recent_errors: int, now: float):
         """Напечатать отчёт: статус, счётчики, последние ошибки и предупреждения."""
