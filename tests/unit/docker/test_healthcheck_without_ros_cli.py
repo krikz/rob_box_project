@@ -87,13 +87,14 @@ def test_pattern_sees_a_cli_call_and_skips_pgrep_pattern() -> None:
     assert not ROS_CLI_CALL.search("pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1")
 
 
-PERCEPTION_NODES = ("context_aggregator", "battery_state_publisher", "health_monitor")
+#: Узлы ``perception`` на Main Pi; ``ceiling_tags_layout`` — раскладка меток потолка активной карты (#6760).
+PERCEPTION_NODES = ("context_aggregator", "battery_state_publisher", "health_monitor", "ceiling_tags_layout")
 
 
 def test_perception_checks_each_of_its_nodes_and_the_bridge_lives_on_sound_pi() -> None:
-    """Проба ``perception`` на Main Pi называет три своих узла; мост платы датчиков проверяет ``sensor-bridge``.
+    """Проба ``perception`` на Main Pi называет все свои узлы; мост платы датчиков проверяет ``sensor-bridge``.
 
-    Узлы одного образа: на Main Pi launch поднимает три узла (#3869: моста там больше нет), на Sound Pi сервис
+    Узлы одного образа: на Main Pi launch поднимает четыре узла (#3869: моста там больше нет), на Sound Pi сервис
     ``sensor-bridge`` запускает один мост. Робот, 13.12.2026 05:00Z: каждый шаблон находит в контейнере
     ``perception`` ровно один процесс.
     """
@@ -105,7 +106,7 @@ def test_perception_checks_each_of_its_nodes_and_the_bridge_lives_on_sound_pi() 
     assert sound["sensor-bridge"] == "CMD-SHELL pgrep -f '[p]erception_bridge' || exit 1"
 
 
-def test_main_pi_launch_starts_the_three_nodes_and_not_the_bridge() -> None:
+def test_main_pi_launch_starts_its_nodes_and_not_the_bridge() -> None:
     """Проверка здоровья и launch называют одни и те же узлы: узел, которого launch не поднимает, красил бы пробу."""
     launch = REPO_ROOT / "src" / "rob_box_perception" / "launch" / "internal_dialogue_docker.launch.py"
     executables = re.findall(r"executable='([a-z_]+)'", launch.read_text(encoding="utf-8"))
