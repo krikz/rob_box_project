@@ -39,6 +39,7 @@ from rob_box_llm.errors import (
     RateLimitError,
     TimeoutError,
 )
+from rob_box_llm.http_keepalive import sdk_http_client
 from rob_box_llm.provider import (
     ImagePart,
     LLMChunk,
@@ -316,6 +317,9 @@ class _OpenAICompatibleProvider(LLMProvider):
                 base_url=base_url,
                 api_key=api_key or "no-key-configured",
                 timeout=sdk_timeout(timeout),  # per-phase httpx.Timeout → the SDK's own type (httpx2 on SDK 3)
+                # rob_box_project#6719: соединение держим между ходами (сервер — не меньше 130 с), не 5 с SDK;
+                # None (в SDK нет нужных имён) — SDK строит свой клиент, как до правки
+                http_client=sdk_http_client(),
                 **extra,
             )
 
