@@ -22,6 +22,8 @@ host/
 │   └── udev/          # 99-robbox-sensor-hub.rules: плата датчиков под именем /dev/sensor_hub (#5611)
 │
 ├── common/            # Файлы для всех трёх плат
+│   ├── boot-trace/    # robbox-boot-trace: первые 10 минут загрузки раз в секунду — давление по диску, счётчики SD-карты,
+│   │                  #   флаги питания — в /var/log/robbox/boot-trace/; ставит деплой (sync_host_files.sh), #4533
 │   ├── docker-logs/   # robbox-docker-log-repair: перед стартом docker обрезает хвост json-журналов контейнеров,
 │   │                  #   повреждённый обрывом питания, — иначе `docker logs` молча показывает старое (#5384)
 │   ├── needrestart/   # 50-robbox.conf: needrestart только перечисляет службы, сам не перезапускает (#5364)
