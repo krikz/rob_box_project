@@ -28,7 +28,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from bisect import bisect_left
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -41,6 +43,8 @@ DEPTH_TOPICS = (
 COLOR_TOPIC = "/camera/camera/color/image_raw/compressed"
 DEPTH_INFO = "/camera/camera/depth/camera_info"
 COLOR_INFO = "/camera/camera/color/camera_info"
+# Половина периода RGB на пробе 5 Гц; не относится к сдвигу глубины относительно ICP.
+MAX_COLOR_SKEW_NS = 100_000_000
 
 # ---------------------------------------------------------------------------------------------- геометрия
 
@@ -807,6 +811,29 @@ def bag_paths(inputs: list[str]) -> list[str]:
     return result
 
 
+def recorded_frames(depth_raw, color_raw, decode_color) -> tuple[list[Frame], int]:
+    """Пары по отсортированным штампам в нс. Без пары в допуске оставляем глубину без JPEG."""
+    stamps = [row[0] for row in color_raw]
+    frames = []
+    missing = 0
+    for stamp, _, encoding, raw, rows, cols in depth_raw:
+        frame = Frame(
+            stamp / 1_000_000_000, partial(decode_depth, encoding, raw, rows, cols)
+        )
+        right = bisect_left(stamps, stamp)
+        # При равной разнице берём более ранний кадр, как и прежде.
+        candidates = range(max(0, right - 1), min(len(stamps), right + 1))
+        best = min(
+            candidates, key=lambda index: abs(stamps[index] - stamp), default=None
+        )
+        if best is None or abs(stamps[best] - stamp) > MAX_COLOR_SKEW_NS:
+            missing += 1
+        else:
+            frame.color = partial(decode_color, color_raw[best][2])
+        frames.append(frame)
+    return frames, missing
+
+
 def read_recording(inputs: list[str], lidar_every: int = 3) -> Recording:
     import cv2  # noqa: PLC0415
     import rosbag2_py  # noqa: PLC0415 - чтение mcap — только здесь, остальное работает без ROS
@@ -854,7 +881,10 @@ def read_recording(inputs: list[str], lidar_every: int = 3) -> Recording:
                 odom_child = message.child_frame_id
             elif topic in DEPTH_TOPICS:
                 message = deserialize_message(data, types[topic])
-                stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+                stamp = (
+                    message.header.stamp.sec * 1_000_000_000
+                    + message.header.stamp.nanosec
+                )
                 if hasattr(message, "format"):
                     depth_raw.append(
                         (
@@ -881,7 +911,8 @@ def read_recording(inputs: list[str], lidar_every: int = 3) -> Recording:
                 message = deserialize_message(data, types[topic])
                 color_raw.append(
                     (
-                        message.header.stamp.sec + message.header.stamp.nanosec * 1e-9,
+                        message.header.stamp.sec * 1_000_000_000
+                        + message.header.stamp.nanosec,
                         message.header.frame_id,
                         bytes(message.data),
                     )
@@ -919,31 +950,15 @@ def read_recording(inputs: list[str], lidar_every: int = 3) -> Recording:
         infos[DEPTH_INFO][1],
         infos[DEPTH_INFO][2],
     )
-    color_stamps = np.array([row[0] for row in color_raw])
     if color_raw and COLOR_INFO in infos:
         camera.color_k, camera.color_size = infos[COLOR_INFO][1], infos[COLOR_INFO][2]
         if color_raw[0][1] != depth_frame:
             camera.color_from_depth = chain(static_edges, color_raw[0][1], depth_frame)
 
-    def color_loader(stamp: float):
-        def load():
-            if not len(color_stamps):
-                return None
-            nearest = int(np.argmin(np.abs(color_stamps - stamp)))
-            return cv2.imdecode(
-                np.frombuffer(color_raw[nearest][2], dtype=np.uint8), cv2.IMREAD_COLOR
-            )
+    def decode_jpeg(raw: bytes):
+        return cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
 
-        return load
-
-    frames = [
-        Frame(
-            stamp,
-            (lambda e=encoding, r=raw, h=rows, w=cols: decode_depth(e, r, h, w)),
-            color_loader(stamp),
-        )
-        for stamp, _, encoding, raw, rows, cols in depth_raw
-    ]
+    frames, unpaired = recorded_frames(depth_raw, color_raw, decode_jpeg)
     lidar_xy, used = None, 0
     if scans:
         base_from_laser = chain(static_edges, odom_child, scans[0][1])
@@ -974,6 +989,8 @@ def read_recording(inputs: list[str], lidar_every: int = 3) -> Recording:
         "bags": len(bag_paths(inputs)),
         "depth_frames": len(frames),
         "color_frames": len(color_raw),
+        "depth_frames_without_timed_rgb": unpaired,
+        "rgb_pair_tolerance_ms": MAX_COLOR_SKEW_NS // 1_000_000,
         "poses": len(odom_rows),
         "scans_used": used,
         "depth_frame": depth_frame,

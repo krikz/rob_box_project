@@ -229,3 +229,58 @@ def test_plan_marks_walls_black_and_the_robot():
     assert report["free_m"]["left"] + report["free_m"]["right"] == pytest.approx(2.5, abs=0.08)
     dark = np.all(plan < 40, axis=2).mean()
     assert 0.01 < dark < 0.3
+
+
+@pytest.mark.parametrize(
+    ("offset_ns", "expected"),
+    [
+        (-100_000_001, None),
+        (-100_000_000, b"first"),
+        (200_000_000, None),
+        (400_000_000, b"last"),
+        (500_000_001, None),
+    ],
+)
+def test_missing_and_boundary_rgb_keep_the_depth(monkeypatch, offset_ns, expected):
+    start = 1_797_864_800_000_000_000
+    raw = [(start + offset_ns, "optical", "16UC1", b"depth", 1, 1)]
+    rgb = [(start, "optical", b"first"), (start + 400_000_000, "optical", b"last")]
+    pixels = np.ones((1, 1), dtype=np.float32)
+    monkeypatch.setattr(bc, "decode_depth", lambda *args: pixels)
+    decoded = []
+
+    def decode(raw_jpeg):
+        decoded.append(raw_jpeg)
+        return raw_jpeg
+
+    frames, missing = bc.recorded_frames(raw, rgb, decode)
+    assert missing == int(expected is None)
+    assert len(frames) == 1 and frames[0].depth() is pixels
+    assert decoded == []
+    assert frames[0].color() == expected
+    assert decoded == ([] if expected is None else [expected])
+
+
+def test_rgb_tie_prefers_earlier_and_no_color_stream_keeps_all_frames():
+    stamps = [100_000_000, 200_000_000]
+    depth = [(t, "optical", "16UC1", b"raw", 1, 1) for t in stamps]
+    rgb = [(0, "optical", b"older"), (200_000_000, "optical", b"newer")]
+    frames, missing = bc.recorded_frames(depth, rgb, bytes)
+    assert missing == 0 and [frame.color() for frame in frames] == [b"older", b"newer"]
+    frames, missing = bc.recorded_frames(depth, [], bytes)
+    assert missing == 2 and [frame.color() for frame in frames] == [None, None]
+
+
+def test_color_outage_keeps_surface_in_camera_coordinates(monkeypatch):
+    depth = np.ones((4, 4), dtype=np.float32)
+    monkeypatch.setattr(bc, "decode_depth", lambda *args: depth)
+    raw = [(1_000_000_000, "optical", "16UC1", b"depth", 4, 4)]
+    colors = [(0, "optical", b"old JPEG")]
+    frames, missing = bc.recorded_frames(raw, colors, lambda _: pytest.fail("stale JPEG was decoded"))
+    k = np.array([[8.0, 0.0, 1.5], [0.0, 8.0, 1.5], [0.0, 0.0, 1.0]])
+    camera = bc.Camera(np.eye(4), k, (4, 4), color_k=k, color_size=(4, 4))
+    points, rgb = bc.frame_in_base(frames[0], camera, bc.Options(stride=1))
+    expected, _, _ = bc.depth_to_points(depth, k, (4, 4), 1, 0.35, 4.0)
+    assert missing == 1 and len(points) == 16
+    np.testing.assert_array_equal(points, expected)
+    np.testing.assert_array_equal(rgb, np.full((16, 3), 160, np.uint8))
