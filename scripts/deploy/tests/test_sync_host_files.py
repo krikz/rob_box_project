@@ -30,6 +30,7 @@ DOCKER_LOG_SRC = REPO / "host" / "common" / "docker-logs"
 DOCKER_LOG_UNIT = "robbox-docker-log-repair.service"
 BOOT_TRACE_SRC = REPO / "host" / "common" / "boot-trace"
 BOOT_TRACE_UNIT = "robbox-boot-trace.service"
+VISION_MASKED = REPO / "host" / "vision" / "masked-units.txt"
 SSHD_IPQOS_SRC = REPO / "host" / "common" / "ssh" / "10-ipqos-none.conf"
 CHRONY_SETUP = REPO / "scripts" / "maintenance" / "setup_chrony.sh"
 SENSOR_HUB_UDEV_SRC = REPO / "host" / "sound" / "udev" / "99-robbox-sensor-hub.rules"
@@ -89,6 +90,20 @@ if [ "$1" = is-active ]; then
     esac
     echo inactive
     exit 3
+fi
+# mask: ставит маску (ссылку на /dev/null) в $FAKE_SYSTEMD_DIR, как настоящий systemctl; FAKE_MASK_FAIL — отказ,
+# FAKE_MASK_NOOP — «успех» без маски.
+if [ "$1" = mask ]; then
+    [ -z "${FAKE_MASK_FAIL:-}" ] || exit 1
+    if [ -z "${FAKE_MASK_NOOP:-}" ]; then
+        for unit in "$@"; do
+            case "$unit" in
+                mask | --*) ;;
+                *) ln -sfn /dev/null "$FAKE_SYSTEMD_DIR/$unit" ;;
+            esac
+        done
+    fi
+    exit 0
 fi
 if [ "$1" = restart ] && [ "$2" = chrony ] && [ -n "${FAKE_CHRONY_REJECTS:-}" ] \
     && grep -qF -- "$FAKE_CHRONY_REJECTS" "$FAKE_CHRONY_CONF" 2> /dev/null; then
@@ -404,6 +419,7 @@ class Board:
             "FAKE_LOG": str(self.log),
             "FAKE_CHRONY_CONF": str(self.chrony_conf),
             "FAKE_SYSCTL_STATE": str(self.sysctl_state),
+            "FAKE_SYSTEMD_DIR": str(self.systemd),
             "SYNC_HOST_SUDO": "",
             "CHUANGONG_SKIP_APT": "1",
             "CHUANGONG_USER": getpass.getuser(),
@@ -582,7 +598,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -746,7 +762,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -846,7 +862,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -952,7 +968,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -1043,7 +1059,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
 
 
 @pytest.mark.parametrize("role", ["main", "vision", "sound"])
@@ -1135,7 +1151,7 @@ def test_boot_trace_unit_that_does_not_switch_on_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1264,7 +1280,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1355,7 +1371,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1516,7 +1532,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1538,7 +1554,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1584,7 +1600,7 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1701,7 +1717,7 @@ def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced
 
     assert result.returncode == 1
     assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
     assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1849,7 +1865,7 @@ def test_failed_pacing_unit_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert f"ровная отправка {TCP_PACING_UNIT}: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert not board.tcp_pacing.exists()
     assert f"systemctl enable --now {TCP_PACING_UNIT}" not in board.calls("systemctl"), "нет файла — нечего включать"
     assert board.unit.read_bytes() == (REPO / "host/main/robbox-main.service").read_bytes()
@@ -1974,7 +1990,7 @@ def test_arp_file_the_kernel_did_not_take_is_rolled_back(tmp_path, env, reason):
     assert result.returncode == 1
     assert reason in result.stderr, result.stderr
     assert "прежний файл и прежние значения ядра возвращены" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 12" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
     assert board.arp_sysctl.read_text(encoding="utf-8") == "# прежний файл\nnet.ipv4.conf.all.arp_ignore = 0\n"
     assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("0", "0")
     assert board.calls("ping") == [], "шлюз не спрашивают, если настройка не встала"
@@ -2005,3 +2021,120 @@ def test_gateway_silent_to_ping_does_not_fail_the_sync(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "шлюз 10.1.1.1 не ответил на ping с eth0 — роутер переучит адрес платы при своей проверке" in result.stdout
     assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("1", "2")
+
+
+# -- 13. лишние службы платы (#4533) ------------------------------------------------------------------------------
+
+
+def masked_wanted() -> list[str]:
+    lines = [line.split("#", 1)[0].strip() for line in VISION_MASKED.read_text(encoding="utf-8").splitlines()]
+    return [line for line in lines if line]
+
+
+def install_vendor_units(board: Board, units) -> None:
+    """Службы пакетов Ubuntu на плате: файлы юнитов в /usr/lib/systemd/system."""
+    vendor = board.root / "usr/lib/systemd/system"
+    vendor.mkdir(parents=True, exist_ok=True)
+    for unit in units:
+        (vendor / unit).write_text("[Unit]\nDescription=пакет\n", encoding="utf-8")
+
+
+def masked_on(board: Board) -> list[str]:
+    return sorted(path.name for path in board.systemd.iterdir() if path.is_symlink() and os.readlink(path) == "/dev/null")
+
+
+def test_vision_list_names_only_extra_services_and_never_the_stack():
+    """Список — службы пакетов Ubuntu, которые плате не нужны; ничего из стека, сети, часов и доступа."""
+    units = masked_wanted()
+    assert units == sorted(set(units), key=units.index), "без повторов"
+    assert {"ModemManager.service", "udisks2.service", "apport.service", "snapd.service", "snapd.socket"} <= set(units)
+    for unit in units:
+        assert re.fullmatch(r"[A-Za-z0-9@_.-]+\.(service|socket|path|timer)", unit), unit
+        assert not re.search(r"docker|containerd|ssh|chrony|systemd|robbox|network|wpa|udev|dbus|hailo", unit, re.I), unit
+
+
+def test_vision_show_names_the_unmasked_services_and_touches_nothing(tmp_path):
+    board = Board(tmp_path, role="vision")
+    board.install_agent()
+    install_vendor_units(board, masked_wanted())
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "~ лишние службы платы: не замаскированы ModemManager.service" in result.stdout
+    assert "Расхождений: 1" in result.stdout
+    assert masked_on(board) == []
+    assert board.calls("systemctl mask") == []
+
+
+def test_vision_apply_masks_and_stops_them_in_one_call(tmp_path):
+    board = Board(tmp_path, role="vision")
+    board.install_agent()
+    install_vendor_units(board, masked_wanted())
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.calls("systemctl mask") == ["systemctl mask --now " + " ".join(masked_wanted())]
+    assert masked_on(board) == sorted(masked_wanted())
+    assert "замаскированы и остановлены" in result.stdout and "контейнеры не трогались" in result.stdout
+    again = board.run("--apply")
+    assert f"= лишние службы платы: замаскированы ({len(masked_wanted())}" in again.stdout
+    assert len(board.calls("systemctl mask")) == 1, "повторная выкатка маску не трогает"
+
+
+def test_only_services_present_and_not_yet_masked_are_masked(tmp_path):
+    board = Board(tmp_path, role="vision")
+    board.install_agent()
+    install_vendor_units(board, ["ModemManager.service", "udisks2.service", "snapd.service"])
+    board.systemd.mkdir(parents=True, exist_ok=True)
+    os.symlink("/dev/null", board.systemd / "udisks2.service")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.calls("systemctl mask") == ["systemctl mask --now ModemManager.service snapd.service"]
+
+
+def test_board_without_these_services_is_left_alone(tmp_path):
+    board = Board(tmp_path, role="vision")
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "служб из host/vision/masked-units.txt на плате нет" in result.stdout
+    assert board.calls("systemctl mask") == []
+
+
+@pytest.mark.parametrize("role", ["main", "sound"])
+def test_roles_without_a_list_mask_nothing(tmp_path, role):
+    board = Board(tmp_path, role=role)
+    board.install_unit()
+    board.install_agent()
+    install_vendor_units(board, masked_wanted())
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert f"в чекауте нет host/{role}/masked-units.txt — пропуск" in result.stdout
+    assert board.calls("systemctl mask") == []
+
+
+@pytest.mark.parametrize(
+    "env, message",
+    [
+        ({"FAKE_MASK_FAIL": "1"}, "systemctl mask --now не удался"),
+        ({"FAKE_MASK_NOOP": "1"}, "после маскировки не замаскирован"),
+    ],
+)
+def test_failed_masking_is_an_error(tmp_path, env, message):
+    board = Board(tmp_path, role="vision")
+    board.install_agent()
+    install_vendor_units(board, masked_wanted())
+
+    result = board.run("--apply", **env)
+
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert "не удалось привести к чекауту: 1 из 13" in result.stderr

@@ -16,6 +16,8 @@ host/
 │   └── robbox-main.service       # Автозапуск стека Main Pi (ставит scripts/setup/setup_node.sh)
 │
 ├── vision/            # Скрипты для Vision Pi
+│   └── masked-units.txt  # Лишние службы платы (snapd, ModemManager, udisks2, apport): тормозят холодный старт;
+│                         #   деплой маскирует (sync_host_files.sh, шаг 13), #4533
 │
 ├── sound/             # Файлы для Sound Pi
 │   ├── robbox-sound.service  # Автозапуск стека Sound Pi

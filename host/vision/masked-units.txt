@@ -1,0 +1,22 @@
+# Лишние службы Vision Pi: на плате не нужны и тормозят холодный старт (#4533). Шаг 13
+# scripts/deploy/sync_host_files.sh маскирует их и останавливает (`systemctl mask --now`).
+# Слово владельца 21.12.2026 20:56Z (ТГ): «если что лишнее — выкидывай».
+#
+# systemd-analyze blame, Vision Pi, загрузка 21.12.2026 (до docker 8 мин 51 с):
+#   snapd.seeded.service 1 мин 54 с, snapd.service 1 мин 53 с, ModemManager.service 1 мин 12 с,
+#   udisks2.service 1 мин 4 с, apport.service 54 с. На Main и Sound те же службы — 1–5 с.
+#
+# Снять маску — руками: `sudo systemctl unmask <служба>`; строку отсюда убрать, иначе выкатка замаскирует снова.
+
+# Модемов на плате нет; служба опрашивает последовательные порты.
+ModemManager.service
+# Автомонтирование носителей — плата без экрана, носители не подключают.
+udisks2.service
+# Отчёты о падениях программ Ubuntu.
+apport.service
+apport-autoreport.path
+# Снапов на плате нет, кроме самого snapd (snap list 21.12.2026).
+snapd.service
+snapd.socket
+snapd.seeded.service
+snapd.apparmor.service
