@@ -17,7 +17,7 @@
 
 Служба `ros2-control` на Main Pi читает только `controller_manager.yaml` (`start_ros2_control.sh`; переключатель
 `open_loop` — `docker/main/scripts/ros2_control/render_controller_config.py`). Прежний
-`docker/main/config/vesc_nexus/robot_controller.yaml` с колеёй 0,380 не читал никто — удалён при уборке Lyrical.
+конфиг bringup `robot_controller.yaml` (колея 0,380) не читал никто — удалён при уборке Lyrical (#6836).
 
 С режимом `speed` (#6733) колесо идёт по команде с точностью около 1 % (проба на кирпичах 21.12), поэтому
 `open_loop: true` даёт одометрию «что заказано ≈ что сделали колёса». Что сделал робот на полу (проскальзывание
