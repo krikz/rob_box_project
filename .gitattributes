@@ -15,3 +15,5 @@ host/**/*.example text eol=lf
 docs/shifu-decisions.md text eol=lf
 # Каталог тулов продукта (#4932): пишет tools/gen_tool_catalog.py, сверка --check - по байтам; едет в /config как есть.
 docker/sound/config/tool_catalog.json text eol=lf
+# Правки ядра rtabmap (#6302): байты как есть — у Parameters.h апстрима CRLF, патч несёт их в контексте.
+docker/base/rtabmap/patches/*.patch -text

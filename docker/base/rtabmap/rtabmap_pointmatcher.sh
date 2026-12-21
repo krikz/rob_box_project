@@ -130,6 +130,20 @@ build_core() {
         echo "rtabmap_pointmatcher: $mismatched заголовков ядра не совпали — RTABMAP_REF не от установленного rtabmap" >&2
         exit 1
     fi
+    # Наши правки ядра (#6302): *.patch из RTABMAP_PATCHES (по умолчанию /tmp/rtabmap_patches) по алфавиту, -p1 от
+    # корня исходников. После сверки заголовков: установленные заголовки остаются прежними (rtabmap_ros образа собран
+    # против них), правка меняет только собираемое ядро. Не легла — сборка стоит.
+    local patches_dir="${RTABMAP_PATCHES:-/tmp/rtabmap_patches}" patch_file
+    if [ -d "$patches_dir" ]; then
+        for patch_file in "$patches_dir"/*.patch; do
+            [ -e "$patch_file" ] || continue
+            if ! patch -d "$work/rtabmap" -p1 --forward --batch < "$patch_file"; then
+                echo "rtabmap_pointmatcher: правка $(basename "$patch_file") не легла на $RTABMAP_REF" >&2
+                exit 1
+            fi
+            echo "rtabmap_pointmatcher: правка $(basename "$patch_file")"
+        done
+    fi
     # shellcheck disable=SC2086 # RTABMAP_CMAKE_ARGS — список опций
     cmake -S "$work/rtabmap" -B "$work/build-rtabmap" -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$RTABMAP_PREFIX" -DWITH_POINTMATCHER=ON $RTABMAP_CMAKE_ARGS
@@ -162,10 +176,16 @@ build_core() {
     # Проверка по существу: умолчания rtabmap теперь те же, что на Humble.
     LD_LIBRARY_PATH="$(dirname "$installed_core"):$RTABMAP_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         "$RTABMAP_PREFIX/bin/rtabmap-console" --params > "$work/params.txt" 2>/dev/null || true
-    for expected in 'Icp/Strategy = "1"' 'Icp/PointToPlane = "true"' 'Icp/MaxCorrespondenceDistance = "0.1"'; do
+    local expected_params=('Icp/Strategy = "1"' 'Icp/PointToPlane = "true"' 'Icp/MaxCorrespondenceDistance = "0.1"')
+    # Правка 0001: порог первого кадра F2M — новый параметр ядра (умолчание -1 — как у регистрации).
+    if [ -e "$patches_dir/0001-odomf2m-scan-init-min-complexity.patch" ]; then
+        expected_params+=('OdomF2M/ScanInitMinComplexity = "-1.0"')
+    fi
+    for expected in "${expected_params[@]}"; do
         if ! grep -qF "Param: $expected" "$work/params.txt"; then
             echo "rtabmap_pointmatcher: rtabmap-console --params не показывает $expected" >&2
-            grep -E '^Param: Icp/(Strategy|PointToPlane|MaxCorrespondenceDistance) ' "$work/params.txt" >&2 || true
+            grep -E '^Param: (Icp/(Strategy|PointToPlane|MaxCorrespondenceDistance)|OdomF2M/ScanInitMinComplexity) ' \
+                "$work/params.txt" >&2 || true
             exit 1
         fi
     done
