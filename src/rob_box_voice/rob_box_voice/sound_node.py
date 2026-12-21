@@ -2,7 +2,7 @@
 """
 SoundNode - воспроизведение звуковых эффектов
 Подписывается: /voice/sound/trigger (String JSON {sound, request_id}, тул play_sound), /voice/expression/request (earcon рефлексов)
-Публикует: /voice/sound/state (String), /voice/sound/event (SoundEvent), /voice/expression/event (ExpressionEvent)
+Публикует: /voice/sound/event (SoundEvent), /voice/expression/event (ExpressionEvent)
 
 На каждый запрос звука - событие: started, затем finished, либо skipped{busy|voice_stream|not_found|error}.
 Молчаливого пропуска нет (ADR-0150 §5.5.2, V33, PR-3b #3690).
@@ -178,8 +178,6 @@ class SoundNode(SoundRequestsMixin, Node):
         # Параметры
         self.declare_parameter("sound_pack_dir", "/ws/sound_pack")  # Docker path по умолчанию
         self.declare_parameter("volume_db", -12.0)  # Регулировка громкости (dB), -12dB ≈ 24% громкости
-        self.declare_parameter("trigger_animations", True)
-        self.declare_parameter("animation_topic", "/animations/trigger")
         # Каталог режима «отвечай звуками» (ADR-0175 §1.2). Пустой каталог файлов — пакета §0.1 ещё нет.
         self.declare_parameter(MANIFEST_PARAM, default_manifest())
         self.declare_parameter(CLIP_DIR_PARAM, "")
@@ -191,8 +189,6 @@ class SoundNode(SoundRequestsMixin, Node):
         else:
             self.sound_pack_dir = sound_pack_dir
         self.volume_db = self.get_parameter("volume_db").value
-        self.trigger_animations = self.get_parameter("trigger_animations").value
-        self.animation_topic = self.get_parameter("animation_topic").value
         self.sound_answer_manifest = str(self.get_parameter(MANIFEST_PARAM).value or "")
         self.sound_answer_clip_dir = str(self.get_parameter(CLIP_DIR_PARAM).value or "")
         self._answer_stop = StopFlag()
@@ -239,14 +235,10 @@ class SoundNode(SoundRequestsMixin, Node):
         # Таймер: закрыть стрим при тишине (проверка каждый VOICE_SILENCE_TIMEOUT).
         self.create_timer(VOICE_SILENCE_TIMEOUT, self._voice_stream_watchdog)
 
-        # Publishers
-        self.state_pub = self.create_publisher(String, "/voice/sound/state", 10)
+        # Publishers. `/voice/sound/state` и `/animations/trigger` убраны (опись уборки, аудит 21.12.2026): первую читала
+        # только нода диалога v1 (удалена в #3711), вторую — никто (лицо рисует face_node процедурно, #3732).
         self.sound_event_pub = self.create_publisher(SoundEvent, "/voice/sound/event", 10)
         self.expression_event_pub = self.create_publisher(ExpressionEvent, "/voice/expression/event", 10)
-
-        # Опционально: триггер анимаций
-        if self.trigger_animations:
-            self.animation_pub = self.create_publisher(String, self.animation_topic, 10)
 
         # Инициализация аудио устройства
         self.device_index = None
@@ -305,7 +297,6 @@ class SoundNode(SoundRequestsMixin, Node):
         load_chimera_clips(self, chimera_package_dir())
         if not os.path.exists(self.sound_pack_dir):
             self.get_logger().error(f"❌ Директория sound_pack не найдена: {self.sound_pack_dir}")
-            self.publish_state("error_no_dir")
             return
 
         self.get_logger().info(f"📂 Загрузка звуков из {self.sound_pack_dir}...")
@@ -347,11 +338,6 @@ class SoundNode(SoundRequestsMixin, Node):
             self.get_logger().info(f"🔊 Аудио устройство: {device_name} (index {self.device_index})")
         else:
             self.get_logger().info("🔊 Аудио устройство: default system device")
-
-        if loaded_count > 0:
-            self.publish_state("ready")
-        else:
-            self.publish_state("error_no_sounds")
 
     def session_callback(self, msg: SessionState):
         """Снимок сессии: есть ли сцена ``Silence`` у личности (чужой агент состояние не меняет)."""
@@ -491,17 +477,12 @@ class SoundNode(SoundRequestsMixin, Node):
         """Воспроизведение звука в отдельном потоке; ``started`` -> ``finished`` | ``skipped{busy|error}``."""
         self.is_playing = True
         self.current_sound = sound_name
-        self.publish_state(f"playing_{sound_name}")
         self.publish_sound_event(request_id, SoundEvent.KIND_STARTED, sound_name)
         outcome, reason = SoundEvent.KIND_FINISHED, ""
         generation = arm(self._answer_stop) if sound_name in self._answer_ids else None
 
         try:
             self.get_logger().info(f"▶️ Играю: {sound_name}")
-
-            # Триггер анимации (если включено)
-            if self.trigger_animations:
-                self.trigger_animation(trigger)
 
             # Получить аудио
             audio = self.sounds[sound_name]
@@ -556,7 +537,6 @@ class SoundNode(SoundRequestsMixin, Node):
 
         finally:
             self.publish_sound_event(request_id, outcome, sound_name, reason)
-            self.publish_state("ready")
             self.release_channel()
 
     def cleanup_playback_noise(self):
@@ -584,101 +564,6 @@ class SoundNode(SoundRequestsMixin, Node):
 
         except Exception as e:
             self.get_logger().warning(f"⚠️ Noise cleanup failed: {e}")
-
-    def trigger_animation(self, trigger: str):
-        """Триггер соответствующей анимации."""
-        # Маппинг звуков на анимации (расширенный для новых звуков)
-        animation_map = {
-            # Legacy names
-            "thinking": "thinking",
-            "surprise": "surprise",
-            "confused": "confused",
-            "angry": "angry",
-            "angry_1": "angry",
-            "error": "error",
-            "cute": "happy",
-            "very_cute": "very_happy",
-            "talk": "talking",
-            "talk_1": "talking",
-            "talk_2": "talking",
-            "talk_3": "talking",
-            "talk_4": "talking",
-            # BASE robot emotional sounds
-            "robot_thinking": "thinking",
-            "robot_surprise": "surprise",
-            "robot_confused": "confused",
-            "robot_confused_alt": "confused",
-            "robot_angry": "angry",
-            "robot_error": "error",
-            "robot_cute": "happy",
-            "robot_very_cute": "very_happy",
-            "robot_happy": "happy",
-            "robot_sigh": "sad",
-            "robot_concerned": "confused",
-            "robot_affirm": None,  # No animation for affirmation
-            "robot_confirm": None,  # No animation for confirmation
-            "robot_talk_1": "talking",
-            "robot_talk_2": "talking",
-            "robot_talk_3": "talking",
-            "robot_talk_4": "talking",
-            # Drip sounds - no specific animation
-            "robot_drip_a1": None,
-            "robot_drip_d4": None,
-            "robot_drip_d5": None,
-            "robot_drip_e4": None,
-            # UI sounds - no animations
-            "ui_activate": None,
-            "ui_bell": None,
-            "ui_button": None,
-            "ui_chime": None,
-            "ui_confirm": None,
-            "ui_dot": None,
-            "ui_menu_click": None,
-            "ui_note_e": None,
-            "ui_notification": None,
-            "ui_radio_start": None,
-            "ui_random": None,
-            "ui_roger": None,
-            # Robot special effects
-            "robot_glitch": "error",
-            "robot_alert": "error",
-            "robot_power_up": "thinking",
-            "robot_bubbles": None,
-            "robot_fantasy": None,
-            "robot_flyby": None,
-            "robot_impact": None,
-            "robot_liquid": None,
-            "robot_loop": "thinking",
-            "robot_stinger": None,
-            "robot_stun": None,
-            "robot_talk_beep_1": "talking",
-            "robot_talk_beep_2": "talking",
-            "robot_terminal": "thinking",
-            "robot_whoosh": None,
-            "robot_work_1": "thinking",
-            "robot_work_2": "thinking",
-            "robot_work_3": "thinking",
-        }
-
-        animation = animation_map.get(trigger, trigger)
-
-        # Skip animation trigger if explicitly set to None
-        if animation is None:
-            return
-
-        try:
-            msg = String()
-            msg.data = animation
-            self.animation_pub.publish(msg)
-            self.get_logger().debug(f"🎬 Триггер анимации: {animation}")
-        except Exception as e:
-            self.get_logger().warning(f"⚠️ Ошибка триггера анимации: {e}")
-
-    def publish_state(self, state: str):
-        """Публикация состояния ноды."""
-        msg = String()
-        msg.data = state
-        self.state_pub.publish(msg)
 
     def parameters_callback(self, params):
         """Callback для изменения параметров во время работы."""

@@ -49,7 +49,7 @@ Vision Pi (Raspberry Pi 5)
 ├── zenoh-router (порт 7447)
 │   ├─ oak-d → /camera/color/image_raw, /camera/color/camera_info, /apriltag_detections
 │   ├─ lslidar → /scan
-│   ├─ led-matrix → слушает /animations/trigger
+│   ├─ led-matrix → face_node: лицо рисуется процедурно (#3732)
 │   ├─ vision-hailo → /vision/hailo/events (VisionEvent[])
 │   │       └─▶ (downstream) context_aggregator_node → /perception/context_update.vision_events_json
 │
