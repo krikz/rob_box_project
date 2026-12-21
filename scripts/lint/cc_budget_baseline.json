@@ -67,9 +67,6 @@
     "src/rob_box_perception/rob_box_perception/context_aggregator_node.py": {
       "ContextAggregatorNode.add_to_memory": 18
     },
-    "src/rob_box_perception/rob_box_perception/health_monitor.py": {
-      "HealthMonitor.print_report": 18
-    },
     "src/rob_box_perception/rob_box_perception/observation_geometry.py": {
       "estimate_position": 16
     },
@@ -234,12 +231,6 @@
     {
       "path": "src/rob_box_perception/rob_box_perception/context_aggregator_node.py",
       "method": "ContextAggregatorNode.add_to_memory",
-      "cc": 18,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_perception/rob_box_perception/health_monitor.py",
-      "method": "HealthMonitor.print_report",
       "cc": 18,
       "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
     },

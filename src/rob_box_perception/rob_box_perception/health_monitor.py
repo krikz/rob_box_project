@@ -101,8 +101,13 @@ class HealthMonitor(Node):
 
     def print_report(self):
         """Оценить здоровье системы; напечатать отчёт, если что-то изменилось или пора пульсу."""
-        # Статус
         now = time.time()
+        status, recent_errors = self._evaluate(now)
+        if self._should_print(status, now):
+            self._print_report_text(status, recent_errors, now)
+
+    def _evaluate(self, now: float):
+        """Статус системы и звук при его смене; вернуть (статус, ошибок за последнюю минуту)."""
         in_grace = (now - self._start_time) < self._startup_grace_sec
         critical = sum(1 for e in self.errors if e['level'] == 'FATAL')
         recent_errors = sum(1 for e in self.errors if now - e['time'] < 60)
@@ -125,10 +130,10 @@ class HealthMonitor(Node):
                 self._play_sound('cute')
 
             self.last_status = status
+        return status, recent_errors
 
-        if not self._should_print(status, now):
-            return
-
+    def _print_report_text(self, status: str, recent_errors: int, now: float):
+        """Напечатать отчёт: статус, счётчики, последние ошибки и предупреждения."""
         print('\n' + '=' * 70)
         print('🏥 HEALTH REPORT')
         print('=' * 70)
@@ -143,7 +148,7 @@ class HealthMonitor(Node):
         if self.errors:
             print('\n--- Recent Errors ---')
             for e in self.errors[-5:]:
-                age = int(time.time() - e['time'])
+                age = int(now - e['time'])
                 print(
                     f"  [{e['level']}] {e['node']} ({age}s ago): "
                     f"{e['msg'][:60]}"
@@ -153,7 +158,7 @@ class HealthMonitor(Node):
         if self.warnings:
             print('\n--- Recent Warnings ---')
             for w in self.warnings[-3:]:
-                age = int(time.time() - w['time'])
+                age = int(now - w['time'])
                 print(f"  [WARN] {w['node']} ({age}s ago): {w['msg'][:60]}")
 
         print('=' * 70)
