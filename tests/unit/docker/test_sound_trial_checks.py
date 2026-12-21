@@ -47,6 +47,11 @@ FAKE_DOCKER = r"""#!/bin/bash
 [ -t 0 ] || cat >/dev/null
 name="${*: -1}"
 case "$1" in
+    image)
+        # `docker image inspect -f '{{.Id}}' <образ>`: ID из $FAKE_DIR/images («образ ID» в строке), нет — нет образа.
+        [ -f "$FAKE_DIR/images" ] || exit 1
+        awk -v ref="$name" '$1 == ref {print $2; found = 1} END {exit !found}' "$FAKE_DIR/images"
+        ;;
     inspect)
         [ -f "$FAKE_DIR/inspect_$name" ] || exit 1
         case "$3" in
@@ -143,12 +148,13 @@ def board(tmp_path: Path):
     scores.mkdir()
     (scores / ".complete").write_text(f"{SHA}\nversion 2026.12.20.1\nscores 138627\n", encoding="utf-8")
 
-    def container(name: str, *, status="running", health=None, restarts=0, oom="false", age=60, image=None):
+    def container(
+        name: str, *, status="running", health=None, restarts=0, oom="false", age=60, image=None, image_id=None
+    ):
         health = health or ("none" if name == "promtail-sound" else "healthy")
         image = image or f"192.168.2.122:5000/krikz/rob_box:{IMAGES[name]}"
-        (data / f"inspect_{name}").write_text(
-            f"{status}|{health}|{restarts}|{image}\n{_started(age)}\n{restarts} {oom}\n", encoding="utf-8"
-        )
+        first = f"{status}|{health}|{restarts}|{image}" + (f"|{image_id}" if image_id else "")
+        (data / f"inspect_{name}").write_text(f"{first}\n{_started(age)}\n{restarts} {oom}\n", encoding="utf-8")
 
     def logs(name: str, lines: list[str]) -> None:
         (data / f"logs_{name}").write_text("".join(STAMP + line + "\n" for line in lines), encoding="utf-8")
@@ -237,6 +243,27 @@ def test_set_images_from_two_commits_fail_row_1(board):
     result = board()
     assert verdicts(result)["1"] == "FAIL"
     assert "0f996a7 9802613" in result.stdout
+
+
+def test_same_image_under_the_previous_tag_passes_row_1(board):
+    # restart_scope=changed (plan_recreate.py --restore-tags): под тегом набора тот же образ — службе оставлен прежний
+    # тег (Main и Vision в наборе №3 21.12). Три контейнера на образе telegram-bot — под прежним тегом.
+    for name in ("telegram-bot", "health-agent-sound", "health-alert"):
+        board.container(name, image="reg/rob_box:telegram-bot-lyrical-test-f067df2", image_id="sha256:bot")
+    (board.data / "images").write_text("reg/rob_box:telegram-bot-lyrical-test-0f996a7 sha256:bot\n", encoding="utf-8")
+    result = board()
+    assert verdicts(result)["1"] == "PASS", result.stdout
+    assert "*-lyrical-*-0f996a7" in result.stdout
+    retagged = "telegram-bot:f067df2 health-agent-sound:f067df2 health-alert:f067df2"
+    assert f"тот же образ под прежним тегом: {retagged}" in result.stdout
+
+
+def test_previous_tag_with_another_image_fails_row_1(board):
+    board.container("telegram-bot", image="reg/rob_box:telegram-bot-lyrical-test-f067df2", image_id="sha256:bot")
+    (board.data / "images").write_text("reg/rob_box:telegram-bot-lyrical-test-0f996a7 sha256:new\n", encoding="utf-8")
+    result = board()
+    assert verdicts(result)["1"] == "FAIL"
+    assert "0f996a7 f067df2" in result.stdout
 
 
 def test_unhealthy_and_late_starting_fail_row_1_young_starting_warns(board):

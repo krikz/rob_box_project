@@ -30,6 +30,12 @@ FAKE_DOCKER = r"""#!/bin/bash
 # Ответы платы — из $FAKE_DIR (см. test_vision_trial_checks.py).
 key() { printf '%s' "$1" | tr '/' '_'; }
 case "$1" in
+    image)
+        # `docker image inspect -f '{{.Id}}' <образ>`: ID из $FAKE_DIR/images («образ ID» в строке), нет — нет образа.
+        ref="${*: -1}"
+        [ -f "$FAKE_DIR/images" ] || exit 1
+        awk -v ref="$ref" '$1 == ref {print $2; found = 1} END {exit !found}' "$FAKE_DIR/images"
+        ;;
     inspect)
         name="${*: -1}"
         [ -f "$FAKE_DIR/inspect_$name" ] || exit 1
@@ -264,6 +270,29 @@ def test_unhealthy_container_fails_row_1(board):
     result = board()
     assert lines(result)["1"] == "FAIL"
     assert "vision-face=unhealthy" in result.stdout
+
+
+def test_same_image_under_the_previous_tag_passes_row_1(board):
+    # restart_scope=changed (plan_recreate.py --restore-tags): под тегом набора тот же образ — службе оставлен прежний
+    # тег. 4.2 набора №3 21.12: ceiling-camera под test-f067df2 при наборе test-3930482 — не «разные коммиты».
+    previous = TAG.format(service="ceiling-camera").replace("9802613", "f067df2")
+    inspect = board.data / "inspect_ceiling-camera"
+    inspect.write_text(f"running|healthy|0|{previous}|sha256:ceiling\n", encoding="utf-8")
+    (board.data / "images").write_text(f"{TAG.format(service='ceiling-camera')} sha256:ceiling\n", encoding="utf-8")
+    result = board()
+    assert lines(result)["1"] == "PASS", result.stdout
+    assert "*-lyrical-*-9802613; тот же образ под прежним тегом: ceiling-camera:f067df2" in result.stdout
+
+
+def test_previous_tag_with_another_image_warns_row_1(board):
+    previous = TAG.format(service="ceiling-camera").replace("9802613", "f067df2")
+    inspect = board.data / "inspect_ceiling-camera"
+    inspect.write_text(f"running|healthy|0|{previous}|sha256:ceiling\n", encoding="utf-8")
+    result = board()
+    assert lines(result)["1"] == "WARN" and "разных коммитов: 9802613 f067df2" in result.stdout
+    (board.data / "images").write_text(f"{TAG.format(service='ceiling-camera')} sha256:other\n", encoding="utf-8")
+    result = board()
+    assert lines(result)["1"] == "WARN" and "разных коммитов" in result.stdout
 
 
 def test_humble_image_fails_row_1(board):

@@ -65,13 +65,13 @@ no_data_reason() {
 }
 
 check_containers() {
-    local name line status health restarts image problems="" warn=""
-    local -a commits=()
+    local name line status health restarts image image_id problems="" warn=""
+    local -a commits=() names=() refs=() ids=()
     for name in "${VISION_SERVICES[@]}" "${PLATFORM_SERVICES[@]}"; do
         line=$(docker inspect -f \
-            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}' \
-            "$name" 2>/dev/null) || line="absent|none|0|"
-        IFS='|' read -r status health restarts image <<<"$line"
+            '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}|{{.Image}}' \
+            "$name" 2>/dev/null) || line="absent|none|0||"
+        IFS='|' read -r status health restarts image image_id <<<"$line"
         if [ "$status" != "running" ]; then
             problems="$problems $name=$status"
             continue
@@ -88,12 +88,46 @@ check_containers() {
         case " ${VISION_SERVICES[*]} " in
             *" $name "*)
                 case "$image" in
-                    *-lyrical-*) commits+=("${image##*-}") ;;
+                    *-lyrical-*)
+                        commits+=("${image##*-}")
+                        names+=("$name")
+                        refs+=("$image")
+                        ids+=("$image_id")
+                        ;;
                     *) problems="$problems $name:образ=${image##*:}" ;;
                 esac
                 ;;
         esac
     done
+    # Выкатка с restart_scope=changed (plan_recreate.py --restore-tags) оставляет службе прежний тег, когда под тегом
+    # набора тот же образ (тот же ID): 4.2 набора №3 21.12 — ceiling-camera под test-f067df2 при наборе test-3930482.
+    # Коммит набора — тот, к тегу которого сводятся все службы зрения: своим тегом или тем же ID образа; кандидаты —
+    # коммиты служб, начиная с самого частого.
+    local -a candidates=()
+    local candidate retagged="" expected_id i
+    if [ "${#commits[@]}" -gt 0 ]; then
+        mapfile -t candidates < <(printf '%s\n' "${commits[@]}" | sort | uniq -c | sort -rn | awk '{print $2}')
+    fi
+    for candidate in "${candidates[@]}"; do
+        retagged=""
+        for i in "${!commits[@]}"; do
+            [ "${commits[$i]}" != "$candidate" ] || continue
+            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$candidate" 2>/dev/null)
+            if [ -z "$expected_id" ] || [ "$expected_id" != "${ids[$i]}" ]; then
+                retagged="-"
+                break
+            fi
+            retagged="$retagged ${names[$i]}:${commits[$i]}"
+        done
+        if [ "$retagged" != "-" ]; then
+            for i in "${!commits[@]}"; do
+                commits[i]="$candidate"
+            done
+            break
+        fi
+    done
+    [ "$retagged" != "-" ] || retagged=""
+    retagged="${retagged:+; тот же образ под прежним тегом:$retagged}"
     local distinct count
     distinct=$(printf '%s\n' "${commits[@]}" | sort -u | tr '\n' ' ')
     distinct="${distinct% }"
@@ -103,9 +137,9 @@ check_containers() {
     elif [ "$count" -gt 1 ]; then
         verdict 1 "контейнеры и образы" WARN "образы зрения с разных коммитов: ${distinct}${warn:+;$warn}"
     elif [ -n "$warn" ]; then
-        verdict 1 "контейнеры и образы" WARN "${warn# }; коммит образов зрения ${distinct}"
+        verdict 1 "контейнеры и образы" WARN "${warn# }; коммит образов зрения ${distinct}${retagged}"
     else
-        verdict 1 "контейнеры и образы" PASS "семь контейнеров running, образы зрения *-lyrical-*-${distinct}"
+        verdict 1 "контейнеры и образы" PASS "семь контейнеров running, образы зрения *-lyrical-*-${distinct}${retagged}"
     fi
 }
 
