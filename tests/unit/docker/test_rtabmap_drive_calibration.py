@@ -300,3 +300,23 @@ def test_slowest_default_step_is_the_nav2_backup_speed_with_a_long_timeout():
     steps = tool.build_steps(tool.DEFAULT_SPEEDS, (), tool.DEFAULT_DISTANCE, 1.0)
     assert steps[0].command == 0.025 and steps[1].command == -0.025
     assert steps[0].timeout_s >= 15.0
+
+
+def test_tight_front_is_driven_backward_first_and_returns_to_start():
+    """Мастерская 21.12, 14:41Z: впереди 0,34 м, сзади 0,70 — вперёд нельзя, а «сначала назад» проходит:
+    в обратную сторону робот только возвращается к старту, ему хватает стопа сторожа с запасом."""
+    workshop = tool.Clearance(front=0.34, rear=0.70, spin=0.08, spin_radius=0.445, points=448)
+    assert tool.space_verdict(workshop, 0.25, True, False)[0] is False
+    linear, angular, notes = tool.space_verdict(workshop, 0.25, True, False, backward_first=True)
+    assert (linear, angular, notes) == (True, False, [])
+    # Спереди меньше стопа сторожа с запасом — и назад-вперёд нельзя: возврат упрётся в сторожа.
+    wall = tool.Clearance(front=0.25, rear=0.70, spin=0.08, spin_radius=0.445, points=448)
+    linear, _angular, notes = tool.space_verdict(wall, 0.25, True, False, backward_first=True)
+    assert linear is False and "назад 0.55" in notes[0] and "вперёд 0.30" in notes[0]
+    steps = tool.build_steps((0.025, 0.1), (), 0.25, 1.0, backward_first=True)
+    assert [step.command for step in steps] == [-0.025, 0.025, -0.1, 0.1]
+    robot = FloorRobot(lidar_yaw=0.0)
+    plan, _poses, _wheels = drive(robot, steps)
+    assert [run.reason for run in plan.runs] == ["цель по ICP"] * 4
+    assert min(run.progress for run in plan.runs) > 0.24
+    assert abs(robot.x) < 0.05 and robot.x <= 0.03  # вперёд от старта дальше проскока не уходит

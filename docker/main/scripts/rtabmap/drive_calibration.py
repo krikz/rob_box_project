@@ -33,8 +33,9 @@
 * подгонка «настоящая = a + b·команда» по модулю отдельно для хода и разворота: ``a`` около нуля и ``b`` не 1 —
   множитель; ``a`` заметно больше нуля — добавка (``min_duty``).
 
-Использование (робот на полу; спереди и сзади по полосе корпуса ≥ 0,55 м, вокруг — круг углов + 0,15 м;
-крутить — только со словом Штурмана и при владельце)::
+Использование (робот на полу; по полосе корпуса в сторону первого хода ≥ 0,55 м, в обратную ≥ 0,30 м — туда робот
+только возвращается; вокруг — круг углов + 0,20 м; в тесноте — ``--backward-first`` и ``--no-angular``; крутить —
+только со словом Штурмана и при владельце)::
 
     docker exec rtabmap /ros_scripts/ros_tool.sh -t 240 python3 /scripts/drive_calibration.py measure \\
         --save /tmp/drive_calibration.json
@@ -211,13 +212,17 @@ def side_means(names: Sequence[str], positions: Sequence[float],
 # ── План ─────────────────────────────────────────────────────────────────────
 
 
-def build_steps(speeds: Sequence[float], rates: Sequence[float], distance: float, angle: float) -> List[Step]:
+def build_steps(speeds: Sequence[float], rates: Sequence[float], distance: float, angle: float,
+                backward_first: bool = False) -> List[Step]:
     """Ход туда-обратно на каждой скорости, потом разворот туда-обратно на каждой. Срок — заказанное время ×
-    ``STEP_TIMEOUT_FACTOR`` + ``STEP_TIMEOUT_EXTRA_S``."""
+    ``STEP_TIMEOUT_FACTOR`` + ``STEP_TIMEOUT_EXTRA_S``. ``backward_first`` — ход начинается назад (место
+    сзади, а впереди тесно): робот и тогда возвращается к старту."""
     steps: List[Step] = []
+    first = -1.0 if backward_first else 1.0
     for speed in speeds:
         timeout = distance / speed * STEP_TIMEOUT_FACTOR + STEP_TIMEOUT_EXTRA_S
-        steps += [Step("linear", speed, distance, timeout), Step("linear", -speed, distance, timeout)]
+        steps += [Step("linear", first * speed, distance, timeout),
+                  Step("linear", -first * speed, distance, timeout)]
     for rate in rates:
         timeout = angle / rate * STEP_TIMEOUT_FACTOR + STEP_TIMEOUT_EXTRA_S
         steps += [Step("angular", rate, angle, timeout), Step("angular", -rate, angle, timeout)]
@@ -341,8 +346,14 @@ def clearance(points: Sequence[Tuple[float, float]], footprint: Sequence[Tuple[f
 
 
 def needed_linear(distance: float) -> float:
-    """Сколько нужно свободно по полосе в каждую сторону для хода на ``distance``, м."""
+    """Сколько нужно свободно по полосе в сторону первого хода на ``distance``, м."""
     return distance + BRAKE_ALLOWANCE_M + STOP_M + CLEARANCE_MARGIN_M
+
+
+def needed_return() -> float:
+    """Сколько нужно свободно в обратную сторону, м: робот возвращается к старту и дальше не идёт —
+    только проскок, стоп сторожа и запас."""
+    return BRAKE_ALLOWANCE_M + STOP_M + CLEARANCE_MARGIN_M
 
 
 def needed_spin() -> float:
@@ -350,15 +361,19 @@ def needed_spin() -> float:
     return SPIN_STOP_M + 2.0 * CLEARANCE_MARGIN_M
 
 
-def space_verdict(room: Clearance, distance: float, want_linear: bool,
-                  want_angular: bool) -> Tuple[bool, bool, List[str]]:
-    """Что можно делать в этом месте: (ход, разворот, пояснения)."""
+def space_verdict(room: Clearance, distance: float, want_linear: bool, want_angular: bool,
+                  backward_first: bool = False) -> Tuple[bool, bool, List[str]]:
+    """Что можно делать в этом месте: (ход, разворот, пояснения). В сторону первого хода нужно
+    ``needed_linear``, в обратную — ``needed_return`` (робот возвращается к старту)."""
     notes: List[str] = []
     linear_ok = want_linear
-    if want_linear and min(room.front, room.rear) < needed_linear(distance):
+    first_gap, return_gap = (room.rear, room.front) if backward_first else (room.front, room.rear)
+    if want_linear and (first_gap < needed_linear(distance) or return_gap < needed_return()):
         linear_ok = False
+        first_name, return_name = ("назад", "вперёд") if backward_first else ("вперёд", "назад")
         notes.append(f"ход не делаю: свободно вперёд {room.front:.2f} м, назад {room.rear:.2f} м по полосе корпуса, "
-                     f"нужно {needed_linear(distance):.2f} (цель {distance:.2f} + торможение + стоп сторожа)")
+                     f"нужно {first_name} {needed_linear(distance):.2f} (цель {distance:.2f} + торможение + стоп "
+                     f"сторожа) и {return_name} {needed_return():.2f}")
     angular_ok = want_angular
     if want_angular and room.spin < needed_spin():
         angular_ok = False
@@ -664,7 +679,7 @@ def run_measure(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> 
     notes: List[str] = []
     meta: Dict[str, object] = {"odom_topic": arguments.odom_topic, "joints_topic": arguments.joints_topic,
                                "cmd_topic": arguments.cmd_topic, "distance": arguments.distance,
-                               "angle_deg": arguments.angle}
+                               "angle_deg": arguments.angle, "backward_first": arguments.backward_first}
     try:
         wait_until = time.monotonic() + DATA_WAIT_S
         while not stopping and time.monotonic() < wait_until and not (poses and wheels and scans and still):
@@ -699,10 +714,10 @@ def run_measure(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> 
             meta["clearance"] = {"front": room.front, "rear": room.rear, "spin": room.spin,
                                  "spin_radius": room.spin_radius, "points": room.points}
             linear_ok, angular_ok, space_notes = space_verdict(room, arguments.distance, not arguments.no_linear,
-                                                               not arguments.no_angular)
+                                                               not arguments.no_angular, arguments.backward_first)
             notes += space_notes
             steps = build_steps(arguments.speeds if linear_ok else (), arguments.rates if angular_ok else (),
-                                arguments.distance, math.radians(arguments.angle))
+                                arguments.distance, math.radians(arguments.angle), arguments.backward_first)
             if not steps:
                 refused = "прогон не начат: делать нечего — " + ("; ".join(space_notes) or "ход и разворот выключены")
             else:
@@ -789,6 +804,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     measure.add_argument("--distance", type=float, default=DEFAULT_DISTANCE, help="ход в каждую сторону по ICP, м")
     measure.add_argument("--angle", type=float, default=DEFAULT_ANGLE_DEG, help="разворот в каждую сторону, град")
     measure.add_argument("--settle", type=float, default=DEFAULT_SETTLE_S, help="стоять до, между и после, с")
+    measure.add_argument("--backward-first", action="store_true",
+                         help="ход начинать назад (сзади свободно, впереди тесно); к старту возвращается")
     measure.add_argument("--no-linear", action="store_true", help="без хода, только разворот")
     measure.add_argument("--no-angular", action="store_true", help="без разворота, только ход")
     measure.add_argument("--odom-topic", default=DEFAULT_ODOM_TOPIC, help="лидарная одометрия (nav_msgs/Odometry)")
