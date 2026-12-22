@@ -46,14 +46,12 @@
 - Dependencies и зависимости
 - Best practices
 
-### [LOCAL_BUILD.md](LOCAL_BUILD.md)
-**Локальная сборка Docker образов**
+### [Локальная сборка Docker образов](../CI_CD_PIPELINE.md#локальная-сборка-docker-образов)
+**`make build SERVICE=…` — сборка тем же кодом, что в CI**
 
-- Сборка на dev машине (x86_64)
-- Эмуляция ARM64 через QEMU
-- Тестирование образов локально
-- Отладка Dockerfile
-- Push в registry
+- Один сервис, все сервисы платы или базовые образы
+- Сборка ARM64 на машине x86_64
+- Теги, кеш и локальный registry
 
 ### [LINTING_GUIDE.md](LINTING_GUIDE.md)
 **Руководство по линтингу**
@@ -79,9 +77,6 @@
 ## 🔧 Инструменты разработки
 
 ### Скрипты в `scripts/`
-- `test_docker_builds.sh` - Тестирование всех Docker образов
-- `test_docker_local_arm64.sh` - Локальное тестирование ARM64
-- `validate_dockerfiles.sh` - Валидация Dockerfile синтаксиса
 - `audit_documentation.sh` - Проверка документации
 - `diagnostics/check_links.py` - Поиск битых ссылок в `*.md` (единственная проверялка, ADR-0166)
 
