@@ -1,0 +1,63 @@
+"""Слой на настоящих детекциях: мастерская, где один стул, на нём человек, и открытый стеллаж (ADR-0169 §2.3, #4369).
+
+``workshop_2026_12_21.json`` — числа записи с робота. По ней выбраны пороги с пометкой «замер» в ``params.py``:
+детектор зовёт стеллаж во весь кадр холодильником, рисует на стуле две рамки и пропускает его до 6 кадров подряд.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Iterable, List
+
+import pytest
+
+from rob_box_perception.map_layer import CONFIRMED, Detection, MapLayer, Pose, ViewParams, frame_from_detections
+
+from .scene import free_grid, kinds
+
+RECORD = json.loads((Path(__file__).parent / "workshop_2026_12_21.json").read_text(encoding="utf-8"))
+CHAIR = Pose(-0.12, -1.14, 0.0)
+
+
+def _watch(layer: MapLayer, part: str, without: Iterable[str] = (), start: float = 220.0) -> List[str]:
+    """Прогнать кадры записи и вернуть перемены в слое; ``without`` — классы, которых на кадрах как будто нет."""
+    events = []
+    for stamp, x, y, yaw, boxes in RECORD[part]:
+        detections = [Detection(*box) for box in boxes if box[0] not in without]
+        frame = frame_from_detections(start + stamp, Pose(x, y, yaw), detections, RECORD["image_width"], ViewParams())
+        events += layer.ingest(frame, free_grid())
+    return kinds(events)
+
+
+@pytest.fixture
+def layer() -> MapLayer:
+    """Слой после первого оборота робота."""
+    layer = MapLayer()
+    assert _watch(layer, "turn", start=0.0) == ["confirmed"]
+    return layer
+
+
+def test_one_turn_puts_one_chair_on_the_map(layer):
+    """Ни холодильника вместо стеллажа, ни второго стула."""
+    (item,) = layer.items()
+    assert (item.class_name, item.state) == ("chair", CONFIRMED)
+    assert CHAIR.distance_to(item.x, item.y) < 0.1
+    assert item.extent_m == pytest.approx(0.65, abs=0.1)
+
+
+@pytest.mark.parametrize("part", ["turn", "still"])
+def test_chair_in_its_place_does_not_age(layer, part):
+    """Человека из кадров убрали, иначе за ним спрятались бы пропуски детектора."""
+    assert _watch(layer, part, without=["person"]) == []
+
+
+@pytest.mark.parametrize("part", ["turn", "still"])
+def test_missing_chair_becomes_stale(layer, part):
+    assert _watch(layer, part, without=["chair", "person"]) == ["stale"]
+
+
+@pytest.mark.parametrize("part", ["turn", "still"])
+def test_chair_under_a_person_does_not_age(layer, part):
+    """Детектор потерял стул, но на нём сидят: не видно — не значит нет."""
+    assert _watch(layer, part, without=["chair"]) == []
