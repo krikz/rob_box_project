@@ -392,4 +392,4 @@ def test_local_registry_deploy_verifies_pins_before_ssh():
     assert "${{ env.IMAGE_TAG }}" in body
     first_ssh = names.index("Verify SSH Tools and Connectivity")
     assert idx < first_ssh
-    assert re.search(r"if:.*dry_run", body), "dry_run не должен упираться в registry"
+    assert not re.search(r"if:.*dry_run", body), "сухой прогон обязан проверить пины: без образов деплой не пройдёт"

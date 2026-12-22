@@ -29,7 +29,9 @@ on:
       registry_source:
         description: 'Источник Docker образов'
         required: true
-        default: 'github'
+        # Умолчание local — реестр сборочной машины: develop выкатывают только с ним (решение владельца 11.11.2026).
+        # До 23.12.2026 стоял github, а образов Lyrical в ghcr.io нет (404 на пины набора dev-b5dbbb3).
+        default: 'local'
         type: choice
         options:
           - skip
@@ -187,14 +189,14 @@ jobs:
               ;;
             # Ретро 18.08 (t_544e4aa5 / issue #1379): environment=local —
             # алиас для staging (IMAGE_TAG=dev). Тег "local" в registry
-            # никогда не создаётся (L-Build Vision/Main Pi Services используют
-            # только dev/test/latest), голый IMAGE_TAG=local → compose pull →
+            # никогда не создаётся (сборки ставят только
+            # dev/test/latest), голый IMAGE_TAG=local → compose pull →
             # "No such image: voice-resources-humble-local". Сохраняем UI-опцию
             # для обратной совместимости (любой скрипт, выбравший "local", не
             # сломается), но молча алиасим и логируем warning, чтобы оператор
             # заметил и перешёл на staging/test явно.
             local)
-              echo "⚠️  WARNING: environment=local — алиас для staging (IMAGE_TAG=dev). Тег 'local' в registry не публикуется (L-Build Vision/Main Pi Services используют dev/test/latest). Для develop/main/z-{e2e}-веток используй environment=staging/test явно." >&2
+              echo "⚠️  WARNING: environment=local — алиас для staging (IMAGE_TAG=dev). Тег 'local' в registry не публикуется (сборки ставят dev/test/latest). Для develop/main/z-{e2e}-веток используй environment=staging/test явно." >&2
               echo "IMAGE_TAG=dev" >> $GITHUB_ENV
               ;;
           esac
@@ -266,12 +268,12 @@ jobs:
       # образов для registry_source=local; пины берутся из
       # docker/*/.image-versions.<IMAGE_TAG> этого же checkout'а (production →
       # IMAGE_TAG=latest → пины latest-<sha>, не голый latest). Если пина нет
-      # в registry (замер 23.11.2026, перепроверен 23.11: teleop и quest
-      # latest-b2e7144 отсутствуют, остальные 14 на месте) или пин плавающий,
-      # деплой падает ЗДЕСЬ, до Stop Containers: на Pi ничего не остановлено,
-      # в логе ::error с именем отсутствующего тега.
+      # в registry или пин плавающий, деплой падает ЗДЕСЬ, до Stop Containers:
+      # на Pi ничего не остановлено, в логе ::error с именем отсутствующего тега.
+      # Шаг только читает реестр с раннера, поэтому идёт и в dry_run: сухой прогон обязан сказать, что образов нет.
+      # До 23.12.2026 он в dry_run пропускался (прогон 51171576312), а порядок выкатки набора на него рассчитывал.
       - name: "[Preflight] Verify pinned images exist in local registry (#5110)"
-        if: ${{ !inputs.dry_run && inputs.registry_source == 'local' }}
+        if: ${{ inputs.registry_source == 'local' }}
         run: |
           bash scripts/ci/verify_prod_local_tags.sh "${{ env.IMAGE_TAG }}"
 
