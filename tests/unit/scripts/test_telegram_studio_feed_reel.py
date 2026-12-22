@@ -244,6 +244,7 @@ ENGINE_WITH_BUTTON_FLAGS = {
     "f9815b43ff0824eb39b0d76f1193cd3f89ad099f": "feed-studio#31, #32: оговорка «не проверено», подрезка пункта",
     "8159cde7238e24854751e33c21d16e8f09c6a9c6": "feed-studio#33: облако точек PLY — ролик-пролёт кодом",
     "a5a26748f4a236cc30b3531c58a91cbdd2cc2af0": "feed-studio#34: пролёт по облаку рисуют 4 процесса",
+    "550a78280fa166d5e7042b0a5e6e38c4e62c5a09": "feed-studio#35: клип «только без лица» (library-blur)",
 }
 
 

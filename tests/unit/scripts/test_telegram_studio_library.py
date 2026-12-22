@@ -298,6 +298,17 @@ def test_ok_under_the_old_unblurred_preview_does_not_approve_the_copy(tmp_path):
     )
 
 
+# версии движка с `library-blur` (feed-studio#35); новый пин — сюда же с номером PR движка
+ENGINE_WITH_LIBRARY_BLUR = {
+    "550a78280fa166d5e7042b0a5e6e38c4e62c5a09": "feed-studio#35",
+}
+
+
+def test_the_pin_has_library_blur():
+    config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
+    assert config["ref"] in ENGINE_WITH_LIBRARY_BLUR, "кнопка «Размыть лица» зовёт library-blur (feed-studio#35)"
+
+
 def test_blur_button_goes_to_the_background_job_only_from_the_owner_chat(tmp_path, monkeypatch):
     jobs = []
     monkeypatch.setattr(lib, "review_job", lambda *args: jobs.append(args))
