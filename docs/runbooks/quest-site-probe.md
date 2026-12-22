@@ -449,6 +449,12 @@ docker compose -p site-logs -f compose.site-logs.yaml up -d
 пусто. Полезные запросы: `{container="rob-box-quest-site"} |= "floor_lost"` (руль снят), `|= "session closed"`
 (сеансы шлема и их `max_ping_gap`), `{container="zenoh-site-watchdog"}` (что видел и делал сторож).
 
+Готовая доска — Grafana «Площадка: консоль Quest, руль и линк» (uid `rob_box_site_console`,
+`docker/monitoring/config/grafana/provisioning/dashboards/rob_box_site_console.json`): состояния сторожа, снятия руля
+по причине, сеансы шлема и аварийный стоп, наибольший `max_ping_gap`, молчание арбитра, WARN/ERROR и сами журналы
+сторожа и консоли. Grafana katana берёт её из чекаута `~/rob_box_project` — после влития доска появляется, когда
+этот чекаут подтянут.
+
 ## 4. Замеры
 
 Замеры делают после раздела 3. Исключение — исходный замер пункта 4.3: его делают до раздела 3.3.
