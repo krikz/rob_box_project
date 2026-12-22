@@ -43,7 +43,11 @@
 #      docker/vision/compose.hil-ceiling.yaml (без usb_cam: кормушка и детектор меток на кадре сима, JPEG кадра
 #      для консоли — republish, #5887) и
 #      ждёт первую выдачу детектора /ceiling_camera/apriltag/detections; JPEG для шлема без издателя —
-#      предупреждение, не отказ. off возвращает боевую ceiling-camera вместе с остальными узлами Vision.
+#      предупреждение, не отказ. off возвращает боевую ceiling-camera вместе с остальными узлами Vision;
+#  10. при HIL_VOICE_E2E=true (#6053 п.2) — голос стенда на e2e-базах: /speaker_id_node e2e_mode=true (БД дикторов
+#      /data/speakers.e2e.db, стирается при включении), последователи /mcp_server и /dialog_node подтвердили
+#      e2e_mode_applied. Не подтвердилось за HIL_VOICE_E2E_READY_S — отказ и возврат в бой: «познакомься» по
+#      боевой базе переименовал бы профиль живого человека (#4054). Замок помечается voice=e2e.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
@@ -51,7 +55,8 @@
 #   этот файл, а не образы HIL-контейнеров (#5325); замок снимается; после замка роутер zenoh
 #   платы, занявший HIL_ROUTER_RESTART_MIB и больше, перезапускается (#5242) — отказ тут off не роняет;
 #   восстановление пересоздаёт voice-assistant — активный e2e_mode сбросится: громкое
-#   предупреждение в логе, сам off не блокируем (restore возвращает моторы, #4686);
+#   предупреждение в логе, сам off не блокируем (restore возвращает моторы, #4686); режим e2e своего
+#   on (voice=e2e в замке, #6053) off снимает сам до пересоздания — это не чужой прогон;
 #   последним — сверка боевого `SELECT * FROM maps` со снапшотом on: изменился — выход 3.
 #   Состояние «до»: сразу после замка on пишет «имя status:health» каждого затрагиваемого
 #   сервиса в HIL_PRE_STATE (Main Pi). health — healthy|unhealthy|starting|none|absent
@@ -199,18 +204,23 @@ rpi() {  # rpi <host> <подкоманда> <аргументы>...
     rsh "$host" "bash $REMOTE_PI ${args[*]}"
 }
 
-# e2e_probe: read-only проба e2e_mode /speaker_id_node внутри ${SOUND_SWITCH[0]}.
+# voice_param_bool <узел> <параметр>: read-only чтение булева параметра узла голоса внутри ${SOUND_SWITCH[0]}.
 # stdout — «true|false» только по подтверждённому ответу узла; rc≠0 — пробы не было
-# (нет контейнера/ros, пустой или битый вывод). Ничего на Pi не пишет и от Pi ничего
-# не требует (в отличие от remote_pi.sh) — зовётся до push_helpers, чтобы отказ не
-# оставил следов на Pi (#4686).
-e2e_probe() {
+# (нет контейнера/ros/узла, пустой или битый вывод). Ничего на Pi не пишет и от Pi ничего
+# не требует (в отличие от remote_pi.sh). Узел и параметр — имена из этого файла, не ввод.
+voice_param_bool() {
     # Команда ROS идёт через /ros_scripts/ros_tool.sh (#5242): режим client и без своих /parameter_events —
     # узел пробы не оставляет памяти в узлах Sound Pi.
     # Одинарные кавычки в q('...') намеренны: этот скрипт раскрывается удалённым
     # bash -c на Sound Pi, локального раскрытия $( ) и $out здесь быть не должно.
     # shellcheck disable=SC2016
-    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash; "'source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
+    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash; source /ws/install/setup.bash; out=\$(ros2 param get $1 $2 --no-daemon 2>/dev/null | grep -aoE \"Boolean value is: (True|False)\" | tail -1); "'[ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
+}
+
+# e2e_probe: read-only проба e2e_mode владельца /speaker_id_node. Зовётся до push_helpers, чтобы отказ не
+# оставил следов на Pi (#4686).
+e2e_probe() {
+    voice_param_bool /speaker_id_node e2e_mode
 }
 
 # e2e_guard: on/off пересоздают ${SOUND_SWITCH[@]} (docker compose up -d), а рекреация
@@ -226,6 +236,67 @@ e2e_guard() {  # $1 = abort|warn
         fi
         log "⚠️ e2e-режим ${SOUND_SWITCH[0]} не подтверждён выключенным (probe rc=$rc, ответ='${st:-пусто}'): restore всё равно сбросит e2e_mode (#4686) — чужой e2e-прогон придётся повторить"
     fi
+}
+
+# ── Sound Pi: голос стенда на e2e-базах (#6053 п.2) ───────────────────────
+# Сценарий «познакомься» (§6.4 docs/research/2026-11-04-hil-robot-on-gazebo-data.md): за людей сима отвечает живой
+# человек своим голосом. На боевой /data/speakers.db его профиль переименовывался бы на каждом знакомстве (#4054).
+# Отдельный файл БД дикторов узел умеет только режимом e2e (#2750, #3904): владелец /speaker_id_node e2e_mode
+# переключает БД дикторов на e2e_db_path и стирает её на переходе false→true, последователи берут режим из
+# /e2e/mode — /mcp_server уводит факты memory_save в e2e-БД инструментов, /dialog_node сбрасывает память
+# собеседников e2e. Режим живёт в памяти узлов: пересоздание voice-assistant (off) возвращает боевые базы, а
+# перезапуск узла посреди HIL — тоже, поэтому status показывает режим каждый раз. Таймер снятия не взводится.
+VOICE_E2E_FOLLOWERS=(/mcp_server /dialog_node)
+
+voice_e2e_set() {  # voice_e2e_set true|false — запись владельцу; успех судит обратное чтение, не выход ros2cli
+    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q "source /opt/ros/$HIL_ROS_DISTRO/setup.bash; source /ws/install/setup.bash; ros2 param set /speaker_id_node e2e_mode $1 --no-daemon")" >/dev/null 2>&1 || true
+}
+
+# on, последним шагом перед «HIL включён»: узлы голоса пересозданы на шаге 3b и к этому моменту обычно уже встали.
+voice_e2e_on() {
+    local deadline st="" node applied
+    deadline=$(( $(date +%s) + HIL_VOICE_E2E_READY_S ))
+    log "Sound: голос стенда → режим e2e (/speaker_id_node и последователи ${VOICE_E2E_FOLLOWERS[*]}), жду узлы до ${HIL_VOICE_E2E_READY_S} с"
+    until st=$(voice_param_bool /speaker_id_node e2e_mode 2>/dev/null); do
+        [ "$(date +%s)" -lt "$deadline" ] \
+            || die "Sound: /speaker_id_node не ответил за ${HIL_VOICE_E2E_READY_S} с — голос стенда остался бы на боевой /data/speakers.db (#4054); hil.sh off"
+        sleep "$HIL_VOICE_E2E_POLL_S"
+    done
+    # Пересозданный контейнер стартует с e2e_mode=false. true здесь — режим уже взял кто-то другой: включение не
+    # стёрло бы e2e-базы, и сеанс унаследовал бы чужих «знакомых».
+    [ "$st" = false ] \
+        || die "Sound: у пересозданного ${SOUND_SWITCH[0]} e2e_mode='$st', ждали false — e2e-базы не стёрлись бы; hil.sh off"
+    voice_e2e_set true
+    st=$(voice_param_bool /speaker_id_node e2e_mode 2>/dev/null) || st=""
+    [ "$st" = true ] \
+        || die "Sound: /speaker_id_node не включил e2e_mode (ответ='${st:-пусто}') — «познакомься» писал бы в боевую /data/speakers.db; hil.sh off"
+    # Последователям — своё окно не короче 30 с: режим приходит им из /e2e/mode (переиздание раз в 2 с).
+    [ "$deadline" -ge $(( $(date +%s) + 30 )) ] || deadline=$(( $(date +%s) + 30 ))
+    for node in "${VOICE_E2E_FOLLOWERS[@]}"; do
+        until applied=$(voice_param_bool "$node" e2e_mode_applied 2>/dev/null) && [ "$applied" = true ]; do
+            [ "$(date +%s)" -lt "$deadline" ] \
+                || die "Sound: $node не применил режим e2e (e2e_mode_applied='${applied:-нет ответа}') — его записи шли бы в боевые базы; hil.sh off"
+            sleep "$HIL_VOICE_E2E_POLL_S"
+        done
+    done
+    log "✅ Sound: голос стенда на e2e-базах: /speaker_id_node e2e_mode=true, ${VOICE_E2E_FOLLOWERS[*]} e2e_mode_applied=true — боевые /data/speakers.db и /data/voice_memory.db стенд не пишет"
+}
+
+# off, до проверки e2e_guard: режим своего on (voice=e2e в замке) снимаем сами — пересоздание и так вернуло бы
+# боевые базы, но без «чужой e2e-прогон» в логе. Не снялся — только предупреждение: restore возвращает моторы.
+voice_e2e_off_own() {  # voice_e2e_off_own <строка замка>
+    case " $1 " in
+        *" voice=e2e "*) ;;
+        *) return 0 ;;
+    esac
+    local st
+    st=$(voice_param_bool /speaker_id_node e2e_mode 2>/dev/null) || st=""
+    [ "$st" = true ] || return 0
+    log "Sound: голос стенда — снимаю режим e2e своего on (voice=e2e в замке)"
+    voice_e2e_set false
+    st=$(voice_param_bool /speaker_id_node e2e_mode 2>/dev/null) || st=""
+    [ "$st" = false ] \
+        || log "⚠️ Sound: /speaker_id_node не выключил e2e_mode (ответ='${st:-пусто}') — пересоздание ${SOUND_SWITCH[0]} всё равно вернёт боевые базы"
 }
 
 # ── Состояние сервисов «до on» (решение «сломан до on → предупреждение» принимает код) ──
@@ -335,6 +406,7 @@ check_hil_paths() {
     check_hil_vision
     check_hil_ceiling
     check_hil_registry
+    check_hil_voice
 }
 
 # Камера сима (шаг 2b плана HIL): значения уходят в команду compose на песочнице и в URDF сенсора — только
@@ -445,6 +517,18 @@ check_hil_registry() {
         /*) ;;
         *) die "HIL_MAPS_SNAPSHOT='$HIL_MAPS_SNAPSHOT' — нужен абсолютный путь на Sound Pi" ;;
     esac
+}
+
+# Голос стенда на e2e-базах (#6053 п.2): флаг и окна ожидания — только true/false и целые секунды.
+check_hil_voice() {
+    case "$HIL_VOICE_E2E" in
+        true | false) ;;
+        *) die "HIL_VOICE_E2E='$HIL_VOICE_E2E' — true или false" ;;
+    esac
+    if ! [[ "$HIL_VOICE_E2E_READY_S" =~ ^[0-9]{1,4}$ ]] || [ "$HIL_VOICE_E2E_READY_S" -lt 1 ]; then
+        die "HIL_VOICE_E2E_READY_S='$HIL_VOICE_E2E_READY_S' — нужно целое число секунд от 1"
+    fi
+    [[ "$HIL_VOICE_E2E_POLL_S" =~ ^[0-9]{1,3}$ ]] || die "HIL_VOICE_E2E_POLL_S='$HIL_VOICE_E2E_POLL_S' — нужно целое число секунд"
 }
 
 check_net() {
@@ -1205,6 +1289,10 @@ cmd_on() {
     push_helpers
     local who
     who="HIL on since $(date -u +%FT%TZ) by ${USER:-${USERNAME:-?}}@$(hostname) sandbox=$HIL_SANDBOX_IP"
+    # Голос стенда (#6053): пометка до token= и maps= — их читают по концу строки (check_hil_off_owner, restart).
+    if [ "$HIL_VOICE_E2E" = true ]; then
+        who+=" voice=e2e"
+    fi
     if [ -n "${HIL_RUN_TOKEN:-}" ]; then
         who+=" token=$HIL_RUN_TOKEN"
     fi
@@ -1403,6 +1491,9 @@ cmd_on() {
     if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
         vision_ceiling_up
     fi
+    if [ "$HIL_VOICE_E2E" = true ]; then
+        voice_e2e_on
+    fi
     log "HIL включён. Сторож в gazebo следит дальше (docker logs $HIL_SIM_PREFIX-gazebo | grep hil-guard)."
     cmd_status
 }
@@ -1589,6 +1680,7 @@ cmd_off() {
         rsh "$host" true || die "нет ssh до $host"
     done
     resolve_robot_id
+    voice_e2e_off_own "$(rsh "$HIL_MAIN_HOST" "cat $(q "$HIL_LOCK") 2>/dev/null" || true)"
     e2e_guard warn
     push_helpers
     # Ранний /hil/state (#6904) — гасим первым: после off «стенд включён» консоли не нужен.
@@ -1758,6 +1850,9 @@ cmd_status() {
     if rsh "$HIL_SOUND_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then
         echo "  WAYPOINT_DB_PATH=$(rpi "$HIL_SOUND_HOST" env "${SOUND_SWITCH[0]}" WAYPOINT_DB_PATH || echo '?')"
     fi
+    # Голос (#6053 п.2): true — БД дикторов и фактов e2e (сеанс с HIL_VOICE_E2E=true), false — боевые. Режим живёт в
+    # памяти узла: перезапуск voice-assistant посреди HIL возвращает боевые базы — видно здесь.
+    echo "  /speaker_id_node e2e_mode=$(voice_param_bool /speaker_id_node e2e_mode 2>/dev/null || echo '?') (true — голосовые базы стенда, false — боевые)"
     echo "── песочница ($HIL_SANDBOX_HOST, проект $HIL_SIM_PROJECT)"
     rsh "$HIL_SANDBOX_HOST" "docker ps -a --filter label=com.docker.compose.project=$(q "$HIL_SIM_PROJECT") --format '{{.Names}} {{.Status}}'" || echo "  нет ssh"
     local gz
