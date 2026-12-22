@@ -524,10 +524,17 @@ def score_credits(root: ElementTree.Element) -> Dict[str, List[str]]:
     out: Dict[str, List[str]] = {}
     for credit in root.iter("credit"):
         words = " ".join(" ".join((w.text or "").split()) for w in credit.iter("credit-words")).strip()
+        words = "" if words.lower() in SCORE_PLACEHOLDERS else words
         for kind in {(t.text or "").strip() for t in credit.findall("credit-type")} - {""}:
             if words:
                 out.setdefault(kind, []).append(words)
     return out
+
+
+#: Текст-заготовка нового файла MuseScore 3/4 в надписях титула: его не заменили — названия и автора там нет (#6855,
+#: в паке 2026.12.20.1 «Title» и «Composer» у 9 партитур с кракозябрами в CSV).
+SCORE_PLACEHOLDERS = frozenset({"title", "subtitle", "untitled", "untitled score", "composer", "lyricist", "arranger",
+                                "composer / arranger"})
 
 
 def score_names(path: pathlib.Path) -> Tuple[str, str]:
@@ -539,7 +546,8 @@ def score_names(path: pathlib.Path) -> Tuple[str, str]:
     except Exception:  # noqa: BLE001 — нечитаемый файл: названия нет, разбор музыки решит сам
         return "", ""
     def words(text: Optional[str]) -> str:
-        return " ".join((text or "").split())  # переносы строк надписей титула — пробелы
+        text = " ".join((text or "").split())  # переносы строк надписей титула — пробелы
+        return "" if text.lower() in SCORE_PLACEHOLDERS else text
 
     credits = score_credits(root)
     creators = [words(c.text) for c in root.iter("creator") if c.get("type") == "composer"]

@@ -22,11 +22,20 @@
 ``report``
     Манифест → отчёт M1/M7: принято/отказы по причинам, файлов/с по ``seconds`` и по стене.
 
+``retitle``
+    Снимок собранного пака (манифест + каталог JSON) → новый снимок, где нечитаемые название и автор (кракозябры
+    ``PDMX.csv``, имя файла вместо названия — ``works.readable_title`` их меняет, #6855) взяты заново так, как их
+    сейчас берёт ``run`` (``score_import.final_names``). Без разбора нот и пересборки: у такого материала в JSON и строке
+    индекса меняются только эти поля, остальные JSON нового каталога — жёсткие ссылки на прежние.
+
     python3 scripts/music/pdmx_batch.py select --csv ~/pdmx/PDMX.csv --out ~/pr6/selection.jsonl
     python3 scripts/music/pdmx_batch.py run --sel ~/pr6/selection.jsonl --root ~/pr6/mxl --lib ~/pr6/lib \\
         --manifest ~/pr6/manifest.jsonl --jobs 5 [--limit 200]
     python3 scripts/music/pdmx_batch.py index --manifest ~/pr6/manifest.jsonl --lib ~/pr6/lib
     python3 scripts/music/pdmx_batch.py report --manifest ~/pr6/manifest.jsonl
+    python3 scripts/music/pdmx_batch.py retitle --manifest ~/pr7/out/2026.12.20.1/snapshot/manifest.jsonl \\
+        --lib ~/pr7/out/2026.12.20.1/snapshot/lib --sel ~/pr7/selection.jsonl --root ~/pr6 --csv ~/pdmx/PDMX.csv \\
+        --out ~/pr7/out/2026.12.22.1/snapshot
 """
 
 from __future__ import annotations
@@ -326,6 +335,78 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+# ── retitle (#6855) ────────────────────────────────────────────────────────────────────────────────────────────
+
+NAME_FIELDS = ("title", "composer")
+
+
+def unreadable_fields(index: Mapping[str, Any]) -> List[str]:
+    """Поля строки индекса, которые нельзя прочесть вслух как есть (кракозябры, имя файла PDMX вместо названия)."""
+    _paths()
+    from rob_box_music import works
+
+    return [f for f in NAME_FIELDS if works.readable_title(str(index.get(f) or "")) != str(index.get(f) or "")]
+
+
+def patch_material_json(text: str, names: Mapping[str, str]) -> str:
+    """JSON материала с новыми ``title``/``composer``; остальные байты — как были. JSON, который не пишется обратно
+    теми же байтами (не ``material.to_json``), — ошибка, а не тихая перезапись."""
+    data = json.loads(text)
+    if json.dumps(data, ensure_ascii=False, separators=(",", ":")) != text:
+        raise ValueError("JSON материала не в виде material.to_json — заменить только поля нельзя")
+    data.update(names)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def cmd_retitle(args: argparse.Namespace) -> int:
+    _paths()
+    import score_import as si
+
+    src_lib, out_dir = pathlib.Path(args.lib).expanduser(), pathlib.Path(args.out).expanduser()
+    out_lib = out_dir / "lib"
+    out_lib.mkdir(parents=True, exist_ok=False)  # новый снимок рядом, прежний пак не трогается
+    csv_rows = si.load_pdmx_csv(args.csv)
+    mxl_of = {r["stem"]: r["mxl"] for r in read_jsonl(pathlib.Path(args.sel))}
+    root = pathlib.Path(args.root).expanduser()
+    counts: collections.Counter = collections.Counter()
+    examples: List[str] = []
+    with (out_dir / "manifest.jsonl").open("w", encoding="utf-8") as out:
+        for m in read_jsonl(pathlib.Path(args.manifest)):
+            if m["status"] == "ok":
+                name = si.file_name_of(m["material_id"])
+                bad = unreadable_fields(m["index"])
+                names: Dict[str, str] = {}
+                if bad:
+                    counts.update(f"нечитаемо {f}" for f in bad)
+                    if m["stem"] not in csv_rows or m["stem"] not in mxl_of:
+                        raise SystemExit(f"{m['stem']}: нет строки в {args.csv} или {args.sel}")
+                    title, composer = si.final_names(root / mxl_of[m["stem"]], dict(csv_rows[m["stem"]]))
+                    new = dict(zip(NAME_FIELDS, (title, composer)))
+                    # имя файла вместо кракозябр — не находка: пин ядра до 0.7.202 прочёл бы его вслух, а кракозябры —
+                    # нет; такое поле остаётся, как было
+                    names = {f: new[f] for f in bad if new[f] not in (m["index"][f], m["stem"])
+                             and not unreadable_fields({f: new[f]})}
+                    counts.update(f"читаемого нет {f}" for f in bad if f not in names)
+                if names:
+                    text = patch_material_json((src_lib / name).read_text(encoding="utf-8"), names)
+                    (out_lib / name).write_text(text, encoding="utf-8")
+                    if len(examples) < args.examples:
+                        examples.append(f"  {m['stem']}: " + "; ".join(f"{f} {m['index'][f]!r} → {v!r}"
+                                                                        for f, v in names.items()))
+                    m = {**m, "bytes": len(text.encode("utf-8")), "index": {**m["index"], **names}}
+                    counts.update(f"заменено {f}" for f in names)
+                    counts["материалов изменено"] += 1
+                else:
+                    os.link(src_lib / name, out_lib / name)
+                counts["принято"] += 1
+            out.write(json.dumps(m, ensure_ascii=False) + "\n")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    print(f"retitle → {out_dir}: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    print("\n".join(examples))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -347,12 +428,21 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--lib", required=True)
     p = sub.add_parser("report", help="манифест → отчёт M1/M7")
     p.add_argument("--manifest", required=True)
+    t = sub.add_parser("retitle", help="снимок пака → новый снимок с читаемыми названиями и авторами (#6855)")
+    t.add_argument("--manifest", required=True, help="манифест снимка (out/<версия>/snapshot/manifest.jsonl)")
+    t.add_argument("--lib", required=True, help="каталог JSON снимка")
+    t.add_argument("--sel", required=True, help="selection.jsonl батча — путь .mxl каждой строки")
+    t.add_argument("--root", required=True, help="корень .mxl (как у run)")
+    t.add_argument("--csv", required=True, help="PDMX.csv")
+    t.add_argument("--out", required=True, help="новый каталог снимка (manifest.jsonl + lib/); существующий — отказ")
+    t.add_argument("--examples", type=int, default=30, help="сколько замен показать")
     return ap
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
-    return {"select": cmd_select, "run": cmd_run, "index": cmd_index, "report": cmd_report}[args.cmd](args)
+    return {"select": cmd_select, "run": cmd_run, "index": cmd_index, "report": cmd_report,
+            "retitle": cmd_retitle}[args.cmd](args)
 
 
 if __name__ == "__main__":
