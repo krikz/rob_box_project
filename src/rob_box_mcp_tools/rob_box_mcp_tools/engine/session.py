@@ -55,6 +55,8 @@ from rob_box_music.render.program import Program
 from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import DEFAULT_TRACKS, SetPlan
 
+from .renardo_adapter import compiled
+
 _LOG = logging.getLogger(__name__)
 
 #: ``nearly_finished`` за ``(phrase_bars + 1) × 4`` доли до конца формы (ADR-0149 §4.3): 36 долей
@@ -128,20 +130,23 @@ class SetMemory:
 
 
 def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
-                materials: Optional[Mapping[str, Any]] = None) -> TrackSource:
+                materials: Optional[Mapping[str, Any]] = None, live_s: float = 0.0) -> TrackSource:
     """Треки по плану, который сейчас у сета, с историей сета по всем осям (``diversity.track_history``, PR-3d):
     каркас, прогрессия, хук, сэмплы не повторяются подряд. История — строки треков с МЕНЬШИМ номером (свежие
     первыми): повторная компоновка того же N+1 (``replan``, повтор после отказа) заменяет его строку и не видит
     саму себя; за ними — треки прошлых сетов из ``memory``. Запись в ``music_history`` (между перезапусками) —
     отдельный шаг владельца (по ``started``). ``materials`` — ``{material_id: ScoreMaterial}`` для
-    ``TrackPlan.material`` (ADR-0154 PR-5): загружены при старте сета, компоновка их не читает с диска."""
+    ``TrackPlan.material`` (ADR-0154 PR-5): загружены при старте сета, компоновка их не читает с диска. ``live_s`` —
+    живая форма одной темы (#6949 Ж2, ``compose(live_s=…)`` ядра ≥ 0.7.229): трек и его вариации звучат около
+    ``live_s`` секунд; 0 — клубная форма как есть."""
     rows: Dict[int, Dict[str, Any]] = {}
     past = memory.begin() if memory is not None else ()
 
     def next_track(track_no: int, deck: str) -> Track:
         plan, melodies = current()
         history = tuple(rows[no] for no in sorted(rows, reverse=True) if no < track_no) + past
-        track = compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials)
+        track = compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials,
+                        live_s=live_s)
         rows[track_no] = track_history(track, plan.set_id)
         if memory is not None:
             memory.remember(track_no, rows[track_no])
@@ -161,7 +166,7 @@ def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
         plan, melodies = current()
         history = tuple(rows[no] for no in sorted(rows, reverse=True) if no < track_no) + past
         return compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials,
-                       variation=variation)
+                       variation=variation, live_s=live_s)
 
     next_track.upcoming = upcoming  # type: ignore[attr-defined]
     next_track.variant = variant  # type: ignore[attr-defined]
@@ -175,8 +180,11 @@ def deck_program(track: Any, deck: str, last: bool, lead_beats: float = 0.0) -> 
     if isinstance(track, Program):
         return track
     if isinstance(track, AudioTrack):
-        return render_audio(track, deck, xfade_s=kn.GEN_XFADE_S, once=last, lead_beats=lead_beats)
-    return replace(render(track, deck), master=set_master(track.energy, kn.STYLES[track.style]))
+        program = render_audio(track, deck, xfade_s=kn.GEN_XFADE_S, once=last, lead_beats=lead_beats)
+    else:
+        program = replace(render(track, deck), master=set_master(track.energy, kn.STYLES[track.style]))
+    compiled(program.code)  # компиляция — здесь, в фоне сборки; в потоке клока — только exec (#6949 Ж2)
+    return program
 
 
 def _other_deck(deck: str) -> str:

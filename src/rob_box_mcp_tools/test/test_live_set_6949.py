@@ -9,8 +9,9 @@ from dataclasses import replace
 
 import pytest
 
-from rob_box_mcp_tools.engine.live_set import LiveConductor, phrase_starts
-from rob_box_mcp_tools.engine.session import SetSession, compose_source, deck_program
+from rob_box_mcp_tools.engine.live_set import LIVE_THEME_S, LiveConductor, live_theme_s, phrase_starts
+from rob_box_mcp_tools.engine.renardo_adapter import compiled
+from rob_box_mcp_tools.engine.session import SetSession, compose_source, deck_program, plan_source
 from .test_engine_session import BPM, PLAN, _rig
 
 pytestmark = pytest.mark.unit
@@ -27,9 +28,9 @@ def _program(track, deck):
     return deck_program(track, deck, False)
 
 
-def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program):
+def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program, source=None):
     rig = _rig()
-    source = compose_source(PLAN)
+    source = source or compose_source(PLAN)
     live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or source.variant, program_of,
                          phrase_bars=phrase_bars, submit=lambda fn: fn(), logger=rig.log)
     rig.session = SetSession(rig.owner, live.source(source), set_id="s7", bpm=BPM, dj={"theme": "тест"},
@@ -137,3 +138,31 @@ def test_disabled_conductor_passes_the_wiring_through():
     first = _start(rig)
     _until_blend(rig, first)
     assert list(rig.live.applied) == []
+
+
+def test_live_theme_lives_about_five_minutes_with_a_change_every_phrase():
+    """Ж2 (ядро 0.7.229): с дирижёром трек сета — живая форма ~5 мин, смены вариаций — на всех фразах формы."""
+    assert live_theme_s(object()) == LIVE_THEME_S and live_theme_s(None) == 0.0
+    assert live_theme_s(object(), phrase_bars=0) == 0.0
+    rig = _live_rig(source=plan_source(lambda: (PLAN, None), live_s=LIVE_THEME_S))
+    first = _start(rig)
+    start, form = float(first["start_beat"]), float(first["form_beats"])
+    seconds = form * 60.0 / BPM
+    assert abs(seconds - LIVE_THEME_S) < 60.0, seconds
+    _until_blend(rig, first)
+    expected = phrase_starts(start, form)
+    assert len(expected) >= 6
+    assert [(a["variation"], a["at_beat"]) for a in rig.live.applied] == list(enumerate(expected, start=1))
+    assert not [w for w in rig.log.warnings() if "[live]" in w]
+
+
+def test_programs_are_compiled_off_the_clock():
+    """Ревью Баюна 22.12: ``compile`` программы (~0,1 с у живой формы) — в фоне сборки, в клоке — только ``exec``
+    готового кода: старт трека и каждая смена вариации берут код из кэша ``renardo_adapter.compiled``."""
+    rig = _live_rig()
+    before = compiled.cache_info()
+    first = _start(rig)
+    _until_blend(rig, first)
+    after = compiled.cache_info()
+    assert rig.live.applied
+    assert after.hits - before.hits >= len(rig.live.applied) + 1
