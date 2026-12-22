@@ -32,7 +32,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from dataclasses import replace
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from rob_box_music.model import BEATS_PER_BAR, Track
 from rob_box_music.render.renardo import at_form_start
@@ -73,6 +74,36 @@ def _start_thread(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, name="rbx-live-variant", daemon=True).start()
 
 
+def _statement_key(line: str) -> str:
+    """Чему присваивает строка программы: плеер (``p1 >> …`` → ``p1``), атрибут (``c1.buf = …`` → ``c1.buf``)."""
+    if " >> " in line:
+        return line.split(" >> ", 1)[0]
+    return line.split(" = ", 1)[0] if " = " in line else line
+
+
+def _players(lines: Sequence[str]) -> Dict[str, str]:
+    """Строки программы Renardo по тому, чему они присваивают, в порядке программы: ``{"c1.buf": …, "c1": "c1 >> …"}``
+    (комментарии и пустые — мимо)."""
+    return {_statement_key(line): line for line in lines if line.strip() and not line.startswith("#")}
+
+
+def changed_players(playing: Sequence[str], program: Any) -> Any:
+    """Программа правки: только плееры, чья строка отличается от звучащей (``playing``). Правка живой формы целиком —
+    сотни миллисекунд ``exec`` в потоке клока (списки нот на 160+ тактов); лид и бочка вариации те же, их строки
+    исполнять незачем: плеер с той же строкой звучит как звучал."""
+    now, new = _players(playing), _players(program.code.splitlines())
+    changed = {name for name, line in new.items() if now.get(name) != line}
+    changed |= {name.split(".", 1)[0] for name in changed if "." in name}  # новые ``c1.buf`` — и строку ``c1 >> …``
+    return replace(program, code="".join(f"{line}\n" for name, line in new.items() if name in changed))
+
+
+def _merged(playing: Sequence[str], program: Any) -> Tuple[str, ...]:
+    """Строки, которые звучат после правки ``program`` поверх ``playing``."""
+    players = _players(playing)
+    players.update(_players(program.code.splitlines()))
+    return tuple(players.values())
+
+
 def phrase_starts(start_beat: float, form_beats: float, phrase_bars: int = LIVE_PHRASE_BARS,
                   tail_bars: int = LIVE_TAIL_BARS) -> List[float]:
     """Доли клока, с которых звучит очередная вариация первого прохода формы: каждые ``phrase_bars`` тактов от старта,
@@ -95,6 +126,8 @@ class _Played:
         self.track_no, self.deck, self.track = track_no, deck, track
         self.slots: Optional[Dict[str, str]] = None
         self.code: Tuple[str, ...] = ()
+        #: Строки программы Renardo, которая сейчас звучит (по строке на плеер): правка исполняет только изменённые.
+        self.lines: Tuple[str, ...] = ()
 
 
 class LiveConductor:
@@ -201,7 +234,8 @@ class LiveConductor:
     def _base_slots(self, track_id: str, played: _Played) -> Dict[str, str]:
         """Слоты программы трека; в первый раз — и карточка его кода в лог (что звучит до первой смены)."""
         if played.slots is None:
-            played.slots = dict(self._program_of(played.track, played.deck).slots)
+            program = self._program_of(played.track, played.deck)
+            played.slots, played.lines = dict(program.slots), tuple(program.code.splitlines())
             played.code = code_lines(played.track, played.slots)
             self._log.info(f"🎛️ [live] {track_id} код: " + " | ".join(played.code))
         return played.slots
@@ -221,34 +255,42 @@ class LiveConductor:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation}: слоты деки другие "
                               f"({sorted(program.slots)} ≠ {sorted(slots)}) — фраза как была")
             return
-        where = self._owner.position(track_id)
-        if where is None or not self._playing(track_id, generation):
-            return
-        compiled(at_form_start(program.code, where[1]))  # код правки (как у ``retune``) — в фоне, не в клоке
-        if where[0] > boundary - LIVE_AHEAD_BEATS:
-            self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
-                              f"(сейчас {where[0]:.2f}) — фраза как была")
-            return
-        code = code_lines(track, slots)
-        self._at(boundary - LIVE_AHEAD_BEATS, track_id, generation,
-                 lambda: self._apply(track_id, played, (where[1], boundary), (variation, program, code)))
-
-    def _apply(self, track_id: str, played: _Played, beats: Tuple[float, float],
-               change: Tuple[int, Any, Tuple[str, ...]]) -> None:
-        """Поток клока: вариация — в слоты играющей деки на ближайшей границе такта (это граница фразы). ``beats`` —
-        доля старта формы и граница фразы; ``change`` — номер вариации, её программа и карточка кода."""
-        (start_beat, boundary), (variation, program, code) = beats, change
-        problem = self._adapter.check(program)
+        problem = self._adapter.check(program)  # буферы новых сэмплов вариации — здесь, в фоне, а не в клоке
         if problem is not None:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} отвергнута {problem[0]}: {problem[1]} "
                               f"— фраза как была")
             return
+        where = self._owner.position(track_id)
+        if where is None or not self._playing(track_id, generation):
+            return
+        base, edit = played.lines, changed_players(played.lines, program)
+        for prepared in (program, edit):  # код правки (как у ``retune``) — в фоне, не в клоке
+            compiled(at_form_start(prepared.code, where[1]))
+        now = self._owner.position(track_id)  # доля клока после сборки, проверки и компиляции
+        if now is None:
+            return
+        if now[0] > boundary - LIVE_AHEAD_BEATS:
+            self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
+                              f"(сейчас {now[0]:.2f}) — фраза как была")
+            return
+        code = code_lines(track, slots)
+        self._at(boundary - LIVE_AHEAD_BEATS, track_id, generation,
+                 lambda: self._apply(track_id, played, (where[1], boundary),
+                                     (variation, edit if played.lines is base else program, code)))
+
+    def _apply(self, track_id: str, played: _Played, beats: Tuple[float, float],
+               change: Tuple[int, Any, Tuple[str, ...]]) -> None:
+        """Поток клока: вариация — в слоты играющей деки на ближайшей границе такта (это граница фразы). ``beats`` —
+        доля старта формы и граница фразы; ``change`` — номер вариации, её программа и карточка кода. Проверка
+        ресурсов (загрузка буферов) и компиляция — уже в фоне (:meth:`_build`): здесь только ``retune``."""
+        (start_beat, boundary), (variation, program, code) = beats, change
 
         def on_done(info: Dict[str, Any]) -> None:
             if info.get("ok"):
                 with self._lock:
                     self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
                     edits, played.code = changed_lines(played.code, code), code
+                    played.lines = _merged(played.lines, program)
                 self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')} "
                                f"(клок после exec {info.get('clock_beat')}): " + (" | ".join(edits) or "код тот же"))
             else:
@@ -261,4 +303,5 @@ class LiveConductor:
 
 
 __all__ = ["LIVE_AHEAD_BEATS", "LIVE_APPLIED_KEPT", "LIVE_PHRASE_BARS", "LIVE_PREPARE_BARS", "LIVE_TAIL_BARS",
-           "LIVE_THEME_S", "LiveConductor", "ProgramOf", "Source", "Variant", "live_theme_s", "phrase_starts"]
+           "LIVE_THEME_S", "LiveConductor", "ProgramOf", "Source", "Variant", "changed_players", "live_theme_s",
+           "phrase_starts"]

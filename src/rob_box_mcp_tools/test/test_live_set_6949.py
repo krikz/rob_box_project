@@ -9,7 +9,8 @@ from dataclasses import replace
 
 import pytest
 
-from rob_box_mcp_tools.engine.live_set import LIVE_THEME_S, LiveConductor, live_theme_s, phrase_starts
+from rob_box_mcp_tools.engine.live_set import (LIVE_THEME_S, LiveConductor, changed_players, live_theme_s,
+                                               phrase_starts)
 from rob_box_mcp_tools.engine.renardo_adapter import compiled
 from rob_box_mcp_tools.engine.session import SetSession, compose_source, deck_program, plan_source
 from .test_engine_session import BPM, PLAN, _rig
@@ -170,3 +171,33 @@ def test_programs_are_compiled_off_the_clock():
     after = compiled.cache_info()
     assert rig.live.applied
     assert after.hits - before.hits >= len(rig.live.applied) + 1
+
+
+def test_retune_executes_only_the_changed_players():
+    """Правка исполняет в клоке только изменённые строки (живая форма — списки нот на 160+ тактов): лид и бочка
+    вариации те же — их строк в правке нет; проверка ресурсов и компиляция — в фоне сборки."""
+    rig = _live_rig()
+    sent = []
+    retune = rig.adapter.retune
+    rig.adapter.retune = lambda program, *a: (sent.append(program), retune(program, *a))[1]
+    first = _start(rig)
+    _until_blend(rig, first)
+    assert sent and len(sent) == len(rig.live.applied)
+    lead = deck_program(compose_source(PLAN)(1, "A"), "A", False).slots["lead"]
+    for program in sent:
+        names = [line.split(" ", 1)[0] for line in program.code.splitlines()]
+        assert names and f"{lead}" not in names  # лид вариации тот же — не исполняется
+
+
+def test_changed_players_keeps_order_and_pulls_the_player_of_a_changed_attribute():
+    from dataclasses import replace
+    base = deck_program(compose_source(PLAN)(1, "A"), "A", False)
+    lines = tuple(base.code.splitlines())
+    assert changed_players(lines, base).code == ""  # та же программа — править нечего
+    player = next(line for line in lines if line.startswith(base.slots["bass"]))
+    edited = replace(base, code=base.code.replace(player, player.replace(">>", ">> ", 1)) + "c9.buf = [1]\n")
+    edit = changed_players(lines, edited).code.splitlines()
+    assert edit[0].startswith(base.slots["bass"]) and edit[-1] == "c9.buf = [1]"
+    attr = replace(base, code=base.code + f"{base.slots['bass']}.buf = [2]\n")
+    names = [line.split(" ", 1)[0] for line in changed_players(lines, attr).code.splitlines()]
+    assert names == [base.slots["bass"], f"{base.slots['bass']}.buf"]  # новый атрибут — и строка плеера
