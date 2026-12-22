@@ -66,6 +66,8 @@ CRITICAL_SYNTHS: tuple = (
     "kalimba", "hoover", "keys", "jbass",
     # ядро 0.7.221 (#6884 Б3): лид «яркой» семьи клуба и breaks — стил-пэн
     "steeldrum",
+    # ядро 0.7.222 (#6884 Б3): лиды lofi/jazz/synthwave (электропиано), chiptune/synthwave (треугольник), rave/breaks
+    "rhodes", "triwave", "spark",
 )
 
 #: Уровень мастер-фейдера ``masterfilter`` (узел 999) по умолчанию — ровно дефолт ``gain`` в
