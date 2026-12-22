@@ -35,6 +35,8 @@ from rob_box_sim.nav_metrics import CONTACT_M
 CELL_M = 0.01
 #: Дальше этого от корпуса предметы не ищем: зазор не меряем, а не считаем бесконечным.
 REACH_M = 1.0
+#: Столько поз трека подряд считаем по одной вырезке клеток вокруг них.
+WINDOW_POSES = 200
 #: Есть что-то в плоскости лидара не дальше этого — предмет для Nav2 существует: его накрывает раздутие costmap.
 NEAR_M = 0.10
 
@@ -176,12 +178,26 @@ def _to_body(layer: Layer, pose: TrackPoint) -> np.ndarray:
     return np.where((ex < 0) & (ey < 0), np.maximum(ex, ey), np.hypot(np.maximum(ex, 0), np.maximum(ey, 0)))
 
 
+def _near(layer: Layer, poses: Sequence[TrackPoint]) -> Layer:
+    """Клетки слоя не дальше ``REACH_M`` от корпуса хотя бы в одной из поз (с запасом: прямоугольник вокруг поз)."""
+    margin = REACH_M + circumscribed_radius(ROBOT_FOOTPRINT)
+    xy = np.array(poses, dtype=float)[:, 1:3]
+    (x0, y0), (x1, y1) = xy.min(axis=0) - margin, xy.max(axis=0) + margin
+    keep = (layer.x >= x0) & (layer.x <= x1) & (layer.y >= y0) & (layer.y <= y1)
+    return Layer(layer.names, layer.x[keep], layer.y[keep], layer.group[keep])
+
+
 def gaps(layer: Layer, track: Sequence[TrackPoint]) -> np.ndarray:
     """[поза, группа] → наименьший зазор, м; рядом такой группы нет — ``inf``."""
     out = np.full((len(track), 2 * len(layer.names)), math.inf)
-    present, first = np.unique(layer.group, return_index=True)
-    if present.size:
-        out[:, present] = [np.minimum.reduceat(_to_body(layer, pose), first) for pose in track]
+    # Соседние позы трека стоят рядом: на окно поз хватает клеток вокруг него, а не всего склада.
+    for start in range(0, len(track), WINDOW_POSES):
+        window = track[start : start + WINDOW_POSES]
+        near = _near(layer, window)
+        present, first = np.unique(near.group, return_index=True)
+        if present.size:
+            rows = [np.minimum.reduceat(_to_body(near, pose), first) for pose in window]
+            out[start : start + WINDOW_POSES, present] = rows
     out[out > REACH_M] = math.inf
     return out
 

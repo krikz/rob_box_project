@@ -109,7 +109,34 @@ ssh ros2@10.1.1.250 'grep -E "GOAL_END|RECOV|EM_ON|TIMEOUT" /home/ros2/rob_box_h
 
 ### 3a. Обход покрытием («пылесос», #4560) [HIL — попытки 09.11 на Humble; места разворота — чистый сим 22.12, Lyrical]
 
-После картографии (карта `/rtabmap/map` уже есть) вместо `runvideo.sh` — `runcoverage.sh`. Модули плана
+**Без робота и стенда HIL** обход идёт одной командой на amd64-машине с видеокартой: карта → обход → отчёт.
+Gazebo, rtabmap, Nav2 и оба сторожа — с конфигами робота (`docker/sim/compose.yaml`).
+
+```bash
+docker build -f docker/sim/Dockerfile -t rob_box_sim:local .   # образ — из того же чекаута
+export SIM_DRI_CARD=/dev/dri/card1                             # песочница: Intel UHD
+docker/sim/run_coverage.sh                                     # весь склад, 0.15 м/с
+docker/sim/run_coverage.sh --plan-only                         # карта и план, без обхода
+SIM_COVERAGE_MAP=$PWD/depot.db docker/sim/run_coverage.sh --perimeter   # по готовой карте, с проходом у стен
+```
+
+Прогон лежит в `docker/sim/coverage/<время>/`: `summary.txt` (строки `PLAN` и `COVERAGE_DONE`, зазор до предметов),
+`coverage.log`, `coverage/` (план, трек, картинка), `run.gif`, `clearance.json`, `logs/` и `maps/rtabmap.db` — база
+для следующего прогона. Остановить с итогом по пройденному: `docker kill -s INT rob-box-sim-coverage-coverage`.
+Переменные (скорость, готовая карта, имя проекта) — в шапке скрипта.
+
+Сколько это идёт на песочнице на 0.25 м/с (`SIM_SPEED_OVERLAY=/config/nav2/speed_025.yaml`):
+
+| прогон | время |
+|---|---|
+| карта по 23 точкам | 14 мин |
+| план по готовой карте (`--plan-only`) | 1.3 мин |
+| проба по готовой карте: `--max-poses 40 --perimeter` | 13 мин |
+| весь склад с проходом у стен, 22.12: 84.8 % доступного пола, стопов защиты нет ([гифка](../assets/hil/depot-coverage.gif)) | 106 мин |
+
+На 0.15 м/с один обход — около 2.5 ч (оценка плана, `time_est_s`).
+
+**На стенде HIL**: после картографии (карта `/rtabmap/map` уже есть) вместо `runvideo.sh` — `runcoverage.sh`. Модули плана
 и метрики берутся из `pylib/` копии (кладёт `sandbox_prep.sh`), а не из образа.
 
 ```bash
