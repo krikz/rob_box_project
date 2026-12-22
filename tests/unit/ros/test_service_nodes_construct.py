@@ -46,6 +46,7 @@ import yaml
 CONSTRUCTS_IN_CI = (
     ("rob_box_mcp_tools.face_sightings_node", "FaceSightingsNode"),
     ("rob_box_mcp_tools.mcp_server", "MCPServer"),
+    ("rob_box_perception.battery_state_node", "BatteryStateNode"),
     ("rob_box_perception.context_aggregator_node", "ContextAggregatorNode"),
     ("rob_box_perception.health_monitor", "HealthMonitor"),
     ("rob_box_perception.observe_node", "ObserveNode"),
@@ -60,7 +61,6 @@ CONSTRUCTS_IN_CI = (
 # Чего не хватает в образе CI. Значение - строка, которая должна быть в ошибке создания узла. Модуль назван по имени:
 # по одному «ModuleNotFoundError» прошёл бы и узел, у которого потерялся его собственный пакет.
 NOT_IN_CI = {
-    ("rob_box_perception.battery_state_node", "BatteryStateNode"): "No module named 'control_msgs'",
     ("rob_box_telegram.telegram_node", "TelegramNode"): "No module named 'PIL'",
     ("rob_box_teleop.followpath_watchdog_node", "FollowPathWatchdogNode"): "nav2_params.yaml",
     ("rob_box_teleop.joystick_control_node", "JoystickControlNode"): "pyserial not available",
@@ -189,7 +189,7 @@ def run_node(module: str, class_name: str, parameters: dict) -> dict:
             "destroyed": False,
             "error": f"процесс вышел с кодом {completed.returncode} без отчёта: {' / '.join(tail)}"[:400],
         }
-    return json.loads(reports[-1][len(REPORT_MARK) :])
+    return json.loads(reports[-1].removeprefix(REPORT_MARK))
 
 
 def need_ros() -> None:
