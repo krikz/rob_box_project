@@ -27,6 +27,7 @@ System diagnostic and troubleshooting tools
 - `monitor_system.sh` - Robot system monitoring
 - `check_lidar_orientation.py` - LiDAR verification
 - `diagnose_zenoh_port_conflict.sh` - Zenoh networking
+- `vesc_can_plot.py` - Wheel speed, motor current and duty from a CAN log (no ROS)
 
 ### [maintenance/](maintenance/)
 Project maintenance utilities
