@@ -23,7 +23,6 @@ on:
     workflows:
       - "G: Run Tests"
       - "G: Lint Code"
-      - "G: TTS Provider Tests + Coverage"
     types:
       - completed
   workflow_dispatch:
