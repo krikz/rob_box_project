@@ -53,6 +53,10 @@ updates:
       # сверяем руками вместе с torch; сторож импорта - в Dockerfile voice_base/voice_assistant.
       - dependency-name: "numpy"
       - dependency-name: "scipy"
+      # pyusb: закреп 1.0.2 намеренный (#6403) — драйвер ReSpeaker (DOA/VAD, кольцо) работает на единственной
+      # плате робота, 1.3.x на ней не проверялся. Бамп #6832 (21.12.2026) закрыт; переход — отдельным набором
+      # с проверкой на роботе (строка 4 trial_checks.sh), не через dependabot.
+      - dependency-name: "pyusb"
     groups:
       python-deps:
         patterns: ["*"]
