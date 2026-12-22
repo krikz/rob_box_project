@@ -27,6 +27,8 @@ terminal:
     - ${HOME}/hermes-share/rob_box_project/docs:/repo/docs:ro
     - ${HOME}/hermes-share/rob_box_project/scripts/telegram:/repo/scripts/telegram:ro
     - ${HOME}/hermes-share/rob_box_project/docker/studio/run/facts.json:/repo/facts.json:ro
+    # всё, что Шифу присылал студии раньше (видео, музыка, сканы): «вот тебе материалы» — часто о вчерашнем файле
+    - ${HOME}/hermes-share/rob_box_project/docker/studio/run/media/inbox:/inbox:ro
   lifetime_seconds: 1800
 web:
   backend: ddgs

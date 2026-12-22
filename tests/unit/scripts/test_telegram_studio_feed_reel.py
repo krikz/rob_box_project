@@ -247,6 +247,7 @@ ENGINE_WITH_BUTTON_FLAGS = {
     "550a78280fa166d5e7042b0a5e6e38c4e62c5a09": "feed-studio#35: клип «только без лица» (library-blur)",
     "bc4d8a4aad33d979855448e4eb3ecae2aaeb49f0": "feed-studio#36: сухие прогоны выкатки не считаются в дайджесте",
     "d092dc48b6fe8ba87e2c4429ea06a5e042dbe48a": "feed-studio#37: имя файла в пункте снимается целиком",
+    "afa4e01ace7297d03100ee59f77ff801580a4cfa": "feed-studio#38, #39: полёт мухи по скану (cloud --style fly) — инструмент агента",
 }
 
 

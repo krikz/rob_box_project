@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import channel_lib as lib  # noqa: E402
 import channel_studio as cs  # noqa: E402
+import studio_feed_reel as feed_reel  # noqa: E402
 import studio_progress as sp  # noqa: E402
 import studio_reply as reply  # noqa: E402
 
@@ -120,6 +121,14 @@ def _again(bot, state_path: Path, notes: list, files: list, out) -> None:
         take(bot, state_path, None, note=note, out=out)
     for item in files:
         take(bot, state_path, None, file=item, out=out)
+
+
+def engine_ready(run: Callable = subprocess.run) -> str:
+    """Движок (``/engine`` песочницы) — на версии из feed-studio.json. Пусто — готов; иначе причина словами."""
+    try:
+        return feed_reel.ensure_ref(feed_reel.load_config(), run)
+    except (OSError, ValueError) as exc:
+        return f"движок: {type(exc).__name__}"
 
 
 def job_id(now: Optional[datetime] = None) -> str:
@@ -362,6 +371,10 @@ def handle(
         later.start()
         return False
     progress.step("Готовлю задачу и файлы")
+    # /engine в песочнице — каталог движка на хосте: на закреплённой версии, иначе в нём нет инструментов брифа
+    engine_note = engine_ready()
+    if engine_note:
+        out(f"[studio-agent] {engine_note}")
     root = prepare(job, notes, files, history)
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
     progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
