@@ -1571,6 +1571,7 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             arguments.tags_node,
             say,
             pose_check=arguments.tags_pose_check == "on",
+            tag_ids=tag_gate.parse_tag_ids(arguments.tags_ids) if arguments.tags_ids else None,
         )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
@@ -1702,6 +1703,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         command.add_argument("--tags-out", default="", help="тема, на которую подписан узел rtabmap")
         command.add_argument("--tags-odom", default="/odom", help="одометрия, по которой узел меряет сдвиг")
         command.add_argument("--tags-node", default="/rtabmap/rtabmap", help="узел rtabmap: его режим и пороги")
+        command.add_argument(
+            "--tags-ids",
+            default="",
+            help="номера меток-ориентиров графа: «0-99», «0-99,150», «all»; пусто — tag_gate.LANDMARK_TAG_IDS (0-99)",
+        )
         command.add_argument(
             "--tags-pose-check",
             choices=("on", "off"),
