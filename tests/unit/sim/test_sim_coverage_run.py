@@ -9,13 +9,17 @@ import math
 import signal
 import sys
 import types
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 from rob_box_sim.coverage_plan import CoveragePose, coverage_space
+from rob_box_sim.loc_metrics import Sample
 from rob_box_sim.map_check import OccupancyGrid
 
-VIDEO_DIR = Path(__file__).resolve().parents[3] / "scripts" / "hil" / "video"
+REPO = Path(__file__).resolve().parents[3]
+VIDEO_DIR = REPO / "scripts" / "hil" / "video"
+THROUGH_POSES_TREE = REPO / "docker/main/config/nav2/behavior_trees/navigate_through_poses.xml"
 ROS_MODULES = (
     "rclpy",
     "rclpy.action",
@@ -152,14 +156,29 @@ def test_signal_before_first_goal_sends_nothing(coverage_run, monkeypatch):
 def test_finish_writes_summary_for_what_was_driven(coverage_run, tmp_path):
     grid = OccupancyGrid(80, 60, 0.05, 0.0, 0.0, [0] * 4800)
     space = coverage_space(grid, (1.0, 1.0))
-    node = types.SimpleNamespace(track=[(0.0, 1.0, 1.0, 0.0), (1.0, 1.5, 1.0, 0.0)], simt=lambda: 12.5)
+    node = types.SimpleNamespace(
+        track=[(0.0, 1.0, 1.0, 0.0), (1.0, 1.5, 1.0, 0.0)],
+        pose_samples=[Sample(0.0, (1.0, 1.0, 0.0), (1.0, 1.04, 0.0)), Sample(1.0, (1.5, 1.0, 0.0), None)],
+        simt=lambda: 12.5,
+    )
     outcomes = [coverage_run.GoalOutcome("p0000", "SUCCEEDED"), coverage_run.GoalOutcome("p0001", "INTERRUPTED")]
     line = coverage_run.finish(tmp_path / "cov", node, grid, space, outcomes, "interrupted_SIGINT", 2.5)
     assert "COVERAGE_DONE goals=2 succeeded=1 skipped=1 (INTERRUPTED=1)" in line
     assert "stop=interrupted_SIGINT interrupted=yes" in line and "sim_s=10.0" in line
     assert "coverage_free=" in line
+    assert "pose_err_max_m=0.040" in line and "pose_samples=1 pose_missing=1 image=" in line
     assert (tmp_path / "cov" / "track.json").exists()
     assert any(p.name.startswith("coverage.") for p in (tmp_path / "cov").iterdir())
+
+
+def test_monitor_keeps_map_against_truth_in_radians(coverage_run):
+    mon = coverage_run.CoverageMon.__new__(coverage_run.CoverageMon)  # без узла ROS
+    mon.pose_samples = []
+    mon.on_pose(5.0, (1.0, 2.0, 90.0), (1.1, 2.0, -90.0))
+    mon.on_pose(5.2, None, (1.2, 2.0, 0.0))
+    first, second = mon.pose_samples
+    assert first == Sample(5.0, (1.1, 2.0, -math.pi / 2), (1.0, 2.0, math.pi / 2))
+    assert second == Sample(5.2, (1.2, 2.0, 0.0), None)
 
 
 def test_plan_knobs_reach_the_planner(coverage_run):
@@ -247,7 +266,7 @@ def test_finish_reports_motion(coverage_run, tmp_path):
     space = coverage_space(grid, (1.0, 1.0))
     # 10 с едет 0.1 м/с, потом 10 с стоит (точка раз в секунду, как прореживает CoverageMon)
     track = [(float(t), 1.0 + 0.1 * t, 1.0, 0.0) for t in range(11)] + [(10.0 + t, 2.0, 1.0, 0.0) for t in range(1, 11)]
-    node = types.SimpleNamespace(track=track, simt=lambda: 20.0)
+    node = types.SimpleNamespace(track=track, pose_samples=[], simt=lambda: 20.0)
     outcomes = [coverage_run.GoalOutcome.from_route("L0000", "STATUS_SUCCEEDED", poses=2, remaining=1)]
     line = coverage_run.finish(tmp_path, node, grid, space, outcomes, "", 0.0)
     assert "goals=1 succeeded=1" in line and "poses=2 poses_passed=2" in line
@@ -350,6 +369,16 @@ def test_failed_approach_does_not_send_the_path(coverage_run, monkeypatch):
     assert why == ""  # неудачи подряд считаются в начале следующего нырка, а нырков больше нет
 
 
+def test_strip_goes_on_when_nav2_reached_a_bit_outside_the_checker(coverage_run, monkeypatch):
+    """Nav2 доехал, истина в 0.257 м при допуске 0.25: путь нырка едет, неудачей не считается ни подъезд, ни путь."""
+    monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: ("OUTSIDE_TOLERANCE", 0))
+    follows = []
+    monkeypatch.setattr(coverage_run, "run_follow", _fake_follow(iter([("OUTSIDE_TOLERANCE", 0)] * 3), follows))
+    outcomes, why = coverage_run.drive_perimeter(None, None, None, _pplan(3), timeout=1.0, max_fail=1)
+    assert why == "" and [f[0] for f in follows] == ["P0000f", "P0001f", "P0002f"]
+    assert {o.result for o in outcomes} == {"OUTSIDE_TOLERANCE"}
+
+
 def test_perimeter_failures_in_row_stop_and_rest_not_sent(coverage_run, monkeypatch):
     monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: ("STATUS_ABORTED", 0))
     outcomes, why = coverage_run.drive_perimeter(None, None, None, _pplan(4), timeout=1.0, max_fail=2)
@@ -403,9 +432,22 @@ def test_needs_approach_by_distance_and_heading(coverage_run):
     start = CoveragePose(3.0, 1.0, math.pi, 0, 0, "start")
     assert coverage_run.needs_approach(None, start)
     assert not coverage_run.needs_approach((3.2, 1.1, math.pi - 0.3), start)
-    assert coverage_run.needs_approach((3.0, 1.6, math.pi), start)  # дальше 0.5 м
+    assert coverage_run.needs_approach((3.0, 1.47, math.pi), start)  # Depot 22.12: 0.47 м сбоку — челнок без подъезда
     assert coverage_run.needs_approach((3.0, 1.0, 0.0), start)  # лицом не туда — разворот посреди цели
     assert not coverage_run.needs_approach((3.0, 1.0, -math.pi + 0.1), start)  # курс через ±180°
+
+
+def test_skipped_approach_is_within_the_radius_nav2_drops_passed_goals(coverage_run):
+    """Подъезд пропускаем, только если начало полосы Nav2 сразу сочтёт пройденным. Иначе план каждую секунду ведёт
+    назад к нему: Depot 22.12, полоса L0025 — челнок до TIMEOUT 216–223 с в обоих обходах."""
+    radii = [float(node.get("radius")) for node in ET.parse(THROUGH_POSES_TREE).iter("RemovePassedGoals")]
+    assert radii and coverage_run.APPROACH_SKIP_M < min(radii)
+
+
+def test_lanes_nav2_reached_do_not_count_as_failures(coverage_run, monkeypatch):
+    monkeypatch.setattr(coverage_run, "run_lane", lambda *a, **kw: ("OUTSIDE_TOLERANCE", 0, 1))
+    outcomes, why = coverage_run.drive(None, None, _lanes(2, 2, 2), timeout=1.0, max_fail=1, lanes=True)
+    assert why == "" and [(o.result, o.passed) for o in outcomes] == [("OUTSIDE_TOLERANCE", 2)] * 3
 
 
 def test_lane_timeout_adds_recovery_allowance(coverage_run):

@@ -324,6 +324,10 @@ class Mon(Node):
                     f"gt_x={gt[0]:.3f} gt_y={gt[1]:.3f} gt_yaw={gt[2]:.1f}",
                     flush=True,
                 )
+            self.on_pose(sim, pose, gt)
+
+    def on_pose(self, sim, pose, gt):
+        """Крючок наследника на каждый замер строки MAP: поза карты (None — её нет) и истина, (x, y, yaw°)."""
 
     def on_fb(self, fb):
         r = getattr(fb.feedback, "number_of_recoveries", None)

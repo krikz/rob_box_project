@@ -95,8 +95,8 @@ def default_turn_clearance(
 ) -> float:
     """До занятого в точке разворота: описанный радиус + зона «стоп» защиты + запас (padding Nav2) = 0.66 м.
 
-    Разворот считается вокруг base_footprint. В симе центр вращения — задняя ось (−0.144 м,
-    docs/research/2026-11-05-nav2-hil-tuning.md §10.2): там углам нужно 0.69 м, это ручка ``--turn-clearance``.
+    Разворот считается вокруг base_footprint: ось робота на полу −0.02…−0.08 м (``rotation_center_x`` в
+    nav2_params.yaml), сима — −0.021 с #6769 (была задняя ось, −0.144). Другое число — ``--turn-clearance``.
     """
     return circumscribed_radius(footprint) + guard_stop + margin
 
