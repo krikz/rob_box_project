@@ -153,6 +153,24 @@ class RuntimeDebtTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("допускает одного", errors[0])
 
+    def test_client_node_topic_may_have_many_runtime_writers(self) -> None:
+        """Узел-клиент (``client: true``): в рантайме пишет каждая нода, что его зовёт, - по замыслу."""
+        ownership = _ownership()
+        ownership["nodes"]["speech_client"] = {"owner": "voice", "source": ["src/core/speech_client.py"], "client": True}
+        ownership["topics"]["/voice/speech/request"] = {
+            "owner": "tts_node", "status": "live", "writers_allowed": ["speech_client"], "readers": ["tts_node"],
+        }
+        baseline = {"known": [{"key": "multiple_writers|/voice/speech/request|", "scope": "repo",
+                               "debt": "по замыслу: клиент speech_client, публикатор на каждой ноде (#3688)"}]}
+        self.assertEqual(oc.check_runtime_debts(ownership, baseline), [])
+        baseline["known"][0].pop("debt")
+        self.assertEqual(len(oc.check_runtime_debts(ownership, baseline)), 1, "debt обязателен и у клиента")
+
+    def test_client_flag_must_be_bool(self) -> None:
+        ownership = _ownership()
+        ownership["nodes"]["tts_node"]["client"] = "yes"
+        self.assertTrue(any("client" in error for error in oc.check_declarations(ownership)))
+
     def test_other_finding_kinds_are_not_checked(self) -> None:
         baseline = {"known": [{"key": "dead_input|/voice/state|", "scope": "repo"}]}
         self.assertEqual(oc.check_runtime_debts(_ownership(), baseline), [])
