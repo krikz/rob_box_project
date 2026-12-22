@@ -53,6 +53,9 @@ updates:
       # сверяем руками вместе с torch; сторож импорта - в Dockerfile voice_base/voice_assistant.
       - dependency-name: "numpy"
       - dependency-name: "scipy"
+      # pyusb: закреплён 1.0.2 после проверки ReSpeaker (DOA/VAD, кольцо; #6403) — 1.3.x на плате не пробовали.
+      # Бамп dependabot (#6832, 21.12.2026) прошёл бы CI: плату CI не видит. Обновлять руками с проверкой 4.3.
+      - dependency-name: "pyusb"
     groups:
       python-deps:
         patterns: ["*"]

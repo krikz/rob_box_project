@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "source": "L: Architecture Audit run 36422274238 (2026-09-28, Main Pi nav2 container), re-parsed from raw ros2 topic info",
-  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой.",
+  "source": "L: Architecture Audit run 50964920205 (2026-12-22, набор №7 `1eac5f32f`, Main Pi nav2 container)",
+  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой. 22.12.2026 (#6302, набор №7): файл пересобран с прогона 50964920205 — прежний снимок 28.09 устарел на 52 находки. Не внесены multiple_writers /voice/speech/request и /voice/expression/request: в ownership.yml писатель один — клиент (speech_client, expression_client), а в рантайме пишут узлы, что этим клиентом пользуются; как считать — решает хозяин карты (Баюн), до того они в отчёте «новые».",
   "known": [
     {
-      "key": "dead_input|/avatar/tts/control|",
+      "key": "dead_input|/avatar/alone_mode|",
       "scope": "repo"
     },
     {
@@ -12,19 +12,27 @@
       "scope": "repo"
     },
     {
-      "key": "dead_input|/perception/vision_context|",
+      "key": "dead_input|/dialog/turn_event|",
       "scope": "repo"
     },
     {
-      "key": "dead_input|/voice/current_dialogue_id|",
+      "key": "dead_input|/face_node/scene|",
       "scope": "repo"
     },
     {
-      "key": "dead_input|/voice/state|",
+      "key": "dead_input|/goal_update|",
       "scope": "repo"
     },
     {
-      "key": "dead_input|/voice_animation_player/load_animation|",
+      "key": "dead_input|/hil/state|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_input|/perception/face/deed|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_input|/voice/speaker/merge|",
       "scope": "repo"
     },
     {
@@ -112,7 +120,7 @@
       "scope": "repo"
     },
     {
-      "key": "dead_output|/avatar/wake_stream|",
+      "key": "dead_output|/camera/camera/color/image_raw/compressed|",
       "scope": "repo"
     },
     {
@@ -124,15 +132,31 @@
       "scope": "repo"
     },
     {
-      "key": "dead_output|/dialogue/control_ack|",
-      "scope": "repo"
-    },
-    {
       "key": "dead_output|/dialog/plan_event|",
       "scope": "repo"
     },
     {
       "key": "dead_output|/joy|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_output|/local_costmap/costmap|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_output|/local_costmap/published_footprint|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_output|/local_plan|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_output|/mcp/tools|",
+      "scope": "repo"
+    },
+    {
+      "key": "dead_output|/navigation/goal_progress|",
       "scope": "repo"
     },
     {
@@ -144,15 +168,11 @@
       "scope": "repo"
     },
     {
-      "key": "dead_output|/tts/speak|",
-      "scope": "repo"
-    },
-    {
       "key": "dead_output|/voice/audio/speech|",
       "scope": "repo"
     },
     {
-      "key": "dead_output|/voice/stt/request|",
+      "key": "dead_output|/voice/expression/event|",
       "scope": "repo"
     },
     {
@@ -160,15 +180,7 @@
       "scope": "repo"
     },
     {
-      "key": "dead_output|/voice_animation_player/status|",
-      "scope": "repo"
-    },
-    {
-      "key": "dead_output|/camera/camera/color/image_raw/compressedDepth|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/camera/camera/color/image_raw/theora|",
+      "key": "dead_output|/battery_state_broadcaster/raw_battery_states|",
       "scope": "external"
     },
     {
@@ -176,35 +188,39 @@
       "scope": "external"
     },
     {
-      "key": "dead_output|/camera/camera/depth/image_rect_raw/compressed|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/camera/camera/depth/image_rect_raw/theora|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/camera/camera/depth/image_rect_raw|",
-      "scope": "external"
-    },
-    {
       "key": "dead_output|/camera/camera/imu|",
       "scope": "external"
     },
     {
-      "key": "dead_output|/ceiling_camera/camera_info|",
+      "key": "dead_output|/ceiling_camera/apriltag/tf|",
       "scope": "external"
     },
     {
-      "key": "dead_output|/ceiling_camera/image_raw/compressedDepth|",
+      "key": "dead_output|/controller_manager/activity|",
       "scope": "external"
     },
     {
-      "key": "dead_output|/ceiling_camera/image_raw/theora|",
+      "key": "dead_output|/controller_manager/introspection_data/full|",
       "scope": "external"
     },
     {
-      "key": "dead_output|/ceiling_camera/image_raw|",
+      "key": "dead_output|/controller_manager/introspection_data/names|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/controller_manager/introspection_data/values|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/controller_manager/statistics/full|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/controller_manager/statistics/names|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/controller_manager/statistics/values|",
       "scope": "external"
     },
     {
@@ -213,10 +229,6 @@
     },
     {
       "key": "dead_output|/diff_drive_controller/cmd_vel_out|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/diff_drive_controller/odom|",
       "scope": "external"
     },
     {
@@ -232,6 +244,42 @@
       "scope": "external"
     },
     {
+      "key": "dead_output|/global_costmap/obstacle_layer_raw_updates|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/obstacle_layer_raw|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/obstacle_layer_updates|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/obstacle_layer|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/static_layer_raw_updates|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/static_layer_raw|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/static_layer_updates|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/global_costmap/static_layer|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/lifecycle_manager_navigation/managed_nodes_activated|",
+      "scope": "external"
+    },
+    {
       "key": "dead_output|/local_costmap/clearing_endpoints|",
       "scope": "external"
     },
@@ -240,11 +288,19 @@
       "scope": "external"
     },
     {
-      "key": "dead_output|/local_costmap/costmap|",
+      "key": "dead_output|/local_costmap/voxel_layer_raw_updates|",
       "scope": "external"
     },
     {
-      "key": "dead_output|/local_plan|",
+      "key": "dead_output|/local_costmap/voxel_layer_raw|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/local_costmap/voxel_layer_updates|",
+      "scope": "external"
+    },
+    {
+      "key": "dead_output|/local_costmap/voxel_layer|",
       "scope": "external"
     },
     {
@@ -253,14 +309,6 @@
     },
     {
       "key": "dead_output|/plan_smoothed|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/plan|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/received_global_plan|",
       "scope": "external"
     },
     {
@@ -285,10 +333,6 @@
     },
     {
       "key": "dead_output|/rtabmap/goal_reached|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/rtabmap/info|",
       "scope": "external"
     },
     {
@@ -368,6 +412,10 @@
       "scope": "external"
     },
     {
+      "key": "dead_output|/rtabmap/odom_deskewed_input_scan|",
+      "scope": "external"
+    },
+    {
       "key": "dead_output|/rtabmap/odom_filtered_input_scan|",
       "scope": "external"
     },
@@ -404,13 +452,16 @@
       "scope": "external"
     },
     {
+      "key": "dead_output|/tracking_feedback|",
+      "scope": "external"
+    },
+    {
       "key": "dead_output|/transformed_global_plan|",
       "scope": "external"
     },
     {
-      "key": "multiple_writers|/avatar/command|",
-      "scope": "repo",
-      "debt": "принят, не снимается: операторские команды режима остаются у супервизора (ADR-0150 §9.2); PR-12a (#3706) убирает только писателя-телеграм из диалога"
+      "key": "dead_output|/vescsystem/hardware_status|",
+      "scope": "external"
     },
     {
       "key": "multiple_writers|/avatar/preview_voice/audio|",
@@ -433,24 +484,49 @@
       "debt": "вне эпика #3683: панель ТАРС, отдельной карточки нет"
     },
     {
+      "key": "multiple_writers|/avatar/voice_in|",
+      "scope": "repo",
+      "debt": "разбор: Шкипер/Баюн — пульт (quest_node) и телеграм (telegram_node) оба кладут голос в аватар; по замыслу ли — аудит набора №7, #6302"
+    },
+    {
+      "key": "multiple_writers|/cmd_vel_emergency|",
+      "scope": "repo",
+      "debt": "по замыслу, не снимается: стоп пульта (quest_node publish_emergency — кнопка, сторож сеанса, молчание клиента) и сторож корпуса (proximity_guard); twist_mux 255 (Шкипер, KEK 22:53Z 21.12)"
+    },
+    {
+      "key": "multiple_writers|/cmd_vel_nav|",
+      "scope": "repo",
+      "debt": "по замыслу, не снимается (#5455): вход сглаживателя Nav2 пишут controller_server и behavior_server, а сторож сирот FollowPath и тулы навигации (#5481) кладут туда ноль остановки (rob_box_nav_common.follow_path_halt.HaltTwist)"
+    },
+    {
+      "key": "multiple_writers|/cmd_vel|",
+      "scope": "repo",
+      "debt": "внешний долг (twist_mux/джойстик/Nav2 пишут по замыслу): вне эпика #3683"
+    },
+    {
+      "key": "multiple_writers|/perception/observations|",
+      "scope": "repo",
+      "debt": "разбор: Сокол — vision_face и vision_hailo оба пишут наблюдения; по замыслу ли — аудит набора №7, #6302"
+    },
+    {
+      "key": "multiple_writers|/vision/frame_clear|",
+      "scope": "repo",
+      "debt": "разбор: Сокол — vision_face и vision_hailo оба пишут сброс кадра; по замыслу ли — аудит набора №7, #6302"
+    },
+    {
       "key": "multiple_writers|/vision/hailo/events|",
       "scope": "repo",
       "debt": "вне эпика #3683: зрение (ADR-0130), отдельной карточки нет"
     },
     {
-      "key": "multiple_writers|/voice/dialogue/response|",
+      "key": "multiple_writers|/voice/expression/event|",
       "scope": "repo",
-      "debt": "PR-3 (#3688) оставляет одного писателя речи; писатель-телеграм уходит в PR-12a (#3706)"
+      "debt": "по замыслу, не снимается (ADR-0150 §5.5.2): исполнители face_node, led_node, sound_node отвечают каждый своим событием; writers_allowed в ownership.yml"
     },
     {
-      "key": "multiple_writers|/voice/dj_mode|",
+      "key": "multiple_writers|/voice/providers/state|",
       "scope": "repo",
-      "debt": "ADR-0150 §2.3: писатель диалога удаляется вместе с DJState (кадр DJ); PR в §11.1 не назначен, номер уточнит координатор эпика #3683"
-    },
-    {
-      "key": "multiple_writers|/voice/generated_music/state|",
-      "scope": "repo",
-      "debt": "вне эпика #3683: генерация музыки (ADR-0158), отдельной карточки нет"
+      "debt": "по замыслу, не снимается (ADR-0150 §2.3/§8): писатели по видам провайдеров (tts, stt, llm, music_gen), подписчик сливает по (kind, name)"
     },
     {
       "key": "multiple_writers|/voice/sound/stop|",
@@ -463,47 +539,32 @@
       "debt": "PR-3b (#3690): stt_node («boop») и dialogue_node (thinking, приветствие) переведены на ExpressionRequest.earcon; остаются play_sound (mcp_server) и health_monitor (Main Pi, звук статуса здоровья) - второго писателя снимет перевод health_monitor на earcon (в образе perception нет rob_box_core), номер PR уточнит координатор"
     },
     {
-      "key": "multiple_writers|/voice/tts/control|",
+      "key": "multiple_writers|/voice/stt/utterance|",
       "scope": "repo",
-      "debt": "PR-3 (#3688) и PR-5 (#3694): STOP заменён SpeechCancel и /dialog/interrupt_request"
+      "debt": "по замыслу, не снимается: stt_node и telegram_node (+ mcp_server personality_task), писателей различает Utterance.source; writers_allowed в ownership.yml"
     },
     {
-      "key": "multiple_writers|/voice/tts/request|",
-      "scope": "repo",
-      "debt": "PR-3 (#3688): один клиент речи для всех писателей, topic удаляется"
-    },
-    {
-      "key": "multiple_writers|/cmd_vel|",
-      "scope": "external",
-      "debt": "внешний долг (twist_mux/джойстик/Nav2 пишут по замыслу): вне эпика #3683"
-    },
-    {
-      "key": "multiple_writers|/cmd_vel_nav|",
-      "scope": "external",
-      "debt": "по замыслу, не снимается (#5455): вход сглаживателя Nav2 пишут controller_server и behavior_server, а сторож сирот FollowPath и тулы навигации (#5481) кладут туда ноль остановки (rob_box_nav_common.follow_path_halt.HaltTwist)"
-    },
-    {
-      "key": "duplicate_publishers|/panel_image|/voice_animation_player",
+      "key": "duplicate_publishers|/cmd_vel_nav|/behavior_server",
       "scope": "repo"
     },
     {
-      "key": "duplicate_publishers|/voice/animation/request|/mcp_server",
+      "key": "duplicate_publishers|/local_plan|/controller_server",
       "scope": "repo"
     },
     {
-      "key": "duplicate_publishers|/voice/generated_music/state|/mcp_server",
+      "key": "duplicate_publishers|/voice/sound/stop|/dialog_node",
       "scope": "repo"
     },
     {
-      "key": "duplicate_publishers|/voice/sound/stop|/mcp_server",
-      "scope": "repo"
+      "key": "duplicate_publishers|/cost_cloud|/controller_server",
+      "scope": "external"
     },
     {
-      "key": "duplicate_publishers|/voice/tts/set_provider|/mcp_server",
-      "scope": "repo"
+      "key": "duplicate_publishers|/evaluation|/controller_server",
+      "scope": "external"
     },
     {
-      "key": "duplicate_publishers|/cmd_vel|/behavior_server",
+      "key": "duplicate_publishers|/marker|/controller_server",
       "scope": "external"
     }
   ]

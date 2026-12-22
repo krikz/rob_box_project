@@ -40,6 +40,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     joystick \
     jstest-gtk \
     python3-serial \
+    python3-pip \
     && rm -rf /var/lib/apt/lists/*
 RUN rm -f /etc/apt/apt.conf.d/02proxy
 
@@ -52,10 +53,18 @@ WORKDIR /ws
 COPY --from=msgs /ws/install /ws/install
 RUN ln -s /ws /workspace
 
-# rob_box_core (speech_client, Utterance) - ВЕСЬ пакет, а не отдельные файлы:
-# setup.py тащит data_files (config/, resource/), и новый файл там ломает сборку
-# выборочного COPY (#2250 в quest). Образец - docker/sound/telegram_bot/Dockerfile.
-COPY src/rob_box_core /ws/src/rob_box_core
+# Ядро диалога (rob_box_core: speech_client, Utterance, expression_client) - пакет по пину (#4932 шаг 5, ADR-0167),
+# тот же тег, что у voice-assistant и остальных образов (равенство пинов сверяет
+# tests/unit/docker/test_dialog_core_pin_agreement.py). До шага 5 - копия src/rob_box_core, собранная colcon'ом.
+# pip3 базы — venv /opt/robbox-venv (им же colcon собирает узлы и их же python3 зовёт ros2): ядро ложится туда,
+# проверка - «не из /ws», а не конкретный каталог (сборка 50963127245 показала путь venv).
+# --no-deps: телеопу нужны модули ядра на stdlib, зависимости пакета (openai, httpx, pydantic) - нет; импорт ниже
+# это проверяет: тег, которому понадобится зависимость, уронит сборку, а не джойстик на роботе. Слой до COPY
+# пакетов робота: правка teleop не перекачивает ядро.
+RUN pip3 install --break-system-packages --no-cache-dir --no-deps --retries 5 --timeout 120 \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.202" && \
+    cd / && python3 -c \
+        "import rob_box_core.speech_client, rob_box_core.utterance, rob_box_core.expression_client, rob_box_core as c; print(c.__file__); assert '/ws/' not in c.__file__, c.__file__"
 # rob_box_nav_common (#4932): остановка FollowPath, ворота подписки и адаптер tf2 сторожей - переехали из ядра.
 COPY src/rob_box_nav_common /ws/src/rob_box_nav_common
 # Copy workspace source (пакет rob_box_teleop)
@@ -76,9 +85,12 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     cd /ws && \
     colcon build \
-        --packages-select rob_box_core rob_box_nav_common rob_box_teleop \
+        --packages-select rob_box_nav_common rob_box_teleop \
         --cmake-args -DCMAKE_BUILD_TYPE=Release && \
-    test -f /workspace/install/setup.bash
+    test -f /workspace/install/setup.bash && \
+    test ! -e /ws/install/rob_box_core && \
+    . /ws/install/setup.sh && python3 -c \
+        "import rob_box_teleop.joystick_control_node, rob_box_core.speech_client as s; assert '/ws/' not in s.__file__, s.__file__"
 
 WORKDIR /ws
 
