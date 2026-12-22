@@ -1,0 +1,304 @@
+"""Слой карты за работой: от сигналов ноды до файла и темы (ADR-0169 §2, #4369)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from rob_box_nav_common import localization_guard_status
+from rob_box_nav_common.rtabmap_stats import MapUpdate
+from rob_box_perception.active_map import MapId
+from rob_box_perception.camera_frame import CameraFrame, Detection, Place, payload
+from rob_box_perception.map_layer import CONFIRMED, MapItem, store
+from rob_box_perception.map_layer.runner import MapLayerRunner
+from rob_box_perception.rtabmap_mode import LOCALIZATION, MAPPING
+
+from .scene import free_grid
+
+RECORD = json.loads((Path(__file__).parent / "workshop_2026_12_21.json").read_text(encoding="utf-8"))
+
+HOME = MapId("/maps/home.db", 1797957123.5)
+DACHA = MapId("/maps/dacha.db", 1797960000.0)
+HERE = (0.0, 0.0, 0.0)
+ASIDE = (0.0, 1.0, -0.4)
+AWAY = (0.0, 0.0, 3.0)
+COUCH = Detection("couch", 640.0, 400.0, Place(2.0, 0.0, 2.0, 2.0))
+
+
+class Node:
+    """Нода слоя без ROS: её часы, активная карта и всё, что слой сказал."""
+
+    def __init__(self, root: Path) -> None:
+        self.now = 1000.0
+        self.map = HOME
+        self.said = []
+        self.journal = []
+        self.runner = MapLayerRunner(root, self._active_map, self._publish, lambda *line: self.journal.append(line))
+
+    def _active_map(self) -> MapId:
+        if isinstance(self.map, Exception):
+            raise self.map
+        return self.map
+
+    def _publish(self, text: str) -> None:
+        self.said.append(json.loads(text))
+
+    def wait(self, seconds: float = 0.0) -> None:
+        self.now += seconds
+        self.runner.tick(self.now)
+
+    def guard(self, lost: bool = False) -> None:
+        reason = localization_guard_status.REASON_ODOM
+        self.runner.on_guard(localization_guard_status.payload(lost, reason, self.now, self.now), self.now)
+
+    def update(self, base=HERE, correction=HERE, path_m=7.0) -> None:
+        self.runner.on_update(MapUpdate(base, correction, path_m), self.now)
+
+    def localize(self) -> "Node":
+        """Робот нашёл себя на готовой карте, сетка её пришла, камера работает."""
+        self.runner.on_mode(LOCALIZATION, self.now)
+        self.guard()
+        self.wait()
+        self.update()
+        self.runner.on_grid(free_grid())
+        self.now += 10.0
+        self.frame()
+        assert self.said[-1]["collecting"]
+        return self
+
+    def frame(self, *detections: Detection, camera=HERE, status: str = "ok") -> None:
+        frame = CameraFrame(self.now, RECORD["image_width"], camera, status, detections)
+        self.runner.on_frame(payload(frame), self.now)
+        self.wait(0.2)
+
+    def look_away(self, frames: int = 30) -> None:
+        """Смотреть в пустой угол, пока прежние кадры ждут своих ``hold_sec``."""
+        for _ in range(frames):
+            self.frame(camera=AWAY)
+
+    def meet_couch(self) -> None:
+        """Увидеть диван с двух мест."""
+        for camera in (HERE, HERE, HERE, HERE, ASIDE):
+            self.frame(COUCH, camera=camera)
+        self.look_away()
+
+    def items(self):
+        """Предметы последнего сообщения: (класс, состояние, сколько раз видели)."""
+        return [(item["class_name"], item["state"], item["hits"]) for item in self.said[-1]["items"]]
+
+    def told(self, *levels: str):
+        """Строки журнала этой важности."""
+        return [line for level, line in self.journal if level in levels]
+
+
+@pytest.fixture
+def node(tmp_path) -> Node:
+    return Node(tmp_path)
+
+
+def test_workshop_chair_goes_all_the_way_to_the_topic_and_the_file(node, tmp_path):
+    """Оборот робота по записи мастерской: один стул в теме и на диске, и после перезапуска он же."""
+    node.localize()
+    start = node.now
+    for stamp, x, y, yaw, boxes in RECORD["turn"]:
+        node.now = start + stamp
+        node.frame(*(Detection(*box[:3], Place(*box[3:])) for box in boxes), camera=(x, y, yaw))
+    node.look_away()
+    (told,) = node.said[-1]["items"]
+    node.runner.stop()
+
+    assert [path.name for path in tmp_path.iterdir()] == ["home.1797957123500.json"]
+    reborn = Node(tmp_path)
+    reborn.wait()
+    (chair,) = reborn.said[-1]["items"]
+    assert (reborn.said[-1]["map"], chair["item_id"]) == ("home", told["item_id"])
+    assert (chair["class_name"], chair["state"]) == ("chair", CONFIRMED)
+    assert (chair["x"], chair["y"]) == pytest.approx((-0.12, -1.14), abs=0.1)
+
+
+def test_says_what_it_waits_for(node):
+    """Каждая причина — своими словами: по ней видно, что чинить."""
+    whys = []
+
+    def then(step) -> None:
+        step()
+        node.wait()
+        whys.append(node.said[-1]["why"])
+
+    node.map = MapId("/maps/home.db", None)
+    then(lambda: node.runner.on_mode(MAPPING, node.now))
+    then(lambda: node.runner.on_mode(LOCALIZATION, node.now))
+    node.map = HOME
+    then(lambda: node.guard(lost=True))
+    then(node.guard)
+    then(lambda: node.runner.on_guard("{}", node.now))
+    then(node.guard)
+    then(node.update)
+    node.now += 10.0
+    then(lambda: None)
+    then(lambda: node.frame(camera=None, status="transform_stale"))
+    then(lambda: node.runner.on_frame("{}", node.now))
+    then(node.frame)
+    then(lambda: node.runner.on_grid(free_grid()))
+    assert whys == [
+        "режим rtabmap — mapping",
+        "активная карта неизвестна",
+        "сторож локализации закрыт",
+        "жду привязки к карте: карта сменилась",
+        "сторож локализации закрыт",
+        "жду привязки к карте: сторож локализации закрывался",
+        "жду покоя",
+        "кадры камеры не приходят",
+        "где камера, неизвестно: transform_stale",
+        "где камера, неизвестно: сообщение чужого формата",
+        "но не старим: нет сетки карты",
+        "",
+    ]
+    assert [message["collecting"] for message in node.said] == [False] * 10 + [True] * 2
+    assert node.told("info")[-2:] == [
+        "карта home: коплю предметы, но не старим: нет сетки карты",
+        "карта home: коплю предметы",
+    ]
+
+
+@pytest.mark.parametrize("update", [MapUpdate(), MapUpdate(base=HERE), MapUpdate(path_m=7.0)])
+def test_partial_update_changes_nothing(node, update):
+    node.localize()
+    node.runner.on_update(update, node.now)
+    node.frame()
+    assert node.said[-1]["collecting"]
+
+
+def test_course_in_the_update_is_in_degrees(node):
+    """Три градуса — поправка, а не скачок."""
+    node.localize()
+    node.update(correction=(0.0, 0.0, 3.0))
+    node.frame()
+    assert node.said[-1]["collecting"]
+
+
+def test_pose_set_from_outside_stops_collecting(node):
+    node.localize()
+    node.runner.on_pose_set(node.now)
+    node.wait()
+    assert "позу задали со стороны" in node.said[-1]["why"]
+
+
+def test_candidate_is_not_told_but_waits_for_another_look(node, tmp_path):
+    """Четыре кадра с одного места — ещё не Предмет; минутой позже тот же диван с другого места — уже он."""
+    node.localize()
+    for _ in range(4):
+        node.frame(COUCH)
+    node.look_away(300)
+    assert node.items() == []
+    assert list(tmp_path.iterdir()) == []
+    node.frame(COUCH, camera=ASIDE)
+    node.look_away()
+    assert node.items() == [("couch", CONFIRMED, 5)]
+
+
+def test_refined_place_is_told_once_a_minute(node):
+    """Каждый кадр уточняет место, но ни теме, ни карте памяти столько раз в секунду этого не нужно."""
+    node.localize()
+    node.meet_couch()
+    heard = len(node.said)
+    for _ in range(280):
+        node.frame(COUCH)
+    assert len(node.said) == heard
+    for _ in range(20):
+        node.frame(COUCH)
+    assert len(node.said) == heard + 1
+    ((_, _, hits),) = node.items()
+    assert hits > 200
+
+
+def test_nothing_new_is_not_repeated(node):
+    node.localize()
+    node.meet_couch()
+    heard = len(node.said)
+    node.look_away(1000)
+    assert len(node.said) == heard
+
+
+def test_other_map_has_its_own_items(node):
+    node.localize()
+    node.meet_couch()
+    node.frame(COUCH)
+    node.look_away()
+    node.map = DACHA
+    node.wait()
+    assert (node.said[-1]["map"], node.items()) == ("dacha", [])
+    assert "карта сменилась" in node.said[-1]["why"]
+    node.map = HOME
+    node.wait()
+    assert (node.said[-1]["map"], node.items()) == ("home", [("couch", CONFIRMED, 6)])
+
+
+def test_stop_writes_what_is_not_written_yet(node, tmp_path):
+    node.localize()
+    node.meet_couch()
+    node.frame(COUCH)
+    node.look_away()
+    node.runner.stop()
+    reborn = Node(tmp_path)
+    reborn.wait()
+    assert reborn.items() == [("couch", CONFIRMED, 6)]
+
+
+def test_unreadable_map_changes_nothing(node):
+    """rtabmap держит базу открытой, и чтение посреди записи иногда не удаётся: это не смена карты."""
+    node.localize()
+    node.meet_couch()
+    said = len(node.said)
+    trouble = sqlite3.DatabaseError("database disk image is malformed")
+    for active in (trouble, trouble, HOME, trouble):
+        node.map = active
+        node.frame()
+    assert len(node.said) == said
+    assert node.told("warning") == ["какая карта активна, не узнать: database disk image is malformed"] * 2
+
+
+def test_full_disk_is_told_and_tried_again(node, tmp_path, monkeypatch):
+    def no_space(path, items):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(store, "save", no_space)
+    node.localize()
+    node.meet_couch()
+    assert node.told("error") == ["слой карты не записан: [Errno 28] No space left on device"]
+    assert node.items() == [("couch", CONFIRMED, 5)]
+    monkeypatch.undo()
+    node.look_away(300)
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+KNOWN = MapItem("11111111-a", "couch", CONFIRMED, x=2.0, y=0.0, extent_m=0.8, hits=9, first_seen=1.0, last_seen=2.0)
+
+
+@pytest.mark.parametrize(
+    "neighbour, seen, line",
+    [
+        (
+            replace(KNOWN, item_id="22222222-b", first_seen=1.5, x=2.3),
+            (COUCH,),
+            "два предмета оказались одним: couch 11111111 в (2.00, 0.00), ширина 0.81 м; второй был 22222222",
+        ),
+        (
+            replace(KNOWN, item_id="22222222-b", class_name="refrigerator", y=0.7),
+            (),
+            "похоже, неверна поза робота: не вижу на месте: couch, refrigerator",
+        ),
+    ],
+    ids=["слились", "оба пропали"],
+)
+def test_journal_tells_what_happened(node, tmp_path, neighbour, seen, line):
+    store.save(store.layer_path(tmp_path, HOME), [KNOWN, neighbour])
+    node.localize()
+    for _ in range(20):
+        node.frame(*seen)
+    node.look_away()
+    assert line in node.told("info")

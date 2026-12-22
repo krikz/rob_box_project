@@ -45,10 +45,10 @@ issue #2599 (лицо, Phase 2). Читать ADR-0123 целиком, здес�
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import re
-import os
 import shutil
 import statistics
 import threading
@@ -61,6 +61,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from rob_box_core import persona
+
+from rob_box_perception.utils.atomic_file import write_atomically
 
 logger = logging.getLogger(__name__)
 
@@ -274,37 +276,10 @@ def _median_best_match(a: Sequence[np.ndarray], b: Sequence[np.ndarray]) -> Opti
     return float(statistics.median(max(_cosine(x, y) for y in big) for x in small))
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Атомарная запись байтов: temp-файл + ``os.replace`` (ADR-0123 —
-    Vision Pi может потерять питание в любой момент, полузаписанный файл
-    не должен быть виден под финальным именем)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    with open(tmp, 'wb') as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-
-
-def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(obj, fh, ensure_ascii=False, indent=2, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-
-
-def _atomic_write_npy(path: Path, arr: np.ndarray) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    with open(tmp, 'wb') as fh:
-        np.save(fh, arr)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+def _npy(arr: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    np.save(buffer, arr)
+    return buffer.getvalue()
 
 
 def _medoid(embeddings: List[np.ndarray]) -> np.ndarray:
@@ -1181,20 +1156,20 @@ class FaceStore:
             # первая встреча вполне может прийти без кадра, например, при
             # плохом ракурсе).
             ref_path = self._person_dir(rec.person_id) / _REFERENCE_FILENAME
-            _atomic_write_bytes(ref_path, snapshot)
+            write_atomically(ref_path, snapshot)
             rec.has_reference_snapshot = True
 
         idx = rec.encounter_count
         if snapshot:
             face_name = f'{idx:06d}_face.jpg'
-            _atomic_write_bytes(self._encounters_dir(rec.person_id) / face_name, snapshot)
+            write_atomically(self._encounters_dir(rec.person_id) / face_name, snapshot)
             entry['face_snapshot'] = face_name
         else:
             entry['face_snapshot'] = None
 
         if body_snapshot:
             body_name = f'{idx:06d}_body.jpg'
-            _atomic_write_bytes(self._encounters_dir(rec.person_id) / body_name, body_snapshot)
+            write_atomically(self._encounters_dir(rec.person_id) / body_name, body_snapshot)
             entry['body_snapshot'] = body_name
         else:
             entry['body_snapshot'] = None
@@ -1254,14 +1229,15 @@ class FaceStore:
             'epithet_history': rec.epithet_history,
             'persona': rec.persona,
         }
-        _atomic_write_json(person_dir / _META_FILENAME, meta)
+        text = json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True)
+        write_atomically(person_dir / _META_FILENAME, text.encode('utf-8'))
         dim = self._embedding_dim or 0
         arr = (
             np.stack(rec.embeddings).astype(np.float32)
             if rec.embeddings
             else np.zeros((0, dim), dtype=np.float32)
         )
-        _atomic_write_npy(person_dir / _EMBEDDINGS_FILENAME, arr)
+        write_atomically(person_dir / _EMBEDDINGS_FILENAME, _npy(arr))
 
     def _remove_record(self, rec: _Record) -> None:
         self._records.pop(rec.person_id, None)
@@ -1653,10 +1629,10 @@ def refine_snapshot(
         path = store._encounters_dir(person_id) / name
         if not path.exists():
             return False
-        _atomic_write_bytes(path, snapshot)
+        write_atomically(path, snapshot)
         entry.setdefault('meta', {})['max_face_px'] = float(face_px)
         if int(encounter_no) == 1 and rec.has_reference_snapshot:
-            _atomic_write_bytes(store._person_dir(person_id) / _REFERENCE_FILENAME, snapshot)
+            write_atomically(store._person_dir(person_id) / _REFERENCE_FILENAME, snapshot)
         store._persist_record(rec)
         return True
 

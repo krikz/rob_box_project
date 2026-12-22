@@ -1,4 +1,4 @@
-"""Детекции камеры → кадр слоя; клетка карты (ADR-0169 §2.3, #4369)."""
+"""Кадр камеры → кадр слоя; клетка карты (ADR-0169 §2.3, #4369)."""
 
 from __future__ import annotations
 
@@ -6,22 +6,22 @@ import math
 
 import pytest
 
-from rob_box_perception.map_layer import Detection, MapFrame, ViewParams, frame_from_detections
+from rob_box_perception.camera_frame import CameraFrame, Detection, Place
+from rob_box_perception.map_layer import MapFrame, Pose, ViewParams, map_frame
 
-from .scene import free_grid, pose
+from .scene import free_grid
 
 VIEW = ViewParams()
-WIDTH = 1280.0
-CAMERA = pose(0.0, 0.0)
+WIDTH = 1280
+PLACE = Place(x=2.0, y=0.5, distance_m=2.1, depth_m=2.0)
 
 
 def _frame(*detections: Detection) -> MapFrame:
-    return frame_from_detections(7.0, CAMERA, detections, WIDTH, VIEW)
+    return map_frame(CameraFrame(7.0, WIDTH, (0.1, 0.2, 0.3), "ok", detections), VIEW)
 
 
-def _box(class_name: str = "couch", center_px: float = 640.0, width_px: float = 200.0, **fields) -> Detection:
-    place = {"x": 2.0, "y": 0.5, "distance_m": 2.1, "depth_m": 2.0, **fields}
-    return Detection(class_name, center_px, width_px, **place)
+def _box(class_name: str = "couch", center_px: float = 640.0, width_px: float = 200.0, place=PLACE) -> Detection:
+    return Detection(class_name, center_px, width_px, place)
 
 
 @pytest.mark.parametrize(
@@ -42,12 +42,16 @@ def test_box_cut_off_by_the_frame(center_px, width_px, cut):
 
 def test_thing_becomes_an_observation():
     """fx камеры — 919 px: рамка 460 px в двух метрах — предмет в метр."""
-    frame = _frame(_box(width_px=459.5, map_status="no_transform"))
+    frame = _frame(_box(width_px=459.5))
     (observation,) = frame.observations
-    assert (frame.stamp, frame.camera, frame.blockers) == (7.0, CAMERA, ())
+    assert (frame.stamp, frame.camera, frame.blockers) == (7.0, Pose(0.1, 0.2, 0.3), ())
     assert (observation.class_name, observation.x, observation.y, observation.distance_m) == ("couch", 2.0, 0.5, 2.1)
-    assert (observation.position_valid, observation.map_status) == (True, "no_transform")
     assert observation.extent_m == pytest.approx(1.0, abs=0.01)
+
+
+def test_thing_without_a_place_is_not_an_observation():
+    frame = _frame(_box(place=None))
+    assert (frame.observations, frame.blockers) == ((), ())
 
 
 def test_person_becomes_a_blocker():
@@ -62,9 +66,7 @@ def test_person_becomes_a_blocker():
 
 
 def test_person_without_a_place_blocks_at_any_distance():
-    """Глубины нет: ``Observation.msg`` отдаёт −1 и NaN."""
-    lost = {"x": math.nan, "y": math.nan, "distance_m": -1.0, "depth_m": math.nan, "position_valid": False}
-    (blocker,) = _frame(_box("person", **lost)).blockers
+    (blocker,) = _frame(_box("person", place=None)).blockers
     assert blocker.distance_m == 0.0
 
 

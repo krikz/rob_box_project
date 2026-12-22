@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import math
-
 import pytest
 from rob_box_core.object_classes import STATIC_INANIMATE_CLASSES
 
@@ -76,20 +74,12 @@ def test_every_named_class_enters():
     [
         {"distance_m": 0.3},
         {"distance_m": 5.0},
-        {"position_valid": False},
-        {"map_status": "no_transform"},
         {"cut_off": True},
     ],
 )
 def test_unreliable_place_makes_no_item(fields):
     layer = MapLayer()
     _show(layer, seen("tv", 1.0, 1.0, **fields))
-    assert layer.items() == ()
-
-
-def test_not_a_number_makes_no_item():
-    layer = MapLayer()
-    _show(layer, seen("tv", math.nan, 1.0))
     assert layer.items() == ()
 
 
