@@ -150,6 +150,13 @@ class _FakePublisher:
         self.published.append(msg)
 
 
+class _SilentGaze:
+    """Источник, у которого нового кадра нет: состояние ноды — как задал тест."""
+
+    def poll_latest(self) -> None:
+        return None
+
+
 class _FakeLoader:
     """Duck-typed HEFLoader: контролируемые события/исключения."""
 
@@ -178,6 +185,8 @@ def _make_bare_node(
     node = VisionHailoNode.__new__(VisionHailoNode)
     node._publisher = _FakePublisher()
     node.publish_when_no_input = publish_when_no_input
+    node.gaze_source_name = 'oak_d'
+    node._gaze = _SilentGaze()
     node._has_received_frame = has_received_frame
     node._last_frame_id = 'cam' if has_received_frame else None
     node._is_real_mode = is_real_mode

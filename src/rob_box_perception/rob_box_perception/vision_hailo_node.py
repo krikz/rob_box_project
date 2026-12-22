@@ -372,19 +372,12 @@ class VisionHailoNode(Node):
             self._observation_publisher = None
 
         # ============ base_link / map для наблюдений ============
-        self._tf_listener: Optional[Any] = None
         self._frames = self._make_frame_resolver()
 
-        # ============ Таймер поллинга gaze source ============
-        # Non-blocking poll (issue #2602): кадр складывается ROS-колбэком
-        # источника в поле _latest, а _poll_gaze лишь читает его через
-        # poll_latest(). Никакого rclpy.spin_once из колбэка таймера —
-        # рекурсивный spin блокировал executor и не давал _tick публиковать.
-        self._poll_timer = self.create_timer(0.05, self._poll_gaze)
-
-        # ============ Таймер публикации (heartbeat) ============
-        # Stub-mode использует self.stub_period_sec; real-mode использует
-        # фактический поток кадров через _poll_gaze → _tick.
+        # ============ Таймер детектора ============
+        # Он один: _tick сам берёт у источника самый свежий кадр и на нём
+        # считает. Кадры, глубина и /tf executor не будят - ждут вопроса в
+        # очередях подписок (#6925).
         timer_period = max(0.1, self.stub_period_sec / 4.0)
         self._tick_timer = self.create_timer(timer_period, self._tick)
 
@@ -439,22 +432,18 @@ class VisionHailoNode(Node):
     def _make_frame_resolver(self) -> FrameResolver:
         """FrameResolver на tf2 или выключенный (``tf_disabled``) — с WARN.
 
-        TF слушает ОТДЕЛЬНАЯ нода со своим потоком (``node=None`` +
-        ``spin_thread=True`` — tf2_ros сам заводит ``transform_listener_impl_*``):
-        ``spin_thread`` на основной ноде крутил бы её таймеры во втором
-        executor'е, а ожидание TF с таймаутом в однопоточном executor'е
-        основной ноды не дождалось бы колбэков /tf.
+        ``/tf`` разбирается, только когда у буфера спрашивают позу (#6925):
+        наблюдений единицы в секунду, а сообщений ``/tf`` на роботе 125.
+        Спрашивать с таймаутом можно и из колбэка таймера: то, что пришло за
+        время ожидания, буфер забирает из очереди сам, без executor'а.
         """
         if not self.tf_enabled:
             return FrameResolver(None)
         try:
-            import tf2_ros  # noqa: PLC0415
+            from rob_box_perception.utils.pull_tf import PullTfBuffer  # noqa: PLC0415
 
-            buffer = tf2_ros.Buffer()
-            self._tf_listener = tf2_ros.TransformListener(
-                buffer, None, spin_thread=True,
-            )
-            return FrameResolver(Tf2Lookup(buffer), timeout_sec=self.tf_timeout_sec)
+            lookup = Tf2Lookup(PullTfBuffer(self))
+            return FrameResolver(lookup, timeout_sec=self.tf_timeout_sec)
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(
                 f'tf2 недоступен ({exc!r}) — наблюдения без base_link/map, '
@@ -463,19 +452,18 @@ class VisionHailoNode(Node):
             return FrameResolver(None)
 
     def _poll_gaze(self) -> None:
-        """Poll gaze source — сохранить последний кадр для _tick.
+        """Взять у gaze source самый свежий кадр — на нём считает _tick.
 
         В stub-mode _poll_gaze просто no-op (StubSource сам не публикует
         события, его выдачу обрабатывает _tick через _loader.infer(image=None)).
-        В real-mode (oak_d / ceiling_camera) — читаем последний RGB-кадр
-        + метаданные letterbox для следующего infer().
+        В real-mode (oak_d / ceiling_camera) — забираем последний RGB-кадр
+        + метаданные letterbox для infer().
 
-        Non-blocking (issue #2602): кадр обновляется ROS-колбэком источника
-        (``_on_msg`` в gaze.py, вызывается executor'ом ноды), а здесь мы
-        только читаем поле через ``poll_latest()``. Старый вызов блокирующего
-        ``frames()`` крутил ``rclpy.spin_once`` из колбэка таймера — это
-        рекурсивный spin, который блокировал executor и не давал ``_tick``
-        публиковать события.
+        Non-blocking (issue #2602): ``poll_latest()`` берёт сообщение, уже
+        лежащее в очереди подписки, и ничего не ждёт. Старый вызов
+        блокирующего ``frames()`` крутил ``rclpy.spin_once`` из колбэка
+        таймера — это рекурсивный spin, который блокировал executor и не
+        давал ``_tick`` публиковать события.
         """
         if self.gaze_source_name == 'stub':
             # StubSource отдаёт один синтетический кадр; считаем, что
@@ -512,6 +500,7 @@ class VisionHailoNode(Node):
         """
         if self._publisher is None:
             return
+        self._poll_gaze()
         # В real-режиме ждём хотя бы один кадр (если не стоит
         # `publish_when_no_input=True` явно — для CI/smoke удобно).
         # ADR-0104 acceptance #5: в проде `publish_when_no_input=False`
@@ -709,21 +698,7 @@ class VisionHailoNode(Node):
                 self._gaze.stop()
         except Exception:  # noqa: BLE001
             pass
-        self._stop_tf()
         return super().destroy_node()
-
-    def _stop_tf(self) -> None:
-        """Погасить поток и ноду TF-слушателя, если они есть."""
-        listener = getattr(self, '_tf_listener', None)
-        if listener is None:
-            return
-        self._tf_listener = None
-        try:
-            listener.executor.shutdown()
-            listener.dedicated_listener_thread.join(timeout=2.0)
-            listener.node.destroy_node()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def main(args: Optional[List[str]] = None) -> None:
