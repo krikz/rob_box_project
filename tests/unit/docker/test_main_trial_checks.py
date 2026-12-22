@@ -107,6 +107,18 @@ elif args[0] == "logs":
 elif args[0] == "stats":
     print("rtabmap 41.20% 256.7MiB / 15.6GiB")
     print("nav2 28.97% 391.8MiB / 15.6GiB")
+elif args[0] == "top":
+    path = data / f"top_{args[1]}"
+    if not path.exists():
+        print(f"Error response from daemon: No such container: {args[1]}", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(path.read_text(encoding="utf-8"))
+"""
+
+# Окно строки 11 (`sleep $WINDOW`): процессы «наработали» — /proc платы переходит в состояние «после окна».
+FAKE_SLEEP = r"""#!/bin/bash
+[ -d "$FAKE_DIR/proc_after" ] && cp -r "$FAKE_DIR/proc_after/." "$TRIAL_PROC_ROOT/"
+exit 0
 """
 
 FAKE_CURL = r"""#!/bin/bash
@@ -228,8 +240,25 @@ def board(tmp_path: Path):
     fake_bin.mkdir()
     data = tmp_path / "board"
     data.mkdir()
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    processes: dict[str, list[str]] = {}
+
+    def load(container: str, pid: int, args: str, before: int, after: int, rss_kb: int) -> None:
+        """Процесс контейнера для строки 11: строка `docker top`, /proc/<pid> до окна (utime = before) и после."""
+        processes.setdefault(container, []).append(f"{pid} {args.split()[0].rsplit('/', 1)[-1][:15]} {args}")
+        (data / f"top_{container}").write_text(
+            "PID COMMAND COMMAND\n" + "\n".join(processes[container]) + "\n", encoding="utf-8"
+        )
+        for root, ticks in ((proc, before), (data / "proc_after", after)):
+            (root / str(pid)).mkdir(parents=True, exist_ok=True)
+            fields = ["S", "1"] + ["0"] * 9 + [str(ticks), "0"] + ["0"] * 10
+            (root / str(pid) / "stat").write_text(f"{pid} (proc name) {' '.join(fields)}\n", encoding="utf-8")
+            (root / str(pid) / "status").write_text(f"Name:\tx\nVmRSS:\t{rss_kb} kB\n", encoding="utf-8")
+
     (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
     (fake_bin / "curl").write_text(FAKE_CURL, encoding="utf-8")
+    (fake_bin / "sleep").write_text(FAKE_SLEEP, encoding="utf-8")
     for tool in fake_bin.iterdir():
         tool.chmod(0o755)
 
@@ -266,8 +295,23 @@ def board(tmp_path: Path):
     # Коридор (#6678): ядро с правкой 0001, пороги icp_odometry подставлены.
     answer("rtabmap", "OdomF2M/ScanInitMinComplexity", "String value is: 0.02\n")
     answer("rtabmap", "Icp/PointToPlaneMinComplexity", "String value is: 0.20\n")
-    answer("rtabmap", "rss=", " 25.9 190496 icp_odometry\n  6.4 219056 rtabmap\n  2.1  40960 odom_tf_ahead\n")
-    answer("rtabmap", "%cpu=,comm= -C odom_tf_ahead", "  2.1 odom_tf_ahead\n")
+    # Строка 11: процессы контейнеров (`docker top`) и их /proc до и после окна (`--seconds 1`, CLK_TCK 100 — тик за
+    # окно = 1 % ядра). Обёртки `ros2 run`, оболочки и сам старт процесса (большое «до») в долю не идут.
+    load("nav2", 101, "/bin/bash /scripts/start_nav2_direct.sh", 5, 5, 3_000)
+    load("nav2", 102, "/opt/robbox-venv/bin/python3 /opt/robbox-venv/bin/ros2 run nav2_planner planner_server", 90, 90, 60_000)
+    load("nav2", 103, "/opt/robbox-venv/bin/python3 /opt/robbox-venv/bin/ros2 run nav2_controller controller_server",
+         80, 81, 61_000)
+    load("nav2", 104, "/opt/ros/lyrical/lib/nav2_planner/planner_server --ros-args -r __node:=planner_server",
+         40_000, 40_035, 160_768)
+    load("nav2", 105, "/opt/ros/lyrical/lib/nav2_controller/controller_server --ros-args", 9_000, 9_006, 120_832)
+    load("rtabmap", 201, "/opt/ros/lyrical/lib/rtabmap_odom/icp_odometry --ros-args", 90_000, 90_026, 212_992)
+    load("rtabmap", 202, "python3 /scripts/odom_tf_ahead.py run --guess-frame odom", 7_000, 7_014, 117_760)
+    load("rtabmap", 203, "/opt/ros/lyrical/lib/rtabmap_slam/rtabmap --ros-args", 30_000, 30_010, 246_784)
+    load("ros2-control", 301, "/sbin/docker-init -- /ros_entrypoint.sh /scripts/start_ros2_control.sh", 1, 1, 1_000)
+    load("ros2-control", 302, "/opt/ros/lyrical/lib/controller_manager/ros2_control_node --ros-args", 50_000, 50_011,
+         104_448)
+    load("proximity-guard", 401, "python3 -m rob_box_teleop.proximity_guard_node --ros-args --log-level info",
+         20_000, 20_016, 118_784)
 
     logs = {
         "ros2-control": "   CAN controller state: ERROR-ACTIVE\n",
@@ -299,7 +343,7 @@ def board(tmp_path: Path):
     (data / "agent.json").write_text(json.dumps(agent), encoding="utf-8")
 
     def run(*args: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data))
+        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data), TRIAL_PROC_ROOT=str(proc))
         arguments = list(args) or ["--commit", COMMIT, "--seconds", "1"]
         return subprocess.run([BASH, str(SCRIPT), *arguments], capture_output=True, text=True, env=env, timeout=60)
 
@@ -326,6 +370,7 @@ def board(tmp_path: Path):
     run.image = image
     run.content = content
     run.answer = answer
+    run.load = load
     run.logs = lambda name, text: (data / f"logs_{name}").write_text(text, encoding="utf-8")
     return run
 
@@ -359,7 +404,7 @@ def test_healthy_board_passes_every_row(board):
     assert "[-0.171, -0.000, 0.591]" in found["7"][1]
     assert "p95 154.1" in found["8"][1] and "доля старше 0,3 / 1 с: 0.0 / 0.0" in found["8"][1]
     assert "коридор: пороги 0.20 / 0.02" in found["9"][1]
-    assert "icp_odometry 25.9% 186 МБ" in found["11"][1]
+    assert found["11"][1].startswith("за 1 с: planner_server 35.0% 157 МБ; icp_odometry 26.0% 208 МБ;")
 
 
 def test_image_of_another_commit_or_mixed_commits_fail_row_1(board):
@@ -680,6 +725,44 @@ def test_traces_stale_guard_and_silent_agent_fail_row_10(board):
     assert level == "WARN" and details.endswith("не healthy — twist-mux")
     (board.data / "agent.json").unlink()
     assert "health-agent не ответил" in verdicts(board())["10"][1]
+
+
+def test_row_11_counts_the_window_not_the_life_of_the_process(board):
+    """После выкатки `%cpu` из ps завышен стартом: planner_server с 400 с ЦП за жизнь, но 35 тиков за окно — 35 %."""
+    found = verdicts(board())
+    level, details = found["11"]
+    assert level == "INFO"
+    assert "planner_server 35.0% 157 МБ" in details and "controller_server 6.0% 118 МБ" in details
+    # comm из docker top обрезан до 15 знаков — имя берётся из argv; модуль python — по последней части.
+    assert "proximity_guard_node 16.0% 116 МБ" in details and "odom_tf_ahead 14.0% 115 МБ" in details
+    assert "ros2_control_node 11.0% 102 МБ" in details
+    # Обёртки `ros2 run` — одной строкой; оболочки и docker-init — не процессы узлов.
+    assert "ros2 run 1.0%" in details and "start_nav2_direct" not in details and "docker-init" not in details
+
+
+def test_row_11_shows_the_busiest_first_and_the_rest_below(board):
+    for pid in range(501, 512):
+        board.load("perception", pid, f"/opt/ros/lyrical/lib/x/node_{pid} --ros-args", 0, 1, 1_024)
+    result = board()
+    _, details = verdicts(result)["11"]
+    assert details.count("%") == 10, details
+    assert details.startswith("за 1 с: planner_server 35.0%")
+    assert "    node_511 1.0% 1 МБ" in result.stdout, "всё, что не вошло в строку, — в сырьё под ней"
+
+
+def test_row_11_names_a_busy_odom_tf_ahead(board):
+    # Строка 8 зовёт `odom_tf_ahead.py probe` — тот же скрипт; одноимённые процессы складываются: 14 + 3 = 17 %.
+    board.load("rtabmap", 204, "python3 /scripts/odom_tf_ahead.py probe --seconds 15", 0, 3, 50_000)
+    result = board()
+    assert "odom_tf_ahead 17.0%" in verdicts(result)["11"][1]
+    assert "odom_tf_ahead больше 15 % ядра — сказать Мотору" in result.stdout
+
+
+def test_row_11_without_processes_says_so(board):
+    for path in board.data.glob("top_*"):
+        path.unlink()
+    level, details = verdicts(board())["11"]
+    assert level == "INFO" and "процессов не нашёл" in details
 
 
 def test_bad_arguments_print_usage(board):
