@@ -41,7 +41,7 @@ MANIFEST = REPO / "docker" / "build-manifest.yaml"
 SITE_WORKFLOW = REPO / ".github" / "workflows" / "L-Build Site Image.yml"
 SITE_BUILDER = "scripts/ci/build_site_image.py"
 # Ветки, чьи чекауты выкатывают с консолью площадки Lyrical: линия переноса и — после перехода — develop.
-PUSH_BRANCHES = ["feature/lyrical", "develop"]
+PUSH_BRANCHES = ["develop"]
 QUEST_DOCKERFILE = "docker/site/quest/Dockerfile"
 SERVICE = "quest"
 LABEL_NAME = "rob-box.source-hash"
