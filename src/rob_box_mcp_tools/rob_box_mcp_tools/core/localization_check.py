@@ -201,16 +201,3 @@ class LocalizationTrack:
 def stall_fields(event: Dict[str, Any]) -> Dict[str, Any]:
     """Числа срабатывания сторожа продвижения для данных исхода и журнала: остаток, лучший остаток, сколько без продвижения."""
     return {key: event.get(key) for key in ("remaining_m", "best_m", "stalled_s")}
-
-
-def map_to_odom_from_stats(keys, values) -> Optional[Tuple[float, float, float]]:
-    """``(x, y, yaw_deg)`` поправки карты из статистики ``rtabmap_msgs/Info`` или ``None``, если её нет."""
-    stats = dict(zip(keys, values))
-    try:
-        return (
-            float(stats["Loop/MapToOdom_x/m"]),
-            float(stats["Loop/MapToOdom_y/m"]),
-            float(stats["Loop/MapToOdom_yaw/deg"]),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None

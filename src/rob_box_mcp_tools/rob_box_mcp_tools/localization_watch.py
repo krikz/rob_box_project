@@ -16,8 +16,9 @@ from typing import Any, Optional
 
 from rob_box_nav_common import goal_progress_status as progress_status
 from rob_box_nav_common import localization_guard_status as guard_status
+from rob_box_nav_common.rtabmap_stats import map_update
 
-from .core.localization_check import LIMITS, LocalizationLimits, LocalizationTrack, map_to_odom_from_stats
+from .core.localization_check import LIMITS, LocalizationLimits, LocalizationTrack
 
 #: ICP-одометрия rtabmap (``odom_topic:=/odom`` в ``docker/main/docker-compose.yaml``).
 ODOM_TOPIC = "/odom"
@@ -77,9 +78,9 @@ class LocalizationWatch:
 
 
 def _on_info(track: LocalizationTrack, msg: Any) -> None:
-    pose = map_to_odom_from_stats(msg.stats_keys, msg.stats_values)
-    if pose is not None:
-        track.on_map_to_odom(*pose)
+    correction = map_update(msg).correction
+    if correction is not None:
+        track.on_map_to_odom(*correction)
 
 
 def _on_guard(track: LocalizationTrack, msg: Any) -> None:

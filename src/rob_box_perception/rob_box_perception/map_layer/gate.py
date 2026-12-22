@@ -5,7 +5,8 @@ rtabmap работает по готовой карте и привязывае�
 ``hold_sec`` и пропадает, если за это время позе перестали верить.
 
 Привязка — обновление ``/rtabmap/info``, в котором узел отдал поправку ``map → odom``. С неверной позой привязок нет ни
-одной, но и стоя их нет (стенд HIL 10.12.2026, #5379), поэтому считается путь без привязки, а не время.
+одной, но и стоя их нет (стенд HIL 10.12.2026, #5379), поэтому считается путь без привязки, а не время. Между привязками
+поправка не меняется: поза, уехавшая дальше, чем прошла одометрия, — это её задали со стороны.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, List, Optional
+from typing import Deque, List, Optional, Tuple
 
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import LayerEvent, MapFrame, Pose
@@ -35,6 +36,9 @@ class LocalizationGate:
         self._unlinked_m = 0.0
         self._path_from: Optional[Pose] = None
         self._correction: Optional[Pose] = None
+        #: Прошлое обновление: поза и путь одометрии.
+        self._before: Optional[Tuple[Pose, float]] = None
+        self._skip_update = False
         self._shaken_at = -math.inf
         self._doubts = 0
 
@@ -53,8 +57,7 @@ class LocalizationGate:
             return "сторож локализации закрыт"
         if not self._linked:
             return f"жду привязки к карте: {self._lost_because}"
-        left = self._shaken_at + self.params.settle_sec - now
-        return f"жду покоя ещё {left:.0f} с" if left > 0 else ""
+        return "жду покоя" if now < self._shaken_at + self.params.settle_sec else ""
 
     def on_mode(self, mode: str, now: float) -> None:
         """Режим узла rtabmap — слово из ``rtabmap_mode``. Сменился или пропал — узел мог перезапуститься."""
@@ -74,22 +77,43 @@ class LocalizationGate:
             self._lose("сторож локализации закрывался", now)
         self._guard_alive = alive
 
-    def on_update(self, base: Pose, correction: Optional[Pose], linked: bool, now: float) -> None:
-        """Обновление узла: поза ``map → base``, поправка ``map → odom``, если известна, и была ли привязка."""
-        jumped = self._is_jump(base, correction)
-        if jumped and not linked:
-            # Позу задали со стороны: верна ли она, скажет следующая привязка.
-            self._lose("позу сдвинули без привязки", now)
-        elif jumped or (linked and not self._linked):
-            self._shake(now)
-        self._linked = self._linked or linked
-        self._correction = correction if correction is not None else self._correction
-        self._count_path(base, linked)
+    def on_pose_set(self, now: float) -> None:
+        """Позу задали со стороны (``/rtabmap/initialpose``): верна ли она, скажет привязка."""
+        self._lose("позу задали со стороны", now)
+        self._skip_update = True
+
+    def on_update(self, base: Pose, correction: Optional[Pose], path_m: float, now: float) -> None:
+        """Обновление узла: поза ``map → base``, поправка ``map → odom`` — только с привязкой — и путь одометрии."""
+        if self._skip_update:
+            # Узел мог считать его ещё со старой позой.
+            self._skip_update = False
+            return
+        broken = self._broken(base, path_m, correction is not None)
+        if broken:
+            self._lose(broken, now)
+        self._before = (base, path_m)
+        if correction is not None:
+            if not self._linked or self._is_jump(base, correction):
+                self._shake(now)
+            self._linked = True
+            self._correction = correction
+        self._count_path(base, correction is not None)
         if self._linked and self._unlinked_m > self.params.max_unlinked_m:
             self._lose(f"{self._unlinked_m:.1f} м пути без неё", now)
 
-    def _is_jump(self, base: Pose, correction: Optional[Pose]) -> bool:
-        if correction is None or self._correction is None:
+    def _broken(self, base: Pose, path_m: float, linked: bool) -> str:
+        """Чем это обновление рвёт связь с прошлым; пусто — ничем."""
+        if self._before is None:
+            return ""
+        last, last_path_m = self._before
+        if path_m < last_path_m:
+            return "одометрия началась заново"
+        extra = last.distance_to(base.x, base.y) - (path_m - last_path_m)
+        return "позу сдвинули без привязки" if extra >= self.params.max_jump_m and not linked else ""
+
+    def _is_jump(self, base: Pose, correction: Pose) -> bool:
+        """Привязка сдвинула или повернула робота на карте: до неё поза была неверной."""
+        if self._correction is None:
             return False
         moved = _robot_shift(self._correction, correction, base)
         turned = self._correction.turn_to(correction)
@@ -111,6 +135,7 @@ class LocalizationGate:
         self._unlinked_m = 0.0
         self._path_from = None
         self._correction = None
+        self._before = None
         self._shake(now)
 
     def _shake(self, now: float) -> None:

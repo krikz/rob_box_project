@@ -15,8 +15,6 @@ CONFIRMED = "confirmed"
 STALE = "stale"
 GONE = "gone"
 
-MAP_STATUS_OK = "ok"
-
 #: Вид события слоя — новое состояние Предмета (``confirmed``, ``stale``, ``gone``) или одно из этих.
 #: Видели снова: ``stale`` или ``gone`` опять ``confirmed``, id прежний.
 RETURNED = "returned"
@@ -59,8 +57,6 @@ class MapObservation:
     y: float
     distance_m: float
     extent_m: float = 0.5
-    position_valid: bool = True
-    map_status: str = MAP_STATUS_OK
     #: Рамка обрезана краем кадра: видна часть предмета, место и ширина по ней неверны.
     cut_off: bool = False
 

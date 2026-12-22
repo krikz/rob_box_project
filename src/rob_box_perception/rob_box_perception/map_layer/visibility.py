@@ -1,37 +1,21 @@
 """Что камера видит и что обязана видеть (ADR-0169 §2.3, «Ожидаемая видимость»).
 
-Детекции камеры → кадр слоя: ширина предмета, обрезана ли рамка, кто что заслонил; Предмет карты → должен ли он
-найтись на этом кадре.
+Кадр камеры → кадр слоя: ширина предмета, обрезана ли рамка, кто что заслонил; Предмет карты → должен ли он найтись на
+этом кадре.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence
+from typing import List, Sequence
 
-from rob_box_perception.map_layer.model import MAP_STATUS_OK, Blocker, MapFrame, MapItem, MapObservation, Pose, wrap
+from rob_box_perception.camera_frame import CameraFrame, Detection
+from rob_box_perception.map_layer.model import Blocker, MapFrame, MapItem, MapObservation, Pose, wrap
 from rob_box_perception.map_layer.params import ViewParams
 
 #: Людей в слое нет: они его заслоняют.
 _PERSON = "person"
-
-
-@dataclass(frozen=True)
-class Detection:
-    """Детекция кадра — поля ``Observation.msg``, нужные слою."""
-
-    class_name: str
-    #: Рамка по горизонтали: середина и ширина, пиксели.
-    center_px: float
-    width_px: float
-    #: Точка в ``map``, дальность от камеры и глубина вдоль её оси, м.
-    x: float
-    y: float
-    distance_m: float
-    depth_m: float
-    position_valid: bool = True
-    map_status: str = MAP_STATUS_OK
 
 
 @dataclass(frozen=True)
@@ -54,30 +38,26 @@ class GridView:
         return 0 <= self.cells[row * self.width + column] < occupied_from
 
 
-def frame_from_detections(
-    stamp: float, camera: Pose, detections: Iterable[Detection], image_width: float, params: ViewParams
-) -> MapFrame:
-    """Кадр слоя из всех детекций кадра камеры: люди — заслоны, остальные — наблюдения."""
-    focal = image_width / 2.0 / math.tan(params.camera_hfov_rad / 2.0)
+def map_frame(frame: CameraFrame, params: ViewParams) -> MapFrame:
+    """Кадр слоя из кадра камеры, чьё место на карте известно: люди — заслоны, остальные — наблюдения."""
+    focal = frame.image_width / 2.0 / math.tan(params.camera_hfov_rad / 2.0)
     observations: List[MapObservation] = []
     blockers: List[Blocker] = []
-    for one in detections:
+    for one in frame.detections:
         if one.class_name == _PERSON:
-            blockers.append(_blocker(one, image_width, focal))
-            continue
-        observations.append(
-            MapObservation(
-                class_name=one.class_name,
-                x=one.x,
-                y=one.y,
-                distance_m=one.distance_m,
-                extent_m=one.width_px * one.depth_m / focal,
-                position_valid=one.position_valid,
-                map_status=one.map_status,
-                cut_off=_is_cut_off(one, image_width, params),
+            blockers.append(_blocker(one, frame.image_width, focal))
+        elif one.place is not None:
+            observations.append(
+                MapObservation(
+                    class_name=one.class_name,
+                    x=one.place.x,
+                    y=one.place.y,
+                    distance_m=one.place.distance_m,
+                    extent_m=one.width_px * one.place.depth_m / focal,
+                    cut_off=_is_cut_off(one, frame.image_width, params),
+                )
             )
-        )
-    return MapFrame(stamp, camera, tuple(observations), tuple(blockers))
+    return MapFrame(frame.stamp, Pose(*frame.camera), tuple(observations), tuple(blockers))
 
 
 def _is_cut_off(one: Detection, image_width: float, params: ViewParams) -> bool:
@@ -90,7 +70,7 @@ def _is_cut_off(one: Detection, image_width: float, params: ViewParams) -> bool:
 def _blocker(one: Detection, image_width: float, focal: float) -> Blocker:
     left = math.atan2(image_width / 2.0 - one.center_px + one.width_px / 2.0, focal)
     right = math.atan2(image_width / 2.0 - one.center_px - one.width_px / 2.0, focal)
-    return Blocker((left + right) / 2.0, (left - right) / 2.0, one.distance_m if one.position_valid else 0.0)
+    return Blocker((left + right) / 2.0, (left - right) / 2.0, one.place.distance_m if one.place is not None else 0.0)
 
 
 def expected_visible(item: MapItem, frame: MapFrame, grid: GridView, params: ViewParams) -> bool:

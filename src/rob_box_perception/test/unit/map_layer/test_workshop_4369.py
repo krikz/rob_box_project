@@ -12,7 +12,8 @@ from typing import Iterable, List
 
 import pytest
 
-from rob_box_perception.map_layer import CONFIRMED, Detection, MapLayer, Pose, ViewParams, frame_from_detections
+from rob_box_perception.camera_frame import CameraFrame, Detection, Place
+from rob_box_perception.map_layer import CONFIRMED, MapLayer, Pose, ViewParams, map_frame
 
 from .scene import free_grid, kinds
 
@@ -24,9 +25,9 @@ def _watch(layer: MapLayer, part: str, without: Iterable[str] = (), start: float
     """Прогнать кадры записи и вернуть перемены в слое; ``without`` — классы, которых на кадрах как будто нет."""
     events = []
     for stamp, x, y, yaw, boxes in RECORD[part]:
-        detections = [Detection(*box) for box in boxes if box[0] not in without]
-        frame = frame_from_detections(start + stamp, Pose(x, y, yaw), detections, RECORD["image_width"], ViewParams())
-        events += layer.ingest(frame, free_grid())
+        detections = tuple(Detection(*box[:3], Place(*box[3:])) for box in boxes if box[0] not in without)
+        frame = CameraFrame(start + stamp, RECORD["image_width"], (x, y, yaw), "ok", detections)
+        events += layer.ingest(map_frame(frame, ViewParams()), free_grid())
     return kinds(events)
 
 

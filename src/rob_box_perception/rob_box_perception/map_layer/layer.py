@@ -19,7 +19,6 @@ from rob_box_perception.map_layer.model import (
     CANDIDATE,
     CONFIRMED,
     GONE,
-    MAP_STATUS_OK,
     MERGED,
     RETURNED,
     STALE,
@@ -81,8 +80,7 @@ class MapLayer:
         whole: List[MapObservation] = []
         partial: List[MapObservation] = []
         for obs in observations:
-            placed = obs.position_valid and obs.map_status == MAP_STATUS_OK and math.isfinite(obs.x + obs.y)
-            if not placed or not is_static_inanimate(obs.class_name):
+            if not is_static_inanimate(obs.class_name):
                 continue
             in_range = self.params.min_distance_m <= obs.distance_m <= self.params.max_distance_m
             (whole if in_range and not obs.cut_off else partial).append(obs)

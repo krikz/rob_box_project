@@ -119,13 +119,6 @@ def test_no_signals_is_unchecked_and_does_not_block():
     assert v.status == lc.LOC_UNCHECKED and v.trusted
 
 
-@pytest.mark.unit
-def test_map_to_odom_parsed_from_rtabmap_info_stats():
-    keys = ["Loop/Id/", "Loop/MapToOdom_x/m", "Loop/MapToOdom_y/m", "Loop/MapToOdom_yaw/deg"]
-    assert lc.map_to_odom_from_stats(keys, [0.0, 0.8, 4.2, -25.7]) == (0.8, 4.2, -25.7)
-    assert lc.map_to_odom_from_stats(["Loop/Id/"], [3.0]) is None
-
-
 # ---------------------------------------------------------------- тул: Nav2 SUCCEEDED + потерянная поза
 
 
