@@ -71,7 +71,7 @@ from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
 from .score_library import ScoreLibrary, seed_plan, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
-from .live_set import LiveConductor
+from .live_set import LiveConductor, live_theme_s
 from .session import SetMemory, SetSession, deck_program, plan_source, write_track_file
 from .instrumental_order import InstrumentalOrder
 from .order_level import LevelSetter, with_level
@@ -709,7 +709,7 @@ class DjSetTool(MCPTool):
         materials = self.plan_materials(plan, logger)
         self._facts = self._transition_lines(persona, logger, self._missing)
         box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
-        base = plan_source(box.current, self._memory, materials)
+        base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter))  # #6949 Ж2
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
         live = LiveConductor(self._owner, self.adapter, getattr(base, "variant", None),
                              lambda track, deck: deck_program(track, deck, False), logger=logger)  # #6949

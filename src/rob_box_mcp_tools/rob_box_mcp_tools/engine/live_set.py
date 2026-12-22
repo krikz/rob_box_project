@@ -14,9 +14,14 @@
 Вариация собирается в фоне за :data:`LIVE_PREPARE_BARS` тактов до своей границы; правка ставится за
 :data:`LIVE_AHEAD_BEATS` доли до неё — ближайший такт и есть граница фразы. Не собралась, слоты деки не те, опоздала
 к границе, отвергнута адаптером или трек уже не играет — фраза звучит как была (строка в логе, звук не трогаем).
-Колбэки клока — под ``try``: сбой дирижёра пишется в лог и не роняет очередь клока, музыка играет дальше.
+Колбэки клока — под ``try``: сбой дирижёра пишется в лог и не роняет очередь клока, музыка играет дальше. Код
+правки компилируется в фоне сборки (``renardo_adapter.compiled``): в потоке клока остаётся только ``exec``.
 Последние :data:`LIVE_TAIL_BARS` тактов формы — без смен: там аутро и блэнд со следующим треком. Смены — только в
 первом проходе формы: продление прохода играет последнюю вариацию.
+
+Ж2 (ядро ≥ 0.7.229): с дирижёром тема живёт :data:`LIVE_THEME_S` секунд — живая форма ``compose(live_s=…)``, середина
+формы проходами (:func:`live_theme_s`); без дирижёра (нет деки Renardo) — клубная форма как есть: пять минут одного
+рисунка без смен — хуже, чем одна-две минуты.
 """
 
 from __future__ import annotations
@@ -27,6 +32,9 @@ from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional
 
 from rob_box_music.model import BEATS_PER_BAR, Track
+from rob_box_music.render.renardo import at_form_start
+
+from .renardo_adapter import compiled
 
 _LOG = logging.getLogger(__name__)
 
@@ -40,6 +48,8 @@ LIVE_TAIL_BARS = 16
 LIVE_AHEAD_BEATS = 1.0
 #: Сколько последних вставших смен помнить (``applied``: «что играет» и проверки).
 LIVE_APPLIED_KEPT = 32
+#: Сколько секунд живёт одна тема живого сета (#6949 Ж2): запись 5 мин владельцу понравилась (ТГ 22.12 16:3xZ).
+LIVE_THEME_S = 300.0
 
 #: Вариация ``variation`` трека ``track_no`` на деке ``deck`` → модель трека (``session.plan_source(...).variant``).
 Variant = Callable[[int, str, int], Any]
@@ -47,6 +57,12 @@ Variant = Callable[[int, str, int], Any]
 ProgramOf = Callable[[Any, str], Any]
 #: Источник трека сета ``(номер, дека) → трек`` (``session.TrackSource``).
 Source = Callable[[int, str], Any]
+
+
+def live_theme_s(adapter: Any, phrase_bars: int = LIVE_PHRASE_BARS) -> float:
+    """Длина темы сета, секунд, для ``session.plan_source(live_s=…)``: есть дека Renardo для смен вариаций —
+    :data:`LIVE_THEME_S`, нет — 0 (клубная форма как есть)."""
+    return LIVE_THEME_S if adapter is not None and phrase_bars > 0 else 0.0
 
 
 def _start_thread(fn: Callable[[], None]) -> None:
@@ -198,6 +214,7 @@ class LiveConductor:
         where = self._owner.position(track_id)
         if where is None or not self._playing(track_id, generation):
             return
+        compiled(at_form_start(program.code, where[1]))  # код правки (как у ``retune``) — в фоне, не в клоке
         if where[0] > boundary - LIVE_AHEAD_BEATS:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
                               f"(сейчас {where[0]:.2f}) — фраза как была")
@@ -217,7 +234,8 @@ class LiveConductor:
             if info.get("ok"):
                 with self._lock:
                     self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
-                self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')}")
+                self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')} "
+                               f"(клок после exec {info.get('clock_beat')})")
             else:
                 self._log.warning(f"⚠️ [live] {track_id} вариация {variation} не встала: {info}")
 
@@ -228,4 +246,4 @@ class LiveConductor:
 
 
 __all__ = ["LIVE_AHEAD_BEATS", "LIVE_APPLIED_KEPT", "LIVE_PHRASE_BARS", "LIVE_PREPARE_BARS", "LIVE_TAIL_BARS",
-           "LiveConductor", "ProgramOf", "Source", "Variant", "phrase_starts"]
+           "LIVE_THEME_S", "LiveConductor", "ProgramOf", "Source", "Variant", "live_theme_s", "phrase_starts"]
