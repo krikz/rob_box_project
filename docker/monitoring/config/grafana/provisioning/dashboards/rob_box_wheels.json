@@ -601,6 +601,106 @@
       ]
     },
     {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Ложные провалы eRPM за окно",
+      "description": "Поле dips (vesc_nexus ≥ 2.5.0): сколько раз за 15 с хода VESC показал ложное падение скорости — опоздал фронт датчика Холла. Драйвер такой провал не пускает в регулятор, но колесо, у которого их стало больше, просит осмотра разъёма Холлов (#6750). Считаются только на 60–400 eRPM, это 0,02–0,11 м/с.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(sum_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_front_dips | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛП",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(sum_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_front_dips | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПП",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(sum_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_rear_dips | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛЗ",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(sum_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_rear_dips | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПЗ",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
       "id": 7,
       "type": "logs",
       "title": "Строки wheel_telemetry",
@@ -612,7 +712,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 35
       },
       "options": {
         "showTime": true,
