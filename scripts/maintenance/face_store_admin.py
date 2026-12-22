@@ -348,10 +348,7 @@ def _read_meta(person_dir: Path) -> Dict[str, Any]:
 
 
 def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
-    """Тот же приём атомарной записи, что ``face_store._atomic_write_json``
-    (temp-файл + ``os.replace``) — переиспользуем идею, а не приватную
-    функцию модуля (не хотим завязываться на internals face_store.py,
-    которые могут поменяться без объявления в публичном API)."""
+    """Тот же приём, что ``rob_box_perception.utils.atomic_file``: temp-файл + ``os.replace``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + '.tmp')
     with open(tmp, 'w', encoding='utf-8') as fh:
