@@ -427,6 +427,25 @@ def test_site_env_keeps_everything_but_the_tag_and_a_copy_of_the_old_file(site: 
         assert stat.S_IMODE(site.env_file.stat().st_mode) == 0o600
 
 
+def test_old_copies_of_site_env_are_pruned_to_the_last_ones_and_copies_by_hand_stay(site: FakeSite) -> None:
+    """В каждой копии site.env — PIN консоли; 22.12.2026 их лежало 88. Шаг держит BACKUPS_KEPT последних своих."""
+    home = site.env_file.parent
+    for day in range(1, 31):
+        (home / f"site.env.bak-202611{day:02d}T0100Z").write_text(SITE_ENV, encoding="utf-8")
+    # Часы ушли назад: копия «из будущего» по имени последняя, но только что сделанная всё равно остаётся.
+    (home / "site.env.bak-20261231T2359Z").write_text(SITE_ENV, encoding="utf-8")
+    for by_hand in ("site.env.bak", "site.env.bak_20261218T1435Z", "site.env.bak-old"):
+        (home / by_hand).write_text(SITE_ENV, encoding="utf-8")
+    site.follow()
+    copies = sorted(path.name for path in home.iterdir() if follow.BACKUP_NAME.match(path.name))
+    assert len(copies) == follow.BACKUPS_KEPT
+    assert f"site.env.bak-{STAMP}" in copies and "site.env.bak-20261101T0100Z" not in copies
+    assert "site.env.bak-20261130T0100Z" in copies
+    for by_hand in ("site.env.bak", "site.env.bak_20261218T1435Z", "site.env.bak-old"):
+        assert (home / by_hand).is_file(), "копии с другими именами шаг не трогает"
+
+
+
 def test_old_journal_is_saved_without_the_pin_and_the_pin_never_reaches_the_step_log(site: FakeSite) -> None:
     report = site.follow()
     saved = site.site_home / "logs" / f"rob-box-quest-site_{TAG_OLD}_{STAMP}.log"

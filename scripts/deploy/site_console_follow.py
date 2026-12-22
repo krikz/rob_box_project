@@ -132,6 +132,10 @@ LOGS_PROJECT = "site-logs"
 LOGS_COMPOSE_FILE = "compose.site-logs.yaml"
 LOGS_FILES = ("docker/site/compose.site-logs.yaml", "docker/site/promtail", "docker/common/scripts/health")
 LOGS_RUNBOOK = "docs/runbooks/quest-site-probe.md, раздел 3.9"
+#: Копии ``site.env`` перед сменой тега (``site.env.bak-<время>``): в каждой — PIN консоли. Шаг держит столько
+#: последних; копии с другими именами (сделанные руками) не трогает. 22.12.2026 их было 88 за десять дней.
+BACKUPS_KEPT = 20
+BACKUP_NAME = re.compile(r"^site\.env\.bak-\d{8}T\d{4}(?:\d{2})?Z$")
 
 Run = Callable[..., "tuple[int, str]"]
 
@@ -957,6 +961,7 @@ class ConsoleFollow:
             backup = env_file.with_name(f"{env_file.name}.bak-{self.stamp()}")
             shutil.copy2(env_file, backup)
             self.keep_owner(backup, env_file)
+            self.prune_backups(env_file, keep=backup)
             with open(env_file, "r+", encoding="utf-8", newline="") as handle:  # на месте: владелец и права прежние
                 handle.seek(0)
                 handle.write(replaced)
@@ -966,6 +971,23 @@ class ConsoleFollow:
                 f"консоль заменена, но тег в {env_file} не записан ({error}): там всё ещё {tag_now}. Впишите "
                 f"QUEST_TAG={tag_want} руками, иначе следующий запуск стека вернёт прежний образ"
             )
+
+    @staticmethod
+    def prune_backups(env_file: Path, keep: Path) -> None:
+        """Оставить ``BACKUPS_KEPT`` последних копий вида ``site.env.bak-<время>``; не удалилась — не беда.
+
+        Только что сделанная копия ``keep`` остаётся всегда: часы машины могли уйти назад, и по имени она не последняя.
+        """
+        if env_file.name != "site.env":
+            return
+        copies = sorted(
+            path for path in env_file.parent.iterdir() if BACKUP_NAME.match(path.name) and path.name != keep.name
+        )
+        for old in copies[: max(0, len(copies) - (BACKUPS_KEPT - 1))]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
     @staticmethod
     def keep_owner(path: Path, like: Path) -> None:
