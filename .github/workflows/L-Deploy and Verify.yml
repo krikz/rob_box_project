@@ -1407,6 +1407,38 @@ jobs:
           sleep 30
           echo "✅ Initialization wait complete"
 
+      # #6302: проверки консоли площадки после выкатки — строки 1–6 раздела 4.4 docs/runbooks/lyrical-first-trial.md
+      # (scripts/quest/site_trial_checks.py): образ и здоровье консоли, rmw_zenoh у консоли и Main Pi, шлюз на правилах
+      # Lyrical, /healthz (робот слышен, служба руля есть, версии сообщений совпали), журнал консоли, частоты тем через
+      # шлюз. Только чтение. FAIL строки — предупреждение, выкатку шаг не красит: консоль — сервис площадки, а не
+      # робота. Строку 7 (сверка таблиц роутеров) шаг не запускает: под запросом таблиц во время объявлений zenohd
+      # встаёт (zenoh#2581), а сразу после выкатки объявления ещё идут. Консоль — на этой машине (--site-local, сокет
+      # docker хоста), Main Pi — тем же ssh, что у шагов плат. Тест: scripts/ci/tests/test_deploy_site_console_checks_step.py.
+      - name: "[katana] Site console checks (§4.4, #6302)"
+        if: '!inputs.dry_run'
+        timeout-minutes: 3
+        run: |
+          # Свой срок короче timeout-minutes шага: зависший ssh на Main (Wi-Fi через проброс роутера, #5952) иначе оборвал
+          # бы шаг красным; так — предупреждение «не дошли до итога», код 0.
+          report="$(timeout 150 python3 scripts/quest/site_trial_checks.py --site-local \
+            --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" 2>&1)" || true
+          printf '%s\n' "$report"
+          {
+            echo "### Консоль площадки — §4.4"
+            echo '```'
+            printf '%s\n' "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          { printf '%s\n' "$report" | grep -E '^\[[0-9]+\] .*: FAIL — ' || true; } | while IFS= read -r line; do
+            echo "::warning title=Site console §4.4::$line"
+          done
+          { printf '%s\n' "$report" | grep -E '^\[[0-9]+\] .*: WARN — ' || true; } | while IFS= read -r line; do
+            echo "::notice title=Site console §4.4::$line"
+          done
+          if ! printf '%s\n' "$report" | grep -q '^ИТОГ: '; then
+            echo "::warning title=Site console §4.4::проверки не дошли до итога — смотрите журнал шага"
+          fi
+
       # ==================== POST-DEPLOY CLEANUP ====================
 
       # #5725: после старта - что лежит на плате и подтвердили ли тихий старт узлы голоса. Узел, который

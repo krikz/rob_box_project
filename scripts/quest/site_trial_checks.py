@@ -6,7 +6,7 @@
 
     python scripts/quest/site_trial_checks.py --site-ssh ros2@<площадка> --gateway-ssh ros2@<Main Pi>
     python scripts/quest/site_trial_checks.py ... --tables      # и строка 7: сверка таблиц шлюза и площадки
-    python3 scripts/quest/site_trial_checks.py --site-local --gateway-ssh <Main Pi> --ssh-config <файл>  # на самой katana
+    python3 scripts/quest/site_trial_checks.py --site-local --gateway-ssh <Main Pi> --ssh-config <файл>  # на katana
 
 Строки: 1 — образ и здоровье консоли; 2 — одна версия rmw_zenoh у консоли и платы; 3 — шлюз на Main Pi взял правила
 Lyrical (ключи `_buf_cpu`), здоров, соседей-роутеров два; 4 — `/healthz`: робот слышен, служба руля есть, версии
@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ CONSOLE = "rob-box-quest-site"
 GATEWAY = "zenoh-site-gateway"
 # Контейнер Main Pi с rmw_zenoh того же дистрибутива, что у узлов робота.
 MAIN_RMW_CONTAINER = "lslidar"
+# /healthz консоли — curl внутри её же контейнера (сеть хоста, curl в образе есть — им ходит healthcheck): у раннера
+# выкатки своего curl может не быть.
 HEALTHZ = "http://127.0.0.1:8766/healthz"
 GATEWAY_REST = "http://127.0.0.1:8001/@/local/router"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
@@ -252,7 +255,7 @@ def collect(site: str, gateway: str) -> list[Row]:
             run_remote(gateway, f"curl -s --max-time 5 {GATEWAY_REST}"),
         )
     )
-    rows.append(judge_healthz(run_remote(site, f"curl -s --max-time 5 {HEALTHZ}")))
+    rows.append(judge_healthz(run_remote(site, f"docker exec {CONSOLE} curl -s --max-time 5 {HEALTHZ}")))
     rows.append(
         judge_journal(
             run_remote(
@@ -323,12 +326,15 @@ def main(argv: list[str] | None = None) -> int:
     site.add_argument("--site-local", action="store_true", help="скрипт идёт на самой машине площадки: без ssh")
     parser.add_argument("--gateway-ssh", required=True, help="ssh-адрес Main Pi (шлюз)")
     parser.add_argument("--ssh-config", help="файл настроек ssh (ssh -F), например у раннера выкатки")
+    parser.add_argument("--ssh-options", help="ключи ssh одной строкой (у раннера выкатки — $SSH_OPTS)")
     parser.add_argument(
         "--tables",
         action="store_true",
         help=f"и строка 7; не идёт, пока контейнер Main Pi или стека площадки моложе {QUIET_MIN_S} с (zenoh#2581)",
     )
     args = parser.parse_args(argv)
+    if args.ssh_options:
+        SSH_OPTIONS[:0] = shlex.split(args.ssh_options)
     if args.ssh_config:
         SSH_OPTIONS[:0] = ["-F", args.ssh_config]
     site_host = LOCAL if args.site_local else args.site_ssh
