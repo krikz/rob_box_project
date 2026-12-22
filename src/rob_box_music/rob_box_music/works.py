@@ -208,6 +208,25 @@ def aliases_of(title: str, artist: str) -> Tuple[str, ...]:
     return tuple(p for p, q in _phrase_seeds() if _CYRILLIC_RE.search(p) and _words(q) <= have)
 
 
+# ── Название для речи ───────────────────────────────────────────────────────────────────────────────────────
+
+#: Кракозябры: UTF-8 кириллицы, прочитанный как Latin-1 (пак партитур 2026.12.20.1 — 318 названий и 164 композитора,
+#: байты потеряны, rob_box_project#6831): «Ð»/«Ñ» перед байтом продолжения или перекодированной кириллицей, «ÐÑ»
+#: подряд, «Ã»/«Â» перед байтом продолжения. Испанское «Ñ» перед латиницей («ESPAÑA») — не кракозябры.
+_MOJIBAKE_RE = re.compile(r"[ÐÑ][\u0080-\u00bf\u0400-\u04ff]|[ÐÑ]{2}|[ÃÂ][\u0080-\u00bf]")
+#: Части названия: «Автор - Пьеса / перевод (подзаголовок)».
+_TITLE_PARTS_RE = re.compile(r"\s+/\s+|\s+\|\s+|\s+-\s+|\s*[()\[\]]\s*")
+
+
+def readable_title(text: str) -> str:
+    """Название для речи без частей с кракозябрами: «In the hall of the mountain-king / Ð.ÐÑÐг: …» → «In the hall of
+    the mountain-king»; ничего чистого не осталось — «» (фразу строят без названия, а не читают мусор вслух)."""
+    if not _MOJIBAKE_RE.search(text):
+        return text
+    parts = [p.strip() for p in _TITLE_PARTS_RE.split(text)]
+    return " — ".join(p for p in parts if p and not _MOJIBAKE_RE.search(p) and not re.search("[ÐÑ]", p))
+
+
 # ── Чистка идентичности записи RTTTL ─────────────────────────────────────────────────────────────────────────
 
 def _tag_type(tags: Iterable[str]) -> str:
@@ -1021,7 +1040,7 @@ __all__ = ["alias_pairs", "aliases_of", "build_works", "clean_identity", "concep
            "link_score_sources",
            "RTTTL", "SCORE", "WorkCandidate", "WorkRef", "WorkWord",
            "LOOKUP_TTL_DAYS", "match_scores", "norm", "put_theme_link", "report", "ru_phrase_by_query",
-           "RULES_VERSION", "score_index_row", "score_links_report", "ScoreIndexRow", "ScoreLink", "SEEDS_FILE",
+           "readable_title", "RULES_VERSION", "score_index_row", "score_links_report", "ScoreIndexRow", "ScoreLink", "SEEDS_FILE",
            "THEME_LINK_SOURCES", "THEME_LINK_STATUSES", "theme_links_report", "theme_phrase", "theme_seeds",
            "ThemeLink", "word_links", "Work", "work_id_of", "work_key", "working_ids", "WorkSource", "write_registry",
            "write_score_index"]

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .track_brief import plural, track_brief, track_name
+from .works import readable_title
 
 #: Длина фразы LLM (схема) — короткий выкрик поверх музыки, не монолог.
 LINE_MAX = 80
@@ -114,8 +115,9 @@ class LineFacts:
         out = {"no": str(self.track_no), "theme": theme if len(theme) <= THEME_MAX else ""}
         if self.tracks >= self.track_no:
             out["total"] = str(self.tracks)
-        if self.hook:
-            out["hook"] = self.hook
+        hook = readable_title(self.hook or "")  # название пака с кракозябрами не читается вслух (rob_box_project#6831)
+        if hook:
+            out["hook"] = hook
         return {k: v for k, v in out.items() if v}
 
 

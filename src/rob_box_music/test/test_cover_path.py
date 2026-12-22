@@ -150,3 +150,29 @@ def test_phrases_are_built_by_code():
     assert cover_ready_text(SITAR, ask) == "А вот живая версия «Полёт валькирий» на ситаре."
     assert cover_ready_text(VALKYRIES, ask) == "А вот живая версия «Полёт валькирий» в стиле «оркестр»."
     assert cover_note(choose_route(ask, RICH, DET, piece=True, work=VALKYRIES)) == ""  # из кэша — фраза кэша
+
+
+# ── rob_box_project#6831: названия пака с кракозябрами не читаются вслух ──────────────────────────────────────
+
+def test_readable_title_drops_mojibake_parts_only():
+    from rob_box_music.works import readable_title
+
+    assert readable_title("In the hall of the mountain-king / Ð.ÐÑÐг: Ð ÐеÑеÑе гоÑного") == "In the hall of the mountain-king"
+    assert readable_title("ÐÐÑÑÌÑÐ (Katyusha)") == "Katyusha"
+    assert readable_title("CyÐep Ð³yÐ") == ""
+    assert readable_title("ESPAÑA CAÑI") == "ESPAÑA CAÑI", "испанское Ñ перед латиницей — не кракозябры"
+    assert readable_title("Полёт валькирий") == "Полёт валькирий"
+
+
+def test_cover_texts_never_read_mojibake():
+    from rob_box_music import source
+
+    garbled = CoverWork("CyÐep Ð³yÐ", "pdmx:Qm", spoken="")
+    half = CoverWork("In the hall of the mountain-king / Ð.ÐÑÐг: Ð ÐеÑеÑе", "pdmx:Qm2")
+    assert cover_failed_text(garbled, "timeout").startswith("Живой версии не будет: ")
+    assert cover_failed_text(half, "timeout").startswith("Живой версии «In the hall of the mountain-king» не будет")
+    assert source.cover_rejected_text(garbled, True).startswith("Эту пьесу сервис не взял")
+    assert source.named_song_text(garbled).startswith("Спеть это не могу")
+    assert source.cover_and_vocal_text(garbled).startswith("Это так не сделаю")
+    for text in (cover_failed_text(garbled, "timeout"), source.cover_rejected_text(half, False)):
+        assert "Ð" not in text and "Ñ" not in text

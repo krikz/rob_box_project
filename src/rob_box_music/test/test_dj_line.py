@@ -140,3 +140,11 @@ def test_when_text_next_only_when_next_track_is_composed_with_it():
     # тема названа, а в оставшихся треках этого нет — «больше не будет», не выдумка
     assert dl.when_text({**first, "next_melodies": []}, "марио") == ("«Марио» в этом сете больше не будет по плану — "
                                                                      "до конца сета 1 трек.")
+
+
+def test_mojibake_hook_name_is_not_substituted():
+    """rob_box_project#6831: название пака с кракозябрами — не подстановка {hook}; полузаполненное — чистая часть."""
+    garbled = dl.LineFacts(2, 4, "т", "CyÐep Ð³yÐ", 4, 3)
+    assert "hook" not in garbled.values()
+    half = dl.LineFacts(2, 4, "т", "In the hall of the mountain-king / Ð.ÐÑÐг", 4, 3)
+    assert half.values()["hook"] == "In the hall of the mountain-king"
