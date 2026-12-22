@@ -9,12 +9,19 @@ vector3 18.12.2026 01:13Z).
 
 from __future__ import annotations
 
+from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ORIGINAL = ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "waypoint_names.py"
-CORE_COPY = ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "waypoint_names.py"
+#: Копия ядра - в поставленном пакете пина (копии ``src/rob_box_dialog`` в монорепо нет с #4932).
+CORE_COPY = Path(str(metadata.distribution("rob-box-dialog-core").locate_file("rob_box_dialog/waypoint_names.py")))
+
+
+def _lf(path: Path) -> bytes:
+    """Байты файла с концами строк LF: pip на Windows ставит пакет из git-клона с autocrlf (CRLF)."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def test_the_core_copy_is_the_same_bytes():
-    assert CORE_COPY.read_bytes() == ORIGINAL.read_bytes(), "копия ядра разошлась с оригиналом тула"
+    assert _lf(CORE_COPY) == _lf(ORIGINAL), "копия ядра разошлась с оригиналом тула"

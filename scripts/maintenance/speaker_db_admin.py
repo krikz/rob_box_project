@@ -163,8 +163,8 @@ journal_mode=WAL``, у ``speakers.db`` их обычно нет, но прове
 
 * содержимое ``scripts/`` НЕ копируется в образ ``voice-assistant``
   (``docker/sound/voice_assistant/Dockerfile`` копирует только
-  ``src/rob_box_core``, ``src/rob_box_voice``, ``src/rob_box_harness`` и
-  т. д. через colcon build) — доставка ТОЛЬКО разовым ``docker cp
+  ``src/rob_box_voice`` и т. д. через colcon build, ядро диалога — pip по пину)
+  — доставка ТОЛЬКО разовым ``docker cp
   speaker_db_admin.py voice-assistant:/tmp/speaker_db_admin.py`` (или
   volume-монтированием), запускать оттуда;
 * этот файл может оказаться на ЛЮБОЙ глубине вложенности после

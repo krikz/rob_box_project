@@ -22,7 +22,7 @@ must not import ROS2) consumes.
 ``{"format": 1, "tools": [...]}``), compose даёт его хостам через env ``ROB_BOX_TOOL_CATALOG``
 (``/config/tool_catalog.json``), тесты робота - тем же env из чекаута. Правка описания или схемы тула - один PR
 робота, без релиза ядра и пина. Каталог пакета ядра (``_tool_catalog_data.py``) остаётся умолчанием продуктов без
-своего файла; копия ядра в ``src/`` равна тегу пина, генератор её не пишет.
+своего файла; генератор его не пишет. Словари ядра для схем генератор читает из поставленного пакета пина.
 
 Why AST instead of importing the classes
 ----------------------------------------
@@ -250,7 +250,7 @@ def _installed_core_file(package: str, *parts: str) -> pathlib.Path:
         distribution = metadata.distribution(CORE_DISTRIBUTION)
     except metadata.PackageNotFoundError:
         raise ToolSourceError(
-            f"нет копии ядра src/{package} и пакета {CORE_DISTRIBUTION}: поставь пин scripts/testing/install_dialog_core.sh"
+            f"нет пакета ядра {CORE_DISTRIBUTION} (нужен {package}): поставь пин scripts/testing/install_dialog_core.sh"
         ) from None
     pin = _pinned_core_version()
     if distribution.version != pin:
@@ -262,12 +262,7 @@ def _installed_core_file(package: str, *parts: str) -> pathlib.Path:
 
 
 def core_file(package: str, *parts: str) -> pathlib.Path:
-    """Исходник модуля ядра диалога: копия ``src/<пакет>/<пакет>/…`` (= тег пина), пока она есть, иначе - тот же файл
-    поставленного пакета пина (#4932 шаг 3: копия уходит). Копия первой: каталог не должен зависеть от того, какое
-    ядро стоит у разработчика, пока копия есть."""
-    copy = REPO_ROOT / "src" / package / package / pathlib.Path(*parts)
-    if copy.exists():
-        return copy
+    """Исходник модуля ядра диалога - файл поставленного пакета пина (копии ``src/<пакет>`` в монорепо нет с #4932)."""
     return _installed_core_file(package, *parts)
 
 
@@ -380,7 +375,7 @@ def _sound_pack_triggers() -> list[str]:
 
 
 def _knowledge() -> Any:
-    """``rob_box_music.knowledge`` из дерева репо (одна таблица знания), без установки пакета."""
+    """``rob_box_music.knowledge`` из файла пакета пина (одна таблица знания), без импорта пакета."""
     import importlib.util
 
     path = core_file("rob_box_music", "knowledge.py")
@@ -443,7 +438,7 @@ def _chimera_delivery_dir() -> str:
 
 
 def _chimera_offer():
-    """``chimera_offer`` из дерева репо. Без ROS: описание и поля схемы живут в ядре диалога."""
+    """``chimera_offer`` из файла пакета пина. Без ROS: описание и поля схемы живут в ядре диалога."""
     import importlib.util
 
     path = core_file("rob_box_dialog", "chimera_offer.py")
@@ -496,7 +491,7 @@ def _chimera_call_param() -> dict[str, Any]:
 
 
 def _dialog_knowledge() -> Any:
-    """``rob_box_dialog.knowledge`` из дерева репо (одна таблица знания диалога), без установки пакета."""
+    """``rob_box_dialog.knowledge`` из файла пакета пина (одна таблица знания диалога), без импорта пакета."""
     import importlib.util
 
     path = core_file("rob_box_dialog", "knowledge.py")

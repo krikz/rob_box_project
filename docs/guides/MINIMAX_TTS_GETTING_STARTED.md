@@ -80,10 +80,11 @@ curl -sS -X POST "https://api.minimax.io/v1/t2a_v2?GroupId=$MINIMAX_GROUP_ID" \
 читает настройки из ENV, получает провайдер `minimax` через registry/factory и
 сохраняет raw PCM как корректный WAV-файл стандартным модулем `wave`.
 
-Из корня репозитория выполните:
+Из корня репозитория выполните (провайдер `rob_box_llm` — из пакета ядра по пину Dockerfile голоса,
+`scripts/testing/install_dialog_core.sh` ставит его в текущий `python3`):
 
 ```bash
-PYTHONPATH=src/rob_box_llm \
+bash scripts/testing/install_dialog_core.sh
 python3 examples/tts_minimax_example.py \
   --text "Привет, я MiniMax TTS!" \
   --output /tmp/minimax-hello.wav

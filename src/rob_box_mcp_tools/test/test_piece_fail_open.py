@@ -7,9 +7,7 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -25,10 +23,8 @@ from rob_box_music.works import SCORE, WorkCandidate, key_slot
 from rob_box_dialog_host.media_phrases import launch_text, piece_text
 from rob_box_voice.core.music_turn import Launch, ok_text
 
+from .melodies import CHROMATIC, LONG, SHORT, SLOW
 from .test_engine_session import _rig, _started
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rob_box_music" / "test"))
-from melodies import CHROMATIC, LONG, SHORT, SLOW  # noqa: E402
 
 
 class Scores:

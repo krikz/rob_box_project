@@ -18,7 +18,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 ROOTS = (
-    REPO / "src" / "rob_box_dialog" / "rob_box_dialog",
     REPO / "src" / "rob_box_voice" / "rob_box_voice",
     REPO / "src" / "rob_box_supervisor" / "rob_box_supervisor",
     REPO / "scripts",

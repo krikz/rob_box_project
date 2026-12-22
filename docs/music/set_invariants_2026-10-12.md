@@ -1,5 +1,7 @@
 # Инварианты сета H1–H7 — 12.10.2026 (ADR-0157 PR-5, #3562)
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 Что считается кодом и где. Метрики — `src/rob_box_music/rob_box_music/set_invariants.py`, рантайм-гард H1 —
 `model.validate` (`model.pulse_faults`), сид-серия в CI — `src/rob_box_music/test/test_set_invariants.py`, отчёт —
 `scripts/music/set_invariants_report.py`. Пороги и роли — `knowledge.py` (`PULSE_*`, `LONG_SUS_*`, `HPF_*`,

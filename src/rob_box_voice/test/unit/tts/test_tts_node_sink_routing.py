@@ -10,7 +10,7 @@
 * Любой не-валидный ``sink`` → DROP + WARN.
 
 Запуск:
-    PYTHONPATH=src/rob_box_voice:src/rob_box_core:src/rob_box_harness:src/rob_box_llm \\
+    PYTHONPATH=src/rob_box_voice:src/rob_box_core \\
         pytest src/rob_box_voice/test/unit/tts/test_tts_node_sink_routing.py -v
 """
 

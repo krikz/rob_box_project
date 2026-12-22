@@ -7,9 +7,7 @@
 
 from __future__ import annotations
 
-import sys
 from collections import defaultdict
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -25,10 +23,8 @@ from rob_box_music.render.events import program_events
 from rob_box_music.render.renardo import render
 from rob_box_music.tonality import key_fit
 
+from .melodies import CHROMATIC, LONG, SHORT, SLOW
 from .test_engine_session import _rig, _started
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rob_box_music" / "test"))
-from melodies import CHROMATIC, LONG, SHORT, SLOW  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

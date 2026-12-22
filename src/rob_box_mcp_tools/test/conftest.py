@@ -40,13 +40,9 @@ if _TOOL_CATALOG.is_file():
 
 _CORE_DISTRIBUTION = "rob-box-dialog-core"
 _ROBOT_SIBLINGS = ("rob_box_voice", "rob_box_nav_common")
-_CORE_SIBLINGS = (
-    "rob_box_llm",
-    "rob_box_harness",
-    "rob_box_core",
-    "rob_box_dialog",
-    "rob_box_dialog_host",
-)
+#: Из копии ядра в монорепо осталась только src/rob_box_core (её держат образы Main); остальное ядро - только пакетом
+#: пина (#4932).
+_CORE_SIBLINGS = ("rob_box_core",)
 
 
 def _core_package_installed() -> bool:

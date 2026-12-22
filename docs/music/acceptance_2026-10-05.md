@@ -1,5 +1,7 @@
 # Приёмка движка v2 — перемер 05.10.2026 (ADR-0149 §7, эпик #3398, issue #3401)
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 Те же 5 сетов × 360 с и та же методика, что в [acceptance_2026-10-02.md](acceptance_2026-10-02.md), на образе после
 #3392 (память прогрессий между сетами), #3394 (дуга громкости секций), #3396 (состав растёт по форме) и #3397
 (удалены `search_samples` и библиотека Renardo-треков).

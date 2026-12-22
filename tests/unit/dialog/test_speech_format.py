@@ -11,11 +11,10 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-# Только то, что нужно speech_format: сам скрипт и пакет rob_box_dialog (rap_pauses — чистая stdlib).
+# Только то, что нужно speech_format: сам скрипт (пакет rob_box_dialog с rap_pauses - ядро по пину).
 # Не через dry_stand: он тянет мост команд и клиент openai, которого нет в job Offline Unit Tests.
-for _p in (REPO / "scripts" / "dialog", REPO / "src" / "rob_box_dialog"):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+if str(REPO / "scripts" / "dialog") not in sys.path:
+    sys.path.insert(0, str(REPO / "scripts" / "dialog"))
 
 import speech_format as sf  # noqa: E402
 

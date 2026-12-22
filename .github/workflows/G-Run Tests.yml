@@ -48,15 +48,12 @@ on:
     # ждёт всё, что не SUCCESS. Порядок важен: паттерны применяются по очереди,
     # побеждает последний совпавший. Возвращены явно файлы, которые читают
     # тесты: docs/architecture/meta-quest-api.md -
-    # src/rob_box_quest/test/unit/server/test_meta_quest_api_catalog.py:15;
-    # docs/research/jev/scenarios/acceptance.yaml -
-    # src/rob_box_harness/test/test_decision_poc.py:17.
+    # src/rob_box_quest/test/unit/server/test_meta_quest_api_catalog.py:15.
     paths:
       - '**'
       - '!docs/**'
       - '!**.md'
       - 'docs/architecture/meta-quest-api.md'
-      - 'docs/research/jev/scenarios/acceptance.yaml'
   workflow_dispatch:
 
 permissions:
@@ -164,10 +161,8 @@ jobs:
           # src/rob_box_voice/test/unit/test_voice_bench_scoring.py — without it
           # that test raises RuntimeError at COLLECTION time, which fails the
           # whole rob_box_voice batch (develop was RED ~9h on 03.09, blocking
-          # 20+ PRs). tools is here for tools/gen_tool_catalog.py, imported by
-          # src/rob_box_harness/test/test_skill_catalog.py — without it those
-          # tests silently SKIP (skipif(not _GENERATOR.exists())), masking a
-          # real contract regression as a green CI.
+          # 20+ PRs). tools is here for tools/gen_tool_catalog.py, loaded by
+          # src/rob_box_mcp_tools/test/test_tool_catalog_sync.py (catalog = tool classes).
           # sound_pack is here for sound_pack/chimera (#5152): the voice
           # test walks up to the package, and parents[N] inside test_ws
           # misses the checkout. Without this copy: FileNotFoundError.
@@ -403,8 +398,7 @@ jobs:
           QUEST_DIR="${{ github.workspace }}/test_ws/src/rob_box_quest"
           SUP_DIR="${{ github.workspace }}/test_ws/src/rob_box_supervisor"
 
-          # rob_box_music (ADR-0149 PR-1) здесь не идёт: это чистый Python, его тесты гоняет задание
-          # music-unit-tests ниже (#5628). Собирается он по-прежнему - как зависимость rob_box_voice.
+          # rob_box_music - пакет ядра диалога (#4932): код и тесты - в krikz/rob_box_dialog_core, у робота - пакет пина.
 
           # rob_box_animations (ADR-0150 PR-3a #3689): FaceDirector и face_node — чистый
           # Python + numpy, ROS-заглушки в conftest. Раньше тестов кроме ament-линтеров не было.
@@ -737,7 +731,7 @@ jobs:
           # пустышка; число прошедших — строкой по каждому пакету.
           STEP_RC=0
           TOTAL=0
-          for PKG in rob_box_voice rob_box_harness; do
+          for PKG in rob_box_voice; do
             PKG_DIR="${{ github.workspace }}/test_ws/src/$PKG"
             XML="${{ github.workspace }}/test_ws/build/$PKG/pytest_integration.xml"
             mkdir -p "$(dirname "$XML")"
@@ -928,53 +922,6 @@ jobs:
           retention-days: 14
 
   # ============================================================================
-  # rob_box_music unit tests
-  # ============================================================================
-  # Отдельное задание, а не блок в unit-tests: пакет - чистый Python (ADR-0149), colcon build ему не
-  # нужен. До 13.12.2026 его тесты шли внутри «Unit Tests (ROS2 Humble)»: 107 с из 253 с шага тестов, и
-  # то задание было самым долгим в PR - 373 с при 257 с у следующего (#5628). Из соседей тестам нужны
-  # исходники rob_box_mcp_tools (их подключает test_theme.py) и ядро - пакетом по пину (#4932 шаг 1).
-  # ROS-окружение здесь не подключается: без него нет и плагинов pytest из apt-пакетов ROS. Вся логика -
-  # в scripts/testing/run_music_unit_tests.sh, локально запускается тем же скриптом.
-  # Что задание есть, а в unit-tests пакет второй раз не идёт, сверяет
-  # tests/unit/test_music_tests_have_their_own_job.py.
-  music-unit-tests:
-    name: Unit Tests (rob_box_music)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    container:
-      image: ghcr.io/krikz/rob-box-ci:lyrical
-      options: --user root
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Dialog core from the Dockerfile pin
-        # #4932 шаг 1: rob_box_music и rob_box_core - пакеты ядра; код - пакет пина, тесты - из чекаута.
-        run: bash scripts/testing/install_dialog_core.sh
-
-      - name: Run rob_box_music tests
-        run: |
-          set -eo pipefail
-          export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
-          # Ничего не ставим: pytest 9 и pytest-xdist запечены в образ rob-box-ci:lyrical. Если шаг упал
-          # на этой строке - образ откатился, смотреть B: Build CI Image.
-          python3 -c "import pytest, xdist; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
-          bash scripts/testing/run_music_unit_tests.sh "${{ github.workspace }}/music_junit"
-
-      - name: Upload junitxml
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: music-junit
-          path: ${{ github.workspace }}/music_junit/
-          retention-days: 14
-
-  # ============================================================================
   # Test Summary
   # ============================================================================
   # #5116: сводка не выдаёт skipped Integration Tests за пройденные.
@@ -986,7 +933,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
+    needs: [unit-tests, mcp-tools-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
     if: always()
 
     steps:
@@ -1001,7 +948,6 @@ jobs:
             --event "${{ github.event_name }}" \
             --suite "Unit Tests=${{ needs.unit-tests.result }}" \
             --suite "Unit Tests (rob_box_mcp_tools)=${{ needs.mcp-tools-unit-tests.result }}" \
-            --suite "Unit Tests (rob_box_music)=${{ needs.music-unit-tests.result }}" \
             --suite "E2E Contract Guards=${{ needs.e2e-contract-guards.result }}" \
             --suite "URDF sim-arg=${{ needs.urdf-sim-arg.result }}" \
             --suite "Controllers on mock=${{ needs.controllers-on-mock.result }}" \

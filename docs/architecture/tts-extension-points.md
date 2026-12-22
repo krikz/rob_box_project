@@ -1,5 +1,7 @@
 # TTS Provider — Структура классов и точки расширения
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 | Поле          | Значение                                                                  |
 |---------------|---------------------------------------------------------------------------|
 | Каталог       | `docs/architecture/`                                                      |
