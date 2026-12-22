@@ -122,6 +122,8 @@
 
 При дальности 0,8 м (серая цель на свету) робот всё равно объезжает, путь длиннее на 0,2 м.
 
+![Коробка ниже лидара: без датчиков и с двумя](../assets/hil/low-obstacle-tof.gif)
+
 ## 6. Участок Depot: поддоны и ящики [измерено]
 
 Семь полос обхода у низких предметов (14 целей, 59 поз), 0,25 м/с, карта готовая. Поддоны высотой 0,2 м и ящики лидар не
@@ -202,6 +204,7 @@
 export SIM_IMAGE=rob_box_sim:local SIM_DRI_CARD=/dev/dri/card1
 docker/sim/run_bench.sh low_obstacle              # как у робота: коробки не видно
 SIM_TOF=2 docker/sim/run_bench.sh low_obstacle    # два дальномера вперёд
+SIM_TOF=2 docker/sim/record_video.sh low_obstacle # то же, но с роликом (сцена — scenarios/video.yaml)
 ```
 
 - Место и дальность — `SIM_TOF_HEIGHT` (0.15), `SIM_TOF_PITCH_DEG` (8), `SIM_TOF_RANGE` (1.3). Со `SIM_GLOBAL_MAP=none`
