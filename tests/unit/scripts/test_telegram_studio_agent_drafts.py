@@ -207,3 +207,13 @@ def test_the_brief_keeps_the_agent_on_the_task():
     brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
     for rule in ("Сначала сделай, потом проверяй", "Ты не видишь картинок и видео", "Код студии не изучай"):
         assert rule in brief
+
+
+def test_a_follow_up_right_after_a_draft_is_about_that_draft(routed):
+    """«А сделай другой маршрут» через минуту после черновика агента — о нём, а не второй такой же пост."""
+    taken, send = routed
+    send({"posts": {"p1": draft("p1", time.time() - 60, 77)}}, "А сделай другой маршрут, побыстрее")
+    send({"posts": {"p1": draft("p1", time.time() - 3 * 3600, 77)}}, "А сделай другой маршрут, побыстрее")
+    send({"posts": {"p1": draft("p1", time.time() - 3 * 3600, 77)}}, "А сделай другой маршрут", reply_to=77)
+    send({"posts": {"p1": draft("p1", time.time() - 60, 77, status="approved")}}, "Как дела у робота?")
+    assert [post_id for _note, post_id in taken] == ["p1", "", "p1", ""]

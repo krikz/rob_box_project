@@ -110,7 +110,7 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
 
         if studio_agent.enabled():
             # #6765: слова Шифу получает агент с инструментами в песочнице, а не ответчик без рук
-            studio_agent.take(bot, state_path, runner, note=decision["note"], out=out)
+            studio_agent.take(bot, state_path, runner, note=decision["note"], out=out, post_id=decision.get("post_id") or "")
             return 1
         # reply_to едет и в разговор: по нему и по словам Шифу ответ и кнопка выбирают черновик (#5251).
         runner.submit("reply", cs.reply_to_shifu, bot, state_path, decision["note"], out, decision.get("reply_to"))
@@ -183,9 +183,22 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         post_id, _candidates = intent.target(state, note, reply_to)
         replied = reply_to and post_id and reply_to in intent.message_ids((state.get("posts") or {}).get(post_id, {}))
         if not replied:
-            return dict(base, kind="talk", reply_to=reply_to)
+            return dict(base, kind="talk", reply_to=reply_to, post_id=_just_shown(state, post_id, reply_to))
         action = intent.ACTION_EDIT
     return _decide_action(state, base, action, reply_to)
+
+
+def _just_shown(state: dict, post_id: str, reply_to: Optional[int]) -> str:
+    """Черновик, о котором разговор агенту: reply на него или единственный, показанный только что.
+
+    «А сделай другой маршрут» через минуту после черновика агента — о нём, а не новый пост: без этого агент
+    собрал бы второй такой же пост рядом. Черновик лежит дольше ``intent.LAST_SHOWN_WINDOW`` — разговор общий."""
+    record = (state.get("posts") or {}).get(post_id) or {}
+    if not post_id or record.get("status") != "proposed":
+        return ""
+    if reply_to and reply_to in intent.message_ids(record):
+        return post_id
+    return post_id if time.time() - intent.activity(record) <= intent.LAST_SHOWN_WINDOW else ""
 
 
 def _about_drafts(note: str, reply_to: Optional[int], state: dict) -> bool:
