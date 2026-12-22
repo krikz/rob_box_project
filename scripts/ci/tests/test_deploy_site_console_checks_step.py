@@ -54,6 +54,10 @@ def test_the_step_runs_the_checks_on_the_site_machine_and_never_the_tables() -> 
     assert step["timeout-minutes"] == 3
     run = step["run"]
     assert f"python3 {SCRIPT} --site-local" in run
+    limit = re.search(rf"timeout (\d+) python3 {re.escape(SCRIPT)}", run)
+    assert (
+        limit and int(limit.group(1)) < step["timeout-minutes"] * 60
+    ), "свой срок скрипта короче срока шага: иначе зависший ssh оборвёт шаг красным, а не предупреждением"
     assert '--gateway-ssh "ros2@${{ env.main_pi_ip }}"' in run and '--ssh-options "$SSH_OPTS"' in run
     assert "--tables" not in run, "сверка таблиц сразу после выкатки вешает zenohd (zenoh#2581)"
     assert "sshpass" not in run, "у раннера ключ: пароль в строке команды не нужен"
@@ -69,7 +73,7 @@ def test_the_step_stands_after_the_console_step_and_the_wait_and_before_the_clea
 def test_the_step_cannot_fail_the_deploy() -> None:
     run = _step()["run"]
     assert "exit 1" not in run and "exit $" not in run
-    assert re.search(r'report="\$\(python3 .*\)" \|\| true', run, re.S), "код скрипта (1 — FAIL строки) не роняет шаг"
+    assert re.search(r'report="\$\(timeout \d+ python3 .*\)" \|\| true', run, re.S), "код скрипта не роняет шаг"
     for line in run.splitlines():
         if "grep" in line and "|" in line and not line.strip().startswith("if "):
             assert "|| true" in line, f"grep без совпадений вернёт 1: {line.strip()}"

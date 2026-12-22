@@ -1418,7 +1418,9 @@ jobs:
         if: '!inputs.dry_run'
         timeout-minutes: 3
         run: |
-          report="$(python3 scripts/quest/site_trial_checks.py --site-local \
+          # Свой срок короче timeout-minutes шага: зависший ssh на Main (Wi-Fi через проброс роутера, #5952) иначе оборвал
+          # бы шаг красным; так — предупреждение «не дошли до итога», код 0.
+          report="$(timeout 150 python3 scripts/quest/site_trial_checks.py --site-local \
             --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" 2>&1)" || true
           printf '%s\n' "$report"
           {
