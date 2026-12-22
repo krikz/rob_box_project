@@ -64,6 +64,10 @@ def test_variations_land_on_phrase_boundaries_without_restarting_the_track():
     assert len([e for e in rig.events if e["event"] == "started" and e["track_id"] == first["track_id"]]) == 1
     assert not [w for w in rig.log.warnings() if "[live]" in w]
     assert any("source=synth" in m for _, m in rig.log.lines)  # пометка сета дошла через обёртку
+    infos = [m for level, m in rig.log.lines if level == "info" and "[live]" in m]
+    assert any(" код: Clock.bpm = " in m for m in infos)  # Ж4: карточка кода до первой смены
+    landed = [m for m in infos if "встала на долю" in m]
+    assert len(landed) == len(expected) and all(">>" in m or "код тот же" in m for m in landed)
 
 
 def test_variation_with_other_deck_slots_is_skipped_loudly():
