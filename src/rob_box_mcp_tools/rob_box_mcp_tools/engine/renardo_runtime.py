@@ -64,6 +64,8 @@ CRITICAL_SYNTHS: tuple = (
     "noise", "scatter", "orient", "creep", "play1", "play2",
     # палитра движка v2 (ADR-0152 PR-6): лиды и бас семей тембров, в прелоаде робота
     "kalimba", "hoover", "keys", "jbass",
+    # ядро 0.7.221 (#6884 Б3): лид «яркой» семьи клуба и breaks — стил-пэн
+    "steeldrum",
 )
 
 #: Уровень мастер-фейдера ``masterfilter`` (узел 999) по умолчанию — ровно дефолт ``gain`` в
