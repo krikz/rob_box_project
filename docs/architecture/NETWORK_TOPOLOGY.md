@@ -138,7 +138,7 @@ ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
 | 4317 | Приём трассировок |
 | 5000 | Реестр образов |
 
-Снаружи у робота открыты только пробросы на его роутере: ssh трёх плат и порт 8000 ([таблица](../runbooks/katana-address-move.md#91-пробросы-на-роутере-робота)), порты метрик ([таблица](../runbooks/katana-address-move.md#101-пробросы-на-роутере-робота)).
+Снаружи у робота открыты только пробросы на его роутере: ssh трёх плат и порт 8000 ([таблица](../runbooks/katana-address-move.md#91-пробросы-на-роутере-робота)), порты метрик ([таблица](../runbooks/katana-address-move.md#101-пробросы-на-роутере-робота)). Пробросы ssh ведут на Wi-Fi-адреса плат, пробросы метрик — на проводные: ssh молчит, а метрики отвечают — отказал Wi-Fi платы, сама она работает.
 
 ## 5. Вход по ssh
 
@@ -153,7 +153,7 @@ ssh ros2@10.1.1.10
 ```
 
 - Сеанс замирает сразу после входа — [katana-address-move.md §9.6](../runbooks/katana-address-move.md#96-сеанс-ssh-замирает-сразу-после-входа).
-- Плата не отвечает — [vision-pi-down-recovery.md](../runbooks/vision-pi-down-recovery.md).
+- Плата не отвечает — [board-not-responding.md](../runbooks/board-not-responding.md).
 
 ---
 

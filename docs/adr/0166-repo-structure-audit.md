@@ -158,7 +158,7 @@
 - **Три проверялки ссылок**: `scripts/diagnostics/check_links.py`, `check_broken_links.sh`, `fix_broken_links.py` (0 ссылок из кода). ADR-0163 §5 требует link-check в каждом PR переноса — оставить одну (`check_links.py`), две удалить.
 - **`scripts/dialog/` и `scripts/dialogue/`** — два каталога про одно (диалог v2 без робота). `dialogue/` — 4 файла консоли поверх `dialog/dry_stand.py`. Слить в `scripts/dialog/console/` (правка `G-Dialog-Core-Package.yml`, `packaging/`, README).
 - **`scripts/tests/`** (2 yaml-фикстуры cold-start) рядом с `scripts/testing/` — перенести в `tests/vision/cold_start/fixtures/` (правка `vision-cold-start-test.yml:98` и `paths:`).
-- **Корень `scripts/`**: `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh` — разложить по подкаталогам (`testing/`, `docs/`, `monitoring/`).
+- **Корень `scripts/`**: `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh` — разложить по подкаталогам (`testing/`, `docs/`, `monitoring/`). **22.12.2026:** `vision_pi_healthcheck.sh` не перенесён, а заменён — `scripts/monitoring/board_snapshot.sh`.
 - `scripts/README.md` описывает `patch_*_workflows.sh` как живые — поправить вместе с §5.1.
 
 ---
