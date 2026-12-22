@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -57,13 +58,17 @@ case "$1" in
         ;;
     logs)
         name="${*: -1}"
-        # `docker logs --since <время старта>` — журнал только текущего запуска из $FAKE_DIR/logs_run_<имя>, если он есть.
-        if [[ "$*" == *"--since 20"* ]] && [ -f "$FAKE_DIR/logs_run_$name" ]; then
-            cat "$FAKE_DIR/logs_run_$name"
+        # Журнал со временем строк — $FAKE_DIR/logs_at_<имя>, строка «<RFC 3339> <текст>»: --since (время или «10m»)
+        # отбирает их, как настоящий docker.
+        if [ -f "$FAKE_DIR/logs_at_$name" ]; then
+            since=""
+            [ "$2" = "--since" ] && since="$3"
+            [[ "$since" =~ ^([0-9]+)m$ ]] && since=$(date -u -d "-${BASH_REMATCH[1]} min" +%Y-%m-%dT%H:%M:%SZ)
+            LC_ALL=C awk -v since="$since" '($1 "") >= since {sub(/^[^ ]+ /, ""); print}' "$FAKE_DIR/logs_at_$name"
             exit 0
         fi
-        [ -f "$FAKE_DIR/logs_$name" ] && cat "$FAKE_DIR/logs_$name"
-        exit 0
+        [ -f "$FAKE_DIR/logs_$name" ] || exit 0
+        exec cat "$FAKE_DIR/logs_$name"  # читатель ушёл раньше конца — SIGPIPE, как у настоящего docker
         ;;
     stats)
         echo "oak-d=78.12%"
@@ -533,25 +538,72 @@ PREVIOUS_RUN_CEILING = (
 )
 
 
+def restarted(board, name: str, previous: str, current: str) -> None:
+    """Контейнер перезапущен минуту назад (stop/start): в журнале строки прошлого запуска и текущего."""
+    started = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+    def stamp(moment: datetime) -> str:
+        return moment.strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
+
+    def stamped(text: str, moment: datetime) -> str:
+        return "".join(f"{stamp(moment)} {line}\n" for line in text.splitlines())
+
+    (board.data / f"started_{name}").write_text(stamp(started) + "\n", encoding="utf-8")
+    (board.data / f"logs_at_{name}").write_text(
+        stamped(previous, started - timedelta(seconds=20)) + stamped(current, started + timedelta(seconds=20)),
+        encoding="utf-8",
+    )
+
+
 def test_errors_of_the_previous_run_are_not_reported_as_current(board):
-    started = "2026-12-22T14:22:38.497973650Z\n"
-    (board.data / "started_ceiling-camera").write_text(started, encoding="utf-8")
-    (board.data / "logs_ceiling-camera").write_text(
-        PREVIOUS_RUN_CEILING + "[INFO] [usb_cam]: camera ready\n", encoding="utf-8"
+    face = (board.data / "logs_vision-face").read_text(encoding="utf-8")
+    restarted(board, "ceiling-camera", PREVIOUS_RUN_CEILING, "[INFO] [usb_cam]: camera ready\n")
+    restarted(
+        board, "vision-face", "[ERROR] [vision_face]: HEF loader failed: RuntimeError('hailort_service gone')\n", face
     )
-    (board.data / "logs_run_ceiling-camera").write_text("[INFO] [usb_cam]: camera ready\n", encoding="utf-8")
-    (board.data / "started_vision-face").write_text(started, encoding="utf-8")
-    old_face = (board.data / "logs_vision-face").read_text(encoding="utf-8")
-    (board.data / "logs_vision-face").write_text(
-        "[ERROR] [vision_face]: HEF loader failed: RuntimeError('hailort_service gone')\n" + old_face, encoding="utf-8"
-    )
-    (board.data / "logs_run_vision-face").write_text(old_face, encoding="utf-8")
     result = board()
     verdicts = lines(result)
     ceiling = next(line for line in result.stdout.splitlines() if line.startswith("[7] потолочная камера"))
     assert "process has died" not in ceiling and "Failed to publish" not in ceiling, ceiling
     assert verdicts["8"] == "PASS", result.stdout
     assert result.returncode == 0, result.stdout
+
+
+def test_the_ten_minute_window_does_not_reach_into_the_previous_run(board):
+    """Окно «за 10 минут» сразу после перезапуска захватывало остановку: кабель камеры, «process has died», старый fps."""
+    face = (board.data / "logs_vision-face").read_text(encoding="utf-8")
+    restarted(board, "oak-d", "[ERROR] [oak]: X_LINK_ERROR on stream rgb\n", "[INFO] [oak]: Camera ready\n")
+    restarted(
+        board, "vision-face", "[vision_face]: 👤 Встреча: прошлая\n[ERROR] [vision_face-1]: process has died\n", face
+    )
+    restarted(board, "led-matrix", "face.metrics scene=sleep fps=3.0\n", "face.metrics scene=idle fps=25.1\n")
+    result = board()
+    verdicts = lines(result)
+    assert (verdicts["2"], verdicts["9"], verdicts["10"]) == ("PASS", "INFO", "PASS"), result.stdout
+    assert "person=p17" in result.stdout and "Встреча: прошлая" not in result.stdout
+    assert result.returncode == 0, result.stdout
+
+
+def test_errors_of_the_current_run_fail_right_after_a_restart(board):
+    restarted(board, "oak-d", "[INFO] [oak]: Camera ready\n", "[ERROR] [oak]: X_LINK_ERROR on stream rgb\n")
+    restarted(board, "vision-face", "", "[ERROR] [vision_face-1]: process has died\n")
+    restarted(
+        board, "led-matrix", "face.metrics scene=idle fps=25.1\n", "[led_matrix_driver]: LED matrix initialized\n"
+    )
+    result = board()
+    verdicts = lines(result)
+    assert (verdicts["2"], verdicts["9"], verdicts["10"]) == ("FAIL", "FAIL", "FAIL"), result.stdout
+
+
+def test_an_error_at_the_start_of_a_long_log_is_not_lost(board):
+    """``docker logs | grep -q`` под pipefail: grep выходит на первой строке, и найденная ошибка читалась как «нет»."""
+    noise = "[INFO] [vision]: кадр обработан, детекций нет\n" * 20_000
+    for name, error in (("vision-hailo", "HEF loader failed: RuntimeError('x')"), ("vision-face", "process has died")):
+        journal = board.data / f"logs_{name}"
+        journal.write_text(f"[ERROR] {error}\n{noise}{journal.read_text(encoding='utf-8')}", encoding="utf-8")
+    result = board()
+    verdicts = lines(result)
+    assert (verdicts["8"], verdicts["9"]) == ("FAIL", "FAIL"), result.stdout
 
 
 def test_without_start_time_the_whole_log_is_read_as_before(board):
