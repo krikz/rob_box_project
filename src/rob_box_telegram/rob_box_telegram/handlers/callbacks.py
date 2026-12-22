@@ -5,7 +5,9 @@ handlers/callbacks.py — Inline keyboard callback handlers (movement, quick act
 After Phase 6 v2 / W7 the Telegram node is a thin transport: every
 callback intent that needs to invoke a tool (status / pose / waypoints /
 stop / volume) is forwarded as plain text to ``/voice/stt/utterance`` so
-the unified dialogue pipeline can run it. Movement and camera callback
+the unified dialogue pipeline can run it. It carries the chat id, like the
+slash command of the same name: without it the reply is spoken in the room
+instead of being written to the chat. Movement and camera callback
 actions stay here because they talk directly to ROS topics.
 """
 
@@ -210,32 +212,31 @@ async def _handle_quick(query, context, action: str) -> None:
             await query.message.reply_text("⚠️ Карта ещё не построена")
 
     elif action == "status":
-        node.forward_to_stt("/status")
+        node.forward_to_stt("/status", chat_id=query.message.chat_id)
         await query.message.reply_text("📤 Запрос статуса отправлен...")
 
     elif action == "pose":
-        node.forward_to_stt("/pose")
+        node.forward_to_stt("/pose", chat_id=query.message.chat_id)
         await query.message.reply_text("📤 Запрос позиции отправлен...")
 
     elif action == "waypoints":
-        node.forward_to_stt("/waypoints")
+        node.forward_to_stt("/waypoints", chat_id=query.message.chat_id)
         await query.message.reply_text("📤 Запрос списка вейпоинтов отправлен...")
 
     elif action == "control":
         await query.message.reply_text("🎮 Пульт управления:", reply_markup=MOVEMENT_KEYBOARD)
 
     elif action == "stop_nav":
-        node.forward_to_stt("/stop")
+        node.forward_to_stt("/stop", chat_id=query.message.chat_id)
         await query.message.reply_text("⏹ Команда остановки отправлена...")
 
 
 async def _handle_volume(query, context, direction: str) -> None:
     """Handle volume up/down buttons — forward the intent to the dialogue pipeline."""
     node = _node(context)
-
-    delta = 10 if direction == "up" else -10
-    node.forward_to_stt(f"/volume {direction}")
-    await query.message.reply_text(f"🔊 Volume {direction} (Δ={delta:+d}) — forwarded")
+    node.forward_to_stt(f"/volume {direction}", chat_id=query.message.chat_id)
+    # На сколько изменить громкость, решает диалог (шаг тула — в дБ), поэтому числа в ответе нет.
+    await query.message.reply_text("🔊 Запрошено: громче" if direction == "up" else "🔉 Запрошено: тише")
 
 
 # ─── AV-24: floor-кнопки из /avatar ────────────────────────────────────────
