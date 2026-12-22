@@ -545,6 +545,10 @@ check "on: шесть сервисов пересозданы с compose.hil.yam
 check "on: порядок замок → stop моторов → sim time → сим" \
     '[ -n "$L_LOCK" ] && [ -n "$L_STOPM" ] && [ -n "$L_SIMUP" ] && [ "$L_STOPM" -lt "$L_SIMTIME" ] && [ "$L_SIMTIME" -lt "$L_SIMUP" ] && [ "$L_LOCK" -lt "$L_STOPSSH" ]'
 # Ранний /hil/state (#6904): после замка и до остановки моторов, в teleop (его on не пересоздаёт), со сроком ros_tool.sh.
+# Мир раннего /hil/state (#6905): Depot (HIL_EXPECT_WORLD) — без поля world, иначе имя файла без каталога и .sdf.
+EARLY_FN=$(sed -n '/^early_state_msg() {/,/^}/p' "$REPO_ROOT/scripts/hil/hil.sh")
+check "on: ранний /hil/state — для Depot без world, иначе имя файла мира (#6905)" \
+    '[ "$(HIL_EXPECT_WORLD=depot HIL_SIM_WORLD=polygon bash -c "$EARLY_FN; early_state_msg")" = "{\"v\": 1, \"on\": true}" ] && [ "$(HIL_EXPECT_WORLD= HIL_SIM_WORLD=local/building_people.sdf bash -c "$EARLY_FN; early_state_msg")" = "{\"v\": 1, \"on\": true, \"world\": \"building_people\"}" ]'
 L_EARLY=$(line_of "docker exec -d 'teleop' /ros_scripts/ros_tool.sh -t '240' ros2 topic pub -r 0.5 /hil/state std_msgs/msg/String" "$WORK/ssh.log")
 check "on: ранний /hil/state — после замка, до остановки ros2-control, мир polygon, срок 240 с (#6904)" \
     '[ -n "$L_EARLY" ] && [ "$L_LOCK" -lt "$L_EARLY" ] && [ "$L_EARLY" -lt "$L_STOPSSH" ] && grep -qF "{\"v\": 1, \"on\": true, \"world\": \"polygon\"}" "$WORK/ssh.log" && grep -q "ранний /hil/state для консоли площадки (teleop, до 240 с)" "$WORK/out.log"'

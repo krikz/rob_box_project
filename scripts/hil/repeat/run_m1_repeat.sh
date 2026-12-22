@@ -199,7 +199,8 @@ pull_before_off() {
     local cancel_line
     cancel_line=$(grep -a "цель снимаю" "$ART/followpath_watchdog.log" 2>/dev/null | tail -n 1)
     if [ -n "$cancel_line" ]; then
-        log "WATCHDOG_CANCEL ${cancel_line:0:300}"
+        # Строку целиком: срез ${…:0:N} в Git Bash режет по байтам посреди кириллицы (22.12).
+        log "WATCHDOG_CANCEL $cancel_line"
     fi
     python3 -X utf8 -c '
 import pathlib, sys

@@ -1075,6 +1075,8 @@ def test_watchdog_log_is_pulled_before_off():
     assert '"$ART/followpath_watchdog.log"' in pull
     assert pull.index('"$ART/nav2.log"') < pull.index('"$ART/followpath_watchdog.log"')
     assert "WATCHDOG_CANCEL" in pull
+    # строка целиком: срез по байтам в Git Bash ломал кириллицу
+    assert "${cancel_line:0:" not in pull
     # журнала сторожа нет — это не провал артефактов: условие ARTIFACTS_ON_HOST его не требует
     cond = pull[pull.index("if [ -s \"$ART/route.log\" ]"):]
     cond = cond[:cond.index("then")]
