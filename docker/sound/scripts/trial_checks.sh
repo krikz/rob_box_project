@@ -367,17 +367,30 @@ check_health_alert() {
 }
 
 check_score_pack() {
-    local lock marker expected first df_h df_i
+    local lock marker expected first df_h df_i probe bad_titles bad_composers rows names
     lock="$REPO_DIR/docker/vision/scripts/resource_pack/score_library.lock.json"
     marker="$SCORES/.complete"
     expected=$(grep -m 1 -o '[0-9a-f]\{64\}' "$lock" 2>/dev/null)
     first=$(head -n 1 "$marker" 2>/dev/null)
     df_h=$(df -h --output=used,avail,pcent "$SCORES" 2>/dev/null | tail -n 1 | tr -s ' ')
     df_i=$(df --output=iused,iavail,ipcent "$SCORES" 2>/dev/null | tail -n 1 | tr -s ' ')
-    if [ -n "$expected" ] && [ "$first" = "$expected" ]; then
-        verdict 11 "пак партитур" INFO "версия по lock чекаута ($(sed -n '2p' "$marker")); место:${df_h}; inode:${df_i}"
+    # Названия и авторы, которые голос не прочтёт как есть (#6855: кракозябры PDMX.csv, имя файла вместо названия).
+    # Считает ядро голоса (works.readable_title, с 0.7.201) по тому же индексу, что читает робот; в паке 2026.12.22.1
+    # таких названий 17, авторов 0. Нет ответа (ядро старше, индекса нет) — «не проверены», не отказ.
+    # shellcheck disable=SC2016  # код Python, раскрывать нечего
+    probe=$(docker exec voice-assistant /ros_scripts/ros_tool.sh -t 60 python3 -c \
+        'import sqlite3; from rob_box_music.works import readable_title as r; c = sqlite3.connect("file:/opt/rob_box/scores/score_index.db?mode=ro", uri=True); rows = c.execute("SELECT title, composer FROM score_index").fetchall(); print(sum(r(t or "") != (t or "") for t, _ in rows), sum(r(x or "") != (x or "") for _, x in rows), len(rows))' \
+        2>/dev/null | tail -n 1)
+    read -r bad_titles bad_composers rows <<<"$probe"
+    if [[ "${bad_titles:-}" =~ ^[0-9]+$ && "${bad_composers:-}" =~ ^[0-9]+$ && "${rows:-}" =~ ^[0-9]+$ ]]; then
+        names="нечитаемых названий $bad_titles, авторов $bad_composers из $rows"
     else
-        verdict 11 "пак партитур" WARN "маркер ${first:0:12}… ≠ lock ${expected:0:12}… — запись soft, сет по теме на RTTTL; место:${df_h}; inode:${df_i}"
+        names="имена не проверены: ${probe:-нет ответа}"
+    fi
+    if [ -n "$expected" ] && [ "$first" = "$expected" ]; then
+        verdict 11 "пак партитур" INFO "версия по lock чекаута ($(sed -n '2p' "$marker")); $names; место:${df_h}; inode:${df_i}"
+    else
+        verdict 11 "пак партитур" WARN "маркер ${first:0:12}… ≠ lock ${expected:0:12}… — запись soft, сет по теме на RTTTL; $names; место:${df_h}; inode:${df_i}"
     fi
 }
 
