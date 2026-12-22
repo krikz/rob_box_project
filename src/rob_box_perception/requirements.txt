@@ -1,4 +1,4 @@
-# DeepSeek API (совместимо с OpenAI SDK)
-openai>=3.67.0
 # Timezone support (TimeAwarenessProvider)
 pytz
+# openai убран 22.12.2026: rob_box_perception его не импортирует (проба в образах vision-hailo, perception и
+# sensor-bridge на роботе — импорт всех модулей пакета, openai не загружается; vision_llm ходит через urllib).

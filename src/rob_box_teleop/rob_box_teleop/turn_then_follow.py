@@ -21,8 +21,8 @@ from rob_box_teleop.turn_in_place import REAR_AXLE_X_M, free_spin, turn_before_f
 Point = Tuple[float, float]
 Pose = Tuple[float, float, float]
 
-#: Имена узлов — те же, что в navigate_to_pose_w_replanning.xml.
-SPIN = "TurnSpin"
+#: Имена узлов — те же, что в navigate_to_pose_w_replanning.xml (разворот — штатный Spin с is_recovery="false").
+SPIN = "Spin"
 FOLLOW = "FollowPath"
 #: Робот «стоит»: пороги движения защиты (proximity.Thresholds), не новый допуск.
 STILL_V_MPS = 0.03
@@ -45,7 +45,7 @@ def next_bt_node(
 ) -> Tuple[str, Optional[float]]:
     """Следующий узел дерева и угол разворота.
 
-    Путь есть, сдвиг с начала цели не больше нуля, корпус стоит. Тогда ``("TurnSpin", угол)``,
+    Путь есть, сдвиг с начала цели не больше нуля, корпус стоит. Тогда ``("Spin", угол)``,
     если цель позади и смотрит от текущего курса дальше ±90° (``goal_yaw`` — курс цели в системе
     ``pose``, ``None`` — неизвестен), а дуга разворота свободна. Иначе ``("FollowPath", None)``:
     едем как раньше, фиксированный Spin не вставляется. Отрицательный прогресс (откат) — тот же

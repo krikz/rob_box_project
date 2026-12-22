@@ -6,7 +6,7 @@
 
 ## 📊 Статистика
 
-- **Всего звуков:** 51 файл
+- **Всего звуков:** 54 MP3 — 53 из `sound_catalog.json` и `muffled.mp3` (звук кода, в каталог не входит)
 - **Общая длительность:** 89.83 секунд (~1.5 минуты)
 - **Средняя длительность:** 1.76s
 - **Диапазон:** 0.061s - 12.353s
@@ -177,7 +177,7 @@ SOUND_DESCRIPTIONS = {
     "confused": "Confused robot questioning sound (Audionauten)",
     "angry_1": "Angry robot emotional sound (charonfaustinus)",
     "thinking": "Robot thinking/processing sound (charonfaustinus)",
-    # ... и т.д. для всех 51 звука
+    # ... и т.д. для всех звуков каталога
 }
 ```
 
@@ -235,10 +235,10 @@ SOUND_GROUPS = {
 
 В этой директории:
 - **sound_catalog.json** - полный каталог с метаданными (duration, author, license, usage)
-- **measure_durations.py** - утилита для измерения длительности (mutagen)
+- **make_backup_beep.py** - бипер заднего хода (`backup_beep.mp3`, `backup_beep_fast.mp3`), сгенерирован кодом
 - **muffled.mp3** + **make_muffled.py** - earcon тишины (#3984): короткий низкий приглушённый звук вместо «услышал»,
   пока робот молчит; сгенерирован кодом (numpy + ffmpeg), в `sound_catalog.json` не входит (звук кода, не выбор LLM)
-- **51 MP3 файла** - все звуки робота
+- **54 MP3** - все звуки робота
 
 ---
 

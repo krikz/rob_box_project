@@ -45,7 +45,7 @@ case "${1:-}" in
         # контейнера. Срок timeout длиннее записи: рекордер кончает сам, timeout — на случай, если он завис.
         docker exec -d -e ZENOH_SESSION_CONFIG_OUT="$DIR/session.json5" "$CONTAINER" \
             /ros_scripts/ros_with_namespace.sh bash -c \
-            "source /opt/ros/\${ROS_DISTRO:-humble}/setup.bash; exec timeout -s INT $((seconds + 15)) python3 $DIR/probe_recorder.py $DIR/record.csv $seconds >$DIR/recorder.log 2>&1"
+            "source /opt/ros/\${ROS_DISTRO:?в контейнере не задан ROS_DISTRO}/setup.bash; exec timeout -s INT $((seconds + 15)) python3 $DIR/probe_recorder.py $DIR/record.csv $seconds >$DIR/recorder.log 2>&1"
         for _ in $(seq "$((START_WAIT_S * 2))"); do
             if in_container "grep -q 'RECORDER пишет' $DIR/recorder.log 2>/dev/null"; then
                 in_container "grep RECORDER $DIR/recorder.log"

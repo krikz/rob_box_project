@@ -96,7 +96,7 @@ SMOKE_NODE_SNIPPET = (
     "rclpy.init(); node = QuestNode(); node.destroy_node(); rclpy.shutdown()"
 )
 SMOKE_NODE_TIMEOUT_S = 90
-# Метки отпечатка входов (#6302): ставят последние строки docker/sound/quest/Dockerfile, значение считает
+# Метки отпечатка входов (#6302): ставят последние строки docker/site/quest/Dockerfile, значение считает
 # scripts/build/build.py по группам source_hash записи quest в docker/build-manifest.yaml. По отпечатку шаг выкатки
 # «консоль следует за чекаутом» узнаёт, та же ли консоль по содержимому; образ без него шаг прежним не сочтёт.
 FINGERPRINT_LABEL = "rob-box.source-hash"
@@ -159,7 +159,7 @@ def arch_of(platform: str) -> str:
 
 
 def service_tag(tag: str, ros_distro: str, platform: str = PLATFORM) -> str:
-    """Имя тега службы под платформу площадки: `quest-humble-dev-b8462e5-amd64`."""
+    """Имя тега службы под платформу площадки: `quest-lyrical-dev-b8462e5-amd64`."""
     return f"{SERVICE}-{ros_distro}-{tag}-{arch_of(platform)}"
 
 

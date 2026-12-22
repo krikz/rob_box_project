@@ -239,12 +239,13 @@ RecoveryNode (1 retry) — третья ступень: Wait
 
 ```
 docker/main/config/nav2/
-├── nav2_params.yaml                # Основная конфигурация
-├── local_costmap_params.yaml      # Локальная costmap
-├── global_costmap_params.yaml     # Глобальная costmap
+├── nav2_params.yaml                # Вся конфигурация Nav2, обе costmap — в нём же
+├── speed_025.yaml                  # Оверлей скорости 0.25: только с NAV2_SPEED_OVERLAY в .env
+├── speed_zones.yaml                # Оверлей зон скорости: только с NAV2_SPEED_MASK_YAML
 └── behavior_trees/
     ├── navigate_to_pose_w_replanning.xml
-    └── navigate_through_poses.xml
+    ├── navigate_through_poses.xml
+    └── follow_person.xml
 ```
 
 ### Настройка для rob_box
@@ -306,8 +307,8 @@ docker run --rm -it \
   -v $(pwd)/config:/config/shared:ro \
   -v $(pwd)/config/nav2:/config/nav2:ro \
   -v $(pwd)/maps:/maps:ro \
-  ghcr.io/krikz/rob_box:nav2-humble-latest \
-  /scripts/start_nav2.sh
+  ghcr.io/krikz/rob_box:nav2-lyrical-latest \
+  /scripts/start_nav2_direct.sh
 ```
 
 ### Последовательность запуска
@@ -492,7 +493,7 @@ ros2 service call /global_costmap/clear_entirely_global_costmap std_srvs/srv/Emp
 ros2 topic echo /local_costmap/costmap --once
 
 # Уменьшить inflation_radius в конфигурации
-# docker/main/config/nav2/local_costmap_params.yaml
+# docker/main/config/nav2/nav2_params.yaml, local_costmap → inflation_layer
 inflation_radius: 0.4  # было 0.55
 
 # Очистить local costmap
@@ -630,9 +631,9 @@ sim_time: 1.0                 # Короткое предсказание
 
 - **Dockerfile**: `docker/main/nav2/Dockerfile`
 - **Конфигурация**: `docker/main/config/nav2/nav2_params.yaml`
-- **Costmaps**: `docker/main/config/nav2/*_costmap_params.yaml`
+- **Costmaps**: секции `local_costmap` и `global_costmap` в `docker/main/config/nav2/nav2_params.yaml`
 - **Behavior Trees**: `docker/main/config/nav2/behavior_trees/*.xml`
-- **Startup скрипт**: `docker/main/scripts/nav2/start_nav2.sh`
+- **Startup скрипт**: `docker/main/scripts/nav2/start_nav2_direct.sh`
 - **Docker Compose**: `docker/main/docker-compose.yaml`
 
 ## 🔗 Ресурсы

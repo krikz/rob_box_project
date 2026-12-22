@@ -1,6 +1,7 @@
 """Тесты ``research/score_corpus_stats.py`` (ADR-0154 PR-6): библиотека JSON → строки для перевыучивания таблиц §3.4.
 
-``python -m pytest scripts/music/test_score_corpus_stats.py -v -o pythonpath=src/rob_box_music``. Материал — синтетический.
+``python -m pytest scripts/music/test_score_corpus_stats.py -v`` — пакет ``rob_box_music`` из пина или чекаута ядра на ``PYTHONPATH`` (``scripts/music/core_music.py``, #4932).
+Материал — синтетический.
 """
 
 from __future__ import annotations

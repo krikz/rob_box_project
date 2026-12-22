@@ -397,7 +397,6 @@ torch.set_num_threads(4)  # Используйте все ядра Pi 5
 - **Model Download:** https://models.silero.ai/models/tts/ru/v4_ru.pt
 - **Тестовый скрипт:** `src/rob_box_voice/scripts/test_tts_voices.py`
 - **Исследование Pi 5:** `docs/development/SILERO_TTS_RASPBERRY_PI.md`
-- **Обучение моделей:** `docs/development/CUSTOM_TTS_TRAINING.md`
 
 ## Заключение
 

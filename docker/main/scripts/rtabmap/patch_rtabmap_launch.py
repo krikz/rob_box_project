@@ -16,7 +16,7 @@ Why not ``cfg:=rtabmap.ini`` (removed in #4495, it was never applied):
     showed rtabmap defaults instead of the ini values.
   * Even a working ini is invisible to ``ros2 param get`` on the rtabmap node: CoreWrapper
     declares ROS parameters with rtabmap DEFAULTS and only explicit overrides change them
-    (rtabmap_ros 0.23.13 rtabmap_slam/src/CoreWrapper.cpp, ``onInit``).
+    (rtabmap_ros 0.23.13 rtabmap_slam/src/CoreWrapper.cpp, ``onInit``; та же 0.23.13 и в образе Lyrical — замер 21.12).
   * CoreWrapper rewrites ``config_path`` with ALL its parameters on shutdown
     (``CoreWrapper::saveParameters``): the ini is a file rtabmap itself owns, not a config.
   Priority, when both exist: explicit ROS parameter > ini ``[Core]`` > rtabmap default.
@@ -97,8 +97,8 @@ RTABMAP_PARAMS = {
 #   Odom/ResetCountdown=1 (#4495, HIL Depot 06.11): without it, after one failed registration
 #   (fast in-place turn, far walls) ICP odometry stayed `lost` for the rest of the run (8309 of
 #   8946 frames). With 1 it resets after one lost frame and resumes from the last good pose.
-#   deskewing (#4617): ROS parameter of the node, default false in humble
-#   (rtabmap_odom icp_odometry.cpp, constructor deskewing_(false)). Not Odom/Deskewing:
+#   deskewing (#4617): ROS parameter of the node, default false (rtabmap_odom 0.23.13 icp_odometry.cpp,
+#   constructor deskewing_(false); the Lyrical image carries the same 0.23.13 - checked 21.12). Not Odom/Deskewing:
 #   that core flag is already true and only deskews a cloud that already has per-point
 #   times. With deskewing true and guess_frame_id set (compose odom_guess_frame_id:=odom),
 #   callbackScan projects the LaserScan through TF over scan.time_increment. slerp and

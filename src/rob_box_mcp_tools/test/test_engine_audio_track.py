@@ -73,7 +73,9 @@ def test_library_track_starts_finishes_and_frees_its_buffer():
     facts = {"enabled": False, "title": "Космос", "source": "generated", "bpm": None}
     assert deck.owner.play(program, dj=facts, once=True)["ok"]
     assert deck.samples.loaded == [WAV]  # буфер — до exec, абсолютный путь как есть
-    _fire(deck.clock, 24.0 + 0.5)  # форма встала на 12 (кратно 12), конец файла — 24
+    # клок на 10 → set_time 11.5 (запас старта 0,5 с = 0.5 доли при 60 bpm, #3609) → форма встала на 12 (кратно 12),
+    # конец файла — 24
+    _fire(deck.clock, 12.0 + 0.5)
     assert _names(deck.raw) == ["started"]
     now = deck.owner.now_playing()
     assert now["playing"] and now["length_s"] == 12.0 and now["source"] == "generated"

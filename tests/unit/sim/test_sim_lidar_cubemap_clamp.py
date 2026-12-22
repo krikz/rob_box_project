@@ -1,7 +1,8 @@
 """Образ сима кладёт зажим выборки на кубокарту лидара Ogre2 (#5003, #5248, #6302).
 
 Без ``tex_address_mode clamp`` у текстур второго прохода ``GpuRaysScan2nd`` лидар Gazebo отдаёт ложное препятствие
-на ребре кубокарты. На Humble (Fortress 6.6.4) это лечит ``docker/sim/fortress_gpu_lidar_clamp.patch`` — правка из
+на ребре кубокарты. На Humble (Fortress 6.6.4) и на Jetty это лечит ``docker/sim/gpu_lidar_clamp.patch`` (до уборки 21.12 —
+``fortress_gpu_lidar_clamp.patch``) — правка из
 gazebosim/gz-rendering#1319. При переносе сима на Gazebo Jetty (Lyrical) шаг выпал: путь материала другой, и в
 Dockerfile осталась строка «патч не применяется к Jetty». Он применяется — без нечёткости, со смещением.
 
@@ -24,7 +25,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 DOCKERFILE = REPO / "docker" / "sim" / "Dockerfile"
-PATCH = REPO / "docker" / "sim" / "fortress_gpu_lidar_clamp.patch"
+PATCH = REPO / "docker" / "sim" / "gpu_lidar_clamp.patch"
 #: Материал лидара в пакете ros-lyrical-gz-rendering-vendor.
 MATERIAL = "/opt/ros/lyrical/opt/gz_rendering_vendor/share/gz/gz-rendering/ogre2/media/materials/scripts/gpu_rays.material"
 #: cubeUVTex и шесть граней кубокарты (tex0..tex5) второго прохода.

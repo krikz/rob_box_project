@@ -109,19 +109,19 @@ git check-ignore -v scripts/dialogue/.env
 ## Требования
 
 * Python 3.10+ (лаунчеры сами берут `.venv` из корня репозитория, если он есть). Замер #4245: тесты ядра из пакета
-  зелёные на 3.11.0 и 3.12.6; робот - 3.10 (ROS Humble).
+  зелёные на 3.11.0 и 3.12.6; робот - 3.14 (ROS 2 Lyrical с 21.12.2026, до того 3.10 на Humble).
 * Пакеты: `openai`, `httpx`, `pyyaml` (зависимости `rob_box_llm`). ROS2 **не нужен** - `rclpy` не импортируется.
 
-Два способа взять ядро:
+Ядро ставится пакетом из репозитория ядра — тем же тегом, что у робота (строка `rob_box_dialog_core@vX.Y.Z`
+в `docker/sound/voice_assistant/Dockerfile`, ADR-0167):
 
 ```bash
-# 1. ядро одним пакетом (ADR-0160 §8 К1, #4245) - стенд и консоль берут его, а не src/
 python3 -m venv .venv
-.venv/Scripts/pip install ./packaging/dialog-core
-# или без чекаута: pip install "git+https://github.com/krikz/rob_box_project@develop#subdirectory=packaging/dialog-core"
-
-# 2. без пакета - ничего ставить, кроме openai/httpx/pyyaml, не нужно
+PIN=$(grep -oE 'rob_box_dialog_core@v[0-9.]+' docker/sound/voice_assistant/Dockerfile | head -1 | cut -d@ -f2)
+.venv/Scripts/pip install "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@${PIN}"
 ```
+
+Без поставленного пакета стенд кладёт в `sys.path` копию ядра из `src/` — пока она есть (её удаляет #4932).
 
 Без поставленного пакета `rob-box-dialog-core` стенд сам кладёт `src/<пакет>/<пакет>` первыми в `sys.path`
 (`dry_stand.ensure_paths`): в worktree берётся код перед глазами, а не editable-установка основного чекаута. Пакет

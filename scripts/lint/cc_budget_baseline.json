@@ -27,15 +27,6 @@
     "src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py": {
       "AvatarSupervisor._on_avatar_command": 17
     },
-    "src/rob_box_harness/rob_box_harness/config.py": {
-      "_parse_tts": 17
-    },
-    "src/rob_box_harness/rob_box_harness/core/confirmation_policy.py": {
-      "ToolConfirmationPolicy.from_mapping": 16
-    },
-    "src/rob_box_harness/rob_box_harness/providers/minimax.py": {
-      "HarnessMiniMaxProvider.stream": 21
-    },
     "src/rob_box_mcp_tools/rob_box_mcp_tools/async_executor.py": {
       "AsyncToolExecutor.execute_tools_parallel": 22
     },
@@ -54,15 +45,6 @@
     },
     "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/operator_admin.py": {
       "ShowMetricsTool.execute": 18
-    },
-    "src/rob_box_llm/rob_box_llm/providers/deepseek.py": {
-      "_OpenAICompatibleProvider.complete": 21,
-      "_OpenAICompatibleProvider.stream": 21
-    },
-    "src/rob_box_llm/rob_box_llm/providers/minimax_tts.py": {
-      "MiniMaxTTSProvider._post": 16,
-      "MiniMaxTTSProvider.stream": 37,
-      "_build_payload": 21
     },
     "src/rob_box_perception/rob_box_perception/context_aggregator_node.py": {
       "ContextAggregatorNode.add_to_memory": 18
@@ -86,9 +68,7 @@
     }
   },
   "_refactor_cards": {},
-  "_adr_reference": {
-    "src/rob_box_llm/rob_box_llm/providers/minimax_tts.py:MiniMaxTTSProvider.stream": "docs/adr/0145-class-budget-and-cc-scope.md"
-  },
+  "_adr_reference": {},
   "_legacy_acknowledged": [
     {
       "path": "src/rob_box_voice/rob_box_voice/audio_node.py",
@@ -139,24 +119,6 @@
       "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
     },
     {
-      "path": "src/rob_box_harness/rob_box_harness/config.py",
-      "method": "_parse_tts",
-      "cc": 17,
-      "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-    },
-    {
-      "path": "src/rob_box_harness/rob_box_harness/core/confirmation_policy.py",
-      "method": "ToolConfirmationPolicy.from_mapping",
-      "cc": 16,
-      "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-    },
-    {
-      "path": "src/rob_box_harness/rob_box_harness/providers/minimax.py",
-      "method": "HarnessMiniMaxProvider.stream",
-      "cc": 21,
-      "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-    },
-    {
       "path": "src/rob_box_mcp_tools/rob_box_mcp_tools/async_executor.py",
       "method": "AsyncToolExecutor.execute_tools_parallel",
       "cc": 22,
@@ -197,36 +159,6 @@
       "method": "ShowMetricsTool.execute",
       "cc": 18,
       "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-    },
-    {
-      "path": "src/rob_box_llm/rob_box_llm/providers/deepseek.py",
-      "method": "_OpenAICompatibleProvider.complete",
-      "cc": 21,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_llm/rob_box_llm/providers/deepseek.py",
-      "method": "_OpenAICompatibleProvider.stream",
-      "cc": 21,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_llm/rob_box_llm/providers/minimax_tts.py",
-      "method": "MiniMaxTTSProvider._post",
-      "cc": 16,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_llm/rob_box_llm/providers/minimax_tts.py",
-      "method": "MiniMaxTTSProvider.stream",
-      "cc": 37,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_llm/rob_box_llm/providers/minimax_tts.py",
-      "method": "_build_payload",
-      "cc": 21,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
     },
     {
       "path": "src/rob_box_perception/rob_box_perception/context_aggregator_node.py",

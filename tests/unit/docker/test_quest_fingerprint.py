@@ -18,8 +18,11 @@
 3. Метка — последними строками Dockerfile: ``ARG`` с именем из манифеста и ``LABEL rob-box.source-hash`` с ним.
    После этого ``ARG`` нет ни ``RUN``, ни ``COPY``: смена отпечатка меняет только метку, а не кеш слоёв.
 4. Пути групп существуют: ``find`` по пропавшему пути молча дал бы неполный отпечаток.
+5. Пуш, который меняет отпечаток, собирает образ сам: фильтр путей ``push`` у «L: Build Site Image» покрывает
+   каждый файл групп, манифест (формулу отпечатка), скрипт сборки и сам workflow. Шаг выкатки берёт образ того
+   же отпечатка из демона katana (#6743) — файл вне фильтра оставил бы консоль без образа до ручной сборки.
 
-Сети и docker нет: читаются Dockerfile, манифест и список файлов git.
+Сети и docker нет: читаются Dockerfile, манифест, workflow и список файлов git.
 """
 
 from __future__ import annotations
@@ -35,7 +38,11 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 MANIFEST = REPO / "docker" / "build-manifest.yaml"
-QUEST_DOCKERFILE = "docker/sound/quest/Dockerfile"
+SITE_WORKFLOW = REPO / ".github" / "workflows" / "L-Build Site Image.yml"
+SITE_BUILDER = "scripts/ci/build_site_image.py"
+# Ветки, чьи чекауты выкатывают с консолью площадки Lyrical: линия переноса и — после перехода — develop.
+PUSH_BRANCHES = ["feature/lyrical", "develop"]
+QUEST_DOCKERFILE = "docker/site/quest/Dockerfile"
 SERVICE = "quest"
 LABEL_NAME = "rob-box.source-hash"
 # Не попадают в образ: документация и служебные файлы git. Сборщик клиента (Vite) их не берёт в статику.
@@ -146,14 +153,14 @@ def test_groups_are_read_as_the_build_reads_them() -> None:
 
 def test_every_file_the_dockerfile_copies_changes_the_fingerprint() -> None:
     sources = _copy_sources(REPO / QUEST_DOCKERFILE)
-    assert "docker/sound/scripts/quest/start_quest.sh" in sources, "разбор COPY потерял строки Dockerfile"
+    assert "docker/site/quest/scripts/start_quest.sh" in sources, "разбор COPY потерял строки Dockerfile"
     missing: list[str] = []
     for source in sources:
         files = _files_of(source)
         assert files, f"COPY {source}: в git нет ни одного файла по этому пути — сборка упадёт"
         missing += [name for name in files if _in_image(name) and not _covered(name)]
     assert not missing, (
-        "файлы, которые docker/sound/quest/Dockerfile копирует в образ, не покрыты группами source_hash записи quest "
+        "файлы, которые docker/site/quest/Dockerfile копирует в образ, не покрыты группами source_hash записи quest "
         "(docker/build-manifest.yaml) — их правка не изменит отпечаток, и шаг выкатки сочтёт консоль прежней: "
         f"{missing[:20]}"
     )
@@ -196,7 +203,7 @@ def test_the_label_closes_the_dockerfile_and_carries_the_fingerprint() -> None:
     ]
     assert declared, f"Dockerfile не объявляет ARG {argument}: сборка передаёт отпечаток в пустоту"
     # Первое объявление где угодно: ARG выше по файлу уже сбросил бы кеш слоёв под ним (и в другой стадии тоже).
-    tail = instructions[declared[0]:]
+    tail = instructions[declared[0] :]
     assert {word for word, _ in tail} <= {"ARG", "LABEL"}, (
         f"после ARG {argument} идут {[word for word, _ in tail if word not in {'ARG', 'LABEL'}]}: смена отпечатка "
         "сбросит кеш слоёв — метку ставят последними строками"
@@ -209,3 +216,64 @@ def test_every_group_path_exists() -> None:
     """``find`` по пропавшему пути молча даёт неполный список файлов — и неполный отпечаток."""
     missing = [root for paths, _ in _groups() for root in paths if not (REPO / root).exists()]
     assert not missing, f"пути групп source_hash записи quest, которых нет в репозитории: {missing}"
+
+
+def _push_filter() -> dict:
+    # PyYAML читает ключ `on` как True.
+    return yaml.safe_load(SITE_WORKFLOW.read_text(encoding="utf-8"))[True]["push"]
+
+
+def _github_glob(pattern: str) -> re.Pattern[str]:
+    """Шаблон пути фильтра GitHub: ``**`` — любые символы с ``/``, ``*`` и ``?`` — без ``/``."""
+    expression = ""
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**", index):
+            expression += ".*"
+            index += 2
+        elif pattern[index] == "*":
+            expression += "[^/]*"
+            index += 1
+        elif pattern[index] == "?":
+            expression += "[^/]"
+            index += 1
+        else:
+            expression += re.escape(pattern[index])
+            index += 1
+    return re.compile(expression)
+
+
+def _triggers_the_build(path: str) -> bool:
+    return any(_github_glob(pattern).fullmatch(path) for pattern in _push_filter()["paths"])
+
+
+def test_github_glob_reads_the_filter_as_github_does() -> None:
+    """Страховка самого теста: ``**`` проходит каталоги, ``*`` — нет."""
+    assert _github_glob("docker/msgs/**").fullmatch("docker/msgs/a/b.txt")
+    assert _github_glob("src/*.py").fullmatch("src/a.py")
+    assert not _github_glob("src/*.py").fullmatch("src/a/b.py")
+    assert not _github_glob("docker/base/Dockerfile.ros2-zenoh").fullmatch("docker/base/Dockerfile_ros2-zenoh")
+
+
+def test_a_push_that_changes_the_fingerprint_builds_the_site_image() -> None:
+    push = _push_filter()
+    assert push["branches"] == PUSH_BRANCHES
+    inputs = [name for name in _tracked_files() if _covered(name)]
+    assert QUEST_DOCKERFILE in inputs, "группы отпечатка потеряли Dockerfile консоли — тест ничего не сверяет"
+    missing = [name for name in inputs if not _triggers_the_build(name)]
+    assert not missing, (
+        "файлы отпечатка консоли вне фильтра push «L: Build Site Image» — их правка сменит отпечаток, а образа "
+        f"с ним не будет до ручной сборки: {missing[:20]}"
+    )
+    for name in (MANIFEST.relative_to(REPO).as_posix(), SITE_BUILDER, SITE_WORKFLOW.relative_to(REPO).as_posix()):
+        assert _triggers_the_build(name), f"{name} вне фильтра push «L: Build Site Image»"
+
+
+def test_the_push_filter_names_no_path_that_is_gone() -> None:
+    """Шаблон, под который не подходит ни один файл git, — опечатка или переезд каталога: фильтр молча сузился."""
+    dead = [
+        pattern
+        for pattern in _push_filter()["paths"]
+        if not any(_github_glob(pattern).fullmatch(name) for name in _tracked_files())
+    ]
+    assert not dead, f"шаблоны фильтра push «L: Build Site Image» без единого файла в git: {dead}"

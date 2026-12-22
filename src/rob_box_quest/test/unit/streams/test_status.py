@@ -62,7 +62,6 @@ def test_update_battery_accepts_pct_and_volts():
 
 
 def test_update_battery_none_does_not_clear_known_value():
-    # Источники приходят вразнобой: VESC даёт вольты, BMS — проценты.
     s = StatusAggregator()
     s.update_battery(pct=80)
     s.update_battery(volts=23.5)
@@ -86,30 +85,12 @@ def test_update_wifi_sets_and_clears():
     assert msgpack.unpackb(s.payload(), raw=False)["wifi_rssi"] == 0
 
 
-def test_battery_state_is_the_primary_source_and_fallbacks_do_not_override_it():
-    """После ``/battery_state`` запасные источники (JSON-снапшот, VESC) заряд не перебивают (#5558)."""
+def test_stale_battery_state_keeps_the_last_known_charge():
+    """``/battery_state`` с NaN (напряжение устарело) — «нет данных»: последняя цифра в шлеме остаётся."""
     s = StatusAggregator()
-    # Пока основного источника нет, запасной работает.
-    s.update_battery(pct=40, volts=38.0)
-    assert (s.battery_pct, s.battery_v) == (40, 38.0)
-
-    s.update_battery(pct=90.6, volts=41.1, primary=True)
+    s.update_battery(pct=90.6, volts=41.1)
+    s.update_battery(pct=None, volts=None)
     assert (s.battery_pct, s.battery_v) == (91, 41.1)
-
-    s.update_battery(pct=12, volts=30.0)
-    assert (s.battery_pct, s.battery_v) == (91, 41.1)
-
-    decoded = msgpack.unpackb(s.payload(), raw=False)
-    assert decoded["battery_pct"] == 91
-    assert decoded["battery_v"] == 41.1
-
-
-def test_primary_source_without_data_does_not_lock_out_the_fallbacks():
-    """``/battery_state`` с NaN (напряжение устарело) — это «нет данных»: запасной источник остаётся в деле."""
-    s = StatusAggregator()
-    s.update_battery(pct=None, volts=None, primary=True)
-    s.update_battery(pct=55, volts=39.0)
-    assert (s.battery_pct, s.battery_v) == (55, 39.0)
 
 
 def test_battery_state_message_fills_the_status():

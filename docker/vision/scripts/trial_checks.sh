@@ -26,6 +26,10 @@ VISION_SERVICES=(oak-d ceiling-camera led-matrix vision-hailo vision-face)
 PLATFORM_SERVICES=(zenoh-router-vision health-agent-vision)
 # Поза метки и глубина стерео в её точке расходятся больше — WARN (на роботе 21.12 с меткой верного размера −0,5 %).
 TAG_DEPTH_MAX_PERCENT=10
+# [11] Плата (#4533): список лишних служб — тот же, по которому их маскирует выкатка (sync_host_files.sh, шаг 13).
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+MASKED_UNITS_FILE="${MASKED_UNITS_FILE:-$REPO_ROOT/host/vision/masked-units.txt}"
+BOOT_TRACE_DIR="${BOOT_TRACE_DIR:-/var/log/robbox/boot-trace}"
 
 FAILS=0
 verdict() {
@@ -67,8 +71,8 @@ no_data_reason() {
 }
 
 check_containers() {
-    local name line status health restarts image image_id problems="" warn=""
-    local -a commits=() names=() refs=() ids=()
+    local name line status health restarts image image_id channel same problems="" warn=""
+    local -a commits=() channels=() names=() refs=() ids=() candidate_channels=()
     for name in "${VISION_SERVICES[@]}" "${PLATFORM_SERVICES[@]}"; do
         line=$(docker inspect -f \
             '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.Config.Image}}|{{.Image}}' \
@@ -92,6 +96,8 @@ check_containers() {
                 case "$image" in
                     *-lyrical-*)
                         commits+=("${image##*-}")
+                        channel="${image%-*}"
+                        channels+=("${channel##*-}")  # test | dev: канал пинов набора (с перевода на develop — dev)
                         names+=("$name")
                         refs+=("$image")
                         ids+=("$image_id")
@@ -112,10 +118,23 @@ check_containers() {
     fi
     for candidate in "${candidates[@]}"; do
         retagged=""
+        # Каналы тега набора — у служб на его коммите: набор с develop — dev-<sha>, ветки испытания — test-<sha>.
+        # Набор №6 21.12: oak-d под test-3930482 при пинах dev-398f599 — под dev-398f599 тот же образ (#6805 для Main).
+        candidate_channels=()
+        for i in "${!commits[@]}"; do
+            [ "${commits[$i]}" = "$candidate" ] && candidate_channels+=("${channels[$i]}")
+        done
         for i in "${!commits[@]}"; do
             [ "${commits[$i]}" != "$candidate" ] || continue
-            expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*}-$candidate" 2>/dev/null)
-            if [ -z "$expected_id" ] || [ "$expected_id" != "${ids[$i]}" ]; then
+            same=""
+            for channel in $(printf '%s\n' "${candidate_channels[@]}" "${channels[$i]}" | awk '!seen[$0]++'); do
+                expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*-*}-$channel-$candidate" 2>/dev/null)
+                if [ -n "$expected_id" ] && [ "$expected_id" = "${ids[$i]}" ]; then
+                    same=1
+                    break
+                fi
+            done
+            if [ -z "$same" ]; then
                 retagged="-"
                 break
             fi
@@ -384,6 +403,38 @@ check_led() {
     fi
 }
 
+check_host() {
+    # [11] Плата (#4533): лишние службы замаскированы (их маскирует выкатка, шаг 13 sync_host_files.sh), запись
+    # загрузки robbox-boot-trace включена; время последнего старта — записать: холодный старт Vision после пропажи
+    # питания шёл 2–9 минут. Отклонения — WARN: работе стека они не мешают, но холодный старт снова станет долгим.
+    if ! command -v systemctl > /dev/null 2>&1; then
+        verdict 11 "плата: лишние службы и запись загрузки" INFO "systemctl нет — не плата"
+        return
+    fi
+    local unit state unmasked="" trace boot last level=PASS details
+    if [ -f "$MASKED_UNITS_FILE" ]; then
+        while read -r unit; do
+            state=$(systemctl is-enabled "$unit" 2> /dev/null | head -n 1)
+            case "$state" in
+                masked | masked-runtime | "" | not-found) ;;
+                *) unmasked="$unmasked $unit=$state" ;;
+            esac
+        done < <(sed -e 's/#.*//' "$MASKED_UNITS_FILE" | awk 'NF {print $1}')
+    fi
+    trace=$(systemctl is-enabled robbox-boot-trace.service 2> /dev/null | head -n 1)
+    boot=$(systemd-analyze 2> /dev/null | head -n 1 | sed -n 's/^Startup finished in //p' | sed 's/[[:space:]]*$//')
+    last=$(find "$BOOT_TRACE_DIR" -maxdepth 1 -name '*.csv' 2> /dev/null | sort | tail -n 1)
+    details="старт ${boot:-не закончен или не прочитан}; запись загрузки ${trace:-нет}, последняя ${last:+${last##*/}}${last:-—}"
+    if [ -n "$unmasked" ]; then
+        level=WARN
+        details="не замаскированы${unmasked} — sync_host_files.sh --role vision --apply; $details"
+    fi
+    if [ "$trace" != "enabled" ]; then
+        level=WARN
+    fi
+    verdict 11 "плата: лишние службы и запись загрузки" "$level" "$details"
+}
+
 record_transports() {
     # Какие транспорты image_transport объявлены у камер (#6573: цвет и потолок — raw+compressed, глубина —
     # raw+compressedDepth). Лишние темы ничего не кодируют, но висят в графе всех трёх плат.
@@ -429,6 +480,7 @@ check_ceiling_tags
 check_hailo
 check_faces
 check_led
+check_host
 record_transports
 record_load
 printf 'Итог: FAIL — %s\n' "$FAILS"

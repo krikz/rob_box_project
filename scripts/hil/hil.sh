@@ -946,22 +946,15 @@ main_rm_created_sim() {
 # compose up сервисов контура (on и restart): sim time, карта HIL_MAPS_DIR, режим rtabmap HIL_RTABMAP_MODE,
 # добавочный наклон камеры HIL_CAMERA_TILT_UP_DEG в URDF robot-state-publisher (#5790).
 # HIL_NAV2TUNE_COMPOSE — необязательный четвёртый -f (повтор M1, #4694). Пусто — три файла, как раньше.
-# HIL_GOAL_PROBE_COMPOSE — необязательный пятый -f (проба goal-checker, #4945), только вместе с
-# M1_GOAL_PROBE_MOUNT: compose пробы требует переменную (${M1_GOAL_PROBE_MOUNT:?}).
-# off эти файлы не читает: боевой nav2 поднимается без оверлея и без пробы.
+# off этот файл не читает: боевой nav2 поднимается без оверлея.
 main_sim_up() {  # main_sim_up [флаги compose up] <сервисы>...
     main_rm_created_sim
     local extra=""
-    local probe_env=""
     if [ -n "${HIL_NAV2TUNE_COMPOSE:-}" ]; then
         extra="-f $(q "$HIL_NAV2TUNE_COMPOSE")"
     fi
-    if [ -n "${HIL_GOAL_PROBE_COMPOSE:-}" ]; then
-        extra="$extra -f $(q "$HIL_GOAL_PROBE_COMPOSE")"
-        probe_env="M1_GOAL_PROBE_MOUNT=$(q "${M1_GOAL_PROBE_MOUNT:-}")"
-    fi
     # shellcheck disable=SC2086
-    rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") HIL_CAMERA_TILT_UP_DEG=$(q "$HIL_CAMERA_TILT_UP_DEG") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") $probe_env docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
+    rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") HIL_CAMERA_TILT_UP_DEG=$(q "$HIL_CAMERA_TILT_UP_DEG") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
 }
 
 # ── Команды ───────────────────────────────────────────────────────────────
@@ -991,6 +984,51 @@ check_camera_geometry() {
             || die "добавочный наклон камеры ${HIL_CAMERA_TILT_UP_DEG}°: compose песочницы ($HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml) его не передаёт — камера сима осталась бы без него; обнови чекаут песочницы до develop или запусти с HIL_CAMERA_TILT_UP_DEG=0"
     fi
     log "камера в URDF робота и сима одна: $robot (добавочный наклон ${HIL_CAMERA_TILT_UP_DEG}°)"
+}
+
+# Два <origin rpy=".." xyz=".."/> равны по числам: «0» и «0.0» — одно и то же, допуск 1e-6 (#6715).
+same_origin() {
+    # LC_ALL=C: в русской локали mawk читает «-0.134» как «-0» (десятичная запятая) - и любые углы «совпадают».
+    LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN {
+        if (a !~ /rpy="/ || a !~ /xyz="/ || b !~ /rpy="/ || b !~ /xyz="/) exit 1
+        ra = a; sub(/.*rpy="/, "", ra); sub(/".*/, "", ra)
+        xa = a; sub(/.*xyz="/, "", xa); sub(/".*/, "", xa)
+        rb = b; sub(/.*rpy="/, "", rb); sub(/".*/, "", rb)
+        xb = b; sub(/.*xyz="/, "", xb); sub(/".*/, "", xb)
+        if (split(ra " " xa, pa, " ") != 6 || split(rb " " xb, pb, " ") != 6) exit 1
+        for (i = 1; i <= 6; i++) {
+            d = (pa[i] + 0) - (pb[i] + 0)
+            if (d < 0) d = -d
+            if (d > 1e-6) exit 1
+        }
+        exit 0
+    }'
+}
+
+# Лидар в HIL (#6715): на роботе URDF ставит lslidar_n10 на −7,7° (ноль данных N10), лидар Gazebo идеальный —
+# сим-xacro (sim:=true) даёт 0, а оверлей robot-state-publisher на время HIL (docker/main/compose.hil.yaml из чекаута
+# оператора) передаёт LIDAR_MOUNT_YAW_DEG=0. Чекаут робота с #6728, но без #6729 (−7,7° без условия), или оверлей
+# без переменной — и TF робота разойдётся с облаком сима на 7,7° молча: препятствия сторожа и карта уедут вбок.
+# Здесь, до замка и до робота: xacro робота с тем значением, что передаст оверлей, и xacro образа сима; сравниваются
+# origin у lslidar_n10_joint.
+check_lidar_geometry() {
+    local main_xacro=/workspace/src/rob_box_description/urdf/rob_box.xacro
+    local sim_xacro=/ws/install/rob_box_description/share/rob_box_description/urdf/rob_box.xacro
+    local overlay="$REPO_ROOT/docker/main/compose.hil.yaml"
+    local yaw pick robot sim
+    yaw=$(sed -n 's/^[[:space:]]*-[[:space:]]*LIDAR_MOUNT_YAW_DEG=\([-0-9.][0-9.]*\)[[:space:]]*$/\1/p' "$overlay" | head -n 1)
+    [ -n "$yaw" ] \
+        || die "лидар: в $overlay у robot-state-publisher нет LIDAR_MOUNT_YAW_DEG=<градусы> — TF робота в HIL взял бы курс лидара робота (−7,7°), а Gazebo ставит 0. Обнови чекаут оператора до develop"
+    pick="grep -A3 'name=\"lslidar_n10_joint\"' | grep -o '<origin[^>]*>'"
+    robot=$(rsh "$HIL_MAIN_HOST" "docker exec -e LIDAR_MOUNT_YAW_DEG=$(q "$yaw") robot-state-publisher bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && xacro $main_xacro' | $pick") || robot=""
+    [ -n "$robot" ] \
+        || die "лидар: URDF робота не собран (robot-state-publisher на $HIL_MAIN_HOST, $main_xacro) — сверить лидар робота и сима нечем"
+    sim=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | $pick") || sim=""
+    [ -n "$sim" ] \
+        || die "лидар: URDF сима не собран (образ $HIL_SIM_IMAGE на песочнице, $sim_xacro) — сверить лидар робота и сима нечем"
+    same_origin "$robot" "$sim" \
+        || die "лидар в URDF робота и сима стоит по-разному (LIDAR_MOUNT_YAW_DEG=$yaw на время HIL): робот $robot, сим $sim — облако сима и TF лидара робота разошлись бы. Чекаут робота с #6728 без #6729 — выкатка develop; образ сима старше чекаута — сборка образа с develop"
+    log "лидар в URDF робота и сима один: $robot (LIDAR_MOUNT_YAW_DEG=$yaw на время HIL)"
 }
 
 # Потолочная камера сима (#5877): сенсор — в xacro образа сима (сборка образа), мост и флаг — в launch образа и в
@@ -1037,6 +1075,7 @@ preflight() {
             || die "на ${board_dir%%:*} нет ${board_dir#*:}/../common/scripts/ros_tool.sh — на плате нужен деплой develop"
     done
     check_camera_geometry
+    check_lidar_geometry
     if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
         check_ceiling_camera_support
     fi

@@ -13,7 +13,7 @@
   ноль → None; >1 → последняя (самая свежая).
 
 Запуск:
-    PYTHONPATH=src/rob_box_quest:src/rob_box_core:src/rob_box_harness \\
+    PYTHONPATH=src/rob_box_quest:src/rob_box_core \\
         pytest src/rob_box_quest/test/unit/test_quest_node_avatar.py -v
 """
 

@@ -41,12 +41,17 @@ NAV_LOCALIZATION_LOST = "localization_lost"
 #: (``rob_box_nav_common.localization_guard_status``). Вид исхода — контракт с ядром диалога (``kn.NAV_FAILURE_OUTCOMES``,
 #: ядро 0.7.85): пока пин ядра его не знает, тул отдаёт прежнее ``canceled`` (:func:`guard_outcome_supported`).
 NAV_LOCALIZATION_GUARD = "localization_guard"
+#: Цель снял сторож продвижения к цели (#6753): путь до неё не сокращался — цель за стеной, к ней не пробраться
+#: (``rob_box_nav_common.goal_progress_status``). Вид исхода — контракт с ядром диалога (``kn.NAV_FAILURE_OUTCOMES``,
+#: ``kn.NAV_GOAL_STALLED``): пока пин ядра его не знает, тул отдаёт прежнее ``canceled`` (:func:`stall_outcome_supported`).
+NAV_GOAL_STALLED = "goal_stalled"
 #: twist_mux глушит cmd_vel (priority 10): /joystick_lock или /teleop_lock = True (залипший замок, timeout 0.0).
 NAV_LOCK_HELD = "lock_held"
 #: Замка ещё не видели: «свободно» и «занято» одинаково не доказаны (#4694, #3789).
 NAV_LOCK_UNKNOWN = "lock_unknown"
-#: Цель сняла следующая цель Nav2 (#5632): вторая команда поверх поездки или цель с карты мостика. Nav2 Humble
-#: завершает прежнюю цель статусом ABORTED, но это не отказ: робот едет, только в другое место. Значение - контракт с
+#: Цель сняла следующая цель Nav2 (#5632): вторая команда поверх поездки или цель с карты мостика. Nav2 (Humble и
+#: 1.5.4: ``SimpleActionServer::accept_pending_goal``) завершает прежнюю цель статусом ABORTED, но это не отказ: робот
+#: едет, только в другое место. Значение - контракт с
 #: ядром диалога (``kn.NAV_PREEMPTED``, ядро о таком исходе молчит).
 NAV_PREEMPTED = kn.NAV_PREEMPTED
 
@@ -121,6 +126,20 @@ if guard_outcome_supported():
     )
 
 
+def stall_outcome_supported() -> bool:
+    """Знает ли пин ядра вид исхода :data:`NAV_GOAL_STALLED` (фраза «Не доехал до точки …: к ней не пробраться —
+    остановился.»). Не знает — тул говорит ``canceled``, как до #6753; правило то же, что у
+    :func:`guard_outcome_supported`."""
+    return NAV_GOAL_STALLED in kn.NAV_FAILURE_OUTCOMES
+
+
+if stall_outcome_supported():
+    _NAV_FAILURES[NAV_GOAL_STALLED] = (
+        "Цель снял сторож продвижения: путь до неё не сокращался (#6753)",
+        "Не доехал: к точке не пробраться — остановился",
+    )
+
+
 def nav_outcome(kind: str, status: Optional[int] = None) -> Outcome:
     """Исход навигации по виду; успех — только ``NAV_SUCCEEDED``."""
     if kind == NAV_SUCCEEDED:
@@ -167,8 +186,8 @@ NAV_ARRIVAL_SLACK_M = 1.0
 def arrival_refuted(remaining_m: Optional[float], feedback_age_s: Optional[float]) -> bool:
     """Опровергает ли обратная связь Nav2 его же успех (#5741).
 
-    Nav2 Humble закрывает цель как SUCCEEDED, когда её ``follow_path`` отменили извне: узел дерева поведения на
-    «отменено» отвечает успехом (``BtActionNode::on_cancelled``). Стенд 14.12.2026: ответ «Уже стою на точке вахта»
+    Nav2 (Humble и 1.5.4) закрывает цель как SUCCEEDED, когда её ``follow_path`` отменили извне: узел дерева поведения
+    на «отменено» отвечает успехом (``BtActionNode::on_cancelled``, ``FollowPathAction::on_cancelled``). Стенд 14.12.2026: ответ «Уже стою на точке вахта»
     через 0.055 с, робот в 12 м от точки; обратная связь за эту цель - 41.4 м пути (наибольший остаток, последний
     тогда не записывался).
 

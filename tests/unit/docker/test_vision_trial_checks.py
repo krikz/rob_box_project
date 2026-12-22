@@ -61,6 +61,20 @@ esac
 """
 
 
+FAKE_SYSTEMCTL = r"""#!/bin/bash
+# `systemctl is-enabled <служба>` — из $FAKE_DIR/unit_<служба>; без файла: служба записи загрузки — enabled, прочие — masked.
+if [ "$1" = is-enabled ]; then
+    if [ -f "$FAKE_DIR/unit_$2" ]; then
+        cat "$FAKE_DIR/unit_$2"
+    elif [ "$2" = robbox-boot-trace.service ]; then
+        echo enabled
+    else
+        echo masked
+    fi
+fi
+"""
+
+
 def hz(rate: float) -> str:
     return f"average rate: {rate:.3f}\n\tmin: 0.190s max: 0.210s std dev: 0.00500s window: 10\n"
 
@@ -121,6 +135,14 @@ def board(tmp_path: Path):
     (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
     (fake_bin / "hailortcli").write_text("#!/bin/bash\necho 'Hailo Devices:'\necho '[-] Device: 0001:01:00.0'\n", encoding="utf-8")
     (fake_bin / "vcgencmd").write_text("#!/bin/bash\necho \"temp=61.2'C\"\n", encoding="utf-8")
+    # Плата (#4533): `systemctl is-enabled <служба>` отвечает из $FAKE_DIR/unit_<служба>, без файла — masked;
+    # запись загрузки — enabled. `systemd-analyze` — строка старта как на Vision 22.12.
+    (fake_bin / "systemctl").write_text(FAKE_SYSTEMCTL, encoding="utf-8")
+    (fake_bin / "systemd-analyze").write_text(
+        "#!/bin/bash\necho 'Startup finished in 6.5s (kernel) + 52.1s (userspace) = 58.6s'\n", encoding="utf-8"
+    )
+    boot_trace = tmp_path / "boot-trace"
+    boot_trace.mkdir()
     for tool in fake_bin.iterdir():
         tool.chmod(0o755)
 
@@ -163,12 +185,19 @@ def board(tmp_path: Path):
     (data / "logs_oak-d").write_text("[INFO] [oak]: Camera ready\n", encoding="utf-8")
 
     def run(*args: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", FAKE_DIR=str(data), SPI_DEVICE=str(spi))
+        env = dict(
+            os.environ,
+            PATH=f"{fake_bin}:{os.environ['PATH']}",
+            FAKE_DIR=str(data),
+            SPI_DEVICE=str(spi),
+            BOOT_TRACE_DIR=str(boot_trace),
+        )
         return subprocess.run(
             [BASH, str(SCRIPT), "--seconds", "1", *args], capture_output=True, text=True, env=env, timeout=60
         )
 
     run.data = data
+    run.boot_trace = boot_trace
     run.ros = ros
     run.spi = spi
     return run
@@ -191,7 +220,7 @@ def test_healthy_board_passes_every_automatic_row(board):
     result = board()
     verdicts = lines(result)
     assert result.returncode == 0, result.stdout
-    for number in ("1", "2", "3", "7", "8", "10"):
+    for number in ("1", "2", "3", "7", "8", "10", "11"):
         assert verdicts[number] == "PASS", (number, result.stdout)
     for number in ("4", "5", "6", "9"):
         assert verdicts[number] == "INFO", (number, result.stdout)
@@ -351,6 +380,23 @@ def test_same_image_under_the_previous_tag_passes_row_1(board):
     assert "*-lyrical-*-9802613; тот же образ под прежним тегом: ceiling-camera:f067df2" in result.stdout
 
 
+def test_set_from_develop_with_dev_tags_passes_row_1(board):
+    # Набор №6 21.12 (с develop, пины dev-398f599): сменённые службы под dev-<набор>, oak-d не пересобирался и остался
+    # под test-3930482, а под dev-<набор> у него тот же образ. Раньше строка искала только test-<набор> и давала WARN.
+    for service in SERVICES:
+        (board.data / f"inspect_{service}").write_text(
+            f"running|healthy|0|{TAG.format(service=service).replace('test-', 'dev-')}|sha256:{service}\n", encoding="utf-8"
+        )
+    previous = TAG.format(service="oak-d").replace("9802613", "3930482")
+    (board.data / "inspect_oak-d").write_text(f"running|healthy|0|{previous}|sha256:oak\n", encoding="utf-8")
+    (board.data / "images").write_text(
+        f"{TAG.format(service='oak-d').replace('test-', 'dev-')} sha256:oak\n", encoding="utf-8"
+    )
+    result = board()
+    assert lines(result)["1"] == "PASS", result.stdout
+    assert "*-lyrical-*-9802613; тот же образ под прежним тегом: oak-d:3930482" in result.stdout
+
+
 def test_previous_tag_with_another_image_warns_row_1(board):
     previous = TAG.format(service="ceiling-camera").replace("9802613", "f067df2")
     inspect = board.data / "inspect_ceiling-camera"
@@ -413,6 +459,40 @@ def test_silent_ceiling_tags_with_the_detector_on_fail(board):
     line = ceiling_tags_line(result)
     assert ": FAIL — детектор включён, а /ceiling_tags/seen за 1 с молчит" in line
     assert lines(result)["7"] == "PASS", "строка камеры от детектора не зависит"
+
+
+def host_line(result: subprocess.CompletedProcess) -> str:
+    return next(line for line in result.stdout.splitlines() if line.startswith("[11] "))
+
+
+def test_board_row_records_the_startup_and_the_latest_boot_trace(board):
+    """#4533: время последнего старта и последняя запись загрузки — в строке 11; службы замаскированы — PASS."""
+    (board.boot_trace / "20261222T0400Z_aaa.csv").write_text("t\n", encoding="utf-8")
+    (board.boot_trace / "20261223T0700Z_bbb.csv").write_text("t\n", encoding="utf-8")
+    line = host_line(board())
+    assert ": PASS — старт 6.5s (kernel) + 52.1s (userspace) = 58.6s; запись загрузки enabled" in line
+    assert "последняя 20261223T0700Z_bbb.csv" in line
+
+
+def test_unmasked_extra_service_or_disabled_boot_trace_warn_but_do_not_fail(board):
+    """Перепрошитая карта или снятая маска: холодный старт снова долгий — WARN с подсказкой, не FAIL."""
+    (board.data / "unit_snapd.service").write_text("enabled\n", encoding="utf-8")
+    result = board()
+    assert result.returncode == 0, result.stdout
+    line = host_line(result)
+    assert ": WARN — не замаскированы snapd.service=enabled — sync_host_files.sh --role vision --apply" in line
+    (board.data / "unit_snapd.service").unlink()
+    (board.data / "unit_robbox-boot-trace.service").write_text("disabled\n", encoding="utf-8")
+    line = host_line(board())
+    assert ": WARN — " in line and "запись загрузки disabled, последняя —" in line
+
+
+def test_board_row_reads_the_same_list_the_deploy_masks():
+    """Строка 11 и шаг 13 выкатки берут один список служб — host/vision/masked-units.txt."""
+    script = SCRIPT.read_text(encoding="utf-8")
+    deploy = (REPO / "scripts" / "deploy" / "sync_host_files.sh").read_text(encoding="utf-8")
+    assert "host/vision/masked-units.txt" in script
+    assert 'MASKED_UNITS_SRC="$REPO/host/$role/masked-units.txt"' in deploy
 
 
 def test_bad_argument_prints_usage():

@@ -294,3 +294,66 @@ def test_goals_and_timeout_unchanged(route_mod):
     assert (by["M1"][1], by["M1"][2]) != (-6.0, 4.0)
     assert (by["R3"][1], by["R3"][2]) != (-9.0, 4.0)
     assert (by["R7"][1], by["R7"][2]) != (-10.5, 0.0)
+
+
+class _AcceptedClient:
+    def send_goal_async(self, goal, feedback_callback=None):
+        return types.SimpleNamespace(result=lambda: types.SimpleNamespace(accepted=True))
+
+
+def _goal_end_line(route_mod, monkeypatch, capsys, gt, map_pose, goal):
+    n = route_mod.Mon()
+    n.gt = gt
+    n.simt = lambda: 10.0
+    n.map_pose = lambda: map_pose
+    monkeypatch.setattr(route_mod, "nframes", lambda: 7)
+    monkeypatch.setattr(route_mod, "ts", lambda: "00:00:00.000")
+    monkeypatch.setattr(route_mod, "_wait_result", lambda *a, **k: "STATUS_SUCCEEDED")
+    _, _, accept = route_mod._send(n, _AcceptedClient(), "room_210", object(), "(goal)", goal, 200.0, None)
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if "GOAL_END" in ln)
+    return line, accept
+
+
+def test_accept_frame_comes_from_the_environment(route_mod):
+    """#6825: по умолчанию истина (Depot); map — поза карты; иное — отказ, а не тихая подмена."""
+    assert route_mod.accept_frame({}) == "truth"
+    assert route_mod.accept_frame({"ROUTE_ACCEPT_FRAME": "map"}) == "map"
+    with pytest.raises(ValueError):
+        route_mod.accept_frame({"ROUTE_ACCEPT_FRAME": "карта"})
+
+
+def test_goal_end_errors_map_pose_and_localization(route_mod):
+    errs = route_mod.goal_end_errors((10.0, 0.24, 90.0), (10.0, 0.35, 90.0), (10.0, 0.0, 90.0))
+    assert errs["map_err"] == pytest.approx(0.24)
+    assert errs["map_yaw_err"] == pytest.approx(0.0)
+    assert errs["loc_err"] == pytest.approx(0.11)
+    assert all(math.isnan(v) for v in route_mod.goal_end_errors(None, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)).values())
+
+
+def test_floor_goal_accepted_by_map_pose_with_localization_apart(route_mod, monkeypatch, capsys):
+    """Этаж 21.12, южный кабинет: по карте 0.24 м (граница допуска чекера), истина 0.35 — сдвиг карты 0.11 м.
+
+    По истине — FAIL xy (как было), по позе карты — PASS; оба числа в строке GOAL_END.
+    """
+    goal = (49.0, 0.0, 90.0)
+    gt, map_pose = (49.0, 0.35, 90.0), (49.0, 0.24, 90.0)
+    line, accept = _goal_end_line(route_mod, monkeypatch, capsys, gt, map_pose, goal)
+    assert accept == ("FAIL", ["xy"]) and "accept_frame=truth" in line
+    monkeypatch.setenv("ROUTE_ACCEPT_FRAME", "map")
+    line, accept = _goal_end_line(route_mod, monkeypatch, capsys, gt, map_pose, goal)
+    assert accept == ("PASS", [])
+    assert "map_err=0.240 loc_err=0.110 accept_frame=map" in line
+    assert line.index("why=") < line.index("map_err=")  # новые поля — в конце, старые на месте
+
+
+def test_floor_goal_fails_on_localization_beyond_the_checker(route_mod, monkeypatch, capsys):
+    monkeypatch.setenv("ROUTE_ACCEPT_FRAME", "map")
+    line, accept = _goal_end_line(route_mod, monkeypatch, capsys, (49.5, 0.0, 90.0), (49.1, 0.0, 90.0), (49.0, 0.0, 90.0))
+    assert accept == ("FAIL", ["loc"])
+    assert "loc_err=0.400" in line
+
+
+def test_acceptance_line_names_the_map_frame(route_mod):
+    line = route_mod.acceptance_line([("room_210", "PASS", [])], "map")
+    assert line.startswith("ПРИЁМКА (0.32 м / 0.35 рад по позе карты, локализация 0.25 м): 1/1 PASS")
+    assert route_mod.acceptance_line([("M1", "PASS", [])]).startswith("ПРИЁМКА (0.32 м / 0.35 рад): 1/1 PASS")

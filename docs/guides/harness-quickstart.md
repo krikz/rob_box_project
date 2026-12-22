@@ -1,5 +1,7 @@
 # Harness Quickstart — как создать свой харнес
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 > **Цель документа:** за 10 минут провести читателя от чистого workspace
 > до работающего собственного харнеса поверх `rob_box_harness`, который
 > дёргает `MiniMaxProvider` через env-ключ и реальный LLM.
@@ -7,8 +9,8 @@
 > Это **минимальный** путь. Архитектурное обоснование — в
 > [ADR-0001](../adr/0001-harness-architecture.md) (особенно §2.2, §2.5 и
 > §2.6). Полный API-reference — в
-> [`src/rob_box_harness/README.md`](../../src/rob_box_harness/README.md)
-> и [`src/rob_box_harness/rob_box_harness/providers/README.md`](../../src/rob_box_harness/rob_box_harness/providers/README.md).
+> [`src/rob_box_harness/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/README.md)
+> и [`src/rob_box_harness/rob_box_harness/providers/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/rob_box_harness/providers/README.md).
 
 ## Содержание
 
@@ -24,7 +26,7 @@
 
 ## 1. Что понадобится
 
-- Python 3.10+ (используется ROS Humble в проде; локально для проверки достаточно 3.10+).
+- Python 3.10+ (в образах робота — 3.14, ROS 2 Lyrical с 21.12.2026; CI ядра — 3.10–3.12; локально для проверки достаточно 3.10+).
 - Учётная запись [MiniMax](https://platform.minimaxi.com/user-center/basic-information/interface-key) с выпущенным API-ключом.
 - Сетевой доступ до `api.minimax.io:443`.
 - Рабочий workspace `rob_box_project` (ветка `feature/harness-p0-foundation` или новее).
@@ -314,7 +316,7 @@ if __name__ == "__main__":
 
 - **Добавить tools** — `tools: {provider: mcp_bridge, endpoint: /mcp/execute}` и
   использовать `harness.tools.execute(call)` в `step()` (см.
-  [`src/rob_box_harness/rob_box_harness/tools.py`](../../src/rob_box_harness/rob_box_harness/tools.py)).
+  [`src/rob_box_harness/rob_box_harness/tools.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/rob_box_harness/tools.py)).
 - **Подключить real effects** — заменить `effects.bus: noop` на `composite`
   с `composite: [<bus-name>, ...]`, чтобы `EchoEffect`/`LogEffect` пошли в
   продакшен-каналы (имена шин добавляются в P1 вместе с адаптерами TTS/sound/LED).
@@ -330,6 +332,6 @@ if __name__ == "__main__":
 
 - [ADR-0001 — Целевая архитектура харнесов](../adr/0001-harness-architecture.md)
 - [ADR-0002 — MiniMax LLM-провайдер](../adr/0002-minimax-provider.md)
-- [`src/rob_box_harness/README.md`](../../src/rob_box_harness/README.md) — API-reference фреймворка
-- [`src/rob_box_harness/rob_box_harness/providers/README.md`](../../src/rob_box_harness/rob_box_harness/providers/README.md) — `MiniMaxProvider` API
+- [`src/rob_box_harness/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/README.md) — API-reference фреймворка
+- [`src/rob_box_harness/rob_box_harness/providers/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/rob_box_harness/providers/README.md) — `MiniMaxProvider` API
 - [MiniMax LLM user-guide](MINIMAX.md) — полный гайд по capabilities / vision / tools

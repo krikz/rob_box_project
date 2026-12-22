@@ -1,5 +1,5 @@
 # Использует переменные из .env файла:
-# - ROS_DISTRO: версия ROS 2 (humble, jazzy, и т.д.)
+# - ROS_DISTRO: версия ROS 2 (lyrical; линия Humble — метка humble-last, #6302)
 # - IMAGE_TAG: тег ветки (latest, dev, rc-X.Y.Z)
 # - BASE_IMAGE_PREFIX: ghcr.io/krikz/rob_box_base
 # - SERVICE_IMAGE_PREFIX: ghcr.io/krikz/rob_box
@@ -187,6 +187,9 @@ services:
       # перенастройка автофокуса), в узел не идёт — иначе в localization он поворачивает позу робота вокруг
       # метки. off — заслонка без проверки, как до #5729.
       - RTABMAP_TAG_POSE_CHECK=${RTABMAP_TAG_POSE_CHECK:-on}
+      # Ориентиры графа в той же заслонке (#6760): пусто — метки 0–99 (стены, OAK-D); потолочные 100+ в граф не
+      # идут — их поза с OAK-D под крутым углом шумная, позу по ним даёт ceiling_relocalization. «0-99,150», «all».
+      - RTABMAP_TAG_IDS=${RTABMAP_TAG_IDS:-}
       # Вес ориентации метки-ориентира в графе, рад² (#5729). 0.03 (σ ≈ 10°) — значение, с которым на стенде метки
       # помогают и при съёмке, и в localization (docs/research/2026-12-09-nav-operating-envelope.md, §5.3).
       # Умолчание rtabmap.launch.py — 9999: «ориентация метки не используется», а на деле в localization поза
@@ -279,8 +282,8 @@ services:
       - use_sim_time:=false
       # Параметры RTAB-Map (Grid/*, Icp/*, Odom/* …) — только в scripts/rtabmap/patch_rtabmap_launch.py
       # (#4495). cfg:=rtabmap.ini удалён: rtabmap читает из ini лишь секцию [Core], файл не применялся.
-      # deskewing=true у icp_odometry — там же (#4617): stock launch его не задаёт, узел humble
-      # по умолчанию false. odom_guess_frame_id выше — кадр, по которому узел выпрямляет скан.
+      # deskewing=true у icp_odometry — там же (#4617): stock launch его не задаёт, узел (rtabmap_odom 0.23.13,
+      # он же в образе Lyrical) по умолчанию false. odom_guess_frame_id выше — кадр, по которому узел выпрямляет скан.
       # Вокселизация cloud_map: уменьшает размер сообщения в ~100-1000x.
       # Предотвращает переполнение Zenoh TCP буфера при loop closure.
       # 0.3 = 3x крупнее вокселей чем 0.1 → ~27x меньше точек → ~27x меньший publish.
@@ -490,6 +493,9 @@ services:
       - ../common/config:/common_config:ro
       - ./scripts/perception:/scripts:ro
       - /dev/shm:/dev/shm
+      # Раскладка меток потолка активной карты (#6760): ceiling_tags_layout читает /maps/.active_db и
+      # /maps/<база>.tags.json. Только чтение: карты и состояние пишет rtabmap.
+      - ./maps:/maps:ro
     # Memory limits отключены для Raspberry Pi (kernel не поддерживает cgroup memory limits)
     # mem_limit: 512m  # Perception - лёгкий контейнер
     # memswap_limit: 768m
@@ -504,7 +510,7 @@ services:
       # #3869, #5611), а на Main Pi был заглушкой без порта.
       # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
       # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
-      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' && pgrep -f '[l]ib/rob_box_perception/ceiling_tags_layout' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s

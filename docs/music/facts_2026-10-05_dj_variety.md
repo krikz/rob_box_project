@@ -1,5 +1,7 @@
 # Фактура для нового ADR: однообразие DJ-сета v2 — где мы, во что упёрлись, чего хотим
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 Собрано координатором (шисюн) 05.10.2026 вечером по просьбе товарища Шифу. Всё ниже — с raw-ссылками; непроверенное помечено.
 Код — `origin/develop` на 05.10 ~20:30 МСК (последний музыкальный мёрж `bea9ee569`, #3413). Образ на роботе — сборка run 37345603372 (develop `bea9ee569`), деплой run 37347304445, `voice-assistant` StartedAt 17:18Z.
 

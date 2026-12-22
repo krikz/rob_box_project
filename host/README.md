@@ -16,12 +16,16 @@ host/
 │   └── robbox-main.service       # Автозапуск стека Main Pi (ставит scripts/setup/setup_node.sh)
 │
 ├── vision/            # Скрипты для Vision Pi
+│   └── masked-units.txt  # Лишние службы платы (snapd, ModemManager, udisks2, apport): тормозят холодный старт;
+│                         #   деплой маскирует (sync_host_files.sh, шаг 13), #4533
 │
 ├── sound/             # Файлы для Sound Pi
 │   ├── robbox-sound.service  # Автозапуск стека Sound Pi
 │   └── udev/          # 99-robbox-sensor-hub.rules: плата датчиков под именем /dev/sensor_hub (#5611)
 │
 ├── common/            # Файлы для всех трёх плат
+│   ├── boot-trace/    # robbox-boot-trace: первые 10 минут загрузки раз в секунду — давление по диску, счётчики SD-карты,
+│   │                  #   флаги питания — в /var/log/robbox/boot-trace/; ставит деплой (sync_host_files.sh), #4533
 │   ├── docker-logs/   # robbox-docker-log-repair: перед стартом docker обрезает хвост json-журналов контейнеров,
 │   │                  #   повреждённый обрывом питания, — иначе `docker logs` молча показывает старое (#5384)
 │   ├── needrestart/   # 50-robbox.conf: needrestart только перечисляет службы, сам не перезапускает (#5364)

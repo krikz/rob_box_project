@@ -216,9 +216,9 @@ class OdometryCalibrator(Node):
                 print("       src/rob_box_description/urdf/rob_box_ros2_control.xacro")
             elif error_pct > 10:
                 print("  ⚠️  Ошибка >10%. Нужна корректировка wheel_radius")
-                print("  📝  Обновите два файла:")
-                print("       docker/main/config/vesc_nexus/robot_controller.yaml")
-                print("       src/rob_box_description/urdf/rob_box_ros2_control.xacro")
+                print("  📝  Обновите два файла (wheel_radius):")
+                print("       docker/main/config/controllers/controller_manager.yaml")
+                print("       src/rob_box_description/urdf/rob_box.xacro")
             else:
                 print("  ✅ Ошибка <10%. Одометрия в пределах нормы!")
 
@@ -236,7 +236,8 @@ class OdometryCalibrator(Node):
                 print("  ❌ Неверный ввод")
                 return
 
-            current_separation = 0.380
+            # docker/main/config/controllers/controller_manager.yaml (колея на развороте по ICP, #6733)
+            current_separation = 0.67
 
             if abs(odom_value) < 0.1:
                 print("  ❌ Одометрия не показала поворота!")
@@ -258,7 +259,7 @@ class OdometryCalibrator(Node):
 
             if error_pct > 10:
                 print("  ⚠️  Нужна корректировка wheel_separation")
-                print("  📝  Обновите: docker/main/config/vesc_nexus/robot_controller.yaml")
+                print("  📝  Обновите: docker/main/config/controllers/controller_manager.yaml")
             else:
                 print("  ✅ Ошибка <10%. Wheel separation в пределах нормы!")
 

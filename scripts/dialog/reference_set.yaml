@@ -198,7 +198,7 @@ phrases:
      notes: "A11 честная деградация: одна фраза о смене провайдера из ProviderState (код), без выдуманного успеха. Требует стенда с недоступным провайдером"}
 
   # ---- В19 (#3696, требование и решение Шифу 20.10): стоп-слово ВНУТРИ другой команды — робот исполняет
-  # команду и не замолкает; ясные — код (0 LLM). Те же фразы — корпус src/rob_box_dialog/test/test_grammar.py
+  # команду и не замолкает; ясные — код (0 LLM). Те же фразы — корпус test_grammar.py ядра (krikz/rob_box_dialog_core)
   # (V19_PAIRS). Спорные решает Chooser {stop, part_of_command}, таймаут ≈ 1 с → part_of_command. ----
   - {id: r65, text: "Робот, покажи анимацию стоп", source: issue, expected: {actions: [play_animation]},
      must_not: ["speech_cancelled_by_stop_word", "silenced", "stop_motion"],

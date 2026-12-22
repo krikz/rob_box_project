@@ -130,19 +130,19 @@ def test_turn_spin_is_not_recovery_while_path_valid():
     PLAN tail ещё в цели. Счётчик recovery — только context clear / внешние
     восстановления после провала progress или ComputePath.
 
-    С 08.12 разворот до курса шлёт узел TurnSpin (#4475): штатный Spin в Humble
-    читает spin_dist один раз, в конструкторе, и угол с доски до него не доходил.
-    TurnSpin счётчик восстановлений не трогает вовсе — порта is_recovery у него нет.
+    С 08.12 по 21.12 разворот до курса слал свой узел TurnSpin (#4475): штатный Spin в Humble читал spin_dist
+    один раз, в конструкторе. В Nav2 1.5.4 SpinAction::initialize() читает его на каждом старте, а порт
+    is_recovery="false" не трогает счётчик — разворот снова штатный Spin (опись уборки §12.2, сим 20.12).
     """
     recovery = _root().find("BehaviorTree/RecoveryNode")
     follow = recovery.find(".//PipelineSequence/RecoveryNode[@name='FollowPath']")
-    assert follow.find("Sequence[@name='TurnThenFollow']/Spin") is None
-    turn_spin = follow.find("Sequence[@name='TurnThenFollow']/TurnSpin")
+    assert follow.find("Sequence[@name='TurnThenFollow']/TurnSpin") is None
+    turn_spin = follow.find("Sequence[@name='TurnThenFollow']/Spin")
     assert turn_spin is not None
     assert turn_spin.get("spin_dist") == "{turn_spin_dist}"
+    assert turn_spin.get("is_recovery") == "false"
     plugin = (REPO / "docker" / "main" / "nav2" / "would_spin_on_stall.cpp").read_text(encoding="utf-8")
-    turn_spin_class = plugin[plugin.index("class TurnSpin"):plugin.index("}  // namespace rob_box")]
-    assert "increment_recovery_count" not in turn_spin_class
+    assert "class TurnSpin" not in plugin and 'registerBuilder<rob_box::TurnSpin>' not in plugin
     stuck_spin = recovery.find(".//ReactiveFallback[@name='SpinFallback']/Spin")
     assert stuck_spin is not None and stuck_spin.get("spin_dist") == "1.57"
     assert stuck_spin.get("is_recovery") in (None, "true")

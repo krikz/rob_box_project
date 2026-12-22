@@ -1,7 +1,7 @@
 name: "G: Dialog Core Pin Guard"
 
 # Импорт rob_box_dialog должен идти из site-packages пина Dockerfile, а не из
-# локального src/ (#4932, #4891). Штатный Unit Tests (ROS2 Humble) такого venv
+# локального src/ (#4932, #4891). Штатный Unit Tests (ROS2 Lyrical) такого venv
 # не имеет: pytest.skip там был бы вечным зелёным пропуском. Этот джоб ставит
 # тег в изолированный venv и гоняет пробу. Без префикса скрипт падает.
 # Тот же прогон сверяет жёсткие чтения REASON_WORDS монорепо с картой пина (#5210)
@@ -53,7 +53,7 @@ concurrency:
 jobs:
   pin-guard:
     name: Dialog core pin guard
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout code

@@ -7,7 +7,8 @@
 индекс партитур, если указан ``--scores``) → вопросы по уровням → ``Chooser``. Сеть не вызывается; модельный
 провайдер — только подставной (``jev_eval.py --domain music --provider fake-*``), настоящий — PR-7.
 
-  PYTHONPATH=src/rob_box_mcp_tools:src/rob_box_music:src/rob_box_voice:src/rob_box_core \\
+  # rob_box_music и rob_box_core — пакет пина ядра (scripts/testing/install_dialog_core.sh, #4932)
+  PYTHONPATH=src/rob_box_mcp_tools:src/rob_box_voice \\
     python scripts/research/music_eval.py [--scores /opt/rob_box/scores]
 """
 
@@ -25,7 +26,9 @@ from typing import Any, Dict, List, Mapping, Optional
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
-DATASET = REPO / "src" / "rob_box_music" / "test" / "data" / "music_requests.yaml"
+#: Набор §4.1 — данные движка робота (``rob_box_mcp_tools``), а не ядра: с #4932 шаг 1 он живёт рядом со своими
+#: тестами (копии ядра ``src/rob_box_music`` в монорепо нет).
+DATASET = REPO / "src" / "rob_box_mcp_tools" / "test" / "data" / "music_requests.yaml"
 #: ``top.known`` в наборе (#3577): выбранное узнаваемо — признак ``known`` не ниже (10 тыс. просмотров PDMX или хук).
 KNOWN_MIN = 0.5
 #: Режим реплики по интенту грамматики; ``none`` — грамматика не закрыла реплику (хвост LLM).

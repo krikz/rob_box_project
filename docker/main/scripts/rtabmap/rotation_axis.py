@@ -19,8 +19,8 @@
 Отрезки разворота выбираются по колёсной одометрии (``/diff_drive_controller/odom``): ``|ω| ≥ 0,15`` рад/с и
 ``|v| ≤ 0,02`` м/с, направление — знак ``ω``. У робота ``open_loop: true``: там команда после ограничителя
 ``diff_drive``, а не замер колёс, — для отбора это и нужно. Заодно — отношение курса ICP к колёсному на тех же
-отрезках: при ``open_loop`` это «сколько робот повернул от заказанного», проверка ``wheel_separation`` (1,11,
-калибровка 28.02.2026): поправленное значение — ``wheel_separation / отношение`` (при ``open_loop: false`` —
+отрезках: при ``open_loop`` это «сколько робот повернул от заказанного», проверка ``wheel_separation`` (0,67
+с 21.12.2026, #6733; до того 1,11): поправленное значение — ``wheel_separation / отношение`` (при ``open_loop: false`` —
 та же формула).
 
 Точность — не лучше положения лидара в URDF: ICP переводит движение лидара в ``base_footprint`` через это звено,
@@ -114,7 +114,7 @@ FALLBACK_FOOTPRINT: Tuple[Tuple[float, float], ...] = (
     (-0.3036, -0.3025),
     (-0.3036, 0.3025),
 )
-FALLBACK_WHEEL_SEPARATION = 1.11
+FALLBACK_WHEEL_SEPARATION = 0.67
 FALLBACK_DECEL = 3.0
 NAV2_FOOTPRINT_PATH = ("local_costmap", "local_costmap", "ros__parameters", "footprint")
 #: Ось разворота робота в том же разделе nav2_params, что и ``footprint`` (#6629, доска KEK 19:27Z 20.12.2026):

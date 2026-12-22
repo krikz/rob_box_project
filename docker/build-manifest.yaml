@@ -240,7 +240,7 @@ pis:
         image_versions: TELEGRAM_BOT_TAG
 
       quest:
-        dockerfile: docker/sound/quest/Dockerfile
+        dockerfile: docker/site/quest/Dockerfile
         msgs_image: true
         build_context: "."
         base:
@@ -272,9 +272,9 @@ pis:
                 - src/rob_box_supervisor/setup.py
                 - src/rob_box_supervisor/setup.cfg
                 - src/rob_box_supervisor/resource
-                - docker/sound/quest/Dockerfile
-                - docker/sound/quest/Caddyfile
-                - docker/sound/scripts/quest/start_quest.sh
+                - docker/site/quest/Dockerfile
+                - docker/site/quest/Caddyfile
+                - docker/site/quest/scripts/start_quest.sh
               extensions: ["*"]
             # Образ сообщений — те же файлы, что его тег (msgs_image_ref в scripts/ci/gen_build_matrix.py):
             # Dockerfile и пакеты msgs_image.packages целиком. На Lyrical ключ темы несёт хеш типа: консоль с

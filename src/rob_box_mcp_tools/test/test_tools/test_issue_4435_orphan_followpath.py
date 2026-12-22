@@ -349,3 +349,20 @@ def test_stop_navigation_halts_controller_even_if_nav_cancel_fails(nav):
     halt = _Halt()
     res = _stop(nav, _cancel_resp(ao.CANCEL_ERROR_REJECTED), halt)
     assert res.success is False and halt.calls == [("stop_navigation", 1)]
+
+
+# ---------------------------------------------------------------- издатели нуля: одна пара на узел
+
+
+@pytest.mark.unit
+def test_controller_halts_share_one_pair_of_zero_publishers_per_node(nav):
+    """Рантайм-аудит 21.12.2026: у ``mcp_server`` по девять издателей ``/cmd_vel`` и ``/cmd_vel_nav`` — свой
+    ``HaltTwist`` у каждого тула поездки. Теперь одна пара на узел; у другого узла — своя."""
+    node, other = MagicMock(), MagicMock()
+    halts = [nav.ControllerHalt(node) for _ in range(9)]
+    topics = [c.args[1] for c in node.create_publisher.call_args_list]
+    assert sorted(topics) == ["/cmd_vel", "/cmd_vel_nav"]
+    assert len({id(h._halt_twist) for h in halts}) == 1
+    nav.ControllerHalt(other)
+    assert sorted(c.args[1] for c in other.create_publisher.call_args_list) == ["/cmd_vel", "/cmd_vel_nav"]
+    assert nav.halt_twist(other) is not nav.halt_twist(node)

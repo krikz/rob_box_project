@@ -103,12 +103,16 @@ def test_new_thresholds_are_node_parameters(node_params):
     node_params.update(
         footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"),
         side_stop_m=0.05,
-        spin_stop_m=0.07,
+        spin_stop_min_m=0.07,
+        spin_stop_base_m=0.03,
+        spin_stop_per_radps=0.2,
         corridor_margin_m=0.03,
     )
     n = guard.ProximityGuardNode()
-    assert (n.th.side_stop_m, n.th.spin_stop_m, n.th.corridor_margin_m) == (0.05, 0.07, 0.03)
+    assert (n.th.side_stop_m, n.th.corridor_margin_m) == (0.05, 0.03)
+    assert (n.th.spin_stop_min_m, n.th.spin_stop_base_m, n.th.spin_stop_per_radps) == (0.07, 0.03, 0.2)
     assert guard._DEFAULTS["side_stop_m"] == px.Thresholds.side_stop_m  # умолчания — из одного места
+    assert guard._DEFAULTS["spin_stop_per_radps"] == px.Thresholds.spin_stop_per_radps
 
 
 def test_missing_twist_mux_file_disables_only_the_hold(node_params, tmp_path):

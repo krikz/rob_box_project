@@ -182,10 +182,10 @@ def test_site_console_websocket_is_not_open_to_the_site_network() -> None:
     """
     site_environment = _environment(_services()["quest"])
     assert site_environment["WS_HOST"] == "127.0.0.1"
-    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    script = (REPO / "docker" / "site" / "quest" / "scripts" / "start_quest.sh").read_text(encoding="utf-8")
     assert '-p ws_host:="${WS_HOST:-0.0.0.0}"' in script, "start_quest.sh должен передать WS_HOST узлу"
     # Caddy ходит к узлу по петлевому адресу — вход https от этой правки не зависит.
-    caddyfile = (REPO / "docker" / "sound" / "quest" / "Caddyfile").read_text(encoding="utf-8")
+    caddyfile = (REPO / "docker" / "site" / "quest" / "Caddyfile").read_text(encoding="utf-8")
     proxied = re.findall(r"reverse_proxy\s+(\S+):8766", caddyfile)
     assert proxied and set(proxied) == {"127.0.0.1"}, proxied
     assert _services()["quest"]["network_mode"] == "host"
@@ -203,7 +203,7 @@ def test_site_console_limits_the_age_of_arbiter_snapshots() -> None:
     default = re.fullmatch(r"\$\{QUEST_ARBITER_STATE_MAX_AGE_S:-([0-9.]+)\}", site_value)
     assert default, site_value
     assert 3.0 <= float(default.group(1)) <= 10.0, site_value
-    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    script = (REPO / "docker" / "site" / "quest" / "scripts" / "start_quest.sh").read_text(encoding="utf-8")
     assert '-p arbiter_state_max_age_s:="${QUEST_ARBITER_STATE_MAX_AGE_S:-0}"' in script, (
         "start_quest.sh должен передать срок узлу; без переменной — 0 (срока нет)"
     )
@@ -221,7 +221,7 @@ def test_site_console_switches_the_wifi_source_off() -> None:
     assert _environment(_services()["quest"])["QUEST_WIFI_IFACE"] == "none"
     wifi = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "streams" / "wifi.py").read_text(encoding="utf-8")
     assert 'NO_WIFI_SOURCE = "none"' in wifi, "значение стека площадки должно совпадать с тем, что узел считает «источника нет»"
-    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    script = (REPO / "docker" / "site" / "quest" / "scripts" / "start_quest.sh").read_text(encoding="utf-8")
     assert 'WIFI_ARGS=(-p "wifi_iface:=${QUEST_WIFI_IFACE}")' in script, "start_quest.sh должен передать значение узлу"
     node = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "quest_node.py").read_text(encoding="utf-8")
     assert 'self.declare_parameter("wifi_iface", "")' in node, "умолчание узла — первый интерфейс"
@@ -234,7 +234,7 @@ def test_site_console_mounts_its_scripts_and_configs() -> None:
         "../sound/config:/config:ro": REPO / "docker" / "sound" / "config" / "voice_presets.yaml",
         "../common/scripts:/ros_scripts:ro": REPO / "docker" / "common" / "scripts" / "ros_with_namespace.sh",
         "../common/config:/common_config:ro": REPO / "docker" / "common" / "config" / "zenoh_session_config.json5",
-        "../sound/scripts/quest:/scripts:ro": REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh",
+        "./quest/scripts:/scripts:ro": REPO / "docker" / "site" / "quest" / "scripts" / "start_quest.sh",
     }
     for mount, needed_file in expected.items():
         assert mount in site_quest["volumes"], mount
@@ -248,7 +248,7 @@ def test_site_console_waits_for_the_site_router_rest() -> None:
     site_environment = _environment(_services()["quest"])
     router_health = " ".join(_services()["zenoh-site-router"]["healthcheck"]["test"])
     assert site_environment["ZENOH_ROUTER_REST_URL"] in router_health
-    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    script = (REPO / "docker" / "site" / "quest" / "scripts" / "start_quest.sh").read_text(encoding="utf-8")
     assert 'wget -qO- "${ZENOH_ROUTER_REST_URL}"' in script
 
 
@@ -262,7 +262,7 @@ def test_console_healthcheck_goes_through_the_https_entry() -> None:
     assert kind == "CMD-SHELL"
     assert "pgrep" not in command, "pgrep -f в CMD-SHELL находит оболочку самой проверки"
     assert "curl -fsk" in command and "https://127.0.0.1:8443/healthz" in command, command
-    caddyfile = (REPO / "docker" / "sound" / "quest" / "Caddyfile").read_text(encoding="utf-8")
+    caddyfile = (REPO / "docker" / "site" / "quest" / "Caddyfile").read_text(encoding="utf-8")
     assert re.search(r"handle /healthz \{\s*reverse_proxy 127\.0\.0\.1:8766", caddyfile), (
         "/healthz должен уходить в quest_node: иначе проверка видит только Caddy"
     )

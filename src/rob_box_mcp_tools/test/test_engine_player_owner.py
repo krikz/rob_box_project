@@ -11,7 +11,8 @@ from unittest.mock import patch
 import pytest
 
 from rob_box_mcp_tools.engine.player_owner import PlayerOwner
-from rob_box_mcp_tools.engine.renardo_adapter import MASTER_NODE, RenardoAdapter, osc_fail_detail
+from rob_box_mcp_tools.engine.renardo_adapter import (ALIGN_LEAD_BEATS, MASTER_NODE, START_LEAD_S, RenardoAdapter,
+                                                      osc_fail_detail)
 from rob_box_mcp_tools.engine.renardo_runtime import RenardoRuntime
 from rob_box_music import knowledge as kn
 from rob_box_dialog_host.music_player_state import parse_music_state
@@ -314,7 +315,8 @@ def test_adapter_starts_form_on_a_multiple_of_form_beats():
     adapter, ns, clock, _ = _adapter()
     got = []
     info = adapter.start(_program(), got.append)
-    assert clock.calls == [("tempo", 132, 0.5), ("set_time", 126.0)]  # latency 0.5 до темпа
+    # latency 0.5 до темпа; запас старта 0,5 с = 1.1 доли при 132 bpm (#3609)
+    assert clock.calls == [("tempo", 132, 0.5), ("set_time", pytest.approx(126.9))]
     assert clock.latency == 0.5 and clock.now_flag is False
     assert info["start_beat"] == 128.0 and info["phase_in_form"] == 0.0 and info["players_aligned"]
     fn, beat = clock.scheduled[-1]
@@ -323,6 +325,19 @@ def test_adapter_starts_form_on_a_multiple_of_form_beats():
     fn()
     assert got[0]["phase_in_form"] == 0.0 and got[0]["late_beats"] == pytest.approx(0.02)
     assert got[0]["bpm"] == 132.0 and got[0]["latency_s"] == 0.5
+
+
+@pytest.mark.parametrize("bpm", [60, 90, 132, 176, 300])
+def test_adapter_start_waits_half_a_second_not_two_beats_and_still_lands_on_the_form(bpm):
+    """#3609: 2 доли запаса стоили до первой доли 2,0 с при 60 bpm и 0,9 с при 132; теперь 0,5 с (не больше 2 долей —
+    быстрый темп), а плееры всё так же встают на границу формы с фазы 0."""
+    adapter, ns, clock, _ = _adapter()
+    program = SimpleNamespace(**{**vars(_program()), "bpm": bpm})
+    info = adapter.start(program, lambda s: None)
+    set_to = clock.calls[-1][1]
+    wait_s = (info["start_beat"] - set_to) * 60.0 / bpm
+    assert wait_s == pytest.approx(min(START_LEAD_S, ALIGN_LEAD_BEATS * 60.0 / bpm))
+    assert info["start_beat"] == 128.0 and info["phase_in_form"] == 0.0 and info["players_aligned"]
 
 
 def test_adapter_restarts_players_of_the_new_program_and_stop_ramps_group():

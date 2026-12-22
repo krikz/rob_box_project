@@ -67,6 +67,13 @@ import time
 from collections import deque
 from typing import Callable, Deque, Dict, Hashable, List, NamedTuple, Optional, Sequence, Tuple
 
+#: Какие метки — ориентиры графа rtabmap (#6760): стены — 0–99 (их видит OAK-D), потолок — 100 и дальше
+#: (их видит потолочная камера, позу по ним даёт ``ceiling_relocalization``; в мире сима — так же). OAK-D
+#: (0,57 м, наклон 15°, верх кадра 36° над горизонтом) ловит потолочную метку с ~2,2 м под углом 54–68° к её
+#: нормали, сжатой в 2–3 раза: поза такой метки шумная по курсу и глубине, ориентиром в графе она скорее
+#: навредит (Сокол, доска KEK 00:31Z 22.12.2026). Метка вне набора в rtabmap не идёт ни в каком режиме.
+#: Запись: «0-99», «0-99,150»; «all» — все. На роботе меняется без правки файла: ``RTABMAP_TAG_IDS``.
+LANDMARK_TAG_IDS = "0-99"
 #: Сколько секунд после открытия окна обнаружения метки идут в rtabmap. Меньше периода обновления узла
 #: (``Rtabmap/DetectionRate`` = 1 Гц): окно почти всегда попадает в одно обновление. На роботе детектор даёт
 #: 4.5 сообщения в секунду (замер 11.12.2026) — в окне два-три.
@@ -186,6 +193,42 @@ def turn_between(first_rad: float, second_rad: float) -> float:
     """Кратчайший угол между курсами, рад, без знака."""
     delta = second_rad - first_rad
     return abs(math.atan2(math.sin(delta), math.cos(delta)))
+
+
+class TagIds:
+    """Номера меток-ориентиров: диапазоны «от–до» включительно; пустой набор — все номера."""
+
+    def __init__(self, ranges: Tuple[Tuple[int, int], ...] = ()) -> None:
+        self.ranges = ranges
+
+    def __contains__(self, tag_id: int) -> bool:
+        return not self.ranges or any(low <= tag_id <= high for low, high in self.ranges)
+
+    def __str__(self) -> str:
+        if not self.ranges:
+            return "все"
+        return ",".join(str(low) if low == high else f"{low}–{high}" for low, high in self.ranges)
+
+
+def parse_tag_ids(text: Optional[str]) -> TagIds:
+    """«0-99», «0-99,150» → набор номеров; пусто или «all» — все. Ошибка записи — ``ValueError``: узел не должен
+    молча пустить в граф не те метки."""
+    value = (text or "").strip().lower()
+    if value in ("", "all"):
+        return TagIds()
+    ranges: List[Tuple[int, int]] = []
+    for part in value.split(","):
+        part = part.strip()
+        low_text, separator, high_text = part.partition("-")
+        try:
+            low = int(low_text)
+            high = int(high_text) if separator else low
+        except ValueError:
+            raise ValueError(f"номера меток «{text}»: «{part}» — не число и не диапазон «от-до»") from None
+        if low < 0 or high < low:
+            raise ValueError(f"номера меток «{text}»: «{part}» — нужно 0 ≤ от ≤ до")
+        ranges.append((low, high))
+    return TagIds(tuple(ranges))
 
 
 class TagGate:
@@ -684,6 +727,7 @@ class Relay:
         pose_check: bool = True,
         tf: Optional[Tuple[type, Callable[[object], object], object, Callable[..., object]]] = None,
         nap: Callable[[float], None] = time.sleep,
+        tag_ids: Optional[TagIds] = None,
     ) -> None:
         self._node = node
         self._log = log
@@ -694,6 +738,9 @@ class Relay:
         self._odom_topic = odom_topic
         self._odom_subscription: Optional[object] = None
         self.gate = TagGate()
+        #: Ориентиры графа (#6760): метка вне набора в rtabmap не идёт; о каждом чужом номере — строка в журнал.
+        self.tag_ids = tag_ids if tag_ids is not None else parse_tag_ids(LANDMARK_TAG_IDS)
+        self._foreign_ids: set = set()
         self._publisher = node.create_publisher(self._array_type, tags_out, 5)
         node.create_subscription(self._array_type, tags_in, self._on_tags, 10)
         self._client = node.create_client(parameters_type, rtabmap_node.rstrip("/") + "/get_parameters")
@@ -703,7 +750,7 @@ class Relay:
         self._next_report: Optional[float] = None
         log(
             f"заслонка меток: {tags_in} → {tags_out}; режим узла {rtabmap_node} спрашиваю раз в {MODE_POLL_S:.0f} с, "
-            f"окно {WINDOW_S} с"
+            f"окно {WINDOW_S} с; ориентиры карты — метки {self.tag_ids}"
         )
         #: Проверка позы метки (#5729); ``None`` — выключена, сообщения идут сразу, как до неё.
         self.poses: Optional[PoseCheck] = None
@@ -752,6 +799,10 @@ class Relay:
     # ── Вход: детектор, TF, одометрия ──
 
     def _on_tags(self, message: object) -> None:
+        landmarks = self._landmarks_only(message)
+        if landmarks is None:
+            return
+        message = landmarks
         now = self._clock()
         if self.poses is None:
             self._send(message, now, verdicts=None)
@@ -773,6 +824,31 @@ class Relay:
             self._nap(POSE_NAP_S)
             self._pump(now)
         self._drain(now)
+
+    def _landmarks_only(self, message: object) -> Optional[object]:
+        """Сообщение детектора без меток вне ``tag_ids``; ``None`` — в нём не осталось ни одной.
+
+        Все метки — ориентиры: то же сообщение, нетронутым. Чужие метки не открывают отводы /tf и одометрии и
+        не держат их открытыми: для заслонки их в кадре нет.
+        """
+        detections: Sequence[object] = message.detections
+        kept = [detection for detection in detections if int(detection.id) in self.tag_ids]
+        if len(kept) == len(detections):
+            return message
+        for detection in detections:
+            tag_id = int(detection.id)
+            if tag_id not in self.tag_ids and tag_id not in self._foreign_ids:
+                self._foreign_ids.add(tag_id)
+                self._log(
+                    f"заслонка меток: метка {tag_id} — не ориентир карты (ориентиры {self.tag_ids}), "
+                    "в rtabmap не идёт"
+                )
+        if not kept:
+            return None
+        partial = self._array_type()
+        partial.header = message.header
+        partial.detections = kept
+        return partial
 
     def _open_taps(self, now: float) -> bool:
         """Метка в кадре: открыть отводы /tf и одометрии. ``False`` — не вышло, проверка позы выключена.

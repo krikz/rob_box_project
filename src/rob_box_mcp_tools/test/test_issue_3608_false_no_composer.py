@@ -16,7 +16,7 @@ from rob_box_dialog_host.media_phrases import composer_missing_text
 from .test_engine_session import _rig
 from .test_issue_3604_composer_filter import VALKYRIES, _ask
 from .test_piece_fail_open import Scores, _tools
-from melodies import SHORT  # noqa: E402  (путь добавлен test_piece_fail_open)
+from .melodies import SHORT
 
 TABLE = {**VALKYRIES, "treulich": ("Treulich Gefuhrt", SHORT, "Wagner")}
 WORK = "вагнера полет волкирий ебанем"

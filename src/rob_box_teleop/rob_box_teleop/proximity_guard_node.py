@@ -84,7 +84,9 @@ _DEFAULTS = {
     "warn_m": px.Thresholds.warn_m,
     "stop_m": px.Thresholds.stop_m,
     "side_stop_m": px.Thresholds.side_stop_m,
-    "spin_stop_m": px.Thresholds.spin_stop_m,
+    "spin_stop_min_m": px.Thresholds.spin_stop_min_m,
+    "spin_stop_base_m": px.Thresholds.spin_stop_base_m,
+    "spin_stop_per_radps": px.Thresholds.spin_stop_per_radps,
     "corridor_margin_m": px.Thresholds.corridor_margin_m,
     "release_margin_m": px.Thresholds.release_margin_m,
     "release_s": px.Thresholds.release_s,
@@ -94,8 +96,9 @@ _DEFAULTS = {
     "closing_mps": px.Thresholds.closing_mps,
     "min_points": px.Thresholds.min_points,
 }
-_THRESHOLD_KEYS = ("warn_m", "stop_m", "side_stop_m", "spin_stop_m", "corridor_margin_m", "release_margin_m",
-                   "release_s", "stop_hold_s", "moving_v", "moving_w", "closing_mps")
+_THRESHOLD_KEYS = ("warn_m", "stop_m", "side_stop_m", "spin_stop_min_m", "spin_stop_base_m", "spin_stop_per_radps",
+                   "corridor_margin_m", "release_margin_m", "release_s", "stop_hold_s", "moving_v", "moving_w",
+                   "closing_mps")
 
 
 def _load_yaml(path: str):
@@ -173,7 +176,8 @@ class ProximityGuardNode(Node):
             f"{self.body.y_max:.3f}], ось разворота x={self.body.rotation_center_x:.3f}; "
             f"внимание < {self.th.warn_m:.2f} м, стоп < {self.th.stop_m:.2f} м в коридоре хода "
             f"(± {self.th.corridor_margin_m:.2f} м), < {self.th.side_stop_m:.2f} м сбоку, "
-            f"< {self.th.spin_stop_m:.2f} м на развороте; только в движении (|v| > {self.th.moving_v}, "
+            f"< max({self.th.spin_stop_min_m:.2f}, {self.th.spin_stop_base_m:.2f} + "
+            f"{self.th.spin_stop_per_radps:.2f}·|w|) м на развороте; только в движении (|v| > {self.th.moving_v}, "
             f"|w| > {self.th.moving_w}); стоп держится, пока толкает команда из "
             f"{[s.topic for s in self.mux.sources]}")
 

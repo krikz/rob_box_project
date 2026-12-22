@@ -1,6 +1,6 @@
 # Nav2 Navigation Parameters для rob_box
 # Main Pi - автономная навигация
-# На основе стандартного nav2_params.yaml из ROS2 Humble
+# Основа — типовой nav2_params.yaml Nav2 времён Humble; файл переведён на Nav2 1.5.4 (Lyrical, #6302)
 
 bt_navigator:
   ros__parameters:
@@ -10,11 +10,14 @@ bt_navigator:
     robot_base_frame: base_footprint
     odom_topic: /odom
     bt_loop_duration: 10
-    # #4435: 20 мс (дефолт Humble) под нагрузкой Main Pi (load 10–18) не хватало на подтверждение
+    # #4435: 20 мс (умолчание Humble и Nav2 1.5.4, bt_action_server_impl.hpp) под нагрузкой Main Pi
+    # (load 10–18) не хватало на подтверждение
     # цели FollowPath: BtActionNode по таймауту сбрасывал future и не знал goal handle, его halt()
     # отменить цель не мог — controller_server 108 с вёл «сироту». Ожидание подтверждения в BT
     # не блокирует (узел возвращает RUNNING), поэтому 1 с безопасна. Дыру сужает, но не закрывает:
-    # остаток гасит ControllerHalt в rob_box_mcp_tools/tools/navigation.py.
+    # остаток гасит ControllerHalt в rob_box_mcp_tools/tools/navigation.py. Nav2 1.5.4 (bt_action_node.hpp): по
+    # таймауту подтверждения узел сам шлёт «отменить все цели» действия, halt() дожидается ответа в пределах срока —
+    # сирот должно быть меньше; снимать ControllerHalt — только после стенда (опись уборки §12.2).
     default_server_timeout: 1000
     # Nav2 1.5 (#6302): ключей Groot верхнего уровня (enable_groot_monitoring, groot_zmq_*_port) больше нет — мониторинг
     # включается у навигатора (navigate_to_pose.enable_groot_monitoring, по умолчанию false). Здесь он не нужен.
@@ -22,13 +25,14 @@ bt_navigator:
     default_nav_through_poses_bt_xml: "/config/nav2/behavior_trees/navigate_through_poses.xml"
     # #4607: порог «впереди стена» для corner_backup.corner_escape. Тот же stop_m,
     # что у proximity (0.20 м в коридоре хода) и coverage_plan.GUARD_STOP_M.
-    # Не отдельная константа угла. В BT не читается: Humble не знает Script,
-    # recovery NavigateToPose — прежний Spin (прогон 18:47Z).
+    # Не отдельная константа угла. В BT не читается: BT.CPP 3 (Humble) не знал Script,
+    # recovery NavigateToPose — прежний Spin (прогон 18:47Z). В BT.CPP 4 (деревья Lyrical — BTCPP_format 4)
+    # Script есть с 4.0.1 — перенос формулы в дерево — кандидат (опись уборки §12.2), без опыта в симе не трогать.
     backup_stop_m: 0.20
     # Nav2 1.5 (Lyrical, #6302) сам грузит все свои узлы BT; здесь — только свои. Список узлов Nav2 давал
     # «ID [ComputePathToPose] already registered», и bt_navigator не конфигурировался.
     plugin_lib_names:
-    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
+    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); крутит штатный Spin дерева.
     - rob_box_would_spin_on_stall_bt_node
     # Nav2 1.5 (#6302): код и текст отказа в итоге NavigateToPose/NavigateThroughPoses навигатор берёт с доски,
     # из ключей <префикс>_error_code / <префикс>_error_msg — их пишут узлы действий деревьев (error_code_id,
@@ -81,7 +85,7 @@ controller_server:
       # Nav2 1.5 (#6302): появился xy_goal_tolerance_buffer — при stateful уход дальше допуск + буфер
       # возвращает проверку xy, то есть дыру M1 закрывает штатно (модель —
       # tests/unit/docker/test_simple_goal_checker_stateful.py). Переход на stateful: true с буфером —
-      # отдельным решением после прогона в симе; пока оставлено как на Humble.
+      # отдельным решением после прогона в симе; пока оставлено, как было до перехода на 1.5.
       stateful: false
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.25  # Increased from 0.15 - don't overshoot trying to be too precise
@@ -305,6 +309,7 @@ local_costmap:
       # #5151: ключ мёртвый. Costmap2DROS пина a0970867 объявляет только transform_tolerance
       # (costmap_2d_ros.cpp:98,150) и строит буфер без cache_time (costmap_2d_ros.cpp:181) —
       # дефолт tf2 humble, 10 с (buffer_core.hpp). ros2 param get → Parameter not set.
+      # Nav2 1.5.4 так же: буфер — nav2::create_transform_buffer без cache_time (tf2_factories.hpp), ключа нет.
       # Поддержку в код не добавлять (решение Шифу 23.11). Ключ оставлен: его удаление
       # yaml «для порядка» дроп не чинит, дроп сидит на transform_tolerance.
       tf_buffer_duration: 30.0
@@ -390,6 +395,7 @@ global_costmap:
       # #5151: ключ мёртвый. Costmap2DROS пина a0970867 объявляет только transform_tolerance
       # (costmap_2d_ros.cpp:98,150) и строит буфер без cache_time (costmap_2d_ros.cpp:181) —
       # дефолт tf2 humble, 10 с (buffer_core.hpp). ros2 param get → Parameter not set.
+      # Nav2 1.5.4 так же: буфер — nav2::create_transform_buffer без cache_time (tf2_factories.hpp), ключа нет.
       # Поддержку в код не добавлять (решение Шифу 23.11). Ключ оставлен: его удаление
       # yaml «для порядка» дроп не чинит, дроп сидит на transform_tolerance.
       tf_buffer_duration: 30.0
@@ -490,7 +496,7 @@ behavior_server:
     behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
     spin:
       plugin: "nav2_behaviors::Spin"
-      # simulate_ahead_time здесь НЕ ставить: Spin (Humble, spin.cpp) читает его без
+      # simulate_ahead_time здесь НЕ ставить: Spin (spin.cpp, в 1.1 и в 1.5.4) читает его без
       # префикса плагина — ниже, на уровне behavior_server. Ключ spin.simulate_ahead_time
       # (0.0 с 28.02.2026) Nav2 не читал, проверка всё время шла с 0.5 с.
     # minimum_speed (Nav2 1.5, drive_on_heading.hpp): команда меньше этого числа ПОДНИМАЕТСЯ до него, умолчание

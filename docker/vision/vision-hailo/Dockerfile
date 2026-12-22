@@ -174,7 +174,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # 3. setup.py / setup.cfg / requirements — реже, чем код.
 # --prefix=/pyinstall: в рантайм уезжает только готовый результат (.py/.so),
 # без pip-кеша и промежуточных артефактов. Нормализация раскладки (см. шапку)
-# + import-сторож: openai/pytz не должны пропасть уже на роботе, а не в CI.
+# + import-сторож: pytz не должен пропасть уже на роботе, а не в CI.
 COPY src/rob_box_perception/setup.py /ws/src/rob_box_perception/
 COPY src/rob_box_perception/setup.cfg /ws/src/rob_box_perception/
 COPY src/rob_box_perception/requirements.txt /tmp/perception_requirements.txt
@@ -195,7 +195,7 @@ RUN pip3 install --break-system-packages --retries 5 --timeout 120 --no-cache-di
         find /pyinstall -maxdepth 4 -type d; \
         exit 1; \
     fi && \
-    PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c "import openai, pytz"
+    PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c "import pytz"
 
 # IDL-пакеты rob_box_perception_msgs и rob_box_dialog_msgs — готовые из общего
 # образа msgs (stage `msgs` в шапке), а не компиляцией здесь. Их package.xml
@@ -230,7 +230,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # 7. Ядро диалога из публичного пакета по пину (#4932 шаг 2, ADR-0167 Ш3) — тот же тег, что у voice-assistant и
 # telegram-bot (равенство пинов во всех Dockerfile сверяет CI). Восприятие берёт из ядра rob_box_core: persona
 # (лица: кличка, галерея), object_classes, battery, message_gate, tf_lookup — до #4932 копия src/ монорепо,
-# собранная colcon'ом здесь же. --no-deps: этим модулям хватает stdlib (openai и pytz уже стоят из requirements
+# собранная colcon'ом здесь же. --no-deps: этим модулям хватает stdlib (pytz уже стоит из requirements
 # восприятия; PyYAML пакета не тянем — в образе apt python3-yaml); импорт ниже роняет сборку, если новому тегу
 # понадобится зависимость. pip обновляется: apt pip 22.0.2 не читает PEP 621-метаданные ядра (#4940) — только в
 # builder-стадии, в рантайм едет лишь /pyinstall. Отдельный слой в конце стадии: подъём пина не пересобирает
@@ -240,7 +240,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # led_matrix. Установка ядра ниже идёт с --prefix — там проверка PEP 668 не действует.
 RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.197" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.202" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \
@@ -313,7 +313,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         ros-${ROS_DISTRO}-control-msgs \
     && rm -rf /var/lib/apt/lists/*
 
-# pip site-packages из builder-стадии (openai, pytz и транзитивные зависимости; ядро диалога по пину).
+# pip site-packages из builder-стадии (pytz и ядро диалога по пину).
 # ABI совпадает — обе стадии на одном BASE_IMAGE, один Python 3.10/glibc.
 # Копируем нормализованный /pyinstall — см. шапку файла.
 COPY --from=builder /pyinstall /usr/local

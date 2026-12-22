@@ -1,6 +1,6 @@
 """Тесты консоли идут на ядре из пакета пина, а не на копии src/rob_box_core (#4932).
 
-Образ quest ставит ``rob-box-dialog-core`` по пину (docker/sound/quest/Dockerfile), CI — тем же тегом
+Образ quest ставит ``rob-box-dialog-core`` по пину (docker/site/quest/Dockerfile), CI — тем же тегом
 (scripts/testing/install_dialog_core.sh). conftest каталога раньше всегда вставлял копию ``src/rob_box_core`` первой в
 ``sys.path``: тесты консоли шли на копии и в CI, хотя пакет пина стоял. Теперь копия — запасной путь только для
 окружения без пакета.

@@ -10,7 +10,7 @@
            NavigateElseEscape — навигация; сорвалась — отъезд (ClearThenEscape) и вторая попытка.
            NavigateElseSpin   — всё предыдущее; сорвалось — Spin на 90° и всё предыдущее ещё раз.
            NavigateRecovery   — всё предыдущее; сорвалось — Wait 5 с и всё предыдущее ещё раз.
-         RecoveryNode (nav2_behavior_tree, Humble) обнуляет свой счётчик сам, и на успехе первого
+         RecoveryNode (nav2_behavior_tree, в 1.1 и в 1.5.4) обнуляет свой счётчик сам, и на успехе первого
          ребёнка, и на отказе: каждая цель начинает лестницу с первой ступени, чем бы ни кончилась
          прошлая. Отказ действия — отказ его ступени: не прошёл отъезд в обе стороны — сразу Spin;
          не прошёл Spin — сразу Wait и вторая половина лестницы; не прошёл и второй Spin — отказ
@@ -56,7 +56,7 @@
           <PipelineSequence name="NavigateWithReplanning">
             <!-- #4682: не пересчитывать годный путь каждый герц. У стены Depot
                  план раз в секунду менял обход, робот метался и не доезжал.
-                 Дерево Humble navigate_w_recovery_and_replanning_only_if_path_becomes_invalid:
+                 Дерево Nav2 navigate_w_recovery_and_replanning_only_if_path_becomes_invalid (есть и в 1.5.4):
                  новый план только если цель обновилась или IsPathValid отказал. -->
             <RateController hz="1.0">
               <RecoveryNode number_of_retries="1" name="ComputePathToPose">
@@ -75,7 +75,7 @@
             </RateController>
             <!-- #4475: разворот на месте до FollowPath. WouldSpinOnStall считает угол
                  (turn_in_place.turn_before_follow) и пишет его в {turn_spin_dist};
-                 следом TurnSpin, потом FollowPath. Путь уходит назад, сдвига с начала
+                 следом Spin (TurnToPath), потом FollowPath. Путь уходит назад, сдвига с начала
                  цели нет и дуга свободна — корпус разворачивается лицом к пути, если
                  цель смотрит от текущего курса дальше ±90° (HIL 08.12: к такой цели
                  DWB ехал задом, 0.1 м/с, до стопов защиты) или путь длиннее
@@ -90,11 +90,13 @@
                  Угла нет — узел FAILURE, доска получает 0: Spin behavior_server на
                  0 рад сразу SUCCEEDED (spin.cpp, remaining_yaw < 1e-6) и колёс не
                  трогает.
-                 TurnSpin, а не штатный Spin: тот в Humble читает spin_dist один раз,
-                 в конструкторе, когда ключа на доске ещё нет, и остаётся с углом 0
-                 (HIL 08.12: узел записал угол, behavior_server получил «Turning 0.00»).
-                 TurnSpin читает порт на каждом старте и счётчик восстановлений не
-                 трогает: разворот до курса — не recovery; счётчик и внешние
+                 Штатный Spin с is_recovery="false" (Nav2 1.5.4: SpinAction::initialize()
+                 читает spin_dist на каждом старте). До Lyrical здесь стоял свой узел
+                 TurnSpin: Spin в Humble читал spin_dist один раз, в конструкторе, когда
+                 ключа на доске ещё нет, и оставался с углом 0 (HIL 08.12: «Turning 0.00»).
+                 Сим 20.12 (turn_around.yaml): TurnSpin и штатный Spin — одинаково,
+                 развороты ≈ ±π по 5.8 с. Опись уборки §12.2.
+                 Счётчик восстановлений разворот не трогает: разворот до курса — не recovery; счётчик и внешние
                  восстановления — только после провала progress (FollowPath) или
                  невалидного пути (ComputePath), как у NavigateRecovery.
                  #5444: тот же узел выбирает контроллер FollowPath и пишет его имя в
@@ -113,7 +115,7 @@
                                     controller_id="{follow_controller}"/>
                   <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
                 </Fallback>
-                <TurnSpin spin_dist="{turn_spin_dist}" time_allowance="15"/>
+                <Spin name="TurnToPath" spin_dist="{turn_spin_dist}" time_allowance="15" is_recovery="false" error_code_id="{spin_error_code}" error_msg="{spin_error_msg}"/>
                 <FollowPath path="{path}" controller_id="{follow_controller}" error_code_id="{follow_path_error_code}" error_msg="{follow_path_error_msg}"/>
               </Sequence>
               <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.

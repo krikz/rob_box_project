@@ -3,10 +3,10 @@
 
 usb_cam отдаёт ``/ceiling_camera/image_raw`` в ``yuv422_yuy2`` 640×480 15 к/с
 (замер 04.11.2026). apriltag_node берёт кадр через
-``cv_bridge::toCvShare(img, "mono8")``; умеет ли cv_bridge 3.2.1 (Humble)
-переводить ``yuv422_yuy2`` в ``mono8``, не проверено. Яркость Y в YUYV уже
-лежит в каждом втором байте, так что перевод здесь стоит одного среза numpy,
-и вопрос про cv_bridge снимается.
+``cv_bridge::toCvShare(img, "mono8")``. cv_bridge 4.1.0 (Lyrical) ``yuv422_yuy2`` в
+``mono8`` переводит сам (проба в контейнере ``ceiling-camera``, 21.12.2026), но кормушка
+нужна и так: прореживание и выпрямление ниже. Яркость Y в YUYV лежит в каждом втором
+байте — перевод здесь стоит одного среза numpy.
 
 Нода же прореживает поток: детектору хватит ``rate_hz`` (по умолчанию 5 Гц),
 а 15 к/с на Vision Pi — лишняя нагрузка.
@@ -167,8 +167,14 @@ def stop_node(node, ros) -> None:
 def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен ROS
     import rclpy
     from rclpy.node import Node
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo, Image
+
+    # Выход — RELIABLE: apriltag_node подписан RELIABLE, а в DDS издатель BEST_EFFORT с таким подписчиком не
+    # стыкуется (аудит после Lyrical 21.12, прогон 50912142237: «данные не идут»; rmw_zenoh несовместимость прощает,
+    # детекции шли 4,8 Гц). RELIABLE-издатель годится и подписчикам BEST_EFFORT. Глубина 1: старый кадр детектору не
+    # нужен, а у rmw_zenoh RELIABLE + KEEP_LAST — сброс при заторе, не ожидание.
+    feed_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 
     class CeilingTagFeed(Node):
         def __init__(self) -> None:
@@ -182,8 +188,8 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
             self._gate = RateGate(rate)
             self._info: Optional[CameraInfo] = None
             self._warned: set = set()
-            self._pub_img = self.create_publisher(Image, f"{out_ns}/image", qos_profile_sensor_data)
-            self._pub_info = self.create_publisher(CameraInfo, f"{out_ns}/camera_info", qos_profile_sensor_data)
+            self._pub_img = self.create_publisher(Image, f"{out_ns}/image", feed_qos)
+            self._pub_info = self.create_publisher(CameraInfo, f"{out_ns}/camera_info", feed_qos)
             self.create_subscription(CameraInfo, in_info, self._on_info, qos_profile_sensor_data)
             self.create_subscription(Image, in_image, self._on_image, qos_profile_sensor_data)
             self.get_logger().info(f"{in_image} → {out_ns}/image (mono8, ≤{rate:g} Гц)")

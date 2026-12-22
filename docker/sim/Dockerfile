@@ -123,7 +123,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Сим 19.12.2026, мир turn90: без патча на карте rtabmap точки за стенами, 14–15 восстановлений, цель сорвана или
 # взята за 71.7 с; с патчем — 49.0 с без восстановлений (Humble на Fortress с патчем: 49.5 с без восстановлений).
 # Проверка в конце шага: зажим стоит у всех семи текстур — иначе сборка падает, а не молчит.
-COPY docker/sim/fortress_gpu_lidar_clamp.patch /tmp/gpu_lidar_clamp.patch
+COPY docker/sim/gpu_lidar_clamp.patch /tmp/gpu_lidar_clamp.patch
 RUN material=/opt/ros/lyrical/opt/gz_rendering_vendor/share/gz/gz-rendering/ogre2/media/materials/scripts/gpu_rays.material \
     && lidar_patch=/tmp/gpu_lidar_clamp.patch \
     && if ! patch --dry-run --reverse --forward --batch --fuzz=0 "$material" "$lidar_patch" >/dev/null; then \

@@ -597,10 +597,12 @@ jobs:
       # в репозитории, а юнит из #5324 на Sound Pi и Main Pi ставили руками.
       # scripts/deploy/sync_host_files.sh сравнивает и приводит к чекауту только то, что уже
       # установлено. Юнит не запускается и не перезапускается: контейнеры не трогаются.
-      # Только develop и main: ветка e2e-раунда не должна откатывать агента на свой код.
+      # Только develop, main и ветки испытаний Lyrical trial/lyrical-* (исходник develop + только пины, допуск
+      # сверяет это, #6727; на робота выкатывают только их, #6302): ветка e2e-раунда не должна откатывать агента
+      # на свой код. До 21.12.2026 trial/lyrical-* сюда не входили — запись загрузки #6792 не встала (набор №6).
       # Сбой — предупреждение, не падение деплоя: плата остаётся на прежних файлах.
       - name: "[Vision Pi] Host files follow the checkout (#4375)"
-        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role vision --apply" \
@@ -743,7 +745,7 @@ jobs:
 
       # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
       - name: "[Sound Pi] Host files follow the checkout (#4375)"
-        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role sound --apply" \
@@ -932,7 +934,7 @@ jobs:
 
       # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
       - name: "[Main Pi] Host files follow the checkout (#4375)"
-        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role main --apply" \

@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-START_QUEST = REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh"
+START_QUEST = REPO / "docker" / "site" / "quest" / "scripts" / "start_quest.sh"
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash в Linux")

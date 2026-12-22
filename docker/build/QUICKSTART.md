@@ -31,7 +31,7 @@ nano .env.secrets
 
 ```bash
 # Скопируйте и запустите скрипт конфигурации
-BUILD_MACHINE_IP=10.1.1.5 bash <(curl -s http://your-git-server/configure_raspberry_pi.sh)
+BUILD_MACHINE_IP=192.168.2.122 bash <(curl -s http://your-git-server/configure_raspberry_pi.sh)
 ```
 
 ---
@@ -108,7 +108,7 @@ curl http://localhost:5000/v2/
 
 ```bash
 # На Raspberry Pi
-curl http://10.1.1.5:5000/v2/
+curl http://192.168.2.122:5000/v2/
 
 # Ожидаемый результат: {}
 ```
@@ -126,11 +126,11 @@ curl http://localhost:3142/acng-report.html | grep "APT-Cacher"
 # На Raspberry Pi
 cat /etc/apt/apt.conf.d/02proxy
 
-# Ожидаемый результат: Acquire::http::Proxy "http://10.1.1.5:3142";
+# Ожидаемый результат: Acquire::http::Proxy "http://192.168.2.122:3142";
 
 # Тест загрузки пакета через кэш
 sudo apt-get update
-# В выводе должно быть: "Get:1 http://10.1.1.5:3142/..."
+# В выводе должно быть: "Get:1 http://192.168.2.122:3142/..."
 ```
 
 ### Тест 3: GitHub Runner активен
@@ -161,7 +161,7 @@ docker logs -f build-github-runner
 curl http://localhost:5000/v2/_catalog | jq
 
 # 4. На Raspberry Pi: обновите образ
-docker pull 10.1.1.5:5000/krikz/rob_box:oak-d-lyrical-latest
+docker pull 192.168.2.122:5000/krikz/rob_box:oak-d-lyrical-latest
 
 # Должно быть быстро (30-60 секунд вместо 10-15 минут)
 ```
@@ -174,8 +174,8 @@ docker pull 10.1.1.5:5000/krikz/rob_box:oak-d-lyrical-latest
 
 | Сервис | URL | Описание |
 |--------|-----|----------|
-| Registry UI | http://10.1.1.5:8080 | Просмотр и удаление образов |
-| APT Cache Report | http://10.1.1.5:3142/acng-report.html | Статистика кэша |
+| Registry UI | http://192.168.2.122:8080 | Просмотр и удаление образов |
+| APT Cache Report | http://192.168.2.122:3142/acng-report.html | Статистика кэша |
 
 ### Метрики производительности
 
@@ -212,7 +212,7 @@ cd ~/rob_box_project/docker/build
 # Последующие сборки будут быстрее благодаря кэшу
 
 # 4. На Raspberry Pi: настроить использование локального registry
-BUILD_MACHINE_IP=10.1.1.5 ./configure_raspberry_pi.sh
+BUILD_MACHINE_IP=192.168.2.122 ./configure_raspberry_pi.sh
 
 # 5. На Raspberry Pi: обновить сервисы
 cd ~/rob_box_project/docker/main && ./update_and_restart.sh
@@ -238,7 +238,7 @@ git push origin feature/my-service
 #    - Загрузит в ghcr.io
 
 # 4. На Raspberry Pi: тестирование
-docker pull 10.1.1.5:5000/krikz/rob_box:my-service-lyrical-test
+docker pull 192.168.2.122:5000/krikz/rob_box:my-service-lyrical-test
 # Быстрая загрузка из локального registry!
 ```
 
@@ -323,7 +323,7 @@ FROM rob_box_base:ros2-zenoh
 RUN apt-get update && apt-get install -y my-package
 
 # ❌ ПЛОХО (долго)
-FROM ubuntu:22.04
+FROM ubuntu:26.04
 RUN apt-get update && apt-get install -y ros-lyrical-desktop
 ```
 
@@ -423,8 +423,8 @@ cat /etc/docker/daemon.json
 
 # Должно быть:
 # {
-#   "insecure-registries": ["10.1.1.5:5000"],
-#   "registry-mirrors": ["http://10.1.1.5:5000"]
+#   "insecure-registries": ["192.168.2.122:5000"],
+#   "registry-mirrors": ["http://192.168.2.122:5000"]
 # }
 
 # Перезапустите Docker

@@ -6,10 +6,10 @@ docs/plans/2026-08-24-meta-quest-telepresence.md §1.4.
 Phase 1 baseline: JPEG через numpy + cv2.imencode (БЕЗ cv_bridge).
 H.264 — отдельная карточка Phase 2 если latency > 200 мс (ADR-0027 §4.3).
 
-Почему без cv_bridge: ros-humble-cv-bridge собран под numpy 1.x, а в образе
-quest pip подтянул numpy 2.x → `from cv_bridge import CvBridge` падает
-(`AttributeError: _ARRAY_API not found`). Прямое numpy→cv2 конвертирование
-от cv_bridge не зависит и работает на numpy 2.x.
+Почему без cv_bridge: пакета в образе консоли нет — numpy→cv2 его не требует и
+работает на numpy 2.x (21.12.2026, образ Lyrical: numpy 2.3.5, `import cv_bridge`
+→ ModuleNotFoundError). На Humble обход был вынужденным: ros-humble-cv-bridge
+собран под numpy 1.x и с numpy 2.x падал (`_ARRAY_API not found`).
 """
 
 from __future__ import annotations

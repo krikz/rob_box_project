@@ -8,6 +8,11 @@
 #
 # All updates are grouped per ecosystem → at most 3 PRs/week.
 # Internal ghcr.io/krikz/* images are ignored (managed by CI, not public registry).
+#
+# target-branch: develop — все PR в проекте идут в develop, в main попадают релизом develop→main (вливает
+# владелец). Без этой строки dependabot открывал PR в ветку по умолчанию (main) мимо develop: #6832
+# (21.12.2026) правил в main файлы, которых в develop уже нет. Конфиг dependabot читает из ветки по
+# умолчанию — строка действует после ближайшего релиза develop→main.
 
 version: 2
 updates:
@@ -15,6 +20,7 @@ updates:
   # ── GitHub Actions ────────────────────────────────────────────────────────
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -25,13 +31,13 @@ updates:
   # ── Python (pip) ──────────────────────────────────────────────────────────
   # ROS 2 package requirements + Docker service build requirements
   - package-ecosystem: "pip"
+    target-branch: "develop"
     directories:
       - "/src/rob_box_voice"
       - "/src/rob_box_perception"
       - "/docker/main/perception"
       - "/docker/sound/voice_base"
       - "/docker/sound/voice_assistant"
-      - "/tools/animation_editor"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -54,9 +60,10 @@ updates:
   # ── Docker base images (Dockerfiles) ──────────────────────────────────────
   # Scans FROM lines in all service Dockerfiles under docker/main/, docker/vision/ and docker/sound/
   # Glob: /docker/main/* → each service subdir (lslidar, nav2, perception, …)
-  #       /docker/vision/* → each service subdir (oak-d, led_matrix, quest, …)
+  #       /docker/vision/* → each service subdir (oak-d, led_matrix, ceiling-camera, …)
   #       /docker/sound/* → each service subdir (voice_assistant, supercollider, supervisor, …; ADR-0159)
   - package-ecosystem: "docker"
+    target-branch: "develop"
     directories:
       - "/docker/main/*"
       - "/docker/vision/*"

@@ -69,9 +69,12 @@ CONTAINER_OUT="/sim_video/${RUN_ID}"
 REMOTE_OUT="$SANDBOX_REPO/out/${RUN_ID}"
 NAV_READY_TIMEOUT="${M1_NAV_READY_TIMEOUT:-180}"
 BAG_CLOSE_WAIT="${M1_BAG_CLOSE_WAIT:-40}"
-GOAL_PROBE_DIR="${M1_GOAL_PROBE_DIR:-}"
-GOAL_PROBE_TARGET=/opt/ros/$HIL_ROS_DISTRO/lib/libcontroller_server_core.so
-GOAL_PROBE_MOUNT="/tmp/hil/goal_check_${RUN_ID}.so"
+# Проба goal-checker под Nav2 1.1.20 (#4945) удалена при уборке Lyrical: на 1.5.4 не собиралась. Версия под Humble —
+# ветка rollback/humble-2026-12-20. Старое окружение с M1_GOAL_PROBE_DIR — честный отказ, а не молчаливый пропуск.
+if [ -n "${M1_GOAL_PROBE_DIR:-}" ]; then
+    printf 'M1_GOAL_PROBE_DIR: проба goal-checker под Nav2 1.1.20 удалена (Lyrical); версия под Humble — rollback/humble-2026-12-20\n' >&2
+    exit 2
+fi
 # Цель прогона: имя точки route.py. То же имя уходит в runvideo.sh и в grep GOAL_END —
 # вердикт чужой цели не пройдёт. Полный список имён проверяет route.py на песочнице.
 GOAL="${M1_REPEAT_GOAL:-M1}"
@@ -120,26 +123,6 @@ lock_is_ours() {
     local lock
     lock=$(main "cat $(printf '%q' "$HIL_LOCK") 2>/dev/null") || return 1
     [[ "$lock" == "HIL on since "*" token=$HIL_RUN_TOKEN maps=$MAPS_DIR" ]]
-}
-
-validate_goal_probe() {
-    local name unused
-    [ "$YAW_MODE" = detach ] || { log "GOAL_PROBE_REQUIRES_DETACH"; return 1; }
-    GOAL_PROBE_IMAGE=$(cat "$GOAL_PROBE_DIR/nav2_image_id") || return 1
-    read -r GOAL_PROBE_SHA name unused <"$GOAL_PROBE_DIR/probe.sha256" || return 1
-    [[ "$GOAL_PROBE_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-    [[ "$GOAL_PROBE_SHA" =~ ^[0-9a-f]{64}$ && "$name" = libcontroller_server_core.so && -z "$unused" ]] || return 1
-    (cd "$GOAL_PROBE_DIR" && sha256sum --check --status probe.sha256)
-}
-
-verify_goal_probe_loaded() {
-    local nav_image container
-    container=$(printf '%q' "$NAV2_CONTAINER")
-    nav_image=$(main "docker inspect -f '{{.Image}}' $container") || return 1
-    [ "$nav_image" = "$GOAL_PROBE_IMAGE" ] || { log "GOAL_PROBE_IMAGE_MISMATCH $nav_image"; return 1; }
-    main "docker exec $container sha256sum '$GOAL_PROBE_TARGET'" >"$ART/probe_loaded.sha256" || return 1
-    grep -Fxq "$GOAL_PROBE_SHA  $GOAL_PROBE_TARGET" "$ART/probe_loaded.sha256" || return 1
-    main "docker logs $container 2>&1" | grep -F 'HIL_GOAL_PROBE_READY v1' >"$ART/probe_ready.log"
 }
 
 # Один ros2 param get. Баннер ros_with_namespace.sh без «value is:» — пусто, зовём ещё раз.
@@ -192,7 +175,7 @@ stop_route() {
 
 # Закрыть bag и забрать артефакты на хост. Вызывается до hil off.
 pull_before_off() {
-    local rc=0 nav_log_rc=0
+    local rc=0
     sandbox "docker exec $(printf '%q' "$G") bash -c 'if test -f $(printf '%q' "$CONTAINER_OUT")/recorder.pid; then kill -INT \$(cat $(printf '%q' "$CONTAINER_OUT")/recorder.pid) 2>/dev/null || true; fi'" \
         >>"$ART/bag_stop.log" 2>&1 || true
     sandbox "for i in \$(seq 1 $BAG_CLOSE_WAIT); do test -f '$REMOTE_OUT/bag/metadata.yaml' && break; sleep 1; done; docker exec $(printf '%q' "$G") $SIM_TOOL ros2 bag info '$CONTAINER_OUT/bag'" \
@@ -202,22 +185,7 @@ pull_before_off() {
     :
     copy_bag_to_host || rc=1
     # Лог nav2 до off: «Failed to make progress» и какой recovery (clear/spin/wait/back_up).
-    main "docker logs $(printf '%q' "$NAV2_CONTAINER") 2>&1" >"$ART/nav2.log" 2>&1 || nav_log_rc=$?
-    if [ -n "$GOAL_PROBE_DIR" ]; then
-        if [ "$nav_log_rc" -ne 0 ]; then
-            log "GOAL_CHECK_LOGS_UNREADABLE rc=$nav_log_rc"
-            return 1
-        fi
-        if grep -F 'HIL_GOAL_CHECK_REACHED ' "$ART/nav2.log" >"$ART/goal_check_reached.log"; then
-            log "GOAL_CHECK_TRACE_CAPTURED"
-        elif grep -Fq "Reached the goal!" "$ART/nav2.log" || \
-            grep -Eq "GOAL_END $GOAL result=(STATUS_SUCCEEDED|OUTSIDE_TOLERANCE)([[:space:]]|\$)" "$ART/route.log"; then
-            log "GOAL_CHECK_TRACE_MISSING"
-            return 1
-        else
-            log "GOAL_CHECK_TRACE_NO_REACH"
-        fi
-    fi
+    main "docker logs $(printf '%q' "$NAV2_CONTAINER") 2>&1" >"$ART/nav2.log" 2>&1 || true
     python3 -X utf8 -c '
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
@@ -250,9 +218,6 @@ cleanup() {
     if lock_is_ours; then
         # hil off пересоздаёт nav2 без временных оверлеев.
         main "rm -f /tmp/hil/nav2tune/dwb_publish.yaml /tmp/hil/nav2tune.compose.yaml /tmp/hil/twist_mux_hil.yaml /tmp/hil/twist_mux.hil.yaml" || true
-        if [ -n "${GOAL_PROBE_DIR:-}" ]; then
-            main "rm -f -- $(printf '%q' "$GOAL_PROBE_MOUNT") /tmp/hil/goal_check_probe.compose.yaml" || true
-        fi
         bash "$HIL_CMD" off >"$ART/hil_off.log" 2>&1 || off_rc=$?
         if [ "$off_rc" = 0 ]; then
             main "test ! -e $(printf '%q' "$HIL_LOCK")" || off_rc=1
@@ -327,10 +292,7 @@ stop_resource_samplers() {
 # После active controller_server. Нет числа после двух попыток — name=missing, не баннер.
 capture_params_after_ready() {
     local pname value attempt overlays names
-    local -a goal_probe_params=() required
-    if [ -n "$GOAL_PROBE_DIR" ]; then
-        goal_probe_params=(general_goal_checker.yaw_goal_tolerance general_goal_checker.stateful)
-    fi
+    local -a required
     # Список общий с разбором params.txt. Не продолжаем с пустым списком при ошибке Python.
     names=$(python3 -X utf8 - "$HERE" "$HIL_ROS_DISTRO" <<'PY'
 import sys
@@ -352,7 +314,7 @@ PY
         FollowPath.publish_evaluation \
         FollowPath.publish_trajectories \
         FollowPath.publish_local_plan \
-        FollowPath.short_circuit_trajectory_evaluation "${goal_probe_params[@]}"
+        FollowPath.short_circuit_trajectory_evaluation
     do
         value=""
         for attempt in 1 2; do
@@ -487,16 +449,8 @@ bash "$HIL_CMD" status >"$ART/hil_status_before.log" 2>&1 || { log "STATUS_BEFOR
 
 YAW_MODE=$(python3 -X utf8 -c 'import os,sys; sys.path.insert(0, sys.argv[1]); from m1_topics import yaw_isolate_from_env; print(yaw_isolate_from_env(os.environ.get("M1_YAWATGOAL_ISOLATE")))' "$HERE") \
     || { log "YAW_ISOLATE_ENV_BAD value=${M1_YAWATGOAL_ISOLATE:-}"; exit 2; }
-if [ -n "$GOAL_PROBE_DIR" ]; then
-    validate_goal_probe || { log "GOAL_PROBE_INPUT_INVALID"; exit 2; }
-    current_nav_image=$(main "docker inspect -f '{{.Image}}' $(printf '%q' "$NAV2_CONTAINER")") \
-        || { log "GOAL_PROBE_IMAGE_UNREADABLE"; exit 2; }
-    [ "$current_nav_image" = "$GOAL_PROBE_IMAGE" ] || { log "GOAL_PROBE_IMAGE_MISMATCH $current_nav_image"; exit 2; }
-fi
-
-# Оверлей публикации DWB и проба goal-checker кладём ДО on. hil.sh on читает
-# HIL_NAV2TUNE_COMPOSE / HIL_GOAL_PROBE_COMPOSE и поднимает nav2 уже с --params-file
-# и томом пробы. Recreate после on — второй старт: пара 19.11 видела файл в контейнере
+# Оверлей публикации DWB кладём ДО on. hil.sh on читает
+# HIL_NAV2TUNE_COMPOSE и поднимает nav2 уже с --params-file. Recreate после on — второй старт: пара 19.11 видела файл в контейнере
 # и боевой short_circuit True (configure прошёл без оверлея).
 # Скорости нет. M1_REPEAT_SHORT_CIRCUIT=false добавляет только
 # short_circuit_trajectory_evaluation: false (полный /evaluation, выбор траектории тот же).
@@ -519,16 +473,6 @@ main "test -s /tmp/hil/nav2tune/dwb_publish.yaml && test -s /tmp/hil/nav2tune.co
 # off их не видит и поднимает боевой nav2 без оверлея.
 export HIL_NAV2TUNE_COMPOSE=/tmp/hil/nav2tune.compose.yaml
 export NAV2TUNE_OVERLAYS=/nav2tune/dwb_publish.yaml
-# Проба goal-checker (#4945) — тот же первый старт, не recreate после configure.
-if [ -n "$GOAL_PROBE_DIR" ]; then
-    scp -q -o BatchMode=yes "$GOAL_PROBE_DIR/libcontroller_server_core.so" "$MAIN:$GOAL_PROBE_MOUNT" \
-        || { log "GOAL_PROBE_SCP_FAIL"; exit 30; }
-    scp -q -o BatchMode=yes "$ROOT/scripts/hil/diagnostics/nav2_goal_check.compose.yaml" \
-        "$MAIN:/tmp/hil/goal_check_probe.compose.yaml" || { log "GOAL_PROBE_COMPOSE_SCP_FAIL"; exit 30; }
-    export HIL_GOAL_PROBE_COMPOSE=/tmp/hil/goal_check_probe.compose.yaml
-    export M1_GOAL_PROBE_MOUNT="$GOAL_PROBE_MOUNT"
-    log "GOAL_PROBE_BEFORE_ON compose=$HIL_GOAL_PROBE_COMPOSE mount=$M1_GOAL_PROBE_MOUNT"
-fi
 log "OVERLAY_BEFORE_ON compose=$HIL_NAV2TUNE_COMPOSE overlays=$NAV2TUNE_OVERLAYS"
 ON_ATTEMPTED=1
 LOCK_OWNED=0
@@ -570,7 +514,6 @@ LOCK_OWNED=1
 log "HIL_ON_OK"
 # Второй старт не делаем: он опоздал бы к configure. Env должен уже быть в контейнере,
 # который поднял on. Нет NAV2_PARAMS_OVERLAYS — start_nav2_direct.sh не передаст --params-file.
-# Проба goal-checker едет тем же первым up (HIL_GOAL_PROBE_COMPOSE), не recreate.
 overlays_env=$(main "docker inspect $(printf '%q' "$NAV2_CONTAINER") --format '{{range .Config.Env}}{{println .}}{{end}}'" | sed -n 's/^NAV2_PARAMS_OVERLAYS=//p' || true)
 printf '%s\n' "${overlays_env:-none}" >"$ART/overlays_env.txt"
 if [ "$overlays_env" != "/nav2tune/dwb_publish.yaml" ]; then
@@ -710,10 +653,6 @@ if [ "${YAW_MODE:-off}" = detach ]; then
     log "YAW_MUX_DETACHED publisher=followpath_watchdog"
 fi
 capture_params_after_ready || { log "PARAMS_INCOMPLETE M1_NOT_SENT"; exit 35; }
-if [ -n "$GOAL_PROBE_DIR" ]; then
-    verify_goal_probe_loaded || { log "GOAL_PROBE_NOT_LOADED M1_NOT_SENT"; exit 37; }
-    log "GOAL_PROBE_LOADED sha=$GOAL_PROBE_SHA"
-fi
 log "GOAL_SEND run_id=$RUN_ID goal=$GOAL after BEFORE_GOAL_OK and PARAMS_NUMERIC"
 # ROUTE_LOG — файл этого run_id. runvideo.sh пишет и его, и общий out/route.log.
 # Общий лог забираем только если он не старше старта: прошлый заезд (yaw_std утащил

@@ -6,7 +6,7 @@ DriveOnHeading``. Колёса не крутятся. Копия ``local_costmap
 публикуется на 2 Гц (``publish_frequency: 2.0``), очистка отвечает сразу, так
 что тик в десятки миллисекунд после clear читает копию ещё со стеной.
 
-Humble ``BackUp`` наследует ``DriveOnHeading``, но CMake собирает его в свой
+``BackUp`` (Humble и Nav2 1.5.4) наследует ``DriveOnHeading``, но CMake собирает его в свой
 ``libnav2_back_up_behavior.so`` (``plugins/back_up.cpp`` включает заголовок
 ``drive_on_heading.hpp``). Тело шаблона ``DriveOnHeading<ActionT>::costmapTickStatus``
 живёт в этом заголовке, а не в ``plugins/drive_on_heading.cpp``: тот файл

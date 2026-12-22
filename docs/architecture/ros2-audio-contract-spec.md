@@ -1,5 +1,7 @@
 # ROS 2 Audio Contract — MiniMax TTS → Speaker
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 > **Спецификация** (не ADR) контракта аудиопотока от MiniMax TTS API
 > до физического динамика ROS 2-узла. Зафиксированные параметры
 > контракта (PCM-формат, топики, QoS) задокументированы в
@@ -383,7 +385,7 @@ self.finished_pub.publish(finished_msg)
 | Sink | Когда использовать | Зависимости |
 |---|---|---|
 | **Direct sounddevice sink** (текущий) | одиночный потребитель в одном процессе | `python3-pyaudio` (через pip) + ALSA/dev |
-| **`sound_play` (`sound_play_node`)** | когда нужен std ROS-пакет play builtin звуков (`.wav` файлов из пакета) | `ros-humble-sound-play` |
+| **`sound_play` (`sound_play_node`)** | когда нужен std ROS-пакет play builtin звуков (`.wav` файлов из пакета) | `ros-lyrical-sound-play` |
 | **Отдельная `audio_play_node`** | когда TTS должен изолироваться от playback (например, sink на отдельной машине через Zenoh-мост) | новый пакет `rob_box_audio_sink` |
 
 ### 5.3 Требования к латентности (sink-сторона)

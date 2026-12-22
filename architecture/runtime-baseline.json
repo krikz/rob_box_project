@@ -100,10 +100,6 @@
       "scope": "external"
     },
     {
-      "key": "dead_output|/animations/trigger|",
-      "scope": "repo"
-    },
-    {
       "key": "dead_output|/audio/audio|",
       "scope": "repo"
     },

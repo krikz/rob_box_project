@@ -1,24 +1,12 @@
 {
   "version": 1,
-  "created": "2026-12-21",
-  "base_sha": "2660f223d2672ac93653237867f7f3b5df821c16",
+  "created": "2026-12-22",
+  "base_sha": "c9e4ce3c6cbf678d6058e31730efc4ed2dcce833",
   "limits": {
     "wmc": 80,
     "methods": 40
   },
   "classes": {
-    "src/rob_box_dialog_host/rob_box_dialog_host/voice_memory.py:VoiceMemory": {
-      "wmc": 142,
-      "methods": 31
-    },
-    "src/rob_box_llm/rob_box_llm/providers/deepseek.py:_OpenAICompatibleProvider": {
-      "wmc": 82,
-      "methods": 9
-    },
-    "src/rob_box_llm/rob_box_llm/providers/minimax_tts.py:MiniMaxTTSProvider": {
-      "wmc": 131,
-      "methods": 21
-    },
     "src/rob_box_mcp_tools/rob_box_mcp_tools/core/rtttl_library.py:RtttlLibrary": {
       "wmc": 86,
       "methods": 15
@@ -36,12 +24,12 @@
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 156,
+      "wmc": 154,
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
-      "wmc": 165,
-      "methods": 35
+      "wmc": 158,
+      "methods": 33
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
       "wmc": 212,

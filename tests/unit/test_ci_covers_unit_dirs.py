@@ -97,7 +97,10 @@ def test_offline_job_installs_pillow_for_sim_anim():
     assert re.search(r"pip install [^\n]*\bpillow\b", install)
 
 
-CORE_PACKAGES = ("rob_box_core", "rob_box_llm", "rob_box_harness", "rob_box_dialog", "rob_box_dialog_host", "rob_box_music")
+#: Копия ядра в чекауте: с #4932 шаг 4 в монорепо осталась только src/rob_box_core (её держат образы Main),
+#: остальные пакеты ядра - только в krikz/rob_box_dialog_core.
+CORE_PACKAGES = ("rob_box_core",)
+GONE_CORE_PACKAGES = ("rob_box_llm", "rob_box_harness", "rob_box_dialog", "rob_box_dialog_host", "rob_box_music")
 
 
 def test_directory_job_runs_on_the_pinned_core_without_the_src_copy():
@@ -113,4 +116,6 @@ def test_directory_job_runs_on_the_pinned_core_without_the_src_copy():
     removal = re.search(r"rm -rf ((?:src/rob_box_\w+\s*\\?\s*)+)", before)
     assert removal, "копия ядра убирается из чекаута до прогона"
     assert set(re.findall(r"src/(rob_box_\w+)", removal.group(1))) == set(CORE_PACKAGES)
+    for package in GONE_CORE_PACKAGES:
+        assert not (WORKFLOW.parents[2] / "src" / package).exists(), f"копия {package} вернулась в чекаут (#4932)"
     assert "PYTHONPATH" not in _shard_step()["run"], "в путь доли копия ядра не кладётся"

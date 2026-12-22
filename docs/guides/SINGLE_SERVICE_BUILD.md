@@ -240,9 +240,9 @@ Built images are tagged based on the branch:
 
 | Branch | Tag | Example |
 |--------|-----|---------|
-| `main` | `latest` | `localhost:5000/krikz/rob_box:voice-assistant-humble-latest` |
-| `develop` | `dev` | `localhost:5000/krikz/rob_box:voice-assistant-humble-dev` |
-| Other | `local` | `localhost:5000/krikz/rob_box:voice-assistant-humble-local` |
+| `main` | `latest` | `localhost:5000/krikz/rob_box:voice-assistant-lyrical-latest` |
+| `develop` | `dev` | `localhost:5000/krikz/rob_box:voice-assistant-lyrical-dev` |
+| Other | `local` | `localhost:5000/krikz/rob_box:voice-assistant-lyrical-local` |
 
 ## Troubleshooting
 
@@ -318,7 +318,7 @@ Rules:
    If they are different, the run stops in the job `prepare`.
 2. Do not build `supervisor` by hand after `voice-assistant`. The run has already built it.
 3. A service without dependents (for example `supervisor` or `nav2`) builds alone, as before.
-4. `push_to_registry=false` does not keep such a build local. The moving tags (`<service>-humble-<docker_tag>`)
+4. `push_to_registry=false` does not keep such a build local. The moving tags (`<service>-<ros_distro>-<docker_tag>`, `lyrical` since 21.12.2026)
    still go to the local registry, because the next wave builds `FROM` them. The run skips only the SHA tags and
    `.image-versions.*`.
 
@@ -334,7 +334,7 @@ After a successful build, you can verify the image:
 docker images | grep rob_box
 
 # Check image size and creation date
-docker images localhost:5000/krikz/rob_box:voice-assistant-humble-dev
+docker images localhost:5000/krikz/rob_box:voice-assistant-lyrical-dev
 ```
 
 ## Related Documentation

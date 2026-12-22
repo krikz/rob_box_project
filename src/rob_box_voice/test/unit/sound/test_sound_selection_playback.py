@@ -35,7 +35,6 @@ def node(monkeypatch):
     node.playback_manager = MagicMock()
     node.playback_manager.play_audio.return_value = True
     node.cleanup_playback_noise = lambda: None
-    node.trigger_animations = False
     return node
 
 
@@ -127,58 +126,16 @@ def test_sound_already_at_16_khz_is_not_resampled(node):
     source.set_frame_rate.assert_not_called()
 
 
-# ── анимации лица к звуку ────────────────────────────────────────────────────────────────────────
+# ── мёртвые выходы убраны (аудит 21.12.2026) ─────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def animated(node):
-    node.trigger_animations = True
-    node.animation_pub = MagicMock()
-    return node
-
-
-def _animations(node):
-    return [call.args[0].data for call in node.animation_pub.publish.call_args_list]
-
-
-def test_playing_a_sound_sends_its_animation_once(animated):
-    animated.sounds = {"thinking": _segment()}
-    animated.play_sound_thread("thinking", "thinking")
-    assert _animations(animated) == ["thinking"]
-
-
-def test_no_animation_is_sent_when_animations_are_off(animated):
-    animated.trigger_animations = False
-    animated.sounds = {"thinking": _segment()}
-    animated.play_sound_thread("thinking", "thinking")
-    assert _animations(animated) == []
-
-
-@pytest.mark.parametrize("trigger, animation", [
-    ("thinking", "thinking"),
-    ("angry_1", "angry"),
-    ("cute", "happy"),
-    ("very_cute", "very_happy"),
-    ("talk", "talking"),
-    ("robot_sigh", "sad"),
-    ("нет_в_таблице", "нет_в_таблице"),
-])
-def test_trigger_maps_to_its_animation(animated, trigger, animation):
-    animated.trigger_animation(trigger)
-    assert _animations(animated) == [animation]
-
-
-@pytest.mark.parametrize("trigger", ["ui_confirm", "robot_drip_a1", "robot_affirm"])
-def test_sounds_marked_as_having_no_animation_send_nothing(animated, trigger):
-    animated.trigger_animation(trigger)
-    assert _animations(animated) == []
-
-
-def test_failed_animation_publish_does_not_break_the_sound(animated):
-    animated.animation_pub.publish.side_effect = RuntimeError("издатель закрыт")
-    animated.sounds = {"thinking": _segment()}
-    animated.play_sound_thread("thinking", "thinking")
-    assert animated.playback_manager.play_audio.call_count == 1
+def test_node_publishes_no_dead_state_or_animation_topics(node):
+    """``/voice/sound/state`` читала только нода диалога v1 (удалена, #3711), ``/animations/trigger`` — никто
+    (лицо рисует ``face_node`` процедурно, #3732). Итог звука — только ``SoundEvent``."""
+    assert not hasattr(node, "state_pub") and not hasattr(node, "animation_pub")
+    assert not hasattr(node, "publish_state") and not hasattr(node, "trigger_animation")
+    source = sn_module.__file__ and open(sn_module.__file__, encoding="utf-8").read()
+    assert '"/voice/sound/state"' not in source and "animation_topic" not in source
 
 
 # ── тишина после звука (белый шум ReSpeaker) ─────────────────────────────────────────────────────
@@ -212,7 +169,7 @@ def test_volume_change_reloads_the_pack_with_the_new_volume(node):
 def test_other_parameter_does_not_reload_the_pack(node):
     before = node.volume_db
     node.load_sounds = MagicMock()
-    result = node.parameters_callback([types.SimpleNamespace(name="trigger_animations", value=False)])
+    result = node.parameters_callback([types.SimpleNamespace(name="sound_answer_clip_dir", value="")])
     assert node.volume_db == before
     node.load_sounds.assert_not_called()
     assert result.successful is True
@@ -232,12 +189,10 @@ def quiet_loaders(monkeypatch):
     monkeypatch.setattr(sn_module, "load_answer_clips", lambda _node: 0)
 
 
-def test_missing_pack_directory_is_reported_as_a_state_and_loads_nothing(node, tmp_path, quiet_loaders):
+def test_missing_pack_directory_loads_nothing(node, tmp_path, quiet_loaders):
     node.sound_pack_dir = str(tmp_path / "нет_каталога")
-    node.publish_state = MagicMock()
     node.load_sounds()
-    node.publish_state.assert_called_once_with("error_no_dir")
-    assert node.sounds == {}
+    assert node.sounds == {} and node.trigger_map == {}
 
 
 def test_catalog_triggers_point_at_mp3_names_and_the_pack_is_loaded(node, tmp_path, quiet_loaders):

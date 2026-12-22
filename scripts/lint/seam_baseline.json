@@ -4,7 +4,6 @@
   "base_sha": "59ef3a433d02448f24910afe5c5fc671b944bece",
   "publishers_without_local_subscriber": [
     "/animation/audio_trigger",
-    "/animations/trigger",
     "/audio/audio",
     "/audio/level",
     "/audio/state",

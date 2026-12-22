@@ -48,15 +48,12 @@ on:
     # ждёт всё, что не SUCCESS. Порядок важен: паттерны применяются по очереди,
     # побеждает последний совпавший. Возвращены явно файлы, которые читают
     # тесты: docs/architecture/meta-quest-api.md -
-    # src/rob_box_quest/test/unit/server/test_meta_quest_api_catalog.py:15;
-    # docs/research/jev/scenarios/acceptance.yaml -
-    # src/rob_box_harness/test/test_decision_poc.py:17.
+    # src/rob_box_quest/test/unit/server/test_meta_quest_api_catalog.py:15.
     paths:
       - '**'
       - '!docs/**'
       - '!**.md'
       - 'docs/architecture/meta-quest-api.md'
-      - 'docs/research/jev/scenarios/acceptance.yaml'
   workflow_dispatch:
 
 permissions:
@@ -164,10 +161,8 @@ jobs:
           # src/rob_box_voice/test/unit/test_voice_bench_scoring.py — without it
           # that test raises RuntimeError at COLLECTION time, which fails the
           # whole rob_box_voice batch (develop was RED ~9h on 03.09, blocking
-          # 20+ PRs). tools is here for tools/gen_tool_catalog.py, imported by
-          # src/rob_box_harness/test/test_skill_catalog.py — without it those
-          # tests silently SKIP (skipif(not _GENERATOR.exists())), masking a
-          # real contract regression as a green CI.
+          # 20+ PRs). tools is here for tools/gen_tool_catalog.py, loaded by
+          # src/rob_box_mcp_tools/test/test_tool_catalog_sync.py (catalog = tool classes).
           # sound_pack is here for sound_pack/chimera (#5152): the voice
           # test walks up to the package, and parents[N] inside test_ws
           # misses the checkout. Without this copy: FileNotFoundError.
@@ -403,8 +398,7 @@ jobs:
           QUEST_DIR="${{ github.workspace }}/test_ws/src/rob_box_quest"
           SUP_DIR="${{ github.workspace }}/test_ws/src/rob_box_supervisor"
 
-          # rob_box_music (ADR-0149 PR-1) здесь не идёт: это чистый Python, его тесты гоняет задание
-          # music-unit-tests ниже (#5628). Собирается он по-прежнему - как зависимость rob_box_voice.
+          # rob_box_music - пакет ядра диалога (#4932): код и тесты - в krikz/rob_box_dialog_core, у робота - пакет пина.
 
           # rob_box_animations (ADR-0150 PR-3a #3689): FaceDirector и face_node — чистый
           # Python + numpy, ROS-заглушки в conftest. Раньше тестов кроме ament-линтеров не было.
@@ -571,7 +565,7 @@ jobs:
   # timeout-minutes 15 и убил job после зелёных тестов (run 44476445101).
   urdf-sim-arg:
     name: URDF sim-arg (rob_box_description)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: ghcr.io/krikz/rob-box-ci:lyrical
@@ -608,7 +602,7 @@ jobs:
   # apt-get внутри unit-tests съедает его срок.
   controllers-on-mock:
     name: Controllers on mock (ros2_control Lyrical)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: ghcr.io/krikz/rob-box-ci:lyrical
@@ -633,8 +627,14 @@ jobs:
           timeout 420 python3 scripts/ci/check_controllers_on_mock.py
 
   # ============================================================================
-  # Integration Tests (optional, only on develop/main)
+  # Integration Tests (optional, only on develop/main; выключен, пока нет тестов)
   # ============================================================================
+  # 21.12.2026 (#6302, перевод develop на Lyrical): тестов с маркером `integration` в репозитории нет с `b091c61a5`
+  # (#1985 удалил test_integration_offline.py — ради него в списке rob_box_harness). На Humble pytest собирал 0 тестов
+  # (код 5), `colcon test` код 5 прощал — job был зелёной пустышкой. На Lyrical `colcon test` гонит unittest системным
+  # python3 (как было у unit-тестов до #6302): тот грузит все модули и падает на httpx/openai из /opt/ci-venv, и push
+  # в develop красный. Job выключен, пока тесты не появятся: включить — переменная репозитория
+  # ROB_BOX_INTEGRATION_TESTS=on. Выключенный job на push даёт `skipped`, сводка пишет «это не «интеграция прошла»».
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-24.04
@@ -644,7 +644,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
+    if: (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && vars.ROB_BOX_INTEGRATION_TESTS == 'on'
 
     steps:
       - name: Checkout code
@@ -725,17 +725,38 @@ jobs:
           # but a stale image may not. Pinned to known-good versions.)
           python3 -m pip install --quiet --no-cache-dir requests pyyaml pytz 2>/dev/null || true
 
-          # Run tests — NO `|| true`, failures MUST surface
-          # Filter to only tests marked @pytest.mark.integration.
-          # ``rob_box_harness`` is included because ``test_integration_offline.py``
-          # lives there (``pytestmark = pytest.mark.integration``); without it
-          # the -m filter would collect 0 tests for rob_box_voice alone and
-          # colcon would fail with exit code 5.
-          colcon test \
-            --packages-select rob_box_voice rob_box_harness \
-            --pytest-args '-m integration' \
-            --event-handlers console_direct+ \
-            --return-code-on-test-failure
+          # Прямой pytest по пакетам, как у unit-тестов (#6302): `colcon test` на Lyrical гонит unittest системным
+          # python3 — маркер не применяется, модули падают на импорте. Тесты только с маркером integration. Job
+          # включают, когда такие тесты есть: 0 собранных (код 5) во всех пакетах сразу — провал, а не зелёная
+          # пустышка; число прошедших — строкой по каждому пакету.
+          STEP_RC=0
+          TOTAL=0
+          for PKG in rob_box_voice; do
+            PKG_DIR="${{ github.workspace }}/test_ws/src/$PKG"
+            XML="${{ github.workspace }}/test_ws/build/$PKG/pytest_integration.xml"
+            mkdir -p "$(dirname "$XML")"
+            echo "=== pytest -m integration: $PKG ==="
+            RC=0
+            ( cd "$PKG_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 900 python3 -m pytest \
+                -p no:launch_testing -p no:launch_ros \
+                -p no:ament_flake8 -p no:ament_pep257 \
+                -p no:ament_copyright -p no:ament_xmllint \
+                -p no:ament_lint -p no:colcon_core \
+                -m integration --tb=short --no-header -q \
+                --junitxml "$XML" test/ ) || RC=$?
+            PASSED=$(python3 -c "import sys, xml.etree.ElementTree as E; r = E.parse(sys.argv[1]).getroot(); s = r if r.tag == 'testsuite' else r.find('testsuite'); print(int(s.get('tests', 0)) - int(s.get('failures', 0)) - int(s.get('errors', 0)) - int(s.get('skipped', 0)))" "$XML" 2>/dev/null || echo 0)
+            echo "$PKG: pytest код $RC, прошло тестов с маркером integration: $PASSED"
+            TOTAL=$((TOTAL + PASSED))
+            if [ "$RC" -ne 0 ] && [ "$RC" -ne 5 ]; then
+              echo "❌ $PKG: integration FAILED"
+              STEP_RC=1
+            fi
+          done
+          if [ "$TOTAL" -eq 0 ]; then
+            echo "❌ ни одного теста с маркером integration не прошло — job включён зря (ROB_BOX_INTEGRATION_TESTS)"
+            STEP_RC=1
+          fi
+          exit "$STEP_RC"
 
   # ============================================================================
   # E2E Contract Guards (shell)
@@ -901,53 +922,6 @@ jobs:
           retention-days: 14
 
   # ============================================================================
-  # rob_box_music unit tests
-  # ============================================================================
-  # Отдельное задание, а не блок в unit-tests: пакет - чистый Python (ADR-0149), colcon build ему не
-  # нужен. До 13.12.2026 его тесты шли внутри «Unit Tests (ROS2 Humble)»: 107 с из 253 с шага тестов, и
-  # то задание было самым долгим в PR - 373 с при 257 с у следующего (#5628). Из соседей тестам нужны
-  # исходники rob_box_mcp_tools (их подключает test_theme.py) и ядро - пакетом по пину (#4932 шаг 1).
-  # ROS-окружение здесь не подключается: без него нет и плагинов pytest из apt-пакетов ROS. Вся логика -
-  # в scripts/testing/run_music_unit_tests.sh, локально запускается тем же скриптом.
-  # Что задание есть, а в unit-tests пакет второй раз не идёт, сверяет
-  # tests/unit/test_music_tests_have_their_own_job.py.
-  music-unit-tests:
-    name: Unit Tests (rob_box_music)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    container:
-      image: ghcr.io/krikz/rob-box-ci:lyrical
-      options: --user root
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Dialog core from the Dockerfile pin
-        # #4932 шаг 1: rob_box_music и rob_box_core - пакеты ядра; код - пакет пина, тесты - из чекаута.
-        run: bash scripts/testing/install_dialog_core.sh
-
-      - name: Run rob_box_music tests
-        run: |
-          set -eo pipefail
-          export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8
-          # Ничего не ставим: pytest 9 и pytest-xdist запечены в образ rob-box-ci:lyrical. Если шаг упал
-          # на этой строке - образ откатился, смотреть B: Build CI Image.
-          python3 -c "import pytest, xdist; assert pytest.__version__ >= '8', f'WRONG pytest: {pytest.__version__}'"
-          bash scripts/testing/run_music_unit_tests.sh "${{ github.workspace }}/music_junit"
-
-      - name: Upload junitxml
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: music-junit
-          path: ${{ github.workspace }}/music_junit/
-          retention-days: 14
-
-  # ============================================================================
   # Test Summary
   # ============================================================================
   # #5116: сводка не выдаёт skipped Integration Tests за пройденные.
@@ -959,7 +933,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, mcp-tools-unit-tests, music-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
+    needs: [unit-tests, mcp-tools-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
     if: always()
 
     steps:
@@ -974,7 +948,6 @@ jobs:
             --event "${{ github.event_name }}" \
             --suite "Unit Tests=${{ needs.unit-tests.result }}" \
             --suite "Unit Tests (rob_box_mcp_tools)=${{ needs.mcp-tools-unit-tests.result }}" \
-            --suite "Unit Tests (rob_box_music)=${{ needs.music-unit-tests.result }}" \
             --suite "E2E Contract Guards=${{ needs.e2e-contract-guards.result }}" \
             --suite "URDF sim-arg=${{ needs.urdf-sim-arg.result }}" \
             --suite "Controllers on mock=${{ needs.controllers-on-mock.result }}" \

@@ -60,7 +60,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       - name: Install linting tools
@@ -112,7 +112,6 @@ jobs:
             src/rob_box_voice/ \
             src/rob_box_animations/ \
             src/ros2leds/ \
-            tools/animation_editor/ \
             scripts/ \
             || echo "::error::Code formatting issues found. Run 'black .' to fix."
           echo "::endgroup::"
@@ -125,7 +124,6 @@ jobs:
             src/rob_box_voice/ \
             src/rob_box_animations/ \
             src/ros2leds/ \
-            tools/animation_editor/ \
             scripts/ \
             --max-line-length=120 \
             --extend-ignore=E203,W503,E501 \
@@ -142,7 +140,6 @@ jobs:
             src/rob_box_voice/ \
             src/rob_box_animations/ \
             src/ros2leds/ \
-            tools/animation_editor/ \
             scripts/ \
             --profile black \
             || echo "::warning::Import sorting issues. Run 'isort .' to fix."
@@ -167,7 +164,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       - name: Install linting tools
@@ -646,16 +643,17 @@ jobs:
           python scripts/testing/test_e2e_expected_keywords.py
           python scripts/testing/test_vision_camera_pipeline.py
 
-      # ADR-0166 §5.2: тесты офлайн-инструментов музыки и рэп-синхрона лежали
+      # ADR-0166 §5.2: тесты офлайн-инструментов музыки лежали
       # в репо, но их не звал ни один workflow. Все офлайновые (numpy/scipy/
       # soundfile/librosa/music21, без ROS, сети и робота). music21 и librosa
       # ставим явно: без них часть тестов ушла бы в importorskip — тихий SKIP.
-      - name: scripts/music + scripts/dialog/rap_sync offline tests (ADR-0166)
+      - name: scripts/music offline tests (ADR-0166)
         run: |
           pip install scipy soundfile librosa music21
           bash scripts/testing/install_dialog_core.sh  # #4932 шаг 1: rob_box_music/core/dialog - пакет пина
           PYTHONPATH="src/rob_box_nav_common:src/rob_box_mcp_tools" \
           python -m pytest \
+            scripts/music/test_core_music.py \
             scripts/music/test_loudness_nrt_v2.py \
             scripts/music/test_pdmx_batch.py \
             scripts/music/test_score_corpus_stats.py \
@@ -664,7 +662,6 @@ jobs:
             scripts/music/critic/test_verify.py \
             scripts/music/live_dj/test_v2log.py \
             scripts/music/live_dj/test_diversity.py \
-            scripts/dialog/rap_sync/test_rap_sync.py \
             -v \
             -rs \
             -o addopts="" \
@@ -721,7 +718,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       # Окружение - то же, в каком каталог шёл внутри unit-offline-tests: к его шагу там уже стояли пакеты
@@ -743,8 +740,8 @@ jobs:
       - name: Dialog core from the Dockerfile pin, without the src/ copy (#4932)
         run: |
           bash scripts/testing/install_dialog_core.sh
-          rm -rf src/rob_box_core src/rob_box_llm src/rob_box_harness src/rob_box_dialog src/rob_box_dialog_host \
-            src/rob_box_music
+          # Остальных пакетов ядра в src/ нет с #4932; копию rob_box_core пока держат образы Main.
+          rm -rf src/rob_box_core
 
       - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
         env:
@@ -769,7 +766,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # ROS Humble uses Python 3.10
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04) — 3.14, как в rob-box-ci:lyrical
           cache: 'pip'
 
       - name: Install linting tools
@@ -777,11 +774,14 @@ jobs:
           python -m pip install --upgrade pip
           # numpy: tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689)
           pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy
+          # #4932: копии ядра диалога в src/ нет - seam, ownership (константы топиков ядра) и tests/unit/docker
+          # (знание диалога) читают ядро из пакета пина Dockerfile голоса.
+          bash scripts/testing/install_dialog_core.sh
 
-      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the nine
-      # active packages (rob_box_voice, rob_box_supervisor, rob_box_harness,
-      # rob_box_mcp_tools, rob_box_quest, rob_box_perception, rob_box_telegram,
-      # rob_box_llm, rob_box_core; see _PACKAGE_ROOTS in cc_budget.py). Hard gate (no continue-on-error) —
+      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the seven
+      # active packages (rob_box_voice, rob_box_supervisor, rob_box_mcp_tools, rob_box_quest,
+      # rob_box_perception, rob_box_telegram, rob_box_core; see _PACKAGE_ROOTS in cc_budget.py;
+      # ядро диалога - в своём репозитории, #4932). Hard gate (no continue-on-error) —
       # new code with CC>15 (CC>20 for __init__) must fail the lint. Existing
       # over-limit methods are grandfathered in scripts/lint/cc_budget_baseline.json
       # (refactor cards track their removal).
@@ -1090,15 +1090,11 @@ jobs:
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата
       # ros2-control; деплой падает при замке /tmp/hil.lock. Фейковые ssh/docker.
-      # #4682: fail-closed lifecycle, первый PathCalc и 0/3 EVIDENCE_INSUFFICIENT.
       - name: HIL switch + deploy lock (epic #4371)
         run: |
           bash scripts/hil/tests/test_hil.sh
-          bash scripts/hil/tests/test_depot_pathcalc.sh
-          bash scripts/hil/tests/test_pathcalc_snapshot.sh
-          bash scripts/hil/tests/test_pathcalc_producer.sh
           bash scripts/hil/tests/test_goal_behind_wall.sh
-          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/diagnostics/run_depot_pathcalc.sh scripts/hil/diagnostics/build_nav2_pathcalc_snapshot.sh scripts/hil/tests/test_depot_pathcalc.sh scripts/hil/tests/test_pathcalc_snapshot.sh scripts/hil/tests/test_pathcalc_producer.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
+          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
 
       # Issue #4492: ключ студии канала на хостах — только чтение через forced command.
       # Тест гоняет гейт с фейковыми docker/scp/git: разрешённое проходит, обходы

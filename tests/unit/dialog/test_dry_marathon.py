@@ -784,3 +784,11 @@ def test_acceptance_check_is_one_function_for_the_robot_harness_and_the_dry_run(
     sh = (REPO / "scripts/ci/e2e/e2e_voice_test.sh").read_text(encoding="utf-8")
     assert "from e2e_tool_match import step_verdict" in sh
     assert "forbidden_said = [" not in sh and "missing_keywords = [" not in sh
+
+
+def test_list_prints_act_steps_without_llm(capsys):
+    """``dry_marathon.py --acts 1 --list`` - разметка шагов без LLM (смоук из удалённого G-Dialog-Core-Package, #4932)."""
+    assert dm.main(["--acts", "1", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("== акт 1 ")
+    assert "шагов" in out.splitlines()[0]

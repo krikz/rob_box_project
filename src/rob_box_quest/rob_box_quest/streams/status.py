@@ -31,14 +31,12 @@ class StatusAggregator:
     # Mode — выставляется quest_node из FSM (Phase 1: "teleop_active"|"idle"|"emergency").
     mode: str = "idle"
 
-    # Battery — из /battery_state (основной источник, #5558); запасные — JSON-снапшот
-    # (/device/snapshot) и VESC (voltage_input). wifi — из /proc/net/wireless машины, где работает узел:
-    # у консоли площадки это не робот, там источник выключен (streams/wifi.py, #5768).
+    # Battery — из /battery_state (#5558; запасных источников с 21.12.2026 нет, streams/battery.py). wifi — из
+    # /proc/net/wireless машины, где работает узел: у консоли площадки это не робот, там источник выключен
+    # (streams/wifi.py, #5768).
     battery_pct: Optional[int] = None
     battery_v: Optional[float] = None
     wifi_rssi: Optional[int] = None
-    # Основной источник уже дал заряд: запасные его больше не перебивают.
-    battery_from_primary: bool = False
     # Когда от робота пришло последнее сообщение одометрии (time.monotonic()); None — ещё не приходило (#5768).
     robot_seen_monotonic: Optional[float] = None
     # Видна ли узлу служба /supervisor/execute: "ok" | "missing" | "unknown" (core/service_watch.py, #5817).
@@ -101,28 +99,18 @@ class StatusAggregator:
             "type_mismatch": list(self.type_mismatch),
         }
 
-    def update_battery(
-        self, pct: Optional[float] = None, volts: Optional[float] = None, primary: bool = False
-    ) -> None:
-        """Обновить заряд. ``None`` не затирает уже известное значение —
-        источники приходят вразнобой (проценты из BMS, вольты из VESC).
-
-        ``primary`` — значение из ``/battery_state``. После первого такого значения запасные
-        источники заряд не трогают: у них своя оценка процентов, и цифра в шлеме прыгала бы.
-        """
-        if not primary and self.battery_from_primary:
-            return
-        if primary and (pct is not None or volts is not None):
-            self.battery_from_primary = True
+    def update_battery(self, pct: Optional[float] = None, volts: Optional[float] = None) -> None:
+        """Обновить заряд. ``None`` не затирает уже известное значение: ``/battery_state`` с NaN (напряжение устарело)
+        — «нет данных», а не прочерк поверх последней цифры."""
         if pct is not None:
             self.battery_pct = int(round(float(pct)))
         if volts is not None:
             self.battery_v = float(volts)
 
     def on_battery_state(self, msg: Any) -> None:
-        """Обработчик подписки ``/battery_state`` (``sensor_msgs/BatteryState``): основной источник заряда."""
+        """Обработчик подписки ``/battery_state`` (``sensor_msgs/BatteryState``): источник заряда."""
         pct, volts = battery_state_fields(getattr(msg, "percentage", None), getattr(msg, "voltage", None))
-        self.update_battery(pct=pct, volts=volts, primary=True)
+        self.update_battery(pct=pct, volts=volts)
 
     def update_wifi(self, rssi: Optional[int]) -> None:
         """Обновить RSSI. ``None`` — источник недоступен (нет /proc/net/wireless)."""

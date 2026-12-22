@@ -23,7 +23,6 @@ on:
     workflows:
       - "G: Run Tests"
       - "G: Lint Code"
-      - "G: TTS Provider Tests + Coverage"
     types:
       - completed
   workflow_dispatch:
@@ -51,7 +50,7 @@ concurrency:
 jobs:
   classify:
     name: Classify failing checks
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:

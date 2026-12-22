@@ -1,16 +1,18 @@
-"""#4360: state колёс поправлен через gear_ratio, команда duty не изменилась.
+"""Числа колёс VESC в боевом URDF: состояние по eRPM (#4360) и режим speed (#6733).
 
 Формулы повторяют ``src/vesc_nexus/src/vesc_nexus/src/vesc_handler.cpp``:
 
-* state (``updateMotion``, стр. 117-118):
+* state (``updateMotion``):
   ``rad/s = erpm / pole_pairs * 2π / 60 / gear_ratio``, ``pole_pairs = max(1, poles // 2)``;
-  position — интеграл этой скорости (стр. 123);
-* команда duty (``motorRpsFor``/``dutyFor``, стр. 60-68):
-  ``duty = clamp(wheel_rad_s / 2π * gear_ratio / max_rps, ±1)``, затем мёртвая зона
-  ``min_duty``; кадр CAN — ``int32(duty * 100000)`` (``message_translator.cpp:37``).
+  position — интеграл этой скорости;
+* режим speed (vesc_nexus 2.3.0, ``WheelSpeedRegulator``): прямая связь
+  ``duty = wheel_rad_s / ω_max``, ``ω_max = 2π · max_rps / gear_ratio · U_bat / max_rps_voltage``,
+  плюс ограниченная поправка ПИ по eRPM; ``min_duty`` не применяется.
 
-Duty зависит только от отношения ``gear_ratio / max_rps``: оба умножены на 1.326,
-отношение то же. Параметры читаются из ``urdf/rob_box_ros2_control.xacro``
+#4360 (04.11): ``gear_ratio`` умножен на 1.326 — состояние колеса совпало с тахометром.
+#6733 (21.12): ``max_rps`` — замер наклона duty → обороты (CAN, пол 14:57Z и кирпичи 15:06Z, 41,2 В):
+7570–8530 eRPM на единицу duty, 8,6 об/с = 7740. Прежние 16.1772 (12.2 × 1.326) завышены в 1,7–2 раза:
+в режиме duty их прикрывала добавка ``min_duty``. Параметры читаются из ``urdf/rob_box_ros2_control.xacro``
 (боевой URDF; эталон — ``golden/rob_box_real.urdf``).
 """
 
@@ -28,9 +30,7 @@ GOLDEN = PKG / "test" / "golden" / "rob_box_real.urdf"
 
 # Конфиг до #4360.
 OLD_GEAR = 2.17
-OLD_MAX_RPS = 12.2
 SCALE = 1.326  # драйвер/тахометр, 04.11
-DUTY_LIMIT = 1.0  # message_translator.hpp: kDutyLimit
 WHEEL_RADIUS = 0.1143
 
 # (команда м/с, драйвер об/мин при старом конфиге, тахометр об/мин) — замер 04.11,
@@ -40,6 +40,20 @@ MEASURED = [
     (0.6, 45.6, 34.4),
     (1.0, 68.3, 51.5),
 ]
+
+# Наклон duty → eRPM по колёсам, 21.12 (#6733): модель первого порядка по записи CAN, 41,2 В.
+SLOPE_ERPM_PER_DUTY = {
+    "left_front_wheel_joint": (7758, 8531),   # (пол, кирпичи)
+    "right_front_wheel_joint": (7718, 8069),
+    "left_rear_wheel_joint": (7570, 7053),    # тугое колесо, #6750
+    "right_rear_wheel_joint": (7718, 7691),
+}
+
+# Проба режима speed на кирпичах 21.12 17:04Z: средний SET_DUTY исправных колёс (ЛП, ПП) на ступени, 41,0 В.
+PROBE_DUTY = {
+    0.1: (0.0477, 0.0482),
+    0.2: (0.0933, 0.0940),
+}
 
 
 def _params(path: Path) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
@@ -56,7 +70,6 @@ def _params(path: Path) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
 
 HW, JOINTS = _params(XACRO)
 GEAR = float(HW["gear_ratio"])
-MIN_DUTY = float(HW["min_duty"])
 
 
 def state_rpm(erpm: float, poles: int, gear: float) -> float:
@@ -69,22 +82,15 @@ def erpm_from_state_rpm(rpm: float, poles: int, gear: float) -> float:
     return rpm * gear * max(1, poles // 2)
 
 
-def duty_for(wheel_rad_s: float, gear: float, max_rps: float, min_duty: float) -> float:
-    """dutyFor в том же порядке операций, что в C++."""
-    motor_rps = wheel_rad_s / (2 * math.pi) * gear
-    duty = max(-DUTY_LIMIT, min(DUTY_LIMIT, motor_rps / max_rps))
-    if min_duty > 0.0 and duty != 0.0:
-        duty = math.copysign(min_duty + abs(duty) * (1.0 - min_duty), duty)
-    return duty
+def feedforward_duty(wheel_m_s: float, max_rps: float, voltage: float) -> float:
+    """Прямая связь режима speed: доля duty без поправки регулятора."""
+    omega_max = 2 * math.pi * max_rps / GEAR * voltage / float(HW["max_rps_voltage"])
+    return wheel_m_s / WHEEL_RADIUS / omega_max
 
 
-def can_duty(duty: float) -> int:
-    """createSetDutyCycleFrame: static_cast<int32_t>(duty * 100000)."""
-    return int(max(-DUTY_LIMIT, min(DUTY_LIMIT, duty)) * 100000.0)
-
-
-def test_config_duty_mode_poles_untouched():
-    assert HW["control_mode"] == "duty"
+def test_config_speed_mode_poles_untouched():
+    assert HW["control_mode"] == "speed"
+    assert float(HW["max_rps_voltage"]) == pytest.approx(41.0)
     assert len(JOINTS) == 4
     for name, jp in JOINTS.items():
         assert int(jp["poles"]) == 30, name
@@ -94,34 +100,28 @@ def test_golden_urdf_has_same_vesc_params_as_xacro():
     assert _params(GOLDEN) == (HW, JOINTS)
 
 
-def test_gear_and_max_rps_scaled_by_same_factor():
+def test_gear_ratio_keeps_the_4360_fix():
     assert GEAR == pytest.approx(OLD_GEAR * SCALE, rel=1e-12)
-    assert MIN_DUTY == pytest.approx(0.05)
+    # min_duty остаётся для отката на duty; в speed драйвер его не применяет.
+    assert float(HW["min_duty"]) == pytest.approx(0.05)
+
+
+def test_max_rps_is_the_measured_duty_slope():
+    """max_rps каждого колеса лежит внутри замеров наклона на полу и на кирпичах (±10 % — дело регулятора)."""
     for name, jp in JOINTS.items():
-        max_rps = float(jp["max_rps"])
-        assert max_rps == pytest.approx(OLD_MAX_RPS * SCALE, rel=1e-12), name
-        assert GEAR / max_rps == pytest.approx(OLD_GEAR / OLD_MAX_RPS, rel=1e-12), name
+        erpm_at_full_duty = float(jp["max_rps"]) * int(jp["poles"]) // 2 * 60
+        low = min(SLOPE_ERPM_PER_DUTY[name]) * 0.9
+        high = max(SLOPE_ERPM_PER_DUTY[name]) * 1.1
+        assert low <= erpm_at_full_duty <= high, (name, erpm_at_full_duty)
 
 
-def test_can_duty_frame_identical_for_old_and_new_config():
-    """Кадр SET_DUTY для каждой команды от −3 до +3 м/с (шаг 1 мм/с) тот же, что до правки."""
-    mismatches = []
-    for jname, jp in JOINTS.items():
-        new_max_rps = float(jp["max_rps"])
-        for mm_s in range(-3000, 3001):
-            w = mm_s / 1000.0 / WHEEL_RADIUS
-            old = can_duty(duty_for(w, OLD_GEAR, OLD_MAX_RPS, MIN_DUTY))
-            new = can_duty(duty_for(w, GEAR, new_max_rps, MIN_DUTY))
-            if old != new:
-                mismatches.append((jname, mm_s, old, new))
-    assert mismatches == []
-
-
-def test_duty_values_for_report():
-    for v, expected in [(0.2, 0.0970573), (0.6, 0.1911720), (1.0, 0.2852867)]:
-        w = v / WHEEL_RADIUS
-        assert duty_for(w, GEAR, float(JOINTS["right_front_wheel_joint"]["max_rps"]), MIN_DUTY) == \
-            pytest.approx(expected, abs=1e-6)
+@pytest.mark.parametrize("wheel_m_s", sorted(PROBE_DUTY))
+def test_feedforward_matches_the_bricks_probe(wheel_m_s):
+    """Проба 17:04Z: исправным колёсам регулятор добавил к прямой связи меньше 4 % — калибровка верна."""
+    max_rps = float(JOINTS["left_front_wheel_joint"]["max_rps"])
+    expected = feedforward_duty(wheel_m_s, max_rps, 41.0)
+    for measured in PROBE_DUTY[wheel_m_s]:
+        assert measured / expected == pytest.approx(1.0, abs=0.04), (wheel_m_s, measured, expected)
 
 
 def test_state_scale_is_one_over_1_326():

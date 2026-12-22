@@ -26,8 +26,7 @@ import pathlib
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
-REPO = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src" / "rob_box_music"))
+# rob_box_music — из окружения (пин робота) или чекаута ядра на PYTHONPATH (#4932, scripts/music/core_music.py)
 
 from rob_box_music import knowledge as kn  # noqa: E402
 from rob_box_music import material as mt  # noqa: E402

@@ -101,10 +101,10 @@
 pip install black flake8 isort
 
 # Format code (изменит файлы)
-black src/rob_box_voice/ src/rob_box_animations/ tools/animation_editor/
+black src/rob_box_voice/ src/rob_box_animations/
 
 # Sort imports (изменит файлы)
-isort src/rob_box_voice/ src/rob_box_animations/ tools/animation_editor/
+isort src/rob_box_voice/ src/rob_box_animations/
 
 # Check code quality (только проверка)
 flake8 src/rob_box_voice/ \

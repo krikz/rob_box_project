@@ -40,6 +40,7 @@ from ..core.action_outcome import (
     GOAL_STATUS_SUCCEEDED,
     NAV_ABORTED,
     NAV_CANCELED,
+    NAV_GOAL_STALLED,
     NAV_LOCALIZATION_GUARD,
     NAV_LOCALIZATION_LOST,
     NAV_LOCK_HELD,
@@ -57,6 +58,7 @@ from ..core.action_outcome import (
     guard_outcome_supported,
     nav_data,
     nav_outcome,
+    stall_outcome_supported,
     start_distance,
     trip_ceiling_s,
     trip_deadline_s,
@@ -64,6 +66,7 @@ from ..core.action_outcome import (
 from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from .. import hil_pace, waypoint_names
+from ..core.localization_check import stall_fields
 from ..localization_watch import LocalizationWatch
 from . import nav_behaviors as nb
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
@@ -72,10 +75,13 @@ _CANCEL_ALL_LABEL = "Nav2 cancel_goal"
 _CANCEL_ALL_TIMEOUT_SEC = 5.0
 
 # #4435: «сирота» FollowPath. Nav2 Humble ``BtActionNode`` при таймауте подтверждения цели
-# (``default_server_timeout``) сбрасывает future и возвращает FAILURE без goal handle, а его
-# ``halt()`` отменяет только цель с handle. Запрос цели уже ушёл: controller_server принимает
-# её позже и ведёт робота, хотя NavigateToPose давно ABORTED. Поэтому при любом исходе ≠ успех
-# наш слой сам гасит контроллер: отмена всех целей ``follow_path`` + нулевая скорость от имени Nav2
+# (``default_server_timeout``) сбрасывал future и возвращал FAILURE без goal handle, а его
+# ``halt()`` отменял только цель с handle. Запрос цели уже ушёл: controller_server принимал
+# её позже и вёл робота, хотя NavigateToPose давно ABORTED. Nav2 1.5.4 (``bt_action_node.hpp``) по таймауту
+# сам шлёт «отменить все цели» действия, а ``halt()`` ждёт ответа в пределах срока; цель, принятая после этой
+# отмены, всё равно остаётся. Снимать гашение ниже — только после стенда (опись уборки §12.2).
+# Поэтому при любом исходе ≠ успех наш слой сам гасит контроллер: отмена всех целей ``follow_path`` + нулевая
+# скорость от имени Nav2
 # (``HaltTwist``: на вход сглаживателя скорости, когда он в цепочке команды, иначе прямо в ``/cmd_vel`` — #5455).
 _FOLLOW_PATH_CANCEL_SRV = FOLLOW_PATH_CANCEL_SRV
 _FOLLOW_PATH_CANCEL_LABEL = "controller_server follow_path cancel_goal"
@@ -111,7 +117,8 @@ _ACTIVE_GOAL_STATUSES = (GOAL_STATUS_ACCEPTED, GOAL_STATUS_EXECUTING)
 # Итог прежней цели и состояние новой идут разными каналами (ответ action и тема): даём теме догнать.
 _PREEMPT_STATUS_GRACE_SEC = 0.3
 _PREEMPT_STATUS_POLL_SEC = 0.05
-# #5379: отменённая поездка ждёт состояние сторожа локализации (оно и итог Nav2 идут разными путями).
+# #5379, #6753: отменённая поездка ждёт состояние сторожа локализации и срабатывание сторожа продвижения (они и итог
+# Nav2 идут разными путями).
 _GUARD_GRACE_SEC = 0.5
 
 #: Дерево поведения цели ``NavigateToPose`` (поле ``behavior_tree``): пусто - дерево Nav2 по умолчанию
@@ -252,6 +259,23 @@ def twist_mux_locks(node) -> TwistMuxLocks:
     return known[1]
 
 
+#: Остановка от имени Nav2 по узлам: ``id(узла) -> (узел, HaltTwist)`` — как замки выше.
+_HALT_TWISTS: dict = {}
+
+
+def halt_twist(node) -> HaltTwist:
+    """Нулевая скорость от имени Nav2 (``HaltTwist``): одна пара издателей ``/cmd_vel`` и ``/cmd_vel_nav`` на узел.
+
+    Своя пара у каждого тула поездки (``ControllerHalt``) давала узлу ``mcp_server`` по девять издателей на обе темы
+    (рантайм-аудит 21.12.2026, прогон 50912142237; 12.12 — по четыре): девять писателей в графе для одного и того же
+    нуля. Издатели создаются сразу (первое сообщение нового издателя теряется), поэтому кэш, а не создание по месту.
+    """
+    known = _HALT_TWISTS.get(id(node))
+    if known is None:
+        known = _HALT_TWISTS[id(node)] = (node, HaltTwist(node, Twist))
+    return known[1]
+
+
 def _nav_failure(kind: str, status: Optional[int] = None) -> MCPToolResult:
     """Неуспех навигации: ошибку и фразу строит код (ADR-0148), не LLM."""
     outcome = nav_outcome(kind, status)
@@ -323,7 +347,8 @@ class GoalLedger:
     """Порядок целей ``NavigateToPose``, отправленных тулами этого процесса (#5632).
 
     Три тула (точка, координаты, направление) шлют цели одному action-серверу, а он ведёт одну: приняв следующую,
-    Nav2 Humble завершает прежнюю статусом ABORTED. Для прежнего вызова тула это не отказ навигации, а вытеснение.
+    Nav2 (Humble и 1.5.4) завершает прежнюю статусом ABORTED. Для прежнего вызова тула это не отказ навигации, а
+    вытеснение.
     Метка ставится при отправке, до ответа сервера: итог прежней цели приходит через миллисекунды после приёма
     новой, и вызов, который ждал прежнюю, успевает проснуться раньше вызова, который отправил новую. Цель, которую
     Nav2 не принял (отказ, нет ответа), метку снимает - она никого не вытеснила.
@@ -613,7 +638,7 @@ class ControllerHalt:
     def __init__(self, node):
         self._node = node
         self._cancel_client = node.create_client(CancelGoal, _FOLLOW_PATH_CANCEL_SRV)
-        self._halt_twist = HaltTwist(node, Twist)
+        self._halt_twist = halt_twist(node)  # одна пара издателей на узел, сколько бы тулов ни было
 
     def __call__(self, reason: str, rounds: int = _HALT_ROUNDS_ON_FAILURE) -> str:
         kinds = []
@@ -673,6 +698,11 @@ def _confirm_localization(result: MCPToolResult, track) -> MCPToolResult:
         guarded = _nav_failure(NAV_LOCALIZATION_GUARD)
         guarded.data = {**(result.data or {}), **(guarded.data or {}), "guard_reason": track.guard_lost_reason()}
         result = guarded
+    elif _canceled(result) and track.goal_stalled() is not None and stall_outcome_supported():
+        # #6753: цель снял сторож продвижения — путь до неё не сокращался (за стеной): «к точке не пробраться».
+        stalled = _nav_failure(NAV_GOAL_STALLED)
+        stalled.data = {**(result.data or {}), **(stalled.data or {}), **stall_fields(track.goal_stalled())}
+        result = stalled
     result.data = {**(result.data or {}), **extra}
     return result
 
@@ -683,14 +713,19 @@ def _canceled(result: MCPToolResult) -> bool:
 
 
 def _await_guard(track, seconds: float = _GUARD_GRACE_SEC) -> None:
-    """Отменённая поездка: подождать состояние сторожа локализации до ``seconds``.
+    """Отменённая поездка: подождать до ``seconds`` состояние сторожа локализации или срабатывание сторожа продвижения.
 
-    Сторож шлёт «закрыт» до отмены цели, но тема и итог Nav2 идут разными путями: состояние может прийти чуть позже
+    Сторожа шлют своё до отмены цели, но тема и итог Nav2 идут разными путями: сообщение может прийти чуть позже
     итога. Пока ждём, подписки поездки живы (их снимает :func:`_send_nav_goal` после этого ожидания).
     """
     deadline = time.monotonic() + seconds
-    while track.guard_lost_reason() is None and time.monotonic() < deadline:
+    while track.guard_lost_reason() is None and track.goal_stalled() is None and time.monotonic() < deadline:
         time.sleep(0.05)
+
+
+def _guards_supported() -> bool:
+    """Ядро знает хоть один вид исхода «цель снял сторож» — отмену стоит сверить со сторожами."""
+    return guard_outcome_supported() or stall_outcome_supported()
 
 
 def relative_goal_in_map(
@@ -739,11 +774,22 @@ def _send_nav_goal(
     Остальное — :func:`_drive_to_goal`.
     """
     track = localization.start() if localization is not None else None
+    accepted = getattr(track, "on_goal_accepted", None)
     try:
         result = _drive_to_goal(
-            nav_client, node, x, y, theta, frame_id=frame_id, timeout=timeout, halt=halt, ceiling=ceiling, watch=watch
+            nav_client,
+            node,
+            x,
+            y,
+            theta,
+            frame_id=frame_id,
+            timeout=timeout,
+            halt=halt,
+            ceiling=ceiling,
+            watch=watch,
+            on_accepted=accepted,
         )
-        if track is not None and _canceled(result) and guard_outcome_supported():
+        if track is not None and _canceled(result) and _guards_supported():
             _await_guard(track)
     finally:
         if localization is not None:
@@ -787,6 +833,7 @@ def _drive_to_goal(
     halt: Optional[Callable[..., str]] = None,
     ceiling: Optional[float] = None,
     watch: Optional[NavGoalWatch] = None,
+    on_accepted: Optional[Callable[[str], None]] = None,
 ):
     """Shared helper: send a NavigateToPose goal and block until completion.
 
@@ -805,6 +852,9 @@ def _drive_to_goal(
 
     #6302 C5: цель идёт с деревом по умолчанию; идущую цель с другим деревом (слежение) сначала снимает
     :func:`_switch_tree`. Штамп цели ставится после этого - перед самой отправкой.
+
+    #6753: ``on_accepted`` получает hex ``goal_id`` принятой цели - по нему трек поездки узнаёт срабатывание сторожа
+    продвижения о своей цели.
 
     Returns ``MCPToolResult``.
     """
@@ -832,12 +882,14 @@ def _drive_to_goal(
             _GOAL_LEDGER.withdrawn(mark)
             return refused
         goal.pose.header.stamp = node.get_clock().now().to_msg()
-        return _await_goal(nav_client, node, goal, mark, timeout, halt, ceiling, watch)
+        return _await_goal(nav_client, node, goal, mark, timeout, halt, ceiling, watch, on_accepted)
     finally:
         _GOAL_LEDGER.closed(mark)
 
 
-def _await_goal(nav_client, node, goal, mark: int, timeout: float, halt, ceiling: Optional[float], watch):
+def _await_goal(
+    nav_client, node, goal, mark: int, timeout: float, halt, ceiling: Optional[float], watch, on_accepted=None
+):
     """Отправить цель с меткой ``mark`` и дождаться исхода; правила — в :func:`_drive_to_goal`."""
     distances: List[float] = []
     latest: List[float] = []
@@ -850,6 +902,9 @@ def _await_goal(nav_client, node, goal, mark: int, timeout: float, halt, ceiling
     if not goal_handle.accepted:
         _GOAL_LEDGER.withdrawn(mark)
         return _nav_failure(NAV_REJECTED)
+    uuid = _uuid_bytes(goal_handle)
+    if on_accepted is not None and uuid is not None:
+        on_accepted(uuid.hex())
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()

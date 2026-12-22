@@ -1,6 +1,7 @@
 """Тесты батча PDMX ``pdmx_batch.py`` (ADR-0154 PR-6) на синтетическом CSV и синтетических партитурах.
 
-``python -m pytest scripts/music/test_pdmx_batch.py -v`` — нужны ``music21`` (иначе пропуск) и ``pytest -o pythonpath=src/rob_box_music``.
+``python -m pytest scripts/music/test_pdmx_batch.py -v`` — нужны ``music21`` (иначе пропуск) и
+пакет ``rob_box_music`` из пина или чекаута ядра на ``PYTHONPATH`` (``scripts/music/core_music.py``, #4932).
 """
 
 from __future__ import annotations
@@ -109,3 +110,102 @@ def test_report_counts_reasons(tmp_path):
         {"stem": "b", "status": "refused", "seconds": 0.1, "code": "too_short", "reason": "1 т."}])
     text = "\n".join(lines)
     assert "принято 1 (50.0%" in text and "too_short ×1" in text
+
+
+# ── кракозябры PDMX.csv (rob_box_project#6855) ───────────────────────────────────────────────────────────────
+
+def test_select_keeps_mojibake_out_of_names_but_dedups_versions_as_before(tmp_path):
+    """Название строки — без кракозябр (их место займёт название из партитуры), а отбор пака прежний: версии одного
+    произведения с одинаковым испорченным названием по-прежнему одна работа."""
+    spoiled = "ÐÐµÐÑÐÐº (Shchedryk) / (Carol of the bells)"
+    rows = [_row("a", spoiled), _row("b", spoiled, dedup="False"), _row("c", "NA", composer="NA")]
+    rows[0]["song_name"] = "Carol of the Bells"
+    rows[2]["artist_name"] = "Mykola Leontovych"
+    _write_csv(tmp_path / "p.csv", rows)
+    selected, _ = pb.select_rows(str(tmp_path / "p.csv"))
+    by_stem = {r["stem"]: r for r in selected}
+    assert sorted(by_stem) == ["a", "c"]  # b — та же работа, что a, как до #6855
+    assert (by_stem["a"]["title"], by_stem["a"]["title_spare"], by_stem["a"]["composer"]) == ("", "Carol of the Bells",
+                                                                                              "Некто")
+    # «NA» — поля нет: автор из artist_name, как до #6855
+    assert (by_stem["c"]["title"], by_stem["c"]["composer"], by_stem["c"]["composer_spare"]) == ("", "Mykola Leontovych",
+                                                                                                 "")
+
+
+def test_run_takes_the_title_from_the_score_when_the_selection_title_is_spoiled(tmp_path):
+    from test_score_import import _pdmx_mxl
+
+    d = tmp_path / "mxl" / "0" / "0"
+    d.mkdir(parents=True)
+    _pdmx_mxl(d, "shchedryk.mxl", [("title", "Щедрик (Shchedryk)")])
+    sel = tmp_path / "sel.jsonl"
+    sel.write_text(json.dumps({"stem": "shchedryk", "mxl": "mxl/0/0/shchedryk.mxl", "license": "publicdomain",
+                               "license_conflict": False, "rating": 4.0, "n_ratings": 5, "n_views": 10, "complexity": 1,
+                               "genres": "", "title": "", "composer": "Mykola Leontovych",
+                               "title_spare": "Carol of the Bells", "composer_spare": ""}, ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    assert pb.main(["run", "--sel", str(sel), "--root", str(tmp_path), "--lib", str(tmp_path / "lib"),
+                    "--manifest", str(tmp_path / "m.jsonl"), "--jobs", "1"]) == 0
+    (line,) = pb.read_jsonl(tmp_path / "m.jsonl")
+    assert line["status"] == "ok", line
+    assert (line["index"]["title"], line["index"]["composer"]) == ("Щедрик (Shchedryk)", "Mykola Leontovych")
+
+
+def test_retitle_fixes_only_unreadable_names_of_a_built_snapshot_and_links_the_rest(tmp_path):
+    """Пак 2026.12.20.1 собран до правки: в JSON и манифесте кракозябры. retitle даёт новый снимок, где у такого
+    материала заменены только название/автор, остальные JSON — жёсткие ссылки на прежние, прежний снимок цел."""
+    from test_score_import import SHCHEDRYK_CSV_TITLE, _mojibake, _pdmx_mxl
+
+    _files(tmp_path)
+    _pdmx_mxl(tmp_path / "mxl" / "0" / "0", "spoiled.mxl", [("title", "Щедрик (Shchedryk)")])
+    _pdmx_mxl(tmp_path / "mxl" / "0" / "0", "hopeless.mxl", [])
+    sel = _selection(tmp_path, ["good", "spoiled", "hopeless"])
+    lib = tmp_path / "lib"
+    assert pb.main(["run", "--sel", str(sel), "--root", str(tmp_path), "--lib", str(lib),
+                    "--manifest", str(tmp_path / "m.jsonl"), "--jobs", "1"]) == 0
+    # как в паке до #6855: кракозябры из PDMX.csv в JSON и строке индекса
+    spoiled_names = {"title": SHCHEDRYK_CSV_TITLE, "composer": _mojibake("Леонтович")}
+    for stem in ("spoiled", "hopeless"):
+        path = lib / f"pdmx_{stem}.json"
+        path.write_text(pb.patch_material_json(path.read_text(encoding="utf-8"), spoiled_names), encoding="utf-8")
+    manifest = [{**m, "index": {**m["index"], **spoiled_names}} if m["stem"] in ("spoiled", "hopeless") else m
+                for m in pb.read_jsonl(tmp_path / "m.jsonl")]
+    (tmp_path / "m.jsonl").write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in manifest),
+                                      encoding="utf-8")
+    old_spoiled = (lib / "pdmx_spoiled.json").read_bytes()
+    _write_csv(tmp_path / "p.csv", [_row("good", "good"), {**_row("spoiled", SHCHEDRYK_CSV_TITLE),
+                                                            "song_name": "Carol of the Bells",
+                                                            "composer_name": spoiled_names["composer"],
+                                                            "artist_name": "Mykola Leontovych"},
+                                    {**_row("hopeless", _mojibake("Щедрик")), "song_name": "NA",
+                                     "composer_name": spoiled_names["composer"]}])
+    out = tmp_path / "new"
+    assert pb.main(["retitle", "--manifest", str(tmp_path / "m.jsonl"), "--lib", str(lib), "--sel", str(sel),
+                    "--root", str(tmp_path), "--csv", str(tmp_path / "p.csv"), "--out", str(out)]) == 0
+
+    new = {m["stem"]: m for m in pb.read_jsonl(out / "manifest.jsonl")}
+    assert (new["spoiled"]["index"]["title"], new["spoiled"]["index"]["composer"]) == ("Щедрик (Shchedryk)",
+                                                                                      "Mykola Leontovych")
+    assert new["good"] == {m["stem"]: m for m in manifest}["good"]
+    # ни в партитуре, ни в CSV читаемого названия нет: имя файла — не замена, остаются кракозябры (их не читают
+    # вслух и ядро 0.7.201, а имя файла 0.7.201 прочло бы); автор-кракозябры → «»
+    assert (new["hopeless"]["index"]["title"], new["hopeless"]["index"]["composer"]) == (SHCHEDRYK_CSV_TITLE, "")
+    assert (out / "lib" / "pdmx_good.json").samefile(lib / "pdmx_good.json")  # ссылка, не копия
+    before, after = (json.loads(p.read_text(encoding="utf-8")) for p in (lib / "pdmx_spoiled.json",
+                                                                          out / "lib" / "pdmx_spoiled.json"))
+    assert {k: v for k, v in after.items() if k not in ("title", "composer")} == \
+        {k: v for k, v in before.items() if k not in ("title", "composer")}
+    assert (lib / "pdmx_spoiled.json").read_bytes() == old_spoiled  # прежний снимок не тронут
+    assert pb.main(["index", "--manifest", str(out / "manifest.jsonl"), "--lib", str(out / "lib")]) == 0
+    titles = dict(sqlite3.connect(out / "lib" / pb.INDEX_FILE).execute("SELECT material_id, title FROM score_index"))
+    assert titles == {"pdmx:good": "good", "pdmx:spoiled": "Щедрик (Shchedryk)", "pdmx:hopeless": SHCHEDRYK_CSV_TITLE}
+    with pytest.raises(FileExistsError):  # готовый снимок не перезаписывается
+        pb.main(["retitle", "--manifest", str(tmp_path / "m.jsonl"), "--lib", str(lib), "--sel", str(sel),
+                 "--root", str(tmp_path), "--csv", str(tmp_path / "p.csv"), "--out", str(out)])
+
+
+def test_patch_material_json_refuses_json_it_cannot_write_back_byte_for_byte():
+    assert pb.patch_material_json('{"title":"x","melody":[[60,0.0,1.0,3]]}', {"title": "Ода"}) == \
+        '{"title":"Ода","melody":[[60,0.0,1.0,3]]}'
+    with pytest.raises(ValueError):
+        pb.patch_material_json('{"title": "x"}', {"title": "Ода"})

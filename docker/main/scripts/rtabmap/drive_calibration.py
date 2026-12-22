@@ -124,7 +124,7 @@ FALLBACK_FOOTPRINT: Tuple[Tuple[float, float], ...] = (
     (-0.3036, 0.3025),
 )
 FALLBACK_WHEEL_RADIUS = 0.1143
-FALLBACK_WHEEL_SEPARATION = 1.11
+FALLBACK_WHEEL_SEPARATION = 0.67
 NAV2_FOOTPRINT_PATH = ("local_costmap", "local_costmap", "ros__parameters", "footprint")
 ROTATION_CENTER_KEY = "rotation_center_x"
 

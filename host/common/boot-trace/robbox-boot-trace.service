@@ -1,0 +1,21 @@
+# Первые минуты загрузки платы в числах (issue #4533).
+#
+# Раз в секунду, с раннего старта systemd до 600-й секунды работы ядра: давление по диску, счётчики SD-карты,
+# частота и температура ЦП, флаги просадки питания. Файл — /var/log/robbox/boot-trace/, последние 20 загрузок.
+# Подробности — в /usr/local/sbin/robbox-boot-trace (host/common/boot-trace/robbox-boot-trace.sh).
+[Unit]
+Description=ROBBOX: boot trace - disk pressure, SD card counters and power flags for the first 10 minutes (issue 4533)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=sysinit.target shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/robbox-boot-trace
+# Запись не должна сама занимать карту, которую она меряет.
+Nice=10
+IOSchedulingClass=idle
+LogLevelMax=notice
+
+[Install]
+WantedBy=sysinit.target

@@ -4,8 +4,7 @@
   <name>rob_box_bringup</name>
   <version>0.1.0</version>
   <description>
-    Launch files for Rob Box robot system.
-    Includes display, control, and full system launch configurations.
+    Launch files for viewing the Rob Box model in RViz on a development machine.
   </description>
   <maintainer email="ros2@rob-box.local">Rob Box Team</maintainer>
   <license>MIT</license>

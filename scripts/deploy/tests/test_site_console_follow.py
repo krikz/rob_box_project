@@ -36,7 +36,7 @@ PIN = "246810"
 STAMP = "20261220T030000Z"
 
 # Что консоль и остальные службы площадки берут с диска томом: путь от корня клона стека.
-CONSOLE_MOUNTS = ("docker/sound/config", "docker/common/scripts", "docker/common/config", "docker/sound/scripts/quest")
+CONSOLE_MOUNTS = ("docker/sound/config", "docker/common/scripts", "docker/common/config", "docker/site/quest/scripts")
 OTHER_MOUNTS = {
     "zenoh-site-router": ("docker/site/config",),
     "zenoh-site-gate": ("docker/site/config", "docker/site/scripts"),
@@ -49,7 +49,7 @@ STACK_FILES = {
     "docker/sound/config/tool_catalog.json": "{}\n",
     "docker/common/scripts/ros_with_namespace.sh": "#!/bin/bash\n",
     "docker/common/config/zenoh_session_config.json5": "{ mode: 'client' }\n",
-    "docker/sound/scripts/quest/start_quest.sh": "#!/bin/bash\n",
+    "docker/site/quest/scripts/start_quest.sh": "#!/bin/bash\n",
 }
 SITE_ENV = (
     "# стек площадки\n"
@@ -498,12 +498,12 @@ def test_fingerprint_that_cannot_be_computed_means_a_new_image(site: FakeSite, b
 def test_same_image_with_other_console_files_is_recreated_on_the_new_files(site: FakeSite) -> None:
     """Образ тот же, а start_quest.sh в коммите другой: клон на коммит, консоль заново с тем же тегом."""
     site.labels[IMAGE_OLD] = labels(FP_NEW)
-    site.change(site.workspace, "docker/sound/scripts/quest/start_quest.sh", "#!/bin/bash\necho новое\n")
+    site.change(site.workspace, "docker/site/quest/scripts/start_quest.sh", "#!/bin/bash\necho новое\n")
     report = site.follow()
     assert site.ups == [TAG_OLD] and site.recreated == [TAG_OLD]
     assert site.container["image"] == IMAGE_OLD and site.env_tag == TAG_OLD
     assert site.clone_head == COMMIT_NEW
-    assert (site.clone / "docker/sound/scripts/quest/start_quest.sh").read_text(encoding="utf-8").endswith("новое\n")
+    assert (site.clone / "docker/site/quest/scripts/start_quest.sh").read_text(encoding="utf-8").endswith("новое\n")
     assert warnings(report) == []
     assert "заново: файлы консоли другие" in "\n".join(report.lines)
     assert not site.env_file.with_name(f"site.env.bak-{STAMP}").exists(), "тег тот же — site.env не переписывается"
@@ -794,7 +794,7 @@ def test_another_compose_file_in_the_commit_moves_the_clone_and_names_it_for_the
         "docker/sound/config/voice_presets.yaml",
         "docker/common/scripts/ros_with_namespace.sh",
         "docker/common/config/zenoh_session_config.json5",
-        "docker/sound/scripts/quest/start_quest.sh",
+        "docker/site/quest/scripts/start_quest.sh",
     ],
 )
 def test_a_file_the_console_mounts_arrives_with_the_clone(site: FakeSite, name: str) -> None:
@@ -861,7 +861,7 @@ def test_the_real_spec_is_the_one_the_build_uses() -> None:
         "quest", matrix.services_for_pi(manifest, "sound"), matrix.build_context(manifest, docker_tag="dev")
     )
     assert follow.source_hash_spec(REPO_ROOT) == entry["source_hash_spec"]
-    assert "docker/sound/quest/Dockerfile" in entry["source_hash_spec"]
+    assert "docker/site/quest/Dockerfile" in entry["source_hash_spec"]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or os.name != "posix", reason="source_hash.sh — bash и coreutils")

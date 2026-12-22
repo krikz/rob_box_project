@@ -1,5 +1,7 @@
 # AV-27 / issue #1919 — TTS picker handlers (mapping к recon-дизайну)
 
+> Запись PR AV-27 (#1919): пути файлов — на момент PR, код ядра с тех пор в krikz/rob_box_dialog_core. <!-- stale-paths: ignore-file -->
+
 Карточка: `t_cbd2f9f9` · ADR parent: ADR-0027 / ADR-0028 · Recon-карточка:
 `t_5b9d5d0c` (PR #1953, `docs/architecture/tts-picker-ros-path.md`).
 

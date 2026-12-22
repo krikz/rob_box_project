@@ -18,7 +18,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 ROS_PACKAGE = re.compile(r"ros-(\$\{ROS_DISTRO\}|lyrical)-")
-#: Образы не ROS 2 Lyrical: стенд сборки на Ubuntu 22.04.
+#: Образы не ROS: проба кеша apt сборочной машины (git и curl).
 SKIP = {"docker/build/test/Dockerfile"}
 
 

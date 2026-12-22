@@ -5,7 +5,7 @@
 // лицом к пути. Ветка «нос в стене» (free_spin) не вызывается, см. заголовок модуля.
 //
 // SUCCESS — путь не пуст, с начала цели сдвига нет, функция вернула угол: он
-// записан в {turn_spin_dist}, следом дерево шлёт TurnSpin, затем FollowPath.
+// записан в {turn_spin_dist}, следом дерево шлёт Spin (is_recovery="false"), затем FollowPath.
 // FAILURE — разворот не слать. Дерево ставит 0, Spin на 0 рад сразу успешен.
 //
 // Сдвиг — не новый порог. Первый тик запоминает позу. Пока база не ушла дальше
@@ -92,8 +92,6 @@ constexpr std::chrono::milliseconds kScanWaitSlice{50};
 constexpr double kPoseTfWaitS = 1.0;
 // Прежнее ожидание. Ждали дольше — строка в лог: по ней видно, как часто запас нужен.
 constexpr double kPoseTfUsualWaitS = 0.1;
-// Время на разворот — умолчание штатного Spin дерева (spin_action.hpp, time_allowance).
-constexpr double kTurnSpinTimeAllowanceS = 10.0;
 
 double yaw_of(const geometry_msgs::msg::Quaternion & q)
 {
@@ -353,52 +351,12 @@ private:
   std::string base_frame_{"base_footprint"};
 };
 
-// Разворот на угол с доски. Штатный Spin дерева в Humble читает spin_dist один раз,
-// в конструкторе (nav2_behavior_tree/plugins/action/spin_action.cpp): дерево строится,
-// ключа на доске ещё нет, и узел навсегда остаётся с углом 0. HIL 08.12: WouldSpinOnStall
-// ответил SUCCESS и записал угол, а behavior_server получил «Turning 0.00».
-// Этот узел читает порт на каждом старте (on_tick) — так сделан Spin в Jazzy. Счётчик
-// восстановлений не трогает: разворот до курса — не recovery.
-class TurnSpin : public nav2_behavior_tree::BtActionNode<nav2_msgs::action::Spin>
-{
-public:
-  TurnSpin(
-    const std::string & xml_tag_name, const std::string & action_name,
-    const BT::NodeConfiguration & conf)
-  : nav2_behavior_tree::BtActionNode<nav2_msgs::action::Spin>(xml_tag_name, action_name, conf)
-  {
-  }
-
-  void on_tick() override
-  {
-    double dist = 0.0;
-    getInput("spin_dist", dist);
-    double time_allowance = kTurnSpinTimeAllowanceS;
-    getInput("time_allowance", time_allowance);
-    goal_.target_yaw = dist;
-    goal_.time_allowance = rclcpp::Duration::from_seconds(time_allowance);
-  }
-
-  static BT::PortsList providedPorts()
-  {
-    return providedBasicPorts(
-      {
-        BT::InputPort<double>("spin_dist", 0.0, "угол разворота, рад; читается на каждом старте узла"),
-        BT::InputPort<double>(
-          "time_allowance", kTurnSpinTimeAllowanceS, "время на разворот, с — как у штатного Spin"),
-      });
-  }
-};
-
 }  // namespace rob_box
 
+// Разворот на угол с доски шлёт штатный Spin дерева с is_recovery="false": в Nav2 1.5.4 он читает spin_dist на каждом
+// старте (SpinAction::initialize). Свой узел TurnSpin (Humble читал угол один раз, в конструкторе) снят — опись
+// уборки §12.2, сим 20.12 (turn_around.yaml): развороты те же.
 BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<rob_box::WouldSpinOnStall>("WouldSpinOnStall");
-  BT::NodeBuilder builder =
-    [](const std::string & name, const BT::NodeConfiguration & config)
-    {
-      return std::make_unique<rob_box::TurnSpin>(name, "spin", config);
-    };
-  factory.registerBuilder<rob_box::TurnSpin>("TurnSpin", builder);
 }

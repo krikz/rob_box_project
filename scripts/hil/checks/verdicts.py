@@ -34,11 +34,11 @@ ROOT = Path(__file__).resolve().parents[3]
 PROXIMITY_FILE = ROOT / "src" / "rob_box_teleop" / "rob_box_teleop" / "proximity.py"
 
 
-def dialog_phrases_file() -> Path:
-    """``phrases/ru.yaml`` диалога: из пакета ядра, если он стоит, иначе - из копии ядра в чекауте.
+def dialog_phrases_file() -> Optional[Path]:
+    """``phrases/ru.yaml`` диалога из пакета ядра; пакета нет - ``None`` (ошибка - при чтении, в :func:`load_phrases`).
 
-    Робот говорит фразами пакета ядра по пину Dockerfile голоса (#4932): копия ``src/rob_box_dialog`` в монорепо
-    уходит (шаг 3), и CI каталога tests/unit идёт уже без неё. Пакет ищется без импорта (``find_spec``).
+    Робот говорит фразами пакета ядра по пину Dockerfile голоса; копии ``src/rob_box_dialog`` в монорепо нет с #4932.
+    Пакет ищется без импорта (``find_spec``): вердиктам без фраз (зоны, сироты) ядро не нужно.
     """
     spec = importlib.util.find_spec("rob_box_dialog")
     locations = list(spec.submodule_search_locations or []) if spec else []
@@ -46,7 +46,7 @@ def dialog_phrases_file() -> Path:
         packaged = Path(location) / "phrases" / "ru.yaml"
         if packaged.is_file():
             return packaged
-    return ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "phrases" / "ru.yaml"
+    return None
 
 
 PHRASES_FILE = dialog_phrases_file()
@@ -158,10 +158,15 @@ def hhmmss(t: float) -> str:
 # ── знания из одного источника ────────────────────────────────────────────────────────────────
 
 
-def load_phrases(path: Path = PHRASES_FILE) -> Dict[str, List[str]]:
+def load_phrases(path: Optional[Path] = PHRASES_FILE) -> Dict[str, List[str]]:
     """Ключ фразы → варианты (``phrases/ru.yaml`` диалога)."""
     import yaml  # noqa: PLC0415 - нужен только тут
 
+    if path is None:
+        raise FileNotFoundError(
+            "phrases/ru.yaml диалога - в пакете ядра rob-box-dialog-core, а его нет в этом python: "
+            "поставь пин - bash scripts/testing/install_dialog_core.sh (#4932)"
+        )
     with open(path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
     return {k: (v if isinstance(v, list) else [v]) for k, v in doc.items() if isinstance(v, (list, str))}

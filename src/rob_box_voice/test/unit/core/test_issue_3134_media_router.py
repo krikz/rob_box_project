@@ -96,7 +96,7 @@ def test_generic_music_request_goes_to_request_music(text: str) -> None:
 
 def test_volume_is_not_media_grammar_any_more() -> None:
     """ADR-0150 PR-6: громкость (и её канал по снимку) — Tier-1 ``rob_box_dialog.grammar``, медиа-грамматика её не
-    разбирает: одна реализация (корпус — ``src/rob_box_dialog/test/test_grammar.py``)."""
+    разбирает: одна реализация (корпус — ``test_grammar.py`` ядра, krikz/rob_box_dialog_core)."""
     assert not any(i.value.startswith("volume") for i in MediaIntent)
 
 

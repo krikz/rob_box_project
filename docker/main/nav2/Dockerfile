@@ -83,7 +83,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 # nav2_common (the nav2_package() CMake macro) is a build tool: the runtime image has no apt package of it, so
 # colcon builds it from the same tag first; nothing of it is copied to /opt/ros.
 # NAV2_PATCH_SET chooses what is rebuilt (docs/research/2026-12-20-nav2-1.5.4-patch-bugs.md):
-# - light (default): nav2_controller and nav2_navfn_planner with the first four
+# - light (default): nav2_controller and nav2_navfn_planner with the first three
 #   patches — their bugs are in the 1.5.4 code. Leaf packages: no other Nav2
 #   library links against them, so nav2_costmap_2d and nav2_behaviors stay apt;
 # - full: also nav2_costmap_2d and nav2_behaviors with the last two patches. The
@@ -92,10 +92,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 # Not applied here: controller_goal_tf_fail (Nav2 1.5 throws ControllerTFError on
 # a failed goal transform), controller_goal_tf_epoch (decided after the
 # Humble/Lyrical comparison in the isolated sim, #6302), bond_heartbeat_period
-# (bond_heartbeat_period is a parameter in Nav2 1.5, #6353).
+# (bond_heartbeat_period is a parameter in Nav2 1.5, #6353), navfn_refuse_unknown_tail (#4771: on 1.5.4
+# NavFn's path never matched the rule — 0 of 1162 sim paths, 0 refusals on the robot in 48 h; the goal behind
+# a seen wall is dropped by the goal progress guard instead, #6753).
 ARG NAV2_PATCH_SET=light
 ARG NAV2_SRC_URL="https://github.com/ros-navigation/navigation2/archive/c98a7dbad3e9b5f196cdc8b6384b3355d311150d.tar.gz"
-COPY controller_progress_abort.patch controller_stuck_against.patch navfn_refuse_unknown_tail.patch \
+COPY controller_progress_abort.patch controller_stuck_against.patch \
     navfn_gradient_origin.patch costmap_publish_on_clear.patch behavior_costmap_freshness.patch /tmp/nav2-patches/
 RUN for package in nav2-controller nav2-navfn-planner \
         $(if [ "${NAV2_PATCH_SET}" = full ]; then echo nav2-costmap-2d nav2-behaviors; fi); do \
@@ -118,7 +120,7 @@ RUN for package in nav2-controller nav2-navfn-planner \
     && curl -fsSL -o /tmp/nav2-fix/navigation2.tar.gz "${NAV2_SRC_URL}" \
     && tar -xzf /tmp/nav2-fix/navigation2.tar.gz -C /tmp/nav2-fix/src \
     && mv /tmp/nav2-fix/src/navigation2-c98a7dbad3e9b5f196cdc8b6384b3355d311150d /tmp/nav2-fix/src/navigation2 \
-    && for patch_file in controller_progress_abort controller_stuck_against navfn_refuse_unknown_tail \
+    && for patch_file in controller_progress_abort controller_stuck_against \
         navfn_gradient_origin \
         $(if [ "${NAV2_PATCH_SET}" = full ]; then echo costmap_publish_on_clear behavior_costmap_freshness; fi); do \
          patch -d /tmp/nav2-fix/src/navigation2 -p1 --forward --batch --fuzz=0 \
@@ -183,8 +185,8 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # (том compose, PYTHONPATH в start_nav2_direct.sh) — тот файл, что проверяет pytest.
 # doTransform<PoseStamped> в tf2_geometry_msgs.hpp зовёт KDL. Без -lorocos-kdl
 # dlopen падает на KDL::Rotation::Quaternion, хотя getTimestamp уже свой.
-# В том же .so узел TurnSpin (разворот на угол с доски): клиент действия Spin —
-# rclcpp_action и типы nav2_msgs / action_msgs.
+# Разворот на угол с доски — штатный Spin дерева (is_recovery="false"); свой узел TurnSpin снят
+# (Nav2 1.5.4 читает spin_dist на каждом старте, опись уборки §12.2).
 # Nav2 1.5 uses C++20 requires and LifecycleNode. Check dlopen with the ROS environment.
 COPY would_spin_on_stall.cpp turn_in_place_py.hpp /tmp/turn-bt/
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt && \

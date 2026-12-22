@@ -207,7 +207,7 @@ services:
       - ../sound/config:/config:ro
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
-      - ../sound/scripts/quest:/scripts:ro
+      - ./quest/scripts:/scripts:ro
     command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
     depends_on:
       zenoh-site-router:

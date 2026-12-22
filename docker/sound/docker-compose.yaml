@@ -535,7 +535,7 @@ services:
 
   # Консоли Meta Quest (WebXR) на роботе больше нет: она — сервис площадки, docker/site/compose.site.yaml
   # (ADR-0178, этап Э3; владелец 15.12.2026: «убираем, зачем она на нём, если мы вывели её на билдовую», #5848).
-  # Образ консоли собирается из docker/sound/quest/Dockerfile, её скрипт — docker/sound/scripts/quest/start_quest.sh.
+  # Образ консоли — docker/site/quest/Dockerfile, её скрипт — docker/site/quest/scripts/start_quest.sh (с 21.12.2026).
 
   # ============ Telegram Bot — Sound Pi с волны 2 (ADR-0159 В9) ============
   # Операторский интерфейс через Telegram

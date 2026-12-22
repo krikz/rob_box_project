@@ -2,7 +2,7 @@
 
 Зачем это существует
 --------------------
-`docker/sound/quest/Caddyfile` — единственная точка, где HTTPS-фронтенд
+`docker/site/quest/Caddyfile` — единственная точка, где HTTPS-фронтенд
 (порты 443/8443) склеивается с aiohttp-приложением `quest_node`. Приложение
 одно (`server/ws_server.py::build_app` регистрирует `/healthz` и `/quest`),
 поэтому оба маршрута ОБЯЗАНЫ смотреть в один и тот же upstream-порт.
@@ -34,7 +34,7 @@ import pytest
 
 # tools/dev/ -> repo root
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_CADDYFILE = _REPO_ROOT / "docker" / "sound" / "quest" / "Caddyfile"
+_CADDYFILE = _REPO_ROOT / "docker" / "site" / "quest" / "Caddyfile"
 # Консоль quest — сервис площадки (ADR-0178 Э3, #5848): WS_PORT задаёт стек площадки.
 _COMPOSE = _REPO_ROOT / "docker" / "site" / "compose.site.yaml"
 

@@ -192,12 +192,12 @@ def test_wheel_yaw_past_the_end_of_the_recording_follows_the_last_rate() -> None
 
 
 def test_yaw_ratio_suggests_wheel_separation(robot) -> None:
-    # Робот повернул 0,9 от заказанного: колея в конфиге мала, нужна 1,11 / 0,9.
+    # Робот повернул 0,9 от заказанного: колея в конфиге мала, нужна (колея конфига) / 0,9.
     poses, wheels = spin(AXIS, (0.0, 0.0), 0.0, 0.27, turns_seconds(1.25, 0.27), ratio=0.9)
     result = axis_tool.analyze(poses, wheels, robot)
     assert result["yaw_ratio"]["all"] == pytest.approx(0.9, abs=0.002)
-    assert result["yaw_ratio"]["wheel_separation"] == pytest.approx(1.11)
-    assert result["yaw_ratio"]["wheel_separation_suggested"] == pytest.approx(1.11 / 0.9, abs=0.003)
+    assert result["yaw_ratio"]["wheel_separation"] == pytest.approx(robot.wheel_separation)
+    assert result["yaw_ratio"]["wheel_separation_suggested"] == pytest.approx(robot.wheel_separation / 0.9, abs=0.003)
     assert result["segments"][0]["yaw_ratio"] == pytest.approx(0.9, abs=0.002)
 
 
