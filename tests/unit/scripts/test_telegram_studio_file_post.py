@@ -791,7 +791,7 @@ def test_a_point_cloud_becomes_a_flythrough_video_and_waits_for_his_words(env, m
     assert "не соберу" not in texts
     intake = st.load_state(path)["intake"]
     assert intake["name"].endswith(".flight.mp4") and intake["kind"] == "video" and intake["scan"]["points"] == 108792
-    assert intake["phase"] == "settle", "подпись Сокола — уже слова о файле"
+    assert intake["phase"] == "done", "подпись Сокола — уже слова о файле: пост собран сразу"
     assert not st.load_state(path).get("rejected_file")
 
 
@@ -799,10 +799,9 @@ def test_the_flythrough_post_says_it_is_drawn_from_the_scan(env, monkeypatch):
     tmp_path, prompts = env
     flight_engine(monkeypatch, tmp_path)
     path, bot = tmp_path / "state.json", Bot()
-    poll(bot, path, scan())
     looked = []
     monkeypatch.setattr(file_post, "_look", lambda *args: looked.append(args) or {})
-    assert file_post.build(bot, path, 341, quiet) is True
+    poll(bot, path, scan())
     assert not looked, "кадры пролёта нарисовал код — модель их не смотрит"
     assert "облако точек (3D-скан): 108 792 цветных точек, размах примерно 3,3 × 4,1 м" in prompts[-1]
     assert "это не съёмка камерой" in prompts[-1]
