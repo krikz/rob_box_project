@@ -78,7 +78,13 @@ if args[:2] == ["image", "inspect"]:
     if ref not in known and ref not in on_board:
         print(f"Error response from daemon: No such image: {ref}", file=sys.stderr)
         sys.exit(1)
-    print(image_id(ref))
+    if "RootFS" in args[args.index("-f") + 1]:
+        # Слои и конфиг: из content.json (тест задал), иначе свои у каждого ID.
+        contents = data / "content.json"
+        content = json.loads(contents.read_text(encoding="utf-8")) if contents.exists() else {}
+        print(content.get(ref) or "layers-of-" + image_id(ref))
+    else:
+        print(image_id(ref))
 elif args[0] == "inspect":
     path = data / f"inspect_{args[-1]}"
     if not path.exists():
@@ -304,9 +310,21 @@ def board(tmp_path: Path):
         known[ref] = "sha256:" + hashlib.sha256(same_as.encode()).hexdigest()
         images.write_text(json.dumps(known), encoding="utf-8")
 
+    def content(ref: str, same_as: str) -> None:
+        """Образ под тегом ``ref`` с другим ID, но теми же слоями и конфигом, что у ``same_as`` (сборка из кэша)."""
+        contents = data / "content.json"
+        known = json.loads(contents.read_text(encoding="utf-8")) if contents.exists() else {}
+        known[ref] = known[same_as] = "layers-of-" + same_as
+        contents.write_text(json.dumps(known), encoding="utf-8")
+        images = data / "images.json"
+        ids = json.loads(images.read_text(encoding="utf-8")) if images.exists() else {}
+        ids.setdefault(ref, "sha256:" + hashlib.sha256(("rebuilt " + ref).encode()).hexdigest())
+        images.write_text(json.dumps(ids), encoding="utf-8")
+
     run.data = data
     run.inspect = inspect
     run.image = image
+    run.content = content
     run.answer = answer
     run.logs = lambda name, text: (data / f"logs_{name}").write_text(text, encoding="utf-8")
     return run
@@ -691,3 +709,22 @@ def test_runbook_points_to_the_script():
 def test_shellcheck_is_clean():
     result = subprocess.run(["shellcheck", "-S", "warning", str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout
+
+
+def test_rebuilt_image_with_the_same_layers_under_the_previous_tag_passes_row_1(board):
+    # Набор №8 22.12: выкатка оставила ros2-control под dev-7619a50 (входы образа не менялись), а под тегом набора —
+    # тот же образ, пересобранный из кэша: другой ID (аттестация сборки в индексе), те же слои и конфиг.
+    previous = f"{REGISTRY}:ros2-control-lyrical-test-7619a50"
+    board.inspect("ros2-control", previous)
+    board.content(f"{REGISTRY}:ros2-control-lyrical-test-{COMMIT}", same_as=previous)
+    level, details = verdicts(board())["1"]
+    assert level == "PASS", details
+    assert "тот же образ под прежним тегом: ros2-control:7619a50" in details
+
+
+def test_previous_tag_with_other_layers_still_fails_row_1(board):
+    previous = f"{REGISTRY}:ros2-control-lyrical-test-7619a50"
+    board.inspect("ros2-control", previous)
+    board.image(f"{REGISTRY}:ros2-control-lyrical-test-{COMMIT}", same_as=f"{REGISTRY}:something-else")
+    level, details = verdicts(board())["1"]
+    assert level == "FAIL" and "разных коммитов" in details
