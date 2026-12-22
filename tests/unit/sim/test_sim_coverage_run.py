@@ -33,6 +33,8 @@ ROS_MODULES = (
     "nav2_msgs.action",
     "nav_msgs",
     "nav_msgs.msg",
+    "rcl_interfaces",
+    "rcl_interfaces.srv",
 )
 
 
@@ -51,6 +53,7 @@ def coverage_run(monkeypatch):
     sys.modules["nav2_msgs.action"].FollowPath = object
     sys.modules["nav_msgs.msg"].Path = object
     sys.modules["nav_msgs.msg"].Odometry = object
+    sys.modules["rcl_interfaces.srv"].GetParameters = types.SimpleNamespace(Request=types.SimpleNamespace)
     monkeypatch.syspath_prepend(str(VIDEO_DIR))
     for name in ("route", "coverage_run"):
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -440,6 +443,74 @@ def test_perimeter_only_skips_the_snake(coverage_run, monkeypatch):
     assert args.wall_offset == 0.45 and not args.perimeter
     snake, perim, why, k0 = coverage_run._drive_all(node, (None, None, None), args, [], _pplan(1), None)
     assert snake == [] and [o.name for o in perim] == ["P0000a"] and k0 == 0
+
+
+def _watchdog(coverage_run, monkeypatch, answer):
+    """Узел с клиентом параметров сторожа: ``answer`` — срок в ответе; None — сервиса параметров в графе нет."""
+    asked = []
+    reply = types.SimpleNamespace(values=[types.SimpleNamespace(double_value=answer)])
+    client = types.SimpleNamespace(
+        wait_for_service=lambda timeout_sec: answer is not None,
+        call_async=lambda request: asked.append(request.names) or types.SimpleNamespace(result=lambda: reply),
+    )
+    node = types.SimpleNamespace(create_client=lambda srv, name: asked.append(name) or client)
+    monkeypatch.setattr(coverage_run.rclpy, "spin_until_future_complete", lambda *a, **kw: None, raising=False)
+    return node, asked
+
+
+def test_orphan_timeout_is_read_from_the_watchdog(coverage_run, monkeypatch):
+    node, asked = _watchdog(coverage_run, monkeypatch, 1.5)
+    assert coverage_run.orphan_timeout_s(node) == 1.5
+    assert asked == ["/followpath_watchdog/get_parameters", ["orphan_timeout_s"]]
+    node, asked = _watchdog(coverage_run, monkeypatch, None)
+    assert coverage_run.orphan_timeout_s(node) is None
+    assert len(asked) == 1  # сервиса нет — не спрашиваем
+
+
+def test_perimeter_waits_for_an_orphan_timeout_longer_than_the_strip(coverage_run, monkeypatch):
+    """Нырок — FollowPath без родительской цели (#4607): срок сторожа короче таймаута нырка гасит каждый путь."""
+    limit = coverage_run.goal_timeout(_pplan(1).driven()[0][1], 1, 45.0)
+    for orphan, words in (
+        (1.5, ("1.5 с", f"{limit:.0f} с", "SIM_ORPHAN_TIMEOUT_S", "HIL_ORPHAN_TIMEOUT_S")),
+        (limit - 0.1, ("HIL_ORPHAN_TIMEOUT_S",)),
+        (None, ("не ответил",)),
+    ):
+        why = coverage_run.perimeter_blocked(_watchdog(coverage_run, monkeypatch, orphan)[0], _pplan(2), 45.0)
+        assert [word for word in words if word not in why] == [], (orphan, why)
+    for orphan in (limit, 600.0):
+        assert coverage_run.perimeter_blocked(_watchdog(coverage_run, monkeypatch, orphan)[0], _pplan(2), 45.0) == ""
+    # Нырков в плане нет — срок не важен, сторожа не спрашиваем.
+    node, asked = _watchdog(coverage_run, monkeypatch, 1.5)
+    assert coverage_run.perimeter_blocked(node, _pplan(0), 45.0) == "" and asked == []
+
+
+@pytest.mark.parametrize("orphan, code", [(1.5, 2), (600.0, 0)])
+def test_short_orphan_timeout_stops_the_run_before_the_first_goal(
+    coverage_run, monkeypatch, tmp_path, capsys, orphan, code
+):
+    """Обход Depot — полтора часа змейки: про короткий срок сторожа надо узнать до неё, а не у первой стены."""
+    node, _ = _watchdog(coverage_run, monkeypatch, orphan)
+    node.gt, node.track, node.pose_samples, node.simt = (0.0, 0.0, 0.0), [], [], lambda: 0.0
+    driven = []
+    for name, stub in {
+        "_init_ros": lambda: None,
+        "CoverageMon": lambda: node,
+        "_clients": lambda *a: (None, None, None),
+        "grab_map": lambda *a, **kw: object(),
+        "coverage_space": lambda *a, **kw: None,
+        "plan_coverage": lambda *a, **kw: types.SimpleNamespace(poses=[]),
+        "_write_plan": lambda *a: None,
+        "_plan_perimeter": lambda *a: _pplan(1),
+        "_drive_all": lambda *a: driven.append(a) or ([], [], "", 0),
+        "_report_perimeter": lambda *a: None,
+        "finish": lambda *a: None,
+    }.items():
+        monkeypatch.setattr(coverage_run, name, stub)
+    monkeypatch.setattr(coverage_run.StopSignal, "install", lambda self: self)  # обработчики pytest не трогаем
+    monkeypatch.setattr(coverage_run.rclpy, "shutdown", lambda: None, raising=False)
+    assert coverage_run.main(["--perimeter", "--out", str(tmp_path)]) == code
+    assert len(driven) == (0 if code else 1)
+    assert ("COVERAGE_FAIL /followpath_watchdog" in capsys.readouterr().out) == bool(code)
 
 
 # ── Подъезд к началу полосы и лестница восстановлений в таймауте (#5874) ─────

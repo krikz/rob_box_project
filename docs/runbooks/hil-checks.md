@@ -61,7 +61,7 @@ HIL_CHECKS_OWNER=hil-checks scripts/hil/checks/run_cancel_matrix.sh        # м�
 | `STOP_PHRASES` | фразы через `\|`: пробуются по очереди, пока модель не позовёт `stop_navigation`. Фраза — речь человека: без имени тула и без стоп-слов (#5524) |
 | `ORPHAN_GOAL` | `x,y,yaw°` в `map` для сценария 3b. Мир `polygon`: подход наискось к проёму 1.2 м с востока на запад, например `0.5,0.0,180` |
 | `ORPHAN_LOAD_S` | нагрузить Main Pi на столько секунд (4 пустых цикла под `timeout`), как в 3b при load 10–18 |
-| `ORPHAN_GRACE_S` | за сколько секунд sim после провала цели FollowPath должен погаснуть (2.0 = `orphan_timeout_s` 1.5 + такт) |
+| `ORPHAN_GRACE_S` | за сколько секунд sim после провала цели FollowPath должен погаснуть (2.0 = `orphan_timeout_s` 1.5 + такт). После обхода у стен с `HIL_ORPHAN_TIMEOUT_S=600.0` (#4607) сначала вернуть срок: `scripts/hil/hil.sh restart followpath-watchdog` |
 | `PROGRESS_ALLOWANCE_S` | боевой `movement_time_allowance` FollowPath (30 с). `controller_abort` его не укорачивает |
 | `HOLD_AHEAD_M` | длина свободного отрезка для цели `controller_abort` (1.5 м) |
 | `MOVE_AHEAD_PHRASE` | реплика `move_ahead` (по умолчанию «Робот, вперёд на метр.») |

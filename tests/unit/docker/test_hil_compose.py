@@ -191,6 +191,7 @@ def test_main_overlay_touches_only_nav_loop():
         assert _env(svc)["USE_SIM_TIME"] == "true", name
         allowed = {"USE_SIM_TIME"} | ({"RTABMAP_START_MODE"} if name == "rtabmap" else set())
         allowed |= {"HIL_GUARD_SOUND"} if name == "proximity-guard" else set()
+        allowed |= {"ORPHAN_TIMEOUT_S"} if name == "followpath-watchdog" else set()
         allowed |= {"CEILING_RELOCALIZATION_ENABLED"} if name == "perception" else set()
         # + robot-state-publisher (#5790): наклон камеры в URDF робота на время HIL - тот же, что у камеры сима.
         # + курс лидара (#6715): на роботе звено lslidar_n10 повёрнуто на -7,7°, лидар Gazebo идеальный - в HIL 0.
@@ -201,6 +202,19 @@ def test_main_overlay_touches_only_nav_loop():
             assert _env(svc)["CAMERA_TILT_UP_DEG"] == "${HIL_CAMERA_TILT_UP_DEG:-0}"
             assert _env(svc)["LIDAR_MOUNT_YAW_DEG"] == "0"
         assert set(_env(svc)) == allowed, name
+
+
+def test_orphan_timeout_of_the_stand_defaults_to_the_robot():
+    """Срок сироты FollowPath (#4458) на стенде — как на роботе; длиннее он только на проход обхода у стен (#4607).
+    У боевого followpath-watchdog переменной нет: его срок — умолчание стартового скрипта."""
+    start = (MAIN / "scripts" / "teleop" / "start_followpath_watchdog.sh").read_text(encoding="utf-8")
+    robot = re.search(r"orphan_timeout_s:=\"\$\{ORPHAN_TIMEOUT_S:-([0-9.]+)\}\"", start)
+    assert robot, "боевой скрипт больше не задаёт orphan_timeout_s"
+    stand = _env(MAIN_HIL["followpath-watchdog"])["ORPHAN_TIMEOUT_S"]
+    assert stand == f"${{HIL_ORPHAN_TIMEOUT_S:-{robot.group(1)}}}"
+    conf = re.search(r'^: "\$\{HIL_ORPHAN_TIMEOUT_S:=([0-9.]+)\}"$', HIL_CONF.read_text(encoding="utf-8"), re.M)
+    assert conf and conf.group(1) == robot.group(1)
+    assert "ORPHAN_TIMEOUT_S" not in (MAIN / "docker-compose.yaml").read_text(encoding="utf-8")
 
 
 def test_main_overlay_moves_maps_off_live_map():

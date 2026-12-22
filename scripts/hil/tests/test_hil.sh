@@ -73,6 +73,8 @@
 #      кандидат не знает узла — отказ до замка; on поднимает сервис из кандидата, закрепление помнит боевой образ,
 #      restart берёт кандидата из замка; off возвращает боевой образ и сверяет ссылку и ID, не сошлось — отказ, замок
 #      стоит; без настройки команды те же, что раньше.
+#   18. срок сироты FollowPath (#4607): без настройки compose Main получает 1.5, как на роботе; число без точки и другие
+#      негодные значения — отказ до ssh; restart followpath-watchdog на работающем стенде доносит новый срок.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
 #
@@ -570,6 +572,9 @@ N_MAIN_UP=$(grep "^main|" "$WORK/ssh.log" | grep -c "main.hil.yaml.* up ")
 N_MAIN_UP_TILT=$(grep "^main|" "$WORK/ssh.log" | grep "main.hil.yaml.* up " | grep -c "HIL_CAMERA_TILT_UP_DEG='0' ")
 check "on: тот же угол получает compose Main — URDF робота у robot-state-publisher ($N_MAIN_UP_TILT из $N_MAIN_UP, #5790)" \
     '[ "$N_MAIN_UP" -gt 0 ] && [ "$N_MAIN_UP" -eq "$N_MAIN_UP_TILT" ] && grep -qF "CAMERA_TILT_UP_DEG=\${HIL_CAMERA_TILT_UP_DEG:-0}" "$REPO_ROOT/docker/main/compose.hil.yaml"'
+N_MAIN_UP_ORPHAN=$(grep "^main|" "$WORK/ssh.log" | grep "main.hil.yaml.* up " | grep -c "HIL_ORPHAN_TIMEOUT_S='1.5' ")
+check "on: срок сироты FollowPath по умолчанию как на роботе, 1.5 с ($N_MAIN_UP_ORPHAN из $N_MAIN_UP, #4607)" \
+    '[ "$N_MAIN_UP" -gt 0 ] && [ "$N_MAIN_UP" -eq "$N_MAIN_UP_ORPHAN" ]'
 # Камера в URDF робота и сима сверена до замка: оба xacro с тем же углом, camera_joint совпал.
 L_CAM_PROBE=$(line_of "docker run --rm -e CAMERA_TILT_UP_DEG=" "$WORK/ssh.log")
 L_LOCK_TAKE=$(line_of "lock-take" "$WORK/ssh.log")
@@ -770,6 +775,13 @@ for bad in "HIL_SIM_CAMERA=yes" "HIL_SIM_CAMERA=true;reboot" "HIL_SIM_CAMERA_HZ=
     run_hil on "$bad"; rc=$?
     check "on отказывает при $bad (rc=$rc), ssh не вызывался" \
         '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Срок сироты (#4607) — дробный параметр узла: на число без точки сторож упал бы при старте. Отказ до ssh.
+for bad in 600 0.5 "1,5" "600.0;id"; do
+    reset_state
+    run_hil on HIL_ORPHAN_TIMEOUT_S="$bad"; rc=$?
+    check "on отказывает при HIL_ORPHAN_TIMEOUT_S='$bad' (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "HIL_ORPHAN_TIMEOUT_S=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
 done
 # Съёмка (#5773): флаг добавляет третий файл compose, каталог кадров и размеры камеры за роботом; каталог создаётся
 # на песочнице до подъёма сима, в журнале — размер, частота и куда пишутся кадры.
@@ -1440,6 +1452,12 @@ check "restart с HIL_RTABMAP_MODE=bogus: отказ (rc=$rc)" '[ "$rc" -ne 0 ] 
 run_hil "restart rtabmap"; rc=$?
 check "restart rtabmap в mapping (умолчание hil.conf): отказ — стёр бы карту (rc=$rc), docker не вызывался" \
     '[ "$rc" -ne 0 ] && [ ! -s "$WORK/docker.log" ] && grep -q "delete_db_on_start" "$WORK/out.log"'
+# Срок сироты на проход обхода у стен (#4607) меняют на работающем стенде, пересоздавая одного сторожа.
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil "restart followpath-watchdog" HIL_ORPHAN_TIMEOUT_S=600.0; rc=$?
+check "restart followpath-watchdog с HIL_ORPHAN_TIMEOUT_S=600.0: пересоздан только он, срок дошёл до compose (rc=$rc, #4607)" \
+    '[ "$rc" -eq 0 ] && grep "^main|" "$WORK/ssh.log" | grep "HIL_ORPHAN_TIMEOUT_S='"'"'600.0'"'"' " | grep -q "force-recreate followpath-watchdog$" && [ "$(grep -c "force-recreate" "$WORK/docker.log")" -eq 1 ]' \
+    || cat "$WORK/out.log"
 run_hil off >/dev/null
 
 # ── 10. sandbox_prep: fix_crlf.sh не заходит в out*/fuel и не падает на чужих файлах ──

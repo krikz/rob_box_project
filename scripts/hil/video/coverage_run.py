@@ -27,7 +27,8 @@ SIGINT/SIGTERM: текущая цель отменяется (INTERRUPTED), ос
 цели: подъезд к началу (NavigateToPose в место разворота) и сам путь целью FollowPath контроллера Nav2 — путь строит
 код, без разворота у стены и без заднего хода. Подъезд не удался — путь не шлётся (NOT_SENT): иначе DWB поехал бы
 к пути оттуда, где стоит. Итог нырков — строка PERIMETER_DONE (покрытие по треку до и после периметра);
-COVERAGE_DONE считает всё вместе. ``--perimeter-only`` — без езды змейкой (проба периметра).
+COVERAGE_DONE считает всё вместе. ``--perimeter-only`` — без езды змейкой (проба периметра). Путь без родительской
+цели сторож followpath_watchdog гасит через свой срок сироты: короткий срок — COVERAGE_FAIL до первой цели.
 
   python3 -u coverage_run.py --out /sim_video/coverage [--plan-only] [--spacing 0.55] [--axis auto] [--perimeter]
 """
@@ -44,6 +45,7 @@ import route
 from geometry_msgs.msg import Twist
 from nav2_msgs.action import FollowPath
 from nav_msgs.msg import Path as NavPath
+from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionClient
 from rob_box_sim.coverage_metric import (
     GoalOutcome,
@@ -340,8 +342,40 @@ def _strip(n, nav, follow, name, path, timeout, stop_fn, recovery_s=0.0):
     approach = GoalOutcome.from_route(f"{name}a", raw, em)
     if not approach.reached:
         return approach, GoalOutcome.not_sent(f"{name}f")
-    raw, em = run_follow(n, follow, f"{name}f", path, timeout + path_length(path) / SPEED_MPS, stop=stop_fn)
+    raw, em = run_follow(n, follow, f"{name}f", path, goal_timeout(path, 1, timeout), stop=stop_fn)
     return approach, GoalOutcome.from_route(f"{name}f", raw, em)
+
+
+#: Сторож сирот (#4458): FollowPath без живой родительской цели он гасит через свой ``orphan_timeout_s``.
+WATCHDOG = "/followpath_watchdog"
+
+
+def orphan_timeout_s(n, wait_s=10.0):
+    """Срок сироты у сторожа FollowPath, с; None — сторож не ответил."""
+    cl = n.create_client(GetParameters, f"{WATCHDOG}/get_parameters")
+    if not cl.wait_for_service(timeout_sec=wait_s):
+        return None
+    fut = cl.call_async(GetParameters.Request(names=["orphan_timeout_s"]))
+    rclpy.spin_until_future_complete(n, fut, timeout_sec=wait_s)
+    reply = fut.result()
+    return reply.values[0].double_value if reply is not None and reply.values else None
+
+
+def perimeter_blocked(n, pplan, timeout):
+    """Почему сторож сирот не даст проехать нырки; пусто — даст. Без этого короткий срок виден только после
+    змейки: на Depot — через полтора часа, когда каждый путь у стены уже сорван (#4607)."""
+    limits = [goal_timeout(path, 1, timeout) for _, path in pplan.driven()]
+    if not limits:
+        return ""
+    orphan = orphan_timeout_s(n)
+    if orphan is None:
+        return f"{WATCHDOG} не ответил: через сколько он погасит путь у стены, неизвестно"
+    if orphan >= max(limits):
+        return ""
+    return (
+        f"{WATCHDOG} погасит путь у стены через {orphan:g} с, а самому долгому дано {max(limits):.0f} с. Нужен срок "
+        "600.0: в симе SIM_ORPHAN_TIMEOUT_S, на стенде HIL_ORPHAN_TIMEOUT_S и hil.sh restart followpath-watchdog"
+    )
 
 
 def drive_perimeter(n, nav, follow, pplan, timeout, max_fail, stop=None, recovery_s=0.0):
@@ -462,6 +496,12 @@ def _report_perimeter(n, space, perim, k0):
     return line
 
 
+def _fail(why):
+    print(f"{ts()} COVERAGE_FAIL {why}", flush=True)
+    rclpy.shutdown()
+    return 2
+
+
 def main(argv=None):
     args = parse_args(argv)
     _init_ros()
@@ -473,9 +513,7 @@ def main(argv=None):
         rclpy.spin_once(n, timeout_sec=0.1)
     grid = grab_map(n, args.map_topic, timeout_s=60.0)
     if grid is None or n.gt is None:
-        print(f"{ts()} COVERAGE_FAIL нет карты {args.map_topic} или истинной позы", flush=True)
-        rclpy.shutdown()
-        return 2
+        return _fail(f"нет карты {args.map_topic} или истинной позы")
     space = coverage_space(grid, n.gt[:2], erosion_m=args.erosion, turn_clearance_m=args.turn_clearance)
     plan = plan_coverage(
         space,
@@ -489,6 +527,9 @@ def main(argv=None):
     if args.plan_only:
         rclpy.shutdown()
         return 0
+    blocked = perimeter_blocked(n, pplan, args.timeout) if pplan is not None else ""
+    if blocked:
+        return _fail(blocked)
     poses = plan.poses[: args.max_poses] if args.max_poses else plan.poses
     n.track.clear()
     n.pose_samples.clear()  # до первой цели локализация только сходится
