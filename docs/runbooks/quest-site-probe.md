@@ -430,12 +430,16 @@ docker logs --since 1h zenoh-site-watchdog      # katana
 намеренно молчит при живом линке, и для стенда HIL, если консоль старше #6565 (в её `/healthz` нет поля `hil`) или
 робот на стенде работает без супервизора: иначе сторож сочтёт это бедой.
 
-### 3.9. Журналы стека площадки в Loki
+### 3.9. Журналы стека площадки в Loki и сторож контейнеров
 
 Журналы консоли, роутера площадки, ворот и сторожа идут в Loki на этой же машине (promtail `promtail-site`,
 `docker/site/compose.site-logs.yaml`, конфиг `docker/site/promtail/promtail-site.yaml`) — рядом с журналами плат робота.
 Без него они живут только в `docker logs` и пропадают при пересоздании контейнера. Строку с PIN консоли promtail
 отбрасывает.
+
+В том же файле — агент здоровья `health-agent-site` (порт 9108): по нему сторож контейнеров на Sound Pi пишет
+владельцу, когда контейнер площадки красный дольше пяти минут (`docs/runbooks/container-health-alert.md`, раздел
+«Площадка на katana»).
 
 Подъём — один раз (шаг выкатки этот стек не трогает; правку его конфига применяет тот же `up -d`):
 
@@ -444,7 +448,8 @@ cd ~/rob_box_site/repo/docker/site
 docker compose -p site-logs -f compose.site-logs.yaml up -d
 ```
 
-Проверка: в Grafana (Explore, Loki) `{host="katana-site"}` за последние минуты показывает строки четырёх контейнеров —
+Проверка: `docker ps --filter name=health-agent-site` — `healthy`; в Grafana (Explore, Loki) `{host="katana-site"}`
+за последние минуты показывает строки четырёх контейнеров —
 `rob-box-quest-site`, `zenoh-site-router`, `zenoh-site-gate`, `zenoh-site-watchdog`; `{host="katana-site"} |= "Quest PIN"`
 пусто. Полезные запросы: `{container="rob-box-quest-site"} |= "floor_lost"` (руль снят), `|= "session closed"`
 (сеансы шлема и их `max_ping_gap`), `{container="zenoh-site-watchdog"}` (что видел и делал сторож).

@@ -125,7 +125,7 @@ LOGS = {
         "[INFO] [perception_bridge]: sensor hub reports real sensors",
     ],
 }
-HEALTH_ALERT = "container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0"
+HEALTH_ALERT = "container_alert: жив — узлов отвечает 4 из 4, контейнеров 39, красных сейчас 0"
 SHA = "18bdd6197de24d0995e5cb57dd4ec996a64a60bebac5e5f8a499833f288db375"
 CORE = "0.7.191"
 PIN_LINE = 'RUN pip3 install --no-cache-dir \\\n    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v{}"\n'
@@ -438,6 +438,21 @@ def test_health_alert_red_fails_row_10(board):
         "container_alert: жив — узлов отвечает 2 из 3, контейнеров 30, красных сейчас 1\n", encoding="utf-8"
     )
     assert verdicts(board())["10"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "line, verdict",
+    [
+        # Площадка (#6302) молчит — сторож не видит одного узла из четырёх: это не норма.
+        ("container_alert: жив — узлов отвечает 3 из 4, контейнеров 35, красных сейчас 0", "FAIL"),
+        # Сторож до выкатки со строкой площадки — три узла из трёх: норма, как прежде.
+        ("container_alert: жив — узлов отвечает 3 из 3, контейнеров 35, красных сейчас 0", "PASS"),
+        ("container_alert: жив — узлов отвечает 14 из 4, контейнеров 35, красных сейчас 0", "FAIL"),
+    ],
+)
+def test_row_10_wants_every_node_to_answer(board, line, verdict):
+    _alert_line(board, line, minutes_ago=3)
+    assert verdicts(board())["10"] == verdict
 
 
 RED_AT_START = (

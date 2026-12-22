@@ -744,7 +744,7 @@ services:
     labels:
       logging: "promtail"
 
-  # Сторож контейнеров (#5261): раз в 30 с опрашивает агентов здоровья трёх Pi и пишет владельцу в Telegram,
+  # Сторож контейнеров (#5261): раз в 30 с опрашивает агентов здоровья трёх Pi и площадки, пишет владельцу в Telegram,
   # когда контейнер красный дольше пяти минут, и когда он вернулся. Пороги и правила «без спама» —
   # docker/common/scripts/health/alert_rules.py. Пишет напрямую в Bot API, не через telegram-bot:
   # сообщение о красном telegram-bot должно уйти и тогда, когда красный он сам.
@@ -762,8 +762,9 @@ services:
     mem_limit: 64m
     memswap_limit: 64m
     environment:
-      # Агенты трёх Pi (узел=url через запятую).
-      - HEALTH_AGENTS=${HEALTH_AGENTS:-main=http://10.1.1.10:9108,vision=http://10.1.1.21:9108,sound=http://10.1.1.22:9108}
+      # Агенты трёх Pi и площадки (узел=url через запятую). site — агент стека площадки на katana
+      # (docker/site/compose.site-logs.yaml); сеть площадки Sound Pi видит через роутер робота.
+      - HEALTH_AGENTS=${HEALTH_AGENTS:-main=http://10.1.1.10:9108,vision=http://10.1.1.21:9108,sound=http://10.1.1.22:9108,site=http://192.168.2.122:9108}
       # Чат владельца. Пусто — сторож красный: сообщать некому.
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - HEALTH_ALERT_STATE=/state/alert_state.json
