@@ -544,6 +544,10 @@ L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build zenoh-router gazebo" "$WORK
 check "on: шесть сервисов пересозданы с compose.hil.yaml и --no-deps" '[ -n "$L_SIMTIME" ]'
 check "on: порядок замок → stop моторов → sim time → сим" \
     '[ -n "$L_LOCK" ] && [ -n "$L_STOPM" ] && [ -n "$L_SIMUP" ] && [ "$L_STOPM" -lt "$L_SIMTIME" ] && [ "$L_SIMTIME" -lt "$L_SIMUP" ] && [ "$L_LOCK" -lt "$L_STOPSSH" ]'
+# Ранний /hil/state (#6904): после замка и до остановки моторов, в teleop (его on не пересоздаёт), со сроком ros_tool.sh.
+L_EARLY=$(line_of "docker exec -d 'teleop' /ros_scripts/ros_tool.sh -t '240' ros2 topic pub -r 0.5 /hil/state std_msgs/msg/String" "$WORK/ssh.log")
+check "on: ранний /hil/state — после замка, до остановки ros2-control, мир polygon, срок 240 с (#6904)" \
+    '[ -n "$L_EARLY" ] && [ "$L_LOCK" -lt "$L_EARLY" ] && [ "$L_EARLY" -lt "$L_STOPSSH" ] && grep -qF "{\"v\": 1, \"on\": true, \"world\": \"polygon\"}" "$WORK/ssh.log" && grep -q "ранний /hil/state для консоли площадки (teleop, до 240 с)" "$WORK/out.log"'
 check "on: USE_SIM_TIME=true у nav2 и rtabmap" '[ "$(cat "$WORK/state/nav2.simt")" = true ] && [ "$(cat "$WORK/state/rtabmap.simt")" = true ]'
 check "on: ros2-control не поднимался" '! grep -E "up .*ros2-control" "$WORK/docker.log" && [ "$(cat "$WORK/state/ros2-control")" = exited ]'
 EXPECT_SIM_ENV="HIL_ROBOT_ID='RBXTEST01' HIL_SANDBOX_IP='10.1.1.30' HIL_ZENOH_CONNECT='tcp/10.1.1.10:7447#iface=enp2s0,tcp/10.1.1.11:7447#iface=enp2s0,tcp/10.1.1.12:7447#iface=enp2s0'"
@@ -1055,6 +1059,10 @@ check "off: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
 L_DOWN=$(line_of "compose.hil.yaml down" "$WORK/docker.log")
 L_BACK=$(line_of "up -d --no-deps --pull never robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 ros2-control lslidar" "$WORK/docker.log")
 check "off: сим гаснет до возврата ros2-control" '[ -n "$L_DOWN" ] && [ -n "$L_BACK" ] && [ "$L_DOWN" -lt "$L_BACK" ]'
+L_EARLY_STOP=$(line_of "docker exec 'teleop' pkill -INT -f 'topic pub -r 0.5 /hil/state'" "$WORK/ssh.log")
+L_DOWN_SSH=$(line_of "compose.hil.yaml.* down" "$WORK/ssh.log")
+check "off: ранний /hil/state гасится до сима (#6904)" \
+    '[ -n "$L_EARLY_STOP" ] && { [ -z "$L_DOWN_SSH" ] || [ "$L_EARLY_STOP" -lt "$L_DOWN_SSH" ]; }'
 check "off: возврат без compose.hil.yaml, sim time снят" \
     '! grep -E "main.hil.yaml up" "$WORK/docker.log" && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ]'
 check "off: oak-d и ceiling-camera подняты" '[ "$(cat "$WORK/state/oak-d")" = running ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ]'
