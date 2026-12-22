@@ -60,7 +60,9 @@ HISTORY = 8
 MEDIA_EXT = tuple(sorted(lib.VIDEO_EXT)) + (".jpg", ".jpeg", ".png", ".gif")
 
 _LOCK = threading.Lock()
-_PENDING: dict = {"notes": [], "files": [], "at": 0.0, "running": False}
+_PENDING: dict = {"notes": [], "files": [], "targets": [], "at": 0.0, "running": False}
+DRAFTS_SHOWN = 3  # черновиков на обсуждении в задаче агента: целевые и свежие
+DRAFT_MEDIA_MAX = 60 * 1024 * 1024  # байт: медиа черновика копируется в задачу, если не больше
 
 
 def enabled() -> bool:
@@ -70,16 +72,19 @@ def enabled() -> bool:
 # --------------------------------------------------------------------------- приём
 
 
-def take(bot, state_path: Path, runner, note: str = "", file: Optional[dict] = None, out=print) -> None:
+def take(bot, state_path: Path, runner, note: str = "", file: Optional[dict] = None, out=print, post_id: str = "") -> None:
     """Слова или файл Шифу — в задачу агента. Что пришло в течение ``SETTLE`` с, едет одной задачей.
 
-    ``file`` — {"path", "caption"}. Пока агент работает, новое копится и уходит следующей задачей.
+    ``file`` — {"path", "caption"}. ``post_id`` — черновик, о котором речь (код понял по reply или по единственному
+    свежему черновику). Пока агент работает, новое копится и уходит следующей задачей.
     """
     with _LOCK:
         if note:
             _PENDING["notes"].append(note)
         if file:
             _PENDING["files"].append(file)
+        if post_id and post_id not in _PENDING["targets"]:
+            _PENDING["targets"].append(post_id)
         _PENDING["at"] = time.monotonic()
         start = not _PENDING["running"]
         _PENDING["running"] = True
@@ -100,13 +105,13 @@ def _loop(bot, state_path: Path, out, sleep: Callable[[float], None] = time.slee
                 break
             sleep(min(SETTLE - quiet, SETTLE))
         with _LOCK:
-            notes, files = list(_PENDING["notes"]), list(_PENDING["files"])
-            _PENDING["notes"], _PENDING["files"] = [], []
+            notes, files, targets = list(_PENDING["notes"]), list(_PENDING["files"]), list(_PENDING["targets"])
+            _PENDING["notes"], _PENDING["files"], _PENDING["targets"] = [], [], []
             if not notes and not files:
                 _PENDING["running"] = False
                 return
         try:
-            handle(bot, state_path, notes, files, out)
+            handle(bot, state_path, notes, files, out, targets=targets)
         except Exception as exc:  # noqa: BLE001 — задача упала: Шифу узнаёт причину, следующая идёт
             out(f"[studio-agent] задача упала: {type(exc).__name__}: {exc}")
             cs._say(bot, f"Студия не справилась с задачей: {type(exc).__name__}: {str(exc)[:300]}")
@@ -136,8 +141,16 @@ def job_id(now: Optional[datetime] = None) -> str:
     return now.strftime("a%Y%m%d-%H%M%S")
 
 
-def prepare(job: str, notes: list, files: list, history: list) -> Path:
-    """Каталог задачи: in/ — файлы Шифу, out/ — итог агента, prompt.md — бриф и задача."""
+def open_drafts(state: dict, targets: list = ()) -> list:
+    """Черновики на обсуждении для задачи: сначала те, о которых речь, затем свежие; не больше ``DRAFTS_SHOWN``."""
+    posts = state.get("posts") or {}
+    proposed = [(post_id, record) for post_id, record in posts.items() if record.get("status") == "proposed"]
+    proposed.sort(key=lambda item: (item[0] not in targets, -float(item[1].get("active_at") or 0)))
+    return [dict(record, id=post_id, targeted=post_id in targets) for post_id, record in proposed[:DRAFTS_SHOWN]]
+
+
+def prepare(job: str, notes: list, files: list, history: list, drafts: list = ()) -> Path:
+    """Каталог задачи: in/ — файлы Шифу и медиа черновиков, out/ — итог агента, prompt.md — бриф и задача."""
     root = JOBS / job
     (root / "in").mkdir(parents=True, exist_ok=True)
     (root / "out").mkdir(exist_ok=True)
@@ -149,15 +162,34 @@ def prepare(job: str, notes: list, files: list, history: list) -> Path:
             shutil.copy2(source, target)
         size = target.stat().st_size if target.exists() else 0
         listed.append({"name": source.name, "caption": item.get("caption") or "", "bytes": size})
-    (root / "prompt.md").write_text(prompt(job, notes, listed, history), encoding="utf-8")
+    shown = []
+    for draft in drafts:
+        media = Path(str(draft.get("media_path") or ""))
+        name = ""
+        if media.is_file() and media.stat().st_size <= DRAFT_MEDIA_MAX:
+            (root / "in" / "drafts").mkdir(exist_ok=True)
+            name = f"drafts/{draft['id']}{media.suffix.lower()}"
+            shutil.copy2(media, root / "in" / name)
+        shown.append({"id": draft["id"], "title": draft.get("title") or "", "body_html": draft.get("body_html") or "",
+                      "media": name, "targeted": bool(draft.get("targeted"))})  # fmt: skip
+    (root / "prompt.md").write_text(prompt(job, notes, listed, history, shown), encoding="utf-8")
     return root
 
 
-def prompt(job: str, notes: list, files: list, history: list) -> str:
+def prompt(job: str, notes: list, files: list, history: list, drafts: list = ()) -> str:
     home = f"{CONTAINER_JOBS}/{job}"
     lines = [BRIEF.read_text(encoding="utf-8").replace("{JOB}", home), "", "## Задача", ""]
     if history:
         lines += ["Ход разговора до этого (последние реплики):", *history, ""]
+    if drafts:
+        lines.append("Черновики на обсуждении (Шифу их видит в чате с кнопками):")
+        for draft in drafts:
+            mark = " — Шифу говорит о нём" if draft["targeted"] else ""
+            media = f"; медиа: {home}/in/{draft['media']}" if draft["media"] else "; без медиа"
+            lines.append(f"- {draft['id']} «{draft['title']}»{mark}{media}")
+            lines.append(f"  текст: {draft['body_html'][:1500]}")
+        lines += ["Просьба о черновике — сделай его новый вариант и укажи в post.json \"replaces\": \"<id>\":"
+                  " студия заменит черновик. Без replaces — новый пост.", ""]  # fmt: skip
     if notes:
         lines += ["Шифу написал:", *[f"«{note}»" for note in notes], ""]
     if files:
@@ -297,6 +329,7 @@ def collect(root: Path) -> tuple:
         "body_html": body,
         "tags": lib.extract_tags(body),
         "media_path": str(media) if media else "",
+        "replaces": str(data.get("replaces") or "").strip(),
     }
     if data.get("media") and media is None:
         return answer, post, [f"медиа {data.get('media')} не в out/ задачи или не фото/GIF/видео"]
@@ -331,8 +364,16 @@ def problems(post: dict, root: Path) -> list:
 
 
 def deliver(bot, state_path: Path, root: Path, post: dict, out=print) -> str:
-    """Черновик Шифу с кнопками: медиа копируется к медиа студии, запись — в состояние (кнопки её находят)."""
+    """Черновик Шифу с кнопками: медиа копируется к медиа студии, запись — в состояние (кнопки её находят).
+
+    ``replaces`` — id черновика на обсуждении, который агент переделал: тот же id, прежнее сообщение убирается.
+    Черновика нет или он уже не на обсуждении (вышел, отклонён) — новый пост."""
     post_id = "p" + root.name[1:].replace("-", "")[:8] + "-" + root.name[-4:]
+    replaced = (cs.st.load_state(state_path).get("posts") or {}).get(post.get("replaces") or "") or {}
+    old_message = None
+    if replaced.get("status") == "proposed":
+        post_id, old_message = post["replaces"], replaced.get("message_id")
+    post = {key: value for key, value in post.items() if key != "replaces"}
     record = dict(post, id=post_id, note=f"агент студии, задача {root.name}", agent_job=root.name)
     if post.get("media_path"):
         media_dir = Path(os.environ.get("STUDIO_TMP") or cs.REPO / "docker" / "studio" / "run") / "media" / "agent"
@@ -344,12 +385,22 @@ def deliver(bot, state_path: Path, root: Path, post: dict, out=print) -> str:
     if not cs.send_post(bot, record, cs.SHIFU_CHAT_ID, out=out):
         return ""
     cs.register_post(state_path, record)
+    if old_message:
+        with cs.st.state_transaction(state_path) as state:
+            current = state["posts"][post_id]
+            current["title"] = record["title"]
+            current["message_id"] = record.get("message_id")
+            current.pop("last_motion", None)  # прежний ролик кнопок — не медиа нового варианта
+            if old_message != record.get("message_id"):
+                current.setdefault("old_message_ids", []).append(old_message)
+        if old_message != record.get("message_id"):
+            bot.delete_message(cs.SHIFU_CHAT_ID, old_message)
     return post_id
 
 
 def handle(
     bot, state_path: Path, notes: list, files: list, out=print, runner: Optional[Callable] = None,
-    quota: Callable = quota_used,
+    quota: Callable = quota_used, targets: list = (),
 ) -> bool:
     """Одна задача: каталог → агент → проверка (одна правка по замечаниям) → черновик и ответ Шифу."""
     state = cs.st.load_state(state_path)
@@ -375,7 +426,7 @@ def handle(
     engine_note = engine_ready()
     if engine_note:
         out(f"[studio-agent] {engine_note}")
-    root = prepare(job, notes, files, history)
+    root = prepare(job, notes, files, history, open_drafts(state, list(targets)))
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
     progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
     result = run(root, runner, quota)

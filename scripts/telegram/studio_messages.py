@@ -15,6 +15,10 @@
      сам отвечает, что записал, и переписывает по нему черновик на обсуждении;
   6. reply на черновик (или на его ролик) без слова-действия → правка текста по его словам;
   7. остальное — вопрос: отвечает модель-мост (channel_studio.reply_to_shifu).
+
+С агентом студии (``STUDIO_AGENT=1``, #6765) разговор и просьбы словами над черновиком (видео, анимация, медиа,
+короче, проще, подача, правка) делает агент Hermes в песочнице (слово Шифу 22.12); публикация, «пришли пост»,
+правила, файлы в черновик и кнопки — код.
 """
 
 from __future__ import annotations
@@ -42,6 +46,13 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
     if kind == "skip":
         return 0
     out(f"сообщение от Шифу ({kind}): {decision.get('note', '')[:60]}")
+    if _for_agent(decision):
+        import studio_agent  # здесь: studio_agent сам тянет channel_studio и studio_reply
+
+        # Слово Шифу 22.12: студия — агент Hermes с инструментами, а не код, который учат каждой просьбе. Просьбу
+        # словами над черновиком («сделай пролёт, будто мы муха») делает агент; кнопки и публикация — по-прежнему код.
+        studio_agent.take(bot, state_path, runner, note=decision["note"], out=out, post_id=decision.get("post_id") or "")
+        return 1
     if kind == "unsupported":
         runner.submit("reply", cs._say, bot, decision["answer"])
     elif kind == "ask":
@@ -104,6 +115,22 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
         # reply_to едет и в разговор: по нему и по словам Шифу ответ и кнопка выбирают черновик (#5251).
         runner.submit("reply", cs.reply_to_shifu, bot, state_path, decision["note"], out, decision.get("reply_to"))
     return 1
+
+
+# Просьбы словами, которые при включённом агенте делает он: работа над черновиком или новый пост. Публикация,
+# «пришли пост», правила, файлы в черновик и кнопки остаются кодом.
+AGENT_ACTIONS = (
+    intent.ACTION_VIDEO, intent.ACTION_ANIMATE, intent.ACTION_MEDIA, intent.ACTION_SHORTER, intent.ACTION_SIMPLER,
+    intent.ACTION_ANGLE, intent.ACTION_EDIT,
+)  # fmt: skip
+
+
+def _for_agent(decision: dict) -> bool:
+    if decision["kind"] not in ("action", "ask", "nodraft") or decision.get("action") not in AGENT_ACTIONS:
+        return False
+    import studio_agent
+
+    return studio_agent.enabled()
 
 
 def decide(state: dict, update_id: int, message: dict) -> dict:
@@ -226,7 +253,7 @@ def _decide_action(state: dict, base: dict, action: str, reply_to: Optional[int]
         return dict(base, kind="ask", action=action, candidates=candidates, keyboard=_pick(state, candidates, action))
     if not post_id:
         answer = f"Понял: {label}. Но черновика на обсуждении нет — делать не над чем. Пришлю, как соберу новый."
-        return dict(base, kind="nodraft", answer=answer)
+        return dict(base, kind="nodraft", action=action, answer=answer)
     if action == intent.ACTION_PUBLISH:
         return dict(base, kind="confirm", action=action, post_id=post_id, title=_title(state, post_id))
     return dict(base, kind="action", action=action, post_id=post_id)
