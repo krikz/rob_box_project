@@ -22,15 +22,17 @@ ARTIFACTS = {
         "libnav2_drive_on_heading_behavior.so",
         "libnav2_back_up_behavior.so",
     ],
-    "nav2_costmap_2d": ["libnav2_costmap_2d_core.so", "libnav2_costmap_2d_client.so"],
+    "nav2_costmap_2d": ["liblayers.so", "libnav2_costmap_2d_core.so", "libnav2_costmap_2d_client.so"],
     # Lyrical (#6302): nav2_util и lifecycle_manager не пересобираются — пульс bond в Nav2 1.5
     # задаётся параметром bond_heartbeat_period (#6353).
 }
-# NAV2_PATCH_SET (#6302): light rebuilds only the two leaf packages, full all four.
+# NAV2_PATCH_SET (#6302): light rebuilds the two leaf packages and the costmap layer plugins, full all four.
 REBUILT = {
-    "light": {"nav2_controller", "nav2_navfn_planner"},
+    "light": {"nav2_controller", "nav2_navfn_planner", "nav2_costmap_2d"},
     "full": {"nav2_controller", "nav2_navfn_planner", "nav2_behaviors", "nav2_costmap_2d"},
 }
+# light builds nav2_costmap_2d for liblayers.so only (static layer bounds, #6302): its core and client stay apt.
+STOCK_IN_LIGHT = {"libnav2_costmap_2d_core.so", "libnav2_costmap_2d_client.so"}
 
 
 def _install_block() -> str:
@@ -77,8 +79,10 @@ def test_image_installs_rebuilt_nav2_servers_and_plugins(tmp_path: Path, patch_s
     shutil.rmtree(tmp_path / "build")
     wrong = []
     for package, paths in ARTIFACTS.items():
-        expected_rebuilt = package in REBUILT[patch_set]
         for path in paths:
+            expected_rebuilt = package in REBUILT[patch_set] and not (
+                patch_set == "light" and path in STOCK_IN_LIGHT
+            )
             target = tmp_path / "ros/lib" / path
             content = target.read_bytes() if target.is_file() else None
             expected = path.encode() if expected_rebuilt else b"stock"
