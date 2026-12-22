@@ -60,7 +60,9 @@ def test_the_step_runs_the_checks_on_the_site_machine_and_never_the_tables() -> 
     ), "свой срок скрипта короче срока шага: иначе зависший ssh оборвёт шаг красным, а не предупреждением"
     assert '--gateway-ssh "ros2@${{ env.main_pi_ip }}"' in run and '--ssh-options "$SSH_OPTS"' in run
     assert "--tables" not in run, "сверка таблиц сразу после выкатки вешает zenohd (zenoh#2581)"
-    assert "sshpass" not in run, "у раннера ключ: пароль в строке команды не нужен"
+    # У раннера ключа на платах нет (набор №9, 22.12: «Permission denied»): пароль — переменной шага, не строкой команды.
+    assert "--ssh-password-env SITE_CHECKS_SSH_PASSWORD" in run and "sshpass" not in run
+    assert step["env"]["SITE_CHECKS_SSH_PASSWORD"] == "open"
 
 
 def test_the_step_stands_after_the_console_step_and_the_wait_and_before_the_cleanup() -> None:
