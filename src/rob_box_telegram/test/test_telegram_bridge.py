@@ -472,25 +472,12 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
 
     # ── Test 1: Telegram message → /voice/stt/utterance (Utterance) ───
 
-    def test_telegram_message_published_to_stt_topic(self) -> None:
-        """Без chat_id ``forward_to_stt`` публикует Utterance с source=operator."""
-        from rob_box_dialog_msgs.msg import Utterance
+    def test_empty_text_is_not_published(self) -> None:
+        """Пустая реплика диалогу не уходит."""
+        self.node.forward_to_stt("", chat_id=42)
+        self._publisher_for("/voice/stt/utterance").publish.assert_not_called()
 
-        pub = self._publisher_for("/voice/stt/utterance")
-        self.assertEqual(pub.publish.call_count, 0)
-
-        self.node.forward_to_stt("Привет, робот!")
-        self.node.forward_to_stt("")
-
-        self.assertEqual(pub.publish.call_count, 1)
-        published = pub.publish.call_args.args[0]
-        self.assertIsInstance(published, Utterance)
-        self.assertEqual(published.text, "Привет, робот!")
-        self.assertEqual(published.source, Utterance.SOURCE_OPERATOR)
-        self.assertEqual(published.chat_id, 0)
-        self.assertEqual(published.utterance_id, "")
-
-    def test_forward_to_stt_with_chat_id_adds_source_marker(self) -> None:
+    def test_forward_to_stt_adds_source_marker(self) -> None:
         """``forward_to_stt(text, chat_id=...)`` кладёт источник и chat_id в
         поля (issue #1195, ADR-0150 PR-2), текст остаётся без префикса
         ``[TG:id]``, активный чат запоминается."""
@@ -502,7 +489,9 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.node.forward_to_stt("продолжай", chat_id=-5269346516)
 
         self.assertEqual(self.node._active_chat_id, -5269346516)
+        self.assertEqual(pub.publish.call_count, 1)
         published = pub.publish.call_args.args[0]
+        self.assertIsInstance(published, Utterance)
         self.assertEqual(published.text, "продолжай")
         self.assertEqual(published.source, Utterance.SOURCE_TELEGRAM)
         self.assertEqual(published.chat_id, -5269346516)

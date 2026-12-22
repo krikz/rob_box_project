@@ -11,7 +11,7 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | Исполняет | Команды |
 |---|---|
 | Бот | `/photo`, `/photo_up`, `/photo_depth`, `/photo_map`, `/control` (пульт движения), `/say`, `/playvoice`, `/radio`, `/faces`, `/face`, `/avatar`, `/start`, `/help`, `/menu`, `/myid` |
-| Диалог (`dialog_node`) | обычный текст и голосовые, `/status`, `/goto`, `/waypoints`, `/stop`, `/pose`, `/volume`, `/animation`, `/sound`, `/map`, `/music`, `/stopmusic`, `/repl`, `/clear` — бот пересылает их текстом |
+| Диалог (`dialog_node`) | обычный текст и голосовые, `/status`, `/goto`, `/waypoints`, `/stop`, `/pose`, `/volume`, `/animation`, `/sound`, `/map`, `/music`, `/stopmusic`, `/repl`, `/clear`, кнопки «Статус», «Позиция», «Вейпоинты», «Стоп навиг.», «Громкость» — бот пересылает их текстом, ответ приходит в чат |
 | Супервизор-агент | `/cmd`; после `/operator on` — весь свободный текст чата |
 
 Подсказки команд в приложении Telegram — `command_menu.py`.

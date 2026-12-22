@@ -451,27 +451,22 @@ class TelegramNode(Node):
         self._chat_stop_pub.publish(msg)
         self.get_logger().info(f"⏹ [tg-stop] chat_id={int(chat_id)} → {chat_refs.STOP_TOPIC}")
 
-    def forward_to_stt(self, text: str, chat_id: Optional[int] = None, message_id: Optional[int] = None) -> None:
+    def forward_to_stt(self, text: str, chat_id: int, message_id: Optional[int] = None) -> None:
         if not text:
             return
-        # Issue #1195 — источник реплики: source=telegram + chat_id. v1: dialog_node
-        # по ним пропускает wake-word gate (сообщение в чат - явное обращение),
-        # запоминает чат для эхо-маршрута и НЕ цепляет метку голосовой биометрии.
-        # v2 (PR-12a #3706): dialog_node отдаёт реплику не Личности, а телеграм-агенту этого чата.
-        # chat_id также становится "active chat", чтобы голосовые ответы эхом
-        # уходили в тот же чат. Без chat_id (кнопки меню) source=operator.
+        # Issue #1195 — источник реплики: source=telegram + chat_id. По ним dialog_node (PR-12a #3706) отдаёт её
+        # телеграм-агенту этого чата, и ответ приходит в чат. chat_id обязателен: реплику без чата диалог считает
+        # сказанной роботу вслух, и ответ звучит в комнате (так отвечали кнопки меню).
+        # Он же становится "active chat": туда уходит ответ супервизора без адреса (_on_avatar_command_result).
         m = UtteranceMsg()
         m.text = text
         m.provider = "telegram"
-        if chat_id is not None:
-            self.set_active_chat(chat_id)
-            m.source = UtteranceMsg.SOURCE_TELEGRAM
-            m.chat_id = int(chat_id)
-            # #4243: ссылка на сообщение человека едет с репликой и возвращается с ответом (chat_refs).
-            m.utterance_id = chat_refs.ref_for(chat_id, message_id)
-            _begin_chat_turn(self, chat_id, text, m.utterance_id)
-        else:
-            m.source = UtteranceMsg.SOURCE_OPERATOR
+        self.set_active_chat(chat_id)
+        m.source = UtteranceMsg.SOURCE_TELEGRAM
+        m.chat_id = int(chat_id)
+        # #4243: ссылка на сообщение человека едет с репликой и возвращается с ответом (chat_refs).
+        m.utterance_id = chat_refs.ref_for(chat_id, message_id)
+        _begin_chat_turn(self, chat_id, text, m.utterance_id)
         # Issue #1160 — Prometheus metrics: входящее сообщение (текст/команда).
         if is_metrics_enabled():
             record_telegram_message("in", message_type="text")

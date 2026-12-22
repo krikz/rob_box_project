@@ -30,7 +30,7 @@ class BadRequest(Exception):
     """Как ``telegram.error.BadRequest``: обработчик узнаёт её по имени класса."""
 
 
-class _MovePadCase(unittest.IsolatedAsyncioTestCase):
+class MovePadCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.module = bridge._load_telegram_node_module()
         self.callbacks = importlib.import_module("rob_box_telegram.handlers.callbacks")
@@ -71,7 +71,7 @@ class _MovePadCase(unittest.IsolatedAsyncioTestCase):
         return (reply.args or [reply.kwargs.get("text")])[0], timers
 
 
-class TestSpeedLimits(_MovePadCase):
+class TestSpeedLimits(MovePadCase):
     async def test_lower_limit_from_yaml_slows_every_button(self):
         node = self.make_node(max_linear_speed=0.05, max_angular_speed=0.1)
         for direction, (linear, angular) in self.velocities.items():
@@ -104,7 +104,7 @@ class TestSpeedLimits(_MovePadCase):
         self.assertEqual(text, "⬇️ backward (lin=-0.05, ang=0.0)")
 
 
-class TestStopAfterPress(_MovePadCase):
+class TestStopAfterPress(MovePadCase):
     async def test_stop_follows_after_move_duration(self):
         node = self.make_node(move_duration=0.2)
         _, timers = await self.press(node, "forward")
@@ -119,7 +119,7 @@ class TestStopAfterPress(_MovePadCase):
         self.assertEqual((self.sent(node), timers, text), ([(0.0, 0.0)], [], "⏹ Остановлен"))
 
 
-class TestWhoHoldsTheWheel(_MovePadCase):
+class TestWhoHoldsTheWheel(MovePadCase):
     async def test_state_says_other_client_drives(self):
         node = self.make_node()
         node.supervisor._state.teleop_floor = "quest:abc"
@@ -135,7 +135,7 @@ class TestWhoHoldsTheWheel(_MovePadCase):
         self.assertIn("удерживает quest", text)
 
 
-class TestRepeatedPress(_MovePadCase):
+class TestRepeatedPress(MovePadCase):
     async def test_same_reply_text_is_not_an_error(self):
         """Второе «вперёд» подряд даёт тот же текст, и Telegram отвечает отказом: команда всё равно ушла."""
         node = self.make_node()
@@ -145,7 +145,7 @@ class TestRepeatedPress(_MovePadCase):
         self.assertEqual(len(timers), 1)
 
 
-class TestConfigFile(_MovePadCase):
+class TestConfigFile(MovePadCase):
     def test_every_yaml_parameter_is_declared_with_the_same_type(self):
         """rclpy молча пропускает неизвестный ключ файла, а ключ чужого типа (1 вместо 1.0) роняет узел."""
         declared = self.make_node()._declared_parameters
