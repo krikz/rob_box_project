@@ -363,16 +363,19 @@ def problems(post: dict, root: Path) -> list:
     return lib.validate(draft, root)
 
 
-def deliver(bot, state_path: Path, root: Path, post: dict, out=print) -> str:
+def deliver(bot, state_path: Path, root: Path, post: dict, out=print, allowed=None) -> str:
     """Черновик Шифу с кнопками: медиа копируется к медиа студии, запись — в состояние (кнопки её находят).
 
     ``replaces`` — id черновика на обсуждении, который агент переделал: тот же id, прежнее сообщение убирается.
-    Черновика нет или он уже не на обсуждении (вышел, отклонён) — новый пост."""
+    Черновика нет, он не из задачи (``allowed``) или уже не на обсуждении (вышел, отклонён) — новый пост."""
     post_id = "p" + root.name[1:].replace("-", "")[:8] + "-" + root.name[-4:]
-    replaced = (cs.st.load_state(state_path).get("posts") or {}).get(post.get("replaces") or "") or {}
+    wanted = post.get("replaces") or ""
+    if allowed is not None and wanted not in allowed:
+        wanted = ""
+    replaced = (cs.st.load_state(state_path).get("posts") or {}).get(wanted) or {}
     old_message = None
     if replaced.get("status") == "proposed":
-        post_id, old_message = post["replaces"], replaced.get("message_id")
+        post_id, old_message = wanted, replaced.get("message_id")
     post = {key: value for key, value in post.items() if key != "replaces"}
     record = dict(post, id=post_id, note=f"агент студии, задача {root.name}", agent_job=root.name)
     if post.get("media_path"):
@@ -426,7 +429,9 @@ def handle(
     engine_note = engine_ready()
     if engine_note:
         out(f"[studio-agent] {engine_note}")
-    root = prepare(job, notes, files, history, open_drafts(state, list(targets)))
+    # черновики — только те, о которых речь: проба 22.12 без цели листала все и чуть не заменила чужой
+    drafts = [draft for draft in open_drafts(state, list(targets)) if draft["targeted"]]
+    root = prepare(job, notes, files, history, drafts)
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
     progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
     result = run(root, runner, quota)
@@ -452,7 +457,7 @@ def handle(
     post_id = ""
     if post is not None:
         progress.step("Присылаю черновик")
-        post_id = deliver(bot, state_path, root, post, out)
+        post_id = deliver(bot, state_path, root, post, out, allowed=[draft["id"] for draft in drafts])
         if not post_id:
             progress.fail("черновик не отправился в Telegram")
             return False
