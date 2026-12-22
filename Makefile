@@ -1,14 +1,8 @@
-# Rob_Box — top-level test shortcuts.
-#
-# These targets wrap the pytest invocations documented in each package's
-# README so contributors don't have to memorise the per-package
-# ``PYTHONPATH=.`` / ``cd src/...`` incantations.
+# Rob_Box — короткие цели: гард CC, сводка STT, сборка и проверки CI локально.
+# (Цели test-tts* ушли вместе с копией ядра: тесты провайдера MiniMax TTS гоняет CI
+# репозитория ядра krikz/rob_box_dialog_core, #4932.)
 #
 # Targets:
-#   make test-tts         — run the MiniMax TTS provider + conformance suite
-#                           with the 85% coverage gate (mirrors CI).
-#   make test-tts-fast    — same suite, no coverage gate (faster local loop).
-#   make test-tts-verbose — same suite with ``-vv`` and stdout-captured logs.
 #   make lint-cc          — run the ADR-0021 CC-budget guard locally (CI mirror).
 #   make stt-tars-stats   — empirical STT-distortion summary for helm
 #                           wake-word «ТАРС» (ADR-0114 §2.3).
@@ -24,24 +18,11 @@
 #   make audit                       — G-Architecture Audit (статическая часть)
 #   make ci WF='G-Run Tests' [JOB=…] — любой workflow; CI_FLAGS='--with-install --step …'
 
-.PHONY: test-tts test-tts-fast test-tts-verbose lint-cc stt-tars-stats help \
+.PHONY: lint-cc stt-tars-stats help \
         build-list build-base build build-all build-help ci-list ci lint audit
-
-# Include the cross-provider conformance module explicitly: ``-k minimax``
-# selects only the MiniMax parametrisations and silently drops the
-# FakeTTSProvider half of the matrix.
-TTS_TEST_FILTER := minimax or tts_conformance
-
-# Common pytest flags — kept short so a typing dev can paste them.
-TTS_COV_ARGS := --cov=rob_box_llm.providers.minimax_tts \
-                --cov-report=term-missing \
-                --cov-fail-under=85
 
 help:
 	@echo "Available targets:"
-	@echo "  make test-tts           Run MiniMax TTS conformance + unit tests (85% coverage gate, mirrors CI)"
-	@echo "  make test-tts-fast      Same suite, no coverage gate (faster local feedback loop)"
-	@echo "  make test-tts-verbose   Same suite with -vv and captured stdout"
 	@echo "  make lint-cc            Run ADR-0021 CC-budget guard (dialogue_node.py + new voice nodes)"
 	@echo "  make stt-tars-stats     Empirical STT-distortion summary for helm wake-word «ТАРС» (ADR-0114)."
 	@echo "                            Pass JSONL=<path> and/or YAML=<path>. Use --diff for candidates."
@@ -58,19 +39,6 @@ help:
 # that shrinks a grandfathered method.
 lint-cc:
 	python scripts/lint/cc_budget.py
-
-# Run from the package directory so the local pytest.ini (testpaths = test,
-# asyncio_mode = auto, coverage config) is picked up. PYTHONPATH=. is the
-# legacy way to make the in-tree rob_box_llm package importable; ``pip
-# install -e .[dev]`` is the cleaner alternative if the dev has done that.
-test-tts:
-	cd src/rob_box_llm && PYTHONPATH=. python3 -m pytest -k '$(TTS_TEST_FILTER)' $(TTS_COV_ARGS)
-
-test-tts-fast:
-	cd src/rob_box_llm && PYTHONPATH=. python3 -m pytest -k '$(TTS_TEST_FILTER)'
-
-test-tts-verbose:
-	cd src/rob_box_llm && PYTHONPATH=. python3 -m pytest -k '$(TTS_TEST_FILTER)' $(TTS_COV_ARGS) -vv -s
 
 # ADR-0114 §2.3 — сухая сводка STT-семплов «ТАРС» с шлема (без правок YAML).
 # Требует:  ROBBOX_STT_COLLECT=1 при работе stt_node + наличие JSONL.

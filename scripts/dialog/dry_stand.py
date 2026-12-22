@@ -39,12 +39,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 REPO = Path(__file__).resolve().parents[2]
 #: Пакеты ``src/<пакет>/<пакет>``: свои, а не editable-установка основного чекаута (в worktree она старая).
 _SRC = REPO / "src"
-#: Ядро диалога одним пакетом (``packaging/dialog-core``, ADR-0160 §8 К1, #4245).
+#: Ядро диалога одним пакетом — репозиторий krikz/rob_box_dialog_core, тег из Dockerfile голоса (ADR-0167, #4932).
 CORE_DIST = "rob-box-dialog-core"
 
 
 def core_installed() -> bool:
-    """Ядро поставлено пакетом ``pip install packaging/dialog-core``: стенд и консоль берут его, а не ``src/``."""
+    """Ядро поставлено пакетом (``pip install "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@<тег>"``):
+    стенд и консоль берут его, а не ``src/``."""
     try:
         importlib.metadata.distribution(CORE_DIST)
     except importlib.metadata.PackageNotFoundError:

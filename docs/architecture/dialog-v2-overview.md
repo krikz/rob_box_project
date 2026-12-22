@@ -297,9 +297,9 @@ flowchart TD
 ## 4. Ядро без ROS и профиль продукта
 
 - **Ядро диалога** — пакеты без ROS: `rob_box_dialog`, `rob_box_llm`, `rob_box_harness`, `rob_box_core`, `rob_box_music`
-  и связка хода из `rob_box_voice` (мост команд, порты, память). Граница — `packaging/dialog-core/pyproject.toml`
-  (пакет `rob-box-dialog-core`, ADR-0160 §8, ADR-0167 §2.1). Отдельный репозиторий `rob_box_dialog_core` — следующий
-  шаг (ADR-0167 §4).
+  и связка хода `rob_box_dialog_host` (мост команд, порты, память). Граница — `pyproject.toml` репозитория ядра
+  `krikz/rob_box_dialog_core` (пакет `rob-box-dialog-core`, ADR-0160 §8, ADR-0167 §2.1); робот ставит его тегом
+  из Dockerfile.
 - ROS живёт только в хостах: `dialog_node`, `stt_node`, `tts_node`, `avatar-supervisor`. `dialog_node` сам говорит, что
   он тонкий хост (`dialog_node.py:1-17`).
 - **Профиль продукта** (`assistant.yaml`, формат 1: `name`, `wake_words`) читает ядро
@@ -357,8 +357,8 @@ flowchart TD
   «Поехали?» и маршрут из нескольких поездок (5б: пока в команде одна поездка, `SINGLE_ACTION_CLASSES`).
 - **Идентичность человека** (ADR-0164: кличка лица, связь лица и голоса) — в шапке ADR «кода нет»; что из этапов
   ADR-0164 §6 уже влито — здесь не сверено **[не проверено]**.
-- **Отдельный репозиторий ядра** `rob_box_dialog_core` — ещё нет, ядро собирается из этого репо
-  (`packaging/dialog-core/pyproject.toml:1-11`).
+- **Отдельный репозиторий ядра** `krikz/rob_box_dialog_core` — есть (ADR-0167 Ш2); копия ядра в `src/` этого репо
+  уходит (#4932), `packaging/dialog-core` удалён.
 
 ## Где читать дальше
 
