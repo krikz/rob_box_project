@@ -33,6 +33,11 @@
 5b. **Поперечный проход** (``cross``, по умолчанию да) — полосы другой оси, тоже от места разворота до
    места разворота, только там, где они накрывают ≥ ``CROSS_MIN_GAIN_M2`` пола, не накрытого основным
    проходом: торцы у колонн и стеллажей, где основные полосы подрезаны.
+5c. **Точки на полосе** (``waypoint_step_m``, по умолчанию ``WAYPOINT_STEP_M``) — полоса уходит в Nav2 списком
+    точек, путь между соседними строит планировщик. Двух концов мало: раздувание препятствий (1,5 м) тянет
+    путь в середину прохода, и робот едет мимо полосы — чистый сим 22.12, Depot: в среднем 0,43 м вбок при
+    шаге 0,55, покрытие 68 % при плане 88 %. Точки ставятся только там, где есть место разворота: у ящика
+    ближе 0,66 м путь выбирает планировщик (лидар видит ящик, но не поддон, который из-под него торчит).
 6. **Порядок** — жадно: следующая ячейка та, у которой конец какой-нибудь полосы ближе к текущей
    точке по прямой; внутри ячейки так же выбирается следующая полоса и её направление (на ровной
    ячейке получается змейка). Решает код, не модель (ADR-0148).
@@ -68,6 +73,9 @@ FREE_MAX = 25
 LANE_SPACING_M = 0.55
 #: Полоса короче — не едем (разворот дороже, чем покрытый кусок).
 MIN_LANE_M = 0.30
+#: Шаг точек на полосе, м (шапка, п. 5c); 0 — только концы. Больше радиуса, с которым Nav2 считает точку
+#: пройденной (RemovePassedGoals, 0.35 м в navigate_through_poses.xml).
+WAYPOINT_STEP_M = 1.0
 #: Потолок скорости Nav2: ``FollowPath.max_vel_x`` из nav2_params.yaml (равенство держит тест
 #: test_sim_coverage_turn.py). Оценка плана — по нему; HIL Depot 09.11, попытка 3: средняя 0.06 м/с.
 NAV2_MAX_VEL_X = 0.15
@@ -387,7 +395,12 @@ class CoveragePlan:
         return [c for c in self.cells if not c.reachable]
 
     def time_estimate_s(self, speed_mps: float = SPEED_MPS, per_pose_s: float = PER_POSE_S) -> float:
-        return self.route_m / speed_mps + per_pose_s * len(self.poses)
+        return self.route_m / speed_mps + per_pose_s * stops(self.poses)
+
+
+def stops(poses: Sequence[CoveragePose]) -> int:
+    """Позы, у которых робот тормозит и разворачивается: концы полос. Точки на полосе он проходит ходом."""
+    return sum(p.kind != "mid" for p in poses)
 
 
 class _Frame:
@@ -451,7 +464,10 @@ def _clip_to_turn(turn: np.ndarray, lane: tuple[int, int, int], run: tuple[int, 
     return (i, int(left[-1]), int(right[0])) if len(left) and len(right) else None
 
 
-def _lane_poses(frame: _Frame, lane: tuple[int, int, int], forward: bool, step_m: float) -> list[tuple]:
+def _lane_poses(
+    frame: _Frame, lane: tuple[int, int, int], forward: bool, step_m: float, turn: np.ndarray
+) -> list[tuple]:
+    """Концы полосы и точки между ними через ≤ ``step_m`` — только там, где есть место разворота (шапка, п. 5c)."""
     i, j0, j1 = lane
     js = [j0, j1] if forward else [j1, j0]
     if step_m > 0:
@@ -461,7 +477,8 @@ def _lane_poses(frame: _Frame, lane: tuple[int, int, int], forward: bool, step_m
     out = []
     for k, j in enumerate(js):
         kind = "start" if k == 0 else "end" if k == len(js) - 1 else "mid"
-        out.append((*frame.xy(i, j), yaw, kind))
+        if kind != "mid" or turn[i, j]:
+            out.append((*frame.xy(i, j), yaw, kind))
     return out
 
 
@@ -618,12 +635,13 @@ def _gain(need: np.ndarray, span: tuple[int, int, int], hw: int) -> int:
 def _order_cells(plan: CoveragePlan, frame: _Frame, todo: dict, here: tuple[float, float], step_m: float) -> tuple:
     """Жадно: следующая ячейка — с ближайшим по прямой концом полосы; внутри ячейки — так же по полосам
     (на ровной ячейке это змейка: ближайший конец — у соседней полосы с той же стороны). Вернуть, где кончили."""
+    turn = _turn(frame.space, frame)
     while todo:
         _, cid = min((_nearest_lane(frame, lanes, here)[0], cid) for cid, lanes in todo.items())
         lanes = list(todo.pop(cid))
         for k in range(len(lanes)):
             _, idx, fwd = _nearest_lane(frame, lanes, here)
-            for x, y, yaw, kind in _lane_poses(frame, lanes.pop(idx), fwd, step_m):
+            for x, y, yaw, kind in _lane_poses(frame, lanes.pop(idx), fwd, step_m, turn):
                 plan.route_m += math.dist(here, (x, y))
                 here = (x, y)
                 plan.poses.append(CoveragePose(x, y, yaw, cid, k, kind))
@@ -637,10 +655,10 @@ def plan_coverage(
     axis: str = "auto",
     lane_spacing_m: float = LANE_SPACING_M,
     min_lane_m: float = MIN_LANE_M,
-    waypoint_step_m: float = 0.0,
+    waypoint_step_m: float = WAYPOINT_STEP_M,
     cross: bool = True,
 ) -> CoveragePlan:
-    """План обхода (см. шапку модуля). ``waypoint_step_m`` > 0 — промежуточные позы на полосе;
+    """План обхода (см. шапку модуля). ``waypoint_step_m`` — шаг точек на полосе, 0 — только концы;
     ``cross`` — поперечный проход по тому, что основной не накрыл (см. ``_cross_todo``)."""
     if axis not in ("x", "y", "auto"):
         raise ValueError(f"axis: x | y | auto, получено {axis!r}")
@@ -732,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--erosion", type=float, default=None)
     ap.add_argument("--turn-clearance", type=float, default=None, help="до занятого в точке разворота, м; 0 — нет")
     ap.add_argument("--no-cross", action="store_true", help="без поперечного прохода")
-    ap.add_argument("--waypoint-step", type=float, default=0.0)
+    ap.add_argument("--waypoint-step", type=float, default=WAYPOINT_STEP_M, help="точки на полосе, м; 0 — нет")
     ap.add_argument("--json", type=Path, default=None)
     args = ap.parse_args(argv)
     grid = load_grid_npz(args.map)
