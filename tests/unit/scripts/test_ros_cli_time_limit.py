@@ -199,8 +199,3 @@ def test_phrase_injection_time_limit_is_counted_inside_the_container() -> None:
 def test_dialog_reset_of_the_e2e_harness_goes_through_the_tool_script() -> None:
     text = (ROOT / "scripts" / "ci" / "e2e" / "e2e_voice_test.sh").read_text(encoding="utf-8")
     assert 'robot_ros "/ros_scripts/ros_tool.sh -t 30 ros2 service call /dialog/control ' in text
-
-
-def test_costmap_request_of_the_depot_diagnostics_carries_its_time_limit_to_the_tool_script() -> None:
-    text = (ROOT / "scripts" / "hil" / "diagnostics" / "run_depot_pathcalc.sh").read_text(encoding="utf-8")
-    assert 'main "docker exec nav2 /ros_scripts/ros_tool.sh -t 60 bash -c ' in text

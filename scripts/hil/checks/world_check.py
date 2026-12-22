@@ -86,7 +86,7 @@ def on_must_check_depot(expect_world: str, compose_text: str) -> bool:
     """``hil.sh on`` обязан проверить мир до первой цели.
 
     Да, если сценарий уже выставил depot или копия Compose — штатный Depot
-    (полный маршрут runvideo, одиночные M1/R7, pathcalc). Обычный Polygon
+    (полный маршрут runvideo, одиночные M1/R7). Обычный Polygon
     и building без переменной — нет. ``world.sdf.old`` и ``Depot_vid`` в
     комментарии копию Depot не делают.
     """

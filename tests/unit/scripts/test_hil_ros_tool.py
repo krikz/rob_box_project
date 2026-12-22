@@ -35,7 +35,6 @@ CONVERTED = {
     HIL_DIR / "building" / "building_remote.sh": 2,
     BUILDING: 0,
     M1_REPEAT: 9,
-    HIL_DIR / "diagnostics" / "run_depot_pathcalc.sh": 5,
 }
 SCRIPTS = list(CONVERTED)
 
