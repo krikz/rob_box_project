@@ -44,6 +44,24 @@ if [ "$count" -gt 1 ]; then
         <(printf '%s\n' "$found") <(printf '%s\n' "$listing"))
     count=$(grep -c . <<<"$found" || true)
 fi
+if [ "$count" -gt 1 ] && [ -n "$PYSPY_NODE" ]; then
+    # Имя узла бывает и в аргументах чужого процесса (`process_guard.py run rtabmap icp_odometry odom_tf_ahead`, Мотор
+    # 22.12): тогда — тот, у кого образец в самой программе (бинарь, скрипт python или модуль `-m`).
+    found=$(PATTERN="$PYSPY_NODE" awk '
+        NR == FNR {keep[$1] = 1; next}
+        !($1 in keep) {next}
+        {
+            program = $2
+            if (program ~ /(^|\/)python3?[0-9.]*$/) {
+                for (i = 3; i <= NF; i++) {
+                    if ($i == "-m") { program = $(i + 1); break }
+                    if ($i !~ /^-/) { program = $i; break }
+                }
+            }
+            if (program ~ ENVIRON["PATTERN"]) print $1
+        }' <(printf '%s\n' "$found") <(printf '%s\n' "$listing"))
+    count=$(grep -c . <<<"$found" || true)
+fi
 if [ "$count" -ne 1 ]; then
     log "процесс «${PYSPY_NODE:-python}» в $PYSPY_CONTAINER: нашлось $count, нужен ровно один (--node <образец>):"
     printf '%s\n' "$listing" | cut -c1-200 >&2

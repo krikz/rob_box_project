@@ -179,6 +179,27 @@ def test_a_node_name_skips_its_ros2_run_wrapper(board) -> None:
 
 
 @needs_bash
+def test_a_node_name_in_another_process_arguments_picks_the_program_itself(board) -> None:
+    """Мотор 22.12: `--node odom_tf_ahead` ловил и `process_guard.py run rtabmap icp_odometry odom_tf_ahead`."""
+    board.container("rtabmap", [
+        (401, 41, "/bin/bash /scripts/start_rtabmap.sh ros2 launch rtabmap_launch rtabmap.launch.py"),
+        (402, 42, "python3 /scripts/odom_tf_ahead.py run --guess-frame odom"),
+        (403, 43, "python3 /ros_scripts/process_guard.py run rtabmap icp_odometry odom_tf_ahead"),
+        (404, 44, "/opt/ros/lyrical/lib/rtabmap_odom/icp_odometry --ros-args"),
+    ])
+    result = board("main", "rtabmap", "--node", "odom_tf_ahead", "--seconds", "1")
+    assert result.returncode == 0, result.stderr
+    assert _record(board)[-4] == "42"
+    # Модуль python (`-m`) — тоже программа.
+    board.container("proximity-guard", [
+        (501, 51, PYTHON_NODE),
+        (502, 52, "python3 /scripts/watch.py --target proximity_guard_node"),
+    ])
+    assert board("main", "proximity-guard", "--node", "proximity_guard_node", "--seconds", "1").returncode == 0
+    assert [args for args in board.docker_calls() if args[0] == "run"][-1][-4] == "51"
+
+
+@needs_bash
 @pytest.mark.parametrize("node", ["", "behavior"])
 def test_no_process_or_several_are_refused_with_the_list(board, node: str) -> None:
     board.container("nav2", [
