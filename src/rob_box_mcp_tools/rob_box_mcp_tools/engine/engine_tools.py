@@ -645,13 +645,14 @@ class DjSetTool(MCPTool):
         return hits
 
     def theme_profile(self, theme: str, style: str = kn.DEFAULT_STYLE,
-                      find: Optional[ThemeFinder] = None) -> ThemeProfile:
-        """Seeded-профиль темы с мелодиями по её словам; поиск упал — профиль без находок, причина в лог."""
+                      find: Optional[ThemeFinder] = None, pool_seed: Optional[int] = None) -> ThemeProfile:
+        """Seeded-профиль темы с мелодиями по её словам; поиск упал — профиль без находок, причина в лог.
+        ``pool_seed`` — сид сета: тема без находок берёт свои 40 мелодий широкого пула ядра (#6884 Б5)."""
         log = self.node.get_logger() if self.node is not None else _LOG
         hits = self._hits(theme, log, find)
         materials, how = score_materials(self._scores, hits, theme)
         profile = seeded_profile(theme, style, found=hits.names, exact=hits.exact, parts=hits.parts,
-                                 materials=materials)
+                                 materials=materials, pool_seed=pool_seed)
         log.info(f"🎛️ [dj_set] тема «{theme}»: style={profile.style} source={profile.source} row={profile.row} "
                  f"хуки={list(profile.hook_ids)} материалы={list(materials)} ({how})")
         self._missing = hits.missing
@@ -689,12 +690,12 @@ class DjSetTool(MCPTool):
         if generated is not None:
             return generated
         style, window = fallback.style, fallback.window
-        profile = self.theme_profile(theme, style)
+        set_seed = self._seed()  # до профиля: сид сета выбирает и мелодии широкого пула (#6884 Б5)
+        profile = self.theme_profile(theme, style, pool_seed=set_seed)
         if self._not_found:  # названное не нашлось — не пул по хешу темы вместо него; идущий сет не трогаем
             return {"ok": False, "reason": NOT_FOUND, "theme": theme, "missing": list(self._not_found),
                     "message": set_not_found_text(self._not_found)}
         self._drop_session()
-        set_seed = self._seed()
         set_id = f"set{set_seed % 100000:05d}"
         logger = self.node.get_logger() if self.node is not None else None
         plan = seed_plan(self._scores, profile, set_seed, length, set_id, self._memory.peek(), logger or _LOG,
@@ -1012,10 +1013,11 @@ class RequestMusicTool(MCPTool):
         синт инструмента заказа; ``style`` — стиль синтеза, который выбрал путь (ADR-0158)."""
         theme = club_theme(text)
         find = single_track_find(self._dj, theme, mood, find)
-        profile = (self._dj.theme_profile(theme, style, find) if style in kn.STYLES and style != kn.DEFAULT_STYLE
-                   else self._dj.theme_profile(theme, find=find))
+        seed = self._seed()  # до профиля: сид выбирает и мелодии широкого пула (#6884 Б5)
+        profile = (self._dj.theme_profile(theme, style, find, pool_seed=seed)
+                   if style in kn.STYLES and style != kn.DEFAULT_STYLE
+                   else self._dj.theme_profile(theme, find=find, pool_seed=seed))
         label = track_label(profile)  # тема без находок — не название трека
-        seed = self._seed()
         plan = seeded_plan(profile, seed, set_id=f"req{seed % 100000:05d}")
         energy = kn.MOOD_ENERGY.get(mood or "", kn.ENERGY_WAVE[0])
         track_no = kn.ENERGY_WAVE.index(energy) + 1
@@ -1255,7 +1257,7 @@ def bridge_source(dj: DjSetTool, theme: str, set_id: str,
                   seed: int) -> Callable[[str], Tuple[Callable[[str], Any], int]]:
     """Мост сета из генерации (В4): ``style -> (deck -> Track, bpm)`` — трек 1 синтезом в сильном стиле."""
     def bridge(style: str) -> Tuple[Callable[[str], Any], int]:
-        profile = dj.theme_profile(theme, style, dj.quick_find)  # мост — кодом, без вопроса LLM
+        profile = dj.theme_profile(theme, style, dj.quick_find, pool_seed=seed)  # мост — кодом, без вопроса LLM
         plan = seeded_plan(profile, seed, set_id=set_id)
         melodies, materials = dj._melodies(profile.hook_ids), dj.plan_materials(plan)  # noqa: SLF001
         return (lambda deck: compose(plan, 1, melodies=melodies, deck=deck, materials=materials)), plan.bpm
