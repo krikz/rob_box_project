@@ -16,7 +16,7 @@
 # Отличия от образов робота (arm64, ghcr.io/krikz/rob_box_base:*):
 #   * rtabmap — бинарь ros-lyrical-rtabmap-ros из репозитория ROS (0.23.14), а не
 #     introlab3it/rtabmap_ros:lyrical-latest (0.25.2, docker/base/Dockerfile.rtabmap); ядро, как и на роботе,
-#     пересобрано с libpointmatcher (слой в конце файла);
+#     пересобрано с libpointmatcher (слой после Nav2);
 #   * rmw_zenoh_cpp — пакет Lyrical из ROS APT.
 FROM ros:lyrical-ros-base
 
