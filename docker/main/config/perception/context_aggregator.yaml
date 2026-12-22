@@ -15,11 +15,3 @@
     # Memory window for recent events (seconds)
     # Окно памяти для недавних событий (секунды)
     memory_window: 60
-
-    # Summarization threshold (number of events before auto-summarize)
-    # Порог суммаризации (количество событий до авто-суммаризации)
-    summarization_threshold: 50
-
-    # Enable automatic summarization via DeepSeek API
-    # Включить автоматическую суммаризацию через DeepSeek API
-    enable_summarization: true
