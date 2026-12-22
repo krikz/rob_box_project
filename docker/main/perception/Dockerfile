@@ -132,7 +132,7 @@ COPY docker/main/perception/requirements.txt /tmp/perception_requirements.txt
 # 4. Устанавливаем Python зависимости (кэшируется отдельно от кода).
 # --prefix=/pyinstall: в рантайм уезжает только готовый результат (.py/.so),
 # без pip-кеша и промежуточных артефактов сборки. Нормализация раскладки
-# (см. шапку) + import-сторож: openai/pytz не должны пропасть уже на роботе,
+# (см. шапку) + import-сторож: pytz/serial не должны пропасть уже на роботе,
 # а не в CI (класс регрессии из плана §10).
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     pip3 install --break-system-packages --retries 5 --timeout 120 --prefix=/pyinstall -r /tmp/perception_requirements.txt && \
@@ -152,7 +152,7 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
         find /pyinstall -maxdepth 4 -type d; \
         exit 1; \
     fi && \
-    PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c "import openai, pytz"
+    PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c "import pytz, serial"
 
 # IDL-пакеты rob_box_perception_msgs и rob_box_dialog_msgs — готовые из общего
 # образа msgs (stage `msgs` в шапке), а не компиляцией здесь. Их package.xml
@@ -232,7 +232,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     ros-${ROS_DISTRO}-apriltag-msgs \
     && rm -rf /var/lib/apt/lists/*
 
-# pip site-packages из builder-стадии (openai, pytz и их транзитивные зависимости).
+# pip site-packages из builder-стадии (pytz, pyserial и их транзитивные зависимости).
 # ABI совпадает — обе стадии стоят на одном BASE_IMAGE, значит одна версия
 # Python/glibc. Копируем нормализованный /pyinstall — см. шапку файла.
 COPY --from=builder /pyinstall /usr/local
