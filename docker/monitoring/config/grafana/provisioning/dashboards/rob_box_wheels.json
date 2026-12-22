@@ -1,0 +1,636 @@
+{
+  "uid": "rob_box_wheels",
+  "title": "Колёса: сводка драйвера (wheel_telemetry)",
+  "description": "Строка logfmt wheel_telemetry из журнала ros2-control (vesc_nexus ≥ 2.4.0, раз в 15 с хода; стоящий робот не пишет). #4283, #6750.",
+  "tags": [
+    "robot",
+    "ros2-control",
+    "vesc"
+  ],
+  "editable": true,
+  "schemaVersion": 38,
+  "version": 1,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Ток мотора по колёсам (средний за окно), А",
+      "description": "Поле i строки wheel_telemetry (vesc_nexus ≥ 2.4.0): средний ток со знаком по направлению вращения за 15 с хода. Тугое колесо видно сразу: 22.12 на 0,2 м/с ЛЗ 0,9–1,2 А против 0,14–0,33 А у остальных (#6750). Оранжевая линия 0,6 А — между нормой и тугим ЛЗ по замерам 21–22.12, для глаз, не порог драйвера.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "amp",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.6
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_front_i | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛП",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_front_i | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПП",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_rear_i | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛЗ",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_rear_i | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПЗ",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Поправка регулятора скорости (режим speed)",
+      "description": "Поле corr: средняя добавка ПИ-регулятора к прямой связи по duty. Около 0 — колесо идёт по модели (max_rps при 41 В); устойчиво больше остальных — колесу нужен лишний момент (трение, тугой редуктор). 22.12: ЛЗ +0,008…+0,009, ПЗ +0,005, передние ~0.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_front_corr | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛП",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_front_corr | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПП",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_rear_corr | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛЗ",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_rear_corr | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПЗ",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Пик тока за окно, А",
+      "description": "Поле ipk: наибольший |ток| за 15 с — разгоны, рывки, упор.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "amp",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max(max_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_front_ipk | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛП",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max(max_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_front_ipk | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПП",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max(max_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_rear_ipk | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛЗ",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max(max_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_rear_ipk | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПЗ",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Доля времени у потолка регулятора",
+      "description": "Поле sat: доля тактов, когда duty упёрся в предел (колесо не может дать заказанное). Больше 0 на ровном ходу — колесо не тянет.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_front_sat | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛП",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_front_sat | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПП",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_rear_sat | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛЗ",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_rear_sat | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПЗ",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Скорость колёс (средняя |ω| за окно), рад/с",
+      "description": "Поле w; 0,1 м/с = 0,87 рад/с при радиусе 0,1143 м. Колёса одного борта должны идти вместе.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "rotrads",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_front_w | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛП",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_front_w | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПП",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap left_rear_w | __error__=\"\" [$__interval]))",
+          "legendFormat": "ЛЗ",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap right_rear_w | __error__=\"\" [$__interval]))",
+          "legendFormat": "ПЗ",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Напряжение батареи (STATUS_5 VESC), В",
+      "description": "Поле vbat. Прямая связь режима speed масштабируется U_bat / max_rps_voltage (41 В).",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "interval": "15s",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "pointSize": 6,
+            "showPoints": "always",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 34
+              },
+              {
+                "color": "green",
+                "value": 36
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg(avg_over_time({container=\"ros2-control\"} |= \"wheel_telemetry\" | logfmt | unwrap vbat | __error__=\"\" [$__interval]))",
+          "legendFormat": "U_bat",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Строки wheel_telemetry",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "{container=\"ros2-control\"} |= \"wheel_telemetry\"",
+          "queryType": "range"
+        }
+      ]
+    }
+  ]
+}
