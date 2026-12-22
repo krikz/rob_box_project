@@ -35,8 +35,8 @@ issue #2192 / Definition of Done карточки):
          ``TOPIC_IDS``, ``STREAM_CATALOG`` или ``ErrorCode`` локально
          — весь источник истины в rob_box_core.
 
-Запуск:
-    cd src/rob_box_quest && PYTHONPATH=../rob_box_core:. python3 -m pytest \\
+Запуск (ядро - пакет пина, scripts/testing/install_dialog_core.sh, #4932):
+    cd src/rob_box_quest && PYTHONPATH=. python3 -m pytest \\
         test/unit/server/test_voice_vr_07_catalog_conformance.py -v
 """
 

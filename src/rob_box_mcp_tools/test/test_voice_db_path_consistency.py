@@ -24,7 +24,8 @@ from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
 from rob_box_mcp_tools.waypoint_store import WaypointStore
 
 REPO = Path(__file__).resolve().parents[3]
-MODULE = REPO / "src" / "rob_box_core" / "rob_box_core" / "tools_db.py"
+#: Модуль пути - в пакете ядра (пин Dockerfile голоса, #4932): в обходе src/ монорепо его нет, исключать нечего.
+MODULE = Path(tools_db.__file__).resolve()
 
 
 @pytest.fixture()

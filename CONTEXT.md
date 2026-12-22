@@ -309,7 +309,8 @@ _Avoid_: `DEFAULT_WAKE_WORDS` — удалён в Ш1б-2б (см. «Истор�
 
 **Зеркало сообщений** — копия `.msg` пакета `rob_box_dialog_msgs` в данных ядра `rob_box_core/dialog_msgs/`: по ней
 `rob_box_core.msg_stub` строит заглушку `rob_box_dialog_msgs.msg` там, где rosidl нет (Windows, ядро из пакета). Владелец
-описаний — `rob_box_dialog_msgs`; зеркало сверяет байт в байт `src/rob_box_core/test/test_dialog_msgs_mirror_0167.py`.
+описаний — `rob_box_dialog_msgs`; зеркало сверяет байт в байт тест ядра `test_dialog_msgs_mirror_0167.py` (репо
+`krikz/rob_box_dialog_core`, CI ядра с чекаутом робота).
 
 **Каталог пресетов стиля** — `voice_presets.yaml` продукта: пресеты пайплайна грипа (ключ, имя, промпт
 `voice_presets/<key>.txt`) и языки вывода. Знание продукта: у робота — в профиле рядом с `assistant.yaml`

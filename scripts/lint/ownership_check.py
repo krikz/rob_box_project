@@ -27,6 +27,11 @@
 ``multiple_writers`` рантайм-снимка по такому топику — по замыслу (поле ``debt`` всё равно
 обязательно), а не нарушение «допускает одного».
 
+Источник узла вида ``pkg:<пакет>/<файл>`` — файл поставленного пакета, а не ``src/``: клиенты речи,
+экспрессии и состояния провайдеров живут в ядре диалога (пакет по пину Dockerfile голоса, #4932),
+копии ``src/rob_box_core`` в монорепо нет. Их публикаторы гард ищет в site-packages; пакета нет —
+ошибка с подсказкой, а не пропуск.
+
 Статус ``live`` обязан совпадать с кодом: объявленный ``live`` топик без
 писателя в ``src`` и ``planned``-топик, который код уже публикует, - ошибки
 (карту обновляет тот PR, что меняет код).
@@ -233,10 +238,33 @@ def check_runtime_debts(ownership: dict[str, Any], baseline: dict[str, Any]) -> 
     return errors
 
 
-def scan_publishers(src: Path) -> dict[str, list[Any]]:
-    """Статические ``create_publisher`` под ``src`` (литералы и константы)."""
-    scan = seam.scan_files(seam._expand_targets([src]))
-    return scan.pubs
+#: Источник узла в поставленном пакете: ``pkg:rob_box_core/speech_client.py`` (#4932).
+PKG_PREFIX = seam.PKG_PREFIX
+
+
+def package_sources(nodes: dict[str, Any]) -> tuple[dict[Path, str], list[str]]:
+    """``pkg:``-источники узлов: файл в site-packages -> имя ``pkg:…`` (им гард зовёт писателя), и ошибки."""
+    files: dict[Path, str] = {}
+    errors: list[str] = []
+    for name, node in nodes.items():
+        for pattern in (node.get("source") or []) if isinstance(node, dict) else []:
+            if not str(pattern).startswith(PKG_PREFIX):
+                continue
+            found = seam.installed_module_file(pattern)
+            if found is None:
+                errors.append(
+                    f"узел {name}: источник {pattern} не найден в окружении "
+                    "(ядро ставится пином: scripts/testing/install_dialog_core.sh)"
+                )
+            else:
+                files[found] = pattern
+    return files, errors
+
+
+def scan_publishers(src: Path, extra: dict[Path, str] | None = None) -> dict[str, list[Any]]:
+    """Статические ``create_publisher`` под ``src`` (литералы и константы) и в файлах ``extra`` (``pkg:``-источники:
+    писатель называется их именем ``pkg:…``, а не путём site-packages)."""
+    return seam.scan_with_package_files(seam._expand_targets([src]), extra or {}).pubs
 
 
 def run_checks(
@@ -267,7 +295,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     ownership = load_ownership(args.ownership)
-    pubs = scan_publishers(args.src)
+    extra, source_errors = package_sources(ownership["nodes"])
+    pubs = scan_publishers(args.src, extra)
     if args.list:
         for topic in sorted(t for t in pubs if is_owned_topic(t)):
             sites = ", ".join(f"{h.file}:{h.line}" for h in pubs[topic])
@@ -276,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline = None
     if args.runtime_baseline.exists():
         baseline = json.loads(args.runtime_baseline.read_text(encoding="utf-8"))
-    errors = run_checks(ownership, pubs, baseline)
+    errors = source_errors + run_checks(ownership, pubs, baseline)
     owned = sum(1 for t in pubs if is_owned_topic(t))
     if errors:
         print(f"ownership_check: FAIL - {len(errors)} нарушений")
