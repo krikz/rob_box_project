@@ -69,7 +69,7 @@ def _merged_volumes(base: dict, overlay: dict) -> dict[str, str]:
 
 
 def _split_var_volume(v: str) -> tuple[str, str]:
-    m = re.match(r"^(\$\{[^}]*\}):([^:]+)", v)
+    m = re.match(r"^(\$\{[^}]*\}[^:]*):([^:]+)", v)
     assert m, v
     return m.group(1), m.group(2)
 
@@ -223,6 +223,9 @@ def test_main_overlay_moves_maps_off_live_map():
         assert base_maps == "./maps", name   # боевая карта мастерской
         merged = _merged_volumes(MAIN_BASE[name], MAIN_HIL[name])
         assert merged["/maps"].startswith("${HIL_MAPS_DIR:?"), (name, merged["/maps"])
+    # Слои карт стенда (#4369) — в том же каталоге HIL, а не среди слоёв мастерской.
+    layer = _merged_volumes(MAIN_BASE["perception"], MAIN_HIL["perception"])["/map_layer"]
+    assert layer.startswith("${HIL_MAPS_DIR:?") and layer.endswith("}/layer"), layer
     text = (MAIN / "compose.hil.yaml").read_text(encoding="utf-8")
     assert "/data" not in text.split("services:", 1)[1]
 

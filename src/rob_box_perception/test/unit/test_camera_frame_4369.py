@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from rob_box_perception.camera_frame import CameraFrame, Detection, Place, parse, payload
+from rob_box_perception.camera_frame import CameraFrame, Detection, Place, detection, parse, payload
 
 FRAME = CameraFrame(
     stamp=1797957123.52,
@@ -32,6 +32,26 @@ MESSAGE = {
         {"class_name": "person", "center_px": 100.0, "width_px": 80.0, "place": None},
     ],
 }
+
+
+OBSERVATION = {
+    "class_name": "chair",
+    "bbox_cx_px": 640.0,
+    "bbox_w_px": 210.0,
+    "position": (0.1, 0.2, 1.78),
+    "distance_m": 1.8,
+    "position_map": (2.9, 0.1, 0.4),
+}
+
+
+def test_detection_comes_from_the_observation():
+    """Место — точка в ``map``, дальность — до предмета, глубина — вдоль оси камеры."""
+    assert detection(OBSERVATION) == FRAME.detections[0]
+
+
+def test_unknown_place_is_said_to_be_unknown():
+    nowhere = (math.nan, math.nan, math.nan)
+    assert detection({**OBSERVATION, "position_map": nowhere}) == Detection("chair", 640.0, 210.0, place=None)
 
 
 def test_message_is_what_both_boards_agreed_on():

@@ -249,7 +249,7 @@ graph LR
 map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──(колёса)──► base_footprint ──(URDF)──► корпус и датчики
 ```
 
-**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)).
+**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)). Узел `map_layer` там же запоминает, где на карте стоит мебель, которую видит камера ([ADR-0169](../adr/0169-semantic-map-layer-static-objects.md)); инструменты диалога его пока не спрашивают.
 
 **Навигация.** Nav2: путь строит `planner_server` (Navfn), едет по нему `controller_server` (DWB, 20 Гц), порядок действий держит `bt_navigator`. Общая карта стоимости — карта RTAB-Map, препятствия из `/scan` и запас вокруг них; местная — только лидар.
 
@@ -259,7 +259,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 
 - **`oak-d`** — драйвер `depthai_ros_driver` в пространстве имён `/camera/camera`: цвет 1280×720, глубина, IMU. Поиск меток `apriltag` идёт в том же процессе и пишет `/detections`.
 - **`ceiling-camera`** — вторая камера, `/ceiling_camera/…`: смотрит в потолок и ищет метки на нём. Где какая висит, знает `/ceiling_tags/layout` (его публикует `perception` на Main Pi).
-- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`.
+- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`. Мебель для карты отдаёт `vision-hailo` — `/perception/frames`.
 - **`led-matrix`** — `face_node` собирает лицо (настроение, речь, музыка, события зрения) 25 раз в секунду, кадр панелей уходит в `/panel_image`, драйвер выводит его на светодиоды по SPI. Устройство лица — [`rob_box_animations`](../../src/rob_box_animations/README.md).
 
 Как модель попадает на ускоритель — [ADR-0089](../adr/0089-ai-hat-plus-deployment.md) и [ADR-0112](../adr/0112-hailo-accelerator-seam.md).
@@ -277,6 +277,8 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/detections` | Метки в кадре OAK-D | `oak-d` | `rtabmap`, `perception` |
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
 | `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
+| `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
+| `/map_layer/items` | Где на карте стоит мебель; копит ли её узел и почему нет | `perception` | — |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/avatar/state` | Режим аватара и владельцы прав | `avatar-arbiter` | консоль, `telegram-bot` |

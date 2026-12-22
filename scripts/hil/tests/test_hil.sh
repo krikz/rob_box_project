@@ -639,7 +639,7 @@ check "on: Sound видит /data только как HIL-реестр и чте
     '! grep "^sound|" "$WORK/ssh.log" | grep "/data" | grep -vE "maps-dump.*/data/voice_memory\.db|HIL_WAYPOINT_DB=./data/hil/waypoints\.db."'
 # Оверлей, который применяется на Main Pi, тоже не ссылается на боевые пути.
 check "compose.hil.yaml Main: /maps только из HIL_MAPS_DIR" \
-    '! grep -E "^\s*- \./maps|/data" "$REPO_ROOT/docker/main/compose.hil.yaml" && [ "$(grep -c "HIL_MAPS_DIR:?" "$REPO_ROOT/docker/main/compose.hil.yaml")" -eq 3 ]'
+    '! grep -E "^\s*- \./maps|/data" "$REPO_ROOT/docker/main/compose.hil.yaml" && [ "$(grep -c "HIL_MAPS_DIR:?" "$REPO_ROOT/docker/main/compose.hil.yaml")" -eq 4 ]'
 check "compose.hil.yaml Main: nav2 сохраняет том free_spin (#4475)" \
     'grep -q "/home/ros2/rob_box_project/src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro" "$REPO_ROOT/docker/main/compose.hil.yaml"'
 

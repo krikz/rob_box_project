@@ -11,7 +11,8 @@ Launches:
 2. health_monitor - watches /rosout, publishes on /voice/sound/trigger
 3. battery_state_publisher - /dynamic_joint_states (battery/voltage) -> /battery_state
 4. ceiling_tags_layout - раскладка меток потолка активной карты (/maps/<база>.tags.json) -> /ceiling_tags/layout (#6760)
-5. ceiling_relocalization - поза по метке потолка -> /rtabmap/initialpose (#5896); только при
+5. map_layer - где на активной карте стоят неподвижные предметы -> /map_layer/items и файл слоя (ADR-0169, #4369)
+6. ceiling_relocalization - поза по метке потолка -> /rtabmap/initialpose (#5896); только при
    CEILING_RELOCALIZATION_ENABLED=true (docker/main/.env), когда включать - docs/runbooks/ceiling-tags-survey.md
 
 Мост платы датчиков (perception_bridge -> /sensors/data, /perception/health) здесь не запускается:
@@ -90,6 +91,16 @@ def generate_launch_description():
             executable='ceiling_tags_layout',
             name='ceiling_tags_layout',
             output='screen',
+        ),
+
+        # Слой карты (ADR-0169, #4369). Кадры камеры он сверяет со своими часами: на стенде HIL они - время сима,
+        # переменную ставит docker/main/compose.hil.yaml.
+        Node(
+            package='rob_box_perception',
+            executable='map_layer',
+            name='map_layer',
+            output='screen',
+            parameters=[{'use_sim_time': os.environ.get('USE_SIM_TIME', 'false') == 'true'}],
         ),
 
         # Health Monitor - watches /rosout, publishes status

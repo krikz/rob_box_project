@@ -23,6 +23,7 @@
   <exec_depend>rob_box_core</exec_depend>
   <!-- ADR-0169: слой карты читает сторожа локализации и статистику rtabmap. -->
   <exec_depend>rob_box_nav_common</exec_depend>
+  <exec_depend>rtabmap_msgs</exec_depend>
   <depend>builtin_interfaces</depend>
   <depend>rcl_interfaces</depend>
 

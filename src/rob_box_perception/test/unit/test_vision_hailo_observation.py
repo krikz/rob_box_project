@@ -15,6 +15,7 @@
   7. Точка в base_link / map — от FrameResolver на stamp и frame_id кадра;
      без tf2 / выключено — ``tf_disabled`` и NaN, а не нули (ADR-0130 §7
      этап 1, ADR-0138 поправка 03.11.2026).
+  8. Кадр целиком, и пустой тоже, уходит слою карты (ADR-0169 §2.1).
 
 То же на живых подписках — ``test_pull_subscription_6925.py``.
 
@@ -65,6 +66,7 @@ gaze = importlib.import_module('rob_box_perception.gaze')
 geo = importlib.import_module('rob_box_perception.observation_geometry')
 loader_mod = importlib.import_module('rob_box_perception.vision_hailo_loader')
 frames_mod = importlib.import_module('rob_box_perception.observation_frames')
+camera_frame = importlib.import_module('rob_box_perception.camera_frame')
 
 W, H = 128, 72
 K = (100.0, 100.0, 64.0, 36.0)
@@ -153,6 +155,7 @@ def _bare_node(loader=None, frame=None, real=True, node_class=None):
     node._publisher = _Publisher()
     node._observation_publisher = _Publisher()
     node._frame_clear_pub = _Publisher()
+    node._frame_pub = _Publisher()
     node.output_topic = '/vision/hailo/events'
     clock = _Clock()
     node.get_clock = lambda: clock
@@ -447,6 +450,57 @@ def test_no_depth_gives_no_position_in_robot_frames(msgs):
     [obs] = node._observation_publisher.published
     assert obs.base_link_status == 'no_position'
     assert obs.map_status == 'no_position'
+
+
+# ---------- кадр целиком для слоя карты (ADR-0169 §2.1) ---------------------
+
+#: Камера робота, который стоит в (3, 1) и смотрит вдоль +y карты.
+_ON_MAP = frames_mod.RigidTransform((3.0, 1.0, 0.46), (-math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5)))
+_FACING_Y = pytest.approx((3.0, 1.0, math.pi / 2), abs=1e-3)
+
+
+def test_layer_gets_every_frame_even_an_empty_one(msgs):
+    """По пустому кадру слой и узнаёт, что предмета на месте больше нет."""
+    chair = _event(event_type='object', class_name='chair', class_id=56)
+    fork = _event(event_type='object', class_name='fork', class_id=42)
+    first = _frame(depth_mm=2000)
+    node = _bare_node(loader=_FakeLoader([chair, fork]), frame=first)
+    node._frames = frames_mod.FrameResolver(lambda *a: _ON_MAP)
+    node._tick()
+    node._loader.events = []
+    node._gaze = types.SimpleNamespace(poll_latest=lambda: _frame(stamp=first.stamp + 0.5))
+    node._tick()
+
+    full, empty = [camera_frame.parse(msg.data) for msg in node._frame_pub.published]
+    place = camera_frame.Place(x=3.0, y=3.0, distance_m=2.0, depth_m=2.0)
+    assert full.detections == (camera_frame.Detection('chair', 0.5 * W, 0.3 * W, place),)
+    assert empty.detections == ()
+    assert (full.stamp, empty.stamp) == (first.stamp, first.stamp + 0.5)
+    for told in (full, empty):
+        assert (told.image_width, told.camera, told.camera_status) == (W, _FACING_Y, 'ok')
+
+
+def test_layer_is_told_why_the_place_is_unknown(msgs):
+    node = _bare_node(loader=_FakeLoader([_event()]), frame=_frame())
+    node._tick()
+    [told] = [camera_frame.parse(msg.data) for msg in node._frame_pub.published]
+    assert (told.camera, told.camera_status) == (None, 'tf_disabled')
+    assert told.detections == (camera_frame.Detection('person', 0.5 * W, 0.3 * W, place=None),)
+
+
+def test_weak_detection_is_told_to_nobody(msgs):
+    """Слабее порога - ни рамки в шлеме, ни наблюдения, ни Предмета на карте; сам кадр слою нужен."""
+    node = _bare_node(loader=_FakeLoader([_event(confidence=0.49)]), frame=_frame())
+    node._tick()
+    assert node._publisher.published == node._observation_publisher.published == []
+    [told] = [camera_frame.parse(msg.data) for msg in node._frame_pub.published]
+    assert told.detections == ()
+
+
+def test_layer_gets_no_frames_from_a_stub(msgs):
+    node = _bare_node(loader=_FakeLoader([_event()]), frame=_frame(), real=False)
+    node._tick()
+    assert node._frame_pub.published == []
 
 
 PULL_TF = 'rob_box_perception.utils.pull_tf'

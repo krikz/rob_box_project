@@ -137,6 +137,17 @@ MAIN_BUILDS_NODE = {
             "pub /rtabmap/initialpose",
         },
     ),
+    "rob_box_perception.map_layer_node": (
+        ("-p", "layer_root:={data}"),
+        {
+            "sub /perception/frames",
+            "sub /rtabmap/info",
+            "sub /rtabmap/map",
+            "sub /rtabmap/initialpose",
+            "sub /navigation/localization_guard",
+            "pub /map_layer/items",
+        },
+    ),
 }
 OWN_TEST = {"rob_box_quest.quest_node": "src/rob_box_quest/test/unit/test_quest_node_constructs.py"}
 NOT_A_NODE = {"scripts.configure_respeaker_aec": "настройка микрофона, узла не создаёт"}
@@ -157,10 +168,16 @@ if ros_arguments:
 report = {"constructed": False, "destroyed": False}
 
 
+def topics_of(node):
+    published = [f"pub {publisher.topic_name}" for publisher in node.publishers]
+    return published + [f"sub {subscription.topic_name}" for subscription in node.subscriptions]
+
+
 def construct_class(module, rclpy):
     rclpy.init(args=ros_arguments)
     node = getattr(module, class_name)()
     report["constructed"] = True
+    report["topics"] = topics_of(node)
     names = node.list_parameters([], 0).names
     report["parameters"] = {name: node.get_parameter_or(name).value for name in names}
     node.destroy_node()
@@ -175,8 +192,7 @@ def run_main(module, rclpy):
 
     def instead_of_spin(node, *_args, **_kwargs):
         report["constructed"] = True
-        report["topics"] = [f"pub {p.topic_name}" for p in node.publishers]
-        report["topics"] += [f"sub {s.topic_name}" for s in node.subscriptions]
+        report["topics"] = topics_of(node)
 
     def note_destroy(node):
         report["destroyed"] = True
@@ -324,6 +340,13 @@ def test_node_constructs_and_shuts_down(case: tuple[str, str], reports) -> None:
         )
     if not report["destroyed"]:
         pytest.fail(f"{case[1]} создался, но destroy_node() упал: {report.get('error')}", pytrace=False)
+
+
+def test_map_layer_hears_frames_of_one_node(reports) -> None:
+    """Узел лиц собран из узла предметов. Напиши и он в эту тему - слой прочёл бы его кадры как «предметов нет»."""
+    topic = "pub /perception/frames"
+    writers = [module for (module, _), report in reports.items() if topic in report.get("topics", ())]
+    assert writers == ["rob_box_perception.vision_hailo_node"]
 
 
 @pytest.mark.parametrize(

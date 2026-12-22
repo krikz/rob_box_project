@@ -46,6 +46,9 @@ VERSION = 1
 
 #: Столько без кадра с известным местом камеры — слой не копит, с.
 _NO_CAMERA_SEC = 5.0
+#: Штамп кадра отстоит от часов ноды не больше, с. Иначе он не отсюда: на стенде HIL боевая нода слышит и кадры
+#: симулятора, а снятое в симуляторе не должно попасть в карту мастерской.
+_MAX_FRAME_LAG_SEC = 2.0
 #: Место и счётчики Предметов уточняет каждый кадр: если больше ничего не случилось, публикуем и пишем не чаще, с.
 _REFINED_SEC = 60.0
 
@@ -90,8 +93,8 @@ class MapLayerRunner:
         self._map: Optional[MapId] = None
         self._map_trouble = ""
         self._frame_at = -math.inf
+        self._frame_trouble = ""
         self._camera_at = -math.inf
-        self._camera_status = ""
         self._shown: Tuple[Optional[_Status], Tuple[MapItem, ...]] = (None, ())
         self._shown_at = -math.inf
         self._saved: Tuple[MapItem, ...] = ()
@@ -117,15 +120,15 @@ class MapLayerRunner:
         self._gate.on_pose_set(now)
 
     def on_grid(self, grid: GridView) -> None:
-        """Новая сетка карты."""
+        """Новая сетка карты. Приходит один раз, и чья она — не сказано: смена карты её не сбрасывает."""
         self._grid = grid
 
     def on_frame(self, text: str, now: float) -> None:
         """Сообщение ``/perception/frames``."""
         frame = camera_frame.parse(text)
         self._frame_at = now
-        self._camera_status = frame.camera_status if frame is not None else "сообщение чужого формата"
-        if frame is not None and frame.camera is not None:
+        self._frame_trouble = _trouble_with(frame, now)
+        if not self._frame_trouble:
             self._camera_at = now
             self._feed.put(map_frame(frame, self._view), now)
 
@@ -180,9 +183,7 @@ class MapLayerRunner:
     def _no_camera(self, now: float) -> str:
         if now < self._camera_at + _NO_CAMERA_SEC:
             return ""
-        if now < self._frame_at + _NO_CAMERA_SEC:
-            return f"где камера, неизвестно: {self._camera_status}"
-        return "кадры камеры не приходят"
+        return self._frame_trouble if now < self._frame_at + _NO_CAMERA_SEC else "кадры камеры не приходят"
 
     def _show(self, events: List[LayerEvent], now: float) -> None:
         """Опубликовать и записать слой: перемены — сразу, уточнённые места — раз в минуту."""
@@ -211,6 +212,15 @@ class MapLayerRunner:
             self._log("error", f"слой карты не записан: {error}")
         else:
             self._saved = items
+
+
+def _trouble_with(frame: Optional[camera_frame.CameraFrame], now: float) -> str:
+    """Почему кадр не положить на карту. Пусто — можно."""
+    if frame is None:
+        return "кадры камеры чужого формата"
+    if abs(now - frame.stamp) > _MAX_FRAME_LAG_SEC:
+        return "кадры камеры опаздывают или сняты по другим часам"
+    return f"где камера, неизвестно: {frame.camera_status}" if frame.camera is None else ""
 
 
 def _pose(planar: Planar) -> Pose:

@@ -70,8 +70,9 @@ class Node:
         assert self.said[-1]["collecting"]
         return self
 
-    def frame(self, *detections: Detection, camera=HERE, status: str = "ok") -> None:
-        frame = CameraFrame(self.now, RECORD["image_width"], camera, status, detections)
+    def frame(self, *detections: Detection, camera=HERE, status: str = "ok", age: float = 0.0) -> None:
+        """Кадр, снятый ``age`` секунд назад."""
+        frame = CameraFrame(self.now - age, RECORD["image_width"], camera, status, detections)
         self.runner.on_frame(payload(frame), self.now)
         self.wait(0.2)
 
@@ -142,6 +143,7 @@ def test_says_what_it_waits_for(node):
     then(lambda: None)
     then(lambda: node.frame(camera=None, status="transform_stale"))
     then(lambda: node.runner.on_frame("{}", node.now))
+    then(lambda: node.frame(age=node.now))
     then(node.frame)
     then(lambda: node.runner.on_grid(free_grid()))
     assert whys == [
@@ -154,15 +156,26 @@ def test_says_what_it_waits_for(node):
         "жду покоя",
         "кадры камеры не приходят",
         "где камера, неизвестно: transform_stale",
-        "где камера, неизвестно: сообщение чужого формата",
+        "кадры камеры чужого формата",
+        "кадры камеры опаздывают или сняты по другим часам",
         "но не старим: нет сетки карты",
         "",
     ]
-    assert [message["collecting"] for message in node.said] == [False] * 10 + [True] * 2
+    assert [message["collecting"] for message in node.said] == [False] * 11 + [True] * 2
     assert node.told("info")[-2:] == [
         "карта home: коплю предметы, но не старим: нет сетки карты",
         "карта home: коплю предметы",
     ]
+
+
+@pytest.mark.parametrize("age, hits", [(1.0, 5), (-1.0, 5), (5.0, None), (-5.0, None)])
+def test_only_frames_of_these_clocks_reach_the_map(node, age, hits):
+    """Боевая нода слышит и симулятор стенда: его кадры на других часах и в карту мастерской попасть не должны."""
+    node.localize()
+    for camera in (HERE, HERE, HERE, HERE, ASIDE):
+        node.frame(COUCH, camera=camera, age=age)
+    node.look_away()
+    assert node.items() == ([] if hits is None else [("couch", CONFIRMED, hits)])
 
 
 @pytest.mark.parametrize("update", [MapUpdate(), MapUpdate(base=HERE), MapUpdate(path_m=7.0)])

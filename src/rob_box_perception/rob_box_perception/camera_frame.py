@@ -14,8 +14,9 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 TOPIC = "/perception/frames"
 VERSION = 1
@@ -53,6 +54,20 @@ class CameraFrame:
     #: Слово из ``observation_frames.FRAME_STATUSES``.
     camera_status: str
     detections: Tuple[Detection, ...] = ()
+
+
+def detection(observation: Mapping[str, Any]) -> Detection:
+    """Рамка из наблюдения детектора — полей ``Observation.msg``. Точка в ``map`` неизвестна — там NaN."""
+    x, y, _ = map(float, observation["position_map"])
+    place = None
+    if not math.isnan(x):
+        place = Place(x, y, distance_m=float(observation["distance_m"]), depth_m=float(observation["position"][2]))
+    return Detection(
+        class_name=observation["class_name"],
+        center_px=float(observation["bbox_cx_px"]),
+        width_px=float(observation["bbox_w_px"]),
+        place=place,
+    )
 
 
 def payload(frame: CameraFrame) -> str:

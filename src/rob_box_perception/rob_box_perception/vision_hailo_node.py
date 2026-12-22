@@ -12,6 +12,7 @@ Executable Format) модели на NPU, публикует результат 
                                      --> [post-process with unproject]
                                      --> /vision/hailo/events
                                      --> /perception/observations (ADR-0138)
+                                     --> /perception/frames (ADR-0169 §2.1)
                                                        |
                                                        v
                                           [context_aggregator_node]
@@ -64,6 +65,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
+from rob_box_perception import camera_frame
 from rob_box_perception.gaze import (
     DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
     GazeSourceUnavailable,
@@ -198,6 +200,10 @@ class VisionHailoNode(Node):
     #: факта ``/vision/frame_clear``. Тему пишут два узла, и «нет лиц» не
     #: значит «нет людей»: человек может стоять спиной (#6955).
     ABSENT_CLASS: str = 'person'
+
+    #: Тема, куда узел кладёт каждый обработанный кадр целиком: по ней слой
+    #: карты видит, что предмета на месте нет (ADR-0169 §2.1). Пусто — не кладёт.
+    FRAMES_TOPIC: str = camera_frame.TOPIC
 
     # Выход при потере инференса (issue #5365). Значения заданы и на уровне
     # класса: тесты собирают ноду через __new__, минуя __init__.
@@ -371,6 +377,10 @@ class VisionHailoNode(Node):
                 'отключена до сборки rob_box_perception_msgs через colcon.'
             )
             self._observation_publisher = None
+
+        self._frame_pub = (
+            self.create_publisher(String, self.FRAMES_TOPIC, 10) if self.FRAMES_TOPIC else None
+        )
 
         # ============ base_link / map для наблюдений ============
         self._frames = self._make_frame_resolver()
@@ -576,14 +586,24 @@ class VisionHailoNode(Node):
         # loop), пустая комната снова красила бы контейнер unhealthy — ровно
         # регресс issue #2703.
         self._heartbeat.beat()
+        self._publish_results(raw_events, frame)
 
-        # Один stamp на кадр: по нему получатели собирают детекции кадра
-        # вместе — рамки в шлеме, счёт людей у лица робота (#6955).
+    def _publish_results(
+        self, raw_events: List[Dict[str, Any]], frame: Optional[Any],
+    ) -> None:
+        """Всё, что узел говорит об одном кадре.
+
+        Один stamp на кадр: по нему получатели собирают детекции кадра
+        вместе — рамки в шлеме, счёт людей у лица робота (#6955).
+        """
         stamp = self.get_clock().now().to_msg()
         self._publish_frame_clear(raw_events, frame, stamp)
-        filtered = filter_by_confidence(raw_events, self.confidence_threshold)
-        for event_dict in filtered:
-            self._publish_event(event_dict, frame, stamp)
+        observations = []
+        for event_dict in filter_by_confidence(raw_events, self.confidence_threshold):
+            observation = self._publish_event(event_dict, frame, stamp)
+            if observation is not None:
+                observations.append(observation)
+        self._publish_frame(frame, observations)
 
     def _exit_if_inference_is_lost(self, exc: BaseException) -> None:
         """Инференс работал и не возвращается — выйти из процесса (issue #5365).
@@ -642,14 +662,35 @@ class VisionHailoNode(Node):
         ))
         pub.publish(msg)
 
+    def _publish_frame(
+        self, frame: Optional[Any], observations: List[Dict[str, Any]],
+    ) -> None:
+        """Кадр целиком, и пустой тоже, — слою карты (``FRAMES_TOPIC``)."""
+        pub = getattr(self, '_frame_pub', None)
+        if frame is None or pub is None:
+            return
+        camera, camera_status = self._frames.camera_in_map(frame.frame_id, frame.stamp)
+        msg = String()
+        msg.data = camera_frame.payload(camera_frame.CameraFrame(
+            stamp=frame.stamp,
+            image_width=frame.original_w,
+            camera=camera,
+            camera_status=camera_status,
+            detections=tuple(map(camera_frame.detection, observations)),
+        ))
+        pub.publish(msg)
+
     # ----------------------------------------------------------------
     # Helpers
     # ----------------------------------------------------------------
 
     def _publish_event(
         self, event_dict: Dict[str, Any], frame: Optional[Any], stamp: Any,
-    ) -> None:
+    ) -> Optional[Dict[str, Any]]:
         """Опубликовать VisionEvent и, если есть кадр, Observation (ADR-0138).
+
+        Возвращает наблюдение с точками в base_link / map (поля Observation.msg)
+        или None: событие выдумано или класс не из ``OBSERVATION_CLASSES``.
 
         ``frame`` — ``gaze.Frame``, на котором сделана детекция. Для
         детекций из реального кадра ``VisionEvent.distance_m`` берётся из
@@ -660,7 +701,7 @@ class VisionHailoNode(Node):
         ``stamp`` — время публикации кадра, одно на все его события.
         """
         if self._publisher is None or VisionEventMsg is None:
-            return
+            return None
         observation = None
         if frame is not None and not is_stub_event(event_dict):
             observation = build_observation(
@@ -682,14 +723,17 @@ class VisionHailoNode(Node):
             setattr(msg, field, norm[field])
         self._publisher.publish(msg)
 
-        if observation is not None:
-            self._publish_observation(observation, frame)
+        if observation is None:
+            return None
+        observation.update(self._frames.resolve(
+            frame.frame_id, frame.stamp,
+            observation['position'], observation['position_valid'],
+        ))
+        self._publish_observation(observation, frame)
+        return observation
 
     def _publish_observation(self, observation: Dict[str, Any], frame: Any) -> None:
-        """Observation-dict → msg; header = stamp и frame_id КАДРА.
-
-        Точки в base_link / map — от ``self._frames`` на stamp кадра.
-        """
+        """Observation-dict → msg; header = stamp и frame_id КАДРА."""
         if self._observation_publisher is None or ObservationMsg is None:
             return
         msg = ObservationMsg()
@@ -700,10 +744,6 @@ class VisionHailoNode(Node):
         msg.header.stamp.sec = sec
         msg.header.stamp.nanosec = nanosec
         msg.header.frame_id = frame.frame_id
-        observation = dict(observation, **self._frames.resolve(
-            frame.frame_id, frame.stamp,
-            observation['position'], observation['position_valid'],
-        ))
         for field in OBSERVATION_FIELDS:
             if field in _POINT_FIELDS:
                 point = getattr(msg, field)
