@@ -302,6 +302,7 @@ def test_ok_under_the_old_unblurred_preview_does_not_approve_the_copy(tmp_path):
 ENGINE_WITH_LIBRARY_BLUR = {
     "550a78280fa166d5e7042b0a5e6e38c4e62c5a09": "feed-studio#35",
     "bc4d8a4aad33d979855448e4eb3ecae2aaeb49f0": "feed-studio#36 поверх #35",
+    "d092dc48b6fe8ba87e2c4429ea06a5e042dbe48a": "feed-studio#37 поверх #36",
 }
 
 
