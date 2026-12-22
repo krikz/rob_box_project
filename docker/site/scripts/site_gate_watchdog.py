@@ -27,7 +27,11 @@
   нет дольше 5 с) или служба руля не видна — и так дольше ``SITE_WATCHDOG_SILENCE_S`` → ворота: стоп,
   ``SITE_WATCHDOG_HOLD_S``, старт;
 * робот на стенде HIL (поле ``hil`` в ``/healthz`` консоли, #6565) — молчание одометрии не беда: ``ros2-control``
-  робота на стенде остановлен, пока не поднимутся контроллеры сима. Невидимая служба руля — беда и на стенде;
+  робота на стенде остановлен, пока не поднимутся контроллеры сима. Так же ``SITE_WATCHDOG_HIL_GRACE_S`` после того,
+  как стенд пропал из ``/healthz``: между прогонами сим перезапускается, ``/hil/state`` молчит 50–60 с — на волосок от
+  минуты беды (22.12.2026 08:39–08:45Z). Окно ``hil.sh on`` до первого ``/hil/state`` (60–80 с; 20.12 13:17:37Z и
+  22.12 06:50:43Z — лишний перезапуск ворот) отсрочка не закрывает: стенда перед ним не было. Невидимая служба руля —
+  беда и на стенде;
 * каждое действие — не чаще раза в ``SITE_WATCHDOG_COOLDOWN_S`` и не больше ``SITE_WATCHDOG_MAX_ATTEMPTS`` раз на одну
   беду: беда кончается, когда роутер снова здоров / робот снова слышен со службой; дальше — только журнал;
 * без соединения шлюза (робот выключен, нет сети, шлюз завис), при нескольких шлюзах и без ответа консоли — только
@@ -86,6 +90,9 @@ class Settings:
     cooldown_s: float = 300.0
     max_attempts: int = 3
     report_every_s: float = 600.0
+    # Стенд HIL пропал из /healthz консоли — столько ещё молчание одометрии считается стендом: сим перезапускается
+    # между прогонами (/hil/state молчит 50–60 с), а hil.sh off возвращает ros2-control робота за десятки секунд.
+    hil_grace_s: float = 120.0
 
 
 @dataclass(frozen=True)
@@ -241,8 +248,10 @@ class GateGuard:
         self._born: dict[str, float] = {}
         self._births: list[float] = []
         self._trouble_since: float | None = None
+        self._hil_seen_at: float | None = None
 
     def step(self, now: float, seen: Observation, verdict: Verdict) -> None:
+        hil_ago = self._hil_ago(now, seen)
         if seen.links_error is not None:
             self._trouble_since = None
             self._journal.say(verdict, now, "no_links_info", f"{seen.links_error} — ворота не трогаю")
@@ -277,11 +286,23 @@ class GateGuard:
                 f"консоль не ответила ({seen.console_error}) — не знаю, слышен ли робот; ворота не трогаю",
             )
             return
-        trouble = trouble_text(seen.robot_age_ms, seen.supervisor_service, seen.hil_on)
+        trouble = trouble_text(seen.robot_age_ms, seen.supervisor_service, hil_ago is not None)
         if trouble is None:
-            self._on_robot_ok(verdict, now, seen)
+            self._on_robot_ok(verdict, now, seen, hil_ago)
         else:
             self._on_trouble(verdict, now, trouble)
+
+    def _hil_ago(self, now: float, seen: Observation) -> float | None:
+        """Сколько секунд назад консоль видела стенд HIL; ``None`` — не видела или это было ``hil_grace_s`` и раньше.
+
+        Между прогонами стенда сим перезапускается: ``/hil/state`` молчит 50–60 с, одометрия — на секунды дольше
+        (22.12.2026 08:39–08:45Z). Пока стенд был недавно, молчание одометрии — тоже стенд.
+        """
+        if seen.hil_on:
+            self._hil_seen_at = now
+        if self._hil_seen_at is None or now - self._hil_seen_at >= self._settings.hil_grace_s:
+            return None
+        return now - self._hil_seen_at
 
     def _track(self, now: float, links: tuple[str, ...]) -> None:
         """Возраст соединений: новое соединение (новый порт ворот) — новый сеанс шлюза."""
@@ -294,16 +315,21 @@ class GateGuard:
         oldest = now - self._settings.report_every_s
         self._births = [born for born in self._births if born >= oldest]
 
-    def _on_robot_ok(self, verdict: Verdict, now: float, seen: Observation) -> None:
+    def _on_robot_ok(self, verdict: Verdict, now: float, seen: Observation, hil_ago: float | None) -> None:
         self._trouble_since = None
         link_age = now - min(self._born.values())
-        if seen.hil_on and trouble_text(seen.robot_age_ms, seen.supervisor_service) is not None:
+        if hil_ago is not None and trouble_text(seen.robot_age_ms, seen.supervisor_service) is not None:
+            where = (
+                "робот на стенде HIL (консоль слышит /hil/state)"
+                if seen.hil_on
+                else f"стенд HIL был {hil_ago:.0f} с назад (сим перезапускается между прогонами или стенд снимают)"
+            )
             self._journal.say(
                 verdict,
                 now,
                 "hil",
-                "робот на стенде HIL (консоль слышит /hil/state): одометрия молчит по замыслу стенда, служба руля"
-                f" видна; соединение шлюза видно {link_age:.0f} с — ворота не трогаю",
+                f"{where}: одометрия молчит по замыслу стенда, служба руля видна; соединение шлюза видно"
+                f" {link_age:.0f} с — ворота не трогаю",
             )
             return
         if self._attempts.count and self._attempts.last is not None:
@@ -620,6 +646,7 @@ class Config:
             router_stall_s=_number(env, "SITE_WATCHDOG_ROUTER_STALL_S", 60.0),
             cooldown_s=_number(env, "SITE_WATCHDOG_COOLDOWN_S", 300.0),
             max_attempts=_integer(env, "SITE_WATCHDOG_MAX_ATTEMPTS", 3),
+            hil_grace_s=_number(env, "SITE_WATCHDOG_HIL_GRACE_S", 120.0),
         )
         return cls(
             mode=mode,
@@ -642,7 +669,7 @@ class Config:
             f" консоль {self.console_health}, режим {self.mode}; ворота — после {settings.silence_s:g} с без робота"
             f" при соединении не моложе {settings.session_min_s:g} с (пауза {self.hold_s:g} с), роутер — после"
             f" {settings.router_stall_s:g} с unhealthy; не чаще раза в {settings.cooldown_s:g} с, не больше"
-            f" {settings.max_attempts} раз на беду"
+            f" {settings.max_attempts} раз на беду; стенд HIL прощает молчание одометрии ещё {settings.hil_grace_s:g} с"
         )
 
 
