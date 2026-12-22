@@ -523,12 +523,12 @@
 | `docs/architecture/tts-picker-ros-path.md` | 1 | прочее 1 | 272 |
 | `docs/deployment/DEPLOYMENT_WORKFLOW.md` | 9 | теги 8, окружение ROS 1 | 155, 164, 175, 176, 177, 562, 629, 630, 1058 |
 | `docs/deployment/hailo-vendor-artifacts.md` | 4 | Python 3.10 4 | 29, 84, 114, 135 |
-| `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980 |
+| `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980. **Исполнено (Юнга, 22.12):** удалён, точка входа — `AGENTS.md` |
 | `docs/development/DOCKER_STANDARDS.md` | 12 | окружение ROS 5, теги 4, прочее 3 | 145, 146, 150, 164, 330, 343, 386, 511, 512, 517, 558, 561 |
 | `docs/development/DOCKER_SUBMODULE_CACHE.md` | 1 | окружение ROS 1 | 22 |
 | `docs/development/DOCKER_TAG_MANAGEMENT.md` | 10 | теги 10 | 11, 12, 13, 58, 59, 60, 182, 255, 256, 257 |
-| `docs/development/STAGE_1_TESTING_GUIDE.md` | 1 | прочее 1 | 365 |
-| `docs/development/agents/structure-agent.md` | 1 | окружение ROS 1 | 191 |
+| `docs/development/STAGE_1_TESTING_GUIDE.md` | 1 | прочее 1 | 365. **Исполнено (Юнга, 22.12):** удалён |
+| `docs/development/agents/structure-agent.md` | 1 | окружение ROS 1 | 191. **Исполнено (Юнга, 22.12):** удалён |
 | `docs/e2e/night-voice-marathon.md` | 1 | окружение ROS 1 | 524 |
 | `docs/e2e/turn_occasion_scenario.md` | 4 | окружение ROS 4 | 527, 529, 538, 578 |
 | `docs/packages/MAPPING_COMMANDS_TESTING.md` | 3 | окружение ROS 2, теги 1 | 112, 129, 147 |

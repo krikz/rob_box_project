@@ -363,7 +363,6 @@ cd ~/rob_box_project
 
 - **CI/CD Pipeline:** `docs/CI_CD_PIPELINE.md`
 - **Docker Standards:** `docs/development/DOCKER_STANDARDS.md`
-- **Agent Guide:** `docs/development/AGENT_GUIDE.md`
 - **Zenoh Cloud Namespaces:** `docs/architecture/ZENOH_CLOUD_NAMESPACES.md`
 - **GitHub Actions Workflows:** `.github/workflows/`
 

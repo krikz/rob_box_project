@@ -88,7 +88,7 @@ COPY src/ros2leds/led_matrix_driver /ws/src/led_matrix_driver
 
 Запустите скрипт проверки:
 ```bash
-./scripts/test_submodule_cache_invalidation.sh
+./scripts/testing/test_submodule_cache_invalidation.sh
 ```
 
 Скрипт проверяет:

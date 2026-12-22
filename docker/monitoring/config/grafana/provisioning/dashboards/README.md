@@ -161,7 +161,7 @@ Use all 4 dashboards on separate monitors to show:
 
 - [Main Monitoring Guide](../../../../../../docs/guides/MONITORING_SYSTEM.md)
 - [Quick Reference](../../../../../../docs/guides/MONITORING_QUICK_REF.md)
-- [Agent Guide](../../../../../../docs/development/AGENT_GUIDE.md)
+- [System Overview](../../../../../../docs/architecture/SYSTEM_OVERVIEW.md)
 
 ## 📝 Version Info
 

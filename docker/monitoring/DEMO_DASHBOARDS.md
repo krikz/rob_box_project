@@ -250,7 +250,7 @@ http://10.1.1.10:3000/d/rob_box_demo_4?kiosk
 
 - [Система мониторинга](../../docs/guides/MONITORING_SYSTEM.md) — полная документация
 - [Краткий справочник](../../docs/MONITORING_QUICK_REF.md) — команды и настройка
-- [AGENT_GUIDE.md](../../docs/development/AGENT_GUIDE.md) — архитектура системы
+- [SYSTEM_OVERVIEW.md](../../docs/architecture/SYSTEM_OVERVIEW.md) — архитектура системы
 
 ---
 

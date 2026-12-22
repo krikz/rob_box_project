@@ -118,7 +118,7 @@
 | `AGENTS.md`, «Где это уже записано» | ссылка `docs/adr/0013-incremental-delivery-over-big-bang.md` битая: файл переименован в `AF-0013-…`, а номер `0013` теперь у `0013-respeaker-dsp-tuning-mix-ch0.md` | измерено (link-check) | шаг 2, согласовать с ADR-0162 (тот же файл) |
 | `README.md` | битые пути `docker/monitor_system.sh`, `scripts/setup/setup_vision_pi.sh:setup_autostart` (второй — ссылка на функцию, не битая) | измерено | шаг 2 |
 | `docs/guides/POWER_MANAGEMENT.md:93,110,180` | 3–5S/4S LiPo — это про HAT питания RPi, не про батарею робота | по коду; **не ошибка**, но читается как противоречие | пометить контекст в шаге 2 |
-| Точки входа «как работать» | `AGENTS.md`, `CONTRIBUTING.md` (983 строки), `.github/copilot-instructions.md` (сейчас «главное» в нём — `.agents/skills/context-engineering` и метка `source:gsd`), `.cursorrules`, `docs/development/AGENT_GUIDE.md` (1172 строки), `CONTEXT.md`. Шесть мест, разные правила | по коду | одна точка входа — `AGENTS.md` (§3), остальные ссылаются на неё; согласовать с ADR-0162 |
+| Точки входа «как работать» | `AGENTS.md`, `CONTRIBUTING.md` (983 строки), `.github/copilot-instructions.md` (сейчас «главное» в нём — `.agents/skills/context-engineering` и метка `source:gsd`), `.cursorrules`, `docs/development/AGENT_GUIDE.md` (1172 строки), `CONTEXT.md`. Шесть мест, разные правила | по коду | одна точка входа — `AGENTS.md` (§3), остальные ссылаются на неё; согласовать с ADR-0162. `AGENT_GUIDE.md` удалён 22.12.2026 |
 | Корень репо | `SPEC_CURRENT.md` (версия 2.0 от 27.07, ветка `feature/harness-p0-foundation`), `PRD.md` (19.02), `progress.md` («обновляется агентами после каждой задачи»; последний раз 16.09), `BLOCKERS.md` (21.07, test-bench MiniMax), `TEST_BENCH.md` (21.07), `VESC_TIMEOUT_FIX_CHANGELOG.md` (08.11.2025), `ROADMAP.md` (24.07), `ROADMAP_SIMPLE.md` (13.01), `CHANGELOG.md` (16.09) | измерено (даты); суть — по коду | в `docs/archive/root/`; `CHANGELOG`/`ROADMAP` — решать Шифу (§6) |
 | `docs/README.md` до этого PR | последняя правка 21.07; нет ADR, research, plans, runbooks, Sound Pi | измерено | заменён в этом PR |
 
@@ -184,7 +184,7 @@ architecture/ (корень)    — машинные файлы CI (ownership.ym
 | `docs/reports/` (65) | **архив**: всё старше 01.10 (живые ссылки из кода — 10 файлов — переписать или оставить файл) | 6 |
 | `docs/analysis/`, `investigations/`, `recon/`, `diagnostics/` | **→ research** (живое) / **архив** | 7 |
 | `grant/`, `retros/`, `verification/`, `testing/`, `integration/`, `prompts/`, `voice/` | **архив** | 7 |
-| `docs/development/` | **разобрать**: стандарты Docker и сборки (на них ссылаются CI и README) → `guides/`, остальное → архив | 8 |
+| `docs/development/` | **разобрать**: стандарты Docker и сборки (на них ссылаются CI и README) → `guides/`, остальное → архив. **22.12.2026:** остальное удалено без архива — история в git (правило владельца «что не используется — удаляем»); переезд стандартов в `guides/` не сделан | 8 |
 | `docs/deployment/`, `docs/e2e/` | **→ runbooks** | 8 |
 | `docs/api/` | **→ architecture** | 8 |
 | Корневые `SPEC_CURRENT.md`, `PRD.md`, `progress.md`, `BLOCKERS.md`, `TEST_BENCH.md`, `VESC_TIMEOUT_FIX_CHANGELOG.md`, `ROADMAP_SIMPLE.md` | **архив** `docs/archive/root/` | 9 |

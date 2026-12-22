@@ -46,7 +46,7 @@
 
 | Каталог | Что будет |
 |---|---|
-| [development/](development/) | живое (Docker-стандарты, сборка, тесты, линт) → `guides/`, остальное → архив |
+| [development/](development/) | разобран 22.12.2026: остались стандарты Docker, кеш сборки и субмодули, линтеры, стиль Python; остальное удалено. Они → `guides/` |
 | [deployment/](deployment/) | → `runbooks/` |
 | [api/](api/) | → `architecture/` |
 | [analysis/](analysis/), [investigations/](investigations/), [recon/](recon/); `diagnostics/` удалён 09.11.2026 (ADR-0163) | → `research/` или архив |

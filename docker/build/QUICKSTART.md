@@ -438,7 +438,7 @@ sudo systemctl restart docker
 - 📖 Полная документация: [README.md](README.md)
 - 🔧 Troubleshooting: [README.md#troubleshooting](README.md#troubleshooting)
 - 🏗️ Архитектура: [README.md#архитектура](README.md#архитектура)
-- 🤖 AI агенты: [../docs/development/AGENT_GUIDE.md](../docs/development/AGENT_GUIDE.md)
+- 🤖 Правила репозитория: [AGENTS.md](../../AGENTS.md)
 
 ---
 

@@ -68,4 +68,4 @@ python3 scripts/testing/test_monitoring_config.py
 - [Docker Management Guide](build/README_DOCKER_MANAGEMENT.md) - Comprehensive Docker documentation
 - [CI/CD Pipeline](../docs/CI_CD_PIPELINE.md)
 - [Docker Standards](../docs/development/DOCKER_STANDARDS.md)
-- [Agent Guide](../docs/development/AGENT_GUIDE.md)
+- [AGENTS.md](../AGENTS.md)
