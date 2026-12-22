@@ -80,18 +80,6 @@ MAIN_MENU_KEYBOARD = InlineKeyboardMarkup(
     ]
 )
 
-# ─── Confirm dangerous action ────────────────────────────────────────────────
-
-CONFIRM_KEYBOARD = InlineKeyboardMarkup(
-    [
-        [
-            InlineKeyboardButton("✅ Да", callback_data="confirm:yes"),
-            InlineKeyboardButton("❌ Нет", callback_data="confirm:no"),
-        ],
-    ]
-)
-
-
 # ─── Movement velocity presets ────────────────────────────────────────────────
 
 # callback_data "move:*" → (linear_x, angular_z)

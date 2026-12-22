@@ -332,10 +332,9 @@ jobs:
           python3 -c "import aiohttp, telegram"
           TG_DIR="${{ github.workspace }}/test_ws/src/rob_box_telegram"
           TG_FAILED=0
-          TG_FILES=()
-          for TG_TEST in "$TG_DIR"/test/test_*.py; do
-            [ -f "$TG_TEST" ] && TG_FILES+=("$TG_TEST")
-          done
+          # find, а не test/test_*.py: test/unit/ с 25.08 лежал рядом и не шёл ни в одном прогоне.
+          mapfile -t TG_FILES < <(find "$TG_DIR/test" -name 'test_*.py' | sort)
+          [ "${#TG_FILES[@]}" -gt 0 ] || { echo "❌ rob_box_telegram: тесты не найдены"; TG_FAILED=1; }
           pf_run rob_box_telegram "$TG_DIR" 120 "" "${TG_FILES[@]}"
           for TG_TEST in "${TG_FILES[@]}"; do
             [ "$(pf_rc "$TG_TEST")" = "0" ] \
