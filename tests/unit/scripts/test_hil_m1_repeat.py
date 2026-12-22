@@ -1066,6 +1066,21 @@ def test_hil_lock_ownership_requires_exact_token_and_map_path(found, expected):
     assert result.returncode == expected, result.stderr
 
 
+def test_watchdog_log_is_pulled_before_off():
+    """22.12, Depot за стеной: STATUS_CANCELED в route.log — клиент; кто снял цель, видно только в журнале сторожа
+    продвижения, а контейнер HIL пересоздаётся на off и его docker logs пусты. Журнал берётся в pull_before_off."""
+    script = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
+    pull = script[script.index("pull_before_off() {"):script.index("\ncleanup() {")]
+    assert 'WATCHDOG_CONTAINER="${M1_WATCHDOG_CONTAINER:-followpath-watchdog}"' in script
+    assert '"$ART/followpath_watchdog.log"' in pull
+    assert pull.index('"$ART/nav2.log"') < pull.index('"$ART/followpath_watchdog.log"')
+    assert "WATCHDOG_CANCEL" in pull
+    # журнала сторожа нет — это не провал артефактов: условие ARTIFACTS_ON_HOST его не требует
+    cond = pull[pull.index("if [ -s \"$ART/route.log\" ]"):]
+    cond = cond[:cond.index("then")]
+    assert "followpath_watchdog.log" not in cond
+
+
 def test_off_ok_and_missing_bag_are_different_codes(tmp_path):
     """off прошёл, bag не доехал — 52, не 50 и не маскарад CLEANUP_FAILED."""
     result = _cleanup_harness(tmp_path, pull_rc=1, off_rc=0)
