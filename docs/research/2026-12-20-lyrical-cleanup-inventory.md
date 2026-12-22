@@ -196,7 +196,7 @@
 |---|---|---|
 | `python-version: '3.10'  # ROS Humble uses Python 3.10` — `G-Lint Code.yml:63,170,688,736`, `G-CC-Ref-Remote-Verify.yml:53` | по коду. В `G-Lint Code` на Python 3.10 идут четыре задачи: «Python Code Quality», «Offline Unit Tests», «Offline Unit Tests — tests/unit 1–4», «Repo Guards (lint)». Python робота на Lyrical — 3.14 | при переключении: 3.14. До него код ветки обязан жить на обоих **Исполнено:** #6810 (офлайн-тесты на CPython 3.14.11 — зелёные) |
 | `runs-on: ubuntu-22.04` — девять задач в восьми workflow: `G-Bridge-Protocol-Drift`, `G-Check-Container-Status-Tests`, `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-Run Tests` ×2, `G-TTS-Provider-Tests`, `G-WebXR-gltf-verify` | по коду | при переключении: образ CI Lyrical или `ubuntu-24.04` **Исполнено:** #6814 (`ubuntu-24.04`; задаче проверки контейнеров — свой Python, системный на 24.04 под PEP 668) |
-| `G-Dialog-Core-Package.yml:12` — «3.10 — Python робота (ROS Humble)» в матрице | по коду | добавить 3.14, 3.10 снять после переключения — Баюн |
+| `G-Dialog-Core-Package.yml:12` — «3.10 — Python робота (ROS Humble)» в матрице | по коду | добавить 3.14, 3.10 снять после переключения — Баюн **Исполнено:** #6853 — workflow удалён целиком: тесты копии ядра гоняет CI ядра (3.10–3.14), `tests/unit/dialog` на пине — Offline Unit Tests (3.14) |
 | `B-Build CI Image.yml:6-15` — правила тегов «пока develop и main на Humble» | по коду: в файле написано «пересмотреть» | при слиянии ветки в develop **Исполнено:** #6809 — источник `develop`, теги те же; первая сборка из `develop` 21.12 (50904343885) — smoke-тест прошёл |
 | Имена задач и ссылки «Unit Tests (ROS2 Humble)» в комментариях `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard`, `G-PR-Contract-Drift-Bot`, `G-TTS-Provider-Tests`, `G-Run Tests.yml:872` | по коду: задача уже называется «Unit Tests (ROS2 Lyrical)» | поправить текст **Исполнено:** `G-Dialog-Core-Package`, `G-Dialog-Core-Pin-Guard` — #6828; в `G-TTS-Provider-Tests` строки уже нет; `G-PR-Contract-Drift-Bot:7` и `G-Run Tests` («до 13.12.2026 … внутри Unit Tests (ROS2 Humble)») — история, оставлены |
 | `L-Deploy and Verify.yml:190,217` — образы `*-humble-latest`, `voice-resources-humble-local` в комментариях | по коду | поправить текст **Оставлено (Боцман):** это записи инцидентов #1379 и #4653 — имена образов тех дней; переписать — исказить историю |
@@ -269,7 +269,7 @@
 
 ### 6.4. Что робот говорит о себе
 
-`src/rob_box_voice/dataset/robbox_voice_20251012_213913_qa.json:196` и `…_sentences.txt:124-125`: «Я работаю на ROS2 Humble с Ubuntu 24.04 ARM64». По коду: набор данных голоса от 12.10.2025; читает ли его что-то на роботе, не проверял. Баюн: если набор попадает в ответы — поправить при переключении.
+`src/rob_box_voice/dataset/robbox_voice_20251012_213913_qa.json:196` и `…_sentences.txt:124-125`: «Я работаю на ROS2 Humble с Ubuntu 24.04 ARM64». По коду: набор данных голоса от 12.10.2025; читает ли его что-то на роботе, не проверял. Баюн: если набор попадает в ответы — поправить при переключении. **Исполнено:** #6820 — набор обучения своего голоса (`dataset/`, `training/`) роботом не читался и удалён.
 
 ---
 
