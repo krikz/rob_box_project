@@ -90,15 +90,22 @@ def test_pattern_sees_a_cli_call_and_skips_pgrep_pattern() -> None:
     assert not ROS_CLI_CALL.search("pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1")
 
 
-#: Узлы ``perception`` на Main Pi; ``ceiling_tags_layout`` — раскладка меток потолка активной карты (#6760).
-PERCEPTION_NODES = ("context_aggregator", "battery_state_publisher", "health_monitor", "ceiling_tags_layout")
+#: Узлы ``perception`` на Main Pi; ``ceiling_tags_layout`` — раскладка меток потолка активной карты (#6760),
+#: ``map_layer`` — неподвижные предметы на ней (ADR-0169, #4369).
+PERCEPTION_NODES = (
+    "context_aggregator",
+    "battery_state_publisher",
+    "health_monitor",
+    "ceiling_tags_layout",
+    "map_layer",
+)
 
 
 def test_perception_checks_each_of_its_nodes_and_the_bridge_lives_on_sound_pi() -> None:
     """Проба ``perception`` на Main Pi называет все свои узлы; мост платы датчиков проверяет ``sensor-bridge``.
 
-    Узлы одного образа: на Main Pi launch поднимает четыре узла (#3869: моста там больше нет), на Sound Pi сервис
-    ``sensor-bridge`` запускает один мост. Робот, 13.12.2026 05:00Z: каждый шаблон находит в контейнере
+    Узлы одного образа: на Main Pi launch поднимает ``PERCEPTION_NODES`` (#3869: моста там больше нет), на Sound Pi
+    сервис ``sensor-bridge`` запускает один мост. Робот, 13.12.2026 05:00Z: каждый шаблон находит в контейнере
     ``perception`` ровно один процесс.
     """
     main = _healthchecks(REPO_ROOT / "docker" / "main" / "docker-compose.yaml")

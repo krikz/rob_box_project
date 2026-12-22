@@ -68,6 +68,9 @@ setup(
             # CEILING_RELOCALIZATION_ENABLED=true (docker/main/.env), сам узел по умолчанию выключен.
             'ceiling_relocalization = '
             'rob_box_perception.ceiling_relocalization_node:main',
+            # #4369: где на активной карте стоят неподвижные предметы - /map_layer/items и файл слоя на карту.
+            'map_layer = '
+            'rob_box_perception.map_layer_node:main',
         ],
     },
 )

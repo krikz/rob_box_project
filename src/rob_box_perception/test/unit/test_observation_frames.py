@@ -13,6 +13,8 @@
   5. Адаптер Tf2Lookup над фейковым tf-буфером: нет цепочки — сразу
      ``NoTransform`` без ожидания; исключения tf2 → статусы модуля.
   6. Словарь статусов описан в Observation.msg.
+  7. Камера на карте для слоя (ADR-0169 §2.1): место, куда смотрит, и те же
+     честные статусы.
 
 Запуск:
     python -m pytest src/rob_box_perception/test/unit/test_observation_frames.py -v --no-cov
@@ -154,6 +156,7 @@ def test_one_lookup_per_frame_and_target():
     resolver = fr.FrameResolver(lookup)
     for _ in range(3):  # три детекции одного кадра
         resolver.resolve(SRC, 10.0, (0.0, 0.0, 2.0), True)
+    resolver.camera_in_map(SRC, 10.0)
     assert len(lookup.calls) == 2
     resolver.resolve(SRC, 10.1, (0.0, 0.0, 2.0), True)  # следующий кадр
     assert len(lookup.calls) == 4
@@ -163,6 +166,31 @@ def test_negative_timeout_clamped_to_zero():
     lookup = _FakeLookup({'base_link': CAMERA, 'map': MAP_FROM_CAMERA})
     fr.FrameResolver(lookup, timeout_sec=-1.0).resolve(SRC, 1.0, (0.0, 0.0, 1.0), True)
     assert all(call[3] == 0.0 for call in lookup.calls)
+
+
+# ---------- камера на карте -----------------------------------------------
+
+#: Робот стоит в (3, 1) и смотрит вдоль +y карты.
+MAP_FROM_TURNED_CAMERA = fr.RigidTransform(
+    translation=(3.0, 1.0, 0.46), rotation=(-math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5)),
+)
+
+
+def test_camera_in_map_is_its_place_and_where_it_looks():
+    lookup = _FakeLookup({'map': MAP_FROM_TURNED_CAMERA})
+    camera, status = fr.FrameResolver(lookup, timeout_sec=0.07).camera_in_map(SRC, 123.25)
+    assert _approx(camera, (3.0, 1.0, math.pi / 2))
+    assert status == fr.FRAME_STATUS_OK
+    assert lookup.calls == [('map', SRC, 123.25, 0.07)]
+
+
+@pytest.mark.parametrize('lookup, status', [
+    (_FakeLookup({'map': fr.NoTransform}), fr.FRAME_STATUS_NO_TRANSFORM),
+    (_FakeLookup({'map': fr.TransformStale}), fr.FRAME_STATUS_TRANSFORM_STALE),
+    (None, fr.FRAME_STATUS_TF_DISABLED),
+])
+def test_unknown_camera_comes_with_the_reason(lookup, status):
+    assert fr.FrameResolver(lookup).camera_in_map(SRC, 1.0) == (None, status)
 
 
 # ---------- Tf2Lookup над фейковым tf-буфером ------------------------------

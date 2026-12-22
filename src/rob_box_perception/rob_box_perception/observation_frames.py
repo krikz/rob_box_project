@@ -129,6 +129,23 @@ class FrameResolver:
             out[status_field] = status
         return out
 
+    def camera_in_map(
+        self, source_frame: str, stamp_sec: float,
+    ) -> Tuple[Optional[Tuple[float, float, float]], str]:
+        """Камера кадра на карте: ``(x, y, курс)``, м и рад, или ``None`` и причина.
+
+        Оптический кадр смотрит вдоль своей +Z: курс — куда эта ось показывает
+        на карте.
+        """
+        if self._lookup is None:
+            return None, FRAME_STATUS_TF_DISABLED
+        transform, status = self._transform(MAP_FRAME, source_frame, stamp_sec)
+        if transform is None:
+            return None, status
+        x, y, _ = transform.apply((0.0, 0.0, 0.0))
+        ahead_x, ahead_y, _ = transform.apply((0.0, 0.0, 1.0))
+        return (x, y, math.atan2(ahead_y - y, ahead_x - x)), status
+
     def _point_in(
         self, target: str, source: str, stamp_sec: float,
         position: Sequence[float], position_valid: bool,

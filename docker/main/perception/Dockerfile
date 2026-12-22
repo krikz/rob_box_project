@@ -105,6 +105,8 @@ COPY src/rob_box_perception_msgs/package.xml /ws/src/rob_box_perception_msgs/
 # (context_aggregator_node читает Utterance); package.xml нужен rosdep, чтобы
 # ключ резолвился из workspace, а не искался в apt.
 COPY src/rob_box_dialog_msgs/package.xml /ws/src/rob_box_dialog_msgs/
+# ADR-0169 (#4369): слой карты берёт из rob_box_nav_common статус сторожа локализации и разбор /rtabmap/info.
+COPY src/rob_box_nav_common/package.xml /ws/src/rob_box_nav_common/
 # rob_box_core (#4001/#4002 кривая заряда rob_box_core.battery, persona, message_gate, tf_lookup, object_classes)
 # colcon здесь не собирает: ядро диалога ставится pip'ом по пину в конце builder-стадии (#4932 шаг 5), см.
 # «Ядро диалога» ниже. Ключ rob_box_core rosdep не резолвит (-r, || true) — как у led_matrix на Vision.
@@ -163,6 +165,7 @@ COPY --from=msgs /ws/install /ws/install
 COPY src/rob_box_perception/prompts /ws/src/rob_box_perception/prompts
 
 # 6. Только ТЕПЕРЬ копируем весь исходный код (изменяется часто)
+COPY src/rob_box_nav_common /ws/src/rob_box_nav_common
 COPY src/rob_box_perception /ws/src/rob_box_perception
 
 # 7. Сборка ноды (msgs уже собраны слоем выше)
@@ -176,7 +179,7 @@ COPY src/rob_box_perception /ws/src/rob_box_perception
 # лежали в том же слое.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     colcon build \
-    --packages-select rob_box_perception \
+    --packages-select rob_box_nav_common rob_box_perception \
     --cmake-args \
     -DCMAKE_BUILD_TYPE=Release
 
@@ -242,12 +245,14 @@ RUN if [ -n "$APT_PROXY" ]; then \
 # отсутствуют — это build-only инструменты.
 # apriltag-msgs (issue #4352): context_aggregator слушает /detections
 # (apriltag_msgs/AprilTagDetectionArray); без пакета подписки нет, теги не доходят до диалога.
+# rtabmap-msgs (ADR-0169, #4369): map_layer слушает /rtabmap/info (rtabmap_msgs/Info); без пакета узел не стартует.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     python3-pip \
     ros-${ROS_DISTRO}-rosidl-default-runtime \
     ros-${ROS_DISTRO}-control-msgs \
     ros-${ROS_DISTRO}-nav-msgs \
     ros-${ROS_DISTRO}-apriltag-msgs \
+    ros-${ROS_DISTRO}-rtabmap-msgs \
     && rm -rf /var/lib/apt/lists/*
 
 # pip site-packages из builder-стадии (pytz, pyserial и их транзитивные зависимости).
@@ -271,8 +276,10 @@ RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
 # читается тем интерпретатором, которым пойдёт ros2 в контейнере, и все его импорты на месте. Иначе образ собирается
 # зелёным, а контейнер падает на старте (у голоса так было с ядром диалога из pip под системным python3).
 # Ядро диалога — из пакета пина в /usr/local, а не из /ws (#4932 шаг 5): копии rob_box_core в рабочем пространстве нет.
+# map_layer ставит в образ то, чего у остальных узлов нет: rob_box_nav_common из /ws и rtabmap_msgs из apt (#4369).
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
     ros2 launch rob_box_perception internal_dialogue_docker.launch.py --show-args > /dev/null && \
+    python3 -c "import rtabmap_msgs.msg, rob_box_perception.map_layer_node" && \
     python3 -c "import rob_box_core.battery as b, rob_box_core.persona; assert b.__file__.startswith('/usr/local/'), b.__file__" && \
     test ! -e /ws/install/rob_box_core
 
