@@ -223,6 +223,12 @@ case "${RTABMAP_TAG_GATE:-on}" in
                     POSE_KEEPER_ARGS+=(--tags-pose-check off)
                     echo "[start_rtabmap.sh] проверка позы метки выключена (RTABMAP_TAG_POSE_CHECK=off)"
                 fi
+                # Ориентиры графа (#6760): по умолчанию метки 0–99 (стены), потолок 100+ в граф не идёт —
+                # tag_gate.LANDMARK_TAG_IDS. RTABMAP_TAG_IDS — другой набор («0-99,150», «all»).
+                if [ -n "${RTABMAP_TAG_IDS:-}" ]; then
+                    POSE_KEEPER_ARGS+=(--tags-ids "$RTABMAP_TAG_IDS")
+                    echo "[start_rtabmap.sh] ориентиры карты — метки $RTABMAP_TAG_IDS (RTABMAP_TAG_IDS)"
+                fi
             fi
         else
             echo "[start_rtabmap.sh] WARN: заслонка меток не запускается — узел слушает детектор сам, стоянка у метки в съёмке плодит узлы" >&2

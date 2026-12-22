@@ -673,3 +673,76 @@ def test_keeper_node_wires_the_gate_and_steps_it_in_its_loop() -> None:
     # С заслонкой цикл просыпается чаще: пропущенное пробуждение задерживает метку не больше чем на этот шаг.
     assert "spin_step_s = SPIN_STEP_S if tags is None else TAGS_SPIN_STEP_S" in code
     assert "if arguments.tags_in and arguments.tags_out:" in code
+
+
+# ── Ориентиры графа: потолочные метки в rtabmap не идут (#6760) ──────────────
+
+
+@pytest.mark.parametrize(
+    "text, inside, outside",
+    [
+        ("0-99", [0, 21, 48, 99], [100, 107, 150]),
+        ("0-99,150", [0, 99, 150], [100, 149, 151]),
+        (" 7 ", [7], [6, 8]),
+        ("all", [0, 100, 107, 5000], []),
+        ("", [0, 100, 5000], []),
+        (None, [0, 100], []),
+    ],
+)
+def test_tag_ids_are_parsed_from_ranges_and_single_numbers(text, inside, outside) -> None:
+    ids = tag_gate.parse_tag_ids(text)
+    assert all(tag_id in ids for tag_id in inside)
+    assert not any(tag_id in ids for tag_id in outside)
+
+
+@pytest.mark.parametrize("text", ["0-", "-5", "99-0", "стены", "0-99,,", "1.5"])
+def test_a_wrong_tag_id_record_is_an_error_not_a_silent_all(text) -> None:
+    with pytest.raises(ValueError):
+        tag_gate.parse_tag_ids(text)
+
+
+def test_landmarks_by_default_are_the_wall_tags_and_not_the_ceiling_ones() -> None:
+    ids = tag_gate.parse_tag_ids(tag_gate.LANDMARK_TAG_IDS)
+    assert 21 in ids and 48 in ids and 79 in ids  # стены мастерской и метка 79
+    assert not any(tag_id in ids for tag_id in range(100, 108))  # листы потолка 100–107
+
+
+def test_relay_never_sends_a_ceiling_tag_to_rtabmap_and_says_so_once(rig) -> None:
+    rig.relay.tick()
+    step(rig, 0.1)
+
+    for _ in range(5):
+        rig.node.subscriptions["/detections"](Array([104]))
+    mixed = Array([21, 104], stamp=7.0)
+    rig.node.subscriptions["/detections"](mixed)
+
+    ((topic, sent),) = rig.node.published
+    assert topic == "/rtabmap/apriltag/detections"
+    assert [detection.id for detection in sent.detections] == [21]
+    assert sent.header is mixed.header
+    assert [detection.id for detection in mixed.detections] == [21, 104]  # сообщение детектора не тронуто
+    assert len([line for line in rig.lines if "метка 104" in line]) == 1
+    assert any("ориентиры карты — метки 0–99" in line for line in rig.lines)
+
+
+def test_relay_with_all_tags_passes_the_ceiling_ones_too() -> None:
+    node, clock, lines = Node(), Clock(), []
+    relay = tag_gate.Relay(
+        node,
+        "/detections",
+        "/rtabmap/apriltag/detections",
+        "/odom",
+        "/rtabmap/rtabmap",
+        lines.append,
+        types=(Array, Odometry, GetParameters),
+        clock=clock,
+        pose_check=False,
+        tag_ids=tag_gate.parse_tag_ids("all"),
+    )
+    relay.tick()
+    clock.now += 0.1
+    relay.tick()
+    message = Array([104])
+    node.subscriptions["/detections"](message)
+
+    assert node.published == [("/rtabmap/apriltag/detections", message)]
