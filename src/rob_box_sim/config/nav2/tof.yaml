@@ -1,0 +1,71 @@
+# Дальномеры у пола в картах Nav2 (#6972): SIM_TOF=2|4|8. Кладётся последним: поверх global_static.yaml (со
+# SIM_GLOBAL_MAP=none не сочетается - список слоёв здесь полный, с картой). Датчики - sim_tof_sensor в rob_box.xacro,
+# облака - rob_box_sim.tof_cloud: /tof/points - препятствия, пол уже вычтен (метки), /tof/clear - концы лучей (чистка).
+#
+# Высота препятствия - от 0.08 м до 0.60 м (выше видит лидар). Высота в картах - от base_footprint, а он на 29 мм ниже
+# пола (tof_floor_z в rob_box.xacro): 0.08 - это 5 см над полом. Это подстраховка: пол вычитает узел, а порогом его не
+# отрезать - зона широкая, и пол в ней всплывает до 6 см. У чистящего источника пределы шире: Nav2 режет по высоте и
+# концы лучей, а они бывают и в полу, и выше робота.
+# Срок наблюдения больше нуля обязателен: все датчики идут одной темой, а с нулём карта помнит одно последнее
+# сообщение - одного датчика из восьми. 0.3 с - полтора такта датчика (5 Гц) для карты в 5 Гц, 1.0 с - для карты в 1 Гц.
+# Предел дальности задаёт само облако (SIM_TOF_RANGE), 4.0 - наибольшая у датчика.
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      voxel_layer:
+        observation_sources: scan tof_mark tof_clear
+        tof_mark:
+          topic: /tof/points
+          data_type: "PointCloud2"
+          marking: true
+          clearing: false
+          observation_persistence: 0.3
+          min_obstacle_height: 0.08
+          max_obstacle_height: 0.60
+          obstacle_max_range: 4.0
+          obstacle_min_range: 0.0
+        tof_clear:
+          topic: /tof/clear
+          data_type: "PointCloud2"
+          marking: false
+          clearing: true
+          observation_persistence: 0.3
+          min_obstacle_height: -1.0
+          max_obstacle_height: 2.0
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      plugins: ["static_layer", "obstacle_layer", "tof_layer", "inflation_layer"]
+      # Отдельный слой с высотой, а не источник obstacle_layer: тот плоский, и луч лидара над поддоном стёр бы его.
+      tof_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: true
+        publish_voxel_map: false
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        observation_sources: tof_mark tof_clear
+        tof_mark:
+          topic: /tof/points
+          data_type: "PointCloud2"
+          marking: true
+          clearing: false
+          observation_persistence: 1.0
+          min_obstacle_height: 0.08
+          max_obstacle_height: 0.60
+          obstacle_max_range: 4.0
+          obstacle_min_range: 0.0
+        tof_clear:
+          topic: /tof/clear
+          data_type: "PointCloud2"
+          marking: false
+          clearing: true
+          observation_persistence: 1.0
+          min_obstacle_height: -1.0
+          max_obstacle_height: 2.0
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0

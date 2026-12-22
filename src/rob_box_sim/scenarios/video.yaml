@@ -18,3 +18,8 @@ worlds:
   turn90:
     goals:
       - {name: turn_left_90, x: 3.6, y: 4.0, yaw: 1.5708}
+
+  # Сцена 3 (#6972): коробка ниже плоскости лидара. Без датчиков робот её толкает, с SIM_TOF=2 объезжает.
+  low_obstacle:
+    goals:
+      - {name: through_low_box, x: 5.0, y: 0.0, yaw: 0.0}
