@@ -788,8 +788,8 @@ jobs:
   # билд-машины, ни docker. Секунды, а не минуты.
   #
   # Список ЯВНЫЙ, а не scripts/testing/*.sh: в том каталоге живут и помощники,
-  # которые не тесты. Добавляешь новый офлайновый гард — вписывай его сюда,
-  # иначе он тоже станет декорацией.
+  # которые не тесты. Добавляешь новый офлайновый гард — вписывай его сюда:
+  # забытый test_*.sh роняет сторож scripts/lint/script_test_wiring.py.
   e2e-contract-guards:
     name: E2E Contract Guards (shell)
     runs-on: ubuntu-latest
@@ -818,6 +818,7 @@ jobs:
           scripts/testing/test_e2e_voice_safe_label.sh
           scripts/testing/test_e2e_tts_restore.sh
           scripts/testing/test_e2e_check_patterns_llm_dump.sh
+          scripts/testing/test_e2e_pattern_grace_window.sh
           scripts/testing/test_e2e_act_warmup.sh
           scripts/testing/test_e2e_when_robot_asked.sh
           scripts/testing/test_e2e_node_params.sh
@@ -827,7 +828,9 @@ jobs:
           scripts/testing/test_yaml_loader_env_override.sh
           scripts/testing/test_submodule_cache_invalidation.sh
           scripts/e2e/tests/test_marathon_markers.sh
+          scripts/e2e/tests/test_gh_dispatch_and_start_from.sh
           scripts/ci/tests/test_check_image_versions_usage.sh
+          scripts/ci/tests/test_push_image_versions.sh
           scripts/ci/tests/test_e2e_voice_check_patterns_step_before.sh
           scripts/ci/tests/test_e2e_voice_patterns_with_spaces.sh
           scripts/ci/tests/test_e2e_voice_robot_ros_quoting.sh

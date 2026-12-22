@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Unit-тест created_containers_to_rm из hil.sh: какие ID удалять перед recreate.
 # Фиктивный docker ps → функция; Up не трогаем. Запуск: bash scripts/hil/tests/test_created_rm.sh
+# shellcheck disable=SC2016,SC2034
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
