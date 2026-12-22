@@ -320,7 +320,7 @@ def test_mojibake_check_matches_the_real_pdmx_damage():
     assert _mojibake("Щедрик") == "ÐÐµÐÑÐÐº" and works.readable_title(SHCHEDRYK_CSV_TITLE) != SHCHEDRYK_CSV_TITLE
 
 
-def test_pdmx_csv_drops_mojibake_and_na_fields_and_keeps_clean_spares(tmp_path):
+def test_pdmx_csv_drops_mojibake_fields_and_keeps_clean_spares(tmp_path):
     rows = _pdmx_csv(tmp_path, [
         {"mxl": "./mxl/1/22/shchedryk.mxl", "title": SHCHEDRYK_CSV_TITLE, "song_name": "Carol of the Bells",
          "composer_name": "Mykola Leontovych", "artist_name": "Mykola Leontovych"},
@@ -336,7 +336,8 @@ def test_pdmx_csv_drops_mojibake_and_na_fields_and_keeps_clean_spares(tmp_path):
                                                                                      "Mykola Leontovych")
     assert (sonata["title"], sonata["title_spare"]) == ("", "")  # от «Соната» читаемого не осталось, «NA» — не песня
     assert (sonata["composer"], sonata["composer_spare"]) == ("", "Domenico Cimarosa")
-    assert (katyusha["title"], katyusha["composer"], katyusha["composer_spare"]) == ("Katyusha", "", "Matvey Blanter")
+    # «NA» — поля нет, не испорчено: вторая колонка, как до #6855
+    assert (katyusha["title"], katyusha["composer"], katyusha["composer_spare"]) == ("Katyusha", "Matvey Blanter", "")
     assert espana["title"] == "ESPAÑA CAÑÍ"  # испанское Ñ перед латиницей — не кракозябры
 
 
@@ -373,3 +374,15 @@ def test_no_clean_title_anywhere_gives_the_readable_part_then_the_file_name_not_
     assert works.readable_title(partly_material.title) == partly_material.title  # без кракозябр
     assert partly_material.composer == "Mykola Leontovych"
     assert mt.from_json(spoiled["json"]).title == "spoiled"
+
+
+def test_score_names_prefer_work_title_and_creator_over_credits(tmp_path):
+    from music21 import metadata
+
+    s = stream.Score()
+    s.insert(0, _bars((C_MAJOR_TUNE * 4)[:32], 4, 1.0, "4/4"))
+    s.metadata = metadata.Metadata(title="Полюшко-поле", composer="Л. Книппер")
+    path = tmp_path / "named.musicxml"
+    s.write("musicxml", fp=str(path))
+    assert si.score_names(path) == ("Полюшко-поле", "Л. Книппер")
+    assert si.score_names(tmp_path / "нет такого.mxl") == ("", "")

@@ -110,3 +110,42 @@ def test_report_counts_reasons(tmp_path):
         {"stem": "b", "status": "refused", "seconds": 0.1, "code": "too_short", "reason": "1 т."}])
     text = "\n".join(lines)
     assert "принято 1 (50.0%" in text and "too_short ×1" in text
+
+
+# ── кракозябры PDMX.csv (rob_box_project#6855) ───────────────────────────────────────────────────────────────
+
+def test_select_keeps_mojibake_out_of_names_but_dedups_versions_as_before(tmp_path):
+    """Название строки — без кракозябр (их место займёт название из партитуры), а отбор пака прежний: версии одного
+    произведения с одинаковым испорченным названием по-прежнему одна работа."""
+    spoiled = "ÐÐµÐÑÐÐº (Shchedryk) / (Carol of the bells)"
+    rows = [_row("a", spoiled), _row("b", spoiled, dedup="False"), _row("c", "NA", composer="NA")]
+    rows[0]["song_name"] = "Carol of the Bells"
+    rows[2]["artist_name"] = "Mykola Leontovych"
+    _write_csv(tmp_path / "p.csv", rows)
+    selected, _ = pb.select_rows(str(tmp_path / "p.csv"))
+    by_stem = {r["stem"]: r for r in selected}
+    assert sorted(by_stem) == ["a", "c"]  # b — та же работа, что a, как до #6855
+    assert (by_stem["a"]["title"], by_stem["a"]["title_spare"], by_stem["a"]["composer"]) == ("", "Carol of the Bells",
+                                                                                              "Некто")
+    # «NA» — поля нет: автор из artist_name, как до #6855
+    assert (by_stem["c"]["title"], by_stem["c"]["composer"], by_stem["c"]["composer_spare"]) == ("", "Mykola Leontovych",
+                                                                                                 "")
+
+
+def test_run_takes_the_title_from_the_score_when_the_selection_title_is_spoiled(tmp_path):
+    from test_score_import import _pdmx_mxl
+
+    d = tmp_path / "mxl" / "0" / "0"
+    d.mkdir(parents=True)
+    _pdmx_mxl(d, "shchedryk.mxl", [("title", "Щедрик (Shchedryk)")])
+    sel = tmp_path / "sel.jsonl"
+    sel.write_text(json.dumps({"stem": "shchedryk", "mxl": "mxl/0/0/shchedryk.mxl", "license": "publicdomain",
+                               "license_conflict": False, "rating": 4.0, "n_ratings": 5, "n_views": 10, "complexity": 1,
+                               "genres": "", "title": "", "composer": "Mykola Leontovych",
+                               "title_spare": "Carol of the Bells", "composer_spare": ""}, ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    assert pb.main(["run", "--sel", str(sel), "--root", str(tmp_path), "--lib", str(tmp_path / "lib"),
+                    "--manifest", str(tmp_path / "m.jsonl"), "--jobs", "1"]) == 0
+    (line,) = pb.read_jsonl(tmp_path / "m.jsonl")
+    assert line["status"] == "ok", line
+    assert (line["index"]["title"], line["index"]["composer"]) == ("Щедрик (Shchedryk)", "Mykola Leontovych")

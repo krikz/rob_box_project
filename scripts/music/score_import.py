@@ -517,14 +517,9 @@ def _musicxml_bytes(path: pathlib.Path) -> bytes:
         return archive.read(names[0])
 
 
-def score_credits(path: pathlib.Path) -> Dict[str, List[str]]:
-    """Надписи титула по типу (MusicXML ``credit-type``: ``title``, ``composer``…) в порядке файла. music21 тип надписи
-    не читает, а ``work-title`` у PDMX бывает пуст: «Щедрик (Shchedryk)» у ``QmbGmSArjVP9…`` есть только надписью с
-    типом ``title`` (rob_box_project#6855). Нечитаемый файл — ``{}``: надписи — подсказка, не обязанность."""
-    try:
-        root = ElementTree.fromstring(_musicxml_bytes(path))
-    except Exception:  # noqa: BLE001
-        return {}
+def score_credits(root: ElementTree.Element) -> Dict[str, List[str]]:
+    """Надписи титула MusicXML по типу (``credit-type``: ``title``, ``composer``…) в порядке файла. ``work-title`` у
+    PDMX бывает пуст: «Щедрик (Shchedryk)» у ``QmbGmSArjVP9…`` есть только надписью с типом ``title`` (#6855)."""
     out: Dict[str, List[str]] = {}
     for credit in root.iter("credit"):
         words = " ".join(" ".join((w.text or "").split()) for w in credit.iter("credit-words")).strip()
@@ -534,17 +529,41 @@ def score_credits(path: pathlib.Path) -> Dict[str, List[str]]:
     return out
 
 
-def score_names(path: pathlib.Path, md: Any) -> Tuple[str, str]:
+def score_names(path: pathlib.Path) -> Tuple[str, str]:
     """``(название, композитор)`` из самой партитуры, «» — нет чистого (#6855). Название: ``work-title`` → надпись
-    ``title`` → ``movement-title`` (music21 кладёт туда имя файла, если в файле его нет, — такое не название).
-    Композитор: ``creator type="composer"`` → надпись ``composer``."""
-    credits = score_credits(path)
-    movement = getattr(md, "movementName", None) if md else None
-    if movement in (path.name, path.stem):
-        movement = None
-    title = clean_text(getattr(md, "title", None) if md else None, *credits.get("title", []), movement)
-    composer = clean_text(getattr(md, "composer", None) if md else None, *credits.get("composer", []))
-    return title, composer
+    ``title`` → ``movement-title``; композитор: ``creator type="composer"`` → надпись ``composer``. Читается сам
+    MusicXML: music21 тип надписи не знает, а пустой ``movement-title`` заменяет именем файла — это не название."""
+    try:
+        root = ElementTree.fromstring(_musicxml_bytes(path))
+    except Exception:  # noqa: BLE001 — нечитаемый файл: названия нет, разбор музыки решит сам
+        return "", ""
+    credits = score_credits(root)
+    creators = [c.text for c in root.iter("creator") if c.get("type") == "composer"]
+    title = clean_text(root.findtext("work/work-title"), *credits.get("title", []), root.findtext("movement-title"))
+    return title, clean_text(*creators, *credits.get("composer", []))
+
+
+def _csv_name(own: Any, other: Any) -> Tuple[str, str]:
+    """``(поле, запасное)`` из пары колонок CSV: целое поле — оно; поля нет («NA») — вторая колонка, как до #6855;
+    поле испорчено — «», чтобы взять его неиспорченный оригинал из партитуры, а запасное — вторая колонка или
+    читаемые части."""
+    own_text, other_text = " ".join(str(own or "").split()), " ".join(str(other or "").split())
+    if clean_text(own_text):
+        return own_text, ""
+    if own_text in NA_TEXT and (clean_text(other_text) or other_text in NA_TEXT):
+        return clean_text(other_text), ""
+    return "", clean_text(other_text, works.readable_title(own_text), works.readable_title(other_text))
+
+
+def pdmx_names(row: Mapping[str, Any]) -> Dict[str, str]:
+    """Название и автор строки ``PDMX.csv`` (#6855). В CSV кириллица бывает кракозябрами (UTF-8, прочитанный как
+    Latin-1, небуквенные знаки потеряны) — 287 строк пака 2026.12.20.1. Испорченное поле — «»: тогда
+    :func:`process_file` возьмёт неиспорченный оригинал того же поля из самой партитуры (:func:`score_names`), а нет
+    его — запасное (``*_spare``): «песню» MuseScore (song_name / artist_name), затем читаемые части. Целые поля и
+    «NA» — как раньше (title или song_name, composer_name или artist_name)."""
+    title, title_spare = _csv_name(row.get("title"), row.get("song_name"))
+    composer, composer_spare = _csv_name(row.get("composer_name"), row.get("artist_name"))
+    return {"title": title, "composer": composer, "title_spare": title_spare, "composer_spare": composer_spare}
 
 
 def load_pdmx_csv(path: str) -> Dict[str, Dict[str, Any]]:
@@ -563,13 +582,7 @@ def load_pdmx_csv(path: str) -> Dict[str, Dict[str, Any]]:
                 "rating": _num(row.get("rating"), float), "n_ratings": _num(row.get("n_ratings"), int),
                 "n_views": _num(row.get("n_views"), int), "complexity": _num(row.get("complexity"), int),
                 "genres": "" if row.get("genres") in na else row.get("genres", ""),
-                # rob_box_project#6855: в PDMX.csv кириллица бывает кракозябрами (UTF-8, прочитанный как Latin-1, байты
-                # потеряны) — 287 строк пака 2026.12.20.1. Испорченное или «NA» поле — пусто: process_file возьмёт
-                # неиспорченный оригинал того же поля из самой партитуры, а нет его — запасное (``*_spare``): «песню»
-                # MuseScore (song_name / artist_name), затем читаемую часть испорченного названия.
-                "title": clean_text(row.get("title")), "composer": clean_text(row.get("composer_name")),
-                "title_spare": clean_text(row.get("song_name"), works.readable_title(str(row.get("title") or ""))),
-                "composer_spare": clean_text(row.get("artist_name"))}
+                **pdmx_names(row)}
     return out
 
 
@@ -593,6 +606,17 @@ def file_name_of(material_id: str) -> str:
     return material_id.replace(":", "_") + ".json"
 
 
+def final_names(path: pathlib.Path, meta: Dict[str, Any]) -> Tuple[str, str]:
+    """Название и автор материала (#6855): поле метаданных → то же поле в самой партитуре → запасное (``*_spare`` из
+    :func:`pdmx_names`, снимаются с ``meta``) → для названия имя файла (материал без названия не проходит проверку)."""
+    title_spare, composer_spare = str(meta.pop("title_spare", "") or ""), str(meta.pop("composer_spare", "") or "")
+    title, composer = str(meta.get("title") or "").strip(), str(meta.get("composer") or "").strip()
+    if not (title and composer):
+        in_score = score_names(path)
+        title, composer = title or in_score[0] or title_spare or path.stem, composer or in_score[1] or composer_spare
+    return title, composer
+
+
 def process_file(args: Tuple[str, Optional[Mapping[str, Mapping[str, Any]]], str, str]) -> Dict[str, Any]:
     """Один файл → результат (picklable, для пула): ``status`` ok/refused, JSON материала и строка индекса или причина."""
     path_s, pdmx, license_arg, source_arg = args
@@ -602,12 +626,7 @@ def process_file(args: Tuple[str, Optional[Mapping[str, Mapping[str, Any]]], str
     try:
         meta = meta_for(path, pdmx, license_arg, source_arg)
         score = converter.parse(str(path))
-        title_spare, composer_spare = str(meta.pop("title_spare", "") or ""), str(meta.pop("composer_spare", "") or "")
-        title, composer = str(meta.get("title") or "").strip(), str(meta.get("composer") or "").strip()
-        if not (title and composer):
-            in_score = score_names(path, score.metadata)
-            meta["title"] = title or in_score[0] or title_spare or path.stem
-            meta["composer"] = composer or in_score[1] or composer_spare
+        meta["title"], meta["composer"] = final_names(path, meta)
         material, info = build_material(score, meta)
         row = works.score_index_row(material, bars=info["bars_used"], file=file_name_of(material.material_id),
                                     genres=str(meta.get("genres") or ""), n_ratings=meta.get("n_ratings"),

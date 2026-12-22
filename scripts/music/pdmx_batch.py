@@ -85,9 +85,11 @@ def select_rows(csv_path: str, tier2_dedup: bool = True) -> Tuple[List[Dict[str,
     """Отбор и порядок обработки; возвращает ``(строки, счётчики для отчёта)``."""
     _paths()
     from rob_box_music import material as mt, works
+    import score_import as si  # названия строки — pdmx_names (#6855)
 
     csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))
     stats: collections.Counter = collections.Counter()
+    work_keys: Dict[int, str] = {}
     tier1: List[Dict[str, Any]] = []
     tier2: List[Dict[str, Any]] = []
     with open(csv_path, encoding="utf-8", newline="") as fh:
@@ -100,6 +102,8 @@ def select_rows(csv_path: str, tier2_dedup: bool = True) -> Tuple[List[Dict[str,
             if not mt.license_usable(lic):
                 stats["drop_license_unusable"] += 1
                 continue
+            # Сырые поля CSV, как до #6855: стоп-лист и ключ версий произведения (отбор пака не меняется). Название и
+            # автор строки — из pdmx_names: кракозябры и «NA» туда не попадают.
             title = _clean(r.get("title")) or _clean(r.get("song_name"))
             composer = _clean(r.get("composer_name")) or _clean(r.get("artist_name"))
             if works.is_stop_listed(title, _clean(r.get("song_name")), composer, _clean(r.get("artist_name"))):
@@ -113,17 +117,18 @@ def select_rows(csv_path: str, tier2_dedup: bool = True) -> Tuple[List[Dict[str,
                    "license_conflict": False, "rating": _num(r.get("rating"), float),
                    "n_ratings": _num(r.get("n_ratings"), int), "n_views": _num(r.get("n_views"), int),
                    "complexity": _num(r.get("complexity"), int), "genres": _clean(r.get("genres")),
-                   "title": title, "composer": composer}
+                   **si.pdmx_names(r)}
+            work_keys[id(row)] = _work_key(title, composer)
             (tier1 if r.get("subset:deduplicated") == "True" else tier2).append(row)
     stats["nlc_selected"] = len(tier1) + len(tier2)
     stats["tier1_dedup"] = len(tier1)
     tier1.sort(key=rank_key)
     tier2.sort(key=rank_key)
     if tier2_dedup:
-        seen = {_work_key(r) for r in tier1}
+        seen = {work_keys[id(r)] for r in tier1}
         kept = []
         for r in tier2:  # лучший по рангу из версий одного произведения; произведение уже в ступени 1 — не берём
-            key = _work_key(r)
+            key = work_keys[id(r)]
             if key not in seen:
                 seen.add(key)
                 kept.append(r)
@@ -137,11 +142,11 @@ def select_rows(csv_path: str, tier2_dedup: bool = True) -> Tuple[List[Dict[str,
     return rows, dict(stats)
 
 
-def _work_key(row: Mapping[str, Any]) -> str:
+def _work_key(title: str, composer: str) -> str:
     _paths()
     from rob_box_music import works
 
-    return works.norm(str(row["title"])) + "|" + works.norm(str(row["composer"]))
+    return works.norm(title) + "|" + works.norm(composer)
 
 
 def cmd_select(args: argparse.Namespace) -> int:
