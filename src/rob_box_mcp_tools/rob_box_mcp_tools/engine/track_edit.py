@@ -116,6 +116,13 @@ class TrackEditor:
         self._wait_s = wait_s
         self._lock = threading.Lock()
         self._recipes: "OrderedDict[str, LiveRecipe]" = OrderedDict()
+        #: Правка встала на такт (``track_id``): живой трек заказа перестаёт менять вариации (#6949) — ставит заказ.
+        self.on_applied: Optional[Callable[[str], None]] = None
+
+    def recipe(self, track_id: str) -> Optional[LiveRecipe]:
+        """Рецепт своего синт-трека ``track_id`` (по нему живой трек заказа собирает вариации, #6949) или ``None``."""
+        with self._lock:
+            return self._recipes.get(track_id)
 
     def remember(self, track_id: str, recipe: LiveRecipe) -> None:
         """Собран свой синт-трек ``track_id`` — его рецепт (правка, если он заиграет)."""
@@ -230,6 +237,8 @@ class TrackEditor:
             f"🎚️ [music] edit applied track_id={track_id} at_beat={outcome.get('at_beat'):g} "
             f"bpm={outcome.get('bpm'):g}"
         )
+        if self.on_applied is not None:
+            self.on_applied(track_id)
         return ""
 
     @staticmethod
