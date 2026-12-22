@@ -213,6 +213,107 @@ def test_preview_is_exact_mute_window_and_does_not_approve_clip(tmp_path):
     assert buttons[0]["callback_data"] == "studio:clip:3:ok"
 
 
+def blurred_config(tmp_path):
+    config = media_config(tmp_path, CLIPS)
+    media = Path(config["media"])
+    items = json.loads((media / "library.json").read_text(encoding="utf-8"))["items"]
+    items[0]["blur"] = "blurred/robbox-hil-20261221-1.mp4"
+    (media / "library.json").write_text(json.dumps({"items": items}, ensure_ascii=False), encoding="utf-8")
+    (media / "blurred").mkdir()
+    (media / "blurred" / "robbox-hil-20261221-1.mp4").write_bytes(b"blurred")
+    return config
+
+
+def test_preview_offers_blur_and_blurred_preview_shows_the_copy_from_zero(tmp_path):
+    config = media_config(tmp_path, CLIPS)
+    record = {"id": CLIPS[0]["id"], "privacy": "check"}
+    bot = FakeBot()
+
+    def fake_ffmpeg(args, **kwargs):
+        Path(args[-1]).write_bytes(b"preview")
+        fake_ffmpeg.inputs.append((args[args.index("-i") + 1], args[args.index("-ss") + 1]))
+        return subprocess.CompletedProcess(args, 0)
+
+    fake_ffmpeg.inputs = []
+    assert lib.preview_clip(bot, config, record, "3", 42, run=fake_ffmpeg) == ""
+    rows = bot.sent[0]["keyboard"]["inline_keyboard"]
+    assert [button["callback_data"] for row in rows for button in row] == [
+        "studio:clip:3:ok",
+        "studio:clip:3:no",
+        "studio:clip:3:blur",
+    ]
+    assert all(studio.CALLBACK_RE.match(button["callback_data"]) for row in rows for button in row)
+    assert "Размыть лица" in bot.sent[0]["caption"]
+    (tmp_path / "b").mkdir()
+    config = blurred_config(tmp_path / "b")
+    assert lib.preview_clip(bot, config, record, "3", 42, run=fake_ffmpeg, note="Лица нашлись в 4 из 90.") == ""
+    copy = Path(config["media"]).resolve() / "blurred" / "robbox-hil-20261221-1.mp4"
+    assert fake_ffmpeg.inputs[-1] == (str(copy), "0.0")
+    sent = bot.sent[-1]
+    assert [button["text"] for row in sent["keyboard"]["inline_keyboard"] for button in row] == [
+        "Показывать так",
+        "Не показывать",
+    ]
+    assert "в клетку" in sent["caption"] and "Лица нашлись в 4 из 90." in sent["caption"]
+    assert len(sent["caption"]) <= 1024
+    assert record["preview_revision"][0] == "blurred/robbox-hil-20261221-1.mp4"
+
+
+def test_blur_button_runs_the_engine_then_sends_the_copy_without_approving(tmp_path, monkeypatch):
+    config = blurred_config(tmp_path)
+    record = {"id": CLIPS[0]["id"], "privacy": "check"}
+    stats = {"frames": 180, "checked_frames": 90, "faces_frames": 12, "detector": "yunet-2022mar"}
+    run = FakeRun(stdout=json.dumps({"clip": {}, "stats": stats}))
+    previews = []
+    monkeypatch.setattr(lib, "preview_clip", lambda *args, **kwargs: previews.append(kwargs["note"]) or "")
+    assert lib.blur_clip(FakeBot(), config, record, "3", 42, run=run) == ""
+    command = [call for call in run.calls if call[1:3] == ["-m", "feedstudio.cli"]][-1][3:]
+    assert command == ["library-blur", "--media", config["media"], "--id", CLIPS[0]["id"], "--json"]
+    assert previews == ["Лица нашлись в 12 из 90 проверенных кадров."] and record["privacy"] == "check"
+    run = FakeRun(stdout=json.dumps({"clip": {}, "stats": {**stats, "faces_frames": 0}}))
+    lib.blur_clip(FakeBot(), config, record, "3", 42, run=run)
+    assert "не разрешай" in previews[-1], "детектор ничего не нашёл — это не повод разрешать"
+    assert "Не смог закрыть лица" in lib.blur_clip(FakeBot(), config, record, "3", 42, run=FakeRun(returncode=1))
+    assert "не отчитался" in lib.blur_clip(FakeBot(), config, record, "3", 42, run=FakeRun(stdout="не json"))
+    assert len(previews) == 2
+
+
+def test_ok_under_the_old_unblurred_preview_does_not_approve_the_copy(tmp_path):
+    config = media_config(tmp_path, CLIPS)
+    record = {"id": CLIPS[0]["id"], "privacy": "check", "preview_message_id": 73}
+    record["preview_revision"] = lib.clip_segment(config, record["id"])[3]
+    state = {"clips": {"1": record}}
+    media = Path(config["media"])
+    items = json.loads((media / "library.json").read_text(encoding="utf-8"))["items"]
+    items[0]["blur"] = "blurred/robbox-hil-20261221-1.mp4"
+    (media / "library.json").write_text(json.dumps({"items": items}, ensure_ascii=False), encoding="utf-8")
+    (media / "blurred").mkdir()
+    (media / "blurred" / "robbox-hil-20261221-1.mp4").write_bytes(b"blurred")
+    run = FakeRun()
+    assert "изменились" in lib.apply_clip_action(state, "1", "ok", cfg=config, run=run)
+    assert not run.calls and record["privacy"] == "check"
+    record["preview_revision"] = lib.clip_segment(config, record["id"])[3]
+    assert lib.apply_clip_action(state, "1", "ok", cfg=config, run=run) == (
+        "Клип 1: показываем в сюжетах только с лицами в клетку."
+    )
+
+
+def test_blur_button_goes_to_the_background_job_only_from_the_owner_chat(tmp_path, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(lib, "review_job", lambda *args: jobs.append(args))
+    bot = FakeBot()
+    runner = studio.JobRunner(threaded=False, out=lambda *args: None)
+    callback = {
+        "id": "abc",
+        "data": "studio:clip:3:blur",
+        "from": {"id": studio.SHIFU_CHAT_ID},
+        "message": {"chat": {"id": studio.SHIFU_CHAT_ID}, "message_id": 92},
+    }
+    assert studio._on_callback(bot, tmp_path / "state.json", None, 57, callback, runner, lambda *args: None) == 1
+    assert jobs[0][2:6] == ("3", "blur", studio.SHIFU_CHAT_ID, 92)
+    assert "Закрываю лица" in bot.sent[0]["text"]
+
+
 def test_review_job_wont_approve_from_an_old_preview(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"clips": {"3": {"id": CLIPS[0]["id"], "preview_message_id": 82}}}), encoding="utf-8")
