@@ -11,8 +11,9 @@ scripts/diagnostics/pyspy_profile.sh main nav2 --node 'behavior_footprint.py'
 ```
 
 `--node` — регулярное выражение по командной строке процесса (как `pgrep -f`); без него берётся единственный
-процесс python контейнера. Обёртки `ros2 run`/`ros2 launch` в счёт не идут. Нашлось ноль или несколько — скрипт
-откажет и покажет процессы контейнера. Узлы на C++ (`planner_server`, `controller_server`) py-spy не профилирует —
+процесс python контейнера. Обёртки `ros2 run`/`ros2 launch` в счёт не идут; если образец есть и в аргументах
+чужого процесса (`process_guard.py run rtabmap icp_odometry odom_tf_ahead`), берётся тот, у кого он в самой программе
+(бинарь, скрипт python или модуль `-m`). Нашлось ноль или несколько — скрипт откажет и покажет процессы контейнера. Узлы на C++ (`planner_server`, `controller_server`) py-spy не профилирует —
 для них только доля ядра (строка 11 `docker/main/scripts/trial_checks.sh`).
 
 ## Что происходит на плате
