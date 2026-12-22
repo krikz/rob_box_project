@@ -34,10 +34,14 @@ PROFILE = ThemeProfile("тест", "club", BPM, 9, "minor", (), None)
 
 
 def _forms(plan, *templates):
-    """План с формами ``templates`` у треков 2.. (ADR-0152 PR-7: форму выбирает план; трек 1 — ``opening_form``)."""
+    """План с формами ``templates`` у треков 2.. (ADR-0152 PR-7: форму выбирает план; трек 1 — ``opening_form``).
+
+    Темп плана — ``BPM``, тот же, что у ``SetSession`` в ``_rig``: с ядра 0.7.205 ``seeded_plan`` берёт темп сета от
+    сида (вокруг темпа темы, rob_box_project#6884 Т1), а эти тесты проверяют механику одного темпа, не его выбор.
+    """
     tracks = tuple(replace(t, template=templates[(t.no - 2) % len(templates)]) if t.no > 1 else t
                    for t in plan.tracks)
-    return replace(plan, tracks=tracks)
+    return replace(plan, tracks=tracks, bpm=BPM)
 
 
 # Один план на сет — один темп. Формы треков 2.. — club48: длины форм в тестах ниже одинаковы (48 тактов);
