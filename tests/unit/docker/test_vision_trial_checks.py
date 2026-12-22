@@ -38,6 +38,12 @@ case "$1" in
         ;;
     inspect)
         name="${*: -1}"
+        # `docker inspect -f '{{.State.StartedAt}}'`: время старта из $FAKE_DIR/started_<имя>; без файла — общий ответ
+        # ниже (не время — скрипт читает журнал целиком, как раньше).
+        if [[ "$*" == *StartedAt* ]] && [ -f "$FAKE_DIR/started_$name" ]; then
+            cat "$FAKE_DIR/started_$name"
+            exit 0
+        fi
         [ -f "$FAKE_DIR/inspect_$name" ] || exit 1
         cat "$FAKE_DIR/inspect_$name"
         ;;
@@ -51,6 +57,11 @@ case "$1" in
         ;;
     logs)
         name="${*: -1}"
+        # `docker logs --since <время старта>` — журнал только текущего запуска из $FAKE_DIR/logs_run_<имя>, если он есть.
+        if [[ "$*" == *"--since 20"* ]] && [ -f "$FAKE_DIR/logs_run_$name" ]; then
+            cat "$FAKE_DIR/logs_run_$name"
+            exit 0
+        fi
         [ -f "$FAKE_DIR/logs_$name" ] && cat "$FAKE_DIR/logs_$name"
         exit 0
         ;;
@@ -512,3 +523,42 @@ def test_names_match_compose_and_runbook():
 def test_shellcheck_clean():
     result = subprocess.run(["shellcheck", "-S", "warning", str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout
+
+
+#: Стенд HIL делает stop/start контейнеров зрения без пересоздания (22.12.2026, №10–№11): журнал контейнера несёт
+#: строки остановки прошлого запуска. Проверки должны судить текущий запуск (с State.StartedAt).
+PREVIOUS_RUN_CEILING = (
+    "[ERROR] [1797948242.217674832] [rmw_zenoh_cpp]: Failed to publish to CPU-group endpoint '0/ceiling_camera/image_raw'\n"
+    "[ERROR] [python3-3]: process has died [pid 60, exit code 1, cmd 'python3 /scripts/ceiling_tags_seen.py']\n"
+)
+
+
+def test_errors_of_the_previous_run_are_not_reported_as_current(board):
+    started = "2026-12-22T14:22:38.497973650Z\n"
+    (board.data / "started_ceiling-camera").write_text(started, encoding="utf-8")
+    (board.data / "logs_ceiling-camera").write_text(
+        PREVIOUS_RUN_CEILING + "[INFO] [usb_cam]: camera ready\n", encoding="utf-8"
+    )
+    (board.data / "logs_run_ceiling-camera").write_text("[INFO] [usb_cam]: camera ready\n", encoding="utf-8")
+    (board.data / "started_vision-face").write_text(started, encoding="utf-8")
+    old_face = (board.data / "logs_vision-face").read_text(encoding="utf-8")
+    (board.data / "logs_vision-face").write_text(
+        "[ERROR] [vision_face]: HEF loader failed: RuntimeError('hailort_service gone')\n" + old_face, encoding="utf-8"
+    )
+    (board.data / "logs_run_vision-face").write_text(old_face, encoding="utf-8")
+    result = board()
+    verdicts = lines(result)
+    ceiling = next(line for line in result.stdout.splitlines() if line.startswith("[7] потолочная камера"))
+    assert "process has died" not in ceiling and "Failed to publish" not in ceiling, ceiling
+    assert verdicts["8"] == "PASS", result.stdout
+    assert result.returncode == 0, result.stdout
+
+
+def test_without_start_time_the_whole_log_is_read_as_before(board):
+    (board.data / "logs_vision-face").write_text(
+        "[ERROR] [vision_face]: HEF loader failed: RuntimeError('x')\n"
+        + (board.data / "logs_vision-face").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    result = board()
+    assert lines(result)["8"] == "FAIL", result.stdout
