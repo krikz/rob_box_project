@@ -59,7 +59,6 @@
       "_post_process_detections": 16
     },
     "src/rob_box_telegram/rob_box_telegram/handlers/callbacks.py": {
-      "_handle_floor": 16,
       "_handle_quick": 16
     },
     "src/rob_box_telegram/rob_box_telegram/supervisor_client.py": {
@@ -181,12 +180,6 @@
     {
       "path": "src/rob_box_perception/rob_box_perception/vision_hailo_loader.py",
       "method": "_post_process_detections",
-      "cc": 16,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_telegram/rob_box_telegram/handlers/callbacks.py",
-      "method": "_handle_floor",
       "cc": 16,
       "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
     },

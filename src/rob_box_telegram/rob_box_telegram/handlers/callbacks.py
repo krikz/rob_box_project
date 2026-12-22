@@ -55,8 +55,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await _handle_floor(query, context, data)
     elif data == "avatar:refresh":
         await _handle_avatar_refresh(query, context)
-    elif data.startswith("confirm:"):
-        await query.edit_message_text(f"{'✅ Confirmed' if data == 'confirm:yes' else '❌ Cancelled'}")
     else:
         logger.warning("Unknown callback_data: %s", data)
 
@@ -268,11 +266,12 @@ async def _handle_floor(query, context, data: str) -> None:
 
     floor = Floor.TELEOP if floor_name == "teleop" else Floor.VOICE
 
+    denied = None  # ответ супервизора, если он не дал floor
     if op == "take":
         result = node.supervisor.acquire_floor(floor)
+        denied = None if result.granted else result
     else:
         node.supervisor.release_floor(floor)
-        result = node.supervisor.acquire_floor(floor) if False else _released_result()
 
     state = node.supervisor.state
     text = format_avatar_card(state, now_s=store.now() if store else 0.0)
@@ -284,8 +283,8 @@ async def _handle_floor(query, context, data: str) -> None:
 
     reply_markup = InlineKeyboardMarkup(markup_rows)
 
-    if op == "take" and not result.granted:
-        held = result.held_by or "другим оператором"
+    if denied is not None:
+        held = denied.held_by or "другим оператором"
         # Сначала отвечаем на callback (иначе крутилка в Telegram).
         await query.answer(f"🚫 Руль/голос удерживает {held}", show_alert=False)
         # Показываем «отказ» в самой карточке: пишем объяснение вверху.
@@ -347,12 +346,3 @@ async def _safe_edit(query, text: str, reply_markup) -> None:
         if name == "BadRequest" and "not modified" in msg:
             return
         logger.warning("Button edit failed: %r", exc)
-
-
-def _released_result() -> "AcquireResult":
-    """Фиктивный «успешный» результат для release-ветки (только чтобы
-    не дублировать AcquireResult-создание). Release не возвращает
-    AcquireResult по API ``SupervisorClient.release_floor``."""
-    from ..supervisor_client import AcquireResult
-
-    return AcquireResult(granted=True, contacted_service=False)
