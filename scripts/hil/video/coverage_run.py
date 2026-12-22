@@ -290,9 +290,10 @@ def run_follow(n, cl, name, path, timeout, stop=None):
     g.path.poses = [_pose(x, y, math.degrees(t)) for x, y, t in path]
     g.controller_id = "FollowPath"
     g.goal_checker_id = "general_goal_checker"
-    (x0, y0, _), (x1, y1, _) = path[0], path[-1]
+    (x0, y0, _), (x1, y1, t1) = path[0], path[-1]
     target = f"path[{len(path)}] ({x0:.3f},{y0:.3f})->({x1:.3f},{y1:.3f})"
-    return route._send(n, cl, name, g, target, (x1, y1), timeout, stop)
+    result, em, _accept = route._send(n, cl, name, g, target, (x1, y1, math.degrees(t1)), timeout, stop)
+    return result, em
 
 
 def path_length(path):
