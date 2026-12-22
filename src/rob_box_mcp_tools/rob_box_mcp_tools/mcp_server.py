@@ -366,6 +366,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
                                   confirm, lambda: music_busy(owner, dj_set), log=node.get_logger())
     node._backing_deck = request.backing
     request.editor.adapter = adapter  # #4029: правка играющего — в слоты деки на такте клока Renardo
+    dj_set.adapter = adapter  # #6949: живой сет — вариации трека сета той же правкой на такте
     dj_set.level = request.level = _music_level_step(node)  # «только негромко» в заказе — шаг фейдера музыки (#4136)
     node.registry.register(request)
     node.registry.register(GenerateMusicTool(node, request))  # ADR-0158 §3.3: просьба, тот же путь

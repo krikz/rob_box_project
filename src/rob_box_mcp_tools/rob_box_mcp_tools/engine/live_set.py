@@ -1,0 +1,231 @@
+"""Живой сет (rob_box_project#6949 Ж3): трек сета меняет вариацию на каждой фразе — как лайвкодер правит код.
+
+Слово владельца 22.12: «хотел бы, чтобы робот мог лайвкодить как диджей». Трек сета звучит своей формой, а каждые
+:data:`LIVE_PHRASE_BARS` тактов от старта формы его программа заменяется вариацией того же трека
+(``compose(..., variation=k)`` ядра ≥ 0.7.228: рисунки и синты баса и пэда, кит, слои сэмплов — новые; форма, темп,
+тональность, хук, гармония, лид и бочка — те же). Замена — та же правка на ходу, что «бас громче»
+(``RenardoAdapter.retune``, #4029): плееры меняют атрибуты на границе такта, трек не перезапускается, ``started`` не
+публикуется, сетка и дуга громкости формы прежние.
+
+Дирижёр не встраивается в ``SetSession`` и ``PlayerOwner``: он оборачивает источник треков сета (:meth:`source` —
+помнит трек синтезом, его номер и деку) и пометку ``on_track_started`` (:meth:`started` — расписывает смены), а клок и
+правку берёт у адаптера деки напрямую (``at``, ``check``, ``retune``). Играет ли ещё трек — ``owner.position``.
+
+Вариация собирается в фоне за :data:`LIVE_PREPARE_BARS` тактов до своей границы; правка ставится за
+:data:`LIVE_AHEAD_BEATS` доли до неё — ближайший такт и есть граница фразы. Не собралась, слоты деки не те, опоздала
+к границе, отвергнута адаптером или трек уже не играет — фраза звучит как была (строка в логе, звук не трогаем).
+Колбэки клока — под ``try``: сбой дирижёра пишется в лог и не роняет очередь клока, музыка играет дальше.
+Последние :data:`LIVE_TAIL_BARS` тактов формы — без смен: там аутро и блэнд со следующим треком. Смены — только в
+первом проходе формы: продление прохода играет последнюю вариацию.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections import deque
+from typing import Any, Callable, Deque, Dict, List, Optional
+
+from rob_box_music.model import BEATS_PER_BAR, Track
+
+_LOG = logging.getLogger(__name__)
+
+#: Тактов на вариацию: фраза диджея (16 тактов — ~29 с при 132 BPM). 0 — живой сет выключен.
+LIVE_PHRASE_BARS = 16
+#: За сколько тактов до границы фразы собирать вариацию (компоновка и рендер на Sound Pi — секунды).
+LIVE_PREPARE_BARS = 4
+#: Последние такты формы без смен вариации: аутро и блэнд со следующим треком (блэнд — до 8 тактов).
+LIVE_TAIL_BARS = 16
+#: За сколько долей до границы фразы ставить правку: ``retune`` берёт ближайшую границу такта.
+LIVE_AHEAD_BEATS = 1.0
+#: Сколько последних вставших смен помнить (``applied``: «что играет» и проверки).
+LIVE_APPLIED_KEPT = 32
+
+#: Вариация ``variation`` трека ``track_no`` на деке ``deck`` → модель трека (``session.plan_source(...).variant``).
+Variant = Callable[[int, str, int], Any]
+#: Трек и дека → программа деки (``session.deck_program``).
+ProgramOf = Callable[[Any, str], Any]
+#: Источник трека сета ``(номер, дека) → трек`` (``session.TrackSource``).
+Source = Callable[[int, str], Any]
+
+
+def _start_thread(fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, name="rbx-live-variant", daemon=True).start()
+
+
+def phrase_starts(start_beat: float, form_beats: float, phrase_bars: int = LIVE_PHRASE_BARS,
+                  tail_bars: int = LIVE_TAIL_BARS) -> List[float]:
+    """Доли клока, с которых звучит очередная вариация первого прохода формы: каждые ``phrase_bars`` тактов от старта,
+    пока до конца формы остаётся не меньше ``tail_bars`` тактов. Выключено (``phrase_bars`` 0) — пусто."""
+    if phrase_bars <= 0:
+        return []
+    phrase, last = phrase_bars * BEATS_PER_BAR, start_beat + form_beats - tail_bars * BEATS_PER_BAR
+    out, beat = [], start_beat + phrase
+    while beat <= last + 1e-9:
+        out.append(beat)
+        beat += phrase
+    return out
+
+
+class _Played:
+    """Трек синтезом, отданный сету: номер, дека, модель; слоты его программы — лениво (рендер — в фоне)."""
+
+    def __init__(self, track_no: int, deck: str, track: Any) -> None:
+        self.track_no, self.deck, self.track = track_no, deck, track
+        self.slots: Optional[Dict[str, str]] = None
+
+
+class LiveConductor:
+    """Смены вариаций играющего трека сета.
+
+    ``owner`` — :class:`PlayerOwner` (``position``: играет ли трек, доля старта и форма); ``adapter`` —
+    ``RenardoAdapter`` (``at``, ``check``, ``retune``; ``None`` — живого сета нет); ``variant`` — :data:`Variant`
+    (``None`` — нет); ``program_of`` — :data:`ProgramOf`; ``submit`` — где собирать вариацию (фоновый поток: клок не
+    ждёт рендера). Выключенный дирижёр (:attr:`enabled` ложно) отдаёт обёртки как есть — сет звучит, как собран.
+    """
+
+    def __init__(self, owner: Any, adapter: Any, variant: Optional[Variant], program_of: ProgramOf, *,
+                 phrase_bars: int = LIVE_PHRASE_BARS, prepare_bars: int = LIVE_PREPARE_BARS,
+                 tail_bars: int = LIVE_TAIL_BARS, submit: Callable[[Callable[[], None]], None] = _start_thread,
+                 logger: Any = None) -> None:
+        self._owner = owner
+        self._adapter = adapter
+        self._variant = variant
+        self._program_of = program_of
+        self._phrase_bars = int(phrase_bars)
+        self._prepare = float(prepare_bars * BEATS_PER_BAR)
+        self._tail_bars = int(tail_bars)
+        self._submit = submit
+        self._log = logger or _LOG
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._played: Dict[str, _Played] = {}  # track_id → трек синтезом, отданный сету (играет или следующий)
+        #: Смены, вставшие на такт: ``track_id``, ``variation``, ``at_beat``.
+        self.applied: Deque[Dict[str, Any]] = deque(maxlen=LIVE_APPLIED_KEPT)
+
+    @property
+    def enabled(self) -> bool:
+        return self._adapter is not None and self._variant is not None and self._phrase_bars > 0
+
+    def source(self, fn: Source) -> Source:
+        """Источник треков сета, который запоминает трек синтезом (номер и деку) для смен вариаций."""
+        if not self.enabled:
+            return fn
+
+        def next_track(track_no: int, deck: str) -> Any:
+            track = fn(track_no, deck)
+            if isinstance(track, Track):  # файл генерации и готовая программа вариаций не имеют
+                with self._lock:
+                    self._played[track.track_id] = _Played(track_no, deck, track)
+            return track
+
+        return next_track
+
+    def started(self, note: Callable[[str], str]) -> Callable[[str], str]:
+        """Пометка ``on_track_started`` сета, которая ещё и расписывает смены вариаций вставшего трека."""
+        if not self.enabled:
+            return note
+
+        def on_started(track_id: str) -> str:
+            try:
+                self._track_started(track_id)
+            except Exception as exc:  # noqa: BLE001 — поток клока: сбой дирижёра не роняет сет
+                self._log.warning(f"⚠️ [live] {track_id} смены не расписаны: {type(exc).__name__}: {exc}")
+            return note(track_id)
+
+        return on_started
+
+    def _track_started(self, track_id: str) -> int:
+        """Трек сета встал: расписать смены вариаций первого прохода (у трека синтезом). Вернуть их число."""
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+            played = self._played.get(track_id)
+            if played is not None:  # сыгранные — забыть; следующий (уже собранный заранее) — оставить
+                self._played = {k: v for k, v in self._played.items() if v.track_no >= played.track_no}
+        where = self._owner.position(track_id)
+        if played is None or where is None:
+            return 0
+        starts = phrase_starts(where[1], where[2], self._phrase_bars, self._tail_bars)
+        for variation, boundary in enumerate(starts, start=1):
+            self._at(boundary - self._prepare, track_id, generation,
+                     lambda b=boundary, k=variation: self._submit(
+                         lambda: self._guarded(track_id, lambda: self._build(generation, track_id, played, b, k))))
+        if starts:
+            self._log.info(f"🎛️ [live] {track_id} вариаций за проход: {len(starts)}, "
+                           f"фраза {self._phrase_bars} тактов, первая смена на доле {starts[0]:g}")
+        return len(starts)
+
+    def _playing(self, track_id: str, generation: int) -> bool:
+        with self._lock:
+            if generation != self._generation:
+                return False
+        return self._owner.position(track_id) is not None
+
+    def _guarded(self, track_id: str, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 — поток клока или сборки: фраза звучит как была
+            self._log.warning(f"⚠️ [live] {track_id} сбой дирижёра: {type(exc).__name__}: {exc} — фраза как была")
+
+    def _at(self, beat: float, track_id: str, generation: int, fn: Callable[[], None]) -> None:
+        """``fn`` из потока клока на доле ``beat``, если трек ещё играет и не встал следующий; сбой — в лог."""
+        def tick() -> None:
+            if self._playing(track_id, generation):
+                self._guarded(track_id, fn)
+
+        self._adapter.at(float(beat), tick)
+
+    def _base_slots(self, played: _Played) -> Dict[str, str]:
+        if played.slots is None:
+            played.slots = dict(self._program_of(played.track, played.deck).slots)
+        return played.slots
+
+    def _build(self, generation: int, track_id: str, played: _Played, boundary: float, variation: int) -> None:
+        """Фон: собрать вариацию и поставить правку за долю до границы фразы."""
+        if not self._playing(track_id, generation):
+            return
+        try:
+            program = self._program_of(self._variant(played.track_no, played.deck, variation), played.deck)
+        except Exception as exc:  # noqa: BLE001 — фраза звучит как была
+            self._log.warning(f"⚠️ [live] {track_id} вариация {variation} не собрана: {type(exc).__name__}: {exc}")
+            return
+        slots = self._base_slots(played)
+        if dict(program.slots) != slots:
+            self._log.warning(f"⚠️ [live] {track_id} вариация {variation}: слоты деки другие "
+                              f"({sorted(program.slots)} ≠ {sorted(slots)}) — фраза как была")
+            return
+        where = self._owner.position(track_id)
+        if where is None or not self._playing(track_id, generation):
+            return
+        if where[0] > boundary - LIVE_AHEAD_BEATS:
+            self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
+                              f"(сейчас {where[0]:.2f}) — фраза как была")
+            return
+        self._at(boundary - LIVE_AHEAD_BEATS, track_id, generation,
+                 lambda: self._apply(track_id, where[1], boundary, variation, program))
+
+    def _apply(self, track_id: str, start_beat: float, boundary: float, variation: int, program: Any) -> None:
+        """Поток клока: вариация — в слоты играющей деки на ближайшей границе такта (это граница фразы)."""
+        problem = self._adapter.check(program)
+        if problem is not None:
+            self._log.warning(f"⚠️ [live] {track_id} вариация {variation} отвергнута {problem[0]}: {problem[1]} "
+                              f"— фраза как была")
+            return
+
+        def on_done(info: Dict[str, Any]) -> None:
+            if info.get("ok"):
+                with self._lock:
+                    self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
+                self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')}")
+            else:
+                self._log.warning(f"⚠️ [live] {track_id} вариация {variation} не встала: {info}")
+
+        at = self._adapter.retune(program, start_beat, None, lambda: self._owner.position(track_id) is not None,
+                                  lambda info: self._guarded(track_id, lambda: on_done(info)))
+        if abs(float(at) - boundary) > 1e-6:
+            self._log.warning(f"⚠️ [live] {track_id} вариация {variation} встаёт на долю {at:g}, а не {boundary:g}")
+
+
+__all__ = ["LIVE_AHEAD_BEATS", "LIVE_APPLIED_KEPT", "LIVE_PHRASE_BARS", "LIVE_PREPARE_BARS", "LIVE_TAIL_BARS",
+           "LiveConductor", "ProgramOf", "Source", "Variant", "phrase_starts"]

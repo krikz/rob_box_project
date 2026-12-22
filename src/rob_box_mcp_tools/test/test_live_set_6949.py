@@ -1,0 +1,139 @@
+"""Живой сет (rob_box_project#6949 Ж3): трек сета меняет вариацию на каждой фразе — правкой на ходу, без перезапуска.
+
+Настоящие ``SetSession`` + ``PlayerOwner`` + ``RenardoAdapter`` + ``compose``/``render`` на симуляторе клока
+(``test_engine_session``); вариации — ``compose(..., variation=k)`` ядра. Дирижёр подключён так же, как в
+``DjSetTool``: обёртки источника и пометки ``on_track_started``, адаптер — напрямую.
+"""
+
+from dataclasses import replace
+
+import pytest
+
+from rob_box_mcp_tools.engine.live_set import LiveConductor, phrase_starts
+from rob_box_mcp_tools.engine.session import SetSession, compose_source, deck_program
+from .test_engine_session import BPM, PLAN, _rig
+
+pytestmark = pytest.mark.unit
+
+
+def test_phrase_starts_every_16_bars_and_none_in_the_tail():
+    assert phrase_starts(100.0, 192.0) == [164.0, 228.0]  # 48 тактов: смены на 16-м и 32-м, хвост 16 — без смен
+    assert phrase_starts(0.0, 256.0) == [64.0, 128.0, 192.0]
+    assert phrase_starts(0.0, 96.0) == []  # 24 такта: до хвоста нет целой фразы
+    assert phrase_starts(0.0, 256.0, phrase_bars=0) == []
+
+
+def _program(track, deck):
+    return deck_program(track, deck, False)
+
+
+def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program):
+    rig = _rig()
+    source = compose_source(PLAN)
+    live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or source.variant, program_of,
+                         phrase_bars=phrase_bars, submit=lambda fn: fn(), logger=rig.log)
+    rig.session = SetSession(rig.owner, live.source(source), set_id="s7", bpm=BPM, dj={"theme": "тест"},
+                             submit=lambda fn: fn(), logger=rig.log, tracks=3,
+                             on_track_started=live.started(lambda _track_id: "source=synth"))
+    rig.live = live
+    return rig
+
+
+def _start(rig):
+    assert rig.session.start()["ok"]
+    rig.clock.run_until(rig.clock.beat + 8)
+    started = [e for e in rig.events if e["event"] == "started"]
+    assert started
+    return started[0]
+
+
+def _until_blend(rig, first):
+    rig.clock.run_until(float(first["start_beat"]) + float(first["form_beats"]) - 8 * 4)
+
+
+def test_variations_land_on_phrase_boundaries_without_restarting_the_track():
+    rig = _live_rig()
+    first = _start(rig)
+    _until_blend(rig, first)
+    expected = phrase_starts(float(first["start_beat"]), float(first["form_beats"]))
+    assert expected, "форма короче двух фраз — проверять нечего"
+    got = [(a["variation"], a["at_beat"]) for a in rig.live.applied]
+    assert got == [(k, b) for k, b in enumerate(expected, start=1)]
+    # правка на ходу — не новый трек: ``started`` трека 1 один (на границе блэнда встаёт трек 2 — это другое событие)
+    assert len([e for e in rig.events if e["event"] == "started" and e["track_id"] == first["track_id"]]) == 1
+    assert not [w for w in rig.log.warnings() if "[live]" in w]
+    assert any("source=synth" in m for _, m in rig.log.lines)  # пометка сета дошла через обёртку
+
+
+def test_variation_with_other_deck_slots_is_skipped_loudly():
+    source = compose_source(PLAN)
+    variants = set()
+
+    def variant(no, deck, k):
+        track = source.variant(no, deck, k)
+        variants.add(id(track))
+        return track
+
+    def program_of(track, deck):  # у вариации — лишний слот деки
+        program = _program(track, deck)
+        return replace(program, slots={**program.slots, "extra": "z9"}) if id(track) in variants else program
+
+    rig = _live_rig(variant=variant, program_of=program_of)
+    first = _start(rig)
+    _until_blend(rig, first)
+    assert list(rig.live.applied) == []
+    assert any("слоты деки другие" in w for w in rig.log.warnings())
+
+
+def test_failing_variant_keeps_the_phrase():
+    def broken(no, deck, k):
+        raise RuntimeError("нет вариации")
+
+    rig = _live_rig(variant=broken)
+    first = _start(rig)
+    _until_blend(rig, first)
+    assert list(rig.live.applied) == []
+    assert any("не собрана" in w for w in rig.log.warnings())
+
+
+def test_conductor_failure_on_the_clock_keeps_the_music():
+    rig = _live_rig()
+    first = _start(rig)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("сбой правки")
+
+    rig.adapter.retune = boom  # исключение в очереди клока — не дальше дирижёра
+    boundary = phrase_starts(float(first["start_beat"]), float(first["form_beats"]))[0]
+    rig.clock.run_until(boundary + 4)
+    assert any("сбой дирижёра" in w for w in rig.log.warnings())
+    assert rig.owner.position(first["track_id"]) is not None  # трек играет дальше
+    rig.clock.run_until(float(first["start_beat"]) + float(first["form_beats"]) + 8)
+    assert list(rig.live.applied) == []
+    assert len([e for e in rig.events if e["event"] == "started"]) == 2  # и сет идёт: трек 2 встал на блэнде
+
+
+def test_stopped_set_applies_nothing():
+    rig = _live_rig()
+    first = _start(rig)
+    rig.session.stop("user_stop")
+    rig.clock.run_until(float(first["start_beat"]) + float(first["form_beats"]))
+    assert list(rig.live.applied) == []
+
+
+def test_disabled_conductor_passes_the_wiring_through():
+    source = compose_source(PLAN)
+
+    def note(_track_id):
+        return ""
+
+    for live in (LiveConductor(object(), None, source.variant, _program),
+                 LiveConductor(object(), object(), None, _program),
+                 LiveConductor(object(), object(), source.variant, _program, phrase_bars=0)):
+        assert not live.enabled
+        assert live.source(source) is source
+        assert live.started(note) is note
+    rig = _live_rig(adapter=False)
+    first = _start(rig)
+    _until_blend(rig, first)
+    assert list(rig.live.applied) == []
