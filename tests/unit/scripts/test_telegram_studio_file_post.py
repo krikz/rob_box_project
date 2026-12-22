@@ -748,7 +748,7 @@ def test_with_the_agent_on_his_words_go_to_the_agent_not_to_the_responder(env, m
     monkeypatch.setenv("STUDIO_AGENT", "1")
     taken = []
 
-    def take(bot, path, runner, note="", file=None, out=None):
+    def take(bot, path, runner, note="", file=None, out=None, post_id=""):
         taken.append(note)
 
     monkeypatch.setattr(studio_agent, "take", take)
