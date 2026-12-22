@@ -102,6 +102,16 @@ class _Frame:
     frame_id = 'oak_rgb_camera_optical_frame'
 
 
+class _Gaze:
+    """Источник кадра: отдаёт то, что положил тест."""
+
+    def __init__(self, frame) -> None:
+        self.frame = frame
+
+    def poll_latest(self):
+        return self.frame
+
+
 class _Publisher:
     def publish(self, _msg) -> None:
         pass
@@ -111,10 +121,12 @@ def _node(tmp_path, *, real_mode: bool = True, with_frame: bool = True):
     node = VisionHailoNode.__new__(VisionHailoNode)
     node._publisher = _Publisher()
     node.publish_when_no_input = False
+    node.gaze_source_name = 'oak_d'
+    node._gaze = _Gaze(_Frame() if with_frame else None)
     node._has_received_frame = True
     node._last_frame_id = 'cam'
     node._is_real_mode = real_mode
-    node._latest_frame = _Frame() if with_frame else None
+    node._latest_frame = None
     node._loader = _Loader()
     node.confidence_threshold = 0.5
     node._consecutive_failures = 0
@@ -187,7 +199,7 @@ def test_success_without_a_frame_does_not_count_as_working_inference(tmp_path):
     assert node._loader.images and all(image is None for image in node._loader.images)
     assert not node._had_real_infer
 
-    node._latest_frame = _Frame()
+    node._gaze.frame = _Frame()
     node._loader.failure = SERVICE_LOST
     _tick_for(node, clock, 120.0)
 

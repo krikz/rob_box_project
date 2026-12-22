@@ -54,9 +54,9 @@ def test_vision_hailo_publishes_stub_events_when_source_alive():
     """Нода публикует в /vision/hailo/events, пока источник кадра жив.
 
     Используем дефолтные параметры ноды (gaze_source='oak_d',
-    hailo_enabled=False → stub-loader). Фейковая камера заставляет
-    ``OakDSource._on_msg`` наполнять ``_latest``, а фикс issue #2602
-    должен позволить ``_tick`` доехать до публикации.
+    hailo_enabled=False → stub-loader). Кадры фейковой камеры ложатся в
+    очередь подписки ``OakDSource``, ``_tick`` забирает их оттуда, а фикс
+    issue #2602 должен позволить ему доехать до публикации.
     """
     if not rclpy.ok():
         rclpy.init()

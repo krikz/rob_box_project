@@ -15,10 +15,12 @@
      без tf2 / выключено — ``tf_disabled`` и NaN, а не нули (ADR-0130 §7
      этап 1, ADR-0138 поправка 03.11.2026).
 
-``vision_hailo_node`` импортирует ``rclpy`` на уровне модуля — тот же
-shim, что в test_vision_face_log_stats.py; ноду собираем через
-``__new__`` (паттерн test_vision_heartbeat.py), msg-классы подменяем
-простыми дублёрами через monkeypatch.
+То же на живых подписках — ``test_pull_subscription_6925.py``.
+
+``vision_hailo_node`` импортирует ``rclpy`` на уровне модуля: без ROS его
+заменяет shim; ноду собираем через ``__new__`` (паттерн
+test_vision_heartbeat.py), msg-классы подменяем простыми дублёрами через
+monkeypatch.
 
 Запуск:
     python -m pytest src/rob_box_perception/test/unit/test_vision_hailo_observation.py -q --no-cov
@@ -45,21 +47,17 @@ for _root in (_PKG_ROOT, _CORE_ROOT):
     if str(_root) not in sys.path:
         sys.path.insert(0, str(_root))
 
-if 'rclpy' not in sys.modules:
+try:
+    import rclpy  # noqa: F401
+except ImportError:
     _rclpy = types.ModuleType('rclpy')
-    _rclpy.init = lambda *a, **k: None
-    _rclpy.spin = lambda *a, **k: None
-    _rclpy.try_shutdown = lambda *a, **k: None
     _rclpy_node = types.ModuleType('rclpy.node')
-
-    class _StubNode:  # pragma: no cover — только для `from rclpy.node import Node`
-        def __init__(self, *a: Any, **k: Any) -> None:
-            pass
-
-    _rclpy_node.Node = _StubNode
-    _rclpy.node = _rclpy_node
+    _rclpy_node.Node = type('Node', (), {})
+    _rclpy_executors = types.ModuleType('rclpy.executors')
+    _rclpy_executors.ExternalShutdownException = type('ExternalShutdownException', (Exception,), {})
     sys.modules['rclpy'] = _rclpy
     sys.modules['rclpy.node'] = _rclpy_node
+    sys.modules['rclpy.executors'] = _rclpy_executors
 
 node_mod = importlib.import_module('rob_box_perception.vision_hailo_node')
 gaze = importlib.import_module('rob_box_perception.gaze')
@@ -149,10 +147,12 @@ def _bare_node(loader=None, frame=None, real=True):
     node.get_clock = lambda: _Clock()
     node.get_logger = lambda: _Logger()
     node.publish_when_no_input = True
-    node._has_received_frame = True
-    node._last_frame_id = frame.frame_id if frame else 'stub_frame'
+    node.gaze_source_name = 'oak_d'
+    node._gaze = types.SimpleNamespace(poll_latest=lambda: frame)
+    node._has_received_frame = False
+    node._last_frame_id = None
     node._is_real_mode = real
-    node._latest_frame = frame
+    node._latest_frame = None
     node._loader = loader
     node.confidence_threshold = 0.5
     node._consecutive_failures = 0
@@ -380,11 +380,13 @@ def test_no_depth_gives_no_position_in_robot_frames(msgs):
     assert obs.map_status == 'no_position'
 
 
+PULL_TF = 'rob_box_perception.utils.pull_tf'
+
+
 def _resolver_node(tf_enabled):
     node = node_mod.VisionHailoNode.__new__(node_mod.VisionHailoNode)
     node.tf_enabled = tf_enabled
     node.tf_timeout_sec = 0.05
-    node._tf_listener = None
     warnings = []
     node.get_logger = lambda: types.SimpleNamespace(warning=warnings.append)
     return node, warnings
@@ -397,21 +399,25 @@ def test_tf_disabled_by_parameter():
 
 
 def test_missing_tf2_degrades_with_warning(monkeypatch):
+    monkeypatch.delitem(sys.modules, PULL_TF, raising=False)
     monkeypatch.setitem(sys.modules, 'tf2_ros', None)  # import tf2_ros → ImportError
     node, warnings = _resolver_node(tf_enabled=True)
     assert node._make_frame_resolver().enabled is False
     assert len(warnings) == 1 and 'tf_disabled' in warnings[0]
 
 
-def test_tf2_listener_gets_own_node_and_thread(monkeypatch):
-    created = {}
+def test_tf_queue_belongs_to_the_node_itself(monkeypatch):
+    """Отдельной ноды и потока под /tf нет: буфер подписан самой нодой (#6925)."""
+    created = []
 
-    class _Listener:
-        def __init__(self, buffer, node, *, spin_thread=False):
-            created.update(buffer=buffer, node=node, spin_thread=spin_thread)
+    def buffer_of(owner):
+        created.append(owner)
+        return 'buffer'
 
+    pull_tf = types.ModuleType(PULL_TF)
+    pull_tf.PullTfBuffer = buffer_of
+    monkeypatch.setitem(sys.modules, PULL_TF, pull_tf)
     fake_tf2 = types.SimpleNamespace(
-        Buffer=lambda: 'buffer', TransformListener=_Listener,
         LookupException=type('L', (Exception,), {}),
         ConnectivityException=type('C', (Exception,), {}),
         ExtrapolationException=type('E', (Exception,), {}),
@@ -425,8 +431,6 @@ def test_tf2_listener_gets_own_node_and_thread(monkeypatch):
     monkeypatch.setitem(sys.modules, 'rclpy.duration', fake_dur)
 
     node, warnings = _resolver_node(tf_enabled=True)
-    resolver = node._make_frame_resolver()
-    assert resolver.enabled is True
+    assert node._make_frame_resolver().enabled is True
     assert warnings == []
-    # node=None → tf2_ros заводит отдельную ноду; свой поток spin.
-    assert created == {'buffer': 'buffer', 'node': None, 'spin_thread': True}
+    assert len(created) == 1 and created[0] is node
