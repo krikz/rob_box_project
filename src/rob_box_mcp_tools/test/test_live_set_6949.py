@@ -29,11 +29,12 @@ def _program(track, deck):
     return deck_program(track, deck, False)
 
 
-def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program, source=None):
+def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program, source=None, publish=None):
     rig = _rig()
     source = source or compose_source(PLAN)
     live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or source.variant, program_of,
-                         phrase_bars=phrase_bars, submit=lambda fn: fn(), logger=rig.log)
+                         phrase_bars=phrase_bars, submit=lambda fn: fn(), logger=rig.log, publish=publish,
+                         set_id="s7")
     rig.session = SetSession(rig.owner, live.source(source), set_id="s7", bpm=BPM, dj={"theme": "тест"},
                              submit=lambda fn: fn(), logger=rig.log, tracks=3,
                              on_track_started=live.started(lambda _track_id: "source=synth"))
@@ -201,3 +202,26 @@ def test_changed_players_keeps_order_and_pulls_the_player_of_a_changed_attribute
     attr = replace(base, code=base.code + f"{base.slots['bass']}.buf = [2]\n")
     names = [line.split(" ", 1)[0] for line in changed_players(lines, attr).code.splitlines()]
     assert names == [base.slots["bass"], f"{base.slots['bass']}.buf"]  # новый атрибут — и строка плеера
+
+
+def test_code_card_and_every_change_go_to_the_bridge_topic():
+    """Ж4: ``/voice/music/code`` — карточка трека на старте (без правленых строк, секция интро) и каждая смена с
+    номерами переписанных строк; тело — по контракту ядра (``parse_music_code``)."""
+    from rob_box_dialog_host.music_player_state import parse_music_code
+
+    sent = []
+    rig = _live_rig(publish=sent.append)
+    first = _start(rig)
+    _until_blend(rig, first)
+    bodies = [parse_music_code(raw) for raw in sent if parse_music_code(raw)["track"] == first["track_id"]]
+    assert len(bodies) == 1 + len(rig.live.applied)
+    card = bodies[0]
+    assert card["set"] == "s7" and card["changed"] == [] and card["lines"][0].startswith("Clock.bpm")
+    assert card["section"] == first_section(rig)
+    for body in bodies[1:]:
+        assert body["changed"] and all(">>" in body["lines"][i] for i in body["changed"])
+        assert body["section"]
+
+
+def first_section(rig):
+    return compose_source(PLAN)(1, "A").form.sections[0].name

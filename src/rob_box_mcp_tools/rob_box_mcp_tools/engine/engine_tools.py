@@ -527,6 +527,8 @@ class DjSetTool(MCPTool):
         #: Клок и деки Renardo (``RenardoAdapter``) для живого сета (#6949): ставит ``mcp_server``; нет — трек сета
         #: звучит, как собран.
         self.adapter: Any = None
+        #: Публикатор ``/voice/music/code`` (#6949 Ж4: код живого сета на мостике и в шлеме): ставит ``mcp_server``.
+        self.publish_code: Optional[Callable[[str], None]] = None
 
     @property
     def name(self) -> str:
@@ -712,7 +714,8 @@ class DjSetTool(MCPTool):
         base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter))  # #6949 Ж2
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
         live = LiveConductor(self._owner, self.adapter, getattr(base, "variant", None),
-                             lambda track, deck: deck_program(track, deck, False), logger=logger)  # #6949
+                             lambda track, deck: deck_program(track, deck, False), logger=logger,
+                             publish=self.publish_code, set_id=set_id)  # #6949: смены и код на мостик
         session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
                              set_id=set_id, bpm=plan.bpm, logger=logger, on_track_started=live.started(box.on_started),
                              dj={"theme": theme, "persona": persona, "style": plan.style, "source": SOURCE_SYNTH},
