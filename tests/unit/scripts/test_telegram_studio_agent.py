@@ -296,4 +296,3 @@ def test_the_engine_is_put_on_the_pinned_version_before_the_agent_starts(monkeyp
     monkeypatch.setattr(agent.feed_reel, "load_config", lambda: {"dir": "/fs", "ref": "a" * 40})
     assert agent.engine_ready(run) == ""
     assert ["checkout", "-q", "--detach", "a" * 40] in calls, "инструменты брифа есть только в закреплённой версии"
-
