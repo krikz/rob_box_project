@@ -467,7 +467,7 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
     with cs.st.state_transaction(state_path) as state:
         opened = open_intake(state, path, media, message_id, caption)
         if scan is not None:
-            opened["scan"] = scan
+            opened.update(scan=scan, kind="video")  # заявка открылась на документ, а пост — с роликом
         intake = dict(opened)
     if intake["notes"]:
         return build(bot, state_path, message_id, out, progress=progress, started=started)
