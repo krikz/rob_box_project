@@ -44,13 +44,15 @@ verdict() {
 # (scripts/hil/hil.sh on/off) делает stop/start без пересоздания, и строки остановки («process has died», ошибки
 # издателя) попадали в проверки как будто они сейчас. Время старта — из docker inspect; не прочиталось — журнал целиком.
 logs_this_run() {
-    local since
+    # logs_this_run <контейнер> [<минут>]: с <минут> — только строки не старше стольких минут.
+    local since="" recent
     since=$(docker inspect -f '{{.State.StartedAt}}' "$1" 2>/dev/null)
-    if [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]]; then
-        docker logs --since "$since" "$1" 2>&1
-    else
-        docker logs "$1" 2>&1
+    [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || since=""
+    if [ -n "${2:-}" ]; then
+        recent=$(date -u -d "-$2 min" +%Y-%m-%dT%H:%M:%SZ)
+        [[ "$since" > "$recent" ]] || since="$recent"
     fi
+    docker logs ${since:+--since "$since"} "$1" 2>&1
 }
 
 ROS_OUT=""
@@ -193,7 +195,7 @@ check_oak_frames() {
             fi
         fi
     done
-    errors=$(docker logs --since 10m oak-d 2>&1 | grep -c -E 'X_LINK_ERROR|No devices detected|Device discovery failed')
+    errors=$(logs_this_run oak-d 10 | grep -c -E 'X_LINK_ERROR|No devices detected|Device discovery failed')
     if [ "${errors:-0}" -gt 0 ]; then
         level=FAIL
         details="$details в журнале oak-d за 10 мин $errors строк X_LINK_ERROR / «No devices detected»;"
@@ -234,7 +236,7 @@ check_depth() {
     local out
     ros_in vision-hailo 12 ros2 topic echo --once --no-daemon /perception/observations
     out="$ROS_OUT"
-    if ! printf '%s\n' "$out" | grep -q '^class_name:'; then
+    if ! grep -q '^class_name:' <<< "$out"; then
         verdict 5 "глубина в метрах (человек на 2,0 м)" INFO "наблюдений за 12 с нет — в кадре никого? ($(no_data_reason))"
         return
     fi
@@ -310,9 +312,7 @@ check_ceiling() {
         level=WARN
         details="/ceiling_camera/image_raw $rate Гц (норма ≈15)"
     fi
-    if printf '%s' "$errors" | grep -q 'not found after'; then
-        level=FAIL
-    fi
+    [[ "$errors" == *"not found after"* ]] && level=FAIL
     verdict 7 "потолочная камера" "$level" "$details${errors:+; журнал: $errors}"
 }
 
@@ -341,10 +341,10 @@ check_ceiling_tags() {
 }
 
 check_hailo() {
-    local scan level=PASS details="" name started
+    local scan level=PASS details="" name started errors
     if command -v hailortcli >/dev/null 2>&1; then
         scan=$(hailortcli scan 2>&1)
-        if printf '%s\n' "$scan" | grep -q -E '^\[-\] Device'; then
+        if grep -q -E '^\[-\] Device' <<< "$scan"; then
             details="hailortcli scan: $(printf '%s\n' "$scan" | grep -E '^\[-\] Device' | head -n 1 | tr -s ' ');"
         else
             level=FAIL
@@ -361,7 +361,10 @@ check_hailo() {
             *mode=stub*) level=FAIL; details="$details $name mode=stub;" ;;
             *) level=FAIL; details="$details $name: строки «Vision Hailo node started» нет;" ;;
         esac
-        if logs_this_run "$name" | grep -q -E 'HEF loader failed|No module named .hailo_platform|import hailo_platform'; then
+        # Счёт, а не grep -q: тот выходит на первой строке, docker logs длинного журнала получает SIGPIPE, и под
+        # pipefail найденная ошибка читается как «не нашёл».
+        errors=$(logs_this_run "$name" | grep -c -E 'HEF loader failed|No module named .hailo_platform|import hailo_platform')
+        if [ "${errors:-0}" -gt 0 ]; then
             level=FAIL
             details="$details $name: ошибка HEF или hailo_platform в журнале;"
         fi
@@ -380,12 +383,13 @@ check_hailo() {
 }
 
 check_faces() {
-    local recognition encounters
+    local recognition encounters died
     recognition=$(logs_this_run vision-face | grep -E 'Узнавание лица (включено|выключено)' | tail -n 1)
-    encounters=$(docker logs --since 10m vision-face 2>&1 | grep 'Встреча' | tail -n 2 | sed 's/.*Встреча/Встреча/' | tr '\n' ' ')
-    if docker logs --since 10m vision-face 2>&1 | grep -q 'process has died'; then
+    encounters=$(logs_this_run vision-face 10 | grep 'Встреча' | tail -n 2 | sed 's/.*Встреча/Встреча/' | tr '\n' ' ')
+    died=$(logs_this_run vision-face 10 | grep -c 'process has died')
+    if [ "${died:-0}" -gt 0 ]; then
         verdict 9 "лица" FAIL "в журнале vision-face «process has died»"
-    elif printf '%s' "$recognition" | grep -q 'включено'; then
+    elif [[ "$recognition" == *включено* ]]; then
         verdict 9 "лица" INFO "узнавание включено; последние Встречи за 10 мин: ${encounters:-нет — узнаёт ли знакомого, смотреть глазами}"
     else
         verdict 9 "лица" WARN "узнавание лица не включено: ${recognition:-строки нет}"
@@ -394,7 +398,7 @@ check_faces() {
 
 check_led() {
     local metrics fps failures spi_device="${SPI_DEVICE:-/dev/spidev0.0}"
-    metrics=$(docker logs --since 2m led-matrix 2>&1 | grep 'face.metrics' | tail -n 1)
+    metrics=$(logs_this_run led-matrix 2 | grep 'face.metrics' | tail -n 1)
     # «Failed to open SPI device» печатает библиотека pi5neo (print, не журнал узла) и идёт дальше: драйвер всё равно
     # пишет «LED matrix initialized». С #6584 (PYTHONUNBUFFERED=1) строка попадает в журнал сразу; в наборах до него —
     # только при остановке, поэтому устройство SPI на хосте смотрим отдельно.
