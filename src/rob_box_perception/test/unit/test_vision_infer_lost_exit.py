@@ -10,8 +10,8 @@
     ``infer_failure_exit_sec`` секунд подряд — процесс выходит с кодом 1;
   * инференс не прошёл ни разу (нет HEF, устройство занято) — узел не
     выходит, иначе контейнер перезапускался бы по кругу;
-  * успех без кадра (real-лоадер без кадра возвращает [] и HailoRT не
-    трогает) «работавшим инференсом» не считается.
+  * тики без нового кадра «работавшим инференсом» не считаются: лоадер на
+    них не вызывается.
 
 Нода собирается через ``__new__``, минуя ``__init__`` (тот же приём, что в
 ``test_vision_heartbeat.py``); часы и выход из процесса подменены.
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -95,21 +96,23 @@ class _Loader:
         return []
 
 
-class _Frame:
-    rgb = object()
-    stamp = None
-    source_name = 'oak_d'
-    frame_id = 'oak_rgb_camera_optical_frame'
-
-
 class _Gaze:
-    """Источник кадра: отдаёт то, что положил тест."""
+    """Источник кадра: живая камера на каждый вопрос даёт новый кадр, без камеры — None."""
 
-    def __init__(self, frame) -> None:
-        self.frame = frame
+    def __init__(self, alive: bool) -> None:
+        self.alive = alive
+        self._stamp = 0.0
 
     def poll_latest(self):
-        return self.frame
+        if not self.alive:
+            return None
+        self._stamp += 0.5
+        return types.SimpleNamespace(
+            rgb=object(),
+            stamp=self._stamp,
+            source_name='oak_d',
+            frame_id='oak_rgb_camera_optical_frame',
+        )
 
 
 class _Publisher:
@@ -117,16 +120,20 @@ class _Publisher:
         pass
 
 
+class _RosClock:
+    def now(self):
+        return types.SimpleNamespace(to_msg=lambda: types.SimpleNamespace(sec=0, nanosec=0))
+
+
 def _node(tmp_path, *, real_mode: bool = True, with_frame: bool = True):
     node = VisionHailoNode.__new__(VisionHailoNode)
     node._publisher = _Publisher()
     node.publish_when_no_input = False
     node.gaze_source_name = 'oak_d'
-    node._gaze = _Gaze(_Frame() if with_frame else None)
+    node._gaze = _Gaze(alive=with_frame)
     node._has_received_frame = True
     node._last_frame_id = 'cam'
     node._is_real_mode = real_mode
-    node._latest_frame = None
     node._loader = _Loader()
     node.confidence_threshold = 0.5
     node._consecutive_failures = 0
@@ -142,6 +149,7 @@ def _node(tmp_path, *, real_mode: bool = True, with_frame: bool = True):
         raise _Exited(code)
 
     node.get_logger = lambda: logger  # type: ignore[method-assign]
+    node.get_clock = lambda: _RosClock()  # type: ignore[method-assign]
     node._monotonic = clock
     node._exit_process = fake_exit
     return node, clock, logger, exits
@@ -192,14 +200,14 @@ def test_node_that_never_inferred_stays_degraded(tmp_path):
     assert not node._had_real_infer
 
 
-def test_success_without_a_frame_does_not_count_as_working_inference(tmp_path):
-    """Без кадра real-лоадер возвращает [] и HailoRT не трогает — о службе это ничего не говорит."""
+def test_ticks_without_a_frame_do_not_count_as_working_inference(tmp_path):
+    """Кадра нет — лоадер не вызывается, о службе HailoRT это ничего не говорит."""
     node, clock, _logger, exits = _node(tmp_path, with_frame=False)
     _tick_for(node, clock, 5.0)
-    assert node._loader.images and all(image is None for image in node._loader.images)
+    assert node._loader.images == []
     assert not node._had_real_infer
 
-    node._gaze.frame = _Frame()
+    node._gaze.alive = True
     node._loader.failure = SERVICE_LOST
     _tick_for(node, clock, 120.0)
 

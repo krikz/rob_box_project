@@ -227,6 +227,9 @@ class VisionFaceNode(VisionHailoNode):
 
     NODE_NAME: str = 'vision_face'
 
+    #: В пустом кадре этого узла нет лиц; человек в нём может быть (#6955).
+    ABSENT_CLASS: str = 'face'
+
     #: RetinaFace confidence threshold (hailo_models.yaml: 0.6).
     DEFAULT_CONFIDENCE_THRESHOLD: float = 0.6
 

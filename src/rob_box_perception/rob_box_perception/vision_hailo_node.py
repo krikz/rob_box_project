@@ -114,11 +114,6 @@ except ImportError:
 # hailo_enabled=True), либо деградирует с WARN и переходит в stub.
 DEFAULT_FIRST_FRAME_TIMEOUT_SEC = 10.0
 
-# Сколько секунд без нового кадра считать источник «мёртвым» в real-mode.
-# Используется только для лога; healthcheck делается на уровне docker-compose
-# (см. ADR-0104 acceptance #6 — healthcheck проверяет свежесть /vision/hailo/events).
-DEFAULT_FRAME_STALE_SEC = 30.0
-
 # Порог confidence ниже которого события НЕ публикуются.
 # Этот параметр общий для всех event_type — HEF-specific tuning
 # делается через `hailo_models.yaml` в Phase 2/3.
@@ -168,17 +163,20 @@ class VisionHailoNode(Node):
             |stamp_rgb − stamp_depth| при связывании кадров.
         first_frame_timeout_sec (float, default 10.0): сколько ждать
             первый кадр от real-источника перед fail-fast (capability-honest).
-        publish_when_no_input (bool, default True): публиковать stub-события
-            даже когда нет входящих кадров (важно для smoke-теста CI).
-            В real-режиме НЕ рекомендуется — это mode-mask против capability-
-            honest (ADR-0104 acceptance #5); в проде оставлять False.
+        publish_when_no_input (bool, default True): в stub-режиме публиковать
+            stub-события, даже когда нет входящих кадров (важно для
+            smoke-теста CI). В real-режиме не действует: без нового кадра
+            узел не считает и не публикует ничего (ADR-0104 acceptance #5,
+            #6955).
         heartbeat_path (str, default ""): путь к файлу-heartbeat живости
             (issue #2703, #2704). Пустая строка = авто
             (``/tmp/{NODE_NAME}_heartbeat``, см.
             ``utils.heartbeat.default_heartbeat_path``). Обновляется ПОСЛЕ
             каждого успешного ``infer()`` — НЕ по факту публикации события,
             иначе пустая сцена (0 детекций, infer успешен) снова читается
-            healthcheck'ом как смерть ноды. Docker healthcheck
+            healthcheck'ом как смерть ноды. В real-режиме ``infer()`` идёт
+            только на новом кадре, поэтому heartbeat стареет и тогда, когда
+            встала камера (#6955). Docker healthcheck
             (``healthcheck_frame.sh`` / ``healthcheck_face_frame.sh``)
             проверяет возраст этого файла вместо ``ros2 topic echo``.
         infer_failure_exit_sec (float, default 20.0): инференс на реальном
@@ -196,6 +194,11 @@ class VisionHailoNode(Node):
     #: Дефолтный confidence threshold (переопределяется сабклассом).
     DEFAULT_CONFIDENCE_THRESHOLD: float = 0.5
 
+    #: Кого ищет узел, то есть кого нет в его пустом кадре: поле ``absent``
+    #: факта ``/vision/frame_clear``. Тему пишут два узла, и «нет лиц» не
+    #: значит «нет людей»: человек может стоять спиной (#6955).
+    ABSENT_CLASS: str = 'person'
+
     # Выход при потере инференса (issue #5365). Значения заданы и на уровне
     # класса: тесты собирают ноду через __new__, минуя __init__.
     infer_failure_exit_sec: float = DEFAULT_INFER_FAILURE_EXIT_SEC
@@ -206,6 +209,8 @@ class VisionHailoNode(Node):
     #: Часы и выход — подменяются в тестах.
     _monotonic = staticmethod(time.monotonic)
     _exit_process = staticmethod(os._exit)
+    #: stamp кадра, на котором узел уже считал. None — кадров ещё не было.
+    _last_frame_stamp: Optional[float] = None
 
     def __init__(self) -> None:
         super().__init__(self.NODE_NAME)
@@ -335,12 +340,8 @@ class VisionHailoNode(Node):
             )
 
         # ============ Состояние кадров ============
-        # Кэш последнего кадра от gaze для infer() в _tick. Содержит уже
-        # декодированный RGB + метаданные letterbox (когда применимо).
-        self._latest_frame: Optional[Any] = None  # gaze.Frame
         self._has_received_frame = False
         self._last_frame_id: Optional[str] = None
-        self._last_frame_stamp: Optional[float] = None
 
         # ============ Publishers ============
         if VisionEventMsg is not None:
@@ -451,13 +452,16 @@ class VisionHailoNode(Node):
             )
             return FrameResolver(None)
 
-    def _poll_gaze(self) -> None:
-        """Взять у gaze source самый свежий кадр — на нём считает _tick.
+    def _poll_gaze(self) -> Optional[Any]:
+        """Новый кадр (``gaze.Frame``) от gaze source или None — нового нет.
 
-        В stub-mode _poll_gaze просто no-op (StubSource сам не публикует
-        события, его выдачу обрабатывает _tick через _loader.infer(image=None)).
-        В real-mode (oak_d / ceiling_camera) — забираем последний RGB-кадр
-        + метаданные letterbox для infer().
+        Каждый кадр узел считает один раз. При пустой очереди подписки
+        ``poll_latest()`` отдаёт прежний кадр, поэтому новый узнаём по stamp.
+        Иначе при вставшей камере узел без конца публиковал бы человека с
+        последнего кадра и оставался «живым» для healthcheck'а (#6955).
+
+        В stub-mode кадра нет: StubSource сам не публикует события, его
+        выдачу обрабатывает _tick через _loader.infer(image=None).
 
         Non-blocking (issue #2602): ``poll_latest()`` берёт сообщение, уже
         лежащее в очереди подписки, и ничего не ждёт. Старый вызов
@@ -471,23 +475,23 @@ class VisionHailoNode(Node):
             # узел жив (но детектор не настоящий, см. ADR-0018).
             self._has_received_frame = True
             self._last_frame_id = 'stub_frame'
-            return
+            return None
 
         frame = self._gaze.poll_latest()
-        if frame is None:
-            return
-        self._latest_frame = frame
+        if frame is None or frame.stamp == self._last_frame_stamp:
+            return None
         self._has_received_frame = True
         self._last_frame_id = frame.frame_id
         self._last_frame_stamp = frame.stamp
+        return frame
 
     def _tick(self) -> None:
         """Периодический тик: публикация VisionEvent от loader'а.
 
         В stub-режиме `_loader.infer(...)` сам решает, когда emit'ить
         (через `stub_period_sec`).
-        В real-режиме (Phase 1.5) — `infer` вызывается на последнем
-        декодированном кадре (если есть).
+        В real-режиме `infer` вызывается один раз на каждый новый кадр; нет
+        нового кадра — тик ничего не делает.
 
         Degraded-state policy (issue #2538 п.6): если `infer` падает
         каждый тик (init-failure или per-frame-failure), логируем
@@ -500,23 +504,25 @@ class VisionHailoNode(Node):
         """
         if self._publisher is None:
             return
-        self._poll_gaze()
-        # В real-режиме ждём хотя бы один кадр (если не стоит
-        # `publish_when_no_input=True` явно — для CI/smoke удобно).
-        # ADR-0104 acceptance #5: в проде `publish_when_no_input=False`
-        # обязателен, иначе маскируем реальный источник.
-        if not self.publish_when_no_input and not self._has_received_frame:
-            return
+        frame = self._poll_gaze()
+        if self._is_real_mode:
+            # Нет нового кадра — нет ни инференса, ни событий, ни heartbeat:
+            # при вставшей камере контейнер станет unhealthy, а не продолжит
+            # «видеть» ушедшего человека (#6955).
+            if frame is None:
+                return
+        else:
+            # Stub-mode: image=None → _loader.infer сам знает, что делать
+            # (события по stub_period_sec). Кадра нет — наблюдений тоже.
+            if not self.publish_when_no_input and not self._has_received_frame:
+                return
+            frame = None
 
         frame_id = self._last_frame_id or 'unknown'
 
-        # Real-mode: передаём последний RGB-кадр от gaze (или None если
-        # ещё ни одного). Stub-mode: image=None → _loader.infer сам знает,
-        # что делать (heartbeat по stub_period_sec).
         # Кадр фиксируется ОДИН раз: на нём инференс, с его stamp/глубиной
         # публикуется Observation (ADR-0130 §2.5 — время наблюдения, а не
-        # публикации). В stub-режиме кадра нет — наблюдений тоже.
-        frame = self._latest_frame if self._is_real_mode else None
+        # публикации).
         image_for_infer = frame.rgb if frame is not None else None
 
         try:
@@ -559,8 +565,7 @@ class VisionHailoNode(Node):
         self._degraded_logged = False
         self._failing_since = None
         # Инференс «работал» — только если через лоадер прошёл реальный
-        # кадр. Без кадра real-лоадер возвращает [] и HailoRT не трогает:
-        # такой успех о службе ничего не говорит (issue #5365).
+        # кадр. Успех заглушки о службе HailoRT ничего не говорит (issue #5365).
         if image_for_infer is not None:
             self._had_real_infer = True
 
@@ -572,10 +577,13 @@ class VisionHailoNode(Node):
         # регресс issue #2703.
         self._heartbeat.beat()
 
-        self._publish_frame_clear(raw_events, frame)
+        # Один stamp на кадр: по нему получатели собирают детекции кадра
+        # вместе — рамки в шлеме, счёт людей у лица робота (#6955).
+        stamp = self.get_clock().now().to_msg()
+        self._publish_frame_clear(raw_events, frame, stamp)
         filtered = filter_by_confidence(raw_events, self.confidence_threshold)
         for event_dict in filtered:
-            self._publish_event(event_dict, frame)
+            self._publish_event(event_dict, frame, stamp)
 
     def _exit_if_inference_is_lost(self, exc: BaseException) -> None:
         """Инференс работал и не возвращается — выйти из процесса (issue #5365).
@@ -614,13 +622,24 @@ class VisionHailoNode(Node):
         sys.stderr.flush()
         self._exit_process(1)
 
-    def _publish_frame_clear(self, raw_events: List[Dict[str, Any]], frame: Optional[Any]) -> None:
-        """Реальный пустой кадр — факт «никого нет» (#3780 C). Заглушка кадр не очищает."""
+    def _publish_frame_clear(
+        self, raw_events: List[Dict[str, Any]], frame: Optional[Any], stamp: Any,
+    ) -> None:
+        """Реальный пустой кадр — факт «никого нет» (#3780 C). Заглушка кадр не очищает.
+
+        Кого именно нет, говорит ``ABSENT_CLASS``; ``stamp`` — тот же, что у
+        событий этого кадра.
+        """
         pub = getattr(self, '_frame_clear_pub', None)
         if frame is None or pub is None or not frame_clear(raw_events):
             return
         msg = String()
-        msg.data = json.dumps(empty_frame_event(frame.source_name))
+        msg.data = json.dumps(empty_frame_event(
+            frame.source_name,
+            absent=self.ABSENT_CLASS,
+            sec=stamp.sec,
+            nanosec=stamp.nanosec,
+        ))
         pub.publish(msg)
 
     # ----------------------------------------------------------------
@@ -628,7 +647,7 @@ class VisionHailoNode(Node):
     # ----------------------------------------------------------------
 
     def _publish_event(
-        self, event_dict: Dict[str, Any], frame: Optional[Any] = None,
+        self, event_dict: Dict[str, Any], frame: Optional[Any], stamp: Any,
     ) -> None:
         """Опубликовать VisionEvent и, если есть кадр, Observation (ADR-0138).
 
@@ -637,6 +656,8 @@ class VisionHailoNode(Node):
         той же оценки, что и ``Observation`` (−1 при невалидной глубине).
         Выдуманные stub-события (ADR-0089 §2.2) не трогаются и в
         наблюдения не попадают: кадра за ними нет.
+
+        ``stamp`` — время публикации кадра, одно на все его события.
         """
         if self._publisher is None or VisionEventMsg is None:
             return
@@ -655,7 +676,7 @@ class VisionHailoNode(Node):
             event_dict = dict(event_dict, distance_m=observation['distance_m'])
 
         msg = VisionEventMsg()
-        msg.stamp = self.get_clock().now().to_msg()
+        msg.stamp = stamp
         norm = normalize_event_dict(event_dict)
         for field in VISION_EVENT_FIELDS:
             setattr(msg, field, norm[field])

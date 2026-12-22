@@ -184,6 +184,24 @@ def test_an_utterance_or_a_face_wakes_and_waking_does_not_speak():
     assert node._event_pub.sent[before:] == []
 
 
+def test_people_of_one_frame_are_counted_by_its_stamp():
+    """#6955: ``vision_hailo`` ставит событиям кадра один ``stamp`` — трое в кадре дают компанию (#6099)."""
+    node = _face_node()
+    on_event = dict(node.subscriptions)['/vision/hailo/events']
+
+    def person(nanosec):
+        return types.SimpleNamespace(
+            event_type='person', source_camera='oak_d', stamp=types.SimpleNamespace(sec=7, nanosec=nanosec),
+        )
+
+    for nanosec in (1, 2, 3):                            # один и тот же человек на трёх кадрах подряд
+        on_event(person(nanosec))
+    assert 'party' not in node.director.theme._facts
+    for _ in range(3):
+        on_event(person(4))
+    assert 'party' in node.director.theme._facts
+
+
 def test_expression_request_is_answered_with_started_for_a_known_scene():
     node = _face_node()
     node._on_expression(_expression(emotion='listening', ttl_ms=8000))

@@ -4,7 +4,8 @@
   1. Детекция person/face из реального кадра → VisionEvent с заполненным
      ``distance_m`` (раньше всегда −1) + Observation на отдельном топике.
   2. Observation.header = stamp и frame_id КАДРА (ADR-0130 §2.5), а не
-     время публикации; VisionEvent.stamp как был — время публикации.
+     время публикации; VisionEvent.stamp как был — время публикации, но
+     одно на все события кадра и на его ``frame_clear`` (#6955).
   3. Нет глубины → VisionEvent.distance_m = −1, Observation с
      position_valid=false и причиной (capability-honest).
   4. Stub-события (ADR-0089 §2.2) в наблюдения не попадают, их
@@ -109,8 +110,15 @@ class _Publisher:
 
 
 class _Clock:
+    """Часы ноды: каждый вопрос — новое время, как у настоящих."""
+
+    def __init__(self) -> None:
+        self._nanosec = 0
+
     def now(self):
-        return types.SimpleNamespace(to_msg=lambda: 'publish-time')
+        self._nanosec += 1
+        stamp = types.SimpleNamespace(sec=1727500001, nanosec=self._nanosec)
+        return types.SimpleNamespace(to_msg=lambda: stamp)
 
 
 class _Logger:
@@ -139,12 +147,15 @@ def msgs(monkeypatch):
     monkeypatch.setattr(node_mod, 'ObservationMsg', _ObservationMsg)
 
 
-def _bare_node(loader=None, frame=None, real=True):
-    node = node_mod.VisionHailoNode.__new__(node_mod.VisionHailoNode)
+def _bare_node(loader=None, frame=None, real=True, node_class=None):
+    node_class = node_class or node_mod.VisionHailoNode
+    node = node_class.__new__(node_class)
     node._publisher = _Publisher()
     node._observation_publisher = _Publisher()
+    node._frame_clear_pub = _Publisher()
     node.output_topic = '/vision/hailo/events'
-    node.get_clock = lambda: _Clock()
+    clock = _Clock()
+    node.get_clock = lambda: clock
     node.get_logger = lambda: _Logger()
     node.publish_when_no_input = True
     node.gaze_source_name = 'oak_d'
@@ -152,7 +163,6 @@ def _bare_node(loader=None, frame=None, real=True):
     node._has_received_frame = False
     node._last_frame_id = None
     node._is_real_mode = real
-    node._latest_frame = None
     node._loader = loader
     node.confidence_threshold = 0.5
     node._consecutive_failures = 0
@@ -186,16 +196,24 @@ def _event(**overrides):
     return ev
 
 
+STAMP = types.SimpleNamespace(sec=1727500001, nanosec=500)
+
+
+def _publish(node, event, frame=None):
+    """Опубликовать одно событие кадра — как это делает ``_tick``."""
+    node._publish_event(event, frame, STAMP)
+
+
 # ---------- tests -----------------------------------------------------------
 
 def test_person_publishes_vision_event_with_distance_and_observation(msgs):
     node = _bare_node()
     frame = _frame(depth_mm=2000)
-    node._publish_event(_event(), frame)
+    _publish(node, _event(), frame)
 
     [ve] = node._publisher.published
     assert ve.distance_m == pytest.approx(2.0)
-    assert ve.stamp == 'publish-time'
+    assert ve.stamp is STAMP
 
     [obs] = node._observation_publisher.published
     assert obs.header.frame_id == 'camera_color_optical_frame'
@@ -214,7 +232,7 @@ def test_person_publishes_vision_event_with_distance_and_observation(msgs):
 def test_no_depth_keeps_minus_one_and_honest_status(msgs):
     node = _bare_node()
     frame = _frame(depth_mm=None, status=geo.STATUS_DEPTH_OUT_OF_SYNC)
-    node._publish_event(_event(), frame)
+    _publish(node, _event(), frame)
 
     [ve] = node._publisher.published
     assert ve.distance_m == -1.0
@@ -229,7 +247,7 @@ def test_face_observation_has_candidate_but_no_name(msgs):
     node = _bare_node()
     ev = _event(event_type='face', class_name='face', embedding_id='a659ddab',
                 display_name='Дэнчик')
-    node._publish_event(ev, _frame())
+    _publish(node, ev, _frame())
 
     [ve] = node._publisher.published
     assert ve.display_name == 'Дэнчик'  # VisionEvent как был (deprecated)
@@ -242,8 +260,8 @@ def test_face_observation_has_candidate_but_no_name(msgs):
 
 def test_object_class_gets_no_observation(msgs):
     node = _bare_node()
-    node._publish_event(
-        _event(event_type='object', class_name='fork', class_id=42), _frame(),
+    _publish(
+        node, _event(event_type='object', class_name='fork', class_id=42), _frame(),
     )
     [ve] = node._publisher.published
     assert ve.distance_m == -1.0
@@ -253,8 +271,8 @@ def test_object_class_gets_no_observation(msgs):
 def test_followable_object_gets_an_observation(msgs):
     """#6074: мяч - предмет, за которым робот едет: наблюдение есть, как у человека."""
     node = _bare_node()
-    node._publish_event(
-        _event(event_type='object', class_name='sports ball', class_id=32), _frame(),
+    _publish(
+        node, _event(event_type='object', class_name='sports ball', class_id=32), _frame(),
     )
     [obs] = node._observation_publisher.published
     assert obs.class_name == 'sports ball'
@@ -263,7 +281,7 @@ def test_followable_object_gets_an_observation(msgs):
 def test_stub_event_untouched_and_not_observed(msgs):
     node = _bare_node()
     stub_ev = loader_mod.StubHEFLoader(period_sec=0.0).infer('x', None)[0]
-    node._publish_event(stub_ev, _frame())
+    _publish(node, stub_ev, _frame())
     [ve] = node._publisher.published
     assert ve.event_type == loader_mod.STUB_EVENT_TYPE
     assert ve.distance_m == pytest.approx(stub_ev['distance_m'])
@@ -272,7 +290,7 @@ def test_stub_event_untouched_and_not_observed(msgs):
 
 def test_no_frame_publishes_only_vision_event(msgs):
     node = _bare_node()
-    node._publish_event(_event())
+    _publish(node, _event())
     assert len(node._publisher.published) == 1
     assert node._observation_publisher.published == []
 
@@ -282,7 +300,7 @@ def test_observation_publisher_absent_does_not_break_vision_event(msgs, monkeypa
     monkeypatch.setattr(node_mod, 'ObservationMsg', None)
     node = _bare_node()
     node._observation_publisher = None
-    node._publish_event(_event(), _frame())
+    _publish(node, _event(), _frame())
     [ve] = node._publisher.published
     assert ve.distance_m == pytest.approx(2.0)
 
@@ -303,7 +321,6 @@ def test_tick_of_a_real_empty_frame_publishes_empty_frame_and_no_observation(msg
     """#3780 C: кадр прогнан, людей нет — факт empty_frame, не детекция и не наблюдение."""
     frame = _frame()
     node = _bare_node(loader=_FakeLoader([]), frame=frame, real=True)
-    node._frame_clear_pub = _Publisher()
     node._tick()
     [ve] = node._frame_clear_pub.published
     payload = json.loads(ve.data)
@@ -312,11 +329,63 @@ def test_tick_of_a_real_empty_frame_publishes_empty_frame_and_no_observation(msg
     assert node._observation_publisher.published == []
 
 
+def test_all_events_of_a_frame_share_one_stamp(msgs):
+    """#6955: по stamp получатели собирают кадр — рамки в шлеме, счёт людей у лица робота."""
+    people = [_event(bbox_cx=x) for x in (0.2, 0.5, 0.8)]
+    cup = _event(event_type='object', class_name='cup', class_id=41)
+    frame = _frame()
+    node = _bare_node(loader=_FakeLoader(people + [cup]), frame=frame)
+    node._tick()
+    first = {(ve.stamp.sec, ve.stamp.nanosec) for ve in node._publisher.published}
+    assert len(node._publisher.published) == 4
+    assert len(first) == 1
+
+    node._gaze = types.SimpleNamespace(poll_latest=lambda: _frame(stamp=frame.stamp + 0.5))
+    node._tick()
+    second = {(ve.stamp.sec, ve.stamp.nanosec) for ve in node._publisher.published[4:]}
+    assert len(second) == 1
+    assert second != first, 'у следующего кадра — свой stamp'
+
+
+@pytest.mark.parametrize('module, node_name, absent', [
+    ('vision_hailo_node', 'VisionHailoNode', 'person'),
+    ('vision_face_node', 'VisionFaceNode', 'face'),
+])
+def test_empty_frame_says_who_is_absent(msgs, module, node_name, absent):
+    """#6955: ``/vision/frame_clear`` пишут два узла; «нет лиц» не значит «нет людей»."""
+    node_class = getattr(importlib.import_module(f'rob_box_perception.{module}'), node_name)
+    cup = _event(event_type='object', class_name='cup', class_id=41)
+    node = _bare_node(loader=_FakeLoader([cup]), frame=_frame(), node_class=node_class)
+    node._tick()
+    [clear] = node._frame_clear_pub.published
+    payload = json.loads(clear.data)
+    assert payload['absent'] == absent
+    [ve] = node._publisher.published
+    assert payload['stamp'] == {'sec': ve.stamp.sec, 'nanosec': ve.stamp.nanosec}
+
+
+def test_repeated_frame_is_neither_inferred_nor_published(msgs):
+    """#6955: камера встала — человека с последнего кадра узел больше не повторяет."""
+    loader = _FakeLoader([_event()])
+    frame = _frame()
+    node = _bare_node(loader=loader, frame=frame)
+    node._tick()
+    node._tick()
+    assert loader.images == [frame.rgb]
+    assert len(node._publisher.published) == 1
+    assert len(node._observation_publisher.published) == 1
+
+    node._gaze = types.SimpleNamespace(poll_latest=lambda: _frame(stamp=frame.stamp + 0.5))
+    node._tick()
+    assert len(node._publisher.published) == 2
+
+
 def test_tick_stub_mode_does_not_call_an_empty_room(msgs):
     """Заглушка людей не видит: её пустой infer — не «никого нет»."""
     node = _bare_node(loader=_FakeLoader([]), frame=_frame(), real=False)
     node._tick()
     assert node._publisher.published == []
+    assert node._frame_clear_pub.published == []
 
 
 def test_tick_stub_mode_publishes_no_observations(msgs):
@@ -347,7 +416,7 @@ def test_observation_carries_base_link_and_honest_no_map(msgs):
     node = _bare_node()
     node._frames = frames_mod.FrameResolver(lookup)
     frame = _frame(depth_mm=2000)
-    node._publish_event(_event(), frame)
+    _publish(node, _event(), frame)
 
     [obs] = node._observation_publisher.published
     assert obs.header.frame_id == 'camera_color_optical_frame'
@@ -363,7 +432,7 @@ def test_observation_carries_base_link_and_honest_no_map(msgs):
 
 def test_without_tf_observation_says_tf_disabled(msgs):
     node = _bare_node()
-    node._publish_event(_event(), _frame(depth_mm=2000))
+    _publish(node, _event(), _frame(depth_mm=2000))
     [obs] = node._observation_publisher.published
     assert obs.base_link_status == 'tf_disabled'
     assert obs.map_status == 'tf_disabled'
@@ -374,7 +443,7 @@ def test_without_tf_observation_says_tf_disabled(msgs):
 def test_no_depth_gives_no_position_in_robot_frames(msgs):
     node = _bare_node()
     node._frames = frames_mod.FrameResolver(lambda *a: _CAMERA)
-    node._publish_event(_event(), _frame(depth_mm=None, status=geo.STATUS_NO_DEPTH_STREAM))
+    _publish(node, _event(), _frame(depth_mm=None, status=geo.STATUS_NO_DEPTH_STREAM))
     [obs] = node._observation_publisher.published
     assert obs.base_link_status == 'no_position'
     assert obs.map_status == 'no_position'
