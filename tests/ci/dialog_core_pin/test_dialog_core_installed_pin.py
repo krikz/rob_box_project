@@ -65,16 +65,19 @@ def test_hosts_come_from_pin_image_dockerfiles() -> None:
     """Хосты — пакеты, которые образы с пином копируют из ``src/``; пакеты ядра в список не попадают."""
     hosts = host_imports.host_packages()
     assert {"rob_box_voice", "rob_box_mcp_tools", "rob_box_telegram", "rob_box_supervisor"} <= set(hosts)
+    # #4932 шаг 5: образы Main ставят ядро пином; teleop копирует себя с ``--chown`` - флаг хост не прячет.
+    assert {"rob_box_perception", "rob_box_teleop", "rob_box_nav_common"} <= set(hosts)
     assert not set(hosts) & set(host_imports._CORE_TOPS)
+    assert not [host for host in hosts if host.endswith("_msgs")], "IDL-пакеты - не хосты"
 
 
-def test_workflow_runs_on_every_host_and_both_dockerfiles() -> None:
-    """Джоб гарда идёт на правках каждого хоста и обоих Dockerfile с пином: и на PR, и на push."""
+def test_workflow_runs_on_every_host_and_every_pin_dockerfile() -> None:
+    """Джоб гарда идёт на правках каждого хоста и каждого Dockerfile образа с пином: и на PR, и на push."""
     workflow = (host_imports._REPO / ".github" / "workflows" / "G-Dialog-Core-Pin-Guard.yml").read_text(
         encoding="utf-8"
     )
     watched = [f'"src/{host}/**"' for host in host_imports.host_packages()]
-    watched += [f'"docker/sound/{image}/Dockerfile"' for image in host_imports._PIN_IMAGES]
+    watched += [f'"{dockerfile}"' for dockerfile in host_imports._PIN_DOCKERFILES]
     assert {path: workflow.count(path) for path in watched} == {path: 2 for path in watched}
 
 

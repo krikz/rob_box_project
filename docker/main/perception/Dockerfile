@@ -105,10 +105,9 @@ COPY src/rob_box_perception_msgs/package.xml /ws/src/rob_box_perception_msgs/
 # (context_aggregator_node читает Utterance); package.xml нужен rosdep, чтобы
 # ключ резолвился из workspace, а не искался в apt.
 COPY src/rob_box_dialog_msgs/package.xml /ws/src/rob_box_dialog_msgs/
-# #4001/#4002: battery_state_node и context_aggregator берут кривую заряда из
-# rob_box_core.battery (единственное место знания, его же использует
-# rob_box_mcp_tools); package.xml нужен rosdep по той же причине, что выше.
-COPY src/rob_box_core/package.xml /ws/src/rob_box_core/
+# rob_box_core (#4001/#4002 кривая заряда rob_box_core.battery, persona, message_gate, tf_lookup, object_classes)
+# colcon здесь не собирает: ядро диалога ставится pip'ом по пину в конце builder-стадии (#4932 шаг 5), см.
+# «Ядро диалога» ниже. Ключ rob_box_core rosdep не резолвит (-r, || true) — как у led_matrix на Vision.
 COPY src/rob_box_perception/package.xml /ws/src/rob_box_perception/
 
 # 2. Устанавливаем ROS зависимости через rosdep (кэшируется если package.xml не изменился)
@@ -164,9 +163,6 @@ COPY --from=msgs /ws/install /ws/install
 COPY src/rob_box_perception/prompts /ws/src/rob_box_perception/prompts
 
 # 6. Только ТЕПЕРЬ копируем весь исходный код (изменяется часто)
-# rob_box_core - ВЕСЬ пакет, не отдельные файлы: setup.py тащит data_files
-# (config/, resource/), выборочный COPY ломает сборку (образец - docker/main/teleop).
-COPY src/rob_box_core /ws/src/rob_box_core
 COPY src/rob_box_perception /ws/src/rob_box_perception
 
 # 7. Сборка ноды (msgs уже собраны слоем выше)
@@ -180,9 +176,31 @@ COPY src/rob_box_perception /ws/src/rob_box_perception
 # лежали в том же слое.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     colcon build \
-    --packages-select rob_box_core rob_box_perception \
+    --packages-select rob_box_perception \
     --cmake-args \
     -DCMAKE_BUILD_TYPE=Release
+
+# 8. Ядро диалога из публичного пакета по пину (#4932 шаг 5, ADR-0167) — тот же тег, что у voice-assistant,
+# telegram-bot и образов Vision (равенство пинов во всех Dockerfile сверяет tests/unit/docker/
+# test_dialog_core_pin_agreement.py). До #4932 шаг 5 это была копия src/rob_box_core, собранная colcon'ом здесь же.
+# --no-deps: perception берёт из ядра только модули на stdlib (battery, persona, message_gate, tf_lookup,
+# object_classes), зависимости пакета (openai, httpx, pydantic) образу не нужны — импорт ниже это и проверяет:
+# новый тег, которому понадобится зависимость, уронит сборку, а не узел на роботе. Отдельный слой в конце
+# стадии: подъём пина не пересобирает pip-зависимости и colcon. Раскладка /pyinstall нормализуется, как в шаге 4.
+RUN pip3 install --break-system-packages --no-cache-dir --no-deps --retries 5 --timeout 120 --prefix=/pyinstall \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.202" && \
+    if [ -d /pyinstall/local ]; then \
+        cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
+    fi && \
+    for d in /pyinstall/lib/python3*; do \
+        if [ -d "$d/site-packages" ]; then \
+            mkdir -p "$d/dist-packages" && \
+            cp -a "$d/site-packages/." "$d/dist-packages/" && \
+            rm -r "$d/site-packages"; \
+        fi; \
+    done && \
+    cd / && PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c \
+        "import rob_box_core, rob_box_core.battery, rob_box_core.persona, rob_box_core.message_gate, rob_box_core.tf_lookup, rob_box_core.object_classes; assert rob_box_core.__file__.startswith('/pyinstall/'), rob_box_core.__file__"
 
 # ============================================================
 # Stage 2: runtime — та же база, БЕЗ rosidl-генераторов и ament-cmake
@@ -252,8 +270,11 @@ RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
 # Сторож старта (#6302): launch-файл службы (docker/main/scripts/perception/start_perception.sh — `exec ros2 launch`)
 # читается тем интерпретатором, которым пойдёт ros2 в контейнере, и все его импорты на месте. Иначе образ собирается
 # зелёным, а контейнер падает на старте (у голоса так было с ядром диалога из pip под системным python3).
+# Ядро диалога — из пакета пина в /usr/local, а не из /ws (#4932 шаг 5): копии rob_box_core в рабочем пространстве нет.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
-    ros2 launch rob_box_perception internal_dialogue_docker.launch.py --show-args > /dev/null
+    ros2 launch rob_box_perception internal_dialogue_docker.launch.py --show-args > /dev/null && \
+    python3 -c "import rob_box_core.battery as b, rob_box_core.persona; assert b.__file__.startswith('/usr/local/'), b.__file__" && \
+    test ! -e /ws/install/rob_box_core
 
 # Версия пакета
 RUN echo "0.1.0-alpha" > /version.txt
