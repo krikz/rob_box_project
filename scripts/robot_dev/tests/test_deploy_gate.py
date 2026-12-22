@@ -14,6 +14,14 @@ gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
 
+
+@pytest.fixture(autouse=True)
+def no_ssh_retry_pause(monkeypatch):
+    """Паузы между попытками ssh в тестах не ждём; сколько раз и сколько ждали бы — в списке."""
+    pauses = []
+    monkeypatch.setattr(gate.time, "sleep", pauses.append)
+    return pauses
+
 def test_classify_containers_sorts_statuses():
     rows = [
         ("voice-assistant", "Up 3 minutes (healthy)"),
@@ -257,7 +265,7 @@ def test_main_requires_command():
         gate.main([])
 
 
-def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
+def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch, no_ssh_retry_pause):
     calls = []
 
     def hanging_tool(arguments, timeout=60, stdin_text=None):
@@ -268,8 +276,9 @@ def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
     code, out, err = gate.ssh("main", "true", timeout=60)
     assert code == gate.SSH_TIMEOUT_CODE
     assert out == ""
-    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 2"
-    assert len(calls) == gate.SSH_ATTEMPTS == 2
+    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 3"
+    assert len(calls) == gate.SSH_ATTEMPTS == 3
+    assert no_ssh_retry_pause == [gate.SSH_RETRY_PAUSE_S] * 2, "пауза — между попытками, не перед первой"
 
 
 def test_ssh_repeats_once_after_a_hang(monkeypatch):
@@ -286,6 +295,28 @@ def test_ssh_repeats_once_after_a_hang(monkeypatch):
     assert gate.ssh("sound", "true", timeout=60) == (0, "ok\n", "")
     assert len(calls) == 2
     assert calls[0] == calls[1]
+
+
+def test_ssh_rides_out_a_two_attempt_stall(monkeypatch, no_ssh_retry_pause):
+    """21–22.12: Main висел две попытки подряд (вход принят, данные стоят), через пару минут ответил (#5952)."""
+    calls = []
+
+    def stalled_tool(arguments, timeout=60, stdin_text=None):
+        calls.append(arguments)
+        if len(calls) <= 2:
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        return 0, "ok\n", ""
+
+    monkeypatch.setattr(gate, "run_tool", stalled_tool)
+    assert gate.ssh("main", "true", timeout=60) == (0, "ok\n", "")
+    assert len(calls) == 3
+    assert no_ssh_retry_pause == [gate.SSH_RETRY_PAUSE_S] * 2
+
+
+def test_ssh_does_not_pause_when_the_first_attempt_answers(monkeypatch, no_ssh_retry_pause):
+    monkeypatch.setattr(gate, "run_tool", lambda arguments, timeout=60, stdin_text=None: (0, "ok\n", ""))
+    assert gate.ssh("vision", "true") == (0, "ok\n", "")
+    assert no_ssh_retry_pause == []
 
 
 def test_check_boards_reports_every_board_when_one_hangs(monkeypatch, capsys):

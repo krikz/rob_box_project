@@ -52,6 +52,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -261,8 +262,12 @@ def git(*arguments: str) -> str:
 SSH_TIMEOUT_CODE = 124  # как у timeout(1): команда не уложилась в срок
 # 16.12 14:46–15:00Z гейт трижды отказал по коду 124 (то Main и Vision, то Sound), а прямой ssh через минуту
 # отвечал за 1 с: проброс роутера робота ведёт на Wi-Fi-адреса плат (#5952). Команды гейта только читают,
-# поэтому зависший ssh повторяется один раз.
-SSH_ATTEMPTS = 2
+# поэтому зависший ssh повторяется.
+# 21–22.12 (наборы №6 и №7) Main висел дольше двух попыток подряд: вход принят, данные стоят (Wi-Fi), обе попытки по
+# 60 с — код 124, а через 2–3 минуты тот же вход — 0,4 с. Третья попытка после паузы перекрывает такое залипание:
+# худший случай — около четырёх минут вместо отказа допуска и ручного повтора.
+SSH_ATTEMPTS = 3
+SSH_RETRY_PAUSE_S = 30
 
 
 def ssh(
@@ -274,7 +279,9 @@ def ssh(
             "DEPLOY_GATE_SSH_OPTIONS", "-o BatchMode=yes -o ConnectTimeout=30"
         )
     )
-    for _attempt in range(SSH_ATTEMPTS):
+    for attempt in range(SSH_ATTEMPTS):
+        if attempt:
+            time.sleep(SSH_RETRY_PAUSE_S)
         try:
             return run_tool(
                 ["ssh", *options, target, command],
