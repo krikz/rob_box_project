@@ -266,6 +266,8 @@ services:
   # rob_box_nav_common идут томами из чекаута, как у nav2 (#4475). Допуски цели узел читает из боевого
   # /config/nav2/nav2_params.yaml, как на роботе (оверлеи сима он не видит — как не видит их и робот).
   #   SIM_LOCALIZATION_GUARD  true | false  (true, как на роботе) — сторож локализации в том же узле (#5379)
+  #   SIM_ORPHAN_TIMEOUT_S    срок сироты, с (1.5, как на роботе). Проход у стены (#4607) шлёт FollowPath без
+  #                           родительской цели — для узла это сирота: на время такого прогона срок больше прохода
   # Прогон без узла (как шли замеры до 20.12.2026): docker compose … up -d --scale followpath-watchdog=0
   followpath-watchdog:
     <<: *sim_service
@@ -291,7 +293,7 @@ services:
       - -p
       - use_sim_time:=true
       - -p
-      - orphan_timeout_s:=1.5
+      - orphan_timeout_s:=${SIM_ORPHAN_TIMEOUT_S:-1.5}
       - -p
       - localization_guard_enabled:=${SIM_LOCALIZATION_GUARD:-true}
       - --log-level

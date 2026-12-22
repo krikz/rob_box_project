@@ -348,7 +348,9 @@ def test_sim_watchdog_gets_the_parameters_of_the_robot_start_script():
     # Срок сироты — умолчание боевого скрипта.
     default = re.search(r"orphan_timeout_s:=\"\$\{ORPHAN_TIMEOUT_S:-([0-9.]+)\}\"", start)
     assert default, "боевой скрипт больше не задаёт orphan_timeout_s"
-    assert parameters["orphan_timeout_s"] == default.group(1)
+    assert _interpolate(parameters["orphan_timeout_s"], {}) == default.group(1)
+    # Проход у стены (#4607) — FollowPath без родительской цели: на его время срок поднимают переменной сима.
+    assert _interpolate(parameters["orphan_timeout_s"], {"SIM_ORPHAN_TIMEOUT_S": "600"}) == "600"
     # Сторож локализации включён, как на роботе (LOCALIZATION_GUARD:-on), и выключается переменной сима.
     assert 'case "${LOCALIZATION_GUARD:-on}"' in start
     assert parameters["localization_guard_enabled"] == "${SIM_LOCALIZATION_GUARD:-true}"

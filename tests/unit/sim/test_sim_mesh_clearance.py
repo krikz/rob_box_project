@@ -124,6 +124,22 @@ def test_scale_node_matrix_and_model_pose(tmp_path):
     assert near["at"][1] == pytest.approx(0.8, abs=2 * CM)
 
 
+def test_long_track_is_measured_by_windows_without_losing_anything(tmp_path, monkeypatch):
+    """Клетки берутся только вокруг окна поз: те же зазоры, что по всему слою сразу, и на стыках окон тоже."""
+    posts = {f"POST{k}": _box(k, k + 0.1, 0.5 + 0.1 * k, 0.7 + 0.1 * k, 0, 1) for k in range(8)}
+    layer_args = mc.load_model(_model(tmp_path / "m", posts)), (0.0, 0.0, 0.0)
+    drive = [(0.1 * k, 0.05 * k, 0.0, 0.3 * math.sin(0.2 * k)) for k in range(150)]
+    layer = mc.body_layer(*layer_args, drive)
+    whole = mc.gaps(layer, drive)
+    monkeypatch.setattr(mc, "WINDOW_POSES", 7)
+    sizes = []
+    to_body = mc._to_body
+    monkeypatch.setattr(mc, "_to_body", lambda near, pose: sizes.append(near.x.size) or to_body(near, pose))
+    np.testing.assert_array_equal(mc.gaps(layer, drive), whole)
+    assert np.isfinite(whole).any() and np.isinf(whole).any()
+    assert sum(sizes) < len(drive) * layer.x.size / 2
+
+
 def test_far_objects_are_not_measured(tmp_path):
     folder = _model(tmp_path / "m", {"WALL": _box(5, 6, -1, 1, 0, 2)})
     rep = _report(folder, STAND)
