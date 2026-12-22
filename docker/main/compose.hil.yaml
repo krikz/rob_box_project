@@ -22,6 +22,7 @@
 #   HIL_GUARD_SOUND    on | off — звук и голос proximity-guard в HIL (off)
 #   HIL_RTABMAP_MODE   mapping | localization   (mapping)
 #   HIL_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D к проставке в URDF робота, градусы (0; hil.sh — из hil.conf)
+#   HIL_ORPHAN_TIMEOUT_S  срок сироты FollowPath у сторожа, с (1.5, как на роботе; hil.sh — из hil.conf)
 
 services:
   robot-state-publisher:
@@ -45,10 +46,12 @@ services:
       - USE_SIM_TIME=true
       - HIL_GUARD_SOUND=${HIL_GUARD_SOUND:-off}
 
-  # Сторож «сирот» FollowPath (#4458): время sim, чтобы orphan_timeout_s шёл по /clock Gazebo.
+  # Сторож «сирот» FollowPath (#4458): время sim, чтобы orphan_timeout_s шёл по /clock Gazebo. Срок меняют только на
+  # проход обхода у стен (#4607): он шлёт FollowPath без родительской цели, и через 1.5 с сторож гасил бы каждый путь.
   followpath-watchdog:
     environment:
       - USE_SIM_TIME=true
+      - ORPHAN_TIMEOUT_S=${HIL_ORPHAN_TIMEOUT_S:-1.5}
 
   rtabmap:
     environment:
