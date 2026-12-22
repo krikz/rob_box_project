@@ -6,6 +6,9 @@
 
     python scripts/quest/site_trial_checks.py --site-ssh ros2@<площадка> --gateway-ssh ros2@<Main Pi>
     python scripts/quest/site_trial_checks.py ... --tables      # и строка 7: сверка таблиц шлюза и площадки
+    python3 scripts/quest/site_trial_checks.py --site-local --gateway-ssh <Main Pi> --ssh-config <файл>  # на katana
+    SSHPASS=… python3 scripts/quest/site_trial_checks.py --site-local --gateway-ssh <Main Pi> --ssh-password-env SSHPASS
+        # шаг выкатки: у раннера ключа на платах нет, вход по паролю через sshpass (строка 7 — только по ключу)
 
 Строки: 1 — образ и здоровье консоли; 2 — одна версия rmw_zenoh у консоли и платы; 3 — шлюз на Main Pi взял правила
 Lyrical (ключи `_buf_cpu`), здоров, соседей-роутеров два; 4 — `/healthz`: робот слышен, служба руля есть, версии
@@ -25,7 +28,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -35,9 +40,17 @@ CONSOLE = "rob-box-quest-site"
 GATEWAY = "zenoh-site-gateway"
 # Контейнер Main Pi с rmw_zenoh того же дистрибутива, что у узлов робота.
 MAIN_RMW_CONTAINER = "lslidar"
+# /healthz консоли — curl внутри её же контейнера (сеть хоста, curl в образе есть — им ходит healthcheck): у раннера
+# выкатки своего curl может не быть.
 HEALTHZ = "http://127.0.0.1:8766/healthz"
 GATEWAY_REST = "http://127.0.0.1:8001/@/local/router"
-SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
+SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+# Перед ssh: ["sshpass", "-e"] с паролем из окружения (`--ssh-password-env`). У раннера выкатки ключа на платах нет —
+# шаги плат ходят по паролю; 22.12.2026 (набор №9) шаг §4.4 без этого упал на «Permission denied».
+SSH_PREFIX: list[str] = []
+# Машина площадки — эта же (`--site-local`): команды идут через bash без ssh. Так скрипт идёт на самой katana и в
+# шаге выкатки: раннер работает на ней с сокетом docker хоста.
+LOCAL = "local"
 # Образ консоли площадки: quest-<дистрибутив>-dev-<коммит>-<архитектура> (scripts/ci/build_site_image.py).
 IMAGE_TAG = re.compile(r":quest-(?P<distro>[a-z]+)-dev-(?P<commit>[0-9a-f]{7})-(?P<arch>amd64|arm64)$")
 # Темы строки 6: (тема, наименьшая и наибольшая частота нормы, Гц). Потолочная камера на роботе — 15 Гц, шлюз
@@ -208,9 +221,10 @@ def judge_rates(outputs: dict[str, str]) -> Row:
 
 
 def run_remote(host: str, command: str, timeout: float = 60.0) -> str:
+    argv = ["bash", "-c", command] if host == LOCAL else [*SSH_PREFIX, "ssh", *SSH_OPTIONS, host, command]
     try:
         completed = subprocess.run(  # noqa: S603 — команда собрана из констант скрипта
-            ["ssh", *SSH_OPTIONS, host, command],
+            argv,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -219,7 +233,7 @@ def run_remote(host: str, command: str, timeout: float = 60.0) -> str:
         )
     except subprocess.TimeoutExpired as error:
         raise SshError(f"{host}: нет ответа за {timeout:g} с") from error
-    if completed.returncode == 255:
+    if completed.returncode == 255 and host != LOCAL:
         raise SshError(f"{host}: ssh — {completed.stderr.strip()[-200:]}")
     return completed.stdout
 
@@ -247,7 +261,7 @@ def collect(site: str, gateway: str) -> list[Row]:
             run_remote(gateway, f"curl -s --max-time 5 {GATEWAY_REST}"),
         )
     )
-    rows.append(judge_healthz(run_remote(site, f"curl -s --max-time 5 {HEALTHZ}")))
+    rows.append(judge_healthz(run_remote(site, f"docker exec {CONSOLE} curl -s --max-time 5 {HEALTHZ}")))
     rows.append(
         judge_journal(
             run_remote(
@@ -297,8 +311,9 @@ def judge_quiet(ages: dict[str, int]) -> Row | None:
 def tables_row(site: str, gateway: str) -> Row:
     """Строка 7: сверка таблиц шлюза и роутера площадки (scripts/quest/site_tables_check.py)."""
     script = Path(__file__).with_name("site_tables_check.py")
+    site_args = [] if site == LOCAL else ["--site-ssh", site]
     completed = subprocess.run(  # noqa: S603
-        [sys.executable, str(script), "--gateway-ssh", gateway, "--site-ssh", site],
+        [sys.executable, str(script), "--gateway-ssh", gateway, *site_args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -312,27 +327,52 @@ def tables_row(site: str, gateway: str) -> Row:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    parser.add_argument("--site-ssh", required=True, help="ssh-адрес машины площадки (консоль)")
+    site = parser.add_mutually_exclusive_group(required=True)
+    site.add_argument("--site-ssh", help="ssh-адрес машины площадки (консоль)")
+    site.add_argument("--site-local", action="store_true", help="скрипт идёт на самой машине площадки: без ssh")
     parser.add_argument("--gateway-ssh", required=True, help="ssh-адрес Main Pi (шлюз)")
+    parser.add_argument("--ssh-config", help="файл настроек ssh (ssh -F), например у раннера выкатки")
+    parser.add_argument("--ssh-options", help="ключи ssh одной строкой (у раннера выкатки — $SSH_OPTS)")
+    parser.add_argument(
+        "--ssh-password-env",
+        # dest без «password»: CodeQL по имени считал ИМЯ переменной паролем и красил печать ниже (#6881, clear-text logging)
+        dest="sshpass_env",
+        metavar="ИМЯ",
+        help="пароль ssh — из этой переменной окружения, через sshpass -e (в строке команды его нет); у раннера выкатки",
+    )
     parser.add_argument(
         "--tables",
         action="store_true",
         help=f"и строка 7; не идёт, пока контейнер Main Pi или стека площадки моложе {QUIET_MIN_S} с (zenoh#2581)",
     )
     args = parser.parse_args(argv)
+    if args.ssh_options:
+        SSH_OPTIONS[:0] = shlex.split(args.ssh_options)
+    if args.ssh_config:
+        SSH_OPTIONS[:0] = ["-F", args.ssh_config]
+    if args.sshpass_env:
+        password = os.environ.get(args.sshpass_env, "")
+        if not password:
+            print(f"site_trial_checks: переменная {args.sshpass_env} пуста — пароля ssh нет", file=sys.stderr)
+            return 2
+        os.environ["SSHPASS"] = password
+        SSH_PREFIX[:] = ["sshpass", "-e"]
+        # ssh берёт первое значение ключа: BatchMode=no раньше умолчания — иначе пароль не спрашивается вовсе.
+        SSH_OPTIONS[:0] = ["-o", "BatchMode=no"]
+    site_host = LOCAL if args.site_local else args.site_ssh
     try:
-        rows = collect(args.site_ssh, args.gateway_ssh)
+        rows = collect(site_host, args.gateway_ssh)
     except SshError as error:
         print(f"site_trial_checks: {error}", file=sys.stderr)
         return 2
     if args.tables:
         try:
             ages = parse_ages(run_remote(args.gateway_ssh, ages_command()))
-            ages.update(parse_ages(run_remote(args.site_ssh, ages_command(SITE_CONTAINERS))))
+            ages.update(parse_ages(run_remote(site_host, ages_command(SITE_CONTAINERS))))
         except SshError as error:
             print(f"site_trial_checks: {error}", file=sys.stderr)
             return 2
-        rows.append(judge_quiet(ages) or tables_row(args.site_ssh, args.gateway_ssh))
+        rows.append(judge_quiet(ages) or tables_row(site_host, args.gateway_ssh))
     for row in rows:
         print(row.line())
     failed = [row.number for row in rows if row.verdict == "FAIL"]

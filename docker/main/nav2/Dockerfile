@@ -72,9 +72,15 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 #   a turn in place counts as motion (#5512); a turn in place that cannot happen
 #   is the same failure (#5551). The decision is C++ in controller_server
 #   (ADR-0148), thrown as FailedToMakeProgress;
-# - NavFn refuses a path whose tail crosses lethal or unknown beyond a
-#   lidar-seen wall (#4694). allow_unknown stays true;
 # - NavFn gradient origin normalization (#4682);
+# - the static layer of a rolling costmap kept in the map's own frame (global
+#   costmap: map/map) reports only the map's extent, as Nav2 1.1 did (#6302,
+#   HIL 22.12). Since 1.5 (upstream #6064) it reported the whole 120 x 120 m window
+#   on every update: planner_server repainted and reinflated 5.76 M cells a second
+#   under the costmap lock, 22-27 % of a Main Pi core, and is_path_valid timed
+#   out behind it (2.5-3.7 times a goal on the turn scenes, each a replan); a
+#   40 x 40 m window cost 2.7 % and 0-0.5 time-outs. Another frame keeps the
+#   upstream full-window bounds;
 # - clear_entirely publishes the cleared costmap at once (#5101);
 # - recovery BackUp skips a collision tick when the local costmap_raw copy is
 #   older than costmap_freshness_tolerance; past the skip limit it fails closed
@@ -84,9 +90,11 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 # colcon builds it from the same tag first; nothing of it is copied to /opt/ros.
 # NAV2_PATCH_SET chooses what is rebuilt (docs/research/2026-12-20-nav2-1.5.4-patch-bugs.md):
 # - light (default): nav2_controller and nav2_navfn_planner with the first three
-#   patches — their bugs are in the 1.5.4 code. Leaf packages: no other Nav2
-#   library links against them, so nav2_costmap_2d and nav2_behaviors stay apt;
-# - full: also nav2_costmap_2d and nav2_behaviors with the last two patches. The
+#   patches, and the costmap layer plugins (liblayers.so) with the fourth — their
+#   bugs are in the 1.5.4 code. Leaf libraries: no other Nav2 library links
+#   against them (pluginlib loads the layers), so the costmap core and client and
+#   nav2_behaviors stay apt;
+# - full: also the costmap core and client and nav2_behaviors with the last two patches. The
 #   tree waits 1 s between a costmap clear and BackUp (CostmapRefills), so they are
 #   needed only if local costmap_raw publication stalls on Main Pi (first trial).
 # Not applied here: controller_goal_tf_fail (Nav2 1.5 throws ControllerTFError on
@@ -98,9 +106,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
 ARG NAV2_PATCH_SET=light
 ARG NAV2_SRC_URL="https://github.com/ros-navigation/navigation2/archive/c98a7dbad3e9b5f196cdc8b6384b3355d311150d.tar.gz"
 COPY controller_progress_abort.patch controller_stuck_against.patch \
-    navfn_gradient_origin.patch costmap_publish_on_clear.patch behavior_costmap_freshness.patch /tmp/nav2-patches/
-RUN for package in nav2-controller nav2-navfn-planner \
-        $(if [ "${NAV2_PATCH_SET}" = full ]; then echo nav2-costmap-2d nav2-behaviors; fi); do \
+    navfn_gradient_origin.patch costmap_static_rolling_bounds.patch \
+    costmap_publish_on_clear.patch behavior_costmap_freshness.patch /tmp/nav2-patches/
+RUN for package in nav2-controller nav2-navfn-planner nav2-costmap-2d \
+        $(if [ "${NAV2_PATCH_SET}" = full ]; then echo nav2-behaviors; fi); do \
         version=$(dpkg-query -W -f='${Version}' "ros-${ROS_DISTRO}-${package}") || exit 1; \
         case "$version" in \
             1.5.4-*) ;; \
@@ -121,7 +130,7 @@ RUN for package in nav2-controller nav2-navfn-planner \
     && tar -xzf /tmp/nav2-fix/navigation2.tar.gz -C /tmp/nav2-fix/src \
     && mv /tmp/nav2-fix/src/navigation2-c98a7dbad3e9b5f196cdc8b6384b3355d311150d /tmp/nav2-fix/src/navigation2 \
     && for patch_file in controller_progress_abort controller_stuck_against \
-        navfn_gradient_origin \
+        navfn_gradient_origin costmap_static_rolling_bounds \
         $(if [ "${NAV2_PATCH_SET}" = full ]; then echo costmap_publish_on_clear behavior_costmap_freshness; fi); do \
          patch -d /tmp/nav2-fix/src/navigation2 -p1 --forward --batch --fuzz=0 \
              <"/tmp/nav2-patches/${patch_file}.patch" || exit 1; \
@@ -129,8 +138,8 @@ RUN for package in nav2-controller nav2-navfn-planner \
     && rm -rf /var/lib/apt/lists/*
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix && \
     colcon build --base-paths /tmp/nav2-fix/src/navigation2 \
-        --packages-select nav2_common nav2_navfn_planner nav2_controller \
-        \$(if [ '${NAV2_PATCH_SET}' = full ]; then echo nav2_costmap_2d nav2_behaviors; fi) \
+        --packages-select nav2_common nav2_navfn_planner nav2_controller nav2_costmap_2d \
+        \$(if [ '${NAV2_PATCH_SET}' = full ]; then echo nav2_behaviors; fi) \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF" \
     && : install-rebuilt-begin \
     && cp /tmp/nav2-fix/install/nav2_controller/lib/libcontroller_server_core.so \
@@ -139,6 +148,8 @@ RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix &
         /opt/ros/${ROS_DISTRO}/lib/nav2_controller/controller_server \
     && cp /tmp/nav2-fix/install/nav2_navfn_planner/lib/libnav2_navfn_planner.so \
         /opt/ros/${ROS_DISTRO}/lib/libnav2_navfn_planner.so \
+    && cp /tmp/nav2-fix/install/nav2_costmap_2d/lib/liblayers.so \
+        /opt/ros/${ROS_DISTRO}/lib/liblayers.so \
     && if [ "${NAV2_PATCH_SET}" = full ]; then \
         cp /tmp/nav2-fix/install/nav2_costmap_2d/lib/libnav2_costmap_2d_core.so \
             /tmp/nav2-fix/install/nav2_costmap_2d/lib/libnav2_costmap_2d_client.so \
@@ -176,7 +187,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
         core="lib${server#*/}_core.so"; \
         echo "$deps" | grep -Fq "$core => /opt/ros/${ROS_DISTRO}/lib/$core (" || exit 1; \
     done; \
-    for plugin in libnav2_navfn_planner.so libnav2_back_up_behavior.so libnav2_drive_on_heading_behavior.so \
+    for plugin in libnav2_navfn_planner.so liblayers.so libnav2_back_up_behavior.so libnav2_drive_on_heading_behavior.so \
         libnav2_spin_behavior.so libnav2_wait_behavior.so libnav2_assisted_teleop_behavior.so; do \
         python3 -c "import ctypes, sys; ctypes.CDLL('libbehavior_server_core.so', mode=ctypes.RTLD_GLOBAL); ctypes.CDLL(sys.argv[1])" "$plugin" \
             || { echo "FAIL: dlopen $plugin"; exit 1; }; \

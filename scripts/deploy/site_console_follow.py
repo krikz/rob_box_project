@@ -48,8 +48,10 @@
    #6448) откатом не лечится: предупреждение с именами тем, новый образ остаётся.
 8. Тег в ``site.env`` (прежний файл — рядом, ``site.env.bak-<время>``).
 
-Роутер, ворота и сторож площадки читают свои файлы из того же клона, но только на старте. Шаг их не перезапускает:
-если их файлы в коммите другие — предупреждение «перезапустить руками».
+Роутер, ворота и сторож площадки читают свои файлы из того же клона, но только на старте. Роутер и ворота несут линк
+робота — шаг их не перезапускает: если их файлы в коммите другие — предупреждение «перезапустить руками». Сторож
+площадки линк не несёт: его файлы другие — шаг пересоздаёт его сам. Стек наблюдения (``compose.site-logs.yaml``,
+promtail и агент сторожа контейнеров) — если поднят, тоже встаёт за клоном (``up -d``; файлы другие — заново).
 
 Итог выкатки скрипт не красит: сбой — строка ``::warning``, «консоль ждёт» — ``::notice``, код 0. Код 2 — неверные
 аргументы. В выкатке его зовёт шаг «[katana] Site console follows the checkout (#6302)» сразу после шага шлюза.
@@ -118,6 +120,22 @@ PROBE_ONLY_FILES = frozenset(
         "docker/site/scripts/trial_robot_probe.py",
     }
 )
+#: Сторож площадки (#5847) линк робота не несёт: его пересоздание никого не рвёт. Свой скрипт он читает только на
+#: старте — когда скрипт в коммите другой (или другой compose-файл), шаг пересоздаёт сторожа сам (#6904: без этого
+#: правка сторожа ждала человека). Роутер и ворота несут линк — их по-прежнему называет предупреждение.
+WATCHDOG_SERVICE = "zenoh-site-watchdog"
+WATCHDOG_FILES = frozenset({"docker/site/scripts/site_gate_watchdog.py"})
+#: Стек наблюдения площадки (#6894, #6901): promtail журналов в Loki и агент сторожа контейнеров. Живёт отдельным
+#: проектом из того же клона; поднимают его руками один раз (runbook консоли, раздел 3.9), дальше он следует за
+#: клоном: ``up -d`` из клона, а если его файлы в коммите другие — с ``--force-recreate`` (читаются на старте).
+LOGS_PROJECT = "site-logs"
+LOGS_COMPOSE_FILE = "compose.site-logs.yaml"
+LOGS_FILES = ("docker/site/compose.site-logs.yaml", "docker/site/promtail", "docker/common/scripts/health")
+LOGS_RUNBOOK = "docs/runbooks/quest-site-probe.md, раздел 3.9"
+#: Копии ``site.env`` перед сменой тега (``site.env.bak-<время>``): в каждой — PIN консоли. Шаг держит столько
+#: последних; копии с другими именами (сделанные руками) не трогает. 22.12.2026 их было 88 за десять дней.
+BACKUPS_KEPT = 20
+BACKUP_NAME = re.compile(r"^site\.env\.bak-\d{8}T\d{4}(?:\d{2})?Z$")
 
 Run = Callable[..., "tuple[int, str]"]
 
@@ -277,6 +295,86 @@ class ImageIdentity:
     arch: str
 
 
+class Neighbours:
+    """Службы площадки рядом с консолью, которые шаг ведёт за клоном сам: сторож площадки и стек наблюдения.
+
+    Отдельно от :class:`ConsoleFollow`: консоль — замена с проверкой и откатом, а эти службы линк не несут — их
+    достаточно пересоздать из клона и назвать, что вышло.
+    """
+
+    def __init__(self, step: "ConsoleFollow") -> None:
+        self._step = step
+        self._logs_changed: list[str] = []
+
+    def snapshot(self) -> None:
+        """До перехода клона: какие файлы стека наблюдения в коммите другие (после перехода сравнить не с чем)."""
+        settings = self._step.settings
+        changed: list[str] = []
+        for relative in LOGS_FILES:
+            names = tree_difference(settings.workspace / relative, settings.clone_root / relative)
+            changed.extend(f"{relative}/{item}".rstrip("/.") for item in names)
+        self._logs_changed = sorted(set(changed))
+
+    def follow(self, others: list[str], head: str, env: dict[str, str]) -> list[str]:
+        """Клон уже на ``head``. Пересоздать сторожа, если его файлы другие; стек наблюдения — за клоном.
+
+        Возвращает файлы, которые остаются на человеке: роутера и ворот (их служба несёт линк)."""
+        compose_name = f"docker/site/{self._step.settings.compose_file}"
+        watchdog = [path for path in others if path in WATCHDOG_FILES or path == compose_name]
+        if any(path in WATCHDOG_FILES for path in others) or compose_name in others:
+            self._recreate_watchdog(watchdog, head, env)
+        self._follow_logs(head, env)
+        return [path for path in others if path not in WATCHDOG_FILES]
+
+    def _recreate_watchdog(self, files: list[str], head: str, env: dict[str, str]) -> None:
+        step = self._step
+        model = step.stack_model(env)
+        if model is None or WATCHDOG_SERVICE not in model["services"]:
+            return  # пробный стек: сторожа в нём нет
+        code, out = step.compose(
+            "up", "-d", "--no-deps", "--pull", "never", "--force-recreate", WATCHDOG_SERVICE, env=env, timeout=180.0,
+        )
+        if code != 0:
+            step.report.warn(
+                f"сторож площадки не пересоздался на файлах {head[:9]} ({last_line(out)}) — работает прежний; "
+                f"перезапустить руками ({RUNBOOK})"
+            )
+            return
+        step.report.note(f"сторож площадки пересоздан на файлах {head[:9]} ({short_list(files)})")
+
+    def _follow_logs(self, head: str, env: dict[str, str]) -> None:
+        step = self._step
+        compose_path = step.settings.stack_dir / LOGS_COMPOSE_FILE
+        if not compose_path.is_file():
+            return  # коммит старше стека наблюдения
+        code, out = step.docker(
+            "ps", "-a", "--filter", f"label=com.docker.compose.project={LOGS_PROJECT}", "--format", "{{.Names}}",
+            timeout=60.0,
+        )
+        if code != 0:
+            step.report.warn(f"стек наблюдения площадки: docker ps не ответил ({last_line(out)}) — не трогаю")
+            return
+        if not out.strip():
+            step.report.note(
+                f"стек наблюдения площадки ({LOGS_PROJECT}) не поднят — его поднимают руками: {LOGS_RUNBOOK}"
+            )
+            return
+        recreate = ["--force-recreate"] if self._logs_changed else []
+        code, out = step.docker(
+            "compose", "-p", LOGS_PROJECT, "-f", str(compose_path), "up", "-d", "--pull", "missing", *recreate,
+            env=env, cwd=compose_path.parent, timeout=300.0,
+        )
+        if code != 0:
+            step.report.warn(
+                f"стек наблюдения площадки не встал на {head[:9]} ({last_line(out)}) — поднять руками ({LOGS_RUNBOOK})"
+            )
+            return
+        if self._logs_changed:
+            step.report.note(
+                f"стек наблюдения площадки пересоздан на файлах {head[:9]} ({short_list(self._logs_changed)})"
+            )
+
+
 class ConsoleFollow:
     """Один проход шага. Все обращения к docker — через ``run``; тесты подставляют свой."""
 
@@ -295,6 +393,7 @@ class ConsoleFollow:
         self.euid = euid
         self._owner = owner
         self._ws_port = DEFAULT_WS_PORT
+        self.neighbours = Neighbours(self)
 
     # --- docker ---------------------------------------------------------------------------------------------------
 
@@ -430,6 +529,7 @@ class ConsoleFollow:
             report.warn(f"нужен человек: {clone_problem} — консоль и клон стека не трогаю ({RUNBOOK})")
             return
         console_diff, others_diff = self.mounted_differences(model)
+        self.neighbours.snapshot()
         fingerprint_text = (
             f"отпечаток входов {fingerprint[:12]}" if fingerprint else f"отпечаток чекаута не посчитан: {unknown_why}"
         )
@@ -445,7 +545,7 @@ class ConsoleFollow:
                     )
                     return
                 moved = f"; клон стека {clone_head[:9]} → {head[:9]}"
-                self.warn_others(others_diff, head)
+                self.follow_others(others_diff, head, self.compose_env(site_env, tag_now))
             why = fingerprint_text if image_want != image_now else "тег коммита"
             report.note(f"консоль та же по содержимому ({why}), файлы консоли те же: {image_now} — не трогаю{moved}")
             return
@@ -675,12 +775,14 @@ class ConsoleFollow:
                     others.extend(path for path in names if path not in PROBE_ONLY_FILES)
         return sorted(set(console)), sorted(set(others))
 
-    def warn_others(self, others: list[str], head: str) -> None:
+    def follow_others(self, others: list[str], head: str, env: dict[str, str]) -> None:
+        """Клон на ``head``: сторож и стек наблюдения — за клоном (:class:`Neighbours`), роутер и ворота — руками."""
+        others = self.neighbours.follow(others, head, env)
         if others:
             self.report.warn(
-                f"клон стека на коммите {head[:9]}, а в нём другие файлы роутера, ворот или сторожа площадки "
-                f"({len(others)}: {short_list(others)}). Эти службы читают их только на старте, шаг их не "
-                f"перезапускает — перезапустить руками ({RUNBOOK})"
+                f"клон стека на коммите {head[:9]}, а в нём другие файлы роутера или ворот площадки "
+                f"({len(others)}: {short_list(others)}). Они читают их только на старте и несут линк робота — шаг их "
+                f"не перезапускает: перезапустить руками ({RUNBOOK})"
             )
 
     # --- клон стека -----------------------------------------------------------------------------------------------
@@ -771,7 +873,7 @@ class ConsoleFollow:
                     "работают; откат не поможет — нужны образы плат и консоли с одного коммита"
                 )
             if moved:
-                self.warn_others(others, clone_to)
+                self.follow_others(others, clone_to, self.compose_env(site_env, tag_want))
             report.note(
                 f"заменена: {image_want}, healthy за {waited:.0f} с"
                 + (f"; клон стека {clone_from[:9]} → {clone_to[:9]}" if moved else "")
@@ -859,6 +961,7 @@ class ConsoleFollow:
             backup = env_file.with_name(f"{env_file.name}.bak-{self.stamp()}")
             shutil.copy2(env_file, backup)
             self.keep_owner(backup, env_file)
+            self.prune_backups(env_file, keep=backup)
             with open(env_file, "r+", encoding="utf-8", newline="") as handle:  # на месте: владелец и права прежние
                 handle.seek(0)
                 handle.write(replaced)
@@ -868,6 +971,23 @@ class ConsoleFollow:
                 f"консоль заменена, но тег в {env_file} не записан ({error}): там всё ещё {tag_now}. Впишите "
                 f"QUEST_TAG={tag_want} руками, иначе следующий запуск стека вернёт прежний образ"
             )
+
+    @staticmethod
+    def prune_backups(env_file: Path, keep: Path) -> None:
+        """Оставить ``BACKUPS_KEPT`` последних копий вида ``site.env.bak-<время>``; не удалилась — не беда.
+
+        Только что сделанная копия ``keep`` остаётся всегда: часы машины могли уйти назад, и по имени она не последняя.
+        """
+        if env_file.name != "site.env":
+            return
+        copies = sorted(
+            path for path in env_file.parent.iterdir() if BACKUP_NAME.match(path.name) and path.name != keep.name
+        )
+        for old in copies[: max(0, len(copies) - (BACKUPS_KEPT - 1))]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
     @staticmethod
     def keep_owner(path: Path, like: Path) -> None:

@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 from pathlib import Path
-from typing import Dict, Iterator, Tuple
+from typing import Dict, Iterator, List, Tuple
 
 import pytest
 
@@ -22,6 +23,9 @@ ROOTS = (
     REPO / "src" / "rob_box_supervisor" / "rob_box_supervisor",
     REPO / "scripts",
 )
+#: Код ядра диалога сканируется из поставленного пакета (``pkg:<пакет>/<файл>``): у робота - пакет пина (копии нет,
+#: #4932), в CI ядра (``robot_cross_check.sh``) - ядро под тестом. Так один тест сверяет и ядро, и хосты робота.
+CORE_PACKAGES = ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_harness", "rob_box_llm")
 
 #: Функция → индекс позиционного аргумента с владельцами (``None`` - только ключом ``owners``).
 OWNERS_PARAM: Dict[str, object] = {
@@ -56,19 +60,36 @@ def _calls(path: Path) -> Iterator[Tuple[int, str]]:
             yield node.lineno, name
 
 
+def _core_roots() -> List[Tuple[str, Path]]:
+    """``(pkg:<пакет>, каталог)`` поставленных пакетов ядра (``find_spec``, без импорта)."""
+    roots = []
+    for name in CORE_PACKAGES:
+        spec = importlib.util.find_spec(name)
+        for location in (spec.submodule_search_locations or []) if spec else []:
+            roots.append((f"pkg:{name}", Path(location)))
+    return roots
+
+
 def _implicit() -> Dict[str, list]:
     found: Dict[str, list] = {}
-    for root in ROOTS:
+    labelled = [(None, root) for root in ROOTS] + _core_roots()
+    for label, root in labelled:
         for path in sorted(root.rglob("*.py")):
             if "test" in path.relative_to(root).parts:
                 continue
             hits = list(_calls(path))
             if hits:
-                found[path.relative_to(REPO).as_posix()] = hits
+                rel = path.relative_to(root).as_posix()
+                found[path.relative_to(REPO).as_posix() if label is None else f"{label}/{rel}"] = hits
     return found
 
 
 pytestmark = pytest.mark.skipif(not ROOTS[1].is_dir(), reason="нет src/rob_box_voice (окружение без хостов робота)")
+
+
+def test_core_package_is_scanned():
+    """Ядро не нашлось - тест молча сверял бы одни хосты робота."""
+    assert {label for label, _ in _core_roots()} == {f"pkg:{name}" for name in CORE_PACKAGES}
 
 
 def test_every_tool_slice_gets_the_owners_explicitly():

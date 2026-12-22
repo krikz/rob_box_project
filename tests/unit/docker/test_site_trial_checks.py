@@ -236,3 +236,105 @@ def test_the_age_command_asks_the_machine_clock_not_the_pc() -> None:
     command = checks.ages_command(checks.SITE_CONTAINERS)
     assert command.startswith("now=$(date +%s);") and "{{.State.StartedAt}}" in command
     assert "--filter name=zenoh-site --filter name=rob-box-quest-site" in command
+
+
+# --- на самой машине площадки и с файлом настроек ssh (шаг выкатки) ---------------------------------------------------
+
+
+def test_local_site_runs_commands_through_bash_without_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return checks.subprocess.CompletedProcess(argv, 255, stdout="healthy\n", stderr="")
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    # Код 255 у bash — не «ssh не ответил»: это ответ самой команды.
+    assert checks.run_remote(checks.LOCAL, "docker inspect x") == "healthy\n"
+    assert calls == [["bash", "-c", "docker inspect x"]]
+    with pytest.raises(checks.SshError):
+        checks.run_remote("ros2@main", "true")
+
+
+def test_main_with_site_local_and_ssh_config(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    seen = {}
+
+    def fake_collect(site: str, gateway: str) -> list:
+        seen["site"], seen["gateway"], seen["options"] = site, gateway, list(checks.SSH_OPTIONS)
+        return [checks.Row("1", "консоль", "PASS", "ок")]
+
+    monkeypatch.setattr(checks, "collect", fake_collect)
+    monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
+    assert checks.main(["--site-local", "--gateway-ssh", "robbox-main", "--ssh-config", "/runner/ssh_config"]) == 0
+    assert seen["site"] == checks.LOCAL and seen["gateway"] == "robbox-main"
+    assert seen["options"][:2] == ["-F", "/runner/ssh_config"]
+    with pytest.raises(SystemExit):
+        checks.main(["--site-local", "--site-ssh", "ros2@site", "--gateway-ssh", "robbox-main"])
+
+
+def test_tables_row_on_the_site_machine_reads_the_site_router_without_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return checks.subprocess.CompletedProcess(argv, 0, stdout="подписки: нет у площадки 0\n", stderr="")
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    row = checks.tables_row(checks.LOCAL, "ros2@main")
+    assert row.verdict == "PASS" and "--site-ssh" not in calls[0]
+    checks.tables_row("ros2@site", "ros2@main")
+    assert calls[1][-2:] == ["--site-ssh", "ros2@site"]
+
+
+def test_ssh_options_of_the_deploy_runner_are_passed_to_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Шаг выкатки отдаёт свой $SSH_OPTS одной строкой: файл настроек и ключи — перед ключами скрипта."""
+    seen = {}
+    monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
+    monkeypatch.setattr(
+        checks, "collect", lambda site, gateway: seen.setdefault("options", list(checks.SSH_OPTIONS)) and []
+    )
+    options = "-F /runner/_work/_temp/robbox_ssh_config -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+    assert checks.main(["--site-local", "--gateway-ssh", "ros2@robbox-main", "--ssh-options", options]) == 0
+    assert seen["options"][:6] == options.split()
+    assert seen["options"][6:] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+
+
+def test_password_from_the_environment_goes_through_sshpass_not_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Набор №9 (22.12.2026): у раннера выкатки ключа на платах нет — шаг §4.4 упал на «Permission denied». Пароль —
+    из переменной окружения через `sshpass -e`; BatchMode=no раньше умолчания (ssh берёт первое значение ключа)."""
+    monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
+    monkeypatch.setattr(checks, "SSH_PREFIX", [])
+    monkeypatch.setenv("STEP_PASSWORD", "secret-word")
+    monkeypatch.setenv("SSHPASS", "прежний")  # setenv: после теста переменная вернётся как была
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return checks.subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    def fake_collect(site: str, gateway: str) -> list:
+        checks.run_remote(gateway, "docker ps")
+        return [checks.Row("1", "консоль", "PASS", "ок")]
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(checks, "collect", fake_collect)
+    options = "-F /runner/ssh_config -o ConnectTimeout=10"
+    argv = ["--site-local", "--gateway-ssh", "ros2@robbox-main", "--ssh-options", options]
+    assert checks.main([*argv, "--ssh-password-env", "STEP_PASSWORD"]) == 0
+    (call,) = calls
+    assert call[:3] == ["sshpass", "-e", "ssh"] and "secret-word" not in " ".join(call)
+    assert call.index("BatchMode=no") < call.index("BatchMode=yes")
+    assert checks.os.environ["SSHPASS"] == "secret-word"
+
+    monkeypatch.setenv("STEP_PASSWORD", "")
+    assert checks.main([*argv, "--ssh-password-env", "STEP_PASSWORD"]) == 2
+    assert "STEP_PASSWORD пуста" in capsys.readouterr().err
+
+
+
+def test_healthz_is_read_inside_the_console_container() -> None:
+    """У раннера выкатки своего curl может не быть; в образе консоли он есть (им ходит её healthcheck)."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert 'f"docker exec {CONSOLE} curl -s --max-time 5 {HEALTHZ}"' in source

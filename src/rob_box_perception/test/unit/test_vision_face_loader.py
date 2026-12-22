@@ -6,6 +6,7 @@ issue #2773 — декод landmarks).
 
 Что покрываем (pure-Python, БЕЗ hailo_platform / rclpy / железа):
   1. _build_anchors — форма (38640, 4), порядок, нормализация [0, 1].
+     Строится один раз на процесс и только для чтения (#6925).
   2. _decode_boxes — RetinaFace box regression -> xyxy.
   3. _softmax — face-score через индекс 1.
   4. _normalize_output_layout — NHWC / NCHW / flat -> (H, W, C).
@@ -106,6 +107,18 @@ def test_build_anchors_shape_and_normalization():
     assert anchors[0][1] == pytest.approx(0.5 / 92, abs=1e-6)    # cy
     assert anchors[0][2] == pytest.approx(16 / 1280, abs=1e-6)   # w
     assert anchors[0][3] == pytest.approx(16 / 736, abs=1e-6)    # h
+
+
+def test_build_anchors_is_built_once_and_read_only():
+    """#6925: анкеры строятся один раз на процесс и защищены от записи — кадр не может испортить их следующему."""
+    first = loader_mod._build_anchors()
+    assert loader_mod._build_anchors() is first
+    assert not first.flags.writeable
+    with pytest.raises(ValueError):
+        first[0, 0] = 0.0
+    # Срез ветки, как в _post_process_faces, — тоже только чтение.
+    with pytest.raises(ValueError):
+        first[:10][0, 0] = 0.0
 
 
 def test_decode_boxes_identity_regression():

@@ -194,9 +194,9 @@ def test_halt_cancels_all_follow_path_goals_and_zeroes_cmd_vel(nav):
     halt, node = _real_halt(nav, cancel)
     kind = halt("aborted")
     assert kind == ao.CANCEL_CONFIRMED
-    assert cancel.calls == 2  # второй раунд — на позднее подтверждение цели
+    assert cancel.calls == 1  # один круг: позднее подтверждение 1.5.4 гасит сам (стенд 22.12, §12.2)
     pub = node.create_publisher.return_value
-    assert pub.publish.call_count == 2 * nav._ZERO_TWIST_REPEATS
+    assert pub.publish.call_count == nav._ZERO_TWIST_REPEATS
     for call in pub.publish.call_args_list:
         assert call.args[0] is nav.Twist.return_value  # Twist() — все скорости нулевые
     node.create_client.assert_called_once_with(nav.CancelGoal, "/follow_path/_action/cancel_goal")
@@ -248,27 +248,34 @@ def test_halt_puts_the_zero_where_nav2_writes(nav, raw_subscribers, zero_topic, 
         [_cancel_resp(ao.CANCEL_ERROR_NONE, [object()]), _cancel_resp(ao.CANCEL_ERROR_NONE)]
     )
     assert halt("aborted") == ao.CANCEL_CONFIRMED
-    assert len(node.sent[zero_topic]) == 2 * nav._ZERO_TWIST_REPEATS
+    assert len(node.sent[zero_topic]) == nav._ZERO_TWIST_REPEATS
     assert node.sent[silent_topic] == []
     assert node.lines == [
-        f"#4435 halt контроллера (aborted): отмена follow_path ['{ao.CANCEL_CONFIRMED}', '{ao.CANCEL_NO_ACTIVE_GOAL}']"
+        f"#4435 halt контроллера (aborted): отмена follow_path ['{ao.CANCEL_CONFIRMED}']"
         f" -> {ao.CANCEL_CONFIRMED}, ноль в {zero_topic}"
     ]
 
 
 @pytest.mark.unit
-def test_halt_catches_late_accepted_orphan_in_second_round(nav):
-    """Первая отмена — «целей нет» (запрос FollowPath ещё в очереди), вторая гасит сироту."""
+def test_halt_is_one_round_by_default_and_more_on_request(nav):
+    """Стенд HIL 22.12.2026 (§12.2): Nav2 1.5.4 сам отменяет цель, принятую после таймаута подтверждения, —
+    второй круг «на позднее подтверждение» Humble снят. Явное ``rounds`` по-прежнему крутит столько кругов."""
+    assert nav._HALT_ROUNDS_ON_FAILURE == 1
     cancel = _CancelClient(
-        [_cancel_resp(ao.CANCEL_ERROR_UNKNOWN_GOAL_ID), _cancel_resp(ao.CANCEL_ERROR_NONE, [object()])]
+        [
+            _cancel_resp(ao.CANCEL_ERROR_UNKNOWN_GOAL_ID),
+            _cancel_resp(ao.CANCEL_ERROR_NONE, [object()]),
+            _cancel_resp(ao.CANCEL_ERROR_NONE),
+        ]
     )
     halt, _ = _real_halt(nav, cancel)
-    assert halt("aborted") == ao.CANCEL_CONFIRMED and cancel.calls == 2
+    assert halt("aborted") == ao.CANCEL_NO_ACTIVE_GOAL and cancel.calls == 1
+    assert halt("aborted", rounds=2) == ao.CANCEL_CONFIRMED and cancel.calls == 3
 
 
 @pytest.mark.unit
 def test_halt_idle_controller_reports_no_active_goal(nav):
-    cancel = _CancelClient([_cancel_resp(ao.CANCEL_ERROR_NONE)] * 2)
+    cancel = _CancelClient([_cancel_resp(ao.CANCEL_ERROR_NONE)])
     halt, node = _real_halt(nav, cancel)
     assert halt("aborted") == ao.CANCEL_NO_ACTIVE_GOAL
     node.get_logger.return_value.info.assert_called_once()
@@ -301,7 +308,7 @@ def test_tool_built_by_constructor_halts_on_abort(nav, tool_name):
     # #6137: шаг до 1,5 м идёт действием behavior_server; цель NavigateToPose у move_direction - длинный проезд.
     res = tool.execute(1.0, 2.0) if tool_name == "NavigateToCoordinatesTool" else tool.execute("вперёд", 3.0)
     assert res.success is False and res.data["outcome"] == ao.NAV_ABORTED
-    assert res.data["controller_halt"] == ao.CANCEL_CONFIRMED and cancel.calls == 2
+    assert res.data["controller_halt"] == ao.CANCEL_CONFIRMED and cancel.calls == 1
 
 
 @pytest.mark.unit

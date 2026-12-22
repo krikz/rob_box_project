@@ -544,6 +544,14 @@ L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build zenoh-router gazebo" "$WORK
 check "on: шесть сервисов пересозданы с compose.hil.yaml и --no-deps" '[ -n "$L_SIMTIME" ]'
 check "on: порядок замок → stop моторов → sim time → сим" \
     '[ -n "$L_LOCK" ] && [ -n "$L_STOPM" ] && [ -n "$L_SIMUP" ] && [ "$L_STOPM" -lt "$L_SIMTIME" ] && [ "$L_SIMTIME" -lt "$L_SIMUP" ] && [ "$L_LOCK" -lt "$L_STOPSSH" ]'
+# Ранний /hil/state (#6904): после замка и до остановки моторов, в teleop (его on не пересоздаёт), со сроком ros_tool.sh.
+# Мир раннего /hil/state (#6905): Depot (HIL_EXPECT_WORLD) — без поля world, иначе имя файла без каталога и .sdf.
+EARLY_FN=$(sed -n '/^early_state_msg() {/,/^}/p' "$REPO_ROOT/scripts/hil/hil.sh")
+check "on: ранний /hil/state — для Depot без world, иначе имя файла мира (#6905)" \
+    '[ "$(HIL_EXPECT_WORLD=depot HIL_SIM_WORLD=polygon bash -c "$EARLY_FN; early_state_msg")" = "{\"v\": 1, \"on\": true}" ] && [ "$(HIL_EXPECT_WORLD= HIL_SIM_WORLD=local/building_people.sdf bash -c "$EARLY_FN; early_state_msg")" = "{\"v\": 1, \"on\": true, \"world\": \"building_people\"}" ]'
+L_EARLY=$(line_of "docker exec -d 'teleop' /ros_scripts/ros_tool.sh -t '240' ros2 topic pub -r 0.5 /hil/state std_msgs/msg/String" "$WORK/ssh.log")
+check "on: ранний /hil/state — после замка, до остановки ros2-control, мир polygon, срок 240 с (#6904)" \
+    '[ -n "$L_EARLY" ] && [ "$L_LOCK" -lt "$L_EARLY" ] && [ "$L_EARLY" -lt "$L_STOPSSH" ] && grep -qF "{\"v\": 1, \"on\": true, \"world\": \"polygon\"}" "$WORK/ssh.log" && grep -q "ранний /hil/state для консоли площадки (teleop, до 240 с)" "$WORK/out.log"'
 check "on: USE_SIM_TIME=true у nav2 и rtabmap" '[ "$(cat "$WORK/state/nav2.simt")" = true ] && [ "$(cat "$WORK/state/rtabmap.simt")" = true ]'
 check "on: ros2-control не поднимался" '! grep -E "up .*ros2-control" "$WORK/docker.log" && [ "$(cat "$WORK/state/ros2-control")" = exited ]'
 EXPECT_SIM_ENV="HIL_ROBOT_ID='RBXTEST01' HIL_SANDBOX_IP='10.1.1.30' HIL_ZENOH_CONNECT='tcp/10.1.1.10:7447#iface=enp2s0,tcp/10.1.1.11:7447#iface=enp2s0,tcp/10.1.1.12:7447#iface=enp2s0'"
@@ -1055,6 +1063,10 @@ check "off: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
 L_DOWN=$(line_of "compose.hil.yaml down" "$WORK/docker.log")
 L_BACK=$(line_of "up -d --no-deps --pull never robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 ros2-control lslidar" "$WORK/docker.log")
 check "off: сим гаснет до возврата ros2-control" '[ -n "$L_DOWN" ] && [ -n "$L_BACK" ] && [ "$L_DOWN" -lt "$L_BACK" ]'
+L_EARLY_STOP=$(line_of "docker exec 'teleop' pkill -INT -f 'topic pub -r 0.5 /hil/state'" "$WORK/ssh.log")
+L_DOWN_SSH=$(line_of "compose.hil.yaml.* down" "$WORK/ssh.log")
+check "off: ранний /hil/state гасится до сима (#6904)" \
+    '[ -n "$L_EARLY_STOP" ] && { [ -z "$L_DOWN_SSH" ] || [ "$L_EARLY_STOP" -lt "$L_DOWN_SSH" ]; }'
 check "off: возврат без compose.hil.yaml, sim time снят" \
     '! grep -E "main.hil.yaml up" "$WORK/docker.log" && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ]'
 check "off: oak-d и ceiling-camera подняты" '[ "$(cat "$WORK/state/oak-d")" = running ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ]'
@@ -1232,13 +1244,23 @@ run_hil off PATH="$WORK/bin2:$WORK/bin:$PATH"; rc=$?
 check "off: voice-assistant остался с WAYPOINT_DB_PATH — отказ (rc=$rc), замок оставлен" \
     '[ "$rc" -ne 0 ] && [ -e "$WORK/tmp/hil.lock" ] && grep -q "WAYPOINT_DB_PATH=/data/hil/waypoints.db" "$WORK/out.log"'
 
-TOOLS_DEFAULT=$(sed -n 's/^TOOLS_DB_DEFAULT = "\(.*\)"$/\1/p' "$REPO_ROOT/src/rob_box_core/rob_box_core/tools_db.py" | tr -d '\r')
+# rob_box_core.tools_db - ядро диалога, пакет пина (#4932): копии src/rob_box_core в монорепо нет. Файл - из
+# поставленного пакета, а без него (задание shellcheck без python-ядра) - тот же файл тега пина с GitHub, как
+# speech_segmentation.yaml в G-Bridge-Protocol-Drift. Не скачался - пустой файл, проверки ниже краснеют.
+TOOLS_DB_PY=$(python3 -c 'import importlib.util as u, os; s = u.find_spec("rob_box_core"); print(os.path.join(list(s.submodule_search_locations)[0], "tools_db.py") if s else "")' 2>/dev/null || true)
+if [ -z "$TOOLS_DB_PY" ] || [ ! -f "$TOOLS_DB_PY" ]; then
+    CORE_PIN=$(grep -oE 'rob_box_dialog_core@v[0-9.]+' "$REPO_ROOT/docker/sound/voice_assistant/Dockerfile" | head -1 | cut -d@ -f2)
+    TOOLS_DB_PY="$WORK/tools_db.py"
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${CORE_PIN}/src/rob_box_core/rob_box_core/tools_db.py" \
+        -o "$TOOLS_DB_PY" || : > "$TOOLS_DB_PY"
+fi
+TOOLS_DEFAULT=$(sed -n 's/^TOOLS_DB_DEFAULT = "\(.*\)"$/\1/p' "$TOOLS_DB_PY" | tr -d '\r')
 check "hil.conf: HIL_PROD_TOOLS_DB = TOOLS_DB_DEFAULT из rob_box_core.tools_db ($TOOLS_DEFAULT)" \
     '[ -n "$TOOLS_DEFAULT" ] && grep -qF "HIL_PROD_TOOLS_DB:=$TOOLS_DEFAULT}" "$REPO_ROOT/scripts/hil/hil.conf"'
 check "hil.conf: Sound Pi ssh ros2@10.1.1.22, реестр HIL под /data/hil/" \
     'grep -q "HIL_SOUND_HOST:=ros2@10.1.1.22}" "$REPO_ROOT/scripts/hil/hil.conf" && grep -q "HIL_WAYPOINT_DB:=/data/hil/waypoints.db}" "$REPO_ROOT/scripts/hil/hil.conf"'
 check "env WAYPOINT_DB_PATH — то же имя, что rob_box_core.tools_db.WAYPOINT_DB_ENV" \
-    'grep -q "^WAYPOINT_DB_ENV = \"WAYPOINT_DB_PATH\"" "$REPO_ROOT/src/rob_box_core/rob_box_core/tools_db.py"'
+    'grep -q "^WAYPOINT_DB_ENV = \"WAYPOINT_DB_PATH\"" "$TOOLS_DB_PY"'
 
 # ── 9. off: сервис сломан ещё до on (followpath-watchdog в Restarting) ────────
 broken_before() {  # broken_before <сервис>: Restarting и до on, и после compose up

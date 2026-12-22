@@ -14,9 +14,8 @@ import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-# rob_box_dialog (pure Python, CALENDAR table) - the dialog core package from the Dockerfile pin (no src/ copy, #4932)
-# rob_box_core (pure Python): SpeakingWatch — «говорит» по SpeechEvent (PR-15 15-0b); в образе led-matrix собран рядом
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'rob_box_core'))
+# rob_box_dialog (CALENDAR table) and rob_box_core (SpeakingWatch — «говорит» по SpeechEvent, PR-15 15-0b) - the dialog
+# core package from the Dockerfile pin (no src/ copy, #4932)
 # led_matrix_effects (ros2leds, pure numpy): canvas, backgrounds, pulses, signals, lamps of the face. In the repo it is
 # the submodule src/ros2leds; CI copies the package next to this one into test_ws/src; colcon puts it on the path.
 for _fx in (Path(__file__).resolve().parents[2] / 'ros2leds' / 'led_matrix_effects',

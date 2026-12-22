@@ -35,33 +35,7 @@ import pytest
 #
 # Ядро — пакет пина rob-box-dialog-core (#4932): в CI его ставит
 # scripts/testing/install_dialog_core.sh, и тесты консоли идут на нём, как образ
-# quest. Копию ``src/rob_box_core`` из чекаута кладём в sys.path, только если
-# ядра в окружении нет (dev-машина без пакета). Раньше копия вставала первой
-# всегда и перекрывала пакет пина и в CI: из test_ws поиск вверх доходил до
-# чекаута. Эвристика поиска копии прежняя: вверх от conftest.py, пока рядом не
-# найдётся ``src/rob_box_core/rob_box_core/__init__.py``.
-import importlib.util as _ilu_bootstrap
-import os.path as _osp_bootstrap
-
-_conftest_dir = _osp_bootstrap.dirname(_osp_bootstrap.abspath(__file__))
-_bootstrap_done = _ilu_bootstrap.find_spec("rob_box_core") is not None
-for _depth in range(8):
-    if _bootstrap_done:
-        break
-    if _depth == 0:
-        _candidate_root = _osp_bootstrap.dirname(_conftest_dir)
-    else:
-        _candidate_root = _osp_bootstrap.normpath(
-            _osp_bootstrap.join(_conftest_dir, *([".."] * _depth))
-        )
-    _candidate_core = _osp_bootstrap.join(_candidate_root, "src", "rob_box_core")
-    if _osp_bootstrap.isfile(
-        _osp_bootstrap.join(_candidate_core, "rob_box_core", "__init__.py")
-    ):
-        if _candidate_core not in sys.path:
-            sys.path.insert(0, _candidate_core)
-        _bootstrap_done = True
-        break
+# quest. Копии ``src/rob_box_core`` в монорепо нет; на dev-машине — тот же скрипт.
 
 
 _ROS_MODULES = (
@@ -189,10 +163,9 @@ def quest_node_mod():
     for name in _ROS_MODULES:
         if name in sys.modules:
             continue
-        # Для rob_box_core.* сначала пробуем реальный импорт: пакет может
-        # быть установлен через ``pip install -e src/rob_box_core`` или
-        # лежать на PYTHONPATH (dev-машина с уже развёрнутым пакетом, но
-        # без ROS — тогда ros-заглушки всё ещё нужны). Если импорт
+        # Для rob_box_core.* сначала пробуем реальный импорт: пакет ядра
+        # по пину (scripts/testing/install_dialog_core.sh, #4932) может
+        # стоять без ROS — тогда ros-заглушки всё ещё нужны. Если импорт
         # невозможен — ставим типизированный stub, чтобы соседние
         # ``importorskip`` видели «модуль есть».
         if name.startswith("rob_box_core"):

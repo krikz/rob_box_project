@@ -13,7 +13,7 @@ DoD карточки: «git grep VOICE_PRESET_IDS src/ → объявление 
 catalog.VOICE_PRESET_IDS (а не просто set-equal: re-export гарантирует,
 что добавление в каталог мгновенно подхватывается в ws_server).
 
-Запуск: cd src/rob_box_quest && PYTHONPATH=../rob_box_core:. \\
+Запуск (ядро - пакет пина, scripts/testing/install_dialog_core.sh, #4932): cd src/rob_box_quest && PYTHONPATH=. \\
     python3 -m pytest test/unit/server/test_ws_server_voice_presets_sot.py -v
 """
 

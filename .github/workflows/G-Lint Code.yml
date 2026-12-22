@@ -317,6 +317,7 @@ jobs:
       # test_site_console_follow.py — консоль площадки следует за чекаутом (#6302): site_console_follow.py ставит
       # консоль на образ выкатываемого коммита и откатывает, если она не встала; docker и git подставные;
       # test_deploy_site_console_step.py — шаг выкатки, который его зовёт, исполняется как написан в workflow.
+      # test_deploy_site_console_checks_step.py — шаг проверок консоли §4.4 после выкатки: не роняет выкатку (#6302).
       # test_distro_switch.py — смена дистрибутива ROS одним шагом для трёх плат (#6302): distro_switch.sh идёт
       # через bash, команда до платы и docker подставные; test_deploy_distro_switch_step.py — шаги выкатки,
       # которые его зовут, исполняются как написаны в workflow.
@@ -347,6 +348,7 @@ jobs:
             scripts/ci/tests/test_deploy_site_gateway_step.py \
             scripts/deploy/tests/test_site_console_follow.py \
             scripts/ci/tests/test_deploy_site_console_step.py \
+            scripts/ci/tests/test_deploy_site_console_checks_step.py \
             scripts/deploy/tests/test_distro_switch.py \
             scripts/ci/tests/test_deploy_distro_switch_step.py \
             scripts/deploy/tests/test_check_deploy_freeze.py \
@@ -737,11 +739,10 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
             || echo "::warning::minisign не поставился"
 
-      - name: Dialog core from the Dockerfile pin, without the src/ copy (#4932)
+      - name: Dialog core from the Dockerfile pin (#4932)
+        # Копии ядра в src/ нет (#4932): доли идут на пакете пина, как образы робота.
         run: |
           bash scripts/testing/install_dialog_core.sh
-          # Остальных пакетов ядра в src/ нет с #4932; копию rob_box_core пока держат образы Main.
-          rm -rf src/rob_box_core
 
       - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
         env:
@@ -778,9 +779,9 @@ jobs:
           # (знание диалога) читают ядро из пакета пина Dockerfile голоса.
           bash scripts/testing/install_dialog_core.sh
 
-      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the seven
+      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the six
       # active packages (rob_box_voice, rob_box_supervisor, rob_box_mcp_tools, rob_box_quest,
-      # rob_box_perception, rob_box_telegram, rob_box_core; see _PACKAGE_ROOTS in cc_budget.py;
+      # rob_box_perception, rob_box_telegram; see _PACKAGE_ROOTS in cc_budget.py;
       # ядро диалога - в своём репозитории, #4932). Hard gate (no continue-on-error) —
       # new code with CC>15 (CC>20 for __init__) must fail the lint. Existing
       # over-limit methods are grandfathered in scripts/lint/cc_budget_baseline.json

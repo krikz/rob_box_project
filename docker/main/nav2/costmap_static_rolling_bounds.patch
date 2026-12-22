@@ -1,0 +1,33 @@
+--- a/nav2_costmap_2d/plugins/static_layer.cpp
++++ b/nav2_costmap_2d/plugins/static_layer.cpp
+@@ -243,6 +243,15 @@
+         origin_x_, origin_y_,
+         origin_x_ + size_x_ * resolution_, origin_y_ + size_y_ * resolution_);
+     }
++    if (layered_costmap_->isRolling() && map_frame_ == global_frame_ && size_x_ > 0 &&
++      size_y_ > 0)
++    {
++      // rob_box (#6302): updateBounds reports only the map's extent here, so the previous
++      // extent is re-rendered once and cells a moved or shrunk map no longer covers clear.
++      addExtraBounds(
++        origin_x_, origin_y_,
++        origin_x_ + size_x_ * resolution_, origin_y_ + size_y_ * resolution_);
++    }
+     resizeMap(
+       size_x, size_y, new_map.info.resolution,
+       new_map.info.origin.position.x, new_map.info.origin.position.y);
+@@ -417,7 +426,13 @@
+ 
+   useExtraBounds(min_x, min_y, max_x, max_y);
+ 
+-  if (layered_costmap_->isRolling()) {
++  // rob_box (#6302): a rolling window kept in the map's own frame (global_frame map,
++  // static map in map) reports only the map's extent, as Nav2 1.1 did: the full-window
++  // bounds below made every update repaint and reinflate all of a 120 x 120 m window
++  // (5.76 M cells) under the costmap lock, ~0.25 s of a Main Pi core at 1 Hz, and
++  // is_path_valid timed out behind it. A moved or shrunk map re-renders its old extent
++  // through processMap's extra bounds.
++  if (layered_costmap_->isRolling() && map_frame_ != global_frame_) {
+     // For rolling costmaps the global_frame (e.g. odom) differs from the
+     // map frame.  mapToWorld() returns coordinates in the map frame, but
+     // the layered costmap interprets bounds in its global_frame.  Report

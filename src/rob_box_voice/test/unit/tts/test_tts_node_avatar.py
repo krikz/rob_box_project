@@ -14,7 +14,7 @@
   ``avatar_error_topic`` объявлены в ``__init__``.
 
 Запуск:
-    PYTHONPATH=src/rob_box_voice:src/rob_box_core \\
+    PYTHONPATH=src/rob_box_voice \\
         pytest src/rob_box_voice/test/unit/tts/test_tts_node_avatar.py -v
 """
 

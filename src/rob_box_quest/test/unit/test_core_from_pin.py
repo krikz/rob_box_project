@@ -2,8 +2,8 @@
 
 Образ quest ставит ``rob-box-dialog-core`` по пину (docker/site/quest/Dockerfile), CI — тем же тегом
 (scripts/testing/install_dialog_core.sh). conftest каталога раньше всегда вставлял копию ``src/rob_box_core`` первой в
-``sys.path``: тесты консоли шли на копии и в CI, хотя пакет пина стоял. Теперь копия — запасной путь только для
-окружения без пакета.
+``sys.path``: тесты консоли шли на копии и в CI, хотя пакет пина стоял. Копии в монорепо больше нет (#4932): без
+пакета ядро не найдётся вовсе, на dev-машине его ставит тот же скрипт.
 """
 
 from importlib import metadata
@@ -18,7 +18,7 @@ def test_rob_box_core_is_imported_from_the_pinned_package_when_it_is_installed()
     try:
         distribution = metadata.distribution(CORE_DISTRIBUTION)
     except metadata.PackageNotFoundError:
-        pytest.skip(f"{CORE_DISTRIBUTION} в окружении нет (dev-машина): тесты идут на копии src/rob_box_core")
+        pytest.skip(f"{CORE_DISTRIBUTION} в окружении нет: поставь scripts/testing/install_dialog_core.sh")
     import rob_box_core
 
     expected = Path(str(distribution.locate_file("rob_box_core/__init__.py"))).resolve()

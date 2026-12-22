@@ -499,3 +499,120 @@ def test_without_the_dialog_core_the_guard_runs_only_with_alarm_outputs_off(node
     node_params.update(alarm_outputs=True)
     with pytest.raises(RuntimeError, match="rob_box_core"):
         guard.ProximityGuardNode()
+
+
+# -- одометрия отводом: такт забирает последнее сообщение, свежесть — по штампу приёма (нагрузка Main, 22.12) ------
+
+
+class FakeTap:
+    """Отвод одометрии: пары (сообщение, штамп приёма rmw в нс системных часов), отдаёт накопленное и забывает."""
+
+    def __init__(self):
+        self.queue = []
+
+    def take(self, limit=200):
+        taken, self.queue = self.queue[:limit], self.queue[limit:]
+        return taken
+
+
+def odom_vw(v, w):
+    t = types.SimpleNamespace(linear=types.SimpleNamespace(x=v), angular=types.SimpleNamespace(z=w))
+    return types.SimpleNamespace(twist=types.SimpleNamespace(twist=t))
+
+
+def twist_vw(v, w):
+    return types.SimpleNamespace(linear=types.SimpleNamespace(x=v), angular=types.SimpleNamespace(z=w))
+
+
+@pytest.fixture
+def tapped(node):
+    """Узел с отводом одометрии; системные часы (штампы rmw) идут вместе с часами узла."""
+    node._odom_tap = FakeTap()
+    node.wall = 1000.0
+    node._wall_ns = lambda: round(node.wall * 1e9)
+    return node
+
+
+def tapped_tick(n, gap, v=None, w=0.0, received_ago=0.01, cmd=None, dt=0.05):
+    """Такт: скан со стеной в ``gap`` от носа; одометрия ``v``/``w`` в отвод, пришла ``received_ago`` с назад."""
+    n.clock += dt
+    n.wall += dt
+    n._on_scan(wall_scan(n.body.x_max + gap))
+    if v is not None:
+        n._odom_tap.queue.append((odom_vw(v, w), round((n.wall - received_ago) * 1e9)))
+    if cmd is not None:
+        subscription(n, "cmd_vel")(cmd)
+    n._on_tick()
+
+
+def test_the_live_node_reads_wheel_odometry_through_a_tap_not_a_subscription(node):
+    # Заглушки тестов дают отвод (группа обратных вызовов есть): подписка в группе, которую исполнитель не исполняет.
+    assert node._odom_tap is not None
+    args, kwargs = node.subscription_options["/diff_drive_controller/odom"]
+    assert kwargs["callback_group"].can_execute(None) is False
+
+
+def test_tick_takes_the_last_odometry_message_before_deciding(tapped):
+    tapped._odom_tap.queue = [(odom_vw(0.0, 0.0), None), (odom_vw(0.12, -0.3), None)]
+    tapped._take_odometry()
+    assert tapped._vel == (0.12, -0.3)
+    assert tapped._odom_tap.queue == []
+
+
+def test_blind_counts_from_when_the_last_odometry_message_was_received(tapped):
+    """#6456 через отвод: одометрия замолчала — «вслепую» через 0,5 с от ПРИЁМА последнего сообщения."""
+    for _ in range(10):
+        tapped_tick(tapped, gap=2.0, v=0.0)
+    assert not tapped._blind_logged
+    for _ in range(9):  # 0,45 с без одометрии (+0,01 с, что она шла до такта) — ещё зрячий
+        tapped_tick(tapped, gap=2.0)
+    assert not tapped._blind_logged
+    for _ in range(2):  # 0,55 с
+        tapped_tick(tapped, gap=2.0)
+    assert tapped._blind_logged
+    assert "#6456" in str(tapped.get_logger().error.call_args)
+
+
+def test_an_old_message_taken_by_the_tick_is_not_fresh(tapped):
+    # Сообщение пришло за 0,4 с до такта (такт простоял): через 0,15 с без новых — уже вслепую. По времени такта
+    # (0,15 с) узел считал бы одометрию свежей ещё 0,35 с.
+    for _ in range(5):
+        tapped_tick(tapped, gap=2.0, v=0.0)
+    tapped_tick(tapped, gap=2.0, v=0.0, received_ago=0.4)
+    assert not tapped._blind_logged
+    for _ in range(3):
+        tapped_tick(tapped, gap=2.0)
+    assert tapped._blind_logged
+
+
+def test_stop_at_the_wall_comes_on_the_tick_the_odometry_is_taken(tapped):
+    # «В движении» (|v| > 0,03) — по той скорости, что такт только что забрал: стоп в тот же такт, что и подпиской.
+    direct = guard.ProximityGuardNode()
+    direct._mount, direct.clock = LIDAR, 0.0
+    direct._now = lambda: direct.clock
+    for step in range(20):
+        tapped_tick(tapped, gap=0.18, v=0.10, cmd=twist(0.10))
+        direct.clock += 0.05
+        direct._on_scan(wall_scan(direct.body.x_max + 0.18))
+        direct._on_odom(odom(0.10))
+        subscription(direct, "cmd_vel")(twist(0.10))
+        direct._on_tick()
+        assert tapped.tracker.stopping == direct.tracker.stopping, step
+    assert tapped.tracker.stopping
+
+
+def test_spin_threshold_sees_the_turn_rate_taken_on_this_tick(tapped):
+    # #6783: порог разворота max(0,05; 0,02 + 0,13·|w|) — по |w| последнего сообщения, а не прошлого такта.
+    tapped_tick(tapped, gap=2.0, v=0.0, w=0.0)
+    tapped_tick(tapped, gap=2.0, v=0.0, w=0.3, cmd=twist_vw(0.0, 0.3))
+    assert tapped._vel == (0.0, 0.3)
+
+
+def test_receive_stamp_in_other_clocks_is_said_once_in_the_log(tapped):
+    # Штамп приёма на 30 с «старше» системных часов: узел вслепую (безопасно) и говорит, почему (ревью #6910).
+    tapped_tick(tapped, gap=2.0, v=0.0, received_ago=30.0)
+    assert "часы rmw не системные" in str(tapped.get_logger().warning.call_args)
+    assert tapped.get_logger().warning.call_args.kwargs.get("throttle_duration_sec") == 10.0
+    tapped.get_logger().warning.reset_mock()
+    tapped_tick(tapped, gap=2.0, v=0.0, received_ago=0.01)
+    assert "часы rmw" not in str(tapped.get_logger().warning.call_args)

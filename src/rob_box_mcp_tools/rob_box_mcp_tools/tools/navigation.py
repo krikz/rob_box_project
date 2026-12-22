@@ -78,17 +78,18 @@ _CANCEL_ALL_TIMEOUT_SEC = 5.0
 # (``default_server_timeout``) сбрасывал future и возвращал FAILURE без goal handle, а его
 # ``halt()`` отменял только цель с handle. Запрос цели уже ушёл: controller_server принимал
 # её позже и вёл робота, хотя NavigateToPose давно ABORTED. Nav2 1.5.4 (``bt_action_node.hpp``) по таймауту
-# сам шлёт «отменить все цели» действия, а ``halt()`` ждёт ответа в пределах срока; цель, принятая после этой
-# отмены, всё равно остаётся. Снимать гашение ниже — только после стенда (опись уборки §12.2).
-# Поэтому при любом исходе ≠ успех наш слой сам гасит контроллер: отмена всех целей ``follow_path`` + нулевая
+# сам шлёт «отменить все цели» действия, а ``halt()`` ждёт ответа в пределах срока.
+# Стенд HIL 22.12.2026 (набор №8, опись уборки §12.2): провокация ``default_server_timeout`` 10 мс — 11 таймаутов
+# подтверждения (follow_path, compute_path_to_pose, spin) на трёх целях; каждый раз дерево отменило все цели,
+# controller_server остановился, сироты не было. Поэтому круг гашения один: второй ловил позднее подтверждение
+# Humble и стоил +1 с к каждому неуспеху. Сам круг остаётся общим «стоп контроллера» тулов поездки (navigation,
+# approach, follow, find_person, face_group): при любом исходе ≠ успех — отмена всех целей ``follow_path`` + нулевая
 # скорость от имени Nav2
 # (``HaltTwist``: на вход сглаживателя скорости, когда он в цепочке команды, иначе прямо в ``/cmd_vel`` — #5455).
 _FOLLOW_PATH_CANCEL_SRV = FOLLOW_PATH_CANCEL_SRV
 _FOLLOW_PATH_CANCEL_LABEL = "controller_server follow_path cancel_goal"
 _HALT_CANCEL_TIMEOUT_SEC = 2.0
-# Второй раунд ловит позднее подтверждение: запрос FollowPath мог дойти до сервера уже после
-# нашей первой отмены (отмена «всех» гасит только цели, принятые к моменту отмены).
-_HALT_ROUNDS_ON_FAILURE = 2
+_HALT_ROUNDS_ON_FAILURE = 1
 _HALT_ROUND_GAP_SEC = 1.0
 _ZERO_TWIST_REPEATS = ZERO_TWIST_REPEATS
 

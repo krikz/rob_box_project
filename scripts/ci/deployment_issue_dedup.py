@@ -140,6 +140,24 @@ ZENOH_ROUTER_CONTAINER_MARKERS = ("zenoh-router", "zenohd", "eclipse/zenoh")
 # стартовый транзиент, а не глухая ошибка.
 ZENOH_ROUTER_STARTUP_SUMMARY = "Стартовый транзиент zenoh-роутера (окно старта, не отказ)"
 
+# Стартовая гонка TF у icp_odometry (#6926, выкатка №10, run 51055930153): выкатка пересоздаёт на Main Pi
+# rtabmap и robot-state-publisher в одну секунду, и первый скан лидара доходит до icp_odometry раньше дерева TF
+# («"base_footprint" passed to lookupTransform argument target_frame does not exist»). Узел пишет ERROR
+# «TF of received laser scan topic at time <t>s is not set, aborting odometry update» — пропущен один скан, через
+# секунды одометрия идёт (в run 51055930153 после 12:22:13Z ERROR в rtabmap 0). health_monitor в `perception`
+# повторяет строку эхом, обрезав до 60 символов, — так она и покрасила выкатку. Окно решает дамп (ADR-0148):
+# метка скана <t> не позже ICP_TF_STARTUP_WINDOW_SEC после самой ранней метки ROS ДРУГОЙ строки того же дампа —
+# warning. Позже окна (TF пропал посреди работы: узел пишет строку на каждый скан, сводка health_monitor несёт
+# свежую метку) и дамп без чужих меток ROS (одна строка сама по себе) — critical, как раньше.
+ICP_TF_ABORT_RE = re.compile(
+    r"rtabmap\.icp_odometry\]?(?: \(\d+s ago\))?: TF of received laser scan topic at time (\d+(?:\.\d+)?)s"
+)
+# Метка ROS 2 в строке узла: «[INFO] [1797942128.947424254] [health_monitor]: …» (после снятия ANSI).
+ROS_STAMP_RE = re.compile(r"\[(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\] \[(\d{9,}\.\d+)\]")
+ICP_TF_STARTUP_WINDOW_SEC = 30.0
+# Скан может быть снят чуть раньше первой строки лога узла (параметры печатаются до подписки) — небольшой запас назад.
+ICP_TF_STARTUP_LEAD_SEC = 5.0
+
 
 def is_zenoh_router_container(container: str) -> bool:
     """Контейнер — zenoh-роутер по имени, как их зовут compose и диагностика.
@@ -1271,6 +1289,10 @@ def _classify_with_dump_windows(
     — роутер, тот же дамп несёт строку старта процесса и ошибка идёт в пределах
     ~10 с после неё. Чужой контейнер, окно снаружи и дамп без строки старта
     оставляют класс critical.
+
+    Стартовая гонка TF у icp_odometry (своя строка или эхо health_monitor) понижается
+    до warning, только если метка скана не позже ~30 с после самой ранней метки ROS
+    другой строки того же дампа (#6926).
     """
     severity = _classify_error_like_line(line, exclude_patterns, demoted_patterns)
     if severity == "critical" and own_blind_present and _is_health_monitor_proximity_echo(line):
@@ -1279,7 +1301,38 @@ def _classify_with_dump_windows(
         return None
     if severity == "critical" and _zenoh_router_startup_transient(line, log_text, container):
         return "warning"
+    if severity == "critical" and _icp_tf_startup_transient(line, log_text):
+        return "warning"
     return severity
+
+
+def _icp_tf_startup_transient(line: str, log_text: str) -> bool:
+    """True, если строка — «TF of received laser scan … is not set» icp_odometry в окне старта дампа.
+
+    Своя строка узла и эхо health_monitor решаются одинаково: метка скана из текста против самой ранней
+    метки ROS среди ДРУГИХ строк дампа. Сама строка окно не открывает — иначе одиночная строка (обход
+    RECOVERED в check_container_logs) понижалась бы всегда. Нет чужих меток или скан позже окна — False.
+    """
+    match = ICP_TF_ABORT_RE.search(_strip_ansi(line))
+    if match is None:
+        return False
+    scan_at = float(match.group(1))
+    target = _strip_ansi(line).strip()
+    earliest = None
+    for row in log_text.splitlines():
+        plain = _strip_ansi(row).strip()
+        if not plain or plain == target:
+            continue
+        stamp = ROS_STAMP_RE.search(plain)
+        if stamp is None:
+            continue
+        value = float(stamp.group(1))
+        if earliest is None or value < earliest:
+            earliest = value
+    if earliest is None:
+        return False
+    delta = scan_at - earliest
+    return -ICP_TF_STARTUP_LEAD_SEC <= delta <= ICP_TF_STARTUP_WINDOW_SEC
 
 
 def extract_relevant_log_line(

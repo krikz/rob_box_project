@@ -14,6 +14,14 @@ gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
 
+
+@pytest.fixture(autouse=True)
+def no_ssh_retry_pause(monkeypatch):
+    """Паузы между попытками ssh в тестах не ждём; сколько раз и сколько ждали бы — в списке."""
+    pauses = []
+    monkeypatch.setattr(gate.time, "sleep", pauses.append)
+    return pauses
+
 def test_classify_containers_sorts_statuses():
     rows = [
         ("voice-assistant", "Up 3 minutes (healthy)"),
@@ -257,7 +265,7 @@ def test_main_requires_command():
         gate.main([])
 
 
-def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
+def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch, no_ssh_retry_pause):
     calls = []
 
     def hanging_tool(arguments, timeout=60, stdin_text=None):
@@ -268,8 +276,9 @@ def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
     code, out, err = gate.ssh("main", "true", timeout=60)
     assert code == gate.SSH_TIMEOUT_CODE
     assert out == ""
-    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 2"
-    assert len(calls) == gate.SSH_ATTEMPTS == 2
+    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 3"
+    assert len(calls) == gate.SSH_ATTEMPTS == 3
+    assert no_ssh_retry_pause == [gate.SSH_RETRY_PAUSE_S] * 2, "пауза — между попытками, не перед первой"
 
 
 def test_ssh_repeats_once_after_a_hang(monkeypatch):
@@ -286,6 +295,28 @@ def test_ssh_repeats_once_after_a_hang(monkeypatch):
     assert gate.ssh("sound", "true", timeout=60) == (0, "ok\n", "")
     assert len(calls) == 2
     assert calls[0] == calls[1]
+
+
+def test_ssh_rides_out_a_two_attempt_stall(monkeypatch, no_ssh_retry_pause):
+    """21–22.12: Main висел две попытки подряд (вход принят, данные стоят), через пару минут ответил (#5952)."""
+    calls = []
+
+    def stalled_tool(arguments, timeout=60, stdin_text=None):
+        calls.append(arguments)
+        if len(calls) <= 2:
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        return 0, "ok\n", ""
+
+    monkeypatch.setattr(gate, "run_tool", stalled_tool)
+    assert gate.ssh("main", "true", timeout=60) == (0, "ok\n", "")
+    assert len(calls) == 3
+    assert no_ssh_retry_pause == [gate.SSH_RETRY_PAUSE_S] * 2
+
+
+def test_ssh_does_not_pause_when_the_first_attempt_answers(monkeypatch, no_ssh_retry_pause):
+    monkeypatch.setattr(gate, "run_tool", lambda arguments, timeout=60, stdin_text=None: (0, "ok\n", ""))
+    assert gate.ssh("vision", "true") == (0, "ok\n", "")
+    assert no_ssh_retry_pause == []
 
 
 def test_check_boards_reports_every_board_when_one_hangs(monkeypatch, capsys):
@@ -643,6 +674,74 @@ def test_no_inheritance_for_a_filter_this_parser_does_not_trust(monkeypatch):
         workflow="on:\n  push:\n    paths:\n      - 'src/**'\n      - '!src/skip/**'\n",
     )
     assert gate.inherited_run_tests(TRIAL_SHA) is None
+
+
+def test_push_paths_reads_the_real_lint_filter():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "G-Lint Code.yml").read_text(encoding="utf-8")
+    paths = gate.push_paths(workflow)
+    assert "**.py" in paths and "**/Dockerfile" in paths
+    assert not any(gate.path_matches("docs/runbooks/lyrical-first-trial.md", pattern) for pattern in paths)
+    assert any(gate.path_matches("scripts/robot_dev/deploy_gate.py", pattern) for pattern in paths)
+
+
+def fake_lint_inherit(monkeypatch, changed):
+    workflow = (REPO_ROOT / ".github" / "workflows" / "G-Lint Code.yml").read_text(encoding="utf-8")
+
+    def fake_git(op, *args):
+        if op == "show":
+            assert args == (f"{TRIAL_SHA}:.github/workflows/G-Lint Code.yml",)
+            return workflow
+        if op == "rev-list":
+            assert args[0] == "--first-parent" and args[-1] == TRIAL_SHA
+            return "\n".join([TRIAL_SHA, DONOR_SHA]) + "\n"
+        assert op == "diff" and args[-2:] == (DONOR_SHA, TRIAL_SHA), (op, args)
+        return "\n".join(changed) + "\n"
+
+    def fake_gh(args):
+        assert args[args.index("--workflow") + 1] == gate.LINT
+        assert args[args.index("--branch") + 1] == "develop"
+        assert args[args.index("--commit") + 1] == DONOR_SHA
+        return [push_ci(gate.LINT)]
+
+    monkeypatch.setattr(gate, "git", fake_git)
+    monkeypatch.setattr(gate, "gh_json", fake_gh)
+
+
+def test_lint_inherits_when_only_a_document_changed(monkeypatch):
+    """Набор №8 (22.12.2026): коммит сборки правил один runbook — «G: Lint Code» по фильтру путей не шёл."""
+    fake_lint_inherit(monkeypatch, ["docs/runbooks/lyrical-first-trial.md"])
+    assert gate.inherited_check(gate.LINT, TRIAL_SHA, "develop") == DONOR_SHA
+
+
+def test_lint_does_not_inherit_over_a_python_change(monkeypatch):
+    fake_lint_inherit(monkeypatch, ["docs/a.md", "scripts/robot_dev/deploy_gate.py"])
+    assert gate.inherited_check(gate.LINT, TRIAL_SHA, "develop") is None
+
+
+def test_no_inheritance_for_a_check_without_a_known_workflow():
+    assert gate.inherited_check("G: Something Else", TRIAL_SHA, "develop") is None
+
+
+def test_trial_gate_takes_the_inherited_lint_verdict_when_lint_never_ran(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "inherited_check", lambda name, built, branch: DONOR_SHA if name == gate.LINT else None)
+    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source: None)
+
+    def gh_json(args):
+        if args[:2] == ["run", "view"]:
+            return build_record()
+        return runs
+
+    monkeypatch.setattr(gate, "gh_json", gh_json)
+    runs = [push_ci("G: Run Tests")]
+    problems = []
+    gate.check_trial(123, problems, None)
+    assert problems == []
+    assert f"G: Lint Code: на {TRIAL_SHA[:9]} не запускался" in capsys.readouterr().out
+
+    runs = [push_ci("G: Run Tests"), push_ci("G: Lint Code", conclusion="failure")]
+    problems = []
+    gate.check_trial(123, problems, None)
+    assert problems, "красный «G: Lint Code» на самом коммите сборки наследованием не закрывается"
 
 
 def test_trial_gate_takes_the_inherited_verdict_only_when_tests_never_ran(monkeypatch, capsys):

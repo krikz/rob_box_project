@@ -30,6 +30,7 @@ from typing import Optional
 
 import channel_lib as lib
 import channel_studio as cs
+import studio_cloud
 import studio_file_look as look
 import studio_intent as intent
 import studio_media as smedia
@@ -365,6 +366,8 @@ def file_fact(intake: dict, info: dict) -> dict:
         sound = {True: ", со звуком самой съёмки", False: ", без звука"}
         lines.append(f"Ролик — {info['seconds']} с{sound.get(info.get('sound'), '')}.")
     lines += look.evidence(info.get("look") or {})  # что слышно в ролике — подсказка, с пометкой
+    if intake.get("scan") is not None:
+        lines += studio_cloud.evidence(intake["scan"])  # ролик нарисован по скану, не снят
     return {
         "kind": FILE_KIND,
         "key": f"file:{intake.get('name')}",
@@ -433,6 +436,20 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
     """Файл скачан, черновика для него нет: открыть заявку; подпись есть — собрать пост, нет — спросить."""
     import studio_jobs as jobs
 
+    scan = None
+    if studio_cloud.is_cloud(path):
+        # 21.12: облако точек (скан) — не отказ: пролёт рисует движок, дальше обычный пост по файлу
+        progress.step(f"Рисую пролёт по облаку точек {path.name} (до {studio_cloud.TIMEOUT // 60} мин)", "upload_video")
+        flight, scan, reason = studio_cloud.render(path)
+        if flight is None:
+            progress.fail(reason)
+            jobs.report(state_path, "", "file", progress, started, out, False)
+            return True
+        scan = scan or {}
+        points = scan.get("points")
+        seconds = scan.get("seconds", studio_cloud.SECONDS)
+        progress.note(f"Пролёт готов: {seconds} с" + (f", {points} точек" if points else ""))
+        path, media = Path(flight), dict(media, kind="video")
     if smedia.kind_of(path) is None:
         import studio_agent  # здесь: studio_agent тянет channel_studio
 
@@ -448,7 +465,10 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
         jobs.report(state_path, "", "file", progress, started, out, True)
         return True
     with cs.st.state_transaction(state_path) as state:
-        intake = dict(open_intake(state, path, media, message_id, caption))
+        opened = open_intake(state, path, media, message_id, caption)
+        if scan is not None:
+            opened.update(scan=scan, kind="video")  # заявка открылась на документ, а пост — с роликом
+        intake = dict(opened)
     if intake["notes"]:
         return build(bot, state_path, message_id, out, progress=progress, started=started)
     sound = ", звук оставлю родной" if path.suffix.lower() in lib.VIDEO_EXT else ""
@@ -521,7 +541,8 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
     else:
         progress.note("В правках проекта про это не нашёл — пишу только с твоих слов")
     info = file_info(path)
-    seen = _look(state_path, message_id, path, progress)
+    # пролёт по скану нарисовал код: смотреть его кадры моделью незачем — что на нём, знает код
+    seen = {} if intake.get("scan") is not None else _look(state_path, message_id, path, progress)
     info["look"] = seen
     progress.step(f"Пишу текст ({studio_text.DEFAULT_MODEL})")
     post = compose(intake, background, studio_rules.active(cs.st.load_state(state_path)), info)
@@ -539,6 +560,8 @@ def _build(bot, state_path: Path, message_id, progress, sleep, clock, out) -> st
     if existing.get("queue_file") or existing.get("status") in ("approved", "rejected"):
         progress.fail(f"черновик {post['id']} уже {existing.get('status')} — второй не шлю")
         return ""
+    if intake.get("scan") is not None:
+        post["body_html"] = studio_cloud.with_note(post["body_html"])
     post.update(status="proposed", note="твой файл", media_path=str(path), media_choice=f"inbox:{path.name}")
     post["shifu_file"] = str(path)
     if seen:

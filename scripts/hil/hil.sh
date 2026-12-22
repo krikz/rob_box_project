@@ -1167,6 +1167,37 @@ check_hil_off_owner() {
         || die "off: замок HIL принадлежит другому запуску"
 }
 
+# Ранний «замок HIL» для консоли площадки (#6904, Шкипер 22.12): /hil/state шлёт clock_relay сима, но сим поднимается
+# через 60–80 с после остановки ros2-control. В это окно одометрия робота уже молчит, а /hil/state ещё нет, и сторож
+# ворот площадки перезапускает ворота (22.12 06:50:43Z, 20.12 13:17:37Z). Пока сим не встал, ту же тему шлёт
+# короткоживущий издатель в контейнере, который hil on не пересоздаёт; ros_tool.sh -t гасит его сам, off — раньше.
+# Два издателя «on: true» после подъёма сима консоли не мешают; rtf в раннем сообщении нет — темп поездок 1.
+HIL_EARLY_STATE_CONTAINER="${HIL_EARLY_STATE_CONTAINER:-teleop}"
+HIL_EARLY_STATE_S="${HIL_EARLY_STATE_S:-240}"
+early_state_msg() {  # JSON раннего /hil/state: мир — имя файла без каталога и .sdf, как у clock_relay
+    # Depot (HIL_EXPECT_WORLD, run_m1_repeat/runvideo) подменяет мир compose-ом, HIL_SIM_WORLD там остаётся polygon:
+    # имени мира не знаем — поле необязательное (rob_box_quest.core.hil_state), не шлём его, а не врём (22.12).
+    if [ -n "${HIL_EXPECT_WORLD:-}" ]; then
+        printf '{"v": 1, "on": true}'
+        return 0
+    fi
+    local world="${HIL_SIM_WORLD##*/}"
+    world="${world%.sdf}"
+    printf '{"v": 1, "on": true, "world": "%s"}' "$world"
+}
+early_state_start() {
+    local yaml
+    yaml="{data: '$(early_state_msg)'}"
+    if rsh "$HIL_MAIN_HOST" "docker exec -d $(q "$HIL_EARLY_STATE_CONTAINER") /ros_scripts/ros_tool.sh -t $(q "$HIL_EARLY_STATE_S") ros2 topic pub -r 0.5 /hil/state std_msgs/msg/String $(q "$yaml")" >/dev/null 2>&1; then
+        log "Main: ранний /hil/state для консоли площадки ($HIL_EARLY_STATE_CONTAINER, до ${HIL_EARLY_STATE_S} с)"
+    else
+        log "⚠️  ранний /hil/state не запущен — консоль площадки увидит стенд с подъёмом сима"
+    fi
+}
+early_state_stop() {
+    rsh "$HIL_MAIN_HOST" "docker exec $(q "$HIL_EARLY_STATE_CONTAINER") pkill -INT -f 'topic pub -r 0.5 /hil/state' >/dev/null 2>&1; true" >/dev/null 2>&1 || true
+}
+
 cmd_on() {
     validate_hil_run_token
     preflight
@@ -1194,6 +1225,8 @@ cmd_on() {
     fi
     # Замок взят: дальше любой die возвращает робота штатным off, а не подсказкой (#5138).
     HIL_LOCK_HELD=1
+    # До остановки ros2-control: консоль площадки видит стенд раньше, чем замолчит одометрия (#6904).
+    early_state_start
 
     log "состояние сервисов до on → $HIL_MAIN_HOST:$HIL_PRE_STATE"
     local pre
@@ -1558,6 +1591,8 @@ cmd_off() {
     resolve_robot_id
     e2e_guard warn
     push_helpers
+    # Ранний /hil/state (#6904) — гасим первым: после off «стенд включён» консоли не нужен.
+    early_state_stop
     # Сначала сим: иначе вернувшийся ros2-control встретит второй /controller_manager.
     sim_down
     local gz

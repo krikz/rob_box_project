@@ -6,7 +6,9 @@
 * ``/scan`` (``LaserScan``) -> точки в ``base_footprint`` (поза лидара — из TF, статическая; перечитывается,
   когда ``/tf_static`` издан заново);
 * ``/diff_drive_controller/odom`` (``Odometry``, 50 Гц) -> «в движении» и куда едет корпус. Колёсная одометрия,
-  а не ``/odom``: тот публикует rtabmap icp_odometry (10 Гц, живёт вместе с rtabmap), см. controller_manager.yaml;
+  а не ``/odom``: тот публикует rtabmap icp_odometry (10 Гц, живёт вместе с rtabmap), см. controller_manager.yaml.
+  Читается отводом (``_OdometryTap``): 50 Гц не будят исполнитель, такт забирает последнее сообщение перед
+  решением; свежесть «вслепую» — по штампу приёма этого сообщения (нагрузка Main в покое, 22.12.2026);
 * входы twist_mux (список и таймауты — из ``twist_mux.yaml``, кроме ``cmd_vel_emergency``) -> какая команда
   сейчас прошла бы в mux: пока держится стоп и команда толкает корпус в препятствие, стоп не отпускается;
 * стоп: нулевой ``Twist`` в ``cmd_vel_emergency`` — вход twist_mux с priority 255 и timeout 0.1 с,
@@ -35,6 +37,7 @@ import json
 import math
 import os
 import signal
+import time
 from typing import Optional
 
 import numpy as np
@@ -68,6 +71,9 @@ EMERGENCY_TOPIC = "cmd_vel_emergency"
 SOUND_TRIGGER_TOPIC = "/voice/sound/trigger"
 #: Скан или колёсная одометрия старше этого — данных нет: сторож слеп, команда вперёд или разворот — стоп (#6456).
 STALE_S = 0.5
+#: Возраст приёма последнего сообщения из отвода, после которого — предупреждение в журнал: такт забирает
+#: одометрию каждые 50 мс, и 5 с означают, что штамп приёма rmw не в системных часах (ревью #6910).
+RECEIVED_AGE_WARN_S = 5.0
 #: Позу лидара перечитываем не чаще: издатель, который шлёт ``/tf_static`` раз за разом, не заставит поднимать
 #: слушатель TF на каждом скане (#5301).
 MOUNT_REREAD_MIN_S = 5.0
@@ -119,6 +125,48 @@ def _same_mount(a: px.Mount, b: px.Mount) -> bool:
             and abs(math.remainder(a.yaw - b.yaw, 2.0 * math.pi)) < math.radians(0.05))
 
 
+class _OdometryTap:
+    """Отвод колёсной одометрии: подписка, которую исполнитель не ждёт; такт сам забирает накопленное.
+
+    Тот же приём, что у ``odom_tf_ahead`` (#6906) и заслонки меток: подписка на 50 Гц будила ``rclpy.spin`` на каждое
+    сообщение, хотя узлу нужна последняя скорость раз в такт (20 Гц). Бенч на Main 22.12.2026: одна такая подписка —
+    ~5 % ядра, отводом — меньше 1 %; узел в покое ел 16 % ядра (разбивка Штурмана, набор №8).
+    ``take()`` — пары (сообщение, штамп приёма rmw в нс системных часов или ``None``) по порядку прихода.
+    """
+
+    def __init__(self, node: Node, topic: str, depth: int) -> None:
+        from rclpy.callback_groups import CallbackGroup  # noqa: PLC0415 - нужно только живой ноде
+
+        class Unspun(CallbackGroup):
+            """Группа, которую исполнитель не исполняет: её подписку он не кладёт в набор ожидания."""
+
+            def can_execute(self, entity) -> bool:
+                return False
+
+            def beginning_execution(self, entity) -> bool:
+                return False
+
+            def ending_execution(self, entity) -> None:
+                return None
+
+        self._subscription = node.create_subscription(
+            Odometry, topic, lambda _msg: None, depth, callback_group=Unspun()
+        )
+
+    def take(self, limit: int = 200) -> list:
+        taken_all = []
+        handle = self._subscription.handle
+        with handle:
+            for _ in range(limit):
+                taken = handle.take_message(Odometry, False)
+                if not isinstance(taken, tuple) or len(taken) != 2:
+                    break
+                message, info = taken
+                received = info.get("received_timestamp") if isinstance(info, dict) else None
+                taken_all.append((message, received))
+        return taken_all
+
+
 class ProximityGuardNode(Node):
     """Скан + одометрия -> зона -> стоп, мигалка, звук."""
 
@@ -166,7 +214,14 @@ class ProximityGuardNode(Node):
             self._sound_pub = None
             self.get_logger().info("🛡️ мигалка, писк и голос выключены (alarm_outputs=false): стоп и журнал зоны")
         self.create_subscription(LaserScan, str(self._p("scan_topic")), self._on_scan, 10)
-        self.create_subscription(Odometry, str(self._p("odom_topic")), self._on_odom, 10)
+        self._wall_ns = time.time_ns  # часы штампа приёма из отвода (системные, как у rmw)
+        self._odom_tap: Optional[_OdometryTap] = None
+        try:
+            self._odom_tap = _OdometryTap(self, str(self._p("odom_topic")), 10)
+        except (ImportError, AttributeError, TypeError) as exc:
+            # Другая сборка rclpy (или заглушки тестов): обычная подписка, как до отвода.
+            self.get_logger().warning(f"🛡️ отвод одометрии не поднялся ({exc!r}) — обычная подписка")
+            self.create_subscription(Odometry, str(self._p("odom_topic")), self._on_odom, 10)
         self.mux = px.CommandMux(self._mux_sources(str(self._p("twist_mux_file"))))
         for src in self.mux.sources:
             self.create_subscription(Twist, src.topic, lambda msg, topic=src.topic: self._on_cmd(topic, msg), 10)
@@ -205,9 +260,31 @@ class ProximityGuardNode(Node):
                                       msg.range_max, mount)
         self._scan_at = self._now()
 
-    def _on_odom(self, msg) -> None:
+    def _on_odom(self, msg, received_at: Optional[float] = None) -> None:
         self._vel = (float(msg.twist.twist.linear.x), float(msg.twist.twist.angular.z))
-        self._odom_at = self._now()
+        self._odom_at = self._now() if received_at is None else received_at
+
+    def _take_odometry(self) -> None:
+        """Одометрия из отвода — перед решением такта: порог разворота (#6783) видит ту |w|, что пришла последней.
+
+        Свежесть «вслепую» (#6456) — по штампу приёма последнего сообщения, а не по времени такта: застывший
+        издатель не выглядит свежим до каждого такта. Возраст приёма меряется системными часами (штамп rmw) и
+        вычитается из часов узла — и в симе, где часы узла — ``/clock``.
+        """
+        if self._odom_tap is None:
+            return
+        taken = self._odom_tap.take()
+        if not taken:
+            return
+        message, received_ns = taken[-1]
+        age = 0.0 if received_ns is None else max(0.0, (self._wall_ns() - received_ns) * 1e-9)
+        if age > RECEIVED_AGE_WARN_S:
+            # Штамп приёма не в системных часах (другая сборка rmw) — узел видел бы одометрию вечно старой и стоял
+            # «вслепую». Безопасно, но непонятно: скажем в журнал (Кузнец, ревью #6910).
+            self.get_logger().warning(
+                f"🛡️ одометрия из отвода пришла {age:.1f} с назад по штампу приёма — часы rmw не системные?",
+                throttle_duration_sec=10.0)
+        self._on_odom(message, received_at=self._now() - age)
 
     def _on_cmd(self, topic: str, msg) -> None:
         self.mux.update(topic, self._now(), float(msg.linear.x), float(msg.angular.z))
@@ -289,6 +366,7 @@ class ProximityGuardNode(Node):
 
     # -- решение и выходы ---------------------------------------------------------------------------
     def _on_tick(self) -> None:
+        self._take_odometry()
         now = self._now()
         threat = self._threat(now)
         tr = self.tracker.update(now, threat)

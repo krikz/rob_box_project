@@ -520,7 +520,46 @@ def _resolve_self_method_call(
 #: Пакеты ядра диалога, которых в ``src/`` нет с #4932. Хосты робота импортируют из них константы топиков
 #: (``rob_box_dialog_host.music_player_state.MUSIC_STATE_TOPIC`` и т. п.): индекс констант берётся из поставленного
 #: пакета пина, сами топики в ядре не ищутся (ROS-граф объявляют хосты).
-CORE_PACKAGES: tuple[str, ...] = ("rob_box_dialog", "rob_box_dialog_host", "rob_box_harness", "rob_box_llm", "rob_box_music")
+CORE_PACKAGES: tuple[str, ...] = (
+    "rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_harness", "rob_box_llm", "rob_box_music",
+)
+
+
+#: ROS-клиенты ядра диалога (пакет по пину, #4932): их публикаторы и подписки - часть графа робота (речь, экспрессия,
+#: состояние провайдеров), а копии ``src/rob_box_core`` в монорепо нет. Гард сканирует их файлы из site-packages
+#: и называет писателя ``pkg:…``. Тот же список - ``pkg:``-источники узлов architecture/ownership.yml (сверяет тест).
+CORE_ROS_CLIENTS: tuple[str, ...] = (
+    "pkg:rob_box_core/speech_client.py",
+    "pkg:rob_box_core/expression_client.py",
+    "pkg:rob_box_core/provider_publisher.py",
+)
+PKG_PREFIX = "pkg:"
+
+
+def installed_module_file(source: str) -> Path | None:
+    """``pkg:<пакет>/<файл>`` -> файл поставленного пакета (без импорта, ``find_spec``); нет пакета или файла - None."""
+    if not source.startswith(PKG_PREFIX):
+        return None
+    package, _, inner = source[len(PKG_PREFIX):].partition("/")
+    spec = importlib.util.find_spec(package) if package and inner else None
+    for location in list(spec.submodule_search_locations or []) if spec else []:
+        candidate = Path(location) / inner
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def scan_with_package_files(files: list[Path], extra: dict[Path, str]) -> "SeamScan":
+    """:func:`scan_files` по ``files`` и файлам пакетов ``extra`` (файл -> имя ``pkg:…``): в находках файл пакета
+    называется именем ``pkg:…``, а не путём site-packages."""
+    scan = scan_files(list(files) + sorted(extra))
+    names = {_rel(path): name for path, name in extra.items()}
+    for hits in list(scan.pubs.values()) + list(scan.subs.values()):
+        for hit in hits:
+            hit.file = names.get(hit.file, hit.file)
+    for item in list(scan.unresolved) + list(scan.unresolved_msg_types):
+        item.file = names.get(item.file, item.file)
+    return scan
 
 
 @functools.lru_cache(maxsize=1)
@@ -1345,8 +1384,8 @@ def _collect_best_effort_mismatches(scan: SeamScan) -> list[str]:
     return out
 
 
-def cmd_update_baseline(files: list[Path], base_sha: str) -> int:
-    scan = scan_files(files)
+def cmd_update_baseline(files: list[Path], base_sha: str, extra: dict[Path, str] | None = None) -> int:
+    scan = scan_with_package_files(files, extra or {})
     allowlist = _load_allowlist()
     allow_pub = set(allowlist.get("publishers_without_local_subscriber", {}))
     allow_sub = set(allowlist.get("subscribers_without_local_publisher", {}))
@@ -1410,8 +1449,8 @@ def _report_topic_category(
     return new_violations
 
 
-def cmd_check(files: list[Path], baseline: dict) -> int:
-    scan = scan_files(files)
+def cmd_check(files: list[Path], baseline: dict, extra: dict[Path, str] | None = None) -> int:
+    scan = scan_with_package_files(files, extra or {})
     allowlist = _load_allowlist()
     allow_pub = allowlist.get("publishers_without_local_subscriber", {})
     allow_sub = allowlist.get("subscribers_without_local_publisher", {})
@@ -1564,10 +1603,19 @@ def main(argv: list[str] | None = None) -> int:
     if not files:
         print("seam_without_consumer: no Python files found under the given targets")
         return 2
+    # Граф робота по умолчанию - src/ и ROS-клиенты ядра из пакета пина (#4932). Явные пути - только они.
+    extra: dict[Path, str] = {}
+    if args.paths == list(DEFAULT_TARGETS):
+        missing = [source for source in CORE_ROS_CLIENTS if installed_module_file(source) is None]
+        if missing:
+            print("seam_without_consumer: нет ROS-клиентов ядра " + ", ".join(missing)
+                  + " - поставьте ядро пином: scripts/testing/install_dialog_core.sh")
+            return 2
+        extra = {installed_module_file(source): source for source in CORE_ROS_CLIENTS}
 
     if args.update_baseline:
-        return cmd_update_baseline(files, args.base_sha)
-    rc = cmd_check(files, _load_baseline())
+        return cmd_update_baseline(files, args.base_sha, extra)
+    rc = cmd_check(files, _load_baseline(), extra)
     return rc | cmd_check_action_event_sources(_load_allowlist())
 
 

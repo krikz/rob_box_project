@@ -1,0 +1,65 @@
+# Наблюдение за стеком площадки на katana: журналы в Loki (promtail) и агент здоровья для сторожа контейнеров на
+# Sound Pi. Отдельно от compose.site.yaml: шаг выкатки «консоль следует за чекаутом» правит только консоль, а этот
+# стек живёт сам — как роутер и ворота. Подъём и проверка — docs/runbooks/quest-site-probe.md, раздел 3.9.
+#
+#   cd ~/rob_box_site/repo/docker/site && docker compose -p site-logs -f compose.site-logs.yaml up -d
+services:
+  promtail-site:
+    # Тот же образ, что у плат робота (#3659: клиент Docker API согласуется с демоном Docker 29).
+    image: grafana/promtail:3.6.11
+    container_name: promtail-site
+    pull_policy: if_not_present
+    network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    volumes:
+      - ./promtail/promtail-site.yaml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Позиции на томе: пересоздание не начинает чтение журналов заново (#5409).
+      - promtail-site-positions:/var/lib/promtail
+    command: -config.file=/etc/promtail/config.yml
+    restart: unless-stopped
+
+  # Агент здоровья площадки (#5261, #6302): отдаёт сторожу на Sound Pi (health-alert, узел `site`) состояние
+  # контейнеров проекта `site` — консоль, роутер, ворота, сторож площадки: GET http://192.168.2.122:9108/containers.
+  # Тот же код, что у агентов Pi (docker/common/scripts/health/container_agent.py), только GET к docker.sock.
+  # Датчиков платы Pi у katana нет — блок board пуст, о жаре и питании сторож про площадку молчит.
+  health-agent-site:
+    # Тот же образ, что у сторожа площадки (compose.site.yaml): python3 без своего образа.
+    image: python:3.12-alpine
+    container_name: health-agent-site
+    pull_policy: if_not_present
+    init: true
+    network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      - HEALTH_AGENT_HOST=site
+      # Проект стека площадки (compose.site.yaml, `-p site`): свои контейнеры (`site-logs`) в снимок не попадают.
+      - HEALTH_AGENT_PROJECT=site
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
+    restart: unless-stopped
+    healthcheck:
+      # wget из busybox образа: /health отвечает 200, когда агент слышит docker.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:9108/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  promtail-site-positions:

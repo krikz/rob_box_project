@@ -390,7 +390,8 @@ def test_really_missing_synth_is_resent_and_already_added_goes_through_load(monk
 
 
 def test_probe_waits_once_per_batch_not_once_per_synth(monkeypatch):
-    """Живой синт на пробу не отвечает: ждать тишину за каждый — 56 × 0,4 с (≈22 с подъёма), за пачку — 7 × 0,4 с."""
+    """Живой синт на пробу не отвечает: ждать тишину за каждый — 59 × 0,4 с (≈24 с подъёма), за пачку — 8 × 0,4 с
+    (59 критичных с лидами ядра 0.7.222, #6884 Б3: пачек 8, было 7 при 56)."""
     from rob_box_mcp_tools.engine import synth_probe
 
     server = _Scsynth()
@@ -398,7 +399,7 @@ def test_probe_waits_once_per_batch_not_once_per_synth(monkeypatch):
     runtime, _ = _runtime()
     assert runtime._probe_missing(CRITICAL_SYNTHS) == []
     batches = -(-len(CRITICAL_SYNTHS) // synth_probe.PROBE_BATCH)
-    assert server.silences == batches == 7
+    assert server.silences == batches == 8
     assert set(server.timeouts) == {synth_probe.PROBE_QUIET_SECONDS}
     assert server.freed() == set(CRITICAL_SYNTHS)  # каждая пробная нода освобождена
     news = [d for d, _ in server.sent if d.startswith(b"/s_new")]
@@ -423,7 +424,7 @@ def test_probe_with_dead_scsynth_reports_nothing_and_does_not_wait(monkeypatch):
     monkeypatch.setattr(rr.socket, "socket", lambda *a, **k: server)
     runtime, _ = _runtime()
     assert runtime._probe_missing(CRITICAL_SYNTHS) == []
-    assert server.recvfrom.call_count == 7  # по одному отказу на пачку
+    assert server.recvfrom.call_count == 8  # по одному отказу на пачку
 
 
 def test_missing_synth_name_reads_only_synthdef_failures():
