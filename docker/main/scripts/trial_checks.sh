@@ -631,13 +631,85 @@ print(len(containers), " ".join(bad))
     } | evidence
 }
 
+# Строка 11 — нагрузка за окно (#6302, «до/после» правок nav2 и rtabmap): Δ utime+stime процессов из /proc хоста по PID
+# из `docker top`, одно окно $WINDOW с на все контейнеры разом. `%cpu` из ps — среднее за жизнь процесса: после
+# выкатки его завышает старт (Мотор, 22.12.2026). Проценты — доля одного ядра, как в top.
+LOAD_CONTAINERS=(nav2 rtabmap ros2-control proximity-guard followpath-watchdog lslidar zenoh-router perception)
+PROC_ROOT="${TRIAL_PROC_ROOT:-/proc}"
+# В строку — столько самых занятых процессов; остальные — в сырьё под строкой.
+LOAD_SHOWN=10
+
+process_name() {
+    # process_name <argv…>: имя для строки 11 — бинарь узла, скрипт или модуль python, «ros2 run/launch»; оболочки —
+    # пусто. comm из `docker top` обрезан ядром до 15 знаков (controller_serv), поэтому имя берётся из argv.
+    local exe="${1##*/}"
+    case "$exe" in
+        bash | sh | docker-init | tini | sleep | ros_entrypoint.sh | "") return ;;
+        python3* | python)
+            shift
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -m)
+                        printf '%s\n' "${2##*.}"
+                        return
+                        ;;
+                    -*) shift ;;
+                    *)
+                        exe="${1##*/}"
+                        if [ "$exe" = ros2 ]; then
+                            exe="ros2 ${2:-}"
+                        fi
+                        printf '%s\n' "${exe%.py}"
+                        return
+                        ;;
+                esac
+            done
+            ;;
+        *) printf '%s\n' "$exe" ;;
+    esac
+}
+
+cpu_ticks() {
+    # cpu_ticks <pid>: utime + stime из /proc/<pid>/stat (поля 14 и 15; имя в скобках бывает с пробелами).
+    local stat
+    stat=$(cat "$PROC_ROOT/$1/stat" 2>/dev/null) || return 1
+    awk '{print $12 + $13}' <<<"${stat##*) }"
+}
+
 check_load() {
-    local processes
-    processes=$(docker exec rtabmap ps -o %cpu=,rss=,comm= -C rtabmap,icp_odometry,odom_tf_ahead 2>/dev/null \
-        | awk '{printf "%s %s%% %d МБ; ", $3, $1, $2 / 1024}')
-    verdict 11 "нагрузка (в отчёт)" INFO "${processes%; }"
+    local container pid rest name ticks after hz rows shown
+    local -a argv=() pids=() names=() before=()
+    for container in "${LOAD_CONTAINERS[@]}"; do
+        while read -r pid _ rest; do
+            [[ "$pid" =~ ^[0-9]+$ ]] || continue
+            read -r -a argv <<<"$rest"
+            name=$(process_name "${argv[@]}")
+            [ -n "$name" ] || continue
+            ticks=$(cpu_ticks "$pid") || continue
+            pids+=("$pid")
+            names+=("$name")
+            before+=("$ticks")
+        done < <(docker top "$container" -eo pid,comm,args 2>/dev/null)
+    done
+    if [ "${#pids[@]}" -eq 0 ]; then
+        verdict 11 "нагрузка (в отчёт)" INFO "процессов не нашёл: docker top ${LOAD_CONTAINERS[*]} пуст"
+        return
+    fi
+    sleep "$WINDOW"
+    hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+    # «доля ядра|МБ|имя» по процессам; одноимённые (ros2 run …, два lifecycle_probe) — вместе.
+    rows=$(for i in "${!pids[@]}"; do
+        after=$(cpu_ticks "${pids[$i]}") || continue
+        awk -v ticks="$((after - before[i]))" -v hz="$hz" -v window="$WINDOW" -v name="${names[$i]}" \
+            -v rss="$(awk '/^VmRSS:/ {print $2}' "$PROC_ROOT/${pids[$i]}/status" 2>/dev/null)" \
+            'BEGIN {printf "%.2f|%d|%s\n", ticks * 100 / hz / window, (rss + 0) / 1024, name}'
+    done | awk -F'|' '{cpu[$3] += $1; mb[$3] += $2} END {for (n in cpu) printf "%.1f|%d|%s\n", cpu[n], mb[n], n}' \
+        | sort -t'|' -k1,1nr -k3,3)
+    shown=$(awk -F'|' -v top="$LOAD_SHOWN" 'NR <= top {printf "%s %s%% %d МБ; ", $3, $1, $2}' <<<"$rows")
+    verdict 11 "нагрузка (в отчёт)" INFO "за $WINDOW с: ${shown%; }"
+    awk -F'|' '{printf "%s %s%% %d МБ\n", $3, $1, $2}' <<<"$rows" | evidence
     docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' 2>/dev/null | sort | evidence
-    if docker exec rtabmap ps -o %cpu=,comm= -C odom_tf_ahead 2>/dev/null | awk '$1 > 15 {found = 1} END {exit !found}'; then
+    if awk -F'|' '$3 == "odom_tf_ahead" && $1 > 15 {found = 1} END {exit !found}' <<<"$rows"; then
         echo "    odom_tf_ahead больше 15 % ядра — сказать Мотору (не откат)"
     fi
 }
