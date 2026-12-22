@@ -221,6 +221,14 @@ topics:
     status: live
     writers_allowed: [mcp_server]
     readers: [dialog_node]
+  # rob_box_project#6949 Ж4: код живого сета (лайвкод-карточка трека, контракт — ядро 0.7.230
+  # music_player_state.build_music_code_payload); читатель — мостик площадки и шлем (quest_node, PR Шкипера)
+  /voice/music/code:
+    owner: mcp_server
+    type: std_msgs/String
+    status: live
+    writers_allowed: [mcp_server]
+    readers: []
   # -- Эпик #3683: топики вводятся вместе с потребителем в своём PR ------------
   /voice/speech/request:
     owner: tts_node

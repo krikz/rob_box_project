@@ -35,10 +35,11 @@ from collections import deque
 from dataclasses import replace
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
+from rob_box_dialog_host.music_player_state import build_music_code_payload
 from rob_box_music.model import BEATS_PER_BAR, Track
 from rob_box_music.render.renardo import at_form_start
 
-from .live_code import changed_lines, code_lines
+from .live_code import changed_lines, code_lines, section_at
 from .renardo_adapter import compiled
 
 _LOG = logging.getLogger(__name__)
@@ -142,8 +143,12 @@ class LiveConductor:
     def __init__(self, owner: Any, adapter: Any, variant: Optional[Variant], program_of: ProgramOf, *,
                  phrase_bars: int = LIVE_PHRASE_BARS, prepare_bars: int = LIVE_PREPARE_BARS,
                  tail_bars: int = LIVE_TAIL_BARS, submit: Callable[[Callable[[], None]], None] = _start_thread,
-                 logger: Any = None) -> None:
+                 logger: Any = None, publish: Optional[Callable[[str], None]] = None,
+                 set_id: Optional[str] = None) -> None:
         self._owner = owner
+        #: Тело ``/voice/music/code`` (Ж4: мостик и шлем) — карточка трека и каждая смена; ``None`` — только журнал.
+        self._publish = publish
+        self._set_id = set_id
         self._adapter = adapter
         self._variant = variant
         self._program_of = program_of
@@ -209,6 +214,8 @@ class LiveConductor:
         if starts:
             self._log.info(f"🎛️ [live] {track_id} вариаций за проход: {len(starts)}, "
                            f"фраза {self._phrase_bars} тактов, первая смена на доле {starts[0]:g}")
+        # карточка кода трека — сразу (мостик видит, что звучит), рендер базы — в фоне, не в клоке
+        self._submit(lambda: self._guarded(track_id, lambda: self._base_slots(track_id, played)))
         return len(starts)
 
     def _playing(self, track_id: str, generation: int) -> bool:
@@ -232,13 +239,25 @@ class LiveConductor:
         self._adapter.at(float(beat), tick)
 
     def _base_slots(self, track_id: str, played: _Played) -> Dict[str, str]:
-        """Слоты программы трека; в первый раз — и карточка его кода в лог (что звучит до первой смены)."""
-        if played.slots is None:
-            program = self._program_of(played.track, played.deck)
-            played.slots, played.lines = dict(program.slots), tuple(program.code.splitlines())
-            played.code = code_lines(played.track, played.slots)
-            self._log.info(f"🎛️ [live] {track_id} код: " + " | ".join(played.code))
-        return played.slots
+        """Слоты программы трека; в первый раз — и карточка его кода в лог и на ``/voice/music/code`` (что звучит до
+        первой смены). Зовётся из фона: на старте трека и при сборке первой вариации — кто раньше."""
+        if played.slots is not None:
+            return played.slots
+        program = self._program_of(played.track, played.deck)
+        code = code_lines(played.track, dict(program.slots))
+        with self._lock:
+            first = played.slots is None
+            if first:
+                played.slots, played.lines = dict(program.slots), tuple(program.code.splitlines())
+                played.code = code
+        if first:
+            self._log.info(f"🎛️ [live] {track_id} код: " + " | ".join(code))
+            self._send(track_id, code, (), section_at(played.track, 0))
+        return played.slots  # type: ignore[return-value]
+
+    def _send(self, track_id: str, code: Tuple[str, ...], changed: Tuple[int, ...], section: Optional[str]) -> None:
+        if self._publish is not None:
+            self._publish(build_music_code_payload(track_id, code, changed, set_id=self._set_id, section=section))
 
     def _build(self, generation: int, track_id: str, played: _Played, boundary: float, variation: int) -> None:
         """Фон: собрать вариацию и поставить правку за долю до границы фразы."""
@@ -291,6 +310,9 @@ class LiveConductor:
                     self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
                     edits, played.code = changed_lines(played.code, code), code
                     played.lines = _merged(played.lines, program)
+                bar = int(round((boundary - start_beat) / BEATS_PER_BAR))
+                self._send(track_id, code, tuple(i for i, line in enumerate(code) if line in edits),
+                           section_at(played.track, bar))
                 self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')} "
                                f"(клок после exec {info.get('clock_beat')}): " + (" | ".join(edits) or "код тот же"))
             else:

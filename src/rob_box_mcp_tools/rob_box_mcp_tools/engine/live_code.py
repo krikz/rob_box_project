@@ -28,6 +28,16 @@ def _first_drop_bar(track: Any) -> int:
     return 0
 
 
+def section_at(track: Any, bar: int) -> Optional[str]:
+    """Имя секции формы трека, в которой такт ``bar`` (от начала формы); вне формы — ``None``."""
+    start = 0
+    for sec in track.form.sections:
+        if start <= bar < start + sec.bars:
+            return sec.name
+        start += sec.bars
+    return None
+
+
 def drum_bar(part: Any, bar: int) -> str:
     """Рисунок такта ``bar`` ударной партии: ``x`` удар, ``X`` акцент (≥ 2), ``.`` пауза — 16 шестнадцатых."""
     steps = part.grid.steps
@@ -69,4 +79,4 @@ def changed_lines(before: Sequence[str], after: Sequence[str]) -> Tuple[str, ...
     return tuple(line for line in after if line not in old)
 
 
-__all__ = ["ROLE_ORDER", "changed_lines", "code_lines", "drum_bar"]
+__all__ = ["ROLE_ORDER", "changed_lines", "code_lines", "drum_bar", "section_at"]

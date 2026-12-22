@@ -53,6 +53,7 @@ from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
 
 from rob_box_dialog_host.music_player_state import (
+    MUSIC_CODE_TOPIC,
     MUSIC_EVENT_TOPIC,
     MUSIC_STATE_TOPIC,
     MusicEventLog,
@@ -326,6 +327,10 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     latency = float(node.get_parameter("music_clock_latency").value)
     event_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
     node.music_event_pub = node.create_publisher(String, MUSIC_EVENT_TOPIC, event_qos)
+    # #6949 Ж4: код живого сета для мостика и шлема — latched, как снимок state (вошедший позже видит, что звучит)
+    code_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                          history=HistoryPolicy.KEEP_LAST, depth=1)
+    node.music_code_pub = node.create_publisher(String, MUSIC_CODE_TOPIC, code_qos)
     adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency,
                              booting=lambda: bool(getattr(runtime, "booting", False)))  # #5636: подъём в фоне
     events = MusicEventLog()
@@ -367,6 +372,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     node._backing_deck = request.backing
     request.editor.adapter = adapter  # #4029: правка играющего — в слоты деки на такте клока Renardo
     dj_set.adapter = adapter  # #6949: живой сет — вариации трека сета той же правкой на такте
+    dj_set.publish_code = _string_publisher(node.music_code_pub)  # #6949 Ж4: код живого сета на /voice/music/code
     dj_set.level = request.level = _music_level_step(node)  # «только негромко» в заказе — шаг фейдера музыки (#4136)
     node.registry.register(request)
     node.registry.register(GenerateMusicTool(node, request))  # ADR-0158 §3.3: просьба, тот же путь
