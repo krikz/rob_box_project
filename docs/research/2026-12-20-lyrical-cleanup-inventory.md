@@ -141,9 +141,9 @@
 | `scripts/maintenance/generate_apriltags.py` | 2026-07-24 | 2 |
 | `scripts/maintenance/reorganize_docs.sh` | 2026-01-17 | 1 |
 | `scripts/md_to_pdf.py` | 2026-02-19 | 1 |
-| `scripts/testing/check_aec.py` | 2026-02-19 | 1 |
-| `scripts/testing/check_respeaker_devices.py` | 2026-02-19 | 1 |
-| `scripts/utils/fix_renardo_synthdef_conflicts.py` | 2026-02-28 | 1 |
+| `scripts/testing/check_aec.py` | 2026-02-19 | 1 **Исполнено (Зуб, 22.12):** удалён — чтение трёх параметров AEC ReSpeaker руками; ReSpeaker проверяет строка 4 `docker/sound/scripts/trial_checks.sh` |
+| `scripts/testing/check_respeaker_devices.py` | 2026-02-19 | 1 **Исполнено (Зуб, 22.12):** удалён — список устройств PyAudio; устройство и индекс пишет `audio_node` при старте («Используется аудио устройство index=…», строка 4 4.3) |
+| `scripts/utils/fix_renardo_synthdef_conflicts.py` | 2026-02-28 | 1 **Исполнено (Зуб, 22.12):** удалён — чинил метки конфликта слияния в `.scd` старого `renardo_lib`; в образе голоса Lyrical `renardo_lib` 0.9.13, файлов с `<<<<<<<` — 0 |
 | `scripts/utils/view_wheel_front_right_filtered.py` | 2026-07-24 | 0 |
 | `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 |
 
