@@ -506,17 +506,17 @@
     {
       "key": "multiple_writers|/perception/observations|",
       "scope": "repo",
-      "debt": "разбор: Сокол — vision_face и vision_hailo оба пишут наблюдения; по замыслу ли — аудит набора №7, #6302"
+      "debt": "по замыслу, не снимается: два детектора, vision_hailo — люди и предметы, vision_face — лица (ADR-0138)"
     },
     {
       "key": "multiple_writers|/vision/frame_clear|",
       "scope": "repo",
-      "debt": "разбор: Сокол — vision_face и vision_hailo оба пишут сброс кадра; по замыслу ли — аудит набора №7, #6302"
+      "debt": "по замыслу, не снимается: у каждого из двух детекторов свой кадр, чей он пуст — поле absent (ADR-0174, #6955)"
     },
     {
       "key": "multiple_writers|/vision/hailo/events|",
       "scope": "repo",
-      "debt": "вне эпика #3683: зрение (ADR-0130), отдельной карточки нет"
+      "debt": "по замыслу, не снимается: два детектора, лица — event_type=face (vision_face), остальное — vision_hailo (ADR-0089)"
     },
     {
       "key": "multiple_writers|/voice/expression/event|",

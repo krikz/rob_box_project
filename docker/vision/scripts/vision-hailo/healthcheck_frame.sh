@@ -37,11 +37,10 @@
 #                         (default /tmp/vision_hailo_heartbeat, должен
 #                         совпадать с heartbeat_path launch-параметром
 #                         ноды — см. utils/heartbeat.py::default_heartbeat_path).
-#   HEARTBEAT_STALE_SEC — порог "протухания" в секундах (default 30 —
-#                         совпадает с DEFAULT_FRAME_STALE_SEC в
-#                         vision_hailo_node.py; при stub_period_sec=2.0
-#                         тик идёт каждые ~0.5s, так что 30s — большой
-#                         запас на единичный медленный infer).
+#   HEARTBEAT_STALE_SEC — порог "протухания" в секундах (default 30; при
+#                         stub_period_sec=2.0 тик идёт каждые ~0.5s, так
+#                         что 30s — большой запас на единичный медленный
+#                         infer).
 #
 # Использование в docker-compose.yaml:
 #   healthcheck:
@@ -82,7 +81,8 @@ AGE=$(( NOW_EPOCH - HEARTBEAT_EPOCH ))
 if [ "${AGE}" -lt 0 ] || [ "${AGE}" -gt "${HEARTBEAT_STALE_SEC}" ]; then
     echo "[healthcheck_frame] FAIL: heartbeat устарел (${AGE}s > ${HEARTBEAT_STALE_SEC}s)" >&2
     echo "[healthcheck_frame] — _tick/infer не выполнялся дольше порога:" >&2
-    echo "[healthcheck_frame]   либо нода зависла, либо HEF loader в degraded" >&2
+    echo "[healthcheck_frame]   либо от камеры нет новых кадров (#6955, см. контейнер" >&2
+    echo "[healthcheck_frame]   oak-d), либо нода зависла, либо HEF loader в degraded" >&2
     echo "[healthcheck_frame]   state (см. vision_hailo_node.py::_tick except)" >&2
     exit 1
 fi

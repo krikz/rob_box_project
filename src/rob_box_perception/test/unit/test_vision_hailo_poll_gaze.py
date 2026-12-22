@@ -60,9 +60,7 @@ def _make_bare_node(gaze: _FakeGaze, gaze_source: str = 'oak_d'):
     node._gaze = gaze
     node.gaze_source_name = gaze_source
     node._has_received_frame = False
-    node._latest_frame = None
     node._last_frame_id = None
-    node._last_frame_stamp = None
     return node
 
 
@@ -78,14 +76,14 @@ def test_poll_gaze_uses_poll_latest_not_frames():
     gaze = _FakeGaze(frame=frame)
     node = _make_bare_node(gaze)
 
-    node._poll_gaze()
+    polled = node._poll_gaze()
 
     assert gaze.frames_called is False, (
         'issue #2602 regression: _poll_gaze вызвал блокирующий frames() '
         '(рекурсивный rclpy.spin_once из колбэка таймера).'
     )
     assert gaze.poll_called is True
-    assert node._latest_frame is frame
+    assert polled is frame
     assert node._has_received_frame is True
     assert node._last_frame_id == 'cam'
     assert node._last_frame_stamp == 1.5
@@ -96,13 +94,32 @@ def test_poll_gaze_no_frame_keeps_state():
     gaze = _FakeGaze(frame=None)
     node = _make_bare_node(gaze)
 
-    node._poll_gaze()
+    assert node._poll_gaze() is None
 
     assert gaze.frames_called is False
     assert gaze.poll_called is True
-    assert node._latest_frame is None
     assert node._has_received_frame is False
     assert node._last_frame_id is None
+
+
+def test_poll_gaze_gives_each_frame_once():
+    """#6955: новых сообщений нет — источник отдаёт прежний кадр, узлу он уже не нужен.
+
+    Узнаём по stamp, а не по объекту: OakDSource, дождавшись глубины,
+    пересобирает тот же кадр новым объектом.
+    """
+    gaze = _FakeGaze(frame=_FakeFrame(stamp=1.5))
+    node = _make_bare_node(gaze)
+    assert node._poll_gaze() is gaze._frame
+
+    assert node._poll_gaze() is None
+    gaze._frame = _FakeFrame(stamp=1.5)
+    assert node._poll_gaze() is None, 'тот же кадр другим объектом'
+
+    gaze._frame = _FakeFrame(stamp=1.7)
+    assert node._poll_gaze() is gaze._frame
+    gaze._frame = _FakeFrame(stamp=0.2)
+    assert node._poll_gaze() is gaze._frame, 'часы платы перевели назад — кадр всё равно новый'
 
 
 def test_poll_gaze_stub_short_circuits():
@@ -110,7 +127,7 @@ def test_poll_gaze_stub_short_circuits():
     gaze = _FakeGaze(frame=None)
     node = _make_bare_node(gaze, gaze_source='stub')
 
-    node._poll_gaze()
+    assert node._poll_gaze() is None
 
     assert gaze.frames_called is False
     assert gaze.poll_called is False

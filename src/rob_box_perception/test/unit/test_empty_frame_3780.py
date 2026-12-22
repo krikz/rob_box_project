@@ -25,8 +25,15 @@ def test_a_stub_does_not_clear_the_frame_and_is_not_a_person():
 
 
 def test_empty_frame_event_is_not_a_detection():
-    event = empty_frame_event('oak_d')
+    event = empty_frame_event('oak_d', absent='person', sec=12, nanosec=34)
     assert event['event_type'] == EMPTY_FRAME_EVENT_TYPE
     assert event['event_type'] not in ('person', 'face', 'object', 'scene', 'stub')
     assert event['bbox_w'] < 0
     assert is_stub_event(event) is False
+
+
+def test_empty_frame_event_says_who_is_absent_and_in_which_frame():
+    """#6955: тему пишут два узла, «нет лиц» — не «нет людей»; stamp — тот же, что у событий кадра."""
+    event = empty_frame_event('oak_d', absent='face', sec=12, nanosec=34)
+    assert event['absent'] == 'face'
+    assert event['stamp'] == {'sec': 12, 'nanosec': 34}
