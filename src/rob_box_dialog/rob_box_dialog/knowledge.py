@@ -2153,6 +2153,9 @@ NAV_UNKNOWN_TARGET = "unknown_target"
 NAV_CANCELED = "canceled"
 #: Цель снял сторож локализации (rob_box_project#5379, сторож #5912): вид исхода тула навигации.
 NAV_LOCALIZATION_GUARD = "localization_guard"
+#: Цель снял сторож продвижения (rob_box_project#6753, наблюдатель в ``followpath_watchdog``, #6803): робот бродит, а
+#: до цели не ближе - цель, похоже, недостижима (за стеной, которой нет на карте). Вид исхода тула навигации.
+NAV_GOAL_STALLED = "goal_stalled"
 NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
     "aborted", NAV_CANCELED, "timeout", "rejected", "no_response", "server_unavailable", "unknown_status",
     NAV_UNKNOWN_TARGET,
@@ -2167,6 +2170,9 @@ NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
     # CANCELED, но цель никто не отменял: не «движение отменили», а «потерял карту, стою». Поздний итог звучит -
     # тишина своего стопа только у NAV_CANCELED.
     NAV_LOCALIZATION_GUARD,
+    # #6753: цель снял сторож продвижения - Nav2 тоже отвечает CANCELED, но робот не «отменён», а не может пробраться к
+    # точке (живой Nav2 1.5.4 бродил до срока 200 с). Поздний итог звучит, как у сторожа локализации.
+    NAV_GOAL_STALLED,
 )
 NAV_DONE = ByData((NAV_ARRIVAL_FIELD,), {
     (NAV_ALREADY_THERE,): "motion.already_there", (NAV_ARRIVED,): "motion.arrived",
