@@ -606,3 +606,13 @@ def test_spin_threshold_sees_the_turn_rate_taken_on_this_tick(tapped):
     tapped_tick(tapped, gap=2.0, v=0.0, w=0.0)
     tapped_tick(tapped, gap=2.0, v=0.0, w=0.3, cmd=twist_vw(0.0, 0.3))
     assert tapped._vel == (0.0, 0.3)
+
+
+def test_receive_stamp_in_other_clocks_is_said_once_in_the_log(tapped):
+    # Штамп приёма на 30 с «старше» системных часов: узел вслепую (безопасно) и говорит, почему (ревью #6910).
+    tapped_tick(tapped, gap=2.0, v=0.0, received_ago=30.0)
+    assert "часы rmw не системные" in str(tapped.get_logger().warning.call_args)
+    assert tapped.get_logger().warning.call_args.kwargs.get("throttle_duration_sec") == 10.0
+    tapped.get_logger().warning.reset_mock()
+    tapped_tick(tapped, gap=2.0, v=0.0, received_ago=0.01)
+    assert "часы rmw" not in str(tapped.get_logger().warning.call_args)
