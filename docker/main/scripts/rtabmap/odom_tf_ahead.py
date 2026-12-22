@@ -14,7 +14,8 @@
 * поправка считается как в ``OdometryROS``: ``поза base в icp_odom`` (сообщение ``/odom``) × обратная
   ``odom → base_footprint`` (поза колёс) на штамп того же сообщения. Позу колёс узел берёт из
   ``/diff_drive_controller/odom`` — та же поза, что звено в ``/tf``, но без разбора всего дерева (≈120 сообщений
-  в секунду на роботе); между выборками — как ``tf2``: перенос линейно, поворот по дуге, без экстраполяции;
+  в секунду на роботе); между выборками — как ``tf2``: перенос линейно, поворот по дуге, без экстраполяции.
+  Темы колёс и ``/odom`` читаются отводом (``OdometryTap``): сообщения не будят исполнитель, такт забирает накопленное;
 * последняя поправка уходит ``--rate`` раз в секунду со штампом ``now + --ahead`` по часам узла (в симе — время
   ``/clock``). Возраст значения — отставание одометрии + δ, как «последняя известная» у Humble, и Nav2 не ждёт;
 * мёртвую одометрию узел не маскирует: ``/odom`` старше ``--stale`` или пустая поза (одометрия потерялась,
@@ -58,6 +59,8 @@ DEFAULT_WHEEL_ODOM_TOPIC = "/diff_drive_controller/odom"
 DEFAULT_AHEAD_S = 0.10
 DEFAULT_RATE_HZ = 20.0
 DEFAULT_STALE_S = 1.0
+#: Очередь отвода колёсной одометрии: 50 Гц × 1 с — запас на паузу процесса; такт забирает её каждые 50 мс.
+WHEEL_TAP_DEPTH = 50
 #: Пороги доли старых сообщений /odom в пробе, мс: 300 — признак «упёрся» контроллера (#6411), 1000 — ``--stale``.
 ODOMETRY_LAG_THRESHOLDS_MS = (300, 1000)
 #: Ковариация, которой ``OdometryROS`` помечает пустую позу потерявшейся одометрии (``BAD_COVARIANCE``).
@@ -320,6 +323,46 @@ class Relay:
         return self.frames, now_ns + self.ahead_ns, self.value
 
 
+class OdometryTap:
+    """Отвод темы: подписка, которую исполнитель не ждёт; ``drain()`` забирает накопленные сообщения по порядку.
+
+    Тот же приём, что у заслонки меток (``tag_gate.ros_tf``, стенд 15.12.2026: 23 % ядра на один обход исполнителя
+    при 150 сообщениях в секунду). Колёсная одометрия приходит 50 раз в секунду, а нужна узлу раз в такт (20 Гц):
+    обычная подписка будила цикл на каждое сообщение — узел ел 12,7 % ядра Main Pi в покое (4.1 набора №8, 22.12).
+    """
+
+    def __init__(self, node: object, message_type: type, topic: str, qos: object) -> None:
+        from rclpy.callback_groups import CallbackGroup
+
+        class Unspun(CallbackGroup):
+            """Группа, которую исполнитель не исполняет: её подписку он не кладёт в набор ожидания."""
+
+            def can_execute(self, entity: object) -> bool:
+                return False
+
+            def beginning_execution(self, entity: object) -> bool:
+                return False
+
+            def ending_execution(self, entity: object) -> None:
+                return None
+
+        self._type = message_type
+        self._subscription = node.create_subscription(
+            message_type, topic, lambda _message: None, qos, callback_group=Unspun()
+        )
+
+    def drain(self, limit: int = 200) -> List[object]:
+        messages: List[object] = []
+        handle = self._subscription.handle
+        with handle:
+            for _ in range(limit):
+                taken = handle.take_message(self._type, False)
+                if taken is None:
+                    break
+                messages.append(taken[0])
+        return messages
+
+
 def set_process_name(name: str = PROCESS_NAME) -> None:
     """Имя процесса для ``process_guard``/``pgrep -x``: у узла на Python ``comm`` иначе ``python3``."""
     try:
@@ -354,6 +397,7 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     # Позу колёс узел берёт из колёсной одометрии, а не из всего /tf: по /tf на роботе ≈120 сообщений в секунду от
     # шести издателей, и каждое проходит через исполнитель rclpy (см. WheelTrack). Пустой --wheel-odom-topic —
     # запасной путь: те же звенья из /tf со своим фильтром.
+    wheel_tap: Optional["OdometryTap"] = None
     if arguments.wheel_odom_topic:
 
         def on_wheel_odometry(message: OdometryMessage) -> None:
@@ -361,7 +405,8 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             track.add(message.header.frame_id, message.child_frame_id, stamp.sec * NANO + stamp.nanosec,
                       Transform(p.x, p.y, p.z, q.x, q.y, q.z, q.w))
 
-        node.create_subscription(OdometryMessage, arguments.wheel_odom_topic, on_wheel_odometry, QoSProfile(depth=50))
+        # Отвод, а не подписка: 50 Гц колёсной одометрии не будят исполнитель, такт сам забирает накопленное.
+        wheel_tap = OdometryTap(node, OdometryMessage, arguments.wheel_odom_topic, QoSProfile(depth=WHEEL_TAP_DEPTH))
     else:
 
         def on_tf(message: TFMessage) -> None:
@@ -385,7 +430,10 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             message.pose.covariance[0],
         )
 
-    node.create_subscription(OdometryMessage, arguments.odom_topic, on_odometry, 10)
+    # /odom (10 Гц) — тоже отводом: поправку узел всё равно считает на такте (``Relay._resolve``), будить цикл на
+    # каждое сообщение незачем. Бенч на Main 22.12 (только приём, 30 с): обе темы подпиской — 9,4–9,7 % ядра,
+    # колёса отводом — 4,6–4,8 %, обе отводом — 3,5–4,1 %; сообщений столько же (1500 колёс, 301 /odom).
+    odom_tap = OdometryTap(node, OdometryMessage, arguments.odom_topic, QoSProfile(depth=10))
     say(
         f"поправка из {arguments.odom_topic} и {arguments.wheel_odom_topic or '/tf'} → звено в {arguments.guess_frame}: "
         f"{arguments.rate:g} Гц, штамп «сейчас + {arguments.ahead:g} с», "
@@ -408,6 +456,11 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             now_ns = node.get_clock().now().nanoseconds
             if relay.last_now_ns is not None and now_ns < relay.last_now_ns - int(CLOCK_JUMP_BACK_S * NANO):
                 track.clear()
+            if wheel_tap is not None:
+                for wheel_message in wheel_tap.drain():
+                    on_wheel_odometry(wheel_message)
+            for odometry_message in odom_tap.drain():
+                on_odometry(odometry_message)
             sent = relay.tick(now_ns)
             if sent is None:
                 continue
@@ -567,6 +620,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             import rclpy  # noqa: F401
             import tf2_ros  # noqa: F401
             from nav_msgs.msg import Odometry as _  # noqa: F401
+            from rclpy.callback_groups import CallbackGroup as _group  # noqa: F401  (отвод колёс)
         except ImportError as error:
             say(f"узел не запустится: {error}")
             return 1
