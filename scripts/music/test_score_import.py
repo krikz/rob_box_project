@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import csv
+import re
 import sqlite3
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -270,3 +273,103 @@ def test_melody_and_bass_only_score_has_no_part_voices(tmp_path):
     material, _info = _build(c_major_44(tmp_path))
     assert material.voices == ()
     assert '"voices"' not in mt.to_json(material)
+
+
+# ── названия с кракозябрами в PDMX.csv (rob_box_project#6855) ─────────────────────────────────────────────────
+
+#: Настоящее название из ``PDMX.csv`` (``QmbGmSArjVP9…``): UTF-8 «Щедрик», прочитанный как Latin-1, без небуквенных знаков.
+SHCHEDRYK_CSV_TITLE = "ÐÐµÐÑÐÐº (Shchedryk) / (Carol of the bells)"
+CSV_COLUMNS = ["mxl", "title", "song_name", "composer_name", "artist_name", "license", "license_conflict"]
+CONTAINER_XML = ('<?xml version="1.0" encoding="UTF-8"?><container><rootfiles>'
+                 '<rootfile full-path="score.xml" media-type="application/vnd.recordare.musicxml+xml"/>'
+                 '</rootfiles></container>')
+
+
+def _mojibake(text):
+    """Как испорчено в PDMX.csv: UTF-8, прочитанный как Latin-1, остались только ASCII и буквы («©», «´», «¸», 0x80
+    потеряны, «µ», «º» — нет). Сверено с настоящим «Щедриком» ниже."""
+    return "".join(c for c in text.encode("utf-8").decode("latin-1") if c.isascii() or c.isalpha())
+
+
+def _pdmx_csv(tmp_path, rows):
+    path = tmp_path / "PDMX.csv"
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, CSV_COLUMNS)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({"license": "publicdomain", "license_conflict": "False", **row})
+    return si.load_pdmx_csv(str(path))
+
+
+def _pdmx_mxl(tmp_path, name, credits):
+    """``.mxl`` как у PDMX из MuseScore: ни ``work-title``, ни ``movement-title``, ни ``creator`` — название и автор
+    только надписями титула с ``credit-type``."""
+    xml = c_major_44(tmp_path).read_text(encoding="utf-8")
+    xml = re.sub(r"<work>.*?</work>|<movement-title>.*?</movement-title>|<creator[^>]*>.*?</creator>"
+                 r"|<credit[ >].*?</credit>", "", xml, flags=re.S)
+    titles = "".join(f'<credit page="1"><credit-type>{kind}</credit-type><credit-words font-size="24">{words}'
+                     f"</credit-words></credit>" for kind, words in credits)
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("META-INF/container.xml", CONTAINER_XML)
+        archive.writestr("score.xml", xml.replace("<part-list>", titles + "<part-list>", 1))
+    return path
+
+
+def test_mojibake_check_matches_the_real_pdmx_damage():
+    assert _mojibake("Щедрик") == "ÐÐµÐÑÐÐº" and works.readable_title(SHCHEDRYK_CSV_TITLE) != SHCHEDRYK_CSV_TITLE
+
+
+def test_pdmx_csv_drops_mojibake_and_na_fields_and_keeps_clean_spares(tmp_path):
+    rows = _pdmx_csv(tmp_path, [
+        {"mxl": "./mxl/1/22/shchedryk.mxl", "title": SHCHEDRYK_CSV_TITLE, "song_name": "Carol of the Bells",
+         "composer_name": "Mykola Leontovych", "artist_name": "Mykola Leontovych"},
+        {"mxl": "./mxl/2/34/sonata.mxl", "title": _mojibake("Соната"), "song_name": "NA",
+         "composer_name": _mojibake("Д. Чимароза"), "artist_name": "Domenico Cimarosa"},
+        {"mxl": "./mxl/7/23/katyusha.mxl", "title": "Katyusha", "song_name": "Katyusha", "composer_name": "NA",
+         "artist_name": "Matvey Blanter"},
+        {"mxl": "./mxl/9/9/espana.mxl", "title": "ESPAÑA CAÑÍ", "song_name": "", "composer_name": "Pascual Marquina",
+         "artist_name": ""},
+    ])
+    shchedryk, sonata, katyusha, espana = (rows[k] for k in ("shchedryk", "sonata", "katyusha", "espana"))
+    assert (shchedryk["title"], shchedryk["title_spare"], shchedryk["composer"]) == ("", "Carol of the Bells",
+                                                                                     "Mykola Leontovych")
+    assert (sonata["title"], sonata["title_spare"]) == ("", "")  # от «Соната» читаемого не осталось, «NA» — не песня
+    assert (sonata["composer"], sonata["composer_spare"]) == ("", "Domenico Cimarosa")
+    assert (katyusha["title"], katyusha["composer"], katyusha["composer_spare"]) == ("Katyusha", "", "Matvey Blanter")
+    assert espana["title"] == "ESPAÑA CAÑÍ"  # испанское Ñ перед латиницей — не кракозябры
+
+
+def test_spoiled_csv_title_is_replaced_by_the_same_title_from_the_score_not_by_the_song_name(tmp_path):
+    """Название в CSV — это название партитуры, испорченное при выгрузке: его неиспорченный оригинал — надпись
+    титула в самом файле, он раньше «песни» MuseScore."""
+    rows = _pdmx_csv(tmp_path, [
+        {"mxl": "./mxl/1/22/shchedryk.mxl", "title": SHCHEDRYK_CSV_TITLE, "song_name": "Carol of the Bells",
+         "composer_name": _mojibake("Леонтович"), "artist_name": "NA"},
+        {"mxl": "./mxl/1/22/untitled.mxl", "title": SHCHEDRYK_CSV_TITLE, "song_name": "Carol of the Bells",
+         "composer_name": "NA", "artist_name": "Mykola Leontovych"},
+    ])
+    credits = [("title", "Щедрик (Shchedryk)"), ("composer", "Mykola Leontovych")]
+    from_score = si.process_file((str(_pdmx_mxl(tmp_path, "shchedryk.mxl", credits)), rows, "", ""))
+    from_spare = si.process_file((str(_pdmx_mxl(tmp_path, "untitled.mxl", [])), rows, "", ""))
+    assert from_score["status"] == from_spare["status"] == "ok", (from_score, from_spare)
+    material = mt.from_json(from_score["json"])
+    assert (material.title, material.composer) == ("Щедрик (Shchedryk)", "Mykola Leontovych")
+    material = mt.from_json(from_spare["json"])
+    assert (material.title, material.composer) == ("Carol of the Bells", "Mykola Leontovych")
+
+
+def test_no_clean_title_anywhere_gives_the_readable_part_then_the_file_name_not_mojibake(tmp_path):
+    """music21 кладёт имя файла в ``movementName``, когда в файле его нет, — это не название; надписи без типа
+    ``title`` (автор) — тоже."""
+    rows = _pdmx_csv(tmp_path, [
+        {"mxl": "./a/partly.mxl", "title": SHCHEDRYK_CSV_TITLE, "song_name": "NA", "composer_name": "NA"},
+        {"mxl": "./a/spoiled.mxl", "title": _mojibake("Щедрик"), "song_name": "", "composer_name": ""},
+    ])
+    partly = si.process_file((str(_pdmx_mxl(tmp_path, "partly.mxl", [("composer", "Mykola Leontovych")])), rows, "", ""))
+    spoiled = si.process_file((str(_pdmx_mxl(tmp_path, "spoiled.mxl", [])), rows, "", ""))
+    partly_material = mt.from_json(partly["json"])
+    assert partly_material.title.startswith("Shchedryk — ") and partly_material.title.endswith("Carol of the bells")
+    assert works.readable_title(partly_material.title) == partly_material.title  # без кракозябр
+    assert partly_material.composer == "Mykola Leontovych"
+    assert mt.from_json(spoiled["json"]).title == "spoiled"
