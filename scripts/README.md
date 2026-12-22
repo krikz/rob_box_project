@@ -28,6 +28,7 @@ System diagnostic and troubleshooting tools
 - `check_lidar_orientation.py` - LiDAR verification
 - `diagnose_zenoh_port_conflict.sh` - Zenoh networking
 - `vesc_can_plot.py` - Wheel speed, motor current and duty from a CAN log (no ROS)
+- `vesc_battery_log.py` - Battery voltage from the CAN bus: a recorder that survives power loss and a discharge report
 
 ### [maintenance/](maintenance/)
 Project maintenance utilities
