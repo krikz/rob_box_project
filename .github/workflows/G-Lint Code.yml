@@ -623,12 +623,8 @@ jobs:
       - name: scripts/testing offline tests (ADR-0057 class)
         run: |
           EXCLUDE=(
-            # Ручные ROS-утилиты (rclpy + robot_sensor_hub_msg / живая
-            # LED-панель), не pytest — нужен ROS и железо:
+            # Ручная ROS-утилита (rclpy + robot_sensor_hub_msg), не pytest — нужен ROS и железо:
             --ignore=scripts/testing/test_sensor_hub.py
-            --ignore=scripts/testing/test_snake_alignment.py
-            # Интерактивный (input()) мониторинг Vision Pi по ssh — нужен робот:
-            --ignore=scripts/testing/test_echo_cancellation.py
             # Standalone-скрипт (main(), аргументы вместо фикстур) — запускается ниже:
             --ignore=scripts/testing/test_monitoring_config.py
           )

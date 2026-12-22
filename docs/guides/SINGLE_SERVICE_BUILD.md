@@ -341,7 +341,7 @@ docker images localhost:5000/krikz/rob_box:voice-assistant-lyrical-dev
 
 - [CI/CD Pipeline](../CI_CD_PIPELINE.md) - Complete workflow documentation
 - [Docker Standards](../development/DOCKER_STANDARDS.md) - Docker best practices
-- [Local Build Guide](../development/LOCAL_BUILD.md) - Setting up local builds
+- [Local builds](../CI_CD_PIPELINE.md#локальная-сборка-docker-образов) - `make build SERVICE=…` on your own machine
 
 ## FAQ
 

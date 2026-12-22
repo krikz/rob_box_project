@@ -36,7 +36,7 @@
 ## 🔗 Связанные документы
 
 - [Docker стандарты](../development/DOCKER_STANDARDS.md)
-- [Локальная сборка](../development/LOCAL_BUILD.md)
+- [Локальная сборка](../CI_CD_PIPELINE.md#локальная-сборка-docker-образов)
 - [CI/CD Pipeline](../CI_CD_PIPELINE.md)
 - [Troubleshooting](../guides/TROUBLESHOOTING.md)
 

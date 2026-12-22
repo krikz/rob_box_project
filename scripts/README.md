@@ -45,15 +45,8 @@ Raspberry Pi setup and configuration
 
 ### [testing/](testing/)
 Testing and validation scripts
-- `test_docker_*.sh` - Docker build testing
-- `validate_dockerfiles.sh` - Dockerfile linting
 - `validate_zenoh_*.sh` - Zenoh config validation
 - `test_monitoring_config.py` - Monitoring validation
-
-### [utils/](utils/)
-Runtime utilities and control
-- `start_*/stop_*.sh` - Service control (joystick, GUI, RViz)
-- `view_*.sh` - Data visualization (camera, wheels)
 
 ### [visualization/](visualization/)
 Animation and graphics tools
@@ -74,8 +67,8 @@ Animation and graphics tools
 # Setup new Raspberry Pi
 ./scripts/setup/setup_vision_pi.sh
 
-# Validate configuration
-./scripts/testing/validate_dockerfiles.sh
+# Validate the monitoring configuration
+python3 scripts/testing/test_monitoring_config.py
 ```
 
 ## 📚 Related Documentation
