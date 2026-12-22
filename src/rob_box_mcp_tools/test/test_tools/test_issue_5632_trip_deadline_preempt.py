@@ -721,6 +721,6 @@ def test_second_trip_over_the_first_leaves_the_controller_alone(nav):
 def test_tool_answers_within_the_slack_the_dialog_core_gives(nav):
     """Ядро ждёт тул «потолок срока + запас»: всё, что тул тратит сверх срока поездки, обязано уложиться в запас."""
     # замки 2 + сервер 1 + смена дерева (#6302 C5: сервис 0.5, отмена 2, закрытие прежней 3) + приём цели 10
-    # + гашение 2 × 2.5 + 1
-    assert nav.trip_overhead_s() == pytest.approx(24.5)
+    # + гашение одним кругом 2.5 (второй круг снят: стенд 22.12, опись уборки §12.2)
+    assert nav.trip_overhead_s() == pytest.approx(21.0)
     assert nav.trip_overhead_s() < kn.TRIP_WAIT_SLACK_S
