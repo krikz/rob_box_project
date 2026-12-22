@@ -13,9 +13,10 @@ tests/unit/sim/test_sim_coverage.py); здесь только ROS и поряд�
 там (#5874: полоса от места, где он стоит, начиналась разворотом на 180° посреди цели); ``--no-approach`` — без него.
 ``--per-pose`` — по-старому, NavigateToPose на каждую позу.
 
-Неудачную цель (ABORTED/REJECTED/TIMEOUT) пропускаем и считаем; после --max-fail неудач подряд
-обход останавливается (робот застрял — дальше только таймауты). Итоговую строку COVERAGE_DONE строит
-coverage_metric.run_summary по исходам целей и треку истинной позы (покрытие, время в движении, скорость).
+Неудачную цель (ABORTED/REJECTED/TIMEOUT) пропускаем и считаем; после --max-fail неудач подряд обход
+останавливается (робот застрял — дальше только таймауты). OUTSIDE_TOLERANCE — не неудача: Nav2 доехал, истина чуть
+дальше допуска его чекера. Итоговую строку COVERAGE_DONE строит coverage_metric.run_summary: исходы целей, трек
+истинной позы (покрытие, время в движении, скорость) и замеры MAP (ошибка позы map против истины).
 
 SIGINT/SIGTERM: текущая цель отменяется (INTERRUPTED), остаток — NOT_SENT, во вход Nav2 /cmd_vel — нулевая
 скорость, COVERAGE_DONE пишется по пройденному со stop=interrupted_SIGINT. Второй сигнал — выход сразу.
@@ -61,22 +62,31 @@ from rob_box_sim.coverage_plan import (
     plan_to_json,
     save_grid_npz,
 )
+from rob_box_sim.loc_metrics import Sample, error_stats
 from rob_box_sim.map_check import grab_map
 from route import Mon, _pose, run_goal, run_lane, through_poses_client, ts, wait_ready
 
 
 class CoverageMon(Mon):
-    """Mon из route.py, который ещё копит истинную позу (t, x, y, yaw рад) для метрики."""
+    """Mon из route.py, который ещё копит истинную позу (t, x, y, yaw рад) и пары истина/карта для метрики."""
 
     def __init__(self):
         super().__init__("shidi_coverage")
         self.track = []
+        self.pose_samples = []
 
     def on_gt(self, m):
         super().on_gt(m)
         p = (self.simt(), self.gt[0], self.gt[1], math.radians(self.gt[2]))
         if not self.track or _moved(self.track[-1], p):
             self.track.append(p)
+
+    def on_pose(self, sim, pose, gt):
+        self.pose_samples.append(Sample(sim, _radians(gt), None if pose is None else _radians(pose)))
+
+
+def _radians(pose):
+    return pose[0], pose[1], math.radians(pose[2])
 
 
 def _moved(a, b, d_m=0.02, d_yaw=math.radians(2), d_t=1.0):
@@ -192,7 +202,10 @@ def lane_timeout(group, here, per_pose_s, speed_mps=SPEED_MPS, recovery_s=0.0):
 
 
 #: Подъезд к началу полосы не нужен, если робот уже там: ближе этого и с курсом полосы в пределах угла (#5874).
-APPROACH_SKIP_M = 0.5
+#: Порог меньше радиуса, с которым Nav2 считает точку пройденной (RemovePassedGoals, 0.35 м в
+#: navigate_through_poses.xml). Было 0.5: Depot 22.12 — робот в 0.47 м сбоку от начала полосы, подъезд пропущен,
+#: точка не пройдена, и план каждую секунду возвращал робота к ней: челнок до TIMEOUT в двух обходах из двух.
+APPROACH_SKIP_M = 0.3
 APPROACH_SKIP_DEG = 45.0
 
 
@@ -217,7 +230,8 @@ def _send(n, cl, k, group, timeout, stop_fn, here, nav=None, recovery_s=0.0, rob
 
     Полоса с ``nav`` (клиент NavigateToPose) — сначала подъезд к её началу с курсом полосы (``L…a``), если робот
     не там (``needs_approach``), потом остаток полосы. Подъезд не удался — полоса NOT_SENT: иначе Nav2 повёз бы
-    робота к полосе оттуда, где он застрял, с тем же разворотом посреди цели."""
+    робота к полосе оттуда, где он застрял, с тем же разворотом посреди цели. «Удался» — Nav2 доехал
+    (``GoalOutcome.reached``): стенд 15.12 — истина в 0.252 м при допуске чекера 0.25, и полоса зря не поехала."""
     p = group[0]
     if len(group) == 1:
         name = f"p{k:04d}_c{p.cell}l{p.lane}{p.kind[0]}"
@@ -229,19 +243,12 @@ def _send(n, cl, k, group, timeout, stop_fn, here, nav=None, recovery_s=0.0, rob
         t = lane_timeout([p], here, timeout, recovery_s=recovery_s)
         raw, em = run_goal(n, nav, f"{name}a", *_xy_yaw(p), t, stop=stop_fn)
         out.append(GoalOutcome.from_route(f"{name}a", raw, em))
-        if not approach_reached(out[-1]):
+        if not out[-1].reached:
             return out + [GoalOutcome.not_sent(name, len(group) - 1)]
         rest, here = group[1:], (p.x, p.y)
     t = lane_timeout(rest, here, timeout, recovery_s=recovery_s)
     raw, em, left = run_lane(n, cl, name, [_xy_yaw(q) for q in rest], t, stop=stop_fn)
     return out + [GoalOutcome.from_route(name, raw, em, poses=len(rest), remaining=left)]
-
-
-def approach_reached(outcome):
-    """Подъезд удался: Nav2 закрыл цель успехом. OUTSIDE_TOLERANCE — тоже успех Nav2, только истина Gazebo чуть
-    дальше допуска чекера 0.25 м (стенд 15.12: подъезды кончались в 0.23–0.25 м, один — в 0.252 м, и полоса
-    из-за этого не поехала). Начать полосу оттуда можно: её путь Nav2 строит от места, где робот стоит."""
-    return outcome.succeeded or outcome.result == "OUTSIDE_TOLERANCE"
 
 
 def _robot(n):
@@ -268,7 +275,7 @@ def drive(n, cl, poses, timeout, max_fail, stop=None, lanes=False, nav=None, rec
         sent = _send(n, cl, k, group, timeout, lambda: bool(stop.name), here, nav, recovery_s, _robot(n))
         outcomes += sent
         here = (group[-1].x, group[-1].y)
-        fails = 0 if sent[-1].succeeded else fails + 1
+        fails = 0 if sent[-1].reached else fails + 1
     return outcomes, f"interrupted_{stop.name}" if stop.name else ""
 
 
@@ -305,7 +312,7 @@ def _strip(n, nav, follow, name, path, timeout, stop_fn):
     x, y, t = path[0]
     raw, em = run_goal(n, nav, f"{name}a", round(x, 3), round(y, 3), round(math.degrees(t), 1), timeout, stop=stop_fn)
     approach = GoalOutcome.from_route(f"{name}a", raw, em)
-    if not approach.succeeded:
+    if not approach.reached:
         return approach, GoalOutcome.not_sent(f"{name}f")
     raw, em = run_follow(n, follow, f"{name}f", path, timeout + path_length(path) / SPEED_MPS, stop=stop_fn)
     return approach, GoalOutcome.from_route(f"{name}f", raw, em)
@@ -330,7 +337,7 @@ def drive_perimeter(n, nav, follow, pplan, timeout, max_fail, stop=None):
         )
         pair = _strip(n, nav, follow, name, path, timeout, lambda: bool(stop.name))
         outcomes += pair
-        fails = 0 if pair[1].succeeded else fails + 1
+        fails = 0 if pair[1].reached else fails + 1
     return outcomes, f"interrupted_{stop.name}" if stop.name else ""
 
 
@@ -350,7 +357,8 @@ def finish(out, n, grid, space, outcomes, stop, sim0):
     out.mkdir(parents=True, exist_ok=True)
     img = write_image(out / "coverage.png", coverage_rgb(space, cov_mask, _known(grid)))
     (out / "track.json").write_text(json.dumps(n.track), encoding="utf-8")
-    line = f"{ts()} {run_summary(outcomes, cov, n.simt() - sim0, stop, motion_stats(n.track))} image={img}"
+    motion, pose = motion_stats(n.track), error_stats(n.pose_samples)
+    line = f"{ts()} {run_summary(outcomes, cov, n.simt() - sim0, stop, motion, pose)} image={img}"
     print(line, flush=True)
     return line
 
@@ -448,6 +456,7 @@ def main(argv=None):
         return 0
     poses = plan.poses[: args.max_poses] if args.max_poses else plan.poses
     n.track.clear()
+    n.pose_samples.clear()  # до первой цели локализация только сходится
     sim0 = n.simt()
     snake, perim, why, k0 = _drive_all(n, clients, args, poses, pplan, stop)
     if stop.name:

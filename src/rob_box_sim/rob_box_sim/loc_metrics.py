@@ -13,6 +13,9 @@
   * ``err_final_m`` / ``yaw_final_deg`` — медиана ошибки за последние ``final_window_s``;
   * ``jumps`` — скачки оценки: за шаг между замерами оценка сдвинулась на ``jump_m`` больше,
     чем истина (так видно релокализацию); ``bad_jumps`` — те из них, после которых ошибка выросла.
+
+Ошибка за отрезок одной сводкой (средняя, p95, максимум) — :func:`error_stats`: её пишут обход покрытием
+(``coverage_metric.run_summary``, #4560) и дрейф здания (``building_run.drift_stats``, #4468).
 """
 
 from __future__ import annotations
@@ -48,6 +51,33 @@ def wrap(a: float) -> float:
 def pose_error(truth: Pose, est: Pose) -> tuple[float, float]:
     """(ошибка положения, м; ошибка курса, градусы по модулю)."""
     return math.hypot(est[0] - truth[0], est[1] - truth[1]), abs(math.degrees(wrap(est[2] - truth[2])))
+
+
+def percentile(ordered: list[float], q: float) -> float:
+    """Процентиль ``q`` (0…1) готового по возрастанию ряда: ближайший замер, без интерполяции."""
+    return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
+
+
+def error_stats(samples: list[Sample]) -> dict:
+    """Ошибка оценки по ряду замеров: средняя, p95 и максимум положения (м), p95 и максимум курса (градусы).
+
+    ``samples`` — замеров, где есть и истина, и оценка; ``missing`` — где истина есть, а оценки нет. Пар нет —
+    ошибка ``None``, а не ноль. Замер — «последняя истина рядом с последней оценкой», поэтому у едущего робота
+    сюда входит и запаздывание TF: число — оценка сверху, ошибка самой локализации не больше.
+    """
+    known = [s for s in samples if s.truth is not None]
+    errors = [pose_error(s.truth, s.estimate) for s in known if s.estimate is not None]
+    shift = sorted(d for d, _ in errors)
+    yaw = sorted(a for _, a in errors)
+    return {
+        "samples": len(errors),
+        "missing": len(known) - len(errors),
+        "mean_m": round(statistics.fmean(shift), 3) if shift else None,
+        "p95_m": round(percentile(shift, 0.95), 3) if shift else None,
+        "max_m": round(shift[-1], 3) if shift else None,
+        "yaw_p95_deg": round(percentile(yaw, 0.95), 1) if yaw else None,
+        "yaw_max_deg": round(yaw[-1], 1) if yaw else None,
+    }
 
 
 def _ok(s: Sample, tol: Tolerance) -> bool:
