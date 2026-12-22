@@ -1083,3 +1083,12 @@ def test_off_failed_is_not_artifacts_code(tmp_path):
     verdict = (tmp_path / "art" / "verdict.log").read_text(encoding="utf-8")
     assert "OFF_FAILED rc=1" in verdict
     assert "ARTIFACTS_OK" in verdict
+
+
+def test_artifact_dir_is_converted_for_windows_python():
+    """Git Bash: ART=/d/… python под Windows не открывает (22.12, OVERLAY_ENV_BAD) — каталог приводится cygpath -m."""
+    script = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
+    guard = script.index(': "${M1_REPEAT_OUT:?')
+    convert = script.index('M1_REPEAT_OUT=$(cygpath -m "$M1_REPEAT_OUT")')
+    assert guard < convert < script.index('ART="$M1_REPEAT_OUT"')
+    assert "command -v cygpath" in script[guard:convert]
