@@ -234,7 +234,6 @@ for svc, cfg in compose.get('services', {}).items():
 
 ### Регулярный аудит (запускай раз в неделю):
 ```bash
-bash scripts/maintenance/audit_documentation.sh
 python scripts/diagnostics/check_links.py
 grep -r "COPY config\|COPY scripts" docker/ --include="Dockerfile" && echo "⚠️ НАРУШЕНИЯ!"
 ```

@@ -127,27 +127,29 @@
 | `docker/build/scripts/push_to_local_registry.sh` | 2026-07-27 | 2 |
 | `docker/build/scripts/setup_buildx_with_apt_cache.sh` | 2025-10-26 | 0 **Исполнено:** #6818 |
 | `docker/build/scripts/update_and_restart.sh` | 2025-10-26 | 4 |
-| `docker/main/scripts/build_base_images.sh` | 2025-10-20 | 1 |
-| `docker/main/scripts/switch_version.sh` | 2026-07-27 | 1 |
-| `docker/scripts/power_help.sh` | 2025-10-10 | 1 |
-| `docker/scripts/setup_can0.sh` | 2026-07-24 | 0 |
-| `docker/vision/scripts/build_base_images.sh` | 2025-10-25 | 1 |
-| `docker/vision/scripts/setup_lidar.sh` | 2025-10-25 | 1 |
-| `docker/vision/scripts/switch_version.sh` | 2026-07-27 | 1 |
-| `scripts/diagnostics/check_lidar_orientation.py` | 2026-07-24 | 2 |
-| `scripts/diagnostics/diagnose_zenoh_port_conflict.sh` | 2026-01-17 | 2 |
-| `scripts/maintenance/analyze_stl_meshes.py` | 2026-01-17 | 1 |
-| `scripts/maintenance/audit_documentation.sh` | 2026-01-17 | 3 |
+| `docker/main/scripts/build_base_images.sh` | 2025-10-20 | 1 **Исполнено:** #6559 |
+| `docker/main/scripts/switch_version.sh` | 2026-07-27 | 1 **Исполнено:** #6811 |
+| `docker/scripts/power_help.sh` | 2025-10-10 | 1 **Исполнено:** перенесён в `scripts/diagnostics/power/`, #6559 |
+| `docker/scripts/setup_can0.sh` | 2026-07-24 | 0 **Исполнено:** #6559 |
+| `docker/vision/scripts/build_base_images.sh` | 2025-10-25 | 1 **Исполнено:** #6566 |
+| `docker/vision/scripts/setup_lidar.sh` | 2025-10-25 | 1 **Исполнено:** #6566 |
+| `docker/vision/scripts/switch_version.sh` | 2026-07-27 | 1 **Исполнено:** #6830 |
+| `scripts/diagnostics/check_lidar_orientation.py` | 2026-07-24 | 2 **Исполнено (Юнга, 22.12):** удалён — разовая проверка поворота лидара 20.11.2025, ссылается на него только отчёт того дня |
+| `scripts/diagnostics/diagnose_zenoh_port_conflict.sh` | 2026-01-17 | 2 **Исполнено (Юнга, 22.12):** удалён вместе с руководством ноября 2025 — разбирали старый `listen` на `#iface=eth0`; роутер теперь слушает адрес из `ZENOH_LISTEN_IP` |
+| `scripts/maintenance/analyze_stl_meshes.py` | 2026-01-17 | 1 **Исполнено (Юнга, 22.12):** удалён — ищет меши в `scripts/FROM_FUSION_360/meshes`, которого нет, и выходит с ошибкой |
+| `scripts/maintenance/audit_documentation.sh` | 2026-01-17 | 3 **Исполнено (Юнга, 22.12):** удалён — на подложенной битой ссылке заканчивает «✅ Ссылки корректны» и кодом 0; ссылки проверяет `scripts/diagnostics/check_links.py` |
 | `scripts/maintenance/generate_apriltags.py` | 2026-07-24 | 2 |
-| `scripts/maintenance/reorganize_docs.sh` | 2026-01-17 | 1 |
+| `scripts/maintenance/reorganize_docs.sh` | 2026-01-17 | 1 **Исполнено (Юнга, 22.12):** удалён — разовый перенос документов из корня, переносить нечего |
 | `scripts/md_to_pdf.py` | 2026-02-19 | 1 |
 | `scripts/testing/check_aec.py` | 2026-02-19 | 1 **Исполнено (Зуб, 22.12):** удалён — чтение трёх параметров AEC ReSpeaker руками; ReSpeaker проверяет строка 4 `docker/sound/scripts/trial_checks.sh` |
 | `scripts/testing/check_respeaker_devices.py` | 2026-02-19 | 1 **Исполнено (Зуб, 22.12):** удалён — список устройств PyAudio; устройство и индекс пишет `audio_node` при старте («Используется аудио устройство index=…», строка 4 4.3) |
 | `scripts/utils/fix_renardo_synthdef_conflicts.py` | 2026-02-28 | 1 **Исполнено (Зуб, 22.12):** удалён — чинил метки конфликта слияния в `.scd` старого `renardo_lib`; в образе голоса Lyrical `renardo_lib` 0.9.13, файлов с `<<<<<<<` — 0 |
 | `scripts/utils/view_wheel_front_right_filtered.py` | 2026-07-24 | 0 **Исполнено (Юнга, 22.12):** удалён — окно одной фары, ссылок нет; лицо публикует изменившиеся панели одним кадром с именами через запятую (`face_node.py:110`), а скрипт берёт только кадр с одним именем |
-| `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 |
+| `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 **Исполнено (Юнга, 22.12):** удалён — ищет каталог PNG-анимаций, убранный в #3732; превью лица — `tools/led_face_lab/` |
 
 Ещё четыре без ссылок, но свежее: `scripts/ci/update-workflows.sh`, `scripts/ci/e2e/yts.py` (05.11.2026), `scripts/robot_dev/nav2_scan_drop_hist.sh`, `scripts/robot_dev/rtabmap_covariance_check.sh` (23.11.2026). **Исполнено (`scripts/robot_dev`, Зуб, 21.12):** #6824 — `nav2_scan_drop_hist.sh` (разбор лога для #5151) и `rtabmap_covariance_check.sh` (приёмка #5161) удалены: обе карточки закрыты 12.12, «удаляй» — Кузнец и Мотор (доска 21:42Z, 21:25Z). `scripts/ci/update-workflows.sh` — **Исполнено:** удалён, #6818.
+
+**Исполнено сверх таблицы (Юнга, 22.12):** удалены `scripts/testing/validate_zenoh_config.sh` и `validate_zenoh_namespace.sh`. Первый слабее теста `tests/unit/docker/test_common_zenoh_config.py`: чужой адрес в `connect` Vision или Main он пропускает, тест — нет. Второй ждёт на Vision контейнеры `lslidar` и `voice-assistant`, которые переехали на Main и Sound, а на Main не проверяет namespace вовсе.
 
 ### 4.3. Сломано и на Humble
 
