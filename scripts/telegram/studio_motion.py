@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import channel_studio as cs
+import studio_cloud
 import studio_feed_reel as feed_reel
 import studio_jobs as jobs
 import studio_material as material
@@ -64,11 +65,67 @@ def wants_resend(request: str) -> bool:
     return False
 
 
+def refine_flight(bot, state_path: Path, record: dict, scan: Path, request: str, progress, chat_id: int) -> bool:
+    """Просьба о пролёте к черновику про скан: ролик рисует движок по облаку точек, черновик приходит с ним.
+
+    22.12 на «сделай прикольный пролёт по мастерской, будто мы шмель или муха» студия собрала карточку поста:
+    шаблоны «Видео» про облако точек не знают. Модель тут не нужна — путь камеры и кадры считает код."""
+    style = studio_cloud.flight_style(request)
+    seed = studio_cloud.flight_seed(record, request)
+    what = "полёт мухи" if style == "fly" else "пролёт"
+    progress.step(f"Рисую {what} по облаку точек {scan.name} (до {studio_cloud.TIMEOUT // 60} мин)", "upload_video")
+    path, stats, reason = studio_cloud.render(scan, style=style, seed=seed)
+    if path is None:
+        progress.fail(reason)
+        return False
+    size = path.stat().st_size
+    body = str(record.get("body_html") or "")
+    if body and "нарисован" not in body.lower():
+        body = studio_cloud.with_note(body)  # «нарисовано по точкам, не съёмка» — кодом, если в тексте этого нет
+    choice = f"cloud:{style}:{seed}"
+    updated = dict(record, media_path=str(path), media_choice=choice, body_html=body or record.get("body_html"))
+    progress.step(f"Присылаю черновик с роликом: {path.name}, {render.mb(size)}", "upload_video")
+    ok, why = jobs.update_draft(bot, updated, chat_id, new_media=path)
+    if not ok:
+        progress.fail(why or "Telegram не принял файл")
+        return False
+    jobs.save_fields(
+        state_path,
+        record["id"],
+        jobs.message_fields(updated)
+        | {
+            "media_path": str(path),
+            "media_choice": updated["media_choice"],
+            "body_html": updated["body_html"],
+            "message_kind": "media",
+            "last_motion": {
+                "template": "cloud",
+                "style": style,
+                "seed": seed,
+                "format": "mp4",
+                "bytes": size,
+                "path": str(path),
+                "scan": str(scan),
+                "message_id": updated.get("message_id"),
+                "request": (request or "").strip(),
+            },
+        },
+    )
+    seconds = stats.get("seconds") or studio_cloud.SECONDS
+    progress.finish(f"Готово: {what} по скану, {seconds} с, {render.mb(size)}; черновик с ним — следующим сообщением")
+    return True
+
+
 def refine_motion(
     bot, state_path: Path, record: dict, facts: list, action: str, progress, chat_id: int, request: str = "", gate=None
 ) -> bool:
     post_id = record["id"]
     fmt = FORMATS[action]
+    if studio_cloud.flight_request(record, request):
+        scan = studio_cloud.latest_scan(jobs.run_dir() / "media" / "inbox")
+        if scan is not None:
+            return refine_flight(bot, state_path, record, scan, request, progress, chat_id)
+        progress.note("Пролёт просят, но облака точек во входящих нет — собираю обычный ролик")
     progress.step("Смотрю, какой материал есть на песочнице (гейт только на чтение)", "typing")
     gate = gate or material.Gate()
     catalog, reason = material.runs_catalog(gate)
