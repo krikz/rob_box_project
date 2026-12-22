@@ -677,10 +677,10 @@ cpu_ticks() {
 }
 
 check_load() {
-    local container pid comm rest name ticks after hz rows shown
+    local container pid rest name ticks after hz rows shown
     local -a argv=() pids=() names=() before=()
     for container in "${LOAD_CONTAINERS[@]}"; do
-        while read -r pid comm rest; do
+        while read -r pid _ rest; do
             [[ "$pid" =~ ^[0-9]+$ ]] || continue
             read -r -a argv <<<"$rest"
             name=$(process_name "${argv[@]}")
