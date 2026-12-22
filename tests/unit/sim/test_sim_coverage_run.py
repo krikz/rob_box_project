@@ -254,6 +254,51 @@ def test_finish_reports_motion(coverage_run, tmp_path):
     assert "moving_s=10.0 moving_pct=50.0% moved_m=1.0 avg_mps=0.050 moving_mps=0.100" in line
 
 
+class _Goals:
+    """nav_msgs/Goals: заголовок и список поз."""
+
+    def __init__(self, goals=()):
+        self.header = types.SimpleNamespace(frame_id="")
+        self.goals = list(goals)
+
+
+class _ThroughPosesGoal:
+    """Цель NavigateThroughPoses в Nav2 1.5: в ``poses`` ложится только nav_msgs/Goals, как у настоящего клиента."""
+
+    def __init__(self):
+        self._poses = _Goals()
+
+    @property
+    def poses(self):
+        return self._poses
+
+    @poses.setter
+    def poses(self, value):
+        assert isinstance(value, _Goals), f"poses: nav_msgs/Goals, а не {type(value).__name__}"
+        self._poses = value
+
+
+def test_lane_goal_carries_nav_msgs_goals(coverage_run, monkeypatch):
+    """Lyrical, 22.12: список поз ронял coverage_run на первой же полосе проверкой в C (Assertion в _goals_s.c)."""
+    route = sys.modules["route"]
+    sent = []
+
+    def fake_send(n, cl, name, goal, target, last_pose, timeout, stop):
+        sent.append((goal.poses, last_pose))
+        n.poses_remaining = 1
+        return "STATUS_SUCCEEDED", 0, ("PASS", [])
+
+    monkeypatch.setattr(sys.modules["nav_msgs.msg"], "Goals", _Goals, raising=False)
+    monkeypatch.setattr(route, "NavigateThroughPoses", types.SimpleNamespace(Goal=_ThroughPosesGoal))
+    monkeypatch.setattr(route, "_pose", lambda x, y, yaw: (x, y, yaw))
+    monkeypatch.setattr(route, "_send", fake_send)
+    node = types.SimpleNamespace(poses_remaining=0)
+    lane = [(0.0, 1.0, 0.0), (2.0, 1.0, 0.0)]
+    assert route.run_lane(node, None, "L0000_c0l0", lane, 45.0) == ("STATUS_SUCCEEDED", 0, 1)
+    ((poses, last_pose),) = sent
+    assert poses.goals == lane and poses.header.frame_id == "map" and last_pose == lane[-1]
+
+
 # ── проход по периметру (#4607): подъезд NavigateToPose + путь FollowPath ─────────────────────────────
 
 
@@ -445,3 +490,31 @@ def test_approach_outside_checker_tolerance_still_starts_the_lane(coverage_run, 
     assert why == ""
     assert lanes == [("L0000_c0l0", 1)]
     assert [(o.name, o.result) for o in outcomes] == [("L0000_c0l0a", "OUTSIDE_TOLERANCE"), ("L0000_c0l0", "SUCCEEDED")]
+
+
+def test_follow_path_goal_is_judged_with_its_end_yaw(coverage_run, monkeypatch):
+    """GOAL_END судит цель и по курсу (#6825): конец нырка без курса ронял периметр на первом же пути (IndexError)."""
+    route = sys.modules["route"]
+    monkeypatch.setattr(coverage_run, "FollowPath", types.SimpleNamespace(Goal=types.SimpleNamespace))
+    monkeypatch.setattr(
+        coverage_run, "NavPath", lambda: types.SimpleNamespace(header=types.SimpleNamespace(frame_id=""), poses=[])
+    )
+    monkeypatch.setattr(coverage_run, "_pose", lambda x, y, yaw: (x, y, yaw))
+    monkeypatch.setattr(route.rclpy, "spin_until_future_complete", lambda *a, **kw: None, raising=False)
+    monkeypatch.setattr(route, "_wait_result", lambda *a, **kw: "STATUS_SUCCEEDED")
+    handle = types.SimpleNamespace(accepted=True)
+    client = types.SimpleNamespace(
+        send_goal_async=lambda goal, feedback_callback: types.SimpleNamespace(result=lambda: handle)
+    )
+    node = types.SimpleNamespace(
+        gt=(2.0, 1.0, 91.0),
+        em_episodes=3,
+        recoveries=0,
+        on_fb=None,
+        simt=lambda: 1.0,
+        map_pose=lambda: (2.0, 1.0, 90.0),
+    )
+    path = [(2.0, 0.0, math.pi / 2), (2.0, 1.0, math.pi / 2)]
+    assert coverage_run.run_follow(node, client, "P0000f", path, 45.0) == ("STATUS_SUCCEEDED", 0)
+    node.gt = (2.0, 1.0, 0.0)  # доехал, но смотрит не туда
+    assert coverage_run.run_follow(node, client, "P0000f", path, 45.0) == ("OUTSIDE_TOLERANCE", 0)
