@@ -15,6 +15,20 @@ SURE = SpeakerRef(person_ref="spk-boris", name="Борис", name_state="confirm
 LOG = SimpleNamespace(info=lambda _m: None, warning=lambda _m: None)
 
 
+class _Log:
+    """Логгер ноды для теста: предупреждения памяти копятся. Сбой профиля SpeakerMemory глотает (память не валит ход),
+    и без них упавший тест говорит только «нет dialog_count» (флак в CI 22.12, #6906) - теперь и почему."""
+
+    def __init__(self) -> None:
+        self.warnings: list = []
+
+    def info(self, _message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        self.warnings.append(message)
+
+
 def _facts_db(path, rows):
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE IF NOT EXISTS voice_facts (id INTEGER PRIMARY KEY, fact TEXT, category TEXT, "
@@ -29,7 +43,12 @@ def _facts_db(path, rows):
 def _memory(tmp_path, rows=(), *, e2e=False, e2e_rows=()):
     return SpeakerMemory(str(tmp_path / "harness_voice.db"), _facts_db(tmp_path / "voice_memory.db", rows),
                          e2e_facts_db=_facts_db(tmp_path / "voice_memory.e2e.db", e2e_rows),
-                         is_e2e=lambda: e2e, log=LOG)
+                         is_e2e=lambda: e2e, log=_Log())
+
+
+def _warnings(memory):
+    """Что память сказала в журнал (пусто - сбоя не было)."""
+    return memory._log.warnings
 
 
 def _section(memory, speaker=SURE):
@@ -40,15 +59,18 @@ def test_sure_speaker_gets_dialog_count_and_own_facts(tmp_path):
     memory = _memory(tmp_path, [("любит чай", "spk-boris", 2), ("не ест лук", "spk-boris", 3),
                                 ("любит кофе", "spk-sasha", 4), ("общий безымянный", None, 5)])
     block = _section(memory)
-    assert block == {"dialog_count": 1, "facts": ["не ест лук", "любит чай"]}  # свежие первыми, чужих и общих нет
+    # свежие первыми, чужих и общих нет
+    assert block == {"dialog_count": 1, "facts": ["не ест лук", "любит чай"]}, _warnings(memory)
     assert "<speaker_memory>" in build_context({"speaker_memory": block})
 
 
 def test_dialog_count_grows_per_turn_and_survives_restart(tmp_path):
     """Профиль - шов v1 (``note_seen``) в harness_voice.db: счётчик растёт и переживает новый экземпляр ноды."""
     memory = _memory(tmp_path)
-    assert [_section(memory)["dialog_count"] for _ in range(3)] == [1, 2, 3]
-    assert _section(_memory(tmp_path))["dialog_count"] == 4
+    counts = [(_section(memory) or {}).get("dialog_count") for _ in range(3)]
+    assert counts == [1, 2, 3], _warnings(memory)
+    again = _memory(tmp_path)
+    assert (_section(again) or {}).get("dialog_count") == 4, _warnings(again)
 
 
 def test_not_confirmed_speaker_is_not_profiled(tmp_path):
@@ -72,7 +94,8 @@ def test_e2e_leaves_the_live_databases_untouched(tmp_path):
     live = tmp_path / "voice_memory.db"
     before = live.read_bytes()
     first, second = _section(memory), _section(memory)
-    assert (first, second) == ({"dialog_count": 1, "facts": ["факт e2e"]}, {"dialog_count": 2, "facts": ["факт e2e"]})
+    expected = ({"dialog_count": 1, "facts": ["факт e2e"]}, {"dialog_count": 2, "facts": ["факт e2e"]})
+    assert (first, second) == expected, _warnings(memory)
     assert not (tmp_path / "harness_voice.db").exists() and live.read_bytes() == before
 
 
