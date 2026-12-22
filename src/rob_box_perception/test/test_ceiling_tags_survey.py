@@ -27,9 +27,9 @@ from rob_box_perception.ceiling_tags_survey_node import (
     SurveyRunner,
     next_step,
     surveyed_map,
-    write_atomically,
 )
 from rob_box_perception.tag_relocalization import Transform, _quat_from_matrix
+from rob_box_perception.utils.atomic_file import write_atomically
 
 
 def frame(x, y, z, ex, ey, ez):
@@ -307,7 +307,11 @@ def test_the_surveyed_file_is_taken_for_its_own_map_only(tmp_path):
     survey = CeilingTagSurvey()
     drive(survey, straight(0.0, 3.0, 0.0), {107: TAG_A})
     out = tmp_path / "ceiling_tags" / "place-test.tags.json"
-    runner = SurveyRunner(survey, {}, None, lambda text: write_atomically(out, text), print, surveyed, lambda: surveyed)
+
+    def write(text):
+        write_atomically(out, text.encode("utf-8"))
+
+    runner = SurveyRunner(survey, {}, None, write, print, surveyed, lambda: surveyed)
     assert runner.flush() == 1
     require_same_map(load_message(out), str(db))
     shoot(MAP.first_node + 3600.0)
@@ -320,14 +324,6 @@ def test_next_step_is_a_ready_command():
         ": docker cp /dev/shm/ceiling_tags/place-a/rtabmap.tags.json rtabmap:/maps/place-a/rtabmap.tags.json"
     )
     assert "docker cp" not in next_step("/tmp/bench.tags.json", MAP.db)  # этот файл виден только в контейнере
-
-
-def test_write_atomically_leaves_no_half_file(tmp_path):
-    target = tmp_path / "ceiling_tags" / "place-test.tags.json"
-    write_atomically(target, "{}\n")
-    write_atomically(target, '{"tags": {}}\n')
-    assert target.read_text(encoding="utf-8") == '{"tags": {}}\n'
-    assert [p.name for p in target.parent.iterdir()] == ["place-test.tags.json"]
 
 
 # -- издатель раскладки -------------------------------------------------------------------------------------------
