@@ -365,10 +365,44 @@ def test_stand_without_the_steering_service_is_still_trouble() -> None:
 
 
 def test_after_the_stand_silence_counts_again() -> None:
-    """Стенд снят, а одометрии нет — обычные правила: минута, перезапуск ворот."""
+    """Стенд снят, а одометрии нет — обычные правила, но после отсрочки стенда: последний /hil/state в 295 с,
+    отсрочка 120 с (до 415 с), затем минута беды — перезапуск ворот в 475 с."""
     world = World(healthy=((0.0, 30.0),), trouble="silent_on_stand", hil=((30.0, 300.0),))
     _drive(world, 600)
-    assert world.restarts == [360]
+    assert world.restarts == [475]
+
+
+def test_sim_restart_between_stand_runs_is_still_the_stand() -> None:
+    """22.12.2026 08:39–08:45Z: между прогонами стенда сим перезапускается — /hil/state молчит 50–60 с, одометрия на
+    секунды дольше: на волосок от минуты беды. Пока стенд был недавно — ворота не трогаем (окна по 75 с и 85 с)."""
+    runs = ((0.0, 100.0), (175.0, 300.0), (385.0, 500.0), (590.0, 700.0))
+    world = World(trouble="silent_on_stand", hil=runs)
+    lines = _drive(world, 800)
+    assert world.restarts == []
+    gap = [line for at, line in lines if 100.0 <= at < 175.0]
+    assert gap == [] or all("ворота не трогаю" in line for line in gap)
+    assert not any(line.startswith("робот молчит") for _, line in lines)
+    # Окно длиннее отсрочки — уже не стенд: минута беды после её конца, как без стенда.
+    long_gap = World(trouble="silent_on_stand", hil=((0.0, 100.0), (400.0, 500.0)))
+    _drive(long_gap, 400)
+    assert long_gap.restarts == [275]
+
+
+def test_stand_grace_line_says_how_long_ago_the_stand_was() -> None:
+    def seen(age_ms: int, service: str = "ok", hil_on: bool = False) -> object:
+        return wd.Observation(
+            links=(GATE_LINK,), robot_age_ms=age_ms, supervisor_service=service, router_health="healthy", hil_on=hil_on
+        )
+
+    watchdog = wd.Watchdog(wd.Settings())
+    watchdog.step(0.0, seen(40, hil_on=True))
+    watchdog.step(5.0, seen(40))
+    line = watchdog.step(10.0, seen(60000)).lines[-1]
+    assert line.startswith("стенд HIL был 10 с назад (сим перезапускается между прогонами или стенд снимают)")
+    assert line.endswith("— ворота не трогаю")
+    # Служба руля пропала — беда и в отсрочке стенда (#5772).
+    line = watchdog.step(15.0, seen(40, service="missing")).lines[-1]
+    assert line.startswith("служба руля supervisor/execute консоли не видна")
 
 
 def _steps(observations: list, settings=None) -> list:
@@ -650,6 +684,7 @@ def test_defaults_point_where_the_site_stack_is() -> None:
         ({"SITE_GATE_LINK_PORT": "70000"}, "SITE_GATE_LINK_PORT"),
         ({"SITE_GATE_LINK_PORT": "74.5"}, "SITE_GATE_LINK_PORT"),
         ({"SITE_WATCHDOG_SILENCE_S": "минута"}, "SITE_WATCHDOG_SILENCE_S"),
+        ({"SITE_WATCHDOG_HIL_GRACE_S": "две минуты"}, "SITE_WATCHDOG_HIL_GRACE_S"),
         ({"SITE_WATCHDOG_COOLDOWN_S": "0"}, "SITE_WATCHDOG_COOLDOWN_S"),
         ({"SITE_WATCHDOG_MAX_ATTEMPTS": "2.5"}, "SITE_WATCHDOG_MAX_ATTEMPTS"),
     ],
