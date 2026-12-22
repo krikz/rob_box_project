@@ -155,6 +155,17 @@ same_commit() {
     [ -n "$1" ] && [ -n "$2" ] && { [ "${1:0:${#2}}" = "$2" ] || [ "${2:0:${#1}}" = "$1" ]; }
 }
 
+same_content() {
+    # same_content <тег набора> <тег службы>: те же слои и тот же конфиг образа. ID в хранилище containerd — дайджест
+    # индекса, а buildx кладёт в индекс аттестацию сборки: образ, собранный заново из кэша (слои и конфиг те же), получает
+    # новый ID. Набор №8 22.12: ros2-control под dev-7619a50 (выкатка оставила прежний тег — входы образа не менялись),
+    # под dev-86d3119 — другой ID при тех же 40 слоях и конфиге; сверка по ID давала ложный FAIL строки 1.
+    local expected actual
+    expected=$(docker image inspect -f '{{json .RootFS.Layers}}|{{json .Config}}' "$1" 2>/dev/null)
+    actual=$(docker image inspect -f '{{json .RootFS.Layers}}|{{json .Config}}' "$2" 2>/dev/null)
+    [ -n "$expected" ] && [ "$expected" = "$actual" ]
+}
+
 check_containers() {
     local name line status health restarts image image_id tag channel same candidate_channels problems="" warn=""
     local -a commits=() channels=() names=() refs=() ids=()
@@ -224,7 +235,8 @@ check_containers() {
             same=""
             for channel in $(printf '%s\n' $candidate_channels "${channels[$i]}" | awk '!seen[$0]++'); do
                 expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*-*}-$channel-$candidate" 2>/dev/null)
-                if [ -n "$expected_id" ] && [ "$expected_id" = "${ids[$i]}" ]; then
+                if [ -n "$expected_id" ] && { [ "$expected_id" = "${ids[$i]}" ] \
+                    || same_content "${refs[$i]%-*-*}-$channel-$candidate" "${refs[$i]}"; }; then
                     same=1
                     break
                 fi
