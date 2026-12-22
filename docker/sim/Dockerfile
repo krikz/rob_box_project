@@ -10,8 +10,8 @@
 #
 # Сборка из корня репо:
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
-# Пересобирать после правки плагина дерева Nav2 (docker/main/nav2/*.cpp, *.hpp): nav2 в симе с образом,
-# собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484).
+# Пересобирать после правки Nav2 робота (docker/main/nav2/: плагин дерева, патчи, шаги их сборки): nav2 в симе с
+# образом, собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484, #4560).
 #
 # Отличия от образов робота (arm64, ghcr.io/krikz/rob_box_base:*):
 #   * rtabmap — бинарь ros-lyrical-rtabmap-ros из репозитория ROS (0.23.14), а не
@@ -90,6 +90,17 @@ from controller_manager_msgs.srv import ListControllers; \
 rclpy.init(); node = rclpy.create_node('abi_check'); \
 node.create_client(ListControllers, '/abi_check/list_controllers'); \
 node.destroy_node(); rclpy.shutdown(); print('controller_manager_msgs typesupport ok')"
+
+# Nav2 — с патчами робота (#4560, #6302). Пакеты выше — Nav2 1.5.4 как в apt, а образ робота пересобирает из исходников
+# со своими патчами контроллер, NavFn и слои карты: до этого слоя чистый сим ездил не тем Nav2, что робот. Копии шагов
+# нет: robot_nav2_patches.py читает docker/main/nav2/Dockerfile и выполняет шаги патчей отсюда. В образе остаётся
+# отметка — sha256 патчей и шагов; её сверяет с чекаутом docker/sim/nav2_plugin_fresh.sh перед стартом nav2.
+# Место слоя: после dist-upgrade (библиотеки ложатся на ту версию Nav2, что останется в образе) и до исходников сима
+# (их правка Nav2 не пересобирает).
+COPY docker/main/nav2/Dockerfile docker/main/nav2/*.patch /tmp/robot-nav2/
+COPY docker/sim/robot_nav2_patches.py /tmp/robot_nav2_patches.py
+RUN python3 /tmp/robot_nav2_patches.py build /tmp/robot-nav2 --mark /opt/rob_box/nav2_patches.sha256 \
+    && rm -rf /tmp/robot-nav2 /tmp/robot_nav2_patches.py
 
 WORKDIR /ws
 COPY src/rob_box_description /ws/src/rob_box_description
