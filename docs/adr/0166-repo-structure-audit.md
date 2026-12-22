@@ -151,15 +151,15 @@
 
 ### 5.3 Живые по назначению, но без ссылок — оставить
 
-Ручные утилиты, которые человек зовёт из терминала: `scripts/md_to_pdf.py`, `scripts/av27_voice_picker_smoke.py` (WS-смоук Quest), `scripts/testing/check_aec.py`, `check_respeaker_devices.py`, `scripts/maintenance/cleanup_dead_voice_dbs.sh`, `scripts/setup/setup_sound_pi.sh`, `scripts/station/inventory.sh`, `scripts/robot_dev/tgsend.sh`, `scripts/diagnostics/watchdog-tts.sh`, `tune.sh`, `voice_e2e_dialog.sh`, `scripts/utils/fix_renardo_synthdef_conflicts.py` (Renardo жив: `docker/sound/supercollider`), `scripts/music/research/theme_gate_regression.py`, `scripts/migrations/migrate_voice_memory_unify.py` (разовая миграция 010 — **догадка**: на роботе уже применена; удалить после проверки БД, вопрос №7).
+Ручные утилиты, которые человек зовёт из терминала: `scripts/md_to_pdf.py`, `scripts/av27_voice_picker_smoke.py` (WS-смоук Quest), `scripts/testing/check_aec.py`, `check_respeaker_devices.py`, `scripts/maintenance/cleanup_dead_voice_dbs.sh`, `scripts/setup/setup_sound_pi.sh`, `scripts/station/inventory.sh`, `scripts/robot_dev/tgsend.sh`, `scripts/diagnostics/watchdog-tts.sh`, `tune.sh`, `voice_e2e_dialog.sh`, `scripts/utils/fix_renardo_synthdef_conflicts.py` (Renardo жив: `docker/sound/supercollider`), `scripts/music/research/theme_gate_regression.py`, `scripts/migrations/migrate_voice_memory_unify.py` (разовая миграция 010 — **догадка**: на роботе уже применена; удалить после проверки БД, вопрос №7). **22.12.2026:** `md_to_pdf.py` и `av27_voice_picker_smoke.py` удалены: из чекаута оба падают на импорте.
 
 ### 5.4 Структурные огрызки `scripts/`
 
 - **Три проверялки ссылок**: `scripts/diagnostics/check_links.py`, `check_broken_links.sh`, `fix_broken_links.py` (0 ссылок из кода). ADR-0163 §5 требует link-check в каждом PR переноса — оставить одну (`check_links.py`), две удалить.
 - **`scripts/dialog/` и `scripts/dialogue/`** — два каталога про одно (диалог v2 без робота). `dialogue/` — 4 файла консоли поверх `dialog/dry_stand.py`. Слить в `scripts/dialog/console/` (правка `G-Dialog-Core-Package.yml`, `packaging/`, README).
-- **`scripts/tests/`** (2 yaml-фикстуры cold-start) рядом с `scripts/testing/` — перенести в `tests/vision/cold_start/fixtures/` (правка `vision-cold-start-test.yml:98` и `paths:`).
-- **Корень `scripts/`**: `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh` — разложить по подкаталогам (`testing/`, `docs/`, `monitoring/`). **22.12.2026:** `vision_pi_healthcheck.sh` не перенесён, а заменён — `scripts/monitoring/board_snapshot.sh`.
-- `scripts/README.md` описывает `patch_*_workflows.sh` как живые — поправить вместе с §5.1.
+- **`scripts/tests/`** (2 yaml-фикстуры cold-start) рядом с `scripts/testing/` — перенести в `tests/vision/cold_start/fixtures/` (правка `vision-cold-start-test.yml:98` и `paths:`). **22.12.2026:** перенесены.
+- **Корень `scripts/`**: `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh` — разложить по подкаталогам (`testing/`, `docs/`, `monitoring/`). **22.12.2026:** `vision_pi_healthcheck.sh` не перенесён, а заменён — `scripts/monitoring/board_snapshot.sh`; первые два удалены.
+- `scripts/README.md` описывает `patch_*_workflows.sh` как живые — поправить вместе с §5.1. **22.12.2026:** переписан, таблицу каталогов сверяет `tests/unit/docs/test_scripts_readme.py`.
 
 ---
 
