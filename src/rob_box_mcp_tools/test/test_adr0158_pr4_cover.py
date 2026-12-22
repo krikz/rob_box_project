@@ -30,7 +30,7 @@ from .test_engine_session import _rig
 from .test_gen_library_cache import FakeProvider
 from .test_issue_3604_composer_filter import HITS, _both
 from .test_piece_fail_open import Scores
-from melodies import LONG, SHORT  # noqa: E402  (путь добавлен test_piece_fail_open)
+from .melodies import LONG, SHORT
 
 pytestmark = pytest.mark.unit
 

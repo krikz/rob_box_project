@@ -254,7 +254,7 @@ def _request(archive, llm, history):
 
     from .test_engine_session import _rig
     from .test_piece_fail_open import Scores, _records
-    from melodies import LONG, SHORT  # noqa: E402  (путь добавлен test_piece_fail_open)
+    from .melodies import LONG, SHORT
 
     table = {"rideofth": ("Ride Of The Valkyries", LONG, "Wagner"), "theride": ("The Ride", SHORT, "Wagner"),
              "weddingm": ("Wedding March", SHORT, "Wagner")}
