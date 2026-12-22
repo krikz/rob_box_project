@@ -259,6 +259,10 @@ class TelegramNode(Node):
         # падал AttributeError на любом голосовом вне /radio (issue найден 03.09).
         self.declare_parameter("voice_stt_method", "yandex")
         self.declare_parameter("voice_stt_language", "ru-RU")
+        # Пределы кнопок «Движение» — выпали тем же W8: правка telegram_bot.yaml ни на что не влияла.
+        self.declare_parameter("max_linear_speed", 0.3)
+        self.declare_parameter("max_angular_speed", 0.5)
+        self.declare_parameter("move_duration", 0.5)
         p = self.get_parameter
         self.camera_topic, self.camera_depth_topic, self.camera_up_topic = (
             p("camera_topic").value,
@@ -267,6 +271,9 @@ class TelegramNode(Node):
         )
         self.voice_stt_method: str = p("voice_stt_method").value
         self.voice_stt_language: str = p("voice_stt_language").value
+        self.max_linear_speed = float(p("max_linear_speed").value)
+        self.max_angular_speed = float(p("max_angular_speed").value)
+        self.move_duration = float(p("move_duration").value)
         self.camera_cache = CameraCache(ttl=p("camera_cache_ttl").value)
         self.latest_map_grid = self._active_chat_id = self._telegram_app = None
         # Issue #1195 — echo path (LLM replies back into the chat).

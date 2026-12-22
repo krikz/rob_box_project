@@ -32,15 +32,6 @@ else
     echo "⚠ YANDEX_API_KEY не задан — голосовые сообщения могут не работать"
 fi
 
-# Проверка LLM API
-if [ -n "${DEEPSEEK_API_KEY}" ]; then
-    echo "✓ DEEPSEEK_API_KEY задан (LLM chat)"
-elif [ -n "${MIMO_API_KEY}" ]; then
-    echo "✓ MIMO_API_KEY задан (LLM chat fallback)"
-else
-    echo "⚠ LLM API ключ не задан — чат будет недоступен"
-fi
-
 echo "=========================================="
 echo "  Запуск Telegram бота..."
 echo "=========================================="

@@ -3,6 +3,9 @@
 
 import unittest
 
+from telegram import InlineKeyboardMarkup
+
+from rob_box_telegram import keyboard_layouts
 from rob_box_telegram.keyboard_layouts import (
     MAIN_MENU_KEYBOARD,
     MOVE_VELOCITIES,
@@ -62,6 +65,29 @@ class TestKeyboardStructure(unittest.TestCase):
     def test_main_menu_has_buttons(self):
         rows = MAIN_MENU_KEYBOARD.inline_keyboard
         self.assertGreater(len(rows), 0)
+
+    def test_arrow_points_where_the_robot_goes(self):
+        """По вертикали стрелка — знак линейной скорости, по горизонтали — знак угловой (влево = плюс)."""
+        arrows = {
+            "⬆": (1, 0), "⬇": (-1, 0), "⬅": (0, 1), "➡": (0, -1),
+            "↖": (1, 1), "↗": (1, -1), "↙": (-1, 1), "↘": (-1, -1),
+        }
+        captions = {button.callback_data: button.text for row in MOVEMENT_KEYBOARD.inline_keyboard for button in row}
+        for direction, speeds in MOVE_VELOCITIES.items():
+            if direction == "stop":
+                continue
+            with self.subTest(direction):
+                signs = tuple((speed > 0) - (speed < 0) for speed in speeds)
+                self.assertEqual(arrows[captions[f"move:{direction}"][0]], signs)
+
+    def test_captions_have_no_broken_characters(self):
+        """«Глубина» и «Статус» с марта показывали U+FFFD вместо значка."""
+        keyboards = {name: value for name, value in vars(keyboard_layouts).items()
+                     if isinstance(value, InlineKeyboardMarkup)}
+        self.assertIn("MAIN_MENU_KEYBOARD", keyboards)
+        broken = [(name, button.text) for name, keyboard in keyboards.items()
+                  for row in keyboard.inline_keyboard for button in row if "\ufffd" in button.text]
+        self.assertEqual(broken, [])
 
 
 if __name__ == "__main__":

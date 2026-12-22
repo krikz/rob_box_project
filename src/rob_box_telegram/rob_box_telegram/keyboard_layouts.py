@@ -10,22 +10,40 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 # ─── Movement Control Pad ────────────────────────────────────────────────────
 
+# Стрелка направления — одна на кнопку и на ответ пульта: вверх/вниз — знак линейной скорости,
+# влево/вправо — знак угловой (влево = против часовой).
+MOVE_ARROWS = {
+    "forward": "⬆️",
+    "backward": "⬇️",
+    "left": "⬅️",
+    "right": "➡️",
+    "forward_left": "↖️",
+    "forward_right": "↗️",
+    "backward_left": "↙️",
+    "backward_right": "↘️",
+}
+
+
+def _move_button(direction: str, caption: str = "") -> InlineKeyboardButton:
+    return InlineKeyboardButton(f"{MOVE_ARROWS[direction]} {caption}".strip(), callback_data=f"move:{direction}")
+
+
 MOVEMENT_KEYBOARD = InlineKeyboardMarkup(
     [
         [
-            InlineKeyboardButton("↗️", callback_data="move:forward_left"),
-            InlineKeyboardButton("⬆️ Вперёд", callback_data="move:forward"),
-            InlineKeyboardButton("↘️", callback_data="move:forward_right"),
+            _move_button("forward_left"),
+            _move_button("forward", "Вперёд"),
+            _move_button("forward_right"),
         ],
         [
-            InlineKeyboardButton("⬅️ Влево", callback_data="move:left"),
+            _move_button("left", "Влево"),
             InlineKeyboardButton("⏹ Стоп", callback_data="move:stop"),
-            InlineKeyboardButton("➡️ Вправо", callback_data="move:right"),
+            _move_button("right", "Вправо"),
         ],
         [
-            InlineKeyboardButton("↙️", callback_data="move:backward_left"),
-            InlineKeyboardButton("⬇️ Назад", callback_data="move:backward"),
-            InlineKeyboardButton("↘️", callback_data="move:backward_right"),
+            _move_button("backward_left"),
+            _move_button("backward", "Назад"),
+            _move_button("backward_right"),
         ],
         [
             InlineKeyboardButton("📸 Фото", callback_data="quick:photo"),
@@ -44,11 +62,11 @@ MAIN_MENU_KEYBOARD = InlineKeyboardMarkup(
             InlineKeyboardButton("📸 Потолок", callback_data="quick:photo_up"),
         ],
         [
-            InlineKeyboardButton("� Глубина", callback_data="quick:photo_depth"),
+            InlineKeyboardButton("🔵 Глубина", callback_data="quick:photo_depth"),
             InlineKeyboardButton("🗺 Карта", callback_data="quick:photo_map"),
         ],
         [
-            InlineKeyboardButton("�📊 Статус", callback_data="quick:status"),
+            InlineKeyboardButton("📊 Статус", callback_data="quick:status"),
             InlineKeyboardButton("📍 Позиция", callback_data="quick:pose"),
         ],
         [

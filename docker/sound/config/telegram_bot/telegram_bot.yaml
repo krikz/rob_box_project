@@ -2,10 +2,13 @@
 # Монтируется в контейнер как /config/telegram_bot/telegram_bot.yaml
 telegram_node:
   ros__parameters:
-    # Movement safety limits
-    max_linear_speed: 0.3      # m/s
-    max_angular_speed: 0.5     # rad/s
-    move_duration: 0.5         # seconds per button press
+    # Пределы кнопок «Движение». Сами кнопки просят не больше 0,2 м/с и 0,4 рад/с (keyboard_layouts.py):
+    # предел ниже — робот поедет медленнее, выше — ничего не меняет.
+    max_linear_speed: 0.3      # м/с
+    max_angular_speed: 0.5     # рад/с
+    # Сколько едет от одного нажатия, с. Дольше 0,5 не выйдет: команда уходит один раз, и контроллер колёс
+    # через 0,5 с без новых сам тормозит (cmd_vel_timeout в controller_manager.yaml на Main).
+    move_duration: 0.5
 
     # Camera topics
     # NOTE: with i_rs_compat: true, oak-d renames rgb→color
@@ -22,6 +25,3 @@ telegram_node:
     # Voice message STT
     voice_stt_method: "yandex"  # yandex | whisper
     voice_stt_language: "ru-RU"
-
-    # Telegram polling
-    telegram_poll_timeout: 30   # seconds
