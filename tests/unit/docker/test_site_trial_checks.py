@@ -284,3 +284,22 @@ def test_tables_row_on_the_site_machine_reads_the_site_router_without_ssh(monkey
     assert row.verdict == "PASS" and "--site-ssh" not in calls[0]
     checks.tables_row("ros2@site", "ros2@main")
     assert calls[1][-2:] == ["--site-ssh", "ros2@site"]
+
+
+def test_ssh_options_of_the_deploy_runner_are_passed_to_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Шаг выкатки отдаёт свой $SSH_OPTS одной строкой: файл настроек и ключи — перед ключами скрипта."""
+    seen = {}
+    monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
+    monkeypatch.setattr(
+        checks, "collect", lambda site, gateway: seen.setdefault("options", list(checks.SSH_OPTIONS)) and []
+    )
+    options = "-F /runner/_work/_temp/robbox_ssh_config -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+    assert checks.main(["--site-local", "--gateway-ssh", "ros2@robbox-main", "--ssh-options", options]) == 0
+    assert seen["options"][:6] == options.split()
+    assert seen["options"][6:] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+
+
+def test_healthz_is_read_inside_the_console_container() -> None:
+    """У раннера выкатки своего curl может не быть; в образе консоли он есть (им ходит её healthcheck)."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert 'f"docker exec {CONSOLE} curl -s --max-time 5 {HEALTHZ}"' in source
