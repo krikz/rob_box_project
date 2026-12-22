@@ -1,4 +1,4 @@
-"""tools/diagnostics/vesc_can_plot.py — разбор журнала CAN VESC в скорость и ток по колёсам (#4283).
+"""scripts/diagnostics/vesc_can_plot.py — разбор журнала CAN VESC в скорость и ток по колёсам (#4283).
 
 Кадры собираются здесь по формату прошивки VESC (big-endian, масштабы статусов 1/4/5 и SET_DUTY), а не
 берутся из модуля: если разбор в модуле поедет, тест это заметит. Колёса и передача — из настоящего xacro.
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-TOOL = REPO / "tools" / "diagnostics" / "vesc_can_plot.py"
+TOOL = REPO / "scripts" / "diagnostics" / "vesc_can_plot.py"
 
 
 @pytest.fixture(scope="module")

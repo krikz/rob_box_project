@@ -62,8 +62,8 @@
 ## Справочно: формулы драйвера
 
 Скорость колеса из eRPM в `vesc_nexus`: \( \omega_{колеса} = \frac{\mathrm{eRPM}}{60 \cdot p \cdot i} \cdot 2\pi \),
-где \( p \) — пары полюсов (`poles` / 2 = 15), \( i \) — `gear_ratio`. Проверка формул без робота —
-`tools/diagnostics/odometry_diagnostic.py`.
+где \( p \) — пары полюсов (`poles` / 2 = 15), \( i \) — `gear_ratio`. По этой же формуле скорость колёс из
+журнала CAN считает `scripts/diagnostics/vesc_can_plot.py`.
 
 ---
 

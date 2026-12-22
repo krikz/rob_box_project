@@ -76,7 +76,7 @@ diff_drive_controller:
 - [VESC_ODOMETRY_ANALYSIS.md](VESC_ODOMETRY_ANALYSIS.md) - технический анализ
 
 ### Инструменты
-- [odometry_diagnostic.py](../../tools/odometry_diagnostic.py) - проверка формул
+- `odometry_diagnostic.py` - проверка формул (удалён 22.12.2026: скорость считал без редуктора)
 
 ---
 
