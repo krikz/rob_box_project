@@ -56,6 +56,11 @@ updates:
       # pyusb: закреплён 1.0.2 после проверки ReSpeaker (DOA/VAD, кольцо; #6403) — 1.3.x на плате не пробовали.
       # Бамп dependabot (#6832, 21.12.2026) прошёл бы CI: плату CI не видит. Обновлять руками с проверкой 4.3.
       - dependency-name: "pyusb"
+      # protobuf: рамка <7 — требование yandexcloud (docker/sound/voice_base/requirements.txt, рамка protobuf);
+      # бампы #6832 и #6882 переписывали её в >=7 вместе с комментарием. Мажор — руками, когда yandexcloud
+      # разрешит protobuf 7; патчи 6.x идут как обычно.
+      - dependency-name: "protobuf"
+        update-types: ["version-update:semver-major"]
     groups:
       python-deps:
         patterns: ["*"]
