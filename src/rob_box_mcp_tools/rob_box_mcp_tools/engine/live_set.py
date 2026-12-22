@@ -16,6 +16,9 @@
 к границе, отвергнута адаптером или трек уже не играет — фраза звучит как была (строка в логе, звук не трогаем).
 Колбэки клока — под ``try``: сбой дирижёра пишется в лог и не роняет очередь клока, музыка играет дальше. Код
 правки компилируется в фоне сборки (``renardo_adapter.compiled``): в потоке клока остаётся только ``exec``.
+
+Ж4 (показ кода): в лог — карточка кода трека до первой смены (``🎛️ [live] … код: d1 >> play("x...") | …``) и на
+каждой смене только переписанные строки (``live_code.changed_lines``), как правка лайвкодера.
 Последние :data:`LIVE_TAIL_BARS` тактов формы — без смен: там аутро и блэнд со следующим треком. Смены — только в
 первом проходе формы: продление прохода играет последнюю вариацию.
 
@@ -29,11 +32,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from rob_box_music.model import BEATS_PER_BAR, Track
 from rob_box_music.render.renardo import at_form_start
 
+from .live_code import changed_lines, code_lines
 from .renardo_adapter import compiled
 
 _LOG = logging.getLogger(__name__)
@@ -84,11 +88,13 @@ def phrase_starts(start_beat: float, form_beats: float, phrase_bars: int = LIVE_
 
 
 class _Played:
-    """Трек синтезом, отданный сету: номер, дека, модель; слоты его программы — лениво (рендер — в фоне)."""
+    """Трек синтезом, отданный сету: номер, дека, модель; слоты его программы и карточка кода того, что звучит
+    (``live_code``, Ж4) — лениво (рендер — в фоне)."""
 
     def __init__(self, track_no: int, deck: str, track: Any) -> None:
         self.track_no, self.deck, self.track = track_no, deck, track
         self.slots: Optional[Dict[str, str]] = None
+        self.code: Tuple[str, ...] = ()
 
 
 class LiveConductor:
@@ -192,9 +198,12 @@ class LiveConductor:
 
         self._adapter.at(float(beat), tick)
 
-    def _base_slots(self, played: _Played) -> Dict[str, str]:
+    def _base_slots(self, track_id: str, played: _Played) -> Dict[str, str]:
+        """Слоты программы трека; в первый раз — и карточка его кода в лог (что звучит до первой смены)."""
         if played.slots is None:
             played.slots = dict(self._program_of(played.track, played.deck).slots)
+            played.code = code_lines(played.track, played.slots)
+            self._log.info(f"🎛️ [live] {track_id} код: " + " | ".join(played.code))
         return played.slots
 
     def _build(self, generation: int, track_id: str, played: _Played, boundary: float, variation: int) -> None:
@@ -202,11 +211,12 @@ class LiveConductor:
         if not self._playing(track_id, generation):
             return
         try:
-            program = self._program_of(self._variant(played.track_no, played.deck, variation), played.deck)
+            track = self._variant(played.track_no, played.deck, variation)
+            program = self._program_of(track, played.deck)
         except Exception as exc:  # noqa: BLE001 — фраза звучит как была
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} не собрана: {type(exc).__name__}: {exc}")
             return
-        slots = self._base_slots(played)
+        slots = self._base_slots(track_id, played)
         if dict(program.slots) != slots:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation}: слоты деки другие "
                               f"({sorted(program.slots)} ≠ {sorted(slots)}) — фраза как была")
@@ -219,11 +229,15 @@ class LiveConductor:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
                               f"(сейчас {where[0]:.2f}) — фраза как была")
             return
+        code = code_lines(track, slots)
         self._at(boundary - LIVE_AHEAD_BEATS, track_id, generation,
-                 lambda: self._apply(track_id, where[1], boundary, variation, program))
+                 lambda: self._apply(track_id, played, (where[1], boundary), (variation, program, code)))
 
-    def _apply(self, track_id: str, start_beat: float, boundary: float, variation: int, program: Any) -> None:
-        """Поток клока: вариация — в слоты играющей деки на ближайшей границе такта (это граница фразы)."""
+    def _apply(self, track_id: str, played: _Played, beats: Tuple[float, float],
+               change: Tuple[int, Any, Tuple[str, ...]]) -> None:
+        """Поток клока: вариация — в слоты играющей деки на ближайшей границе такта (это граница фразы). ``beats`` —
+        доля старта формы и граница фразы; ``change`` — номер вариации, её программа и карточка кода."""
+        (start_beat, boundary), (variation, program, code) = beats, change
         problem = self._adapter.check(program)
         if problem is not None:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} отвергнута {problem[0]}: {problem[1]} "
@@ -234,8 +248,9 @@ class LiveConductor:
             if info.get("ok"):
                 with self._lock:
                     self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
+                    edits, played.code = changed_lines(played.code, code), code
                 self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')} "
-                               f"(клок после exec {info.get('clock_beat')})")
+                               f"(клок после exec {info.get('clock_beat')}): " + (" | ".join(edits) or "код тот же"))
             else:
                 self._log.warning(f"⚠️ [live] {track_id} вариация {variation} не встала: {info}")
 
