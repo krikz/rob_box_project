@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-for _pkg in ("rob_box_core", "rob_box_dialog"):
-    sys.path.insert(0, str(REPO / "src" / _pkg))
+# Ядро (rob_box_core, rob_box_dialog) - поставленный пакет пина: у робота копии нет (#4932), в CI ядра - ядро под тестом.
 sys.path.insert(0, str(REPO / "scripts" / "dialog"))
 
 import e2e_db  # noqa: E402
