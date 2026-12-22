@@ -332,7 +332,6 @@ docker compose restart lslidar
 - **[README.md](../README.md)** — Главная страница проекта
 - **[Архитектура системы](../architecture/SYSTEM_OVERVIEW.md)** — Системная архитектура
 - **[Аппаратное обеспечение](../architecture/HARDWARE.md)** — Аппаратное обеспечение
-- **[Программное обеспечение](../architecture/SOFTWARE.md)** — Программное обеспечение
 - **[Развёртывание](../deployment/README.md)** — Развёртывание системы
 - **[Участие в проекте](../../CONTRIBUTING.md)** — Как внести вклад
 

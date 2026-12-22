@@ -94,7 +94,6 @@ ROS 2 сообщения для ESP32 сенсорного хаба.
 ## 🔗 Связанные документы
 
 - [Архитектура системы](../architecture/SYSTEM_OVERVIEW.md)
-- [Software компоненты](../architecture/SOFTWARE.md)
 - [Руководства по настройке](../guides/)
 
 ---

@@ -48,14 +48,16 @@ Docker, Zenoh. Репозиторий ведёт товарищ Шифу; код
 
 Три Raspberry Pi 5 в одной сети, у каждого свой `docker-compose.yaml`. IP: `eth0` / `wlan0`.
 
-| Узел | IP | Контейнеры (по compose) |
+| Узел | IP | Что делает |
 |---|---|---|
-| **Main Pi** | `10.1.1.10` / `10.1.1.20` | `ros2-control` (VESC по CAN), `lslidar`, `rtabmap`, `nav2`, `imu-filter`, `robot-state-publisher`, `twist-mux`, `proximity-guard`, `perception`, `teleop`, `zenoh-router` — [`docker/main/`](docker/main/docker-compose.yaml) |
-| **Vision Pi** | `10.1.1.11` / `10.1.1.21` | `oak-d` (OAK-D-Lite), `ceiling-camera`, `led-matrix`, `vision-hailo`, `vision-face`, `zenoh-router` — [`docker/vision/`](docker/vision/docker-compose.yaml) |
-| **Sound Pi** | `10.1.1.12` / `10.1.1.22` | `voice-assistant`, `supercollider`, `supervisor`, `avatar-arbiter`, `quest`, `telegram-bot`, `sensor-bridge`, `zenoh-router` — [`docker/sound/`](docker/sound/docker-compose.yaml), [ADR-0159](docs/adr/0159-sound-pi-third-node-voice-stack-and-sensor-hub.md) |
+| **Main Pi** | `10.1.1.10` / `10.1.1.20` | Движение: лидар, карта и локализация, навигация, колёса (VESC по CAN), пульт, остановка перед препятствием — [`docker/main/`](docker/main/docker-compose.yaml) |
+| **Vision Pi** | `10.1.1.11` / `10.1.1.21` | Зрение и лицо: камеры, метки, предметы и люди (Hailo-8), светодиодные панели — [`docker/vision/`](docker/vision/docker-compose.yaml) |
+| **Sound Pi** | `10.1.1.12` / `10.1.1.22` | Голос и оператор: микрофоны, диалог, речь, музыка, Telegram, права на руль и голос, плата датчиков — [`docker/sound/`](docker/sound/docker-compose.yaml), [ADR-0159](docs/adr/0159-sound-pi-third-node-voice-stack-and-sensor-hub.md) |
+
+Консоль шлема Quest работает не на роботе, а на площадке — [`docker/site/`](docker/site/compose.site.yaml), [ADR-0178](docs/adr/0178-quest-console-as-site-service.md). Все службы и что делает каждая — [SYSTEM_OVERVIEW.md, раздел 4](docs/architecture/SYSTEM_OVERVIEW.md#4-службы).
 
 - **Привод:** 4 колеса 10″ от электросамоката, 4× VESC на CAN, драйвер [vesc_nexus](https://github.com/krikz/vesc_nexus) (сабмодуль).
-- **Датчики:** OAK-D-Lite, лидар LSLIDAR N10, ReSpeaker Mic Array v2.0, плата ESP32 [robot_sensor_hub](https://github.com/krikz/robot_sensor_hub).
+- **Датчики:** OAK-D-Lite, лидар LSLIDAR N10, ReSpeaker Mic Array v2.0, плата датчиков на RP2040 с прошивкой [robot_sensor_hub](https://github.com/krikz/robot_sensor_hub).
 - **Питание:** две гироскутерные батареи smartONE 10S2P Li-ion, 36 В номинал, 42 В заряженные ([HARDWARE.md](docs/architecture/HARDWARE.md)).
 - **ПО:** ROS 2 Lyrical (с 21.12.2026; последний Humble — ветка `maint/humble`, метка `humble-last`), Zenoh (`rmw_zenoh_cpp`), Docker Compose. Каталоги `config/` и `scripts/` монтируются volumes, а не копируются в образ.
 

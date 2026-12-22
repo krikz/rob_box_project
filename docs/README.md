@@ -14,6 +14,7 @@
 | Как вести Telegram-канал проекта | [process/telegram-channel.md](process/telegram-channel.md) — тон, частота, очередь постов `docs/channel/queue/`, приватность |
 | Студия канала: бриф агенту на отдельной машине | [process/channel-studio-brief.md](process/channel-studio-brief.md) — сам настраивается, раз в сутки собирает материал, черновики Шифу на кнопку (#4492) |
 | Что за робот, быстрый старт | [README.md](../README.md), [guides/QUICK_START.md](guides/QUICK_START.md) |
+| Как устроена система целиком: платы, службы, топики, потоки данных | [architecture/SYSTEM_OVERVIEW.md](architecture/SYSTEM_OVERVIEW.md) |
 | Железо, батарея, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
 | Как устроен диалог v2 целиком: микрофон → адресация → ход → речь → динамик | [architecture/dialog-v2-overview.md](architecture/dialog-v2-overview.md) |
 | Почему сделано так | [adr/](adr/) — решения |
