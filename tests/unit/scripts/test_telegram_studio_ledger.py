@@ -142,3 +142,53 @@ def test_slot_ledger_counts_posts_waiting_for_a_slot(tmp_path, capsys):
     profile.write_text(json.dumps({"id": "another-channel"}), encoding="utf-8")
     assert ledger.main(args) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["entries"] == []
+
+
+def test_open_draft_keeps_its_topic_and_clips_taken_until_a_decision(tmp_path):
+    """22.12: черновик сюжета вт ждал ответа, а сухой прогон чт выбрал тот же сюжет — второй черновик-копия."""
+    post = draft(tmp_path)
+    queue = tmp_path / "queue"
+    state_path = tmp_path / "state.json"
+    now = datetime(2026, 12, 24, 7, tzinfo=timezone.utc)
+    assert ledger.open_entries(state_path, "robbox", now) == [], "нет состояния — нет открытых черновиков"
+    studio.send_post(FakeBot({"ok": True, "result": {"message_id": 42}}), post, studio.SHIFU_CHAT_ID)
+    studio.register_post(state_path, post)
+    [entry] = ledger.open_entries(state_path, "robbox", now)
+    assert entry["status"] == "published" and entry["open"] is True
+    assert entry["topics"] == ["dialog"] and entry["clips"] == ["guest"]
+    assert entry["at"] < now.isoformat(), "чуть раньше «сейчас»: иначе движок не учтёт запись"
+    assert ledger.snapshot(queue, state_path, "robbox")[0]["status"] == "delivered", "журнал движка не меняется"
+    assert ledger.open_entries(state_path, "another-channel", now) == []
+    with studio_state.state_transaction(state_path) as state:
+        studio.apply_post_action(state, post["id"], studio.ACTION_REJECT)
+    assert ledger.open_entries(state_path, "robbox", now) == [], "отклонён — тема свободна"
+
+
+def test_expired_draft_frees_its_topic_for_the_next_slot(tmp_path):
+    post = draft(tmp_path)
+    state_path = tmp_path / "state.json"
+    studio.send_post(FakeBot({"ok": True, "result": {"message_id": 43}}), post, studio.SHIFU_CHAT_ID)
+    studio.register_post(state_path, post)
+    now = datetime(2026, 12, 24, 7, tzinfo=timezone.utc)
+    assert len(ledger.open_entries(state_path, "robbox", now)) == 1
+    with studio_state.state_transaction(state_path) as state:
+        state["posts"][post["id"]]["status"] = "expired"
+    assert ledger.open_entries(state_path, "robbox", now) == [], "черновик протух — хороший сюжет может вернуться"
+
+
+def test_slot_ledger_file_holds_open_drafts_next_to_approved_posts(tmp_path, capsys):
+    post = draft(tmp_path)
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    state_path = tmp_path / "state.json"
+    studio.send_post(FakeBot({"ok": True, "result": {"message_id": 44}}), post, studio.SHIFU_CHAT_ID)
+    studio.register_post(state_path, post)
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"id": "robbox"}), encoding="utf-8")
+    out = tmp_path / "ledger.json"
+    args = ["--queue", str(queue), "--state", str(state_path), "--profile", str(profile), "--out", str(out)]
+    assert ledger.main(args) == 0
+    entries = json.loads(out.read_text(encoding="utf-8"))["entries"]
+    marks = [(entry["status"], entry.get("open", False)) for entry in entries]
+    assert marks == [("delivered", False), ("published", True)]
+    assert "из них ждут решения 1" in capsys.readouterr().out
