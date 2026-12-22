@@ -175,3 +175,64 @@ def test_the_norms_are_the_ones_of_the_runbook_table() -> None:
     assert re.search(r"`robot\.age_ms` 0…500", section) and checks.ROBOT_AGE_MAX_MS == 500
     assert "≈10 Гц; ≈5 Гц; ≈5 Гц" in section
     assert [round((low + high) / 2) for _topic, low, high in checks.RATE_TOPICS] == [10, 5, 5]
+
+
+# --- строка 7: не опрашивать таблицы, пока идут объявления (zenoh#2581) ----------------------------------------------
+
+AGES_MAIN_AFTER_DEPLOY = "zenoh-site-gateway 410\nnav2 395\nrtabmap 3600\nbad line\nlslidar 12\n"
+AGES_SITE = "rob-box-quest-site 7200\nzenoh-site-router 300000\nzenoh-site-gate 21600\nzenoh-site-watchdog 104000\n"
+
+
+def test_ages_are_read_per_container_and_junk_is_skipped() -> None:
+    assert checks.parse_ages(AGES_MAIN_AFTER_DEPLOY) == {
+        "zenoh-site-gateway": 410,
+        "nav2": 395,
+        "rtabmap": 3600,
+        "lslidar": 12,
+    }
+    assert checks.parse_ages("") == {}
+
+
+def test_tables_are_not_queried_while_a_container_is_young_and_the_row_says_which() -> None:
+    row = checks.judge_quiet(checks.parse_ages(AGES_MAIN_AFTER_DEPLOY + AGES_SITE))
+    assert row is not None and row.number == "7" and row.verdict == "WARN"
+    assert "lslidar поднят 12 с назад" in row.detail and "zenoh#2581" in row.detail and "через 588 с" in row.detail
+
+
+def test_tables_are_queried_when_everything_is_older_than_the_quiet_period() -> None:
+    quiet = {name: checks.QUIET_MIN_S for name in ("zenoh-site-gateway", "nav2", "rob-box-quest-site")}
+    assert checks.judge_quiet(quiet) is None
+
+
+def test_unknown_ages_mean_do_not_query() -> None:
+    row = checks.judge_quiet({})
+    assert row is not None and row.verdict == "WARN" and "не прочитан" in row.detail
+
+
+def test_main_with_tables_does_not_touch_the_routers_right_after_a_deploy(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """22.12.2026 02:03Z: сверка через 7 минут после пересоздания шлюза его повесила. Теперь она не идёт вовсе."""
+    monkeypatch.setattr(checks, "collect", lambda site, gateway: [checks.Row("1", "консоль", "PASS", "ок")])
+    answers = {"ros2@main": AGES_MAIN_AFTER_DEPLOY, "ros2@site": AGES_SITE}
+    monkeypatch.setattr(checks, "run_remote", lambda host, command, timeout=60.0: answers[host])
+
+    def forbidden(site: str, gateway: str) -> checks.Row:
+        raise AssertionError("таблицы опрошены во время объявлений")
+
+    monkeypatch.setattr(checks, "tables_row", forbidden)
+    assert checks.main(["--site-ssh", "ros2@site", "--gateway-ssh", "ros2@main", "--tables"]) == 0
+    assert "[7] службы и подписки робота у площадки: WARN — не запускал" in capsys.readouterr().out
+
+    answers["ros2@main"] = "zenoh-site-gateway 4000\nlslidar 4000\n"
+    monkeypatch.setattr(
+        checks, "tables_row", lambda site, gateway: checks.Row("7", "таблицы", "PASS", "нет у площадки 0")
+    )
+    assert checks.main(["--site-ssh", "ros2@site", "--gateway-ssh", "ros2@main", "--tables"]) == 0
+    assert "[7] таблицы: PASS" in capsys.readouterr().out
+
+
+def test_the_age_command_asks_the_machine_clock_not_the_pc() -> None:
+    command = checks.ages_command(checks.SITE_CONTAINERS)
+    assert command.startswith("now=$(date +%s);") and "{{.State.StartedAt}}" in command
+    assert "--filter name=zenoh-site --filter name=rob-box-quest-site" in command

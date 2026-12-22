@@ -15,8 +15,10 @@ Lyrical (ключи `_buf_cpu`), здоров, соседей-роутеров �
 Код выхода: 0 — все строки PASS; 1 — есть FAIL; 2 — машина не ответила по ssh. WARN (например, потолочная камера
 идёт 15 кадров/с — не сработало прореживание шлюза) — записать, не откат.
 
-Только чтение: docker inspect/exec, curl к /healthz и REST шлюза, `ros2 topic hz`. Строку 7 не запускать, пока идут
-перезапуски узлов робота, шлюза или выкатка: zenohd под запросом таблиц во время объявлений встаёт (zenoh#2581).
+Только чтение: docker inspect/exec, curl к /healthz и REST шлюза, `ros2 topic hz`. Строку 7 скрипт сам не запускает
+(WARN «не запускал»), пока любой контейнер Main Pi или стека площадки моложе 10 минут: zenohd под запросом таблиц во
+время объявлений встаёт (zenoh#2581; 22.12.2026 так повис шлюз через 7 минут после выкатки). Перезапуски Vision и
+Sound отсюда не видны — после их выкатки тоже выждать.
 """
 
 from __future__ import annotations
@@ -47,6 +49,20 @@ RATE_TOPICS = (
 )
 CEILING_TOPIC = RATE_TOPICS[2][0]
 ROBOT_AGE_MAX_MS = 500
+# Строка 7 опрашивает таблицы роутеров. zenohd 1.10 под таким запросом во время объявлений встаёт навсегда
+# (zenoh#2581): 22.12.2026 02:03Z сверка через 7 минут после пересоздания шлюза выкаткой повесила шлюз на Main Pi.
+# Поэтому строку 7 скрипт сам не запускает, пока любой контейнер Main Pi или стека площадки моложе этого срока.
+QUIET_MIN_S = 600
+# Возраст контейнеров: «<имя> <секунд с запуска>» на строку; время считает сама машина (часы ПК не нужны).
+SITE_CONTAINERS = "--filter name=zenoh-site --filter name=rob-box-quest-site"
+
+
+def ages_command(filters: str = "") -> str:
+    """Команда для машины: «<контейнер> <секунд с запуска>» по работающим контейнерам (фильтр docker ps)."""
+    return (
+        f"now=$(date +%s); for c in $(docker ps --format '{{{{.Names}}}}' {filters}); do "
+        's=$(docker inspect -f \'{{.State.StartedAt}}\' "$c"); echo "$c $((now - $(date -d "$s" +%s)))"; done'
+    )
 
 
 @dataclass(frozen=True)
@@ -214,8 +230,7 @@ def collect(site: str, gateway: str) -> list[Row]:
         judge_console(
             run_remote(
                 site,
-                f"docker inspect {CONSOLE} --format "
-                "'{{.Config.Image}} {{.State.Health.Status}} {{.RestartCount}}'",
+                f"docker inspect {CONSOLE} --format " "'{{.Config.Image}} {{.State.Health.Status}} {{.RestartCount}}'",
             )
         )
     ]
@@ -250,6 +265,35 @@ def collect(site: str, gateway: str) -> list[Row]:
     return rows
 
 
+def parse_ages(text: str) -> dict[str, int]:
+    """Вывод :func:`ages_command` → контейнер → секунд с запуска. Строку не по форме пропускает."""
+    ages: dict[str, int] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"-?\d+", parts[1]):
+            ages[parts[0]] = int(parts[1])
+    return ages
+
+
+def judge_quiet(ages: dict[str, int]) -> Row | None:
+    """Можно ли опрашивать таблицы: ``None`` — можно; иначе строка 7 WARN «не запускал» с самым молодым контейнером.
+
+    Пустой возраст — тоже «нельзя»: не прочитали — не знаем, кончились ли перезапуски.
+    """
+    if not ages:
+        return Row("7", "службы и подписки робота у площадки", "WARN", "не запускал: возраст контейнеров не прочитан")
+    name, age = min(ages.items(), key=lambda item: item[1])
+    if age >= QUIET_MIN_S:
+        return None
+    return Row(
+        "7",
+        "службы и подписки робота у площадки",
+        "WARN",
+        f"не запускал: {name} поднят {age} с назад (меньше {QUIET_MIN_S} с) — объявления могут ещё идти, а запрос "
+        f"таблиц в это время вешает zenohd (zenoh#2581); повторить через {QUIET_MIN_S - age} с",
+    )
+
+
 def tables_row(site: str, gateway: str) -> Row:
     """Строка 7: сверка таблиц шлюза и роутера площадки (scripts/quest/site_tables_check.py)."""
     script = Path(__file__).with_name("site_tables_check.py")
@@ -270,7 +314,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--site-ssh", required=True, help="ssh-адрес машины площадки (консоль)")
     parser.add_argument("--gateway-ssh", required=True, help="ssh-адрес Main Pi (шлюз)")
-    parser.add_argument("--tables", action="store_true", help="и строка 7 — только когда перезапуски кончились")
+    parser.add_argument(
+        "--tables",
+        action="store_true",
+        help=f"и строка 7; не идёт, пока контейнер Main Pi или стека площадки моложе {QUIET_MIN_S} с (zenoh#2581)",
+    )
     args = parser.parse_args(argv)
     try:
         rows = collect(args.site_ssh, args.gateway_ssh)
@@ -278,7 +326,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"site_trial_checks: {error}", file=sys.stderr)
         return 2
     if args.tables:
-        rows.append(tables_row(args.site_ssh, args.gateway_ssh))
+        try:
+            ages = parse_ages(run_remote(args.gateway_ssh, ages_command()))
+            ages.update(parse_ages(run_remote(args.site_ssh, ages_command(SITE_CONTAINERS))))
+        except SshError as error:
+            print(f"site_trial_checks: {error}", file=sys.stderr)
+            return 2
+        rows.append(judge_quiet(ages) or tables_row(args.site_ssh, args.gateway_ssh))
     for row in rows:
         print(row.line())
     failed = [row.number for row in rows if row.verdict == "FAIL"]
