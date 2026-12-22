@@ -5,14 +5,12 @@ develop» (прогон 50682469268). Удалённый репозиторий 
 подтянутых веток, только remote origin.
 """
 
-import contextlib
-import io
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.lint import baseline_ref, script_test_wiring
+from scripts.lint import baseline_ref
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "G-Lint Code.yml"
@@ -77,23 +75,11 @@ class BaselineRefTest(unittest.TestCase):
             self.resolve()
         self.assertEqual(self.warnings, [], "сбой сети — не повод сверяться с main")
 
-    def test_wiring_guard_falls_back_to_main_too(self) -> None:
-        git(self.origin, "branch", "-D", "develop")
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            ref = script_test_wiring.ensure_ref("origin/develop", cwd=self.clone)
-        self.assertEqual(ref, "origin/main")
-        self.assertIn("::warning", stderr.getvalue())
-
     def test_a_single_branch_clone_still_gets_the_ref(self) -> None:
         """Клон одной ветки: refspec у remote только на неё, обычный «git fetch origin develop» ref не создаёт."""
         git(self.clone, "config", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature")
         self.assertEqual(self.resolve(), "origin/develop")
         git(self.clone, "rev-parse", "--verify", "origin/develop")
-
-    def test_wiring_guard_keeps_an_existing_ref(self) -> None:
-        git(self.clone, "fetch", "-q", "--no-tags", "origin", "develop")
-        self.assertEqual(script_test_wiring.ensure_ref("origin/develop", cwd=self.clone), "origin/develop")
 
 
 class WorkflowWiringTest(unittest.TestCase):

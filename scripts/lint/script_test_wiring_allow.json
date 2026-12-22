@@ -1,1 +1,6 @@
-{}
+{
+  "docker/build/scripts/test_apt_cache_simple.sh": "проба кеша apt сборочной машины: нужны docker и сам кеш (docker/build/APT_CACHER_NG_GUIDE.md)",
+  "scripts/testing/test_sensor_hub.py": "ручная проба ESP32-хаба: нужны ROS 2, сообщения robot_sensor_hub_msg и плата",
+  "tests/ci/dialog_core_pin/test_dialog_core_installed_pin.py": "запускает tests/ci/dialog_core_pin/run_guard.sh в G-Dialog-Core-Pin-Guard.yml",
+  "tools/dev/test_rtabmap_2d_lidar.launch.py": "launch-файл локальной пробы RTAB-Map, а не тест"
+}
