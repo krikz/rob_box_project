@@ -1,0 +1,544 @@
+{
+  "uid": "rob_box_site_console",
+  "title": "Площадка: консоль Quest, руль и линк",
+  "description": "Журналы стека площадки на katana (promtail-site, docker/site/compose.site-logs.yaml): консоль rob-box-quest-site и сторож ворот. ADR-0178, #6302.",
+  "tags": [
+    "rob_box",
+    "site",
+    "quest"
+  ],
+  "editable": true,
+  "schemaVersion": 38,
+  "version": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Сторож площадки: что он видел",
+      "description": "Строки сторожа (docker/site/scripts/site_gate_watchdog.py) — он пишет при смене состояния. «молчит» без «перезапущены» — сеть робота или робот выключен; «нет связи шлюза» — шлюз Main Pi не держит соединение (зависание — docker restart zenoh-site-gateway на Main, runbook §3.8); «стенд HIL» — одометрия молчит по замыслу.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"робот слышен\" [$__interval]))",
+          "legendFormat": "робот слышен",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"робот снова слышен\" [$__interval]))",
+          "legendFormat": "снова слышен",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"робот молчит\" [$__interval]))",
+          "legendFormat": "робот молчит",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"нет связи шлюза\" [$__interval]))",
+          "legendFormat": "нет связи шлюза",
+          "queryType": "range"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"перезапущены\" [$__interval]))",
+          "legendFormat": "ворота/роутер перезапущены",
+          "queryType": "range"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"нужен человек\" [$__interval]))",
+          "legendFormat": "нужен человек",
+          "queryType": "range"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"zenoh-site-watchdog\"} |= \"на стенде HIL\" [$__interval]))",
+          "legendFormat": "стенд HIL",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Руль снят у оператора — по причине",
+      "description": "quest: floor_lost notify … reason=…. arbiter_silent — консоль не слышит арбитр робота 3,5 с (обрыв линка); avatar_supervisor_released_or_replaced — арбитр снял руль: окно «руки на руле» 500 мс (провал Wi-Fi шлема дольше 0,5 с, ADR-0028), явный отпуск или другой оператор. ADR-0178 §7.9.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum by (reason) (count_over_time({container=\"rob-box-quest-site\"} |= \"floor_lost notify\" | regexp \"reason=(?P<reason>[a-z_]+)\" [$__interval]))",
+          "legendFormat": "{{reason}}",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Сеансы консоли: начаты, закрыты, аварийный стоп",
+      "description": "WELCOME — вход (шлем, ПК, проверки); session closed — конец сеанса; EMERGENCY STOP — сторож сеанса: клиент молчит 1,5 с (обычно — закрытая вкладка или выключенный шлем, иногда — провал Wi-Fi).",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |= \"quest: WELCOME\" [$__interval]))",
+          "legendFormat": "начат",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |= \"quest: session closed\" [$__interval]))",
+          "legendFormat": "закрыт",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |= \"EMERGENCY STOP\" [$__interval]))",
+          "legendFormat": "аварийный стоп",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Наибольший провал связи клиента за сеанс, с",
+      "description": "max_ping_gap из строки «session closed»: самая долгая пауза между ping клиента за сеанс. Больше 0,5 с при взятом руле — арбитр снимает руль; больше 1,5 с — сторож сеанса закрывает сеанс.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "points",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max(max_over_time({container=\"rob-box-quest-site\"} |= \"session closed\" | regexp \"max_ping_gap=(?P<gap>[0-9.]+)s\" | unwrap gap | __error__=\"\" [$__interval]))",
+          "legendFormat": "max_ping_gap",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Арбитр робота молчит / снова слышен",
+      "description": "quest: арбитр молчит N с (срок 3,5 с) — консоль не слышит /avatar/state: линк или шлюз; «снова слышен» — восстановление.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |= \"арбитр молчит\" [$__interval]))",
+          "legendFormat": "молчит",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |= \"арбитр снова слышен\" [$__interval]))",
+          "legendFormat": "снова слышен",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Предупреждения и ошибки консоли",
+      "description": "Строки [WARN]/[WARNING]/[ERROR] журнала консоли площадки.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |~ \"\\\\[(WARN|WARNING)\\\\]\" [$__interval]))",
+          "legendFormat": "WARN",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum(count_over_time({container=\"rob-box-quest-site\"} |~ \"\\\\[ERROR\\\\]|Traceback\" [$__interval]))",
+          "legendFormat": "ERROR",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Журнал сторожа площадки",
+      "description": "Все строки сторожа ворот площадки.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "{container=\"zenoh-site-watchdog\"}",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "Журнал консоли: руль, сеансы, предупреждения",
+      "description": "Без client_report/client_journal.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "{container=\"rob-box-quest-site\"} != \"client_report\" != \"client_journal\" |~ \"floor_lost|WELCOME|session closed|арбитр|EMERGENCY|\\\\[(WARN|WARNING|ERROR)\\\\]\"",
+          "queryType": "range"
+        }
+      ]
+    }
+  ]
+}
