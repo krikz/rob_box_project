@@ -62,6 +62,7 @@ def env(tmp_path, monkeypatch):
         original(self, *args, **kwargs)
 
     monkeypatch.setattr(agent.sp.Progress, "__init__", fast)
+    monkeypatch.setattr(agent, "engine_ready", lambda run=None: "")
     scan = tmp_path / "inbox" / "352-cloud.ply"
     scan.parent.mkdir()
     scan.write_bytes(b"ply\nformat binary_little_endian 1.0\n")
@@ -274,3 +275,25 @@ def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
 def test_the_profile_compresses_context_early():
     config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
     assert "compression:\n  enabled: true\n  threshold: 0.2" in config and "max_turns: 40" in config
+
+
+def test_the_agent_finds_earlier_files_and_the_flight_tool():
+    """22.12: «Вот тебе материалы… сделай пролёт, будто мы муха» — скан пришёл днём раньше, а не с этим сообщением."""
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "docker/studio/run/media/inbox:/inbox:ro" in config, "прежние файлы Шифу — в песочнице, только чтение"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    assert "/inbox" in brief and "--style fly" in brief and "--seed" in brief
+
+
+def test_the_engine_is_put_on_the_pinned_version_before_the_agent_starts(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd[3:])
+        stdout = "old\n" if cmd[3:4] == ["rev-parse"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    monkeypatch.setattr(agent.feed_reel, "load_config", lambda: {"dir": "/fs", "ref": "a" * 40})
+    assert agent.engine_ready(run) == ""
+    assert ["checkout", "-q", "--detach", "a" * 40] in calls, "инструменты брифа есть только в закреплённой версии"
+
