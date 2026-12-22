@@ -236,7 +236,7 @@ check_depth() {
     local out
     ros_in vision-hailo 12 ros2 topic echo --once --no-daemon /perception/observations
     out="$ROS_OUT"
-    if ! printf '%s\n' "$out" | grep -q '^class_name:'; then
+    if ! grep -q '^class_name:' <<< "$out"; then
         verdict 5 "глубина в метрах (человек на 2,0 м)" INFO "наблюдений за 12 с нет — в кадре никого? ($(no_data_reason))"
         return
     fi
@@ -312,9 +312,7 @@ check_ceiling() {
         level=WARN
         details="/ceiling_camera/image_raw $rate Гц (норма ≈15)"
     fi
-    if printf '%s' "$errors" | grep -q 'not found after'; then
-        level=FAIL
-    fi
+    [[ "$errors" == *"not found after"* ]] && level=FAIL
     verdict 7 "потолочная камера" "$level" "$details${errors:+; журнал: $errors}"
 }
 
@@ -346,7 +344,7 @@ check_hailo() {
     local scan level=PASS details="" name started errors
     if command -v hailortcli >/dev/null 2>&1; then
         scan=$(hailortcli scan 2>&1)
-        if printf '%s\n' "$scan" | grep -q -E '^\[-\] Device'; then
+        if grep -q -E '^\[-\] Device' <<< "$scan"; then
             details="hailortcli scan: $(printf '%s\n' "$scan" | grep -E '^\[-\] Device' | head -n 1 | tr -s ' ');"
         else
             level=FAIL
@@ -391,7 +389,7 @@ check_faces() {
     died=$(logs_this_run vision-face 10 | grep -c 'process has died')
     if [ "${died:-0}" -gt 0 ]; then
         verdict 9 "лица" FAIL "в журнале vision-face «process has died»"
-    elif printf '%s' "$recognition" | grep -q 'включено'; then
+    elif [[ "$recognition" == *включено* ]]; then
         verdict 9 "лица" INFO "узнавание включено; последние Встречи за 10 мин: ${encounters:-нет — узнаёт ли знакомого, смотреть глазами}"
     else
         verdict 9 "лица" WARN "узнавание лица не включено: ${recognition:-строки нет}"
