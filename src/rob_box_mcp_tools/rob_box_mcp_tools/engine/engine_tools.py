@@ -71,7 +71,7 @@ from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
 from .score_library import ScoreLibrary, seed_plan, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
-from .live_set import LiveConductor, live_theme_s
+from .live_set import LiveConductor, LiveOrder, live_theme_s
 from .session import SetMemory, SetSession, deck_program, plan_source, write_track_file
 from .instrumental_order import InstrumentalOrder
 from .order_level import LevelSetter, with_level
@@ -845,6 +845,9 @@ class RequestMusicTool(MCPTool):
         self.level: Optional[LevelSetter] = None
         #: Правка играющего (#4029): рецепты своих синт-треков (трек и подложка) — тул ``edit_music``.
         self.editor = TrackEditor(owner, log=self._log, restyle=partial(restyle_set, dj))  # «помягче» под сетом
+        #: Живой свой синт-трек заказа (#6949): вариации по фразам; правка человека смены останавливает.
+        self.live = LiveOrder(owner, dj, render, logger=self._log())
+        self.editor.on_applied = lambda _track_id: self.live.stop()
         # кавер пьесы (ADR-0158 PR-4): ``cover`` — gen.cover.CoverMaker; нет — кавер-кандидатов нет
         self._cover = PieceCover(cover, speak, self._log) if cover is not None else None
         self._tracks_dir = tracks_dir or None  # модели сыгранных пьес, как у треков сета (I24)
@@ -954,16 +957,23 @@ class RequestMusicTool(MCPTool):
         staged.update(engine_facts(ask))  # движок трека — в снимок плеера: «ускорь» под ним наследует его (#4013)
         program, once, row, model = unstage(staged)
         self._dj.close_set("request_music")  # деку снимаем только под собранный заказ
+        held = bridge or gen_failed == "pending"
+        live = live_candidate(program, staged, piece, held)  # #6949: свой синт-трек живёт
         # мост ожидания генерации (кавер — PR-4, песня — PR-7) держит звук до результата (BridgeHold, PR-8)
-        result, hold = play_bridged(self, program, staged, (model, once), bridge or gen_failed == "pending")
+        result, hold = play_bridged(self, program, staged, (model, once), held)
         if result.get("ok"):
-            self._started(row, model)
+            self._started(row, model, live)
             if bridge:  # мост звучит — кавер в фоне встанет вместо него кроссфейдом
                 self._cover.start(route, model, hold)
         return tool_result(result, what)
 
-    def _started(self, row: Mapping[str, Any], model: Any) -> None:
-        """Заказ зазвучал: пьеса — в память свежести, модель трека — в каталог моделей (I24)."""
+    def _started(self, row: Mapping[str, Any], model: Any, live: Optional[Tuple[str, Any]] = None) -> None:
+        """Заказ зазвучал: пьеса — в память свежести, модель трека — в каталог моделей (I24); свой синт-трек
+        (``live`` — ``track_id`` и модель) — живой: вариации по фразам по кругу формы (#6949)."""
+        if live is not None:
+            self.live.start(live[0], live[1], self.editor.recipe(live[0]))
+        else:
+            self.live.stop()
         if row:
             self._pieces.memory.remember(row)
         if model is not None and self._tracks_dir:
@@ -1393,6 +1403,13 @@ def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
 def is_bridge(route: Route, cover: Any) -> bool:
     """Путь — кавер пьесы, и исполнитель кавера есть: синтез пьесы играет мостом (ADR-0158 PR-4)."""
     return route.kind == GENERATE and gen_kind(route.id) == "cover" and route.work is not None and cover is not None
+
+
+def live_candidate(program: Any, staged: Mapping[str, Any], piece: Any, held: bool) -> Optional[Tuple[str, Any]]:
+    """Свой синт-трек заказа для живых смен (#6949): ``track_id`` программы и модель трека (``bridge_model`` сборки
+    трека стиля); пьеса (``piece``), мост ожидания генерации (``held``) и кэш — без смен."""
+    model = staged.get("bridge_model")
+    return (program.track_id, model) if piece is None and not held and model is not None else None
 
 
 def unstage(staged: Dict[str, Any]) -> Tuple[Any, bool, Dict[str, Any], Any]:
