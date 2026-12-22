@@ -195,6 +195,16 @@ def test_wifi(board: Board) -> None:
     assert 'Interface "wlan0" not found.' in board.snapshot().stdout
 
 
+def test_access_point_address_is_cut(board: Board) -> None:
+    """По полному адресу точки доступа находят место робота, а слепки вставляют в публичные карточки."""
+    board.command("networkctl", "echo '  Wi-Fi access point: ROBOT (02:00:5e:10:20:30)'")
+    board.command("journalctl", "echo 'wlan0: Associated with 02:00:5E:10:20:30'")
+    output = board.snapshot().stdout
+    assert "    Wi-Fi access point: ROBOT (02:00:…)\n" in output
+    assert "    wlan0: Associated with 02:00:…\n" in output
+    assert not re.search("5e:10:20:30", output, flags=re.IGNORECASE)
+
+
 def test_journal_is_asked_by_exact_unit_names(board: Board) -> None:
     """Маска в ``-u`` заставляет journalctl перебрать весь журнал: на Vision Pi он не укладывался в предел."""
     board.snapshot()
