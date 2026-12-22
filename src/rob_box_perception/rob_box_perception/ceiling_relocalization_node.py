@@ -199,7 +199,13 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         publisher.publish(initialpose_message(PoseWithCovarianceStamped(), runner.frames["map"], pose, stamp))
 
     def log(level: str, line: str) -> None:
-        getattr(node.get_logger(), level)(line)
+        # rclpy держит важность за строкой вызова и на другую бросает ValueError: у каждой важности свой вызов.
+        if level == "error":
+            node.get_logger().error(line)
+        elif level == "warning":
+            node.get_logger().warning(line)
+        else:
+            node.get_logger().info(line)
 
     frames = {
         "map": str(declare("map_frame", "map").value),

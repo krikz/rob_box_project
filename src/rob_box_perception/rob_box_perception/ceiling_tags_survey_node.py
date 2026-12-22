@@ -142,7 +142,11 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         return transform_from_msg(found.transform), found.header.stamp
 
     def log(level: str, line: str) -> None:
-        getattr(node.get_logger(), level)(line)
+        # rclpy держит важность за строкой вызова и на другую бросает ValueError: у каждой важности свой вызов.
+        if level == "warning":
+            node.get_logger().warning(line)
+        else:
+            node.get_logger().info(line)
 
     size = float(declare("size", 0.119).value)
     runner = SurveyRunner(

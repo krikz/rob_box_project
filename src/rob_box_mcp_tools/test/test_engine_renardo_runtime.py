@@ -30,6 +30,42 @@ def _runtime(**kwargs):
     return runtime, warnings
 
 
+class _RclpyLogger:
+    """Логгер узла: важность держит за строкой вызова и на другую с той же строки бросает ``ValueError``, как rclpy."""
+
+    def __init__(self):
+        self.lines: list = []
+        self._severity_at: dict = {}
+
+    def _write(self, severity, message):
+        caller = sys._getframe(2)
+        place = (caller.f_code.co_filename, caller.f_lineno)
+        if self._severity_at.setdefault(place, severity) != severity:
+            raise ValueError("Logger severity cannot be changed between calls.")
+        self.lines.append((severity, message))
+
+    def info(self, message):
+        self._write("info", message)
+
+    def warning(self, message):
+        self._write("warning", message)
+
+    def error(self, message):
+        self._write("error", message)
+
+
+def test_every_severity_reaches_the_node_logger(capsys):
+    """После первой строки остальные важности уходили в stderr без [WARN]: rclpy бросал, рантайм молча глотал."""
+    runtime = RenardoRuntime(boot=False)
+    logger = _RclpyLogger()
+    runtime.attach_logger(logger)
+    said = [("info", "палитра"), ("warning", "FAILURE IN SERVER"), ("error", "Renardo не поднялся"), ("info", "ещё")]
+    for level, message in said:
+        runtime._log(level, message)
+    assert logger.lines == said
+    assert capsys.readouterr().err == ""
+
+
 def _osc_string(s: str) -> bytes:
     b = s.encode() + b"\x00"
     while len(b) % 4:
