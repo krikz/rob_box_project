@@ -92,6 +92,8 @@ nodes:
     owner: voice
     package: rob_box_core
     # PR-3 (#3688): единственный клиент речи (say/cancel), один публикатор на ноду.
+    # client: в рантайме топик пишет каждая нода, что зовёт клиент (multiple_writers рантайм-снимка - по замыслу).
+    client: true
     # say: mcp_server (speak_text, say), stt_node («не расслышал»), telegram_node,
     # supervisor_node (грип), joystick_control_node (rob_box_teleop, автор system; PR-15 часть 15-0d:
     # образ teleop собирает rob_box_dialog_msgs); cancel: dialog_node, quest_node (stt_node речь не глушит с PR-5 #3694).
@@ -99,6 +101,7 @@ nodes:
   provider_publisher:
     owner: voice
     package: rob_box_core
+    client: true
     # PR-4 ч.2 (#3693): писатель /voice/providers/state своего вида; ставят tts_node (tts), stt_node (stt),
     # mcp_server (music_gen); вид llm пишет dialog_node. Переиздаёт раз в 2 с.
     source: [src/rob_box_core/rob_box_core/provider_publisher.py]
@@ -122,6 +125,7 @@ nodes:
   expression_client:
     owner: dialog-v2
     package: rob_box_core
+    client: true
     # PR-3b (#3690): единственный писатель ExpressionRequest и TurnEvent (один публикатор каждого вида на ноду);
     # зовёт его dialog_node (v2).
     source: [src/rob_box_core/rob_box_core/expression_client.py]

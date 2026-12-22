@@ -21,6 +21,12 @@
     ``debt`` с номером PR, который снимает долг, и не может относиться к
     топику, где ``writers_allowed`` допускает одного писателя.
 
+Узел-клиент (``client: true`` в ``nodes``: ``speech_client``, ``expression_client``,
+``provider_publisher``) — библиотека с одним публикатором на ноду, которая её зовёт. В коде
+писатель один (файл клиента), а в рантайме топик пишет каждая нода-пользователь: запись
+``multiple_writers`` рантайм-снимка по такому топику — по замыслу (поле ``debt`` всё равно
+обязательно), а не нарушение «допускает одного».
+
 Статус ``live`` обязан совпадать с кодом: объявленный ``live`` топик без
 писателя в ``src`` и ``planned``-топик, который код уже публикует, - ошибки
 (карту обновляет тот PR, что меняет код).
@@ -133,6 +139,8 @@ def check_declarations(ownership: dict[str, Any]) -> list[str]:
     for name, node in nodes.items():
         if not (isinstance(node, dict) and node.get("owner") and node.get("source")):
             errors.append(f"узел {name}: нужны поля owner и source")
+        elif not isinstance(node.get("client", False), bool):
+            errors.append(f"узел {name}: client - true или false")
     for topic, entry in ownership["topics"].items():
         if not is_owned_topic(topic):
             errors.append(f"{topic}: префикс вне зоны гарда (OWNED_PREFIXES), запись лишняя")
@@ -194,6 +202,13 @@ def check_static(ownership: dict[str, Any], pubs: dict[str, list[Any]]) -> list[
     return errors
 
 
+def _client_writers(writers: list[Any], nodes: dict[str, Any]) -> bool:
+    """Все допущенные писатели - узлы-клиенты: в рантайме пишет каждая нода, что зовёт клиент (по замыслу)."""
+    return bool(writers) and all(
+        isinstance(nodes.get(writer), dict) and nodes[writer].get("client") is True for writer in writers
+    )
+
+
 def check_runtime_debts(ownership: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     """Часть (б) по рантайм-снимку: multiple_writers должны быть долгом с номером PR."""
     topics = ownership["topics"]
@@ -209,7 +224,8 @@ def check_runtime_debts(ownership: dict[str, Any], baseline: dict[str, Any]) -> 
                 f"runtime-baseline {key}: нет поля debt с номером PR, снимающего долг"
             )
         entry = topics.get(topic)
-        if isinstance(entry, dict) and len(entry.get("writers_allowed") or []) < 2:
+        writers = (entry.get("writers_allowed") or []) if isinstance(entry, dict) else []
+        if isinstance(entry, dict) and len(writers) < 2 and not _client_writers(writers, ownership["nodes"]):
             errors.append(
                 f"runtime-baseline {key}: в рантайме несколько писателей, а ownership.yml "
                 "допускает одного - расширь writers_allowed или сними долг"
