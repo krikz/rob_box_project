@@ -6,15 +6,16 @@
 ``/maps/place-a/rtabmap.tags.json``. Эта нода отдаёт его консоли и шлему (#5888) и ``ceiling_relocalization_node``
 (#5896) так же, как сим: защёлкнутая строка ``std_msgs/String``, повтор раз в ``repeat_s`` (5 с).
 
-Какая база активна — правило ``active_db.py resolve`` (``docker/main/scripts/rtabmap/active_db.py``, хозяин — rtabmap):
-путь последней подтверждённой загрузки из ``/maps/.active_db``, а если его нет или базы по нему нет — путь из compose
-``/maps/rtabmap.db``. Правило повторено здесь один в один (:func:`resolve_active_db`), тест сверяет с оригиналом.
-Каждый такт нода смотрит заново: сменилась карта (``load_database``) или файл раскладки — издаёт новую.
+Какая база активна — ``rob_box_perception.active_map`` (правило rtabmap). Каждый такт нода смотрит заново: сменилась
+карта (``load_database``), сама база или файл раскладки — решает ещё раз.
 
-* У активной карты файла раскладки нет — не издаёт ничего. Если раньше издавала раскладку другой карты — один раз
-  издаёт пустую (``tags: {}``), чтобы шлем не рисовал метки чужой карты.
+* Раскладка издаётся, только если снята по этой самой базе: штамп первого узла в файле и в базе один. «Начни съёмку»
+  с тем же именем стирает базу, а файл раскладки рядом остаётся — от прежнего кадра ``map``. Перелокализация по нему
+  уводила бы верную позу.
+* Издавать нечего (файла нет, он от другой карты, база пуста) — молчит. Если раньше издавала — издаёт пустую
+  (``tags: {}``), чтобы шлем не рисовал метки чужой карты.
 * Раскладку издаёт кто-то ещё (стенд HIL: сим из мира) — молчит, пока тот издаёт: на стенде карта и метки — сима.
-* ``layout_file`` задан — издаёт только его, за активной картой не следит.
+* ``layout_file`` задан — издаёт только его, за активной картой не следит и отпечаток не сверяет.
 
 Только чтение: ``/maps`` смонтирован в ``perception`` с ``:ro``.
 """
@@ -22,29 +23,38 @@
 from __future__ import annotations
 
 import json
-import os
-import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional, Tuple
+from typing import Callable, NamedTuple, Optional, Tuple
 
+from rob_box_perception.active_map import (
+    DEFAULT_DB,
+    DEFAULT_STATE,
+    MAP_STAMP_KEY,
+    MAPS_ROOT,
+    first_node_stamp,
+    layout_path_for,
+    map_name_for,
+    resolve_active_db,
+    same_stamp,
+    stamp_text,
+)
 from rob_box_perception.ceiling_relocalization import parse_layout
 from rob_box_perception.ros_exit import shutdown_rclpy
+from rob_box_perception.utils.log_by_level import log_by_level
 
 LAYOUT_TOPIC = "/ceiling_tags/layout"
-#: Как в ``active_db.py``: файл состояния rtabmap, база из compose и том карт.
-DEFAULT_STATE = "/maps/.active_db"
-DEFAULT_DB = "/maps/rtabmap.db"
-MAPS_ROOT = "/maps"
-LAYOUT_SUFFIX = ".tags.json"
-_SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+RUNBOOK = "docs/runbooks/ceiling-tags-survey.md"
 
 
-def layout_message(layout: dict) -> str:
+def layout_message(layout: object) -> str:
     """Раскладка из файла → JSON темы: только кадр ``map``, метки по номеру, без пробелов.
 
     Кадр не ``map`` или меток нет — ``ValueError``: такую раскладку потребители всё равно отбросят.
     """
+    if not isinstance(layout, dict):
+        raise ValueError("в файле не раскладка")
     if layout.get("frame") != "map":
         raise ValueError(f"кадр раскладки {layout.get('frame')!r}: на роботе нужен map")
     raw = layout.get("tags")
@@ -72,56 +82,46 @@ def empty_message(map_name: str) -> str:
     )
 
 
-def is_allowed_db_path(path: object, maps_root: str = MAPS_ROOT) -> bool:
-    """``True`` для ``/maps/<имя>.db`` и ``/maps/<каталог>/<имя>.db`` — как ``active_db.is_allowed_db_path``."""
-    if not isinstance(path, str) or not path.startswith(maps_root + "/") or not path.endswith(".db"):
-        return False
-    segments = path[len(maps_root) + 1 :].split("/")
-    if not 1 <= len(segments) <= 2:
-        return False
-    return all(_SEGMENT_RE.fullmatch(segment) and ".." not in segment for segment in segments)
+def require_same_map(message: str, db: str) -> None:
+    """Раскладка снята по базе ``db``, иначе — ``ValueError`` с причиной. Базу не прочесть — ``sqlite3.Error``."""
+    surveyed = json.loads(message).get(MAP_STAMP_KEY)
+    if not isinstance(surveyed, (int, float)):
+        raise ValueError(f"по какой карте снята, не сказано (нет {MAP_STAMP_KEY}), снять заново — {RUNBOOK}")
+    first_node = first_node_stamp(db)
+    if first_node is None:
+        raise ValueError("в базе карты ещё нет ни одного узла")
+    if not same_stamp(surveyed, first_node):
+        raise ValueError(
+            f"снята по другой карте — той, что начата {stamp_text(surveyed)}, а эта начата {stamp_text(first_node)}; "
+            f"снять заново — {RUNBOOK}"
+        )
 
 
-def resolve_active_db(state_path: str, default: str, maps_root: str = MAPS_ROOT) -> Tuple[str, str]:
-    """Активная база и причина — один в один ``active_db.resolve`` (сверка — в тесте)."""
-    try:
-        recorded = Path(state_path).read_text(encoding="utf-8").strip()
-    except OSError:
-        return default, "файла состояния нет"
-    if not recorded:
-        return default, "файл состояния пуст"
-    if recorded == default:
-        return default, "в состоянии та же база"
-    if not is_allowed_db_path(recorded, maps_root):
-        return default, f"путь из состояния не база на томе карт: {recorded!r}"
-    try:
-        size = os.path.getsize(recorded) if os.path.isfile(recorded) else 0
-    except OSError:
-        size = 0
-    if size <= 0:
-        return default, f"базы из состояния нет на месте: {recorded}"
-    return recorded, "база из состояния на месте"
+class Target(NamedTuple):
+    """Что издавать: файл раскладки, база карты (``None`` — файл задан руками), имя карты и почему так."""
 
-
-def layout_path_for(db_path: str) -> Path:
-    """Файл раскладки рядом с базой: ``…/place-a.db`` → ``…/place-a.tags.json``."""
-    path = Path(db_path)
-    stem = path.name[: -len(".db")] if path.name.endswith(".db") else path.name
-    return path.with_name(stem + LAYOUT_SUFFIX)
-
-
-def map_name_for(db_path: str, maps_root: str = MAPS_ROOT) -> str:
-    """Имя карты для сообщения: путь базы от тома карт без ``.db`` (``place-a/rtabmap``)."""
-    name = db_path[len(maps_root) + 1 :] if db_path.startswith(maps_root + "/") else Path(db_path).name
-    return name[: -len(".db")] if name.endswith(".db") else name
+    path: Path
+    db: Optional[str]
+    name: str
+    why: str
 
 
 @dataclass
 class Tick:
-    """Что делать на такте: ``message`` — издать (``None`` — молчать), ``note`` — строка в журнал (``None`` — нечего)."""
+    """Что делать на такте: ``message`` — издать (``None`` — молчать), ``note`` — строка в журнал."""
 
     message: Optional[str]
     note: Optional[str] = None
+    level: str = "info"
+
+
+def _file_mark(path: Path) -> Optional[Tuple[int, int]]:
+    """Время и размер файла: сменились — читать заново. Файла нет — ``None``."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
 
 
 class ActiveLayout:
@@ -140,59 +140,70 @@ class ActiveLayout:
         self.layout_file = layout_file
         self._seen: Optional[tuple] = None
         self._message: Optional[str] = None
+        self._said: Optional[str] = None
         self._published_real = False
         #: Тему издаёт кто-то ещё (сим на стенде HIL) — молчим.
         self.yielded = False
 
-    def _target(self) -> Tuple[Path, str, str]:
+    def _target(self) -> Target:
         if self.layout_file:
-            return Path(self.layout_file), Path(self.layout_file).stem, "задан файлом"
+            path = Path(self.layout_file)
+            return Target(path, None, path.stem, "задан файлом")
         db, reason = resolve_active_db(self.state_path, self.default_db, self.maps_root)
-        return layout_path_for(db), map_name_for(db, self.maps_root), f"активная карта {db} ({reason})"
+        return Target(layout_path_for(db), db, map_name_for(db, self.maps_root), f"активная карта {db} ({reason})")
 
     def tick(self) -> Tick:
-        path, name, why = self._target()
-        try:
-            stat = path.stat()
-            fingerprint = (str(path), stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            fingerprint = (str(path), None, None)
-        if fingerprint == self._seen:
+        target = self._target()
+        layout_mark = _file_mark(target.path)
+        seen = (target.path, target.db, layout_mark, _file_mark(Path(target.db)) if target.db else None)
+        if seen == self._seen:
             return Tick(self._message)
-        self._seen = fingerprint
-        if fingerprint[1] is None:
-            note = f"раскладки {path} нет ({why})"
-            if self._published_real:
-                self._message = empty_message(name)
-                self._published_real = False
-                return Tick(self._message, note + " — издаю пустую вместо прежней")
-            self._message = None
-            return Tick(None, note + f" — {LAYOUT_TOPIC} не издаю")
+        self._seen = seen
+        if layout_mark is None:
+            return self._withhold(target, f"раскладки {target.path} нет ({target.why})", "info")
         try:
-            self._message = load_message(path)
+            message = load_message(target.path)
+            if target.db:
+                require_same_map(message, target.db)
         except (OSError, ValueError) as error:
-            self._message = empty_message(name) if self._published_real else None
-            self._published_real = False
-            return Tick(self._message, f"раскладка {path}: {error} — не издаю")
-        self._published_real = True
-        count = len(json.loads(self._message)["tags"])
-        return Tick(self._message, f"{path.name}: {count} меток → {LAYOUT_TOPIC} ({why})")
+            return self._withhold(target, f"раскладка {target.path}: {error}")
+        except sqlite3.Error as error:
+            self._seen = None  # застали базу посреди записи — спросить ещё раз на следующем такте
+            return self._withhold(target, f"раскладка {target.path}: {error}")
+        self._message, self._published_real = message, True
+        count = len(json.loads(message)["tags"])
+        return self._say(f"{target.path.name}: {count} меток → {LAYOUT_TOPIC} ({target.why})", "info")
+
+    def _withhold(self, target: Target, reason: str, level: str = "warning") -> Tick:
+        """Раскладки у активной карты нет. Издавали раньше — вместо прежней пустая, пока не появится своя."""
+        self._message = empty_message(target.name) if self._published_real else None
+        outcome = "издаю пустую вместо прежней" if self._published_real else f"{LAYOUT_TOPIC} не издаю"
+        return self._say(f"{reason} — {outcome}", level)
+
+    def _say(self, note: str, level: str) -> Tick:
+        """Та же строка подряд в журнал не идёт: в съёмке карты база меняется каждую секунду, а итог — тот же."""
+        if note == self._said:
+            return Tick(self._message)
+        self._said = note
+        return Tick(self._message, note, level)
 
 
-def run_tick(layout: ActiveLayout, others: int, publish: Callable[[str], None], log: Callable[[str], None]) -> None:
-    """Такт узла: ``others`` — сколько ещё издателей у темы (кроме этого узла)."""
+def run_tick(
+    layout: ActiveLayout, others: int, publish: Callable[[str], None], log: Callable[[str, str], None]
+) -> None:
+    """Такт узла: ``others`` — сколько ещё издателей у темы (кроме этого узла), ``log(уровень, строка)`` — журнал."""
     tick = layout.tick()
     if tick.note:
-        log(tick.note)
+        log(tick.level, tick.note)
     if tick.message is None:
         return
     if others > 0:
         if not layout.yielded:
-            log(f"{LAYOUT_TOPIC} издаёт ещё {others} узел(а) (стенд HIL: сим) — молчу, пока они издают")
+            log("info", f"{LAYOUT_TOPIC} издаёт ещё {others} узел(а) (стенд HIL: сим) — молчу, пока они издают")
             layout.yielded = True
         return
     if layout.yielded:
-        log(f"других издателей {LAYOUT_TOPIC} больше нет — издаю раскладку снова")
+        log("info", f"других издателей {LAYOUT_TOPIC} больше нет — издаю раскладку снова")
         layout.yielded = False
     publish(tick.message)
 
@@ -216,13 +227,14 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     repeat_s = float(declare("repeat_s", 5.0).value)
     qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     publisher = node.create_publisher(String, LAYOUT_TOPIC, qos)
+    log = log_by_level(node.get_logger())
 
     def tick() -> None:
         run_tick(
             layout,
             max(0, node.count_publishers(LAYOUT_TOPIC) - 1),
             lambda message: publisher.publish(String(data=message)),
-            node.get_logger().info,
+            log,
         )
 
     tick()

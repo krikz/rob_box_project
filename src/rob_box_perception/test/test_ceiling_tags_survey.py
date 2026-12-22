@@ -3,12 +3,15 @@
 import json
 import math
 import random
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
 
+from rob_box_perception.active_map import MAP_STAMP_KEY, MapId, active_map
 from rob_box_perception.ceiling_relocalization import CeilingTag, parse_layout, robot_pose_from_tag
-from rob_box_perception.ceiling_tags_layout_node import layout_message, load_message
+from rob_box_perception.ceiling_tags_layout_node import layout_message, load_message, require_same_map
 from rob_box_perception.ceiling_tags_survey import (
     KEPT,
     MOVING,
@@ -19,7 +22,13 @@ from rob_box_perception.ceiling_tags_survey import (
     off_axis_deg,
     tag_in_map,
 )
-from rob_box_perception.ceiling_tags_survey_node import NO_POSE, SurveyRunner, write_atomically
+from rob_box_perception.ceiling_tags_survey_node import (
+    NO_POSE,
+    SurveyRunner,
+    next_step,
+    surveyed_map,
+    write_atomically,
+)
 from rob_box_perception.tag_relocalization import Transform, _quat_from_matrix
 
 
@@ -193,6 +202,21 @@ def test_config_rejects_nonsense():
 
 # -- нода без ROS: TF, файл, сводка -------------------------------------------------------------------------------
 
+MAP = MapId("/maps/place-test.db", 1797851594.4619715)
+
+
+def _runner(written, logged, lookup=lambda parent, child, when: None, map_now=lambda: MAP, **options):
+    return SurveyRunner(
+        CeilingTagSurvey(),
+        {"map": "map", "base": "base_footprint"},
+        lookup,
+        written.append,
+        lambda level, line: logged.append((level, line)),
+        MAP,
+        map_now,
+        **options,
+    )
+
 
 def test_runner_takes_the_pose_at_the_frame_stamp_and_writes_the_layout():
     path = straight(0.0, 3.0, 0.0)
@@ -210,15 +234,7 @@ def test_runner_takes_the_pose_at_the_frame_stamp_and_writes_the_layout():
         return base_frame(pose), when
 
     written, logged = [], []
-    runner = SurveyRunner(
-        CeilingTagSurvey(),
-        {"map": "map", "base": "base_footprint"},
-        lookup,
-        written.append,
-        lambda level, line: logged.append((level, line)),
-        size=0.119,
-        map_name="place-test",
-    )
+    runner = _runner(written, logged, lookup, size=0.119)
     for t, x, y, yaw in path:
         seen = detection((x, y, yaw), TAG_A)
         if in_frame(seen):
@@ -228,12 +244,82 @@ def test_runner_takes_the_pose_at_the_frame_stamp_and_writes_the_layout():
                     ("not-a-tag", "ceiling_camera_optical_frame", stamp(t), seen),
                 ]
             )
-    layout = runner.flush()
+    assert runner.flush() == 1
+    layout = json.loads(written[-1])
     assert asked.count(("base_footprint", "ceiling_camera_optical_frame", True)) == 1  # камера из URDF — один раз
     assert set(layout["tags"]) == {"107"}
-    assert json.loads(written[-1]) == layout
+    assert layout["map"] == "place-test" and layout[MAP_STAMP_KEY] == MAP.first_node  # чья раскладка
     assert logged[-1][0] == "info" and "1 меток взято" in logged[-1][1]
     assert runner.survey.rejected.get(NO_POSE, 0) > 0
+
+
+@pytest.mark.parametrize("other", [MapId(MAP.db, MAP.first_node + 60.0), MapId("/maps/place-b.db", MAP.first_node)])
+def test_a_map_changed_during_the_survey_leaves_the_file_alone(other):
+    """Карту пересняли или сменили: дальше метки легли бы в другом кадре ``map``. Файл — от прежней и больше не наш."""
+    written, logged = [], []
+    now = [MAP]
+    runner = _runner(written, logged, map_now=lambda: now[0])
+    runner.flush()
+    assert len(written) == 1
+    now[0] = other
+    assert runner.flush() == 0
+    assert len(written) == 1 and logged[-1][0] == "warning" and "карта уже не та" in logged[-1][1]
+    now[0] = MAP  # вернули прежнюю — снятое посередине всё равно из другого кадра
+    assert runner.flush() == 0 and len(written) == 1
+
+
+def test_a_database_caught_in_the_middle_of_a_write_only_delays_the_file():
+    written, logged = [], []
+    answers = [sqlite3.DatabaseError("базу /maps/place-test.db не прочесть (malformed)"), MAP]
+
+    def map_now():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    runner = _runner(written, logged, map_now=map_now)
+    assert runner.flush() == 0
+    assert written == [] and logged[-1][0] == "warning" and "не прочесть" in logged[-1][1]
+    runner.flush()
+    assert len(written) == 1 and logged[-1][0] == "info"
+
+
+def test_survey_needs_a_map_with_at_least_one_node():
+    assert surveyed_map(lambda: MAP) == MAP
+    with pytest.raises(ValueError, match="ни одного узла"):
+        surveyed_map(lambda: MapId(MAP.db, None))
+
+
+def test_the_surveyed_file_is_taken_for_its_own_map_only(tmp_path):
+    """Съёмка и издатель сходятся: файл с робота принимается по своей базе и не принимается по снятой заново."""
+    db = tmp_path / "place-test.db"
+
+    def shoot(stamp):
+        db.unlink(missing_ok=True)
+        with closing(sqlite3.connect(db)) as connection:
+            connection.execute("CREATE TABLE Node (id INTEGER PRIMARY KEY, stamp FLOAT)")
+            connection.execute("INSERT INTO Node VALUES (1, ?)", (stamp,))
+            connection.commit()
+
+    shoot(MAP.first_node)
+    surveyed = surveyed_map(lambda: active_map(str(tmp_path / ".active_db"), str(db)))
+    survey = CeilingTagSurvey()
+    drive(survey, straight(0.0, 3.0, 0.0), {107: TAG_A})
+    out = tmp_path / "ceiling_tags" / "place-test.tags.json"
+    runner = SurveyRunner(survey, {}, None, lambda text: write_atomically(out, text), print, surveyed, lambda: surveyed)
+    assert runner.flush() == 1
+    require_same_map(load_message(out), str(db))
+    shoot(MAP.first_node + 3600.0)
+    with pytest.raises(ValueError, match="снята по другой карте"):
+        require_same_map(load_message(out), str(db))
+
+
+def test_next_step_is_a_ready_command():
+    assert next_step("/dev/shm/ceiling_tags/place-a/rtabmap.tags.json", "/maps/place-a/rtabmap.db").endswith(
+        ": docker cp /dev/shm/ceiling_tags/place-a/rtabmap.tags.json rtabmap:/maps/place-a/rtabmap.tags.json"
+    )
+    assert "docker cp" not in next_step("/tmp/bench.tags.json", MAP.db)  # этот файл виден только в контейнере
 
 
 def test_write_atomically_leaves_no_half_file(tmp_path):

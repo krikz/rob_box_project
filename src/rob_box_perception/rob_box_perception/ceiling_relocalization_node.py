@@ -24,6 +24,7 @@ import math
 import sys
 from typing import Any, Callable, Iterable, Optional, Tuple
 
+from rob_box_perception.active_map import DEFAULT_DB, DEFAULT_STATE, resolve_active_db
 from rob_box_perception.ceiling_relocalization import (
     CeilingRelocalizer,
     CeilingRelocConfig,
@@ -35,9 +36,9 @@ from rob_box_perception.ceiling_relocalization import (
     relative2d,
     tag_id_from_frame,
 )
-from rob_box_perception.ceiling_tags_layout_node import DEFAULT_DB, DEFAULT_STATE, resolve_active_db
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.tag_relocalization import Transform
+from rob_box_perception.utils.log_by_level import log_by_level
 
 LAYOUT_TOPIC = "/ceiling_tags/layout"
 TAGS_TF_TOPIC = "/ceiling_camera/apriltag/tf"
@@ -251,15 +252,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     def publish(pose: Pose2, stamp: Any) -> None:
         publisher.publish(initialpose_message(PoseWithCovarianceStamped(), runner.frames["map"], pose, stamp))
 
-    def log(level: str, line: str) -> None:
-        # rclpy держит важность за строкой вызова и на другую бросает ValueError: у каждой важности свой вызов.
-        if level == "error":
-            node.get_logger().error(line)
-        elif level == "warning":
-            node.get_logger().warning(line)
-        else:
-            node.get_logger().info(line)
-
+    log = log_by_level(node.get_logger())
     frames = {
         "map": str(declare("map_frame", "map").value),
         "odom": str(declare("odom_frame", "odom").value),
