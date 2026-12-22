@@ -120,6 +120,7 @@ jobs:
               ros2 pkg prefix rclpy
               ros2 pkg prefix audio_common_msgs
               ros2 pkg prefix nav2_msgs
+              ros2 pkg prefix rtabmap_msgs
               echo '=== SMOKE TEST PASSED ==='
             "
           {
