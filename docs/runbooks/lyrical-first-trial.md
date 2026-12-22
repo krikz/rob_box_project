@@ -179,7 +179,7 @@ checkout» работает только на develop и main. Перезагр�
 | № | что | команда (песочница) | норма |
 |---|---|---|---|
 | 1 | чекаут под Lyrical на коммите выкатки | `git -C /home/ros2/rob_box_hil_lyrical fetch origin feature/lyrical && git -C /home/ros2/rob_box_hil_lyrical checkout --detach <коммит выкатки>` | тот же коммит, что `git rev-parse HEAD` на Main Pi после выкатки |
-| 2 | образ сима стенда | `cd /home/ros2/rob_box_hil_lyrical && docker build -f docker/sim/Dockerfile -t rob_box_sim:hil-lyrical-<коммит> .` (с кешем — 5 минут) | образ собран |
+| 2 | образ сима стенда | `cd /home/ros2/rob_box_hil_lyrical && docker build -f docker/sim/Dockerfile -t rob_box_sim:hil-lyrical-<коммит> .` (с кешем — полминуты; правлен `docker/main/nav2/` — около 11 минут) | образ собран |
 | 3 | версия `rmw_zenoh` образа — как у плат | `docker run --rm --entrypoint bash rob_box_sim:hil-lyrical-<коммит> -c 'dpkg-query -W ros-lyrical-rmw-zenoh-cpp'` | версия автора та же, что в наборе (0.10.9); другая — стенд не поднимать, пересобрать образ с закреплённой версией |
 | 4 | образ живой (не HIL, робота не касается) | `SIM_IMAGE=rob_box_sim:hil-lyrical-<коммит> SIM_DRI_CARD=/dev/dri/card1 docker/sim/run_bench.sh polygon` | 4 цели из 4 |
 | 5 | подъём стенда | с машины оператора, чекаут ветки: `HIL_SANDBOX_REPO=/home/ros2/rob_box_hil_lyrical HIL_SIM_IMAGE=rob_box_sim:hil-lyrical-<коммит> scripts/hil/hil.sh on` | проба линка и гейт §5.1 прошли (ступень 3 раздела 4.5) |
