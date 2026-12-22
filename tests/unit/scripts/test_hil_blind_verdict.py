@@ -24,7 +24,8 @@ _spec.loader.exec_module(verdict)
 PROBE = (FIXTURES / "hil_blind_n9_probe.log").read_text(encoding="utf-8").splitlines()
 GUARD = (FIXTURES / "hil_blind_n9_guard.log").read_text(encoding="utf-8").splitlines()
 #: Набор №9: строка «зона НЕ контролируется» и последний кадр до неё (время стены Main Pi).
-T_BLIND = 1797937868.478886
+T_BLIND_TEXT = "1797937868.478885996"
+T_BLIND = float(T_BLIND_TEXT)
 T_LAST_SCAN = 1797937867.933
 
 
@@ -70,7 +71,7 @@ def test_cli_exit_code_and_summary(tmp_path):
 
 
 def test_late_guard_line_fails():
-    late = [line.replace(f"[{T_BLIND:.9f}]", f"[{T_BLIND + 0.4:.9f}]") for line in GUARD]
+    late = [line.replace(f"[{T_BLIND_TEXT}]", "[1797937868.878885996]") for line in GUARD]
     assert late != GUARD
     checks = run(guard=late)
     assert checks["2"].status == "FAIL"

@@ -144,6 +144,7 @@ main() {
     isolation
 
     since=$(rsh "$HIL_MAIN_HOST" "date +%s") || fail "время Main не прочитано"
+    # shellcheck disable=SC2029
     ssh "${SSHO[@]}" "$HIL_MAIN_HOST" "mkdir -p '$REMOTE_PROBE_DIR' && cat > '$REMOTE_PROBE_DIR/blind_probe.py'" \
         <"$HERE/blind_probe.py" || fail "пробник не скопирован на Main"
     rsh "$HIL_MAIN_HOST" "docker cp '$REMOTE_PROBE_DIR/blind_probe.py' $MUX:/tmp/blind_probe.py && docker exec $MUX rm -f /tmp/blind_probe.log && docker exec -d $MUX /ros_scripts/ros_tool.sh -t $((PROBE_S + 10)) python3 /tmp/blind_probe.py $PROBE_S /tmp/blind_probe.log" \
