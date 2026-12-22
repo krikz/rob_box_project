@@ -7,7 +7,7 @@
 внешнего колеса робот поворачивает не так, как просили (джойстик: полный ход с поворотом).
 
 Страж держит одно число ``wheel_cmd_limit`` на все командные интерфейсы колёс (VESC и сим) и проверяет, что оно
-не меньше того, что нужно внешнему колесу по пределам ``diff_drive`` (служба робота, bringup и сим — числа читаются
+не меньше того, что нужно внешнему колесу по пределам ``diff_drive`` (служба робота и сим — числа читаются
 из файлов), и не больше потолка железа
 (duty 100 %: ``max_rps / gear_ratio · 2π``).
 """
@@ -22,7 +22,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 XACRO = ROOT / "src/rob_box_description/urdf/rob_box_ros2_control.xacro"
 ROBOT_CONTROLLERS = ROOT / "docker/main/config/controllers/controller_manager.yaml"  # служба ros2-control на роботе
-BRINGUP_CONTROLLERS = ROOT / "docker/main/config/vesc_nexus/robot_controller.yaml"  # rob_box_bringup/rob_box_control.launch.py
 SIM_DRIVE = ROOT / "src/rob_box_sim/config/sim_drive.yaml"
 
 
@@ -65,7 +64,7 @@ def test_every_wheel_command_interface_uses_the_one_limit() -> None:
         assert params == {"min": "${-wheel_cmd_limit}", "max": "${wheel_cmd_limit}"}, params
 
 
-@pytest.mark.parametrize("controllers", [ROBOT_CONTROLLERS, BRINGUP_CONTROLLERS, SIM_DRIVE], ids=["robot", "bringup", "sim"])
+@pytest.mark.parametrize("controllers", [ROBOT_CONTROLLERS, SIM_DRIVE], ids=["robot", "sim"])
 def test_limit_does_not_cut_what_diff_drive_allows(controllers: Path) -> None:
     params = dict(_diff_drive(ROBOT_CONTROLLERS if controllers == SIM_DRIVE else controllers))
     if controllers == SIM_DRIVE:

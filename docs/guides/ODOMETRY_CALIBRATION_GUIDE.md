@@ -1,227 +1,74 @@
-# Руководство по калибровке одометрии
+# Калибровка привода и одометрии колёс
 
-**Категория**: Руководства пользователя  
-**Дата**: 2025-11-21  
-**Статус**: Рекомендовано к выполнению
-
----
-
-## 📋 Введение
-
-После анализа одометрии VESC Nexus выяснилось, что **код правильный**, но требуется калибровка параметров.
-
-Это руководство описывает процесс калибровки для достижения точной одометрии (< 5% ошибки).
+**Категория**: Руководства пользователя · **Обновлено**: 2026-12-21 (Lyrical, режим `speed` в `vesc_nexus`, #6733) ·
+**Статус**: Действующее
 
 ---
 
-## 🎯 Цель
+## Где живут числа
 
-Откалибровать параметры робота для точной одометрии:
-- `wheel_radius` - радиус колеса
-- `poles` - количество полюсов мотора  
-- `wheel_separation` - расстояние между колёсами
+| Что | Файл | Значение на 21.12.2026 |
+|---|---|---|
+| Радиус колеса для `diff_drive_controller` | `docker/main/config/controllers/controller_manager.yaml` → `wheel_radius` | 0,1143 м (9″, замер 23.02.2026) |
+| Радиус колеса в модели (URDF, сим) | `src/rob_box_description/urdf/rob_box.xacro` → свойство `wheel_radius` | 0,1143 м — держать равным строке выше |
+| Колея для `diff_drive_controller` | `docker/main/config/controllers/controller_manager.yaml` → `wheel_separation` | 0,67 м — эффективная колея скид-стира на развороте (eRPM колёс против ICP на полу, `rotation_axis.py`, 21.12) |
+| Пары полюсов, редуктор, потолок оборотов колёс | `src/rob_box_description/urdf/rob_box_ros2_control.xacro` → `poles`, `gear_ratio`, `max_rps`, `max_rps_voltage`, `control_mode` | 30, 2,87742, 8,6 об/с при 41 В, `speed` |
+| Откуда одометрия `odom → base_footprint` | `controller_manager.yaml` → `open_loop` (на роботе меняется без правки файла: `DIFF_DRIVE_OPEN_LOOP` в `.env` Main Pi) | `true` — интеграл команды |
 
----
+Служба `ros2-control` на Main Pi читает только `controller_manager.yaml` (`start_ros2_control.sh`; переключатель
+`open_loop` — `docker/main/scripts/ros2_control/render_controller_config.py`). Прежний
+конфиг bringup `robot_controller.yaml` (колея 0,380) не читал никто — удалён при уборке Lyrical (#6836).
 
-## 📏 Шаг 1: Измерить wheel_radius
-
-### Что измерять
-
-Реальный радиус колеса **под нагрузкой** (с установленной батареей и компонентами).
-
-### Как измерять
-
-```bash
-1. Поставить робота на ровную поверхность
-2. Измерить диаметр колеса линейкой/штангенциркулем
-3. Учесть деформацию под весом робота
-4. Рассчитать: radius = diameter / 2
-```
-
-**Текущее значение**: 0.115 м (диаметр 230 мм)
-
-### Где обновить
-
-```yaml
-# Файл 1: docker/main/config/vesc_nexus/robot_controller.yaml
-diff_drive_controller:
-  ros__parameters:
-    wheel_radius: 0.115  # ← обновить здесь
-```
-
-```xml
-<!-- Файл 2: src/rob_box_description/urdf/rob_box_ros2_control.xacro -->
-<param name="wheel_radius">0.115</param>  <!-- ← обновить здесь -->
-```
-
-⚠️ **Оба значения должны совпадать!**
+С режимом `speed` (#6733) колесо идёт по команде с точностью около 1 % (проба на кирпичах 21.12), поэтому
+`open_loop: true` даёт одометрию «что заказано ≈ что сделали колёса». Что сделал робот на полу (проскальзывание
+скид-стира на развороте), видит только ICP — отсюда колея 0,67 вместо физической 0,50.
 
 ---
 
-## 🔧 Шаг 2: Проверить poles
+## Как калибровать сейчас
 
-### Что проверять
+Оба скрипта лежат в `docker/main/scripts/rtabmap/` и запускаются в контейнере `rtabmap` на Main Pi. Робот — на
+полу, место по докстрингу скрипта; крутить робота — только со словом Штурмана и при владельце.
 
-Количество полюсов мотора (магнитных пар × 2).
+1. **Ход и разворот против ICP** — `drive_calibration.py`: на каждой скорости проезд по ICP туда и обратно,
+   развороты на угол туда и обратно; считает `ratio` (ICP / команда), годится ли одометрия по eRPM
+   (`erpm_over_icp`) и базу колёс на развороте (`wheel_base`):
 
-### Как проверять
+   ```bash
+   docker exec rtabmap /ros_scripts/ros_tool.sh -t 240 python3 /scripts/drive_calibration.py measure \
+       --save /tmp/drive_calibration.json
+   python3 drive_calibration.py analyze /tmp/drive_calibration.json   # пересчёт записи без ROS
+   ```
 
-```bash
-1. Найти datasheet мотора
-2. Найти параметр "poles" или "pole pairs"
-3. Если указаны pole pairs, умножить на 2
-```
+2. **Ось разворота и колея** — `rotation_axis.py`: где у корпуса ось разворота на месте и отношение курса ICP к
+   колёсному; поправленная колея — `wheel_separation / отношение`:
 
-**Текущее значение**: 30 (15 пар полюсов)
+   ```bash
+   docker exec rtabmap /ros_scripts/ros_tool.sh -t 120 python3 /scripts/rotation_axis.py measure --drive 0.3 \
+       --save /tmp/rotation_axis_03.json
+   ```
 
-### Где обновить
+3. Поправку внести в `controller_manager.yaml` (и `wheel_radius` — в `rob_box.xacro` тоже), PR в `develop`;
+   на робот она едет набором через сборку `ros2-control`.
 
-```xml
-<!-- Файл: src/rob_box_description/urdf/rob_box_ros2_control.xacro -->
-<param name="poles">30</param>  <!-- ← обновить если нужно -->
-```
+### Критерии
 
----
-
-## 📐 Шаг 3: Измерить wheel_separation
-
-### Что измерять
-
-Расстояние между центрами левого и правого колеса.
-
-### Как измерять
-
-```bash
-1. Измерить расстояние между центрами колёс
-2. Измерять перпендикулярно оси движения
-```
-
-**Текущее значение**: 0.380 м
-
-### Где обновить
-
-```yaml
-# Файл: docker/main/config/vesc_nexus/robot_controller.yaml
-diff_drive_controller:
-  ros__parameters:
-    wheel_separation: 0.380  # ← обновить здесь
-```
+- Ход: `ratio` 0,95–1,05 на 0,05–0,20 м/с.
+- Разворот: курс ICP против заказанного — в пределах ±5 %.
+- Nav2: цели на полу доезжают без «недокрута» на развороте.
 
 ---
 
-## 🧪 Шаг 4: Тестирование
+## Справочно: формулы драйвера
 
-### Тест 1: Движение по прямой
-
-```bash
-# 1. Запустить робота
-ros2 launch rob_box_bringup robot.launch.py
-
-# 2. Отметить начальную позицию
-ros2 topic echo /odom --once | grep "position:"
-
-# 3. Проехать ровно 1 метр (измерить рулеткой!)
-ros2 topic pub /cmd_vel geometry_msgs/msg/Twist \
-  "{linear: {x: 0.2}}" --rate 10 &
-sleep 5  # 0.2 м/с × 5 сек = 1.0 м
-killall ros2
-
-# 4. Проверить одометрию
-ros2 topic echo /odom --once | grep "position:"
-
-# 5. Сравнить:
-# - Реальное: 1.0 м (по рулетке)
-# - Одометрия: должна быть ~1.0 м ± 10%
-```
-
-### Если одометрия неправильная
-
-Вычислить корректировку:
-
-```python
-# Пример расчёта
-actual_distance = 1.0  # метров (измерено рулеткой)
-odom_distance = 1.15   # метров (показывает робот)
-
-correction = actual_distance / odom_distance
-# = 1.0 / 1.15 = 0.87
-
-# Новый wheel_radius:
-new_radius = current_radius * correction
-# = 0.115 * 0.87 = 0.100 м
-```
-
-### Тест 2: Поворот на месте
-
-```bash
-# 1. Отметить начальную ориентацию
-ros2 topic echo /odom --once | grep "orientation:"
-
-# 2. Повернуть на 360° (полный круг)
-ros2 topic pub /cmd_vel geometry_msgs/msg/Twist \
-  "{angular: {z: 0.5}}" --rate 10 &
-sleep 12.56  # 2π / 0.5 = 12.56 сек
-killall ros2
-
-# 3. Проверить ориентацию
-# Должна вернуться к начальной ± 5%
-```
-
-### Если поворот неправильный
-
-```python
-# Корректировка wheel_separation
-actual_rotation = 360  # градусов
-odom_rotation = 380    # градусов
-
-correction = actual_rotation / odom_rotation
-new_separation = current_separation * correction
-```
+Скорость колеса из eRPM в `vesc_nexus`: \( \omega_{колеса} = \frac{\mathrm{eRPM}}{60 \cdot p \cdot i} \cdot 2\pi \),
+где \( p \) — пары полюсов (`poles` / 2 = 15), \( i \) — `gear_ratio`. Проверка формул без робота —
+`tools/diagnostics/odometry_diagnostic.py`.
 
 ---
 
-## 🛠️ Использование диагностического инструмента
+## Связанные документы
 
-```bash
-# Проверка формул конвертации
-python3 tools/odometry_diagnostic.py
-
-# Анализ конкретного ERPM
-python3 tools/odometry_diagnostic.py --erpm 1500
-
-# Сравнение с реальным измерением
-python3 tools/odometry_diagnostic.py --erpm 1500 --actual-distance 0.05
-```
-
----
-
-## ✅ Критерии успеха
-
-После калибровки:
-- ✅ Движение на 1 м: одометрия показывает 0.95-1.05 м (< 5% ошибки)
-- ✅ Поворот на 360°: возврат в начальную ориентацию ± 5°
-- ✅ Карта строится без искажений
-- ✅ Навигация работает точно
-
----
-
-## 🔄 Следующие шаги
-
-Если после калибровки одометрия всё ещё неточная (> 10% ошибки):
-
-→ Рассмотреть переход на **RPM control** вместо duty cycle  
-→ См. документацию в `docs/reports/VESC_ODOMETRY_ANALYSIS.md`
-
----
-
-## 📚 Связанные документы
-
-- Технический анализ (`VESC_ODOMETRY_ANALYSIS.md`) - как работает одометрия; файла в репозитории нет
-- [Итоговое резюме](../reports/ODOMETRY_INVESTIGATION_SUMMARY.md) - краткие выводы
-- [Диагностический инструмент](../../tools/diagnostics/odometry_diagnostic.py) - проверка формул
-
----
-
-**Автор**: GitHub Copilot  
-**Дата**: 2025-11-21  
-**Версия**: 1.0
+- [Итоговое резюме расследования одометрии (2025)](../reports/ODOMETRY_INVESTIGATION_SUMMARY.md) — история
+- `docs/runbooks/lyrical-first-trial.md` — первая проба Lyrical на полу (калибровка привода в ней)
+- `docs/research/2026-02-28-skid-steer-turning-research.md` — почему колея скид-стира больше физической
