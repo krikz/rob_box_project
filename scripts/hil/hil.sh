@@ -48,6 +48,10 @@
 #      /data/speakers.e2e.db, стирается при включении), последователи /mcp_server и /dialog_node подтвердили
 #      e2e_mode_applied. Не подтвердилось за HIL_VOICE_E2E_READY_S — отказ и возврат в бой: «познакомься» по
 #      боевой базе переименовал бы профиль живого человека (#4054). Замок помечается voice=e2e.
+#  11. при HIL_CEILING_RELOC=true (#5896, нужен HIL_SIM_CEILING_CAMERA=true) — перелокализация по меткам потолка: до
+#      замка проверяется, что образ perception на Main Pi узел знает; после потолочной камеры perception пересоздаётся
+#      с узлом и картой HIL_MAPS_DIR, on ждёт строку узла о подписках. Замок помечается reloc=ceiling — по пометке off
+#      возвращает боевой perception, а restart разрешает его пересоздать.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
@@ -120,6 +124,16 @@ VISION_STOP=(oak-d ceiling-camera vision-hailo vision-face)
 VISION_SIM=(vision-hailo vision-face)
 VISION_DECODER=hil-camera-decoder
 MAIN_SIM_TIME=(robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2)
+# Перелокализация по меткам потолка (HIL_CEILING_RELOC, #5896): её узел живёт в контейнере perception. В контур HIL
+# контейнер входит только на такой сеанс (reloc_join), сеанс узнаётся по пометке в замке (reloc_session).
+MAIN_RELOC=perception
+RELOC_LOCK_MARK="reloc=ceiling"
+RELOC_NODE=/ws/install/rob_box_perception/lib/rob_box_perception/ceiling_relocalization
+RELOC_LAUNCH=/ws/install/rob_box_perception/share/rob_box_perception/launch/internal_dialogue_docker.launch.py
+# Строки журнала узла (src/rob_box_perception/rob_box_perception/ceiling_relocalization_node.py): подписки готовы;
+# раскладка меток пришла.
+RELOC_READY_MARK="жду раскладку"
+RELOC_LAYOUT_MARK="раскладка меток:"
 SIM_SERVICES=(zenoh-router gazebo)
 # Сервис и контейнер Sound Pi с mcp_server — владельцем реестра карт и точек (WaypointStore).
 SOUND_SWITCH=(voice-assistant)
@@ -405,6 +419,7 @@ check_hil_paths() {
     check_hil_stage
     check_hil_vision
     check_hil_ceiling
+    check_hil_reloc
     check_hil_registry
     check_hil_voice
 }
@@ -495,6 +510,20 @@ check_hil_ceiling() {
     [ "$HIL_SIM_CEILING_CAMERA" = true ] || return 0
     [[ "$HIL_VISION_FRAME_S" =~ ^[0-9]{1,4}$ ]] || die "HIL_VISION_FRAME_S='$HIL_VISION_FRAME_S' — нужно целое число секунд"
     [[ "$HIL_VISION_READY_S" =~ ^[0-9]{1,4}$ ]] || die "HIL_VISION_READY_S='$HIL_VISION_READY_S' — нужно целое число секунд"
+}
+
+# Перелокализация по меткам потолка (#5896): метки узлу даёт детектор на кадре сима, раскладку — сим с потолочной
+# камерой. Без неё узел молча не сделал бы ни одной поправки.
+check_hil_reloc() {
+    case "$HIL_CEILING_RELOC" in
+        true | false) ;;
+        *) die "HIL_CEILING_RELOC='$HIL_CEILING_RELOC' — true или false" ;;
+    esac
+    [ "$HIL_CEILING_RELOC" = true ] || return 0
+    [ "$HIL_SIM_CEILING_CAMERA" = true ] \
+        || die "HIL_CEILING_RELOC=true без HIL_SIM_CEILING_CAMERA=true — узлу нечего читать: включи потолочную камеру сима"
+    [[ "$HIL_CEILING_RELOC_READY_S" =~ ^[0-9]{1,4}$ ]] \
+        || die "HIL_CEILING_RELOC_READY_S='$HIL_CEILING_RELOC_READY_S' — нужно целое число секунд"
 }
 
 # Реестр карт и точек HIL — файл внутри voice-assistant только под /data/hil/ (не боевой
@@ -1041,6 +1070,66 @@ main_sim_up() {  # main_sim_up [флаги compose up] <сервисы>...
     rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") HIL_CAMERA_TILT_UP_DEG=$(q "$HIL_CAMERA_TILT_UP_DEG") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
 }
 
+# ── Main Pi: перелокализация по меткам потолка (HIL_CEILING_RELOC, #5896) ─
+
+reloc_marked() {  # reloc_marked <строка замка>: сеанс с перелокализацией — по пометке on
+    case " $1 " in *" $RELOC_LOCK_MARK "*) return 0 ;; esac
+    return 1
+}
+
+# Тот же вопрос для off. Замок лежит в /tmp платы и её перезагрузку не переживает, а контейнер стенда остаётся:
+# USE_SIM_TIME у perception ставит только оверлей HIL.
+reloc_session() {  # reloc_session <строка замка>
+    reloc_marked "$1" || [ "$(rpi "$HIL_MAIN_HOST" env "$MAIN_RELOC" USE_SIM_TIME 2>/dev/null || true)" = true ]
+}
+
+# Взять perception в контур HIL: снимок до on, возврат и сверка off, restart. Повтор безвреден: off зовётся и из
+# отказа внутри on.
+reloc_join() {
+    case " ${MAIN_SIM_TIME[*]} " in *" $MAIN_RELOC "*) return 0 ;; esac
+    MAIN_SIM_TIME+=("$MAIN_RELOC")
+}
+
+# on, после потолочной камеры: perception пересоздаётся с узлом ceiling_relocalization и картой HIL. С остальным
+# контуром вместе нельзя: пока он пересоздаётся, в /tf ещё идут штампы настоящих часов, и буфер узла, набрав их,
+# отбрасывал бы позы сима как старые.
+main_reloc_up() {
+    local enabled deadline word journal
+    log "Main: $MAIN_RELOC → перелокализация по меткам потолка, карта $HIL_MAPS_DIR"
+    main_sim_up "$MAIN_RELOC" || die "Main: $MAIN_RELOC с перелокализацией не поднялся; hil.sh off"
+    enabled=$(rpi "$HIL_MAIN_HOST" env "$MAIN_RELOC" CEILING_RELOCALIZATION_ENABLED)
+    [ "$enabled" = true ] \
+        || die "Main: у $MAIN_RELOC CEILING_RELOCALIZATION_ENABLED='$enabled', ждали 'true' — поднялся боевой контейнер; hil.sh off"
+    log "жду узел перелокализации, до $HIL_CEILING_RELOC_READY_S с"
+    deadline=$(( $(date +%s) + HIL_CEILING_RELOC_READY_S ))
+    while :; do
+        word=$(svc_ready_word "$HIL_MAIN_HOST" "$MAIN_RELOC")
+        case "$word" in
+            healthy | none | starting) ;;
+            *) die "Main: $MAIN_RELOC после старта с перелокализацией — $word; журнал: docker logs $MAIN_RELOC на $HIL_MAIN_HOST" ;;
+        esac
+        journal=$(rsh "$HIL_MAIN_HOST" "docker logs $(q "$MAIN_RELOC") 2>&1" || true)
+        if [ "$word" != starting ] && has_text "$journal" "$RELOC_READY_MARK"; then
+            break
+        fi
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            printf '%s\n' "$journal" | tail -n 15 | sed 's/^/    /' >&2
+            die "Main: за $HIL_CEILING_RELOC_READY_S с узел перелокализации не встал (контейнер — $word, строка узла «$RELOC_READY_MARK» — см. журнал $MAIN_RELOC выше)"
+        fi
+        sleep 5
+    done
+    log "✅ перелокализация по меткам потолка: узел в $MAIN_RELOC слушает метки и раскладку"
+    # Раскладку издаёт сим раз в 5 с, из файла рядом с миром. Нет файла — узел молчит весь сеанс.
+    if has_text "$journal" "$RELOC_LAYOUT_MARK"; then
+        log "    $(printf '%s\n' "$journal" | grep -a -F "$RELOC_LAYOUT_MARK" | tail -n 1 | sed "s/^.*$RELOC_LAYOUT_MARK/$RELOC_LAYOUT_MARK/")"
+    else
+        log "⚠️  раскладки меток узел ещё не получил: без неё поправок нет. Сим издаёт её из <мир>.tags.json рядом с миром; проверка: docker logs $MAIN_RELOC 2>&1 | grep '$RELOC_LAYOUT_MARK'"
+    fi
+    if [ "$HIL_RTABMAP_MODE" = mapping ]; then
+        log "⚠️  rtabmap строит карту (mapping) и позу извне не принимает: поправок не будет, пока не переведёшь его — HIL_RTABMAP_MODE=localization scripts/hil/hil.sh restart rtabmap"
+    fi
+}
+
 # ── Команды ───────────────────────────────────────────────────────────────
 
 # Камера в HIL (#5790): URDF собирают два независимых места — robot-state-publisher робота (xacro смонтирован из
@@ -1129,6 +1218,14 @@ check_ceiling_camera_support() {
     log "потолочная камера сима: образ $HIL_SIM_IMAGE и чекаут песочницы её знают ($HIL_SIM_CEILING_CAMERA_HZ кадров в секунду)"
 }
 
+# Перелокализация по меткам потолка (#5896): узел и его флаг в launch — в образе perception на Main Pi. В старом образе
+# флаг никто не прочёл бы, и это выяснилось бы только в конце on, когда моторы уже остановлены. Здесь, до замка.
+check_ceiling_reloc_support() {
+    rsh "$HIL_MAIN_HOST" "docker exec $(q "$MAIN_RELOC") bash -c $(q "test -x $RELOC_NODE && grep -q CEILING_RELOCALIZATION_ENABLED $RELOC_LAUNCH")" \
+        || die "перелокализация: образ $MAIN_RELOC на $HIL_MAIN_HOST узла ceiling_relocalization не знает (или контейнер не работает) — выкати develop или запусти с HIL_CEILING_RELOC=false"
+    log "перелокализация: образ $MAIN_RELOC на $HIL_MAIN_HOST узел ceiling_relocalization знает"
+}
+
 preflight() {
     check_hil_paths
     check_net
@@ -1162,6 +1259,9 @@ preflight() {
     check_lidar_geometry
     if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
         check_ceiling_camera_support
+    fi
+    if [ "$HIL_CEILING_RELOC" = true ]; then
+        check_ceiling_reloc_support
     fi
     log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
     check_sandbox_link
@@ -1293,6 +1393,10 @@ cmd_on() {
     if [ "$HIL_VOICE_E2E" = true ]; then
         who+=" voice=e2e"
     fi
+    # Перелокализация (#5896): по пометке off возвращает боевой perception, а restart разрешает его пересоздать.
+    if [ "$HIL_CEILING_RELOC" = true ]; then
+        who+=" $RELOC_LOCK_MARK"
+    fi
     if [ -n "${HIL_RUN_TOKEN:-}" ]; then
         who+=" token=$HIL_RUN_TOKEN"
     fi
@@ -1316,6 +1420,11 @@ cmd_on() {
     # До остановки ros2-control: консоль площадки видит стенд раньше, чем замолчит одометрия (#6904).
     early_state_start
 
+    # Контур шага 4 — без perception: его поднимает main_reloc_up последним. В снимок до on и в off он уже входит.
+    local contour=("${MAIN_SIM_TIME[@]}")
+    if [ "$HIL_CEILING_RELOC" = true ]; then
+        reloc_join
+    fi
     log "состояние сервисов до on → $HIL_MAIN_HOST:$HIL_PRE_STATE"
     local pre
     pre=$(pre_state_snapshot) || die "не снято состояние сервисов до on; hil.sh off"
@@ -1355,10 +1464,10 @@ cmd_on() {
         *) die "Sound: ${SOUND_SWITCH[*]} не работает после пересоздания; hil.sh off" ;;
     esac
 
-    log "Main: ${MAIN_SIM_TIME[*]} → USE_SIM_TIME=true, карта $HIL_MAPS_DIR ($HIL_RTABMAP_MODE)"
+    log "Main: ${contour[*]} → USE_SIM_TIME=true, карта $HIL_MAPS_DIR ($HIL_RTABMAP_MODE)"
     rsh "$HIL_MAIN_HOST" "mkdir -p $(q "$HIL_MAPS_DIR")"
     rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml" "$who"
-    main_sim_up "${MAIN_SIM_TIME[@]}" || die "Main: пересоздание с sim time не прошло; hil.sh off"
+    main_sim_up "${contour[@]}" || die "Main: пересоздание с sim time не прошло; hil.sh off"
 
     # Перед стартом Gazebo: контроллер робота точно не работает.
     local st
@@ -1491,6 +1600,9 @@ cmd_on() {
     if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
         vision_ceiling_up
     fi
+    if [ "$HIL_CEILING_RELOC" = true ]; then
+        main_reloc_up
+    fi
     if [ "$HIL_VOICE_E2E" = true ]; then
         voice_e2e_on
     fi
@@ -1506,9 +1618,9 @@ cmd_restart() {
     [ "$#" -gt 0 ] || die "restart: какие сервисы? из ${MAIN_SIM_TIME[*]}"
     local s lock
     for s in "$@"; do
-        case " ${MAIN_SIM_TIME[*]} " in
+        case " ${MAIN_SIM_TIME[*]} $MAIN_RELOC " in
             *" $s "*) ;;
-            *) die "restart: '$s' не из контура HIL (${MAIN_SIM_TIME[*]})" ;;
+            *) die "restart: '$s' не из контура HIL (${MAIN_SIM_TIME[*]}; в сеансе с HIL_CEILING_RELOC=true — ещё $MAIN_RELOC)" ;;
         esac
     done
     case " $* " in
@@ -1521,6 +1633,12 @@ cmd_restart() {
     case "$lock" in
         "HIL on since "*) ;;
         *) die "restart: HIL не включён (на $HIL_MAIN_HOST нет замка $HIL_LOCK) — сначала hil.sh on" ;;
+    esac
+    case " $* " in
+        *" $MAIN_RELOC "*)
+            reloc_marked "$lock" \
+                || die "restart $MAIN_RELOC: сеанс без перелокализации (её включает on с HIL_CEILING_RELOC=true) — контейнер боевой, стенд его не трогает"
+            reloc_join ;;
     esac
     HIL_MAPS_DIR=$(printf '%s\n' "$lock" | sed -n 's/.* maps=\([^ ]*\).*/\1/p' | head -n 1)
     [ -n "$HIL_MAPS_DIR" ] || die "restart: в замке нет maps= — каталог карты HIL не известен"
@@ -1680,9 +1798,15 @@ cmd_off() {
         rsh "$host" true || die "нет ssh до $host"
     done
     resolve_robot_id
-    voice_e2e_off_own "$(rsh "$HIL_MAIN_HOST" "cat $(q "$HIL_LOCK") 2>/dev/null" || true)"
+    local lock
+    lock=$(rsh "$HIL_MAIN_HOST" "cat $(q "$HIL_LOCK") 2>/dev/null" || true)
+    voice_e2e_off_own "$lock"
     e2e_guard warn
     push_helpers
+    # Перелокализация (#5896): perception возвращаем и сверяем, только если его пересоздавал стенд.
+    if reloc_session "$lock"; then
+        reloc_join
+    fi
     # Ранний /hil/state (#6904) — гасим первым: после off «стенд включён» консоли не нужен.
     early_state_stop
     # Сначала сим: иначе вернувшийся ros2-control встретит второй /controller_manager.
@@ -1837,6 +1961,10 @@ cmd_status() {
     rsh "$HIL_MAIN_HOST" "cat $(q "$HIL_LOCK") 2>/dev/null || echo нет" || echo "  нет ssh"
     echo "── Main Pi"
     status_pi "$HIL_MAIN_HOST" "${MAIN_STOP[@]}" "${MAIN_SIM_TIME[@]}"
+    # Перелокализация (#5896): контейнер стенда или боевой — видно по USE_SIM_TIME, его ставит только оверлей HIL.
+    if rsh "$HIL_MAIN_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then
+        echo "  $MAIN_RELOC USE_SIM_TIME=$(rpi "$HIL_MAIN_HOST" env "$MAIN_RELOC" USE_SIM_TIME || echo '?') CEILING_RELOCALIZATION_ENABLED=$(rpi "$HIL_MAIN_HOST" env "$MAIN_RELOC" CEILING_RELOCALIZATION_ENABLED || echo '?') (USE_SIM_TIME=true — контейнер стенда, unset — боевой)"
+    fi
     echo "── Vision Pi"
     status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}"
     # Декодер камеры сима (#5801) есть только в сеансе с HIL_SIM_VISION=true.

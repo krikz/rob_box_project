@@ -64,6 +64,11 @@
 #      последователей, замок помечен voice=e2e; владелец молчит, не включил режим, режим уже был включён или
 #      последователь не применил — отказ и возврат в бой; off снимает режим своего on до пересоздания без
 #      «чужого прогона», с токеном запуска замок остаётся своим.
+#   16. перелокализация по меткам потолка (#5896): негодные значения и HIL_CEILING_RELOC без потолочной камеры —
+#      отказ до ssh; образ perception без узла — отказ до замка; без флага стенд perception не трогает; с флагом on
+#      поднимает его с оверлеем последним, после потолочной камеры, и ждёт строку узла, замок помечен reloc=ceiling;
+#      restart perception — только в таком сеансе; оверлей не лёг или узел не встал — отказ и возврат в бой; off
+#      возвращает боевой perception по пометке замка, а без замка — по USE_SIM_TIME контейнера.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
 #
@@ -231,7 +236,10 @@ case "$1" in
             *"Config.Env"*) [ -f "$S/$name.simt" ] && echo "USE_SIM_TIME=$(cat "$S/$name.simt")"
                             [ -f "$S/$name.wpdb" ] && echo "WAYPOINT_DB_PATH=$(cat "$S/$name.wpdb")"
                             [ -f "$S/$name.facestore" ] && echo "FACE_STORE_ROOT=$(cat "$S/$name.facestore")"
-                            [ -f "$S/$name.ceilsrc" ] && echo "HIL_CEILING_SOURCE=$(cat "$S/$name.ceilsrc")"; echo PATH=/x ;;
+                            [ -f "$S/$name.ceilsrc" ] && echo "HIL_CEILING_SOURCE=$(cat "$S/$name.ceilsrc")"
+                            # Боевой perception (#5896) переменную тоже несёт: false из docker-compose.yaml.
+                            [ "$name" = perception ] && echo "CEILING_RELOCALIZATION_ENABLED=$(cat "$S/$name.reloc" 2>/dev/null || echo false)"
+                            echo PATH=/x ;;
             *"join .Args"*) [ -f "$S/$name.args" ] && cat "$S/$name.args" || true ;;
             *".Mounts"*) [ -f "$S/$name.mounts" ] && cat "$S/$name.mounts" || true ;;
             # pin (#5325): ссылка, с которой контейнер создан. Файл $S/<имя>.cimage — образ, подменённый
@@ -255,12 +263,18 @@ case "$1" in
     logs)
         # Декодер камеры сима (#5801): по строке «первый кадр» hil.sh понимает, что узлам зрения есть что читать.
         # FAKE_DECODER_LOGS перебивает журнал (пусто или без этой строки — декодер кадра не отдал).
+        # Узел перелокализации (#5896): строка о подписках, потом раскладка от сима. FAKE_RELOC_LOGS перебивает журнал
+        # perception (пусто — узел не встал).
         case "$(last "$@")" in
+            perception) printf '%s\n' "${FAKE_RELOC_LOGS-[INFO] [ceiling_relocalization]: ceiling_relocalization: порог 15 см / 3°, 3 кадра подряд, пауза 10 с; жду раскладку
+[INFO] [ceiling_relocalization]: раскладка меток: 100 в кадре map}" ;;
             hil-camera-decoder) printf '%s\n' "${FAKE_DECODER_LOGS-[INFO] [hil_camera_decoder]: первый кадр: 1280x720 camera_color_optical_frame, не чаще 5 Гц}" ;;
             *) printf '%s\n' "${FAKE_GZ_LOGS:-fake gazebo log line}" ;;
         esac ;;
     exec)
         case "$*" in
+            # #5896: знает ли образ perception узел перелокализации. FAKE_NO_RELOC — образ старый.
+            *"grep -q CEILING_RELOCALIZATION_ENABLED"*) [ -z "${FAKE_NO_RELOC:-}" ] || exit 1 ;;
             *"apriltag/detections"*)  # #5877: первая выдача детектора меток потолка; __NONE__ — молчит до срока ros_tool.sh
                 [ "${FAKE_CEILING_DETECTIONS:-}" = __NONE__ ] && exit 124
                 printf '%s\n' "${FAKE_CEILING_DETECTIONS:-header:
@@ -361,7 +375,7 @@ detections:
             # FAKE_NO_ROUTER — роутера на плате нет.
             "ps --format {{.Names}}") [ -n "${FAKE_NO_ROUTER:-}" ] || echo zenoh-router ;;
             # «сервис идентификатор»: образ pin берёт отдельно, из Config.Image (#5325).
-            *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant; do
+            *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 perception oak-d ceiling-camera vision-hailo vision-face voice-assistant; do
                                 echo "$s $s"; done ;;
         esac ;;
     compose)
@@ -417,6 +431,8 @@ detections:
                 # Оверлей потолочной камеры (#5877): метка HIL_CEILING_SOURCE=sim (FAKE_CEILING_SOURCE_IGNORED — оверлей
                 # не лёг, поднялась боевая камера); боевой compose метку снимает.
                 if [ "$ceil" = 1 ] && [ -z "${FAKE_CEILING_SOURCE_IGNORED:-}" ]; then printf 'sim\n' > "$S/$s.ceilsrc"; else rm -f "$S/$s.ceilsrc"; fi
+                # Перелокализация (#5896): узел включает оверлей Main (FAKE_RELOC_IGNORED — не лёг, узел выключен).
+                if [ "$hil" = 1 ] && [ "$s" = perception ] && [ -z "${FAKE_RELOC_IGNORED:-}" ]; then echo true > "$S/$s.reloc"; else rm -f "$S/$s.reloc"; fi
             done
         fi ;;
 esac
@@ -579,6 +595,8 @@ check "on: ранний /hil/state — после замка, до остано�
     '[ -n "$L_EARLY" ] && [ "$L_LOCK" -lt "$L_EARLY" ] && [ "$L_EARLY" -lt "$L_STOPSSH" ] && grep -qF "{\"v\": 1, \"on\": true, \"world\": \"polygon\"}" "$WORK/ssh.log" && grep -q "ранний /hil/state для консоли площадки (teleop, до 240 с)" "$WORK/out.log"'
 check "on: USE_SIM_TIME=true у nav2 и rtabmap" '[ "$(cat "$WORK/state/nav2.simt")" = true ] && [ "$(cat "$WORK/state/rtabmap.simt")" = true ]'
 check "on: ros2-control не поднимался" '! grep -E "up .*ros2-control" "$WORK/docker.log" && [ "$(cat "$WORK/state/ros2-control")" = exited ]'
+check "on без HIL_CEILING_RELOC: perception не остановлен и не пересоздан, замок без пометки (#5896)" \
+    '! grep -q -E "(up|stop) .*perception" "$WORK/docker.log" && ! grep -q "reloc=" "$WORK/tmp/hil.lock"'
 EXPECT_SIM_ENV="HIL_ROBOT_ID='RBXTEST01' HIL_SANDBOX_IP='10.1.1.30' HIL_ZENOH_CONNECT='tcp/10.1.1.10:7447#iface=enp2s0,tcp/10.1.1.11:7447#iface=enp2s0,tcp/10.1.1.12:7447#iface=enp2s0'"
 check "on: ROBOT_ID робота из .env Main Pi и провод с #iface" \
     'grep -qF "$EXPECT_SIM_ENV" "$WORK/ssh.log"'
@@ -590,7 +608,7 @@ check "on: Sound видит /data только как HIL-реестр и чте
     '! grep "^sound|" "$WORK/ssh.log" | grep "/data" | grep -vE "maps-dump.*/data/voice_memory\.db|HIL_WAYPOINT_DB=./data/hil/waypoints\.db."'
 # Оверлей, который применяется на Main Pi, тоже не ссылается на боевые пути.
 check "compose.hil.yaml Main: /maps только из HIL_MAPS_DIR" \
-    '! grep -E "^\s*- \./maps|/data" "$REPO_ROOT/docker/main/compose.hil.yaml" && [ "$(grep -c "HIL_MAPS_DIR:?" "$REPO_ROOT/docker/main/compose.hil.yaml")" -eq 2 ]'
+    '! grep -E "^\s*- \./maps|/data" "$REPO_ROOT/docker/main/compose.hil.yaml" && [ "$(grep -c "HIL_MAPS_DIR:?" "$REPO_ROOT/docker/main/compose.hil.yaml")" -eq 3 ]'
 check "compose.hil.yaml Main: nav2 сохраняет том free_spin (#4475)" \
     'grep -q "/home/ros2/rob_box_project/src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro" "$REPO_ROOT/docker/main/compose.hil.yaml"'
 
@@ -1095,6 +1113,7 @@ check "off: ранний /hil/state гасится до сима (#6904)" \
 check "off: возврат без compose.hil.yaml, sim time снят" \
     '! grep -E "main.hil.yaml up" "$WORK/docker.log" && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ]'
 check "off: oak-d и ceiling-camera подняты" '[ "$(cat "$WORK/state/oak-d")" = running ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ]'
+check "off без перелокализации: боевой perception не пересоздан (#5896)" '! grep -q -E "(up|stop) .*perception" "$WORK/docker.log"'
 check "off: замок снят последним из шагов возврата" \
     '[ ! -e "$WORK/tmp/hil.lock" ] && [ "$(grep -v restart_bloated_router "$WORK/ssh.log" | tail -n 1 | grep -c lock-release)" -eq 1 ]'
 
@@ -1943,6 +1962,90 @@ run_hil on HIL_VOICE_E2E=true HIL_RUN_TOKEN=$TOKEN; rc_on=$?
 run_hil off HIL_RUN_TOKEN=$TOKEN; rc_off=$?
 check "on/off с голосом стенда и токеном запуска: off признаёт свой замок (on rc=$rc_on, off rc=$rc_off)" \
     '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ ! -e "$WORK/tmp/hil.lock" ] && grep -q "снимаю режим e2e своего on" "$WORK/out.log"'
+# ── 16. перелокализация по меткам потолка (#5896) ─────────────────────────
+# Узел живёт в контейнере perception Main Pi. В сеансе с HIL_CEILING_RELOC=true контейнер пересоздаётся с оверлеем и
+# картой стенда, в остальных стенд его не трогает (это проверяют разделы 3 и 6).
+RELOC_ON=(HIL_SIM_CEILING_CAMERA=true HIL_CEILING_RELOC=true)
+# Готовность узла и раскладку on узнаёт по строкам журнала. Переименуют их в узле — стенд отказывал бы на живом узле.
+RELOC_NODE_SRC="$REPO_ROOT/src/rob_box_perception/rob_box_perception/ceiling_relocalization_node.py"
+READY_MARK=$(sed -n 's/^RELOC_READY_MARK="\(.*\)"$/\1/p' "$HIL")
+LAYOUT_MARK=$(sed -n 's/^RELOC_LAYOUT_MARK="\(.*\)"$/\1/p' "$HIL")
+check "строки журнала узла перелокализации в hil.sh («$READY_MARK», «$LAYOUT_MARK») — те же, что печатает узел" \
+    '[ -n "$READY_MARK" ] && [ -n "$LAYOUT_MARK" ] && grep -qF -- "с; $READY_MARK\")" "$RELOC_NODE_SRC" && grep -qF -- "f\"$LAYOUT_MARK {len(tags)} в кадре {frame}\"" "$RELOC_NODE_SRC"'
+# Негодные значения и флаг без потолочной камеры (узлу нечего читать) — отказ до ssh.
+for bad in "HIL_CEILING_RELOC=yes" "HIL_CEILING_RELOC=true;reboot" "HIL_CEILING_RELOC_READY_S=soon" \
+           "HIL_SIM_CEILING_CAMERA=false"; do
+    reset_state
+    run_hil on "${RELOC_ON[@]}" "$bad"; rc=$?
+    check "on отказывает при HIL_CEILING_RELOC=true и $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Образ perception до #5896 узла не знает, и флаг никто не прочёл бы — отказ до замка: моторы не трогались.
+reset_state
+run_hil on "${RELOC_ON[@]}" FAKE_NO_RELOC=1; rc=$?
+check "on с перелокализацией: образ perception узла не знает — отказ до замка (rc=$rc), моторы не трогались" \
+    '[ "$rc" -ne 0 ] && grep -q "узла ceiling_relocalization не знает" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "^docker stop" "$WORK/docker.log"'
+# Успех. Порядок: контур Main без perception → сим и выдача детектора меток → perception с узлом → строка узла. Раньше
+# нельзя: пока контур пересоздаётся, в /tf ещё штампы настоящих часов.
+reset_state
+run_hil on "${RELOC_ON[@]}" HIL_RTABMAP_MODE=localization; rc=$?
+check "on с перелокализацией: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
+[ "$rc" -eq 0 ] || cat "$WORK/out.log"
+L_MAIN_UP=$(line_of "main.hil.yaml up -d --no-deps --pull never robot-state-publisher .* nav2$" "$WORK/docker.log")
+L_DETECTOR=$(line_of "topic echo --once /ceiling_camera/apriltag/detections" "$WORK/docker.log")
+L_RELOC_UP=$(line_of "main.hil.yaml up -d --no-deps --pull never perception$" "$WORK/docker.log")
+L_RELOC_LOG=$(line_of "^docker logs perception$" "$WORK/docker.log")
+check "on с перелокализацией: контур Main без perception → детектор меток на кадре сима → perception с оверлеем → журнал узла" \
+    '[ -n "$L_MAIN_UP" ] && [ -n "$L_DETECTOR" ] && [ -n "$L_RELOC_UP" ] && [ -n "$L_RELOC_LOG" ] && [ "$L_MAIN_UP" -lt "$L_DETECTOR" ] && [ "$L_DETECTOR" -lt "$L_RELOC_UP" ] && [ "$L_RELOC_UP" -lt "$L_RELOC_LOG" ]'
+check "on с перелокализацией: perception поднят с картой стенда, замок помечен reloc=ceiling, status — контейнер стенда с узлом" \
+    'grep -qE "^main\|.* HIL_MAPS_DIR=.$WORK/hilmaps. HIL_RTABMAP_MODE=.localization. .* perception$" "$WORK/ssh.log" && grep -q " sandbox=[^ ]* reloc=ceiling maps=" "$WORK/tmp/hil.lock" && grep -q "perception USE_SIM_TIME=true CEILING_RELOCALIZATION_ENABLED=true" "$WORK/out.log"'
+L_LAYOUT=$(line_of "раскладка меток: 100 в кадре map" "$WORK/out.log")
+L_HIL_ON=$(line_of "HIL включён" "$WORK/out.log")
+check "on с перелокализацией: раскладка сима названа до «HIL включён», предупреждений о раскладке и mapping нет" \
+    '[ -n "$L_LAYOUT" ] && [ -n "$L_HIL_ON" ] && [ "$L_LAYOUT" -lt "$L_HIL_ON" ] && ! grep -q "⚠️  раскладки меток" "$WORK/out.log" && ! grep -q "⚠️  rtabmap строит карту" "$WORK/out.log"'
+# restart: замок без пометки значит, что perception боевой, — стенд его не пересоздаёт.
+cp "$WORK/tmp/hil.lock" "$WORK/hil.lock.keep"
+sed -i 's/ reloc=ceiling / /' "$WORK/tmp/hil.lock"
+: > "$WORK/docker.log"
+run_hil "restart perception"; rc=$?
+check "restart perception, замок без reloc=ceiling: отказ (rc=$rc), docker не вызывался" \
+    '[ "$rc" -ne 0 ] && grep -q "сеанс без перелокализации" "$WORK/out.log" && [ ! -s "$WORK/docker.log" ]'
+cp "$WORK/hil.lock.keep" "$WORK/tmp/hil.lock"
+run_hil "restart perception"; rc=$?
+L_RSTOP=$(line_of "stop --time 150 perception$" "$WORK/docker.log")
+L_RUP=$(line_of "main.hil.yaml up -d --no-deps --pull never --force-recreate perception$" "$WORK/docker.log")
+check "restart perception в сеансе с перелокализацией: выход 0 (rc=$rc), docker stop, потом up с оверлеем, узел включён" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_RSTOP" ] && [ -n "$L_RUP" ] && [ "$L_RSTOP" -lt "$L_RUP" ] && [ "$(cat "$WORK/state/perception.reloc")" = true ]'
+# off возвращает боевой perception вместе с контуром, без оверлея.
+: > "$WORK/docker.log"
+run_hil off; rc=$?
+L_BACK=$(line_of "main.images.yaml up -d --no-deps --pull never robot-state-publisher .* nav2 perception ros2-control lslidar$" "$WORK/docker.log")
+check "off после перелокализации: выход 0 (rc=$rc), боевой perception возвращён с контуром и сверен" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_BACK" ] && [ ! -e "$WORK/state/perception.simt" ] && [ ! -e "$WORK/state/perception.reloc" ] && grep -q "Main   perception running USE_SIM_TIME=unset" "$WORK/out.log" && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Узел встал, а поправок не будет: rtabmap строит карту, раскладки от сима нет. Стенд включается, on об этом говорит.
+reset_state
+run_hil on "${RELOC_ON[@]}" FAKE_RELOC_LOGS="ceiling_relocalization: порог 15 см / 3°; $READY_MARK"; rc=$?
+check "on с перелокализацией: mapping и нет раскладки — два предупреждения, стенд включён (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "⚠️  раскладки меток узел ещё не получил" "$WORK/out.log" && grep -q "⚠️  rtabmap строит карту (mapping) и позу извне не принимает" "$WORK/out.log" && grep -q "HIL включён" "$WORK/out.log"'
+# Замок в /tmp платы её перезагрузку не переживает, а контейнер стенда остаётся: off узнаёт его по USE_SIM_TIME.
+rm -f "$WORK/tmp/hil.lock"
+run_hil off; rc=$?
+check "off без замка: perception стенда узнан по USE_SIM_TIME и возвращён (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ ! -e "$WORK/state/perception.simt" ] && [ ! -e "$WORK/state/perception.reloc" ] && grep -q "Main   perception running USE_SIM_TIME=unset" "$WORK/out.log"'
+# Отказы — после замка: робот возвращается в бой, «HIL включён» не печатается.
+reloc_returned() {
+    [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log" && [ ! -e "$WORK/state/perception.simt" ] \
+        && [ ! -e "$WORK/state/perception.reloc" ] && [ "$(cat "$WORK/state/perception")" = running ] \
+        && [ "$(cat "$WORK/state/ros2-control")" = running ]
+}
+reset_state
+run_hil on "${RELOC_ON[@]}" FAKE_RELOC_IGNORED=1; rc=$?
+check "on с перелокализацией: узел в пересозданном perception выключен — отказ (rc=$rc), робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "CEILING_RELOCALIZATION_ENABLED=.false., ждали .true." "$WORK/out.log" && reloc_returned'
+reset_state
+run_hil on "${RELOC_ON[@]}" HIL_CEILING_RELOC_READY_S=0 FAKE_RELOC_LOGS=; rc=$?
+check "on с перелокализацией: строки узла в журнале нет — отказ (rc=$rc), робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "за 0 с узел перелокализации не встал" "$WORK/out.log" && reloc_returned'
 }
 
 case "$TEST_HIL_PART" in

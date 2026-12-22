@@ -2,9 +2,8 @@
 
 На роботе её поднимает launch контейнера ``perception`` (Main Pi) - только при ``CEILING_RELOCALIZATION_ENABLED=true``
 в ``docker/main/.env``. Включать, когда у активной карты есть снятая раскладка меток: неверная раскладка уводит верную
-позу. Порядок - ``docs/runbooks/ceiling-tags-survey.md``. Стенд HIL с потолочной камерой
-(``HIL_SIM_CEILING_CAMERA=true``) поднимает её руками:
-``python3 -m rob_box_perception.ceiling_relocalization_node --ros-args -p enabled:=true -p use_sim_time:=true``.
+позу. Порядок - ``docs/runbooks/ceiling-tags-survey.md``. На стенде HIL её включает ``HIL_CEILING_RELOC=true`` у
+``scripts/hil/hil.sh on``.
 Правила решения - ``rob_box_perception.ceiling_relocalization`` (чистое ядро).
 
 Вход:
