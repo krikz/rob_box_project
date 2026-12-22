@@ -77,9 +77,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
     rm -rf /var/lib/apt/lists/*
 
 # ── ROS2 test / linting deps ───────────────────────────────────────────
-# audio_common_msgs / nav2_msgs — интерфейсы, которые импортируют юнит-тесты
-# (voice / mcp-tools).  Раньше `G: Run Tests` ставил их apt'ом на каждом
-# прогоне; запекаем в образ (#3923).
+# audio_common_msgs / nav2_msgs / rtabmap_msgs — интерфейсы, которые импортируют юнит-тесты
+# (voice / mcp-tools) и узлы, создаваемые в CI (слой карты, #4369).  Раньше `G: Run Tests`
+# ставил их apt'ом на каждом прогоне; запекаем в образ (#3923).
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && \
     apt-get install -y --no-install-recommends \
         ros-lyrical-ament-cmake-pytest \
@@ -96,6 +96,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         ros-dev-tools \
         ros-lyrical-audio-common-msgs \
         ros-lyrical-nav2-msgs \
+        ros-lyrical-rtabmap-msgs \
         python3-colcon-coveragepy-result \
         python3-colcon-lcov-result \
         python3-colcon-meson \
@@ -147,6 +148,7 @@ RUN python3 -c "import sys; assert sys.prefix == '/opt/ci-venv', sys.prefix" && 
     set +u && . /opt/ros/lyrical/setup.bash && set -u && \
     ros2 pkg prefix audio_common_msgs && \
     ros2 pkg prefix nav2_msgs && \
+    ros2 pkg prefix rtabmap_msgs && \
     echo "=== CI image ready ===" && \
     echo "ROS2: lyrical, ros2cli ${ros2cli}" && \
     echo "pytest: $(python3 -c 'import pytest; print(pytest.__version__)')" && \
