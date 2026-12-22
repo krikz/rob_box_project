@@ -195,30 +195,44 @@ class CeilingRelocalizer:
         tag = self.tags.get(tag_id)
         if tag is None or estimate is None:
             return None
-        cfg = self.config
         pose = robot_pose_from_tag(tag, tag_in_base)
         delta = discrepancy(pose, estimate)
         error_m, error_deg = math.hypot(delta[0], delta[1]), abs(math.degrees(delta[2]))
-        if error_m <= cfg.correct_if_m and error_deg <= cfg.correct_if_deg:
+        if error_m <= self.config.correct_if_m and error_deg <= self.config.correct_if_deg:
             self._series.clear()
             return Decision("agree", tag_id, t, pose, error_m, error_deg)
-        if self.distrusted or (self._last_correct_t is not None and t - self._last_correct_t < cfg.cooldown_s):
+        if self._paused(t) or not self._series_complete(t, delta):
             return None
-        self._series = [item for item in self._series if t - item[0] <= cfg.window_s] + [(t, delta)]
-        if len(self._series) < cfg.frames_needed or not _consistent(
-            [d for _t, d in self._series[-cfg.frames_needed :]], cfg
-        ):
-            return None
-        self._series.clear()
         place = tag_in_map(estimate, tag_in_base)
+        return Decision(self._judge(t, tag_id, place), tag_id, t, pose, error_m, error_deg, place)
+
+    def _paused(self, t: float) -> bool:
+        """Поправок сейчас нет: раскладке не верим или прошлую поправку rtabmap ещё принимает (``cooldown_s``)."""
+        if self.distrusted:
+            return True
+        return self._last_correct_t is not None and t - self._last_correct_t < self.config.cooldown_s
+
+    def _series_complete(self, t: float, delta: Tuple[float, float, float]) -> bool:
+        """Расхождение - в серию; ``True`` - последние ``frames_needed`` кадров согласны, и серия закрыта."""
+        cfg = self.config
+        self._series = [item for item in self._series if t - item[0] <= cfg.window_s] + [(t, delta)]
+        last = [d for _t, d in self._series[-cfg.frames_needed :]]
+        if len(last) < cfg.frames_needed or not _consistent(last, cfg):
+            return False
+        self._series.clear()
+        return True
+
+    def _judge(self, t: float, tag_id: int, place: CeilingTag) -> str:
+        """``correct``; если эту метку уже поправляли с этого места ``same_place_limit`` раз за окно - ``distrust``."""
+        cfg = self.config
         self._corrected = [item for item in self._corrected if t - item[0] <= cfg.same_place_window_s]
         repeats = sum(1 for _t, seen_id, seen in self._corrected if seen_id == tag_id and _same_place(seen, place, cfg))
         if repeats >= cfg.same_place_limit:
             self.distrusted = True
-            return Decision("distrust", tag_id, t, pose, error_m, error_deg, place)
+            return "distrust"
         self._corrected.append((t, tag_id, place))
         self._last_correct_t = t
-        return Decision("correct", tag_id, t, pose, error_m, error_deg, place)
+        return "correct"
 
 
 def _same_place(a: CeilingTag, b: CeilingTag, cfg: CeilingRelocConfig) -> bool:
