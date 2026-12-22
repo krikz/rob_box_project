@@ -29,6 +29,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from rob_box_perception.active_map import MAP_STAMP_KEY
 from rob_box_perception.ceiling_relocalization import CeilingTag, Pose2, tag_in_map, wrap
 from rob_box_perception.tag_relocalization import Transform
 
@@ -171,8 +172,18 @@ class CeilingTagSurvey:
             )
         return out
 
-    def layout(self, family: str = "36h11", size: Optional[float] = None, map_name: str = "") -> dict:
-        """Раскладка в формате мира сима (``rob_box_sim.ceiling_tags``): только принятые метки, кадр ``map``."""
+    def layout(
+        self,
+        family: str = "36h11",
+        size: Optional[float] = None,
+        map_name: str = "",
+        map_stamp: Optional[float] = None,
+    ) -> dict:
+        """Раскладка в формате мира сима (``rob_box_sim.ceiling_tags``): только принятые метки, кадр ``map``.
+
+        ``map_stamp`` — отпечаток карты, по которой снято (``active_map.first_node_stamp``): без него издатель такой
+        файл не отдаёт.
+        """
         tags = {
             str(est.tag_id): {
                 "x": round(est.x, 4),
@@ -190,6 +201,8 @@ class CeilingTagSurvey:
             layout["size"] = size
         if map_name:
             layout["map"] = map_name
+        if map_stamp is not None:
+            layout[MAP_STAMP_KEY] = map_stamp
         layout["tags"] = tags
         return layout
 
