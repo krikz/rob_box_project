@@ -68,6 +68,9 @@ SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 # То же со сроком: `$SIM_TOOL_T <секунды> /entrypoint.sh <команда>` (ключ -t идёт до команды).
 SIM_TOOL_T="/ros_scripts/ros_tool.sh -m peer -t"
 NAV2_CONTAINER="${M1_NAV2_CONTAINER:-nav2}"
+# Сторож продвижения к цели (#6753/#6803): контейнер HIL пересоздаётся на hil off, и его docker logs
+# после off пусты (22.12, Depot за стеной: строку «цель снимаю» пришлось брать из Loki). Журнал — до off.
+WATCHDOG_CONTAINER="${M1_WATCHDOG_CONTAINER:-followpath-watchdog}"
 RUN_ID="${M1_REPEAT_RUN_ID:-m1repeat_$(date -u +%Y%m%dT%H%M%SZ)}"
 MAPS_DIR="${HIL_MAPS_DIR:-/home/ros2/rob_box_hil/maps_${RUN_ID}}"
 CONTAINER_OUT="/sim_video/${RUN_ID}"
@@ -191,6 +194,13 @@ pull_before_off() {
     copy_bag_to_host || rc=1
     # Лог nav2 до off: «Failed to make progress» и какой recovery (clear/spin/wait/back_up).
     main "docker logs $(printf '%q' "$NAV2_CONTAINER") 2>&1" >"$ART/nav2.log" 2>&1 || true
+    # Журнал сторожа до off: кто снял цель (STATUS_CANCELED в route.log — это клиент, а не Nav2).
+    main "docker logs $(printf '%q' "$WATCHDOG_CONTAINER") 2>&1" >"$ART/followpath_watchdog.log" 2>&1 || true
+    local cancel_line
+    cancel_line=$(grep -a "цель снимаю" "$ART/followpath_watchdog.log" 2>/dev/null | tail -n 1)
+    if [ -n "$cancel_line" ]; then
+        log "WATCHDOG_CANCEL ${cancel_line:0:300}"
+    fi
     python3 -X utf8 -c '
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
@@ -201,7 +211,7 @@ pathlib.Path(sys.argv[3]).write_text(
     ("hits=" + " ".join(hits) if hits else "hits=none") + "\n", encoding="utf-8")
 ' "$HERE" "$ART/nav2.log" "$ART/recovery.txt" || true
     if [ -s "$ART/route.log" ] && grep -q "GOAL_START" "$ART/route.log" && [ -s "$ART/bag_info.txt" ] && [ -f "$ART/bag/metadata.yaml" ] && [ -s "$ART/nav2.log" ]; then
-        log "ARTIFACTS_ON_HOST route.log bag_info.txt bag/ nav2.log recovery.txt"
+        log "ARTIFACTS_ON_HOST route.log bag_info.txt bag/ nav2.log recovery.txt followpath_watchdog.log"
         return 0
     fi
     log "ARTIFACTS_INCOMPLETE rc=$rc"
