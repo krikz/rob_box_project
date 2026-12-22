@@ -40,6 +40,19 @@ verdict() {
     fi
 }
 
+# Журнал ТЕКУЩЕГО запуска контейнера. `docker logs` без --since отдаёт и прошлые запуски того же контейнера: стенд HIL
+# (scripts/hil/hil.sh on/off) делает stop/start без пересоздания, и строки остановки («process has died», ошибки
+# издателя) попадали в проверки как будто они сейчас. Время старта — из docker inspect; не прочиталось — журнал целиком.
+logs_this_run() {
+    local since
+    since=$(docker inspect -f '{{.State.StartedAt}}' "$1" 2>/dev/null)
+    if [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]]; then
+        docker logs --since "$since" "$1" 2>&1
+    else
+        docker logs "$1" 2>&1
+    fi
+}
+
 ROS_OUT=""
 ROS_RC=0
 ros_in() {
@@ -285,7 +298,7 @@ check_ceiling() {
     ros_in ceiling-camera "$WINDOW" ros2 topic hz /ceiling_camera/image_raw
     out="$ROS_OUT"
     rate=$(rate_of "$out")
-    errors=$(docker logs ceiling-camera 2>&1 | grep -E 'ERROR|filesystem_error|not found after' \
+    errors=$(logs_this_run ceiling-camera | grep -E 'ERROR|filesystem_error|not found after' \
         | grep -v -i 'calibration file' | tail -n 3 | tr '\n' ' ')
     if [ -z "$rate" ]; then
         level=FAIL
@@ -342,13 +355,13 @@ check_hailo() {
         level=WARN
     fi
     for name in vision-hailo vision-face; do
-        started=$(docker logs "$name" 2>&1 | grep 'Vision Hailo node started' | tail -n 1)
+        started=$(logs_this_run "$name" | grep 'Vision Hailo node started' | tail -n 1)
         case "$started" in
             *mode=real*) details="$details $name mode=real;" ;;
             *mode=stub*) level=FAIL; details="$details $name mode=stub;" ;;
             *) level=FAIL; details="$details $name: строки «Vision Hailo node started» нет;" ;;
         esac
-        if docker logs "$name" 2>&1 | grep -q -E 'HEF loader failed|No module named .hailo_platform|import hailo_platform'; then
+        if logs_this_run "$name" | grep -q -E 'HEF loader failed|No module named .hailo_platform|import hailo_platform'; then
             level=FAIL
             details="$details $name: ошибка HEF или hailo_platform в журнале;"
         fi
@@ -368,7 +381,7 @@ check_hailo() {
 
 check_faces() {
     local recognition encounters
-    recognition=$(docker logs vision-face 2>&1 | grep -E 'Узнавание лица (включено|выключено)' | tail -n 1)
+    recognition=$(logs_this_run vision-face | grep -E 'Узнавание лица (включено|выключено)' | tail -n 1)
     encounters=$(docker logs --since 10m vision-face 2>&1 | grep 'Встреча' | tail -n 2 | sed 's/.*Встреча/Встреча/' | tr '\n' ' ')
     if docker logs --since 10m vision-face 2>&1 | grep -q 'process has died'; then
         verdict 9 "лица" FAIL "в журнале vision-face «process has died»"
@@ -385,7 +398,7 @@ check_led() {
     # «Failed to open SPI device» печатает библиотека pi5neo (print, не журнал узла) и идёт дальше: драйвер всё равно
     # пишет «LED matrix initialized». С #6584 (PYTHONUNBUFFERED=1) строка попадает в журнал сразу; в наборах до него —
     # только при остановке, поэтому устройство SPI на хосте смотрим отдельно.
-    failures=$(docker logs led-matrix 2>&1 \
+    failures=$(logs_this_run led-matrix \
         | grep -E 'Failed to open SPI device|Failed to initialize LED matrix|Error displaying|Running in simulation mode|Matrix not initialized' \
         | tail -n 2 | tr '\n' ' ')
     if [ ! -e "$spi_device" ]; then
