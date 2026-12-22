@@ -645,6 +645,74 @@ def test_no_inheritance_for_a_filter_this_parser_does_not_trust(monkeypatch):
     assert gate.inherited_run_tests(TRIAL_SHA) is None
 
 
+def test_push_paths_reads_the_real_lint_filter():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "G-Lint Code.yml").read_text(encoding="utf-8")
+    paths = gate.push_paths(workflow)
+    assert "**.py" in paths and "**/Dockerfile" in paths
+    assert not any(gate.path_matches("docs/runbooks/lyrical-first-trial.md", pattern) for pattern in paths)
+    assert any(gate.path_matches("scripts/robot_dev/deploy_gate.py", pattern) for pattern in paths)
+
+
+def fake_lint_inherit(monkeypatch, changed):
+    workflow = (REPO_ROOT / ".github" / "workflows" / "G-Lint Code.yml").read_text(encoding="utf-8")
+
+    def fake_git(op, *args):
+        if op == "show":
+            assert args == (f"{TRIAL_SHA}:.github/workflows/G-Lint Code.yml",)
+            return workflow
+        if op == "rev-list":
+            assert args[0] == "--first-parent" and args[-1] == TRIAL_SHA
+            return "\n".join([TRIAL_SHA, DONOR_SHA]) + "\n"
+        assert op == "diff" and args[-2:] == (DONOR_SHA, TRIAL_SHA), (op, args)
+        return "\n".join(changed) + "\n"
+
+    def fake_gh(args):
+        assert args[args.index("--workflow") + 1] == gate.LINT
+        assert args[args.index("--branch") + 1] == "develop"
+        assert args[args.index("--commit") + 1] == DONOR_SHA
+        return [push_ci(gate.LINT)]
+
+    monkeypatch.setattr(gate, "git", fake_git)
+    monkeypatch.setattr(gate, "gh_json", fake_gh)
+
+
+def test_lint_inherits_when_only_a_document_changed(monkeypatch):
+    """Набор №8 (22.12.2026): коммит сборки правил один runbook — «G: Lint Code» по фильтру путей не шёл."""
+    fake_lint_inherit(monkeypatch, ["docs/runbooks/lyrical-first-trial.md"])
+    assert gate.inherited_check(gate.LINT, TRIAL_SHA, "develop") == DONOR_SHA
+
+
+def test_lint_does_not_inherit_over_a_python_change(monkeypatch):
+    fake_lint_inherit(monkeypatch, ["docs/a.md", "scripts/robot_dev/deploy_gate.py"])
+    assert gate.inherited_check(gate.LINT, TRIAL_SHA, "develop") is None
+
+
+def test_no_inheritance_for_a_check_without_a_known_workflow():
+    assert gate.inherited_check("G: Something Else", TRIAL_SHA, "develop") is None
+
+
+def test_trial_gate_takes_the_inherited_lint_verdict_when_lint_never_ran(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "inherited_check", lambda name, built, branch: DONOR_SHA if name == gate.LINT else None)
+    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source: None)
+
+    def gh_json(args):
+        if args[:2] == ["run", "view"]:
+            return build_record()
+        return runs
+
+    monkeypatch.setattr(gate, "gh_json", gh_json)
+    runs = [push_ci("G: Run Tests")]
+    problems = []
+    gate.check_trial(123, problems, None)
+    assert problems == []
+    assert f"G: Lint Code: на {TRIAL_SHA[:9]} не запускался" in capsys.readouterr().out
+
+    runs = [push_ci("G: Run Tests"), push_ci("G: Lint Code", conclusion="failure")]
+    problems = []
+    gate.check_trial(123, problems, None)
+    assert problems, "красный «G: Lint Code» на самом коммите сборки наследованием не закрывается"
+
+
 def test_trial_gate_takes_the_inherited_verdict_only_when_tests_never_ran(monkeypatch, capsys):
     monkeypatch.setattr(gate, "inherited_run_tests", lambda built, branch: DONOR_SHA)
     monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source: None)
