@@ -1,979 +1,413 @@
-# Архитектура системы РОББОКС
+# Архитектура РОББОКСа
 
-<div align="center">
-  <strong>Полное техническое описание архитектуры автономного робота</strong>
-  <br>
-  <sub>Версия: 1.2.0 | Дата: 2026-05-15</sub>
-</div>
+Вид сверху: из каких машин состоит система, какие службы на них работают и как данные проходят от датчика до колёс, голоса и лица.
 
-> **📝 Последние обновления:**
-> - **24 августа 2026** — добавлена секция §5.4 Avatar Supervisor (см. [ADR-0028](../adr/0028-avatar-supervisor.md)); Quest-аватар и Telegram-бот становятся клиентами единого координатора режимов (Phase 2, дизайн)
-> - 24 октября 2025 — Perception и LSLIDAR перемещены с Vision Pi на Main Pi
-> - 24 октября 2025 — Добавлена система мониторинга (Grafana, Prometheus, Loki)
-> - 24 октября 2025 — Исправлены TF трансформации (robot-state-publisher с Zenoh wrapper)
-> - 24 октября 2025 — Голосовой ассистент получил time awareness и синтенизацию TTS
-> - 24 октября 2025 — Полная документация Zenoh namespace и облачного подключения
+Здесь только то, без чего не понять целое. Подробность живёт в одном месте — в документе раздела, README пакета или ADR, — и отсюда на неё стоит ссылка ([ADR-0163](../adr/0163-docs-structure-and-spec-driven-deprecation.md)).
 
----
+> Таблицы служб (раздел 4) и источников скорости (раздел 5.1) сверяет с compose-файлами и настройками `twist_mux` тест `tests/unit/docs/test_architecture_tables.py`. Добавили, убрали или переименовали службу — поправьте таблицу в том же PR.
 
-## 📖 Содержание
+## Содержание
 
-1. [Обзор архитектуры](#1-обзор-архитектуры)
-2. [Аппаратная архитектура](#2-аппаратная-архитектура)
-3. [Сетевая топология](#3-сетевая-топология)
-4. [Программная архитектура](#4-программная-архитектура)
-5. [ROS 2 граф](#5-ros-2-граф)
-   - 5.4. [Avatar Supervisor](#54-avatar-supervisor--координатор-режимов-аватара)
-6. [Docker инфраструктура](#6-docker-инфраструктура)
+1. [Обзор](#1-обзор)
+2. [Платы и железо](#2-платы-и-железо)
+3. [Сеть](#3-сеть)
+4. [Службы](#4-службы)
+5. [ROS 2](#5-ros-2)
+6. [Docker](#6-docker)
 7. [Потоки данных](#7-потоки-данных)
-8. [Принятые решения](#8-принятые-решения)
+8. [Почему так](#8-почему-так)
 
 ---
 
-## 1. Обзор архитектуры
+## 1. Обзор
 
-### 1.1. Концепция системы
+РОББОКС — автономный четырёхколёсный ровер: ездит по карте, слушает, узнаёт людей, говорит, играет музыку и показывает лицо на светодиодах. На борту три Raspberry Pi 5; вне робота — консоль оператора и мониторинг.
 
-РОББОКС построен по принципу **распределённой обработки** с разделением вычислительной нагрузки между тремя Raspberry Pi (Sound Pi добавлен 19.10.2026, ADR-0159):
+| Машина | Дело |
+|---|---|
+| **Main Pi** (16 ГБ) | Движение: лидар, карта и локализация, навигация, колёса, пульт, остановка перед препятствием |
+| **Vision Pi** (8 ГБ) | Зрение и лицо: камеры, метки, предметы, люди, светодиодные панели |
+| **Sound Pi** (8 ГБ) | Голос и оператор: микрофоны, речь, диалог, музыка, Telegram, права на руль и голос; сюда же подключается плата датчиков |
+| **Площадка** (сервер katana) | Консоль шлема Quest: страница и сервер, через который оператор видит робота и управляет им |
+| **Мониторинг** (отдельная машина) | Метрики, логи, трассировки |
 
-- **Vision Pi** — специализируется на обработке изображений (камеры, Hailo, лица, LED-матрица)
-- **Sound Pi** — голос и оператор: ReSpeaker, голосовой ассистент, SuperCollider, ТАРС, Quest, Telegram-бот
-- **Main Pi** — отвечает за навигацию, планирование, SLAM и управление
+Общие правила:
 
-Такая архитектура позволяет:
-- ✅ Распределить вычислительную нагрузку
-- ✅ Масштабировать систему (легко добавить новые узлы)
-- ✅ Изолировать критичные процессы (сбой камеры не влияет на навигацию)
-- ✅ Оптимизировать сетевой трафик (обработка данных локально)
+- **Одна функция — один контейнер.** Все контейнеры робота работают в сети хоста (`network_mode: host`).
+- **Узлы — ROS 2 Lyrical поверх Zenoh** (`rmw_zenoh_cpp`). Узлы одной платы видят друг друга напрямую, платы связывают между собой роутеры Zenoh.
+- **Всё, чем робот едет и тормозит, — на Main Pi.** Пропали другая плата, площадка или Wi-Fi — робот по-прежнему видит препятствия и останавливается.
+- **Настройки и скрипты запуска монтируются в контейнер**, а не вшиваются в образ: смена параметра не требует сборки.
+- **Код решает, модель говорит.** Языковая модель отдаёт команду, исполняет её и сообщает об исходе код ([ADR-0148](../adr/0148-code-decides-llm-speaks.md)).
 
-### 1.2. Ключевые принципы
-
-| Принцип | Описание | Преимущества |
-|---------|----------|--------------|
-| **Микросервисная архитектура** | Каждая функция — отдельный Docker контейнер | Изолированность, обновляемость |
-| **Декларативная конфигурация** | Docker Compose + Volume-монтирование | Не нужна пересборка при изменении конфигов |
-| **Middleware decoupling** | Zenoh для связи между Pi | Устойчивость к сетевым сбоям |
-| **Hardware abstraction** | ROS 2 интерфейсы | Замена компонентов без изменения кода |
-
----
-
-## 2. Аппаратная архитектура
-
-### 2.1. Схема подключений
+## 2. Платы и железо
 
 ```mermaid
-%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#e8f4f8','primaryTextColor':'#000','primaryBorderColor':'#2c5282','lineColor':'#2c5282'}}}%%
-graph TB
-    subgraph ROBBOX["🤖 РОББОКС"]
-        subgraph VisionPi["Vision Pi 5 (8GB)"]
-            OAK["OAK-D Lite<br/>(USB3)"]
-            MJPEG["MJPEG Camera<br/>720p (USB)"]
-            LED["381 LED<br/>NeoPixel (SPI)"]
-            
-            OAK -.USB.-> VisionPi
-            MJPEG -.USB.-> VisionPi
-            LED -.SPI.-> VisionPi
+graph LR
+    subgraph ROBOT["Робот"]
+        subgraph MAIN["Main Pi"]
+            MAIN_S["лидар, карта, Nav2,<br/>twist_mux, ros2_control"]
         end
-        
-        subgraph SoundPi["Sound Pi 5 (8GB)"]
-            ReSpeaker["ReSpeaker<br/>Mic v2 (USB)"]
-            
-            ReSpeaker -.USB.-> SoundPi
+        subgraph VISION["Vision Pi"]
+            VISION_S["камеры, метки, предметы,<br/>люди, лицо робота"]
         end
-        
-        subgraph MainPi["Main Pi 5 (16GB)"]
-            LIDAR["LS LiDAR N10<br/>(USB ACM)"]
-            CAN["CAN HAT<br/>(Isolated)"]
-            ESP32["ESP32<br/>Sensor Hub + BMC"]
-            VESC["2× VESC<br/>Motor Control"]
-            
-            LIDAR -.USB.-> MainPi
-            CAN <--> ESP32
-            CAN --> VESC
+        subgraph SOUND["Sound Pi"]
+            SOUND_S["голос, диалог, музыка,<br/>Telegram, арбитр, ТАРС"]
         end
-        
-        Battery["2× 10S2P Li-ion<br/>36/42V, параллельно"]
-        Buck12V["12V Buck<br/>(Isolated)"]
-        Buck5V["5V Buck<br/>(Isolated)"]
-        
-        Battery --> Buck12V
-        Battery --> Buck5V
-        Buck12V -.питание.-> MainPi
-        Buck12V -.питание.-> VisionPi
-        Buck5V -.питание.-> LED
-        Buck12V --> VESC
-        
-        VisionPi <==GbE 10.1.1.x==> MainPi
-        SoundPi <==GbE 10.1.1.x==> MainPi
-        SoundPi <==GbE 10.1.1.x==> VisionPi
     end
-    
-    style VisionPi fill:#e8f4f8,stroke:#2c5282,stroke-width:2px
-    style SoundPi fill:#e8f4f8,stroke:#2c5282,stroke-width:2px
-    style MainPi fill:#fff3cd,stroke:#856404,stroke-width:2px
-    style Battery fill:#ffcccc,stroke:#cc0000,stroke-width:2px
-    style Buck12V fill:#ccffcc,stroke:#00cc00,stroke-width:2px
-    style Buck5V fill:#ccffcc,stroke:#00cc00,stroke-width:2px
+
+    LIDAR["Лидар LSLIDAR N10"] -->|USB| MAIN_S
+    RC["Приёмник пульта, SBUS"] -->|USB| MAIN_S
+    MAIN_S -->|CAN| VESC["4 × VESC 6, моторы колёс"]
+
+    OAK["OAK-D Lite"] -->|USB 2.0| VISION_S
+    CEIL["Потолочная камера"] -->|USB| VISION_S
+    HAILO["AI HAT+, Hailo-8"] -->|PCIe| VISION_S
+    VISION_S -->|SPI| LED["Лицо: 381 светодиод"]
+
+    MIC["ReSpeaker: микрофоны, звук"] -->|USB| SOUND_S
+    HUB["Плата датчиков, RP2040"] -->|USB| SOUND_S
+
+    MAIN_S <-->|Ethernet| VISION_S
+    MAIN_S <-->|Ethernet| SOUND_S
+    VISION_S <-->|Ethernet| SOUND_S
+    MAIN_S <-->|Wi-Fi| SITE["Площадка: консоль Quest"]
 ```
 
-### 2.2. Компоненты по функциям
+Схемы подключения, питание и размеры — в [HARDWARE.md](HARDWARE.md). Геометрия, по которой считаются TF и скорости колёс, — в описании робота, [`rob_box_description`](../../src/rob_box_description/README.md).
 
-#### Вычислительные узлы
+## 3. Сеть
 
-| Компонент | Модель | CPU | RAM | Функции |
-|-----------|--------|-----|-----|---------|
-| **Main Pi** | Raspberry Pi 5 | 4-core ARM Cortex-A76 @ 2.4GHz | 16GB | SLAM, Nav2, Control, Perception, LSLIDAR |
-| **Vision Pi** | Raspberry Pi 5 | 4-core ARM Cortex-A76 @ 2.4GHz | 8GB | Vision, AprilTag, Hailo, LED |
-| **Sound Pi** | Raspberry Pi 5 | 4-core ARM Cortex-A76 @ 2.4GHz | 8GB | Voice Assistant, SuperCollider, ТАРС, Quest, Telegram-бот (ADR-0159) |
+- **Между платами — провод.** По нему идёт весь обмен ROS 2. Wi-Fi на самой плате — запасной путь; наружу робот выходит через свой роутер.
+- **Три роутера Zenoh, по одному на плату.** Vision Pi соединяется с Main Pi, Sound Pi — с Main Pi и напрямую с Vision Pi. Шаблон настройки у всех один, различаются только адреса соединений в compose.
+- **У каждого робота своё пространство имён** — `robots/<ROBOT_ID>`. Два робота на одном роутере не видят топики друг друга.
+- **Соединение с площадкой открывает сам робот.** Он стоит за своим роутером, снаружи видны только ssh плат и порты метрик. Наружу выходит не весь ROS, а белый список: его держит шлюз `zenoh-site-gateway` (раздел 4.1).
 
-#### Сенсоры
+Адреса, порты и схема роутеров — [NETWORK_TOPOLOGY.md](NETWORK_TOPOLOGY.md). Пространства имён, облако и защита — [ZENOH_CLOUD_NAMESPACES.md](ZENOH_CLOUD_NAMESPACES.md). Образ роутера и почему он свой — [`docker/common/zenoh-router`](../../docker/common/zenoh-router/README.md).
 
-| Сенсор | Интерфейс | Частота | Подключение | Назначение |
-|--------|-----------|---------|-------------|------------|
-| **LS LiDAR N10** | USB (ACM) | 10 Hz | Main Pi | 2D картография (перемещён 24.10.2025) |
-| **OAK-D Lite** | USB 3.0 | 5-10 Hz | Vision Pi | RGB-D, AprilTag |
-| **MJPEG Camera** | USB 2.0 | 30 Hz | Vision Pi | Потолочная навигация (720p YUY2) |
-| **ReSpeaker Mic v2** | USB 2.0 | — | Sound Pi | Голосовое управление (6-mic array) |
-| **Temperature Sensors** | I2C | 1 Hz | ESP32 Hub | Мониторинг температуры компонентов |
-| **BMS** (planned) | UART | 1 Hz | ESP32 Hub | Мониторинг аккумулятора |
+## 4. Службы
 
-#### Актуаторы
+«Служба» — имя в compose-файле, «контейнер» — имя в `docker ps`. Профиль «—» — служба поднимается всегда; если профиль указан — только когда он назван при запуске. Профили `monitoring` и `sensors` называет сама выкатка, `ai` — только руками.
 
-| Актуатор | Интерфейс | Управление | Подключение | Назначение |
-|----------|-----------|------------|-------------|------------|
-| **2× VESC** | CAN Bus | Velocity/Current | Main Pi (CAN HAT isolated) | Привод колёс |
-| **381× NeoPixel LED** | SPI | RGB data | Vision Pi (GPIO10/SPI) | Визуальная индикация (4× 8×8 + 1× 25×5) |
-| **Cooling Fans** | PWM | Duty cycle | ESP32 Hub | Охлаждение компонентов |
+### 4.1. Main Pi
 
-#### Питание
+[`docker/main/docker-compose.yaml`](../../docker/main/docker-compose.yaml):
 
-| Компонент | Напряжение | Источник | Описание |
-|-----------|-----------|----------|----------|
-| **Battery** | 36V ном. / 42V заряд — 2× 10S2P Li-ion параллельно (10S4P), см. [HARDWARE.md §6.1](HARDWARE.md) | — | Основное питание |
-| **12V Buck** | 12V | Battery → isolated buck | Raspberry Pi 5, VESC |
-| **5V Buck** | 5V | Battery → isolated buck | NeoPixel LED (381×), сенсоры |
-| **CAN HAT** | 5V | Main Pi | Гальваническая развязка CAN |
+<!-- services: docker/main/docker-compose.yaml -->
 
----
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `zenoh-router` | `zenoh-router` | — | Роутер Zenoh платы; к нему подключаются роутеры двух других плат |
+| `twist-mux` | `twist-mux` | — | Выбирает, чью скорость отдать колёсам (раздел 5.1) |
+| `robot-state-publisher` | `robot-state-publisher` | — | Описание робота и TF корпуса из URDF |
+| `rtabmap` | `rtabmap` | — | Лидарная одометрия, карта и локализация (RTAB-Map) |
+| `imu-filter` | `imu-filter` | — | Ориентация по IMU камеры; спит, пока не задан `RTABMAP_IMU_TOPIC` |
+| `ros2-control` | `ros2-control` | — | Колёса: контроллеры и драйвер VESC по CAN, колёсная одометрия, напряжение батареи |
+| `lslidar` | `lslidar` | — | Драйвер лидара, публикует `/scan` |
+| `perception` | `perception` | — | Сводка обстановки для диалога, заряд батареи, потолочные метки, здоровье узлов |
+| `nav2` | `nav2` | — | Путь к точке и проезд по нему (Nav2) |
+| `teleop` | `teleop` | — | Пульт: приёмник SBUS → скорость и замок пульта |
+| `proximity-guard` | `proximity-guard` | — | Останавливает перед препятствием; мигалка, писк и «Осторожно!» на подъезде |
+| `followpath-watchdog` | `followpath-watchdog` | — | Снимает осиротевший проезд и цели при потере локализации; доворот на месте у цели |
+| `health-agent` | `health-agent` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `cadvisor` | `cadvisor` | `monitoring` | Метрики контейнеров для Prometheus |
+| `promtail` | `promtail` | `monitoring` | Логи контейнеров в Loki |
 
-## 3. Сетевая топология
+<!-- /services -->
 
-### 3.1. Dual Network Design
+Шлюз к площадке — отдельный файл, [`docker/main/compose.site-gateway.yaml`](../../docker/main/compose.site-gateway.yaml). Первый раз его поднимают руками; выкатка только пересоздаёт уже работающий.
 
-Система использует **две независимые сети**:
+<!-- services: docker/main/compose.site-gateway.yaml -->
 
-```mermaid
-%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#e8f4f8','primaryTextColor':'#000','primaryBorderColor':'#2c5282'}}}%%
-graph TB
-    subgraph Ethernet["📡 GIGABIT ETHERNET<br/>Передача данных между Pi (images, lidar, etc.)<br/>Скорость: 1000 Mbps"]
-        VisionEth["Vision Pi (eth0)<br/>10.1.1.11"]
-        MainEth["Main Pi (eth0)<br/>10.1.1.10"]
-        SoundEth["Sound Pi (eth0)<br/>10.1.1.12"]
-        VisionEth <==ROS/Zenoh<br/>данные==> MainEth
-        SoundEth <==ROS/Zenoh==> MainEth
-        SoundEth <==ROS/Zenoh==> VisionEth
-    end
-    
-    subgraph WiFi["📶 WIFI<br/>SSH доступ, управление, мониторинг<br/>Скорость: 100-300 Mbps"]
-        VisionWlan["Vision Pi (wlan0)<br/>10.1.1.21"]
-        MainWlan["Main Pi (wlan0)<br/>10.1.1.20"]
-        SoundWlan["Sound Pi (wlan0)<br/>10.1.1.22"]
-        Router["Router<br/>DHCP"]
-        HostPC["Host PC<br/>Foxglove<br/>10.1.1.5"]
-        
-        VisionWlan <-.SSH.-> Router
-        MainWlan <-.SSH.-> Router
-        SoundWlan <-.SSH.-> Router
-        Router <-.-> HostPC
-    end
-    
-    style Ethernet fill:#e8f4f8,stroke:#2c5282,stroke-width:3px
-    style WiFi fill:#fff3cd,stroke:#856404,stroke-width:3px
-    style VisionEth fill:#cce5ff,stroke:#004085,stroke-width:2px
-    style MainEth fill:#cce5ff,stroke:#004085,stroke-width:2px
-    style SoundEth fill:#cce5ff,stroke:#004085,stroke-width:2px
-    style VisionWlan fill:#f8d7da,stroke:#721c24,stroke-width:2px
-    style MainWlan fill:#f8d7da,stroke:#721c24,stroke-width:2px
-    style SoundWlan fill:#f8d7da,stroke:#721c24,stroke-width:2px
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `zenoh-site-gateway` | `zenoh-site-gateway` | — | Два исходящих соединения, к роутеру Main Pi и к площадке; пропускает только белый список топиков и сервисов |
+
+<!-- /services -->
+
+### 4.2. Vision Pi
+
+[`docker/vision/docker-compose.yaml`](../../docker/vision/docker-compose.yaml), подробно — [`docker/vision/README.md`](../../docker/vision/README.md):
+
+<!-- services: docker/vision/docker-compose.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `zenoh-router` | `zenoh-router-vision` | — | Роутер Zenoh платы |
+| `oak-d` | `oak-d` | — | Камера OAK-D Lite: цвет, глубина, IMU; там же поиск меток AprilTag |
+| `ceiling-camera` | `ceiling-camera` | — | Камера, которая смотрит в потолок, и поиск меток на нём |
+| `vision-hailo` | `vision-hailo` | — | Предметы и люди в кадре, модель на ускорителе Hailo-8 |
+| `vision-face` | `vision-face` | — | Лица: найти, узнать, запомнить |
+| `led-matrix` | `led-matrix` | — | Лицо робота на светодиодных панелях |
+| `health-agent` | `health-agent-vision` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `ollama` | `ollama` | `ai` | Локальная языковая модель |
+| `cadvisor` | `cadvisor-vision` | `monitoring` | Метрики контейнеров для Prometheus |
+| `promtail` | `promtail-vision` | `monitoring` | Логи контейнеров в Loki |
+
+<!-- /services -->
+
+### 4.3. Sound Pi
+
+[`docker/sound/docker-compose.yaml`](../../docker/sound/docker-compose.yaml), подробно — [`docker/sound/README.md`](../../docker/sound/README.md):
+
+<!-- services: docker/sound/docker-compose.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `zenoh-router` | `zenoh-router-sound` | — | Роутер Zenoh платы |
+| `supercollider` | `supercollider` | — | Синтезатор: музыка и диджей-сеты |
+| `voice-assistant` | `voice-assistant` | — | Микрофон, распознавание, диалог, синтез речи, музыка, инструменты модели (раздел 5.5) |
+| `avatar-arbiter` | `avatar-arbiter` | — | Кому сейчас принадлежат руль и голос (раздел 5.4) |
+| `supervisor` | `avatar-supervisor` | — | ТАРС — агент оператора (раздел 5.4) |
+| `telegram-bot` | `telegram-bot` | — | Пульт оператора в Telegram |
+| `sensor-bridge` | `sensor-bridge` | `sensors` | Мост к плате датчиков по USB; нет платы — ждёт, пока её подключат |
+| `health-agent` | `health-agent-sound` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `health-alert` | `health-alert` | — | Опрашивает агентов всех плат и площадки; контейнер нездоров дольше пяти минут — пишет владельцу |
+| `cadvisor` | `cadvisor-sound` | `monitoring` | Метрики контейнеров для Prometheus |
+| `promtail` | `promtail-sound` | `monitoring` | Логи контейнеров в Loki |
+
+<!-- /services -->
+
+### 4.4. Площадка
+
+Консоль одна на площадку, а не на каждом роботе ([ADR-0178](../adr/0178-quest-console-as-site-service.md)). [`docker/site/compose.site.yaml`](../../docker/site/compose.site.yaml):
+
+<!-- services: docker/site/compose.site.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `zenoh-site-router` | `zenoh-site-router` | — | Роутер Zenoh площадки, слушает только петлевой адрес |
+| `zenoh-site-gate` | `zenoh-site-gate` | — | Ворота, порт 7448: пускают к роутеру только адреса роботов |
+| `zenoh-site-watchdog` | `zenoh-site-watchdog` | — | Перезапускает роутер и ворота, если они перестали отвечать |
+| `quest` | `rob-box-quest-site` | — | Страница консоли и сервер шлема (`quest_node`) |
+
+<!-- /services -->
+
+Логи и здоровье площадки — [`docker/site/compose.site-logs.yaml`](../../docker/site/compose.site-logs.yaml):
+
+<!-- services: docker/site/compose.site-logs.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `promtail-site` | `promtail-site` | — | Логи контейнеров площадки в Loki |
+| `health-agent-site` | `health-agent-site` | — | Отдаёт состояние контейнеров площадки по HTTP |
+
+<!-- /services -->
+
+### 4.5. Мониторинг
+
+[`docker/monitoring/docker-compose.yaml`](../../docker/monitoring/docker-compose.yaml), как пользоваться — [MONITORING_SYSTEM.md](../guides/MONITORING_SYSTEM.md):
+
+<!-- services: docker/monitoring/docker-compose.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `prometheus` | `prometheus` | — | Собирает и хранит метрики |
+| `loki-init` | `loki-init` | — | Готовит каталог данных Loki и выходит |
+| `loki` | `loki` | — | Хранит логи |
+| `otel-collector` | `otel-collector` | — | Принимает трассировки |
+| `tempo` | `tempo` | — | Хранит трассировки |
+| `grafana` | `grafana` | — | Графики, логи и трассировки в одном окне |
+
+<!-- /services -->
+
+## 5. ROS 2
+
+### 5.1. Движение
+
+Скорость хотят задавать многие, колёса слушают одного. Выбирает `twist_mux`: из живых источников побеждает старший по приоритету. Источник жив, пока молчит не дольше своего таймаута.
+
+<!-- twist_mux: topics -->
+
+| Вход | Топик | Приоритет | Таймаут, с | Кто пишет |
+|---|---|---|---|---|
+| `emergency_stop` | `cmd_vel_emergency` | 255 | 0.1 | `proximity-guard`; консоль Quest — стоп оператора |
+| `joystick` | `cmd_vel_joy` | 100 | 0.5 | Пульт, `teleop` |
+| `quest` | `cmd_vel_quest` | 90 | 0.5 | Консоль Quest, через шлюз площадки |
+| `web_ui` | `cmd_vel_web` | 50 | 1.0 | Кнопки в Telegram, `telegram-bot` |
+| `voice` | `cmd_vel_voice` | 25 | 1.0 | Голосовая команда, `command_node` в `voice-assistant` |
+| `yaw_at_goal` | `cmd_vel_yaw` | 15 | 0.2 | Доворот у цели, `followpath-watchdog` |
+| `navigation` | `cmd_vel` | 10 | 0.5 | `nav2` |
+
+<!-- /twist_mux -->
+
+Замки глушат все источники с приоритетом **строго ниже** своего. Таймаут 0 — замок держится, пока его не снимут ([ADR-0081](../adr/0081-teleop-floor-twist-mux-bridge.md)):
+
+<!-- twist_mux: locks -->
+
+| Замок | Топик | Приоритет | Таймаут, с | Кто ставит |
+|---|---|---|---|---|
+| `joystick_lock` | `/joystick_lock` | 51 | 0.0 | `teleop`, пока пульт взведён |
+| `teleop_lock` | `/teleop_lock` | 90 | 0.0 | `avatar-arbiter`, пока у оператора право на руль |
+
+<!-- /twist_mux -->
+
+**Дальше к колёсам.** `twist_mux` пишет `/diff_drive_controller/cmd_vel_unstamped`; `twist_stamper` в том же контейнере ставит метку времени и отдаёт `/diff_drive_controller/cmd_vel`. `diff_drive_controller` (50 Гц) ограничивает скорость 1,0 м/с и 2,0 рад/с и переводит её в обороты четырёх моторов; драйвер `vesc_nexus` шлёт их по CAN.
+
+**Две одометрии.** Колёсная — `/diff_drive_controller/odom`, 50 Гц. Лидарная — `/odom`, 10 Гц: её считает `icp_odometry` в контейнере `rtabmap`, сопоставляя соседние сканы ([ICP_ODOMETRY.md](ICP_ODOMETRY.md)). В дереве TF обе стоят одна за другой:
+
+```text
+map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──(колёса)──► base_footprint ──(URDF)──► корпус и датчики
 ```
 
-### 3.2. IP-адресация
+**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)).
 
-| Устройство | Ethernet (eth0) | WiFi (wlan0) | Назначение интерфейса |
-|------------|-----------------|--------------|------------------------|
-| **Main Pi** | 10.1.1.10 | 10.1.1.20 | eth0: ROS/Zenoh, wlan0: SSH |
-| **Vision Pi** | 10.1.1.11 | 10.1.1.21 | eth0: ROS/Zenoh, wlan0: SSH |
-| **Sound Pi** | 10.1.1.12 | 10.1.1.22 | eth0: ROS/Zenoh, wlan0: SSH (ADR-0159) |
-| **Host PC** | — | 10.1.1.5 | Visualization, monitoring |
+**Навигация.** Nav2: путь строит `planner_server` (Navfn), едет по нему `controller_server` (DWB, 20 Гц), порядок действий держит `bt_navigator`. Общая карта стоимости — карта RTAB-Map, препятствия из `/scan` и запас вокруг них; местная — только лидар.
 
-**⚠️ ВАЖНО**: 
-- ROS 2 / Zenoh используют **ТОЛЬКО** Ethernet (10.1.1.x)
-- WiFi используется **ТОЛЬКО** для SSH и управления
-- Это предотвращает перегрузку WiFi потоками данных
+**Сторожа поверх навигации.** `proximity-guard` сам читает лидар и колёсную одометрию и у препятствия пишет нулевую скорость во вход со старшим приоритетом: ошибка Nav2, оператора или модели его не обходит. `followpath-watchdog` снимает цели, если локализация замолчала, и проезд, у которого пропал хозяин.
 
-### 3.3. Zenoh топология
+### 5.2. Vision Pi: зрение и лицо
 
-```mermaid
-%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#e8f4f8','primaryTextColor':'#000','primaryBorderColor':'#2c5282'}}}%%
-graph TB
-    Cloud["☁️ zenoh.robbox.online<br/>:7447<br/>(Облако)"]
-    
-    MainRouter["Main Pi Zenoh Router<br/>10.1.1.10:7447<br/>mesh peer mode"]
-    
-    VisionRouter["Vision Pi Zenoh Router<br/>10.1.1.11:7447<br/>client mode"]
-    
-    SoundRouter["Sound Pi Zenoh Router<br/>10.1.1.12:7447<br/>connect: Main + Vision"]
-    
-    MainNodes["Local ROS2 Nodes<br/>via rmw_zenoh_cpp<br/>- rtabmap<br/>- twist_mux<br/>- nav2"]
-    
-    VisionNodes["Local ROS2 Nodes<br/>via rmw_zenoh_cpp<br/>- oak-d<br/>- AprilTag<br/>- led-matrix"]
-    
-    SoundNodes["Local ROS2 Nodes<br/>via rmw_zenoh_cpp<br/>- voice-assistant<br/>- supercollider<br/>- supervisor"]
-    
-    Cloud <==TCP/TLS==> MainRouter
-    MainRouter <==UDP/TCP==> VisionRouter
-    MainRouter <==UDP/TCP==> SoundRouter
-    VisionRouter <==UDP/TCP==> SoundRouter
-    MainRouter --> MainNodes
-    VisionRouter --> VisionNodes
-    SoundRouter --> SoundNodes
-    
-    style Cloud fill:#cce5ff,stroke:#004085,stroke-width:2px
-    style MainRouter fill:#d4edda,stroke:#28a745,stroke-width:3px
-    style VisionRouter fill:#fff3cd,stroke:#856404,stroke-width:2px
-    style SoundRouter fill:#fff3cd,stroke:#856404,stroke-width:2px
-    style MainNodes fill:#e8f4f8,stroke:#2c5282,stroke-width:2px
-    style VisionNodes fill:#e8f4f8,stroke:#2c5282,stroke-width:2px
-    style SoundNodes fill:#e8f4f8,stroke:#2c5282,stroke-width:2px
-```
+- **`oak-d`** — драйвер `depthai_ros_driver` в пространстве имён `/camera/camera`: цвет 1280×720, глубина, IMU. Поиск меток `apriltag` идёт в том же процессе и пишет `/detections`.
+- **`ceiling-camera`** — вторая камера, `/ceiling_camera/…`: смотрит в потолок и ищет метки на нём. Где какая висит, знает `/ceiling_tags/layout` (его публикует `perception` на Main Pi).
+- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`.
+- **`led-matrix`** — `face_node` собирает лицо (настроение, речь, музыка, события зрения) 25 раз в секунду, кадр панелей уходит в `/panel_image`, драйвер выводит его на светодиоды по SPI. Устройство лица — [`rob_box_animations`](../../src/rob_box_animations/README.md).
 
-**Режимы работы**:
-- **Main Pi**: `peer` — центральный узел, может работать автономно
-- **Vision Pi**: `client` — подключается к Main Pi, зависит от него
-- **Sound Pi**: `client` — подключается к Main Pi и напрямую к Vision Pi (ADR-0159 §2.2, вариант Б)
-- **Cloud**: `peer` — опциональное подключение для удалённого мониторинга
-
----
-
-## 4. Программная архитектура
-
-### 4.1. Уровни абстракции
-
-```mermaid
-%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#e8f4f8','primaryTextColor':'#000','primaryBorderColor':'#2c5282'}}}%%
-graph TD
-    subgraph AppLayer["📱 Application Layer"]
-        Nav2["Nav2<br/>Navigation"]
-        Anim["Animations<br/>Manager"]
-        Behav["Behaviors<br/>(Future)"]
-    end
-    
-    subgraph Middleware["⚙️ ROS 2 Middleware Layer (Zenoh)"]
-        Topics["Topics | Services | Actions | Parameters"]
-    end
-    
-    subgraph PerceptionControl["🔍 Perception & Control Layer"]
-        RTAB["RTAB-Map<br/>SLAM"]
-        April["AprilTag<br/>Detector"]
-        Control["ros2_control<br/>(VESC)"]
-    end
-    
-    subgraph DriverLayer["🔌 Driver Layer"]
-        LidarDrv["LS LiDAR<br/>Driver"]
-        OAKDrv["OAK-D<br/>Driver"]
-        VESCDrv["VESC CAN<br/>Driver"]
-    end
-    
-    subgraph Hardware["🔩 Hardware Layer"]
-        LidarHW["LS LiDAR N10"]
-        OAKHW["OAK-D Lite"]
-        VESCHW["VESC Controllers"]
-        Sensors["Sensors"]
-    end
-    
-    Nav2 --> Topics
-    Anim --> Topics
-    Behav --> Topics
-    
-    Topics --> RTAB
-    Topics --> April
-    Topics --> Control
-    
-    RTAB --> LidarDrv
-    April --> OAKDrv
-    Control --> VESCDrv
-    
-    LidarDrv --> LidarHW
-    OAKDrv --> OAKHW
-    VESCDrv --> VESCHW
-    
-    style AppLayer fill:#e8f4f8,stroke:#2c5282,stroke-width:2px
-    style Middleware fill:#fff3cd,stroke:#856404,stroke-width:2px
-    style PerceptionControl fill:#d4edda,stroke:#28a745,stroke-width:2px
-    style DriverLayer fill:#f8d7da,stroke:#721c24,stroke-width:2px
-    style Hardware fill:#cccccc,stroke:#666666,stroke-width:2px
-```
-
-### 4.2. Компоненты по слоям
-
-#### Application Layer
-- **Nav2 Stack**: Глобальное и локальное планирование траектории
-- **Animation Manager**: Управление LED анимациями и эмоциями
-- **Behavior Trees** (future): Высокоуровневое управление поведением
-- **Avatar Supervisor** (Phase 2, [ADR-0028](../adr/0028-avatar-supervisor.md)): координатор режимов аватара и единственная точка, через которую внешние клиенты (Quest WebXR, Telegram-бот) получают `teleop_floor` и `voice_floor`
-
-#### Middleware Layer
-- **Zenoh Router**: Маршрутизация сообщений между узлами
-- **rmw_zenoh_cpp**: ROS 2 Middleware для интеграции с Zenoh
-- **DDS Bridge** (optional): Мост в классический DDS при необходимости
-
-#### Perception & Control
-- **RTAB-Map**: 3D SLAM с RGB-D и LiDAR fusion
-- **AprilTag Detection**: Визуальная локализация по маркерам
-- **ros2_control**: Управление приводами через абстрактный интерфейс
-
-#### Driver Layer
-- **lslidar_driver**: Получение сканов от 2D LiDAR
-- **depthai_ros**: Обработка данных от OAK-D камеры
-- **vesc_driver**: CAN-интерфейс для управления моторами
-- **perception_bridge** (Sound Pi, profile `sensors`): serial-связь с ESP32 сенсорным хабом (ADR-0159 §2.4)
-
----
-
-## 5. ROS 2 граф
-
-### 5.1. Main Pi - ROS 2 Nodes
-
-```
-Main Pi (10.1.1.10)
-├─ /zenoh_router              # Zenoh bridge
-├─ /twist_mux                 # Velocity multiplexer
-├─ /rtabmap                   # SLAM node
-│  ├─ Subscribed: /scan, /camera/*, /odom
-│  └─ Published: /map, /rtabmap/localization_pose
-├─ /lslidar_driver            # LiDAR driver (перемещён с Vision Pi 24.10.2025)
-│  └─ Published: /scan
-├─ /perception_*              # Perception nodes (перемещены с Vision Pi 24.10.2025)
-│  ├─ /health_monitor         # Health monitoring
-│  └─ /context_aggregator     # Context aggregation
-├─ /robot_state_publisher     # TF publisher (исправлен Zenoh wrapper 24.10.2025)
-│  └─ Published: /tf, /tf_static
-├─ /nav2_*                    # Navigation stack (future)
-│  ├─ /controller_server
-│  ├─ /planner_server
-│  ├─ /behavior_server
-│  └─ /bt_navigator
-└─ /vesc_driver               # Motor control
-   ├─ Subscribed: /cmd_vel
-   └─ Published: /odom, /vesc/sensors/core
-```
-
-### 5.2. Vision Pi - ROS 2 Nodes
-
-```
-Vision Pi (10.1.1.11)
-├─ /zenoh_router              # Zenoh bridge (client mode)
-└─ /oak_d_node                # Camera driver (with integrated AprilTag detection)
-   ├─ Published: /camera/color/image_raw
-   │             /camera/depth/image_rect_raw
-   │             /camera/color/camera_info
-   └─ /apriltag_node          # Marker detector (runs in same container)
-      ├─ Subscribed: /camera/color/image_raw
-      │              /camera/color/camera_info
-      └─ Published: /apriltag/detections
-                    /tf (tag transforms)
-```
-
-**Примечание:** LSLIDAR и Perception были перемещены на Main Pi (24 октября 2025) для оптимизации ресурсов Vision Pi.
-Голосовой стек (`/voice_assistant`, ReSpeaker) с 19.10.2026 живёт на Sound Pi (ADR-0159), а `avatar-arbiter`,
-`rob_box_quest` и `telegram-bot` переехали туда же с PR-7 (волна 2, решение Шифу 20.10) — п. 5.2a. На Vision Pi
-остаются также `vision-hailo`, `vision-face`, `ceiling-camera` и `led-matrix`.
-
-### 5.2a. Sound Pi - ROS 2 Nodes
-
-```
-Sound Pi (10.1.1.12)
-├─ /zenoh_router              # Zenoh router (connect: Main Pi + Vision Pi)
-├─ /voice_assistant           # Voice assistant (ReSpeaker: микрофоны, колонки, LED-кольцо)
-│  ├─ Subscribed: /perception/events
-│  └─ Published: /dialogue/text
-│                /audio/tts
-│                /voice/dialogue/state
-├─ /avatar_supervisor         # Avatar mode coordinator (Phase 2, ADR-0028): контейнер avatar-arbiter
-│  ├─ Published: /avatar/state
-│  ├─ Services: AcquireFloor, ReleaseFloor, SetAvatarMode, SetVoiceMode
-│  └─ Subscribes: client heartbeats, /odom, /device/snapshot
-├─ /rob_box_quest             # Meta Quest / WebXR telepresence (Phase 1+, ADR-0027)
-│  ├─ WSS: wss://10.1.1.12:8443/quest (Caddy + self-signed TLS)
-│  ├─ Publishes: cmd_vel_quest, cmd_vel_emergency
-│  └─ Subscribes: /camera/color/image_raw, /scan, /voice/dialogue/state
-├─ telegram-bot               # Telegram operator interface (контейнер, метрики :9101)
-├─ avatar-supervisor (ТАРС)   # Контейнер ТАРС: диалог оператора и ТАРС, общий /data/harness_voice.db с voice-assistant (ADR-0159 В8)
-├─ voice-action-server        # HTTP-sidecar для action/PASTE control plane (контейнер, не ROS-нода)
-├─ supercollider              # scsynth (музыкальный движок), не ROS-нода
-└─ perception_bridge          # profile `sensors`: serial с ESP32 через TTL-USB (/dev/sensor_hub); хаб пока не подключён
-```
+Как модель попадает на ускоритель — [ADR-0089](../adr/0089-ai-hat-plus-deployment.md) и [ADR-0112](../adr/0112-hailo-accelerator-seam.md).
 
 ### 5.3. Ключевые топики
 
-| Топик | Тип сообщения | Publisher | Subscriber | Частота | Описание |
-|-------|---------------|-----------|------------|---------|----------|
-| `/scan` | sensor_msgs/LaserScan | lslidar_driver | rtabmap, nav2 | 10 Hz | 2D лазерные сканы |
-| `/camera/color/image_raw` | sensor_msgs/Image | oak_d_node | apriltag_node, rtabmap | 5 Hz | RGB изображение |
-| `/camera/depth/image_rect_raw` | sensor_msgs/Image | oak_d_node | rtabmap | 5 Hz | Depth карта |
-| `/cmd_vel` | geometry_msgs/Twist | twist_mux | vesc_driver | 10 Hz | Команды скорости |
-| `/odom` | nav_msgs/Odometry | vesc_driver | rtabmap, nav2 | 50 Hz | Одометрия |
-| `/map` | nav_msgs/OccupancyGrid | rtabmap | nav2, rviz | 1 Hz | 2D карта |
-| `/apriltag/detections` | apriltag_msgs/AprilTagDetectionArray | apriltag_node | nav2 | 5 Hz | Детекции маркеров |
-| `/sensors/data` | std_msgs/String (JSON) | perception_bridge (Sound Pi) | — (потребитель решается при подключении хаба, ADR-0159 §2.4) | 1 Hz | Сенсоры ESP32; хаб пока не подключён |
-| `/avatar/state` | std_msgs/String (`b64:` + base64 от msgpack) | avatar_supervisor | rob_box_quest, rob_box_telegram, admin UI | 1 Hz (latched, transient_local) | FSM режимов аватара: `mode`, `teleop_floor`, `voice_floor`, `last_event`, `since_ms` (см. [ADR-0028 §4.3](../adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)) |
-| `/voice/dialogue/state` | std_msgs/String | dialogue_node | rob_box_quest, avatar_supervisor | event | FSM голосового пайплайна (idle/listening/speaking) |
+| Топик | Что в нём | Кто пишет | Кто читает |
+|---|---|---|---|
+| `/scan` | Скан лидара | `lslidar` | `rtabmap`, `nav2`, `proximity-guard`, консоль |
+| `/diff_drive_controller/odom` | Колёсная одометрия | `ros2-control` | `proximity-guard` |
+| `/odom` | Лидарная одометрия | `rtabmap` | `nav2`, `followpath-watchdog`, `avatar-arbiter`, консоль |
+| `/rtabmap/map` | Карта | `rtabmap` | `nav2`, консоль |
+| `/battery_state` | Напряжение и заряд | `perception` | лицо, инструменты диалога, консоль |
+| `/camera/camera/color/image_raw` | Цветной кадр OAK-D | `oak-d` | `vision-hailo`, `vision-face` |
+| `/detections` | Метки в кадре OAK-D | `oak-d` | `rtabmap`, `perception` |
+| `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
+| `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
+| `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
+| `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
+| `/avatar/state` | Режим аватара и владельцы прав | `avatar-arbiter` | консоль, `telegram-bot` |
+| `/panel_image` | Кадр лица для панелей | `led-matrix` | драйвер панелей |
 
----
+Топики голоса, музыки, Telegram и ТАРСа с владельцем каждого — в [`architecture/ownership.yml`](../../architecture/ownership.yml); кто пишет топик не по этой карте, того не пропустит CI.
 
-### 5.4. Avatar Supervisor — координатор режимов аватара
+### 5.4. Avatar Supervisor
 
-> **Статус:** Proposed (дизайн-фаза, реализация отложена на Phase 2 #1576).
-> Полное решение — [ADR-0028](../adr/0028-avatar-supervisor.md).
+Управлять роботом и говорить через него могут сразу несколько людей: в шлеме, в Telegram, голосом рядом. Кому сейчас принадлежат руль и голос, решает один узел; второй узел — помощник оператора. Раньше это был один супервизор, их разделил [ADR-0051](../adr/0051-supervisor-operator-agent-arbiter-split.md).
 
-Sound Pi (до ADR-0159 PR-7 — Vision Pi) обслуживает **внешних клиентов** аватара — Quest WebXR-оператор
-(см. [ADR-0027](../adr/0027-meta-quest-ar-control.md)) и Telegram-бот
-(`rob_box_telegram`). Без общей state-машины эти клиенты публикуют
-`cmd_vel_*` и TTS-команды параллельно, что приводит к race conditions
-(см. ADR-0028 §1.2).
+**`avatar_arbiter`** (контейнер `avatar-arbiter`) — арбитр прав, без языковой модели.
 
-Нода `/avatar_supervisor` (отдельный ROS 2 node, планируется в
-`src/rob_box_supervisor/`) решает это — становится единственным
-координатором режимов и владельцем прав (`floors`) между клиентами:
+- Прав два: `teleop` — руль, `voice` — голос. У каждого не больше одного владельца.
+- Режимы аватара: `off`, `telegram_active`, `avatar_present`, `mixed`; переходы — таблица `MODE_TRANSITIONS`.
+- Сервисы: `/avatar_arbiter/acquire_floor`, `/avatar_arbiter/release_floor`, `/avatar_arbiter/set_avatar_mode` (типы — [`rob_box_supervisor_msgs`](../../src/rob_box_supervisor_msgs/README.md)).
+- Пока право на руль занято, держит замок `/teleop_lock` (раздел 5.1).
+- Хозяин руля подтверждает себя в `/teleop_heartbeat`. Молчит дольше 500 мс — право снимается.
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│            avatar_supervisor  (Sound Pi, Phase 2, ADR-0028)           │
-│                                                                      │
-│  Telegram ──►  ┌─────────────┐    ┌─────────────┐                    │
-│   (клиент)     │ ModeManager │    │ LockManager │  ──► /avatar/state │
-│                │ (FSM)       │    │ (floors)    │                    │
-│  Quest ─────►  └──────┬──────┘    └──────┬──────┘                    │
-│   (клиент)           │                  │                            │
-│                      ▼                  ▼                            │
-│              twist_mux input     dialogue_node                        │
-│              (quest/telegram)    voice_input_mode                    │
-└──────────────────────────────────────────────────────────────────────┘
-```
+**Контракт `/avatar/state`** ([ADR-0028 §4.7](../adr/0028-avatar-supervisor.md)):
 
-**Что делает супервизор (см. ADR-0028 §3):**
-
-| Зона ответственности | Конкретно |
+| Свойство | Значение |
 |---|---|
-| FSM режимов | `off` / `telegram_active` / `avatar_present` / `teleop_only` / `voice_only` / `mixed` ([§4.1](../adr/0028-avatar-supervisor.md#41-режимы-аватара-fsm)) |
-| Lock-менеджер | `teleop_floor` и `voice_floor` — только один клиент держит «право руля» и «право голоса» ([§4.2](../adr/0028-avatar-supervisor.md#42-lock-менеджер-floors)) |
-| Голосовые режимы | Единственная точка, которая меняет параметр `voice_input_mode` на `dialogue_node` ([ADR-0027 §3.4](../adr/0027-meta-quest-ar-control.md#34-voice-modes-phase-2)) |
-| Переживание рестарта клиента | Если Quest упал, `avatar_present` снимается, Telegram (если был активен) продолжает без ручного переключения (S8) |
-| Dead-man | Клиент без heartbeat > 500 мс → `teleop_floor` снимается (S10) |
+| Тип | `std_msgs/String`: `b64:` и дальше base64 от msgpack |
+| QoS | RELIABLE, TRANSIENT_LOCAL, глубина 1 — новый подписчик сразу получает последнее состояние |
+| Частота | 1 Гц и сразу при каждой перемене |
+| Внутри | режим; у каждого права — владелец, с какого времени и когда подтверждал себя; последнее событие |
+| Нет свежего | консоль через 3,5 с считает владельца руля неизвестным |
 
-**Что НЕ делает супервизор** (см. [ADR-0021 R1](../adr/0021-dialogue-node-decomposition-discipline.md)):
+**`avatar_supervisor`** (контейнер `avatar-supervisor`) — ТАРС, агент оператора: получает поручение в `/avatar/command`, сам выбирает инструменты и отвечает в `/avatar/command_result`.
 
-- ❌ Не обрабатывает голос (STT/LLM/TTS) — это `dialogue_node`
-- ❌ Не публикует `cmd_vel_*` напрямую — это делает `twist_mux` (через inputs `quest` и `telegram`)
-- ❌ Не рендерит UI — это клиент
+Подробно: права — [avatar-floor-protocol.md](avatar-floor-protocol.md), ТАРС — [avatar-supervisor-agent.md](avatar-supervisor-agent.md), протокол шлема — [meta-quest-api.md](meta-quest-api.md).
 
-**Phase 1 — только monitor-режим.** Супервизор задеплоен, наблюдает и
-публикует `/avatar/state`, но **не** меняет `twist_mux` inputs и
-`dialogue_node` параметры. Это позволяет задеплоить ноду до рефакторинга
-клиентов и без blast radius. Phase 2 — `mode:=active`, полная маршрутизация.
+### 5.5. Голос
 
-**ROS-контракт** (полный — [ADR-0028 §4.3](../adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)):
+Весь голос живёт в одном контейнере, `voice-assistant` на Sound Pi:
 
-- Публикует: `/avatar/state` (latched, transient_local, msgpack в `std_msgs/String` — как `b64:` + base64, ADR-0028 §4.7)
-- Подписывается на heartbeat-топики клиентов, `/odom`, `/device/snapshot`
-- Сервисы: `AcquireFloor` / `ReleaseFloor` / `SetAvatarMode` / `SetVoiceMode`
+| Узел | Дело |
+|---|---|
+| `audio_node` | Микрофоны ReSpeaker, начало и конец речи, направление на говорящего |
+| `stt_node` | Речь → текст |
+| `speaker_id_node` | Кто говорит, по голосу |
+| `dialog_node` | Ход диалога: понять, выбрать действие, ответить |
+| `command_node` | Исполняет намерение, которое допустил диалог (`/dialog/intent`): поехать, повернуть, остановиться |
+| `mcp_server` | Инструменты модели: поехать, посмотреть, включить музыку, вспомнить человека |
+| `tts_node` | Текст → речь |
+| `sound_node` | Звуковые сигналы |
+| `led_node` | Кольцо светодиодов на ReSpeaker |
+| `face_sightings` | Журнал встреч: кого, где и когда робот видел |
 
-**Связанные документы:**
+Путь реплики, перебивание, Telegram и ТАРС на том же движке — [dialog-v2-overview.md](dialog-v2-overview.md). Ядро диалога — отдельный репозиторий без ROS, сюда приходит закреплённой версией.
 
-- [ADR-0028](../adr/0028-avatar-supervisor.md) — основное решение
-- [ADR-0027](../adr/0027-meta-quest-ar-control.md) — Quest / WebXR, voice modes
-- [ADR-0021](../adr/0021-dialogue-node-decomposition-discipline.md) — граница владения голосом
-- [meta-quest-api.md](meta-quest-api.md) — wire-протокол Quest, расширяется frame-типами `0x30–0x33` для клиентского API супервизора
+## 6. Docker
 
----
+| Каталог | Что в нём |
+|---|---|
+| `docker/main`, `docker/vision`, `docker/sound` | Compose, образы, настройки и скрипты запуска служб платы |
+| `docker/site` | Консоль Quest и роутер площадки |
+| `docker/monitoring` | Метрики, логи, трассировки |
+| `docker/common` | Общее для плат: настройки и образ роутера Zenoh, скрипты запуска узлов |
+| `docker/base`, `docker/msgs` | Базовые образы ROS 2 и образ с нашими сообщениями |
+| `docker/build` | Сборочная машина и сборка на ней |
+| `docker/ci`, `docker/sim`, `docker/studio` | Образ для проверок, симулятор, студия |
+| `docker/build-manifest.yaml` | Какая служба из какого каталога собирается |
 
-## 6. Docker инфраструктура
+- **Настройки.** `config/` платы виден в контейнере как `/config`, `scripts/<служба>` — как `/scripts`, общие скрипты — как `/ros_scripts`, общие настройки — как `/common_config`. Всё только для чтения.
+- **Версии образов** закреплены по веткам в `.image-versions.dev`, `.image-versions.test` и `.image-versions.latest`.
+- **Здоровье.** У контейнера есть проверка в compose; её итог собирают `health-agent`, а `health-alert` пишет владельцу ([что делать по такому письму](../runbooks/container-health-alert.md)).
 
-### 6.1. Структура проекта
-
-```
-docker/
-├── base/                        # Базовые образы
-│   ├── Dockerfile.ros2-zenoh   # ROS 2 Lyrical + Zenoh
-│   └── ros2-dev-base/          # + dev tools
-├── main/                        # Main Pi сервисы
-│   ├── docker-compose.yaml
-│   ├── config/                  # Общие конфиги (монтируются)
-│   │   ├── zenoh_router_config.json5
-│   │   ├── zenoh_session_config.json5
-│   │   ├── lslidar/
-│   │   └── monitoring/
-│   ├── scripts/                 # Утилиты
-│   ├── maps/                    # Persistent RTAB-Map данные
-│   ├── zenoh-router/
-│   ├── twist-mux/
-│   ├── rtabmap/
-│   ├── lslidar/
-│   ├── perception/
-│   ├── nav2/
-│   ├── ros2_control/
-│   ├── robot-state-publisher/
-│   └── teleop/
-└── vision/                      # Vision Pi сервисы
-    ├── docker-compose.yaml
-    ├── config/                  # Общие конфиги
-    │   ├── zenoh_router_config.json5
-    │   └── oak_d_config.yaml
-    ├── scripts/
-    ├── zenoh-router/
-    ├── oak-d/                       # Includes integrated AprilTag detection
-    ├── led-matrix/                  # 381 NeoPixel LEDs
-    ├── ceiling-camera/              # USB ceiling camera
-    ├── supercollider/               # Audio synthesis server
-    ├── voice-assistant/
-    └── telegram_bot/                # Telegram operator interface
-```
-
-#### Main Pi — сервисы (11)
-
-| Контейнер | Назначение | Зависит от |
-|-----------|-----------|------------|
-| `zenoh-router` | Zenoh Router (peer mode), мост к облаку | — |
-| `twist-mux` | Мультиплексирование cmd_vel с приоритетами | `zenoh-router` |
-| `robot-state-publisher` | TF дерево из URDF | `zenoh-router` |
-| `rtabmap` | LiDAR-only SLAM + ICP odometry | `zenoh-router`, `lslidar` |
-| `ros2-control` | ros2_control manager + VESC CAN драйвер | `zenoh-router` |
-| `lslidar` | LS LiDAR N10 driver | `zenoh-router` |
-| `perception` | reflection_node, context_aggregator, health_monitor | `zenoh-router` |
-| `nav2` | Nav2 navigation stack | `zenoh-router` |
-| `teleop` | Joystick teleoperation (SBUS/serial) | `zenoh-router` |
-| `cadvisor` *(profile: monitoring)* | Container metrics → Prometheus | — |
-| `promtail` *(profile: monitoring)* | Log shipping → Loki | — |
-
-#### Vision Pi — сервисы (10 в этом срезе; актуальный полный список и их зависимости — `docker/vision/README.md`)
-
-| Контейнер | Назначение | Зависит от |
-|-----------|-----------|------------|
-| `zenoh-router-vision` | Zenoh Router (client mode), подключается к Main Pi | — |
-| `oak-d` | OAK-D Lite driver + встроенный AprilTag detector | `zenoh-router-vision` |
-| `led-matrix` | LED matrix controller (381 NeoPixel LEDs) | `zenoh-router-vision` |
-| `ceiling-camera` | USB потолочная камера 720p, локализация | `zenoh-router-vision` |
-| `supercollider` | Audio synthesis server (JACK/ALSA); renardo-сэмплы приходят bind-mount'ом с хоста (Ресурсный пак, ADR-0125/ADR-0126), не из отдельного образа/init-контейнера | — |
-| `voice-assistant` | Vosk STT, TTS, LLM dialogue; Vosk/Silero — bind-mount `/opt/rob_box/models` (ADR-0125), не запечены в образ | `zenoh-router-vision`, `supercollider` |
-| `ollama` *(profile: ai)* | Local LLM inference | — |
-| `cadvisor-vision` *(profile: monitoring)* | Container metrics → Prometheus | — |
-| `promtail-vision` *(profile: monitoring)* | Log shipping → Loki | — |
-
-> **Sound Pi (ADR-0159):** голосовой стек (`voice-assistant`, `supercollider`, `voice-action-server`), ТАРС (`supervisor`) и, с волны 2 (PR-7, решение Шифу 20.10), `avatar-arbiter`, `telegram-bot` живут в `docker/sound` (см. `docker/sound/README.md`). Консоль Quest (`rob-box-quest`) жила здесь до 15.12.2026; теперь она — сервис площадки на katana, `docker/site` (ADR-0178 Э3, #5848). Строки `supercollider`/`voice-assistant` в таблице выше — прежнее место до PR-2b, будут переписаны вместе с остальным обзором.
-
-> **Примечание**: AprilTag detection работает **внутри `oak-d` контейнера** (потолочные метки — в `ceiling-camera`). Отдельного `apriltag` сервиса и образа нет: осиротевший каталог образа удалён 20.12.2026 (#6302).
-
-#### Monitoring Machine — отдельная машина
-
-> **Важно**: Grafana, Prometheus и Loki развёртываются на **отдельной машине** (не на Main Pi и не на Vision Pi). Конфигурация: `docker/monitoring/docker-compose.yaml`. Агенты `cAdvisor` и `Promtail` на каждом Pi отправляют данные на неё.
-
-| Сервис | Назначение |
-|--------|-----------|
-| `prometheus` | Сбор метрик с cAdvisor на обоих Pi |
-| `loki` | Агрегация логов от promtail |
-| `grafana` | Дашборды: CPU, RAM, container health, logs |
-
-### 6.2. Зависимости контейнеров
-
-```
-Main Pi:
-  zenoh-router (base)
-      ↓
-  ├─ twist-mux
-  ├─ rtabmap ──── depends: lslidar
-  ├─ lslidar
-  ├─ perception
-  ├─ nav2
-  ├─ ros2-control
-  ├─ robot-state-publisher
-  └─ teleop
-
-Vision Pi:
-  zenoh-router-vision (base)
-      ↓
-  ├─ oak-d (with integrated AprilTag detection)
-  ├─ led-matrix
-  ├─ ceiling-camera
-  ├─ supercollider (samples: bind-mount с хоста, ADR-0125/ADR-0126 — не init-контейнер)
-  ├─ voice-assistant ──── depends: supercollider
-  ├─ telegram-bot
-  └─ ollama [profile: ai]
-```
-
-### 6.3. Volume стратегия
-
-**Принцип**: Конфигурационные файлы, скрипты и launch-файлы **монтируются**, а не копируются в образ.
-
-| Тип данных | Размещение | Монтирование | Причина |
-|------------|------------|--------------|---------|
-| **Config files** | `docker/*/config/` | `./config:/config:ro` | Изменение без пересборки |
-| **Shared helper scripts** | `docker/common/scripts/` | `../common/scripts:/ros_scripts:ro` | Общая для всех Pi runtime-логика (`ros_with_namespace.sh`, старт Zenoh-роутера; ADR-0159 В4) |
-| **Service startup scripts** | `docker/*/scripts/<service>/` | `./scripts/<service>:/scripts:ro` | Быстрое обновление service-local startup logic |
-| **Launch files** | `docker/*/config/<service>/launch/` | доступны через `./config:/config:ro` | Гибкость в настройке без пересборки |
-| **Maps** | `docker/main/maps/` | `./maps:/maps` | Persistence данных и RTAB-Map database |
-| **URDF** | `src/rob_box_description/` | Монтируется в контейнеры | Единственный источник правды |
-
-**⚠️ НЕ копируем в Dockerfile**:
-- ❌ `COPY config/` — используем volume
-- ❌ `COPY scripts/` — используем volume
-- ❌ `COPY launch/` — используем volume
-
----
+Правила — [DOCKER_STANDARDS.md](../development/DOCKER_STANDARDS.md), выкатка — [DEPLOYMENT_WORKFLOW.md](../deployment/DEPLOYMENT_WORKFLOW.md), сборка — [CI_CD_PIPELINE.md](../CI_CD_PIPELINE.md) и [`docker/build`](../../docker/build/README.md).
 
 ## 7. Потоки данных
 
-### 7.1. Vision Pipeline
+**Проезд к точке.** Лидар даёт и положение, и препятствия; остановка не зависит от навигации.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                        Vision Pi                                  │
-│                                                                   │
-│  OAK-D Lite Camera                                                │
-│       │                                                           │
-│       ├─► RGB (1280×720 @ 5Hz) ──────────────────┐               │
-│       │                                           │               │
-│       └─► Depth (640×400 @ 5Hz) ───────────┐     │               │
-│                                             │     │               │
-│  ┌──────────────────────────────────────┐  │     │               │
-│  │       oak_d_node                     │  │     │               │
-│  │  - JPEG compression (quality 80)     │  │     │               │
-│  │  - PNG depth compression (level 3)   │  │     │               │
-│  └──────────────┬───────────────────────┘  │     │               │
-│                 │                           │     │               │
-│                 ▼ /camera/color/image_raw   │     │               │
-│                           (compressed)      │     │               │
-│         ┌───────────────────────────────────┘     │               │
-│         │                                         │               │
-│         ▼                                         ▼               │
-│  ┌──────────────┐                     ┌──────────────────┐       │
-│  │apriltag_node │                     │ Zenoh Router     │       │
-│  │ (in oak-d    │                     │  - Bridge topics │       │
-│  │  container)  │                     │  - Compression   │       │
-│  └──────┬───────┘                     └────────┬─────────┘       │
-│         │                                      │                 │
-└─────────┼──────────────────────────────────────┼─────────────────┘
-          │                                      │
-          └───────────/tf, /apriltag/detections─┘
-                          Gigabit Ethernet
-                                 │
-                      ┌──────────▼──────────┐
-                      │      Main Pi        │
-                      │   Zenoh Router      │
-                      │  - Decompress       │
-                      │  - Distribute       │
-                      └──────────┬──────────┘
-                                 │
-                    ┌────────────┴──────────┐
-                    │                       │
-                    ▼                       ▼
-              ┌─────────┐            ┌──────────┐
-              │ rtabmap │            │   nav2   │
-              │  SLAM   │            │          │
-              └─────────┘            └──────────┘
+```mermaid
+flowchart LR
+    LIDAR["lslidar"] -->|"/scan"| RTAB["rtabmap"]
+    RTAB -->|"карта, поза"| NAV["nav2"]
+    LIDAR -->|"/scan"| NAV
+    NAV -->|"cmd_vel"| MUX["twist_mux"]
+    LIDAR -->|"/scan"| GUARD["proximity-guard"]
+    GUARD -->|"cmd_vel_emergency"| MUX
+    MUX --> CTRL["ros2-control"]
+    CTRL -->|CAN| WHEELS["колёса"]
 ```
 
-### 7.2. Navigation Pipeline
+**Реплика.** Модель выбирает действие, исполняет его код, фраза об исходе строится из события, а не из обещания.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                          Main Pi                                  │
-│                                                                   │
-│  ┌───────────────┐      ┌────────────────┐                       │
-│  │  LS LiDAR     │      │   VESC Driver  │                       │
-│  │   Driver      │      │   (Odometry)   │                       │
-│  └───────┬───────┘      └────────┬───────┘                       │
-│          │                       │                               │
-│          │ /scan (10Hz)          │ /odom (50Hz)                  │
-│          │                       │                               │
-│          └───────────┬───────────┘                               │
-│                      │                                           │
-│              ┌───────▼────────┐                                  │
-│              │   RTAB-Map     │                                  │
-│              │   - Mapping    │                                  │
-│              │   - Localize   │                                  │
-│              └───────┬────────┘                                  │
-│                      │                                           │
-│             /map, /rtabmap/localization_pose                     │
-│                      │                                           │
-│              ┌───────▼────────┐                                  │
-│              │     Nav2       │                                  │
-│              │   - Planner    │                                  │
-│              │   - Controller │                                  │
-│              └───────┬────────┘                                  │
-│                      │                                           │
-│                 /cmd_vel_nav                                     │
-│                      │                                           │
-│              ┌───────▼────────┐                                  │
-│              │   twist_mux    │◄─── /cmd_vel_teleop, /cmd_vel_joy│
-│              │   (Priority)   │                                  │
-│              └───────┬────────┘                                  │
-│                      │                                           │
-│                  /cmd_vel                                        │
-│                      │                                           │
-│              ┌───────▼────────┐                                  │
-│              │  VESC Driver   │                                  │
-│              │ (Velocity Ctrl)│                                  │
-│              └───────┬────────┘                                  │
-│                      │                                           │
-│                   CAN Bus                                        │
-│                      │                                           │
-│              ┌───────▼────────┐                                  │
-│              │  2× VESC Motor │                                  │
-│              │   Controllers  │                                  │
-│              └────────────────┘                                  │
-└──────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    MIC["audio_node"] --> STT["stt_node"]
+    STT --> DIALOG["dialog_node"]
+    DIALOG -->|"действие"| MCP["mcp_server"]
+    MCP -->|"цель"| NAV["nav2"]
+    MCP -->|"музыка"| SC["supercollider"]
+    MCP -->|"исход"| DIALOG
+    DIALOG --> TTS["tts_node"]
+    TTS --> SPK["динамики"]
 ```
 
-### 7.3. Sensor Hub Pipeline
+**Что вижу.** Кадр OAK-D → `vision-hailo` и `vision-face` на ускорителе → события и наблюдения → сводка `perception`, инструменты диалога и лицо робота.
 
+**Оператор в шлеме.**
+
+```mermaid
+flowchart LR
+    QUEST["шлем Quest"] <-->|"HTTPS, WebSocket"| CONSOLE["quest на площадке"]
+    CONSOLE <--> SR["роутер и ворота площадки"]
+    GW["zenoh-site-gateway"] <-->|"Wi-Fi, белый список"| SR
+    GW <--> ZR["zenoh-router, Main Pi"]
+    ZR --> MUX["twist_mux: cmd_vel_quest"]
+    ZR <--> ARB["avatar-arbiter: право на руль"]
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                      ESP32 Sensor Hub                             │
-│                                                                   │
-│  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐            │
-│  │ 8× AHT30│  │  HX711  │  │ 2× FANs │  │   IMU   │ (future)   │
-│  │ (Temp/  │  │ (Weight)│  │ (PWM/   │  │ (9-DOF) │            │
-│  │  Humid) │  │         │  │  Tacho) │  │         │            │
-│  └────┬────┘  └────┬────┘  └────┬────┘  └────┬────┘            │
-│       │            │            │            │                  │
-│       └────────────┴────────────┴────────────┘                  │
-│                             │                                    │
-│                    ┌────────▼────────┐                           │
-│                    │  ESP32 Firmware │                           │
-│                    │  (serial UART)  │                           │
-│                    └────────┬────────┘                           │
-│                             │                                    │
-│                     USB Serial (115200)                          │
-└─────────────────────────────┼────────────────────────────────────┘
-                              │
-                    ┌─────────▼──────────┐
-                    │      Sound Pi      │
-                    │ perception_bridge  │
-                    └─────────┬──────────┘
-                              │
-              /sensors/data (JSON, 1Hz) ──┬─► Monitoring
-                                          └─► Temperature control
-```
+
+Связь оборвалась — вход `quest` в `twist_mux` гаснет сам через 0,5 с, а право на руль арбитр снимает по молчанию `/teleop_heartbeat`.
+
+## 8. Почему так
+
+| Решение | Причина | Где записано |
+|---|---|---|
+| Третья плата, Sound Pi | Vision Pi не тянула камеры и голос вместе: очередь 7,6 на 4 ядра | [ADR-0159](../adr/0159-sound-pi-third-node-voice-stack-and-sensor-hub.md) |
+| Консоль Quest на площадке | Робот стоит за своим роутером, шлем до него не достаёт; консоль на каждом роботе не нужна | [ADR-0178](../adr/0178-quest-console-as-site-service.md) |
+| Свой образ роутера Zenoh | В релизе роутер копит память от каждого короткоживущего узла | [ADR-0179](../adr/0179-zenoh-router-expr-id-fix-own-image.md) |
+| Арбитр отдельно от агента | Права на руль не должны зависеть от языковой модели | [ADR-0028](../adr/0028-avatar-supervisor.md), [ADR-0051](../adr/0051-supervisor-operator-agent-arbiter-split.md) |
+| Замок руля в `twist_mux` | Пока едет оператор, голос и навигация не вмешиваются, а аппаратный пульт остаётся старше | [ADR-0081](../adr/0081-teleop-floor-twist-mux-bridge.md) |
+| Диалог v2 | Фраза об исходе — из события исполнения, а не из ответа модели | [ADR-0150](../adr/0150-dialog-v2-session-command-event.md) |
+| Модели зрения на Hailo-8 | Процессор Vision Pi был занят на 70–85 %, распознавание на нём не помещалось | [ADR-0089](../adr/0089-ai-hat-plus-deployment.md), [ADR-0112](../adr/0112-hailo-accelerator-seam.md) |
+| Тяжёлые файлы — ресурсным паком | Модели и артефакты Hailo доставляются на плату отдельно от образов | [ADR-0125](../adr/0125-resource-pack-host-delivery-seam.md) |
+| Лимит памяти у контейнеров | Без него нехватка памяти отрезала и ssh на плату | [ADR-0111](../adr/0111-vision-pi-zram-swap-and-container-limits.md) |
 
 ---
 
-## 8. Принятые решения
-
-### 8.1. Почему Dual Raspberry Pi?
-
-| Проблема | Решение с 1 Pi | Решение с 2 Pi |
-|----------|----------------|----------------|
-| CPU нагрузка | 95%+ (RTAB-Map + OAK-D) | Main: 40%, Vision: 45% |
-| Сетевой трафик | Все через WiFi | 85% через Ethernet, WiFi свободен |
-| Отказоустойчивость | Сбой камеры → сбой навигации | Изолированные процессы |
-| Масштабируемость | Невозможно добавить узлы | Легко добавить 3й, 4й Pi |
-
-### 8.2. Почему Zenoh вместо DDS?
-
-| Критерий | CycloneDDS | Zenoh |
-|----------|------------|-------|
-| Overhead | ~20% CPU на discovery | <5% CPU, efficient routing |
-| Настройка WAN | Сложная (multicast проблемы) | Простая (TCP/UDP/TLS) |
-| Сжатие | Нет встроенного | Встроенная поддержка |
-| Масштабируемость | До 10-20 узлов | Сотни узлов |
-| Interoperability | ROS 2 only | ROS 2 + non-ROS системы |
-
-### 8.3. Почему Docker микросервисы?
-
-| Преимущество | Объяснение |
-|--------------|------------|
-| **Изолированность** | Сбой одного контейнера не роняет систему |
-| **Обновляемость** | Обновление одного сервиса без пересборки всего |
-| **Версионирование** | Каждый сервис имеет свою версию образа |
-| **Воспроизводимость** | Одинаковое окружение на любом Pi |
-| **CI/CD** | Автоматическая сборка и деплой через GitHub Actions |
-
-### 8.4. Почему Volume-монтирование конфигов?
-
-**Проблема**: Изменение config.yaml требует пересборки образа (5-10 минут).
-
-**Решение**: Монтировать конфиги как volumes.
-
-| Операция | С COPY в Dockerfile | С Volume монтированием |
-|----------|---------------------|------------------------|
-| Изменить параметр | Rebuild образа (5-10 мин) | Restart контейнера (5 сек) |
-| Откатить изменение | Rebuild старой версии | Откатить файл на хосте |
-| Дебаг на Pi | Нужен доступ внутрь контейнера | Правим файл на хосте |
-
----
-
-## 9. Оптимизации и производительность
-
-### 9.1. Оптимизация OAK-D Lite камеры
-
-**Проблема**: Высокая нагрузка на Raspberry Pi при обработке изображений (85-95% CPU).
-
-**Решение**:
-
-| Параметр | До оптимизации | После оптимизации | Экономия |
-|----------|----------------|-------------------|----------|
-| **RGB разрешение** | 1920×1080 (1080p) | 1280×720 (720p) | -43% пикселей |
-| **FPS** | 10 Hz | 5 Hz | -50% кадров |
-| **Stereo разрешение** | 1280×720 | 640×400 | -56% пикселей |
-| **CPU нагрузка** | 85-95% | 30-45% | ⬇️ ~50% |
-| **Network bandwidth** | 80-100 Mbps | 8-15 Mbps | ⬇️ ~85% |
-| **RAM (Vision Pi)** | ~1.2 GB | ~600 MB | ⬇️ ~50% |
-
-**Конфигурация** (`config/oak-d/oak_d_config.yaml`):
-```yaml
-i_rgb_resolution: "720p"       # Снижено с 1080p
-i_fps: 5.0                     # Снижено с 10.0
-i_stereo_width: 640            # Снижено с 1280
-i_stereo_height: 400           # Снижено с 720
-
-# Сжатие изображений
-rgb:
-  image_transport: compressed        # JPEG сжатие
-stereo:
-  image_transport: compressedDepth   # PNG сжатие
-
-# Отключение ненужных потоков
-i_enable_imu: false
-i_enable_preview: false
-left.i_enabled: false          # Depth достаточно
-right.i_enabled: false
-i_output_disparity: false
-```
-
-### 9.2. Оптимизация RTAB-Map
-
-**Проблема**: Высокое потребление CPU и памяти при SLAM картографии.
-
-**Решение**:
-
-| Параметр | Значение | Комментарий |
-|----------|----------|-------------|
-| `Mem/ImagePreDecimation` | 2 | Уменьшение разрешения изображений ×2 |
-| `Kp/MaxFeatures` | 400 | Снижено с 1000 |
-| `Vis/MaxFeatures` | 200 | Снижено с 400 |
-| `Vis/FeatureType` | 6 (GFTT) | Быстрее чем SIFT/SURF |
-| `Vis/CorType` | 1 (BRIEF) | Легковесный дескриптор |
-| `Mem/STMSize` | 10 | Ограничение Short-Term Memory |
-| `Grid/RangeMax` | 5.0 м | Ограничение дальности сетки |
-| `Rtabmap/DetectionRate` | 0.5 Hz | Loop closure раз в 2 сек |
-
-**Результат**: ~50% снижение CPU нагрузки, стабильные 5 FPS.
-
-### 9.3. Zenoh для энергосбережения
-
-**Преимущества Zenoh над DDS**:
-
-| Критерий | CycloneDDS | Zenoh |
-|----------|------------|-------|
-| **CPU overhead** | ~20% на discovery | <5% |
-| **Bandwidth** | Без сжатия | Встроенное сжатие |
-| **WAN support** | Сложная настройка | Простая (TCP/TLS) |
-| **Масштабируемость** | 10-20 узлов | Сотни узлов |
-| **Cloud integration** | Нет | Да (облачный роутер) |
-
-**Конфигурация**:
-```json5
-// Main Pi (peer mode)
-{
-  mode: "peer",
-  listen: { endpoints: ["tcp/0.0.0.0:7447"] },
-  scouting: { multicast: { enabled: false } }
-}
-
-// Vision Pi (client mode)
-{
-  mode: "client",
-  connect: { endpoints: ["tcp/10.1.1.10:7447"] }
-}
-```
-
-### 9.4. ros2_control архитектура
-
-**Разделение обязанностей**:
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│  URDF (rob_box_main.xacro)                                   │
-│  • Geometry (links, joints)                                  │
-│  • <ros2_control> блок                                       │
-└──────────────────────────────────────────────────────────────┘
-               │
-               ├─────────────────────┐
-               ▼                     ▼
-┌──────────────────────────┐  ┌───────────────────────────┐
-│  robot_state_publisher   │  │  controller_manager       │
-│  ────────────────────────│  │  ─────────────────────────│
-│  ✅ Читает: Links/Joints │  │  ✅ Читает: ros2_control  │
-│  ✅ Подписка: /joint_states│ │  ✅ Создает: Hardware IF │
-│  ✅ Публикует: TF        │  │  ✅ Управляет: Контроллеры│
-│  ❌ НЕ управляет моторами│  │                           │
-└──────────────────────────┘  └───────────────────────────┘
-               │                          │
-               └──► TF Tree ◄─────────────┘
-```
-
-**Поток данных**:
-```
-VESC (CAN) → VescSystemHardwareInterface 
-           → joint_state_broadcaster 
-           → /joint_states 
-           → robot_state_publisher 
-           → TF (base_link → wheels)
-```
-
-### 9.5. Мониторинг производительности
-
-**CPU нагрузка**:
-```bash
-htop
-# Main Pi: следить за rtabmap, controller_manager
-# Vision Pi: следить за depthai_ros_driver
-```
-
-**Network bandwidth**:
-```bash
-iftop -i eth0  # Gigabit Ethernet
-```
-
-**ROS 2 топики**:
-```bash
-# Частота публикации
-ros2 topic hz /oak/rgb/image_raw/compressed
-
-# Размер сообщений
-ros2 topic bw /oak/rgb/image_raw/compressed
-
-# Статистика RTAB-Map
-ros2 topic echo /rtabmap/info
-```
-
-**Docker статистика**:
-```bash
-docker stats  # CPU, RAM для каждого контейнера
-```
-
----
-
-## 📚 Связанные документы
-
-- [Аппаратная документация](HARDWARE.md)
-- [Программная документация](SOFTWARE.md)
-- [Развёртывание](../deployment/README.md)
-- [Стандарты Docker](../development/DOCKER_STANDARDS.md)
-- [CI/CD Pipeline](../CI_CD_PIPELINE.md)
-
----
-
-<div align="center">
-  <sub>Версия: 1.0.0 | Дата: 2025-10-12 | Автор: КУКОРЕКЕН</sub>
-</div>
+**Навигация:** [← Архитектура](README.md) | [Документация](../README.md)

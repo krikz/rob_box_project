@@ -42,7 +42,6 @@ docs/
 ├── architecture/
 │   ├── SYSTEM_OVERVIEW.md    # полная архитектура системы
 │   ├── HARDWARE.md           # железо, геометрия
-│   ├── SOFTWARE.md           # программные компоненты
 │   └── NETWORK_TOPOLOGY.md   # сетевая топология
 ├── development/
 │   ├── AGENT_GUIDE.md        # ⭐ гайд для AI агентов
@@ -85,9 +84,9 @@ git diff --name-only HEAD~5 HEAD
 
 | Событие | Что обновить |
 |---------|------------|
-| Новый ROS 2 топик добавлен | `docs/architecture/SYSTEM_OVERVIEW.md`, `docs/architecture/SOFTWARE.md` |
+| Новый ROS 2 топик добавлен | `docs/architecture/SYSTEM_OVERVIEW.md` |
 | Новый Docker сервис | `docs/architecture/SYSTEM_OVERVIEW.md`, `README.md` |
-| Новый ROS 2 пакет | `docs/packages/<package>/README.md`, `docs/architecture/SOFTWARE.md` |
+| Новый ROS 2 пакет | `docs/packages/<package>/README.md`, `docs/architecture/SYSTEM_OVERVIEW.md` |
 | Задача завершена | `progress.md`, GitHub Issue закрыт (agent-flow / merge-gate, см. ADR-0014), `CHANGELOG.md` |
 | Изменился IP/порт/конфиг | `docs/architecture/NETWORK_TOPOLOGY.md`, `.github/copilot-instructions.md` |
 | Добавлена новая функциональность | `PRD.md` (раздел 3 — текущий статус), `README.md` |

@@ -516,8 +516,8 @@
 | `docs/guides/SINGLE_SERVICE_BUILD.md` | 5 | теги 5 | 243, 244, 245, 321, 337 |
 | `docs/guides/TROUBLESHOOTING.md` | 1 | окружение ROS 1 | 268 |
 | `docs/guides/ceiling-camera-calibration.md` | 2 | окружение ROS 2 | 108, 149 |
-| `docs/architecture/SOFTWARE.md` | 8 | теги 7, окружение ROS 1 | 562, 568, 575, 581, 587, 603, 610, 690 |
-| `docs/architecture/SYSTEM_OVERVIEW.md` | 1 | теги 1 | 507 |
+| `docs/architecture/SOFTWARE.md` | 8 | теги 7, окружение ROS 1 | 562, 568, 575, 581, 587, 603, 610, 690. **Исполнено (Юнга, 22.12):** удалён, состояние октября 2025; живое — в `SYSTEM_OVERVIEW.md` |
+| `docs/architecture/SYSTEM_OVERVIEW.md` | 1 | теги 1 | 507. **Исполнено (Юнга, 22.12):** переписан |
 | `docs/architecture/nav2-sigill-static-analysis.md` | 4 | окружение ROS 3, теги 1 | 15, 23, 24, 30 |
 | `docs/architecture/ros2-audio-contract-spec.md` | 1 | окружение ROS 1 | 386 |
 | `docs/architecture/tts-picker-ros-path.md` | 1 | прочее 1 | 272 |

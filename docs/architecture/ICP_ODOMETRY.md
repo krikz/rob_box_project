@@ -1,6 +1,8 @@
 # ICP Одометрия и Wheel Odometry Fusion
 
-[← Назад к архитектуре](README.md) | [Обзор системы](SYSTEM_OVERVIEW.md) | [Софт](SOFTWARE.md)
+[← Назад к архитектуре](README.md) | [Обзор системы](SYSTEM_OVERVIEW.md)
+
+> Документ от 15.12.2025 устарел: лидар теперь LSLIDAR N10, а не C16, топики, дерево TF и размеры колёсной базы другие. Как сейчас — [SYSTEM_OVERVIEW.md, раздел 5.1](SYSTEM_OVERVIEW.md#51-движение).
 
 ## 📋 Обзор
 
@@ -356,8 +358,7 @@ ICP будет использовать wheel odometry guess пока не по�
 ## 🔗 Связанные документы
 
 - [Обзор системы](SYSTEM_OVERVIEW.md) — общая архитектура
-- [Аппаратное обеспечение](HARDWARE.md) — LSLidar C16, VESC
-- [Программное обеспечение](SOFTWARE.md) — ROS 2, RTABMAP
+- [Аппаратное обеспечение](HARDWARE.md) — лидар, VESC
 - [RTABMAP параметры](../../docker/main/scripts/rtabmap/patch_rtabmap_launch.py) — единственный источник параметров rtabmap и icp_odometry (#4495)
 
 ---
