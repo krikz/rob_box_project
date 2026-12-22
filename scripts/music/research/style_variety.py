@@ -3,7 +3,8 @@
 
 Трек описан признаками записи истории (``rob_box_music.diversity.track_history`` — то же, что робот пишет в
 ``music_history``): кит, рисунок бочки, прогрессия, шаблон формы, тембр, синты баса/пэда/лида, рисунки баса и пэда,
-луп, fx, перкуссия, мелодия. У сгенерированных треков ещё файлы бочки/хэтов/клэпа и ритм лида (в истории их нет).
+луп, fx, перкуссия, окно, темп, тоника, мелодия. У сгенерированных ещё звуки бочки/хэтов/клэпа, файл лупа и ритм
+лида (в истории их нет). Оси — общие с черновиком Штурмана ``diversity_baseline.py`` (#6884).
 
 Мера признака — вероятность, что у двух случайных треков стиля он разный (индекс Джини–Симпсона без смещения,
 пустые значения не считаются), и «эффективное число вариантов» — ``1 / (1 − разность)``: столько равновероятных
@@ -13,8 +14,8 @@
 
     # история робота (выгрузка music_history в JSON-список записей)
     python scripts/music/research/style_variety.py history music_history.json --md out.md --json out.json
-    # треки текущего ядра: по стилю SEEDS сетов × 3 трека, история между треками копится, как у робота
-    python scripts/music/research/style_variety.py gen --seeds 40 --md out.md --json out.json
+    # треки ядра путём робота: тема → seeded_profile → seeded_plan → compose, история переживает сет
+    python scripts/music/research/style_variety.py gen --seeds 10 --tracks 3 [--theme ""] --md out.md --json out.json
 
 Пакет ``rob_box_music`` — из окружения (пин робота) или чекаута ядра на ``PYTHONPATH`` (#4932,
 ``scripts/music/core_music.py``): так меряется «до/после» правки ядра.
@@ -23,14 +24,14 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import pathlib
-import random
 import sys
 from collections import Counter, defaultdict
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
-#: Признаки звука трека (поля записи ``music_history``) — по ним «разность» стиля.
+#: Признаки трека (поля записи ``music_history``) — по ним «разность» стиля: звук, окно, темп, тоника, мелодия.
 SOUND = (
     "kit",
     "kick",
@@ -45,9 +46,17 @@ SOUND = (
     "sample",
     "fx",
     "perc",
+    "genre",
+    "bpm",
+    "root",
+    "melody_name",
 )
-#: Только у сгенерированных: файлы ударных и ритм лида (в ``music_history`` их нет).
-GEN_EXTRA = ("kick_file", "hats_file", "clap_file", "lead_rhythm")
+#: Только у сгенерированных: файлы ударных, лупа и ритм лида (в ``music_history`` их нет).
+GEN_EXTRA = ("kick_file", "hats_file", "clap_file", "loop_file", "lead_rhythm")
+#: Архив RTTTL робота — мелодии хуков темы (как у ``engine_tools``).
+ARCHIVE = (
+    pathlib.Path(__file__).resolve().parents[3] / "src/rob_box_mcp_tools/rob_box_mcp_tools/data/rtttl_melodies.jsonl.gz"
+)
 #: Звуковая подпись трека: что слышно сразу.
 SIGNATURE = ("kit", "bass", "pad", "lead", "bass_figure", "pad_figure")
 #: Сколько последних треков стиля видит композитор (история робота — новые первыми).
@@ -122,28 +131,42 @@ def lead_rhythm(track) -> Optional[str]:
     return ",".join(f"{b:g}" for b in onsets)
 
 
-def generated(seeds: int, styles: Sequence[str]) -> List[Dict]:
-    """Треки ядра из окружения: по стилю ``seeds`` сетов (тональность и темп — от сида, минор), по 3 трека."""
+def archive_melodies() -> Dict[str, str]:
+    """``{имя: RTTTL}`` архива робота; архива нет — пусто (хуки без RTTTL ядро заменит мотивом)."""
+    if not ARCHIVE.is_file():
+        return {}
+    with gzip.open(ARCHIVE, "rt", encoding="utf-8") as fh:
+        rows = (json.loads(line) for line in fh)
+        return {row["name"]: row["rtttl"] for row in rows}
+
+
+def generated(seeds: int, styles: Sequence[str], theme: str = "", tracks: int = 3) -> List[Dict]:
+    """Треки ядра из окружения путём робота: ``seeded_profile(theme, style)`` → ``seeded_plan`` с историей →
+    ``compose``; по стилю ``seeds`` сетов по ``tracks`` треков, история переживает сет (как ``SetMemory``)."""
     from rob_box_music import knowledge as kn
     from rob_box_music.arrange import compose as cmp
     from rob_box_music.diversity import track_history
     from rob_box_music.set_plan import seeded_plan
-    from rob_box_music.theme import ThemeProfile
+    from rob_box_music.theme import seeded_profile
 
+    melodies = archive_melodies()
     out = []
     for style in styles:
-        lo, hi = kn.STYLES[style].bpm
         history: List[Dict] = []
         for seed in range(1, seeds + 1):
-            rng = random.Random(seed)
-            profile = ThemeProfile("", style, rng.randint(lo, hi), rng.randrange(12), "minor", (), None)
-            plan = seeded_plan(profile, seed, set_id=f"variety-{style}-{seed}")
-            for no in range(1, 4):
-                track = cmp.compose(plan, no, history=history[:HISTORY_DEPTH], deck="AB"[no % 2])
+            profile = seeded_profile(theme, style)
+            assert style in kn.STYLES, style
+            plan = seeded_plan(
+                profile, 1000 + seed, tracks, set_id=f"variety-{style}-{seed}", history=tuple(history[:HISTORY_DEPTH])
+            )
+            hooks = {name: melodies[name] for name in profile.hook_ids if name in melodies}
+            for no in range(1, tracks + 1):
+                track = cmp.compose(plan, no, melodies=hooks, history=tuple(history[:HISTORY_DEPTH]), deck="AB"[no % 2])
                 record = dict(track_history(track, plan.set_id))
                 parts = track.parts
                 for role in ("kick", "hats", "clap"):
                     record[f"{role}_file"] = drum_sound(parts.get(role))
+                record["loop_file"] = parts["loop"].synth_or_sample if "loop" in parts else None
                 record["lead_rhythm"] = lead_rhythm(track)
                 history.insert(0, record)
                 out.append(record)
@@ -179,6 +202,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     g = sub.add_parser("gen", help="треки ядра из окружения")
     g.add_argument("--seeds", type=int, default=40)
     g.add_argument("--styles", nargs="*", default=None, help="по умолчанию — все knowledge.STYLES")
+    g.add_argument("--theme", default="", help="тема сета, как её слышит робот (пусто — «включи <стиль>»)")
+    g.add_argument("--tracks", type=int, default=3, help="треков в сете")
     for p in (h, g):
         p.add_argument("--md", type=pathlib.Path)
         p.add_argument("--json", type=pathlib.Path)
@@ -193,9 +218,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from rob_box_music import knowledge as kn
 
         styles = args.styles or list(kn.STYLES)
-        groups = by_style(generated(args.seeds, styles))
+        groups = by_style(generated(args.seeds, styles, args.theme, args.tracks))
         features = SOUND + GEN_EXTRA
-        title = f"Ядро {kn.__file__}: {args.seeds} сетов × 3 трека на стиль"
+        title = (
+            f"Ядро {kn.__file__}: тема «{args.theme}», {args.seeds} сетов × {args.tracks} трека на стиль, "
+            f"история общая"
+        )
     report = {style: style_report(recs, features) for style, recs in groups.items()}
     md = markdown(title, report, features)
     print(md)
