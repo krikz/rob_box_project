@@ -62,6 +62,7 @@ Touchpoints:
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import time
@@ -131,8 +132,13 @@ FEATURE_MAP_SIZES: Tuple[Tuple[int, int], ...] = _feature_map_sizes()
 # Anchors + декодер (pure numpy, тестируется без железа)
 # ============================================================================
 
+@functools.lru_cache(maxsize=1)
 def _build_anchors() -> Any:
     """Построить (N, 4) normalized anchors [cx, cy, w, h] в [0, 1].
+
+    Анкеры зависят только от констант модели (вход 736x1280, min_sizes, steps), поэтому строятся один раз
+    на процесс (rob_box_project#6925: 38 640 анкеров питоновским циклом на каждый кадр стоили
+    ``vision_face`` ≈11 % ядра Vision Pi в пустой сцене, py-spy 22.12.2026). Массив только для чтения.
 
     Порядок обязан совпадать с порядком flatten'а выходов HEF:
     feature-map (stride 8 → 16 → 32), внутри — row-major (i, j),
@@ -157,7 +163,10 @@ def _build_anchors() -> Any:
                         min_size / DEFAULT_INPUT_W,  # w (normalized)
                         min_size / DEFAULT_INPUT_H,  # h (normalized)
                     ])
-    return np.asarray(anchors, dtype=np.float32)
+    result = np.asarray(anchors, dtype=np.float32)
+    # Один массив на процесс (lru_cache): только чтение, чтобы потребитель не испортил его всем следующим кадрам.
+    result.setflags(write=False)
+    return result
 
 
 def _decode_boxes(box_predictions: Any, anchors: Any) -> Any:
