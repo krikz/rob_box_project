@@ -513,7 +513,7 @@
 | `docs/guides/MIGRATION_APRILTAG_INTEGRATION.md` | 3 | теги 3 | 74, 75, 76 |
 | `docs/guides/MINIMAX_TTS_GETTING_STARTED.md` | 3 | окружение ROS 3 | 31, 188, 226 |
 | `docs/guides/NAV2_SETUP.md` | 2 | теги 2 | 186, 309 |
-| `docs/guides/SINGLE_SERVICE_BUILD.md` | 5 | теги 5 | 243, 244, 245, 321, 337 |
+| `docs/guides/SINGLE_SERVICE_BUILD.md` | 5 | теги 5 | 243, 244, 245, 321, 337 **Исполнено (Юнга, 22.12):** удалён, живое — в `docs/CI_CD_PIPELINE.md` |
 | `docs/guides/TROUBLESHOOTING.md` | 1 | окружение ROS 1 | 268 |
 | `docs/guides/ceiling-camera-calibration.md` | 2 | окружение ROS 2 | 108, 149 |
 | `docs/architecture/SOFTWARE.md` | 8 | теги 7, окружение ROS 1 | 562, 568, 575, 581, 587, 603, 610, 690. **Исполнено (Юнга, 22.12):** удалён, состояние октября 2025; живое — в `SYSTEM_OVERVIEW.md` |

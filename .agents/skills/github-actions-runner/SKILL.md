@@ -7,99 +7,58 @@ description: >
   or build a single service.
 ---
 
-# GitHub Actions Runner
+# Запуск workflow
 
-Репозиторий: **github.com/krikz/rob_box_project**
+Репозиторий: **github.com/krikz/rob_box_project**.
 
-## Инструменты запуска
+Не держите в голове ни имён, ни входов — они меняются. Сначала прочитайте:
 
-Есть два способа:
+- [`.github/workflows/README.md`](../../../.github/workflows/README.md) — все workflow: файл, чем запускается, что
+  делает;
+- [`docs/CI_CD_PIPELINE.md`](../../../docs/CI_CD_PIPELINE.md) — как собирают, выкатывают и откатывают;
+- `on: workflow_dispatch: inputs:` в самом файле — какие входы есть. Незнакомый вход GitHub отклоняет.
 
-### 1. GitHub Web UI (gh CLI отсутствует)
-1. Открыть https://github.com/krikz/rob_box_project/actions
-2. Выбрать нужный workflow из левой колонки
-3. Нажать **"Run workflow"** → выбрать ветку и параметры → нажать кнопку
+## Что запускать
 
-### 2. GitHub CLI (`gh`) — если установлен
+| Нужно | Файл |
+|---|---|
+| Собрать образы трёх плат | `L-Build-All-Services.yml` |
+| Собрать образы одной платы | `L-Build Pi Services.yml`, вход `pi` |
+| Собрать одну службу | `L-Build Single Service.yml` |
+| Собрать консоль площадки | `L-Build Site Image.yml` |
+| Выкатить на робота | `L-Deploy and Verify.yml` |
+| Проверить сеть раннера | `L-Diagnose Runner Network.yml` |
+| Проверки PR | запускаются сами; у себя — `make lint`, `make ci WF="G-Run Tests"` |
+
+## Как запускать
+
+Ветку задаёт `--ref`. У `L-Build Single Service.yml` ветка названа дважды, `--ref` и `branch` — одинаково.
+
 ```bash
-gh workflow run "<workflow-file>" -f param=value --repo krikz/rob_box_project
+gh workflow run "L-Build Single Service.yml" --ref develop \
+  -f branch=develop -f pi_type=sound -f service=voice-assistant
+gh run list --workflow "L-Build Single Service.yml" --limit 3
+gh run watch <номер запуска>
 ```
 
-Установка: https://cli.github.com/
+Ответ HTTP 500 от `gh workflow run` обходит `scripts/dev/gh-workflow-dispatch.sh`:
 
----
-
-## Карта workflow → запрос пользователя
-
-| Что хочет пользователь | Workflow |
-|------------------------|----------|
-| Собрать всё (GitHub cloud) | `G-Build All Services.yml` |
-| Собрать всё (локальный runner) | `L-Build All Services.yml` |
-| Собрать базовые образы (GitHub) | `G-Build Base Images.yml` |
-| Собрать базовые образы (локально) | `L-Build Base Images.yml` |
-| Собрать Main Pi сервисы (GitHub) | `G-Build Main Pi Services.yml` |
-| Собрать сервисы одного Pi (локально, `-f pi=main\|sound\|vision`) | `L-Build Pi Services.yml` |
-| Собрать Vision Pi сервисы (GitHub) | `G-Build Vision Pi Services.yml` |
-| Собрать один конкретный сервис | `L-Build Single Service.yml` |
-| Задеплоить на робота | `L-Deploy and Verify.yml` |
-| Прогнать линтер | `G-Lint Code.yml` |
-| Запустить тесты | `G-Run Tests.yml` |
-| Проверить Docker Compose | `G-Validate Docker Compose.yml` |
-
-> **G-** = GitHub Actions runners (ubuntu-latest, медленнее, без локальной сети)  
-> **L-** = Self-hosted local runner (быстро, доступ к Raspberry Pi и registry)
-
----
-
-## Параметры workflow
-
-Полная справка по каждому workflow → [references/workflows.md](references/workflows.md)
-
-### Быстрые gh-команды
-
-**Деплой на робота (production):**
 ```bash
-gh workflow run "L-Deploy and Verify.yml" \
-  -f environment=production \
-  -f registry_source=github \
-  --repo krikz/rob_box_project
+scripts/dev/gh-workflow-dispatch.sh "L-Build Single Service.yml" develop branch=develop pi_type=sound service=voice-assistant
 ```
 
-**Собрать один сервис (например, voice-assistant из develop):**
-```bash
-gh workflow run "L-Build Single Service.yml" \
-  -f branch=develop \
-  -f pi_type=vision \
-  -f service=voice-assistant \
-  -f push_to_registry=true \
-  --repo krikz/rob_box_project
-```
+Нет `gh` — кнопка «Run workflow» на странице
+`https://github.com/krikz/rob_box_project/actions/workflows/<файл>`.
 
-**Полная сборка локально:**
-```bash
-gh workflow run "L-Build All Services.yml" \
-  -f build_base_images=false \
-  -f push_to_registry=true \
-  --repo krikz/rob_box_project
-```
+## Сборка и выкатка — не одному
 
-**Сборка всего на GitHub Actions:**
-```bash
-gh workflow run "G-Build All Services.yml" \
-  --repo krikz/rob_box_project
-```
+Раннер, реестр и робот общие. Прежде чем собирать или выкатывать:
 
----
+1. скажите об этом остальным (доска агентов или владелец) и убедитесь, что никто не собирает, не выкатывает
+   и не держит стенд HIL;
+2. перед выкаткой — `python scripts/robot_dev/deploy_gate.py pre <номер PR>`; ответ «НЕЛЬЗЯ» значит нельзя;
+3. запустите workflow, в `triggered_by_agent` и `triggered_by_reason` напишите, кто и зачем;
+4. после выкатки — `python scripts/robot_dev/deploy_gate.py post <коммит>`.
 
-## Алгоритм ответа на запрос
-
-1. Определи нужный workflow по таблице выше
-2. Уточни недостающие параметры (ветка, окружение, сервис)
-3. Если gh CLI доступен — дай готовую команду
-4. Если нет — дай прямую ссылку на workflow и опиши параметры
-
-Прямая ссылка на workflow:  
-`https://github.com/krikz/rob_box_project/actions/workflows/<filename>`
-
-Пример для деплоя:  
-`https://github.com/krikz/rob_box_project/actions/workflows/L-Deploy%20and%20Verify.yml`
+Пока идут испытания Lyrical, develop на робота не выкатывают — порядок в `docs/runbooks/lyrical-first-trial.md`,
+раздел 3.4. Мёрж PR сам ничего на робота не ставит.

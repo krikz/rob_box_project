@@ -141,14 +141,15 @@ cd ~/rob_box_project/docker/build
 **Вариант 1: Локальная сборка**
 ```bash
 cd ~/rob_box_project
-./scripts/local-build.sh <имя-сервиса>
+make build SERVICE=<имя-сервиса>
 ```
 
 **Вариант 2: GitHub Actions**
 - Открыть GitHub → Actions → "L: Build Single Service"
 - Выбрать параметры:
+  - Use workflow from: `develop`
   - branch: `develop`
-  - pi_type: `main` или `vision`
+  - pi_type: `main`, `sound`, `vision` или `base`
   - service: `имя-сервиса`
 
 **Вариант 3: Полная пересборка одного Pi (main / sound / vision)**
@@ -226,4 +227,4 @@ docker images | grep <имя-образа>
 
 - [cleanup_registry.sh](../scripts/cleanup_registry.sh) - Полная очистка registry (все неиспользуемые blob'ы)
 - [Docker Build README](../README.md) - Общая документация build machine
-- [CI/CD Pipeline](../../docs/CI_CD_PIPELINE.md) - Автоматизированная сборка через GitHub Actions
+- [Конвейер: от ветки до робота](../../../docs/CI_CD_PIPELINE.md) - Сборка и выкатка целиком

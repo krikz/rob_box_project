@@ -11,7 +11,7 @@ Workflow `L: Deploy and Verify` автоматизирует процесс ра
 ## Возможности
 
 - ✅ **Автоматизированный деплой** на Main Pi и Vision Pi через SSH
-- ✅ **Выбор ветки** для деплоя (main, develop, feature/test)
+- ✅ **Выбор ветки** — той, с которой запущен workflow (`--ref`)
 - ✅ **Выбор окружения** (production, staging, test)
 - ✅ **Self-hosted runner** - всегда выполняется на локальном runner с доступом к Raspberry Pi
 - ✅ **Проверка здоровья контейнеров** - статус, логи, ошибки
@@ -30,40 +30,28 @@ Workflow `L: Deploy and Verify` автоматизирует процесс ра
 2. Выбрать workflow **"L: Deploy and Verify"**
 3. Нажать **"Run workflow"**
 4. Заполнить параметры:
-   - **Branch:** Ветка для деплоя (main/develop/feature/test)
-   - **Environment:** Окружение (production/staging/test)
-   - **Registry source:** Источник Docker образов (skip/github/local)
+   - **Use workflow from:** ветка, которую выкатываем
+   - **Environment:** окружение (production/staging/test)
+   - **Registry source:** `local`. По умолчанию в форме стоит `github`, образов Lyrical там нет
    - **Dry run:** Сухой прогон (не выполнять реальный деплой)
 5. Нажать **"Run workflow"**
 
 ### Запуск через GitHub CLI
 
 ```bash
-# Production деплой из main ветки (GitHub registry)
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=main \
-  -f environment=production \
-  -f registry_source=github
+# Выкатка develop
+gh workflow run "L-Deploy and Verify.yml" --ref develop \
+  -f environment=staging -f registry_source=local \
+  -f triggered_by_agent=<кто> -f triggered_by_reason="<зачем>"
 
-# Staging деплой из develop ветки (Local build machine registry)
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=develop \
-  -f environment=staging \
-  -f registry_source=local
-
-# Тестовый деплой с dry-run
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=develop \
-  -f environment=test \
-  -f registry_source=github \
-  -f dry_run=true
-
-# Быстрый деплой без pull образов (использовать существующие локальные)
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=main \
-  -f environment=production \
-  -f registry_source=skip
+# Только проверки, платы не трогаем
+gh workflow run "L-Deploy and Verify.yml" --ref develop \
+  -f environment=staging -f registry_source=local -f dry_run=true
 ```
+
+Пока идут испытания Lyrical, на робота выкатывают не develop, а ветку набора `trial/lyrical-…` — порядок в
+[runbook испытания](../runbooks/lyrical-first-trial.md), раздел 3.4. Весь путь от ветки до робота, сборка,
+теги и откат — в [CI_CD_PIPELINE.md](../CI_CD_PIPELINE.md).
 
 ### Проверки до и после выкатки (`scripts/robot_dev/deploy_gate.py`)
 
@@ -96,14 +84,10 @@ python scripts/robot_dev/deploy_gate.py post f13f3d132
 
 ## Параметры workflow
 
-### `branch` (required)
+### Ветка — `--ref`
 
-Ветка для деплоя.
-
-**Опции:**
-- `main` - Production ветка (стабильная версия)
-- `develop` - Development ветка (тестирование)
-- `feature/test` - Feature ветка (разработка)
+Входа `branch` нет: выкатывается ветка, с которой запущен workflow. Файлы плат и теги образов берутся из
+коммита запуска. На незнакомый вход GitHub отвечает ошибкой 422 и ничего не запускает.
 
 ### `environment` (required)
 
@@ -126,21 +110,11 @@ python scripts/robot_dev/deploy_gate.py post f13f3d132
 Источник Docker образов.
 
 **Опции:**
-- `github` (default) - GitHub Container Registry (ghcr.io/krikz/rob_box)
-  - Используется для production деплоя
-  - Образы собраны через GitHub Actions (L-Build workflows)
-- `local` - Local Build Machine Registry (localhost:5000/krikz/rob_box)
-  - Используется для быстрого локального тестирования
-  - Образы собраны на локальной build machine (L-Build workflows)
-  - В 10-20x быстрее pull на Raspberry Pi (локальная сеть)
-- `skip` - Не загружать образы, использовать существующие
-  - Используется для быстрого перезапуска контейнеров
-  - Не обновляет образы, только перезапускает
-
-**Когда использовать:**
-- `github` - Для production и staging окружений
-- `local` - Для разработки и тестирования с локальной build machine
-- `skip` - Для быстрого рестарта без обновления образов
+- `local` — реестр сборочной машины (`localhost:5000/krikz/rob_box`). Сюда кладут образы все сборки `L-*`;
+  выкатка всегда идёт отсюда.
+- `github` (умолчание формы) — GHCR, `ghcr.io/krikz/rob_box`. Образы служб туда больше не публикуются:
+  последние — времён Humble, образов Lyrical для выкатки там нет.
+- `skip` — образы не скачивать, поднять из тех, что уже лежат на плате.
 
 #### Preflight пинов при `local` (issue #5110, #4653)
 
@@ -831,98 +805,6 @@ Topics Status: true
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-## Типичные сценарии использования
-
-### Сценарий 1: Production деплой
-
-После успешного тестирования в develop, разворачиваем в production:
-
-```bash
-# 1. Убедиться что main ветка содержит нужные изменения
-git checkout main
-git pull
-
-# 2. Запустить деплой из GitHub registry
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=main \
-  -f environment=production \
-  -f registry_source=github
-
-# 3. Следить за прогрессом
-gh run watch
-
-# 4. Проверить результаты
-# - Если успешно - всё готово
-# - Если ошибки - автоматически создан issue
-```
-
-### Сценарий 2: Staging тестирование
-
-Тестируем develop ветку перед мерджем в main:
-
-```bash
-# 1. Запустить деплой в staging из GitHub registry
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=develop \
-  -f environment=staging \
-  -f registry_source=github
-
-# 2. Проверить работоспособность
-# - Логи в workflow
-# - SSH на Pi для ручной проверки
-
-# 3. Если всё ОК - мерджить в main
-git checkout main
-git merge develop
-git push
-```
-
-### Сценарий 3: Быстрый рестарт
-
-Перезапустить контейнеры без обновления образов:
-
-```bash
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=main \
-  -f environment=production \
-  -f registry_source=skip
-```
-
-### Сценарий 4: Тестирование workflow
-
-Проверить работу workflow без реального деплоя:
-
-```bash
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=develop \
-  -f environment=test \
-  -f registry_source=github \
-  -f dry_run=true
-```
-
-### Сценарий 5: Feature тестирование (Local build machine)
-
-Развернуть feature ветку для быстрого тестирования с локальной build machine:
-
-```bash
-# 1. Создать feature ветку и запушить
-git checkout -b feature/my-feature
-# ... внести изменения ...
-git push
-
-# 2. Собрать образы на локальной build machine через L-Build workflow
-gh workflow run "L-Build-All-Services.yml"
-
-# 3. Развернуть на test окружение из локального registry
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=feature/my-feature \
-  -f environment=test \
-  -f registry_source=local
-
-# 4. Проверить работу (pull будет в 10-20x быстрее)
-# 5. Если OK - собрать через GitHub и создать PR в develop
-```
-
 ## Troubleshooting
 
 ### Проблема: Missing SSH tools in runner
@@ -966,10 +848,8 @@ gh workflow run "L-Deploy and Verify.yml" \
 Workflow `L: Deploy and Verify` всегда использует self-hosted runner, так как GitHub hosted runners не имеют доступа к Raspberry Pi устройствам в локальной сети.
 
 ```bash
-gh workflow run "L-Deploy and Verify.yml" \
-  -f branch=develop \
-  -f environment=staging \
-  -f registry_source=local
+gh workflow run "L-Deploy and Verify.yml" --ref develop \
+  -f environment=staging -f registry_source=local
 ```
 
 **Настройка self-hosted runner:**
@@ -1070,83 +950,6 @@ Permission denied (publickey,password)
 3. Добавить исключения для известных warning
 4. Закрыть false positive issue с пометкой "wontfix"
 
-## Best Practices
-
-### 1. Всегда тестировать в staging
-
-```bash
-# ❌ ПЛОХО - сразу в production
-gh workflow run ... -f branch=develop -f environment=production
-
-# ✅ ХОРОШО - сначала staging
-gh workflow run ... -f branch=develop -f environment=staging
-# Проверить работу
-gh workflow run ... -f branch=main -f environment=production
-```
-
-### 2. Использовать dry-run для новых веток
-
-```bash
-# ✅ ХОРОШО - сначала dry-run
-gh workflow run ... -f branch=feature/new -f dry_run=true
-# Проверить параметры
-gh workflow run ... -f branch=feature/new
-```
-
-### 3. Мониторить workflow runs
-
-```bash
-# Следить за текущим run
-gh run watch
-
-# Проверить последние 5 runs
-gh run list --workflow="L-Deploy and Verify.yml" --limit 5
-
-# Посмотреть логи конкретного run
-gh run view <run-id> --log
-```
-
-### 4. Не игнорировать warnings
-
-- Даже если система работает, warnings могут привести к проблемам
-- Проверять issues от @krikz и исправлять предупреждения
-- Следить за трендами (увеличение warnings со временем)
-
-### 5. Документировать изменения
-
-После деплоя добавлять комментарий:
-
-```bash
-# В PR или issue
-Deployed to production via workflow run #123
-- All containers healthy
-- ROS2 topics active
-- No critical errors
-- 2 warnings (known issue #456)
-```
-
-## Интеграция с CI/CD
-
-Workflow `G: Deploy and Verify` дополняет существующий CI/CD:
-
-```
-Feature Branch → G: Auto-merge Feature to Develop
-                       ↓ (build images)
-                       ↓
-                    Develop → G: Auto-merge to Main
-                       ↓ (build images)
-                       ↓
-                     Main → G: Deploy and Verify ← Ручной запуск
-                       ↓
-                  Production Robot
-```
-
-**Преимущества:**
-- CI/CD собирает образы автоматически
-- Deploy workflow разворачивает вручную
-- Полный контроль над production деплоем
-- Автоматическая диагностика и issue creation
-
 ## Безопасность
 
 ### SSH Credentials
@@ -1173,7 +976,7 @@ Workflow подтягивает образы из `ghcr.io/krikz/rob_box`.
 
 ## Дополнительная информация
 
-- **CI/CD Pipeline:** `docs/CI_CD_PIPELINE.md`
+- **Конвейер от ветки до робота:** [`docs/CI_CD_PIPELINE.md`](../CI_CD_PIPELINE.md)
 - **Docker Standards:** `docs/development/DOCKER_STANDARDS.md`
 - **Deployment Guide:** `docs/deployment/VISION_PI_DEPLOYMENT.md`
 - **Troubleshooting:** `docs/TROUBLESHOOTING.md`
