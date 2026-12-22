@@ -408,13 +408,26 @@ except Exception:
         *) echo "$n" ;;
     esac
 }
+# #6838: «серия с акта N» (START_FROM_ACT раннера) отдаёт метки пропущенных актов итогом RESUMED — эти акты в серии
+# не играны, их метки нужны только полю requires. Такая серия начинается с нуля, и first ей честен. Итог сыгранного
+# шага (OK/PASS/FAIL/SKIP/…) хоть у одной метки — продолжение серии: гард #5031 отказывает, как раньше.
+prior_steps_played() {  # rc 0 — среди --prior-steps есть итог сыгранного шага
+    local item
+    local -a items=()
+    IFS=',' read -r -a items <<<"$E2E_PRIOR_STEPS"
+    for item in "${items[@]}"; do
+        [ -n "$item" ] || continue
+        [ "${item##*=}" = "RESUMED" ] || return 0
+    done
+    return 1
+}
 refuse_first_mid_series() {  # rc 0 — first честный (серия с нуля); иначе exit 2
     [ "$E2E_MARATHON_PHASE" = "first" ] || return 0
     local part="${E2E_MARATHON_PART:-}" why="" profiles=""
     case "$part" in
         ""|*[!0-9]*) part="" ;;
     esac
-    if [ -n "$E2E_PRIOR_STEPS" ]; then
+    if [ -n "$E2E_PRIOR_STEPS" ] && prior_steps_played; then
         why="переданы итоги шагов прошлых актов (--prior-steps)"
     elif [ -n "$part" ] && [ "$part" -gt 1 ]; then
         why="номер части ${part} > 1 (--e2e-marathon-part)"
@@ -450,7 +463,8 @@ refuse_first_mid_series() {  # rc 0 — first честный (серия с ну
 #
 # Где вызывается. До гарда — только из maybe_delete_stale_series_before_guard,
 # и только когда гард #5031 каст не защищает: фаза first или пустая, нет
-# --prior-steps и часть не больше 1. Признаки продолжения (итоги прошлых
+# итогов сыгранных шагов в --prior-steps (метки RESUMED пропущенных актов
+# не в счёт, #6838) и часть не больше 1. Признаки продолжения (итоги прошлых
 # актов, часть > 1) значат, что оператор продолжает серию: гард обязан
 # отказать, а базы остаться нетронутыми, чтобы перезапуск режимом middle
 # подхватил каст. middle/last здесь не трогаются никогда (#3972).
@@ -526,7 +540,10 @@ maybe_delete_stale_series_before_guard() {
         first|"") ;;
         *) return 0 ;;
     esac
-    [ -z "$E2E_PRIOR_STEPS" ] || return 0
+    # Метки только пропущенных актов (RESUMED, #6838) продолжением серии не считаются.
+    if [ -n "$E2E_PRIOR_STEPS" ] && prior_steps_played; then
+        return 0
+    fi
     local part="${E2E_MARATHON_PART:-}"
     case "$part" in
         ""|*[!0-9]*) ;;

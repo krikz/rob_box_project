@@ -169,6 +169,69 @@ def test_first_with_prior_steps_refuses_and_names_the_wipe(tmp_path):
     assert (_md5(speakers), _md5(memory)) == before, "first посреди серии тронул e2e-БД"
 
 
+
+@bash_required
+def test_first_from_act_n_with_only_resumed_labels_starts_clean(tmp_path):
+    """#6838: «серия с акта N» (START_FROM_ACT) - метки пропущенных актов приходят итогом RESUMED, акты не играны.
+
+    21.12 раннер с ``ACTS=8,9 START_FROM_ACT=8`` дал акту 8 ``first`` и 99 меток RESUMED - гард отказал «серия не с
+    нуля», хотя e2e-БД пустая. Теперь метки только RESUMED продолжением серии не считаются: каста нет - гард пропускает.
+    """
+    speakers = tmp_path / "speakers.e2e.db"
+    _seed_db(speakers, 0)
+
+    proc = _run_harness(
+        tmp_path, "--e2e-marathon-phase", "first", "--prior-steps", "n201=RESUMED,n211=RESUMED,n701=RESUMED",
+        robot="stub", stop_after_guard=True,
+        env_extra={"E2E_SPEAKERS_DB": str(speakers)},
+    )
+
+    assert "E2E_FATAL" not in proc.stderr, proc.stderr
+    assert "GUARD_DONE" in proc.stdout, proc.stderr
+    assert proc.returncode == 0, proc.stderr
+
+
+@bash_required
+def test_one_played_label_among_resumed_still_refuses(tmp_path):
+    """Итог сыгранного шага хоть у одной метки - продолжение серии: first отказывает, базы целы (#5031 не ослаблен)."""
+    speakers = tmp_path / "speakers.e2e.db"
+    _seed_db(speakers, 2)
+    before = _md5(speakers)
+
+    proc = _run_harness(
+        tmp_path, "--e2e-marathon-phase", "first", "--prior-steps", "n201=RESUMED,n801=OK",
+        env_extra={"E2E_SPEAKERS_DB": str(speakers)},
+    )
+
+    assert proc.returncode == 2, proc.stdout
+    assert "переданы итоги шагов прошлых актов" in proc.stderr
+    assert "SSH_STUB_CALLED" not in proc.stderr
+    assert _md5(speakers) == before
+
+
+@bash_required
+def test_resumed_labels_do_not_hide_a_live_cast(tmp_path):
+    """Метки RESUMED не отключают защиту живого каста: серия жива (маркер свежий), профили в БД - отказ по профилям."""
+    speakers = tmp_path / "speakers.e2e.db"
+    _seed_db(speakers, 2)
+    before = _md5(speakers)
+    marker = tmp_path / "series.id"
+    marker.write_text("night_live\nopened\n", encoding="utf-8")
+
+    proc = _run_harness(
+        tmp_path, "--e2e-marathon-phase", "first", "--prior-steps", "n201=RESUMED",
+        robot="stub", stop_after_guard=True,
+        env_extra={
+            "E2E_SPEAKERS_DB": str(speakers),
+            "E2E_SERIES_MARKER": str(marker),
+            "E2E_SERIES_ID": "night_live",
+        },
+    )
+
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "профил" in proc.stderr and "стирает каст" in proc.stderr
+    assert _md5(speakers) == before
+
 @bash_required
 def test_first_on_part_above_one_refuses(tmp_path):
     speakers = tmp_path / "speakers.e2e.db"
