@@ -363,7 +363,8 @@ def test_production_pins_are_sha_suffixes_not_floating():
 def test_workflow_runs_preflight_before_stop_and_ban_is_gone():
     """Слепой бан #4653 (local+production → exit 1 в Setup) снят: иначе
     предпроверка для production недостижима. Шаг preflight reachable при
-    registry_source=local и стоит до Stop Containers и до первого SSH."""
+    registry_source=local, в том числе в сухом прогоне, и стоит до Stop
+    Containers и до первого SSH."""
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = [s for job in data["jobs"].values() for s in job.get("steps", [])]
     names = [s.get("name", "") for s in steps]
@@ -375,8 +376,7 @@ def test_workflow_runs_preflight_before_stop_and_ban_is_gone():
     assert idx, "в workflow нет шага с scripts/ci/verify_prod_local_tags.sh"
     preflight = steps[idx[0]]
     assert "#5110" in preflight["name"]
-    assert "local" in str(preflight["if"])
-    assert "dry_run" in str(preflight["if"])
+    assert preflight["if"] == "${{ inputs.registry_source == 'local' }}"
     first_ssh = next(
         i for i, name in enumerate(names) if name == "Verify SSH Tools and Connectivity"
     )
@@ -397,6 +397,20 @@ def test_workflow_runs_preflight_before_stop_and_ban_is_gone():
     # Production зовёт тот же скрипт с IMAGE_TAG=latest, не с голым latest.
     assert "IMAGE_TAG" in preflight["run"]
     assert "latest" not in preflight["run"].replace("${{ env.IMAGE_TAG }}", "")
+
+
+def test_deploy_form_defaults_to_the_local_registry():
+    """Умолчание формы — реестр сборочной машины (решение владельца 11.11.2026).
+
+    До 23.12.2026 стоял github. Образов Lyrical в ghcr.io нет: пины набора
+    dev-b5dbbb3 (nav2, oak-d, voice-assistant) отвечали там 404, и эта же
+    предпроверка пинов при github не идёт.
+    """
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    triggers = data.get("on", data.get(True))  # PyYAML читает ключ `on` как True
+    registry_source = triggers["workflow_dispatch"]["inputs"]["registry_source"]
+    assert registry_source["default"] == "local"
+    assert set(registry_source["options"]) == {"skip", "github", "local"}
 
 
 def test_script_is_executable():

@@ -32,7 +32,7 @@ Workflow `L: Deploy and Verify` автоматизирует процесс ра
 4. Заполнить параметры:
    - **Use workflow from:** ветка, которую выкатываем
    - **Environment:** окружение (production/staging/test)
-   - **Registry source:** `local`. По умолчанию в форме стоит `github`, образов Lyrical там нет
+   - **Registry source:** `local` (умолчание)
    - **Dry run:** Сухой прогон (не выполнять реальный деплой)
 5. Нажать **"Run workflow"**
 
@@ -110,9 +110,9 @@ python scripts/robot_dev/deploy_gate.py post f13f3d132
 Источник Docker образов.
 
 **Опции:**
-- `local` — реестр сборочной машины (`localhost:5000/krikz/rob_box`). Сюда кладут образы все сборки `L-*`;
-  выкатка всегда идёт отсюда.
-- `github` (умолчание формы) — GHCR, `ghcr.io/krikz/rob_box`. Образы служб туда больше не публикуются:
+- `local` (умолчание) — реестр сборочной машины (`localhost:5000/krikz/rob_box`). Сюда кладут образы все
+  сборки `L-*`; выкатка всегда идёт отсюда.
+- `github` — GHCR, `ghcr.io/krikz/rob_box`. Образы служб туда больше не публикуются:
   последние — времён Humble, образов Lyrical для выкатки там нет.
 - `skip` — образы не скачивать, поднять из тех, что уже лежат на плате.
 
@@ -131,7 +131,7 @@ python scripts/robot_dev/deploy_gate.py post f13f3d132
 Плавающего тега (`latest`, `dev`, `test`, `local` без суффикса sha) в этих
 файлах быть не должно: предпроверка такой пин отвергает.
 
-Перед первым SSH-шагом workflow при `registry_source=local` и `dry_run=false`
+Перед первым SSH-шагом workflow при `registry_source=local`, в том числе в `dry_run`,
 запускает `scripts/ci/verify_prod_local_tags.sh <IMAGE_TAG>`. Скрипт читает
 пины `docker/{main,vision,sound}/.image-versions.<IMAGE_TAG>` из того же
 checkout'а, разрешает каждый `*_TAG` в имя образа
