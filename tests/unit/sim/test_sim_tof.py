@@ -71,12 +71,12 @@ def test_rays_of_the_urdf_lie_on_the_centres_and_borders_of_the_zones():
     assert math.radians(edge) == pytest.approx(tof_cloud.ZONES * tof_cloud.ZONE_RAD / 2)
 
 
-def test_launch_gets_the_flag_in_the_clean_sim_and_not_on_the_hil_stand():
-    assert "tof:=${SIM_TOF:-none}" in _compose("compose.yaml")["services"]["gazebo"]["command"]
-    # HIL: карты строит nav2 робота, а кадров tof_* в его URDF нет - облака там некому и не к чему привязать
-    hil_command = _compose("compose.hil.yaml")["services"]["gazebo"]["command"]
-    assert not any(str(part).startswith("tof:=") for part in hil_command)
-    assert "' in ('2', '4', '8') and '\", hil, \"' != 'true'\"" in LAUNCH
+def test_one_variable_turns_on_the_sensors_and_their_clouds_but_not_on_the_hil_stand():
+    # Аргумент launch оверлей съёмки (compose.video.yaml, своя команда) потерял бы: датчики есть, облаков нет.
+    # HIL: карты строит nav2 робота, а кадров tof_* в его URDF нет - облака там некому и не к чему привязать.
+    assert '<xacro:arg name="sim_tof" default="$(optenv SIM_TOF none)"/>' in XACRO
+    condition = """"'", os.environ.get("SIM_TOF", ""), "' in ('2', '4', '8') and '", hil, "' != 'true'","""
+    assert condition in LAUNCH
     block = LAUNCH[LAUNCH.index("bridge_tof = Node(") : LAUNCH.index("# HIL: сырой /clock Gazebo")]
     assert block.count("condition=tof,") == 2
 

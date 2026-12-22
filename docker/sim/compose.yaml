@@ -160,7 +160,6 @@ services:
       - world:=/sim_worlds/${SIM_WORLD:-polygon}.sdf
       - camera:=${SIM_CAMERA:-false}
       - ceiling_camera:=${SIM_CEILING_CAMERA:-false}
-      - tof:=${SIM_TOF:-none}
       - x:=${SIM_SPAWN_X:-0.0}
       - y:=${SIM_SPAWN_Y:-0.0}
       - yaw:=${SIM_SPAWN_YAW:-0.0}
