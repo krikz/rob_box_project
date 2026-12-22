@@ -1,7 +1,7 @@
 """Имена, которые хосты монорепо берут из ядра, против установленного пина (#4245, #4932).
 
-Образы ``voice-assistant`` и ``telegram_bot`` ставят ядро pip-ом из тега, а хосты копируют из
-монорепо (``COPY src/<пакет>`` в их Dockerfile). Хост импортирует имя, которого в теге нет, —
+Образы ``voice-assistant``, ``telegram_bot`` и с #4932 шаг 5 образы Main ``perception`` и ``teleop`` ставят ядро
+pip-ом из тега, а хосты копируют из монорепо (``COPY src/<пакет>`` в их Dockerfile). Хост импортирует имя, которого в теге нет, —
 образ собирается, оба репо по отдельности зелёные, а на роботе первый вызов этого пути падает
 ``ImportError`` или ``AttributeError``. Так было 18.11.2026: ``note_proactive`` при пине v0.7.8.
 
@@ -33,8 +33,15 @@ _CORE_TOPS = (
     "rob_box_llm",
     "rob_box_music",
 )
-_PIN_IMAGES = ("voice_assistant", "telegram_bot")
-_COPY_RE = re.compile(r"^COPY\s+src/([A-Za-z0-9_]+)[/\s]", re.MULTILINE)
+#: Dockerfile образов, которые ставят ядро пином и копируют хосты из ``src/`` (#4932 шаг 5: и Main).
+_PIN_DOCKERFILES = (
+    "docker/sound/voice_assistant/Dockerfile",
+    "docker/sound/telegram_bot/Dockerfile",
+    "docker/main/perception/Dockerfile",
+    "docker/main/teleop/Dockerfile",
+)
+#: ``COPY [--chown=… …] src/<пакет>``: флаги COPY не прячут хост (teleop копирует себя с ``--chown``).
+_COPY_RE = re.compile(r"^COPY\s+(?:--\S+\s+)*src/([A-Za-z0-9_]+)[/\s]", re.MULTILINE)
 _SKIP_WALK = {"__pycache__", ".git", "test", "tests"}
 _BLOCKS = (ast.If, ast.Try, ast.With, ast.For, ast.While)
 
@@ -59,10 +66,10 @@ SYNTHETIC_REFS = (
 def host_packages(repo: Path = _REPO) -> list[str]:
     """Пакеты монорепо, которые образы с пином копируют из ``src/``. Источник истины — их Dockerfile."""
     found: set[str] = set()
-    for image in _PIN_IMAGES:
-        dockerfile = repo / "docker" / "sound" / image / "Dockerfile"
-        found.update(_COPY_RE.findall(dockerfile.read_text(encoding="utf-8")))
-    hosts = sorted(found - set(_CORE_TOPS))
+    for relative in _PIN_DOCKERFILES:
+        found.update(_COPY_RE.findall((repo / relative).read_text(encoding="utf-8")))
+    # IDL-пакеты (``*_msgs``) образы копируют ради package.xml для rosdep: кода, который зовёт ядро, в них нет.
+    hosts = sorted(name for name in found - set(_CORE_TOPS) if not name.endswith("_msgs"))
     if not hosts:
         raise SystemExit("в Dockerfile образов с пином нет строк COPY src/<пакет>")
     return hosts
