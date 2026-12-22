@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src" / "rob_box_music"))  # пакет этого чекаута, не editable-установка основного
+# rob_box_music — из окружения (пин робота) или чекаута ядра на PYTHONPATH (#4932, scripts/music/core_music.py)
 sys.path.insert(0, str(REPO / "scripts" / "music" / "research"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 

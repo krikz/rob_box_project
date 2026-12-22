@@ -57,4 +57,4 @@ scripts/music/loudness_nrt_v2.sh --track 7                 # трек v2: сло
 
 `python -m pytest scripts/music/test_loudness_nrt_v2.py -v --no-cov` проверяет партитуру из
 `program_events` и разбор полос без SuperCollider. CI этот каталог не собирает.
-Таблицу `LAYER_BANDS` проверяет `src/rob_box_music/test/test_loudness_tables.py`.
+Таблицу `LAYER_BANDS` проверяет `src/rob_box_music/test/test_loudness_tables.py` ядра (krikz/rob_box_dialog_core).

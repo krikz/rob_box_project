@@ -14,7 +14,7 @@
 * ``compose`` — сквозной путь: ``compose`` с ``TrackPlan.material`` (хук и гармония из материала), ступени дропа
   против оригинала первых 8 тактов (только множитель темпа 1 и хук на 8 тактов — иначе слоты не сравнимы).
 
-    PYTHONPATH=src/rob_box_music python scripts/music/research/score_harmony_m3.py <каталог|файл>... [--slot-bars 1]
+    PYTHONPATH=<чекаут ядра>/src/rob_box_music python scripts/music/research/score_harmony_m3.py <каталог|файл>... [--slot-bars 1]
 
 Партитуры в git не кладутся; печатаются только числа.
 """

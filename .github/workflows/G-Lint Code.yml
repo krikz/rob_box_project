@@ -653,6 +653,7 @@ jobs:
           bash scripts/testing/install_dialog_core.sh  # #4932 шаг 1: rob_box_music/core/dialog - пакет пина
           PYTHONPATH="src/rob_box_nav_common:src/rob_box_mcp_tools" \
           python -m pytest \
+            scripts/music/test_core_music.py \
             scripts/music/test_loudness_nrt_v2.py \
             scripts/music/test_pdmx_batch.py \
             scripts/music/test_score_corpus_stats.py \

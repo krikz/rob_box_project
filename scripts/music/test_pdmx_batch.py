@@ -1,6 +1,7 @@
 """Тесты батча PDMX ``pdmx_batch.py`` (ADR-0154 PR-6) на синтетическом CSV и синтетических партитурах.
 
-``python -m pytest scripts/music/test_pdmx_batch.py -v`` — нужны ``music21`` (иначе пропуск) и ``pytest -o pythonpath=src/rob_box_music``.
+``python -m pytest scripts/music/test_pdmx_batch.py -v`` — нужны ``music21`` (иначе пропуск) и
+пакет ``rob_box_music`` из пина или чекаута ядра на ``PYTHONPATH`` (``scripts/music/core_music.py``, #4932).
 """
 
 from __future__ import annotations

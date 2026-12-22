@@ -8,15 +8,14 @@
   --provider jev          реальный Jev, нужен JEV_API_KEY (JEV_MODEL опционально)
   --provider laya         реальная Laya через Ollaya, нужен LAYA_BASE_URL
 
-Пример:
-  PYTHONPATH=src/rob_box_harness:src/rob_box_llm:src/rob_box_core \\
-    python scripts/research/jev_eval.py --provider fake-down
+Пример (rob_box_harness, rob_box_llm, rob_box_core — пакет пина ядра, scripts/testing/install_dialog_core.sh, #4932):
+  python scripts/research/jev_eval.py --provider fake-down
 
 Вывод — JSON с построчными результатами и сводкой (accuracy, false_safe,
 false_danger, human_review, p50/p95, исходы провайдера, токены).
 
 Музыкальные вопросы (ADR-0157 §4.2, PR-3): ``--domain music`` — режим/инструмент/стиль грамматикой и выбор
-произведения ``Chooser`` на наборе ``src/rob_box_music/test/data/music_requests.yaml`` (``music_eval.py``):
+произведения ``Chooser`` на наборе ``src/rob_box_mcp_tools/test/data/music_requests.yaml`` (``music_eval.py``):
 
   --provider deterministic   только веса (§3.3)
   --provider fake-down       модель неоднозначных вопросов падает → детерминированный ответ
@@ -268,7 +267,7 @@ def main(argv=None):
                         choices=["fake-agree", "fake-down", "fake-last", "deterministic", "jev", "laya", "llm_harness"])
     parser.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS)
     parser.add_argument("--dataset", type=Path,
-                        default=REPO / "src" / "rob_box_music" / "test" / "data" / "music_requests.yaml")
+                        default=REPO / "src" / "rob_box_mcp_tools" / "test" / "data" / "music_requests.yaml")
     parser.add_argument("--scores", help="music: каталог библиотеки партитур (score_index.db), иначе без партитур")
     parser.add_argument("--rows", action="store_true", help="music: печатать строки, не только сводку")
     parser.add_argument("--env-file", type=Path,

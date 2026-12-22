@@ -54,9 +54,8 @@ PRIOR_RATING, PRIOR_WEIGHT = 3.5, 3.0
 
 
 def _paths() -> None:
-    for p in (str(REPO / "src" / "rob_box_music"), str(HERE)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+    if str(HERE) not in sys.path:  # rob_box_music — из окружения или чекаута ядра на PYTHONPATH (#4932)
+        sys.path.insert(0, str(HERE))
 
 
 def _num(value: Any, kind: type) -> Optional[Any]:

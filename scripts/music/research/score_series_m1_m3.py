@@ -30,7 +30,7 @@ from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2] / "src" / "rob_box_music"))
+# rob_box_music — из окружения (пин робота) или чекаута ядра на PYTHONPATH (#4932, scripts/music/core_music.py)
 sys.path.insert(0, str(HERE))
 
 import score_markov_harmony as smh  # noqa: E402

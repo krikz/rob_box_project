@@ -24,8 +24,8 @@
     python3 scripts/music/build_score_library.py publish --manifest ~/scores_build/scores-2026.10.07.1.manifest.json \\
         --lock-out docker/vision/scripts/resource_pack/score_library.lock.json
 
-Зависимости: ``build`` — music21 и ``src/rob_box_music`` (как у ``score_import.py``; путь к пакету скрипт кладёт в
-``sys.path`` сам); ``publish`` и упаковка — только stdlib.
+Зависимости: ``build`` — music21 и пакет ``rob_box_music`` (пин робота или чекаут ядра на ``PYTHONPATH``,
+``scripts/music/core_music.py``); ``publish`` и упаковка — только stdlib.
 """
 
 from __future__ import annotations
@@ -88,9 +88,8 @@ def sha256_of(path: pathlib.Path) -> str:
 # ── импорт партитур (score_import.py, без своей копии разбора) ─────────────────────────────────────────────────
 
 def _score_import():
-    for p in (str(REPO / "src" / "rob_box_music"), str(HERE)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+    if str(HERE) not in sys.path:  # rob_box_music — из окружения или чекаута ядра на PYTHONPATH (#4932)
+        sys.path.insert(0, str(HERE))
     import score_import  # noqa: E402 — music21 нужен только этому шагу
 
     return score_import

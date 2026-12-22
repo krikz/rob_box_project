@@ -1,7 +1,7 @@
 """Тесты импортёра партитур ``score_import.py`` (ADR-0154 PR-2) на синтетических MusicXML, написанных здесь же.
 
 ``python -m pytest scripts/music/test_score_import.py -v`` — нужны ``music21`` (иначе тесты пропускаются) и
-``PYTHONPATH`` на ``src/rob_box_music``. Партитуры PDMX и чужие аранжировки сюда не кладутся.
+пакет ``rob_box_music`` из пина или чекаута ядра на ``PYTHONPATH`` (``scripts/music/core_music.py``, #4932). Партитуры PDMX и чужие аранжировки сюда не кладутся.
 """
 
 from __future__ import annotations
