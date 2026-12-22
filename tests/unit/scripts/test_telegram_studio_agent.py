@@ -178,7 +178,7 @@ def test_no_answer_and_no_post_is_an_honest_failure(env):
 def test_words_and_files_arriving_together_are_one_task(env, monkeypatch):
     tmp_path, scan = env
     seen = []
-    monkeypatch.setattr(agent, "handle", lambda bot, path, notes, files, out: seen.append((notes, files)))
+    monkeypatch.setattr(agent, "handle", lambda bot, path, notes, files, out, **kw: seen.append((notes, files)))
     monkeypatch.setattr(agent, "SETTLE", 0.0)
 
     class Runner:
