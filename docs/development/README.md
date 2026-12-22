@@ -77,7 +77,6 @@
 ## 🔧 Инструменты разработки
 
 ### Скрипты в `scripts/`
-- `audit_documentation.sh` - Проверка документации
 - `diagnostics/check_links.py` - Поиск битых ссылок в `*.md` (единственная проверялка, ADR-0166)
 
 ### Утилиты питания в `scripts/diagnostics/power/`

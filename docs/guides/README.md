@@ -95,13 +95,6 @@
 - LED анимации
 - Performance troubleshooting
 
-### [TROUBLESHOOTING_MAIN_PI_PORT_CONFLICT.md](TROUBLESHOOTING_MAIN_PI_PORT_CONFLICT.md)
-**Устранение ошибки "Address in use" на Main Pi**
-
-- Диагностика конфликта портов
-- Решение проблемы Zenoh router
-- Проверка результатов
-
 ## 🏗️ Сборка и развертывание
 
 ### [SINGLE_SERVICE_BUILD.md](SINGLE_SERVICE_BUILD.md)
