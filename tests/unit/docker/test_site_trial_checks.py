@@ -236,3 +236,51 @@ def test_the_age_command_asks_the_machine_clock_not_the_pc() -> None:
     command = checks.ages_command(checks.SITE_CONTAINERS)
     assert command.startswith("now=$(date +%s);") and "{{.State.StartedAt}}" in command
     assert "--filter name=zenoh-site --filter name=rob-box-quest-site" in command
+
+
+# --- на самой машине площадки и с файлом настроек ssh (шаг выкатки) ---------------------------------------------------
+
+
+def test_local_site_runs_commands_through_bash_without_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return checks.subprocess.CompletedProcess(argv, 255, stdout="healthy\n", stderr="")
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    # Код 255 у bash — не «ssh не ответил»: это ответ самой команды.
+    assert checks.run_remote(checks.LOCAL, "docker inspect x") == "healthy\n"
+    assert calls == [["bash", "-c", "docker inspect x"]]
+    with pytest.raises(checks.SshError):
+        checks.run_remote("ros2@main", "true")
+
+
+def test_main_with_site_local_and_ssh_config(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    seen = {}
+
+    def fake_collect(site: str, gateway: str) -> list:
+        seen["site"], seen["gateway"], seen["options"] = site, gateway, list(checks.SSH_OPTIONS)
+        return [checks.Row("1", "консоль", "PASS", "ок")]
+
+    monkeypatch.setattr(checks, "collect", fake_collect)
+    monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
+    assert checks.main(["--site-local", "--gateway-ssh", "robbox-main", "--ssh-config", "/runner/ssh_config"]) == 0
+    assert seen["site"] == checks.LOCAL and seen["gateway"] == "robbox-main"
+    assert seen["options"][:2] == ["-F", "/runner/ssh_config"]
+    with pytest.raises(SystemExit):
+        checks.main(["--site-local", "--site-ssh", "ros2@site", "--gateway-ssh", "robbox-main"])
+
+
+def test_tables_row_on_the_site_machine_reads_the_site_router_without_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return checks.subprocess.CompletedProcess(argv, 0, stdout="подписки: нет у площадки 0\n", stderr="")
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    row = checks.tables_row(checks.LOCAL, "ros2@main")
+    assert row.verdict == "PASS" and "--site-ssh" not in calls[0]
+    checks.tables_row("ros2@site", "ros2@main")
+    assert calls[1][-2:] == ["--site-ssh", "ros2@site"]
