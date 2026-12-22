@@ -335,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ssh-options", help="ключи ssh одной строкой (у раннера выкатки — $SSH_OPTS)")
     parser.add_argument(
         "--ssh-password-env",
+        # dest без «password»: CodeQL по имени считал ИМЯ переменной паролем и красил печать ниже (#6881, clear-text logging)
+        dest="sshpass_env",
         metavar="ИМЯ",
         help="пароль ssh — из этой переменной окружения, через sshpass -e (в строке команды его нет); у раннера выкатки",
     )
@@ -348,10 +350,10 @@ def main(argv: list[str] | None = None) -> int:
         SSH_OPTIONS[:0] = shlex.split(args.ssh_options)
     if args.ssh_config:
         SSH_OPTIONS[:0] = ["-F", args.ssh_config]
-    if args.ssh_password_env:
-        password = os.environ.get(args.ssh_password_env, "")
+    if args.sshpass_env:
+        password = os.environ.get(args.sshpass_env, "")
         if not password:
-            print(f"site_trial_checks: переменная {args.ssh_password_env} пуста — пароля ssh нет", file=sys.stderr)
+            print(f"site_trial_checks: переменная {args.sshpass_env} пуста — пароля ssh нет", file=sys.stderr)
             return 2
         os.environ["SSHPASS"] = password
         SSH_PREFIX[:] = ["sshpass", "-e"]
