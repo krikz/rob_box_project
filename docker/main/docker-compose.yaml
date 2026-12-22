@@ -475,6 +475,9 @@ services:
       # Context Aggregator parameters
       - CONTEXT_PUBLISH_RATE=2.0  # Hz - частота событий
       - MEMORY_WINDOW=60  # секунды - окно короткой памяти
+      # Перелокализация по меткам потолка (#5896): узел ceiling_relocalization поправляет позу rtabmap по метке над
+      # головой. Включается в .env, пояснение там же.
+      - CEILING_RELOCALIZATION_ENABLED=${CEILING_RELOCALIZATION_ENABLED:-false}
       # Issue #1777 / #1763 — timezone для glibc strftime() и log-timestamps,
       # а также для Python zoneinfo в MCP tools (get_current_time).
       # Europe/Moscow по умолчанию, override через .env.secrets.

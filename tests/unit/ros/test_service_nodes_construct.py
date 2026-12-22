@@ -127,6 +127,16 @@ ENVIRONMENT = {("rob_box_voice.dialog_node", "DialogNode"): {"DEEPSEEK_API_KEY":
 MAIN_BUILDS_NODE = {
     "rob_box_perception.dock_tag_pose_node": (("-p", "tag_id:=21"), {"sub /tf", "pub /detected_dock_pose"}),
     "rob_box_perception.ceiling_tags_layout_node": ((), {"pub /ceiling_tags/layout"}),
+    "rob_box_perception.ceiling_relocalization_node": (
+        ("-p", "enabled:=true"),
+        {
+            "sub /tf",
+            "sub /tf_static",
+            "sub /ceiling_tags/layout",
+            "sub /ceiling_camera/apriltag/tf",
+            "pub /rtabmap/initialpose",
+        },
+    ),
 }
 OWN_TEST = {"rob_box_quest.quest_node": "src/rob_box_quest/test/unit/test_quest_node_constructs.py"}
 NOT_A_NODE = {"scripts.configure_respeaker_aec": "настройка микрофона, узла не создаёт"}

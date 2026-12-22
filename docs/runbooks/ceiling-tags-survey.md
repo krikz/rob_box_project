@@ -6,7 +6,8 @@
 
 Код: `src/rob_box_perception/rob_box_perception/ceiling_tags_survey.py` (ядро),
 `src/rob_box_perception/rob_box_perception/ceiling_tags_survey_node.py` (съёмка),
-`src/rob_box_perception/rob_box_perception/ceiling_tags_layout_node.py` (издатель из файла).
+`src/rob_box_perception/rob_box_perception/ceiling_tags_layout_node.py` (издатель из файла),
+`src/rob_box_perception/rob_box_perception/ceiling_relocalization_node.py` (перелокализация).
 
 ## Когда
 
@@ -79,3 +80,29 @@ docker cp perception:/dev/shm/ceiling_tags/<карта>.tags.json ~/rob_box_proj
 ```bash
 python3 -m rob_box_perception.ceiling_tags_layout_node --ros-args -p layout_file:=<карта>.tags.json
 ```
+
+## Включить перелокализацию
+
+`ceiling_relocalization` (#5896) — узел в том же контейнере `perception`: сверяет позу rtabmap с меткой над головой и
+при расхождении больше 15 см или 5° в трёх кадрах подряд шлёт rtabmap позу по метке (`/rtabmap/initialpose`). Нужен
+после перезапуска с чужой позой и после переноса робота руками: по одному лидару rtabmap такую ошибку не лечит.
+По умолчанию выключен — **неверная раскладка уводит верную позу**.
+
+1. Раскладка активной карты снята и лежит рядом с базой. `docker logs perception 2>&1 | grep ceiling_tags_layout`:
+   есть строка `<база>.tags.json: N меток → /ceiling_tags/layout`, и база в ней — активная.
+2. `CEILING_RELOCALIZATION_ENABLED=true` в `docker/main/.env` — через PR, затем пересоздать `perception`.
+3. Проехать под двумя-тремя метками с верной позой и смотреть `docker logs perception 2>&1 | grep ceiling_relocalization`:
+
+| строка | что значит |
+|---|---|
+| `раскладка меток: N в кадре map` | раскладка дошла |
+| `метки согласны с rtabmap: … расхождение среднее …` | поза и раскладка сходятся; раз в 30 с, пока метка видна |
+| `RELOC метка N: расхождение … → initialpose …` | поза поправлена. Если поза была верной — неверна раскладка: выключить узел и снять её заново |
+| `карта сменилась (A → B): до её раскладки поправок нет` | загрузили другую карту, её раскладка ещё не пришла или не снята |
+| `RELOC остановлен: …` | три поправки одной метки за 30 мин не удержались: раскладка не от этой карты или метку перевесили. Поправок не будет, пока не придёт другая раскладка |
+
+- **Пересняли карту под тем же именем** — старый `.tags.json` убрать до первой поездки: узел видит то же имя базы и
+  чужую раскладку принимает за свою. Поймает её только `RELOC остановлен`, после трёх неверных поправок.
+- **Во время съёмки карты** поправок не бывает: rtabmap принимает `initialpose` только в режиме локализации.
+- **Проверка на роботе:** поставить робот под метку, сдвинуть позу на ~0,5 м (шлем или `initialpose` руками) — в
+  журнале одна строка `RELOC`, через 5 с снова `метки согласны`.

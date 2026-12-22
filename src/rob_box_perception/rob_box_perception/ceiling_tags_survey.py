@@ -29,7 +29,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from rob_box_perception.ceiling_relocalization import LAYOUT_X_FROM_TOP, CeilingTag, Pose2, wrap
+from rob_box_perception.ceiling_relocalization import CeilingTag, Pose2, tag_in_map, wrap
 from rob_box_perception.tag_relocalization import Transform
 
 LAYOUT_VERSION = 1
@@ -37,18 +37,6 @@ LAYOUT_VERSION = 1
 SOURCE = "survey"
 #: Причины, по которым кадр не взят.
 KEPT, OFF_AXIS, TURNING, MOVING = "kept", "off_axis", "turning", "moving"
-
-
-def tag_in_map(robot: Pose2, tag_in_base: Transform) -> CeilingTag:
-    """Метка потолка в ``map`` по позе робота и метке в корпусе (``base_footprint``)."""
-    c, s = math.cos(robot[2]), math.sin(robot[2])
-    axis = tag_in_base.rotate((1.0, 0.0, 0.0))
-    return CeilingTag(
-        robot[0] + c * tag_in_base.x - s * tag_in_base.y,
-        robot[1] + s * tag_in_base.x + c * tag_in_base.y,
-        tag_in_base.z,
-        wrap(robot[2] + math.atan2(axis[1], axis[0]) - LAYOUT_X_FROM_TOP),
-    )
 
 
 def off_axis_deg(tag_in_camera: Transform) -> float:

@@ -64,6 +64,10 @@ setup(
             # #6760: раскладка меток потолка активной карты (/maps/<база>.tags.json) → /ceiling_tags/layout.
             'ceiling_tags_layout = '
             'rob_box_perception.ceiling_tags_layout_node:main',
+            # #5896: поза по метке потолка → /rtabmap/initialpose. Launch поднимает только при
+            # CEILING_RELOCALIZATION_ENABLED=true (docker/main/.env), сам узел по умолчанию выключен.
+            'ceiling_relocalization = '
+            'rob_box_perception.ceiling_relocalization_node:main',
         ],
     },
 )

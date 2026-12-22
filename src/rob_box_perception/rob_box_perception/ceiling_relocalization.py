@@ -21,6 +21,12 @@
 решение ``correct``: поза по последней метке. Нода переносит её на «сейчас» одометрией (на ходу поза по метке иначе
 отстаёт на время кадра) и шлёт в ``/rtabmap/initialpose``. После поправки - пауза ``cooldown_s``: rtabmap принимает позу
 не мгновенно. Согласие - ``agree``: это и есть проверка «правильно ли локализовался» (для журнала и метрик).
+
+Когда не верить самой раскладке. Метку перевесили или раскладка снята на другой карте: верную позу поправка портит,
+лидар её возвращает, метка снова «поправляет» - и так по кругу. У сбитой позы метка по оценке rtabmap каждый раз в новом
+месте, а здесь - в одном и том же (:func:`tag_in_map`). Поэтому ``same_place_limit`` поправок одной метки с одного места
+за ``same_place_window_s`` - предел: дальше решение ``distrust`` (один раз), и поправок нет, пока не придёт другая
+раскладка (:meth:`CeilingRelocalizer.set_layout`).
 """
 
 from __future__ import annotations
@@ -96,6 +102,18 @@ def robot_pose_from_tag(tag: CeilingTag, tag_in_base: Transform) -> Pose2:
     )
 
 
+def tag_in_map(robot: Pose2, tag_in_base: Transform) -> CeilingTag:
+    """Метка потолка в ``map`` по позе робота - обратное к :func:`robot_pose_from_tag`. Наклон метки не берётся."""
+    c, s = math.cos(robot[2]), math.sin(robot[2])
+    axis = tag_in_base.rotate((1.0, 0.0, 0.0))
+    return CeilingTag(
+        robot[0] + c * tag_in_base.x - s * tag_in_base.y,
+        robot[1] + s * tag_in_base.x + c * tag_in_base.y,
+        tag_in_base.z,
+        wrap(robot[2] + math.atan2(axis[1], axis[0]) - LAYOUT_X_FROM_TOP),
+    )
+
+
 def discrepancy(pose: Pose2, estimate: Pose2) -> Tuple[float, float, float]:
     """``(dx, dy, dyaw)`` позы по метке от оценки rtabmap (оба в ``map``)."""
     return pose[0] - estimate[0], pose[1] - estimate[1], wrap(pose[2] - estimate[2])
@@ -127,11 +145,19 @@ class CeilingRelocConfig:
     spread_m: float = 0.05
     spread_deg: float = 2.0
     cooldown_s: float = 5.0
+    #: Столько поправок одной метки с одного и того же места (по оценке rtabmap, допуск - пороги поправки) за окно -
+    #: предел: дело не в позе, а в раскладке. Окно - чтобы не копить перезапуски rtabmap на стоянке под меткой за дни.
+    same_place_limit: int = 3
+    same_place_window_s: float = 1800.0
 
 
 @dataclass(frozen=True)
 class Decision:
-    """``kind``: ``correct`` (поправить оценку позой ``pose`` на штамп ``t``) или ``agree`` (оценка верна)."""
+    """Решение по кадру метки ``tag_id`` на штамп ``t``.
+
+    ``kind``: ``correct`` - поправить оценку позой ``pose``; ``agree`` - оценка верна; ``distrust`` - поправки не
+    держатся, раскладке больше не верим. ``place`` - где метка висит по оценке rtabmap (кроме ``agree``).
+    """
 
     kind: str
     tag_id: int
@@ -139,6 +165,7 @@ class Decision:
     pose: Pose2
     error_m: float
     error_deg: float
+    place: Optional[CeilingTag] = None
 
 
 @dataclass
@@ -147,8 +174,21 @@ class CeilingRelocalizer:
 
     config: CeilingRelocConfig = field(default_factory=CeilingRelocConfig)
     tags: Dict[int, CeilingTag] = field(default_factory=dict)
+    #: Раскладке не верим: поправок нет до :meth:`set_layout` с другими метками.
+    distrusted: bool = False
     _series: List[Tuple[float, Tuple[float, float, float]]] = field(default_factory=list)
     _last_correct_t: Optional[float] = None
+    #: Прошлые поправки: когда, какая метка и где она была по оценке rtabmap.
+    _corrected: List[Tuple[float, int, CeilingTag]] = field(default_factory=list)
+
+    def set_layout(self, tags: Dict[int, CeilingTag]) -> None:
+        """Раскладка. Другая - серия, прошлые поправки и недоверие были про прежнюю; та же - ничего не сбрасывает."""
+        if tags == self.tags:
+            return
+        self.tags = tags
+        self.distrusted = False
+        self._series.clear()
+        self._corrected.clear()
 
     def observe(self, t: float, tag_id: int, tag_in_base: Transform, estimate: Optional[Pose2]) -> Optional[Decision]:
         """Одна детекция метки ``tag_id`` на штамп ``t`` и оценка rtabmap на тот же штамп (``None`` - её нет)."""
@@ -162,7 +202,7 @@ class CeilingRelocalizer:
         if error_m <= cfg.correct_if_m and error_deg <= cfg.correct_if_deg:
             self._series.clear()
             return Decision("agree", tag_id, t, pose, error_m, error_deg)
-        if self._last_correct_t is not None and t - self._last_correct_t < cfg.cooldown_s:
+        if self.distrusted or (self._last_correct_t is not None and t - self._last_correct_t < cfg.cooldown_s):
             return None
         self._series = [item for item in self._series if t - item[0] <= cfg.window_s] + [(t, delta)]
         if len(self._series) < cfg.frames_needed or not _consistent(
@@ -170,8 +210,23 @@ class CeilingRelocalizer:
         ):
             return None
         self._series.clear()
+        place = tag_in_map(estimate, tag_in_base)
+        self._corrected = [item for item in self._corrected if t - item[0] <= cfg.same_place_window_s]
+        repeats = sum(1 for _t, seen_id, seen in self._corrected if seen_id == tag_id and _same_place(seen, place, cfg))
+        if repeats >= cfg.same_place_limit:
+            self.distrusted = True
+            return Decision("distrust", tag_id, t, pose, error_m, error_deg, place)
+        self._corrected.append((t, tag_id, place))
         self._last_correct_t = t
-        return Decision("correct", tag_id, t, pose, error_m, error_deg)
+        return Decision("correct", tag_id, t, pose, error_m, error_deg, place)
+
+
+def _same_place(a: CeilingTag, b: CeilingTag, cfg: CeilingRelocConfig) -> bool:
+    """Метка на том же месте в пределах порогов поправки."""
+    return (
+        math.hypot(a.x - b.x, a.y - b.y) <= cfg.correct_if_m
+        and abs(math.degrees(wrap(a.yaw - b.yaw))) <= cfg.correct_if_deg
+    )
 
 
 def _consistent(deltas: Sequence[Tuple[float, float, float]], cfg: CeilingRelocConfig) -> bool:
