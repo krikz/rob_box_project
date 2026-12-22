@@ -396,3 +396,14 @@ def test_selection_written_before_6855_with_mojibake_in_title_still_gets_the_sco
     assert (material.title, material.composer) == ("Щедрик (Shchedryk)", "Mykola Leontovych")
     keep = {"license": "publicdomain", "license_conflict": False, "title": "  Ода  к радости ", "composer": "Бетховен"}
     assert si.final_names(path, dict(keep)) == ("Ода  к радости", "Бетховен")  # целое поле — как есть
+
+
+def test_musescore_placeholder_credits_are_not_names(tmp_path):
+    """Новый файл MuseScore несёт «Title»/«Composer» в титуле, пока их не заменят: это не название и не автор."""
+    path = _pdmx_mxl(tmp_path, "draft.mxl", [("title", "Title"), ("composer", "Composer"), ("title", "Тёмная ночь")])
+    assert si.score_names(path) == ("Тёмная ночь", "")
+    rows = _pdmx_csv(tmp_path, [{"mxl": "./a/draft.mxl", "title": _mojibake("Тёмная ночь (Два бойца)"),
+                                 "song_name": "Dark Night", "composer_name": _mojibake("Богословский"),
+                                 "artist_name": "Nikita Bogoslovsky"}])
+    blank = _pdmx_mxl(tmp_path, "draft.mxl", [("title", "Title"), ("composer", "Composer")])
+    assert si.final_names(blank, dict(rows["draft"])) == ("Dark Night", "Nikita Bogoslovsky")
