@@ -11,6 +11,8 @@ Launches:
 2. health_monitor - watches /rosout, publishes on /voice/sound/trigger
 3. battery_state_publisher - /dynamic_joint_states (battery/voltage) -> /battery_state
 4. ceiling_tags_layout - раскладка меток потолка активной карты (/maps/<база>.tags.json) -> /ceiling_tags/layout (#6760)
+5. ceiling_relocalization - поза по метке потолка -> /rtabmap/initialpose (#5896); только при
+   CEILING_RELOCALIZATION_ENABLED=true (docker/main/.env), когда включать - docs/runbooks/ceiling-tags-survey.md
 
 Мост платы датчиков (perception_bridge -> /sensors/data, /perception/health) здесь не запускается:
 плата подключена к Sound Pi, и мост живёт там отдельным сервисом sensor-bridge (ADR-0159 §2.4:
@@ -41,6 +43,20 @@ def generate_launch_description():
         env_overrides['memory_window'] = int(os.environ['MEMORY_WINDOW'])
     if 'TIMEZONE' in os.environ:
         env_overrides['timezone'] = os.environ['TIMEZONE']
+
+    # Перелокализация по меткам потолка (#5896). Healthcheck контейнера её не знает (флаг может быть выключен), поэтому
+    # упавший узел поднимает сам launch.
+    optional_nodes = []
+    if os.environ.get('CEILING_RELOCALIZATION_ENABLED', 'false').strip().lower() == 'true':
+        optional_nodes.append(Node(
+            package='rob_box_perception',
+            executable='ceiling_relocalization',
+            name='ceiling_relocalization',
+            output='screen',
+            parameters=[{'enabled': True}],
+            respawn=True,
+            respawn_delay=5.0,
+        ))
 
     return LaunchDescription([
         # Context Aggregator - publishes aggregated /perception/context_update
@@ -90,4 +106,5 @@ def generate_launch_description():
                 'enable_sounds': True,
             }],
         ),
+        *optional_nodes,
     ])

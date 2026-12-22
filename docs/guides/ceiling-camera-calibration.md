@@ -176,8 +176,10 @@ apriltag_node «ceiling_apriltag»   threads 1, decimate 2, 36h11, size 0.119
   прореживание и выпрямление нужны всё равно.
 - **Кто читает детекции.** `ceiling_tags_seen` в том же контейнере — номера видимых меток в
   `/ceiling_tags/seen` для консоли и шлема (#5888). Перелокализация по меткам
-  (`ceiling_relocalization_node`, #5896) — на роботе пока выключена. Съёмка раскладки меток
-  (`ceiling_tags_survey_node`, #6760) — запускается руками, `docs/runbooks/ceiling-tags-survey.md`.
+  (`ceiling_relocalization_node`, #5896) — узел контейнера `perception` на Main Pi, по умолчанию
+  выключен (`CEILING_RELOCALIZATION_ENABLED` в `docker/main/.env`). Съёмка раскладки меток
+  (`ceiling_tags_survey_node`, #6760) — запускается руками. Порядок обеих —
+  `docs/runbooks/ceiling-tags-survey.md`.
   Обеим последним нужна раскладка `/ceiling_tags/layout`. Посмотреть сырые детекции:
   `ros2 topic echo /ceiling_camera/apriltag/detections`.
 - **Дисторсию выпрямляет кормушка (#5896).** apriltag_node считает позу по fx, fy, cx, cy из `P`

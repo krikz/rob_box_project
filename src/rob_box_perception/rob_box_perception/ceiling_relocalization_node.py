@@ -1,6 +1,8 @@
 """Нода перелокализации по меткам потолка (#5896, вариант 2). ВЫКЛЮЧЕНА ПО УМОЛЧАНИЮ (``enabled: false``).
 
-На роботе её пока никто не поднимает: настоящих меток на потолке и их раскладки нет. Стенд HIL с потолочной камерой
+На роботе её поднимает launch контейнера ``perception`` (Main Pi) - только при ``CEILING_RELOCALIZATION_ENABLED=true``
+в ``docker/main/.env``. Включать, когда у активной карты есть снятая раскладка меток: неверная раскладка уводит верную
+позу. Порядок - ``docs/runbooks/ceiling-tags-survey.md``. Стенд HIL с потолочной камерой
 (``HIL_SIM_CEILING_CAMERA=true``) поднимает её руками:
 ``python3 -m rob_box_perception.ceiling_relocalization_node --ros-args -p enabled:=true -p use_sim_time:=true``.
 Правила решения - ``rob_box_perception.ceiling_relocalization`` (чистое ядро).
@@ -8,9 +10,12 @@
 Вход:
   ``/ceiling_tags/layout``         std_msgs/String, защёлкнутая: раскладка меток (JSON, кадр ``map``);
   ``/ceiling_camera/apriltag/tf``  tf2_msgs/TFMessage: метки в оптическом кадре потолочной камеры (apriltag_node);
-  TF ``base_footprint ← камера`` (URDF), ``map ← base_footprint`` и ``odom ← base_footprint`` на штамп кадра.
+  TF ``base_footprint ← камера`` (URDF), ``map ← base_footprint`` и ``odom ← base_footprint`` на штамп кадра;
+  ``/maps/.active_db``             какая карта активна: ``load_database`` меняет её раньше, чем приходит новая
+                                   раскладка (такт ``ceiling_tags_layout`` - 5 с), и до неё поправок нет.
 Выход: ``/rtabmap/initialpose`` (PoseWithCovarianceStamped) по решению ``correct``, перенесённая одометрией со штампа
-кадра на последнюю позу одометрии; строка ``RELOC`` в журнал. Согласие (``agree``) - сводкой раз в ``agree_log_s``.
+кадра на последнюю позу одометрии; строка ``RELOC`` в журнал. Согласие (``agree``) - сводкой раз в ``agree_log_s``;
+поправки не держатся (``distrust``) - одна строка ERROR, и поправок нет до другой раскладки.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from typing import Any, Callable, Iterable, Optional, Tuple
 from rob_box_perception.ceiling_relocalization import (
     CeilingRelocalizer,
     CeilingRelocConfig,
+    CeilingTag,
     Decision,
     Pose2,
     compose2d,
@@ -29,12 +35,14 @@ from rob_box_perception.ceiling_relocalization import (
     relative2d,
     tag_id_from_frame,
 )
+from rob_box_perception.ceiling_tags_layout_node import DEFAULT_DB, DEFAULT_STATE, resolve_active_db
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.tag_relocalization import Transform
 
 LAYOUT_TOPIC = "/ceiling_tags/layout"
 TAGS_TF_TOPIC = "/ceiling_camera/apriltag/tf"
 INITIALPOSE_TOPIC = "/rtabmap/initialpose"
+RUNBOOK = "docs/runbooks/ceiling-tags-survey.md"
 #: Ковариация публикуемой позы: метка на стенде - 1-2 см и десятые градуса; берём с запасом.
 POSE_STDDEV_M = 0.05
 POSE_STDDEV_DEG = 3.0
@@ -62,34 +70,56 @@ Lookup = Callable[[str, str, Any], Optional[Tuple[Transform, Any]]]
 class RelocRunner:
     """Всё, что делает нода, без ROS: раскладка, кадры меток, поправка и сводка согласия.
 
-    ``lookup`` - TF, ``publish(поза, штамп)`` - в ``/rtabmap/initialpose``, ``log(уровень, строка)`` - журнал узла.
-    Кадры: ``frames`` с ключами ``map``, ``odom``, ``base``.
+    ``lookup`` - TF, ``publish(поза, штамп)`` - в ``/rtabmap/initialpose``, ``log(уровень, строка)`` - журнал узла,
+    ``active_map()`` - какая карта активна сейчас. Кадры: ``frames`` с ключами ``map``, ``odom``, ``base``.
     """
 
     def __init__(self, reloc: CeilingRelocalizer, frames: dict, lookup: Lookup, publish: Callable[[Pose2, Any], None],
-                 log: Callable[[str, str], None], agree_log_s: float = 30.0) -> None:
+                 log: Callable[[str, str], None], agree_log_s: float = 30.0,
+                 active_map: Callable[[], str] = lambda: "") -> None:
         self.reloc = reloc
         self.frames = frames
         self.lookup = lookup
         self.publish = publish
         self.log = log
         self.agree_log_s = agree_log_s
+        self.active_map = active_map
         self.camera_in_base: dict = {}
         self.agree = {"n": 0, "sum_m": 0.0, "max_m": 0.0, "max_deg": 0.0, "since": None}
+        self._layout_data: Optional[str] = None
+        #: Карта, при которой пришла раскладка, и карта, про которую уже сказано «жду раскладку».
+        self._layout_map = ""
+        self._waiting_for: Optional[str] = None
 
     def on_layout(self, data: str) -> None:
+        """Раскладка меток; издатель повторяет её раз в несколько секунд - повтор в журнал не идёт."""
+        self._layout_map = self.active_map()
+        self._waiting_for = None
+        if data == self._layout_data:
+            return
+        self._layout_data = data
         tags, frame = parse_layout(data)
-        if not tags:
-            self.log("warning", f"раскладка меток: кадр {frame!r} или меток нет - сравнивать не с чем")
-        elif set(tags) != set(self.reloc.tags):
+        self.reloc.set_layout(tags)
+        if tags:
             self.log("info", f"раскладка меток: {len(tags)} в кадре {frame}")
-        self.reloc.tags = tags
+        else:
+            self.log("warning", f"раскладка меток: кадр {frame!r} или меток нет - сравнивать не с чем")
+
+    def _layout_is_for_another_map(self) -> bool:
+        """Карту сменили, а раскладка ещё от прежней: в новой карте те же метки - в других местах."""
+        active = self.active_map()
+        if active == self._layout_map:
+            return False
+        if active != self._waiting_for:
+            self._waiting_for = active
+            self.log("info", f"карта сменилась ({self._layout_map} → {active}): до её раскладки поправок нет")
+        return True
 
     def on_tags(self, detections: Iterable[Tuple[str, str, Any, Transform]]) -> None:
         """Кадры меток: ``(кадр метки, кадр камеры, штамп, метка в кадре камеры)``."""
         for child, camera, stamp, tag_in_camera in detections:
             tag_id = tag_id_from_frame(child)
-            if tag_id is None or tag_id not in self.reloc.tags:
+            if tag_id is None or tag_id not in self.reloc.tags or self._layout_is_for_another_map():
                 continue
             camera_in_base = self._camera_in_base(camera)
             if camera_in_base is None:
@@ -97,9 +127,13 @@ class RelocRunner:
             found = self.lookup(self.frames["map"], self.frames["base"], stamp)
             estimate = pose2(found[0]) if found is not None else None
             decision = self.reloc.observe(stamp_seconds(stamp), tag_id, camera_in_base.compose(tag_in_camera), estimate)
-            if decision is not None and decision.kind == "agree":
+            if decision is None:
+                continue
+            if decision.kind == "agree":
                 self._count_agree(decision)
-            elif decision is not None:
+            elif decision.kind == "distrust":
+                self._report_distrust(decision)
+            else:
                 self._correct(decision, stamp)
 
     def _camera_in_base(self, camera: str) -> Optional[Transform]:
@@ -147,6 +181,21 @@ class RelocRunner:
             f"({pose[0]:.3f}, {pose[1]:.3f}, {math.degrees(pose[2]):.1f}°){moved}",
         )
 
+    def _report_distrust(self, decision: Decision) -> None:
+        """Поправки не держатся: сказать, где метка по rtabmap и где по раскладке."""
+        config = self.reloc.config
+        self.log(
+            "error",
+            f"RELOC остановлен: метку {decision.tag_id} rtabmap ставит в {_place(decision.place)}, раскладка - в "
+            f"{_place(self.reloc.tags[decision.tag_id])}; поправок {config.same_place_limit} за "
+            f"{config.same_place_window_s / 60:.0f} мин, и ни одна не удержалась. Раскладка не от этой карты или метку "
+            f"перевесили: поправок не будет, пока не придёт другая раскладка. Порядок - {RUNBOOK}",
+        )
+
+
+def _place(tag: CeilingTag) -> str:
+    return f"({tag.x:.2f}, {tag.y:.2f}, {math.degrees(tag.yaw):.0f}°)"
+
 
 def _config(declare: Callable[[str, Any], Any]) -> CeilingRelocConfig:
     defaults = CeilingRelocConfig()
@@ -158,6 +207,8 @@ def _config(declare: Callable[[str, Any], Any]) -> CeilingRelocConfig:
         spread_m=float(declare("spread_m", defaults.spread_m).value),
         spread_deg=float(declare("spread_deg", defaults.spread_deg).value),
         cooldown_s=float(declare("cooldown_s", defaults.cooldown_s).value),
+        same_place_limit=int(declare("same_place_limit", defaults.same_place_limit).value),
+        same_place_window_s=float(declare("same_place_window_s", defaults.same_place_window_s).value),
     )
 
 
@@ -171,7 +222,8 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     from rclpy.time import Time
     from std_msgs.msg import String
     from tf2_msgs.msg import TFMessage
-    from tf2_ros import Buffer, TransformListener
+
+    from rob_box_perception.utils.pull_tf import PullTfBuffer
 
     rclpy.init(args=argv)
     node = Node("ceiling_relocalization")
@@ -181,8 +233,9 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         node.destroy_node()
         shutdown_rclpy(rclpy)
         return 0
-    buffer = Buffer(cache_time=Duration(seconds=10.0))
-    TransformListener(buffer, node)
+    # TF нужен только на кадр с меткой: PullTfBuffer берёт накопленное по вопросу (#6925) и дожидается позы на штамп
+    # кадра прямо в обратном вызове - TransformListener в этом же потоке не получил бы за это время ничего.
+    buffer = PullTfBuffer(node)
     publisher = node.create_publisher(
         PoseWithCovarianceStamped, str(declare("initialpose_topic", INITIALPOSE_TOPIC).value), 1
     )
@@ -212,8 +265,11 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         "odom": str(declare("odom_frame", "odom").value),
         "base": str(declare("base_frame", "base_footprint").value),
     }
+    maps_state = str(declare("maps_state", DEFAULT_STATE).value)
+    default_db = str(declare("default_db", DEFAULT_DB).value)
     runner = RelocRunner(CeilingRelocalizer(_config(declare)), frames, lookup, publish, log,
-                         float(declare("agree_log_s", 30.0).value))
+                         float(declare("agree_log_s", 30.0).value),
+                         active_map=lambda: resolve_active_db(maps_state, default_db)[0])
     latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(String, str(declare("layout_topic", LAYOUT_TOPIC).value),
                              lambda message: runner.on_layout(message.data), latched)
