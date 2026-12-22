@@ -32,7 +32,7 @@ bt_navigator:
     # Nav2 1.5 (Lyrical, #6302) сам грузит все свои узлы BT; здесь — только свои. Список узлов Nav2 давал
     # «ID [ComputePathToPose] already registered», и bt_navigator не конфигурировался.
     plugin_lib_names:
-    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
+    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); крутит штатный Spin дерева.
     - rob_box_would_spin_on_stall_bt_node
     # Nav2 1.5 (#6302): код и текст отказа в итоге NavigateToPose/NavigateThroughPoses навигатор берёт с доски,
     # из ключей <префикс>_error_code / <префикс>_error_msg — их пишут узлы действий деревьев (error_code_id,

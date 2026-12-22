@@ -183,8 +183,8 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # (том compose, PYTHONPATH в start_nav2_direct.sh) — тот файл, что проверяет pytest.
 # doTransform<PoseStamped> в tf2_geometry_msgs.hpp зовёт KDL. Без -lorocos-kdl
 # dlopen падает на KDL::Rotation::Quaternion, хотя getTimestamp уже свой.
-# В том же .so узел TurnSpin (разворот на угол с доски): клиент действия Spin —
-# rclcpp_action и типы nav2_msgs / action_msgs.
+# Разворот на угол с доски — штатный Spin дерева (is_recovery="false"); свой узел TurnSpin снят
+# (Nav2 1.5.4 читает spin_dist на каждом старте, опись уборки §12.2).
 # Nav2 1.5 uses C++20 requires and LifecycleNode. Check dlopen with the ROS environment.
 COPY would_spin_on_stall.cpp turn_in_place_py.hpp /tmp/turn-bt/
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/turn-bt && \

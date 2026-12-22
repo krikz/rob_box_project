@@ -75,7 +75,7 @@ def test_every_action_writes_its_code_and_text_to_the_blackboard(tree: str):
 
 @pytest.mark.parametrize("tree", TREES)
 def test_error_ports_only_on_nav2_action_nodes(tree: str):
-    """TurnSpin, ClearEntireCostmap, условия и декораторы этих портов не объявляют: с ними дерево не загрузится."""
+    """ClearEntireCostmap, свои узлы, условия и декораторы этих портов не объявляют: с ними дерево не загрузится."""
     for node in _tree_nodes(tree):
         if node.tag in ACTION_PREFIX:
             continue

@@ -1,7 +1,7 @@
 """Дерево NavigateToPose вставляет разворот до свободного курса перед FollowPath (#4475).
 
 Угол считает ``turn_in_place.turn_before_follow`` (pytest рядом). Узел ``WouldSpinOnStall``
-только вызывает его и пишет угол в доску, ``TurnSpin`` шлёт разворот на этот угол.
+только вызывает его и пишет угол в доску, штатный ``Spin`` (``is_recovery="false"``) шлёт разворот на этот угол.
 Нет угла — доска получает 0: Spin behavior_server на 0 рад сразу успешен и колёс не
 трогает. Фиксированные 1.57 рад в эту ветку не ставятся.
 
@@ -27,12 +27,6 @@ DOCKERFILE = REPO / "docker" / "main" / "nav2" / "Dockerfile"
 SIM_DOCKERFILE = REPO / "docker" / "sim" / "Dockerfile"
 PLUGIN = REPO / "docker" / "main" / "nav2" / "would_spin_on_stall.cpp"
 BRIDGE = REPO / "docker" / "main" / "nav2" / "turn_in_place_py.hpp"
-#: Клиент действия Spin для узла TurnSpin: без этих библиотек .so не слинкуется.
-TURN_SPIN_LIBRARIES = (
-    "-lrclcpp_action",
-    "-lnav2_msgs__rosidl_typesupport_cpp",
-    "-laction_msgs__rosidl_typesupport_cpp",
-)
 
 
 def _root() -> ET.Element:
@@ -43,15 +37,14 @@ def test_follow_path_is_preceded_by_a_computed_spin():
     recovery = _root().find("BehaviorTree/RecoveryNode")
     follow = recovery.find(".//PipelineSequence/RecoveryNode[@name='FollowPath']")
     sequence = follow.find("Sequence[@name='TurnThenFollow']")
-    assert [child.tag for child in sequence] == ["Fallback", "TurnSpin", "FollowPath"]
+    assert [child.tag for child in sequence] == ["Fallback", "Spin", "FollowPath"]
     stall = sequence.find("Fallback/WouldSpinOnStall")
     assert stall.get("path") == "{path}"
     assert stall.get("turn_spin_dist") == "{turn_spin_dist}"
-    turn_spin = sequence.find("TurnSpin")
+    turn_spin = sequence.find("Spin")
     assert turn_spin.get("spin_dist") == "{turn_spin_dist}"
-    # Штатный Spin Humble читает spin_dist в конструкторе: угол с доски до него не
-    # доходит, в ветке его быть не должно ни напрямую, ни глубже.
-    assert sequence.find(".//Spin") is None
+    # Разворот до курса — не восстановление: счётчик recovery он не трогает.
+    assert turn_spin.get("is_recovery") == "false"
     # Нет угла — 0, а не фиксированные 1.57 рад recovery.
     blackboard = sequence.find("Fallback/SetBlackboard")
     assert blackboard.get("output_key") == "turn_spin_dist"
@@ -59,26 +52,25 @@ def test_follow_path_is_preceded_by_a_computed_spin():
     assert turn_spin.get("spin_dist") != "1.57"
 
 
-def test_turn_spin_reads_the_angle_on_every_start():
-    """TurnSpin берёт угол с доски в on_tick, а не в конструкторе, и шлёт действие ``spin``."""
+def test_stock_spin_reads_the_angle_on_every_start():
+    """Штатный Spin Nav2 1.5.4 берёт угол с доски на каждом старте (``SpinAction::initialize`` из ``on_tick``), поэтому
+    своего узла TurnSpin больше нет (опись уборки §12.2; сим 20.12, ``turn_around.yaml`` — развороты те же). В Humble
+    он читал угол в конструкторе, и угол с доски до него не доходил (HIL 08.12). Сверка с закреплённым 1.5.4 — сеть."""
     code = _code(PLUGIN.read_text(encoding="utf-8"))
-    turn_spin = code[code.index("class TurnSpin"):code.index("}  // namespace rob_box")]
-    assert "nav2_behavior_tree::BtActionNode<nav2_msgs::action::Spin>" in turn_spin
-    tick_start = turn_spin.index("void on_tick() override")
-    on_tick = turn_spin[tick_start : turn_spin.index("static BT::PortsList providedPorts()")]
-    assert 'getInput("spin_dist", dist);' in on_tick
-    assert "goal_.target_yaw = dist;" in on_tick
-    constructor = turn_spin[:tick_start]
-    assert "getInput" not in constructor
-    assert "increment_recovery_count" not in turn_spin
-    registration = code[code.index("BT_REGISTER_NODES(factory)"):]
-    assert 'std::make_unique<rob_box::TurnSpin>(name, "spin", config)' in registration
-    assert 'factory.registerBuilder<rob_box::TurnSpin>("TurnSpin", builder)' in registration
-    # Клиент действия Spin линкуется в обоих образах, где грузится дерево.
-    for dockerfile in (DOCKERFILE, SIM_DOCKERFILE):
-        text = dockerfile.read_text(encoding="utf-8")
-        for library in TURN_SPIN_LIBRARIES:
-            assert library in text, f"{dockerfile.parent.name}/Dockerfile: нет {library}"
+    assert "class TurnSpin" not in code and "TurnSpin>" not in code
+    import urllib.request
+
+    url = (
+        "https://raw.githubusercontent.com/ros-navigation/navigation2/c98a7dbad3e9b5f196cdc8b6384b3355d311150d/"
+        "nav2_behavior_tree/plugins/action/spin_action.cpp"
+    )
+    with urllib.request.urlopen(url, timeout=30) as response:
+        spin = response.read().decode("utf-8")
+    initialize = spin[spin.index("void SpinAction::initialize()") : spin.index("void SpinAction::on_tick()")]
+    assert 'getInput("spin_dist", dist);' in initialize and "goal_.target_yaw = dist;" in initialize
+    on_tick = spin[spin.index("void SpinAction::on_tick()") : spin.index("BT::NodeStatus SpinAction::on_success()")]
+    assert "initialize();" in on_tick
+    assert "if (is_recovery_) {" in on_tick
 
 
 def test_recovery_spin_stays_a_fixed_recovery():
@@ -269,7 +261,7 @@ def test_tree_hands_follow_path_to_the_controller_the_node_chose():
     assert controller[back_up]["plugin"] == controller[forward]["plugin"]
     # Узел, который пишет имя, стоит в дереве раньше FollowPath и раньше разворота.
     order = [child.tag for child in sequence]
-    assert order.index("Fallback") < order.index("TurnSpin") < order.index("FollowPath")
+    assert order.index("Fallback") < order.index("Spin") < order.index("FollowPath")
 
 
 def test_plugin_names_the_controller_before_it_can_fail():
