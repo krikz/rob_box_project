@@ -106,7 +106,7 @@ GONE_CORE_PACKAGES = (
 def test_directory_job_runs_on_the_pinned_core_without_the_src_copy():
     """#4932: ядро - пакет по пину Dockerfile голоса, ставится до прогона долей; копии ядра в чекауте нет.
 
-    Тесты сами вставляют src/<пакет ядра> в sys.path (tests/unit/dialog/conftest.py и ещё десятки файлов): вернись
+    Часть тестов сама вставляет src/<пакет ядра> в sys.path (десятки файлов tests/unit/e2e_scripts и др.): вернись
     копия в чекаут, они молча брали бы её, а не пакет, которым говорит робот.
     """
     steps = _tree_job()["steps"]
