@@ -8,10 +8,12 @@
 
 import math
 
+import pytest
 import yaml
 
 from rob_box_teleop import proximity as px
 from rob_box_teleop.turn_in_place import (
+    BACK_UP_BEARING_RAD,
     BACK_UP_MAX_M,
     REAR_AXLE_X_M,
     _swept_pose,
@@ -42,9 +44,7 @@ def _ahead(gap_m, samples=4):
     узкой перегородки перед носом.
     """
     span = 0.05
-    return tuple(
-        (BODY.x_max + gap_m, -span + 2.0 * span * i / (samples - 1)) for i in range(samples)
-    )
+    return tuple((BODY.x_max + gap_m, -span + 2.0 * span * i / (samples - 1)) for i in range(samples))
 
 
 def _sides(half_m=DEAD_END_HALF_M):
@@ -434,7 +434,7 @@ def test_back_up_scene_of_the_turn_bench_is_a_path_behind_without_a_turn():
 
 
 def test_path_ahead_or_to_the_side_is_not_behind():
-    """Путь вперёд и вбок (азимут до ±90°) ведёт прежний контроллер: штраф за ход назад там и нужен."""
+    """Путь вперёд и вбок ведёт прежний контроллер: штраф за ход назад там и нужен."""
     pose = (0.0, 0.0, 0.0)
     ahead = [(0.125 * i, 0.0) for i in range(9)]
     side = [(0.0, 0.0), (0.05, 0.4), (0.1, 1.2)]
@@ -444,6 +444,50 @@ def test_path_ahead_or_to_the_side_is_not_behind():
     # Тот же путь «вперёд» для корпуса, который смотрит в другую сторону, — позади.
     assert path_behind(BODY, (0.0, 0.0, math.pi), ahead)
     assert not path_behind(BODY, (0.0, 0.0, math.pi), _straight_back(0.8))
+
+
+def _toward(bearing_deg, length_m, step_m=0.05):
+    """Прямой путь длиной ``length_m`` под азимутом ``bearing_deg`` к курсу корпуса."""
+    bearing = math.radians(bearing_deg)
+    steps = [step_m * i for i in range(int(round(length_m / step_m)) + 1)]
+    return [(s * math.cos(bearing), s * math.sin(bearing)) for s in steps]
+
+
+@pytest.mark.parametrize("side", (1.0, -1.0))
+@pytest.mark.parametrize("length_m", (0.45, 1.0, 2.2))
+def test_path_aside_is_left_to_the_forward_controller(length_m, side):
+    """Путь сбоку (90–120°) — не ход назад, путь со 135° — ход назад: длины и углы замера в симе.
+
+    Чистый сим 22.12.2026 (docs/research/2026-12-22-path-aside-back-up.md): контроллер хода назад на путях сбоку
+    топчется — 15–34 с на метр против 14–22 с у обычного, 2.2 м не проехал ни разу из шести.
+    """
+    pose = (0.0, 0.0, 0.0)
+    for bearing_deg in (90.0, 105.0, 120.0):
+        assert not path_behind(BODY, pose, _toward(side * bearing_deg, length_m)), bearing_deg
+    for bearing_deg in (135.0, 150.0, 180.0):
+        assert _backs_up(pose, (), _toward(side * bearing_deg, length_m), 0.0), bearing_deg
+
+
+def test_lane_changes_of_the_depot_coverage_are_not_back_ups():
+    """Переезды на соседнюю полосу в обходе Depot: (метры до цели, азимут, поворот к курсу цели), градусы.
+
+    Чистый сим 22.12.2026, два обхода: 24 раза дерево отдало путь под 84–109° контроллеру хода назад, 17 из них
+    сорвались «stuck against obstacle» через 2–16 с, три цели отменены. Путь под −155° он прошёл оба раза.
+    """
+    pose = (0.0, 0.0, 0.0)
+    aside = [(0.47, -108.9, 169.7), (0.46, 96.6, -169.1), (0.45, -91.7, 169.3), (2.15, -96.4, -10.8)]
+    for length_m, bearing_deg, turn_deg in aside:
+        assert not _backs_up(pose, (), _toward(bearing_deg, length_m), math.radians(turn_deg)), bearing_deg
+    assert _backs_up(pose, (), _toward(-155.4, 0.45), math.radians(-169.9))
+
+
+def test_a_side_path_with_a_far_goal_still_gets_its_turn():
+    """Граница хода назад предповорот не трогает: длинный путь под 105° по-прежнему начинается с разворота."""
+    pose = (0.0, 0.0, 0.0)
+    bearing = math.radians(105.0)
+    assert math.pi / 2 < bearing < BACK_UP_BEARING_RAD
+    spin = turn_before_follow(BODY, pose, (), _toward(105.0, BACK_UP_MAX_M + 0.2), CLEARANCE_M, 0.0)
+    assert spin is not None and math.isclose(spin, bearing, abs_tol=1e-6)
 
 
 def test_path_behind_that_gets_a_turn_is_not_a_back_up():

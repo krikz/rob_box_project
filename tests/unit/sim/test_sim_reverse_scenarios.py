@@ -25,6 +25,8 @@ TURN_AROUND = SIM / "scenarios" / "turn_around.yaml"
 BODY_LENGTH_M = 0.61
 #: Граница «сдай назад» / «разворот перед дорогой» — rob_box_teleop.turn_in_place.BACK_UP_MAX_M.
 BACK_UP_MAX_M = 3.0
+#: Ближе к курсу путь считается путём сбоку, его ведёт ``FollowPath``, — turn_in_place.BACK_UP_BEARING_RAD.
+BACK_UP_BEARING_RAD = math.radians(130.0)
 
 
 def _wrap(angle: float) -> float:
@@ -64,7 +66,7 @@ def test_reverse_goals_are_behind_with_the_same_heading(world):
     backs = [(start, goal) for start, goal in _legs(REVERSE, world) if goal["name"].startswith("back_")]
     assert len(backs) == 2
     for start, goal in backs:
-        assert abs(_bearing(start, goal)) > math.pi / 2, goal["name"]
+        assert abs(_bearing(start, goal)) > BACK_UP_BEARING_RAD, goal["name"]
         assert abs(_wrap(goal["yaw"] - start["yaw"])) <= math.pi / 2, goal["name"]
         assert BODY_LENGTH_M < _distance(start, goal) <= BACK_UP_MAX_M, goal["name"]
 
