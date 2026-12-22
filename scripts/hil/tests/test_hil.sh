@@ -2119,6 +2119,15 @@ reset_state
 run_hil on "HIL_CANDIDATE_IMAGES=perception=$CANDIDATE"; rc=$?
 check "on отказывает: кандидат perception без HIL_CEILING_RELOC=true — стенд контейнер не пересоздаёт (rc=$rc), ssh не вызывался" \
     '[ "$rc" -ne 0 ] && grep -q "сервис .perception. стенд не пересоздаёт" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+# Сервис контура без секции в оверлее стенда: строке image: встать некуда, и на стенде работал бы боевой образ.
+mkdir -p "$WORK/no_section/docker/main"
+ln -s "$REPO_ROOT/scripts" "$WORK/no_section/scripts"
+ln -s "$REPO_ROOT/docker/sim" "$REPO_ROOT/docker/sound" "$REPO_ROOT/docker/vision" "$WORK/no_section/docker/"
+sed 's/^  nav2:$/  nav2-old:/' "$MAIN_OVERLAY" > "$WORK/no_section/docker/main/compose.hil.yaml"
+reset_state
+HIL="$WORK/no_section/scripts/hil/hil.sh" run_hil on "HIL_CANDIDATE_IMAGES=nav2=$NAV2_CANDIDATE"; rc=$?
+check "on отказывает: у nav2 нет секции в compose.hil.yaml (rc=$rc), ssh не вызывался" \
+    '[ "$rc" -ne 0 ] && grep -q "у сервиса .nav2. нет секции в docker/main/compose.hil.yaml" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
 # Отказы до замка: моторы не останавливались, образы на плате те же.
 untouched() { ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q -E "^docker (stop|compose)" "$WORK/docker.log" && [ ! -e "$WORK/tmp/hil.lock" ]; }
 for other in "$NAV2_CANDIDATE" 192.168.2.122:5000/krikz/rob_box:perception-humble-dev-b5dbbb3; do

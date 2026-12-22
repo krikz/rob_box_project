@@ -560,6 +560,9 @@ check_hil_candidates() {
         case "$seen" in
             *" $service "*) die "HIL_CANDIDATE_IMAGES: сервис '$service' назван дважды" ;;
         esac
+        # Строку image: main_hil_overlay ставит под именем сервиса в оверлее; нет секции — сервис остался бы боевым.
+        grep -qxF "    image: \"${pair#*=}\"" <<<"$(main_hil_overlay)" \
+            || die "HIL_CANDIDATE_IMAGES: у сервиса '$service' нет секции в docker/main/compose.hil.yaml — образ подставить некуда"
         seen+="$service "
     done
 }
