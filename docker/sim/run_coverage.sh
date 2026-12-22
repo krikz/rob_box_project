@@ -72,7 +72,7 @@ fetch_depot() {
 
 # Службы стека, которые уже не работают. Nav2 healthy ещё не значит, что стек цел: без followpath-watchdog нет
 # финального подъезда к цели (YawAtGoal) и сторожа сирот, без proximity-guard — стопа у препятствия. Робот так не ездит.
-fallen() { dc ps -a --status exited --status dead --services | paste -sd ' '; }
+fallen() { dc ps -a --status exited --status dead --services 2> /dev/null | paste -sd ' '; }
 
 # Команда в сервисе coverage; rob_box_sim — из чекаута: /ws/install образа стоит в PYTHONPATH впереди, пока не
 # отработал вход контейнера.
