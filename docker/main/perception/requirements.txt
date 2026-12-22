@@ -1,5 +1,5 @@
-# DeepSeek API (OpenAI-compatible SDK)
-openai>=3.67.0
+# openai убран 22.12.2026: rob_box_perception его не импортирует (проба в образе на роботе — импорт всех модулей
+# пакета, openai не загружается). Минус ~45 МБ образа (openai, pydantic, jiter, httpx2…).
 
 # Timezone support for TimeAwarenessProvider
 pytz>=2026.6
