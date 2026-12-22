@@ -31,6 +31,19 @@ from rob_box_music import knowledge as kn
 #: ``core/arranger.py`` при удалении старого пути, PR-13b ADR-0149).
 ALIGN_LEAD_BEATS = 2
 
+#: Старт трека с :meth:`RenardoAdapter.start` (#3609): клок ставится за столько СЕКУНД до границы формы, но не больше
+#: ``ALIGN_LEAD_BEATS`` долей. Плееры встают на ``Clock.next_bar()``, и это граница формы, пока exec программы
+#: укладывается в запас. На роботе 15–22.12 exec занимал 0–119 мс (24 старта по строкам «exec → started» в Loki,
+#: p95 101 мс), так что запас 0,5 с — вчетверо больше. Прежние 2 доли стоили 0,8–2,0 с до первой доли (136…60 bpm);
+#: теперь не больше 0,5 с при любом темпе. Следующий трек сета (:meth:`RenardoAdapter.cue`) идёт по-прежнему, за
+#: ``ALIGN_LEAD_BEATS``: его готовят заранее, до звука это время не добавляет.
+START_LEAD_S = 0.5
+
+
+def start_lead_beats(bpm: float, lead_beats: float = ALIGN_LEAD_BEATS) -> float:
+    """Запас старта в долях темпа ``bpm``: ``START_LEAD_S`` секунд, но не больше ``lead_beats``."""
+    return min(float(lead_beats), START_LEAD_S * float(bpm) / 60.0)
+
 #: ``Clock.latency`` при v2 (#3328): на живом роботе 01.10 опоздавших бандлов в scsynth
 #: 250/мин при 0.25 с и 2/мин при 0.5 с (PR-2, #3329). Цена — реакция на 0.25 с позже.
 V2_CLOCK_LATENCY_S = 0.5
@@ -265,8 +278,8 @@ class RenardoAdapter:
     def start(self, program: Any, on_started: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
         """Исполнить программу так, чтобы форма началась с доли, кратной ``form_beats``.
 
-        Старые плееры деки снимаются; клок ставится на ``k·form − lead`` (плееры нового трека
-        встают на ``Clock.next_bar() = k·form``); ``on_started`` зовётся из потока клока на
+        Старые плееры деки снимаются; клок ставится на ``k·form − lead`` (``lead`` — :func:`start_lead_beats`, плееры
+        нового трека встают на ``Clock.next_bar() = k·form``); ``on_started`` зовётся из потока клока на
         фактической доле старта плееров. Бросает исключение exec — владелец превратит его в
         ``rejected``. Темп ставится здесь, один раз на сет: следующие треки сета — :meth:`cue`.
         """
@@ -284,7 +297,8 @@ class RenardoAdapter:
         clock.update_tempo_now(program.bpm)
         form = float(program.form_beats)
         now = float(clock.now())
-        clock.set_time(((now + self._lead_beats) // form + 1) * form - self._lead_beats)
+        lead = start_lead_beats(program.bpm, self._lead_beats)
+        clock.set_time(((now + lead) // form + 1) * form - lead)
         exec(program.code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
         self._live_slots, self._audio = tuple(program.slots.values()), audio_files(program)
         return self._arm_started(ns, program, on_started, origin=None, lag_s=kn.TRIM_LAG_S)
