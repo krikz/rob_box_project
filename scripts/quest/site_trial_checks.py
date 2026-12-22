@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Проверки консоли площадки после выкатки — строки 1–7 раздела 4.4 docs/runbooks/lyrical-first-trial.md (#6302).
+
+Одна команда вместо семи: после каждого набора консоль проверял один человек по таблице руками. Теперь это может
+сделать любой, у кого есть ssh на машину площадки и на Main Pi.
+
+    python scripts/quest/site_trial_checks.py --site-ssh ros2@<площадка> --gateway-ssh ros2@<Main Pi>
+    python scripts/quest/site_trial_checks.py ... --tables      # и строка 7: сверка таблиц шлюза и площадки
+
+Строки: 1 — образ и здоровье консоли; 2 — одна версия rmw_zenoh у консоли и платы; 3 — шлюз на Main Pi взял правила
+Lyrical (ключи `_buf_cpu`), здоров, соседей-роутеров два; 4 — `/healthz`: робот слышен, служба руля есть, версии
+сообщений совпали; 5 — в журнале консоли нет трасс и «разных версий сообщений»; 6 — данные идут через шлюз: лидар,
+цветная и потолочная камеры; 7 (с `--tables`) — scripts/quest/site_tables_check.py.
+
+Код выхода: 0 — все строки PASS; 1 — есть FAIL; 2 — машина не ответила по ssh. WARN (например, потолочная камера
+идёт 15 кадров/с — не сработало прореживание шлюза) — записать, не откат.
+
+Только чтение: docker inspect/exec, curl к /healthz и REST шлюза, `ros2 topic hz`. Строку 7 не запускать, пока идут
+перезапуски узлов робота, шлюза или выкатка: zenohd под запросом таблиц во время объявлений встаёт (zenoh#2581).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+CONSOLE = "rob-box-quest-site"
+GATEWAY = "zenoh-site-gateway"
+# Контейнер Main Pi с rmw_zenoh того же дистрибутива, что у узлов робота.
+MAIN_RMW_CONTAINER = "lslidar"
+HEALTHZ = "http://127.0.0.1:8766/healthz"
+GATEWAY_REST = "http://127.0.0.1:8001/@/local/router"
+SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
+# Образ консоли площадки: quest-<дистрибутив>-dev-<коммит>-<архитектура> (scripts/ci/build_site_image.py).
+IMAGE_TAG = re.compile(r":quest-(?P<distro>[a-z]+)-dev-(?P<commit>[0-9a-f]{7})-(?P<arch>amd64|arm64)$")
+# Темы строки 6: (тема, наименьшая и наибольшая частота нормы, Гц). Потолочная камера на роботе — 15 Гц, шлюз
+# прореживает её до 5 (docker/main/config/site_gateway, правило site-ceiling-camera).
+RATE_TOPICS = (
+    ("/scan", 9.0, 11.0),
+    ("/camera/camera/color/image_raw/compressed", 4.0, 6.0),
+    ("/ceiling_camera/image_raw/compressed", 4.0, 6.0),
+)
+CEILING_TOPIC = RATE_TOPICS[2][0]
+ROBOT_AGE_MAX_MS = 500
+
+
+@dataclass(frozen=True)
+class Row:
+    number: str
+    name: str
+    verdict: str  # PASS | WARN | FAIL
+    detail: str
+
+    def line(self) -> str:
+        return f"[{self.number}] {self.name}: {self.verdict} — {self.detail}"
+
+
+class SshError(RuntimeError):
+    """Машина не ответила по ssh."""
+
+
+# --- суждения по сырому выводу (без сети) -----------------------------------------------------------------------
+
+
+def judge_console(inspect: str) -> Row:
+    """Строка 1: `docker inspect … '{{.Config.Image}} {{.State.Health.Status}} {{.RestartCount}}'`."""
+    parts = inspect.split()
+    if len(parts) != 3:
+        return Row("1", "консоль", "FAIL", f"контейнера {CONSOLE} нет или ответ не по форме: {inspect.strip()[:120]!r}")
+    image, health, restarts = parts
+    match = IMAGE_TAG.search(image)
+    problems = []
+    if health != "healthy":
+        problems.append(f"здоровье {health}")
+    if restarts != "0":
+        problems.append(f"перезапусков {restarts}")
+    if match is None:
+        problems.append("тег образа не вида quest-<дистрибутив>-dev-<коммит>-<архитектура>")
+    detail = f"{image.rsplit('/', 1)[-1]}, {health}, перезапусков {restarts}"
+    return Row(
+        "1", "консоль", "FAIL" if problems else "PASS", detail + (f" ({'; '.join(problems)})" if problems else "")
+    )
+
+
+def upstream_version(dpkg_version: str) -> str:
+    """`0.10.9-1resolute.20261211.113911` → `0.10.9`: версия автора без хвоста сборки пакета."""
+    return dpkg_version.strip().split("-", 1)[0]
+
+
+def judge_rmw(console_version: str, main_version: str) -> Row:
+    """Строка 2: версия автора rmw_zenoh у консоли и у платы одна (хвост синхронизации может отличаться)."""
+    console, main = upstream_version(console_version), upstream_version(main_version)
+    detail = f"консоль {console_version.strip() or '—'}, Main {main_version.strip() or '—'}"
+    if not console or not main:
+        return Row("2", "rmw_zenoh", "FAIL", detail + " (версия не прочитана)")
+    return Row("2", "rmw_zenoh", "PASS" if console == main else "FAIL", detail)
+
+
+def judge_gateway(buf_cpu_rules: str, health: str, router_rest: str) -> Row:
+    """Строка 3: правила Lyrical (ключи `_buf_cpu`) в конфиге шлюза, шлюз здоров, соседей-роутеров два."""
+    try:
+        rules = int(buf_cpu_rules.strip())
+    except ValueError:
+        rules = -1
+    routers = len(re.findall(r'"whatami":\s?"router"', router_rest))
+    problems = []
+    if rules <= 0:
+        problems.append("нет правил _buf_cpu — шлюз на правилах Humble, камер и звука на площадке не будет")
+    if health.strip() != "healthy":
+        problems.append(f"здоровье {health.strip() or '—'}")
+    if routers < 2:
+        problems.append(f"соседей-роутеров {routers}: нет линка к роутеру платы или к площадке")
+    detail = f"правил _buf_cpu {rules}, {health.strip() or '—'}, роутеров в REST {routers}"
+    return Row(
+        "3", "шлюз Main Pi", "FAIL" if problems else "PASS", detail + (f" ({'; '.join(problems)})" if problems else "")
+    )
+
+
+def judge_healthz(text: str) -> Row:
+    """Строка 4: `/healthz` консоли — робот слышен, служба руля есть, версии сообщений совпали."""
+    try:
+        health = json.loads(text)
+        robot = health["robot"]
+    except (ValueError, KeyError, TypeError):
+        return Row("4", "/healthz", "FAIL", f"ответ не JSON консоли: {text.strip()[:120]!r}")
+    age = robot.get("age_ms")
+    supervisor = robot.get("supervisor_service")
+    mismatch = robot.get("type_mismatch")
+    problems = []
+    if not isinstance(age, (int, float)) or age < 0 or age > ROBOT_AGE_MAX_MS:
+        problems.append(f"робот не слышен (age_ms {age})")
+    if supervisor != "ok":
+        problems.append(f"служба руля {supervisor}")
+    if mismatch is None:
+        problems.append("поля type_mismatch нет — образ старше #6464")
+    elif mismatch:
+        problems.append(f"разные версии сообщений: {', '.join(map(str, mismatch))[:200]}")
+    hil = health.get("hil") or {}
+    detail = (
+        f"status {health.get('status')}, age_ms {age}, supervisor_service {supervisor}, "
+        f"dock_service {robot.get('dock_service')}, type_mismatch {mismatch}, сеансов {health.get('sessions_active')}"
+        + (f", стенд HIL: {hil.get('world')}" if hil.get("on") else "")
+    )
+    return Row(
+        "4", "/healthz", "FAIL" if problems else "PASS", detail + (f" ({'; '.join(problems)})" if problems else "")
+    )
+
+
+def judge_journal(count: str) -> Row:
+    """Строка 5: число строк журнала консоли с трассой или «разные версии сообщений»."""
+    try:
+        bad = int(count.strip().splitlines()[0]) if count.strip() else 0
+    except ValueError:
+        return Row("5", "журнал консоли", "FAIL", f"счёт не прочитан: {count.strip()[:80]!r}")
+    return Row("5", "журнал консоли", "PASS" if bad == 0 else "FAIL", f"трасс и «разных версий сообщений» {bad}")
+
+
+def average_rate(hz_output: str) -> float | None:
+    """Последняя строка `average rate: X` вывода `ros2 topic hz`."""
+    rates = re.findall(r"average rate:\s*([0-9.]+)", hz_output)
+    return float(rates[-1]) if rates else None
+
+
+def judge_rates(outputs: dict[str, str]) -> Row:
+    """Строка 6: частоты тем на консоли. Потолочная 15 Гц — WARN (прореживание шлюза не сработало), не откат."""
+    parts, failed, warned = [], False, False
+    for topic, low, high in RATE_TOPICS:
+        rate = average_rate(outputs.get(topic, ""))
+        if rate is None:
+            parts.append(f"{topic} нет данных")
+            failed = True
+            continue
+        parts.append(f"{topic} {rate:.2f}")
+        if low <= rate <= high:
+            continue
+        if topic == CEILING_TOPIC and rate > high:
+            warned = True
+            parts[-1] += " (прореживание шлюза не сработало — записать)"
+        else:
+            failed = True
+            parts[-1] += f" (норма {low:g}–{high:g})"
+    verdict = "FAIL" if failed else "WARN" if warned else "PASS"
+    return Row("6", "данные через шлюз", verdict, ", ".join(parts) + " Гц")
+
+
+# --- сбор с машин -----------------------------------------------------------------------------------------------
+
+
+def run_remote(host: str, command: str, timeout: float = 60.0) -> str:
+    try:
+        completed = subprocess.run(  # noqa: S603 — команда собрана из констант скрипта
+            ["ssh", *SSH_OPTIONS, host, command],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise SshError(f"{host}: нет ответа за {timeout:g} с") from error
+    if completed.returncode == 255:
+        raise SshError(f"{host}: ssh — {completed.stderr.strip()[-200:]}")
+    return completed.stdout
+
+
+def collect(site: str, gateway: str) -> list[Row]:
+    rmw = "bash -c 'dpkg-query -W -f=\\${Version} \"ros-${ROS_DISTRO}-rmw-zenoh-cpp\"'"
+    rows = [
+        judge_console(
+            run_remote(
+                site,
+                f"docker inspect {CONSOLE} --format "
+                "'{{.Config.Image}} {{.State.Health.Status}} {{.RestartCount}}'",
+            )
+        )
+    ]
+    rows.append(
+        judge_rmw(
+            run_remote(site, f"docker exec {CONSOLE} {rmw}"),
+            run_remote(gateway, f"docker exec {MAIN_RMW_CONTAINER} {rmw}"),
+        )
+    )
+    rows.append(
+        judge_gateway(
+            run_remote(gateway, f"docker exec {GATEWAY} grep -c _buf_cpu /tmp/zenoh_site_gateway.json5"),
+            run_remote(gateway, f"docker inspect {GATEWAY} --format '{{{{.State.Health.Status}}}}'"),
+            run_remote(gateway, f"curl -s --max-time 5 {GATEWAY_REST}"),
+        )
+    )
+    rows.append(judge_healthz(run_remote(site, f"curl -s --max-time 5 {HEALTHZ}")))
+    rows.append(
+        judge_journal(
+            run_remote(
+                site, f"docker logs {CONSOLE} 2>&1 | grep -v PIN | grep -c -E 'Traceback|разные версии сообщений'"
+            )
+        )
+    )
+    rates = {
+        topic: run_remote(
+            site, f"docker exec {CONSOLE} /ros_scripts/ros_tool.sh -t 9 ros2 topic hz {topic} 2>&1", timeout=90.0
+        )
+        for topic, _low, _high in RATE_TOPICS
+    }
+    rows.append(judge_rates(rates))
+    return rows
+
+
+def tables_row(site: str, gateway: str) -> Row:
+    """Строка 7: сверка таблиц шлюза и роутера площадки (scripts/quest/site_tables_check.py)."""
+    script = Path(__file__).with_name("site_tables_check.py")
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), "--gateway-ssh", gateway, "--site-ssh", site],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    last = (completed.stdout.strip().splitlines() or [completed.stderr.strip()[-200:]])[-1]
+    verdict = {0: "PASS", 1: "FAIL"}.get(completed.returncode, "FAIL")
+    return Row("7", "службы и подписки робота у площадки", verdict, f"код {completed.returncode}: {last}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument("--site-ssh", required=True, help="ssh-адрес машины площадки (консоль)")
+    parser.add_argument("--gateway-ssh", required=True, help="ssh-адрес Main Pi (шлюз)")
+    parser.add_argument("--tables", action="store_true", help="и строка 7 — только когда перезапуски кончились")
+    args = parser.parse_args(argv)
+    try:
+        rows = collect(args.site_ssh, args.gateway_ssh)
+    except SshError as error:
+        print(f"site_trial_checks: {error}", file=sys.stderr)
+        return 2
+    if args.tables:
+        rows.append(tables_row(args.site_ssh, args.gateway_ssh))
+    for row in rows:
+        print(row.line())
+    failed = [row.number for row in rows if row.verdict == "FAIL"]
+    warned = [row.number for row in rows if row.verdict == "WARN"]
+    print(
+        f"ИТОГ: FAIL {len(failed)}"
+        + (f" (строки {', '.join(failed)})" if failed else "")
+        + (f", WARN {len(warned)} (строки {', '.join(warned)})" if warned else "")
+    )
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
