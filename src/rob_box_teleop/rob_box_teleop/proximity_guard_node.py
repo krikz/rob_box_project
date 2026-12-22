@@ -71,6 +71,9 @@ EMERGENCY_TOPIC = "cmd_vel_emergency"
 SOUND_TRIGGER_TOPIC = "/voice/sound/trigger"
 #: Скан или колёсная одометрия старше этого — данных нет: сторож слеп, команда вперёд или разворот — стоп (#6456).
 STALE_S = 0.5
+#: Возраст приёма последнего сообщения из отвода, после которого — предупреждение в журнал: такт забирает
+#: одометрию каждые 50 мс, и 5 с означают, что штамп приёма rmw не в системных часах (ревью #6910).
+RECEIVED_AGE_WARN_S = 5.0
 #: Позу лидара перечитываем не чаще: издатель, который шлёт ``/tf_static`` раз за разом, не заставит поднимать
 #: слушатель TF на каждом скане (#5301).
 MOUNT_REREAD_MIN_S = 5.0
@@ -275,6 +278,12 @@ class ProximityGuardNode(Node):
             return
         message, received_ns = taken[-1]
         age = 0.0 if received_ns is None else max(0.0, (self._wall_ns() - received_ns) * 1e-9)
+        if age > RECEIVED_AGE_WARN_S:
+            # Штамп приёма не в системных часах (другая сборка rmw) — узел видел бы одометрию вечно старой и стоял
+            # «вслепую». Безопасно, но непонятно: скажем в журнал (Кузнец, ревью #6910).
+            self.get_logger().warning(
+                f"🛡️ одометрия из отвода пришла {age:.1f} с назад по штампу приёма — часы rmw не системные?",
+                throttle_duration_sec=10.0)
         self._on_odom(message, received_at=self._now() - age)
 
     def _on_cmd(self, topic: str, msg) -> None:
