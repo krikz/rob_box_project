@@ -311,10 +311,11 @@ class VisionFaceNode(VisionHailoNode):
         self.declare_parameter('face_disambiguation_gap', 0.10)
         self.declare_parameter('min_track_sec', 2.0)
         self.declare_parameter('min_face_px', 48.0)
-        # Ворота качества кропа (issue #2749): почти чёрный/плоский кроп
-        # не эмбеддится и не пишется в FaceStore — см. докстринг и
+        # Ворота качества кропа (issue #2749): почти чёрное/плоское лицо
+        # не эмбеддится и не пишется в FaceStore. Меряется вход сети, а
+        # без точек лица — снимок (face_quality.judge); откуда 20.0/25.0 —
         # DEFAULT_MIN_CROP_MEAN/DEFAULT_MIN_CROP_CONTRAST в
-        # face_recognition.py про то, откуда взяты числа 20.0/25.0.
+        # face_recognition.py.
         self.declare_parameter('min_crop_mean', 20.0)
         self.declare_parameter('min_crop_contrast', 25.0)
         self.declare_parameter('max_embeds_per_frame', 4)
@@ -574,9 +575,9 @@ class VisionFaceNode(VisionHailoNode):
         self._log_stats_calls += 1
         store = stats.get('store', {}) or {}
         # crop_rejected_total (issue #2749): кропы, отброшенные воротами
-        # качества (почти чёрные/плоские) ДО эмбеддинга — без счётчика в
+        # качества (face_quality.judge) ДО эмбеддинга — без счётчика в
         # сводке тихий фильтр стал бы вторым источником "робот меня не
-        # видит" (см. докстринг FaceRecognizer._crop_quality_ok).
+        # видит".
         #
         # Issue #2748 — «слияний=0» само по себе не говорит, ПОЧЕМУ. Причины
         # печатаем ТОЛЬКО когда есть хоть один пропуск — чтобы в спокойном

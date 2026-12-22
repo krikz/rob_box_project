@@ -37,12 +37,11 @@ Issue #2599 PR-B, ADR-0123 §3/§4/§6.
 **Ворота качества кропа** (issue #2749): ``confidence_threshold`` и
 ``min_face_px`` проверяют только геометрию детекции, а не то, что внутри
 бокса. RetinaFace может полчаса честно детектировать тень в тёмной
-комнате — бокс большой, confidence высокий, а кроп почти чёрный; ArcFace
+комнате — бокс большой, confidence высокий, а лицо почти чёрное; ArcFace
 на таком входе не падает, а стабильно отдаёт один и тот же вырожденный
 эмбеддинг, который ложится в галерею как "человек". Поэтому здесь же, в
-:meth:`FaceRecognizer._crop_all`, кроп проверяется на яркость/контраст
-(:func:`~rob_box_perception.face_embedding.crop_brightness_contrast`,
-``DEFAULT_MIN_CROP_MEAN``/``DEFAULT_MIN_CROP_CONTRAST``) ДО эмбеддинга —
+:meth:`FaceRecognizer._crop_all`, лицо проверяется на яркость, контраст и
+резкость (:func:`~rob_box_perception.face_quality.judge`) ДО эмбеддинга —
 отбракованный кроп трактуется как отсутствующий (тот же путь, что и
 мелкое лицо ниже ``min_embed_px``): не эмбеддится, не идёт в снимок,
 трек без единого годного кадра просто не даёт эмбеддинга на Встрече
@@ -68,49 +67,38 @@ Issue #2599 PR-B, ADR-0123 §3/§4/§6.
 реально попадает в кадр (:func:`_crop_coverage`, ``DEFAULT_MIN_CROP_
 COVERAGE``), и отдельно — не срезана ли ИМЕННО верхняя граница
 (``DEFAULT_MAX_TOP_CLIP_FRAC``): верх не равноценен низу и бокам, там
-глаза. Мы не можем поправить ``crop_face``, чтобы он сообщал об этом
-сам (issue #2773 сейчас параллельно переписывает и его, и декодер
-landmarks в ``vision_face_loader``) — поэтому геометрия клампа
-продублирована здесь по формуле из докстринга ``crop_face``.
+глаза. ``crop_face`` о срезанном не сообщает, поэтому геометрия клампа
+продублирована здесь по формуле из его докстринга.
 
-Резкость (:func:`~rob_box_perception.face_embedding.sharpness`)
-до этой карточки считалась, но НЕ была воротами — она входила только
-слагаемым в скоринг «лучшего кадра трека» (``face_tracker.
-_observation_score``, ``SCORE_WEIGHT_SHARPNESS``). Смазанный, но яркий
-и геометрически целый кроп такие ворота раньше проходил свободно.
-Теперь та же величина используется дважды, с двумя разными ролями,
-явно разведёнными (см. :meth:`FaceRecognizer._pixel_quality_reject_
-reason` про ворота и ``face_tracker.py`` про скоринг): здесь —
-порог «пускать/не пускать» (``DEFAULT_MIN_SHARPNESS``), там — не
-изменившееся слагаемое выбора лучшего из УЖЕ пропущенных кадров.
+Резкость (:func:`~rob_box_perception.face_embedding.sharpness`) здесь —
+порог «пускать/не пускать» (``DEFAULT_MIN_SHARPNESS``); слагаемое выбора
+лучшего кадра трека из УЖЕ пропущенных — отдельная роль той же величины
+(``face_tracker._observation_score``, ``SCORE_WEIGHT_SHARPNESS``).
 
 Все причины отказа (``dark``/``flat``/``clipped_coverage``/``clipped_top``/``blurry``) считаются
 в один словарь и отдаются в :meth:`stats` — issue #2749 и #2774 прямо
 требуют, чтобы этот фильтр был видимым, а не вторым тихим источником
 «почему робот меня не видит».
 
-**Выравнивание по landmark'ам** (issue #2773, соседняя карточка).
-Когда детектор отдаёт 5 точек лица (``det['landmarks']`` — плоский
-список из 10 float, normalized [0,1] в координатах кадра, порядок
-left_eye/right_eye/nose/mouth_left/mouth_right; либо ``None``, если
-точек нет), :meth:`FaceRecognizer._crop_all` пробует выровнять лицо по
-шаблону ArcFace через ``face_embedding.align_face`` — канонический
-similarity-transform вместо простого прямоугольного кропа с
-анизотропным ресайзом (issue #2773: без выравнивания внутриперсонный
-разброс эмбеддингов 0.3–0.85, порог узнавания пришлось опустить до
-0.45, отсюда и спутанные имена). Если landmarks нет, ``align_face``
-недоступна (модуль face_embedding у соседнего агента ещё не готов —
-импорт устойчив к этому, см. ниже) или вернула ``None`` — используется
-прежний путь ``crop_face``; частота фолбека считается отдельно и тоже
-уходит в :meth:`stats`.
+**Выравнивание по точкам лица** (issue #2773). Когда детектор отдаёт 5
+точек (``det['landmarks']`` — плоский список из 10 float, normalized [0,1]
+в координатах кадра, порядок left_eye/right_eye/nose/mouth_left/mouth_right;
+либо ``None``, если точек нет), :meth:`FaceRecognizer._align` вписывает лицо
+в шаблон ArcFace через ``face_embedding.align_face`` — канонический
+similarity-transform вместо простого прямоугольного кропа с анизотропным
+ресайзом (issue #2773: без выравнивания внутриперсонный разброс эмбеддингов
+0.3–0.85, порог узнавания пришлось опустить до 0.45, отсюда и спутанные
+имена). Если точек нет или ``align_face`` вернула ``None``, в сеть идёт кроп
+``crop_face``; частота фолбека считается отдельно и тоже уходит в
+:meth:`stats`.
 
-Важно: выровненная 112x112 картинка идёт ТОЛЬКО эмбеддеру. Снимок
-встречи, который видят люди в Telegram/Quest (ADR-0123 §8), обязан
-остаться человекочитаемым прямоугольным кропом ``crop_face`` — не
-квадратом ArcFace. Поэтому с этой карточки на каждую детекцию есть два
-разных артефакта: вход эмбеддера (``embed_crops`` в ``_crop_all``) и
-снимок встречи (``snapshot_crops``, из которого же считаются и ворота
-качества, и итоговый JPEG в :meth:`_on_encounter`).
+Выровненная 112x112 картинка — вход эмбеддера, и ворота меряют на ней же
+яркость и контраст. Снимок встречи, который видят люди в Telegram/Quest
+(ADR-0123 §8), обязан остаться человекочитаемым прямоугольным кропом
+``crop_face`` — не квадратом ArcFace. Поэтому на каждую детекцию два разных
+артефакта: вход эмбеддера (``embed_crops`` в ``_crop_all``) и снимок встречи
+(``snapshot_crops`` — по нему считается резкость, из него же получается JPEG
+в :meth:`_on_encounter`).
 """
 
 from __future__ import annotations
@@ -119,31 +107,9 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from rob_box_perception.face_embedding import (
-    aligned_detail,
-    crop_brightness_contrast,
-    crop_face,
-    encode_jpeg,
-    sharpness,
-)
+from rob_box_perception.face_embedding import align_face, crop_face, encode_jpeg, sharpness
 from rob_box_perception.face_look import remark_events
-from rob_box_perception.face_quality import PASSED, CropSamples, judge, measure_detail
-
-try:
-    # align_face — issue #2773, пишет параллельно другой агент в этом же
-    # PR-окне. Импорт устойчив ровно к той же ситуации, для которой
-    # face_tracker._cosine_similarity уже держит fallback на face_embedding:
-    # на момент запуска ЭТИХ тестов функции может ещё не быть в файле
-    # соседа (или файл ещё не импортируется вовсе) — модуль не имеет права
-    # упасть на импорте из-за чужой незаконченной работы. Если align_face
-    # недоступна, узнавание просто всегда идёт фолбеком на crop_face (см.
-    # ``FaceRecognizer._align_or_fallback``), а не падает.
-    from rob_box_perception.face_embedding import (  # type: ignore[import-not-found]
-        align_face,
-    )
-except ImportError:
-    align_face = None  # type: ignore[assignment]
-
+from rob_box_perception.face_quality import CropSamples, Limits, judge
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
@@ -161,31 +127,20 @@ DEFAULT_CROP_MARGIN = 0.4
 #: который только пачкает галерею, а NPU тратится на каждом кадре.
 DEFAULT_MIN_EMBED_PX = 32.0
 
-#: Порог средней яркости кропа (0..255, см. ``face_embedding.
-#: crop_brightness_contrast``) — ворота качества кропа перед эмбеддингом
-#: (issue #2749). Ниже него кроп не эмбеддится и не идёт в снимок встречи:
-#: трактуется так же, как мелкое лицо (см. ``DEFAULT_MIN_EMBED_PX``) —
-#: наблюдение остаётся, эмбеддинга у него нет.
+#: Порог средней яркости лица на входе сети (0..255, ``face_quality.judge``). Ниже - темно: кроп не эмбеддится и в
+#: снимок встречи не идёт, как и мелкое лицо (``DEFAULT_MIN_EMBED_PX``): наблюдение остаётся, эмбеддинга у него нет.
 #:
-#: Число — живой замер на Vision Pi 22.09.2026 (issue #2749): фантомная
-#: запись ``8ffc2641-...`` (тень в тёмной комнате, детектор держал её
-#: полчаса, 130 "встреч") — mean 6.4–7.4/255 по 11 снимкам подряд; та же
-#: база, живой человек (``b49470e1-...``) — mean 76.6–185.4/255 по 10
-#: снимкам. Порог 20 садится с большим запасом ОТ ОБЕИХ границ: втрое
-#: выше максимума фантома и вчетверо ниже минимума живого кропа.
+#: Почему 20. Снизу - чёрные силуэты: 4-8 у записи ``db6b4334`` (#5842), 6-7 у тени в тёмной комнате (#2749).
+#: Сверху - живые лица: из 2331 годной минуты за 15-22.12.2026 вход темнее 20 был один раз, темнее 25 - девять, а
+#: ночное лицо со входом 26-28 узнаётся на 0,89-0,93. Опыт на ПК (#5828): при входе 15-20 кропов с целым вектором
+#: меньше, чем с испорченным (28 % против 44 %), от 25 - втрое больше (70 % против 23 %).
 DEFAULT_MIN_CROP_MEAN = 20.0
 
-#: Порог контраста кропа (``p95 - p5``, 0..255) — второй, независимый от
-#: яркости сигнал ворот качества (issue #2749). Ловит другой отказ, чем
-#: ``DEFAULT_MIN_CROP_MEAN``: не "слишком тёмный", а "плоский" кроп —
-#: пересвеченная в сплошной белый кадром матрица, где средняя яркость в
-#: норме, а разброса нет вовсе. Для замеренного 22.09.2026 фантома
-#: (``8ffc2641-...``) контраст 28–31 — ЧУТЬ ВЫШЕ этого порога (``p5``
-#: там упирается в шумовой пол матрицы 0, а не в настоящий чёрный, отсюда
-#: обманчиво не такой уж маленький разброс); именно эту фантомную запись
-#: останавливает ``DEFAULT_MIN_CROP_MEAN``, а не этот порог — контраст
-#: остаётся про другой (пока не пойманный вживую) случай отказа. Живой
-#: человек в той же базе (``b49470e1-...``) — контраст 170–208.
+#: Порог контраста лица на входе сети (``p95 - p5``, 0..255). Ниже - плоско: пересвет в сплошное белое или силуэт,
+#: который порог яркости не взял.
+#:
+#: Почему 25. Середина снимка (лицо без фона) у 329 снимков галереи 15.12.2026: силуэты - 7-15 и 24, следующее
+#: лицо - 38, медиана - 118 (#5842).
 DEFAULT_MIN_CROP_CONTRAST = 25.0
 
 #: Минимальная доля ЗАПРОШЕННОГО (bbox с запасом ``crop_margin``,
@@ -193,9 +148,7 @@ DEFAULT_MIN_CROP_CONTRAST = 25.0
 #: ``face_embedding.crop_face``) прямоугольника, которая обязана
 #: попасть в кадр, иначе кроп отбраковывается как ``clipped`` (issue
 #: #2774). ``crop_face`` клампит бокс к границам кадра молча, ничего не
-#: сообщая наверх о том, что и сколько отрезано — правкой этого самого
-#: кламп-сообщения занимается issue #2773 (файл сейчас параллельно
-#: переписывает другой агент, трогать нельзя), поэтому здесь же, зная
+#: сообщая наверх о том, что и сколько отрезано, поэтому здесь же, зная
 #: тот же bbox/margin/размер кадра, что уйдут в ``crop_face``, геометрия
 #: запроса пересчитывается заново (:func:`_crop_coverage`).
 #:
@@ -222,32 +175,22 @@ DEFAULT_MIN_CROP_COVERAGE = 0.85
 #: отдельной проверки.
 DEFAULT_MAX_TOP_CLIP_FRAC = 0.05
 
-#: Порог ворот резкости (variance-of-Laplacian, см. ``face_embedding.
-#: sharpness``) — issue #2774. У той же величины теперь ДВЕ разные роли,
-#: явно разведённые (см. докстринг :meth:`FaceRecognizer.
-#: _pixel_quality_reject_reason`): здесь — порог "пускать/не пускать" ДО
-#: эмбеддинга, а не слагаемое скоринга "лучшего кадра трека"
-#: (``face_tracker._observation_score``, ``SCORE_WEIGHT_SHARPNESS`` —
-#: тот код не менялся и не должен).
+#: Порог резкости снимка (дисперсия лапласиана, ``face_embedding.sharpness``). Ниже - смазано, если второй взгляд по
+#: «детали» (``DEFAULT_MIN_DETAIL``) не оставит. Вторая роль той же величины - слагаемое выбора лучшего кадра трека
+#: (``face_tracker.SCORE_WEIGHT_SHARPNESS``), порога там нет.
 #:
-#: Число подобрано по нормировке ``face_tracker.SCORE_SHARPNESS_NORM``
-#: (=500.0; докстринг там же: "резкие кадры веб/USB-камер обычно дают
-#: значения в районе сотен-полутора тысяч", то есть sharpness_term
-#: резкого кадра там близок к 1.0). Порог ворот здесь — на порядок ниже
-#: этой нормировки (500/10): заведомо ниже вклада сколько-нибудь резкого
-#: кадра в скоринг, но далеко не ноль, который даёт статичный/сильно
-#: смазанный кроп — некалиброванных живых чисел смазанного кропа с
-#: issue #2774 нет, порог не претендует на точность, только на то, чтобы
-#: не пропускать явную мазню.
+#: Почему 50 и почему не одна «деталь» (#5828). Одна резкость отличает целый вектор от испорченного плохо (площадь
+#: под ROC 0,58: растёт с яркостью, падает с размером лица), но «деталь» в одиночку отбила бы 95 из 2331 живой
+#: годной минуты 15-22.12.2026 - мелкие лица, узнанные на 0,77-0,99.
 DEFAULT_MIN_SHARPNESS = 50.0
 
-#: Второй взгляд ворот по «детали» выровненного входа сети (#5828 шаг 4, ``face_embedding.aligned_detail``): кроп,
-#: отбитый одной резкостью (лапласиан ниже ``DEFAULT_MIN_SHARPNESS``), годный, если «деталь» не ниже этого порога.
-#: Робот 15-16.12.2026 (сводка ``[лицо] кроп``, 711 минут): ночная сцена, отбитая резкостью (579 выборок), -
-#: «деталь» 3,2-3,6 - отказ остаётся; 6 из 9 дневных отказов у порога резкости (36-47) - «деталь» 5,7-49,4 -
-#: возвращаются; из 133 годных порог 5 отбил бы 5, но здесь он новых отказов не даёт - смотрит только отбитое.
-#: Опыт на ПК 15.12: «деталь» отделяет годный вектор от негодного с площадью под ROC 0,90, лапласиан - 0,58.
-#: 0 - второго взгляда нет (мера всё равно идёт в сводку).
+#: Второй взгляд ворот: кроп, отбитый резкостью, годный, если «деталь» входа сети (``face_embedding.aligned_detail``)
+#: не ниже этого порога (#5828). 0 - второго взгляда нет, мера всё равно идёт в сводку.
+#:
+#: Почему 5. Опыт на ПК (261 кроп, затемнение с шумом, размытие и смаз): одна резкость пропускает 29 % кропов с
+#: целым вектором и 4 % с испорченным, вместе с «деталью» от 5 - 61 % и 10 %, от 3 - 73 % и 14 %. На роботе
+#: 15-22.12.2026 «деталь» вернула 424 минуты тусклого лица, из них 329 - ночь 17.12 (вход 26-28, узнано на
+#: 0,89-0,93); смазанных днём осталось 24 минуты за неделю - около 1 % минут с людьми.
 DEFAULT_MIN_DETAIL = 5.0
 
 #: Окно, внутри которого голосовое опознание считается относящимся к
@@ -280,7 +223,6 @@ DEFAULT_VOICE_MERGE_WINDOW_SEC = 6.0
 DEFAULT_MAX_EMBEDS_PER_FRAME = 4
 
 
-
 def _with_remarks(detections: Optional[List[Dict[str, Any]]],
                   remarks: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
     """Детекции кадра и маркеры реплик о перемене (#6101) — тем же списком, что пришёл: нода публикует его как есть."""
@@ -289,6 +231,7 @@ def _with_remarks(detections: Optional[List[Dict[str, Any]]],
     out = detections if detections is not None else []
     out.extend(remarks)
     return out
+
 
 class FaceRecognizer:
     """Оркестратор узнавания: детекции → Встреча → имя.
@@ -303,21 +246,19 @@ class FaceRecognizer:
         crop_margin: запас вокруг bbox'а (см. ``DEFAULT_CROP_MARGIN``).
         min_embed_px: ниже этого размера лицо не эмбеддится.
         min_crop_mean: ворота качества кропа — порог средней яркости
-            (issue #2749, см. ``DEFAULT_MIN_CROP_MEAN``).
+            лица на входе сети (см. ``DEFAULT_MIN_CROP_MEAN``).
         min_crop_contrast: ворота качества кропа — порог контраста
-            ``p95-p5`` (issue #2749, см. ``DEFAULT_MIN_CROP_CONTRAST``).
+            ``p95-p5`` там же (см. ``DEFAULT_MIN_CROP_CONTRAST``).
         min_crop_coverage: ворота качества кропа — минимальная доля
             запрошенного (bbox+margin) прямоугольника, попавшая в кадр
             (issue #2774, см. ``DEFAULT_MIN_CROP_COVERAGE``).
         max_top_clip_frac: ворота качества кропа — максимальная доля
             высоты, срезанная именно сверху (issue #2774, см.
             ``DEFAULT_MAX_TOP_CLIP_FRAC``).
-        min_sharpness: ворота качества кропа — порог резкости
-            (variance-of-Laplacian); НЕ путать со слагаемым скоринга
-            лучшего кадра трека в ``face_tracker`` (issue #2774, см.
-            ``DEFAULT_MIN_SHARPNESS``).
-        min_detail: второй взгляд ворот по «детали» выровненного входа для кропа, отбитого резкостью (#5828,
-            ``DEFAULT_MIN_DETAIL``); 0 - второго взгляда нет.
+        min_sharpness: ворота качества кропа — порог резкости снимка
+            (см. ``DEFAULT_MIN_SHARPNESS``).
+        min_detail: «деталь» входа сети, при которой кроп, отбитый резкостью, всё-таки годный
+            (см. ``DEFAULT_MIN_DETAIL``); 0 — второго взгляда нет.
         voice_merge_window_sec: окно слияния с голосом (ADR-0123 §6).
         voice_merge_min_frames / voice_merge_min_mouth_spread / voice_merge_confirmations: доказательство
             «говорит это лицо» (issue #4357, :mod:`face_voice_binding`).
@@ -360,12 +301,14 @@ class FaceRecognizer:
         self._tracker = tracker if tracker is not None else FaceTracker()
         self._crop_margin = float(crop_margin)
         self._min_embed_px = float(min_embed_px)
-        self._min_crop_mean = float(min_crop_mean)
-        self._min_crop_contrast = float(min_crop_contrast)
+        self._limits = Limits(
+            mean=float(min_crop_mean),
+            contrast=float(min_crop_contrast),
+            sharpness=float(min_sharpness),
+            detail=float(min_detail),
+        )
         self._min_crop_coverage = float(min_crop_coverage)
         self._max_top_clip_frac = float(max_top_clip_frac)
-        self._min_sharpness = float(min_sharpness)
-        self._min_detail = float(min_detail)
         self._voice_merge_window_sec = float(voice_merge_window_sec)
         self._max_embeds_per_frame = max(1, int(max_embeds_per_frame))
         self._store_snapshots = bool(store_snapshots)
@@ -422,10 +365,9 @@ class FaceRecognizer:
             'blurry': 0,    # sharpness ниже min_sharpness (issue #2774)
         }
 
-        # Выравнивание по landmark'ам (issue #2773) — как часто эмбеддер
-        # реально получил выровненный 112x112 вход, и как часто пришлось
-        # откатиться на старый путь crop_face (нет landmarks, align_face
-        # недоступна/ещё не приземлилась у соседа, либо вернула None).
+        # Выравнивание по точкам лица (issue #2773) — сколько раз эмбеддер
+        # получил выровненный 112x112 вход и сколько раз — прямоугольный
+        # кроп crop_face: точек нет либо align_face вернула None.
         self._align_used_total = 0
         self._align_fallback_total = 0
 
@@ -529,17 +471,13 @@ class FaceRecognizer:
 
         Returns:
             ``(embed_crops, snapshot_crops, face_px_list)``:
-              - ``embed_crops`` — вход эмбеддера: выровненный по
-                landmarks кроп (``face_embedding.align_face``), либо,
-                если выравнивание не сработало/недоступно, тот же кроп,
-                что и ``snapshot_crops`` (фолбек, issue #2773).
+              - ``embed_crops`` — вход эмбеддера: лицо, выровненное по точкам
+                (:meth:`_align`), а если точек нет — тот же кроп, что и
+                ``snapshot_crops`` (фолбек, issue #2773).
               - ``snapshot_crops`` — человекочитаемый прямоугольный кроп
                 ``crop_face`` с запасом; именно он, и только он, уходит в
                 снимок встречи (ADR-0123 §8) и в скоринг «лучшего кадра
-                трека» (``face_tracker``). Ворота качества (яркость/
-                контраст/резкость/геометрия) тоже считаются на НЁМ —
-                это единственный артефакт, который гарантированно
-                существует независимо от того, есть ли landmarks.
+                трека» (``face_tracker``).
             Оба списка той же длины и с ``None`` на тех же позициях, что
             и раньше: budget-пропуск (``DEFAULT_MAX_EMBEDS_PER_FRAME``)
             или отказ ворот качества трактуются как отсутствующий кроп.
@@ -603,24 +541,24 @@ class FaceRecognizer:
                 snapshot_crops.append(None)
                 continue
 
-            landmarks = detections[idx].get('landmarks')
-            # Кроп, отбитый одной резкостью, - второй взгляд по «детали» выровненного входа (#5828 шаг 4).
-            reason = _second_look(self._crop_samples, self._pixel_quality_reject_reason(snap), image, landmarks,
-                                  self._min_detail)
+            aligned = self._align(image, detections[idx].get('landmarks'))
+            reason = self._quality_reject_reason(snap, aligned)
             if reason is not None:
-                # Ворота качества (issue #2749/#2774): кроп живой, но
-                # почти чёрный/плоский/смазанный — не эмбеддим и не
-                # кладём в снимок, трактуем как отсутствующий кроп (тот
-                # же путь, что и бюджетный/геометрический пропуск выше).
+                # Кроп живой, но почти чёрный/плоский/смазанный — не
+                # эмбеддим и не кладём в снимок, трактуем как отсутствующий
+                # (тот же путь, что и бюджетный/геометрический пропуск выше).
                 self._reject_crop(reason)
                 embed_crops.append(None)
                 snapshot_crops.append(None)
                 continue
 
             snapshot_crops.append(snap)
-            embed = self._align_or_fallback(image, landmarks, snap)
-            _passed_detail(self._crop_samples, embed, snap)
-            embed_crops.append(embed)
+            if aligned is None:
+                self._align_fallback_total += 1
+                embed_crops.append(snap)
+            else:
+                self._align_used_total += 1
+                embed_crops.append(aligned)
 
         return embed_crops, snapshot_crops, face_px_list
 
@@ -631,94 +569,31 @@ class FaceRecognizer:
             self._crop_rejected_by_reason.get(reason, 0) + 1
         )
 
-    def _pixel_quality_reject_reason(self, crop: Any) -> Optional[str]:
-        """Ворота качества кропа перед эмбеддингом: пиксельная часть (issue #2749/#2774).
+    def _quality_reject_reason(self, snap: Any, aligned: Optional[Any]) -> Optional[str]:
+        """Причина отказа ворот качества (``face_quality.judge``) либо ``None``; измеренное идёт в сводку ноды.
 
-        Фильтровать нужно ЗДЕСЬ, пока кроп ещё живой numpy-массив:
-        ``FaceStore`` ниже по стеку принципиально не разглядывает снимки
-        (ADR-0123 §5, см. его докстринг) — граница режимов приватности
-        проведена там намеренно, и нарушать её нельзя; а после кодирования
-        в JPEG для записи встречи уже поздно — пиксели надо смотреть
-        раньше.
-
-        Три независимых проверки одного и того же кропа, каждая ловит
-        свой отказ:
-          - ``mean < min_crop_mean`` -> ``'dark'`` (issue #2749: тень,
-            забитая экспозиция);
-          - ``contrast < min_crop_contrast`` -> ``'flat'`` (issue #2749:
-            пересвет в сплошной кадр);
-          - ``sharpness < min_sharpness`` -> ``'blurry'`` (issue #2774:
-            смазанный кадр — раньше эта же величина участвовала только в
-            скоринге "лучшего кадра трека" в ``face_tracker``, здесь у
-            неё ДРУГАЯ роль — порог "пускать/не пускать" ДО эмбеддинга;
-            обе роли используют один и тот же ``face_embedding.
-            sharpness()``, но не путают друг друга).
-
-        ``crop_brightness_contrast`` и ``sharpness`` используют один и
-        тот же ленивый импорт ``cv2`` (см. их докстринги в
-        ``face_embedding.py``) — то есть если недоступен один, недоступен
-        и другой. Поэтому единственный сигнал "cv2 нет" — ``None`` от
-        ``crop_brightness_contrast`` — открывает ВСЕ три ворот сразу, а
-        не только яркость/контраст: пробовать ``sharpness`` отдельным
-        вызовом при недоступном cv2 бессмысленно, она в этом случае
-        всегда возвращает ``0.0`` (не ``None``!) и ложно провалила бы
-        ворота резкости на КАЖДОМ кропе в окружении без cv2 — тогда как
-        деградировать до "не эмбеддим вообще" хуже, чем пропустить один
-        некалиброванный кроп через ворота (тот же аргумент, что и в
-        #2749).
-
-        Returns:
-            ``None``, если кроп прошёл все ворота (или метрики посчитать
-            не удалось — cv2 недоступен); иначе строка причины отказа.
+        Смотреть пиксели нужно здесь, пока кроп — живой массив: ``FaceStore`` ниже по стеку снимки принципиально не
+        разглядывает (ADR-0123 §5, граница режимов приватности).
         """
-        metrics = crop_brightness_contrast(crop)
-        if metrics is None:
+        sample = judge(snap, aligned, self._limits)
+        if sample is None:
             return None
-        mean, contrast = metrics
-        # Сами проверки - ``face_quality.judge`` (тот же порядок: темно -> плоско -> смазано); ``sharpness``
-        # берётся из этого модуля в момент вызова. Что ворота измерили, уходит в сводку ноды.
-        sample = judge(crop, mean, contrast, self._min_crop_mean, self._min_crop_contrast, self._min_sharpness,
-                       sharpness)
         self._crop_samples.note(sample)
         return sample.reason
 
-    def _align_or_fallback(
-        self,
-        image: Any,
-        landmarks: Optional[List[float]],
-        fallback_crop: Any,
-    ) -> Any:
-        """Выровненный вход эмбеддера по landmarks, либо фолбек на ``crop_face`` (issue #2773).
+    def _align(self, image: Any, landmarks: Optional[List[float]]) -> Optional[Any]:
+        """Лицо, вписанное по пяти точкам в 112x112 (``align_face``, issue #2773); ``None`` — точек нет или они негодны.
 
-        ``align_face`` может отсутствовать (соседний агент ещё не
-        дописал ``face_embedding.py`` — см. импорт в начале модуля) или
-        вернуть ``None`` (битые/отсутствующие точки, cv2 недоступен —
-        контракт ``align_face``). Любой из этих случаев — фолбек на
-        прежний путь: тот же ``fallback_crop`` (``crop_face``), что и так
-        уже посчитан и прошёл ворота качества, идёт эмбеддеру напрямую
-        (``ArcFaceEmbedder.embed`` сам приводит его к 112x112).
-
-        Исключение из самого ``align_face`` ловится здесь же и не
-        поднимается выше: один кадр с битыми landmarks не должен ронять
-        узнавание остальных лиц кадра (тот же принцип capability-honest,
-        что и у ``_embed_all`` для сбоя ArcFace, но на уровень раньше).
+        Исключение из ``align_face`` не поднимается выше: битые точки одного лица не должны ронять узнавание
+        остальных лиц кадра (тот же принцип, что и у ``_embed_all`` для сбоя ArcFace).
         """
-        if landmarks is not None and align_face is not None:
-            try:
-                aligned = align_face(image, landmarks)
-            except Exception as exc:  # noqa: BLE001 — один плохой набор точек не должен ронять кадр
-                aligned = None
-                self._log(
-                    'warn',
-                    f'align_face упал на landmarks: {exc!r} — фолбек на '
-                    f'crop_face для этой детекции (issue #2773).',
-                )
-            if aligned is not None:
-                self._align_used_total += 1
-                return aligned
-
-        self._align_fallback_total += 1
-        return fallback_crop
+        if landmarks is None:
+            return None
+        try:
+            return align_face(image, landmarks)
+        except Exception as exc:  # noqa: BLE001 — один плохой набор точек не должен ронять кадр
+            self._log('warn', f'align_face упал на landmarks: {exc!r} — в сеть идёт кроп crop_face (issue #2773).')
+            return None
 
     def _embed_all(self, crops: List[Any]) -> List[Any]:
         """Один батч в ArcFace на кадр, а не по вызову на лицо."""
@@ -1103,33 +978,6 @@ class FaceRecognizer:
             # ADR-0164 этап 6: клички новых лиц — словарные, по внешности, отказы и пропуски.
             'epithet': self._namer.stats(),
         }
-
-
-def _passed_detail(samples: CropSamples, embed_crop: Any, snapshot_crop: Any) -> None:
-    """Кроп годный: «деталь» его выровненного входа сети - в выборку сводки (#5828, только измерение).
-    Выравнивания не было (вход сети - тот же прямоугольный кроп, что в снимке) - мерить нечего."""
-    measure_detail(samples, PASSED, None if embed_crop is snapshot_crop else embed_crop, aligned_detail)
-
-
-def _second_look(samples: CropSamples, reason: Optional[str], image: Any, landmarks: Any,
-                 min_detail: float) -> Optional[str]:
-    """Кроп, отбитый резкостью, - второй взгляд по «детали» его выровненного входа сети (#5828 шаг 4): «деталь» не
-    ниже ``min_detail`` - кроп годный (:meth:`CropSamples.rescue`: отметка в сводке и счётчик), иначе отказ
-    остаётся. Мера уходит в выборку сводки в любом случае. Отказ по яркости и контрасту не смотрится (до резкости
-    дело не дошло), без точек лица выравнивать нечем, ``min_detail`` 0 - второго взгляда нет. Битые точки лица кадр
-    не роняют: остаётся решение ворот. Спасённый кроп путь годного выравнивает заново (редко, кроп 112x112)."""
-    if reason != 'blurry' or landmarks is None or align_face is None:
-        return reason
-    try:
-        aligned = align_face(image, landmarks)
-    except Exception:  # noqa: BLE001 - битые точки лица: без меры, ворота уже решили
-        return reason
-    measured = None if aligned is None else aligned_detail(aligned)
-    samples.detail(reason, measured)
-    if min_detail <= 0 or measured is None or measured[0] < min_detail:
-        return reason
-    samples.rescue(reason)
-    return None
 
 
 def _json_with_track(raw: Any, track_id: int) -> Optional[str]:
