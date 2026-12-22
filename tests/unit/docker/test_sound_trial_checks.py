@@ -85,6 +85,7 @@ case "$1" in
         fi
         case "$*" in
             *find_spec*) cat "$FAKE_DIR/voice_image" ;;
+            *readable_title*) cat "$FAKE_DIR/score_names" 2>/dev/null ;;
             *"topic list"*) seq 1 "$(cat "$FAKE_DIR/topics")" | sed 's#^#/topic_#' ;;
             *"node list"*) seq 1 62 | sed 's#^#/node_#' ;;
         esac
@@ -175,6 +176,7 @@ def board(tmp_path: Path):
     (data / "logs_health-alert").write_text(HEALTH_ALERT + "\n", encoding="utf-8")
     (data / "topics").write_text("241", encoding="utf-8")
     (data / "voice_image").write_text(f"/opt/ros/lyrical/lib/python3.14/site-packages False {CORE}\n", encoding="utf-8")
+    (data / "score_names").write_text("17 0 138627\n", encoding="utf-8")
 
     def run(*args: str, via_stdin: bool = False) -> subprocess.CompletedProcess:
         env = dict(
@@ -489,6 +491,25 @@ def test_old_score_pack_only_warns(board):
     (board.scores / ".complete").write_text("0" * 64 + "\nversion 2026.10.08.1\n", encoding="utf-8")
     result = board()
     assert verdicts(result)["11"] == "WARN"
+    assert result.returncode == 0, result.stdout
+
+
+def _row_11(result) -> str:
+    return next(line for line in result.stdout.splitlines() if line.startswith("[11]"))
+
+
+def test_row_11_counts_names_the_voice_cannot_read(board):
+    """#6855: в индексе пака — названия и авторы с кракозябрами PDMX.csv; строка 11 называет их число."""
+    assert "нечитаемых названий 17, авторов 0 из 138627" in _row_11(board())
+    (board.data / "score_names").write_text("229 152 138627\n", encoding="utf-8")
+    assert "нечитаемых названий 229, авторов 152 из 138627" in _row_11(board())
+
+
+@pytest.mark.parametrize("answer", ["", "Traceback (most recent call last):\n", "ImportError: cannot import name\n"])
+def test_row_11_without_an_answer_says_names_are_not_checked_and_does_not_fail(board, answer):
+    (board.data / "score_names").write_text(answer, encoding="utf-8")
+    result = board()
+    assert "имена не проверены" in _row_11(result) and verdicts(result)["11"] == "INFO"
     assert result.returncode == 0, result.stdout
 
 
