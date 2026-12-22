@@ -317,6 +317,7 @@ jobs:
       # test_site_console_follow.py — консоль площадки следует за чекаутом (#6302): site_console_follow.py ставит
       # консоль на образ выкатываемого коммита и откатывает, если она не встала; docker и git подставные;
       # test_deploy_site_console_step.py — шаг выкатки, который его зовёт, исполняется как написан в workflow.
+      # test_deploy_site_console_checks_step.py — шаг проверок консоли §4.4 после выкатки: не роняет выкатку (#6302).
       # test_distro_switch.py — смена дистрибутива ROS одним шагом для трёх плат (#6302): distro_switch.sh идёт
       # через bash, команда до платы и docker подставные; test_deploy_distro_switch_step.py — шаги выкатки,
       # которые его зовут, исполняются как написаны в workflow.
@@ -347,6 +348,7 @@ jobs:
             scripts/ci/tests/test_deploy_site_gateway_step.py \
             scripts/deploy/tests/test_site_console_follow.py \
             scripts/ci/tests/test_deploy_site_console_step.py \
+            scripts/ci/tests/test_deploy_site_console_checks_step.py \
             scripts/deploy/tests/test_distro_switch.py \
             scripts/ci/tests/test_deploy_distro_switch_step.py \
             scripts/deploy/tests/test_check_deploy_freeze.py \
