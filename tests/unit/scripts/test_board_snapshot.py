@@ -32,7 +32,7 @@ HEALTHY = {
         *) echo 'default via 10.1.1.1 dev eth0 metric 100' ;;
     esac""",
     "ping": "exit 0",
-    "iw": "echo 'Connected to aa:bb:cc:dd:ee:ff (on wlan0)'",
+    "networkctl": "printf '     State: routable (configured)\\n  Wi-Fi access point: ROBOT\\n    Driver: brcmfmac\\n'",
     "findmnt": "echo '/dev/mmcblk0p2 rw,noatime'",
     "df": "echo '/dev/mmcblk0p2 117G 40G 72G 36% /'",
     "free": "echo 'Mem: 7937 4900 3037'",
@@ -152,10 +152,10 @@ def test_command_that_reads_stdin_does_not_eat_the_script(board: Board) -> None:
 
 def test_failures_are_named(board: Board) -> None:
     """Команды нет, команда отказала, датчиков нет: всё это сказано словами, а не пропуском."""
-    (board.commands / "iw").unlink()
+    (board.commands / "swapon").unlink()
     board.command("docker", "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
     output = board.snapshot().stdout
-    assert "нет команды iw" in output
+    assert "нет команды swapon" in output
     assert "Cannot connect to the Docker daemon" in output
     assert "код выхода 1: docker ps -a" in output
     assert "температура: датчик не читается" in output
@@ -184,6 +184,25 @@ def test_neighbours(board: Board) -> None:
     assert asked == [("eth0", "10.1.1.1"), ("eth0", "10.1.1.10"), ("eth0", "10.1.1.12"), ("wlan0", "10.1.1.1")]
 
 
+def test_wifi(board: Board) -> None:
+    """От ``networkctl`` берут состояние и точку доступа; отказ виден словами самой команды."""
+    output = board.snapshot().stdout
+    assert "State: routable (configured)" in output
+    assert "Wi-Fi access point: ROBOT" in output
+    assert "brcmfmac" not in output
+
+    board.command("networkctl", "echo 'Interface \"wlan0\" not found.' >&2; exit 1")
+    assert 'Interface "wlan0" not found.' in board.snapshot().stdout
+
+
+def test_journal_is_asked_by_exact_unit_names(board: Board) -> None:
+    """Маска в ``-u`` заставляет journalctl перебрать весь журнал: на Vision Pi он не укладывался в предел."""
+    board.snapshot()
+    units = [unit for call in board.calls("journalctl") for unit in re.findall(r"-u (\S+)", call)]
+    assert "netplan-wpa-wlan0" in units
+    assert not [unit for unit in units if set(unit) & set("*?[")]
+
+
 def test_only_reads(board: Board) -> None:
     """Runbook обещает, что слепок ничего не меняет и не просит sudo."""
     board.command("sudo", "exit 0")
@@ -191,6 +210,7 @@ def test_only_reads(board: Board) -> None:
     assert not board.calls("sudo")
     assert {tuple(call.split()[:2]) for call in board.calls("docker")} == {("docker", "ps")}
     assert {tuple(call.split()[:2]) for call in board.calls("systemctl")} == {("systemctl", "--failed")}
+    assert {tuple(call.split()[:2]) for call in board.calls("networkctl")} == {("networkctl", "status")}
     assert {call.split()[-1] for call in board.calls("ip")} == {"show", "default"}
 
 

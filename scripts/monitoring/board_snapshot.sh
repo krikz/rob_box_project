@@ -102,9 +102,10 @@ network() {
     else
         echo "соседи: нет команды ping"
     fi
-    show "точка доступа Wi-Fi" iw dev wlan0 link
+    show "Wi-Fi" bash -c "networkctl status wlan0 --no-pager -n 0 | grep -E 'State:|access point:'"
+    # Имена служб точные: с маской в -u journalctl перебирает весь журнал — на Vision Pi 22 с вместо 0,05.
     show "журнал сети, последние 15 строк" \
-        journalctl -b -u systemd-networkd -u 'netplan-wpa*' -u 'wpa_supplicant*' -n 15 --no-pager -o short-iso
+        journalctl -b -u systemd-networkd -u netplan-wpa-wlan0 -u wpa_supplicant -n 15 --no-pager -o short-iso
 }
 
 main() {
