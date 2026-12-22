@@ -10,13 +10,13 @@
 #
 # Сборка из корня репо:
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
-# Пересобирать после правки плагина дерева Nav2 (docker/main/nav2/*.cpp, *.hpp): nav2 в симе с образом,
-# собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484).
+# Пересобирать после правки Nav2 робота (docker/main/nav2/: плагин дерева, патчи, шаги их сборки): nav2 в симе с
+# образом, собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484, #4560).
 #
 # Отличия от образов робота (arm64, ghcr.io/krikz/rob_box_base:*):
 #   * rtabmap — бинарь ros-lyrical-rtabmap-ros из репозитория ROS (0.23.14), а не
 #     introlab3it/rtabmap_ros:lyrical-latest (0.25.2, docker/base/Dockerfile.rtabmap); ядро, как и на роботе,
-#     пересобрано с libpointmatcher (слой в конце файла);
+#     пересобрано с libpointmatcher (слой после Nav2);
 #   * rmw_zenoh_cpp — пакет Lyrical из ROS APT.
 FROM ros:lyrical-ros-base
 
@@ -91,13 +91,15 @@ rclpy.init(); node = rclpy.create_node('abi_check'); \
 node.create_client(ListControllers, '/abi_check/list_controllers'); \
 node.destroy_node(); rclpy.shutdown(); print('controller_manager_msgs typesupport ok')"
 
-WORKDIR /ws
-COPY src/rob_box_description /ws/src/rob_box_description
-COPY src/rob_box_sim /ws/src/rob_box_sim
-
-RUN source /opt/ros/lyrical/setup.bash \
-    && colcon build --packages-select rob_box_description rob_box_sim \
-    && rm -rf /ws/build /ws/log
+# Nav2 — с патчами робота (#4560, #6302). Пакеты выше — Nav2 1.5.4 как в apt, а образ робота пересобирает из исходников
+# со своими патчами контроллер, NavFn и слои карты: до этого слоя чистый сим ездил не тем Nav2, что робот. Копии шагов
+# нет: robot_nav2_patches.py читает docker/main/nav2/Dockerfile и выполняет шаги патчей отсюда. В образе остаётся
+# отметка — sha256 патчей и шагов; её сверяет с чекаутом docker/sim/nav2_plugin_fresh.sh перед стартом nav2.
+# Место слоя: после dist-upgrade (библиотеки ложатся на ту версию Nav2, что останется в образе).
+COPY docker/main/nav2/Dockerfile docker/main/nav2/*.patch /tmp/robot-nav2/
+COPY docker/sim/robot_nav2_patches.py /tmp/robot_nav2_patches.py
+RUN python3 /tmp/robot_nav2_patches.py build /tmp/robot-nav2 --mark /opt/rob_box/nav2_patches.sha256 \
+    && rm -rf /tmp/robot-nav2 /tmp/robot_nav2_patches.py
 
 ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp
 
@@ -161,7 +163,7 @@ RUN . /opt/ros/lyrical/setup.sh && python3 -c 'import ctypes; ctypes.CDLL("libro
 # MaxCorrespondenceDistance 0,05. Тот же скрипт пересобирает ядро 0.23.14 из тега, с которого выпущен пакет, и меняет
 # только librtabmap_core и Version.h; rtabmap_ros из apt остаётся. RealSense2 выключен: в пакете его нет, а
 # librealsense2 в образе есть — без флага Version.h разошёлся бы с пакетным, и скрипт остановил бы сборку.
-# Слой в конце файла: кеш слоёв выше не сбрасывается. Пакет rtabmap в apt обновился — тег и sha256 ниже тоже
+# Слой после Nav2: кеш слоёв выше не сбрасывается. Пакет rtabmap в apt обновился — тег и sha256 ниже тоже
 # (заголовки и версия сверяются, сборка встанет).
 COPY docker/base/rtabmap/rtabmap_pointmatcher.sh /tmp/rtabmap_pointmatcher.sh
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -182,6 +184,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf
     && RTABMAP_PREFIX=/opt/ros/lyrical RTABMAP_REF="$RTABMAP_CORE_REF" RTABMAP_SHA256="$RTABMAP_CORE_SHA256" \
         RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF" JOBS=8 bash /tmp/rtabmap_pointmatcher.sh core \
     && rm -rf /tmp/rtabmap_pointmatcher.sh /tmp/rtabmap_patches
+
+# Исходники сима — последними: их правят чаще всего, а Nav2 и rtabmap выше тогда берутся из кеша.
+WORKDIR /ws
+COPY src/rob_box_description /ws/src/rob_box_description
+COPY src/rob_box_sim /ws/src/rob_box_sim
+RUN source /opt/ros/lyrical/setup.bash \
+    && colcon build --packages-select rob_box_description rob_box_sim \
+    && rm -rf /ws/build /ws/log
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

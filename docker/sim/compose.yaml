@@ -27,8 +27,9 @@
 #
 # Запуск из корня репо (песочница 10.1.1.250, Intel iGPU — card1):
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
-# Образ пересобирается после правки плагина дерева Nav2 (docker/main/nav2/): с образом из других исходников
-# сервис nav2 не стартует и называет причину (nav2_plugin_fresh.sh, #5484).
+# Nav2 в образе — с патчами робота, как на Main Pi (#4560). Образ пересобирается после правки docker/main/nav2/
+# (плагин дерева, патчи, шаги их сборки): с образом из других исходников сервис nav2 не стартует и называет причину
+# (nav2_plugin_fresh.sh, #5484).
 #   SIM_DRI_CARD=/dev/dri/card1 docker compose -f docker/sim/compose.yaml up -d --no-build
 #
 # Контрольный прогон P0 (#5180) — N стартов, штатный healthcheck трёх узлов,
@@ -57,7 +58,7 @@
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
 #   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
-#   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с плагином дерева, собранным из других исходников (#5484)
+#   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с образом, собранным из другого docker/main/nav2 (#5484, #4560)
 #   SIM_LOCALIZATION_GUARD  false — без сторожа локализации в узле followpath-watchdog (true, как на роботе; #5379)
 #
 # Теги (#4346): мир polygon_tags + SIM_CAMERA=true + профиль tags (apriltag_node):
@@ -241,19 +242,20 @@ services:
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
       NAV2_BEHAVIOR_BARE_FOOTPRINT: ${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}
       NAV2_SPEED_OVERLAY: ${SIM_SPEED_OVERLAY:-}
-      # #5484: дерево поведения приходит из чекаута, плагин дерева — из образа сима. Боевой скрипт запуска перед
-      # узлами зовёт эту проверку: образ, собранный из других исходников плагина, nav2 не запускает и пишет,
-      # что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
+      # #5484, #4560: дерево поведения приходит из чекаута, плагин дерева и патчи Nav2 — из образа сима. Боевой
+      # скрипт запуска перед узлами зовёт эту проверку: образ, собранный из другого docker/main/nav2, nav2 не
+      # запускает и пишет, что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
       NAV2_BT_PLUGIN_CHECK: /sim_checks/nav2_plugin_fresh.sh
-      #   SIM_STALE_NAV2_PLUGIN  allow — стартовать с несвежим плагином (опыт с деревом под старый плагин)
+      #   SIM_STALE_NAV2_PLUGIN  allow — стартовать с несвежим образом (опыт с деревом под старый плагин)
       SIM_STALE_NAV2_PLUGIN: ${SIM_STALE_NAV2_PLUGIN:-}
     volumes:
       - sim-maps:/maps:ro
       - ../../src/rob_box_sim/config/nav2:/sim_nav2:ro
       # extends заменяет volumes целиком: том #4475 из main сюда не переезжает.
       - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
-      # #5484: проверка свежести плагина дерева и исходники, с которыми она сверяет отметку образа.
+      # #5484, #4560: проверка свежести плагина дерева и патчей Nav2 и исходники, с которыми она сверяет отметки образа.
       - ./nav2_plugin_fresh.sh:/sim_checks/nav2_plugin_fresh.sh:ro
+      - ./robot_nav2_patches.py:/sim_checks/robot_nav2_patches.py:ro
       - ../main/nav2:/checkout_nav2:ro
     # У робота nav2 ждёт ещё ros2-control и lslidar; в симе их заменяет gazebo.
     depends_on: !override

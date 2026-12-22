@@ -1,18 +1,20 @@
-"""Guard #5484: nav2 в чистом симе не стартует с плагином дерева, собранным из других исходников.
+"""Guard #5484, #4560: nav2 в чистом симе не стартует с плагином дерева и патчами Nav2 из других исходников.
 
 Дерево поведения Nav2 приходит из чекаута (том ``/config``), плагин дерева
 ``librob_box_would_spin_on_stall_bt_node.so`` в чистом симе — из образа ``docker/sim/Dockerfile``. 11.12.2026 образ
 на песочнице был от 25.11, в его плагине не было узла ``TurnSpin`` (#4475): ``bt_navigator`` не загрузил дерево и не
 активировался, без строки о причине. Теперь образ хранит отметку исходников плагина, а боевой скрипт запуска в симе
-сверяет её с чекаутом до старта узлов.
+сверяет её с чекаутом до старта узлов. Так же — патчи Nav2 робота (#4560): с другими сим едет, но не как робот.
 
 Проверяется: что именно помечает Dockerfile, что сим зовёт проверку, а робот и ступень B стенда — нет, и как
-ведёт себя сам скрипт проверки (нужен bash; на Windows эти тесты пропускаются).
+ведёт себя сам скрипт проверки (нужен bash; на Windows эти тесты пропускаются). Отметку патчей пишет и сверяет
+``docker/sim/robot_nav2_patches.py`` — его тесты в ``test_sim_robot_nav2_patches.py``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import re
 import shutil
@@ -28,6 +30,7 @@ SIM = REPO_ROOT / "docker" / "sim"
 MAIN = REPO_ROOT / "docker" / "main"
 PLUGIN_SOURCES = MAIN / "nav2"
 CHECK = SIM / "nav2_plugin_fresh.sh"
+PATCHES_TOOL = SIM / "robot_nav2_patches.py"
 START = MAIN / "scripts" / "nav2" / "start_nav2_direct.sh"
 
 MARKER_IN_IMAGE = "/opt/rob_box/nav2_bt_plugin.sha256"
@@ -135,23 +138,43 @@ needs_bash = pytest.mark.skipif(
 )
 
 
-def _stand(tmp_path: Path, *, marker: bool = True) -> tuple:
-    """Каталог исходников, как в чекауте, и отметка, как её пишет Dockerfile (``sha256sum имена``)."""
+def _stand(tmp_path: Path, *, marker: bool = True, patches_marker: bool = True) -> tuple:
+    """Каталог исходников, как в чекауте, и отметки, как их пишет Dockerfile (плагин — ``sha256sum имена``)."""
     sources = tmp_path / "checkout_nav2"
-    sources.mkdir()
+    shutil.copytree(PLUGIN_SOURCES, sources)
     names = _copied_plugin_sources(SIM / "Dockerfile")
-    for name in names:
-        shutil.copyfile(PLUGIN_SOURCES / name, sources / name)
     marker_path = tmp_path / "image" / "nav2_bt_plugin.sha256"
     marker_path.parent.mkdir()
     if marker:
         lines = [f"{hashlib.sha256((sources / name).read_bytes()).hexdigest()}  {name}\n" for name in names]
         marker_path.write_text("".join(lines), encoding="utf-8")
+    if patches_marker:
+        lines = [f"{digest}  {name}\n" for name, digest in _patches_tool().mark(sources).items()]
+        _patches_marker(marker_path).write_text("".join(lines), encoding="utf-8")
     return sources, marker_path, names
 
 
+def _patches_tool():
+    spec = importlib.util.spec_from_file_location("robot_nav2_patches_for_check", PATCHES_TOOL)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclass со строковыми аннотациями ищет свой модуль здесь
+    spec.loader.exec_module(module)
+    return module
+
+
+def _patches_marker(marker: Path) -> Path:
+    return marker.with_name("nav2_patches.sha256")
+
+
 def _run(sources: Path, marker: Path, **extra) -> subprocess.CompletedProcess:
-    env = {**os.environ, "NAV2_PLUGIN_SOURCES": str(sources), "NAV2_PLUGIN_MARKER": str(marker), **extra}
+    env = {
+        **os.environ,
+        "NAV2_PLUGIN_SOURCES": str(sources),
+        "NAV2_PLUGIN_MARKER": str(marker),
+        "NAV2_PATCHES_MARKER": str(_patches_marker(marker)),
+        "NAV2_PATCHES_TOOL": str(PATCHES_TOOL),
+        **extra,
+    }
     return subprocess.run(["bash", str(CHECK)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
 
 
@@ -189,7 +212,7 @@ def test_missing_sources_do_not_pass_for_a_fresh_image(tmp_path):
     _sources, marker, _names = _stand(tmp_path)
     result = _run(tmp_path / "нет такого каталога", marker)
     assert result.returncode == STALE_EXIT
-    assert "исходников плагина дерева в контейнере нет" in result.stderr
+    assert "исходников Nav2 робота в контейнере нет" in result.stderr
 
 
 @needs_bash
@@ -208,3 +231,49 @@ def test_stale_plugin_may_be_allowed_explicitly_and_still_warns(tmp_path):
     result = _run(sources, marker, SIM_STALE_NAV2_PLUGIN="allow")
     assert result.returncode == 0
     assert "собран из других исходников" in result.stderr and "SIM_STALE_NAV2_PLUGIN=allow" in result.stderr
+
+
+# ── Патчи Nav2 робота (#4560) ─────────────────────────────────────────────────
+
+
+@needs_bash
+def test_changed_nav2_patch_stops_nav2_and_names_the_patch(tmp_path):
+    sources, marker, _names = _stand(tmp_path)
+    patch = sorted(sources.glob("*.patch"))[0]
+    with open(patch, "a", encoding="utf-8") as handle:
+        handle.write("\n")
+    result = _run(sources, marker)
+    assert result.returncode == STALE_EXIT
+    assert f"с другими патчами, чем в чекауте: {patch.name}\n" in result.stderr
+    assert "плагин дерева" not in result.stderr
+    assert "docker build -f docker/sim/Dockerfile" in result.stderr
+
+
+@needs_bash
+def test_changed_build_step_of_the_robot_stops_nav2_but_a_comment_does_not(tmp_path):
+    sources, marker, _names = _stand(tmp_path)
+    dockerfile = sources / "Dockerfile"
+    text = dockerfile.read_text(encoding="utf-8")
+    dockerfile.write_text(f"# новый комментарий\n{text}", encoding="utf-8")
+    assert _run(sources, marker).returncode == 0
+    assert text.count("ARG NAV2_PATCH_SET=light") == 1
+    dockerfile.write_text(text.replace("ARG NAV2_PATCH_SET=light", "ARG NAV2_PATCH_SET=full"), encoding="utf-8")
+    result = _run(sources, marker)
+    assert result.returncode == STALE_EXIT and "Dockerfile:RUN" in result.stderr
+
+
+@needs_bash
+def test_image_with_stock_nav2_does_not_start(tmp_path):
+    """Образ, собранный до #4560: плагин свежий, Nav2 — из apt без патчей робота."""
+    sources, marker, _names = _stand(tmp_path, patches_marker=False)
+    result = _run(sources, marker)
+    assert result.returncode == STALE_EXIT
+    assert "нет отметки патчей Nav2" in result.stderr and "#4560" in result.stderr
+
+
+@needs_bash
+def test_stale_patches_may_be_allowed_explicitly_and_still_warn(tmp_path):
+    sources, marker, _names = _stand(tmp_path, patches_marker=False)
+    result = _run(sources, marker, SIM_STALE_NAV2_PLUGIN="allow")
+    assert result.returncode == 0
+    assert "Nav2 в симе не тот, что на роботе" in result.stderr
