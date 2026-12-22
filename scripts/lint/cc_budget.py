@@ -13,9 +13,9 @@ not in the baseline or has grown past its recorded grandfather value.
 Scope: every Python module under the active development packages
 (``src/rob_box_voice/rob_box_voice``, ``src/rob_box_supervisor/rob_box_supervisor``,
 ``src/rob_box_mcp_tools/rob_box_mcp_tools``, ``src/rob_box_quest/rob_box_quest``,
-``src/rob_box_perception/rob_box_perception``, ``src/rob_box_telegram/rob_box_telegram``,
-``src/rob_box_core/rob_box_core``). The dialog core packages (harness, llm, dialog, music) left this repo
-with #4932: their budget is the core repository's guard (krikz/rob_box_dialog_core).
+``src/rob_box_perception/rob_box_perception``, ``src/rob_box_telegram/rob_box_telegram``). The dialog core
+packages (core, harness, llm, dialog, music) left this repo with #4932: their budget is the core repository's
+guard (krikz/rob_box_dialog_core).
 ADR-0021 explicitly applies the rule to "``dialogue_node.py`` and any new voice
 nodes in ``rob_box_voice``"; extending it to the sibling packages is the
 least-surprise scope: these are where active development is happening, and any
@@ -60,7 +60,6 @@ _PACKAGE_ROOTS = (
     # god classes also live here (MiniMaxTTSProvider.stream CC=38 ...).
     "src/rob_box_perception/rob_box_perception",
     "src/rob_box_telegram/rob_box_telegram",
-    "src/rob_box_core/rob_box_core",
 )
 DEFAULT_TARGETS: tuple[Path, ...] = tuple(REPO_ROOT / p for p in _PACKAGE_ROOTS)
 

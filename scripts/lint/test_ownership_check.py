@@ -181,7 +181,9 @@ class RealRepositoryTests(unittest.TestCase):
 
     def test_repository_ownership_is_consistent(self) -> None:
         ownership = oc.load_ownership()
-        pubs = oc.scan_publishers(oc.REPO_ROOT / "src")
+        extra, source_errors = oc.package_sources(ownership["nodes"])
+        self.assertEqual(source_errors, [], "ROS-клиенты ядра - из пакета пина (scripts/testing/install_dialog_core.sh)")
+        pubs = oc.scan_publishers(oc.REPO_ROOT / "src", extra)
         import json
 
         baseline = json.loads(oc.RUNTIME_BASELINE_FILE.read_text(encoding="utf-8"))
@@ -195,6 +197,27 @@ class RealRepositoryTests(unittest.TestCase):
         self.assertEqual(topics["/voice/speaker/result"]["writers_allowed"], ["speaker_id_node"])
         self.assertEqual(topics["/voice/speaker/result"]["type"], "rob_box_dialog_msgs/SpeakerResult")
         self.assertEqual(topics["/voice/stt/utterance"]["type"], "rob_box_dialog_msgs/Utterance")
+
+    def test_package_sources_are_the_core_ros_clients_of_seam(self) -> None:
+        """``pkg:``-источники узлов - тот же список, что сканирует seam (ROS-клиенты ядра, #4932)."""
+        nodes = oc.load_ownership()["nodes"]
+        pkg = sorted(s for node in nodes.values() for s in node.get("source") or [] if s.startswith(oc.PKG_PREFIX))
+        self.assertEqual(pkg, sorted(seam.CORE_ROS_CLIENTS))
+
+    def test_package_writer_is_named_by_its_pkg_source(self) -> None:
+        """Писатель из пакета называется ``pkg:…`` и попадает в свой узел, а не в «файл вне узлов»."""
+        extra, errors = oc.package_sources(oc.load_ownership()["nodes"])
+        self.assertEqual(errors, [])
+        pubs = oc.scan_publishers(oc.REPO_ROOT / "src", extra)
+        files = {hit.file for hit in pubs["/voice/speech/request"]}
+        self.assertIn("pkg:rob_box_core/speech_client.py", files)
+
+    def test_missing_package_source_is_an_error_not_a_skip(self) -> None:
+        nodes = {"ghost": {"owner": "x", "source": ["pkg:rob_box_no_such_pkg/client.py"]}}
+        extra, errors = oc.package_sources(nodes)
+        self.assertEqual(extra, {})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("install_dialog_core.sh", errors[0])
 
     def test_removed_string_topic_is_gone_from_code(self) -> None:
         pubs = oc.scan_publishers(oc.REPO_ROOT / "src")

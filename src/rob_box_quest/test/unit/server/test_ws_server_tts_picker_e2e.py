@@ -13,7 +13,7 @@ meta-quest-api.md §4.1-4.5 + каталогом ``rob_box_core.bridge_protocol`
         → ``preview_voice_audio`` × N + ``preview_voice_done`` /
           ``preview_voice_error``
 
-Контракт (SOT = ``src/rob_box_core/rob_box_core/bridge_protocol.py``,
+Контракт (SOT = ``rob_box_core.bridge_protocol`` ядра по пину, #4932;
 генератор TS = ``tools/gen_bridge_protocol_ts.py``):
 
   * Event ``voice_list`` (не ``voices_list`` — это была описка автора задачи;

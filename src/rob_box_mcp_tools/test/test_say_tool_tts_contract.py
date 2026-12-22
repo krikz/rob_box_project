@@ -7,7 +7,7 @@
 (SSML строит ``Utterance``), агент — ``operator``.
 
 Запуск:
-    PYTHONPATH=src/rob_box_mcp_tools:src/rob_box_core \\
+    PYTHONPATH=src/rob_box_mcp_tools \\
         pytest src/rob_box_mcp_tools/test/test_say_tool_tts_contract.py -v
 """
 

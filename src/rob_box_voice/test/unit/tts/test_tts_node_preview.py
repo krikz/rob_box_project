@@ -24,7 +24,7 @@
    §tts_node sibling-headset).
 
 Запуск:
-    PYTHONPATH=src/rob_box_voice:src/rob_box_core \\
+    PYTHONPATH=src/rob_box_voice \\
         pytest src/rob_box_voice/test/unit/tts/test_tts_node_preview.py -v
 """
 

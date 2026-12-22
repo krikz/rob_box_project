@@ -25,9 +25,7 @@ import pytest
 #
 # Ядро диалога — пакет пина ``rob-box-dialog-core`` (#4932): в CI его ставит
 # scripts/testing/install_dialog_core.sh, и тесты пакета идут на нём, как
-# образ голоса. Копию ядра из ``src/`` кладём в sys.path, только если пакета
-# пина в окружении нет (dev-машина без него). Раньше копия вставала первой
-# всегда и перекрывала пакет пина и в CI.
+# образ голоса. Копии ядра в ``src/`` нет; на dev-машине — тот же скрипт.
 _SRC_DIR = Path(__file__).resolve().parents[2]
 
 # Каталог тулов - данные продукта (#4932 шаг 3): хосты на роботе читают /config/tool_catalog.json (env
@@ -38,32 +36,9 @@ _TOOL_CATALOG = Path(os.environ.get("ROB_BOX_REPO_ROOT") or _SRC_DIR.parent) / "
 if _TOOL_CATALOG.is_file():
     os.environ.setdefault("ROB_BOX_TOOL_CATALOG", str(_TOOL_CATALOG))
 
-_CORE_DISTRIBUTION = "rob-box-dialog-core"
 _ROBOT_SIBLINGS = ("rob_box_voice", "rob_box_nav_common")
-#: Из копии ядра в монорепо осталась только src/rob_box_core (её держат образы Main); остальное ядро - только пакетом
-#: пина (#4932).
-_CORE_SIBLINGS = ("rob_box_core",)
 
-
-def _core_package_installed() -> bool:
-    """Стоит ли пакет пина ядра (его ставит install_dialog_core.sh)."""
-    from importlib import metadata
-
-    try:
-        metadata.distribution(_CORE_DISTRIBUTION)
-    except metadata.PackageNotFoundError:
-        return False
-    return True
-
-
-def _siblings_from_checkout() -> tuple:
-    """Соседи из чекаута: робот всегда, копия ядра — только без пакета пина."""
-    if _core_package_installed():
-        return _ROBOT_SIBLINGS
-    return _ROBOT_SIBLINGS + _CORE_SIBLINGS
-
-
-for _pkg in _siblings_from_checkout():
+for _pkg in _ROBOT_SIBLINGS:
     _pkg_root = str(_SRC_DIR / _pkg)
     _present = Path(_pkg_root, _pkg, "__init__.py").is_file()
     if _present and _pkg_root not in sys.path:

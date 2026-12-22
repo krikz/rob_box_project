@@ -737,11 +737,10 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
             || echo "::warning::minisign не поставился"
 
-      - name: Dialog core from the Dockerfile pin, without the src/ copy (#4932)
+      - name: Dialog core from the Dockerfile pin (#4932)
+        # Копии ядра в src/ нет (#4932): доли идут на пакете пина, как образы робота.
         run: |
           bash scripts/testing/install_dialog_core.sh
-          # Остальных пакетов ядра в src/ нет с #4932; копию rob_box_core пока держат образы Main.
-          rm -rf src/rob_box_core
 
       - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
         env:
@@ -778,9 +777,9 @@ jobs:
           # (знание диалога) читают ядро из пакета пина Dockerfile голоса.
           bash scripts/testing/install_dialog_core.sh
 
-      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the seven
+      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the six
       # active packages (rob_box_voice, rob_box_supervisor, rob_box_mcp_tools, rob_box_quest,
-      # rob_box_perception, rob_box_telegram, rob_box_core; see _PACKAGE_ROOTS in cc_budget.py;
+      # rob_box_perception, rob_box_telegram; see _PACKAGE_ROOTS in cc_budget.py;
       # ядро диалога - в своём репозитории, #4932). Hard gate (no continue-on-error) —
       # new code with CC>15 (CC>20 for __init__) must fail the lint. Existing
       # over-limit methods are grandfathered in scripts/lint/cc_budget_baseline.json
