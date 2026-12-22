@@ -6,6 +6,7 @@
 """
 
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -125,6 +126,10 @@ class Bot:
         self.calls.append(("deleteMessage", message_id))
         return {"ok": True}
 
+    def edit_message_text(self, chat_id, message_id, text, keyboard=None, parse_mode=None):
+        self.calls.append(("editMessageText", text))
+        return {"ok": True, "result": {"message_id": message_id}}
+
 
 def test_a_reworked_draft_replaces_the_old_one_instead_of_a_second_post(tmp_path, monkeypatch):
     monkeypatch.setenv("STUDIO_TMP", str(tmp_path / "run"))
@@ -149,3 +154,56 @@ def test_a_reworked_draft_replaces_the_old_one_instead_of_a_second_post(tmp_path
     assert ("deleteMessage", 410) in bot.calls, "прежний черновик убран из чата"
     post["replaces"] = "p9"
     assert agent.deliver(Bot(), state_path, root, post, out=lambda *_: None) != "p9", "вышедший пост не переписывается"
+
+
+def test_a_draft_outside_the_task_is_not_replaced(tmp_path, monkeypatch):
+    """Проба 22.12: просьба не о черновике, агент написал replaces чужого s20261222 — студия делает новый пост."""
+    monkeypatch.setenv("STUDIO_TMP", str(tmp_path / "run"))
+    monkeypatch.setattr(cs, "SHIFU_CHAT_ID", 1)
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"posts": {"s20261222": draft("s20261222", time.time(), 395)}}), encoding="utf-8")
+    root = tmp_path / "jobs" / "a20261222-2000"
+    (root / "out").mkdir(parents=True)
+    post = {"title": "Мастерская глазами мухи", "body_html": "<b>Мастерская глазами мухи</b>\n\n#роббокс",
+            "tags": ["#роббокс"], "media_path": "", "replaces": "s20261222"}  # fmt: skip
+    bot = Bot()
+    assert agent.deliver(bot, state_path, root, post, out=lambda *_: None, allowed=[]) == "p20261222-2000"
+    assert ("deleteMessage", 395) not in bot.calls
+    saved = json.loads(state_path.read_text(encoding="utf-8"))["posts"]
+    assert saved["s20261222"]["title"] == "Черновик s20261222", "чужой черновик не тронут"
+
+
+def test_without_a_target_the_task_has_no_drafts(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "JOBS", tmp_path / "jobs")
+    monkeypatch.setattr(agent, "engine_ready", lambda run=None: "")
+    monkeypatch.setattr(cs, "SHIFU_CHAT_ID", 1)
+    original = agent.sp.Progress.__init__
+
+    def fast(self, *args, **kwargs):
+        kwargs.setdefault("min_interval", 0.0)
+        kwargs.setdefault("sleep", lambda _s: None)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(agent.sp.Progress, "__init__", fast)
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"posts": {"s20261222": draft("s20261222", time.time(), 395)}}), encoding="utf-8")
+    prompts = []
+
+    def runner(cmd, **kwargs):
+        root = Path(cmd[cmd.index("--in") + 1])
+        prompts.append((root / "prompt.md").read_text(encoding="utf-8"))
+        (root / "out" / "answer.txt").write_text("Сделал.", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    window = {"percent": 0, "week": 10, "reset": "20:00 UTC", "seconds": 100}
+    agent.handle(Bot(), state_path, [REQUEST], [], lambda *_: None, runner=runner, quota=lambda: window)
+    agent.handle(Bot(), state_path, ["сделай его короче"], [], lambda *_: None, runner=runner, quota=lambda: window,
+                 targets=["s20261222"])  # fmt: skip
+    assert "Черновики на обсуждении" not in prompts[0], "просьба не о черновике — черновиков в задаче нет"
+    assert "s20261222 «Черновик s20261222» — Шифу говорит о нём" in prompts[1]
+
+
+def test_the_brief_keeps_the_agent_on_the_task():
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    for rule in ("Сначала сделай, потом проверяй", "Ты не видишь картинок и видео", "Код студии не изучай"):
+        assert rule in brief
