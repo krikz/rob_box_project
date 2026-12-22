@@ -5,13 +5,11 @@
 """
 
 import json
-import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src" / "rob_box_dialog"))
+from rob_box_dialog import knowledge as kn
 
-from rob_box_dialog import knowledge as kn  # noqa: E402
+REPO = Path(__file__).resolve().parents[3]
 
 PROFILE = REPO / "sound_pack" / "chimera" / "profile.json"
 

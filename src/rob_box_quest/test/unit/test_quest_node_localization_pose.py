@@ -17,7 +17,7 @@
   acceptance #2618: убираем busy-loop в покое.
 
 Запуск:
-    PYTHONPATH=src/rob_box_quest:src/rob_box_core:src/rob_box_harness \\
+    PYTHONPATH=src/rob_box_quest:src/rob_box_core \\
         pytest src/rob_box_quest/test/unit/test_quest_node_localization_pose.py -v
 """
 

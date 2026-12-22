@@ -126,7 +126,7 @@ wake_voice() {
 # Yandex и Silero на этом канале дают те же 0.8-0.9 внутри мужского/женского регистра: четвёрку не собирают.
 # Гендер: у Гриши и Валеры теперь женские голоса - реплики в сценариях обязаны быть в женском роде.
 #
-# Каталоги-источники — src/rob_box_dialog_host/rob_box_dialog_host/tts_voice_registry.py
+# Каталоги-источники — rob_box_dialog_host/tts_voice_registry.py пакета ядра (krikz/rob_box_dialog_core)
 # (PROVIDER_VOICES). Голос, который уже native для провайдера, не трогаем:
 # так можно задать --voice aidar / --voice Russian_CrazyQueen напрямую.
 #

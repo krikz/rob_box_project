@@ -1,5 +1,7 @@
 # MiniMax TTS — руководство пользователя
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 > Гайд по подключению `MiniMaxTTSProvider` к роботу и его использованию
 > в коде и ROS2-нодах. Архитектурный контракт и решения описаны в
 > [`docs/architecture/minimax-tts-architecture.md`](../architecture/minimax-tts-architecture.md)
@@ -27,7 +29,7 @@
 ## 1. Что такое MiniMax TTS в контексте Rob Box
 
 `MiniMaxTTSProvider` — реализация абстрактного `TTSProvider` (см.
-[`src/rob_box_llm/rob_box_llm/tts.py`](../../src/rob_box_llm/rob_box_llm/tts.py))
+[`src/rob_box_llm/rob_box_llm/tts.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/tts.py))
 поверх HTTP-эндпоинта `POST https://api.minimax.io/v1/t2a_v2`.
 Провайдер добавляет **третий опциональный канал синтеза речи** в ROS2-ноду
 `tts_node` (пакет `rob_box_voice`) рядом с уже существующими Yandex Cloud
@@ -193,7 +195,7 @@ ros2 launch rob_box_voice voice_assistant.launch.py provider:=minimax
 > **Примечание:** Любое другое значение (включая `ru-RU`, `en-US`) будет
 > передано в API «как есть». Если MiniMax его не распознает — получите
 > `TTSBadRequestError`. См. `_LANGUAGE_ALIASES` в
-> [`src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`](../../src/rob_box_llm/rob_box_llm/providers/minimax_tts.py).
+> [`src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/providers/minimax_tts.py).
 
 ### Голоса
 
@@ -572,9 +574,9 @@ Bearer eyJhbG...`.
 * [`docs/adr/0002-minimax-provider.md`](../adr/0002-minimax-provider.md) — родительский ADR по провайдеру MiniMax (LLM + TTS).
 * [`docs/architecture/minimax-provider.md`](../architecture/minimax-provider.md) — обзорный архитектурный документ.
 * [`docs/diagrams/minimax-tts-sequence.mmd`](../diagrams/minimax-tts-sequence.mmd) — sequence-диаграмма вызова.
-* [`src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`](../../src/rob_box_llm/rob_box_llm/providers/minimax_tts.py) — реализация провайдера.
-* [`src/rob_box_llm/rob_box_llm/tts.py`](../../src/rob_box_llm/rob_box_llm/tts.py) — ABC и value-objects.
-* [`src/rob_box_llm/rob_box_llm/errors.py`](../../src/rob_box_llm/rob_box_llm/errors.py) — иерархия `TTSError`.
+* [`src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/providers/minimax_tts.py) — реализация провайдера.
+* [`src/rob_box_llm/rob_box_llm/tts.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/tts.py) — ABC и value-objects.
+* [`src/rob_box_llm/rob_box_llm/errors.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/errors.py) — иерархия `TTSError`.
 * [`src/rob_box_voice/rob_box_voice/tts_node.py`](../../src/rob_box_voice/rob_box_voice/tts_node.py) — ROS2 wire-in (`tts_node.py:34-47, 158-202, 293-305, 608-622, 924-977`).
 * [`docker/sound/config/voice_assistant/tts_node.yaml`](../../docker/sound/config/voice_assistant/tts_node.yaml) — основной конфиг voice-ассистента (секция `tts_node`).
 * [`src/rob_box_voice/launch/voice_assistant.launch.py`](../../src/rob_box_voice/launch/voice_assistant.launch.py) — launch с `provider:=minimax`.

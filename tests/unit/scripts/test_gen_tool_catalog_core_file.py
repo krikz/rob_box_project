@@ -1,9 +1,9 @@
-"""Генератор каталога тулов читает модули ядра из копии, а без неё - из пакета пина (#4932 шаг 3).
+"""Генератор каталога тулов читает модули ядра из поставленного пакета пина (#4932).
 
 ``tools/gen_tool_catalog.py`` берёт из ядра диалога словари для схем тулов (``KNOWN_ANIMATIONS`` - enum
-``play_animation``/``speak_text``, схема лица, ``GEN_KINDS``, предложение Химеры). Пока копия ``src/<пакет>/<пакет>``
-(= тег пина) есть - из неё: каталог не зависит от того, какое ядро стоит у разработчика. Копия уйдёт - из поставленного
-пакета ``rob-box-dialog-core``, и только той версии, что в пине Dockerfile голоса: иначе каталог разошёлся бы с CI.
+``play_animation``/``speak_text``, схема лица, ``GEN_KINDS``, предложение Химеры). Копии ``src/<пакет>`` в монорепо
+нет: файлы - из пакета ``rob-box-dialog-core``, и только той версии, что в пине Dockerfile голоса: иначе каталог
+разошёлся бы с CI.
 """
 
 from __future__ import annotations
@@ -46,14 +46,7 @@ def _no_copy(gen, monkeypatch, tmp_path: Path, pin: str = "0.7.95") -> Path:
     return site
 
 
-def test_the_copy_comes_first_while_it_exists(gen):
-    copy = REPO / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
-    if not copy.exists():
-        pytest.skip("копии ядра в чекауте уже нет")
-    assert gen.core_file("rob_box_dialog", "knowledge.py") == copy
-
-
-def test_without_the_copy_the_pinned_package_is_read(gen, monkeypatch, tmp_path):
+def test_the_pinned_package_is_read(gen, monkeypatch, tmp_path):
     site = _no_copy(gen, monkeypatch, tmp_path)
     monkeypatch.setattr(metadata, "distribution", lambda name: _Distribution(site, "0.7.95"))
 
@@ -68,7 +61,7 @@ def test_another_core_version_is_refused(gen, monkeypatch, tmp_path):
         gen.core_file("rob_box_dialog", "knowledge.py")
 
 
-def test_no_copy_and_no_package_names_the_fix(gen, monkeypatch, tmp_path):
+def test_no_package_names_the_fix(gen, monkeypatch, tmp_path):
     _no_copy(gen, monkeypatch, tmp_path)
 
     def missing(name):

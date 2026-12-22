@@ -8,7 +8,7 @@ stt_node, telegram, грип) проверяют payload одной функци
 ``rob_box_mcp_tools/test/test_say_tool_tts_contract.py``.
 
 Запуск:
-    PYTHONPATH=src/rob_box_voice:src/rob_box_core:src/rob_box_harness:src/rob_box_llm \\
+    PYTHONPATH=src/rob_box_voice:src/rob_box_core \\
         pytest src/rob_box_voice/test/unit/tts/test_tts_request_contract.py -v
 """
 

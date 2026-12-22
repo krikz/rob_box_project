@@ -37,7 +37,7 @@ WHY_LIMIT = 300  # поле why: короткое «почему так» для
 API_URL = "https://api.minimax.io/v1/chat/completions"
 
 # Модели MiniMax и их «мышление» (проверено вживую 06.11.2026, см. также
-# src/rob_box_llm/rob_box_llm/providers/minimax.py::apply_model_thinking):
+# rob_box_llm/providers/minimax.py::apply_model_thinking пакета ядра krikz/rob_box_dialog_core):
 #
 #   MiniMax-M3           — thinking выключается: thinking={"type": "disabled"}
 #   MiniMax-M3.1-Flash   — thinking выключить НЕЛЬЗЯ (HTTP 400), модель требует

@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import importlib.util
 import json
 import subprocess
@@ -70,20 +71,14 @@ DEFAULT_TARGETS: tuple[Path, ...] = (REPO_ROOT / "src",)
 
 
 def _core_file(package: str, *parts: str) -> Path:
-    """Исходник модуля ядра диалога: копия ``src/<пакет>/<пакет>/…`` (= тег пина), пока она есть, иначе - файл
-    поставленного пакета ``rob-box-dialog-core`` (#4932 шаг 3: копия уходит). Ни того ни другого - путь копии: гард
-    упадёт на чтении с понятным путём."""
-    copy = REPO_ROOT / "src" / package / package / Path(*parts)
-    if copy.exists():
-        return copy
-    import importlib.util  # noqa: PLC0415 - нужен только без копии
-
+    """Исходник модуля ядра диалога - файл поставленного пакета ``rob-box-dialog-core`` (копии ``src/<пакет>`` в
+    монорепо нет с #4932). Пакета нет - путь с подсказкой: гард упадёт на чтении с понятным именем."""
     spec = importlib.util.find_spec(package)
     for location in list(spec.submodule_search_locations or []) if spec else []:
         candidate = Path(location).joinpath(*parts)
         if candidate.exists():
             return candidate
-    return copy
+    return REPO_ROOT / f"нет пакета ядра {package} - scripts/testing/install_dialog_core.sh" / Path(*parts)
 
 
 KNOWLEDGE_FILE = _core_file("rob_box_dialog", "knowledge.py")
@@ -520,6 +515,35 @@ def _resolve_self_method_call(
     ):
         return None
     return method_import_map.get(func.attr)
+
+
+#: Пакеты ядра диалога, которых в ``src/`` нет с #4932. Хосты робота импортируют из них константы топиков
+#: (``rob_box_dialog_host.music_player_state.MUSIC_STATE_TOPIC`` и т. п.): индекс констант берётся из поставленного
+#: пакета пина, сами топики в ядре не ищутся (ROS-граф объявляют хосты).
+CORE_PACKAGES: tuple[str, ...] = ("rob_box_dialog", "rob_box_dialog_host", "rob_box_harness", "rob_box_llm", "rob_box_music")
+
+
+@functools.lru_cache(maxsize=1)
+def _installed_core_module_consts() -> dict[str, dict[str, str | None]]:
+    """``dotted.module`` -> константы модуля для пакетов ядра из site-packages (пакета нет - пусто)."""
+    index: dict[str, dict[str, str | None]] = {}
+    for package in CORE_PACKAGES:
+        spec = importlib.util.find_spec(package)
+        for location in list(spec.submodule_search_locations or []) if spec else []:
+            root = Path(location)
+            for path in sorted(root.rglob("*.py")):
+                rel = path.relative_to(root).with_suffix("")
+                if any(part in _SKIP_DIR_NAMES or part == "test" for part in rel.parts):
+                    continue
+                parts = [package, *rel.parts]
+                if parts[-1] == "__init__":
+                    parts = parts[:-1]
+                try:
+                    tree = _parse(path)
+                except SyntaxError:
+                    continue
+                index.setdefault(".".join(parts), _module_consts(tree))
+    return index
 
 
 def _module_dotted_name(path: Path) -> str | None:
@@ -1121,6 +1145,8 @@ def scan_files(files: list[Path]) -> SeamScan:
         dotted = _module_dotted_name(path)
         if dotted:
             all_module_consts[dotted] = module_consts
+    for dotted, module_consts in _installed_core_module_consts().items():
+        all_module_consts.setdefault(dotted, module_consts)
 
     # Relative imports of whole modules (``from .core import identity_question``)
     # need the full module index, so they are added after pass 1 (PR-15 #3711:

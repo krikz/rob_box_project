@@ -134,6 +134,19 @@ def _test_summary_needs(workflow: str) -> str:
     raise AssertionError("needs: у test-summary не найден")
 
 
+def test_summary_waits_for_every_job_of_the_workflow():
+    """Красное задание, которого сводка не ждёт, оставило бы её зелёной (перенесено из
+    tests/unit/test_music_tests_have_their_own_job.py: задание музыки ушло вместе с копией ядра, #4932)."""
+    import re
+
+    workflow = (REPO_ROOT / ".github" / "workflows" / "G-Run Tests.yml").read_text(encoding="utf-8")
+    jobs_section = workflow[workflow.index("\njobs:\n"):]
+    jobs = set(re.findall(r"^  ([a-z0-9-]+):\s*$", jobs_section, re.M))
+    needs_line = _test_summary_needs(workflow)
+    needs = {name.strip() for name in needs_line.split("[", 1)[1].rstrip("]").split(",")}
+    assert needs == jobs - {"test-summary"}
+
+
 def test_push_success_is_not_called_not_run():
     text, code = test_summary.render_summary("push", REQUIRED, "success")
     assert code == 0

@@ -27,7 +27,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 #: Набор §4.1 — данные движка робота (``rob_box_mcp_tools``), а не ядра: с #4932 шаг 1 он живёт рядом со своими
-#: тестами, копия ядра в ``src/rob_box_music`` уходит.
+#: тестами (копии ядра ``src/rob_box_music`` в монорепо нет).
 DATASET = REPO / "src" / "rob_box_mcp_tools" / "test" / "data" / "music_requests.yaml"
 #: ``top.known`` в наборе (#3577): выбранное узнаваемо — признак ``known`` не ниже (10 тыс. просмотров PDMX или хук).
 KNOWN_MIN = 0.5

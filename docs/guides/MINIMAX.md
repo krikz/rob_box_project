@@ -1,5 +1,7 @@
 # MiniMax (LLM) — руководство пользователя
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 > Гайд по подключению `MiniMaxProvider` (text + vision) к потребителям
 > `rob_box_llm`. Архитектурный контракт и решения — в
 > [`architecture/minimax-provider.md`](../../architecture/minimax-provider.md)
@@ -34,7 +36,7 @@
 ## 1. Что такое MiniMax в контексте `rob_box_llm`
 
 `MiniMaxProvider` — адаптер существующего абстрактного порта `LLMProvider`
-(см. [`src/rob_box_llm/rob_box_llm/provider.py`](../../src/rob_box_llm/rob_box_llm/provider.py))
+(см. [`src/rob_box_llm/rob_box_llm/provider.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/provider.py))
 поверх OpenAI-compatible endpoint `https://api.minimax.io/v1/chat/completions`.
 Модель по умолчанию — **`MiniMax-M3`** (vision-capable, text + tools + streaming).
 

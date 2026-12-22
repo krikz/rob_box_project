@@ -59,11 +59,13 @@ def _load_real_voice_memory_class():
     SQLite file, so it cannot risk running against a stub — load the
     module by path instead of by name, bypassing ``sys.modules`` entirely.
     ``voice_memory.py`` has no package-relative imports, so this is safe.
+
+    Файл - из поставленного пакета ядра (пин Dockerfile голоса, ``scripts/testing/install_dialog_core.sh``):
+    копии ``src/rob_box_dialog_host`` в монорепо нет с #4932. Путь даёт metadata дистрибутива, без импорта.
     """
-    src = (
-        Path(__file__).resolve().parents[3]
-        / "src" / "rob_box_dialog_host" / "rob_box_dialog_host" / "voice_memory.py"  # ADR-0167 Ш1г-1
-    )
+    from importlib import metadata
+
+    src = Path(str(metadata.distribution("rob-box-dialog-core").locate_file("rob_box_dialog_host/voice_memory.py")))
     spec = importlib.util.spec_from_file_location("_real_voice_memory_2781", src)
     mod = importlib.util.module_from_spec(spec)
     assert spec and spec.loader

@@ -1,5 +1,7 @@
 # ROS 2 Audio Contract — MiniMax TTS → Speaker
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 > **Спецификация** (не ADR) контракта аудиопотока от MiniMax TTS API
 > до физического динамика ROS 2-узла. Зафиксированные параметры
 > контракта (PCM-формат, топики, QoS) задокументированы в

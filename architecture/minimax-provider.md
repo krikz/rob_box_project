@@ -1,5 +1,7 @@
 # Архитектура подключения MiniMax-провайдера
 
+> Код провайдеров (`rob_box_llm`) живёт в репозитории ядра [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_llm/…` ниже — в нём (копия в этом репо удалена, #4932).
+
 > Проектный документ для PR [#907](https://github.com/krikz/rob_box_project/pull/907).
 > Архитектурное решение зафиксировано в [ADR-0002](../docs/adr/0002-minimax-provider.md).
 

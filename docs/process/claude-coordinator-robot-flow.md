@@ -206,4 +206,4 @@ flowchart LR
 - `docs/music/arranger_theory_audit_2026-10-07.md`,
   `docs/music/acceptance_styles_2026-10-08.md` — образцы аудита и
   приёмки.
-- `src/rob_box_music/test/conftest.py` — бюджет времени тестов в CI.
+- `src/rob_box_music/test/conftest.py` репозитория ядра krikz/rob_box_dialog_core — бюджет времени тестов в CI. <!-- stale-paths: ignore -->

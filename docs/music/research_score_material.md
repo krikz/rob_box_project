@@ -1,5 +1,7 @@
 # Исследование: что в реальных партитурах умеет аранжировка и чего не умеет наш v2 (ADR-0154)
 
+> Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
+
 Дата: 2026-10-06. Автор: Claude Code (шисюн). Код сверен на `origin/develop` @ `0fa50bc8c`.
 
 ## 1. Выборка и способ

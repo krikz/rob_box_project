@@ -18,7 +18,7 @@ from rob_box_dialog_host.media_phrases import composer_missing_error, composer_m
 
 from .test_engine_session import _rig
 from .test_piece_fail_open import Scores, _material, _tools
-from melodies import CHROMATIC, LONG, SHORT  # noqa: E402  (путь добавлен test_piece_fail_open)
+from .melodies import CHROMATIC, LONG, SHORT
 
 VALKYRIES = {"rideofth": ("Ride Of The Valkyries", LONG, "Wagner"),
              "valkyrie": ("Valkyrie", SHORT, "In Development"),

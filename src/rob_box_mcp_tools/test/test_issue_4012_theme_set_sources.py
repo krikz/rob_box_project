@@ -4,15 +4,13 @@
 Живой сет ``gen64903`` (24.10, «сет в стиле Stranger Things»): годность партитур темы к эталону RTTTL — 0.96 (барабанная
 партия, первая в поиске), 1.00, 1.00, 0.96, 1.00; ``pick_score`` брал первую подошедшую (0.96), срез
 ``SET_COVER_MATERIALS`` резал материалы до ранжирования, все 10 слотов сета — каверы одной партитуры. Материалы здесь —
-синтетические (``test_harmony_material.synthetic``): годность считает настоящий ``hook.theme_fit``.
+синтетические (``harmony_synthetic.synthetic``): годность считает настоящий ``hook.theme_fit``.
 """
 
 from __future__ import annotations
 
 import logging
-import sys
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,10 +26,8 @@ from rob_box_music.choice import DeterministicChooser
 from rob_box_music.model import PitchEvent
 from rob_box_music.source import CoverWork, SourceAsk, cover_slot
 
+from .harmony_synthetic import synthetic
 from .test_adr0158_pr8_gen_set import Kie, _lib, fake_ffmpeg
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "rob_box_music" / "test"))
-from test_harmony_material import synthetic  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

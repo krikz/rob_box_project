@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[3]
@@ -63,8 +64,16 @@ def pin_from_dockerfile(repo: Path = _REPO) -> str:
     return pin
 
 
-def src_dirs(repo: Path = _REPO) -> list[Path]:
-    return [repo / "src" / name for name in _CORE_TOPS]
+def synthetic_src(root: Path) -> list[Path]:
+    """``<root>/src/rob_box_dialog`` в форме копии ядра в чекауте - для отрицательного контроля подмены.
+
+    Настоящей копии в монорепо нет с #4932 (шаг 4): контроль подсовывает синтетическую, как раньше подсовывал
+    настоящую. Проба обязана узнать ``src/<пакет ядра>`` и упасть с «подмена».
+    """
+    package = root / "src" / "rob_box_dialog" / "rob_box_dialog"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text('"""Синтетическая копия ядра: контроль подмены."""\n', encoding="utf-8")
+    return [root / "src" / "rob_box_dialog"]
 
 
 def probe(python: str, pin: str, planted: list[Path] | None = None) -> subprocess.CompletedProcess[str]:
@@ -206,7 +215,8 @@ def main(argv: list[str] | None = None) -> int:
     if "--missing-import" in args:
         return _missing_import_control(str(require_prefix()), pin)
     if "--substitution" in args:
-        got = probe(sys.executable, "local-src", planted=src_dirs())
+        with tempfile.TemporaryDirectory() as tmp:
+            got = probe(sys.executable, "local-src", planted=synthetic_src(Path(tmp)))
         sys.stdout.write(got.stdout)
         sys.stderr.write(got.stderr)
         if got.returncode == 0 or "подмена" not in (got.stdout + got.stderr):
