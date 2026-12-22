@@ -349,6 +349,7 @@ motion.rejected.lock_unknown: ["Не вижу замок, не поеду."]
 # (#4495): те же причины, что у поездки к точке (motion.not_reached.localization_*), но точки нет. Без этих строк
 # звучало бы «Не доехал: движение отменили.» (Nav2 отвечает CANCELED) или общее «Не могу поехать.».
 motion.rejected.localization_guard: ["Не доехал: потерял, где нахожусь на карте, — стою."]
+motion.rejected.goal_stalled: ["Не доехал: к точке не пробраться — остановился."]
 motion.rejected.localization_lost: ["Не уверен, что доехал: потерял, где нахожусь на карте."]
 # Итог поездки к точке (#4344, knowledge.NAV_TOOL_PHRASES): по данным исхода тула, {target} - точка словами.
 motion.already_there: ["Я уже на точке {target}."]
@@ -363,6 +364,7 @@ motion.not_reached.unknown_status: ["Не уверен, что доехал до
 motion.not_reached.unknown_target: ["Не знаю точку {target}."]
 motion.not_reached.localization_lost: ["Не уверен, что доехал до точки {target}: потерял, где нахожусь на карте."]
 motion.not_reached.localization_guard: ["Не доехал до точки {target}: потерял, где нахожусь на карте, — стою."]
+motion.not_reached.goal_stalled: ["Не доехал до точки {target}: к ней не пробраться — остановился."]
 motion.not_reached.lock_held: ["Руль занят, не поеду к точке {target}."]
 motion.not_reached.lock_unknown: ["Не вижу замок, не поеду к точке {target}."]
 # Подъезд к человеку в кадре (rob_box_project#6035, knowledge.APPROACH_TOOL_PHRASES): по данным исхода тула. {name} - имя

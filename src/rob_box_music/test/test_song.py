@@ -74,6 +74,22 @@ def test_song_bass_sounds_at_its_written_pitch():
     assert lead == sorted(p.midi for p in track.parts["lead"].pitches)
 
 
+def test_song_bass_keeps_the_amp_the_owner_heard():
+    """rob_box_project#6593: уровень баса песни выведен из замера ``bass``, а не записан числом. ``amp`` баса песни —
+    тот, что владелец слушал 20.12 (−38 по модели того дня, −24.4 при 0.4); перемер ``bass`` его не сдвигает."""
+    from rob_box_music.arrange import mix
+
+    heard_level, heard_model_db = kn.SONG_BASS_HEARD
+    assert (heard_level, heard_model_db) == (-38.0, -24.4)
+    heard_amp = 0.4 * 10.0 ** ((heard_level - heard_model_db) / 20.0)
+    track = song_track(material(), seed=1)
+    assert track.parts["bass"].synth_or_sample == "bass" and kn.AMP_EXPONENT.get("bass", 1.0) == 1.0
+    assert mix.level_amp("bass", track.parts["bass"]) == pytest.approx(heard_amp, rel=1e-3)
+    measured = kn.LAYER_MEASURED_DB["bass"][1]["bass"]
+    assert kn.SONG_ROLE_LEVEL_DB["bass"] == round(heard_level + measured - heard_model_db, 2)
+    assert (measured, kn.SONG_ROLE_LEVEL_DB["bass"]) == (-20.81, -34.41), "замер 20.12 на высоте нот — уровень прежний"
+
+
 def test_octave_drop_table_matches_the_synthdefs():
     """Таблица ``SYNTH_OCTAVE_DROP`` — то, что делает SynthDef renardo: ``freq / 4`` — две октавы вниз."""
     renardo_lib = pytest.importorskip("renardo_lib")

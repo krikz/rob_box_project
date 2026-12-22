@@ -60,3 +60,16 @@ def test_malformed_seed_is_rejected(seeds_file, bad):
     seeds_file([bad])
     with pytest.raises(ValueError):
         w.theme_seeds()
+
+
+def test_grieg_word_forms_and_the_short_title_link_to_the_mountain_king():
+    """rob_box_project#6831: «сыграй горного короля Грига» — падеж «Грига» и название без «в пещере» не совпадали
+    с семенами (целые слова), хуков не было, и слово «короля» увело выбор к чужому композитору. Формы — целыми
+    словами, не началом «григ*»: оно поймало бы «Григорий»."""
+    pairs = dict(w.alias_pairs())
+    for phrase in ("в пещере горного короля", "горного короля", "горный король", "григ", "грига", "григу", "григом"):
+        assert pairs[phrase] == "mountain king", phrase
+    assert w.word_links("григорий") == () and "григорий" not in pairs
+    assert w.ru_phrase_by_query()["mountain king"] == "в пещере горного короля", "озвучка названия — полная фраза"
+    order = [p for p, _q in w.alias_pairs()]
+    assert order.index("в пещере горного короля") < order.index("горного короля"), "длинная фраза заменяется первой"

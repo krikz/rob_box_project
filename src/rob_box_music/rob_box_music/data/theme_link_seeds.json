@@ -62,6 +62,42 @@
    ]
   },
   {
+   "phrase": "грига",
+   "queries": [
+    "mountain king"
+   ]
+  },
+  {
+   "phrase": "григу",
+   "queries": [
+    "mountain king"
+   ]
+  },
+  {
+   "phrase": "григом",
+   "queries": [
+    "mountain king"
+   ]
+  },
+  {
+   "phrase": "григе",
+   "queries": [
+    "mountain king"
+   ]
+  },
+  {
+   "phrase": "горного короля",
+   "queries": [
+    "mountain king"
+   ]
+  },
+  {
+   "phrase": "горный король",
+   "queries": [
+    "mountain king"
+   ]
+  },
+  {
    "phrase": "тетрис",
    "queries": [
     "tetris"

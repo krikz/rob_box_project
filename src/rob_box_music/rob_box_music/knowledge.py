@@ -2521,12 +2521,20 @@ def synth_lift_semitones(synth: str) -> int:
     return 12 * SYNTH_OCTAVE_DROP.get(synth, 0) + SYNTH_ROOT_LIFT.get(synth, 0)
 
 
+#: Бас песни, который владелец слушал 20.12 без замечаний (#3526): уровень −38 по модели громкости ``bass`` того дня —
+#: −24.4 при 0.4, замер на опущенной на две октавы высоте; звучал он уже на высоте нот (0.7.191). ``amp`` этого баса —
+#: опора песни: при перемере ``bass`` (:data:`LAYER_MEASURED_DB`) уровень песни сдвигается на ту же разницу, а ``amp``
+#: и звук остаются прежними (rob_box_project#6593). Число уровня руками не правится.
+SONG_BASS_HEARD: Tuple[float, float] = (-38.0, -24.4)
 #: Уровни песни поверх стиля песни (клуба): тема впереди, бас под ней. Лид −44 — потолок ``pluck`` (−43.8).
 #: Бас −38 в старой шкале и лид ``pluck`` −44: RMS бас −31.7, лид −35.9, пэд −42.3 dBFS — вариант, который владелец
 #: слушал 20.12 без замечаний; при басе −42 и лиде ``marimba`` (−49.0 dBFS) — «маримбу не слышно» (#3526).
-#: Тот вариант считался по модели громкости ``bass`` на опущенной высоте (−24.4 при 0.4), а звучал на высоте нот.
-#: С перемером на высоте нот (−20.81, rob_box_project#6593) тот же ``amp`` — это −34.41: песня звучит как слушали.
-SONG_ROLE_LEVEL_DB: Mapping[str, float] = {"bass": -34.41, "lead": -44.0}
+#: Бас — из :data:`SONG_BASS_HEARD` и нынешнего замера ``bass``: при −20.81 (на высоте нот, rob_box_project#6593) это
+#: −34.41, ``amp`` тот же, что слушали.
+SONG_ROLE_LEVEL_DB: Mapping[str, float] = {
+    "bass": round(SONG_BASS_HEARD[0] + LAYER_MEASURED_DB["bass"][1]["bass"] - SONG_BASS_HEARD[1], 2),
+    "lead": -44.0,
+}
 #: Символ рисунка ударных ``harmonize`` (16 шагов на такт) → роль v2: ``X`` — бочка, ``o`` (малый) — клэп
 #: (у малого нет замера громкости), ``-`` — хэты.
 SONG_DRUM_SYMBOLS: Mapping[str, str] = {"X": "kick", "o": "clap", "-": "hats"}
@@ -2544,8 +2552,8 @@ SONG_SCORE_PAD: Tuple[int, int] = (55, 76)
 __all__ += [
     "FORM_CLUB", "FORM_SONG", "SONG_DRUM_SYMBOLS", "SONG_KEY_FIT_MIN", "SONG_MAX_BARS", "SONG_REGISTERS",
     "SONG_SCORE_BPM", "SONG_SCORE_DRUMS", "SONG_SCORE_PAD", "SONG_SCORE_HATS", "SONG_SCORE_VERSE_BARS", "SONG_TARGET_BARS",
-    "SONG_ROLE_LEVEL_DB", "SONG_TIMBRES", "SONG_VERSES", "SYNTH_OCTAVE_DROP", "SYNTH_ROOT_LIFT",
-    "synth_lift_semitones",
+    "SONG_BASS_HEARD", "SONG_ROLE_LEVEL_DB", "SONG_TIMBRES", "SONG_VERSES", "SYNTH_OCTAVE_DROP",
+    "SYNTH_ROOT_LIFT", "synth_lift_semitones",
 ]
 
 
