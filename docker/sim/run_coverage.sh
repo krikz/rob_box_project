@@ -70,6 +70,10 @@ fetch_depot() {
     python3 "$repo/scripts/hil/video/trim_depot.py" "$fuel"
 }
 
+# Службы стека, которые уже не работают. Nav2 healthy ещё не значит, что стек цел: без followpath-watchdog нет
+# финального подъезда к цели (YawAtGoal) и сторожа сирот, без proximity-guard — стопа у препятствия. Робот так не ездит.
+fallen() { dc ps -a --status exited --status dead --services | paste -sd ' '; }
+
 # Команда в сервисе coverage; rob_box_sim — из чекаута: /ws/install образа стоит в PYTHONPATH впереди, пока не
 # отработал вход контейнера.
 in_coverage() {
@@ -83,8 +87,12 @@ up() {  # <mapping|localization>
     echo "=== $phase ($(stamp)) → $out"
     SIM_RTABMAP_MODE="$phase" dc up -d --no-build > "$out/logs/$phase-up.log" 2>&1 \
         || { tail -n 20 "$out/logs/$phase-up.log" >&2; die "стек не поднялся ($out/logs/$phase-up.log)"; }
+    local dead health
     for _ in $(seq 1 "$(( ${SIM_UP_TIMEOUT:-240} / 5 ))"); do
-        [ "$(docker inspect -f '{{.State.Health.Status}}' "$SIM_PREFIX-nav2" 2>/dev/null)" != healthy ] || return 0
+        dead="$(fallen)"
+        [ -z "$dead" ] || die "стек не цел, упали: $dead (журналы — $out/logs)"
+        health="$(docker inspect -f '{{.State.Health.Status}}' "$SIM_PREFIX-nav2" 2>/dev/null || true)"
+        [ "$health" != healthy ] || return 0
         sleep 5
     done
     dc ps -a
@@ -104,7 +112,7 @@ map_depot() {
 # В localization стоящий робот карты не получает, пока rtabmap не знает позы. На роботе позу шлёт pose_keeper, здесь
 # она известна: спавн (0, 0, 0) — начало карты.
 seat_robot() {
-    in_coverage timeout 30 ros2 topic pub --once -w 1 /rtabmap/initialpose \
+    in_coverage /ros_scripts/ros_tool.sh -t 30 ros2 topic pub --once -w 1 /rtabmap/initialpose \
         geometry_msgs/msg/PoseWithCovarianceStamped \
         '{header: {frame_id: map}, pose: {pose: {orientation: {w: 1.0}}}}' > /dev/null 2>&1 || true
     for _ in $(seq 1 12); do
@@ -132,7 +140,7 @@ for arg in "$@"; do
     case "$arg" in
         --plan-only) plan_only=1 ;;
         # Путь у стены — FollowPath без родительской цели: сторож сирот (#6753) гасит такой через orphan_timeout_s.
-        --perimeter | --perimeter-only) export SIM_ORPHAN_TIMEOUT_S="${SIM_ORPHAN_TIMEOUT_S:-600}" ;;
+        --perimeter | --perimeter-only) export SIM_ORPHAN_TIMEOUT_S="${SIM_ORPHAN_TIMEOUT_S:-600.0}" ;;
     esac
 done
 
@@ -148,11 +156,13 @@ up localization
 seat_robot
 in_coverage python3 -u /hil_video/coverage_run.py --out /sim_video/coverage "$@" 2>&1 | quiet > "$out/coverage.log" \
     || { tail -n 5 "$out/coverage.log" >&2; die "обход упал ($out/coverage.log)"; }
+dead="$(fallen)"
 if [ "$plan_only" = 0 ]; then
     grep ' COVERAGE_DONE ' "$out/coverage.log" > /dev/null || die "обход оборвался без итога ($out/coverage.log)"
     report
 fi
 grep -E ' (PLAN axis|PERIMETER_PLAN|PERIMETER_DONE|COVERAGE_DONE)' "$out/coverage.log" > "$out/summary.txt"
 if [ "$plan_only" = 0 ]; then cat "$out/clearance.txt" >> "$out/summary.txt"; fi
+[ -z "$dead" ] || echo "⚠️  за обход упали: $dead — числа не робота (журналы — $out/logs)" >> "$out/summary.txt"
 echo "=== итог ($(stamp)) → $out"
 cat "$out/summary.txt"

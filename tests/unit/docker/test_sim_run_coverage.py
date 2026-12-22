@@ -104,8 +104,11 @@ case "$*" in
     "inspect "*) [ -e "$FAKE_LOG.stack" ] && echo "$FAKE_HEALTH" ;;
     "stop "*-rtabmap) if [ -n "$FAKE_BASE" ]; then echo "$FAKE_BASE" > "$SIM_COVERAGE_DIR/maps/rtabmap.db"; fi ;;
     "logs "*) [ -e "$FAKE_LOG.stack" ] && echo "StaticLayer: Resizing costmap to 712 X 387 at 0.05 m/pix" ;;
+    *" ps -a --status exited --status dead --services")
+        if [ -e "$FAKE_LOG.covered" ]; then echo "$FAKE_FALLEN_LATER"; else echo "$FAKE_FALLEN"; fi ;;
     *" /hil_video/route.py") echo "ПРИЁМКА (0.32 м / 0.35 рад): 23/23 PASS" ;;
     *" /hil_video/coverage_run.py "*)
+        touch "$FAKE_LOG.covered"
         printf "$FAKE_COVERAGE"
         if [ -n "$FAKE_CRASH" ]; then echo "$FAKE_CRASH"; exit 1; fi ;;
     *mesh_clearance*) [ -z "$FAKE_BROKEN_REPORT" ] || exit 1; echo "CLEARANCE min_m=0.05" ;;
@@ -128,6 +131,8 @@ class Stand:
         *args: str,
         up="ok",
         health="healthy",
+        fallen="",
+        fallen_later="",
         base="base",
         coverage=PLAN_LINE + DONE_LINE,
         crash="",
@@ -156,6 +161,8 @@ class Stand:
                 "FAKE_LOG": str(log),
                 "FAKE_UP": up,
                 "FAKE_HEALTH": health,
+                "FAKE_FALLEN": fallen,
+                "FAKE_FALLEN_LATER": fallen_later,
                 "FAKE_BASE": base,
                 "FAKE_COVERAGE": coverage,
                 "FAKE_CRASH": crash,
@@ -236,12 +243,19 @@ def test_script_touches_only_its_own_project(tmp_path):
 
 
 @needs_bash
-@pytest.mark.parametrize(("args", "orphan"), [((), ""), (("--perimeter",), "600"), (("--perimeter-only",), "600")])
+@pytest.mark.parametrize(("args", "orphan"), [((), None), (("--perimeter",), 600.0), (("--perimeter-only",), 600.0)])
 def test_wall_pass_gets_a_longer_orphan_timeout(tmp_path, args, orphan):
-    """Путь у стены — FollowPath без родительской цели: со сроком робота (1.5 с) сторож сирот гасит его в начале."""
+    """Путь у стены — FollowPath без родительской цели: со сроком робота (1.5 с) сторож сирот гасит его в начале.
+
+    Срок — с точкой: параметр узла дробный, и от ``600`` followpath-watchdog падал при старте, а с ним пропадал и
+    финальный подъезд к цели.
+    """
     stand = Stand(tmp_path, *args)
     ups = [call for call in stand.calls if " up -d" in call]
-    assert ups and all(f" orphan={orphan} " in call for call in ups)
+    assert ups
+    for call in ups:
+        value = yaml.safe_load(call.partition(" orphan=")[2].partition(" ")[0])
+        assert value == orphan and type(value) is type(orphan), call
 
 
 @needs_bash
@@ -250,6 +264,7 @@ def test_wall_pass_gets_a_longer_orphan_timeout(tmp_path, args, orphan):
     [
         ({"up": "no such image"}, "up: no such image"),
         ({"health": "starting"}, "nav2 не стал healthy"),
+        ({"fallen": "followpath-watchdog"}, "упали: followpath-watchdog"),
         ({"base": ""}, "rtabmap не записал базу"),
         ({"coverage": PLAN_LINE}, "оборвался без итога"),
         ({"coverage": PLAN_LINE, "crash": "TypeError: goal"}, "TypeError: goal"),
@@ -263,6 +278,14 @@ def test_run_without_a_result_is_an_error_and_leaves_no_stack(tmp_path, broken, 
     assert stand.steps()[-1] == "down"
     # Второе сохранение журналов, уже без контейнеров, не затирает первое.
     assert all(path.read_text(encoding="utf-8") for path in (stand.out / "logs").glob("*-nav2.log"))
+
+
+@needs_bash
+def test_service_lost_on_the_way_is_named_in_the_result(tmp_path):
+    """Сторож или подъезд упали посреди обхода: числа есть, но они не робота — об этом строка в итоге."""
+    stand = Stand(tmp_path, fallen_later="proximity-guard")
+    assert stand.proc.returncode == 0, stand.proc.stderr
+    assert "упали: proximity-guard" in (stand.out / "summary.txt").read_text(encoding="utf-8").splitlines()[-1]
 
 
 @needs_bash
