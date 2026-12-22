@@ -7,6 +7,8 @@
     python scripts/quest/site_trial_checks.py --site-ssh ros2@<площадка> --gateway-ssh ros2@<Main Pi>
     python scripts/quest/site_trial_checks.py ... --tables      # и строка 7: сверка таблиц шлюза и площадки
     python3 scripts/quest/site_trial_checks.py --site-local --gateway-ssh <Main Pi> --ssh-config <файл>  # на katana
+    SSHPASS=… python3 scripts/quest/site_trial_checks.py --site-local --gateway-ssh <Main Pi> --ssh-password-env SSHPASS
+        # шаг выкатки: у раннера ключа на платах нет, вход по паролю через sshpass (строка 7 — только по ключу)
 
 Строки: 1 — образ и здоровье консоли; 2 — одна версия rmw_zenoh у консоли и платы; 3 — шлюз на Main Pi взял правила
 Lyrical (ключи `_buf_cpu`), здоров, соседей-роутеров два; 4 — `/healthz`: робот слышен, служба руля есть, версии
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -42,6 +45,9 @@ MAIN_RMW_CONTAINER = "lslidar"
 HEALTHZ = "http://127.0.0.1:8766/healthz"
 GATEWAY_REST = "http://127.0.0.1:8001/@/local/router"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+# Перед ssh: ["sshpass", "-e"] с паролем из окружения (`--ssh-password-env`). У раннера выкатки ключа на платах нет —
+# шаги плат ходят по паролю; 22.12.2026 (набор №9) шаг §4.4 без этого упал на «Permission denied».
+SSH_PREFIX: list[str] = []
 # Машина площадки — эта же (`--site-local`): команды идут через bash без ssh. Так скрипт идёт на самой katana и в
 # шаге выкатки: раннер работает на ней с сокетом docker хоста.
 LOCAL = "local"
@@ -215,7 +221,7 @@ def judge_rates(outputs: dict[str, str]) -> Row:
 
 
 def run_remote(host: str, command: str, timeout: float = 60.0) -> str:
-    argv = ["bash", "-c", command] if host == LOCAL else ["ssh", *SSH_OPTIONS, host, command]
+    argv = ["bash", "-c", command] if host == LOCAL else [*SSH_PREFIX, "ssh", *SSH_OPTIONS, host, command]
     try:
         completed = subprocess.run(  # noqa: S603 — команда собрана из констант скрипта
             argv,
@@ -328,6 +334,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ssh-config", help="файл настроек ssh (ssh -F), например у раннера выкатки")
     parser.add_argument("--ssh-options", help="ключи ssh одной строкой (у раннера выкатки — $SSH_OPTS)")
     parser.add_argument(
+        "--ssh-password-env",
+        metavar="ИМЯ",
+        help="пароль ssh — из этой переменной окружения, через sshpass -e (в строке команды его нет); у раннера выкатки",
+    )
+    parser.add_argument(
         "--tables",
         action="store_true",
         help=f"и строка 7; не идёт, пока контейнер Main Pi или стека площадки моложе {QUIET_MIN_S} с (zenoh#2581)",
@@ -337,6 +348,15 @@ def main(argv: list[str] | None = None) -> int:
         SSH_OPTIONS[:0] = shlex.split(args.ssh_options)
     if args.ssh_config:
         SSH_OPTIONS[:0] = ["-F", args.ssh_config]
+    if args.ssh_password_env:
+        password = os.environ.get(args.ssh_password_env, "")
+        if not password:
+            print(f"site_trial_checks: переменная {args.ssh_password_env} пуста — пароля ssh нет", file=sys.stderr)
+            return 2
+        os.environ["SSHPASS"] = password
+        SSH_PREFIX[:] = ["sshpass", "-e"]
+        # ssh берёт первое значение ключа: BatchMode=no раньше умолчания — иначе пароль не спрашивается вовсе.
+        SSH_OPTIONS[:0] = ["-o", "BatchMode=no"]
     site_host = LOCAL if args.site_local else args.site_ssh
     try:
         rows = collect(site_host, args.gateway_ssh)

@@ -1417,11 +1417,16 @@ jobs:
       - name: "[katana] Site console checks (§4.4, #6302)"
         if: '!inputs.dry_run'
         timeout-minutes: 3
+        env:
+          # Ключа раннера на платах нет: шаги плат ходят по паролю (sshpass). Пароль — переменной, не строкой команды.
+          # Набор №9 (22.12.2026): без этого шаг упал на «Permission denied (publickey,password)».
+          SITE_CHECKS_SSH_PASSWORD: open
         run: |
           # Свой срок короче timeout-minutes шага: зависший ssh на Main (Wi-Fi через проброс роутера, #5952) иначе оборвал
           # бы шаг красным; так — предупреждение «не дошли до итога», код 0.
           report="$(timeout 150 python3 scripts/quest/site_trial_checks.py --site-local \
-            --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" 2>&1)" || true
+            --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" \
+            --ssh-password-env SITE_CHECKS_SSH_PASSWORD 2>&1)" || true
           printf '%s\n' "$report"
           {
             echo "### Консоль площадки — §4.4"

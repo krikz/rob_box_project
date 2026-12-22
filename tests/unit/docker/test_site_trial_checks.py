@@ -299,6 +299,41 @@ def test_ssh_options_of_the_deploy_runner_are_passed_to_ssh(monkeypatch: pytest.
     assert seen["options"][6:] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 
 
+def test_password_from_the_environment_goes_through_sshpass_not_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Набор №9 (22.12.2026): у раннера выкатки ключа на платах нет — шаг §4.4 упал на «Permission denied». Пароль —
+    из переменной окружения через `sshpass -e`; BatchMode=no раньше умолчания (ssh берёт первое значение ключа)."""
+    monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
+    monkeypatch.setattr(checks, "SSH_PREFIX", [])
+    monkeypatch.setenv("STEP_PASSWORD", "secret-word")
+    monkeypatch.setenv("SSHPASS", "прежний")  # setenv: после теста переменная вернётся как была
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return checks.subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    def fake_collect(site: str, gateway: str) -> list:
+        checks.run_remote(gateway, "docker ps")
+        return [checks.Row("1", "консоль", "PASS", "ок")]
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(checks, "collect", fake_collect)
+    options = "-F /runner/ssh_config -o ConnectTimeout=10"
+    argv = ["--site-local", "--gateway-ssh", "ros2@robbox-main", "--ssh-options", options]
+    assert checks.main([*argv, "--ssh-password-env", "STEP_PASSWORD"]) == 0
+    (call,) = calls
+    assert call[:3] == ["sshpass", "-e", "ssh"] and "secret-word" not in " ".join(call)
+    assert call.index("BatchMode=no") < call.index("BatchMode=yes")
+    assert checks.os.environ["SSHPASS"] == "secret-word"
+
+    monkeypatch.setenv("STEP_PASSWORD", "")
+    assert checks.main([*argv, "--ssh-password-env", "STEP_PASSWORD"]) == 2
+    assert "STEP_PASSWORD пуста" in capsys.readouterr().err
+
+
+
 def test_healthz_is_read_inside_the_console_container() -> None:
     """У раннера выкатки своего curl может не быть; в образе консоли он есть (им ходит её healthcheck)."""
     source = SCRIPT.read_text(encoding="utf-8")
