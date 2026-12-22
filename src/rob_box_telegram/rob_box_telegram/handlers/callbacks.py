@@ -33,14 +33,22 @@ def _node(context: ContextTypes.DEFAULT_TYPE):
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Route inline keyboard callbacks to appropriate handlers."""
     query = update.callback_query
-    await query.answer()
-
     chat_id = query.message.chat_id
     if not is_authorized(chat_id):
+        await query.answer()
         await query.edit_message_text("⛔ Access denied.")
         return
 
     data = query.data
+    # На одно нажатие Telegram принимает один ответ: кнопки карточки /avatar отвечают сами, с текстом.
+    if data.startswith("floor:"):
+        await _handle_floor(query, context, data)
+        return
+    if data == "avatar:refresh":
+        await _handle_avatar_refresh(query, context)
+        return
+
+    await query.answer()
     if data == STOP_CALLBACK:
         # #4243: «стоп» под индикатором хода (группа или отвергнутый черновик). Индикатор снимает отправщик,
         # ход останавливает хост диалога; фразу «остановил» присылает он же.
@@ -51,10 +59,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await _handle_quick(query, context, data.split(":", 1)[1])
     elif data.startswith("vol:"):
         await _handle_volume(query, context, data.split(":", 1)[1])
-    elif data.startswith("floor:"):
-        await _handle_floor(query, context, data)
-    elif data == "avatar:refresh":
-        await _handle_avatar_refresh(query, context)
     else:
         logger.warning("Unknown callback_data: %s", data)
 
@@ -255,13 +259,11 @@ async def _handle_floor(query, context, data: str) -> None:
     bot_data = context.application.bot_data if hasattr(context, "application") else context.bot_data
     store = bot_data.get("avatar_card_store")
 
-    parts = data.split(":")
-    if len(parts) != 3:
-        logger.warning("Bad floor callback_data: %s", data)
-        return
-    op, floor_name = parts[1], parts[2]
+    _, _, action = data.partition(":")
+    op, _, floor_name = action.partition(":")
     if op not in ("take", "release") or floor_name not in ("teleop", "voice"):
         logger.warning("Unknown floor op: %s", data)
+        await query.answer()
         return
 
     floor = Floor.TELEOP if floor_name == "teleop" else Floor.VOICE

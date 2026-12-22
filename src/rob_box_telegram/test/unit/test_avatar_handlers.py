@@ -120,6 +120,18 @@ def _make_update_and_context(node: MagicMock, chat_id: int = 42):
     return update, context
 
 
+def _one_answer_only():
+    """Как сервер Telegram: на одно нажатие — один ответ, второй он отвергает."""
+    answered = []
+
+    def _answer(*_args, **_kwargs):
+        if answered:
+            raise RuntimeError("query is too old and response timeout expired or query ID is invalid")
+        answered.append(True)
+
+    return _answer
+
+
 def _make_query_update_and_context(
     callback_data: str, chat_id: int = 42, message_id: int = 999, node: MagicMock | None = None
 ):
@@ -128,7 +140,7 @@ def _make_query_update_and_context(
     query.data = callback_data
     query.message.chat_id = chat_id
     query.message.message_id = message_id
-    query.answer = AsyncMock()
+    query.answer = AsyncMock(side_effect=_one_answer_only())
     query.edit_message_text = AsyncMock()
 
     application = MagicMock()
@@ -236,7 +248,7 @@ class TestFloorCallbacks(unittest.IsolatedAsyncioTestCase):
         await callbacks.callback_handler(update, context)
 
         node.supervisor.acquire_floor.assert_called_once()
-        query.answer.assert_awaited()  # крутилка снята
+        self.assertIn("teleop взят", query.answer.await_args.args[0])  # крутилка снята, с текстом
         query.edit_message_text.assert_awaited()  # карточка обновлена
 
     async def test_take_denied_shows_holder(self) -> None:
@@ -254,7 +266,8 @@ class TestFloorCallbacks(unittest.IsolatedAsyncioTestCase):
 
         await callbacks.callback_handler(update, context)
 
-        # В тексте edit_message_text — имя держателя
+        # Имя держателя — и во всплывающем ответе, и в тексте карточки
+        self.assertIn("quest", query.answer.await_args.args[0])
         kwargs = query.edit_message_text.await_args.kwargs
         text_arg = kwargs["text"]
         self.assertIn("quest", text_arg)
@@ -278,6 +291,8 @@ class TestFloorCallbacks(unittest.IsolatedAsyncioTestCase):
         # release вызван, acquire НЕ вызван
         node.supervisor.release_floor.assert_called_once()
         node.supervisor.acquire_floor.assert_not_called()
+        self.assertIn("teleop отдан", query.answer.await_args.args[0])
+        query.edit_message_text.assert_awaited()
 
     async def test_avatar_refresh(self) -> None:
         from rob_box_telegram import auth as auth_module
@@ -294,7 +309,7 @@ class TestFloorCallbacks(unittest.IsolatedAsyncioTestCase):
 
         await callbacks.callback_handler(update, context)
 
-        query.answer.assert_awaited()
+        self.assertIn("Обновлено", query.answer.await_args.args[0])
         query.edit_message_text.assert_awaited()
 
     async def test_bad_callback_data_logged_not_raised(self) -> None:
@@ -304,9 +319,27 @@ class TestFloorCallbacks(unittest.IsolatedAsyncioTestCase):
         callbacks = _load_module("rob_box_telegram.handlers.callbacks")
 
         node = _make_fake_node()
-        update, context, _query = _make_query_update_and_context("floor:bogus:xxx", chat_id=42)
-        # Не должно кидать — handler логирует warning и возвращается.
+        for data in ("floor:bogus:xxx", "floor:take", "floor:take:legs"):
+            with self.subTest(data=data):
+                update, context, query = _make_query_update_and_context(data, chat_id=42, node=node)
+                # Не должно кидать — handler логирует warning и возвращается; крутилку снимает и тут.
+                await callbacks.callback_handler(update, context)
+                query.answer.assert_awaited_once()
+                node.supervisor.acquire_floor.assert_not_called()
+
+    async def test_stranger_is_refused_and_answered_once(self) -> None:
+        from rob_box_telegram import auth as auth_module
+
+        auth_module._allowed_users = {42}
+        callbacks = _load_module("rob_box_telegram.handlers.callbacks")
+
+        node = _make_fake_node()
+        update, context, query = _make_query_update_and_context("floor:take:teleop", chat_id=7, node=node)
         await callbacks.callback_handler(update, context)
+
+        query.answer.assert_awaited_once()
+        self.assertIn("denied", query.edit_message_text.await_args.args[0])
+        node.supervisor.acquire_floor.assert_not_called()
 
 
 # ── AvatarCardDispatcher (sync listener) ────────────────────────────────
