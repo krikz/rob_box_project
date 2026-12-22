@@ -98,7 +98,7 @@ vosk
 # =============================================================================
 grpcio
 grpcio-tools
-# Рамка protobuf - та, что требует yandexcloud (`protobuf<7,>=6.31.1`). Без неё pip стартует со свежего
+# Рамка protobuf - та, что требует yandexcloud (`protobuf>=6.33.6,<7`). Без неё pip стартует со свежего
 # grpcio-tools (ему нужен protobuf>=7.35) и перебирает версии yandexcloud, click, uvicorn десятками минут
 # (проба 19.12.2026). С рамкой подбор занимает пару минут: protobuf 6.33.6, grpcio-tools 1.81.2 - как на Humble.
 # Снять, когда yandexcloud разрешит protobuf 7.
@@ -109,8 +109,8 @@ yandex-cloud-ml-sdk  # Yandex Cloud TTS/STT gRPC API v3 (anton voice!)
 # Dialogue system: OpenAI Agents SDK (wraps DeepSeek/Qwen via base_url)
 # Used in: rob_box_voice/dialogue_node.py
 # =============================================================================
-openai>=3.67.0,<4.0.0
-openai-agents>=0.27.0,<1.0.0
+openai>=3.74.1,<4.0.0
+openai-agents>=0.28.0,<1.0.0
 
 # =============================================================================
 # Music synthesis: Renardo (Python FoxDot successor) + SuperCollider via OSC
