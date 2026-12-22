@@ -654,6 +654,12 @@ def test_a_question_with_a_plain_request_to_build_is_about_the_file(env, monkeyp
 # --------------------------------------------------------------------------- случай 21.12: PLY и кнопка, которой нет
 
 
+def pdf(update_id=1):
+    """Файл не фото, не видео и не скан — его студия не берёт (или отдаёт агенту)."""
+    document = {"file_id": "doc_1", "file_name": "plan.pdf", "file_size": 120 * 1024, "mime_type": "application/pdf"}
+    return update(update_id, document=document, caption="Сокол: план мастерской (PDF)")
+
+
 def scan(update_id=1):
     document = {"file_id": "scan_1", "file_name": "cloud.ply", "file_size": 1600 * 1024,
                 "mime_type": "application/octet-stream"}  # fmt: skip
@@ -661,14 +667,15 @@ def scan(update_id=1):
 
 
 def test_a_file_the_studio_cannot_use_is_remembered_for_the_responder(env):
-    """21.12 Шифу переслал PLY-скан: студия ответила «пост с ним не соберу», а ответчик — «Материалы приняли»."""
+    """21.12 Шифу переслал файл, который студия не берёт: она ответила «пост с ним не соберу», а ответчик —
+    «Материалы приняли». (PLY с тех пор берёт — рисует пролёт; здесь PDF.)"""
     tmp_path, prompts = env
     path, bot = tmp_path / "state.json", Bot()
-    poll(bot, path, scan())
+    poll(bot, path, pdf())
     assert "Пост с ним не соберу" in bot.texts()[-1] and not prompts and not bot.media()
     state = st.load_state(path)
     refused = state["rejected_file"]
-    assert refused["name"].endswith(".ply") and refused["message_id"] == 341
+    assert refused["name"].endswith(".pdf") and refused["message_id"] == 341
     assert file_post.rejected(state) == refused
     (line,) = reply._file_lines(state)
     assert refused["name"] in line and "не берёт" in line and "Не пиши, что материалы приняты" in line
@@ -677,7 +684,7 @@ def test_a_file_the_studio_cannot_use_is_remembered_for_the_responder(env):
 
     poll(bot, path, video(2))
     later = st.load_state(path)
-    assert not file_post.rejected(later), "после него пришло видео — о PLY ответчику больше не говорим"
+    assert not file_post.rejected(later), "после него пришло видео — о PDF ответчику больше не говорим"
     assert "не берёт" not in reply._file_lines(later)[0]
     assert not file_post.rejected(state, now=refused["at"] + file_post.REJECTED_FRESH + 1), "старый отказ забыт"
 
@@ -686,7 +693,7 @@ def test_without_a_draft_the_answer_does_not_send_him_to_a_button(env, monkeypat
     """«Нажми animate — студия соберёт пролёт» без черновика: кнопки нет, а код дописывал «делать не над чем»."""
     tmp_path, _prompts = env
     path, bot = tmp_path / "state.json", Bot()
-    poll(bot, path, scan())
+    poll(bot, path, pdf())
     model = {
         "answer": "Материалы приняли: облако точек. Нажми animate — студия соберёт пролёт внутри кабинета.",
         "offer": "animate",
@@ -715,7 +722,7 @@ def test_the_responder_is_told_there_is_no_draft_and_no_button(env, monkeypatch)
 
 
 def test_with_the_agent_on_a_file_the_studio_cannot_use_goes_to_the_agent(env, monkeypatch):
-    """#6765: при STUDIO_AGENT=1 PLY — не отказ, а задача агенту студии вместе со словами Шифу."""
+    """#6765: при STUDIO_AGENT=1 файл, который студия не берёт, — не отказ, а задача агенту со словами Шифу."""
     import studio_agent
 
     tmp_path, prompts = env
@@ -727,10 +734,10 @@ def test_with_the_agent_on_a_file_the_studio_cannot_use_goes_to_the_agent(env, m
 
     monkeypatch.setattr(studio_agent, "take", take)
     path, bot = tmp_path / "state.json", Bot()
-    poll(bot, path, scan())
+    poll(bot, path, pdf())
     assert "передал агенту студии" in bot.texts()[-1] and "не соберу" not in bot.texts()[-1]
     (file,) = taken
-    assert file["path"].endswith(".ply") and file["caption"] == "Сокол: само облако (PLY, 1,6 МБ)"
+    assert file["path"].endswith(".pdf") and file["caption"] == "Сокол: план мастерской (PDF)"
     assert not prompts, "старый писатель поста по файлу не зовётся"
 
 
@@ -749,3 +756,74 @@ def test_with_the_agent_on_his_words_go_to_the_agent_not_to_the_responder(env, m
     path, bot = tmp_path / "state.json", Bot()
     poll(bot, path, update(1, "Сделай пролёт изнутри кабинета по скану"))
     assert taken == ["Сделай пролёт изнутри кабинета по скану"]
+
+
+# --------------------------------------------------------------------------- 21.12: облако точек → пролёт → пост
+
+
+def flight_engine(monkeypatch, tmp_path, ok=True):
+    """Подставка движка: пишет пролёт и числа скана рядом с PLY, как `feedstudio.cli cloud`."""
+    import studio_cloud
+
+    calls = []
+
+    def render(path, run=None):
+        calls.append(Path(path).name)
+        if not ok:
+            return None, {}, "движок не нарисовал пролёт: нет ffmpeg"
+        out = Path(path).with_name(Path(path).stem + ".flight.mp4")
+        out.write_bytes(b"\x00" * 128)
+        return out, {"points": 108792, "size_m": [3.27, 4.14, 1.72], "seconds": 12.0}, ""
+
+    monkeypatch.setattr(studio_cloud, "render", render)
+    return calls
+
+
+def test_a_point_cloud_becomes_a_flythrough_video_and_waits_for_his_words(env, monkeypatch):
+    """Шифу переслал PLY-скан мастерской: раньше — «пост с ним не соберу», теперь пролёт кодом и заявка с видео."""
+    tmp_path, prompts = env
+    calls = flight_engine(monkeypatch, tmp_path)
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, scan())
+    assert calls and calls[0].endswith(".ply")
+    texts = " ".join(bot.texts())
+    assert "Рисую пролёт по облаку точек" in texts and "Пролёт готов: 12.0 с, 108792 точек" in texts
+    assert "не соберу" not in texts
+    intake = st.load_state(path)["intake"]
+    assert intake["name"].endswith(".flight.mp4") and intake["kind"] == "video" and intake["scan"]["points"] == 108792
+    assert intake["phase"] == "done", "подпись Сокола — уже слова о файле: пост собран сразу"
+    assert not st.load_state(path).get("rejected_file")
+
+
+def test_the_flythrough_post_says_it_is_drawn_from_the_scan(env, monkeypatch):
+    tmp_path, prompts = env
+    flight_engine(monkeypatch, tmp_path)
+    path, bot = tmp_path / "state.json", Bot()
+    looked = []
+    monkeypatch.setattr(file_post, "_look", lambda *args: looked.append(args) or {})
+    poll(bot, path, scan())
+    assert not looked, "кадры пролёта нарисовал код — модель их не смотрит"
+    assert "облако точек (3D-скан): 108 792 цветных точек, размах примерно 3,3 × 4,1 м" in prompts[-1]
+    assert "это не съёмка камерой" in prompts[-1]
+    (sent,) = bot.media()
+    assert sent[1].endswith(".flight.mp4")
+    assert "<i>Ролик нарисован по точкам скана, это не съёмка камерой.</i>" in sent[2]
+    assert sent[2].rstrip().endswith("#роббокс #какэтоработает"), "пометка — перед хэштегами"
+
+
+def test_a_failed_flythrough_says_why(env, monkeypatch):
+    tmp_path, _prompts = env
+    flight_engine(monkeypatch, tmp_path, ok=False)
+    path, bot = tmp_path / "state.json", Bot()
+    poll(bot, path, scan())
+    assert "Не вышло" in bot.texts()[-1] and "нет ffmpeg" in bot.texts()[-1]
+
+
+def test_the_note_goes_before_the_tags_once():
+    import studio_cloud
+
+    body = "<b>Робот снял мастерскую</b>\n\nКруг изнутри.\n\n#роббокс #какэтоработает"
+    marked = studio_cloud.with_note(body)
+    assert marked == ("<b>Робот снял мастерскую</b>\n\nКруг изнутри.\n\n<i>" + studio_cloud.NOTE
+                      + "</i>\n\n#роббокс #какэтоработает")  # fmt: skip
+    assert studio_cloud.with_note(marked) == marked
