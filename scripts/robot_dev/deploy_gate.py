@@ -541,12 +541,15 @@ def trial_ci_problems(runs: list[dict]) -> list[str]:
     )
 
 
-# «G: Run Tests» на push идёт только при правке путей из своего фильтра (`on.push.paths`). Коммит сборки, который
-# фильтр не задел (21.12.2026: слияние `develop` со студией, #6697), своего прогона не получает, и допуск стоял бы
-# «НЕЛЬЗЯ» навсегда. Тогда вердикт берётся у ближайшего предка по первой линии, где прогон был: он должен быть
-# зелёным, а между ним и коммитом сборки — ни одного пути под фильтр.
+# «G: Run Tests» и «G: Lint Code» на push идут только при правке путей из своего фильтра (`on.push.paths`). Коммит
+# сборки, который фильтр не задел (21.12.2026: слияние `develop` со студией, #6697; 22.12.2026: набор №8 на
+# правке одного runbook — «G: Lint Code» не шёл), своего прогона не получает, и допуск стоял бы «НЕЛЬЗЯ» навсегда.
+# Тогда вердикт берётся у ближайшего предка по первой линии, где прогон был: он должен быть зелёным, а между ним и
+# коммитом сборки — ни одного пути под фильтр. Свой фильтр у каждой проверки — свой файл workflow.
 RUN_TESTS = "G: Run Tests"
 RUN_TESTS_WORKFLOW = ".github/workflows/G-Run Tests.yml"
+LINT = "G: Lint Code"
+CHECK_WORKFLOWS = {RUN_TESTS: RUN_TESTS_WORKFLOW, LINT: ".github/workflows/G-Lint Code.yml"}
 INHERIT_DEPTH = 30
 
 
@@ -590,7 +593,15 @@ def path_matches(path: str, pattern: str) -> bool:
 
 def inherited_run_tests(built: str, branch: str = LYRICAL_BRANCH) -> str | None:
     """Предок `built` на `branch`, чей зелёный push-прогон «G: Run Tests» покрывает и `built`; None — нельзя."""
-    paths = push_paths(git("show", f"{built}:{RUN_TESTS_WORKFLOW}"))
+    return inherited_check(RUN_TESTS, built, branch)
+
+
+def inherited_check(name: str, built: str, branch: str = LYRICAL_BRANCH) -> str | None:
+    """Предок `built` на `branch`, чей зелёный push-прогон проверки `name` покрывает и `built`; None — нельзя."""
+    workflow = CHECK_WORKFLOWS.get(name)
+    if workflow is None:
+        return None
+    paths = push_paths(git("show", f"{built}:{workflow}"))
     if not paths or any(mark in pattern for pattern in paths for mark in "?[]!+"):
         return None
     repo = repository()
@@ -607,7 +618,7 @@ def inherited_run_tests(built: str, branch: str = LYRICAL_BRANCH) -> str | None:
                 "--commit",
                 sha,
                 "--workflow",
-                RUN_TESTS,
+                name,
                 "--json",
                 "status,conclusion,event",
             ]
@@ -703,14 +714,16 @@ def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
         ]
     )
     found = trial_ci_problems(runs)
-    missing = f"нет успешной проверки push: {RUN_TESTS}"
-    ran = any(item["name"] == RUN_TESTS and item["event"] == "push" for item in runs)
-    if missing in found and not ran:
-        donor = inherited_run_tests(built, source)
+    for name in sorted(TRIAL_CHECKS):
+        missing = f"нет успешной проверки push: {name}"
+        ran = any(item["name"] == name and item["event"] == "push" for item in runs)
+        if missing not in found or ran:
+            continue
+        donor = inherited_run_tests(built, source) if name == RUN_TESTS else inherited_check(name, built, source)
         if donor:
             found.remove(missing)
             print(
-                f"  {RUN_TESTS}: на {built[:9]} не запускался (фильтр путей), вердикт {donor[:9]} — "
+                f"  {name}: на {built[:9]} не запускался (фильтр путей), вердикт {donor[:9]} — "
                 "между ними правок под фильтр нет"
             )
     problems.extend(found)
