@@ -45,6 +45,9 @@ STACK_FILES = {
     "docker/site/compose.site.yaml": "services: {quest: {}}\n",
     "docker/site/config/zenoh_site_router.json5": "{ mode: 'router' }\n",
     "docker/site/scripts/start_site_gate.sh": "#!/bin/sh\n",
+    "docker/site/scripts/site_gate_watchdog.py": "# сторож\n",
+    "docker/site/compose.site-logs.yaml": "services: {promtail-site: {}, health-agent-site: {}}\n",
+    "docker/site/promtail/promtail-site.yaml": "server: {}\n",
     "docker/sound/config/voice_presets.yaml": "voices: []\n",
     "docker/sound/config/tool_catalog.json": "{}\n",
     "docker/common/scripts/ros_with_namespace.sh": "#!/bin/bash\n",
@@ -152,6 +155,12 @@ class FakeSite:
         self.calls: list[list[str]] = []
         self.ups: list[str] = []
         self.recreated: list[str] = []
+        # Сторож площадки: на каком коммите клона его пересоздавали; провал его compose up.
+        self.watchdog_recreated: list[str] = []
+        self.watchdog_up_fails = False
+        # Стек наблюдения (site-logs): контейнеры проекта; его compose up — аргументы и коммит клона.
+        self.logs_containers: list[str] = []
+        self.logs_ups: list[tuple[tuple[str, ...], str]] = []
         # Имена стека, которые ждёт подставной docker: боевые; проба шага идёт на пробном стеке с другими.
         self.container_name, self.project, self.compose_file, self.service = (
             "rob-box-quest-site", "site", "compose.site.yaml", "quest",
@@ -188,7 +197,14 @@ class FakeSite:
             healthy = left is not None and self.polls > left
             return 0, f"{'healthy' if healthy else 'starting'}|{self.container['image']}\n"
         if verb == "compose":
+            if args[3] == follow.LOGS_PROJECT:
+                return self.logs_compose(args, cwd)
             return self.compose(args, cwd, env)
+        if verb == "ps":
+            assert args[2:] == [
+                "-a", "--filter", f"label=com.docker.compose.project={follow.LOGS_PROJECT}", "--format", "{{.Names}}",
+            ], args
+            return 0, "".join(f"{name}\n" for name in self.logs_containers)
         if verb == "image":
             if args[-1] not in self.images:
                 return 1, "Error: No such image"
@@ -271,6 +287,12 @@ class FakeSite:
             return 0, json.dumps(self.model(image, root))
         assert root == self.clone, "поднимается стек клона, а не чекаута"
         up = ["up", "-d", "--no-deps", "--pull", "never"]
+        if args[6:] == up + ["--force-recreate", follow.WATCHDOG_SERVICE]:
+            assert self.compose_file == "compose.site.yaml", "в пробном стеке сторожа нет"
+            if self.watchdog_up_fails:
+                return 1, "Error response from daemon: Conflict. The container name is already in use\n"
+            self.watchdog_recreated.append(self.clone_head)
+            return 0, " Container zenoh-site-watchdog  Started\n"
         assert args[6:] in (up + [self.service], up + ["--force-recreate", self.service]), args
         assert env["QUEST_PLATFORM"] == "linux/amd64"
         self.ups.append(env["QUEST_TAG"])
@@ -282,6 +304,14 @@ class FakeSite:
         self.polls = 0
         return 0, " Container rob-box-quest-site  Started\n"
 
+    def logs_compose(self, args, cwd):
+        compose_path = self.clone / "docker" / "site" / follow.LOGS_COMPOSE_FILE
+        assert args[2:6] == ["-p", follow.LOGS_PROJECT, "-f", str(compose_path)], "стек наблюдения — из клона"
+        assert Path(cwd) == compose_path.parent, cwd
+        assert args[6:9] == ["up", "-d", "--pull"] and args[9] == "missing", args
+        self.logs_ups.append((tuple(args[10:]), self.clone_head))
+        return 0, " Container promtail-site  Running\n"
+
     def model(self, console_image: str, root: Path) -> dict:
         def binds(paths):
             return [{"type": "bind", "source": str(root / path), "target": "/x", "read_only": True} for path in paths]
@@ -291,11 +321,13 @@ class FakeSite:
                 "image": console_image,
                 "volumes": binds(CONSOLE_MOUNTS) + [{"type": "volume", "source": "certs"}],
             },
-            "watchdog": {
-                "image": "python:3.12-alpine",
-                "volumes": [{"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock"}],
-            },
         }
+        if self.compose_file == "compose.site.yaml":
+            services[follow.WATCHDOG_SERVICE] = {
+                "image": "python:3.12-alpine",
+                "volumes": binds(("docker/site/scripts",))
+                + [{"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock"}],
+            }
         for name, paths in OTHER_MOUNTS.items():
             services[name] = {"image": f"{PREFIX}:other", "volumes": binds(paths)}
         return {"name": "site", "services": services}
@@ -840,6 +872,126 @@ def test_every_file_of_the_site_scripts_is_a_start_script_or_a_probe() -> None:
     assert started, "compose.site.yaml не называет ни одного стартового скрипта — сверка устарела"
     assert not (started & follow.PROBE_ONLY_FILES), "стартовый скрипт службы не может быть файлом пробы"
     assert on_disk == started | follow.PROBE_ONLY_FILES
+
+
+# --- соседи консоли: сторож площадки и стек наблюдения (#6904, #6894, #6901) ---------------------------------------
+
+
+def _same_console(site: FakeSite) -> None:
+    """Входы консоли в коммите те же: консоль остаётся, клон переходит — шаг ведёт только соседей."""
+    site.labels[IMAGE_OLD] = labels(FP_NEW)
+    site.images.discard(IMAGE_NEW)
+
+
+def test_a_new_watchdog_script_recreates_the_watchdog_and_asks_nobody(site: FakeSite) -> None:
+    """#6904 (отсрочка стенда HIL) после выкатки ждала бы человека: сторож читает скрипт только на старте."""
+    _same_console(site)
+    site.change(site.workspace, "docker/site/scripts/site_gate_watchdog.py", "# сторож с отсрочкой стенда\n")
+    report = site.follow()
+    assert site.ups == [] and site.clone_head == COMMIT_NEW
+    assert site.watchdog_recreated == [COMMIT_NEW], "сторож пересоздан уже на файлах нового коммита"
+    assert warnings(report) == []
+    assert any(f"сторож площадки пересоздан на файлах {COMMIT_NEW[:9]}" in line for line in report.lines)
+
+
+def test_the_watchdog_follows_a_replaced_console_too(site: FakeSite) -> None:
+    site.change(site.workspace, "docker/site/scripts/site_gate_watchdog.py", "# сторож с отсрочкой стенда\n")
+    report = site.follow()
+    assert site.container["image"] == IMAGE_NEW and site.watchdog_recreated == [COMMIT_NEW]
+    assert warnings(report) == []
+
+
+def test_a_gate_script_still_needs_a_human_while_the_watchdog_follows(site: FakeSite) -> None:
+    _same_console(site)
+    site.change(site.workspace, "docker/site/scripts/site_gate_watchdog.py", "# сторож\n# новое\n")
+    site.change(site.workspace, "docker/site/scripts/start_site_gate.sh", "#!/bin/sh\n# новое\n")
+    (warning,) = warnings(site.follow())
+    assert site.watchdog_recreated == [COMMIT_NEW]
+    assert "start_site_gate.sh" in warning and "site_gate_watchdog.py" not in warning and "(1: " in warning
+    assert "роутера или ворот" in warning and "перезапустить руками" in warning
+
+
+def test_unchanged_watchdog_files_leave_the_watchdog_alone(site: FakeSite) -> None:
+    site.change(site.workspace, "docker/site/config/zenoh_site_router.json5")
+    site.follow()
+    assert site.watchdog_recreated == []
+
+
+def test_a_watchdog_that_does_not_come_up_is_a_warning_and_the_console_is_not_touched(site: FakeSite) -> None:
+    _same_console(site)
+    site.watchdog_up_fails = True
+    site.change(site.workspace, "docker/site/scripts/site_gate_watchdog.py", "# сторож\n# новое\n")
+    (warning,) = warnings(site.follow())
+    assert "сторож площадки не пересоздался" in warning and "Conflict" in warning
+    assert site.ups == [] and site.container["image"] == IMAGE_OLD
+
+
+def test_the_trial_stack_has_no_watchdog_to_recreate(site: FakeSite) -> None:
+    site.container_name, site.project, site.compose_file, site.service = (
+        "site-trial-quest", "site-trial", "compose.trial.yaml", "trial-quest",
+    )
+    for root in (site.clone, site.workspace):
+        site.change(root, "docker/site/compose.trial.yaml", "services: {trial-quest: {}}\n")
+    site.change(site.workspace, "docker/site/scripts/site_gate_watchdog.py", "# сторож\n# новое\n")
+    site.follow(container="site-trial-quest", project="site-trial", compose_file="compose.trial.yaml",
+                service="trial-quest")
+    assert site.watchdog_recreated == []
+
+
+def test_a_running_logs_stack_follows_the_clone_and_is_recreated_only_on_its_files(site: FakeSite) -> None:
+    site.logs_containers = ["promtail-site", "health-agent-site"]
+    _same_console(site)
+    site.change(site.workspace, "docker/site/config/zenoh_site_router.json5")
+    site.follow()
+    assert site.logs_ups == [((), COMMIT_NEW)], "файлы стека наблюдения те же — up -d из клона без пересоздания"
+
+    again = FakeSite(site.site_home.parent / "again")
+    again.logs_containers = ["promtail-site", "health-agent-site"]
+    _same_console(again)
+    again.change(again.workspace, "docker/site/promtail/promtail-site.yaml", "server: {http_listen_port: 9081}\n")
+    report = again.follow()
+    assert again.logs_ups == [(("--force-recreate",), COMMIT_NEW)]
+    assert any("стек наблюдения площадки пересоздан" in line and "promtail-site.yaml" in line for line in report.lines)
+    assert warnings(report) == []
+
+
+def test_the_health_agent_script_recreates_the_logs_stack(site: FakeSite) -> None:
+    """Агент сторожа контейнеров берёт docker/common/scripts/health — его правка доходит до площадки с выкаткой."""
+    site.logs_containers = ["promtail-site", "health-agent-site"]
+    site.change(site.workspace, "docker/common/scripts/health/container_agent.py", "# агент\n")
+    site.follow()
+    assert site.logs_ups == [(("--force-recreate",), COMMIT_NEW)]
+
+
+def test_a_logs_stack_that_was_never_raised_is_named_not_raised(site: FakeSite) -> None:
+    _same_console(site)
+    site.change(site.workspace, "docker/site/config/zenoh_site_router.json5")
+    report = site.follow()
+    assert site.logs_ups == []
+    assert any("стек наблюдения площадки (site-logs) не поднят" in line for line in report.lines)
+
+
+def test_a_commit_older_than_the_logs_stack_leaves_it_alone(site: FakeSite) -> None:
+    site.logs_containers = ["promtail-site"]
+    _same_console(site)
+    (site.workspace / "docker/site/compose.site-logs.yaml").unlink()
+    site.follow()
+    assert site.logs_ups == [] and not any(call[1] == "ps" for call in site.calls if call[0] == "docker")
+
+
+def test_neighbour_names_are_the_names_of_the_real_stacks() -> None:
+    site_compose = yaml.safe_load((REPO_ROOT / "docker" / "site" / follow.COMPOSE_FILE).read_text(encoding="utf-8"))
+    watchdog = site_compose["services"][follow.WATCHDOG_SERVICE]
+    for name in follow.WATCHDOG_FILES:
+        assert (REPO_ROOT / name).is_file()
+        assert f"/scripts/{Path(name).name}" in " ".join(watchdog["command"]), "сторож запускает этот скрипт"
+    assert "./scripts:/scripts:ro" in watchdog["volumes"]
+    logs = yaml.safe_load((REPO_ROOT / "docker" / "site" / follow.LOGS_COMPOSE_FILE).read_text(encoding="utf-8"))
+    assert set(logs["services"]) == {"promtail-site", "health-agent-site"}
+    for relative in follow.LOGS_FILES:
+        assert (REPO_ROOT / relative).exists(), relative
+    runbook = (REPO_ROOT / "docs" / "runbooks" / "quest-site-probe.md").read_text(encoding="utf-8")
+    assert f"docker compose -p {follow.LOGS_PROJECT} -f {follow.LOGS_COMPOSE_FILE} up -d" in runbook
 
 
 def test_many_differing_files_of_other_services_are_counted_and_only_the_first_are_named(site: FakeSite) -> None:
