@@ -5,6 +5,8 @@
 `privacy: check`) в медиатеке на хосте студии (`media` в docker/studio/feed-studio.json, папка `incoming/`).
 Под полным отрезком — «Показывать» (`library-set --privacy ok`): лица и имена
 в кадре решает человек, студия за него не решает (правило канала). Звук не берётся никогда. Эпик #6310.
+«Размыть лица» (`library-blur`): движок закрывает лица клетками в копии отрезка и присылает её целиком;
+«Показывать так» под копией разрешает уже её — в сюжеты исходник этого клипа больше не идёт.
 
     python3 scripts/telegram/studio_library.py scan      # крон «studio: медиатека»: лист кадров с кнопками Шифу
 """
@@ -30,6 +32,7 @@ CONFIG = REPO / "docker" / "studio" / "feed-studio.json"
 STATE = REPO / "docker" / "studio" / "state.json"
 PRIVACY = {"ok": "ok", "no": "no"}  # кнопка -> приватность клипа
 ANSWERS = {"ok": "показываем в сюжетах", "no": "не показываем"}
+ANSWERS_BLURRED = {"ok": "показываем в сюжетах только с лицами в клетку", "no": "не показываем"}
 CLIPS_PER_SHEET = 5
 SHEETS_PER_SCAN = 2
 CLIP_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -196,26 +199,76 @@ def _send_review(
         return True
 
 
-def clip_segment(cfg: dict, clip_id: str) -> tuple:
-    """Отрезок из локальной медиатеки, не из данных Telegram. Для просмотра и сверки при разрешении."""
-    root = Path(cfg["media"]).resolve()
-    clip = next((item for item in local_items(root) if item["id"] == clip_id), None)
+def local_clip(cfg: dict, clip_id: str) -> dict:
+    clip = next((item for item in local_items(Path(cfg["media"]).resolve()) if item["id"] == clip_id), None)
     if not clip:
         raise ValueError("клип не найден в медиатеке")
-    path = (root / clip["file"]).resolve(strict=True)
-    start, duration = float(clip["start"]), float(clip["len"])
+    return clip
+
+
+def clip_segment(cfg: dict, clip_id: str) -> tuple:
+    """Отрезок из локальной медиатеки, не из данных Telegram. Для просмотра и сверки при разрешении.
+
+    У клипа с размытыми лицами (`blur`) отрезок — его копия с нуля: человек видит и разрешает то, что уйдёт."""
+    root = Path(cfg["media"]).resolve()
+    clip = local_clip(cfg, clip_id)
+    source = clip.get("blur") or clip["file"]
+    path = (root / source).resolve(strict=True)
+    start, duration = (0.0 if clip.get("blur") else float(clip["start"])), float(clip["len"])
     if not path.is_relative_to(root) or not path.is_file() or not math.isfinite(start) or start < 0:
         raise ValueError("неверный источник клипа")
     if not 0 < duration <= 15:
         raise ValueError("неверная длительность клипа")
     info = path.stat()
-    revision = [clip["file"], start, duration, info.st_size, info.st_mtime_ns]
+    revision = [source, start, duration, info.st_size, info.st_mtime_ns]
     return path, start, duration, revision
 
 
-def preview_clip(bot, cfg: dict, record: dict, key: str, chat_id: int, run: Runner = subprocess.run) -> str:
+def preview_keyboard(key: str, blurred: bool) -> dict:
+    if blurred:
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "Показывать так", "callback_data": f"studio:clip:{key}:ok"},
+                    {"text": "Не показывать", "callback_data": f"studio:clip:{key}:no"},
+                ]
+            ]
+        }
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Показывать", "callback_data": f"studio:clip:{key}:ok"},
+                {"text": "Не показывать", "callback_data": f"studio:clip:{key}:no"},
+            ],
+            [{"text": "Размыть лица", "callback_data": f"studio:clip:{key}:blur"}],
+        ]
+    }
+
+
+def preview_caption(key: str, blurred: bool, note: str = "") -> str:
+    if blurred:
+        return " ".join(
+            part
+            for part in (
+                f"Клип {key} с лицами в клетку, целиком, без звука.",
+                note,
+                "Проверь, что клетки закрывают каждое лицо на всём отрезке и имён в кадре нет.",
+                "«Показывать так» — в сюжеты пойдёт только эта копия.",
+            )
+            if part
+        )
+    return (
+        f"Клип {key} целиком, без звука. Перед разрешением проверь лица и имена на всём отрезке. "
+        "Есть люди — «Размыть лица»: пришлю копию с лицами в клетку."
+    )
+
+
+def preview_clip(
+    bot, cfg: dict, record: dict, key: str, chat_id: int, run: Runner = subprocess.run, note: str = ""
+) -> str:
     """Полный отрезок — в личный чат владельца по запросу. Это не разрешение для канала."""
     path, start, duration, revision = clip_segment(cfg, record["id"])
+    blurred = bool(local_clip(cfg, record["id"]).get("blur"))
     with tempfile.TemporaryDirectory(prefix="studio_clip_") as folder:
         preview = Path(folder) / "clip.mp4"
         proc = run(
@@ -253,22 +306,32 @@ def preview_clip(bot, cfg: dict, record: dict, key: str, chat_id: int, run: Runn
             return f"Не удалось собрать отрезок {key}."
         if clip_segment(cfg, record["id"])[3] != revision:
             return f"Отрезок {key} изменился. Нажми «Смотреть» ещё раз."
-        keyboard = {
-            "inline_keyboard": [
-                [
-                    {"text": "Показывать", "callback_data": f"studio:clip:{key}:ok"},
-                    {"text": "Не показывать", "callback_data": f"studio:clip:{key}:no"},
-                ]
-            ]
-        }
-        caption = f"Клип {key} целиком, без звука. Перед разрешением проверь лица и имена на всём отрезке."
-        result = bot.send_media(chat_id, preview, caption=caption, keyboard=keyboard)
+        caption = preview_caption(key, blurred, note)
+        result = bot.send_media(chat_id, preview, caption=caption, keyboard=preview_keyboard(key, blurred))
         message_id = (result.get("result") or {}).get("message_id")
         if not result.get("ok") or not isinstance(message_id, int) or message_id <= 0:
             return f"Telegram не подтвердил отправку клипа {key}. Попробуй «Смотреть» ещё раз."
         record["preview_message_id"] = message_id
         record["preview_revision"] = revision
     return ""
+
+
+def blur_clip(bot, cfg: dict, record: dict, key: str, chat_id: int, run: Runner = subprocess.run) -> str:
+    """«Размыть лица»: движок делает копию отрезка с лицами в клетку, владельцу уходит копия целиком.
+    Приватность не меняется: разрешение даёт «Показывать так» под копией."""
+    proc = engine(cfg, ["library-blur", "--media", cfg["media"], "--id", record["id"], "--json"], run=run)
+    if proc.returncode:
+        return f"Не смог закрыть лица в клипе {key}. Клип остаётся на проверке."
+    try:
+        stats = json.loads((proc.stdout or "").strip().splitlines()[-1])["stats"]
+        found, checked = int(stats["faces_frames"]), int(stats.get("checked_frames") or stats["frames"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return f"Движок не отчитался о клипе {key}. Клип остаётся на проверке."
+    if found:
+        note = f"Лица нашлись в {found} из {checked} проверенных кадров."
+    else:
+        note = "Детектор лиц не нашёл ни одного: если люди в кадре есть, не разрешай."
+    return preview_clip(bot, cfg, record, key, chat_id, run=run, note=note)
 
 
 def apply_clip_action(
@@ -291,7 +354,8 @@ def apply_clip_action(
     if proc.returncode:
         return f"Не записал решение по клипу {key}."
     record["privacy"] = privacy
-    return f"Клип {key}: {ANSWERS[action]}."
+    blurred = bool(local_clip(cfg, record["id"]).get("blur"))
+    return f"Клип {key}: {(ANSWERS_BLURRED if blurred else ANSWERS)[action]}."
 
 
 def review_job(
@@ -305,6 +369,8 @@ def review_job(
     try:
         if action == "view" and record:
             answer = preview_clip(bot, load_config(), record, key, chat_id)
+        elif action == "blur" and record:
+            answer = blur_clip(bot, load_config(), record, key, chat_id)
         elif action == "ok" and record and (not message_id or message_id != record.get("preview_message_id")):
             answer = "Открой полный отрезок и разреши его кнопкой под последним видео."
         else:

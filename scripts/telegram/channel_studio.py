@@ -789,7 +789,7 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
     kind, item_id, action, from_shifu = _parse_callback(callback)
     callback_id = callback.get("id", "")
     message = callback.get("message") or {}
-    if kind == "clip" and from_shifu and action in ("view", "ok", "no"):
+    if kind == "clip" and from_shifu and action in ("view", "ok", "no", "blur"):
         if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
             bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
             _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
@@ -875,7 +875,8 @@ def _on_clip_callback(bot, state_path, state, update_id, item_id, action, callba
     if not runner.claim(key):
         bot.answer_callback(callback_id, "Уже обрабатываю этот клип.")
         return 1
-    bot.answer_callback(callback_id, "Готовлю отрезок…" if action == "view" else "Записываю решение…")
+    answers = {"view": "Готовлю отрезок…", "blur": "Закрываю лица, это до минуты…"}
+    bot.answer_callback(callback_id, answers.get(action, "Записываю решение…"))
     runner.submit(key, studio_library.review_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
     return 1
 
