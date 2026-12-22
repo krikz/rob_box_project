@@ -245,6 +245,8 @@ ENGINE_WITH_BUTTON_FLAGS = {
     "8159cde7238e24854751e33c21d16e8f09c6a9c6": "feed-studio#33: облако точек PLY — ролик-пролёт кодом",
     "a5a26748f4a236cc30b3531c58a91cbdd2cc2af0": "feed-studio#34: пролёт по облаку рисуют 4 процесса",
     "550a78280fa166d5e7042b0a5e6e38c4e62c5a09": "feed-studio#35: клип «только без лица» (library-blur)",
+    "bc4d8a4aad33d979855448e4eb3ecae2aaeb49f0": "feed-studio#36: сухие прогоны выкатки не считаются в дайджесте",
+    "d092dc48b6fe8ba87e2c4429ea06a5e042dbe48a": "feed-studio#37: имя файла в пункте снимается целиком",
 }
 
 

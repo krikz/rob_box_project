@@ -8,7 +8,7 @@
 
 Разбор на ПК::
 
-    python tools/diagnostics/vesc_can_plot.py can_1506Z.log.gz --png wheels.png --csv steps.csv
+    python scripts/diagnostics/vesc_can_plot.py can_1506Z.log.gz --png wheels.png --csv steps.csv
 
 Что берётся с шины (расширенный id = (пакет << 8) | id VESC, числа big-endian, как в прошивке VESC):
 

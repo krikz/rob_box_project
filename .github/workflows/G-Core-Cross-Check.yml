@@ -1,0 +1,107 @@
+name: "G: Core Cross-Check"
+
+# Сверки «ядро диалога ↔ файлы робота» на PR робота (#4932).
+#
+# Тесты ядра (krikz/rob_box_dialog_core) частью сверяют ядро с файлами робота: профиль робота docker/sound/config,
+# сообщения rob_box_dialog_msgs, сценарии марафона .github/e2e и вердикт шага scripts/ci/e2e, хосты rob_box_voice и
+# rob_box_supervisor, библиотеку мелодий rob_box_mcp_tools, замки resource_pack, генератор каталога тулов. До #6853 их
+# гонял G-Dialog-Core-Package на копии ядра в монорепо; копии нет — CI ядра гоняет их на чекауте робота develop, но
+# только на своих PR. Это задание гоняет те же тесты на чекауте ЭТОГО PR робота с ядром по тегу пина (Dockerfile голоса):
+# правка файла робота, который сверяет ядро, краснеет на своём PR, а не на ближайшем PR ядра.
+#
+# Набор проверок — скрипт ядра scripts/ci/robot_cross_check.sh из тега пина (тот же, что зовёт CI ядра), здесь его
+# не повторяем. Python — робота на Lyrical (3.14).
+
+on:
+  pull_request:
+    # Как у остальных G-: PR-триггер только на develop (#3922).
+    branches:
+      - develop
+    paths:
+      - "docker/sound/config/**"
+      - "docker/sound/voice_assistant/Dockerfile"
+      - "src/rob_box_dialog_msgs/**"
+      - ".github/e2e/**"
+      - "scripts/ci/e2e/**"
+      - "src/rob_box_voice/rob_box_voice/**"
+      - "src/rob_box_supervisor/rob_box_supervisor/**"
+      - "src/rob_box_mcp_tools/rob_box_mcp_tools/**"
+      - "docker/vision/scripts/resource_pack/**"
+      - "tools/gen_tool_catalog.py"
+      - ".github/workflows/G-Core-Cross-Check.yml"
+  push:
+    branches:
+      - develop
+    paths:
+      - "docker/sound/config/**"
+      - "docker/sound/voice_assistant/Dockerfile"
+      - "src/rob_box_dialog_msgs/**"
+      - ".github/e2e/**"
+      - "scripts/ci/e2e/**"
+      - "src/rob_box_voice/rob_box_voice/**"
+      - "src/rob_box_supervisor/rob_box_supervisor/**"
+      - "src/rob_box_mcp_tools/rob_box_mcp_tools/**"
+      - "docker/vision/scripts/resource_pack/**"
+      - "tools/gen_tool_catalog.py"
+      - ".github/workflows/G-Core-Cross-Check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cross-check:
+    name: Core ↔ robot cross-check (pinned core)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VENV: ${{ github.workspace }}/core-venv
+      ROB_BOX_CORE_FROM_PACKAGE: '1'
+      PYTHONUTF8: '1'
+
+    steps:
+      - name: Checkout robot (this PR)
+        uses: actions/checkout@v7
+        with:
+          path: robot
+
+      - name: Core pin from the voice Dockerfile
+        id: pin
+        run: |
+          PIN="$(grep -oE 'rob_box_dialog_core@v[0-9]+\.[0-9]+\.[0-9]+' robot/docker/sound/voice_assistant/Dockerfile | head -1 | cut -d@ -f2)"
+          test -n "$PIN" || { echo "пин rob_box_dialog_core@ не найден в docker/sound/voice_assistant/Dockerfile"; exit 1; }
+          echo "pin=$PIN" >> "$GITHUB_OUTPUT"
+          echo "ядро по пину: $PIN"
+
+      - name: Checkout core at the pin
+        uses: actions/checkout@v7
+        with:
+          repository: krikz/rob_box_dialog_core
+          ref: ${{ steps.pin.outputs.pin }}
+          path: core
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'  # Python робота на Lyrical (Ubuntu 26.04)
+
+      - name: Core package of the pin into a clean venv
+        working-directory: core
+        run: |
+          python -m venv "$VENV"
+          "$VENV/bin/python" -m pip install --upgrade pip
+          "$VENV/bin/python" -m pip install ".[test]"
+          "$VENV/bin/python" -m pip check
+
+      - name: Cross-checks (scripts/ci/robot_cross_check.sh of the core tag)
+        working-directory: core
+        run: |
+          test -f scripts/ci/robot_cross_check.sh || {
+            echo "в теге ядра ${{ steps.pin.outputs.pin }} нет scripts/ci/robot_cross_check.sh — пин старше скрипта"
+            exit 1
+          }
+          bash scripts/ci/robot_cross_check.sh ../robot

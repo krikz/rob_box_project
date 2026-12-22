@@ -6,13 +6,14 @@ on:
     branches:
       - develop
       - main
-      - feature/lyrical
     paths:
       - 'src/*/**.py'
       - 'src/*/test/**.py'
       - 'src/*/package.xml'
       - 'src/rob_box_description/urdf/**'
       - 'src/rob_box_description/test/**'
+      # Создание узлов сервисов под ROS (#5665): файл вне пакетов, зовёт его задание unit-tests.
+      - 'tests/unit/ros/**'
       # '.github/workflows/test.yml' — файла с таким именем в репозитории нет
       # (этот workflow называется 'G-Run Tests.yml'), то есть правка самого
       # workflow'а его не триггерила. Заодно добавлены пути, от которых
@@ -42,7 +43,6 @@ on:
     # head-коммите PR, merge-gate их видит.
     branches:
       - develop
-      - feature/lyrical
     # #3922: docs-only PR не гоняет colcon-прогон на 15 минут. Пропуск
     # только workflow-level `paths`: job-level `if:` даёт SKIPPED, а merge-gate
     # ждёт всё, что не SUCCESS. Порядок важен: паттерны применяются по очереди,
@@ -523,6 +523,21 @@ jobs:
               --junitxml "${{ github.workspace }}/test_ws/build/rob_box_perception/pytest.xml" \
               test/ ) && echo "✅ rob_box_perception passed" \
             || { echo "❌ rob_box_perception FAILED"; STEP_RC=1; }
+
+          # Узлы сервисов создаются под настоящим rclpy (#5665). Файл лежит вне пакетов и берётся из чекаута: пакет
+          # можно удалить, тест останется. Что его зовёт именно этот шаг, сверяет test_ros_job_runs_this_file.
+          # Чекаут внутри контейнера - $GITHUB_WORKSPACE; github.workspace подставляет путь хоста, там только test_ws.
+          echo "=== pytest: узлы сервисов под rclpy (timeout 300s) ==="
+          timeout 300 python3 -m pytest \
+              -p no:launch_testing -p no:launch_ros \
+              -p no:ament_flake8 -p no:ament_pep257 \
+              -p no:ament_copyright -p no:ament_xmllint \
+              -p no:ament_lint -p no:colcon_core \
+              -o addopts="" --tb=short --no-header -q -rs \
+              --junitxml "${{ github.workspace }}/test_ws/build/service_nodes/pytest.xml" \
+              "$GITHUB_WORKSPACE/tests/unit/ros/test_service_nodes_construct.py" \
+            && echo "✅ service nodes construct" \
+            || { echo "❌ service nodes construct FAILED"; STEP_RC=1; }
 
           exit "$STEP_RC"
 

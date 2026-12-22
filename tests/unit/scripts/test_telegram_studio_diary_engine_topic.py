@@ -162,6 +162,21 @@ def test_an_approved_post_waiting_for_its_slot_keeps_its_topic_taken(home):
     assert [lead["key"] for lead in leads] == ["pr:6290", "pr:6166"], "тема одобренного поста занята"
 
 
+def test_a_story_draft_waiting_for_shifu_keeps_its_topic_taken_for_the_diary(home):
+    """Дневник не берёт сюжет черновика, который ещё ждёт решения: иначе у Шифу две копии одного сюжета."""
+    media = str(home / "story.mp4")
+    manifest = {"board": "robbox-story-2026-12-21", "kind": "story", "channel": "robbox", "topics": ["dialog"],
+                "clips": ["bridge-guest"], "media": media}  # fmt: skip
+    state = {"posts": {"s20261221": {"status": "proposed", "media_path": media, "feed_studio": manifest,
+                                     "feed_studio_delivered": {"media": media, "at": "2026-12-21T07:01:00Z"}}}}  # fmt: skip
+    (home / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    leads = feed_reel.story_leads(2, run=Engine(), now=NOW)
+    assert [lead["key"] for lead in leads] == ["pr:6290", "pr:6166"], "тема открытого черновика занята"
+    state["posts"]["s20261221"]["status"] = "expired"
+    (home / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    assert [lead["key"] for lead in feed_reel.story_leads(2, run=Engine(), now=NOW)] == ["pr:6285", "pr:6290"]
+
+
 def test_no_engine_or_no_story_gives_an_empty_list(home, monkeypatch):
     assert feed_reel.story_leads(2, run=Engine(code=1), now=NOW) == []
     only = Engine()
