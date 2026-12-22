@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import sys
 import types
 import unittest
@@ -33,6 +34,12 @@ def _install_fake_telegram() -> None:
     """Минимальный стаб telegram.Update / InlineKeyboardButton /
     InlineKeyboardMarkup — ровно столько, чтобы импортировать handler'ы."""
 
+    # commands.py берёт PIL.Image при импорте, а в образе CI Pillow нет. Карточка /avatar картинок не рисует:
+    # заглушки хватает. Настоящий Pillow, если он стоит, остаётся.
+    if "PIL" not in sys.modules and importlib.util.find_spec("PIL") is None:
+        pil_module = types.ModuleType("PIL")
+        pil_module.Image = MagicMock()
+        sys.modules["PIL"] = pil_module
     if "telegram" in sys.modules:
         return
     telegram_module = types.ModuleType("telegram")
