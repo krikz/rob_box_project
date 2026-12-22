@@ -6,7 +6,6 @@ on:
     branches:
       - develop
       - main
-      - feature/lyrical
     paths:
       - 'src/*/**.py'
       - 'src/*/test/**.py'
@@ -44,7 +43,6 @@ on:
     # head-коммите PR, merge-gate их видит.
     branches:
       - develop
-      - feature/lyrical
     # #3922: docs-only PR не гоняет colcon-прогон на 15 минут. Пропуск
     # только workflow-level `paths`: job-level `if:` даёт SKIPPED, а merge-gate
     # ждёт всё, что не SUCCESS. Порядок важен: паттерны применяются по очереди,

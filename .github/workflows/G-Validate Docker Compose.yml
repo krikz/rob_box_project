@@ -21,7 +21,6 @@ on:
     # head-коммите PR, merge-gate их видит.
     branches:
       - develop
-      - feature/lyrical
     paths:
       - 'docker/main/docker-compose.yaml'
       - 'docker/vision/docker-compose.yaml'
