@@ -35,6 +35,7 @@ from typing import Callable, FrozenSet, List, Mapping, Optional, Sequence, Set, 
 from . import knowledge as kn
 from .choice import Choice, ChoiceQuestion, Chooser, Option
 from .theme import match_style_text
+from .works import readable_title
 
 SYNTH, CACHE, GENERATE, DECLINE = "synth", "cache", "generate", "decline"
 #: Живое пение робота (#4079): ``live:song``/``live:rap`` — исполняет диалог v2 (``perform`` под синт-подложку), не тул.
@@ -1141,6 +1142,12 @@ class CoverWork:
     spoken: str = ""
     named: bool = False
 
+    @property
+    def said(self) -> str:
+        """Название для фразы: ``spoken`` или ``title`` без частей с кракозябрами пака (rob_box_project#6831); «» —
+        читать нечего, фразу строят без названия."""
+        return readable_title(self.spoken or self.title)
+
 
 def cover_style_key(work: CoverWork, ask: SourceAsk) -> str:
     """Стиль кавера: жанр заказа; без жанра и инструмента — ``COVER_DEFAULT_STYLE``; с инструментом — «»."""
@@ -1363,19 +1370,22 @@ def cover_note(route: Route) -> str:
 
 def cover_failed_text(work: CoverWork, reason: str) -> str:
     """Генерация кавера упала, мост доигрывает (В3): фраза кода с причиной, без тихой подмены."""
-    return f"Живой версии «{work.spoken or work.title}» не будет: {REASON_WORDS.get(reason, reason)}."
+    name = f" «{work.said}»" if work.said else ""
+    return f"Живой версии{name} не будет: {REASON_WORDS.get(reason, reason)}."
 
 
 def cover_rejected_text(work: CoverWork, others: bool) -> str:
     """Suno не взял ни одну мелодию произведения трека сета (В17): пьесу называет код; дальше — другие произведения
     темы (``others``) или сет без неё."""
-    return f"«{work.spoken or work.title}» сервис не взял — {'играю другие' if others else 'доиграю без него'}."
+    name = f"«{work.said}»" if work.said else "Эту пьесу"
+    return f"{name} сервис не взял — {'играю другие' if others else 'доиграю без него'}."
 
 
 def cover_ready_text(work: CoverWork, ask: SourceAsk) -> str:
     """Кавер сгенерирован и встал на деку вместо моста."""
     tail = _cover_what(work, ask)
-    return f"А вот живая версия «{work.spoken or work.title}»{' ' + tail if tail else ''}."
+    name = f" «{work.said}»" if work.said else ""
+    return f"А вот живая версия{name}{' ' + tail if tail else ''}."
 
 
 #: Причины, о которых синтез-запас молчит: генерации нет совсем или её выключили (просили своё).
@@ -1424,14 +1434,15 @@ def cache_text(route: Route) -> str:
 
 def cover_and_vocal_text(work: CoverWork) -> str:
     """«Сыграй X и спой» (#4014): фраза из :data:`COVER_AND_VOCAL`, не из :data:`NAMED_SONG` и не из промпта."""
-    title = work.spoken or work.title
-    return f"«{title}» так не сделаю: {REASON_WORDS[COVER_AND_VOCAL]}. {COVER_AND_VOCAL_OFFER}"
+    name = f"«{work.said}»" if work.said else "Это"
+    return f"{name} так не сделаю: {REASON_WORDS[COVER_AND_VOCAL]}. {COVER_AND_VOCAL_OFFER}"
 
 
 def named_song_text(work: CoverWork) -> str:
     """«Спой <названное>» (#4015): что назвали, настоящая причина (:data:`NAMED_SONG`, не «не подключено») и что можно
     вместо — мелодию этого же произведения (каталог её нашёл: ``CoverWork`` есть только у собранной пьесы)."""
-    return f"Спеть «{work.spoken or work.title}» не могу: {REASON_WORDS[NAMED_SONG]}. {NAMED_SONG_OFFER}"
+    name = f"«{work.said}»" if work.said else "это"
+    return f"Спеть {name} не могу: {REASON_WORDS[NAMED_SONG]}. {NAMED_SONG_OFFER}"
 
 
 def decline_text(route: Route) -> str:
