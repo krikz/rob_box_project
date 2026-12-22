@@ -35,6 +35,7 @@ from rob_box_dialog.knowledge import GRAMMAR_FILLER, MUSIC_SERVICE_WORDS, VOLUME
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import persona_title
 from rob_box_music.instruments import near, split_instrument
+from rob_box_music.source import engine_words
 from rob_box_music.theme import style_marks
 
 from .set_length_words import LENGTH_WORDS, split_set_length
@@ -926,9 +927,28 @@ def _spoken_set_command(text: str) -> Optional[MediaCommand]:
 # ---------------------------------------------------------------------------
 
 
+#: Предлог перед словом движка уходит вместе с ним: «на синтезаторе», «на Ренардо», «под синт».
+_ENGINE_LEADS: FrozenSet[str] = frozenset({"на", "под"})
+
+
+def _without_engine(text: str) -> str:
+    """Реплика без слов движка (``rob_box_music.source.engine_words``) и их предлога: «сыграй калинку на
+    синтезаторе» → «сыграй калинку», «включи клубняк вживую» → «включи клубняк»."""
+    out = text or ""
+    for _key, start, end in reversed(engine_words(out)):
+        before = out[:start].rstrip()
+        last = before.rsplit(" ", 1)[-1] if before else ""
+        if last.lower() in _ENGINE_LEADS:
+            before = before[:len(before) - len(last)]
+        out = before + " " + out[end:]
+    return " ".join(out.split())
+
+
 def parse_media_command(user_input: str) -> MediaCommand:
-    """Разобрать реплику юзера (после wake-word) в медиакоманду."""
-    text = extract_user_utterance(user_input)
+    """Разобрать реплику юзера (после wake-word) в медиакоманду. Слова движка («вживую», «на синтезаторе», «на
+    Ренардо» — ``rob_box_music.source.blank_engine``) — путь, а не название и не тема: «включи клубняк вживую» —
+    заказ клубного трека, а не мелодии «вживую» (rob_box_project#6949); путь по ним решает тул по ``heard_text``."""
+    text = _without_engine(extract_user_utterance(user_input))
     if not text:
         return NO_COMMAND
     tracks, rest = split_set_length(text)  # «сет на 3 трека»: длину решает код, грамматика видит реплику без неё
