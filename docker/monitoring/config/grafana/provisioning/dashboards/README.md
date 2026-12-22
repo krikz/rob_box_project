@@ -13,7 +13,7 @@ This directory contains 4 specialized Grafana dashboards for the Rob Box demo st
 | **3. Perception** | `demo_3_perception.json` | 5 | Cameras, sensors, perception (~10 nodes) |
 | **4. Voice** | `demo_4_voice.json` | 5 | Voice assistant, LED, Zenoh (~10 nodes) |
 | **Платы (#5409)** | `rob_box_boards.json` | 6 | Температура SoC, ступень и обороты вентилятора, просадка питания, сообщения сторожа — по строкам `board:` агентов здоровья в Loki |
-| **Колёса (#4283, #6750)** | `rob_box_wheels.json` | 7 | Ток, поправка регулятора `speed`, пик тока, доля у потолка, скорость колёс, напряжение — по строкам `wheel_telemetry` журнала `ros2-control` (vesc_nexus ≥ 2.4.0, раз в 15 с хода) в Loki |
+| **Колёса (#4283, #6750)** | `rob_box_wheels.json` | 8 | Ток, поправка регулятора `speed`, пик тока, доля у потолка, скорость колёс, напряжение, ложные провалы eRPM — по строкам `wheel_telemetry` журнала `ros2-control` (vesc_nexus ≥ 2.4.0, провалы — с 2.5.0; раз в 15 с хода) в Loki |
 | **Площадка: консоль Quest (#6302, ADR-0178)** | `rob_box_site_console.json` | 8 | Состояния сторожа площадки, снятия руля по причине, сеансы шлема и аварийный стоп, наибольший `max_ping_gap`, молчание арбитра, WARN/ERROR, журналы сторожа и консоли — по строкам `host="katana-site"` (promtail-site, `docker/site/compose.site-logs.yaml`) в Loki |
 
 ### 📖 Documentation
