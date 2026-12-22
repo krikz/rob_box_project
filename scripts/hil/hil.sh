@@ -1175,6 +1175,12 @@ check_hil_off_owner() {
 HIL_EARLY_STATE_CONTAINER="${HIL_EARLY_STATE_CONTAINER:-teleop}"
 HIL_EARLY_STATE_S="${HIL_EARLY_STATE_S:-240}"
 early_state_msg() {  # JSON раннего /hil/state: мир — имя файла без каталога и .sdf, как у clock_relay
+    # Depot (HIL_EXPECT_WORLD, run_m1_repeat/runvideo) подменяет мир compose-ом, HIL_SIM_WORLD там остаётся polygon:
+    # имени мира не знаем — поле необязательное (rob_box_quest.core.hil_state), не шлём его, а не врём (22.12).
+    if [ -n "${HIL_EXPECT_WORLD:-}" ]; then
+        printf '{"v": 1, "on": true}'
+        return 0
+    fi
     local world="${HIL_SIM_WORLD##*/}"
     world="${world%.sdf}"
     printf '{"v": 1, "on": true, "world": "%s"}' "$world"
