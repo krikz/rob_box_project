@@ -59,6 +59,11 @@
 #   13. потолочная камера на кадре сима (#5877): негодные значения — отказ до ssh; чекаут песочницы или образ
 #      сима без неё — отказ до замка; on поднимает ceiling-camera с оверлеем после сима и ждёт выдачу детектора
 #      меток; оверлей не лёг или детектор молчит — отказ и возврат в бой; off возвращает боевую ceiling-camera.
+#   15. голос стенда на e2e-базах (#6053 п.2): негодные значения — отказ до ssh; без флага режим не трогается;
+#      с флагом on после пересоздания voice-assistant включает e2e_mode владельцу и ждёт e2e_mode_applied
+#      последователей, замок помечен voice=e2e; владелец молчит, не включил режим, режим уже был включён или
+#      последователь не применил — отказ и возврат в бой; off снимает режим своего on до пересоздания без
+#      «чужого прогона», с токеном запуска замок остаётся своим.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
 #
@@ -279,10 +284,28 @@ detections:
                 [ "$(last "$@")" = "${FAKE_PROD_DB:-/data/voice_memory.db}" ] || exit 1
                 [ -f "$S/prod_maps" ] || exit 1
                 cat "$S/prod_maps" ;;
+            *"param set /speaker_id_node e2e_mode "*)  # #6053: запись режима владельцу голоса стенда
+                # Режим — файл $S/voice-assistant.e2e (True|False), пересоздание контейнера его стирает: узел встаёт с
+                # false. FAKE_E2E_SET_IGNORED — колбэк узла отказал, а ros2cli всё равно вышел с 0.
+                if [ -n "${FAKE_E2E_SET_IGNORED:-}" ]; then echo "Setting parameter failed"; exit 0; fi
+                case "$*" in *"e2e_mode true "*) echo True > "$S/voice-assistant.e2e" ;; *) echo False > "$S/voice-assistant.e2e" ;; esac
+                echo "Set parameter successful" ;;
+            *"e2e_mode_applied"*)  # #6053: последователь (#3904) применил режим владельца. FAKE_E2E_STUCK=<узел> — не применил
+                applied=False
+                [ -f "$S/voice-assistant.e2e" ] && applied=$(cat "$S/voice-assistant.e2e")
+                case "$*" in *"param get ${FAKE_E2E_STUCK:-нет-такого} "*) applied=False ;; esac
+                case "$applied" in True) printf true ;; *) printf false ;; esac ;;
             *"e2e_mode"*)  # эмулирует удалённый скрипт пробы (#4686): raw-вывод узла
                 # FAKE_E2E_MODE → true|false; пусто/бито — exit 9; __PROBE_FAIL__ — rc≠0.
                 raw="${FAKE_E2E_MODE-unset}"
                 [ "$raw" = unset ] && raw='Boolean value is: False'
+                # #6053: под оверлеем HIL (контейнер пересоздан с реестром стенда) ответ узла — FAKE_E2E_MODE_IN_HIL,
+                # __SILENT__ — узлы голоса ещё не встали; записанный в сеансе режим важнее обоих.
+                if [ -f "$S/voice-assistant.wpdb" ] && [ -n "${FAKE_E2E_MODE_IN_HIL:-}" ]; then
+                    [ "$FAKE_E2E_MODE_IN_HIL" = __SILENT__ ] && exit 9
+                    raw="$FAKE_E2E_MODE_IN_HIL"
+                fi
+                [ -f "$S/voice-assistant.e2e" ] && raw="Boolean value is: $(cat "$S/voice-assistant.e2e")"
                 [ "$raw" = "__PROBE_FAIL__" ] && exit 3
                 out=$(printf '%s\n' "$raw" | grep -aoE 'Boolean value is: (True|False)' | tail -1)
                 [ -n "$out" ] || exit 9
@@ -382,6 +405,8 @@ detections:
                 if [ ! -f "$S/$s.started" ]; then date -u +%Y-%m-%dT%H:%M:%SZ > "$S/$s.started"; fi
                 if [ "$hil" = 1 ]; then echo true > "$S/$s.simt"; else rm -f "$S/$s.simt"; fi
                 if [ "$snd" = 1 ]; then printf '%s\n' "${HIL_WAYPOINT_DB:?compose.hil.yaml Sound без HIL_WAYPOINT_DB}" > "$S/$s.wpdb"; else rm -f "$S/$s.wpdb"; fi
+                # Режим e2e живёт в памяти узлов голоса (#6053): пересозданный контейнер встаёт с e2e_mode=false.
+                rm -f "$S/$s.e2e"
                 # Оверлей зрения (#5801): без трёх переменных compose падает, как настоящий. Галерея лиц — из
                 # HIL_FACE_STORE (FAKE_FACE_STORE_IGNORED — узел остался на боевой); декодер — из образа закрепления.
                 if [ "$vis" = 1 ]; then
@@ -1845,6 +1870,79 @@ reset_state
 run_hil status HIL_SANDBOX_CONNECT_S=45; rc=$?
 check "status: HIL_SANDBOX_CONNECT_S задаёт ожидание входа на песочницу (rc=$rc)" \
     'grep -q "^sbx|ConnectTimeout=45$" "$WORK/ssh.log.timeouts" && ! grep -q "^sbx|ConnectTimeout=90$" "$WORK/ssh.log.timeouts"'
+# ── 15. голос стенда на e2e-базах (#6053 п.2) ─────────────────────────────
+# Сценарий «познакомься»: живой голос за людей сима переименовал бы боевой профиль (#4054). Флаг HIL_VOICE_E2E
+# включает режим e2e робота (#3904) после пересоздания voice-assistant; без подтверждения — отказ и возврат в бой.
+for bad in "HIL_VOICE_E2E=yes" "HIL_VOICE_E2E=true;reboot" "HIL_VOICE_E2E_READY_S=0" "HIL_VOICE_E2E_READY_S=soon" \
+           "HIL_VOICE_E2E_POLL_S=-1"; do
+    reset_state
+    run_hil on "$bad"; rc=$?
+    check "on отказывает при $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Без флага — как раньше: режим не пишется, замок без пометки, status называет режим.
+reset_state
+run_hil on; rc=$?
+check "on без HIL_VOICE_E2E: режим e2e не пишется, замок без voice=e2e, status показывает e2e_mode=false (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && ! grep -q "param set /speaker_id_node" "$WORK/ssh.log" && ! grep -q "voice=e2e" "$WORK/tmp/hil.lock" && grep -q "/speaker_id_node e2e_mode=false (true — голосовые базы стенда" "$WORK/out.log"'
+run_hil off >/dev/null
+# Успех. Порядок: пересоздание voice-assistant с оверлеем → сим → включение режима → последователи → «HIL включён».
+reset_state
+run_hil on HIL_VOICE_E2E=true; rc=$?
+check "on с голосом стенда: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
+L_SOUND_UP=$(line_of "sound|.*sound.hil.yaml' up -d --no-deps --pull never voice-assistant" "$WORK/ssh.log")
+L_GAZEBO_UP=$(line_of "up -d --no-build zenoh-router gazebo" "$WORK/ssh.log")
+L_E2E_SET=$(line_of "sound|.*ros2 param set /speaker_id_node e2e_mode true --no-daemon" "$WORK/ssh.log")
+L_MCP=$(line_of "sound|.*ros2 param get /mcp_server e2e_mode_applied" "$WORK/ssh.log")
+L_DIALOG=$(line_of "sound|.*ros2 param get /dialog_node e2e_mode_applied" "$WORK/ssh.log")
+check "on с голосом стенда: voice-assistant с оверлеем → сим → e2e_mode=true владельцу → /mcp_server и /dialog_node" \
+    '[ -n "$L_SOUND_UP" ] && [ -n "$L_GAZEBO_UP" ] && [ -n "$L_E2E_SET" ] && [ -n "$L_MCP" ] && [ -n "$L_DIALOG" ] && [ "$L_SOUND_UP" -lt "$L_GAZEBO_UP" ] && [ "$L_GAZEBO_UP" -lt "$L_E2E_SET" ] && [ "$L_E2E_SET" -lt "$L_MCP" ] && [ "$L_MCP" -lt "$L_DIALOG" ]'
+L_VOICE_OK=$(line_of "Sound: голос стенда на e2e-базах: /speaker_id_node e2e_mode=true, /mcp_server /dialog_node e2e_mode_applied=true" "$WORK/out.log")
+L_HIL_ON=$(line_of "HIL включён" "$WORK/out.log")
+check "on с голосом стенда: подтверждение до «HIL включён», замок помечен voice=e2e, status — e2e_mode=true" \
+    '[ -n "$L_VOICE_OK" ] && [ -n "$L_HIL_ON" ] && [ "$L_VOICE_OK" -lt "$L_HIL_ON" ] && grep -q " sandbox=[^ ]* voice=e2e maps=" "$WORK/tmp/hil.lock" && grep -q "/speaker_id_node e2e_mode=true (true — голосовые базы стенда" "$WORK/out.log" && [ "$(cat "$WORK/state/voice-assistant.e2e")" = True ]'
+# off: режим своего on снимается до пересоздания voice-assistant, «чужого e2e-прогона» (#4686) в логе нет.
+: > "$WORK/ssh.log"
+run_hil off; rc=$?
+L_E2E_OFF=$(line_of "sound|.*ros2 param set /speaker_id_node e2e_mode false --no-daemon" "$WORK/ssh.log")
+L_SOUND_BACK=$(line_of "sound|.*remote_pi.sh 'compose' '$WORK/sound' .*'voice-assistant'" "$WORK/ssh.log")
+check "off после голоса стенда: выход 0 (rc=$rc), e2e_mode=false до возврата voice-assistant, без предупреждения #4686" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_E2E_OFF" ] && [ -n "$L_SOUND_BACK" ] && [ "$L_E2E_OFF" -lt "$L_SOUND_BACK" ] && grep -q "снимаю режим e2e своего on" "$WORK/out.log" && ! grep -q "#4686" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ]'
+# Чужой режим при off без пометки замка — по-прежнему предупреждение, не выключение (раздел 9).
+reset_state
+run_hil on >/dev/null
+: > "$WORK/ssh.log"
+run_hil off FAKE_E2E_MODE='Boolean value is: True'; rc=$?
+check "off без voice=e2e в замке: чужой режим не выключается, предупреждение #4686 (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && ! grep -q "param set /speaker_id_node" "$WORK/ssh.log" && grep -q "#4686" "$WORK/out.log"'
+# Отказы — после замка: робот возвращается в бой, «HIL включён» не печатается.
+voice_returned() {
+    [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log" && [ ! -e "$WORK/state/voice-assistant.wpdb" ] \
+        && [ "$(cat "$WORK/state/voice-assistant")" = running ] && [ "$(cat "$WORK/state/ros2-control")" = running ]
+}
+reset_state
+run_hil on HIL_VOICE_E2E=true HIL_VOICE_E2E_READY_S=1 HIL_VOICE_E2E_POLL_S=1 FAKE_E2E_MODE_IN_HIL=__SILENT__; rc=$?
+check "on с голосом стенда: /speaker_id_node молчит — отказ (rc=$rc), режим не писался, робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "/speaker_id_node не ответил за 1 с" "$WORK/out.log" && ! grep -q "param set /speaker_id_node e2e_mode true" "$WORK/ssh.log" && voice_returned'
+reset_state
+run_hil on HIL_VOICE_E2E=true FAKE_E2E_MODE_IN_HIL='Boolean value is: True'; rc=$?
+check "on с голосом стенда: режим уже включён у пересозданного контейнера — отказ (rc=$rc), робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "e2e_mode=.true., ждали false" "$WORK/out.log" && ! grep -q "param set /speaker_id_node e2e_mode true" "$WORK/ssh.log" && voice_returned'
+reset_state
+run_hil on HIL_VOICE_E2E=true FAKE_E2E_SET_IGNORED=1; rc=$?
+check "on с голосом стенда: владелец не включил режим — отказ (rc=$rc), робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "/speaker_id_node не включил e2e_mode (ответ=.false.)" "$WORK/out.log" && voice_returned'
+reset_state
+run_hil on HIL_VOICE_E2E=true HIL_VOICE_E2E_READY_S=1 HIL_VOICE_E2E_POLL_S=1 FAKE_E2E_STUCK=/dialog_node; rc=$?
+check "on с голосом стенда: /dialog_node не применил режим — отказ (rc=$rc), режим своего on снят, робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "/dialog_node не применил режим e2e (e2e_mode_applied=.false.)" "$WORK/out.log" && grep -q "снимаю режим e2e своего on" "$WORK/out.log" && voice_returned'
+# Токен запуска (#5138, owner-check off): пометка voice=e2e стоит до token= и maps= — замок остаётся своим.
+reset_state
+TOKEN=0123456789abcdef0123456789abcdef
+run_hil on HIL_VOICE_E2E=true HIL_RUN_TOKEN=$TOKEN; rc_on=$?
+run_hil off HIL_RUN_TOKEN=$TOKEN; rc_off=$?
+check "on/off с голосом стенда и токеном запуска: off признаёт свой замок (on rc=$rc_on, off rc=$rc_off)" \
+    '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ ! -e "$WORK/tmp/hil.lock" ] && grep -q "снимаю режим e2e своего on" "$WORK/out.log"'
 }
 
 case "$TEST_HIL_PART" in
