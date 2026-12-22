@@ -392,8 +392,13 @@ def story_leads(count: int = 2, run=subprocess.run, now: Optional[datetime] = No
     queue = Path(os.environ.get("STUDIO_QUEUE_DIR") or REPO_ROOT / "docs" / "channel" / "queue")
     state = Path(os.environ.get("STUDIO_STATE") or REPO_ROOT / "docker" / "studio" / "state.json")
     quiet = lambda _line: None  # noqa: E731
-    # показанное по журналу движка плюс темы одобренных постов, которые ещё ждут слота
-    shown = feed_ledger.snapshot(queue, state, channel, out=quiet) + feed_ledger.approved_entries(queue, channel, now, quiet)
+    # показанное по журналу движка плюс темы одобренных постов, которые ещё ждут слота, и черновиков,
+    # которые ещё ждут решения Шифу
+    shown = (
+        feed_ledger.snapshot(queue, state, channel, out=quiet)
+        + feed_ledger.approved_entries(queue, channel, now, quiet)
+        + feed_ledger.open_entries(state, channel, now, quiet)
+    )
     engine_run = _engine(config, run)
     leads = []
     with tempfile.TemporaryDirectory(prefix="studio_leads_") as tmp:

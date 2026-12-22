@@ -104,6 +104,27 @@ def delivered_entries(state: dict, channel: str) -> list:
     return entries
 
 
+def open_entries(state_path: Path, channel: str, now: datetime, out=print) -> list:
+    """Черновики сюжета и дайджеста у Шифу, которые ещё ждут решения: их тема и клипы заняты, как у одобренных.
+
+    Журнал движка даёт личному черновику только короткую паузу (12 ч), и следующий слот присылал тот же
+    сюжет вторым черновиком: 22.12 сухой прогон сюжета выбрал ту же тему, заголовок и клип, что черновик
+    вт s20261222, который ещё ждал ответа. Пока черновик открыт, его сюжет «стоит на столе» — повторять его
+    незачем. Черновик протух (``studio_state.DRAFT_TTL_HOURS``), отклонён или вышел — запись пропадает, и
+    хороший сюжет может вернуться следующим слотом (feed-studio#1). Время — чуть раньше «сейчас», как у
+    ``approved_entries``; в снимок журнала (``snapshot``) эти записи не входят.
+    """
+    try:
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        out(f"[studio-ledger] без открытых черновиков: не прочитал состояние ({type(exc).__name__})")
+        return []
+    taken = (now - PAST_MARGIN).isoformat()
+    return [entry | {"at": taken, "status": "published", "open": True} for entry in delivered_entries(state, channel)]
+
+
 def snapshot(queue_dir: Path, state_path: Path, channel: str, out=print) -> list:
     entries = published_entries(queue_dir, channel, out)
     try:
@@ -128,12 +149,15 @@ def main(argv=None) -> int:
     # Слот видит тот же журнал, что дневник: одобренный пост ждёт выхода — его тема и клип заняты. Иначе 22.12
     # сюжет в 07:00Z мог повторить тему и клип поста, который выходит в 10:00Z, а дневник, взявший второй сюжет
     # в расчёте, что первый уйдёт слоту, и слот считали бы по разным журналам.
-    waiting = approved_entries(args.queue, channel, datetime.now(timezone.utc))
-    args.out.write_text(json.dumps({"entries": entries + waiting}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    waiting = approved_entries(args.queue, channel, now)
+    pending = open_entries(args.state, channel, now)
+    entries_out = entries + waiting + pending
+    args.out.write_text(json.dumps({"entries": entries_out}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     count = sum(entry["status"] == "published" for entry in entries)
     print(
         f"[studio-ledger] {channel}: подтверждено в канале {count}, ждут слота {len(waiting)}, "
-        f"частных черновиков {len(entries) - count}"
+        f"частных черновиков {len(entries) - count}, из них ждут решения {len(pending)}"
     )
     return 0
 
