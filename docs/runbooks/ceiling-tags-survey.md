@@ -160,7 +160,17 @@ scripts/hil/hil.sh on
   дописывает в базу последнюю позу.
 - `on` последним пересоздаёт `perception` с узлом и картой стенда и ждёт строку узла `жду раскладку`. Образ на роботе
   узла не знает — отказ сразу, до остановки моторов.
-- `off` возвращает боевой контейнер; узел в нём — как задано в `docker/main/.env`.
+- **Проверить узел с `develop`, пока на роботе прежний набор** — дать стенду образ сборки (`<sha7>` — коммит, образ
+  которого уже собран):
+
+  ```bash
+  export HIL_CANDIDATE_IMAGES="perception=192.168.2.122:5000/krikz/rob_box:perception-lyrical-dev-<sha7>"
+  ```
+
+  `on` скачает его на Main Pi до остановки моторов и поднимет `perception` из него. Compose и настройки остаются из
+  чекаута робота. Так же проверяют другие сервисы контура стенда — `nav2`, `rtabmap`; условия — в `scripts/hil/hil.conf`.
+- `off` возвращает боевой контейнер — с прежним образом, `off` сверяет его сам; узел в нём — как задано в
+  `docker/main/.env`.
 - `HIL_RTABMAP_MODE=mapping` — поправок не будет: при съёмке rtabmap позу извне не принимает, `on` об этом предупредит.
   Перевести: `HIL_RTABMAP_MODE=localization scripts/hil/hil.sh restart rtabmap`.
 - Перезапустить узел: `scripts/hil/hil.sh restart perception` — только в сеансе с `HIL_CEILING_RELOC=true`.

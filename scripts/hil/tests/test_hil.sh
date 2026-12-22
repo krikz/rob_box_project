@@ -69,6 +69,10 @@
 #      поднимает его с оверлеем последним, после потолочной камеры, и ждёт строку узла, замок помечен reloc=ceiling;
 #      restart perception — только в таком сеансе; оверлей не лёг или узел не встал — отказ и возврат в бой; off
 #      возвращает боевой perception по пометке замка, а без замка — по USE_SIM_TIME контейнера.
+#   17. образ кандидата на стенде (#5896): негодные значения — отказ до ssh; чужой образ, образа нет в реестре или
+#      кандидат не знает узла — отказ до замка; on поднимает сервис из кандидата, закрепление помнит боевой образ,
+#      restart берёт кандидата из замка; off возвращает боевой образ и сверяет ссылку и ID, не сошлось — отказ, замок
+#      стоит; без настройки команды те же, что раньше.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
 #
@@ -242,6 +246,10 @@ case "$1" in
                             echo PATH=/x ;;
             *"join .Args"*) [ -f "$S/$name.args" ] && cat "$S/$name.args" || true ;;
             *".Mounts"*) [ -f "$S/$name.mounts" ] && cat "$S/$name.mounts" || true ;;
+            # Ссылка и ID вместе (#5896). ID — хеш ссылки; FAKE_IMAGE_ID_SALT — под той же ссылкой уже другая сборка.
+            *".Config.Image}} {{.Image"*)
+                ref=$(cat "$S/$name.cimage" 2>/dev/null || echo "ghcr.io/krikz/rob_box:$name-humble-dev-abc")
+                echo "$ref sha256:$(printf '%s' "$ref${FAKE_IMAGE_ID_SALT:-}" | cksum | cut -d ' ' -f 1)" ;;
             # pin (#5325): ссылка, с которой контейнер создан. Файл $S/<имя>.cimage — образ, подменённый
             # в сеансе (compose с image: по digest); нет файла — образ из ветки develop.
             *".Config.Image"*) [ -f "$S/$name.cimage" ] && cat "$S/$name.cimage" || echo "ghcr.io/krikz/rob_box:$name-humble-dev-abc" ;;
@@ -249,13 +257,17 @@ case "$1" in
         esac ;;
     # FAKE_NO_IMAGE=<имя> — такого образа на машине нет (docker image inspect <имя> отвечает 1).
     image) [ -n "${FAKE_NO_IMAGE:-}" ] && [ "$(last "$@")" = "$FAKE_NO_IMAGE" ] && exit 1; exit 0 ;;
+    # FAKE_PULL_FAILS — такой сборки нет в реестре (#5896).
+    pull) if [ -n "${FAKE_PULL_FAILS:-}" ]; then echo "manifest unknown: $(last "$@")" >&2; exit 1; fi; last "$@" ;;
     # Память роутера, как её печатает docker stats (#5242). FAKE_ROUTER_USAGE перебивает.
     stats) echo "${FAKE_ROUTER_USAGE:-30MiB / 128MiB}" ;;
     restart) : ;;
     # docker run образа сима (#5790): xacro его URDF — camera_joint с origin FAKE_CAM_SIM.
     # Потолочная камера (#5877): xacro образа с SIM_CEILING_CAMERA=true печатает её сенсор; FAKE_SIM_NO_CEILING — образ
     # сима до #5877, сенсора нет.
+    # Кандидат perception (#5896): FAKE_CANDIDATE_NO_RELOC — узла перелокализации в его образе нет.
     run) case "$*" in
+            *"grep -q CEILING_RELOCALIZATION_ENABLED"*) [ -z "${FAKE_CANDIDATE_NO_RELOC:-}" ] || exit 1 ;;
             *"SIM_CEILING_CAMERA=true"*"xacro"*) [ -n "${FAKE_SIM_NO_CEILING:-}" ] || printf '    <sensor name="ceiling_camera_sensor" type="camera">\n' ;;
             *"xacro"*) cam_joint "${FAKE_CAM_SIM-$CAM_DEFAULT}"; lidar_joint "${FAKE_LIDAR_SIM-$LIDAR_SIM_DEFAULT}" ;;
             *) : ;;
@@ -380,10 +392,15 @@ detections:
         esac ;;
     compose)
         shift
-        hil=0; sim=0; snd=0; vis=0; ceil=0; verb=""; svcs=()
+        hil=0; sim=0; snd=0; vis=0; ceil=0; verb=""; svcs=(); image_files=()
         while [ "$#" -gt 0 ]; do
             case "$1" in
-                -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *vision.hil.yaml) vis=1 ;; *vision.hil-ceiling.yaml) ceil=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
+                # FAKE_CANDIDATE_IGNORED — image: в оверлее стенда не лёг, образ остался из закрепления (#5896).
+                -f) case "$2" in
+                        *main.images.yaml) image_files+=("$2") ;;
+                        *main.hil.yaml) [ -n "${FAKE_CANDIDATE_IGNORED:-}" ] || image_files+=("$2") ;;
+                    esac
+                    case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *vision.hil.yaml) vis=1 ;; *vision.hil-ceiling.yaml) ceil=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
                 -p) shift 2 ;;
                 --pull) shift 2 ;;
                 up | down | run) verb="$1"; shift ;;
@@ -414,6 +431,15 @@ detections:
                 : # down не снимает Created: контейнер, не дошедший до старта, остаётся (#5138)
             else rm -f "$S/${SIM_PREFIX}-gazebo" "$S/${SIM_PREFIX}-zenoh-router" "$S/${SIM_PREFIX}-zenoh-router.cimage"; fi
         elif [ "$verb" = up ]; then
+            # Образ сервисов Main (#5896) — из последнего -f, где он назван, как у настоящего compose.
+            if [ "${#image_files[@]}" -gt 0 ]; then
+                awk -v svcs="${svcs[*]}" -v dir="$S" '
+                    BEGIN { n = split(svcs, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 }
+                    /^  [a-z0-9-]+:/ { service = $1; sub(/:.*/, "", service) }
+                    /^    image:/ && service in want { gsub(/"/, "", $2); image[service] = $2 }
+                    END { for (service in image) print image[service] > (dir "/" service ".cimage") }
+                ' "${image_files[@]}"
+            fi
             for s in "${svcs[@]}"; do
                 if [ -f "$S/$s.broken" ]; then echo restarting > "$S/$s"; else echo running > "$S/$s"; fi
                 if [ ! -f "$S/$s.started" ]; then date -u +%Y-%m-%dT%H:%M:%SZ > "$S/$s.started"; fi
@@ -2046,6 +2072,117 @@ reset_state
 run_hil on "${RELOC_ON[@]}" HIL_CEILING_RELOC_READY_S=0 FAKE_RELOC_LOGS=; rc=$?
 check "on с перелокализацией: строки узла в журнале нет — отказ (rc=$rc), робот возвращён" \
     '[ "$rc" -ne 0 ] && grep -q "за 0 с узел перелокализации не встал" "$WORK/out.log" && reloc_returned'
+# ── 17. образ кандидата на стенде (#5896) ─────────────────────────────────
+# Новый код сервиса проверяют на стенде, пока на роботе прежний набор: HIL_CANDIDATE_IMAGES="<сервис>=<образ>". Опаснее
+# всего оставить кандидата в бою, поэтому off сверяет образ с записанным до on.
+LIVE=ghcr.io/krikz/rob_box:perception-humble-dev-abc
+CANDIDATE=ghcr.io/krikz/rob_box:perception-humble-dev-b5dbbb3
+NAV2_CANDIDATE=ghcr.io/krikz/rob_box:nav2-humble-dev-b5dbbb3
+CANDIDATE_ON=("${RELOC_ON[@]}" HIL_RTABMAP_MODE=localization "HIL_CANDIDATE_IMAGES=perception=$CANDIDATE")
+MAIN_OVERLAY="$REPO_ROOT/docker/main/compose.hil.yaml"
+image_of() { cat "$WORK/state/$1.cimage" 2>/dev/null; }
+# Без настройки (сеанс ниже) стенд ходит теми же командами, что до неё: оверлей — файл репозитория, образы не названы.
+reset_state
+run_hil on "${RELOC_ON[@]}" HIL_RTABMAP_MODE=localization; rc=$?
+check "on без HIL_CANDIDATE_IMAGES: оверлей Main — файл репозитория, в замке и снимке до on образов нет, docker pull не звался (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && cmp -s "$MAIN_OVERLAY" "$WORK/remote/main.hil.yaml" && ! grep -q " images=" "$WORK/tmp/hil.lock" && ! grep -q "^image:" "$WORK/remote/pre_on_state.txt" && ! grep -q "^docker pull" "$WORK/docker.log" && ! grep -q "кандидат" "$WORK/out.log"'
+# Негодные значения — отказ до ssh: они уходят в команды на плате и в compose стенда.
+for bad in "perception" "perception=" "perception=ghcr.io/krikz/rob_box:perception-humble-latest" \
+           "perception=$CANDIDATE;reboot" "perception=$CANDIDATE\$(reboot)" \
+           "voice-assistant=ghcr.io/krikz/rob_box:voice-assistant-humble-dev-b5dbbb3" \
+           "ros2-control=ghcr.io/krikz/rob_box:ros2-control-humble-dev-b5dbbb3" \
+           "nav2=$NAV2_CANDIDATE nav2=$NAV2_CANDIDATE"; do
+    reset_state
+    run_hil on "${RELOC_ON[@]}" "HIL_CANDIDATE_IMAGES=$bad"; rc=$?
+    check "on отказывает при HIL_CANDIDATE_IMAGES='$bad' (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "❌ HIL_CANDIDATE_IMAGES: " "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+reset_state
+run_hil on "HIL_CANDIDATE_IMAGES=perception=$CANDIDATE"; rc=$?
+check "on отказывает: кандидат perception без HIL_CEILING_RELOC=true — стенд контейнер не пересоздаёт (rc=$rc), ssh не вызывался" \
+    '[ "$rc" -ne 0 ] && grep -q "сервис .perception. стенд не пересоздаёт" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+# Отказы до замка: моторы не останавливались, образы на плате те же.
+untouched() { ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q -E "^docker (stop|compose)" "$WORK/docker.log" && [ ! -e "$WORK/tmp/hil.lock" ]; }
+for other in "$NAV2_CANDIDATE" 192.168.2.122:5000/krikz/rob_box:perception-humble-dev-b5dbbb3; do
+    reset_state
+    run_hil on "${RELOC_ON[@]}" "HIL_CANDIDATE_IMAGES=perception=$other"; rc=$?
+    check "on отказывает до замка: $other на место perception — другое имя или реестр (rc=$rc), образ не скачивался" \
+        '[ "$rc" -ne 0 ] && grep -q "perception работает из .$LIVE., а кандидат — $other: нужны тот же реестр и то же имя" "$WORK/out.log" && ! grep -q "^docker pull" "$WORK/docker.log" && untouched'
+done
+reset_state
+run_hil on "${CANDIDATE_ON[@]}" FAKE_NO_IMAGE="$CANDIDATE" FAKE_PULL_FAILS=1; rc=$?
+check "on отказывает до замка: образа кандидата нет ни на плате, ни в реестре (rc=$rc), ответ docker виден" \
+    '[ "$rc" -ne 0 ] && grep -q "manifest unknown" "$WORK/out.log" && grep -q "образа $CANDIDATE нет на main, и он не скачался" "$WORK/out.log" && untouched'
+reset_state
+run_hil on "${CANDIDATE_ON[@]}" FAKE_CANDIDATE_NO_RELOC=1; rc=$?
+check "on отказывает до замка: в образе кандидата узла перелокализации нет (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "образ $CANDIDATE на main узла ceiling_relocalization не знает" "$WORK/out.log" && untouched'
+# Успех. Боевой образ узла не знает (FAKE_NO_RELOC) — спрашивать надо кандидата. Кандидата на плате нет — он скачан.
+reset_state
+run_hil on "${CANDIDATE_ON[@]}" FAKE_NO_RELOC=1 FAKE_NO_IMAGE="$CANDIDATE"; rc=$?
+check "on с кандидатом: выход 0, хотя боевой perception узла не знает (rc=$rc)" '[ "$rc" -eq 0 ]'
+[ "$rc" -eq 0 ] || cat "$WORK/out.log"
+L_PULL=$(line_of "main|.*docker pull -q '$CANDIDATE'" "$WORK/ssh.log")
+L_LOCK_TAKE=$(line_of "lock-take" "$WORK/ssh.log")
+check "on с кандидатом: образ скачан на Main Pi до замка" \
+    'grep -qx "docker pull -q $CANDIDATE" "$WORK/docker.log" && [ -n "$L_PULL" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_PULL" -lt "$L_LOCK_TAKE" ]'
+check "on с кандидатом: perception из кандидата, остальной контур — из боевых образов" \
+    '[ "$(image_of perception)" = "$CANDIDATE" ] && [ "$(image_of nav2)" = ghcr.io/krikz/rob_box:nav2-humble-dev-abc ] && grep -q "кандидат: perception на стенде из $CANDIDATE" "$WORK/out.log"'
+check "on с кандидатом: оверлей Main отличается от файла репозитория одной строкой image: у perception" \
+    '[ "$(diff "$MAIN_OVERLAY" "$WORK/remote/main.hil.yaml" | grep -c "^[<>]")" -eq 1 ] && [ "$(grep -A 1 -x "  perception:" "$WORK/remote/main.hil.yaml" | tail -n 1)" = "    image: \"$CANDIDATE\"" ]'
+check "on с кандидатом: закрепление и снимок до on помнят боевой образ, замок — кандидата" \
+    'grep -A 1 -x "  perception:" "$WORK/remote/main.images.yaml" | grep -q "image: \"$LIVE\"" && grep -q "^image:perception $LIVE sha256:" "$WORK/remote/pre_on_state.txt" && grep -q " reloc=ceiling images=perception=$CANDIDATE maps=" "$WORK/tmp/hil.lock"'
+# restart идёт без окружения on: образ — из замка, иначе посреди сеанса вернулся бы боевой.
+echo неизвестно > "$WORK/state/perception.cimage"
+run_hil "restart perception"; rc=$?
+check "restart perception без HIL_CANDIDATE_IMAGES: образ кандидата взят из замка (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(image_of perception)" = "$CANDIDATE" ]'
+# off — с той же настройкой в окружении, как после export: боевой образ, сверка, оверлей на плате снова без кандидата.
+run_hil off "HIL_CANDIDATE_IMAGES=perception=$CANDIDATE"; rc=$?
+check "off после кандидата: выход 0 (rc=$rc), perception из боевого образа и сверен, оверлей на плате — файл репозитория" \
+    '[ "$rc" -eq 0 ] && [ "$(image_of perception)" = "$LIVE" ] && grep -q "✅ Main: perception снова из образа, что был до on: $LIVE" "$WORK/out.log" && cmp -s "$MAIN_OVERLAY" "$WORK/remote/main.hil.yaml" && [ ! -e "$WORK/tmp/hil.lock" ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Под той же ссылкой уже другая сборка (тег в реестре переехал): ссылка сошлась, ID — нет.
+reset_state
+run_hil on "${CANDIDATE_ON[@]}" >/dev/null
+run_hil off FAKE_IMAGE_ID_SALT=переехал; rc=$?
+check "off после кандидата: ссылка та же, ID образа другой — отказ (rc=$rc), замок стоит, названа команда возврата" \
+    '[ "$rc" -ne 0 ] && grep -q "❌ Main: perception после off из образа $LIVE sha256:" "$WORK/out.log" && grep -q "deployed_env.sh exec docker compose up -d --pull never --no-deps perception" "$WORK/out.log" && [ -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Замок сняли руками, но снимок до on цел: закрепление своего on off не узнаёт и закрепляет то, что стоит, — кандидата.
+reset_state
+run_hil on "${CANDIDATE_ON[@]}" >/dev/null
+rm -f "$WORK/tmp/hil.lock"
+run_hil off; rc=$?
+check "off без замка: perception остался бы на кандидате — отказ по снимку до on (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "❌ Main: perception после off из образа $CANDIDATE sha256:" "$WORK/out.log" && ! grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Образ кандидата не лёг (его перебил ещё один -f) — отказ, робот возвращён: иначе прогон проверял бы боевой образ.
+reset_state
+run_hil on "${CANDIDATE_ON[@]}" FAKE_CANDIDATE_IGNORED=1; rc=$?
+check "on с кандидатом: perception поднялся из боевого образа — отказ (rc=$rc), робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "кандидат: perception на стенде из образа .$LIVE sha256:[0-9]*., ждали $CANDIDATE" "$WORK/out.log" && reloc_returned'
+# Кандидаты сразу для всего контура: у каждого сервиса контура строка image: в оверлее встаёт на своё место.
+CONTOUR=(robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 perception)
+ALL_CANDIDATES=""
+for service in "${CONTOUR[@]}"; do ALL_CANDIDATES+=" $service=ghcr.io/krikz/rob_box:$service-humble-dev-b5dbbb3"; done
+images_are() {  # images_are <сборка>: все сервисы контура — из неё
+    local service
+    for service in "${CONTOUR[@]}"; do
+        [ "$(image_of "$service")" = "ghcr.io/krikz/rob_box:$service-humble-dev-$1" ] || return 1
+    done
+}
+overlay_images() {  # сервисы оверлея на плате, у которых сразу под именем стоит образ их кандидата
+    local service
+    for service in "${CONTOUR[@]}"; do
+        [ "$(grep -A 1 -x "  $service:" "$WORK/remote/main.hil.yaml" | tail -n 1)" = "    image: \"ghcr.io/krikz/rob_box:$service-humble-dev-b5dbbb3\"" ] || return 1
+    done
+    [ "$(grep -c "^    image: " "$WORK/remote/main.hil.yaml")" -eq "${#CONTOUR[@]}" ]
+}
+reset_state
+run_hil on "${RELOC_ON[@]}" "HIL_CANDIDATE_IMAGES=$ALL_CANDIDATES"; rc=$?
+check "on с кандидатами всего контура: каждый сервис из своего кандидата (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && images_are b5dbbb3 && overlay_images'
+run_hil off; rc=$?
+check "off после кандидатов всего контура: все вернулись на боевые образы и сверены (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && images_are abc && [ "$(grep -c "снова из образа, что был до on" "$WORK/out.log")" -eq "${#CONTOUR[@]}" ]'
 }
 
 case "$TEST_HIL_PART" in
