@@ -17,6 +17,7 @@ from rob_box_sim.coverage_metric import (
     run_summary,
 )
 from rob_box_sim.coverage_plan import (
+    WAYPOINT_STEP_M,
     coverage_space,
     decompose,
     default_erosion,
@@ -217,11 +218,16 @@ def test_short_lanes_dropped_and_counted():
 def test_waypoint_step_adds_mid_poses():
     grid = grid_from_boxes(0, 0, 10, 2, [])
     space = coverage_space(grid, (1.0, 1.0))
-    plain = plan_coverage(space, axis="x")
-    dense = plan_coverage(space, axis="x", waypoint_step_m=2.0)
+    plain = plan_coverage(space, axis="x", waypoint_step_m=0.0)
+    dense = plan_coverage(space, axis="x")
     assert {p.kind for p in plain.poses} == {"start", "end"}
     assert "mid" in {p.kind for p in dense.poses}
     assert len(dense.poses) > len(plain.poses)
+    # полосы те же, и время то же: на точке посреди полосы робот не останавливается
+    assert dense.lanes == plain.lanes
+    assert dense.time_estimate_s() == pytest.approx(plain.time_estimate_s())
+    lane = [p.x for p in dense.poses if (p.cell, p.lane) == (dense.poses[0].cell, dense.poses[0].lane)]
+    assert max(abs(b - a) for a, b in zip(lane, lane[1:])) <= WAYPOINT_STEP_M + RES
 
 
 def test_depot_like_plan():

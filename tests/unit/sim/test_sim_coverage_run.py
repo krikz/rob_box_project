@@ -226,10 +226,11 @@ def test_drive_sends_each_lane_as_one_goal_and_counts_poses_honestly(coverage_ru
     assert [o.result for o in outcomes] == ["SUCCEEDED", "ABORTED", "TIMEOUT", "SUCCEEDED"]
     assert [(o.poses, o.passed) for o in outcomes] == [(2, 2), (4, 2), (3, 0), (2, 2)]
     assert [o.em_episodes for o in outcomes] == [0, 2, 0, 1]
-    # таймаут полосы: 45 с на позу + путь на потолке Nav2 0.15 м/с; у первой полосы пути «от» нет
+    # таймаут полосы: 45 с на каждый конец (точки между ними робот проходит ходом) + путь на потолке Nav2
+    # 0.15 м/с; у первой полосы пути «от» нет
     speed = coverage_run.SPEED_MPS
     assert sent[0] == ("L0000_c0l0", 2, round(45.0 * 2 + 1.0 / speed, 3))
-    assert sent[1] == ("L0001_c0l1", 4, round(45.0 * 4 + (2**0.5 + 3.0) / speed, 3))
+    assert sent[1] == ("L0001_c0l1", 4, round(45.0 * 2 + (2**0.5 + 3.0) / speed, 3))
 
 
 def test_lane_failures_in_row_stop_and_not_sent_keeps_pose_count(coverage_run, monkeypatch):
@@ -357,6 +358,22 @@ def test_perimeter_strip_is_approach_then_follow_path(coverage_run, monkeypatch)
     assert follows[0] == ("P0000f", 3, round(45.0 + length / coverage_run.SPEED_MPS, 2))
 
 
+def test_perimeter_approach_gets_time_for_the_road(coverage_run, monkeypatch):
+    """Нырки стоят у разных стен. Сим Depot 22.12: 45 с на любой подъезд — три из трёх TIMEOUT на ходу."""
+    limits = []
+
+    def fake_run_goal(n, cl, name, x, y, yaw, timeout, stop=None):
+        limits.append(timeout)
+        return "STATUS_SUCCEEDED", 0
+
+    monkeypatch.setattr(coverage_run, "run_goal", fake_run_goal)
+    monkeypatch.setattr(coverage_run, "run_follow", lambda *a, **kw: ("STATUS_SUCCEEDED", 0))
+    robot = types.SimpleNamespace(gt=(15.0, 0.0, 0.0), track=[(0.0, 15.0, 0.0, 0.0)])
+    args = coverage_run.parse_args(["--perimeter-only"])
+    coverage_run._drive_all(robot, (None, None, None), args, [], _pplan(1), None)
+    assert limits == [pytest.approx(args.timeout + 15.0 / coverage_run.SPEED_MPS + args.recovery_allowance)]
+
+
 def test_failed_approach_does_not_send_the_path(coverage_run, monkeypatch):
     """Подъезд не удался — путь не шлётся: DWB поехал бы к пути оттуда, где робот стоит (может, у стены)."""
     results = iter(["STATUS_ABORTED", "STATUS_SUCCEEDED"])
@@ -439,9 +456,11 @@ def test_needs_approach_by_distance_and_heading(coverage_run):
 
 def test_skipped_approach_is_within_the_radius_nav2_drops_passed_goals(coverage_run):
     """Подъезд пропускаем, только если начало полосы Nav2 сразу сочтёт пройденным. Иначе план каждую секунду ведёт
-    назад к нему: Depot 22.12, полоса L0025 — челнок до TIMEOUT 216–223 с в обоих обходах."""
+    назад к нему: Depot 22.12, полоса L0025 — челнок до TIMEOUT 216–223 с в обоих обходах. Точки на полосе стоят
+    дальше этого радиуса: иначе Nav2 снимал бы следующую вместе с текущей и полосу они не держали бы."""
     radii = [float(node.get("radius")) for node in ET.parse(THROUGH_POSES_TREE).iter("RemovePassedGoals")]
     assert radii and coverage_run.APPROACH_SKIP_M < min(radii)
+    assert coverage_run.WAYPOINT_STEP_M > max(radii)
 
 
 def test_lanes_nav2_reached_do_not_count_as_failures(coverage_run, monkeypatch):
@@ -486,7 +505,7 @@ def test_lane_with_nav_approaches_start_then_sends_the_rest(coverage_run, monkey
     name, client, poses, timeout = lanes[0]
     assert (name, client, len(poses)) == ("L0000_c0l0", "lane", 2)
     assert poses[0][:2] == (round(group[1].x, 3), round(group[1].y, 3))
-    assert timeout == round(45.0 * 2 + 2.0 / speed + 140.0, 3)  # путь от начала полосы: 1 м + 1 м
+    assert timeout == round(45.0 + 2.0 / speed + 140.0, 3)  # одна остановка; путь от начала полосы: 1 м + 1 м
 
 
 def test_failed_approach_leaves_the_lane_not_sent_and_counts_one_failure(coverage_run, monkeypatch):
@@ -510,6 +529,46 @@ def test_robot_already_at_lane_start_goes_without_approach(coverage_run, monkeyp
     monitor = types.SimpleNamespace(gt=(start.x + 0.1, start.y, math.degrees(start.yaw) + 10.0))
     outcomes, _ = coverage_run.drive(monitor, "lane", group, timeout=1.0, max_fail=3, lanes=True, nav="nav")
     assert [(o.name, o.poses) for o in outcomes] == [("L0000_c0l0", 2)]
+
+
+@pytest.mark.parametrize("raw, reached", [("STATUS_SUCCEEDED", True), ("STATUS_ABORTED", False)])
+def test_lane_cut_to_its_first_pose_is_just_the_approach(coverage_run, monkeypatch, raw, reached):
+    """``--max-poses`` обрывает последнюю полосу на первой точке. 22.12: эта поза уходила как NavigateToPose клиентом
+    NavigateThroughPoses, и обход падал TypeError на последней цели."""
+    goals, lanes = [], []
+
+    def fake_run_goal(n, cl, name, x, y, yaw, timeout, stop=None):
+        goals.append((name, cl))
+        return raw if name.startswith("L0001") else "STATUS_SUCCEEDED", 0
+
+    def fake_run_lane(n, cl, name, poses, timeout, stop=None):
+        lanes.append((name, cl, len(poses)))
+        return "STATUS_SUCCEEDED", 0, 0
+
+    monkeypatch.setattr(coverage_run, "run_goal", fake_run_goal)
+    monkeypatch.setattr(coverage_run, "run_lane", fake_run_lane)
+    cut = _lanes(3, 3)[:4]
+    outcomes, why = coverage_run.drive(None, "lane", cut, timeout=1.0, max_fail=3, lanes=True, nav="nav")
+    assert why == ""
+    assert goals == [("L0000_c0l0a", "nav"), ("L0001_c0l1a", "nav")]
+    assert lanes == [("L0000_c0l0", "lane", 2)]
+    assert [(o.name, o.poses) for o in outcomes] == [("L0000_c0l0a", 1), ("L0000_c0l0", 2), ("L0001_c0l1a", 1)]
+    assert outcomes[-1].reached is reached
+
+
+def test_lane_cut_to_its_first_pose_without_approach_goes_as_a_lane(coverage_run, monkeypatch):
+    """``--no-approach``: клиент один, NavigateThroughPoses, и одна поза уходит им же."""
+    lanes = []
+
+    def fake_run_lane(n, cl, name, poses, timeout, stop=None):
+        lanes.append((name, cl, len(poses)))
+        return "STATUS_SUCCEEDED", 0, 0
+
+    monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: pytest.fail("NavigateToPose клиентом полос"))
+    monkeypatch.setattr(coverage_run, "run_lane", fake_run_lane)
+    outcomes, _ = coverage_run.drive(None, "lane", _lanes(2, 2)[:3], timeout=1.0, max_fail=3, lanes=True)
+    assert lanes == [("L0000_c0l0", "lane", 2), ("L0001_c0l1", "lane", 1)]
+    assert [(o.poses, o.passed) for o in outcomes] == [(2, 2), (1, 1)]
 
 
 def test_cli_approach_and_recovery_allowance_defaults(coverage_run):
