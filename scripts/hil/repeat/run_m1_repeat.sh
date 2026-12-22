@@ -53,6 +53,11 @@ HIL_RUN_TOKEN=$(python3 -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
 export HIL_RUN_TOKEN
 
 : "${M1_REPEAT_OUT:?M1_REPEAT_OUT — каталог артефактов на хосте}"
+# Git Bash на ПК владельца: python под Windows не открывает путь вида /d/… (22.12, OVERLAY_ENV_BAD на
+# dwb_publish.yaml), а bash и scp понимают и D:/…. Приводим каталог артефактов к виду, который читают оба.
+if command -v cygpath >/dev/null 2>&1; then
+    M1_REPEAT_OUT=$(cygpath -m "$M1_REPEAT_OUT")
+fi
 MAIN="${HIL_MAIN_HOST:-ros2@10.1.1.10}"
 SANDBOX="${HIL_SANDBOX_HOST:-ros2@10.1.1.250}"
 SANDBOX_REPO="${HIL_SANDBOX_REPO:-/home/ros2/rob_box_hilvideo}"
