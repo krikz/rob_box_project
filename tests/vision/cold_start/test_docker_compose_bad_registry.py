@@ -41,7 +41,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMPOSE_DIR = REPO_ROOT / "docker" / "vision"
 COMPOSE_FILE = COMPOSE_DIR / "docker-compose.yaml"
-BAD_REGISTRY_OVERRIDE = REPO_ROOT / "scripts" / "tests" / "override-bad-registry.yaml"
+BAD_REGISTRY_OVERRIDE = Path(__file__).resolve().parent / "fixtures" / "override-bad-registry.yaml"
 
 
 # --------------------------------------------------------------------------- #
@@ -127,7 +127,7 @@ def test_compose_config_with_bad_registry_override_validates() -> None:
     """
     assert BAD_REGISTRY_OVERRIDE.exists(), (
         f"override файл не найден: {BAD_REGISTRY_OVERRIDE}. "
-        f"Ожидался из PR #2634 acceptance-теста (scripts/tests/)."
+        f"Ожидался из PR #2634 acceptance-теста (tests/vision/cold_start/fixtures/)."
     )
 
     env_secrets = COMPOSE_DIR / ".env.secrets"
@@ -156,7 +156,7 @@ def test_compose_config_with_bad_registry_override_validates() -> None:
     zenoh_image = zenoh.get("image", "")
     assert "192.0.2.1" in zenoh_image or "192.0.2" in zenoh_image, (
         f"override не применился: zenoh-router.image = {zenoh_image!r}, "
-        f"ожидался TEST-NET-1 (192.0.2.x). Проверь scripts/tests/override-bad-registry.yaml"
+        f"ожидался TEST-NET-1 (192.0.2.x). Проверь {BAD_REGISTRY_OVERRIDE}"
     )
 
 

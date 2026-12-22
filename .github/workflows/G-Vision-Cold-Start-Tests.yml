@@ -34,9 +34,8 @@ on:
       - 'docker/vision/docker-compose.yaml'
       - 'docker/vision/scripts/resource_pack/**'
       - 'scripts/setup/setup_vision_pi.sh'
-      - 'scripts/tests/override-bad-registry*.yaml'
       - 'tests/vision/cold_start/**'
-      - '.github/workflows/vision-cold-start-test.yml'
+      - '.github/workflows/G-Vision-Cold-Start-Tests.yml'
   workflow_dispatch:
 
 permissions:
@@ -95,7 +94,7 @@ jobs:
           touch .env.secrets
           docker compose \
             -f docker-compose.yaml \
-            -f ../../scripts/tests/override-bad-registry-cold-start.yaml \
+            -f ../../tests/vision/cold_start/fixtures/override-bad-registry-cold-start.yaml \
             config > /tmp/cold-start-config.out 2> /tmp/cold-start-config.err
           exit_code=$?
           echo "exit=$exit_code"
