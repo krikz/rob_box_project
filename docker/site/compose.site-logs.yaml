@@ -1,0 +1,29 @@
+# Журналы стека площадки в Loki (promtail на katana). Отдельно от compose.site.yaml: шаг выкатки «консоль следует за
+# чекаутом» правит только консоль, а этот стек живёт сам — как роутер и ворота. Подъём и проверка —
+# docs/runbooks/quest-site-probe.md, раздел 3.9.
+#
+#   cd ~/rob_box_site/repo/docker/site && docker compose -p site-logs -f compose.site-logs.yaml up -d
+services:
+  promtail-site:
+    # Тот же образ, что у плат робота (#3659: клиент Docker API согласуется с демоном Docker 29).
+    image: grafana/promtail:3.6.11
+    container_name: promtail-site
+    pull_policy: if_not_present
+    network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    volumes:
+      - ./promtail/promtail-site.yaml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Позиции на томе: пересоздание не начинает чтение журналов заново (#5409).
+      - promtail-site-positions:/var/lib/promtail
+    command: -config.file=/etc/promtail/config.yml
+    restart: unless-stopped
+
+volumes:
+  promtail-site-positions:
