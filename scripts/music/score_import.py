@@ -495,10 +495,11 @@ NA_TEXT = frozenset({"", "NA", "nan", "None"})
 
 
 def clean_text(*values: Any) -> str:
-    """Первое непустое значение без кракозябр (``works.readable_title`` оставляет его как есть, #6855), иначе «»."""
+    """Первое значение без кракозябр (``works.readable_title`` оставляет его как есть, #6855), не пустое и не «NA», —
+    как есть, без правки пробелов; нет такого — «»."""
     for value in values:
-        text = " ".join(str(value or "").split())
-        if text and text not in NA_TEXT and works.readable_title(text) == text:
+        text = str(value or "")
+        if text.strip() not in NA_TEXT and works.readable_title(text) == text:
             return text
     return ""
 
@@ -537,9 +538,13 @@ def score_names(path: pathlib.Path) -> Tuple[str, str]:
         root = ElementTree.fromstring(_musicxml_bytes(path))
     except Exception:  # noqa: BLE001 — нечитаемый файл: названия нет, разбор музыки решит сам
         return "", ""
+    def words(text: Optional[str]) -> str:
+        return " ".join((text or "").split())  # переносы строк надписей титула — пробелы
+
     credits = score_credits(root)
-    creators = [c.text for c in root.iter("creator") if c.get("type") == "composer"]
-    title = clean_text(root.findtext("work/work-title"), *credits.get("title", []), root.findtext("movement-title"))
+    creators = [words(c.text) for c in root.iter("creator") if c.get("type") == "composer"]
+    title = clean_text(words(root.findtext("work/work-title")), *credits.get("title", []),
+                       words(root.findtext("movement-title")))
     return title, clean_text(*creators, *credits.get("composer", []))
 
 
@@ -547,10 +552,10 @@ def _csv_name(own: Any, other: Any) -> Tuple[str, str]:
     """``(поле, запасное)`` из пары колонок CSV: целое поле — оно; поля нет («NA») — вторая колонка, как до #6855;
     поле испорчено — «», чтобы взять его неиспорченный оригинал из партитуры, а запасное — вторая колонка или
     читаемые части."""
-    own_text, other_text = " ".join(str(own or "").split()), " ".join(str(other or "").split())
+    own_text, other_text = str(own or ""), str(other or "")
     if clean_text(own_text):
         return own_text, ""
-    if own_text in NA_TEXT and (clean_text(other_text) or other_text in NA_TEXT):
+    if own_text.strip() in NA_TEXT and (clean_text(other_text) or other_text.strip() in NA_TEXT):
         return clean_text(other_text), ""
     return "", clean_text(other_text, works.readable_title(own_text), works.readable_title(other_text))
 
@@ -610,7 +615,9 @@ def final_names(path: pathlib.Path, meta: Dict[str, Any]) -> Tuple[str, str]:
     """Название и автор материала (#6855): поле метаданных → то же поле в самой партитуре → запасное (``*_spare`` из
     :func:`pdmx_names`, снимаются с ``meta``) → для названия имя файла (материал без названия не проходит проверку)."""
     title_spare, composer_spare = str(meta.pop("title_spare", "") or ""), str(meta.pop("composer_spare", "") or "")
-    title, composer = str(meta.get("title") or "").strip(), str(meta.get("composer") or "").strip()
+    # clean_text и здесь: строка отбора, записанная до #6855, несёт кракозябры в самом title (pdmx_batch run продолжает
+    # старый selection.jsonl), а «NA» — не название
+    title, composer = clean_text(meta.get("title")).strip(), clean_text(meta.get("composer")).strip()
     if not (title and composer):
         in_score = score_names(path)
         title, composer = title or in_score[0] or title_spare or path.stem, composer or in_score[1] or composer_spare

@@ -386,3 +386,13 @@ def test_score_names_prefer_work_title_and_creator_over_credits(tmp_path):
     s.write("musicxml", fp=str(path))
     assert si.score_names(path) == ("Полюшко-поле", "Л. Книппер")
     assert si.score_names(tmp_path / "нет такого.mxl") == ("", "")
+
+
+def test_selection_written_before_6855_with_mojibake_in_title_still_gets_the_score_title(tmp_path):
+    """``pdmx_batch run`` продолжает старый ``selection.jsonl``: там кракозябры в самом ``title``, «NA» — в авторе."""
+    path = _pdmx_mxl(tmp_path, "old.mxl", [("title", "Щедрик (Shchedryk)"), ("composer", "Mykola Leontovych")])
+    old_row = {"license": "publicdomain", "license_conflict": False, "title": SHCHEDRYK_CSV_TITLE, "composer": "NA"}
+    material = mt.from_json(si.process_file((str(path), {"old": old_row}, "", ""))["json"])
+    assert (material.title, material.composer) == ("Щедрик (Shchedryk)", "Mykola Leontovych")
+    keep = {"license": "publicdomain", "license_conflict": False, "title": "  Ода  к радости ", "composer": "Бетховен"}
+    assert si.final_names(path, dict(keep)) == ("Ода  к радости", "Бетховен")  # целое поле — как есть
