@@ -296,7 +296,7 @@ WARNINGS=$(echo "$LOGS" | \
 
 ## 📚 Related Documentation
 
-- [Agent Guide](../development/AGENT_GUIDE.md)
+- [System Overview](../architecture/SYSTEM_OVERVIEW.md)
 - [Deployment Workflow](../../.github/workflows/L-Deploy%20and%20Verify.yml)
 
 ---

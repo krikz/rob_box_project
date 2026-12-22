@@ -1,139 +1,27 @@
-# 🛠️ Разработка Rob Box
+# Разработка
 
-Документация для разработчиков проекта.
+Правила работы — в [AGENTS.md](../../AGENTS.md), это единственная точка входа. Здесь лежат справочники, на которые
+он ссылается.
 
-## 📄 Документы
+| Документ | О чём |
+|---|---|
+| [DOCKER_STANDARDS.md](DOCKER_STANDARDS.md) | что монтируется, а что копируется в образ; как останавливается контейнер; команда ROS в работающем контейнере; порядок для нового сервиса |
+| [DOCKER_SUBMODULE_CACHE.md](DOCKER_SUBMODULE_CACHE.md) | как сборка замечает новый коммит субмодуля и что дописать, если субмодуль новый |
+| [DOCKER_TAG_MANAGEMENT.md](DOCKER_TAG_MANAGEMENT.md) | прежний порядок с тегами образов, 2025 год; сейчас теги пишет CI — [DEPLOYMENT_WORKFLOW.md](../deployment/DEPLOYMENT_WORKFLOW.md) |
+| [LINTING_GUIDE.md](LINTING_GUIDE.md) | линтеры: как запустить у себя, частые замечания |
+| [PYTHON_STYLE_GUIDE.md](PYTHON_STYLE_GUIDE.md) | стиль Python |
 
-### [agents/](agents/) 🆕
-**Промпты специализированных AI-агентов**
+## Рядом
 
-- `docs-agent.md` — документация (этот агент)
-- `product-manager-agent.md` — приоритизация бэклога
-- `structure-agent.md` — архитектура кода, рефакторинг
-
-Шаблонные «доменные» промты (backend, voice, navigation и др.) удалены (ADR-0163): процесс — `docs/process/claude-coordinator-robot-flow.md`.
-
-### [AGENT_GUIDE.md](AGENT_GUIDE.md) ⭐
-**Руководство для AI агентов**
-
-- Обзор системы (Main Pi, Vision Pi)
-- Структура Docker проекта
-- Доступ к Raspberry Pi
-- Инструментарий мониторинга и диагностики
-- Анализ последних изменений
-- Текущая архитектура Zenoh
-- Скрипты обновления и управления
-
-### [GitHub Copilot Instructions](../../.github/copilot-instructions.md) ⭐ NEW
-**Инструкции для GitHub Copilot и AI-ассистентов**
-
-- Полный обзор проекта и технологий
-- Критические файлы и правила
-- Docker development rules
-- Python coding standards с примерами
-- ROS 2 patterns и best practices
-- Security и управление секретами
-- Development workflow и troubleshooting
-- Quick reference для частых задач
-
-### [DOCKER_STANDARDS.md](DOCKER_STANDARDS.md)
-**Стандарты Docker проекта**
-
-- Структура Docker файлов
-- Volumes и конфигурация
-- Environment переменные
-- Network настройка
-- Dependencies и зависимости
-- Best practices
-
-### [Локальная сборка Docker образов](../CI_CD_PIPELINE.md#локальная-сборка-docker-образов)
-**`make build SERVICE=…` — сборка тем же кодом, что в CI**
-
-- Один сервис, все сервисы платы или базовые образы
-- Сборка ARM64 на машине x86_64
-- Теги, кеш и локальный registry
-
-### [LINTING_GUIDE.md](LINTING_GUIDE.md)
-**Руководство по линтингу**
-
-- Python linters (flake8, black, pylint)
-- C++ linters (clang-format, cpplint)
-- YAML validators
-- Dockerfile linting (hadolint)
-- Pre-commit hooks
-
-### [PYTHON_STYLE_GUIDE.md](PYTHON_STYLE_GUIDE.md)
-**Руководство по стилю Python**
-
-- PEP 8 стандарты
-- ROS 2 Python conventions
-- Docstring format
-- Type hints
-- Testing conventions
-
-### [TESTING_GUIDE.md](TESTING_GUIDE.md)
-**Тесты** — устаревшая заглушка; актуально — `AGENTS.md` (гарды до пуша) и `TEST_COVERAGE_STRATEGY.md`.
-
-## 🔧 Инструменты разработки
-
-### Скрипты в `scripts/`
-- `diagnostics/check_links.py` - Поиск битых ссылок в `*.md` (единственная проверялка, ADR-0166)
-
-### Утилиты питания в `scripts/diagnostics/power/`
-- `power_help.sh` - Справка по утилитам и примеры запуска по ssh
-- `check_power_status.sh` - Питание, троттлинг и температура Raspberry Pi 5
-- `check_usb_devices.sh` - USB-устройства и их потребление
-- `monitor_power_live.sh` - То же в реальном времени (`[интервал_сек]`, по умолчанию 2)
-
-CAN для VESC на Main Pi поднимает `host/main/setup_can.sh` (см. `docs/guides/CAN_SETUP.md`).
-
-## 🧪 Тестирование
-
-### Локальное тестирование в `tools/dev/` (бывший `local_test/`)
-- `quick_test.sh` - Быстрая проверка
-- `auto_test.sh` - Автоматические тесты
-- `fake_lidar_publisher.py` - Имитация LIDAR
-- `test_rtabmap_2d_lidar.launch.py` - Тест RTAB-Map
-
-### Unit тесты
-- Тесты пакетов в `src/*/test/`
-- ROS 2 launch тесты
-- Python pytest
-
-## 🔗 Связанные документы
-
-- [Архитектура системы](../architecture/SYSTEM_OVERVIEW.md)
-- [CI/CD Pipeline](../CI_CD_PIPELINE.md)
-- [Руководства](../guides/)
-- [Deployment](../deployment/)
-
-## 📝 Процесс разработки
-
-1. **Локальная разработка**
-   - Создание feature branch
-   - Разработка в devcontainer или нативно
-   - Unit тесты
-
-2. **Тестирование**
-   - Локальная сборка Docker образов
-   - Запуск auto_test.sh
-   - Проверка документации
-
-3. **Code Review**
-   - Pull Request на GitHub
-   - CI/CD проверки
-   - Review от мантейнеров
-
-4. **Деплой**
-   - Merge в develop
-   - Автоматическая сборка в CI
-   - Deploy на тестовый робот
-   - После проверки: merge в main
-
-## 🤝 Вклад
-
-См. [CONTRIBUTING.md](../../CONTRIBUTING.md) для деталей процесса разработки.
-
----
+| Нужно | Куда смотреть |
+|---|---|
+| Собрать образ на своей машине | [CI_CD_PIPELINE.md](../CI_CD_PIPELINE.md#локальная-сборка-docker-образов) |
+| Как код попадает на робота | [DEPLOYMENT_WORKFLOW.md](../deployment/DEPLOYMENT_WORKFLOW.md) |
+| Процесс: координатор, воркеры, приёмка | [claude-coordinator-robot-flow.md](../process/claude-coordinator-robot-flow.md) |
+| Как устроена система | [SYSTEM_OVERVIEW.md](../architecture/SYSTEM_OVERVIEW.md) |
+| Скрипты репозитория | [scripts/README.md](../../scripts/README.md) |
+| Пробы без робота: консоль, движение, метки, RTAB-Map | [tools/dev/README.md](../../tools/dev/README.md) |
+| Питание платы и USB-устройства | `scripts/diagnostics/power/power_help.sh` |
+| Битые ссылки в документах | `scripts/diagnostics/check_links.py` |
 
 **Навигация:** [← Назад в docs/](../README.md)

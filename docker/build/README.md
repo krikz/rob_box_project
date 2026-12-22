@@ -698,7 +698,7 @@ Cron раз в сутки в 04:00 (`cleanup_registry.sh --keep 5`) устана
 ### Связанные документы
 
 - [APT_CACHER_NG_GUIDE.md](APT_CACHER_NG_GUIDE.md) - Подробное руководство по APT Cacher NG
-- [AGENT_GUIDE.md](../../docs/development/AGENT_GUIDE.md) - Гайд для AI агентов
+- [AGENTS.md](../../AGENTS.md) - Правила репозитория
 - [DOCKER_STANDARDS.md](../../docs/development/DOCKER_STANDARDS.md) - Стандарты Docker
 - [CI_CD_PIPELINE.md](../../docs/CI_CD_PIPELINE.md) - Описание CI/CD
 

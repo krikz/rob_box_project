@@ -6,8 +6,6 @@
 - **Нормальная скорость** (по умолчанию): голос воспроизводится без искажений
 - **Эффект бурундука** (опционально): оригинальный звук ROBBOX
 
-См. [ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md](../../docs/development/ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md) для деталей.
-
 ---
 
 ## Проблема: Голос звучит выше и быстрее на WM8960

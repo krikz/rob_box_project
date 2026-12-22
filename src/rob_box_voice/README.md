@@ -485,8 +485,6 @@ ssml = '<speak><prosody rate="slow">Очень медленно.</prosody></spea
 ssml = '<speak><prosody pitch="high">Высокий голос</prosody></speak>'
 ```
 
-См. [ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md](../../docs/development/archive/ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md) для деталей.
-
 ## Топики
 
 ### Publications
@@ -515,33 +513,6 @@ ssml = '<speak><prosody pitch="high">Высокий голос</prosody></speak>
 /voice/set_led_mode (SetLEDMode.srv) — режим LED
 /voice/interrupt (std_srvs/Trigger) — прервать текущий ответ
 ```
-
-## 🔄 Архитектурный рефакторинг (2025)
-
-> **⚠️ В процессе**: Пакет проходит рефакторинг для улучшения поддержки AI-assisted разработки ("vibe coding")
-
-**Проблема**: Большие файлы (2000+ LOC) затрудняют работу с AI ассистентами
-
-**Решение**: Разбиение на модули <300 LOC с четким разделением ответственности
-
-**Документация**:
-- [Архитектура Vibe Coding](../../docs/development/archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
-- [План рефакторинга Voice](../../docs/development/archive/REFACTORING_PLAN_VOICE.md) - Детальный план
-- [Quick Reference для AI](../../docs/development/VIBE_CODING_QUICK_REF.md) - Быстрый справочник
-
-**Целевая структура**:
-```
-rob_box_voice/
-├── core/          # Бизнес-логика (без ROS)
-├── llm/           # LLM интеграция
-├── audio/         # Аудио обработка
-├── nodes/         # ROS ноды (тонкие обертки)
-└── tests/         # Юнит и интеграционные тесты
-```
-
-**Статус**: Планирование завершено, начало реализации - Q1 2025
-
----
 
 ## Разработка
 
