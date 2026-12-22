@@ -29,6 +29,9 @@ gz_ros2_control и spawn берут URDF у него, а не у ``/robot_state_
 Потолочная камера (``ceiling_camera:=true``, #5877): мост кадра и camera_info под именами usb_cam робота
 (``/ceiling_camera/image_raw``, ``/ceiling_camera/camera_info``) — метки AprilTag на потолке мира стенда.
 
+Дальномеры у пола (``tof:=2|4|8``, #6972): мост облаков датчиков и rob_box_sim.tof_cloud — цели и свободные лучи для
+карт Nav2. В HIL их нет: карты строит nav2 робота, а кадров ``tof_*`` в его URDF нет.
+
 Съёмка (#5773): при ``SIM_CHASE_CAMERA=true`` в окружении (оверлей docker/sim/compose.stage.yaml) в сим-URDF есть
 камера за роботом, и launch держит подписчика на её тему - без него сенсор не рендерит и кадров не пишет.
 
@@ -209,6 +212,30 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("ceiling_camera")),
     )
 
+    # Дальномеры у пола (#6972): сами датчики ставит rob_box.xacro по тому же SIM_TOF. Высота, наклон и предел
+    # дальности — из тех же переменных, что у датчиков: по ним вычитается пол, и до предела чистит луч без цели.
+    tof = IfCondition(PythonExpression([
+        "'", LaunchConfiguration("tof"), "' in ('2', '4', '8') and '", hil, "' != 'true'",
+    ]))
+    bridge_tof = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="tof_bridge",
+        output="screen",
+        parameters=[{"config_file": os.path.join(sim_share, "config", "bridge_tof.yaml"), "use_sim_time": False}],
+        condition=tof,
+    )
+    tof_cloud = ExecuteProcess(
+        cmd=[
+            "python3", "-m", "rob_box_sim.tof_cloud",
+            "--range", os.environ.get("SIM_TOF_RANGE", "1.3"),
+            "--height", os.environ.get("SIM_TOF_HEIGHT", "0.15"),
+            "--pitch-deg", os.environ.get("SIM_TOF_PITCH_DEG", "8"),
+        ],
+        output="screen",
+        condition=tof,
+    )
+
     # HIL: сырой /clock Gazebo (1 кГц) уходит в /sim/clock_raw, а в /clock — только
     # прореженный clock_relay (по умолчанию 100 Гц sim). Мосту sim time не нужен: иначе его
     # собственные часы подписались бы на тот же сырой поток.
@@ -335,6 +362,11 @@ def generate_launch_description():
             default_value="false",
             description="true — мост потолочной камеры (сенсор в URDF включает SIM_CEILING_CAMERA=true у RSP), #5877",
         ),
+        DeclareLaunchArgument(
+            "tof",
+            default_value="none",
+            description="2 | 4 | 8 — дальномеры у пола (датчики в URDF включает SIM_TOF у RSP), #6972; none — без них",
+        ),
         DeclareLaunchArgument("x", default_value="0.0"),
         DeclareLaunchArgument("y", default_value="0.0"),
         DeclareLaunchArgument("yaw", default_value="0.0"),
@@ -348,6 +380,8 @@ def generate_launch_description():
         camera_stream,
         bridge_ceiling_camera,
         ceiling_tags_layout,
+        bridge_tof,
+        tof_cloud,
         bridge_hil,
         clock_relay,
         sim_rsp,

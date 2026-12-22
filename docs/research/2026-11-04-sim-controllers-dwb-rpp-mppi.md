@@ -273,6 +273,8 @@ Raw: `~/shidi-sim-step6/results/{dwb-robot,dwb-navfn,rpp-navfn,mppi-navfn,dwb-ur
   лидара, и costmap её не видит. Контроллер тут ни при чём. Нужна **глубина OAK-D в costmap**: в local_costmap
   сейчас только `scan`, depth выключен сознательно, см. комментарий в `nav2_params.yaml` про stale depth.
   В симе для этого нужен depth-сенсор на месте камеры в `rob_box.xacro` (sim-ветка) и второй источник наблюдений в voxel_layer.
+  22.12.2026: другой путь — дальномеры у пола (`SIM_TOF=2`), 5/5 без касаний,
+  [2026-12-22-low-obstacles-tof.md](2026-12-22-low-obstacles-tof.md).
 
 ## 8. Что не проверено
 

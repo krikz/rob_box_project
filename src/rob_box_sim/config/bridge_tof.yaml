@@ -1,0 +1,52 @@
+# ros_gz_bridge дальномеров у пола (#6972): только при sim.launch.py tof:=2|4|8 (в compose - SIM_TOF; тот же флаг
+# ставит датчики sim_tof_sensor в rob_box.xacro). Все датчики идут одной темой, чей кадр - в header.frame_id
+# (tof_<имя>): их читает rob_box_sim.tof_cloud и отдаёт Nav2 облака /tof/points и /tof/clear. Здесь перечислены все
+# восемь мест; у раскладок 2 и 4 темы остальных мест в Gazebo пусты.
+---
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/front_left/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/front_right/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/rear_left/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/rear_right/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/left_front/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/left_rear/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/right_front/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /tof/raw
+  gz_topic_name: /tof/right_rear/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS

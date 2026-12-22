@@ -179,7 +179,9 @@ def test_real_robot_urdf_ignores_sim_drive_arg():
 
 def _xacro_env(env: dict[str, str], *args: str) -> str:
     full = {
-        k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "SIM_CEILING_CAMERA", "CAMERA_TILT_UP_DEG"))
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "SIM_CEILING_CAMERA", "SIM_TOF", "CAMERA_TILT_UP_DEG"))
     }
     full.update(env)
     out = subprocess.run(
@@ -440,3 +442,105 @@ def test_real_robot_urdf_ignores_sim_ceiling_camera():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro_env({"SIM_CEILING_CAMERA": "true"}) == golden
     assert _xacro("sim_ceiling_camera:=true") == golden
+
+
+# ── Дальномеры у пола (#6972): только по раскладке sim_tof / SIM_TOF ──
+
+TOF_FRONT = {"front_left", "front_right"}
+TOF_REAR = {"rear_left", "rear_right"}
+TOF_SIDES = {"left_front", "left_rear", "right_front", "right_rear"}
+WHEEL_RADIUS_M = 0.1143
+
+
+def _floor(urdf: ET.Element) -> float:
+    """Высота пола в осях base_link: низ передних колёс. Это не base_footprint - тот на 29 мм ниже."""
+    (left, right) = (urdf.find(f"joint[@name='{side}_front_wheel_joint']/origin") for side in ("left", "right"))
+    assert left.get("xyz").split()[2] == right.get("xyz").split()[2]
+    return float(left.get("xyz").split()[2]) - WHEEL_RADIUS_M
+
+
+def _tof(urdf: ET.Element) -> dict[str, tuple[ET.Element, ET.Element]]:
+    """Дальномеры сима: место → (соединение с base_link, датчик)."""
+    found = {}
+    for gz in urdf.findall("gazebo"):
+        link = gz.get("reference") or ""
+        if link.startswith("tof_"):
+            found[link.removeprefix("tof_")] = (urdf.find(f"joint[@name='{link}_joint']"), gz.find("sensor"))
+    return found
+
+
+@pytest.mark.parametrize("env", [{}, {"SIM_TOF": ""}, {"SIM_TOF": "none"}])
+def test_sim_has_no_tof_sensors_by_default(env):
+    """Как на роботе: дальномеров у пола на нём нет."""
+    urdf = ET.fromstring(_xacro_env(env, "sim:=true"))
+    assert _tof(urdf) == {}
+    assert [link.get("name") for link in urdf.findall("link") if link.get("name").startswith("tof_")] == []
+
+
+@pytest.mark.parametrize(
+    "layout,places", [("2", TOF_FRONT), ("4", TOF_FRONT | TOF_REAR), ("8", TOF_FRONT | TOF_REAR | TOF_SIDES)]
+)
+def test_tof_layout_puts_sensors_on_the_hull_looking_out_and_down(layout, places):
+    urdf = ET.fromstring(_xacro_env({"SIM_TOF": layout}, "sim:=true"))
+    assert _tof(urdf).keys() == places
+    assert _xacro_env({}, "sim:=true", f"sim_tof:={layout}") == _xacro_env({"SIM_TOF": layout}, "sim:=true")
+    for place, (joint, _) in _tof(urdf).items():
+        assert joint.get("type") == "fixed" and joint.find("parent").get("link") == "base_link", place
+        x, y, z = (float(v) for v in joint.find("origin").get("xyz").split())
+        roll, pitch, yaw = (float(v) for v in joint.find("origin").get("rpy").split())
+        assert z - _floor(urdf) == pytest.approx(0.15), place
+        # ось датчика (X звена) смотрит от робота и вниз: до пола 0.15 / tan 8 град = 1.07 м
+        assert (roll, math.degrees(pitch)) == (0.0, pytest.approx(8.0)), place
+        outward = {"front": 0.0, "rear": math.pi, "left": math.pi / 2, "right": -math.pi / 2}[place.split("_")[0]]
+        assert yaw == pytest.approx(outward), place
+        # снаружи корпуса (вдоль оси x -0.3036...0.3064, поперёк +-0.3025), но вплотную к нему
+        reach = x * math.cos(yaw) + y * math.sin(yaw)
+        hull = {"front": 0.3064, "rear": 0.3036, "left": 0.3025, "right": 0.3025}[place.split("_")[0]]
+        assert 0.0 < reach - hull <= 0.01, place
+
+
+def test_tof_sensor_is_a_grid_of_8x8_zones_over_45_degrees():
+    for place, (_, sensor) in _tof(ET.fromstring(_xacro_env({"SIM_TOF": "8"}, "sim:=true"))).items():
+        assert sensor.get("type") == "gpu_lidar", place
+        assert sensor.findtext("topic") == f"tof/{place}"
+        assert sensor.findtext("frame_id") == f"tof_{place}"
+        assert float(sensor.findtext("update_rate")) == 5.0
+        for axis in ("horizontal", "vertical"):
+            scan = sensor.find(f"ray/scan/{axis}")
+            # лучи - через центры зон и по их границам: зона - конус, а не луч
+            assert scan.findtext("samples") == "17"
+            edges = [math.degrees(float(scan.findtext(tag))) for tag in ("min_angle", "max_angle")]
+            assert edges == pytest.approx([-22.5, 22.5])
+        assert [float(sensor.findtext(f"ray/range/{tag}")) for tag in ("min", "max")] == [0.02, 1.3]
+
+
+def test_tof_height_pitch_and_range_come_from_the_environment():
+    env = {"SIM_TOF": "2", "SIM_TOF_HEIGHT": "0.2", "SIM_TOF_PITCH_DEG": "12", "SIM_TOF_RANGE": "0.8"}
+    urdf = ET.fromstring(_xacro_env(env, "sim:=true"))
+    for joint, sensor in _tof(urdf).values():
+        assert float(joint.find("origin").get("xyz").split()[2]) - _floor(urdf) == pytest.approx(0.2)
+        assert math.degrees(float(joint.find("origin").get("rpy").split()[1])) == pytest.approx(12.0)
+        assert float(sensor.findtext("ray/range/max")) == 0.8
+
+
+def test_tof_adds_nothing_the_physics_or_the_lidar_can_feel():
+    """Звенья датчиков пустые: ни массы, ни коллизии, ни визуала - датчик не видит сам себя, робот едет так же."""
+    plain = ET.fromstring(_xacro_env({}, "sim:=true"))
+    equipped = ET.fromstring(_xacro_env({"SIM_TOF": "8"}, "sim:=true"))
+    for tag in ("mass", "collision", "visual"):
+        assert [ET.tostring(e) for e in equipped.iter(tag)] == [ET.tostring(e) for e in plain.iter(tag)], tag
+    extra = {e.get("name") for e in equipped.findall("link")} - {e.get("name") for e in plain.findall("link")}
+    assert extra == {f"tof_{place}" for place in TOF_FRONT | TOF_REAR | TOF_SIDES}
+
+
+def test_unknown_tof_layout_stops_the_build_of_the_urdf():
+    """Иначе опечатка в SIM_TOF дала бы сим без датчиков, а в карту Nav2 - источники, которые молчат."""
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        _xacro_env({"SIM_TOF": "3"}, "sim:=true")
+    assert "SIM_TOF=3" in failure.value.stderr
+
+
+def test_real_robot_urdf_ignores_sim_tof():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({"SIM_TOF": "8"}) == golden
+    assert _xacro("sim_tof:=8") == golden

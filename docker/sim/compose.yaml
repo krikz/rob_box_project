@@ -52,6 +52,8 @@
 #   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
 #   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
+#   SIM_TOF            2 | 4 | 8 — дальномеры у пола в URDF и в картах Nav2 (пусто — без них, как на роботе), #6972
+#   SIM_TOF_HEIGHT, SIM_TOF_PITCH_DEG, SIM_TOF_RANGE  высота, м, наклон вниз, град, и дальность, м (0.15, 8, 1.3)
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
 #   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
@@ -92,6 +94,11 @@ x-sim-env: &sim_env
   # Потолочная камера в сим-URDF (#5877): сенсор ceiling_camera_sensor, кадр в /ceiling_camera/image_raw.
   SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
   SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}
+  # Дальномеры у пола в сим-URDF (#6972): датчики sim_tof_sensor, облака для Nav2 — rob_box_sim.tof_cloud.
+  SIM_TOF: ${SIM_TOF:-}
+  SIM_TOF_HEIGHT: ${SIM_TOF_HEIGHT:-0.15}
+  SIM_TOF_PITCH_DEG: ${SIM_TOF_PITCH_DEG:-8}
+  SIM_TOF_RANGE: ${SIM_TOF_RANGE:-1.3}
   # Образы робота — aarch64; в amd64-образе каталог библиотек x86_64-linux-gnu.
   LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/lib
 
@@ -153,6 +160,7 @@ services:
       - world:=/sim_worlds/${SIM_WORLD:-polygon}.sdf
       - camera:=${SIM_CAMERA:-false}
       - ceiling_camera:=${SIM_CEILING_CAMERA:-false}
+      - tof:=${SIM_TOF:-none}
       - x:=${SIM_SPAWN_X:-0.0}
       - y:=${SIM_SPAWN_Y:-0.0}
       - yaw:=${SIM_SPAWN_YAW:-0.0}
@@ -230,6 +238,7 @@ services:
         /sim_nav2/controller_${SIM_CONTROLLER:-dwb}.yaml
         /sim_nav2/planner_${SIM_PLANNER:-navfn}.yaml
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
+        ${SIM_TOF:+/sim_nav2/tof.yaml}
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
       NAV2_BEHAVIOR_BARE_FOOTPRINT: ${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}
       NAV2_SPEED_OVERLAY: ${SIM_SPEED_OVERLAY:-}
