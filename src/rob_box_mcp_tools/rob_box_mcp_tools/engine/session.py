@@ -155,7 +155,16 @@ def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
         done = {no: row.get("melody_name") for no, row in list(rows.items()) if no >= first_no}
         return upcoming_hooks(plan.profile, melodies or {}, history, plan.set_id, first_no, count, done)
 
+    def variant(track_no: int, deck: str, variation: int) -> Track:
+        """Вариация уже скомпонованного трека ``track_no`` для живого сета (rob_box_project#6949 Ж3): тот же план,
+        мелодии, история и материалы, что у самого трека; строка истории не пишется — в памяти остаётся трек."""
+        plan, melodies = current()
+        history = tuple(rows[no] for no in sorted(rows, reverse=True) if no < track_no) + past
+        return compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials,
+                       variation=variation)
+
     next_track.upcoming = upcoming  # type: ignore[attr-defined]
+    next_track.variant = variant  # type: ignore[attr-defined]
     return next_track
 
 

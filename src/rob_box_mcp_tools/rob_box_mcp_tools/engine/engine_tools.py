@@ -71,7 +71,8 @@ from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
 from .score_library import ScoreLibrary, seed_plan, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
-from .session import SetMemory, SetSession, plan_source, write_track_file
+from .live_set import LiveConductor
+from .session import SetMemory, SetSession, deck_program, plan_source, write_track_file
 from .instrumental_order import InstrumentalOrder
 from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
@@ -523,6 +524,9 @@ class DjSetTool(MCPTool):
         self.gen_sets: Any = None
         #: Громкость музыки по словам заказа («сет потише»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
+        #: Клок и деки Renardo (``RenardoAdapter``) для живого сета (#6949): ставит ``mcp_server``; нет — трек сета
+        #: звучит, как собран.
+        self.adapter: Any = None
 
     @property
     def name(self) -> str:
@@ -707,8 +711,10 @@ class DjSetTool(MCPTool):
         box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
         base = plan_source(box.current, self._memory, materials)
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
-        session = SetSession(self._owner, lambda no, deck: box.compose_mark(base(no, deck), no), set_id=set_id,
-                             bpm=plan.bpm, logger=logger, on_track_started=box.on_started,
+        live = LiveConductor(self._owner, self.adapter, getattr(base, "variant", None),
+                             lambda track, deck: deck_program(track, deck, False), logger=logger)  # #6949
+        session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
+                             set_id=set_id, bpm=plan.bpm, logger=logger, on_track_started=live.started(box.on_started),
                              dj={"theme": theme, "persona": persona, "style": plan.style, "source": SOURCE_SYNTH},
                              tracks_dir=self._tracks_dir, tracks=length)
         result = session.start()
