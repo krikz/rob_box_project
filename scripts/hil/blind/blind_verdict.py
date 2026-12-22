@@ -233,7 +233,9 @@ def evaluate(probe: Probe, guard_lines: Sequence[str]) -> List[Check]:
                             "строки нет до конца журнала — сторож не вернулся к оценке зоны"))
     else:
         resumed = [t for t in scans if t > t_blind]
-        detail = f"через {t_restored - resumed[0]:.2f} с после первого кадра" if resumed else "кадров после слепоты пробник не видел"
+        # Сторож и пробник получают кадр каждый сам: строка сторожа может опередить приход у пробника на миллисекунды.
+        detail = (f"через {max(t_restored - resumed[0], 0.0):.2f} с после первого кадра" if resumed
+                  else "кадров после слепоты пробник не видел")
         checks.append(Check("9", "скан вернулся — «зона под контролем»", "PASS",
                             f"{detail}; слепота {t_restored - t_blind:.1f} с"))
     return checks

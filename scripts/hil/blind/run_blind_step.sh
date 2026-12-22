@@ -64,8 +64,10 @@ log() { printf '[blind %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 rsh() { ssh "${SSHO[@]}" "$1" "$2" </dev/null; }
 
 gz_rate() {
-    # shellcheck disable=SC2016
-    rsh "$HIL_SANDBOX_HOST" "docker exec '$GZ' bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; gz service -s /scan/set_rate --reqtype gz.msgs.Double --reptype gz.msgs.Empty --timeout 2000 --req \"data: $1\"'"
+    # Вывод gz service (в т.ч. «Error setting socket option (IP_ADD_MEMBERSHIP)» поиска мультикастом в контейнере
+    # сима — безвредно) — в gz.log каталога записи; решает код возврата.
+    rsh "$HIL_SANDBOX_HOST" "docker exec '$GZ' bash -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash; gz service -s /scan/set_rate --reqtype gz.msgs.Double --reptype gz.msgs.Empty --timeout 2000 --req \"data: $1\"'" \
+        >>"$HIL_BLIND_OUT/gz.log" 2>&1
 }
 
 mux_pub() {  # $1 — скорость, $2 — срок, с
