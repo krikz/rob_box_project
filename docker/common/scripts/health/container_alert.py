@@ -2,7 +2,8 @@
 """Сторож контейнеров (#5261): сообщение владельцу в Telegram, когда контейнер красный дольше пяти минут.
 
 6–7 декабря 2026 ``nav2`` сутки стоял ``unhealthy``, и никто не узнал. Сторож раз в 30 с опрашивает агентов
-здоровья трёх Pi (``container_agent.py``), решает по правилам ``alert_rules.py`` и пишет напрямую в Bot API.
+здоровья трёх Pi и площадки на katana (``container_agent.py``), решает по правилам ``alert_rules.py`` и пишет
+напрямую в Bot API.
 От ROS и zenoh не зависит: когда красные роутеры, сообщение всё равно уйдёт.
 
 Без спама (решение Шифу 07.12) — пороги и паузы в ``alert_rules.py``: одно сообщение на случай и одно о
@@ -34,8 +35,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import alert_rules as rules
 
-#: Агенты трёх Pi в сети робота. Переопределяется ``HEALTH_AGENTS`` (``узел=url,узел=url``).
-DEFAULT_AGENTS = "main=http://10.1.1.10:9108,vision=http://10.1.1.21:9108,sound=http://10.1.1.22:9108"
+#: Агенты трёх Pi в сети робота и площадки на katana (стек `site`, адрес katana в сети площадки — тот же, что
+#: ``LOKI_HOST``). Переопределяется ``HEALTH_AGENTS`` (``узел=url,узел=url``).
+DEFAULT_AGENTS = (
+    "main=http://10.1.1.10:9108,vision=http://10.1.1.21:9108,sound=http://10.1.1.22:9108,"
+    "site=http://192.168.2.122:9108"
+)
 #: Такт опроса.
 PERIOD_S = 30.0
 #: Срок ответа агента и Bot API.

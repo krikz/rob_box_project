@@ -532,6 +532,77 @@ def test_hil_lock_on_main_silences_the_whole_robot():
     assert len(robot.sent) == 1 and "Vision / oak-d" in robot.sent[0]
 
 
+# --- площадка на katana (#6302, ADR-0178) ----------------------------------------------------------------------
+
+
+class RobotAndSite(Robot):
+    """Робот и стек площадки на katana: четвёртый агент, узел ``site``."""
+
+    def __init__(self):
+        super().__init__()
+        self.snapshots["site"] = snap("site", box("rob-box-quest-site"), box("zenoh-site-router"))
+        self.agents = {host: f"http://{host}" for host in self.snapshots}
+
+
+UNHEALTHY_CONSOLE = box("rob-box-quest-site", health="unhealthy", reason="healthz: robot not heard 75 s")
+
+
+def test_site_container_is_reported_as_the_site_not_the_robot():
+    robot = RobotAndSite()
+    robot.run(60)
+    robot.set("site", UNHEALTHY_CONSOLE, box("zenoh-site-router"))
+    robot.run(4 * 60 + 30)
+    assert robot.sent == []
+    robot.run(60)
+    assert len(robot.sent) == 1
+    assert robot.sent[0].startswith("🔴 Сторож: на площадке красное")
+    assert "Площадка / rob-box-quest-site — красный 5 мин: unhealthy: healthz: robot not heard 75 s" in robot.sent[0]
+    robot.set("site", box("rob-box-quest-site"), box("zenoh-site-router"))
+    robot.run(3 * 60)
+    assert len(robot.sent) == 2 and "Площадка / rob-box-quest-site — был красным" in robot.sent[1]
+
+
+def test_silent_site_agent_is_the_site_not_a_pi():
+    robot = RobotAndSite()
+    robot.run(60)
+    robot.snapshots["site"] = None
+    robot.run(5 * 60 + 30)
+    assert len(robot.sent) == 1
+    assert robot.sent[0] == "🔴 Сторож: на площадке красное\nПлощадка не отвечает 5 мин: агент здоровья недоступен"
+    robot.set("site", box("rob-box-quest-site"), box("zenoh-site-router"))
+    robot.run(60)
+    assert len(robot.sent) == 2 and "Площадка снова отвечает" in robot.sent[1]
+
+
+def test_robot_and_site_red_together_share_one_message():
+    robot = RobotAndSite()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.set("site", UNHEALTHY_CONSOLE, box("zenoh-site-router"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    assert robot.sent[0].startswith("🔴 Сторож: на роботе и площадке красное")
+    assert "Main / nav2" in robot.sent[0] and "Площадка / rob-box-quest-site" in robot.sent[0]
+
+
+def test_hil_lock_on_main_does_not_silence_the_site():
+    # Стенд HIL гасит контейнеры робота, а консоль площадки не трогает: её беда под замком — настоящая.
+    robot = RobotAndSite()
+    robot.run(60)
+    robot.set("main", box("nav2"), box("rtabmap", state="exited", exit_code=0), hil=True)
+    robot.set("site", UNHEALTHY_CONSOLE, box("zenoh-site-router"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    assert robot.sent[0].startswith("🔴 Сторож: на площадке красное")
+    assert "rtabmap" not in robot.sent[0]
+
+
+def test_robot_only_message_keeps_its_old_header():
+    robot = RobotAndSite()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and robot.sent[0].startswith("🔴 Сторож: на роботе красное\n")
+
+
 # --- отправка не удалась, перезапуск сторожа ------------------------------------------------------------------
 
 
@@ -851,6 +922,7 @@ def test_agents_are_parsed_from_environment_string():
         "main": "http://10.1.1.10:9108",
         "vision": "http://10.1.1.21:9108",
         "sound": "http://10.1.1.22:9108",
+        "site": "http://192.168.2.122:9108",
     }
     assert alert.parse_agents(" main = http://a:1/ , , кривое, x=ftp://b ") == {"main": "http://a:1"}
 
@@ -1274,6 +1346,28 @@ def test_alert_runs_on_sound_with_token_and_persistent_state():
     assert "profiles" not in service and "depends_on" not in service
     for pi in ("main", "vision"):
         assert "health-alert" not in _services(pi), "сторож один: второй дал бы двойные сообщения"
+
+
+def test_site_runs_an_agent_for_the_site_stack():
+    """Агент площадки живёт в стеке наблюдения katana и смотрит проект стека площадки — тот, что правит выкатка."""
+    compose = yaml.safe_load((REPO / "docker" / "site" / "compose.site-logs.yaml").read_text(encoding="utf-8"))
+    service = compose["services"]["health-agent-site"]
+    environment = dict(item.split("=", 1) for item in service["environment"])
+    assert environment["HEALTH_AGENT_HOST"] == "site"
+    assert "site" in rules.SITE_TITLES
+    follow = (REPO / "scripts" / "deploy" / "site_console_follow.py").read_text(encoding="utf-8")
+    assert f'COMPOSE_PROJECT = "{environment["HEALTH_AGENT_PROJECT"]}"' in follow
+    assert "HEALTH_AGENT_HIL_LOCK" not in environment, "стенд HIL площадку не гасит"
+    # docker/site → docker/common/scripts: тот же код агента, что на Pi.
+    assert "../common/scripts:/ros_scripts:ro" in service["volumes"]
+    assert "/var/run/docker.sock:/var/run/docker.sock:ro" in service["volumes"]
+    assert service["entrypoint"] == ["python3", "/ros_scripts/health/container_agent.py"]
+    assert service["network_mode"] == "host" and service["restart"] == "unless-stopped"
+    assert f"127.0.0.1:{agent.DEFAULT_PORT}/health" in service["healthcheck"]["test"][-1]
+    # Сторож на Sound знает адрес площадки: по умолчанию и в коде, и в compose.
+    sound = yaml.safe_load((REPO / "docker" / "sound" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    agents = [item for item in sound["services"]["health-alert"]["environment"] if item.startswith("HEALTH_AGENTS=")]
+    assert f"site=http://192.168.2.122:{agent.DEFAULT_PORT}" in agents[0]
 
 
 def test_health_scripts_use_only_the_standard_library():

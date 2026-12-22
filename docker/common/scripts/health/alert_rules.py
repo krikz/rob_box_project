@@ -78,6 +78,9 @@ HOT_C = 80.0
 COOL_C = 75.0
 
 HOST_TITLES = {"main": "Main", "vision": "Vision", "sound": "Sound"}
+#: Узлы не на роботе: площадка на katana (стек `site`, ADR-0178, #6302). HIL робота их не гасит, в заголовке —
+#: «площадка», а не «робот».
+SITE_TITLES = {"site": "Площадка"}
 
 GREEN, RED, PENDING = "green", "red", "pending"
 
@@ -99,10 +102,12 @@ def key_of(host: str, name: str) -> str:
 
 def _title(key: str) -> str:
     host, _, name = key.partition("/")
-    return f"{HOST_TITLES.get(host, host)} / {name}"
+    return f"{SITE_TITLES.get(host) or HOST_TITLES.get(host, host)} / {name}"
 
 
 def _host_title(host: str) -> str:
+    if host in SITE_TITLES:
+        return SITE_TITLES[host]
     return f"{HOST_TITLES.get(host, host)} Pi"
 
 
@@ -268,6 +273,7 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
     """Обновить таймеры. ``snapshots[host] is None`` — агент узла не ответил.
 
     Замок HIL стоит на одном узле (Main), а контейнеры HIL гасит на всех: замок на любом узле — молчит весь робот.
+    Площадку (``SITE_TITLES``) стенд не трогает: о ней сторож говорит и под замком.
     """
     robot_hil = any(snapshot is not None and snapshot.get("hil_locked") for snapshot in snapshots.values())
     for host, snapshot in snapshots.items():
@@ -279,7 +285,7 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
         info["down_since"] = None
         # Плата — до замка HIL: стенд гасит контейнеры намеренно, а греет плату по-настоящему.
         _observe_board(info, snapshot.get("board"), str(snapshot.get("boot_id") or ""), now)
-        info["hil"] = robot_hil
+        info["hil"] = robot_hil and host not in SITE_TITLES
         if info["hil"]:
             _silence_host(state, host)
             continue
@@ -448,6 +454,20 @@ def _capped(lines: List[str]) -> List[str]:
     return lines[:MAX_LINES] + [f"и ещё {len(lines) - MAX_LINES}"]
 
 
+def _where(batch: Mapping[str, List[str]]) -> str:
+    """Где красное: «на роботе», «на площадке» или «на роботе и площадке» — по узлам плохих новостей."""
+    hosts = set(batch["host_down"]) | set(batch["hot"]) | set(batch["power"])
+    for kind in ("red", "flapping", "loop"):
+        hosts |= {key.partition("/")[0] for key in batch[kind]}
+    on_site = any(host in SITE_TITLES for host in hosts)
+    on_robot = any(host not in SITE_TITLES for host in hosts)
+    if on_site and not on_robot:
+        return "на площадке"
+    if on_site:
+        return "на роботе и площадке"
+    return "на роботе"
+
+
 def render(state: Mapping[str, Any], batch: Mapping[str, List[str]], now: float) -> List[str]:
     """Тексты сообщений: плохие новости одним сообщением, хорошие — другим."""
     bad: List[str] = []
@@ -498,7 +518,7 @@ def render(state: Mapping[str, Any], batch: Mapping[str, List[str]], now: float)
 
     messages = []
     if bad:
-        messages.append("\n".join(["🔴 Сторож: на роботе красное"] + _capped(bad)))
+        messages.append("\n".join([f"🔴 Сторож: {_where(batch)} красное"] + _capped(bad)))
     if good:
         messages.append("\n".join(["🟢 Сторож: вернулось"] + _capped(good)))
     return messages

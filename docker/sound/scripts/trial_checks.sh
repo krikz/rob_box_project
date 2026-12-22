@@ -344,11 +344,15 @@ check_graph() {
 ALERT_STATUS_EVERY_MIN=10
 
 check_health_alert() {
-    local line stamp text written when="" age
+    # Узлов — сколько агентов в HEALTH_AGENTS сторожа: три Pi и площадка на katana (#6302). Норма — отвечают все.
+    local line stamp text written when="" age all_answer=0 answer_re='узлов отвечает ([0-9]+) из ([0-9]+),'
     line=$(docker logs --timestamps --tail 1 health-alert 2>&1)
     stamp=${line%% *}
     text=${line#*container_alert: }
-    if [[ "$text" == *"узлов отвечает 3 из 3"* && "$text" == *"красных сейчас 0"* ]]; then
+    if [[ "$text" =~ $answer_re ]] && [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
+        all_answer=1
+    fi
+    if [[ "$all_answer" == 1 && "$text" == *"красных сейчас 0"* ]]; then
         verdict 10 "health-alert" PASS "$text"
         return
     fi
