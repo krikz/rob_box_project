@@ -96,7 +96,7 @@ def test_compose_error_does_not_stop_the_running_set():
     rig = _rig()
     dj, req, _started = _set_running(rig)
 
-    with patch("rob_box_mcp_tools.engine.track_edit.compose", side_effect=RuntimeError("boom")):
+    with patch("rob_box_mcp_tools.engine.recipe.compose", side_effect=RuntimeError("boom")):
         result = req.execute(intent="track", text="поставь клубный трек", turn_id="turn-b")
 
     assert result.success is False and result.data["reason"] == "compose_error"

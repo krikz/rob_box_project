@@ -76,7 +76,8 @@ from .session import SetMemory, SetSession, deck_program, plan_source, write_tra
 from .instrumental_order import InstrumentalOrder
 from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
-from .track_edit import LiveRecipe, TrackEditor, synth_title
+from .recipe import LiveRecipe
+from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
 from .theme_grounding import heard_theme, title_without_engine
 from .theme_links import Ask, ThemeLinks
@@ -530,6 +531,9 @@ class DjSetTool(MCPTool):
         self.adapter: Any = None
         #: Публикатор ``/voice/music/code`` (#6949 Ж4: код живого сета на мостике и в шлеме): ставит ``mcp_server``.
         self.publish_code: Optional[Callable[[str], None]] = None
+        #: Правка играющего (#4029, #6949): рецепты своих синт-треков — сета, заказа и подложки — у одного редактора.
+        self.editor = TrackEditor(owner, log=lambda: self.node.get_logger() if self.node is not None else _LOG,
+                                  restyle=partial(restyle_set, self), follow=partial(follow_edit, self))
 
     @property
     def name(self) -> str:
@@ -712,9 +716,10 @@ class DjSetTool(MCPTool):
         materials = self.plan_materials(plan, logger)
         self._facts = self._transition_lines(persona, logger, self._missing)
         box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
-        base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter))  # #6949 Ж2
+        base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter),  # #6949 Ж2
+                           build=self.editor.build)  # что человек поправил в сете, держится и в следующих треках
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
-        live = LiveConductor(self._owner, self.adapter, getattr(base, "variant", None),
+        live = LiveConductor(self._owner, self.adapter, self.editor.variant,
                              lambda track, deck: deck_program(track, deck, False), logger=logger,
                              publish=self.publish_code, set_id=set_id)  # #6949: смены и код на мостик
         session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
@@ -726,7 +731,7 @@ class DjSetTool(MCPTool):
         self._last = self._session or self._last
         reasoner = None
         if self._session is not None:  # звук уже поставлен seeded-планом; LLM — в фоне (§4.8)
-            self._last_dj = (theme, persona)
+            self._last_dj, self.editor.live = (theme, persona), live
             reasoner = self._reasoner.request(set_id, theme, plan, lambda ref: (box.apply(ref), session.replan()))
         return noted({**result, "theme": theme, "style": plan.style, "genre": plan.genre,
                       "theme_source": profile.source, "seed": set_seed, "tracks": length, "reasoner": reasoner},
@@ -803,6 +808,14 @@ def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
     return {**result, "ok": bool(result.get("ok"))}
 
 
+def follow_edit(dj: DjSetTool, set_id: str, bpm: int) -> None:
+    """Правка человека встала в трек сета ``set_id`` (``track_edit.Follow``): сет — дальше в темпе ``bpm``, следующий
+    трек — заново, уже с правкой. Одиночный трек или другой сет — ничего."""
+    session = dj._session  # noqa: SLF001 — идущий сет
+    if session is not None and session.set_id == set_id:
+        session.retempo(bpm)
+
+
 class RequestMusicTool(MCPTool):
     """«Поставь клубный трек» v2: один club-трек из ``compose``/``render``, без LLM на пути звука."""
 
@@ -844,8 +857,8 @@ class RequestMusicTool(MCPTool):
         self.backing: Optional[BackingDeck] = None
         #: Громкость музыки по словам заказа («только негромко»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
-        #: Правка играющего (#4029): рецепты своих синт-треков (трек и подложка) — тул ``edit_music``.
-        self.editor = TrackEditor(owner, log=self._log, restyle=partial(restyle_set, dj))  # «помягче» под сетом
+        #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949).
+        self.editor: TrackEditor = dj.editor
         #: Живой свой синт-трек заказа (#6949): вариации по фразам, правка человека держится и в них.
         self.live = LiveOrder(owner, dj, render, logger=self._log())
         # кавер пьесы (ADR-0158 PR-4): ``cover`` — gen.cover.CoverMaker; нет — кавер-кандидатов нет
@@ -1222,8 +1235,9 @@ class GenerateMusicTool(MCPTool):
 class EditMusicTool(MCPTool):
     """«Сделай бит потяжелее», «ускорь», «добавь баса» (#4029): правка ИГРАЮЩЕЙ музыки, а не заказ новой. Виды правки
     решает код по словам реплики хода (``knowledge.TRACK_EDITS``), слот ``change`` — только когда слова их не
-    называют; свой синт-трек и бит выступления меняются на ближайшем такте (``engine.track_edit``), готовая запись,
-    пьеса и сет — честный отказ кодом с предложением. Фраза исхода — ``message`` результата."""
+    называют; свой синт-трек, трек синтез-сета (#6949) и бит выступления меняются на ближайшем такте
+    (``engine.track_edit``), готовая запись, пьеса и сет из записей — честный отказ кодом с предложением. Фраза
+    исхода — ``message`` результата."""
 
     event_source = "inproc:player_owner"
 

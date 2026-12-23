@@ -73,6 +73,14 @@ def _with_brief(facts: Dict[str, Any]) -> Dict[str, Any]:
     return {**facts, "brief": brief} if brief else facts
 
 
+def _at_clock_tempo(dj: Dict[str, Any], snap: Mapping[str, Any]) -> Dict[str, Any]:
+    """Факты трека сета с темпом, на котором он встал: пока трек ждал своей доли, человек мог поменять темп сета
+    («ускорь», #6949). Вне сета темп фактов — свой (файл за мостом ожидания)."""
+    if dj.get("enabled") and dj.get("bpm") and snap.get("bpm"):
+        return {**dj, "bpm": round(float(snap["bpm"]))}
+    return dj
+
+
 def _log_started(log: Any, snap: Mapping[str, Any], line: str) -> None:
     """Строка ``started``: встал на фазу 0 — info, иначе warning. rclpy кэширует severity по месту вызова: info и
     warning — из РАЗНЫХ строк (иначе ValueError). Сбой логгера не должен терять событие started (06.10: сет завис
@@ -152,7 +160,7 @@ class PlayerOwner:
                 self._pending = None
                 self._current = dict(snap, started_at=self._clock())
                 if self._pending_dj is not None:
-                    self._dj, self._pending_dj = self._pending_dj, None
+                    self._dj, self._pending_dj = _at_clock_tempo(self._pending_dj, snap), None
         if stale:
             self._log.warning(f"⚠️ [music] started track_id={track_id} устарел — заменён до старта")
             return

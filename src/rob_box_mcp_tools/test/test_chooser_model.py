@@ -10,6 +10,7 @@ import json
 import random
 import time
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,8 @@ from rob_box_mcp_tools.engine import chooser_model as cm  # noqa: E402
 from rob_box_music.choice import Choice, ChoiceQuestion, DeterministicChooser, Option, Plays  # noqa: E402
 
 SECRET = "sk-test-DO-NOT-LOG-0123456789"
+#: Диджей без сета: от него заказу нужен только редактор играющего трека.
+NO_SET = SimpleNamespace(editor=None)
 
 #: Разрыв 0.2 < CHOOSER_CLEAR_GAP — неоднозначный вопрос: модель зовётся; детерминированный ответ — ``toccata``.
 AMBIGUOUS = ChoiceQuestion(
@@ -219,11 +222,11 @@ def test_request_music_tool_builds_its_chooser_from_env(monkeypatch):
     from rob_box_mcp_tools.engine import engine_tools
 
     monkeypatch.setenv(cm.SHADOW_ENV, "jev")
-    tool = engine_tools.RequestMusicTool(None, None, object(), lambda ids: {}, records=lambda ids: {},
+    tool = engine_tools.RequestMusicTool(None, None, NO_SET, lambda ids: {}, records=lambda ids: {},
                                          words=lambda w: None, classic=lambda *a, **k: None)
     assert isinstance(tool._pieces._chooser._model, cm.ShadowModel)
     monkeypatch.delenv(cm.SHADOW_ENV)
-    plain = engine_tools.RequestMusicTool(None, None, object(), lambda ids: {}, records=lambda ids: {},
+    plain = engine_tools.RequestMusicTool(None, None, NO_SET, lambda ids: {}, records=lambda ids: {},
                                           words=lambda w: None, classic=lambda *a, **k: None)
     assert plain._pieces._chooser._model is None
 
@@ -442,10 +445,10 @@ def test_unknown_chooser_mode_is_deterministic_with_a_warning():
 def test_request_music_tool_runs_the_chain_by_mode(monkeypatch):
     from rob_box_mcp_tools.engine import engine_tools
 
-    tool = engine_tools.RequestMusicTool(None, None, object(), lambda ids: {}, records=lambda ids: {},
+    tool = engine_tools.RequestMusicTool(None, None, NO_SET, lambda ids: {}, records=lambda ids: {},
                                          words=lambda w: None, classic=lambda *a, **k: None, chooser_mode="chain")
     assert isinstance(tool._pieces._chooser._model, cm.ChainModel)
-    default = engine_tools.RequestMusicTool(None, None, object(), lambda ids: {}, records=lambda ids: {},
+    default = engine_tools.RequestMusicTool(None, None, NO_SET, lambda ids: {}, records=lambda ids: {},
                                             words=lambda w: None, classic=lambda *a, **k: None)
     assert default._pieces._chooser._model is None  # библиотечный умолчательный - код; chain включает yaml
 

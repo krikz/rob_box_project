@@ -1,8 +1,8 @@
 """Живой сет (rob_box_project#6949 Ж3): трек сета меняет вариацию на каждой фразе — правкой на ходу, без перезапуска.
 
 Настоящие ``SetSession`` + ``PlayerOwner`` + ``RenardoAdapter`` + ``compose``/``render`` на симуляторе клока
-(``test_engine_session``); вариации — ``compose(..., variation=k)`` ядра. Дирижёр подключён так же, как в
-``DjSetTool``: обёртки источника и пометки ``on_track_started``, адаптер — напрямую.
+(``test_engine_session``); вариации — ``compose(..., variation=k)`` ядра по рецепту редактора. Дирижёр подключён так
+же, как в ``DjSetTool``: обёртки источника и пометки ``on_track_started``, адаптер — напрямую.
 """
 
 from dataclasses import replace
@@ -13,6 +13,7 @@ from rob_box_mcp_tools.engine.live_set import (LIVE_THEME_S, LiveConductor, chan
                                                phrase_starts)
 from rob_box_mcp_tools.engine.renardo_adapter import compiled
 from rob_box_mcp_tools.engine.session import SetSession, compose_source, deck_program, plan_source
+from rob_box_mcp_tools.engine.track_edit import TrackEditor
 from .test_engine_session import BPM, PLAN, _rig
 
 pytestmark = pytest.mark.unit
@@ -29,13 +30,15 @@ def _program(track, deck):
     return deck_program(track, deck, False)
 
 
-def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program, source=None, publish=None):
+def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program, publish=None,
+              current=lambda: (PLAN, None), live_s=0.0):
     rig = _rig()
-    source = source or compose_source(PLAN)
-    live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or source.variant, program_of,
+    rig.editor = TrackEditor(rig.owner, rig.adapter, log=lambda: rig.log)
+    rig.source = plan_source(current, live_s=live_s, build=rig.editor.build)
+    live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or rig.editor.variant, program_of,
                          phrase_bars=phrase_bars, submit=lambda fn: fn(), logger=rig.log, publish=publish,
                          set_id="s7")
-    rig.session = SetSession(rig.owner, live.source(source), set_id="s7", bpm=BPM, dj={"theme": "тест"},
+    rig.session = SetSession(rig.owner, live.source(rig.source), set_id="s7", bpm=BPM, dj={"theme": "тест"},
                              submit=lambda fn: fn(), logger=rig.log, tracks=3,
                              on_track_started=live.started(lambda _track_id: "source=synth"))
     rig.live = live
@@ -73,11 +76,10 @@ def test_variations_land_on_phrase_boundaries_without_restarting_the_track():
 
 
 def test_variation_with_other_deck_slots_is_skipped_loudly():
-    source = compose_source(PLAN)
     variants = set()
 
-    def variant(no, deck, k):
-        track = source.variant(no, deck, k)
+    def variant(track_id, k):
+        track = rig.editor.variant(track_id, k)
         variants.add(id(track))
         return track
 
@@ -101,8 +103,7 @@ def test_variations_keep_the_plan_their_track_was_made_of():
         rendered.append(track)
         return _program(track, deck)
 
-    source = plan_source(lambda: (plans[-1], None))
-    rig = _live_rig(source=source, program_of=program_of)
+    rig = _live_rig(current=lambda: (plans[-1], None), program_of=program_of)
     first = _start(rig)
     other = "minor" if PLAN.profile.mode == "major" else "major"
     plans.append(replace(PLAN, profile=replace(PLAN.profile, mode=other)))
@@ -111,11 +112,11 @@ def test_variations_keep_the_plan_their_track_was_made_of():
     modes = [track.key.mode for track in rendered if track.track_id.startswith("s7:01:")]
     assert rig.live.applied and len(modes) == 1 + len(rig.live.applied)
     assert set(modes) == {PLAN.profile.mode}
-    assert source(2, "B").key.mode == other
+    assert rig.source(2, "B").key.mode == other
 
 
 def test_failing_variant_keeps_the_phrase():
-    def broken(no, deck, k):
+    def broken(track_id, k):
         raise RuntimeError("нет вариации")
 
     rig = _live_rig(variant=broken)
@@ -156,9 +157,12 @@ def test_disabled_conductor_passes_the_wiring_through():
     def note(_track_id):
         return ""
 
-    for live in (LiveConductor(object(), None, source.variant, _program),
+    def variant(_track_id, _k):
+        return source(1, "A")
+
+    for live in (LiveConductor(object(), None, variant, _program),
                  LiveConductor(object(), object(), None, _program),
-                 LiveConductor(object(), object(), source.variant, _program, phrase_bars=0)):
+                 LiveConductor(object(), object(), variant, _program, phrase_bars=0)):
         assert not live.enabled
         assert live.source(source) is source
         assert live.started(note) is note
@@ -172,7 +176,7 @@ def test_live_theme_lives_about_five_minutes_with_a_change_every_phrase():
     """Ж2 (ядро 0.7.229): с дирижёром трек сета — живая форма ~5 мин, смены вариаций — на всех фразах формы."""
     assert live_theme_s(object()) == LIVE_THEME_S and live_theme_s(None) == 0.0
     assert live_theme_s(object(), phrase_bars=0) == 0.0
-    rig = _live_rig(source=plan_source(lambda: (PLAN, None), live_s=LIVE_THEME_S))
+    rig = _live_rig(live_s=LIVE_THEME_S)
     first = _start(rig)
     start, form = float(first["start_beat"]), float(first["form_beats"])
     seconds = form * 60.0 / BPM
