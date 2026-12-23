@@ -251,6 +251,27 @@ def _command(root: Path) -> list:
     ]  # fmt: skip
 
 
+def sweep(run: Callable = subprocess.run) -> int:
+    """Убрать песочницы, пережившие своего агента; возвращает, сколько убрано.
+
+    Остановленный по сроку или по окну модели Hermes контейнер за собой не убирает, и начатое в нём продолжает
+    считаться: 22.12 рендер закрытой пробы занимал хост восемь часов. Уборщик самого Hermes трогает только
+    завершившиеся контейнеры. Живой Hermes этого профиля — чужая задача (проба руками): её песочница остаётся.
+    """
+    options = {"capture_output": True, "text": True, "timeout": 60, "stdin": subprocess.DEVNULL}
+    try:
+        if run(["pgrep", "-f", "--", f"--profile {PROFILE} chat"], **options).returncode == 0:
+            return 0
+        listed = run(["docker", "ps", "-aq", "--filter", f"label=hermes-profile={PROFILE}"], **options)
+        left = listed.stdout.split()
+        if left:
+            run(["docker", "rm", "-f", *left], **options)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[studio-agent] песочница не убрана: {type(exc).__name__}")
+        return 0
+    return len(left)
+
+
 def run(root: Path, runner: Optional[Callable] = None, quota: Callable = quota_used, clock=time.monotonic) -> dict:
     """Hermes в профиле агента: {"code", "seconds"[, "reason"]}; вывод — в hermes.out / hermes.err задачи.
 
@@ -265,7 +286,11 @@ def run(root: Path, runner: Optional[Callable] = None, quota: Callable = quota_u
             return {"code": -1, "seconds": round(clock() - started), "reason": f"агент не уложился в {TIMEOUT} с"}
         stdout, stderr, code, reason = done.stdout or "", done.stderr or "", done.returncode, ""
     else:
-        stdout, stderr, code, reason = _watched(cmd, root, quota, clock, started)
+        sweep()  # от задачи, прерванной перезапуском studio-watch
+        try:
+            stdout, stderr, code, reason = _watched(cmd, root, quota, clock, started)
+        finally:
+            sweep()
     (root / "hermes.out").write_text(stdout, encoding="utf-8")
     (root / "hermes.err").write_text(stderr, encoding="utf-8")
     result = {"code": code, "seconds": round(clock() - started)}
