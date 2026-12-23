@@ -1,33 +1,35 @@
 """Звук хора (#5542): сведение записей движка (``choir_mix``) и процесс заказа (``choir_render``).
 
 Движок голосов и ffmpeg подставные, сигналы простые — тоны и щелчки: видно, где партия легла, какой она высоты и
-громкости. В образе ``rob-box-ci`` нет scipy, там файл пропускается; гоняет его «G-Lint Code», шаг «scripts/music».
+громкости. В образе ``rob-box-ci`` нет scipy, там тесты пропускаются; гоняет их «G-Lint Code», шаг «scripts/music».
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-np = pytest.importorskip("numpy")
-pytest.importorskip("scipy")
+from rob_box_mcp_tools.engine.gen import choir as gc
+from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice
+from rob_box_music.material import ScoreMaterial, to_json
+from rob_box_music.model import Key, PitchEvent
+from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S
 
-from scipy.io import wavfile  # noqa: E402 — после importorskip
+HAS_SCIPY = importlib.util.find_spec("scipy") is not None
+if HAS_SCIPY:
+    from scipy.io import wavfile
 
-from rob_box_mcp_tools.engine.gen import choir as gc  # noqa: E402
-from rob_box_mcp_tools.engine.gen import choir_mix as cm  # noqa: E402
-from rob_box_mcp_tools.engine.gen import choir_render as cr  # noqa: E402
-from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice  # noqa: E402
-from rob_box_music.material import ScoreMaterial, to_json  # noqa: E402
-from rob_box_music.model import Key, PitchEvent  # noqa: E402
-from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S  # noqa: E402
+    from rob_box_mcp_tools.engine.gen import choir_mix as cm
+    from rob_box_mcp_tools.engine.gen import choir_render as cr
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.skipif(not HAS_SCIPY, reason="нет scipy")]
 
 BEAT_S = 0.5  # 120 ударов в минуту
 SONG = ChoirSong(120.0, 4.0, 0, "major", ((60, 0.0, 8.0),))
@@ -138,7 +140,7 @@ class Studio:
 
     DEVNULL, SubprocessError = subprocess.DEVNULL, subprocess.SubprocessError
 
-    def __init__(self, rate=cm.RATE, fault=""):
+    def __init__(self, rate=48000, fault=""):
         self.rate, self.fault, self.sung, self.encoded = rate, fault, [], None
 
     def run(self, command, cwd=None, input=None, **_options):  # noqa: A002 — имя параметра subprocess.run
