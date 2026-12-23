@@ -16,7 +16,8 @@
   исход ``follow_lost``;
 * робот стоит вдали от цели (``core.follow.no_way``: пути к ней нет) - так же, исход Nav2 ``aborted``;
 * срок :data:`FOLLOW_MAX_S` - так же, исход ``timeout``;
-* Nav2 отказал (путь перекрыт) - исход Nav2; цель сняла следующая команда - ``preempted``, молча.
+* Nav2 отказал (путь перекрыт) - исход Nav2;
+* цель сняла следующая команда (поездка, поворот, шаг) - исход ``preempted``, молча.
 
 Своё дерево у цели - и правило Nav2 о вытеснении (#6302, C5): цель с другим деревом идущую не вытесняет, а получает
 ABORTED. Поэтому перед целью слежения идущая поездка снимается (``navigation._switch_tree``), а поездка, которую звали
@@ -41,6 +42,7 @@ from ..core import approach as ap
 from ..core import follow as fl
 from ..core.follow_journal import FollowJournal
 from ..map_pose import BASE_FRAME, MAP_FRAME, MapPose, POSE_STATUS_OK, OnDemandTf
+from ..motion_calls import CALLS
 from . import approach as approach_tools
 from .navigation import _GOAL_LEDGER, _nav_failure, _preempted_by, _switch_tree, _with_target
 
@@ -413,23 +415,26 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         watch = self.localization_watch.start() if self.localization_watch is not None else None
         journal = FollowJournal(self.log_info, self._clock)
         try:
-            while True:
-                if result_future.done():
-                    return self._finished(result_future, mark, handle, target, journal, watch)
-                if fl.lost(track, self._clock()):
-                    self._stop_goal(handle, ao.NAV_CANCELED)
-                    return _follow_result(FOLLOW_LOST, target, **journal.summary())
-                if fl.no_way(track, self._clock()):
-                    self.log_warning(f"🧍 стою дольше {fl.NO_WAY_S:.0f} с, а до цели далеко - пути к ней нет")
-                    self._stop_goal(handle, ao.NAV_ABORTED)
-                    result = _nav_failure(ao.NAV_ABORTED)
-                    result.data = {**(result.data or {}), **journal.summary()}
-                    return result
-                if journal.followed_s() > FOLLOW_MAX_S:
-                    self._stop_goal(handle, ao.NAV_TIMEOUT)
-                    return _follow_result(FOLLOW_TIMEOUT, target, **journal.summary())
-                self._sleep(UPDATE_PERIOD_S)
-                track = self._update(feed, track, stop_m, publisher, journal)
+            # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма. Поездка,
+            # поворот и шаг снимают слежение сами (``_switch_tree``, ``_clear_navigation``).
+            with CALLS.cancel_on_end(lambda: handle.cancel_goal_async(), nav2_replaces=True):
+                while True:
+                    if result_future.done():
+                        return self._finished(result_future, mark, handle, target, journal, watch)
+                    if fl.lost(track, self._clock()):
+                        self._stop_goal(handle, ao.NAV_CANCELED)
+                        return _follow_result(FOLLOW_LOST, target, **journal.summary())
+                    if fl.no_way(track, self._clock()):
+                        self.log_warning(f"🧍 стою дольше {fl.NO_WAY_S:.0f} с, а до цели далеко - пути к ней нет")
+                        self._stop_goal(handle, ao.NAV_ABORTED)
+                        result = _nav_failure(ao.NAV_ABORTED)
+                        result.data = {**(result.data or {}), **journal.summary()}
+                        return result
+                    if journal.followed_s() > FOLLOW_MAX_S:
+                        self._stop_goal(handle, ao.NAV_TIMEOUT)
+                        return _follow_result(FOLLOW_TIMEOUT, target, **journal.summary())
+                    self._sleep(UPDATE_PERIOD_S)
+                    track = self._update(feed, track, stop_m, publisher, journal)
         finally:
             _GOAL_LEDGER.closed(mark)
             if self.localization_watch is not None:
@@ -440,18 +445,20 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         status = getattr(result_future.result(), "status", None)
         summary = journal.summary()
         guard = watch.guard_lost_reason() if watch is not None and hasattr(watch, "guard_lost_reason") else None
-        # «Стой» снимает цель (CANCELED); сама цель слежения не завершается (KeepRunningUntilFailure), но успех -
-        # тоже конец слежения, а не отказ. CANCELED после цели другого тула - не «стой»: слежение сняла поездка с
-        # другим деревом (#6302, C5), это вытеснение - ниже, молча.
-        replaced = _GOAL_LEDGER.superseded(mark)
-        if status == ao.GOAL_STATUS_SUCCEEDED or (status == ao.GOAL_STATUS_CANCELED and guard is None and not replaced):
-            return _follow_result(FOLLOW_STOPPED, target, **summary)
         outcome = ao.classify_nav_status(status)
         if guard is not None and ao.guard_outcome_supported():
             outcome = ao.nav_outcome(ao.NAV_LOCALIZATION_GUARD)
         proof = _preempted_by(mark, handle, getattr(self, "goal_watch", None), outcome.kind)
+        # «Стой» снимает цель (CANCELED); сама цель слежения не завершается (KeepRunningUntilFailure), но успех -
+        # тоже конец слежения, а не отказ. CANCELED после новой команды - не «стой»: слежение сняла поездка с другим
+        # деревом (#6302, C5), поворот или шаг (#7025). Это вытеснение - ниже, молча.
+        stopped = status == ao.GOAL_STATUS_CANCELED and guard is None and proof is None
+        if stopped or status == ao.GOAL_STATUS_SUCCEEDED:
+            return _follow_result(FOLLOW_STOPPED, target, **summary)
         result = _nav_failure(ao.NAV_PREEMPTED if proof else outcome.kind, status)
         result.data = {**(result.data or {}), **summary}
-        if proof is None and outcome.kind != ao.NAV_LOCALIZATION_GUARD:
+        if proof is not None:
+            result.data["preempted_by"] = proof
+        elif outcome.kind != ao.NAV_LOCALIZATION_GUARD:
             self.controller_halt(outcome.kind)
         return result
