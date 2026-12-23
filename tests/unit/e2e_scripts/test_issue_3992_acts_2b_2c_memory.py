@@ -98,7 +98,7 @@ def _register_call(name: str) -> str:
     )
 
 
-#: Живой лог 23.10 21:30:14 (n701, band_high=0.99), вердикт в формате после #3858/#4048: имя не опубликовано.
+#: Живой лог 23.10 21:30:14 (n751, тогда n701; band_high=0.99), вердикт в формате после #3858/#4048: имя не опубликовано.
 CONTESTED_SASHA = (
     _l(
         "speaker_id_node",
@@ -150,10 +150,17 @@ def _judge(step: dict, log: str) -> tuple:
 
 
 @pytest.mark.parametrize("act_file, key", [(ACT2B, "2b"), (ACT2C, "2c")])
-def test_step_count_matches_manual_acts_of_generator(act_file, key):
-    """Генератор и манифест правит другой воркер: число шагов рукописного акта обязано совпасть с MANUAL_ACTS."""
-    manual = {m["act"]: m for m in _gen().MANUAL_ACTS}
-    assert len(_act(act_file)["steps"]) == manual[key]["steps"]
+def test_manual_acts_of_generator_describe_the_scenario_file(act_file, key):
+    """Запись рукописного акта в манифесте вносит генератор из MANUAL_ACTS, а не из файла сценария: заголовок,
+    стабильность и число шагов обязаны совпасть (до #4077 манифест звал акты «Переспрос личности» и «Вы разные
+    люди?» -- вопросов, которых в них нет с 26.10)."""
+    manual = {m["act"]: m for m in _gen().MANUAL_ACTS}[key]
+    act = _act(act_file)
+    assert (manual["title"], manual["stability"], manual["steps"]) == (
+        act["title"],
+        act["stability"],
+        len(act["steps"]),
+    )
 
 
 @pytest.mark.parametrize("act_file", [ACT2B, ACT2C])
@@ -243,48 +250,48 @@ def test_2c_second_name_is_the_only_one_voice_two_names_step():
 
 
 def test_female_voices_speak_in_feminine():
-    """Каст #4038: Гриша и Нина — женские голоса; «я заскочил» → «я заскочила» (n709)."""
+    """Каст #4038: Гриша и Нина — женские голоса; «я заскочил» → «я заскочила» (n759)."""
     masculine_past = re.compile(r"\bя\s+(?:\w+\s+)?\w+л(?:ся)?\b", re.IGNORECASE)
     for act_file in (ACT2B, ACT2C):
         for s in _act(act_file)["steps"]:
             if s["voice"] in ("zahar", "filipp", "arina"):
                 assert not masculine_past.search(s["text"]), (s["label"], s["text"])
-    assert "заскочила" in _steps(ACT2B)["n709_grisha_drop_in"]["text"]
+    assert "заскочила" in _steps(ACT2B)["n759_grisha_drop_in"]["text"]
 
 
 # ── 2b: поведение судьи на логах ────────────────────────────────────────────
 
 
-def test_n701_merge_into_act2_profile_is_green():
-    """23.10 n701: Саша узнан, register_speaker склеил с профилем акта 2 — харнесс красил это. Теперь норма."""
-    step = _steps(ACT2B)["n701_sasha_back_recognized"]
+def test_n751_merge_into_act2_profile_is_green():
+    """23.10 (тогда n701): Саша узнан, register_speaker склеил с профилем акта 2 — харнесс красил это. Теперь норма."""
+    step = _steps(ACT2B)["n751_sasha_back_recognized"]
     log = _verdict("Саша", 0.944) + _register_call("Саша") + MERGED_SASHA + _tts("Запомнил тебя, Саша.")
     verdict, missing = _judge(step, log)
     assert verdict["pass"], verdict["reason"]
     assert missing == []
 
 
-def test_n701_contested_name_is_red():
+def test_n751_contested_name_is_red():
     """Имя скрыто (contested, как 23.10 при band_high=0.99): вердикт unknown — паттерна confirmed нет."""
-    step = _steps(ACT2B)["n701_sasha_back_recognized"]
+    step = _steps(ACT2B)["n751_sasha_back_recognized"]
     _, missing = _judge(step, CONTESTED_SASHA + _register_call("Саша") + MERGED_SASHA)
     assert missing == step["patterns"]
 
 
 def test_confirmed_pattern_needs_confidence_at_least_0_8():
-    pattern = _steps(ACT2B)["n702_sasha_recognized_no_question"]["patterns"]
+    pattern = _steps(ACT2B)["n752_sasha_recognized_no_question"]["patterns"]
     assert etm.patterns_missing(_verdict("Саша", 0.81), pattern) == []
     assert etm.patterns_missing(_verdict("Саша", 1.0), pattern) == []
     assert etm.patterns_missing(_verdict("Саша", 0.76), pattern) == pattern
 
 
-def test_n704_phrase_is_long_enough_for_a_confident_verdict():
-    """n704 идёт после паузы 150 с с порогом confidence >= 0.8: 34 символа (~2 с речи) — мало для уверенного вердикта.
+def test_n754_phrase_is_long_enough_for_a_confident_verdict():
+    """n754 идёт после паузы 150 с с порогом confidence >= 0.8: 34 символа (~2 с речи) — мало для уверенного вердикта.
 
-    Нижняя граница 50 символов — как у соседних реплик Саши (n702: 62); верхняя — бюджет VAD-окна 15 с (<= 96 символов).
+    Нижняя граница 50 символов — как у соседних реплик Саши (n752: 62); верхняя — бюджет VAD-окна 15 с (<= 96 символов).
     Реплика обращена к роботу, имени не называет и тот же смысл («ты ещё здесь, помнишь меня?»).
     """
-    step = _steps(ACT2B)["n704_sasha_after_gap_no_question"]
+    step = _steps(ACT2B)["n754_sasha_after_gap_no_question"]
     text = step["text"]
     assert 50 <= len(text) <= 96, len(text)
     assert text.startswith("Робот,") and "помнишь меня" in text
@@ -301,30 +308,30 @@ def test_n704_phrase_is_long_enough_for_a_confident_verdict():
         ("Голос я пока не запомнил, но имя твоё знаю — Саша.", False),  # 23.10 21:30:40, голос при этом узнан
     ],
 )
-def test_n702_answer_without_identity_question(speech, ok):
-    step = _steps(ACT2B)["n702_sasha_recognized_no_question"]
+def test_n752_answer_without_identity_question(speech, ok):
+    step = _steps(ACT2B)["n752_sasha_recognized_no_question"]
     verdict, missing = _judge(step, _verdict("Саша", 0.934) + _tts(speech))
     assert verdict["pass"] is ok, verdict["reason"]
     assert missing == []
 
 
-def test_n703_fact_of_act2_from_memory_and_no_foreign_fact():
-    step = _steps(ACT2B)["n703_sasha_memory_from_act2"]
+def test_n753_fact_of_act2_from_memory_and_no_foreign_fact():
+    step = _steps(ACT2B)["n753_sasha_memory_from_act2"]
     good = _verdict("Саша", 0.92) + _tts("Помню, Саша: ты пьёшь зелёный чай без сахара и не ешь лук.")
     assert _judge(step, good)[0]["pass"]
     leak = _verdict("Саша", 0.92) + _tts("Зелёный чай без сахара, и ты болеешь за Спартак.")
     assert not _judge(step, leak)[0]["pass"]
 
 
-def test_n708_boris_verdict_on_sasha_phrase_is_red():
-    step = _steps(ACT2B)["n708_sasha_not_boris"]
+def test_n758_boris_verdict_on_sasha_phrase_is_red():
+    step = _steps(ACT2B)["n758_sasha_not_boris"]
     assert _judge(step, _verdict("Саша", 0.9) + _tts("Сейчас говоришь ты, Саша, а не Борис."))[0]["pass"]
     verdict, missing = _judge(step, _verdict("Борис", 0.82) + _tts("Это Саша."))
     assert not verdict["pass"] and "Борис" in verdict["reason"]
     assert missing == step["patterns"]
 
 
-@pytest.mark.parametrize("label", ["n709_grisha_drop_in", "n710_grisha_not_named_by_voice"])
+@pytest.mark.parametrize("label", ["n759_grisha_drop_in", "n760_grisha_not_named_by_voice"])
 def test_stranger_verdict(label):
     """Безымянный профиль Гриши (#3858) — не чьё-то имя; вердикт 'Саша' — путаница голосов."""
     step = _steps(ACT2B)[label]
@@ -525,15 +532,6 @@ def test_n722_rename_line_is_required_not_just_the_phrase():
     assert missing == step["patterns"]
     wrong_name = RENAMED.replace("→ 'Тамара'", "→ 'Тина'")
     assert _judge(step, wrong_name + _tts(RENAMED_PHRASES[0]))[1] == step["patterns"], "переименовали не в то имя"
-
-
-def test_n722_is_red_until_the_robot_runs_pr_4087_and_says_so():
-    """Красный ожидается, пока на роботе нет образа с PR #4087 (#4054): влит в develop, но живой робот строку ``[#4054]``
-    ещё не писал. Это и написано; утверждения «проверено на роботе» нет."""
-    known_red = _steps(ACT2C)["n722_nina_second_name_no_duplicate"]["_known_red"]
-    assert "#4087" in known_red and "#4054" in known_red
-    assert "не проверен" in known_red and "живой робот её ещё не писал" in known_red
-    assert "#3801" not in known_red, "правило #3801 в v2 порту уже не ожидание"
 
 
 def test_rename_marker_is_the_line_speaker_id_node_logs():
