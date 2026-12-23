@@ -301,6 +301,90 @@ def test_not_found_means_drive_on_once_and_look_again():
     assert goals[1][1] == pytest.approx((3.6, 1.0)) and goals[5][1] == pytest.approx((3.6, 2.0), abs=0.1)
 
 
+# ---------------------------------------------------------------- вокруг другие люди
+
+
+def _flashed(track, place, robot, obstacles):
+    """Он скрылся, а через полсекунды в этой точке кто-то мелькнул."""
+    track, _plan = _hidden(track, robot, obstacles)
+    now = track.stamp + fl.HIDDEN_S + 0.6
+    return fl.step(track, [fl.Candidate(place, now)], robot, 0.0, STOP_M, obstacles, now)
+
+
+def test_he_flashed_around_the_corner_and_the_robot_goes_there_and_does_not_cut_it():
+    """Рассмотреть мелькнувшего можно только оттуда. Дорога к нему - по его ходу и за угол, а не наискосок."""
+    robot, flash = (2.6, 0.0), (3.7, 2.6)
+    track, plan = _flashed(_walked((1.5, 0.0), (3.4, 0.0)), flash, robot, CORNER)
+    assert track.others[0].last.point == flash and track.point != flash, "он ли это, ещё не ясно"
+    assert plan.option == fl.OPTION_HIDDEN and plan.goal == pytest.approx((3.7, 1.9), abs=0.1)
+    assert plan.heading == pytest.approx(math.pi / 2.0, abs=0.01)
+    _track, plan = fl.step(track, [], (3.6, 0.3), 1.0, STOP_M, CORNER, track.stamp + 8.0)
+    assert plan.goal == pytest.approx(flash, abs=0.15), "место открылось - туда"
+
+
+def test_the_place_where_he_flashed_is_empty_only_when_the_robot_sees_it():
+    robot = (1.0, 0.0)
+    track, _plan = _flashed(_walked((1.5, 0.0), (3.0, 0.0)), (5.0, 1.2), robot, [])
+    wall_behind, screen = _line((5.2, -1.0), (5.2, 3.0)), _line((3.0, 1.5), (3.0, -0.5))
+    for obstacles, left in ((None, False), ([(5.0, 1.3)], False), (screen, False), (wall_behind, True), ([], True)):
+        seen, _plan = fl.step(track, [], robot, 0.0, STOP_M, obstacles, track.stamp + 4.0)
+        assert [other.left for other in seen.others] == [left], obstacles
+
+
+#: Комната 4 на 4 м, дорога человека - вдоль x до её середины.
+ROOM = _line((3.0, -2.0), (7.0, -2.0), (7.0, 2.0), (3.0, 2.0), (3.0, 0.8)) + _line((3.0, -0.8), (3.0, -2.0))[:-1]
+
+
+def _unseen(track, *others, looked=()):
+    """Насколько в стороне от его дороги мог бы стоять ещё кто-то; ``others`` - что в комнате, кроме стен."""
+    obstacles = [*ROOM, *(point for points in others for point in points)]
+    return fl.unseen(replace(track, looked=looked), (3.5, 0.0), obstacles, 0.0, track.stamp + 4.0)
+
+
+def test_walls_and_known_people_are_nobody_else():
+    """Стену за человеком режет надвое его тень, а стену позади робота - начало скана: всё равно стена."""
+    person = who.Candidate((6.0, -1.5), 0.0, eye=(4.0, 0.0))
+    walked = _walked((1.0, 0.0), (4.0, 0.0))
+    known = replace(walked, others=(who.Other(person, (person,)),))
+    shadow = [point for point in ROOM if not (point[1] == -2.0 and abs(point[0] - 6.4) < 0.45)]
+    for start in range(0, len(shadow), 7):
+        scan = [*shadow[start:], *shadow[:start], (6.0, -1.65)]
+        assert fl.unseen(known, (3.5, 0.0), scan, 0.0, walked.stamp + 4.0) == math.inf
+    assert _unseen(walked, [(6.0, -1.65)]) == pytest.approx(1.65), "а этого робот не знает"
+
+
+def test_who_may_still_stand_unseen_and_how_far_from_his_road():
+    """Предмет в комнате, может быть, и есть человек. Кроме косяка у самой дороги и того, на что камера уже смотрела."""
+    track, legs = _walked((1.0, 0.0), (4.0, 0.0)), [(5.0, 1.5), (5.1, 1.5), (5.2, 1.5)]
+    assert _unseen(track, legs) == pytest.approx(1.5)
+    assert _unseen(track, legs, [(4.5, -1.0)]) == pytest.approx(1.0), "ближайший к дороге"
+    assert _unseen(track, [(3.0, 0.6), (3.1, 0.6)]) == math.inf, "косяк: человек прошёл рядом"
+    towards = math.atan2(1.5, 1.6)
+    assert _unseen(track, legs, looked=(towards - 0.4,)) == math.inf, "туда камера смотрела"
+    assert _unseen(track, legs, looked=(towards - 0.8, towards + 0.8)) == pytest.approx(1.5)
+
+
+def _looks_until_known(track, his, *others):
+    """Он встал в ``his`` и виден, робот на каждом шаге сразу там, куда послан. -> сколько раз робот поворачивался."""
+    obstacles, robot, yaw, looks = [*ROOM, (his[0] - 0.15, his[1]), *others], (3.5, 0.0), 0.0, 0
+    for step in range(4, 80):
+        now = track.stamp + step / 2.0
+        track, plan = fl.step(track, [who.Candidate(his, now)], robot, yaw, STOP_M, obstacles, now)
+        if track.point == his:
+            return looks
+        if plan is not None:
+            looks += plan.option == fl.OPTION_LOOK and plan.heading != yaw
+            robot, yaw = plan.goal, plan.heading
+    return None
+
+
+def test_the_robot_looks_around_only_when_there_is_something_to_look_at():
+    """Человек вошёл и встал в стороне. Одни стены вокруг - это он. Стоит что-то ещё - сначала посмотреть и туда."""
+    track, his = _walked((1.0, 0.0), (4.0, 0.0)), (6.0, 1.3)
+    assert _looks_until_known(track, his) == 1, "начал осматриваться - и сразу ясно"
+    assert _looks_until_known(track, his, (4.5, -1.5)) == 3
+
+
 # ---------------------------------------------------------------- осмотреться и потерять
 
 

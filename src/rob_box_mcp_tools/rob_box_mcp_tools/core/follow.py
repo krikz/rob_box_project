@@ -36,7 +36,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 from . import approach as ap
 from . import follow_who as who
 from .approach import Vec2
-from .follow_who import HIDDEN_S, TRAIL_POINTS, Candidate, Track
+from .follow_who import HIDDEN_S, TRAIL_POINTS, Candidate, Other, Track
 
 #: Человека не видно дольше, а робот стоит - потерян: стоп, цель Nav2 снимается. В карточке #6036 было «~1,5 с», но
 #: стенд 16.12.2026 показал: наблюдения человека идут 2 в секунду, а когда он поворачивается и начинает идти - провал до
@@ -89,10 +89,16 @@ COURSE_TURN_RAD = math.radians(120.0)
 #: Стена - сплошное шире этого, м, где соседние точки лидара не дальше :data:`WALL_GAP_M`. Уже - может быть он сам.
 WALL_WIDTH_M = 0.5
 WALL_GAP_M = 0.2
+#: Издали точки стены редки: стольких подряд, на прямой до :data:`FLAT_OFF_M` и на куске не короче этого, м, довольно.
+FLAT_POINTS = 5
+FLAT_OFF_M = 0.06
+FLAT_M = 0.7
 #: Робот стоит столько и никого не видит - пора посмотреть в другую сторону, с.
 LOOK_S = 2.0
 #: Осматриваясь, робот поворачивается на столько в обе стороны от хода человека, рад (камера видит ±35°).
 LOOK_RAD = math.pi / 2.0
+#: Осматриваясь, робот видит людей не дальше этого от того, куда смотрит, рад.
+VIEW_RAD = math.radians(30.0)
 #: Сдвиг и поворот меньше - робот стоит, м и рад.
 STILL_M = 0.05
 STILL_RAD = 0.1
@@ -226,14 +232,57 @@ def aim(track: Track, robot: Vec2, yaw: float, stop_m: float,
 
 
 def _is_wall(obstacles: Sequence[Vec2], index: int) -> bool:
-    """Точка лидара ``index`` - на сплошном шире :data:`WALL_WIDTH_M` (точки идут по порядку лучей)."""
+    """Точка лидара ``index`` - на сплошном шире :data:`WALL_WIDTH_M` (точки идут по порядку лучей, по кругу)."""
     for side in (1, -1):
-        near = index
-        while 0 <= near + side < len(obstacles) and math.dist(obstacles[near], obstacles[near + side]) < WALL_GAP_M:
-            near += side
-            if math.dist(obstacles[near], obstacles[index]) > WALL_WIDTH_M:
+        near = obstacles[index]
+        for step in range(1, len(obstacles)):
+            point = obstacles[(index + side * step) % len(obstacles)]
+            if math.dist(near, point) >= WALL_GAP_M:
+                break
+            near = point
+            if math.dist(near, obstacles[index]) > WALL_WIDTH_M:
                 return True
     return False
+
+
+def _is_flat(obstacles: Sequence[Vec2], index: int) -> bool:
+    """Точка лидара ``index`` - на ровном длинном куске: так видна стена издали."""
+    for first in range(index - FLAT_POINTS + 1, index + 1):
+        piece = [obstacles[(first + step) % len(obstacles)] for step in range(FLAT_POINTS)]
+        if math.dist(piece[0], piece[-1]) >= FLAT_M and all(
+            who.off(point, piece[0], piece[-1]) <= FLAT_OFF_M for point in piece
+        ):
+            return True
+    return False
+
+
+def _not_walls(obstacles: Sequence[Vec2]) -> List[Vec2]:
+    """Точки лидара, которые не на стене."""
+    return [
+        point for index, point in enumerate(obstacles)
+        if not _is_wall(obstacles, index) and not _is_flat(obstacles, index)
+    ]
+
+
+def unseen(track: Track, robot: Vec2, obstacles: Sequence[Vec2], turned: float, now: float) -> float:
+    """Насколько в стороне от его дороги может стоять тот, кого камера ещё не показала, м.
+
+    Лидар видит что-то, а это не стена, не известный человек, камера туда не смотрела и он там у неё на виду не шёл.
+    Стену за человеком его тень режет надвое - стена остаётся стеной. Туда, что дальше :data:`who.FAR_ASIDE_M`, он всё
+    равно не дошёл бы.
+    """
+    known = [
+        (other.last.point, who.SAME_M + who.BLUR_PER_M2 * other.last.reach**2)
+        for other in track.others if not other.left
+    ]
+    known += [(place, who.GATE_M) for place in (*track.trail, track.last.point)]
+    rest = [point for point in obstacles if all(math.dist(point, place) >= radius for place, radius in known)]
+    unclear = (
+        point for point in set(_not_walls(obstacles)) & set(_not_walls(rest))
+        if math.dist(point, track.last.point) <= who.FAR_ASIDE_M
+        and all(abs(ap.wrap(who.heading(robot, point) - look)) > VIEW_RAD for look in track.looked)
+    )
+    return min((who.aside_of_his_way(track, point, now, turned) for point in unclear), default=math.inf)
 
 
 def _open_course(track: Track, obstacles: Sequence[Vec2]) -> float:
@@ -264,9 +313,25 @@ def _further(track: Track, robot: Vec2, course: float, distance: float, obstacle
             break
         if clear(obstacles, ahead, ahead, TURN_M):
             place = ahead
-    if place == track.point:
-        return track
+    return track if place == track.point else _moved_on(track, place, course)
+
+
+def _moved_on(track: Track, place: Vec2, course: float) -> Track:
+    """Искать его в ``place``, лицом на ``course``."""
     return replace(track, course=course, point=place, trail=(*track.trail, track.point)[-TRAIL_POINTS:])
+
+
+def _where_glimpsed(track: Track) -> Track:
+    """Искать там, где мелькнул незнакомец: рассмотреть его можно только оттуда.
+
+    Дорога туда - сначала по ходу человека, потом вбок: напрямик она срезала бы угол, за который он свернул.
+    """
+    place = who.glimpsed(track)
+    if place is None or math.dist(place, track.point) < who.SAME_M:
+        return track
+    along = math.dist(place, track.point) * math.cos(who.heading(track.point, place) - track.course)
+    corner = _forward(track.point, track.course, max(0.0, along))
+    return _moved_on(_moved_on(track, corner, track.course), place, who.heading(corner, place))
 
 
 def chase(track: Track, robot: Vec2, yaw: float, stop_m: float, obstacles: Sequence[Vec2]) -> ap.ApproachPlan:
@@ -325,17 +390,20 @@ def _looks(track: Track, robot: Vec2, obstacles: Sequence[Vec2]) -> Tuple[float,
     return (*sides, track.course)
 
 
-def _look_on(track: Track, robot: Vec2, obstacles: Sequence[Vec2], now: float) -> Track:
+def _look_on(track: Track, robot: Vec2, yaw: float, obstacles: Sequence[Vec2], now: float) -> Track:
     """Посмотреть в следующую сторону; осмотрелся и не нашёл - искать дальше по его ходу (:data:`ROUNDS` раз)."""
     looks = _looks(track, robot, obstacles) if track.looks is None else track.looks[1:]
+    track = replace(track, looked=(*track.looked, yaw))
     if looks:
         return replace(track, looks=looks, moved_at=now)
     further = track
     if track.rounds < ROUNDS:
-        further = _further(track, robot, _open_course(track, obstacles), ONWARD_M, obstacles)
+        further = _where_glimpsed(track)
+        if further is track:
+            further = _further(track, robot, _open_course(track, obstacles), ONWARD_M, obstacles)
     if further is track:
         return replace(track, looks=())
-    return replace(further, looks=None, rounds=track.rounds + 1, moved_at=now)
+    return replace(further, looks=None, looked=(), rounds=track.rounds + 1, moved_at=now)
 
 
 # ============================================================
@@ -356,23 +424,44 @@ def slipped_away(track: Track, obstacles: Sequence[Vec2], now: float) -> bool:
 
 
 def left_place(track: Track, robot: Vec2, obstacles: Optional[Sequence[Vec2]]) -> bool:
-    """Мог ли он уйти оттуда, где его видели: робот видит это место, и лидар его там не находит.
+    """Мог ли он уйти оттуда, где его видели. Без лидара и когда робот уже осматривается - мог."""
+    return obstacles is None or track.looks is not None or _empty(track.last, track.others, robot, obstacles)
 
-    Стена рядом с тем местом и другой человек, который к точке лидара ближе, - не он. Без лидара и когда робот уже
-    осматривается - мог.
+
+def _empty(last: Candidate, others: Sequence[Other], robot: Vec2, obstacles: Sequence[Vec2]) -> bool:
+    """Робот видит место, где был человек, и лидар его там не находит.
+
+    Стена рядом с тем местом и другой человек, который к точке лидара ближе, - не он.
     """
-    if obstacles is None or track.looks is not None:
-        return True
-    place = track.last.point
-    around = min(who.GATE_M, PERSON_M + who.BLUR_PER_M2 * track.last.reach**2)
-    near = ((index, math.dist(point, place)) for index, point in enumerate(obstacles))
+    around = min(who.GATE_M, PERSON_M + who.BLUR_PER_M2 * last.reach**2)
+    near = ((index, math.dist(point, last.point)) for index, point in enumerate(obstacles))
     his = [
         index
         for index, away in near
         if away < around
-        and not any(math.dist(one.steps[-1].point, obstacles[index]) < min(away, who.SAME_M) for one in track.others)
+        and not any(math.dist(one.last.point, obstacles[index]) < min(away, who.SAME_M) for one in others)
     ]
-    return clear(obstacles, robot, place, BLOCKED_M) and all(_is_wall(obstacles, index) for index in his)
+    return clear(obstacles, robot, last.point, BLOCKED_M) and all(_is_wall(obstacles, index) for index in his)
+
+
+def _without_left(track: Track, robot: Vec2, obstacles: Optional[Sequence[Vec2]]) -> Track:
+    """Отметить, кого из остальных уже нет там, где их видели."""
+    if obstacles is None or track.course is None:
+        return track
+    others = tuple(
+        one if one.left or one.stranger else replace(one, left=_empty(one.last, track.others, robot, obstacles))
+        for one in track.others
+    )
+    return replace(track, others=others)
+
+
+def _around(track: Track, robot: Vec2, obstacles: Optional[Sequence[Vec2]], now: float) -> who.Around:
+    """Что лидар говорит о том, кого не видно: ушёл ли, куда мог свернуть и есть ли вокруг кто-то ещё."""
+    gone = left_place(track, robot, obstacles)
+    if obstacles is None or track.course is None:
+        return who.Around(gone)
+    turned = _open_course(track, obstacles)
+    return who.Around(gone, turned, unseen(track, robot, obstacles, turned, now) if track.looked else 0.0)
 
 
 def _hide(track: Track, robot: Vec2, obstacles: Sequence[Vec2], now: float) -> Track:
@@ -411,7 +500,8 @@ def step(track: Track, candidates: Sequence[Candidate], robot: Vec2, yaw: float,
     прямой, и скрывшегося робот не ищет.
     """
     seen_before, track = track.seen_at, _with_robot(track, robot, yaw, now)
-    track, found = who.recognise(track, candidates, robot, left_place(track, robot, obstacles), now)
+    track = _without_left(track, robot, obstacles)
+    track, found = who.recognise(track, candidates, robot, _around(track, robot, obstacles, now), now)
     if found:
         if now - seen_before > HIDDEN_S:
             track = replace(track, solid_at=track.solid_at + now - seen_before)
@@ -426,10 +516,11 @@ def step(track: Track, candidates: Sequence[Candidate], robot: Vec2, yaw: float,
         if not slipped_away(track, obstacles, now):
             return track, None
         track = _hide(track, robot, obstacles, now)
-    elif track.looks != () and now - track.moved_at > LOOK_S:
-        track = _look_on(track, robot, obstacles, now)
+    there = _where_glimpsed(track) if track.looks is None and track.rounds == 0 else track
+    if track.looks != () and now - track.moved_at > LOOK_S:
+        track = there = _look_on(there, robot, yaw, obstacles, now)
     if track.looks is None:
-        return track, chase(track, robot, yaw, stop_m, obstacles)
+        return track, chase(there, robot, yaw, stop_m, obstacles)
     if track.looks:
         return track, _stand(track, robot, yaw, track.looks[0], obstacles, OPTION_LOOK)
     return track, None

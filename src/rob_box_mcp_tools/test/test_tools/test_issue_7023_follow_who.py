@@ -6,10 +6,11 @@
   2. Человек ненадолго пропал и снова на своей дороге - он сразу. Пропал надолго - за тем, кто там появился, робот
      сначала следит: ``WATCH_TIMES`` раз за ``WATCH_S``. Кто-то стоит на его дороге - сначала рассмотреть и остальных.
   3. Незнакомец в стороне от дороги: идёт - он, только если робот уже доехал туда, где его видел; стоит - только если
-     робот там осмотрелся. Двое на равных - робот не гадает.
+     робот там осмотрелся или больше смотреть не на кого. Двое на равных - робот не гадает.
   4. Не он: кто увиден там, куда он не успел бы дойти; кто шёл к его дороге со стороны; кто угодно, пока лидар видит
      человека на прежнем месте.
-  5. Лицо и тело в одном месте - один человек. Увиденный дважды по пути - тоже один.
+  5. Лицо и тело в одном месте - один человек. Увиденный дважды по пути - тоже один. Мелькнул, там уже пусто, а дальше
+     стоит один - это он.
   6. Ход - по прямому куску из нескольких наблюдений: точка дальнего дрожит, и стоящий вдали не «идёт».
 Цели по этому треку - в ``test_issue_7023_follow_corner.py``.
 """
@@ -26,6 +27,8 @@ from rob_box_mcp_tools.core import follow_who as who
 pytestmark = pytest.mark.unit
 
 EYE = (0.0, 0.0)
+#: Лидар на прежнем месте: его там уже нет или он ещё там.
+GONE, STAYS = who.Around(), who.Around(gone=False)
 #: Он уходит от робота прямо, метр в секунду.
 WALK = ((2.0, 0.0), (2.5, 0.0), (3.0, 0.0), (3.5, 0.0))
 #: Он стоит в трёх метрах.
@@ -36,17 +39,17 @@ def _walked(*points):
     """Трек человека, которого видели в этих точках раз в полсекунды."""
     track = who.Track(points[0], 0.0, 0.0)
     for index, point in enumerate(points):
-        track, found = who.recognise(track, [who.Candidate(point, index / 2.0)], EYE, False, index / 2.0)
+        track, found = who.recognise(track, [who.Candidate(point, index / 2.0)], EYE, STAYS, index / 2.0)
         assert found
     return track
 
 
-def _watch(track, *frames, pause=0.5, gone=True, robot=EYE):
+def _watch(track, *frames, pause=0.5, around=GONE, robot=EYE):
     """Кадры раз в полсекунды, первый - через ``pause`` после его последнего. -> трек, на каком (с 1) нашёлся он."""
     first = track.stamp + pause
     for number, points in enumerate(frames, 1):
         stamp = first + (number - 1) / 2.0
-        track, found = who.recognise(track, [who.Candidate(point, stamp) for point in points], robot, gone, stamp)
+        track, found = who.recognise(track, [who.Candidate(point, stamp) for point in points], robot, around, stamp)
         if found:
             return track, number
     return track, None
@@ -55,6 +58,11 @@ def _watch(track, *frames, pause=0.5, gone=True, robot=EYE):
 def _looked_around(track):
     """Робот доехал туда, где его видели, осмотрелся и никого не нашёл."""
     return replace(track, looks=())
+
+
+def _left(track):
+    """Там, где робот видел остальных, лидар уже никого не находит."""
+    return replace(track, others=tuple(replace(other, left=True) for other in track.others))
 
 
 # ---------------------------------------------------------------- он виден
@@ -76,14 +84,14 @@ def test_two_walk_towards_each_other_and_the_track_stays_with_him():
 
 def test_a_face_and_a_body_in_one_place_are_one_person():
     body, face = who.Candidate((4.0, 0.0), 2.0), who.Candidate((4.1, 0.3), 2.0, "anna")
-    track, found = who.recognise(_walked(*WALK), [face, body], EYE, True, 2.0)
+    track, found = who.recognise(_walked(*WALK), [face, body], EYE, GONE, 2.0)
     assert found and (track.point, track.candidate_id, track.others) == (body.point, "anna", ())
 
 
 def test_the_same_face_wins_over_a_nearer_stranger():
     track = replace(_walked(*[(2.0, 0.0)] * 3), candidate_id="abcd1234ffff")
     stranger, face = who.Candidate((2.1, 0.0), 1.5), who.Candidate((3.2, 0.0), 1.5, "abcd1234")
-    track, found = who.recognise(track, [stranger, face], EYE, False, 1.5)
+    track, found = who.recognise(track, [stranger, face], EYE, STAYS, 1.5)
     assert found and track.point == face.point and track.others[0].stranger
 
 
@@ -175,19 +183,45 @@ def test_where_he_could_not_have_got_to_there_is_somebody_else():
 def test_while_the_lidar_sees_him_on_his_place_nobody_else_is_him():
     standing, near = _walked(*STAND), (1.5, 0.0)
     looked = _looked_around(standing)
-    assert _watch(looked, *[[(3.0, 1.5)]] * 8, pause=3.0, robot=near, gone=False)[1] is None
+    assert _watch(looked, *[[(3.0, 1.5)]] * 8, pause=3.0, robot=near, around=STAYS)[1] is None
     assert _watch(looked, *[[(3.0, 1.5)]] * 8, pause=3.0, robot=near)[1] == who.WATCH_TIMES
-    assert _watch(standing, [(3.1, 0.1)], pause=10.0, gone=False)[1] == 1, "а сам он - сразу, сколько бы ни стоял"
+    assert _watch(standing, [(3.1, 0.1)], pause=10.0, around=STAYS)[1] == 1, "а сам он - сразу, сколько бы ни стоял"
 
 
-def test_a_glimpse_is_forgotten_and_a_stranger_is_remembered():
-    """Мелькнуло раз - могла ошибиться камера или это был он сам."""
-    glimpse, stranger = (4.0, 2.0), (4.5, -1.0)
-    track, _number = _watch(_walked(*WALK), [(4.0, 0.0), stranger])
-    track, _number = _watch(track, [glimpse], pause=1.0)
-    assert len(track.others) == 2
-    track, _number = _watch(track, [(8.0, 3.0)], pause=1.5 + who.GLIMPSE_KEEP_S)
-    assert [other.first.point for other in track.others] == [stranger, (8.0, 3.0)]
+def test_a_glimpse_is_soon_forgotten():
+    """Мелькнуло раз - могла ошибиться камера. Пока робот это помнит, тот, кто стоит, - один из двоих."""
+    glimpse, stands = (5.0, -2.0), (5.0, 2.0)
+    track, _number = _watch(_looked_around(_walked(*WALK)), [glimpse], pause=6.0)
+    found, number = _watch(track, *[[stands]] * 30, pause=6.5)
+    assert number == 2 * who.GLIMPSE_KEEP_S + 1 and found.point == stands
+
+
+def test_he_flashed_in_a_doorway_and_stands_further_on():
+    """Дошёл, встал в стороне от дороги. Где мелькнул, пусто, дальше один человек - он; двое - не угадать."""
+    track, _number = _watch(_walked(*WALK), [(4.3, 0.3)], pause=6.0)
+    his, other = (6.5, 2.5), (6.5, -2.5)
+    assert _watch(track, *[[his]] * 8, pause=9.0)[1] is None, "там, где он мелькнул, ещё кто-то есть"
+    found, number = _watch(_left(track), *[[his]] * 8, pause=9.0)
+    assert number == who.WATCH_TIMES and found.point == his
+    assert _watch(_left(track), *[[his, other]] * 8, pause=9.0)[1] is None
+
+
+def test_nobody_is_recognised_where_he_no_longer_stands():
+    track, number = _watch(_walked(*WALK), *[[(5.0, 2.0)]] * 4, pause=6.0)
+    assert number is None, "стоит в стороне, а робот ещё не осмотрелся"
+    assert _watch(_looked_around(track), [], pause=8.0)[1] == 1
+    assert _watch(_looked_around(_left(track)), [], pause=8.0)[1] is None
+
+
+@pytest.mark.parametrize(
+    "unseen, number",
+    [(0.0, None), (2.5, None), (3.5, who.WATCH_TIMES), (math.inf, who.WATCH_TIMES)],
+    ids=["by_his_road", "as_far_as_he_is", "clearly_further", "nobody"],
+)
+def test_the_robot_looks_around_no_longer_than_it_has_to(unseen, number):
+    """Он встал в 2 м от дороги. Тот, кого камера ещё не показала, может стоять только дальше - смотреть незачем."""
+    there = [[(5.0, 2.0)]] * 8
+    assert _watch(_walked(*WALK), *there, pause=6.0, around=who.Around(unseen=unseen))[1] == number
 
 
 def test_a_step_aside_soon_is_the_same_stranger_and_later_is_another_one():
@@ -240,6 +274,17 @@ def test_far_away_the_same_shift_is_the_camera():
     shift = ((0.0, 0.0), (0.25, 0.0), (0.4, 0.0), (0.5, 0.0))
     assert _pace(*((2.0 + x, y) for x, y in shift)) == pytest.approx((0.33, 0.0), abs=0.05)
     assert _pace(*((7.0 + x, y) for x, y in shift)) == who.STANDS
+
+
+def test_far_away_an_even_walk_is_still_a_walk():
+    """Прошёл в 7 м меньше ошибки камеры, но все точки легли на прямую - идёт. Дрожат - стоит."""
+
+    def came(*places):
+        track, _number = _watch(_walked(*WALK), *([(7.0, place)] for place in places), pause=3.0)
+        return track.others[0].came
+
+    assert came(2.5, 2.25, 2.0, 1.75) == pytest.approx((0.0, -0.5))
+    assert came(2.5, 2.1, 2.2, 1.75) == who.STANDS
 
 
 def test_after_a_turn_the_pace_is_the_new_one():

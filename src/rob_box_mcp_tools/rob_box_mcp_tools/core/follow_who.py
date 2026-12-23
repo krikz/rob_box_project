@@ -6,11 +6,17 @@
 * у каждого, кого робот знает, в кадре не больше одного наблюдения - ближайшее к его дороге (:func:`_owners`);
 * кто виден вместе с ним - посторонний (``stranger``): за ним робот уже не поедет. Посторонний и тот, кого впервые видно
   там, куда он ещё не успел бы дойти, и тот, кто шёл к его дороге со стороны;
-* его не видно, а незнакомца робот увидел на его дороге и последил за ним (:data:`WATCH_S`) - это он (:func:`_again`).
-  В стороне от дороги - если робот уже у места, где его видел, и незнакомец идёт, или робот осмотрелся, а больше никого
-  нет: чужие стоят повсюду. Двое на равных - робот не гадает: честно потерять человека лучше, чем уехать за чужим.
+* его не видно, а незнакомца робот увидел на его дороге и последил за ним (:data:`WATCH_S`) - это он (:func:`_again`);
+* в стороне от дороги незнакомец идёт - это он, если робот уже у места, где его видел. Стоит - если робот осмотрелся и
+  больше никого не нашёл: чужие стоят повсюду. Осматривается он не дольше, чем надо: где лидар видит одни стены,
+  смотреть незачем (:attr:`Around.unseen`);
+* мелькнул в проёме, там уже пусто (:attr:`Other.left`), а дальше, куда он успел бы дойти, стоит один - это тот же
+  человек (:func:`_unknown`);
+* двое на равных - робот не гадает: честно потерять человека лучше, чем уехать за чужим.
 
-Стенд 23.12.2026: человек прошёл в дверь комнаты, где стояли трое, и робот оба раза доехал до чужого.
+Стенд 23.12.2026: человек прошёл в дверь комнаты, где стояли трое, и робот оба раза доехал до чужого. В счёте из 160
+сцен с посторонними прежний робот догнал своего в 29 и в 127 уехал за чужим, этот - в 117 и в 16, остальных честно
+потерял.
 """
 
 from __future__ import annotations
@@ -56,6 +62,9 @@ WALK_MIN_S = 0.4
 SURELY = 1.5
 HARDLY = 0.5
 TOO_FAST_MPS = 2.0
+#: Точек не меньше первого, и легли на прямую ровно: сдвиг больше стольких отклонений от неё - идёт, камера здесь точна.
+EVEN_TIMES = 4
+EVEN = 10.0
 
 #: Двое ближе этого друг к другу - один человек: лицо и тело, два узла зрения, м.
 SAME_M = 0.6
@@ -97,16 +106,28 @@ class Candidate(NamedTuple):
         return 0.0 if self.eye is None else math.dist(self.eye, self.point)
 
 
+class Around(NamedTuple):
+    """Что вокруг показал лидар: мог ли человек уйти оттуда, где его видели (``gone``); куда свернул, рад, если его
+    ход упёрся в стену (``turned``); ``unseen`` - насколько в стороне от его дороги может стоять тот, кого камера ещё
+    не показала, м (0 - рядом с ней, ``inf`` - там никого)."""
+
+    gone: bool = True
+    turned: Optional[float] = None
+    unseen: float = 0.0
+
+
 @dataclass(frozen=True)
 class Other:
     """Ещё один человек: первое наблюдение, свежие (за :data:`STEPS_S`), сколько их всего; ``stranger`` - не он,
-    ``came`` - с какой скоростью и куда он шёл, когда его увидели (``None`` - рано судить)."""
+    ``came`` - с какой скоростью и куда он шёл, когда его увидели (``None`` - рано судить), ``left`` - лидар его там
+    уже не находит."""
 
     first: Candidate
     steps: Tuple[Candidate, ...]
     times: int = 1
     stranger: bool = False
     came: Optional[Vec2] = None
+    left: bool = False
 
     @property
     def last(self) -> Candidate:
@@ -132,8 +153,9 @@ class Track:
     ``steps`` - свежие наблюдения, ``others`` - кто ещё рядом. ``trail`` - где он шёл (старые точки первыми),
     ``solid_at`` - когда на его месте что-то видел лидар, ``course`` - скрылся, а шёл туда, рад (``None`` - не скрылся;
     ``point`` тогда - где его искать), ``looks`` - куда ещё посмотреть, осматриваясь (первым - куда робот смотрит
-    сейчас; ``None`` - ещё едет туда, где его видел), ``rounds`` - сколько раз после осмотра проехал дальше, ``robot`` -
-    поза последнего сдвига робота, ``moved_at`` - когда он двигался или стоял у цели. Все времена - часы тула.
+    сейчас; ``None`` - ещё едет туда, где его видел), ``looked`` - куда уже посмотрел, рад, ``rounds`` - сколько раз
+    после осмотра проехал дальше, ``robot`` - поза последнего сдвига робота, ``moved_at`` - когда он двигался или стоял
+    у цели. Все времена - часы тула.
     """
 
     point: Vec2
@@ -145,6 +167,7 @@ class Track:
     solid_at: float = -math.inf
     course: Optional[float] = None
     looks: Optional[Tuple[float, ...]] = None
+    looked: Tuple[float, ...] = ()
     rounds: int = 0
     robot: Optional[Tuple[float, float, float]] = None
     moved_at: float = -math.inf
@@ -217,7 +240,7 @@ def _turn(a: Vec2, b: Vec2, point: Vec2) -> float:
 def advance(track: Track, candidate: Candidate, seen_at: float) -> Track:
     """Трек после совпадения: новая точка, ход по свежим наблюдениям, улика лица (если пришла), прежняя точка - в
     след."""
-    track = replace(track, seen_at=seen_at, course=None, looks=None, rounds=0)
+    track = replace(track, seen_at=seen_at, course=None, looks=None, looked=(), rounds=0)
     if candidate.stamp < track.stamp:
         return track
     trail = track.trail
@@ -257,15 +280,31 @@ def going(steps: Sequence[Candidate], sure: float = 1.0) -> Going:
     lasts = last.stamp - piece[-1].stamp
     if lasts < WALK_MIN_S:
         return Going(last.point, None)
-    middle, x, y = (sum(values) / len(piece) for values in zip(*((step.stamp, *step.point) for step in piece)))
-    spread = sum((step.stamp - middle) ** 2 for step in piece)
-    vx, vy = (sum((step.stamp - middle) * step.point[axis] for step in piece) / spread for axis in (0, 1))
+    middle, centre, pace = _fit(piece)
     shift = _shifted(steps, sure)
-    if math.hypot(vx, vy) * lasts > shift:
-        return Going(ahead((x, y), (vx, vy), last.stamp - middle), (vx, vy))
+    if math.hypot(*pace) * lasts > shift:
+        return Going(ahead(centre, pace, last.stamp - middle), pace)
     if lasts < WATCH_S:
         return Going(last.point, None)
-    return Going(last.point if math.dist(last.point, (x, y)) > shift else (x, y), STANDS)
+    return Going(last.point if math.dist(last.point, centre) > shift else centre, STANDS)
+
+
+def _fit(steps: Sequence[Candidate]) -> Tuple[float, Vec2, Vec2]:
+    """Прямая по точкам: среднее время, место в это время и скорость."""
+    middle, x, y = (sum(values) / len(steps) for values in zip(*((step.stamp, *step.point) for step in steps)))
+    spread = sum((step.stamp - middle) ** 2 for step in steps)
+    vx, vy = (sum((step.stamp - middle) * step.point[axis] for step in steps) / spread for axis in (0, 1))
+    return middle, (x, y), (vx, vy)
+
+
+def _even_pace(steps: Sequence[Candidate]) -> Optional[Vec2]:
+    """Скорость, если точки идут по прямой ровно; ``None`` - нет."""
+    if len(steps) < EVEN_TIMES:
+        return None
+    middle, centre, pace = _fit(steps)
+    shift = math.hypot(*pace) * (steps[-1].stamp - steps[0].stamp)
+    rough = max(math.dist(step.point, ahead(centre, pace, step.stamp - middle)) for step in steps)
+    return pace if shift > max(SHIFT_M, EVEN * rough) else None
 
 
 def _shifted(steps: Sequence[Candidate], sure: float = 1.0) -> float:
@@ -380,7 +419,7 @@ def _frame(track: Track, people: Sequence[Candidate], gone: bool, now: float) ->
 
 def _met(track: Track, other: Other, one: Candidate) -> Other:
     """Другого видели ещё раз. Идёт не по его дороге и не от неё, а к ней - посторонний."""
-    other = replace(other, steps=_steps(other.steps, one), times=other.times + 1)
+    other = replace(other, steps=_steps(other.steps, one), times=other.times + 1, left=False)
     came = None if other.times < WATCH_TIMES or other.walks else _how_came(other.steps)
     if came is None:
         return other
@@ -393,18 +432,14 @@ def _met(track: Track, other: Other, one: Candidate) -> Other:
 def _how_came(steps: Sequence[Candidate]) -> Optional[Vec2]:
     """С какой скоростью и куда идёт чужой или стоит он; рано судить - ``None``."""
     pace = going(steps, SURELY).pace
-    if pace == STANDS and going(steps, HARDLY).pace != STANDS:
-        return None
+    if pace == STANDS:
+        pace = _even_pace(steps) or (STANDS if going(steps, HARDLY).pace == STANDS else None)
     return None if pace is not None and math.hypot(*pace) > TOO_FAST_MPS else pace
 
 
 def _kept(others: Sequence[Other], stamp: float) -> Tuple[Other, ...]:
-    """Кого ещё помнить: мелькнувшего - недолго, это мог быть и он сам."""
-    fresh = [
-        other
-        for other in others
-        if stamp - other.last.stamp <= (OTHER_KEEP_S if other.stranger or other.times > 1 else GLIMPSE_KEEP_S)
-    ]
+    """Кого ещё помнить."""
+    fresh = [other for other in others if stamp - other.last.stamp <= OTHER_KEEP_S]
     return tuple(sorted(fresh, key=lambda other: other.last.stamp)[-OTHERS_MAX:])
 
 
@@ -433,11 +468,23 @@ class Unknown(NamedTuple):
     other: Other
 
 
-def _off_his_way(track: Track, other: Other) -> float:
+def _unknown(track: Track, turned: Optional[float]) -> List[Unknown]:
+    """Незнакомцы. Где видели одного, уже пусто, а дойти оттуда мог только один другой - это один человек."""
+    paths: List[List[Other]] = []
+    for one in sorted((one for one in track.others if not one.stranger), key=lambda one: -one.last.stamp):
+        later = [path for path in paths if _went_on(one, path[-1])]
+        if one.left and len(later) == 1:
+            later[0].append(one)
+        else:
+            paths.append([one])
+    return [Unknown(min(_off_his_way(track, one, turned) for one in path), path[0]) for path in paths]
+
+
+def _off_his_way(track: Track, other: Other, turned: Optional[float] = None) -> float:
     """Насколько в стороне от его дороги незнакомца увидели впервые, м.
 
     Идущий мог по пути свернуть: сначала шёл прежним ходом, потом - тем, с которым его увидели. Стоящий - на прежнем
-    ходу. Сам он стоял - его дорога от робота.
+    ходу или на том, куда пускают стены (``turned``). Сам он стоял - его дорога от робота.
     """
     (place, pace), passed = _his(track), FASTER * (other.first.stamp - track.stamp)
     eye = track.last.eye
@@ -446,13 +493,23 @@ def _off_his_way(track: Track, other: Other) -> float:
     way = [place, ahead(place, pace, passed)]
     if other.walks:
         way.append(ahead(place, other.came, passed))
-    return aside(other.first, way, track.last.reach)
+    away = aside(other.first, way, track.last.reach)
+    if turned is None or not other.walks:
+        return away
+    passed *= math.hypot(*pace)
+    bent = track.point, ahead(track.point, (math.cos(turned), math.sin(turned)), passed)
+    return min(away, aside(other.first, bent, track.last.reach))
+
+
+def aside_of_his_way(track: Track, point: Vec2, now: float, turned: float) -> float:
+    """Насколько в стороне от его дороги стоял бы человек в точке ``point``, м."""
+    return _off_his_way(track, Other(Candidate(point, now), ()), turned)
 
 
 def _went_on(one: Other, later: Other) -> bool:
     """Может быть, это один человек: сначала видели ``one``, а потом, куда он успел бы дойти, - ``later``."""
     passed = later.first.stamp - one.last.stamp
-    if passed <= 0.0 or one.came == STANDS:
+    if passed <= 0.0 or one.came == STANDS and not one.left:
         return False
     return aside(later.first, (one.last.point,), one.last.reach) <= GATE_M + GATE_SPEED_MPS * passed
 
@@ -471,23 +528,34 @@ def _nearest(unknown: Sequence[Unknown]) -> Optional[Unknown]:
     if not ranked:
         return None
     ranked.sort(key=lambda one: one.away)
-    away, him = ranked[0]
-    for further, other in ranked[1:]:
-        if further - away >= min(ENOUGH_M, max(CLEARLY_M, away)):
+    him, away = ranked[0], ranked[0].away
+    for one in ranked[1:]:
+        if _clearly(away, one.away):
             break
-        if _went_on(him, other):
-            him = other
-        elif not _went_on(other, him):
+        if _went_on(him.other, one.other):
+            him = one._replace(away=away)
+        elif not _went_on(one.other, him.other):
             return None
-    return Unknown(away, him) if him.watched else None
+    stays = him.other.walks or not him.other.left
+    return him if him.other.watched and stays else None
 
 
-def _again(track: Track, gone: bool) -> Optional[Other]:
+def _clearly(away: float, other: float) -> bool:
+    """Из двоих, что в стороне от его дороги на ``away`` и ``other``, он - первый."""
+    return other - away >= min(ENOUGH_M, max(CLEARLY_M, away))
+
+
+def _again(track: Track, around: Around) -> Optional[Other]:
     """Незнакомец, который и есть он: на его дороге, а нет там никого - в стороне."""
-    unknown = [Unknown(_off_his_way(track, other), other) for other in track.others if gone and not other.stranger]
+    newest = max((other.last.stamp for other in track.others), default=0.0)
+    unknown = [
+        one
+        for one in (_unknown(track, around.turned) if around.gone else [])
+        if one.other.times > 1 or newest - one.other.last.stamp <= GLIMPSE_KEEP_S
+    ]
     best = _nearest(unknown)
     him = _on_his_road(track, unknown, clear=best is not None)
-    return _aside_of_road(track, best) if him is None and best is not None else him
+    return _aside_of_road(track, best, around.unseen) if him is None and best is not None else him
 
 
 def _on_his_road(track: Track, unknown: Sequence[Unknown], clear: bool) -> Optional[Other]:
@@ -500,13 +568,13 @@ def _on_his_road(track: Track, unknown: Sequence[Unknown], clear: bool) -> Optio
     return near.other if near.other.walks or clear and all(other.watched for other in lately) else None
 
 
-def _aside_of_road(track: Track, best: Unknown) -> Optional[Other]:
+def _aside_of_road(track: Track, best: Unknown, unseen: float) -> Optional[Other]:
     """В стороне от дороги и идёт оттуда - он, когда робот уже у места, где его видел. Стоит - когда робот осмотрелся,
-    а больше никого не видел: чужие стоят повсюду, а он пока, может быть, за углом."""
+    а больше никого не видел (или это сразу показал лидар): чужие стоят повсюду, а он пока, может быть, за углом."""
     if best.other.walks and best.away <= ASIDE_MAX_M and _at_his_place(track, best.other):
         return best.other
-    looked = track.rounds > 0 or track.looks == ()
-    return best.other if looked and best.other.came is not None and best.away <= FAR_ASIDE_M else None
+    looked = best.other.came is not None and (track.rounds > 0 or track.looks == () or _clearly(best.away, unseen))
+    return best.other if looked and best.away <= FAR_ASIDE_M else None
 
 
 def _at_his_place(track: Track, other: Other) -> bool:
@@ -531,17 +599,23 @@ def _joined(track: Track, him: Other, now: float) -> Track:
     return track
 
 
-def recognise(track: Track, candidates: Sequence[Candidate], eye: Vec2, gone: bool, now: float) -> Tuple[Track, bool]:
-    """Кто из увиденных - он: трек с новыми наблюдениями (его и остальных) и нашёлся ли он.
+def glimpsed(track: Track) -> Optional[Vec2]:
+    """Где мелькнул незнакомец, которого робот не рассмотрел: ближайший к его дороге. Может быть, это он."""
+    unclear = tuple(other for other in track.others if not other.watched or other.came is None or other.left)
+    unseen = [one for one in _unknown(replace(track, others=unclear), None) if one.away <= ASIDE_MAX_M]
+    return min(unseen, key=lambda one: one.away).other.last.point if unseen else None
 
-    ``eye`` - где робот, ``gone`` - мог ли он уйти с места, где его видели: ``False`` - лидар видит его там.
-    """
+
+def recognise(
+    track: Track, candidates: Sequence[Candidate], eye: Vec2, around: Around, now: float
+) -> Tuple[Track, bool]:
+    """Кто из увиденных - он: трек с новыми наблюдениями (его и остальных) и нашёлся ли он. ``eye`` - где робот."""
     found = False
     seen = sorted((one._replace(eye=eye) for one in candidates), key=lambda one: one.stamp)
     for _stamp, frame in groupby(seen, key=lambda one: one.stamp):
-        track, here = _frame(track, _people(list(frame)), gone, now)
+        track, here = _frame(track, _people(list(frame)), around.gone, now)
         found = found or here
     if found:
         return track, True
-    him = _again(track, gone)
+    him = _again(track, around)
     return (track, False) if him is None else (_joined(track, him, now), True)
