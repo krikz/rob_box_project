@@ -20,7 +20,8 @@ from rob_box_sim.truth_detections import TruthCamera
 
 from rob_box_sim import building_floor as bf
 
-FRAME_S = 0.2
+#: Детектор на роботе отдаёт 2 кадра в секунду.
+FRAME_S = 0.5
 TURN_RAD_S = 0.4
 CELL_M = 0.05
 #: Ошибка позы гуляет вокруг нуля: разброс по осям, м и рад, и за сколько секунд забывается.

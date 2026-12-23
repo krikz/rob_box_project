@@ -21,10 +21,11 @@ from rob_box_nav_common.map_layer_status import CONFIRMED
 from rob_box_sim.loc_metrics import percentile, pose_error
 from rob_box_sim.map_layer_lap import Lap
 
-#: S1: место предмета — до края настоящего, м; какую долю предметов, показанных столько раз, надо найти.
+#: S1: место предмета — до края настоящего, м; какую долю предметов, показанных столько раз, надо найти. Слою нужно
+#: 5 попаданий, а детектор пропускает каждое пятое.
 PLACE_P95_M = 0.3
 FOUND_SHARE = 0.9
-SHOWN_FRAMES = 5
+SHOWN_FRAMES = 7
 #: S4: робот думает, что он не там, где стоит, — ошибка места от этого, м.
 WRONG_POSE_M = 0.5
 

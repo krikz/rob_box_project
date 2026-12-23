@@ -52,7 +52,7 @@ def _failed(*laps):
     return [row.what for scenario, row in evaluate(laps) if scenario == last and not row.ok]
 
 
-BEFORE = _lap("S1", _told(STANDING), shown=dict.fromkeys(STANDING, 5))
+BEFORE = _lap("S1", _told(STANDING), shown=dict.fromkeys(STANDING, 7))
 
 
 # ── S1 ───────────────────────────────────────────────────────────────────────────────────────
@@ -68,7 +68,7 @@ BEFORE = _lap("S1", _told(STANDING), shown=dict.fromkeys(STANDING, 5))
     ids=["exact", "twin", "ghost"],
 )
 def test_first_lap(items, failed):
-    assert _failed(_lap("S1", _told(STANDING) + items, shown=dict.fromkeys(STANDING, 5))) == failed
+    assert _failed(_lap("S1", _told(STANDING) + items, shown=dict.fromkeys(STANDING, 7))) == failed
 
 
 def test_first_lap_measures_the_place_to_the_edge_of_the_item():
@@ -78,14 +78,14 @@ def test_first_lap_measures_the_place_to_the_edge_of_the_item():
 
 
 def test_first_lap_counts_only_items_shown_long_enough():
-    lap = _lap("S1", [_item(DESK)], shown={DESK: 5, OTHER_DESK: 4})
+    lap = _lap("S1", [_item(DESK)], shown={DESK: 7, OTHER_DESK: 6})
     assert _failed(lap) == []
-    lap.shown[OTHER_DESK] = 5
+    lap.shown[OTHER_DESK] = 7
     assert _failed(lap) == ["найдено из показанных"]
 
 
 def test_empty_layer_passes_nothing():
-    assert _failed(_lap("S1", shown=dict.fromkeys(STANDING, 5))) == ["ошибка места, p95", "найдено из показанных"]
+    assert _failed(_lap("S1", shown=dict.fromkeys(STANDING, 7))) == ["ошибка места, p95", "найдено из показанных"]
 
 
 # ── S2 ───────────────────────────────────────────────────────────────────────────────────────

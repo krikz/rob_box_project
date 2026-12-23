@@ -6,7 +6,7 @@ import pytest
 from map_layer_offline import OfflineStand
 from rob_box_sim.geometry2d import Pose2D
 from rob_box_sim.map_layer_metrics import SCENARIOS, evaluate
-from rob_box_sim.map_layer_scene import rooms_route
+from rob_box_sim.map_layer_scene import SHIFTED, TAKEN_OUT, rooms_route
 
 from rob_box_sim import building_floor as bf
 
@@ -28,8 +28,7 @@ def laps(tmp_path_factory):
     laps.append(stand.lap("S2", ROUTE))
     laps.append(stand.lap("S4", ROUTE, kidnap=_in_room("room_206")))
     stand.restart()
-    without, moved = ["room_203_chair", "room_210_desk"], {"room_204_desk": [1.0, 1.5]}
-    laps += [stand.lap("S3", ROUTE, without=without, moved=moved) for _ in range(3)]
+    laps += [stand.lap("S3", ROUTE, without=TAKEN_OUT, moved=SHIFTED) for _ in range(3)]
     return laps
 
 
