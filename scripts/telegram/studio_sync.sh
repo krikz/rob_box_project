@@ -13,6 +13,8 @@
 #   fetch origin develop → сравнить с HEAD → если отстал: fast-forward
 #   (git merge --ff-only) → перезапуск studio-watch (только если изменился код
 #   студии — пути STUDIO_CODE_PATHS, #6306).
+#   Агент студии работает над просьбой, а в develop новый код студии — обновление
+#   ждёт следующего прохода: перезапуск оборвал бы до 25 минут работы (#7045).
 #
 # Чего НЕ делает и почему:
 #   * git stash — stash прячет несохранённую работу и потом требует ручного
@@ -55,6 +57,12 @@ STATE_FILE="$STATE_DIR/studio_sync.json"
 # работу кнопки — сборку ролика, текст модели. scripts/hil/video — оттуда
 # studio_render.py грузит рисование кадров (pose_anim.py) в тот же процесс.
 STUDIO_CODE_PATHS=(scripts/telegram scripts/studio scripts/hil/video docker/studio assets/fonts)
+
+# Замок агента студии (studio_agent.at_work): взят, пока агент работает над просьбой Шифу (#7045). Умер процесс —
+# замок снят. Время изменения файла — начало задачи: задача с правкой поста — до 50 минут, дольше AGENT_BUSY_MIN
+# минут её не ждём, иначе зависшая навсегда остановила бы выкатку.
+AGENT_LOCK="$STATE_DIR/agent.lock"
+AGENT_BUSY_MIN=90
 
 # --------------------------------------------------------------------------
 # Самозащита: скрипт обновляет репозиторий, в котором сам лежит.
@@ -208,6 +216,18 @@ if ! git merge-base --is-ancestor HEAD "$REMOTE_REF"; then
     write_state "diverged" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false \
         "клон ушёл с линии $SYNC_BRANCH: HEAD ${COMMIT_BEFORE:0:9} не предок $REMOTE_REF, общий предок ${BASE_SHORT:-нет}"
     exit 3
+fi
+
+# Агент работает над просьбой Шифу, а в develop новый код студии: ждём конца задачи. Клон не двигаем целиком, а не
+# «обновили без рестарта»: следующий проход увидел бы отставание 0 и нового кода сервис не получил бы никогда.
+agent_busy() {
+    [ -n "$(find "$AGENT_LOCK" -mmin "-$AGENT_BUSY_MIN" 2>/dev/null)" ] && ! flock -n "$AGENT_LOCK" true
+}
+if [ -n "$(git diff --name-only HEAD "$REMOTE_REF" -- "${STUDIO_CODE_PATHS[@]}")" ] && agent_busy; then
+    log "агент студии работает над просьбой — код студии обновлю, когда он закончит; клон не трогаю"
+    write_state "agent-busy" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false \
+        "агент студии работает над просьбой: обновление ждёт конца задачи"
+    exit 0
 fi
 
 # Fast-forward. Если develop принёс файл, который в клоне есть как
