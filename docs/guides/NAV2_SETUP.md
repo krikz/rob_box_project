@@ -59,7 +59,7 @@ Nav2 Stack
 │   ├── Progress Checker
 │   └── Goal Checker
 ├── Planner Server (path planning)
-│   └── NavFn Planner (A* на сетке)
+│   └── NavFn Planner (Дейкстра на сетке)
 ├── Behavior Server (recovery behaviors)
 │   ├── Spin
 │   ├── BackUp
@@ -106,15 +106,17 @@ robot_radius: 0.17 м     # Радиус робота (диаметр 340мм)
 
 **Задача**: Построить путь от текущей позиции до цели
 
-**Алгоритм**: NavFn (Dijkstra/A*)
-- A* с эвристикой для быстрого поиска
+**Алгоритм**: NavFn (Дейкстра)
+- Не A*: в NavFn он в каждом десятом случае не собирал путь по пустому коридору («Path extraction exhausted»,
+  код 208). HIL 23.12.2026, 537 пар «старт — цель»: A* отказал на 55, Дейкстра — ни разу, за то же время
 - Работает на глобальной costmap
 - Избегает препятствия и неизвестные области
 
 **Параметры**:
 ```yaml
 tolerance: 0.0           # Конец пути NavFn совпадает с запрошенными XY
-use_astar: true          # A* вместо Dijkstra (быстрее)
+use_astar: false         # Дейкстра: A* в NavFn отказывает там, где путь есть
+costmap_update_timeout: 3.0  # Очищенная глобальная карта готова через 0.6–1.6 с
 allow_unknown: true      # Разрешить проходить через неизведанное
 ```
 
