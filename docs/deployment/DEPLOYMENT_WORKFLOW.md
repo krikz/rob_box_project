@@ -224,7 +224,7 @@ docker inspect zenoh-site-gateway --format '{{.State.Health.Status}}'   # ждё
 
 | Проверка | Что считается плохим | Прогон станет красным |
 |---|---|---|
-| Контейнеры | Упал с ошибкой, перезапускается по кругу, `unhealthy` или не успел подняться за свой `start_period` | да |
+| Контейнеры | Упал с ошибкой, перезапускается по кругу, `unhealthy`, не успел подняться за свой `start_period`; обязательного нет или он не запущен | да |
 | `nav2` на Main Pi | Не активен `controller_server`, `planner_server` или `bt_navigator` | да |
 | Журналы | Строки с критическими ошибками | да |
 | Журналы | Предупреждения | нет |
@@ -233,6 +233,9 @@ docker inspect zenoh-site-gateway --format '{{.State.Health.Status}}'   # ждё
 
 - Контейнеры проверяет `scripts/ci/check_container_status.sh`: два замера с паузой 15 секунд, поэтому виден
   и тот, что перезапускается. Конца `start_period` он ждёт до 180 секунд.
+- Обязательные контейнеры — сервисы из compose платы без `profiles`. Их список записан в шаге выкатки
+  (`EXPECTED_CONTAINERS`). Меняете сервисы в compose — поправьте и список: расхождение ловит
+  `scripts/testing/test_deploy_workflow_cleanup.py`. Плата не ответила по ssh — не в норме все сразу.
 - `nav2` проверяет `scripts/ci/wait_nav2_active.sh`. Итог — строкой `--- nav2 gate ---`; поле `unresolved`
   называет остальные упавшие контейнеры Main Pi.
 - Журналы разбирает `scripts/ci/check_container_logs.py`: с последнего запуска контейнера, а у тех, что не

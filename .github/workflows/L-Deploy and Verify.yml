@@ -1544,6 +1544,10 @@ jobs:
         # регрессионным тестом scripts/ci/tests/test_check_container_status.sh
         # и CI G-Check-Container-Status-Tests. Здесь только тонкий wrapper:
         # выставляем env и парсим JSON-результат.
+        # EXPECTED_CONTAINERS — обязательные контейнеры платы, сервисы её compose без
+        # profile: без списка упавший целиком стек и плата, не ответившая по ssh, дают
+        # зелёный статус. Расхождение с compose ловит в CI
+        # scripts/testing/test_deploy_workflow_cleanup.py.
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🔍 Checking Vision Pi container status..."
@@ -1561,6 +1565,7 @@ jobs:
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
           SUMMARY_FILE=vision_status_summary.txt \
+          EXPECTED_CONTAINERS="zenoh-router-vision oak-d led-matrix ceiling-camera health-agent-vision vision-hailo vision-face" \
             bash scripts/ci/check_container_status.sh > /tmp/vision_status.json
 
           # Гарантируем наличие файла (на случай если скрипт упал до записи)
@@ -1584,10 +1589,6 @@ jobs:
         if: '!inputs.dry_run'
         id: sound_status
         # См. комментарий в "[Vision Pi] Check Container Status" — тот же скрипт.
-        # EXPECTED_CONTAINERS — обязательные контейнеры узла (сервисы без profile из
-        # docker/sound/docker-compose.yaml): пустой `compose ps` не должен давать
-        # зелёный статус. Список сверяет с compose тест
-        # scripts/testing/test_deploy_workflow_cleanup.py (дрейф ловится в CI).
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🔍 Checking Sound Pi container status..."
@@ -1644,6 +1645,7 @@ jobs:
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
           SUMMARY_FILE=main_status_summary.txt \
+          EXPECTED_CONTAINERS="zenoh-router twist-mux robot-state-publisher rtabmap imu-filter ros2-control lslidar perception nav2 teleop proximity-guard followpath-watchdog health-agent" \
             bash scripts/ci/check_container_status.sh > /tmp/main_status.json
 
           touch main_status_summary.txt

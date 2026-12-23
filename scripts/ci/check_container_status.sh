@@ -46,9 +46,9 @@
 #
 # Контрактно важно: правило «exited → провал» НЕ применяется к
 # one-shot init-контейнерам (voice-resources-init и подобные) с
-# ненулевым ExitCode=0, потому что они штатно завершаются с кодом 0 на
+# ExitCode=0, потому что они штатно завершаются с кодом 0 на
 # ЗДОРОВОМ роботе. Провал только при ненулевом ExitCode. Проверено после
-# успешного деплоя 2026-09-07.
+# успешного деплоя 2026-09-07. В EXPECTED_CONTAINERS такому не место.
 #
 # Этот скрипт:
 #   * читает JSON-данные `docker inspect` через ssh на Pi;
@@ -65,8 +65,9 @@
 #     диагностики — true, только если ожидание упёрлось в
 #     MAX_PENDING_WAIT_S, а контейнер всё ещё starting внутри окна.
 #   * в stderr — диагностика (как в workflow).
-#   * EXPECTED_CONTAINERS (env, опционально) — имена, обязанные присутствовать
-#     в compose ps -a; отсутствующий засчитывается как failed (ADR-0159, Sound Pi).
+#   * EXPECTED_CONTAINERS (env, опционально) — обязательные контейнеры платы:
+#     каждый есть в compose ps -a и работает. Пропавший, не запущенный (created),
+#     остановленный с любым кодом и на паузе — failed.
 #
 # Для тестов: docker-inspect мокается через PATH (`docker` → test wrapper).
 # ============================================================================
@@ -105,10 +106,12 @@ log() { printf '[check_container_status] %s %s\n' "$(date -Iseconds)" "$*" >&2; 
 # Команда `docker inspect` берётся из PATH — для тестов подменяется
 # mock-скриптом, который читает заранее заданные JSON из fixture-файла.
 sample_containers() {
-    local json
+    local json rc=0
     json="$(sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
-        "cd ${PI_COMPOSE_DIR} && for cid in \$(docker compose ps -aq); do docker inspect --format '{{json .}}' \"\$cid\"; done" \
-        2>/dev/null || true)"
+        "cd ${PI_COMPOSE_DIR} && cids=\$(docker compose ps -aq) && for cid in \$cids; do docker inspect --format '{{json .}}' \"\$cid\"; done" \
+        2>/dev/null)" || rc=$?
+    # Текст ошибки не печатаем: журнал открытый, а compose может процитировать в ней .env.secrets.
+    [ "$rc" -eq 0 ] || log "⚠️ замер не снят целиком: код $rc (255 — плата не ответила по ssh)"
     [ -n "$json" ] || return 0
 
     # -s, не потоковый jq: docker inspect пишет один JSON на строку, но мок и
@@ -140,6 +143,9 @@ within_start_period() {  # $1=started_at (RFC3339) $2=start_period_ns $3=epoch �
     local period_s=$((period_ns / 1000000000))
     [ "$age_s" -lt "$period_s" ]
 }
+
+# Обязательные контейнеры, по одному в строке.
+EXPECTED_NAMES="$(printf '%s\n' ${EXPECTED_CONTAINERS:-})"
 
 # --- main -------------------------------------------------------------------
 log "🔍 Checking container status on ${PI_HOST} (compose: ${PI_COMPOSE_DIR})"
@@ -213,6 +219,11 @@ for name in $NAMES; do
         # Раньше health-веток: рост RestartCount — падение между замерами,
         # даже если контейнер ещё starting/unhealthy внутри start_period.
         REASON="RestartCount grew during the ${CONFIRM_INTERVAL}s confirmation window: $RC1 -> $RC2 (container crashed while being checked)"
+    elif [ "$ST2" != "running" ] && grep -Fxq -- "$name" <<<"$EXPECTED_NAMES"; then
+        # created — compose создал контейнер, но не запустил; exited с кодом 0 и
+        # paused — остановили. У прочих контейнеров это не провал (см. exited выше),
+        # обязательный обязан работать.
+        REASON="State.Status=$ST2 (expected container must be running)"
     elif { [ "$HE2" = "unhealthy" ] || [ "$HE1" = "unhealthy" ]; } \
         && ! within_start_period "$SA" "$SP" "$(date +%s)"; then
         # issue #5012: unhealthy внутри start_period — не провал (Docker ещё
@@ -248,19 +259,18 @@ for name in $NAMES; do
 done
 # Внутри classify_samples: перемер после ожидания окна обнуляет FAILED_COUNT,
 # и проверка обязана пройтись по свежему списку, а не по первому.
-# EXPECTED_CONTAINERS (опционально, через пробел) — container_name'ы, которые
-# обязаны быть в `docker compose ps -a` узла. Без этого узел, где `compose up`
-# ничего не поднял (или стек исчез), отчитывается `healthy: true` по пустому
-# списку — ровно та «зелёная галочка без evidence», которую ADR-0018 запрещает.
-# Задаёт только вызывающий, у которого есть источник истины (для Sound Pi — список
-# сервисов без profile в docker/sound/docker-compose.yaml, сверяется тестом).
-for expected in ${EXPECTED_CONTAINERS:-}; do
+# Без EXPECTED_CONTAINERS узел, где `compose up` ничего не поднял (стек исчез,
+# плата не ответила), отчитывается `healthy: true` по пустому списку — ровно та
+# «зелёная галочка без evidence», которую ADR-0018 запрещает. Список задаёт шаг
+# выкатки: сервисы без profile из compose платы, сверяет test_deploy_workflow_cleanup.py.
+for expected in $EXPECTED_NAMES; do
     # Here-string, а не `printf … | grep -q`: grep выходит на первом совпадении, printf ловит SIGPIPE,
     # и под pipefail живой контейнер изредка объявлялся пропавшим.
     if grep -Fxq -- "$expected" <<<"$NAMES"; then
         continue
     fi
     REASON="expected container is absent from 'docker compose ps -a' (never created or removed)"
+    [ -n "$NAMES" ] || REASON="'docker compose ps -a' returned nothing (stack is down or the board did not answer)"
     FAILED_COUNT=$((FAILED_COUNT + 1))
     FAILED_NAMES+="$expected"$'\n'
     log "❌ $expected: $REASON"

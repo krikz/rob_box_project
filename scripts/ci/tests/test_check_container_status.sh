@@ -29,6 +29,7 @@
 #   4. exited с ExitCode=1 (one-shot сломался)                → healthy=false
 #   5. Health.Status=unhealthy в любом замере                 → healthy=false
 #   6. running в обоих, но RestartCount вырос (та самая гонка) → healthy=false
+#   7. обязательного контейнера нет или он не running         → healthy=false
 #
 # Run:
 #   bash scripts/ci/tests/test_check_container_status.sh
@@ -281,9 +282,9 @@ FIX1="$(inspect oak-d dead none 5 137)"
 FIX2="$(inspect oak-d dead none 5 137)"
 run_case false 1 "$FIX1" "$FIX2" "G: State.Status=dead → healthy=false"
 
-# Кейсы H-J: EXPECTED_CONTAINERS (ADR-0159, Sound Pi) — обязательные
-# контейнеры узла. Пустой `compose ps` НЕ должен давать «healthy» по пустому
-# списку, если вызывающий знает, что на узле должно что-то работать.
+# Кейсы H-J: EXPECTED_CONTAINERS — обязательные контейнеры платы. Пустой
+# `compose ps` НЕ должен давать «healthy» по пустому списку, если вызывающий
+# знает, что на плате должно что-то работать.
 EXPECTED_CONTAINERS="voice-assistant supercollider"
 FIX1="$(inspect voice-assistant running healthy 0 0
 inspect supercollider running healthy 0 0)"
@@ -304,11 +305,26 @@ LONG_NAME="$(printf '%0100000d' 0)"
 FIX1="$(inspect aaa running healthy 0 0
 for suffix in 1 2 3 4; do inspect "b${suffix}${LONG_NAME}" running healthy 0 0; done)"
 run_case true 0 "$FIX1" "$FIX1" "U: expected container is first in a long list → healthy=true (no SIGPIPE under pipefail)"
+
+# Кейсы V-Y: обязательный контейнер есть в списке, но не работает. Правило «exited 0 —
+# не провал» (кейс C) написано для разовых контейнеров, created и paused не проверял никто.
+EXPECTED_CONTAINERS="oak-d led-matrix"
+LED_ALIVE="$(inspect led-matrix running healthy 0 0)"
+for case_row in "V created" "W exited" "X paused"; do
+    read -r letter status <<<"$case_row"
+    FIX1="$(inspect oak-d "$status" none 0 0)"$'\n'"$LED_ALIVE"
+    run_case false 1 "$FIX1" "$FIX1" "$letter: expected container is $status (ExitCode=0) → healthy=false"
+    assert_eq "$LAST_FAILED_NAMES" "oak-d" "failed names ($letter)"
+done
+
+FIX1="$(inspect oak-d running healthy 0 0
+inspect voice-resources-init exited none 0 0)"$'\n'"$LED_ALIVE"
+run_case true 0 "$FIX1" "$FIX1" "Y: one-shot outside the expected list exited 0 → healthy=true"
 EXPECTED_CONTAINERS=""
 
-# Кейс K: без EXPECTED_CONTAINERS пустой список по-прежнему healthy (поведение
-# Vision/Main не меняется).
-run_case true 0 "" "" "K: empty compose ps, nothing expected → healthy=true (legacy behaviour kept)"
+# Кейс K: без EXPECTED_CONTAINERS пустой список healthy — скрипт не знает, кто должен
+# работать. Выкатка список задаёт для всех трёх плат (test_deploy_workflow_cleanup.py).
+run_case true 0 "" "" "K: empty compose ps, nothing expected → healthy=true"
 
 # Кейсы L-N (issue #5012): unhealthy внутри start_period — не провал.
 # Окно «3×interval» у perception (docker/main/docker-compose.yaml) длиннее
