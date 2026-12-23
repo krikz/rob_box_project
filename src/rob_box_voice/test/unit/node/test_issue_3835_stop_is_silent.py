@@ -17,8 +17,8 @@ import pytest
 
 from rob_box_dialog_host.command_parser import Command, IntentType
 
-_STUBBED = ("rclpy", "rclpy.action", "std_msgs", "std_msgs.msg", "geometry_msgs", "geometry_msgs.msg",
-            "nav2_msgs", "nav2_msgs.action")
+_STUBBED = ("rclpy", "rclpy.action", "action_msgs", "action_msgs.srv", "std_msgs", "std_msgs.msg",
+            "geometry_msgs", "geometry_msgs.msg", "nav2_msgs", "nav2_msgs.action")
 
 
 @pytest.fixture
@@ -41,15 +41,15 @@ def _node(module, *, navigation: bool):
     node.feedback_pub = MagicMock()
     node.enable_navigation = navigation
     node.current_goal_handle = object()
+    node.motion_halt = MagicMock()
     return node
 
 
 @pytest.mark.parametrize("navigation", [False, True])
 def test_stop_is_executed_but_says_nothing(command_node_module, navigation):
     node = _node(command_node_module, navigation=navigation)
-    node.create_client = MagicMock()
-    node.create_client.return_value.wait_for_service.return_value = False  # Nav2 cancel недоступен - стоп всё равно тихий
     node.handle_stop(Command(intent=IntentType.STOP, text="стой", entities={}, confidence=1.0))
+    node.motion_halt.assert_called_once()  # сами отмены - rob_box_nav_common/test/test_motion_halt.py
     node.feedback_pub.publish.assert_not_called()
     assert node.current_goal_handle is None  # локальный handle цели сброшен
 
