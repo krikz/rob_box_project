@@ -30,13 +30,15 @@ from rob_box_music.source import (CACHE, GENERATE, CacheTrack, CoverWork, Route,
                                   choose_route, choose_with_fallback, cover_slot, gen_block, gen_kind, route_seconds,
                                   set_cache, set_candidates, source_candidates, theme_cache, theme_fit)
 
+from .gen.choir import KIND as CHOIR
+
 _LOG = logging.getLogger(__name__)
 #: Причина «генерации нет» у трека сета, которому хватило кэша по теме (``source.REASON_WORDS``).
 THEME_CACHE = "theme_cache"
 #: Причина «генерации нет» у трека сета темы, которому взят трек кэша стиля: по теме в кэше нет ничего (29.10).
 STYLE_CACHE = "style_cache"
 #: Сколько треков кэша читать в контекст: весь кэш. Его размер держит квота диска (``GEN_LIBRARY_QUOTA_MB``, около
-#: трёхсот треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
+#: тысячи треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
 #: двести последних по дате создания не попали - и путь заказал лежащий на диске кавер заново за 12 кредитов.
 CACHE_LIMIT = 100000
 
@@ -67,14 +69,15 @@ def cache_track(row: Any, now: datetime) -> CacheTrack:
 
 def cache_tracks(library: Any, now: Optional[datetime] = None) -> Tuple[CacheTrack, ...]:
     """Треки кэша, файл которых есть на диске, - все, а не последние по дате создания: кавер, которого путь не
-    видит, робот закажет заново за деньги. Библиотеки нет или SQLite упал — пусто."""
+    видит, робот закажет заново за деньги. Библиотеки нет или SQLite упал — пусто. Хор по нотам (#5542) — мимо: его
+    ставит только своя просьба (``choir_order``), в сет и под «включи музыку» голоса не идут."""
     if library is None:
         return ()
     listed = library.list_tracks(limit=CACHE_LIMIT, sort_by="recent")
     now = now or datetime.now(timezone.utc)
     root = library.root_dir
     return tuple(cache_track(row, now) for row in listed.get("tracks", ())
-                 if (root / str(row["id"]) / "track.mp3").exists())
+                 if row.get("kind") != CHOIR and (root / str(row["id"]) / "track.mp3").exists())
 
 
 def day_left(library: Any) -> float:

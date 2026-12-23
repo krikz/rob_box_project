@@ -1,0 +1,196 @@
+"""Хор по нотам (#5542): исполнитель. Песня поётся один раз, дальше играет с диска.
+
+Раскладывает и поёт дочерний процесс :mod:`.choir_render` (nice 19): нода, дека и речь его не ждут. Готовое — запись
+библиотеки генераций ``kind="choir"``: ключ — ноты и версия раскладки, теги — названия, которыми эту песню просили.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from rob_box_dialog.words import name_tokens
+
+from ...chimera_host.invoke import ChimeraHost
+from ..search import stem
+from .quota import enforce_quota
+
+_LOG = logging.getLogger(__name__)
+
+KIND = "choir"  # ``generated_tracks.kind``, первый тег записи и ``pending`` ответа тула
+PROVIDER = "chimera"
+VERSION = 1  # раскладка изменилась на слух — прибавить: прежние записи больше не берутся
+RENDER_MODULE = "rob_box_mcp_tools.engine.gen.choir_render"
+RENDER_TIMEOUT_S = 240.0  # Pi 5: песня в 30–70 с считается 53–105 с
+SHELF_ROWS = 10000
+_VERSION_MARK = f":v{VERSION}"
+
+
+@dataclass(frozen=True)
+class ChoirPiece:
+    """Что петь: ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры); ``names`` — названия,
+    по которым готовый хор найдут снова; ``work`` — произведение каталога: у него бывает несколько записей."""
+
+    title: str
+    source_id: str
+    names: Tuple[str, ...] = ()
+    record: Optional[Mapping[str, Any]] = None
+    score: str = ""
+    genres: str = ""
+    work: str = ""
+
+    @property
+    def request_key(self) -> str:
+        return f"{KIND}:{self.source_id}{_VERSION_MARK}"
+
+    def order(self, out: Path) -> Dict[str, Any]:
+        """Заказ для :mod:`.choir_render`."""
+        notes = {"record": dict(self.record)} if self.record is not None else {"score": self.score}
+        return {"title": self.title, "genres": self.genres, "out": str(out), **notes}
+
+
+@dataclass(frozen=True)
+class ChoirTrack:
+    """Итог заказа; ``reason`` — провал, песни нет."""
+
+    track_id: str = ""
+    title: str = ""
+    reason: str = ""
+
+
+def name_key(name: str) -> Tuple[str, ...]:
+    """Название для сверки: основы его слов по порядку."""
+    return tuple(stem(word) for word in name_tokens(name))
+
+
+def render_answer(stdout: bytes, stderr: bytes) -> Dict[str, Any]:
+    """Ответ дочернего процесса — последняя строка stdout; процесс упал без ответа — хвост stderr."""
+    lines = [line for line in stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    try:
+        answer = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict):
+        return answer
+    return {"ok": False, "error": stderr.decode("utf-8", "replace").strip()[-300:] or "ответа нет"}
+
+
+class ChoirMaker:
+    """``library`` — ленивый доступ к библиотеке генераций (она поднимается позже движка), ``host`` — движок голосов."""
+
+    def __init__(self, library: Callable[[], Any], *, host: Any = None, log: Callable[[], Any] = lambda: _LOG,
+                 run: Callable[..., Any] = subprocess.run, clock: Callable[[], float] = time.monotonic,
+                 spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> None:
+        self._library, self._host, self._log = library, host or ChimeraHost(), log
+        self._run, self._clock = run, clock
+        self._spawn = spawn or (lambda fn: threading.Thread(target=fn, name="rbx-gen-choir", daemon=True).start())
+        self._lock = threading.Lock()
+        self._title, self._turn = "", None
+
+    # ── готовое ──
+    def shelf(self) -> List[Dict[str, Any]]:
+        """Готовые хоры этой версии раскладки, файл которых на диске; давно не петые — первыми."""
+        library = self._library()
+        if library is None:
+            return []
+        rows = library.list_tracks(tag=KIND, limit=SHELF_ROWS).get("tracks", ())
+        ready = [row for row in rows
+                 if row.get("kind") == KIND and str(row.get("request_key") or "").endswith(_VERSION_MARK)
+                 and (library.root_dir / str(row["id"]) / "track.mp3").exists()]
+        return sorted(ready, key=lambda row: str(row.get("last_played_at") or ""))
+
+    def named(self, names: Sequence[str]) -> Optional[Dict[str, Any]]:
+        """Готовый хор под одним из названий, в любом падеже: «инспектора гаджета» — тот же «инспектор гаджет»."""
+        shelf = [(row, {name_key(tag) for tag in row["tags"] if tag != KIND}) for row in self.shelf()]
+        return next((row for key in map(name_key, names) if key for row, known in shelf if key in known), None)
+
+    def ready(self, piece: ChoirPiece) -> Optional[Dict[str, Any]]:
+        """Готовый хор этих нот или другой записи того же произведения."""
+        shelf = self.shelf()
+        same = next((row for row in shelf if row["request_key"] == piece.request_key), None)
+        return same or next((row for row in shelf if piece.work and row.get("work_id") == piece.work), None)
+
+    def fresh(self) -> Optional[Dict[str, Any]]:
+        """Хор, которого давно не было; не понравившиеся человеку — мимо."""
+        return next((row for row in self.shelf() if int(row.get("rating") or 0) >= 0), None)
+
+    def last(self) -> Optional[Dict[str, Any]]:
+        """Хор, который звучал последним."""
+        return next((row for row in reversed(self.shelf()) if row.get("last_played_at")), None)
+
+    # ── заказ ──
+    def refusal(self) -> str:
+        """Почему новую песню не спеть; пустая строка — можно."""
+        return "no_library" if self._library() is None else self._host.refusal()
+
+    def busy(self) -> str:
+        """Название песни, которая раскладывается сейчас; ничего — пусто."""
+        return self._title
+
+    def ordered_in(self, turn: Optional[str]) -> bool:
+        """Идущий заказ сделал этот же ход: модель зовёт тул дважды."""
+        return bool(self._title and turn and turn == self._turn)
+
+    def make(self, piece: ChoirPiece) -> ChoirTrack:
+        """Спеть и положить в библиотеку."""
+        library, started = self._library(), self._clock()
+        with tempfile.TemporaryDirectory(prefix="choir_order_") as folder:
+            out = Path(folder) / "choir.mp3"
+            answer = self._render(piece, Path(folder) / "order.json", out)
+            if not answer.get("ok"):
+                self._log().warning(f"⚠️ [choir] «{piece.title}» {piece.source_id} не спет: {answer.get('error')}")
+                return ChoirTrack(title=piece.title, reason="render")
+            saved = library.save_track(
+                out.read_bytes(), prompt=piece.title, title=f"{piece.title} (хор)", kind=KIND, gen_provider=PROVIDER,
+                request_key=piece.request_key, work_id=piece.work, tags=[KIND, *piece.names], sample_rate=48000,
+                duration_ms=int(float(answer["seconds"]) * 1000), bpm_nominal=int(answer["bpm"]))
+        if not saved.get("success"):
+            self._log().warning(f"⚠️ [choir] «{piece.title}» не сохранён: {saved.get('error')}")
+            return ChoirTrack(title=piece.title, reason="no_track")
+        track_id = str(saved["id"])
+        library.generated.note(track_id)  # «этот трек» (#4216): сделанный сейчас
+        enforce_quota(library, protect=[track_id])
+        self._log().info(f"🎶 [choir] «{piece.title}» {piece.source_id}: {answer['seconds']} с песни за "
+                         f"{self._clock() - started:.0f} с ({answer.get('voices')} партий, {answer.get('spent')}) "
+                         f"→ {track_id}")
+        return ChoirTrack(track_id, piece.title)
+
+    def _render(self, piece: ChoirPiece, order: Path, out: Path) -> Dict[str, Any]:
+        order.write_text(json.dumps(piece.order(out), ensure_ascii=False), encoding="utf-8")
+        try:
+            done = self._run([sys.executable, "-m", RENDER_MODULE, str(order)], stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=RENDER_TIMEOUT_S, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return render_answer(done.stdout, done.stderr)
+
+    def launch(self, piece: ChoirPiece, turn: Optional[str], done: Callable[[ChoirTrack], None]) -> bool:
+        """:meth:`make` в фоне, ``done`` — с итогом; ``False`` — раскладывается другая песня."""
+        with self._lock:
+            if self._title:
+                return False
+            self._title, self._turn = piece.title or piece.source_id, turn
+
+        def run() -> None:
+            try:
+                made = self.make(piece)
+            except Exception as exc:  # noqa: BLE001 — сбой не роняет ноду, но и не молчит
+                self._log().error(f"❌ [choir] «{piece.title}»: {type(exc).__name__}: {exc}")
+                made = ChoirTrack(title=piece.title, reason="internal")
+            finally:
+                self._title = ""
+            done(made)
+
+        self._spawn(run)
+        return True
+
+
+__all__ = ["ChoirMaker", "ChoirPiece", "ChoirTrack", "KIND", "VERSION", "name_key", "render_answer"]

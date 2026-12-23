@@ -124,23 +124,24 @@ class RequestSlotParser:
         self._lock = threading.Lock()
         self.metrics = DecisionMetrics()
 
-    def parse(self, text: str, work: str, command: Any = None) -> rs.RequestSlots:
+    def parse(self, text: str, work: str, command: Any = None, wait_s: Optional[float] = None) -> rs.RequestSlots:
         """Слоты заказа: ``work`` — название от грамматики (без глагола и тональности), ``text`` — слова человека,
         ``command`` — ``MediaCommand`` (инструмент, стиль, настроение грамматики). Непонятых слов названия больше
         понятых (#4016; пояснение после названия — «дарта вейдера», «только быстрее» — не в счёт; понятое слово само
         называет мелодию или автора — «что-то похожее на марио» — тоже) — название по звучанию (``Catalog.heard``).
         Находка на слух — догадка кода, а не подтверждение (ревью #4124, круг 2: «уи вил рок ю» → «Rock With You»):
-        кэш разборов и LLM спрашиваются как обычно; назвали произведение или автора — решают они (проверенные каталогом),
-        молчат или не успели — играет находка, ``work_confirmed`` у неё нет. Не нашлось, а LLM не подтвердила ни
-        произведение, ни автора — ``doubt``: слова, как услышаны, вместо поиска по одним понятым."""
-        started = self._clock()
+        кэш разборов и LLM спрашиваются как обычно; назвали произведение или автора — решают они (проверенные
+        каталогом), молчат или не успели — играет находка, ``work_confirmed`` у неё нет. Не нашлось, а LLM не
+        подтвердила ни произведение, ни автора — ``doubt``: слова, как услышаны, вместо поиска по одним понятым.
+        ``wait_s`` — сколько ждать LLM этому заказу (хору спешить некуда, #5542); ``None`` — как всем."""
+        started, wait_s = self._clock(), self._wait_s if wait_s is None else wait_s
         words = list(self._words(work))
         missing = unknown(words)
         code = self._code(work, words, missing, command)
-        pending = self._answer(text, work, [t.word for t in missing])  # LLM думает, пока код слушает (ревью #4124)
+        pending = self._answer(text, work, [t.word for t in missing], wait_s)  # LLM думает, пока код слушает (#4124)
         heard = self._catalog.heard(work, text)
         if not missing and (heard.record is not None or heard.truncated):  # «ап», «си» ``terms`` отбросил как короткие
-            pending = self._answer(text, work, list(heard.words))
+            pending = self._answer(text, work, list(heard.words), wait_s)
         answer, source = pending()
         merged = self._merge(code, answer, words) if answer is not None else code
         slots, source = _settle(code, merged, heard, answer, source)
@@ -157,7 +158,8 @@ class RequestSlotParser:
         self._log().info(f"🧩 [request-slots] прогрев: указатель звучаний ({count}) {ms:.0f} мс")
         return ms
 
-    def _answer(self, text: str, work: str, missing: List[str]) -> Callable[[], Tuple[Optional[Dict[str, Any]], str]]:
+    def _answer(self, text: str, work: str, missing: List[str],
+                wait_s: float) -> Callable[[], Tuple[Optional[Dict[str, Any]], str]]:
         """Проверенный каталогом разбор непонятых слов ``missing``: кэш разборов этой фразы или LLM (вопрос уходит
         сразу, в фоне). Вернувшаяся функция — ``(ответ, источник)``; непонятых нет, LLM нет, не успела или ответ не по
         схеме — ``(None, "code")``."""
@@ -166,7 +168,7 @@ class RequestSlotParser:
             return lambda: (answer, "cache")
         if not missing or self._ask is None:
             return lambda: (None, "code")
-        return self._llm(text, theme_phrase(work), missing)
+        return self._llm(text, theme_phrase(work), missing, wait_s)
 
     @staticmethod
     def _code(work: str, words: Sequence[Term], missing: Sequence[Term], command: Any) -> rs.RequestSlots:
@@ -192,7 +194,8 @@ class RequestSlotParser:
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
 
-    def _llm(self, text: str, key: str, missing: List[str]) -> Callable[[], Tuple[Optional[Dict[str, Any]], str]]:
+    def _llm(self, text: str, key: str, missing: List[str],
+             wait_s: float) -> Callable[[], Tuple[Optional[Dict[str, Any]], str]]:
         """Спросить LLM (сразу, в фоне) и проверить ответ каталогом; вернувшаяся функция ждёт ответа не дольше
         ``wait_s`` от вопроса — ``(ответ, "llm")``, опоздал или ошибка — ``(None, "code")``; опоздавший ответ — в кэш."""
         def run() -> Optional[Dict[str, Any]]:
@@ -211,10 +214,10 @@ class RequestSlotParser:
         asked, waiter = self._clock(), later(self._spawn, run)
 
         def wait() -> Tuple[Optional[Dict[str, Any]], str]:
-            done, answer = waiter(max(0.0, self._wait_s - (self._clock() - asked)))
+            done, answer = waiter(max(0.0, wait_s - (self._clock() - asked)))
             if not done:
                 self.metrics.count("late")
-                self._log().warning(f"⚠️ [request-slots] «{key}»: LLM не ответила за {self._wait_s:g} с — код-разбор, "
+                self._log().warning(f"⚠️ [request-slots] «{key}»: LLM не ответила за {wait_s:g} с — код-разбор, "
                                     "ответ допишется в кэш")
                 return None, "code"
             return (answer, "llm") if answer is not None else (None, "code")

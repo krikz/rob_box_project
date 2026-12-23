@@ -41,6 +41,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from rob_box_dialog.choir_ask import choir_asked
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import LeadChoice, lead_choice
 from rob_box_music.dj_line import now_playing_text, persona_title, set_not_found_text, tracks_word
@@ -860,6 +861,8 @@ class RequestMusicTool(MCPTool):
         self._play_cached = play_cached  # трек кэша — play_library_track: дека владельца (ADR-0158 PR-2)
         #: Подложка выступления (``intent=backing``, ADR-0150 PR-7c): ставит ``mcp_server`` — ей нужен клок адаптера.
         self.backing: Optional[BackingDeck] = None
+        #: «Спой хором …» (#5542): мелодия голосами Химеры — ``choir_order.ChoirOrder``, ставит ``mcp_server``.
+        self.choir: Any = None
         #: Громкость музыки по словам заказа («только негромко»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
         #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949).
@@ -947,11 +950,9 @@ class RequestMusicTool(MCPTool):
               ask: Optional[SourceAsk] = None, gen_failed: str = "", engine: Optional[str] = None) -> MCPToolResult:
         """Заказ: путь музыки решает код (ADR-0158 PR-3) по просьбе ``ask`` (нет — слова реплики хода), затем
         синтез/пьеса как раньше, трек кэша (:meth:`_play_cache`) или честный отказ с фразой кода."""
-        set_id = self._dj.started_in_turn(turn_id)
-        if set_id is not None:
-            return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
-                                "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
-                               "музыка не заменена")
+        early = early_answer(self, self._dj.started_in_turn(turn_id), text, heard_text, turn_id)
+        if early is not None:
+            return early
         classic = intent == "melody" or genre in CLASSIC_GENRES
         what = _NOT_PLAYING[classic]
         # пьеса собирается до выбора пути: кавер (ADR-0158 PR-4) — по её произведению, мост и фолбэк — она сама
@@ -1111,7 +1112,7 @@ class RequestMusicTool(MCPTool):
         self._log().info(f"🎼 [classic] «{work}» тональность={key or '—'}: кандидатов {count}, недавние "
                          f"{self._pieces.memory.recent()} → {_piece_line(pick, played)}; "
                          f"отказы: {'; '.join(reasons) or '—'}")
-        return _classic_outcome(self._owner, work, (pick, played, reasons, count), slot_lead, slots.by_sound)
+        return classic_outcome(self._owner, work, (pick, played, reasons, count), slot_lead, slots.by_sound)
 
 
 def warm_order(pieces: PieceChain, slots: Optional[RequestSlotParser]) -> None:
@@ -1125,8 +1126,20 @@ def warm_order(pieces: PieceChain, slots: Optional[RequestSlotParser]) -> None:
         _LOG.warning(f"⚠️ [request-slots] прогрев указателя звучаний упал: {type(exc).__name__}: {exc}")
 
 
-def _classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],
-                     slot_lead: Optional[LeadChoice], heard: bool = False) -> Dict[str, Any]:
+def early_answer(tool: RequestMusicTool, set_id: Optional[str], text: str, heard_text: Optional[str],
+                 turn_id: Optional[str]) -> Optional[MCPToolResult]:
+    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили хор (#5542)."""
+    if set_id is not None:
+        return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
+                            "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
+                           "музыка не заменена")
+    if tool.choir is not None and choir_asked(heard_text or text):
+        return tool.choir.start(tool, text, heard_text, turn_id)
+    return None
+
+
+def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],
+                    slot_lead: Optional[LeadChoice], heard: bool = False) -> Dict[str, Any]:
     """Исход заказа пьесы по выбору ``PieceChain.play`` (``chosen`` — ``(pick, played, reasons, count)``): собранная
     пьеса или отказ с фразой кода (вынесено из ``RequestMusicTool._stage_classic``: бюджет класса, ADR-0145).
     ``heard`` — название узнано на слух (``RequestSlots.by_sound``): пьесу назвал человек (``played["named"]``), хотя
