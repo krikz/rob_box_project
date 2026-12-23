@@ -19,6 +19,10 @@
 Те же значения продублированы у хоста (``rob_box_voice/core/chat_reply.py``): образы бота и голоса собираются
 из разных пакетов. Равенство держит ``tests/unit/dialog/test_chat_reply_contract.py``.
 
+Стоп самого робота (``/stop`` и кнопка «Стоп навиг.») — обычная реплика из чата, но теми словами, которые диалог
+узнаёт кодом, без модели: :data:`STOP_ALL_WORDS`, :data:`STOP_MOTION_WORDS`. Строка ``/stop`` для него просто
+текст: остановить ли робота, решала модель (#7002). Держит ``tests/unit/dialog/test_chat_stop_words.py``.
+
 Чистый модуль: ни ROS, ни Bot API.
 """
 
@@ -30,10 +34,15 @@ from typing import Dict, Optional, Tuple
 REF_PREFIX = "tg:"
 #: ``DialogOutput.kind``: ход чата кончился (текст пуст, ``speech_id`` — ссылка на начавшую его реплику).
 TURN_END_KIND = "turn_end"
-#: ``DialogOutput.kind``: ход остановлен кнопкой «стоп» (текст — фраза кода).
+#: ``DialogOutput.kind``: ход остановлен кнопкой «стоп» или стопом словами (текст — фраза кода).
 STOPPED_KIND = "stopped"
 #: Топик просьбы «стоп»: ``std_msgs/String`` с ``telegram:<chat_id>``.
 STOP_TOPIC = "/dialog/chat/stop"
+
+#: ``/stop``: остановить движение и музыку. Речь вслух стоп из чата не обрывает (``ChatPorts`` в ядре диалога).
+STOP_ALL_WORDS = "стоп"
+#: Кнопка «Стоп навиг.»: остановить движение, музыка играет дальше.
+STOP_MOTION_WORDS = "стой, а музыку оставь"
 
 
 def message_ref(chat_id: int, message_id: int) -> str:
@@ -90,6 +99,8 @@ class IncomingLog:
 __all__ = [
     "REF_PREFIX",
     "STOPPED_KIND",
+    "STOP_ALL_WORDS",
+    "STOP_MOTION_WORDS",
     "STOP_TOPIC",
     "TURN_END_KIND",
     "IncomingLog",

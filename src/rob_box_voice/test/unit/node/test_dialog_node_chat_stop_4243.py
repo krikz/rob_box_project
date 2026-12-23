@@ -2,6 +2,7 @@
 
 Реплика из чата несёт ссылку на сообщение человека; каждый вывод её хода уходит с этой ссылкой, конец хода —
 отдельным выводом ``turn_end``. Просьба «стоп» отменяет идущий и ждущие ходы чата и отвечает фразой кода.
+«Стоп» словами (#7002) делает то же и сразу гасит движение: ход стопа не ждёт хода, который останавливают.
 """
 
 from __future__ import annotations
@@ -113,6 +114,12 @@ def _stop(made, chat_id=42):
 def _outputs(made):
     pubs = [p for t, p in made._publishers if t == "/dialog/output"]
     return [c.args[0] for p in pubs for c in p.publish.call_args_list]
+
+
+def _halts(made):
+    """Сколько просьб «остановить движение» ушло владельцу движения (``command_node``)."""
+    pubs = [p for t, p in made._publishers if t == "/dialog/intent"]
+    return [c.args[0].kind for p in pubs for c in p.publish.call_args_list].count("stop_motion")
 
 
 def _wait(event):
@@ -336,5 +343,91 @@ def test_stop_of_one_chat_does_not_touch_another(monkeypatch):
         _stop(made, chat_id=7)
         with pytest.raises(concurrent.futures.CancelledError):
             mine.result(timeout=10)
+    finally:
+        made.shutdown()
+
+
+# --- «стоп» словами (#7002) ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("words", ["стоп", "Стой!", "робот, остановись", "стой, а музыку оставь"])
+def test_stop_words_drop_the_running_and_waiting_turns_and_halt_the_robot_at_once(monkeypatch, words):
+    # Ходы чата идут по очереди. «Стоп», написанный посреди хода, раньше вставал в хвост и ждал его конца.
+    llm = _LLM([_reply(SAY)] * 3, hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        first = _say(made, "расскажи длинную сказку", REF)
+        _wait(llm.started)
+        second = _say(made, "а потом ещё одну", "tg:42:701")
+        _say(made, words, "tg:42:702").result(timeout=10)
+        assert first.cancelled() and second.cancelled()
+        assert _halts(made) == 1
+        assert sorted(o.speech_id for o in _turn_ends(made, 3)) == [REF, "tg:42:701", "tg:42:702"]
+        stopped = [(o.text, o.speech_id) for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND]
+        assert stopped == [(chat_reply.STOPPED_TEXT, REF)]
+        assert llm.calls == 1, "ни ждущий ход, ни сам стоп до LLM не дошли"
+    finally:
+        made.shutdown()
+
+
+def test_stop_words_halt_the_robot_while_an_action_is_still_running(monkeypatch):
+    # Случай, ради которого всё это: чат ждёт действия (робот едет), человек пишет «стоп».
+    tools = _Tools(hang=True)
+    made = _make(monkeypatch, _LLM([_reply(LOOK)]), tools)
+    try:
+        turn = _say(made, "который час", REF)
+        _wait(tools.started)
+        _say(made, "стоп", "tg:42:701").result(timeout=10)
+        assert turn.cancelled() and _halts(made) == 1
+        stopped = [o.text for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND]
+        assert stopped == [chat_reply.STOPPED_AFTER_ACTION_TEXT]
+    finally:
+        made.shutdown()
+
+
+@pytest.mark.parametrize("words", ["а который час", "спой песню про стоп"])
+def test_other_words_wait_for_the_running_turn(monkeypatch, words):
+    # Не стоп и спорный стоп (стоп-слово внутри просьбы) идущий ход не рвут — как у голоса.
+    llm = _LLM([_reply(SAY)] * 2, hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        first = _say(made, "расскажи длинную сказку", REF)
+        _wait(llm.started)
+        second = _say(made, words, "tg:42:701")
+        _loop_idle(made)
+        assert not first.done() and not second.done()
+        assert _halts(made) == 0
+        assert [o for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND] == []
+        _stop(made)
+        _turn_ends(made, 2)
+    finally:
+        made.shutdown()
+
+
+def test_stop_words_of_one_chat_do_not_touch_turns_of_another(monkeypatch):
+    # Ходы у чатов свои, робот один: чужой ход живёт, движение гаснет.
+    llm = _LLM([_reply(SAY)], hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        other = _say(made, "мой вопрос", "tg:7:5", chat_id=7)
+        _wait(llm.started)
+        _say(made, "стоп", REF).result(timeout=10)
+        assert not other.done()
+        assert _halts(made) == 1
+        _stop(made, chat_id=7)
+        _turn_ends(made, 2)
+    finally:
+        made.shutdown()
+
+
+def test_stop_words_with_nothing_running_only_halt_the_robot(monkeypatch):
+    # Поездка живёт дольше своего хода: ходов в чате нет, а робот едет.
+    llm = _LLM([])
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        _say(made, "стоп", REF).result(timeout=10)
+        assert _halts(made) == 1 and llm.calls == 0
+        assert [o.kind for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND] == []
+        assert [o.speech_id for o in _turn_ends(made, 1)] == [REF]
     finally:
         made.shutdown()

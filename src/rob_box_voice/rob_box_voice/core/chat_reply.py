@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Tuple
 REF_PREFIX = "tg:"
 #: ``DialogOutput.kind``: ход чата кончился.
 TURN_END_KIND = "turn_end"
-#: ``DialogOutput.kind``: ход остановлен кнопкой «стоп».
+#: ``DialogOutput.kind``: ход остановлен кнопкой «стоп» или стопом словами.
 STOPPED_KIND = "stopped"
 #: Топик просьбы «стоп».
 STOP_TOPIC = "/dialog/chat/stop"

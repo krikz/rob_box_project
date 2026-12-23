@@ -58,7 +58,7 @@ flowchart TD
   TTS --> OUT["динамики (sounddevice)"]
   DN -- "/dialog/turn_event" --> LED["led_node (кольцо)"]
   DN -- "/voice/expression/request" --> FACE["face_node (Vision Pi), sound_node (earcon)"]
-  DN -- "/dialog/intent" --> CMD["command_node → /cmd_vel_voice"]
+  DN -- "/dialog/intent" --> CMD["command_node → отмена целей Nav2"]
   DN -- "/dialog/output (DialogOutput)" --> TG
   SUP["avatar-supervisor: ТАРС<br/>тот же TurnEngine, agent=operator"] -- "SpeechRequest sink=headset" --> TTS
   DN -. "/dialog/session (latched)" .-> LED
@@ -188,8 +188,9 @@ flowchart TD
   `src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml` (`src/rob_box_dialog/rob_box_dialog/respond.py:1-7`, `:159`), несколько
   действий — `respond.join` (`:194`), в ходе — `outcome_phrase` (`turn.py:861`). При действиях речь модели не звучит,
   кроме законных случаев (`TurnEngine._speak`, `turn.py:2258-2283`; ADR-0150 §4.1).
-- Движение: стоп Tier-1 шлёт `stop_motion` в `/dialog/intent` (`dialog_v2_ports.py:349-356`), `command_node` переводит
-  его в `/cmd_vel_voice` (`src/rob_box_voice/rob_box_voice/command_node.py:49-58`).
+- Движение: стоп Tier-1 шлёт `stop_motion` в `/dialog/intent` (`dialog_v2_ports.py:349-356`), `command_node` снимает
+  цели всех действий, которыми Nav2 везёт робота: поездку, поворот, короткий шаг (`MOTION_ACTIONS`,
+  `src/rob_box_nav_common/rob_box_nav_common/motion_halt.py`, #7002).
 
 ### 1.7. Речь — приёмник, адаптер провайдера, динамик
 
@@ -278,6 +279,10 @@ flowchart TD
   (`telegram_node.py:140`).
 - Чат — **пульт робота**: выступление и лицо исполняет Личность в своей эпохе (`RobotRemote`, `dialog_node.py:305-328`),
   тулы — под общим планировщиком ресурсов Личности (`build_chat_tools`, `dialog_node.py:296-302`).
+- Ходы одного чата идут по очереди. Ясный стоп словами снимает идущий и ждущие ходы своего чата и сразу ставит
+  ход стопа: движение и музыка гаснут, речь вслух — нет (`interrupt_chat` в `dialog_node.py`). `/stop` и кнопку
+  «Стоп навиг.» бот шлёт такими же словами, модель их не решает (#7002). Кнопка «⏹ Стоп» под индикатором —
+  `/dialog/chat/stop` — снимает только ходы.
 - `/say` — вслух ровно написанный текст, без LLM: `speech_client.say` прямо из `telegram_node`
   (`telegram_node.py:454`).
 
@@ -340,7 +345,7 @@ flowchart TD
 | `dialog_node` | `src/rob_box_voice/rob_box_voice/dialog_node.py` | `/voice/stt/utterance`, `/voice/speaker/result`, `/voice/speech/event`, `/voice/sound/event`, `/voice/music/state`, `/voice/music/event`, `/voice/tts/provider_state`, `/voice/providers/state`, `/dialog/interrupt_request`, `/vision/hailo/events` (`:444-455`) | `/dialog/session` (latched), `/dialog/turn_event`, `/voice/expression/request`, `/dialog/intent`, `/dialog/output`, `/dialog/reply_window`, `/voice/speech/request`, `/voice/speech/cancel`, `/mcp/execute`, `/voice/tts/voice_request`, `/voice/llm_status`, `/voice/wake_words`; сервис `/dialog/control` |
 | `mcp_server` | `src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py` | `/mcp/execute` (`:594`) | `/mcp/result`, `/voice/music/state`, `/voice/music/event` (ADR-0149) |
 | `tts_node` | `src/rob_box_voice/rob_box_voice/tts_node.py` (+ `core/speech_owner.py`, `core/voice_owner.py`) | `/voice/speech/request`, `/voice/speech/cancel` (`speech_owner.py:282-283`), `/voice/tts/voice_request` (`voice_owner.py:48`), `/voice/tts/set_voice` (`tts_node.py:1323`), `/avatar/tts/request` — только образец голоса (`tts_node.py:846`) | `/voice/speech/event`, `/voice/speech/envelope`, `/voice/audio/speech`, `/avatar/tts/audio`, состояние провайдеров; звук — `sounddevice` |
-| `command_node` | `src/rob_box_voice/rob_box_voice/command_node.py` | `/dialog/intent` (`:49`) | `/cmd_vel_voice`, `/voice/command/intent`, `/voice/command/feedback` (`:52-58`) |
+| `command_node` | `src/rob_box_voice/rob_box_voice/command_node.py` | `/dialog/intent` (`:52`) | отмена целей Nav2 (`<действие>/_action/cancel_goal`), `/voice/command/intent`, `/voice/command/feedback` (`:55-56`); издатель `/cmd_vel_voice` (`:61`) заведён, но никто в него не пишет |
 | `led_node` | `src/rob_box_voice/rob_box_voice/led_node.py` | `/dialog/turn_event`, `/dialog/session`, `/audio/direction` (`:169-177`) | `/voice/expression/event` (`:164`) |
 | `sound_node` | `src/rob_box_voice/rob_box_voice/sound_node.py` | `/voice/expression/request`, `/voice/sound/trigger`, `/dialog/session` (`:67-88`) | `/voice/sound/event`, `/voice/expression/event` (`:99-101`) |
 | `face_node` (Vision Pi, `led-matrix`) | `src/rob_box_animations/rob_box_animations/face_node.py` | `/voice/expression/request`, `/voice/speech/envelope`, `/dialog/session` (`:143-149`) | `ExpressionEvent{executor=face}` |
