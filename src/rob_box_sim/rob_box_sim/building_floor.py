@@ -249,6 +249,13 @@ ITEM_COLORS: dict[str, str] = {
     "column": "1 1 0.97 1",
     "stand": "0.85 0.15 0.12 1",
 }
+# Чем мебель назовёт детектор робота (COCO) — тоже по виду предмета (#4369). Шкафов, полок и стоек он не знает.
+ITEM_CLASSES: dict[str, str] = {
+    "desk": "dining table",
+    "desks": "dining table",
+    "table": "dining table",
+    "sinks": "sink",
+}
 
 # Точки вне кабинетов (координаты мира, yaw в радианах).
 EXTRA_POINTS: tuple[NamedPoint, ...] = (
@@ -368,8 +375,23 @@ def floor_boxes() -> list[Box]:
     return boxes
 
 
+def _kind(name: str) -> str:
+    """Вид предмета — первое слово имени: ``desks_1`` → ``desks``."""
+    return name.split("_")[0]
+
+
+def item_classes() -> dict[str, str]:
+    """Класс детектора у мебели кабинетов, которую он узнаёт. Ключи — имена коробок ``floor_boxes``."""
+    return {
+        box.name: ITEM_CLASSES[_kind(item.name)]
+        for room in ROOMS
+        for item, box in zip(room.items, _items(room))
+        if _kind(item.name) in ITEM_CLASSES
+    }
+
+
 def _item_color(name: str) -> str:
-    kind = name.split("_")[0]
+    kind = _kind(name)
     if kind not in ITEM_COLORS:
         raise ValueError(f"предмету {name!r} не назначен цвет: добавь вид {kind!r} в ITEM_COLORS")
     return ITEM_COLORS[kind]

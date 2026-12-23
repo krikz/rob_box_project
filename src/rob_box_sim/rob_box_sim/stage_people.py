@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from rob_box_sim.geometry2d import Box, Pose2D, signed_distance
+from rob_box_sim.robot_camera import CAMERA, CAMERA_ASPECT, CAMERA_HFOV, CAMERA_TILT, CAMERA_Z
 
 from rob_box_sim import building_floor as bf
 from rob_box_sim import stage_interior, stage_mesh
@@ -76,14 +77,6 @@ SIT_BACK = 0.22
 SIT_FRONT = 0.52
 SIT_WIDTH = 0.5
 
-#: Передняя камера робота (rob_box.xacro: макрос oak_d_camera на base_link и сенсор oak_rgb_sensor): место
-#: относительно центра робота, высота над полом, наклон оси вверх (проставка 15°, camera_mount_tilt_deg, #5790) и поле
-#: зрения. Тест сверяет числа с xacro.
-CAMERA_X = -0.1079
-CAMERA_Z = 0.1143 + 0.4567
-CAMERA_TILT = math.radians(15.0)
-CAMERA_HFOV = 1.2165
-CAMERA_ASPECT = 16 / 9
 #: Запас кадра: манекен «виден», если до края кадра остаётся эта доля половины поля зрения.
 VIEW_MARGIN = 0.05
 #: Где робот может встать вместо точки кабинета: допуск цели Nav2 по месту и по курсу (nav2_params.yaml:
@@ -352,9 +345,8 @@ def camera_blind_to(figure: Figure, robot: Pose2D, obstacles: Sequence[Box]) -> 
     камеры к голове и к груди не упирается в мебель, стену или другого манекена. Ноги может закрывать парта.
     ``obstacles`` - стены, мебель и коллизии остальных манекенов.
     """
-    camera_x = robot.x + CAMERA_X * math.cos(robot.yaw)
-    camera_y = robot.y + CAMERA_X * math.sin(robot.yaw)
-    dx, dy = figure.x - camera_x, figure.y - camera_y
+    camera = robot.compose(CAMERA)
+    dx, dy = figure.x - camera.x, figure.y - camera.y
     forward = dx * math.cos(robot.yaw) + dy * math.sin(robot.yaw)
     left = -dx * math.sin(robot.yaw) + dy * math.cos(robot.yaw)
     if forward < 0.5:
@@ -373,16 +365,16 @@ def camera_blind_to(figure: Figure, robot: Pose2D, obstacles: Sequence[Box]) -> 
         box
         for box in obstacles
         if box.name != figure.name
-        and min(camera_x, figure.x) - 1.0 <= box.cx + max(box.sx, box.sy) / 2
-        and box.cx - max(box.sx, box.sy) / 2 <= max(camera_x, figure.x) + 1.0
-        and min(camera_y, figure.y) - 1.0 <= box.cy + max(box.sx, box.sy) / 2
-        and box.cy - max(box.sx, box.sy) / 2 <= max(camera_y, figure.y) + 1.0
+        and min(camera.x, figure.x) - 1.0 <= box.cx + max(box.sx, box.sy) / 2
+        and box.cx - max(box.sx, box.sy) / 2 <= max(camera.x, figure.x) + 1.0
+        and min(camera.y, figure.y) - 1.0 <= box.cy + max(box.sx, box.sy) / 2
+        and box.cy - max(box.sx, box.sy) / 2 <= max(camera.y, figure.y) + 1.0
     ]
     steps = max(2, int(math.hypot(dx, dy) / 0.02))
     for part, target_z in targets:
         for step in range(1, steps):
             t = step / steps
-            x, y, z = camera_x + dx * t, camera_y + dy * t, CAMERA_Z + (target_z - CAMERA_Z) * t
+            x, y, z = camera.x + dx * t, camera.y + dy * t, CAMERA_Z + (target_z - CAMERA_Z) * t
             for box in near:
                 if box.height > z and _inside(box, x, y):
                     return f"{part} закрыта: {box.name}"

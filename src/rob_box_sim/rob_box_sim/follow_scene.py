@@ -21,12 +21,9 @@ from rob_box_mcp_tools.core import approach as ap
 from rob_box_mcp_tools.core import follow as fl
 
 from rob_box_sim.geometry2d import Box, Point, Pose2D, signed_distance, wrap_angle
+from rob_box_sim.robot_camera import CAMERA, CAMERA_HFOV, CAMERA_Z
 from rob_box_sim.walking_person import PERSON_RADIUS_M
 
-# OAK-D в base_footprint и её поле зрения - из rob_box.xacro (сверяет tests/unit/sim/test_sim_follow_scene.py).
-CAMERA = Pose2D(-0.1079, -0.0002)
-CAMERA_Z = 0.571
-CAMERA_HALF_FOV = 1.2165 / 2.0
 CAMERA_RANGE_M = 8.0
 # Наблюдений человека на роботе - 2 в секунду (стенд HIL 16.12.2026, core/follow.py). Задержка от кадра до точки -
 # допущение: OAK-D, YOLO на Hailo, сеть между платами.
@@ -55,7 +52,7 @@ def visible(robot: Pose2D, person: Point, boxes: Sequence[Box]) -> bool:
     """Видит ли камера робота человека: дальность, поле зрения, стены между ними."""
     eye = robot.compose(CAMERA)
     dx, dy = person[0] - eye.x, person[1] - eye.y
-    if math.hypot(dx, dy) > CAMERA_RANGE_M or abs(wrap_angle(math.atan2(dy, dx) - eye.yaw)) > CAMERA_HALF_FOV:
+    if math.hypot(dx, dy) > CAMERA_RANGE_M or abs(wrap_angle(math.atan2(dy, dx) - eye.yaw)) > CAMERA_HFOV / 2.0:
         return False
     ray = [(eye.x, eye.y), person]
     return all(signed_distance(ray, box.corners()) > 0.0 for box in boxes if box.height > CAMERA_Z)
