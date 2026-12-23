@@ -29,8 +29,19 @@ JSON. Только чтение, только ``GET``.
 
 Тот же блок ``board`` есть в снимке ``/containers``. Источник — классы sysfs ``thermal`` и ``hwmon``, а не ``vcgencmd``:
 на Main (ядро 6.14) ``/dev/vcio`` нет вовсе. Чего на плате нет, того нет и в блоке: у Sound Pi нет вентилятора — нет
-``fan_*``. Раз в минуту агент печатает строку ``board: temp=73.8C fan=3/4 rpm=9520 undervoltage=0`` — Loki хранит
-по ней историю температуры плат (в Prometheus её нет: новый порт на роботе — это новые пробросы на роутере, см. #5409).
+``fan_*``.
+
+Раз в минуту агент печатает строку состояния платы (ADR-0180: это всё, что робот шлёт на площадку всегда, кроме самих
+журналов; опрос Prometheus для неё не нужен)::
+
+    board: temp=73.8C fan=3/4 rpm=9520 undervoltage=0 mem=34% load=1.25 eth=812/2310kbps wifi=1/0kbps
+    containers=8/9 bad=oak-d logs_dropped=0
+
+(одной строкой). ``eth`` и ``wifi`` — приём и отдача сетевых карт платы, среднее с прошлой строки; своей сети у
+контейнеров робота нет, все сидят в сети хоста. ``containers`` — сколько контейнеров проекта работает и не
+``unhealthy``, ``bad`` — остальные по именам (есть только при неполадке), ``logs_dropped`` — сколько строк журнала
+promtail этой платы выбросил с запуска: сверх потолка на контейнер или по отказу Loki. Строки, снятые отбором
+намеренно, туда не входят.
 
 Слово прошивки ``…:firmware/get_throttled`` агент не читает. Ядро помечает его устаревшим: первое чтение после
 загрузки печатает ``WARNING … get_throttled_show`` со стеком и ставит ядру флаг taint ``W`` (21.12, все три платы).
@@ -51,8 +62,9 @@ import socket
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 DOCKER_SOCKET = "/var/run/docker.sock"
 PROJECT_LABEL = "com.docker.compose.project"
@@ -66,12 +78,25 @@ BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 ID_LENGTH = 12
 #: Корень sysfs. У контейнера он тот же, что у хоста (только чтение).
 SYS_ROOT = "/sys"
+#: Память и нагрузка: ``/proc`` контейнера показывает числа всей платы.
+PROC_ROOT = "/proc"
+#: ``/sys/class/net/<имя>/type`` у ethernet и wifi; у ``can0`` — 280.
+NET_TYPE_ETHERNET = "1"
+#: Метрики promtail этой же платы: сеть у него и у агента — хоста.
+PROMTAIL_METRICS = "http://127.0.0.1:9080/metrics"
 #: Строка ``board: …`` в журнал агента — раз в столько секунд: 1440 строк в сутки на плату.
 BOARD_LOG_EVERY_S = 60.0
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 #: Строки лога zenoh, которые rmw печатает в stdout любой пробы: к причине отказа они не относятся.
 _NOISE = re.compile(r"zenoh_config|zenoh::|ThreadId\(")
+#: Счётчики потерянных строк promtail: потолок ``limit`` и пачки, от которых Loki отказался. Счётчики намеренного
+#: отбора (``drop`` со своим ``drop_counter_reason``) сюда не попадают.
+_LINES_LOST = re.compile(
+    r'^(?:logentry_dropped_lines_total\{reason="ratelimit_drop_stage"\}'
+    r"|promtail_dropped_entries_total\{[^}]*\}) (\S+)$",
+    re.MULTILINE,
+)
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -206,22 +231,136 @@ def read_board(root: str = SYS_ROOT) -> Dict[str, Any]:
     return board
 
 
+def read_load(root: str = PROC_ROOT) -> Dict[str, Any]:
+    """Занятая память платы (%) и нагрузка за минуту. Не прочлось — поля нет."""
+    load: Dict[str, Any] = {}
+    memory = dict(re.findall(r"^(\w+):\s+(\d+) kB$", _read_sys(os.path.join(root, "meminfo")), re.MULTILINE))
+    total = int(memory.get("MemTotal", 0))
+    if total and "MemAvailable" in memory:
+        load["mem_pct"] = round(100.0 * (total - int(memory["MemAvailable"])) / total)
+    average = re.match(r"\d+\.\d+", _read_sys(os.path.join(root, "loadavg")))
+    if average:
+        load["load_1m"] = float(average.group(0))
+    return load
+
+
+def read_traffic(root: str = SYS_ROOT) -> Dict[str, Tuple[int, int]]:
+    """Байты сетевых карт платы с её загрузки: ``{"eth": (принято, отдано), "wifi": …}``.
+
+    Считаем только настоящие карты (у них есть ``device``): мосты и пары docker повторили бы тот же обмен.
+    """
+    traffic: Dict[str, Tuple[int, int]] = {}
+    for card in _children(os.path.join(root, "class", "net")):
+        if not os.path.exists(os.path.join(card, "device")):
+            continue
+        received = _number(_read_sys(os.path.join(card, "statistics", "rx_bytes")))
+        sent = _number(_read_sys(os.path.join(card, "statistics", "tx_bytes")))
+        if _read_sys(os.path.join(card, "type")) != NET_TYPE_ETHERNET or received is None or sent is None:
+            continue
+        kind = "wifi" if os.path.exists(os.path.join(card, "wireless")) else "eth"
+        already = traffic.get(kind, (0, 0))
+        traffic[kind] = (already[0] + received, already[1] + sent)
+    return traffic
+
+
+class TrafficRate:
+    """Приём и отдача платы, кбит/с: среднее между двумя вызовами. Сравнить не с чем — поля нет."""
+
+    def __init__(
+        self,
+        read: Callable[[], Dict[str, Tuple[int, int]]] = read_traffic,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._read = read
+        self._clock = clock
+        self._last: Dict[str, Tuple[float, int, int]] = {}
+
+    def __call__(self) -> Dict[str, Any]:
+        now = self._clock()
+        rates: Dict[str, Any] = {}
+        for kind, (received, sent) in self._read().items():
+            then, received_then, sent_then = self._last.get(kind, (now, 0, 0))
+            self._last[kind] = (now, received, sent)
+            # Счётчик меньше прошлого — карта переподключилась и считает с нуля.
+            if now > then and received >= received_then and sent >= sent_then:
+                kbps = 8 / 1000 / (now - then)
+                rates[f"{kind}_kbps"] = (round((received - received_then) * kbps), round((sent - sent_then) * kbps))
+        return rates
+
+
+def count_containers(items: Iterable[Mapping[str, Any]], project: str) -> Dict[str, Any]:
+    """Сколько контейнеров проекта всего и какие не в порядке: не ``running`` или ``unhealthy``."""
+    total = 0
+    bad = []
+    for item in items:
+        if (item.get("Labels") or {}).get(PROJECT_LABEL) != project:
+            continue
+        total += 1
+        if item.get("State") != "running" or "(unhealthy)" in str(item.get("Status") or ""):
+            bad.append(str((item.get("Names") or ["?"])[0]).lstrip("/"))
+    return {"containers": total, "containers_bad": sorted(bad)}
+
+
+def lines_lost(metrics: str) -> int:
+    """Сколько строк журнала promtail потерял с запуска — по его ``/metrics``."""
+    return sum(int(float(value)) for value in _LINES_LOST.findall(metrics))
+
+
+def fetch_text(url: str, timeout: float = 3.0) -> str:
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def read_state(
+    project: str,
+    traffic: Callable[[], Dict[str, Any]],
+    get: Callable[[str], Any] = docker_get,
+    fetch: Callable[[str], str] = fetch_text,
+    board: Callable[[], Dict[str, Any]] = read_board,
+    load: Callable[[], Dict[str, Any]] = read_load,
+) -> Dict[str, Any]:
+    """Всё для строки ``board: …``. Молчит docker или promtail — нет только их полей: плата отвечает о себе сама."""
+    state = {**board(), **load(), **traffic()}
+    try:
+        state.update(count_containers(get("/containers/json?all=1"), project))
+    except Exception:  # noqa: BLE001 — любая ошибка docker: в строке будет ``containers=-``
+        pass
+    try:
+        state["logs_dropped"] = lines_lost(fetch(PROMTAIL_METRICS))
+    except Exception:  # noqa: BLE001 — promtail не поднят (профиль monitoring): ``logs_dropped=-``
+        pass
+    return state
+
+
+def _traffic_field(kind: str, rate: Optional[Tuple[int, int]]) -> str:
+    return f"{kind}={rate[0]}/{rate[1]}kbps" if rate else f"{kind}=-"
+
+
 def format_board(board: Mapping[str, Any]) -> str:
-    """Строка для журнала и Loki: ``board: temp=71.6C fan=3/4 rpm=9273 undervoltage=0``; чего нет — ``-``."""
+    """Строка состояния платы для журнала и Loki (вид — в начале файла); чего нет — ``-``."""
     temp = f"{board['temp_c']}C" if "temp_c" in board else "-"
     fan = f"{board['fan_state']}/{board['fan_state_max']}" if "fan_state" in board else "-"
     under_voltage = board.get("under_voltage")
+    bad = board.get("containers_bad") or []
+    containers = f"{board['containers'] - len(bad)}/{board['containers']}" if "containers" in board else "-"
     parts = [
         f"temp={temp}",
         f"fan={fan}",
         f"rpm={board.get('fan_rpm', '-')}",
         f"undervoltage={'-' if under_voltage is None else int(bool(under_voltage))}",
+        f"mem={board['mem_pct']}%" if "mem_pct" in board else "mem=-",
+        f"load={board.get('load_1m', '-')}",
+        _traffic_field("eth", board.get("eth_kbps")),
+        _traffic_field("wifi", board.get("wifi_kbps")),
+        f"containers={containers}",
+        *([f"bad={','.join(bad)}"] if bad else []),
+        f"logs_dropped={board.get('logs_dropped', '-')}",
     ]
     return "board: " + " ".join(parts)
 
 
 def log_board_forever(
-    read: Callable[[], Mapping[str, Any]] = read_board,
+    read: Callable[[], Mapping[str, Any]],
     every: float = BOARD_LOG_EVERY_S,
     sleep: Callable[[float], None] = time.sleep,
     ticks: Optional[int] = None,
@@ -310,7 +449,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     hil_lock = os.environ.get("HEALTH_AGENT_HIL_LOCK", "")
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(host, project, hil_lock))
     print(f"container_agent: host={host} project={project} port={port} hil_lock={hil_lock or '-'}", flush=True)
-    threading.Thread(target=log_board_forever, name="board-log", daemon=True).start()
+    traffic = TrafficRate()
+    threading.Thread(
+        target=log_board_forever, args=(lambda: read_state(project, traffic),), name="board-log", daemon=True
+    ).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,7 +1,7 @@
 {
   "uid": "rob_box_boards",
-  "title": "Платы: температура, вентилятор, питание",
-  "description": "#5409: строка «board: …» агента здоровья раз в минуту на каждой плате (container_agent.py). Пороги сторожа: горячо ≥ 80 °C дольше 5 мин, остыла < 75 °C. Runbook: docs/runbooks/container-health-alert.md.",
+  "title": "Платы: температура, питание, память, контейнеры",
+  "description": "#5409, ADR-0180: строка «board: …» агента здоровья раз в минуту на каждой плате (container_agent.py). Пороги сторожа: горячо ≥ 80 °C дольше 5 мин, остыла < 75 °C. Runbook: docs/runbooks/container-health-alert.md.",
   "tags": [
     "rob_box",
     "health",
@@ -83,8 +83,8 @@
             "type": "loki",
             "uid": "Loki"
           },
-          "expr": "avg_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"temp=(?P<temp>[0-9.]+)C\" | unwrap temp | __error__=\"\" [$__interval]) by (host)",
-          "legendFormat": "{{host}}",
+          "expr": "avg_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"temp=(?P<temp>[0-9.]+)C\" | unwrap temp | __error__=\"\" [$__interval]) by (robot, host)",
+          "legendFormat": "{{robot}} {{host}}",
           "queryType": "range"
         }
       ]
@@ -136,8 +136,8 @@
             "type": "loki",
             "uid": "Loki"
           },
-          "expr": "max_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"fan=(?P<fan>[0-9]+)/\" | unwrap fan | __error__=\"\" [$__interval]) by (host)",
-          "legendFormat": "{{host}}",
+          "expr": "max_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"fan=(?P<fan>[0-9]+)/\" | unwrap fan | __error__=\"\" [$__interval]) by (robot, host)",
+          "legendFormat": "{{robot}} {{host}}",
           "queryType": "range"
         }
       ]
@@ -188,8 +188,8 @@
             "type": "loki",
             "uid": "Loki"
           },
-          "expr": "avg_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"rpm=(?P<rpm>[0-9]+)\" | unwrap rpm | __error__=\"\" [$__interval]) by (host)",
-          "legendFormat": "{{host}}",
+          "expr": "avg_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"rpm=(?P<rpm>[0-9]+)\" | unwrap rpm | __error__=\"\" [$__interval]) by (robot, host)",
+          "legendFormat": "{{robot}} {{host}}",
           "queryType": "range"
         }
       ]
@@ -240,8 +240,8 @@
             "type": "loki",
             "uid": "Loki"
           },
-          "expr": "sum by (host) (count_over_time({container=~\"health-agent.*\"} |= \"undervoltage=1\" [$__interval]))",
-          "legendFormat": "{{host}}",
+          "expr": "sum by (robot, host) (count_over_time({container=~\"health-agent.*\"} |= \"undervoltage=1\" [$__interval]))",
+          "legendFormat": "{{robot}} {{host}}",
           "queryType": "range"
         }
       ]
@@ -280,10 +280,251 @@
       ]
     },
     {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Занятая память, %",
+      "description": "MemTotal − MemAvailable, доля от всей памяти платы. Линия — 85 %.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 25
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 85
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"mem=(?P<mem>[0-9]+)%\" | unwrap mem | __error__=\"\" [$__interval]) by (robot, host)",
+          "legendFormat": "{{robot}} {{host}}",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Нагрузка за минуту (load average)",
+      "description": "Сколько задач ждёт процессор. У платы 4 ядра — линия на 4.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 25
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 4
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"load=(?P<load>[0-9.]+)\" | unwrap load | __error__=\"\" [$__interval]) by (robot, host)",
+          "legendFormat": "{{robot}} {{host}}",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Контейнеры не в порядке: минут с bad=…",
+      "description": "Сколько минутных строк за интервал назвали контейнер не running или unhealthy. Имена — в строках ниже. Ноль — норма.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 33
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 2,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "sum by (robot, host) (count_over_time({container=~\"health-agent.*\"} |= \"board: \" |= \" bad=\" [$__interval]))",
+          "legendFormat": "{{robot}} {{host}}",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Выброшено строк журнала с запуска promtail",
+      "description": "logs_dropped: строки сверх потолка на контейнер и те, от которых отказался Loki. Полный журнал — на плате: docker logs. Ноль — норма.",
+      "datasource": {
+        "type": "loki",
+        "uid": "Loki"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "max_over_time({container=~\"health-agent.*\"} |= \"board: \" | regexp \"logs_dropped=(?P<lost>[0-9]+)\" | unwrap lost | __error__=\"\" [$__interval]) by (robot, host)",
+          "legendFormat": "{{robot}} {{host}}",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
       "id": 6,
       "type": "logs",
       "title": "Строки агентов «board: …»",
-      "description": "Сырые строки агентов здоровья трёх плат.",
+      "description": "Сырые строки агентов здоровья трёх плат и площадки.",
       "datasource": {
         "type": "loki",
         "uid": "Loki"
@@ -292,7 +533,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 25
+        "y": 40
       },
       "options": {
         "showTime": true,

@@ -67,7 +67,8 @@ _LAUNCH_STEMS = "|".join(re.escape(s.strip(" ,«")) for s in LAUNCH_PHRASE_STEMS
 CLAIM_RULES: Tuple[Rule, ...] = (
     Rule("music_launch", "claim", _re(rf"(?:{_LAUNCH_STEMS}|\bвключаю\b|\bставлю\b|\bзапускаю (?:трек|музык|песн))"), MUSIC_TOOLS),
     Rule("animation_show", "claim", _re(r"\b(?:показываю|запускаю|включаю) анимаци"), ANIMATION_TOOLS),
-    Rule("memory_saved", "claim", _re(r"\b(?:записал[аи]?|запомнил[аи]?|сохранил[аи]?)\b"), MEMORY_TOOLS),
+    # «Не запомнил: …» — честный отказ тула фразой кода, а не отчёт об исполнении.
+    Rule("memory_saved", "claim", _re(r"(?<!\bне )\b(?:записал[аи]?|запомнил[аи]?|сохранил[аи]?)\b"), MEMORY_TOOLS),
     Rule("voice_changed", "claim", _re(r"\b(?:говорю голосом|голос установлен|переключил голос)"), VOICE_TOOLS),
     Rule("generate_denied", "denial", _re(r"сгенерир\w+ (?:\w+ ){0,4}не может|сгенери\w+ (?:\w+ ){0,4}не может|генерац\w+ (?:\w+ ){0,3}недоступн"), GENERATE_TOOLS),
     Rule("music_denied", "denial", _re(r"ничего не заиграло|мелодию не запускал|не удалось включить"), MUSIC_TOOLS),

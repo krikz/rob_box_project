@@ -90,9 +90,16 @@ cd ~/rob_box_project/docker/vision
 
 - **CPU:** Использование процессора по контейнерам
 - **Память:** RAM, swap, cache
-- **Сеть:** RX/TX throughput, пакеты, ошибки
-- **Диск:** I/O операции, throughput
-- **Процессы:** Количество процессов/треды
+
+Остальное выключено (`--enable_metrics=cpu,memory`): выдача уходит с робота по радио, а сеть, диск и процессы никто
+не читал. Что робот отправляет всегда, что лежит на плате до запроса и что есть только в лаборатории —
+[ADR-0180](../adr/0180-observability-budget-over-radio.md).
+
+### Состояние платы (агент здоровья)
+
+Раз в минуту агент каждой платы пишет в журнал строку `board: …`: температура, вентилятор, просадка питания, память,
+нагрузка, сеть, сколько контейнеров в порядке. Поля и запросы —
+[container-health-alert.md](../runbooks/container-health-alert.md), раздел «Состояние платы».
 
 ### Логи (Promtail + Loki)
 
@@ -151,12 +158,6 @@ rate(container_cpu_usage_seconds_total{container_label_logging="promtail"}[5m]) 
 
 # Использование памяти (MB)
 container_memory_usage_bytes{container_label_logging="promtail"} / 1024 / 1024
-
-# Network RX throughput (MB/s)
-rate(container_network_receive_bytes_total[5m]) / 1024 / 1024
-
-# Network TX throughput (MB/s)
-rate(container_network_transmit_bytes_total[5m]) / 1024 / 1024
 ```
 
 ### Создание дашбордов
@@ -223,8 +224,10 @@ docker volume rm main_prometheus-data main_loki-data main_grafana-data
 
 ### Сетевой трафик
 
-- **Vision Pi → Main Pi (Promtail):** ~50-200 KB/s
-- **Main Pi → Prometheus (scraping):** ~10-50 KB/s
+Измерено 23.12.2026, три платы вместе ([ADR-0180](../adr/0180-observability-budget-over-radio.md)):
+
+- **Журналы, платы → площадка (Promtail):** 1,4 кбит/с в покое, 2,4 — когда робот говорит и играет музыку
+- **Опрос метрик, площадка → платы (Prometheus, раз в 30 с):** ≈8 кбит/с
 
 ## Диагностика
 
@@ -308,8 +311,8 @@ docker logs promtail-vision
 
 **Решение:**
 ```bash
-# Увеличьте интервал сбора метрик в prometheus.yml
-scrape_interval: 30s  # было 15s
+# Увеличьте интервал задания robot в docker/monitoring/config/prometheus.yml
+scrape_interval: 60s  # сейчас 30s
 
 # Увеличьте housekeeping interval cAdvisor
 --housekeeping_interval=60s  # было 30s
