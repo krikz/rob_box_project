@@ -3,13 +3,13 @@
 #
 #   bash docker/vision/scripts/trial_checks.sh [--seconds N]
 #
-# Запускать на Vision Pi после подъёма стека, выждав 2 минуты (льготный срок сторожа кадров OAK-D). Только чтение:
-# docker ps/inspect/logs/stats и короткие команды ROS через /ros_scripts/ros_tool.sh — клиент роутера платы, следа в
-# узлах не оставляет (#6420). Ничего не перезапускает и не пишет.
+# Запускать на Vision Pi (или с ПК: `ssh … 'bash -s' < скрипт`) через 2 минуты после подъёма стека. Только чтение:
+# docker ps/inspect/logs, счётчики cgroup и короткие команды ROS через /ros_scripts/ros_tool.sh — клиент роутера платы,
+# следа в узлах не оставляет (#6420). Ничего не перезапускает и не пишет.
 #
 # Строка на каждую проверку раздела 4.2: «[N] что: PASS|WARN|FAIL|INFO — подробности». PASS и FAIL — норма и отказ
 # раздела; WARN — не норма, но и не повод к откату; INFO — записать или судить глазами (сцена с человеком и меткой,
-# частота IMU, нагрузка). --seconds — окно `ros2 topic hz` (по умолчанию 10 с); весь прогон — около двух минут.
+# частота IMU, нагрузка). --seconds — окно частот и нагрузки (по умолчанию 10 с); весь прогон — около двух минут.
 # Код выхода 1, если есть FAIL, иначе 0.
 set -uo pipefail
 
@@ -27,7 +27,9 @@ PLATFORM_SERVICES=(zenoh-router-vision health-agent-vision)
 # Поза метки и глубина стерео в её точке расходятся больше — WARN (на роботе 21.12 с меткой верного размера −0,5 %).
 TAG_DEPTH_MAX_PERCENT=10
 # [11] Плата (#4533): список лишних служб — тот же, по которому их маскирует выкатка (sync_host_files.sh, шаг 13).
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# Поданный с ПК в `bash -s` скрипт своего места не знает — список берётся из чекаута платы.
+SELF="${BASH_SOURCE[0]:-$HOME/rob_box_project/docker/vision/scripts/trial_checks.sh}"
+REPO_ROOT="$(cd "$(dirname "$SELF")/../../.." 2>/dev/null && pwd)"
 MASKED_UNITS_FILE="${MASKED_UNITS_FILE:-$REPO_ROOT/host/vision/masked-units.txt}"
 BOOT_TRACE_DIR="${BOOT_TRACE_DIR:-/var/log/robbox/boot-trace}"
 
@@ -442,7 +444,10 @@ check_host() {
     boot=$(systemd-analyze 2> /dev/null | head -n 1 | sed -n 's/^Startup finished in //p' | sed 's/[[:space:]]*$//')
     last=$(find "$BOOT_TRACE_DIR" -maxdepth 1 -name '*.csv' 2> /dev/null | sort | tail -n 1)
     details="старт ${boot:-не закончен или не прочитан}; запись загрузки ${trace:-нет}, последняя ${last:+${last##*/}}${last:-—}"
-    if [ -n "$unmasked" ]; then
+    if [ ! -f "$MASKED_UNITS_FILE" ]; then
+        level=WARN
+        details="списка лишних служб нет (${MASKED_UNITS_FILE}) — маска не проверена; $details"
+    elif [ -n "$unmasked" ]; then
         level=WARN
         details="не замаскированы${unmasked} — sync_host_files.sh --role vision --apply; $details"
     fi
@@ -478,11 +483,40 @@ record_transports() {
     verdict — "транспорты камер (записать)" INFO "$summary (норма с #6573 — 0)"
 }
 
+# Нагрузка — средняя за окно: прирост usage_usec в cgroup контейнера (v2, читается без sudo). Снимок `docker stats` —
+# одна секунда, а за минуту покоя такие секунды у vision-face — от 16 до 40 % ядра, окна по 10 с — от 19 до 23 (24.12).
+CGROUP_ROOT="${CGROUP_ROOT:-/sys/fs/cgroup}"
+
+cpu_usec() {
+    # cpu_usec <cpu.stat>: процессорное время контейнера, мкс; пусто — счётчика нет.
+    awk '$1 == "usage_usec" {print $2}' "$1" 2>/dev/null
+}
+
 record_load() {
-    local stats temp
-    stats=$(docker stats --no-stream --format '{{.Name}}={{.CPUPerc}}' "${VISION_SERVICES[@]}" 2>/dev/null | tr '\n' ' ')
+    local name id i from spent after load="" temp
+    local -a files=() before=()
+    for name in "${VISION_SERVICES[@]}"; do
+        id=$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null)
+        files+=("$CGROUP_ROOT/system.slice/docker-$id.scope/cpu.stat")
+    done
+    from=$(date +%s%N)
+    for i in "${!files[@]}"; do
+        before[i]=$(cpu_usec "${files[i]}")
+    done
+    sleep "$WINDOW"
+    spent=$((($(date +%s%N) - from) / 1000))
+    for i in "${!files[@]}"; do
+        after=$(cpu_usec "${files[i]}")
+        # Счётчик пошёл сначала — контейнер перезапустился в окне: доли нет.
+        if [ -n "${before[i]}" ] && [ -n "$after" ] && [ "$after" -ge "${before[i]}" ]; then
+            load+="${VISION_SERVICES[i]} $(((after - before[i]) * 100 / spent)) %, "
+        else
+            load+="${VISION_SERVICES[i]} ?, "
+        fi
+    done
     temp=$(vcgencmd measure_temp 2>/dev/null || echo 'temp=?')
-    verdict — "нагрузка (записать)" INFO "${stats:-docker stats не ответил} $temp (oak-d на Humble — 75–81 % ядра; температура ниже 75 °C)"
+    verdict — "нагрузка (записать)" INFO \
+        "за $WINDOW с, доля ядра: ${load%, }; $temp (oak-d на Humble — 75–81 %; температура ниже 75 °C)"
 }
 
 printf 'Vision Pi, первое испытание Lyrical (раздел 4.2), %s, окно hz %s с\n' "$(date -u '+%Y-%m-%d %H:%M:%SZ')" "$WINDOW"

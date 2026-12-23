@@ -301,8 +301,11 @@ AprilTag в поле OAK-D. Составил Сокол (20.12.2026).
 | 10 | LED-лицо | `docker logs led-matrix --since 2m 2>&1 \| grep face.metrics`; глазами — матрица | лицо на матрице; `fps≈25`; сцены сменяются (`wakeup → idle_stare → …`) | матрица тёмная/мусор; нет `/dev/spidev0.0` на хосте; в журнале `Failed to open SPI device` (печатает библиотека pi5neo и идёт дальше — драйвер всё равно пишет «LED matrix initialized»; в наборах до `PYTHONUNBUFFERED=1` в compose (20.12.2026) строка могла появиться только при остановке), `Failed to initialize LED matrix`, `Error displaying`, `Running in simulation mode`; нет `face.metrics` |
 | 11 | плата: лишние службы и запись загрузки (#4533) | на хосте `systemctl is-enabled` по списку `host/vision/masked-units.txt` и `robbox-boot-trace.service`; `systemd-analyze` — время последнего старта; `ls /var/log/robbox/boot-trace/` | службы из списка `masked` (их маскирует выкатка, шаг 13 `sync_host_files.sh`), запись загрузки `enabled`; **записать время старта** (21.12 до маски — 8 мин 51 с) | отката нет: `WARN` — `sync_host_files.sh --role vision --apply` (карта перепрошита или маску сняли руками) |
 
-Записать, не критерий отката: `docker stats --no-stream` (`oak-d` на Humble — 75–81 % ядра; 20.12: Humble 69,9 %,
-Lyrical 51,6–66,6 %), `vcgencmd measure_temp` (ниже 75 °C; 20.12 — 69,2–69,7 °C), частоту IMU (20.12: Lyrical 224,8–232,3 Гц,
+Записать, не критерий отката: нагрузку — доля одного ядра за окно `--seconds`, прирост `usage_usec` в cgroup
+контейнеров, печатает `trial_checks.sh` (`oak-d` на Humble — 75–81 %; 20.12: Humble 69,9 %, Lyrical 51,6–66,6 %; 24.12,
+набор №14 в покое: `oak-d` 37 %, `led-matrix` 23 %, `vision-face` 20 %, `ceiling-camera` 17 %, `vision-hailo` 16 %).
+Снимок `docker stats --no-stream` для сравнения не годится: это одна секунда, у `vision-face` в покое — от 16 до 40 %.
+Ещё записать `vcgencmd measure_temp` (ниже 75 °C; 20.12 — 69,2–69,7 °C), частоту IMU (20.12: Lyrical 224,8–232,3 Гц,
 Humble 246,8 Гц — Мотору для `imu_filter_madgwick`), поле зрения цветного кадра против того же вида на Humble
 (20.12: `camera_info` fx 919,1 против 1007,2 на Humble — v3 с `i_resize_mode: CROP` берёт всю ширину сенсора, v2 в
 режиме 1080P брал середину 1920 из 2104 точек; поле зрения шире — 69,7° × 42,8° против 64,9° × 39,3°, предметы в кадре

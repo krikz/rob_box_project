@@ -39,6 +39,11 @@ case "$1" in
         ;;
     inspect)
         name="${*: -1}"
+        # `docker inspect -f '{{.Id}}'`: по нему скрипт находит cgroup контейнера.
+        if [[ "$*" == *'{{.Id}}'* ]]; then
+            echo "id-$name"
+            exit 0
+        fi
         # `docker inspect -f '{{.State.StartedAt}}'`: время старта из $FAKE_DIR/started_<имя>; без файла — общий ответ
         # ниже (не время — скрипт читает журнал целиком, как раньше).
         if [[ "$*" == *StartedAt* ]] && [ -f "$FAKE_DIR/started_$name" ]; then
@@ -70,10 +75,18 @@ case "$1" in
         [ -f "$FAKE_DIR/logs_$name" ] || exit 0
         exec cat "$FAKE_DIR/logs_$name"  # читатель ушёл раньше конца — SIGPIPE, как у настоящего docker
         ;;
-    stats)
-        echo "oak-d=78.12%"
-        ;;
 esac
+"""
+
+
+FAKE_SLEEP = r"""#!/bin/bash
+# Пока скрипт ждёт окно нагрузки, контейнеры работают: $FAKE_DIR/cpu_after/<id>.stat ложится на место их cpu.stat.
+# Само окно выдерживается, только если есть $FAKE_DIR/real_window: доля считается от прошедшего времени.
+for stat in "$FAKE_DIR"/cpu_after/*.stat; do
+    [ -f "$stat" ] && cp "$stat" "$CGROUP_ROOT/system.slice/docker-$(basename "$stat" .stat).scope/cpu.stat"
+done
+[ -f "$FAKE_DIR/real_window" ] && exec /bin/sleep "$@"
+exit 0
 """
 
 
@@ -154,11 +167,14 @@ def board(tmp_path: Path):
     # Плата (#4533): `systemctl is-enabled <служба>` отвечает из $FAKE_DIR/unit_<служба>, без файла — masked;
     # запись загрузки — enabled. `systemd-analyze` — строка старта как на Vision 22.12.
     (fake_bin / "systemctl").write_text(FAKE_SYSTEMCTL, encoding="utf-8")
+    (fake_bin / "sleep").write_text(FAKE_SLEEP, encoding="utf-8")
     (fake_bin / "systemd-analyze").write_text(
         "#!/bin/bash\necho 'Startup finished in 6.5s (kernel) + 52.1s (userspace) = 58.6s'\n", encoding="utf-8"
     )
     boot_trace = tmp_path / "boot-trace"
     boot_trace.mkdir()
+    cgroup = tmp_path / "cgroup"
+    (data / "cpu_after").mkdir()
     for tool in fake_bin.iterdir():
         tool.chmod(0o755)
 
@@ -167,8 +183,15 @@ def board(tmp_path: Path):
         (data / name).write_text(text, encoding="utf-8")
         (data / f"{name}.rc").write_text(str(rc), encoding="utf-8")
 
+    def cpu(container: str, before: int, after: int) -> None:
+        scope = cgroup / "system.slice" / f"docker-id-{container}.scope"
+        scope.mkdir(parents=True, exist_ok=True)
+        (scope / "cpu.stat").write_text(f"usage_usec {before}\nuser_usec 1\nsystem_usec 2\n", encoding="utf-8")
+        (data / "cpu_after" / f"id-{container}.stat").write_text(f"usage_usec {after}\n", encoding="utf-8")
+
     for service in SERVICES:
         (data / f"inspect_{service}").write_text(f"running|healthy|0|{TAG.format(service=service)}\n", encoding="utf-8")
+        cpu(service, 1_000_000, 1_200_000)
     for name, image in (("zenoh-router-vision", "zenoh-router-1.10.2-pr2835"), ("health-agent-vision", "led-matrix-lyrical-test-9802613")):
         (data / f"inspect_{name}").write_text(f"running|none|0|ghcr.io/krikz/rob_box:{image}\n", encoding="utf-8")
     ros("oak-d", "/camera/camera/color/image_raw", hz(5.01))
@@ -200,21 +223,30 @@ def board(tmp_path: Path):
     )
     (data / "logs_oak-d").write_text("[INFO] [oak]: Camera ready\n", encoding="utf-8")
 
-    def run(*args: str) -> subprocess.CompletedProcess:
+    def run(*args: str, home: Path | None = None) -> subprocess.CompletedProcess:
         env = dict(
             os.environ,
             PATH=f"{fake_bin}:{os.environ['PATH']}",
             FAKE_DIR=str(data),
             SPI_DEVICE=str(spi),
             BOOT_TRACE_DIR=str(boot_trace),
+            CGROUP_ROOT=str(cgroup),
         )
+        options = ["--seconds", "1", *args]
+        if home is None:
+            return subprocess.run([BASH, str(SCRIPT), *options], capture_output=True, text=True, env=env, timeout=60)
+        # С ПК: скрипт приходит на вход `bash -s`, дома у платы — её чекаут.
+        env["HOME"] = str(home)
+        text = SCRIPT.read_text(encoding="utf-8")
         return subprocess.run(
-            [BASH, str(SCRIPT), "--seconds", "1", *args], capture_output=True, text=True, env=env, timeout=60
+            [BASH, "-s", "--", *options], input=text, capture_output=True, text=True, env=env, timeout=60
         )
 
     run.data = data
     run.boot_trace = boot_trace
     run.ros = ros
+    run.cpu = cpu
+    run.cgroup = cgroup
     run.spi = spi
     return run
 
@@ -503,12 +535,53 @@ def test_unmasked_extra_service_or_disabled_boot_trace_warn_but_do_not_fail(boar
     assert ": WARN — " in line and "запись загрузки disabled, последняя —" in line
 
 
+def test_script_piped_from_a_pc_reads_the_list_of_the_board_checkout(board, tmp_path):
+    """`ssh … 'bash -s' < trial_checks.sh`: места скрипта нет — список из чекаута платы; нет и его — WARN, не PASS."""
+    result = board(home=tmp_path)
+    assert "unbound variable" not in result.stderr
+    assert ": WARN — списка лишних служб нет" in host_line(result)
+    checkout = tmp_path / "rob_box_project"
+    (checkout / "docker" / "vision" / "scripts").mkdir(parents=True)
+    (checkout / "host" / "vision").mkdir(parents=True)
+    (checkout / "host" / "vision" / "masked-units.txt").write_text("snapd.service  # не нужен\n", encoding="utf-8")
+    assert ": PASS — " in host_line(board(home=tmp_path))
+    (board.data / "unit_snapd.service").write_text("enabled\n", encoding="utf-8")
+    assert "не замаскированы snapd.service=enabled" in host_line(board(home=tmp_path))
+
+
 def test_board_row_reads_the_same_list_the_deploy_masks():
     """Строка 11 и шаг 13 выкатки берут один список служб — host/vision/masked-units.txt."""
     script = SCRIPT.read_text(encoding="utf-8")
     deploy = (REPO / "scripts" / "deploy" / "sync_host_files.sh").read_text(encoding="utf-8")
     assert "host/vision/masked-units.txt" in script
     assert 'MASKED_UNITS_SRC="$REPO/host/$role/masked-units.txt"' in deploy
+
+
+def load_line(result: subprocess.CompletedProcess) -> str:
+    return next(line for line in result.stdout.splitlines() if "нагрузка (записать)" in line)
+
+
+def test_load_is_the_share_spent_inside_the_window(board):
+    """Нагрузка — прирост процессорного времени за окно, а не секундный снимок `docker stats`."""
+    (board.data / "real_window").touch()
+    board.cpu("oak-d", 5_000_000_000, 5_000_400_000)
+    line = load_line(board())
+    shares = {name: int(share) for name, share in re.findall(r"([a-z-]+) (\d+) %", line)}
+    assert set(shares) >= set(SERVICES), line
+    # Окно 1 с плюс запуск самого sleep: доля чуть меньше 40 и 20 %.
+    assert 30 <= shares["oak-d"] <= 40, line
+    assert 15 <= shares["vision-face"] <= 20, line
+    assert "temp=61.2'C" in line
+
+
+def test_load_of_a_restarted_or_missing_container_is_unknown(board):
+    """Контейнер перезапустился в окне (счётчик пошёл сначала) или его cgroup нет — «?», не выдуманное число."""
+    board.cpu("vision-hailo", 9_000_000, 40_000)
+    shutil.rmtree(board.cgroup / "system.slice" / "docker-id-led-matrix.scope")
+    (board.data / "cpu_after" / "id-led-matrix.stat").unlink()
+    line = load_line(board())
+    assert "vision-hailo ?," in line and "led-matrix ?," in line, line
+    assert re.search(r"oak-d \d+ %", line), line
 
 
 def test_bad_argument_prints_usage():
