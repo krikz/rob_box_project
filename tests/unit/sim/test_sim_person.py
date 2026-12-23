@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 import yaml
+from follow_modules import follow_scene
+from rob_box_sim.geometry2d import SIM_LIDAR_Z
+
+from rob_box_sim import walking_person
 
 REPO = Path(__file__).resolve().parents[3]
 SIM_PACKAGE = REPO / "src" / "rob_box_sim"
-sys.path.insert(0, str(SIM_PACKAGE))
-
-from rob_box_sim import walking_person  # noqa: E402
-from rob_box_sim.follow_scene import CAMERA_Z  # noqa: E402
-from rob_box_sim.geometry2d import SIM_LIDAR_Z  # noqa: E402
-
 MODEL = ET.parse(SIM_PACKAGE / "config" / "person.sdf").find("model")
 BRIDGE = yaml.safe_load((SIM_PACKAGE / "config" / "bridge_person.yaml").read_text(encoding="utf-8"))
 LAUNCH = (SIM_PACKAGE / "launch" / "sim.launch.py").read_text(encoding="utf-8")
@@ -71,7 +68,7 @@ def test_model_is_a_visible_pillar_that_pushes_nobody():
     middle, half = float(link.findtext("pose").split()[2]), float(cylinder.findtext("length")) / 2
     # Лидару и камере он виден, а до пола не достаёт: видимая геометрия пола ни с чем не пересекается.
     assert 0.0 < middle - half < 0.05
-    assert middle + half > max(SIM_LIDAR_Z, CAMERA_Z) + 0.5
+    assert middle + half > max(SIM_LIDAR_Z, follow_scene.CAMERA_Z) + 0.5
 
 
 def test_bridge_joins_the_topics_of_the_model_and_of_the_bench():

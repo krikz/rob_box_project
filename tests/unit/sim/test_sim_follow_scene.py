@@ -5,22 +5,16 @@ from __future__ import annotations
 import ast
 import math
 import re
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from follow_modules import approach, follow, follow_bench, follow_scene
+from rob_box_sim.geometry2d import Box, Pose2D, signed_distance
+from rob_box_sim.walking_person import PERSON_RADIUS_M
+from rob_box_sim.world_sdf import load_world_boxes
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src" / "rob_box_sim"))
-sys.path.insert(0, str(REPO / "src" / "rob_box_mcp_tools"))
-
-from rob_box_mcp_tools.core import approach, follow  # noqa: E402
-from rob_box_sim import follow_bench, follow_scene  # noqa: E402
-from rob_box_sim.geometry2d import Box, Pose2D, signed_distance  # noqa: E402
-from rob_box_sim.walking_person import PERSON_RADIUS_M  # noqa: E402
-from rob_box_sim.world_sdf import load_world_boxes  # noqa: E402
-
 XACRO = (REPO / "src" / "rob_box_description" / "urdf" / "rob_box.xacro").read_text(encoding="utf-8")
 TOOL = REPO / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "tools" / "follow.py"
 SCENES = REPO / "src" / "rob_box_sim" / "scenarios" / "follow.yaml"
