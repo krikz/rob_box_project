@@ -2,11 +2,12 @@
 
 Свой синт-трек (``request_music`` intent=track и бит выступления — ``RequestMusicTool._stage_club``, трек синтез-сета —
 ``session.plan_source``) собирается по рецепту (``recipe.LiveRecipe``: план, номер трека плана, мелодии и материалы
-темы, лид инструмента, дека). Правка пересобирает тот же трек с другим темпом, семьёй тембров или уровнем баса — форма
-та же — и адаптер деки (``RenardoAdapter.retune``) ставит изменённые плееры в те же слоты на ближайшей границе такта:
-без остановки, без нового ``started`` и без генерации, выступление поверх бита держит сетку. Живой трек (#6949)
-правится в той вариации, что звучит, и живёт дальше: следующие вариации собираются по поправленному рецепту. В сете
-правка держится и в следующих треках (``recipe.HandEdit``), а темп становится темпом сета
+темы, лид инструмента, дека). Правка пересобирает тот же трек с другим темпом, семьёй тембров, уровнем баса или без
+убранного слоя («убери бас», «оставь одни барабаны», #6949) — форма та же — и адаптер деки (``RenardoAdapter.retune``)
+ставит изменённые плееры в те же слоты на ближайшей границе такта: без остановки, без нового ``started`` и без
+генерации, выступление поверх бита держит сетку. Живой трек (#6949) правится в той вариации, что звучит («развивай» —
+в следующей), и живёт дальше: следующие вариации собираются по поправленному рецепту. В сете правка держится и в
+следующих треках (``recipe.HandEdit``; ход со слоем — только в этом), а темп становится темпом сета
 (``SetSession.retempo``). Настроение («помягче», #4173) сет меняет стилем (``knowledge.SET_VIBES``,
 ``engine_tools.restyle_set``). Готовая запись, пьеса, сет из записей, тишина — честный отказ кодом
 (``knowledge.EDIT_REFUSALS``). Фраза исхода — из исхода (``track_edit.edit_text``).
@@ -36,8 +37,10 @@ from rob_box_music.track_edit import (
     edit_text,
     music_edits,
     plan_edit,
+    with_entry,
 )
 
+from .live_code import bar_at
 from .live_set import LiveConductor, Sounding, changed_players
 from .recipe import HandEdit, LiveRecipe
 
@@ -79,6 +82,8 @@ def _target(snap: Mapping[str, Any], recipe: Optional[LiveRecipe], asked: Sequen
             recipe.plan.family,
             recipe.bass_db,
             bool(snap.get("backing")),
+            recipe.roles,
+            recipe.cut,
         )
     return EditTarget(_SOURCE_KIND.get(str(snap.get("source") or ""), OTHER))
 
@@ -137,7 +142,7 @@ class TrackEditor:
             made = self._handed(recipe)
         track = made.model()
         with self._lock:
-            self._keep(track.track_id, self._handed(recipe))
+            self._keep(track.track_id, self._handed(recipe).built(track))
         return track
 
     def _handed(self, recipe: LiveRecipe) -> LiveRecipe:
@@ -152,17 +157,20 @@ class TrackEditor:
         while len(self._recipes) > RECIPES_KEPT:
             self._recipes.popitem(last=False)
 
-    def _landed(self, track_id: str, recipe: LiveRecipe, plan: EditPlan, edited: LiveRecipe) -> None:
+    def _landed(self, track_id: str, recipe: LiveRecipe, plan: EditPlan, edited: LiveRecipe) -> bool:
         """Поток клока: правка ``plan`` трека ``recipe`` встала — он теперь ``edited``. Правки человека переходят в
-        следующие треки сета, и в уже собранный: его вариации — с ними."""
+        следующие треки сета, и в уже собранный: его вариации — с ними. ``False`` — переходить нечему: ход со слоем и
+        «развивай» — дело этого трека."""
         set_id = recipe.plan.set_id
         with self._lock:
             before = self._hand[1] if self._hand[0] == set_id else HandEdit()
-            self._hand = (set_id, before.then(recipe, plan))
+            hand = before.then(recipe, plan)
+            self._hand = (set_id, hand)
             for other_id, other in list(self._recipes.items()):
                 if other.plan.set_id == set_id and other.track_no > recipe.track_no:
                     self._recipes[other_id] = self._handed(other)
             self._keep(track_id, edited)
+        return hand != before
 
     def edit(self, kinds: Sequence[str], heard_text: Optional[str] = None) -> Dict[str, Any]:
         """Правка играющего: виды — из слов человека про играющую музыку (``heard_text``, ``track_edit.music_edits``
@@ -182,14 +190,27 @@ class TrackEditor:
                     plan, reason = self._apply(track_id, recipe, plan, sounding)
             elif plan.restyle:
                 plan, track_id = self._restyle(plan, track_id)
+            elif recipe is not None and any(kn.TRACK_EDITS[kind].move == "back" for kind in plan.limited):
+                plan = self._entry(track_id, recipe, plan, recipe.model())  # «верни бас», а он и так на месте
         where = " (подложка)" if target.backing else " (сет)" if snap.get("enabled") else ""
         self._log().info(
             f"🎚️ [edit] {'слова' if named else 'слот'} {list(asked)} играет={target.kind}{where} "
             f"track_id={track_id or '—'} → "
             f"сделано={list(plan.applied)} предел={list(plan.limited)} дальше={list(plan.kept)} "
-            f"отказ={plan.refused or reason or '—'}"
+            f"нет в треке={list(plan.missing)} отказ={plan.refused or reason or '—'} "
+            f"слои={plan.cut.describe() or 'все'}"
         )
         return self._result(plan, target, track_id, reason)
+
+    def _entry(self, track_id: str, recipe: LiveRecipe, plan: EditPlan, track: Track,
+               beat: Optional[float] = None) -> EditPlan:
+        """Исход с тактом, на котором вернувшийся слой вступит (``track_edit.with_entry``): по форме он может ещё
+        молчать. ``beat`` — доля клока, с которой слышна правка (``None`` — сейчас)."""
+        where = self._owner.position(track_id)
+        if where is None:
+            return plan
+        bar = bar_at(track, where[0] if beat is None else beat, where[1])
+        return with_entry(plan, recipe.cut, track, bar, loops=not recipe.in_set)
 
     def _sounding(self, track_id: str) -> ContextManager[Optional[Sounding]]:
         """Что звучит у живого трека, и ни одной смены вариации, пока правка не встанет (``LiveConductor.hold``);
@@ -220,9 +241,10 @@ class TrackEditor:
         self, track_id: str, recipe: LiveRecipe, plan: EditPlan, sounding: Optional[Sounding]
     ) -> Tuple[EditPlan, str]:
         """Пересобрать трек с правкой и поставить его на такт; ``(исход, причина сбоя или «»)``. ``sounding`` — что
-        звучит у живого трека (#6949): правится эта вариация, а не заказанный трек. Ни одна строка программы не
-        изменилась (бас на потолке) — правка не меняет звук: предел, деку не трогаем."""
+        звучит у живого трека (#6949): правится эта вариация, а не заказанный трек; «развивай» — следующая за ней. Ни
+        одна строка программы не изменилась (бас на потолке) — правка не меняет звук: предел, деку не трогаем."""
         variation, lines = sounding or (0, recipe.code.splitlines())
+        variation += int(plan.varies)
         edited = recipe.edited(plan)
         try:
             model = edited.model(variation)
@@ -241,30 +263,32 @@ class TrackEditor:
 
         def landed(info: Mapping[str, Any]) -> None:
             """Поток клока: рецепт — раньше дирижёра и сета, следующая вариация и следующий трек — уже по нему."""
-            self._landed(track_id, recipe, plan, replace(edited, code=program.code))
+            carried = self._landed(track_id, recipe, plan, edited.built(model, program.code))
             if sounding is not None and self.live is not None:
-                self.live.edited(track_id, model, change, info)
-            if self._follow is not None:
+                self.live.edited(track_id, variation, (model, change), info)
+            if carried and self._follow is not None:
                 self._follow(recipe.plan.set_id, int(plan.bpm))
 
-        reason = self._retune(track_id, change, tempo, landed)
-        if not reason:
-            facts: Dict[str, Any] = {"bpm": int(plan.bpm)}
-            if recipe.label is not None:  # трек сета называет сет: «тема · трек 2 из 5» — без темпа
-                facts["title"] = synth_title(recipe.label, plan.bpm)
-            self._owner.update_dj(track_id, facts, set_only=False)
-        return plan, reason
+        done = self._retune(track_id, change, tempo, landed)
+        if not done.get("ok"):
+            return plan, str(done.get("reason") or "not_applied")
+        facts: Dict[str, Any] = {"bpm": int(plan.bpm)}
+        if not recipe.in_set:  # трек сета называет сет: «тема · трек 2 из 5» — без темпа
+            facts["title"] = synth_title(str(recipe.label), plan.bpm)
+        self._owner.update_dj(track_id, facts, set_only=False)
+        return self._entry(track_id, recipe, plan, model, float(done["at_beat"])), ""
 
     def _retune(
         self, track_id: str, change: Any, tempo: Optional[float], landed: Callable[[Mapping[str, Any]], None]
-    ) -> str:
+    ) -> Mapping[str, Any]:
         """Изменённые плееры правки ``change`` — в слоты играющей деки на ближайшей границе такта формы
         (``RenardoAdapter.retune``), с ними темп ``tempo`` (``None`` — тот же); ждём, пока встанет, — ``landed`` из
         потока клока. ``track_id``, доля старта и форма — прежние: ``started`` не публикуется, выступление поверх трека
-        держит сетку, у подложки и сета — свои концы. «» — встала; иначе причина (звук не тронут)."""
+        держит сетку, у подложки и сета — свои концы. Встала — ``ok`` и ``at_beat``; иначе ``reason`` (звук не
+        тронут)."""
         where = self._owner.position(track_id)
         if where is None:
-            return "not_playing"
+            return {"ok": False, "reason": "not_playing"}
         done, late = threading.Event(), threading.Event()
         outcome: Dict[str, Any] = {}
 
@@ -282,12 +306,12 @@ class TrackEditor:
         if not self._wait(done, self._wait_s) or not outcome.get("ok"):
             late.set()
             self._log().warning(f"⚠️ [music] edit track_id={track_id} не встала: {outcome or 'нет такта в срок'}")
-            return str(outcome.get("reason") or "not_applied")
+            return {"ok": False, "reason": outcome.get("reason")}
         self._log().info(
             f"🎚️ [music] edit applied track_id={track_id} at_beat={outcome.get('at_beat'):g} "
             f"bpm={outcome.get('bpm'):g}"
         )
-        return ""
+        return outcome
 
     @staticmethod
     def _result(plan: EditPlan, target: EditTarget, track_id: str, reason: str) -> Dict[str, Any]:
@@ -307,12 +331,14 @@ class TrackEditor:
             "changes": list(plan.applied),
             "limited": list(plan.limited),
             "kept": list(plan.kept),
+            "missing": list(plan.missing),
             "backing": target.backing,
             "message": edit_text(plan),
-            # правка встала на такте целиком (без предела и отказа), и сказать больше нечего: исход слышен сам - бит
-            # выступления это или трек, который человек поставил, а рэп читают поверх. Молчит ли фраза, решает диалог
-            # по ходу выступления (``knowledge.QUIET_IN_PERFORMANCE_KEYS``); вне выступления она говорится
-            "heard": bool(plan.applied) and not (plan.limited or plan.refused),
+            # правка встала на такте целиком (без предела и отказа, слой звучит уже сейчас), и сказать больше нечего:
+            # исход слышен сам - бит выступления это или трек, который человек поставил, а рэп читают поверх. Молчит ли
+            # фраза, решает диалог по ходу выступления (``knowledge.QUIET_IN_PERFORMANCE_KEYS``); вне выступления она
+            # говорится
+            "heard": bool(plan.applied) and not (plan.limited or plan.refused or plan.missing) and plan.enters == 0,
         }
         if target.kind == SYNTH:
             data["bpm"] = int(plan.bpm)
