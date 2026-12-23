@@ -8,9 +8,12 @@
 Как едет. Кого и где - как подъезд (``tools.approach``: имя или ближайший, глубина, а без неё бокс + лидар). Дальше одна
 цель ``NavigateToPose`` с деревом ``follow_person.xml`` (``docker/main/config/nav2/behavior_trees``): путь к свежей цели
 2 раза в секунду, ``FollowPath`` без конца. Тул 4 раза в секунду находит человека в новых кадрах (``core.follow``)
-и шлёт цель в тему ``goal_update`` (``GoalUpdater`` Nav2): точка за дистанцию до человека, курсом на него. Конец:
+и шлёт цель в тему ``goal_update`` (``GoalUpdater`` Nav2): точка за дистанцию до человека, курсом на него; по прямой
+мешает стена - точка на его следе. Скрылся за углом - робот едет туда, где его видел, и осматривается (#7023).
+Конец:
 * «стой» / ``stop_navigation`` / кнопка - цель снята (CANCELED) - исход ``stopped``, успех;
-* человека не видно дольше ``core.follow.LOST_S`` - цель снимает тул, контроллер гасится - исход ``follow_lost``;
+* человека не видно, а робот доехал и не нашёл его (``core.follow.lost``) - цель снимает тул, контроллер гасится -
+  исход ``follow_lost``;
 * срок :data:`FOLLOW_MAX_S` - так же, исход ``timeout``;
 * Nav2 отказал (путь перекрыт) - исход Nav2; цель сняла следующая команда - ``preempted``, молча.
 
@@ -55,6 +58,8 @@ GOAL_ACCEPT_TIMEOUT_S = 10.0
 FEED_DEPTH = 64
 #: Строка журнала о слежении (где робот, человек, цель) - не чаще, с.
 LOG_PERIOD_S = 1.0
+#: Скан лидара старше - не скан, с (лидар шлёт 10 в секунду).
+SCAN_MAX_AGE_S = 1.0
 
 # Исходы слежения (поле ``outcome``) - контракт с ядром диалога: фразы исхода строит ядро по ним
 # (``kn.FOLLOW_TOOL_PHRASES``, rob_box_dialog_core 0.7.105), значения берутся оттуда. Отказы до старта - те же,
@@ -101,6 +106,7 @@ class FollowFeed:
         self._lock = threading.Lock()
         self._sightings: Deque[ap.Sighting] = collections.deque(maxlen=FEED_DEPTH)
         self._scan: Optional[ap.Scan] = None
+        self._scan_at = -math.inf
         self._static: Dict[str, Any] = {}
         #: Сколько пришло и сколько обратных вызовов упало - в данные исхода (почему потеряли человека).
         self.counts = collections.Counter(observations=0, scans=0, callback_errors=0)
@@ -130,7 +136,7 @@ class FollowFeed:
             self.counts["callback_errors"] += 1
             return
         with self._lock:
-            self._scan = scan
+            self._scan, self._scan_at = scan, time.monotonic()
             self.counts["scans"] += 1
 
     def drain(self) -> List[ap.Sighting]:
@@ -141,8 +147,9 @@ class FollowFeed:
         return sightings
 
     def scan(self) -> Optional[ap.Scan]:
+        """Последний скан, если он свежий (:data:`SCAN_MAX_AGE_S`)."""
         with self._lock:
-            return self._scan
+            return self._scan if time.monotonic() - self._scan_at <= SCAN_MAX_AGE_S else None
 
     def robot_pose(self) -> MapPose:
         """Поза робота в карте сейчас; нет трансформа - отказ со статусом (как ``MapPoseSource``)."""
@@ -353,38 +360,57 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
             self._camera = self._sensors.camera(approach_tools.CAMERA_INFO_WAIT_S)
         return self._camera
 
+    def _obstacles(self, feed, robot: ap.Vec2, yaw: float) -> Optional[List[ap.Vec2]]:
+        """Что видит лидар, в карте; ``None`` - нет свежего скана или места лидара на роботе."""
+        scan = feed.scan()
+        laser_tf = feed.static(scan.frame_id) if scan is not None else None
+        return None if laser_tf is None else fl.obstacle_points(scan, laser_tf, robot, yaw)
+
     def _update(self, feed, track: fl.Track, stop_m: float, publisher) -> fl.Track:
-        """Шаг: новые кадры → тот же человек → цель в ``goal_update``. Не нашли - трек прежний (стареет).
+        """Шаг: новые кадры и лидар → где человек и куда ехать (``core.follow.step``) → цель в ``goal_update``.
 
         Счётчики шага (``self._counts``) уходят в данные исхода: сколько кадров с людьми пришло, сколько точек
-        посчитано, сколько совпало - по ним видно, почему слежение потеряло человека (стенд, журнал).
+        посчитано, сколько совпало и каких целей сколько - по ним видно, почему слежение потеряло человека (стенд,
+        журнал).
         """
         sightings = [s for s in feed.drain() if self._wanted(s)]
         counts = self._counts
         counts["frames"] += len(sightings)
-        if not sightings:
-            return track
         pose = feed.robot_pose()
         if not pose.ok:
             counts["pose_failures"] += 1
             return track
+        robot, yaw, now = (pose.x, pose.y), pose.theta or 0.0, self._clock()
         candidates = self._candidates(feed, sightings, pose)
         counts["points"] += len(candidates)
-        candidate = fl.associate(track, candidates)
-        if candidate is None:
+        before = track
+        track, plan = fl.step(track, candidates, robot, yaw, stop_m, self._obstacles(feed, robot, yaw), now)
+        if track.seen_at == now:
+            counts["matched"] += 1
+        elif sightings:
             points = [(round(c.point[0], 2), round(c.point[1], 2)) for c in candidates]
             self._log_step(f"человек не найден: кадров {len(sightings)}, точек {len(candidates)}, "
                            f"трек ({track.point[0]:.2f}, {track.point[1]:.2f}), точки {points}")
-            return track
-        counts["matched"] += 1
-        track = fl.advance(track, candidate, self._clock())
-        plan = ap.plan_approach((pose.x, pose.y), pose.theta or 0.0, track.point, stop_m, slack_m=0.0)
-        publisher.publish(self._goal_message(plan, pose.frame_id))
-        self._log_step(
-            f"робот ({pose.x:.2f}, {pose.y:.2f}) человек ({track.point[0]:.2f}, {track.point[1]:.2f}) "
-            f"v=({track.velocity[0]:.2f}, {track.velocity[1]:.2f}) цель ({plan.goal[0]:.2f}, {plan.goal[1]:.2f})"
-        )
+        self._log_search(before, track)
+        if plan is not None:
+            counts[f"goal_{plan.option}"] += 1
+            publisher.publish(self._goal_message(plan, pose.frame_id))
+            self._log_step(
+                f"робот ({pose.x:.2f}, {pose.y:.2f}) человек ({track.point[0]:.2f}, {track.point[1]:.2f}) "
+                f"v=({track.velocity[0]:.2f}, {track.velocity[1]:.2f}) "
+                f"цель ({plan.goal[0]:.2f}, {plan.goal[1]:.2f}) {plan.option}"
+            )
         return track
+
+    def _log_search(self, before: fl.Track, track: fl.Track) -> None:
+        """Строка журнала, когда он скрылся и когда робот осматривается: на стенде и на полу видно, где и куда."""
+        if track.course is not None and before.course is None:
+            self.log_info(
+                f"🧍 скрылся у ({track.point[0]:.2f}, {track.point[1]:.2f}), шёл на "
+                f"{math.degrees(track.course):.0f}° - еду посмотреть"
+            )
+        if track.looks and track.looks != before.looks:
+            self.log_info(f"🧍 осматриваюсь: {math.degrees(ap.wrap(track.looks[0])):.0f}°")
 
     def _log_step(self, line: str) -> None:
         """Строка журнала о слежении - не чаще :data:`LOG_PERIOD_S`."""
@@ -406,36 +432,33 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         publisher = shared_publisher(self.node, PoseStamped, GOAL_UPDATE_TOPIC, 10)
         watch = self.localization_watch.start() if self.localization_watch is not None else None
         begun = self._clock()
-        updates = 0
         self._counts = collections.Counter(frames=0, points=0, matched=0, pose_failures=0)
         try:
             while True:
                 if result_future.done():
-                    return self._finished(result_future, mark, handle, target, begun, updates, watch)
+                    return self._finished(result_future, mark, handle, target, begun, watch)
                 if fl.lost(track, self._clock()):
                     self._stop_goal(handle, ao.NAV_CANCELED)
-                    return _follow_result(FOLLOW_LOST, target, **self._summary(begun, updates))
+                    return _follow_result(FOLLOW_LOST, target, **self._summary(begun))
                 if self._clock() - begun > FOLLOW_MAX_S:
                     self._stop_goal(handle, ao.NAV_TIMEOUT)
-                    return _follow_result(FOLLOW_TIMEOUT, target, **self._summary(begun, updates))
+                    return _follow_result(FOLLOW_TIMEOUT, target, **self._summary(begun))
                 self._sleep(UPDATE_PERIOD_S)
-                previous = track.seen_at
                 track = self._update(feed, track, stop_m, publisher)
-                updates += track.seen_at != previous
         finally:
             _GOAL_LEDGER.closed(mark)
             if self.localization_watch is not None:
                 self.localization_watch.stop(watch)
 
-    def _summary(self, begun: float, updates: int) -> Dict[str, Any]:
+    def _summary(self, begun: float) -> Dict[str, Any]:
         counts = dict(getattr(self, "_counts", {}))
-        return {"followed_s": round(self._clock() - begun, 1), "goal_updates": updates, "follow_counts": counts}
+        goals = sum(count for name, count in counts.items() if name.startswith("goal_"))
+        return {"followed_s": round(self._clock() - begun, 1), "goal_updates": goals, "follow_counts": counts}
 
-    def _finished(self, result_future, mark: int, handle, target: str, begun: float, updates: int,
-                  watch) -> MCPToolResult:
+    def _finished(self, result_future, mark: int, handle, target: str, begun: float, watch) -> MCPToolResult:
         """Цель слежения закончилась сама: «стой» (CANCELED), сторож локализации, вытеснение или отказ Nav2."""
         status = getattr(result_future.result(), "status", None)
-        summary = self._summary(begun, updates)
+        summary = self._summary(begun)
         guard = watch.guard_lost_reason() if watch is not None and hasattr(watch, "guard_lost_reason") else None
         # «Стой» снимает цель (CANCELED); сама цель слежения не завершается (KeepRunningUntilFailure), но успех -
         # тоже конец слежения, а не отказ. CANCELED после цели другого тула - не «стой»: слежение сняла поездка с

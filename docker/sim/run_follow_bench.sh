@@ -12,7 +12,7 @@
 #
 # Переменные (кроме SIM_IMAGE, SIM_DRI_* из compose.yaml):
 #   FOLLOW_OUT      каталог прогонов              (docker/sim/follow)
-#   FOLLOW_SCENES   сцены scenarios/follow.yaml   (doors corner)
+#   FOLLOW_SCENES   сцены scenarios/follow.yaml   (doors corner back room)
 #   FOLLOW_ROBOT    скорости робота, м/с          (0.15 0.25 0.4)
 #   FOLLOW_PERSON   скорости человека, м/с        (0.25 0.5)
 #   FOLLOW_REPEAT   сколько раз каждое сочетание  (3)
@@ -108,7 +108,7 @@ follow_one() {  # <сцена> <робот> <человек> <повтор>
 
 # Повтор — внешний цикл: прерванная матрица — это все сочетания по разу, а не одно трижды.
 follow_all() {
-    local scenes="${FOLLOW_SCENES:-doors corner}" scene world robot person n failed=()
+    local scenes="${FOLLOW_SCENES:-doors corner back room}" scene world robot person n failed=()
     for scene in $scenes; do
         world="$(world_of "$scene")"
         need_map "$world"

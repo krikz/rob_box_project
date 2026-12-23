@@ -134,7 +134,7 @@ def signed_distance(a: Sequence[Point], b: Sequence[Point]) -> float:
         a0, a1 = _project(a, axis)
         b0, b1 = _project(b, axis)
         overlap = min(a1, b1) - max(a0, b0)
-        if overlap <= 0:
+        if overlap < 0:
             break
         min_overlap = min(min_overlap, overlap)
     else:

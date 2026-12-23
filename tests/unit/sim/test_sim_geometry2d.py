@@ -34,6 +34,17 @@ def test_signed_distance_separated_and_overlapping():
     assert signed_distance(_square(0, 0, 1), _square(1.5, 0, 1)) == pytest.approx(-0.5)
 
 
+@pytest.mark.parametrize("through", [[(-3, 0.1), (3, 0.4)], [(-3, -2), (3, 2.5)], [(-0.5, 0.2), (0.5, 0.3)]])
+def test_segment_through_a_box_touches_it(through):
+    """Луч камеры (follow_scene.visible) - отрезок: на свою нормаль он проецируется в точку, перекрытие 0."""
+    assert signed_distance(through, _square(0, 0, 1)) <= 0.0
+
+
+def test_segment_past_a_box_keeps_its_distance():
+    assert signed_distance([(-3, 2), (3, 2)], _square(0, 0, 1)) == pytest.approx(1.0)
+    assert signed_distance([(-3, 0), (-1.5, 0)], _square(0, 0, 1)) == pytest.approx(0.5)
+
+
 def test_pose_compose_inverse_roundtrip():
     a = Pose2D(1.0, 2.0, 0.7)
     b = Pose2D(-0.3, 0.5, -2.0)
