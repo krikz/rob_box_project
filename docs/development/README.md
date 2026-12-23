@@ -7,7 +7,6 @@
 |---|---|
 | [DOCKER_STANDARDS.md](DOCKER_STANDARDS.md) | что монтируется, а что копируется в образ; как останавливается контейнер; команда ROS в работающем контейнере; порядок для нового сервиса |
 | [DOCKER_SUBMODULE_CACHE.md](DOCKER_SUBMODULE_CACHE.md) | как сборка замечает новый коммит субмодуля и что дописать, если субмодуль новый |
-| [DOCKER_TAG_MANAGEMENT.md](DOCKER_TAG_MANAGEMENT.md) | прежний порядок с тегами образов, 2025 год; сейчас теги пишет CI — [DEPLOYMENT_WORKFLOW.md](../deployment/DEPLOYMENT_WORKFLOW.md) |
 | [LINTING_GUIDE.md](LINTING_GUIDE.md) | линтеры: как запустить у себя, частые замечания |
 | [PYTHON_STYLE_GUIDE.md](PYTHON_STYLE_GUIDE.md) | стиль Python |
 

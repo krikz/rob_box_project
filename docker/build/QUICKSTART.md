@@ -214,10 +214,10 @@ cd ~/rob_box_project/docker/build
 # 4. На Raspberry Pi: настроить использование локального registry
 BUILD_MACHINE_IP=192.168.2.122 ./configure_raspberry_pi.sh
 
-# 5. На Raspberry Pi: обновить сервисы
-cd ~/rob_box_project/docker/main && ./update_and_restart.sh
-cd ~/rob_box_project/docker/vision && ./update_and_restart.sh
+# 5. Выкатить на робота: Actions → L: Deploy and Verify → Run workflow
 ```
+
+Команда для шага 5 и что проверить до и после — в разделе «Выкатка на робота» [`docs/CI_CD_PIPELINE.md`](../../docs/CI_CD_PIPELINE.md#выкатка-на-робота).
 
 ### Сценарий 2: Разработка нового сервиса
 
@@ -242,28 +242,7 @@ docker pull 192.168.2.122:5000/krikz/rob_box:my-service-lyrical-test
 # Быстрая загрузка из локального registry!
 ```
 
-### Сценарий 3: Обновление production
-
-```bash
-# 1. Merge в main (автоматически запустится сборка)
-git checkout main
-git merge develop
-git push origin main
-
-# 2. Дождаться завершения сборки (проверить в Actions)
-
-# 3. На Raspberry Pi: автоматическое обновление
-# (если настроен auto-update в workflow)
-# Или вручную:
-ssh ros2@10.1.1.20 'cd ~/rob_box_project/docker/main && ./update_and_restart.sh'
-ssh ros2@10.1.1.21 'cd ~/rob_box_project/docker/vision && ./update_and_restart.sh'
-
-# 4. Проверить что всё работает
-ssh ros2@10.1.1.20 'docker ps'
-ssh ros2@10.1.1.21 'docker ps'
-```
-
-### Сценарий 4: Очистка места
+### Сценарий 3: Очистка места
 
 ```bash
 # На build machine регулярно выполняйте очистку

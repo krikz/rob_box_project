@@ -44,13 +44,9 @@ services:
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
     init: true
-    # issue #2610 + GH task t_b79d0581: не пытаться рефетчить образ, который
-    # уже лежит локально. С `pull_policy: missing`/`always` compose
-    # при `up -d` без сети возвращает exit 1 и валит весь стек.
-    # `if_not_present` (= старый `never`, но явный) — компромисс: при
-    # наличии тега в registry CI перетегирование + pull делает отдельный
-    # скрипт (`scripts/build/set-docker-tags.sh` + update_and_restart.sh),
-    # а compose при повседневном `up -d` не дёргает docker daemon registry.
+    # Образ, который уже лежит на плате, compose не скачивает заново: иначе `up -d` без сети
+    # возвращает ошибку и стек не поднимается (#2610). Новые образы скачивает выкатка,
+    # scripts/deploy/preflight_pull_images.sh.
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): Vision Pi 8 GB → каждый контейнер
@@ -395,10 +391,8 @@ services:
   # до установки реального HEF. Phase 1.5 — переключаем hailo_enabled=true,
   # монтируем /opt/rob_box/models/*.hef.
   #
-  # Стартует по умолчанию (как остальные сервисы): HAT установлен на Vision Pi
-  # (/dev/hailo0 присутствует). CI только собирает образ, этот compose на CI
-  # не деплоится — профильный гейт снят, чтобы update_and_restart.sh поднимал
-  # сервис обычным `docker-compose up -d`.
+  # Стартует по умолчанию (как остальные сервисы), без профиля: HAT установлен на Vision Pi
+  # (/dev/hailo0 присутствует).
   #
   # Hardware: https://www.raspberrypi.com/documentation/accessories/ai-hat-plus.html
   vision-hailo:

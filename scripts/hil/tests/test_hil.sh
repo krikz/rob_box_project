@@ -45,8 +45,7 @@
 #      voice-assistant на Sound Pi с WAYPOINT_DB_PATH=/data/hil/…; off возвращает боевой
 #      и сверяет maps со снапшотом (изменился — выход 3 и diff); плохой HIL_WAYPOINT_DB —
 #      отказ до ssh; HIL_PROD_TOOLS_DB = rob_box_core.tools_db.TOOLS_DB_DEFAULT;
-#      шаг замка в деплое стоит до первой остановки контейнеров, update_and_restart.sh
-#      проверяет замок до `down`;
+#      шаг замка в деплое стоит до первой остановки контейнеров;
 #   9. e2e-режим робота (#4686): on читает e2e_mode /speaker_id_node read-only пробой
 #      до любых записей на Pi — продолжает ТОЛЬКО по достоверному false; true, пустой/
 #      битый ответ и ненулевая проба — отказ без lock/motor/compose и без «cat >» на Pi;
@@ -148,7 +147,7 @@ for f in scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf \
          scripts/hil/video/fix_crlf.sh scripts/hil/video/runvideo.sh scripts/hil/video/runcoverage.sh \
          scripts/hil/video/sandbox_prep.sh scripts/hil/video/run_depot.sh \
          scripts/hil/building/run_building.sh scripts/hil/building/building_remote.sh \
-         scripts/deploy/check_hil_lock.sh docker/sim/hil_run.sh docker/main/update_and_restart.sh; do
+         scripts/deploy/check_hil_lock.sh docker/sim/hil_run.sh; do
     if bash -n "$REPO_ROOT/$f"; then ok "bash -n $f"; else ko "bash -n $f"; fi
 done
 fi
@@ -1563,9 +1562,6 @@ check "деплой: шаг замка HIL до первого Update Code и St
     '[ -n "$W_LOCK" ] && [ "$W_LOCK" -lt "$W_FIRST_STOP" ] && [ "$W_LOCK" -lt "$W_FIRST_UPDATE" ]'
 check "деплой: шаг замка вызывает check_hil_lock.sh и не маскирован" \
     'sed -n "${W_LOCK},$((W_LOCK + 6))p" "$WORKFLOW" | grep -q "check_hil_lock.sh" && ! sed -n "${W_LOCK},$((W_LOCK + 6))p" "$WORKFLOW" | grep -qE "continue-on-error|\|\| *(true|echo)"'
-U="$REPO_ROOT/docker/main/update_and_restart.sh"
-check "update_and_restart.sh: замок проверяется до down" \
-    '[ "$(line_of "/tmp/hil.lock" "$U")" -lt "$(line_of "docker-compose down" "$U")" ]'
 
 # ── 9. e2e-режим робота: рекреация voice-assistant сбросит e2e_mode (#4686) ──
 # Fail-closed: продолжать on можно ТОЛЬКО по достоверному false. true, пустой/битый
