@@ -207,14 +207,49 @@ def _frame(robot: Robot) -> MapFrame:
     return MapFrame(robot.now, pose(robot.x, 0.0), (seen("couch", 2.0, 0.0),))
 
 
-def test_frame_waits_before_the_layer():
+def test_frame_waits_for_a_link_by_a_later_scan():
+    """Привязка по скану, снятому раньше кадра, о его позе ничего не говорит."""
     robot, layer = Robot().start(), MapLayer()
     feed = LayerFeed(robot.gate)
     feed.put(_frame(robot), robot.now)
-    feed.feed(layer, None, robot.now + 4.9)
+    robot.gate.on_update(pose(robot.x, 0.0), ODOM, robot.path_m, robot.now - 0.1)
+    robot.drive(0.25)
+    feed.feed(layer, None, robot.now)
     assert layer.items() == ()
-    feed.feed(layer, None, robot.now + 5.0)
+    robot.drive(0.25, link=ODOM)
+    feed.feed(layer, None, robot.now)
     assert len(layer.items()) == 1
+
+
+@pytest.mark.parametrize("stood_sec, reached", [(29.0, 1), (31.0, 0)])
+def test_frame_does_not_wait_forever(stood_sec, reached):
+    robot, layer = Robot().start(), MapLayer()
+    feed = LayerFeed(robot.gate)
+    feed.put(_frame(robot), robot.now)
+    robot.now += stood_sec
+    feed.feed(layer, None, robot.now)
+    robot.update(ODOM)
+    feed.feed(layer, None, robot.now)
+    assert len(layer.items()) == reached
+
+
+def test_robot_carried_away_teaches_nothing():
+    """Унесли и поставили: поза у робота прежняя, привязок нет ни пока стоит, ни потом в пути — до верной."""
+    robot, layer = Robot().start(), MapLayer()
+    feed = LayerFeed(robot.gate)
+
+    def look(metres: float, link: Optional[Pose] = None) -> None:
+        feed.put(_frame(robot), robot.now)
+        robot.drive(metres, link)
+        feed.feed(layer, None, robot.now)
+
+    for _ in range(40):
+        look(0.0)
+    for _ in range(8):
+        look(0.25)
+    assert "м пути без неё" in robot.why()
+    look(0.25, link=pose(7.0, 3.0))
+    assert layer.items() == ()
 
 
 def test_frame_before_a_jump_is_lost():
@@ -229,13 +264,14 @@ def test_frame_before_a_jump_is_lost():
 
 
 def test_frame_behind_closed_gates_is_lost():
-    """Снят, пока ждали покоя: к своему сроку ворота уже открыты, а верить его позе всё равно нельзя."""
+    """Снят, пока ждали покоя: к следующей привязке ворота уже открыты, а верить его позе всё равно нельзя."""
     robot, layer = Robot().start(), MapLayer()
     feed = LayerFeed(robot.gate)
     robot.drive(0.25, link=pose(0.3, 0.0))
     assert robot.why() == "жду покоя"
     feed.put(_frame(robot), robot.now)
-    robot.now += 60.0
+    robot.now += 10.0
+    robot.update(pose(0.3, 0.0))
     assert robot.why() == ""
     feed.feed(layer, None, robot.now)
     assert layer.items() == ()
@@ -249,7 +285,7 @@ def test_layer_hears_that_the_position_is_found_again(monkeypatch):
     def show() -> int:
         for _ in range(3):
             feed.put(_frame(robot), robot.now)
-        robot.now += 5.0
+        robot.update(ODOM)
         feed.feed(layer, None, robot.now)
         return len(heard)
 

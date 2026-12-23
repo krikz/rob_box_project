@@ -1,19 +1,21 @@
 """Ворота локализации и дорога кадра к слою (ADR-0169 §2.4).
 
 С неверной позой слой пишет мебель сквозь стены и старит ту, что стоит на месте. Поэтому кадр идёт в слой, только пока
-rtabmap работает по готовой карте и привязывается к ней. Потерю и скачок видно позже, чем они случились, — кадр ждёт
-``hold_sec`` и пропадает, если за это время позе перестали верить.
+rtabmap работает по готовой карте и привязывается к ней.
 
 Привязка — обновление ``/rtabmap/info``, в котором узел отдал поправку ``map → odom``. С неверной позой привязок нет ни
-одной, но и стоя их нет (стенд HIL 10.12.2026, #5379), поэтому считается путь без привязки, а не время. Между привязками
-поправка не меняется: поза, уехавшая дальше, чем прошла одометрия, — это её задали со стороны.
+одной, но и стоя их нет, если перед камерой нет метки (стенд HIL 10.12.2026, #5379), поэтому ворота закрывает путь без
+привязки, а не время. Между привязками поправка не меняется: поза уехала дальше, чем прошла одометрия, — её задали со
+стороны.
+
+Верна ли поза кадра, говорит привязка после него: робота могли унести, и пока он стоит, узнать об этом не по чему. Кадр
+её ждёт и пропадает, если до неё позе перестали верить или её не было ``hold_sec``.
 """
 
 from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass
 from typing import Deque, List, Optional, Tuple
 
 from rob_box_perception.map_layer.layer import MapLayer
@@ -39,6 +41,7 @@ class LocalizationGate:
         #: Прошлое обновление: поза и путь одометрии.
         self._before: Optional[Tuple[Pose, float]] = None
         self._skip_update = False
+        self._linked_at = -math.inf
         self._shaken_at = -math.inf
         self._doubts = 0
 
@@ -46,6 +49,11 @@ class LocalizationGate:
     def doubts(self) -> int:
         """Сколько раз позе переставали верить. Кадры до и после сомнения — о разных позах."""
         return self._doubts
+
+    @property
+    def linked_at(self) -> float:
+        """Когда робот последний раз привязался к карте."""
+        return self._linked_at
 
     def closed_because(self, now: float) -> str:
         """Почему позе верить нельзя; пусто — ворота открыты."""
@@ -83,7 +91,7 @@ class LocalizationGate:
         self._skip_update = True
 
     def on_update(self, base: Pose, correction: Optional[Pose], path_m: float, now: float) -> None:
-        """Обновление узла: поза ``map → base``, поправка ``map → odom`` — только с привязкой — и путь одометрии."""
+        """Обновление по скану от ``now``: поза ``map → base``, поправка ``map → odom``, если привязался, и путь."""
         if self._skip_update:
             # Узел мог считать его ещё со старой позой.
             self._skip_update = False
@@ -96,6 +104,7 @@ class LocalizationGate:
             if not self._linked or self._is_jump(base, correction):
                 self._shake(now)
             self._linked = True
+            self._linked_at = now
             self._correction = correction
         self._count_path(base, correction is not None)
         if self._linked and self._unlinked_m > self.params.max_unlinked_m:
@@ -153,35 +162,33 @@ def _robot_shift(before: Pose, after: Pose, base: Pose) -> float:
     )
 
 
-@dataclass(frozen=True)
-class _Waiting:
-    frame: MapFrame
-    since: float
-    doubts: int
-
-
 class LayerFeed:
-    """Кадры детектора → слой: каждый ждёт, не перестанут ли верить позе, с которой он снят."""
+    """Кадры детектора → слой: каждый ждёт привязки, которая подтвердит позу, с которой он снят."""
 
     def __init__(self, gate: LocalizationGate) -> None:
         self._gate = gate
-        self._waiting: Deque[_Waiting] = deque()
+        #: Кадр и сколько раз до него позе переставали верить.
+        self._waiting: Deque[Tuple[MapFrame, int]] = deque()
         self._fed_doubts = gate.doubts
 
     def put(self, frame: MapFrame, now: float) -> None:
         """Кадр от детектора; при закрытых воротах пропадает."""
         if not self._gate.closed_because(now):
-            self._waiting.append(_Waiting(frame, now, self._gate.doubts))
+            self._waiting.append((frame, self._gate.doubts))
 
     def feed(self, layer: MapLayer, grid: Optional[GridView], now: float) -> List[LayerEvent]:
         """Отдать слою кадры, которые дождались."""
         events: List[LayerEvent] = []
-        while self._waiting and now - self._waiting[0].since >= self._gate.params.hold_sec:
-            waiting = self._waiting.popleft()
-            if waiting.doubts != self._gate.doubts:
+        while self._waiting:
+            frame, doubts = self._waiting[0]
+            proven = frame.stamp <= self._gate.linked_at
+            if not proven and now < frame.stamp + self._gate.params.hold_sec:
+                break
+            self._waiting.popleft()
+            if not proven or doubts != self._gate.doubts:
                 continue
-            if waiting.doubts != self._fed_doubts:
+            if doubts != self._fed_doubts:
                 layer.localization_restored()
-                self._fed_doubts = waiting.doubts
-            events.extend(layer.ingest(waiting.frame, grid))
+                self._fed_doubts = doubts
+            events.extend(layer.ingest(frame, grid))
         return events

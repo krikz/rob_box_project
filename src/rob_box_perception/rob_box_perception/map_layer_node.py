@@ -28,6 +28,7 @@ from rob_box_perception.map_layer.runner import MapLayerRunner
 from rob_box_perception.map_layer.visibility import GridView
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.rtabmap_mode import RtabmapModeProbe
+from rob_box_perception.tracking.observation_adapter import stamp_seconds
 from rob_box_perception.utils.log_by_level import log_by_level
 
 LAYER_ROOT = "/map_layer"
@@ -89,7 +90,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         node.create_subscription(kind, topic, callback, qos)
 
     listen(String, camera_frame.TOPIC, lambda message: runner.on_frame(message.data, now()))
-    listen(Info, INFO_TOPIC, lambda message: runner.on_update(map_update(message), now()))
+    listen(Info, INFO_TOPIC, lambda message: runner.on_update(map_update(message), stamp_seconds(message)))
     listen(PoseWithCovarianceStamped, POSE_SET_TOPIC, lambda _message: runner.on_pose_set(now()))
     listen(OccupancyGrid, GRID_TOPIC, lambda message: runner.on_grid(grid_view(message)), latched)
     listen(String, localization_guard_status.TOPIC, lambda message: runner.on_guard(message.data, now()), latched)
