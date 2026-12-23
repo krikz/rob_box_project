@@ -11,12 +11,11 @@
   «Не вызывай set_dj_mode», ``tools=[]`` → ``['lookup_melody']`` →
   разовый ``compose_music``; персона/тема сета не сменились.
 
-Issue #3134: «ты диджей X» исполняет роутер медиакоманд кодом ДО LLM
-(``set_dj_mode``), поэтому DJ-ретрай ``MusicGuard.evaluate_turn``, его
-промпт/фолбэк и особая обёртка хода удалены. Здесь остались: детектор
-(перенесён в ``core/media_command_grammar.py``); проверка утечки CRITICAL снята (#3698 ч.7d-4).
-``DJModeController`` удалён в ADR-0149 PR-13a (сет ведёт движок v2). Роутер —
-в ``test_issue_3134_media_router.py``.
+Issue #3134: DJ-ретрай ``MusicGuard.evaluate_turn``, его промпт/фолбэк и особая
+обёртка хода удалены; ``DJModeController`` удалён в ADR-0149 PR-13a (сет ведёт
+движок v2). Здесь остался детектор просьбы о диджее
+(``core/media_command_grammar.py``); проверка утечки CRITICAL снята (#3698 ч.7d-4).
+Разбор команды целиком — в ``test_issue_3134_media_commands.py``.
 """
 
 from __future__ import annotations

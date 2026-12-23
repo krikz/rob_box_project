@@ -1,4 +1,4 @@
-"""ADR-0158 PR-3 — «сгенерируй …» решает код: роутер без LLM, фраза о пути и отказ — фразы кода (ADR-0148).
+"""ADR-0158 PR-3 — «сгенерируй …» узнаёт грамматика, фраза о пути и отказ — фразы кода (ADR-0148).
 
 Живой прогон 13.10: «Робот, сгенерируй пиздатый музон своим голосом» уходила в LLM (грамматика не узнавала глагол),
 та ставила синтез, и робот говорил «Включаю музыку.» — не сказав, что генерировать не умеет.
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
 from rob_box_dialog_host.media_phrases import launch_text, source_error, source_phrase
-from rob_box_voice.core.media_router import MediaRouter, MediaState
 from rob_box_voice.core.music_turn import MusicTurn
 
 LIVE = "Робот, сгенерируй пиздатый музон своим голосом"
@@ -18,12 +17,11 @@ CACHE = {"ok": True, "track_id": "gen_c0fe_1", "source": "cache",
          "source_message": "Ставлю спетое раньше своим голосом: «Я робот (РОББОКС)»."}
 
 
-def test_generate_verb_goes_to_generate_music_without_llm():
+def test_generate_verb_is_a_generation_request():
     # ADR-0150 §9.1 ревизия 5 (#3696): «сгенерируй/спой/сочини» — класс генерации кодом, путь решает generate_music
     for text in (LIVE, "сгенерируй музыку", "давай сгенерируй трек про космос", "спой песню про кота"):
         assert parse_media_command(text).intent is MediaIntent.GENERATE
-    plan = MediaRouter().route(LIVE, MediaState())
-    assert [(c.name, c.arguments["kind"]) for c in plan.tool_calls] == [("generate_music", "robot_song")]
+    assert parse_media_command(LIVE).kind == "robot_song"
 
 
 def test_singing_verb_of_v1_is_a_whole_word_not_the_start_of_a_word():

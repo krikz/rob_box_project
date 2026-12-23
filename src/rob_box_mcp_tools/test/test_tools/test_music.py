@@ -335,10 +335,10 @@ class TestLookupMelodyTool:
         assert result.success is False
         assert "не знаешь точных нот" in result.error
 
-    def test_key_words_are_a_slot_so_the_router_plays_toccata_in_d_minor_by_code(self, mock_node, tmp_path):
+    def test_key_words_are_a_slot_so_toccata_in_d_minor_is_an_exact_hit(self, mock_node, tmp_path):
         """ADR-0157 PR-3, #3491: «Токкату ре минор» искалась целиком → «Minority» (Green Day), «токкату» — вне
-        поиска (``ignored``) → роутер отдавал заказ LLM (6–13 с). Тональность — слот: запись — Токката Баха,
-        сверка полная, роутер (``named_play.melody_hit``) играет кодом."""
+        поиска (``ignored``), и код эту запись не играл. Тональность — слот: запись — Токката Баха, сверка полная
+        (``named_play.melody_hit``)."""
         from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
         from rob_box_voice.core.named_play import melody_hit
 

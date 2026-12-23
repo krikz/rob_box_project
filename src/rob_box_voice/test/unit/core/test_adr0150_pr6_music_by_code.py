@@ -10,8 +10,7 @@ from __future__ import annotations
 import pytest
 
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState
-from rob_box_voice.core.music_turn import ROUTER_LAUNCH_INTENTS, launch_requested
+from rob_box_voice.core.music_turn import launch_requested
 
 GENERATE = [
     ("спой песенку про стрижей и ежей", "robot_song", "стрижей и ежей"),
@@ -84,19 +83,3 @@ def test_library_words_are_library_by_code(text, kind, query):
 @pytest.mark.parametrize("text", NOT_LIBRARY)
 def test_not_library(text):
     assert parse_media_command(text).intent is not MediaIntent.LIBRARY
-
-
-def test_router_plans_generate_music_with_kind_and_theme():
-    plan = MediaRouter().route("Робот, спой песенку про стрижей и ежей", MediaState())
-    assert [(c.name, c.arguments) for c in plan.tool_calls] == [
-        ("generate_music", {"kind": "robot_song", "theme": "стрижей и ежей"})]
-    assert plan.cancel_inflight and plan.confirm_started
-    assert all(c.name != "music_library" for c in plan.tool_calls)
-    plain = MediaRouter().route("сгенерируй музыку", MediaState())
-    assert plain.tool_calls[0].arguments == {"kind": "instrumental"}
-
-
-def test_library_plan_has_no_static_tools_and_does_not_reach_history():
-    plan = MediaRouter().route("включи что-нибудь из библиотеки", MediaState())
-    assert plan.library == "play" and plan.tool_calls == () and plan.cancel_inflight
-    assert MediaIntent.LIBRARY in ROUTER_LAUNCH_INTENTS

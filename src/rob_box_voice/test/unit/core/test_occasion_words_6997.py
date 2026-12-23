@@ -9,7 +9,6 @@ import pytest
 
 from rob_box_music.knowledge import MOOD_ENERGY
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState
 from rob_box_voice.core.occasion_words import occasion_mood, occasion_span
 
 
@@ -31,12 +30,6 @@ from rob_box_voice.core.occasion_words import occasion_mood, occasion_span
 def test_some_music_for_an_occasion_is_a_request_with_a_mood(text, name, mood):
     command = parse_media_command(text)
     assert (command.intent, command.name, command.mood) == (MediaIntent.REQUEST_MUSIC, name, mood)
-
-
-def test_the_router_orders_it_by_code_with_the_mood():
-    plan = MediaRouter().route("сыграй бит под пайку", MediaState())
-    assert [(call.name, dict(call.arguments)) for call in plan.tool_calls] == [
-        ("request_music", {"intent": "track", "text": "сыграй бит под пайку", "mood": "calm"})]
 
 
 @pytest.mark.parametrize("text,name", [

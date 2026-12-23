@@ -4,8 +4,7 @@
 удалён вместе с флагом выбора движка (PR-13/PR-15).
 Параметры трека (темп, тоника, синты, сид) тулы не принимают: тема → мелодии по её словам
 (``engine.search.theme_search``, #3399, #3427) → ``theme.seeded_profile``
-→ ``set_plan.seeded_plan`` → ``arrange.compose`` → ``render``. Вызывают их роутер медиакоманд
-(без LLM) и LLM.
+→ ``set_plan.seeded_plan`` → ``arrange.compose`` → ``render``. Зовёт их LLM.
 
 Результат ``ok: true`` — только когда плеер прислал ``started`` этого трека (``confirm``, A14:
 ни одного ``ok:true`` без звука); ``rejected`` или тишина за время ожидания — ``ok: false``.
@@ -14,7 +13,7 @@ Classic («поставь Калинку», PR-11): ``request_music`` с ``inten
 один проход формы, потом ``finished``. Не нашлась — ``ok: false, found: false`` (I16).
 
 Длина сета (06.10, сет без конца дошёл до 53-го трека): ``dj_set(tracks)`` — целое 1..``MAX_TRACKS`` из фразы
-человека (роутер разбирает число кодом, LLM передаёт его узким параметром); без числа — ``DEFAULT_TRACKS``, а посреди
+человека (LLM передаёт его узким параметром); без числа — ``DEFAULT_TRACKS``, а посреди
 идущего сета (смена темы) — сколько треков ему оставалось: длина считается от начала сета (:meth:`DjSetTool.set_length`).
 
 Партитуры (ADR-0154 PR-5): тема ищется ещё и в индексе партитур (``engine.score_library.ScoreIndex``) теми же
@@ -594,7 +593,7 @@ class DjSetTool(MCPTool):
         heard_text, heard_tracks, style, styles, spec_note = brief_args(heard_text, heard_tracks, style, styles)
         tracks = heard_tracks or tracks
         free, theme_named = False, True
-        if action == "start":  # «диджей X» одним видом: и от роутера, и от LLM
+        if action == "start":  # «диджей X» одним видом
             theme, persona, free, theme_named = self._set_slots(theme, persona_title(persona) or None, heard_text)
         with self._lock:
             if action == "stop":
@@ -1400,9 +1399,9 @@ def hold_start(req: RequestMusicTool) -> Callable[[Any, Any, Mapping[str, Any]],
 def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
                hold: Optional[Callable[..., Dict[str, Any]]] = None) -> MCPToolResult:
     """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет закрывает и деку заменяет он
-    сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке (его ``started`` ждёт
-    роутер медиакоманд). ``hold`` (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока
-    песня пишется, а не один проход и тишина."""
+    сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке. ``hold``
+    (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока песня пишется, а не один
+    проход и тишина."""
     track = route.track
     result = play(track.id, hold=hold) if hold is not None else play(track.id)
     data = dict(result.data or {})

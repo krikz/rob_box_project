@@ -1,7 +1,6 @@
 """#3599: «сыграй полет волкирий» - опечатка STT и русское слово, которого нет в названии архива, не уводят заказ в LLM.
 
-На настоящем архиве RTTTL (как ``test_engine_search``). Правило «та самая мелодия» - ``named_play.melody_hit``, то же,
-что у роутера.
+На настоящем архиве RTTTL (как ``test_engine_search``). Правило «та самая мелодия» - ``named_play.melody_hit``.
 """
 
 from __future__ import annotations

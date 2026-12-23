@@ -60,7 +60,7 @@ def test_request_in_the_next_turn_replaces_the_set():
 
 
 def test_request_without_turn_id_keeps_the_old_contract():
-    """Роутер медиакоманд и харнессы зовут без хода: заказ, как раньше, сменяет сет."""
+    """Харнессы зовут тул без хода: заказ, как раньше, сменяет сет."""
     rig = _rig()
     dj, req, _started = _set_running(rig)
 

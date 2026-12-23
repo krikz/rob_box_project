@@ -1,6 +1,6 @@
 """ADR-0157 §4.1 / §5 R1–R3 (PR-3, #3560): размеченный набор реплик ``rob_box_music/test/data/music_requests.yaml``.
 
-Грамматика роутера (режим, инструмент, стиль) и путь произведения ``request_music(melody)`` — ``key_slot`` →
+Грамматика медиакоманд (режим, инструмент, стиль) и путь произведения ``request_music(melody)`` — ``key_slot`` →
 ``PieceChain.candidates`` по каталогу RTTTL из пакета → ``DeterministicChooser``. Индекса партитур в CI нет (как на
 машине без ресурсного пака) — композитор узнаётся по ``artist`` находок. Оценка — ``scripts/research/music_eval.py``
 (тот же код читает ``jev_eval.py --domain music``).

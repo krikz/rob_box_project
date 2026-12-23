@@ -86,7 +86,7 @@ def test_no_money_off_theme_style_cache_beats_synth(tmp_path):
 
 
 def test_dj_set_from_phrase_carries_theme_to_result(tmp_path):
-    """Путь роутера (тема явно) и путь скрытого ``heard_text`` дают одну тему, сет — генерация."""
+    """Тема параметром и тема из скрытого ``heard_text`` — одна и та же, сет — генерация."""
     for theme in (THEME, None):
         dj = _dj(_lib(tmp_path / str(theme)), Kie())
         out = dj.execute(action="start", theme=theme, persona="диджей Воландеморт", heard_text=DJ_PHRASE, tracks=2)

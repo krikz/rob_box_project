@@ -1,7 +1,7 @@
-"""ADR-0149 PR-6 — роутер медиакоманд движка v2 (эпик #3312, #3265).
+"""ADR-0149 PR-6 — медиакоманды движка v2 (эпик #3312, #3265).
 
-Поведение, а не текст промпта: какая фраза → какой тул (v1-путь удалён в PR-13a), разбор событий
-``/voice/music/event``, ``<music_state>`` — из latched-снимка плеера. Без ROS.
+Поведение, а не текст промпта: какая фраза — какая команда, разбор событий ``/voice/music/event``,
+``<music_state>`` — из latched-снимка плеера. Без ROS.
 """
 
 from __future__ import annotations
@@ -11,11 +11,6 @@ import json
 import pytest
 
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import (
-    STOP_OK_TEXT,
-    MediaRouter,
-    MediaState,
-)
 from rob_box_dialog_host.music_player_state import (
     build_music_event_payload,
     build_music_state_payload,
@@ -24,34 +19,38 @@ from rob_box_dialog_host.music_player_state import (
 )
 from rob_box_dialog.music_state import MusicStateMemory
 
-V2 = MediaRouter()
-
-
-def _tools(plan):
-    return [(c.name, c.arguments) for c in plan.tool_calls]
-
-
 # ---------------------------------------------------------------------------
-# Маршрутизация фраз: в dj_set / request_music без LLM
+# Разбор фраз: сет, заказ музыки, мелодия по имени, стоп
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,tool,args", [
-    ("включи диджей сет на тему космос", "dj_set", {"action": "start", "theme": "космос"}),
-    ("запусти диджей-сет про киберпанк", "dj_set", {"action": "start", "theme": "киберпанк"}),
-    ("ты диджей Робокс на тему детский праздник", "dj_set",
-     {"action": "start", "theme": "детский праздник", "persona": "диджей Робокс"}),
-    ("ты диджей Снупдог", "dj_set", {"action": "start", "persona": "диджей Снупдог"}),
-    # «у нас сегодня …» — тему выделяет dj_set из heard_text (theme_grounding.heard_theme, 07.10)
-    ("включи диджей сет у нас сегодня славянская вечеринка", "dj_set", {"action": "start"}),
-    ("включи диджей сет", "dj_set", {"action": "start"}),
-    ("поставь клубный трек", "request_music", {"intent": "track", "text": "поставь клубный трек"}),
-    ("включи музыку", "request_music", {"intent": "track", "text": "включи музыку"}),
+@pytest.mark.parametrize("text,persona,theme", [
+    ("включи диджей сет на тему космос", "", "космос"),
+    ("запусти диджей-сет про киберпанк", "", "киберпанк"),
+    ("ты диджей Робокс на тему детский праздник", "диджей Робокс", "детский праздник"),
 ])
-def test_v2_routes_start_phrases_to_engine_tools_without_llm(text, tool, args):
-    plan = V2.route(text, MediaState())
-    assert plan is not None and plan.confirm_started
-    assert _tools(plan) == [(tool, args)]
+def test_themed_set_phrase_gives_persona_and_theme(text, persona, theme):
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.DJ
+    assert (command.set_persona, command.set_theme) == (persona, theme)
+
+
+@pytest.mark.parametrize("text,persona", [
+    ("ты диджей Снупдог", "диджей Снупдог"),
+    # «у нас сегодня …» — тему выделяет dj_set из heard_text (theme_grounding.heard_theme, 07.10)
+    ("включи диджей сет у нас сегодня славянская вечеринка", ""),
+    ("включи диджей сет", ""),
+])
+def test_set_phrase_without_a_theme_is_a_closed_command(text, persona):
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.DJ and command.closed
+    assert (command.persona, command.set_theme) == (persona, "")
+
+
+@pytest.mark.parametrize("text", ["поставь клубный трек", "включи музыку"])
+def test_generic_order_is_a_closed_request_for_music(text):
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.REQUEST_MUSIC and command.closed
 
 
 def test_v2_persona_does_not_swallow_the_theme_tail():
@@ -68,19 +67,14 @@ def test_not_a_generic_music_request(text):
     assert parse_media_command(text).intent is not MediaIntent.REQUEST_MUSIC
 
 
-def test_v2_classic_melody_stays_on_the_old_named_path():
-    plan = V2.route("поставь к элизе", MediaState())
-    assert plan.play_name == "к элизе" and plan.tool_calls == ()  # named_play → request_music (PR-11)
+def test_dj_request_with_a_track_list_is_not_a_closed_command():
+    command = parse_media_command("ты диджей Снупдог и сыграй Still Dre и Next Episode")
+    assert command.intent is MediaIntent.DJ and not command.closed and command.set_theme == ""
 
 
-def test_v2_open_dj_request_goes_to_llm():
-    assert V2.route("ты диджей Снупдог и сыграй Still Dre и Next Episode", MediaState()) is None
-
-
-def test_v2_stop_stops_engine_deck_and_old_player():
-    plan = V2.route("выключи музыку", MediaState(music_playing=True))
-    assert _tools(plan) == [("dj_set", {"action": "stop"}), ("stop_music", {})]
-    assert plan.say_ok == STOP_OK_TEXT and not plan.confirm_started
+def test_stop_music_is_a_closed_stop():
+    command = parse_media_command("выключи музыку")
+    assert command.intent is MediaIntent.STOP and command.closed
 
 
 # ---------------------------------------------------------------------------
@@ -135,9 +129,6 @@ def test_music_for_occasion_is_request_music_with_mood(text, mood):
     command = parse_media_command(text)
     assert command.intent is MediaIntent.REQUEST_MUSIC and command.closed and command.mood == mood
     assert mood in knowledge.MOOD_ENERGY
-    plan = V2.route(text, MediaState())
-    assert [c.name for c in plan.tool_calls] == ["request_music"]
-    assert plan.tool_calls[0].arguments["mood"] == mood and plan.confirm_started
 
 
 @pytest.mark.parametrize("text,name", [
