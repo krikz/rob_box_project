@@ -25,6 +25,7 @@ from rob_box_music.rtttl import CONTOUR_NOTES, contour
 from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, hook_words
 
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
+from .same_piece import rivals, same_piece
 from .score_library import PlanMaterials
 from .search import Term, ThemeHits, part_query
 
@@ -294,11 +295,13 @@ class PieceChain:
                records: Mapping[str, Tuple[Dict[str, Any], str]], confirmed: bool = False) -> List[WorkCandidate]:
         """Очередь перебора: по уровням, внутри уровня — ``Chooser``; выбор и признаки — в лог. Модель (цепочка/тень,
         #3564) спрашивается только на первом уровне — он и решает, что играть; запасные уровни упорядочивает код, иначе
-        каждый уровень добавлял бы свои дедлайны к бюджету старта."""
+        каждый уровень добавлял бы свои дедлайны к бюджету старта. Спорят версии одной пьесы — код решает и первый
+        (:func:`same_piece`, #3609)."""
         by_id = {c.id: c for c in candidates}
         order: List[WorkCandidate] = []
         for question in self.questions(work, ref, candidates, records, confirmed):
-            choice, ids = (self._chooser if not order else self._plain).order(question)
+            asks = not order and not same_piece(ref, [by_id[i] for i in rivals(self._plain.rank(question))])
+            choice, ids = (self._chooser if asks else self._plain).order(question)
             if not order:
                 self._log_choice(work, ref, question, choice)
             order += [by_id[i] for i in ids]
