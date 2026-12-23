@@ -20,6 +20,12 @@
 Мало, чтобы робот помещался в самой цели: на прямой к свернувшему он встаёт носом к стене угла, дальше его не пускает
 сторож, и контроллер обрывает слежение (стенд 23.12.2026). Поэтому свободна должна быть вся прямая до человека, а
 курс в цели не упирает нос в стену.
+
+Почему скрывшегося робот ищет не ровно там, где видел (#7059): точка человека на роботе - из глубины OAK-D, в 6 м она
+ошибается на 0.2 м, а детектор на ходу теряет его на 3 с и дольше. «Скорость» стоящего вдали от этого смотрит куда
+попало - бывает, что и к роботу, а идущий пропадает из виду за два метра до угла. Поэтому от того, кто не успел бы
+дойти до робота, робот не отворачивается; место поиска - куда человек успел дойти, пока там видно, что пусто; а если в
+его ходе стена, он свернул.
 """
 
 from __future__ import annotations
@@ -91,6 +97,14 @@ HIDDEN_S = 1.5
 WALKING_MPS = 0.15
 #: За место, где он скрылся, робот заезжает не дальше, м: в двери корпусу не повернуться, а за ней - можно.
 ONWARD_M = 1.0
+#: Осмотрелся и не нашёл - столько раз проезжает по его ходу ещё :data:`ONWARD_M` и осматривается снова.
+ROUNDS = 1
+#: В его ходе стена - он свернул: ближайший свободный ход ищется с этим шагом до этого угла, рад.
+COURSE_STEP_RAD = math.radians(10.0)
+COURSE_TURN_RAD = math.radians(120.0)
+#: Стена - сплошное шире этого, м, где соседние точки лидара не дальше :data:`WALL_GAP_M`. Уже - может быть он сам.
+WALL_WIDTH_M = 0.5
+WALL_GAP_M = 0.2
 #: Робот стоит столько и никого не видит - пора посмотреть в другую сторону, с.
 LOOK_S = 2.0
 #: Осматриваясь, робот поворачивается на столько в обе стороны от хода человека, рад (камера видит ±35°).
@@ -125,8 +139,9 @@ class Track:
 
     ``trail`` - где он шёл (старые точки первыми), ``solid_at`` - когда на его месте что-то видел лидар, ``course`` -
     скрылся, а шёл туда, рад (``None`` - не скрылся), ``looks`` - куда ещё посмотреть, осматриваясь (первым - куда
-    робот смотрит сейчас; ``None`` - ещё едет туда, где его видел), ``robot`` - поза последнего сдвига робота,
-    ``moved_at`` - когда он двигался или стоял у цели. Все времена - часы тула.
+    робот смотрит сейчас; ``None`` - ещё едет туда, где его видел), ``rounds`` - сколько раз после осмотра проехал
+    дальше, ``robot`` - поза последнего сдвига робота, ``moved_at`` - когда он двигался или стоял у цели. Все времена -
+    часы тула.
     """
 
     point: Vec2
@@ -138,6 +153,7 @@ class Track:
     solid_at: float = -math.inf
     course: Optional[float] = None
     looks: Optional[Tuple[float, ...]] = None
+    rounds: int = 0
     robot: Optional[Tuple[float, float, float]] = None
     moved_at: float = -math.inf
 
@@ -192,7 +208,7 @@ def associate(track: Track, candidates: Sequence[Candidate]) -> Optional[Candida
 
 def advance(track: Track, candidate: Candidate, seen_at: float) -> Track:
     """Трек после совпадения: новая точка, сглаженная скорость, улика лица (если пришла), прежняя точка - в след."""
-    track = replace(track, seen_at=seen_at, course=None, looks=None)
+    track = replace(track, seen_at=seen_at, course=None, looks=None, rounds=0)
     dt = candidate.stamp - track.stamp
     if dt < 0.0:
         return track
@@ -345,6 +361,50 @@ def aim(track: Track, robot: Vec2, yaw: float, stop_m: float,
     return _stand(track, robot, yaw, direct.heading, obstacles)
 
 
+def _is_wall(obstacles: Sequence[Vec2], index: int) -> bool:
+    """Точка лидара ``index`` - на сплошном шире :data:`WALL_WIDTH_M` (точки идут по порядку лучей)."""
+    for side in (1, -1):
+        near = index
+        while 0 <= near + side < len(obstacles) and math.dist(obstacles[near], obstacles[near + side]) < WALL_GAP_M:
+            near += side
+            if math.dist(obstacles[near], obstacles[index]) > WALL_WIDTH_M:
+                return True
+    return False
+
+
+def _open_course(track: Track, obstacles: Sequence[Vec2]) -> float:
+    """Куда он мог пойти: ``course``, а если там стена - ближайший к нему свободный ход.
+
+    После поворота камера успевает увидеть человека раз-другой, и прежний ход ещё смотрит в стену угла. Узкое на его
+    ходу курса не меняет: там может стоять он сам.
+    """
+
+    def ahead(course: float) -> Tuple[Vec2, Vec2]:
+        return _forward(track.point, course, PERSON_M), _forward(track.point, course, ONWARD_M)
+
+    start, end = ahead(track.course)
+    hits = [index for index, point in enumerate(obstacles) if not clear((point,), start, end, PERSON_M)]
+    if not hits or not _is_wall(obstacles, min(hits, key=lambda index: math.dist(obstacles[index], start))):
+        return track.course
+    steps = range(1, round(COURSE_TURN_RAD / COURSE_STEP_RAD) + 1)
+    courses = (ap.wrap(track.course + side * k * COURSE_STEP_RAD) for k in steps for side in (1, -1))
+    return next((course for course in courses if clear(obstacles, *ahead(course), PERSON_M)), track.course)
+
+
+def _further(track: Track, robot: Vec2, course: float, distance: float, obstacles: Sequence[Vec2]) -> Track:
+    """Искать его дальше по ходу ``course``, до ``distance``: где робот повернётся и докуда видно, что его там нет."""
+    place = track.point
+    for k in range(1, math.floor(distance / PATH_STEP_M) + 1):
+        ahead = _forward(track.point, course, k * PATH_STEP_M)
+        if not clear(obstacles, track.point, ahead, PERSON_M) or not clear(obstacles, robot, ahead, BLOCKED_M):
+            break
+        if clear(obstacles, ahead, ahead, TURN_M):
+            place = ahead
+    if place == track.point:
+        return track
+    return replace(track, course=course, point=place, trail=(*track.trail, track.point)[-TRAIL_POINTS:])
+
+
 def chase(track: Track, robot: Vec2, yaw: float, stop_m: float, obstacles: Sequence[Vec2]) -> ap.ApproachPlan:
     """Цель, когда человек скрылся: туда, где его видели последний раз, лицом туда, куда он шёл.
 
@@ -355,7 +415,7 @@ def chase(track: Track, robot: Vec2, yaw: float, stop_m: float, obstacles: Seque
     Пока того места не видно (его закрывает угол), в карте препятствий Nav2 человек там ещё стоит: лучи лидара его не
     стёрли, и планировщик пути туда не даёт. Поэтому сначала цель - перед ним, а дальше - когда место открылось.
     """
-    course = track.course
+    course = _open_course(track, obstacles)
     open_to_view = clear(obstacles, robot, track.point, BLOCKED_M)
     onward = _sampled((_forward(track.point, course, ONWARD_M), track.point))[:-1]
     path = onward + _path(track, robot)
@@ -401,6 +461,19 @@ def _looks(track: Track, robot: Vec2, obstacles: Sequence[Vec2]) -> Tuple[float,
     return (*sides, track.course)
 
 
+def _look_on(track: Track, robot: Vec2, obstacles: Sequence[Vec2], now: float) -> Track:
+    """Посмотреть в следующую сторону; осмотрелся и не нашёл - искать дальше по его ходу (:data:`ROUNDS` раз)."""
+    looks = _looks(track, robot, obstacles) if track.looks is None else track.looks[1:]
+    if looks:
+        return replace(track, looks=looks, moved_at=now)
+    further = track
+    if track.rounds < ROUNDS:
+        further = _further(track, robot, _open_course(track, obstacles), ONWARD_M, obstacles)
+    if further is track:
+        return replace(track, looks=())
+    return replace(further, looks=None, rounds=track.rounds + 1, moved_at=now)
+
+
 # ============================================================
 # Шаг слежения и его конец
 # ============================================================
@@ -418,13 +491,23 @@ def slipped_away(track: Track, obstacles: Sequence[Vec2], now: float) -> bool:
     )
 
 
-def _hide(track: Track, robot: Vec2, now: float) -> Track:
-    """Трек скрывшегося: куда он шёл (стоял - от робота к нему). Шёл мимо робота назад - посмотреть ему вслед."""
-    ahead = _heading(robot, track.point)
-    walked = math.hypot(*track.velocity) > WALKING_MPS
-    course = math.atan2(track.velocity[1], track.velocity[0]) if walked else ahead
-    past = abs(ap.wrap(course - ahead)) > 2.0 * math.pi / 3.0
-    return replace(track, course=course, looks=(course,) if past else None, moved_at=now)
+def _hide(track: Track, robot: Vec2, obstacles: Sequence[Vec2], now: float) -> Track:
+    """Трек скрывшегося: куда он шёл (стоял - от робота к нему) и докуда успел дойти, если роботу там всё видно.
+
+    Шёл к роботу и успел дойти - прошёл мимо назад: посмотреть ему вслед. Не успел - к роботу он и не шёл: это дрожит
+    точка стоящего вдали, и отворачиваться от него нельзя.
+    """
+    ahead, speed = _heading(robot, track.point), math.hypot(*track.velocity)
+    walked = speed * (now - track.seen_at)
+    course = math.atan2(track.velocity[1], track.velocity[0]) if speed > WALKING_MPS else ahead
+    if abs(ap.wrap(course - ahead)) > 2.0 * math.pi / 3.0:
+        if walked >= math.dist(robot, track.point) - ap.STOP_DISTANCE_M:
+            return replace(track, course=course, looks=(course,), moved_at=now)
+        course, walked = ahead, 0.0
+    track = replace(track, course=course, moved_at=now)
+    if not clear(obstacles, robot, track.point, BLOCKED_M):
+        return track
+    return _further(track, robot, course, walked, obstacles)
 
 
 def _with_robot(track: Track, robot: Vec2, yaw: float, now: float) -> Track:
@@ -456,10 +539,9 @@ def step(track: Track, candidates: Sequence[Candidate], robot: Vec2, yaw: float,
     if track.course is None:
         if not slipped_away(track, obstacles, now):
             return track, None
-        track = _hide(track, robot, now)
+        track = _hide(track, robot, obstacles, now)
     elif track.looks != () and now - track.moved_at > LOOK_S:
-        looks = _looks(track, robot, obstacles) if track.looks is None else track.looks[1:]
-        track = replace(track, looks=looks, moved_at=now if looks else track.moved_at)
+        track = _look_on(track, robot, obstacles, now)
     if track.looks is None:
         return track, chase(track, robot, yaw, stop_m, obstacles)
     if track.looks:
