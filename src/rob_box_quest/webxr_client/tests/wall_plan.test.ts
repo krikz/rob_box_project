@@ -264,6 +264,44 @@ describe("экран-стена: камера и план", () => {
   });
 });
 
+describe("экран-стена: вкладка на экране, ушедшем в вид «глазами робота» (issue #5796)", () => {
+  /** Место вкладки в координатах экрана: где она относительно его центра и какого размера. */
+  function tabOn(plan: WallPlanHandle, screen: THREE.Object3D): { at: THREE.Vector3; size: THREE.Vector3 } {
+    const tab = object(plan, PLAN_OPEN_TARGET_ID);
+    screen.updateWorldMatrix(true, false);
+    tab.updateWorldMatrix(true, false);
+    const local = screen.matrixWorld.clone().invert().multiply(tab.matrixWorld);
+    const at = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    const turn = new THREE.Quaternion();
+    local.decompose(at, turn, size);
+    expect(Math.abs(turn.w)).toBeCloseTo(1, 9);
+    return { at, size };
+  }
+
+  it("остаётся в том же углу экрана, а возвращается на стену сама", () => {
+    const { plan } = setup();
+    const screen = new THREE.Object3D();
+    screen.position.set(CENTER.x, CENTER.y, CENTER.z);
+    const onWall = tabOn(plan, screen);
+
+    screen.position.set(0, 5.1, -12.9);
+    screen.rotation.x = Math.PI / 12;
+    screen.scale.setScalar(3.9);
+    plan.placeTab(screen);
+    const moved = tabOn(plan, screen);
+    expect(moved.at.distanceTo(onWall.at)).toBeLessThan(1e-9);
+    expect(moved.size.distanceTo(new THREE.Vector3(1, 1, 1))).toBeLessThan(1e-9);
+
+    plan.placeTab(null);
+    const tab = object(plan, PLAN_OPEN_TARGET_ID);
+    expect(tab.position.toArray()).toEqual([plan.layout.tab.x, plan.layout.tab.y, plan.layout.tab.z]);
+    expect(tab.quaternion.toArray()).toEqual([0, 0, 0, 1]);
+    expect(tab.scale.toArray()).toEqual([1, 1, 1]);
+    plan.dispose();
+  });
+});
+
 describe("экран-стена: цели луча", () => {
   it("вкладка, вставка, область карты и кнопки плана — все цели регистрируются сразу", () => {
     const { plan } = setup();

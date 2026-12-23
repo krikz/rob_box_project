@@ -3,7 +3,8 @@
 // Модуль ставит панель «КАРТА» (scene/map_panel.ts) на место экрана-стены, рисует вкладку «ПЛАН ЭТАЖА» в углу
 // экрана и переключает вид. Сама камера ему не принадлежит: куда её поставить, он говорит сцене (`placeCamera`),
 // а размер потока под маленькую вставку сцена выберет сама (scene/video_lod.ts, issue #5788). Команды навигации
-// он тоже не шлёт: отдаёт их наружу (`onGo`, `onCancelGoal`).
+// он тоже не шлёт: отдаёт их наружу (`onGo`, `onCancelGoal`). Обратно сцена говорит одно: экран ушёл со стены в вид
+// «глазами робота» (issue #5796) — вкладка «ПЛАН ЭТАЖА» остаётся в его углу (`placeTab`).
 
 import * as THREE from "three";
 import type { PointerHit } from "../interaction/pointer";
@@ -126,6 +127,8 @@ export interface WallPlanHandle {
   select(id: string): boolean;
   /** Кадр указателя: куда светит луч и зажат ли курок. */
   pointer(hit: PointerHit): void;
+  /** Поставить вкладку в угол экрана, который ушёл со стены; `null` — экран на своём месте. */
+  placeTab(screen: THREE.Object3D | null): void;
   dispose(): void;
 }
 
@@ -229,6 +232,20 @@ export function createWallPlan(opts: WallPlanOptions): WallPlanHandle {
 
   let open = false;
 
+  function placeTab(screen: THREE.Object3D | null): void {
+    tab.position.set(layout.tab.x, layout.tab.y, layout.tab.z);
+    tab.quaternion.identity();
+    tab.scale.setScalar(1);
+    if (!screen) return;
+    tab.position
+      .sub(opts.center)
+      .multiply(screen.scale)
+      .applyQuaternion(screen.quaternion)
+      .add(screen.position);
+    tab.quaternion.copy(screen.quaternion);
+    tab.scale.copy(screen.scale);
+  }
+
   function setOpen(next: boolean): void {
     if (next === open) return;
     open = next;
@@ -276,6 +293,7 @@ export function createWallPlan(opts: WallPlanOptions): WallPlanHandle {
       // Скрытая панель луч не слушает сама (scene/map_panel.ts): отдельной проверки «план открыт» здесь не нужно.
       panel.pointer(hit.id === MAP_AREA_TARGET_ID ? hit.point : null, hit.pressed);
     },
+    placeTab,
     dispose() {
       panel.dispose();
       for (const mesh of [tab, insetFrame, insetHit]) {

@@ -43,7 +43,7 @@ function bracedBlock(source: string, openPattern: RegExp): string {
 const bridgeCode = codeOnly(bridgeSource);
 
 describe("мостик: план этажа стоит на месте экрана-стены", () => {
-  const options = bracedBlock(bridgeCode, /const wallPlan = createWallPlan\(\{/);
+  const options = bracedBlock(bridgeCode, /const wallPlan: WallPlanHandle = createWallPlan\(\{/);
 
   it("план создаётся по месту и размеру экрана-стены, расстояние — до стены", () => {
     expect(options).toContain("center: MAIN_SCREEN_CENTER,");

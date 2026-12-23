@@ -25,8 +25,14 @@
 //   4. Контрастная палитра: близко — красный, дальше — жёлтый, далеко —
 //      зелёный. Прежний градиент уходил в синий (0x0000ff) на фоне
 //      #0a0d11, то есть дальние точки были не видны в принципе.
+//
+// Вид «глазами робота» (issue #5796): пол увеличен в несколько раз, и
+// занавес во столько же раз выше закрыл бы и карту, и экран. В этом виде
+// занавеса нет, а точки лежат на полу — там, где у стен основания: по ним
+// скан и сверяют с картинкой камеры.
 
 import * as THREE from "three";
+import { PLAIN_VIEW, applyView, type WorldView } from "../nav/world_view";
 import { parseLidar2d, scanToFloorPoints } from "./lidar_payload";
 
 const MAX_POINTS = 4096; // 360° LiDAR × 2 не нужно; ограничиваем для VRAM.
@@ -37,6 +43,10 @@ export const LIDAR_HEIGHT_M = 0.4765;
 export const LIDAR_OFFSET_Z_M = 0.170806;
 /** Дальность N10 (`lsx10_custom.yaml: max_range`) — потолок цветовой шкалы. */
 export const LIDAR_MAX_RANGE_M = 10.0;
+/** Размер точки скана, м. */
+const POINT_SIZE_M = 0.07;
+/** Точки на полу («глазами робота») — на высоте карты (`floor_overlay.ts`), м. */
+const FLOOR_POINTS_Y_M = 0.05;
 
 export interface LidarOverlayOptions {
   /** Центр робота в координатах сцены. Default (0,0,0) — под оператором. */
@@ -81,7 +91,7 @@ export class LidarOverlay {
     this.geometry.setDrawRange(0, 0);
 
     const material = new THREE.PointsMaterial({
-      size: 0.07,
+      size: POINT_SIZE_M,
       vertexColors: true,
       sizeAttenuation: true,
       transparent: true,
@@ -129,6 +139,15 @@ export class LidarOverlay {
   /** Перенести центр робота (например, если оператор не в точке робота). */
   setCenter(x: number, y: number, z: number): void {
     this.object.position.set(x, y, z);
+  }
+
+  /** Вид пола (issue #5796). Центр робота — в начале координат, как на мостике. */
+  setView(view: WorldView): void {
+    const plain = view.scale === PLAIN_VIEW.scale;
+    applyView(this.object, view);
+    if (this.curtain) this.curtain.visible = plain;
+    this.points.position.y = plain ? 0 : FLOOR_POINTS_Y_M - this.beamHeight;
+    (this.points.material as THREE.PointsMaterial).size = POINT_SIZE_M * view.scale;
   }
 
   /** Принять LiDAR-payload. */
