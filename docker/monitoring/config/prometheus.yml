@@ -20,6 +20,9 @@ scrape_configs:
   # панели Grafana и ТАРС. Цель без метки job получила бы job="robot"; этого не допускает
   # scripts/testing/test_monitoring_config.py.
   - job_name: 'robot'
+    # Реже общих 15 с (ADR-0180): опрос идёт с робота на площадку по радио, а cAdvisor и так обновляет числа
+    # раз в 30 с (--housekeeping_interval). Окно rate() для этих рядов — не короче 2m.
+    scrape_interval: 30s
     file_sd_configs:
       - files:
           - /etc/prometheus/targets/*.yml
