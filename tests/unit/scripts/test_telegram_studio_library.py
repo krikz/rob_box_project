@@ -305,6 +305,7 @@ ENGINE_WITH_LIBRARY_BLUR = {
     "d092dc48b6fe8ba87e2c4429ea06a5e042dbe48a": "feed-studio#37 поверх #36",
     "afa4e01ace7297d03100ee59f77ff801580a4cfa": "feed-studio#39 поверх #37",
     "066744b5a85423f85a2d36c6e69d62a191243b85": "feed-studio#40 поверх #39",
+    "eee40ad051905a154980a28e02c21f2dd2d581e4": "feed-studio#41 поверх #40",
 }
 
 
