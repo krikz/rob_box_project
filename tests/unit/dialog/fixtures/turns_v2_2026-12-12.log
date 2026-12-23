@@ -1,0 +1,34 @@
+[dialog_node-3] [INFO] [1797032318.778204668] [dialog_node]: 🎤 STT: робот удали эту песню про енота из библиотеки
+[dialog_node-3] [INFO] [1797032318.808886322] [dialog_node]: 🧭 [turn-v2] форма команды: закрыты=['passed', 'voice'] пение=- тулы=- turn=189d1a85f288
+[dialog_node-3] 🔎 LLM REQUEST START provider=deepseek mode=complete thinking={"type": "disabled"}
+[dialog_node-3]   tools(12): command, memory_save, memory_search, get_current_time, search_web, play_animation, stop_music, get_music_state, request_music, dj_set, music_library, generate_music
+[dialog_node-3] 🔎 LLM REQUEST END
+[dialog_node-3] 🔎 LLM RESPONSE: content='' finish=tool_calls tool_calls=[('music_library', '{"action": "delete", "track_id": "9b03ef85b3b94f58aaee28107f4b4542"}')]
+[dialog_node-3] [INFO] [1797032320.012459880] [dialog_node]: 🧾 [command] provider=deepseek mode=tool_choice verdict=command actions=['music_library'] speech_dropped=0
+[dialog_node-3] [INFO] [1797032320.013648470] [dialog_node]: 🧮 [prompt] tokens=11761 estimated=False provider=deepseek view=v2 tools=12
+[mcp_server-9] [WARN] [1797032320.036414684] [mcp_server]: ❌ Инструмент music_library завершился с ошибкой: Удалить «Енот-механик»? Скажи «да, удаляй».
+[tts_node-4] [INFO] [1797032320.058296919] [tts_node]: 🔊 TTS: speech_id=71ea0626, dialogue_id=None, batch=None None/None, voice=default, lang=default, text='Удалить «Енот-механик»? Скажи «да, удаляй».'
+[dialog_node-3] [INFO] [1797032320.080154821] [dialog_node]: 📊 [turn] turn_id=189d1a85f288 epoch=13 agent=personality stage=done status=finished latency_ms=1290 llm_calls=1 llm_provider=deepseek tokens=11761 reason=-
+[dialog_node-3] [INFO] [1797032348.450849058] [dialog_node]: 🎤 STT: а робот сыграй бит на синтезаторе коротко
+[sound_node-6] [INFO] [1797032348.479805348] [sound_node]: 🔔 Earcon: heard (turn f398014e)
+[dialog_node-3] [INFO] [1797032348.485731980] [dialog_node]: 🧭 [turn-v2] форма команды: закрыты=['passed', 'voice'] пение=- тулы=- turn=f398014ef31a
+[dialog_node-3] 🔎 LLM REQUEST START provider=deepseek mode=complete thinking={"type": "disabled"}
+[dialog_node-3]   tools(12): command, memory_save, memory_search, get_current_time, search_web, play_animation, stop_music, get_music_state, request_music, dj_set, music_library, generate_music
+[dialog_node-3] 🔎 LLM REQUEST END
+[dialog_node-3] 🔎 LLM RESPONSE: content='' finish=tool_calls tool_calls=[('request_music', '{"intent": "track", "text": "сыграй бит на синтезаторе коротко", "engine": "synth", "genre": "club", "mood": "groove"}')]
+[dialog_node-3] [INFO] [1797032349.731192265] [dialog_node]: 🧾 [command] provider=deepseek mode=tool_choice verdict=command actions=['request_music'] speech_dropped=0
+[dialog_node-3] [INFO] [1797032349.732248836] [dialog_node]: 🧮 [prompt] tokens=11747 estimated=False provider=deepseek view=v2 tools=12
+[dialog_node-3] [INFO] [1797032349.746520871] [dialog_node]: 📤 Отправлен запрос e206ac4d: request_music
+[mcp_server-9] [INFO] [1797032351.399266212] [mcp_server]: ✅ Инструмент request_music выполнен успешно
+[dialog_node-3] [INFO] [1797032351.399801933] [dialog_node]: 📊 [turn] turn_id=f398014ef31a epoch=13 agent=personality stage=done status=finished latency_ms=2939 llm_calls=1 llm_provider=deepseek tokens=11747 reason=-
+[tts_node-4] [INFO] [1797032351.402353963] [tts_node]: 🗣️ SpeechEvent queued speech_id=a9dcc06d agent=personality epoch=13 text_len=15
+[tts_node-4] [INFO] [1797032351.410422144] [tts_node]: 🔊 TTS: speech_id=a9dcc06d, dialogue_id=None, batch=None None/None, voice=default, lang=default, text='Включаю музыку.'
+[dialog_node-3] [INFO] [1797032369.282723958] [dialog_node]: 🎤 STT: робот заглуши
+[dialog_node-3] [INFO] [1797032369.303527604] [dialog_node]: 🧭 [turn-v2] tier1 kind=music_off args={} turn=49d8916194e1
+[sound_node-6] [INFO] [1797032369.303943548] [sound_node]: 🔔 Earcon: heard (turn 49d89161)
+[dialog_node-3] [INFO] [1797032369.313329003] [dialog_node]: 📤 Отправлен запрос e4b001e7: stop_music
+[mcp_server-9] [INFO] [1797032369.499695948] [mcp_server]: ✅ Инструмент stop_music выполнен успешно
+[tts_node-4] [INFO] [1797032369.521807998] [tts_node]: 🗣️ SpeechEvent queued speech_id=f4d74611 agent=personality epoch=13 text_len=16
+[tts_node-4] [INFO] [1797032369.523736844] [tts_node]: 🔊 TTS: speech_id=f4d74611, dialogue_id=None, batch=None None/None, voice=default, lang=default, text='Выключил музыку.'
+[dialog_node-3] [INFO] [1797032369.532176154] [dialog_node]: 📊 [turn] turn_id=49d8916194e1 epoch=13 agent=personality stage=done status=finished latency_ms=241 llm_calls=0 llm_provider=- tokens=0 reason=-
+[sound_node-6] [INFO] [1797032369.534700629] [sound_node]: 🔔 Earcon: done (turn 49d89161)
