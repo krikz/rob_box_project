@@ -1,16 +1,12 @@
 {
   "version": 1,
   "created": "2026-12-23",
-  "base_sha": "5957a2e08fc41f5b14e825fce7cbf6a18c406dd5",
+  "base_sha": "09c78c864ba34e8a975d3475281ef7ea7464475e",
   "limits": {
     "wmc": 80,
     "methods": 40
   },
   "classes": {
-    "src/rob_box_mcp_tools/rob_box_mcp_tools/core/rtttl_library.py:RtttlLibrary": {
-      "wmc": 86,
-      "methods": 15
-    },
     "src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py:MCPServer": {
       "wmc": 91,
       "methods": 17
