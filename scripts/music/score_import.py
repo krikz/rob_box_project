@@ -53,11 +53,17 @@ from rob_box_music import works  # noqa: E402
 from rob_box_music.model import Key, PitchEvent  # noqa: E402
 from rob_box_music.tonality import key_fit  # noqa: E402
 
+import score_sung  # noqa: E402 — рядом со скриптом
+
 MAJOR = kn.SCALES["major"]
 MINOR = kn.SCALES["minor"]
 DEGREE_NAMES = ("I", "bII", "II", "bIII", "III", "IV", "bV", "V", "bVI", "VI", "bVII", "VII")
 STEP = 0.25  # 16-я в четвертях
 TRIADS = [((r, (r + t) % 12, (r + 7) % 12), t == 4) for r in range(12) for t in (4, 3)]
+#: Верхняя нота держит мелодию столько четвертей: что начинается ниже, пока она тянется, — сопровождение; дальше —
+#: педаль, мелодия идёт под ней. Замер 23.12 на 667 парах «рингтон — партитура»: тема узнана в мелодии целиком у 65
+#: (без удержания и склейки лиг — у 46), на 0,8 — у 132 (у 105).
+HELD_TOP = 4.0
 MIN_BARS = 4  # короче — не материал темы
 MIN_MELODY_NOTES = 8
 PHRASE_BARS = 4
@@ -86,9 +92,11 @@ class Refusal(Exception):
 # ── ноты партитуры ─────────────────────────────────────────────────────────────────────────────────────────────
 
 def load_notes(score) -> List[Tuple[float, float, int, int]]:
-    """Все звучащие ноты: ``(offset_ql, dur_ql, midi, индекс партии)``, по возрастанию."""
-    out = []
+    """Все звучащие ноты: ``(offset_ql, dur_ql, midi, индекс партии)``, по возрастанию. Ноты под лигой, соединяющей одну
+    высоту (через тактовую черту или долю), — одна нота: в партитуре второй раз её не берут."""
+    out: List[List[Any]] = []
     for pi, part in enumerate(score.parts):
+        held: Dict[int, List[Any]] = {}  # высота → нота, которую лига ведёт дальше
         for el in part.flatten().notes:
             if el.isRest:
                 continue
@@ -97,10 +105,17 @@ def load_notes(score) -> List[Tuple[float, float, int, int]]:
                 continue
             if isinstance(el, (m21note.Unpitched, m21percussion.PercussionChord)):
                 continue  # ударные без высоты (барабанная партия PDMX) — не мелодия и не бас, а не причина отказа файла
-            pitches = el.pitches if isinstance(el, m21chord.Chord) else (el.pitch,)
-            out += [(off, dur, int(p.midi), pi) for p in pitches]
-    out.sort()
-    return out
+            for one in el.notes if isinstance(el, m21chord.Chord) else (el,):
+                midi, tie = int(one.pitch.midi), one.tie.type if one.tie is not None else ""
+                note = held.pop(midi, None) if tie in ("stop", "continue") else None
+                if note is not None and abs(note[0] + note[1] - off) < 1e-6:
+                    note[1] += dur
+                else:
+                    note = [off, dur, midi, pi]
+                    out.append(note)
+                if tie in ("start", "continue"):
+                    held[midi] = note
+    return sorted(tuple(note) for note in out)
 
 
 def bar_map(score) -> Tuple[List[float], List[float]]:
@@ -155,14 +170,19 @@ def text_marks(score, offs: Sequence[float]) -> List[Tuple[int, str]]:
 # ── мелодия, гармония, бас ─────────────────────────────────────────────────────────────────────────────────────
 
 def skyline(notes) -> List[Tuple[float, float, int, int]]:
-    """Верхняя нота на каждом онсете (сетка 16-х); длительность — до следующего онсета skyline."""
-    by_onset: Dict[float, List[Tuple[int, float, int]]] = collections.defaultdict(list)
+    """Верхняя нота на каждом онсете (сетка 16-х), кроме онсетов под тянущейся более высокой нотой (:data:`HELD_TOP`);
+    длительность — до следующего онсета skyline."""
+    by_onset: Dict[float, List[Tuple[int, float, int, float]]] = collections.defaultdict(list)
     for off, dur, midi, pi in notes:
-        by_onset[round(off / STEP) * STEP].append((midi, dur, pi))
+        by_onset[round(off / STEP) * STEP].append((midi, dur, pi, off + dur))
     out = []
+    held: List[Tuple[float, int, float]] = []  # (конец, высота, онсет) — что ещё звучит
     for q in sorted(by_onset):
-        midi, dur, pi = max(by_onset[q])
-        out.append([q, dur, midi, pi])
+        held = [one for one in held if one[0] > q + 1e-6 and q - one[2] < HELD_TOP]
+        midi, dur, pi, _end = max(by_onset[q])
+        if all(above <= midi for _end, above, _start in held):
+            out.append([q, dur, midi, pi])
+        held += [(end, one, q) for one, _dur, _pi, end in by_onset[q]]
     for i in range(len(out) - 1):
         out[i][1] = min(out[i][1], out[i + 1][0] - out[i][0])
     return [tuple(x) for x in out if x[1] > 0]
@@ -182,18 +202,20 @@ def window_weights(notes, start: float, end: float, *, starts: Optional[Sequence
     return w
 
 
-def best_triad(weights: Mapping[int, float], previous: Optional[Tuple[int, ...]]) -> Optional[Tuple[int, ...]]:
-    """Лучшее из 24 трезвучий (+50 % вес приме, +15 % инерция к предыдущему); пустое окно — предыдущее."""
+def best_triad(weights: Mapping[int, float], previous: Optional[Tuple[int, ...]],
+               scale: Iterable[int] = ()) -> Optional[Tuple[int, ...]]:
+    """Лучшее из 24 трезвучий (+50 % вес приме, +15 % инерция к предыдущему); пустое окно — предыдущее. Ничья (терция
+    не звучит: квинты гитары в роке) — трезвучие, чья терция есть в ладу ``scale`` (высотные классы), затем мажор."""
     if not weights:
         return previous
-    best, best_score = None, -1.0
-    total = sum(weights.values())
+    best, best_score = None, (-1.0, False)
+    total, in_key = sum(weights.values()), frozenset(scale)
     for pcs, _major in TRIADS:
         score = sum(weights.get(pc, 0.0) for pc in pcs) + 0.5 * weights.get(pcs[0], 0.0)
         if previous is not None and pcs == previous:
             score += 0.15 * total
-        if score > best_score:
-            best, best_score = pcs, score
+        if (score, pcs[1] in in_key) > best_score:
+            best, best_score = pcs, (score, pcs[1] in in_key)
     return best
 
 
@@ -201,8 +223,8 @@ def degree_name(root_pc: int, tonic: int) -> str:
     return DEGREE_NAMES[(root_pc - tonic) % 12]
 
 
-def chords_per_half_bar(notes, offs: Sequence[float], lens: Sequence[float], tonic: int):
-    """Аккорд каждой половины такта: ``(такт, половина, трезвучие, имя ступени)``."""
+def chords_per_half_bar(notes, offs: Sequence[float], lens: Sequence[float], tonic: int, scale: Iterable[int] = ()):
+    """Аккорд каждой половины такта: ``(такт, половина, трезвучие, имя ступени)``; ``scale`` — :func:`best_triad`."""
     starts = [n[0] for n in notes]
     max_dur = max((n[1] for n in notes), default=0.0)
     out = []
@@ -210,7 +232,7 @@ def chords_per_half_bar(notes, offs: Sequence[float], lens: Sequence[float], ton
     for i, (o, ln) in enumerate(zip(offs, lens)):
         for h in range(2):
             w = window_weights(notes, o + h * ln / 2, o + (h + 1) * ln / 2, starts=starts, max_dur=max_dur)
-            tri = best_triad(w, prev)
+            tri = best_triad(w, prev, scale)
             if tri is None:
                 continue
             out.append((i, h, tri, degree_name(tri[0], tonic) + ("" if (tri[1] - tri[0]) % 12 == 4 else "m")))
@@ -314,10 +336,25 @@ class Frame:
     lens: Tuple[float, ...]
     meter: Tuple[int, int]
     bars_total: int
+    pickup: float = 0.0  # длина затакта прямо перед участком; его поют, но в мелодию и такты он не входит
 
     @property
     def end(self) -> float:
         return self.offs[-1] + self.lens[-1]
+
+
+def _joined(rows: Sequence[Tuple[float, float, Any]]) -> List[Tuple[float, float, Any]]:
+    """Такт, разрезанный знаком репризы (3 + 1 доля при 4/4), — один такт, а не два неполных: на них рвётся участок."""
+    out: List[Tuple[float, float, Any]] = []
+    cut = False  # последний такт ``out`` ждёт вторую половину
+    for off, ln, ts in rows:
+        nominal = float(ts.barDuration.quarterLength)
+        if cut and ts.ratioString == out[-1][2].ratioString and abs(out[-1][1] + ln - nominal) < 1e-6:
+            out[-1], cut = (out[-1][0], nominal, ts), False
+        else:
+            out.append((off, ln, ts))
+            cut = ln < nominal - 1e-6
+    return out
 
 
 def _measure_rows(score) -> List[Tuple[float, float, Any]]:
@@ -335,7 +372,7 @@ def _measure_rows(score) -> List[Tuple[float, float, Any]]:
         off = float(m.offset)
         nxt = float(ms[i + 1].offset) if i + 1 < len(ms) else off + float(m.highestTime)
         rows.append((off, nxt - off, ts))
-    return rows
+    return _joined(rows)
 
 
 def pick_frame(score) -> Frame:
@@ -358,8 +395,10 @@ def pick_frame(score) -> Frame:
         raise Refusal("too_short", f"самый длинный участок одного размера — {len(best)} т. (< {MIN_BARS})")
     ts = rows[best[0]][2]
     origin = rows[best[0]][0]
+    _off, before, before_ts = rows[best[0] - 1] if best[0] > 0 else (0.0, 0.0, ts)
+    short = before < min(float(one.barDuration.quarterLength) for one in (ts, before_ts)) - 1e-6
     return Frame(origin, tuple(rows[i][0] - origin for i in best), tuple(rows[i][1] for i in best),
-                 (int(ts.numerator), int(ts.denominator)), len(rows))
+                 (int(ts.numerator), int(ts.denominator)), len(rows), before if short else 0.0)
 
 
 def _in_frame(notes, frame: Frame):
@@ -464,15 +503,18 @@ def build_material(score, meta: Mapping[str, Any]) -> Tuple[mt.ScoreMaterial, Di
         unique_bar_share=round(len(set(filled)) / max(1, len(filled)), 3),
         textures={k: round(v / len(offs), 3) for k, v in sorted(textures.items()) if k != "none"})
     bass = bass_line(notes)
+    chords = chords_per_half_bar(notes, offs, lens, tonic, [(tonic + step) % 12 for step in kn.SCALES[mode]])
     try:
         material = mt.ScoreMaterial(
             material_id=meta["material_id"], title=str(meta.get("title") or "").strip(),
             composer=str(meta.get("composer") or "").strip(), source=str(meta.get("source") or ""),
             license=str(meta.get("license") or ""), meter=frame.meter, bpm=first_bpm(score), key=Key(tonic, mode),
             melody=_events(((q, d, m) for q, d, m, _pi in mel), offs),
-            chords=_chord_spans(chords_per_half_bar(notes, offs, lens, tonic), offs, lens, tonic, mode),
+            chords=_chord_spans(chords, offs, lens, tonic, mode),
             bass=_events(bass, offs), phrases=phrases, sections=_sections(score, frame), stats=stats,
-            voices=part_voices(notes, mel, bass, offs))
+            voices=part_voices(notes, mel, bass, offs),
+            sung=score_sung.sung_parts(score, frame.origin, frame.origin + frame.end, frame.pickup,
+                                       lambda rows: _events(rows, offs)))
         mt.validate_material(material)
     except mt.MaterialError as exc:
         raise Refusal("license" if exc.path == "license" else "invalid_material", str(exc)) from exc
