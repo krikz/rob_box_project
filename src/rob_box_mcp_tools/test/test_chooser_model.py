@@ -346,10 +346,13 @@ def chooser_line(log):
     return line
 
 
-def test_chain_takes_jevs_answer_and_does_not_ask_the_llm():
+def test_chain_takes_jevs_answer_and_does_not_wait_for_the_llm():
     log = Log()
-    answer = chain(lambda r: httpx.Response(200, json=jev_answer("fugue", 0.8)), never, log).choose(AMBIGUOUS)
+    started = time.perf_counter()
+    answer = chain(lambda r: httpx.Response(200, json=jev_answer("fugue", 0.8)), hang, log,
+                   deadline_ms=2000).choose(AMBIGUOUS)
     assert answer == Choice("fugue", 0.8, "jev")  # исполняется выбор модели, а не детерминированный «toccata»
+    assert time.perf_counter() - started < 1.5  # LLM спрошена вместе с Jev, но её ответа не ждут
     line = chooser_line(log)
     assert line.startswith("🎲 [chooser] q='токката баха' stage=jev choice=fugue ")
     assert " ms_jev=" in line and "ms_llm" not in line and "reason_fallback=-" in line
@@ -479,7 +482,7 @@ def test_each_stage_gets_its_own_deadline():
         def __init__(self, name):
             self.name = name
 
-        def choose(self, question, *, deadline_ms):
+        async def ask(self, question, *, deadline_ms):
             seen[self.name] = deadline_ms
             raise cm.ModelUnavailable("down")
 
