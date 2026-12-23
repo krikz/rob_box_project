@@ -24,7 +24,7 @@
 
 Ж5: человек правит трек словами («добавь баса», «убери барабаны», #4029, ``track_edit``) — трек живёт дальше: правится
 та вариация, что звучит (:meth:`LiveConductor.hold`), следующие собираются по поправленному рецепту — у заказа и у сета
-(``TrackEditor.variant``). Вариация, собранная до правки, не встаёт — вернула бы прежний звук; эта фраза звучит как
+(``RecipeBook.variant``). Вариация, собранная до правки, не встаёт — вернула бы прежний звук; эта фраза звучит как
 поправлена. «Развивай» — следующая вариация не на границе фразы, а сейчас: дальше номера идут от неё.
 
 Ж2 (ядро ≥ 0.7.229): с дирижёром тема живёт :data:`LIVE_THEME_S` секунд — живая форма ``compose(live_s=…)``, середина
@@ -63,7 +63,7 @@ LIVE_APPLIED_KEPT = 32
 #: Сколько секунд живёт одна тема живого сета (#6949 Ж2): запись 5 мин владельцу понравилась (ТГ 22.12 16:3xZ).
 LIVE_THEME_S = 300.0
 
-#: Вариация ``variation`` трека ``track_id`` → модель трека (``track_edit.TrackEditor.variant``: по его рецепту).
+#: Вариация ``variation`` трека ``track_id`` → модель трека (``recipe.RecipeBook.variant``: по его рецепту).
 Variant = Callable[[str, int], Any]
 #: Трек и дека → программа деки (``session.deck_program``).
 ProgramOf = Callable[[Any, str], Any]
@@ -75,7 +75,7 @@ Sounding = Tuple[int, Tuple[str, ...]]
 
 class LiveOrder:
     """Живой свой синт-трек заказа (``request_music``, «включи клубняк», #6949): дирижёр по рецепту редактора
-    (``track_edit.TrackEditor.variant``) — вариации каждые 16 тактов по кругу формы; новый заказ — прошлый дирижёр
+    (``recipe.RecipeBook.variant``) — вариации каждые 16 тактов по кругу формы; новый заказ — прошлый дирижёр
     без смен. ``dj`` — ``DjSetTool`` (дека ``adapter`` и ``publish_code`` ставит ``mcp_server``)."""
 
     def __init__(self, owner: Any, dj: Any, program_of: ProgramOf, logger: Any = None) -> None:
@@ -92,10 +92,11 @@ class LiveOrder:
         ``editor`` (``track_edit.TrackEditor``) к своей сборке — правка человека в нём уже есть. ``False`` — без смен
         (нет рецепта, деки Renardo или трек не играет)."""
         self.stop()
-        recipe = editor.recipe(track_id)
+        recipes = editor.recipes
+        recipe = recipes.get(track_id)
         if recipe is None:
             return False
-        conductor = LiveConductor(self._owner, getattr(self._dj, "adapter", None), editor.variant, self._program_of,
+        conductor = LiveConductor(self._owner, getattr(self._dj, "adapter", None), recipes.variant, self._program_of,
                                   logger=self._log, publish=getattr(self._dj, "publish_code", None),
                                   set_id=recipe.plan.set_id)
         if conductor.play_loop(track_id, recipe.track_no, recipe.deck, model):

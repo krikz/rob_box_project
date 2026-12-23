@@ -34,8 +34,8 @@ def _live_rig(variant=None, phrase_bars=16, adapter=True, program_of=_program, p
               current=lambda: (PLAN, None), live_s=0.0):
     rig = _rig()
     rig.editor = TrackEditor(rig.owner, rig.adapter, log=lambda: rig.log)
-    rig.source = plan_source(current, live_s=live_s, build=rig.editor.build)
-    live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or rig.editor.variant, program_of,
+    rig.source = plan_source(current, live_s=live_s, build=rig.editor.recipes.build)
+    live = LiveConductor(rig.owner, rig.adapter if adapter else None, variant or rig.editor.recipes.variant, program_of,
                          phrase_bars=phrase_bars, submit=lambda fn: fn(), logger=rig.log, publish=publish,
                          set_id="s7")
     rig.session = SetSession(rig.owner, live.source(rig.source), set_id="s7", bpm=BPM, dj={"theme": "тест"},
@@ -79,7 +79,7 @@ def test_variation_with_other_deck_slots_is_skipped_loudly():
     variants = set()
 
     def variant(track_id, k):
-        track = rig.editor.variant(track_id, k)
+        track = rig.editor.recipes.variant(track_id, k)
         variants.add(id(track))
         return track
 

@@ -141,7 +141,7 @@ def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
     ``TrackPlan.material`` (ADR-0154 PR-5): загружены при старте сета, компоновка их не читает с диска. ``live_s`` —
     живая форма одной темы (#6949 Ж2, ``compose(live_s=…)`` ядра ≥ 0.7.229): трек и его вариации звучат около
     ``live_s`` секунд; 0 — клубная форма как есть. ``build`` — чем собрать трек по рецепту: у сета тулов —
-    ``track_edit.TrackEditor.build`` (помнит рецепт для вариаций и правок человека, #6949)."""
+    ``recipe.RecipeBook.build`` (помнит рецепт для вариаций и правок человека, #6949)."""
     rows: Dict[int, Dict[str, Any]] = {}
     past = memory.begin() if memory is not None else ()
 

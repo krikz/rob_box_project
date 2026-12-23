@@ -721,9 +721,9 @@ class DjSetTool(MCPTool):
         self._facts = self._transition_lines(persona, logger, self._missing)
         box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
         base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter),  # #6949 Ж2
-                           build=self.editor.build)  # что человек поправил в сете, держится и в следующих треках
+                           build=self.editor.recipes.build)  # что человек поправил в сете, держится и в следующих треках
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
-        live = LiveConductor(self._owner, self.adapter, self.editor.variant,
+        live = LiveConductor(self._owner, self.adapter, self.editor.recipes.variant,
                              lambda track, deck: deck_program(track, deck, False), logger=logger,
                              publish=self.publish_code, set_id=set_id)  # #6949: смены и код на мостик
         session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
@@ -1066,7 +1066,7 @@ class RequestMusicTool(MCPTool):
         except Exception as exc:  # noqa: BLE001 — отказ громкий (I25), звука нет
             return self._owner.reject(f"{plan.set_id}:{track_no:02d}:A", "compose_error",
                                       f"{type(exc).__name__}: {exc}")
-        self.editor.remember(program.track_id, recipe.built(model, program.code))  # «потяжелее» — правка (#4029)
+        self.editor.recipes.remember(program.track_id, recipe.built(model, program.code))  # «потяжелее» — правка (#4029)
         title = synth_title(label, plan.bpm)
         return {"program": program, "once": False, "bridge_model": model, "title": title,
                 "source": SOURCE_SYNTH, "style": plan.style, "bpm": plan.bpm, "energy": energy,

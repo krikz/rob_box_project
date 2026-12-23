@@ -67,7 +67,7 @@ def _playing(rig):
 def test_the_bass_leaves_on_the_bar_and_stays_away_until_it_is_asked_back():
     rig = _rig()
     req, track_id, starts = _playing(rig)
-    recipe, (whole, _changed) = req.editor.recipe(track_id), _card(rig)
+    recipe, (whole, _) = req.editor.recipes.get(track_id), _card(rig)
     slot = render(recipe.model(1), recipe.deck).slots["bass"]
     row = next(i for i, line in enumerate(whole) if line.startswith(f"{slot} >> "))
 
@@ -76,17 +76,17 @@ def test_the_bass_leaves_on_the_bar_and_stays_away_until_it_is_asked_back():
     assert gone.success and gone.data["changes"] == ["no_bass"] and gone.data["heard"] is True, gone
     assert gone.data["message"] == "Убрал бас."
     assert _sounding(req, track_id) == _program(req, track_id, 1)  # та же вариация, без баса
-    assert _heard(req.editor.recipe(track_id).model(1)) == _heard(recipe.model(1)) - {"bass"}
+    assert _heard(req.editor.recipes.get(track_id).model(1)) == _heard(recipe.model(1)) - {"bass"}
     lines, changed = _card(rig)
     assert lines[row] == f"# {whole[row]}" and changed == [row]  # на мостике строка закомментирована, и только она
 
     rig.clock.run_until(starts[1] + 1)
     assert _sounding(req, track_id) == _program(req, track_id, 2)  # следующая вариация — тоже без баса
-    assert "bass" not in _heard(req.editor.recipe(track_id).model(2)) and _card(rig)[0][row].startswith("# ")
+    assert "bass" not in _heard(req.editor.recipes.get(track_id).model(2)) and _card(rig)[0][row].startswith("# ")
 
     assert _edit(req, BASS_BACK).data["changes"] == ["bass_back"]
-    assert req.editor.recipe(track_id).cut == LayerCut()
-    assert req.editor.recipe(track_id).model(2) == recipe.model(2)  # трек снова как заказан
+    assert req.editor.recipes.get(track_id).cut == LayerCut()
+    assert req.editor.recipes.get(track_id).model(2) == recipe.model(2)  # трек снова как заказан
     assert _sounding(req, track_id) == _program(req, track_id, 2) and not _card(rig)[0][row].startswith("#")
     assert [e["track_id"] for e in _started(rig)] == [track_id]
     assert not [w for w in rig.log.warnings() if "[live]" in w or "[edit]" in w]
@@ -95,11 +95,11 @@ def test_the_bass_leaves_on_the_bar_and_stays_away_until_it_is_asked_back():
 def test_only_the_drums_are_left_and_everything_comes_back_as_composed():
     rig = _rig()
     req, track_id, _starts = _playing(rig)
-    whole = req.editor.recipe(track_id).model(1)
+    whole = req.editor.recipes.get(track_id).model(1)
 
     assert _edit(req, ONLY_DRUMS).data["changes"] == ["only_drums"]
 
-    left = req.editor.recipe(track_id).model(1)
+    left = req.editor.recipes.get(track_id).model(1)
     assert _heard(left) == DRUMS & set(whole.parts)
     assert all(sounding(left, i) for i in range(len(left.form.sections)))  # и в брейке: ни одной немой секции
     slots = render(whole, "A").slots
@@ -107,7 +107,7 @@ def test_only_the_drums_are_left_and_everything_comes_back_as_composed():
         role not in DRUMS for role in sorted(whole.parts, key=list(live_code_order(whole, slots)).index)]
 
     assert _edit(req, ALL_BACK).data["changes"] == ["all_back"]
-    assert req.editor.recipe(track_id).model(1) == whole
+    assert req.editor.recipes.get(track_id).model(1) == whole
     assert _sounding(req, track_id) == _program(req, track_id, 1)
 
 
@@ -143,7 +143,7 @@ def test_a_layer_that_the_form_keeps_silent_for_now_says_when_it_enters():
 
     result = _edit(req, "Робот, верни мелодию")
 
-    whole = req.editor.recipe(track_id).model()
+    whole = req.editor.recipes.get(track_id).model()
     now = bar_at(whole, rig.clock.beat, start)
     waits = enters_in(whole, frozenset(kn.LAYERS["melody"].roles), now, loops=True)
     assert waits and result.data["changes"] == ["melody_back"] and result.data["heard"] is False
@@ -156,8 +156,8 @@ def test_a_layer_that_the_form_keeps_silent_for_now_says_when_it_enters():
 def test_a_layer_the_track_does_not_have_and_the_last_one_are_said_so():
     rig = _rig()
     req, track_id, _starts = _playing(rig)
-    recipe = req.editor.recipe(track_id)
-    req.editor.remember(track_id, replace(recipe, roles=tuple(r for r in recipe.roles if r != "lead")))
+    recipe = req.editor.recipes.get(track_id)
+    req.editor.recipes.remember(track_id, replace(recipe, roles=tuple(r for r in recipe.roles if r != "lead")))
     before = _sounding(req, track_id)
 
     absent = _edit(req, "Робот, убери мелодию").data
@@ -166,7 +166,7 @@ def test_a_layer_the_track_does_not_have_and_the_last_one_are_said_so():
     for words in ("Робот, оставь одни барабаны", "Робот, убери барабаны"):
         last = _edit(req, words)
     assert not last.success and last.data["message"] == kn.EDIT_REFUSALS["last_layer"]
-    assert _heard(req.editor.recipe(track_id).model(1)) == DRUMS & set(recipe.roles)  # тишины не вышло
+    assert _heard(req.editor.recipes.get(track_id).model(1)) == DRUMS & set(recipe.roles)  # тишины не вышло
     assert _sounding(req, track_id)[1] != before[1]
 
 

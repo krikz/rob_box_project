@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections import OrderedDict
 from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Callable, ContextManager, Dict, Mapping, Optional, Sequence, Tuple
@@ -42,13 +41,11 @@ from rob_box_music.track_edit import (
 
 from .live_code import bar_at
 from .live_set import LiveConductor, Sounding, changed_players
-from .recipe import HandEdit, LiveRecipe
+from .recipe import LiveRecipe, RecipeBook
 
 _LOG = logging.getLogger(__name__)
 #: Сколько ждать, пока правка встанет на такт: такт при 60 BPM — 4 с, плюс запас на доставку (как ``started``).
 EDIT_WAIT_S = 6.0
-#: Рецептов своих треков в памяти: играющий, подложка и пара последних заказов.
-RECIPES_KEPT = 8
 #: Источник играющего (факт ``source`` снимка плеера) → вид для отказа правки.
 _SOURCE_KIND = {"generated": FILE, "piece": PIECE, "melody": PIECE}
 #: ``(событие «встала», срок) -> встала ли``: настоящий поток ждёт ``threading.Event``, тест крутит клок симулятора.
@@ -88,8 +85,21 @@ def _target(snap: Mapping[str, Any], recipe: Optional[LiveRecipe], asked: Sequen
     return EditTarget(_SOURCE_KIND.get(str(snap.get("source") or ""), OTHER))
 
 
+def _back_already(plan: EditPlan) -> bool:
+    """«Верни бас», а он и так на месте."""
+    return any(kn.TRACK_EDITS[kind].move == "back" for kind in plan.limited)
+
+
+def _outcome(plan: EditPlan, reason: str) -> str:
+    """Исход правки для журнала; ``reason`` — почему не встала («» — встала)."""
+    return (
+        f"сделано={list(plan.applied)} предел={list(plan.limited)} дальше={list(plan.kept)} "
+        f"нет в треке={list(plan.missing)} отказ={plan.refused or reason or '—'} слои={plan.cut.describe() or 'все'}"
+    )
+
+
 class TrackEditor:
-    """Рецепты своих синт-треков — заказа, подложки и сета (#6949) — и правка играющего по ним."""
+    """Правка играющего своего синт-трека — заказа, подложки и сета (#6949) — по его рецепту."""
 
     def __init__(
         self,
@@ -102,6 +112,8 @@ class TrackEditor:
         follow: Optional[Follow] = None,
     ) -> None:
         self._owner = owner
+        #: Рецепты собранных треков: по ним — вариации живого трека и правки.
+        self.recipes = RecipeBook()
         #: Смена настроения идущего сета (``engine_tools.restyle_set``, #4173); нет — правка сета честно не встаёт.
         self.restyle = restyle
         self._follow = follow
@@ -113,64 +125,6 @@ class TrackEditor:
         self._wait = wait
         self._wait_s = wait_s
         self._turn = threading.Lock()  # правки — по одной: вторая правит то, что поставила первая
-        self._lock = threading.Lock()
-        self._recipes: "OrderedDict[str, LiveRecipe]" = OrderedDict()
-        #: Правки человека в последнем поправленном сете: ``(id сета, правки)`` — с ними собираются его следующие треки.
-        self._hand: Tuple[str, HandEdit] = ("", HandEdit())
-
-    def recipe(self, track_id: str) -> Optional[LiveRecipe]:
-        """Рецепт своего синт-трека ``track_id`` или ``None``."""
-        with self._lock:
-            return self._recipes.get(track_id)
-
-    def variant(self, track_id: str, variation: int) -> Track:
-        """Вариация живого трека (``live_set.Variant``) по его рецепту на эту минуту: правка человека в нём уже есть."""
-        recipe = self.recipe(track_id)
-        if recipe is None:
-            raise LookupError(f"нет рецепта трека {track_id}")
-        return recipe.model(variation)
-
-    def remember(self, track_id: str, recipe: LiveRecipe) -> None:
-        """Собран свой синт-трек ``track_id`` — его рецепт (правка, если он заиграет)."""
-        with self._lock:
-            self._keep(track_id, recipe)
-
-    def build(self, recipe: LiveRecipe) -> Track:
-        """Собрать трек сета (``session.plan_source``) — с тем, что человек уже поправил в этом сете, — и запомнить его
-        рецепт. Правка могла встать и во время сборки: в рецепте она есть, трек сет соберёт заново (:data:`Follow`)."""
-        with self._lock:
-            made = self._handed(recipe)
-        track = made.model()
-        with self._lock:
-            self._keep(track.track_id, self._handed(recipe).built(track))
-        return track
-
-    def _handed(self, recipe: LiveRecipe) -> LiveRecipe:
-        """Под замком: рецепт с правками человека, если он из поправленного сета."""
-        set_id, hand = self._hand
-        return hand.on(recipe) if recipe.plan.set_id == set_id else recipe
-
-    def _keep(self, track_id: str, recipe: LiveRecipe) -> None:
-        """Под замком: рецепт — в память, лишние (давно не нужные) — вон."""
-        self._recipes[track_id] = recipe
-        self._recipes.move_to_end(track_id)
-        while len(self._recipes) > RECIPES_KEPT:
-            self._recipes.popitem(last=False)
-
-    def _landed(self, track_id: str, recipe: LiveRecipe, plan: EditPlan, edited: LiveRecipe) -> bool:
-        """Поток клока: правка ``plan`` трека ``recipe`` встала — он теперь ``edited``. Правки человека переходят в
-        следующие треки сета, и в уже собранный: его вариации — с ними. ``False`` — переходить нечему: ход со слоем и
-        «развивай» — дело этого трека."""
-        set_id = recipe.plan.set_id
-        with self._lock:
-            before = self._hand[1] if self._hand[0] == set_id else HandEdit()
-            hand = before.then(recipe, plan)
-            self._hand = (set_id, hand)
-            for other_id, other in list(self._recipes.items()):
-                if other.plan.set_id == set_id and other.track_no > recipe.track_no:
-                    self._recipes[other_id] = self._handed(other)
-            self._keep(track_id, edited)
-        return hand != before
 
     def edit(self, kinds: Sequence[str], heard_text: Optional[str] = None) -> Dict[str, Any]:
         """Правка играющего: виды — из слов человека про играющую музыку (``heard_text``, ``track_edit.music_edits``
@@ -181,7 +135,7 @@ class TrackEditor:
         with self._turn:
             snap = self._owner.now_playing()
             track_id = str(snap.get("track_id") or "")
-            recipe = self.recipe(track_id)
+            recipe = self.recipes.get(track_id)
             target = _target(snap, recipe, asked)
             plan = plan_edit(asked, target)
             reason = ""
@@ -190,15 +144,12 @@ class TrackEditor:
                     plan, reason = self._apply(track_id, recipe, plan, sounding)
             elif plan.restyle:
                 plan, track_id = self._restyle(plan, track_id)
-            elif recipe is not None and any(kn.TRACK_EDITS[kind].move == "back" for kind in plan.limited):
-                plan = self._entry(track_id, recipe, plan, recipe.model())  # «верни бас», а он и так на месте
+            elif recipe is not None and _back_already(plan):
+                plan = self._entry(track_id, recipe, plan, recipe.model())  # слой на месте, но по форме может молчать
         where = " (подложка)" if target.backing else " (сет)" if snap.get("enabled") else ""
         self._log().info(
             f"🎚️ [edit] {'слова' if named else 'слот'} {list(asked)} играет={target.kind}{where} "
-            f"track_id={track_id or '—'} → "
-            f"сделано={list(plan.applied)} предел={list(plan.limited)} дальше={list(plan.kept)} "
-            f"нет в треке={list(plan.missing)} отказ={plan.refused or reason or '—'} "
-            f"слои={plan.cut.describe() or 'все'}"
+            f"track_id={track_id or '—'} → {_outcome(plan, reason)}"
         )
         return self._result(plan, target, track_id, reason)
 
@@ -263,7 +214,7 @@ class TrackEditor:
 
         def landed(info: Mapping[str, Any]) -> None:
             """Поток клока: рецепт — раньше дирижёра и сета, следующая вариация и следующий трек — уже по нему."""
-            carried = self._landed(track_id, recipe, plan, edited.built(model, program.code))
+            carried = self.recipes.landed(track_id, recipe, plan, edited.built(model, program.code))
             if sounding is not None and self.live is not None:
                 self.live.edited(track_id, variation, (model, change), info)
             if carried and self._follow is not None:
@@ -351,4 +302,4 @@ class TrackEditor:
         return data
 
 
-__all__ = ["EDIT_WAIT_S", "Follow", "LiveRecipe", "RECIPES_KEPT", "Restyle", "TrackEditor", "synth_title"]
+__all__ = ["EDIT_WAIT_S", "Follow", "Restyle", "TrackEditor", "synth_title"]

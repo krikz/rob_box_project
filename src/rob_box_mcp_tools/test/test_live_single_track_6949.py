@@ -75,7 +75,7 @@ def _sounding(req, track_id):
 def _program(req, track_id, variation):
     """Полная программа вариации по рецепту редактора: столько и должно звучать, частичные правки с ней не
     разошлись."""
-    recipe = req.editor.recipe(track_id)
+    recipe = req.editor.recipes.get(track_id)
     return variation, _statements(render(recipe.model(variation), recipe.deck).code.splitlines())
 
 
@@ -113,7 +113,7 @@ def test_an_edit_lands_in_the_sounding_variation_and_the_next_ones_keep_it(caplo
     result = _edit(req, MORE_BASS)
 
     assert result.success and result.data["changes"] == ["more_bass"]
-    assert req.editor.recipe(track_id).bass_db > 0
+    assert req.editor.recipes.get(track_id).bass_db > 0
     assert _sounding(req, track_id) == _program(req, track_id, 1)  # та же вариация, бас громче
     loud, changed, bass = _bass_amp(rig.sent_code[-1])
     assert loud > quiet and changed == [bass]  # на мостике — переписанная строка баса, и только она
@@ -145,20 +145,20 @@ def test_a_variation_built_before_the_edit_yields_and_the_next_one_lands_with_it
     assert _sounding(req, track_id) == _program(req, track_id, 1)  # прежний звук поверх правки не вернулся
     rig.clock.run_until(starts[2] + 1)
     assert _sounding(req, track_id) == _program(req, track_id, 3)
-    assert req.editor.recipe(track_id).plan.timbre == "hard"
+    assert req.editor.recipes.get(track_id).plan.timbre == "hard"
 
 
 def test_edits_one_after_another_add_up_and_the_tempo_stays_in_the_variations():
     rig = _rig()
     req, track_id, start, form = _order(rig)
-    old = req.editor.recipe(track_id).plan.bpm
+    old = req.editor.recipes.get(track_id).plan.bpm
     starts = phrase_starts(start, form, 16, 0)
     rig.clock.run_until(starts[0] + 6)
     assert _edit(req, FASTER).data["changes"] == ["faster"]
     assert _edit(req, MORE_BASS).data["changes"] == ["more_bass"]
 
     new = round(old * kn.EDIT_TEMPO_STEP)
-    recipe = req.editor.recipe(track_id)
+    recipe = req.editor.recipes.get(track_id)
     assert (recipe.plan.bpm, rig.clock.bpm) == (new, new) and recipe.bass_db > 0
     assert _sounding(req, track_id) == _program(req, track_id, 1)
     rig.clock.run_until(starts[1] + 1)
@@ -172,14 +172,14 @@ def test_an_edit_that_missed_its_time_leaves_the_track_and_its_variations_as_the
     req, track_id, start, form = _order(rig)
     starts = phrase_starts(start, form, 16, 0)
     rig.clock.run_until(starts[0] + 6)
-    before = req.editor.recipe(track_id)
+    before = req.editor.recipes.get(track_id)
     req.editor._wait = lambda done, _seconds: False  # клок не дошёл до такта в срок
 
     result = _edit(req, HEAVIER)
 
     assert not result.success and result.data["message"] == kn.EDIT_REFUSALS["failed"]
     rig.clock.run_until(starts[0] + 6 + 2 * BEATS_PER_BAR)
-    assert req.editor.recipe(track_id) is before and _sounding(req, track_id) == _program(req, track_id, 1)
+    assert req.editor.recipes.get(track_id) is before and _sounding(req, track_id) == _program(req, track_id, 1)
     rig.clock.run_until(starts[1] + 1)
     assert _sounding(req, track_id) == _program(req, track_id, 2)
 
@@ -196,7 +196,7 @@ def test_the_edit_rewrites_only_what_changed_and_compiles_before_the_bar(monkeyp
 
     assert _edit(req, MORE_BASS).success
 
-    recipe = req.editor.recipe(track_id)
+    recipe = req.editor.recipes.get(track_id)
     bass = render(recipe.model(), recipe.deck).slots["bass"]
     assert compiled_at == [asked]
     assert {slot for slot, beat, _synth in rig.journal if beat > start} == {bass}

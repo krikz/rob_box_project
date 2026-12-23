@@ -82,7 +82,7 @@ def _sounding(rig, track):
 
 
 def _recipe(rig, track):
-    return rig.dj.editor.recipe(track["track_id"])
+    return rig.dj.editor.recipes.get(track["track_id"])
 
 
 def _without(rig, track, **unedited):
