@@ -15,6 +15,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
+import studio_engine_pins as engine_pins  # noqa: E402
 import studio_feed_reel as feed_reel  # noqa: E402
 import studio_motion as motion  # noqa: E402
 import studio_video as video  # noqa: E402
@@ -230,32 +231,8 @@ def test_the_engine_is_put_on_the_pinned_version_before_the_call(home):
     assert path is None and reason == "движок не встал на версию 435c5c0: fatal: unable to access github.com"
 
 
-# Версии движка, в которых есть флаги кнопки «Анимация» (story --only/--copy/--id, feed-studio#19). Новый пин —
-# сюда же с номером PR движка: тест помнит, на что опирается кнопка, а не прибивает один SHA.
-ENGINE_WITH_BUTTON_FLAGS = {
-    "435c5c011675e4ea18458df3ff46591f964883d5": "feed-studio#19",
-    "3e86fe5483c064d3d25599aa60593ae6ab1bdc06": "feed-studio#20 поверх #19: повтор при сбое GitHub",
-    "1d9425bc8be2d892625e0b20d8fcc6d2c7e13331": "feed-studio#21 поверх #20: сюжеты РОББОКСа — только PR в develop",
-    "4fd5b7d8c02188205872dfb2850e36b75845939b": "feed-studio#23 поверх #21: подпись клипа в ролике не повторяется",
-    "3b3b668aa71968767415f681198a60b8753590f7": "feed-studio#24 поверх #23: reel --copy — текст выпуска от редактора канала",
-    "073349d42e400270f007dcba57026d58218f74df": "feed-studio#26 поверх #24: рендер вдвое легче по памяти",
-    "21bbae2bd9b5cf0956844127bc7aef1a092c6aaa": "feed-studio#28 поверх #26: пин ядра диалога — в теме «диалог», жаргон не ведёт сюжет",
-    "b4ed5bf958a5e463ecffe7cf0c2e4fb122978157": "feed-studio#29, #30: тема по области коммита, три попытки писателя",
-    "f9815b43ff0824eb39b0d76f1193cd3f89ad099f": "feed-studio#31, #32: оговорка «не проверено», подрезка пункта",
-    "8159cde7238e24854751e33c21d16e8f09c6a9c6": "feed-studio#33: облако точек PLY — ролик-пролёт кодом",
-    "a5a26748f4a236cc30b3531c58a91cbdd2cc2af0": "feed-studio#34: пролёт по облаку рисуют 4 процесса",
-    "550a78280fa166d5e7042b0a5e6e38c4e62c5a09": "feed-studio#35: клип «только без лица» (library-blur)",
-    "bc4d8a4aad33d979855448e4eb3ecae2aaeb49f0": "feed-studio#36: сухие прогоны выкатки не считаются в дайджесте",
-    "d092dc48b6fe8ba87e2c4429ea06a5e042dbe48a": "feed-studio#37: имя файла в пункте снимается целиком",
-    "afa4e01ace7297d03100ee59f77ff801580a4cfa": "feed-studio#38, #39: полёт мухи по скану (cloud --style fly) — инструмент агента",
-    "066744b5a85423f85a2d36c6e69d62a191243b85": "feed-studio#40: оговорка «На роботе не проверено», живой клубняк по словам",
-    "eee40ad051905a154980a28e02c21f2dd2d581e4": "feed-studio#41: ролик по облаку точек не висит и держит память",
-}
-
-
 def test_the_pin_supports_the_flags_the_button_uses():
-    config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
-    assert config["ref"] in ENGINE_WITH_BUTTON_FLAGS, "пин движка без story --only/--copy/--id (feed-studio#19)"
+    assert engine_pins.pinned_pr() >= 19, "пин движка без story --only/--copy/--id (feed-studio#19)"
 
 
 def test_the_button_takes_the_engine_reel_first_and_it_is_always_mp4(home):

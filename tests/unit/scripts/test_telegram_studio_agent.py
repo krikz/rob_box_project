@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
 import studio_agent as agent  # noqa: E402
+import studio_engine_pins as engine_pins  # noqa: E402
 import studio_state as st  # noqa: E402
 
 BODY = (
@@ -341,6 +342,17 @@ def test_the_agent_finds_earlier_files_and_the_flight_tool():
     assert "docker/studio/run/media/inbox:/inbox:ro" in config, "прежние файлы Шифу — в песочнице, только чтение"
     brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
     assert "/inbox" in brief and "--style fly" in brief and "--seed" in brief
+
+
+def test_the_agent_draws_a_ride_from_its_data():
+    """Проезд робота — ролик по данным прогона: инструмент, папка прогонов и числа для текста — в брифе (#6310)."""
+    assert engine_pins.pinned_pr() >= 42, "команда ride — feed-studio#42"
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "feed-studio-media/robbox:/media:ro" in config, "прогоны лежат в медиатеке: /media/rides"
+    assert "  timeout: 600\n" in config, "рендер ~4 мин: терминал не должен оборвать его раньше"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    for words in ("feedstudio.cli ride /media/rides/", "--json {JOB}/work/ride.json", "`simulated: true`"):
+        assert words in brief
 
 
 def test_the_engine_is_put_on_the_pinned_version_before_the_agent_starts(monkeypatch):
