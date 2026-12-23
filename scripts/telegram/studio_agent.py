@@ -63,12 +63,14 @@ POLL = 30  # с между проверками окна во время раб�
 HISTORY = 8
 MEDIA_EXT = tuple(sorted(lib.VIDEO_EXT)) + (".jpg", ".jpeg", ".png", ".gif")
 
-QUEUE = "agent_queue"  # ключ состояния: просьбы агенту — id, notes, files, targets, at[, tries, message_id, after]
+QUEUE = "agent_queue"  # ключ состояния: просьбы агенту — id, notes, files, targets, at[, tries, message_id, after,
+# behind — id просьбы, над которой агент работал, когда пришла эта]
 MAX_TRIES = 2  # столько раз перезапуск может оборвать одну просьбу — третий раз она сама не начинается
 STALE = 24 * 3600  # с: просьба старше суток без нового слова Шифу не начинается
 BUSY_NAME = "agent.lock"  # в run/ студии: взят, пока агент работает, — studio_sync.sh не обновляет код студии
 _LOCK = threading.Lock()
 _WORKER: dict = {"running": False, "timer": None}  # разбор очереди в этом процессе
+TITLE = 60  # знаков просьбы в индикаторе и ответах
 DRAFTS_SHOWN = 3  # черновиков на обсуждении в задаче агента: целевые и свежие
 DRAFT_MEDIA_MAX = 60 * 1024 * 1024  # байт: медиа черновика копируется в задачу, если не больше
 
@@ -89,14 +91,20 @@ def take(
     """Слова или файл Шифу — в очередь агента. Что пришло в течение ``SETTLE`` с, едет одной задачей.
 
     ``file`` — {"path", "caption"}. ``post_id`` — черновик, о котором речь (код понял по reply или по единственному
-    свежему черновику). Пока агент работает, новое копится и уходит следующей задачей.
+    свежему черновику). Пока агент работает, новое копится и уходит следующей задачей — Шифу узнаёт об этом сразу.
     """
     with cs.st.state_transaction(state_path) as state:
         queue = state.setdefault(QUEUE, [])
         fresh = [task for task in queue if not task.get("tries") and not task.get("after")]
+        ahead = next((item for item in queue if item.get("tries")), None)
         task = fresh[0] if fresh else _new(queue)
         _add(task, [note] if note else [], [file] if file else [], [post_id] if post_id else [])
         task["at"] = time.time()
+        if ahead and not fresh:
+            task["behind"] = ahead["id"]
+    if ahead and not fresh:
+        said = f"Принял. Сейчас работаю над «{_title(ahead)}», это сделаю следующим. Допишешь до того — войдёт туда же."
+        _submit(runner, "reply", cs._say, bot, said)
     _start(bot, state_path, runner, out)
 
 
@@ -116,6 +124,20 @@ def _new(queue: list) -> dict:
     return task
 
 
+def _title(task: dict) -> str:
+    """Просьба в одну строку; длинная кончается целым словом: проба 23.12 показала «обхода склада из меди»."""
+    title = " ".join((task["notes"][0] if task["notes"] else f"файл {Path(task['files'][0]['path']).name}").split())
+    return title if len(title) <= TITLE else title[: TITLE + 1].rsplit(" ", 1)[0] + "…"
+
+
+def _submit(runner, key: str, func: Callable, *args) -> None:
+    """Работа — исполнителю студии; у файла из работы приёма и у таймера его нет, им — свой поток."""
+    if runner is None:
+        threading.Thread(target=func, args=args, daemon=True, name=key).start()
+    else:
+        runner.submit(key, func, *args)
+
+
 def _add(task: dict, notes: list, files: list, targets: list) -> None:
     task["notes"] += notes
     task["files"] += files
@@ -129,10 +151,15 @@ def _update(state_path: Path, task: dict, **fields) -> None:
                 item.update(fields)
 
 
-def _drop(state_path: Path, task: dict) -> None:
-    """Просьба закрыта: черновик у Шифу, или он получил ответ либо причину."""
+def _drop(state_path: Path, task: dict, draft: str = "") -> None:
+    """Просьба закрыта: черновик у Шифу, или он получил ответ либо причину.
+
+    ``draft`` — её черновик: «только покороче», сказанное во время работы, — о нём, а не новый пост рядом."""
     with cs.st.state_transaction(state_path) as state:
         state[QUEUE] = [item for item in state.get(QUEUE) or [] if item["id"] != task.get("id")]
+        for item in state[QUEUE]:
+            if draft and item.get("behind") == task.get("id") and not item["targets"]:
+                item["targets"] = [draft]
 
 
 def _postpone(state_path: Path, task: dict, notes: list, files: list, targets: list, seconds: float) -> None:
@@ -179,10 +206,7 @@ def _start(bot, state_path: Path, runner=None, out=print) -> None:
         if _WORKER["running"]:
             return
         _WORKER["running"] = True
-    if runner is None:  # файл из работы приёма и таймер: своего исполнителя у них нет
-        threading.Thread(target=_loop, args=(bot, state_path, out), daemon=True, name="studio-agent").start()
-    else:
-        runner.submit("studio-agent", _loop, bot, state_path, out)
+    _submit(runner, "studio-agent", _loop, bot, state_path, out)
 
 
 def _wake(wait: Optional[float], bot, state_path: Path, out) -> None:
@@ -197,6 +221,14 @@ def _wake(wait: Optional[float], bot, state_path: Path, out) -> None:
         _WORKER["timer"] = timer
 
 
+def _listen(bot, seconds: float, sleep: Callable[[float], None]) -> None:
+    """Шифу может дописать ещё; «печатает…» — знак, что просьба получена."""
+    typing = sp.ChatAction(bot, cs.SHIFU_CHAT_ID)
+    typing.set("typing")
+    sleep(seconds)
+    typing.stop()
+
+
 def _loop(bot, state_path: Path, out, sleep: Callable[[float], None] = time.sleep) -> None:
     """Разбор очереди: ждёт тишины, делает просьбу, убирает её; пока есть новые — следующую."""
     try:
@@ -208,7 +240,7 @@ def _loop(bot, state_path: Path, out, sleep: Callable[[float], None] = time.slee
                     _WORKER["running"] = False
                     return
             if task is None:
-                sleep(wait)
+                _listen(bot, wait, sleep)
                 continue
             try:
                 with at_work():
@@ -580,7 +612,7 @@ def handle(
 ) -> bool:
     """Одна просьба: можно ли начинать → работа. ``task`` — её запись в очереди: попытка и прежний индикатор."""
     task = task or {}
-    title = (notes[0] if notes else f"файл {Path(files[0]['path']).name}")[:60]
+    title = _title({"notes": notes, "files": files})
     progress = sp.Progress(bot, cs.SHIFU_CHAT_ID, f"Студия: {title}")
     progress.message_id = task.get("message_id")
     refusal = _refusal(task)
@@ -654,7 +686,7 @@ def _work(
         if not post_id:
             progress.fail("черновик не отправился в Telegram")
             return False
-        _drop(state_path, task)  # черновик у Шифу: перезапуск до ответа не должен прислать второй
+        _drop(state_path, task, draft=post_id)  # черновик у Шифу: перезапуск до ответа не должен прислать второй
     progress.finish("Готово: черновик выше, кнопки на нём" if post_id else "Готово")
     if answer:
         cs._say(bot, answer)
