@@ -483,15 +483,17 @@ jobs:
           #
           # rob_box_animations — ament_cmake; здесь только ament-линтеры (pytest — выше).
           # copyright/flake8/pep257 — стилевой долг (≈130 pep257, flake8,
-          # нет copyright-шапок), исключены по ctest-лейблу; lint_cmake и
-          # xmllint зелёные и продолжают гейтить.
+          # нет copyright-шапок), исключены по ctest-лейблу. xmllint исключён
+          # из-за сети: каждый прогон качает схему с download.ros.org, и без
+          # этого сайта красный любой PR. Сломанный package.xml и так валит
+          # colcon build. Гейтит lint_cmake.
           echo "=== colcon test: rob_box_animations (timeout 300s) ==="
-          echo "NOTE: ament copyright/flake8/pep257 EXCLUDED (-LE) — style debt, not gated here"
+          echo "NOTE: ament copyright/flake8/pep257 EXCLUDED (-LE) — style debt, xmllint — needs network"
           timeout 300 colcon test \
             --packages-select rob_box_animations \
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
-            --ctest-args ' -LE' '^(copyright|flake8|pep257)$' \
+            --ctest-args ' -LE' '^(copyright|flake8|pep257|xmllint)$' \
             || { echo "❌ rob_box_animations FAILED (rc=$?)"; STEP_RC=1; }
 
           # rob_box_perception: ворота качества кропа и эмбеддер
