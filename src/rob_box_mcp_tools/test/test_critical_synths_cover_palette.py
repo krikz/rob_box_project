@@ -19,6 +19,7 @@ between copies has silenced the robot, so it is pinned here.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ REPO_ROOT = _repo_root(Path(__file__).resolve())
 MUSIC_PY = (
     REPO_ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "engine" / "renardo_runtime.py"
 )
+FOXDOT_INIT = REPO_ROOT / "docker" / "sound" / "voice_assistant" / "foxdot_init.sc"
 
 
 def _critical_synths() -> tuple:
@@ -72,6 +74,17 @@ def _advertised_palette() -> set[str]:
     return names - {PLAY_SYNTH}
 
 
+def _preloaded() -> set[str]:
+    """Имена, которые ``foxdot_init.sc`` грузит на старте с подтверждением сервера."""
+    content = FOXDOT_INIT.read_text(encoding="utf-8")
+    names: set[str] = set()
+    for var in ("startupSynths", "customSynths"):
+        block = re.search(r"var " + var + r" = \[(.*?)\];", content, re.S)
+        assert block, var + " не найден в foxdot_init.sc"
+        names |= set(re.findall(r'"([^"]+)"', block.group(1)))
+    return names
+
+
 def test_the_palette_is_not_empty() -> None:
     """Пустая палитра прошла бы все проверки ниже."""
     palette = _advertised_palette()
@@ -83,6 +96,15 @@ def test_every_advertised_synth_can_be_resent(synth: str) -> None:
     assert synth in CRITICAL_SYNTHS, (
         f"{synth!r} стоит в палитре движка, но его нет в CRITICAL_SYNTHS — "
         "если scsynth его потеряет, досылка не сработает и слой замолчит"
+    )
+
+
+@pytest.mark.parametrize("synth", sorted(_advertised_palette()))
+def test_every_advertised_synth_is_preloaded(synth: str) -> None:
+    """Живой отказ 23.12: ``rhodes`` был в CRITICAL_SYNTHS и отвечал на пробу, но не в прелоаде. Палитра сервера
+    (``RenardoRuntime.known_synth_names``) верит только подтверждению прелоада, и трек получал ``unknown_synth``."""
+    assert synth in _preloaded(), (
+        f"{synth!r} стоит в палитре движка, но его нет в startupSynths (foxdot_init.sc) — трек с ним получит отказ"
     )
 
 
