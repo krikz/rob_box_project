@@ -100,7 +100,7 @@ def test_sessions_are_counted_on_the_runner_and_passed_to_main(tmp_path):
         "ssh-target ros2@main-pi",
         "site_gateway_follow.sh follow --headset-sessions 2",
     ]
-    assert "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): 2" in output
+    assert "сеансов в консоли площадки: 2" in output
 
 
 @needs_bash

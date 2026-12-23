@@ -101,7 +101,7 @@ def test_sessions_are_counted_and_the_commit_of_the_run_is_passed(tmp_path):
         "site_gateway_follow.sh sessions",
         f"site_console_follow.py follow --commit {COMMIT} --headset-sessions 0 SITE_HOME={tmp_path / 'rob_box_site'}",
     ]
-    assert "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): 0" in output
+    assert "сеансов в консоли площадки: 0" in output
     assert "::warning" not in output
 
 
