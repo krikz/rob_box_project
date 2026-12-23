@@ -20,11 +20,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from rob_box_nav_common import localization_guard_status
+from rob_box_nav_common import localization_guard_status, map_layer_status
 from rob_box_nav_common.rtabmap_stats import map_update
 from rob_box_perception import camera_frame
 from rob_box_perception.active_map import DEFAULT_DB, DEFAULT_STATE, MAPS_ROOT, active_map
-from rob_box_perception.map_layer.runner import TOPIC, MapLayerRunner
+from rob_box_perception.map_layer.runner import MapLayerRunner
 from rob_box_perception.map_layer.visibility import GridView
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.rtabmap_mode import RtabmapModeProbe
@@ -66,7 +66,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     maps_root = str(declare("maps_root", MAPS_ROOT).value)
     layer_root = Path(str(declare("layer_root", LAYER_ROOT).value))
     latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    publisher = node.create_publisher(String, TOPIC, latched)
+    publisher = node.create_publisher(String, map_layer_status.TOPIC, latched)
     runner = MapLayerRunner(
         layer_root,
         lambda: active_map(state_path, default_db, maps_root),

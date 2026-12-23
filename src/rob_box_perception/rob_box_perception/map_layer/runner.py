@@ -1,24 +1,18 @@
 """Слой карты за работой: сигналы ноды → ворота → слой → файл и тема ``/map_layer/items`` (ADR-0169 §2, #4369).
 
 Без ROS: время, кадры, сетку и активную карту приносит нода. Поэтому вся дорога от кадра до файла проверяется записью
-мастерской (``test_runner_4369.py``).
-
-Сообщение темы — ``std_msgs/String`` с JSON, защёлкнуто: какая карта, копим ли сейчас и почему нет, и Предметы карты
-(поля ``MapItem``) без кандидатов::
-
-    {"v": 1, "t": 1797957123.5, "map": "place-a", "collecting": false, "why": "режим rtabmap — mapping", "items": […]}
+мастерской (``test_runner_4369.py``). Формат темы — ``rob_box_nav_common.map_layer_status``.
 """
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, List, NamedTuple, Optional, Tuple
 
-from rob_box_nav_common import localization_guard_status
+from rob_box_nav_common import localization_guard_status, map_layer_status
 from rob_box_nav_common.rtabmap_stats import MapUpdate, Planar
 from rob_box_perception import camera_frame
 from rob_box_perception.active_map import MapId, map_name_for
@@ -40,9 +34,6 @@ from rob_box_perception.map_layer.model import (
 )
 from rob_box_perception.map_layer.params import ViewParams
 from rob_box_perception.map_layer.visibility import GridView, map_frame
-
-TOPIC = "/map_layer/items"
-VERSION = 1
 
 #: Столько без кадра с известным местом камеры — слой не копит, с.
 _NO_CAMERA_SEC = 5.0
@@ -197,8 +188,7 @@ class MapLayerRunner:
         items = self._items()
         if (status, items) != self._shown:
             self._shown = (status, items)
-            body = {"v": VERSION, "t": now, **status._asdict(), "items": [asdict(item) for item in items]}
-            self._publish(json.dumps(body, ensure_ascii=False))
+            self._publish(map_layer_status.payload(now, *status, (asdict(item) for item in items)))
         self._save()
 
     def _save(self) -> None:

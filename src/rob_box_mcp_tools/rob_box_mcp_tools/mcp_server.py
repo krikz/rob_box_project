@@ -78,6 +78,7 @@ from .tools import (
     ObserveTool,
     FollowObjectTool,
     FaceGroupTool,
+    MapItemsTool,
     FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
@@ -925,14 +926,16 @@ class MCPServer(Node):
         self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
-        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); личности пока не виден
+        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133
         self.registry.register(ObserveTool(self))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
-        # #6270: повернуться к людям рядом (гид); ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
+        # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
+        # #4369: что стоит на карте; ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
+        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))
