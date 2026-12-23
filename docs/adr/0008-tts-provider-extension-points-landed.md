@@ -8,6 +8,7 @@
 | Kanban task  | `t_8cbf9995` (parent: `t_25b8e221`)                                  |
 | Контекст     | Land the design from `t_8d714ff0` (ADR-0004 §2.8, ADR-0007 §2.2) into production code |
 | Связанные    | [ADR-0004 §2.8](0004-minimax-tts-integration-design.md) (registry hook), [ADR-0007 §2.2](0007-minimax-tts-integration-final.md) (final architecture), [tts-extension-points.md](../architecture/tts-extension-points.md) (design doc) |
+| Изменено     | [ADR-0160 §2.5](0160-speech-rendering-plain-text-sink-renderer-provider-adapter.md): добавлены шестая точка `prepare(text, beat_s=0.0)` и флаги `reads_digits`, `sets_stress`, `pause_markup`. Базовый класс, реестр и адаптер MiniMax теперь в ядре `krikz/rob_box_dialog_core` (ADR-0167), Yandex, Silero и Химера — в `rob_box_voice/tts_providers/` |
 
 ---
 
