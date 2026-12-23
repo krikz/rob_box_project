@@ -1,0 +1,10 @@
+[Unit]
+Description=Смотритель логов робота раз в сутки, 06:00 UTC (#4033)
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

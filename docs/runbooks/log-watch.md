@@ -19,18 +19,31 @@ python -X utf8 scripts/observability/log_watch.py --lines-file x.log   # без 
 `--send-tg` отправляет текст через `scripts/robot_dev/tgsend.sh` (бот робота). По умолчанию выключен, включать только
 по слову товарища Шифу.
 
-## Cron (предложение, не поставлено)
+## Раз в сутки на хосте студии (поставлено 23.12)
 
-Ставить на машину мастерской, которая всегда включена и видит katana и Sound Pi по ssh-ключу (катана: Loki рядом,
-репо там уже клонировано для раннеров). Строка, раз в сутки в 06:00 UTC, на неделю вхолостую (JSON копится, в
-Telegram не шлём):
+С 22.12 копии ядра диалога в монорепо нет (#4932, #6858), а детекторы берут его таблицы (`rob_box_dialog.knowledge`):
+без пакета ядра скрипт падает на импорте. Поэтому смотритель идёт в своём venv с ядром по пину из Dockerfile голоса —
+тем же `scripts/testing/install_dialog_core.sh`, что в CI. Пин сменился — ядро переставляется само.
 
-```cron
-0 6 * * * cd /opt/rob_box_project && python3 -X utf8 scripts/observability/log_watch.py --json /var/log/log_watch/$(date +\%F).json >/dev/null 2>&1
+Хост студии всегда включён и видит Loki katana. Таймер — 06:00 UTC, вхолостую (в Telegram не шлём):
+
+```bash
+UNIT_DIR=~/.config/systemd/user
+for unit in log-watch.service log-watch.timer; do
+    sed "s#@REPO_ROOT@#$HOME/hermes-share/rob_box_project#g" docker/studio/$unit > $UNIT_DIR/$unit
+done
+systemctl --user daemon-reload && systemctl --user enable --now log-watch.timer
+systemctl --user start log-watch.service      # прогон сейчас
 ```
 
-Через неделю: по накопленным JSON решить, какой порог `stt_error >= 2` годится как сигнал, и только тогда добавлять
-`--send-tg`.
+Итоги — вне репо, `~/log-watcher/`: `json/<дата>.json` (счётчики), `journal/` (кейсы, только коды), `daily.log`.
+Обёртка — `scripts/observability/log_watch_daily.sh` (`LOG_WATCH_DIR`, `LOG_WATCH_VENV`, `LOG_WATCH_HOURS`).
+
+Неделя вхолостую — до 30.12: по накопленным JSON решить, какой порог `stt_error >= 2` годится как сигнал, и только
+тогда добавлять `--send-tg` (по слову товарища Шифу).
+
+Вручную на своей машине — так же в venv: `python3 -m venv .venv && . .venv/bin/activate &&
+scripts/testing/install_dialog_core.sh`.
 
 Границы: смотрит только контейнер `voice-assistant`; события музыки (`mcp_server`) в Loki-запрос не входят, поэтому
 пустой STT под играющей музыкой может засчитаться в «глух» (завышение, а не пропуск).
