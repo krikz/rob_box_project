@@ -1,8 +1,11 @@
 """Unit-тесты streams.lidar: чистая функция поверх encode_lidar_2d и передатчик скана ``LidarScanRelay``."""
 
 import logging
+import math
 import struct
 from types import SimpleNamespace
+
+import pytest
 
 from rob_box_quest.protocol.topics import encode_lidar_2d
 from rob_box_quest.streams import lidar as lidar_stream
@@ -48,8 +51,6 @@ def test_scan_to_payload_matches_laser_scan_fields():
 
 
 def test_scan_to_payload_mismatched_lengths_raises():
-    import pytest
-
     with pytest.raises(ValueError):
         scan_to_payload(
             angle_min=0,
@@ -95,6 +96,7 @@ def test_empty_scan_is_an_empty_frame():
 
 def _scan(ranges, intensities):
     return SimpleNamespace(
+        header=SimpleNamespace(frame_id="lslidar_n10"),
         angle_min=-1.0,
         angle_max=1.0,
         angle_increment=0.5,
@@ -107,9 +109,14 @@ def _scan(ranges, intensities):
     )
 
 
+def _straight(_frame):
+    """Курс лидара на стенде HIL и в симе: стоит ровно."""
+    return 0.0
+
+
 def test_relay_publishes_the_encoded_scan():
     frames: list[bytes] = []
-    relay = LidarScanRelay(frames.append)
+    relay = LidarScanRelay(frames.append, _straight)
 
     relay.on_scan(_scan([1.0, 2.0], [0.5, 0.6]))
 
@@ -133,7 +140,7 @@ def test_relay_skips_a_broken_scan_with_one_log_line_per_period(monkeypatch, cap
     clock = [5000.0]
     monkeypatch.setattr(lidar_stream.time, "monotonic", lambda: clock[0])
     frames: list[bytes] = []
-    relay = LidarScanRelay(frames.append)
+    relay = LidarScanRelay(frames.append, _straight)
 
     def skipped_lines() -> list[str]:
         return [record.getMessage() for record in caplog.records if "скан пропущен" in record.getMessage()]
@@ -152,3 +159,57 @@ def test_relay_skips_a_broken_scan_with_one_log_line_per_period(monkeypatch, cap
 
     relay.on_scan(_scan([1.0, 2.0], [0.5, 0.6]))
     assert len(frames) == 1, "следующий целый скан идёт как обычно"
+
+
+def _angles(payload: bytes) -> tuple[float, float]:
+    return struct.unpack_from("<2f", payload, 0)
+
+
+def test_scan_angles_are_in_the_body_axes(caplog):
+    """Лидар на роботе повёрнут на −7,7°: 0 кадра — вперёд робота, а не вперёд лидара."""
+    mount = math.radians(-7.7)
+    asked: list[str] = []
+    frames: list[bytes] = []
+
+    def yaw_of(frame):
+        asked.append(frame)
+        return mount
+
+    relay = LidarScanRelay(frames.append, yaw_of)
+    with caplog.at_level(logging.INFO, logger=lidar_stream.__name__):
+        relay.on_scan(_scan([1.0, 2.0], [0.5, 0.6]))
+        relay.on_scan(_scan([1.0, 2.0], [0.5, 0.6]))
+
+    assert asked == ["lslidar_n10"] * 2, "курс спрашивают по кадру самого скана"
+    assert _angles(frames[0]) == pytest.approx((-1.0 + mount, 1.0 + mount), abs=1e-6)
+    said = [record.getMessage() for record in caplog.records]
+    assert len(said) == 1 and "-7.7°" in said[0], "курс — одной строкой журнала, а не строкой на скан"
+
+
+def test_scan_without_a_known_course_goes_as_is_and_is_reported_once(monkeypatch, caplog):
+    """Шлюз без /tf_static или старт раньше робота: скан рисуется, а о нехватке — одна строка, не сразу."""
+    clock = [5000.0]
+    monkeypatch.setattr(lidar_stream.time, "monotonic", lambda: clock[0])
+    course: list = [None]
+    frames: list[bytes] = []
+    relay = LidarScanRelay(frames.append, lambda _frame: course[0])
+
+    def said() -> list[str]:
+        return [record.getMessage() for record in caplog.records]
+
+    with caplog.at_level(logging.INFO, logger=lidar_stream.__name__):
+        relay.on_scan(_scan([1.0], [0.5]))
+        assert _angles(frames[-1]) == (-1.0, 1.0)
+        clock[0] += lidar_stream.MOUNT_WAIT_S / 2
+        relay.on_scan(_scan([1.0], [0.5]))
+        assert said() == [], "на старте /tf_static часто приходит позже первого скана"
+
+        for _ in range(3):
+            clock[0] += lidar_stream.MOUNT_WAIT_S
+            relay.on_scan(_scan([1.0], [0.5]))
+        assert len(said()) == 1 and "lslidar_n10" in said()[0]
+
+        course[0] = 0.5
+        relay.on_scan(_scan([1.0], [0.5]))
+        assert _angles(frames[-1]) == pytest.approx((-0.5, 1.5)), "курс пришёл — скан сразу с ним"
+        assert len(said()) == 2

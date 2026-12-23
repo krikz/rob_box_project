@@ -228,6 +228,7 @@ EXTERNAL_TYPE_HAS_BUFFER = {
     "sensor_msgs/LaserScan": False,
     "std_msgs/Header": False,
     "std_msgs/String": False,
+    "tf2_msgs/TFMessage": False,
     # VescState — числа; пакета в образе консоли нет, определение — в драйвере VESC на Main Pi.
     "vesc_msgs/VescStateStamped": False,
 }
