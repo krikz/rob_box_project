@@ -1359,7 +1359,7 @@ jobs:
           case "$sessions" in
             '' | *[!0-9]*) sessions=unknown ;;
           esac
-          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          echo "сеансов в консоли площадки: $sessions"
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
             || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
@@ -1386,7 +1386,7 @@ jobs:
           case "$sessions" in
             '' | *[!0-9]*) sessions=unknown ;;
           esac
-          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          echo "сеансов в консоли площадки: $sessions"
           python3 scripts/deploy/site_console_follow.py follow --commit "$GITHUB_SHA" --headset-sessions "$sessions" \
             || echo "::warning title=Консоль площадки (#6302)::шаг не выполнен (скрипт вернул ошибку) — проверьте консоль руками"
 
