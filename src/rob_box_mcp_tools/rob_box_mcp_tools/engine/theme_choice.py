@@ -251,9 +251,12 @@ def _free_theme(theme: Optional[str], heard_text: Optional[str], slots: str) -> 
 def dj_set_slots(dj: Any, theme: Optional[str], persona: Optional[str], heard_text: Optional[str]) -> SetSlots:
     """Слоты сета для ``DjSetTool``: известные темы — из кэша его сета из генерации (``GenSetMaker.cached``) и знания,
     чойсер — тот же, что у пути музыки (``music_chooser``). Слова реплики — догадка кода из голого слова
-    (``guessed_theme``, n605 М6: «сайт» вместо «сет»): платный заказ не уходит, как в #4226."""
+    (``guessed_theme``, n605 М6: «сайт» вместо «сет»): платный заказ не уходит, как в #4226. Персону модель не
+    назвала, а человек назвал («ты диджей X») — она из слов реплики (``extract_dj_persona``)."""
+    from rob_box_voice.core.media_command_grammar import extract_dj_persona
+
     log = dj.node.get_logger() if dj.node is not None else _LOG
-    maker = dj.gen_sets
+    maker, persona = dj.gen_sets, persona or extract_dj_persona(heard_text) or None
     known = known_themes(maker.cached() if maker is not None else ())
     chooser = getattr(maker, "chooser", None) or DeterministicChooser()
     slots, persona, named = chosen_slots(theme, persona, heard_text, dj._last_dj, known, chooser, log)  # noqa: SLF001

@@ -518,6 +518,7 @@ class DjSetTool(MCPTool):
         self._session_turn: Optional[str] = None  # ход LLM, в котором сет ``self._session`` заиграл (``started``)
         self._last: Optional[SetSession] = None  # последний начатый сет (и доигравший сам): для ``status``
         self._last_dj: Optional[Tuple[str, Optional[str]]] = None  # (тема, персона) последнего сета: «продолжай сэт»
+        self._last_engine = ""  # движок, названный для него («на синтезаторе»): держится и в смене настроения
         # треки прошлых сетов (``history`` — music_history в БД): разнообразие между сетами (A13, I17)
         self._memory = SetMemory(store=history)
         #: Сет из кэша и генерации (ADR-0158 PR-8, ``engine.gen.gen_session.GenSetMaker``): любой сет (тема, стиль,
@@ -689,14 +690,14 @@ class DjSetTool(MCPTool):
                tracks: Optional[int] = None, window: Optional[str] = None,
                heard_text: Optional[str] = None,
                hints: Tuple[Optional[List[str]], Optional[int]] = (None, None), free: bool = False,
-               theme_named: bool = True) -> Dict[str, Any]:
+               theme_named: bool = True, engine: str = "") -> Dict[str, Any]:
         """Сет: путь каждого трека — кэш, генерация (:func:`generated_set`); синтез-сет (ADR-0149) — только запас
         (В13), тогда фраза кода ``source_note`` говорит почему. ``free`` — без платной генерации (смена настроения
         сета, :func:`restyle_set`); ``theme_named`` — тему назвал человек (по ней в кэше ничего — заказ темы; иначе
-        сначала кэш стиля, решение Шифу 29.10 «давай В»)."""
+        сначала кэш стиля, решение Шифу 29.10 «давай В»); ``engine`` — движок, названный для идущего сета."""
         length, why = self.set_length(tracks)
         generated, fallback = generated_set(self, theme, (style, window), persona, (length, why), heard_text, hints,
-                                            free, theme_named)
+                                            free, theme_named, engine)
         if generated is not None:
             return generated
         style, window = fallback.style, fallback.window
@@ -730,7 +731,7 @@ class DjSetTool(MCPTool):
         self._last = self._session or self._last
         reasoner = None
         if self._session is not None:  # звук уже поставлен seeded-планом; LLM — в фоне (§4.8)
-            self._last_dj, self.editor.live = (theme, persona), live
+            self._last_dj, self._last_engine, self.editor.live = (theme, persona), fallback.engine, live
             reasoner = self._reasoner.request(set_id, theme, plan, lambda ref: (box.apply(ref), session.replan()))
         return noted({**result, "theme": theme, "style": plan.style, "genre": plan.genre,
                       "theme_source": profile.source, "seed": set_seed, "tracks": length, "reasoner": reasoner},
@@ -747,6 +748,7 @@ class DjSetTool(MCPTool):
         """Сет из генерации заиграл (ADR-0158 PR-8): он — идущий сет (стоп, «что играет», «продолжай»); ``lines`` —
         его факты играющего трека (``status`` отвечает по ним, как у сета синтезом; #4006)."""
         self._session, self._last, self._facts, self._last_dj = session, session, lines, (theme, persona)
+        self._last_engine = ""
 
     def status(self) -> Dict[str, Any]:
         """Сет для ``get_music_state``: идёт (трек N из M), окончен сам или его нет; фразу строит код (ADR-0148)."""
@@ -795,13 +797,13 @@ def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
     идущего сета, остаток его длины (``DjSetTool.set_length``) — тот же путь, что смена темы посреди сета (#3400).
     Решает правка (``track_edit.plan_edit``, ``knowledge.SET_VIBES``), а не модель; реплики хода нет — её слова не
     становятся темой. Платной генерации смена настроения не заказывает (решение 29.10: иначе каждый прогон n607 —
-    деньги): путь трека — кэш стиля, кэш не закрывает остаток — сет синтезом (``free``, :func:`synth_instead`).
-    Сета нет — ``ok: false``."""
+    деньги): путь трека — кэш стиля, кэш не закрывает остаток — сет синтезом (``free``, :func:`synth_instead`);
+    сет просили «на синтезаторе» — синтезом и дальше. Сета нет — ``ok: false``."""
     last = dj._last_dj  # noqa: SLF001 — тема и персона идущего сета
     if not dj.running or last is None:
         return {"ok": False, "reason": "no_set"}
     with dj._lock:  # noqa: SLF001 — как ``execute``: один сет за раз
-        result = dj._start(last[0], last[1], style, free=True)  # noqa: SLF001
+        result = dj._start(last[0], last[1], style, free=True, engine=dj._last_engine)  # noqa: SLF001
     result = confirmed(result, dj._confirm)  # noqa: SLF001 — ждём started вне замка
     dj._session_turn = None  # noqa: SLF001
     return {**result, "ok": bool(result.get("ok"))}
@@ -1286,7 +1288,8 @@ class EditMusicTool(MCPTool):
 
 def bridge_source(dj: DjSetTool, theme: str, set_id: str,
                   seed: int) -> Callable[[str], Tuple[Callable[[str], Any], int]]:
-    """Мост сета из генерации (В4): ``style -> (deck -> Track, bpm)`` — трек 1 синтезом в сильном стиле."""
+    """Мост сета из генерации (В4): ``style -> (deck -> Track, bpm)`` — трек 1 синтезом в стиле моста
+    (``gen_session``: стиль сета, если синт его играет)."""
     def bridge(style: str) -> Tuple[Callable[[str], Any], int]:
         profile = dj.theme_profile(theme, style, dj.quick_find, pool_seed=seed)  # мост — кодом, без вопроса LLM
         plan = seeded_plan(profile, seed, set_id=set_id)
@@ -1297,11 +1300,13 @@ def bridge_source(dj: DjSetTool, theme: str, set_id: str,
 
 
 class SynthFallback(NamedTuple):
-    """Синтез-сет запасом (В13): стиль, окно и фраза кода, почему не кэш и не генерация («» — молчать)."""
+    """Синтез-сет запасом (В13): стиль, окно, фраза кода, почему не кэш и не генерация («» — молчать), и движок,
+    которым просили играть («» — не назван)."""
 
     style: str
     window: Optional[str]
     note: str = ""
+    engine: str = ""
 
 
 def noted(result: Dict[str, Any], note: str) -> Dict[str, Any]:
@@ -1328,13 +1333,14 @@ def synth_instead(plan: Any, key: str, window: Optional[str], free: bool) -> Opt
 def generated_set(dj: DjSetTool, theme: str, style: Tuple[str, Optional[str]], persona: Optional[str],
                   length: Tuple[int, str], heard_text: Optional[str],
                   hints: Tuple[Optional[List[str]], Optional[int]] = (None, None), free: bool = False,
-                  theme_named: bool = True) -> Tuple[Optional[Dict[str, Any]], SynthFallback]:
+                  theme_named: bool = True, engine: str = "") -> Tuple[Optional[Dict[str, Any]], SynthFallback]:
     """Сет из кэша и генерации (ADR-0158 PR-8, решение Шифу 14.10 — любой сет: тема, стиль, auto) →
     ``(результат, …)``; ни у одного трека нет пути кэша/генерации — ``(None, запас)``: синтез-сет первым стилем,
     который синтез играет, с фразой почему; исполнителя нет — ``(None, запас)`` стилем сета без фразы, как раньше.
     Синтез стили сета не играет (джаз, рок без денег и кэша) — отказ с фразой кода, идущий сет не снят.
     ``style`` — ``(стиль сета, окно)``, ``length`` — ``(длина, откуда)``; ``free`` — без платной генерации
-    (смена настроения сета, #4173: путь трека — только кэш, иначе синтез, :func:`synth_instead`)."""
+    (смена настроения сета, #4173: путь трека — только кэш, иначе синтез, :func:`synth_instead`); ``engine`` —
+    движок, названный для идущего сета."""
     key, window = style
     makers = dj.gen_sets
     if makers is None:
@@ -1345,18 +1351,16 @@ def generated_set(dj: DjSetTool, theme: str, style: Tuple[str, Optional[str]], p
                            library_records(dj.library)) if theme and makers.cover_ready() else [])
     plan = makers.plan(theme, genre, heard_text, length[0], named=length[1] == "названо", styles=hints[0] or (),
                        minutes=hints[1], covers=covers, gen_failed=kn.SET_VIBE_NO_GEN if free else "",
-                       theme_named=theme_named)
+                       theme_named=theme_named, engine=engine)
     instead = synth_instead(plan, key, window, free)  # окно — у стиля сета, не у стиля запаса
     if instead is not None:
-        return None, instead
+        return None, instead._replace(engine=plan.engine)
     seed = dj._seed()  # noqa: SLF001 — тот же сид, что у сета синтезом
     set_id = f"gen{seed % 100000:05d}"
-    reasoner = dj._reasoner  # noqa: SLF001
     lines = dj._transition_lines(persona, log)  # noqa: SLF001 — реплика на каждом переходе, как у сета синтезом
     result = makers.start(plan, dj._owner, theme=theme, persona=persona, set_id=set_id,  # noqa: SLF001
                           bridge=bridge_source(dj, theme, set_id, seed), speak=dj._speak,  # noqa: SLF001
-                          line_ask=reasoner.ask if reasoner.enabled else None, replace_set=dj._drop_session,  # noqa: SLF001
-                          lines=lines)
+                          replace_set=dj._drop_session, lines=lines)  # noqa: SLF001
     session = result.pop("session", None)
     if session is not None:
         dj.adopt(session, theme, persona, lines)

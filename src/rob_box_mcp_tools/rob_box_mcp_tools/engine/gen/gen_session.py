@@ -12,9 +12,9 @@
   сроку — лестница :class:`SetPool` (#4009): второй вариант той же задачи (§2.7), готовый трек другого слота, запас
   библиотеки (:func:`set_reserve`: другие варианты задач плана, каверы тех же произведений, кэш темы и стиля) и
   только последним — повтор сыгранного: причина в строке ``[gen set]`` и фраза кода (:func:`repeat_text`), не молча.
-* Мост (В4): кэш пуст — первым треком сета играет синтез ближайшим сильным стилем (``GEN_BRIDGE_STYLES``), пока
-  пишется первая генерация (сет продлевает мост проходами формы). Фразу моста строит код из фактов; LLM только
-  окрашивает её подстановками с дедлайном (:func:`bridge_line`), опоздала или соврала — голая фраза кода.
+* Мост (В4): кэш пуст — первым треком сета играет синтез, пока пишется первая генерация (сет продлевает мост
+  проходами формы): стилем сета, а стиль, который синт не играет, — ближайшим сильным (``source.synth_key``: под
+  чиптюн-сет — чиптюн, под гранж — брейкбит). Фразу моста строит код из фактов (:func:`bridge_text`).
 * Тема (#3775, решение Шифу 21.10): из N треков сета K берутся из кэша по теме (``source.theme_cache``) и играют
   сразу, N − K заказываются; K = 0 — пока пишется первый трек темы, тихо (``SET_BACKGROUND_GAIN``) играет фон — трек
   кэша стиля сета — и фраза кода «Готовлю сет на тему …» (:func:`background_text`); кэша стиля нет — мост синтезом.
@@ -44,8 +44,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import tracks_word
 from rob_box_music.render.audio import xfade_beats
-from rob_box_music.source import (CACHE, COVER_SLOT, GENERATE, REASON_WORDS, CacheTrack, CoverWork, SourceAsk,
-                                  cover_rejected_text, cover_slot, gen_kind, slot_style, theme_fit, theme_title)
+from rob_box_music.source import (CACHE, COVER_SLOT, GENERATE, REASON_WORDS, SYNTH, CacheTrack, CoverWork, SourceAsk,
+                                  cover_rejected_text, cover_slot, engine_route, gen_kind, slot_style, synth_key,
+                                  theme_fit, theme_title)
 from rob_box_music.works import norm
 
 from ..renardo_adapter import ALIGN_LEAD_BEATS
@@ -58,15 +59,10 @@ from .provider import GEN_TIMEOUT_S, GenJob, GenUnavailable
 
 _LOG = logging.getLogger(__name__)
 
-#: Сколько ждать фразу LLM поверх моста (В4): опоздала — звучит фраза кода.
-BRIDGE_LINE_DEADLINE_S = 4.0
 #: Запас до ``nearly_finished`` играющего файла: ждать генерацию дольше — стык не успеет встать.
 WAIT_MARGIN_S = 8.0
 #: Код отказа пути (``engine_tools.SOURCE_DECLINED``; равенство держит тест).
 DECLINED = "music_source"
-SUBMIT_BRIDGE = "submit_bridge_line"
-BRIDGE_FIELDS = ("next", "bridge", "eta")
-BRIDGE_LINE_MAX = 140
 
 
 @dataclass(frozen=True)
@@ -132,58 +128,13 @@ def genre_name(genre: str) -> str:
     return kn.GEN_STYLES[genre].name if genre in kn.GEN_STYLES else genre
 
 
-def bridge_style(genre: str) -> str:
-    """Стиль синтеза моста: ближайший сильный стиль жанра (таблица ``GEN_BRIDGE_STYLES``), иначе стиль по умолчанию."""
-    return kn.GEN_BRIDGE_STYLES.get(genre, kn.DEFAULT_STYLE)
-
-
-def bridge_facts(genre: str, model: str) -> Dict[str, str]:
-    """Факты фразы моста — от кода: что пишется, что играет сейчас, через сколько секунд."""
-    return {"next": genre_name(genre), "bridge": kn.GEN_STYLES[bridge_style(genre)].name,
-            "eta": str(int(round(kn.GEN_MODELS[model].typical_s / 10.0) * 10))}
-
-
-def bridge_template(facts: Dict[str, str]) -> str:
-    return "Пока я дописываю {next} — вот вам {bridge}, секунд {eta}.".format(**facts)
-
-
-def bridge_tool() -> Dict[str, Any]:
-    line = {"type": "string", "maxLength": BRIDGE_LINE_MAX,
-            "description": "фраза по-русски; жанр, стиль и секунды — только подстановками {next}, {bridge}, {eta}"}
-    return {"type": "function", "function": {
-        "name": SUBMIT_BRIDGE, "description": "Отдать одну фразу ожидания. Вызвать ровно один раз.",
-        "parameters": {"type": "object", "properties": {"line": line}, "required": ["line"],
-                       "additionalProperties": False}}}
-
-
-def validate_bridge(template: Any, facts: Dict[str, str]) -> Optional[str]:
-    """Шаблон LLM → фраза или None: все три подстановки, других скобок и цифр нет, длина в пределе."""
-    if not isinstance(template, str) or any("{" + f + "}" not in template for f in BRIDGE_FIELDS):
-        return None
-    bare = template
-    for field in BRIDGE_FIELDS:
-        bare = bare.replace("{" + field + "}", "")
-    if any(ch.isdigit() or ch in "{}" for ch in bare):
-        return None
-    line = template.format(**facts)
-    return line if len(line) <= BRIDGE_LINE_MAX else None
-
-
-def bridge_line(facts: Dict[str, str], ask: Optional[Callable[..., Tuple[str, Any, str]]],
-                deadline_s: float = BRIDGE_LINE_DEADLINE_S, log: Any = _LOG) -> str:
-    """Фраза моста: окраска LLM (``SetReasoner.ask``) подстановками, иначе шаблон кода (ADR-0148)."""
-    if ask is None:
-        return bridge_template(facts)
-    system = ("Ты робот-диджей. Пока сочиняется новый трек, играет другой. Скажи одну весёлую фразу ожидания, "
-              f"по-русски, не длиннее {BRIDGE_LINE_MAX} символов. Жанр, который сочиняешь, стиль, который играет, и "
-              "секунды НЕ пиши словами и цифрами — только подстановками {next}, {bridge}, {eta} (все три). Ответ — "
-              f"один вызов {SUBMIT_BRIDGE}.")
-    user = f"{{next}} = «{facts['next']}»; {{bridge}} = «{facts['bridge']}»; {{eta}} = {facts['eta']} секунд."
-    outcome, response, detail = ask(system, user, bridge_tool(), deadline_s)
-    calls = [c for c in (getattr(response, "tool_calls", ()) or ()) if c.name == SUBMIT_BRIDGE]
-    line = validate_bridge(dict(calls[0].arguments).get("line"), facts) if outcome == "ok" and calls else None
-    log.info(f"🗣️ [gen set] фраза моста: outcome={outcome} {'llm' if line else 'code'} {detail}".rstrip())
-    return line or bridge_template(facts)
+def bridge_text(genre: str, model: str) -> str:
+    """Фраза моста — от кода (ADR-0148): что пишется, что играет сейчас, через сколько секунд. Синт играет сам стиль
+    сета — «живой синт», а не то же слово второй раз."""
+    style = synth_key(genre)
+    playing = "живой синт" if style == genre else genre_name(style)
+    eta = int(round(kn.GEN_MODELS[model].typical_s / 10.0) * 10)
+    return f"Пока я дописываю {genre_name(genre)} — вот вам {playing}, секунд {eta}."
 
 
 def set_head(genres: Any) -> str:
@@ -910,13 +861,14 @@ class GenSetMaker:
     def plan(self, theme: str, style: str, heard_text: Optional[str], length: int, *, named: bool = False,
              styles: Sequence[str] = (), minutes: Optional[int] = None,
              covers: Sequence[Tuple[CoverWork, Any]] = (), gen_failed: str = "",
-             theme_named: bool = True) -> "SetRoutes":
+             theme_named: bool = True, engine: str = "") -> "SetRoutes":
         """Стили по трекам, длина и путь каждого трека — кодом (ADR-0148, решение Шифу 14.10): :func:`slot_genres`,
         :func:`slot_count`, путь — ``SourceRouter.route_slots``; ``covers`` — наш узнаваемый материал темы
         ``(произведение, трек с мелодией)`` для каверов (В14, ``DjSetTool.theme_covers``); ``gen_failed`` — причина,
         по которой генерация в этом сете не заказывается (смена настроения сета, #4173): кандидатов ``generate:*``
         нет; ``theme_named`` — тему назвал человек (``theme_grounding.named_by_human``): по ней в кэше ничего — заказ
-        треков темы (21.10, #3775), иначе сначала кэш стиля (решение Шифу 29.10 «давай В»)."""
+        треков темы (21.10, #3775), иначе сначала кэш стиля (решение Шифу 29.10 «давай В»); ``engine`` — движок,
+        названный в просьбе идущего сета («на синтезаторе»): реплика его не повторяет — он остаётся."""
         from rob_box_music.source import source_ask, theme_tags
         from rob_box_voice.core.set_length_words import heard_set_seconds
 
@@ -924,7 +876,7 @@ class GenSetMaker:
         seconds = heard_set_seconds(heard_text or "") or (float(minutes) * 60 if minutes else None)
         slots = tuple(genres[i % len(genres)] for i in range(slot_count(len(genres), length, named, seconds)))
         ask = source_ask(heard_text or theme)
-        asks = [replace(ask, genre=g, vocal=False, robot_voice=False) for g in slots]
+        asks = [replace(ask, genre=g, vocal=False, robot_voice=False, engine=ask.engine or engine) for g in slots]
         tags = theme_tags(theme)
         routes = self.router.route_slots(asks, tags, [w for w, _t in covers], seconds=seconds, minimum=len(genres),
                                          gen_failed=gen_failed, theme_named=theme_named)
@@ -938,12 +890,12 @@ class GenSetMaker:
         return SetRoutes(slots, tuple(routes), unknown, tags, tuple(covers), background)
 
     def start(self, plan: "SetRoutes", owner: Any, *, theme: str, persona: Optional[str], set_id: str,
-              bridge: Bridge, line_ask: Any = None, speak: Optional[Callable[[str], Any]] = None,
+              bridge: Bridge, speak: Optional[Callable[[str], Any]] = None,
               replace_set: Callable[[], None] = lambda: None, lines: Any = None) -> Dict[str, Any]:
         """Запустить сет по путям треков ``plan`` (кэш и генерация): ``{ok, …, source_message, session}`` — фраза от
-        кода. Треков с путём нет — отказ с фразой кода, идущий сет не трогается (синтез-запас решает ``dj_set``);
-        иначе ``replace_set`` снимает идущий сет до старта нового. ``lines`` — реплики диджея на переходах и факты
-        трека (``TransitionLines`` от ``DjSetTool``, те же правила, что у сета синтезом; #4006)."""
+        кода (:func:`start_words`). Треков с путём нет — отказ с фразой кода, идущий сет не трогается (синтез-запас
+        решает ``dj_set``); иначе ``replace_set`` снимает идущий сет до старта нового. ``lines`` — реплики диджея на
+        переходах и факты трека (``TransitionLines`` от ``DjSetTool``, те же правила, что у сета синтезом; #4006)."""
         from rob_box_music.source import decline_text
 
         played = plan.played()
@@ -961,21 +913,16 @@ class GenSetMaker:
                      publish=getattr(owner, "update_dj", None), genres=genres, theme_tags=plan.theme_tags,
                      keys=[keys[i] for i in played], reserve=reserve,
                      covers=SetCovers(plan.covers(), self._set_cover(plan), plan.pieces()), lines=lines)
-        line = _LineBox(bridge_facts(genres[0], task_model(0, True)), line_ask, logger) if wait == "да" else None
         session = _gen_session(owner, gen, persona, logger)
         result = session.start()
-        if wait == "фон":
-            head = background_text(theme or plan.theme_tags)
-        else:
-            head = line.text() if line else launch_text(genres, gen.slots, min(len(cache), gen.slots), reason)
-        message = start_message(head, plan)
+        cached = min(len(cache), gen.slots)
         logger.info(f"🎛️ [gen set] {set_id} {[r.id for r in plan.routes]}: {genres} {gen.slots} "
                     f"{tracks_word(gen.slots)}, кэш {len(cache)}, запас {len(reserve)}, мост={wait} "
                     f"gen={reason or 'ok'} → {result.get('ok')}")
         return {**result, "theme": theme, "style": genres[0], "styles": list(gen.genres), "source": "generated",
-                "tracks": gen.slots, "cached": min(len(cache), gen.slots), "route": first.id,
-                "routes": [r.id for r in plan.routes], "source_message": message,
-                "session": session if result.get("ok") else None}
+                "tracks": gen.slots, "cached": cached, "route": first.id, "routes": [r.id for r in plan.routes],
+                "session": session if result.get("ok") else None,
+                **start_words(plan, wait, theme, genres, gen.slots, cached, reason)}
 
     def _reserve(self, plan: "SetRoutes", genres: Sequence[str], slots: int, log: Any) -> List[CacheTrack]:
         """Запас сета из библиотеки (:func:`set_reserve`, #4009); библиотека не читается — без запаса (повтор
@@ -1007,7 +954,7 @@ class GenSetMaker:
         if not waits:
             return None, "—"
         quiet = self._background(plan.background, set_id, log) if plan.background is not None else None
-        return (quiet, "фон") if quiet else (bridge(bridge_style(genre)), "да")
+        return (quiet, "фон") if quiet else (bridge(synth_key(genre)), "да")
 
     def _background(self, track: CacheTrack, set_id: str, log: Any) -> Optional[Tuple[Callable[[str], Any], int]]:
         """Фон сета темы (K = 0): файл кэша стиля тише (``SET_BACKGROUND_GAIN``) и не длиннее ``SET_BACKGROUND_S`` за
@@ -1074,9 +1021,18 @@ def slot_count(styles: int, length: int, named: bool, seconds: Optional[float]) 
     return min(max(1, n), MAX_TRACKS)
 
 
-def start_message(head: str, plan: "SetRoutes") -> str:
-    """Фраза запуска сета: голова (мост или ``launch_text``) и что из просьбы не сыграет (:func:`set_notes`)."""
-    return " ".join(p for p in (head, set_notes(plan.unknown, plan.dropped())) if p)
+def start_words(plan: "SetRoutes", wait: str, theme: str, genres: Sequence[str], slots: int, cached: int,
+                reason: str) -> Dict[str, str]:
+    """Фраза запуска сета: голова по тому, что играет первым (``wait``: фон темы, мост, сразу трек), и что из просьбы
+    не сыграет (:func:`set_notes`) — ещё и ``source_note``: диалог v2 у сета говорит только её."""
+    if wait == "фон":
+        head = background_text(theme or plan.theme_tags)
+    elif wait == "да":
+        head = bridge_text(genres[0], task_model(0, True))
+    else:
+        head = launch_text(genres, slots, cached, reason)
+    note = set_notes(plan.unknown, plan.dropped())
+    return {"source_message": f"{head} {note}", "source_note": note} if note else {"source_message": head}
 
 
 def _gen_session(owner: Any, gen: GenSet, persona: Optional[str], logger: Any) -> Any:
@@ -1099,6 +1055,12 @@ class SetRoutes:
     theme_tags: str = ""
     theme_covers: Tuple[Tuple[CoverWork, Any], ...] = ()  # материал темы (В14, В17): (произведение, мелодии попыток)
     background: Optional[CacheTrack] = None  # фон сета темы, пока пишется первый трек (K = 0, #3775)
+
+    @property
+    def engine(self) -> str:
+        """Движок синтеза, названный в просьбе («на синтезаторе»); не назван — «»."""
+        engine = self.routes[0].ask.engine if self.routes else ""
+        return engine if engine_route(engine) == SYNTH else ""
 
     def keys(self) -> List[str]:
         """Ключ слота каждого трека: кавер (новый или из кэша) — ``cover|<стиль>|<пьеса>``, иначе стиль трека."""
@@ -1158,33 +1120,7 @@ class SetRoutes:
         return next((synth_style(g) for g in dict.fromkeys(self.genres) if synth_fit(g) >= kn.SYNTH_FIT_MIN), None)
 
 
-class _LineBox:
-    """Окраска фразы моста LLM в фоне — параллельно со стартом сета; ``text`` ждёт её не дольше дедлайна."""
-
-    def __init__(self, facts: Dict[str, str], ask: Any, log: Any) -> None:
-        self._facts, self._line = facts, ""
-        self._done = threading.Event()
-        if ask is None:
-            self._line = bridge_template(facts)
-            self._done.set()
-            return
-
-        def run() -> None:
-            try:
-                self._line = bridge_line(facts, ask, log=log)
-            finally:
-                self._done.set()
-
-        _thread(run)
-
-    def text(self) -> str:
-        self._done.wait(BRIDGE_LINE_DEADLINE_S + 1.0)
-        return self._line or bridge_template(self._facts)
-
-
-__all__ = ["BRIDGE_LINE_DEADLINE_S", "Bridge", "GenSet", "GenSetMaker", "SetCovers", "SetItem", "SetPool", "SetRoutes",
-           "SetTalk", "Take", "REPEAT_WORDS",
-           "bridge_facts", "bridge_line", "cache_item", "set_label",
-           "background_text", "theme_why", "bridge_style", "bridge_template", "failed_text", "genre_name", "launch_text", "pick_item", "respread", "set_head", "set_notes",
-           "repeat_text", "repeat_why", "repeat_words", "set_reserve", "turn_sources",
-           "supply_of", "synth_set_note", "task_model", "tasks_needed", "validate_bridge"]
+__all__ = ["Bridge", "GenSet", "GenSetMaker", "SetCovers", "SetItem", "SetPool", "SetRoutes", "SetTalk", "Take",
+           "REPEAT_WORDS", "background_text", "bridge_text", "cache_item", "failed_text", "genre_name", "launch_text",
+           "pick_item", "repeat_text", "repeat_why", "repeat_words", "respread", "set_head", "set_label", "set_notes",
+           "set_reserve", "supply_of", "synth_set_note", "task_model", "tasks_needed", "theme_why", "turn_sources"]

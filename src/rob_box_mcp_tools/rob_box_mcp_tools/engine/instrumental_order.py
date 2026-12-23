@@ -2,7 +2,7 @@
 
 Путь ``generate:instrumental:<модель>`` выбрал чойсер. Дальше — то же, что у песни (``song_order``) и кавера
 (``piece_cover``), одной реализацией: мост — тот же ``request_music`` без генерации (кэш по жанру, иначе синтез;
-жанр, который синтез не играет, — синтез ближайшего сильного стиля ``GEN_BRIDGE_STYLES``) под ``BridgeHold``;
+жанр, который синтез не играет, — синтез ближайшего сильного стиля, ``source.synth_key``) под ``BridgeHold``;
 готовый трек — ``BridgeHold.deliver`` (вход кроссфейдом на ближайшем такте), на его ``started`` — фраза кода с
 названием и длительностью из кэша. Провал (деньги, сервис, таймаут) — мост доигрывает финалом, фраза причины от кода;
 второго круга генерации нет (В3).
@@ -15,9 +15,8 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from rob_box_music import knowledge as kn
-from rob_box_music.source import CACHE, GENERATE, REASON_WORDS, Route, SourceAsk, gen_kind
+from rob_box_music.source import CACHE, GENERATE, REASON_WORDS, Route, SourceAsk, gen_kind, synth_key
 
-from .gen.gen_session import bridge_style
 from .gen.instrumental import BUSY_TEXT, InstrumentalResult, failed_text, ready_text, wait_text
 from .gen.kie_suno import SINGS_SUPPLIED_WORDS
 from .song_order import DECLINED, bridge_hold, supplied_lyrics
@@ -92,7 +91,7 @@ class InstrumentalOrder:
         bridge = order(*args, ask=replace(ask, generated=False, fresh=False, own=False), gen_failed="pending")
         if bridge.success or (bridge.data or {}).get("reason") != DECLINED:
             return bridge
-        return order(*args, ask=SourceAsk(genre=bridge_style(ask.genre)), gen_failed="pending")
+        return order(*args, ask=SourceAsk(genre=synth_key(ask.genre)), gen_failed="pending")
 
     def done(self, result: InstrumentalResult, genre: str, hold: Any) -> None:
         """Итог в фоне: врезать трек вместо моста, фраза — на его ``started``; провал — мост финалом и причина."""
