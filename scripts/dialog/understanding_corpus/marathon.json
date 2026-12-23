@@ -5,9 +5,9 @@
  "generator": "scripts/dialog/understanding_corpus/build_marathon.py",
  "scenarios": {
   "dir": ".github/e2e/scenarios/night",
-  "last_commit": "589542e48f746176dc30e2056cc7e9aac68f31d9",
+  "last_commit": "783bbc48740b52b297d61415bb1da58d405c19af",
   "sha256": {
-   "night_marathon_act10_finale_memory_v1.json": "d34ef272700da4833b34ddf2820ce2b2b7b5e51f1acf5da5f512879fd30f2d2e",
+   "night_marathon_act10_finale_memory_v1.json": "73264629490fe5522961e2f177d1b8de9214c29462daa348a6f9cd52690a1aca",
    "night_marathon_act1_wakeup_v1.json": "dca2a9a053955a99df64c13b4a074d9387b76c5ff891193eb79086d8e024022e",
    "night_marathon_act2_acquaintance_v1.json": "35425c35cf4e238acedb27c11793e44c29637039efb3020dca76f31a361d23aa",
    "night_marathon_act2b_identity_question_v1.json": "3a9e6d8f3b4bb685d56e31104f1e8cd71c67659ff056c9aa7d80292dbd26075d",
@@ -15,19 +15,19 @@
    "night_marathon_act3_backlog_diarization_v1.json": "6847a70476cd25b6860f03025070c3da279fe2bee14515fa41528985ad7ea889",
    "night_marathon_act4_voice_prosody_v1.json": "c576162068fb23cc0139a0573108f821a60d89e24c98b60faf8b6781081ed796",
    "night_marathon_act5_renardo_live_v1.json": "b9f61d88e6b9e5547339e922d94f3180e09072bf68bc7c5a395c8015f01d62b7",
-   "night_marathon_act6_dj_booth_v1.json": "d58cef35e2406be14b62c452947915d0bd818e025bae3076e0f74959fcbb8b2f",
-   "night_marathon_act7_neuro_composer_v1.json": "a9710062254fd558af5d200a889b0374622373ff3f9cb42f4a2bd36590ff082c",
-   "night_marathon_act8_barge_in_v1.json": "e70260c31580c20701fd13635d36732e88b67180e25a937b18349d94c9917a1d",
+   "night_marathon_act6_dj_booth_v1.json": "39cf81d32d1be51bcf03af93f31a95cb108f9cdbcc1b2b7e462c5a8bea85a2b9",
+   "night_marathon_act7_neuro_composer_v1.json": "dbf41cf501b972e20e05cb29f7aeb8b5383dfe8af299c30ac459ffc3dc551006",
+   "night_marathon_act8_barge_in_v1.json": "9fb8fddc1ef50684603a97942952b975cfece351e65f29e8cefca9308d2efe2f",
    "night_marathon_act9_world_outside_v1.json": "643546a1ca22a3c0de10f2e2693998dd8404f2bc65b28cd92d02f2edd51c528a"
   }
  },
  "counts": {
   "steps": 133,
-  "scored_text": 91,
-  "acoustic_context": 42,
+  "scored_text": 88,
+  "acoustic_context": 45,
   "unique_phrases": 131
  },
- "corpus_sha256": "08f4320ac21c43bbd9fdec3c0dbcddc769a600cb8e678e511ec8da7c18fd69de",
+ "corpus_sha256": "f24826167ef81a0eecf433c0df5534a6e589b2369311d5f7cbcb48bb6a68f0f6",
  "acts": [
   {
    "act": "1",
@@ -2380,15 +2380,18 @@
     },
     {
      "id": "6/n604_dj_rock",
-     "kind": "text",
-     "scored": true,
-     "acoustic_reasons": [],
+     "kind": "acoustic",
+     "scored": false,
+     "acoustic_reasons": [
+      "паттерн по строке акустического владельца: \\[source\\] .*genre=(rock|grunge|metal) |\\[dj_set\\]"
+     ],
      "step": {
       "label": "n604_dj_rock",
       "voice": "anton",
       "text": "Робот, уводи в сторону рока, тётя Гриша под рок добреет.",
       "patterns": [
        "✅ Инструмент (dj_set|request_music) выполнен успешно",
+       "\\[source\\] .*genre=(rock|grunge|metal) |\\[dj_set\\] тема «.*»: style=rock ",
        "📊 \\[turn\\] .*stage=done status=finished"
       ],
       "acceptance": {
@@ -2418,20 +2421,23 @@
     },
     {
      "id": "6/n605_dj_set_plan",
-     "kind": "text",
-     "scored": true,
-     "acoustic_reasons": [],
+     "kind": "acoustic",
+     "scored": false,
+     "acoustic_reasons": [
+      "паттерн по строке акустического владельца: \\[dj line\\] \\S+ трек 2/3 .*text="
+     ],
      "step": {
       "label": "n605_dj_set_plan",
       "voice": "anton",
       "text": "Робот, поставь сет из трёх треков, объявляй каждый.",
       "patterns": [
        "SpeechEvent started speech_id",
-       "\\[dj line\\] \\S+ трек [0-9]+/[0-9]+ .*text=|\\[dj_set\\] set[0-9]+ длина сета: 3 \\(названо\\)|\\[gen set\\] .*[^0-9]3 трека, кэш",
+       "\\[dj line\\] \\S+ трек 2/3 .*text=",
        "🔊 TTS:.*text=.*(Ставлю сет на|Поехали: сет на|Сет на) [0-9]+ .*«[^»]+»",
        "✅ Инструмент (dj_set|request_music) выполнен успешно",
        "📊 \\[turn\\] .*stage=done status=finished"
       ],
+      "pattern_grace_sec": 420,
       "acceptance": {
        "must_not_call": [
         "stage=timeout",
@@ -2477,15 +2483,18 @@
     },
     {
      "id": "6/n607_vibe_chill",
-     "kind": "text",
-     "scored": true,
-     "acoustic_reasons": [],
+     "kind": "acoustic",
+     "scored": false,
+     "acoustic_reasons": [
+      "паттерн по строке акустического владельца: \\[edit\\] .*(сделано|предел)=\\[[^]]*'softer'|\\[sour"
+     ],
      "step": {
       "label": "n607_vibe_chill",
       "voice": "anton",
       "text": "Робот, помягче, поставь спокойное, Валера уснёт за рулём.",
       "patterns": [
        "✅ Инструмент (edit_music|dj_set) выполнен успешно",
+       "\\[edit\\] .*(сделано|предел)=\\[[^]]*'softer'|\\[source\\] .*genre=(lofi|acoustic) |\\[dj_set\\] тема «.*»: style=lofi ",
        "📊 \\[turn\\] .*stage=done status=finished"
       ],
       "acceptance": {
@@ -2644,7 +2653,7 @@
       "text": "Робот, сгенерируй песню своим голосом про енота-механика.",
       "patterns": [
        "\\[source\\] .*→ generate:robot_song:",
-       "✅ Инструмент generate_music выполнен успешно",
+       "⏳ Инструмент generate_music принят, готовится:",
        "📊 \\[turn\\] .*stage=done status=finished"
       ],
       "acceptance": {
@@ -2672,7 +2681,10 @@
       "label": "n704_music_library",
       "voice": "anton",
       "text": "Робот, что у тебя вообще лежит в музыкальной библиотеке?",
-      "patterns": [],
+      "patterns": [
+       "music_library с параметрами \\{.*'action': '(list|search)'",
+       "✅ Инструмент music_library выполнен успешно"
+      ],
       "acceptance": {
        "expected_tool_calls": [
         "music_library"
@@ -2695,7 +2707,10 @@
       "label": "n705_gen_search_rain",
       "voice": "anton",
       "text": "Робот, найди у себя в библиотеке что-нибудь про дождь.",
-      "patterns": [],
+      "patterns": [
+       "music_library с параметрами \\{[^}]*('action': 'search'[^}]*'query': '[^']*([Дд]ожд|[Rr]ain)|'query': '[^']*([Дд]ожд|[Rr]ain)[^}]*'action': 'search')",
+       "✅ Инструмент music_library выполнен успешно"
+      ],
       "acceptance": {
        "expected_tool_calls": [
         "music_library"
@@ -3039,8 +3054,14 @@
        "must_not_say": [
         "Данные получил, а ответ у меня не сложился. Спроси ещё раз?|Не понял, как это сделать. Скажи ещё раз?|Ответ вышел слишком длинным — спроси покороче, пожалуйста.|Не вышло.|Хм… не знаю, что сказать.|Не расслышал, повтори?|Эээ… даже не знаю, что ответить.|Хм, я задумался и ничего не придумал. Повтори?|Что-то я долго думаю — повтори, пожалуйста.|так и не ответил — я перестал ждать. Повтори, пожалуйста.|не ответил — повтори, пожалуйста."
        ],
+       "expected_keywords": [
+        "56|пятьдесят шесть"
+       ],
        "expected_tool_calls": []
-      }
+      },
+      "requires": [
+       "n803_barge_in_new_topic"
+      ]
      }
     },
     {
@@ -3662,7 +3683,7 @@
         "Данные получил, а ответ у меня не сложился. Спроси ещё раз?|Не понял, как это сделать. Скажи ещё раз?|Ответ вышел слишком длинным — спроси покороче, пожалуйста.|Не вышло.|Хм… не знаю, что сказать.|Не расслышал, повтори?|Эээ… даже не знаю, что ответить.|Хм, я задумался и ничего не придумал. Повтори?|Что-то я долго думаю — повтори, пожалуйста.|так и не ответил — я перестал ждать. Повтори, пожалуйста.|не ответил — повтори, пожалуйста."
        ],
        "expected_keywords": [
-        "незнаком|не назвал|неопознан|без имён|без имен|по именам не знаю|по имени не знаю|не знаю по имен|не знаю их по имен|не знаю их имён|не знаю их имен|имён не знаю|имен не знаю|безымянн|никак не называ|не зову по имен|не называю по имен|не называла по имен|по имени не называ|по имени не зову|не знаком|не знакома|не знакомо|имя я говорю только"
+        "незнаком|не назвал|неопознан|без имён|без имен|по именам не знаю|по имени не знаю|не знаю по имен|не знаю их по имен|не знаю их имён|не знаю их имен|имён не знаю|имен не знаю|безымянн|никак не называ|не зову по имен|не называю по имен|не называла по имен|по имени не называ|по имени не зову|не знаком|не знакома|не знакомо|имя я говорю только|сам назвал|сами назвал|назвался|назвались"
        ],
        "expected_tool_calls": []
       }

@@ -178,20 +178,26 @@ def test_speech_without_result_is_not_a_pass():
 
 
 def test_n605_needs_both_announcement_and_result():
-    """n605 просит сет, речь и объявленный сет (#4196): ``SpeechEvent started`` (#3880) И успех тула И реплика диджея либо сет
-    ровно из трёх треков И название трека 1 в речи старта (#4217); нет любого из четырёх -- красный. Подробно -- ``test_issue_4196_false_greens.py``."""
+    """n605 просит сет и объявлять каждый трек (#4196, #4077 П3): ``SpeechEvent started`` (#3880) И успех тула И название
+    трека 1 в речи старта (#4217) И реплика диджея о треке 2 из 3; нет любого из четырёх -- красный. Подробно --
+    ``test_issue_4196_false_greens.py``."""
     ended = TURN_LINE % ("done", "finished")
     speech = "🗣️ SpeechEvent started speech_id=ab12cd34 agent=main epoch=1 text_len=20"
     done = "✅ Инструмент dj_set выполнен успешно"
-    planned = "🎛️ [dj_set] set04217 длина сета: 3 (названо), энергия=[0.4, 0.7, 0.9]"
+    second = "🗣️ [dj line] set04217:02:B трек 2/3 phase=peak source=llm hook='Тетрис' text='Дальше Тетрис!'"
     opening = _tts("Ставлю сет на 3 трека. Первый трек — «Рок дискотека у тёти Гриши».")  # #4217: трек 1 назван
-    assert _verdict("n605_dj_set_plan", "\n".join([speech, opening, done, planned, ended]))["pass"]
-    assert not _verdict("n605_dj_set_plan", "\n".join([speech, done, planned, ended]))["pass"], "трек 1 не назван"
+    assert _verdict("n605_dj_set_plan", "\n".join([speech, opening, done, second, ended]))["pass"]
+    assert not _verdict("n605_dj_set_plan", "\n".join([speech, done, second, ended]))["pass"], "трек 1 не назван"
     generic = _tts("Включаю музыку.")
-    assert not _verdict("n605_dj_set_plan", "\n".join([speech, generic, done, planned, ended]))["pass"], "общая фраза"
-    assert not _verdict("n605_dj_set_plan", "\n".join([speech, opening, done, ended]))["pass"], "сет не объявлен"
-    assert not _verdict("n605_dj_set_plan", "\n".join([opening, done, planned, ended]))["pass"]
-    assert not _verdict("n605_dj_set_plan", "\n".join([speech, opening, planned, ended]))["pass"]
+    assert not _verdict("n605_dj_set_plan", "\n".join([speech, generic, done, second, ended]))["pass"], "общая фраза"
+    assert not _verdict("n605_dj_set_plan", "\n".join([speech, opening, done, ended]))["pass"], "трек 2 не объявлен"
+    assert not _verdict("n605_dj_set_plan", "\n".join([opening, done, second, ended]))["pass"]
+    assert not _verdict("n605_dj_set_plan", "\n".join([speech, opening, second, ended]))["pass"]
+
+
+def _set_route(genre: str) -> str:
+    """Путь трека сета (``engine/source_route.py``): стиль решил код."""
+    return (f"🎚️ [source] сет 1/8: asked=[] genre={genre} кандидаты=['synth:{genre}'] → synth:{genre} (code) gen=ok")
 
 
 def test_dj_set_with_result_markers_passes_n602_n604_n608():
@@ -200,24 +206,72 @@ def test_dj_set_with_result_markers_passes_n602_n604_n608():
     ended = TURN_LINE % ("done", "finished")
     started = "🎵 [music] started track_id=set1:01:A clock_beat=4"
     stopped = "🎵 [music] stop track_id=set1:01:A reason=user_stop"
-    assert _verdict("n602_dj_on", "\n".join(["📤 Отправлен запрос ab: dj_set", done, started, ended]))["pass"]
-    assert _verdict("n604_dj_rock", "\n".join(["📤 Отправлен запрос ab: dj_set", done, ended]))["pass"]
-    assert _verdict("n607_vibe_chill", "\n".join(["📤 Отправлен запрос ab: dj_set", done, ended]))["pass"]
-    assert _verdict("n608_dj_off", "\n".join(["📤 Отправлен запрос ab: dj_set", done, stopped, ended]))["pass"]
+    sent = "📤 Отправлен запрос ab: dj_set"
+    assert _verdict("n602_dj_on", "\n".join([sent, done, started, ended]))["pass"]
+    assert _verdict("n604_dj_rock", "\n".join([sent, _set_route("rock"), done, ended]))["pass"]
+    assert _verdict("n607_vibe_chill", "\n".join([sent, _set_route("lofi"), done, ended]))["pass"]
+    assert _verdict("n608_dj_off", "\n".join([sent, done, stopped, ended]))["pass"]
+
+
+@pytest.mark.parametrize("label,right,wrong", [("n604_dj_rock", "rock", "club"), ("n607_vibe_chill", "lofi", "rock")])
+def test_n604_n607_are_judged_by_the_style_of_the_music_not_by_the_words_of_the_request(label, right, wrong):
+    """#4077 П6: сет, перезапущенный как был, раньше был зелёным -- тул-то успешен. Слова просьбы в параметрах тула
+    (``theme``, ``heard_text``) -- пересказ, а не результат."""
+    asked = ("📥 Запрос выполнения: dj_set с параметрами {'action': 'start', 'theme': 'спокойный рок lofi', "
+             "'heard_text': 'уводи в сторону рока, помягче'}")
+    done = "✅ Инструмент dj_set выполнен успешно"
+    assert not _verdict(label, "\n".join([asked, done, DONE]))["pass"], "одни слова"
+    assert not _verdict(label, "\n".join([asked, _set_route(wrong), done, DONE]))["pass"], "не тот стиль"
+    assert _verdict(label, "\n".join([asked, _set_route(right), done, DONE]))["pass"]
+    synth_set = "🎛️ [dj_set] тема «уводи в рок»: style=%s source=words row=- bpm=120"
+    assert _verdict(label, "\n".join([asked, synth_set % right, done, DONE]))["pass"], "сет синтезом"
+    assert not _verdict(label, "\n".join([asked, synth_set % wrong, done, DONE]))["pass"]
 
 
 def test_n607_set_vibe_is_the_edit_of_the_set_and_a_new_track_is_not_the_result():
     """#4173 (марафон-4): «помягче» под сетом -- ``edit_music`` меняет настроение сета (или модель - ``dj_set`` start с
     новым стилем); новый трек ``request_music`` снимал сет (марафоны 2-3) -- подмена, а не результат."""
     ended = TURN_LINE % ("done", "finished")
-    edit = "\n".join(["📤 Отправлен запрос ab: edit_music", "✅ Инструмент edit_music выполнен успешно", ended])
-    assert _verdict("n607_vibe_chill", edit)["pass"]
-    new_track = "\n".join(["📤 Отправлен запрос ab: request_music", "✅ Инструмент request_music выполнен успешно",
-                           ended])
+    sent, done = "📤 Отправлен запрос ab: edit_music", "✅ Инструмент edit_music выполнен успешно"
+    edit = "🎚️ [edit] слова ['softer'] играет=set track_id=set1:01:A → сделано=%s предел=%s дальше=[] отказ=%s"
+    softened = edit % ("['softer']", "[]", "—")
+    assert _verdict("n607_vibe_chill", "\n".join([sent, softened, done, ended]))["pass"]
+    already_calm = edit % ("[]", "['softer']", "—")
+    assert _verdict("n607_vibe_chill", "\n".join([sent, already_calm, done, ended]))["pass"]
+    nothing_done = edit % ("[]", "[]", "set_vibe_failed")
+    assert not _verdict("n607_vibe_chill", "\n".join([sent, nothing_done, done, ended]))["pass"], "слова есть, правки нет"
+    faster = edit.replace("softer", "faster") % ("['faster']", "[]", "—")
+    assert not _verdict("n607_vibe_chill", "\n".join([sent, faster, done, ended]))["pass"], "другая правка"
+    new_track = "\n".join(["📤 Отправлен запрос ab: request_music", _set_route("lofi"),
+                           "✅ Инструмент request_music выполнен успешно", ended])
     assert not _verdict("n607_vibe_chill", new_track)["pass"]
-    refused = "\n".join(["📤 Отправлен запрос ab: edit_music",
-                         "❌ Инструмент edit_music завершился с ошибкой: Это диджей-сет", ended])
+    refused = "\n".join([sent, "❌ Инструмент edit_music завершился с ошибкой: Это диджей-сет", ended])
     assert not _verdict("n607_vibe_chill", refused)["pass"]
+
+
+def _library(parameters: str) -> str:
+    return "📥 Запрос выполнения: music_library с параметрами {%s}" % parameters
+
+
+def test_n704_n705_the_library_was_read_and_searched_for_what_was_asked():
+    """#4077 П6: раньше хватало успеха любого вызова библиотеки. n704 -- список или поиск, n705 -- поиск ДОЖДЯ."""
+    speech = "🗣️ SpeechEvent started speech_id=ab12cd34 agent=main epoch=1 text_len=20"
+    done = "✅ Инструмент music_library выполнен успешно"
+    failed = "❌ Инструмент music_library завершился с ошибкой: библиотека недоступна"
+    listed = _library("'action': 'list', 'limit': 10, 'heard_text': 'что у тебя лежит в библиотеке'")
+    rain = _library("'action': 'search', 'query': 'дождь', 'heard_text': 'найди что-нибудь про дождь'")
+    rain_reversed = _library("'query': 'rain, Дождь', 'heard_text': 'про дождь', 'action': 'search'")
+    info = _library("'action': 'info', 'track_id': 'gen_ab12', 'heard_text': 'что у тебя лежит в библиотеке'")
+    other = _library("'action': 'search', 'query': 'енот', 'heard_text': 'найди что-нибудь про дождь'")
+    for request in (listed, rain):
+        assert _verdict("n704_music_library", "\n".join([request, done, speech, DONE]))["pass"], request
+        assert not _verdict("n704_music_library", "\n".join([request, failed, speech, DONE]))["pass"], request
+    assert not _verdict("n704_music_library", "\n".join([info, done, speech, DONE]))["pass"], "сведения об одном треке"
+    for request in (rain, rain_reversed):
+        assert _verdict("n705_gen_search_rain", "\n".join([request, done, speech, DONE]))["pass"], request
+        assert not _verdict("n705_gen_search_rain", "\n".join([request, failed, speech, DONE]))["pass"], request
+    for request in (listed, info, other):
+        assert not _verdict("n705_gen_search_rain", "\n".join([request, done, speech, DONE]))["pass"], request
 
 
 def test_turn_timeout_blocks_the_pass():
@@ -481,13 +535,13 @@ def test_animation_request_without_success_is_not_the_emotion(label, emotion):
 
 
 def test_music_must_start_steps_forbid_the_timeout_phrase():
-    """#3971 R22 / n809: «Музыка пока не заиграла.», а трек стартовал через 1,4 с -- ложь; n605 не ужесточён."""
+    """#3971 R22 / n809: «Музыка пока не заиграла.», а трек стартовал через 1,4 с -- ложь. n605 судят реплики диджея."""
     steps = _steps()
     assert MUSIC_MUST_START_LABELS <= set(steps)
     lie = _tts("Музыка пока не заиграла.")
     for label in MUSIC_MUST_START_LABELS:
         assert etm.step_verdict(_acc(label), lie)["forbidden_said"], label
-    assert not etm.step_verdict(_acc("n605_dj_set_plan"), lie)["forbidden_said"], "#4006 ещё не влит"
+    assert not etm.step_verdict(_acc("n605_dj_set_plan"), lie)["forbidden_said"]
     # #3971: n809 просит синт («на синтезаторе») -- путь synth и синт-трек req… на деке
     route = "🎚️ [source] asked=[] genre=— кандидаты=['synth:club'] → synth:club (code) gen=ok"
     ok = "\n".join([route, "✅ Инструмент request_music выполнен успешно", "🎵 [music] started track_id=req1:01:A",
@@ -797,6 +851,14 @@ def _src(rel: str) -> str:
     ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/gen/song.py", 'f"🎤 [song] сбой: {type(exc).__name__}: {exc}"'),
     ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/gen/song.py", 'f"🎤 [song] не заиграла: '),
     ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/player_owner.py", 'f"🎵 [music] exec track_id={program.track_id} deck='),
+    # #4077 П3/П6: реплика диджея о втором треке (n605), стиль сета и заказа (n604, n607), правка сета (n607)
+    ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/dj_lines.py",
+     'f"🗣️ [dj line] {track_id} трек {entry.no}/{total} phase={facts.phase} source={source} "'),
+    ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/source_route.py", 'f"🎚️ [source] сет {of}: {ask.describe()} кандидаты='),
+    ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/engine_tools.py",
+     'f"🎛️ [dj_set] тема «{theme}»: style={profile.style} source='),
+    ("src/rob_box_mcp_tools/rob_box_mcp_tools/engine/track_edit.py",
+     'f"сделано={list(plan.applied)} предел={list(plan.limited)} дальше='),
 ])
 def test_marker_sources_exist_in_robot_code(rel, fragment):
     """Паттерны генератора собраны из f-строк кода робота: поменяли строку -- этот тест краснеет раньше марафона."""

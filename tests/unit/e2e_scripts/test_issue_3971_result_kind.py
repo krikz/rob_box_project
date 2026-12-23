@@ -117,7 +117,7 @@ def test_result_kinds_name_only_compares_the_judge_knows_and_steps_carry_them():
     asked = {
         "n502_start_renardo": "synth", "n711_renardo_not_broken": "synth", "n809_music_bed": "synth",
         "n504_add_bass": "edited", "n505_vibe_dark": "edited", "n506_faster": "faster",
-        "n604_dj_rock": "changed", "n607_vibe_chill": "changed", "n602_dj_on": "started", "n708_gen_play": "started",
+        "n604_dj_rock": "rock", "n607_vibe_chill": "calm", "n602_dj_on": "started", "n708_gen_play": "started",
         "n312_stop_music": "stopped", "n511_stop_music": "stopped", "n608_dj_off": "stopped",
         "n709_stop_generated": "stopped", "n712_stop_all": "stopped", "n812_stop_music": "stopped",
     }

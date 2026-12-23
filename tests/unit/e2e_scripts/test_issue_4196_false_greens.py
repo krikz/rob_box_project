@@ -256,12 +256,12 @@ SPEECH = "🗣️ SpeechEvent started speech_id=s1 agent=main epoch=1 text_len=2
 
 def test_n605_any_speech_is_no_longer_enough():
     got = _verdict("n605_dj_set_plan", SPEECH, PROGRESS, SET_TOOL, DONE)
-    assert not got["pass"] and got["missing"] == [gen.DJ_SET_ANNOUNCED, gen.SET_OPENING_SPOKEN], got
+    assert not got["pass"] and got["missing"] == [gen.DJ_SECOND_TRACK_ANNOUNCED, gen.SET_OPENING_SPOKEN], got
 
 
 def test_n605_generic_start_phrase_is_not_the_first_track_announced():
     """#4217: сет собран и заиграл, а вслух только «Включаю музыку.» -- трек 1 не назван, шаг красный."""
-    got = _verdict("n605_dj_set_plan", SPEECH, GENERIC_START, SET_TOOL, SET_OF_THREE_GEN, DONE)
+    got = _verdict("n605_dj_set_plan", SPEECH, GENERIC_START, SET_TOOL, DJ_LINE, DONE)
     assert not got["pass"] and got["missing"] == [gen.SET_OPENING_SPOKEN], got
 
 
@@ -271,30 +271,39 @@ def test_n605_every_catalog_variant_of_the_opening_is_recognised(variant):
     catalog = yaml.safe_load(core_source("src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
         encoding="utf-8"))
     said = catalog["music.set_opening"][variant].format(tracks_text="3 трека", opening="Рок дискотека у тёти Гриши")
-    got = _verdict("n605_dj_set_plan", SPEECH, _tts(said), SET_TOOL, SET_OF_THREE_GEN, DONE)
+    got = _verdict("n605_dj_set_plan", SPEECH, _tts(said), SET_TOOL, DJ_LINE, DONE)
     assert got["pass"], got
 
 
-@pytest.mark.parametrize("plan", [SET_OF_THREE_SYNTH, SET_OF_THREE_GEN, DJ_LINE])
-def test_n605_speech_tool_and_an_announced_set_is_green(plan):
-    got = _verdict("n605_dj_set_plan", SPEECH, OPENING, SET_TOOL, plan, DONE)
+def test_n605_is_green_when_the_start_names_track_1_and_the_dj_announces_track_2():
+    got = _verdict("n605_dj_set_plan", SPEECH, OPENING, SET_TOOL, SET_OF_THREE_SYNTH, DJ_LINE, DONE)
     assert got["pass"], got
 
 
-@pytest.mark.parametrize("plan", [
-    _mcp(T0 + 2, "🎛️ [dj_set] set04217 длина сета: 8 (по умолчанию), энергия=[0.4]"),
-    _mcp(T0 + 2, "🎛️ [dj_set] set04217 длина сета: 3 (по умолчанию), энергия=[0.4]"),  # три -- не слова человека
-    _mcp(T0 + 2, "🎛️ [gen set] set18211 ['cache:a']: ['rock'] 13 трека, кэш 3 → True"),
-    _mcp(T0 + 2, "🗣️ [dj line] set04217:02:B не озвучена"),
+@pytest.mark.parametrize("instead", [
+    SET_OF_THREE_SYNTH,  # состав сета -- обещание: ни одной реплики диджея ещё не было (#4077 П3)
+    SET_OF_THREE_GEN,
+    _mcp(T0 + 60, "🗣️ [dj line] set04217:02:B line_outcome=ok"),  # заготовка реплики, а не реплика
+    _mcp(T0 + 80, "⚠️ [dj line] set04217:02:B не озвучена: RuntimeError: tts"),
+    _mcp(T0 + 80, "🗣️ [dj line] set04217:02:B трек 2/8 phase=rise source=llm hook='Тетрис' text='Дальше Тетрис!'"),
+    _mcp(T0 + 80, "🗣️ [dj line] set04217:02:B трек 2/? phase=steady source=template hook=None text='Трек 2.'"),
+    _mcp(T0 + 160, "🗣️ [dj line] set04217:03:A трек 3/3 phase=final source=llm hook='Ода' text='И финал!'"),
 ])
-def test_n605_a_set_of_another_length_or_a_silent_line_is_not_an_announcement(plan):
-    got = _verdict("n605_dj_set_plan", SPEECH, OPENING, SET_TOOL, plan, DONE)
-    assert not got["pass"], got
+def test_n605_a_promise_or_another_set_is_not_the_second_track_announced(instead):
+    got = _verdict("n605_dj_set_plan", SPEECH, OPENING, SET_TOOL, instead, DONE)
+    assert not got["pass"] and got["missing"] == [gen.DJ_SECOND_TRACK_ANNOUNCED], got
 
 
 def test_n605_still_needs_the_tool_and_the_speech():
-    assert not _verdict("n605_dj_set_plan", SET_OF_THREE_SYNTH, DONE)["pass"], "ни речи, ни тула"
-    assert not _verdict("n605_dj_set_plan", SPEECH, SET_OF_THREE_SYNTH, DONE)["pass"], "тул не выполнен успешно"
+    assert not _verdict("n605_dj_set_plan", OPENING, DJ_LINE, DONE)["pass"], "ни речи, ни тула"
+    assert not _verdict("n605_dj_set_plan", SPEECH, OPENING, DJ_LINE, DONE)["pass"], "тул не выполнен успешно"
+
+
+def test_n605_waits_for_the_second_track_and_a_step_without_patterns_has_nothing_to_wait_for():
+    """Второй трек начинается, когда кончится первый: живой -- до 6 минут. Окно хода столько не ждёт (#5030)."""
+    assert _steps()["n605_dj_set_plan"]["pattern_grace_sec"] == 420
+    with pytest.raises(ValueError, match="pattern_grace_sec"):
+        gen.step("nX_nothing", "Робот, привет.", pattern_grace_sec=30)
 
 
 # ── п.5: ПРИНЯТО против ключевых слов шага -- n411, n506 ────────────────────────────────────────────────────

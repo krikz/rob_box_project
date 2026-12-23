@@ -178,7 +178,7 @@ def test_frozen_paraphrases_pass_every_check(base, parts):
 def test_bare_wake_steps_are_excluded_with_a_reason(base, parts):
     excluded = {e["id"]: e["reason"] for e in parts[2]["excluded"]}
     assert {"3/n305b_bare_robot_pickup", "3/n310_execute_backlog_lru"} <= set(excluded)
-    assert all("голое вейк-слово" in r or "текст шага сменился" in r for r in excluded.values())
+    assert all("голое вейк-слово" in r or "часть 1 пересобрана" in r for r in excluded.values())
 
 
 def test_repoint_keeps_only_measured_texts_of_unchanged_steps(base, parts):
@@ -195,6 +195,18 @@ def test_repoint_keeps_only_measured_texts_of_unchanged_steps(base, parts):
     assert out["counts"]["alternatives"] == data["counts"]["alternatives"] - len(data["alternatives"]["1/n103_time"])
     with pytest.raises(SystemExit, match="собрана против"):
         alt.repoint(data, base, base)
+
+
+def test_repoint_names_the_real_reason_when_a_step_stops_being_scored(base, parts):
+    """#4077: шаг с прежним текстом стал ``acoustic`` - альтернативы убраны, и причина не врёт про «сменился текст»."""
+    old = {**json.loads(json.dumps(base)), "corpus_sha256": "1" * 64}
+    data = {**json.loads(json.dumps(parts[2])), "base": {"name": "x", "corpus_sha256": "1" * 64}}
+    new = json.loads(json.dumps(base))
+    alt.index_of(new)["1/n103_time"]["scored"] = False
+    out = alt.repoint(data, old, new)
+    assert "1/n103_time" not in out["alternatives"]
+    reason = out["excluded"][-1]["reason"]
+    assert "больше не оценивается" in reason and "текст шага сменился" not in reason, reason
 
 
 def test_second_repoint_keeps_the_chain_to_the_measured_corpus(base, parts):
@@ -239,7 +251,7 @@ def test_repointed_parts_are_subsets_of_the_measured_corpus(parts, part):
     if repointed is None:
         pytest.skip("часть не перевешивалась")
     assert repointed["measured_sha256"] != parts[part]["corpus_sha256"]
-    dropped = {e["id"] for e in parts[part]["excluded"] if "текст шага сменился" in e["reason"]}
+    dropped = {e["id"] for e in parts[part]["excluded"] if "часть 1 пересобрана (" in e["reason"]}  # запись repoint()
     assert dropped == set(repointed["dropped_steps"]) and not dropped & set(parts[part]["alternatives"])
 
 
