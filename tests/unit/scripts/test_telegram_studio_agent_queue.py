@@ -32,7 +32,7 @@ class Killed(BaseException):
 
 
 class Chat(Bot):
-    """Личка студии. ``shown`` — что Шифу видит сейчас, по номерам сообщений."""
+    """Личка студии. ``shown`` — что Шифу видит сейчас, по номерам сообщений (у медиа — подпись)."""
 
     def __init__(self):
         super().__init__()
@@ -47,18 +47,31 @@ class Chat(Bot):
         self.shown[message_id] = text
         return super().edit_message_text(chat_id, message_id, text, **kwargs)
 
+    def send_media(self, chat_id, path, caption="", **kwargs):
+        super().send_media(chat_id, path, caption, **kwargs)
+        message_id = 800 + len(self.calls)
+        self.shown[message_id] = caption
+        return {"ok": True, "result": {"message_id": message_id}}
+
+    def delete_message(self, chat_id, message_id):
+        self.shown.pop(message_id)
+        return {"ok": True}
+
     def drafts(self):
         return [call for call in self.calls if call[0] == "sendMedia"]
 
 
 class Jobs:
-    """Исполнитель студии: копит работы, ``run`` выполняет их без ожиданий."""
+    """Исполнитель студии: ответы уходят сразу, работы копятся, ``run`` выполняет их без ожиданий."""
 
     def __init__(self):
         self.items = []
 
     def submit(self, key, func, *args):
-        self.items.append((func, args))
+        if key == "reply":
+            func(*args)
+        else:
+            self.items.append((func, args))
 
     def run(self):
         while self.items:
@@ -183,6 +196,43 @@ def test_a_request_that_arrives_during_the_work_is_the_next_task(studio, env):  
     assert "«Сделай пролёт»" in first and "короче" not in first
     assert "«А теперь короче»" in second and "«Сделай пролёт»" not in second
     assert studio.queue() == []
+
+
+def test_words_said_during_the_work_are_about_the_draft_it_brings(studio, env, monkeypatch):  # noqa: F811
+    """«Только покороче», пока агент рисует: черновика ещё нет — второй пост лёг бы рядом, а Шифу ждал бы молча."""
+    folder, _scan = env
+    jobs = iter(["a20261223-070001", "a20261223-070002"])
+    monkeypatch.setattr(agent, "job_id", lambda: next(jobs))
+
+    def runner(cmd, **kwargs):
+        if len(studio.prompts) == 1:
+            studio.ask("Только покороче")
+            studio.ask("И без музыки")
+            return hermes(folder, POST)(cmd, **kwargs)
+        return hermes(folder, dict(POST, replaces="p20261223-0001"))(cmd, **kwargs)
+
+    studio.agent(runner)
+    studio.ask("Сделай пролёт")
+    studio.jobs.run()
+    (said,) = [text for text in studio.chat.texts() if text.startswith("Принял")]
+    assert "Сейчас работаю над «Сделай пролёт», это сделаю следующим" in said
+    _first, second = studio.prompts
+    assert "«Только покороче»" in second and "«И без музыки»" in second
+    assert "p20261223-0001 «Робот снял мастерскую в 3D» — Шифу говорит о нём" in second
+    assert list(st.load_state(studio.path)["posts"]) == ["p20261223-0001"]
+    assert len(studio.chat.drafts()) == 2
+    assert len([text for text in studio.chat.shown.values() if "камера глубины" in text]) == 1, "прежний черновик убран"
+
+
+def test_he_sees_that_the_request_is_received_while_the_studio_waits_for_more(studio, env, monkeypatch):  # noqa: F811
+    folder, _scan = env
+    seen = []
+    monkeypatch.setattr(agent, "SETTLE", 0.05)
+    monkeypatch.setattr(agent.sp.ChatAction, "set", lambda self, action: seen.append((action, len(studio.chat.calls))))
+    studio.agent(hermes(folder))
+    studio.ask("Сделай пролёт")
+    studio.jobs.run()
+    assert seen[0] == ("typing", 0), "«печатает…» — раньше первого сообщения индикатора"
 
 
 def test_a_busy_model_window_postpones_the_request_with_its_draft(studio, env):  # noqa: F811
