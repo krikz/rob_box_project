@@ -84,6 +84,8 @@ SMOKE_MODULES = (
     "rclpy",
     "rob_box_quest.quest_node",
     "rob_box_supervisor.core.state",
+    "rob_box_nav_common.motion_halt",
+    "rob_box_dialog_host.command_intent",
     "rob_box_dialog_msgs.msg",
     "cv2",
 )

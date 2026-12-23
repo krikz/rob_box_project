@@ -36,6 +36,7 @@ from ..core.nav_goal import (
     parse_nav_goal,
 )
 from ..protocol.frame import FrameType, decode_frame, encode_frame
+from ..robot_halt import halt_robot
 from ..streams.registry import STREAM_CATALOG, get_stream
 from ..streams.voice_picker import voice_agent
 from .arbiter_watch import (
@@ -2849,6 +2850,8 @@ async def _json_cmd_stop_emergency(server, ws, session, payload):
     server._operator_stop.engage(session)
     server.bridge.publish_emergency()
     server.bridge.emergency_stop()
+    # Свои цели сняты выше; чужую поездку (голос, ТАРС, поиск, «за мной») останавливает только общий «стой».
+    halt_robot(server.bridge, "СТОП с мостика")
     server.broadcast_json_event(server._operator_stop.event())
 
 
@@ -3266,12 +3269,10 @@ async def _json_cmd_nav_cancel(server, ws, session, payload):
             had_goal = bool(cancel(session.server_client_id or ""))
         except Exception as exc:  # noqa: BLE001
             log.warning("quest: nav_cancel bridge failed: %s", exc)
-    await server._send(
-        ws,
-        FrameType.JSON_EVENT,
-        0,
-        {"type": "nav_cancel_ack", "had_goal": had_goal, "ts_ms": int(time.time() * 1000)},
-    )
+    # Поездка может быть не с пульта: «ОТМЕНА» останавливает робота, кто бы его ни вёл.
+    stop_sent = halt_robot(server.bridge, "ОТМЕНА с мостика")
+    ack = {"type": "nav_cancel_ack", "had_goal": had_goal, "stop_sent": stop_sent, "ts_ms": int(time.time() * 1000)}
+    await server._send(ws, FrameType.JSON_EVENT, 0, ack)
 
 
 JSON_CMD_HANDLERS.update(

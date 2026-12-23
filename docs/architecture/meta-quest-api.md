@@ -314,7 +314,7 @@ payload. Он не является частью текущего wire-прот�
 | `stream_list` | implemented | Phase 2 / R10 | `JSON_EVENT{type: "stream_list"}` |
 | `teleop_twist` | implemented | Phase 1 | публикует `cmd_vel_quest` при доступном floor |
 | `teleop_heartbeat` | implemented | Phase 1 / AV-19 | relay в `/teleop_heartbeat` |
-| `stop_emergency` | implemented | Phase 1 | аварийная остановка вне floor-gate |
+| `stop_emergency` | implemented | Phase 1 | аварийная остановка вне floor-gate, кто бы ни вёл робота |
 | `reset_emergency` | implemented | #5812 | явное снятие ручной блокировки для текущего stop_id |
 | `voice_ptt_start` / `voice_ptt_stop` | implemented | Phase 2.1+ | voice floor и audio routing |
 | `voice_mode` | implemented | Phase 2.1+ | `voice_mode_ack` |
@@ -332,7 +332,7 @@ payload. Он не является частью текущего wire-прот�
 | `voice_pipeline` | implemented | Phase 2.1+ / AV-28 | `voice_pipeline_ack` или `voice_pipeline_nack` |
 | `preview_voice` | implemented | Phase 2 / AV-27 | preview audio events + `BINARY_FRAME` |
 | `nav_goal` | implemented | Captain Bridge волна 2 / #3151 | `nav_goal_ack` или `nav_goal_nack`; дальше `nav_status` (Nav2 `navigate_to_pose`) |
-| `nav_cancel` | implemented | Captain Bridge волна 2 / #3151 | `nav_cancel_ack`; итог — `nav_status{state:"canceled"}` |
+| `nav_cancel` | implemented | Captain Bridge волна 2 / #3151 | `nav_cancel_ack`; итог своей цели — `nav_status{state:"canceled"}`; чужую поездку тоже останавливает |
 | `dock` | implemented | Lyrical / #6302 | `dock_ack` или `dock_nack`; дальше `dock_status` (opennav_docking `dock_robot` / `undock_robot`) |
 | `dock_cancel` | implemented | Lyrical / #6302 | `dock_cancel_ack`; итог — `dock_status{state:"canceled"}` |
 | `client_report` | implemented | #5539 / #5579 | строка `quest: client_report …` в журнале узла; ответа нет (§7) |
@@ -561,7 +561,8 @@ seq, total}` + `BINARY_FRAME`. Финал — `preview_voice_done` или
 }
 ```
 
-Узел консоли публикует нулевую скорость в `cmd_vel_emergency` и отменяет цель Nav2.
+Узел консоли публикует нулевую скорость в `cmd_vel_emergency`, отменяет свою цель Nav2 и общим «стой» останавливает
+поездку, которую начал не мостик (ниже, «Nav-цель из VR»).
 Стоп от кнопки переживает повторный вход. Сервер хранит его в памяти процесса.
 
 При ручном стопе и при снятии сервер рассылает `JSON_EVENT` с полями `type="emergency_lock"`,
@@ -616,6 +617,14 @@ Phase 2 (R10). Сервер отвечает `JSON_EVENT{type: "stream_list", it
   и watchdog-трип тоже отменяют активную nav-цель: одиночный Twist в
   `cmd_vel_emergency` живёт в twist_mux 0.1 с, после чего Nav2 поехал бы
   дальше.
+- `stop_emergency` и `nav_cancel` останавливают и поездку, которую начал не
+  мостик (голос, ТАРС, Telegram, поиск, «за мной»), — двумя независимыми
+  дорогами (`rob_box_quest/robot_halt.py`): намерение «стой» в
+  `/dialog/intent` (кончает и тул, который ставит цели) и прямая отмена целей
+  всех действий движения Nav2 (`rob_box_nav_common/motion_halt.py`) — она
+  работает и при упавшем голосе. `nav_status` о чужой поездке не приходит: о
+  ней говорит `nav_activity` (§6). Сторож молчания снимает только цели самой
+  консоли: чужая поездка от пропавшего шлема не зависит.
 
 Клиент мостика (`webxr_client/src/nav/`) выставляет цель так:
 взвести прицел (VR — A/X на любой руке, desktop — `G`) → trigger / ЛКМ
@@ -623,8 +632,8 @@ Phase 2 (R10). Сервер отвечает `JSON_EVENT{type: "stream_list", it
 курс прибытия (натяг ≥ 0.3 м; без натяга — «по ходу движения» от робота
 к точке) → отпустить — `nav_goal` ушёл, прицел разрядился (одна взводка —
 одна цель). Цель дальше 20 м и цель по позе старше 1.5 с не отправляются.
-Отмена — кнопка «ОТМЕНА НАВ» у левой руки (видна, пока цель жива),
-`Shift+G` или аварийный стоп B/Y.
+Отмена — кнопка «ОТМЕНА НАВ» у левой руки (видна, пока робот едет — к цели
+мостика или к чужой), `Shift+G` или аварийный стоп B/Y.
 
 Второй способ — план этажа на экране-стене (issue #5766,
 `docs/architecture/captain-bridge.md` §4.3): вкладка «ПЛАН ЭТАЖА» (desktop —
@@ -836,7 +845,8 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 // ("nav2_error_goal_rejected"), код без имени — числом ("nav2_error_4242"). Сообщение Nav2 (error_msg) — в
 // журнале узла консоли. На мостике — «СДАЛСЯ: нет пути», «СДАЛСЯ: застрял». У Nav2 Humble итог цели пуст:
 // reason у такого aborted нет, как и раньше.
-{ "type": "nav_cancel_ack", "had_goal": true, "ts_ms": 1234567890 }
+{ "type": "nav_cancel_ack", "had_goal": true, "stop_sent": true, "ts_ms": 1234567890 }
+// had_goal — была ли живая цель самой консоли; stop_sent — ушёл ли общий «стой» роботу (хоть одной дорогой, §5).
 
 // issue #6302: докстанция. ack/nack/cancel_ack — только запросившей сессии; dock_status — broadcast всем.
 { "type": "dock_ack",        "seq": 5, "action": "dock", "ts_ms": 1234567890 }   // ушло в сервер стыковки, НЕ «стыкуемся»
@@ -1416,3 +1426,4 @@ architect, issue #2196):
 | 2026-12-20 | issue #6302 | Докстанция с мостика: команды `dock` {`seq`, `action`: `dock` или `undock`} и `dock_cancel` (→ opennav_docking `dock_robot` / `undock_robot`), события `dock_ack` / `dock_nack` / `dock_status` / `dock_cancel_ack` (§5, §6); каталог моста — ядро `v0.7.192`. Сторож моста считает идущую стыковку «консоль управляла роботом» (§7). Прежние форматы не менялись. |
 | 2026-12-21 | issue #6302 | `robot_status`: новое необязательное поле `dock_service` — виден ли узлу сервер стыковки робота (§4); плитка «СТАНЦИЯ» гасит кнопки, пока его нет. Прежние форматы не менялись. |
 | 2026-12-23 | issue #6949 | Событие `music_code`: живой код трека, который играет робот (`/voice/music/code` и `/voice/music/state`), для панели «КОД» на крыле ТАРС 2 (§6). Команд и ответов нет; на руль, цели и робота не влияет. |
+| 2026-12-23 | общий «СТОП» | `stop_emergency` и `nav_cancel` останавливают робота, кто бы его ни вёл: кроме цели консоли — поездку от голоса, ТАРС, Telegram, поиска, «за мной» (§5). В `nav_cancel_ack` новое необязательное поле `stop_sent`. Сторож молчания (§7) по-прежнему снимает только цели консоли. |

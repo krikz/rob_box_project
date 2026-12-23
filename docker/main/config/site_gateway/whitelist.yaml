@@ -31,6 +31,9 @@ to_robot:
   - /avatar/preview_voice
   - /avatar/voice_pipeline
   - /voice/sound/stop
+  # «СТОП» и «ОТМЕНА» мостика останавливают и чужую поездку (robot_halt.py): намерение «стой» — то же, что у голосового
+  # «стой»; одно сообщение в сотню байт на нажатие.
+  - /dialog/intent
 
 # Темы робота без истории: площадка получает сообщение, только если подписана в момент публикации.
 from_robot:
@@ -118,6 +121,14 @@ services:
   # Экран «ЛИЦА» (ADR-0135, #6033): список лиц и снимок у владельца лиц (People.srv OP_LIST / OP_PHOTO) по нажатию
   # в шлеме; снимок ≤200 КБ одним ответом, вызовов в полёте не больше четырёх (faces_relay.py).
   - /perception/people
+  # «СТОП» и «ОТМЕНА» мостика, вторая дорога (robot_halt.py): отмена целей всех действий движения Nav2 — список
+  # MOTION_ACTIONS в rob_box_nav_common/motion_halt.py. Только отмена: поставить цель этим действиям площадка не может.
+  # Отмена navigate_to_pose покрыта самим действием ниже.
+  - /navigate_through_poses/_action/cancel_goal
+  - /follow_path/_action/cancel_goal
+  - /spin/_action/cancel_goal
+  - /drive_on_heading/_action/cancel_goal
+  - /backup/_action/cancel_goal
 
 # Действия робота, которые вызывает площадка.
 actions:
@@ -156,3 +167,4 @@ code_names:
   DOCK_ACTION_NAME: /dock_robot
   UNDOCK_ACTION_NAME: /undock_robot
   VOICES_TOPIC: /voice/tts/voices
+  INTENT_TOPIC: /dialog/intent

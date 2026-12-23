@@ -194,7 +194,8 @@ flowchart TD
   `src/rob_box_nav_common/rob_box_nav_common/motion_halt.py`, #7002). То же намерение слушает `mcp_server` и кончает
   идущие вызовы тулов движения целиком: поиск человека, который в эту секунду смотрит, а не едет, следующей цели уже не
   пошлёт. Там же правило новой команды: взяв руль, она вытесняет вызовы, начатые раньше
-  (`src/rob_box_mcp_tools/rob_box_mcp_tools/motion_calls.py`, #7025).
+  (`src/rob_box_mcp_tools/rob_box_mcp_tools/motion_calls.py`, #7025). Тем же намерением и прямой отменой целей Nav2
+  робота останавливают «СТОП» и «ОТМЕНА» мостика (`src/rob_box_quest/rob_box_quest/robot_halt.py`).
 
 ### 1.7. Речь — приёмник, адаптер провайдера, динамик
 

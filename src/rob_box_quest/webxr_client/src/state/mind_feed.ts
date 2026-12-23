@@ -28,10 +28,8 @@
 //
 // Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком.
 
-import { navActivityLine, type NavActivity } from "./nav_activity";
+import { NAV_ACTIVITY_STALE_MS, navActivityLine, type NavActivity } from "./nav_activity";
 
-/** Поездка без вестей от консоли дольше этого не показывается: консоль шлёт её раз в секунду, пока цель в работе. */
-export const NAV_ACTIVITY_STALE_MS = 5000;
 /**
  * Тулы, чей шаг вереницы — встреча с человеком. Подпись шага у ядра — первый строковый аргумент вызова
  * (`action_chain.step_label`), у этих тулов — имя человека.

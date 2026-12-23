@@ -84,9 +84,9 @@ export interface MapPanelPlan {
   waypoints: readonly MapWaypoint[];
   /** Метки потолка (issue #5888): раскладка в `map` и номера видимых; нет поля или `null` — меток нет. */
   ceilingTags?: { tags: readonly (Xy & { id: number })[]; seen: readonly number[] } | null;
-  /** Живая цель робота. */
+  /** Живая цель оператора. */
   goal: (Xy & { yaw: number }) | null;
-  /** Строка навигации для подсказки и жива ли цель; `null` — про навигацию сказать нечего. */
+  /** Строка навигации для подсказки и едет ли робот, чья бы ни была поездка; `null` — про навигацию сказать нечего. */
   nav: { text: string; live: boolean } | null;
 }
 
@@ -670,7 +670,7 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
       plan = next;
       controller.setRobot(next.robot);
       controller.setWaypoints(next.waypoints);
-      controller.setGoalLive(next.goal !== null);
+      controller.setGoalLive(next.nav?.live === true);
       refreshShown();
     },
     pointer(worldPoint, pressed) {

@@ -392,18 +392,39 @@ describe("mock nav_goal / nav_cancel / nav_path (#3151)", () => {
     expect(h.robot.nav.currentPath()).toEqual([]);
   });
 
-  it("nav_cancel → nav_cancel_ack{had_goal} + canceled; robot stops", () => {
+  it("nav_cancel → nav_cancel_ack{had_goal, stop_sent} + canceled; robot stops", () => {
     const h = harness({ exploreFirst: true });
     h.cmd(goalCmd(2, 6.5, 4.5));
     h.run(3000);
     expect(Math.abs(h.robot.state.v) + Math.abs(h.robot.state.w)).toBeGreaterThan(0.05);
     h.cmd({ cmd: "nav_cancel" });
-    expect(h.rx.events.find((e) => e.type === "nav_cancel_ack")).toMatchObject({ had_goal: true });
+    expect(h.rx.events.find((e) => e.type === "nav_cancel_ack")).toMatchObject({ had_goal: true, stop_sent: true });
     expect(h.navStatuses().at(-1)).toMatchObject({ state: "canceled", seq: 2 });
     h.run(1500);
     expect(Math.abs(h.robot.state.v)).toBeLessThan(0.01);
     h.cmd({ cmd: "nav_cancel" });
     expect(h.rx.events.filter((e) => e.type === "nav_cancel_ack")[1]).toMatchObject({ had_goal: false });
+  });
+
+  it("поездка, которую начал не пульт: nav_status о ней нет, а «ОТМЕНА» и стоп её снимают", () => {
+    for (const stop of [{ cmd: "nav_cancel" }, { cmd: "stop_emergency", source: "ui_button" }]) {
+      const h = harness({ exploreFirst: true });
+      h.robot.nav.start({ seq: 0, x: 6.5, y: 4.5, yaw: 0 }, h.now());
+      h.run(3000);
+      expect(Math.abs(h.robot.state.v) + Math.abs(h.robot.state.w)).toBeGreaterThan(0.05);
+      const ride = h.rx.events.filter((e) => e.type === "nav_activity").at(-1)!;
+      expect(ride.active).toBe(true);
+      expect("source" in ride).toBe(false);
+      h.cmd(stop);
+      h.run(1500);
+      expect(Math.abs(h.robot.state.v)).toBeLessThan(0.01);
+      expect(h.robot.nav.activeGoal()).toBeNull();
+      expect(h.rx.events.filter((e) => e.type === "nav_activity").at(-1)).toMatchObject({ active: false });
+      expect(h.navStatuses()).toEqual([]);
+      const ack = h.rx.events.find((e) => e.type === "nav_cancel_ack");
+      if (stop.cmd === "nav_cancel") expect(ack).toMatchObject({ had_goal: false, stop_sent: true });
+      else expect(ack).toBeUndefined();
+    }
   });
 
   it("stop_emergency cancels the goal; nav_goal during E-STOP → nack emergency_active", () => {

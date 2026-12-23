@@ -12,7 +12,7 @@
 #     (ament_cmake/rosidl/audio_common_msgs/std/sensor/geometry/nav-msgs)
 #     + pip aiohttp/msgpack/opencv-python-headless + pip ядро диалога
 #     rob-box-dialog-core по пину (rob_box_core, #4932) + colcon build
-#     rob_box_supervisor + rob_box_quest.
+#     rob_box_supervisor + rob_box_nav_common + rob_box_quest.
 #
 # ARCH-quest (#2278): раньше образ наследовался от voice-assistant (RUNTIME_IMAGE) и тянул ~10 GB
 # pytorch/Renardo/vosk. rob_box_quest нужен только rclpy + aiohttp + msgpack + opencv-python-headless +
@@ -216,6 +216,7 @@ RUN mkdir -p \
       src/rob_box_supervisor_msgs \
       src/rob_box_dialog_msgs \
       src/rob_box_supervisor \
+      src/rob_box_nav_common \
       src/rob_box_quest
 
 # Issue #2081 (регрессия quest: ModuleNotFoundError rob_box_core.avatar_command): rob_box_core брался из
@@ -251,6 +252,13 @@ COPY src/rob_box_supervisor/setup.py   /ws/src/rob_box_supervisor/
 COPY src/rob_box_supervisor/setup.cfg  /ws/src/rob_box_supervisor/
 COPY src/rob_box_supervisor/resource   /ws/src/rob_box_supervisor/resource
 
+# «СТОП» и «ОТМЕНА» мостика останавливают и чужую поездку (robot_halt.py): общий «стой» для целей Nav2 — motion_halt,
+# тот же, что у голоса (#7002). Пакет — чистый Python; tf2_ros ему нужен только в tf_lookup, консоль его не берёт.
+COPY src/rob_box_nav_common/package.xml /ws/src/rob_box_nav_common/
+COPY src/rob_box_nav_common/setup.py   /ws/src/rob_box_nav_common/
+COPY src/rob_box_nav_common/setup.cfg  /ws/src/rob_box_nav_common/
+COPY src/rob_box_nav_common/resource   /ws/src/rob_box_nav_common/resource
+
 # Шаг 2: ament_index marker. setup.py ищет ФАЙЛ 'resource/<package_name>'
 # (data_files copy), не директорию (raw-evidence #32900725289 step:25:
 # error: can't copy 'resource/rob_box_quest': doesn't exist or not a regular file).
@@ -261,8 +269,9 @@ COPY src/rob_box_quest/resource/rob_box_quest /ws/src/rob_box_quest/resource/rob
 COPY src/rob_box_quest/rob_box_quest /ws/src/rob_box_quest/rob_box_quest
 # Issue #5559: кодек /avatar/state.
 COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_box_supervisor
+COPY src/rob_box_nav_common/rob_box_nav_common /ws/src/rob_box_nav_common/rob_box_nav_common
 
-# Шаг 4: сборка rob_box_supervisor + rob_box_quest. IDL-пакеты лежат в /ws/install (Шаг 0), но не в src —
+# Шаг 4: сборка трёх пакетов. IDL-пакеты лежат в /ws/install (Шаг 0), но не в src —
 # окружение для них даёт source; ядро (rob_box_core) — пакет пина в site-packages, colcon его не собирает.
 # ARCH-quest (#2278): лёгкая сборка поверх ros2-zenoh (~250 MB base), без
 # тяжёлого pytorch/renardo/vosk-слоя — только pure-Python, ~30-60 сек.
@@ -274,7 +283,7 @@ COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_bo
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && . /ws/install/setup.sh \
  && python3 -m colcon build \
-        --packages-select rob_box_supervisor rob_box_quest \
+        --packages-select rob_box_supervisor rob_box_nav_common rob_box_quest \
         --cmake-args -DCMAKE_BUILD_TYPE=Release \
  && head -n 1 /ws/install/rob_box_quest/lib/rob_box_quest/quest_node | grep -q '^#!/opt/robbox-venv/bin/python'
 

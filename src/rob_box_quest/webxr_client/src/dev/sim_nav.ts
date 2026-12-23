@@ -8,8 +8,9 @@
 //   * nav_status {state, seq, x, y, yaw, distance_remaining?, reason?, ts_ms}:
 //     accepted → active (≤ 2 Гц, NAV_FEEDBACK_MIN_PERIOD_S) → succeeded /
 //     canceled / aborted (nav2_goal.py Nav2GoalBridge);
-//   * nav_cancel → nav_cancel_ack{had_goal} + nav_status{canceled};
-//   * stop_emergency отменяет цель (quest_node.emergency_stop, #3151);
+//   * nav_cancel → nav_cancel_ack{had_goal, stop_sent} + nav_status{canceled};
+//     nav_cancel и stop_emergency снимают и чужую поездку (robot_halt.py),
+//     nav_status о ней не приходит;
 //   * новая цель вытесняет старую МОЛЧА — статус старой не шлётся
 //     (Nav2GoalBridge._current(token) → None);
 //   * nav_path — план от робота до цели, пересчёт раз в 1 с (BT

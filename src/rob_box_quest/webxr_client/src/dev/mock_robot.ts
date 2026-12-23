@@ -483,7 +483,10 @@ export class MockRobot {
       grid: this.grid,
       pose: () => this.state,
       drive: (v, w) => this.setCommandVelocity(v, w),
-      emit: (ev) => this.broadcastEvent(ev)
+      // nav_status — только о цели консоли; чужая поездка видна в nav_activity.
+      emit: (ev) => {
+        if (this.nav.activeGoal() === this.consoleNavGoal) this.broadcastEvent(ev);
+      }
     });
     this.dock = new SimDock((ev) => this.broadcastEvent(ev));
     for (const [name, h] of Object.entries(DEFAULT_COMMANDS)) this.commands.set(name, h);
@@ -1044,9 +1047,12 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   avatar_acquire_floor: supervisorCmd,
   avatar_release_floor: supervisorCmd,
   nav_goal: navGoalCmd,
+  // Как настоящая консоль: had_goal — о своей цели, а «стой» останавливает робота, кто бы его ни вёл (robot_halt.py).
   nav_cancel: ({ robot, session }) => {
-    const hadGoal = robot.nav.cancel(robot.now());
-    session.sendEvent({ type: "nav_cancel_ack", had_goal: hadGoal });
+    const goal = robot.nav.activeGoal();
+    robot.nav.cancel(robot.now());
+    const hadGoal = goal !== null && goal === robot.consoleNavGoal;
+    session.sendEvent({ type: "nav_cancel_ack", had_goal: hadGoal, stop_sent: true });
   },
   dock: dockCmd,
   // Отмена — без руля, как nav_cancel (server/dock_cmd.py).
