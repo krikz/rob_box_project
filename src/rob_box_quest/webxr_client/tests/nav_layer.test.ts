@@ -11,6 +11,7 @@ import {
 } from "../src/nav/nav_layer";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "../src/dev/sim_encoders";
 import type { Pose2D, SceneXz } from "../src/nav/nav_frames";
+import { PLAIN_VIEW, toView, type WorldView } from "../src/nav/world_view";
 import { NAV_ACTIVITY_STALE_MS } from "../src/state/nav_activity";
 
 // jsdom без npm-пакета canvas: getContext не реализован и шумит в stderr.
@@ -20,7 +21,8 @@ beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() => null) as unknown as HTMLCanvasElement["getContext"];
 });
 import { PointerSystem } from "../src/interaction/pointer";
-import { NAV_CANCEL_POS, NAV_CANCEL_SIZE } from "../src/scene/nav_overlay";
+import { NAV_CANCEL_POS, NAV_CANCEL_SIZE, type NavPin } from "../src/scene/nav_overlay";
+import { robotEyesView } from "../src/scene/robot_eyes";
 import { MAIN_SCREEN_CENTER, MAIN_SCREEN_SIZE, EYE_HEIGHT_M } from "../src/scene/captain_bridge";
 import type { StatusLine } from "../src/scene/status_hud";
 
@@ -657,5 +659,115 @@ describe("nav_layer: чужая поездка — «ОТМЕНА» стоит �
     expect(notes.at(-1)).toBe("Отменять нечего: активной цели нет");
     nav.handleEvent({ type: "nav_cancel_ack", had_goal: true, stop_sent: true, ts_ms: 3 });
     expect(notes).toHaveLength(2);
+  });
+});
+
+// ── issue #5796: вид «глазами робота» ────────────────────────────────────
+
+describe("nav_layer: вид «глазами робота» — цель и слои в метрах робота", () => {
+  const EYES = robotEyesView(1.6);
+
+  /** Луч из `origin` в точку пола сцены. */
+  const rayTo = (origin: { x: number; y: number; z: number }, floor: SceneXz, pressed: boolean) => ({
+    origin,
+    direction: { x: floor.x - origin.x, y: -origin.y, z: floor.z - origin.z },
+    pressed
+  });
+
+  /** Поставить цель: нажать в `target`, протянуть до `drag`, отпустить. Точки — пол робота (сцена метр в метр). */
+  function sendGoal(view: WorldView, origin: { x: number; y: number; z: number }, target: SceneXz, drag: SceneXz) {
+    const { nav, sent } = setup();
+    nav.setView(view);
+    nav.toggleAim();
+    nav.updatePointer(rayTo(origin, toView(view, target), false), false);
+    nav.updatePointer(rayTo(origin, toView(view, target), true), false);
+    nav.updatePointer(rayTo(origin, toView(view, drag), true), false);
+    nav.updatePointer(rayTo(origin, toView(view, drag), false), false);
+    expect(sent).toHaveLength(1);
+    return sent[0] as { x: number; y: number; yaw: number; frame: string };
+  }
+
+  it.each([
+    ["из глаз", { x: 0, y: 1.6, z: 0 }],
+    ["из правой руки", { x: 0.25, y: 1.1, z: -0.3 }]
+  ])("цель лучом %s — та же точка карты и тот же курс в обоих видах", (_name, origin) => {
+    for (const target of [{ x: 0, z: -2 }, { x: -3, z: -4.5 }, { x: 1.4, z: 1.2 }]) {
+      for (const drag of [target, { x: target.x + 0.5, z: target.z - 0.2 }]) {
+        const plain = sendGoal(PLAIN_VIEW, origin, target, drag);
+        const eyes = sendGoal(EYES, origin, target, drag);
+        expect(eyes.frame).toBe("map");
+        expect(eyes.x).toBeCloseTo(plain.x, 6);
+        expect(eyes.y).toBeCloseTo(plain.y, 6);
+        expect(eyes.yaw).toBeCloseTo(plain.yaw, 6);
+      }
+    }
+  });
+
+  it("та же точка пола сцены в разных видах — разные места: увеличенный пол ближе к роботу", () => {
+    // Два метра перед оператором: в обычном виде — два метра перед роботом, «глазами робота» — метра нет.
+    const { nav, sent } = setup();
+    nav.setView(EYES);
+    nav.toggleAim();
+    nav.updatePointer(aimAt(0, -2, true), false);
+    nav.updatePointer(aimAt(0, -2, false), false);
+    const ahead = (sent[0].y as number) - 5;
+    expect(ahead).toBeCloseTo(2 / EYES.scale - EYES.center.z, 6);
+    expect(ahead).toBeLessThan(1);
+  });
+
+  it("прицел и пин натяга — под лучом, на увеличенном полу", () => {
+    const { nav } = setup();
+    nav.setView(EYES);
+    const reticles: (SceneXz | null)[] = [];
+    const previews: (NavPin | null)[] = [];
+    nav.overlay.setReticle = (p) => reticles.push(p);
+    nav.overlay.setPreview = (p) => previews.push(p);
+    nav.toggleAim();
+    nav.updatePointer(aimAt(1.5, -6, false), false);
+    expect(reticles.at(-1)!.x).toBeCloseTo(1.5, 9);
+    expect(reticles.at(-1)!.z).toBeCloseTo(-6, 9);
+    nav.updatePointer(aimAt(1.5, -6, true), false);
+    expect(previews.at(-1)!.point.x).toBeCloseTo(1.5, 9);
+    expect(previews.at(-1)!.point.z).toBeCloseTo(-6, 9);
+    nav.updatePointer(null, false);
+    expect(reticles.at(-1)).toBeNull();
+    expect(previews.at(-1)).toBeNull();
+  });
+
+  it("путь, цель, точки и метки потолка перекладываются сразу при смене вида; курс цели прежний", () => {
+    const { nav, sent } = setup();
+    const seen: Record<string, unknown> = {};
+    const { overlay } = nav;
+    overlay.setPath = (pts) => (seen.path = pts);
+    overlay.setGoal = (pin) => (seen.goal = pin);
+    overlay.waypoints.set = (marks) => (seen.waypoints = marks);
+    overlay.ceilingTags.set = (marks) => (seen.ceiling = marks);
+    nav.handleEvent({ type: "nav_waypoints", map: "этаж", points: [{ name: "кухня", x: 10, y: 8, yaw: 0 }], ts_ms: 1 });
+    nav.toggleAim();
+    nav.updatePointer(aimAt(0, -2, true), false);
+    nav.updatePointer(aimAt(0, -2, false), false);
+    nav.handleEvent({ type: "nav_goal_ack", seq: sent[0].seq, ts_ms: 1 });
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    const plain = structuredClone(seen) as {
+      path: SceneXz[];
+      goal: NavPin;
+      waypoints: { name: string; point: SceneXz }[];
+    };
+    expect(plain.path).toHaveLength(2);
+    expect(plain.waypoints).toHaveLength(1);
+
+    nav.setView(EYES);
+    const eyes = seen as unknown as typeof plain;
+    eyes.path.forEach((p, i) => {
+      const expected = toView(EYES, plain.path[i]);
+      expect(p.x).toBeCloseTo(expected.x, 9);
+      expect(p.z).toBeCloseTo(expected.z, 9);
+    });
+    expect(eyes.goal.point.z).toBeCloseTo(toView(EYES, plain.goal.point).z, 9);
+    expect(eyes.goal.rotY).toBeCloseTo(plain.goal.rotY, 9);
+    expect(eyes.waypoints[0].point.z).toBeCloseTo(toView(EYES, plain.waypoints[0].point).z, 9);
+
+    nav.setView(PLAIN_VIEW);
+    expect((seen as unknown as typeof plain).path).toEqual(plain.path);
   });
 });

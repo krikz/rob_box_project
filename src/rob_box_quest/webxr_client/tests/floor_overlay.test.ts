@@ -10,7 +10,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
+import { PLAIN_VIEW, toView } from "../src/nav/world_view";
 import { createFloorOverlay, pngFingerprint, transparentPixel, type FloorOverlayHandle } from "../src/scene/floor_overlay";
+import { robotEyesView } from "../src/scene/robot_eyes";
 import { encodeMsgpackMap } from "../src/wire/msgpack";
 
 /** Карта (renderOrder 5) и эмблема (renderOrder 6) — меши оверлея. */
@@ -176,6 +178,40 @@ describe("floor overlay materials", () => {
     expect(overlay.ingestMapPayload(mapFrame({ robot_x: null, robot_y: null, robot_yaw: null }))).toBe(false);
 
     expect(overlay.isMapVisible()).toBe(false);
+  });
+});
+
+describe("вид «глазами робота» (issue #5796)", () => {
+  /** Углы меша в координатах сцены. */
+  function corners(mesh: THREE.Mesh): THREE.Vector3[] {
+    mesh.updateWorldMatrix(true, false);
+    const position = mesh.geometry.getAttribute("position");
+    return Array.from({ length: position.count }, (_, index) =>
+      new THREE.Vector3().fromBufferAttribute(position, index).applyMatrix4(mesh.matrixWorld)
+    );
+  }
+
+  it("карта увеличивается вокруг точки под камерой и ложится ниже, эмблема на палубе остаётся как есть", () => {
+    const overlay = createFloorOverlay();
+    // Робот стоит не в начале карты и повёрнут: перевод вида идёт после поворота карты к курсу.
+    overlay.ingestMapPayload(poseFrame({ robot_x: 3, robot_y: -1.5, robot_yaw: 0.7 }));
+    const { map, logo } = floorMeshes(overlay);
+    const plain = corners(map);
+    const emblem = corners(logo);
+    const eyes = robotEyesView(1.6);
+
+    overlay.setView(eyes);
+    corners(map).forEach((corner, index) => {
+      const expected = toView(eyes, plain[index]);
+      expect(corner.x).toBeCloseTo(expected.x, 6);
+      expect(corner.z).toBeCloseTo(expected.z, 6);
+      expect(corner.y).toBeCloseTo(plain[index].y / eyes.scale, 9);
+    });
+    expect(corners(logo)).toEqual(emblem);
+
+    overlay.setView(PLAIN_VIEW);
+    expect(corners(map)).toEqual(plain);
+    overlay.dispose();
   });
 });
 

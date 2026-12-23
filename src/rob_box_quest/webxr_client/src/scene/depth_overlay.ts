@@ -11,7 +11,8 @@
 // планировщик в начале кадра, и только когда сменилась пара. Выключенный слой ничего не декодирует и не заливает.
 
 import * as THREE from "three";
-import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
+import { createCanvasButton } from "./canvas_button";
+import { requestTextureUpload } from "./texture_uploads";
 import {
   DEPTH_FRAMES_KEPT,
   DEPTH_OPACITY_DEFAULT,
@@ -114,45 +115,6 @@ export interface DepthOverlayHandle {
   dispose(): void;
 }
 
-function canvasButton(width: number, height: number, name: string): {
-  mesh: THREE.Mesh;
-  draw: (label: string, lit: boolean) => void;
-} {
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(64, Math.round(384 * (width / TOGGLE_W_M)));
-  canvas.height = Math.round((canvas.width * height) / width);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.name = name;
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, height),
-    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, toneMapped: false })
-  );
-  mesh.name = name;
-  let drawn = "";
-  const draw = (label: string, lit: boolean): void => {
-    const key = `${label}|${lit}`;
-    const ctx = canvas.getContext("2d");
-    if (key === drawn || !ctx) return;
-    drawn = key;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "rgba(11, 20, 28, 0.85)";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = lit ? "#39ff88" : "#7ee8c8";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
-    ctx.fillStyle = lit ? "#39ff88" : "#f4fffb";
-    ctx.font = `bold ${Math.round(canvas.height * 0.5)}px monospace`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1, canvas.width - 12);
-    markTextureDirty(texture);
-  };
-  return { mesh, draw };
-}
-
 export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandle {
   let { width, height } = opts.size;
   const group = new THREE.Group();
@@ -190,10 +152,10 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
   mesh.visible = false;
   group.add(mesh);
 
-  const toggle = canvasButton(TOGGLE_W_M, TOGGLE_H_M, DEPTH_TOGGLE_TARGET_ID);
-  const less = canvasButton(STEP_W_M, TOGGLE_H_M, DEPTH_LESS_TARGET_ID);
-  const value = canvasButton(VALUE_W_M, TOGGLE_H_M, "depth:value");
-  const more = canvasButton(STEP_W_M, TOGGLE_H_M, DEPTH_MORE_TARGET_ID);
+  const toggle = createCanvasButton(TOGGLE_W_M, TOGGLE_H_M, DEPTH_TOGGLE_TARGET_ID);
+  const less = createCanvasButton(STEP_W_M, TOGGLE_H_M, DEPTH_LESS_TARGET_ID);
+  const value = createCanvasButton(VALUE_W_M, TOGGLE_H_M, "depth:value");
+  const more = createCanvasButton(STEP_W_M, TOGGLE_H_M, DEPTH_MORE_TARGET_ID);
   for (const item of [toggle, less, value, more]) group.add(item.mesh);
 
   let on = false;
@@ -398,11 +360,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
       texture.dispose();
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
-      for (const item of [toggle, less, value, more]) {
-        ((item.mesh.material as THREE.MeshBasicMaterial).map as THREE.Texture | null)?.dispose();
-        (item.mesh.material as THREE.Material).dispose();
-        item.mesh.geometry.dispose();
-      }
+      for (const item of [toggle, less, value, more]) item.dispose();
     }
   };
 }

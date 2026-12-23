@@ -24,6 +24,10 @@
 // Чья поездка. «ОТМЕНА» останавливает робота, кто бы его ни вёл
 // (robot_halt.py), поэтому она стоит и при чужой поездке: о ней говорит
 // `nav_activity` — голос, ТАРС, поиск предмета своих `nav_status` не шлют.
+//
+// Вид «глазами робота» (issue #5796) увеличивает пол вокруг оператора (nav/world_view.ts). Слой об этом знает
+// только на последнем шаге: хранит и считает всё в метрах робота, а на увеличенный пол переводит то, что отдаёт
+// отрисовке. Обратный перевод один — луч указателя: цель, поставленная лучом, — та же точка карты в обоих видах.
 
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
 import type { StatusLine } from "../scene/status_hud";
@@ -59,6 +63,7 @@ import { OdomTrail } from "./odom_trail";
 import { NAV_ACTIVITY_STALE_MS, parseNavActivity, rideText, type NavActivity } from "../state/nav_activity";
 import { MAX_WAYPOINT_MARKS, parseWaypointsEvent, type Waypoint } from "./waypoints";
 import { parseCeilingTagsEvent, type CeilingTagsFrame } from "./ceiling_tags";
+import { PLAIN_VIEW, rayFromView, toView, type WorldView } from "./world_view";
 
 /** Поза старше — цель из неё не считаем (робот мог уехать). */
 export const POSE_MAX_AGE_MS = 1500;
@@ -104,6 +109,8 @@ export interface NavLayerHandle {
   readonly overlay: NavOverlayHandle;
   /** Новая поза робота из map_2d (`null` — позы нет). */
   setPose(pose: Pose2D | null): void;
+  /** Вид пола: обычный или увеличенный «глазами робота» (issue #5796). */
+  setView(view: WorldView): void;
   /** nav_path (0x1104). `false` — кадр битый. */
   ingestPathPayload(payload: Uint8Array): boolean;
   /** costmap_local (0x1105, issue #5660). `false` — кадр битый. */
@@ -159,6 +166,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   let seq = 0;
   let cancelRegistered = false;
   let lastLineKey = "";
+  let view: WorldView = PLAIN_VIEW;
 
   function dispatch(action: NavAction): void {
     const prev = state;
@@ -169,9 +177,14 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     refresh();
   }
 
+  /** Точка карты → где она лежит на полу сцены при нынешнем виде. */
+  function onFloor(from: Pose2D, p: Xy): SceneXz {
+    return toView(view, mapToScene(from, p));
+  }
+
   function pin(p: Xy, yawMap: number): NavPin | null {
     if (!pose) return null;
-    return { point: mapToScene(pose, p), rotY: mapYawToSceneRotY(pose, yawMap) };
+    return { point: onFloor(pose, p), rotY: mapYawToSceneRotY(pose, yawMap) };
   }
 
   function syncCancelTarget(visible: boolean): void {
@@ -246,7 +259,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     localExpiryMs = Infinity;
     const path = localPath;
     const pathPose = path && t - path.atMs <= LOCAL_PATH_MAX_AGE_MS ? localPoseIn(path.frame, t) : null;
-    overlay.setLocalPath(path && pathPose ? path.points.map((q) => mapToScene(pathPose, q)) : []);
+    overlay.setLocalPath(path && pathPose ? path.points.map((q) => onFloor(pathPose, q)) : []);
     if (path && pathPose) localExpiryMs = path.atMs + LOCAL_PATH_MAX_AGE_MS;
     const grid = localCostmap;
     const gridPose = grid && t - grid.atMs <= LOCAL_COSTMAP_MAX_AGE_MS ? localPoseIn(grid.frame, t) : null;
@@ -267,15 +280,13 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       overlay.ceilingTags.set([]);
     } else {
       const p = pose;
-      overlay.waypoints.set(waypoints.map((w) => ({ name: w.name, point: mapToScene(p, w) })));
+      overlay.waypoints.set(waypoints.map((w) => ({ name: w.name, point: onFloor(p, w) })));
       const seen = new Set(ceilingTags?.seen ?? []);
       overlay.ceilingTags.set(
-        (ceilingTags?.tags ?? []).map((tag) => ({ point: mapToScene(p, tag), seen: seen.has(tag.id) }))
+        (ceilingTags?.tags ?? []).map((tag) => ({ point: onFloor(p, tag), seen: seen.has(tag.id) }))
       );
-      overlay.setPath(showPath ? pathMap.map((q) => mapToScene(p, q)) : []);
-      overlay.setTrail(
-        trail.samples(t).map((s) => ({ ...mapToScene(p, s), freshness: s.freshness }))
-      );
+      overlay.setPath(showPath ? pathMap.map((q) => onFloor(p, q)) : []);
+      overlay.setTrail(trail.samples(t).map((s) => ({ ...onFloor(p, s), freshness: s.freshness })));
       overlay.setGoal(live && state.goal ? pin(state.goal, state.goal.yaw) : null);
     }
     pathExpiryMs = showPath && !live ? pathAtMs + PATH_MAX_AGE_MS : Infinity;
@@ -393,6 +404,11 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       }
       refresh();
     },
+    setView(next) {
+      view = next;
+      overlay.setView(next);
+      refresh();
+    },
     ingestPathPayload(payload) {
       const frame = parseNavPath(payload);
       if (!frame) return false;
@@ -422,10 +438,10 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     },
     handleEvent,
     updatePointer(ray, blocked) {
-      const out = gesture.update({ armed: aiming, ray, blocked });
-      overlay.setReticle(out.reticle);
+      const out = gesture.update({ armed: aiming, ray: ray && rayFromView(view, ray), blocked });
+      overlay.setReticle(out.reticle && toView(view, out.reticle));
       const preview = out.preview ?? out.commit;
-      overlay.setPreview(preview && pose ? { point: preview.point, rotY: preview.yaw } : null);
+      overlay.setPreview(preview && pose ? { point: toView(view, preview.point), rotY: preview.yaw } : null);
       if (out.commit) {
         aiming = false; // одна взводка — одна цель
         overlay.setPreview(null);

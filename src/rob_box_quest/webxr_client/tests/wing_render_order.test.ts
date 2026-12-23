@@ -164,6 +164,19 @@ describe("liftWallScreenOverFloor: экран-стена над слоями п�
     const card = meshesOf(video.mesh).find((mesh) => mesh.name === "front_person_card")!;
     expect((card.material as THREE.Material).blending).toBe(THREE.NormalBlending);
   });
+
+  it("туман экран не трогает: «глазами робота» он стоит в 13 м; крыльям он как был", () => {
+    const { video } = mainScreen();
+    liftWallScreenOverFloor(video.mesh);
+    for (const mesh of meshesOf(video.mesh)) {
+      for (const material of materialsOf(mesh)) {
+        if ("fog" in material) expect(material.fog, mesh.name).toBe(false);
+      }
+    }
+    const wing = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial());
+    liftOverFloor(wing);
+    expect((wing.material as THREE.MeshBasicMaterial).fog).toBe(true);
+  });
 });
 
 describe("проводка в сцене мостика", () => {

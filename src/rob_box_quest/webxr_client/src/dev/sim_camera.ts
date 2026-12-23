@@ -4,11 +4,21 @@
 // просто не шлёт видеокадры (панели остаются на заглушке).
 //
 // Вид вперёд — псевдо-3D рейкаст по 2D-плану (как Wolfenstein): для
-// каждой колонки кадра собираем ВСЕ пересечения луча с отрезками и рисуем
-// их от дальнего к ближнему, поэтому низкий стол не прячет стену за ним.
+// каждой узкой полосы по азимуту собираем ВСЕ пересечения луча с отрезками и
+// рисуем их от дальнего к ближнему, поэтому низкий стол не прячет стену за
+// ним. Камера стоит и смотрит, как настоящая (nav/robot_camera.ts): она
+// задрана на 15°, вертикали в кадре наклонены, и полоса — четырёхугольник.
 // Depth — тот же рейкаст в цветовой шкале дальности. Потолочная — вид
 // снизу на плитку потолка, повёрнутый по курсу робота.
 
+import {
+  CAMERA_TILT_RAD,
+  focalPx,
+  horizonRow,
+  projectToFrame,
+  ROBOT_CAMERA,
+  type CameraFrame
+} from "../nav/robot_camera";
 import { raySegment, type SimRobotState, type SimWorld } from "./sim_world";
 
 export type SimCameraKind = "color" | "depth" | "ceiling";
@@ -36,10 +46,15 @@ export function cameraKindForTopic(topic: string): SimCameraKind | null {
   return "color";
 }
 
-const CAM_HEIGHT_M = 0.46; // OAK-D на роботе (rob_box.xacro, z = 0.4595)
-const HFOV_COLOR = (69 * Math.PI) / 180;
+const CEILING_CAM_HEIGHT_M = 0.55; // потолочная камера на роботе (rob_box.xacro)
+const HFOV_COLOR = ROBOT_CAMERA.hfovRad;
 const HFOV_DEPTH = (72 * Math.PI) / 180;
 const DEPTH_MAX_M = 8;
+/** Ширина полосы вида вперёд, точек кадра, и запас, чтобы между соседними не светился фон. */
+const STRIP_PX = 2;
+const STRIP_OVERLAP = 1.3;
+/** Ближе этого стена камере не видна: робот туда не подъезжает. */
+const NEAR_M = 0.3;
 
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
@@ -100,11 +115,41 @@ interface Hit {
   segIndex: number;
 }
 
+/** Половина обзора по азимуту, рад: камера задрана, и верхние углы кадра видят шире нижних. */
+function halfAzimuth(frame: CameraFrame): number {
+  const side = Math.tan(frame.hfovRad / 2);
+  const up = (side * frame.height) / frame.width;
+  return Math.atan(side / (Math.cos(CAMERA_TILT_RAD) - up * Math.sin(CAMERA_TILT_RAD)));
+}
+
+/** Глубина пола в строке `row` кадра, м: по ней красится нижняя часть вида глубины. */
+function floorDepth(frame: CameraFrame, row: number): number {
+  const below = (row - horizonRow(frame)) / focalPx(frame);
+  return ROBOT_CAMERA.heightM / (Math.cos(CAMERA_TILT_RAD) * below);
+}
+
+/** Полоса стены шириной `step` рад по азимуту: низ и верх на расстоянии `range` от камеры. */
+function fillStrip(c: Ctx2D, frame: CameraFrame, azimuth: number, step: number, range: number, top: number): void {
+  const corner = (angle: number, z: number): { x: number; y: number } =>
+    projectToFrame(frame, {
+      x: ROBOT_CAMERA.forwardM + range * Math.cos(angle),
+      y: range * Math.sin(angle),
+      z
+    });
+  const left = azimuth + step / 2;
+  const right = azimuth - step * (STRIP_OVERLAP - 0.5);
+  const corners = [corner(left, 0), corner(left, top), corner(right, top), corner(right, 0)];
+  c.beginPath();
+  corners.forEach(({ x, y }, i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
+  c.closePath();
+  c.fill();
+}
+
 function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext, hfov: number): void {
   const { world, robot } = f;
   const depth = f.kind === "depth";
-  const focal = w / 2 / Math.tan(hfov / 2);
-  const horizon = h / 2;
+  const frame: CameraFrame = { width: w, height: h, hfovRad: hfov };
+  const horizon = horizonRow(frame);
 
   // Пол и потолок.
   if (depth) {
@@ -112,7 +157,7 @@ function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext, hfov
     c.fillRect(0, 0, w, h);
     const g = c.createLinearGradient(0, horizon, 0, h);
     g.addColorStop(0, depthColor(DEPTH_MAX_M));
-    g.addColorStop(1, depthColor(0.4));
+    g.addColorStop(1, depthColor(floorDepth(frame, h)));
     c.fillStyle = g;
     c.fillRect(0, horizon, w, h - horizon);
   } else {
@@ -128,24 +173,23 @@ function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext, hfov
     c.fillRect(0, horizon, w, h - horizon);
   }
 
-  const colStep = 2;
+  const camX = robot.x + ROBOT_CAMERA.forwardM * Math.cos(robot.yaw);
+  const camY = robot.y + ROBOT_CAMERA.forwardM * Math.sin(robot.yaw);
+  const half = halfAzimuth(frame);
+  const step = STRIP_PX / focalPx(frame);
   const hits: Hit[] = [];
-  for (let x = 0; x < w; x += colStep) {
-    const off = Math.atan((x + colStep / 2 - w / 2) / focal);
-    const a = robot.yaw - off; // экран вправо = поворот по часовой
-    const dx = Math.cos(a);
-    const dy = Math.sin(a);
+  for (let azimuth = half; azimuth > -half; azimuth -= step) {
+    const dx = Math.cos(robot.yaw + azimuth);
+    const dy = Math.sin(robot.yaw + azimuth);
     hits.length = 0;
     world.segments.forEach((s, segIndex) => {
-      const r = raySegment(robot.x, robot.y, dx, dy, s);
-      if (r && r.t > 0.05) hits.push({ t: r.t, u: r.u, segIndex });
+      const r = raySegment(camX, camY, dx, dy, s);
+      if (r && r.t > NEAR_M) hits.push({ t: r.t, u: r.u, segIndex });
     });
     hits.sort((p, q) => q.t - p.t); // дальние первыми
     for (const hit of hits) {
       const s = world.segments[hit.segIndex];
-      const d = hit.t * Math.cos(off); // без «рыбьего глаза»
-      const top = horizon - ((s.height - CAM_HEIGHT_M) / d) * focal;
-      const bottom = horizon + (CAM_HEIGHT_M / d) * focal;
+      const d = hit.t * Math.cos(azimuth); // без «рыбьего глаза»
       if (depth) {
         c.fillStyle = depthColor(d);
       } else {
@@ -160,14 +204,14 @@ function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext, hfov
         const seam = along % 1 < 0.04 ? 0.6 : 1;
         c.fillStyle = rgb(s.color, lambert * fog * seam);
       }
-      c.fillRect(x, top, colStep, bottom - top);
+      fillStrip(c, frame, azimuth, step, hit.t, s.height);
     }
   }
 }
 
 function drawCeiling(c: Ctx2D, w: number, h: number, f: CameraFrameContext): void {
   const { world, robot } = f;
-  const dist = Math.max(0.5, world.ceilingHeight - CAM_HEIGHT_M);
+  const dist = Math.max(0.5, world.ceilingHeight - CEILING_CAM_HEIGHT_M);
   const hfov = (70 * Math.PI) / 180;
   const pxPerM = w / 2 / (Math.tan(hfov / 2) * dist);
   c.fillStyle = "#07090c";
@@ -247,14 +291,15 @@ function drawHud(c: Ctx2D, w: number, h: number, f: CameraFrameContext, watermar
     h - fs * 1.3
   );
   if (f.kind === "color") {
-    // Прицел по центру — где «перед робота».
+    // Прицел на горизонте — где «перед робота»: камера задрана, и горизонт ниже середины кадра.
+    const horizon = horizonRow({ width: w, height: h, hfovRad: HFOV_COLOR });
     c.strokeStyle = "rgba(127,255,212,0.6)";
     c.lineWidth = 1;
     c.beginPath();
-    c.moveTo(w / 2 - 10, h / 2);
-    c.lineTo(w / 2 + 10, h / 2);
-    c.moveTo(w / 2, h / 2 - 10);
-    c.lineTo(w / 2, h / 2 + 10);
+    c.moveTo(w / 2 - 10, horizon);
+    c.lineTo(w / 2 + 10, horizon);
+    c.moveTo(w / 2, horizon - 10);
+    c.lineTo(w / 2, horizon + 10);
     c.stroke();
   }
 }
