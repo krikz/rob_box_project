@@ -13,8 +13,10 @@ while music is off, #3780 C) > ``wakeup`` (start / voice is back / a face or a v
 requested scene (``play_animation`` / ``ExpressionRequest``) > driving (turn signal / brake light by
 ``/cmd_vel``) > midnight of 31.12 > battery (charging / low) > silence (taped mouth, #3984) > music >
 vibe accessory (#3780 B, holds for the ball curve, not ``FACE_SCENE_MAX_S``) > idle. A palette vibe tints the
-scene already chosen; it does not replace it. Rear lights outside the scenes
-that draw their own: manual ``set_rear`` (for ``duration_s``) > ``rear_theme`` parameter > holiday calendar.
+scene already chosen; it does not replace it. Effects of what the robot does (a pulse on waking up or on a music
+scene, the loading face of a long thinking) lie over the chosen scene: ``face_events`` (#6099). Rear lights
+outside the scenes that draw their own: manual ``set_rear`` (for ``duration_s``) > ``rear_theme`` parameter >
+holiday calendar.
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
 from .face.states import SCENES, resolve
+from .face_events import EntryPulses, dressed
 from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
@@ -275,6 +278,8 @@ class FaceDirector:
         self._cur: Optional[Tuple[Scene, float, FaceContext]] = None
         self._prev: Optional[Tuple[Scene, float, FaceContext]] = None
         self._fade_at = -math.inf
+        # Эффекты по событиям (#6099 шаг 4): импульс на входе в сцену, загрузка на долгом раздумье
+        self._entries, self._pulse = EntryPulses(), ''
 
     # -- inputs ---------------------------------------------------------------
     def voice_seen(self, now: float) -> None:
@@ -600,7 +605,9 @@ class FaceDirector:
             self._fade_at = now
             self._cur = (Scene(DSL_SPEC if key == DSL_KEY else SCENES[key]), now, ctx)
             self.key = key
+            self._pulse = self._entries.enter(key, now)
         scene, start, _ = self._cur
+        ctx = dressed(key, ctx, now - start, self._pulse)
         self._cur = (scene, start, ctx)
         frame = scene.frame(now - start, ctx)
         k = (now - self._fade_at) / self.crossfade_s if self.crossfade_s > 0 else 1.0
