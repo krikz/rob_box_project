@@ -110,6 +110,25 @@ def test_parts_are_put_where_the_joints_say(tmp_path):
     assert rgb.tolist() == [[255, 128, 0]]
 
 
+def test_a_tube_is_closed_and_faces_outwards(tmp_path):
+    """Лидар в URDF — цилиндр. Движок рисует только лицевые грани: вывернутая или схлопнутая — дыра в модели."""
+    urdf = tmp_path / "bot.urdf"
+    urdf.write_text(
+        """<robot name="my_bot"><link name="lidar"><visual><origin xyz="0 0 0.5" rpy="0 0 0"/>
+          <geometry><cylinder radius="0.012" length="0.04"/></geometry>
+          <material name="ink"><color rgba="0 0 0 1"/></material></visual></link></robot>""",
+        encoding="utf-8",
+    )
+    tris, rgb = cr.robot_mesh(urdf)
+    tris = tris - (0, 0, 0.5)
+    assert len(tris) < len(cr.cylinder(0.012, 0.04)), "соседние вершины сошлись"
+    assert np.allclose(np.abs(tris).max(axis=(0, 1)), [0.012, 0.012, 0.02], atol=0.001)
+    outside = np.einsum("ij,ij->i", tris[:, 0], np.cross(tris[:, 1], tris[:, 2])) / 6  # объём от центра до грани
+    assert (outside > 1e-12).all()
+    assert outside.sum() == pytest.approx(np.pi * 0.012**2 * 0.04, rel=0.1), "замкнут: бок и обе крышки на месте"
+    assert (rgb == 0).all()
+
+
 def test_a_text_stl_is_refused(tmp_path):
     (tmp_path / "a.stl").write_text("solid a\nendsolid a\n" + " " * 100, encoding="utf-8")
     with pytest.raises(ValueError, match="не двоичный STL"):
