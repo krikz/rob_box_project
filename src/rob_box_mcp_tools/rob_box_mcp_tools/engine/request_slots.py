@@ -149,6 +149,15 @@ class RequestSlotParser:
         self._note(work, slots, source)
         return slots
 
+    def plain(self, text: str, work: str) -> Tuple[Term, ...]:
+        """Слова названия ``work`` (``text`` — реплика), если архив знает каждое и на слух оно не спорно: такой заказ
+        модели не ждёт (:mod:`.known_piece`). Иначе — пусто."""
+        words = tuple(self._words(work))
+        if not words or unknown(words):
+            return ()
+        heard = self._catalog.heard(work, text)
+        return words if not heard.unknown and heard.record is None else ()
+
     def warm(self) -> float:
         """Прогрев разбора на слух (#4016): указатель звучаний архива строится при старте в фоне
         (``RequestMusicTool.warm``), а не в первом заказе с непонятым названием (там 0.15–1 с); мс — в лог."""

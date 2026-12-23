@@ -1,0 +1,82 @@
+"""Заказ пьесы, которую человек точно назвал («сыграй калинку»): узнать его кодом, без основной модели (#3609).
+
+Живой ход 23.12 20:18:11Z: из 3,4 с до звука 1,9 с думала модель, хотя название стоит в самой реплике и заказ у неё
+один — ``request_music(intent=melody)``. Здесь решается только «это заказ пьесы по имени»; какую из партитур и записей
+ставить, выбирает тот же путь тула. Сомнение на любом шаге — «нет», ход идёт модели, как раньше:
+
+1. **Грамматика** (:func:`named_order`): реплика целиком — глагол заказа и название. Тема, «ещё», стиль, жанр, «спой»,
+   генерация, правка играющего — не сюда.
+2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
+   («космос», :func:`.search.names_theme`) — тема, а не пьеса.
+3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
+   «тетрис», «Моцарта»). Без них решает глагол: «сыграть» можно только музыку, а «включить» — и свет, и сирену.
+4. **Кандидаты** (``PieceChain.knows``): есть пьеса ровно с таким названием или пьесы названного автора. Название —
+   алиас библиотеки (:func:`.search.names_alias`: «имперский марш») — пьеса есть, искать нечего.
+
+Спрашивает ход диалога до модели (:mod:`.sing_route`) — ``request_music(intent=known)``: тул ничего не ставит,
+отвечает «да» или «нет». Кандидаты остаются в памяти ``PieceChain``: заказ, который идёт следом, их второй раз не ищет.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Dict, Optional
+
+from rob_box_dialog.knowledge import KNOWN_INTENT
+from rob_box_music.source import SourceAsk, source_ask
+from rob_box_music.works import key_slot
+
+from .search import names_alias, names_music, names_theme
+from .theme_grounding import title_without_engine
+
+if TYPE_CHECKING:
+    from rob_box_voice.core.media_command_grammar import MediaCommand
+
+#: Глаголы, которыми просят только музыку: «сыграй», «сыграйте», «сыграть», «играй».
+_PLAY_VERBS = ("сыгра", "игра")
+#: А «сыграть в …» — это игра: «сыграй в города».
+_GAME_LEAD = "в "
+
+
+def named_order(text: str) -> "Optional[MediaCommand]":
+    """Заказ пьесы по имени — реплика целиком («сыграй калинку на гитаре»: ``name`` «калинку»); просят другое или ещё
+    что-то — ``None``. Каталог не спрашивается: вызов — пара миллисекунд."""
+    from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
+
+    command = parse_media_command(text)
+    if command.intent is not MediaIntent.PLAY_NAMED or not command.closed:
+        return None
+    if command.themed or command.more or command.style or replace(source_ask(text), engine="") != SourceAsk():
+        return None
+    return command
+
+
+def _plays(text: str, name: str) -> bool:
+    """Глагол реплики просит только музыку («сыграй», но не «включи»), и это не игра («сыграй в города»)."""
+    from rob_box_voice.core.media_command_grammar import order_verb
+
+    return order_verb(text).startswith(_PLAY_VERBS) and not name.startswith(_GAME_LEAD)
+
+
+def knows_order(slots: Any, pieces: Any, text: str) -> bool:
+    """Реплика ``text`` — заказ точно названной пьесы. ``slots`` — ``RequestSlotParser`` (``None`` — судить слова
+    нечем), ``pieces`` — ``PieceChain``."""
+    order = named_order(text)
+    if order is None or slots is None:
+        return False
+    work, key = key_slot(title_without_engine(order.name))
+    words = slots.plain(text, work)
+    if not words or any(names_theme(term) for term in words):
+        return False
+    if names_alias(words):
+        return True
+    music = bool(order.instrument) or any(names_music(term) for term in words)
+    return (music or _plays(text, order.name)) and pieces.knows(work, key, music)
+
+
+def known_answer(slots: Any, pieces: Any, text: str) -> Dict[str, Any]:
+    """Ответ ``request_music`` на :data:`KNOWN_INTENT` (вопрос кода, в схеме тула для модели его нет)."""
+    return {"ok": True, "known": knows_order(slots, pieces, text)}
+
+
+__all__ = ["KNOWN_INTENT", "known_answer", "knows_order", "named_order"]

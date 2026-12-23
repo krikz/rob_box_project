@@ -75,6 +75,7 @@ from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
 from .live_set import LiveConductor, LiveOrder, live_theme_s
 from .session import SetMemory, SetSession, deck_program, plan_source, write_track_file
 from .instrumental_order import InstrumentalOrder
+from .known_piece import KNOWN_INTENT, known_answer
 from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
 from .recipe import LiveRecipe
@@ -903,8 +904,9 @@ class RequestMusicTool(MCPTool):
     @property
     def parameters(self) -> List[MCPToolParameter]:
         return [
-            # Схема для LLM — только track/melody. ``backing`` (BACKING_INTENT) заказывает код выступления; enum не
-            # строгий, чтобы тул принял его от кода, а LLM-путь отказывает в ``PlanToolExecutor.execute`` (#3700).
+            # Схема для LLM — только track/melody. ``backing`` (BACKING_INTENT) заказывает код выступления, ``known``
+            # (KNOWN_INTENT) спрашивает код хода; enum не строгий, чтобы тул принял их от кода, а LLM-путь отказывает
+            # в ``PlanToolExecutor.execute`` (#3700).
             MCPToolParameter(name="intent", type="string",
                              description="track — трек, melody — мелодия по названию",
                              enum=["track", "melody"], enum_strict=False),
@@ -939,9 +941,10 @@ class RequestMusicTool(MCPTool):
                 engine: Optional[str] = None) -> MCPToolResult:
         """``turn_id`` и ``heard_text`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): сет этого хода не
         снимается; инструмент («на балалайке») — из реплики хода (:func:`lead_for`), LLM его не выбирает.
-        ``backing`` — подложка выступления (:mod:`.backing_deck`, ADR-0150 PR-7c)."""
-        if intent == BACKING_INTENT:
-            return tool_result(backing_order(self.backing, mood, min_seconds), "бит не заиграл")
+        ``backing`` и ``known`` — вызовы кода, не модели (:func:`code_call`)."""
+        asked = code_call(self, intent, text, mood, min_seconds)
+        if asked is not None:
+            return asked
         result = self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine)
         return with_level(result, heard_text or text, self.level, self._log())  # «негромко» в заказе - код, #4136
 
@@ -1124,6 +1127,18 @@ def warm_order(pieces: PieceChain, slots: Optional[RequestSlotParser]) -> None:
             slots.warm()
     except Exception as exc:  # noqa: BLE001 — прогрев не держит ноду
         _LOG.warning(f"⚠️ [request-slots] прогрев указателя звучаний упал: {type(exc).__name__}: {exc}")
+
+
+def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str],
+              min_seconds: Optional[float]) -> Optional[MCPToolResult]:
+    """Вызовы кода — ``intent``, которых нет в схеме тула для модели: подложка выступления (:mod:`.backing_deck`,
+    ADR-0150 PR-7c) и вопрос «знаешь такую пьесу?» (:mod:`.known_piece`, #3609) — он ничего не играет. ``None`` —
+    обычный заказ."""
+    if intent == BACKING_INTENT:
+        return tool_result(backing_order(tool.backing, mood, min_seconds), "бит не заиграл")
+    if intent == KNOWN_INTENT:
+        return MCPToolResult(success=True, data=known_answer(tool._slots, tool._pieces, text))  # noqa: SLF001
+    return None
 
 
 def early_answer(tool: RequestMusicTool, set_id: Optional[str], text: str, heard_text: Optional[str],

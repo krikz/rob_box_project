@@ -119,6 +119,7 @@ from rob_box_dialog_msgs.srv import DialogControl
 from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
 from rob_box_voice.core import alone_feed, call_response, long_speech_face
+from rob_box_voice.core.known_piece_port import robot_knows
 from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SpeechAsClip,
@@ -452,12 +453,14 @@ def build_tools(node: Any) -> Any:
 def build_sing(node: Any, states: Callable[[], Any]) -> Any:
     """Путь пения хода Личности до основной модели (#4079): ``SingRouteHost`` — решение ``rob_box_music.source``,
     выбиратель — тот же, что у пути музыки: режим ``music_chooser`` (значение ``mcp_server.music_chooser``,
-    ``chooser_from_env``: цепочка Jev → LLM → кубик при неясном разрыве или детерминированный)."""
+    ``chooser_from_env``: цепочка Jev → LLM → кубик при неясном разрыве или детерминированный). «Сыграй калинку» хост
+    узнаёт через :func:`robot_knows` (#3609)."""
     from rob_box_mcp_tools.engine.chooser_model import chooser_from_env  # noqa: PLC0415
     from rob_box_mcp_tools.engine.sing_route import SingRouteHost  # noqa: PLC0415
 
     mode = str(node.get_parameter("music_chooser").value or "")
-    return SingRouteHost(chooser_from_env(mode, log=node.get_logger), states, node.get_logger().info)
+    return SingRouteHost(chooser_from_env(mode, log=node.get_logger), states, node.get_logger().info,
+                         known=functools.partial(robot_knows, node))
 
 
 def build_chat_tools(node: Any, personality_tools: Any) -> Any:

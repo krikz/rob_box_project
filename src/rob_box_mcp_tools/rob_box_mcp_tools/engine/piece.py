@@ -26,7 +26,7 @@ from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, 
 
 from ..core.rtttl_library import spoken_title
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score, rank_scores
-from .same_piece import rivals, same_piece
+from .same_piece import exactly_named, rivals, same_piece
 from .score_library import PlanMaterials
 from .search import Term, ThemeHits, part_query
 
@@ -37,6 +37,8 @@ RecordLookup = Callable[[Iterable[str]], Dict[str, Tuple[Dict[str, Any], str]]]
 COMPOSER_MISSING = "composer_missing"
 #: Кандидатов в строке лога выбора.
 _LOG_CANDIDATES = 8
+#: Столько секунд помнится последний поиск кандидатов: вопрос «знаешь пьесу?» и её заказ — один поиск (#3609).
+_FOUND_S = 10.0
 #: Сколько подходящих пьес пробовать собрать синтом, прежде чем петь без него (:meth:`PieceChain.asked`).
 ASKED_TRIES = 6
 
@@ -184,6 +186,21 @@ def notes_only(work: str, asked: Sequence[WorkCandidate], materials: Any, refs: 
                        work=chosen.title)
 
 
+def keep_last(find: Callable[[str, str], Any], seconds: float,
+              clock: Callable[[], float] = time.monotonic) -> Callable[[str, str], Any]:
+    """``find`` с памятью последнего вопроса: тот же вопрос не позже ``seconds`` — тот же ответ без поиска."""
+    last: Tuple[Any, float, Any] = (None, 0.0, None)
+
+    def ask(work: str, key: str) -> Any:
+        nonlocal last  # один кортеж — одно присваивание: замок не нужен
+        question, asked, answer = last
+        if question != (work, key) or clock() - asked > seconds:
+            answer = find(work, key)
+            last = ((work, key), clock(), answer)
+        return answer
+    return ask
+
+
 class PieceChain:
     """Цепочка одиночной пьесы ``request_music(melody)``: что играть и в каком порядке пробовать."""
 
@@ -200,6 +217,7 @@ class PieceChain:
         self._plain = DeterministicChooser()  # запасные уровни перебора — без модели
         self._log = log
         self._clock = clock
+        self._found = keep_last(self._search, _FOUND_S)
 
     def warm(self, word: str = "бах") -> Dict[str, float]:
         """Прогрев (#3577) — то, что первый заказ иначе строит сам: индекс партитур (~3 с на Pi, 138 тыс. строк),
@@ -281,9 +299,18 @@ class PieceChain:
         pick = pick or notes_only(work, asked, materials, refs, failed[0][1])
         return pick, played_facts(work, pick, failed, True)
 
+    def knows(self, work: str, key: str = "", music: bool = False) -> bool:
+        """Заказ назвал пьесу точно (:func:`.same_piece.exactly_named`); ничего не играет."""
+        ref, candidates, _records = self.candidates(work, key)
+        return exactly_named(ref, candidates, music)
+
     def candidates(self, work: str, key: str = "") -> Tuple[WorkRef, List[WorkCandidate], Dict[str, Any]]:
         """``(WorkRef, кандидаты: партитуры и RTTTL, записи RTTTL)`` по словам произведения — без звука (их же
-        читает офлайн-оценка ``scripts/research/jev_eval.py --domain music``)."""
+        читает офлайн-оценка ``scripts/research/jev_eval.py --domain music``); повтор вопроса — из памяти
+        (:func:`keep_last`)."""
+        return self._found(work, key)
+
+    def _search(self, work: str, key: str) -> Tuple[WorkRef, List[WorkCandidate], Dict[str, Any]]:
         marks = [time.perf_counter()]
         hits = self._dj.work_hits(work)
         marks.append(time.perf_counter())
