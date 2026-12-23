@@ -6,6 +6,7 @@ import pytest
 
 from rob_box_mcp_tools.core import approach as ap
 from rob_box_mcp_tools.core import follow as fl
+from rob_box_mcp_tools.core import follow_who as who
 from rob_box_mcp_tools.core.follow_journal import FollowJournal
 
 pytestmark = pytest.mark.unit
@@ -30,3 +31,15 @@ def test_steps_and_goals_are_counted_and_the_log_is_not_flooded():
     assert len(said) == 3, "кадров с человеком не было - и сказать нечего"
     counts = {"frames": 0, "points": 9, "matched": 8, "pose_failures": 0, "goal_direct": 8}
     assert journal.summary() == {"followed_s": 3.0, "goal_updates": 8, "follow_counts": counts}
+
+
+def test_the_log_tells_whom_the_robot_does_not_follow_and_where_he_was_found():
+    """#7023: робот стоит, а человек в кадре есть - по журналу видно, что это посторонний."""
+    said = []
+    journal = FollowJournal(said.append, lambda: 100.0)
+    stranger = fl.Candidate((5.0, 1.0), 12.0)
+    lost = fl.Track((2.0, 0.0), 10.0, seen_at=98.0, course=0.0, others=(who.Other(stranger, (stranger,), 5, True),))
+    journal.step(lost, lost, 1, [stranger])
+    assert said[-1].endswith("точки [(5.0, 1.0)], посторонние [(5.0, 1.0)]")
+    journal.step(lost, replace(lost, point=(3.0, 0.5), seen_at=100.0, course=None), 1, [fl.Candidate((3.0, 0.5), 13.0)])
+    assert said[-1].endswith("нашёлся у (3.00, 0.50)") and journal.counts["matched"] == 1

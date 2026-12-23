@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import collections
 import math
-from typing import Any, Callable, Dict, Sequence
+from typing import Any, Callable, Dict, List, Sequence
 
 from . import approach as ap
 from . import follow as fl
 
 #: Строка о том, где робот, человек и цель, - не чаще, с.
 LOG_PERIOD_S = 1.0
+
+
+def _places(seen: Sequence[fl.Candidate]) -> List[ap.Vec2]:
+    return [(round(one.point[0], 2), round(one.point[1], 2)) for one in seen]
 
 
 class FollowJournal:
@@ -38,10 +42,11 @@ class FollowJournal:
         if track.seen_at != before.seen_at:
             self.counts["matched"] += 1
         elif frames:
-            points = [(round(c.point[0], 2), round(c.point[1], 2)) for c in candidates]
+            strangers = [other.steps[-1] for other in track.others if other.stranger]
             self._line(
                 f"человек не найден: кадров {frames}, точек {len(candidates)}, "
-                f"трек ({track.point[0]:.2f}, {track.point[1]:.2f}), точки {points}"
+                f"трек ({track.point[0]:.2f}, {track.point[1]:.2f}), точки {_places(candidates)}, "
+                f"посторонние {_places(strangers)}"
             )
         self._search(before, track)
 
@@ -64,7 +69,9 @@ class FollowJournal:
         }
 
     def _search(self, before: fl.Track, track: fl.Track) -> None:
-        """Он скрылся или робот осматривается: на стенде и на полу видно, где и куда."""
+        """Он скрылся, нашёлся или робот осматривается: на стенде и на полу видно, где и куда."""
+        if track.course is None and before.course is not None:
+            self._log(f"🧍 нашёлся у ({track.point[0]:.2f}, {track.point[1]:.2f})")
         if track.course is not None and before.course is None:
             self._log(
                 f"🧍 скрылся у ({before.point[0]:.2f}, {before.point[1]:.2f}), шёл на "
