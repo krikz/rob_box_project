@@ -1337,9 +1337,7 @@
         "required": [],
         "accepts_kwargs": false
       },
-      "skill": [
-        "navigation"
-      ]
+      "skill": []
     },
     {
       "llm_visible": true,

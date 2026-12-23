@@ -687,8 +687,6 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "face_group",
         "stop_navigation",
         "list_waypoints",
-        # #4369: мебель на карте - рядом с её точками.
-        "map_items",
         "save_waypoint",
         "delete_waypoint",
         "clear_waypoints",
