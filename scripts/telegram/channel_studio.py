@@ -1566,6 +1566,7 @@ POST_FIELDS = (
     "active_at",
     "feed_studio",
     "feed_studio_delivered",
+    "agent_job",  # задача агента, в которой сделано медиа: исходники для следующей переделки
 )
 
 

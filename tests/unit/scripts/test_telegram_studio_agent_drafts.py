@@ -150,7 +150,8 @@ def test_a_reworked_draft_replaces_the_old_one_instead_of_a_second_post(tmp_path
     assert agent.deliver(bot, state_path, root, post, out=lambda *_: None) == "p1"
     saved = json.loads(state_path.read_text(encoding="utf-8"))["posts"]["p1"]
     assert saved["title"] == "Мастерская глазами мухи" and saved["message_id"] == 501
-    assert saved["media_path"].endswith("p1.mp4") and "last_motion" not in saved and 410 in saved["old_message_ids"]
+    assert saved["media_path"].endswith("p1-20261222-1900.mp4") and not saved.get("last_motion")
+    assert 410 in saved["old_message_ids"]
     assert ("deleteMessage", 410) in bot.calls, "прежний черновик убран из чата"
     post["replaces"] = "p9"
     assert agent.deliver(Bot(), state_path, root, post, out=lambda *_: None) != "p9", "вышедший пост не переписывается"

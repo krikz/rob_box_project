@@ -209,7 +209,7 @@ def test_words_said_during_the_work_are_about_the_draft_it_brings(studio, env, m
             studio.ask("Только покороче")
             studio.ask("И без музыки")
             return hermes(folder, POST)(cmd, **kwargs)
-        return hermes(folder, dict(POST, replaces="p20261223-0001"))(cmd, **kwargs)
+        return hermes(folder, dict(POST, replaces="p20261223-070001"))(cmd, **kwargs)
 
     studio.agent(runner)
     studio.ask("Сделай пролёт")
@@ -218,8 +218,8 @@ def test_words_said_during_the_work_are_about_the_draft_it_brings(studio, env, m
     assert "Сейчас работаю над «Сделай пролёт», это сделаю следующим" in said
     _first, second = studio.prompts
     assert "«Только покороче»" in second and "«И без музыки»" in second
-    assert "p20261223-0001 «Робот снял мастерскую в 3D» — Шифу говорит о нём" in second
-    assert list(st.load_state(studio.path)["posts"]) == ["p20261223-0001"]
+    assert "p20261223-070001 «Робот снял мастерскую в 3D» — Шифу говорит о нём" in second
+    assert list(st.load_state(studio.path)["posts"]) == ["p20261223-070001"]
     assert len(studio.chat.drafts()) == 2
     assert len([text for text in studio.chat.shown.values() if "камера глубины" in text]) == 1, "прежний черновик убран"
 

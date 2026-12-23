@@ -36,7 +36,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import channel_lib as lib  # noqa: E402
 import channel_studio as cs  # noqa: E402
+import studio_agent_boards as boards  # noqa: E402
+import studio_agent_check as check  # noqa: E402
+import studio_feed_ledger as feed_ledger  # noqa: E402
 import studio_feed_reel as feed_reel  # noqa: E402
+import studio_jobs as jobs  # noqa: E402
+import studio_media as smedia  # noqa: E402
 import studio_progress as sp  # noqa: E402
 import studio_reply as reply  # noqa: E402
 
@@ -73,6 +78,10 @@ _WORKER: dict = {"running": False, "timer": None}  # разбор очереди
 TITLE = 60  # знаков просьбы в индикаторе и ответах
 DRAFTS_SHOWN = 3  # черновиков на обсуждении в задаче агента: целевые и свежие
 DRAFT_MEDIA_MAX = 60 * 1024 * 1024  # байт: медиа черновика копируется в задачу, если не больше
+# Поля черновика о его медиа: у нового медиа не остаётся ни одного прежнего, у прежнего — все
+MEDIA_FIELDS = (
+    "media_path", "media_ref", "media_choice", "feed_studio", "feed_studio_delivered", "last_motion", "agent_job",
+)  # fmt: skip
 
 
 def enabled() -> bool:
@@ -314,21 +323,46 @@ def prepare(job: str, notes: list, files: list, history: list, drafts: list = ()
             shutil.copy2(source, target)
         size = target.stat().st_size if target.exists() else 0
         listed.append({"name": source.name, "caption": item.get("caption") or "", "bytes": size})
-    shown = []
-    for draft in drafts:
-        media = Path(str(draft.get("media_path") or ""))
-        name = ""
-        if media.is_file() and media.stat().st_size <= DRAFT_MEDIA_MAX:
-            (root / "in" / "drafts").mkdir(exist_ok=True)
-            name = f"drafts/{draft['id']}{media.suffix.lower()}"
-            shutil.copy2(media, root / "in" / name)
-            cover = lib.video_cover(media)
-            if cover is not None:
-                shutil.copy2(cover, root / "in" / "drafts" / f"{draft['id']}{lib.COVER_SUFFIX}")
-        shown.append({"id": draft["id"], "title": draft.get("title") or "", "body_html": draft.get("body_html") or "",
-                      "media": name, "targeted": bool(draft.get("targeted"))})  # fmt: skip
+    shown = [_show_draft(root, draft) for draft in drafts]
     (root / "prompt.md").write_text(prompt(job, notes, listed, history, shown), encoding="utf-8")
     return root
+
+
+def _show_draft(root: Path, draft: dict) -> dict:
+    """Черновик в задаче: в in/drafts — копия медиа с обложкой и раскадровка ролика (пути песочницы)."""
+    name = draft["id"]
+    shown = {"id": name, "title": draft.get("title") or "", "body_html": draft.get("body_html") or "",
+             "targeted": bool(draft.get("targeted"))}  # fmt: skip
+    media = smedia.resolve(str(draft.get("media_path") or ""))
+    if media is None or media.stat().st_size > DRAFT_MEDIA_MAX:
+        return shown
+    folder = root / "in" / "drafts"
+    folder.mkdir(exist_ok=True)
+    shown["media"] = f"drafts/{name}{media.suffix.lower()}"
+    shutil.copy2(media, root / "in" / shown["media"])
+    cover = lib.video_cover(media)
+    if cover is not None:
+        shutil.copy2(cover, folder / f"{name}{lib.COVER_SUFFIX}")
+    board = boards.shown(media, root)
+    if board:
+        shown.update(board=f"drafts/{name}{feed_reel.BOARD_SUFFIX}", command=board.get("command"))
+        (root / "in" / shown["board"]).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    made_in = str(draft.get("agent_job") or "")
+    if made_in and (JOBS / made_in).is_dir():
+        shown["job"] = made_in
+    return shown
+
+
+def _how_made(draft: dict, home: str) -> list:
+    """Из чего сделано медиа черновика: поменять в ролике одно слово — не повод собирать его с нуля."""
+    if draft.get("command"):
+        return ["  ролик собран командой; другие слова, клипы, вид или музыка — повтори её с поправкой:",
+                f"  cd /engine && python3 -m feedstudio.cli {draft['command']}"]  # fmt: skip
+    if draft.get("board"):
+        return [f"  раскадровка ролика: {home}/in/{draft['board']} — поправь копию в out/ и собери `render`"]
+    if draft.get("job"):
+        return [f"  медиа сделано в задаче {CONTAINER_JOBS}/{draft['job']}: исходники в её work/ и out/, только читай"]
+    return []
 
 
 def prompt(job: str, notes: list, files: list, history: list, drafts: list = ()) -> str:
@@ -340,11 +374,13 @@ def prompt(job: str, notes: list, files: list, history: list, drafts: list = ())
         lines.append("Черновики на обсуждении (Шифу их видит в чате с кнопками):")
         for draft in drafts:
             mark = " — Шифу говорит о нём" if draft["targeted"] else ""
-            media = f"; медиа: {home}/in/{draft['media']}" if draft["media"] else "; без медиа"
+            media = f"; медиа: {home}/in/{draft['media']}" if draft.get("media") else "; без медиа"
             lines.append(f"- {draft['id']} «{draft['title']}»{mark}{media}")
+            lines += _how_made(draft, home)
             lines.append(f"  текст: {draft['body_html'][:1500]}")
         lines += ["Просьба о черновике — сделай его новый вариант и укажи в post.json \"replaces\": \"<id>\":"
-                  " студия заменит черновик. Без replaces — новый пост.", ""]  # fmt: skip
+                  " студия заменит черновик. Меняешь только текст — поле media не пиши, медиа останется."
+                  " Без replaces — новый пост.", ""]  # fmt: skip
     if notes:
         lines += ["Шифу написал:", *[f"«{note}»" for note in notes], ""]
     if files:
@@ -488,7 +524,7 @@ def _watched(cmd: list, root: Path, quota: Callable, clock, started: float) -> t
 
 
 def collect(root: Path) -> tuple:
-    """(ответ Шифу, черновик или None, проблемы черновика). Читает только out/ задачи."""
+    """(ответ Шифу, черновик или None, проблемы черновика). Читает только out/ и in/ задачи."""
     out = root / "out"
     answer = ""
     if (out / "answer.txt").is_file():
@@ -501,8 +537,11 @@ def collect(root: Path) -> tuple:
         data = json.loads((out / "post.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return answer, None, [f"post.json не читается: {type(exc).__name__}"]
+    if not isinstance(data, dict):
+        return answer, None, ["post.json — не объект {…}"]
     body = str(data.get("body_html") or "").strip()
-    media = _media(out, str(data.get("media") or ""))
+    name = check.media_name(data, root)
+    media = _media(out, name) or _media(root / "in", name)
     first = re.sub(r"<[^>]+>", "", body.splitlines()[0] if body else "")[:90]
     post = {
         "title": str(data.get("title") or "").strip() or first,
@@ -511,8 +550,8 @@ def collect(root: Path) -> tuple:
         "media_path": str(media) if media else "",
         "replaces": str(data.get("replaces") or "").strip(),
     }
-    if data.get("media") and media is None:
-        return answer, post, [f"медиа {data.get('media')} не в out/ задачи или не фото/GIF/видео"]
+    if name and media is None:
+        return answer, post, [f"медиа {name} не в out/ задачи или не фото/GIF/видео"]
     return answer, post, problems(post, root)
 
 
@@ -522,7 +561,7 @@ def _media(folder: Path, name: str) -> Optional[Path]:
         return None
     candidate = Path(name)
     if not candidate.is_absolute():
-        candidate = folder.parent / candidate if candidate.parts[:1] == ("out",) else folder / candidate
+        candidate = folder.parent / candidate if candidate.parts[:1] == (folder.name,) else folder / candidate
     if str(candidate).startswith(CONTAINER_JOBS + "/"):
         candidate = JOBS / Path(str(candidate)[len(CONTAINER_JOBS) + 1:])
     try:
@@ -559,42 +598,61 @@ def deliver(bot, state_path: Path, root: Path, post: dict, out=print, allowed=No
 
     ``replaces`` — id черновика на обсуждении, который агент переделал: тот же id, прежнее сообщение убирается.
     Черновика нет, он не из задачи (``allowed``) или уже не на обсуждении (вышел, отклонён) — новый пост."""
-    post_id = "p" + root.name[1:].replace("-", "")[:8] + "-" + root.name[-4:]
     wanted = post.get("replaces") or ""
     if allowed is not None and wanted not in allowed:
         wanted = ""
     replaced = (cs.st.load_state(state_path).get("posts") or {}).get(wanted) or {}
-    old_message = None
-    if replaced.get("status") == "proposed":
-        post_id, old_message = wanted, replaced.get("message_id")
-    post = {key: value for key, value in post.items() if key != "replaces"}
-    record = dict(post, id=post_id, note=f"агент студии, задача {root.name}", agent_job=root.name)
-    if post.get("media_path"):
-        media_dir = run_dir() / "media" / "agent"
-        media_dir.mkdir(parents=True, exist_ok=True)
-        target = media_dir / f"{post_id}{Path(post['media_path']).suffix.lower()}"
-        shutil.copy2(post["media_path"], target)
-        record["media_path"] = str(target)
-        # без обложки в ленте — случайный первый кадр; у переделанного черновика id прежний, обложка — нет
-        cover, kept = _cover(root, Path(post["media_path"])), target.with_name(target.stem + lib.COVER_SUFFIX)
-        kept.unlink(missing_ok=True)
-        if cover is not None:
-            shutil.copy2(cover, kept)
+    if replaced.get("status") != "proposed":
+        replaced = {}
+    record = {key: value for key, value in post.items() if key not in ("replaces", "media_path")}
+    record.update(id=wanted if replaced else "p" + root.name[1:], note=f"агент студии, задача {root.name}")
+    record.update(_media_fields(root, str(post.get("media_path") or ""), record["id"], replaced))
+    if replaced:
+        return record["id"] if _rework(bot, state_path, replaced, record, out) else ""
     cs.register_post(state_path, record)
     if not cs.send_post(bot, record, cs.SHIFU_CHAT_ID, out=out):
         return ""
     cs.register_post(state_path, record)
-    if old_message:
-        with cs.st.state_transaction(state_path) as state:
-            current = state["posts"][post_id]
-            current["title"] = record["title"]
-            current["message_id"] = record.get("message_id")
-            current.pop("last_motion", None)  # прежний ролик кнопок — не медиа нового варианта
-            if old_message != record.get("message_id"):
-                current.setdefault("old_message_ids", []).append(old_message)
-        if old_message != record.get("message_id"):
-            bot.delete_message(cs.SHIFU_CHAT_ID, old_message)
-    return post_id
+    return record["id"]
+
+
+def _media_fields(root: Path, media: str, post_id: str, replaced: dict) -> dict:
+    """Поля записи о медиа. Медиа то же, что в прежней версии, — все они прежние; новое копируется к медиа студии.
+
+    Рядом с новым роликом ложатся обложка (без неё в ленте — случайный первый кадр) и раскадровка: по ней кнопка
+    «Анимация» меняет оформление, а следующая задача — слова. У переделки имя файла своё: прежняя версия цела."""
+    if not media:
+        return {}
+    source, before = Path(media), smedia.resolve(str(replaced.get("media_path") or ""))
+    if before is not None and filecmp.cmp(before, source, shallow=False):
+        return {key: replaced[key] for key in MEDIA_FIELDS if replaced.get(key)}
+    folder = run_dir() / "media" / "agent"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{post_id}-{root.name[1:]}" if replaced else post_id
+    target = folder / f"{stem}{source.suffix.lower()}"
+    shutil.copy2(source, target)
+    cover, board = _cover(root, source), boards.made(root, source)
+    if cover is not None:
+        shutil.copy2(cover, folder / f"{stem}{lib.COVER_SUFFIX}")
+    if board:
+        path = folder / f"{stem}{feed_reel.BOARD_SUFFIX}"
+        path.write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    fields = {"media_path": str(target), "agent_job": root.name}
+    return fields | {"feed_studio": feed_ledger.from_board(board, str(target))} if board else fields
+
+
+def _rework(bot, state_path: Path, replaced: dict, record: dict, out) -> bool:
+    """Новый вариант вместо прежнего. Не отправился — прежний цел: и сообщение в чате, и запись с её медиа."""
+    fresh = {key: value for key, value in replaced.items() if key not in MEDIA_FIELDS} | record
+    old_id = replaced.get("message_id")
+    if not cs.send_post(bot, fresh, cs.SHIFU_CHAT_ID, out=out):
+        return False
+    if old_id and old_id != fresh.get("message_id"):
+        fresh["old_message_ids"] = [*(replaced.get("old_message_ids") or []), old_id]
+        jobs.retire_message(bot, cs.SHIFU_CHAT_ID, old_id, replaced.get("message_kind"), fresh["id"])
+    fields = {key: fresh.get(key) for key in (*record, *MEDIA_FIELDS)}
+    jobs.save_fields(state_path, fresh["id"], fields | jobs.message_fields(fresh))
+    return True
 
 
 def _refusal(task: dict) -> str:
@@ -661,7 +719,7 @@ def _work(
     progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
     result = run(root, runner, quota)
     answer, post, found = collect(root)
-    if post is not None and found:
+    if found:
         progress.step("Правлю пост по замечаниям проверки")
         with (root / "prompt.md").open("a", encoding="utf-8") as handle_file:
             handle_file.write("\n\n## Проверка нашла в out/post.json — исправь и проверь снова\n")
@@ -671,10 +729,10 @@ def _work(
     made = "есть" if post else "нет"
     code, seconds = result.get("code"), result.get("seconds")
     out(f"[studio-agent] задача {job}: код {code}, {seconds} с, пост {made}, замечаний {len(found)}")
-    if post is None and not answer:
+    if post is None and not answer and not found:
         progress.fail(result.get("reason") or "агент закончил без ответа и без поста")
         return False
-    if post is not None and found:
+    if found:
         progress.fail("пост не прошёл проверку: " + "; ".join(found[:3]))
         if answer:
             cs._say(bot, answer)
