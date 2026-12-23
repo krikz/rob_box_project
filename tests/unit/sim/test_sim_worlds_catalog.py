@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from rob_box_sim.geometry2d import ROBOT_BODY_BOTTOM_Z, Pose2D, clearance
+from rob_box_sim.geometry2d import ROBOT_BODY_BOTTOM_Z, SIM_LIDAR_Z, Pose2D, clearance
 from rob_box_sim.world_sdf import boxes_from_sdf, gap_between, load_world_boxes
 
 from rob_box_sim import worlds_catalog as wc
@@ -63,9 +63,7 @@ def test_low_obstacle_is_below_lidar_but_hits_body():
     boxes = load_world_boxes(WORLDS / "low_obstacle.sdf")
     low = [b for b in boxes if b.height < 0.5]
     assert len(low) == 1
-    # лидар сима: base_link z = r колеса 0.1143, лидар над base_link 0.4765 (rob_box.xacro)
-    lidar_z = 0.1143 + 0.4765
-    assert ROBOT_BODY_BOTTOM_Z < low[0].height < lidar_z
+    assert ROBOT_BODY_BOTTOM_Z < low[0].height < SIM_LIDAR_Z
     # и стоит на прямой от спавна к цели (5, 0)
     assert abs(low[0].cy) < low[0].sy / 2 and 0 < low[0].cx < 5
 

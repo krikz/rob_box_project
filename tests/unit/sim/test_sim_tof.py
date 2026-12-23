@@ -96,15 +96,12 @@ def test_nav2_reads_the_topics_of_the_cloud_node():
 
 
 def test_floor_is_below_the_mark_threshold_of_the_maps():
-    """Высота в картах - от base_footprint, а пол выше него на tof_floor_z: порог - 5 см над полом, не над нулём."""
-    floor = float(re.search(r'<xacro:property name="tof_floor_z" value="([^"]+)"/>', XACRO).group(1))
-    front_axles = re.findall(r'<xacro:wheel name="\w+_front_wheel"[^>]*?origin_xyz="\S+ \S+ (\S+)"', XACRO)
-    assert [float(z) for z in front_axles] == [floor, floor]  # base_link поднят на радиус, а оси колёс - ещё выше
+    """Высота в картах - от base_footprint, он на полу (#6983): ниже 5 см - шум пола."""
     for sources in (
         _costmap(NAV2_OVERLAY, "local_costmap")["voxel_layer"],
         _costmap(NAV2_OVERLAY, "global_costmap")["tof_layer"],
     ):
-        assert 0.05 <= sources["tof_mark"]["min_obstacle_height"] - floor < 0.055
+        assert sources["tof_mark"]["min_obstacle_height"] == 0.05
 
 
 def test_overlay_adds_to_the_layers_of_the_robot_and_drops_none():

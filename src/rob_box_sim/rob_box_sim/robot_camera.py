@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import math
 
-from rob_box_sim.geometry2d import Pose2D
+from rob_box_sim.geometry2d import BASE_LINK_Z, Pose2D
 
 #: Место в ``base_footprint``; смотрит вперёд.
 CAMERA = Pose2D(-0.1079, -0.0002)
-#: Высота над полом, м: радиус колеса и высота камеры над ``base_link``.
-CAMERA_Z = 0.1143 + 0.4567
+#: Высота над полом, м: ``base_link`` над полом и камера над ``base_link``.
+CAMERA_Z = BASE_LINK_Z + 0.4567
 #: Насколько ось поднята над горизонтом, рад: проставка ``camera_mount_tilt_deg`` (#5790).
 CAMERA_TILT = math.radians(15.0)
 #: Поле зрения по горизонтали, рад, и отношение ширины кадра к высоте.

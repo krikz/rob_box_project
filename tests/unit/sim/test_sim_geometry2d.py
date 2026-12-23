@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from rob_box_sim.geometry2d import (
+    BASE_LINK_Z,
     ROBOT_BODY_BOTTOM_Z,
     ROBOT_BODY_TOP_Z,
     ROBOT_FOOTPRINT,
@@ -95,10 +96,11 @@ def test_heights_of_body_and_lidar_match_sim_xacro():
         assert m, pattern
         return float(m.group(1))
 
-    base = number(r'name="wheel_radius" value="([\d.]+)"')
+    base = number(r'name="wheel_radius" value="([\d.]+)"') - number(r'name="axle_z" value="([\d.]+)"')
     height = number(r'<box size="0\.61 0\.605 ([\d.]+)"/>')
     lidar = number(r'<xacro:lidar [^>]*origin_xyz="[-\d.]+ [-\d.]+ ([\d.]+)"')
     lift = number(r'type="gpu_lidar">\s*<pose>0 0 ([\d.]+) 0 0 0</pose>')
+    assert BASE_LINK_Z == pytest.approx(base)
     assert ROBOT_BODY_BOTTOM_Z == pytest.approx(base + 0.243 - height / 2, abs=0.001)
     assert ROBOT_BODY_TOP_Z == pytest.approx(base + 0.243 + height / 2, abs=0.001)
     assert SIM_LIDAR_Z == pytest.approx(base + lidar + lift, abs=0.001)

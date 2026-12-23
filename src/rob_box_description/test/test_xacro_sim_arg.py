@@ -449,14 +449,11 @@ def test_real_robot_urdf_ignores_sim_ceiling_camera():
 TOF_FRONT = {"front_left", "front_right"}
 TOF_REAR = {"rear_left", "rear_right"}
 TOF_SIDES = {"left_front", "left_rear", "right_front", "right_rear"}
-WHEEL_RADIUS_M = 0.1143
 
 
 def _floor(urdf: ET.Element) -> float:
-    """Высота пола в осях base_link: низ передних колёс. Это не base_footprint - тот на 29 мм ниже."""
-    (left, right) = (urdf.find(f"joint[@name='{side}_front_wheel_joint']/origin") for side in ("left", "right"))
-    assert left.get("xyz").split()[2] == right.get("xyz").split()[2]
-    return float(left.get("xyz").split()[2]) - WHEEL_RADIUS_M
+    """Высота пола в осях base_link: на полу лежит base_footprint (test_base_footprint_on_floor.py)."""
+    return -float(urdf.find("joint[@name='base_footprint_joint']/origin").get("xyz").split()[2])
 
 
 def _tof(urdf: ET.Element) -> dict[str, tuple[ET.Element, ET.Element]]:

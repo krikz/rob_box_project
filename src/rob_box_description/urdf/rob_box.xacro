@@ -3,6 +3,10 @@
 	<!-- Переменные - обновлено из Fusion 360 Export -->
 	<xacro:property name="base_size" value="0.4757 0.238 0.1885"/>  <!-- Legacy collision box, use mesh instead -->
 	<xacro:property name="wheel_radius" value="0.1143"/>  <!-- Замер 2026-02-23: 9" колёса с редукторами -->
+	<!-- Ноль base_link - днище из Fusion, а не ось колёс: отверстия под валы в meshes/base_link.stl на 28.9 мм выше
+	     (там же центры сеток колёс). Поэтому над полом base_link на радиус минус эти 28.9 мм (#6983). -->
+	<xacro:property name="axle_z" value="0.0289"/>
+	<xacro:property name="base_link_z" value="${wheel_radius - axle_z}"/>
 	<xacro:property name="wheel_length" value="0.05"/>
 	<xacro:property name="rocker_length" value="0.28934"/>
 	<xacro:property name="rocker_width" value="0.05"/>
@@ -101,12 +105,12 @@
 	</link>
 
 	<!-- Джойнт base_footprint -> base_link БЕЗ ПОВОРОТА -->
-	<!-- base_footprint на уровне пола, base_link поднят на высоту колеса -->
+	<!-- base_footprint на полу: низ колёс, то есть радиус под их осями -->
 	<joint name="base_footprint_joint" type="fixed">
 		<parent link="base_footprint"/>
 		<child link="base_link"/>
 		<!-- БЕЗ ПОВОРОТА - визуал и одометрия должны соответствовать физическому роботу -->
-		<origin xyz="0 0 ${wheel_radius}" rpy="0 0 0"/>
+		<origin xyz="0 0 ${base_link_z}" rpy="0 0 0"/>
 	</joint>
 
 	<!-- Макросы -->
@@ -693,7 +697,7 @@
 		</sensor>
 	</gazebo>
 	</xacro:if>
-	<!-- Сим: дальномеры VL53L5CX у пола (#6972) - видят то, что ниже плоскости лидара (0.59 м): поддоны, коробки.   -->
+	<!-- Сим: дальномеры VL53L5CX у пола (#6972) - видят то, что ниже плоскости лидара (0.56 м): поддоны, коробки.   -->
 	<!-- Только при sim_tof:=2|4|8 (по умолчанию - переменная окружения SIM_TOF; пусто и none - датчиков нет).       -->
 	<!-- 2 - два вперёд, 4 - ещё два назад, 8 - ещё по два на борт. У робота датчиков пока нет: раскладка и цена -   -->
 	<!-- в #6972. Датчик - 8x8 зон, поле 45x45 град, 5 Гц, как у хаба датчиков (rob_box_perception.sensor_hub). Зона -->
@@ -702,16 +706,12 @@
 	<!-- SIM_TOF_HEIGHT - высота над полом, м; SIM_TOF_PITCH_DEG - наклон вниз, град;                                -->
 	<!-- SIM_TOF_RANGE - предел дальности, м (1.3 - серая цель 17 % в темноте по паспорту ST, на 5 клк - 0.8).      -->
 	<!-- Высота 0.15 и наклон 8 - расчёт в docs/research/2026-12-22-low-obstacles-tof.md.                            -->
-	<!-- Пол - не z = 0: оси колёс на 0.0289 выше base_link, а base_link поднят над base_footprint ровно на радиус,  -->
-	<!-- и base_footprint лежит на 29 мм ниже низа колёс (истинная поза в Gazebo: z = -0.0288). Высота датчика       -->
-	<!-- считается от настоящего пола, порог высоты в картах (rob_box_sim/config/nav2/tof.yaml) - с той же поправкой. -->
 	<xacro:arg name="sim_tof" default="$(optenv SIM_TOF none)"/>
 	<xacro:unless value="${'$(arg sim_tof)' in ('', 'none', '2', '4', '8')}">
 	<xacro:property name="tof_unknown" lazy_eval="false" value="${xacro.fatal('SIM_TOF=$(arg sim_tof): есть раскладки 2, 4, 8 и none')}"/>
 	</xacro:unless>
 	<xacro:property name="tof_height" value="$(optenv SIM_TOF_HEIGHT 0.15)"/>
 	<xacro:property name="tof_pitch" value="${radians($(optenv SIM_TOF_PITCH_DEG 8))}"/>
-	<xacro:property name="tof_floor_z" value="0.0289"/>
 	<xacro:property name="tof_rays" value="17"/>
 	<xacro:property name="tof_ray_edge" value="${radians(22.5)}"/>
 	<xacro:macro name="sim_tof_sensor" params="name x y yaw">
@@ -719,7 +719,7 @@
 	<joint name="tof_${name}_joint" type="fixed">
 		<parent link="base_link"/>
 		<child link="tof_${name}"/>
-		<origin xyz="${x} ${y} ${tof_height + tof_floor_z - wheel_radius}" rpy="0 ${tof_pitch} ${yaw}"/>
+		<origin xyz="${x} ${y} ${tof_height - base_link_z}" rpy="0 ${tof_pitch} ${yaw}"/>
 	</joint>
 	<gazebo reference="tof_${name}">
 		<sensor name="tof_${name}_sensor" type="gpu_lidar">

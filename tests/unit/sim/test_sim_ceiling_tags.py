@@ -12,6 +12,7 @@ import pytest
 from rob_box_sim import apriltag_world as aw
 from rob_box_sim import building_floor as bf
 from rob_box_sim import ceiling_tags, stage_people
+from rob_box_sim.geometry2d import BASE_LINK_Z
 
 BUILDING = Path(__file__).resolve().parents[3] / "src/rob_box_sim/worlds/building.sdf"
 
@@ -95,7 +96,7 @@ def _in_frame(tag, x, y, yaw):
     dx, dy = tag["x"] - x, tag["y"] - y
     forward = dx * c + dy * s + 0.170663
     right = -dx * s + dy * c - 0.065
-    scale = (tag["z"] - 0.1143 - 0.4615) / 1351
+    scale = (tag["z"] - BASE_LINK_Z - 0.4615) / 1351
     half = aw.TAG_PLATE_M / 2
     return abs(forward) + half < 240 * scale and abs(right) + half < 320 * scale
 

@@ -3,7 +3,7 @@
 
     retarget_landmarks.py check <база.db> --was "x y z roll pitch yaw" --real "x y z roll pitch yaw"
     retarget_landmarks.py apply <база.db> --was "x y z roll pitch yaw" --real "x y z roll pitch yaw"
-    необязательно: --base-z 0.114 (высота base_link над кадром узлов), --landmark 21 (только эти метки; можно несколько)
+    необязательно: --base-z 0.085 (высота base_link над кадром узлов), --landmark 21 (только эти метки; можно несколько)
 
 Когда нужно. Позу метки узел rtabmap пишет в базу через TF камеры: камера видит метку в своих осях, TF переводит
 это в корпус. Если при съёмке TF камеры не совпадал с тем, как камера стояла на самом деле, поза метки в базе
@@ -15,7 +15,8 @@
     --was     поза camera_link в base_link, через которую узел считал метки при съёмке (URDF тогда):
               x y z — метры, roll pitch yaw — радианы (как origin в xacro);
     --real    где камера при съёмке стояла на самом деле — в тех же единицах;
-    --base-z  высота base_link над кадром узлов карты (frame_id rtabmap — base_footprint), по умолчанию 0.114 м.
+    --base-z  высота base_link над кадром узлов карты (frame_id rtabmap — base_footprint), по умолчанию 0.085 м.
+              Карта снята до поправки base_footprint (#6983) — 0.114: он тогда лежал на 29 мм ниже пола.
 
 Поправка связи узел → метка: T' = Z · T_real · T_was⁻¹ · Z⁻¹ · T, где Z — сдвиг base_footprint → base_link.
 Что камера измерила в своих осях, не меняется — меняется только TF, через который это перевели в корпус.
@@ -49,8 +50,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 LANDMARK_LINK_TYPE = 8
 #: Преобразование в ``Link.transform``: матрица 3x4 построчно, 12 float32.
 TRANSFORM_BYTES = 48
-#: Высота base_link над base_footprint у РОББОКСа (URDF): кадр узлов карты — base_footprint.
-DEFAULT_BASE_Z = 0.114
+#: Высота base_link над base_footprint у РОББОКСа (URDF): кадр узлов карты — base_footprint. До #6983 была 0.114.
+DEFAULT_BASE_Z = 0.085
 #: Столбцы ``Admin`` с кэшем графа и сетки — тот же список, что у ``repair_unclosed_db.py``.
 ADMIN_CACHE_COLUMNS = (
     "opt_cloud",

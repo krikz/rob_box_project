@@ -36,6 +36,8 @@ _spec.loader.exec_module(retarget)
 #: URDF робота с #5859 (камера на проставке 15°) и крепление до проставки — как 16.12.2026, когда снимали карту.
 URDF_SPACER = "-0.1079 -0.0002 0.4567 0 -0.2617993877991494 0"
 LEVEL_MOUNT = "-0.115772 -0.000238 0.4595 0 0 0"
+#: Высота base_link над base_footprint, с которой карту сняли: до #6983 base_footprint лежал на 29 мм ниже пола.
+MAP_BASE_Z = "0.114"
 #: Связь узел 1 → метка 21 с карты комнаты робота (Link, тип 8), построчно 3x4.
 ROBOT_LINK = (0.003, 0.948, -0.319, 1.192, -1.0, 0.007, 0.013, -0.21, 0.014, 0.319, 0.948, 1.112)
 INFORMATION = struct.pack("<36d", *[float(index) for index in range(36)])
@@ -101,7 +103,8 @@ def translation(blob: bytes) -> Tuple[float, float, float]:
 
 
 def run(database: Path, command: str = "apply", *extra: str) -> int:
-    return retarget.main([command, str(database), "--was", URDF_SPACER, "--real", LEVEL_MOUNT, *extra])
+    poses = ["--was", URDF_SPACER, "--real", LEVEL_MOUNT, "--base-z", MAP_BASE_Z]
+    return retarget.main([command, str(database), *poses, *extra])
 
 
 def test_robot_link_lands_where_the_camera_sees_the_tag_now(tmp_path: Path) -> None:

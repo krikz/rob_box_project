@@ -139,7 +139,8 @@ def test_the_real_robot_stands_on_the_floor_and_fits_its_hull():
     tris, rgb = cr.robot_mesh(cr.URDF)
     low, high = tris.reshape(-1, 3).min(axis=0), tris.reshape(-1, 3).max(axis=0)
     assert len(tris) == len(rgb) > 5000
-    assert 0 <= low[2] < 0.05 and 0.4 < high[2] < 0.9
+    assert abs(low[2]) < cr.MESH_CELL_M, "колёса — на нуле base_footprint (#6983); мельче клетки сетка упрощена"
+    assert 0.4 < high[2] < 0.9
     hull = ROBOT_FOOTPRINT
     assert np.allclose([low[0], high[0], low[1], high[1]], [hull.x_min, hull.x_max, hull.y_min, hull.y_max], atol=0.01)
 
