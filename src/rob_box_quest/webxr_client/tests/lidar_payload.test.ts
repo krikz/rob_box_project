@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseLidar2d, scanToFloorPoints, LidarParseError } from "../src/scene/lidar_payload";
+import { LIDAR_OFFSET_Z_M, parseLidar2d, scanToFloorPoints, LidarParseError } from "../src/scene/lidar_payload";
 
 function buildScan(opts: {
   angle_min: number;
@@ -145,9 +145,11 @@ describe("parseLidar2d", () => {
     const pts = scanToFloorPoints(scan);
     expect(pts.length).toBe(1);
     // ROS a=0 — прямо перед роботом. В сцене «вперёд» = −Z (там экран-стена),
-    // поэтому луч 3 м должен лечь в (0, −3), а не в (3, 0) вправо от оператора.
+    // поэтому луч 3 м ложится перед оператором, а не в (3, 0) вправо от него.
+    // Лидар стоит позади центра робота: до стены от центра на столько же ближе.
     expect(pts[0].x).toBeCloseTo(0, 5);
-    expect(pts[0].z).toBeCloseTo(-3.0, 5);
+    expect(pts[0].z).toBeCloseTo(-3.0 + LIDAR_OFFSET_Z_M, 5);
+    expect(pts[0].range).toBeCloseTo(3.0, 5);
   });
 
   it("maps the left ray to scene −X (to the operator's left)", () => {
@@ -166,7 +168,7 @@ describe("parseLidar2d", () => {
     );
     const pts = scanToFloorPoints(scan);
     expect(pts[0].x).toBeCloseTo(-2.0, 5);
-    expect(pts[0].z).toBeCloseTo(0, 5);
+    expect(pts[0].z).toBeCloseTo(LIDAR_OFFSET_Z_M, 5);
   });
 
   it("maps the right ray to scene +X", () => {
@@ -185,7 +187,7 @@ describe("parseLidar2d", () => {
     );
     const pts = scanToFloorPoints(scan);
     expect(pts[0].x).toBeCloseTo(2.0, 5);
-    expect(pts[0].z).toBeCloseTo(0, 5);
+    expect(pts[0].z).toBeCloseTo(LIDAR_OFFSET_Z_M, 5);
   });
 });
 // --- Цветовая шкала оверлея (видимость на тёмном фоне мостика) ---
