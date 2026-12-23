@@ -1,0 +1,28 @@
+# Оверлей docker/sim/compose.yaml для слежения за человеком (#6080). Запускает его docker/sim/run_follow_bench.sh.
+#
+# Навигация, сеть и конфиги — как у compose.yaml. Отличия:
+#   * /maps rtabmap и nav2 — каталог прогона на хосте: карту мира снимают один раз, её копию берёт каждый прогон;
+#   * follow — rob_box_sim.follow_bench и расчёт цели тула follow_person (rob_box_mcp_tools) из чекаута.
+# Человека ставит SIM_PERSON (compose.yaml).
+
+services:
+  rtabmap:
+    volumes:
+      - ${SIM_RESULTS_DIR:?SIM_RESULTS_DIR — каталог прогона}/maps:/maps
+    # rtabmap пишет базу при остановке: срок — как у сервиса робота (docker/main/docker-compose.yaml, #5312).
+    stop_grace_period: 150s
+
+  nav2:
+    volumes:
+      - ${SIM_RESULTS_DIR:?SIM_RESULTS_DIR — каталог прогона}/maps:/maps:ro
+
+  follow:
+    # Образ, сеть, sim time, миры и пользователь хоста — как у стенда; команду даёт run_follow_bench.sh.
+    extends:
+      file: compose.yaml
+      service: bench
+    container_name: ${SIM_PREFIX:-rob-box-sim}-follow
+    volumes:
+      - ../../src/rob_box_sim/rob_box_sim:/follow/rob_box_sim:ro
+      - ../../src/rob_box_sim/scenarios:/follow/scenarios:ro
+      - ../../src/rob_box_mcp_tools/rob_box_mcp_tools:/follow/rob_box_mcp_tools:ro

@@ -32,6 +32,9 @@ gz_ros2_control и spawn берут URDF у него, а не у ``/robot_state_
 Дальномеры у пола (``SIM_TOF=2|4|8`` в окружении, #6972): мост облаков датчиков и rob_box_sim.tof_cloud — цели и
 свободные лучи для карт Nav2. В HIL их нет: карты строит nav2 робота, а кадров ``tof_*`` в его URDF нет.
 
+Человек (``SIM_PERSON=x,y`` в окружении, #6080): столб config/person.sdf перед роботом и мост его скорости и
+истинного места - стенд слежения rob_box_sim.follow_bench. В HIL его нет.
+
 Съёмка (#5773): при ``SIM_CHASE_CAMERA=true`` в окружении (оверлей docker/sim/compose.stage.yaml) в сим-URDF есть
 камера за роботом, и launch держит подписчика на её тему - без него сенсор не рендерит и кадров не пишет.
 
@@ -63,6 +66,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 from rob_box_sim.clock_relay import RAW_TOPIC as CLOCK_RAW_TOPIC
 from rob_box_sim.stage_camera import CHASE_CAMERA_TOPIC, chase_camera_enabled
+from rob_box_sim.walking_person import spawn_point
 from rob_box_sim.hil import (
     SIM_NAMESPACE,
     SIM_ROBOT_DESCRIPTION_TOPIC,
@@ -293,6 +297,35 @@ def generate_launch_description():
     )
     chase_actions = [chase_subscriber] if chase_camera_enabled(os.environ) else []
 
+    # Человек стенда слежения (#6080): где он стоит на старте - SIM_PERSON, ведёт его follow_bench.
+    person_at = spawn_point(os.environ)
+    person_actions = [] if person_at is None else [
+        Node(
+            package="ros_gz_sim",
+            executable="create",
+            name="person_spawn",
+            output="screen",
+            arguments=[
+                "-file", os.path.join(sim_share, "config", "person.sdf"),
+                "-name", "person",
+                "-x", str(person_at[0]),
+                "-y", str(person_at[1]),
+            ],
+            condition=UnlessCondition(hil),
+        ),
+        Node(
+            package="ros_gz_bridge",
+            executable="parameter_bridge",
+            name="person_bridge",
+            output="screen",
+            parameters=[{
+                "config_file": os.path.join(sim_share, "config", "bridge_person.yaml"),
+                "use_sim_time": False,
+            }],
+            condition=UnlessCondition(hil),
+        ),
+    ]
+
     def spawner(name):
         return Node(
             package="controller_manager",
@@ -382,6 +415,7 @@ def generate_launch_description():
         clock_relay,
         sim_rsp,
         *chase_actions,
+        *person_actions,
         spawn,
         RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=[jsb])),
         RegisterEventHandler(OnProcessExit(target_action=jsb, on_exit=[ddc])),

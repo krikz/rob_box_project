@@ -1,0 +1,14 @@
+# ros_gz_bridge человека стенда слежения (#6080): sim.launch.py поднимает его при SIM_PERSON=x,y, вместе с моделью
+# config/person.sdf. Скорость даёт rob_box_sim.follow_bench, истина нужна ему же: по ней считается отставание робота.
+---
+- ros_topic_name: /sim/person/cmd_vel
+  gz_topic_name: /model/person/cmd_vel
+  ros_type_name: geometry_msgs/msg/Twist
+  gz_type_name: gz.msgs.Twist
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /sim/person/odom
+  gz_topic_name: /model/person/odom
+  ros_type_name: nav_msgs/msg/Odometry
+  gz_type_name: gz.msgs.Odometry
+  direction: GZ_TO_ROS
