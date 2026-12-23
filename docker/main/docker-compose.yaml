@@ -176,7 +176,8 @@ services:
       # в минуту, 150 МБ в сутки на карту памяти и в Loki (замер на роботе 10.12.2026). Потерю одометрии узел
       # пишет WARN. info нужен, когда задержки одометрии разбирают по журналу (#5317): RTABMAP_ODOM_LOG_LEVEL=info
       # в .env и пересоздать сервис, на стенде — в окружении сервиса rtabmap добавочным файлом compose.
-      # Узел rtabmap остаётся на INFO: его строки «rtabmap (N): Rate=…» читаем из Loki.
+      # Узел rtabmap остаётся на INFO: строки «rtabmap (N): Rate=…» нужны для замеров. Все они — на плате
+      # (docker logs rtabmap), в Loki идёт каждая сотая (ADR-0180).
       - RTABMAP_ODOM_LOG_LEVEL=${RTABMAP_ODOM_LOG_LEVEL:-warn}
       # Заслонка меток (#5404): в режиме съёмки узел с меткой rtabmap оставляет в карте всегда, и робот,
       # стоящий в виду метки, добавлял узел каждую секунду (10.12.2026: 223 узла за 243 с из одной точки).
@@ -607,7 +608,7 @@ services:
 
   # non-ROS service: мониторинговый агент (profile: monitoring).
   # Не использует ROS/Zenoh, depends_on: zenoh-router не требуется.
-  # cAdvisor - мониторинг контейнеров (CPU, память, сеть)
+  # cAdvisor - мониторинг контейнеров (CPU, память)
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.52.1
     container_name: cadvisor
@@ -629,9 +630,11 @@ services:
       - '--housekeeping_interval=30s'
       - '--docker_only=true'
       - '--store_container_labels=false'
+      # Только CPU и память (ADR-0180): остального никто не читает, а выдача уходит с робота на площадку по радио.
+      # Сеть cAdvisor показал бы каждому контейнеру одну и ту же — счётчики платы: все сидят в сети хоста.
+      - '--enable_metrics=cpu,memory'
     restart: unless-stopped
 
-  # Promtail - сбор логов из Docker контейнеров и отправка на машину мониторинга
   # Teleoperation - джойстик управление роботом через SBUS
   teleop:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
@@ -808,6 +811,7 @@ services:
 
   # non-ROS service: Loki log shipper (profile: monitoring).
   # Не использует ROS/Zenoh, depends_on: zenoh-router не требуется.
+  # Promtail - сбор логов из Docker контейнеров и отправка на машину мониторинга
   promtail:
     image: grafana/promtail:3.6.11  # #3659: клиент Docker API согласуется с демоном (2.9.2 жёстко 1.42 < min 1.44 на Docker 29)
     container_name: promtail
@@ -816,6 +820,7 @@ services:
     network_mode: host
     environment:
       - LOKI_HOST=${LOKI_HOST:-192.168.2.122}
+      - ROBOT_ID=${ROBOT_ID}  # метка robot у каждой строки журнала (ADR-0180)
     volumes:
       - ./config/monitoring/promtail-config.yaml:/etc/promtail/config.yml:ro
       - /var/log:/var/log:ro

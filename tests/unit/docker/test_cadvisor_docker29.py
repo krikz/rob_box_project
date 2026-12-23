@@ -1,45 +1,45 @@
-"""Guard #3664 п.2: cAdvisor должен видеть контейнеры на Docker 29 (containerd snapshotter).
+"""cAdvisor на трёх платах: видит контейнеры (#3664 п.2) и отдаёт только то, что читаем (#5595, ADR-0180).
 
-cAdvisor <= 0.52.1 ищет слой контейнера в image/overlayfs/layerdb/mounts, а на Docker 29
-с containerd image store (Vision, Sound) там пусто: поконтейнерных метрик нет
-(google/cadvisor#3709, исправлено в 0.54.0). Проверяем сами compose-файлы: версия образа
-и тома, без которых cAdvisor не читает ни cgroup, ни /var/lib/docker.
+Видит контейнеры. cAdvisor <= 0.52.1 ищет слой контейнера в image/overlayfs/layerdb/mounts, а на Docker 29
+с containerd image store (Vision, Sound) там пусто: поконтейнерных метрик нет (google/cadvisor#3709, исправлено
+в 0.54.0). Проверяем сами compose-файлы: версия образа и тома, без которых cAdvisor не читает ни cgroup, ни
+/var/lib/docker.
 
-#5595: на том же хранилище cAdvisor ради метрики ``disk`` обходит корень каждого контейнера со всеми
-слоями образа. Замер 12.12.2026: 13,5 % ядра и 726 МиБ кеша ядра на Sound Pi, 8,9 % и 338 МиБ на
-Vision Pi; на Main Pi (overlay2) — 0,6 % и 0 МиБ. Второй cAdvisor на Vision Pi с выключенной ``disk``
-за те же 265 с взял 0,49 с процессора против 22,46 с.
+Отдаёт только CPU и память. Две причины:
+
+* Выдача уходит с робота на площадку по радио (ADR-0180). Замер 23.12.2026, три платы за один опрос, gzip: со
+  списком по умолчанию 49 040 байт, с cpu и memory — 24 469. Сеть тоже лишняя: контейнеры сидят в сети хоста, и
+  cAdvisor показал бы каждому одни и те же счётчики платы.
+* Метрика ``disk`` на хранилище образов containerd обходит корень каждого контейнера со всеми слоями образа
+  (#5595). Замер 12.12.2026: 13,5 % ядра и 726 МиБ кеша ядра на Sound Pi, 8,9 % и 338 МиБ на Vision Pi; на
+  Main Pi (overlay2) — 0,6 % и 0 МиБ. Второй cAdvisor на Vision Pi без ``disk`` за те же 265 с взял 0,49 с
+  процессора против 22,46 с.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+ROLES = ("main", "vision", "sound")
 DOCKER29_ROLES = ("vision", "sound")  # на них Docker 29 + containerd snapshotter (измерено 09.11)
 FIXED_IN = (0, 54, 0)
 REQUIRED_MOUNTS = ("/:/rootfs:ro", "/var/run:/var/run:ro", "/sys:/sys:ro", "/var/lib/docker/:/var/lib/docker:ro")
-#: Что cAdvisor v0.60.6 выключает сам (`cadvisor --help`, ключ -disable_metrics). Ключ в compose заменяет этот
-#: список целиком: имя, которое в нём забыли, включается.
-DEFAULT_DISABLED = (
-    "advtcp",
-    "cpu_topology",
-    "cpuset",
-    "hugetlb",
-    "memory_numa",
-    "process",
-    "referenced_memory",
-    "resctrl",
-    "sched",
-    "tcp",
-    "udp",
+MONITORING_CONFIG = REPO_ROOT / "docker" / "monitoring" / "config"
+#: Кто читает ряды cAdvisor: панели и правила площадки, ТАРС, панель капитана.
+READERS = (
+    *sorted(MONITORING_CONFIG.rglob("*.json")),
+    *sorted(MONITORING_CONFIG.rglob("*.yml")),
+    REPO_ROOT / "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/operator_admin.py",
+    REPO_ROOT / "src/rob_box_supervisor/rob_box_supervisor/metrics_source.py",
 )
-#: Метрики, которые читают дашборды, проверки и скрипты репозитория: container_cpu_usage_seconds_total,
-#: container_memory_working_set_bytes, container_network_receive_bytes_total и соседние.
-METRICS_IN_USE = ("cpu", "memory", "network")
+#: Эти ряды cAdvisor отдаёт всегда, остальные — по ключу --enable_metrics.
+ALWAYS_EXPORTED = {"container_last_seen", "container_start_time_seconds"}
+SECONDS = {"s": 1, "m": 60, "h": 3600}
 
 
 def _cadvisor(role: str) -> dict:
@@ -52,10 +52,13 @@ def _version(image: str) -> tuple[int, ...]:
     return tuple(int(p) for p in tag.lstrip("v").split("."))
 
 
-def _disabled_metrics(role: str) -> list[str]:
-    flags = [arg for arg in _cadvisor(role)["command"] if arg.startswith("--disable_metrics=")]
-    assert len(flags) <= 1, f"{role}: ключ --disable_metrics задан {len(flags)} раза — действует последний"
-    return flags[0].split("=", 1)[1].split(",") if flags else []
+def _seconds(duration: str) -> int:
+    return int(duration[:-1]) * SECONDS[duration[-1]]
+
+
+def _robot_scrape_interval() -> str:
+    prometheus = yaml.safe_load((MONITORING_CONFIG / "prometheus.yml").read_text(encoding="utf-8"))
+    return next(job for job in prometheus["scrape_configs"] if job["job_name"] == "robot")["scrape_interval"]
 
 
 @pytest.mark.parametrize("role", DOCKER29_ROLES)
@@ -69,7 +72,7 @@ def test_cadvisor_image_comes_from_registry_that_has_fixed_versions(role: str) -
     assert _cadvisor(role)["image"].startswith("ghcr.io/google/cadvisor:")
 
 
-@pytest.mark.parametrize("role", (*DOCKER29_ROLES, "main"))
+@pytest.mark.parametrize("role", ROLES)
 def test_cadvisor_mounts_what_it_needs_to_see_containers(role: str) -> None:
     svc = _cadvisor(role)
     for mount in REQUIRED_MOUNTS:
@@ -77,34 +80,48 @@ def test_cadvisor_mounts_what_it_needs_to_see_containers(role: str) -> None:
     assert "--docker_only=true" in svc["command"]
 
 
-@pytest.mark.parametrize("role", (*DOCKER29_ROLES, "main"))
-def test_cadvisor_on_containerd_storage_does_not_walk_container_roots(role: str) -> None:
-    """Версия для хранилища containerd (>= 0.54) идёт с выключенной метрикой disk (#5595).
+@pytest.mark.parametrize("role", ROLES)
+def test_cadvisor_exports_only_cpu_and_memory(role: str) -> None:
+    """``--enable_metrics`` включает ровно названное и отменяет ``--disable_metrics``."""
+    chosen = [arg for arg in _cadvisor(role)["command"] if re.match(r"--(enable|disable)_metrics\b", arg)]
 
-    Main Pi сейчас на overlay2 и cAdvisor 0.52.1: там обходится только слой записи контейнера. Когда плату
-    переведут на новое хранилище и поднимут версию cAdvisor, это правило потребует ключ и у неё.
-    """
-    if _version(_cadvisor(role)["image"]) < FIXED_IN:
-        pytest.skip(f"{role}: cAdvisor до 0.54 хранилище containerd не читает и корни контейнеров не обходит")
-    assert "disk" in _disabled_metrics(role), (
-        f"{role}: без disk в --disable_metrics cAdvisor раз в минуту обходит корень каждого контейнера: "
-        "9–13 % ядра и сотни МиБ кеша ядра на плате"
+    assert chosen == ["--enable_metrics=cpu,memory"], (
+        f"{role}: {chosen}. Новая метрика едет с робота по радио при каждом опросе — нужна ли она всегда, решает "
+        "ADR-0180; disk на хранилище containerd к тому же обходит корни всех контейнеров (#5595)"
     )
 
 
-@pytest.mark.parametrize("role", (*DOCKER29_ROLES, "main"))
-def test_disabling_metrics_keeps_the_default_list_and_the_metrics_in_use(role: str) -> None:
-    disabled = _disabled_metrics(role)
-    if not disabled:
-        pytest.skip(f"{role}: ключа --disable_metrics нет, действует список cAdvisor по умолчанию")
-    forgotten = sorted(set(DEFAULT_DISABLED) - set(disabled))
-    assert not forgotten, f"{role}: ключ заменяет список по умолчанию целиком; не названы: {forgotten}"
-    assert not set(METRICS_IN_USE) & set(disabled), f"{role}: выключены метрики, которые читает репозиторий"
-    assert len(disabled) == len(set(disabled)), f"{role}: имя повторяется: {disabled}"
+def test_readers_ask_only_for_the_series_cadvisor_exports() -> None:
+    """Панель или правило по выключенной метрике не падает, а молча остаётся пустой."""
+    asked: dict[str, str] = {}
+    for path in READERS:
+        for name in re.findall(r"\bcontainer_[a-z_]+_(?:total|bytes|seconds|seen)\b", path.read_text(encoding="utf-8")):
+            asked.setdefault(name, path.relative_to(REPO_ROOT).as_posix())
+
+    assert "container_cpu_usage_seconds_total" in asked, "ни одного запроса к cAdvisor не нашлось: тест смотрит мимо"
+    missing = {
+        name: reader
+        for name, reader in asked.items()
+        if name not in ALWAYS_EXPORTED and not name.startswith(("container_cpu_", "container_memory_"))
+    }
+    assert not missing, f"cAdvisor этого не отдаёт (--enable_metrics=cpu,memory): {missing}"
 
 
-def test_both_boards_with_containerd_storage_carry_the_rule() -> None:
-    """Правило не должно выродиться в пропуск: на Vision Pi и Sound Pi оно действует сейчас."""
-    for role in DOCKER29_ROLES:
-        assert _version(_cadvisor(role)["image"]) >= FIXED_IN
-        assert "disk" in _disabled_metrics(role)
+@pytest.mark.parametrize("role", ROLES)
+def test_robot_is_not_scraped_more_often_than_cadvisor_updates(role: str) -> None:
+    housekeeping = [arg.split("=", 1)[1] for arg in _cadvisor(role)["command"] if "--housekeeping_interval=" in arg]
+
+    assert housekeeping == [_robot_scrape_interval()], "опрос чаще обновления повторяет по радио те же числа"
+
+
+def test_rate_windows_hold_enough_scrapes() -> None:
+    """``rate()`` по окну, где меньше двух точек, пуст: один пропущенный опрос — и дыра. Держим четыре."""
+    shortest = 4 * _seconds(_robot_scrape_interval())
+    short = [
+        (path.relative_to(REPO_ROOT).as_posix(), window)
+        for path in READERS
+        for window in re.findall(r"rate\(container_[^\[]*\[(\d+[smh])\]", path.read_text(encoding="utf-8"))
+        if _seconds(window) < shortest
+    ]
+
+    assert not short, f"окно короче {shortest} с: {short}"

@@ -213,10 +213,13 @@ rate(container_cpu_usage_seconds_total{container_label_logging="promtail"}[5m]) 
 container_memory_usage_bytes{container_label_logging="promtail"} / 1024 / 1024
 ```
 
-### Network throughput (MB/s)
+### Сеть платы (кбит/с)
 
-```promql
-rate(container_network_receive_bytes_total[5m]) / 1024 / 1024
+cAdvisor отдаёт только процессор и память ([ADR-0180](../adr/0180-observability-budget-over-radio.md)). Обмен сетевых
+карт платы — в строке `board: …` агента здоровья, источник `Loki`:
+
+```logql
+avg_over_time({container=~"health-agent.*"} |= "board: " | regexp "eth=(?P<rx>[0-9]+)/" | unwrap rx | __error__="" [5m]) by (host)
 ```
 
 ## 🛑 Выключение мониторинга
@@ -251,24 +254,27 @@ docker volume rm main_prometheus-data main_loki-data main_grafana-data
 
 ## 📈 Потребление ресурсов
 
+Столбец «Сеть» — измерено 23.12.2026, в покое и когда робот говорит и играет музыку
+([ADR-0180](../adr/0180-observability-budget-over-radio.md)).
+
 ### Main Pi (полный стек)
 
 | Сервис     | RAM (idle) | RAM (active) | CPU (avg) | Сеть         |
 |------------|------------|--------------|-----------|--------------|
 | cAdvisor   | ~50 MB     | ~80 MB       | 1-2%      | -            |
-| Prometheus | ~100 MB    | ~200 MB      | 2-3%      | 10-50 KB/s   |
+| Prometheus | ~100 MB    | ~200 MB      | 2-3%      | ≈8 кбит/с    |
 | Loki       | ~50 MB     | ~100 MB      | 1-2%      | -            |
-| Promtail   | ~20 MB     | ~40 MB       | 0.5-1%    | 50-200 KB/s  |
+| Promtail   | ~20 MB     | ~40 MB       | 0.5-1%    | 0,4–0,7 кбит/с |
 | Grafana    | ~100 MB    | ~150 MB      | 1-2%      | -            |
-| **ИТОГО**  | **~320 MB**| **~570 MB**  | **5-10%** | **60-250 KB/s** |
+| **ИТОГО**  | **~320 MB**| **~570 MB**  | **5-10%** | **≈8,5 кбит/с** |
 
 ### Vision Pi (легкий стек)
 
 | Сервис     | RAM (idle) | RAM (active) | CPU (avg) | Сеть         |
 |------------|------------|--------------|-----------|--------------|
 | cAdvisor   | ~50 MB     | ~80 MB       | 1-2%      | -            |
-| Promtail   | ~20 MB     | ~40 MB       | 0.5-1%    | 50-200 KB/s  |
-| **ИТОГО**  | **~70 MB** | **~120 MB**  | **1.5-3%**| **50-200 KB/s** |
+| Promtail   | ~20 MB     | ~40 MB       | 0.5-1%    | 0,7–1,0 кбит/с |
+| **ИТОГО**  | **~70 MB** | **~120 MB**  | **1.5-3%**| **0,7–1,0 кбит/с** |
 
 ## ⚠️ Важные замечания
 
@@ -286,7 +292,7 @@ docker volume rm main_prometheus-data main_loki-data main_grafana-data
    - Grafana → Configuration → Users → admin → Change Password
 
 4. **Производительность:** При высокой нагрузке увеличьте интервалы:
-   - `scrape_interval: 30s` в prometheus.yml (было 15s)
+   - `scrape_interval` задания `robot` в `docker/monitoring/config/prometheus.yml` (сейчас 30s)
    - `--housekeeping_interval=60s` для cAdvisor (было 30s)
 
 ## 📚 Дополнительная документация

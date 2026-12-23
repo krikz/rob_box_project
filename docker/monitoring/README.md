@@ -247,9 +247,15 @@ rate(container_cpu_usage_seconds_total[5m]) * 100
 
 # Memory usage (MB)
 container_memory_usage_bytes / 1024 / 1024
+```
 
-# Network throughput
-rate(container_network_receive_bytes_total[5m]) / 1024 / 1024
+Других рядов у cAdvisor нет: ключ `--enable_metrics=cpu,memory` оставляет только процессор и память
+([ADR-0180](../../docs/adr/0180-observability-budget-over-radio.md)). Сеть, память и нагрузку каждой платы раз в
+минуту пишет в журнал агент здоровья — строка `board: …`, источник `Loki`:
+
+```logql
+# Отдача провода каждой платы, кбит/с
+avg_over_time({container=~"health-agent.*"} |= "board: " | regexp "eth=[0-9]+/(?P<tx>[0-9]+)kbps" | unwrap tx | __error__="" [5m]) by (host)
 ```
 
 ### Просмотр трейсов (OpenTelemetry, issue #1234)
@@ -542,7 +548,9 @@ echo "LOKI_HOST=<новый-IP>" >> .env
 ./scripts/enable_monitoring.sh
 ```
 
-**Примечание:** Promtail настроен с автоматическими повторными попытками (до 10 раз с экспоненциальной задержкой до 5 минут). Если сервер Loki станет доступен позже, Promtail автоматически переподключится и начнёт отправлять логи.
+**Примечание:** без связи с Loki promtail повторяет отправку, пока та не пройдёт: пауза растёт до минуты, числа
+попыток нет. Дальше он в это время не читает; строки ждут на плате — в журналах docker (до 200 МБ на контейнер) и в
+`/var/log`. Связь вернулась — журнал догоняет сам, время строк остаётся своим.
 
 ### Проблема: Низкая производительность или высокая нагрузка
 
@@ -550,11 +558,12 @@ echo "LOKI_HOST=<новый-IP>" >> .env
 
 **Решение:**
 
-1. Увеличьте интервал scraping в `config/prometheus.yml`:
+1. Увеличьте интервал scraping в `config/prometheus.yml`. Плюс к этому задайте окно `rate()` в панелях и у ТАРС не
+   короче четырёх опросов (сторож — `tests/unit/docker/test_cadvisor_docker29.py`):
 ```yaml
 scrape_configs:
-  - job_name: 'cadvisor-main'
-    scrape_interval: 30s  # Вместо 15s
+  - job_name: 'robot'
+    scrape_interval: 60s  # Вместо 30s
 ```
 
 2. Уменьшите retention period:

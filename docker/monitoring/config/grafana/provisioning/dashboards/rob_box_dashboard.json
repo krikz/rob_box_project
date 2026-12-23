@@ -970,8 +970,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "Prometheus"
+        "type": "loki",
+        "uid": "Loki"
       },
       "fieldConfig": {
         "defaults": {
@@ -1018,13 +1018,13 @@
               }
             ]
           },
-          "unit": "Bps"
+          "unit": "Kbits"
         },
         "overrides": [
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/.*TX.*/"
+              "options": "/.*\u043e\u0442\u0434\u0430\u0447\u0430.*/"
             },
             "properties": [
               {
@@ -1058,30 +1058,54 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "Prometheus"
+            "type": "loki",
+            "uid": "Loki"
           },
-          "expr": "rate(container_network_receive_bytes_total{job=\"cadvisor-main\",name=~\".+\"}[5m])",
-          "legendFormat": "{{name}} RX",
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"main-pi\"} |= \"board: \" | regexp \"eth=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap rx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "\u043f\u0440\u043e\u0432\u043e\u0434, \u043f\u0440\u0438\u0451\u043c",
+          "queryType": "range",
           "refId": "A"
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "Prometheus"
+            "type": "loki",
+            "uid": "Loki"
           },
-          "expr": "rate(container_network_transmit_bytes_total{job=\"cadvisor-main\",name=~\".+\"}[5m])",
-          "legendFormat": "{{name}} TX",
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"main-pi\"} |= \"board: \" | regexp \"eth=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap tx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "\u043f\u0440\u043e\u0432\u043e\u0434, \u043e\u0442\u0434\u0430\u0447\u0430",
+          "queryType": "range",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"main-pi\"} |= \"board: \" | regexp \"wifi=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap rx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "Wi-Fi, \u043f\u0440\u0438\u0451\u043c",
+          "queryType": "range",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"main-pi\"} |= \"board: \" | regexp \"wifi=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap tx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "Wi-Fi, \u043e\u0442\u0434\u0430\u0447\u0430",
+          "queryType": "range",
+          "refId": "D"
         }
       ],
-      "title": "Main Pi - \u0421\u0435\u0442\u044c \u043f\u043e \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430\u043c",
-      "type": "timeseries"
+      "title": "Main Pi - \u0421\u0435\u0442\u044c \u043f\u043b\u0430\u0442\u044b",
+      "type": "timeseries",
+      "description": "\u041e\u0431\u043c\u0435\u043d \u0441\u0435\u0442\u0435\u0432\u044b\u0445 \u043a\u0430\u0440\u0442 \u043f\u043b\u0430\u0442\u044b, \u0441\u0440\u0435\u0434\u043d\u0435\u0435 \u0437\u0430 \u043c\u0438\u043d\u0443\u0442\u0443, \u0438\u0437 \u0441\u0442\u0440\u043e\u043a \u0430\u0433\u0435\u043d\u0442\u0430 \u00abboard: \u2026\u00bb (ADR-0180). \u041f\u0440\u043e\u0432\u043e\u0434 \u2014 \u044d\u0442\u043e \u0438 \u043e\u0431\u043c\u0435\u043d \u043c\u0435\u0436\u0434\u0443 \u043f\u043b\u0430\u0442\u0430\u043c\u0438 \u0440\u043e\u0431\u043e\u0442\u0430, \u043d\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u0441 \u043f\u043b\u043e\u0449\u0430\u0434\u043a\u043e\u0439. \u041f\u043e \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430\u043c \u0441\u0435\u0442\u044c \u043d\u0435 \u0440\u0430\u0437\u043b\u043e\u0436\u0438\u0442\u044c: \u0432\u0441\u0435 \u043e\u043d\u0438 \u0441\u0438\u0434\u044f\u0442 \u0432 \u0441\u0435\u0442\u0438 \u0445\u043e\u0441\u0442\u0430.",
+      "interval": "1m"
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "Prometheus"
+        "type": "loki",
+        "uid": "Loki"
       },
       "fieldConfig": {
         "defaults": {
@@ -1128,13 +1152,13 @@
               }
             ]
           },
-          "unit": "Bps"
+          "unit": "Kbits"
         },
         "overrides": [
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/.*TX.*/"
+              "options": "/.*\u043e\u0442\u0434\u0430\u0447\u0430.*/"
             },
             "properties": [
               {
@@ -1168,30 +1192,54 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "Prometheus"
+            "type": "loki",
+            "uid": "Loki"
           },
-          "expr": "rate(container_network_receive_bytes_total{job=\"cadvisor-vision\",name=~\".+\"}[5m])",
-          "legendFormat": "{{name}} RX",
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"vision-pi\"} |= \"board: \" | regexp \"eth=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap rx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "\u043f\u0440\u043e\u0432\u043e\u0434, \u043f\u0440\u0438\u0451\u043c",
+          "queryType": "range",
           "refId": "A"
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "Prometheus"
+            "type": "loki",
+            "uid": "Loki"
           },
-          "expr": "rate(container_network_transmit_bytes_total{job=\"cadvisor-vision\",name=~\".+\"}[5m])",
-          "legendFormat": "{{name}} TX",
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"vision-pi\"} |= \"board: \" | regexp \"eth=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap tx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "\u043f\u0440\u043e\u0432\u043e\u0434, \u043e\u0442\u0434\u0430\u0447\u0430",
+          "queryType": "range",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"vision-pi\"} |= \"board: \" | regexp \"wifi=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap rx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "Wi-Fi, \u043f\u0440\u0438\u0451\u043c",
+          "queryType": "range",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"vision-pi\"} |= \"board: \" | regexp \"wifi=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap tx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "Wi-Fi, \u043e\u0442\u0434\u0430\u0447\u0430",
+          "queryType": "range",
+          "refId": "D"
         }
       ],
-      "title": "Vision Pi - \u0421\u0435\u0442\u044c \u043f\u043e \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430\u043c",
-      "type": "timeseries"
+      "title": "Vision Pi - \u0421\u0435\u0442\u044c \u043f\u043b\u0430\u0442\u044b",
+      "type": "timeseries",
+      "description": "\u041e\u0431\u043c\u0435\u043d \u0441\u0435\u0442\u0435\u0432\u044b\u0445 \u043a\u0430\u0440\u0442 \u043f\u043b\u0430\u0442\u044b, \u0441\u0440\u0435\u0434\u043d\u0435\u0435 \u0437\u0430 \u043c\u0438\u043d\u0443\u0442\u0443, \u0438\u0437 \u0441\u0442\u0440\u043e\u043a \u0430\u0433\u0435\u043d\u0442\u0430 \u00abboard: \u2026\u00bb (ADR-0180). \u041f\u0440\u043e\u0432\u043e\u0434 \u2014 \u044d\u0442\u043e \u0438 \u043e\u0431\u043c\u0435\u043d \u043c\u0435\u0436\u0434\u0443 \u043f\u043b\u0430\u0442\u0430\u043c\u0438 \u0440\u043e\u0431\u043e\u0442\u0430, \u043d\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u0441 \u043f\u043b\u043e\u0449\u0430\u0434\u043a\u043e\u0439. \u041f\u043e \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430\u043c \u0441\u0435\u0442\u044c \u043d\u0435 \u0440\u0430\u0437\u043b\u043e\u0436\u0438\u0442\u044c: \u0432\u0441\u0435 \u043e\u043d\u0438 \u0441\u0438\u0434\u044f\u0442 \u0432 \u0441\u0435\u0442\u0438 \u0445\u043e\u0441\u0442\u0430.",
+      "interval": "1m"
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "Prometheus"
+        "type": "loki",
+        "uid": "Loki"
       },
       "fieldConfig": {
         "defaults": {
@@ -1238,13 +1286,13 @@
               }
             ]
           },
-          "unit": "Bps"
+          "unit": "Kbits"
         },
         "overrides": [
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/.*TX.*/"
+              "options": "/.*\u043e\u0442\u0434\u0430\u0447\u0430.*/"
             },
             "properties": [
               {
@@ -1278,25 +1326,49 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "Prometheus"
+            "type": "loki",
+            "uid": "Loki"
           },
-          "expr": "rate(container_network_receive_bytes_total{job=\"cadvisor-sound\",name=~\".+\"}[5m])",
-          "legendFormat": "{{name}} RX",
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"sound-pi\"} |= \"board: \" | regexp \"eth=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap rx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "\u043f\u0440\u043e\u0432\u043e\u0434, \u043f\u0440\u0438\u0451\u043c",
+          "queryType": "range",
           "refId": "A"
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "Prometheus"
+            "type": "loki",
+            "uid": "Loki"
           },
-          "expr": "rate(container_network_transmit_bytes_total{job=\"cadvisor-sound\",name=~\".+\"}[5m])",
-          "legendFormat": "{{name}} TX",
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"sound-pi\"} |= \"board: \" | regexp \"eth=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap tx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "\u043f\u0440\u043e\u0432\u043e\u0434, \u043e\u0442\u0434\u0430\u0447\u0430",
+          "queryType": "range",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"sound-pi\"} |= \"board: \" | regexp \"wifi=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap rx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "Wi-Fi, \u043f\u0440\u0438\u0451\u043c",
+          "queryType": "range",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "Loki"
+          },
+          "expr": "avg_over_time({container=~\"health-agent.*\",host=\"sound-pi\"} |= \"board: \" | regexp \"wifi=(?P<rx>[0-9]+)/(?P<tx>[0-9]+)kbps\" | unwrap tx | __error__=\"\" [$__interval]) by (host)",
+          "legendFormat": "Wi-Fi, \u043e\u0442\u0434\u0430\u0447\u0430",
+          "queryType": "range",
+          "refId": "D"
         }
       ],
-      "title": "Sound Pi - \u0421\u0435\u0442\u044c \u043f\u043e \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430\u043c",
-      "type": "timeseries"
+      "title": "Sound Pi - \u0421\u0435\u0442\u044c \u043f\u043b\u0430\u0442\u044b",
+      "type": "timeseries",
+      "description": "\u041e\u0431\u043c\u0435\u043d \u0441\u0435\u0442\u0435\u0432\u044b\u0445 \u043a\u0430\u0440\u0442 \u043f\u043b\u0430\u0442\u044b, \u0441\u0440\u0435\u0434\u043d\u0435\u0435 \u0437\u0430 \u043c\u0438\u043d\u0443\u0442\u0443, \u0438\u0437 \u0441\u0442\u0440\u043e\u043a \u0430\u0433\u0435\u043d\u0442\u0430 \u00abboard: \u2026\u00bb (ADR-0180). \u041f\u0440\u043e\u0432\u043e\u0434 \u2014 \u044d\u0442\u043e \u0438 \u043e\u0431\u043c\u0435\u043d \u043c\u0435\u0436\u0434\u0443 \u043f\u043b\u0430\u0442\u0430\u043c\u0438 \u0440\u043e\u0431\u043e\u0442\u0430, \u043d\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u0441 \u043f\u043b\u043e\u0449\u0430\u0434\u043a\u043e\u0439. \u041f\u043e \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430\u043c \u0441\u0435\u0442\u044c \u043d\u0435 \u0440\u0430\u0437\u043b\u043e\u0436\u0438\u0442\u044c: \u0432\u0441\u0435 \u043e\u043d\u0438 \u0441\u0438\u0434\u044f\u0442 \u0432 \u0441\u0435\u0442\u0438 \u0445\u043e\u0441\u0442\u0430.",
+      "interval": "1m"
     },
     {
       "collapsed": false,
