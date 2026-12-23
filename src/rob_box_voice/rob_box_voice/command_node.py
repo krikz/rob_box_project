@@ -3,21 +3,23 @@
 CommandNode - распознавание голосовых команд для управления роботом
 Подписывается: /dialog/intent (rob_box_dialog_msgs/Intent) — решённое диалогом намерение (ADR-0150 PR-5)
 Публикует: /voice/command/intent (String), /voice/command/feedback (String)
-Action Clients: NavigateToPose, FollowPath
+Action Clients: NavigateToPose; «стой» снимает цели всех действий движения Nav2 (``MotionHalt``, #7002)
 
 Реплики сам не читает и не разбирает (ADR-0150 PR-5 #3694): адресацию, тишину и Tier-1 решает
 dialog_node, сюда приходит только команда движения/статуса после допуска (``stop_motion``, ``move``…).
 
 The in-process cancel bridge that used to live here was removed by
-ADR-0086 (2026-09-09). ``handle_stop()`` cancels Nav2 goals via
-``CancelGoal``; preemption of in-flight TTS chunks is handled by
+ADR-0086 (2026-09-09). ``handle_stop()`` cancels the goals of every Nav2
+motion action via ``CancelGoal``; preemption of in-flight TTS chunks is handled by
 ``_normalize_tts_priority`` in ``tts_node`` (ADR-0066 §8а.3).
 """
 
 from typing import Optional, Dict, List
 
 import rclpy
+from action_msgs.srv import CancelGoal
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
+from rob_box_nav_common.motion_halt import MotionHalt
 from rclpy.node import Node
 from rclpy.action import ActionClient
 from rob_box_dialog_msgs.msg import Intent
@@ -62,6 +64,9 @@ class CommandNode(Node):
         if self.enable_navigation:
             self.nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
             self.current_goal_handle = None  # Для отмены текущего goal
+
+        # «Стой» работает и без своей навигации: везти робота могут тулы, квест или стенд
+        self.motion_halt = MotionHalt(self, CancelGoal)
 
         # Waypoints — deprecated: dynamic waypoints are now managed via MCP tools
         # (save_waypoint, list_waypoints, etc.) and stored in SQLite DB.
@@ -222,45 +227,9 @@ class CommandNode(Node):
         # речь; озвученное тут «Останавливаюсь» синтезировалось и отменялось до звука, а ход ждал его 10 с и
         # закрывался timeout speech_not_started (earcon fail + красное кольцо). Подтверждение — сам факт остановки.
         self.get_logger().info('🛑 Остановка')
-
-        # Отменить ВСЕ Nav2 goals через cancel service
-        if self.enable_navigation:
-            try:
-                from action_msgs.srv import CancelGoal
-                from action_msgs.msg import GoalInfo
-
-                # Создаём клиент для cancel service (если ещё нет)
-                if not hasattr(self, 'cancel_client'):
-                    self.cancel_client = self.create_client(
-                        CancelGoal,
-                        '/navigate_to_pose/_action/cancel_goal'
-                    )
-
-                if self.cancel_client.wait_for_service(timeout_sec=0.5):
-                    # Пустой GoalInfo = отменить все goals
-                    request = CancelGoal.Request()
-                    request.goal_info = GoalInfo()  # Пустой = все goals
-
-                    self.get_logger().info('🛑 Отменяю все Nav2 goals...')
-                    future = self.cancel_client.call_async(request)
-                    future.add_done_callback(self.nav_cancel_callback)
-                else:
-                    self.get_logger().warning('⚠️ Nav2 cancel service недоступен')
-            except Exception as e:
-                self.get_logger().error(f'❌ Ошибка отмены: {e}')
-
-        # Очистить наш локальный handle
+        # Поездка, поворот на месте, короткий шаг - всё, чем Nav2 везёт робота (#7002)
+        self.motion_halt('стой')
         self.current_goal_handle = None
-
-    def nav_cancel_callback(self, future):
-        """Callback отмены Nav2 goal"""
-        try:
-            cancel_response = future.result()
-            self.get_logger().info(f'✅ Nav2 goal отменён: {cancel_response}')
-        except Exception as e:
-            self.get_logger().error(f'❌ Ошибка отмены Nav2 goal: {e}')
-        finally:
-            self.current_goal_handle = None
 
     def handle_direction(self, direction: str):
         """Обработка команды поворота/движения в направлении

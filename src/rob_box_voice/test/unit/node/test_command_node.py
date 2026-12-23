@@ -17,17 +17,20 @@ from unittest.mock import MagicMock
 import pytest
 
 from rob_box_dialog_host.command_parser import Command, IntentType
+from rob_box_nav_common.motion_halt import MOTION_ACTIONS, cancel_service
 
-_STUBBED = ("rclpy", "rclpy.action", "geometry_msgs", "geometry_msgs.msg", "nav2_msgs", "nav2_msgs.action")
+_STUBBED = ("rclpy", "rclpy.action", "action_msgs", "action_msgs.srv", "geometry_msgs", "geometry_msgs.msg",
+            "nav2_msgs", "nav2_msgs.action")
 
 
 class _FakeNode:
-    """База узла вместо ``rclpy.node.Node``: имя, параметры по умолчанию, подписки и издатели - в журнал."""
+    """База узла вместо ``rclpy.node.Node``: имя, параметры по умолчанию, подписки, издатели, клиенты - в журнал."""
 
     def __init__(self, name):
         self.node_name = name
         self.subscribed = []
         self.published = {}
+        self.services = {}
 
     def declare_parameter(self, name, value):
         setattr(self, f"_param_{name}", value)
@@ -43,6 +46,11 @@ class _FakeNode:
         publisher = MagicMock(name=f"pub:{topic}")
         self.published[topic] = publisher
         return publisher
+
+    def create_client(self, srv_type, service):
+        client = MagicMock(name=f"client:{service}")
+        self.services[service] = client
+        return client
 
     def get_logger(self):
         return MagicMock()
@@ -116,6 +124,20 @@ def test_unknown_intent_kind_is_neither_published_nor_executed(node):
 
     node.execute_command.assert_not_called()
     node.intent_pub.publish.assert_not_called()
+
+
+@pytest.mark.parametrize("navigation", [True, False])
+def test_stop_from_dialog_cancels_every_motion_action(node, navigation):
+    """#7002: «стой» снимал только ``navigate_to_pose``, а поворот на месте и короткий шаг доезжали до конца."""
+    node.enable_navigation = navigation
+    clients = {action: node.services[cancel_service(action)] for action in MOTION_ACTIONS}
+
+    node.intent_callback(
+        SimpleNamespace(kind="stop_motion", epoch=1, turn_id="u8", args_json='{"entities": {}, "text": "стой"}')
+    )
+
+    assert [action for action, client in clients.items() if client.call_async.call_count == 1] == list(MOTION_ACTIONS)
+    assert {"spin", "drive_on_heading", "backup"} <= set(clients)
 
 
 _HANDLERS = {

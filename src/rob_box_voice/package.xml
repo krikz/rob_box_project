@@ -44,6 +44,8 @@
   <!-- ADR-0150 PR-6 (#3696, В19): спорный стоп решает общий ModelChooser (rob_box_mcp_tools.engine.chooser_model).
        Обратной зависимости в package.xml нет: mcp_tools импортирует rob_box_voice только лениво (цикла colcon нет). -->
   <exec_depend>rob_box_mcp_tools</exec_depend>
+  <!-- #7002: «стой» снимает цели всех действий движения Nav2 (motion_halt) -->
+  <exec_depend>rob_box_nav_common</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
