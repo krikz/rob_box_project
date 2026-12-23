@@ -199,7 +199,7 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     while IFS="$(printf '\t')" read -r _pr _path; do
         [ -n "$_path" ] || continue
         # свои файлы не считаем — PR не конфликтует сам с собой
-        printf '%s\n' "$SELF_PATHS" | grep -qxF "$_path" && continue
+        grep -qxF -- "$_path" <<<"$SELF_PATHS" && continue
         # только ДОБАВЛЯЕМЫЕ: если путь уже в baseline, PR его правит
         if git cat-file -e "$REF:$_path" 2>/dev/null; then continue; fi
         INFLIGHT_PATHS="$INFLIGHT_PATHS$_pr	$_path

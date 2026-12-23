@@ -175,7 +175,7 @@ elif [ -z "$CACHE_REF" ]; then
   case "$CACHE_DISTRO" in
     ""|humble) ;;
     *)
-      if ! printf '%s' "$CACHE_DISTRO" | grep -Eq '^[a-z][a-z0-9]*$'; then
+      if ! grep -Eq '^[a-z][a-z0-9]*$' <<<"$CACHE_DISTRO"; then
         echo "::error::BUILD_ROS_DISTRO='${CACHE_DISTRO}' — ожидается имя дистрибутива ROS (строчные буквы и цифры)" >&2
         exit 2
       fi

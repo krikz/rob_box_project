@@ -255,7 +255,9 @@ done
 # Задаёт только вызывающий, у которого есть источник истины (для Sound Pi — список
 # сервисов без profile в docker/sound/docker-compose.yaml, сверяется тестом).
 for expected in ${EXPECTED_CONTAINERS:-}; do
-    if printf '%s\n' "$NAMES" | grep -Fxq -- "$expected"; then
+    # Here-string, а не `printf … | grep -q`: grep выходит на первом совпадении, printf ловит SIGPIPE,
+    # и под pipefail живой контейнер изредка объявлялся пропавшим.
+    if grep -Fxq -- "$expected" <<<"$NAMES"; then
         continue
     fi
     REASON="expected container is absent from 'docker compose ps -a' (never created or removed)"

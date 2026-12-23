@@ -35,15 +35,15 @@ got=$(printf '%s\n' "$PS_LINES" | created_containers_to_rm "${MAIN_SIM_TIME[@]}"
 got_sorted=$(printf '%s\n' "$got" | sort | tr '\n' ' ')
 got_sorted=${got_sorted% }
 
-check "Created hash_imu-filter → rm aaa111" 'printf "%s\n" "$got" | grep -qx aaa111'
-check "Up imu-filter → не rm bbb222" '! printf "%s\n" "$got" | grep -qx bbb222'
-check "Created main-nav2-1 (v2 replica) → rm ccc333" 'printf "%s\n" "$got" | grep -qx ccc333'
-check "Created чужой orphan_other → не rm" '! printf "%s\n" "$got" | grep -qx ddd444'
-check "Exited hash_nav2 → не rm (только Created)" '! printf "%s\n" "$got" | grep -qx eee555'
-check "Created proximity-guard (точное имя) → rm fff666" 'printf "%s\n" "$got" | grep -qx fff666'
-check "Up hash_twist-mux → не rm ggg777" '! printf "%s\n" "$got" | grep -qx ggg777'
-check "Created project-rtabmap-2 → rm hhh888" 'printf "%s\n" "$got" | grep -qx hhh888'
-check "Created followpath-watchdog → rm iii999" 'printf "%s\n" "$got" | grep -qx iii999'
+check "Created hash_imu-filter → rm aaa111" 'grep -qx aaa111 <<<"$got"'
+check "Up imu-filter → не rm bbb222" '! grep -qx bbb222 <<<"$got"'
+check "Created main-nav2-1 (v2 replica) → rm ccc333" 'grep -qx ccc333 <<<"$got"'
+check "Created чужой orphan_other → не rm" '! grep -qx ddd444 <<<"$got"'
+check "Exited hash_nav2 → не rm (только Created)" '! grep -qx eee555 <<<"$got"'
+check "Created proximity-guard (точное имя) → rm fff666" 'grep -qx fff666 <<<"$got"'
+check "Up hash_twist-mux → не rm ggg777" '! grep -qx ggg777 <<<"$got"'
+check "Created project-rtabmap-2 → rm hhh888" 'grep -qx hhh888 <<<"$got"'
+check "Created followpath-watchdog → rm iii999" 'grep -qx iii999 <<<"$got"'
 check "ровно 5 id: aaa111 ccc333 fff666 hhh888 iii999" \
     '[ "$got_sorted" = "aaa111 ccc333 fff666 hhh888 iii999" ]'
 

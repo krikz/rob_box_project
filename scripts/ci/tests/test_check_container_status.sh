@@ -294,6 +294,16 @@ run_case false 1 "$FIX1" "$FIX1" "I: expected supercollider absent from compose 
 
 run_case false 2 "" "" "J: empty compose ps with 2 expected → healthy=false (no green on empty list)"
 assert_eq "$LAST_FAILED_NAMES" "voice-assistant supercollider" "failed names (J)"
+
+# Кейс U: ожидаемый контейнер первый в списке, после него ещё 400 КБ имён —
+# больше буфера трубы. Со связкой `printf … | grep -q` grep выходит на первой
+# строке, printf получает SIGPIPE, и под pipefail живой контейнер объявлялся
+# пропавшим. На списке обычной длины это была гонка: 5 ложных из 3000.
+EXPECTED_CONTAINERS="aaa"
+LONG_NAME="$(printf '%0100000d' 0)"
+FIX1="$(inspect aaa running healthy 0 0
+for suffix in 1 2 3 4; do inspect "b${suffix}${LONG_NAME}" running healthy 0 0; done)"
+run_case true 0 "$FIX1" "$FIX1" "U: expected container is first in a long list → healthy=true (no SIGPIPE under pipefail)"
 EXPECTED_CONTAINERS=""
 
 # Кейс K: без EXPECTED_CONTAINERS пустой список по-прежнему healthy (поведение

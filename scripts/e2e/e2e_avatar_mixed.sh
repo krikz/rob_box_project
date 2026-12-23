@@ -57,7 +57,7 @@ e2e_step_ok "supervisor_mode_active"
 # Step 1: /avatar/state публикуется (1 Гц, latched).
 log "Step 1: /avatar/state публикуется"
 SUPP_LOG="$(docker logs --since 30s "$SUPERVISOR_CONTAINER" 2>&1 || true)"
-if echo "$SUPP_LOG" | grep -q "mode: monitor\|mode: active\|publishing /avatar/state"; then
+if grep -q "mode: monitor\|mode: active\|publishing /avatar/state" <<<"$SUPP_LOG"; then
     e2e_step_ok "avatar_state_published"
 else
     e2e_step_skip "avatar_state_published"
@@ -84,7 +84,7 @@ e2e_step_skip "telegram_say (no live robot)"
 
 # Step 5: docker logs supervisor показывает mixed-mode.
 log "Step 5: docker logs supervisor (mixed-mode)"
-if echo "$SUPP_LOG" | grep -qE "mixed|telegram_active|avatar_present"; then
+if grep -qE "mixed|telegram_active|avatar_present" <<<"$SUPP_LOG"; then
     e2e_step_ok "supervisor_logs_mixed_state"
 else
     e2e_step_skip "supervisor_logs_mixed_state (no transitions yet)"

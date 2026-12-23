@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
 done
 case "$WINDOW" in "" | *[!0-9]*) usage ;; esac
 case "$DISTRO" in "" | *[!a-z]*) usage ;; esac
-if [ -n "$COMMIT" ] && ! printf '%s' "$COMMIT" | grep -qE '^[0-9a-f]{7,40}$'; then
+if [ -n "$COMMIT" ] && ! grep -qE '^[0-9a-f]{7,40}$' <<<"$COMMIT"; then
     usage
 fi
 
@@ -284,7 +284,7 @@ check_rmw_zenoh() {
     for name in "${DISTRO_SERVICES[@]}"; do
         version=$(docker exec "$name" dpkg-query -W -f='${Version}' "ros-$DISTRO-rmw-zenoh-cpp" 2>/dev/null)
         # Ошибку exec docker пишет в stdout — версией считается только вид N.N.N.
-        if printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+        if grep -qE '^[0-9]+\.[0-9]+\.[0-9]+' <<<"$version"; then
             versions+=("$version")
         else
             missing="$missing $name"

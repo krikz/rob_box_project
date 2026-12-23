@@ -41,7 +41,7 @@ images() {
 case "$1 $2" in
     "compose config") images; exit 0 ;;
     "image inspect")
-        printf '%s\n' "$FAKE_PRESENT" | grep -qxF -- "$3" && exit 0
+        grep -qxF -- "$3" <<<"$FAKE_PRESENT" && exit 0
         exit 1
         ;;
 esac
