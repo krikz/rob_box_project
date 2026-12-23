@@ -346,7 +346,8 @@ def test_lost_person_stops_the_robot(follow, monkeypatch):
 
 @pytest.mark.unit
 def test_hidden_person_is_looked_for_before_he_is_lost(follow, monkeypatch):
-    """#7023: шёл и скрылся - цели погони идут туда, где тул видел его последним, потом робот осматривается."""
+    """#7023, #7059: шёл и скрылся - цели погони идут туда, куда он успел дойти, потом робот осматривается, проезжает
+    по его ходу дальше и осматривается снова."""
     feed = _Feed([[_sighting(2.5 + 0.1 * i, 0.0, stamp=100.0 + 0.25 * i)] for i in range(1, 9)])
     feed.on_drain = lambda n: setattr(feed, "lidar", _scan((2.4 + 0.1 * n, 0.0)) if n <= 8 else _scan())
     tool, publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
@@ -355,10 +356,10 @@ def test_hidden_person_is_looked_for_before_he_is_lost(follow, monkeypatch):
     assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_LOST
     assert counts["matched"] == counts["goal_direct"] == 8 and counts["goal_hidden"] > 0 and counts["goal_look"] > 0
     assert res.data["goal_updates"] == len(publisher.goals)
-    assert publisher.goals[8] == pytest.approx((3.3, 0.0)) and publisher.goals[-1] == (0.0, 0.0)
+    assert publisher.goals[8] == pytest.approx((3.9, 0.0)) and publisher.goals[-1] == (0.0, 0.0)
     said = [call.args[0] for call in tool.node.get_logger().info.call_args_list]
-    assert sum("скрылся у (3.30, 0.00)" in line for line in said) == 1
-    assert sum("осматриваюсь" in line for line in said) == 3
+    assert sum("скрылся у (3.30, 0.00), шёл на 0° - ищу у (3.90, 0.00)" in line for line in said) == 1
+    assert sum("осматриваюсь" in line for line in said) == 3 * (1 + fl.ROUNDS)
 
 
 @pytest.mark.unit

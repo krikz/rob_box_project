@@ -67,8 +67,8 @@ class FollowJournal:
         """Он скрылся или робот осматривается: на стенде и на полу видно, где и куда."""
         if track.course is not None and before.course is None:
             self._log(
-                f"🧍 скрылся у ({track.point[0]:.2f}, {track.point[1]:.2f}), шёл на "
-                f"{math.degrees(track.course):.0f}° - еду посмотреть"
+                f"🧍 скрылся у ({before.point[0]:.2f}, {before.point[1]:.2f}), шёл на "
+                f"{math.degrees(track.course):.0f}° - ищу у ({track.point[0]:.2f}, {track.point[1]:.2f})"
             )
         if track.looks and track.looks != before.looks:
             self._log(f"🧍 осматриваюсь: {math.degrees(ap.wrap(track.looks[0])):.0f}°")

@@ -1,4 +1,4 @@
-"""#7023: «за мной» за углом - робот едет по следу человека, а скрывшегося ищет там, где видел его последним.
+"""#7023, #7059: «за мной» за углом - робот едет по следу человека, а скрывшегося ищет там, где видел его последним.
 
 Контракт (``core.follow``; точки лидара и человека - в карте):
   1. Человек виден: цель на прямой, если корпус проходит по ней почти до него; иначе - на его следе, не ближе
@@ -9,6 +9,9 @@
      осматривается, и только потом он потерян.
   3. Свежего лидара нет - как до #7023: цель только на прямой, скрывшегося робот не ищет.
   4. Человек виден, а робот стоит вдали от цели дольше ``NO_WAY_S`` - пути к ней нет. У цели он стоит сколько угодно.
+  5. Камера врёт о дальности и пропускает кадры (#7059): от того, кто не успел бы дойти до робота, он не
+     отворачивается; ищет там, куда человек успел дойти, пока видно, что по дороге пусто; в его ходе стена - он
+     свернул. Осмотрелся и не нашёл - проезжает по его ходу ещё раз и осматривается снова.
 Тул с этими целями - в ``test_issue_6036_follow_person.py``.
 """
 
@@ -219,13 +222,14 @@ def test_without_a_fresh_scan_the_hidden_person_is_waited_for():
 def test_behind_a_door_the_robot_drives_on_to_where_it_can_turn(beside, beyond):
     """Дверь 0.8 м, он прошёл её и скрылся: в проёме робот не повернётся, а сразу за ним - да."""
     door = _wall_with_door(0.4)
-    track, plan = _hidden(_walked((1.0, beside), (2.25, beside)), (0.5, 0.0), door)
+    track, plan = _hidden(_walked((1.0, beside), (2.25, beside), speed=0.2), (0.5, 0.0), door)
     assert plan.option == fl.OPTION_HIDDEN and plan.goal == pytest.approx((2.0 + beyond, beside), abs=0.1)
     assert _gap(door, plan.goal) >= fl.TURN_M and math.dist(plan.goal, track.point) <= fl.ONWARD_M
 
 
 def test_the_robot_does_not_drive_further_than_it_has_to():
-    _track, plan = _hidden(_walked((1.0, 0.0), (3.0, 0.0)), (1.0, 0.0), _line((3.6, -2.0), (3.6, 2.0)))
+    track = replace(_walked((1.0, 0.0), (3.0, 0.0)), velocity=(0.05, 0.0))
+    _track, plan = _hidden(track, (1.0, 0.0), _line((3.6, -2.0), (3.6, 2.0)))
     assert plan.goal == pytest.approx((3.0, 0.0)), "за 0.6 м до стены повернуться можно - дальше не надо"
 
 
@@ -255,6 +259,47 @@ def test_seen_again_means_not_hidden():
     assert (track.course, track.looks, track.point) == (None, None, again.point) and plan.option != fl.OPTION_HIDDEN
 
 
+# ---------------------------------------------------------------- камера врёт и пропускает кадры (#7059)
+
+
+@pytest.mark.parametrize("legs, place", [([(4.9, 0.0)], (3.5, 0.0)), ([], (5.0, 0.0))], ids=["he_is_there", "empty"])
+def test_the_robot_does_not_turn_away_from_somebody_standing_far_away(legs, place):
+    """В 5 м точка стоящего гуляет на 0.2 м, и «скорость» смотрит к роботу. Дойти до робота он бы не успел."""
+    track = replace(_walked((4.8, 0.0), (5.0, 0.0)), velocity=(-0.3, 0.05))
+    _track, plan = _hidden(track, (0.0, 0.0), legs)
+    assert plan.option == fl.OPTION_HIDDEN and plan.goal == pytest.approx(place, abs=0.1)
+    assert plan.heading == pytest.approx(0.0, abs=0.01), "лицом к нему"
+
+
+def test_he_is_looked_for_as_far_as_he_could_walk():
+    """Камера ослепла за метр до угла: искать не там, где видели, а куда он дошёл, - дальше сам угол и откроется."""
+    track, robot = _walked((1.5, 0.0), (2.6, 0.0)), (1.0, 0.0)
+    hidden, plan = _hidden(track, robot, CORNER)
+    assert hidden.point == pytest.approx((3.4, 0.0), abs=0.11) and plan.goal[0] >= hidden.point[0]
+    hidden, _plan = _hidden(track, robot, CORNER + [(3.1, 0.1)])
+    assert hidden.point[0] <= 3.1 - fl.PERSON_M, "там кто-то стоит - дальше он не прошёл"
+
+
+def test_a_wall_across_his_course_means_he_has_turned():
+    """После поворота его увидели раз, и сглаженный ход ещё смотрит в стену угла: в коридор, а не носом в стену."""
+    track = replace(_walked((1.5, 0.0), (3.6, 0.0), (3.6, 0.25)), velocity=(0.45, 0.1))
+    _track, plan = _hidden(track, (2.5, 0.0), CORNER)
+    assert math.radians(65.0) < plan.heading < math.radians(100.0)
+
+
+def test_something_narrow_on_his_course_may_be_himself():
+    track = _walked((1.0, 0.0), (3.0, 0.0))
+    _track, plan = _hidden(track, (1.0, 0.0), _line((3.6, -0.2), (3.6, 0.2)))
+    assert plan.heading == pytest.approx(0.0, abs=0.01)
+
+
+def test_not_found_means_drive_on_once_and_look_again():
+    goals = _search(_walked((1.5, 0.0), (3.6, 0.0), (3.6, 1.0)), (2.0, 0.0), CORNER)
+    looks = [fl.OPTION_LOOK] * 3
+    assert [goal[0] for goal in goals] == [fl.OPTION_HIDDEN] * 2 + looks + [fl.OPTION_HIDDEN] + looks
+    assert goals[1][1] == pytest.approx((3.6, 1.0)) and goals[5][1] == pytest.approx((3.6, 2.0), abs=0.1)
+
+
 # ---------------------------------------------------------------- осмотреться и потерять
 
 
@@ -262,7 +307,7 @@ def test_the_robot_looks_around_starting_from_the_roomier_side():
     """Человек дошёл до развилки: справа стена в 0.8 м, слева коридор."""
     junction = _line((3.6, 4.0), (3.6, -0.8), (0.0, -0.8)) + _line((0.0, 0.8), (2.4, 0.8), (2.4, 4.0))
     arrived, left, right, forward = _search(_walked((1.0, 0.0), (3.0, 0.0)), (1.0, 0.0), junction)
-    assert arrived[:2] == (fl.OPTION_HIDDEN, pytest.approx((3.0, 0.0)))
+    assert arrived[:2] == (fl.OPTION_HIDDEN, pytest.approx((3.1, 0.0))), "ближе к стене ему не повернуться"
     assert [look[0] for look in (left, right, forward)] == [fl.OPTION_LOOK] * 3
     assert [look[2] for look in (left, right, forward)] == pytest.approx([math.pi / 2.0, -math.pi / 2.0, 0.0])
 
