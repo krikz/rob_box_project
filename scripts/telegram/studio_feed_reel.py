@@ -170,7 +170,7 @@ def board_of(video: Path) -> Optional[Path]:
     return None
 
 
-def _read_board(path: Optional[Path]) -> dict:
+def read_board(path: Optional[Path]) -> dict:
     try:
         board = json.loads(path.read_text(encoding="utf-8")) if path else {}
     except (OSError, ValueError):
@@ -181,7 +181,7 @@ def _read_board(path: Optional[Path]) -> dict:
 def next_theme(record: dict) -> str:
     """Следующее оформление после того, что стоит в ролике черновика; ролика или темы нет — первое."""
     reel = smedia.own_reel(record)
-    current = str(_read_board(board_of(Path(reel)) if reel else None).get("theme") or "")
+    current = str(read_board(board_of(Path(reel)) if reel else None).get("theme") or "")
     return THEMES[(THEMES.index(current) + 1) % len(THEMES)] if current in THEMES else THEMES[0]
 
 
@@ -242,7 +242,7 @@ def restyle(record: dict, work: Path, progress, music: str = "", theme: str = ""
     config = load_config()
     reel = smedia.own_reel(record)
     source = board_of(Path(reel)) if reel else None
-    board = _read_board(source)
+    board = read_board(source)
     if not config or not board:
         return None, "у черновика нет ролика движка с раскадровкой"
     theme = theme or str(board.get("theme") or "")
@@ -417,7 +417,7 @@ def story_leads(count: int = 2, run=subprocess.run, now: Optional[datetime] = No
                 done = engine_run(["story", *window, "--out", str(board_path)], 300)
             except (OSError, subprocess.TimeoutExpired):
                 break
-            board = _read_board(board_path) if done.returncode == 0 else {}
+            board = read_board(board_path) if done.returncode == 0 else {}
             scene = next((item for item in board.get("scenes") or [] if item.get("type") != "outro"), {})
             numbers = [PR_ID.search(str(finding.get("id") or "")) for finding in scene.get("findings") or []]
             numbers = [match.group(1) for match in numbers if match]

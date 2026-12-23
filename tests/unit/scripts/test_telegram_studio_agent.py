@@ -169,8 +169,9 @@ def test_the_video_goes_out_with_its_own_cover(env, monkeypatch):
     # переделан только текст: ролик агент взял из in/drafts как есть, без обложки — она остаётся прежней
     again, cover = task("короче", b"\x00" * 2048, replaces=post_id)
     assert again == post_id and cover.read_bytes() == b"first"
-    # ролик новый и без обложки — чужая ему не достаётся
-    assert task("другой ролик", b"\x01" * 2048, replaces=post_id) == (post_id, None)
+    # ролик новый и без обложки — чужая ему не достаётся; имя файла своё: прежний вариант цел, пока новый не дошёл
+    fresh, cover = task("другой ролик", b"\x01" * 2048, replaces=post_id)
+    assert fresh.startswith(f"{post_id}-20261223-05") and cover is None
 
 
 def test_a_cover_from_outside_the_task_is_refused(env):
@@ -197,6 +198,36 @@ def test_a_post_with_problems_goes_back_to_the_agent_once(env):
     assert "## Проверка нашла в out/post.json" in calls[1][1]
 
 
+@pytest.mark.parametrize("broken", ["{не json", "[]"])
+def test_an_unreadable_post_is_fixed_by_the_agent_or_honestly_refused(env, broken):
+    """Ответ «сделал, черновик выше» при нечитаемом post.json уходил Шифу как «Готово», а черновика не было."""
+    tmp_path, _scan = env
+    good = {"title": "Пост", "body_html": BODY, "media": "out/flight.mp4"}
+    calls = []
+
+    def runner(fixed):
+        inner = hermes(tmp_path, good, calls=calls)
+
+        def run(cmd, **kwargs):
+            done = inner(cmd, **kwargs)
+            if len(calls) == 1 or not fixed:
+                (Path(cmd[cmd.index("--in") + 1]) / "out" / "post.json").write_text(broken, encoding="utf-8")
+            return done
+
+        return run
+
+    bot = Bot()
+    assert agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None, runner=runner(True),
+                        quota=lambda: None) is True  # fmt: skip
+    assert len(calls) == 2 and "- post.json " in calls[1][1], "агент узнал, что не так"
+    calls.clear()
+    bot = Bot()
+    assert agent.handle(bot, tmp_path / "state.json", ["пролёт"], [], lambda *_: None, runner=runner(False),
+                        quota=lambda: None) is False  # fmt: skip
+    assert any("пост не прошёл проверку: post.json" in text for text in bot.texts())
+    assert not [call for call in bot.calls if call[0] == "sendMedia"]
+
+
 def test_media_outside_the_task_is_refused(env):
     tmp_path, scan = env
     root = agent.prepare("a2", ["пролёт"], [], [])
@@ -205,9 +236,14 @@ def test_media_outside_the_task_is_refused(env):
     (root / "out" / "answer.txt").write_text("Готово, черновик выше.", encoding="utf-8")
     answer, post, found = agent.collect(root)
     assert post["media_path"] == "" and found and "не в out/" in found[0]
-    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "../in/x.mp4"}), encoding="utf-8")
-    (root / "in" / "x.mp4").write_bytes(b"\x00")
-    assert agent.collect(root)[2], "выход из out/ по ../ не проходит"
+    (tmp_path / "secret.mp4").write_bytes(b"\x00" * 2048)
+    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "../../../secret.mp4"}), encoding="utf-8")
+    assert (root / "out" / "../../../secret.mp4").is_file() and agent.collect(root)[2], "выход по ../ не проходит"
+    # файл, который прислал Шифу, — тоже медиа: копировать его в out/ незачем
+    draft.write_text(json.dumps({"title": "t", "body_html": BODY, "media": "in/x.mp4"}), encoding="utf-8")
+    (root / "in" / "x.mp4").write_bytes(b"\x00" * 2048)
+    _answer, post, found = agent.collect(root)
+    assert found == [] and Path(post["media_path"]) == (root / "in" / "x.mp4").resolve()
 
 
 def test_no_answer_and_no_post_is_an_honest_failure(env):
@@ -354,9 +390,19 @@ def test_a_channel_video_has_music_unless_shifu_wants_silence():
     """23.12: ролик про обход склада агент сделал без звука и предложил «добавить музыку» — музыка нужна сразу."""
     assert engine_pins.pinned_pr() >= 43, "cloud --music и трек по имени данных — feed-studio#43"
     brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
-    commands = re.findall(r"`[^`]*feedstudio\.cli (render|cloud|ride) ([^`]*)`", brief)
-    assert [name for name, _rest in commands] == ["render", "cloud", "ride"]
+    commands = re.findall(r"`[^`]*feedstudio\.cli (post|render|cloud|ride) ([^`]*)`", brief)
+    assert [name for name, _rest in commands] == ["post", "render", "cloud", "ride"]
     assert all("--music /inbox" in rest for _name, rest in commands) and "просил тишину" in brief
+
+
+def test_a_ready_clip_becomes_a_post_with_one_command():
+    """23.12 пост из готового ролика медиатеки занял 15 минут: раскадровку агент писал сам, вызовов модели — 21."""
+    assert engine_pins.pinned_pr() >= 46, "команда post с раскадровкой и повтором — feed-studio#45, #46"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    for words in ("feedstudio.cli post {JOB}/out/post.mp4", "--board-out {JOB}/out/post.board.json", "library-list",
+                  "--media /media", "<клип>@12+8", "<клип>=подпись", '"media": "none"'):  # fmt: skip
+        assert words in brief
+    assert "library.json" not in brief, "список клипов — командой: в файле есть и запрещённые"
 
 
 def test_the_engine_is_put_on_the_pinned_version_before_the_agent_starts(monkeypatch):
