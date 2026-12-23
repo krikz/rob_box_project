@@ -31,6 +31,9 @@ NAV_SUCCEEDED = "succeeded"
 NAV_ABORTED = "aborted"
 NAV_CANCELED = "canceled"
 NAV_TIMEOUT = "timeout"
+#: Nav2 отклонил цель при приёме. Причина одна: сервер действия ещё или уже не активен (``nav2_ros_common``,
+#: ``SimpleActionServer::handle_goal``). О самой точке это не говорит ничего: до недостижимой точки Nav2 цель принимает
+#: и потом прерывает - это :data:`NAV_ABORTED`.
 NAV_REJECTED = "rejected"
 NAV_NO_RESPONSE = "no_response"
 NAV_SERVER_UNAVAILABLE = "server_unavailable"
@@ -89,7 +92,7 @@ _NAV_FAILURES = {
     NAV_ABORTED: ("Nav2 прервал навигацию (ABORTED)", "Не доехал: навигация прервана"),
     NAV_CANCELED: ("Навигация отменена (CANCELED)", "Движение отменено, до точки не доехал"),
     NAV_TIMEOUT: ("Навигация превысила таймаут", "Не доехал до точки за отведённое время"),
-    NAV_REJECTED: ("Nav2 отклонил цель", "Цель недостижима"),
+    NAV_REJECTED: ("Nav2 не принял цель: сервер действия не активен", "Не поехал: навигация не приняла цель"),
     NAV_NO_RESPONSE: ("Nav2 не ответил на цель", "Навигация недоступна"),
     NAV_SERVER_UNAVAILABLE: ("Nav2 action server недоступен", "Навигация недоступна"),
     NAV_LOCALIZATION_LOST: (

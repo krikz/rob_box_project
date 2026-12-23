@@ -61,6 +61,15 @@ def test_transport_failures_are_failures_with_reason(kind):
 
 
 @pytest.mark.unit
+def test_rejected_goal_does_not_blame_the_place():
+    """Nav2 отклоняет цель, только пока сервер действия не активен. Недостижимую он принимает и прерывает (ABORTED)."""
+    out = ao.nav_outcome(ao.NAV_REJECTED)
+    assert "недостижим" not in f"{out.error} {out.message}".lower()
+    assert "сервер действия не активен" in out.error
+    assert "навигация не приняла цель" in out.message, "те же слова, что у ядра: motion.not_reached.rejected"
+
+
+@pytest.mark.unit
 def test_service_ok_and_failure_modes():
     ok = ao.classify_service_call(ready=True, completed=True, response=object(), label="svc")
     assert ok.success is True and ok.kind == ao.SVC_OK
