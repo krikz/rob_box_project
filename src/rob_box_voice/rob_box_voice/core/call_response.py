@@ -6,7 +6,8 @@
 (:data:`MAX_DISTANCE` от длины), плюс известные искажения STT, далёкие по звучанию (:data:`_KNOWN`).
 
 Слово STT бывает разорвано: «и марч анфолт» — это «emerge, unfold». Поэтому соседние слова фразы ещё и склеиваются,
-но склеенное сверяется строже (:data:`GLUED_DISTANCE`), чтобы «и речь» паролем не стало.
+но склеенное сверяется строже (:data:`GLUED_DISTANCE`), чтобы «и речь» паролем не стало. Если по-русски вышло пусто или
+лишь похоже на пароль (:func:`near_password`), ``stt_node`` слушает запись ещё раз по-английски — ``password_stt``.
 
 Срабатывает только фраза-пароль: одно слово, пара слов-паролей («эмёрдж анфолд» — по первому) или пароль после вейка.
 Посреди обычной фразы — нет. Своё эхо: сказав «Unfold!», робот :data:`ECHO_S` секунд не отвечает на «unfold» —
@@ -37,6 +38,8 @@ ECHO_S = 6.0
 MAX_DISTANCE = 0.34
 #: То же для слова, склеенного из соседних слов фразы («и марч» → «имарч»): одна правка из шести букв.
 GLUED_DISTANCE = 0.2
+#: Порог «похоже, но не пароль» (:func:`near_password`): так далеко STT уводил «emerge» 23.12 («эльрович» — 0,63).
+NEAR_DISTANCE = 0.65
 #: Длиннее фраза-пароль не бывает, слов: пара, где каждое слово разорвано надвое.
 MAX_WORDS = 4
 #: Как пароль может звучать: латиница — как пишется, кириллица — транскрипцией :func:`phonetic`
@@ -49,6 +52,8 @@ _FORMS = {
 #: Искажения STT, далёкие по звучанию, но услышанные на паролях (журнал робота 21.12 и 23.12.2026).
 _KNOWN = {
     "эмирович": EMERGE,
+    "элерович": EMERGE,
+    "эльрович": EMERGE,
     "леч": EMERGE,
     "и ночь": EMERGE,
     "не ночь": EMERGE,
@@ -89,19 +94,29 @@ def _distance(left: str, right: str) -> int:
     return previous[-1]
 
 
+def _nearest(key: str) -> tuple:
+    """Ближайшая по звучанию форма пароля: ``(доля правок, пароль)``."""
+    return min(
+        ((_distance(key, form) / max(len(key), len(form)), word) for word, forms in _FORMS.items() for form in forms),
+        key=lambda item: item[0],
+    )
+
+
 def word_of(heard: str) -> Optional[str]:
     """Какой пароль это слово само по себе (``EMERGE``/``UNFOLD``) или ``None``; несколько слов — разорванный STT."""
     spoken = heard.lower().replace("ё", "е")
     if spoken in _KNOWN or spoken in _KNOWN_IN_PAIR:
         return _KNOWN.get(spoken)
-    key = phonetic(heard)
-    if not key:
-        return None
-    best = min(
-        ((_distance(key, form) / max(len(key), len(form)), word) for word, forms in _FORMS.items() for form in forms),
-        key=lambda item: item[0],
-    )
-    return best[1] if best[0] <= (GLUED_DISTANCE if " " in heard else MAX_DISTANCE) else None
+    share, word = _nearest(phonetic(heard))
+    return word if share <= (GLUED_DISTANCE if " " in heard else MAX_DISTANCE) else None
+
+
+def near_password(text: str) -> bool:
+    """Похоже на пароль, но не он: одно искажённое слово или его обрывки — повод переспросить STT по-английски."""
+    tokens = _WORD.findall((text or "").lower())
+    if not 1 <= len(tokens) <= MAX_WORDS or password_of(text) is not None:
+        return False
+    return _nearest(phonetic("".join(tokens)))[0] <= NEAR_DISTANCE
 
 
 def password_of(text: str, wake_words: Sequence[str] = ()) -> Optional[str]:
