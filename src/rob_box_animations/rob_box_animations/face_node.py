@@ -317,7 +317,7 @@ class FaceNode(Node):
             self._log_metrics(now)
 
     def _log_face(self, prev: str) -> None:
-        """Смена ключа. Оттенок — слот из ``choose()``, и только если он сам изменился."""
+        """Смена ключа. Оттенок — слот из ``choose()``, только если он сам изменился; импульс — если он пошёл."""
         cur = self.director._cur
         slot = cur[2].tint_slot if cur is not None else None
         line = f'лицо: {prev or "—"} -> {self.director.key}'
@@ -325,6 +325,8 @@ class FaceNode(Node):
             self._logged_tint = slot
             if slot:
                 line += f', оттенок: {slot}'
+        if self.director._pulse:
+            line += f', импульс: {self.director._pulse}'
         self.get_logger().info(line)
 
     def _reset_metrics(self, now: float) -> None:
