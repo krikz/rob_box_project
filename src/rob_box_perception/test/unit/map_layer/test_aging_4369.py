@@ -13,6 +13,12 @@ from .scene import Room, free_grid, kinds, pose
 #: Два места, откуда видно всё, что стоит у (2…3; 0).
 NEAR = pose(0.0, 0.0)
 SIDE = pose(0.0, 0.8, -10.0)
+#: Спиной к предметам, дальше полутора метров от них обоих.
+AWAY = pose(-1.6, 0.0, 180.0)
+
+
+def _misses(room: Room, *names: str) -> list:
+    return [room.item(name).misses for name in names]
 
 
 def _room(*names: str, grid=None) -> Room:
@@ -50,6 +56,22 @@ def test_two_looks_in_a_row_are_one_pass():
     room.take("couch")
     room.drive_by(NEAR, SIDE)
     assert room.item("couch").misses == 1
+
+
+def test_the_same_route_every_day_ages_too():
+    """Место промаха каждый раз то же, но робот уезжал: это новый проезд."""
+    room = _room("couch")
+    room.take("couch")
+    history = [kinds(room.drive_by(camera)) for camera in (NEAR, AWAY) * 3]
+    assert history == [[], [], [], [], ["stale"], []]
+
+
+def test_looking_aside_is_not_a_new_pass():
+    room = _room("couch")
+    room.take("couch")
+    for _ in range(5):
+        room.drive_by(NEAR, pose(-1.4, 0.0, 90.0))
+    assert (room.state("couch"), room.item("couch").misses) == (CONFIRMED, 1)
 
 
 def test_time_alone_ages_nothing():
@@ -192,6 +214,55 @@ def test_familiar_thing_ends_the_doubt():
     assert history.count("stale") == 2 and "suspicion" not in history
 
 
+def test_misses_come_back_with_the_familiar_thing():
+    """Мебель и правда переставили: поза была верна, и проезд не пропал даром. Стоянка — всё тот же один промах."""
+    room = _room("couch", "bed", "tv")
+    tv = room.things["tv"]
+    room.take("couch", "bed", "tv")
+    assert kinds(room.drive_by(NEAR)) == ["suspicion"]
+    assert _misses(room, "couch", "bed") == [0, 0]
+    room.things["tv"] = tv
+    room.look(NEAR, frames=1)
+    assert _misses(room, "couch", "bed") == [1, 1]
+    room.look(NEAR, frames=300)
+    assert _misses(room, "couch", "bed") == [1, 1]
+
+
+def test_misses_of_a_lost_robot_do_not_come_back():
+    room = _room("couch", "bed", "tv")
+    tv = room.things["tv"]
+    room.take("couch", "bed", "tv")
+    assert kinds(room.drive_by(NEAR)) == ["suspicion"]
+    room.layer.localization_restored()
+    room.things["tv"] = tv
+    room.look(NEAR, frames=1)
+    assert _misses(room, "couch", "bed") == [0, 0]
+
+
+def test_who_is_found_with_the_familiar_thing_is_not_missed():
+    """Заслонявший ушёл: стул снова виден — он никуда не девался. Дивана как не было, так и нет."""
+    room = _room("chair", "couch", "bed")
+    before = dict(room.things)
+    room.take("chair", "couch", "bed")
+    assert kinds(room.drive_by(NEAR)) == ["stale", "suspicion", "returned"]
+    room.things.update(chair=before["chair"], bed=before["bed"])
+    assert kinds(room.look(NEAR, frames=1)) == ["trusted"]
+    assert room.state("chair") == CONFIRMED
+    assert _misses(room, "chair", "couch", "bed") == [0, 1, 0]
+
+
+def test_chair_missed_in_doubt_goes_stale_with_the_trust():
+    room = _room("chair", "couch", "bed")
+    bed = room.things["bed"]
+    room.put("tv", 2.0, 0.0)
+    room.drive_by(NEAR, SIDE)
+    room.take("chair", "couch", "bed", "tv")
+    assert kinds(room.drive_by(NEAR)) == ["stale", "suspicion", "returned"]
+    room.things["bed"] = bed
+    assert kinds(room.look(NEAR, frames=1)) == ["trusted", "stale"]
+    assert room.state("chair") == STALE
+
+
 def test_known_thing_between_the_misses_leaves_no_doubt():
     room = _room("couch", "bed", "tv")
     room.take("couch", "bed")
@@ -206,6 +277,16 @@ def test_doubt_does_not_last_forever():
     history = [event.kind for camera in (NEAR, SIDE) * 12 for event in room.drive_by(camera)]
     assert history.count("suspicion") == 1 and history.count("trusted") == 1
     assert [room.state("couch"), room.state("bed")] != [CONFIRMED, CONFIRMED]
+
+
+def test_misses_do_not_come_back_with_time():
+    """Срок вышел, а знакомого так и не видно: верна ли была поза тогда, не узнать."""
+    room = _room("couch", "bed")
+    room.take("couch", "bed")
+    assert kinds(room.drive_by(NEAR)) == ["suspicion"]
+    room.now += 600.0
+    assert kinds(room.look(NEAR, frames=1)) == ["trusted"]
+    assert _misses(room, "couch", "bed") == [0, 0]
 
 
 def test_nothing_is_added_in_doubt_until_the_position_is_found():

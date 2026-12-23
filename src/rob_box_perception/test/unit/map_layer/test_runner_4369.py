@@ -70,22 +70,24 @@ class Node:
         assert self.said[-1]["collecting"]
         return self
 
-    def frame(self, *detections: Detection, camera=HERE, status: str = "ok", age: float = 0.0) -> None:
-        """Кадр, снятый ``age`` секунд назад."""
+    def frame(self, *detections: Detection, camera=HERE, status: str = "ok", age: float = 0.0, link=True) -> None:
+        """Кадр, снятый ``age`` секунд назад; следом узел карты привязывается к ней."""
         frame = CameraFrame(self.now - age, RECORD["image_width"], camera, status, detections)
         self.runner.on_frame(payload(frame), self.now)
-        self.wait(0.2)
+        self.now += 0.2
+        if link:
+            self.update()
+        self.runner.tick(self.now)
 
-    def look_away(self, frames: int = 30) -> None:
-        """Смотреть в пустой угол, пока прежние кадры ждут своих ``hold_sec``."""
-        for _ in range(frames):
+    def look_away(self, seconds: float) -> None:
+        """Смотреть в пустой угол."""
+        for _ in range(round(seconds / 0.2)):
             self.frame(camera=AWAY)
 
-    def meet_couch(self) -> None:
+    def meet_couch(self, **frame) -> None:
         """Увидеть диван с двух мест."""
         for camera in (HERE, HERE, HERE, HERE, ASIDE):
-            self.frame(COUCH, camera=camera)
-        self.look_away()
+            self.frame(COUCH, camera=camera, **frame)
 
     def items(self):
         """Предметы последнего сообщения: (класс, состояние, сколько раз видели)."""
@@ -108,7 +110,6 @@ def test_workshop_chair_goes_all_the_way_to_the_topic_and_the_file(node, tmp_pat
     for stamp, x, y, yaw, boxes in RECORD["turn"]:
         node.now = start + stamp
         node.frame(*(Detection(*box[:3], Place(*box[3:])) for box in boxes), camera=(x, y, yaw))
-    node.look_away()
     (told,) = node.said[-1]["items"]
     node.runner.stop()
 
@@ -174,10 +175,18 @@ def test_says_what_it_waits_for(node):
 def test_only_frames_of_these_clocks_reach_the_map(node, age, hits):
     """Боевая нода слышит и симулятор стенда: его кадры на других часах и в карту мастерской попасть не должны."""
     node.localize()
-    for camera in (HERE, HERE, HERE, HERE, ASIDE):
-        node.frame(COUCH, camera=camera, age=age)
-    node.look_away()
+    node.meet_couch(age=age)
+    node.look_away(2.0)
     assert node.items() == ([] if hits is None else [("couch", CONFIRMED, hits)])
+
+
+def test_frames_without_a_link_do_not_reach_the_map(node):
+    """Робота унесли, и он стоит: поза прежняя, но ни одной привязки."""
+    node.localize()
+    node.meet_couch(link=False)
+    node.wait(60.0)
+    node.look_away(2.0)
+    assert node.items() == []
 
 
 @pytest.mark.parametrize("update", [MapUpdate(), MapUpdate(base=HERE), MapUpdate(path_m=7.0)])
@@ -208,11 +217,10 @@ def test_candidate_is_not_told_but_waits_for_another_look(node, tmp_path):
     node.localize()
     for _ in range(4):
         node.frame(COUCH)
-    node.look_away(300)
+    node.look_away(60.0)
     assert node.items() == []
     assert list(tmp_path.iterdir()) == []
     node.frame(COUCH, camera=ASIDE)
-    node.look_away()
     assert node.items() == [("couch", CONFIRMED, 5)]
 
 
@@ -221,7 +229,7 @@ def test_refined_place_is_told_once_a_minute(node):
     node.localize()
     node.meet_couch()
     heard = len(node.said)
-    for _ in range(280):
+    for _ in range(290):
         node.frame(COUCH)
     assert len(node.said) == heard
     for _ in range(20):
@@ -235,7 +243,7 @@ def test_nothing_new_is_not_repeated(node):
     node.localize()
     node.meet_couch()
     heard = len(node.said)
-    node.look_away(1000)
+    node.look_away(200.0)
     assert len(node.said) == heard
 
 
@@ -243,7 +251,6 @@ def test_other_map_has_its_own_items(node):
     node.localize()
     node.meet_couch()
     node.frame(COUCH)
-    node.look_away()
     node.map = DACHA
     node.wait()
     assert (node.said[-1]["map"], node.items()) == ("dacha", [])
@@ -257,7 +264,6 @@ def test_stop_writes_what_is_not_written_yet(node, tmp_path):
     node.localize()
     node.meet_couch()
     node.frame(COUCH)
-    node.look_away()
     node.runner.stop()
     reborn = Node(tmp_path)
     reborn.wait()
@@ -287,7 +293,7 @@ def test_full_disk_is_told_and_tried_again(node, tmp_path, monkeypatch):
     assert node.told("error") == ["слой карты не записан: [Errno 28] No space left on device"]
     assert node.items() == [("couch", CONFIRMED, 5)]
     monkeypatch.undo()
-    node.look_away(300)
+    node.look_away(60.0)
     assert len(list(tmp_path.iterdir())) == 1
 
 
@@ -315,5 +321,4 @@ def test_journal_tells_what_happened(node, tmp_path, neighbour, seen, line):
     node.localize()
     for _ in range(20):
         node.frame(*seen)
-    node.look_away()
     assert line in node.told("info")

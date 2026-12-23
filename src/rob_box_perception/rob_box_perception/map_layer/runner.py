@@ -100,7 +100,7 @@ class MapLayerRunner:
         self._gate.on_guard(status is not None and status["state"] == localization_guard_status.STATE_ALIVE, now)
 
     def on_update(self, update: MapUpdate, now: float) -> None:
-        """Обновление узла карты (``/rtabmap/info``)."""
+        """Обновление узла карты (``/rtabmap/info``) по скану, снятому в ``now``."""
         if update.base is None or update.path_m is None:
             return
         correction = None if update.correction is None else _pose(update.correction)

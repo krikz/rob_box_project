@@ -33,7 +33,7 @@ from rob_box_perception.map_layer_node import grid_view  # noqa: E402
 COUCH = Detection("couch", center_px=640.0, width_px=400.0, place=Place(2.0, 0.0, distance_m=2.0, depth_m=2.0))
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 FRAME_SEC = 0.2
-#: Часы мира быстрее настоящих: до первого Предмета ноде нужно секунд двадцать — покой после привязки и выдержка кадра.
+#: Часы мира быстрее настоящих: до первого Предмета ноде нужно секунд пятнадцать — покой после привязки и второй ракурс.
 SPEED = 8.0
 PATIENCE_SEC = 60.0
 
@@ -84,7 +84,9 @@ class World:
         now = 1000.0 + self.frames * FRAME_SEC
         self.say("/clock", Clock(clock=Time(seconds=now).to_msg()))
         pose = [f"Loop/{one}_{part}" for one in ("MapToBase", "MapToOdom") for part in ("x/m", "y/m", "yaw/deg")]
-        self.say("/rtabmap/info", Info(stats_keys=[*pose, "Odometry/Distance/m"], stats_values=[0.0] * 7))
+        info = Info(stats_keys=[*pose, "Odometry/Distance/m"], stats_values=[0.0] * 7)
+        info.header.stamp = Time(seconds=now).to_msg()
+        self.say("/rtabmap/info", info)
         camera = (0.0, 0.0, 0.0) if self.frames % 10 else (0.0, 1.0, -0.4)
         self.say("/perception/frames", String(data=payload(CameraFrame(now, 1280, camera, "ok", (COUCH,)))))
         next_at = self.started + self.frames * FRAME_SEC / SPEED

@@ -94,8 +94,10 @@ class AgingParams:
     #: Столько кадров подряд предмет обязан быть виден и не найден, чтобы это был промах. Замер: стул на месте и
     #: целиком в кадре детектор находит в 85 % кадров, самая длинная серия пропусков — 6.
     miss_frames: int = 12
-    #: Следующий промах — не раньше этого и с нового ракурса: стоянка перед пустым местом — один промах, с.
+    #: Следующий промах — не раньше этого, с: стоянка перед пустым местом — один промах.
     miss_gap_sec: float = 30.0
+    #: И с нового ракурса, если робот не отъезжал от места промаха хотя бы на столько, м.
+    left_m: float = 1.5
     #: Два разных предмета (не стулья) не найдены за это время, и ни один известный не увиден, — подозрение, с.
     suspicion_window_sec: float = 120.0
     #: Столько ждём подтверждения локализации; дальше верим глазам: мебель переставили, с.
@@ -104,6 +106,7 @@ class AgingParams:
     def __post_init__(self) -> None:
         _require(self.miss_frames >= 1, "miss_frames >= 1")
         _require(self.miss_gap_sec >= 0, "miss_gap_sec >= 0")
+        _require(self.left_m > 0, "left_m > 0")
         _require(self.suspicion_window_sec > 0, "suspicion_window_sec > 0")
         _require(self.suspicion_timeout_sec > 0, "suspicion_timeout_sec > 0")
 
@@ -122,10 +125,11 @@ class GateParams:
     max_jump_deg: float = 5.0
     #: Столько покоя после потери или скачка, с.
     settle_sec: float = 10.0
-    #: Столько кадр ждёт: если за это время ворота закрылись, он в слой не попадёт, с.
-    hold_sec: float = 5.0
+    #: Столько кадр ждёт привязки. Не дождался — пропадает: верна ли его поза, не узнать, с.
+    hold_sec: float = 30.0
 
     def __post_init__(self) -> None:
         _require(0 < self.path_step_m < self.max_unlinked_m, "0 < path_step_m < max_unlinked_m")
         _require(self.max_jump_m > 0 and self.max_jump_deg > 0, "пороги скачка > 0")
-        _require(self.settle_sec >= 0 and self.hold_sec >= 0, "settle_sec и hold_sec >= 0")
+        _require(self.settle_sec >= 0, "settle_sec >= 0")
+        _require(self.hold_sec > 0, "hold_sec > 0")
