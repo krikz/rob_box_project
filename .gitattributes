@@ -17,3 +17,5 @@ docs/shifu-decisions.md text eol=lf
 docker/sound/config/tool_catalog.json text eol=lf
 # Правки ядра rtabmap (#6302): байты как есть — у Parameters.h апстрима CRLF, патч несёт их в контексте.
 docker/base/rtabmap/patches/*.patch -text
+# Правка драйвера лидара (#7044): апстрим хранит LF, с CRLF git apply в сборке образа её не наложит.
+docker/main/lslidar/*.patch text eol=lf

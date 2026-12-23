@@ -104,15 +104,24 @@ ros2 topic hz /scan
 ros2 topic echo /scan --once
 ```
 
-Ожидаемый вывод:
+Ожидаемый вывод (робот стоит):
 ```
-average rate: 10.000
-  min: 0.100s max: 0.100s std dev: 0.00100s window: 10
+average rate: 10.0
 
-ranges: [12.0, 11.95, ..., 0.35, 0.02]  # 4500 точек
-angle_min: -3.14159
-angle_max: 3.14159
+angle_min: -0.007          # от -0.014 до 0, у каждого скана своё
+angle_increment: 0.0140    # 0,80°
+time_increment: -0.00022   # минус — так и должно быть
+scan_time: 0.0995
+ranges: [...]              # 448–450 лучей
 ```
+
+#### Как устроен `/scan`
+
+- `header.stamp` — **конец** оборота. Лидар крутится по часовой стрелке, а лучи в сообщении идут против неё,
+  поэтому луч 0 самый новый, а луч `i` измерен в `header.stamp + i * time_increment`, то есть раньше штампа.
+- Угол луча — `angle_min + i * angle_increment`. `angle_min` не ноль: сетка начинается с луча, который закрыл оборот.
+- По этому времени `icp_odometry` и `rtabmap` выпрямляют скан на ходу (`deskewing`). Родной драйвер писал
+  `time_increment` с плюсом и ошибался в углах до 1,2°; правка — `docker/main/lslidar/scan_rays.patch` (#7044).
 
 ## Интеграция с RTAB-Map
 
