@@ -374,7 +374,7 @@ def test_step_script_uses_module_not_own_rules():
     ):  # fmt: skip
         assert needle in text
     # съёмка: маршрут и руление — из building_survey, шаг своих правил не держит
-    for needle in ("bs.survey_route()", "bs.steer(", "bs.turn_to(", "bs.Drive()", "bs.StallPolicy()"):
+    for needle in ("bs.survey_route()", "bs.LegRun(", "bs.Drive()", "bs.StallPolicy()"):
         assert needle in text
 
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from rob_box_sim.building_survey import route_clearance
-from rob_box_sim.geometry2d import signed_distance
-from rob_box_sim.map_layer_scene import CHAIR, CHAIR_ROOMS, furnished, rooms_route
+from rob_box_sim.building_survey import SPAWN, route_clearance
+from rob_box_sim.geometry2d import Pose2D, signed_distance
+from rob_box_sim.map_layer_metrics import SCENARIOS
+from rob_box_sim.map_layer_scene import CHAIR, CHAIR_ROOMS, RIDES, SHIFTED, TAKEN_OUT, furnished, rooms_route
 
 from rob_box_sim import building_floor as bf
 
@@ -59,3 +60,30 @@ def test_route_visits_the_asked_rooms_from_west_to_east():
     assert [leg.name for leg in legs] == names
     assert [leg.slow for leg in legs] == [False, True, True] * 2  # через дверь — медленно
     assert len(rooms_route()) == 3 * len(bf.ROOMS) + 2
+
+
+# ── Проезды ──────────────────────────────────────────────────────────────────
+
+
+def test_every_scenario_has_its_ride():
+    assert set(RIDES) == set(SCENARIOS)
+
+
+@pytest.mark.parametrize("scenario", sorted(RIDES))
+def test_robot_fits_between_the_furniture_on_every_ride(scenario):
+    ride = RIDES[scenario]
+    gap, leg = route_clearance(ride.legs, furnished().boxes, ride.carried_to or SPAWN)
+    assert gap > 0.15, leg
+
+
+def test_rearranged_furniture_is_in_the_rooms_robot_visits():
+    changed = {name.rpartition("_")[0] for name in (*TAKEN_OUT, *SHIFTED)}
+    visited = {leg.name.removesuffix("_in") for leg in RIDES["S3"].legs if leg.name.endswith("_in")}
+    assert changed < visited  # и кабинеты без перемен: там слой ничего менять не должен
+
+
+def test_carried_robot_drives_out_of_the_room_it_is_really_in():
+    ride = RIDES["S4"]
+    room = next(room for room in bf.ROOMS if room.id == "room_206")
+    assert ride.carried_to == Pose2D(*(getattr(bf.room_point(room), axis) for axis in ("x", "y", "yaw")))
+    assert (ride.legs[0].x, ride.legs[0].y) == (ride.carried_to.x, 0.0)

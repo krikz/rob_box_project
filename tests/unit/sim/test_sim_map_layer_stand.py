@@ -10,9 +10,9 @@ from rob_box_sim.map_layer_scene import SHIFTED, TAKEN_OUT, rooms_route
 
 from rob_box_sim import building_floor as bf
 
-#: Три соседних кабинета и коридор между ними. До первой двери 5 м: слой после запуска 10 с ждёт, что привязка верна.
+#: Три кабинета с переменами S3 и коридор между ними. До первой двери 5 м: слой после запуска 10 с ждёт привязку.
 START = Pose2D(32.0, 0.0)
-ROUTE = rooms_route(("room_203", "room_204", "room_210"))[1:-1]
+ROUTE = rooms_route(("room_205", "room_209", "room_211"))[1:-1]
 
 
 def _in_room(room_id: str) -> Pose2D:

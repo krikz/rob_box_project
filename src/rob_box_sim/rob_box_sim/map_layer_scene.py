@@ -8,11 +8,11 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Mapping, Sequence
 
 from rob_box_sim.building_survey import CORRIDOR_MOUTH, Leg
-from rob_box_sim.geometry2d import Box, signed_distance
+from rob_box_sim.geometry2d import Box, Pose2D, signed_distance
 
 from rob_box_sim import building_floor as bf
 
@@ -23,8 +23,8 @@ CHAIR_ITEM = bf.Item(CHAIR, 2.5, 2.2, 0.45, 0.45, 0.9)
 #: Дальше этого точка слоя — уже не про этот предмет, м (ADR-0169 §7.2, S1).
 OWNER_M = 1.0
 #: S3, мебель переставили: что вынесли и что куда сдвинули, м. Стол на новом месте помещается в кадр с порога.
-TAKEN_OUT = ("room_203_chair", "room_210_desk")
-SHIFTED = {"room_204_desk": (-1.3, 0.0)}
+TAKEN_OUT = ("room_211_chair", "room_205_desk")
+SHIFTED = {"room_209_desk": (-1.3, 0.0)}
 
 
 @dataclass(frozen=True)
@@ -85,3 +85,34 @@ def rooms_route(room_ids: Sequence[str] = ()) -> list[Leg]:
             Leg(f"{point.name}_out", point.x, 0.0, slow=True),
         ]
     return [*legs, Leg("home", *CORRIDOR_MOUTH)]
+
+
+@dataclass(frozen=True)
+class Ride:
+    """Проезд сценария ADR-0169 §7.2: маршрут, что на этаже изменили и куда робота перед ним перенесли."""
+
+    legs: Sequence[Leg]
+    without: tuple[str, ...] = ()
+    moved: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+    #: Где робот стоит на самом деле, хотя считает, что остался на месте. ``None`` — его не переносили.
+    carried_to: Pose2D | None = None
+
+
+def _pose_of(point: bf.NamedPoint) -> Pose2D:
+    return Pose2D(point.x, point.y, point.yaw)
+
+
+_ROOM_206 = next(room for room in bf.ROOMS if room.id == "room_206")
+
+RIDES: Mapping[str, Ride] = {
+    "S1": Ride(rooms_route()),
+    "S2": Ride(rooms_route()),
+    # Кабинеты с переменами и их соседи: у нетронутых не должно измениться ничего.
+    "S3": Ride(rooms_route(["room_203", "room_204", "room_205", "room_209", "room_211"]), TAKEN_OUT, SHIFTED),
+    # Из кабинета, куда его перенесли, робот выезжает сам: до привязки он уверен, что ещё в холле.
+    "S4": Ride(
+        [Leg("room_206_out", _pose_of(bf.room_point(_ROOM_206)).x, 0.0, slow=True)]
+        + rooms_route(["room_207", "room_208"])[1:],
+        carried_to=_pose_of(bf.room_point(_ROOM_206)),
+    ),
+}
