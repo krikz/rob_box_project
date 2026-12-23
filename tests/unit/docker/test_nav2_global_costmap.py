@@ -97,3 +97,19 @@ def test_global_costmap_is_not_published_and_local_still_is():
     for name in ("global_static.yaml", "global_none.yaml"):
         overlay = yaml.safe_load((REPO / "src" / "rob_box_sim" / "config" / "nav2" / name).read_text(encoding="utf-8"))
         assert overlay["global_costmap"]["global_costmap"]["ros__parameters"]["publish_frequency"] == 1.0
+
+
+def test_scan_ray_without_return_clears_old_marks_in_both_costmaps():
+    """Луч дальше 10 м лидар отдаёт как ``inf``, и без ``inf_is_valid`` слой его выбрасывает (#7047).
+
+    Сим, холл перед коридором 48 м, человек 1 м/с: метки ушедшего держались в карте до 8,8 с, путь огибал пустое
+    место на 1,0–1,3 м. Нужны обе карты: путь прямой, а метка осталась в локальной — DWB встанет перед ней.
+    """
+    for name, layer in (("global_costmap", "obstacle_layer"), ("local_costmap", "voxel_layer")):
+        config = _costmap(name)[layer]
+        sources = {source: config[source] for source in config["observation_sources"].split()}
+        lasers = {source: item for source, item in sources.items() if item["data_type"] == "LaserScan"}
+        assert lasers, f"{name}: в карте нет лидара"
+        for source, item in lasers.items():
+            assert item["clearing"] is True, (name, source)
+            assert item.get("inf_is_valid") is True, (name, source)

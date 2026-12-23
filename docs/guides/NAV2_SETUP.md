@@ -131,6 +131,8 @@ allow_unknown: true      # Разрешить проходить через не
   - `max_obstacle_height: 2.0 м`
   - `obstacle_max_range: 2.5 м` (видимость препятствий)
   - `raytrace_max_range: 3.0 м` (очистка пространства)
+  - `inf_is_valid: true` — луч без возврата (дальше 10 м) тоже чистит карту: иначе ушедший человек остаётся в ней
+    «призраком», и путь огибает пустое место (#7047)
 
 - **Inflation Layer**: Расширение препятствий
   - `inflation_radius: 0.55 м` (robot_radius 0.17 + safety margin 0.38)
@@ -149,6 +151,7 @@ allow_unknown: true      # Разрешить проходить через не
 - **Obstacle Layer**: Динамические препятствия из `/scan`
   - `obstacle_max_range: 2.5 м`
   - `raytrace_max_range: 3.0 м`
+  - `inf_is_valid: true` — как в локальной карте
 - **Inflation Layer**: Расширение препятствий
   - `inflation_radius: 0.55 м`
 
