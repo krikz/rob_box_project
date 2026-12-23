@@ -47,9 +47,17 @@ _FORMS = {
     UNFOLD: ("unfold", "anfold"),
 }
 #: Искажения STT, далёкие по звучанию, но услышанные на паролях (журнал робота 21.12 и 23.12.2026).
-_KNOWN = {"эмирович": EMERGE, "леч": EMERGE, "и ночь": EMERGE, "не ночь": EMERGE, "анхуолт": UNFOLD}
-#: Обычные слова, которыми STT пишет пароль, — пароль только рядом с другим («иначе анфолт», 23.12.2026).
-_KNOWN_IN_PAIR = {"иначе": EMERGE}
+_KNOWN = {
+    "эмирович": EMERGE,
+    "леч": EMERGE,
+    "и ночь": EMERGE,
+    "не ночь": EMERGE,
+    "и мне ночь": EMERGE,
+    "или орч": EMERGE,
+    "анхуолт": UNFOLD,
+}
+#: Обычные слова, похожие на пароль или которыми STT его пишет, — пароль только рядом с другим («иначе анфолт»).
+_KNOWN_IN_PAIR = {"иначе": EMERGE, "имеешь": EMERGE, "и меч": EMERGE}
 #: Источник голоса робота (``Utterance.SOURCE_RESPEAKER``); чат и шлем игру не ведут.
 _SOURCE_RESPEAKER = "respeaker"
 #: Кадр сессии «оператор держит личность» (``rob_box_dialog.address`` — ``HELD``).
@@ -82,10 +90,10 @@ def _distance(left: str, right: str) -> int:
 
 
 def word_of(heard: str) -> Optional[str]:
-    """Какой пароль это слово (``EMERGE``/``UNFOLD``) или ``None``; несколько слов — пароль, который STT разорвал."""
-    known = _KNOWN.get(heard.lower().replace("ё", "е"))
-    if known is not None:
-        return known
+    """Какой пароль это слово само по себе (``EMERGE``/``UNFOLD``) или ``None``; несколько слов — разорванный STT."""
+    spoken = heard.lower().replace("ё", "е")
+    if spoken in _KNOWN or spoken in _KNOWN_IN_PAIR:
+        return _KNOWN.get(spoken)
     key = phonetic(heard)
     if not key:
         return None
