@@ -1,4 +1,5 @@
-"""#7002, #7034: ``/stop``, кнопку «Стоп навиг.», ``/stopmusic`` и ``/clear`` узнаёт код диалога, а не модель.
+"""#7002, #7034, #3868: ``/stop``, кнопку «Стоп навиг.», ``/stopmusic``, ``/clear`` и кнопки под вопросом «Поехали?»
+узнаёт код диалога, а не модель.
 
 Бот слал диалогу строку ``/stop``. Стоп-слова в ней нет, реплика уходила модели, и останавливать ли робота, решала
 она. Теперь бот шлёт слова из ``chat_refs``. Тест берёт правила из того же пакета ядра, что стоит в образе голоса:
@@ -12,7 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from rob_box_dialog import trip_ask
+from rob_box_dialog.address import SOURCE_TELEGRAM
 from rob_box_dialog.agents import agent_spec, allows_tier1
+from rob_box_dialog.command import Command, ToolCall
 from rob_box_dialog.grammar import match
 from rob_box_dialog.interrupt import on_interrupt
 from rob_box_dialog.profile import load_profile
@@ -91,3 +95,21 @@ def test_the_slash_command_itself_is_ordinary_text_for_the_dialogue(command):
     """Почему бот не может просто переслать команду строкой: код ядра её не узнаёт, решала бы модель."""
     for state in ("idle", "music", "dj", "silence"):
         assert match(command, _snapshot(state)) is None
+
+
+ROUTE = Command(
+    actions=tuple(ToolCall("navigate_to_waypoint", {"waypoint": name}) for name in ("столовая", "аудитория 101"))
+)
+
+
+@pytest.mark.parametrize("state", ["idle", "music", "dj", "silence"])
+@pytest.mark.parametrize("words, goes", [(BOT.ROUTE_GO_WORDS, True), (BOT.ROUTE_NO_WORDS, False)])
+def test_buttons_under_the_route_question_are_an_answer_and_stop_nothing(words, goes, state):
+    """Кнопка отвечает на вопрос, а робот тем временем занят своим: ни музыка, ни чужая поездка от неё не гаснут."""
+    session = Session("telegram", wake_words=load_profile(ROBOT_PROFILE).wake_personality)
+    trip_ask.offer_route(session, ROUTE, "tg:42:700", "объедь столовую и аудиторию 101")
+    snapshot = _snapshot(state)
+    assert match(words, snapshot) is None
+    assert not on_interrupt(words, snapshot).interrupts
+    reply = trip_ask.reply(session, words, SOURCE_TELEGRAM)
+    assert (reply.yes, reply.command.actions) == (goes, ROUTE.actions)

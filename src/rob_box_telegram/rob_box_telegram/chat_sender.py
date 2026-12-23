@@ -70,6 +70,8 @@ KIND_STOP = "stop"
 STOP_CALLBACK = "chat:stop"
 #: Подпись кнопки.
 STOP_LABEL = "⏹ Стоп"
+#: Кнопка «стоп» под сообщением: у индикатора и у едущего маршрута (:mod:`.route_ask`).
+STOP_MARKUP = {"inline_keyboard": [[{"text": STOP_LABEL, "callback_data": STOP_CALLBACK}]]}
 #: Сколько вопросов помнить как уже процитированные (на чат): одна цитата на вопрос.
 QUOTED_KEPT = 64
 
@@ -249,14 +251,19 @@ class ChatSender:
             steps.append(label)
             self._turns[chat_id].changed = True
 
-    async def deliver(self, chat_id: int, text: str, role: str = "", ref: str = "") -> None:
+    async def deliver(self, chat_id: int, text: str, role: str = "", ref: str = "",
+                      markup: Optional[Dict[str, Any]] = None) -> Optional[int]:
         """Ответ в чат: индикатор хода снят, реплика оформлена. ``ref`` - на какое сообщение человека это ответ:
-        первое сообщение ответа уходит цитатой, если без неё непонятно (:class:`ReplyQuotes`)."""
+        первое сообщение ответа уходит цитатой, если без неё непонятно (:class:`ReplyQuotes`). ``markup`` - кнопки
+        под последним сообщением ответа; тогда возвращается его номер."""
         await self._end(chat_id)
         items = chat_render.render(text, role)
         targets = [self.quotes.target(chat_id, ref)] + [None] * len(items)  # цитата - только у первого сообщения
-        for item, reply_to in zip(items, targets):
-            await self._send(chat_id, item, reply_to)
+        buttons = [None] * (len(items) - 1) + [markup]
+        sent = None
+        for item, reply_to, keys in zip(items, targets, buttons):
+            sent = await self._send(chat_id, item, reply_to, keys)
+        return getattr(sent, "message_id", None)
 
     async def send_person_photo(self, chat_id: int, payload: str, fetch: Any) -> None:
         """Снимок лица в чат (#4469, ``DialogOutput.kind=photo``): индикатор хода снят, байты берёт ``fetch`` у владельца
@@ -356,17 +363,16 @@ class ChatSender:
         turn.shown = item.text
         # Инлайн-кнопка «стоп»: у сообщения-индикатора родной кнопки черновика нет. Правка текста без
         # reply_markup кнопку убрала бы, поэтому она передаётся и при каждой правке.
-        markup = {"inline_keyboard": [[{"text": STOP_LABEL, "callback_data": STOP_CALLBACK}]]}
         if turn.msg_id is None:
             sent = await self._retry("send_message(индикатор)", lambda: self.bot.send_message(
                 chat_id=chat_id, text=item.text, parse_mode=item.parse_mode, disable_notification=True,
-                reply_markup=markup))
+                reply_markup=STOP_MARKUP))
             turn.msg_id = int(sent.message_id)
         else:
             msg_id = turn.msg_id
             await self._retry("edit_message_text", lambda: self.bot.edit_message_text(
                 chat_id=chat_id, message_id=msg_id, text=item.text, parse_mode=item.parse_mode,
-                reply_markup=markup))
+                reply_markup=STOP_MARKUP))
 
     async def _end(self, chat_id: int) -> bool:
         """Снять индикатор хода. ``True`` - ход шёл; ``False`` - снимать было нечего."""
@@ -410,23 +416,28 @@ class ChatSender:
             self._log.warning("sendRichMessage отвергнут (%r): ответы идут обычным HTML, chat=%s", exc, chat_id)
             return False
 
-    async def _send(self, chat_id: int, item: chat_render.Rendered, reply_to: Optional[int] = None) -> None:
-        if self._rich_ok and await self._send_rich(chat_id, item, reply_to):
-            return
+    async def _send(self, chat_id: int, item: chat_render.Rendered, reply_to: Optional[int] = None,
+                    markup: Optional[Dict[str, Any]] = None) -> Any:
+        """Одно сообщение ответа. С кнопками - обычным HTML, а не богатым: кнопки потом снимают по номеру сообщения,
+        его отдаёт ``send_message``."""
+        if markup is None and self._rich_ok and await self._send_rich(chat_id, item, reply_to):
+            return None
         # у робота ссылка - не карточка сайта
         options = _with_reply({"link_preview_options": {"is_disabled": True}}, reply_to)
+        if markup is not None:
+            options["reply_markup"] = markup
         try:
-            await self._retry("send_message", lambda: self.bot.send_message(
+            return await self._retry("send_message", lambda: self.bot.send_message(
                 chat_id=chat_id, text=item.text, parse_mode=item.parse_mode, **options))
         except Exception as exc:  # noqa: BLE001
             if not _is_markup_error(exc):
                 raise
             self._log.warning("разметка отвергнута (%r): реплика уходит голым текстом, chat=%s", exc, chat_id)
-            await self._retry("send_message(plain)", lambda: self.bot.send_message(
+            return await self._retry("send_message(plain)", lambda: self.bot.send_message(
                 chat_id=chat_id, text=item.plain, **options))
 
 
 __all__ = [
     "ACTION_TYPING", "ChatSender", "DRAFT_ENV", "DRAFT_ID", "KIND_BEGIN", "KIND_STOP", "PROGRESS_AFTER_S", "RETRY_ATTEMPTS",
-    "RICH_ENV", "STOP_CALLBACK", "STOP_LABEL", "TURN_MAX_S",
+    "RICH_ENV", "STOP_CALLBACK", "STOP_LABEL", "STOP_MARKUP", "TURN_MAX_S",
 ]

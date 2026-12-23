@@ -11,7 +11,8 @@
 * **Конец хода** — ``DialogOutput`` с ``kind="turn_end"``, пустым текстом и той же ссылкой в ``speech_id``.
   По нему чат снимает индикатор хода, даже если ход ничего не сказал.
 * **Стоп** — ``std_msgs/String`` в ``/dialog/chat/stop`` с ``telegram:<chat_id>``: хост отменяет идущий и ждущие
-  ходы этого чата и отвечает ``DialogOutput`` с ``kind="stopped"``.
+  ходы этого чата и отвечает ``DialogOutput`` с ``kind="stopped"``. Вместе с ходами он снимает озвучку чата, его
+  маршрут и поездку, которую чат начал (#3868).
 
 Старый бот эти добавки не ломают: вывод с пустым текстом он отбрасывает, незнакомый ``kind`` с текстом
 показывает обычной репликой, а ``speech_id`` не читает вовсе.
@@ -22,7 +23,8 @@
 Команды, которые обязан исполнить код (``/stop``, кнопка «Стоп навиг.», ``/stopmusic``, ``/clear``), — обычные реплики
 из чата, но теми словами, которые диалог узнаёт без модели: :data:`STOP_ALL_WORDS`, :data:`STOP_MOTION_WORDS`,
 :data:`STOP_MUSIC_WORDS`, :data:`NEW_SESSION_WORDS`. Строка ``/stop`` для него просто текст: исполнять ли её, решала
-модель (#7002, #7034). Держит ``tests/unit/dialog/test_chat_stop_words.py``.
+модель (#7002, #7034). Словами же уходит и ответ кнопок под вопросом «Поехали?» (:mod:`.route_ask`):
+:data:`ROUTE_GO_WORDS`, :data:`ROUTE_NO_WORDS`. Держит ``tests/unit/dialog/test_chat_stop_words.py``.
 
 Чистый модуль: ни ROS, ни Bot API.
 """
@@ -40,7 +42,7 @@ STOPPED_KIND = "stopped"
 #: Топик просьбы «стоп»: ``std_msgs/String`` с ``telegram:<chat_id>``.
 STOP_TOPIC = "/dialog/chat/stop"
 
-#: ``/stop``: остановить движение и музыку. Речь вслух стоп из чата не обрывает (``ChatPorts`` в ядре диалога).
+#: ``/stop``: остановить движение, музыку и озвучку этого чата. Чужую речь робота стоп из чата не обрывает.
 STOP_ALL_WORDS = "стоп"
 #: Кнопка «Стоп навиг.»: остановить движение, музыка играет дальше.
 STOP_MOTION_WORDS = "стой, а музыку оставь"
@@ -48,6 +50,10 @@ STOP_MOTION_WORDS = "стой, а музыку оставь"
 STOP_MUSIC_WORDS = "выключи музыку"
 #: ``/clear``: начать разговор этого чата заново.
 NEW_SESSION_WORDS = "новая сессия"
+#: Кнопка «Поехали» под вопросом о маршруте.
+ROUTE_GO_WORDS = "поехали"
+#: Кнопка «Отменить» под ним же.
+ROUTE_NO_WORDS = "отмена"
 
 
 def message_ref(chat_id: int, message_id: int) -> str:
@@ -104,6 +110,8 @@ class IncomingLog:
 __all__ = [
     "NEW_SESSION_WORDS",
     "REF_PREFIX",
+    "ROUTE_GO_WORDS",
+    "ROUTE_NO_WORDS",
     "STOPPED_KIND",
     "STOP_ALL_WORDS",
     "STOP_MOTION_WORDS",

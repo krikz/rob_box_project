@@ -3,6 +3,9 @@
 Реплика из чата несёт ссылку на сообщение человека; каждый вывод её хода уходит с этой ссылкой, конец хода —
 отдельным выводом ``turn_end``. Просьба «стоп» отменяет идущий и ждущие ходы чата и отвечает фразой кода.
 «Стоп» словами (#7002) делает то же и сразу гасит движение: ход стопа не ждёт хода, который останавливают.
+
+#3868: маршрут и озвучка живут дольше своего хода, и «стоп» снимает их тоже; движение, остановленное голосом или с
+мостика, кончает и маршрут, начатый из чата.
 """
 
 from __future__ import annotations
@@ -40,11 +43,19 @@ from rob_box_dialog_host.command_bridge import CommandResponse, for_turn  # noqa
 from rob_box_llm.provider import ToolResult  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
 from rob_box_voice.core import chat_reply  # noqa: E402
+from rob_box_voice.core.chat_stop import TurnSteps, on_motion_stop  # noqa: E402
 
 TIME = type(M.TurnEvent().stamp)
 REF = "tg:42:700"
+CHANNEL = "telegram:42"
 SAY = {"speech": "Сейчас 12:30."}
 LOOK = {"actions": [{"tool": "get_current_time", "args": {}}]}
+TRIP = {"actions": [{"tool": "navigate_to_waypoint", "args": {"waypoint": "столовая"}}]}
+ROUTE = {
+    "actions": [
+        {"tool": "navigate_to_waypoint", "args": {"waypoint": name}} for name in ("столовая", "склад", "холл")
+    ]
+}
 
 
 def _reply(args):
@@ -83,12 +94,38 @@ class _Tools:
         return ToolResult(tool_call_id=call.id, content="ok", data={"status": "done"})
 
 
-def _make(monkeypatch, llm, tools):
+class _Road:
+    """Тулы робота в пути: поездка едет, пока её не остановят. Владелец движения отвечает на ``stop_motion`` отменой."""
+
+    def __init__(self):
+        self.went = []
+        self.started = threading.Event()
+        self._halted = asyncio.Event()
+
+    async def execute(self, call):
+        self.went.append(call.arguments["waypoint"])
+        self.started.set()
+        await asyncio.wait_for(self._halted.wait(), 10)
+        data = {"status": "rejected", "reason": "canceled"}
+        return ToolResult(tool_call_id=call.id, content="", data=data)
+
+    def halt(self, made):
+        """Робот встал: ``stop_motion`` дошёл до владельца движения."""
+        made._loop.call_soon_threadsafe(self._halted.set)
+
+    def close(self, made):
+        """Конец теста: никто не едет, вереницы закончились, нода закрыта."""
+        self.halt(made)
+        _loop_idle(made)
+        made.shutdown()
+
+
+def _make(monkeypatch, llm, tools, personality=None):
     monkeypatch.setattr(
         dn,
         "build_llm",
         lambda node, counter, agent="personality": (
-            (llm, "Ты пульт робота.") if agent == "telegram" else (_LLM([]), "Ты робот.")
+            (llm, "Ты пульт робота.") if agent == "telegram" else (personality or _LLM([]), "Ты робот.")
         ),
     )
     monkeypatch.setattr(dn, "build_tools", lambda node: types.SimpleNamespace(execute=tools.execute))
@@ -122,8 +159,20 @@ def _halts(made):
     return [c.args[0].kind for p in pubs for c in p.publish.call_args_list].count("stop_motion")
 
 
+def _texts(made, chat_id=42):
+    """Что робот написал в чат словами (без подписей шагов и границ хода)."""
+    return [o.text for o in _outputs(made) if not o.kind and o.channel_ref == f"telegram:{chat_id}"]
+
+
 def _wait(event):
     assert event.wait(timeout=10), "ход не дошёл до нужного места за 10 с"
+
+
+def _until(condition, what):
+    deadline = time.monotonic() + 5.0
+    while not condition():
+        assert time.monotonic() < deadline, f"за 5 с не дождались: {what}"
+        time.sleep(0.01)
 
 
 def _turn_ends(made, count):
@@ -221,7 +270,7 @@ def test_stop_after_an_action_was_handed_to_its_owner_says_so(monkeypatch):
         stopped = [o.text for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND]
         assert stopped == [chat_reply.STOPPED_AFTER_ACTION_TEXT]
         _turn_ends(made, 1)
-        assert REF not in made._chat_send.acted, "отметка хода убрана вместе с ходом"
+        assert not made._chat_send.steps.acted(CHANNEL, REF), "отметка хода убрана вместе с ходом"
     finally:
         made.shutdown()
 
@@ -293,7 +342,7 @@ def test_stop_before_the_loop_took_the_turn_still_ends_it_once(monkeypatch):
         assert [o.speech_id for o in outputs if o.kind == chat_reply.TURN_END_KIND] == [REF]
         assert [o.text for o in outputs if o.kind == chat_reply.STOPPED_KIND] == [chat_reply.STOPPED_TEXT]
         assert llm.calls == 0, "отменённый до старта ход до LLM не дошёл"
-        assert REF not in made._chat_send.acted
+        assert not made._chat_send.steps.acted(CHANNEL, REF)
     finally:
         busy.set()
         made.shutdown()
@@ -431,3 +480,173 @@ def test_stop_words_with_nothing_running_only_halt_the_robot(monkeypatch):
         assert [o.speech_id for o in _turn_ends(made, 1)] == [REF]
     finally:
         made.shutdown()
+
+
+# --- маршрут, поездка и озвучка чата (#3868) -----------------------------------------------------------------
+
+
+def _motion_stop(made, kind="stop_motion"):
+    """Сообщение в ``/dialog/intent``: «Робот, стой» голосом, «СТОП» с мостика или своё же, вернувшееся из топика."""
+    msg = M.Intent()
+    msg.kind = kind
+    on_motion_stop(made, msg)
+    _loop_idle(made)
+
+
+def _on_the_road(made, road, chat_id=42):
+    """Чат попросил маршрут и ответил «поехали»; робот едет к первой точке."""
+    _say(made, "объедь столовую, склад и холл", f"tg:{chat_id}:1", chat_id).result(timeout=10)
+    road.started.clear()
+    _say(made, "поехали", f"tg:{chat_id}:2", chat_id)
+    _wait(road.started)
+
+
+def test_the_button_ends_the_route_and_halts_the_robot(monkeypatch):
+    # Ход, начавший маршрут, давно кончился: снимать «стопу» раньше было нечего, робот ехал дальше.
+    road = _Road()
+    made = _make(monkeypatch, _LLM([_reply(ROUTE)]), road)
+    try:
+        _on_the_road(made, road)
+        _stop(made)
+        _loop_idle(made)
+        assert _halts(made) == 1
+        road.halt(made)
+        _until(lambda: _texts(made)[-1].startswith("Остановился."), "итог маршрута в чате")
+        assert _texts(made)[-1] == "Остановился. Не доехал: столовая. Не стал: склад, холл."
+        assert road.went == ["столовая"]
+        _motion_stop(made)  # своё сообщение вернулось из топика
+        _stop(made)
+        _loop_idle(made)
+        assert _halts(made) == 1, "останавливать уже нечего"
+    finally:
+        road.close(made)
+
+
+def test_the_button_halts_the_trip_its_turn_is_driving(monkeypatch):
+    road = _Road()
+    made = _make(monkeypatch, _LLM([_reply(TRIP)]), road)
+    try:
+        turn = _say(made, "съезди в столовую", REF)
+        _wait(road.started)
+        _stop(made)
+        with pytest.raises(concurrent.futures.CancelledError):
+            turn.result(timeout=10)
+        _loop_idle(made)
+        assert _halts(made) == 1
+        stopped = [o.text for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND]
+        assert stopped == [chat_reply.STOPPED_TEXT], "поездка не «могла выполниться»: робот встал"
+    finally:
+        road.close(made)
+
+
+def test_the_button_under_a_thinking_turn_leaves_the_wheels_alone(monkeypatch):
+    # Робота может везти кто-то другой: чат, который только думал, его не останавливает.
+    llm = _LLM([_reply(SAY)], hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        _say(made, "который час", REF)
+        _wait(llm.started)
+        _stop(made)
+        _turn_ends(made, 1)
+        _loop_idle(made)
+        assert _halts(made) == 0
+    finally:
+        made.shutdown()
+
+
+def test_the_button_of_another_chat_does_not_touch_the_route(monkeypatch):
+    road = _Road()
+    made = _make(monkeypatch, _LLM([_reply(ROUTE)]), road)
+    try:
+        _on_the_road(made, road)
+        _stop(made, chat_id=7)
+        _loop_idle(made)
+        assert _halts(made) == 0
+        _stop(made)
+        road.halt(made)
+    finally:
+        road.close(made)
+
+
+def test_a_motion_stop_from_elsewhere_ends_the_routes_of_every_chat(monkeypatch):
+    # «Робот, стой» сказали вслух: колёса одни, и маршрут, начатый из чата, дальше не едет (ADR-0165 §9.3).
+    road = _Road()
+    made = _make(monkeypatch, _LLM([_reply(ROUTE), _reply(ROUTE)]), road)
+    try:
+        _on_the_road(made, road)
+        _on_the_road(made, road, chat_id=7)
+        _motion_stop(made, kind="status")
+        assert _halts(made) == 0, "другое намерение маршрут не гасит"
+        _motion_stop(made)
+        road.halt(made)
+        for chat_id in (42, 7):
+            _until(lambda: _texts(made, chat_id)[-1].startswith("Остановился."), f"итог маршрута в чате {chat_id}")
+        assert road.went == ["столовая", "столовая"]
+        assert [o for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND] == [], "кнопку никто не нажимал"
+        _motion_stop(made)
+        assert _halts(made) == 1
+    finally:
+        road.close(made)
+
+
+def test_a_motion_stop_from_a_chat_ends_the_route_of_the_personality(monkeypatch):
+    road = _Road()
+    made = _make(monkeypatch, _LLM([]), road, personality=_LLM([_reply(ROUTE)]))
+    try:
+        msg = M.Utterance()
+        msg.text, msg.source, msg.utterance_id = "Робот, объедь столовую, склад и холл", "respeaker", "u1"
+        made._on_utterance(msg)
+        _wait(road.started)
+        _say(made, "стоп", REF).result(timeout=10)
+        _motion_stop(made)
+        road.halt(made)
+        made.last_turn.result(timeout=10)
+        _loop_idle(made)
+        assert road.went == ["столовая"]
+    finally:
+        road.close(made)
+
+
+class _Aloud:
+    """Тулы чата: владелец речи взял озвучку в работу, итог придёт событием."""
+
+    async def execute(self, call):
+        return ToolResult(tool_call_id=call.id, content="ok", data={"status": "pending", "event_ref": "sp-77"})
+
+
+@pytest.mark.parametrize("words", [None, "стой", "стоп"])
+def test_the_stop_of_a_chat_silences_its_words_in_the_speakers(monkeypatch, words):
+    # Без слов — кнопка. Обрыв — сразу (``BOUNDARY_NOW``): границ внутри у озвучки нет, и мягкий стоп ждал бы её конца.
+    aloud = {"speech": "Скажу.", "actions": [{"tool": "say_aloud", "args": {"text": "Купите слона!"}}]}
+    made = _make(monkeypatch, _LLM([_reply(aloud)]), _Aloud())
+
+    def cancelled():
+        pubs = [p for t, p in made._publishers if t == "/voice/speech/cancel"]
+        return [c.args[0] for p in pubs for c in p.publish.call_args_list]
+
+    try:
+        _say(made, "скажи вслух: купите слона", REF).result(timeout=10)
+        _stop(made, chat_id=7)
+        assert cancelled() == [], "чужой «стоп» озвучку не снимает"
+        if words is None:
+            _stop(made)
+        else:
+            _say(made, words, "tg:42:701").result(timeout=10)
+        assert [(c.agent, c.speech_id, c.boundary) for c in cancelled()] == [("telegram", "sp-77", 1)]
+    finally:
+        made.shutdown()
+
+
+def test_marks_of_a_turn_live_while_it_is_open():
+    steps = TurnSteps()
+    with steps.turn(CHANNEL, ""):
+        with steps.turn(CHANNEL, ""):  # второй ход без ссылки на сообщение
+            steps.note(CHANNEL, "", "Думаю…")
+            assert not steps.moving(CHANNEL, "") and not steps.acted(CHANNEL, "")
+            steps.note(CHANNEL, "", "Еду…")
+        assert steps.moving(CHANNEL, "") and not steps.acted(CHANNEL, "")
+        steps.note(CHANNEL, "", "Еду - готово")
+        assert not steps.moving(CHANNEL, "") and steps.acted(CHANNEL, "")
+        steps.note(CHANNEL, "", "Еду…")
+    steps.note(CHANNEL, "", "Еду…")  # вереница шлёт подписи и после хода
+    assert not steps.moving(CHANNEL, "") and not steps.acted(CHANNEL, "")
