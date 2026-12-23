@@ -55,6 +55,7 @@
 #   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
 #   SIM_TOF            2 | 4 | 8 — дальномеры у пола в URDF и в картах Nav2 (пусто — без них, как на роботе), #6972
 #   SIM_TOF_HEIGHT, SIM_TOF_PITCH_DEG, SIM_TOF_RANGE  высота, м, наклон вниз, град, и дальность, м (0.15, 8, 1.3)
+#   SIM_PERSON         "x,y" — человек перед роботом для стенда слежения (пусто — нет), #6080
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
 #   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
@@ -100,6 +101,8 @@ x-sim-env: &sim_env
   SIM_TOF_HEIGHT: ${SIM_TOF_HEIGHT:-0.15}
   SIM_TOF_PITCH_DEG: ${SIM_TOF_PITCH_DEG:-8}
   SIM_TOF_RANGE: ${SIM_TOF_RANGE:-1.3}
+  # Человек стенда слежения (#6080): ставит sim.launch.py, ведёт rob_box_sim.follow_bench (run_follow_bench.sh).
+  SIM_PERSON: ${SIM_PERSON:-}
   # Образы робота — aarch64; в amd64-образе каталог библиотек x86_64-linux-gnu.
   LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/lib
 
