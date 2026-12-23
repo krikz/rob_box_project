@@ -958,6 +958,78 @@ class TestChatStopAndQuote(TestTelegramBridge):
             ("deliver", 42, "Остановил.", "", "tg:42:700"),
         ])
 
+    # ── #3868: вопрос «Маршрут: … Поехали?» и его кнопки ─────────────────
+
+    ROUTE_QUESTION = (42, "Маршрут: столовая, потом аудитория 101. Поехали?", "", "ask", "tg:42:700")
+
+    async def _spoken(self, *items):
+        """Прогнать элементы очереди через работника чата; вернуть бота."""
+        node = self.node
+        node._telegram_loop, queue = asyncio.get_running_loop(), asyncio.Queue()
+        node._response_queue = queue
+        bot = MagicMock(name="Application.bot")
+        bot.send_message = AsyncMock(return_value=types.SimpleNamespace(message_id=900))
+        bot.send_chat_action, bot.edit_message_reply_markup = AsyncMock(), AsyncMock()
+        node._telegram_app = MagicMock(name="Application", bot=bot)
+        for item in items:
+            queue.put_nowait(item)
+        worker = asyncio.create_task(node._chat_echo_worker())
+        for _ in range(200):
+            await asyncio.sleep(0)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        return bot
+
+    async def _press(self, data: str, message_id: int = 900):
+        """Нажать кнопку под сообщением бота ``message_id``."""
+        from rob_box_telegram import auth
+        from rob_box_telegram.handlers import callbacks
+
+        query = MagicMock()
+        query.answer, query.edit_message_reply_markup = AsyncMock(), AsyncMock()
+        query.data, query.message.chat_id, query.message.message_id = data, 42, message_id
+        context = MagicMock(bot_data={"node": self.node})
+        with patch.object(auth, "_allowed_users", {42}):
+            await callbacks.callback_handler(types.SimpleNamespace(callback_query=query), context)
+        return query
+
+    def test_question_of_the_dialogue_reaches_the_queue_with_its_kind(self) -> None:
+        items = self._queued()
+        chat_id, text, _, kind, ref = self.ROUTE_QUESTION
+        self._subscription_for("/dialog/output").callback(types.SimpleNamespace(
+            agent="telegram", channel_ref=f"telegram:{chat_id}", text=text, speech_id=ref, role="", kind=kind))
+        self.assertEqual(items, [self.ROUTE_QUESTION])
+
+    async def test_button_under_the_question_sends_the_words_of_this_chat_to_the_dialogue(self) -> None:
+        from rob_box_telegram import chat_refs, chat_sender, route_ask
+
+        bot = await self._spoken(self.ROUTE_QUESTION)
+        self.assertEqual(bot.send_message.await_args.kwargs["reply_markup"], route_ask.ASK_MARKUP)
+        query = await self._press(route_ask.GO_CALLBACK)
+        said = self._publisher_for("/voice/stt/utterance").publish.call_args.args[0]
+        self.assertEqual((said.text, said.chat_id, said.utterance_id), (chat_refs.ROUTE_GO_WORDS, 42, "tg:42:900"))
+        query.answer.assert_awaited_once_with()
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=chat_sender.STOP_MARKUP)
+
+    async def test_next_message_of_the_human_takes_the_buttons_away(self) -> None:
+        from rob_box_telegram import chat_sender, route_ask
+
+        bot = await self._spoken(self.ROUTE_QUESTION, (42, "", "", chat_sender.KIND_BEGIN, "tg:42:701"))
+        bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=42, message_id=900, reply_markup=None)
+        query = await self._press(route_ask.GO_CALLBACK)  # кнопка нажата раньше, чем пропала с экрана
+        query.answer.assert_awaited_once_with(route_ask.CLOSED_TEXT)
+        self._publisher_for("/voice/stt/utterance").publish.assert_not_called()
+
+    async def test_stop_takes_away_the_button_of_the_route(self) -> None:
+        from rob_box_telegram import chat_sender, route_ask
+
+        await self._spoken(self.ROUTE_QUESTION)
+        await self._press(route_ask.GO_CALLBACK)
+        bot = await self._spoken((42, "", "", chat_sender.KIND_BEGIN, "tg:42:702"))
+        bot.edit_message_reply_markup.assert_not_awaited()  # разговор на ходу «Стоп» не убирает
+        bot = await self._spoken((42, "", "", chat_sender.KIND_STOP))
+        bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=42, message_id=900, reply_markup=None)
+
 
 class TestStopUpdates(unittest.IsolatedAsyncioTestCase):
     """#4243: нажатие «стоп» — обновлением ``stopped_message_generation`` (черновик) или инлайн-кнопкой."""

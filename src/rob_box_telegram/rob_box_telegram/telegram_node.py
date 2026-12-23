@@ -9,7 +9,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import CompressedImage
 from nav_msgs.msg import OccupancyGrid
 from rob_box_dialog.address import is_coordinator_call
-from rob_box_dialog.chats import PHOTO_KIND, PROGRESS_KIND, chat_of
+from rob_box_dialog.chats import ASK_KIND, PHOTO_KIND, PROGRESS_KIND, chat_of
 from rob_box_dialog_msgs.msg import DialogOutput, SpeechEvent
 from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from std_msgs.msg import String
@@ -54,7 +54,7 @@ from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import chat_refs, observe_video, person_photo
+from . import chat_refs, observe_video, person_photo, route_ask
 from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
@@ -183,14 +183,18 @@ def _sender_of(app, sender, last_incoming=None):
 
 
 async def _dispatch(
-    sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None
+    sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None, asks=None
 ) -> None:
     """Начало, конец и остановка хода и подпись шага - в индикатор процесса, остальное - ответ в чат с оформлением.
-    Фраза «остановил» (``kind=stopped``) - обычная реплика."""
+    Фраза «остановил» (``kind=stopped``) - обычная реплика. ``asks`` - вопросы о маршруте (:mod:`.route_ask`):
+    новая реплика человека и «стоп» снимают их кнопки."""
+    asks = asks or route_ask.RouteAsks()
     if kind == KIND_BEGIN:
         sender.begin(chat_id, ref) if ref else sender.begin(chat_id)
+        await route_ask.strip(sender.bot, chat_id, asks.asked)
     elif kind == KIND_STOP:
         await sender.stop(chat_id)
+        await route_ask.close(sender.bot, chat_id, asks)
     elif kind == chat_refs.TURN_END_KIND:
         await sender.turn_ended(chat_id, ref)
     elif kind == PROGRESS_KIND:
@@ -199,6 +203,8 @@ async def _dispatch(
         await sender.send_person_photo(chat_id, text, fetch)
     elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
         await observe_video.deliver(sender, chat_id, text, clip_fetch)
+    elif kind == ASK_KIND:  # #3868: маршрут из чата - вопросом с кнопками
+        await route_ask.deliver(sender, asks, chat_id, text, role, ref)
     elif ref:
         await sender.deliver(chat_id, text, role, ref)
     else:
@@ -312,6 +318,8 @@ class TelegramNode(Node):
         self._chat_stop_pub = self.create_publisher(String, chat_refs.STOP_TOPIC, _RE)
         #: Номера последних сообщений людей по чатам: от них зависит, нужна ли ответу цитата.
         self.incoming = chat_refs.IncomingLog()
+        #: Вопросы «Поехали?» по чатам (#3868): под какими сообщениями стоят кнопки.
+        self.route_asks = route_ask.RouteAsks()
         # AV-22 (Issue #1914) — producer /avatar/command для супервизор-агента.
         # Тот же топик, что и quest-нода, единый контракт
         # (worker-brief §3.3, rob_box_core.avatar_command). RELIABLE depth=10 —
@@ -654,6 +662,7 @@ class TelegramNode(Node):
                         person_photo.ros_fetch(self),
                         ref,
                         clip_fetch=observe_video.ros_fetch(self),
+                        asks=self.route_asks,
                     )
                 except Exception as exc:  # noqa: BLE001
                     self.get_logger().warning(f"Failed to echo LLM reply to chat {chat_id}: {exc!r}")

@@ -337,10 +337,11 @@ topics:
     # пишет dialog_node (писатель v1 удалён в PR-15 15p #3711); supervisor_node - «стой» ТАРС v2
     # (Tier-1 стоп оператора гасит движение, PR-13b #3708); quest_node - «СТОП» и «ОТМЕНА» мостика останавливают и
     # чужую поездку (robot_halt.py)
-    # читают двое, от каждого нужно своё: command_node снимает цели Nav2, mcp_server по stop_motion кончает идущие
-    # вызовы тулов движения - следующую цель они не шлют (motion_calls.py, #7025)
+    # читают трое, от каждого нужно своё: command_node снимает цели Nav2, mcp_server по stop_motion кончает идущие
+    # вызовы тулов движения - следующую цель они не шлют (motion_calls.py, #7025), dialog_node по stop_motion от
+    # кого угодно гасит вереницы, где робот едет, - Личности и чатов (core/chat_stop.py, #3868)
     writers_allowed: [dialog_node, supervisor_node, quest_node]
-    readers: [command_node, mcp_server]
+    readers: [command_node, mcp_server, dialog_node]
   /dialog/output:
     owner: dialog_node
     type: rob_box_dialog_msgs/DialogOutput
@@ -385,7 +386,8 @@ topics:
     status: live
     introduced_by: "#4243"
     # кнопка «стоп» в чате: просьба отменить ход чата (data = channel_ref telegram:<chat_id>); отменять ли
-    # и что ответить, решает диалог (DialogOutput kind=stopped)
+    # и что ответить, решает диалог (DialogOutput kind=stopped). Вместе с ходом снимаются озвучка чата, его
+    # маршрут и поездка, которую он начал (#3868)
     writers_allowed: [telegram_node]
     readers: [dialog_node]
   /telegram/session:

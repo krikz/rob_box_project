@@ -123,6 +123,8 @@ def test_wiring_v2_topics_and_no_v1_dialogue_topics(node):
         "/voice/music/event",
         "/voice/providers/state",
         "/dialog/interrupt_request",
+        "/dialog/chat/stop",
+        "/dialog/intent",
     } <= subs
     pubs = set(_topics(node, "_publishers"))
     assert {"/dialog/session", "/dialog/intent"} <= pubs  # /dialog/plan_event — plan_host в build_tools (подменён)
