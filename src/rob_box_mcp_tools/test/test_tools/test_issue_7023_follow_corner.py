@@ -24,6 +24,7 @@ import yaml
 
 from rob_box_mcp_tools.core import approach as ap
 from rob_box_mcp_tools.core import follow as fl
+from rob_box_mcp_tools.core import follow_who as who
 from rob_box_nav_common.tf_lookup import RigidTransform
 
 pytestmark = pytest.mark.unit
@@ -46,7 +47,7 @@ def _walked(*route, speed=0.5, solid=True):
     points = _line(*route, step=speed / 2.0)
     track = fl.Track(points[0], 0.0, 0.0)
     for index, point in enumerate(points[1:], 1):
-        track = fl.advance(track, fl.Candidate(point, index / 2.0), seen_at=index / 2.0)
+        track = who.advance(track, fl.Candidate(point, index / 2.0), seen_at=index / 2.0)
     return replace(track, solid_at=track.seen_at) if solid else track
 
 
@@ -164,11 +165,11 @@ def test_near_the_person_the_robot_turns_to_him_only_where_it_can():
 def test_the_path_is_sampled_bounded_and_does_not_grow_while_he_stands():
     track = _walked((0.0, 0.0), (12.0, 0.0), speed=0.3)
     assert len(track.trail) == fl.TRAIL_POINTS
-    assert min(math.dist(a, b) for a, b in zip(track.trail, track.trail[1:])) > fl.TRAIL_STEP_M - 1e-6
+    assert min(math.dist(a, b) for a, b in zip(track.trail, track.trail[1:])) > who.TRAIL_STEP_M - 1e-6
     standing = short = _walked((0.0, 0.0), (2.0, 0.0))
     for index in range(1, 20):
         shaken = fl.Candidate((2.0 + 0.05 * (index % 2), 0.0), short.stamp + index / 2.0)
-        standing = fl.advance(standing, shaken, shaken.stamp)
+        standing = who.advance(standing, shaken, shaken.stamp)
     assert len(standing.trail) <= len(short.trail) + 1
 
 
@@ -366,13 +367,6 @@ def test_at_the_goal_the_robot_stands_as_long_as_he_does(person, obstacles):
 
 def test_before_the_first_pose_of_the_robot_nothing_is_known():
     assert not fl.no_way(fl.Track((3.0, 0.0), 0.0, 0.0), 100.0)
-
-
-def test_the_gate_grows_the_way_he_walked_and_not_back():
-    """Пока робот ехал к углу, человек ушёл на метры вперёд или свернул; сзади него за это время - кто-то другой."""
-    track = fl.Track((3.6, 1.0), 0.0, 0.0, velocity=(0.0, 0.5))
-    for place, his in (((3.6, 7.0), True), ((-1.4, 1.5), True), ((3.6, -3.0), False), ((3.6, 9.0), False)):
-        assert (fl.associate(track, [fl.Candidate(place, 8.0)]) is not None) is his
 
 
 # ---------------------------------------------------------------- корпус и лидар

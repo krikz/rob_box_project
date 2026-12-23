@@ -1,8 +1,7 @@
 """#6036: тул ``follow_person`` - ехать за человеком, пока не скажут «стой» или он не пропадёт.
 
 Контракт:
-  1. Удержание (``core.follow``): тот же человек - то же лицо в двойных воротах, иначе ближайший к предсказанной точке в
-     воротах, растущих со временем без кадров; не видели дольше ``LOST_S`` по часам тула - потерян.
+  1. Кто из увиденных - он: ``test_issue_7023_follow_who.py``. Не видели дольше ``LOST_S`` по часам тула - потерян.
   2. Тул: одна цель ``NavigateToPose`` с деревом ``follow_person.xml``, дальше цели - в тему ``goal_update`` с новым
      штампом (``GoalUpdater`` берёт только цель новее текущей), точка за дистанцию до человека, курсом на него.
   3. Конец: «стой» (CANCELED) - успех ``stopped``; человек пропал - цель снята, контроллер погашен, ``follow_lost``;
@@ -35,64 +34,12 @@ _TREES = Path(__file__).resolve().parents[4] / "docker" / "main" / "config" / "n
 _TREE = _TREES / "follow_person.xml"
 
 
-def _track(point=(0.0, 0.0), stamp=10.0, seen_at=100.0, velocity=(0.0, 0.0), candidate_id=""):
-    return fl.Track(point, stamp, seen_at, velocity, candidate_id)
-
-
 # ---------------------------------------------------------------- core.follow
 
 
 @pytest.mark.unit
-def test_nearest_candidate_in_the_gate_is_the_same_person():
-    track = _track(point=(2.0, 0.0))
-    near = fl.Candidate((2.3, 0.1), 10.2)
-    other = fl.Candidate((2.0, 1.5), 10.2)
-    assert fl.associate(track, [other, near]) is near
-    assert fl.associate(track, [fl.Candidate((4.0, 0.0), 10.2)]) is None
-
-
-@pytest.mark.unit
-def test_gate_grows_while_the_person_is_not_seen_but_not_forever():
-    track = _track()
-    assert fl.gate(track, 10.0) == pytest.approx(fl.GATE_M)
-    assert fl.gate(track, 11.0) == pytest.approx(fl.GATE_M + fl.GATE_SPEED_MPS)
-    assert fl.gate(track, 30.0) == pytest.approx(fl.GATE_M + fl.GATE_SPEED_MPS * fl.GATE_MAX_AGE_S)
-    assert fl.associate(track, [fl.Candidate((1.5, 0.0), 10.0)]) is None
-    assert fl.associate(track, [fl.Candidate((1.5, 0.0), 11.0)]) is not None
-
-
-@pytest.mark.unit
-def test_same_face_wins_over_a_nearer_stranger():
-    track = _track(point=(2.0, 0.0), candidate_id="abcd1234ffff")
-    stranger = fl.Candidate((2.1, 0.0), 10.1)
-    face = fl.Candidate((3.2, 0.0), 10.1, "abcd1234")
-    assert fl.associate(track, [stranger, face]) is face
-
-
-@pytest.mark.unit
-def test_prediction_follows_the_walking_person():
-    track = _track(point=(2.0, 0.0), velocity=(1.0, 0.0))
-    assert fl.predict(track, 10.5) == pytest.approx((2.5, 0.0))
-    assert fl.predict(track, 20.0) == pytest.approx((2.0 + fl.MAX_PREDICT_S, 0.0))
-    walking = fl.Candidate((3.1, 0.0), 11.0)
-    assert fl.associate(track, [walking, fl.Candidate((2.0, 0.9), 11.0)]) is walking
-
-
-@pytest.mark.unit
-def test_advance_smooths_velocity_and_ignores_jitter_and_old_frames():
-    track = _track(point=(0.0, 0.0), stamp=10.0)
-    moved = fl.advance(track, fl.Candidate((1.0, 0.0), 11.0, "face"), seen_at=101.0)
-    assert moved.point == (1.0, 0.0) and moved.seen_at == 101.0 and moved.candidate_id == "face"
-    assert moved.velocity == pytest.approx((fl.VELOCITY_WEIGHT * 1.0, 0.0))
-    jitter = fl.advance(moved, fl.Candidate((1.05, 0.0), 11.05), seen_at=101.1)
-    assert jitter.velocity == moved.velocity and jitter.candidate_id == "face"
-    old = fl.advance(moved, fl.Candidate((9.0, 9.0), 10.5), seen_at=101.2)
-    assert old.point == moved.point and old.seen_at == 101.2
-
-
-@pytest.mark.unit
 def test_lost_after_the_limit_by_the_tool_clock():
-    track = _track(seen_at=100.0)
+    track = fl.Track((0.0, 0.0), 10.0, seen_at=100.0)
     assert not fl.lost(track, 100.0 + fl.LOST_S)
     assert fl.lost(track, 100.0 + fl.LOST_S + 0.01)
 
@@ -356,9 +303,9 @@ def test_hidden_person_is_looked_for_before_he_is_lost(follow, monkeypatch):
     assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_LOST
     assert counts["matched"] == counts["goal_direct"] == 8 and counts["goal_hidden"] > 0 and counts["goal_look"] > 0
     assert res.data["goal_updates"] == len(publisher.goals)
-    assert publisher.goals[8] == pytest.approx((3.9, 0.0)) and publisher.goals[-1] == (0.0, 0.0)
+    assert publisher.goals[8] == pytest.approx((4.0, 0.0)) and publisher.goals[-1] == (0.0, 0.0)
     said = [call.args[0] for call in tool.node.get_logger().info.call_args_list]
-    assert sum("скрылся у (3.30, 0.00), шёл на 0° - ищу у (3.90, 0.00)" in line for line in said) == 1
+    assert sum("скрылся у (3.30, 0.00), шёл на 0° - ищу у (4.00, 0.00)" in line for line in said) == 1
     assert sum("осматриваюсь" in line for line in said) == 3 * (1 + fl.ROUNDS)
 
 
@@ -548,7 +495,7 @@ def test_follow_taken_down_by_the_next_trip_is_preempted_not_stopped(follow, mon
 def test_close_person_turns_in_place_instead_of_backing_up(follow, monkeypatch):
     frames = [[_sighting(0.8, 0.0, stamp=100.25)]]
     feed = _Feed(frames)
-    tool, publisher, _clock = _tool(follow, feed, first=(2.0, 0.0), monkeypatch=monkeypatch)
+    tool, publisher, _clock = _tool(follow, feed, first=(1.0, 0.0), monkeypatch=monkeypatch)
     feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == 2 else None
     tool.execute()
     assert publisher.goals == [(0.0, 0.0)], "человек ближе дистанции - цель в точке робота"

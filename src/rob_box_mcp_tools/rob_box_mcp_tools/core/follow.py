@@ -3,9 +3,8 @@
 Модуль без ROS. Точки человека в кадре карты считает тул (``tools.follow``) так же, как подъезд (``core.approach``):
 глубина, а без неё - бокс и лидар. Здесь - остальное, по шагам (:func:`step`):
 
-* :class:`Track` - где человек был в последний раз, каким путём шёл, его скорость и когда его видели;
-* :func:`associate` - какое из свежих наблюдений - он: то же лицо (``candidate_id``), иначе ближайшее к предсказанной
-  точке в воротах, которые растут со временем без наблюдений (человек идёт до :data:`GATE_SPEED_MPS`);
+* кто из увиденных - он: :func:`follow_who.recognise`, там же :class:`Track` - где он был в последний раз, каким путём
+  шёл, его скорость и когда его видели;
 * :func:`aim` - цель, пока он виден: по прямой, если робот проходит по ней до самого человека, иначе - по его следу;
 * :func:`chase` - цель, когда он скрылся: туда, где его видели, лицом туда, куда он шёл; там робот осматривается;
 * :func:`lost` - потерян: стоп и фраза;
@@ -31,31 +30,22 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
-from typing import Iterable, List, NamedTuple, Optional, Sequence, Tuple
+from dataclasses import replace
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from . import approach as ap
-
-Vec2 = Tuple[float, float]
+from . import follow_who as who
+from .approach import Vec2
+from .follow_who import HIDDEN_S, TRAIL_POINTS, Candidate, Track
 
 #: Человека не видно дольше, а робот стоит - потерян: стоп, цель Nav2 снимается. В карточке #6036 было «~1,5 с», но
 #: стенд 16.12.2026 показал: наблюдения человека идут 2 в секунду, а когда он поворачивается и начинает идти - провал до
 #: 3 с (0, 0, 0 наблюдений в секунду при живом кадре); с 2 с слежение терялось на первом шаге человека три раза из трёх.
 #: С 4 с слежение тоже терялось: провал на стенде длился 4 с и больше (замер подписчиком рядом: 0, 0, 0, 0 наблюдений
-#: в секунду, потом снова 2 в секунду), а за 6 с человек на ходу уходит из ворот не дальше их предела.
+#: в секунду, потом снова 2 в секунду).
 LOST_S = 6.0
 #: Дольше человека, которого не видно, робот не ищет, даже если ещё едет, с: 8 м на 0.15 м/с и осмотреться.
 SEARCH_S = 90.0
-#: Ворота совпадения: наблюдение дальше от предсказанной точки - другой человек, м.
-GATE_M = 0.8
-#: Насколько ворота растут за секунду без наблюдений: быстрый шаг человека с запасом, м/с.
-GATE_SPEED_MPS = 1.6
-#: Дольше без наблюдений ворота так не растут: за пару секунд рядом окажется кто угодно.
-GATE_MAX_AGE_S = 1.5
-#: Сглаживание скорости человека: новая оценка весит столько.
-VELOCITY_WEIGHT = 0.5
-#: Скорость по двум точкам ближе по времени не считается: дрожание детектора дало бы метры в секунду.
-MIN_VELOCITY_DT_S = 0.15
 #: Предсказание дальше не тянется: человек мог остановиться.
 MAX_PREDICT_S = 1.0
 
@@ -81,18 +71,12 @@ PERSON_M = 0.25
 #: камера меряет до груди, и место человека выходит на полкорпуса ближе к роботу.
 BLOCKED_M = 0.15
 
-#: След: точки, где человек был, не чаще этого, м, и не больше стольких: 8 м - дальше робот от него не отстаёт
-#: (камера и сама видит человека примерно до 8 м).
-TRAIL_STEP_M = 0.2
-TRAIL_POINTS = 40
 #: Место для цели ищется по следу с этим шагом, м.
 PATH_STEP_M = 0.1
 #: Курс следа считается по стольким шагам назад и вперёд (0.3 м): точки человека дрожат на 5-10 см. На столько же
 #: раньше цели Nav2 начинает доворот (``xy_goal_tolerance`` 0.25 м).
 PATH_SPAN = 3
 
-#: Не видно столько - пора проверять, не скрылся ли он, с: три кадра подряд при 2 в секунду.
-HIDDEN_S = 1.5
 #: Медленнее человек стоял, а не шёл, м/с: точка стоящего дрожит, и скорость у неё не ноль.
 WALKING_MPS = 0.15
 #: За место, где он скрылся, робот заезжает не дальше, м: в двери корпусу не повернуться, а за ней - можно.
@@ -124,129 +108,9 @@ OPTION_HIDDEN = "hidden"
 OPTION_LOOK = "look"
 
 
-class Candidate(NamedTuple):
-    """Наблюдение-кандидат: точка в карте, время кадра, улика лица (``candidate_id``, может быть пустой)."""
-
-    point: Vec2
-    stamp: float
-    candidate_id: str = ""
-
-
-@dataclass(frozen=True)
-class Track:
-    """Человек, за которым едем: последняя точка (карта), время её кадра, скорость, улика лица и когда его видели
-    (``seen_at`` - часы тула).
-
-    ``trail`` - где он шёл (старые точки первыми), ``solid_at`` - когда на его месте что-то видел лидар, ``course`` -
-    скрылся, а шёл туда, рад (``None`` - не скрылся), ``looks`` - куда ещё посмотреть, осматриваясь (первым - куда
-    робот смотрит сейчас; ``None`` - ещё едет туда, где его видел), ``rounds`` - сколько раз после осмотра проехал
-    дальше, ``robot`` - поза последнего сдвига робота, ``moved_at`` - когда он двигался или стоял у цели. Все времена -
-    часы тула.
-    """
-
-    point: Vec2
-    stamp: float
-    seen_at: float
-    velocity: Vec2 = (0.0, 0.0)
-    candidate_id: str = ""
-    trail: Tuple[Vec2, ...] = ()
-    solid_at: float = -math.inf
-    course: Optional[float] = None
-    looks: Optional[Tuple[float, ...]] = None
-    rounds: int = 0
-    robot: Optional[Tuple[float, float, float]] = None
-    moved_at: float = -math.inf
-
-
-# ============================================================
-# Удержание
-# ============================================================
-
-
-def predict(track: Track, stamp: float) -> Vec2:
-    """Где человек на момент кадра ``stamp`` по последней точке и скорости (не дальше :data:`MAX_PREDICT_S`)."""
-    dt = min(MAX_PREDICT_S, max(0.0, stamp - track.stamp))
-    return track.point[0] + track.velocity[0] * dt, track.point[1] + track.velocity[1] * dt
-
-
-def gate(track: Track, stamp: float) -> float:
-    """Радиус ворот для кадра ``stamp``, м."""
-    age = min(GATE_MAX_AGE_S, max(0.0, stamp - track.stamp))
-    return GATE_M + GATE_SPEED_MPS * age
-
-
-def _walked_on(track: Track, candidate: Candidate) -> float:
-    """Насколько шире ворота, м: пока робот ехал к углу, человек шёл дальше - вперёд или вбок, но не назад."""
-    speed, away = math.hypot(*track.velocity), _minus(candidate.point, track.point)
-    if _dot(track.velocity, away) < -0.5 * speed * math.hypot(*away):
-        return 0.0
-    return speed * max(0.0, candidate.stamp - track.stamp - GATE_MAX_AGE_S)
-
-
-def _same_face(track: Track, candidate: Candidate) -> bool:
-    ours, theirs = track.candidate_id, candidate.candidate_id
-    return bool(ours and theirs) and (ours.startswith(theirs) or theirs.startswith(ours))
-
-
-def associate(track: Track, candidates: Sequence[Candidate]) -> Optional[Candidate]:
-    """Наблюдение того же человека или ``None``.
-
-    То же лицо в двойных воротах - он (лицо надёжнее положения, а точка лица и тела расходятся). Иначе - ближайшее к
-    предсказанной точке в воротах; два человека рядом - ближайший к тому, где был наш.
-    """
-    best: Optional[Candidate] = None
-    best_distance = math.inf
-    for candidate in candidates:
-        distance = math.dist(candidate.point, predict(track, candidate.stamp))
-        limit = gate(track, candidate.stamp) + _walked_on(track, candidate)
-        if _same_face(track, candidate) and distance <= 2.0 * limit:
-            return candidate
-        if distance <= limit and distance < best_distance:
-            best, best_distance = candidate, distance
-    return best
-
-
-def advance(track: Track, candidate: Candidate, seen_at: float) -> Track:
-    """Трек после совпадения: новая точка, сглаженная скорость, улика лица (если пришла), прежняя точка - в след."""
-    track = replace(track, seen_at=seen_at, course=None, looks=None, rounds=0)
-    dt = candidate.stamp - track.stamp
-    if dt < 0.0:
-        return track
-    velocity = track.velocity
-    if dt >= MIN_VELOCITY_DT_S:
-        measured = ((candidate.point[0] - track.point[0]) / dt, (candidate.point[1] - track.point[1]) / dt)
-        velocity = (
-            VELOCITY_WEIGHT * measured[0] + (1.0 - VELOCITY_WEIGHT) * track.velocity[0],
-            VELOCITY_WEIGHT * measured[1] + (1.0 - VELOCITY_WEIGHT) * track.velocity[1],
-        )
-    trail = track.trail
-    if not trail or math.dist(trail[-1], track.point) >= TRAIL_STEP_M:
-        trail = (*trail, track.point)[-TRAIL_POINTS:]
-    return replace(
-        track,
-        point=candidate.point,
-        stamp=candidate.stamp,
-        velocity=velocity,
-        candidate_id=candidate.candidate_id or track.candidate_id,
-        trail=trail,
-    )
-
-
 # ============================================================
 # Что вокруг: лидар и дорога к человеку
 # ============================================================
-
-
-def _minus(a: Vec2, b: Vec2) -> Vec2:
-    return a[0] - b[0], a[1] - b[1]
-
-
-def _dot(a: Vec2, b: Vec2) -> float:
-    return a[0] * b[0] + a[1] * b[1]
-
-
-def _heading(start: Vec2, end: Vec2) -> float:
-    return math.atan2(end[1] - start[1], end[0] - start[0])
 
 
 def obstacle_points(scan: ap.Scan, laser_in_base, robot: Vec2, yaw: float) -> List[Vec2]:
@@ -260,7 +124,7 @@ def obstacle_points(scan: ap.Scan, laser_in_base, robot: Vec2, yaw: float) -> Li
 
 def clear(obstacles: Iterable[Vec2], start: Vec2, end: Vec2, radius: float) -> bool:
     """Ни одной точки лидара ближе ``radius`` к отрезку ``start`` - ``end`` (или к точке, если они совпали)."""
-    along = _minus(end, start)
+    along = who.minus(end, start)
     length = math.hypot(*along)
     ux, uy = (along[0] / length, along[1] / length) if length > 1e-9 else (0.0, 0.0)
     limit = radius * radius
@@ -278,7 +142,7 @@ def _sampled(line: Sequence[Vec2]) -> List[Vec2]:
     samples = [line[0]]
     for start, end in zip(line, line[1:]):
         pieces = math.ceil(math.dist(start, end) / PATH_STEP_M)
-        dx, dy = _minus(end, start)
+        dx, dy = who.minus(end, start)
         samples.extend((start[0] + dx * k / pieces, start[1] + dy * k / pieces) for k in range(1, pieces + 1))
     return samples
 
@@ -300,7 +164,7 @@ def _fitted(place: Vec2, obstacles: Sequence[Vec2]) -> Optional[Vec2]:
     gap = math.inf if wall is None else math.dist(wall, place)
     if gap >= BODY_M:
         return place
-    moved = _forward(place, _heading(wall, place), WALL_M - gap)
+    moved = _forward(place, who.heading(wall, place), WALL_M - gap)
     return moved if clear(obstacles, moved, moved, BODY_M) else None
 
 
@@ -310,7 +174,7 @@ def _facing(path: Sequence[Vec2], index: int, heading: float, obstacles: Sequenc
     Свободный ищется в сторону дороги. Где корпусу не повернуться, курс - вдоль дороги.
     """
     place, behind = path[index], path[min(index + PATH_SPAN, len(path) - 1)]
-    along = _heading(behind, path[max(index - PATH_SPAN, 0)])
+    along = who.heading(behind, path[max(index - PATH_SPAN, 0)])
     if not clear(obstacles, behind, place, TURN_M):
         return along
     turn = ap.wrap(along - heading)
@@ -355,7 +219,7 @@ def aim(track: Track, robot: Vec2, yaw: float, stop_m: float,
             fitted = _fitted(place, obstacles)
             if fitted is not None and math.dist(fitted, track.point) >= stop_m:
                 path[index] = fitted
-                heading = _facing(path, index, _heading(fitted, track.point), obstacles)
+                heading = _facing(path, index, who.heading(fitted, track.point), obstacles)
                 travel = math.dist(robot, fitted)
                 return ap.ApproachPlan(fitted, heading, direct.distance_m, travel, False, OPTION_TRAIL)
     return _stand(track, robot, yaw, direct.heading, obstacles)
@@ -438,7 +302,7 @@ def chase(track: Track, robot: Vec2, yaw: float, stop_m: float, obstacles: Seque
             continue
         if room[index] >= BODY_M and min(room[max(0, index - ahead):index]) >= BLOCKED_M:
             return plan(index)
-    return _stand(track, robot, yaw, _heading(robot, track.point), obstacles)
+    return _stand(track, robot, yaw, who.heading(robot, track.point), obstacles)
 
 
 def _looks(track: Track, robot: Vec2, obstacles: Sequence[Vec2]) -> Tuple[float, ...]:
@@ -453,7 +317,7 @@ def _looks(track: Track, robot: Vec2, obstacles: Sequence[Vec2]) -> Tuple[float,
         ranges = sorted(
             math.dist(robot, point)
             for point in obstacles
-            if abs(ap.wrap(_heading(robot, point) - heading)) < math.pi / 4.0
+            if abs(ap.wrap(who.heading(robot, point) - heading)) < math.pi / 4.0
         )
         return ranges[len(ranges) // 2] if ranges else math.inf
 
@@ -491,13 +355,33 @@ def slipped_away(track: Track, obstacles: Sequence[Vec2], now: float) -> bool:
     )
 
 
+def left_place(track: Track, robot: Vec2, obstacles: Optional[Sequence[Vec2]]) -> bool:
+    """Мог ли он уйти оттуда, где его видели: робот видит это место, и лидар его там не находит.
+
+    Стена рядом с тем местом и другой человек, который к точке лидара ближе, - не он. Без лидара и когда робот уже
+    осматривается - мог.
+    """
+    if obstacles is None or track.looks is not None:
+        return True
+    place = track.last.point
+    around = min(who.GATE_M, PERSON_M + who.BLUR_PER_M2 * track.last.reach**2)
+    near = ((index, math.dist(point, place)) for index, point in enumerate(obstacles))
+    his = [
+        index
+        for index, away in near
+        if away < around
+        and not any(math.dist(one.steps[-1].point, obstacles[index]) < min(away, who.SAME_M) for one in track.others)
+    ]
+    return clear(obstacles, robot, place, BLOCKED_M) and all(_is_wall(obstacles, index) for index in his)
+
+
 def _hide(track: Track, robot: Vec2, obstacles: Sequence[Vec2], now: float) -> Track:
     """Трек скрывшегося: куда он шёл (стоял - от робота к нему) и докуда успел дойти, если роботу там всё видно.
 
     Шёл к роботу и успел дойти - прошёл мимо назад: посмотреть ему вслед. Не успел - к роботу он и не шёл: это дрожит
     точка стоящего вдали, и отворачиваться от него нельзя.
     """
-    ahead, speed = _heading(robot, track.point), math.hypot(*track.velocity)
+    ahead, speed = who.heading(robot, track.point), math.hypot(*track.velocity)
     walked = speed * (now - track.seen_at)
     course = math.atan2(track.velocity[1], track.velocity[0]) if speed > WALKING_MPS else ahead
     if abs(ap.wrap(course - ahead)) > 2.0 * math.pi / 3.0:
@@ -526,11 +410,13 @@ def step(track: Track, candidates: Sequence[Candidate], robot: Vec2, yaw: float,
     ``obstacles`` - точки лидара в карте (:func:`obstacle_points`), ``None`` - свежего скана нет: тогда цель только на
     прямой, и скрывшегося робот не ищет.
     """
-    track = _with_robot(track, robot, yaw, now)
-    found = associate(track, candidates)
-    if found is not None:
-        track = advance(track, found, now)
-        if obstacles is not None and not clear(obstacles, track.point, predict(track, math.inf), PERSON_M):
+    seen_before, track = track.seen_at, _with_robot(track, robot, yaw, now)
+    track, found = who.recognise(track, candidates, robot, left_place(track, robot, obstacles), now)
+    if found:
+        if now - seen_before > HIDDEN_S:
+            track = replace(track, solid_at=track.solid_at + now - seen_before)
+        soon = who.ahead(track.point, track.velocity, MAX_PREDICT_S)
+        if obstacles is not None and not clear(obstacles, track.point, soon, PERSON_M):
             track = replace(track, solid_at=now)
         plan = aim(track, robot, yaw, stop_m, obstacles)
         return (replace(track, moved_at=now) if plan.travel_m <= NO_WAY_M else track), plan
