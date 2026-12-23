@@ -46,7 +46,7 @@ from audio_common_msgs.msg import AudioData
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from nav_msgs.srv import GetMap
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
@@ -497,7 +497,8 @@ def check_console(report: Report) -> None:
 def main() -> int:
     rclpy.init()
     listener = Listener()
-    executor = MultiThreadedExecutor(num_threads=4)
+    # Исполнитель — тот же, что у узла консоли (quest_node.main): мосты Nav2 и стыковки проверяются под ним.
+    executor = EventsExecutor()
     executor.add_node(listener)
     threading.Thread(target=executor.spin, daemon=True).start()
     try:

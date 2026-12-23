@@ -112,6 +112,7 @@ from .streams.nav_path import (  # noqa: E402
 )
 from .streams.depth import depth_compressed_to_jpeg
 from .streams.frame_stamp import stamp_jpeg, stamp_seconds
+from .streams.frame_worker import FrameWorker
 from .streams.local_nav import LOCAL_POSE_DEMAND, LocalNavStreams, local_layers_demand
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
@@ -152,10 +153,11 @@ PUBLISH_RATE_HZ: float = 30.0
 PUBLISH_PERIOD_S: float = 1.0 / PUBLISH_RATE_HZ
 
 # map_2d: минимальный интервал между PNG-кадрами карты. rtabmap
-# перепубликует /rtabmap/map чаще, чем решётка реально меняется, а кодирование
-# 958×744 в PNG на Pi стоит миллисекунды и сотни килобайт трафика. Поза робота
-# едет отдельным лёгким кадром (см. Bridge.publish_map_pose), так что карта под
-# ногами не отстаёт от движения даже при редком PNG.
+# перепубликует /rtabmap/map чаще, чем решётка реально меняется, а один кадр
+# 958×744 в PNG — это ~45 мс процессора (замер на katana, #2618; считает поток
+# FrameWorker) и сотни килобайт трафика. Поза робота едет отдельным лёгким
+# кадром (см. Bridge.publish_map_pose), так что карта под ногами не отстаёт от
+# движения даже при редком PNG.
 MAP_PNG_MIN_PERIOD_S: float = 5.0
 
 # map_2d: как часто перевысылать последний PNG, даже если карта не менялась.
@@ -504,13 +506,11 @@ class QuestBridge:
         self._emergency_published: bool = False
         # Маппинг camera ui_name → device_id (для on_frame callback из CameraProvider).
         self._camera_id_to_ui: dict[str, str] = {}
-        # map_2d: геометрия последней карты (res, w, h, origin_x, origin_y) —
-        # нужна, чтобы лёгкий кадр «только поза» нёс те же размеры, что PNG.
-        self._map_info: Optional[tuple[float, int, int, float, float]] = None
-        # Последний закодированный PNG + отметки времени: когда кодировали
-        # (дроссель на CPU) и когда в последний раз отправили (перевысылка
-        # для поздно подключившихся клиентов).
-        self._map_png: Optional[bytes] = None
+        # map_2d: последняя карта — геометрия (res, w, h, origin_x, origin_y) и её PNG; геометрию несёт и лёгкий кадр
+        # «только поза». Одной парой: карту кодирует рабочий поток кадров, а позу шлёт таймер узла — половины от
+        # разных карт ему попасться не должны. Отметки времени: когда кодировали (дроссель на CPU) и когда
+        # последний раз отправили PNG (перевысылка для поздно подключившихся клиентов).
+        self._map: Optional[tuple[tuple[float, int, int, float, float], bytes]] = None
         self._map_png_encoded_ts: float = 0.0
         self._map_png_sent_ts: float = 0.0
         # lidar_2d: скан кодирует и отдаёт LidarScanRelay; битый скан он пропускает, узел не падает.
@@ -1120,10 +1120,10 @@ class QuestBridge:
     def on_map(self, msg, pose: Optional[tuple[float, float, float]]) -> None:
         """Hook из ROS subscription /rtabmap/map → map_2d (0x1103).
 
-        Кодирование решётки в PNG стоит несколько миллисекунд на 958×744,
-        а rtabmap перепубликует карту чаще, чем она реально меняется,
-        поэтому дросселируем: не чаще одного PNG в MAP_PNG_MIN_PERIOD_S.
-        Между полными кадрами позу везёт publish_map_pose.
+        Кодирование решётки 958×744 в PNG — 45 мс процессора (на занятом сервере площадки до 160 мс по часам),
+        поэтому узел зовёт нас из рабочего потока кадров. rtabmap перепубликует карту чаще, чем она реально
+        меняется, — дросселируем: не чаще одного PNG в MAP_PNG_MIN_PERIOD_S. Между полными кадрами позу везёт
+        publish_map_pose.
         """
         now = time.monotonic()
         if now - self._map_png_encoded_ts < MAP_PNG_MIN_PERIOD_S:
@@ -1137,15 +1137,15 @@ class QuestBridge:
             logging.getLogger(__name__).warning("map_2d: grid encode failed: %s", e)
             return
         self._map_png_encoded_ts = now
-        self._map_png = png
-        self._map_info = (
+        geometry = (
             float(info.resolution),
             int(info.width),
             int(info.height),
             float(info.origin.position.x),
             float(info.origin.position.y),
         )
-        self._publish_map(png=png, pose=pose)
+        self._map = (geometry, png)
+        self._publish_map(geometry, png=png, pose=pose)
 
     def publish_map_pose(self, pose: Optional[tuple[float, float, float]]) -> None:
         """Лёгкий map_2d-кадр: та же карта, новая поза робота.
@@ -1155,23 +1155,21 @@ class QuestBridge:
         обновлениями rtabmap, стоял бы на пустом полу: BINARY_FRAME —
         не latched-топик, историю новому подписчику никто не отдаёт.
         """
-        if self._map_info is None or pose is None:
+        latest = self._map
+        if latest is None or pose is None:
             return
-        now = time.monotonic()
-        resend = (
-            self._map_png is not None
-            and now - self._map_png_sent_ts >= MAP_PNG_RESEND_PERIOD_S
-        )
-        self._publish_map(png=self._map_png if resend else None, pose=pose)
+        geometry, png = latest
+        resend = time.monotonic() - self._map_png_sent_ts >= MAP_PNG_RESEND_PERIOD_S
+        self._publish_map(geometry, png=png if resend else None, pose=pose)
 
     def _publish_map(
         self,
+        geometry: tuple[float, int, int, float, float],
         *,
         png: Optional[bytes],
         pose: Optional[tuple[float, float, float]],
     ) -> None:
-        assert self._map_info is not None
-        resolution, width, height, origin_x, origin_y = self._map_info
+        resolution, width, height, origin_x, origin_y = geometry
         rx, ry, ryaw = pose if pose is not None else (None, None, None)
         if png is not None:
             self._map_png_sent_ts = time.monotonic()
@@ -2396,6 +2394,8 @@ class QuestNode(Node):
             ("camera_oak_color", "oak:color", 15.0),
         ]
         self._camera_provider = CameraProvider(cameras=cameras)
+        # Кадры ROS-камер и карта: уменьшить, перекрасить, сжать — в своём потоке, руль и сторож не ждут (#2618).
+        self._frame_worker = FrameWorker()
         for ui_name, source_id, _fps in cameras:
             self.bridge._camera_id_to_ui[source_id] = ui_name
         self._camera_provider.set_callback(self.bridge.on_camera_frame)
@@ -2435,9 +2435,10 @@ class QuestNode(Node):
         # quest_node #2618: убрали tf2_ros.Buffer + TransformListener.
         # Раньше ``Buffer()`` подписывался на ``/tf`` + ``/tf_static`` (15–100 Гц
         # на роботе — base_controller, IMU, camera_link), и каждый tf-кадр
-        # пробуждал rclpy executor на этой ноде + пересобирал WaitSet на
-        # rmw_zenoh. Получался busy-loop в покое: ~62% одного ядра (см. py-spy
-        # top из issue #2618). ``/tf`` узел не читает и сейчас; защёлкнутый ``/tf_static`` —
+        # пробуждал исполнитель, а тот пересобирал набор ожидания из всех
+        # подписок узла: ~62% одного ядра в покое (py-spy top из issue #2618).
+        # Набора ожидания больше нет (исполнитель на событиях, см. ``main``), но и
+        # лишний поток сообщений не нужен: ``/tf`` узел не читает, защёлкнутый ``/tf_static`` —
         # отдельной подпиской, пара сообщений на старте (core/static_frames.py).
         # Поза — лёгкая подписка только на
         # ``/rtabmap/localization_pose`` (PoseWithCovarianceStamped, ~1 Гц при стоящем
@@ -2506,64 +2507,46 @@ class QuestNode(Node):
         """
         if not msg.data:
             return
-        # #5785: время съёмки — комментарием в JPEG (наложение глубины берёт пару «цвет + глубина» по нему).
-        self.bridge.publish_frame("camera_rear", stamp_jpeg(bytes(msg.data), stamp_seconds(msg.header.stamp)))
+
+        def send() -> None:
+            # #5785: время съёмки — комментарием в JPEG (наложение глубины берёт пару «цвет + глубина» по нему).
+            self.bridge.publish_frame("camera_rear", stamp_jpeg(bytes(msg.data), stamp_seconds(msg.header.stamp)))
+
+        self._frame_worker.submit("camera_rear", send)
 
     def _on_ceiling_image(self, msg: CompressedImage) -> None:
         """ROS /ceiling_camera/image_raw/compressed → WS (camera_ceiling)."""
         if not msg.data:
             return
-        self.bridge.publish_frame("camera_ceiling", bytes(msg.data))
+        self._frame_worker.submit(
+            "camera_ceiling", lambda: self.bridge.publish_frame("camera_ceiling", bytes(msg.data))
+        )
 
     def _on_depth_image(self, msg: CompressedImage) -> None:
         """ROS /camera/camera/depth/image_rect_raw/compressedDepth → WS (camera_oak_depth).
 
-        НЕ зеркало ``_on_ceiling_image`` — в отличие от обычного JPEG,
-        ``compressedDepth`` несёт 12-байтный бинарный ``ConfigHeader``
-        ПЕРЕД PNG-данными (см. ``_strip_compressed_depth_header`` докстринг
-        и raw-доказательство там же). Раньше этот заголовок форвардился
-        клиенту как есть → ``createImageBitmap()`` не находил PNG-сигнатуру
-        в начале потока и тихо ронял промис — панель глубины оставалась
-        пустой при живом топике. Отрезаем заголовок здесь.
-
-        Второй шаг (продолжение #2138.B, 2026-09-08): голый PNG после
-        отрезания заголовка — это 16-битный grayscale (миллиметры), а не
-        обычная картинка. ``createImageBitmap()`` не умеет 16 бит на
-        канал и молча схлопывает до 8, беря старший байт — комната
-        500–5000 мм превращается в почти чёрный кадр (0x1388 → старший
-        байт 0x13 = 19/255). Формально «не пустая», но для оператора та
-        же жалоба. Поэтому вместо форварда голого PNG кодируем его в
-        цветной JPEG (см. ``streams.depth.depth_compressed_to_jpeg`` —
-        нормализация по 2/98 перцентилям + JET colormap, синий=близко/
-        красный=далеко; та же логика, что уже проверена в
-        ``rob_box_telegram/handlers/commands.py:_depth_compressed_to_jpeg``
-        для ``/photo_depth``). Клиент не меняется: ``ingestJpeg`` уже
-        декодирует по сигнатуре байт, а не по заявленному типу канала.
+        ``compressedDepth`` — 12-байтный ``ConfigHeader``, а за ним PNG с 16-битными миллиметрами. Клиенту он не
+        годится (#2138.B): с заголовком ``createImageBitmap()`` не находит сигнатуру PNG и молча роняет промис, а
+        16 бит на канал схлопывает до старшего байта, и комната 500–5000 мм выходит почти чёрной (0x1388 → 0x13 =
+        19/255). Поэтому заголовок снимаем, а глубину красим в обычный JPEG: синий — близко, красный — далеко
+        (``streams.depth.depth_compressed_to_jpeg``; так же делает ``/photo_depth`` в ``rob_box_telegram``).
         """
         if not msg.data:
             return
-        png = _strip_compressed_depth_header(bytes(msg.data))
-        if png is None:
-            self.get_logger().warning(
-                "camera_oak_depth: PNG signature not found in compressedDepth "
-                "payload (format=%r, len=%d) — не PNG-сжатие (RVL?), кадр пропущен",
-                msg.format,
-                len(msg.data),
-            )
-            return
-        try:
+
+        def send() -> None:
+            png = _strip_compressed_depth_header(bytes(msg.data))
+            if png is None:
+                raise ValueError(f"в compressedDepth нет PNG (format={msg.format!r}, {len(msg.data)} байт) — RVL?")
             jpeg = depth_compressed_to_jpeg(png)
-        except Exception as exc:  # noqa: BLE001 — best-effort, как on_map/grid_to_png
-            self.get_logger().warning(
-                "camera_oak_depth: depth→JPEG encode failed (%s) — кадр пропущен", exc
-            )
-            return
-        self.bridge.publish_frame("camera_oak_depth", stamp_jpeg(jpeg, stamp_seconds(msg.header.stamp)))
+            self.bridge.publish_frame("camera_oak_depth", stamp_jpeg(jpeg, stamp_seconds(msg.header.stamp)))
+
+        self._frame_worker.submit("camera_oak_depth", send)
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         """ROS /rtabmap/map (или ответ get_map, #5657) → map_2d (0x1103): PNG решётки + поза робота."""
         self._map_fetcher.note_map()
-        self.bridge.on_map(msg, self._map_pose())
+        self._frame_worker.submit("map_2d", lambda: self.bridge.on_map(msg, self._map_pose()))
 
     def _on_nav_plan(self, msg: Path) -> None:
         """ROS /plan → nav_path (0x1104), issue #3151."""
@@ -3275,6 +3258,7 @@ class QuestNode(Node):
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self._frame_worker.stop()
         try:
             self._camera_provider.stop()
         except Exception as e:  # noqa: BLE001
@@ -3287,18 +3271,26 @@ class QuestNode(Node):
 
 def main(args: Optional[list[str]] = None) -> None:
     import rclpy
+    from rclpy.experimental import EventsExecutor
 
     # Строки logging сервера консоли (вход, закрытие сеанса, подписки) — в
     # журнал контейнера; без этого INFO пакета никуда не выводится (#5579).
     configure_package_logging()
     rclpy.init(args=args)
     node = QuestNode()
+    # Исполнитель на событиях, а не rclpy.spin (#2618): тот на каждое пробуждение пересобирает набор ожидания из всех
+    # ~50 подписок узла и без единого оператора съедает 40 % ядра; этот — 3 %. Два правила взамен. Очередь одна на
+    # всё, таймеры ждут в ней наравне с сообщениями: тяжёлую работу в колбэках не держать (камеры, карта — FrameWorker).
+    # Колбэку таймера с параметром исполнитель передаёт TimerInfo: колбэки таймеров — без параметров.
+    executor = EventsExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.shutdown()
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
 
