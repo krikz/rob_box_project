@@ -234,20 +234,13 @@ def test_song_bridge_takes_theme_without_llm(tmp_path):
     assert bridge_find(dj, "pending") is dj.quick_find and bridge_find(dj, "") is None
 
 
-def test_bridge_line_llm_colours_with_placeholders_or_code_line():
-    facts = gs.bridge_facts("grunge", "V6_MINI")
-    assert facts == {"next": "гранж", "bridge": "брейкбит", "eta": "30"}
-    assert gs.bridge_line(facts, None) == "Пока я дописываю гранж — вот вам брейкбит, секунд 30."
-
-    def ask(line, outcome="ok"):
-        call = SimpleNamespace(name=gs.SUBMIT_BRIDGE, arguments={"line": line})
-        return lambda *a: (outcome, SimpleNamespace(tool_calls=[call]), "")
-
-    good = "Дописываю {next}, а пока качаем {bridge} — ещё {eta} секунд!"
-    assert gs.bridge_line(facts, ask(good)) == "Дописываю гранж, а пока качаем брейкбит — ещё 30 секунд!"
-    for bad in ("Дописываю {next} за 5 секунд, {bridge} {eta}", "Дописываю {next} и {bridge}", "{next} {bridge} {eta} {x}"):
-        assert gs.bridge_line(facts, ask(bad)) == gs.bridge_template(facts)  # соврала числом/пропустила факт
-    assert gs.bridge_line(facts, ask(good, "late")) == gs.bridge_template(facts)
+@pytest.mark.parametrize("genre, line", [
+    ("grunge", "Пока я дописываю гранж — вот вам брейкбит, секунд 30."),
+    ("lofi", "Пока я дописываю лоуфай — вот вам синтвейв, секунд 30."),
+    ("chiptune", "Пока я дописываю чиптюн — вот вам живой синт, секунд 30."),  # чиптюн синт играет сам
+])
+def test_bridge_text_is_code_and_names_what_plays_now(genre, line):
+    assert gs.bridge_text(genre, "V6_MINI") == line
 
 
 def test_launch_texts_name_cache_and_reason():

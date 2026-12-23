@@ -256,9 +256,10 @@ _DJ_WORD = r"(?:ди-?дж[еэ](?:й|ем)|dj)"
 
 #: Назначение персоны: «ты / будь / стань … диджей(ем) …». После слова —
 #: НЕ запятая/вопрос/восклицание: «ты диджей?», «ты диджей, сделай громче».
+#: «Ты и диджей X» — так STT записал «ты диджей X» (живой сет 23.12).
 _PERSONA_RE = re.compile(
     r"(?<![\w-])(?:ты|будь|будешь|стань|станешь|побудь)\s+"
-    r"(?:(?:теперь|сегодня|снова|опять|у\s+нас)\s+)?"
+    r"(?:(?:и|теперь|сегодня|снова|опять|у\s+нас)\s+)?"
     + _DJ_WORD
     + r"(?![\w-])(?!\s*[,?!])",
     re.IGNORECASE,
@@ -325,9 +326,20 @@ def _persona_span(text: str) -> Tuple[str, Optional[Tuple[int, int]]]:
 
 
 def extract_dj_persona(user_input: Optional[str]) -> str:
-    """Персона из DJ-запроса с префиксом «диджей» («диджей Снупдог»); ``""`` — не нашлась."""
-    name, _span = _persona_span((user_input or "").strip())
-    return persona_title(name)
+    """Персона из DJ-запроса с префиксом «диджей» («диджей Снупдог»); ``""`` — не нашлась. Имя — слова сразу после
+    «ты диджей» до знака препинания, просьбы, темы, повода или длины сета («… давай сет», «… у нас сегодня …»); одни
+    слова стиля («ты диджей рок») — стиль сета, а не имя."""
+    text = split_set_length(user_input or "")[1]
+    assign = _PERSONA_RE.search(text)
+    name: List[str] = []
+    for word in text[assign.end():].split() if assign else ():
+        bare = word.strip(_PUNCTUATION)
+        if not bare or bare.lower() in _PERSONA_STOP or bare.lower().startswith(_SET_MODE_STEMS):
+            break
+        name.append(bare)
+        if not word.endswith(bare) or len(name) == _PERSONA_NAME_WORDS:
+            break
+    return "" if all(style_marks([w.lower() for w in name])) else persona_title(" ".join(name))
 
 
 def dj_persona_span(text: str) -> Optional[Tuple[int, int]]:
@@ -846,6 +858,11 @@ SET_REQUEST_WORDS: FrozenSet[str] = (
 
 #: Режим «сет» (ADR-0157 §2.1): слово сета, диджея или вечеринки. Основы — без регексов (мораторий #3132).
 _SET_MODE_STEMS: Tuple[str, ...] = ("дидж", "вечеринк")
+#: Где кончается имя диджея (:func:`extract_dj_persona`): слова просьбы о сете, ввод темы и стиля, предлоги.
+_PERSONA_STOP: FrozenSet[str] = (SET_REQUEST_WORDS | _STYLE_LEAD | _THEME_LEADS
+                                 | {"для", "под", "с", "со", "от", "из", "к"})
+_PERSONA_NAME_WORDS = 3
+_PUNCTUATION = " ,.!?;:…«»\"()"
 #: Отказ от сета в той же реплике: «какой нахуй сэт», «без сета», «не сет».
 _SET_NEGATION: FrozenSet[str] = frozenset({
     "не", "без", "никакой", "никакого", "никаких", "нахуй", "нафиг", "нахрен", "нах",

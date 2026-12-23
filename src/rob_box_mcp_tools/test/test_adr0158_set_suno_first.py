@@ -66,7 +66,7 @@ def test_shifu_phrase_through_dj_set_starts_generated_set(tmp_path):
     assert out.success, out.error
     assert out.data["source"] == "generated" and out.data["styles"] == list(FIVE) and out.data["tracks"] == 5
     assert out.data["routes"] == [GEN] * 5 and dj.running
-    assert out.data["source_message"] == "Пока я дописываю клуб — вот вам клуб, секунд 30."  # мост синтезом
+    assert out.data["source_message"] == "Пока я дописываю клуб — вот вам живой синт, секунд 30."  # мост синтезом
 
 
 def test_cache_first_per_track_style_and_theme(tmp_path):
