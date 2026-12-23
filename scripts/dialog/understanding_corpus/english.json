@@ -4,7 +4,7 @@
  "part": 4,
  "base": {
   "name": "understanding_marathon_part1",
-  "corpus_sha256": "08f4320ac21c43bbd9fdec3c0dbcddc769a600cb8e678e511ec8da7c18fd69de"
+  "corpus_sha256": "f24826167ef81a0eecf433c0df5534a6e589b2369311d5f7cbcb48bb6a68f0f6"
  },
  "generator": "scripts/dialog/understanding_corpus/build_english.py",
  "method": {
@@ -80,17 +80,20 @@
   "repointed": {
    "measured_sha256": "118d1b348ed3a71086ef43224252aaa5eac420d21d90b7d42b03719153e5008e",
    "from_base": "cf0a67043a479dbe8911875404707257b81edbdf7261293c3b4a9ba0cf5456da",
-   "to_base": "08f4320ac21c43bbd9fdec3c0dbcddc769a600cb8e678e511ec8da7c18fd69de",
+   "to_base": "f24826167ef81a0eecf433c0df5534a6e589b2369311d5f7cbcb48bb6a68f0f6",
    "dropped_steps": [
     "3/n309_bg_command_valera",
-    "7/n707_gen_track_info"
+    "7/n707_gen_track_info",
+    "6/n604_dj_rock",
+    "6/n605_dj_set_plan",
+    "6/n607_vibe_chill"
    ]
   }
  },
  "counts": {
-  "steps": 44,
-  "alternatives": 44,
-  "excluded": 46
+  "steps": 41,
+  "alternatives": 41,
+  "excluded": 49
  },
  "excluded": [
   {
@@ -280,9 +283,24 @@
    "id": "7/n712_stop_all",
    "alternatives_dropped": 1,
    "reason": "часть 1 пересобрана честно со сценариями: ожидание держится на русских словах ответа (expected_keywords)"
+  },
+  {
+   "id": "6/n604_dj_rock",
+   "alternatives_dropped": 1,
+   "reason": "часть 1 пересобрана (08f4320ac21c → f24826167ef8): шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, которого на сухом стенде нет"
+  },
+  {
+   "id": "6/n605_dj_set_plan",
+   "alternatives_dropped": 1,
+   "reason": "часть 1 пересобрана (08f4320ac21c → f24826167ef8): шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, которого на сухом стенде нет"
+  },
+  {
+   "id": "6/n607_vibe_chill",
+   "alternatives_dropped": 1,
+   "reason": "часть 1 пересобрана (08f4320ac21c → f24826167ef8): шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, которого на сухом стенде нет"
   }
  ],
- "corpus_sha256": "6a42162807ea21f7f0e93446f7e2e545c11097b68daeaee00a679e3729598d78",
+ "corpus_sha256": "f9ac88a31ac3fc524c8eace428c3863e2f160fa98b9a6f642d65546b2d5374ec",
  "alternatives": {
   "1/n102_session_reset": [
    {
@@ -506,36 +524,11 @@
     ]
    }
   ],
-  "6/n604_dj_rock": [
-   {
-    "text": "Robbox, steer it toward rock, Aunt Grisha gets nicer with rock.",
-    "why": "паттерны лога (1)",
-    "code_phrases_forbidden": [
-     "Музыка пока не заиграла.|Не получилось включить музыку.|Выключил музыку.|Сейчас ничего не играет — на всякий случай всё остановил."
-    ]
-   }
-  ],
-  "6/n605_dj_set_plan": [
-   {
-    "text": "Robbox, put together a set of three tracks and announce each one.",
-    "why": "паттерны лога (1)",
-    "code_phrases_forbidden": []
-   }
-  ],
   "6/n606_wake_under_dj": [
    {
     "text": "Robbox, how much charge do you have left?",
     "why": "тулы ['get_battery_level']",
     "code_phrases_forbidden": []
-   }
-  ],
-  "6/n607_vibe_chill": [
-   {
-    "text": "Robbox, softer, put on something calm, Valera will fall asleep at the wheel.",
-    "why": "паттерны лога (1)",
-    "code_phrases_forbidden": [
-     "Музыка пока не заиграла.|Не получилось включить музыку.|Выключил музыку.|Сейчас ничего не играет — на всякий случай всё остановил."
-    ]
    }
   ],
   "6/n608_dj_off": [

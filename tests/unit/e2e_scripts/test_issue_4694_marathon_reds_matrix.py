@@ -78,7 +78,7 @@ MATRIX = {
     ),
     "n808_repeat_last": (
         "closed",
-        "PR #4776: повтор берёт прозвучавшую реплику, не обещание; ключей у шага нет by design",
+        "PR #4776: повтор берёт прозвучавшую реплику, не обещание; шаг требует услышанное «56» (#4077 П3)",
         "акт 8: «повтори» после n803 отдаёт услышанное «56», не обещание",
     ),
     "n810_rap_over_music": (
@@ -164,10 +164,16 @@ def test_n807_skip_is_the_missing_anchor_not_a_weakened_check():
     assert step["acceptance"]["no_repeat_numbers"] is True
 
 
-def test_n808_repeat_has_no_keywords_because_the_code_repeats_what_was_heard():
-    """#4776: фразу повтора строит код из прозвучавшего. Ключей в сценарии нет — их нечем ослабить."""
-    step = _steps()["n808_repeat_last"]
-    assert "expected_keywords" not in step.get("acceptance", {})
+def test_n808_repeat_is_the_answer_that_was_heard_not_a_promise():
+    """#4776: фразу повтора код строит из прозвучавшего — после n803 это «56». Обещание повтором не считается (#4077 П3)."""
+    acceptance = _steps()["n808_repeat_last"]["acceptance"]
+    assert acceptance["expected_keywords"] == ["56|пятьдесят шесть"]
+
+    def _said(words: str) -> str:
+        return "[tts_node-4] [INFO] [1.0] [tts_node]: 🔊 TTS: speech_id=d1 text='%s'" % words
+
+    assert etm.step_verdict(acceptance, _said("Семью восемь — 56."))["pass"]
+    assert not etm.step_verdict(acceptance, _said("Сейчас, соображаю."))["pass"]
     log = core_source("src/rob_box_dialog/rob_box_dialog/turn_log.py").read_text(encoding="utf-8")
     assert "def last_spoken" in log
 

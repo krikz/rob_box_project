@@ -380,6 +380,8 @@ def test_song_skip_does_not_swallow_other_refusals_of_the_act():
         ("n803_barge_in_new_topic", "Пятьдесят шесть.", True),
         ("n803_barge_in_new_topic", "Семью восемь — 56.", True),
         ("n803_barge_in_new_topic", "Конечно, повторяю: я не расслышал вопрос.", False),
+        ("n808_repeat_last", "Семью восемь — 56.", True),
+        ("n808_repeat_last", "Сейчас, соображаю.", False),
         ("n909_foreign_language", "По-китайски: 晚安!", True),
         ("n909_foreign_language", "Всем спокойной ночи.", False),
         ("n1001_recall_night", "Ты пьёшь зелёный чай без сахара.", True),
@@ -411,10 +413,10 @@ def test_n808_repeats_the_answer_it_follows_n803_in_act8():
     assert (
         labels.index("n808_repeat_last") == labels.index("n803_barge_in_new_topic") + 1
     )
-    assert (
-        "56|пятьдесят шесть"
-        in _steps()["n803_barge_in_new_topic"]["acceptance"]["expected_keywords"]
-    )
+    for label in ("n803_barge_in_new_topic", "n808_repeat_last"):
+        keywords = _steps()[label]["acceptance"]["expected_keywords"]
+        assert "56|пятьдесят шесть" in keywords, label
+    assert gen.REQUIRES["n808_repeat_last"] == ["n803_barge_in_new_topic"]
 
 
 def test_n1001_n1002_n1008_phrases_are_short_and_do_not_contain_their_own_answer():
