@@ -99,6 +99,26 @@ def test_global_costmap_is_not_published_and_local_still_is():
         assert overlay["global_costmap"]["global_costmap"]["ros__parameters"]["publish_frequency"] == 1.0
 
 
+def test_navfn_runs_dijkstra_and_outwaits_a_cleared_costmap():
+    """A* в NavFn отказывает там, где путь есть, а очищенную карту планировщик ждёт дольше её периода.
+
+    HIL 23.12, карта этажа, 537 пар «старт — цель»: A* не собрал путь на 55 («Path extraction exhausted», код
+    208), Дейкстра — ни разу, за то же время. Робот говорил «к ней не пробраться» посреди пустого коридора и
+    бросал маршрут. После полной очистки карта готова через 0,6–1,6 с, а ждали её 1 с: 5 отказов из 16.
+    """
+    planner = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))["planner_server"]["ros__parameters"]
+    grid = planner["GridBased"]
+    assert grid["plugin"] == "nav2_navfn_planner::NavfnPlanner"
+    # Строкой, хотя у плагина это умолчание: без неё следующий не узнает, почему не A*.
+    assert grid["use_astar"] is False
+    update_period_s = 1.0 / _costmap("global_costmap")["update_frequency"]
+    assert planner["costmap_update_timeout"] >= 2.0 * update_period_s
+    # Оверлей сима плагин только называет: алгоритм берётся из боевого файла.
+    overlay = REPO / "src" / "rob_box_sim" / "config" / "nav2" / "planner_navfn.yaml"
+    sim_grid = yaml.safe_load(overlay.read_text(encoding="utf-8"))["planner_server"]["ros__parameters"]["GridBased"]
+    assert "use_astar" not in sim_grid
+
+
 def test_scan_ray_without_return_clears_old_marks_in_both_costmaps():
     """Луч дальше 10 м лидар отдаёт как ``inf``, и без ``inf_is_valid`` слой его выбрасывает (#7047).
 
