@@ -52,7 +52,6 @@ import re
 import shlex
 import subprocess
 import sys
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -228,13 +227,11 @@ def repository() -> str:
 def run_tool(
     arguments: list[str], timeout: int = 60, stdin_text: str | None = None
 ) -> tuple[int, str, str]:
+    # stdin закрыт и тогда, когда передавать нечего. Гейт спрашивает три платы сразу, и три ssh с одним
+    # унаследованным каналом виснут уже после ответа платы: 12 входов из 90 против 0 из 390 с закрытым (#5952).
     done = subprocess.run(
         arguments,
-        input=(
-            None
-            if stdin_text is None
-            else stdin_text.replace("\r\n", "\n").encode("utf-8")
-        ),
+        input=(stdin_text or "").replace("\r\n", "\n").encode("utf-8"),
         capture_output=True,
         timeout=timeout,
     )
@@ -260,14 +257,7 @@ def git(*arguments: str) -> str:
 
 
 SSH_TIMEOUT_CODE = 124  # как у timeout(1): команда не уложилась в срок
-# 16.12 14:46–15:00Z гейт трижды отказал по коду 124 (то Main и Vision, то Sound), а прямой ssh через минуту
-# отвечал за 1 с: проброс роутера робота ведёт на Wi-Fi-адреса плат (#5952). Команды гейта только читают,
-# поэтому зависший ssh повторяется.
-# 21–22.12 (наборы №6 и №7) Main висел дольше двух попыток подряд: вход принят, данные стоят (Wi-Fi), обе попытки по
-# 60 с — код 124, а через 2–3 минуты тот же вход — 0,4 с. Третья попытка после паузы перекрывает такое залипание:
-# худший случай — около четырёх минут вместо отказа допуска и ручного повтора.
-SSH_ATTEMPTS = 3
-SSH_RETRY_PAUSE_S = 30
+SSH_ATTEMPTS = 2  # команды гейта только читают, поэтому обрыв сети переживает один повтор
 
 
 def ssh(
@@ -279,9 +269,7 @@ def ssh(
             "DEPLOY_GATE_SSH_OPTIONS", "-o BatchMode=yes -o ConnectTimeout=30"
         )
     )
-    for attempt in range(SSH_ATTEMPTS):
-        if attempt:
-            time.sleep(SSH_RETRY_PAUSE_S)
+    for _attempt in range(SSH_ATTEMPTS):
         try:
             return run_tool(
                 ["ssh", *options, target, command],

@@ -7,7 +7,7 @@ from pathlib import Path
 def local_run(args, timeout=30):
     if not shutil.which(args[0]):
         raise RuntimeError("ros2 CLI not found on this runner")
-    p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
+    p=subprocess.run(args,text=True,stdin=subprocess.DEVNULL,capture_output=True,timeout=timeout)
     return {"returncode":p.returncode,"stdout":p.stdout,"stderr":p.stderr}
 
 # IPQoS=none: ssh does not mark its packets with a service class. The site access point can stop delivering one
@@ -40,7 +40,7 @@ def ssh_command(target, command, ssh_config=""):
 def remote_run(args, host="", user="", container="", timeout=30, ssh_config=""):
     target=f"{user}@{host}" if user else host
     p=subprocess.run(ssh_command(target,remote_command(args,container,timeout),ssh_config),
-                     text=True,capture_output=True,timeout=timeout)
+                     text=True,stdin=subprocess.DEVNULL,capture_output=True,timeout=timeout)
     return {"returncode":p.returncode,"stdout":p.stdout,"stderr":p.stderr}
 
 ENDPOINT_FIELDS={"Node namespace":"namespace","Topic type":"type","Endpoint type":"endpoint_type",

@@ -100,7 +100,13 @@ def make_ssh_runner(host: str, user: str, password: str, ssh_opts: str) -> Remot
         argv = ["sshpass", "-p", password, "ssh", *shlex.split(ssh_opts), f"{user}@{host}", command]
         try:
             proc = subprocess.run(
-                argv, capture_output=True, text=True, errors="replace", timeout=SSH_CALL_TIMEOUT_SEC, check=False
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=SSH_CALL_TIMEOUT_SEC,
+                check=False,
             )
         except subprocess.TimeoutExpired:
             return 124, ""

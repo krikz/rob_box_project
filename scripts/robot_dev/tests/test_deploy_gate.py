@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,14 +15,6 @@ SPEC = importlib.util.spec_from_file_location("deploy_gate", SCRIPT)
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
-
-
-@pytest.fixture(autouse=True)
-def no_ssh_retry_pause(monkeypatch):
-    """Паузы между попытками ssh в тестах не ждём; сколько раз и сколько ждали бы — в списке."""
-    pauses = []
-    monkeypatch.setattr(gate.time, "sleep", pauses.append)
-    return pauses
 
 def test_classify_containers_sorts_statuses():
     rows = [
@@ -265,7 +259,34 @@ def test_main_requires_command():
         gate.main([])
 
 
-def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch, no_ssh_retry_pause):
+GATE_TOOL_UNDER_OPEN_STDIN = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("deploy_gate", sys.argv[1])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+reader = [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"]
+print(gate.run_tool(reader, timeout=20)[1], gate.run_tool(reader, timeout=20, stdin_text="a\\r\\nb")[1])
+"""
+
+
+def test_tool_does_not_wait_for_the_stdin_of_the_gate():
+    """Гейт из сеанса агента: его stdin — открытый канал, в который никто не пишет. ssh на нём вис (#5952)."""
+    silent, writer = os.pipe()
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", GATE_TOOL_UNDER_OPEN_STDIN, str(SCRIPT)],
+            stdin=silent,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        os.close(silent)
+        os.close(writer)
+    assert done.stdout.split() == ["''", "'a\\nb'"], done.stderr[-500:]
+
+
+def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
     calls = []
 
     def hanging_tool(arguments, timeout=60, stdin_text=None):
@@ -276,13 +297,11 @@ def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch, no_ssh_retry_pause)
     code, out, err = gate.ssh("main", "true", timeout=60)
     assert code == gate.SSH_TIMEOUT_CODE
     assert out == ""
-    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 3"
-    assert len(calls) == gate.SSH_ATTEMPTS == 3
-    assert no_ssh_retry_pause == [gate.SSH_RETRY_PAUSE_S] * 2, "пауза — между попытками, не перед первой"
+    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 2"
+    assert len(calls) == gate.SSH_ATTEMPTS == 2
 
 
 def test_ssh_repeats_once_after_a_hang(monkeypatch):
-    """16.12: первый ssh через проброс на Wi-Fi висел 60 с, повтор ответил за секунду (#5952)."""
     calls = []
 
     def flaky_tool(arguments, timeout=60, stdin_text=None):
@@ -295,28 +314,6 @@ def test_ssh_repeats_once_after_a_hang(monkeypatch):
     assert gate.ssh("sound", "true", timeout=60) == (0, "ok\n", "")
     assert len(calls) == 2
     assert calls[0] == calls[1]
-
-
-def test_ssh_rides_out_a_two_attempt_stall(monkeypatch, no_ssh_retry_pause):
-    """21–22.12: Main висел две попытки подряд (вход принят, данные стоят), через пару минут ответил (#5952)."""
-    calls = []
-
-    def stalled_tool(arguments, timeout=60, stdin_text=None):
-        calls.append(arguments)
-        if len(calls) <= 2:
-            raise subprocess.TimeoutExpired(arguments, timeout)
-        return 0, "ok\n", ""
-
-    monkeypatch.setattr(gate, "run_tool", stalled_tool)
-    assert gate.ssh("main", "true", timeout=60) == (0, "ok\n", "")
-    assert len(calls) == 3
-    assert no_ssh_retry_pause == [gate.SSH_RETRY_PAUSE_S] * 2
-
-
-def test_ssh_does_not_pause_when_the_first_attempt_answers(monkeypatch, no_ssh_retry_pause):
-    monkeypatch.setattr(gate, "run_tool", lambda arguments, timeout=60, stdin_text=None: (0, "ok\n", ""))
-    assert gate.ssh("vision", "true") == (0, "ok\n", "")
-    assert no_ssh_retry_pause == []
 
 
 def test_check_boards_reports_every_board_when_one_hangs(monkeypatch, capsys):
