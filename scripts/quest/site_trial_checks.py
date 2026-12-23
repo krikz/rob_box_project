@@ -225,6 +225,7 @@ def run_remote(host: str, command: str, timeout: float = 60.0) -> str:
     try:
         completed = subprocess.run(  # noqa: S603 — команда собрана из констант скрипта
             argv,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -314,6 +315,7 @@ def tables_row(site: str, gateway: str) -> Row:
     site_args = [] if site == LOCAL else ["--site-ssh", site]
     completed = subprocess.run(  # noqa: S603
         [sys.executable, str(script), "--gateway-ssh", gateway, *site_args],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",

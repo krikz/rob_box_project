@@ -103,6 +103,7 @@ class RobotImageRemote:
         ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.robot]
         subprocess.run(
             ["scp", "-q", "-o", "BatchMode=yes", str(self.executor), f"{self.robot}:/tmp/image_exec.py"],
+            stdin=subprocess.DEVNULL,
             check=True,
             timeout=60,
         )

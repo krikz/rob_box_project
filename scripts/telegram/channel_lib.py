@@ -435,7 +435,8 @@ def video_meta(video: Path) -> dict:
     # а отдельной секции для него в -show_entries у ffprobe 4.4 (хост студии) нет
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_format", "-of", "json", str(video)]
     try:
-        data = json.loads(subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=True).stdout)
+        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=True)
+        data = json.loads(done.stdout)
         stream = data["streams"][0]
         width, height = int(stream["width"]), int(stream["height"])
         duration = float(data["format"]["duration"])
@@ -524,7 +525,7 @@ def gif_to_mp4(gif: Path, workdir: Optional[Path] = None) -> Path:
         "-vf", "fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2",
         "-movflags", "+faststart", str(out),
     ]  # fmt: skip
-    subprocess.run(cmd, check=True, timeout=120)
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True, timeout=120)
     return out
 
 
@@ -676,29 +677,32 @@ class RobotTransport:
         self.robot = robot
         self.executor = executor or Path(__file__).with_name("channel_exec.py")
 
+    def _upload(self, local: object, remote: str, timeout: int = 180) -> None:
+        command = ["scp", "-q", "-o", "BatchMode=yes", str(local), f"{self.robot}:{remote}"]
+        subprocess.run(command, stdin=subprocess.DEVNULL, check=True, timeout=timeout)
+
     def __call__(self, method: str, params: dict, media: object = None) -> dict:
         ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.robot]
         remote = ["docker cp /tmp/channel_exec.py telegram-bot:/tmp/channel_exec.py"]
-        scp = ["scp", "-q", "-o", "BatchMode=yes"]
         request = {"method": method, "params": params, "file": None}
-        subprocess.run(scp + [str(self.executor), f"{self.robot}:/tmp/channel_exec.py"], check=True, timeout=60)
+        self._upload(self.executor, "/tmp/channel_exec.py", timeout=60)
         if isinstance(media, dict):  # видео с обложкой: поля совпадают с attach:// в params
             request["files"] = []
             for name, item in media.items():
                 tmp = f"/tmp/channel_media_{name}{_as_path(item).suffix.lower()}"
-                subprocess.run(scp + [str(item), f"{self.robot}:{tmp}"], check=True, timeout=180)
+                self._upload(item, tmp)
                 remote.append(f"docker cp {shlex.quote(tmp)} telegram-bot:{shlex.quote(tmp)}")
                 request["files"].append({"field": name, "path": tmp})
         elif isinstance(media, list):  # альбом: поля f0, f1, ... совпадают с attach://fN в params["media"]
             request["files"] = []
             for i, item in enumerate(media):
                 tmp = f"/tmp/channel_media_{i}{_as_path(item).suffix.lower()}"
-                subprocess.run(scp + [str(item), f"{self.robot}:{tmp}"], check=True, timeout=180)
+                self._upload(item, tmp)
                 remote.append(f"docker cp {shlex.quote(tmp)} telegram-bot:{shlex.quote(tmp)}")
                 request["files"].append({"field": f"f{i}", "path": tmp})
         elif media is not None:
             tmp = f"/tmp/channel_media{_as_path(media).suffix.lower()}"
-            subprocess.run(scp + [str(media), f"{self.robot}:{tmp}"], check=True, timeout=180)
+            self._upload(media, tmp)
             remote.append(f"docker cp {shlex.quote(tmp)} telegram-bot:{shlex.quote(tmp)}")
             request["file"] = {"field": FILE_FIELD[method], "path": tmp}
         remote.append("docker exec -i telegram-bot python3 /tmp/channel_exec.py")
