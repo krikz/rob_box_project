@@ -537,7 +537,7 @@ class LookupMelodyTool(MCPTool):
             # хардкод-списка стоп-слов). Решение «это та же песня» —
             # у модели, по общему правилу в промпте скилла composer.
             # ADR-0157 PR-3: тональность («Токкату ре минор») — слот, не слова поиска: «ре минор» находил
-            # «Minority», а «токкату» оставалось вне поиска → роутер отдавал заказ LLM (6–13 с, #3491).
+            # «Minority», а «токкату» оставалось вне поиска (#3491).
             name, key = key_slot(name)
             candidate, rec = _resolve_melody_with_candidate(
                 self._rtttl_library, name, variants

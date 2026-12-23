@@ -1,4 +1,4 @@
-"""#3599: «продолжай играть Вагнера» / «ещё Баха» — грамматика и поток заказа по имени, без LLM."""
+"""#3599: «продолжай играть Вагнера» / «ещё Баха» — грамматика и поток заказа по имени."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 
 from rob_box_voice.core.media_command_grammar import MORE_WORDS, SET_CONTINUE_WORDS, MediaIntent, parse_media_command
 from rob_box_dialog_host.media_phrases import no_more_error, no_more_text
-from rob_box_voice.core.media_router import MediaRouter, MediaState
 from rob_box_voice.core.named_play import NamedPlayStatus, outcome_text, run_named_play
 
 
@@ -37,11 +36,6 @@ def test_not_a_more_command(text):
 
 def test_one_table_of_continue_words():
     assert MORE_WORDS == SET_CONTINUE_WORDS - {"повтори"}
-
-
-def test_router_sends_it_to_the_named_play_flow_with_the_flag():
-    plan = MediaRouter().route("продолжай играть вагнера", MediaState())
-    assert plan is not None and plan.play_name == "вагнера" and plan.command.more and plan.tool_calls == ()
 
 
 class _Tools:

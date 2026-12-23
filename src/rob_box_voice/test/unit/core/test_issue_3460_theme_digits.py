@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from rob_box_dialog_host.media_phrases import dj_started_text
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState, dj_started_text
 
 
 @pytest.mark.parametrize("text,theme", [
@@ -22,7 +22,7 @@ def test_digits_stay_in_the_theme(text, theme):
 
 
 @pytest.mark.parametrize("text,name", [
-    ("сыграй 1812 Overture", "1812 overture"),  # 06.10: роутер извлёк name='overture'
+    ("сыграй 1812 Overture", "1812 overture"),  # 06.10: разбор дал name='overture'
     ("включи Mozart40", "mozart 40"),
     ("поставь горный король", "горный король"),
 ])
@@ -31,8 +31,5 @@ def test_digits_stay_in_the_named_title(text, name):
     assert command.intent is MediaIntent.PLAY_NAMED and command.name == name
 
 
-def test_theme_reaches_dj_set_and_tts_phrase_with_digits():
-    plan = MediaRouter().route("включи диджей сет на тему Mambo Nr 5", MediaState())
-    assert plan is not None and plan.tool_calls[0].name == "dj_set"
-    assert plan.tool_calls[0].arguments["theme"] == "mambo nr 5"
+def test_started_phrase_keeps_the_digits():
     assert dj_started_text("", "mambo nr 5") == "Включаю диджей-сет. Тема — mambo nr 5."

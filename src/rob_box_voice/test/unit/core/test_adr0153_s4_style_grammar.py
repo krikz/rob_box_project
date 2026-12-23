@@ -1,4 +1,4 @@
-"""ADR-0153 S4 — lo-fi выбирает грамматика роутера (код): «лоуфай сет на тему X» → ``dj_set(style=lofi)``, «лоу-фай»
+"""ADR-0153 S4 — слова lo-fi узнаёт грамматика медиакоманд: «лоуфай сет на тему X» → стиль ``lofi``, «лоу-фай»
 и «lo fi» (STT пишет и через дефис, и врозь), «чилл». Слова стиля темой не становятся; «чили», «лофт» — не стиль.
 """
 
@@ -6,16 +6,14 @@ from __future__ import annotations
 
 import pytest
 
-from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState
-
-V2 = MediaRouter()
+from rob_box_voice.core.media_command_grammar import MediaCommand, MediaIntent, parse_media_command
 
 
-def _dj_args(text: str):
-    plan = V2.route(text, MediaState())
-    assert plan is not None and [c.name for c in plan.tool_calls] == ["dj_set"], text
-    return plan.tool_calls[0].arguments
+def _set_command(text: str) -> MediaCommand:
+    """Разбор заказа сета: фраза покрыта грамматикой целиком либо в ней названа тема."""
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.DJ and (command.closed or command.set_theme), command
+    return command
 
 
 @pytest.mark.parametrize("text,theme", [
@@ -27,14 +25,11 @@ def _dj_args(text: str):
     ("включи чилл сет на тему море", "море"),
 ])
 def test_lofi_words_start_a_lofi_set_and_stay_out_of_the_theme(text, theme):
-    command = parse_media_command(text)
-    assert command.intent is MediaIntent.DJ and command.style == "lofi", command
-    args = _dj_args(text)
-    assert args["action"] == "start" and args["style"] == "lofi"
-    assert (args.get("theme") or "").lower() == (theme or ""), args
+    command = _set_command(text)
+    assert command.style == "lofi" and command.set_theme.lower() == (theme or ""), command
 
 
 @pytest.mark.parametrize("text,theme", [("включи сет на тему чили", "чили"), ("включи сет на тему лофт", "лофт")])
 def test_words_close_to_lofi_words_stay_the_theme(text, theme):
-    args = _dj_args(text)
-    assert "style" not in args and args.get("theme") == theme
+    command = _set_command(text)
+    assert command.style == "" and command.set_theme == theme, command

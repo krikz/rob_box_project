@@ -41,7 +41,7 @@ _CORE_DIR = Path(__file__).resolve().parents[3] / "rob_box_voice" / "core"
 # товарища Шифу (см. docs/design/2026-09-28-music-dj-systemic-analysis.md §6).
 #
 # Issue #3134 (Ш2): грамматика «громче/тише/стоп/ты диджей X» перенесена в
-# ``media_command_grammar.py`` (роутер медиакоманд до LLM): 3 регекса из
+# ``media_command_grammar.py`` (разбор медиакоманд): 3 регекса из
 # удалённого ``music_volume_request.py``, 4 из удалённого ``dj_request.py``
 # и ``MUSIC_STOP_COMMAND_RE`` из ``dialogue_guards.py`` (35 -> 34). Новых нет:
 # ``_VOLUME_CORE_RE`` заменён одним ``_WORD_CLASS_RE`` (классы слов).

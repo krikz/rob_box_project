@@ -19,8 +19,10 @@ Run:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -321,17 +323,28 @@ def test_n310_still_accepts_dj_set_as_the_music_start():
 # ── п.3в: n312 -- стоп сета ──────────────────────────────────────────────────────────────────────────────────
 
 
-def test_router_stop_calls_dj_set_stop_then_stop_music():
-    """Стоп «выключай музыку» при играющем сете: роутер зовёт ОБА тула, гейт акта 3 (``stop_music``) честен."""
+def test_stop_of_a_playing_set_calls_dj_set_stop_then_stop_music():
+    """Стоп n312 под сетом исполняет код ядра до модели и зовёт ОБА тула: гейт акта 3 (``stop_music``) честен.
+
+    Фразу грамматика получает такой, какой её отдаёт STT: строчными, без знаков препинания.
+    """
     try:
-        from rob_box_voice.core.media_command_grammar import MediaIntent, MediaCommand
-        from rob_box_voice.core.media_router import MediaState, plan_media_command
+        from rob_box_dialog.grammar import match
+        from rob_box_dialog.interrupt import stop_music_calls, stops_music
+        from rob_box_dialog.phrases import text as phrase
+        from rob_box_dialog.session import MusicStateRef, SceneFrame, Session
     except ImportError:
-        pytest.skip("rob_box_voice вне PYTHONPATH (в CI есть)")
-    plan = plan_media_command(MediaCommand(intent=MediaIntent.STOP), MediaState(dj_enabled=True))
-    assert [c.name for c in plan.tool_calls] == ["dj_set", "stop_music"]
-    assert plan.tool_calls[0].arguments == {"action": "stop"}
-    assert plan.say_ok == gen.robot_said("music.stop_ok")
+        pytest.skip("пакеты ядра вне PYTHONPATH (в CI есть)")
+    playing_set = replace(
+        Session("personality").snapshot, music=MusicStateRef("playing"), scenes=(SceneFrame("DJ", "code"),)
+    )
+    heard = " ".join(re.findall(r"\w+", _steps()["n312_stop_music"]["text"].lower()))
+    command = match(heard, playing_set)
+    assert command is not None and stops_music(command)
+    calls = stop_music_calls(playing_set)
+    assert [call.tool for call in calls] == ["dj_set", "stop_music"]
+    assert calls[0].args == {"action": "stop"}
+    assert gen.robot_said("music.stop_ok") == phrase("music.stop_ok")
 
 
 def _stop_log(said: str, track: str = "set01234:2") -> List[str]:
