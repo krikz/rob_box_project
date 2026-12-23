@@ -20,7 +20,6 @@ docker/
 │   │   └── robot_state_publisher/           # Специфичные для RSP
 │   │       └── (будущие конфиги)
 │   ├── scripts/                 # ✅ Скрипты (утилиты в корне, запуск в подпапках)
-│   │   ├── update_and_restart.sh            # Утилитарный
 │   │   ├── rtabmap/                         # Скрипты запуска rtabmap
 │   │   │   └── start_rtabmap.sh
 │   │   └── robot_state_publisher/           # Скрипты запуска RSP
@@ -71,7 +70,6 @@ docker/
     │       ├── voice_assistant.yaml
     │       └── voice_assistant_headless.launch.py
     ├── scripts/                 # ✅ Скрипты (утилиты в корне, запуск в подпапках)
-    │   ├── update_and_restart.sh            # Утилитарный
     │   ├── diagnose.sh                      # Утилитарный
     │   ├── monitor_camera_startup.sh        # Утилитарный
     │   ├── realtime_monitor.sh              # Утилитарный
@@ -342,7 +340,6 @@ environment:
 docker/<env>/scripts/
 ├── diagnose.sh                    # ✅ Утилитарные скрипты в корне
 ├── monitor.sh
-├── update_and_restart.sh
 └── <service>/                     # ✅ Скрипты запуска в подпапках
     └── start_service.sh
 ```

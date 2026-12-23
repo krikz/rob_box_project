@@ -1,6 +1,5 @@
 #!/bin/bash
 # Update and restart build machine services
-# Similar to update_and_restart.sh on Main/Vision Pi
 
 set -e
 

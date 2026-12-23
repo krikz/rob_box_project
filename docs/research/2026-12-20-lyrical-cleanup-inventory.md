@@ -526,7 +526,7 @@
 | `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980. **Исполнено (Юнга, 22.12):** удалён, точка входа — `AGENTS.md` |
 | `docs/development/DOCKER_STANDARDS.md` | 12 | окружение ROS 5, теги 4, прочее 3 | 145, 146, 150, 164, 330, 343, 386, 511, 512, 517, 558, 561 |
 | `docs/development/DOCKER_SUBMODULE_CACHE.md` | 1 | окружение ROS 1 | 22 |
-| `docs/development/DOCKER_TAG_MANAGEMENT.md` | 10 | теги 10 | 11, 12, 13, 58, 59, 60, 182, 255, 256, 257 |
+| `docs/development/DOCKER_TAG_MANAGEMENT.md` | 10 | теги 10 | 11, 12, 13, 58, 59, 60, 182, 255, 256, 257. **Исполнено (Юнга, 23.12):** удалён вместе со скриптами, которые описывал |
 | `docs/development/STAGE_1_TESTING_GUIDE.md` | 1 | прочее 1 | 365. **Исполнено (Юнга, 22.12):** удалён |
 | `docs/development/agents/structure-agent.md` | 1 | окружение ROS 1 | 191. **Исполнено (Юнга, 22.12):** удалён |
 | `docs/e2e/night-voice-marathon.md` | 1 | окружение ROS 1 | 524 |
