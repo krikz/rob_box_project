@@ -49,7 +49,7 @@ overlay_of() {  # <скорость робота>
     case "$1" in
         0.15) ;;
         0.25) echo /config/nav2/speed_025.yaml ;;
-        0.4) echo /sim_nav2/speed_040.yaml ;;
+        0.4) echo /config/nav2/speed_follow_040.yaml ;;  # быстрее только «за мной»
         *) die "у Nav2 нет оверлея на $1 м/с (есть 0.15, 0.25, 0.4)" ;;
     esac
 }

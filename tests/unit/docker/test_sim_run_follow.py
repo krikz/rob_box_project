@@ -1,6 +1,6 @@
 """Слежение за человеком одной командой (#6080): docker/sim/compose.follow.yaml и docker/sim/run_follow_bench.sh.
 
-* оверлей добавляет сервис follow и место карты, остальное — как у compose.yaml; скорость 0.4 — только опыт сима;
+* оверлей добавляет сервис follow и место карты, остальное — как у compose.yaml;
 * скрипт: карта мира один раз, дальше каждый прогон — чистый стек с человеком и своей скоростью Nav2; сбой прогона не
   останавливает остальные, но и не проходит молча; чужие контейнеры и уже идущий замер не трогает.
 
@@ -18,12 +18,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from test_sim_compose import MAIN, REPO_ROOT, SIM, SIM_COMPOSE, _load
+from test_sim_compose import REPO_ROOT, SIM, SIM_COMPOSE, _load
 
 SCRIPT = SIM / "run_follow_bench.sh"
 FOLLOW = _load(SIM / "compose.follow.yaml")["services"]
 SCENES = yaml.safe_load((REPO_ROOT / "src" / "rob_box_sim" / "scenarios" / "follow.yaml").read_text(encoding="utf-8"))
-SIM_NAV2 = REPO_ROOT / "src" / "rob_box_sim" / "config" / "nav2"
 PROJECT = "rob_box_sim_follow"
 PREFIX = "rob-box-sim-follow"
 
@@ -57,13 +56,6 @@ def test_follow_service_is_the_bench_with_sources_of_the_checkout():
     # Цель считает модуль тула робота, а не его копия; место лидара на роботе ищет модуль Nav-узлов.
     assert (SIM / sources["/follow/rob_box_mcp_tools"] / "core" / "follow.py").is_file()
     assert (SIM / sources["/follow/rob_box_nav_common"] / "tf_lookup.py").is_file()
-
-
-def test_speed_of_the_trial_is_the_robot_overlay_scaled_and_stays_in_the_sim():
-    robot = _load(MAIN / "config" / "nav2" / "speed_025.yaml")
-    text = json.dumps(robot).replace("0.25", "0.4").replace("[0.3,", "[0.45,")
-    assert _load(SIM_NAV2 / "speed_040.yaml") == json.loads(text)
-    assert not (MAIN / "config" / "nav2" / "speed_040.yaml").exists()  # на роботе его не включить
 
 
 # ── Скрипт ───────────────────────────────────────────────────────────────────
@@ -172,7 +164,7 @@ def test_world_of_every_scene_is_read_from_the_scenes(tmp_path, scene):
     world = SCENES["scenes"][scene]["world"]
     bench = Bench(tmp_path, world)
     assert bench.run("one", scene, "0.4", "0.25", "1").returncode == 0
-    assert bench.ups() == [f"world={world} mode=localization person=1.5,0 speed=/sim_nav2/speed_040.yaml"]
+    assert bench.ups() == [f"world={world} mode=localization person=1.5,0 speed=/config/nav2/speed_follow_040.yaml"]
     # Человек стоит там, откуда начинаются маршруты сцен.
     assert SCENES["scenes"][scene]["route"][0] == [1.5, 0.0]
 

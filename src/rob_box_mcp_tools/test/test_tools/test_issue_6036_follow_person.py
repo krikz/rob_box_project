@@ -111,7 +111,7 @@ def test_follow_tree_updates_the_goal_and_never_ends_by_itself():
     assert [child.tag for child in force] == ["Sequence"], "путь не построился - едем по прежнему"
     keep = next(root.iter("KeepRunningUntilFailure"))
     assert [child.tag for child in keep] == ["FollowPath"]
-    assert next(root.iter("FollowPath")).get("controller_id") == "FollowPath"
+    assert next(root.iter("FollowPath")).get("controller_id") == "FollowPerson"  # своя скорость (#6080)
     assert next(root.iter("ComputePathToPose")).get("goal") == "{updated_goal}"
 
 

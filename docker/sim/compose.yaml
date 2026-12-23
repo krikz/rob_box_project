@@ -236,6 +236,7 @@ services:
       #   SIM_BEHAVIOR_BARE_FOOTPRINT  true | false  (true, как на роботе: поведения на контуре без footprint_padding;
       #                                              false — на контуре карты, как до 20.12; #6302)
       #   SIM_SPEED_OVERLAY  путь к оверлею скорости, как на роботе: /config/nav2/speed_025.yaml (пусто — 0.15 м/с)
+      #                      или /config/nav2/speed_follow_040.yaml (0.25 и «за мной» до 0.4, #6080)
       NAV2_PARAMS_OVERLAYS: >-
         /sim_nav2/global_${SIM_GLOBAL_MAP:-static}.yaml
         /sim_nav2/controller_${SIM_CONTROLLER:-dwb}.yaml
