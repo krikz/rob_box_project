@@ -419,6 +419,49 @@ def test_stop_closes_the_set_and_nothing_scheduled_revives_it():
     assert rig.session.active is False and rig.owner.on_started is None
 
 
+def _next_in_queue(rig):
+    """За каким треком сет ставил следующий: по событиям ``queued``."""
+    return [e["expected_previous"] for e in rig.events if e["event"] == "queued" and e["expected_previous"]]
+
+
+def test_a_track_built_for_a_set_that_was_stopped_meanwhile_is_not_queued():
+    good, builds = compose_source(PLAN), []
+
+    def source(no, deck):
+        if no == 2:
+            rig.session.stop()  # человек остановил сет, пока собирался следующий трек
+        return good(no, deck)
+
+    rig = _rig(source=source, submit=builds.append)
+    rig.session.start()
+    rig.clock.run_until(rig.clock.beat + 2)
+    builds.pop()()
+    assert not builds and _next_in_queue(rig) == [] and not rig.owner.is_playing()
+
+
+def test_a_replacement_that_missed_the_seam_is_not_queued_and_the_set_goes_on():
+    """План сменился под самый конец трека: замена собиралась, а следующий уже встал — сет собирает третий."""
+    good, builds, late = compose_source(PLAN), [], []
+
+    def source(no, deck):
+        while late:
+            rig.clock.run_until(late.pop())
+        return good(no, deck)
+
+    rig = _rig(source=source, submit=builds.append)
+    rig.session.start()
+    rig.clock.run_until(rig.clock.beat + 2)
+    first = _started(rig)[0]
+    builds.pop()()  # второй трек готов
+    rig.session.replan()
+    late.append(first["start_beat"] + first["form_beats"] + 1)
+    builds.pop()()
+    second = _started(rig)[1]
+    assert _next_in_queue(rig) == [first["track_id"]] and len(builds) == 1
+    builds.pop()()
+    assert _next_in_queue(rig) == [first["track_id"], second["track_id"]] and not builds
+
+
 def test_exec_failure_at_handoff_is_rejected_and_the_old_track_keeps_playing():
     rig = _rig()
     rig.session.start()
@@ -637,28 +680,56 @@ def test_library_melodies_take_only_exact_names():
 def test_replan_recomposes_next_track_with_the_same_set_history():
     """PR-3d × PR-10: история сета — треки с меньшим номером; повторная компоновка N+1 (``replan``) не видит
     саму себя, а следующий трек видит уже новую версию N+1."""
-    import rob_box_mcp_tools.engine.session as session_mod
     from rob_box_mcp_tools.engine.session import plan_source
 
     seen = []
-    real = session_mod.compose
 
-    def spy(plan, no, **kw):
-        seen.append((no, [row["kit"] for row in kw["history"]]))
-        return real(plan, no, **kw)
+    def spy(recipe):
+        seen.append((recipe.track_no, [row["kit"] for row in recipe.history]))
+        return recipe.model()
 
     plans = [PLAN]
-    source = plan_source(lambda: (plans[0], None))
-    with patch.object(session_mod, "compose", spy):
-        t1 = source(1, "A")
-        t2 = source(2, "B")
-        plans[0] = replace(PLAN, seed=PLAN.seed + 1)  # новый план (LLM) — N+1 компонуется заново
-        t2b = source(2, "B")
-        source(3, "A")
+    source = plan_source(lambda: (plans[0], None), build=spy)
+    t1 = source(1, "A")
+    t2 = source(2, "B")
+    plans[0] = replace(PLAN, seed=PLAN.seed + 1)  # новый план (LLM) — N+1 компонуется заново
+    t2b = source(2, "B")
+    source(3, "A")
     k1, k2b = t1.history_key.kit, t2b.history_key.kit
     assert seen[:3] == [(1, []), (2, [k1]), (2, [k1])]
     assert seen[3] == (3, [k2b, k1])
     assert t2.history_key.kit != k1 and k2b != k1
+
+
+def test_a_background_build_runs_alone_and_once_more_when_its_plan_changed():
+    """Сборка N+1 — одна за раз: просьба, пока она не началась, — та же сборка; «заново» посреди неё — ещё одна
+    следом, а не вторая рядом; упавшая не мешает следующей."""
+    from rob_box_mcp_tools.engine.session import BackgroundBuild
+
+    jobs, meanwhile, built = [], [], []
+
+    def build():
+        built.append(len(jobs))
+        while meanwhile:
+            meanwhile.pop()()
+
+    one = BackgroundBuild(build, jobs.append)
+    one.ensure()
+    one.anew()
+    assert len(jobs) == 1
+    meanwhile.append(one.ensure)
+    jobs.pop()()
+    assert (len(built), jobs) == (1, [])
+
+    one.ensure()
+    meanwhile.append(one.anew)
+    jobs.pop()()
+    assert (len(built), len(jobs)) == (2, 1)
+    meanwhile.append(lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        jobs.pop()()
+    one.ensure()
+    assert (len(built), len(jobs)) == (3, 1)
 
 
 def test_progression_cap_holds_across_sets_with_set_memory():

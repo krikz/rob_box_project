@@ -14,7 +14,7 @@ from functools import partial
 
 import pytest
 
-from rob_box_mcp_tools.engine.engine_tools import restyle_set
+from rob_box_mcp_tools.engine.engine_tools import follow_edit, restyle_set
 from rob_box_mcp_tools.engine.track_edit import TrackEditor
 from rob_box_music import knowledge as kn
 from rob_box_music.track_edit import SET, EditTarget, edit_text, plan_edit
@@ -31,7 +31,8 @@ def _set_rig(style="club"):
     rig = _live_rig()
     req, tool = _tools(rig)
     dj = req._dj  # noqa: SLF001 — тот же DjSetTool, что у request_music
-    req.editor = TrackEditor(rig.owner, rig.adapter, wait=_clock_wait(rig), restyle=partial(restyle_set, dj))
+    req.editor = dj.editor = TrackEditor(rig.owner, rig.adapter, wait=_clock_wait(rig),
+                                         restyle=partial(restyle_set, dj), follow=partial(follow_edit, dj))
     out = dj.execute(action="start", theme="ночная дискотека", persona="Робби", style=style, tracks=4)
     assert out.success, out
     rig.clock.run_until(rig.clock.beat + 9)
@@ -73,12 +74,16 @@ def test_softer_on_an_already_calm_set_is_the_limit_and_the_set_is_untouched():
     assert len(_events(rig, "started")) == 1
 
 
-def test_faster_under_a_set_stays_an_honest_refusal():
-    """Темп и бас треков сета на ходу не меняются: прежний честный отказ ``EDIT_REFUSALS["set"]``."""
-    rig, _req, tool, _dj, first = _set_rig()
+def test_faster_under_a_set_speeds_up_the_playing_track_and_the_set_goes_on():
+    """Темп, бас и тембр трека синтез-сета — правка на ходу (#6949), а не смена стиля и не отказ."""
+    rig, _req, tool, dj, first = _set_rig()
+    before = rig.owner.now_playing()["bpm"]
     result = tool.execute(heard_text="Робот, ускорь")
-    assert not result.success and result.data["message"] == kn.EDIT_REFUSALS["set"]
-    assert rig.owner.now_playing()["track_id"] == first["track_id"]
+    assert result.success and result.data["changes"] == ["faster"], result
+    snap = rig.owner.now_playing()
+    assert snap["track_id"] == first["track_id"] and snap["style"] == "club" and snap["enabled"] is True
+    assert before < snap["bpm"] == dj._session.bpm  # noqa: SLF001 — темп трека — темп сета
+    assert len(_events(rig, "started")) == 1
 
 
 def test_failed_restyle_says_so_and_does_not_claim_the_old_set_plays():

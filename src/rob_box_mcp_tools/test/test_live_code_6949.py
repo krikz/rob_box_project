@@ -5,7 +5,8 @@ import re
 import pytest
 
 from rob_box_mcp_tools.engine.live_code import ROLE_ORDER, changed_lines, code_lines, drum_bar
-from rob_box_mcp_tools.engine.session import compose_source, deck_program
+from rob_box_mcp_tools.engine.recipe import LiveRecipe
+from rob_box_mcp_tools.engine.session import deck_program
 from rob_box_music.arrange.mix import level_amp
 from .test_engine_session import PLAN
 
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.unit
 
 
 def _track(variation=0):
-    return compose_source(PLAN).variant(1, "A", variation)
+    return LiveRecipe(PLAN, 1, None, None, None, "A").model(variation)
 
 
 def test_card_has_a_line_per_sounding_role_with_deck_players():
