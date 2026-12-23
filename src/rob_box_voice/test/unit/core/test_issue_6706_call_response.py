@@ -1,8 +1,9 @@
 """#6706 — пароль-отзыв без вейка: на «emerge» робот отвечает «Unfold!», на «unfold» — «Emerge!».
 
 Просьба владельца 21.12.2026. Проверяем на том, что STT робота действительно написал (журнал 21.12: «анфолт»,
-«эллердж анфол», «эмирович»), что обычные слова и фразы не срабатывают, что робот не отвечает на своё эхо, и обёртку
-подписки ``dialog_node``: голос — ответ кодом, чат и удержание оператором — как раньше.
+«эллердж анфол», «эмирович»; 23.12 на «emerge»: «и марч», «и ночь», «иначе» — «глянь, что он слышит на эмердж, и
+пропиши это»), что обычные слова и фразы не срабатывают, что робот не отвечает на своё эхо, и обёртку подписки
+``dialog_node``: голос — ответ кодом, чат и удержание оператором — как раньше.
 """
 
 from __future__ import annotations
@@ -36,6 +37,27 @@ WAKE = ("робот", "роббокс")
         ("unfold.", UNFOLD),
         ("Робот, эмёрдж", EMERGE),  # с вейком — тоже
         ("роббокс анфолд", UNFOLD),
+        # 23.12.2026, 12:24–14:28: всё, что Yandex записал на «emerge» хозяина и записи с паролями
+        ("эмёрдж", EMERGE),
+        ("имерч", EMERGE),
+        ("илерч", EMERGE),
+        ("леч", EMERGE),
+        ("или орч", EMERGE),
+        ("и мне ночь", EMERGE),
+        ("и ночь", EMERGE),
+        ("не ночь", EMERGE),
+        ("иначе", EMERGE),
+        ("и марч", EMERGE),  # союз «и» — оторванная первая гласная
+        ("и мердж", EMERGE),
+        ("э мёрдж", EMERGE),
+        ("и марч анфолт", EMERGE),  # пара — по первому слову
+        ("и марч инфолт", EMERGE),
+        ("и марч анхуолт", EMERGE),
+        ("иначе анфолт", EMERGE),
+        ("и мне ночь анфолт", EMERGE),
+        ("анфоу", UNFOLD),
+        ("анфоуз", UNFOLD),
+        ("Робот, и марч", EMERGE),
     ],
 )
 def test_what_the_robot_stt_heard_is_a_password(text, word):
@@ -45,7 +67,6 @@ def test_what_the_robot_stt_heard_is_a_password(text, word):
 @pytest.mark.parametrize(
     "text",
     [
-        "иначе",  # 09:32:17 — обычное слово, не пароль
         "смотри",
         "анфас",
         "энергия",
@@ -56,6 +77,12 @@ def test_what_the_robot_stt_heard_is_a_password(text, word):
         "эмердж и ещё что-то",  # посреди фразы — не игра
         "скажи анфолд пожалуйста",
         "умирают фул холл",  # Vosk на длинной фразе — слишком далеко
+        "и речь",  # союз и короткое слово рядом с «имерч» — не пароль
+        "и мера",
+        "и март",
+        "имеешь",
+        "и день и ночь",  # услышанное искажение посреди фразы — обычные слова
+        "а иначе никак",
     ],
 )
 def test_ordinary_words_and_phrases_are_not_a_password(text):
@@ -84,6 +111,25 @@ def test_answers_both_ways():
     responder = CallResponse(lambda: WAKE, clock=_Clock())
     assert responder.answer("эмёрдж") == "Unfold!"
     assert responder.answer("Emerge") == "Unfold!"  # человек повторил пароль — снова ответ
+
+
+def test_a_recording_with_both_words_is_answered_every_time():
+    """Запись «Emerge. Unfold.» по кругу раз в 9 с (23.12 14:26–14:28): робот молчал на «и марч анфолт»."""
+    clock = _Clock()
+    responder = CallResponse(lambda: WAKE, clock=clock)
+    for heard in ("иначе анфолт", "и марч анхуолт", "и марч анфолт", "и марч инфолт"):
+        assert responder.answer(heard) == "Unfold!"
+        clock.now += 9.2
+
+
+def test_own_emerge_written_as_ordinary_words_is_still_an_echo():
+    clock = _Clock()
+    responder = CallResponse(lambda: WAKE, clock=clock)
+    assert responder.answer("анфолт") == "Emerge!"
+    clock.now += 1.5
+    assert responder.answer("и марч") is None  # эхо «Emerge!» робота
+    clock.now += ECHO_S
+    assert responder.answer("и марч") == "Unfold!"
 
 
 def test_own_echo_is_not_answered_but_the_human_word_is():
