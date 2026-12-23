@@ -82,7 +82,7 @@ def _sounding(rig, track):
 
 
 def _recipe(rig, track):
-    return rig.dj.editor.recipe(track["track_id"])
+    return rig.dj.editor.recipes.get(track["track_id"])
 
 
 def _without(rig, track, **unedited):
@@ -242,7 +242,7 @@ def test_an_edit_that_missed_its_bar_changes_neither_the_set_nor_its_next_track(
 def test_keep_developing_the_theme_is_not_a_rebuild():
     rig, _first = _set()
     before = len(rig.events)
-    result = rig.dj.editor.edit(("develop",), "Робот, продолжай развивать эту тему")
+    result = rig.dj.editor.edit(("develop",), "Робот, играй дальше в том же духе")
     assert result["ok"] and result["kept"] == ["develop"] and result["changes"] == [], result
     assert len(rig.events) == before
 

@@ -85,7 +85,7 @@ def test_club_order_on_an_instrument_plays_its_synth():
     _dj, req = _tools(rig)
     result = req.execute(intent="track", text="сыграй на арфе", heard_text="Робот, сыграй что-нибудь на арфе")
     assert result.success and result.data["instrument_played"] == "harp"
-    assert req.editor.recipe(result.data["track_id"]).model().parts["lead"].synth_or_sample == "karp"
+    assert req.editor.recipes.get(result.data["track_id"]).model().parts["lead"].synth_or_sample == "karp"
     assert result.data["title"].startswith("клубный трек")  # слова заказа и инструмента — не тема трека
 
 
