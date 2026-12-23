@@ -15,17 +15,18 @@ import {
   simLocalPlan
 } from "../src/dev/sim_local_nav";
 import type { SimScan } from "../src/dev/sim_world";
+import { LIDAR_OFFSET_Z_M } from "../src/scene/lidar_payload";
 
-/** Скан из одного луча: препятствие на `range` метров под углом `angle` к носу. */
-function oneRayScan(range: number, angle = 0): SimScan {
+/** Скан из одного луча: препятствие прямо по носу в `ahead` метрах от центра робота (лидар стоит позади него). */
+function oneRayScan(ahead: number): SimScan {
   return {
-    angleMin: angle,
-    angleMax: angle,
+    angleMin: 0,
+    angleMax: 0,
     angleIncrement: 0,
     rangeMin: 0.15,
     rangeMax: 12,
     scanTime: 0.1,
-    ranges: new Float32Array([range]),
+    ranges: new Float32Array([ahead + LIDAR_OFFSET_Z_M]),
     intensities: new Float32Array([47])
   };
 }

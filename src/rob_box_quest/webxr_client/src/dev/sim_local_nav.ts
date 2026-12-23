@@ -17,7 +17,7 @@
 //
 // Чистый модуль (без DOM/Three.js).
 
-import type { SimScan } from "./sim_world";
+import { lidarPose, type SimScan } from "./sim_world";
 
 export interface SimPose {
   x: number;
@@ -125,12 +125,13 @@ export function simLocalCostmap(pose: SimPose, scan: SimScan): SimLocalCostmap {
   const originY = Math.floor((pose.y - LOCAL_COSTMAP_SIZE_M / 2) / resolution) * resolution;
   const cells = new Uint8Array(side * side);
   const stamp = kernel();
+  const lidar = lidarPose(pose);
   for (let i = 0; i < scan.ranges.length; i += 1) {
     const range = scan.ranges[i];
     if (!Number.isFinite(range) || range < scan.rangeMin || range > OBSTACLE_MAX_RANGE_M) continue;
-    const angle = pose.yaw + scan.angleMin + i * scan.angleIncrement;
-    const cx = Math.floor((pose.x + range * Math.cos(angle) - originX) / resolution);
-    const cy = Math.floor((pose.y + range * Math.sin(angle) - originY) / resolution);
+    const angle = lidar.yaw + scan.angleMin + i * scan.angleIncrement;
+    const cx = Math.floor((lidar.x + range * Math.cos(angle) - originX) / resolution);
+    const cy = Math.floor((lidar.y + range * Math.sin(angle) - originY) / resolution);
     if (cx < 0 || cy < 0 || cx >= side || cy >= side) continue;
     if (cells[cy * side + cx] === 100) continue; // эту клетку уже раздули
     for (const k of stamp) {

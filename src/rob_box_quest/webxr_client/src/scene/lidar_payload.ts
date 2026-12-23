@@ -78,6 +78,13 @@ export function parseLidar2d(payload: Uint8Array): LidarScan {
   return { header, ranges, intensities };
 }
 
+/**
+ * Лидар стоит позади центра робота, м (`rob_box.xacro`: x = −0.170806; вбок — 0,3 мм, не считаем).
+ * Одно число на всех, кто рисует скан: сцена мостика, карта пульта, симулятор. С URDF его сверяет
+ * `test/unit/test_robot_eyes_camera.py`.
+ */
+export const LIDAR_OFFSET_Z_M = 0.170806;
+
 // Преобразует LiDAR-scan в точки СЦЕНЫ (x, z) вокруг центра робота.
 //
 // Системы координат (это место раньше было перепутано — скан выходил
@@ -93,7 +100,11 @@ export function parseLidar2d(payload: Uint8Array): LidarScan {
 // Значит «вперёд робота» = −Z сцены, «влево робота» = −X сцены:
 //
 //   x_scene = −y_ros = −r·sin(a)
-//   z_scene = −x_ros = −r·cos(a)
+//   z_scene = −x_ros = −r·cos(a) + LIDAR_OFFSET_Z_M
+//
+// Дальность мерится от лидара, а не от центра робота, поэтому прибавлен его сдвиг назад. Карта и
+// путь считаются от центра: без сдвига стены скана стоят в 17 см от стен карты — так и было на
+// карте пульта, пока сдвиг прибавляла одна сцена мостика.
 //
 // Так «что впереди робота» оказывается перед оператором — там же, где
 // картинка фронтальной камеры на экране-стене.
@@ -116,7 +127,7 @@ export function scanToFloorPoints(scan: LidarScan): LidarPoint[] {
     const a = angle_min + i * angle_increment;
     out.push({
       x: -r * Math.sin(a),
-      z: -r * Math.cos(a),
+      z: -r * Math.cos(a) + LIDAR_OFFSET_Z_M,
       range: r,
       intensity: intensities[i] ?? 0
     });

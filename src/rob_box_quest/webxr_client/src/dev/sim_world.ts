@@ -9,6 +9,8 @@
 //
 // Никакого DOM и Three.js: модуль чистый, гоняется в vitest как есть.
 
+import { LIDAR_OFFSET_Z_M } from "../scene/lidar_payload";
+
 /** Отрезок стены/препятствия. `height` — для псевдо-3D камеры. */
 export interface SimSegment {
   ax: number;
@@ -288,8 +290,17 @@ export const LIDAR_POINTS = 360;
 export const LIDAR_RANGE_MIN = 0.15;
 export const LIDAR_RANGE_MAX = 12;
 
+/** Откуда идут лучи: лидар стоит позади центра робота, как на настоящем; кадр — тот же, что у позы. */
+export function lidarPose(robot: Pick<SimRobotState, "x" | "y" | "yaw">): { x: number; y: number; yaw: number } {
+  return {
+    x: robot.x - LIDAR_OFFSET_Z_M * Math.cos(robot.yaw),
+    y: robot.y - LIDAR_OFFSET_Z_M * Math.sin(robot.yaw),
+    yaw: robot.yaw
+  };
+}
+
 /**
- * Скан 360° из позы робота. Промах — `Infinity` (как у RPLidar: клиент
+ * Скан 360° при позе робота `st`. Промах — `Infinity` (как у RPLidar: клиент
  * отбрасывает точки вне [range_min, range_max]). Немного шума, чтобы
  * облако не выглядело нарисованным по линейке.
  */
@@ -303,9 +314,10 @@ export function scanLidar(
   const inc = (2 * Math.PI) / n;
   const ranges = new Float32Array(n);
   const intensities = new Float32Array(n);
+  const lidar = lidarPose(st);
   for (let i = 0; i < n; i += 1) {
     const a = angleMin + i * inc;
-    const r = castRay(world, st.x, st.y, st.yaw + a, LIDAR_RANGE_MAX);
+    const r = castRay(world, lidar.x, lidar.y, lidar.yaw + a, LIDAR_RANGE_MAX);
     if (r >= LIDAR_RANGE_MAX) {
       ranges[i] = Infinity;
       intensities[i] = 0;
@@ -392,16 +404,17 @@ export function integrateScan(
   scan: SimScan
 ): number {
   let changed = 0;
+  const lidar = lidarPose(st);
   const step = g.resolution * 0.8;
   for (let i = 0; i < scan.ranges.length; i += 1) {
     const r = scan.ranges[i];
     const hit = Number.isFinite(r);
     const len = hit ? r : scan.rangeMax;
-    const a = st.yaw + scan.angleMin + i * scan.angleIncrement;
+    const a = lidar.yaw + scan.angleMin + i * scan.angleIncrement;
     const dx = Math.cos(a);
     const dy = Math.sin(a);
     for (let t = 0; t < len - g.resolution; t += step) {
-      const idx = cellIndex(g, st.x + dx * t, st.y + dy * t);
+      const idx = cellIndex(g, lidar.x + dx * t, lidar.y + dy * t);
       if (idx < 0) break;
       if (g.data[idx] === -1) {
         g.data[idx] = 0;
@@ -412,7 +425,7 @@ export function integrateScan(
       if (g.hits[idx] > 0 && g.data[idx] !== 100) g.hits[idx] -= 1;
     }
     if (hit) {
-      const idx = cellIndex(g, st.x + dx * r, st.y + dy * r);
+      const idx = cellIndex(g, lidar.x + dx * r, lidar.y + dy * r);
       if (idx >= 0 && g.data[idx] !== 100) {
         g.hits[idx] = Math.min(255, g.hits[idx] + 1);
         if (g.hits[idx] >= OCC_HITS_TO_MARK) {
