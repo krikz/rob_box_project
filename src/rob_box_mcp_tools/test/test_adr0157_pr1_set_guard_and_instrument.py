@@ -5,11 +5,8 @@
 Ke». Режим решает код по ``heard_text`` (скрытый аргумент хода), LLM в сет по инерции контекста не уводит.
 """
 
-from unittest.mock import patch
-
 import pytest
 
-from rob_box_mcp_tools.engine import engine_tools
 from rob_box_mcp_tools.engine.classic import ClassicPick
 from rob_box_mcp_tools.engine.engine_tools import NOT_A_SET_REQUEST, club_theme, lead_for, set_refusal
 
@@ -86,17 +83,9 @@ def test_club_order_on_an_instrument_plays_its_synth():
     """«Сыграй что-нибудь на арфе» — одиночный трек, лид — синт арфы из таблицы, а не тембр семьи темы."""
     rig = _rig()
     _dj, req = _tools(rig)
-    built = []
-    real = engine_tools.compose
-
-    def spy(*args, **kwargs):
-        built.append(real(*args, **kwargs))
-        return built[-1]
-
-    with patch.object(engine_tools, "compose", spy):
-        result = req.execute(intent="track", text="сыграй на арфе", heard_text="Робот, сыграй что-нибудь на арфе")
+    result = req.execute(intent="track", text="сыграй на арфе", heard_text="Робот, сыграй что-нибудь на арфе")
     assert result.success and result.data["instrument_played"] == "harp"
-    assert built[0].parts["lead"].synth_or_sample == "karp"
+    assert req.editor.recipe(result.data["track_id"]).model().parts["lead"].synth_or_sample == "karp"
     assert result.data["title"].startswith("клубный трек")  # слова заказа и инструмента — не тема трека
 
 

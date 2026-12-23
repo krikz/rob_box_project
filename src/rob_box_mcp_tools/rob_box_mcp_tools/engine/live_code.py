@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
+from rob_box_music.arrange.mix import level_amp
 
 #: Порядок строк карточки: ударные, низ, гармония, мелодия, слои.
 ROLE_ORDER: Tuple[str, ...] = ("kick", "hats", "clap", "bass", "pad", "lead", "sample", "loop", "fx")
@@ -52,7 +53,7 @@ def _body(track: Any, role: str, part: Any, drop: int) -> str:
         kit = f"  # кит {key.kit}" if role == "hats" and key.kit else ""
         return f'play("{drum_bar(part, drop)}"){kit}'
     if role == "bass":
-        return f"{part.synth_or_sample}({key.bass_figure})"
+        return f"{part.synth_or_sample}({key.bass_figure}, amp={level_amp('bass', part):.2f})"
     if role == "pad":
         return f"{part.synth_or_sample}({key.pad_figure})"
     if role == "lead":

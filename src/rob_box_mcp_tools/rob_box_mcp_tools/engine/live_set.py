@@ -22,6 +22,10 @@
 Последние :data:`LIVE_TAIL_BARS` тактов формы — без смен: там аутро и блэнд со следующим треком. Смены — только в
 первом проходе формы: продление прохода играет последнюю вариацию.
 
+Ж5: человек правит трек словами («добавь баса», «ускорь», #4029, ``track_edit``) — трек живёт дальше: правится та
+вариация, что звучит (:meth:`LiveConductor.hold`), следующие собираются по поправленному рецепту. Вариация, собранная до
+правки, не встаёт — вернула бы прежний звук; эта фраза звучит как поправлена.
+
 Ж2 (ядро ≥ 0.7.229): с дирижёром тема живёт :data:`LIVE_THEME_S` секунд — живая форма ``compose(live_s=…)``, середина
 формы проходами (:func:`live_theme_s`); без дирижёра (нет деки Renardo) — клубная форма как есть: пять минут одного
 рисунка без смен — хуже, чем одна-две минуты.
@@ -32,11 +36,11 @@ from __future__ import annotations
 import logging
 import threading
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_dialog_host.music_player_state import build_music_code_payload
-from rob_box_music.arrange.compose import compose
 from rob_box_music.model import BEATS_PER_BAR, Track
 from rob_box_music.render.renardo import at_form_start
 
@@ -64,12 +68,14 @@ Variant = Callable[[int, str, int], Any]
 ProgramOf = Callable[[Any, str], Any]
 #: Источник трека сета ``(номер, дека) → трек`` (``session.TrackSource``).
 Source = Callable[[int, str], Any]
+#: Что звучит у живого трека: номер вариации и строки её программы (по строке на плеер).
+Sounding = Tuple[int, Tuple[str, ...]]
 
 
 class LiveOrder:
     """Живой свой синт-трек заказа (``request_music``, «включи клубняк», #6949): дирижёр по рецепту редактора
-    (:func:`recipe_variant`) — вариации каждые 16 тактов по кругу формы; новый заказ или правка человека — прошлый
-    дирижёр без смен. ``dj`` — ``DjSetTool`` (дека ``adapter`` и ``publish_code`` ставит ``mcp_server``)."""
+    (``track_edit.LiveRecipe.model``) — вариации каждые 16 тактов по кругу формы; новый заказ — прошлый дирижёр без
+    смен. ``dj`` — ``DjSetTool`` (дека ``adapter`` и ``publish_code`` ставит ``mcp_server``)."""
 
     def __init__(self, owner: Any, dj: Any, program_of: ProgramOf, logger: Any = None) -> None:
         self._owner, self._dj, self._program_of, self._log = owner, dj, program_of, logger or _LOG
@@ -80,27 +86,21 @@ class LiveOrder:
             self.conductor.stop()
         self.conductor = None
 
-    def start(self, track_id: str, model: Any, recipe: Any) -> bool:
-        """Трек ``track_id`` (модель ``model``, рецепт ``recipe``) уже играет: расписать смены. ``False`` — без смен
+    def start(self, track_id: str, model: Any, editor: Any) -> bool:
+        """Трек ``track_id`` (модель ``model``) уже играет: расписать смены. Рецепт вариация берёт у редактора
+        ``editor`` (``track_edit.TrackEditor``) к своей сборке — правка человека в нём уже есть. ``False`` — без смен
         (нет рецепта, деки Renardo или трек не играет)."""
         self.stop()
+        recipe = editor.recipe(track_id)
         if recipe is None:
             return False
-        conductor = LiveConductor(self._owner, getattr(self._dj, "adapter", None), recipe_variant(recipe),
+        conductor = LiveConductor(self._owner, getattr(self._dj, "adapter", None),
+                                  lambda _no, _deck, variation: editor.recipe(track_id).model(variation),
                                   self._program_of, logger=self._log, publish=getattr(self._dj, "publish_code", None),
                                   set_id=recipe.plan.set_id)
         if conductor.play_loop(track_id, recipe.track_no, recipe.deck, model):
-            self.conductor = conductor
+            self.conductor = editor.live = conductor
         return self.conductor is not None
-
-
-def recipe_variant(recipe: Any) -> Variant:
-    """Вариации своего синт-трека заказа по рецепту редактора (``track_edit.LiveRecipe``): тот же план, номер,
-    мелодии, материалы и лид, что у сборки трека (``RequestMusicTool._stage_club``), — другой сид вариации."""
-    def variant(_track_no: int, deck: str, variation: int) -> Any:
-        return compose(recipe.plan, recipe.track_no, melodies=recipe.melodies, deck=deck, materials=recipe.materials,
-                       lead_synth=recipe.lead_synth, variation=variation)
-    return variant
 
 
 def live_theme_s(adapter: Any, phrase_bars: int = LIVE_PHRASE_BARS) -> float:
@@ -167,6 +167,15 @@ class _Played:
         self.code: Tuple[str, ...] = ()
         #: Строки программы Renardo, которая сейчас звучит (по строке на плеер): правка исполняет только изменённые.
         self.lines: Tuple[str, ...] = ()
+        #: Какая вариация звучит (0 — трек, как собран); правки человека (Ж5): сколько встало и не идёт ли сейчас.
+        self.variation = 0
+        self.edits = 0
+        self.held = False
+
+    def outdated(self, edits: int) -> bool:
+        """Вариация, собранная при ``edits`` правках человека, вернула бы прежний звук: он правит трек сейчас или уже
+        поправил."""
+        return self.held or self.edits != edits
 
 
 class LiveConductor:
@@ -234,11 +243,39 @@ class LiveConductor:
         return on_started
 
     def stop(self) -> None:
-        """Человек взял трек в руки (правка «бас громче», #4029): запланированные смены устаревают — дальше трек звучит
-        так, как его поправили, вариация не вернёт старый рисунок поверх правки."""
+        """Новый заказ: смены прошлого трека устаревают."""
         with self._lock:
             self._generation += 1
-        self._log.info("🎛️ [live] смены вариаций остановлены — трек поправлен на ходу")
+            self._played = {}
+        self._log.info("🎛️ [live] смены вариаций остановлены — новый заказ")
+
+    @contextmanager
+    def hold(self, track_id: str) -> Iterator[Optional[Sounding]]:
+        """Человек правит трек (``track_edit.TrackEditor``): :data:`Sounding` — какую вариацию править, ``None`` — трек
+        не живой. Пока правка идёт, вариации не встают."""
+        with self._lock:
+            played = self._played.get(track_id)
+        if played is None:
+            yield None
+            return
+        played.held = True
+        try:
+            self._base_slots(track_id, played)
+            with self._lock:
+                sounding = played.variation, played.lines
+            yield sounding
+        finally:
+            played.held = False
+
+    def edited(self, track_id: str, track: Any, change: Any, info: Mapping[str, Any]) -> None:
+        """Поток клока: правка человека встала на такт — звучит ``track``, переписаны плееры ``change``. Звать после
+        правки рецепта: вариация, собранная раньше, теперь устарела."""
+        with self._lock:
+            played = self._played.get(track_id)
+            if played is None:
+                return
+            played.edits += 1
+        self._guarded(track_id, lambda: self._landed(track_id, played, "правка", (track, change), info))
 
     def play_loop(self, track_id: str, track_no: int, deck: str, track: Any) -> int:
         """Свой синт-трек заказа («включи клубняк», ``request_music``): его форма повторяется до стопа — смены вариаций
@@ -284,6 +321,7 @@ class LiveConductor:
             self._at(start + beats, track_id, generation, lambda: self._schedule_pass(
                 generation, track_id, played, (start + beats, beats), first + len(starts), loop))
         return len(starts)
+
     def _playing(self, track_id: str, generation: int) -> bool:
         with self._lock:
             if generation != self._generation:
@@ -325,9 +363,17 @@ class LiveConductor:
         if self._publish is not None:
             self._publish(build_music_code_payload(track_id, code, changed, set_id=self._set_id, section=section))
 
+    def _yields(self, track_id: str, played: _Played, variation: int, edits: int) -> bool:
+        """Вариация, собранная при ``edits`` правках, уступает правке человека (:meth:`_Played.outdated`)."""
+        outdated = played.outdated(edits)
+        if outdated:
+            self._log.info(f"🎛️ [live] {track_id} вариация {variation} уступила правке — фраза как была")
+        return outdated
+
     def _build(self, generation: int, track_id: str, played: _Played, boundary: float, variation: int) -> None:
         """Фон: собрать вариацию и поставить правку за долю до границы фразы."""
-        if not self._playing(track_id, generation):
+        edits = played.edits  # до сборки: правка человека, вставшая во время неё, делает вариацию устаревшей
+        if not self._playing(track_id, generation) or self._yields(track_id, played, variation, edits):
             return
         try:
             track = self._variant(played.track_no, played.deck, variation)
@@ -351,45 +397,60 @@ class LiveConductor:
         base, edit = played.lines, changed_players(played.lines, program)
         for prepared in (program, edit):  # код правки (как у ``retune``) — в фоне, не в клоке
             compiled(at_form_start(prepared.code, where[1]))
-        now = self._owner.position(track_id)  # доля клока после сборки, проверки и компиляции
-        if now is None:
-            return
-        if now[0] > boundary - LIVE_AHEAD_BEATS:
+        now = self._adapter.beat_now()  # доля клока после сборки, проверки и компиляции
+        if now > boundary - LIVE_AHEAD_BEATS:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
-                              f"(сейчас {now[0]:.2f}) — фраза как была")
+                              f"(сейчас {now:.2f}) — фраза как была")
             return
-        code = code_lines(track, slots)
         self._at(boundary - LIVE_AHEAD_BEATS, track_id, generation,
                  lambda: self._apply(track_id, played, (where[1], boundary),
-                                     (variation, edit if played.lines is base else program, code)))
+                                     (variation, edits, edit if played.lines is base else program, track)))
 
     def _apply(self, track_id: str, played: _Played, beats: Tuple[float, float],
-               change: Tuple[int, Any, Tuple[str, ...]]) -> None:
+               change: Tuple[int, int, Any, Any]) -> None:
         """Поток клока: вариация — в слоты играющей деки на ближайшей границе такта (это граница фразы). ``beats`` —
-        доля старта формы и граница фразы; ``change`` — номер вариации, её программа и карточка кода. Проверка
-        ресурсов (загрузка буферов) и компиляция — уже в фоне (:meth:`_build`): здесь только ``retune``."""
-        (start_beat, boundary), (variation, program, code) = beats, change
+        доля старта формы и граница фразы; ``change`` — номер вариации, при скольких правках человека она собрана, её
+        программа и трек. Проверка ресурсов (загрузка буферов) и компиляция — уже в фоне (:meth:`_build`): здесь только
+        ``retune``."""
+        (start_beat, boundary), (variation, edits, program, track) = beats, change
+
+        def wanted() -> bool:  # правка человека могла начаться и между этой долей и границей фразы
+            return self._owner.position(track_id) is not None and not self._yields(track_id, played, variation, edits)
 
         def on_done(info: Dict[str, Any]) -> None:
-            if info.get("ok"):
-                with self._lock:
-                    self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
-                    edits, played.code = changed_lines(played.code, code), code
-                    played.lines = _merged(played.lines, program)
-                bar = int(round((boundary - start_beat) / BEATS_PER_BAR)) % played.track.form.bars_total  # по кругу
-                self._send(track_id, code, tuple(i for i, line in enumerate(code) if line in edits),
-                           section_at(played.track, bar))
-                self._log.info(f"🎛️ [live] {track_id} вариация {variation} встала на долю {info.get('at_beat')} "
-                               f"(клок после exec {info.get('clock_beat')}): " + (" | ".join(edits) or "код тот же"))
-            else:
+            if not info.get("ok"):
                 self._log.warning(f"⚠️ [live] {track_id} вариация {variation} не встала: {info}")
+                return
+            with self._lock:
+                self.applied.append({"track_id": track_id, "variation": variation, "at_beat": info.get("at_beat")})
+                played.variation = variation
+            self._landed(track_id, played, f"вариация {variation}", (track, program), info)
 
-        at = self._adapter.retune(program, start_beat, None, lambda: self._owner.position(track_id) is not None,
+        if not wanted():
+            return
+        at = self._adapter.retune(program, start_beat, None, wanted,
                                   lambda info: self._guarded(track_id, lambda: on_done(info)))
         if abs(float(at) - boundary) > 1e-6:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} встаёт на долю {at:g}, а не {boundary:g}")
 
+    def _landed(self, track_id: str, played: _Played, what: str, made: Tuple[Any, Any],
+                info: Mapping[str, Any]) -> None:
+        """Поток клока: ``what`` (вариация или правка человека) встала на такт. ``made`` — трек, что звучит теперь, и
+        программа переписанных плееров: она — в звучащие строки, карточка кода с изменённым — в лог и на мостик."""
+        track, program = made
+        code = code_lines(track, played.slots)
+        with self._lock:
+            edits, played.code = changed_lines(played.code, code), code
+            played.lines = _merged(played.lines, program)
+        self._log.info(f"🎛️ [live] {track_id} {what} встала на долю {info.get('at_beat')} "
+                       f"(клок после exec {info.get('clock_beat')}): " + (" | ".join(edits) or "код тот же"))
+        where = self._owner.position(track_id)
+        if where is None:
+            return
+        bar = int(round((float(info["at_beat"]) - where[1]) / BEATS_PER_BAR)) % track.form.bars_total  # форма по кругу
+        self._send(track_id, code, tuple(i for i, line in enumerate(code) if line in edits), section_at(track, bar))
+
 
 __all__ = ["LIVE_AHEAD_BEATS", "LIVE_APPLIED_KEPT", "LIVE_PHRASE_BARS", "LIVE_PREPARE_BARS", "LIVE_TAIL_BARS",
-           "LIVE_THEME_S", "LiveConductor", "ProgramOf", "Source", "Variant", "changed_players", "live_theme_s",
-           "LiveOrder", "phrase_starts", "recipe_variant"]
+           "LIVE_THEME_S", "LiveConductor", "LiveOrder", "ProgramOf", "Sounding", "Source", "Variant",
+           "changed_players", "live_theme_s", "phrase_starts"]

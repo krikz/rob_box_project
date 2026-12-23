@@ -395,14 +395,15 @@ class RenardoAdapter:
         границе такта формы (от ``start_beat``), с ней — темп ``bpm`` (``None`` — тот же). Плееры на ``>>`` меняют
         атрибуты и играют дальше с текущей доли, секции ``var`` — от доли старта формы (``render.at_form_start``):
         трек не перезапускается, сетка тактов та же. Возвращает долю правки; исход — ``on_done`` из потока клока.
-        ``guard`` — играет ли ещё тот трек (стык сета, стоп): нет — правка холостая."""
+        ``guard`` — играет ли ещё тот трек (стык сета, стоп): нет — правка холостая. Код компилируется здесь, до
+        расчёта такта: правку человека (#4029) никто заранее не прогрел, а ``compile`` в клоке — задержка нот."""
         from rob_box_music.model import BEATS_PER_BAR
         from rob_box_music.render.renardo import at_form_start
 
         ns = self._namespace()
         clock = ns["Clock"]
         generation = self._generation
-        code = at_form_start(program.code, start_beat)
+        code = compiled(at_form_start(program.code, start_beat))
         bar = float(BEATS_PER_BAR)
         ahead = float(clock.now()) + RETUNE_LEAD_BEATS - float(start_beat)
         at = float(start_beat) + max(0, math.ceil(ahead / bar - 1e-9)) * bar
@@ -413,7 +414,7 @@ class RenardoAdapter:
             try:
                 if bpm:
                     clock.update_tempo_now(float(bpm))
-                exec(compiled(code), ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
+                exec(code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
             except Exception as exc:  # noqa: BLE001 — отказ громкий, трек играет как было
                 on_done({"ok": False, "reason": "exec_error", "detail": f"{type(exc).__name__}: {exc}"})
                 return
