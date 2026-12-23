@@ -651,6 +651,7 @@ jobs:
             scripts/music/test_pdmx_batch.py \
             scripts/music/test_score_corpus_stats.py \
             scripts/music/test_score_import.py \
+            scripts/music/test_score_sung.py \
             scripts/music/critic/test_judge.py \
             scripts/music/critic/test_verify.py \
             scripts/music/live_dj/test_v2log.py \

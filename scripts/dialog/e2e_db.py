@@ -43,6 +43,11 @@ class DbTurn:
         return (min(ts for ts, _ in self.started) - self.user_ts) * 1000.0
 
     @property
+    def used_llm(self) -> bool:
+        """Ход обращался к модели: по агрегату, а у оборванного хода без агрегата — по ответам модели."""
+        return bool(self.aggregate.get("llm_calls") or self.commands)
+
+    @property
     def tools_done(self) -> Tuple[str, ...]:
         return tuple(a.get("tool", "") for a in self.actions if a.get("status") == "done")
 

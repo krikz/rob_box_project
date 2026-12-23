@@ -264,13 +264,13 @@ def test_tint_is_logged_on_a_key_change_and_not_repeated_while_it_holds():
 
     paint('music_shades', 'warm')
     node._on_frame()
-    assert logged == ['лицо: idle_stare -> music_shades, оттенок: warm']
+    assert logged == ['лицо: idle_stare -> music_shades, оттенок: warm, импульс: shockwave']
     logged.clear()
     node._on_frame()                                   # ключ тот же — строки нет вообще
     assert logged == []
     paint('music_vibe', 'warm')                               # сцена сменилась, оттенок нет
     node._on_frame()
-    assert logged == ['лицо: music_shades -> music_vibe']
+    assert logged == ['лицо: music_shades -> music_vibe']     # та же волна раньше 16 с не повторяется (#6099)
     paint('music_groove', None)                               # оттенок ушёл
     node._on_frame()
     assert logged == ['лицо: music_shades -> music_vibe', 'лицо: music_vibe -> music_groove']

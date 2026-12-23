@@ -24,7 +24,7 @@ def test_camera_is_where_the_urdf_puts_it():
     origin = re.search(r'<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="([^"]+)"', XACRO)
     x, y, z = map(float, origin.group(1).split())
     assert robot_camera.CAMERA == Pose2D(x, y)
-    assert robot_camera.CAMERA_Z == pytest.approx(_number("wheel_radius") + z)
+    assert robot_camera.CAMERA_Z == pytest.approx(_number("wheel_radius") - _number("axle_z") + z)
     assert robot_camera.CAMERA_TILT == pytest.approx(math.radians(_number("camera_mount_tilt_deg")))
 
 

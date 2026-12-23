@@ -7,13 +7,13 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from rob_box_sim.geometry2d import SIM_LIDAR_Z
 from rob_box_sim.world_sdf import boxes_from_sdf
 
 from rob_box_sim import building_floor as bf
 from rob_box_sim import stage_interior, stage_people
 
 BUILDING = Path(__file__).resolve().parents[3] / "src/rob_box_sim/worlds/building.sdf"
-LIDAR_Z = 0.1143 + 0.4765
 
 
 @pytest.fixture(scope="module")
@@ -84,8 +84,8 @@ def _slice(path):
             triangle = [vertices[int(ref.split("/")[0]) - 1] for ref in line.split()[1:]]
             points = []
             for a, b in zip(triangle, triangle[1:] + triangle[:1]):
-                if min(a[2], b[2]) < LIDAR_Z < max(a[2], b[2]):
-                    k = (LIDAR_Z - a[2]) / (b[2] - a[2])
+                if min(a[2], b[2]) < SIM_LIDAR_Z < max(a[2], b[2]):
+                    k = (SIM_LIDAR_Z - a[2]) / (b[2] - a[2])
                     points.append(tuple(round(p + k * (q - p), 6) for p, q in zip(a[:2], b[:2])))
             if points:
                 p, q = points

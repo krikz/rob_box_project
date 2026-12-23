@@ -1,13 +1,11 @@
-"""Issue #3176 — заказ мелодии по имени исполняет роутер медиакоманд.
+"""Issue #3176 — заказ мелодии по имени.
 
 Живой прогон 29.09.2026 05:54: «Робот, поставь к Элизе» → модель сказала
-«Ставлю «К Элизе», погнали» с ``tools=[]`` — заказ потерян. ``tool_choice``
-у MiniMax не работает (ADR-0143), поэтому заказ по имени разбирает код:
+«Ставлю «К Элизе», погнали» с ``tools=[]`` — заказ потерян. Заказ по имени разбирает код:
 
 1. грамматика (:mod:`media_command_grammar`) — по словам, без регексов
    (мораторий #3132): глагол заказа + название; родовые слова — не заказ;
-2. план роутера (:mod:`media_router`) — ``play_name``;
-3. поток (:mod:`named_play`) — ``lookup_melody`` → полное совпадение →
+2. поток (:mod:`named_play`) — ``lookup_melody`` → полное совпадение →
    ``request_music`` движка v2 (PR-11; ``compose_music`` удалён в PR-13a); промах — реплика в LLM.
 """
 
@@ -19,7 +17,6 @@ from typing import Any, Dict, List, Tuple
 import pytest
 
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState
 from rob_box_voice.core.named_play import (
     NamedPlayStatus,
     melody_hit,
@@ -100,31 +97,7 @@ def test_older_commands_win_over_play_named(text: str, intent: MediaIntent) -> N
     assert parse_media_command(text).intent is intent
 
 
-# ── 2. План роутера ────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "media",
-    [
-        MediaState(),
-        MediaState(music_playing=True, track_name="Still Dre"),
-        MediaState(music_playing=True, dj_enabled=True, track_name="Still Dre"),
-    ],
-)
-def test_router_plan_is_play_named_in_any_state(media: MediaState) -> None:
-    plan = MediaRouter().route("поставь к элизе", media)
-    assert plan is not None
-    assert plan.play_name == "к элизе"
-    assert plan.tool_calls == ()
-    assert not plan.cancel_inflight  # отмена — только если мелодия нашлась
-    assert plan.say_ok == ""  # фраза — от потока, по найденной записи
-
-
-def test_generic_request_is_not_routed() -> None:
-    assert MediaRouter().route("сыграй что-нибудь весёлое", MediaState()) is None
-
-
-# ── 3. Поток lookup → compose ──────────────────────────────────────────
+# ── 2. Поток lookup → compose ──────────────────────────────────────────
 
 _FUR_ELISE = {
     "name": "furelise",

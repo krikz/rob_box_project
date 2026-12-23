@@ -13,8 +13,9 @@
 * malformed-сообщение (атрибут ``pose`` не iterable / пустой) не валит
   callback и НЕ затирает предыдущий снимок;
 * ``_on_localization_pose`` НЕ трогает tf (нет ``lookup_transform``,
-  нет подписки на ``/tf``/``/tf_static``) — это центральный пункт
-  acceptance #2618: убираем busy-loop в покое.
+  нет подписки на ``/tf``) — это центральный пункт acceptance #2618:
+  убираем busy-loop в покое. Защёлкнутый ``/tf_static`` узел читает
+  отдельно, пара сообщений на старте (``core/static_frames.py``).
 
 Запуск:
     PYTHONPATH=src/rob_box_quest \\
@@ -210,7 +211,7 @@ def test_no_tf2_state_on_node_after_fix(quest_node_mod):
     )
     assert "self._tf_listener = None" in text, (
         "fix regressed: tf_listener не должен создаваться "
-        "(TransformListener подписывается на /tf + /tf_static и пересобирает "
+        "(TransformListener подписывается на /tf и пересобирает "
         "WaitSet на каждом кадре 15–100 Гц)"
     )
     # И одновременно — НЕ должно быть прежней инициализации через tf2_ros.

@@ -321,6 +321,7 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
+from rob_box_voice.core import password_stt  # noqa: E402 — #6706, «emerge» ещё раз по-английски
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 from rob_box_voice.core import yandex_phases  # noqa: E402 — #6702, порядок проходов Yandex
 
@@ -369,10 +370,12 @@ def _run_recognition(
 
 
 def _recognize_for_source(node, audio_bytes: bytes, source: str):
-    """Грип — язык панели на одну фразу. Wake и микрофон — метод диалога."""
+    """Грип — язык панели на одну фразу. Wake и микрофон — метод диалога, у микрофона ещё и пароль по-английски."""
     grip = getattr(node, "_grip_stt", None)
     if source == _SRC_PTT and grip is not None:
         return grip.recognize(audio_bytes, source)
+    if source == _SRC_RESPEAKER:
+        return password_stt.recognize(node, audio_bytes)
     return node._recognize_with_fallback(audio_bytes)
 
 

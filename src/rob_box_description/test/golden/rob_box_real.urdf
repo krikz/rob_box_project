@@ -44,12 +44,12 @@
     </collision>
   </link>
   <!-- Джойнт base_footprint -> base_link БЕЗ ПОВОРОТА -->
-  <!-- base_footprint на уровне пола, base_link поднят на высоту колеса -->
+  <!-- base_footprint на полу: низ колёс, то есть радиус под их осями -->
   <joint name="base_footprint_joint" type="fixed">
     <parent link="base_footprint"/>
     <child link="base_link"/>
     <!-- БЕЗ ПОВОРОТА - визуал и одометрия должны соответствовать физическому роботу -->
-    <origin rpy="0 0 0" xyz="0 0 0.1143"/>
+    <origin rpy="0 0 0" xyz="0 0 0.0854"/>
   </joint>
   <link name="left_rear_wheel">
     <!-- Инерциальные параметры из Fusion 360 (исправленный экспорт) -->

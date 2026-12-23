@@ -4,9 +4,9 @@
     python scripts/dialog/turn_metrics.py <log> [--per-turn]
     python scripts/dialog/turn_metrics.py --db <e2e.db>      # диалог v2: таблица dialog_events (PR-8 #3702)
 
-Считает на каждый адресованный ход (``🚀 [turn]``): вызовы LLM, STT -> первая реплика TTS (мс), число схем тулов
-в вызове (``tools(N)``), токены на вызов LLM (``🧮 [prompt] tokens=N``, #3696), вопросы о личности в речи, записи
-бэклога (``entries=N`` у ``[backlog] flushed`` / ``[backlog] recent_unaddressed``).
+Считает на каждый ход (``🚀 [turn]`` у v1, ``📊 [turn]`` у v2): вызовы LLM, STT -> первая реплика TTS (мс), число
+схем тулов в вызове (``tools(N)``), токены на вызов LLM (``🧮 [prompt] tokens=N``, #3696), вопросы о личности в речи,
+записи бэклога, отданные LLM (``[backlog] flushed`` / ``recent_unaddressed`` у v1, ``[backlog] pickup`` у v2).
 Печатает p50/p95/max и markdown-таблицу A1/A2/A5. Рантайм робота скрипт не трогает и не импортирует.
 
 A5 (ADR-0150 §14): токенов на вызов p50 ≤ 12k, max ≤ 20k. ``tokens`` — от провайдера, если он прислал ``usage``
@@ -58,14 +58,6 @@ def _stat_row(label: str, values: Sequence[float], digits: int = 0) -> str:
     )
 
 
-def _tier1_line(lines: Sequence[logparse.LogLine]) -> str:
-    """A1 Tier-1 (#3696): команд кодом, из них спорных стопов (В19)."""
-    tier1 = [ln.msg for ln in lines if logparse.TIER1_MARK in ln.msg]
-    disputed = sum(logparse.TIER1_DISPUTED_MARK in msg for msg in tier1)
-    share = f"{100.0 * disputed / len(tier1):.0f} %" if tier1 else "n/a"
-    return f"- `tier1` (команды кодом, 0 LLM): {len(tier1)}; спорных стопов (В19): {disputed} ({share})."
-
-
 def render(turns: Sequence[logparse.Turn], lines: Sequence[logparse.LogLine]) -> str:
     llm = [float(t.llm_calls) for t in turns]
     lat = [t.stt_to_first_tts_ms for t in turns if t.stt_to_first_tts_ms is not None]
@@ -76,7 +68,7 @@ def render(turns: Sequence[logparse.Turn], lines: Sequence[logparse.LogLine]) ->
     flushed = sum(t.backlog_entries for t in turns)
     acc = logparse.count_marks(lines, logparse.BACKLOG_ACC_MARK)
     out = [
-        f"Строк в логе: {len(lines)}; адресованных ходов (`🚀 [turn]`): {len(turns)}; "
+        f"Строк в логе: {len(lines)}; ходов: {len(turns)}; "
         f"фраз `🎤 STT`: {logparse.count_marks(lines, logparse.STT_MARK)}.",
         "",
         "| Метрика | ходов | p50 | p95 | max |",
@@ -90,9 +82,9 @@ def render(turns: Sequence[logparse.Turn], lines: Sequence[logparse.LogLine]) ->
         f"{', '.join(f'{b} {over.count(b)}' for b in dict.fromkeys(over)) or '-'}.",
         f"- `identity_questions` («Как тебя зовут?»/«это ты?» в `🔊 TTS`): {len(idq)} (строки лога: "
         f"{', '.join(map(str, idq)) or '-'}).",
-        f"- `backlog_entries`: отдано LLM {flushed} (`[backlog] flushed|recent_unaddressed … entries=N`), накоплено без вейка {acc} "
+        f"- `backlog_entries`: отдано LLM {flushed} (`[backlog] flushed|recent_unaddressed|pickup`), накоплено без вейка {acc} "
         f"(`[backlog] accumulated`).",
-        _tier1_line(lines),
+        f"- `tier1` (команды кодом, 0 LLM): {logparse.count_marks(lines, logparse.TIER1_MARK)}.",
     ]
     return "\n".join(out)
 
@@ -115,10 +107,15 @@ def render_per_turn(turns: Sequence[logparse.Turn]) -> str:
 
 def render_db(turns: Sequence[e2e_db.DbTurn]) -> str:
     """Метрики диалога v2 по e2e-БД: A1 (вызовы LLM на ход, Tier-1 — 0), A2 (до первой речи), A13 (служебный текст
-    в начатой речи), A14 (невалидные ответы по провайдерам)."""
+    в начатой речи), A14 (невалидные ответы по провайдерам).
+
+    У A2 два порога (ADR-0150 §14): для хода с LLM и для команды кодом. Общий ряд занижал p50: быстрые команды без
+    модели разбавляли ходы с ней (М8: 3939 мс по всем ходам, 4151 мс по ходам с LLM, #3930)."""
     with_agg = [t for t in turns if t.aggregate]
     llm = [float(t.aggregate.get("llm_calls") or 0) for t in with_agg]
-    lat = [t.first_sound_ms for t in turns if t.first_sound_ms is not None]
+    voiced = [t for t in turns if t.first_sound_ms is not None]
+    lat_llm = [t.first_sound_ms for t in voiced if t.used_llm]
+    lat_code = [t.first_sound_ms for t in voiced if not t.used_llm]
     hits = e2e_db.marker_hits(turns)
     out = [
         f"Ходов в e2e-БД: {len(turns)}; с агрегатом: {len(with_agg)}; без LLM (Tier-1 и др.): "
@@ -127,7 +124,8 @@ def render_db(turns: Sequence[e2e_db.DbTurn]) -> str:
         "| Метрика | ходов | p50 | p95 | max |",
         "|---|---|---|---|---|",
         _stat_row("A1 `llm_calls` на ход (p50 = 1, p100 ≤ 3)", llm),
-        _stat_row("A2 реплика → первая речь, мс (LLM-ход p50 ≤ 4000, p95 ≤ 8000)", lat),
+        _stat_row("A2 реплика → первая речь, мс, ходы с LLM (p50 ≤ 4000, p95 ≤ 8000)", lat_llm),
+        _stat_row("A2 реплика → первая речь, мс, ходы без LLM (p50 ≤ 1000)", lat_code),
         "",
         f"- A13 служебный текст в начатой речи: {len(hits)} "
         f"({'; '.join(f'{tid}: {text[:60]!r}' for tid, text in hits) or '-'}).",

@@ -55,7 +55,7 @@ def test_a_word_the_human_named_still_replaces_a_stale_llm_theme(phrase):
 
 
 @pytest.mark.parametrize("theme,llm,heard_text,expect", [
-    ("сайт", None, N605_M6, True),                         # роутер/LLM без темы: тему выделил код из огрызка
+    ("сайт", None, N605_M6, True),                         # LLM без темы: тему выделил код из огрызка
     ("сайт", "", N605_M6, True),
     ("рок", "рок", N605_M6, False),                        # тема LLM - не догадка кода
     ("динозавры", None, "поставь сет про динозавров", False),  # названа человеком
@@ -106,7 +106,7 @@ def test_n605_m6_verbatim_keeps_the_llm_theme_and_never_logs_the_substitution(tm
 
 
 def test_n605_m6_without_an_llm_theme_the_scrap_orders_nothing_paid(tmp_path, monkeypatch, caplog):
-    """Роутер медиакоманд шлёт ``dj_set`` без темы: тему выделяет код, и это огрызок «сайт» - сет из кэша/синтезом."""
+    """LLM позвала ``dj_set`` без темы: тему выделяет код, и это огрызок «сайт» - сет из кэша/синтезом."""
     dj, kie = _running_set(tmp_path, monkeypatch, cached=0)
     ordered = _wait_first_set_ordered(kie)
     caplog.clear()

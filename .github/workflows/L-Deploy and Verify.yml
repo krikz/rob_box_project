@@ -1417,8 +1417,8 @@ jobs:
           # Набор №9 (22.12.2026): без этого шаг упал на «Permission denied (publickey,password)».
           SITE_CHECKS_SSH_PASSWORD: open
         run: |
-          # Свой срок короче timeout-minutes шага: зависший ssh на Main (Wi-Fi через проброс роутера, #5952) иначе оборвал
-          # бы шаг красным; так — предупреждение «не дошли до итога», код 0.
+          # Свой срок короче timeout-minutes шага: зависший ssh на Main иначе оборвал бы шаг красным; так —
+          # предупреждение «не дошли до итога», код 0.
           report="$(timeout 150 python3 scripts/quest/site_trial_checks.py --site-local \
             --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" \
             --ssh-password-env SITE_CHECKS_SSH_PASSWORD 2>&1)" || true

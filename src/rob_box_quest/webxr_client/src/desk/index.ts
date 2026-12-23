@@ -131,7 +131,7 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
   const video = createVideo(opts, input);
   const voice = createVoice(opts, input, () => show("voice"));
   let active: Section = "tars";
-  /** Раздел, открытый событием (итог «понаблюдай»), а не оператором; как `auto` у крыла шлема (wing_tabs.ts). */
+  /** Раздел, открытый событием (итог «понаблюдай», живой код), а не оператором; как `auto` у крыла (wing_tabs.ts). */
   let auto: Section | null = null;
   function show(id: Section) {
     auto = null;
@@ -161,10 +161,13 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
       wing.open(id);
       auto = id;
     },
-    /** Робот снова поехал: раздел, открытый событием, уступает «Голове»; выбранный оператором — нет. */
-    release(id: Section) {
-      if (auto === id && active === id) show("mind");
+    /** Как у крыла шлема: раздел, открытый событием, уступает «Голове»; выбранный оператором — нет. */
+    release(id: Section | null = auto) {
+      if (id !== null && auto === id && active === id) show("mind");
     },
+    /** Как у крыла шлема; «ТАРС» — раздел, с которого пульт начинает, его оператор тоже не выбирал. */
+    vacant: () => active === "tars" || active === "mind" || active === auto,
+    page: () => active,
     toggle() { show(active === "mind" ? "metrics" : "mind"); }
   };
   const floor = get<HTMLButtonElement>("d-floor");

@@ -17,14 +17,13 @@ from rob_box_core.object_classes import STATIC_INANIMATE_CLASSES
 
 from rob_box_sim import building_floor as bf
 from rob_box_sim import worlds_catalog as wc
-from rob_box_sim.geometry2d import ROBOT_BODY_BOTTOM_Z, ROBOT_FOOTPRINT, Footprint, Pose2D, clearance
+from rob_box_sim.geometry2d import ROBOT_BODY_BOTTOM_Z, ROBOT_FOOTPRINT, SIM_LIDAR_Z, Footprint, Pose2D, clearance
 from rob_box_sim.grid_to_sdf import NAV_CENTER_CLEARANCE, center_clearance
 from rob_box_sim.world_sdf import check_color, load_world_boxes, render_world
 
 REPO = Path(__file__).resolve().parents[3]
 WORLDS = REPO / "src" / "rob_box_sim" / "worlds"
 PADDING = 0.03  # footprint_padding Nav2 (docker/main/config/nav2/nav2_params.yaml)
-LIDAR_Z = 0.1143 + 0.4765  # rob_box.xacro: base_link над полом + лидар над base_link
 RES = 0.05
 
 
@@ -110,7 +109,7 @@ def test_narrow_door_is_rejected():
 def test_furniture_is_above_lidar_plane(boxes):
     furniture = [b for b in boxes if min(b.sx, b.sy) > bf.WALL_T + 1e-6]
     assert furniture
-    assert all(b.height >= bf.FURNITURE_MIN_H > LIDAR_Z for b in furniture)
+    assert all(b.height >= bf.FURNITURE_MIN_H > SIM_LIDAR_Z for b in furniture)
 
 
 def test_east_wing_repeats_every_4_m(boxes):

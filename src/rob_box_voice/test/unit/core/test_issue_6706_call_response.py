@@ -1,8 +1,9 @@
 """#6706 — пароль-отзыв без вейка: на «emerge» робот отвечает «Unfold!», на «unfold» — «Emerge!».
 
 Просьба владельца 21.12.2026. Проверяем на том, что STT робота действительно написал (журнал 21.12: «анфолт»,
-«эллердж анфол», «эмирович»), что обычные слова и фразы не срабатывают, что робот не отвечает на своё эхо, и обёртку
-подписки ``dialog_node``: голос — ответ кодом, чат и удержание оператором — как раньше.
+«эллердж анфол», «эмирович»; 23.12: «илерч», «и ночь», «и марч анфолт», «эльрович»), что обычные слова и фразы не
+срабатывают, что робот не отвечает на своё эхо, и обёртку подписки ``dialog_node``: голос — ответ кодом, чат и удержание
+оператором — как раньше. Второй заход STT по-английски — ``stt/test_issue_6706_password_english.py``.
 """
 
 from __future__ import annotations
@@ -12,7 +13,16 @@ from types import SimpleNamespace
 import pytest
 
 from rob_box_voice.core import call_response
-from rob_box_voice.core.call_response import ECHO_S, EMERGE, UNFOLD, CallResponse, password_of, phonetic, word_of
+from rob_box_voice.core.call_response import (
+    ECHO_S,
+    EMERGE,
+    UNFOLD,
+    CallResponse,
+    near_password,
+    password_of,
+    phonetic,
+    word_of,
+)
 
 WAKE = ("робот", "роббокс")
 
@@ -36,6 +46,24 @@ WAKE = ("робот", "роббокс")
         ("unfold.", UNFOLD),
         ("Робот, эмёрдж", EMERGE),  # с вейком — тоже
         ("роббокс анфолд", UNFOLD),
+        ("имерч", EMERGE),  # 23.12 14:24:21, Yandex
+        ("илерч", EMERGE),  # 14:22:54
+        ("леч", EMERGE),  # 14:22:44
+        ("не ночь", EMERGE),  # 14:23:19
+        ("и ночь", EMERGE),  # 14:23:28
+        ("или орч", EMERGE),  # 14:24:40
+        ("и мне ночь", EMERGE),  # 14:25:15
+        ("и мне ночь анфолт", EMERGE),
+        ("и марч", EMERGE),
+        ("и марч анфолт", EMERGE),  # 14:26:46 — «emerge» разорвано надвое
+        ("и марч инфолт", EMERGE),  # 14:26:55
+        ("и марч анхуолт", EMERGE),  # 14:26:28
+        ("иначе анфолт", EMERGE),  # 14:26:19
+        ("анфоу", UNFOLD),  # 14:24:42
+        ("анхуолт", UNFOLD),
+        ("элерович", EMERGE),  # 23.12 15:07:21 — «чот не отвечает на мой эмердж»
+        ("эльрович", EMERGE),  # 15:09:39
+        ("Робот, и марч", EMERGE),
     ],
 )
 def test_what_the_robot_stt_heard_is_a_password(text, word):
@@ -55,11 +83,45 @@ def test_what_the_robot_stt_heard_is_a_password(text, word):
         "",
         "эмердж и ещё что-то",  # посреди фразы — не игра
         "скажи анфолд пожалуйста",
+        "скажи анфолд",
+        "анфолд иначе",
+        "имеешь",  # по буквам близко к «имерч», но слово обычное
+        "и меч",
+        "и речь",  # слова не склеиваются во что попало
+        "и лечь",
+        "и вверх",
+        "ночь",
+        "а ночью мы спим",
         "умирают фул холл",  # Vosk на длинной фразе — слишком далеко
     ],
 )
 def test_ordinary_words_and_phrases_are_not_a_password(text):
     assert password_of(text, WAKE) is None
+
+
+@pytest.mark.parametrize("text", ["имеешь", "и меч", "и речь", "химера", "инфо", "Энергия."])
+def test_one_distorted_word_is_near_a_password(text):
+    assert near_password(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "эмердж",  # уже пароль
+        "эльрович",
+        "анфолд",
+        "",
+        None,
+        "привет",
+        "робот",
+        "да",
+        "стоп",
+        "робот, который час",
+        "энергия у нас быстро кончается",  # слово похоже, но фраза длинная
+    ],
+)
+def test_passwords_and_ordinary_phrases_are_not_near(text):
+    assert not near_password(text)
 
 
 def test_phonetic_key_of_cyrillic_and_latin():

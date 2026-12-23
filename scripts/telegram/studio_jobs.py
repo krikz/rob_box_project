@@ -135,7 +135,7 @@ def update_draft(bot, record: dict, chat_id: int, new_media: Optional[Path] = No
         refused = [line.split(": ", 1)[1] for line in lines if line.startswith("черновик не отправлен: ")]
         return False, (refused[0] if refused else "") or "Telegram не принял новую версию черновика"
     record["old_message_ids"] = [m for m in (record.get("old_message_ids") or []) + [old_id] if m]
-    _retire_message(bot, chat_id, old_id, old_kind, post_id)
+    retire_message(bot, chat_id, old_id, old_kind, post_id)
     return True, ""
 
 
@@ -147,7 +147,7 @@ def message_fields(record: dict) -> dict:
     return {key: record[key] for key in MESSAGE_FIELDS if record.get(key) is not None}
 
 
-def _retire_message(bot, chat_id: int, message_id: int, kind: Optional[str], post_id: str) -> None:
+def retire_message(bot, chat_id: int, message_id: int, kind: Optional[str], post_id: str) -> None:
     """Прежнее сообщение черновика: удалить; Telegram не даёт — снять кнопки и сказать, где новая версия."""
     if bot.delete_message(chat_id, message_id).get("ok"):
         return

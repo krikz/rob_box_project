@@ -257,7 +257,7 @@ def test_tree_hands_follow_path_to_the_controller_the_node_chose():
     assert back_up and back_up != forward
     params = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
     controller = params["controller_server"]["ros__parameters"]
-    assert controller["controller_plugins"] == [forward, back_up]
+    assert {forward, back_up} <= set(controller["controller_plugins"])
     assert controller[back_up]["plugin"] == controller[forward]["plugin"]
     # Узел, который пишет имя, стоит в дереве раньше FollowPath и раньше разворота.
     order = [child.tag for child in sequence]

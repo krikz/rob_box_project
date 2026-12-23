@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MindFeed, NAV_ACTIVITY_STALE_MS, NAV_SOURCE_GRACE_MS, type MindEvent } from "../src/state/mind_feed";
-import { navActivityLine, parseNavActivity } from "../src/state/nav_activity";
+import { MindFeed, NAV_SOURCE_GRACE_MS, type MindEvent } from "../src/state/mind_feed";
+import { NAV_ACTIVITY_STALE_MS, navActivityLine, parseNavActivity, rideText } from "../src/state/nav_activity";
 
 const RIDE = { type: "nav_activity", active: true, target: "холл", x: 0.1, y: 0, distance_m: 4.24, recoveries: 0, age_s: 35 };
 
@@ -68,6 +68,14 @@ describe("navActivityLine: строка «ИСПОЛНЯЕТСЯ»", () => {
   it("не едет — строки нет", () => {
     expect(navActivityLine(parseNavActivity({ type: "nav_activity", active: false }), "0 с")).toBeNull();
     expect(navActivityLine(null, "0 с")).toBeNull();
+  });
+});
+
+describe("rideText: поездка на панели «КАРТА»", () => {
+  it("имя точки и остаток; чего нет — того не пишем", () => {
+    expect(rideText(parseNavActivity(RIDE)!)).toBe("ЕДЕТ → холл · 4,2 м");
+    expect(rideText(parseNavActivity({ ...RIDE, distance_m: undefined })!)).toBe("ЕДЕТ → холл");
+    expect(rideText(parseNavActivity({ ...RIDE, target: null })!)).toBe("ЕДЕТ к точке на карте · 4,2 м");
   });
 });
 

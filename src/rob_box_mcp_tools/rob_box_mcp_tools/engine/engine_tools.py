@@ -4,8 +4,7 @@
 удалён вместе с флагом выбора движка (PR-13/PR-15).
 Параметры трека (темп, тоника, синты, сид) тулы не принимают: тема → мелодии по её словам
 (``engine.search.theme_search``, #3399, #3427) → ``theme.seeded_profile``
-→ ``set_plan.seeded_plan`` → ``arrange.compose`` → ``render``. Вызывают их роутер медиакоманд
-(без LLM) и LLM.
+→ ``set_plan.seeded_plan`` → ``arrange.compose`` → ``render``. Зовёт их LLM.
 
 Результат ``ok: true`` — только когда плеер прислал ``started`` этого трека (``confirm``, A14:
 ни одного ``ok:true`` без звука); ``rejected`` или тишина за время ожидания — ``ok: false``.
@@ -13,9 +12,10 @@ Classic («поставь Калинку», PR-11): ``request_music`` с ``inten
 песню движка v2 (``engine.classic``: поиск и ``harmonize`` старой библиотеки → ``arrange.song`` → ``render``),
 один проход формы, потом ``finished``. Не нашлась — ``ok: false, found: false`` (I16).
 
-Длина сета (06.10, сет без конца дошёл до 53-го трека): ``dj_set(tracks)`` — целое 1..``MAX_TRACKS`` из фразы
-человека (роутер разбирает число кодом, LLM передаёт его узким параметром); без числа — ``DEFAULT_TRACKS``, а посреди
-идущего сета (смена темы) — сколько треков ему оставалось: длина считается от начала сета (:meth:`DjSetTool.set_length`).
+Длина сета (06.10, сет без конца дошёл до 53-го трека): число или время из реплики хода читает код
+(:func:`brief_args`, ``set_length_words``), ``dj_set(tracks)`` от LLM — запас, когда в реплике числа нет; ни того ни
+другого — ``DEFAULT_TRACKS``, а посреди идущего сета (смена темы) — сколько треков ему оставалось: длина считается от
+начала сета (:meth:`DjSetTool.set_length`).
 
 Партитуры (ADR-0154 PR-5): тема ищется ещё и в индексе партитур (``engine.score_library.ScoreIndex``) теми же
 строками поиска, что мелодии RTTTL (``ThemeHits.query``, ``search.part_query``, #3512) — найденные материалы идут в план первыми треками (``set_plan.plan_materials``), приоритет:
@@ -167,20 +167,24 @@ def lead_data(lead: Optional[LeadChoice]) -> Dict[str, Any]:
     return {"instrument": lead.asked, "instrument_played": lead.played} if lead else {}
 
 
-def brief_args(heard_text: Optional[str], heard_tracks: Optional[int], style: Optional[str],
-               styles: Optional[List[str]]) -> Tuple[Optional[str], Optional[int], Optional[str], Optional[List[str]], str]:
-    """Подробный промт (#3845, :mod:`brief`): ``(реплика, длина, стиль, стили, фраза о неиспользованном)`` для ``dj_set``.
-    Тема, длина, стиль и громкость - из просьбы (первый абзац), а не из роли/BPM/нот/таблицы; стили спецификации, что
-    движок знает (``source.set_genres``), заменяют ``auto`` и пустые ``styles``; темп, тональность и ноты называет
-    ``brief.unsupported`` - код скажет, что они не использованы. Короткая реплика - без изменений."""
-    brief = split_brief(heard_text)
-    if not brief.spec:
-        return heard_text, heard_tracks, style, styles, ""
-    from rob_box_music.source import set_genres
+def brief_args(heard_text: Optional[str], style: Optional[str], styles: Optional[List[str]],
+               ) -> Tuple[Optional[str], Optional[int], Optional[str], Optional[List[str]], str]:
+    """``(реплика, длина, стиль, стили, фраза о неиспользованном)`` для ``dj_set`` по реплике хода. Длину, названную
+    человеком («сет на 3 трека», «на полчаса»), читает код (``set_length_words``), не назвал - ``None``.
+    Подробный промт (#3845, :mod:`brief`): тема, длина, стиль и громкость - из просьбы (первый абзац), а не из
+    роли/BPM/нот/таблицы; стили спецификации, что движок знает (``source.set_genres``), заменяют ``auto`` и пустые
+    ``styles``; темп, тональность и ноты называет ``brief.unsupported`` - код скажет, что они не использованы.
+    Реплика, стиль и стили короткой просьбы - без изменений."""
     from rob_box_voice.core.set_length_words import heard_set_length
 
+    brief = split_brief(heard_text)
+    length = heard_set_length(brief.head)
+    if not brief.spec:
+        return heard_text, length, style, styles, ""
+    from rob_box_music.source import set_genres
+
     named = style if style not in (None, AUTO_STYLE) else (match_style_text(brief.spec) or style)
-    return (brief.head, heard_set_length(brief.head), named, styles or list(set_genres(brief.spec)[0]) or None,
+    return (brief.head, length, named, styles or list(set_genres(brief.spec)[0]) or None,
             unsupported_note(unsupported(brief.spec)))
 
 
@@ -519,6 +523,7 @@ class DjSetTool(MCPTool):
         self._session_turn: Optional[str] = None  # ход LLM, в котором сет ``self._session`` заиграл (``started``)
         self._last: Optional[SetSession] = None  # последний начатый сет (и доигравший сам): для ``status``
         self._last_dj: Optional[Tuple[str, Optional[str]]] = None  # (тема, персона) последнего сета: «продолжай сэт»
+        self._last_engine = ""  # движок, названный для него («на синтезаторе»): держится и в смене настроения
         # треки прошлых сетов (``history`` — music_history в БД): разнообразие между сетами (A13, I17)
         self._memory = SetMemory(store=history)
         #: Сет из кэша и генерации (ADR-0158 PR-8, ``engine.gen.gen_session.GenSetMaker``): любой сет (тема, стиль,
@@ -581,20 +586,19 @@ class DjSetTool(MCPTool):
     def execute(self, action: str = "start", theme: Optional[str] = None,
                 persona: Optional[str] = None, style: Optional[str] = None,
                 tracks: Optional[int] = None, styles: Optional[List[str]] = None, minutes: Optional[int] = None,
-                heard_tracks: Optional[int] = None, turn_id: Optional[str] = None,
-                heard_text: Optional[str] = None) -> MCPToolResult:
-        """``heard_tracks``, ``turn_id`` и ``heard_text`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``):
-        длина сета из слов человека по грамматике (``set_length_words``; есть — она решает, а не ``tracks`` от LLM,
-        ADR-0148), ход, запустивший сет (:meth:`started_in_turn`), и реплика хода: тема LLM не из неё (взята из
-        истории диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка:
-        стили и время из слов человека решает код (``GenSetMaker.plan``)."""
+                turn_id: Optional[str] = None, heard_text: Optional[str] = None) -> MCPToolResult:
+        """``turn_id`` и ``heard_text`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): ход, запустивший
+        сет (:meth:`started_in_turn`), и реплика хода. По ней код решает (ADR-0148) длину: число или время, названные
+        человеком, важнее ``tracks`` от LLM (:func:`brief_args`); и тему: тема LLM не из реплики (взята из истории
+        диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка: стили и
+        время из слов человека решает код (``GenSetMaker.plan``)."""
         refusal = set_refusal(heard_text, self.running) if action == "start" else None
         if refusal is not None:
             return tool_result(refusal, "сет не начался")
-        heard_text, heard_tracks, style, styles, spec_note = brief_args(heard_text, heard_tracks, style, styles)
-        tracks = heard_tracks or tracks
+        heard_text, heard_length, style, styles, spec_note = brief_args(heard_text, style, styles)
+        tracks = heard_length or tracks
         free, theme_named = False, True
-        if action == "start":  # «диджей X» одним видом: и от роутера, и от LLM
+        if action == "start":  # «диджей X» одним видом
             theme, persona, free, theme_named = self._set_slots(theme, persona_title(persona) or None, heard_text)
         with self._lock:
             if action == "stop":
@@ -690,14 +694,14 @@ class DjSetTool(MCPTool):
                tracks: Optional[int] = None, window: Optional[str] = None,
                heard_text: Optional[str] = None,
                hints: Tuple[Optional[List[str]], Optional[int]] = (None, None), free: bool = False,
-               theme_named: bool = True) -> Dict[str, Any]:
+               theme_named: bool = True, engine: str = "") -> Dict[str, Any]:
         """Сет: путь каждого трека — кэш, генерация (:func:`generated_set`); синтез-сет (ADR-0149) — только запас
         (В13), тогда фраза кода ``source_note`` говорит почему. ``free`` — без платной генерации (смена настроения
         сета, :func:`restyle_set`); ``theme_named`` — тему назвал человек (по ней в кэше ничего — заказ темы; иначе
-        сначала кэш стиля, решение Шифу 29.10 «давай В»)."""
+        сначала кэш стиля, решение Шифу 29.10 «давай В»); ``engine`` — движок, названный для идущего сета."""
         length, why = self.set_length(tracks)
         generated, fallback = generated_set(self, theme, (style, window), persona, (length, why), heard_text, hints,
-                                            free, theme_named)
+                                            free, theme_named, engine)
         if generated is not None:
             return generated
         style, window = fallback.style, fallback.window
@@ -717,9 +721,9 @@ class DjSetTool(MCPTool):
         self._facts = self._transition_lines(persona, logger, self._missing)
         box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
         base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter),  # #6949 Ж2
-                           build=self.editor.build)  # что человек поправил в сете, держится и в следующих треках
+                           build=self.editor.recipes.build)  # что человек поправил в сете, держится и в следующих треках
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
-        live = LiveConductor(self._owner, self.adapter, self.editor.variant,
+        live = LiveConductor(self._owner, self.adapter, self.editor.recipes.variant,
                              lambda track, deck: deck_program(track, deck, False), logger=logger,
                              publish=self.publish_code, set_id=set_id)  # #6949: смены и код на мостик
         session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
@@ -731,7 +735,7 @@ class DjSetTool(MCPTool):
         self._last = self._session or self._last
         reasoner = None
         if self._session is not None:  # звук уже поставлен seeded-планом; LLM — в фоне (§4.8)
-            self._last_dj, self.editor.live = (theme, persona), live
+            self._last_dj, self._last_engine, self.editor.live = (theme, persona), fallback.engine, live
             reasoner = self._reasoner.request(set_id, theme, plan, lambda ref: (box.apply(ref), session.replan()))
         return noted({**result, "theme": theme, "style": plan.style, "genre": plan.genre,
                       "theme_source": profile.source, "seed": set_seed, "tracks": length, "reasoner": reasoner},
@@ -748,6 +752,7 @@ class DjSetTool(MCPTool):
         """Сет из генерации заиграл (ADR-0158 PR-8): он — идущий сет (стоп, «что играет», «продолжай»); ``lines`` —
         его факты играющего трека (``status`` отвечает по ним, как у сета синтезом; #4006)."""
         self._session, self._last, self._facts, self._last_dj = session, session, lines, (theme, persona)
+        self._last_engine = ""
 
     def status(self) -> Dict[str, Any]:
         """Сет для ``get_music_state``: идёт (трек N из M), окончен сам или его нет; фразу строит код (ADR-0148)."""
@@ -796,13 +801,13 @@ def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
     идущего сета, остаток его длины (``DjSetTool.set_length``) — тот же путь, что смена темы посреди сета (#3400).
     Решает правка (``track_edit.plan_edit``, ``knowledge.SET_VIBES``), а не модель; реплики хода нет — её слова не
     становятся темой. Платной генерации смена настроения не заказывает (решение 29.10: иначе каждый прогон n607 —
-    деньги): путь трека — кэш стиля, кэш не закрывает остаток — сет синтезом (``free``, :func:`synth_instead`).
-    Сета нет — ``ok: false``."""
+    деньги): путь трека — кэш стиля, кэш не закрывает остаток — сет синтезом (``free``, :func:`synth_instead`);
+    сет просили «на синтезаторе» — синтезом и дальше. Сета нет — ``ok: false``."""
     last = dj._last_dj  # noqa: SLF001 — тема и персона идущего сета
     if not dj.running or last is None:
         return {"ok": False, "reason": "no_set"}
     with dj._lock:  # noqa: SLF001 — как ``execute``: один сет за раз
-        result = dj._start(last[0], last[1], style, free=True)  # noqa: SLF001
+        result = dj._start(last[0], last[1], style, free=True, engine=dj._last_engine)  # noqa: SLF001
     result = confirmed(result, dj._confirm)  # noqa: SLF001 — ждём started вне замка
     dj._session_turn = None  # noqa: SLF001
     return {**result, "ok": bool(result.get("ok"))}
@@ -1061,7 +1066,7 @@ class RequestMusicTool(MCPTool):
         except Exception as exc:  # noqa: BLE001 — отказ громкий (I25), звука нет
             return self._owner.reject(f"{plan.set_id}:{track_no:02d}:A", "compose_error",
                                       f"{type(exc).__name__}: {exc}")
-        self.editor.remember(program.track_id, replace(recipe, code=program.code))  # «потяжелее» — правка (#4029)
+        self.editor.recipes.remember(program.track_id, recipe.built(model, program.code))  # «потяжелее» — правка (#4029)
         title = synth_title(label, plan.bpm)
         return {"program": program, "once": False, "bridge_model": model, "title": title,
                 "source": SOURCE_SYNTH, "style": plan.style, "bpm": plan.bpm, "energy": energy,
@@ -1233,9 +1238,9 @@ class GenerateMusicTool(MCPTool):
 
 
 class EditMusicTool(MCPTool):
-    """«Сделай бит потяжелее», «ускорь», «добавь баса» (#4029): правка ИГРАЮЩЕЙ музыки, а не заказ новой. Виды правки
-    решает код по словам реплики хода (``knowledge.TRACK_EDITS``), слот ``change`` — только когда слова их не
-    называют; свой синт-трек, трек синтез-сета (#6949) и бит выступления меняются на ближайшем такте
+    """«Сделай бит потяжелее», «ускорь», «убери бас», «верни всё» (#4029, #6949): правка ИГРАЮЩЕЙ музыки, а не заказ
+    новой. Виды правки решает код по словам реплики хода (``knowledge.TRACK_EDITS``), слот ``change`` — только когда
+    слова их не называют; свой синт-трек, трек синтез-сета (#6949) и бит выступления меняются на ближайшем такте
     (``engine.track_edit``), готовая запись, пьеса и сет из записей — честный отказ кодом с предложением. Фраза
     исхода — ``message`` результата."""
 
@@ -1252,7 +1257,8 @@ class EditMusicTool(MCPTool):
     @property
     def description(self) -> str:
         return ("Поменять ИГРАЮЩУЮ музыку на ходу, не заказывая новую: быстрее/медленнее, тяжелее (металличнее), "
-                "мрачнее, светлее, мягче, больше или меньше баса, «играй дальше в том же духе». Свой бит и бит "
+                "мрачнее, светлее, мягче, больше или меньше баса; убрать, оставить одни или вернуть слой — бас, "
+                "барабаны, бочку, хэты, мелодию, аккорды; развить тему, «играй дальше в том же духе». Свой бит и бит "
                 "выступления меняются на ближайшем такте, выступление не прерывается; готовую запись так не "
                 "изменить — тул честно скажет, что может. Что сказать, вернёт тул.")
 
@@ -1287,7 +1293,8 @@ class EditMusicTool(MCPTool):
 
 def bridge_source(dj: DjSetTool, theme: str, set_id: str,
                   seed: int) -> Callable[[str], Tuple[Callable[[str], Any], int]]:
-    """Мост сета из генерации (В4): ``style -> (deck -> Track, bpm)`` — трек 1 синтезом в сильном стиле."""
+    """Мост сета из генерации (В4): ``style -> (deck -> Track, bpm)`` — трек 1 синтезом в стиле моста
+    (``gen_session``: стиль сета, если синт его играет)."""
     def bridge(style: str) -> Tuple[Callable[[str], Any], int]:
         profile = dj.theme_profile(theme, style, dj.quick_find, pool_seed=seed)  # мост — кодом, без вопроса LLM
         plan = seeded_plan(profile, seed, set_id=set_id)
@@ -1298,11 +1305,13 @@ def bridge_source(dj: DjSetTool, theme: str, set_id: str,
 
 
 class SynthFallback(NamedTuple):
-    """Синтез-сет запасом (В13): стиль, окно и фраза кода, почему не кэш и не генерация («» — молчать)."""
+    """Синтез-сет запасом (В13): стиль, окно, фраза кода, почему не кэш и не генерация («» — молчать), и движок,
+    которым просили играть («» — не назван)."""
 
     style: str
     window: Optional[str]
     note: str = ""
+    engine: str = ""
 
 
 def noted(result: Dict[str, Any], note: str) -> Dict[str, Any]:
@@ -1329,13 +1338,14 @@ def synth_instead(plan: Any, key: str, window: Optional[str], free: bool) -> Opt
 def generated_set(dj: DjSetTool, theme: str, style: Tuple[str, Optional[str]], persona: Optional[str],
                   length: Tuple[int, str], heard_text: Optional[str],
                   hints: Tuple[Optional[List[str]], Optional[int]] = (None, None), free: bool = False,
-                  theme_named: bool = True) -> Tuple[Optional[Dict[str, Any]], SynthFallback]:
+                  theme_named: bool = True, engine: str = "") -> Tuple[Optional[Dict[str, Any]], SynthFallback]:
     """Сет из кэша и генерации (ADR-0158 PR-8, решение Шифу 14.10 — любой сет: тема, стиль, auto) →
     ``(результат, …)``; ни у одного трека нет пути кэша/генерации — ``(None, запас)``: синтез-сет первым стилем,
     который синтез играет, с фразой почему; исполнителя нет — ``(None, запас)`` стилем сета без фразы, как раньше.
     Синтез стили сета не играет (джаз, рок без денег и кэша) — отказ с фразой кода, идущий сет не снят.
     ``style`` — ``(стиль сета, окно)``, ``length`` — ``(длина, откуда)``; ``free`` — без платной генерации
-    (смена настроения сета, #4173: путь трека — только кэш, иначе синтез, :func:`synth_instead`)."""
+    (смена настроения сета, #4173: путь трека — только кэш, иначе синтез, :func:`synth_instead`); ``engine`` —
+    движок, названный для идущего сета."""
     key, window = style
     makers = dj.gen_sets
     if makers is None:
@@ -1346,18 +1356,16 @@ def generated_set(dj: DjSetTool, theme: str, style: Tuple[str, Optional[str]], p
                            library_records(dj.library)) if theme and makers.cover_ready() else [])
     plan = makers.plan(theme, genre, heard_text, length[0], named=length[1] == "названо", styles=hints[0] or (),
                        minutes=hints[1], covers=covers, gen_failed=kn.SET_VIBE_NO_GEN if free else "",
-                       theme_named=theme_named)
+                       theme_named=theme_named, engine=engine)
     instead = synth_instead(plan, key, window, free)  # окно — у стиля сета, не у стиля запаса
     if instead is not None:
-        return None, instead
+        return None, instead._replace(engine=plan.engine)
     seed = dj._seed()  # noqa: SLF001 — тот же сид, что у сета синтезом
     set_id = f"gen{seed % 100000:05d}"
-    reasoner = dj._reasoner  # noqa: SLF001
     lines = dj._transition_lines(persona, log)  # noqa: SLF001 — реплика на каждом переходе, как у сета синтезом
     result = makers.start(plan, dj._owner, theme=theme, persona=persona, set_id=set_id,  # noqa: SLF001
                           bridge=bridge_source(dj, theme, set_id, seed), speak=dj._speak,  # noqa: SLF001
-                          line_ask=reasoner.ask if reasoner.enabled else None, replace_set=dj._drop_session,  # noqa: SLF001
-                          lines=lines)
+                          replace_set=dj._drop_session, lines=lines)  # noqa: SLF001
     session = result.pop("session", None)
     if session is not None:
         dj.adopt(session, theme, persona, lines)
@@ -1400,9 +1408,9 @@ def hold_start(req: RequestMusicTool) -> Callable[[Any, Any, Mapping[str, Any]],
 def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
                hold: Optional[Callable[..., Dict[str, Any]]] = None) -> MCPToolResult:
     """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет закрывает и деку заменяет он
-    сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке (его ``started`` ждёт
-    роутер медиакоманд). ``hold`` (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока
-    песня пишется, а не один проход и тишина."""
+    сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке. ``hold``
+    (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока песня пишется, а не один
+    проход и тишина."""
     track = route.track
     result = play(track.id, hold=hold) if hold is not None else play(track.id)
     data = dict(result.data or {})

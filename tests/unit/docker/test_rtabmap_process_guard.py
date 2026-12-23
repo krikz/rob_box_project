@@ -672,7 +672,8 @@ def test_icp_odometry_logs_from_warn_and_rtabmap_stays_on_info() -> None:
     script = START_SCRIPT.read_text(encoding="utf-8")
     assert 'ODOM_LOG_LEVEL="${RTABMAP_ODOM_LOG_LEVEL:-warn}"' in script
     assert 'ODOM_LOG_ARGS=("odom_log_level:=$ODOM_LOG_LEVEL")' in script
-    # Узел rtabmap остаётся на INFO: строки «rtabmap (N): Rate=…» мы читаем из Loki (замеры цены обновления).
+    # Узел rtabmap остаётся на INFO: по строкам «rtabmap (N): Rate=…» меряют цену обновления — все строки на плате
+    # (docker logs rtabmap), каждая сотая — в Loki (ADR-0180).
     assert not [argument for argument in command if argument.startswith("log_level:=")]
     # Аргумент имеет смысл, только пока одометрию поднимает тот же launch.
     assert "icp_odometry:=true" in command

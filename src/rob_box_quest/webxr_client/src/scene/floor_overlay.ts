@@ -57,6 +57,7 @@
 // плоскость сама себя не перекрывает, а два прохода — это две программы.
 
 import * as THREE from "three";
+import { applyView, type WorldView } from "../nav/world_view";
 import { parseMapFrame, mapPlaneTransform, type MapFrame } from "./map_payload";
 import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
 
@@ -125,6 +126,8 @@ export interface FloorOverlayHandle {
   lastMapFrame(): MapFrame | null;
   /** Виден ли сейчас слой карты. */
   isMapVisible(): boolean;
+  /** Вид пола (issue #5796): карта увеличивается вместе с ним, эмблема на палубе остаётся как есть. */
+  setView(view: WorldView): void;
   /**
    * Слушатель картинки карты — для панели «КАРТА» (issue #5766): она показывает ту же текстуру, что лежит на
    * полу, второй заливки на GPU нет. Зовётся в начале кадра, вместе с заливкой новой картинки; `grid` — решётка,
@@ -361,6 +364,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     ingestMapPayload,
     lastMapFrame: () => lastFrame,
     isMapVisible: () => mapShown && mapMaterial.visible,
+    setView: (view) => applyView(mapGroup, view),
     onMapTexture(listener) {
       textureListeners.add(listener);
       // Карта уже на полу — новый слушатель получает её сразу.

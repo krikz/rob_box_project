@@ -113,7 +113,7 @@ def test_synth_path_named_by_meaning_plays_the_synth_not_a_library_track(heard):
 
 @pytest.mark.parametrize("heard", ["Робот, сыграй метал на Ренардо", "Робот, сыграй рок на синтезаторе"])
 def test_named_synth_plays_a_genre_it_is_poor_at_in_the_nearest_style_not_a_decline(heard):
-    """Вилка Шифу 27.10 (без отказа): синт назван, жанр он не играет — играет ближайший стиль (``GEN_BRIDGE_STYLES``:
+    """Вилка Шифу 27.10 (без отказа): синт назван, жанр он не играет — играет ближайший стиль (``source.synth_key``:
     брейкбит), фраза кода называет его; отказа «названный движок так не играет» нет."""
     rig = _rig()
     _dj, req = _tools(rig)

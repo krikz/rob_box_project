@@ -12,6 +12,14 @@
 // Как карта и лидар — `depthTest: false` + renderOrder: путь длиннее
 // комнаты мостика, стены не должны его обрезать.
 //
+// Вид «глазами робота» (issue #5796). Точки приходят уже на увеличенном полу
+// (nav/world_view.ts), а размеры рисует слой: ленты и пин цели растут вместе
+// с полом — из глаз они той же ширины, что у робота под ногами. Экран-стена
+// в этом виде — окно, в котором виден тот же пол, поэтому путь, цель и прицел
+// рисуются поверх него: иначе всё, что дальше пяти метров, пряталось бы за
+// картинкой. Лидар, след, костмап и подписи точек остаются под окном: поверх
+// видео они мешали его смотреть (issue #5767).
+//
 // Палитра. Карта — голубой holo (0x44ddff), лидар — красный→зелёный.
 // Путь и цель — пурпурный (0xff4fd8): третий цвет, не спорящий ни с
 // картой, ни со сканом. След — бледно-сиреневый и гаснет к хвосту: он
@@ -22,6 +30,7 @@
 import * as THREE from "three";
 import type { SceneXz } from "../nav/nav_frames";
 import { buildRibbon } from "../nav/ribbon";
+import { PLAIN_VIEW, applyView, type WorldView } from "../nav/world_view";
 import { createCostmapOverlay, type CostmapOverlayHandle } from "./costmap_overlay";
 import { createWaypointMarks, type WaypointMarksHandle } from "./waypoint_marks";
 import { createCeilingTagMarks, type CeilingTagMarksHandle } from "./ceiling_tag_marks";
@@ -50,6 +59,20 @@ export const NAV_CANCEL_POS = { x: 0, y: 0.75, z: -1.2 } as const;
 export const NAV_CANCEL_SIZE = { width: 0.56, height: 0.14 } as const;
 /** Высота глаз оператора — кнопка развёрнута нормалью к ним. */
 const NAV_CANCEL_EYE_Y = 1.6;
+
+/** Полуширина лент на полу, м. */
+const PATH_HALF_WIDTH_M = 0.025;
+const PATH_GLOW_HALF_WIDTH_M = 0.1;
+const LOCAL_PATH_HALF_WIDTH_M = 0.035;
+const TRAIL_HALF_WIDTH_M = 0.03;
+
+/**
+ * Порядок отрисовки пути, цели и прицела поверх экрана-окна (вид «глазами робота»): выше картинки камеры с её рамками
+ * (13,2…13,25, `wing_render_order.ts`), ниже вкладки «ПЛАН ЭТАЖА» (13,5). Между собой порядок тот же, что на полу.
+ */
+export function orderOverWindow(floorOrder: number): number {
+  return 13.3 + (floorOrder - 7) * 0.04;
+}
 
 export interface NavPin {
   point: SceneXz;
@@ -80,6 +103,8 @@ export interface NavOverlayHandle {
   setGoal(pin: NavPin | null): void;
   setPreview(pin: NavPin | null): void;
   setReticle(p: SceneXz | null): void;
+  /** Вид пола (issue #5796): толщина лент, размер пинов, место костмапа и что рисуется поверх экрана-окна. */
+  setView(view: WorldView): void;
   setCancelVisible(visible: boolean): void;
   isCancelVisible(): boolean;
   dispose(): void;
@@ -155,13 +180,15 @@ function createPin(color: number, opacity: number): THREE.Group {
   return pin;
 }
 
-function placePin(pin: THREE.Group, p: NavPin | null): void {
+/** Пин растёт вместе с полом, а его кольцо остаётся на высоте слоя: приподнятое, оно съехало бы с точки цели. */
+function placePin(pin: THREE.Group, p: NavPin | null, scale: number): void {
   if (!p) {
     pin.visible = false;
     return;
   }
-  pin.position.set(p.point.x, 0, p.point.z);
+  pin.position.set(p.point.x, GOAL_Y * (1 / scale - scale), p.point.z);
   pin.rotation.y = p.rotY;
+  pin.scale.setScalar(scale);
   pin.visible = true;
 }
 
@@ -249,8 +276,33 @@ export function createNavOverlay(): NavOverlayHandle {
   const cancel = createCancelButton();
   object.add(cancel.mesh);
 
+  /** Во сколько раз увеличен пол: ленты и пины шире, а высоты над полом меньше во столько же раз. */
+  let scale = PLAIN_VIEW.scale;
+  /** Путь, цель и прицел с их порядком на полу: в окне «глазами робота» они рисуются поверх картинки. */
+  const overWindow: { mesh: THREE.Object3D; floorOrder: number }[] = [
+    pathGlow,
+    pathCore,
+    localPath,
+    ...goalPin.children,
+    ...previewPin.children,
+    reticle
+  ].map((mesh) => ({ mesh, floorOrder: mesh.renderOrder }));
+
+  function layRibbon(mesh: THREE.Mesh, pts: readonly SceneXz[], halfWidth: number, y: number): void {
+    applyRibbon(mesh, pts, halfWidth * scale, y / scale);
+  }
+
+  function setView(view: WorldView): void {
+    scale = view.scale;
+    applyView(costmap.object, view);
+    reticle.scale.setScalar(scale);
+    for (const { mesh, floorOrder } of overWindow) {
+      mesh.renderOrder = scale === PLAIN_VIEW.scale ? floorOrder : orderOverWindow(floorOrder);
+    }
+  }
+
   function setTrail(pts: readonly TrailVertex[]): void {
-    applyRibbon(trail, pts, 0.03, TRAIL_Y);
+    layRibbon(trail, pts, TRAIL_HALF_WIDTH_M, TRAIL_Y);
     if (!trail.visible) return;
     // RGBA на вершину: альфа = свежесть, две вершины на точку.
     const colors = new Float32Array(pts.length * 2 * TRAIL_COLOR_ITEM_SIZE);
@@ -286,21 +338,22 @@ export function createNavOverlay(): NavOverlayHandle {
     waypoints,
     ceilingTags,
     setPath(pts) {
-      applyRibbon(pathCore, pts, 0.025, PATH_Y);
-      applyRibbon(pathGlow, pts, 0.1, PATH_Y - 0.001);
+      layRibbon(pathCore, pts, PATH_HALF_WIDTH_M, PATH_Y);
+      layRibbon(pathGlow, pts, PATH_GLOW_HALF_WIDTH_M, PATH_Y - 0.001);
     },
     isPathVisible: () => pathCore.visible,
     setLocalPath(pts) {
-      applyRibbon(localPath, pts, 0.035, LOCAL_PATH_Y);
+      layRibbon(localPath, pts, LOCAL_PATH_HALF_WIDTH_M, LOCAL_PATH_Y);
     },
     isLocalPathVisible: () => localPath.visible,
     setTrail,
-    setGoal: (pin) => placePin(goalPin, pin),
-    setPreview: (pin) => placePin(previewPin, pin),
+    setGoal: (pin) => placePin(goalPin, pin, scale),
+    setPreview: (pin) => placePin(previewPin, pin, scale),
     setReticle(p) {
       reticle.visible = p !== null;
-      if (p) reticle.position.set(p.x, GOAL_Y, p.z);
+      if (p) reticle.position.set(p.x, GOAL_Y / scale, p.z);
     },
+    setView,
     setCancelVisible(visible) {
       cancel.mesh.visible = visible;
     },

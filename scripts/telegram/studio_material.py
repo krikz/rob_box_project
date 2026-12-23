@@ -99,7 +99,9 @@ class Gate:
     def _run(self, cmd: list) -> tuple:
         self.calls += 1
         try:
-            done = self.runner(cmd, capture_output=True, text=True, timeout=self.timeout, check=False)
+            done = self.runner(
+                cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=self.timeout, check=False
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, "", f"{type(exc).__name__}"
         if done.returncode != 0:

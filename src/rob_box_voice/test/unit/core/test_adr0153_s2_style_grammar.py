@@ -1,5 +1,5 @@
-"""ADR-0153 S2 — synthwave и chiptune выбирает грамматика роутера (код): «синтвейв сет на тему X» →
-``dj_set(style=synthwave)``, «8-битный/восьмибитный сет» → ``dj_set(style=chiptune)``.
+"""ADR-0153 S2 — слова synthwave и chiptune узнаёт грамматика медиакоманд: «синтвейв сет на тему X» → стиль
+``synthwave``, «8-битный/восьмибитный сет» → ``chiptune``.
 
 «8-бит», «8битный» (#3476/#3492) по-прежнему не тема сета — и теперь выбирают стиль chiptune.
 """
@@ -8,16 +8,14 @@ from __future__ import annotations
 
 import pytest
 
-from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState
-
-V2 = MediaRouter()
+from rob_box_voice.core.media_command_grammar import MediaCommand, MediaIntent, parse_media_command
 
 
-def _dj_args(text: str):
-    plan = V2.route(text, MediaState())
-    assert plan is not None and [c.name for c in plan.tool_calls] == ["dj_set"], text
-    return plan.tool_calls[0].arguments
+def _set_command(text: str) -> MediaCommand:
+    """Разбор заказа сета: фраза покрыта грамматикой целиком либо в ней названа тема."""
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.DJ and (command.closed or command.set_theme), command
+    return command
 
 
 @pytest.mark.parametrize("text,style,theme", [
@@ -32,10 +30,8 @@ def _dj_args(text: str):
     ("включи диджей сет на тему космос в стиле синтвейв", "synthwave", "космос"),
 ])
 def test_style_words_start_a_set_of_the_style_and_stay_out_of_the_theme(text, style, theme):
-    command = parse_media_command(text)
-    assert command.intent is MediaIntent.DJ and command.style == style, command
-    args = _dj_args(text)
-    assert args["action"] == "start" and args["style"] == style and args.get("theme") == theme
+    command = _set_command(text)
+    assert command.style == style and command.set_theme == (theme or ""), command
 
 
 def test_eight_bit_dj_persona_phrase_picks_chiptune():

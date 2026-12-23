@@ -5,6 +5,9 @@
 // мимо него (скрипт стенда, тул из Telegram, план мостика), или цель, которую Nav2 ещё ведёт после того, как диалог
 // свою закрыл, там не видна. Консоль смотрит на сам Nav2 и называет цель именем точки реестра у конца пути.
 
+/** Поездка без вестей от консоли дольше этого — уже не факт: весть идёт раз в секунду, пока цель в работе. */
+export const NAV_ACTIVITY_STALE_MS = 5000;
+
 export interface NavActivity {
   active: boolean;
   /** Имя точки реестра у конца пути; null — рядом точки нет или путь ещё не пришёл. */
@@ -44,14 +47,24 @@ function metres(value: number): string {
   return `${value.toFixed(1).replace(".", ",")} м`;
 }
 
+/** Куда едет: «→ холл», без имени точки — «к точке на карте». */
+function heading(activity: NavActivity): string {
+  return activity.target !== null ? `→ ${activity.target}` : "к точке на карте";
+}
+
+/** Поездка на панели «КАРТА»: «ЕДЕТ → холл · 4,2 м». */
+export function rideText(activity: NavActivity): string {
+  const head = `ЕДЕТ ${heading(activity)}`;
+  return activity.distanceM !== null ? `${head} · ${metres(activity.distanceM)}` : head;
+}
+
 /**
  * Строка «ИСПОЛНЯЕТСЯ» на «ГОЛОВЕ»: «▶ едет → холл · 4,2 м · 35 с · от диалога». Без имени точки — «к точке на карте».
  * `since` — уже готовая подпись длительности, `who` — чья цель (пусто — не писать); цели нет — null.
  */
 export function navActivityLine(activity: NavActivity | null, since: string, who = ""): string | null {
   if (activity === null || !activity.active) return null;
-  const where = activity.target !== null ? `→ ${activity.target}` : "к точке на карте";
-  const parts = [`▶ едет ${where}`];
+  const parts = [`▶ едет ${heading(activity)}`];
   if (activity.distanceM !== null) parts.push(metres(activity.distanceM));
   parts.push(since);
   if (who) parts.push(who);

@@ -3,15 +3,17 @@
 Программа Renardo трека — сотни килобайт списков нот; показывать её нельзя. Здесь — короткая «карточка кода» трека:
 строка на плеер деки в виде лайвкод-строки FoxDot (``p1 >> jbass(rolling8)``): ударные — рисунок такта первого дропа
 (``x`` удар, ``X`` акцент, ``.`` пауза), бас и пэд — синт и рисунок, лид — синт и хук, слои — файл. На смене вариации
-показывается только то, что изменилось (:func:`changed_lines`): это и есть «правка кода» на ходу.
+показывается только то, что изменилось (:func:`changed_lines`): это и есть «правка кода» на ходу. Строка слоя, который
+человек убрал («убери бас»), закомментирована — так его глушит и лайвкодер.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, FrozenSet, Mapping, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
 from rob_box_music.arrange.mix import level_amp
+from rob_box_music.model import BEATS_PER_BAR, sounding
 
 #: Порядок строк карточки: ударные, низ, гармония, мелодия, слои.
 ROLE_ORDER: Tuple[str, ...] = ("kick", "hats", "clap", "bass", "pad", "lead", "sample", "loop", "fx")
@@ -27,6 +29,12 @@ def _first_drop_bar(track: Any) -> int:
             return bar
         bar += sec.bars
     return 0
+
+
+def bar_at(track: Any, beat: float, start_beat: float) -> int:
+    """Такт формы трека (0 — первый), который звучит на доле клока ``beat``: форма встала на долю ``start_beat`` и идёт
+    по кругу."""
+    return int((beat - start_beat + 1e-6) // BEATS_PER_BAR) % track.form.bars_total
 
 
 def section_at(track: Any, bar: int) -> Optional[str]:
@@ -62,15 +70,21 @@ def _body(track: Any, role: str, part: Any, drop: int) -> str:
     return f"loop('{part.synth_or_sample}')"
 
 
+def _heard(track: Any) -> FrozenSet[str]:
+    """Роли, которые слышно хоть в одной секции: убранный человеком слой не слышно нигде (``layers.with_layers``)."""
+    return frozenset().union(*(sounding(track, i) for i in range(len(track.form.sections))))
+
+
 def code_lines(track: Any, slots: Optional[Mapping[str, str]] = None) -> Tuple[str, ...]:
-    """Карточка кода трека: ``Clock.bpm`` и строка на каждую звучащую роль (:data:`ROLE_ORDER`); имя плеера — слот
-    деки из ``slots`` (``Program.slots``: роль → плеер), без него — имя роли."""
-    drop = _first_drop_bar(track)
+    """Карточка кода трека: ``Clock.bpm`` и строка на каждую роль (:data:`ROLE_ORDER`), убранный слой — комментарием;
+    имя плеера — слот деки из ``slots`` (``Program.slots``: роль → плеер), без него — имя роли."""
+    drop, heard = _first_drop_bar(track), _heard(track)
     lines = [f"Clock.bpm = {track.bpm}"]
     for role in ROLE_ORDER:
         part = track.parts.get(role)
         if part is not None:
-            lines.append(f"{(slots or {}).get(role, role)} >> {_body(track, role, part, drop)}")
+            mute = "" if role in heard else "# "
+            lines.append(f"{mute}{(slots or {}).get(role, role)} >> {_body(track, role, part, drop)}")
     return tuple(lines)
 
 
@@ -80,4 +94,4 @@ def changed_lines(before: Sequence[str], after: Sequence[str]) -> Tuple[str, ...
     return tuple(line for line in after if line not in old)
 
 
-__all__ = ["ROLE_ORDER", "changed_lines", "code_lines", "drum_bar", "section_at"]
+__all__ = ["ROLE_ORDER", "bar_at", "changed_lines", "code_lines", "drum_bar", "section_at"]

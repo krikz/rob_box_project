@@ -553,8 +553,9 @@ class ContainerStatusTool(MCPTool):
         restart_q = (
             f'sum by (name) (kube_pod_container_status_restarts_total{{{container_filter}}})'
         )
+        # Окно 2m — четыре опроса: Prometheus спрашивает робота раз в 30 с (ADR-0180).
         cpu_q = (
-            f'sum by (name) (rate(container_cpu_usage_seconds_total{{{container_filter}}}[1m]))'
+            f'sum by (name) (rate(container_cpu_usage_seconds_total{{{container_filter}}}[2m]))'
         )
         mem_q = (
             f'sum by (name) (container_memory_usage_bytes{{{container_filter}}})'

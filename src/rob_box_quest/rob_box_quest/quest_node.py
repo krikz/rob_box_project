@@ -67,6 +67,7 @@ from rob_box_core.speech_segmentation import (
 from .core.nav_goal import NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
 from .core.service_watch import ServiceWatch
+from .core.static_frames import StaticFrames, subscribe_static_frames  # noqa: E402
 from .core.tars_status import TarsStatusRelay, tars_voice  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
@@ -74,6 +75,7 @@ from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
 from .core.observe_feed import ObserveRelay  # noqa: E402
+from .core.music_code_feed import MusicCodeRelay  # noqa: E402
 from .core.hil_state import HilStateRelay  # noqa: E402
 from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
@@ -98,6 +100,7 @@ from .type_watcher import TypeWatcher
 from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
 from .dock_bridge import create_dock_bridge  # noqa: E402
+from .robot_halt import create_robot_halt  # noqa: E402
 from .drive_goals import DriveGoals, report_dock_service  # noqa: E402
 from .core.dock import DEFAULT_DOCK_ID, DEFAULT_DOCK_TYPE  # noqa: E402
 from .streams.nav_path import (  # noqa: E402
@@ -511,7 +514,11 @@ class QuestBridge:
         self._map_png_encoded_ts: float = 0.0
         self._map_png_sent_ts: float = 0.0
         # lidar_2d: скан кодирует и отдаёт LidarScanRelay; битый скан он пропускает, узел не падает.
-        self._lidar_relay = LidarScanRelay(lambda payload: self.publish_frame("lidar_2d", payload))
+        # Курс лидара на корпусе — из /tf_static (подписку заводит узел): на роботе лидар повёрнут на −7,7° (#6715).
+        self.static_frames = StaticFrames()
+        self._lidar_relay = LidarScanRelay(
+            lambda payload: self.publish_frame("lidar_2d", payload), self.static_frames.yaw_of
+        )
         # ── AV-27 voices-cache ────────────────────────────────────────────
         # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node издаёт список вслед за каждым
         # provider_state (старт, смена провайдера или голоса, удачная реплика); по расписанию не повторяет.
@@ -583,9 +590,9 @@ class QuestBridge:
     def publish_emergency(self) -> None:
         """Edge-triggered: ОДИН Twist в cmd_vel_emergency + ОДИН WARNING.
 
-        twist_mux видит timeout 0.1 с на cmd_vel_emergency (priority 255)
-        → effective cmd_vel = 0, держится до нового feed() или reset().
-        Повторные вызовы до reset() — no-op (анти-спам в логах и по сети).
+        Один ноль держит twist_mux 0.1 с (timeout cmd_vel_emergency, priority 255) — это рывок тормоза, а не
+        остановка: свои цели снимает emergency_stop(), чужую поездку — robot_halt (зовёт сервер).
+        Повторные вызовы до feed_client_alive() — no-op (анти-спам в логах и по сети).
         """
         if self._emergency_published:
             return
@@ -2003,6 +2010,20 @@ class QuestNode(Node):
             CompressedImage, "/perception/observe/mosaic", self._observe.on_mosaic, 2
         )
         self._observe_timer = self.create_timer(1.0, self._observe.on_timer)
+        # issue #6949 (Ж4) — панель «КОД»: карточка кода играющего трека («защёлкнутая», на старте и на каждой смене
+        # вариации) и снимок плеера сводятся в событие music_code (core/music_code_feed.py). Музыки нет — событий нет.
+        self._music_code = MusicCodeRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda: tuple(self.ws_server._sessions),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._music_code_sub = self.create_subscription(
+            String, "/voice/music/code", self._music_code.on_code, _tars_latched
+        )
+        self._music_code_state_sub = self.create_subscription(
+            String, "/voice/music/state", self._music_code.on_state, _tars_latched
+        )
+        self._music_code_timer = self.create_timer(1.0, self._music_code.on_timer)
         # ADR-0178 §4 (Э2) — «замок HIL»: робот на стенде, колёса стоят, руль и цели идут в симулятор. Узел сима шлёт
         # /hil/state раз в 2 с, пока стенд включён — клиентам событием hil_state (core/hil_state.py).
         self._hil_state = HilStateRelay(
@@ -2312,6 +2333,7 @@ class QuestNode(Node):
         )
         # Replace NoOpBridge на реальный (после создания обоих).
         self.ws_server.bridge = self.bridge
+        self._tf_static_sub = subscribe_static_frames(self, self.bridge.static_frames)
         # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
         # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
         self.bridge.faces = self.faces
@@ -2333,6 +2355,8 @@ class QuestNode(Node):
             dock_id=str(self.get_parameter("dock_id").value),
             dock_type=str(self.get_parameter("dock_type").value),
         )
+        # «СТОП» и «ОТМЕНА» мостика останавливают и чужую поездку; зовёт их сервер (robot_halt.halt_robot).
+        self.bridge.robot_halt = create_robot_halt(self)
         # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
         # целей нет.
         self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)
@@ -2413,7 +2437,9 @@ class QuestNode(Node):
         # на роботе — base_controller, IMU, camera_link), и каждый tf-кадр
         # пробуждал rclpy executor на этой ноде + пересобирал WaitSet на
         # rmw_zenoh. Получался busy-loop в покое: ~62% одного ядра (см. py-spy
-        # top из issue #2618). Теперь лёгкая подписка только на
+        # top из issue #2618). ``/tf`` узел не читает и сейчас; защёлкнутый ``/tf_static`` —
+        # отдельной подпиской, пара сообщений на старте (core/static_frames.py).
+        # Поза — лёгкая подписка только на
         # ``/rtabmap/localization_pose`` (PoseWithCovarianceStamped, ~1 Гц при стоящем
         # роботе, эпизодически чаще при SLAM-локализации). Подход зеркалит
         # fix в rob_box_mcp_tools/mcp_server.py e90f8a4ff (там — /odom;

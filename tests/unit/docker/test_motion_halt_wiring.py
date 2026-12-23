@@ -10,6 +10,7 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[3]
@@ -19,6 +20,8 @@ NAV_BEHAVIORS = REPO / "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/nav_behavi
 LOCALIZATION_GUARD = REPO / "src/rob_box_teleop/rob_box_teleop/localization_guard_runner.py"
 COMMAND_NODE = REPO / "src/rob_box_voice/rob_box_voice/command_node.py"
 VOICE_PACKAGE = REPO / "src/rob_box_voice/package.xml"
+CONSOLE_HALT = REPO / "src/rob_box_quest/rob_box_quest/robot_halt.py"
+CONSOLE_PACKAGE = REPO / "src/rob_box_quest/package.xml"
 
 #: Плагины ``behavior_server``, которые робота не двигают.
 STANDING_BEHAVIORS = {"wait"}
@@ -86,8 +89,9 @@ def test_docking_is_stopped_before_the_trip_it_drives():
         assert _motion_actions()[:2] == ("dock_robot", "undock_robot")
 
 
-def test_the_voice_stop_goes_through_the_shared_halt():
-    node = COMMAND_NODE.read_text(encoding="utf-8")
-    assert "from rob_box_nav_common.motion_halt import MotionHalt" in node
-    assert "_action/cancel_goal" not in node, "своего списка отмен у «стой» нет - только MOTION_ACTIONS"
-    assert "<exec_depend>rob_box_nav_common</exec_depend>" in VOICE_PACKAGE.read_text(encoding="utf-8")
+@pytest.mark.parametrize("node, package", [(COMMAND_NODE, VOICE_PACKAGE), (CONSOLE_HALT, CONSOLE_PACKAGE)])
+def test_the_voice_and_the_console_stop_through_the_shared_halt(node, package):
+    code = node.read_text(encoding="utf-8")
+    assert "from rob_box_nav_common.motion_halt import MotionHalt" in code
+    assert "_action/cancel_goal" not in code, "своего списка отмен у «стой» нет - только MOTION_ACTIONS"
+    assert "<exec_depend>rob_box_nav_common</exec_depend>" in package.read_text(encoding="utf-8")

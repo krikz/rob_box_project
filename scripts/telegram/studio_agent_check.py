@@ -8,11 +8,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import channel_lib as lib  # noqa: E402
 
+NO_MEDIA = "none"  # «убери картинку»: словом, а не пустым полем — пустое значит «медиа не менял»
+
+
+def media_name(data: dict, root: Path) -> str:
+    """Медиа поста от каталога задачи ``root``. Не названо — остаётся медиа черновика, который пост заменяет."""
+    name = str(data.get("media") or "").strip()
+    if name:
+        return "" if name == NO_MEDIA else name
+    replaces = str(data.get("replaces") or "").strip()
+    copies = sorted((root / "in" / "drafts").glob("*"))
+    return next((f"in/drafts/{copy.name}" for copy in copies if replaces and copy.stem == replaces), "")
+
 
 def problems(post_path: Path) -> list:
     data = json.loads(post_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return ["post.json — не объект {…}"]
     body = str(data.get("body_html") or "")
-    media = str(data.get("media") or "")
+    media = media_name(data, post_path.parent.parent)
     media_path = None
     if media:
         media_path = Path(media) if media.startswith("/") else post_path.parent.parent / media

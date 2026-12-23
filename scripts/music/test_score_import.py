@@ -18,7 +18,7 @@ import pytest
 pytest.importorskip("music21")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from music21 import key, meter, note, stream, tempo  # noqa: E402
+from music21 import key, meter, note, stream, tempo, tie  # noqa: E402
 
 import score_import as si  # noqa: E402
 from rob_box_music import material as mt  # noqa: E402
@@ -191,6 +191,71 @@ def test_chord_degrees_come_from_the_score_not_a_template(tmp_path):
     assert roots[0] == (0.0, 0) and (8.0, 5) in roots and (12.0, 7) in roots  # F на 3-м такте, G на 4-м
 
 
+def _roll(rows, ts="4/4"):
+    """Партия из тактов «C5/4 …» (высота/длина в четвертях); «C5~» — лига дальше, «~C5» — её конец."""
+    part = stream.Part()
+    for number, row in enumerate(rows, start=1):
+        measure = stream.Measure(number=number)
+        if number == 1:
+            measure.append(meter.TimeSignature(ts))
+        for pitch, length in (one.split("/") for one in row.split()):
+            tone = note.Note(pitch.strip("~"), quarterLength=float(length))
+            if "~" in pitch:
+                tone.tie = tie.Tie("start" if pitch.endswith("~") else "stop")
+            measure.append(tone)
+        part.append(measure)
+    return part
+
+
+def test_tied_note_is_one_note_in_the_melody_and_in_the_bass(tmp_path):
+    """Лига через тактовую черту: нота берётся один раз, а не на каждой доле заново."""
+    tune = _roll(["C5/2 E5~/2", "~E5/2 D5/2", "C5/2 G5/2", "E5/2 D5/2"] * 2)
+    bass = _roll(["C2~/4", "~C2/4", "F2/4", "G2/4"] * 2)
+    material, _info = _build(_write(tmp_path, "tied.musicxml", [tune, bass]))
+    assert [(e.beat, e.midi, e.dur_beats) for e in material.melody[:3]] == [
+        (0.0, 72, 2.0), (2.0, 76, 4.0), (6.0, 74, 2.0)]
+    assert [(e.beat, e.midi, e.dur_beats) for e in material.bass[:2]] == [(0.0, 36, 8.0), (8.0, 41, 4.0)]
+
+
+def test_long_melody_note_is_not_cut_by_the_accompaniment_below_it(tmp_path):
+    """Пока верхняя нота тянется, то, что вступает ниже, — сопровождение; нота выше — уже мелодия."""
+    tune = _roll(["E5/3 F5/1", "G5/2 E5/2", "D5/3 E5/1", "C5/4"] * 2)
+    under = _roll(["C4/1 G4/1 C4/1 G4/1"] * 8)
+    material, _info = _build(_write(tmp_path, "held.musicxml", [tune, under]))
+    assert [e.midi for e in material.melody] == [76, 77, 79, 76, 74, 76, 72] * 2
+
+
+def test_melody_goes_on_under_a_pedal_note_longer_than_a_bar(tmp_path):
+    pedal = _roll(["C6~/4", "~C6/4"] * 4)
+    tune = _roll(["C5/1 D5/1 E5/1 G5/1"] * 8)
+    material, _info = _build(_write(tmp_path, "pedal.musicxml", [pedal, tune]))
+    assert [(e.beat, e.midi) for e in material.melody[:6]] == [
+        (0.0, 84), (4.0, 72), (5.0, 74), (6.0, 76), (7.0, 79), (8.0, 84)]
+
+
+def test_fifth_without_a_third_takes_the_third_of_the_key(tmp_path):
+    """Квинты гитары в роке: ля минор — это Am, F, C, G, а не A, F, C, G: терция ничьей — из лада пьесы."""
+    tune = _roll(["A4/1 C5/1 B4/1 A4/1", "E5/2 A4/2", "C5/1 B4/1 A4/1 G4/1", "A4/4"] * 2)
+    low, high = _roll(["A2/4"] * 8), _roll(["E3/4"] * 8)
+    material, _info = _build(_write(tmp_path, "fifths.musicxml", [tune, high, low]))
+    assert (material.key.root, material.key.mode) == (9, "minor")
+    assert {(c.root_pc, c.quality) for c in material.chords if c.root_pc == 9} == {(9, "min")}
+    assert si.best_triad({9: 4.0, 4: 4.0}, None, [9, 11, 0, 2, 4, 5, 7]) == (9, 0, 4)
+    assert si.best_triad({9: 4.0, 4: 4.0}, None) == (9, 1, 4)  # лад неизвестен — мажор, как раньше
+
+
+def test_bar_split_by_a_repeat_sign_is_one_bar(tmp_path):
+    """Реприза с затактом делит такт 4/4 на 3 + 1 доли: участок на нём не рвётся, такты идут подряд."""
+    rows = ["C5/1 D5/1 E5/1 G5/1"] * 3 + ["E5/1 D5/1 C5/1", "G4/1"] + ["C5/1 E5/1 G5/1 E5/1"] * 3
+    tune = _roll(rows)
+    before, after = list(tune.getElementsByClass("Measure"))[3:5]
+    before.paddingRight, after.paddingLeft = 1.0, 3.0  # иначе music21 при записи дольёт такты паузами
+    material, info = _build(_write(tmp_path, "split.musicxml", [tune]))
+    assert (info["bars_used"], len(material.melody)) == (7, 28)
+    assert [(e.beat, e.midi) for e in material.melody[12:17]] == [
+        (12.0, 76), (13.0, 74), (14.0, 72), (15.0, 67), (16.0, 72)]
+
+
 # ── пакет, лицензии, индекс ────────────────────────────────────────────────────────────────────────────────────
 
 def test_local_file_without_license_is_refused_not_accepted_as_is(tmp_path):
@@ -259,12 +324,12 @@ def test_score_source_is_linked_to_the_work_as_a_proposal_only(tmp_path):
 # ── голоса партий (#3526) ──────────────────────────────────────────────────────────────────────────────────────
 
 def test_inner_part_voice_is_kept_and_a_part_repeating_the_bass_is_not(tmp_path):
-    """Мотив внутренней партии общий skyline видит только на слабых долях — он идёт в материал голосом партии. Верхняя
-    партия — тоже голос: её ноты в мелодии есть, но мелодию прошивают ноты внутренней, и линией верха она не стала.
-    Нижняя партия повторяет бас — её нет."""
+    """Мотив внутренней партии в мелодии не слышен: над ним тянется верхняя — он идёт в материал голосом партии. Верхняя
+    партия — сама мелодия, нижняя повторяет бас: их среди голосов нет."""
     material, _info = _build(inner_theme(tmp_path))
-    assert [v.name for v in material.voices] == ["part:0", "part:1"]
-    assert [e.midi for e in material.voices[1].events][:8] == [67, 69, 71, 72, 74, 72, 71, 69]
+    assert [v.name for v in material.voices] == ["part:1"]
+    assert [e.midi for e in material.voices[0].events][:8] == [67, 69, 71, 72, 74, 72, 71, 69]
+    assert {(e.midi, e.dur_beats) for e in material.melody} == {(76, 2.0)}
     assert mt.from_json(mt.to_json(material)) == material
 
 

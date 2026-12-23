@@ -4,9 +4,9 @@
 # одного nav2: docker compose up -d --no-deps nav2). Пусто — скорость из nav2_params.yaml, как до 20.12.
 #
 # Что меняется — только ход вперёд и его разгон/торможение:
-#   оба DWB (FollowPath и FollowPathBackUp — блоки не настраивают порознь, см. nav2_params.yaml): max_vel_x и
-#   max_speed_xy 0.25; acc_lim_x и decel_lim_x — пропорционально, как было 0.15 при 0.15. Торможение DWB с 0.25 —
-#   0.125 м, короче стоп-зоны защиты 0.20 (с −0.15 было бы 0.21 м — длиннее её);
+#   все три DWB (FollowPath, FollowPathBackUp, FollowPerson — блоки не настраивают порознь, см. nav2_params.yaml):
+#   max_vel_x и max_speed_xy 0.25; acc_lim_x и decel_lim_x — пропорционально, как было 0.15 при 0.15. Торможение
+#   DWB с 0.25 — 0.125 м, короче стоп-зоны защиты 0.20 (с −0.15 было бы 0.21 м — длиннее её);
 #   сглаживатель — потолок и разгон по x 0.30: на 0.05 шире DWB, как 0.20 при 0.15, скорость он не режет.
 # Не меняется: ход назад (min_vel_x −0.1), разворот (max_vel_theta из nav2_params.yaml — 0.3 с #6783, разворот на
 # месте в пороге сторожа), отъезды и развороты поведений, торможение сглаживателя −0.5.
@@ -24,6 +24,11 @@ controller_server:
       acc_lim_x: 0.25
       decel_lim_x: -0.25
     FollowPathBackUp:
+      max_vel_x: 0.25
+      max_speed_xy: 0.25
+      acc_lim_x: 0.25
+      decel_lim_x: -0.25
+    FollowPerson:
       max_vel_x: 0.25
       max_speed_xy: 0.25
       acc_lim_x: 0.25

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "L: Architecture Audit run 50964920205 (2026-12-22, набор №7 `1eac5f32f`, Main Pi nav2 container)",
-  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой. 22.12.2026 (#6302, набор №7): файл пересобран с прогона 50964920205 — прежний снимок 28.09 устарел на 52 находки. /voice/speech/request и /voice/expression/request внесены после #6875 (писатель-клиент: client: true в ownership.yml). 23.12.2026 (набор №13, прогон 51284227920): dead_output /voice/music/code — код живого сета (#6949), читателями станут мостик площадки и шлем; ключ снять вместе с записью в scripts/lint/seam_allowlist.json.",
+  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой. 22.12.2026 (#6302, набор №7): файл пересобран с прогона 50964920205 — прежний снимок 28.09 устарел на 52 находки. /voice/speech/request и /voice/expression/request внесены после #6875 (писатель-клиент: client: true в ownership.yml).",
   "known": [
     {
       "key": "dead_input|/avatar/alone_mode|",
@@ -173,10 +173,6 @@
     },
     {
       "key": "dead_output|/voice/expression/event|",
-      "scope": "repo"
-    },
-    {
-      "key": "dead_output|/voice/music/code|",
       "scope": "repo"
     },
     {

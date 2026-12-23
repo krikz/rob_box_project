@@ -1,8 +1,7 @@
 """Issue #3455 — «сыграй интерстеллар сэт»: слово «сет/сэт» без «диджей» — DJ-сет с темой, решает грамматика.
 
 Живой прогон 06.10 06:56Z: «сыграй интерстеллар сэт» → ``play_named('интерстеллар сэт')`` → мимо базы мелодий →
-LLM. Поведение: фраза → интент, тема и аргументы ``dj_set``; заказ по имени, смена темы посреди сета и стиль —
-как были.
+LLM. Поведение: фраза → интент, тема и стиль сета; заказ по имени и смена темы посреди сета — как были.
 """
 
 from __future__ import annotations
@@ -10,15 +9,6 @@ from __future__ import annotations
 import pytest
 
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.media_router import MediaRouter, MediaState
-
-V2 = MediaRouter()
-
-
-def _dj_args(text: str, media: MediaState = MediaState()):
-    plan = V2.route(text, media)
-    assert plan is not None and [c.name for c in plan.tool_calls] == ["dj_set"], text
-    return plan.tool_calls[0].arguments
 
 
 @pytest.mark.parametrize("text,theme", [
@@ -34,31 +24,27 @@ def _dj_args(text: str, media: MediaState = MediaState()):
     ("включи диджей сэт на тему космос", "космос"),
     ("сыграй dj set про космос", "космос"),
 ])
-def test_set_word_starts_a_dj_set_with_the_theme(text, theme):
+def test_set_word_is_a_dj_set_with_the_theme(text, theme):
     command = parse_media_command(text)
     assert command.intent is MediaIntent.DJ and command.set_theme == theme
-    assert _dj_args(text) == {"action": "start", "theme": theme}
+    assert (command.set_persona, command.style, command.tracks) == ("", "", 0)
 
 
 @pytest.mark.parametrize("text", ["включи сэт", "поставь сетик", "давай сет", "сэт"])
-def test_set_word_without_theme_starts_a_set(text):
-    assert _dj_args(text) == {"action": "start"}
+def test_set_word_without_theme_is_a_closed_set_order(text):
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.DJ and command.closed
+    assert (command.persona, command.set_theme, command.style, command.tracks) == ("", "", "", 0)
 
 
-def test_live_phrase_says_code_phrase_only_after_started():
-    plan = V2.route("сыграй интерстеллар сэт", MediaState())
-    assert plan.confirm_started and plan.say_ok == "Включаю диджей-сет. Тема — интерстеллар."
-
-
-def test_style_word_goes_to_style_not_theme():
+@pytest.mark.parametrize("text,theme", [
+    ("сыграй рейв интерстеллар сэт", "интерстеллар"),
+    ("рейв на тему космос", "космос"),
+])
+def test_style_word_goes_to_style_not_theme(text, theme):
     """#3453: «рейв» — стиль, в тему не попадает."""
-    assert _dj_args("сыграй рейв интерстеллар сэт") == {"action": "start", "theme": "интерстеллар", "style": "rave"}
-    assert _dj_args("рейв на тему космос") == {"action": "start", "theme": "космос", "style": "rave"}
-
-
-def test_set_word_mid_set_starts_new_themed_set():
-    playing = MediaState(music_playing=True, dj_enabled=True, dj_persona="диджей Вася")
-    assert _dj_args("сыграй интерстеллар сэт", playing)["theme"] == "интерстеллар"
+    command = parse_media_command(text)
+    assert command.intent is MediaIntent.DJ and (command.set_theme, command.style) == (theme, "rave")
 
 
 @pytest.mark.parametrize("text,name,themed", [

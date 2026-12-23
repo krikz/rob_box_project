@@ -94,16 +94,17 @@ def test_unsupported_names_what_the_engine_cannot_set_and_the_note_comes_from_co
 
 
 def test_brief_args_take_length_and_style_from_the_ask_and_the_known_styles_from_the_spec():
-    text, tracks, style, styles, note = brief_args(PROMPT, 3, "auto", None)
+    text, tracks, style, styles, note = brief_args(PROMPT, "auto", None)
     assert text == ASK and tracks is None, "числа из BPM/таблицы длиной сета не становятся"
     assert "124.5" in note
-    text, tracks, style, styles, note = brief_args(f"{ASK}, пять треков\n\n## STYLE\nСтиль синтвейв", None, "auto", None)
+    text, tracks, style, styles, note = brief_args(f"{ASK}, пять треков\n\n## STYLE\nСтиль синтвейв", "auto", None)
     assert tracks == 5 and style == "synthwave" and styles == ["synthwave"] and note == ""
     # стиль, названный в просьбе или самим вызовом, спецификация не перебивает
-    assert brief_args(f"{ASK}\n\n# S\nстиль синтвейв", None, "rave", None)[2] == "rave"
-    # короткая реплика и вызов без реплики - как были
-    assert brief_args(ASK, 7, "auto", ["club"]) == (ASK, 7, "auto", ["club"], "")
-    assert brief_args(None, None, None, None) == (None, None, None, None, "")
+    assert brief_args(f"{ASK}\n\n# S\nстиль синтвейв", "rave", None)[2] == "rave"
+    # короткая реплика и вызов без реплики - как были, длина - из слов человека
+    assert brief_args(ASK, "auto", ["club"]) == (ASK, None, "auto", ["club"], "")
+    assert brief_args(f"{ASK}, пять треков", "auto", ["club"]) == (f"{ASK}, пять треков", 5, "auto", ["club"], "")
+    assert brief_args(None, None, None) == (None, None, None, None, "")
 
 
 def test_dj_set_with_the_long_prompt_plays_the_short_theme_and_says_what_it_did_not_use():
@@ -143,6 +144,6 @@ def test_n605_dj_set_keeps_the_llm_theme_and_the_length_from_the_phrase(caplog):
 
     dj, _req = _tools(_rig())
     with caplog.at_level(logging.WARNING):
-        data = dj.execute(action="start", theme="ночная дискотека", heard_tracks=3, heard_text=N605).data
+        data = dj.execute(action="start", theme="ночная дискотека", heard_text=N605).data
     assert data["theme"] == "ночная дискотека" and data["tracks"] == 3
     assert not any("тема LLM не из текущей реплики" in r.getMessage() for r in caplog.records)

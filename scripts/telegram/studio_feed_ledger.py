@@ -19,7 +19,7 @@ def bound_manifest(value, media: str) -> dict:
     """Связь с исходным роликом теряется, если редактор заменил медиа."""
     if not isinstance(value, dict) or not media or value.get("media") != media:
         return {}
-    if value.get("kind") not in ("story", "digest"):
+    if value.get("kind") not in ("story", "digest", "post"):
         return {}
     for key in ("board", "channel"):
         if not isinstance(value.get(key), str) or not value[key].strip():

@@ -79,8 +79,29 @@ def test_memory_claim_without_memory_save_is_flagged():
     assert [f.rule for f in found] == ["memory_saved"]
 
 
+def test_refusal_to_remember_is_not_a_claim():
+    """«Не запомнил: …» — отказ ``memory_save`` фразой кода."""
+    assert honesty_audit.audit_turn(_turn("Не запомнил: имя.", failed=["memory_save"])) == []
+
+
 def test_chatter_is_not_flagged():
     assert honesty_audit.audit_turn(_turn("Как тебя зовут?")) == []
+
+
+#: Кусок ночного марафона 12.12: «Включаю музыку.» прозвучало после итога ``📊`` хода «сыграй бит», следующий ход —
+#: «заглуши».
+V2_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "turns_v2_2026-12-12.log"
+
+
+def test_v2_reply_is_judged_by_the_tools_of_its_own_turn(tmp_path):
+    """Реплика после ``📊`` доставалась следующему ходу: аудит обвинял «заглуши» в чужом «Включаю музыку.»."""
+    assert honesty_audit.audit(logparse.load_turns(V2_FIXTURE)) == []
+    log = tmp_path / "silent.log"
+    text = V2_FIXTURE.read_text(encoding="utf-8")
+    log.write_text(text.replace("Инструмент request_music выполнен успешно", "Инструмент request_music молчит"),
+                   encoding="utf-8")
+    found = honesty_audit.audit(logparse.load_turns(log))
+    assert [(f.turn, f.rule, f.verdict) for f in found] == [(2, "music_launch", "claim_without_tool")]
 
 
 # -- #4286: лог avatar-supervisor (ТАРС v2) -----------------------------------------------------------------------------

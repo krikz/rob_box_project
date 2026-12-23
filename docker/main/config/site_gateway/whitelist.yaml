@@ -31,6 +31,9 @@ to_robot:
   - /avatar/preview_voice
   - /avatar/voice_pipeline
   - /voice/sound/stop
+  # «СТОП» и «ОТМЕНА» мостика останавливают и чужую поездку (robot_halt.py): намерение «стой» — то же, что у голосового
+  # «стой»; одно сообщение в сотню байт на нажатие.
+  - /dialog/intent
 
 # Темы робота без истории: площадка получает сообщение, только если подписана в момент публикации.
 from_robot:
@@ -83,8 +86,13 @@ from_robot:
 # Сюда — только темы с маленькими сообщениями: ответ с историей zenoh шлёт без права на потерю, и большой
 # ответ в медленный линк задерживает издателя на роботе (ADR-0178 §2.4).
 from_robot_latched:
+  # Неподвижные кадры робота: курс лидара на корпусе (core/static_frames.py). На старте издателей, единицы КБ;
+  # подвижный /tf площадка не читает.
+  - /tf_static
   - /avatar/state
   - /voice/music/state
+  # Код играющего трека (#6949, Ж4): до десятка строк, на старте трека и раз в 16 тактов; сотни байт.
+  - /voice/music/code
   - /voice/llm_status
   - /voice/wake_words
   - /voice/tts/voices
@@ -116,6 +124,14 @@ services:
   # Экран «ЛИЦА» (ADR-0135, #6033): список лиц и снимок у владельца лиц (People.srv OP_LIST / OP_PHOTO) по нажатию
   # в шлеме; снимок ≤200 КБ одним ответом, вызовов в полёте не больше четырёх (faces_relay.py).
   - /perception/people
+  # «СТОП» и «ОТМЕНА» мостика, вторая дорога (robot_halt.py): отмена целей всех действий движения Nav2 — список
+  # MOTION_ACTIONS в rob_box_nav_common/motion_halt.py. Только отмена: поставить цель этим действиям площадка не может.
+  # Отмена navigate_to_pose покрыта самим действием ниже.
+  - /navigate_through_poses/_action/cancel_goal
+  - /follow_path/_action/cancel_goal
+  - /spin/_action/cancel_goal
+  - /drive_on_heading/_action/cancel_goal
+  - /backup/_action/cancel_goal
 
 # Действия робота, которые вызывает площадка.
 actions:
@@ -154,3 +170,4 @@ code_names:
   DOCK_ACTION_NAME: /dock_robot
   UNDOCK_ACTION_NAME: /undock_robot
   VOICES_TOPIC: /voice/tts/voices
+  INTENT_TOPIC: /dialog/intent

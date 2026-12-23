@@ -100,7 +100,14 @@ def report(kind: str, gateway: dict[str, tuple[str, ...]], site: dict[str, tuple
 def _run(command: list[str], timeout: float) -> str:
     try:
         completed = subprocess.run(  # noqa: S603 — команда собрана из аргументов оператора, без оболочки
-            command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
+            command,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise TableError(f"{' '.join(command[:3])} …: {error}") from error

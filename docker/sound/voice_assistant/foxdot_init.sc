@@ -42,6 +42,11 @@ var startupSynths = [
     "rave", "rhpiano", "saw", "scatter", "sinepad", "sitar",
     "soprano", "space", "square", "steeldrum", "strings", "subbass",
     "tb303", "tubularbell", "varsaw", "viola", "wobblebass",
+    // Лиды движка v2 (ядро 0.7.222, #6884). Палитра движка — код ядра, а не
+    // текст промпта, и тест промпта их не видел: 23.12 каждый третий живой
+    // chiptune и четвёртый synthwave получал отказ unknown_synth. Инвариант
+    // «палитра движка ⊆ прелоад» — test_critical_synths_cover_palette.py.
+    "rhodes", "triwave", "spark",
     // #2841: сэмпл-плеер лупов (renardo LoopPygenSynthDef, special_synthdefs.py).
     // Не тембр палитры, но compose_music(groove_loop=...) пишет `dN >> loop(...)`,
     // а валидатор синтов (#2838) верит только строкам "SynthDef in scsynth: X"

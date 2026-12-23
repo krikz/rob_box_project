@@ -42,16 +42,15 @@ SH = shutil.which("sh")
 needs_sh = pytest.mark.skipif(SH is None, reason="нет sh в PATH")
 
 
-def _load_generator():
-    spec = importlib.util.spec_from_file_location(
-        "render_site_gateway", REPO / "scripts" / "quest" / "render_site_gateway.py"
-    )
+def _load(path: Path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-gateway = _load_generator()
+gateway = _load(REPO / "scripts" / "quest" / "render_site_gateway.py")
+motion_halt = _load(REPO / "src" / "rob_box_nav_common" / "rob_box_nav_common" / "motion_halt.py")
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -120,6 +119,21 @@ def _interface() -> dict[str, set[str]]:
     return found
 
 
+def _halt_services(own_actions: set[str]) -> set[str]:
+    """Сервисы отмены общего «стой» (``MotionHalt``): их клиентов заводит не код консоли, а ``rob_box_nav_common``.
+
+    Отмена действия, которое консоль вызывает сама, проходит по правилу этого действия.
+    """
+    uses_halt = any(
+        isinstance(node, ast.ImportFrom) and node.module == "rob_box_nav_common.motion_halt"
+        for tree in _trees().values()
+        for node in ast.walk(tree)
+    )
+    if not uses_halt:
+        return set()
+    return {motion_halt.cancel_service(name) for name in motion_halt.MOTION_ACTIONS if f"/{name}" not in own_actions}
+
+
 def _name_in_code(node: ast.expr) -> str:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return _ros_name(node.value)
@@ -150,6 +164,7 @@ def test_whitelist_equals_what_the_console_node_uses() -> None:
     whitelist = gateway.load_whitelist(WHITELIST)
     code_names = whitelist["code_names"]
     found = _interface()
+    found["services"] |= _halt_services(set(whitelist["actions"]))
     expected = {
         "to_robot": set(whitelist["to_robot"]),
         "from_robot": set(whitelist["from_robot"]),
@@ -213,6 +228,7 @@ EXTERNAL_TYPE_HAS_BUFFER = {
     "sensor_msgs/LaserScan": False,
     "std_msgs/Header": False,
     "std_msgs/String": False,
+    "tf2_msgs/TFMessage": False,
     # VescState — числа; пакета в образе консоли нет, определение — в драйвере VESC на Main Pi.
     "vesc_msgs/VescStateStamped": False,
 }
@@ -530,6 +546,7 @@ POLICY = [
     # Команды площадки доходят до робота; обратно в линк они не уходят.
     ("put", "ingress", _wire("/cmd_vel_quest"), True),
     ("put", "ingress", _wire("/cmd_vel_emergency"), True),
+    ("put", "ingress", _wire("/dialog/intent", "rob_box_dialog_msgs::msg::dds_::Intent_"), True),
     ("put", "egress", _wire("/cmd_vel_quest"), False),
     # Площадка не публикует в темы робота и в темы не из списка.
     ("put", "ingress", _wire("/cmd_vel"), False),
@@ -582,6 +599,17 @@ POLICY = [
 @pytest.mark.parametrize("message,flow,key,allowed", POLICY)
 def test_site_link_policy(message: str, flow: str, key: str, allowed: bool) -> None:
     assert _site_allows(message, flow, key) is allowed
+
+
+@pytest.mark.parametrize("action", motion_halt.MOTION_ACTIONS)
+def test_the_site_can_stop_every_motion_action_but_start_only_its_own(action: str) -> None:
+    """«СТОП» и «ОТМЕНА» мостика снимают любую поездку робота; начать площадка может только действия из списка."""
+    cancel = _wire(motion_halt.cancel_service(action), "action_msgs::srv::dds_::CancelGoal_")
+    assert _site_allows("query", "ingress", cancel)
+    assert _site_allows("reply", "egress", cancel)
+    own = f"/{action}" in gateway.load_whitelist(WHITELIST)["actions"]
+    start = _wire(f"/{action}/_action/send_goal", "x::action::dds_::A_SendGoal_")
+    assert _site_allows("query", "ingress", start) is own
 
 
 def test_data_rules_of_the_site_link_name_exact_keys() -> None:

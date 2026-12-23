@@ -1263,18 +1263,155 @@ def test_agent_board_without_fan_or_without_sysfs_is_partial_not_an_error(tmp_pa
 
 
 def test_board_line_for_loki():
-    assert agent.format_board(
-        {"temp_c": 71.6, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9273, "under_voltage": False}
-    ) == "board: temp=71.6C fan=3/4 rpm=9273 undervoltage=0"
-    assert agent.format_board({"temp_c": 62.8, "under_voltage": True}) == "board: temp=62.8C fan=- rpm=- undervoltage=1"
-    assert agent.format_board({}) == "board: temp=- fan=- rpm=- undervoltage=-"
+    board = {"temp_c": 71.6, "fan_state": 3, "fan_state_max": 4, "fan_rpm": 9273, "under_voltage": False}
+    load = {"mem_pct": 23, "load_1m": 3.32, "eth_kbps": (812, 2310), "wifi_kbps": (0, 0)}
+    whole = {**board, **load, "containers": 15, "containers_bad": [], "logs_dropped": 0}
+    assert agent.format_board(whole) == (
+        "board: temp=71.6C fan=3/4 rpm=9273 undervoltage=0 mem=23% load=3.32 eth=812/2310kbps wifi=0/0kbps"
+        " containers=15/15 logs_dropped=0"
+    )
+    whole.update(under_voltage=True, containers_bad=["nav2", "rtabmap"], logs_dropped=1200)
+    assert agent.format_board(whole) == (
+        "board: temp=71.6C fan=3/4 rpm=9273 undervoltage=1 mem=23% load=3.32 eth=812/2310kbps wifi=0/0kbps"
+        " containers=13/15 bad=nav2,rtabmap logs_dropped=1200"
+    )
+    assert agent.format_board({}) == (
+        "board: temp=- fan=- rpm=- undervoltage=- mem=- load=- eth=- wifi=- containers=- logs_dropped=-"
+    )
 
 
 def test_board_line_goes_to_the_log_every_minute(capsys):
     pauses = []
     agent.log_board_forever(read=lambda: {"temp_c": 70.0}, sleep=pauses.append, ticks=3)
-    assert capsys.readouterr().out.splitlines() == ["board: temp=70.0C fan=- rpm=- undervoltage=-"] * 3
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3 and set(lines) == {agent.format_board({"temp_c": 70.0})}
     assert pauses == [agent.BOARD_LOG_EVERY_S] * 3 and agent.BOARD_LOG_EVERY_S == 60.0
+
+
+# Снято с Main 23.12 11:42Z: первые строки /proc/meminfo и /proc/loadavg.
+MAIN_PROC = {
+    "meminfo": "MemTotal:       16355116 kB\nMemFree:         7456124 kB\nMemAvailable:   12596088 kB",
+    "loadavg": "3.32 3.40 3.47 6/934 880404",
+}
+
+
+def _listed(name, state="running", status="Up 2 hours (healthy)", project="main"):
+    """Запись списка docker ``/containers/json?all=1`` — только поля, которые читает агент."""
+    return {"Names": [f"/{name}"], "State": state, "Status": status, "Labels": {agent.PROJECT_LABEL: project}}
+
+
+def test_agent_reads_memory_and_load_of_the_whole_board(tmp_path):
+    assert agent.read_load(_sysfs(tmp_path, MAIN_PROC)) == {"mem_pct": 23, "load_1m": 3.32}
+    assert agent.read_load(str(tmp_path / "missing")) == {}
+    broken = _sysfs(tmp_path / "broken", {"meminfo": "MemTotal: n/a", "loadavg": "-"})
+    assert agent.read_load(broken) == {}
+    assert agent.PROC_ROOT == "/proc"
+
+
+def _card(name, received, sent, kind="1", real=True, wireless=False):
+    """Сетевая карта в подменном sysfs: ``device`` есть только у настоящей, ``wireless`` — только у wifi."""
+    base = f"class/net/{name}"
+    files = {
+        f"{base}/type": kind,
+        f"{base}/statistics/rx_bytes": str(received),
+        f"{base}/statistics/tx_bytes": str(sent),
+    }
+    if real:
+        files[f"{base}/device/uevent"] = ""
+    if wireless:
+        files[f"{base}/wireless/status"] = ""
+    return files
+
+
+def test_agent_reads_real_network_cards_only(tmp_path):
+    # Состав Main: провод, wifi, шина моторов (тип 280), мост и пара docker, петля.
+    root = _sysfs(
+        tmp_path,
+        {
+            **_card("eth0", 5_000_000, 9_000_000),
+            **_card("wlan0", 1_000, 2_000, wireless=True),
+            **_card("can0", 77, 88, kind="280"),
+            **_card("docker0", 66, 55, real=False),
+            **_card("veth1a2b", 44, 33, real=False),
+            **_card("lo", 22, 11, kind="772", real=False),
+        },
+    )
+    assert agent.read_traffic(root) == {"eth": (5_000_000, 9_000_000), "wifi": (1_000, 2_000)}
+    assert agent.read_traffic(str(tmp_path / "missing")) == {}
+    broken = _sysfs(tmp_path / "broken", _card("eth0", "n/a", 1))
+    assert agent.read_traffic(broken) == {}
+
+
+def test_traffic_is_the_average_since_the_previous_line():
+    readings = [
+        {"eth": (1_000_000, 2_000_000), "wifi": (500, 500)},
+        {"eth": (7_000_000, 17_000_000), "wifi": (500, 8_000)},
+        # Провод переподключился и считает с нуля; wifi пропал.
+        {"eth": (10_000, 20_000)},
+        {"eth": (760_000, 20_000), "wifi": (0, 0)},
+    ]
+    clock = iter([100.0, 160.0, 220.0, 280.0])
+    rate = agent.TrafficRate(read=lambda: readings.pop(0), clock=lambda: next(clock))
+    assert rate() == {}, "первой строке сравнить не с чем"
+    assert rate() == {"eth_kbps": (800, 2000), "wifi_kbps": (0, 1)}
+    assert rate() == {}
+    assert rate() == {"eth_kbps": (100, 0)}
+
+
+def test_agent_counts_containers_of_its_project_and_names_the_bad_ones():
+    listed = [
+        _listed("nav2", status="Up 2 hours (unhealthy)"),
+        _listed("twist-mux"),
+        _listed("lslidar", status="Up 2 hours"),  # проверки нет — работает, значит в порядке
+        _listed("teleop", status="Up 5 seconds (health: starting)"),
+        _listed("rtabmap", state="restarting", status="Restarting (1) 3 seconds ago"),
+        _listed("zenoh-site-gateway", state="exited", status="Exited (1) 2 hours ago", project="site-gateway"),
+        {"Names": ["/чужой"], "State": "exited", "Status": "Exited (0) 2 days ago", "Labels": None},
+    ]
+    assert agent.count_containers(listed, "main") == {"containers": 5, "containers_bad": ["nav2", "rtabmap"]}
+    assert agent.count_containers([], "main") == {"containers": 0, "containers_bad": []}
+
+
+# Снято с promtail 3.6.11 (опыт с обрывом связи 23.12): отбор — намеренный, остальное — потери.
+PROMTAIL_METRICS = """# HELP logentry_dropped_lines_total A count of all log lines dropped
+# TYPE logentry_dropped_lines_total counter
+logentry_dropped_lines_total{reason="ratelimit_drop_stage"} 1.8e+03
+logentry_dropped_lines_total{reason="rtabmap_statistics"} 303
+logentry_dropped_lines_total{reason="ssh_session"} 70
+logentry_dropped_lines_by_label_total{label_name="container",label_value="nav2"} 1800
+promtail_dropped_entries_total{host="192.168.2.122:3100",reason="ingester_error",tenant=""} 0
+promtail_dropped_entries_total{host="192.168.2.122:3100",reason="rate_limited",tenant=""} 25
+promtail_sent_entries_total{host="192.168.2.122:3100"} 2781
+"""
+
+
+def test_agent_tells_lost_log_lines_from_the_ones_left_out_on_purpose():
+    assert agent.lines_lost(PROMTAIL_METRICS) == 1825
+    assert agent.lines_lost("") == 0
+
+
+def test_board_line_survives_docker_and_promtail_being_down():
+    def refuse(_path):
+        raise ConnectionRefusedError("нет ответа")
+
+    board = {"temp_c": 70.0}
+    traffic = {"eth_kbps": (812, 2310)}
+    state = agent.read_state(
+        "main", lambda: traffic, get=refuse, fetch=refuse, board=lambda: board, load=lambda: {"load_1m": 1.0}
+    )
+    assert state == {"temp_c": 70.0, "load_1m": 1.0, **traffic}
+    asked = []
+    state = agent.read_state(
+        "main",
+        traffic=dict,
+        get=lambda path: [_listed("nav2")],
+        fetch=lambda url: asked.append(url) or PROMTAIL_METRICS,
+        board=lambda: board,
+        load=dict,
+    )
+    assert state == {"temp_c": 70.0, "containers": 1, "containers_bad": [], "logs_dropped": 1825}
+    assert asked == ["http://127.0.0.1:9080/metrics"]
+    assert board == {"temp_c": 70.0}, "блок board для сторожа остаётся прежним"
 
 
 def test_agent_serves_board_alone_and_inside_the_snapshot():

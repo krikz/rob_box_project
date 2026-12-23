@@ -8,17 +8,16 @@ from __future__ import annotations
 
 import asyncio
 
-from rob_box_voice.core.media_router import MediaRouter, MediaState
+from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
 from rob_box_voice.core.named_play import NamedPlayStatus, run_named_play
 
 HIT = "{'name': 'kalinkav_2', 'title': 'Kalinka V2.0', 'match': {'unmatched': [], 'ignored': []}}"
 MISS = "{'name': 'national', 'title': 'Soviet Anthem', 'match': {'unmatched': [], 'ignored': ['германии']}}"
 
 
-def test_router_sends_play_named_to_the_named_play_flow():
-    plan = MediaRouter().route("робот поставь калинка", MediaState())
-    assert plan is not None and plan.play_name == "калинка"
-    assert plan.tool_calls == ()  # заказ исполняет поток named_play, не план тулов
+def test_order_by_name_is_recognised_with_the_name():
+    command = parse_media_command("робот поставь калинка")
+    assert command.intent is MediaIntent.PLAY_NAMED and command.name == "калинка"
 
 
 def _executor(lookup_content, play_ok=True):

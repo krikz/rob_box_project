@@ -11,8 +11,11 @@
 """
 
 import logging
+import math
 import struct
 from types import SimpleNamespace
+
+import pytest
 
 from rob_box_quest.streams import lidar as lidar_stream
 
@@ -29,6 +32,7 @@ class _Node:
 
 def _scan(ranges, intensities):
     return SimpleNamespace(
+        header=SimpleNamespace(frame_id="lslidar_n10"),
         angle_min=-1.0,
         angle_max=1.0,
         angle_increment=0.5,
@@ -72,3 +76,32 @@ def test_broken_scan_is_skipped_and_the_node_keeps_working(quest_node_mod, monke
 
     bridge.on_lidar_scan(_scan([1.0, 2.0], [0.5, 0.6]))
     assert [name for name, _ in frames] == ["lidar_2d"], "следующий целый скан идёт как обычно"
+
+
+def test_course_from_tf_static_turns_the_scan(quest_node_mod, monkeypatch):
+    """Лидар на роботе повёрнут к корпусу: звено ``/tf_static``, пришедшее мосту, сдвигает углы следующего скана."""
+    bridge, frames = _bridge(quest_node_mod, monkeypatch)
+    bridge.on_lidar_scan(_scan([1.0], [0.5]))
+
+    half = 0.2  # поворот влево на 0,4 рад: кватернион (0, 0, sin 0,2, cos 0,2)
+    turn = SimpleNamespace(x=0.0, y=0.0, z=math.sin(half), w=math.cos(half))
+    link = SimpleNamespace(
+        header=SimpleNamespace(frame_id="base_link"),
+        child_frame_id="lslidar_n10",
+        transform=SimpleNamespace(rotation=turn),
+    )
+    bridge.static_frames.on_message(SimpleNamespace(transforms=[link]))
+    bridge.on_lidar_scan(_scan([1.0], [0.5]))
+
+    before, after = (struct.unpack_from("<2f", payload, 0) for _name, payload in frames)
+    assert before == (-1.0, 1.0)
+    assert after == pytest.approx((-0.6, 1.4), abs=1e-6)
+
+
+def test_node_subscribes_its_bridge_to_tf_static(quest_node_mod):
+    """Проводка: без этой строки мост так и не узнал бы курс, а скан остался бы повёрнутым."""
+    with open(quest_node_mod.__file__, encoding="utf-8") as source:
+        text = source.read()
+    created = text.index("self.ws_server.bridge = self.bridge\n")
+    wired = text.index("subscribe_static_frames(self, self.bridge.static_frames)")
+    assert created < wired, "подписка — после создания моста"

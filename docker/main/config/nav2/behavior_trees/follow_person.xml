@@ -41,7 +41,8 @@
         </ForceSuccess>
       </RateController>
       <KeepRunningUntilFailure>
-        <FollowPath path="{path}" controller_id="FollowPath"/>
+        <!-- Свой контроллер, чтобы скорость слежения задавалась отдельно от остальных поездок (#6080). -->
+        <FollowPath path="{path}" controller_id="FollowPerson"/>
       </KeepRunningUntilFailure>
     </PipelineSequence>
   </BehaviorTree>

@@ -1,26 +1,22 @@
-"""media_command_grammar.py — закрытая грамматика медиакоманд (issue #3134, Ш2).
+"""media_command_grammar.py — закрытая грамматика медиакоманд (issue #3134, Ш2): что просит реплика о музыке.
 
-Одна грамматика для команд, которые исполняет КОД, а не LLM
-(``docs/design/2026-09-28-music-dj-systemic-analysis.md`` §6 Ш2):
+Читают её тулы музыки (``rob_box_mcp_tools.engine``: ``engine_tools``, ``theme_grounding``) по словам человека —
+скрытому аргументу хода ``heard_text``: сет это или одна пьеса, на чём играть, что в реплике тема, а что служебное
+(ADR-0148: решает код, а не пересказ LLM). Разбирает:
 
 * громкость — НЕ здесь: канал (музыка/голос) решает ``rob_box_dialog.grammar`` по снимку (ADR-0150 PR-6);
-* стоп — «выключи музыку», «стоп диджей», «хватит диджеить»;
+* стоп — «выключи музыку», «стоп диджей», «хватит диджеить»; исполняет его ядро до модели
+  (``rob_box_dialog.interrupt.stop_music_calls``), тулам разбор нужен, чтобы не принять стоп за заказ;
 * DJ — «ты диджей X», «запусти диджей-сет»; длина сета — «сет на 3 трека», «на полчаса» (``tracks``, разбор —
   :mod:`.set_length_words`), тема-перечисление после двоеточия — «сет на 3 трека: Марио, Тетрис, Зельда»;
 * заказ по имени — «поставь / сыграй / включи <название>» (issue #3176);
 * заказ «какой-нибудь» музыки — «поставь клубный трек» (``REQUEST_MUSIC``, ADR-0149
   PR-6: его исполняет ``request_music`` движка v2).
 
-Раньше эти же правила жили внутри гуардов ПОСЛЕ ответа LLM
-(``music_volume_request.py`` — #3125, ``dj_request.is_dj_request`` — #2999,
-``dialogue_guards.is_music_stop_command`` — #2834/#2971) и решали, ретраить
-ли модель. MiniMax игнорирует ``tool_choice`` (ADR-0143), заставить модель
-вызвать тул нельзя — поэтому грамматика перенесена на вход, а те гуарды,
-которые она закрывает, удалены. Регексы ПЕРЕНЕСЕНЫ, не добавлены
-(мораторий #3132, ``test_issue_3132_music_regex_moratorium.py``).
+Писалась для роутера медиакоманд диалога v1, который исполнял эти команды до LLM; с диалогом v2 роутера нет (#7042),
+осталась грамматика. Новые регексы сюда не добавляются (мораторий #3132, ``test_issue_3132_music_regex_moratorium.py``).
 
-Модуль чистый: без ROS, без I/O. Решение «что делать при таком состоянии
-плеера» — в :mod:`rob_box_voice.core.media_router`.
+Модуль чистый: без ROS, без I/O.
 """
 
 from __future__ import annotations
@@ -43,7 +39,7 @@ from .set_length_words import LENGTH_WORDS, split_set_length
 
 
 class MediaIntent(str, Enum):
-    """Закрытый набор интентов роутера (варианты ``ChoiceQuestion``)."""
+    """Закрытый набор того, что просит реплика о музыке."""
 
     NONE = "none"
     STOP = "stop"
@@ -55,10 +51,6 @@ class MediaIntent(str, Enum):
     GENERATE = "generate"
     #: «включи что-нибудь из библиотеки», «что у тебя в библиотеке» → ``music_library`` кодом (#3696).
     LIBRARY = "library"
-
-
-#: Порядок вариантов для ``ChoiceQuestion`` (DecisionProvider).
-MEDIA_INTENT_OPTIONS: Tuple[str, ...] = tuple(i.value for i in MediaIntent)
 
 
 @dataclass(frozen=True)
@@ -79,8 +71,7 @@ class MediaCommand:
             родовые слова заказа («клубный трек»).
         set_theme: для ``DJ`` — тема из хвоста «… на тему X» / «… про X»
             (ADR-0149 PR-6), непусто только если до неё реплика — закрытая
-            DJ-команда. ``closed``/``persona`` от неё не меняются, роутер
-            считает такую реплику закрытой.
+            DJ-команда. ``closed``/``persona`` от неё не меняются.
         set_persona: персона из головы реплики до темы.
         mood: для ``REQUEST_MUSIC`` с поводом («музыку для танцев», «что-нибудь под работу» — :mod:`.occasion_words`) —
             ключ ``knowledge.MOOD_ENERGY`` или ``""`` (дефолт решает движок).
@@ -169,8 +160,8 @@ MUSIC_STOP_OVERRIDES: tuple = (
 
 #: Issue #3169 — только ПОВЕЛИТЕЛЬНАЯ форма (приказ), не прошедшее время.
 #: Живой прогон 29.09: «робот ты остановил музыку» — вопрос в прошедшем
-#: времени («останов\w*» стемминг ловил и «остановил») — роутер исполнял
-#: его как приказ стоп. «\w*»-стемминг у глаголов убран, у каждого —
+#: времени («останов\w*» стемминг ловил и «остановил») — исполнялся
+#: как приказ стоп. «\w*»-стемминг у глаголов убран, у каждого —
 #: явный список повелительных окончаний (ед./мн. число, «-сь» у
 #: возвратных). Мораторий #3132 — паттерн ПРАВЛЮ существующий, не
 #: добавляю новый ``re.compile``.
@@ -200,9 +191,7 @@ MUSIC_STOP_COMMAND_RE = re.compile(
 def is_music_stop_command(user_input: str) -> bool:
     """В реплике есть стоп музыки/DJ («хватит диджеить», «выключи музыку»).
 
-    Широкий детектор (подстрока/поиск): им пользуются силенс-гейт,
-    command-гейт и пост-гуард «стоп не исполнен». Роутер исполняет стоп сам только для
-    ЗАКРЫТОЙ реплики (:func:`parse_media_command`).
+    Широкий детектор (подстрока/поиск); стоп-команда ЦЕЛИКОМ — ``STOP`` у :func:`parse_media_command`.
     """
     if not user_input:
         return False
@@ -267,9 +256,10 @@ _DJ_WORD = r"(?:ди-?дж[еэ](?:й|ем)|dj)"
 
 #: Назначение персоны: «ты / будь / стань … диджей(ем) …». После слова —
 #: НЕ запятая/вопрос/восклицание: «ты диджей?», «ты диджей, сделай громче».
+#: «Ты и диджей X» — так STT записал «ты диджей X» (живой сет 23.12).
 _PERSONA_RE = re.compile(
     r"(?<![\w-])(?:ты|будь|будешь|стань|станешь|побудь)\s+"
-    r"(?:(?:теперь|сегодня|снова|опять|у\s+нас)\s+)?"
+    r"(?:(?:и|теперь|сегодня|снова|опять|у\s+нас)\s+)?"
     + _DJ_WORD
     + r"(?![\w-])(?!\s*[,?!])",
     re.IGNORECASE,
@@ -336,9 +326,20 @@ def _persona_span(text: str) -> Tuple[str, Optional[Tuple[int, int]]]:
 
 
 def extract_dj_persona(user_input: Optional[str]) -> str:
-    """Персона из DJ-запроса с префиксом «диджей» («диджей Снупдог»); ``""`` — не нашлась."""
-    name, _span = _persona_span((user_input or "").strip())
-    return persona_title(name)
+    """Персона из DJ-запроса с префиксом «диджей» («диджей Снупдог»); ``""`` — не нашлась. Имя — слова сразу после
+    «ты диджей» до знака препинания, просьбы, темы, повода или длины сета («… давай сет», «… у нас сегодня …»); одни
+    слова стиля («ты диджей рок») — стиль сета, а не имя."""
+    text = split_set_length(user_input or "")[1]
+    assign = _PERSONA_RE.search(text)
+    name: List[str] = []
+    for word in text[assign.end():].split() if assign else ():
+        bare = word.strip(_PUNCTUATION)
+        if not bare or bare.lower() in _PERSONA_STOP or bare.lower().startswith(_SET_MODE_STEMS):
+            break
+        name.append(bare)
+        if not word.endswith(bare) or len(name) == _PERSONA_NAME_WORDS:
+            break
+    return "" if all(style_marks([w.lower() for w in name])) else persona_title(" ".join(name))
 
 
 def dj_persona_span(text: str) -> Optional[Tuple[int, int]]:
@@ -857,6 +858,11 @@ SET_REQUEST_WORDS: FrozenSet[str] = (
 
 #: Режим «сет» (ADR-0157 §2.1): слово сета, диджея или вечеринки. Основы — без регексов (мораторий #3132).
 _SET_MODE_STEMS: Tuple[str, ...] = ("дидж", "вечеринк")
+#: Где кончается имя диджея (:func:`extract_dj_persona`): слова просьбы о сете, ввод темы и стиля, предлоги.
+_PERSONA_STOP: FrozenSet[str] = (SET_REQUEST_WORDS | _STYLE_LEAD | _THEME_LEADS
+                                 | {"для", "под", "с", "со", "от", "из", "к"})
+_PERSONA_NAME_WORDS = 3
+_PUNCTUATION = " ,.!?;:…«»\"()"
 #: Отказ от сета в той же реплике: «какой нахуй сэт», «без сета», «не сет».
 _SET_NEGATION: FrozenSet[str] = frozenset({
     "не", "без", "никакой", "никакого", "никаких", "нахуй", "нафиг", "нахрен", "нах",
@@ -1014,7 +1020,7 @@ _NOW_QUESTION: FrozenSet[str] = frozenset({"что", "какой", "какая",
 _NOW_SUBJECT: FrozenSet[str] = frozenset({
     "играет", "звучит", "играешь", "играем", "крутишь", "крутится", "трек", "мелодия", "песня", "песенка",
     "музыка", "поставил", "включил"})
-#: «Когда будет / где X?»: X — слова после вопроса без служебных; сверку X с фактами сета делает роутер.
+#: «Когда будет / где X?»: X — слова после вопроса без служебных.
 _WHEN_QUESTION: FrozenSet[str] = frozenset({"когда", "где"})
 _WHEN_FILLER: FrozenSet[str] = _COMMON_FILLER | frozenset({
     "робот", "робби", "будет", "будут", "заиграет", "заиграют", "сыграешь", "поставишь", "включишь", "их",
@@ -1036,7 +1042,7 @@ def _now_question_words(words: Sequence[str]) -> List[str]:
 
 def _now_playing_command(words: Sequence[str]) -> Optional[MediaCommand]:
     """Вопрос о сете: «что (сейчас) играет?» — ``NOW_PLAYING`` без имени; «когда будет Марио?», «где марио все его
-    треки?» — ``NOW_PLAYING`` с ``name``. Ответ строит код из фактов снимка (``media_router``), не LLM (ADR-0148)."""
+    треки?» — ``NOW_PLAYING`` с ``name``."""
     words = _now_question_words(words)
     if not words or len(words) > _NOW_MAX_WORDS:
         return None
@@ -1260,7 +1266,6 @@ def _parse_text(text: str) -> MediaCommand:
 
 
 __all__ = [
-    "MEDIA_INTENT_OPTIONS",
     "MORE_WORDS",
     "MUSIC_STOP_COMMAND_RE",
     "MUSIC_STOP_OVERRIDES",

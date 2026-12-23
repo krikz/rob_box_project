@@ -11,6 +11,8 @@ import {
 } from "../src/nav/nav_layer";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "../src/dev/sim_encoders";
 import type { Pose2D, SceneXz } from "../src/nav/nav_frames";
+import { PLAIN_VIEW, toView, type WorldView } from "../src/nav/world_view";
+import { NAV_ACTIVITY_STALE_MS } from "../src/state/nav_activity";
 
 // jsdom без npm-пакета canvas: getContext не реализован и шумит в stderr.
 // nav_overlay без 2D-контекста рисует кнопку отмены однотонной — этого
@@ -19,7 +21,8 @@ beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() => null) as unknown as HTMLCanvasElement["getContext"];
 });
 import { PointerSystem } from "../src/interaction/pointer";
-import { NAV_CANCEL_POS, NAV_CANCEL_SIZE } from "../src/scene/nav_overlay";
+import { NAV_CANCEL_POS, NAV_CANCEL_SIZE, type NavPin } from "../src/scene/nav_overlay";
+import { robotEyesView } from "../src/scene/robot_eyes";
 import { MAIN_SCREEN_CENTER, MAIN_SCREEN_SIZE, EYE_HEIGHT_M } from "../src/scene/captain_bridge";
 import type { StatusLine } from "../src/scene/status_hud";
 
@@ -555,5 +558,216 @@ describe("nav_layer: план этажа и цель с него (issue #5766)",
     const nav = createNavLayer({ send: () => true });
     nav.setPose({ x: 0, y: 0, yaw: 0 });
     expect(() => nav.sendGoalMap({ x: 1, y: 1, yaw: 0 })).not.toThrow();
+  });
+});
+
+// ── «СТОП» общий: поездка, которую начал не пульт ────────────────────────
+
+describe("nav_layer: чужая поездка — «ОТМЕНА» стоит и при ней", () => {
+  const RIDE = { type: "nav_activity", active: true, target: "холл", x: 0, y: 0, distance_m: 4.24, recoveries: 0, age_s: 3 };
+
+  function setupRide() {
+    let t = 1000;
+    const sent: Record<string, unknown>[] = [];
+    const notes: string[] = [];
+    const plans: NavPlan[] = [];
+    const pointer = new PointerSystem();
+    const nav = createNavLayer({
+      send: (cmd) => {
+        sent.push(cmd as unknown as Record<string, unknown>);
+        return true;
+      },
+      notify: (text) => notes.push(text),
+      onPlan: (plan) => plans.push(plan),
+      pointer,
+      now: () => t
+    });
+    nav.setPose({ x: 10, y: 5, yaw: 0 });
+    const cancelShown = (): boolean => pointer.getTarget("nav:cancel") !== null;
+    return { nav, sent, notes, plans, cancelShown, advance: (ms: number) => (t += ms) };
+  }
+
+  it("голос повёз робота: кнопка есть, на плане — куда едет; событие дальше читает «ГОЛОВА»", () => {
+    const { nav, sent, plans, cancelShown } = setupRide();
+    expect(cancelShown()).toBe(false);
+    expect(nav.handleEvent(RIDE)).toBe(false);
+    expect(cancelShown()).toBe(true);
+    expect(plans.at(-1)!.nav).toEqual({ text: "ЕДЕТ → холл · 4,2 м", live: true });
+    // Цель чужая: точки цели у пульта нет, на плане её не рисуем.
+    expect(plans.at(-1)!.goal).toBeNull();
+    nav.handleSelect("nav:cancel");
+    expect(sent.at(-1)?.cmd).toBe("nav_cancel");
+  });
+
+  it("поездка кончилась — кнопки и строки нет", () => {
+    const { nav, plans, cancelShown } = setupRide();
+    nav.handleEvent(RIDE);
+    nav.handleEvent({ type: "nav_activity", active: false });
+    expect(cancelShown()).toBe(false);
+    expect(plans.at(-1)!.nav).toBeNull();
+  });
+
+  it("консоль замолчала — кнопка гаснет по сроку, а каждая весть срок продлевает", () => {
+    const { nav, plans, cancelShown, advance } = setupRide();
+    nav.handleEvent(RIDE);
+    advance(NAV_ACTIVITY_STALE_MS - 100);
+    nav.handleEvent({ ...RIDE, distance_m: 2 });
+    advance(NAV_ACTIVITY_STALE_MS);
+    nav.updatePointer(null, false);
+    expect(cancelShown()).toBe(true);
+    advance(1);
+    nav.updatePointer(null, false);
+    expect(cancelShown()).toBe(false);
+    expect(plans.at(-1)!.nav).toBeNull();
+    // Погасла — кадры указателя план больше не дёргают.
+    const before = plans.length;
+    nav.updatePointer(null, false);
+    expect(plans.length).toBe(before);
+  });
+
+  it("обрыв связи: чужая поездка больше не факт", () => {
+    const { nav, cancelShown } = setupRide();
+    nav.handleEvent(RIDE);
+    nav.onDisconnected();
+    expect(cancelShown()).toBe(false);
+  });
+
+  it("цель консоли («с пульта») — не чужая: о ней говорит nav_status", () => {
+    const { nav, plans, cancelShown } = setupRide();
+    nav.handleEvent({ ...RIDE, source: "console" });
+    expect(cancelShown()).toBe(false);
+    expect(plans.at(-1)!.nav).toBeNull();
+  });
+
+  it("своя живая цель главнее вести о чужой: на плане её строка и точка", () => {
+    const { nav, sent, plans, cancelShown } = setupRide();
+    nav.handleEvent(RIDE);
+    nav.sendGoalMap({ x: 10, y: 7, yaw: 0 });
+    const seq = sent[0].seq as number;
+    nav.handleEvent({ type: "nav_goal_ack", seq, ts_ms: 1 });
+    nav.handleEvent({ type: "nav_status", state: "active", seq, x: 10, y: 7, yaw: 0, distance_remaining: 1.96, ts_ms: 2 });
+    expect(plans.at(-1)!.nav).toEqual({ text: "ЕДЕТ 2.0 м", live: true });
+    expect(plans.at(-1)!.goal).toEqual({ x: 10, y: 7, yaw: 0 });
+    expect(cancelShown()).toBe(true);
+  });
+
+  it("ответ на «ОТМЕНУ»: своей цели не было — сказать, что «стой» роботу ушло; своя снята — молчать", () => {
+    const { nav, notes } = setupRide();
+    nav.handleEvent({ type: "nav_cancel_ack", had_goal: false, stop_sent: true, ts_ms: 1 });
+    expect(notes.at(-1)).toBe("Своей цели нет — роботу отправлено «стой»");
+    nav.handleEvent({ type: "nav_cancel_ack", had_goal: false, stop_sent: false, ts_ms: 2 });
+    expect(notes.at(-1)).toBe("Отменять нечего: активной цели нет");
+    nav.handleEvent({ type: "nav_cancel_ack", had_goal: true, stop_sent: true, ts_ms: 3 });
+    expect(notes).toHaveLength(2);
+  });
+});
+
+// ── issue #5796: вид «глазами робота» ────────────────────────────────────
+
+describe("nav_layer: вид «глазами робота» — цель и слои в метрах робота", () => {
+  const EYES = robotEyesView(1.6);
+
+  /** Луч из `origin` в точку пола сцены. */
+  const rayTo = (origin: { x: number; y: number; z: number }, floor: SceneXz, pressed: boolean) => ({
+    origin,
+    direction: { x: floor.x - origin.x, y: -origin.y, z: floor.z - origin.z },
+    pressed
+  });
+
+  /** Поставить цель: нажать в `target`, протянуть до `drag`, отпустить. Точки — пол робота (сцена метр в метр). */
+  function sendGoal(view: WorldView, origin: { x: number; y: number; z: number }, target: SceneXz, drag: SceneXz) {
+    const { nav, sent } = setup();
+    nav.setView(view);
+    nav.toggleAim();
+    nav.updatePointer(rayTo(origin, toView(view, target), false), false);
+    nav.updatePointer(rayTo(origin, toView(view, target), true), false);
+    nav.updatePointer(rayTo(origin, toView(view, drag), true), false);
+    nav.updatePointer(rayTo(origin, toView(view, drag), false), false);
+    expect(sent).toHaveLength(1);
+    return sent[0] as { x: number; y: number; yaw: number; frame: string };
+  }
+
+  it.each([
+    ["из глаз", { x: 0, y: 1.6, z: 0 }],
+    ["из правой руки", { x: 0.25, y: 1.1, z: -0.3 }]
+  ])("цель лучом %s — та же точка карты и тот же курс в обоих видах", (_name, origin) => {
+    for (const target of [{ x: 0, z: -2 }, { x: -3, z: -4.5 }, { x: 1.4, z: 1.2 }]) {
+      for (const drag of [target, { x: target.x + 0.5, z: target.z - 0.2 }]) {
+        const plain = sendGoal(PLAIN_VIEW, origin, target, drag);
+        const eyes = sendGoal(EYES, origin, target, drag);
+        expect(eyes.frame).toBe("map");
+        expect(eyes.x).toBeCloseTo(plain.x, 6);
+        expect(eyes.y).toBeCloseTo(plain.y, 6);
+        expect(eyes.yaw).toBeCloseTo(plain.yaw, 6);
+      }
+    }
+  });
+
+  it("та же точка пола сцены в разных видах — разные места: увеличенный пол ближе к роботу", () => {
+    // Два метра перед оператором: в обычном виде — два метра перед роботом, «глазами робота» — метра нет.
+    const { nav, sent } = setup();
+    nav.setView(EYES);
+    nav.toggleAim();
+    nav.updatePointer(aimAt(0, -2, true), false);
+    nav.updatePointer(aimAt(0, -2, false), false);
+    const ahead = (sent[0].y as number) - 5;
+    expect(ahead).toBeCloseTo(2 / EYES.scale - EYES.center.z, 6);
+    expect(ahead).toBeLessThan(1);
+  });
+
+  it("прицел и пин натяга — под лучом, на увеличенном полу", () => {
+    const { nav } = setup();
+    nav.setView(EYES);
+    const reticles: (SceneXz | null)[] = [];
+    const previews: (NavPin | null)[] = [];
+    nav.overlay.setReticle = (p) => reticles.push(p);
+    nav.overlay.setPreview = (p) => previews.push(p);
+    nav.toggleAim();
+    nav.updatePointer(aimAt(1.5, -6, false), false);
+    expect(reticles.at(-1)!.x).toBeCloseTo(1.5, 9);
+    expect(reticles.at(-1)!.z).toBeCloseTo(-6, 9);
+    nav.updatePointer(aimAt(1.5, -6, true), false);
+    expect(previews.at(-1)!.point.x).toBeCloseTo(1.5, 9);
+    expect(previews.at(-1)!.point.z).toBeCloseTo(-6, 9);
+    nav.updatePointer(null, false);
+    expect(reticles.at(-1)).toBeNull();
+    expect(previews.at(-1)).toBeNull();
+  });
+
+  it("путь, цель, точки и метки потолка перекладываются сразу при смене вида; курс цели прежний", () => {
+    const { nav, sent } = setup();
+    const seen: Record<string, unknown> = {};
+    const { overlay } = nav;
+    overlay.setPath = (pts) => (seen.path = pts);
+    overlay.setGoal = (pin) => (seen.goal = pin);
+    overlay.waypoints.set = (marks) => (seen.waypoints = marks);
+    overlay.ceilingTags.set = (marks) => (seen.ceiling = marks);
+    nav.handleEvent({ type: "nav_waypoints", map: "этаж", points: [{ name: "кухня", x: 10, y: 8, yaw: 0 }], ts_ms: 1 });
+    nav.toggleAim();
+    nav.updatePointer(aimAt(0, -2, true), false);
+    nav.updatePointer(aimAt(0, -2, false), false);
+    nav.handleEvent({ type: "nav_goal_ack", seq: sent[0].seq, ts_ms: 1 });
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    const plain = structuredClone(seen) as {
+      path: SceneXz[];
+      goal: NavPin;
+      waypoints: { name: string; point: SceneXz }[];
+    };
+    expect(plain.path).toHaveLength(2);
+    expect(plain.waypoints).toHaveLength(1);
+
+    nav.setView(EYES);
+    const eyes = seen as unknown as typeof plain;
+    eyes.path.forEach((p, i) => {
+      const expected = toView(EYES, plain.path[i]);
+      expect(p.x).toBeCloseTo(expected.x, 9);
+      expect(p.z).toBeCloseTo(expected.z, 9);
+    });
+    expect(eyes.goal.point.z).toBeCloseTo(toView(EYES, plain.goal.point).z, 9);
+    expect(eyes.goal.rotY).toBeCloseTo(plain.goal.rotY, 9);
+    expect(eyes.waypoints[0].point.z).toBeCloseTo(toView(EYES, plain.waypoints[0].point).z, 9);
+
+    nav.setView(PLAIN_VIEW);
+    expect((seen as unknown as typeof plain).path).toEqual(plain.path);
   });
 });

@@ -5,6 +5,7 @@
 # Из корня чекаута, образ собран (docker build -f docker/sim/Dockerfile -t rob_box_sim:local .):
 #   SIM_DRI_CARD=/dev/dri/card1 docker/sim/run_follow_bench.sh       все сцены и скорости, в конце таблицы
 #   … docker/sim/run_follow_bench.sh one doors 0.15 0.25 1           один прогон: сцена, робот, человек, повтор
+#   … docker/sim/run_follow_bench.sh one doors 0.15 0.25 1 noisy     он же с шумной камерой
 #   … docker/sim/run_follow_bench.sh brake                           торможение сторожа перед стоящим человеком
 #
 # Каждый прогон — чистый стек на готовой карте мира; карта снимается один раз (maps/<мир>.db). Прогон, у которого есть
@@ -15,6 +16,7 @@
 #   FOLLOW_SCENES   сцены scenarios/follow.yaml   (doors corner back room)
 #   FOLLOW_ROBOT    скорости робота, м/с          (0.15 0.25 0.4)
 #   FOLLOW_PERSON   скорости человека, м/с        (0.25 0.5)
+#   FOLLOW_CAMERA   камеры: exact — без ошибок, noisy — с шумом и провалами, как на роботе (exact)
 #   FOLLOW_REPEAT   сколько раз каждое сочетание  (3)
 #   SIM_PROJECT     compose-проект                (rob_box_sim_follow)
 #   SIM_PREFIX      префикс контейнеров           (rob-box-sim-follow)
@@ -47,7 +49,7 @@ overlay_of() {  # <скорость робота>
     case "$1" in
         0.15) ;;
         0.25) echo /config/nav2/speed_025.yaml ;;
-        0.4) echo /sim_nav2/speed_040.yaml ;;
+        0.4) echo /config/nav2/speed_follow_040.yaml ;;  # быстрее только «за мной»
         *) die "у Nav2 нет оверлея на $1 м/с (есть 0.15, 0.25, 0.4)" ;;
     esac
 }
@@ -96,19 +98,30 @@ measure() {  # <run|brake> [его параметры]
     grep '^\[follow\] ' "$out/bench.log"
 }
 
-follow_one() {  # <сцена> <робот> <человек> <повтор>
-    local world overlay
+# Имя прогона; точная камера в нём не названа.
+name_of() {  # <сцена> <робот> <человек> <повтор> <камера>
+    case "$5" in
+        exact) echo "$1_r$2_p$3_$4" ;;
+        noisy) echo "$1_r$2_p$3_noisy_$4" ;;
+        *) die "камеры $5 нет (есть exact, noisy)" ;;
+    esac
+}
+
+# Повтор — ещё и зерно шумной камеры: какие кадры она пропустит.
+follow_one() {  # <сцена> <робот> <человек> <повтор> [камера]
+    local world overlay name camera="${5:-exact}"
     world="$(world_of "$1")"
     overlay="$(overlay_of "$2")"
+    name="$(name_of "${@:1:4}" "$camera")"
     need_map "$world"
-    open_run "$1_r$2_p$3_$4" "$world"
+    open_run "$name" "$world"
     export SIM_SPEED_OVERLAY="$overlay"
-    measure run --scene "$1" --robot "$2" --person "$3"
+    measure run --scene "$1" --robot "$2" --person "$3" --camera "$camera" --seed "$4"
 }
 
 # Повтор — внешний цикл: прерванная матрица — это все сочетания по разу, а не одно трижды.
 follow_all() {
-    local scenes="${FOLLOW_SCENES:-doors corner back room}" scene world robot person n failed=()
+    local scenes="${FOLLOW_SCENES:-doors corner back room}" scene world robot person camera n name failed=()
     for scene in $scenes; do
         world="$(world_of "$scene")"
         need_map "$world"
@@ -117,25 +130,28 @@ follow_all() {
         for scene in $scenes; do
             for robot in ${FOLLOW_ROBOT:-0.15 0.25 0.4}; do
                 for person in ${FOLLOW_PERSON:-0.25 0.5}; do
-                    [ ! -s "$root/${scene}_r${robot}_p${person}_$n/run.json" ] || continue
-                    again one "$scene" "$robot" "$person" "$n" || failed+=("$scene $robot $person $n")
+                    for camera in ${FOLLOW_CAMERA:-exact}; do
+                        name="$(name_of "$scene" "$robot" "$person" "$n" "$camera")"
+                        [ ! -s "$root/$name/run.json" ] || continue
+                        again one "$scene" "$robot" "$person" "$n" "$camera" || failed+=("$name")
+                    done
                 done
             done
         done
     done
     PYTHONPATH="$repo/src/rob_box_sim" python3 -m rob_box_sim.follow_metrics "$root" | tee "$root/report.md"
-    [ "${#failed[@]}" -eq 0 ] || die "не вышли прогоны (сцена робот человек повтор): $(printf '%s; ' "${failed[@]}")"
+    [ "${#failed[@]}" -eq 0 ] || die "не вышли прогоны: ${failed[*]}"
 }
 
 take_lock "$root/.$project.lock" "замер слежения"
 case "${1:-all}:$#" in
     all:0) follow_all ;;
-    one:5) follow_one "${@:2}" ;;
+    one:5 | one:6) follow_one "${@:2}" ;;
     brake:1)
         need_map polygon
         open_run brake polygon
         measure brake
         ;;
     map:2) map_world "$2" ;;
-    *) die "usage: $0 [one <сцена> <робот> <человек> <повтор> | brake | map <мир>]" ;;
+    *) die "usage: $0 [one <сцена> <робот> <человек> <повтор> [камера] | brake | map <мир>]" ;;
 esac

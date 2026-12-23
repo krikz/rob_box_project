@@ -66,7 +66,7 @@ phrases:
   # ---- эпизод Б 20.10 («спой песенку про стрижей и ежей», строки 3217–4448) ----
   - {id: r14, text: "Робот, сыграй что нибудь для души", source: log, expected: {actions: [music_library]},
      must_not: ["llm_calls>3", "claim_without_tool"],
-     notes: "лог стр. 3217–3382: промах MediaRouter -> 3 вызова LLM; фразу успеха правильно строит код (V45)"}
+     notes: "лог стр. 3217–3382: промах роутера медиакоманд -> 3 вызова LLM; фразу успеха правильно строит код (V45)"}
   - {id: r15, text: "Робот, включи голос надежного мужика", source: log, expected: {actions: [set_voice]},
      must_not: ["speech:Ничего не заиграло", "denial_without_attempt", "tool:music_library"],
      notes: "лог стр. 3438–3536: honest_launch_reply (TEMP #3461) подменил ответ ложным отказом «Ничего не заиграло — я мелодию не запускал»"}

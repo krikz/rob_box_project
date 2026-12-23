@@ -94,9 +94,9 @@ def test_failed_restyle_says_so_and_does_not_claim_the_old_set_plays():
     assert "играет как было" not in data["message"]
 
 
-def _gen_set(tmp_path, monkeypatch, lofi_cached=0, tracks=3):
+def _gen_set(tmp_path, monkeypatch, lofi_cached=0, tracks=3, start=None):
     """Идущий рок-сет из кэша и генерации (марафон-4: ``gen26164``) на фейковом KIE; в кэше 2 гранжа и
-    ``lofi_cached`` лоуфаев."""
+    ``lofi_cached`` лоуфаев. ``start`` — другой заказ сета."""
     from .test_adr0158_pr8_gen_set import Kie, _dj, _fake_audio_track, _lib  # noqa: PLC0415
 
     monkeypatch.setattr("rob_box_mcp_tools.engine.gen.gen_session.audio_track", _fake_audio_track)
@@ -106,10 +106,11 @@ def _gen_set(tmp_path, monkeypatch, lofi_cached=0, tracks=3):
                        style_key="lofi", genre="lofi", task_id="LOFI", variant=v, duration_ms=150000)
     kie = Kie()
     dj = _dj(lib, kie)
-    out = dj.execute(action="start", style="rock", tracks=tracks, heard_text=f"включи рок-сет на {tracks} трека")
+    order = {"style": "rock", "heard_text": f"включи рок-сет на {tracks} трека", **(start or {})}
+    out = dj.execute(action="start", tracks=tracks, **order)
     assert out.success and dj.running
     jobs = kie.jobs  # заказы самого рок-сета (его 3-й трек), список пополняется на месте
-    snap = {"playing": True, "track_id": out.data["track_id"], "enabled": True, "style": "rock"}
+    snap = {"playing": True, "track_id": out.data["track_id"], "enabled": True, "style": order["style"]}
     return dj, kie, jobs, TrackEditor(Owner(**snap), Deck(), restyle=partial(restyle_set, dj))
 
 
@@ -155,6 +156,28 @@ def test_softer_under_a_generated_set_takes_calm_tracks_from_the_cache_without_o
     assert all("→ cache:" in line for line in lines), lines
     assert dj._session.set_id.startswith("gen")  # noqa: SLF001 — сет из кэша
     assert data["message"] == "Сделал сет спокойнее — дальше лоуфай."  # фраза запуска сета не добавляется
+
+
+def test_softer_under_a_set_asked_on_the_synth_stays_on_the_synth(tmp_path, monkeypatch, caplog):
+    """«Клубный сет на синтезаторе» → «помягче»: движок назвал человек, и смена настроения его держит — лоуфай из
+    кэша генерации не играет. Живая проверка 23.12 ушла со своего синта на файлы Suno."""
+    dj, _kie, _jobs, editor = _gen_set(tmp_path, monkeypatch, lofi_cached=2,
+                                       start={"style": "club", "heard_text": "включи клубный сет на синтезаторе"})
+    assert dj._session.set_id.startswith("set")  # noqa: SLF001 — сет синтезом
+    for step in (("softer",), ("heavier",)):  # и следующая смена тоже: движок не забыт после первой
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            data = editor.edit(step, "")
+        lines = _set_candidates(caplog)
+        assert data["ok"] is True and dj._session.set_id.startswith("set")  # noqa: SLF001
+        assert lines and all("→ synth:" in line for line in lines), lines
+    # новый сет без названного движка его забывает: «помягче» снова берёт кэш
+    assert dj.execute(action="start", style="rock", tracks=3, heard_text="включи рок-сет на 3 трека").success
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert editor.edit(("softer",), "")["ok"] is True
+    lines = _set_candidates(caplog)
+    assert lines and all("→ cache:" in line for line in lines), lines
 
 
 @pytest.mark.parametrize("kinds,style,expect", [

@@ -1,3 +1,6 @@
+# Журналы платы → Loki на площадке (ADR-0180). Робот сам открывает соединение: пробросы портов не нужны.
+# Файл один на три платы, отличается только host. Обратной косой черты в выражениях нет намеренно: promtail
+# запущен с -config.expand-env=true, и подстановка переменных (она идёт и по комментариям) её съедает.
 server:
   http_listen_port: 9080
   grpc_listen_port: 0
@@ -8,15 +11,21 @@ positions:
 
 clients:
   - url: http://${LOKI_HOST:-192.168.2.122}:3100/loki/api/v1/push
-    # Настройки для graceful handling недоступного Loki сервера
     timeout: 10s
+    # Пачка раз в 5 с. При умолчании (1 с) Main слал 45 запросов в минуту, и больше половины байт на проводе
+    # были заголовками, а не строками.
+    batchwait: 5s
+    # Площадка недоступна — ждать её сколько нужно: 0 = повторять без предела. Пока пачка не ушла, promtail
+    # дальше не читает, а строки лежат в журналах docker на плате (до 200 МБ на контейнер) и в /var/log.
+    # С пределом в 10 повторов (было) каждая пачка выбрасывалась через 8–9 минут, и час без связи терялся.
     backoff_config:
       min_period: 500ms
-      max_period: 5m
-      max_retries: 10
-    # Внешний лейбл для идентификации источника
+      max_period: 1m
+      max_retries: 0
+    # Чей это журнал: какой робот и какая плата. У второго робота другой ROBOT_ID (docker/<плата>/.env).
     external_labels:
       host: main-pi
+      robot: ${ROBOT_ID}
 
 scrape_configs:
   # Scrape Docker container logs
@@ -39,6 +48,20 @@ scrape_configs:
         target_label: 'compose_project'
     pipeline_stages:
       - docker: {}
+      # Статистика RTAB-Map — строка на каждый кадр: 78 тысяч в сутки, 42 % байт всех журналов робота (23.12.2026).
+      # В Loki идёт каждая сотая (номер кадра кончается на 00), остальные — на плате: docker logs rtabmap. Отбор по
+      # номеру, а не по времени: после обрыва связи журнал догоняет за секунды, и отбор по времени съел бы весь обрыв.
+      - drop:
+          expression: 'rtabmap [(]([0-9]*[1-9][0-9]|[0-9]*[0-9][1-9])[)]: Rate='
+          drop_counter_reason: rtabmap_statistics
+      # Потолок на контейнер: один зациклившийся узел давал 109 кБ/с, в сто раз больше всего робота (#5409).
+      # 100 000 строк подряд — это трое суток без связи для самого разговорчивого контейнера; дальше не больше
+      # 20 строк в секунду. Лишнее остаётся на плате; сколько отброшено, пишет строка «board:» (logs_dropped).
+      - limit:
+          rate: 20
+          burst: 100000
+          drop: true
+          by_label_name: container
 
   # Scrape system logs
   - job_name: system
@@ -49,3 +72,21 @@ scrape_configs:
           job: varlogs
           host: main-pi
           __path__: /var/log/*.log
+    pipeline_stages:
+      # Время — из самой строки: иначе после обрыва связи и после первого чтения файла вся его история
+      # ложится в Loki временем чтения. В файлах без такой отметки остаётся время чтения.
+      - regex:
+          expression: '^(?P<time>[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+) '
+      - timestamp:
+          source: time
+          format: RFC3339Nano
+      # Один вход по ssh — восемь строк auth.log. В Loki идут вход, отказ, обрыв и sudo; открытие и закрытие
+      # сеанса — только на плате.
+      - drop:
+          expression: 'pam_unix[(](sshd|cron|systemd-user):session[)]|systemd-logind.[0-9]+.: (New session|Removed session|Session [0-9]+ logged out)|sshd(-session)?.[0-9]+.: (Received disconnect from|Disconnected from user|Connection closed by [^ ]+ port [0-9]+$)'
+          drop_counter_reason: ssh_session
+      - limit:
+          rate: 20
+          burst: 100000
+          drop: true
+          by_label_name: filename

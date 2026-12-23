@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -46,6 +47,7 @@ from rob_box_core.tool_catalog import (  # noqa: E402
     telegram_visible_tools,
 )
 from rob_box_mcp_tools import ros_introspect as ri  # noqa: E402
+from rob_box_mcp_tools import wheel_trip  # noqa: E402
 from rob_box_mcp_tools.mcp_auth import PERSONALITY_SENDER, TELEGRAM_SENDER  # noqa: E402
 from rob_box_mcp_tools.slice_authority import load_default_authority  # noqa: E402
 from rob_box_mcp_tools.tools import operator_admin, ros_admin  # noqa: E402
@@ -73,6 +75,21 @@ def make_node(topics=None, services=None, publishers=1):
 
 def samples(*pairs):
     return [ri.Sample(at, size, b"x" * min(size, 10)) for at, size in pairs]
+
+
+def loki_body(*rows):
+    """Ответ Loki ``query_range``: ``(секунд назад, строка)``."""
+    now = time.time()
+    values = [[str(int((now - ago) * 1e9)), line] for ago, line in rows]
+    return {"data": {"result": [{"stream": {"container": "ros2-control"}, "values": values}]}}
+
+
+@pytest.fixture(autouse=True)
+def loki(monkeypatch):
+    """Loki в тестах не настоящий: ответ - ``loki.return_value``, по умолчанию строк нет."""
+    fake = Mock(return_value=loki_body())
+    monkeypatch.setattr(ros_admin, "_loki_query", fake)
+    return fake
 
 
 # ------------------------------------------------------------------------------------------------ чистая часть
@@ -155,12 +172,14 @@ def test_vesc_report_from_joint_states_marks_missing_measures():
     assert report["pack_voltage_v"] == 38.4
     assert report["missing"] == ["current_a", "rpm", "temp_fet_c", "temp_motor_c"]
     text = ri.vesc_message(report)
-    assert "38.4 В" in text and "Нет данных" in text and "CAN" in text and "velocity=1.5" in text
+    assert "38.4 В" in text and "CAN" in text and "левое переднее: скорость 1.5 рад/с\n" in text
+    assert "Нет данных: ток, обороты, температура FET, температура мотора (" in text
 
 
 def test_vesc_report_takes_measures_by_known_interface_names():
     names = ["left_rear_wheel_joint"]
-    values = [iv(voltage_input=40.0, current_motor=2.5, erpm=900.0, temperature_pcb=51.0, temperature_motor=44.0)]
+    measured = {"voltage_input": 40.0, "current_motor": 2.5, "erpm": 900.0, "temperature_pcb": 51.0}
+    values = [iv(velocity=1.5, temperature_motor=44.0, **measured)]
     report = ri.vesc_report(ri.vesc_from_joint_states(names, values))
     row = report["wheels"]["rear_left"]
     assert (row["voltage_v"], row["current_a"], row["rpm"], row["temp_fet_c"], row["temp_motor_c"]) == (
@@ -187,6 +206,20 @@ def test_joint_state_becomes_interfaces_of_each_wheel():
     report = ri.vesc_report(ri.vesc_from_joint_states(names, values))
     assert report["wheels"]["front_left"]["raw"] == {"position": 3.0, "velocity": 1.5, "effort": 0.4}
     assert report["wheels"]["front_right"]["raw"] == {"position": 2.0, "velocity": -1.0, "effort": 0.3}
+
+
+def test_wheel_current_is_the_effort_of_joint_states():
+    """#4283: vesc_nexus отдаёт ток мотора интерфейсом effort - тул не говорит «тока в ROS нет»."""
+    names, values = ri.interfaces_from_joint_state(
+        ["left_front_wheel_joint", "right_rear_wheel_joint"],
+        {"position": [3.0, 2.0], "velocity": [1.5, -0.0], "effort": [0.4, -0.0]},
+    )
+    report = ri.vesc_report(ri.vesc_from_joint_states(names, values))
+    assert report["wheels"]["front_left"]["current_a"] == 0.4
+    assert report["missing"] == ["voltage_v", "rpm", "temp_fet_c", "temp_motor_c"]
+    text = ri.vesc_message(report)
+    assert "левое переднее: скорость 1.5 рад/с, ток 0.4 А" in text
+    assert "правое заднее: скорость 0.0 рад/с, ток 0.0 А" in text
 
 
 def test_joint_state_without_some_fields_has_no_such_interfaces():
@@ -311,10 +344,42 @@ def test_vesc_tool_reads_joint_states_from_ros_not_can(monkeypatch):
     assert result.data["pack_voltage_v"] == 39.0 and "current_a" in result.data["missing"]
 
 
-def test_vesc_tool_refuses_when_ros_control_is_silent(monkeypatch):
+TRIP_LINE = (
+    "[INFO] [wheel_telemetry]: wheel_telemetry window_s=15.0 moving_s=15.0 vbat=40.9 "
+    "left_front_i=0.20 left_front_ipk=0.60 right_front_i=0.15 right_front_ipk=0.40 "
+    "left_rear_i=0.90 left_rear_ipk=1.70 right_rear_i=0.18 right_rear_ipk=0.50"
+)
+
+
+def test_how_are_the_motors_is_the_last_trip_and_then_the_snapshot(monkeypatch, loki):
+    """#4283, «как моторы?»: сначала сводка последней поездки из журнала колёс, потом снимок /joint_states."""
+    loki.return_value = loki_body((600, TRIP_LINE), (615, TRIP_LINE))
+    wheel = (["left_front_wheel_joint"], [iv(velocity=0.0, effort=0.0)])
+    monkeypatch.setattr(ri.RosProbe, "read_joint_states", lambda self, timeout_s=2.0: wheel)
+    result = ros_admin.VescTelemetryTool(make_node()).execute()
+    assert result.success and result.data["last_trip"]["tight"] == "rear_left"
+    assert result.message.index("Тугое колесо: левое заднее") < result.message.index("Сейчас (/joint_states):")
+    query, span, _limit = loki.call_args.args
+    assert query == wheel_trip.TRIP_QUERY
+    assert span[1] - span[0] == pytest.approx(wheel_trip.TRIP_LOOKBACK_H * 3600 * 1e9)
+
+
+def test_silent_loki_is_said_and_does_not_hide_the_snapshot(monkeypatch, loki):
+    loki.return_value = None
+    wheel = (["left_front_wheel_joint"], [iv(velocity=2.0)])
+    monkeypatch.setattr(ri.RosProbe, "read_joint_states", lambda self, timeout_s=2.0: wheel)
+    result = ros_admin.VescTelemetryTool(make_node()).execute()
+    assert result.success and result.data["last_trip"] is None
+    assert "Loki) не отвечает" in result.message and "скорость 2.0 рад/с" in result.message
+
+
+def test_vesc_tool_refuses_when_ros_control_is_silent(monkeypatch, loki):
+    """ros2_control молчит - отказ, но последняя поездка из журнала в ответе есть."""
+    loki.return_value = loki_body((600, TRIP_LINE))
     monkeypatch.setattr(ri.RosProbe, "read_joint_states", lambda self, timeout_s=2.0: None)
     result = ros_admin.VescTelemetryTool(make_node()).execute()
     assert not result.success and "ros2_control" in result.message
+    assert result.data["last_trip"]["tight"] == "rear_left" and "Тугое колесо" in result.message
 
 
 def _missing_type(self, *args, **kwargs):

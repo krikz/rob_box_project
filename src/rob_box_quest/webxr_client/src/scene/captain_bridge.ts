@@ -23,7 +23,9 @@ import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
 import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from "./depth_overlay";
 import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
 import { createFrontPersonCard, type FrontPersonCardHandle } from "./front_person_card";
+import { createRobotEyes, type RobotEyesHandle, type RobotEyesState } from "./robot_eyes";
 import { createObservePanel, type ObservePanelHandle } from "./observe_panel";
+import { createCodePanel, type CodePanelHandle } from "./code_panel";
 import { liftOverFloor, liftWallScreenOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
@@ -566,6 +568,11 @@ export interface CaptainBridgeHandle {
    */
   observe: ObservePanelHandle;
   /**
+   * Панель «КОД» (#6949, Ж4) на крыле ТАРС 2: живой код трека, который играет робот. Карточку держит main.ts
+   * (`state/music_code.ts`); API: show / available.
+   */
+  code: CodePanelHandle;
+  /**
    * Рамки детекций поверх главного экрана (#6037) и галочка «РАМКИ». API: onToggle / setEnabled / update (кадр
    * потока person_detections).
    */
@@ -575,6 +582,11 @@ export interface CaptainBridgeHandle {
    * setOpacity; кадры — через ingestPanelFrame (цвет и глубина подбираются по штампам съёмки).
    */
   depthOverlay: DepthOverlayHandle;
+  /**
+   * Вид «глазами робота» (#5796): кнопка в ряду кнопок главного экрана, экран по оси камеры и пол, увеличенный до
+   * высоты глаз. API: active / onToggle.
+   */
+  robotEyes: RobotEyesHandle;
   /**
    * Карточка «кто перед роботом» (#5767) в левом нижнем углу видео: снимок, имя, кличка, встречи. Кого показать —
    * решает main.ts (`state/front_person.ts`) по кадрам рамок; API: show / setSize.
@@ -839,6 +851,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
+        // «ГЛАЗАМИ РОБОТА» (eyes:toggle, #5796): рамку наведения переставит смена вида (applyRobotEyes).
+        if (robotEyes.select(id)) return;
         if (roomDock?.select(id)) {
           refreshHighlights();
           return;
@@ -1026,13 +1040,25 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // Карточка «кто перед роботом» (#5767): левый край видео, поверх рамок; лучом не выбирается.
   const frontPersonCard = createFrontPersonCard({ size: MAIN_SCREEN_SIZE });
   mainScreen.mesh.add(frontPersonCard.object);
+  // Вид «глазами робота» (#5796): кнопка — в том же ряду, за «◂ 40 % ▸». Слои пола узнают о нём в applyRobotEyes.
+  const robotEyes = createRobotEyes({
+    screen: mainScreen.mesh,
+    center: MAIN_SCREEN_CENTER,
+    size: MAIN_SCREEN_SIZE,
+    openSpace: backdrop !== null,
+    storage: layoutStorage
+  });
+  mainScreen.mesh.add(robotEyes.object);
+  for (const t of robotEyes.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
   // Экран-стена со всем дочерним — над слоями пола: лидар и подписи точек на полу за экраном светились поверх нижней
   // половины видео и карточки (запись шлема 18.12.2026, #5767). Порядок — ниже вкладки плана и пультов.
   liftWallScreenOverFloor(mainScreen.mesh);
 
   // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
   // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
-  const wallPlan = createWallPlan({
+  const wallPlan: WallPlanHandle = createWallPlan({
     center: MAIN_SCREEN_CENTER,
     size: MAIN_SCREEN_SIZE,
     distanceM: Math.abs(MAIN_SCREEN_CENTER.z),
@@ -1048,6 +1074,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       detectionOverlay.setSize(rect.width, rect.height);
       depthOverlay.setSize(rect.width, rect.height);
       frontPersonCard.setSize(rect.width, rect.height);
+      // Последним: в виде «глазами робота» экран во всю стену уходит на ось камеры (#5796).
+      robotEyes.setPlanOpen(wallPlan.isOpen());
     },
     onGo: (goal) => navLayer.sendGoalMap(goal),
     onCancelGoal: () => navLayer.cancel()
@@ -1154,7 +1182,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   observePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   observePanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(observePanel.object);
-  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel);
+  // Панель «КОД» (#6949, Ж4): вкладка в общем ряду, доступна, пока код звучит; целей луча нет.
+  const codePanel = createCodePanel({ size: TARS_PANEL_SIZE });
+  codePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  codePanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(codePanel.object);
+  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel, codePanel);
   scene.add(wing.root);
   for (const t of [...wing.buttons, ...facesPanel.targets()]) {
     if (t.object === facesPanel.tab) continue;
@@ -1164,6 +1197,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   for (const wing of [tars1Panel.mesh, tars2Panel.mesh, mindPanel.object, taskDraftPanel.object]) liftOverFloor(wing);
   liftOverFloor(facesPanel.object);
   liftOverFloor(observePanel.object);
+  liftOverFloor(codePanel.object);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
@@ -1352,6 +1386,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           mat.needsUpdate = true;
         }
       });
+      g.heroScreen.visible = !robotEyes.active();
     }
   }
 
@@ -1446,6 +1481,21 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     }
     updateHoverFrame();
   }
+
+  /** Вид сменился (#5796): всё, что лежит на полу робота, — в масштаб вида, рамка и вкладка экрана — за экраном. */
+  function applyRobotEyes({ active, view }: RobotEyesState): void {
+    lidar.setView(view);
+    floorOverlay.setView(view);
+    navLayer.setView(view);
+    wallPlan.placeTab(active ? mainScreen.mesh : null);
+    // Рамка и подложка HUD-полосы над ней — железо на стене мостика: в окне «глазами робота» его нет. В комнате
+    // оболочка — это ещё и стены, и она остаётся.
+    const frame = environment?.groups.heroScreen;
+    if (frame) frame.visible = !active;
+    if (backdrop) shell.object.visible = !active;
+    updateHoverFrame();
+  }
+  robotEyes.start(applyRobotEyes);
 
   function initLayout(): void {
     // AV-25: пробуем восстановить сохранённую раскладку; если в
@@ -1857,6 +1907,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     const rigY = updateEyeAnchor(eyeAnchor, camera.position.y, now);
     if (rigY !== consoleRig.position.y) {
       consoleRig.position.y = rigY;
+      robotEyes.setEyeHeight(OPERATOR_EYE_HEIGHT_M + rigY);
       updateHoverFrame();
     }
     // Прогрев раз в WARM_PERIOD_FRAMES кадров и в самом первом кадре: меню
@@ -2041,9 +2092,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mindPanel.dispose();
     taskDraftPanel.dispose();
     observePanel.dispose();
+    codePanel.dispose();
     facesPanel.dispose();
     detectionOverlay.dispose();
     depthOverlay.dispose();
+    robotEyes.dispose();
     frontPersonCard.dispose();
     tars2Panel.dispose();
     renderer.dispose();
@@ -2085,9 +2138,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mind: mindPanel,
     taskDraft: taskDraftPanel,
     observe: observePanel,
+    code: codePanel,
     faces: facesPanel,
     detections: detectionOverlay,
     depthOverlay,
+    robotEyes,
     frontPerson: frontPersonCard,
     tars2Panel,
     renderTtsPicker,

@@ -11,8 +11,10 @@ ADR-0150 PR-0 (#3684). Только чтение лога: рантайм роб
 Ход v1 = строка ``🚀 [turn] calling process_input``. Окно хода начинается с последней фразы ``🎤 STT:`` перед ним
 (якорь) и кончается перед якорем следующего хода; без STT окно начинается со строки ``🚀``.
 
-Ход v2 = строка-агрегат ``📊 [turn]`` (:data:`rob_box_dialog.turn_log.AGGREGATE_MARK`). Окно — от строки после
-прошлого агрегата (якорь — последняя ``🎤 STT:`` в окне) до агрегата включительно; поля ``agent``/``llm_calls`` —
+Ход v2 = строка-агрегат ``📊 [turn]`` (:data:`rob_box_dialog.turn_log.AGGREGATE_MARK`). Итог робот пишет РАНЬШЕ
+озвучки, поэтому реплика хода (``🔊 TTS``) и поздний итог его тула стоят после агрегата: окно хода кончается перед
+первой строкой следующего — фразой роботу (:func:`_own_phrases`) или, у хода по поводу (встреча, приезд), формой
+команды и вызовом LLM (:func:`_thinks`). Якорь — последняя фраза роботу до обдумывания; поля ``agent``/``llm_calls`` —
 из самой строки. Лог супервизора с ``🛰 [tars-v2] request=`` режет :func:`split_supervisor_turns`, не этот путь.
 
 Лог ``avatar-supervisor`` (ТАРС, оператор на движке v2) - другой формат (#4286): ход кончается строкой
@@ -44,13 +46,17 @@ LLM_REQUEST_MARK = "🔎 LLM REQUEST START"
 TTS_MARK = "🔊 TTS: speech_id="
 LLM_OUTPUT_MARK = "📤 LLM OUTPUT:"
 CODE_PHRASE_MARK = "фраза кода вместо ответа модели:"
-#: Записи бэклога, отданные LLM в ход: до ADR-0150 PR-5 — блок «flushed», после — снимок ``recent_unaddressed`` (≤ 1).
-BACKLOG_FLUSH_MARKS = ("[backlog] flushed", "[backlog] recent_unaddressed")
+#: Записи бэклога, отданные LLM в ход: до ADR-0150 PR-5 — блок «flushed», после — снимок ``recent_unaddressed`` (≤ 1),
+#: у движка v2 — подхват по голому «робот» (``rob_box_dialog.turn.PICKUP_MARK``).
+BACKLOG_FLUSH_MARKS = ("[backlog] flushed", "[backlog] recent_unaddressed", "[backlog] pickup")
 BACKLOG_ACC_MARK = "[backlog] accumulated"
-#: ADR-0150 PR-6 (#3696): Tier-1 команда кодом (0 LLM) и спорный стоп (В19). Chooser спорного стопа
-#: (``[stop-chooser]``) удалён с ``core/stop_chooser`` в #4354 A1, его маркер — в A2.
-TIER1_MARK = "🧩 [tier1] kind="
-TIER1_DISPUTED_MARK = "disputed=True"
+#: Строки движка v2 (копия ``rob_box_dialog.turn.LOG_MARK``): команда кодом без вызова LLM и форма команды — первая
+#: строка обдумывания. Остальные ``[turn-v2]`` началом хода не служат: «поздний итог», «вереница» идут и после него.
+TURN_V2_MARK = "🧭 [turn-v2]"
+TIER1_MARK = f"{TURN_V2_MARK} tier1 kind="
+TURN_FORM_MARK = f"{TURN_V2_MARK} форма команды"
+#: Узел ходов v2: вызовы LLM из ``mcp_server`` (реплики диджея) — не ход.
+TURN_NODE = "dialog_node"
 #: ADR-0150 A5 (#3696): строка на каждый вызов LLM — ``rob_box_dialog.context.PROMPT_TOKENS_MARK``.
 PROMPT_TOKENS_MARK = "🧮 [prompt] tokens="
 
@@ -58,7 +64,7 @@ _TOOLS_VISIBLE = re.compile(r"tools\((\d+)\):")
 _TOOL_DONE = re.compile(r"Инструмент (\w+) выполнен успешно")
 _TOOL_FAILED = re.compile(r"Инструмент (\w+) завершился с ошибкой")
 _TURN_TOOLS = re.compile(r"tools=(\[[^\]]*\])")
-_BACKLOG_ENTRIES = re.compile(r"entries=(\d+)")
+_BACKLOG_ENTRIES = re.compile(r"\b(?:entries|n)=(\d+)")
 _PROMPT_OVER = re.compile(r" over=(\S+)")
 _TTS_TEXT = re.compile(r"text='(?P<text>.*)$")
 _QUOTED_TAIL = re.compile(r"'(?P<text>.*)$")
@@ -278,35 +284,58 @@ def _apply_aggregate(turn: Turn, msg: str) -> None:
         turn.agent = m[1]
 
 
+def _thinks(line: LogLine) -> bool:
+    """Строка обдумывания хода v2: форма команды, команда кодом или вызов LLM узлом диалога."""
+    if TURN_FORM_MARK in line.msg or TIER1_MARK in line.msg:
+        return True
+    return LLM_REQUEST_MARK in line.msg and line.node.startswith(TURN_NODE)
+
+
+def _own_phrases(lines: Sequence[LogLine]) -> List[int]:
+    """Индексы фраз, принятых роботом на свой счёт: чужую речь он следом за ``🎤 STT:`` отмечает строкой бэклога."""
+    own: List[int] = []
+    for j, line in enumerate(lines):
+        if STT_MARK in line.msg:
+            own.append(j)
+        elif BACKLOG_ACC_MARK in line.msg and own:
+            own.pop()
+    return own
+
+
+def _first(indexes: Sequence[int], start: int, stop: int) -> int:
+    """Первый индекс из ``indexes`` в ``[start, stop)``; нет такого — ``stop``."""
+    return next((j for j in indexes if start <= j < stop), stop)
+
+
 def _split_v2_turns(lines: Sequence[LogLine], ends: Sequence[int]) -> List[Turn]:
-    """Ходы v2: граница — ``📊 [turn]``; окно от строки после прошлого агрегата до него включительно."""
+    """Ходы v2: у каждого один ``📊 [turn]``; окно — от своей первой строки до первой строки следующего хода."""
+    phrases = _own_phrases(lines)
+    thoughts = [j for j, line in enumerate(lines) if _thinks(line)]
+    begins = sorted(phrases + thoughts)
     turns: List[Turn] = []
-    prev = -1
+    lo = heard = 0
     for n, e in enumerate(ends):
-        lo = prev + 1
-        a = _stt_anchor(lines, lo, e)
-        stt = lines[a] if a != e and STT_MARK in lines[a].msg else None
+        after = ends[n + 1] if n + 1 < len(ends) else len(lines)
+        stop = _first(begins, e + 1, after)
+        # Фраза, сказанная посреди прошлого хода, лежит в его окне: ищем её после фразы прошлого хода, а не после окна.
+        a = _first(phrases[::-1], heard, _first(thoughts, lo, e))
+        stt = lines[a] if a in phrases else None
+        if stt:
+            heard = a + 1
         # start_line — начало окна (не агрегат): _fill_window считает LLM/тулы до 📊
-        start_idx = lo if lo <= e else e
         turn = Turn(
             index=n + 1,
             anchor_line=lines[a].lineno if stt else lines[e].lineno,
-            start_line=lines[start_idx].lineno,
-            end_line=lines[e].lineno,
+            start_line=lines[lo].lineno,
+            end_line=lines[stop - 1].lineno,
             stt_ts=stt.ts if stt else None,
             start_ts=lines[e].ts,
             stt_text=stt.msg.split(STT_MARK, 1)[1].strip() if stt else "",
         )
-        if stt is None and turns:
-            turn.retry, turn.stt_ts, turn.stt_text = (
-                True,
-                turns[-1].stt_ts,
-                turns[-1].stt_text,
-            )
-        _fill_window(turn, lines[start_idx : e + 1])
+        _fill_window(turn, lines[lo:stop])
         _apply_aggregate(turn, lines[e].msg)
         turns.append(turn)
-        prev = e
+        lo = stop
     return turns
 
 

@@ -158,6 +158,8 @@ def test_silent_operator_gets_the_emergency_stop_before_the_session_is_closed() 
     order.append(f"closed:{len(closed)}")
 
     assert order == ["publish_emergency", "emergency_stop", "closed:1"]
+    # Чужая поездка от пропавшей связи с площадкой не зависит: общий «стой» — только по кнопке (robot_halt.py).
+    node.bridge.robot_halt.assert_not_called()
     assert "emergency stop" in logger.warning.call_args.args[0]
     node.bridge._teleop.command_age_s.assert_called_once_with(100.0)
 

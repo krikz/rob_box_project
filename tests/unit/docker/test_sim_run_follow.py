@@ -1,6 +1,6 @@
 """Слежение за человеком одной командой (#6080): docker/sim/compose.follow.yaml и docker/sim/run_follow_bench.sh.
 
-* оверлей добавляет сервис follow и место карты, остальное — как у compose.yaml; скорость 0.4 — только опыт сима;
+* оверлей добавляет сервис follow и место карты, остальное — как у compose.yaml;
 * скрипт: карта мира один раз, дальше каждый прогон — чистый стек с человеком и своей скоростью Nav2; сбой прогона не
   останавливает остальные, но и не проходит молча; чужие контейнеры и уже идущий замер не трогает.
 
@@ -18,12 +18,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from test_sim_compose import MAIN, REPO_ROOT, SIM, SIM_COMPOSE, _load
+from test_sim_compose import REPO_ROOT, SIM, SIM_COMPOSE, _load
 
 SCRIPT = SIM / "run_follow_bench.sh"
 FOLLOW = _load(SIM / "compose.follow.yaml")["services"]
 SCENES = yaml.safe_load((REPO_ROOT / "src" / "rob_box_sim" / "scenarios" / "follow.yaml").read_text(encoding="utf-8"))
-SIM_NAV2 = REPO_ROOT / "src" / "rob_box_sim" / "config" / "nav2"
 PROJECT = "rob_box_sim_follow"
 PREFIX = "rob-box-sim-follow"
 
@@ -57,13 +56,6 @@ def test_follow_service_is_the_bench_with_sources_of_the_checkout():
     # Цель считает модуль тула робота, а не его копия; место лидара на роботе ищет модуль Nav-узлов.
     assert (SIM / sources["/follow/rob_box_mcp_tools"] / "core" / "follow.py").is_file()
     assert (SIM / sources["/follow/rob_box_nav_common"] / "tf_lookup.py").is_file()
-
-
-def test_speed_of_the_trial_is_the_robot_overlay_scaled_and_stays_in_the_sim():
-    robot = _load(MAIN / "config" / "nav2" / "speed_025.yaml")
-    text = json.dumps(robot).replace("0.25", "0.4").replace("[0.3,", "[0.45,")
-    assert _load(SIM_NAV2 / "speed_040.yaml") == json.loads(text)
-    assert not (MAIN / "config" / "nav2" / "speed_040.yaml").exists()  # на роботе его не включить
 
 
 # ── Скрипт ───────────────────────────────────────────────────────────────────
@@ -155,7 +147,8 @@ def test_first_run_maps_the_world_without_the_person_then_measures(tmp_path):
         "world=turn90 mode=localization person=1.5,0 speed=/config/nav2/speed_025.yaml",
     ]
     measured = next(call for call in bench.calls() if "rob_box_sim.follow_bench" in call)
-    assert measured.endswith("rob_box_sim.follow_bench run --scene corner --robot 0.25 --person 0.5")
+    call = "rob_box_sim.follow_bench run --scene corner --robot 0.25 --person 0.5 --camera exact --seed 2"
+    assert measured.endswith(call)
     assert bench.runs() == {"corner_r0.25_p0.5_2"}
     assert "[follow] {" in done.stdout
     assert " down " in bench.calls()[-1]
@@ -171,9 +164,21 @@ def test_world_of_every_scene_is_read_from_the_scenes(tmp_path, scene):
     world = SCENES["scenes"][scene]["world"]
     bench = Bench(tmp_path, world)
     assert bench.run("one", scene, "0.4", "0.25", "1").returncode == 0
-    assert bench.ups() == [f"world={world} mode=localization person=1.5,0 speed=/sim_nav2/speed_040.yaml"]
+    assert bench.ups() == [f"world={world} mode=localization person=1.5,0 speed=/config/nav2/speed_follow_040.yaml"]
     # Человек стоит там, откуда начинаются маршруты сцен.
     assert SCENES["scenes"][scene]["route"][0] == [1.5, 0.0]
+
+
+@needs_bash
+def test_noisy_camera_has_its_own_runs_and_the_repeat_is_its_seed(tmp_path):
+    bench = Bench(tmp_path, "polygon")
+    matrix = {"FOLLOW_SCENES": "doors", "FOLLOW_ROBOT": "0.25", "FOLLOW_PERSON": "0.5", "FOLLOW_REPEAT": "2"}
+    assert bench.run("one", "doors", "0.25", "0.5", "1").returncode == 0
+    done = bench.run(FOLLOW_CAMERA="exact noisy", **matrix)
+    assert done.returncode == 0, done.stderr
+    assert bench.runs() == {f"doors_r0.25_p0.5_{name}" for name in ("1", "2", "noisy_1", "noisy_2")}
+    measured = [call.partition(" --person 0.5 ")[2] for call in bench.calls() if "rob_box_sim.follow_bench" in call]
+    assert measured == ["--camera noisy --seed 1", "--camera exact --seed 2", "--camera noisy --seed 2"]
 
 
 @needs_bash
@@ -183,7 +188,7 @@ def test_matrix_measures_every_pair_and_goes_on_from_where_it_stopped(tmp_path):
     failed = bench.run(crash="--robot 0.15", **matrix)
     # Сбой одного сочетания не останавливает остальные и назван в конце.
     assert failed.returncode == 1
-    assert "doors 0.15 0.25 1; doors 0.15 0.25 2" in failed.stderr and "человека не видно" in failed.stderr
+    assert "doors_r0.15_p0.25_1 doors_r0.15_p0.25_2" in failed.stderr and "человека не видно" in failed.stderr
     assert bench.runs() == {"doors_r0.25_p0.25_1", "doors_r0.25_p0.25_2"}
     done = bench.run(**matrix)
     assert done.returncode == 0, done.stderr
@@ -207,6 +212,7 @@ def test_brake_stands_before_the_person_at_the_speed_of_the_robot(tmp_path):
     [
         (("one", "stairs", "0.15", "0.25", "1"), {}, "сцены stairs нет"),
         (("one", "doors", "0.3", "0.25", "1"), {}, "нет оверлея на 0.3"),
+        (("one", "doors", "0.15", "0.25", "1", "blurry"), {}, "камеры blurry нет"),
         (("one", "doors"), {}, "usage:"),
         (("one", "doors", "0.15", "0.25", "1"), {"mapping": "FAILED"}, "картография не доехала"),
         (("one", "doors", "0.15", "0.25", "1"), {"fallen": "proximity-guard"}, "упали: proximity-guard"),

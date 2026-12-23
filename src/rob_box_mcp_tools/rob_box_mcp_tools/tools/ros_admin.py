@@ -12,8 +12,9 @@ ros_admin.py - админские тулы ЧТЕНИЯ ROS-графа (issue #4
 * :class:`TopicStatsTool` - ``topic_stats(topic, window_s)``: ``hz`` и ``bw`` за окно ≤ 10 с.
 * :class:`TopicPublishTool` - ``topic_publish(topic, fields, count, confirm)``: публикация с предохранителем в коде
   (запрет движения, приводов, навигации и служебных топиков по имени и типу, проверка полей по интерфейсу, журнал).
-* :class:`VescTelemetryTool` - ``vesc_telemetry()``: напряжение/ток/обороты/температуры колёс из ROS
-  (``/joint_states`` и ``/battery_state``), НЕ с CAN; чего в ROS нет, о том тул прямо говорит.
+* :class:`VescTelemetryTool` - ``vesc_telemetry()``, «как моторы?»: последняя поездка по журналу колёс в Loki
+  (:mod:`rob_box_mcp_tools.wheel_trip`) и снимок из ROS (``/joint_states`` и ``/battery_state``), НЕ с CAN; чего в ROS
+  нет, о том тул прямо говорит.
 
 Числа и фразы строит :mod:`rob_box_mcp_tools.ros_introspect` (ADR-0148): модель получает готовый текст и данные.
 Свойства тулов (``llm_visible``, ``slice`` ...) литералами в каждом классе: каталог читает их через AST.
@@ -21,12 +22,14 @@ ros_admin.py - админские тулы ЧТЕНИЯ ROS-графа (issue #4
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from .. import ros_introspect as ri
 from .. import topic_publish as tp
+from .. import wheel_trip
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
-from .operator_admin import _sanitize_text
+from .operator_admin import _loki_query, _sanitize_text
 
 
 def _rejected(reason: str, text: str, **extra: Any) -> MCPToolResult:
@@ -327,8 +330,19 @@ class TopicStatsTool(MCPTool):
         )
 
 
+def _last_trip() -> Tuple[Optional[Dict[str, Any]], str]:
+    """Последняя поездка по журналу колёс -> ``(сводка, фраза)``. Loki молчит - сводки нет, и фраза говорит об этом."""
+    now = time.time()
+    span = (int((now - wheel_trip.TRIP_LOOKBACK_H * 3600) * 1e9), int(now * 1e9))
+    body = _loki_query(wheel_trip.TRIP_QUERY, span, wheel_trip.TRIP_ROWS_MAX)
+    if body is None:
+        return None, "Журнал колёс (Loki) не отвечает: о последней поездке сказать нечего."
+    trip = wheel_trip.last_trip(wheel_trip.rows_from_loki(body), now)
+    return trip, wheel_trip.trip_message(trip)
+
+
 class VescTelemetryTool(MCPTool):
-    """Телеметрия VESC по колёсам из ROS (CAN напрямую не читается)."""
+    """«Как моторы?»: последняя поездка по журналу колёс и снимок VESC из ROS (CAN напрямую не читается)."""
 
     @property
     def name(self) -> str:
@@ -357,9 +371,9 @@ class VescTelemetryTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Телеметрия моторов-колёс (VESC): напряжение, ток, обороты, температура FET и мотора по каждому колесу, "
-            "из ROS. Звать на «что с vesc», «напряжение на колёсах», «температура моторов». Чего в ROS нет, "
-            "результат называет прямо: не додумывай такие числа."
+            "Как моторы-колёса (VESC): последняя поездка по журналу (ток каждого колеса, какое тугое) и снимок сейчас: "
+            "скорость, ток, напряжение. Звать на «как моторы», «как колёса», «что с vesc», «напряжение на колёсах», "
+            "«температура моторов». Чего в ROS нет, результат называет прямо: не додумывай такие числа."
         )
 
     @property
@@ -374,15 +388,17 @@ class VescTelemetryTool(MCPTool):
             got = probe.read_joint_states()
         except ri.TypeUnavailable as exc:
             return _type_refusal(exc)
+        trip, trip_text = _last_trip()
         if got is None:
             return _rejected(
                 ri.NO_MESSAGES,
-                f"Из {ri.JOINT_STATES_TOPIC} за 2 с ничего не пришло: ros2_control не "
-                "публикует состояние (контроллеры не запущены или топика нет).",
+                f"{trip_text}\nСейчас: из {ri.JOINT_STATES_TOPIC} за 2 с ничего не пришло, ros2_control не публикует "
+                "состояние (контроллеры не запущены или топика нет).",
+                last_trip=trip,
             )
         report = ri.vesc_report(ri.vesc_from_joint_states(*got))
-        data: Dict[str, Any] = {"status": "done", "source": ri.JOINT_STATES_TOPIC, **report}
-        return MCPToolResult(success=True, message=ri.vesc_message(report), data=data)
+        data: Dict[str, Any] = {"status": "done", "source": ri.JOINT_STATES_TOPIC, "last_trip": trip, **report}
+        return MCPToolResult(success=True, message=f"{trip_text}\n{ri.vesc_message(report)}", data=data)
 
 
 class TopicPublishTool(MCPTool):

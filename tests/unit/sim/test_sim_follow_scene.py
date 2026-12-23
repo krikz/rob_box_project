@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import ast
 import math
+import re
+import statistics
 from pathlib import Path
 
 import pytest
 import yaml
 from follow_modules import approach, follow, follow_bench, follow_scene
 from rob_box_sim.geometry2d import Box, Pose2D, clearance, signed_distance
+from rob_box_sim.robot_camera import CAMERA
 from rob_box_sim.walking_person import PERSON_RADIUS_M
 from rob_box_sim.world_sdf import load_world_boxes
 
@@ -19,6 +22,7 @@ SCENES = REPO / "src" / "rob_box_sim" / "scenarios" / "follow.yaml"
 MAPPING = SCENES.with_name("mapping.yaml")
 WORLDS = REPO / "src" / "rob_box_sim" / "worlds"
 SCENE_NAMES = sorted(yaml.safe_load(SCENES.read_text(encoding="utf-8"))["scenes"])
+SCRIPT = REPO / "docker" / "sim" / "run_follow_bench.sh"
 
 AT_START = Pose2D(0.0, 0.0)
 WALL = Box("wall", 2.0, 0.0, 0.1, 6.0, 1.0)
@@ -104,6 +108,45 @@ def test_frame_reaches_the_tool_after_the_delay_and_carries_the_error_of_the_loc
     assert frame.stamp == 10.0
     assert frame.point == pytest.approx((3.0 - PERSON_RADIUS_M, 0.1), abs=1e-3)
     assert camera.drain(99.0) == []
+
+
+def _frames(name: str, seed: int, seconds: float, reach: float = 6.0) -> tuple[follow_scene.Camera, list]:
+    """Кадры стоящего человека: ближняя его сторона - в ``reach`` от камеры."""
+    camera = follow_scene.Camera([], detector=follow_scene.CAMERAS[name], seed=seed)
+    person = CAMERA.x + reach + PERSON_RADIUS_M, CAMERA.y
+    for index in range(round(seconds / follow_scene.FRAME_PERIOD_S)):
+        camera.shoot(index * follow_scene.FRAME_PERIOD_S, AT_START, AT_START, person)
+    return camera, camera.drain(math.inf)
+
+
+def test_noisy_camera_errs_as_the_depth_of_the_robot_and_goes_blind():
+    camera, frames = _frames("noisy", seed=1, seconds=3000.0)
+    along, across = zip(*(frame.point for frame in frames))
+    # Паспорт OAK-D: на 6 м до 4 %.
+    assert statistics.stdev(along) == pytest.approx(0.04 * 6.0, rel=0.1)
+    assert statistics.stdev(across) == pytest.approx(6.0 * math.radians(0.5), rel=0.1)
+    assert (statistics.mean(along), statistics.mean(across)) == pytest.approx((CAMERA.x + 6.0, CAMERA.y), abs=0.03)
+    # Провалы - 3.5 с из каждых 15, в остальное время пропущен каждый пятый кадр.
+    stamps = [frame.stamp for frame in frames]
+    silences = [later - earlier for earlier, later in zip(stamps, stamps[1:])]
+    assert sum(silence >= 3.5 for silence in silences) == pytest.approx(3000.0 / 15.0, abs=2)
+    assert camera.seen / camera.shots == pytest.approx(0.8 * (1.0 - 3.5 / 15.0), abs=0.03)
+    # Вблизи глубина точная.
+    near = [frame.point[0] for frame in _frames("noisy", seed=1, seconds=300.0, reach=1.5)[1]]
+    assert statistics.stdev(near) < 0.04
+
+
+def test_seed_makes_the_noise_repeatable_and_the_exact_camera_has_none():
+    once, again, other = (_frames("noisy", seed, seconds=60.0)[1] for seed in (1, 1, 2))
+    assert once == again != other
+    camera, frames = _frames("exact", seed=1, seconds=60.0)
+    assert camera.seen == camera.shots == len(frames)
+    assert all(frame.point == pytest.approx((CAMERA.x + 6.0, CAMERA.y)) for frame in frames)
+
+
+def test_script_knows_the_cameras_of_the_bench():
+    known = re.search(r"камеры \$5 нет \(есть ([^)]+)\)", SCRIPT.read_text(encoding="utf-8")).group(1)
+    assert known.split(", ") == sorted(follow_scene.CAMERAS)
 
 
 def test_goal_is_on_the_line_to_the_person_at_the_distance_of_the_tool():

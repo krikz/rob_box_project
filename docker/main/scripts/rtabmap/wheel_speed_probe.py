@@ -17,8 +17,10 @@
     docker exec rtabmap /ros_scripts/ros_tool.sh -t 120 python3 /scripts/wheel_speed_probe.py \\
         --save /tmp/wheel_speed_probe.json
 
+Вокруг робота — свободно: ближе 0,4 м от корпуса сторож близости замедлит или остановит колёса, и ступени не будет.
+
 Код 0 — каждое колесо в пределах ``--tolerance`` от команды, 1 — есть колесо за пределом или без кадров тахометра,
-2 — не начато или прервано. На полу скорость проверяет ``drive_calibration.py`` — по ICP.
+2 — не начато, прервано или ступень не состоялась. На полу скорость проверяет ``drive_calibration.py`` — по ICP.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import struct
 import sys
 import time
 from dataclasses import asdict, dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -77,6 +80,8 @@ SKIP_START_S = 1.0
 SKIP_END_S = 0.2
 #: Меньше кадров тахометра в ступени (их 5 в секунду) — скорости нет.
 MIN_TACHO_SAMPLES = 5
+#: Все колёса ниже этой доли команды — до них дошла не вся команда, о самих колёсах ступень не говорит.
+STAGE_SHARE = 0.8
 
 #: Поза ICP ушла дальше этого от старта — робот не на подставке.
 MAX_SHIFT_M = 0.03
@@ -216,27 +221,44 @@ def judge(
     return results
 
 
-def format_report(results: Sequence[WheelResult], tolerance: float) -> Tuple[str, bool]:
-    """Таблица и вывод словами; второе значение — все ли колёса в пределах ``tolerance`` от команды."""
+def not_driven(stage: Sequence[WheelResult]) -> bool:
+    """Команда до колёс не дошла: отстали все разом, и видят это и тахометр, и ``/joint_states``.
+
+    Неисправность у каждого колеса своя, а ``/joint_states`` регулятор держит на команде — пока она приходит.
+    """
+    speeds = [speed for result in stage for speed in (result.tacho, result.reported) if speed is not None]
+    return bool(speeds) and all(speed / stage[0].command < STAGE_SHARE for speed in speeds)
+
+
+def format_report(results: Sequence[WheelResult], tolerance: float) -> Tuple[str, int]:
+    """Таблица, вывод и код выхода: 0 — все в пределах ``tolerance``, 1 — есть колесо вне, 2 — ступень сорвана."""
     lines = ["команда, м/с | колесо | по тахометру | к команде | /joint_states"]
-    bad = []
-    for result in results:
-        label = WHEELS[result.wheel][0]
-        reported = "нет" if result.reported is None else f"{result.reported:+.4f}"
-        if result.error is None:
-            lines.append(f"{result.command:+12.3f} | {label:<6} | {'нет':>12} | {'—':>9} | {reported}")
-            bad.append(f"{label} на {result.command:+.2f} — нет кадров тахометра")
-            continue
-        lines.append(
-            f"{result.command:+12.3f} | {label:<6} | {result.tacho:+12.4f} | {result.error:+8.1%} | {reported}"
-        )
-        if abs(result.error) > tolerance:
-            bad.append(f"{label} на {result.command:+.2f} — {result.error:+.1%}")
+    bad, skipped = [], []
+    for command, wheels in groupby(results, key=lambda result: result.command):
+        stage = list(wheels)
+        driven = not not_driven(stage)
+        if not driven:
+            skipped.append(f"{command:+.2f}")
+        for result in stage:
+            label = WHEELS[result.wheel][0]
+            reported = "нет" if result.reported is None else f"{result.reported:+.4f}"
+            if result.error is None:
+                lines.append(f"{command:+12.3f} | {label:<6} | {'нет':>12} | {'—':>9} | {reported}")
+                bad.append(f"{label} на {command:+.2f} — нет кадров тахометра")
+                continue
+            lines.append(f"{command:+12.3f} | {label:<6} | {result.tacho:+12.4f} | {result.error:+8.1%} | {reported}")
+            if driven and abs(result.error) > tolerance:
+                bad.append(f"{label} на {command:+.2f} — {result.error:+.1%}")
     if bad:
         lines.append(f"за пределом ±{tolerance:.0%} от команды: " + "; ".join(bad))
-    else:
+    if skipped:
+        lines.append(
+            f"не состоялись ступени {', '.join(skipped)}: команда до колёс не дошла — её перекрыл сторож близости "
+            "или пульт. Освободи место вокруг робота на 0,4 м и повтори"
+        )
+    if not bad and not skipped:
         lines.append(f"все колёса в пределах ±{tolerance:.0%} от команды")
-    return "\n".join(lines), not bad
+    return "\n".join(lines), 1 if bad else 2 if skipped else 0
 
 
 # ── ROS ──────────────────────────────────────────────────────────────────────
@@ -334,7 +356,7 @@ def run(arguments: argparse.Namespace) -> int:
         say(refused or "прервано сигналом")
         return 2
     results = [result for stage in plan for result in judge(stage, started, tacho, joints, robot.wheel_radius)]
-    text, passed = format_report(results, arguments.tolerance)
+    text, code = format_report(results, arguments.tolerance)
     print(text, flush=True)
     if arguments.save:
         Path(arguments.save).write_text(
@@ -350,7 +372,7 @@ def run(arguments: argparse.Namespace) -> int:
             encoding="utf-8",
         )
         say(f"запись: {arguments.save}")
-    return 0 if passed else 1
+    return code
 
 
 def _speeds(text: str) -> Tuple[float, ...]:

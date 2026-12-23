@@ -32,6 +32,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
+from rob_box_music import knowledge as kn
 from rob_box_voice.core.music_stack_validation import load_confirmed_synths
 from rob_box_voice.core.sc_only_custom_synthdefs import (
     CUSTOM_SC_ONLY_SYNTH_NAMES,
@@ -69,6 +70,17 @@ CRITICAL_SYNTHS: tuple = (
     # ядро 0.7.222 (#6884 Б3): лиды lofi/jazz/synthwave (электропиано), chiptune/synthwave (треугольник), rave/breaks
     "rhodes", "triwave", "spark",
 )
+
+
+def engine_palette() -> frozenset:
+    """Синты, которые движок может поставить в трек: палитра ядра без сэмплера ``play``.
+
+    Каждый обязан быть в прелоаде ``foxdot_init.sc``: сервер подтверждает только его. 23.12 лиды ядра 0.7.222
+    (``rhodes``, ``triwave``, ``spark``) в прелоад не попали, и каждый четвёртый живой synthwave получал отказ
+    ``unknown_synth`` вместо музыки.
+    """
+    return frozenset(synth for pool in kn.SYNTH_PALETTE.values() for synth in pool) - {kn.PLAY_SYNTH}
+
 
 #: Уровень мастер-фейдера ``masterfilter`` (узел 999) по умолчанию — ровно дефолт ``gain`` в
 #: ``masterfilter.scd`` и ROS-параметра ``music_master_gain`` (issue #986: громкость музыки под речь).
@@ -359,7 +371,8 @@ class RenardoRuntime:
         Сводка — уровень INFO: прелоад робота подтверждает 64 синта из 188 отправленных, это обычное состояние,
         а не предупреждение на каждом запуске. До #5636 логгер подключался после подъёма, и строка шла в stderr
         без уровня; с подъёмом в фоне она стала ``[WARN]`` и попала в счёт предупреждений выкатки. Предупреждение —
-        только когда подтверждения прелоада нет вовсе.
+        когда подтверждения прелоада нет вовсе или сервер не подтвердил синт из палитры движка: такой трек получит
+        отказ, и узнать об этом надо на старте, а не на заказе музыки.
         """
         confirmed = self._server_confirmed
         if confirmed is None:
@@ -372,6 +385,10 @@ class RenardoRuntime:
         self._log("info", f"[music #2838] SynthDef truth: подтверждено в scsynth {len(confirmed)}, отправлено "
                           f"renardo {len(sent)}, в палитре {len(self.known_synth_names() or ())}; без "
                           f"подтверждения ({len(unconfirmed)}): {unconfirmed}; без Python-обёртки: {no_wrapper}")
+        refused = sorted(engine_palette() - (self.known_synth_names() or frozenset()))
+        if refused:
+            self._log("warning", f"⚠️ [music #2838] синты палитры движка не подтверждены в scsynth: {refused} — трек с "
+                                 "таким синтом получит отказ unknown_synth; добавь их в startupSynths (foxdot_init.sc)")
 
     # ------------------------------------------------------------------ OSC
 

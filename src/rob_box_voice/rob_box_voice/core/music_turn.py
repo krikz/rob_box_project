@@ -19,8 +19,8 @@
   о запуске узнаёт код по словам человека (грамматика медиакоманд и длина сета, :func:`launch_requested`),
   а не по тексту модели: просили, а запуска в ходе не было — честная :data:`.media_phrases.NOT_LAUNCHED_TEXT`.
 
-Итог тула — :func:`.media_router.media_tool_succeeded` (то же правило, что у роутера медиакоманд):
-``request_music``/``dj_set`` отвечают успехом только по событию ``started`` плеера (A14).
+Итог тула — :func:`media_tool_succeeded`: ``request_music``/``dj_set`` отвечают успехом только по событию
+``started`` плеера (A14).
 """
 
 from __future__ import annotations
@@ -49,8 +49,12 @@ from rob_box_dialog_host.media_phrases import (
     request_ok_text,
     source_phrase,
 )
-from .media_router import DJ_SET_TOOL, GENERATE_MUSIC_TOOL, REQUEST_MUSIC_TOOL, media_tool_succeeded
 
+#: Имена тулов движка v2 (``rob_box_mcp_tools.engine.engine_tools``).
+DJ_SET_TOOL = "dj_set"
+REQUEST_MUSIC_TOOL = "request_music"
+#: Просьба сгенерировать (ADR-0158 PR-3): тот же чойсер пути, что у ``request_music``.
+GENERATE_MUSIC_TOOL = "generate_music"
 #: Тул библиотеки генераций (ADR-0158 PR-9) и его действия, итог которых говорит код (фраза — первая строка
 #: результата, ``MCPToolResult.message``); ``search`` / ``info`` модель пересказывает по полям результата сама.
 LIBRARY_TOOL = "music_library"
@@ -100,6 +104,21 @@ def _data(content: str) -> Mapping[str, Any]:
     return {}
 
 
+def media_tool_succeeded(is_error: bool, content: str) -> bool:
+    """Удался ли тул музыки: транспорт И тело результата (#3323).
+
+    Отказ исполнителя (гард, MCP) приходит как ``is_error=False`` с JSON ``{"success": false, ...}``; одного
+    ``is_error`` мало — поверх отказа робот говорил «остановил». Не-JSON тело (``repr(dict)``, текст) — успех.
+    """
+    if is_error:
+        return False
+    try:
+        body = json.loads(content)
+    except (TypeError, ValueError):
+        return True
+    return not (isinstance(body, dict) and body.get("success") is False)
+
+
 def is_launch(tool: str, args: Mapping[str, Any]) -> bool:
     """Запуск музыки: ``request_music`` или ``dj_set`` с ``action=start`` (стоп сета — не запуск)."""
     if tool in (REQUEST_MUSIC_TOOL, GENERATE_MUSIC_TOOL):
@@ -115,7 +134,7 @@ def library_result_phrase(is_error: bool, content: str) -> str:
 
 
 def ok_text(launch: Launch) -> str:
-    """Фраза об удавшемся запуске — те же шаблоны, что у роутера медиакоманд."""
+    """Фраза об удавшемся запуске — шаблоны :mod:`.media_phrases`."""
     args = launch.args
     if launch.tool == DJ_SET_TOOL:
         return dj_started_text(str(args.get("persona") or ""), str(args.get("theme") or ""))
@@ -190,26 +209,14 @@ class MusicTurn:
 LAUNCH_INTENTS: frozenset = frozenset({MediaIntent.DJ, MediaIntent.REQUEST_MUSIC, MediaIntent.GENERATE})
 
 
-#: Интенты, где роутер сам запускает музыку и говорит фразу запуска (сет, заказ, мелодия по имени): ход в историю
-#: модели фразой не кладётся (#3565). ``dj_set`` у ``STOP`` («выключи») запуском не является.
-ROUTER_LAUNCH_INTENTS: frozenset = LAUNCH_INTENTS | {MediaIntent.PLAY_NAMED, MediaIntent.LIBRARY}
-
-
-def history_recorder(core: Any, intent: MediaIntent) -> Optional[Any]:
-    """``AgentCore.record_external_turn`` для хода роутера или ``None``: ход с запуском (:data:`ROUTER_LAUNCH_INTENTS`)
-    в окно модели не пишется — фраза запуска стала бы образцом, который модель повторяет с ``tools=[]`` (#3461)."""
-    record = getattr(core, "record_external_turn", None)
-    return record if callable(record) and intent not in ROUTER_LAUNCH_INTENTS else None
-
-
 def launch_requested(user_text: str, heard_tracks: Optional[int] = None) -> bool:
     """Человек просил запустить музыку: длина сета в словах (``heard_set_length``) или интент запуска."""
     return heard_tracks is not None or parse_media_command(user_text or "").intent in LAUNCH_INTENTS
 
 
 def piece_requested(user_text: str) -> bool:
-    """Человек назвал мелодию/пьесу («сыграй Токкату ре минор», «сыграй Баха на трамбоне») — интент ``PLAY_NAMED``.
-    Её запускает роутер (:mod:`.named_play`); дошла до модели — значит, роутер промахнулся, и запуск — тул модели."""
+    """Человек назвал мелодию/пьесу («сыграй Токкату ре минор», «сыграй Баха на трамбоне») — интент ``PLAY_NAMED``:
+    запускает её тул модели."""
     return parse_media_command(user_text or "").intent is MediaIntent.PLAY_NAMED
 
 
@@ -280,7 +287,6 @@ def speech_refusal_content(piece: bool = False, library: bool = False) -> str:
 
 __all__ = [
     "LAUNCH_INTENTS",
-    "ROUTER_LAUNCH_INTENTS",
     "Launch",
     "MusicTurn",
     "SPEECH_REFUSAL_CODE",
@@ -290,10 +296,10 @@ __all__ = [
     "SPEECH_PIECE_MESSAGE",
     "SPEECH_REFUSAL_MESSAGE",
     "executor_turn_reply",
-    "history_recorder",
     "fail_text",
     "is_launch",
     "launch_requested",
+    "media_tool_succeeded",
     "piece_requested",
     "next_turn_id",
     "turn_heard_text",

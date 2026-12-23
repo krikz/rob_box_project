@@ -27,7 +27,7 @@ const main = codeOnly("main.ts");
 
 describe("экран «ГОЛОВА» в сцене мостика", () => {
   it("основной вид правого крыла (ТАРС 2): все разделы подключены к одному ряду вкладок", () => {
-    expect(bridge).toContain("createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel)");
+    expect(bridge).toContain("createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel, codePanel)");
     expect(bridge).toMatch(/mindPanel\.object\.position\.set\(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z\);/);
     expect(bridge).toMatch(/mindPanel\.object\.rotation\.y = -TARS_FLARE_RAD;/);
     expect(bridge).toMatch(/scene\.add\(mindPanel\.object\);/);
@@ -51,7 +51,7 @@ describe("экран «ГОЛОВА» в сцене мостика", () => {
   });
 
   it("страница отдаёт экрану события узла и клавишу U", () => {
-    expect(main).toMatch(/const mindEvent = parseMindEvent\(event\);\s*if \(mindEvent !== null\) \{\s*bridge\.mind\.push\(mindEvent\);\s*if \(startsRobotMove\(mindEvent\)\) bridge\.wing\.release\("observe"\);\s*return;/);
+    expect(main).toMatch(/const mindEvent = parseMindEvent\(event\);\s*if \(mindEvent !== null\) \{\s*bridge\.mind\.push\(mindEvent\);\s*if \(startsRobotMove\(mindEvent\)\) bridge\.wing\.release\(\);\s*return;/);
     expect(main).toMatch(/const mindSnapshot = parseMindSnapshot\(event\);\s*if \(mindSnapshot !== null\) \{\s*bridge\.mind\.pushSnapshot\(mindSnapshot\);\s*return;/);
     expect(main).toMatch(/case "mind_panel":\s*bridge\.wing\.toggle\(\);/);
     expect(DEFAULT_HOTKEYS.find((hotkey) => hotkey.key === "U")?.description).toMatch(/ГОЛОВА/);
