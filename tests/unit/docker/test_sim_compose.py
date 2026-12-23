@@ -171,13 +171,18 @@ def test_video_overlay_changes_only_world_and_scenario():
 SIM_NAV2 = REPO_ROOT / "src" / "rob_box_sim" / "config" / "nav2"
 # Оверлей сима трогает только то, что сравнивается; остальное — боевой nav2_params.yaml.
 OVERLAY_SECTIONS = {"controller_server", "planner_server", "global_costmap", "local_costmap"}
+# Скорость (#6080) - ещё и сглаживатель: он режет команду контроллера, как в docker/main/config/nav2/speed_025.yaml.
+SPEED_SECTIONS = {"controller_server", "velocity_smoother"}
 
 
-def _overlay_paths(controller: str, planner: str, footprint: str, global_map: str = "static") -> list[Path]:
+def _overlay_paths(
+    controller: str, planner: str, footprint: str, global_map: str = "static", tof: str = ""
+) -> list[Path]:
     raw = _env(SIM_COMPOSE["nav2"])["NAV2_PARAMS_OVERLAYS"]
     raw = raw.replace("${SIM_GLOBAL_MAP:-static}", global_map)
     raw = raw.replace("${SIM_CONTROLLER:-dwb}", controller).replace("${SIM_PLANNER:-navfn}", planner)
     raw = raw.replace("${SIM_FOOTPRINT:-urdf}", footprint)
+    raw = raw.replace("${SIM_TOF:+/sim_nav2/tof.yaml}", "/sim_nav2/tof.yaml" if tof else "")
     assert "$" not in raw, raw
     out = []
     for p in raw.split():
@@ -196,6 +201,21 @@ def test_nav2_overlays_mounted_and_exist_for_every_choice():
                     assert paths[0].name == f"global_{global_map}.yaml" and len(paths) == 4
                     for p in paths:
                         assert p.is_file(), p
+
+
+def test_tof_overlay_is_last_and_only_with_the_flag():
+    # Список слоёв глобальной карты в нём полный: положи его раньше global_static.yaml - дальномеры молча выпадут.
+    choice = ("dwb", "navfn", "urdf", "static")
+    assert _overlay_paths(*choice, tof="8") == [*_overlay_paths(*choice), SIM_NAV2 / "tof.yaml"]
+
+
+def test_nav2_overlays_have_no_yaml_aliases():
+    # Разбор параметров в rcl якоря и ссылки YAML не принимает, а PyYAML читает: без этой проверки файл прошёл бы
+    # остальные тесты и уронил бы nav2 на старте.
+    for path in sorted(SIM_NAV2.glob("*.yaml")):
+        events = yaml.parse(path.read_text(encoding="utf-8"))
+        anchors = [event.anchor for event in events if getattr(event, "anchor", None)]
+        assert anchors == [], path.name
 
 
 def test_mppi_checks_footprint_only_with_polygon_footprint():
@@ -236,7 +256,8 @@ def test_nav2_overlays_touch_only_compared_sections_and_name_plugin():
     plugins = {}
     for p in sorted(SIM_NAV2.glob("*.yaml")):
         doc = yaml.safe_load(p.read_text(encoding="utf-8"))
-        assert set(doc) <= OVERLAY_SECTIONS, (p.name, set(doc))
+        allowed = SPEED_SECTIONS if p.name.startswith("speed_") else OVERLAY_SECTIONS
+        assert set(doc) <= allowed, (p.name, set(doc))
         if p.name.startswith("controller_"):
             plugins[p.stem] = doc["controller_server"]["ros__parameters"]["FollowPath"]["plugin"]
         if p.name.startswith("planner_"):
@@ -348,7 +369,9 @@ def test_sim_watchdog_gets_the_parameters_of_the_robot_start_script():
     # Срок сироты — умолчание боевого скрипта.
     default = re.search(r"orphan_timeout_s:=\"\$\{ORPHAN_TIMEOUT_S:-([0-9.]+)\}\"", start)
     assert default, "боевой скрипт больше не задаёт orphan_timeout_s"
-    assert parameters["orphan_timeout_s"] == default.group(1)
+    assert _interpolate(parameters["orphan_timeout_s"], {}) == default.group(1)
+    # Проход у стены (#4607) — FollowPath без родительской цели: на его время срок поднимают переменной сима.
+    assert _interpolate(parameters["orphan_timeout_s"], {"SIM_ORPHAN_TIMEOUT_S": "600"}) == "600"
     # Сторож локализации включён, как на роботе (LOCALIZATION_GUARD:-on), и выключается переменной сима.
     assert 'case "${LOCALIZATION_GUARD:-on}"' in start
     assert parameters["localization_guard_enabled"] == "${SIM_LOCALIZATION_GUARD:-true}"

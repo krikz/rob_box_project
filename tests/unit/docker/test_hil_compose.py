@@ -69,7 +69,7 @@ def _merged_volumes(base: dict, overlay: dict) -> dict[str, str]:
 
 
 def _split_var_volume(v: str) -> tuple[str, str]:
-    m = re.match(r"^(\$\{[^}]*\}):([^:]+)", v)
+    m = re.match(r"^(\$\{[^}]*\}[^:]*):([^:]+)", v)
     assert m, v
     return m.group(1), m.group(2)
 
@@ -183,13 +183,16 @@ def test_hil_gazebo_runs_under_guard():
 def test_main_overlay_touches_only_nav_loop():
     # + proximity-guard: звук защиты в HIL гасится флагом HIL_GUARD_SOUND (#4470)
     # + followpath-watchdog (#4458): сторож сирот FollowPath считает таймаут по sim time
-    assert set(MAIN_HIL) == set(NAV_SERVICES) | {"proximity-guard", "followpath-watchdog"}
+    # + perception (#5896): hil.sh пересоздаёт его только в сеансе с перелокализацией (HIL_CEILING_RELOC=true)
+    assert set(MAIN_HIL) == set(NAV_SERVICES) | {"proximity-guard", "followpath-watchdog", "perception"}
     assert "ros2-control" not in MAIN_HIL and "lslidar" not in MAIN_HIL
     for name, svc in MAIN_HIL.items():
         assert set(svc) <= {"environment", "volumes"}, name
         assert _env(svc)["USE_SIM_TIME"] == "true", name
         allowed = {"USE_SIM_TIME"} | ({"RTABMAP_START_MODE"} if name == "rtabmap" else set())
         allowed |= {"HIL_GUARD_SOUND"} if name == "proximity-guard" else set()
+        allowed |= {"ORPHAN_TIMEOUT_S"} if name == "followpath-watchdog" else set()
+        allowed |= {"CEILING_RELOCALIZATION_ENABLED"} if name == "perception" else set()
         # + robot-state-publisher (#5790): наклон камеры в URDF робота на время HIL - тот же, что у камеры сима.
         # + курс лидара (#6715): на роботе звено lslidar_n10 повёрнуто на -7,7°, лидар Gazebo идеальный - в HIL 0.
         allowed |= {"CAMERA_TILT_UP_DEG", "LIDAR_MOUNT_YAW_DEG"} if name == "robot-state-publisher" else set()
@@ -201,14 +204,43 @@ def test_main_overlay_touches_only_nav_loop():
         assert set(_env(svc)) == allowed, name
 
 
+def test_orphan_timeout_of_the_stand_defaults_to_the_robot():
+    """Срок сироты FollowPath (#4458) на стенде — как на роботе; длиннее он только на проход обхода у стен (#4607).
+    У боевого followpath-watchdog переменной нет: его срок — умолчание стартового скрипта."""
+    start = (MAIN / "scripts" / "teleop" / "start_followpath_watchdog.sh").read_text(encoding="utf-8")
+    robot = re.search(r"orphan_timeout_s:=\"\$\{ORPHAN_TIMEOUT_S:-([0-9.]+)\}\"", start)
+    assert robot, "боевой скрипт больше не задаёт orphan_timeout_s"
+    stand = _env(MAIN_HIL["followpath-watchdog"])["ORPHAN_TIMEOUT_S"]
+    assert stand == f"${{HIL_ORPHAN_TIMEOUT_S:-{robot.group(1)}}}"
+    conf = re.search(r'^: "\$\{HIL_ORPHAN_TIMEOUT_S:=([0-9.]+)\}"$', HIL_CONF.read_text(encoding="utf-8"), re.M)
+    assert conf and conf.group(1) == robot.group(1)
+    assert "ORPHAN_TIMEOUT_S" not in (MAIN / "docker-compose.yaml").read_text(encoding="utf-8")
+
+
 def test_main_overlay_moves_maps_off_live_map():
-    for name in ("rtabmap", "nav2"):
+    for name in ("rtabmap", "nav2", "perception"):
         base_maps = _merged_volumes(MAIN_BASE[name], {})["/maps"]
         assert base_maps == "./maps", name   # боевая карта мастерской
         merged = _merged_volumes(MAIN_BASE[name], MAIN_HIL[name])
         assert merged["/maps"].startswith("${HIL_MAPS_DIR:?"), (name, merged["/maps"])
+    # Слои карт стенда (#4369) — в том же каталоге HIL, а не среди слоёв мастерской.
+    layer = _merged_volumes(MAIN_BASE["perception"], MAIN_HIL["perception"])["/map_layer"]
+    assert layer.startswith("${HIL_MAPS_DIR:?") and layer.endswith("}/layer"), layer
     text = (MAIN / "compose.hil.yaml").read_text(encoding="utf-8")
     assert "/data" not in text.split("services:", 1)[1]
+
+
+def test_ceiling_relocalization_is_a_separate_switch_of_the_stand():
+    """Перелокализация по меткам потолка на стенде (#5896): включает её только HIL_CEILING_RELOC, а не значение для
+    робота из docker/main/.env. USE_SIM_TIME у perception ставит только оверлей - по нему hil.sh status и off отличают
+    контейнер стенда от боевого, когда замка уже нет."""
+    base = _env(MAIN_BASE["perception"])
+    assert base["CEILING_RELOCALIZATION_ENABLED"] == "${CEILING_RELOCALIZATION_ENABLED:-false}"
+    assert "USE_SIM_TIME" not in base
+    merged = _merged_env(MAIN_BASE["perception"], MAIN_HIL["perception"])
+    assert merged["CEILING_RELOCALIZATION_ENABLED"] == "true"
+    conf = HIL_CONF.read_text(encoding="utf-8")
+    assert re.search(r'^: "\$\{HIL_CEILING_RELOC:=false\}"$', conf, flags=re.MULTILINE)
 
 
 def test_main_overlay_is_not_picked_up_by_deploy_or_audit():

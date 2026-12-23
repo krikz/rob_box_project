@@ -35,6 +35,7 @@ from ..core import face_group as fg
 from ..core.action_outcome import CANCEL_CONFIRMED, classify_cancel_response
 from ..core.localization_check import LIMITS as LOCALIZATION_LIMITS
 from ..map_pose import BASE_FRAME, MapPoseSource, OnDemandTf
+from ..motion_calls import CALLS
 from . import approach as approach_tools
 from . import nav_behaviors as nb
 from . import navigation as nav_tools
@@ -304,6 +305,11 @@ class FaceGroupTool(MCPTool):
         if abs(relative) < FACING_TOLERANCE_RAD:
             data["turned_deg"] = 0
             return MCPToolResult(success=True, message=f"Уже смотрю на людей: {look.words}", data=data)
+        # #7025: пока искали людей, вызов могли кончить («стой», новая команда) - тогда не поворачиваемся.
+        refused = nb.ended_refusal(CALLS.claim(), self.node.get_logger(), behavior=nb.SPIN_ACTION)
+        if refused is not None:
+            refused.data = {**data, **(refused.data or {})}
+            return refused
         self._clear_navigation()
         result = self.behaviors.spin(relative)
         turned = round(math.degrees(relative))

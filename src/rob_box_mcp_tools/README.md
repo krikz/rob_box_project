@@ -6,33 +6,6 @@ MCP-подобная система инструментов для интегр
 
 Этот пакет предоставляет архитектуру для создания и управления инструментами (tools), которые может вызывать LLM (Large Language Model) для управления роботом. Система основана на концепции Model Context Protocol (MCP) и интегрируется с OpenAI Tool Calls format API.
 
-## 🔄 Архитектурный рефакторинг (2025)
-
-> **⚠️ В процессе**: Пакет проходит рефакторинг для улучшения поддержки AI-assisted разработки ("vibe coding")
-
-**Проблема**: Сложная асинхронная логика (600+ LOC) затрудняет понимание и тестирование
-
-**Решение**: Разбиение на модули <300 LOC с четким разделением ответственности
-
-**Документация**:
-- [Архитектура Vibe Coding](../../docs/development/archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
-- [План рефакторинга MCP Tools](../../docs/development/archive/REFACTORING_PLAN_MCP_TOOLS.md) - Детальный план
-- [Quick Reference для AI](../../docs/development/VIBE_CODING_QUICK_REF.md) - Быстрый справочник
-
-**Целевая структура**:
-```
-rob_box_mcp_tools/
-├── core/          # Execution engine, задачи, реестр
-├── streaming/     # Обработка streaming chunks
-├── adapters/      # LLM провайдеры (Qwen, DeepSeek)
-├── tools/         # Инструменты робота
-└── tests/         # Юнит и интеграционные тесты
-```
-
-**Статус**: Планирование завершено, начало реализации - Q1 2025
-
----
-
 ## 🏗️ Архитектура
 
 ```
@@ -74,6 +47,8 @@ rob_box_mcp_tools/
 - `move_direction` - Движение в направлении (вперёд/назад/влево/вправо)
 - `stop_navigation` - Остановка движения
 - `list_waypoints` - Получить список доступных точек
+- `map_items` - Что стоит на карте и где: мебель и техника, которые робот видел
+- `go_to_map_item` - Подъехать к предмету карты и встать к нему лицом
 
 ### System (Управление системой)
 - `set_volume` - Установить громкость TTS
@@ -240,6 +215,7 @@ self.registry.register(MyCustomTool(self))
 
 ### Принимаемые MCP Server:
 - `/mcp/execute` (String) - JSON запросы на выполнение инструментов
+- `/dialog/intent` (Intent) - «стой» (`stop_motion`) кончает идущие тулы движения (`motion_calls.py`)
 
 Формат запроса:
 ```json
@@ -252,11 +228,18 @@ self.registry.register(MyCustomTool(self))
 }
 ```
 
-Тул движения (ставит цель Nav2: `navigate_to_*`, `move_direction`, `approach_person`, `find_person`, `follow_*`) от
-скрипта (подпись `harness`: стенд HIL, e2e, живые проверки) при живой поездке голоса, ТАРС или агента Telegram
-получает отказ `data.reason = "motion_busy"` (кто едет и сколько) — чтобы скрипт не снял чужую цель (запись шлема
-18.12.2026, `motion_owner.py`). Осознанный перехват — `"takeover": true` на верхнем уровне запроса; `stop_navigation`
-проходит всегда.
+Тул движения (ставит цель Nav2: `navigate_to_*`, `go_to_map_item`, `move_direction`, `approach_person`, `find_person`,
+`follow_*`) от скрипта (подпись `harness`: стенд HIL, e2e, живые проверки) при живой поездке голоса, ТАРС или агента
+Telegram получает отказ `data.reason = "motion_busy"` (кто едет и сколько) — чтобы скрипт не снял чужую цель (запись
+шлема 18.12.2026, `motion_owner.py`). Осознанный перехват — `"takeover": true` на верхнем уровне запроса;
+`stop_navigation` проходит всегда.
+
+Начатый тул движения кончается целиком, а не одной своей целью (#7025, `motion_calls.py`):
+
+- «стой» или `stop_navigation` - исход `canceled`; если тул сам кончился бы иначе, прежний вид - в `data.stopped_from`;
+- новый тул движения в миг, когда берёт руль, вытесняет начатые раньше - исход `preempted`, `data.preempted_by`.
+
+Поэтому поиск человека, который стоял и смотрел, не едет к следующему месту ни после «стой», ни поверх новой команды.
 
 Формат ответа:
 ```json

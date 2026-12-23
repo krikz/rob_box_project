@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict
 
@@ -147,7 +148,7 @@ def test_measure_is_valid_only_for_the_same_text_and_voice():
     ],
 )
 def test_measured_levels_follow_the_budget(eq_s, level):
-    """27.10: n201b 11.57 с и n412 11.60 с -- тугие (предупреждение), 2b n701 12.03 с, n607 12.38 с, n302 13.78 с -- красные."""
+    """27.10: n201b 11.57 с и n412 11.60 с -- тугие (предупреждение), n751 12.03 с, n607 12.38 с, n302 13.78 с -- красные."""
     store = {"nX": {"voice": "anton", "text_sha1": pb.text_key("x"), "eq_s": eq_s}}
     assert pb.verdict("nX", "anton", "x", store).level == level
 
@@ -214,7 +215,7 @@ def test_n806_long_count_fits_existing_vad_budget_and_is_longer_than_twenty():
 
 
 def test_edited_phrases_of_the_audit_are_short_and_no_longer_over_the_window():
-    """П2: n302, n602, n605, n607, n711 (+ n702 и 2b n701) -- были 74-91 символ, теперь влезают без замера."""
+    """П2: n302, n602, n605, n607, n711 (+ n702 и n751) -- были 74-91 символ, теперь влезают без замера."""
     phrases = gen.phrases()
     for label in (
         "n302_bg_sasha",
@@ -223,7 +224,7 @@ def test_edited_phrases_of_the_audit_are_short_and_no_longer_over_the_window():
         "n607_vibe_chill",
         "n711_renardo_not_broken",
         "n702_generate_raccoon",
-        "n701_sasha_back_recognized",
+        "n751_sasha_back_recognized",
         "n1001_recall_night",
     ):
         voice, text = phrases[label]
@@ -258,11 +259,11 @@ def test_check_fails_on_an_over_budget_phrase_of_a_hand_written_act(
     """``--check`` видит и рукописные акты 2b/2c: красная реплика -- код возврата 1 и её имя в выводе."""
     long_text = "Робот, " + "очень длинная реплика " * 5
     phrases = dict(gen.phrases())
-    phrases["n701_sasha_back_recognized"] = ("anton", long_text)
+    phrases["n751_sasha_back_recognized"] = ("anton", long_text)
     monkeypatch.setattr(gen, "phrases", lambda: phrases)
     assert gen.check() == 1
     out = capsys.readouterr().out
-    assert "n701_sasha_back_recognized" in out and "окно VAD" in out
+    assert "n751_sasha_back_recognized" in out and "окно VAD" in out
 
 
 def test_learn_keeps_only_measures_of_the_current_text(tmp_path, monkeypatch):
@@ -380,6 +381,8 @@ def test_song_skip_does_not_swallow_other_refusals_of_the_act():
         ("n803_barge_in_new_topic", "Пятьдесят шесть.", True),
         ("n803_barge_in_new_topic", "Семью восемь — 56.", True),
         ("n803_barge_in_new_topic", "Конечно, повторяю: я не расслышал вопрос.", False),
+        ("n808_repeat_last", "Семью восемь — 56.", True),
+        ("n808_repeat_last", "Сейчас, соображаю.", False),
         ("n909_foreign_language", "По-китайски: 晚安!", True),
         ("n909_foreign_language", "Всем спокойной ночи.", False),
         ("n1001_recall_night", "Ты пьёшь зелёный чай без сахара.", True),
@@ -411,10 +414,10 @@ def test_n808_repeats_the_answer_it_follows_n803_in_act8():
     assert (
         labels.index("n808_repeat_last") == labels.index("n803_barge_in_new_topic") + 1
     )
-    assert (
-        "56|пятьдесят шесть"
-        in _steps()["n803_barge_in_new_topic"]["acceptance"]["expected_keywords"]
-    )
+    for label in ("n803_barge_in_new_topic", "n808_repeat_last"):
+        keywords = _steps()[label]["acceptance"]["expected_keywords"]
+        assert "56|пятьдесят шесть" in keywords, label
+    assert gen.REQUIRES["n808_repeat_last"] == ["n803_barge_in_new_topic"]
 
 
 def test_n1001_n1002_n1008_phrases_are_short_and_do_not_contain_their_own_answer():
@@ -743,7 +746,7 @@ def _break_scenario(tree: Path, how: str) -> None:
         victim = night / "night_marathon_act2b_identity_question_v1.json"
         data = json.loads(victim.read_text(encoding="utf-8"))
         step = next(
-            s for s in data["steps"] if s["label"] == "n701_sasha_back_recognized"
+            s for s in data["steps"] if s["label"] == "n751_sasha_back_recognized"
         )
         step["text"] = "Робот, " + "очень длинная реплика " * 6
         with open(victim, "w", encoding="utf-8", newline="\n") as fh:
@@ -801,3 +804,15 @@ def test_check_names_the_hand_written_act_it_cannot_read(tmp_path):
     code, out, err = _run_generator(tree, "--check")
     assert code == 1, out + err
     assert "night_marathon_act2c_voice_conflict_question_v1.json" in out
+
+
+def test_step_number_is_unique_across_the_marathon():
+    """До #4077 номера n701-n710 были и у рукописного акта 2b, и у акта 7: «n707 красный» в разборе прогона указывал на
+    два разных шага. Полные метки различались, поэтому ни генератор, ни харнесс этого не видели."""
+    numbers = Counter(
+        step["label"].split("_", 1)[0]
+        for path in NIGHT.glob("night_marathon_act*_v1.json")
+        if "_acceptance_" not in path.name
+        for step in json.loads(path.read_text(encoding="utf-8"))["steps"]
+    )
+    assert numbers and [number for number, times in numbers.items() if times > 1] == []

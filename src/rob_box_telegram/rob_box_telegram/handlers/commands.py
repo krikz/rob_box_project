@@ -6,7 +6,7 @@ After Phase 6 v2 / W7 this module is a *thin transport*:
 
 * Photo / camera handlers (read from the cached frames in TelegramNode) stay
   here because they are direct ROS callbacks — no LLM, no tool bridge.
-* Status / navigation / volume / music / mapping handlers used to call the
+* Status / navigation / volume / mapping handlers used to call the
   ToolProvider through ``_invoke_tool``. They now forward the command
   intent to ``/voice/stt/utterance`` so the unified AgentCore/harness
   pipeline (``dialog_node``) can decide what to do with it.
@@ -27,6 +27,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..auth import authorized
+from ..chat_refs import NEW_SESSION_WORDS, STOP_ALL_WORDS, STOP_MUSIC_WORDS
 from ..face_roster_view import format_owner_listing, listing_from_owner, unavailable_listing
 from ..keyboard_layouts import MAIN_MENU_KEYBOARD, MOVEMENT_KEYBOARD
 from ..radio import get_radio_mode, set_radio_mode
@@ -65,8 +66,7 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Основные команды:\n"
             "/photo — фото с камеры\n"
             "/say <текст> — произнести текст\n"
-            "/repl <код> — запустить Renardo/FoxDot код\n"
-            "/stopmusic — остановить музыку\n"
+            "/stopmusic — выключить музыку\n"
             "/status — статус робота\n"
             "/control — пульт управления\n"
             "/menu — быстрое меню\n"
@@ -110,7 +110,7 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "*Навигация:*\n"
         "/goto <вейпоинт> — ехать к точке\n"
         "/waypoints — список вейпоинтов\n"
-        "/stop — остановить навигацию\n"
+        "/stop — остановить робота: движение и музыку\n"
         "/pose — текущая позиция\n\n"
         "*Управление:*\n"
         "/control — пульт движения\n"
@@ -124,12 +124,11 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/map start — начать картографирование\n"
         "/map stop — завершить\n\n"
         "*Музыка:*\n"
-        "/repl <код> — отправить Renardo/FoxDot код в робота\n"
-        "/stopmusic — остановить музыку\n"
-        "/music <код> — совместимый алиас для старого режима\n\n"
+        "Включить — словами: «включи клубняк»\n"
+        "/stopmusic — выключить музыку\n\n"
         "*Система:*\n"
         "/status — статус робота\n"
-        "/clear — очистить историю чата\n"
+        "/clear — начать разговор заново\n"
         "/myid — показать chat ID\n\n"
         "*Лица (issue #3025):*\n"
         "/faces — список лиц у владельца галереи (Vision Pi)\n"
@@ -582,9 +581,9 @@ async def goto_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 @authorized
 async def stop_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /stop — forward the intent to the dialogue pipeline."""
+    """Handle /stop — stop the robot with words the dialogue recognises without the model (#7002)."""
     node = _node(context)
-    await _forward_and_ack(update, node, "/stop", "⏹ Команда остановки отправлена...")
+    await _forward_and_ack(update, node, STOP_ALL_WORDS, "⏹ Команда остановки отправлена...")
 
 
 # ─── /pose ───────────────────────────────────────────────────────────────
@@ -689,55 +688,14 @@ async def map_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("Использование: /map start | /map stop")
 
 
-# ─── /music ──────────────────────────────────────────────────────────────
-
-
-@authorized
-async def music_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /music <code> or /music stop — forward the intent to the dialogue pipeline."""
-    args_text = " ".join(context.args) if context.args else ""
-    if not args_text:
-        await update.message.reply_text("Использование:\n/music <код>\n/music stop")
-        return
-
-    node = _node(context)
-    if args_text.strip().lower() == "stop":
-        await _forward_and_ack(update, node, "/music stop", "⏹ Останавливаю музыку...")
-    else:
-        await _forward_and_ack(
-            update,
-            node,
-            f"/music {args_text}",
-            "🎵 Запрос на воспроизведение отправлен...",
-        )
-
-
-@authorized
-async def repl_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /repl <code> — forward the intent to the dialogue pipeline.
-
-    Uses raw message text to preserve newlines, since context.args splits
-    by whitespace and would collapse multiline code into a single line,
-    breaking Python comments (#).
-    """
-    import re
-
-    raw_text = update.message.text or ""
-    # Strip the command prefix (/repl or /repl@botname) preserving all newlines
-    args_text = re.sub(r"^/repl\S*\s*", "", raw_text, flags=re.IGNORECASE).strip()
-    if not args_text:
-        await update.message.reply_text("Использование: /repl <Renardo/FoxDot код>")
-        return
-
-    node = _node(context)
-    await _forward_and_ack(update, node, f"/repl {args_text}", "🎵 Код отправлен...")
+# ─── /stopmusic ──────────────────────────────────────────────────────────
 
 
 @authorized
 async def stopmusic_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /stopmusic — forward the intent to the dialogue pipeline."""
+    """Handle /stopmusic — turn the music off with words the dialogue recognises without the model (#7034)."""
     node = _node(context)
-    await _forward_and_ack(update, node, "/stopmusic", "⏹ Останавливаю музыку...")
+    await _forward_and_ack(update, node, STOP_MUSIC_WORDS, "⏹ Команда выключить музыку отправлена...")
 
 
 # ─── /clear ──────────────────────────────────────────────────────────────
@@ -745,17 +703,13 @@ async def stopmusic_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 @authorized
 async def clear_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /clear — clear LLM chat history.
+    """Handle /clear — start this chat's conversation over.
 
-    After W7 the chat history lives in the dialogue pipeline (AgentCore),
-    not in the Telegram node. Forward the intent as plain text so the
-    dialogue manager can drop the session.
+    The history lives in the dialogue (one session per chat), not in the bot. The words are the ones the dialogue
+    recognises without the model: it drops the session and answers with its own phrase (#7034).
     """
     node = _node(context)
-    # Issue #1195 — pass chat_id so /clear carries source=telegram + chat_id
-    # (command intents must not be dropped by the wake-word gate).
-    _forward(node, "/clear", chat_id=update.effective_chat.id)
-    await update.message.reply_text("🧹 Запрос на очистку истории отправлен.")
+    await _forward_and_ack(update, node, NEW_SESSION_WORDS, "🧹 Запрос на очистку истории отправлен.")
 
 
 # ─── AV-22 (Issue #1914) — /cmd и /operator ──────────────────────────────

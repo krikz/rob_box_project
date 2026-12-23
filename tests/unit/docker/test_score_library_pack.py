@@ -410,8 +410,6 @@ def test_apply_script_and_deploy_know_the_pack():
     assert "fetch_score_library.py" in script
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "--only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" in workflow
-    restart = (REPO_ROOT / "docker" / "vision" / "update_and_restart.sh").read_text(encoding="utf-8")
-    assert "score-library" in restart
 
 
 # ── apply_resource_pack.sh: маркер версии ───────────────────────────────────────────────────────────────────────

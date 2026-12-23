@@ -22,7 +22,7 @@ SIM = REPO / "src" / "rob_box_sim"
 WORLDS = SIM / "worlds"
 VIDEO_SCENARIOS = SIM / "scenarios" / "video.yaml"
 BASELINE = SIM / "scenarios" / "baseline.yaml"
-SCENES = ("polygon", "turn90")
+SCENES = ("polygon", "turn90", "low_obstacle")
 
 
 def _built(name: str) -> str:

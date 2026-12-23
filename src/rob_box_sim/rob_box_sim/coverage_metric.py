@@ -9,6 +9,9 @@
 Между соседними образцами поза интерполируется с шагом ``step_m``; разрыв длиннее
 ``max_gap_m`` не заполняется (пропуск в логе не выдаётся за проезд).
 
+Ошибка позы map против истины — строки ``MAP`` того же лога (:func:`parse_map_log`) и
+``loc_metrics.error_stats``. Зазор корпуса до предметов мира — ``rob_box_sim.mesh_clearance``.
+
 Итоговую строку прогона (``run_summary``) строит код по исходам целей.
 """
 
@@ -27,10 +30,12 @@ from typing import Iterable, Sequence
 import numpy as np
 from rob_box_sim.coverage_plan import CoverageSpace, coverage_space, load_grid_npz
 from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Footprint
+from rob_box_sim.loc_metrics import Sample, error_stats
 
 TrackPoint = tuple[float, float, float, float]  # t, x, y, yaw (рад)
 
 _TRACK_RE = re.compile(r"\bTRACK sim=(\S+) x=(\S+) y=(\S+) yaw=(\S+)")
+_MAP_RE = re.compile(r"\bMAP sim=(\S+) x=(\S+) y=(\S+) yaw=(\S+) gt_x=(\S+) gt_y=(\S+) gt_yaw=(\S+)")
 
 
 def parse_track_log(lines: Iterable[str]) -> list[TrackPoint]:
@@ -41,6 +46,24 @@ def parse_track_log(lines: Iterable[str]) -> list[TrackPoint]:
         if m:
             t, x, y, yaw = (float(v) for v in m.groups())
             out.append((t, x, y, math.radians(yaw)))
+    return out
+
+
+def parse_map_log(lines: Iterable[str]) -> list[Sample]:
+    """Строки ``MAP sim=… x=… y=… yaw=<град> gt_x=… gt_y=… gt_yaw=<град>`` → замеры истина/карта (курс в рад).
+
+    С первой цели (``GOAL_START``): до неё локализация только сходится. ``x=none`` — позы карты не было:
+    замер остаётся, но без оценки.
+    """
+    out, started = [], False
+    for line in lines:
+        started = started or " GOAL_START " in line
+        m = _MAP_RE.search(line) if started else None
+        if m:
+            sim, *est = m.groups()[:4]
+            x, y, yaw = (float(v) for v in m.groups()[4:])
+            pose = None if "none" in est else (float(est[0]), float(est[1]), math.radians(float(est[2])))
+            out.append(Sample(float(sim), (x, y, math.radians(yaw)), pose))
     return out
 
 
@@ -146,20 +169,26 @@ def plan_track(poses: Sequence, speed_mps: float = 0.3, step_m: float = 0.05) ->
 
 # ── Итог прогона ─────────────────────────────────────────────────────────────
 
+#: Исходы строки GOAL_END, при которых Nav2 закрыл цель успехом. OUTSIDE_TOLERANCE — метка route.py (hil_result):
+#: Nav2 вернул SUCCEEDED, а истина Gazebo вне допуска его чекера (0.25 м / 0.22 рад). Для «доехал» это тот же успех
+#: Nav2. Маршрут этажа 09.12: девять таких точек с ошибкой 0.25–0.27 м считались отказом, вердикт был
+#: «доехал 15/24» при 24 закрытых целях.
+NAV2_REACHED = frozenset({"SUCCEEDED", "OUTSIDE_TOLERANCE"})
+
 
 @dataclass(frozen=True)
 class GoalOutcome:
     """Исход одной цели: позы по одной (NavigateToPose) или полоса (NavigateThroughPoses, ``poses`` > 1)."""
 
     name: str
-    result: str  # SUCCEEDED | ABORTED | CANCELED | TIMEOUT | REJECTED | INTERRUPTED | NOT_SENT
+    result: str  # SUCCEEDED | OUTSIDE_TOLERANCE | ABORTED | CANCELED | TIMEOUT | REJECTED | INTERRUPTED | NOT_SENT
     em_episodes: int = 0
     poses: int = 1  # сколько поз плана в цели
-    passed: int | None = None  # из них пройдено; не задано — успех: все, иначе 0
+    passed: int | None = None  # из них пройдено; не задано — Nav2 доехал: все, иначе 0
 
     def __post_init__(self) -> None:
         if self.passed is None:
-            object.__setattr__(self, "passed", self.poses if self.succeeded else 0)
+            object.__setattr__(self, "passed", self.poses if self.reached else 0)
 
     @classmethod
     def from_route(
@@ -169,13 +198,13 @@ class GoalOutcome:
 
         Одно место правды: HIL Depot 09.11 (#4560) — 20 успехов подряд засчитались неудачами, потому что
         ``run_goal`` отдаёт ``STATUS_*``, а сравнение было с ``SUCCEEDED``. Лог ``GOAL_END`` не меняется.
-        Пройдено поз: успех — все; иначе ``poses − remaining`` (последний feedback Nav2), без feedback — 0.
+        Пройдено поз: Nav2 доехал — все; иначе ``poses − remaining`` (последний feedback Nav2), без feedback — 0.
         """
         s = str(raw)
         result = s[len("STATUS_") :] if s.startswith("STATUS_") else s
         passed = None if remaining is None else min(poses, max(0, poses - remaining))
         out = cls(name, result, em_episodes, poses, passed)
-        return cls(name, result, em_episodes, poses) if out.succeeded else out
+        return cls(name, result, em_episodes, poses) if out.reached else out
 
     @classmethod
     def not_sent(cls, name: str, poses: int = 1) -> "GoalOutcome":
@@ -184,6 +213,11 @@ class GoalOutcome:
     @property
     def succeeded(self) -> bool:
         return self.result == "SUCCEEDED"
+
+    @property
+    def reached(self) -> bool:
+        """Nav2 доехал — робот не застрял, следующую цель слать можно. ``succeeded`` строже: и истина в допуске."""
+        return self.result in NAV2_REACHED
 
 
 # ── Движение по треку ────────────────────────────────────────────────────────
@@ -242,33 +276,51 @@ def _motion(motion: MotionStats | None, sim_s: float) -> str:
     )
 
 
+def _pose_error(pose: dict | None) -> str:
+    if pose is None:
+        return ""
+    return (
+        f" pose_err_mean_m={_num(pose['mean_m'], '.3f')} pose_err_p95_m={_num(pose['p95_m'], '.3f')} "
+        f"pose_err_max_m={_num(pose['max_m'], '.3f')} pose_yaw_p95_deg={_num(pose['yaw_p95_deg'], '.1f')} "
+        f"pose_yaw_max_deg={_num(pose['yaw_max_deg'], '.1f')} pose_samples={pose['samples']} "
+        f"pose_missing={pose['missing']}"
+    )
+
+
 def run_summary(
     outcomes: Sequence[GoalOutcome],
     cov: CoverageResult,
     sim_s: float,
     stop_reason: str = "",
     motion: MotionStats | None = None,
+    pose: dict | None = None,
 ) -> str:
     """Итоговая строка обхода: числа только из исходов, метрики и трека.
 
-    ``goals`` — целей (поз или полос), ``poses``/``poses_passed`` — поз плана в них и пройдено.
+    ``goals`` — целей (поз или полос): ``succeeded``, ``skipped`` (Nav2 не доехал), ``not_sent`` и
+    ``outside_tolerance`` (Nav2 доехал, истина чуть дальше допуска его чекера). ``poses``/``poses_passed`` — поз
+    плана в них и пройдено.
     ``coverage`` — от покрываемого (``coverable_m2``), ``coverage_free`` — от всего свободного пола
     (``free_m2``). ``interrupted`` — обход прерван сигналом (``stop=interrupted_SIGINT``), итог по пройденному.
     ``moving_*`` / ``avg_mps`` — время в движении и средние скорости по треку истинной позы.
+    ``pose_*`` — ошибка позы map против истины (``loc_metrics.error_stats``); замеров нет — n/a.
     """
     by = Counter(o.result for o in outcomes)
     ok = sum(o.succeeded for o in outcomes)
     by.pop("SUCCEEDED", None)
+    outside = by.pop("OUTSIDE_TOLERANCE", 0)
     not_sent = by.pop("NOT_SENT", 0)
     failed = ", ".join(f"{k}={v}" for k, v in sorted(by.items())) or "-"
     stop = stop_reason or "end_of_plan"
     return (
         f"COVERAGE_DONE goals={len(outcomes)} succeeded={ok} skipped={sum(by.values())} ({failed}) "
-        f"not_sent={not_sent} poses={sum(o.poses for o in outcomes)} poses_passed={sum(o.passed for o in outcomes)} "
+        f"not_sent={not_sent} outside_tolerance={outside} "
+        f"poses={sum(o.poses for o in outcomes)} poses_passed={sum(o.passed for o in outcomes)} "
         f"stop={stop} interrupted={'yes' if stop.startswith('interrupted') else 'no'} "
         f"em_episodes={sum(o.em_episodes for o in outcomes)} sim_s={sim_s:.1f}{_motion(motion, sim_s)} "
         f"coverage={_pct(cov.pct)} covered_m2={cov.covered_m2:.1f} coverable_m2={cov.coverable_m2:.1f} "
         f"coverage_free={_pct(cov.free_pct)} free_covered_m2={cov.free_covered_m2:.1f} free_m2={cov.free_m2:.1f}"
+        f"{_pose_error(pose)}"
     )
 
 
@@ -322,7 +374,8 @@ def main(argv: list[str] | None = None) -> int:
         help="старт для достижимости; по умолчанию первая точка трека",
     )
     args = ap.parse_args(argv)
-    track = parse_track_log(args.log.read_text(encoding="utf-8", errors="replace").splitlines())
+    lines = args.log.read_text(encoding="utf-8", errors="replace").splitlines()
+    track = parse_track_log(lines)
     if not track:
         print(f"нет строк TRACK в {args.log}", file=sys.stderr)
         return 2
@@ -334,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     known = np.asarray(grid.data).reshape(grid.height, grid.width) >= 0
     img = write_image(args.out, coverage_rgb(space, covered, known))
     out = {**res.__dict__, "pct": res.pct, "free_pct": res.free_pct, "samples": len(track), "image": str(img)}
+    out["pose"] = error_stats(parse_map_log(lines))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

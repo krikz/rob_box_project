@@ -765,7 +765,7 @@ mypy src/rob_box_voice/
 ## 🔗 Related Documentation
 
 - [LINTING_GUIDE.md](./LINTING_GUIDE.md) - Linter setup and usage
-- [TESTING_GUIDE.md](./TESTING_GUIDE.md) - Testing best practices
+- [AGENTS.md](../../AGENTS.md) - тесты `tests/unit` и гарды до пуша
 
 ---
 

@@ -14,6 +14,7 @@
 | Как вести Telegram-канал проекта | [process/telegram-channel.md](process/telegram-channel.md) — тон, частота, очередь постов `docs/channel/queue/`, приватность |
 | Студия канала: бриф агенту на отдельной машине | [process/channel-studio-brief.md](process/channel-studio-brief.md) — сам настраивается, раз в сутки собирает материал, черновики Шифу на кнопку (#4492) |
 | Что за робот, быстрый старт | [README.md](../README.md), [guides/QUICK_START.md](guides/QUICK_START.md) |
+| Как устроена система целиком: платы, службы, топики, потоки данных | [architecture/SYSTEM_OVERVIEW.md](architecture/SYSTEM_OVERVIEW.md) |
 | Железо, батарея, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
 | Как устроен диалог v2 целиком: микрофон → адресация → ход → речь → динамик | [architecture/dialog-v2-overview.md](architecture/dialog-v2-overview.md) |
 | Почему сделано так | [adr/](adr/) — решения |
@@ -26,7 +27,7 @@
 | [architecture/](architecture/) | как система устроена **сейчас**: железо, сеть, контракты, топики. `meta-quest-api.md` читает тест | правка существующего файла; новый — только если темы нет |
 | [research/](research/) | исследования и замеры, `YYYY-MM-DD-<тема>.md`; `jev/scenarios/acceptance.yaml` читают тест и скрипт | новое исследование; сырые выводы — в корневой `evidence/` |
 | [plans/](plans/) | планы эпиков; `2026-09-15-service-manifest.md` — опора CI-гарда | план активного эпика; закрыт эпик — в архив |
-| [runbooks/](runbooks/) | как действовать: восстановление, cold-start, дежурство; [ролик из HIL](runbooks/hil-video.md), [HIL-проверки группы А](runbooks/hil-checks.md), [прогон здания в HIL](runbooks/hil-building.md), [зрение робота в HIL](runbooks/hil-vision.md), [живые проверки](runbooks/live-verification.md), [приёмка доставки релизов](runbooks/delivery-acceptance.md), [смена адреса katana на платах](runbooks/katana-address-move.md), [робот вне площадки](runbooks/robot-off-site.md), [профиль питоновского узла на плате](runbooks/python-node-profiling.md), [переустановка Main Pi на новой карте](runbooks/main-pi-reinstall.md), [доступ студии на чтение](runbooks/studio-ro-access.md), [рут Станции](runbooks/yandex-station-root.md), [Игорёк на колонке](runbooks/station-igor-install.md), [смотритель логов](runbooks/log-watch.md) | пошаговая инструкция «как сделать / починить» |
+| [runbooks/](runbooks/) | как действовать: восстановление, cold-start, дежурство; [плата не отвечает](runbooks/board-not-responding.md), [ролик из HIL](runbooks/hil-video.md), [HIL-проверки группы А](runbooks/hil-checks.md), [прогон здания в HIL](runbooks/hil-building.md), [зрение робота в HIL](runbooks/hil-vision.md), [живые проверки](runbooks/live-verification.md), [приёмка доставки релизов](runbooks/delivery-acceptance.md), [смена адреса katana на платах](runbooks/katana-address-move.md), [робот вне площадки](runbooks/robot-off-site.md), [профиль питоновского узла на плате](runbooks/python-node-profiling.md), [переустановка Main Pi на новой карте](runbooks/main-pi-reinstall.md), [доступ студии на чтение](runbooks/studio-ro-access.md), [рут Станции](runbooks/yandex-station-root.md), [Игорёк на колонке](runbooks/station-igor-install.md), [смотритель логов](runbooks/log-watch.md) | пошаговая инструкция «как сделать / починить» |
 | [guides/](guides/) | руководства: настройка, запуск, провайдеры | руководство для человека |
 | [process/](process/) | как работаем (владелец — ADR-0162) | — |
 | [e2e/](e2e/) | марафон, сценарии e2e | (переедет в runbooks) |
@@ -45,7 +46,7 @@
 
 | Каталог | Что будет |
 |---|---|
-| [development/](development/) | живое (Docker-стандарты, сборка, тесты, линт) → `guides/`, остальное → архив |
+| [development/](development/) | разобран 22.12.2026: остались стандарты Docker, кеш сборки и субмодули, линтеры, стиль Python; остальное удалено. Они → `guides/` |
 | [deployment/](deployment/) | → `runbooks/` |
 | [api/](api/) | → `architecture/` |
 | [analysis/](analysis/), [investigations/](investigations/), [recon/](recon/); `diagnostics/` удалён 09.11.2026 (ADR-0163) | → `research/` или архив |

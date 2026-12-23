@@ -332,10 +332,9 @@ jobs:
           python3 -c "import aiohttp, telegram"
           TG_DIR="${{ github.workspace }}/test_ws/src/rob_box_telegram"
           TG_FAILED=0
-          TG_FILES=()
-          for TG_TEST in "$TG_DIR"/test/test_*.py; do
-            [ -f "$TG_TEST" ] && TG_FILES+=("$TG_TEST")
-          done
+          # find, а не test/test_*.py: test/unit/ с 25.08 лежал рядом и не шёл ни в одном прогоне.
+          mapfile -t TG_FILES < <(find "$TG_DIR/test" -name 'test_*.py' | sort)
+          [ "${#TG_FILES[@]}" -gt 0 ] || { echo "❌ rob_box_telegram: тесты не найдены"; TG_FAILED=1; }
           pf_run rob_box_telegram "$TG_DIR" 120 "" "${TG_FILES[@]}"
           for TG_TEST in "${TG_FILES[@]}"; do
             [ "$(pf_rc "$TG_TEST")" = "0" ] \
@@ -484,15 +483,17 @@ jobs:
           #
           # rob_box_animations — ament_cmake; здесь только ament-линтеры (pytest — выше).
           # copyright/flake8/pep257 — стилевой долг (≈130 pep257, flake8,
-          # нет copyright-шапок), исключены по ctest-лейблу; lint_cmake и
-          # xmllint зелёные и продолжают гейтить.
+          # нет copyright-шапок), исключены по ctest-лейблу. xmllint исключён
+          # из-за сети: каждый прогон качает схему с download.ros.org, и без
+          # этого сайта красный любой PR. Сломанный package.xml и так валит
+          # colcon build. Гейтит lint_cmake.
           echo "=== colcon test: rob_box_animations (timeout 300s) ==="
-          echo "NOTE: ament copyright/flake8/pep257 EXCLUDED (-LE) — style debt, not gated here"
+          echo "NOTE: ament copyright/flake8/pep257 EXCLUDED (-LE) — style debt, xmllint — needs network"
           timeout 300 colcon test \
             --packages-select rob_box_animations \
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
-            --ctest-args ' -LE' '^(copyright|flake8|pep257)$' \
+            --ctest-args ' -LE' '^(copyright|flake8|pep257|xmllint)$' \
             || { echo "❌ rob_box_animations FAILED (rc=$?)"; STEP_RC=1; }
 
           # rob_box_perception: ворота качества кропа и эмбеддер
@@ -788,10 +789,9 @@ jobs:
   # Гейт дешёвый: ubuntu-latest без ROS-контейнера, ни ssh, ни робота, ни
   # билд-машины, ни docker. Секунды, а не минуты.
   #
-  # Список ЯВНЫЙ, а не scripts/testing/*.sh: в том каталоге живут и тесты,
-  # которым нужен docker (test_docker_builds.sh, test_docker_smoke.sh,
-  # test_docker_local_arm64.sh) — их здесь гонять нельзя. Добавляешь новый
-  # офлайновый гард — вписывай его сюда, иначе он тоже станет декорацией.
+  # Список ЯВНЫЙ, а не scripts/testing/*.sh: в том каталоге живут и помощники,
+  # которые не тесты. Добавляешь новый офлайновый гард — вписывай его сюда:
+  # забытый test_*.sh роняет сторож scripts/lint/script_test_wiring.py.
   e2e-contract-guards:
     name: E2E Contract Guards (shell)
     runs-on: ubuntu-latest
@@ -820,6 +820,7 @@ jobs:
           scripts/testing/test_e2e_voice_safe_label.sh
           scripts/testing/test_e2e_tts_restore.sh
           scripts/testing/test_e2e_check_patterns_llm_dump.sh
+          scripts/testing/test_e2e_pattern_grace_window.sh
           scripts/testing/test_e2e_act_warmup.sh
           scripts/testing/test_e2e_when_robot_asked.sh
           scripts/testing/test_e2e_node_params.sh
@@ -829,7 +830,9 @@ jobs:
           scripts/testing/test_yaml_loader_env_override.sh
           scripts/testing/test_submodule_cache_invalidation.sh
           scripts/e2e/tests/test_marathon_markers.sh
+          scripts/e2e/tests/test_gh_dispatch_and_start_from.sh
           scripts/ci/tests/test_check_image_versions_usage.sh
+          scripts/ci/tests/test_push_image_versions.sh
           scripts/ci/tests/test_e2e_voice_check_patterns_step_before.sh
           scripts/ci/tests/test_e2e_voice_patterns_with_spaces.sh
           scripts/ci/tests/test_e2e_voice_robot_ros_quoting.sh

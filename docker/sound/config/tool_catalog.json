@@ -1094,6 +1094,53 @@
       ]
     },
     {
+      "llm_visible": false,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "go_to_map_item",
+      "description": "Подъехать к предмету, отмеченному на карте, и встать к нему лицом: диван, стол, холодильник, телевизор, раковина. Для «подъедь к дивану», «съезди к холодильнику». Что вообще отмечено - map_items; к точке по имени едет navigate_to_waypoint, к человеку - approach_person. Подходят несколько предметов - не едет и возвращает их список: спроси, к какому.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "К какому предмету, словом человека: «диван», «холодильник»."
+          },
+          "near": {
+            "type": "string",
+            "description": "Рядом с чем он стоит, если это сказали: имя точки или предмет, «кухня», «диван».",
+            "default": ""
+          },
+          "nearest": {
+            "type": "boolean",
+            "description": "Просят ближайший к роботу: «к ближайшему стулу».",
+            "default": false
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "target",
+          "near",
+          "nearest"
+        ],
+        "required": [
+          "target"
+        ],
+        "accepts_kwargs": false
+      },
+      "skill": []
+    },
+    {
       "llm_visible": true,
       "operator_visible": false,
       "read_only": false,
@@ -1300,6 +1347,44 @@
       "skill": [
         "composer"
       ]
+    },
+    {
+      "llm_visible": false,
+      "operator_visible": false,
+      "read_only": true,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "fast",
+      "event_source": "",
+      "name": "map_items",
+      "description": "Что стоит на карте и где: мебель и техника, которые робот раньше видел и отметил (диван, стол, холодильник, телевизор, раковина). Для вопросов «где диван?», «что у тебя на карте?», «что рядом с кухней?». Места - от ближайшей точки карты и от робота. Это память, а не камера: что видно сейчас, говорит get_perception_context, точки для поездок - list_waypoints.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Какой предмет нужен, словом человека: «диван», «холодильник». Пусто - все.",
+            "default": ""
+          },
+          "near": {
+            "type": "string",
+            "description": "Рядом с чем искать: имя точки или предмет, «кухня», «диван». Рядом с роботом - пусто: расстояние до него есть у каждого предмета.",
+            "default": ""
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "target",
+          "near"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": []
     },
     {
       "llm_visible": true,

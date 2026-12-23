@@ -35,6 +35,11 @@
                     |   source_name  |
                     +---------------+
 
+Кадры источник не ждёт в колбэках: сообщения лежат нераспакованными в
+очереди подписки, а ``poll_latest()`` забирает самое свежее, когда кадр
+нужен (``utils/pull_subscription.py``, #6925). Детектор смотрит на кадр
+два раза в секунду — столько раз кадр и распаковывается.
+
 Шов обязан быть **честным**: если источник недоступен, ``wait_for_first_frame``
 должен либо отдать первый кадр за разумный таймаут, либо бросить
 ``GazeSourceUnavailable`` с указанием ожидаемого топика и затраченного
@@ -68,6 +73,11 @@ from rob_box_perception.observation_geometry import (
     STATUS_NO_CAMERA_INFO,
     STATUS_NO_DEPTH_STREAM,
     STATUS_OK,
+)
+from rob_box_perception.utils.pull_subscription import (
+    PullQueue,
+    never_called,
+    pull_group,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -236,11 +246,12 @@ class FrameSource(Protocol):
         - :class:`OakDSource` — реальная OAK-D камера, msg=Image.
         - :class:`CeilingCameraSource` — потолочная USB-камера, msg=CompressedImage.
 
-    Кадр складывается ROS-колбэком ``_on_msg`` в поле ``_latest``, а
-    ``poll_latest()`` просто читает это поле **без спина** (non-blocking).
-    Это фикс issue #2602: старый ``frames()`` вызывал ``rclpy.spin_once``
-    из колбэка таймера ноды — рекурсивный spin блокировал executor, и
-    нода переставала публиковать события.
+    ``poll_latest()`` забирает из очереди подписки самое свежее сообщение
+    (#6925) и отдаёт кадр — **без спина** и без ожидания: нового нет —
+    вернётся прежний. Спин здесь запрещён (issue #2602): старый
+    ``frames()`` вызывал ``rclpy.spin_once`` из колбэка таймера ноды —
+    рекурсивный spin блокировал executor, и нода переставала публиковать
+    события.
     """
 
     source_name: str
@@ -255,7 +266,7 @@ class FrameSource(Protocol):
 # Helpers — общий код подписки + decode + BGR->RGB
 # ============================================================================
 
-def _decode_compressed_to_rgb(data: bytes) -> Optional[Any]:
+def _decode_compressed_to_rgb(data: Any) -> Optional[Any]:
     """JPEG/PNG → RGB numpy.ndarray (или None если decode упал)."""
     try:
         import cv2  # type: ignore[import-not-found]
@@ -295,7 +306,8 @@ def _decode_image_msg_to_rgb(msg: Any) -> Optional[Any]:
         _LOG.warning('Unsupported Image encoding %r; попытка cvtColor', msg.encoding)
         channels = 3  # best-effort
 
-    arr = np.frombuffer(bytes(msg.data), dtype=np.uint8)
+    # Без bytes(): поле уже отдаёт буфер, а копия кадра - 2.8 МБ (#6925).
+    arr = np.frombuffer(msg.data, dtype=np.uint8)
     expected = h * w * channels
     if arr.size < expected:
         _LOG.warning('Image msg shorter than expected: %d < %d', arr.size, expected)
@@ -352,7 +364,7 @@ def _decode_depth_msg(msg: Any) -> Tuple[Optional[Any], str]:
     h, w = int(msg.height), int(msg.width)
     step = int(msg.step) or w * 2
     dtype = np.dtype('>u2' if msg.is_bigendian else '<u2')
-    arr = np.frombuffer(bytes(msg.data), dtype=dtype)
+    arr = np.frombuffer(msg.data, dtype=dtype)
     if step % 2 or arr.size < h * (step // 2):
         return None, STATUS_DEPTH_ENCODING_UNSUPPORTED
     depth = arr[:h * (step // 2)].reshape((h, step // 2))[:, :w]
@@ -396,7 +408,8 @@ class OakDSource:
     ``camera_info_topic`` RGB-камеры. К кадру прикладывается depth,
     ближайший по stamp в пределах ``depth_sync_tolerance_sec``; иначе
     ``Frame.depth_status`` говорит почему глубины нет. Depth-кадр может
-    прийти позже RGB — тогда связывание повторяется при его приходе.
+    прийти позже RGB — тогда связывание повторяет следующий вопрос, если
+    нового RGB к нему ещё нет.
     TF здесь не используется: наблюдения уезжают в optical frame,
     в base_link/map переводит трекер на Main Pi (ADR-0130 §2.11).
     """
@@ -405,8 +418,10 @@ class OakDSource:
     topic = '/camera/camera/color/image_raw'
     depth_topic = '/camera/camera/depth/image_rect_raw'
     camera_info_topic = '/camera/camera/color/camera_info'
-    #: Сколько последних depth-сообщений держать для поиска по stamp.
-    _DEPTH_BUFFER_LEN = 8
+    #: Сколько последних depth-сообщений держать для поиска по stamp. Глубина
+    #: приходит на 8-66 мс раньше своего кадра (замер на роботе 22.12.2026,
+    #: #6925): кроме его пары в очереди может лежать только следующая.
+    _DEPTH_QUEUE = 2
 
     def __init__(
         self,
@@ -427,30 +442,29 @@ class OakDSource:
         self._stopped = False
         self._depth_enabled = bool(depth_enabled)
         self._depth_sync_tolerance_sec = float(depth_sync_tolerance_sec)
-        self._depth_buffer: Any = collections.deque(maxlen=self._DEPTH_BUFFER_LEN)
+        self._depth_buffer: Any = collections.deque(maxlen=self._DEPTH_QUEUE)
         self._camera_info: Optional[Tuple[float, float, float, float, int, int]] = None
-        self._depth_sub = None
-        self._info_sub = None
+        self._depth: Optional[PullQueue] = None
+        self._info: Optional[PullQueue] = None
 
         from sensor_msgs.msg import Image  # type: ignore
-        self._msg_type = Image
-        self._sub = self._node.create_subscription(
-            Image,
-            self.topic,
-            self._on_msg,
-            10,
-        )
+        group = pull_group()
+        self._color = PullQueue(self._node, self._node.create_subscription(
+            Image, self.topic, never_called, 1, callback_group=group,
+        ))
         self._node.get_logger().info(
             f'[{self.source_name}] subscribed to {self.topic} (sensor_msgs/Image)'
         )
         if self._depth_enabled:
             from sensor_msgs.msg import CameraInfo  # type: ignore
-            self._depth_sub = self._node.create_subscription(
-                Image, self.depth_topic, self._on_depth, 10,
-            )
-            self._info_sub = self._node.create_subscription(
-                CameraInfo, self.camera_info_topic, self._on_camera_info, 10,
-            )
+            self._depth = PullQueue(self._node, self._node.create_subscription(
+                Image, self.depth_topic, never_called, self._DEPTH_QUEUE,
+                callback_group=group,
+            ))
+            self._info = PullQueue(self._node, self._node.create_subscription(
+                CameraInfo, self.camera_info_topic, never_called, 1,
+                callback_group=group,
+            ))
             self._node.get_logger().info(
                 f'[{self.source_name}] depth: {self.depth_topic} + '
                 f'{self.camera_info_topic}, sync tolerance '
@@ -462,41 +476,18 @@ class OakDSource:
                 f'наблюдения без 3D, position_status={STATUS_NO_DEPTH_STREAM}'
             )
 
-    def _on_msg(self, msg: Any) -> None:
-        if self._stopped:
-            return
-        rgb = _decode_image_msg_to_rgb(msg)
-        if rgb is None:
-            return
-        self._latest = self._attach_depth(Frame(
-            rgb=rgb,
-            scale=1.0,
-            pad_left=0,
-            pad_top=0,
-            original_w=rgb.shape[1],
-            original_h=rgb.shape[0],
-            frame_id=str(getattr(msg.header, 'frame_id', '') or 'unknown'),
-            stamp=_ros_stamp_to_float(msg.header.stamp),
-            source_name=self.source_name,
-        ))
-
-    def _on_depth(self, msg: Any) -> None:
-        if self._stopped:
-            return
-        self._depth_buffer.append((_ros_stamp_to_float(msg.header.stamp), msg))
-        # Depth мог прийти позже своего RGB-кадра — повторить связывание.
-        # Только для «ещё не нашли пару»: остальные статусы новым depth-
-        # сообщением не лечатся, а декод 1280x720 стоит CPU.
-        latest = self._latest
-        if latest is not None and latest.depth_status in (
-            STATUS_NO_DEPTH_STREAM, STATUS_DEPTH_OUT_OF_SYNC,
-        ):
-            self._latest = self._attach_depth(latest)
-
-    def _on_camera_info(self, msg: Any) -> None:
-        if self._stopped:
-            return
-        self._camera_info = _intrinsics_from_camera_info(msg)
+    def _take_depth(self) -> bool:
+        """Забрать накопленные camera_info и глубину. True — глубина новая."""
+        if self._depth is None or self._info is None:
+            return False
+        info = self._info.newest()
+        if info is not None:
+            self._camera_info = _intrinsics_from_camera_info(info)
+        fresh = False
+        for msg in self._depth.drain():
+            self._depth_buffer.append((_ros_stamp_to_float(msg.header.stamp), msg))
+            fresh = True
+        return fresh
 
     def _attach_depth(self, frame: Frame) -> Frame:
         """Вернуть копию кадра с ближайшей по stamp глубиной и статусом."""
@@ -528,13 +519,40 @@ class OakDSource:
         )
 
     def poll_latest(self) -> Optional[Frame]:
-        """Вернуть последний декодированный кадр **без спина**.
+        """Самый свежий кадр **без спина**; нового нет — прежний.
 
-        Кадр обновляется ROS-колбэком ``_on_msg`` (его вызывает executor
-        ноды при приходе сообщения); здесь мы только читаем поле. Это
-        фикс issue #2602: вызов ``rclpy.spin_once`` отсюда (из колбэка
-        таймера) был рекурсивным спином, блокировавшим executor.
+        Очередь подписки разбирается здесь, а не в ROS-колбэке: кадр
+        распаковывается один раз на вопрос (#6925). ``rclpy.spin_once``
+        отсюда не звать (issue #2602): из колбэка таймера это рекурсивный
+        спин, блокировавший executor.
         """
+        if self._stopped:
+            return self._latest
+        # Сначала кадр, потом глубина: так пара кадра уже в очереди.
+        msg = self._color.newest()
+        rgb = None if msg is None else _decode_image_msg_to_rgb(msg)
+        latest = self._latest
+        if rgb is not None:
+            self._take_depth()
+            self._latest = self._attach_depth(Frame(
+                rgb=rgb,
+                scale=1.0,
+                pad_left=0,
+                pad_top=0,
+                original_w=rgb.shape[1],
+                original_h=rgb.shape[0],
+                frame_id=str(getattr(msg.header, 'frame_id', '') or 'unknown'),
+                stamp=_ros_stamp_to_float(msg.header.stamp),
+                source_name=self.source_name,
+            ))
+        elif latest is not None and latest.depth_status in (
+            STATUS_NO_DEPTH_STREAM, STATUS_DEPTH_OUT_OF_SYNC,
+        ):
+            # Depth мог прийти позже своего RGB-кадра — повторить связывание.
+            # Только для «ещё не нашли пару»: остальные статусы новым depth-
+            # сообщением не лечатся.
+            if self._take_depth():
+                self._latest = self._attach_depth(latest)
         return self._latest
 
     def wait_for_first_frame(self, timeout_sec: float) -> Frame:
@@ -542,8 +560,9 @@ class OakDSource:
         while time.monotonic() - start < timeout_sec:
             import rclpy  # type: ignore
             rclpy.spin_once(self._node, timeout_sec=0.1)
-            if self._latest is not None:
-                return self._latest
+            frame = self.poll_latest()
+            if frame is not None:
+                return frame
         raise GazeSourceUnavailable(
             source_name=self.source_name,
             topic=self.topic,
@@ -552,11 +571,11 @@ class OakDSource:
 
     def stop(self) -> None:
         self._stopped = True
-        for sub in (self._sub, self._depth_sub, self._info_sub):
-            if sub is None:
+        for queue in (self._color, self._depth, self._info):
+            if queue is None:
                 continue
             try:
-                self._node.destroy_subscription(sub)
+                queue.close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -589,37 +608,29 @@ class CeilingCameraSource:
         self._stopped = False
 
         from sensor_msgs.msg import CompressedImage  # type: ignore
-        self._msg_type = CompressedImage
-        self._sub = self._node.create_subscription(
-            CompressedImage,
-            self.topic,
-            self._on_msg,
-            10,
-        )
+        self._color = PullQueue(self._node, self._node.create_subscription(
+            CompressedImage, self.topic, never_called, 1, callback_group=pull_group(),
+        ))
         self._node.get_logger().info(
             f'[{self.source_name}] subscribed to {self.topic} (sensor_msgs/CompressedImage)'
         )
 
-    def _on_msg(self, msg: Any) -> None:
-        if self._stopped:
-            return
-        rgb = _decode_compressed_to_rgb(bytes(msg.data))
-        if rgb is None:
-            return
-        self._latest = Frame(
-            rgb=rgb,
-            scale=1.0,
-            pad_left=0,
-            pad_top=0,
-            original_w=rgb.shape[1],
-            original_h=rgb.shape[0],
-            frame_id=str(getattr(msg.header, 'frame_id', '') or 'ceiling_camera'),
-            stamp=_ros_stamp_to_float(msg.header.stamp),
-            source_name=self.source_name,
-        )
-
     def poll_latest(self) -> Optional[Frame]:
-        """Вернуть последний декодированный кадр **без спина** (issue #2602)."""
+        """Самый свежий кадр **без спина** (issue #2602); нового нет — прежний."""
+        msg = None if self._stopped else self._color.newest()
+        rgb = None if msg is None else _decode_compressed_to_rgb(msg.data)
+        if rgb is not None:
+            self._latest = Frame(
+                rgb=rgb,
+                scale=1.0,
+                pad_left=0,
+                pad_top=0,
+                original_w=rgb.shape[1],
+                original_h=rgb.shape[0],
+                frame_id=str(getattr(msg.header, 'frame_id', '') or 'ceiling_camera'),
+                stamp=_ros_stamp_to_float(msg.header.stamp),
+                source_name=self.source_name,
+            )
         return self._latest
 
     def wait_for_first_frame(self, timeout_sec: float) -> Frame:
@@ -627,8 +638,9 @@ class CeilingCameraSource:
         while time.monotonic() - start < timeout_sec:
             import rclpy  # type: ignore
             rclpy.spin_once(self._node, timeout_sec=0.1)
-            if self._latest is not None:
-                return self._latest
+            frame = self.poll_latest()
+            if frame is not None:
+                return frame
         raise GazeSourceUnavailable(
             source_name=self.source_name,
             topic=self.topic,
@@ -638,7 +650,7 @@ class CeilingCameraSource:
     def stop(self) -> None:
         self._stopped = True
         try:
-            self._node.destroy_subscription(self._sub)
+            self._color.close()
         except Exception:  # noqa: BLE001
             pass
 

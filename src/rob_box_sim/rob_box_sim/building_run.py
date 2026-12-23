@@ -492,12 +492,6 @@ def segments(events: Sequence[Event], goals: Sequence[GoalEnd]) -> list[Segment]
 
 ARRIVED, FALSE_SUCCESS, FAILED = "ARRIVED", "FALSE_SUCCESS", "FAILED"
 
-# Исходы строки GOAL_END, при которых Nav2 закрыл цель успехом. OUTSIDE_TOLERANCE — метка route.py
-# (hil_result): Nav2 вернул SUCCEEDED, а истина Gazebo вне допуска его чекера (0.25 м / 0.22 рад).
-# Для «доехал» это тот же успех Nav2, дальше судит arrive_m. Маршрут этажа 09.12: девять таких точек
-# с ошибкой 0.25–0.27 м считались отказом, вердикт был «доехал 15/24» при 24 закрытых целях.
-NAV2_REACHED = frozenset({"SUCCEEDED", "OUTSIDE_TOLERANCE"})
-
 
 @dataclass(frozen=True)
 class GoalPose:
@@ -530,9 +524,10 @@ def goal_pose(goal: GoalEnd, samples: Sequence, crit: Criteria = Criteria(), poi
 def arrival(goal: GoalEnd, crit: Criteria = Criteria(), pose: GoalPose | None = None) -> str:
     """ARRIVED — Nav2 «дошёл» и робот у точки; FALSE_SUCCESS — Nav2 «дошёл», а робот не там; FAILED — не дошёл.
 
+    «Дошёл» — ``GoalOutcome.reached``: OUTSIDE_TOLERANCE — тот же успех Nav2, дальше судит ``arrive_m``.
     С ``pose`` (#6825): у точки — по позе карты, и локализация не дальше ``loc_at_goal_m``. Без неё — по истине.
     """
-    if goal.outcome.result not in NAV2_REACHED:
+    if not goal.outcome.reached:
         return FAILED
     if pose is not None:
         return ARRIVED if pose.map_err_m <= crit.arrive_m and pose.loc_err_m <= crit.loc_at_goal_m else FALSE_SUCCESS
@@ -662,15 +657,11 @@ def drift_stats(samples: Sequence, t0: float, t1: float) -> dict:
     """Ошибка позы истина против map на [t0, t1]: средняя, 95-й процентиль, максимум и путь по истине."""
     lm = _loc()
     win = _window(samples, t0, t1)
-    errs = sorted(lm.pose_error(s.truth, s.estimate)[0] for s in _paired(win))
-    if not errs:
+    err = lm.error_stats(win)
+    if not err["samples"]:
         return {"samples": 0}
-    p95 = errs[min(len(errs) - 1, int(round(0.95 * (len(errs) - 1))))]
     return {
-        "samples": len(errs),
-        "mean_m": round(statistics.fmean(errs), 3),
-        "p95_m": round(p95, 3),
-        "max_m": round(errs[-1], 3),
+        **{key: err[key] for key in ("samples", "mean_m", "p95_m", "max_m")},
         "path_m": round(lm.path_length(win, t0, t1), 1),
     }
 

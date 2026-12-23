@@ -12,6 +12,7 @@ Executable Format) модели на NPU, публикует результат 
                                      --> [post-process with unproject]
                                      --> /vision/hailo/events
                                      --> /perception/observations (ADR-0138)
+                                     --> /perception/frames (ADR-0169 §2.1)
                                                        |
                                                        v
                                           [context_aggregator_node]
@@ -64,6 +65,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
+from rob_box_perception import camera_frame
 from rob_box_perception.gaze import (
     DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
     GazeSourceUnavailable,
@@ -114,11 +116,6 @@ except ImportError:
 # hailo_enabled=True), либо деградирует с WARN и переходит в stub.
 DEFAULT_FIRST_FRAME_TIMEOUT_SEC = 10.0
 
-# Сколько секунд без нового кадра считать источник «мёртвым» в real-mode.
-# Используется только для лога; healthcheck делается на уровне docker-compose
-# (см. ADR-0104 acceptance #6 — healthcheck проверяет свежесть /vision/hailo/events).
-DEFAULT_FRAME_STALE_SEC = 30.0
-
 # Порог confidence ниже которого события НЕ публикуются.
 # Этот параметр общий для всех event_type — HEF-specific tuning
 # делается через `hailo_models.yaml` в Phase 2/3.
@@ -168,17 +165,20 @@ class VisionHailoNode(Node):
             |stamp_rgb − stamp_depth| при связывании кадров.
         first_frame_timeout_sec (float, default 10.0): сколько ждать
             первый кадр от real-источника перед fail-fast (capability-honest).
-        publish_when_no_input (bool, default True): публиковать stub-события
-            даже когда нет входящих кадров (важно для smoke-теста CI).
-            В real-режиме НЕ рекомендуется — это mode-mask против capability-
-            honest (ADR-0104 acceptance #5); в проде оставлять False.
+        publish_when_no_input (bool, default True): в stub-режиме публиковать
+            stub-события, даже когда нет входящих кадров (важно для
+            smoke-теста CI). В real-режиме не действует: без нового кадра
+            узел не считает и не публикует ничего (ADR-0104 acceptance #5,
+            #6955).
         heartbeat_path (str, default ""): путь к файлу-heartbeat живости
             (issue #2703, #2704). Пустая строка = авто
             (``/tmp/{NODE_NAME}_heartbeat``, см.
             ``utils.heartbeat.default_heartbeat_path``). Обновляется ПОСЛЕ
             каждого успешного ``infer()`` — НЕ по факту публикации события,
             иначе пустая сцена (0 детекций, infer успешен) снова читается
-            healthcheck'ом как смерть ноды. Docker healthcheck
+            healthcheck'ом как смерть ноды. В real-режиме ``infer()`` идёт
+            только на новом кадре, поэтому heartbeat стареет и тогда, когда
+            встала камера (#6955). Docker healthcheck
             (``healthcheck_frame.sh`` / ``healthcheck_face_frame.sh``)
             проверяет возраст этого файла вместо ``ros2 topic echo``.
         infer_failure_exit_sec (float, default 20.0): инференс на реальном
@@ -196,6 +196,15 @@ class VisionHailoNode(Node):
     #: Дефолтный confidence threshold (переопределяется сабклассом).
     DEFAULT_CONFIDENCE_THRESHOLD: float = 0.5
 
+    #: Кого ищет узел, то есть кого нет в его пустом кадре: поле ``absent``
+    #: факта ``/vision/frame_clear``. Тему пишут два узла, и «нет лиц» не
+    #: значит «нет людей»: человек может стоять спиной (#6955).
+    ABSENT_CLASS: str = 'person'
+
+    #: Тема, куда узел кладёт каждый обработанный кадр целиком: по ней слой
+    #: карты видит, что предмета на месте нет (ADR-0169 §2.1). Пусто — не кладёт.
+    FRAMES_TOPIC: str = camera_frame.TOPIC
+
     # Выход при потере инференса (issue #5365). Значения заданы и на уровне
     # класса: тесты собирают ноду через __new__, минуя __init__.
     infer_failure_exit_sec: float = DEFAULT_INFER_FAILURE_EXIT_SEC
@@ -206,6 +215,8 @@ class VisionHailoNode(Node):
     #: Часы и выход — подменяются в тестах.
     _monotonic = staticmethod(time.monotonic)
     _exit_process = staticmethod(os._exit)
+    #: stamp кадра, на котором узел уже считал. None — кадров ещё не было.
+    _last_frame_stamp: Optional[float] = None
 
     def __init__(self) -> None:
         super().__init__(self.NODE_NAME)
@@ -335,12 +346,8 @@ class VisionHailoNode(Node):
             )
 
         # ============ Состояние кадров ============
-        # Кэш последнего кадра от gaze для infer() в _tick. Содержит уже
-        # декодированный RGB + метаданные letterbox (когда применимо).
-        self._latest_frame: Optional[Any] = None  # gaze.Frame
         self._has_received_frame = False
         self._last_frame_id: Optional[str] = None
-        self._last_frame_stamp: Optional[float] = None
 
         # ============ Publishers ============
         if VisionEventMsg is not None:
@@ -371,20 +378,17 @@ class VisionHailoNode(Node):
             )
             self._observation_publisher = None
 
+        self._frame_pub = (
+            self.create_publisher(String, self.FRAMES_TOPIC, 10) if self.FRAMES_TOPIC else None
+        )
+
         # ============ base_link / map для наблюдений ============
-        self._tf_listener: Optional[Any] = None
         self._frames = self._make_frame_resolver()
 
-        # ============ Таймер поллинга gaze source ============
-        # Non-blocking poll (issue #2602): кадр складывается ROS-колбэком
-        # источника в поле _latest, а _poll_gaze лишь читает его через
-        # poll_latest(). Никакого rclpy.spin_once из колбэка таймера —
-        # рекурсивный spin блокировал executor и не давал _tick публиковать.
-        self._poll_timer = self.create_timer(0.05, self._poll_gaze)
-
-        # ============ Таймер публикации (heartbeat) ============
-        # Stub-mode использует self.stub_period_sec; real-mode использует
-        # фактический поток кадров через _poll_gaze → _tick.
+        # ============ Таймер детектора ============
+        # Он один: _tick сам берёт у источника самый свежий кадр и на нём
+        # считает. Кадры, глубина и /tf executor не будят - ждут вопроса в
+        # очередях подписок (#6925).
         timer_period = max(0.1, self.stub_period_sec / 4.0)
         self._tick_timer = self.create_timer(timer_period, self._tick)
 
@@ -439,22 +443,18 @@ class VisionHailoNode(Node):
     def _make_frame_resolver(self) -> FrameResolver:
         """FrameResolver на tf2 или выключенный (``tf_disabled``) — с WARN.
 
-        TF слушает ОТДЕЛЬНАЯ нода со своим потоком (``node=None`` +
-        ``spin_thread=True`` — tf2_ros сам заводит ``transform_listener_impl_*``):
-        ``spin_thread`` на основной ноде крутил бы её таймеры во втором
-        executor'е, а ожидание TF с таймаутом в однопоточном executor'е
-        основной ноды не дождалось бы колбэков /tf.
+        ``/tf`` разбирается, только когда у буфера спрашивают позу (#6925):
+        наблюдений единицы в секунду, а сообщений ``/tf`` на роботе 125.
+        Спрашивать с таймаутом можно и из колбэка таймера: то, что пришло за
+        время ожидания, буфер забирает из очереди сам, без executor'а.
         """
         if not self.tf_enabled:
             return FrameResolver(None)
         try:
-            import tf2_ros  # noqa: PLC0415
+            from rob_box_perception.utils.pull_tf import PullTfBuffer  # noqa: PLC0415
 
-            buffer = tf2_ros.Buffer()
-            self._tf_listener = tf2_ros.TransformListener(
-                buffer, None, spin_thread=True,
-            )
-            return FrameResolver(Tf2Lookup(buffer), timeout_sec=self.tf_timeout_sec)
+            lookup = Tf2Lookup(PullTfBuffer(self))
+            return FrameResolver(lookup, timeout_sec=self.tf_timeout_sec)
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(
                 f'tf2 недоступен ({exc!r}) — наблюдения без base_link/map, '
@@ -462,20 +462,22 @@ class VisionHailoNode(Node):
             )
             return FrameResolver(None)
 
-    def _poll_gaze(self) -> None:
-        """Poll gaze source — сохранить последний кадр для _tick.
+    def _poll_gaze(self) -> Optional[Any]:
+        """Новый кадр (``gaze.Frame``) от gaze source или None — нового нет.
 
-        В stub-mode _poll_gaze просто no-op (StubSource сам не публикует
-        события, его выдачу обрабатывает _tick через _loader.infer(image=None)).
-        В real-mode (oak_d / ceiling_camera) — читаем последний RGB-кадр
-        + метаданные letterbox для следующего infer().
+        Каждый кадр узел считает один раз. При пустой очереди подписки
+        ``poll_latest()`` отдаёт прежний кадр, поэтому новый узнаём по stamp.
+        Иначе при вставшей камере узел без конца публиковал бы человека с
+        последнего кадра и оставался «живым» для healthcheck'а (#6955).
 
-        Non-blocking (issue #2602): кадр обновляется ROS-колбэком источника
-        (``_on_msg`` в gaze.py, вызывается executor'ом ноды), а здесь мы
-        только читаем поле через ``poll_latest()``. Старый вызов блокирующего
-        ``frames()`` крутил ``rclpy.spin_once`` из колбэка таймера — это
-        рекурсивный spin, который блокировал executor и не давал ``_tick``
-        публиковать события.
+        В stub-mode кадра нет: StubSource сам не публикует события, его
+        выдачу обрабатывает _tick через _loader.infer(image=None).
+
+        Non-blocking (issue #2602): ``poll_latest()`` берёт сообщение, уже
+        лежащее в очереди подписки, и ничего не ждёт. Старый вызов
+        блокирующего ``frames()`` крутил ``rclpy.spin_once`` из колбэка
+        таймера — это рекурсивный spin, который блокировал executor и не
+        давал ``_tick`` публиковать события.
         """
         if self.gaze_source_name == 'stub':
             # StubSource отдаёт один синтетический кадр; считаем, что
@@ -483,23 +485,23 @@ class VisionHailoNode(Node):
             # узел жив (но детектор не настоящий, см. ADR-0018).
             self._has_received_frame = True
             self._last_frame_id = 'stub_frame'
-            return
+            return None
 
         frame = self._gaze.poll_latest()
-        if frame is None:
-            return
-        self._latest_frame = frame
+        if frame is None or frame.stamp == self._last_frame_stamp:
+            return None
         self._has_received_frame = True
         self._last_frame_id = frame.frame_id
         self._last_frame_stamp = frame.stamp
+        return frame
 
     def _tick(self) -> None:
         """Периодический тик: публикация VisionEvent от loader'а.
 
         В stub-режиме `_loader.infer(...)` сам решает, когда emit'ить
         (через `stub_period_sec`).
-        В real-режиме (Phase 1.5) — `infer` вызывается на последнем
-        декодированном кадре (если есть).
+        В real-режиме `infer` вызывается один раз на каждый новый кадр; нет
+        нового кадра — тик ничего не делает.
 
         Degraded-state policy (issue #2538 п.6): если `infer` падает
         каждый тик (init-failure или per-frame-failure), логируем
@@ -512,22 +514,25 @@ class VisionHailoNode(Node):
         """
         if self._publisher is None:
             return
-        # В real-режиме ждём хотя бы один кадр (если не стоит
-        # `publish_when_no_input=True` явно — для CI/smoke удобно).
-        # ADR-0104 acceptance #5: в проде `publish_when_no_input=False`
-        # обязателен, иначе маскируем реальный источник.
-        if not self.publish_when_no_input and not self._has_received_frame:
-            return
+        frame = self._poll_gaze()
+        if self._is_real_mode:
+            # Нет нового кадра — нет ни инференса, ни событий, ни heartbeat:
+            # при вставшей камере контейнер станет unhealthy, а не продолжит
+            # «видеть» ушедшего человека (#6955).
+            if frame is None:
+                return
+        else:
+            # Stub-mode: image=None → _loader.infer сам знает, что делать
+            # (события по stub_period_sec). Кадра нет — наблюдений тоже.
+            if not self.publish_when_no_input and not self._has_received_frame:
+                return
+            frame = None
 
         frame_id = self._last_frame_id or 'unknown'
 
-        # Real-mode: передаём последний RGB-кадр от gaze (или None если
-        # ещё ни одного). Stub-mode: image=None → _loader.infer сам знает,
-        # что делать (heartbeat по stub_period_sec).
         # Кадр фиксируется ОДИН раз: на нём инференс, с его stamp/глубиной
         # публикуется Observation (ADR-0130 §2.5 — время наблюдения, а не
-        # публикации). В stub-режиме кадра нет — наблюдений тоже.
-        frame = self._latest_frame if self._is_real_mode else None
+        # публикации).
         image_for_infer = frame.rgb if frame is not None else None
 
         try:
@@ -570,8 +575,7 @@ class VisionHailoNode(Node):
         self._degraded_logged = False
         self._failing_since = None
         # Инференс «работал» — только если через лоадер прошёл реальный
-        # кадр. Без кадра real-лоадер возвращает [] и HailoRT не трогает:
-        # такой успех о службе ничего не говорит (issue #5365).
+        # кадр. Успех заглушки о службе HailoRT ничего не говорит (issue #5365).
         if image_for_infer is not None:
             self._had_real_infer = True
 
@@ -582,11 +586,24 @@ class VisionHailoNode(Node):
         # loop), пустая комната снова красила бы контейнер unhealthy — ровно
         # регресс issue #2703.
         self._heartbeat.beat()
+        self._publish_results(raw_events, frame)
 
-        self._publish_frame_clear(raw_events, frame)
-        filtered = filter_by_confidence(raw_events, self.confidence_threshold)
-        for event_dict in filtered:
-            self._publish_event(event_dict, frame)
+    def _publish_results(
+        self, raw_events: List[Dict[str, Any]], frame: Optional[Any],
+    ) -> None:
+        """Всё, что узел говорит об одном кадре.
+
+        Один stamp на кадр: по нему получатели собирают детекции кадра
+        вместе — рамки в шлеме, счёт людей у лица робота (#6955).
+        """
+        stamp = self.get_clock().now().to_msg()
+        self._publish_frame_clear(raw_events, frame, stamp)
+        observations = []
+        for event_dict in filter_by_confidence(raw_events, self.confidence_threshold):
+            observation = self._publish_event(event_dict, frame, stamp)
+            if observation is not None:
+                observations.append(observation)
+        self._publish_frame(frame, observations)
 
     def _exit_if_inference_is_lost(self, exc: BaseException) -> None:
         """Инференс работал и не возвращается — выйти из процесса (issue #5365).
@@ -625,13 +642,42 @@ class VisionHailoNode(Node):
         sys.stderr.flush()
         self._exit_process(1)
 
-    def _publish_frame_clear(self, raw_events: List[Dict[str, Any]], frame: Optional[Any]) -> None:
-        """Реальный пустой кадр — факт «никого нет» (#3780 C). Заглушка кадр не очищает."""
+    def _publish_frame_clear(
+        self, raw_events: List[Dict[str, Any]], frame: Optional[Any], stamp: Any,
+    ) -> None:
+        """Реальный пустой кадр — факт «никого нет» (#3780 C). Заглушка кадр не очищает.
+
+        Кого именно нет, говорит ``ABSENT_CLASS``; ``stamp`` — тот же, что у
+        событий этого кадра.
+        """
         pub = getattr(self, '_frame_clear_pub', None)
         if frame is None or pub is None or not frame_clear(raw_events):
             return
         msg = String()
-        msg.data = json.dumps(empty_frame_event(frame.source_name))
+        msg.data = json.dumps(empty_frame_event(
+            frame.source_name,
+            absent=self.ABSENT_CLASS,
+            sec=stamp.sec,
+            nanosec=stamp.nanosec,
+        ))
+        pub.publish(msg)
+
+    def _publish_frame(
+        self, frame: Optional[Any], observations: List[Dict[str, Any]],
+    ) -> None:
+        """Кадр целиком, и пустой тоже, — слою карты (``FRAMES_TOPIC``)."""
+        pub = getattr(self, '_frame_pub', None)
+        if frame is None or pub is None:
+            return
+        camera, camera_status = self._frames.camera_in_map(frame.frame_id, frame.stamp)
+        msg = String()
+        msg.data = camera_frame.payload(camera_frame.CameraFrame(
+            stamp=frame.stamp,
+            image_width=frame.original_w,
+            camera=camera,
+            camera_status=camera_status,
+            detections=tuple(map(camera_frame.detection, observations)),
+        ))
         pub.publish(msg)
 
     # ----------------------------------------------------------------
@@ -639,18 +685,23 @@ class VisionHailoNode(Node):
     # ----------------------------------------------------------------
 
     def _publish_event(
-        self, event_dict: Dict[str, Any], frame: Optional[Any] = None,
-    ) -> None:
+        self, event_dict: Dict[str, Any], frame: Optional[Any], stamp: Any,
+    ) -> Optional[Dict[str, Any]]:
         """Опубликовать VisionEvent и, если есть кадр, Observation (ADR-0138).
+
+        Возвращает наблюдение с точками в base_link / map (поля Observation.msg)
+        или None: событие выдумано или класс не из ``OBSERVATION_CLASSES``.
 
         ``frame`` — ``gaze.Frame``, на котором сделана детекция. Для
         детекций из реального кадра ``VisionEvent.distance_m`` берётся из
         той же оценки, что и ``Observation`` (−1 при невалидной глубине).
         Выдуманные stub-события (ADR-0089 §2.2) не трогаются и в
         наблюдения не попадают: кадра за ними нет.
+
+        ``stamp`` — время публикации кадра, одно на все его события.
         """
         if self._publisher is None or VisionEventMsg is None:
-            return
+            return None
         observation = None
         if frame is not None and not is_stub_event(event_dict):
             observation = build_observation(
@@ -666,20 +717,23 @@ class VisionHailoNode(Node):
             event_dict = dict(event_dict, distance_m=observation['distance_m'])
 
         msg = VisionEventMsg()
-        msg.stamp = self.get_clock().now().to_msg()
+        msg.stamp = stamp
         norm = normalize_event_dict(event_dict)
         for field in VISION_EVENT_FIELDS:
             setattr(msg, field, norm[field])
         self._publisher.publish(msg)
 
-        if observation is not None:
-            self._publish_observation(observation, frame)
+        if observation is None:
+            return None
+        observation.update(self._frames.resolve(
+            frame.frame_id, frame.stamp,
+            observation['position'], observation['position_valid'],
+        ))
+        self._publish_observation(observation, frame)
+        return observation
 
     def _publish_observation(self, observation: Dict[str, Any], frame: Any) -> None:
-        """Observation-dict → msg; header = stamp и frame_id КАДРА.
-
-        Точки в base_link / map — от ``self._frames`` на stamp кадра.
-        """
+        """Observation-dict → msg; header = stamp и frame_id КАДРА."""
         if self._observation_publisher is None or ObservationMsg is None:
             return
         msg = ObservationMsg()
@@ -690,10 +744,6 @@ class VisionHailoNode(Node):
         msg.header.stamp.sec = sec
         msg.header.stamp.nanosec = nanosec
         msg.header.frame_id = frame.frame_id
-        observation = dict(observation, **self._frames.resolve(
-            frame.frame_id, frame.stamp,
-            observation['position'], observation['position_valid'],
-        ))
         for field in OBSERVATION_FIELDS:
             if field in _POINT_FIELDS:
                 point = getattr(msg, field)
@@ -709,21 +759,7 @@ class VisionHailoNode(Node):
                 self._gaze.stop()
         except Exception:  # noqa: BLE001
             pass
-        self._stop_tf()
         return super().destroy_node()
-
-    def _stop_tf(self) -> None:
-        """Погасить поток и ноду TF-слушателя, если они есть."""
-        listener = getattr(self, '_tf_listener', None)
-        if listener is None:
-            return
-        self._tf_listener = None
-        try:
-            listener.executor.shutdown()
-            listener.dedicated_listener_thread.join(timeout=2.0)
-            listener.node.destroy_node()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def main(args: Optional[List[str]] = None) -> None:

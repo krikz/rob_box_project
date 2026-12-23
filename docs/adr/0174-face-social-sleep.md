@@ -25,7 +25,9 @@
 - кадр прогнан и в нём нет `person`/`face` — `vision_hailo_loader.frame_clear`; узел публикует факт
   `empty_frame` на `/vision/frame_clear` (`std_msgs/String`, JSON). Не на `/vision/hailo/events`: тот агрегируется
   в контекст Личности, и пустой кадр стал бы «человеком». Выдумка заглушки кадр не очищает. В `Observation` факт
-  не идёт. Лицо или человек на `/vision/hailo/events` кадр заполняют.
+  не идёт. Лицо или человек на `/vision/hailo/events` кадр заполняют. Тему пишут оба детектора, у каждого свой кадр:
+  поле `absent` говорит, кого не нашли (`person` — `vision_hailo`, `face` — `vision_face`), `stamp` — тот же, что у
+  событий этого кадра (22.12.2026, #6955).
 - реплика — `/voice/stt/utterance` с `source=respeaker` и непустым текстом. Чат робота не будит.
 - музыка — уже есть: `MusicTrack.scene` по `/voice/music/state`. Пока сцена музыки есть, социального сна нет.
 

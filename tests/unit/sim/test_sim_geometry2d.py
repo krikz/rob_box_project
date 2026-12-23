@@ -8,7 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Pose2D, clearance, signed_distance
+from rob_box_sim.geometry2d import (
+    ROBOT_BODY_BOTTOM_Z,
+    ROBOT_BODY_TOP_Z,
+    ROBOT_FOOTPRINT,
+    SIM_LIDAR_Z,
+    Box,
+    Pose2D,
+    clearance,
+    signed_distance,
+)
 
 XACRO = Path(__file__).resolve().parents[3] / "src" / "rob_box_description" / "urdf" / "rob_box.xacro"
 
@@ -23,6 +32,17 @@ def test_signed_distance_separated_and_overlapping():
     assert signed_distance(_square(0, 0, 1), _square(3, 3, 1)) == pytest.approx(math.sqrt(2))
     # перекрытие на 0.5 по X
     assert signed_distance(_square(0, 0, 1), _square(1.5, 0, 1)) == pytest.approx(-0.5)
+
+
+@pytest.mark.parametrize("through", [[(-3, 0.1), (3, 0.4)], [(-3, -2), (3, 2.5)], [(-0.5, 0.2), (0.5, 0.3)]])
+def test_segment_through_a_box_touches_it(through):
+    """Луч камеры (follow_scene.visible) - отрезок: на свою нормаль он проецируется в точку, перекрытие 0."""
+    assert signed_distance(through, _square(0, 0, 1)) <= 0.0
+
+
+def test_segment_past_a_box_keeps_its_distance():
+    assert signed_distance([(-3, 2), (3, 2)], _square(0, 0, 1)) == pytest.approx(1.0)
+    assert signed_distance([(-3, 0), (-1.5, 0)], _square(0, 0, 1)) == pytest.approx(0.5)
 
 
 def test_pose_compose_inverse_roundtrip():
@@ -64,6 +84,24 @@ def test_footprint_matches_sim_xacro():
     assert len(wheel_y) == 4
     # центр колеса по y + сдвиг цилиндра 0.0375 + полширины 0.0375: колёса внутри корпуса
     assert max(wheel_y) + 0.075 < ROBOT_FOOTPRINT.y_max
+
+
+def test_heights_of_body_and_lidar_match_sim_xacro():
+    """Низ и верх коробки корпуса и плоскость скана — над полом, из той же сим-ветки URDF."""
+    text = XACRO.read_text(encoding="utf-8")
+
+    def number(pattern):
+        m = re.search(pattern, text)
+        assert m, pattern
+        return float(m.group(1))
+
+    base = number(r'name="wheel_radius" value="([\d.]+)"')
+    height = number(r'<box size="0\.61 0\.605 ([\d.]+)"/>')
+    lidar = number(r'<xacro:lidar [^>]*origin_xyz="[-\d.]+ [-\d.]+ ([\d.]+)"')
+    lift = number(r'type="gpu_lidar">\s*<pose>0 0 ([\d.]+) 0 0 0</pose>')
+    assert ROBOT_BODY_BOTTOM_Z == pytest.approx(base + 0.243 - height / 2, abs=0.001)
+    assert ROBOT_BODY_TOP_Z == pytest.approx(base + 0.243 + height / 2, abs=0.001)
+    assert SIM_LIDAR_Z == pytest.approx(base + lidar + lift, abs=0.001)
 
 
 def test_footprint_is_nav2_footprint_of_robot():

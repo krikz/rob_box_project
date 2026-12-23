@@ -1,17 +1,20 @@
-"""Измеренные яркость, контраст и резкость кропа лица - в сводку ноды.
+"""Ворота качества кропа лица: по каким пикселям решать, строить ли вектор, - и что они измерили, в сводку ноды.
 
-Ворота качества кропа (``FaceRecognizer._pixel_quality_reject_reason``) считают три числа и до сих пор отдавали
-наружу только причину отказа и счётчик. Пороги при этом подобраны без живых чисел: ``DEFAULT_MIN_SHARPNESS = 50`` -
-«на порядок ниже нормировки скоринга», сам комментарий говорит «на точность не претендует». А резкость по дисперсии
-лапласиана - не свойство одного фокуса: она растёт как квадрат яркости кропа и падает с размером лица в пикселях.
-Робот, ночь 14.12.2026 (сводка ``[лицо]`` из Loki, по часам): 00-04Z - ``dark`` 3,2-3,9 тыс. и ``blurry`` 3,1-3,5 тыс.
-кропов в час; 05-06Z, светает - ``dark`` 1,8 и 1,6 тыс., ``blurry`` 4,4 и 5,6 тыс.: тот же кадр стал ярче порога
-яркости и отбит уже «резкостью». Какая у него резкость на самом деле, из журнала узнать было нельзя.
+У найденного лица два кропа. Снимок (``face_embedding.crop_face``) - прямоугольник с запасом по краям: лицо в нём
+занимает меньше трети площади, остальное - фон. Вход сети (``face_embedding.align_face``) - лицо, вписанное по пяти
+точкам в 112x112: по нему строится вектор, фона там почти нет.
 
-Здесь - измерение: что получили ворота у последнего годного кропа и у последнего отброшенного по каждой причине.
-Решают ворота в ``FaceRecognizer``; кроп, отбитый резкостью и прошедший второй взгляд по «детали» (#5828 шаг 4,
-``face_recognition._second_look``), здесь - последний годный с отметкой (:meth:`CropSamples.rescue`). Модуль без
-ROS и без cv2: резкость считает тот, кто зовёт.
+Яркость и контраст меряются на входе сети. До 22.12.2026 они мерились на снимке, и чёрный силуэт на светлом фоне
+проходил оба порога за счёт фона: запись ``db6b4334`` (#5842, 97 встреч) - снимок 32-39 при пороге 20, само лицо 4-8.
+А сеть на чёрном входе отдаёт почти один и тот же вектор, кто бы ни стоял в кадре (сходство разных людей 0,85-0,92),
+и такая запись узнаёт всех подряд. Точек лица нет - выравнивать нечем, в сеть идёт сам снимок, по нему и решаем.
+
+Резкость - дисперсия лапласиана снимка. Она меряет не один фокус: растёт как квадрат яркости и падает с размером лица
+в пикселях. Поэтому кроп, отбитый ею, смотрится второй раз - по «детали» входа сети (``aligned_detail``, #5828):
+тусклое, но чёткое лицо годное.
+
+Что ворота увидели у последнего годного кропа и у последнего отбитого по каждой причине, идёт в сводку ноды
+(``[лицо] кроп: …``): без живых чисел порог не проверить. Модуль без ROS; cv2 нет - мерить нечем, ворота открыты.
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+from rob_box_perception.face_embedding import aligned_detail, crop_brightness_contrast, sharpness
+
 #: Ключ годного кропа в выборке; ключи отказов - причины ворот (``dark`` / ``flat`` / ``blurry``).
 PASSED = 'ok'
 #: Порядок причин в строке сводки: годный, потом отказы в порядке ворот.
@@ -27,12 +32,23 @@ ORDER: Tuple[str, ...] = (PASSED, 'dark', 'flat', 'blurry')
 
 
 @dataclass(frozen=True)
+class Limits:
+    """Пороги ворот, ниже - отказ: ``mean`` и ``contrast`` - яркость и контраст лица (0..255), ``sharpness`` -
+    резкость снимка. ``detail`` - «деталь» входа сети, при которой кроп, отбитый резкостью, всё-таки годный; 0 -
+    второго взгляда нет. Значения и откуда они - ``face_recognition.DEFAULT_MIN_*``."""
+
+    mean: float
+    contrast: float
+    sharpness: float
+    detail: float
+
+
+@dataclass(frozen=True)
 class CropSample:
-    """Что увидели ворота качества у одного кропа: ``reason`` - причина отказа или ``None`` (кроп годный);
-    ``sharpness`` - ``None``, если до резкости дело не дошло (кроп отбит по яркости или контрасту раньше);
-    ``side_px`` - короткая сторона кропа (лицо с запасом ``crop_margin`` по краям); ``detail`` и ``input_mean`` -
-    «деталь» выровненного входа сети и его средняя яркость (``face_embedding.aligned_detail``), ``None`` - не
-    мерили: выравнивания не было (нет точек лица) или кроп отбит раньше резкости. Ворота по ним не решают."""
+    """Что ворота увидели у одного лица. ``reason`` - причина отказа или ``None`` (кроп годный); ``mean`` и
+    ``contrast`` - яркость и контраст входа сети, а без точек лица (``aligned`` ложно) - снимка; ``sharpness`` и
+    ``detail`` - ``None``, если до резкости дело не дошло или выравнивать было нечем; ``side_px`` - короткая сторона
+    снимка (лицо с запасом); ``rescued`` - резкость кроп отбила, «деталь» оставила."""
 
     reason: Optional[str]
     mean: float
@@ -40,23 +56,37 @@ class CropSample:
     sharpness: Optional[float]
     side_px: int
     detail: Optional[float] = None
-    input_mean: Optional[float] = None
-    #: Кроп отбит резкостью, но прошёл второй взгляд по «детали» выровненного входа (#5828 шаг 4).
+    aligned: bool = False
     rescued: bool = False
 
 
-def judge(crop: Any, mean: float, contrast: float, min_mean: float, min_contrast: float, min_sharpness: float,
-          measure: Callable[[Any], float]) -> CropSample:
-    """Ворота качества кропа по измеренным яркости и контрасту: те же три проверки в том же порядке, что были в
-    ``FaceRecognizer`` (темно -> плоско -> смазано); резкость (``measure``) считается, только если кроп прошёл первые
-    две. Вместе с причиной возвращаются сами числа."""
-    side = int(min(crop.shape[0], crop.shape[1]))
-    if mean < min_mean:
-        return CropSample('dark', mean, contrast, None, side)
-    if contrast < min_contrast:
-        return CropSample('flat', mean, contrast, None, side)
-    sharp = float(measure(crop))
-    return CropSample('blurry' if sharp < min_sharpness else None, mean, contrast, sharp, side)
+def judge(snapshot: Any, aligned: Optional[Any], limits: Limits) -> Optional[CropSample]:
+    """Ворота качества одного лица: ``snapshot`` - снимок, ``aligned`` - вход сети (``None`` - точек лица нет, в сеть
+    пойдёт снимок). Порядок: темно -> плоско -> смазано; резкость считается, только если кроп прошёл первые две.
+
+    Returns:
+        Измеренное вместе с решением; ``None`` - измерить не вышло (нет cv2): кроп тогда проходит. Без cv2
+        ``sharpness`` отдаёт 0, и решение по ней отбило бы каждое лицо.
+    """
+    measured = crop_brightness_contrast(snapshot if aligned is None else aligned)
+    if measured is None:
+        return None
+    mean, contrast = measured
+    side = int(min(snapshot.shape[0], snapshot.shape[1]))
+    sample = CropSample(None, mean, contrast, None, side, aligned=aligned is not None)
+    if mean < limits.mean:
+        return replace(sample, reason='dark')
+    if contrast < limits.contrast:
+        return replace(sample, reason='flat')
+
+    sharp = float(sharpness(snapshot))
+    detail = None if aligned is None else aligned_detail(aligned)
+    sample = replace(sample, sharpness=sharp, detail=detail)
+    if sharp >= limits.sharpness:
+        return sample
+    if detail is not None and 0.0 < limits.detail <= detail:
+        return replace(sample, rescued=True)
+    return replace(sample, reason='blurry')
 
 
 class CropSamples:
@@ -65,27 +95,13 @@ class CropSamples:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._last: Dict[str, Tuple[float, CropSample]] = {}
-        #: Сколько кропов, отбитых резкостью, прошли второй взгляд по «детали» (#5828 шаг 4).
+        #: Сколько кропов, отбитых резкостью, оказались годными по «детали» (#5828).
         self.rescued_total = 0
 
     def note(self, sample: CropSample) -> None:
         self._last[sample.reason or PASSED] = (self._clock(), sample)
-
-    def detail(self, key: str, measured: Optional[Tuple[float, float]]) -> None:
-        """«Деталь» выровненного кропа и яркость входа - последней выборке ``key``: их знают после выравнивания,
-        позже ворот. Момент выборки не меняется. Меры нет (``None``) или выборки такого вида нет - ничего не
-        делает."""
-        last = self._last.get(key)
-        if last is not None and measured is not None:
-            self._last[key] = (last[0], replace(last[1], detail=float(measured[0]), input_mean=float(measured[1])))
-
-    def rescue(self, key: str) -> None:
-        """Последний кроп отказа ``key`` прошёл второй взгляд: он теперь последний годный (с отметкой ``rescued``,
-        тот же момент), отказа этого вида в сводке больше нет; счётчик + 1."""
-        self.rescued_total += 1
-        last = self._last.pop(key, None)
-        if last is not None:
-            self._last[PASSED] = (last[0], replace(last[1], reason=None, rescued=True))
+        if sample.rescued:
+            self.rescued_total += 1
 
     def view(self) -> Dict[str, Tuple[float, CropSample]]:
         """Ключ (``ok`` или причина отказа) -> (сколько секунд назад, выборка)."""
@@ -93,19 +109,15 @@ class CropSamples:
         return {key: (now - seen, sample) for key, (seen, sample) in self._last.items()}
 
 
-def measure_detail(samples: CropSamples, key: str, aligned: Any,
-                   measure: Callable[[Any], Optional[Tuple[float, float]]]) -> None:
-    """«Деталь» выровненного кропа и яркость входа (``measure`` - ``face_embedding.aligned_detail``) - в выборку
-    ``key``. ``aligned`` - ``None``, если выравнивания не было: мерить нечего."""
-    if aligned is not None:
-        samples.detail(key, measure(aligned))
-
-
 def _words(key: str, sample: CropSample) -> str:
+    """Одна выборка словами. ``яркость_входа`` и ``контраст_входа`` - лицо на входе сети, ``яркость`` и ``контраст`` -
+    снимок с фоном: по ряду в Loki видно, по каким пикселям решено."""
     head = ('годный по детали' if sample.rescued else 'годный') if key == PASSED else f'отказ {key}'
+    where = '_входа' if sample.aligned else ''
     sharp = '' if sample.sharpness is None else f' резкость={sample.sharpness:.0f}'
-    detail = '' if sample.detail is None else f' деталь={sample.detail:.1f} яркость_входа={sample.input_mean:.0f}'
-    return f'{head} яркость={sample.mean:.0f} контраст={sample.contrast:.0f}{sharp}{detail} сторона={sample.side_px}px'
+    detail = '' if sample.detail is None else f' деталь={sample.detail:.1f}'
+    light = f'яркость{where}={sample.mean:.0f} контраст{where}={sample.contrast:.0f}'
+    return f'{head} {light}{sharp}{detail} сторона={sample.side_px}px'
 
 
 def samples_line(view: Mapping[str, Tuple[float, CropSample]], max_age_s: float) -> str:
@@ -122,4 +134,4 @@ def log_samples(logger: Any, view: Mapping[str, Tuple[float, CropSample]], max_a
         logger.info(line)
 
 
-__all__ = ['ORDER', 'PASSED', 'CropSample', 'CropSamples', 'judge', 'log_samples', 'measure_detail', 'samples_line']
+__all__ = ['ORDER', 'PASSED', 'CropSample', 'CropSamples', 'Limits', 'judge', 'log_samples', 'samples_line']

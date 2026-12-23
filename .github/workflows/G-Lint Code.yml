@@ -297,6 +297,8 @@ jobs:
       # (#5369): скрипты host/main идут через bash на снимках config.txt с плат, systemctl и ip — фейки в PATH.
       # test_main_piboot_layout.py — Main Pi на Ubuntu 26.04 (piboot-try, #5369): новое ядро принимается только
       # с сетевой картой и двумя шинами CAN; оверлеи CAN находятся в config.txt после переезда раскладки.
+      # test_setup_chuangong_defaults.py — setup_node.sh ставит chuangong на узел сразу включённым, с ключом из
+      # репозитория: функции скрипта идут через bash, sudo подставной.
       # test_diagnose_runner_network.py — диагностика сети раннера проверяет цели деплоя и сеть не меняет (#5411):
       # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
       # Закрепление деплоя на коммит запуска (#5459): scripts/deploy/pin_checkout.sh идёт через bash на настоящих
@@ -336,6 +338,7 @@ jobs:
             scripts/setup/tests/test_setup_needrestart.py \
             scripts/setup/tests/test_setup_sound_udev.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
+            scripts/setup/tests/test_setup_chuangong_defaults.py \
             scripts/setup/tests/test_main_can_overlays.py \
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
@@ -469,7 +472,6 @@ jobs:
       # сеть не нужна.
       # Второй (#5110) — пины .image-versions.* есть в реестре. Файл лежал в репо с 23.11 и не был назван
       # ни в одном workflow (класс ADR-0057); реестр в нём — тоже http.server.
-      # Имена файлов в комментарии не повторены: см. шаг «scripts/ci tests no workflow named».
       - name: Deploy preflight guards (#5110, #5286)
         run: |
           python -m pytest scripts/ci/tests/test_check_image_sources.py \
@@ -562,8 +564,6 @@ jobs:
       # scripts/ci/tests подключается поштучно, и эти два файла не называл ни один workflow (класс ADR-0057):
       # деплой обновляет сабмодули после каждого reset --hard (#4579); сводка G: Run Tests не выдаёт skipped
       # интеграцию за пройденную (#5116). Оба читают только файлы репозитория.
-      # Имена файлов здесь нарочно не повторены: сторож подключения ниже ищет имя в тексте workflow и не
-      # отличает комментарий от команды — имя в комментарии скрыло бы от него удаление строки pytest.
       - name: scripts/ci tests no workflow named (ADR-0057 class)
         run: |
           python -m pytest scripts/ci/tests/test_deploy_updates_submodules.py \
@@ -572,14 +572,11 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
-      # Issue #5176: новый test_*.py в scripts/ci/tests обязан быть назван в каком-нибудь workflow или в
-      # allowlist с непустой причиной: этот каталог целиком не идёт нигде. Hard gate.
-      # Нет develop на origin (удалён после релиза) — гард сверяется с origin/main и предупреждает (#6672).
-      # tests/unit/scripts и tests/unit/e2e_scripts сторож больше не судит (#5628): каталог tests/unit идёт
-      # целиком, это сверяет tests/unit/test_ci_covers_unit_dirs.py.
+      # Issue #5176: каждый test_*.py и test_*.sh вне src/ запускает какая-нибудь команда workflow — путём,
+      # модулем или каталогом pytest — либо он записан в allowlist с причиной. Hard gate.
       - name: Script-test wiring guard (issue #5176)
         run: |
-          python scripts/lint/script_test_wiring.py --ref origin/develop
+          python scripts/lint/script_test_wiring.py
           python -m unittest scripts.lint.test_script_test_wiring -v
 
       # ADR-0057 («тест написан, но не в CI»), закрытие класса целиком для
@@ -623,12 +620,8 @@ jobs:
       - name: scripts/testing offline tests (ADR-0057 class)
         run: |
           EXCLUDE=(
-            # Ручные ROS-утилиты (rclpy + robot_sensor_hub_msg / живая
-            # LED-панель), не pytest — нужен ROS и железо:
+            # Ручная ROS-утилита (rclpy + robot_sensor_hub_msg), не pytest — нужен ROS и железо:
             --ignore=scripts/testing/test_sensor_hub.py
-            --ignore=scripts/testing/test_snake_alignment.py
-            # Интерактивный (input()) мониторинг Vision Pi по ssh — нужен робот:
-            --ignore=scripts/testing/test_echo_cancellation.py
             # Standalone-скрипт (main(), аргументы вместо фикстур) — запускается ниже:
             --ignore=scripts/testing/test_monitoring_config.py
           )
@@ -856,14 +849,14 @@ jobs:
       # с поддержкой двух доменов (AF для agent-flow, RT для рантайма).
       # Hard gate (no continue-on-error) — PR с новым docs/adr/(AF-)?NNNN-*.md
       # на занятом в своём домене номере должен фейлить lint ещё до merge-gate.
-      # Скрипт локальный, 13/13 регресс-тестов зелёные
-      # (scripts/lint/tests/test_validate_adr_namespace.sh, +3 для AF).
       # Сам скрипт ждёт подтянутую опору (на runner checkout без push контекста — нужна явная выборка ref'а).
       # Опору выбирает baseline_ref.py: origin/develop, а если develop на origin нет (GitHub удаляет его после
-      # релизного PR) — origin/main с ::warning::, а не падение всех прогонов (#6672). Тест опоры — здесь же.
+      # релизного PR) — origin/main с ::warning::, а не падение всех прогонов (#6672). Тесты опоры и самого
+      # сторожа — здесь же.
       - name: ADR-namespace collision guard (ADR-AF-0030)
         run: |
           python -m unittest scripts.lint.test_baseline_ref -v
+          bash scripts/lint/tests/test_validate_adr_namespace.sh
           BASE="$(python scripts/lint/baseline_ref.py)"
           bash scripts/lint/validate_adr_namespace.sh --ref "$BASE"
 
@@ -1094,9 +1087,10 @@ jobs:
       - name: HIL switch + deploy lock (epic #4371)
         run: |
           bash scripts/hil/tests/test_hil.sh
+          bash scripts/hil/tests/test_created_rm.sh
           bash scripts/hil/tests/test_goal_behind_wall.sh
           bash scripts/hil/tests/test_blind_step.sh
-          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/hil/blind/run_blind_step.sh scripts/hil/tests/test_blind_step.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
+          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/tests/test_created_rm.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/hil/blind/run_blind_step.sh scripts/hil/tests/test_blind_step.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
 
       # Issue #4492: ключ студии канала на хостах — только чтение через forced command.
       # Тест гоняет гейт с фейковыми docker/scp/git: разрешённое проходит, обходы

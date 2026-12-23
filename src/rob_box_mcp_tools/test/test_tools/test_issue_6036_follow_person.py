@@ -6,13 +6,17 @@
   2. Тул: одна цель ``NavigateToPose`` с деревом ``follow_person.xml``, дальше цели - в тему ``goal_update`` с новым
      штампом (``GoalUpdater`` берёт только цель новее текущей), точка за дистанцию до человека, курсом на него.
   3. Конец: «стой» (CANCELED) - успех ``stopped``; человек пропал - цель снята, контроллер погашен, ``follow_lost``;
-     срок - ``timeout``; Nav2 отказал - его исход с гашением; цель сняла следующая команда - ``preempted`` без гашения.
+     срок - ``timeout``; Nav2 отказал - его исход с гашением; пути к цели нет, и робот стоит - так же (``aborted``);
+     цель сняла следующая команда - ``preempted`` без гашения.
   4. До старта - те же отказы, что у подъезда (руль, имя, никого в кадре).
+  5. Скрылся за углом (#7023) - тул ищет его по лидару: цели погони - в ту же тему, сколько каких - в данных исхода.
+     Первая цель - тоже по лидару: не в стену и не в стол перед человеком.
 """
 
 import importlib.util
 import math
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -24,6 +28,7 @@ from rob_box_mcp_tools import map_pose as mp
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import approach as ap
 from rob_box_mcp_tools.core import follow as fl
+from rob_box_nav_common.tf_lookup import RigidTransform
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
 _TREES = Path(__file__).resolve().parents[4] / "docker" / "main" / "config" / "nav2" / "behavior_trees"
@@ -103,11 +108,25 @@ def test_follow_tree_updates_the_goal_and_never_ends_by_itself():
     tags = [node.tag for node in root.iter()]
     assert "GoalUpdater" in tags and "TruncatePath" not in tags
     force = next(root.iter("ForceSuccess"))
-    assert [child.tag for child in force] == ["GoalUpdater"], "путь не построился - едем по прежнему"
+    assert [child.tag for child in force] == ["Sequence"], "путь не построился - едем по прежнему"
     keep = next(root.iter("KeepRunningUntilFailure"))
     assert [child.tag for child in keep] == ["FollowPath"]
     assert next(root.iter("FollowPath")).get("controller_id") == "FollowPath"
     assert next(root.iter("ComputePathToPose")).get("goal") == "{updated_goal}"
+
+
+@pytest.mark.unit
+def test_a_refused_path_does_not_replace_the_one_being_driven():
+    """#7023: при отказе ``ComputePathToPose`` кладёт в свой ключ пустой путь. ``FollowPath``, начатый с ним стоя,
+    обрывал слежение («Path is empty»): новый путь переписывает прежний только после удачи."""
+    import xml.etree.ElementTree as ET
+
+    replanning = next(ET.parse(_TREE).getroot().iter("Sequence"))
+    assert [child.tag for child in replanning] == ["GoalUpdater", "SetBlackboard"]
+    fresh, taken = next(replanning.iter("ComputePathToPose")).get("path"), replanning.find("SetBlackboard")
+    assert taken.get("value") == fresh == "{new_path}"
+    driven = next(ET.parse(_TREE).getroot().iter("FollowPath")).get("path")
+    assert driven == "{" + taken.get("output_key") + "}" == "{path}"
 
 
 # ---------------------------------------------------------------- тул
@@ -199,8 +218,22 @@ class _Clock:
         self.now += seconds
 
 
+def _scan(*points):
+    """Скан лидара в центре базы: луч через градус, до каждой точки - один, остальные - в пустоту."""
+    ranges = [math.inf] * 360
+    for x, y in points:
+        ranges[round(math.degrees(math.atan2(y, x))) % 360] = math.hypot(x, y)
+    return ap.Scan("laser", 0.0, math.radians(1.0), 0.05, 12.0, ranges)
+
+
+#: Стена поперёк в 1.5 м перед роботом - точка на каждый градус.
+_WALL = [(1.5, 1.5 * math.tan(math.radians(angle))) for angle in range(-30, 31)]
+
+
 class _Feed:
-    """Кадры по шагам: ``frames[i]`` - то, что отдаст i-й ``drain``; поза робота - неподвижна."""
+    """Кадры по шагам: ``frames[i]`` - то, что отдаст i-й ``drain``; поза робота - неподвижна, лидара нет."""
+
+    lidar = None
 
     def __init__(self, frames, pose=None, on_drain=None):
         self.frames = list(frames)
@@ -216,13 +249,13 @@ class _Feed:
         return self.frames.pop(0) if self.frames else []
 
     def scan(self):
-        return None
+        return self.lidar
 
     def robot_pose(self):
         return self.pose
 
     def static(self, source):
-        return None
+        return RigidTransform((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)) if source == "laser" else None
 
     def close(self):
         self.closed = True
@@ -312,6 +345,73 @@ def test_lost_person_stops_the_robot(follow, monkeypatch):
 
 
 @pytest.mark.unit
+def test_hidden_person_is_looked_for_before_he_is_lost(follow, monkeypatch):
+    """#7023, #7059: шёл и скрылся - цели погони идут туда, куда он успел дойти, потом робот осматривается, проезжает
+    по его ходу дальше и осматривается снова."""
+    feed = _Feed([[_sighting(2.5 + 0.1 * i, 0.0, stamp=100.0 + 0.25 * i)] for i in range(1, 9)])
+    feed.on_drain = lambda n: setattr(feed, "lidar", _scan((2.4 + 0.1 * n, 0.0)) if n <= 8 else _scan())
+    tool, publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    res = tool.execute()
+    counts = res.data["follow_counts"]
+    assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_LOST
+    assert counts["matched"] == counts["goal_direct"] == 8 and counts["goal_hidden"] > 0 and counts["goal_look"] > 0
+    assert res.data["goal_updates"] == len(publisher.goals)
+    assert publisher.goals[8] == pytest.approx((3.9, 0.0)) and publisher.goals[-1] == (0.0, 0.0)
+    said = [call.args[0] for call in tool.node.get_logger().info.call_args_list]
+    assert sum("скрылся у (3.30, 0.00), шёл на 0° - ищу у (3.90, 0.00)" in line for line in said) == 1
+    assert sum("осматриваюсь" in line for line in said) == 3 * (1 + fl.ROUNDS)
+
+
+@pytest.mark.unit
+def test_the_first_goal_is_not_in_the_wall_in_front_of_him(follow, monkeypatch):
+    """#7023: точка за дистанцию до него - у самой стены: пути туда Nav2 не построит и оборвёт слежение сразу."""
+    for lidar, x in ((_scan(*_WALL), 1.5 - fl.WALL_M), (_scan(), 1.3), (None, 1.3)):
+        feed = _Feed([])
+        feed.lidar = lidar
+        tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+        tool.execute()
+        first = tool.nav_client.goals[0]
+        assert (first.x, first.y) == pytest.approx((x, 0.0), abs=0.01)
+
+
+@pytest.mark.unit
+def test_the_first_scan_is_waited_for(follow, monkeypatch):
+    """Подписка на лидар появляется вместе со слежением: в первый миг скана ещё нет."""
+    feed = _Feed([])
+    tool, _publisher, clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    came, sent, start = clock.now + 0.5, [], tool._start
+    feed.scan = lambda: _scan(*_WALL) if clock.now >= came else None
+    tool._start = lambda *args: sent.append(clock.now) or start(*args)
+    tool.execute()
+    assert tool.nav_client.goals[0].x == pytest.approx(1.5 - fl.WALL_M, abs=0.01)
+    assert sent == [pytest.approx(came, abs=0.1)], "скан пришёл - дальше ждать нечего"
+
+
+@pytest.mark.unit
+def test_no_way_to_the_person_is_said_and_not_waited_out(follow, monkeypatch):
+    """#7023: он виден, а Nav2 пути к нему не даёт - робот не стоит молча до срока слежения."""
+    frames = [[_sighting(4.0, 0.0, stamp=100.0 + 0.25 * (i + 1))] for i in range(200)]
+    tool, publisher, _clock = _tool(follow, _Feed(frames), first=(4.0, 0.0), monkeypatch=monkeypatch)
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_ABORTED
+    assert tool.nav_client.handle.canceled == 1 and tool.halts == [ao.NAV_ABORTED]
+    assert res.data["followed_s"] == pytest.approx(fl.NO_WAY_S, abs=0.6)
+    assert res.data["goal_updates"] == len(publisher.goals)
+    warned = [call.args[0] for call in tool.node.get_logger().warning.call_args_list]
+    assert sum("пути к ней нет" in line for line in warned) == 1
+
+
+@pytest.mark.unit
+def test_an_old_scan_is_no_scan(follow, monkeypatch):
+    """Лидар замолчал: по старому скану робот поехал бы в то, чего на нём ещё нет."""
+    feed = follow.follow.FollowFeed.__new__(follow.follow.FollowFeed)
+    feed._lock, feed._scan, feed._scan_at = threading.Lock(), _scan((2.0, 0.0)), 50.0
+    for now, fresh in ((50.0 + follow.follow.SCAN_MAX_AGE_S, True), (50.1 + follow.follow.SCAN_MAX_AGE_S, False)):
+        monkeypatch.setattr(follow.follow, "time", types.SimpleNamespace(monotonic=lambda: now))
+        assert (feed.scan() is not None) is fresh
+
+
+@pytest.mark.unit
 def test_stranger_far_away_does_not_keep_the_follow_alive(follow, monkeypatch):
     stranger = [[_sighting(2.5, 4.0, stamp=100.0 + 0.25 * (i + 1))] for i in range(40)]
     tool, publisher, _clock = _tool(follow, _Feed(stranger), monkeypatch=monkeypatch)
@@ -337,6 +437,18 @@ def test_nav2_abort_is_a_failure_with_halt(follow, monkeypatch):
     res = tool.execute()
     assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_ABORTED
     assert tool.halts == [ao.NAV_ABORTED]
+
+
+@pytest.mark.unit
+def test_goal_taken_down_by_the_localization_guard_is_not_a_stop(follow, monkeypatch):
+    """Сторож снимает цель так же, как «стой» (CANCELED), но причина - он; контроллер он гасит сам."""
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    lost = types.SimpleNamespace(guard_lost_reason=lambda: "/odom молчит")
+    tool.localization_watch = types.SimpleNamespace(start=lambda: lost, stop=lambda watch: None)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == 2 else None
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_LOCALIZATION_GUARD and tool.halts == []
 
 
 @pytest.mark.unit

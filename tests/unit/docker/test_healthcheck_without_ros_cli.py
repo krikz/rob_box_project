@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import os
 import re
+import runpy
 import shutil
 import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -87,15 +90,22 @@ def test_pattern_sees_a_cli_call_and_skips_pgrep_pattern() -> None:
     assert not ROS_CLI_CALL.search("pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1")
 
 
-#: Узлы ``perception`` на Main Pi; ``ceiling_tags_layout`` — раскладка меток потолка активной карты (#6760).
-PERCEPTION_NODES = ("context_aggregator", "battery_state_publisher", "health_monitor", "ceiling_tags_layout")
+#: Узлы ``perception`` на Main Pi; ``ceiling_tags_layout`` — раскладка меток потолка активной карты (#6760),
+#: ``map_layer`` — неподвижные предметы на ней (ADR-0169, #4369).
+PERCEPTION_NODES = (
+    "context_aggregator",
+    "battery_state_publisher",
+    "health_monitor",
+    "ceiling_tags_layout",
+    "map_layer",
+)
 
 
 def test_perception_checks_each_of_its_nodes_and_the_bridge_lives_on_sound_pi() -> None:
     """Проба ``perception`` на Main Pi называет все свои узлы; мост платы датчиков проверяет ``sensor-bridge``.
 
-    Узлы одного образа: на Main Pi launch поднимает четыре узла (#3869: моста там больше нет), на Sound Pi сервис
-    ``sensor-bridge`` запускает один мост. Робот, 13.12.2026 05:00Z: каждый шаблон находит в контейнере
+    Узлы одного образа: на Main Pi launch поднимает ``PERCEPTION_NODES`` (#3869: моста там больше нет), на Sound Pi
+    сервис ``sensor-bridge`` запускает один мост. Робот, 13.12.2026 05:00Z: каждый шаблон находит в контейнере
     ``perception`` ровно один процесс.
     """
     main = _healthchecks(REPO_ROOT / "docker" / "main" / "docker-compose.yaml")
@@ -106,11 +116,51 @@ def test_perception_checks_each_of_its_nodes_and_the_bridge_lives_on_sound_pi() 
     assert sound["sensor-bridge"] == "CMD-SHELL pgrep -f '[p]erception_bridge' || exit 1"
 
 
-def test_main_pi_launch_starts_its_nodes_and_not_the_bridge() -> None:
+PERCEPTION_LAUNCH = REPO_ROOT / "src" / "rob_box_perception" / "launch" / "internal_dialogue_docker.launch.py"
+RELOC_FLAG = "CEILING_RELOCALIZATION_ENABLED"
+
+
+def _perception_nodes(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> list[dict]:
+    """Узлы, которые launch поднимает при таком ``CEILING_RELOCALIZATION_ENABLED``: аргументы ``Node(...)``, без ROS."""
+    launch, launch_ros, actions = (types.ModuleType(name) for name in ("launch", "launch_ros", "launch_ros.actions"))
+    launch.LaunchDescription = list
+    actions.Node = dict
+    launch_ros.actions = actions
+    for module in (launch, launch_ros, actions):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    if flag is None:
+        monkeypatch.delenv(RELOC_FLAG, raising=False)
+    else:
+        monkeypatch.setenv(RELOC_FLAG, flag)
+    scope = runpy.run_path(str(PERCEPTION_LAUNCH))
+    return scope["generate_launch_description"]()
+
+
+@pytest.mark.parametrize("flag", [None, "", "false", "0"])
+def test_main_pi_launch_starts_its_nodes_and_not_the_bridge(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> None:
     """Проверка здоровья и launch называют одни и те же узлы: узел, которого launch не поднимает, красил бы пробу."""
-    launch = REPO_ROOT / "src" / "rob_box_perception" / "launch" / "internal_dialogue_docker.launch.py"
-    executables = re.findall(r"executable='([a-z_]+)'", launch.read_text(encoding="utf-8"))
-    assert sorted(executables) == sorted(PERCEPTION_NODES)
+    nodes = _perception_nodes(monkeypatch, flag)
+    assert sorted(node["executable"] for node in nodes) == sorted(PERCEPTION_NODES)
+
+
+def test_ceiling_relocalization_starts_only_by_its_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#5896: флаг добавляет один узел и включает его параметром (сам по себе узел выключен).
+
+    В пробе контейнера узла нет - с выключенным флагом она бы краснела; упавший узел поднимает launch.
+    """
+    nodes = _perception_nodes(monkeypatch, "true")
+    extra = [node for node in nodes if node["executable"] not in PERCEPTION_NODES]
+    assert len(nodes) == len(PERCEPTION_NODES) + 1
+    assert [node["executable"] for node in extra] == ["ceiling_relocalization"]
+    assert extra[0]["parameters"] == [{"enabled": True}] and extra[0]["respawn"] is True
+
+
+def test_ceiling_relocalization_is_off_until_the_robot_has_a_layout() -> None:
+    """Флаг доходит до контейнера из ``.env`` и по умолчанию выключен: неверная раскладка уводит верную позу."""
+    main = REPO_ROOT / "docker" / "main"
+    compose = yaml.load((main / "docker-compose.yaml").read_text(encoding="utf-8"), Loader=_ComposeLoader)
+    assert f"{RELOC_FLAG}=${{{RELOC_FLAG}:-false}}" in compose["services"]["perception"]["environment"]
+    assert re.findall(rf"^{RELOC_FLAG}=(\S*)$", (main / ".env").read_text(encoding="utf-8"), flags=re.M) == ["false"]
 
 
 # --- pgrep -f в CMD-SHELL (#5561) -----------------------------------------------------------------------------------

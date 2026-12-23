@@ -7,8 +7,8 @@
 # Тестирует <repo>/scripts/ci/check_container_status.sh (вынесенная из
 # workflow L-Deploy and Verify.yml логика «[Vision Pi] Check Container Status»
 # + «[Main Pi] Check Container Status»). Каждый кейс запускает СКРИПТ с
-# мокнутыми `sshpass`/`docker` через PATH, читает HEALTHY_RESULT/FAILED_COUNT
-# и сверяет с ожиданием.
+# мокнутыми `sshpass`/`docker` через PATH, читает JSON из stdout и сверяет
+# с ожиданием.
 #
 # Зачем: ретро run #34153246013 (2026-09-07) — deploy отрапортовал success
 # при контейнере rob-box-quest в бесконечном «Restarting (1)» loop,
@@ -29,6 +29,7 @@
 #   4. exited с ExitCode=1 (one-shot сломался)                → healthy=false
 #   5. Health.Status=unhealthy в любом замере                 → healthy=false
 #   6. running в обоих, но RestartCount вырос (та самая гонка) → healthy=false
+#   7. обязательного контейнера нет или он не running         → healthy=false
 #
 # Run:
 #   bash scripts/ci/tests/test_check_container_status.sh
@@ -163,6 +164,8 @@ inspect() {  # $1=name $2=status $3=health $4=restarts $5=exitcode [$6=started_a
 #   LABEL           = человекочитаемое имя кейса
 #   EXPECT_PENDING  = "true" | "false" | "" (пусто = не проверять; старые
 #                     кейсы не знают про pending_start, issue #5114)
+LAST_FAILED_NAMES=""  # имена из .failed последнего run_case, через пробел
+
 run_case() {
     local expect_healthy="$1" expect_failed="$2" fix1="$3" fix2="$4" label="$5"
     # ${7:-} в `local` нельзя: local — команда, и $? внутри подстановки
@@ -195,10 +198,7 @@ run_case() {
         "MAX_PENDING_WAIT_S=${MAX_PENDING_WAIT_S:-0}"
         "PROBE_SLACK_S=${PROBE_SLACK_S:-0}"
         "PENDING_POLL_S=${PENDING_POLL_S:-0}"
-        "ENVIRONMENT=test"
-        "SCOPE=vision"
         "SUMMARY_FILE=$(mktemp)"
-        "FINDINGS_FILE=/dev/null"
         "EXPECTED_CONTAINERS=${EXPECTED_CONTAINERS:-}"
     )
 
@@ -213,7 +213,7 @@ run_case() {
 
     # Берём JSON результат. Скрипт печатает один JSON-объект в stdout.
     local result
-    result="$(echo "$stdout" | jq -c 'select(.healthy != null) | {healthy, failed_count, pending_start}' 2>/dev/null | tail -n 1 || true)"
+    result="$(echo "$stdout" | jq -c 'select(.healthy != null) | {healthy, failed_count, failed, pending_start}' 2>/dev/null | tail -n 1 || true)"
     if [ -z "$result" ]; then
         printf '%s  [ %s ] no JSON result from script — subshell failed\n' "$RED" "$label" >&2
         printf '    stdout: %s\n' "$stdout" >&2
@@ -225,10 +225,14 @@ run_case() {
     local got_healthy got_failed
     got_healthy="$(echo "$result" | jq -r '.healthy')"
     got_failed="$(echo "$result" | jq -r '.failed_count')"
+    LAST_FAILED_NAMES="$(echo "$result" | jq -r '.failed | join(" ")')"
 
     printf '  [%s]\n' "$label"
     assert_eq "$got_healthy" "$expect_healthy" "healthy"
     assert_eq "$got_failed" "$expect_failed" "failed_count"
+    # По именам гейт nav2 узнаёт, кого он не проверял: счётчик и список
+    # расходиться не должны ни в одном кейсе.
+    assert_eq "$(echo "$result" | jq -r '.failed | length')" "$expect_failed" "length of failed"
     if [ -n "$expect_pending" ]; then
         assert_eq "$(echo "$result" | jq -r '.pending_start')" "$expect_pending" "pending_start"
     fi
@@ -248,6 +252,7 @@ run_case true 0 "$FIX1" "$FIX2" "A: running+running → healthy=true (baseline)"
 FIX1="$(inspect rob-box-quest restarting none 1 1)"
 FIX2="$(inspect rob-box-quest restarting none 1 1)"
 run_case false 1 "$FIX1" "$FIX2" "B: restarting+restarting → healthy=false (issue #2122 repro)"
+assert_eq "$LAST_FAILED_NAMES" "rob-box-quest" "failed names (B)"
 
 # Кейс C: один контейнер exited 0 (one-shot init) → healthy=true.
 # Это проверка ретро 7f8939d28: правило «exited → fail» БЕЗ разбора
@@ -277,9 +282,9 @@ FIX1="$(inspect oak-d dead none 5 137)"
 FIX2="$(inspect oak-d dead none 5 137)"
 run_case false 1 "$FIX1" "$FIX2" "G: State.Status=dead → healthy=false"
 
-# Кейсы H-J: EXPECTED_CONTAINERS (ADR-0159, Sound Pi) — обязательные
-# контейнеры узла. Пустой `compose ps` НЕ должен давать «healthy» по пустому
-# списку, если вызывающий знает, что на узле должно что-то работать.
+# Кейсы H-J: EXPECTED_CONTAINERS — обязательные контейнеры платы. Пустой
+# `compose ps` НЕ должен давать «healthy» по пустому списку, если вызывающий
+# знает, что на плате должно что-то работать.
 EXPECTED_CONTAINERS="voice-assistant supercollider"
 FIX1="$(inspect voice-assistant running healthy 0 0
 inspect supercollider running healthy 0 0)"
@@ -289,11 +294,37 @@ FIX1="$(inspect voice-assistant running healthy 0 0)"
 run_case false 1 "$FIX1" "$FIX1" "I: expected supercollider absent from compose ps → healthy=false"
 
 run_case false 2 "" "" "J: empty compose ps with 2 expected → healthy=false (no green on empty list)"
+assert_eq "$LAST_FAILED_NAMES" "voice-assistant supercollider" "failed names (J)"
+
+# Кейс U: ожидаемый контейнер первый в списке, после него ещё 400 КБ имён —
+# больше буфера трубы. Со связкой `printf … | grep -q` grep выходит на первой
+# строке, printf получает SIGPIPE, и под pipefail живой контейнер объявлялся
+# пропавшим. На списке обычной длины это была гонка: 5 ложных из 3000.
+EXPECTED_CONTAINERS="aaa"
+LONG_NAME="$(printf '%0100000d' 0)"
+FIX1="$(inspect aaa running healthy 0 0
+for suffix in 1 2 3 4; do inspect "b${suffix}${LONG_NAME}" running healthy 0 0; done)"
+run_case true 0 "$FIX1" "$FIX1" "U: expected container is first in a long list → healthy=true (no SIGPIPE under pipefail)"
+
+# Кейсы V-Y: обязательный контейнер есть в списке, но не работает. Правило «exited 0 —
+# не провал» (кейс C) написано для разовых контейнеров, created и paused не проверял никто.
+EXPECTED_CONTAINERS="oak-d led-matrix"
+LED_ALIVE="$(inspect led-matrix running healthy 0 0)"
+for case_row in "V created" "W exited" "X paused"; do
+    read -r letter status <<<"$case_row"
+    FIX1="$(inspect oak-d "$status" none 0 0)"$'\n'"$LED_ALIVE"
+    run_case false 1 "$FIX1" "$FIX1" "$letter: expected container is $status (ExitCode=0) → healthy=false"
+    assert_eq "$LAST_FAILED_NAMES" "oak-d" "failed names ($letter)"
+done
+
+FIX1="$(inspect oak-d running healthy 0 0
+inspect voice-resources-init exited none 0 0)"$'\n'"$LED_ALIVE"
+run_case true 0 "$FIX1" "$FIX1" "Y: one-shot outside the expected list exited 0 → healthy=true"
 EXPECTED_CONTAINERS=""
 
-# Кейс K: без EXPECTED_CONTAINERS пустой список по-прежнему healthy (поведение
-# Vision/Main не меняется).
-run_case true 0 "" "" "K: empty compose ps, nothing expected → healthy=true (legacy behaviour kept)"
+# Кейс K: без EXPECTED_CONTAINERS пустой список healthy — скрипт не знает, кто должен
+# работать. Выкатка список задаёт для всех трёх плат (test_deploy_workflow_cleanup.py).
+run_case true 0 "" "" "K: empty compose ps, nothing expected → healthy=true"
 
 # Кейсы L-N (issue #5012): unhealthy внутри start_period — не провал.
 # Окно «3×interval» у perception (docker/main/docker-compose.yaml) длиннее

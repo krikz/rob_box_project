@@ -44,7 +44,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
-from rob_box_music.arrange.compose import compose, upcoming_hooks
+from rob_box_music.arrange.compose import upcoming_hooks
 from rob_box_music.arrange.harmony import PROGRESSION_LOOKBACK
 from rob_box_music.arrange.mix import set_master
 from rob_box_music.diversity import HISTORY_FIELDS, track_composition, track_history, track_json
@@ -54,6 +54,9 @@ from rob_box_music.render.audio import entry_blend, render_audio
 from rob_box_music.render.program import Program
 from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import DEFAULT_TRACKS, SetPlan
+
+from .recipe import LiveRecipe
+from .renardo_adapter import compiled
 
 _LOG = logging.getLogger(__name__)
 
@@ -128,20 +131,24 @@ class SetMemory:
 
 
 def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
-                materials: Optional[Mapping[str, Any]] = None) -> TrackSource:
+                materials: Optional[Mapping[str, Any]] = None, live_s: float = 0.0,
+                build: Callable[[LiveRecipe], Track] = LiveRecipe.model) -> TrackSource:
     """Треки по плану, который сейчас у сета, с историей сета по всем осям (``diversity.track_history``, PR-3d):
     каркас, прогрессия, хук, сэмплы не повторяются подряд. История — строки треков с МЕНЬШИМ номером (свежие
     первыми): повторная компоновка того же N+1 (``replan``, повтор после отказа) заменяет его строку и не видит
     саму себя; за ними — треки прошлых сетов из ``memory``. Запись в ``music_history`` (между перезапусками) —
     отдельный шаг владельца (по ``started``). ``materials`` — ``{material_id: ScoreMaterial}`` для
-    ``TrackPlan.material`` (ADR-0154 PR-5): загружены при старте сета, компоновка их не читает с диска."""
+    ``TrackPlan.material`` (ADR-0154 PR-5): загружены при старте сета, компоновка их не читает с диска. ``live_s`` —
+    живая форма одной темы (#6949 Ж2, ``compose(live_s=…)`` ядра ≥ 0.7.229): трек и его вариации звучат около
+    ``live_s`` секунд; 0 — клубная форма как есть. ``build`` — чем собрать трек по рецепту: у сета тулов —
+    ``track_edit.TrackEditor.build`` (помнит рецепт для вариаций и правок человека, #6949)."""
     rows: Dict[int, Dict[str, Any]] = {}
     past = memory.begin() if memory is not None else ()
 
     def next_track(track_no: int, deck: str) -> Track:
         plan, melodies = current()
         history = tuple(rows[no] for no in sorted(rows, reverse=True) if no < track_no) + past
-        track = compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials)
+        track = build(LiveRecipe(plan, track_no, melodies, materials, None, deck, history=history, live_s=live_s))
         rows[track_no] = track_history(track, plan.set_id)
         if memory is not None:
             memory.remember(track_no, rows[track_no])
@@ -166,16 +173,60 @@ def deck_program(track: Any, deck: str, last: bool, lead_beats: float = 0.0) -> 
     if isinstance(track, Program):
         return track
     if isinstance(track, AudioTrack):
-        return render_audio(track, deck, xfade_s=kn.GEN_XFADE_S, once=last, lead_beats=lead_beats)
-    return replace(render(track, deck), master=set_master(track.energy, kn.STYLES[track.style]))
+        program = render_audio(track, deck, xfade_s=kn.GEN_XFADE_S, once=last, lead_beats=lead_beats)
+    else:
+        program = replace(render(track, deck), master=set_master(track.energy, kn.STYLES[track.style]))
+    compiled(program.code)  # компиляция — здесь, в фоне сборки; в потоке клока — только exec (#6949 Ж2)
+    return program
 
 
 def _other_deck(deck: str) -> str:
     return "B" if deck == "A" else "A"
 
 
+#: Где выполнить работу не на потоке клока.
+Submit = Callable[[Callable[[], None]], None]
+
+
 def _start_thread(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, name="rbx-set-next", daemon=True).start()
+
+
+class BackgroundBuild:
+    """Фоновая сборка (:data:`Submit`) — одна за раз. Пока она шла, могло смениться то, из чего собирают (играющий
+    трек, план, темп): тогда следом ещё одна, а не вторая рядом."""
+
+    def __init__(self, build: Callable[[], None], submit: Submit) -> None:
+        self._build, self._submit = build, submit
+        self._lock = threading.Lock()
+        self._busy = False
+        self._stale = False
+
+    def ensure(self) -> None:
+        """Собрать, если ещё не собирается."""
+        with self._lock:
+            if self._busy:
+                return
+            self._busy = True
+        self._submit(self._run)
+
+    def anew(self) -> None:
+        """Собрать заново: то, что собирается сейчас, уже не годится."""
+        with self._lock:
+            self._stale = True
+        self.ensure()
+
+    def _run(self) -> None:
+        with self._lock:
+            self._stale = False
+        try:
+            self._build()
+        finally:
+            with self._lock:
+                self._busy = False
+                stale = self._stale
+            if stale:
+                self.ensure()
 
 
 class SetSession:
@@ -195,7 +246,7 @@ class SetSession:
     """
 
     def __init__(self, owner: Any, source: TrackSource, *, set_id: str, bpm: int,
-                 dj: Optional[Mapping[str, Any]] = None, submit: Callable[[Callable[[], None]], None] = _start_thread,
+                 dj: Optional[Mapping[str, Any]] = None, submit: Submit = _start_thread,
                  lead_beats: float = NEARLY_LEAD_BEATS, logger: Any = None,
                  on_track_started: Callable[[str], str] = lambda _track_id: "",
                  tracks_dir: Optional[str] = None, tracks: int = DEFAULT_TRACKS,
@@ -206,7 +257,7 @@ class SetSession:
         self.set_id = set_id
         self.bpm = int(bpm)
         self._dj = dict(dj or {})
-        self._submit = submit
+        self._next = BackgroundBuild(self._compose_next, submit)  # N+1 — на другую деку, пока играет N
         self._lead = float(lead_beats)
         self._log = logger or _LOG
         self._note = on_track_started
@@ -219,7 +270,6 @@ class SetSession:
         self._entry_lead_on = bool(entry_lead)  # мост ожидания: результат встаёт на такт без сдвига (``cut_in_beat``)
         self._next_id: Optional[str] = None  # что последним поставлено в очередь
         self._current: Optional[Dict[str, Any]] = None  # {track_id, no, deck, form_beats}
-        self._preparing = False
         self._ended = False  # последний трек доиграл: сет окончен сам, не стопом
         self._fields = fields  # факты снимка по номеру трека вместо фактов сета (мост ожидания генерации)
 
@@ -255,8 +305,16 @@ class SetSession:
         self._deactivate()
 
     def replan(self) -> None:
-        """План сменился (LLM, PR-10): N+1, ещё не сыгранный, компонуется заново (ADR-0149 §4.2)."""
-        self._compose_next_soon()
+        """План сменился (LLM, PR-10) или человек поправил трек (#6949): N+1, ещё не сыгранный, компонуется заново
+        (ADR-0149 §4.2). Уже поставлен на долю — войдёт, как собран."""
+        if not self._owner.now_playing().get("pending"):
+            self._next.anew()
+
+    def retempo(self, bpm: int) -> None:
+        """Человек поменял темп играющего трека («ускорь», #6949): темп сета — этот (I7), N+1 — заново в нём."""
+        with self._lock:
+            self.bpm = int(bpm)
+        self.replan()
 
     @property
     def active(self) -> bool:
@@ -292,14 +350,17 @@ class SetSession:
         self._log.info(f"🎧 [set] {self.set_id} сет окончен: {self.tracks} {tracks_word(self.tracks)}")
 
     def _prepare(self, track_no: int, deck: str) -> Optional[Any]:
-        """Компоновка → рендер → тот же темп. ``None`` — артефакт отвергнут (событие ``rejected``)."""
+        """Компоновка → рендер → тот же темп. ``None`` — артефакт отвергнут (событие ``rejected``). Темп сета сменил
+        человек, пока трек собирался (:meth:`retempo`), — трек цел, но прежнего темпа: в очередь он не идёт
+        (:meth:`_compose_next`)."""
+        bpm = self.bpm
         try:
             track = self._source(track_no, deck)
             program = deck_program(track, deck, track_no >= self.tracks, self._entry_lead(track))
         except Exception as exc:  # noqa: BLE001 — отказ громкий; музыка (если есть) играет дальше
             self._owner.reject(f"{self.set_id}:{track_no:02d}:{deck}", "compose_error", f"{type(exc).__name__}: {exc}")
             return None
-        if program.bpm != self.bpm:
+        if program.bpm not in (bpm, self.bpm):
             self._owner.reject(program.track_id, "tempo_mismatch", f"bpm {program.bpm} ≠ темп сета {self.bpm}")
             return None
         with self._lock:
@@ -334,7 +395,7 @@ class SetSession:
             self._log.info(f"🎧 [set] {self.set_id} трек {no} последний — играет форму до конца, следующего нет")
             return
         self._owner.watch(track_id, form_end, self._lead, self._on_nearly_finished)
-        self._compose_next_soon()
+        self._next.anew()
 
     def _composition_note(self, model: Optional[Track]) -> str:
         """``composition={…}`` одной строкой JSON (+ файл модели, если задан каталог); сбой записи — в лог."""
@@ -347,28 +408,20 @@ class SetSession:
                 self._log.warning(f"⚠️ [set] {self.set_id} модель трека не записана: {type(exc).__name__}: {exc}")
         return "composition=" + json.dumps(track_composition(model), ensure_ascii=False, separators=(",", ":"))
 
-    def _compose_next_soon(self) -> None:
-        with self._lock:
-            if self._preparing or not self._active or (self._current or {}).get("no", 0) >= self.tracks:
-                return
-            self._preparing = True
-        self._submit(self._compose_next)
-
     def _compose_next(self) -> None:
-        """Фон: N+1 на другой деке → ``queued`` с токеном N."""
+        """Фон (:class:`BackgroundBuild`): N+1 на другой деке → ``queued`` с токеном N. Пока он собирался, сменился
+        играющий трек или темп — в очередь он не идёт, следом соберётся новый."""
         with self._lock:
-            current = dict(self._current or {})
-        try:
-            program = self._prepare(current["no"] + 1, _other_deck(current["deck"])) if current else None
-        finally:
-            with self._lock:
-                self._preparing = False
+            playing = self._current if self._active else None
+        if playing is None or playing["no"] >= self.tracks:
+            return
+        program = self._prepare(playing["no"] + 1, _other_deck(playing["deck"]))
         with self._lock:
-            still = self._active and (self._current or {}).get("track_id") == current.get("track_id")
-        if program is not None and still:
-            with self._lock:
-                self._next_id = program.track_id
-            self._owner.enqueue(program, current["track_id"])
+            stale = not self._active or self._current is not playing
+            if program is None or stale or program.bpm != self.bpm:
+                return
+            self._next_id = program.track_id
+        self._owner.enqueue(program, playing["track_id"])
 
     def _on_nearly_finished(self, track_id: str, form_end: float) -> None:
         """Поток клока: N+1 готов — блэнд до ``form_end`` (или стык на ней); нет — ещё проход формы N (I1)."""
@@ -386,7 +439,7 @@ class SetSession:
         if not advanced:
             self._log.warning(f"⚠️ [set] {self.set_id} трек {current['no'] + 1} не готов — "
                               f"продлеваю трек {current['no']} ещё на проход формы")
-            self._compose_next_soon()
+            self._next.ensure()
         elif overlap:
             self._log.info(f"🎧 [set] {self.set_id} блэнд трек {current['no']}→{current['no'] + 1}: "
                            f"{overlap / BEATS_PER_BAR:g} тактов с доли {form_end - overlap}")
@@ -442,8 +495,8 @@ def blend_beats(leaving: Any, incoming: Any, tail: float, bpm: int) -> Optional[
         return None
     if isinstance(leaving, AudioTrack) or isinstance(incoming, AudioTrack):  # кроссфейд огибающей файла
         return entry_blend(bpm)[0]
-    if isinstance(leaving, Track) and isinstance(incoming, Track):
-        return float(blend_bars(leaving, incoming) * BEATS_PER_BAR)
+    if isinstance(leaving, Track) and isinstance(incoming, Track):  # темп у сета один: формы сводятся в нём
+        return float(blend_bars(replace(leaving, bpm=bpm), replace(incoming, bpm=bpm)) * BEATS_PER_BAR)
     return None
 
 

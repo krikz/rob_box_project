@@ -47,6 +47,7 @@ from .handlers.messages import (
     edited_message_handler,
     every_update_handler,
     text_message_handler,
+    unknown_command_handler,
     voice_message_handler,
 )
 from .update_routing import register_handlers
@@ -259,6 +260,10 @@ class TelegramNode(Node):
         # падал AttributeError на любом голосовом вне /radio (issue найден 03.09).
         self.declare_parameter("voice_stt_method", "yandex")
         self.declare_parameter("voice_stt_language", "ru-RU")
+        # Пределы кнопок «Движение» — выпали тем же W8: правка telegram_bot.yaml ни на что не влияла.
+        self.declare_parameter("max_linear_speed", 0.3)
+        self.declare_parameter("max_angular_speed", 0.5)
+        self.declare_parameter("move_duration", 0.5)
         p = self.get_parameter
         self.camera_topic, self.camera_depth_topic, self.camera_up_topic = (
             p("camera_topic").value,
@@ -267,6 +272,9 @@ class TelegramNode(Node):
         )
         self.voice_stt_method: str = p("voice_stt_method").value
         self.voice_stt_language: str = p("voice_stt_language").value
+        self.max_linear_speed = float(p("max_linear_speed").value)
+        self.max_angular_speed = float(p("max_angular_speed").value)
+        self.move_duration = float(p("move_duration").value)
         self.camera_cache = CameraCache(ttl=p("camera_cache_ttl").value)
         self.latest_map_grid = self._active_chat_id = self._telegram_app = None
         # Issue #1195 — echo path (LLM replies back into the chat).
@@ -444,27 +452,22 @@ class TelegramNode(Node):
         self._chat_stop_pub.publish(msg)
         self.get_logger().info(f"⏹ [tg-stop] chat_id={int(chat_id)} → {chat_refs.STOP_TOPIC}")
 
-    def forward_to_stt(self, text: str, chat_id: Optional[int] = None, message_id: Optional[int] = None) -> None:
+    def forward_to_stt(self, text: str, chat_id: int, message_id: Optional[int] = None) -> None:
         if not text:
             return
-        # Issue #1195 — источник реплики: source=telegram + chat_id. v1: dialog_node
-        # по ним пропускает wake-word gate (сообщение в чат - явное обращение),
-        # запоминает чат для эхо-маршрута и НЕ цепляет метку голосовой биометрии.
-        # v2 (PR-12a #3706): dialog_node отдаёт реплику не Личности, а телеграм-агенту этого чата.
-        # chat_id также становится "active chat", чтобы голосовые ответы эхом
-        # уходили в тот же чат. Без chat_id (кнопки меню) source=operator.
+        # Issue #1195 — источник реплики: source=telegram + chat_id. По ним dialog_node (PR-12a #3706) отдаёт её
+        # телеграм-агенту этого чата, и ответ приходит в чат. chat_id обязателен: реплику без чата диалог считает
+        # сказанной роботу вслух, и ответ звучит в комнате (так отвечали кнопки меню).
+        # Он же становится "active chat": туда уходит ответ супервизора без адреса (_on_avatar_command_result).
         m = UtteranceMsg()
         m.text = text
         m.provider = "telegram"
-        if chat_id is not None:
-            self.set_active_chat(chat_id)
-            m.source = UtteranceMsg.SOURCE_TELEGRAM
-            m.chat_id = int(chat_id)
-            # #4243: ссылка на сообщение человека едет с репликой и возвращается с ответом (chat_refs).
-            m.utterance_id = chat_refs.ref_for(chat_id, message_id)
-            _begin_chat_turn(self, chat_id, text, m.utterance_id)
-        else:
-            m.source = UtteranceMsg.SOURCE_OPERATOR
+        self.set_active_chat(chat_id)
+        m.source = UtteranceMsg.SOURCE_TELEGRAM
+        m.chat_id = int(chat_id)
+        # #4243: ссылка на сообщение человека едет с репликой и возвращается с ответом (chat_refs).
+        m.utterance_id = chat_refs.ref_for(chat_id, message_id)
+        _begin_chat_turn(self, chat_id, text, m.utterance_id)
         # Issue #1160 — Prometheus metrics: входящее сообщение (текст/команда).
         if is_metrics_enabled():
             record_telegram_message("in", message_type="text")
@@ -726,6 +729,7 @@ class TelegramNode(Node):
             voice=voice_message_handler,
             attachment=attachment_message_handler,
             text=text_message_handler,
+            unknown_command=unknown_command_handler,
         )
         await app.initialize()
         await publish_menu(app.bot, self.get_logger())  # меню команд в клиенте - из той же таблицы, что обработчики

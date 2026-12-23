@@ -76,7 +76,10 @@ before="$(docker ps --no-trunc --filter "label=com.docker.compose.project=$proje
 
 # Роутер zenoh платы compose пересоздаст сам (сменились его настройки) — тогда пересоздать все службы платы:
 # узлы без перезапуска ждали бы переподключения сессии (`vector`, 17.12.2026). Образ и тома роутера план уже сверил.
-if docker compose --dry-run up -d --pull never --remove-orphans 2>&1 | grep -Eq 'Container zenoh-router[^ ]* +Recreate'; then
+# Вывод — сначала в переменную: в `compose … | grep -q` grep выходит на «Recreate», compose пишет дальше («Recreated»,
+# «Started») в закрытый конвейер и завершается с кодом 255 — под pipefail «нашёл» читалось как «не пересоздаётся».
+dry_run="$(docker compose --dry-run up -d --pull never --remove-orphans 2>&1)"
+if grep -Eq 'Container zenoh-router[^ ]* +Recreate' <<< "$dry_run"; then
     running="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}' 2> /dev/null | sort -u | tr '\n' ' ')"
     echo "# роутер zenoh пересоздаётся (настройки compose) — вместе с ним все службы платы: $running"
     ROBBOX_FORCE_RECREATE="$running"
@@ -99,7 +102,7 @@ recreated=""
 kept=0
 while read -r id name; do
     [ -n "${id:-}" ] || continue
-    if printf '%s\n' "$before" | grep -q "^$id "; then
+    if grep -q "^$id " <<< "$before"; then
         kept=$((kept + 1))
     else
         recreated="$recreated $name"

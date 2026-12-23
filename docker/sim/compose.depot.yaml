@@ -1,0 +1,70 @@
+# Оверлей docker/sim/compose.yaml для обхода склада Depot «пылесосом» (#4560, #4607).
+# Запускает его docker/sim/run_coverage.sh; руками:
+#
+#   SIM_COVERAGE_DIR=$PWD/out SIM_DEPOT_FUEL=$PWD/fuel \
+#     docker compose -f docker/sim/compose.yaml -f docker/sim/compose.depot.yaml up -d --no-build
+#
+# Отличия от стенда навигации:
+#   * мир — Depot из Fuel (Open Robotics, CC-BY 4.0): склад без крыши и без collision (scripts/hil/video/trim_depot.py),
+#     мир собирает mkdepot.py при старте, спавн в (0, 0) — тот же, что в видео из HIL (patch_compose.py);
+#   * /maps rtabmap и nav2 — каталог хоста: карту первой фазы берёт вторая;
+#   * coverage — route.py (картография по точкам) и coverage_run.py (обход) из чекаута, а не из образа.
+# Сеть, sim time, конфиги и скрипты узлов — как у compose.yaml.
+#
+#   SIM_COVERAGE_DIR  каталог прогона на хосте: world/ (мир), maps/ (rtabmap.db), журналы и отчёт
+#   SIM_DEPOT_FUEL    каталог с Depot_vid (готовит run_coverage.sh)
+
+x-depot-env: &depot_env
+  # Склад лежит в своём кадре; спавн (0, 0) = точка (-10.5, 0) здания: мир = карта rtabmap.
+  DEPOT_POSE: "10.5 0 0 0 0 0"
+  DEPOT_TOP: "-5.5,26.5,-9,9"
+  DEPOT_CHASE: "-3.7,-5.0,7.0,8.5,1,1.35"
+
+services:
+  gazebo:
+    environment:
+      <<: *depot_env
+    volumes:
+      - ../../scripts/hil/video:/hil_video:ro
+      - ${SIM_DEPOT_FUEL:?SIM_DEPOT_FUEL — каталог с Depot_vid}:/fuel:ro
+      - ${SIM_COVERAGE_DIR:?SIM_COVERAGE_DIR — каталог прогона}/world:/sim_video
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - bash
+      - -c
+      - >-
+        python3 /hil_video/mkdepot.py
+        && exec ros2 launch rob_box_sim sim.launch.py world:=/sim_video/world.sdf
+        camera:=false ceiling_camera:=false x:=0.0 y:=0.0 yaw:=0.0
+
+  rtabmap:
+    volumes:
+      - ${SIM_COVERAGE_DIR:?SIM_COVERAGE_DIR — каталог прогона}/maps:/maps
+    # rtabmap пишет базу при остановке: срок — как у сервиса робота (docker/main/docker-compose.yaml, #5312).
+    stop_grace_period: 150s
+
+  nav2:
+    volumes:
+      - ${SIM_COVERAGE_DIR:?SIM_COVERAGE_DIR — каталог прогона}/maps:/maps:ro
+
+  coverage:
+    # Образ, сеть, sim time и пользователь хоста — как у стенда: файлы прогона остаются за тем, кто запустил.
+    extends:
+      file: compose.yaml
+      service: bench
+    container_name: ${SIM_PREFIX:-rob-box-sim}-coverage
+    environment:
+      <<: *depot_env
+      ROUTE_GOALS_FILE: /hil_video/depot_map.goals.yaml
+    volumes:
+      - ../../scripts/hil/video:/hil_video:ro
+      - ../../src/rob_box_sim/rob_box_sim:/cov/rob_box_sim:ro
+      - ${SIM_DEPOT_FUEL:?SIM_DEPOT_FUEL — каталог с Depot_vid}:/fuel:ro
+      - ${SIM_COVERAGE_DIR:?SIM_COVERAGE_DIR — каталог прогона}:/sim_video
+    # Модули плана и метрики — из чекаута: /ws/install образа стоит в PYTHONPATH впереди, поэтому /cov добавляется
+    # после входа. Команду (route.py, coverage_run.py, отчёт) дописывает run_coverage.sh.
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - bash
+      - -c
+      - 'PYTHONPATH=/cov:$$PYTHONPATH exec python3 -u /hil_video/coverage_run.py --plan-only'

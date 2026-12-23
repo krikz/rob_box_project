@@ -44,8 +44,8 @@ _TARS_ONLY_HIDDEN_TOOLS: frozenset[str] = frozenset({"show_metrics"})
 
 #: Тулы, которых ядро диалога ещё не знает (класс действия, владелец, фразы исхода - пин rob_box_dialog_core):
 #: зарегистрированы на mcp_server и исполняются по /mcp/execute (стенд HIL), личности скрыты ``llm_visible=False``
-#: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``.
-_AWAITING_CORE_TOOLS: frozenset[str] = frozenset()  # face_group (#6270) открыт с ядром 0.7.169, observe - 0.7.133
+#: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``, тогда же получает скилл в ``SKILL_TOOLS`` генератора.
+_AWAITING_CORE_TOOLS: frozenset[str] = frozenset({"map_items", "go_to_map_item"})  # предметы карты (#4369)
 
 pytestmark = pytest.mark.skipif(
     not GENERATOR.exists() or not MCP_SERVER.exists(),
@@ -305,6 +305,18 @@ def test_registered_tools_are_not_hidden_from_the_llm(catalog) -> None:
         "registered tools hidden from the LLM without an explicit reason: "
         f"{hidden} — either expose them or document `llm_visible = False`"
     )
+
+
+def test_tools_awaiting_the_core_are_registered_and_hidden(catalog) -> None:
+    """Личность такого тула не видит: пропади он с сервера, проверки выше промолчали бы.
+
+    Скилла до пина тоже нет: «Core Cross-Check» сверяет ``SKILL_TOOLS`` генератора с каталогом пакета ядра, а там
+    этого тула ещё нет.
+    """
+    assert _AWAITING_CORE_TOOLS <= _registered_tool_names()
+    hidden = {entry.name: tuple(entry.skill) for entry in catalog if not entry.llm_visible}
+    assert _AWAITING_CORE_TOOLS <= set(hidden)
+    assert not {name: hidden[name] for name in _AWAITING_CORE_TOOLS if hidden[name]}, "скилл - вместе с пином ядра"
 
 
 # ---------------------------------------------------------------------------

@@ -98,7 +98,7 @@ while IFS= read -r line; do
 
     # Проверяем bare ${{ inputs.x }} в bash-контексте
     if [ "$in_run_block" -eq 1 ]; then
-        if printf '%s' "$line" | grep -qE '\$\{\{ inputs\.[a-z_]+\s*\}\}'; then
+        if grep -qE '\$\{\{ inputs\.[a-z_]+\s*\}\}' <<<"$line"; then
             violations+=("BASH: $line")
         fi
     fi

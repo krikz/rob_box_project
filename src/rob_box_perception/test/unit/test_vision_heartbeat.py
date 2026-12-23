@@ -11,7 +11,8 @@
   A. ``FileHeartbeat`` (pure, без rclpy) — запись/чтение/протухание,
      через инжектируемый ``time_fn`` (никаких реальных ``time.sleep``).
   B. ``VisionHailoNode._tick`` wiring — heartbeat обновляется ПОСЛЕ
-     успешного infer(), НЕ обновляется при исключении, требует rclpy
+     успешного infer(), НЕ обновляется при исключении и без нового кадра
+     от камеры (#6955), требует rclpy
      для импорта модуля ноды (тот же паттерн, что
      ``test_vision_hailo_poll_gaze.py``: конструируем ноду через
      ``__new__``, минуя ``__init__``).
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -150,6 +152,28 @@ class _FakePublisher:
         self.published.append(msg)
 
 
+class _Camera:
+    """Источник кадра. ``alive`` — каждый раз новый кадр; встала — отдаёт прежний, как ``gaze``."""
+
+    def __init__(self, alive: bool = True) -> None:
+        self.alive = alive
+        self._frame = None
+        self._stamp = 100.0
+
+    def poll_latest(self):
+        if self.alive:
+            self._stamp += 0.5
+            self._frame = types.SimpleNamespace(
+                rgb=object(), stamp=self._stamp, frame_id='cam', source_name='oak_d',
+            )
+        return self._frame
+
+
+class _RosClock:
+    def now(self):
+        return types.SimpleNamespace(to_msg=lambda: types.SimpleNamespace(sec=0, nanosec=0))
+
+
 class _FakeLoader:
     """Duck-typed HEFLoader: контролируемые события/исключения."""
 
@@ -171,17 +195,19 @@ def _make_bare_node(
     clock: _FakeClock,
     *,
     publish_when_no_input: bool = True,
-    has_received_frame: bool = True,
-    is_real_mode: bool = False,
+    camera: _Camera | None = None,
+    is_real_mode: bool = True,
 ) -> VisionHailoNode:
     """Собрать VisionHailoNode в обход __init__ (паттерн test_vision_hailo_poll_gaze.py)."""
     node = VisionHailoNode.__new__(VisionHailoNode)
     node._publisher = _FakePublisher()
     node.publish_when_no_input = publish_when_no_input
-    node._has_received_frame = has_received_frame
-    node._last_frame_id = 'cam' if has_received_frame else None
+    node.gaze_source_name = 'oak_d'
+    node._gaze = camera or _Camera()
+    node._has_received_frame = False
+    node._last_frame_id = None
     node._is_real_mode = is_real_mode
-    node._latest_frame = None
+    node.get_clock = lambda: _RosClock()  # type: ignore[method-assign]
     node._loader = loader
     node.confidence_threshold = 0.5
     node._consecutive_failures = 0
@@ -255,13 +281,13 @@ def test_tick_infer_stops_heartbeat_goes_stale(tmp_path):
     )
 
 
-def test_tick_no_frame_yet_with_publish_when_no_input_false_skips_infer(tmp_path):
-    """Прод-конфиг (publish_when_no_input=False, ADR-0104 acceptance #5):
+@pytest.mark.parametrize('publish_when_no_input', [False, True])
+def test_tick_without_a_frame_yet_skips_infer(tmp_path, publish_when_no_input):
+    """Real-режим, источник ни разу не отдал кадр (ADR-0104 acceptance #5).
 
-    Пока источник ни разу не отдал кадр, _tick вообще не должен вызывать
-    infer() (ранний return) — значит, heartbeat остаётся пустым, и
-    healthcheck честно красит контейнер, пока источник действительно
-    недоступен (в отличие от stub / CI, где publish_when_no_input=True).
+    _tick не вызывает infer() — heartbeat остаётся пустым, и healthcheck
+    честно красит контейнер, пока источник недоступен. Опция для stub / CI
+    ``publish_when_no_input`` этого не меняет (#6955).
     """
     clock = _FakeClock()
     hb_path = str(tmp_path / 'vision_hailo_heartbeat')
@@ -270,14 +296,57 @@ def test_tick_no_frame_yet_with_publish_when_no_input_false_skips_infer(tmp_path
         loader,
         hb_path,
         clock,
-        publish_when_no_input=False,
-        has_received_frame=False,
+        publish_when_no_input=publish_when_no_input,
+        camera=_Camera(alive=False),
     )
 
     node._tick()
 
-    assert loader.calls == 0, 'infer() не должен звонить без кадра в prod-режиме'
+    assert loader.calls == 0, 'infer() не должен звонить без кадра'
     assert node._heartbeat.age_sec() is None
+
+
+def test_frozen_camera_lets_the_heartbeat_go_stale(tmp_path):
+    """#6955: камера встала — источник отдаёт прежний кадр, узел по нему не считает.
+
+    Раньше инференс шёл по последнему кадру без конца: heartbeat был свежим,
+    контейнер — healthy, а робот «видел» давно ушедшего человека.
+    """
+    clock = _FakeClock()
+    hb_path = str(tmp_path / 'vision_hailo_heartbeat')
+    loader = _FakeLoader(events=[])
+    camera = _Camera()
+    node = _make_bare_node(loader, hb_path, clock, camera=camera)
+
+    node._tick()
+    camera.alive = False
+    for _ in range(70):
+        clock.advance(0.5)
+        node._tick()
+
+    assert loader.calls == 1, 'один кадр — один инференс'
+    assert node._heartbeat.age_sec() > 30.0, 'healthcheck обязан заметить вставшую камеру'
+
+    camera.alive = True
+    node._tick()
+    assert loader.calls == 2
+    assert node._heartbeat.age_sec() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_stub_mode_needs_no_camera(tmp_path):
+    """Заглушка (CI, стенд без железа) живёт и без кадров: на то publish_when_no_input."""
+    clock = _FakeClock()
+    hb_path = str(tmp_path / 'vision_hailo_heartbeat')
+    loader = _FakeLoader(events=[])
+    node = _make_bare_node(
+        loader, hb_path, clock, camera=_Camera(alive=False), is_real_mode=False,
+    )
+
+    node._tick()
+    node._tick()
+
+    assert loader.calls == 2
+    assert node._heartbeat.age_sec() == pytest.approx(0.0, abs=1e-6)
 
 
 def test_tick_recovers_heartbeat_after_previous_failure(tmp_path):

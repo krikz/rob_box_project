@@ -861,6 +861,20 @@ def test_path_check_keeps_one_planner_client_for_all_sessions(approach, monkeypa
 
 
 @pytest.mark.unit
+def test_path_check_gives_the_road_itself(approach, monkeypatch):
+    """По самой дороге видно, где Nav2 остановит робота: до цели он немного не доезжает (#4369)."""
+    road = ((0.0, 0.0), (3.0, 0.0), (3.0, 4.0))
+    point = types.SimpleNamespace
+    path = point(poses=[point(pose=point(position=point(x=x, y=y))) for x, y in road])
+    answer = point(status=ao.GOAL_STATUS_SUCCEEDED, result=point(path=path))
+    handle = point(accepted=True, get_result_async=lambda: _Future(answer))
+    client = point(wait_for_server=lambda timeout_sec: True, send_goal_async=lambda goal: _Future(handle))
+    monkeypatch.setattr(approach.approach, "ActionClient", lambda *_args: client)
+    with approach.approach.RosPathCheck(MagicMock()).session() as ask:
+        assert ask(road[-1], 0.0, "map") == approach.approach.PathVerdict(True, 7.0, road)
+
+
+@pytest.mark.unit
 def test_constructor_wires_the_path_check(approach):
     node = MagicMock()
     tool = approach.approach.ApproachPersonTool(node)

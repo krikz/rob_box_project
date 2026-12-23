@@ -68,6 +68,7 @@ from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWI
 from .. import hil_pace, waypoint_names
 from ..core.localization_check import stall_fields
 from ..localization_watch import LocalizationWatch
+from ..motion_calls import CALLS, PREEMPTED_BY_TOOL
 from . import nav_behaviors as nb
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
 
@@ -537,19 +538,22 @@ def nav_goal_watch(node) -> NavGoalWatch:
     return known[1]
 
 
-#: Чем доказано вытеснение (поле ``preempted_by`` данных исхода): следующей целью тула этого процесса или целью,
-#: пришедшей мимо тулов (мостик, ``/goal_pose``).
-PREEMPTED_BY_TOOL = "tool_goal"
+#: Чем доказано вытеснение (поле ``preempted_by`` данных исхода): следующей целью тула этого процесса
+#: (``motion_calls.PREEMPTED_BY_TOOL``) или целью, пришедшей мимо тулов (мостик, ``/goal_pose``).
 PREEMPTED_BY_FOREIGN = "foreign_goal"
 
 
 def _preempted_by(mark: int, goal_handle, watch: Optional[NavGoalWatch], kind: str) -> Optional[str]:
     """Чем доказано, что цель сняла следующая (#5632); ``None`` - не доказано, исход остаётся отказом.
 
-    Цель тула этого процесса - по :class:`GoalLedger`, сразу и при любом неуспехе. Чужая цель - по состоянию
-    action-сервера и только при ABORTED: так Nav2 завершает прежнюю цель, принимая новую; CANCELED - это отмена.
+    Цель тула этого процесса - по :class:`GoalLedger`, сразу и при любом неуспехе. Поворот или шаг нового вызова цели
+    ``NavigateToPose`` не шлёт и в учёте целей не виден: он снимает поездку сам (``_clear_navigation``), и CANCELED
+    вытесненного вызова - его рук дело (#7025). Чужая цель - по состоянию action-сервера и только при ABORTED: так Nav2
+    завершает прежнюю цель, принимая новую; CANCELED - это отмена.
     """
     if _GOAL_LEDGER.superseded(mark):
+        return PREEMPTED_BY_TOOL
+    if kind == NAV_CANCELED and CALLS.ended() == NAV_PREEMPTED:
         return PREEMPTED_BY_TOOL
     if watch is not None and kind == NAV_ABORTED:
         if watch.other_active(_uuid_bytes(goal_handle), wait_sec=_PREEMPT_STATUS_GRACE_SEC):
@@ -585,7 +589,26 @@ def _switch_refusal(cause: str, detail: str) -> MCPToolResult:
 
 
 def _switch_tree(watch: Optional[NavGoalWatch], tree: str, mark: int, logger) -> Optional[MCPToolResult]:
-    """Перед своей целью с деревом ``tree`` (метка ``mark`` уже в учёте) снять идущую цель с другим деревом.
+    """Взять руль перед своей целью с деревом ``tree`` (метка ``mark`` уже в учёте целей).
+
+    Вызов, который кончили («стой») или обогнали (новая команда), цель не шлёт: иначе поиск человека после «стой» ехал к
+    следующему месту, а после «езжай в холл» вытеснял новую поездку своей целью (#7025, ``motion_calls``). Живой вызов
+    вытесняет начатые раньше и снимает идущую цель с другим деревом (:func:`_cancel_other_tree`); «стой» мог прийти и
+    за это время.
+
+    Возвращает ``None`` - своя цель может уходить, иначе отказ.
+    """
+    refused = nb.ended_refusal(CALLS.claim(), logger)
+    if refused is not None:
+        return refused
+    refused = _cancel_other_tree(watch, tree, mark, logger)
+    if refused is not None:
+        return refused
+    return nb.ended_refusal(CALLS.ended(), logger)
+
+
+def _cancel_other_tree(watch: Optional[NavGoalWatch], tree: str, mark: int, logger) -> Optional[MCPToolResult]:
+    """Снять идущую цель с другим деревом перед своей с деревом ``tree``.
 
     Nav2 вытесняет идущую цель новой, только если у них одно дерево (``NavigateToPoseNavigator::onPreempt``, в Humble
     1.1.20 так же): иначе новая цель - ABORTED с кодом 0 и пустым текстом, а идущая едет дальше. Тул счёл бы это
@@ -854,6 +877,8 @@ def _drive_to_goal(
     #6302 C5: цель идёт с деревом по умолчанию; идущую цель с другим деревом (слежение) сначала снимает
     :func:`_switch_tree`. Штамп цели ставится после этого - перед самой отправкой.
 
+    #7025: там же вызов, который уже кончили («стой», новая команда), получает отказ - цель не уходит.
+
     #6753: ``on_accepted`` получает hex ``goal_id`` принятой цели - по нему трек поездки узнаёт срабатывание сторожа
     продвижения о своей цели.
 
@@ -877,7 +902,8 @@ def _drive_to_goal(
 
     mark = _GOAL_LEDGER.sent(DEFAULT_TREE)
     try:
-        # #6302 C5: идёт цель с другим деревом (слежение) - сначала снять её, иначе Nav2 отвергнет эту.
+        # #7025: вызов уже кончили - цель не шлём. #6302 C5: идёт цель с другим деревом (слежение) - сначала снять
+        # её, иначе Nav2 отвергнет эту.
         refused = _switch_tree(watch, DEFAULT_TREE, mark, node.get_logger())
         if refused is not None:
             _GOAL_LEDGER.withdrawn(mark)
@@ -909,7 +935,9 @@ def _await_goal(
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()
-    finished, deadline = _wait_trip(result_future, distances, started, timeout, ceiling)
+    # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма.
+    with CALLS.cancel_on_end(lambda: goal_handle.cancel_goal_async(), nav2_replaces=True):
+        finished, deadline = _wait_trip(result_future, distances, started, timeout, ceiling)
     if not finished or result_future.result() is None:
         _cancel_goal_best_effort(goal_handle, node.get_logger())
         result = _halt_after(_nav_failure(NAV_TIMEOUT), halt, NAV_TIMEOUT)
@@ -1385,12 +1413,15 @@ class MoveDirectionTool(MCPTool):
         """#6137: поворот — ``spin``, шаг до :data:`nav_behaviors.STRAIGHT_MAX_M` — ``drive_on_heading``/``backup``.
 
         ``None`` — движение не для действия (длинный проезд) или тул собран в обход конструктора: тогда цель
-        ``NavigateToPose``, как до #6137.
+        ``NavigateToPose``, как до #6137. Вызов, который уже кончили («стой», новая команда), не едет (#7025).
         """
         runner = getattr(self, "behaviors", None)
         turning = turn_deg is not None
         if runner is None or (not turning and abs(float(distance)) > nb.STRAIGHT_MAX_M):
             return None
+        refused = nb.ended_refusal(CALLS.claim(), self.node.get_logger())
+        if refused is not None:
+            return self._finish(refused, direction, distance, turn_deg, {})
         self._clear_navigation(direction)
         if turning:
             sign = 1.0 if direction == "налево" else -1.0
@@ -1468,6 +1499,11 @@ class StopNavigationTool(MCPTool):
 
     def execute(self) -> MCPToolResult:
         self.log_info("Остановка навигации")
+        # #7025: первым кончаем сами вызовы тулов движения - иначе тот, что сейчас смотрит, а не едет (поиск человека),
+        # пошлёт следующую цель уже после отмены.
+        stopped = CALLS.stop()
+        if stopped:
+            self.log_info(f"#7025 кончаю идущие вызовы: {', '.join(stopped)}")
 
         call, response = _cancel_all_goals(self.cancel_client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
         # #4435: контроллер гасим всегда — «сирота» FollowPath едет и без активной NavigateToPose.
@@ -1494,12 +1530,15 @@ class StopNavigationTool(MCPTool):
             )
         self.log_info(f"Отмена подтверждена: {outcome.kind}")
         kind, message = outcome.kind, outcome.message
-        if kind == CANCEL_NO_ACTIVE_GOAL and CANCEL_CONFIRMED in (halt_kind, behavior_kind):
-            # Цели навигации не было, а контроллер (#4435) или поворот/шаг (#6137) ещё вёл робота: это остановка.
+        if kind == CANCEL_NO_ACTIVE_GOAL and (stopped or CANCEL_CONFIRMED in (halt_kind, behavior_kind)):
+            # Цели навигации не было, а контроллер (#4435) или поворот/шаг (#6137) ещё вёл робота, или вызов тула стоял
+            # между своими целями (#7025): это остановка.
             kind, message = CANCEL_CONFIRMED, "Останавливаюсь"
         data = {"outcome": kind, "controller_halt": halt_kind}
         if behavior_kind is not None:
             data["behavior_halt"] = behavior_kind
+        if stopped:
+            data["stopped_calls"] = stopped
         return MCPToolResult(success=True, message=message, data=data)
 
 

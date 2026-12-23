@@ -1,0 +1,348 @@
+"""``map_items``: что стоит на карте и где — словами (#4369, ADR-0169 §4).
+
+Ответ на «где диван» Личность берёт из этой фразы, поэтому проверяется сама фраза. Контракт:
+  1. Предмет узнаётся по слову человека в любом падеже. Чего слой не отмечает — так и сказано, со списком, что отмечает.
+  2. Место — от ближайшей точки карты и от робота, со стороной. Координаты — когда сказать больше нечего.
+  3. Точки чужой карты местом не служат; нет позы робота — сказано и это.
+  4. Пропавший предмет не называется. Тот, что потом не нашёлся, — с оговоркой.
+  5. Слой молчит — отказ, а не «ничего нет».
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import asdict
+from types import SimpleNamespace
+
+import pytest
+from rob_box_core.object_classes import STATIC_INANIMATE_CLASSES
+
+from rob_box_mcp_tools.base import ToolExecutionType
+from rob_box_mcp_tools.core import map_items
+from rob_box_mcp_tools.map_layer_source import MapLayerSource
+from rob_box_mcp_tools.map_pose import MapPose
+from rob_box_mcp_tools.perception_projection import ru_class
+from rob_box_mcp_tools.waypoint_store import WaypointStore
+from rob_box_nav_common import map_layer_status
+
+from .._ros_stubs import RosStubs
+
+_ros = RosStubs()
+with _ros:
+    from rob_box_mcp_tools.tools.map_items import MapItemsTool
+_ros_stubs = _ros.fixture()
+
+pytestmark = pytest.mark.unit
+
+NOW = 1_797_984_000.0
+HERE = MapPose("ok", x=0.0, y=0.0, theta=0.0)
+LOST = MapPose("no_transform")
+KITCHEN = {"name": "кухня", "x": 5.0, "y": 0.0}
+HALL = {"name": "холл", "x": 0.0, "y": -1.0}
+HOME = {"name": "дом", "db_path": "/maps/home.db"}
+
+
+def an_item(class_name, x, y, state=map_layer_status.CONFIRMED, minutes_ago=10):
+    """Предмет слоя — только поля, которые читает тул."""
+    return {
+        "item_id": f"{class_name}@{x},{y}",
+        "class_name": class_name,
+        "state": state,
+        "x": x,
+        "y": y,
+        "last_seen": NOW - 60.0 * minutes_ago,
+    }
+
+
+def ask(items, target="", near="", pose=HERE, active=HOME, points=(KITCHEN, HALL), why=""):
+    """Ответ тула: сообщение слоя карты ``home`` идёт тем же путём, что на роботе. ``why`` — слой сейчас не отмечает."""
+    layer = map_layer_status.parse(map_layer_status.payload(NOW, "home", not why, why, items))
+    place = map_items.place_of(layer["map"], active, points)
+    return map_items.answer(layer, place, lambda: pose, NOW, target, near)
+
+
+def told(*args, **kwargs):
+    return ask(*args, **kwargs)[0]
+
+
+@pytest.mark.parametrize("class_name", STATIC_INANIMATE_CLASSES)
+def test_every_class_the_layer_marks_answers_to_its_russian_name(class_name):
+    assert map_items.class_of(ru_class(class_name)) == class_name
+
+
+@pytest.mark.parametrize(
+    "said, class_name",
+    [
+        ("дивана", "couch"),
+        ("за красным диваном", "couch"),
+        ("к столу", "dining table"),
+        ("обеденного стола", "dining table"),
+        ("холодильнике", "refrigerator"),
+        ("телевизору", "tv"),
+        ("стулья", "chair"),
+        ("кресел", "chair"),
+        ("в раковину", "sink"),
+        ("плиты", "oven"),
+        ("цветком", "potted plant"),
+        ("микроволновкой", "microwave"),
+    ],
+)
+def test_item_is_known_by_the_word_in_any_case(said, class_name):
+    assert map_items.class_of(said) == class_name
+
+
+@pytest.mark.parametrize("said", ["", "кухня", "столовая", "человек", "робот-пылесос"])
+def test_other_words_are_not_items(said):
+    assert map_items.class_of(said) is None
+
+
+def test_place_is_told_from_the_nearest_point_and_from_the_robot():
+    message, data = ask([an_item("couch", 6.0, 0.0), an_item("chair", 0.0, 1.0)])
+    assert message == (
+        "На карте «дом»: стул — 2.0 м от точки «холл», от меня 1.0 м слева; "
+        "диван — 1.0 м от точки «кухня», от меня 6.0 м впереди"
+    )
+    assert data == {
+        "map_name": "дом",
+        "total": 2,
+        "items": [
+            {"name": "стул", "x": 0.0, "y": 1.0, "on_place": True, "last_seen": "10 минут назад", "distance_m": 1.0},
+            {"name": "диван", "x": 6.0, "y": 0.0, "on_place": True, "last_seen": "10 минут назад", "distance_m": 6.0},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "bearing_deg, side",
+    [
+        (0, "впереди"),
+        (45, "впереди слева"),
+        (90, "слева"),
+        (135, "сзади слева"),
+        (180, "сзади"),
+        (-135, "сзади справа"),
+        (-90, "справа"),
+        (-45, "впереди справа"),
+    ],
+)
+@pytest.mark.parametrize("heading_deg", [0, 90, -170])
+def test_side_is_counted_from_the_heading_of_the_robot(heading_deg, bearing_deg, side):
+    heading, bearing = math.radians(heading_deg), math.radians(heading_deg + bearing_deg)
+    robot = MapPose("ok", x=1.0, y=2.0, theta=heading)
+    couch = an_item("couch", 1.0 + 4.0 * math.cos(bearing), 2.0 + 4.0 * math.sin(bearing))
+    assert told([couch], points=(), pose=robot) == f"На карте «дом»: диван — от меня 4.0 м {side}"
+
+
+def test_question_about_one_item_says_when_it_was_seen():
+    items = [an_item("couch", 6.0, 0.0, minutes_ago=90), an_item("chair", 0.0, 1.0)]
+    assert told(items, target="дивана") == (
+        "На карте «дом»: диван — 1.0 м от точки «кухня», от меня 6.0 м впереди, видел сегодня в 1:30"
+    )
+
+
+def test_far_from_every_point_the_place_is_told_from_the_robot_only():
+    assert told([an_item("couch", 9.0, 0.0)]) == "На карте «дом»: диван — от меня 9.0 м впереди"
+
+
+def test_without_the_pose_the_place_is_told_from_the_point_or_by_coordinates():
+    message, data = ask([an_item("couch", 6.0, 0.0), an_item("bed", 9.0, 9.0)], pose=LOST)
+    assert message == (
+        "На карте «дом»: диван — 1.0 м от точки «кухня»; кровать — место на карте (9.0, 9.0). "
+        f"Где я сам, не знаю: {LOST.reason}"
+    )
+    assert all("distance_m" not in item for item in data["items"])
+
+
+def test_near_a_point_lists_only_what_stands_there_nearest_to_it_first():
+    items = [an_item("chair", 0.0, 1.0), an_item("refrigerator", 3.0, 0.0), an_item("sink", 5.5, 0.0)]
+    message, data = ask(items, near="кухни")
+    assert [item["name"] for item in data["items"]] == ["раковина", "холодильник"]
+    assert "0.5 м от точки «кухня»" in message and "2.0 м от точки «кухня»" in message
+
+
+def test_near_an_item_does_not_list_the_item_itself():
+    message, data = ask([an_item("couch", 6.0, 0.0), an_item("chair", 7.0, 0.0)], near="дивана")
+    assert message == "На карте «дом»: стул — 1.0 м от предмета «диван», от меня 7.0 м впереди"
+    assert data["total"] == 1
+
+
+def test_point_named_like_an_item_is_still_a_point():
+    """Имя точке дал человек: «рядом со столом» — у его точки «стол», а не у любого стола."""
+    items = [an_item("dining table", 0.0, 0.0), an_item("chair", 0.5, 0.0), an_item("couch", 8.0, 0.0)]
+    points = [{"name": "стол", "x": 8.0, "y": 1.0}]
+    assert ask(items, near="стола", points=points)[1]["items"][0]["name"] == "диван"
+
+
+def test_two_points_fit_the_word_and_both_are_searched():
+    points = [{"name": "кухня 1", "x": 0.0, "y": 0.0}, {"name": "1 кухня", "x": 8.0, "y": 0.0}]
+    items = [an_item("couch", 1.0, 0.0), an_item("chair", 8.0, 0.5), an_item("bed", 4.0, 0.0)]
+    data = ask(items, near="кухни 1", points=points)[1]
+    assert [item["name"] for item in data["items"]] == ["стул", "диван"]
+
+
+@pytest.mark.parametrize(
+    "target, near, expected",
+    [
+        ("", "дивана", "На карте «дом»: ближе 3 м от предмета «диван» ничего не отмечено"),
+        ("стул", "кухню", "На карте «дом»: ближе 3 м от точки «кухня» не отмечено: стул"),
+    ],
+)
+def test_nothing_near_names_the_place_it_looked_around(target, near, expected):
+    items = [an_item("couch", 5.0, 1.0), an_item("chair", -5.0, 0.0)]
+    message, data = ask(items, target=target, near=near)
+    assert (message, data["total"]) == (expected, 0)
+
+
+@pytest.mark.parametrize(
+    "target, near, expected",
+    [
+        ("пылесос", "", "«пылесос» на карте не отмечаю. Отмечаю: диван, "),
+        ("кровать", "", "На карте «дом» не отмечено: кровать. Есть: диван, стул"),
+        ("", "спальни", "Места «спальни» не знаю: на карте нет ни такой точки, ни такого предмета"),
+    ],
+)
+def test_refusal_says_what_there_is_instead(target, near, expected):
+    items = [an_item("couch", 1.0, 0.0), an_item("chair", 2.0, 0.0), an_item("chair", 3.0, 0.0)]
+    message, data = ask(items, target=target, near=near)
+    assert message.startswith(expected)
+    assert data == {"map_name": "дом", "total": 0, "items": []}
+
+
+def test_empty_map_says_why_nothing_is_being_marked():
+    """Почему слой молчит о мебели, важно там, где её не нашлось; нашлась — причина ни к чему."""
+    why = "идёт съёмка карты"
+    assert told([]) == "На карте «дом» пока ничего не отмечено"
+    assert told([], why=why) == f"На карте «дом» пока ничего не отмечено. Сейчас ничего не отмечаю: {why}"
+    assert told([an_item("chair", 1.0, 0.0)], target="диван", why=why).endswith(f"Сейчас ничего не отмечаю: {why}")
+    assert why not in told([an_item("chair", 1.0, 0.0)], why=why)
+
+
+def test_gone_item_is_not_told_and_a_doubtful_one_is_told_with_a_doubt():
+    items = [
+        an_item("couch", 6.0, 0.0, state=map_layer_status.GONE),
+        an_item("chair", 1.0, 0.0, state=map_layer_status.STALE, minutes_ago=90),
+    ]
+    message, data = ask(items)
+    assert message == (
+        "На карте «дом»: стул — 1.4 м от точки «холл», от меня 1.0 м впереди, видел сегодня в 1:30, "
+        "потом на месте не нашёл"
+    )
+    assert [(item["name"], item["on_place"]) for item in data["items"]] == [("стул", False)]
+    assert told(items, target="диван") == "На карте «дом» не отмечено: диван. Есть: стул"
+
+
+def test_long_list_is_cut_to_the_nearest_and_says_how_many_are_left():
+    message, data = ask([an_item("chair", 20.0 - step, 0.0) for step in range(15)], points=())
+    assert message.endswith("от меня 17.0 м впереди; ещё 3")
+    assert (data["total"], len(data["items"]), data["items"][0]["distance_m"]) == (15, 12, 6.0)
+
+
+def test_points_of_another_map_are_not_landmarks():
+    """Реестр отстал от rtabmap: предметы — с карты слоя, а его точки стоят в чужих координатах."""
+    other = {"name": "мастерская", "db_path": "/maps/place-b.db"}
+    trouble = "Точки записаны на другой карте, «мастерская»: по ним место не скажу"
+    items = [an_item("couch", 6.0, 0.0)]
+    assert told(items, active=other) == f"На карте «home»: диван — от меня 6.0 м впереди. {trouble}"
+    assert told(items, near="кухни", active=other).endswith(trouble)
+
+
+@pytest.mark.parametrize("active", [HOME, {"name": "дом", "db_path": None}])
+def test_points_serve_when_the_registry_does_not_contradict_the_layer(active):
+    assert "1.0 м от точки «кухня»" in told([an_item("couch", 6.0, 0.0)], active=active)
+
+
+def test_map_the_registry_does_not_know_is_called_by_its_file():
+    assert told([an_item("couch", 2.0, 0.0)], active=None).startswith("На карте «home»: диван")
+
+
+# --- Тул -------------------------------------------------------------------------------------------------------------
+
+
+class Node:
+    """Нода сервера: часы, журнал и подписки. Слушает слой :class:`MapLayerSource`, общий на тулы о предметах карты."""
+
+    def __init__(self):
+        self.subscriptions = []
+        self.warnings = []
+
+    def create_subscription(self, message_type, topic, callback, qos):
+        self.subscriptions.append((topic, callback, qos))
+
+    def get_clock(self):
+        return SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=int(NOW * 1e9)))
+
+    def get_logger(self):
+        return SimpleNamespace(warning=self.warnings.append)
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """Тул на ноде с настоящим реестром: карта «дом» и точка «кухня»."""
+    qos = SimpleNamespace(
+        QoSProfile=lambda **settings: settings,
+        DurabilityPolicy=SimpleNamespace(TRANSIENT_LOCAL="transient_local"),
+        ReliabilityPolicy=SimpleNamespace(RELIABLE="reliable"),
+    )
+    monkeypatch.setitem(sys.modules, "rclpy.qos", qos)
+    store = WaypointStore(db_path=":memory:")
+    store.set_active_map(store.create_map("дом", db_path="/maps/home.db"))
+    store.save_waypoint("кухня", KITCHEN["x"], KITCHEN["y"], 0.0, frame_id="map")
+    node = Node()
+    yield SimpleNamespace(node=node, tool=MapItemsTool(node, store, lambda: HERE, MapLayerSource(node)))
+    store.close()
+
+
+def hear(server, text):
+    ((_topic, callback, _qos),) = server.node.subscriptions
+    callback(SimpleNamespace(data=text))
+
+
+def test_tool_listens_to_the_layer_as_a_latecomer(server):
+    """Слой говорит редко: без защёлки тул после перезапуска не знал бы ничего до следующей перемены."""
+    ((topic, _callback, qos),) = server.node.subscriptions
+    assert topic == map_layer_status.TOPIC
+    assert qos == {"depth": 1, "reliability": "reliable", "durability": "transient_local"}
+
+
+def test_silent_layer_is_a_failure_not_an_empty_map(server):
+    result = server.tool.execute()
+    assert result.success is False
+    assert result.message == "Что стоит на карте, не знаю: слой карты молчит"
+
+
+def test_tool_answers_from_the_last_message_of_the_layer(server):
+    hear(server, map_layer_status.payload(NOW, "home", True, "", [an_item("couch", 5.0, 1.0)]))
+    items = [an_item("couch", 6.0, 0.0), an_item("couch", -5.0, 0.0), an_item("chair", 5.0, 1.0)]
+    hear(server, map_layer_status.payload(NOW, "home", True, "", items))
+    result = server.tool.execute(target="диван", near="кухня")
+    assert result.success is True
+    assert result.message == (
+        "На карте «дом»: диван — 1.0 м от точки «кухня», от меня 6.0 м впереди, видел 10 минут назад"
+    )
+    assert [item["name"] for item in result.data["items"]] == ["диван"]
+
+
+def test_foreign_message_leaves_the_last_layer_in_place(server):
+    hear(server, map_layer_status.payload(NOW, "home", True, "", [an_item("couch", 6.0, 0.0)]))
+    hear(server, '{"v": 2, "items": []}')
+    assert "диван" in server.tool.execute().message
+    assert len(server.node.warnings) == 1 and map_layer_status.TOPIC in server.node.warnings[0]
+
+
+def test_item_written_by_the_layer_node_has_every_field_the_tool_reads(server):
+    """Сообщение собрано из ``MapItem`` ноды слоя: переименуют в нём поле — упадёт здесь, а не на роботе."""
+    model = pytest.importorskip("rob_box_perception.map_layer.model", reason="rob_box_perception не в PYTHONPATH")
+    couch = model.MapItem("a1", "couch", model.CONFIRMED, 6.0, 0.0, 1.8, 5, NOW - 600.0, NOW - 600.0)
+    hear(server, map_layer_status.payload(NOW, "home", True, "", [asdict(couch)]))
+    assert "диван — 1.0 м от точки «кухня»" in server.tool.execute().message
+
+
+def test_tool_reads_and_waits_for_the_pose_like_the_other_point_tools(server):
+    assert server.tool.read_only is True
+    assert server.tool.execution_type is ToolExecutionType.FAST
+    assert [parameter.name for parameter in server.tool.parameters if parameter.required] == []
+
+
+def test_personality_does_not_see_the_tool_until_the_core_knows_it(server):
+    assert server.tool.llm_visible is False

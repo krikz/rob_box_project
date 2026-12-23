@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import filecmp
 import json
 import os
 import re
@@ -24,14 +26,17 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import channel_lib as lib  # noqa: E402
 import channel_studio as cs  # noqa: E402
+import studio_feed_reel as feed_reel  # noqa: E402
 import studio_progress as sp  # noqa: E402
 import studio_reply as reply  # noqa: E402
 
@@ -58,68 +63,226 @@ POLL = 30  # с между проверками окна во время раб�
 HISTORY = 8
 MEDIA_EXT = tuple(sorted(lib.VIDEO_EXT)) + (".jpg", ".jpeg", ".png", ".gif")
 
+QUEUE = "agent_queue"  # ключ состояния: просьбы агенту — id, notes, files, targets, at[, tries, message_id, after,
+# behind — id просьбы, над которой агент работал, когда пришла эта]
+MAX_TRIES = 2  # столько раз перезапуск может оборвать одну просьбу — третий раз она сама не начинается
+STALE = 24 * 3600  # с: просьба старше суток без нового слова Шифу не начинается
+BUSY_NAME = "agent.lock"  # в run/ студии: взят, пока агент работает, — studio_sync.sh не обновляет код студии
 _LOCK = threading.Lock()
-_PENDING: dict = {"notes": [], "files": [], "at": 0.0, "running": False}
+_WORKER: dict = {"running": False, "timer": None}  # разбор очереди в этом процессе
+TITLE = 60  # знаков просьбы в индикаторе и ответах
+DRAFTS_SHOWN = 3  # черновиков на обсуждении в задаче агента: целевые и свежие
+DRAFT_MEDIA_MAX = 60 * 1024 * 1024  # байт: медиа черновика копируется в задачу, если не больше
 
 
 def enabled() -> bool:
     return os.environ.get(ENABLE_ENV) == "1"
 
 
-# --------------------------------------------------------------------------- приём
+# --------------------------------------------------------------------------- очередь
+#
+# Просьбы лежат в состоянии студии, а не в памяти: выкатка перезапускает сервис, и раньше задача (до 25 минут работы)
+# пропадала вместе с просьбой — индикатор навсегда оставался на «Работаю над ней» (#7045).
 
 
-def take(bot, state_path: Path, runner, note: str = "", file: Optional[dict] = None, out=print) -> None:
-    """Слова или файл Шифу — в задачу агента. Что пришло в течение ``SETTLE`` с, едет одной задачей.
+def take(
+    bot, state_path: Path, runner, note: str = "", file: Optional[dict] = None, out=print, post_id: str = "",
+) -> None:
+    """Слова или файл Шифу — в очередь агента. Что пришло в течение ``SETTLE`` с, едет одной задачей.
 
-    ``file`` — {"path", "caption"}. Пока агент работает, новое копится и уходит следующей задачей.
+    ``file`` — {"path", "caption"}. ``post_id`` — черновик, о котором речь (код понял по reply или по единственному
+    свежему черновику). Пока агент работает, новое копится и уходит следующей задачей — Шифу узнаёт об этом сразу.
     """
+    with cs.st.state_transaction(state_path) as state:
+        queue = state.setdefault(QUEUE, [])
+        fresh = [task for task in queue if not task.get("tries") and not task.get("after")]
+        ahead = next((item for item in queue if item.get("tries")), None)
+        task = fresh[0] if fresh else _new(queue)
+        _add(task, [note] if note else [], [file] if file else [], [post_id] if post_id else [])
+        task["at"] = time.time()
+        if ahead and not fresh:
+            task["behind"] = ahead["id"]
+    if ahead and not fresh:
+        said = f"Принял. Сейчас работаю над «{_title(ahead)}», это сделаю следующим. Допишешь до того — войдёт туда же."
+        _submit(runner, "reply", cs._say, bot, said)
+    _start(bot, state_path, runner, out)
+
+
+def resume(bot, state_path: Path, runner, out=print) -> bool:
+    """После перезапуска сервиса: просьбы, оборванные, отложенные или ещё не начатые, продолжаются."""
+    waiting = len(cs.st.load_state(state_path).get(QUEUE) or [])
+    if not enabled() or not waiting:
+        return False
+    out(f"[studio-agent] после перезапуска в очереди просьб: {waiting} — продолжаю")
+    _start(bot, state_path, runner, out)
+    return True
+
+
+def _new(queue: list) -> dict:
+    task = {"id": uuid.uuid4().hex[:8], "notes": [], "files": [], "targets": [], "at": 0.0}
+    queue.append(task)
+    return task
+
+
+def _title(task: dict) -> str:
+    """Просьба в одну строку; длинная кончается целым словом: проба 23.12 показала «обхода склада из меди»."""
+    title = " ".join((task["notes"][0] if task["notes"] else f"файл {Path(task['files'][0]['path']).name}").split())
+    return title if len(title) <= TITLE else title[: TITLE + 1].rsplit(" ", 1)[0] + "…"
+
+
+def _submit(runner, key: str, func: Callable, *args) -> None:
+    """Работа — исполнителю студии; у файла из работы приёма и у таймера его нет, им — свой поток."""
+    if runner is None:
+        threading.Thread(target=func, args=args, daemon=True, name=key).start()
+    else:
+        runner.submit(key, func, *args)
+
+
+def _add(task: dict, notes: list, files: list, targets: list) -> None:
+    task["notes"] += notes
+    task["files"] += files
+    task["targets"] += [target for target in targets if target not in task["targets"]]
+
+
+def _update(state_path: Path, task: dict, **fields) -> None:
+    with cs.st.state_transaction(state_path) as state:
+        for item in state.get(QUEUE) or []:
+            if item["id"] == task.get("id"):
+                item.update(fields)
+
+
+def _drop(state_path: Path, task: dict, draft: str = "") -> None:
+    """Просьба закрыта: черновик у Шифу, или он получил ответ либо причину.
+
+    ``draft`` — её черновик: «только покороче», сказанное во время работы, — о нём, а не новый пост рядом."""
+    with cs.st.state_transaction(state_path) as state:
+        state[QUEUE] = [item for item in state.get(QUEUE) or [] if item["id"] != task.get("id")]
+        for item in state[QUEUE]:
+            if draft and item.get("behind") == task.get("id") and not item["targets"]:
+                item["targets"] = [draft]
+
+
+def _postpone(state_path: Path, task: dict, notes: list, files: list, targets: list, seconds: float) -> None:
+    """Просьба ждёт сброса окна модели — вместе с теми, что уже ждут: после сброса это одна задача."""
+    with cs.st.state_transaction(state_path) as state:
+        queue = state.setdefault(QUEUE, [])
+        queue[:] = [item for item in queue if item["id"] != task.get("id")]
+        waiting = next((item for item in queue if item.get("after")), None) or _new(queue)
+        _add(waiting, notes, files, targets)
+        waiting["at"] = max(waiting["at"], task.get("at") or time.time())
+        waiting["after"] = time.time() + seconds
+
+
+def _wait(task: dict, now: float) -> float:
+    """Через сколько секунд начинать: отложенную — к сроку, новую — когда Шифу помолчит ``SETTLE`` с."""
+    if task.get("after"):
+        return max(0.0, task["after"] - now)
+    if task.get("tries") or task["at"] > now:  # оборвана перезапуском; часы хоста перевели назад
+        return 0.0
+    return max(0.0, SETTLE - (now - task["at"]))
+
+
+def _next(state_path: Path) -> tuple:
+    """(просьба, 0) — начинать; (None, секунды) — ближайшая ещё ждёт; (None, None) — очередь пуста.
+
+    Попытка записывается до работы: если на ней сервис упадёт, следующий старт об этом узнает."""
+    now = time.time()
+    with cs.st.state_transaction(state_path) as state:
+        queue = state.get(QUEUE) or []
+        if not queue:
+            return None, None
+        task = min(queue, key=lambda item: _wait(item, now))
+        wait = _wait(task, now)
+        if wait > 0:
+            return None, wait
+        task["tries"] = (task.get("tries") or 0) + 1
+        task.pop("after", None)
+        return dict(task), 0.0
+
+
+def _start(bot, state_path: Path, runner=None, out=print) -> None:
+    """Начать разбор очереди, если он ещё не идёт."""
     with _LOCK:
-        if note:
-            _PENDING["notes"].append(note)
-        if file:
-            _PENDING["files"].append(file)
-        _PENDING["at"] = time.monotonic()
-        start = not _PENDING["running"]
-        _PENDING["running"] = True
-    if start:
-        if runner is None:  # файл пришёл из работы приёма, у неё своего исполнителя нет
-            threading.Thread(target=_loop, args=(bot, state_path, out), daemon=True, name="studio-agent").start()
-        else:
-            runner.submit("studio-agent", _loop, bot, state_path, out)
+        if _WORKER["running"]:
+            return
+        _WORKER["running"] = True
+    _submit(runner, "studio-agent", _loop, bot, state_path, out)
+
+
+def _wake(wait: Optional[float], bot, state_path: Path, out) -> None:
+    """Вернуться к очереди через ``wait`` с — к сбросу окна модели; None — ждать нечего. Зовётся под ``_LOCK``."""
+    if _WORKER["timer"] is not None:
+        _WORKER["timer"].cancel()
+    _WORKER["timer"] = None
+    if wait is not None:
+        timer = threading.Timer(wait, _start, args=(bot, state_path, None, out))
+        timer.daemon = True
+        timer.start()
+        _WORKER["timer"] = timer
+
+
+def _listen(bot, seconds: float, sleep: Callable[[float], None]) -> None:
+    """Шифу может дописать ещё; «печатает…» — знак, что просьба получена."""
+    typing = sp.ChatAction(bot, cs.SHIFU_CHAT_ID)
+    typing.set("typing")
+    sleep(seconds)
+    typing.stop()
 
 
 def _loop(bot, state_path: Path, out, sleep: Callable[[float], None] = time.sleep) -> None:
-    """Ждёт тишины, берёт накопленное и запускает задачу; пока есть новое — следующую."""
-    while True:
+    """Разбор очереди: ждёт тишины, делает просьбу, убирает её; пока есть новые — следующую."""
+    try:
         while True:
-            with _LOCK:
-                quiet = time.monotonic() - _PENDING["at"]
-            if quiet >= SETTLE:
-                break
-            sleep(min(SETTLE - quiet, SETTLE))
+            with _LOCK:  # «пусто — заканчиваю» и «пришла новая» не разойдутся: _start ждёт этот же замок
+                task, wait = _next(state_path)
+                if task is None and (wait is None or wait > SETTLE):
+                    _wake(wait, bot, state_path, out)
+                    _WORKER["running"] = False
+                    return
+            if task is None:
+                _listen(bot, wait, sleep)
+                continue
+            try:
+                with at_work():
+                    handle(bot, state_path, task["notes"], task["files"], out, targets=task["targets"], task=task)
+            except Exception as exc:  # noqa: BLE001 — задача упала: Шифу узнаёт причину, следующая идёт
+                out(f"[studio-agent] задача упала: {type(exc).__name__}: {exc}")
+                cs._say(bot, f"Студия не справилась с задачей: {type(exc).__name__}: {str(exc)[:300]}")
+            _drop(state_path, task)
+    except BaseException:
         with _LOCK:
-            notes, files = list(_PENDING["notes"]), list(_PENDING["files"])
-            _PENDING["notes"], _PENDING["files"] = [], []
-            if not notes and not files:
-                _PENDING["running"] = False
-                return
-        try:
-            handle(bot, state_path, notes, files, out)
-        except Exception as exc:  # noqa: BLE001 — задача упала: Шифу узнаёт причину, следующая идёт
-            out(f"[studio-agent] задача упала: {type(exc).__name__}: {exc}")
-            cs._say(bot, f"Студия не справилась с задачей: {type(exc).__name__}: {str(exc)[:300]}")
+            _WORKER["running"] = False
+        raise
+
+
+def run_dir() -> Path:
+    """Рабочий каталог студии (``run/``): медиа, факты, отметки."""
+    return Path(os.environ.get("STUDIO_TMP") or cs.REPO / "docker" / "studio" / "run")
+
+
+@contextmanager
+def at_work() -> Iterator[None]:
+    """Замок на время задачи: пока он взят, studio_sync.sh не обновляет код студии — перезапуск оборвал бы агента.
+
+    Процесс умер — замок снят. Время изменения файла — начало задачи: зависшую выкатка вечно не ждёт.
+    """
+    path = run_dir() / BUSY_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        os.utime(path)
+        yield
 
 
 # --------------------------------------------------------------------------- задача
 
 
-def _again(bot, state_path: Path, notes: list, files: list, out) -> None:
-    """Задача, отложенная до сброса окна модели, — снова в очередь агента."""
-    for note in notes:
-        take(bot, state_path, None, note=note, out=out)
-    for item in files:
-        take(bot, state_path, None, file=item, out=out)
+def engine_ready(run: Callable = subprocess.run) -> str:
+    """Движок (``/engine`` песочницы) — на версии из feed-studio.json. Пусто — готов; иначе причина словами."""
+    try:
+        return feed_reel.ensure_ref(feed_reel.load_config(), run)
+    except (OSError, ValueError) as exc:
+        return f"движок: {type(exc).__name__}"
 
 
 def job_id(now: Optional[datetime] = None) -> str:
@@ -127,11 +290,22 @@ def job_id(now: Optional[datetime] = None) -> str:
     return now.strftime("a%Y%m%d-%H%M%S")
 
 
-def prepare(job: str, notes: list, files: list, history: list) -> Path:
-    """Каталог задачи: in/ — файлы Шифу, out/ — итог агента, prompt.md — бриф и задача."""
+def open_drafts(state: dict, targets: list = ()) -> list:
+    """Черновики на обсуждении для задачи: сначала те, о которых речь, затем свежие; не больше ``DRAFTS_SHOWN``."""
+    posts = state.get("posts") or {}
+    proposed = [(post_id, record) for post_id, record in posts.items() if record.get("status") == "proposed"]
+    proposed.sort(key=lambda item: (item[0] not in targets, -float(item[1].get("active_at") or 0)))
+    return [dict(record, id=post_id, targeted=post_id in targets) for post_id, record in proposed[:DRAFTS_SHOWN]]
+
+
+def prepare(job: str, notes: list, files: list, history: list, drafts: list = ()) -> Path:
+    """Каталог задачи: in/ — файлы Шифу и медиа черновиков, work/ — черновые файлы агента, out/ — его итог.
+
+    Все три каталога бриф обещает готовыми, prompt.md — бриф и задача."""
     root = JOBS / job
     (root / "in").mkdir(parents=True, exist_ok=True)
-    (root / "out").mkdir(exist_ok=True)
+    for name in ("work", "out"):
+        (root / name).mkdir(exist_ok=True)
     listed = []
     for item in files:
         source = Path(item["path"])
@@ -140,15 +314,37 @@ def prepare(job: str, notes: list, files: list, history: list) -> Path:
             shutil.copy2(source, target)
         size = target.stat().st_size if target.exists() else 0
         listed.append({"name": source.name, "caption": item.get("caption") or "", "bytes": size})
-    (root / "prompt.md").write_text(prompt(job, notes, listed, history), encoding="utf-8")
+    shown = []
+    for draft in drafts:
+        media = Path(str(draft.get("media_path") or ""))
+        name = ""
+        if media.is_file() and media.stat().st_size <= DRAFT_MEDIA_MAX:
+            (root / "in" / "drafts").mkdir(exist_ok=True)
+            name = f"drafts/{draft['id']}{media.suffix.lower()}"
+            shutil.copy2(media, root / "in" / name)
+            cover = lib.video_cover(media)
+            if cover is not None:
+                shutil.copy2(cover, root / "in" / "drafts" / f"{draft['id']}{lib.COVER_SUFFIX}")
+        shown.append({"id": draft["id"], "title": draft.get("title") or "", "body_html": draft.get("body_html") or "",
+                      "media": name, "targeted": bool(draft.get("targeted"))})  # fmt: skip
+    (root / "prompt.md").write_text(prompt(job, notes, listed, history, shown), encoding="utf-8")
     return root
 
 
-def prompt(job: str, notes: list, files: list, history: list) -> str:
+def prompt(job: str, notes: list, files: list, history: list, drafts: list = ()) -> str:
     home = f"{CONTAINER_JOBS}/{job}"
     lines = [BRIEF.read_text(encoding="utf-8").replace("{JOB}", home), "", "## Задача", ""]
     if history:
         lines += ["Ход разговора до этого (последние реплики):", *history, ""]
+    if drafts:
+        lines.append("Черновики на обсуждении (Шифу их видит в чате с кнопками):")
+        for draft in drafts:
+            mark = " — Шифу говорит о нём" if draft["targeted"] else ""
+            media = f"; медиа: {home}/in/{draft['media']}" if draft["media"] else "; без медиа"
+            lines.append(f"- {draft['id']} «{draft['title']}»{mark}{media}")
+            lines.append(f"  текст: {draft['body_html'][:1500]}")
+        lines += ["Просьба о черновике — сделай его новый вариант и укажи в post.json \"replaces\": \"<id>\":"
+                  " студия заменит черновик. Без replaces — новый пост.", ""]  # fmt: skip
     if notes:
         lines += ["Шифу написал:", *[f"«{note}»" for note in notes], ""]
     if files:
@@ -210,6 +406,27 @@ def _command(root: Path) -> list:
     ]  # fmt: skip
 
 
+def sweep(run: Callable = subprocess.run) -> int:
+    """Убрать песочницы, пережившие своего агента; возвращает, сколько убрано.
+
+    Остановленный по сроку или по окну модели Hermes контейнер за собой не убирает, и начатое в нём продолжает
+    считаться: 22.12 рендер закрытой пробы занимал хост восемь часов. Уборщик самого Hermes трогает только
+    завершившиеся контейнеры. Живой Hermes этого профиля — чужая задача (проба руками): её песочница остаётся.
+    """
+    options = {"capture_output": True, "text": True, "timeout": 60, "stdin": subprocess.DEVNULL}
+    try:
+        if run(["pgrep", "-f", "--", f"--profile {PROFILE} chat"], **options).returncode == 0:
+            return 0
+        listed = run(["docker", "ps", "-aq", "--filter", f"label=hermes-profile={PROFILE}"], **options)
+        left = listed.stdout.split()
+        if left:
+            run(["docker", "rm", "-f", *left], **options)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[studio-agent] песочница не убрана: {type(exc).__name__}")
+        return 0
+    return len(left)
+
+
 def run(root: Path, runner: Optional[Callable] = None, quota: Callable = quota_used, clock=time.monotonic) -> dict:
     """Hermes в профиле агента: {"code", "seconds"[, "reason"]}; вывод — в hermes.out / hermes.err задачи.
 
@@ -224,7 +441,11 @@ def run(root: Path, runner: Optional[Callable] = None, quota: Callable = quota_u
             return {"code": -1, "seconds": round(clock() - started), "reason": f"агент не уложился в {TIMEOUT} с"}
         stdout, stderr, code, reason = done.stdout or "", done.stderr or "", done.returncode, ""
     else:
-        stdout, stderr, code, reason = _watched(cmd, root, quota, clock, started)
+        sweep()  # от задачи, прерванной перезапуском studio-watch
+        try:
+            stdout, stderr, code, reason = _watched(cmd, root, quota, clock, started)
+        finally:
+            sweep()
     (root / "hermes.out").write_text(stdout, encoding="utf-8")
     (root / "hermes.err").write_text(stderr, encoding="utf-8")
     result = {"code": code, "seconds": round(clock() - started)}
@@ -288,27 +509,39 @@ def collect(root: Path) -> tuple:
         "body_html": body,
         "tags": lib.extract_tags(body),
         "media_path": str(media) if media else "",
+        "replaces": str(data.get("replaces") or "").strip(),
     }
     if data.get("media") and media is None:
         return answer, post, [f"медиа {data.get('media')} не в out/ задачи или не фото/GIF/видео"]
     return answer, post, problems(post, root)
 
 
-def _media(out: Path, name: str) -> Optional[Path]:
-    """Файл медиа — только внутри out/ задачи и только фото, GIF или видео."""
+def _media(folder: Path, name: str) -> Optional[Path]:
+    """Файл медиа — только внутри ``folder`` задачи (out/ или in/) и только фото, GIF или видео."""
     if not name:
         return None
     candidate = Path(name)
     if not candidate.is_absolute():
-        candidate = out.parent / candidate if candidate.parts[:1] == ("out",) else out / candidate
+        candidate = folder.parent / candidate if candidate.parts[:1] == ("out",) else folder / candidate
     if str(candidate).startswith(CONTAINER_JOBS + "/"):
         candidate = JOBS / Path(str(candidate)[len(CONTAINER_JOBS) + 1:])
     try:
         resolved = candidate.resolve(strict=True)
-        resolved.relative_to(out.resolve())
+        resolved.relative_to(folder.resolve())
     except (OSError, ValueError):
         return None
     return resolved if resolved.suffix.lower() in MEDIA_EXT and resolved.is_file() else None
+
+
+def _cover(root: Path, media: Path) -> Optional[Path]:
+    """Обложка ролика: рядом с ним в out/; у ролика, взятого из черновика как есть, — обложка черновика."""
+    same = [draft for draft in sorted((root / "in" / "drafts").glob("*" + media.suffix))
+            if filecmp.cmp(draft, media, shallow=False)]  # fmt: skip
+    for folder, video in [(root / "out", media), *((root / "in", draft) for draft in same)]:
+        cover = _media(folder, str(video.with_name(video.stem + lib.COVER_SUFFIX)))
+        if cover is not None:
+            return cover
+    return None
 
 
 def problems(post: dict, root: Path) -> list:
@@ -321,48 +554,109 @@ def problems(post: dict, root: Path) -> list:
     return lib.validate(draft, root)
 
 
-def deliver(bot, state_path: Path, root: Path, post: dict, out=print) -> str:
-    """Черновик Шифу с кнопками: медиа копируется к медиа студии, запись — в состояние (кнопки её находят)."""
+def deliver(bot, state_path: Path, root: Path, post: dict, out=print, allowed=None) -> str:
+    """Черновик Шифу с кнопками: медиа копируется к медиа студии, запись — в состояние (кнопки её находят).
+
+    ``replaces`` — id черновика на обсуждении, который агент переделал: тот же id, прежнее сообщение убирается.
+    Черновика нет, он не из задачи (``allowed``) или уже не на обсуждении (вышел, отклонён) — новый пост."""
     post_id = "p" + root.name[1:].replace("-", "")[:8] + "-" + root.name[-4:]
+    wanted = post.get("replaces") or ""
+    if allowed is not None and wanted not in allowed:
+        wanted = ""
+    replaced = (cs.st.load_state(state_path).get("posts") or {}).get(wanted) or {}
+    old_message = None
+    if replaced.get("status") == "proposed":
+        post_id, old_message = wanted, replaced.get("message_id")
+    post = {key: value for key, value in post.items() if key != "replaces"}
     record = dict(post, id=post_id, note=f"агент студии, задача {root.name}", agent_job=root.name)
     if post.get("media_path"):
-        media_dir = Path(os.environ.get("STUDIO_TMP") or cs.REPO / "docker" / "studio" / "run") / "media" / "agent"
+        media_dir = run_dir() / "media" / "agent"
         media_dir.mkdir(parents=True, exist_ok=True)
         target = media_dir / f"{post_id}{Path(post['media_path']).suffix.lower()}"
         shutil.copy2(post["media_path"], target)
         record["media_path"] = str(target)
+        # без обложки в ленте — случайный первый кадр; у переделанного черновика id прежний, обложка — нет
+        cover, kept = _cover(root, Path(post["media_path"])), target.with_name(target.stem + lib.COVER_SUFFIX)
+        kept.unlink(missing_ok=True)
+        if cover is not None:
+            shutil.copy2(cover, kept)
     cs.register_post(state_path, record)
     if not cs.send_post(bot, record, cs.SHIFU_CHAT_ID, out=out):
         return ""
     cs.register_post(state_path, record)
+    if old_message:
+        with cs.st.state_transaction(state_path) as state:
+            current = state["posts"][post_id]
+            current["title"] = record["title"]
+            current["message_id"] = record.get("message_id")
+            current.pop("last_motion", None)  # прежний ролик кнопок — не медиа нового варианта
+            if old_message != record.get("message_id"):
+                current.setdefault("old_message_ids", []).append(old_message)
+        if old_message != record.get("message_id"):
+            bot.delete_message(cs.SHIFU_CHAT_ID, old_message)
     return post_id
+
+
+def _refusal(task: dict) -> str:
+    """Почему просьбу нельзя начинать без нового слова Шифу; пусто — можно."""
+    if (task.get("tries") or 0) > MAX_TRIES:
+        return "начинал дважды, и оба раза студия перезапускалась посреди работы"
+    if task.get("at") and time.time() - task["at"] > STALE:
+        return "она лежит больше суток, без твоего слова начинать не стал"
+    return ""
 
 
 def handle(
     bot, state_path: Path, notes: list, files: list, out=print, runner: Optional[Callable] = None,
-    quota: Callable = quota_used,
+    quota: Callable = quota_used, targets: list = (), task: Optional[dict] = None,
 ) -> bool:
-    """Одна задача: каталог → агент → проверка (одна правка по замечаниям) → черновик и ответ Шифу."""
-    state = cs.st.load_state(state_path)
-    history = reply.conversation_history(state, HISTORY)
-    job = job_id()
-    title = (notes[0] if notes else f"файл {Path(files[0]['path']).name}")[:60]
+    """Одна просьба: можно ли начинать → работа. ``task`` — её запись в очереди: попытка и прежний индикатор."""
+    task = task or {}
+    title = _title({"notes": notes, "files": files})
     progress = sp.Progress(bot, cs.SHIFU_CHAT_ID, f"Студия: {title}")
+    progress.message_id = task.get("message_id")
+    refusal = _refusal(task)
+    if refusal:
+        if progress.message_id:
+            progress.fail(refusal)
+        cs._say(bot, f"Просьбу «{title}» не сделал: {refusal}. Нужна — напиши её ещё раз.")
+        return False
+    if (task.get("tries") or 0) > 1:
+        progress.step("Студия перезапустилась посреди работы — начинаю заново")
     progress.step("Смотрю запас модели")
+    _update(state_path, task, message_id=progress.message_id)
     window = quota()
     busy = _busy(window, START_PERCENT, WEEK_START_PERCENT)
     if busy and window.get("week", 0) >= WEEK_START_PERCENT:
         progress.fail(f"{busy} — модель бережём для робота, задачу без тебя не начну")
         return False
     if busy:
-        # не отказ: задача ждёт сброса 5-часового окна и стартует сама
+        # не отказ: просьба остаётся в очереди и начинается сама после сброса 5-часового окна
+        _postpone(state_path, task, notes, files, list(targets), window.get("seconds", 0) + 120)
         progress.fail(f"{busy} — начну сам после сброса в {window['reset']}")
-        later = threading.Timer(window.get("seconds", 0) + 120, _again, args=(bot, state_path, notes, files, out))
-        later.daemon = True
-        later.start()
         return False
+    try:
+        return _work(bot, state_path, notes, files, list(targets), task, progress, runner, quota, out)
+    except Exception as exc:
+        progress.fail(f"{type(exc).__name__}: {str(exc)[:200]}")
+        raise
+
+
+def _work(
+    bot, state_path: Path, notes: list, files: list, targets: list, task: dict, progress, runner, quota, out,
+) -> bool:
+    """Работа над просьбой: каталог → агент → проверка (одна правка по замечаниям) → черновик и ответ Шифу."""
     progress.step("Готовлю задачу и файлы")
-    root = prepare(job, notes, files, history)
+    state = cs.st.load_state(state_path)
+    history = reply.conversation_history(state, HISTORY)
+    job = job_id()
+    # /engine в песочнице — каталог движка на хосте: на закреплённой версии, иначе в нём нет инструментов брифа
+    engine_note = engine_ready()
+    if engine_note:
+        out(f"[studio-agent] {engine_note}")
+    # черновики — только те, о которых речь: проба 22.12 без цели листала все и чуть не заменила чужой
+    drafts = [draft for draft in open_drafts(state, targets) if draft["targeted"]]
+    root = prepare(job, notes, files, history, drafts)
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
     progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
     result = run(root, runner, quota)
@@ -388,10 +682,11 @@ def handle(
     post_id = ""
     if post is not None:
         progress.step("Присылаю черновик")
-        post_id = deliver(bot, state_path, root, post, out)
+        post_id = deliver(bot, state_path, root, post, out, allowed=[draft["id"] for draft in drafts])
         if not post_id:
             progress.fail("черновик не отправился в Telegram")
             return False
+        _drop(state_path, task, draft=post_id)  # черновик у Шифу: перезапуск до ответа не должен прислать второй
     progress.finish("Готово: черновик выше, кнопки на нём" if post_id else "Готово")
     if answer:
         cs._say(bot, answer)

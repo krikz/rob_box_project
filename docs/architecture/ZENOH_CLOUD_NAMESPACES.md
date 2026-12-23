@@ -690,8 +690,7 @@ Main Pi ──TCP (незашифрованный)──> zenoh.robbox.online:74
 - `docker/common/config/zenoh_session_config.json5` - Шаблон конфигурации сессии (все Pi)
 - `docker/common/config/zenoh_router_config.json5` - Шаблон конфигурации роутера (все Pi; облачное подключение Main Pi — `ZENOH_CONNECT_ENDPOINTS` в `docker/main/docker-compose.yaml`)
 - `docker/vision/.env` - Конфигурация ROBOT_ID
-- `docs/architecture/SOFTWARE.md` - Обзор архитектуры Zenoh
-- `docs/development/AGENT_GUIDE.md` - Руководство по разработке для AI агентов
+- `docs/architecture/NETWORK_TOPOLOGY.md` - Адреса, порты и соединения роутеров Zenoh
 
 ---
 

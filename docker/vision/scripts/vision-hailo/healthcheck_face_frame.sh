@@ -77,7 +77,9 @@ AGE=$(( NOW_EPOCH - HEARTBEAT_EPOCH ))
 
 if [ "${AGE}" -lt 0 ] || [ "${AGE}" -gt "${HEARTBEAT_STALE_SEC}" ]; then
     echo "[healthcheck_face_frame] FAIL: heartbeat устарел (${AGE}s > ${HEARTBEAT_STALE_SEC}s)" >&2
-    echo "[healthcheck_face_frame] — лицо-нода не выполняла infer() дольше порога" >&2
+    echo "[healthcheck_face_frame] — лицо-нода не выполняла infer() дольше порога:" >&2
+    echo "[healthcheck_face_frame]   нет новых кадров от камеры (#6955, см. контейнер" >&2
+    echo "[healthcheck_face_frame]   oak-d), нода зависла или HEF loader в degraded" >&2
     exit 1
 fi
 

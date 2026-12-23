@@ -120,6 +120,17 @@ def test_no_turn_pose_closer_than_turn_clearance(axis):
     assert "min_turn_clear_m=" in plan_summary(plan, space)
 
 
+def test_waypoints_stand_only_where_there_is_room_to_turn():
+    """Полоса вдоль стеллажа (0.336 м до него) точек там не получает: путь у ящика выбирает планировщик.
+
+    Точка держит робота на полосе, а лидар видит ящик и не видит поддон, который из-под него торчит."""
+    grid, _ = depot_like()
+    space = coverage_space(grid, (0.0, 0.0))
+    mids = [p for p in plan_coverage(space).poses if p.kind == "mid"]
+    assert mids
+    assert min(_grid_turn_clearance(space, p) for p in mids) >= default_turn_clearance()
+
+
 def test_lanes_keep_0336_along_racks_and_beat_uniform_erosion():
     grid, world = depot_like()
     racks = [b for b in world if b.name.startswith("rack")]

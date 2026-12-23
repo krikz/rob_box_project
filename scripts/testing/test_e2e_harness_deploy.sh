@@ -188,7 +188,7 @@ out6="$(cd "$tmp_h" && ROBOT_SSH_OVERRIDE=false bash ./e2e_voice_test.sh --text 
 rc6=$?
 set -e
 rm -rf "$tmp_h"
-if [ "$rc6" -eq 2 ] && printf '%s' "$out6" | grep -q 'E2E_FATAL: нет модуля .*e2e_events\.py'; then
+if [ "$rc6" -eq 2 ] && grep -q 'E2E_FATAL: нет модуля .*e2e_events\.py' <<<"$out6"; then
     ok "харнесс без e2e_events.py: rc=2 и E2E_FATAL: нет модуля"
 else
     fail "харнесс без e2e_events.py не отказал громко (rc=$rc6): $(printf '%s' "$out6" | tail -3)"

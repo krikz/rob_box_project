@@ -226,7 +226,13 @@ class RenardoRuntime:
         logger = self._logger
         if logger is not None:
             try:
-                getattr(logger, level)(message)
+                # rclpy держит важность за строкой вызова и на другую бросает ValueError: у каждой важности свой вызов.
+                if level == "error":
+                    logger.error(message)
+                elif level == "warning":
+                    logger.warning(message)
+                else:
+                    logger.info(message)
                 return
             except Exception:  # noqa: BLE001
                 pass

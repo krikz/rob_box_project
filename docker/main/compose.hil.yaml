@@ -2,16 +2,19 @@
 #
 # План: docs/research/2026-11-04-hil-robot-on-gazebo-data.md §1.2, §2.3, §5.3, §6 (шаг 1).
 # Эпик #4371. Применяет ТОЛЬКО scripts/hil/hil.sh on (копирует файл на Main Pi
-# в /tmp/hil/ и пересоздаёт шесть сервисов с --no-deps). Деплой этот файл не
+# в /tmp/hil/ и пересоздаёт сервисы контура с --no-deps). Деплой этот файл не
 # читает: имя не попадает под docker/*/docker-compose*.yaml.
 #
-# Что меняется у шести сервисов контура навигации — и больше ничего:
+# Что меняется у семи сервисов контура навигации — и больше ничего:
 #   * USE_SIM_TIME=true — боевые стартовые скрипты берут время из /clock Gazebo
 #     (docker/common/scripts/use_sim_time.sh);
 #   * rtabmap и nav2 видят в /maps каталог HIL_MAPS_DIR, а не боевой ./maps:
 #     карта мастерской (./maps/rtabmap.db) в HIL не открывается и не перезаписывается;
 #   * rtabmap стартует в HIL_RTABMAP_MODE (mapping по умолчанию: пустая HIL-база,
 #     start_rtabmap.sh разрешает mapping только при USE_SIM_TIME=true).
+# Восьмой, perception, пересоздаётся только в сеансе с перелокализацией по меткам потолка (HIL_CEILING_RELOC=true,
+# #5896): узел ceiling_relocalization включён, /maps и /map_layer — каталог HIL_MAPS_DIR. В остальных сеансах
+# контейнер боевой.
 # ros2-control и lslidar здесь не упоминаются: hil.sh их останавливает (docker stop).
 #
 # Обязательные переменные (без них compose падает, а не берёт боевой путь):
@@ -20,6 +23,7 @@
 #   HIL_GUARD_SOUND    on | off — звук и голос proximity-guard в HIL (off)
 #   HIL_RTABMAP_MODE   mapping | localization   (mapping)
 #   HIL_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D к проставке в URDF робота, градусы (0; hil.sh — из hil.conf)
+#   HIL_ORPHAN_TIMEOUT_S  срок сироты FollowPath у сторожа, с (1.5, как на роботе; hil.sh — из hil.conf)
 
 services:
   robot-state-publisher:
@@ -43,10 +47,12 @@ services:
       - USE_SIM_TIME=true
       - HIL_GUARD_SOUND=${HIL_GUARD_SOUND:-off}
 
-  # Сторож «сирот» FollowPath (#4458): время sim, чтобы orphan_timeout_s шёл по /clock Gazebo.
+  # Сторож «сирот» FollowPath (#4458): время sim, чтобы orphan_timeout_s шёл по /clock Gazebo. Срок меняют только на
+  # проход обхода у стен (#4607): он шлёт FollowPath без родительской цели, и через 1.5 с сторож гасил бы каждый путь.
   followpath-watchdog:
     environment:
       - USE_SIM_TIME=true
+      - ORPHAN_TIMEOUT_S=${HIL_ORPHAN_TIMEOUT_S:-1.5}
 
   rtabmap:
     environment:
@@ -68,3 +74,17 @@ services:
       # hil.sh копирует этот файл в /tmp/hil/main.hil.yaml. Относительный путь
       # считался бы от /tmp/hil и не нашёл бы пакет. Абсолютный путь — репо на Main Pi.
       - /home/ros2/rob_box_project/src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
+
+  # Перелокализация по меткам потолка (#5896): узел правит позу rtabmap по метке над головой, метки ему даёт детектор на
+  # кадре потолочной камеры сима, раскладку - сим.
+  perception:
+    environment:
+      # По ней map_layer живёт по часам сима, а hil.sh узнаёт контейнер стенда - status, off и сверка «робот снова
+      # боевой». Остальные узлы контейнера переменную не читают: время берут из штампов сообщений.
+      - USE_SIM_TIME=true
+      - CEILING_RELOCALIZATION_ENABLED=true
+    volumes:
+      # Узел смотрит в /maps/.active_db, какая карта открыта: здесь это карта стенда, а не боевая.
+      - ${HIL_MAPS_DIR:?HIL_MAPS_DIR не задан — каталог HIL-карты (scripts/hil/hil.sh)}:/maps:ro
+      # Слои карт стенда - рядом с ними, а не в боевом ./maps/layer (#4369).
+      - ${HIL_MAPS_DIR:?HIL_MAPS_DIR не задан — каталог HIL-карты (scripts/hil/hil.sh)}/layer:/map_layer

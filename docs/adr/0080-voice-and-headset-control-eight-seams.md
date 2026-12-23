@@ -245,6 +245,11 @@ ERRORS:   Mapping[str, ErrorSpec]
 
 ### 2.3 Шов реплики: «сказать вслух» — один модуль
 
+> **Изменено ADR-0160 §2.3.** Реплика несёт голый текст, а к нему `role` (герой) и `beat_s` (такт подложки).
+> `to_request()` SSML не собирает: конверт `<speak>` делает только адаптер Silero. Вход речи один —
+> `SpeechRequest` в `/voice/speech/request`, наушники — `sink=headset` (#4252). Вход `/voice/tts/request` удалён, а
+> в `/avatar/tts/request` остался только образец голоса (`sink=preview`, ADR-0079).
+
 **Модуль `rob_box_core.utterance`** — единственное место, где текст
 превращается в запрос синтеза.
 

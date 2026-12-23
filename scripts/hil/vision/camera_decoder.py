@@ -132,7 +132,7 @@ def main(argv: Optional[list] = None) -> int:
 
     rclpy.init()
     node = rclpy.create_node("hil_camera_decoder")
-    # Настоящая камера публикует кадр надёжно; у узлов зрения подписка с очередью 10 (gaze.OakDSource).
+    # Настоящая камера публикует кадр надёжно; узлы зрения берут из очереди самый свежий (gaze.OakDSource).
     reliable = QoSProfile(
         reliability=ReliabilityPolicy.RELIABLE,
         durability=DurabilityPolicy.VOLATILE,

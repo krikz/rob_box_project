@@ -151,15 +151,15 @@
 
 ### 5.3 Живые по назначению, но без ссылок — оставить
 
-Ручные утилиты, которые человек зовёт из терминала: `scripts/md_to_pdf.py`, `scripts/av27_voice_picker_smoke.py` (WS-смоук Quest), `scripts/testing/check_aec.py`, `check_respeaker_devices.py`, `scripts/maintenance/cleanup_dead_voice_dbs.sh`, `scripts/setup/setup_sound_pi.sh`, `scripts/station/inventory.sh`, `scripts/robot_dev/tgsend.sh`, `scripts/diagnostics/watchdog-tts.sh`, `tune.sh`, `voice_e2e_dialog.sh`, `scripts/utils/fix_renardo_synthdef_conflicts.py` (Renardo жив: `docker/sound/supercollider`), `scripts/music/research/theme_gate_regression.py`, `scripts/migrations/migrate_voice_memory_unify.py` (разовая миграция 010 — **догадка**: на роботе уже применена; удалить после проверки БД, вопрос №7).
+Ручные утилиты, которые человек зовёт из терминала: `scripts/md_to_pdf.py`, `scripts/av27_voice_picker_smoke.py` (WS-смоук Quest), `scripts/testing/check_aec.py`, `check_respeaker_devices.py`, `scripts/maintenance/cleanup_dead_voice_dbs.sh`, `scripts/setup/setup_sound_pi.sh`, `scripts/station/inventory.sh`, `scripts/robot_dev/tgsend.sh`, `scripts/diagnostics/watchdog-tts.sh`, `tune.sh`, `voice_e2e_dialog.sh`, `scripts/utils/fix_renardo_synthdef_conflicts.py` (Renardo жив: `docker/sound/supercollider`), `scripts/music/research/theme_gate_regression.py`, `scripts/migrations/migrate_voice_memory_unify.py` (разовая миграция 010 — **догадка**: на роботе уже применена; удалить после проверки БД, вопрос №7). **22.12.2026:** `md_to_pdf.py` и `av27_voice_picker_smoke.py` удалены: из чекаута оба падают на импорте.
 
 ### 5.4 Структурные огрызки `scripts/`
 
 - **Три проверялки ссылок**: `scripts/diagnostics/check_links.py`, `check_broken_links.sh`, `fix_broken_links.py` (0 ссылок из кода). ADR-0163 §5 требует link-check в каждом PR переноса — оставить одну (`check_links.py`), две удалить.
 - **`scripts/dialog/` и `scripts/dialogue/`** — два каталога про одно (диалог v2 без робота). `dialogue/` — 4 файла консоли поверх `dialog/dry_stand.py`. Слить в `scripts/dialog/console/` (правка `G-Dialog-Core-Package.yml`, `packaging/`, README).
-- **`scripts/tests/`** (2 yaml-фикстуры cold-start) рядом с `scripts/testing/` — перенести в `tests/vision/cold_start/fixtures/` (правка `vision-cold-start-test.yml:98` и `paths:`).
-- **Корень `scripts/`**: `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh` — разложить по подкаталогам (`testing/`, `docs/`, `monitoring/`).
-- `scripts/README.md` описывает `patch_*_workflows.sh` как живые — поправить вместе с §5.1.
+- **`scripts/tests/`** (2 yaml-фикстуры cold-start) рядом с `scripts/testing/` — перенести в `tests/vision/cold_start/fixtures/` (правка `vision-cold-start-test.yml:98` и `paths:`). **22.12.2026:** перенесены.
+- **Корень `scripts/`**: `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh` — разложить по подкаталогам (`testing/`, `docs/`, `monitoring/`). **22.12.2026:** `vision_pi_healthcheck.sh` не перенесён, а заменён — `scripts/monitoring/board_snapshot.sh`; первые два удалены.
+- `scripts/README.md` описывает `patch_*_workflows.sh` как живые — поправить вместе с §5.1. **22.12.2026:** переписан, таблицу каталогов сверяет `tests/unit/docs/test_scripts_readme.py`.
 
 ---
 
@@ -205,7 +205,7 @@
 
 - **`docker/scripts/start_{lslidar,oak_d,apriltag,robot_state_publisher}.sh`** — устаревшие копии. Compose монтирует `docker/main/scripts/<svc>/` и `docker/vision/scripts/<svc>/`, а не `docker/scripts/` (по коду: `docker/main/docker-compose.yaml:93,303`, `docker/vision/docker-compose.yaml:78`). Содержимое отличается (md5 разные, измерено). **Удалить** 4 файла.
 - `docker/scripts/{check_power_status,check_usb_devices,monitor_power_live,power_help,setup_can0}.sh` — ручные утилиты питания/CAN (24.07). **Переместить** в `scripts/diagnostics/power/`, `power_help.sh` поправить пути (в нём `ssh … /home/ros2/rob_box_project/docker/scripts/…`).
-- Три разных `update_and_restart.sh` (`docker/main/`, `docker/vision/`, `docker/build/scripts/`) — не дубли (md5 разные), у каждого свой хост. Оставить.
+- Три разных `update_and_restart.sh` (`docker/main/`, `docker/vision/`, `docker/build/scripts/`) — не дубли (md5 разные), у каждого свой хост. Оставить. **23.12.2026:** остался только `docker/build/scripts/`. Скрипты плат удалены: после переезда `scripts/set-docker-tags.sh` (17.01.2026) они снимали стек и падали, не подняв его.
 - `docker/build/` — инфраструктура build-хоста (apt-cacher-ng, registry, раннеры; `test_cleanup_registry_floating_tags.py` читает скрипт). 5 `*.md` внутри (`APT_CACHER_NG_*`, `DEPLOYMENT_SUMMARY`, `QUICKSTART`) — кандидаты в `docs/` по ADR-0163, не здесь.
 - `docker/monitoring/` — Grafana/Loki/Prometheus на сервере; агенты (`--profile monitoring`) поднимает `L-Deploy and Verify.yml:570`. Жив. 5 `*.md` — как выше.
 - `docker/base/vendor/*.deb` (9.7 МБ, rmw_zenoh 0.1.8) — **жив**: `Dockerfile.depthai:49` `COPY vendor/.`; пин версии, которой нет в ROS-репо. Оставить.

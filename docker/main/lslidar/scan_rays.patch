@@ -1,0 +1,119 @@
+От: vector5 (Мотор), #7044 — время и углы лучей N10 в /scan.
+Драйвер (ветка M10P/N10P, коммит 8bb760c8f6) публикует оборот, когда он кончился: header.stamp — конец оборота. Лидар
+крутится по часовой, а индексы LaserScan идут против: луч 0 — самый новый, дальше — всё старше. Что было не так:
+1. time_increment со знаком «плюс»: луч i будто измерен на i·dt позже штампа, а он на i·dt старше. icp_odometry и
+   rtabmap выпрямляют скан по этому времени и на повороте сдвигали лучи не в ту сторону: перекос не убирался, а
+   удваивался (0,5 рад/с — 5,7° вместо 2,9°). И ждали TF на оборот вперёд — /odom отставал на 128 мс.
+2. Угол: место луча считалось шагом 360/n, а в сообщении стоял шаг 360/(n-1) — к концу скана набегало 0,8°; ещё
+   ±0,4° от округления на сетку, а луч, закрывший оборот, терялся. Теперь сетка берётся из самих лучей.
+3. scan_time: издателя будили раньше, чем запоминали время оборота, — в части сканов выходил 0. Первый скан после
+   пуска нёс время от 1970 года.
+4. Пакет потерян на переходе через 0 — в один скан склеивались два оборота. Теперь идёт только последний.
+5. Пакет без единой точки ронял драйвер («double free»): память освобождали и data_processing, и polling.
+Настоящий драйвер на меченых пакетах, до -> после: ошибка угла луча std 0,34° -> 0,05°, наибольшая 1,2° -> 0,12°;
+ошибка времени луча (медиана) 81 мс -> 0,1 мс; сканов со scan_time = 0 — 32 из 140 -> 0. Как мерили — #7044.
+Второе эхо (N10_P) и M10 (data_processing_2, UDP) не тронуты: таких лидаров на роботе нет.
+Накладывает docker/main/lslidar/Dockerfile (git apply) на закреплённый коммит; другой текст — сборка остановится.
+
+--- a/lslidar_driver/src/lslidar_driver.cc
++++ b/lslidar_driver/src/lslidar_driver.cc
+@@ -713,11 +713,9 @@
+ 		invalidValue = package_points - invalidValue;
+ 		if (lidar_name == "N10" || lidar_name == "L10")
+ 			invalidValue--;
++		// rob_box (#7044): polling() frees packet_bytes; a second delete here aborted the driver on such a packet.
+ 		if (invalidValue <= 1)
+-		{
+-			delete packet_bytes;
+ 			return;
+-		}
+ 
+ 		for (int num = 0; num < package_points; num++)
+ 		{
+@@ -776,10 +774,13 @@
+ 					scan_points_[k].degree = 0;
+ 					scan_points_[k].intensity = 0;
+ 				}
++				// rob_box (#7044): time_ is set before the publisher wakes up, otherwise it reads scan_time = 0.
++				// The first revolution after the start is a partial one and has no start time: skip it.
+ 				pre_time_ = time_;
++				time_ = get_clock()->now();
+ 				lock.unlock();
+-				pubscan_cond_.notify_one();
+-				time_ = get_clock()->now();
++				if (pre_time_.nanoseconds() > 0)
++					pubscan_cond_.notify_one();
+ 			}
+ 			else
+ 			{
+@@ -1104,10 +1105,9 @@
+ 			}
+ 			else
+ 			{
+-				if (pubScan)
++				if (pubScan && count_num > 1)
+ 				{
+ 					auto scan = sensor_msgs::msg::LaserScan::UniquePtr(new sensor_msgs::msg::LaserScan());
+-					int scan_num = ceil((angle_able_max - angle_able_min) / 360 * count_num) + 1;
+ 					std::vector<ScanPoint> points;
+ 					rclcpp::Time start_time;
+ 					float scan_time;
+@@ -1122,17 +1122,19 @@
+ 						scan->header.stamp = this->now(); // timestamp will obtained from sweep data stamp
+ 					}
+ 
+-					if (angle_able_max > 360)
+-					{
+-						scan->angle_min = 2 * M_PI * (angle_able_min - 360) / 360;
+-						scan->angle_max = 2 * M_PI * (angle_able_max - 360) / 360;
+-					}
+-					else
+-					{
+-						scan->angle_min = 2 * M_PI * angle_able_min / 360;
+-						scan->angle_max = 2 * M_PI * angle_able_max / 360;
+-					}
+-					scan->angle_increment = 2 * M_PI / (double)(count_num - 1);
++					// rob_box (#7044): points[last] crossed 360 degrees and closed the revolution. It is the newest ray:
++					// measured at header.stamp, index 0. A higher index is an older ray.
++					const int last = count_num;
++					// A packet lost at the crossing glues two revolutions together: take the newest one.
++					int first = last - 1;
++					while (first > 0 && points[first - 1].degree < points[first].degree + 180)
++						first--;
++					// The grid is taken from the rays themselves, so every ray keeps the angle it was measured at.
++					const double step = (points[last].degree + 360 - points[first].degree) / (last - first);
++					const int scan_num = last - first + 1;
++					scan->angle_min = -points[last].degree * M_PI / 180;
++					scan->angle_increment = step * M_PI / 180;
++					scan->angle_max = scan->angle_min + (scan_num - 1) * scan->angle_increment;
+ 
+ 					scan->range_min = min_range;
+ 					scan->range_max = max_range;
+@@ -1141,17 +1143,16 @@
+ 					scan->intensities.reserve(scan_num);
+ 					scan->intensities.assign(scan_num, std::numeric_limits<float>::infinity());
+ 					scan->scan_time = scan_time;
+-					scan->time_increment = scan_time / (double)(count_num - 1);
+-
+-					int start_num = floor(angle_able_min * count_num / 360);
+-					int end_num = floor(angle_able_max * count_num / 360);
+-
+-					for (int i = 0; i < count_num; i++)
+-					{
+-						int point_idx = round((360 - points[i].degree) * count_num / 360);
+-						if (point_idx < (end_num - count_num))
+-							point_idx += count_num;
+-						point_idx = point_idx - start_num;
++					scan->time_increment = -scan_time / (last + 1);
++
++					for (int i = first; i <= last; i++)
++					{
++						double angle = 360 - points[i].degree;
++						if (angle < angle_able_min)
++							angle += 360;
++						if (angle > angle_able_max)
++							continue;
++						int point_idx = (i == last) ? 0 : round((points[last].degree + 360 - points[i].degree) / step);
+ 						if (point_idx < 0 || point_idx >= scan_num)
+ 							continue;
+ 						if (points[i].range == 0.0)

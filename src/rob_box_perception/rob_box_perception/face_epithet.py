@@ -203,14 +203,15 @@ class FaceEpithetNamer:
             enc_best = getattr(encounter, 'best', None)
             landmarks = getattr(enc_best[0], 'landmarks', None) if enc_best else None
             if not match.is_new:
+                # Поток один: реплика о перемене нужна, пока идёт приветствие, - её сравнение первым; кличка подождёт.
+                self.on_known_look(
+                    match.person_id, str(getattr(match, 'name', '') or ''), snapshot=snapshot, landmarks=landmarks,
+                    face_px=float(getattr(encounter, 'max_face_px', 0.0)),
+                )
                 self.on_known_meeting(
                     match.person_id, snapshot=snapshot, landmarks=landmarks,
                     face_px=float(getattr(encounter, 'max_face_px', 0.0)),
                     encounter_count=int(match.encounter_count),
-                )
-                self.on_known_look(
-                    match.person_id, str(getattr(match, 'name', '') or ''), snapshot=snapshot, landmarks=landmarks,
-                    face_px=float(getattr(encounter, 'max_face_px', 0.0)),
                 )
                 return self._current(match.person_id) or getattr(match, 'epithet', None) or ''
             label = self.on_new_face(

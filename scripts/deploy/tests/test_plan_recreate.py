@@ -795,7 +795,10 @@ echo "docker $*" >> "$FAKE_LOG"
 case "$*" in
   "compose --dry-run up -d --pull never --remove-orphans")
     echo " Container nav2 Running"
-    if [ -n "${FAKE_DRY_ROUTER:-}" ]; then echo " Container zenoh-router  Recreate"; else echo " Container zenoh-router Running"; fi ;;
+    [ -n "${FAKE_DRY_ROUTER:-}" ] || { echo " Container zenoh-router Running"; exit 0; }
+    echo " Container zenoh-router  Recreate"
+    sleep 0.3  # настоящий compose пишет и после «Recreate»: читатель, ушедший на этой строке, обрывает его
+    for step in Recreated Starting Started; do echo " Container zenoh-router  $step" || exit 255; done ;;
   "ps --filter label=com.docker.compose.project=main --format {{.Label \"com.docker.compose.service\"}}")
     printf 'nav2\nvoice-assistant\nzenoh-router\n' ;;
   "ps --no-trunc --filter label=com.docker.compose.project=main --format {{.ID}} {{.Names}}")

@@ -391,7 +391,7 @@ jobs:
 
 ## 🔗 Related Documentation
 
-- [AGENT_GUIDE.md](./AGENT_GUIDE.md) - AI development guide
+- [AGENTS.md](../../AGENTS.md) - правила репозитория, гарды до пуша
 - [CI_CD_PIPELINE.md](../CI_CD_PIPELINE.md) - GitHub Actions workflows
 
 ---

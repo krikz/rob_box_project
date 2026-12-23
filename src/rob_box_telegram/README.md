@@ -1,38 +1,57 @@
 # rob_box_telegram
 
-Telegram-интерфейс оператора для Rob Box: управление роботом, просмотр камер, голосовые сообщения и выполнение MCP-команд через Telegram-бот.
+Телеграм-бот оператора: чат с роботом, снимки с камер, пульт движения, рация. Одна нода — `telegram_node`, работает
+на Sound Pi (ADR-0159 PR-7; раньше на Vision Pi).
 
-## Описание
+LLM в боте нет: текст из чата уходит диалогу (`dialog_node`, телеграм-агент, ADR-0150 PR-12a), ответ возвращается в
+тот же чат.
 
-Пакет реализует Telegram-бота, работающего на Sound Pi (с ADR-0159 PR-7; раньше на Vision Pi), который соединяет Telegram Bot API с ROS 2 топиками. Оператор может отправлять текстовые команды, получать снимки с камер, запрашивать статус системы и управлять роботом движением через чат. Бот поддерживает LLM-диалог через MCP инструменты.
+## Кто исполняет команду
 
-## Ноды
+| Исполняет | Команды |
+|---|---|
+| Бот | `/photo`, `/photo_up`, `/photo_depth`, `/photo_map`, `/control` (пульт движения), `/say`, `/playvoice`, `/radio`, `/faces`, `/face`, `/avatar`, `/start`, `/help`, `/menu`, `/myid` |
+| Диалог (`dialog_node`) | обычный текст и голосовые, `/status`, `/goto`, `/waypoints`, `/stop`, `/pose`, `/volume`, `/animation`, `/sound`, `/map`, `/stopmusic`, `/clear`, кнопки «Статус», «Позиция», «Вейпоинты», «Стоп навиг.», «Громкость» — бот пересылает их текстом, ответ приходит в чат |
+| Супервизор-агент | `/cmd`; после `/operator on` — весь свободный текст чата |
 
-| Нода | Назначение |
-|------|-----------|
-| `telegram_node` | Главная нода: Telegram Bot API ↔ ROS 2 мост |
-| `mcp_bridge` | Вспомогательный компонент: выполнение MCP tool calls с таймаутом |
+Подсказки команд в приложении Telegram — `command_menu.py`.
+
+`/stop`, «Стоп навиг.», `/stopmusic` и `/clear` уходят не строкой команды, а словами, которые диалог узнаёт кодом, без
+модели (`chat_refs.py`, #7002, #7034): `/stop` останавливает движение и музыку, кнопка — только движение, `/stopmusic` —
+только музыку, `/clear` начинает разговор этого чата заново. Остальные команды диалога уходят строкой (`/status`),
+их разбирает модель.
+
+На команду, которой нет, бот в личке отвечает «Команды /… нет. Список — /help»; в группе молчит: она может быть
+обращена к другому боту.
 
 ## Топики
 
-### Подписывается
-
-| Топик | Тип | Описание |
-|-------|-----|---------|
-| `/camera/camera/color/image_raw/compressed` | `sensor_msgs/CompressedImage` | Фронтальная камера OAK-D |
-| `/camera/camera/depth/image_rect_raw/compressedDepth` | `sensor_msgs/CompressedImage` | Карта глубины OAK-D |
-| `/ceiling_camera/image_raw/compressed` | `sensor_msgs/CompressedImage` | Потолочная USB-камера |
-| `/rtabmap/grid_prob_map` | `nav_msgs/OccupancyGrid` | 2D SLAM карта |
-| `/mcp/result` | `std_msgs/String` | Результаты выполнения MCP инструментов |
-| `/mcp/tools` | `std_msgs/String` | Список доступных MCP инструментов |
-
 ### Публикует
 
-| Топик | Тип | Описание |
-|-------|-----|---------|
-| `/voice/speech/request` | `rob_box_dialog_msgs/SpeechRequest` | Реплика вслух (`/say`, агент `telegram`); итог - `SpeechEvent` |
-| `/cmd_vel_web` | `geometry_msgs/Twist` | Команды движения (приоритет 50 в twist-mux) |
-| `/mcp/execute` | `std_msgs/String` | Запросы на выполнение MCP инструментов |
+| Топик | Тип | Что |
+|---|---|---|
+| `/voice/stt/utterance` | `rob_box_dialog_msgs/Utterance` | Текст, распознанные голосовые и команды диалогу |
+| `/dialog/chat/stop` | `std_msgs/String` | «Стоп» идущему ходу чата |
+| `/cmd_vel_web` | `geometry_msgs/Twist` | Кнопки пульта (приоритет 50 в twist_mux) |
+| `/voice/speech/request` | `rob_box_dialog_msgs/SpeechRequest` | Реплика вслух: `/say`, `/playvoice` |
+| `/avatar/voice_in` | `audio_common_msgs/AudioData` | Рация: голос оператора в динамик |
+| `/voice/sound/stop` | `std_msgs/String` | Конец передачи рации |
+| `/avatar/command` | `std_msgs/String` | Команды супервизор-агенту |
+| `/teleop_heartbeat` | `rob_box_supervisor_msgs/TeleopHeartbeat` | Удержание руля; только `supervisor_mode: active` |
+
+### Подписан
+
+| Топик | Тип | Что |
+|---|---|---|
+| `/dialog/output` | `rob_box_dialog_msgs/DialogOutput` | Ответы телеграм-агента в чат |
+| `/voice/speech/event` | `rob_box_dialog_msgs/SpeechEvent` | Итог `/say`: прозвучало или нет |
+| `/avatar/command_result` | `std_msgs/String` | Ответ супервизор-агента |
+| `/avatar/state` | `std_msgs/String` | Кто держит руль и голос; только `supervisor_mode: active` |
+| `/rtabmap/grid_prob_map` | `nav_msgs/OccupancyGrid` | Карта для `/photo_map` |
+| `camera_topic`, `camera_depth_topic`, `camera_up_topic` | `sensor_msgs/CompressedImage` | Кадры — подписка только на время запроса фото |
+
+Сервисы: `/perception/people` и `/perception/observe/clip` (лица и клипы, Vision Pi), `/supervisor/execute`
+(`supervisor_mode: active`).
 
 ## Ход в чате: индикатор, «стоп», цитата
 
@@ -48,6 +67,10 @@ Telegram-интерфейс оператора для Rob Box: управлен�
 | просьба «стоп» | `std_msgs/String` `telegram:<chat_id>` в `/dialog/chat/stop` |
 | ответ на «стоп» | `DialogOutput kind=stopped`, фраза кода |
 
+«Стоп» словами («стоп», «стой», а также `/stop` и «Стоп навиг.») снимает те же ходы, что кнопка под индикатором, и
+сразу останавливает робота. Сама кнопка останавливает только ход: действие, которое он успел начать, робот
+доделает.
+
 Ответ уходит цитатой на сообщение человека, когда без неё непонятно, на что он: в группе всегда, в личном чате —
 если после вопроса человек написал что-то ещё. Сообщение «Клод …» — координатору: хода оно не начинает, и
 индикатор на него не включается.
@@ -57,29 +80,59 @@ Telegram-интерфейс оператора для Rob Box: управлен�
 (`sendMessageDraft`, `can_stop`) выключен: её показывают не все приложения. Включить для личных чатов —
 `TELEGRAM_DRAFT_INDICATOR=1` в окружении бота.
 
-## Параметры
+## Пульт движения
 
-| Параметр | По умолчанию | Описание |
-|----------|-------------|---------|
-| `TELEGRAM_BOT_TOKEN` | *(env var)* | Токен бота из BotFather |
-| `TELEGRAM_ALLOWED_USERS` | *(env var)* | Список разрешённых Telegram user_id через запятую |
+Одно нажатие — одна команда скорости, через `move_duration` секунд бот шлёт «стоп». Скорости кнопок — таблица
+`MOVE_VELOCITIES` в `keyboard_layouts.py` (до 0,2 м/с и 0,4 рад/с); `max_linear_speed` и `max_angular_speed` могут их
+только уменьшить. Больше 0,5 с в `move_duration` не действует: контроллер колёс сам тормозит без новых команд
+(`cmd_vel_timeout` в `docker/main/config/controllers/controller_manager.yaml`). Если руль держит другой клиент
+(оператор в очках), кнопка отвечает «Управление удерживает …» и ничего не публикует.
+
+## Настройки
+
+Параметры ноды — `docker/sound/config/telegram_bot/telegram_bot.yaml`:
+
+| Параметр | По умолчанию | Что |
+|---|---|---|
+| `max_linear_speed`, `max_angular_speed` | 0.3 м/с, 0.5 рад/с | Пределы кнопок пульта |
+| `move_duration` | 0.5 с | Сколько едет от одного нажатия |
+| `camera_topic`, `camera_depth_topic`, `camera_up_topic` | OAK-D, глубина OAK-D, потолочная | Откуда фото |
+| `camera_cache_ttl` | 5 с | Кадр старше — не отдавать |
+| `camera_wait_s`, `camera_linger_s` | 5 с, 10 с | Сколько ждать первый кадр и держать подписку после запроса |
+| `voice_stt_method` | `yandex` | `yandex` (запасной — Vosk на роботе) или `whisper` |
+| `voice_stt_language` | `ru-RU` | Язык распознавания |
+| `radio_max_duration_s`, `radio_max_bytes`, `radio_chunk_ms` | 30 с, 5 МиБ, 20 мс | Пределы рации |
+| `supervisor_mode` | `monitor` | `active` — руль и голос выдаёт супервизор |
+| `metrics_port` | 9101 | Метрики Prometheus |
+
+Переменные окружения — `docker/sound/.env.secrets` на роботе:
+
+| Переменная | Что |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Токен бота из BotFather; без него бот не запускается |
+| `TELEGRAM_ALLOWED_USERS` | Разрешённые **chat ID** через запятую (свой покажет `/myid`); пусто — бот отказывает всем |
+| `YANDEX_API_KEY`, `YANDEX_FOLDER_ID` | Распознавание голосовых |
+| `WHISPER_URL`, `WHISPER_API_KEY` | Распознавание при `voice_stt_method: whisper` |
+| `VOSK_MODEL_PATH` | Запасная модель, по умолчанию `/models/vosk-model-small-ru-0.22` |
+| `TELEGRAM_RICH_MESSAGES` | `0` — слать ответы без «богатой» разметки |
+| `TELEGRAM_DRAFT_INDICATOR` | `1` — черновик с родной кнопкой «стоп» в личных чатах |
 
 ## Запуск
 
-Запускается в Docker контейнере `telegram-bot` на Sound Pi:
+Контейнер `telegram-bot` на Sound Pi, сервис в `docker/sound/docker-compose.yaml`:
 
 ```bash
-# Статус
 docker logs telegram-bot -f
 
-# Перезапуск
-docker compose -f docker/vision/docker-compose.yaml restart telegram-bot
+# из каталога репозитория на Sound Pi
+docker compose -f docker/sound/docker-compose.yaml restart telegram-bot
 ```
 
-Токен бота задаётся через переменную окружения `TELEGRAM_BOT_TOKEN` в файле `docker/vision/.env`.
+Один токен — один работающий бот: второй экземпляр с тем же токеном получает от Telegram `409 Conflict`.
 
 ## Зависимости
 
-- `python-telegram-bot >= 20.0` (async API)
-- `rob_box_mcp_tools` (MCP инструменты для выполнения команд)
-- Sound Pi: `zenoh-router-sound` должен быть запущен до старта ноды
+- `python-telegram-bot` 21.x (async API);
+- пакеты репозитория `rob_box_dialog_msgs`, `rob_box_perception_msgs`, `rob_box_supervisor`,
+  `rob_box_supervisor_msgs`;
+- ядро диалога `rob_box_core` / `rob_box_dialog` (pip, пин — `docker/sound/telegram_bot/Dockerfile`).

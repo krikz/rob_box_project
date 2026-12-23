@@ -2166,7 +2166,7 @@ check_cycle() {  # $1=before_rfc3339
 check_patterns() {  # $1=before $2..=паттерны; until = $E2E_PATTERN_UNTIL
     local before="$1"; shift
     local until="${E2E_PATTERN_UNTIL:-}" logs pat rc=0
-    local grace="${E2E_PATTERN_GRACE_SEC:-0}" poll="${E2E_PATTERN_GRACE_POLL:-2}"
+    local grace="${E2E_PATTERN_GRACE_SEC:-0}" poll="${E2E_PATTERN_GRACE_POLL:-}"
     local grace_left=0 t0 now missing deadline=""
     # Дробь отбрасывается вниз: грейс 30.9 ждёт 30 с, не 31. Кривое значение
     # (пусто, буквы) -- 0: ждать не то, что написал автор, хуже, чем не ждать.
@@ -2175,8 +2175,17 @@ check_patterns() {  # $1=before $2..=паттерны; until = $E2E_PATTERN_UNTI
     case "$grace" in
         ''|*[!0-9]*) grace=0 ;;
     esac
+    # Каждый опрос -- ssh, docker logs за всё окно и строка в лог прогона.
+    # Строку восприятия ждём секунды -- опрос раз в 2 с; смену трека (n605,
+    # #4077) минутами -- раз в 10 с.
     case "$poll" in
-        ''|*[!0-9]*|0) poll=2 ;;
+        ''|*[!0-9]*|0)
+            if [ "$grace" -gt 60 ]; then
+                poll=10
+            else
+                poll=2
+            fi
+            ;;
     esac
     if [ "$grace" -gt 0 ]; then
         # Граница -- часы робота, как и timestamp'ы docker-лога (#5002).

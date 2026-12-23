@@ -3,7 +3,7 @@
 <package format="3">
   <name>rob_box_nav_common</name>
   <version>0.1.0</version>
-  <description>Navigation helpers shared by teleop guards, navigation tools and perception: FollowPath halt names and the zero twist (follow_path_halt), one-message-per-request subscription gate (message_gate), tf2 lookup adapter (tf_lookup). Moved out of rob_box_core (#4932): the dialog core does not use them.</description>
+  <description>Navigation helpers shared by teleop guards, navigation tools and perception: FollowPath halt names and the zero twist (follow_path_halt), cancelling every motion action for "stop" (motion_halt), one-message-per-request subscription gate (message_gate), tf2 lookup adapter (tf_lookup), /rtabmap/info statistics (rtabmap_stats). Moved out of rob_box_core (#4932): the dialog core does not use them.</description>
   <maintainer email="kukoreken@rob-box.local">krikz</maintainer>
   <license>MIT</license>
 

@@ -216,12 +216,12 @@ jobs:
             robot_port="${ROBBOX_SOUND_SSH_PORT:-2222}"
           fi
           for value in "$e2e_host" "$robot_host"; do
-            if ! printf '%s' "$value" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$'; then
+            if ! grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$' <<<"$value"; then
               echo "E2E_FATAL: адрес '$value' неверный" >&2
               exit 2
             fi
           done
-          if ! printf '%s' "$robot_port" | grep -Eq '^[0-9]{1,5}$'; then
+          if ! grep -Eq '^[0-9]{1,5}$' <<<"$robot_port"; then
             echo "E2E_FATAL: порт ssh Sound Pi '$robot_port' неверный" >&2
             exit 2
           fi
@@ -486,12 +486,12 @@ jobs:
           # Кем озвучивались команды — первым делом в лог шага: без этого
           # «FAIL synth» читался как баг робота, а не как мёртвый провайдер.
           echo "$OUT" | grep -E "^E2E_TTS_PROVIDER |TTS probe " || echo "ℹ️  TTS provider marker не найден (старый харнесс на 249?)"
-          if echo "$OUT" | grep -q "E2E_TTS_PROVIDER none"; then
+          if grep -q "E2E_TTS_PROVIDER none" <<<"$OUT"; then
             echo "❌ Ни один TTS-провайдер не синтезирует команды — это инфра, не робот."
           fi
-          if echo "$OUT" | grep -q "E2E_VERDICT PASS"; then
+          if grep -q "E2E_VERDICT PASS" <<<"$OUT"; then
             echo "✅ E2E PASS"
-          elif echo "$OUT" | grep -q "E2E_VERDICT FAIL"; then
+          elif grep -q "E2E_VERDICT FAIL" <<<"$OUT"; then
             echo "❌ E2E FAIL"
             exit 1
           else

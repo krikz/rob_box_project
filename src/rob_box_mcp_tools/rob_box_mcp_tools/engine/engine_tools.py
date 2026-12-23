@@ -71,11 +71,13 @@ from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
 from .score_library import ScoreLibrary, seed_plan, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
-from .session import SetMemory, SetSession, plan_source, write_track_file
+from .live_set import LiveConductor, LiveOrder, live_theme_s
+from .session import SetMemory, SetSession, deck_program, plan_source, write_track_file
 from .instrumental_order import InstrumentalOrder
 from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
-from .track_edit import LiveRecipe, TrackEditor, synth_title
+from .recipe import LiveRecipe
+from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
 from .theme_grounding import heard_theme, title_without_engine
 from .theme_links import Ask, ThemeLinks
@@ -141,13 +143,14 @@ def club_theme(text: str) -> str:
     """Тема одиночного трека: «сыграй (что-нибудь) на арфе» — заказ без названия, слова заказа и инструмента не тема
     (грамматика разобрала их в ``REQUEST_MUSIC`` с инструментом, ADR-0157 §3.1). Иначе — слова реплики без глаголов
     заказа и служебных слов (:func:`theme_grounding.heard_theme`, одно место, где тема выделяется из свободных слов)
-    и без названия движка («на синтезаторе», «на Ренардо» — путь, а не тема, #3960 п.2, #4070)."""
-    from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
+    и без названия движка («на синтезаторе», «на Ренардо» — путь, а не тема, #3960 п.2, #4070). В заказе какой-нибудь
+    музыки («что-нибудь бодрое под работу», «новый трек про космос») не тема и его родовые слова (#6997)."""
+    from rob_box_voice.core.media_command_grammar import MediaIntent, ORDER_WORDS, parse_media_command
 
     command = parse_media_command(text)
-    if command.intent is MediaIntent.REQUEST_MUSIC and command.instrument:
-        return command.name
-    return heard_theme(blank_engine(text))
+    if command.intent is not MediaIntent.REQUEST_MUSIC:
+        return heard_theme(blank_engine(text))
+    return command.name if command.instrument else heard_theme(blank_engine(text), ORDER_WORDS)
 
 
 def asks_more(heard_text: Optional[str]) -> bool:
@@ -523,6 +526,14 @@ class DjSetTool(MCPTool):
         self.gen_sets: Any = None
         #: Громкость музыки по словам заказа («сет потише»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
+        #: Клок и деки Renardo (``RenardoAdapter``) для живого сета (#6949): ставит ``mcp_server``; нет — трек сета
+        #: звучит, как собран.
+        self.adapter: Any = None
+        #: Публикатор ``/voice/music/code`` (#6949 Ж4: код живого сета на мостике и в шлеме): ставит ``mcp_server``.
+        self.publish_code: Optional[Callable[[str], None]] = None
+        #: Правка играющего (#4029, #6949): рецепты своих синт-треков — сета, заказа и подложки — у одного редактора.
+        self.editor = TrackEditor(owner, log=lambda: self.node.get_logger() if self.node is not None else _LOG,
+                                  restyle=partial(restyle_set, self), follow=partial(follow_edit, self))
 
     @property
     def name(self) -> str:
@@ -705,10 +716,14 @@ class DjSetTool(MCPTool):
         materials = self.plan_materials(plan, logger)
         self._facts = self._transition_lines(persona, logger, self._missing)
         box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
-        base = plan_source(box.current, self._memory, materials)
+        base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter),  # #6949 Ж2
+                           build=self.editor.build)  # что человек поправил в сете, держится и в следующих треках
         self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
-        session = SetSession(self._owner, lambda no, deck: box.compose_mark(base(no, deck), no), set_id=set_id,
-                             bpm=plan.bpm, logger=logger, on_track_started=box.on_started,
+        live = LiveConductor(self._owner, self.adapter, self.editor.variant,
+                             lambda track, deck: deck_program(track, deck, False), logger=logger,
+                             publish=self.publish_code, set_id=set_id)  # #6949: смены и код на мостик
+        session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
+                             set_id=set_id, bpm=plan.bpm, logger=logger, on_track_started=live.started(box.on_started),
                              dj={"theme": theme, "persona": persona, "style": plan.style, "source": SOURCE_SYNTH},
                              tracks_dir=self._tracks_dir, tracks=length)
         result = session.start()
@@ -716,7 +731,7 @@ class DjSetTool(MCPTool):
         self._last = self._session or self._last
         reasoner = None
         if self._session is not None:  # звук уже поставлен seeded-планом; LLM — в фоне (§4.8)
-            self._last_dj = (theme, persona)
+            self._last_dj, self.editor.live = (theme, persona), live
             reasoner = self._reasoner.request(set_id, theme, plan, lambda ref: (box.apply(ref), session.replan()))
         return noted({**result, "theme": theme, "style": plan.style, "genre": plan.genre,
                       "theme_source": profile.source, "seed": set_seed, "tracks": length, "reasoner": reasoner},
@@ -793,6 +808,14 @@ def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
     return {**result, "ok": bool(result.get("ok"))}
 
 
+def follow_edit(dj: DjSetTool, set_id: str, bpm: int) -> None:
+    """Правка человека встала в трек сета ``set_id`` (``track_edit.Follow``): сет — дальше в темпе ``bpm``, следующий
+    трек — заново, уже с правкой. Одиночный трек или другой сет — ничего."""
+    session = dj._session  # noqa: SLF001 — идущий сет
+    if session is not None and session.set_id == set_id:
+        session.retempo(bpm)
+
+
 class RequestMusicTool(MCPTool):
     """«Поставь клубный трек» v2: один club-трек из ``compose``/``render``, без LLM на пути звука."""
 
@@ -834,8 +857,10 @@ class RequestMusicTool(MCPTool):
         self.backing: Optional[BackingDeck] = None
         #: Громкость музыки по словам заказа («только негромко»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
-        #: Правка играющего (#4029): рецепты своих синт-треков (трек и подложка) — тул ``edit_music``.
-        self.editor = TrackEditor(owner, log=self._log, restyle=partial(restyle_set, dj))  # «помягче» под сетом
+        #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949).
+        self.editor: TrackEditor = dj.editor
+        #: Живой свой синт-трек заказа (#6949): вариации по фразам, правка человека держится и в них.
+        self.live = LiveOrder(owner, dj, render, logger=self._log())
         # кавер пьесы (ADR-0158 PR-4): ``cover`` — gen.cover.CoverMaker; нет — кавер-кандидатов нет
         self._cover = PieceCover(cover, speak, self._log) if cover is not None else None
         self._tracks_dir = tracks_dir or None  # модели сыгранных пьес, как у треков сета (I24)
@@ -945,16 +970,23 @@ class RequestMusicTool(MCPTool):
         staged.update(engine_facts(ask))  # движок трека — в снимок плеера: «ускорь» под ним наследует его (#4013)
         program, once, row, model = unstage(staged)
         self._dj.close_set("request_music")  # деку снимаем только под собранный заказ
+        held = bridge or gen_failed == "pending"
+        live = live_candidate(program, staged, piece, held)  # #6949: свой синт-трек живёт
         # мост ожидания генерации (кавер — PR-4, песня — PR-7) держит звук до результата (BridgeHold, PR-8)
-        result, hold = play_bridged(self, program, staged, (model, once), bridge or gen_failed == "pending")
+        result, hold = play_bridged(self, program, staged, (model, once), held)
         if result.get("ok"):
-            self._started(row, model)
+            self._started(row, model, live)
             if bridge:  # мост звучит — кавер в фоне встанет вместо него кроссфейдом
                 self._cover.start(route, model, hold)
         return tool_result(result, what)
 
-    def _started(self, row: Mapping[str, Any], model: Any) -> None:
-        """Заказ зазвучал: пьеса — в память свежести, модель трека — в каталог моделей (I24)."""
+    def _started(self, row: Mapping[str, Any], model: Any, live: Optional[Tuple[str, Any]] = None) -> None:
+        """Заказ зазвучал: пьеса — в память свежести, модель трека — в каталог моделей (I24); свой синт-трек
+        (``live`` — ``track_id`` и модель) — живой: вариации по фразам по кругу формы (#6949)."""
+        if live is not None:
+            self.live.start(live[0], live[1], self.editor)
+        else:
+            self.live.stop()
         if row:
             self._pieces.memory.remember(row)
         if model is not None and self._tracks_dir:
@@ -1024,8 +1056,7 @@ class RequestMusicTool(MCPTool):
         try:
             recipe = LiveRecipe(plan, track_no, self._melodies(profile.hook_ids), self._dj.plan_materials(plan),
                                 lead and lead.synth, "A", label)
-            model = compose(plan, track_no, melodies=recipe.melodies, deck="A", materials=recipe.materials,
-                            lead_synth=recipe.lead_synth)
+            model = recipe.model()
             program = render(model, "A")
         except Exception as exc:  # noqa: BLE001 — отказ громкий (I25), звука нет
             return self._owner.reject(f"{plan.set_id}:{track_no:02d}:A", "compose_error",
@@ -1204,8 +1235,9 @@ class GenerateMusicTool(MCPTool):
 class EditMusicTool(MCPTool):
     """«Сделай бит потяжелее», «ускорь», «добавь баса» (#4029): правка ИГРАЮЩЕЙ музыки, а не заказ новой. Виды правки
     решает код по словам реплики хода (``knowledge.TRACK_EDITS``), слот ``change`` — только когда слова их не
-    называют; свой синт-трек и бит выступления меняются на ближайшем такте (``engine.track_edit``), готовая запись,
-    пьеса и сет — честный отказ кодом с предложением. Фраза исхода — ``message`` результата."""
+    называют; свой синт-трек, трек синтез-сета (#6949) и бит выступления меняются на ближайшем такте
+    (``engine.track_edit``), готовая запись, пьеса и сет из записей — честный отказ кодом с предложением. Фраза
+    исхода — ``message`` результата."""
 
     event_source = "inproc:player_owner"
 
@@ -1384,6 +1416,13 @@ def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
 def is_bridge(route: Route, cover: Any) -> bool:
     """Путь — кавер пьесы, и исполнитель кавера есть: синтез пьесы играет мостом (ADR-0158 PR-4)."""
     return route.kind == GENERATE and gen_kind(route.id) == "cover" and route.work is not None and cover is not None
+
+
+def live_candidate(program: Any, staged: Mapping[str, Any], piece: Any, held: bool) -> Optional[Tuple[str, Any]]:
+    """Свой синт-трек заказа для живых смен (#6949): ``track_id`` программы и модель трека (``bridge_model`` сборки
+    трека стиля); пьеса (``piece``), мост ожидания генерации (``held``) и кэш — без смен."""
+    model = staged.get("bridge_model")
+    return (program.track_id, model) if piece is None and not held and model is not None else None
 
 
 def unstage(staged: Dict[str, Any]) -> Tuple[Any, bool, Dict[str, Any], Any]:

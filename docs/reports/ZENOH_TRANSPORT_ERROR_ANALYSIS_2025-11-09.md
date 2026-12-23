@@ -550,7 +550,7 @@ sshpass -p 'open' ssh ros2@10.1.1.20 'cd ~/rob_box_project/docker/main && docker
 ## 🔗 Связанные документы
 
 - [SYSTEM_OVERVIEW.md](../architecture/SYSTEM_OVERVIEW.md) - Общая архитектура
-- [SOFTWARE.md](../architecture/SOFTWARE.md) - Zenoh middleware
+- [NETWORK_TOPOLOGY.md](../architecture/NETWORK_TOPOLOGY.md) - Роутеры Zenoh
 - [DOCKER_STANDARDS.md](../development/DOCKER_STANDARDS.md) - Правила конфигураций
 
 ---

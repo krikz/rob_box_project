@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+<!--
+  Человек для стенда слежения (#6080): столб, который идёт перед роботом. Ставит его sim.launch.py при SIM_PERSON=x,y,
+  ведёт rob_box_sim.follow_bench скоростью через VelocityControl (docker/sim/run_follow_bench.sh).
+
+  Только visual: gpu_lidar меряет видимую геометрию, его видят и карты Nav2, и сторож близости. Коллизии нет: столб,
+  который ведёт плагин, сдвинул бы робота, а касание стенд считает по геометрии (rob_box_sim.follow_metrics).
+  Радиус и темы - в rob_box_sim/walking_person.py, согласие сверяет tests/unit/sim/test_sim_person.py.
+-->
+<sdf version="1.10">
+  <model name="person">
+    <link name="body">
+      <pose>0 0 0.86 0 0 0</pose>
+      <!-- Без коллизии пол столб не держит: висит в сантиметре над ним. -->
+      <gravity>false</gravity>
+      <inertial>
+        <mass>70</mass>
+        <inertia>
+          <ixx>17.6</ixx>
+          <iyy>17.6</iyy>
+          <izz>1.4</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <visual name="body">
+        <geometry>
+          <cylinder>
+            <radius>0.2</radius>
+            <length>1.7</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.8 0.4 0.1 1</ambient>
+          <diffuse>0.8 0.4 0.1 1</diffuse>
+        </material>
+      </visual>
+    </link>
+    <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl"/>
+    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+      <odom_frame>sim_world</odom_frame>
+      <robot_base_frame>person</robot_base_frame>
+      <odom_topic>/model/person/odom</odom_topic>
+      <odom_publish_frequency>20</odom_publish_frequency>
+      <dimensions>3</dimensions>
+    </plugin>
+  </model>
+</sdf>

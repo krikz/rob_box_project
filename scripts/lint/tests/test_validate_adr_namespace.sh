@@ -273,7 +273,7 @@ G_DIR="$WORK/G"
 setup_repo "$G_DIR"
 OUT_G="$(run_validate "$G_DIR")"
 RC_G=$?
-if [ "$RC_G" -ne 0 ] || ! printf '%s' "$OUT_G" | grep -q '^validate_adr_namespace:'; then
+if [ "$RC_G" -ne 0 ] || ! grep -q '^validate_adr_namespace:' <<<"$OUT_G"; then
     fail_count=$((fail_count + 1))
     fail_log="${fail_log}FAIL [G: pipefail-no-silent-exit]: expected rc=0 + clean stdout на пустом diff.
   rc=$RC_G

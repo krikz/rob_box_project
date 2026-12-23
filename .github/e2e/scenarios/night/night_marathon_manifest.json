@@ -28,21 +28,21 @@
     },
     {
       "act": "2b",
-      "title": "Переспрос личности",
+      "title": "Узнавание без переспроса",
       "stability": "new-unproven",
       "steps": 10,
       "scenario_file": ".github/e2e/scenarios/night/night_marathon_act2b_identity_question_v1.json",
       "acceptance_file": ".github/e2e/scenarios/night/night_marathon_act2b_identity_question_acceptance_v1.json",
-      "_manual_not_generated": "issue #2809 -- этот акт НЕ входит в SSoT gen_night_marathon.py. Перегенерация манифеста скриптом ЗАТРЁТ эту запись -- см. \"generated_by\" в самом файле сценария."
+      "_manual_not_generated": "рукописный акт (#2809): файл сценария генератор не пишет, эту запись манифеста вносит из MANUAL_ACTS -- заголовок и число шагов правьте и там"
     },
     {
       "act": "2c",
-      "title": "Вы разные люди?",
+      "title": "Один голос — одна личность",
       "stability": "new-unproven",
       "steps": 3,
       "scenario_file": ".github/e2e/scenarios/night/night_marathon_act2c_voice_conflict_question_v1.json",
       "acceptance_file": ".github/e2e/scenarios/night/night_marathon_act2c_voice_conflict_question_acceptance_v1.json",
-      "_manual_not_generated": "issue #2828 -- этот акт НЕ входит в SSoT gen_night_marathon.py. Перегенерация манифеста скриптом ЗАТРЁТ эту запись -- см. \"generated_by\" в самом файле сценария."
+      "_manual_not_generated": "рукописный акт (#2828): файл сценария генератор не пишет, эту запись манифеста вносит из MANUAL_ACTS -- заголовок и число шагов правьте и там"
     },
     {
       "act": 3,

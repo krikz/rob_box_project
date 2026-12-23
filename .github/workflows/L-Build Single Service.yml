@@ -4,13 +4,10 @@ name: "L: Build Single Service"
 # Позволяет оперативно собрать конкретный образ без сборки всех сервисов
 #
 # ВАЖНО: список `service` ниже (per pi_type) и `case "$SERVICE"` в job
-# `prepare` обязаны оставаться зеркалом сервисов, которые собирает
-# сервисами docker/build-manifest.yaml (pis.main/sound/vision), которые
-# собирает "L: Build Pi Services". Если там появляется новый сервис — добавь
-# сюда соответствующий пункт в choice-список И ветку case, иначе пересборка
-# этого сервиса в одиночку невозможна и разработчик вынужден гонять
-# весь набор из ~11 сервисов ради одной правки (см. docs/guides/
-# SINGLE_SERVICE_BUILD.md — держи список сервисов там тоже синхронным).
+# `prepare` — зеркало сервисов docker/build-manifest.yaml
+# (pis.main/sound/vision), которые собирает "L: Build Pi Services". Появился
+# новый сервис — добавь пункт в choice-список И ветку case, иначе собрать его
+# в одиночку нельзя. Зеркало держит scripts/ci/tests/test_service_manifest_sync.py.
 # Особое внимание: имя тега (IMAGE_NAME) должно совпадать с именем
 # компонента, которое ждёт deploy (docker/<pi>/docker-compose.yaml
 # image: ...:<component>-${ROS_DISTRO}-<tag>), а не с container_name —

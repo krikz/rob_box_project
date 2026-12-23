@@ -324,6 +324,10 @@ class Mon(Node):
                     f"gt_x={gt[0]:.3f} gt_y={gt[1]:.3f} gt_yaw={gt[2]:.1f}",
                     flush=True,
                 )
+            self.on_pose(sim, pose, gt)
+
+    def on_pose(self, sim, pose, gt):
+        """Крючок наследника на каждый замер строки MAP: поза карты (None — её нет) и истина, (x, y, yaw°)."""
 
     def on_fb(self, fb):
         r = getattr(fb.feedback, "number_of_recoveries", None)
@@ -489,8 +493,12 @@ def run_lane(n, cl, name, poses, timeout, stop=None):
     ``number_of_poses_remaining``: пройденную точку убирает RemovePassedGoals (navigate_through_poses.xml,
     радиус 0.35 м), последнюю — только успех. Сколько пройдено, считает ``GoalOutcome.from_route``.
     """
+    from nav_msgs.msg import Goals  # не на уровне модуля - как Path выше
+
     g = NavigateThroughPoses.Goal()
-    g.poses = [_pose(*p) for p in poses]
+    # Nav2 1.5 (#6302): поле poses - nav_msgs/Goals. Список вместо него роняет процесс проверкой в C, без исключения.
+    g.poses = Goals(goals=[_pose(*p) for p in poses])
+    g.poses.header.frame_id = MAP_FRAME
     n.poses_remaining = len(poses)
     target = "[" + " ".join(f"({x},{y},{yaw})" for x, y, yaw in poses) + "]"
     result, em, _accept = _send(n, cl, name, g, target, poses[-1], timeout, stop)

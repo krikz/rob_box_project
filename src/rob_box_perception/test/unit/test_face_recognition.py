@@ -34,21 +34,14 @@
       краем кадра (живой пример — запись без единого глаза), или с
       низким общим покрытием запроса, отбраковывается ДО эмбеддера
       причиной ``'clipped'``; пороги настраиваемы.
-  12. Ворота резкости (issue #2774): sharpness() теперь ещё и порог
-      "пускать/не пускать", а не только слагаемое скоринга в
-      ``face_tracker`` — смазанный кроп отбраковывается причиной
-      ``'blurry'``; отдельно проверено, что при недоступном cv2 (как
-      сигнализирует ``crop_brightness_contrast`` -> ``None``) ворота
-      резкости открываются вместе с яркостью/контрастом, а не ложно
-      бракуют по sharpness()==0.0.
-  13. Выравнивание по landmark'ам (issue #2773, контракт с соседним
-      PR): при наличии ``det['landmarks']`` эмбеддер получает результат
-      ``align_face`` (заглушка через monkeypatch — реальной функции на
-      момент написания этих тестов может не быть, см. отчёт), а снимок
-      встречи — обычный ``crop_face``; при ``landmarks=None``, при
-      ``align_face is None`` (модуль соседа не готов), при возврате
-      ``None`` или при исключении внутри неё — фолбек на ``crop_face``,
-      виден в ``align_fallback_total``.
+  12. Выравнивание по точкам лица (issue #2773): при наличии
+      ``det['landmarks']`` эмбеддер получает результат ``align_face``, а
+      снимок встречи — обычный ``crop_face``; при ``landmarks=None``, при
+      возврате ``None`` или при исключении внутри неё — фолбек на
+      ``crop_face``, виден в ``align_fallback_total``.
+
+По каким пикселям и с какими порогами решают ворота качества (яркость,
+контраст, резкость, «деталь») — ``test_face_quality.py``.
 """
 
 from __future__ import annotations
@@ -180,7 +173,7 @@ def make_frame(size: int = 200) -> np.ndarray:
 
     Раньше это был чистый чёрный кадр (``np.zeros``) — годился, пока
     ``FaceRecognizer`` не смотрел в пиксели кропа вообще. После ворот
-    качества кропа (issue #2749, ``_crop_quality_ok``) чёрный кроп
+    качества кропа (issue #2749) чёрный кроп
     отбраковывается ПО ЗАМЫСЛУ (это и есть фильтруемый случай) — чёрный
     кадр как "нейтральный" фикстур больше не годится, иначе он ломает
     все тесты, не имеющие отношения к воротам качества.
@@ -929,7 +922,7 @@ def test_stats_survives_store_stats_exception():
 # почти чёрный) — ArcFace на таком входе стабильно отдавал один и тот же
 # вырожденный эмбеддинг, и в базу легла запись из 130 "встреч" с попарной
 # близостью эмбеддингов 0.90+ (настоящий человек в той же базе — 0.17-0.81).
-# Ворота ``_crop_quality_ok`` ловят это ДО эмбеддера, на живом numpy-массиве
+# Ворота ``face_quality.judge`` ловят это ДО эмбеддера, на живом numpy-массиве
 # кропа, не трогая границу ``FaceStore`` (ADR-0123 §5).
 
 def test_black_crop_rejected_before_embedder():
@@ -1195,104 +1188,19 @@ def test_crop_geometry_thresholds_are_configurable():
 
 
 # ============================================================================
-# 12. Ворота резкости (issue #2774): смазанный кроп отбраковывается
+# 12. Выравнивание по точкам лица (issue #2773)
 # ============================================================================
 #
-# sharpness() уже считалась (variance-of-Laplacian), но раньше входила
-# только слагаемым в скоринг "лучшего кадра трека" (face_tracker.py).
-# Теперь она же — отдельные ворота "пускать/не пускать" ДО эмбеддера.
-# Смоделировать честный размытый (но не чёрный и не плоский) кроп через
-# заглушку sharpness() — реальный cv2.Laplacian недоступен/нестабилен как
-# фикстура, а гейт должен реагировать именно на ЗНАЧЕНИЕ sharpness(),
-# что и проверяется через monkeypatch модульной функции.
-
-def test_blurry_crop_rejected_before_embedder(monkeypatch):
-    pytest.importorskip('cv2')  # без cv2 пиксельные ворота открыты (degraded)
-    embedder = FakeEmbedder()
-    store = FakeStore()
-    rec = FaceRecognizer(embedder=embedder, store=store, min_sharpness=100.0)
-    frame = make_frame()  # яркий/контрастный шумный кадр — проходит все, кроме резкости
-
-    monkeypatch.setattr(face_recognition_mod, 'sharpness', lambda crop: 5.0)
-
-    dets = [make_detection(w=0.5, h=0.5)]
-    rec.process(dets, frame, now=0.0)
-
-    assert embedder.embed_calls == [], 'смазанный кроп не должен доезжать до ArcFace'
-    s = rec.stats()
-    assert s['crop_rejected_by_reason']['blurry'] == 1
-    assert s['crop_rejected_by_reason']['dark'] == 0
-    assert s['crop_rejected_by_reason']['flat'] == 0
-
-
-def test_sharp_crop_not_rejected_by_sharpness_gate(monkeypatch):
-    embedder = FakeEmbedder()
-    store = FakeStore()
-    rec = FaceRecognizer(embedder=embedder, store=store, min_sharpness=100.0)
-    frame = make_frame()
-
-    monkeypatch.setattr(face_recognition_mod, 'sharpness', lambda crop: 999.0)
-
-    dets = [make_detection(w=0.5, h=0.5)]
-    rec.process(dets, frame, now=0.0)
-
-    assert embedder.embed_calls == [1]
-    assert rec.stats()['crop_rejected_by_reason']['blurry'] == 0
-
-
-def test_sharpness_gate_configurable_via_min_sharpness(monkeypatch):
-    embedder = FakeEmbedder()
-    store = FakeStore()
-    rec = FaceRecognizer(embedder=embedder, store=store, min_sharpness=0.0)
-    frame = make_frame()
-
-    monkeypatch.setattr(face_recognition_mod, 'sharpness', lambda crop: 0.0)
-
-    dets = [make_detection(w=0.5, h=0.5)]
-    rec.process(dets, frame, now=0.0)
-
-    assert embedder.embed_calls == [1], 'min_sharpness=0.0 — ворота резкости открыты даже на sharpness=0'
-
-
-def test_pixel_quality_gates_bypassed_together_when_cv2_unavailable(monkeypatch):
-    """Если crop_brightness_contrast не может посчитать метрики (cv2
-    недоступен, см. её докстринг), ворота резкости ТОЖЕ обязаны открыться,
-    а не упасть в 'blurry' по ложному sharpness()==0.0 сигналу (docstring
-    ``_pixel_quality_reject_reason``: обе функции делят один и тот же
-    ленивый импорт cv2, единственный надёжный сигнал его отсутствия —
-    None от crop_brightness_contrast).
-    """
-    embedder = FakeEmbedder()
-    store = FakeStore()
-    rec = FaceRecognizer(embedder=embedder, store=store, min_sharpness=100.0)
-    frame = make_black_frame()  # был бы отбракован по mean, если бы метрики считались
-
-    monkeypatch.setattr(face_recognition_mod, 'crop_brightness_contrast', lambda crop: None)
-    monkeypatch.setattr(face_recognition_mod, 'sharpness', lambda crop: 0.0)
-
-    dets = [make_detection(w=0.5, h=0.5)]
-    rec.process(dets, frame, now=0.0)
-
-    assert embedder.embed_calls == [1], 'cv2 недоступен -> все пиксельные ворота открыты, не эмбеддить нечего лучше'
-    assert rec.stats()['crop_rejected_total'] == 0
-
-
-# ============================================================================
-# 13. Выравнивание по landmark'ам (issue #2773) — контракт с соседним агентом
-# ============================================================================
-#
-# align_face живёт в face_embedding.py и на момент написания этих тестов
-# может быть ещё не реализована параллельным агентом — поэтому здесь
-# ВЕЗДЕ подставляется заглушка через monkeypatch модульного имени
-# face_recognition_mod.align_face, а не настоящая функция. Сквозной
-# прогон с настоящим align_face этими тестами НЕ подтверждён (см. отчёт).
+# ``face_recognition_mod.align_face`` здесь подменена: проверяется, что с её
+# ответом делает узнавание. Сама функция — ``test_face_embedding.py``, она же
+# на кадре с воротами качества — ``test_face_quality.py``.
 
 def test_landmarks_present_embedder_gets_aligned_crop_store_gets_plain_crop(monkeypatch):
     """Контракт issue #2773/#2774: при наличии landmarks эмбеддер получает
     выровненный кроп (то, что вернула align_face), а FaceStore/снимок
     встречи — обычный прямоугольный кроп crop_face, НЕ выровненный квадрат.
     """
-    aligned_sentinel = np.full((112, 112, 3), 42, dtype=np.uint8)
+    aligned_sentinel = make_frame(size=112)  # пёстрый: ворота качества его пропускают
 
     def fake_align_face(frame_rgb, landmarks, *, output_size=112):
         assert landmarks == _landmarks()
@@ -1333,8 +1241,8 @@ def test_landmarks_present_embedder_gets_aligned_crop_store_gets_plain_crop(monk
     assert any(np.array_equal(c, aligned_sentinel) for c in received_crops if c is not None)
 
     # Снимок встречи (JPEG для FaceStore) получил ДРУГОЙ массив — не
-    # aligned_sentinel и не его форму 112x112x3 со значением 42 — то есть
-    # прошёл через crop_face, а не через align_face.
+    # aligned_sentinel, то есть прошёл через crop_face, а не через
+    # align_face.
     assert store.record_encounter_calls, 'встреча обязана была записаться'
     assert encode_jpeg_calls, 'снимок встречи обязан был закодироваться'
     for snap_input in encode_jpeg_calls:
@@ -1371,27 +1279,6 @@ def test_landmarks_none_falls_back_to_crop_face_and_counts_metric(monkeypatch):
 
     assert calls['count'] == 0, 'align_face не должна вызываться без landmarks'
     assert embedder.embed_calls == [1], 'фолбек на crop_face всё равно должен дойти до ArcFace'
-    s = rec.stats()
-    assert s['align_fallback_total'] == 1
-    assert s['align_used_total'] == 0
-
-
-def test_align_face_unavailable_module_level_falls_back(monkeypatch):
-    """Контракт устойчивого импорта: align_face is None (соседний агент ещё
-    не дописал face_embedding.py) -> всегда фолбек, без исключений.
-    """
-    monkeypatch.setattr(face_recognition_mod, 'align_face', None)
-
-    embedder = FakeEmbedder()
-    store = FakeStore()
-    rec = FaceRecognizer(embedder=embedder, store=store)
-    frame = make_frame()
-
-    dets = [make_detection(w=0.5, h=0.5)]
-    dets[0]['landmarks'] = [0.1] * 10
-    rec.process(dets, frame, now=0.0)
-
-    assert embedder.embed_calls == [1]
     s = rec.stats()
     assert s['align_fallback_total'] == 1
     assert s['align_used_total'] == 0

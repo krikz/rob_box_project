@@ -105,7 +105,7 @@ OAK-D ─► /camera/camera/color/image_raw ──────┐
 ### 2.4 Глубина через шов «Взгляд» (ADR-0104)
 
 - `Frame` получил необязательные поля `depth_mm` (HxW uint16, мм, выровнена по RGB), `intrinsics` (fx, fy, cx, cy) и `depth_status`. По умолчанию — `None/None/no_depth_stream`: `CeilingCameraSource` и `StubSource` глубины не имеют и так и говорят.
-- `OakDSource` дополнительно подписан на `/camera/camera/depth/image_rect_raw` (`sensor_msgs/Image`, `16UC1`/`mono16`) и `/camera/camera/color/camera_info`. Держит 8 последних depth-сообщений; к RGB-кадру прикладывается ближайшее по stamp, если `|Δt| ≤ depth_sync_tolerance_sec` (по умолчанию 0.15 с — при 5 fps соседние кадры идут через 0.2 с). Если depth пришёл **после** своего RGB, связывание повторяется при его приходе (только для статусов `no_depth_stream`/`depth_out_of_sync` — остальное новым depth не лечится, а декод 1280×720 стоит CPU). `message_filters` не нужен.
+- `OakDSource` дополнительно подписан на `/camera/camera/depth/image_rect_raw` (`sensor_msgs/Image`, `16UC1`/`mono16`) и `/camera/camera/color/camera_info`. Держит 8 последних depth-сообщений; к RGB-кадру прикладывается ближайшее по stamp, если `|Δt| ≤ depth_sync_tolerance_sec` (по умолчанию 0.15 с — при 5 fps соседние кадры идут через 0.2 с). Если depth пришёл **после** своего RGB, связывание повторяется при его приходе (только для статусов `no_depth_stream`/`depth_out_of_sync` — остальное новым depth не лечится, а декод 1280×720 стоит CPU). `message_filters` не нужен. *22.12.2026 пересмотрено: очередь 2, кадр и глубину узел берёт сам — §10.*
 - Размер depth ≠ размер RGB → `depth_size_mismatch` (выравнивание сломано — не масштабируем молча). Размер из `camera_info` ≠ размер RGB → `camera_info_size_mismatch`.
 - **TF на Vision Pi не подключается** (ADR-0130 §2.11): наблюдения уезжают в optical frame, перевод в `base_link`/`odom`/`map` — у трекера на Main Pi (этап 2), где живут TF, лидар и карта. Это уточняет строку §7 «→ `base_link`/`map`»: этап 1 доводит наблюдение до optical frame, преобразование — этап 2.
 - Параметры ноды (и launch/YAML/скрипты, как у `output_topic`): `observation_topic` (`/perception/observations`), `depth_enabled` (`true`; `false` — рычаг, если глубина съест CPU: подписки нет, все наблюдения с `no_depth_stream`), `depth_sync_tolerance_sec` (`0.15`).
@@ -203,7 +203,7 @@ OAK-D ─► /camera/camera/color/image_raw ──────┐
    **Решение:** `depth.i_low_bandwidth: false` в `docker/vision/config/oak-d/oak_d_config.yaml` (RGB остаётся `true`). Потребители `compressedDepth` (`quest_node`, `telegram_node`) не зависят от режима: это плагин `image_transport` на том же издателе (`img_pub.cpp`: выбор издателя — по `i_publish_compressed`/IPC, не по `i_low_bandwidth`), их раскраска нормирует по перцентилям 2/98, от масштаба не зависит. **Цена не замерена:** CPU контейнера `oak-d` ~75–81 % ядра по трём сэмплам `docker stats` против 64.6 % в раннем 10-минутном замере в других условиях; Vision Pi 79.6 °C, load1 ~10. Корректный A/B по нагрузке — открыт.
 3. **Межпайный TF (ADR-0130 §8 п.5)** — *пересмотрено 03.11.2026, см. §9: TF на Vision Pi виден, перевод в `base_link`/`map` сделан на Vision Pi; ниже — исходный текст.* Переносится на этап 2: трекер будет искать `base_link ← <optical frame>` на Main Pi по `header.stamp` наблюдения; задержка TF и расхождение часов (chrony — этап 0) там и замеряются. Реальный `frame_id` RGB-кадра OAK-D с `i_publish_tf_from_calibration: false` и то, есть ли для него статический TF в URDF, **не проверены** — трекеру этапа 2 он нужен.
 4. **Покадровое сходство лица.** Нужно ли `candidate_similarity` на каждом кадре (одна строка в `_annotate_identities` — но это файл логики узнавания, этапы 3–4), или трекеру хватит `candidate_id` + сходства на Встрече?
-5. **Задержка depth относительно RGB** и уместность допуска 0.15 с — не замерены. Метрики доли статусов (`ok` / `depth_out_of_sync` / …) в Prometheus этим PR не добавляются; первая проверка на роботе — `ros2 topic echo /perception/observations --field position_status`.
+5. **Задержка depth относительно RGB** и уместность допуска 0.15 с — не замерены. Метрики доли статусов (`ok` / `depth_out_of_sync` / …) в Prometheus этим PR не добавляются; первая проверка на роботе — `ros2 topic echo /perception/observations --field position_status`. *Замерено 22.12.2026, §10: глубина приходит на 8–66 мс раньше своего кадра, допуск подходит.*
 6. **Разрыв статического аудита — только у `tools/architecture_audit.py`.** Он берёт лишь литеральные имена топиков и не видит топики, имя которых приходит из параметра (`self.output_topic`, `self.observation_topic`) или атрибута класса (`OakDSource.depth_topic`), поэтому этот PR даёт в нём 0 новых находок, хотя по сути добавляет publisher без подписчика. Гейт `scripts/lint/seam_without_consumer.py` (ADR-0021, #2118) имя из параметра резолвит и шов видит — поэтому `/perception/observations` внесён в `scripts/lint/seam_allowlist.json` с пометкой «ВРЕМЕННО» до этапа 2 (§3). Стоит ли учить `architecture_audit.py` дефолтам `declare_parameter` (например, по образцу резолва в `seam_without_consumer.py`) — отдельная задача.
 
 ---
@@ -232,12 +232,32 @@ ADR-0130 §10.1 (сверка 03.11) отметил строку этапа 1 «
 
 - `Observation.msg` дополнен хвостом: `position_base_link`, `base_link_status`, `position_map`, `map_status`. Точка в optical frame (`position`, `header.frame_id`) не меняется.
 - Трансформ ищется на `header.stamp` КАДРА. Сначала `can_transform` на latest без ожидания: нет цепочки (нет `map`, лежит RTAB-Map) → `no_transform` сразу, кадр не задерживается. Цепочка есть → `lookup_transform` на stamp с таймаутом `tf_timeout_sec` (0.05 с); не дождались → `transform_stale`. Трансформ на другой момент вместо момента кадра не подставляется. Невалидная глубина → `no_position`; выключено/нет tf2 → `tf_disabled` (WARN при старте). Точка NaN×3, когда статус не `ok`.
-- TF слушает отдельная нода `transform_listener_impl_*` со своим потоком (`TransformListener(buffer, None, spin_thread=True)`), чтобы ожидание с таймаутом не стояло в однопоточном executor'е основной ноды.
+- TF слушает отдельная нода `transform_listener_impl_*` со своим потоком (`TransformListener(buffer, None, spin_thread=True)`), чтобы ожидание с таймаутом не стояло в однопоточном executor'е основной ноды. *22.12.2026 пересмотрено: отдельной ноды нет — §10.*
 - Кэш на (frame_id, stamp): детекции одного кадра ищут TF один раз на фрейм.
 - Рычаг: `tf_enabled` в `hailo_models.yaml` (оба узла) / `TF_ENABLED` в ENV.
 
 **Почему не на Main Pi (как предполагал §5).** Довод §5 был «тащить TF-буфер через Zenoh на Vision Pi ради того, что трекер всё равно делает на Main Pi». Трекера (этап 2) нет, потребителей у топика нет (ADR-0130 §10.1); точка в `base_link` нужна уже сейчас — safety stop ADR-0089 Phase 1 и сам трекер получают готовые координаты робота. Перевод на стороне потребителя потребовал бы ещё одну ноду на Main Pi и ещё один топик без потребителя. Цена — подписка на `/tf` на Vision Pi; не замерена, рычаг `tf_enabled: false`.
 
-**Потребитель.** По-прежнему нет: `/perception/observations` остаётся в `scripts/lint/seam_allowlist.json` («ВРЕМЕННО» до этапа 2). Новых топиков этот раздел не добавляет; новые поля проверяются тестами (`test_observation_frames.py`, `test_vision_hailo_observation.py`), фиктивного подписчика не заводим (§3).
+**Потребитель.** По-прежнему нет: `/perception/observations` остаётся в `scripts/lint/seam_allowlist.json` («ВРЕМЕННО» до этапа 2). Новых топиков этот раздел не добавляет; новые поля проверяются тестами (`test_observation_frames.py`, `test_vision_hailo_observation.py`), фиктивного подписчика не заводим (§3). *22.12.2026: читатели есть — подъезд к человеку и предмету (`approach.py`, `follow.py`), журнал встреч (`face_sightings_node.py`), «что видишь» (`observe_node.py`); запись в `seam_allowlist.json` убрана.*
 
 **Не проверено:** colcon build с расширенным `.msg` и пересборка образов (меняется IDL — пересобираются все образы с `rob_box_perception_msgs`); работа под настоящим `rclpy`/`tf2_ros`; на роботе — статусы в живых наблюдениях, задержка, CPU.
+
+---
+
+## 10. Поправка 22.12.2026: кадр, глубина и `/tf` — по требованию (#6925)
+
+**Замер.** Vision Pi, Lyrical, одноразовый контейнер рядом с живыми узлами, только приём без инференса, доля одного ядра на узел. Обычные подписки (кадр 2.8 МБ и глубина 1.8 МБ по 5 Гц, `/tf` ≈125 сообщений/с в узле `transform_listener_impl_*`) — 37.9 %. Те же темы по требованию — 16 %, из них ≈10 % — приёмные потоки zenoh: они работают при любой схеме. Живьём до правки `vision_face` занимал 47.8 % ядра, `vision_hailo` — 37.1 % (`top -H`, набор №11).
+
+**Решение.**
+
+- Подписки детектора (`utils/pull_subscription.py`) стоят в группе-воротах `rob_box_core.message_gate` (#5301), которую никто не открывает. Исполнитель их не разбирает: сообщения ждут нераспакованными в очереди rmw, лишнее вытесняется. `_tick` (2 Гц) сам берёт самый свежий кадр; таймера `_poll_gaze` 20 Гц больше нет.
+- Глубина — очередь 2 вместо буфера на 8 (§2.4). Она приходит на 8–66 мс (медиана ≈40) раньше своего кадра; штампы пары расходятся на 1.4–1.7 мс, соседних кадров — на 200 мс. Опоздавшую глубину приложит следующий вопрос, если нового кадра к нему ещё нет.
+- TF — `utils/pull_tf.PullTfBuffer`: `tf2_ros.Buffer`, который разбирает накопленный `/tf` перед ответом. Отдельного узла и потока из §9 нет: `lookup_transform` с таймаутом спрашивает буфер каждые 20 мс, и каждый вопрос забирает пришедшее, поэтому ждать можно прямо в таймере.
+
+**Что изменилось для потребителя.** Поля и темы прежние. История `/tf` между вопросами — последние 512 сообщений (≈4 с): звено, которое перестали издавать раньше первого вопроса, даёт `no_transform`, а не `transform_stale`.
+
+**Ограничение.** Исполнитель обязан спрашивать `can_execute` группы. `SingleThreadedExecutor` и `MultiThreadedExecutor` спрашивают, `rclpy.experimental.EventsExecutor` — нет (проверено на Lyrical): под ним узел упадёт на первом сообщении с понятной ошибкой, а не ослепнет молча.
+
+**Отвергнуто.** Ленивая распаковка при прежних подписках: экономит ≈3.4 % ядра, потому что платим за приём и пробуждения, а не за декод. Перевод точки на Main Pi: §9. Один процесс на оба детектора и общая память для кадров — отдельные шаги, поверх этого.
+
+**Проверка.** `test_pull_subscription_6925.py` — настоящие rclpy и tf2; `test_gaze_depth.py`, `test_vision_hailo_observation.py` — логика. Нагрузка на роботе после выкатки — в #6925.

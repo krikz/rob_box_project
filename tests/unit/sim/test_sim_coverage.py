@@ -1,5 +1,6 @@
 """Обход покрытием (#4560): план полос (coverage_plan) и метрика (coverage_metric) без ROS."""
 
+import json
 import math
 
 import numpy as np
@@ -9,11 +10,14 @@ from rob_box_sim.coverage_metric import (
     coverage_result,
     covered_mask,
     densify,
+    main,
+    parse_map_log,
     parse_track_log,
     plan_track,
     run_summary,
 )
 from rob_box_sim.coverage_plan import (
+    WAYPOINT_STEP_M,
     coverage_space,
     decompose,
     default_erosion,
@@ -21,8 +25,10 @@ from rob_box_sim.coverage_plan import (
     plan_coverage,
     plan_summary,
     row_runs,
+    save_grid_npz,
 )
 from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Footprint, signed_distance
+from rob_box_sim.loc_metrics import error_stats
 from rob_box_sim.map_check import OccupancyGrid
 
 RES = 0.05
@@ -212,11 +218,16 @@ def test_short_lanes_dropped_and_counted():
 def test_waypoint_step_adds_mid_poses():
     grid = grid_from_boxes(0, 0, 10, 2, [])
     space = coverage_space(grid, (1.0, 1.0))
-    plain = plan_coverage(space, axis="x")
-    dense = plan_coverage(space, axis="x", waypoint_step_m=2.0)
+    plain = plan_coverage(space, axis="x", waypoint_step_m=0.0)
+    dense = plan_coverage(space, axis="x")
     assert {p.kind for p in plain.poses} == {"start", "end"}
     assert "mid" in {p.kind for p in dense.poses}
     assert len(dense.poses) > len(plain.poses)
+    # полосы те же, и время то же: на точке посреди полосы робот не останавливается
+    assert dense.lanes == plain.lanes
+    assert dense.time_estimate_s() == pytest.approx(plain.time_estimate_s())
+    lane = [p.x for p in dense.poses if (p.cell, p.lane) == (dense.poses[0].cell, dense.poses[0].lane)]
+    assert max(abs(b - a) for a, b in zip(lane, lane[1:])) <= WAYPOINT_STEP_M + RES
 
 
 def test_depot_like_plan():
@@ -276,6 +287,33 @@ def test_parse_track_log_route_format():
     ]
 
 
+#: Строки MAP — как их пишет route.py: до первой цели локализация ещё сходится, курс — в градусах.
+MAP_LOG = """\
+12:00:00.100 MAP sim=1.00 x=3.000 y=0.000 yaw=0.0 gt_x=0.000 gt_y=0.000 gt_yaw=0.0
+12:00:00.200 GOAL_START L0000_c0l0 target=[(1.0,0.0,0.0)] sim=1.10 frame=-1 gt=(0.0, 0.0, 0.0)
+12:00:00.300 TRACK sim=1.20 x=0.000 y=0.000 yaw=0.0
+12:00:00.300 MAP sim=1.20 x=0.030 y=-0.040 yaw=179.0 gt_x=0.000 gt_y=0.000 gt_yaw=-179.0
+12:00:00.500 MAP sim=1.40 x=none y=none yaw=none gt_x=0.100 gt_y=0.000 gt_yaw=0.0
+"""
+
+
+def test_parse_map_log_starts_with_the_first_goal():
+    samples = parse_map_log(MAP_LOG.splitlines())
+    assert [s.t for s in samples] == [1.20, 1.40]  # 3 м мимо до первой цели в ошибку обхода не идут
+    assert samples[0].truth == (0.0, 0.0, pytest.approx(math.radians(-179.0)))
+    assert samples[0].estimate == (0.03, -0.04, pytest.approx(math.radians(179.0)))
+    assert samples[1].estimate is None and samples[1].truth[0] == 0.1
+
+
+def test_cli_reports_pose_error(tmp_path, capsys):
+    grid = grid_from_boxes(-2, -2, 3, 2, [])
+    save_grid_npz(grid, tmp_path / "map.npz")
+    (tmp_path / "coverage.log").write_text(MAP_LOG, encoding="utf-8")
+    assert main([str(tmp_path / "map.npz"), str(tmp_path / "coverage.log"), "--out", str(tmp_path / "c.png")]) == 0
+    pose = json.loads(capsys.readouterr().out)["pose"]
+    assert (pose["samples"], pose["missing"], pose["max_m"], pose["yaw_max_deg"]) == (1, 1, 0.05, 2.0)
+
+
 def test_run_summary_is_built_from_outcomes():
     grid = grid_from_boxes(0, 0, 4, 4, [])
     space = coverage_space(grid, (1.0, 1.0))
@@ -289,7 +327,8 @@ def test_run_summary_is_built_from_outcomes():
     ]
     line = run_summary(outcomes, cov, 123.45, "5_failures_in_row")
     assert line.startswith(
-        "COVERAGE_DONE goals=5 succeeded=2 skipped=2 (ABORTED=1, TIMEOUT=1) not_sent=1 poses=5 poses_passed=2 "
+        "COVERAGE_DONE goals=5 succeeded=2 skipped=2 (ABORTED=1, TIMEOUT=1) not_sent=1 outside_tolerance=0 "
+        "poses=5 poses_passed=2 "
     )
     assert "stop=5_failures_in_row interrupted=no" in line
     assert "em_episodes=3" in line and "sim_s=123.5" in line and "coverage=100.0%" in line
@@ -323,6 +362,30 @@ def test_run_summary_marks_interrupted_and_counts_route_statuses():
     assert "succeeded=1 skipped=2 (ABORTED=1, INTERRUPTED=1) not_sent=1" in line
     assert "stop=interrupted_SIGINT interrupted=yes" in line
     assert "STATUS_" not in line
+
+
+def test_outside_tolerance_is_reached_not_skipped():
+    """Nav2 доехал, истина в 0.257 м при допуске чекера 0.25 — цель не «пропущена», и её позы пройдены."""
+    outcomes = [
+        GoalOutcome.from_route("L0", "OUTSIDE_TOLERANCE", poses=2, remaining=1),
+        GoalOutcome.from_route("L1", "TIMEOUT", poses=2, remaining=1),
+    ]
+    assert [(o.reached, o.succeeded, o.passed) for o in outcomes] == [(True, False, 2), (False, False, 1)]
+    space = coverage_space(grid_from_boxes(0, 0, 4, 4, []), (1.0, 1.0))
+    line = run_summary(outcomes, coverage_result(space, np.zeros_like(space.free)), 1.0)
+    assert "goals=2 succeeded=0 skipped=1 (TIMEOUT=1) not_sent=0 outside_tolerance=1 poses=4 poses_passed=3" in line
+
+
+def test_run_summary_ends_with_pose_error():
+    space = coverage_space(grid_from_boxes(0, 0, 4, 4, []), (1.0, 1.0))
+    cov = coverage_result(space, np.zeros_like(space.free))
+    line = run_summary([], cov, 1.0, pose=error_stats(parse_map_log(MAP_LOG.splitlines())))
+    assert line.endswith(
+        " pose_err_mean_m=0.050 pose_err_p95_m=0.050 pose_err_max_m=0.050 pose_yaw_p95_deg=2.0 "
+        "pose_yaw_max_deg=2.0 pose_samples=1 pose_missing=1"
+    )
+    assert "pose_err_mean_m=n/a" in run_summary([], cov, 1.0, pose=error_stats([]))
+    assert "pose_" not in run_summary([], cov, 1.0)
 
 
 def test_motion_stats_counts_moving_time_and_skips_gaps():

@@ -9,6 +9,7 @@ from rob_box_sim.loc_metrics import (
     Sample,
     Tolerance,
     converged_at,
+    error_stats,
     estimate_jumps,
     kidnap_time,
     pose_error,
@@ -107,6 +108,29 @@ def test_no_kidnap_is_none():
 
 def test_empty_run():
     assert run_metrics([]) == {"samples": 0}
+
+
+def test_error_stats_mean_p95_max_and_yaw():
+    """100 замеров: 90 с ошибкой 0.02 м и 1°, 10 — 0.30 м и −6°. p95 — из хвоста, знак курса не важен."""
+    good = [Sample(float(t), (0.0, 0.0, 0.0), (0.02, 0.0, math.radians(1.0))) for t in range(90)]
+    bad = [Sample(float(t), (0.0, 0.0, 0.0), (0.0, 0.30, math.radians(-6.0))) for t in range(90, 100)]
+    assert error_stats(good + bad) == {
+        "samples": 100,
+        "missing": 0,
+        "mean_m": 0.048,
+        "p95_m": 0.3,
+        "max_m": 0.3,
+        "yaw_p95_deg": 6.0,
+        "yaw_max_deg": 6.0,
+    }
+    assert error_stats(good)["p95_m"] == 0.02
+
+
+def test_error_stats_without_pairs_is_none_not_zero():
+    s = [Sample(0.0, (0.0, 0.0, 0.0), None), Sample(1.0, None, (0.0, 0.0, 0.0)), Sample(2.0, (1.0, 0.0, 0.0), None)]
+    stats = error_stats(s)
+    assert (stats["samples"], stats["missing"]) == (0, 2)
+    assert {stats[k] for k in ("mean_m", "p95_m", "max_m", "yaw_p95_deg", "yaw_max_deg")} == {None}
 
 
 def test_summary_markdown_dash_for_none():

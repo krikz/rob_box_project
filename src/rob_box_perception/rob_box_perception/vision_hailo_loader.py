@@ -1156,9 +1156,15 @@ def frame_clear(events: Iterable[Dict[str, Any]]) -> bool:
     return True
 
 
-def empty_frame_event(source_camera: str) -> Dict[str, Any]:
-    """Факт «кадр пуст» для сна лица. Не детекция: бокса нет, в Observation не идёт."""
+def empty_frame_event(source_camera: str, *, absent: str, sec: int, nanosec: int) -> Dict[str, Any]:
+    """Факт «кадр пуст». Не детекция: бокса нет, в Observation не идёт.
+
+    ``absent`` — кого искали и не нашли: ``person`` (vision_hailo) или ``face`` (vision_face).
+    ``sec``/``nanosec`` — stamp кадра, тот же, что у его ``VisionEvent``.
+    """
     return {
+        'absent': absent,
+        'stamp': {'sec': int(sec), 'nanosec': int(nanosec)},
         'source_camera': source_camera,
         'event_type': EMPTY_FRAME_EVENT_TYPE,
         'class_name': '',

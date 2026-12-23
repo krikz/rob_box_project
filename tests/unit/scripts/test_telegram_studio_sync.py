@@ -18,9 +18,12 @@ untracked-файлов студии, no-op на актуальном клоне 
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -725,3 +728,66 @@ def test_publisher_warns_when_a_tracked_queue_file_is_changed(studio: SimpleName
     assert done.returncode == 0, done.stdout + done.stderr
     assert "ВНИМАНИЕ" in done.stdout and "docs/channel/queue/014-from-develop.md" in done.stdout
     assert "status: posted" in path.read_text(encoding="utf-8"), "отметку публикатор не трогает"
+
+
+# ------------------------------------------------------------------ 10. агент чата за работой (#7045)
+
+
+@contextmanager
+def _agent_at_work(studio_env: SimpleNamespace, minutes_ago: int = 0):
+    """Агент чата держит свой замок, как studio_agent.at_work; задача начата ``minutes_ago`` минут назад."""
+    studio_env.state_dir.mkdir(parents=True, exist_ok=True)
+    path = studio_env.state_dir / "agent.lock"
+    with open(path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        started = time.time() - minutes_ago * 60
+        os.utime(path, (started, started))
+        yield
+
+
+def test_studio_code_waits_until_the_agent_finishes(studio: SimpleNamespace):
+    """#7045: перезапуск посреди задачи обрывал до 25 минут работы агента — обновление ждёт её конца."""
+    before = _git(studio.clone, "rev-parse", "HEAD")
+    expected = _commit_upstream(studio.seed, "scripts/telegram/studio_agent.py", "новый код\n", "fix(studio): agent")
+
+    with _agent_at_work(studio):
+        done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == before, "клон уехал бы без рестарта — новый код не загрузился бы"
+    assert _restarts(studio) == 0
+    state = _state(studio)
+    assert state["result"] == "agent-busy"
+    assert state["behind_after"] == 1
+
+    done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == expected
+    assert _restarts(studio) == 1
+    assert _state(studio)["result"] == "updated"
+
+
+def test_other_commits_do_not_wait_for_the_agent(studio: SimpleNamespace):
+    """Коммит без кода студии сервис не перезапускает — агенту он не мешает, клон обновляется сразу."""
+    expected = _commit_upstream(studio.seed, "src/rob_box_nav/x.py", "чужое\n", "fix(nav): x")
+
+    with _agent_at_work(studio):
+        done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == expected
+    assert _restarts(studio) == 0
+    assert _state(studio)["result"] == "updated"
+
+
+def test_a_hung_agent_does_not_stop_the_rollout(studio: SimpleNamespace):
+    """Задача дольше AGENT_BUSY_MIN минут — зависшая: ждать её значит не обновлять студию никогда."""
+    expected = _commit_upstream(studio.seed, "scripts/telegram/studio_agent.py", "новый код\n", "fix(studio): agent")
+
+    with _agent_at_work(studio, minutes_ago=120):
+        done = _run(studio.env)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _git(studio.clone, "rev-parse", "HEAD") == expected
+    assert _restarts(studio) == 1

@@ -87,6 +87,11 @@ class Footprint:
 # препятствие ниже этого не задевает корпус — такие коробки в зазор не идут.
 ROBOT_FOOTPRINT = Footprint(x_min=-0.3036, x_max=0.3064, y_min=-0.3025, y_max=0.3025)
 ROBOT_BODY_BOTTOM_Z = 0.109
+# Верх той же коробки: 0.1143 + 0.243 + 0.496 / 2.
+ROBOT_BODY_TOP_Z = 0.605
+# Плоскость лидара над полом в симе: 0.1143 + 0.4765 и ещё 0.025 — поднятый сенсор (на роботе — 0.591).
+# Единственный источник препятствий Nav2 — /scan: предмет целиком ниже этой плоскости для робота не существует.
+SIM_LIDAR_Z = 0.616
 
 
 def _rect_corners(pose: Pose2D, x0: float, x1: float, y0: float, y1: float) -> list[Point]:
@@ -129,7 +134,7 @@ def signed_distance(a: Sequence[Point], b: Sequence[Point]) -> float:
         a0, a1 = _project(a, axis)
         b0, b1 = _project(b, axis)
         overlap = min(a1, b1) - max(a0, b0)
-        if overlap <= 0:
+        if overlap < 0:
             break
         min_overlap = min(min_overlap, overlap)
     else:

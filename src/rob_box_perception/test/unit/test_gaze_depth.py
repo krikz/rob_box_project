@@ -8,10 +8,11 @@
   5. OakDSource со стаб-нодой и стаб-``sensor_msgs``: подписки на depth +
      camera_info, связывание по stamp (в т.ч. depth пришёл ПОЗЖЕ RGB),
      рассинхрон, несовпадение размеров, нет camera_info, depth выключен.
-  6. CeilingCameraSource/StubSource: глубины нет.
+  6. Сообщения ждут в очередях подписок, источник берёт их на вопрос (#6925):
+     из накопленных кадров нужен один, самый свежий.
+  7. CeilingCameraSource/StubSource: глубины нет.
 
-Реальная подписка ROS и реальные stamp OAK-D — не проверяются здесь
-(нужен робот; см. ADR-0138 «Что не проверено»).
+Живые подписки rclpy — ``test_pull_subscription_6925.py``.
 
 Запуск:
     python -m pytest src/rob_box_perception/test/unit/test_gaze_depth.py -q --no-cov
@@ -19,6 +20,7 @@
 
 from __future__ import annotations
 
+import collections
 import importlib
 import sys
 import types
@@ -39,6 +41,12 @@ gaze = importlib.import_module('rob_box_perception.gaze')
 geo = importlib.import_module('rob_box_perception.observation_geometry')
 
 W, H = 64, 36
+COLOR = '/camera/camera/color/image_raw'
+DEPTH = '/camera/camera/depth/image_rect_raw'
+INFO = '/camera/camera/color/camera_info'
+CEILING = '/ceiling_camera/image_raw/compressed'
+#: Группа, которую исполнитель не крутит; настоящую собирает ``pull_group``.
+GATE = object()
 
 
 # ---------- fakes -----------------------------------------------------------
@@ -82,24 +90,51 @@ class _Logger:
         pass
 
 
+class _Handle:
+    """Ручка подписки rclpy: очередь держит rmw, лишнее вытесняется."""
+
+    def __init__(self, depth: int) -> None:
+        self.queue = collections.deque(maxlen=depth)
+
+    def __enter__(self) -> '_Handle':
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        return None
+
+    def take_message(self, _msg_type, _raw):
+        return (self.queue.popleft(), {}) if self.queue else None
+
+
 class _FakeNode:
     def __init__(self) -> None:
         self.subs = {}
         self.destroyed = []
+        self.context = types.SimpleNamespace(ok=lambda: True)
 
-    def create_subscription(self, msg_type, topic, cb, qos):
-        self.subs[topic] = (msg_type, cb)
-        return topic
+    def create_subscription(self, msg_type, topic, callback, depth, *, callback_group):
+        # Кадры берёт источник, а не исполнитель: иначе тот отнимал бы их.
+        assert callback is gaze.never_called
+        assert callback_group is GATE
+        self.subs[topic] = types.SimpleNamespace(
+            topic=topic, msg_type=msg_type, raw=False, handle=_Handle(depth),
+        )
+        return self.subs[topic]
 
     def destroy_subscription(self, sub):
-        self.destroyed.append(sub)
+        self.destroyed.append(sub.topic)
 
     def get_logger(self):
         return _Logger()
 
+    def receive(self, topic, *messages):
+        """Пришло по сети: лежит в очереди подписки, узел ещё не спрашивал."""
+        self.subs[topic].handle.queue.extend(messages)
+
 
 @pytest.fixture
-def sensor_msgs_stub(monkeypatch):
+def ros_stub(monkeypatch):
+    """``sensor_msgs`` и ворота подписки — без ROS."""
     pkg = types.ModuleType('sensor_msgs')
     msg = types.ModuleType('sensor_msgs.msg')
     msg.Image = type('Image', (), {})
@@ -108,20 +143,25 @@ def sensor_msgs_stub(monkeypatch):
     pkg.msg = msg
     monkeypatch.setitem(sys.modules, 'sensor_msgs', pkg)
     monkeypatch.setitem(sys.modules, 'sensor_msgs.msg', msg)
-    return msg
+    monkeypatch.setattr(gaze, 'pull_group', lambda: GATE)
 
 
-def _frame(t: float, w: int = W, h: int = H):
-    return gaze.Frame(
-        rgb=np.zeros((h, w, 3), dtype=np.uint8), scale=1.0, pad_left=0,
-        pad_top=0, original_w=w, original_h=h,
-        frame_id='camera_color_optical_frame', stamp=t, source_name='oak_d',
-    )
+@pytest.fixture
+def node(ros_stub, monkeypatch):
+    """Нода источника; распаковка кадра — без cv2 и со счётом (``decoded``)."""
+    fake = _FakeNode()
+    fake.decoded = []
+
+    def decode(message):
+        fake.decoded.append(message)
+        return np.zeros((H, W, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(gaze, '_decode_image_msg_to_rgb', decode)
+    return fake
 
 
-def _oak(sensor_msgs_stub, **kwargs):
-    node = _FakeNode()
-    return gaze.OakDSource(node, **kwargs), node
+def _color_msg(t: float):
+    return types.SimpleNamespace(header=_Header(t))
 
 
 # ============================================================================
@@ -190,108 +230,127 @@ def test_intrinsics_from_camera_info_accepts_list_and_missing_k():
 # OakDSource
 # ============================================================================
 
-def test_oak_subscribes_depth_and_camera_info(sensor_msgs_stub):
-    src, node = _oak(sensor_msgs_stub)
-    assert set(node.subs) == {
-        '/camera/camera/color/image_raw',
-        '/camera/camera/depth/image_rect_raw',
-        '/camera/camera/color/camera_info',
-    }
+def test_oak_subscribes_depth_and_camera_info(node):
+    src = gaze.OakDSource(node)
+    assert set(node.subs) == {COLOR, DEPTH, INFO}
     src.stop()
     assert set(node.destroyed) == set(node.subs)
 
 
-def test_oak_depth_disabled_subscribes_only_rgb(sensor_msgs_stub):
-    src, node = _oak(sensor_msgs_stub, depth_enabled=False)
-    assert set(node.subs) == {'/camera/camera/color/image_raw'}
-    out = src._attach_depth(_frame(1.0))
-    assert out.depth_status == geo.STATUS_NO_DEPTH_STREAM
-    assert out.depth_mm is None
+def test_oak_depth_disabled_subscribes_only_rgb(node):
+    src = gaze.OakDSource(node, depth_enabled=False)
+    assert set(node.subs) == {COLOR}
+    node.receive(COLOR, _color_msg(1.0))
+    frame = src.poll_latest()
+    assert frame.depth_status == geo.STATUS_NO_DEPTH_STREAM
+    assert frame.depth_mm is None
+    src.stop()
+    assert node.destroyed == [COLOR]
 
 
-def test_oak_attaches_nearest_depth_and_intrinsics(sensor_msgs_stub):
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_camera_info(_info_msg())
-    src._on_depth(_depth_msg(9.8, 1000))
-    src._on_depth(_depth_msg(10.02, 2000))
-    out = src._attach_depth(_frame(10.0))
-    assert out.depth_status == geo.STATUS_OK
-    assert int(out.depth_mm[0, 0]) == 2000
-    assert out.intrinsics == (50.0, 50.0, W / 2.0, H / 2.0)
+def test_oak_attaches_nearest_depth_and_intrinsics(node):
+    src = gaze.OakDSource(node)
+    node.receive(INFO, _info_msg())
+    node.receive(DEPTH, _depth_msg(9.8, 1000), _depth_msg(10.02, 2000))
+    node.receive(COLOR, _color_msg(10.0))
+    frame = src.poll_latest()
+    assert frame.stamp == pytest.approx(10.0)
+    assert frame.frame_id == 'camera_color_optical_frame'
+    assert (frame.original_w, frame.original_h) == (W, H)
+    assert frame.depth_status == geo.STATUS_OK
+    assert int(frame.depth_mm[0, 0]) == 2000
+    assert frame.intrinsics == (50.0, 50.0, W / 2.0, H / 2.0)
 
 
-def test_oak_on_msg_attaches_depth(sensor_msgs_stub, monkeypatch):
-    """RGB-колбэк сам связывает кадр с глубиной (путь без cv2 подменён)."""
-    monkeypatch.setattr(
-        gaze, '_decode_image_msg_to_rgb',
-        lambda _m: np.zeros((H, W, 3), dtype=np.uint8),
-    )
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_camera_info(_info_msg())
-    src._on_depth(_depth_msg(5.0, 1700))
-    src._on_msg(types.SimpleNamespace(header=_Header(5.01)))
+def test_oak_next_depth_does_not_replace_the_pair(node):
+    """Глубина приходит раньше своего кадра: за парой уже лежит следующая."""
+    src = gaze.OakDSource(node)
+    node.receive(INFO, _info_msg())
+    node.receive(DEPTH, _depth_msg(4.8, 800), _depth_msg(5.0, 1000), _depth_msg(5.2, 1200))
+    node.receive(COLOR, _color_msg(5.0015))
     frame = src.poll_latest()
     assert frame.depth_status == geo.STATUS_OK
-    assert frame.stamp == pytest.approx(5.01)
-    assert frame.frame_id == 'camera_color_optical_frame'
+    assert int(frame.depth_mm[0, 0]) == 1000
 
 
-def test_oak_late_depth_is_attached_on_arrival(sensor_msgs_stub, monkeypatch):
-    """Depth пришёл ПОСЛЕ своего RGB — связывание повторяется."""
-    monkeypatch.setattr(
-        gaze, '_decode_image_msg_to_rgb',
-        lambda _m: np.zeros((H, W, 3), dtype=np.uint8),
-    )
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_camera_info(_info_msg())
-    src._on_msg(types.SimpleNamespace(header=_Header(7.0)))
-    assert src.poll_latest().depth_status == geo.STATUS_NO_DEPTH_STREAM
-    src._on_depth(_depth_msg(7.03, 900))
+def test_oak_decodes_only_the_newest_frame(node):
+    """Кадры между вопросами не распаковываются, повторный вопрос — тоже даром."""
+    src = gaze.OakDSource(node)
+    assert src.poll_latest() is None
+    node.receive(COLOR, *(_color_msg(t) for t in (1.0, 1.2, 1.4)))
+    assert node.decoded == []
     frame = src.poll_latest()
+    assert frame.stamp == pytest.approx(1.4)
+    assert src.poll_latest() is frame
+    assert len(node.decoded) == 1
+
+
+def test_oak_late_depth_is_attached_by_the_next_question(node):
+    """Depth пришёл ПОСЛЕ своего RGB — связывание повторяется."""
+    src = gaze.OakDSource(node)
+    node.receive(INFO, _info_msg())
+    node.receive(COLOR, _color_msg(7.0))
+    assert src.poll_latest().depth_status == geo.STATUS_NO_DEPTH_STREAM
+    node.receive(DEPTH, _depth_msg(7.03, 900))
+    frame = src.poll_latest()
+    assert frame.stamp == pytest.approx(7.0)
     assert frame.depth_status == geo.STATUS_OK
     assert int(frame.depth_mm[0, 0]) == 900
 
 
-def test_oak_depth_out_of_sync(sensor_msgs_stub):
-    src, _node = _oak(sensor_msgs_stub, depth_sync_tolerance_sec=0.15)
-    src._on_camera_info(_info_msg())
-    src._on_depth(_depth_msg(10.0))
-    out = src._attach_depth(_frame(10.2))
-    assert out.depth_status == geo.STATUS_DEPTH_OUT_OF_SYNC
-    assert out.depth_mm is None
+def test_oak_stopped_source_keeps_the_last_frame(node):
+    src = gaze.OakDSource(node)
+    node.receive(COLOR, _color_msg(1.0))
+    frame = src.poll_latest()
+    src.stop()
+    node.receive(COLOR, _color_msg(2.0))
+    assert src.poll_latest() is frame
 
 
-def test_oak_depth_size_mismatch(sensor_msgs_stub):
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_camera_info(_info_msg())
-    src._on_depth(_depth_msg(1.0, w=W // 2, h=H // 2))
-    out = src._attach_depth(_frame(1.0))
-    assert out.depth_status == geo.STATUS_DEPTH_SIZE_MISMATCH
-    assert out.depth_mm is None
+def test_oak_depth_out_of_sync(node):
+    src = gaze.OakDSource(node, depth_sync_tolerance_sec=0.15)
+    node.receive(INFO, _info_msg())
+    node.receive(DEPTH, _depth_msg(10.0))
+    node.receive(COLOR, _color_msg(10.2))
+    frame = src.poll_latest()
+    assert frame.depth_status == geo.STATUS_DEPTH_OUT_OF_SYNC
+    assert frame.depth_mm is None
 
 
-def test_oak_no_camera_info(sensor_msgs_stub):
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_depth(_depth_msg(1.0))
-    out = src._attach_depth(_frame(1.0))
-    assert out.depth_status == geo.STATUS_NO_CAMERA_INFO
-    assert out.intrinsics is None
+def test_oak_depth_size_mismatch(node):
+    src = gaze.OakDSource(node)
+    node.receive(INFO, _info_msg())
+    node.receive(DEPTH, _depth_msg(1.0, w=W // 2, h=H // 2))
+    node.receive(COLOR, _color_msg(1.0))
+    frame = src.poll_latest()
+    assert frame.depth_status == geo.STATUS_DEPTH_SIZE_MISMATCH
+    assert frame.depth_mm is None
 
 
-def test_oak_camera_info_size_mismatch(sensor_msgs_stub):
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_camera_info(_info_msg(w=W * 2, h=H * 2))
-    src._on_depth(_depth_msg(1.0))
-    out = src._attach_depth(_frame(1.0))
-    assert out.depth_status == geo.STATUS_CAMERA_INFO_SIZE_MISMATCH
+def test_oak_no_camera_info(node):
+    src = gaze.OakDSource(node)
+    node.receive(DEPTH, _depth_msg(1.0))
+    node.receive(COLOR, _color_msg(1.0))
+    frame = src.poll_latest()
+    assert frame.depth_status == geo.STATUS_NO_CAMERA_INFO
+    assert frame.intrinsics is None
 
 
-def test_oak_frame_with_depth_feeds_geometry(sensor_msgs_stub):
+def test_oak_camera_info_size_mismatch(node):
+    src = gaze.OakDSource(node)
+    node.receive(INFO, _info_msg(w=W * 2, h=H * 2))
+    node.receive(DEPTH, _depth_msg(1.0))
+    node.receive(COLOR, _color_msg(1.0))
+    assert src.poll_latest().depth_status == geo.STATUS_CAMERA_INFO_SIZE_MISMATCH
+
+
+def test_oak_frame_with_depth_feeds_geometry(node):
     """Сквозной путь шва: Frame с глубиной → estimate_position → 1.5 м."""
-    src, _node = _oak(sensor_msgs_stub)
-    src._on_camera_info(_info_msg())
-    src._on_depth(_depth_msg(3.0, 1500))
-    frame = src._attach_depth(_frame(3.0))
+    src = gaze.OakDSource(node)
+    node.receive(INFO, _info_msg())
+    node.receive(DEPTH, _depth_msg(3.0, 1500))
+    node.receive(COLOR, _color_msg(3.0))
+    frame = src.poll_latest()
     est = geo.estimate_position(
         frame.depth_mm, frame.intrinsics, (W / 2.0, H / 2.0, 10.0, 10.0),
         upstream_status=frame.depth_status,
@@ -304,18 +363,22 @@ def test_oak_frame_with_depth_feeds_geometry(sensor_msgs_stub):
 # Остальные источники — глубины нет
 # ============================================================================
 
-def test_ceiling_camera_has_no_depth(sensor_msgs_stub, monkeypatch):
+def test_ceiling_camera_has_no_depth(ros_stub, monkeypatch):
     monkeypatch.setattr(
         gaze, '_decode_compressed_to_rgb',
         lambda _d: np.zeros((H, W, 3), dtype=np.uint8),
     )
     node = _FakeNode()
     src = gaze.CeilingCameraSource(node)
-    assert set(node.subs) == {'/ceiling_camera/image_raw/compressed'}
-    src._on_msg(types.SimpleNamespace(header=_Header(1.0), data=b''))
+    assert set(node.subs) == {CEILING}
+    assert src.poll_latest() is None
+    node.receive(CEILING, *(types.SimpleNamespace(header=_Header(t), data=b'') for t in (1.0, 2.0)))
     frame = src.poll_latest()
+    assert frame.stamp == pytest.approx(2.0)
     assert frame.depth_mm is None
     assert frame.depth_status == geo.STATUS_NO_DEPTH_STREAM
+    src.stop()
+    assert node.destroyed == [CEILING]
 
 
 def test_stub_source_has_no_depth():

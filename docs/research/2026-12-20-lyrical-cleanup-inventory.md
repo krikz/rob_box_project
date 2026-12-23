@@ -127,27 +127,29 @@
 | `docker/build/scripts/push_to_local_registry.sh` | 2026-07-27 | 2 |
 | `docker/build/scripts/setup_buildx_with_apt_cache.sh` | 2025-10-26 | 0 **Исполнено:** #6818 |
 | `docker/build/scripts/update_and_restart.sh` | 2025-10-26 | 4 |
-| `docker/main/scripts/build_base_images.sh` | 2025-10-20 | 1 |
-| `docker/main/scripts/switch_version.sh` | 2026-07-27 | 1 |
-| `docker/scripts/power_help.sh` | 2025-10-10 | 1 |
-| `docker/scripts/setup_can0.sh` | 2026-07-24 | 0 |
-| `docker/vision/scripts/build_base_images.sh` | 2025-10-25 | 1 |
-| `docker/vision/scripts/setup_lidar.sh` | 2025-10-25 | 1 |
-| `docker/vision/scripts/switch_version.sh` | 2026-07-27 | 1 |
-| `scripts/diagnostics/check_lidar_orientation.py` | 2026-07-24 | 2 |
-| `scripts/diagnostics/diagnose_zenoh_port_conflict.sh` | 2026-01-17 | 2 |
-| `scripts/maintenance/analyze_stl_meshes.py` | 2026-01-17 | 1 |
-| `scripts/maintenance/audit_documentation.sh` | 2026-01-17 | 3 |
-| `scripts/maintenance/generate_apriltags.py` | 2026-07-24 | 2 |
-| `scripts/maintenance/reorganize_docs.sh` | 2026-01-17 | 1 |
-| `scripts/md_to_pdf.py` | 2026-02-19 | 1 |
+| `docker/main/scripts/build_base_images.sh` | 2025-10-20 | 1 **Исполнено:** #6559 |
+| `docker/main/scripts/switch_version.sh` | 2026-07-27 | 1 **Исполнено:** #6811 |
+| `docker/scripts/power_help.sh` | 2025-10-10 | 1 **Исполнено:** перенесён в `scripts/diagnostics/power/`, #6559 |
+| `docker/scripts/setup_can0.sh` | 2026-07-24 | 0 **Исполнено:** #6559 |
+| `docker/vision/scripts/build_base_images.sh` | 2025-10-25 | 1 **Исполнено:** #6566 |
+| `docker/vision/scripts/setup_lidar.sh` | 2025-10-25 | 1 **Исполнено:** #6566 |
+| `docker/vision/scripts/switch_version.sh` | 2026-07-27 | 1 **Исполнено:** #6830 |
+| `scripts/diagnostics/check_lidar_orientation.py` | 2026-07-24 | 2 **Исполнено (Юнга, 22.12):** удалён — разовая проверка поворота лидара 20.11.2025, ссылается на него только отчёт того дня |
+| `scripts/diagnostics/diagnose_zenoh_port_conflict.sh` | 2026-01-17 | 2 **Исполнено (Юнга, 22.12):** удалён вместе с руководством ноября 2025 — разбирали старый `listen` на `#iface=eth0`; роутер теперь слушает адрес из `ZENOH_LISTEN_IP` |
+| `scripts/maintenance/analyze_stl_meshes.py` | 2026-01-17 | 1 **Исполнено (Юнга, 22.12):** удалён — ищет меши в `scripts/FROM_FUSION_360/meshes`, которого нет, и выходит с ошибкой |
+| `scripts/maintenance/audit_documentation.sh` | 2026-01-17 | 3 **Исполнено (Юнга, 22.12):** удалён — на подложенной битой ссылке заканчивает «✅ Ссылки корректны» и кодом 0; ссылки проверяет `scripts/diagnostics/check_links.py` |
+| `scripts/maintenance/generate_apriltags.py` | 2026-07-24 | 2 **Исполнено (Юнга, 22.12):** удалён, «удаляй» — Сокол; картинки меток берём из `AprilRobotics/apriltag-imgs`, скрипт качал их же |
+| `scripts/maintenance/reorganize_docs.sh` | 2026-01-17 | 1 **Исполнено (Юнга, 22.12):** удалён — разовый перенос документов из корня, переносить нечего |
+| `scripts/md_to_pdf.py` | 2026-02-19 | 1 **Исполнено (Юнга, 22.12):** удалён — никто не зовёт, модуль `markdown` нигде не ставится, запуск падает на `import markdown` |
 | `scripts/testing/check_aec.py` | 2026-02-19 | 1 **Исполнено (Зуб, 22.12):** удалён — чтение трёх параметров AEC ReSpeaker руками; ReSpeaker проверяет строка 4 `docker/sound/scripts/trial_checks.sh` |
 | `scripts/testing/check_respeaker_devices.py` | 2026-02-19 | 1 **Исполнено (Зуб, 22.12):** удалён — список устройств PyAudio; устройство и индекс пишет `audio_node` при старте («Используется аудио устройство index=…», строка 4 4.3) |
 | `scripts/utils/fix_renardo_synthdef_conflicts.py` | 2026-02-28 | 1 **Исполнено (Зуб, 22.12):** удалён — чинил метки конфликта слияния в `.scd` старого `renardo_lib`; в образе голоса Lyrical `renardo_lib` 0.9.13, файлов с `<<<<<<<` — 0 |
-| `scripts/utils/view_wheel_front_right_filtered.py` | 2026-07-24 | 0 |
-| `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 |
+| `scripts/utils/view_wheel_front_right_filtered.py` | 2026-07-24 | 0 **Исполнено (Юнга, 22.12):** удалён — окно одной фары, ссылок нет; лицо публикует изменившиеся панели одним кадром с именами через запятую (`face_node.py:110`), а скрипт берёт только кадр с одним именем |
+| `scripts/visualization/visualize_animations.py` | 2026-07-24 | 2 **Исполнено (Юнга, 22.12):** удалён — ищет каталог PNG-анимаций, убранный в #3732; превью лица — `tools/led_face_lab/` |
 
 Ещё четыре без ссылок, но свежее: `scripts/ci/update-workflows.sh`, `scripts/ci/e2e/yts.py` (05.11.2026), `scripts/robot_dev/nav2_scan_drop_hist.sh`, `scripts/robot_dev/rtabmap_covariance_check.sh` (23.11.2026). **Исполнено (`scripts/robot_dev`, Зуб, 21.12):** #6824 — `nav2_scan_drop_hist.sh` (разбор лога для #5151) и `rtabmap_covariance_check.sh` (приёмка #5161) удалены: обе карточки закрыты 12.12, «удаляй» — Кузнец и Мотор (доска 21:42Z, 21:25Z). `scripts/ci/update-workflows.sh` — **Исполнено:** удалён, #6818.
+
+**Исполнено сверх таблицы (Юнга, 22.12):** удалены `scripts/testing/validate_zenoh_config.sh` и `validate_zenoh_namespace.sh`. Первый слабее теста `tests/unit/docker/test_common_zenoh_config.py`: чужой адрес в `connect` Vision или Main он пропускает, тест — нет. Второй ждёт на Vision контейнеры `lslidar` и `voice-assistant`, которые переехали на Main и Sound, а на Main не проверяет namespace вовсе.
 
 ### 4.3. Сломано и на Humble
 
@@ -157,7 +159,7 @@
 
 ### 4.4. Тесты, которые никто не запускает
 
-Измерено: workflow называют тесты этих каталогов по одному файлу, и пяти имён среди них нет — `scripts/robot_dev/tests/test_hotpatch.sh`, `scripts/hil/tests/test_created_rm.sh`, `scripts/e2e/tests/test_gh_dispatch_and_start_from.sh`, `scripts/setup/tests/test_setup_chuangong_defaults.py`, `scripts/setup/tests/clean_os/`. Решение владельца 05.11.2026 есть: такие тесты прогнать по одному, живые подключить к CI, мёртвые удалить. `test_hotpatch.sh` прогнан 19.12.2026 (22 проверки на вершине ветки, 35 — с PR #6437; все зелёные) — подключить; остальные четыре не запускал — хозяева разделов. **Исполнено 20.12.2026 (#6428):** `test_hotpatch.sh` подключён к `G: Lint Code` (job «Shell Scripts»), 37 проверок зелёные.
+Измерено: workflow называют тесты этих каталогов по одному файлу, и пяти имён среди них нет — `scripts/robot_dev/tests/test_hotpatch.sh`, `scripts/hil/tests/test_created_rm.sh`, `scripts/e2e/tests/test_gh_dispatch_and_start_from.sh`, `scripts/setup/tests/test_setup_chuangong_defaults.py`, `scripts/setup/tests/clean_os/`. Решение владельца 05.11.2026 есть: такие тесты прогнать по одному, живые подключить к CI, мёртвые удалить. `test_hotpatch.sh` прогнан 19.12.2026 (22 проверки на вершине ветки, 35 — с PR #6437; все зелёные) — подключить; остальные четыре не запускал — хозяева разделов. **Исполнено 20.12.2026 (#6428):** `test_hotpatch.sh` подключён к `G: Lint Code` (job «Shell Scripts»), 37 проверок зелёные. **Исполнено (Юнга, 22.12):** удалены ручные пробы, которые ничего не проверяют: сборка образов (`scripts/testing/test_docker_builds.sh`, `test_docker_local_arm64.sh`, `test_docker_smoke.sh`, `validate_dockerfiles.sh`, `scripts/build/quick_docker_test.sh` и руководство `docs/development/LOCAL_BUILD.md` — вместо них `make build`), эхо (`scripts/testing/test_echo_cancellation.py`) и порядок диодов фары (`scripts/testing/test_snake_alignment.py`). **Исполнено (Юнга, 22.12):** остальные тесты подключены: `test_created_rm.sh`, `test_gh_dispatch_and_start_from.sh`, `test_setup_chuangong_defaults.py` и ещё три, которых в этом списке не было, — `scripts/ci/tests/test_push_image_versions.sh`, `scripts/lint/tests/test_validate_adr_namespace.sh`, `scripts/testing/test_e2e_pattern_grace_window.sh`; все шесть зелёные. `clean_os/` — не тест, а прогон установки платы в контейнере с systemd и сетью, его запускают руками. Новый тест вне `src/`, который CI не запускает, роняет `scripts/lint/script_test_wiring.py`.
 
 **Срез 3, 20.12.2026 (#6650):** `src/rob_box_voice/test/test_yaml_param_consistency.py` — сторож #1004 «каждый ключ YAML объявлен узлом» — не собирается вовсе: `src/rob_box_voice/test/conftest.py` исключает все `test/test_*.py` верхнего уровня (`collect_ignore_glob`), а `pytest.ini` пакета берёт только `test/unit`. Без прогона он сгнил: на `feature/lyrical` @ `79c781570` — 5 падений, все ложные: `sound_answer_clip_dir` узел `sound_node` объявляет через константу `core/sound_answer.py:CLIP_DIR_PARAM`, `voice_state_file` — помощник `core/voice_owner.py:139`, а тест ищет только литерал в файле узла; ещё один ждал давно удалённый `voice_assistant.yaml`. #6650 убрал проверки копии пакета (3 падения), осталось 2 ложных. Что сделать: перенести в `test/unit` и научить видеть объявления через константы и помощников — Зуб, ревью Баюна. **Исполнено:** #6687 — файл в `test/unit/core/`, разбор через `ast` видит константы и помощников пакета, 15 проверок зелёные.
 
@@ -511,22 +513,22 @@
 | `docs/guides/MIGRATION_APRILTAG_INTEGRATION.md` | 3 | теги 3 | 74, 75, 76 |
 | `docs/guides/MINIMAX_TTS_GETTING_STARTED.md` | 3 | окружение ROS 3 | 31, 188, 226 |
 | `docs/guides/NAV2_SETUP.md` | 2 | теги 2 | 186, 309 |
-| `docs/guides/SINGLE_SERVICE_BUILD.md` | 5 | теги 5 | 243, 244, 245, 321, 337 |
+| `docs/guides/SINGLE_SERVICE_BUILD.md` | 5 | теги 5 | 243, 244, 245, 321, 337 **Исполнено (Юнга, 22.12):** удалён, живое — в `docs/CI_CD_PIPELINE.md` |
 | `docs/guides/TROUBLESHOOTING.md` | 1 | окружение ROS 1 | 268 |
 | `docs/guides/ceiling-camera-calibration.md` | 2 | окружение ROS 2 | 108, 149 |
-| `docs/architecture/SOFTWARE.md` | 8 | теги 7, окружение ROS 1 | 562, 568, 575, 581, 587, 603, 610, 690 |
-| `docs/architecture/SYSTEM_OVERVIEW.md` | 1 | теги 1 | 507 |
+| `docs/architecture/SOFTWARE.md` | 8 | теги 7, окружение ROS 1 | 562, 568, 575, 581, 587, 603, 610, 690. **Исполнено (Юнга, 22.12):** удалён, состояние октября 2025; живое — в `SYSTEM_OVERVIEW.md` |
+| `docs/architecture/SYSTEM_OVERVIEW.md` | 1 | теги 1 | 507. **Исполнено (Юнга, 22.12):** переписан |
 | `docs/architecture/nav2-sigill-static-analysis.md` | 4 | окружение ROS 3, теги 1 | 15, 23, 24, 30 |
 | `docs/architecture/ros2-audio-contract-spec.md` | 1 | окружение ROS 1 | 386 |
 | `docs/architecture/tts-picker-ros-path.md` | 1 | прочее 1 | 272 |
-| `docs/deployment/DEPLOYMENT_WORKFLOW.md` | 9 | теги 8, окружение ROS 1 | 155, 164, 175, 176, 177, 562, 629, 630, 1058 |
+| `docs/deployment/DEPLOYMENT_WORKFLOW.md` | 9 | теги 8, окружение ROS 1 | 155, 164, 175, 176, 177, 562, 629, 630, 1058. **Исполнено (Юнга, 23.12):** переписан |
 | `docs/deployment/hailo-vendor-artifacts.md` | 4 | Python 3.10 4 | 29, 84, 114, 135 |
-| `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980 |
+| `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980. **Исполнено (Юнга, 22.12):** удалён, точка входа — `AGENTS.md` |
 | `docs/development/DOCKER_STANDARDS.md` | 12 | окружение ROS 5, теги 4, прочее 3 | 145, 146, 150, 164, 330, 343, 386, 511, 512, 517, 558, 561 |
 | `docs/development/DOCKER_SUBMODULE_CACHE.md` | 1 | окружение ROS 1 | 22 |
-| `docs/development/DOCKER_TAG_MANAGEMENT.md` | 10 | теги 10 | 11, 12, 13, 58, 59, 60, 182, 255, 256, 257 |
-| `docs/development/STAGE_1_TESTING_GUIDE.md` | 1 | прочее 1 | 365 |
-| `docs/development/agents/structure-agent.md` | 1 | окружение ROS 1 | 191 |
+| `docs/development/DOCKER_TAG_MANAGEMENT.md` | 10 | теги 10 | 11, 12, 13, 58, 59, 60, 182, 255, 256, 257. **Исполнено (Юнга, 23.12):** удалён вместе со скриптами, которые описывал |
+| `docs/development/STAGE_1_TESTING_GUIDE.md` | 1 | прочее 1 | 365. **Исполнено (Юнга, 22.12):** удалён |
+| `docs/development/agents/structure-agent.md` | 1 | окружение ROS 1 | 191. **Исполнено (Юнга, 22.12):** удалён |
 | `docs/e2e/night-voice-marathon.md` | 1 | окружение ROS 1 | 524 |
 | `docs/e2e/turn_occasion_scenario.md` | 4 | окружение ROS 4 | 527, 529, 538, 578 |
 | `docs/packages/MAPPING_COMMANDS_TESTING.md` | 3 | окружение ROS 2, теги 1 | 112, 129, 147 |
@@ -559,7 +561,7 @@
 | 2 | корневой мусор (`clog`, `coverage.json`, `.actrc`, `.devcontainer/` …) | исполнен: путей нет |
 | 3 | мёртвые тесты и скрипты (`tests/integration/`, `docker/scripts/start_*.sh`, `build-all-local.yml` …) | исполнен |
 | 5 | `src/rob_box_description/URDF_EXPORT/` | исполнен |
-| 6 | мелкие переносы | **исполняется по пунктам:** `examples/tts_minimax_example.py` лежит в корне (цель — `src/rob_box_llm/examples/`; **цель снята** — `src/rob_box_llm` в монорепо нет с #6858, пример — потребитель API ядра, его зовут гайды MiniMax TTS, остаётся в `examples/`); `tools/diagnostics/` — **исполнено:** #6942 (`vesc_can_plot.py` — в `scripts/diagnostics/`; четыре скрипта одометрии и README удалены); `docker/scripts/` — **исполнено:** #6559 (`scripts/diagnostics/power/`); `scripts/tests/` — две заготовки YAML (цель — `tests/vision/cold_start/fixtures/`); в корне `scripts/` — `av27_voice_picker_smoke.py`, `md_to_pdf.py`, `vision_pi_healthcheck.sh`; `vision-cold-start-test.yml` не переименован |
+| 6 | мелкие переносы | **исполняется по пунктам:** `examples/tts_minimax_example.py` лежит в корне (цель — `src/rob_box_llm/examples/`; **цель снята** — `src/rob_box_llm` в монорепо нет с #6858, пример — потребитель API ядра, его зовут гайды MiniMax TTS, остаётся в `examples/`); `tools/diagnostics/` — **исполнено:** #6942 (`vesc_can_plot.py` — в `scripts/diagnostics/`; четыре скрипта одометрии и README удалены); `docker/scripts/` — **исполнено:** #6559 (`scripts/diagnostics/power/`); `scripts/tests/` — **исполнено:** #6943 (`tests/vision/cold_start/fixtures/`); в корне `scripts/` — **исполнено (Юнга, 22.12):** `av27_voice_picker_smoke.py` и `md_to_pdf.py` удалены (`vision_pi_healthcheck.sh` удалён раньше: его заменил `scripts/monitoring/board_snapshot.sh` для любой из трёх плат); `vision-cold-start-test.yml` — **исполнено:** #6943 (`G-Vision-Cold-Start-Tests.yml`) |
 | 7 | `scripts/dialogue/` → `scripts/dialog/console/` | **не исполнен:** 5 файлов на месте. Правки `G-Dialog-Core-Package.yml` и `packaging/` больше не нужны (оба удалены, #6853); держит путь колонки — `docs/runbooks/station-igor-install.md` (`/data/opt/rbx/core/scripts/dialogue/.env` на устройстве): переносить вместе с установщиком колонки (Баюн, 22.12) |
 | 8 | `local_test/` → `tools/dev/`, `RENARDO_REFERENCE.md` → `docker/sound/config/` | исполнен |
 | 9 | стенд звука TTS (`tts_audio_bench/`, четыре инструмента в `tools/`) | исполнен: удалён |
@@ -578,7 +580,7 @@
 | `tools/` | 58 | 8 файлов не называет никто, 24 — только документы: `tools/animation_editor/` (15 файлов, октябрь 2025; линтер и dependabot его знают, запуска нет), `tools/dev/` (18 файлов — бывший `local_test/`), `tools/gui/`, `tools/led_face_lab/`, `tools/diagnostics/`. Это инструменты, которые зовут руками: по ссылкам живое от мёртвого не отличить. Судьбу `tools/dev/` решал владелец 05.11.2026 — оставить; остальное не спрашивали **Исполнено (Зуб, 21.12):** #6815 — удалены `tools/animation_editor/` (15 файлов: правил PNG-кадры `src/rob_box_animations/animations/manifests`, а их и PNG-плеер убрал #3732 21.10.2026 — лицо процедурное; плюс записи в `dependabot.yml`, `G-Lint Code.yml`, `LINTING_GUIDE.md`) и `tools/gui/` (пульт tkinter: темы `/voice/tts/request`, `/voice/animation/request`, `/voice/dialogue/response` в коде робота не слушает никто — только тесты; с ПК не запускается с #5411, обёртку запуска убрал владелец 15.12). `tools/diagnostics/` и `tools/led_face_lab/` — живые (читатели: `tests/unit/scripts/test_vesc_can_plot.py`, `docker/vision/config/led_matrix/face_node.yaml`, тесты голоса). **Исполнено (Юнга, 22.12):** #6942 — в `tools/diagnostics/` живым был один `vesc_can_plot.py`, он в `scripts/diagnostics/`; остальное удалено (Мотор) |
 | `host/` | 65 | живой раздел: `host/chuangong/` — агент доставки, его тесты CI гоняет каталогом (`G-Lint Code.yml:317`), ставит `scripts/setup/setup_node.sh`. Замечание из §8 про `stage.py:109,363` остаётся |
 | `sound_pack/` | 75 | все звуки названы в `sound_catalog.json` или в коде. Без читателя: `download_sounds.ps1` и `measure_durations.py` (19.02.2026) — разовые инструменты подготовки пака. **Исполнено:** #6813 — оба удалены (первый ничего не качал, второй писал `durations.json`, который не читает никто); README пака — 54 MP3 |
-| `tests/vision/cold_start/` | 4 | гоняет `vision-cold-start-test.yml` каталогом |
+| `tests/vision/cold_start/` | 4 | гоняет `G-Vision-Cold-Start-Tests.yml` каталогом |
 | `tests/ci/dialog_core_pin/` | 6 | гоняет `G-Dialog-Core-Pin-Guard.yml` |
 | `tests/dialog_adapters/` | 2 | гоняет `G-Lint Code.yml:215-216` |
 

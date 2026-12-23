@@ -16,19 +16,18 @@ check_container_status.sh.
     150 строк; склейка через разделитель;
   * строки старше StartedAt при RestartCount > 0 не прячутся: отдельный блок
     отчёта RECOVERED BEFORE START, без поднятия счётчиков;
-  * `deployment_issue_dedup.extract_relevant_log_line` (тот же модуль, что
-    раньше вызывался как `python3 deployment_issue_dedup.py extract-log`) —
-    critical и warning с исключениями по scope; разбор идёт после чтения дампов
-    всех контейнеров Pi: каждому передаются дампы соседей (`sibling_logs`) —
-    эхо health_monitor о слепоте proximity_guard сверяется со строкой самой ноды
-    в контейнере proximity-guard;
-  * findings JSONL (FINDINGS_FILE), текстовый отчёт (LOGS_FILE),
-    outputs critical_count / warning_count / has_issues в GITHUB_OUTPUT.
+  * `deployment_issue_dedup.extract_relevant_log_line` — critical и warning с
+    исключениями по scope; разбор идёт после чтения дампов всех контейнеров Pi:
+    каждому передаются дампы соседей (`sibling_logs`) — эхо health_monitor о
+    слепоте proximity_guard сверяется со строкой самой ноды в контейнере
+    proximity-guard;
+  * текстовый отчёт (LOGS_FILE), outputs critical_count / warning_count в
+    GITHUB_OUTPUT.
 
 Отличия от bash-версии (осознанные, ADR-0018):
-  * has_issues = «есть critical/warning». Раньше LOGS_FILE создавался через
-    `echo ""` (1 байт), и `[ -s ]` было истинно всегда → has_issues=true на
-    любом деплое, а диагностика пустого файла уходила в deploy-issue.
+  * нет находок — LOGS_FILE пустой. Раньше он создавался через `echo ""`
+    (1 байт), `[ -s ]` было истинно всегда, и диагностика пустого файла уходила
+    в deploy-issue.
   * сбой SSH при чтении логов одного контейнера не валит шаг и не молчит:
     ::warning:: с именем контейнера и кодом (раньше `set -e` обрывал весь шаг
     на первом `No such container`).
@@ -47,9 +46,9 @@ check_container_status.sh.
     нет свежих скана…» — с конца стенда HIL, за 19 минут до выкатки).
 
 Окружение: PI_HOST, PI_USER, PI_PASSWORD, PI_COMPOSE_DIR, PI_SSH_OPTS, SCOPE
-(main|vision|sound), ENVIRONMENT, FINDINGS_FILE, LOGS_FILE (по умолчанию
-<SCOPE>_logs.txt), GITHUB_OUTPUT (опционально), DEPLOY_STARTED_AT (опционально,
-UTC вида 2026-12-17T13:56:41Z — начало выкатки).
+(main|vision|sound), LOGS_FILE (по умолчанию <SCOPE>_logs.txt), GITHUB_OUTPUT
+(опционально), DEPLOY_STARTED_AT (опционально, UTC вида 2026-12-17T13:56:41Z —
+начало выкатки).
 """
 
 from __future__ import annotations
@@ -230,18 +229,6 @@ def _clip_report(lines: list[str]) -> list[str]:
     return [_clip_report_line(line) for line in lines]
 
 
-def finding(environment: str, scope: str, container: str, kind: str, severity: str, summary: str, raw: str) -> dict:
-    return {
-        "environment": environment,
-        "scope": scope,
-        "container": container,
-        "kind": kind,
-        "severity": severity,
-        "summary": summary,
-        "raw_text": raw,
-    }
-
-
 def kept_by_deploy(started_at: str | None, deploy_started_at: str | None) -> bool:
     """Контейнер работает с прежней выкатки: эта его не пересоздавала (restart_scope=changed)."""
     if not started_at or not deploy_started_at:
@@ -274,19 +261,18 @@ def check_logs(
     run: RemoteRunner,
     *,
     scope: str,
-    environment: str,
     compose_dir: str,
     deploy_started_at: str | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> dict:
     """Чистая часть: возвращает {critical, warning, report, findings}.
 
+    ``findings`` — (контейнер, серьёзность, строка журнала); счётчики — их число по серьёзности.
     ``now`` — часы раннера (тесты подставляют свои); по ним же записан DEPLOY_STARTED_AT.
     """
     clock = now or (lambda: datetime.now(timezone.utc))
-    critical_count = warning_count = 0
     report: list[str] = []
-    findings: list[dict] = []
+    findings: list[tuple[str, str, str]] = []
 
     # Сначала дампы всех контейнеров Pi, потом разбор: одному правилу нужен сосед.
     # Эхо health_monitor (контейнер perception) о слепоте proximity_guard — дубль
@@ -341,29 +327,21 @@ def check_logs(
             logs, scope=scope, severity="critical", container=container, sibling_logs=siblings
         )
         if critical:
-            critical_count += 1
             print(f"  ❌ CRITICAL errors found in {container}")
             report += [f"=== {container} CRITICAL ERRORS ===", critical, ""]
-            findings.append(
-                finding(
-                    environment, scope, container, "critical_log", "critical", "Critical log pattern detected", critical
-                )
-            )
+            findings.append((container, "critical", critical))
 
         warning = dedup.extract_relevant_log_line(
             logs, scope=scope, severity="warning", container=container, sibling_logs=siblings
         )
         if warning:
-            warning_count += 1
             print(f"  ⚠️  Warnings found in {container}")
             # Стартовый транзиент роутера не молчит: в сводке видно, что это окно
             # старта, а не глухая ошибка (issue #5124). Прочие warning без пометки.
-            summary = "Warning log pattern detected"
             if dedup.is_zenoh_router_container(container) and dedup.ZENOH_ROUTER_PROPAGATION_RE.search(warning):
-                summary = dedup.ZENOH_ROUTER_STARTUP_SUMMARY
-                report.append(f"=== {container} {summary} ===")
+                report.append(f"=== {container} {dedup.ZENOH_ROUTER_STARTUP_SUMMARY} ===")
             report += [f"=== {container} WARNINGS ===", warning, ""]
-            findings.append(finding(environment, scope, container, "warning_log", "warning", summary, warning))
+            findings.append((container, "warning", warning))
 
         if critical:
             report.append(f"=== {container} INITIALIZATION CONTEXT ===")
@@ -385,9 +363,10 @@ def check_logs(
                     report.append(f"... ещё {len(rest)} строк старше StartedAt")
                 report.append("")
 
+    severities = [severity for _container, severity, _line in findings]
     return {
-        "critical": critical_count,
-        "warning": warning_count,
+        "critical": severities.count("critical"),
+        "warning": severities.count("warning"),
         "report": _clip_report(report),
         "findings": findings,
     }
@@ -400,7 +379,6 @@ def main() -> int:
     result = check_logs(
         run,
         scope=scope,
-        environment=env.get("ENVIRONMENT", ""),
         compose_dir=env["PI_COMPOSE_DIR"],
         deploy_started_at=env.get("DEPLOY_STARTED_AT") or None,
     )
@@ -409,24 +387,11 @@ def main() -> int:
     text = "\n".join(result["report"])
     logs_file.write_text(text + "\n" if text else "", encoding="utf-8")
 
-    findings_file = env.get("FINDINGS_FILE")
-    if findings_file and result["findings"]:
-        with open(findings_file, "a", encoding="utf-8") as fh:
-            for item in result["findings"]:
-                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
-
-    has_issues = bool(result["critical"] or result["warning"])
-    outputs = {
-        "critical_count": result["critical"],
-        "warning_count": result["warning"],
-        "has_issues": "true" if has_issues else "false",
-    }
     if env.get("GITHUB_OUTPUT"):
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-            for key, value in outputs.items():
-                fh.write(f"{key}={value}\n")
+            fh.write(f"critical_count={result['critical']}\nwarning_count={result['warning']}\n")
 
-    if has_issues:
+    if result["findings"]:
         print(text)
     else:
         print("✅ No critical errors or warnings found")

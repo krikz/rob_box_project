@@ -475,6 +475,9 @@ services:
       # Context Aggregator parameters
       - CONTEXT_PUBLISH_RATE=2.0  # Hz - частота событий
       - MEMORY_WINDOW=60  # секунды - окно короткой памяти
+      # Перелокализация по меткам потолка (#5896): узел ceiling_relocalization поправляет позу rtabmap по метке над
+      # головой. Включается в .env, пояснение там же.
+      - CEILING_RELOCALIZATION_ENABLED=${CEILING_RELOCALIZATION_ENABLED:-false}
       # Issue #1777 / #1763 — timezone для glibc strftime() и log-timestamps,
       # а также для Python zoneinfo в MCP tools (get_current_time).
       # Europe/Moscow по умолчанию, override через .env.secrets.
@@ -496,6 +499,8 @@ services:
       # Раскладка меток потолка активной карты (#6760): ceiling_tags_layout читает /maps/.active_db и
       # /maps/<база>.tags.json. Только чтение: карты и состояние пишет rtabmap.
       - ./maps:/maps:ro
+      # Слои карт (ADR-0169, #4369): map_layer пишет сюда неподвижные предметы, по файлу на карту.
+      - ./maps/layer:/map_layer
     # Memory limits отключены для Raspberry Pi (kernel не поддерживает cgroup memory limits)
     # mem_limit: 512m  # Perception - лёгкий контейнер
     # memswap_limit: 768m
@@ -505,12 +510,12 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      # Три узла контейнера, каждый по своему исполняемому файлу: launch упавший узел не поднимает, и контейнер
+      # Узлы контейнера, каждый по своему исполняемому файлу: launch упавший узел не поднимает, и контейнер
       # без любого из них нездоров. Моста платы датчиков здесь больше нет: он живёт на Sound Pi (sensor-bridge,
       # #3869, #5611), а на Main Pi был заглушкой без порта.
       # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
       # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
-      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' && pgrep -f '[l]ib/rob_box_perception/ceiling_tags_layout' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' && pgrep -f '[l]ib/rob_box_perception/ceiling_tags_layout' && pgrep -f '[l]ib/rob_box_perception/map_layer' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -679,7 +684,8 @@ services:
   # Зона безопасности вокруг корпуса (#4365) — ВСЕГДА в стеке (решение Шифу 05.11; профиль снят:
   # деплой Main Pi делает голый `docker compose up -d`, COMPOSE_PROFILES там нет, так что профиль = выключено).
   # Только в движении: ближе 0.40 м от корпуса — мигалка (face_node) и короткий
-  # писк (sound_node); ближе 0.20 м в коридоре хода (0.08 м сбоку, 0.10 м на развороте) —
+  # писк (sound_node); ближе 0.20 м в коридоре хода (0.08 м сбоку, на развороте — по его скорости,
+  # #6783; быстрее 0.3 м/с — по пути остановки, 0.93 м с 1.0 м/с, #7016) —
   # нулевой Twist в cmd_vel_emergency (twist_mux 255) и одним событием мигалка, писк и
   # «Осторожно!» голосом (SpeechRequest). Стоп держится, пока вход twist_mux (список —
   # ./config/twist_mux/twist_mux.yaml) толкает в препятствие (HIL 05.11, #4365).

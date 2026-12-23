@@ -29,7 +29,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from rob_box_perception.ceiling_relocalization import LAYOUT_X_FROM_TOP, CeilingTag, Pose2, wrap
+from rob_box_perception.active_map import MAP_STAMP_KEY
+from rob_box_perception.ceiling_relocalization import CeilingTag, Pose2, tag_in_map, wrap
 from rob_box_perception.tag_relocalization import Transform
 
 LAYOUT_VERSION = 1
@@ -37,18 +38,6 @@ LAYOUT_VERSION = 1
 SOURCE = "survey"
 #: Причины, по которым кадр не взят.
 KEPT, OFF_AXIS, TURNING, MOVING = "kept", "off_axis", "turning", "moving"
-
-
-def tag_in_map(robot: Pose2, tag_in_base: Transform) -> CeilingTag:
-    """Метка потолка в ``map`` по позе робота и метке в корпусе (``base_footprint``)."""
-    c, s = math.cos(robot[2]), math.sin(robot[2])
-    axis = tag_in_base.rotate((1.0, 0.0, 0.0))
-    return CeilingTag(
-        robot[0] + c * tag_in_base.x - s * tag_in_base.y,
-        robot[1] + s * tag_in_base.x + c * tag_in_base.y,
-        tag_in_base.z,
-        wrap(robot[2] + math.atan2(axis[1], axis[0]) - LAYOUT_X_FROM_TOP),
-    )
 
 
 def off_axis_deg(tag_in_camera: Transform) -> float:
@@ -183,8 +172,18 @@ class CeilingTagSurvey:
             )
         return out
 
-    def layout(self, family: str = "36h11", size: Optional[float] = None, map_name: str = "") -> dict:
-        """Раскладка в формате мира сима (``rob_box_sim.ceiling_tags``): только принятые метки, кадр ``map``."""
+    def layout(
+        self,
+        family: str = "36h11",
+        size: Optional[float] = None,
+        map_name: str = "",
+        map_stamp: Optional[float] = None,
+    ) -> dict:
+        """Раскладка в формате мира сима (``rob_box_sim.ceiling_tags``): только принятые метки, кадр ``map``.
+
+        ``map_stamp`` — отпечаток карты, по которой снято (``active_map.first_node_stamp``): без него издатель такой
+        файл не отдаёт.
+        """
         tags = {
             str(est.tag_id): {
                 "x": round(est.x, 4),
@@ -202,6 +201,8 @@ class CeilingTagSurvey:
             layout["size"] = size
         if map_name:
             layout["map"] = map_name
+        if map_stamp is not None:
+            layout[MAP_STAMP_KEY] = map_stamp
         layout["tags"] = tags
         return layout
 

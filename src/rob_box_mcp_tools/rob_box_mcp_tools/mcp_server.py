@@ -11,6 +11,7 @@ mcp_server.py - MCP Server для предоставления инструме�
 ROS 2 интерфейс:
 - Публикует: /mcp/tools (String) - JSON список доступных инструментов
 - Подписывается на: /mcp/execute (String) - JSON запросы на выполнение
+- Подписывается на: /dialog/intent (Intent) - «стой» (stop_motion) кончает идущие тулы движения (motion_calls, #7025)
 - Публикует: /mcp/result (String) - JSON результаты выполнения
 
 Режим e2e (#3904) — своего переключателя у ноды НЕТ: она последователь
@@ -53,6 +54,7 @@ from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
 
 from rob_box_dialog_host.music_player_state import (
+    MUSIC_CODE_TOPIC,
     MUSIC_EVENT_TOPIC,
     MUSIC_STATE_TOPIC,
     MusicEventLog,
@@ -77,6 +79,8 @@ from .tools import (
     ObserveTool,
     FollowObjectTool,
     FaceGroupTool,
+    GoToMapItemTool,
+    MapItemsTool,
     FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
@@ -166,9 +170,10 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
-from . import hil_pace, telemetry_feed, waypoints_topic
+from . import hil_pace, motion_calls, telemetry_feed, waypoints_topic
 from .mapping_state import MappingState
 from . import motion_owner
+from .map_layer_source import MapLayerSource
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
 from .engine.gen.provider import gen_provider_states
@@ -326,6 +331,10 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     latency = float(node.get_parameter("music_clock_latency").value)
     event_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
     node.music_event_pub = node.create_publisher(String, MUSIC_EVENT_TOPIC, event_qos)
+    # #6949 Ж4: код живого сета для мостика и шлема — latched, как снимок state (вошедший позже видит, что звучит)
+    code_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                          history=HistoryPolicy.KEEP_LAST, depth=1)
+    node.music_code_pub = node.create_publisher(String, MUSIC_CODE_TOPIC, code_qos)
     adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency,
                              booting=lambda: bool(getattr(runtime, "booting", False)))  # #5636: подъём в фоне
     events = MusicEventLog()
@@ -366,6 +375,8 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
                                   confirm, lambda: music_busy(owner, dj_set), log=node.get_logger())
     node._backing_deck = request.backing
     request.editor.adapter = adapter  # #4029: правка играющего — в слоты деки на такте клока Renardo
+    dj_set.adapter = adapter  # #6949: живой сет — вариации трека сета той же правкой на такте
+    dj_set.publish_code = _string_publisher(node.music_code_pub)  # #6949 Ж4: код живого сета на /voice/music/code
     dj_set.level = request.level = _music_level_step(node)  # «только негромко» в заказе — шаг фейдера музыки (#4136)
     node.registry.register(request)
     node.registry.register(GenerateMusicTool(node, request))  # ADR-0158 §3.3: просьба, тот же путь
@@ -565,6 +576,8 @@ class MCPServer(Node):
         # Поза робота в кадре map для точек и «где ты» (#4390): TF map ← base_footprint,
         # слушатель /tf только на время запроса (постоянный жёг CPU, mcp-server-cpu-loop-2026-08-22).
         self.map_pose_source = MapPoseSource(lambda: OnDemandTf(self))
+        # Предметы карты (#4369): подписка на защёлкнутую тему слоя, меняется она редко.
+        self.map_layer_source = MapLayerSource(self)
 
         # Подача телеметрии (#6604): /odom (10 Гц) и /battery_state тулов - в своём узле и своём исполнителе. В
         # исполнителе сервера каждое сообщение будило перебор сотни его сущностей: главный поток - 24,5 % ядра Sound
@@ -619,6 +632,8 @@ class MCPServer(Node):
         self._waypoints_topic = waypoints_topic.attach(self, self.waypoint_store)
         # Стенд HIL: темп сима (/hil/state, rtf) удлиняет сроки поездок; в бою темы нет (hil_pace).
         self._hil_pace_sub = hil_pace.attach(self)
+        # «Стой» кончает вызов тула движения целиком: цели снимает command_node, а поиск между целями поехал бы дальше.
+        self._motion_stop_sub = motion_calls.attach(self)
 
         # Subscriber для запросов на выполнение
         # ReentrantCallbackGroup — критически важно!
@@ -918,14 +933,20 @@ class MCPServer(Node):
         self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
-        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); личности пока не виден
+        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133
         self.registry.register(ObserveTool(self))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
-        # #6270: повернуться к людям рядом (гид); ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
+        # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
+        # #4369: предметы карты - что где стоит и подъехать; ядро этих тулов пока не знает - личности скрыты,
+        # исполняются по /mcp/execute
+        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
+        self.registry.register(
+            GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+        )
 
         # System tools
         self.registry.register(SetVolumeTool(self))

@@ -51,12 +51,12 @@ if [ "$rc1" -ne 1 ]; then
   rm -rf "$TMP1"
   exit 1
 fi
-if ! echo "$out1" | grep -q 'PHANTOM_TAG.*PHANTOM'; then
+if ! grep -q 'PHANTOM_TAG.*PHANTOM' <<<"$out1"; then
   echo "❌ Test 1 FAILED: expected PHANTOM line for PHANTOM_TAG"
   rm -rf "$TMP1"
   exit 1
 fi
-if ! echo "$out1" | grep -q 'USED_TAG.*used'; then
+if ! grep -q 'USED_TAG.*used' <<<"$out1"; then
   echo "❌ Test 1 FAILED: expected 'used' line for USED_TAG"
   rm -rf "$TMP1"
   exit 1
@@ -92,7 +92,7 @@ if [ "$rc2" -ne 0 ]; then
   rm -rf "$TMP2"
   exit 1
 fi
-if ! echo "$out2" | grep -q 'EXPERIMENTAL_TAG.*whitelist'; then
+if ! grep -q 'EXPERIMENTAL_TAG.*whitelist' <<<"$out2"; then
   echo "❌ Test 2 FAILED: expected whitelist line for EXPERIMENTAL_TAG"
   rm -rf "$TMP2"
   exit 1
@@ -129,7 +129,7 @@ if [ "$rc3" -ne 0 ]; then
   rm -rf "$TMP3"
   exit 1
 fi
-if echo "$out3" | grep -q 'PHANTOM'; then
+if grep -q 'PHANTOM' <<<"$out3"; then
   echo "❌ Test 3 FAILED: unexpected PHANTOM line for used tags"
   rm -rf "$TMP3"
   exit 1
@@ -185,12 +185,12 @@ if [ "$rc5" -ne 0 ]; then
 fi
 # ROS_DISTRO / IMAGE_REGISTRY / DEPLOY_ENV should NOT be checked
 # (they don't end in *_TAG — only *_TAG-suffixed keys are validated)
-if echo "$out5" | grep -q 'ROS_DISTRO'; then
+if grep -q 'ROS_DISTRO' <<<"$out5"; then
   echo "❌ Test 5 FAILED: ROS_DISTRO should be skipped (not *_TAG)"
   rm -rf "$TMP5"
   exit 1
 fi
-if echo "$out5" | grep -q 'IMAGE_REGISTRY'; then
+if grep -q 'IMAGE_REGISTRY' <<<"$out5"; then
   echo "❌ Test 5 FAILED: IMAGE_REGISTRY should be skipped (not *_TAG)"
   rm -rf "$TMP5"
   exit 1
@@ -228,12 +228,12 @@ echo "--- Test 6 output ---"
 echo "$out6"
 echo "$out6b"
 echo "---"
-if [ "$rc6" -ne 0 ] || ! echo "$out6" | grep -q 'SITE_ONLY_TAG.*used'; then
+if [ "$rc6" -ne 0 ] || ! grep -q 'SITE_ONLY_TAG.*used' <<<"$out6"; then
   echo "❌ Test 6 FAILED: a tag used by the site stack must count as used (rc=$rc6)"
   rm -rf "$TMP6"
   exit 1
 fi
-if [ "$rc6b" -ne 1 ] || ! echo "$out6b" | grep -q 'SITE_ONLY_TAG.*PHANTOM'; then
+if [ "$rc6b" -ne 1 ] || ! grep -q 'SITE_ONLY_TAG.*PHANTOM' <<<"$out6b"; then
   echo "❌ Test 6 FAILED: without the site stack the tag must be a phantom (rc=$rc6b)"
   rm -rf "$TMP6"
   exit 1

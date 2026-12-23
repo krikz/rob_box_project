@@ -22,6 +22,8 @@ import math
 import os
 import struct
 import time
+from functools import lru_cache
+from types import CodeType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
@@ -221,6 +223,18 @@ def free_buffers(samples: Any, files: Iterable[str]) -> None:
             pass
 
 
+#: Сколько скомпилированных программ держать (#6949 Ж2): играющая, следующая в сете, вариация и её правка.
+COMPILED_KEPT = 8
+
+
+@lru_cache(maxsize=COMPILED_KEPT)
+def compiled(code: str) -> CodeType:
+    """Программа Renardo, скомпилированная один раз (#6949 Ж2, ревью Баюна 22.12): у живой формы ~150 КБ кода —
+    ``compile`` ~0,1 с на Sound Pi. Сборка трека и вариации (``session.deck_program``, ``live_set``) зовёт её в фоне,
+    а в потоке клока ``exec`` берёт готовый код. Не прогрета — компилируется на месте, как раньше."""
+    return compile(code, "<renardo program>", "exec")
+
+
 class RenardoAdapter:
     """Деки на живом Renardo: проверка ресурсов, старт с фазы 0, стык следующего трека, стоп.
 
@@ -298,8 +312,9 @@ class RenardoAdapter:
         form = float(program.form_beats)
         now = float(clock.now())
         lead = start_lead_beats(program.bpm, self._lead_beats)
+        code = compiled(program.code)  # до set_time: в запас до первой доли — только exec (#6949 Ж2)
         clock.set_time(((now + lead) // form + 1) * form - lead)
-        exec(program.code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
+        exec(code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
         self._live_slots, self._audio = tuple(program.slots.values()), audio_files(program)
         return self._arm_started(ns, program, on_started, origin=None, lag_s=kn.TRIM_LAG_S)
 
@@ -328,7 +343,7 @@ class RenardoAdapter:
             leaving = tuple(s for s in self._live_slots if s not in program.slots.values())
             try:
                 self._stop_slots(ns, program.slots.values())
-                exec(program.code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
+                exec(compiled(program.code), ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
             except Exception as exc:  # noqa: BLE001 — отказ громкий, уходящий трек играет дальше
                 on_failed("exec_error", f"{type(exc).__name__}: {exc}")
                 return
@@ -380,14 +395,15 @@ class RenardoAdapter:
         границе такта формы (от ``start_beat``), с ней — темп ``bpm`` (``None`` — тот же). Плееры на ``>>`` меняют
         атрибуты и играют дальше с текущей доли, секции ``var`` — от доли старта формы (``render.at_form_start``):
         трек не перезапускается, сетка тактов та же. Возвращает долю правки; исход — ``on_done`` из потока клока.
-        ``guard`` — играет ли ещё тот трек (стык сета, стоп): нет — правка холостая."""
+        ``guard`` — играет ли ещё тот трек (стык сета, стоп): нет — правка холостая. Код компилируется здесь, до
+        расчёта такта: правку человека (#4029) никто заранее не прогрел, а ``compile`` в клоке — задержка нот."""
         from rob_box_music.model import BEATS_PER_BAR
         from rob_box_music.render.renardo import at_form_start
 
         ns = self._namespace()
         clock = ns["Clock"]
         generation = self._generation
-        code = at_form_start(program.code, start_beat)
+        code = compiled(at_form_start(program.code, start_beat))
         bar = float(BEATS_PER_BAR)
         ahead = float(clock.now()) + RETUNE_LEAD_BEATS - float(start_beat)
         at = float(start_beat) + max(0, math.ceil(ahead / bar - 1e-9)) * bar
@@ -512,8 +528,10 @@ class RenardoAdapter:
 
 __all__ = [
     "ENGINE_BOOTING", "ENGINE_BOOTING_TEXT",
-    "HANDOFF_STOP_BEATS", "MASTER_NODE", "RAMP_DOWN_RELEASE_SECONDS", "RETUNE_LEAD_BEATS", "RenardoAdapter",
+    "COMPILED_KEPT", "HANDOFF_STOP_BEATS", "MASTER_NODE", "RAMP_DOWN_RELEASE_SECONDS", "RETUNE_LEAD_BEATS",
+    "RenardoAdapter",
     "V2_CLOCK_LATENCY_S",
-    "audio_files", "decode_osc_args", "free_buffers", "load_sample_buffers", "osc_fail_detail", "ramp_down_group", "set_master_controls",
+    "audio_files", "compiled", "decode_osc_args", "free_buffers", "load_sample_buffers", "osc_fail_detail",
+    "ramp_down_group", "set_master_controls",
     "split_osc_address",
 ]

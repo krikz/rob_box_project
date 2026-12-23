@@ -27,8 +27,9 @@
 #
 # Запуск из корня репо (песочница 10.1.1.250, Intel iGPU — card1):
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
-# Образ пересобирается после правки плагина дерева Nav2 (docker/main/nav2/): с образом из других исходников
-# сервис nav2 не стартует и называет причину (nav2_plugin_fresh.sh, #5484).
+# Nav2 в образе — с патчами робота, как на Main Pi (#4560). Образ пересобирается после правки docker/main/nav2/
+# (плагин дерева, патчи, шаги их сборки): с образом из других исходников сервис nav2 не стартует и называет причину
+# (nav2_plugin_fresh.sh, #5484).
 #   SIM_DRI_CARD=/dev/dri/card1 docker compose -f docker/sim/compose.yaml up -d --no-build
 #
 # Контрольный прогон P0 (#5180) — N стартов, штатный healthcheck трёх узлов,
@@ -52,10 +53,13 @@
 #   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
 #   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
+#   SIM_TOF            2 | 4 | 8 — дальномеры у пола в URDF и в картах Nav2 (пусто — без них, как на роботе), #6972
+#   SIM_TOF_HEIGHT, SIM_TOF_PITCH_DEG, SIM_TOF_RANGE  высота, м, наклон вниз, град, и дальность, м (0.15, 8, 1.3)
+#   SIM_PERSON         "x,y" — человек перед роботом для стенда слежения (пусто — нет), #6080
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
 #   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
-#   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с плагином дерева, собранным из других исходников (#5484)
+#   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с образом, собранным из другого docker/main/nav2 (#5484, #4560)
 #   SIM_LOCALIZATION_GUARD  false — без сторожа локализации в узле followpath-watchdog (true, как на роботе; #5379)
 #
 # Теги (#4346): мир polygon_tags + SIM_CAMERA=true + профиль tags (apriltag_node):
@@ -92,6 +96,13 @@ x-sim-env: &sim_env
   # Потолочная камера в сим-URDF (#5877): сенсор ceiling_camera_sensor, кадр в /ceiling_camera/image_raw.
   SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
   SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}
+  # Дальномеры у пола в сим-URDF (#6972): датчики sim_tof_sensor, облака для Nav2 — rob_box_sim.tof_cloud.
+  SIM_TOF: ${SIM_TOF:-}
+  SIM_TOF_HEIGHT: ${SIM_TOF_HEIGHT:-0.15}
+  SIM_TOF_PITCH_DEG: ${SIM_TOF_PITCH_DEG:-8}
+  SIM_TOF_RANGE: ${SIM_TOF_RANGE:-1.3}
+  # Человек стенда слежения (#6080): ставит sim.launch.py, ведёт rob_box_sim.follow_bench (run_follow_bench.sh).
+  SIM_PERSON: ${SIM_PERSON:-}
   # Образы робота — aarch64; в amd64-образе каталог библиотек x86_64-linux-gnu.
   LD_LIBRARY_PATH: /opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/lib
 
@@ -230,22 +241,24 @@ services:
         /sim_nav2/controller_${SIM_CONTROLLER:-dwb}.yaml
         /sim_nav2/planner_${SIM_PLANNER:-navfn}.yaml
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
+        ${SIM_TOF:+/sim_nav2/tof.yaml}
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
       NAV2_BEHAVIOR_BARE_FOOTPRINT: ${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}
       NAV2_SPEED_OVERLAY: ${SIM_SPEED_OVERLAY:-}
-      # #5484: дерево поведения приходит из чекаута, плагин дерева — из образа сима. Боевой скрипт запуска перед
-      # узлами зовёт эту проверку: образ, собранный из других исходников плагина, nav2 не запускает и пишет,
-      # что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
+      # #5484, #4560: дерево поведения приходит из чекаута, плагин дерева и патчи Nav2 — из образа сима. Боевой
+      # скрипт запуска перед узлами зовёт эту проверку: образ, собранный из другого docker/main/nav2, nav2 не
+      # запускает и пишет, что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
       NAV2_BT_PLUGIN_CHECK: /sim_checks/nav2_plugin_fresh.sh
-      #   SIM_STALE_NAV2_PLUGIN  allow — стартовать с несвежим плагином (опыт с деревом под старый плагин)
+      #   SIM_STALE_NAV2_PLUGIN  allow — стартовать с несвежим образом (опыт с деревом под старый плагин)
       SIM_STALE_NAV2_PLUGIN: ${SIM_STALE_NAV2_PLUGIN:-}
     volumes:
       - sim-maps:/maps:ro
       - ../../src/rob_box_sim/config/nav2:/sim_nav2:ro
       # extends заменяет volumes целиком: том #4475 из main сюда не переезжает.
       - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
-      # #5484: проверка свежести плагина дерева и исходники, с которыми она сверяет отметку образа.
+      # #5484, #4560: проверка свежести плагина дерева и патчей Nav2 и исходники, с которыми она сверяет отметки образа.
       - ./nav2_plugin_fresh.sh:/sim_checks/nav2_plugin_fresh.sh:ro
+      - ./robot_nav2_patches.py:/sim_checks/robot_nav2_patches.py:ro
       - ../main/nav2:/checkout_nav2:ro
     # У робота nav2 ждёт ещё ros2-control и lslidar; в симе их заменяет gazebo.
     depends_on: !override
@@ -266,6 +279,9 @@ services:
   # rob_box_nav_common идут томами из чекаута, как у nav2 (#4475). Допуски цели узел читает из боевого
   # /config/nav2/nav2_params.yaml, как на роботе (оверлеи сима он не видит — как не видит их и робот).
   #   SIM_LOCALIZATION_GUARD  true | false  (true, как на роботе) — сторож локализации в том же узле (#5379)
+  #   SIM_ORPHAN_TIMEOUT_S    срок сироты, с (1.5, как на роботе). Проход у стены (#4607) шлёт FollowPath без
+  #                           родительской цели — для узла это сирота: на время такого прогона срок больше прохода.
+  #                           Число — с точкой (600.0): от целого 600 узел падает при старте, параметр дробный
   # Прогон без узла (как шли замеры до 20.12.2026): docker compose … up -d --scale followpath-watchdog=0
   followpath-watchdog:
     <<: *sim_service
@@ -291,7 +307,7 @@ services:
       - -p
       - use_sim_time:=true
       - -p
-      - orphan_timeout_s:=1.5
+      - orphan_timeout_s:=${SIM_ORPHAN_TIMEOUT_S:-1.5}
       - -p
       - localization_guard_enabled:=${SIM_LOCALIZATION_GUARD:-true}
       - --log-level

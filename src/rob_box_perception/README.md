@@ -309,7 +309,7 @@ ros2 launch rob_box_perception internal_dialogue.launch.py
 ros2 run rob_box_perception health_monitor
 ```
 
-**Показывает при изменениях и раз в 10 минут (`report_heartbeat_sec`); статус и звуки — каждые 5 секунд:**
+**Показывает при изменениях и раз в 10 минут (`report_heartbeat_sec`); статус и звуки — каждые 5 секунд; ошибки и предупреждения помнит 10 минут (`memory_sec`):**
 ```
 ======================================================================
 🏥 HEALTH REPORT

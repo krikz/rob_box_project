@@ -1,0 +1,9 @@
+[Unit]
+Description=Смотритель логов робота: счётчики и кейсы за сутки из Loki, вхолостую (#4033)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash @REPO_ROOT@/scripts/observability/log_watch_daily.sh
+TimeoutStartSec=1800
+Nice=10

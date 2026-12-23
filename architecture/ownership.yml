@@ -221,6 +221,14 @@ topics:
     status: live
     writers_allowed: [mcp_server]
     readers: [dialog_node]
+  # rob_box_project#6949 Ж4: код живого сета (лайвкод-карточка трека, контракт — ядро 0.7.230
+  # music_player_state.build_music_code_payload); читатель — мостик площадки и шлем (quest_node, PR Шкипера)
+  /voice/music/code:
+    owner: mcp_server
+    type: std_msgs/String
+    status: live
+    writers_allowed: [mcp_server]
+    readers: []
   # -- Эпик #3683: топики вводятся вместе с потребителем в своём PR ------------
   /voice/speech/request:
     owner: tts_node
@@ -327,8 +335,10 @@ topics:
     introduced_by: "PR-5 (#3694)"
     # пишет dialog_node (писатель v1 удалён в PR-15 15p #3711); supervisor_node - «стой» ТАРС v2
     # (Tier-1 стоп оператора гасит движение, PR-13b #3708)
+    # читают двое, от каждого нужно своё: command_node снимает цели Nav2, mcp_server по stop_motion кончает идущие
+    # вызовы тулов движения - следующую цель они не шлют (motion_calls.py, #7025)
     writers_allowed: [dialog_node, supervisor_node]
-    readers: [command_node]
+    readers: [command_node, mcp_server]
   /dialog/output:
     owner: dialog_node
     type: rob_box_dialog_msgs/DialogOutput

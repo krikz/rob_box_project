@@ -93,6 +93,13 @@ _DEFAULTS = {
     "spin_stop_min_m": px.Thresholds.spin_stop_min_m,
     "spin_stop_base_m": px.Thresholds.spin_stop_base_m,
     "spin_stop_per_radps": px.Thresholds.spin_stop_per_radps,
+    "reaction_s": px.Thresholds.reaction_s,
+    "brake_mps2": px.Thresholds.brake_mps2,
+    "turn_brake_radps2": px.Thresholds.turn_brake_radps2,
+    "top_speed_mps": px.Thresholds.top_speed_mps,
+    "top_turn_radps": px.Thresholds.top_turn_radps,
+    "brake_margin_m": px.Thresholds.brake_margin_m,
+    "free_reach_m": px.Thresholds.free_reach_m,
     "corridor_margin_m": px.Thresholds.corridor_margin_m,
     "release_margin_m": px.Thresholds.release_margin_m,
     "release_s": px.Thresholds.release_s,
@@ -103,8 +110,9 @@ _DEFAULTS = {
     "min_points": px.Thresholds.min_points,
 }
 _THRESHOLD_KEYS = ("warn_m", "stop_m", "side_stop_m", "spin_stop_min_m", "spin_stop_base_m", "spin_stop_per_radps",
-                   "corridor_margin_m", "release_margin_m", "release_s", "stop_hold_s", "moving_v", "moving_w",
-                   "closing_mps")
+                   "reaction_s", "brake_mps2", "turn_brake_radps2", "top_speed_mps", "top_turn_radps",
+                   "brake_margin_m", "free_reach_m", "corridor_margin_m", "release_margin_m", "release_s",
+                   "stop_hold_s", "moving_v", "moving_w", "closing_mps")
 
 
 def _load_yaml(path: str):
@@ -232,7 +240,9 @@ class ProximityGuardNode(Node):
             f"внимание < {self.th.warn_m:.2f} м, стоп < {self.th.stop_m:.2f} м в коридоре хода "
             f"(± {self.th.corridor_margin_m:.2f} м), < {self.th.side_stop_m:.2f} м сбоку, "
             f"< max({self.th.spin_stop_min_m:.2f}, {self.th.spin_stop_base_m:.2f} + "
-            f"{self.th.spin_stop_per_radps:.2f}·|w|) м на развороте; только в движении (|v| > {self.th.moving_v}, "
+            f"{self.th.spin_stop_per_radps:.2f}·|w|) м на развороте; быстрее — по пути остановки: "
+            f"{px.forward_stop(0.5, self.th):.2f} м с 0.5 м/с, {px.forward_stop(1.0, self.th):.2f} м с 1.0; "
+            f"только в движении (|v| > {self.th.moving_v}, "
             f"|w| > {self.th.moving_w}); стоп держится, пока толкает команда из "
             f"{[s.topic for s in self.mux.sources]}")
 
@@ -401,13 +411,22 @@ class ProximityGuardNode(Node):
     def _log_transition(self, tr: px.Transition, threat: px.Threat) -> None:
         point = threat.stop_point if tr.zone == px.ZONE_STOP else threat.point
         where = "" if point is None else f" в точке ({point[0]:+.2f}, {point[1]:+.2f})"
-        line = f"🛡️ {px.describe(tr)}{where}; v={self._vel[0]:+.2f} м/с w={self._vel[1]:+.2f} рад/с"
+        line = (f"🛡️ {px.describe(tr)}{where}; v={self._vel[0]:+.2f} м/с w={self._vel[1]:+.2f} рад/с"
+                f"{self._stop_path(tr, threat)}")
         # Два вызова, а не выбор метода: rclpy запрещает менять уровень у одного места вызова
         # («Logger severity cannot be changed between calls», поймано в симе).
         if px.severity(tr.zone):
             self.get_logger().warning(line)
         else:
             self.get_logger().info(line)
+
+    def _stop_path(self, tr: px.Transition, threat: px.Threat) -> str:
+        """Хвост строки о стопе по пути остановки (#7016): по нему выбег сверяют с рулеткой."""
+        if tr.zone != px.ZONE_STOP or threat.stop_speed is None:
+            return ""
+        v, w = threat.stop_speed
+        path, turn = px.stop_travel(v, w, self.th)
+        return f"; путь остановки {path:.2f} м и {math.degrees(turn):.0f}° с v={v:+.2f} м/с w={w:+.2f} рад/с"
 
     def _threat(self, now: float) -> px.Threat:
         blind = now - self._scan_at > STALE_S or now - self._odom_at > STALE_S

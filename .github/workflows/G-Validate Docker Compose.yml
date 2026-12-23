@@ -170,7 +170,6 @@ jobs:
           # Проверка наличия обязательных файлов
           required_files=(
             "docs/development/DOCKER_STANDARDS.md"
-            "docs/development/AGENT_GUIDE.md"
             "docker/main/docker-compose.yaml"
             "docker/vision/docker-compose.yaml"
             # ADR-0159 PR-2b: третий узел

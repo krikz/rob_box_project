@@ -34,7 +34,7 @@ EQ_ERROR_S = VAD_BUDGET_S - 0.5
 EQ_TIGHT_S = VAD_BUDGET_S - 1.0
 
 #: Секунд eq-файла (adelay 1.5 с + речь) на символ: худший темп голоса среди фраз >= 55 символов прогона 27.10
-#: (MiniMax, ``tts_provider=minimax``), округлён вверх. anton -- n607 (0.163), ermil -- n706 (0.118), zahar -- n709
+#: (MiniMax, ``tts_provider=minimax``), округлён вверх. anton -- n607 (0.163), ermil -- n756 (0.118), zahar -- n759
 #: (0.094), filipp -- n305 (0.126), arina -- n721 (0.127). Аудит 27.10 брал 0.145 -- n607 (0.163) такая оценка не ловит.
 SEC_PER_CHAR: Mapping[str, float] = {
     "anton": 0.165,

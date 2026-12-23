@@ -71,7 +71,11 @@ class FaceSightingsNode(Node):
         )
 
     def _log(self, level: str, line: str) -> None:
-        getattr(self.get_logger(), "warning" if level == "warning" else "info")(line)
+        # rclpy держит важность за строкой вызова и на другую бросает ValueError: у каждой важности свой вызов.
+        if level == "warning":
+            self.get_logger().warning(line)
+        else:
+            self.get_logger().info(line)
 
     def _on_pose(self, message: Any) -> None:
         pose = message.pose.pose

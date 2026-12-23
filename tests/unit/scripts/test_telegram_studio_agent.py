@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
 import studio_agent as agent  # noqa: E402
+import studio_engine_pins as engine_pins  # noqa: E402
 import studio_state as st  # noqa: E402
 
 BODY = (
@@ -62,6 +64,8 @@ def env(tmp_path, monkeypatch):
         original(self, *args, **kwargs)
 
     monkeypatch.setattr(agent.sp.Progress, "__init__", fast)
+    monkeypatch.setattr(agent, "engine_ready", lambda run=None: "")
+    monkeypatch.setattr(agent, "sweep", lambda: 0)  # тесты не ходят в docker машины, где запущены
     scan = tmp_path / "inbox" / "352-cloud.ply"
     scan.parent.mkdir()
     scan.write_bytes(b"ply\nformat binary_little_endian 1.0\n")
@@ -95,6 +99,7 @@ def test_the_task_reaches_the_agent_with_his_words_files_and_the_sandbox_paths(e
     assert "/jobs/a20261221-162656/in/352-cloud.ply" in prompt and "подпись: «Сокол: облако»" in prompt
     assert "«Сделай пролёт изнутри кабинета»" in prompt and "Шифу: где пост?" in prompt
     assert "{JOB}" not in prompt and "/jobs/a20261221-162656/out/answer.txt" in prompt
+    assert (root / "work").is_dir() and (root / "out").is_dir(), "оба каталога бриф обещает готовыми"
     assert "не проси его нажимать кнопки" in prompt, "бриф агента — из репозитория"
 
 
@@ -133,6 +138,49 @@ def test_a_good_post_becomes_a_draft_with_buttons_and_his_answer(env):
     assert record["status"] == "proposed" and record["tags"] == ["#роббокс", "#какэтоработает"]
     assert bot.texts()[-1] == "Сделал пролёт по скану: ролик 15 с и пост, черновик выше."
     assert "Нажми" not in " ".join(bot.texts())
+
+
+def test_the_video_goes_out_with_its_own_cover(env, monkeypatch):
+    """23.12: `deliver` копировал один ролик, `ride.cover.jpg` оставалась в задаче — в ленте был бы первый кадр."""
+    tmp_path, _scan = env
+    jobs = iter(f"a20261223-05{minute}50" for minute in range(10, 60))
+    monkeypatch.setattr(agent, "job_id", lambda: next(jobs))
+    bot, path = Bot(), tmp_path / "state.json"
+
+    def task(words, video, cover=None, **fields):
+        post = dict({"title": "Робот снял мастерскую в 3D", "body_html": BODY, "media": "out/flight.mp4"}, **fields)
+        inner = hermes(tmp_path, post)
+
+        def runner(cmd, **kwargs):
+            done = inner(cmd, **kwargs)
+            out = Path(cmd[cmd.index("--in") + 1]) / "out"
+            (out / "flight.mp4").write_bytes(video)
+            if cover is not None:
+                (out / "flight.cover.jpg").write_bytes(cover)
+            return done
+
+        assert agent.handle(bot, path, [words], [], lambda *_: None, runner=runner, quota=lambda: None,
+                            targets=[fields.get("replaces")]) is True  # fmt: skip
+        sent = [Path(call[1]) for call in bot.calls if call[0] == "sendMedia"][-1]
+        return sent.stem, agent.lib.video_cover(sent)
+
+    post_id, cover = task("пролёт", b"\x00" * 2048, cover=b"first")
+    assert cover.read_bytes() == b"first"
+    # переделан только текст: ролик агент взял из in/drafts как есть, без обложки — она остаётся прежней
+    again, cover = task("короче", b"\x00" * 2048, replaces=post_id)
+    assert again == post_id and cover.read_bytes() == b"first"
+    # ролик новый и без обложки — чужая ему не достаётся
+    assert task("другой ролик", b"\x01" * 2048, replaces=post_id) == (post_id, None)
+
+
+def test_a_cover_from_outside_the_task_is_refused(env):
+    tmp_path, scan = env
+    root = agent.prepare("a3", ["пролёт"], [], [])
+    video, secret = root / "out" / "flight.mp4", tmp_path / "secret.jpg"
+    video.write_bytes(b"\x00")
+    secret.write_bytes(b"\x00")
+    (root / "out" / "flight.cover.jpg").symlink_to(secret)
+    assert agent._cover(root, video) is None, "ссылка из песочницы наружу не ведёт"
 
 
 def test_a_post_with_problems_goes_back_to_the_agent_once(env):
@@ -174,30 +222,6 @@ def test_no_answer_and_no_post_is_an_honest_failure(env):
     assert "Не вышло" in bot.texts()[-1] and "529 overloaded" in bot.texts()[-1]
 
 
-def test_words_and_files_arriving_together_are_one_task(env, monkeypatch):
-    tmp_path, scan = env
-    seen = []
-    monkeypatch.setattr(agent, "handle", lambda bot, path, notes, files, out: seen.append((notes, files)))
-    monkeypatch.setattr(agent, "SETTLE", 0.0)
-
-    class Runner:
-        def __init__(self):
-            self.jobs = []
-
-        def submit(self, key, func, *args):
-            self.jobs.append((func, args))
-
-    runner = Runner()
-    agent._PENDING.update(notes=[], files=[], at=0.0, running=False)
-    agent.take(None, tmp_path / "state.json", runner, note="Сделай пролёт")
-    agent.take(None, tmp_path / "state.json", runner, file={"path": str(scan), "caption": "Сокол: облако"})
-    assert len(runner.jobs) == 1, "вторая порция ждёт ту же задачу"
-    func, args = runner.jobs[0]
-    func(*args, sleep=lambda _s: None)
-    assert seen == [(["Сделай пролёт"], [{"path": str(scan), "caption": "Сокол: облако"}])]
-    assert agent._PENDING["running"] is False
-
-
 def test_the_switch_is_off_by_default(monkeypatch):
     monkeypatch.delenv("STUDIO_AGENT", raising=False)
     assert agent.enabled() is False
@@ -227,32 +251,6 @@ def test_the_model_window_is_read_from_the_plan():
     assert agent.quota_used(fetch=lambda: {"model_remains": []}) is None, "окна нет — сторож не мешает"
 
 
-def test_a_busy_model_window_postpones_the_task_instead_of_burning_it(env, monkeypatch):
-    tmp_path, scan = env
-    timers = []
-
-    class Timer:
-        def __init__(self, delay, func, args=()):
-            timers.append((delay, func, args))
-            self.daemon = False
-
-        def start(self):
-            pass
-
-    monkeypatch.setattr(agent.threading, "Timer", Timer)
-    bot = Bot()
-
-    def never(cmd, **kwargs):
-        raise AssertionError("агент при занятом окне не запускается")
-
-    busy = {"percent": 64, "week": 11, "reset": "20:00 UTC", "seconds": 600}
-    path = tmp_path / "state.json"
-    assert agent.handle(bot, path, ["пролёт"], [], lambda *_: None, runner=never, quota=lambda: busy) is False
-    assert "занято на 64 %" in bot.texts()[-1] and "начну сам после сброса в 20:00 UTC" in bot.texts()[-1]
-    ((delay, func, args),) = timers
-    assert delay == 720 and func is agent._again and args[2] == ["пролёт"]
-
-
 def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):
     tmp_path, _scan = env
     root = agent.prepare("a3", ["пролёт"], [], [])
@@ -261,6 +259,63 @@ def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):
     result = agent.run(root, quota=lambda: {"percent": 65, "week": 11, "reset": "20:00 UTC", "seconds": 60})
     assert result["code"] == -1 and "занято на 65 %" in result["reason"] and result["seconds"] < 30
     assert "модель нужна роботу" in result["reason"]
+
+
+def test_the_sandbox_is_swept_before_the_agent_and_after_it_however_it_ends(env, monkeypatch):
+    tmp_path, _scan = env
+    root = agent.prepare("a4", ["пролёт"], [], [])
+    order = []
+    monkeypatch.setattr(agent, "sweep", lambda: order.append("уборка"))
+    monkeypatch.setattr(agent, "_watched", lambda *args: order.append("агент") or ("", "", -1, "срок"))
+    assert agent.run(root, quota=lambda: None)["reason"] == "срок"
+    assert order == ["уборка", "агент", "уборка"]
+
+    def broken(*args):
+        raise OSError("hermes не запустился")
+
+    monkeypatch.setattr(agent, "_watched", broken)
+    with pytest.raises(OSError):
+        agent.run(root, quota=lambda: None)
+    assert order[3:] == ["уборка", "уборка"]
+
+
+class Host:
+    """Подставка pgrep и docker: контейнеры профиля агента и жив ли рядом другой Hermes этого профиля."""
+
+    def __init__(self, containers, hermes_alive=False):
+        self.containers, self.hermes_alive = list(containers), hermes_alive
+
+    def __call__(self, cmd, **kwargs):
+        code, stdout = 0, ""
+        if cmd[0] == "pgrep":
+            assert "--profile studioagent chat" in cmd[-1]
+            code = 0 if self.hermes_alive else 1
+        elif cmd[:2] == ["docker", "ps"]:
+            assert "label=hermes-profile=studioagent" in cmd, "контейнеры других профилей Hermes — не наши"
+            stdout = "\n".join(self.containers)
+        elif cmd[:3] == ["docker", "rm", "-f"]:
+            self.containers = [name for name in self.containers if name not in cmd[3:]]
+        return subprocess.CompletedProcess(cmd, code, stdout, "")
+
+
+def test_a_sandbox_that_outlived_its_agent_is_removed():
+    """22.12: пробу агента остановил срок, а рендер в её контейнере занимал хост ещё восемь часов."""
+    host = Host(["99b660a7", "0c1d2e3f"])
+    assert agent.sweep(host) == 2 and host.containers == []
+    assert agent.sweep(host) == 0, "убирать нечего — docker rm не зовётся"
+
+
+def test_the_sandbox_of_a_living_agent_stays():
+    host = Host(["99b660a7"], hermes_alive=True)
+    assert agent.sweep(host) == 0 and host.containers == ["99b660a7"]
+
+
+def test_no_docker_does_not_break_the_task(capsys):
+    def missing(cmd, **kwargs):
+        raise FileNotFoundError(cmd[0])
+
+    assert agent.sweep(missing) == 0
+    assert "песочница не убрана" in capsys.readouterr().out
 
 
 def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
@@ -274,3 +329,44 @@ def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
 def test_the_profile_compresses_context_early():
     config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
     assert "compression:\n  enabled: true\n  threshold: 0.2" in config and "max_turns: 40" in config
+
+
+def test_the_agent_finds_earlier_files_and_the_flight_tool():
+    """22.12: «Вот тебе материалы… сделай пролёт, будто мы муха» — скан пришёл днём раньше, а не с этим сообщением."""
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "docker/studio/run/media/inbox:/inbox:ro" in config, "прежние файлы Шифу — в песочнице, только чтение"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    assert "/inbox" in brief and "--style fly" in brief and "--seed" in brief
+
+
+def test_the_agent_draws_a_ride_from_its_data():
+    """Проезд робота — ролик по данным прогона: инструмент, папка прогонов и числа для текста — в брифе (#6310)."""
+    assert engine_pins.pinned_pr() >= 42, "команда ride — feed-studio#42"
+    config = (REPO / "docker" / "studio" / "agent" / "config.yaml.in").read_text(encoding="utf-8")
+    assert "feed-studio-media/robbox:/media:ro" in config, "прогоны лежат в медиатеке: /media/rides"
+    assert "  timeout: 600\n" in config, "рендер ~4 мин: терминал не должен оборвать его раньше"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    for words in ("feedstudio.cli ride /media/rides/", "--json {JOB}/work/ride.json", "`simulated: true`"):
+        assert words in brief
+
+
+def test_a_channel_video_has_music_unless_shifu_wants_silence():
+    """23.12: ролик про обход склада агент сделал без звука и предложил «добавить музыку» — музыка нужна сразу."""
+    assert engine_pins.pinned_pr() >= 43, "cloud --music и трек по имени данных — feed-studio#43"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    commands = re.findall(r"`[^`]*feedstudio\.cli (render|cloud|ride) ([^`]*)`", brief)
+    assert [name for name, _rest in commands] == ["render", "cloud", "ride"]
+    assert all("--music /inbox" in rest for _name, rest in commands) and "просил тишину" in brief
+
+
+def test_the_engine_is_put_on_the_pinned_version_before_the_agent_starts(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd[3:])
+        stdout = "old\n" if cmd[3:4] == ["rev-parse"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    monkeypatch.setattr(agent.feed_reel, "load_config", lambda: {"dir": "/fs", "ref": "a" * 40})
+    assert agent.engine_ready(run) == ""
+    assert ["checkout", "-q", "--detach", "a" * 40] in calls, "инструменты брифа есть только в закреплённой версии"

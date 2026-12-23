@@ -197,7 +197,7 @@ queue: {
 
 **Связанные документы:**
 - [SYSTEM_OVERVIEW.md](../architecture/SYSTEM_OVERVIEW.md)
-- [SOFTWARE.md](../architecture/SOFTWARE.md)
+- [NETWORK_TOPOLOGY.md](../architecture/NETWORK_TOPOLOGY.md)
 - [DOCKER_STANDARDS.md](../development/DOCKER_STANDARDS.md)
 
 ---

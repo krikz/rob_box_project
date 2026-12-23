@@ -11,7 +11,7 @@
 #   make build-list                  — что можно собрать (из docker/build-manifest.yaml)
 #   make build-base [BASE=depthai]   — базовые образы (по умолчанию все, pcl после ros2-zenoh)
 #   make build SERVICE=oak-d         — один сервис; PI=main|sound|vision — весь Pi
-#   make build-all                   — базы + оба Pi
+#   make build-all                   — базы + три платы
 #     BUILD_FLAGS='--dry-run|--no-push|--no-cache|--platform linux/amd64|--docker-tag dev'
 #   make ci-list                     — какие workflow/job'ы гоняются локально
 #   make lint                        — G-Lint Code целиком (те же run:-шаги из YAML)

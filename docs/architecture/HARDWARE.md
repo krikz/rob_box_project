@@ -832,7 +832,6 @@ ros2 service call /led_matrix/clear std_srvs/srv/Trigger
 ## 📚 Связанные документы
 
 - [Архитектура системы](SYSTEM_OVERVIEW.md)
-- [Программное обеспечение](SOFTWARE.md)
 - [Развёртывание](../deployment/README.md)
 
 ---

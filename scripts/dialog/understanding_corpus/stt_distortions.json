@@ -4,7 +4,7 @@
  "part": 3,
  "base": {
   "name": "understanding_marathon_part1",
-  "corpus_sha256": "08f4320ac21c43bbd9fdec3c0dbcddc769a600cb8e678e511ec8da7c18fd69de"
+  "corpus_sha256": "31a50983fe247eb59a29576b6debd4d49d2f27e64d5882077015423d46152ac0"
  },
  "generator": "scripts/dialog/understanding_corpus/build_stt.py",
  "method": {
@@ -25,16 +25,19 @@
   "repointed": {
    "measured_sha256": "bc2b53bb54ac04ab582dcf924a09488b36fbb64105c2f2a58fb2c6c3b4baabf7",
    "from_base": "cf0a67043a479dbe8911875404707257b81edbdf7261293c3b4a9ba0cf5456da",
-   "to_base": "08f4320ac21c43bbd9fdec3c0dbcddc769a600cb8e678e511ec8da7c18fd69de",
+   "to_base": "31a50983fe247eb59a29576b6debd4d49d2f27e64d5882077015423d46152ac0",
    "dropped_steps": [
     "3/n309_bg_command_valera",
-    "8/n813_silence_final"
+    "8/n813_silence_final",
+    "6/n604_dj_rock",
+    "6/n605_dj_set_plan",
+    "6/n607_vibe_chill"
    ]
   }
  },
  "counts": {
-  "steps": 50,
-  "alternatives": 99,
+  "steps": 47,
+  "alternatives": 96,
   "max_per_step": 5,
   "from_issues": 2
  },
@@ -63,9 +66,24 @@
    "id": "8/n813_silence_final",
    "alternatives_dropped": 1,
    "reason": "часть 1 пересобрана (9587c98caf6d → 0640ef3e6cca): текст шага сменился «Робот, тишина?» → «Робот, сейчас что-нибудь играет?», альтернативы старого текста к новому шагу не относятся"
+  },
+  {
+   "id": "6/n604_dj_rock",
+   "alternatives_dropped": 1,
+   "reason": "часть 1 пересобрана (08f4320ac21c → f24826167ef8): шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, которого на сухом стенде нет"
+  },
+  {
+   "id": "6/n605_dj_set_plan",
+   "alternatives_dropped": 1,
+   "reason": "часть 1 пересобрана (08f4320ac21c → f24826167ef8): шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, которого на сухом стенде нет"
+  },
+  {
+   "id": "6/n607_vibe_chill",
+   "alternatives_dropped": 1,
+   "reason": "часть 1 пересобрана (08f4320ac21c → f24826167ef8): шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, которого на сухом стенде нет"
   }
  ],
- "corpus_sha256": "5c3bcff24ba05390704360b1f1d59e05da2af30f6d2ae415d037310b234dec97",
+ "corpus_sha256": "b5569ebbba5b22899c8aa0f94a281b20db4674ed3c0e4c88984ebab88fc02006",
  "alternatives": {
   "1/n101_wake_cold_start": [
    {
@@ -851,32 +869,6 @@
     "similarity": 0.857
    }
   ],
-  "6/n604_dj_rock": [
-   {
-    "text": "робот уводи в сторону рока тетя гриша подруг добреет",
-    "source": {
-     "kind": "artifact",
-     "run_id": "40481144618",
-     "file": "night_20261027_082157/act6_40481144618.log",
-     "line": 430
-    },
-    "runs_seen": 4,
-    "similarity": 0.952
-   }
-  ],
-  "6/n605_dj_set_plan": [
-   {
-    "text": "робот поставь сайт из трех треков объявляй каждый",
-    "source": {
-     "kind": "artifact",
-     "run_id": "40602478441",
-     "file": "night_20261027_222154/act6_40602478441.log",
-     "line": 451
-    },
-    "runs_seen": 3,
-    "similarity": 0.969
-   }
-  ],
   "6/n606_wake_under_dj": [
    {
     "text": "ну вот и сколько у тебя заряда осталось",
@@ -888,19 +880,6 @@
     },
     "runs_seen": 1,
     "similarity": 0.883
-   }
-  ],
-  "6/n607_vibe_chill": [
-   {
-    "text": "робот помягче поставь спокойно валера уснет за рулем",
-    "source": {
-     "kind": "artifact",
-     "run_id": "40602478441",
-     "file": "night_20261027_222154/act6_40602478441.log",
-     "line": 478
-    },
-    "runs_seen": 3,
-    "similarity": 0.99
    }
   ],
   "6/n608_dj_off": [

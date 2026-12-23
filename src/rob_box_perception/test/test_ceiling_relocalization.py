@@ -6,6 +6,10 @@
   2. ``correct`` - расхождение с оценкой rtabmap на штамп кадра больше порога в N кадрах подряд, и расхождения серии
      между собой согласны; поза - по последнему кадру. Потом пауза. Внутри порога - ``agree``, серия сбрасывается.
   3. Раскладка - только в кадре ``map``; битая строка не выключает остальные.
+  4. Неверная раскладка: поправка не держится, метка по оценке rtabmap каждый раз на одном и том же месте. После
+     ``same_place_limit`` таких поправок - ``distrust`` один раз, и поправок нет до другой раскладки. Робот, которого
+     переносят или сбивают, под это не попадает: у сбитой позы место метки каждый раз новое.
+  5. Карту сменили - поправок нет, пока не пришла её раскладка: в новой карте те же метки в других местах.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import types
+from pathlib import Path
 
 import pytest
 
@@ -187,6 +192,106 @@ def test_unknown_tag_or_missing_estimate_is_ignored():
     assert reloc.observe(0.0, 100, _tag_in_base(robot), None) is None
 
 
+# ---------------------------------------------------------------- неверная раскладка
+
+
+#: Метка 100 на самом деле висит здесь, а в раскладке (``TAG``) - на 0,4 м ближе по x.
+MOVED = cr.CeilingTag(6.4, 0.0, 3.11, 0.0)
+
+
+def _ping_pong(reloc, rounds, t0=0.0, every_s=10.0, tag=MOVED, robots=None):
+    """Верная поза rtabmap и неверная раскладка: поправка сбивает позу, лидар возвращает, метка «поправляет» снова."""
+    kinds = []
+    for i in range(rounds):
+        robot = robots[i] if robots else STAND[0]
+        seen = _tag_in_base(robot, tag)
+        for frame in range(3):
+            decision = reloc.observe(t0 + i * every_s + 0.2 * frame, 100, seen, robot)
+        kinds.append(decision.kind if decision is not None else None)
+    return kinds
+
+
+def test_wrong_layout_is_corrected_three_times_then_distrusted_once():
+    reloc = _reloc()
+    assert _ping_pong(reloc, 6) == ["correct"] * 3 + ["distrust", None, None]
+    assert reloc.distrusted
+
+
+def test_distrust_names_the_place_of_the_tag_in_the_map():
+    reloc = _reloc(same_place_limit=0)
+    robot = STAND[0]
+    for i in range(3):
+        decision = reloc.observe(0.2 * i, 100, _tag_in_base(robot, MOVED), robot)
+    assert decision.kind == "distrust"
+    assert (decision.place.x, decision.place.y) == pytest.approx((MOVED.x, MOVED.y), abs=1e-9)
+    assert decision.error_m == pytest.approx(0.4)
+
+
+def test_wrong_layout_is_seen_from_any_side():
+    """Робот подъезжает под метку с разных сторон: поза каждый раз другая, а место метки по rtabmap - одно."""
+    robots = [(5.9, 0.1, 0.2), (6.3, -0.2, 1.8), (6.1, 0.2, -2.9), (6.5, 0.0, 0.9)]
+    assert _ping_pong(_reloc(), 4, robots=robots) == ["correct"] * 3 + ["distrust"]
+
+
+def test_wrong_heading_in_the_layout_is_distrusted_too():
+    """Метку перевесили поворотом: место центра то же, курс рисунка - другой."""
+    turned = cr.CeilingTag(TAG.x, TAG.y, TAG.z, math.radians(90.0))
+    assert _ping_pong(_reloc(), 4, tag=turned) == ["correct"] * 3 + ["distrust"]
+
+
+SHIFTS = [(x, y, 0.0) for x, y in ((0.3, 0.0), (0.0, 0.5), (-0.8, 0.2), (0.4, -0.4), (1.5, -1.0))]
+TURNS = [(0.0, 0.0, yaw) for yaw in (0.3, 0.6, -0.4, 1.2, 2.5)]
+
+
+@pytest.mark.parametrize("offsets", [SHIFTS, TURNS], ids=["shift", "turn"])
+def test_a_robot_moved_by_hand_is_not_a_wrong_layout(offsets):
+    """Раскладка верная, а позу каждый раз сбивают по-новому, только сдвигом или только курсом: предела нет."""
+    reloc = _reloc()
+    under_the_tag = [(TAG.x, TAG.y, 0.2)] * 3
+    for i, offset in enumerate(offsets):
+        assert _feed(reloc, under_the_tag, offset, t0=10.0 * i)[-1].kind == "correct"
+    assert not reloc.distrusted
+
+
+def test_corrections_older_than_the_window_do_not_count():
+    """Робот стоит под меткой, а rtabmap раз в сутки поднимается с чужой позой: это не про раскладку."""
+    reloc = _reloc(same_place_window_s=60.0)
+    assert _ping_pong(reloc, 8, every_s=40.0) == ["correct"] * 8
+
+
+def test_another_tag_has_its_own_count():
+    reloc = cr.CeilingRelocalizer(cr.CeilingRelocConfig(), tags={100: TAG, 101: TAG})
+    robot = STAND[0]
+    kinds = []
+    for i in range(6):
+        for frame in range(3):
+            decision = reloc.observe(10.0 * i + 0.2 * frame, 100 + i % 2, _tag_in_base(robot, MOVED), robot)
+        kinds.append(decision.kind)
+    assert kinds == ["correct"] * 6
+
+
+def test_distrust_stops_corrections_but_not_the_check():
+    """Раскладке не верим, но согласие считаем: по журналу видно, когда метка снова сошлась с rtabmap."""
+    reloc = _reloc()
+    _ping_pong(reloc, 4)
+    robot = STAND[0]
+    assert reloc.observe(100.0, 100, _tag_in_base(robot), robot).kind == "agree"
+    assert _ping_pong(reloc, 2, t0=200.0) == [None, None]
+
+
+def test_another_layout_brings_corrections_back_and_the_same_one_does_not():
+    reloc = _reloc()
+    _ping_pong(reloc, 4)
+    reloc.set_layout({100: cr.CeilingTag(TAG.x, TAG.y, TAG.z, TAG.yaw)})
+    assert reloc.distrusted, "издатель повторяет ту же раскладку раз в 5 с - это не новость"
+    reloc.set_layout({100: MOVED})
+    assert not reloc.distrusted
+    robot, seen = STAND[0], _tag_in_base(STAND[0], MOVED)
+    assert reloc.observe(100.0, 100, seen, robot).kind == "agree", "раскладку пересняли - метка сошлась"
+    shifted = (robot[0] + 0.3, robot[1], robot[2])
+    assert [reloc.observe(101.0 + 0.2 * i, 100, seen, shifted) for i in range(3)][-1].kind == "correct"
+
+
 # ---------------------------------------------------------------- нода: разбор сообщений без ROS
 
 
@@ -198,7 +303,6 @@ def test_node_helpers_parse_ros_messages():
     transform = node_module.transform_from_msg(msg)
     assert node_module.pose2(transform) == pytest.approx((1.0, 2.0, 0.5))
     assert node_module.stamp_seconds(types.SimpleNamespace(sec=12, nanosec=500_000_000)) == pytest.approx(12.5)
-
 
 
 # ---------------------------------------------------------------- нода: всё, кроме ROS (RelocRunner)
@@ -213,11 +317,15 @@ LAYOUT = json.dumps({"frame": "map", "tags": {"100": {"x": 6.0, "y": 0.0, "z": 3
 
 
 class _World:
-    """Фейк TF и выходов ноды: истинная поза робота, сдвиг оценки rtabmap, одометрия «сейчас»."""
+    """Фейк TF и выходов ноды: истинная поза робота, сдвиг оценки rtabmap, одометрия «сейчас», активная карта."""
 
-    def __init__(self, robot, offset=(0.0, 0.0, 0.0), odom_at=(1.0, 0.0, 0.0), odom_now=(1.0, 0.0, 0.0)):
+    def __init__(self, robot, offset=(0.0, 0.0, 0.0), odom_at=(1.0, 0.0, 0.0), odom_now=(1.0, 0.0, 0.0), tag=TAG):
         self.robot, self.offset, self.odom_at, self.odom_now = robot, offset, odom_at, odom_now
+        self.tag, self.active_map = tag, "/maps/a.db"
         self.published, self.lines = [], []
+
+    def lines_of(self, level):
+        return [line for line_level, line in self.lines if line_level == level]
 
     def lookup(self, parent, child, stamp):
         if (parent, child) == ("base_footprint", "ceiling_camera_optical_frame"):
@@ -238,12 +346,13 @@ class _World:
             lambda pose, stamp: self.published.append((pose, stamp)),
             lambda level, line: self.lines.append((level, line)),
             agree_log_s=1.0,
+            active_map=lambda: self.active_map,
         )
         runner.on_layout(LAYOUT)
         return runner
 
     def frames(self, runner, count, t0=10.0, dt=0.2):
-        tag_in_camera = CAMERA.inverse().compose(_tag_in_base(self.robot))
+        tag_in_camera = CAMERA.inverse().compose(_tag_in_base(self.robot, self.tag))
         for i in range(count):
             runner.on_tags([("tag36h11:100", "ceiling_camera_optical_frame", _stamp(t0 + i * dt), tag_in_camera)])
 
@@ -297,6 +406,70 @@ def test_runner_layout_in_wrong_frame_warns():
     runner = world.runner()
     runner.on_layout(json.dumps({"frame": "world", "tags": {}}))
     assert runner.reloc.tags == {} and world.lines[-1][0] == "warning"
+
+
+def test_runner_says_each_layout_once():
+    """Издатель повторяет раскладку раз в 5 с, и пустую тоже: в журнал идёт только новая."""
+    world = _World((5.9, 0.1, 0.2))
+    runner = world.runner()
+    empty = json.dumps({"frame": "map", "tags": {}})
+    for _ in range(5):
+        runner.on_layout(LAYOUT)
+    for _ in range(5):
+        runner.on_layout(empty)
+    assert len(world.lines_of("info")) == 1 and len(world.lines_of("warning")) == 1
+
+
+def test_runner_distrusts_a_wrong_layout_with_one_error_line():
+    """Метку перевесили на 0,4 м: три поправки, строка ERROR с обоими местами и ссылкой на порядок, дальше тишина."""
+    world = _World((5.9, 0.1, 0.2), tag=MOVED)
+    runner = world.runner()
+    for i in range(8):
+        world.frames(runner, 3, t0=10.0 + 10.0 * i)
+    assert len(world.published) == 3 and len(world.lines_of("warning")) == 3
+    [line] = world.lines_of("error")
+    assert "метку 100" in line and "rtabmap ставит в (6.40," in line and "раскладка - в (6.00," in line
+    assert "поправок 3 за 30 мин" in line and node_module.RUNBOOK in line
+
+
+def test_runbook_named_in_the_error_exists():
+    assert (Path(__file__).resolve().parents[3] / node_module.RUNBOOK).is_file()
+
+
+def test_runner_waits_for_the_layout_of_the_new_map():
+    """Карту сменили: старая раскладка в новой карте неверна. До новой - ни поправок, ни согласия, одна строка."""
+    world = _World((5.9, 0.1, 0.2), offset=(0.3, 0.0, 0.0))
+    runner = world.runner()
+    world.active_map = "/maps/b.db"
+    world.frames(runner, 6)
+    assert world.published == []
+    [line] = [line for line in world.lines_of("info") if "карта сменилась" in line]
+    assert "/maps/a.db" in line and "/maps/b.db" in line
+    runner.on_layout(json.dumps({"frame": "map", "tags": {"100": {"x": 6.0, "y": 0.0, "z": 3.0, "yaw": 0.0}}}))
+    world.frames(runner, 3, t0=20.0)
+    assert len(world.published) == 1
+
+
+def test_runner_goes_on_when_the_map_comes_back():
+    """Вернули прежнюю карту, а издатель раскладки ещё не успел моргнуть: раскладка снова её."""
+    world = _World((5.9, 0.1, 0.2), offset=(0.3, 0.0, 0.0))
+    runner = world.runner()
+    world.active_map = "/maps/b.db"
+    world.frames(runner, 3)
+    world.active_map = "/maps/a.db"
+    world.frames(runner, 3, t0=20.0)
+    assert len(world.published) == 1
+
+
+def test_runner_same_layout_on_another_map_is_accepted():
+    """Издатель прислал ту же строку уже при новой карте (стенд HIL: раскладку даёт мир) - ждать больше нечего."""
+    world = _World((5.9, 0.1, 0.2), offset=(0.3, 0.0, 0.0))
+    runner = world.runner()
+    world.active_map = "/maps/b.db"
+    world.frames(runner, 3)
+    runner.on_layout(LAYOUT)
+    world.frames(runner, 3, t0=20.0)
+    assert len(world.published) == 1
 
 
 def test_initialpose_message_fields():

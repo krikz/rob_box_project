@@ -5,13 +5,13 @@
 ## 📄 Документы
 
 ### [SYSTEM_OVERVIEW.md](SYSTEM_OVERVIEW.md)
-**Общая архитектура системы**
+**Архитектура системы целиком — начинать отсюда**
 
-- Концепция распределённой системы (Main Pi + Vision Pi)
-- Архитектура связи (Zenoh Bridge)
-- Компоненты системы
-- Схемы взаимодействия
-- Топология сети
+- Три платы робота, площадка и мониторинг: кто за что отвечает
+- Все службы из compose-файлов и что делает каждая
+- Движение: приоритеты источников скорости, замки, одометрия, дерево TF, навигация
+- Зрение, голос, права на руль и голос
+- Ключевые топики и потоки данных, причины главных решений
 
 ### [dialog-v2-overview.md](dialog-v2-overview.md)
 **Диалог v2 целиком (как устроено сейчас)**
@@ -24,27 +24,16 @@
 ### [HARDWARE.md](HARDWARE.md)
 **Аппаратные компоненты**
 
-- Main Pi (Raspberry Pi 5, 16GB)
-- Vision Pi (Raspberry Pi 5, 8GB)
+- Main Pi (Raspberry Pi 5, 16 ГБ)
+- Vision Pi и Sound Pi (Raspberry Pi 5, по 8 ГБ)
 - Сенсоры (OAK-D Lite, LSLIDAR N10, ReSpeaker)
 - Актуаторы (VESC, моторы)
-- Периферия (LED матрицы, ESP32)
+- Периферия (светодиодные панели, плата датчиков)
 - Схемы подключения
 - Питание и распределение энергии
 
-### [SOFTWARE.md](SOFTWARE.md)
-**Программные компоненты**
-
-- ROS 2 Lyrical пакеты
-- Навигация (Nav2, RTABMap)
-- Восприятие (OAK-D pipeline, AprilTag)
-- Управление (Twist Mux, VESC контроллер)
-- AI системы (Voice Assistant, DeepSeek)
-- Docker архитектура
-- Zenoh middleware
-
 ### [ICP_ODOMETRY.md](ICP_ODOMETRY.md)
-**ICP Одометрия и Wheel Odometry Fusion**
+**ICP Одометрия и Wheel Odometry Fusion** (декабрь 2025, устарел: топики, TF и размеры теперь другие)
 
 - Что такое ICP (Iterative Closest Point)
 - Архитектура fusion: wheel odometry + ICP
@@ -53,12 +42,12 @@
 - Параметры ICP алгоритма
 
 ### [NETWORK_TOPOLOGY.md](NETWORK_TOPOLOGY.md)
-**Сетевая топология**
+**Сеть робота и площадки**
 
-- IP-адресация: Main Pi (10.1.1.10/20), Vision Pi (10.1.1.11/21)
-- Dual Network: Ethernet (данные) + WiFi (управление)
-- Zenoh топология: peer/client/cloud modes
-- Порты сервисов и SSH доступ
+- Адреса трёх плат, роутера робота и сервера площадки
+- Провод между платами, запасной Wi-Fi
+- Роутеры Zenoh: кто к кому подключается; шлюз к площадке
+- Порты и вход по ssh
 
 ### [ZENOH_CLOUD_NAMESPACES.md](ZENOH_CLOUD_NAMESPACES.md)
 **Zenoh: Облачное подключение и Namespaces**

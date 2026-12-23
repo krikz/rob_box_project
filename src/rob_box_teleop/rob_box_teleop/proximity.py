@@ -6,9 +6,10 @@
   заднего хода, без голоса;
 * «стоп» — ближе ``stop_m`` = 0.20 м в коридоре хода (полоса корпуса ± 5 см впереди/сзади по ходу), ближе
   ``side_stop_m`` = 0.08 м для косяков и бортов сбоку (HIL 05.11, #4365), при развороте на месте — по скорости
-  разворота, ``max(0.05, 0.02 + 0.13·|w|)`` м (#6783; было 0.10 м при любой): нулевой Twist в
-  ``cmd_vel_emergency`` (twist_mux priority 255), маячок,
-  частый бипер и голосом «Осторожно!» — одним событием тревоги, с одним началом и одним концом (решение Шифу 04.11).
+  разворота, ``max(0.05, 0.02 + 0.13·|w|)`` м (#6783; было 0.10 м при любой), а на ходу быстрее ≈0.3 м/с и на
+  крутой дуге — ещё и по пути остановки (#7016): нулевой Twist в ``cmd_vel_emergency`` (twist_mux priority 255),
+  маячок, частый бипер и голосом «Осторожно!» — одним событием тревоги, с одним началом и одним концом (решение
+  Шифу 04.11).
 
 Расстояние считается от прямоугольника корпуса (footprint из ``nav2_params.yaml``), а не от центра.
 Угрозой считается только точка, к которой корпус СЕЙЧАС приближается (скорость ближайшей точки корпуса
@@ -84,6 +85,12 @@ class Body:
         """Расстояние от точки до корпуса, м; 0 — точка на корпусе или внутри."""
         qx, qy = self.nearest(x, y)
         return math.hypot(x - qx, y - qy)
+
+    @property
+    def swing_radius(self) -> float:
+        """От оси разворота до дальнего угла корпуса, м: столько метров проходит этот угол за радиан поворота."""
+        along = max(self.x_max - self.rotation_center_x, self.rotation_center_x - self.x_min)
+        return math.hypot(along, max(self.y_max, -self.y_min))
 
 
 def parse_footprint(text: str) -> List[Point]:
@@ -169,6 +176,21 @@ class Thresholds:
       4 из 6 на 0.3 рад/с, с порогом от скорости — 9 из 9), а выше 0.6 рад/с не успевали.
       Скорость — из колёсной одометрии: порог верен, пока одометрия знает настоящую колею (0.67, #6778).
 
+    Путь остановки (#7016). ``stop_m`` и ``side_stop_m`` скорости не знают, а джойстик и шлем ведут робота до
+    1.0 м/с: с 0.5 м/с корпус проходит до остановки 0.30 м, с 1.0 — 0.88. Поэтому на ходу к ним добавлено правило:
+    если стоп придёт сейчас, корпус, доехав по дуге свой путь остановки, останется от каждой точки не ближе запаса.
+
+    * путь — ``|v|·reaction_s + v²/(2·brake_mps2)``, поворот — так же с ``turn_brake_radps2`` (``stop_travel``);
+    * ``reaction_s`` — вся цепочка: новый оборот лидара 0.1 с, возраст точки в скане 0.1, такт ноды 0.05, отклик
+      колеса 0.07. Торможение — на десятую мягче предела diff_drive_controller (1.0 м/с², 3.0 рад/с²); с такими
+      числами остановка с 0.2 м/с длится 0.29 с, на кирпичах намерено 0.16–0.31 (#6733). Быстрее 0.2 м/с на полу
+      не мерено — числа подстроить по выбегу рулеткой;
+    * запас — ``brake_margin_m``; пока дальний угол проходит до остановки не больше ``free_reach_m`` (вся езда Nav2:
+      0.15 м/с и 0.3 рад/с — 0.11 м), хватает постоянных порогов и правило не считается, дальше запас растёт с нуля;
+    * ``top_speed_mps``, ``top_turn_radps`` — потолок контроллера: команда шлема 2.0 м/с колёсам не достаётся.
+
+    Порог на прямой (``forward_stop``): до 0.3 м/с — 0.20 м, 0.4 — 0.27, 0.5 — 0.35, 0.8 — 0.66, 1.0 — 0.93.
+
     «Внимание» (``warn_m``) — по всем точкам, к которым едет корпус, без коридора: это только маячок и бипер,
     движению не мешает, а у косяка сбоку оператору как раз нужно слышать, что тесно.
     """
@@ -181,6 +203,18 @@ class Thresholds:
     spin_stop_base_m: float = 0.02
     #: м на рад/с.
     spin_stop_per_radps: float = 0.13
+    #: Путь остановки (#7016): от «точка появилась» до «колёса начали тормозить», с.
+    reaction_s: float = 0.32
+    #: Торможение хода, м/с², и разворота, рад/с².
+    brake_mps2: float = 0.9
+    turn_brake_radps2: float = 2.7
+    #: Быстрее контроллер команду не исполнит, м/с и рад/с.
+    top_speed_mps: float = 1.0
+    top_turn_radps: float = 2.0
+    #: Сколько оставить до препятствия после остановки, м.
+    brake_margin_m: float = 0.05
+    #: Пока дальний угол корпуса проходит до остановки не больше этого, м, — только постоянные пороги.
+    free_reach_m: float = 0.125
     corridor_margin_m: float = 0.05
     #: Зона отпускается, только когда препятствие дальше порога на этот запас.
     release_margin_m: float = 0.05
@@ -205,9 +239,14 @@ class Thresholds:
                 raise ValueError(
                     f"нужно 0 < {name} ≤ stop_m, получено {name}={getattr(self, name)}, " f"stop_m={self.stop_m}"
                 )
-        for name in ("spin_stop_base_m", "spin_stop_per_radps"):
+        for name in ("spin_stop_base_m", "spin_stop_per_radps", "reaction_s", "free_reach_m"):
             if not getattr(self, name) >= 0.0:
                 raise ValueError(f"нужно {name} ≥ 0, получено {getattr(self, name)}")
+        for name in ("brake_mps2", "turn_brake_radps2", "top_speed_mps", "top_turn_radps"):
+            if not getattr(self, name) > 0.0:
+                raise ValueError(f"нужно {name} > 0, получено {getattr(self, name)}")
+        if not 0.0 <= self.brake_margin_m < self.stop_m:
+            raise ValueError(f"нужно 0 ≤ brake_margin_m < stop_m, получено {self.brake_margin_m}, stop_m={self.stop_m}")
         if self.corridor_margin_m < 0.0:
             raise ValueError(f"corridor_margin_m ≥ 0, получено {self.corridor_margin_m}")
         if self.min_points < 1:
@@ -235,6 +274,121 @@ def stop_limits(body: Body, points: np.ndarray, vx: float, wz: float, th: Thresh
     return np.where(band & ahead, th.stop_m, th.side_stop_m)
 
 
+# -- путь остановки (#7016) -----------------------------------------------------------------------------
+
+#: Шаг, с которым просматривается торможение, с: на 1 м/с корпус между позами проходит 5 см, на 2 рад/с угол — 4.5 см.
+STOP_STEP_S = 0.05
+
+
+def stop_travel(v: float, w: float, th: Thresholds) -> Tuple[float, float]:
+    """Путь остановки со скорости ``(v, w)``, м и рад, без знака: цепочка стопа и торможение колёс."""
+    v, w = abs(v), abs(w)
+    return (
+        v * th.reaction_s + v * v / (2.0 * th.brake_mps2),
+        w * th.reaction_s + w * w / (2.0 * th.turn_brake_radps2),
+    )
+
+
+def stop_reach(body: Body, v: float, w: float, th: Thresholds) -> float:
+    """Сколько до остановки пройдёт дальний угол корпуса, м, — оценка сверху: путь оси и дуга вокруг неё."""
+    path, turn = stop_travel(v, w, th)
+    return path + turn * body.swing_radius
+
+
+def stop_margin(reach: float, th: Thresholds) -> float:
+    """Запас до препятствия после остановки, м: 0 до ``free_reach_m`` пути, дальше растёт до ``brake_margin_m``."""
+    return min(th.brake_margin_m, max(0.0, reach - th.free_reach_m))
+
+
+def forward_stop(v: float, th: Thresholds) -> float:
+    """Порог стопа в коридоре хода на прямой со скоростью ``v``, м: ``stop_m`` или путь остановки с запасом."""
+    path, _ = stop_travel(v, 0.0, th)
+    return max(th.stop_m, path + stop_margin(path, th))
+
+
+def _coasted(speed: float, brake: float, reaction: float, t: np.ndarray) -> np.ndarray:
+    """Сколько пройдено к моментам ``t``: ``reaction`` — с прежней скоростью ``speed`` ≥ 0, дальше торможение."""
+    braking = np.clip(t - reaction, 0.0, speed / brake)
+    return speed * (np.minimum(t, reaction) + braking) - brake * braking**2 / 2.0
+
+
+def stop_poses(body: Body, v: float, w: float, th: Thresholds) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Где будет корпус от «сейчас» до полной остановки: x и y оси разворота в нынешнем ``base_footprint`` и курс.
+
+    Ось едет вдоль курса, корпус крутится вокруг неё. Путь и угол к каждому моменту — точно, направление шага — по
+    курсу в его середине.
+    """
+    lasts = th.reaction_s + max(abs(v) / th.brake_mps2, abs(w) / th.turn_brake_radps2)
+    t = np.linspace(0.0, lasts, int(math.ceil(lasts / STOP_STEP_S)) + 1)
+    along = math.copysign(1.0, v) * _coasted(abs(v), th.brake_mps2, th.reaction_s, t)
+    yaw = math.copysign(1.0, w) * _coasted(abs(w), th.turn_brake_radps2, th.reaction_s, t)
+    step, course = np.diff(along), (yaw[1:] + yaw[:-1]) / 2.0
+    x = body.rotation_center_x + np.concatenate(([0.0], np.cumsum(step * np.cos(course))))
+    y = np.concatenate(([0.0], np.cumsum(step * np.sin(course))))
+    return x, y, yaw
+
+
+def left_after_stop(body: Body, points: np.ndarray, gap: np.ndarray, v: float, w: float, th: Thresholds) -> np.ndarray:
+    """Сколько останется от корпуса до каждой точки, м, — наименьшее за торможение со скорости ``(v, w)``.
+
+    ``gap`` — расстояние сейчас. Позы просматриваются только для точек, у которых ``gap − stop_reach`` меньше запаса
+    с гистерезисом; прочим и тем, что корпус накроет, отдаётся сама эта разность: первым её хватает, а у вторых она не
+    больше нуля.
+    """
+    reach = stop_reach(body, v, w, th)
+    left = gap - reach
+    near = left < stop_margin(reach, th) + th.release_margin_m
+    if not near.any():
+        return left
+    axis_x, axis_y, yaw = (row[:, None] for row in stop_poses(body, v, w, th))
+    dx, dy = points[near, 0] - axis_x, points[near, 1] - axis_y
+    x = body.rotation_center_x + np.cos(yaw) * dx + np.sin(yaw) * dy
+    y = np.cos(yaw) * dy - np.sin(yaw) * dx
+    off_x = np.maximum(np.maximum(body.x_min - x, x - body.x_max), 0.0)
+    off_y = np.maximum(np.maximum(body.y_min - y, y - body.y_max), 0.0)
+    passed = np.hypot(off_x, off_y).min(axis=0)
+    left[near] = np.where(passed > 0.0, passed, left[near])
+    return left
+
+
+def path_slack(
+    body: Body, points: np.ndarray, gap: np.ndarray, speed: Tuple[float, float], th: Thresholds
+) -> np.ndarray:
+    """Запас каждой точки до стопа по пути остановки, м (< 0 — стоп); ``inf`` — хватает постоянных порогов."""
+    reach = stop_reach(body, speed[0], speed[1], th)
+    if reach <= th.free_reach_m:
+        return np.full(len(points), math.inf)
+    return left_after_stop(body, points, gap, speed[0], speed[1], th) - stop_margin(reach, th)
+
+
+def capped(cmd: Tuple[float, float], th: Thresholds) -> Tuple[float, float]:
+    """Команда, как её исполнит контроллер: не быстрее ``top_speed_mps`` и ``top_turn_radps``."""
+    return (
+        max(-th.top_speed_mps, min(th.top_speed_mps, cmd[0])),
+        max(-th.top_turn_radps, min(th.top_turn_radps, cmd[1])),
+    )
+
+
+def _sped_up(now: float, commanded: float, gain: float) -> float:
+    if now * commanded < 0.0 or abs(commanded) <= abs(now):
+        return now
+    return math.copysign(min(abs(commanded), abs(now) + gain), commanded)
+
+
+def speed_ahead(vel: Tuple[float, float], cmd: Optional[Tuple[float, float]], th: Thresholds) -> Tuple[float, float]:
+    """С какой скорости корпус начнёт тормозить: пока стоп идёт до колёс, они слушаются команды ``cmd``.
+
+    Команда туда же и быстрее — нынешняя скорость плюс то, что колёса наберут за ``reaction_s``, но не больше самой
+    команды; медленнее, навстречу или её нет — нынешняя.
+    """
+    if cmd is None:
+        return vel
+    return (
+        _sped_up(vel[0], cmd[0], th.brake_mps2 * th.reaction_s),
+        _sped_up(vel[1], cmd[1], th.turn_brake_radps2 * th.reaction_s),
+    )
+
+
 @dataclass(frozen=True)
 class Threat:
     """Что видно по ходу корпуса.
@@ -242,6 +396,8 @@ class Threat:
     ``gap``/``point`` — ближайшая точка, к которой едет корпус (для «внимания»).
     ``slack``/``stop_point``/``stop_gap`` — точка, ближе всех подошедшая к СВОЕМУ порогу стопа:
     ``slack = gap − порог`` (< 0 — стоп). ``inf`` и ``None`` — угрозы нет.
+    ``stop_speed`` — ``(v, w)``, с которой считался путь остановки, если ближе всех к стопу подвело он (#7016);
+    ``None`` — постоянный порог.
     """
 
     gap: float = math.inf
@@ -249,12 +405,13 @@ class Threat:
     slack: float = math.inf
     stop_point: Optional[Point] = None
     stop_gap: float = math.inf
+    stop_speed: Optional[Tuple[float, float]] = None
 
     def worse(self, other: "Threat") -> "Threat":
         """Худшее из двух: ближайшая точка «внимания» и наименьший запас до стопа — каждое от своего."""
         near = self if self.gap <= other.gap else other
         tight = self if self.slack <= other.slack else other
-        return Threat(near.gap, near.point, tight.slack, tight.stop_point, tight.stop_gap)
+        return Threat(near.gap, near.point, tight.slack, tight.stop_point, tight.stop_gap, tight.stop_speed)
 
 
 NO_THREAT = Threat()
@@ -272,12 +429,15 @@ def _kth(values: np.ndarray, k: int) -> int:
     return int(np.argpartition(values, k)[k]) if k else int(np.argmin(values))
 
 
-def nearest_threat(body: Body, points, vx: float, wz: float, th: Thresholds) -> Threat:
+def nearest_threat(
+    body: Body, points, vx: float, wz: float, th: Thresholds, ahead: Optional[Tuple[float, float]] = None
+) -> Threat:
     """Угроза по точкам, к которым корпус едет со скоростью ``(vx, wz)``; ``NO_THREAT`` — таких меньше ``min_points``.
 
     Для «внимания» — ``min_points``-я по близости к корпусу точка, для стопа — ``min_points``-я по запасу до своего
-    порога (``stop_limits``). Стоит — угрозы нет (решение Шифу: только в движении). Точки внутри корпуса
-    не считаются.
+    порога: постоянного (``stop_limits``) или, на ходу, пути остановки (``path_slack``) со скорости ``ahead``
+    (``speed_ahead``; нет — ``(vx, wz)``) — что раньше. Стоит — угрозы нет (решение Шифу: только в движении). Точки
+    внутри корпуса не считаются.
     """
     if not is_moving(vx, wz, th):
         return NO_THREAT
@@ -295,7 +455,10 @@ def nearest_threat(body: Body, points, vx: float, wz: float, th: Thresholds) -> 
     if int(keep.sum()) < th.min_points:
         return NO_THREAT
     p, gap = p[keep], gap[keep]
-    slack = gap - stop_limits(body, p, vx, wz, th)
+    slack = fixed = gap - stop_limits(body, p, vx, wz, th)
+    speed = (vx, wz) if ahead is None else ahead
+    if abs(vx) > th.moving_v:
+        slack = np.minimum(fixed, path_slack(body, p, gap, speed, th))
     k = th.min_points - 1
     i_near, i_tight = _kth(gap, k), _kth(slack, k)
     return Threat(
@@ -304,6 +467,7 @@ def nearest_threat(body: Body, points, vx: float, wz: float, th: Thresholds) -> 
         float(slack[i_tight]),
         (float(p[i_tight, 0]), float(p[i_tight, 1])),
         float(gap[i_tight]),
+        speed if slack[i_tight] < fixed[i_tight] else None,
     )
 
 
@@ -332,9 +496,11 @@ def assess(
     Стоящий в стопе робот по одометрии никуда не едет, и без команды стоп отпускался через ``stop_hold_s``:
     робот трогался на 0.1 с и снова вставал (HIL 05.11, толчок в стену: период 1.65 с). Пока команда толкает
     корпус в препятствие ближе порога, стоп держится; команда «назад», в сторону или ноль — отпускает
-    (решение Шифу 05.11 «держать стоп, пока команда толкает»).
+    (решение Шифу 05.11 «держать стоп, пока команда толкает»). Порог у быстрой команды длиннее (#7016): полный стик
+    держит стоп дальше 0.9 м от стены, ослабленный до 0.3 м/с подпускает на 0.20 м.
     """
-    threat = nearest_threat(body, points, vel[0], vel[1], th)
+    cmd = None if cmd is None else capped(cmd, th)
+    threat = nearest_threat(body, points, vel[0], vel[1], th, speed_ahead(vel, cmd, th))
     if holding and cmd is not None:
         threat = threat.worse(nearest_threat(body, points, cmd[0], cmd[1], th))
     return threat
@@ -610,19 +776,28 @@ __all__ = [
     "assess",
     "blind_threat",
     "body_from_nav2_params",
+    "capped",
     "classify",
     "closing_speed",
     "describe",
+    "forward_stop",
     "hil_active",
     "hil_mute_sound",
     "is_moving",
+    "left_after_stop",
     "mux_sources",
     "nearest_threat",
     "parse_footprint",
+    "path_slack",
     "scan_points",
     "severity",
+    "speed_ahead",
     "spin_stop",
     "split_hil_effects",
     "stop_limits",
+    "stop_margin",
+    "stop_poses",
+    "stop_reach",
+    "stop_travel",
     "yaw_from_quaternion",
 ]

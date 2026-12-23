@@ -4,8 +4,7 @@
 #
 # Источник истины: <repo>/scripts/ci/check_container_status.sh
 # Копия на runner (self-hosted) обновляется через checkout — НЕ через
-# hardlink/symlink. Шаблон дистрибуции совпадает с deployment_issue_dedup.py
-# (вызывается из .github/workflows/L-Deploy and Verify.yml).
+# hardlink/symlink. Вызывается из .github/workflows/L-Deploy and Verify.yml.
 #
 # Ретро run #34153246013 (2026-09-07, staging): deploy отрапортовал success
 # при контейнере rob-box-quest в бесконечном "Restarting (1)" loop, потому что
@@ -47,26 +46,28 @@
 #
 # Контрактно важно: правило «exited → провал» НЕ применяется к
 # one-shot init-контейнерам (voice-resources-init и подобные) с
-# ненулевым ExitCode=0, потому что они штатно завершаются с кодом 0 на
+# ExitCode=0, потому что они штатно завершаются с кодом 0 на
 # ЗДОРОВОМ роботе. Провал только при ненулевом ExitCode. Проверено после
-# успешного деплоя 2026-09-07.
+# успешного деплоя 2026-09-07. В EXPECTED_CONTAINERS такому не место.
 #
 # Этот скрипт:
 #   * читает JSON-данные `docker inspect` через ssh на Pi;
 #   * принимает SSH-параметры через env (PI_HOST, PI_USER, PI_PASSWORD,
 #     PI_COMPOSE_DIR, PI_SSH_OPTS);
 #   * печатает JSON-результат `{healthy: bool, failed_count: int,
-#     pending_start: bool, pending: [{name, started_at, start_period_ns}]}`
-#     в stdout — workflow его парсит и пишет outputs. К финальному JSON
+#     failed: [имя], pending_start: bool,
+#     pending: [{name, started_at, start_period_ns}]}`
+#     в stdout — workflow его парсит и пишет outputs. По именам в failed
+#     гейт nav2 (wait_nav2_active.sh) видит, кого, кроме nav2, он не
+#     проверял. К финальному JSON
 #     pending_start=false в нормальном случае: скрипт сам дождался конца
 #     окон и перемерил (issue #5114, приёмка #5118). Поле остаётся для
 #     диагностики — true, только если ожидание упёрлось в
 #     MAX_PENDING_WAIT_S, а контейнер всё ещё starting внутри окна.
 #   * в stderr — диагностика (как в workflow).
-#   * в FINDINGS_FILE (env) — JSONL одна запись на каждый failed-контейнер
-#     (для совместимости с остальным deploy-verify pipeline).
-#   * EXPECTED_CONTAINERS (env, опционально) — имена, обязанные присутствовать
-#     в compose ps -a; отсутствующий засчитывается как failed (ADR-0159, Sound Pi).
+#   * EXPECTED_CONTAINERS (env, опционально) — обязательные контейнеры платы:
+#     каждый есть в compose ps -a и работает. Пропавший, не запущенный (created),
+#     остановленный с любым кодом и на паузе — failed.
 #
 # Для тестов: docker-inspect мокается через PATH (`docker` → test wrapper).
 # ============================================================================
@@ -92,8 +93,6 @@ PENDING_POLL_S="${PENDING_POLL_S:-5}"
 
 # Optional env
 SUMMARY_FILE="${SUMMARY_FILE:-/tmp/${PI_HOST//./_}_status_summary.txt}"
-HEALTHY_OUTPUT="${HEALTHY_OUTPUT:-true}"  # default, переписывается ниже
-FAILED_COUNT_OUTPUT="${FAILED_COUNT_OUTPUT:-0}"
 
 # --- helpers ----------------------------------------------------------------
 log() { printf '[check_container_status] %s %s\n' "$(date -Iseconds)" "$*" >&2; }
@@ -107,10 +106,12 @@ log() { printf '[check_container_status] %s %s\n' "$(date -Iseconds)" "$*" >&2; 
 # Команда `docker inspect` берётся из PATH — для тестов подменяется
 # mock-скриптом, который читает заранее заданные JSON из fixture-файла.
 sample_containers() {
-    local json
+    local json rc=0
     json="$(sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
-        "cd ${PI_COMPOSE_DIR} && for cid in \$(docker compose ps -aq); do docker inspect --format '{{json .}}' \"\$cid\"; done" \
-        2>/dev/null || true)"
+        "cd ${PI_COMPOSE_DIR} && cids=\$(docker compose ps -aq) && for cid in \$cids; do docker inspect --format '{{json .}}' \"\$cid\"; done" \
+        2>/dev/null)" || rc=$?
+    # Текст ошибки не печатаем: журнал открытый, а compose может процитировать в ней .env.secrets.
+    [ "$rc" -eq 0 ] || log "⚠️ замер не снят целиком: код $rc (255 — плата не ответила по ssh)"
     [ -n "$json" ] || return 0
 
     # -s, не потоковый jq: docker inspect пишет один JSON на строку, но мок и
@@ -143,6 +144,9 @@ within_start_period() {  # $1=started_at (RFC3339) $2=start_period_ns $3=epoch �
     [ "$age_s" -lt "$period_s" ]
 }
 
+# Обязательные контейнеры, по одному в строке.
+EXPECTED_NAMES="$(printf '%s\n' ${EXPECTED_CONTAINERS:-})"
+
 # --- main -------------------------------------------------------------------
 log "🔍 Checking container status on ${PI_HOST} (compose: ${PI_COMPOSE_DIR})"
 
@@ -166,6 +170,7 @@ if [ -n "$SAMPLE2" ]; then
 fi
 
 FAILED_COUNT=0
+FAILED_NAMES=""  # имена тех же упавших, по одному в строке
 PENDING_FILE="$(mktemp)"
 trap 'rm -f "$PENDING_FILE"' EXIT
 : > "$SUMMARY_FILE"
@@ -173,11 +178,9 @@ trap 'rm -f "$PENDING_FILE"' EXIT
 NAMES="$(echo "$SAMPLE2" | jq -r '.name' 2>/dev/null | sort -u || true)"
 [ -n "$NAMES" ] || log "(no containers in sample #2)"
 
-FINDINGS_JSONL="${FINDINGS_FILE:-/dev/null}"
-
 # Классификация одной пары замеров. Вынесена в функцию: при pending_start
 # скрипт ждёт конца окна и прогоняет её снова на свежем замере (issue #5114).
-# Читает и пишет глобальные SAMPLE1/SAMPLE2/NAMES/FAILED_COUNT/PENDING_FILE.
+# Читает и пишет глобальные SAMPLE1/SAMPLE2/NAMES/FAILED_COUNT/FAILED_NAMES/PENDING_FILE.
 classify_samples() {
 for name in $NAMES; do
     [ -n "$name" ] || continue
@@ -216,6 +219,11 @@ for name in $NAMES; do
         # Раньше health-веток: рост RestartCount — падение между замерами,
         # даже если контейнер ещё starting/unhealthy внутри start_period.
         REASON="RestartCount grew during the ${CONFIRM_INTERVAL}s confirmation window: $RC1 -> $RC2 (container crashed while being checked)"
+    elif [ "$ST2" != "running" ] && grep -Fxq -- "$name" <<<"$EXPECTED_NAMES"; then
+        # created — compose создал контейнер, но не запустил; exited с кодом 0 и
+        # paused — остановили. У прочих контейнеров это не провал (см. exited выше),
+        # обязательный обязан работать.
+        REASON="State.Status=$ST2 (expected container must be running)"
     elif { [ "$HE2" = "unhealthy" ] || [ "$HE1" = "unhealthy" ]; } \
         && ! within_start_period "$SA" "$SP" "$(date +%s)"; then
         # issue #5012: unhealthy внутри start_period — не провал (Docker ещё
@@ -237,6 +245,7 @@ for name in $NAMES; do
 
     if [ -n "$REASON" ]; then
         FAILED_COUNT=$((FAILED_COUNT + 1))
+        FAILED_NAMES+="$name"$'\n'
         log "❌ $name: $REASON"
         {
             echo "=== $name ==="
@@ -246,51 +255,30 @@ for name in $NAMES; do
             echo "RestartCount: sample1=${RC1:-unknown} sample2=$RC2"
             echo ""
         } >> "$SUMMARY_FILE"
-
-        # Findings для остального pipeline (формат совпадает с тем, что
-        # workflow пишет руками в *_findings.jsonl).
-        if [ "$FINDINGS_JSONL" != "/dev/null" ]; then
-            jq -nc \
-                --arg container "$name" \
-                --arg kind "container_status" \
-                --arg severity "critical" \
-                --arg summary "Container is unhealthy or restart-looping" \
-                --arg raw_text "$REASON (State.Status: sample1=${ST1:-unknown} sample2=$ST2, Health.Status: sample1=${HE1:-none} sample2=$HE2, RestartCount: sample1=${RC1:-unknown} sample2=$RC2)" \
-                '{environment:env.ENVIRONMENT, scope:env.SCOPE, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-                >> "$FINDINGS_JSONL" 2>/dev/null || true
-        fi
     fi
 done
 # Внутри classify_samples: перемер после ожидания окна обнуляет FAILED_COUNT,
 # и проверка обязана пройтись по свежему списку, а не по первому.
-# EXPECTED_CONTAINERS (опционально, через пробел) — container_name'ы, которые
-# обязаны быть в `docker compose ps -a` узла. Без этого узел, где `compose up`
-# ничего не поднял (или стек исчез), отчитывается `healthy: true` по пустому
-# списку — ровно та «зелёная галочка без evidence», которую ADR-0018 запрещает.
-# Задаёт только вызывающий, у которого есть источник истины (для Sound Pi — список
-# сервисов без profile в docker/sound/docker-compose.yaml, сверяется тестом).
-for expected in ${EXPECTED_CONTAINERS:-}; do
-    if printf '%s\n' "$NAMES" | grep -Fxq -- "$expected"; then
+# Без EXPECTED_CONTAINERS узел, где `compose up` ничего не поднял (стек исчез,
+# плата не ответила), отчитывается `healthy: true` по пустому списку — ровно та
+# «зелёная галочка без evidence», которую ADR-0018 запрещает. Список задаёт шаг
+# выкатки: сервисы без profile из compose платы, сверяет test_deploy_workflow_cleanup.py.
+for expected in $EXPECTED_NAMES; do
+    # Here-string, а не `printf … | grep -q`: grep выходит на первом совпадении, printf ловит SIGPIPE,
+    # и под pipefail живой контейнер изредка объявлялся пропавшим.
+    if grep -Fxq -- "$expected" <<<"$NAMES"; then
         continue
     fi
     REASON="expected container is absent from 'docker compose ps -a' (never created or removed)"
+    [ -n "$NAMES" ] || REASON="'docker compose ps -a' returned nothing (stack is down or the board did not answer)"
     FAILED_COUNT=$((FAILED_COUNT + 1))
+    FAILED_NAMES+="$expected"$'\n'
     log "❌ $expected: $REASON"
     {
         echo "=== $expected ==="
         echo "Reason: $REASON"
         echo ""
     } >> "$SUMMARY_FILE"
-    if [ "$FINDINGS_JSONL" != "/dev/null" ]; then
-        jq -nc \
-            --arg container "$expected" \
-            --arg kind "container_status" \
-            --arg severity "critical" \
-            --arg summary "Expected container is missing" \
-            --arg raw_text "$REASON" \
-            '{environment:env.ENVIRONMENT, scope:env.SCOPE, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-            >> "$FINDINGS_JSONL" 2>/dev/null || true
-    fi
 done
 }
 
@@ -339,6 +327,7 @@ while [ "$FAILED_COUNT" -eq 0 ] && [ -s "$PENDING_FILE" ] && [ "$waited_s" -lt "
     : > "$PENDING_FILE"
     : > "$SUMMARY_FILE"
     FAILED_COUNT=0
+    FAILED_NAMES=""
     NAMES="$(echo "$SAMPLE2" | jq -r '.name' 2>/dev/null | sort -u || true)"
     classify_samples
 done
@@ -356,21 +345,16 @@ if [ "$FAILED_COUNT" -eq 0 ] && [ -s "$PENDING_FILE" ]; then
     PENDING_START="true"
 fi
 PENDING_JSON="$(jq -sc '.' "$PENDING_FILE")"
+FAILED_JSON="$(printf '%s' "$FAILED_NAMES" | jq -Rnc '[inputs]')"
 
 jq -nc \
     --argjson healthy "$( [ "$HEALTHY_BOOL" = "true" ] && echo true || echo false )" \
     --argjson failed_count "$FAILED_COUNT" \
+    --argjson failed "$FAILED_JSON" \
     --argjson pending_start "$( [ "$PENDING_START" = "true" ] && echo true || echo false )" \
     --argjson pending "$PENDING_JSON" \
-    '{healthy: $healthy, failed_count: $failed_count, pending_start: $pending_start, pending: $pending}'
+    '{healthy: $healthy, failed_count: $failed_count, failed: $failed, pending_start: $pending_start, pending: $pending}'
 
-# Через env, переданный через source, отдаём обратно в workflow.
-# Workflow вызывает `source` и читает HEALTHY_RESULT/FAILED_COUNT_RESULT.
-HEALTHY_RESULT="$HEALTHY_BOOL"
-FAILED_COUNT_RESULT="$FAILED_COUNT"
-export HEALTHY_RESULT FAILED_COUNT_RESULT
-
-# Дефолтный exit code = 0 (workflow проверяет HEALTHY_RESULT). В тестах
-# удобно: скрипт не падает на каждом failed-контейнере, а сообщает
-# через JSON.
+# Код выхода 0 и при упавших контейнерах: вердикт — в JSON выше, по нему
+# workflow пишет *_healthy.
 exit 0

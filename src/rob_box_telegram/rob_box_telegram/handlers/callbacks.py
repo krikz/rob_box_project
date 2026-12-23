@@ -5,7 +5,10 @@ handlers/callbacks.py — Inline keyboard callback handlers (movement, quick act
 After Phase 6 v2 / W7 the Telegram node is a thin transport: every
 callback intent that needs to invoke a tool (status / pose / waypoints /
 stop / volume) is forwarded as plain text to ``/voice/stt/utterance`` so
-the unified dialogue pipeline can run it. Movement and camera callback
+the unified dialogue pipeline can run it. It carries the chat id, like the
+slash command of the same name: without it the reply is spoken in the room
+instead of being written to the chat. The stop button sends words the
+dialogue recognises without the model (#7002). Movement and camera callback
 actions stay here because they talk directly to ROS topics.
 """
 
@@ -17,8 +20,9 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..auth import is_authorized
+from ..chat_refs import STOP_MOTION_WORDS
 from ..chat_sender import STOP_CALLBACK
-from ..keyboard_layouts import MAIN_MENU_KEYBOARD, MOVE_VELOCITIES, MOVEMENT_KEYBOARD
+from ..keyboard_layouts import MOVE_ARROWS, MOVE_VELOCITIES, MOVEMENT_KEYBOARD
 
 logger = logging.getLogger(__name__)
 
@@ -31,14 +35,22 @@ def _node(context: ContextTypes.DEFAULT_TYPE):
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Route inline keyboard callbacks to appropriate handlers."""
     query = update.callback_query
-    await query.answer()
-
     chat_id = query.message.chat_id
     if not is_authorized(chat_id):
+        await query.answer()
         await query.edit_message_text("⛔ Access denied.")
         return
 
     data = query.data
+    # На одно нажатие Telegram принимает один ответ: кнопки карточки /avatar отвечают сами, с текстом.
+    if data.startswith("floor:"):
+        await _handle_floor(query, context, data)
+        return
+    if data == "avatar:refresh":
+        await _handle_avatar_refresh(query, context)
+        return
+
+    await query.answer()
     if data == STOP_CALLBACK:
         # #4243: «стоп» под индикатором хода (группа или отвергнутый черновик). Индикатор снимает отправщик,
         # ход останавливает хост диалога; фразу «остановил» присылает он же.
@@ -49,14 +61,14 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await _handle_quick(query, context, data.split(":", 1)[1])
     elif data.startswith("vol:"):
         await _handle_volume(query, context, data.split(":", 1)[1])
-    elif data.startswith("floor:"):
-        await _handle_floor(query, context, data)
-    elif data == "avatar:refresh":
-        await _handle_avatar_refresh(query, context)
-    elif data.startswith("confirm:"):
-        await query.edit_message_text(f"{'✅ Confirmed' if data == 'confirm:yes' else '❌ Cancelled'}")
     else:
         logger.warning("Unknown callback_data: %s", data)
+
+
+def _limited(speed: float, limit: float) -> float:
+    """Скорость в пределах ±``limit``. Отрицательный предел — ноль: иначе он сдвинул бы с места и «стоп»."""
+    limit = max(0.0, limit)
+    return min(limit, max(-limit, speed))
 
 
 async def _handle_move(query, context, direction: str) -> None:
@@ -74,17 +86,13 @@ async def _handle_move(query, context, direction: str) -> None:
     сразу, без попытки acquire.
     """
     node = _node(context)
-    vel = MOVE_VELOCITIES.get(direction, (0.0, 0.0))
+    linear, angular = MOVE_VELOCITIES.get(direction, (0.0, 0.0))
 
+    # Пределы — параметры узла (telegram_bot.yaml). Запасных чисел здесь нет намеренно: за ними пять месяцев
+    # не было видно, что узел своих пределов не объявляет.
     twist = Twist()
-    twist.linear.x = float(vel[0])
-    twist.angular.z = float(vel[1])
-
-    # Clamp to safety limits
-    max_lin = getattr(node, "max_linear_speed", 0.5)
-    max_ang = getattr(node, "max_angular_speed", 1.0)
-    twist.linear.x = max(-max_lin, min(max_lin, twist.linear.x))
-    twist.angular.z = max(-max_ang, min(max_ang, twist.angular.z))
+    twist.linear.x = _limited(linear, node.max_linear_speed)
+    twist.angular.z = _limited(angular, node.max_angular_speed)
 
     # AV-10 — UI gate: если по данным супервизора floor сейчас не у
     # нас, даже не пытаемся acquire (экономим service-call и даём
@@ -92,11 +100,12 @@ async def _handle_move(query, context, direction: str) -> None:
     current_state = node.supervisor.state
     teleop_floor = current_state.teleop_floor
     if teleop_floor is not None and teleop_floor != "telegram":
-        await query.edit_message_text(
+        await _safe_edit(
+            query,
             f"🚫 Управление удерживает {teleop_floor}. "
             "Дождитесь, пока оператор в очках отпустит руль, "
             "или используйте текстовые команды.",
-            reply_markup=MOVEMENT_KEYBOARD,
+            MOVEMENT_KEYBOARD,
         )
         return
 
@@ -104,28 +113,29 @@ async def _handle_move(query, context, direction: str) -> None:
     result = node.publish_move_with_floor(twist)
     if not result.granted:
         held = result.held_by or "другим оператором"
-        await query.edit_message_text(
+        await _safe_edit(
+            query,
             f"🚫 Управление удерживает {held}. "
             "Дождитесь, пока оператор в очках отпустит руль, "
             "или используйте текстовые команды.",
-            reply_markup=MOVEMENT_KEYBOARD,
+            MOVEMENT_KEYBOARD,
         )
         return
 
     if direction == "stop":
-        await query.edit_message_text("⏹ Остановлен", reply_markup=MOVEMENT_KEYBOARD)
+        await _safe_edit(query, "⏹ Остановлен", MOVEMENT_KEYBOARD)
     else:
         # Schedule stop after move_duration (только если floor всё ещё
         # у нас — иначе _publish_stop тоже пройдёт через супервизор).
-        move_duration = getattr(node, "move_duration", 0.5)
         asyncio.get_event_loop().call_later(
-            move_duration,
+            node.move_duration,
             lambda: _publish_stop(node),
         )
-        symbol = {"forward": "⬆️", "backward": "⬇️", "left": "⬅️", "right": "➡️"}.get(direction, "🔄")
-        await query.edit_message_text(
-            f"{symbol} {direction} (lin={vel[0]}, ang={vel[1]})",
-            reply_markup=MOVEMENT_KEYBOARD,
+        # В ответе — скорость, которая ушла роботу, а не та, что просила кнопка.
+        await _safe_edit(
+            query,
+            f"{MOVE_ARROWS.get(direction, '🔄')} {direction} (lin={twist.linear.x}, ang={twist.angular.z})",
+            MOVEMENT_KEYBOARD,
         )
 
 
@@ -154,8 +164,8 @@ async def _handle_quick(query, context, action: str) -> None:
     """Handle quick action buttons (photo, status, etc.).
 
     Photo / map actions read straight from the cached frames (no tool
-    bridge). Status / pose / waypoints / stop_nav forward an intent to
-    the unified dialogue pipeline.
+    bridge). Status / pose / waypoints forward the slash command to the
+    unified dialogue pipeline, stop_nav forwards stop words (#7002).
     """
     node = _node(context)
     import io
@@ -206,32 +216,31 @@ async def _handle_quick(query, context, action: str) -> None:
             await query.message.reply_text("⚠️ Карта ещё не построена")
 
     elif action == "status":
-        node.forward_to_stt("/status")
+        node.forward_to_stt("/status", chat_id=query.message.chat_id)
         await query.message.reply_text("📤 Запрос статуса отправлен...")
 
     elif action == "pose":
-        node.forward_to_stt("/pose")
+        node.forward_to_stt("/pose", chat_id=query.message.chat_id)
         await query.message.reply_text("📤 Запрос позиции отправлен...")
 
     elif action == "waypoints":
-        node.forward_to_stt("/waypoints")
+        node.forward_to_stt("/waypoints", chat_id=query.message.chat_id)
         await query.message.reply_text("📤 Запрос списка вейпоинтов отправлен...")
 
     elif action == "control":
         await query.message.reply_text("🎮 Пульт управления:", reply_markup=MOVEMENT_KEYBOARD)
 
     elif action == "stop_nav":
-        node.forward_to_stt("/stop")
+        node.forward_to_stt(STOP_MOTION_WORDS, chat_id=query.message.chat_id)
         await query.message.reply_text("⏹ Команда остановки отправлена...")
 
 
 async def _handle_volume(query, context, direction: str) -> None:
     """Handle volume up/down buttons — forward the intent to the dialogue pipeline."""
     node = _node(context)
-
-    delta = 10 if direction == "up" else -10
-    node.forward_to_stt(f"/volume {direction}")
-    await query.message.reply_text(f"🔊 Volume {direction} (Δ={delta:+d}) — forwarded")
+    node.forward_to_stt(f"/volume {direction}", chat_id=query.message.chat_id)
+    # На сколько изменить громкость, решает диалог (шаг тула — в дБ), поэтому числа в ответе нет.
+    await query.message.reply_text("🔊 Запрошено: громче" if direction == "up" else "🔉 Запрошено: тише")
 
 
 # ─── AV-24: floor-кнопки из /avatar ────────────────────────────────────────
@@ -252,22 +261,21 @@ async def _handle_floor(query, context, data: str) -> None:
     bot_data = context.application.bot_data if hasattr(context, "application") else context.bot_data
     store = bot_data.get("avatar_card_store")
 
-    parts = data.split(":")
-    if len(parts) != 3:
-        logger.warning("Bad floor callback_data: %s", data)
-        return
-    op, floor_name = parts[1], parts[2]
+    _, _, action = data.partition(":")
+    op, _, floor_name = action.partition(":")
     if op not in ("take", "release") or floor_name not in ("teleop", "voice"):
         logger.warning("Unknown floor op: %s", data)
+        await query.answer()
         return
 
     floor = Floor.TELEOP if floor_name == "teleop" else Floor.VOICE
 
+    denied = None  # ответ супервизора, если он не дал floor
     if op == "take":
         result = node.supervisor.acquire_floor(floor)
+        denied = None if result.granted else result
     else:
         node.supervisor.release_floor(floor)
-        result = node.supervisor.acquire_floor(floor) if False else _released_result()
 
     state = node.supervisor.state
     text = format_avatar_card(state, now_s=store.now() if store else 0.0)
@@ -279,8 +287,8 @@ async def _handle_floor(query, context, data: str) -> None:
 
     reply_markup = InlineKeyboardMarkup(markup_rows)
 
-    if op == "take" and not result.granted:
-        held = result.held_by or "другим оператором"
+    if denied is not None:
+        held = denied.held_by or "другим оператором"
         # Сначала отвечаем на callback (иначе крутилка в Telegram).
         await query.answer(f"🚫 Руль/голос удерживает {held}", show_alert=False)
         # Показываем «отказ» в самой карточке: пишем объяснение вверху.
@@ -341,13 +349,4 @@ async def _safe_edit(query, text: str, reply_markup) -> None:
         msg = str(exc).lower()
         if name == "BadRequest" and "not modified" in msg:
             return
-        logger.warning("Floor button edit failed: %r", exc)
-
-
-def _released_result() -> "AcquireResult":
-    """Фиктивный «успешный» результат для release-ветки (только чтобы
-    не дублировать AcquireResult-создание). Release не возвращает
-    AcquireResult по API ``SupervisorClient.release_floor``."""
-    from ..supervisor_client import AcquireResult
-
-    return AcquireResult(granted=True, contacted_service=False)
+        logger.warning("Button edit failed: %r", exc)

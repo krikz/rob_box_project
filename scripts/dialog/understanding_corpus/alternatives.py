@@ -108,7 +108,7 @@ def write_part(path: Path, payload: Dict[str, Any]) -> str:
     payload = {**payload, "corpus_sha256": digest(payload["alternatives"])}
     ordered = {k: payload[k] for k in ("name", "schema", "part", "base", "generator", "method", "counts", "excluded",
                                        "corpus_sha256", "alternatives") if k in payload}
-    Path(path).write_text(json.dumps(ordered, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    Path(path).write_text(json.dumps(ordered, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     return payload["corpus_sha256"]
 
 
@@ -116,10 +116,18 @@ def base_ref(base: Dict[str, Any]) -> Dict[str, str]:
     return {"name": base["name"], "corpus_sha256": base["corpus_sha256"]}
 
 
+def drop_reason(before: str, after: Optional[str]) -> str:
+    """Почему альтернативы шага не переезжают на пересобранную часть 1: другая фраза либо шаг больше не оценивается."""
+    if after == before:
+        return ("шаг больше не оценивается (``classify_step``: acoustic) - его результат пишет в лог владелец, "
+                "которого на сухом стенде нет")
+    return f"текст шага сменился «{before}» → «{after}», альтернативы старого текста к новому шагу не относятся"
+
+
 def repoint(data: Dict[str, Any], old_base: Dict[str, Any], new_base: Dict[str, Any]) -> Dict[str, Any]:
     """Перевесить замороженную часть на пересобранную часть 1 БЕЗ новых текстов: остаются альтернативы шагов, чей текст
-    в части 1 не изменился (и шаг по-прежнему оцениваемый); у остальных альтернативы убираются с причиной - они про
-    другую фразу. Так в репозитории остаётся подмножество ровно того корпуса, что мерился."""
+    в части 1 не изменился (и шаг по-прежнему оцениваемый); у остальных альтернативы убираются с причиной
+    (:func:`drop_reason`). Так в репозитории остаётся подмножество ровно того корпуса, что мерился."""
     if data["base"]["corpus_sha256"] != old_base["corpus_sha256"]:
         raise SystemExit(f"часть собрана против {data['base']['corpus_sha256'][:12]}, а старая часть 1 - "
                          f"{old_base['corpus_sha256'][:12]}")
@@ -133,8 +141,7 @@ def repoint(data: Dict[str, Any], old_base: Dict[str, Any], new_base: Dict[str, 
             continue
         dropped.append({"id": sid, "alternatives_dropped": len(rows),
                         "reason": f"часть 1 пересобрана ({old_base['corpus_sha256'][:12]} → "
-                                  f"{new_base['corpus_sha256'][:12]}): текст шага сменился «{before}» → «{after}», "
-                                  f"альтернативы старого текста к новому шагу не относятся"})
+                                  f"{new_base['corpus_sha256'][:12]}): {drop_reason(before, after)}"})
     # Повторный перевес (#4196: часть 1 пересобрана ещё раз, ни один шаг не сменился) хранит цепочку: хеш ИЗМЕРЕННОГО
     # корпуса и первая часть 1 остаются прежними, убранные шаги копятся - файл по-прежнему подмножество измеренного.
     prev = data["method"].get("repointed") or {}

@@ -144,6 +144,27 @@ def test_tick_writes_yaw_plan_map_when_subscriptions_have_messages(route_mod, ca
     assert "TRACK " in out
 
 
+def test_tick_gives_every_map_sample_to_on_pose(route_mod, capsys):
+    """Крючок получает то же, что строка MAP: поза карты (None — TF нет) и истина; без истины замера нет."""
+    seen = []
+
+    class Watcher(route_mod.Mon):
+        def on_pose(self, sim, pose, gt):
+            seen.append((sim, pose, gt))
+
+    n = Watcher()
+    n.tick()
+    assert seen == []  # истины ещё не было
+    n.gt = (1.0, 2.0, 30.0)
+    n.tick()
+    n.tf_buffer = types.SimpleNamespace(lookup_transform=lambda *a, **k: _tf(1.1, 2.0, 90.0))
+    n.tick()
+    (_, lost, _), (sim, pose, gt) = seen
+    assert lost is None
+    assert (sim, gt) == (12.5, (1.0, 2.0, 30.0))
+    assert pose == pytest.approx((1.1, 2.0, 90.0))
+
+
 def test_cmd_line_none_when_no_cmd_vel(route_mod, capsys):
     """Нет /cmd_vel - vx=none wz=none, не выдуманный ноль."""
     n = route_mod.Mon()

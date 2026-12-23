@@ -88,7 +88,9 @@ done
 
 missing=()
 for line in "${REQUIRED_LINES[@]}"; do
-    if ! printf '%s\n' "$effective" | grep -qxF -- "$line"; then
+    # Here-string, а не `printf … | grep -q`: под pipefail найденная строка изредка считалась бы отсутствующей
+    # (grep уже вышел, printf ловит SIGPIPE), и оверлей записался бы в файл второй раз.
+    if ! grep -qxF -- "$line" <<<"$effective"; then
         missing+=("$line")
     fi
 done

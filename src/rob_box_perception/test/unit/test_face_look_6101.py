@@ -10,6 +10,7 @@ import importlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import numpy as np
@@ -107,6 +108,20 @@ def test_known_meeting_after_six_hours_queues_one_remark(tmp_path, stitched):
     assert not namer.on_known_look(pid, 'Денис', snapshot=b'jpeg-later', landmarks=LANDMARKS, face_px=120.0)
     assert len(describer.calls) == 1, 'тот же снимок «было» второй раз не сравниваем'
     assert namer._counts['look_skip_compared'] == 1
+
+
+def test_the_meeting_asks_about_the_look_before_the_epithet(tmp_path, stitched):
+    """Реплика о перемене живёт секунды - пока идёт приветствие, а кличка подождёт. Робот 19.12.2026 08:43Z: сравнение
+    заняло 2,8 с, но стояло за кличкой (10,8 с) - человек успел ответить, и робот промолчал."""
+    clock = Clock()
+    store, _ = _known(tmp_path, clock)
+    clock.now += 7 * HOUR
+    match = store.record_encounter(_vec(), snapshot=b'jpeg-now')
+    describer = Describer()
+    namer, _ = _namer(store, clock, describer)
+    encounter = SimpleNamespace(best=(SimpleNamespace(landmarks=LANDMARKS),), max_face_px=120.0)
+    namer.on_encounter(match, encounter, b'jpeg-now')
+    assert [call['schema'] is fl.LOOK_SCHEMA for call in describer.calls] == [True, False]
 
 
 def test_too_recent_unnamed_bad_snapshot_or_no_cloud_is_no_call(tmp_path, stitched):

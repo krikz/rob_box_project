@@ -29,14 +29,16 @@ import itertools
 import re
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import FrozenSet, List, Optional, Sequence, Tuple
 
 from rob_box_dialog.knowledge import GRAMMAR_FILLER, MUSIC_SERVICE_WORDS, VOLUME_STEMS
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import persona_title
 from rob_box_music.instruments import near, split_instrument
+from rob_box_music.source import engine_words
 from rob_box_music.theme import style_marks
 
+from .occasion_words import OCCASION_LEADS, is_attribute, occasion_mood, occasion_span
 from .set_length_words import LENGTH_WORDS, split_set_length
 
 
@@ -80,8 +82,8 @@ class MediaCommand:
             DJ-команда. ``closed``/``persona`` от неё не меняются, роутер
             считает такую реплику закрытой.
         set_persona: персона из головы реплики до темы.
-        mood: для ``REQUEST_MUSIC`` из «музыку для танцев» — ключ
-            ``knowledge.MOOD_ENERGY`` или ``""`` (дефолт решает движок).
+        mood: для ``REQUEST_MUSIC`` с поводом («музыку для танцев», «что-нибудь под работу» — :mod:`.occasion_words`) —
+            ключ ``knowledge.MOOD_ENERGY`` или ``""`` (дефолт решает движок).
         themed: для ``PLAY_NAMED`` — человек сказал слово «тема» («давай тему
             терминатора»): посреди DJ-сета это смена темы сета, не мелодия (#3410).
         style: для ``DJ`` — ключ ``knowledge.STYLES`` из слов стиля («рейв»,
@@ -450,8 +452,8 @@ def _dj_head_command(text: str) -> MediaCommand:
         theme_m.span() if theme_m else None,
         start_m.span() if start_m else None,
     ])
-    words = [w for w in _style_words(_theme_words(rest))[1] if not w.isdigit()]  # «8-битный» — стиль, не имя
-    closed = all(w in _DJ_FILLER or w in _STYLE_LEAD for w in words)
+    words, _occasion = _split_occasion(_style_words(_theme_words(rest))[1])  # «сет для вечеринки» — повод
+    closed = all(w in _DJ_FILLER or w in _STYLE_LEAD or w.isdigit() for w in words)  # «8-битный» — стиль, не имя
     return MediaCommand(intent=MediaIntent.DJ, closed=closed, persona=persona_title(name))
 
 
@@ -495,7 +497,9 @@ _PLAY_NAMED_FILLER: FrozenSet[str] = frozenset({
 #: одних таких слов — не название: «поставь музыку», «сыграй что-нибудь
 #: весёлое», «включи клубный трек» идут в LLM (или в DJ-превью), как раньше.
 #: Ведущие родовые слова перед названием срезаются: «поставь песню к элизе».
-_GENERIC_WORDS: FrozenSet[str] = frozenset({
+#: ``ORDER_WORDS`` — они же без жанров: что играть и какое; в заказе какой-нибудь
+#: музыки — не тема (``engine_tools.club_theme``, #6997).
+ORDER_WORDS: FrozenSet[str] = frozenset({
     "музыку", "музыка", "музычку", "музон", "музончик", "трек", "трэк",
     "треки", "бит", "биток", "биты", "песню", "песенку", "песни",
     "песня", "мелодию", "мелодийку", "мелодия", "композицию", "мотив",
@@ -507,12 +511,16 @@ _GENERIC_WORDS: FrozenSet[str] = frozenset({
     "спокойную", "бодрое", "бодрую", "энергичное", "энергичную",
     "танцевальное", "танцевальную", "клубное", "клубную", "клубный",
     "клубняк", "быстрое", "медленное", "красивое", "красивую", "эпичное",
-    "эпичную", "лирическое", "романтичное", "рок", "джаз", "блюз", "рэп",
-    "реп", "хип", "хоп", "техно", "хаус", "транс", "дабстеп", "диско",
+    "эпичную", "лирическое", "романтичное", "диджей", "dj", "music", "фоном",
+})
+#: Жанры среди родовых слов: «включи техно» — не название, но, в отличие от :data:`ORDER_WORDS`, тема трека.
+_GENRE_WORDS: FrozenSet[str] = frozenset({
+    "рок", "джаз", "блюз", "рэп", "реп", "хип", "хоп", "техно", "хаус", "транс", "дабстеп", "диско",
     "поп", "попсу", "классику", "классическую", "электронику", "шансон",
     "металл", "панк", "фанк", "соул", "регги", "эмбиент", "чилл", "лоуфай",
-    "драм", "бейс", "фонк", "диджей", "dj", "music",
+    "драм", "бейс", "фонк",
 })
+_GENERIC_WORDS: FrozenSet[str] = ORDER_WORDS | _GENRE_WORDS
 
 #: Слова, с которыми хвост — не название, а просьба с условием или
 #: ссылкой на контекст: «сыграй песню ПРО зайчиков», «поставь В СТИЛЕ
@@ -532,6 +540,11 @@ _NOT_A_TITLE: FrozenSet[str] = frozenset({
 #: Сколько слов может занимать название («в пещере горного короля» — 4).
 _MAX_TITLE_WORDS = 6
 
+#: «Какую-нибудь»: слова заказа, которые не называют ни музыку, ни её характер.
+_ANY_WORDS: FrozenSet[str] = frozenset({
+    "что", "то", "чего", "нибудь", "либо", "какую", "какой", "какое", "какие", "любую", "любое", "любой", "фоном",
+})
+
 #: Слова, без которых родовой заказ — не про музыку («включи звук», «поставь
 #: что-то»): ``REQUEST_MUSIC`` только с одним из них (ADR-0149 PR-6).
 _MUSIC_NOUNS: FrozenSet[str] = frozenset({
@@ -539,15 +552,6 @@ _MUSIC_NOUNS: FrozenSet[str] = frozenset({
     "треки", "бит", "биток", "биты", "микс", "клубняк", "техно", "хаус",
     "транс", "диско", "электронику",
 })
-
-#: «музыку ДЛЯ <занятия>» → настроение (ключи ``knowledge.MOOD_ENERGY``).
-#: Занятия вне таблицы («для Маши») — не заказ по настроению, решает LLM.
-_OCCASION_MOOD: Mapping[str, str] = {
-    "танцев": "groove", "танцы": "groove", "вечеринки": "playful", "праздника": "playful",
-    "работы": "calm", "учёбы": "calm", "учебы": "calm", "сна": "calm", "отдыха": "calm",
-    "расслабления": "calm", "медитации": "calm", "чтения": "calm",
-    "тренировки": "epic", "спорта": "epic", "зарядки": "epic",
-}
 
 
 def _strip_lead_in(words: Sequence[str]) -> List[str]:
@@ -566,6 +570,8 @@ def _strip_lead_in(words: Sequence[str]) -> List[str]:
     return out
 
 
+#: Ввод названия: «трек под названием калинка».
+_TITLE_LEAD: List[str] = ["под", "названием"]
 #: Слова «тема» в заказе: «давай тему X», «включи сет на тему X» (#3410).
 _THEME_WORDS: FrozenSet[str] = frozenset({"тему", "тема", "темы"})
 
@@ -579,10 +585,12 @@ def _split_theme_marker(tail: Sequence[str]) -> Tuple[Sequence[str], bool]:
 
 
 def _title_words(tail: Sequence[str]) -> List[str]:
-    """Хвост после глагола без служебных слов по краям и ведущих родовых."""
+    """Хвост после глагола без служебных слов по краям, ведущих родовых и ввода «под названием»."""
     out = list(tail)
     while out and (out[0] in _PLAY_NAMED_FILLER or out[0] in _GENERIC_WORDS):
         out.pop(0)
+    if out[:2] == _TITLE_LEAD:
+        out = out[2:]
     while out and out[-1] in _PLAY_NAMED_FILLER:
         out.pop()
     return out
@@ -615,7 +623,9 @@ def _play_named_command(words: Sequence[str]) -> MediaCommand:
     название пустое или из одних родовых слов («музыку», «что-нибудь
     весёлое», «клубный трек»); в хвосте громкость/стоп («сыграй X
     погромче» — решает LLM, #3125); в хвосте условие или ссылка на
-    контекст (:data:`_NOT_A_TITLE`); слишком длинно для названия.
+    контекст (:data:`_NOT_A_TITLE`); слишком длинно для названия; какая-нибудь
+    музыка «для/под» того, чего нет в занятиях (:mod:`.occasion_words`, их
+    :func:`_parse_text` уже снял): «трек под дождём», «что-нибудь для души».
     """
     body = _strip_lead_in(words)
     if not body or body[0] not in _PLAY_NAMED_VERBS:
@@ -624,8 +634,8 @@ def _play_named_command(words: Sequence[str]) -> MediaCommand:
     if themed is not None:
         return themed
     title = _title_words(body[1:])
-    if title and title[0] == "для" and any(w in _MUSIC_NOUNS for w in body[1:]):
-        return _occasion_command(title[1:])
+    if title and title[0] in OCCASION_LEADS and "названием" not in body and _SOME_MUSIC.intersection(body[1:]):
+        return NO_COMMAND
     if all(w in _GENERIC_WORDS for w in title):  # и пустое название
         return _request_music_command(body[1:])
     if len(title) > _MAX_TITLE_WORDS:
@@ -634,16 +644,6 @@ def _play_named_command(words: Sequence[str]) -> MediaCommand:
         return NO_COMMAND
     return MediaCommand(
         intent=MediaIntent.PLAY_NAMED, closed=True, name=" ".join(title)
-    )
-
-
-def _occasion_command(occasion: Sequence[str]) -> MediaCommand:
-    """«включи музыку для танцев» → ``REQUEST_MUSIC`` с настроением занятия."""
-    mood = next((_OCCASION_MOOD[w] for w in occasion if w in _OCCASION_MOOD), "")
-    if not mood or len(occasion) > 3:
-        return NO_COMMAND
-    return MediaCommand(
-        intent=MediaIntent.REQUEST_MUSIC, closed=True, name="музыку для " + " ".join(occasion), mood=mood
     )
 
 
@@ -680,7 +680,8 @@ def instrument_in(text: str) -> str:
 def _instrument_command(words: Sequence[str]) -> Optional[MediaCommand]:
     """«сыграй Баха на балалайке» → ``PLAY_NAMED(name="баха", instrument="balalaika")``; «сыграй (что-нибудь) на
     арфе» → ``REQUEST_MUSIC`` с инструментом (ADR-0157 §3.1): слово инструмента — слот, не название, поэтому поиск
-    по названию не промахивается на нём. Нет «на <инструменте>» или это не заказ — ``None``."""
+    по названию не промахивается на нём. Нет «на <инструменте>» или это не заказ — ``None``; заказ с инструментом, но
+    без названия («на гитаре что-нибудь для Маши») — ``NO_COMMAND``."""
     instrument, rest = split_instrument(words)
     body = _strip_lead_in(rest)
     if not instrument or not body or body[0] not in _PLAY_NAMED_VERBS:
@@ -689,7 +690,7 @@ def _instrument_command(words: Sequence[str]) -> Optional[MediaCommand]:
         return MediaCommand(intent=MediaIntent.REQUEST_MUSIC, closed=True, instrument=instrument)
     command = _play_named_command(rest)
     if command.intent is not MediaIntent.PLAY_NAMED:
-        return None
+        return _more_command(words) or NO_COMMAND
     return replace(command, instrument=instrument)
 
 
@@ -735,6 +736,8 @@ _SET_WORDS: FrozenSet[str] = frozenset({
 })
 #: Они же - публично: слово сета названо - слова после него человек назвал темой (``theme_grounding.names_theme``).
 SET_WORDS: FrozenSet[str] = _SET_WORDS
+#: Какая-нибудь музыка или сет, а не пьеса: «трек под дождём», «сет для души» — после них «под» и «для» не название.
+_SOME_MUSIC: FrozenSet[str] = _MUSIC_NOUNS | _GENRE_WORDS | _ANY_WORDS | _SET_WORDS
 
 #: Глаголы в начале заказа сета: глаголы заказа по имени и запуска сета.
 _SET_VERBS: FrozenSet[str] = _PLAY_NAMED_VERBS | frozenset({
@@ -926,9 +929,28 @@ def _spoken_set_command(text: str) -> Optional[MediaCommand]:
 # ---------------------------------------------------------------------------
 
 
+#: Предлог перед словом движка уходит вместе с ним: «на синтезаторе», «на Ренардо», «под синт».
+_ENGINE_LEADS: FrozenSet[str] = frozenset({"на", "под"})
+
+
+def _without_engine(text: str) -> str:
+    """Реплика без слов движка (``rob_box_music.source.engine_words``) и их предлога: «сыграй калинку на
+    синтезаторе» → «сыграй калинку», «включи клубняк вживую» → «включи клубняк»."""
+    out = text or ""
+    for _key, start, end in reversed(engine_words(out)):
+        before = out[:start].rstrip()
+        last = before.rsplit(" ", 1)[-1] if before else ""
+        if last.lower() in _ENGINE_LEADS:
+            before = before[:len(before) - len(last)]
+        out = before + " " + out[end:]
+    return " ".join(out.split())
+
+
 def parse_media_command(user_input: str) -> MediaCommand:
-    """Разобрать реплику юзера (после wake-word) в медиакоманду."""
-    text = extract_user_utterance(user_input)
+    """Разобрать реплику юзера (после wake-word) в медиакоманду. Слова движка («вживую», «на синтезаторе», «на
+    Ренардо» — ``rob_box_music.source.blank_engine``) — путь, а не название и не тема: «включи клубняк вживую» —
+    заказ клубного трека, а не мелодии «вживую» (rob_box_project#6949); путь по ним решает тул по ``heard_text``."""
+    text = _without_engine(extract_user_utterance(user_input))
     if not text:
         return NO_COMMAND
     tracks, rest = split_set_length(text)  # «сет на 3 трека»: длину решает код, грамматика видит реплику без неё
@@ -1134,6 +1156,88 @@ def _library_play(rest: Sequence[str]) -> Optional[MediaCommand]:
     return MediaCommand(intent=MediaIntent.LIBRARY, closed=True, kind="play", name=" ".join(query))
 
 
+#: Слова о занятии после него: «под чтение новой книги»; длиннее — решает LLM.
+_MAX_OCCASION_TAIL = 2
+#: До повода только обращение и глагол: «под работу включи техно», «включи под работу что-нибудь» — дальше сам заказ.
+_ORDER_HEAD: FrozenSet[str] = _SET_VERBS | _PLAY_NAMED_LEAD_IN | _PLAY_NAMED_FILLER
+_ORDER_RESUMES: FrozenSet[str] = _GENERIC_WORDS | _PLAY_NAMED_FILLER | _THEME_LEADS
+
+
+def _lead_at(words: Sequence[str], leads: FrozenSet[str]) -> int:
+    """Место первого слова из ``leads``; «на» перед ним — его часть: «на тему»."""
+    lead = next((i for i, w in enumerate(words) if w in leads), len(words))
+    return lead - 1 if 0 < lead < len(words) and words[lead - 1] == "на" else lead
+
+
+def _order_resumes(after: Sequence[str]) -> int:
+    """Где после занятия снова идёт заказ: «для танцев про космос» — с «про», «под работу на балалайке» — с «на».
+    Слова до этого места — про занятие: «под чтение книги»."""
+    starts = [_lead_at(after, _ORDER_RESUMES)]
+    for rest in (split_instrument(after)[1], _style_words(after)[1]):  # слот инструмента, слова стиля
+        starts.append(next((i for i, (a, b) in enumerate(itertools.zip_longest(after, rest)) if a != b), len(after)))
+    return min(starts)
+
+
+def _split_occasion(words: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """``(заказ без повода, повод с предлогом)``: «сыграй калинку под работу на балалайке» → «сыграй калинку на
+    балалайке» и «под работу» (#6997). Повода нет, он длинный или после него вторая просьба — слова как есть."""
+    words = list(words)
+    first, last = occasion_span(words)
+    before, after = words[:first], words[last:]
+    if all(w in _ORDER_HEAD for w in before):
+        return before + after, words[first:last]
+    resumes = _order_resumes(after)
+    if resumes > _MAX_OCCASION_TAIL or any(w in _ORDER_VERBS for w in after):
+        return words, []
+    if resumes and not any(w in _SET_VERBS for w in before):
+        return words, []
+    return before + after[resumes:], words[first:last] + after[:resumes]
+
+
+def _theme_tail(words: Sequence[str]) -> Tuple[List[str], List[str], List[str]]:
+    """``(заказ, ввод темы, тема)``: «музыку на тему космоса» → «музыку», «на тему», «космоса»."""
+    start = _lead_at(words, _THEME_LEADS)
+    end = start + (2 if words[start:start + 1] == ["на"] else 1)
+    return list(words[:start]), list(words[start:end]), _title_words(words[end:])
+
+
+def _music_name(head: Sequence[str]) -> List[str]:
+    """Слова заказа какой-нибудь музыки: «клубный бит», «что-нибудь бодрое» → «музыку». Не музыка («звук», «таймер») —
+    пусто."""
+    nouns = [w for w in head if w not in _ANY_WORDS and not is_attribute(w)]
+    if any(w not in _GENERIC_WORDS for w in head) or (nouns and not _MUSIC_NOUNS.intersection(nouns)):
+        return []
+    return [w for w in head if w not in _ANY_WORDS] if nouns else ["музыку"]
+
+
+def _occasion_request(order: Sequence[str], occasion: Sequence[str]) -> MediaCommand:
+    """Какая-нибудь музыка под занятие → ``REQUEST_MUSIC`` с настроением: «включи музыку под работу», «поставь
+    что-нибудь бодрое для тренировки», «включи под сон», «музыку для танцев про космос». Не музыка («звук», «таймер»)
+    или тема, которая не название, — ``NO_COMMAND``."""
+    body = _strip_lead_in(order)
+    if not body or body[0] not in _PLAY_NAMED_VERBS or any(_word_class(w) == "stop" for w in occasion):
+        return NO_COMMAND
+    asked, lead, theme = _theme_tail(body[1:])
+    head = [w for w in asked if w not in _PLAY_NAMED_FILLER]
+    name = _music_name(head)
+    if not name or (lead and _is_untitled(theme)) or (not head and body[0] in ("давай", "давайте")):
+        return NO_COMMAND
+    return MediaCommand(intent=MediaIntent.REQUEST_MUSIC, closed=True, name=" ".join([*name, *occasion, *lead, *theme]),
+                        mood=occasion_mood(head, occasion))
+
+
+def _with_occasion(command: MediaCommand, order: Sequence[str], occasion: Sequence[str]) -> MediaCommand:
+    """Команда заказа с поводом: сету и названной пьесе он ничего не меняет (они уже разобраны без него),
+    какой-нибудь музыке даёт настроение. Громкость или стоп в той же реплике («калинку под работу погромче») — LLM."""
+    if not occasion or command.intent is MediaIntent.GENERATE:
+        return command
+    if command.instrument and command.intent is MediaIntent.REQUEST_MUSIC:
+        return replace(command, mood=occasion_mood(order, occasion))
+    if command.intent in (MediaIntent.DJ, MediaIntent.PLAY_NAMED):
+        return NO_COMMAND if any(_word_class(w) in _NOT_THEME_CLASSES for w in occasion) else command
+    return _occasion_request(order, occasion)
+
+
 def _parse_text(text: str) -> MediaCommand:
     """Разбор реплики без длины сета и перечисления (:func:`parse_media_command`)."""
     if is_dj_request(text):
@@ -1147,10 +1251,12 @@ def _parse_text(text: str) -> MediaCommand:
         return now
     theme_words = _fixed_verb(_theme_words(text))  # заказ сета: цифры темы остаются словами (mambo nr 5, #3460)
     # заказ по имени — тоже с цифрами: «сыграй 1812 Overture» искал «overture» (06.10)
-    return (_sing_command(theme_words) or _style_set_command(theme_words) or _named_set_command(theme_words)
-            or _spoken_set_command(text)
-            or _instrument_command(theme_words) or _more_command(theme_words)
-            or _play_named_command(theme_words))
+    order, occasion = _split_occasion(theme_words)
+    command = (_sing_command(theme_words) or _style_set_command(order) or _named_set_command(order)
+               or _spoken_set_command(text)
+               or _instrument_command(order) or _more_command(order)
+               or _play_named_command(order))
+    return _with_occasion(command, order, occasion)
 
 
 __all__ = [
@@ -1161,6 +1267,7 @@ __all__ = [
     "MediaCommand",
     "MediaIntent",
     "NO_COMMAND",
+    "ORDER_WORDS",
     "SET_CONTINUE_WORDS",
     "SET_REQUEST_WORDS",
     "SET_SAME_WORDS",
