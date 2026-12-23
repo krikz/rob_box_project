@@ -9,11 +9,13 @@ import math
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-#: Состояния Предмета (ADR-0169 §2.3).
+from rob_box_nav_common import map_layer_status
+
+#: Состояния Предмета (ADR-0169 §2.3). Кандидат из слоя не выходит, остальные знает и читатель темы.
 CANDIDATE = "candidate"
-CONFIRMED = "confirmed"
-STALE = "stale"
-GONE = "gone"
+CONFIRMED = map_layer_status.CONFIRMED
+STALE = map_layer_status.STALE
+GONE = map_layer_status.GONE
 
 #: Вид события слоя — новое состояние Предмета (``confirmed``, ``stale``, ``gone``) или одно из этих.
 #: Видели снова: ``stale`` или ``gone`` опять ``confirmed``, id прежний.

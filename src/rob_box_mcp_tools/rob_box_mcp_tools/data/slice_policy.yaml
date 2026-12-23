@@ -66,6 +66,7 @@ slices:
     - get_sound_info
     - get_music_state
     - list_waypoints
+    - map_items
     - list_maps
 
   # ── PERSONALITY: всё, что LLM-личность может вызывать в обычном

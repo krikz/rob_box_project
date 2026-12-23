@@ -52,7 +52,7 @@ class Robot:
 
 def test_opens_when_everything_is_known_and_calm():
     robot = Robot()
-    assert "unknown" in robot.why()
+    assert robot.why() == "режим rtabmap неизвестен"
     robot.gate.on_mode(LOCALIZATION, robot.now)
     assert robot.why() == "активная карта неизвестна"
     robot.gate.on_map("дом", robot.now)
@@ -77,11 +77,11 @@ def test_guard_may_speak_after_the_link():
     assert robot.why() == ""
 
 
-@pytest.mark.parametrize("mode", [MAPPING, UNKNOWN])
-def test_closed_while_not_localizing(mode):
+@pytest.mark.parametrize("mode, why", [(MAPPING, "идёт съёмка карты"), (UNKNOWN, "режим rtabmap неизвестен")])
+def test_closed_while_not_localizing(mode, why):
     robot = Robot().start()
     robot.gate.on_mode(mode, robot.now)
-    assert mode in robot.why()
+    assert robot.why() == why
     robot.gate.on_mode(LOCALIZATION, robot.now)
     robot.now += 60.0
     assert "жду привязки" in robot.why()

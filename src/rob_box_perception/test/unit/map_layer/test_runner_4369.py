@@ -131,6 +131,7 @@ def test_says_what_it_waits_for(node):
         whys.append(node.said[-1]["why"])
 
     node.map = MapId("/maps/home.db", None)
+    then(lambda: None)
     then(lambda: node.runner.on_mode(MAPPING, node.now))
     then(lambda: node.runner.on_mode(LOCALIZATION, node.now))
     node.map = HOME
@@ -147,7 +148,8 @@ def test_says_what_it_waits_for(node):
     then(node.frame)
     then(lambda: node.runner.on_grid(free_grid()))
     assert whys == [
-        "режим rtabmap — mapping",
+        "режим rtabmap неизвестен",
+        "идёт съёмка карты",
         "активная карта неизвестна",
         "сторож локализации закрыт",
         "жду привязки к карте: карта сменилась",
@@ -161,7 +163,7 @@ def test_says_what_it_waits_for(node):
         "но не старим: нет сетки карты",
         "",
     ]
-    assert [message["collecting"] for message in node.said] == [False] * 11 + [True] * 2
+    assert [message["collecting"] for message in node.said] == [False] * 12 + [True] * 2
     assert node.told("info")[-2:] == [
         "карта home: коплю предметы, но не старим: нет сетки карты",
         "карта home: коплю предметы",

@@ -20,7 +20,7 @@ from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import LayerEvent, MapFrame, Pose
 from rob_box_perception.map_layer.params import GateParams
 from rob_box_perception.map_layer.visibility import GridView
-from rob_box_perception.rtabmap_mode import LOCALIZATION, UNKNOWN
+from rob_box_perception.rtabmap_mode import LOCALIZATION, MAPPING, UNKNOWN
 
 
 class LocalizationGate:
@@ -50,7 +50,7 @@ class LocalizationGate:
     def closed_because(self, now: float) -> str:
         """Почему позе верить нельзя; пусто — ворота открыты."""
         if self._mode != LOCALIZATION:
-            return f"режим rtabmap — {self._mode}"
+            return "идёт съёмка карты" if self._mode == MAPPING else "режим rtabmap неизвестен"
         if not self._map_id:
             return "активная карта неизвестна"
         if not self._guard_alive:
