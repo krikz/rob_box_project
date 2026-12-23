@@ -7,7 +7,8 @@ callback intent that needs to invoke a tool (status / pose / waypoints /
 stop / volume) is forwarded as plain text to ``/voice/stt/utterance`` so
 the unified dialogue pipeline can run it. It carries the chat id, like the
 slash command of the same name: without it the reply is spoken in the room
-instead of being written to the chat. Movement and camera callback
+instead of being written to the chat. The stop button sends words the
+dialogue recognises without the model (#7002). Movement and camera callback
 actions stay here because they talk directly to ROS topics.
 """
 
@@ -19,6 +20,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..auth import is_authorized
+from ..chat_refs import STOP_MOTION_WORDS
 from ..chat_sender import STOP_CALLBACK
 from ..keyboard_layouts import MOVE_ARROWS, MOVE_VELOCITIES, MOVEMENT_KEYBOARD
 
@@ -162,8 +164,8 @@ async def _handle_quick(query, context, action: str) -> None:
     """Handle quick action buttons (photo, status, etc.).
 
     Photo / map actions read straight from the cached frames (no tool
-    bridge). Status / pose / waypoints / stop_nav forward an intent to
-    the unified dialogue pipeline.
+    bridge). Status / pose / waypoints forward the slash command to the
+    unified dialogue pipeline, stop_nav forwards stop words (#7002).
     """
     node = _node(context)
     import io
@@ -229,7 +231,7 @@ async def _handle_quick(query, context, action: str) -> None:
         await query.message.reply_text("🎮 Пульт управления:", reply_markup=MOVEMENT_KEYBOARD)
 
     elif action == "stop_nav":
-        node.forward_to_stt("/stop", chat_id=query.message.chat_id)
+        node.forward_to_stt(STOP_MOTION_WORDS, chat_id=query.message.chat_id)
         await query.message.reply_text("⏹ Команда остановки отправлена...")
 
 

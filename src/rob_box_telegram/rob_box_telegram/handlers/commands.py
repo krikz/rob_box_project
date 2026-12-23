@@ -27,6 +27,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..auth import authorized
+from ..chat_refs import STOP_ALL_WORDS
 from ..face_roster_view import format_owner_listing, listing_from_owner, unavailable_listing
 from ..keyboard_layouts import MAIN_MENU_KEYBOARD, MOVEMENT_KEYBOARD
 from ..radio import get_radio_mode, set_radio_mode
@@ -110,7 +111,7 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "*Навигация:*\n"
         "/goto <вейпоинт> — ехать к точке\n"
         "/waypoints — список вейпоинтов\n"
-        "/stop — остановить навигацию\n"
+        "/stop — остановить робота: движение и музыку\n"
         "/pose — текущая позиция\n\n"
         "*Управление:*\n"
         "/control — пульт движения\n"
@@ -582,9 +583,9 @@ async def goto_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 @authorized
 async def stop_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /stop — forward the intent to the dialogue pipeline."""
+    """Handle /stop — stop the robot with words the dialogue recognises without the model (#7002)."""
     node = _node(context)
-    await _forward_and_ack(update, node, "/stop", "⏹ Команда остановки отправлена...")
+    await _forward_and_ack(update, node, STOP_ALL_WORDS, "⏹ Команда остановки отправлена...")
 
 
 # ─── /pose ───────────────────────────────────────────────────────────────

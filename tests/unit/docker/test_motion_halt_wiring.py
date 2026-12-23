@@ -7,6 +7,7 @@
 """
 
 import ast
+import re
 from pathlib import Path
 
 import yaml
@@ -66,6 +67,23 @@ def test_every_trip_the_localization_guard_cancels_is_stopped():
     trips = {action for action, _service in _constants(LOCALIZATION_GUARD)["NAV_CANCEL_SERVICES"]}
     assert trips and trips <= set(_motion_actions())
     assert "follow_path" in _motion_actions()
+
+
+def _starts_docking(folder):
+    """Поднимает ли что-нибудь в каталоге сервер стыковки Nav2 (комментарии не в счёт)."""
+    files = [path for pattern in ("*.yaml", "*.sh", "*.py") for path in folder.rglob(pattern)]
+    lines = (line.split("#", 1)[0] for path in files for line in path.read_text(encoding="utf-8").splitlines())
+    return any(re.search(r"\b(opennav_docking|docking_server)\b", line) for line in lines)
+
+
+def test_docking_is_stopped_before_the_trip_it_drives():
+    """Сервер стыковки (#6302) сам ведёт поездку к станции: снять её раньше него - он начнёт поездку снова.
+
+    Сейчас сервер есть только в симе. Появится на роботе - его действия обязаны стоять в списке первыми.
+    """
+    assert _starts_docking(REPO / "docker/sim"), "проверка не узнаёт сервер стыковки"
+    if _starts_docking(REPO / "docker/main"):
+        assert _motion_actions()[:2] == ("dock_robot", "undock_robot")
 
 
 def test_the_voice_stop_goes_through_the_shared_halt():

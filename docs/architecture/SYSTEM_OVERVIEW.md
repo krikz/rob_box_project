@@ -224,7 +224,7 @@ graph LR
 | `joystick` | `cmd_vel_joy` | 100 | 0.5 | Пульт, `teleop` |
 | `quest` | `cmd_vel_quest` | 90 | 0.5 | Консоль Quest, через шлюз площадки |
 | `web_ui` | `cmd_vel_web` | 50 | 1.0 | Кнопки в Telegram, `telegram-bot` |
-| `voice` | `cmd_vel_voice` | 25 | 1.0 | Голосовая команда, `command_node` в `voice-assistant` |
+| `voice` | `cmd_vel_voice` | 25 | 1.0 | Сейчас никто: голос водит робота через Nav2, `command_node` держит пустого издателя |
 | `yaw_at_goal` | `cmd_vel_yaw` | 15 | 0.2 | Доворот у цели, `followpath-watchdog` |
 | `navigation` | `cmd_vel` | 10 | 0.5 | `nav2` |
 
@@ -322,7 +322,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `stt_node` | Речь → текст |
 | `speaker_id_node` | Кто говорит, по голосу |
 | `dialog_node` | Ход диалога: понять, выбрать действие, ответить |
-| `command_node` | Исполняет намерение, которое допустил диалог (`/dialog/intent`): поехать, повернуть, остановиться |
+| `command_node` | «Стой»: по намерению диалога (`/dialog/intent`) снимает всё, чем Nav2 везёт робота, — поездку, поворот, короткий шаг |
 | `mcp_server` | Инструменты модели: поехать, посмотреть, включить музыку, вспомнить человека |
 | `tts_node` | Текст → речь |
 | `sound_node` | Звуковые сигналы |

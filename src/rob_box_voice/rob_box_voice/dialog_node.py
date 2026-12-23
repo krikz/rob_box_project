@@ -26,7 +26,8 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
 Ответ-цитата и «стоп» чата (#4243, договор — ``core.chat_reply``): реплика из чата несёт в ``utterance_id`` ссылку
 на сообщение человека, и каждый ``DialogOutput`` её хода уходит с этой ссылкой в ``speech_id``; конец хода —
 ``DialogOutput kind=turn_end``. Подписка ``/dialog/chat/stop`` (кнопка «стоп» в чате) отменяет идущий и ждущие ходы
-чата тем же путём, что перебивание отменяет ход Личности, и отвечает фразой кода ``kind=stopped``.
+чата тем же путём, что перебивание отменяет ход Личности, и отвечает фразой кода ``kind=stopped``. Ясный стоп словами
+(«стоп», «стой»; их же шлют ``/stop`` и кнопка меню) делает то же и ставит ход стопа: движение гасит он (#7002).
 
 Перебивание (PR-9 #3703, ``rob_box_dialog.interrupt``): ясный стоп — с ``/dialog/interrupt_request`` (ранний
 сегмент STT) или с адресованной реплики — отменяет речь эпохи (граница по слову) и все хода в полёте: отмена задачи
@@ -609,20 +610,15 @@ async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str, end:
         end.finish()
 
 
-def on_chat_stop(node: Any, msg: Any) -> None:
-    """Кнопка «стоп» в чате (#4243): отменить идущий и ждущие ходы этого чата.
+def stop_chat_turns(node: Any, chat_id: int) -> bool:
+    """Отменить идущий и ждущие ходы чата и сказать об этом фразой кода; ``False`` — отменять нечего (молчим).
 
     Отмена задачи хода — тот же путь, что у перебивания голосом: движок закрывает ход как ``cancelled``. Действие,
-    уже отданное владельцу, отменить нельзя; если ход успел его начать, фраза говорит об этом прямо. Ходов нет
-    (ответ уже ушёл) — молчим: человек и так видит ответ.
+    уже отданное владельцу, отменить нельзя; если ход успел его начать, фраза говорит об этом прямо.
     """
-    chat_id = chat_of(str(getattr(msg, "data", "") or ""))
-    if chat_id is None:
-        return
     running = node._chat_turns.take(chat_id)
     if not running:
-        node.get_logger().info(f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: ходов нет, останавливать нечего")
-        return
+        return False
     acted = any(ref in node._chat_send.acted for ref, _future in running)
     # Сначала снять очередь с хвоста, последним — ход, держащий замок чата. Между двумя cancel()
     # цикл asyncio может отработать отмену: отпусти замок первым — следующий ход уже уйдёт к модели.
@@ -633,6 +629,27 @@ def on_chat_stop(node: Any, msg: Any) -> None:
     node.get_logger().info(
         f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: отменено ходов {len(running)}, действие начато: {acted}"
     )
+    return True
+
+
+def on_chat_stop(node: Any, msg: Any) -> None:
+    """Кнопка «стоп» под индикатором хода (#4243): снять ходы этого чата. Ходов нет (ответ уже ушёл) — молчим:
+    человек и так видит ответ."""
+    chat_id = chat_of(str(getattr(msg, "data", "") or ""))
+    if chat_id is not None and not stop_chat_turns(node, chat_id):
+        node.get_logger().info(f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: ходов нет, останавливать нечего")
+
+
+def interrupt_chat(node: Any, chat_id: int, text: str) -> None:
+    """«Стоп» словами в чате (#7002) перебивает ходы этого чата до постановки хода стопа — как голосом у Личности.
+
+    Ходы одного чата идут по очереди. Без перебивания «стоп», написанный, пока чат думает или ждёт действия, сам ждал
+    конца того хода, и робот всё это время ехал. Что считать ясным стопом, решает то же правило, что у голоса
+    (``interrupt.on_interrupt``); спорный стоп («спой песню про стоп») и обычная реплика ход не рвут. Снимок — сессии
+    Личности: движок чата живёт в цикле ноды, создавать его отсюда (поток ROS) нельзя, а вейки и музыка робота общие.
+    """
+    if on_interrupt(text, node._session.snapshot, node._wake).interrupts:
+        stop_chat_turns(node, chat_id)
 
 
 class DialogNode(Node):
@@ -840,6 +857,7 @@ class DialogNode(Node):
         ``ref`` — ссылка на сообщение человека (``Utterance.utterance_id`` реплики из чата, #4243)."""
         decision = self._chats.decide(chat_id, text, now)
         if isinstance(decision, Addressed):
+            interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
             turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref, end))
             future = asyncio.run_coroutine_threadsafe(turn, self._loop)

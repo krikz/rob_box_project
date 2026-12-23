@@ -39,7 +39,7 @@ MENU: Mapping[str, Entry] = MappingProxyType({
     "status": Entry("Состояние робота"),
     "waypoints": Entry("Список точек маршрута"),
     "goto": Entry("Ехать к точке: /goto название"),
-    "stop": Entry("Остановить движение"),
+    "stop": Entry("Остановить робота: движение и музыку"),
     "pose": Entry("Где робот сейчас"),
     "control": Entry("Пульт движения"),
     "volume": Entry("Громкость голоса: /volume 0-100"),

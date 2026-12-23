@@ -15,6 +15,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from rob_box_telegram import chat_refs
+
 sys.path.insert(0, os.path.dirname(__file__))
 import test_move_buttons as pad  # noqa: E402
 
@@ -23,7 +25,7 @@ FORWARDED = {
     "quick:status": "/status",
     "quick:pose": "/pose",
     "quick:waypoints": "/waypoints",
-    "quick:stop_nav": "/stop",
+    "quick:stop_nav": chat_refs.STOP_MOTION_WORDS,
     "vol:up": "/volume up",
     "vol:down": "/volume down",
 }
@@ -69,12 +71,21 @@ class TestMenuButtons(pad.MovePadCase):
                 self.assertEqual([said[:3] for said in self.told(node)], [(text, "telegram", pad.CHAT)])
 
     async def test_button_says_the_same_as_the_command(self):
-        for data in ("quick:status", "quick:pose", "quick:waypoints", "quick:stop_nav"):
+        for data in ("quick:status", "quick:pose", "quick:waypoints"):
             with self.subTest(data):
                 pressed, typed = self.make_node(), self.make_node()
                 await self.tap(pressed, data)
                 await self.type_command(typed, FORWARDED[data].lstrip("/"))
                 self.assertEqual(self.told(pressed), self.told(typed))
+
+    async def test_stop_is_said_in_words_not_as_a_slash_command(self):
+        """Строку «/stop» диалог отдавал модели (#7002). Команда гасит всё, «Стоп навиг.» оставляет музыку."""
+        pressed, typed = self.make_node(), self.make_node()
+        await self.tap(pressed, "quick:stop_nav")
+        await self.type_command(typed, "stop")
+        self.assertEqual([said[0] for said in self.told(pressed)], [chat_refs.STOP_MOTION_WORDS])
+        self.assertEqual([said[0] for said in self.told(typed)], [chat_refs.STOP_ALL_WORDS])
+        self.assertEqual(self.told(pressed)[0][1:], self.told(typed)[0][1:])
 
     async def test_volume_reply_promises_no_number(self):
         """Шаг громкости выбирает диалог: «Δ=+10» в ответе кнопки никто не исполнял."""
