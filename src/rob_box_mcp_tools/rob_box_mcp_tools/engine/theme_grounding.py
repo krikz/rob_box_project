@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, FrozenSet, List, Optional, Tuple
 
 from rob_box_dialog.words import level_phrases, level_word
 from rob_box_music import knowledge as kn
@@ -219,9 +219,24 @@ def _positive_kept(words: List[str], keep: List[bool], styled: bool = False) -> 
     return out, list(dict.fromkeys(unknown))
 
 
-def _heard_slots(text: str) -> Tuple[str, List[str]]:
-    """``(тема, непонятые слова)``: слоты персоны, стиля и длины снимаются существующей грамматикой; тема выделяется
-    положительно (:func:`_positive_kept`), а не всеми значимыми словами остатка."""
+def _blank_occasion(text: str) -> str:
+    """Текст без повода («под работу», «для нашей вечеринки» - настроение заказа, #6997), на его месте пробелы. Слово
+    повода с опорой в знании (:func:`_known_word`) - тема, остаётся: «для новогодней вечеринки», «под праздник»."""
+    from rob_box_voice.core.occasion_words import occasion_span
+    from rob_box_voice.core.set_length_words import tokens
+
+    toks = tokens(text)
+    first, last = occasion_span([word for word, _start, _end in toks])
+    for word, start, end in toks[first:last]:
+        if not _known_word(word):
+            text = text[:start] + " " * (end - start) + text[end:]
+    return text
+
+
+def _heard_slots(text: str, service: FrozenSet[str] = frozenset()) -> Tuple[str, List[str]]:
+    """``(тема, непонятые слова)``: слоты персоны, стиля, длины и повода снимаются существующей грамматикой; тема
+    выделяется положительно (:func:`_positive_kept`), а не всеми значимыми словами остатка. ``service`` -
+    :func:`heard_theme`."""
     from rob_box_music.theme import match_style_text
     from rob_box_voice.core.media_command_grammar import SET_REQUEST_WORDS, dj_persona_span
     from rob_box_voice.core.set_length_words import split_set_length, tokens
@@ -231,10 +246,10 @@ def _heard_slots(text: str) -> Tuple[str, List[str]]:
     if persona:
         rest = rest[:persona[0]] + " " * (persona[1] - persona[0]) + rest[persona[1]:]
     styled = match_style_text(rest) is not None
-    rest = blank_style(rest)
+    rest = _blank_occasion(blank_style(rest))
     toks = tokens(rest)
     words = [t[0] for t in toks]
-    keep, unknown = _positive_kept(words, _kept(words, SET_REQUEST_WORDS), styled)
+    keep, unknown = _positive_kept(words, _kept(words, SET_REQUEST_WORDS | service), styled)
     out = ""
     last_end = 0
     for (word, start, end), kept in zip(toks, keep):
@@ -247,10 +262,11 @@ def _heard_slots(text: str) -> Tuple[str, List[str]]:
     return (out if content_stems(out) else ""), unknown
 
 
-def heard_theme(text: str) -> str:
+def heard_theme(text: str, service: FrozenSet[str] = frozenset()) -> str:
     """Тема из положительных слотов реплики; подробный промт разбирает ``brief.split_brief``, непонятые слова вне
-    слотов отдаёт отдельно :func:`_heard_slots` для журнала."""
-    return _heard_slots(text)[0]
+    слотов отдаёт отдельно :func:`_heard_slots` для журнала. ``service`` - слова, которые именно в этом заказе не тема,
+    вдобавок к ``SET_REQUEST_WORDS``: «что-нибудь бодрое» у ``REQUEST_MUSIC`` (``engine_tools.club_theme``)."""
+    return _heard_slots(text, service)[0]
 
 
 def order_theme(text: Optional[str], heard_text: Optional[str]) -> str:
