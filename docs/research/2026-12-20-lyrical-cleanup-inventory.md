@@ -521,7 +521,7 @@
 | `docs/architecture/nav2-sigill-static-analysis.md` | 4 | окружение ROS 3, теги 1 | 15, 23, 24, 30 |
 | `docs/architecture/ros2-audio-contract-spec.md` | 1 | окружение ROS 1 | 386 |
 | `docs/architecture/tts-picker-ros-path.md` | 1 | прочее 1 | 272 |
-| `docs/deployment/DEPLOYMENT_WORKFLOW.md` | 9 | теги 8, окружение ROS 1 | 155, 164, 175, 176, 177, 562, 629, 630, 1058 |
+| `docs/deployment/DEPLOYMENT_WORKFLOW.md` | 9 | теги 8, окружение ROS 1 | 155, 164, 175, 176, 177, 562, 629, 630, 1058. **Исполнено (Юнга, 23.12):** переписан |
 | `docs/deployment/hailo-vendor-artifacts.md` | 4 | Python 3.10 4 | 29, 84, 114, 135 |
 | `docs/development/AGENT_GUIDE.md` | 11 | теги 9, окружение ROS 2 | 38, 336, 351, 352, 353, 356, 357, 358, 378, 410, 980. **Исполнено (Юнга, 22.12):** удалён, точка входа — `AGENTS.md` |
 | `docs/development/DOCKER_STANDARDS.md` | 12 | окружение ROS 5, теги 4, прочее 3 | 145, 146, 150, 164, 330, 343, 386, 511, 512, 517, 558, 561 |
