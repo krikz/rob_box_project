@@ -47,8 +47,8 @@ def wall_scan(x):
     )
 
 
-def odom(v):
-    t = types.SimpleNamespace(linear=types.SimpleNamespace(x=v), angular=types.SimpleNamespace(z=0.0))
+def odom(v, w=0.0):
+    t = types.SimpleNamespace(linear=types.SimpleNamespace(x=v), angular=types.SimpleNamespace(z=w))
     return types.SimpleNamespace(twist=types.SimpleNamespace(twist=t))
 
 
@@ -113,6 +113,66 @@ def test_new_thresholds_are_node_parameters(node_params):
     assert (n.th.spin_stop_min_m, n.th.spin_stop_base_m, n.th.spin_stop_per_radps) == (0.07, 0.03, 0.2)
     assert guard._DEFAULTS["side_stop_m"] == px.Thresholds.side_stop_m  # умолчания — из одного места
     assert guard._DEFAULTS["spin_stop_per_radps"] == px.Thresholds.spin_stop_per_radps
+
+
+# -- стоп по пути остановки (#7016) ------------------------------------------------------------------
+
+
+def test_stop_path_numbers_are_node_parameters(node_params):
+    """Выбег на полу поправит эти числа параметрами узла, без пересборки образа."""
+    measured = {
+        "reaction_s": 0.4,
+        "brake_mps2": 0.7,
+        "turn_brake_radps2": 2.0,
+        "top_speed_mps": 0.9,
+        "top_turn_radps": 1.5,
+        "brake_margin_m": 0.06,
+        "free_reach_m": 0.1,
+    }
+    node_params.update(footprint_file=str(CONFIG / "nav2" / "nav2_params.yaml"), **measured)
+    n = guard.ProximityGuardNode()
+    assert {name: getattr(n.th, name) for name in measured} == measured
+    assert all(guard._DEFAULTS[name] == getattr(px.Thresholds, name) for name in measured)
+
+
+def zone_lines(n):
+    return [c.args[0] for c in n.get_logger().warning.call_args_list if "🛡️ зона " in c.args[0]]
+
+
+def test_fast_stop_writes_the_stop_path_to_compare_with_the_tape_measure(node):
+    drive(node, 0.1, 0.50, 0.50, gap=0.30)
+    assert node.tracker.stopping
+    (line,) = zone_lines(node)
+    assert line.endswith("w=+0.00 рад/с; путь остановки 0.30 м и 0° с v=+0.50 м/с w=+0.00 рад/с")
+
+
+def test_stop_path_in_the_log_is_counted_from_the_speed_the_command_will_reach(node):
+    """Одометрия 0.30 м/с, стик до упора: за время, что стоп идёт до колёс, они разгонятся до 0.59."""
+    drive(node, 0.1, 0.30, 1.0, gap=0.30)
+    (line,) = zone_lines(node)
+    assert "; v=+0.30 м/с" in line and line.endswith("с v=+0.59 м/с w=+0.00 рад/с")
+
+
+def test_stop_path_in_the_log_tells_the_turn_in_degrees(node):
+    node.clock = 0.05
+    node._on_scan(wall_scan(node.body.x_max + 0.25))
+    node._on_odom(odom(0.40, 1.0))
+    node._on_tick()
+    (line,) = zone_lines(node)
+    assert line.endswith("; путь остановки 0.22 м и 29° с v=+0.40 м/с w=+1.00 рад/с")
+
+
+def test_warning_and_ordinary_stop_say_nothing_about_the_stop_path(node):
+    drive(node, 0.1, 0.50, 0.50, gap=0.38)
+    drive(node, 0.1, 0.10, 0.10, gap=0.18)
+    warned, stopped = zone_lines(node)
+    assert "→ warn" in warned and "→ stop" in stopped
+    assert "путь остановки" not in warned + stopped
+
+
+def test_start_line_tells_how_far_the_guard_stops_at_speed(node):
+    (line,) = [c.args[0] for c in node.get_logger().info.call_args_list if "зона корпуса" in c.args[0]]
+    assert "по пути остановки: 0.35 м с 0.5 м/с, 0.93 м с 1.0" in line
 
 
 def test_missing_twist_mux_file_disables_only_the_hold(node_params, tmp_path):
