@@ -56,7 +56,7 @@ class FakePi:
 
 def run(containers, scope="sound", **kw):
     pi = FakePi(containers, **kw)
-    result = MODULE.check_logs(pi, scope=scope, environment="staging", compose_dir="~/rob_box_project/docker/" + scope)
+    result = MODULE.check_logs(pi, scope=scope, compose_dir="~/rob_box_project/docker/" + scope)
     return pi, result
 
 
@@ -67,20 +67,11 @@ def test_clean_logs_give_no_findings():
     assert any(cmd.startswith("cd ~/rob_box_project/docker/sound && docker compose ps") for cmd in pi.commands)
 
 
-def test_critical_line_is_reported_with_init_context_and_finding_schema():
+def test_critical_line_is_reported_with_init_context():
     logs = "boot line 1\n[ERROR] scsynth crashed: segfault in audio thread\nlast line"
     _, result = run({"supercollider": logs})
     assert result["critical"] == 1
-    finding = result["findings"][0]
-    assert finding == {
-        "environment": "staging",
-        "scope": "sound",
-        "container": "supercollider",
-        "kind": "critical_log",
-        "severity": "critical",
-        "summary": "Critical log pattern detected",
-        "raw_text": "[ERROR] scsynth crashed: segfault in audio thread",
-    }
+    assert result["findings"] == [("supercollider", "critical", "[ERROR] scsynth crashed: segfault in audio thread")]
     report = "\n".join(result["report"])
     assert "=== supercollider CRITICAL ERRORS ===" in report
     assert "=== supercollider INITIALIZATION CONTEXT ===" in report
@@ -92,7 +83,7 @@ def test_warning_counted_separately_and_scope_exclusions_apply():
     assert sound["warning"] == 0  # правило живёт в scope sound (ADR-0159)
 
     _, vision = run({"voice-assistant": hp}, scope="vision")
-    assert vision["warning"] == 1 and vision["findings"][0]["kind"] == "warning_log"
+    assert vision["warning"] == 1 and vision["findings"] == [("voice-assistant", "warning", hp)]
 
 
 def test_healthy_cadvisor_info_klog_line_does_not_give_critical_finding():
@@ -120,7 +111,7 @@ def test_cadvisor_blind_on_docker29_is_critical_again_after_3664_fix():
     )
     _, result = run({"cadvisor-sound": layer}, scope="sound")
     assert result["critical"] == 1
-    assert result["findings"][0]["severity"] == "critical"
+    assert result["findings"] == [("cadvisor-sound", "critical", layer)]
 
 
 def test_real_error_next_to_cadvisor_noise_is_still_critical():
@@ -128,7 +119,7 @@ def test_real_error_next_to_cadvisor_noise_is_still_critical():
     real = "E1019 21:00:01.000000       1 manager.go:77] Failed to start container manager: cannot mount cgroup"
     _, result = run({"cadvisor": "\n".join([gce, real])}, scope="main")
     assert result["critical"] == 1
-    assert result["findings"][0]["raw_text"] == real
+    assert result["findings"][0] == ("cadvisor", "critical", real)
 
 
 def test_logs_are_fetched_head_and_tail_per_container():
@@ -159,7 +150,7 @@ def test_error_before_start_is_recovered_not_critical(capsys):
             return 0, "[INFO] контейнер перезапустился"
         return pi(command)
 
-    result = MODULE.check_logs(runner, scope="vision", environment="staging", compose_dir="x")
+    result = MODULE.check_logs(runner, scope="vision", compose_dir="x")
     report = "\n".join(result["report"])
 
     assert result["critical"] == 0 and result["warning"] == 0 and result["findings"] == []
@@ -172,10 +163,10 @@ def test_error_before_start_is_recovered_not_critical(capsys):
 def test_error_after_start_stays_critical():
     """(б) Ошибка после StartedAt — critical, как раньше."""
     pi = FakePi({"oak-d": NEW_ERROR}, inspect={"oak-d": f"{STARTED_AT} 1"})
-    result = MODULE.check_logs(pi, scope="vision", environment="staging", compose_dir="x")
+    result = MODULE.check_logs(pi, scope="vision", compose_dir="x")
 
     assert result["critical"] == 1
-    assert result["findings"][0]["raw_text"] == NEW_ERROR
+    assert result["findings"][0] == ("oak-d", "critical", NEW_ERROR)
     assert "RECOVERED BEFORE START" not in "\n".join(result["report"])
     assert any(f"--since {STARTED_AT}" in c for c in pi.commands)
 
@@ -183,19 +174,19 @@ def test_error_after_start_stays_critical():
 def test_inspect_failure_warns_and_keeps_old_behavior(capsys):
     """(в) docker inspect вернул код != 0 → предупреждение и находка считается."""
     pi = FakePi({"oak-d": OLD_ERROR}, inspect_rc=1)
-    result = MODULE.check_logs(pi, scope="vision", environment="staging", compose_dir="x")
+    result = MODULE.check_logs(pi, scope="vision", compose_dir="x")
     out = capsys.readouterr().out
 
     assert "::warning title=Logs window unavailable::oak-d:" in out
     assert result["critical"] == 1
-    assert result["findings"][0]["raw_text"] == OLD_ERROR
+    assert result["findings"][0] == ("oak-d", "critical", OLD_ERROR)
     assert all("--since" not in c for c in pi.commands if "docker logs" in c)
 
 
 def test_no_restart_keeps_previous_behavior():
     """(г) Без рестарта и без старых строк поведение не меняется: окно есть, счётчики те же."""
     pi = FakePi({"voice-assistant": "[INFO] stt_node ready"}, inspect={"voice-assistant": f"{STARTED_AT} 0"})
-    result = MODULE.check_logs(pi, scope="sound", environment="staging", compose_dir="x")
+    result = MODULE.check_logs(pi, scope="sound", compose_dir="x")
 
     assert result["critical"] == 0 and result["warning"] == 0
     assert result["findings"] == [] and result["report"] == []
@@ -211,15 +202,14 @@ def test_failed_ps_does_not_crash_and_is_not_silent(capsys):
 
 def test_unavailable_logs_warn_but_do_not_abort_other_containers(capsys):
     pi = FakePi({"a": "[ERROR] fatal: boom crashed", "b": "ok"}, log_rc=1)
-    result = MODULE.check_logs(pi, scope="main", environment="staging", compose_dir="x")
+    result = MODULE.check_logs(pi, scope="main", compose_dir="x")
     out = capsys.readouterr().out
     assert out.count("::warning title=Logs unavailable::") == 2
     assert result["critical"] == 1  # лог прочитан, несмотря на ненулевой код
 
 
-def test_main_writes_outputs_findings_and_report(tmp_path, monkeypatch):
+def test_main_writes_outputs_and_report(tmp_path, monkeypatch):
     out = tmp_path / "gh_output"
-    findings = tmp_path / "findings.jsonl"
     logs = tmp_path / "sound_logs.txt"
     fake = FakePi({"voice-assistant": "[ERROR] tts_node crashed: segfault"})
     monkeypatch.setattr(MODULE, "make_ssh_runner", lambda *a, **k: fake)
@@ -230,8 +220,6 @@ def test_main_writes_outputs_findings_and_report(tmp_path, monkeypatch):
         "PI_PASSWORD": "open",
         "PI_SSH_OPTS": "-o X=y",
         "PI_COMPOSE_DIR": "~/rob_box_project/docker/sound",
-        "ENVIRONMENT": "staging",
-        "FINDINGS_FILE": str(findings),
         "LOGS_FILE": str(logs),
         "GITHUB_OUTPUT": str(out),
     }.items():
@@ -240,13 +228,12 @@ def test_main_writes_outputs_findings_and_report(tmp_path, monkeypatch):
     assert MODULE.main() == 0
 
     outputs = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
-    assert outputs == {"critical_count": "1", "warning_count": "0", "has_issues": "true"}
-    assert json.loads(findings.read_text(encoding="utf-8").splitlines()[0])["container"] == "voice-assistant"
+    assert outputs == {"critical_count": "1", "warning_count": "0"}
     assert "voice-assistant CRITICAL ERRORS" in logs.read_text(encoding="utf-8")
 
 
-def test_main_clean_run_has_empty_report_and_has_issues_false(tmp_path, monkeypatch):
-    """Прежний bash писал `echo ""` в файл отчёта, и has_issues был true всегда."""
+def test_main_clean_run_has_empty_report_and_zero_counters(tmp_path, monkeypatch):
+    """Прежний bash писал `echo ""` в файл отчёта, и пустой отчёт уходил в карточку деплоя."""
     out = tmp_path / "gh_output"
     logs = tmp_path / "vision_logs.txt"
     monkeypatch.setattr(MODULE, "make_ssh_runner", lambda *a, **k: FakePi({"oak-d": "all fine"}))
@@ -261,11 +248,10 @@ def test_main_clean_run_has_empty_report_and_has_issues_false(tmp_path, monkeypa
         "GITHUB_OUTPUT": str(out),
     }.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.delenv("FINDINGS_FILE", raising=False)
 
     assert MODULE.main() == 0
     assert logs.read_text(encoding="utf-8") == ""
-    assert "has_issues=false" in out.read_text(encoding="utf-8")
+    assert out.read_text(encoding="utf-8").splitlines() == ["critical_count=0", "warning_count=0"]
 
 
 def test_ssh_runner_builds_sshpass_argv_and_maps_timeout(monkeypatch):
@@ -306,14 +292,14 @@ def test_giant_initial_conf_line_is_clipped_in_the_report_only():
     """Issue #5124: «Initial conf: {...» zenohd — десятки КБ в одну строку.
 
     В комментарий карточки деплоя уезжает INITIALIZATION CONTEXT. Строку режем
-    в отчёте; сырой текст finding и сам лог не трогаем.
+    в отчёте; строку находки и сам лог не трогаем.
     """
     conf = "Initial conf: {" + "x" * 4000 + "}"
     logs = conf + "\n[ERROR] scsynth crashed: segfault in audio thread\nshort tail"
     _, result = run({"zenoh-router-sound": logs})
 
     assert result["critical"] == 1
-    assert result["findings"][0]["raw_text"] == "[ERROR] scsynth crashed: segfault in audio thread"
+    assert result["findings"][0][2] == "[ERROR] scsynth crashed: segfault in audio thread"
     report = "\n".join(result["report"])
     assert conf not in report
     clipped = [line for line in result["report"] if line.startswith("Initial conf:")]
@@ -347,10 +333,6 @@ GUARD_BLIND = (
 GUARD_OK = "[INFO] [1796739065.085431118] [proximity_guard]: 🛡️ скан и одометрия идут — зона под контролем"
 
 
-def _findings(result) -> list[tuple[str, str, str]]:
-    return [(f["container"], f["severity"], f["raw_text"]) for f in result["findings"]]
-
-
 def test_guard_echo_in_perception_is_not_critical_when_guard_container_recovered():
     # Порядок контейнеров в `compose ps` не важен: соседи читаются до разбора.
     for names in (("perception", "proximity-guard"), ("proximity-guard", "perception")):
@@ -359,14 +341,14 @@ def test_guard_echo_in_perception_is_not_critical_when_guard_container_recovered
 
         assert result["critical"] == 0, names
         # Стартовая слепота не прячется: warning контейнера защиты, один.
-        assert _findings(result) == [("proximity-guard", "warning", GUARD_BLIND)], names
+        assert result["findings"] == [("proximity-guard", "warning", GUARD_BLIND)], names
 
 
 def test_unrecovered_guard_blindness_is_one_critical_in_the_guard_container():
     _, result = run({"perception": GUARD_ECHO, "proximity-guard": GUARD_BLIND}, scope="main")
 
     assert result["critical"] == 1
-    assert _findings(result) == [("proximity-guard", "critical", GUARD_BLIND)]
+    assert result["findings"] == [("proximity-guard", "critical", GUARD_BLIND)]
 
 
 def test_guard_echo_stays_critical_when_guard_container_has_no_blind_line():
@@ -374,7 +356,7 @@ def test_guard_echo_stays_critical_when_guard_container_has_no_blind_line():
     _, result = run({"perception": GUARD_ECHO, "proximity-guard": GUARD_OK}, scope="main")
 
     assert result["critical"] == 1
-    assert _findings(result) == [("perception", "critical", GUARD_ECHO)]
+    assert result["findings"] == [("perception", "critical", GUARD_ECHO)]
 
 
 def test_logs_of_every_container_are_read_once_before_classification():
@@ -399,7 +381,6 @@ def run_changed(containers, inspect, scope="main"):
     result = MODULE.check_logs(
         pi,
         scope=scope,
-        environment="staging",
         compose_dir="~/rob_box_project/docker/" + scope,
         deploy_started_at=DEPLOY_STARTED_AT,
         now=lambda: CHECKED_AT,
@@ -422,7 +403,7 @@ def test_real_error_in_a_kept_container_is_still_critical():
     real = "[ERROR] [rtabmap]: Memory allocation failed: out of memory"
     _, result = run_changed({"perception": f"{ECHO}\n{real}"}, {"perception": "2026-12-17T13:32:27.1Z 0"})
     assert result["critical"] == 1
-    assert result["findings"][0]["raw_text"] == real
+    assert result["findings"][0] == ("perception", "critical", real)
 
 
 def test_container_recreated_by_this_deploy_keeps_the_old_rules():
@@ -435,7 +416,7 @@ def test_container_recreated_by_this_deploy_keeps_the_old_rules():
 
 def test_without_deploy_start_time_nothing_changes():
     pi = FakePi({"perception": ECHO}, inspect={"perception": "2026-12-17T13:32:27.1Z 0"})
-    result = MODULE.check_logs(pi, scope="main", environment="staging", compose_dir="~/rob_box_project/docker/main")
+    result = MODULE.check_logs(pi, scope="main", compose_dir="~/rob_box_project/docker/main")
     assert result["critical"] == 1
 
 

@@ -11,108 +11,6 @@ assert SPEC is not None and SPEC.loader is not None
 SPEC.loader.exec_module(MODULE)
 
 
-def test_normalize_pattern_strips_run_specific_noise() -> None:
-    raw = (
-        "2026-03-09T00:18:45Z ERROR Failed to connect to 10.1.1.21:7447 during run 22833178805 "
-        "see https://github.com/krikz/rob_box_project/actions/runs/22833178805"
-    )
-
-    normalized = MODULE.normalize_pattern(raw)
-
-    assert normalized == "error failed to connect to <ip>:<num> during run <num> see <url>"
-
-
-def test_build_signature_is_stable_for_same_problem() -> None:
-    first = {
-        "environment": "production",
-        "scope": "vision",
-        "container": "oak-d",
-        "kind": "critical_log",
-        "raw_text": "2026-03-09T00:18:45Z ERROR Failed to connect to 10.1.1.21:7447 during run 22833178805",
-    }
-    second = {
-        "environment": "production",
-        "scope": "vision",
-        "container": "oak-d",
-        "kind": "critical_log",
-        "raw_text": "2026-03-10T12:01:07Z ERROR Failed to connect to 10.1.1.22:7447 during run 22899999999",
-    }
-
-    assert MODULE.build_signature(first) == MODULE.build_signature(second)
-
-
-def test_prepare_issue_candidates_deduplicates_same_problem_within_run() -> None:
-    findings = [
-        {
-            "environment": "production",
-            "scope": "vision",
-            "container": "oak-d",
-            "kind": "critical_log",
-            "severity": "critical",
-            "summary": "Critical log line detected",
-            "raw_text": "2026-03-09T00:18:45Z ERROR Failed to connect to 10.1.1.21:7447 during run 22833178805",
-        },
-        {
-            "environment": "production",
-            "scope": "vision",
-            "container": "oak-d",
-            "kind": "critical_log",
-            "severity": "critical",
-            "summary": "Critical log line detected",
-            "raw_text": "2026-03-10T12:01:07Z ERROR Failed to connect to 10.1.1.22:7447 during run 22899999999",
-        },
-    ]
-
-    candidates = MODULE.prepare_issue_candidates(
-        findings=findings,
-        branch="feature/docker-build-optimization",
-        workflow_run_url="https://github.com/krikz/rob_box_project/actions/runs/22833178805",
-        timestamp="2026-03-09 00:20:00 UTC",
-        vision_pi_ip="10.1.1.21",
-        main_pi_ip="10.1.1.20",
-    )
-
-    assert len(candidates) == 1
-    assert candidates[0]["duplicate_count"] == 2
-    assert "deploy-signature" in candidates[0]["body"]
-    assert "Occurrences in this run: 2" in candidates[0]["body"]
-
-
-def test_filter_existing_issues_skips_matching_signature() -> None:
-    findings = [
-        {
-            "environment": "production",
-            "scope": "main",
-            "container": "rtabmap",
-            "kind": "container_status",
-            "severity": "critical",
-            "summary": "Container is not running",
-            "raw_text": "container rtabmap exited with state exited",
-        }
-    ]
-
-    candidates = MODULE.prepare_issue_candidates(
-        findings=findings,
-        branch="main",
-        workflow_run_url="https://github.com/krikz/rob_box_project/actions/runs/123",
-        timestamp="2026-03-09 00:20:00 UTC",
-        vision_pi_ip="10.1.1.21",
-        main_pi_ip="10.1.1.20",
-    )
-
-    existing_issues = [
-        {
-            "number": 42,
-            "title": candidates[0]["title"],
-            "body": "Known failure\n" + candidates[0]["signature_marker"],
-        }
-    ]
-
-    new_candidates = MODULE.filter_new_candidates(candidates, existing_issues)
-
-    assert new_candidates == []
-
-
 def test_extract_relevant_log_line_ignores_without_error_message() -> None:
     log_text = (
         "[lslidar_driver_node-1] [INFO] [1773019653.918945289] "
@@ -866,39 +764,12 @@ def test_extract_relevant_log_line_ignores_audio_node_hpfonoff_fallback() -> Non
     assert MODULE.extract_relevant_log_line(log_text, scope="vision", severity="warning") is not None
 
 
-def test_sound_scope_is_accepted_by_extract_log_cli_and_still_flags_real_errors() -> None:
-    """ADR-0159: `extract-log --scope sound` (шаг Check Container Logs для Sound Pi)."""
-    parser = MODULE.build_parser()
-    args = parser.parse_args(["extract-log", "--scope", "sound", "--severity", "critical"])
-    assert args.scope == "sound"
-
+def test_sound_scope_still_flags_real_errors() -> None:
+    """ADR-0159: шаг Check Container Logs для Sound Pi — исключения scope не прячут настоящую ошибку."""
     line = MODULE.extract_relevant_log_line(
         "[voice_assistant] ERROR scsynth crashed: segfault in audio thread", scope="sound", severity="critical"
     )
     assert line is not None
-
-
-def test_issue_body_for_sound_scope_points_at_sound_pi() -> None:
-    candidates = MODULE.prepare_issue_candidates(
-        findings=[
-            {
-                "environment": "staging",
-                "scope": "sound",
-                "container": "voice-assistant",
-                "kind": "critical_log",
-                "severity": "critical",
-                "summary": "Critical log pattern detected",
-                "raw_text": "boom",
-            }
-        ],
-        branch="develop",
-        workflow_run_url="https://example/run/1",
-        timestamp="t",
-        vision_pi_ip="10.1.1.11",
-        main_pi_ip="10.1.1.10",
-        sound_pi_ip="10.1.1.12",
-    )
-    assert "ros2@10.1.1.12" in candidates[0]["body"]
 
 
 def test_extract_relevant_log_line_ignores_respeaker_threshold_warnings() -> None:
