@@ -20,6 +20,7 @@ import { TARS_SEGMENTS, tarsFigurePose } from "../state/tars_figure";
 import { button, get, icon, line, put, type Section } from "./ui";
 import { observeAnswerWords, observeDetails, type ObserveResult } from "../state/observe";
 import { observeHistoryLine, type ObserveView } from "../scene/observe_panel";
+import { codeTokens, sectionWords, type MusicCode } from "../state/music_code";
 
 export const panelsMarkup = `
   <section id="d-tars">
@@ -44,6 +45,7 @@ export const panelsMarkup = `
   <section id="d-faces" hidden><h2>Лица</h2>
     <div id="d-people"></div></section>
   <section id="d-observe" hidden><h2>Наблюдение</h2><div id="d-observation"></div></section>
+  <section id="d-code" hidden><h2>Код</h2><div id="d-live-code"></div></section>
   <section id="d-metrics" hidden><h2>Графики</h2><div id="d-charts"></div></section>
   <section id="d-streams" hidden><div class="d-title"><h2>Потоки</h2><span id="d-total"></span></div>
     <div class="d-row" id="d-profiles"></div><div id="d-subscriptions"></div></section>`;
@@ -153,6 +155,35 @@ function createObservation() {
   return { show, available: () => results.length > 0 };
 }
 
+/** «Код» (#6949, Ж4): живой код трека построчно; полосой отмечены строки, которые робот только что переписал. */
+function createCode() {
+  const root = get("d-live-code");
+  let current: MusicCode | null = null;
+  function show(card: MusicCode | null) {
+    current = card;
+    if (!card) {
+      root.replaceChildren(line("Живой код не играет", "Скажите роботу «включи диджей-сет» — здесь появится код трека."));
+      return;
+    }
+    const listing = document.createElement("ol");
+    listing.className = "d-listing";
+    card.lines.forEach((text, n) => {
+      const row = document.createElement("li");
+      row.classList.toggle("changed", card.changed.includes(n));
+      for (const token of codeTokens(text)) {
+        const part = document.createElement("span");
+        part.className = "tone-" + token.tone;
+        part.textContent = token.text;
+        row.append(part);
+      }
+      listing.append(row);
+    });
+    root.replaceChildren(line(card.title || "Трек", sectionWords(card.section)), listing);
+  }
+  show(null);
+  return { show, available: () => current !== null };
+}
+
 function createMetrics() {
   const root = get("d-charts");
   function clear() { root.replaceChildren(line("Нет графиков", "Попросите ТАРС показать метрику или журнал.")); }
@@ -228,6 +259,7 @@ export function createPanels() {
   const people = createPeople();
   const tars2Panel = createMetrics();
   const observe = createObservation();
+  const code = createCode();
   let feed = new MindFeed();
   const draft = new TaskDraftState();
   const log = get("d-log");
@@ -273,7 +305,7 @@ export function createPanels() {
     }
   };
   return {
-    faces: people.panel, tars1Panel, tars2Panel, observe,
+    faces: people.panel, tars1Panel, tars2Panel, observe, code,
     taskDraft: { show(d: TaskDraft) { draft.apply(d, Date.now()); showDraft(); }, dismiss },
     mind: {
       push(event: MindEvent) { feed.apply(event, Date.now()); },
@@ -296,6 +328,7 @@ export function createPanels() {
       dismiss();
       tars2Panel.clear();
       observe.show({ results: [], mosaic: null });
+      code.show(null);
     },
     tick(active: Section) {
       // Законченные тулы, вереницы и адресат после доклада уходят по сроку, как в шлеме (`mind_panel.redraw`), и при

@@ -178,6 +178,7 @@
           "robots/*/0/navigate_to_pose/_action/feedback/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
+          "robots/*/0/voice/music/code/*/*",
           "robots/*/0/voice/llm_status/*/*",
           "robots/*/0/voice/wake_words/*/*",
           "robots/*/0/voice/tts/voices/*/*",
@@ -216,6 +217,7 @@
           "robots/*/0/undock_robot/_action/**",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
+          "robots/*/0/voice/music/code/*/*",
           "robots/*/0/voice/llm_status/*/*",
           "robots/*/0/voice/wake_words/*/*",
           "robots/*/0/voice/tts/voices/*/*",
@@ -233,6 +235,7 @@
         key_exprs: [
           "robots/*/0/avatar/state/*/*/@adv/**",
           "robots/*/0/voice/music/state/*/*/@adv/**",
+          "robots/*/0/voice/music/code/*/*/@adv/**",
           "robots/*/0/voice/llm_status/*/*/@adv/**",
           "robots/*/0/voice/wake_words/*/*/@adv/**",
           "robots/*/0/voice/tts/voices/*/*/@adv/**",
@@ -250,6 +253,7 @@
         key_exprs: [
           "robots/*/0/avatar/state/*/*/@adv/**",
           "robots/*/0/voice/music/state/*/*/@adv/**",
+          "robots/*/0/voice/music/code/*/*/@adv/**",
           "robots/*/0/voice/llm_status/*/*/@adv/**",
           "robots/*/0/voice/wake_words/*/*/@adv/**",
           "robots/*/0/voice/tts/voices/*/*/@adv/**",

@@ -249,7 +249,7 @@ describe("проводка «НАБЛЮДЕНИЯ» в main.ts и сцене", (
     expect(main).toContain('if (!bridge.faces.isOpen()) bridge.wing.openAuto("observe");');
     // Робот снова поехал — открытая итогом вкладка уступает «ГОЛОВЕ» (state/wing_return.ts, стенд 18.12.2026).
     expect(main).toMatch(
-      /bridge\.mind\.push\(mindEvent\);\s*\/\/[^\n]*\n\s*if \(startsRobotMove\(mindEvent\)\) bridge\.wing\.release\("observe"\);/
+      /bridge\.mind\.push\(mindEvent\);\s*(?:\/\/[^\n]*\n\s*)+if \(startsRobotMove\(mindEvent\)\) bridge\.wing\.release\(\);/
     );
     expect(main).toContain("setObserveMosaic(observeMosaicEvent.id, observeMosaicEvent.jpegB64);");
     expect(main).toContain("observeResults = [...observeSnapshot.results].reverse();");
@@ -258,7 +258,7 @@ describe("проводка «НАБЛЮДЕНИЯ» в main.ts и сцене", (
   });
 
   it("сцена: панель на позе крыла ТАРС 2, вкладка в общем ряду, над слоями пола", () => {
-    expect(bridge).toContain("createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel)");
+    expect(bridge).toContain("createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel, codePanel)");
     expect(bridge).toContain("observePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);");
     expect(bridge).toContain("liftOverFloor(observePanel.object);");
     expect(bridge).toContain("observe: observePanel,");

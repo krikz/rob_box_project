@@ -24,6 +24,7 @@ import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from
 import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
 import { createFrontPersonCard, type FrontPersonCardHandle } from "./front_person_card";
 import { createObservePanel, type ObservePanelHandle } from "./observe_panel";
+import { createCodePanel, type CodePanelHandle } from "./code_panel";
 import { liftOverFloor, liftWallScreenOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
@@ -565,6 +566,11 @@ export interface CaptainBridgeHandle {
    * кадров, история. Итоги и мозаику держит main.ts (`state/observe.ts`); API: show / available.
    */
   observe: ObservePanelHandle;
+  /**
+   * Панель «КОД» (#6949, Ж4) на крыле ТАРС 2: живой код трека, который играет робот. Карточку держит main.ts
+   * (`state/music_code.ts`); API: show / available.
+   */
+  code: CodePanelHandle;
   /**
    * Рамки детекций поверх главного экрана (#6037) и галочка «РАМКИ». API: onToggle / setEnabled / update (кадр
    * потока person_detections).
@@ -1154,7 +1160,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   observePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   observePanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(observePanel.object);
-  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel);
+  // Панель «КОД» (#6949, Ж4): вкладка в общем ряду, доступна, пока код звучит; целей луча нет.
+  const codePanel = createCodePanel({ size: TARS_PANEL_SIZE });
+  codePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  codePanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(codePanel.object);
+  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel, codePanel);
   scene.add(wing.root);
   for (const t of [...wing.buttons, ...facesPanel.targets()]) {
     if (t.object === facesPanel.tab) continue;
@@ -1164,6 +1175,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   for (const wing of [tars1Panel.mesh, tars2Panel.mesh, mindPanel.object, taskDraftPanel.object]) liftOverFloor(wing);
   liftOverFloor(facesPanel.object);
   liftOverFloor(observePanel.object);
+  liftOverFloor(codePanel.object);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
@@ -2041,6 +2053,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mindPanel.dispose();
     taskDraftPanel.dispose();
     observePanel.dispose();
+    codePanel.dispose();
     facesPanel.dispose();
     detectionOverlay.dispose();
     depthOverlay.dispose();
@@ -2085,6 +2098,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mind: mindPanel,
     taskDraft: taskDraftPanel,
     observe: observePanel,
+    code: codePanel,
     faces: facesPanel,
     detections: detectionOverlay,
     depthOverlay,

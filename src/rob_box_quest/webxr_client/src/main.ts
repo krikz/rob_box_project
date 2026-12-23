@@ -124,6 +124,7 @@ import {
   parseObserveSnapshot,
   type ObserveResult
 } from "./state/observe";
+import { parseMusicCode, type MusicCode } from "./state/music_code";
 import { DEPTH_OVERLAY_STORAGE_KEY, parseDepthOverlaySettings } from "./state/depth_pairing";
 import { DEPTH_OVERLAY_TOPIC } from "./scene/depth_overlay";
 import { parseDetections } from "./state/detections";
@@ -559,6 +560,7 @@ export function bootstrap(opts: BootstrapOptions): {
         ttsState = INITIAL_TTS_PICKER_STATE;
         bridge.resetRoom();
       } else bridge.wing.open("mind");
+      applyMusicCode(null);
       frontPerson.reset();
       resetObserve();
       applyHil(null);
@@ -1542,6 +1544,23 @@ export function bootstrap(opts: BootstrapOptions): {
     observeResults = [];
     closeObserveMosaic();
     showObserve();
+  }
+
+  // Панель «КОД» (#6949, Ж4): живой код играющего трека. Новый сет (или отдельный трек) открывает её сам, но только
+  // вместо «ГОЛОВЫ»: вкладку, которую выбрал оператор, музыка не закрывает. Код смолк — крыло снова у «ГОЛОВЫ».
+  let codeShownFor: string | null = null;
+
+  function applyMusicCode(card: MusicCode | null): void {
+    bridge.code.show(card);
+    const source = card === null ? null : card.set ?? card.track;
+    if (source === codeShownFor) return;
+    codeShownFor = source;
+    if (card === null) {
+      bridge.wing.release("code");
+      return;
+    }
+    journal.note(`живой код: ${card.title || card.track}`);
+    if (bridge.wing.page() === "mind") bridge.wing.openAuto("code");
   }
 
   function requestVoiceList(): void {
@@ -2546,8 +2565,9 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindEvent = parseMindEvent(event);
           if (mindEvent !== null) {
             bridge.mind.push(mindEvent);
-            // Робот снова поехал — «НАБЛЮДЕНИЕ», открытое итогом само, уступает крыло «ГОЛОВЕ» (state/wing_return.ts).
-            if (startsRobotMove(mindEvent)) bridge.wing.release("observe");
+            // Робот снова поехал — вкладка, открытая событием («НАБЛЮДЕНИЕ», «КОД»), уступает крыло «ГОЛОВЕ»
+            // (state/wing_return.ts).
+            if (startsRobotMove(mindEvent)) bridge.wing.release();
             return;
           }
           const mindSnapshot = parseMindSnapshot(event);
@@ -2671,6 +2691,12 @@ export function bootstrap(opts: BootstrapOptions): {
             observeResults = [...observeSnapshot.results].reverse();
             showObserve();
             if (observeSnapshot.mosaic) setObserveMosaic(observeSnapshot.mosaic.id, observeSnapshot.mosaic.jpegB64);
+            return;
+          }
+          // #6949, Ж4 — панель «КОД»: код играющего трека на старте и на каждой смене; «не играет» — код погас.
+          const musicCode = parseMusicCode(event);
+          if (musicCode !== null) {
+            applyMusicCode(musicCode.card);
             return;
           }
           // #6051, #6103 — склейка «ОБЪЕДИНИТЬ»: итог владельца лиц на экран и в журнал страницы.
