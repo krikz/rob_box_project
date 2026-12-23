@@ -60,7 +60,8 @@ def test_only_the_last_trip_counts():
 
 
 def test_current_is_weighted_by_motion_and_taken_without_sign():
-    """Назад - тот же ток с минусом: в среднее идёт его величина, короткое окно весит меньше длинного."""
+    """Минус - колесо тормозило (до vesc_nexus 2.5.1 - и ехало назад): в среднее идёт величина, короткое окно
+    весит меньше длинного."""
     trip = trip_of((10, line((-0.4, 0.1, 0.1, 0.1), moving=5.0)), (25, line((0.2, 0.1, 0.1, 0.1), moving=15.0)))
     assert trip["wheels"]["front_left"]["current_a"] == 0.25
     assert trip["wheels"]["front_left"]["peak_a"] == 1.4

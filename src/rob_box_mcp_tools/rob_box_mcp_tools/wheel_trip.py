@@ -69,7 +69,8 @@ def parse_window(at: float, line: str) -> Optional[Window]:
 
 
 def _wheel_summary(windows: Sequence[Window], label: str) -> Optional[Dict[str, float]]:
-    """Колесо за поездку: ток - среднее |тока| окон с весом секунд хода (при езде назад ток в журнале с минусом)."""
+    """Колесо за поездку: ток - среднее |тока| окон с весом секунд хода. Минус в журнале - колесо тормозило
+    (в строках до vesc_nexus 2.5.1 - или ехало назад); о туго идущем колесе говорит величина."""
     rows = [(max(w.moving_s, 0.1), w.wheels[label]) for w in windows if label in w.wheels]
     if not rows:
         return None
