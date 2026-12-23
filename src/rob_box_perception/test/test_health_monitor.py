@@ -457,6 +457,83 @@ class TestHealthMonitor(unittest.TestCase):
         self.node.print_report()
         self.assertGreater(mock_print.call_count, printed)
 
+    def _age_everything(self, seconds):
+        for record in self.node.errors + self.node.warnings:
+            record['time'] = time.time() - seconds
+
+    def _log(self, level, text):
+        log_msg = Log()
+        log_msg.level = level
+        log_msg.name = 'test_node'
+        log_msg.msg = text
+        log_msg.stamp = self.node.get_clock().now().to_msg()
+        self.node.on_log(log_msg)
+
+    @patch('builtins.print')
+    def test_old_errors_and_warnings_leave_the_report(self, mock_print):
+        """Тест: ошибка старше memory_sec в пульсе уже не печатается (23.12: «16269s ago»)."""
+        self.assertEqual(self.node.memory_sec, 600.0)
+        self._log(40, 'Нода упала: /audio_node')
+        self._log(30, 'Батарея ниже порога')
+        self.node.print_report()
+        self._age_everything(599)
+        self.node._printed_at -= self.node.report_heartbeat_sec + 1
+        mock_print.reset_mock()
+        self.node.print_report()  # пульс: память ещё держит
+        printed = ' '.join(str(call) for call in mock_print.call_args_list)
+        self.assertIn('Нода упала: /audio_node', printed)
+        self.assertIn('Батарея ниже порога', printed)
+        self._age_everything(601)
+        self.node._printed_at -= self.node.report_heartbeat_sec + 1
+        mock_print.reset_mock()
+        self.node.print_report()  # пульс: память кончилась
+        printed = ' '.join(str(call) for call in mock_print.call_args_list)
+        self.assertIn('Total Errors: 0', printed)
+        self.assertIn('Total Warnings: 0', printed)
+        self.assertNotIn('/audio_node', printed)
+        self.assertNotIn('Батарея', printed)
+
+    @patch('builtins.print')
+    def test_forgetting_an_error_does_not_print_the_report(self, mock_print):
+        """Тест: забытая ошибка — не новость, сводка из-за неё не печатается."""
+        self._log(40, 'Error once')
+        self._log(30, 'Warning once')
+        self.node.print_report()
+        mock_print.reset_mock()
+        self._age_everything(601)
+        self.node.print_report()
+        self.assertEqual(self.node.errors, [])
+        self.assertFalse(mock_print.called)
+
+    @patch('builtins.print')
+    def test_new_error_in_a_full_history_prints_the_report(self, mock_print):
+        """Тест: список ошибок полон (20) — новая всё равно печатает сводку."""
+        for i in range(20):
+            self._log(40, f'Error {i}')
+        self.node.print_report()
+        mock_print.reset_mock()
+        self._log(40, 'Error over the limit')
+        self.node.print_report()
+        printed = ' '.join(str(call) for call in mock_print.call_args_list)
+        self.assertIn('Error over the limit', printed)
+
+    @patch('builtins.print')
+    def test_fatal_does_not_hold_critical_forever(self, mock_print):
+        """Тест: один FATAL держит CRITICAL не дольше memory_sec, и следующая беда снова слышна."""
+        self.node.sound_pub.publish = MagicMock()
+        self._log(50, 'System crash')
+        self.node.print_report()
+        self._age_everything(599)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '🚨 CRITICAL')
+        self._age_everything(601)
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '✅ HEALTHY')
+        self._errors_at(6, time.time())
+        self.node.print_report()
+        self.assertEqual(self.node.last_status, '⚠️  DEGRADED')
+        self.assertEqual(self._sounds(), ['error', 'cute', 'confused'])
+
     @patch('builtins.print')
     def test_status_and_sounds_are_checked_even_when_quiet(self, mock_print):
         """Тест: тишина в журнале не отключает звук при смене статуса."""

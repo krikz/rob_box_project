@@ -61,9 +61,17 @@ class HealthMonitor(Node):
         self.report_heartbeat_sec = float(
             self.get_parameter('report_heartbeat_sec').value
         )
-        self._printed = None  # что напечатано последним: статус и хвосты ошибок/предупреждений
+        self._seen = 0  # сколько ошибок и предупреждений пришло всего
+        self._printed = None  # что напечатано последним: статус и счётчик пришедшего
         self._printed_at = 0.0
         self.report_timer = self.create_timer(5.0, self.print_report)
+
+        # Сводка помнит ошибку memory_sec и забывает: прошлое лежит в журналах самих узлов.
+        # Без срока «Нода упала: /audio_node» печаталась при живом узле четыре часа подряд
+        # (ночь 23.12, «16269s ago»), а один FATAL держал CRITICAL, пока его не вытеснят
+        # 20 новых ошибок, — всё это время следующая беда не меняла статус и не звучала.
+        self.declare_parameter('memory_sec', 600.0)
+        self.memory_sec = float(self.get_parameter('memory_sec').value)
 
         # Звук смены статуса — не на каждое мигание. Разбор Зуба 21.12: 168 звуков за 57 ч,
         # 78 промежутков короче минуты — на пачках ошибок статус прыгал через порог
@@ -95,6 +103,7 @@ class HealthMonitor(Node):
                 'msg': msg.msg,
                 'time': time.time()
             })
+            self._seen += 1
             # Оставляем только последние 20 ошибок
             if len(self.errors) > 20:
                 self.errors = self.errors[-20:]
@@ -105,6 +114,7 @@ class HealthMonitor(Node):
                 'msg': msg.msg,
                 'time': time.time()
             })
+            self._seen += 1
             # Оставляем только последние 10 предупреждений
             if len(self.warnings) > 10:
                 self.warnings = self.warnings[-10:]
@@ -112,9 +122,15 @@ class HealthMonitor(Node):
     def print_report(self):
         """Оценить здоровье системы; напечатать отчёт, если что-то изменилось или пора пульсу."""
         now = time.time()
+        self._forget_old(now)
         status, recent_errors = self._evaluate(now)
         if self._should_print(status, now):
             self._print_report_text(status, recent_errors, now)
+
+    def _forget_old(self, now: float):
+        """Забыть ошибки и предупреждения старше memory_sec."""
+        self.errors = [e for e in self.errors if now - e['time'] < self.memory_sec]
+        self.warnings = [w for w in self.warnings if now - w['time'] < self.memory_sec]
 
     def _evaluate(self, now: float):
         """Статус системы и звук при его смене; вернуть (статус, ошибок за последнюю минуту)."""
@@ -127,7 +143,7 @@ class HealthMonitor(Node):
         return status, recent_errors
 
     def _status(self, now: float, recent_errors: int) -> str:
-        """Статус: CRITICAL — есть FATAL; DEGRADED — от 5 ERROR за минуту и до минуты без ERROR."""
+        """Статус: CRITICAL — FATAL в памяти; DEGRADED — от 5 ERROR за минуту и до минуты без ERROR."""
         in_grace = (now - self._start_time) < self._startup_grace_sec
         if any(e['level'] == 'FATAL' for e in self.errors):
             return '🚨 CRITICAL'
@@ -191,13 +207,8 @@ class HealthMonitor(Node):
 
     def _should_print(self, status: str, now: float) -> bool:
         """Печатать при смене статуса, новой ошибке или предупреждении и раз в пульс."""
-        key = (
-            status,
-            len(self.errors),
-            self.errors[-1]['time'] if self.errors else None,
-            len(self.warnings),
-            self.warnings[-1]['time'] if self.warnings else None,
-        )
+        # Счётчик пришедшего, а не длина списков: забытая ошибка — не повод печатать.
+        key = (status, self._seen)
         if key == self._printed and now - self._printed_at < self.report_heartbeat_sec:
             return False
         self._printed = key
