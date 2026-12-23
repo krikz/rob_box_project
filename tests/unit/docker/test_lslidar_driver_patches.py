@@ -1,19 +1,22 @@
-"""Правки драйвера лидара в Dockerfile ``lslidar`` (#6302): под закреплённый коммит и с проверкой результата.
+"""Правки драйвера лидара в Dockerfile ``lslidar`` (#6302, #7044): под закреплённый коммит и с проверкой результата.
 
-Драйвер собирается из клона github.com/Lslidar/lslidar_ros2_driver (ветка M10P/N10P, коммит закреплён), и две его
+Драйвер собирается из клона github.com/Lslidar/lslidar_ros2_driver (ветка M10P/N10P, коммит закреплён), и три его
 беды правятся при сборке. Lyrical: ``ament_target_dependencies`` в ament_cmake 2.8 нет — вызов через цели пакетов.
 Остановка: свой обработчик SIGINT звал ``abort()`` (код 134, дамп памяти, «process has died … exit code -6» в журнале
 launch), а без обработчика узел не выходит, пока лидар молчит (цикл чтения порта ``rclcpp::ok()`` не смотрит). Поэтому
-в обработчике ``abort()`` → ``_exit(0)``. Замер — в комментарии Dockerfile.
+в обработчике ``abort()`` → ``_exit(0)``. Замер — в комментарии Dockerfile. Лучи: время задом наперёд, углы мимо
+измеренных и падение от пакета без единой точки — ``scan_rays.patch``, числа в его шапке.
 
 Правка без проверки результата — тихая: другой коммит или другой текст, и образ соберётся с прежней бедой. Здесь
 держим, что каждая правка проверяет и исходный текст, и итог, и что идёт до сборки.
 """
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = ROOT / "docker" / "main" / "lslidar" / "Dockerfile"
+RAY_PATCH = DOCKERFILE.parent / "scan_rays.patch"
 DRIVER_SOURCE = "lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc"
 
 
@@ -39,6 +42,12 @@ def _index(predicate) -> int:
     raise AssertionError("инструкции нет в Dockerfile lslidar")
 
 
+def _ray_patch_lines(*marks: str) -> list:
+    """Строки кусков ``scan_rays.patch`` с этими отметками (`` `` — контекст, ``+``, ``-``), пробелы сжаты."""
+    hunks = RAY_PATCH.read_text(encoding="utf-8").split("\n@@ ", 1)[1].splitlines()
+    return [" ".join(line[1:].split()) for line in hunks if line[:1] in marks]
+
+
 def test_sigint_handler_exits_instead_of_abort():
     number = _index(lambda line: DRIVER_SOURCE in line and "_exit(0);" in line)
     instruction = _instructions()[number]
@@ -51,9 +60,54 @@ def test_sigint_handler_exits_instead_of_abort():
     assert instruction.index("grep -c 'abort();'") < instruction.index("sed -i") < instruction.index("! grep -q")
 
 
+def test_ray_patch_step_checks_the_source_and_the_result():
+    """Что шаг ищет в драйвере после правки, то правка и пишет: разошлись — образ не соберётся, видно здесь."""
+    copied = _index(lambda line: line == "COPY lslidar/scan_rays.patch /tmp/scan_rays.patch")
+    number = _index(lambda line: DRIVER_SOURCE in line and "/tmp/scan_rays.patch" in line)
+    assert copied < number
+    before, after = _instructions()[number].split("git -C lslidar_ros2_driver apply --verbose /tmp/scan_rays.patch")
+    deletes = re.compile(r"""test "\$\(grep -c 'delete packet_bytes;' "\$f"\)" = (\d+)""")
+    was, became = int(deletes.search(before).group(1)), int(deletes.search(after).group(1))
+    removed, added = _ray_patch_lines("-"), _ray_patch_lines("+")
+    assert became - was == added.count("delete packet_bytes;") - removed.count("delete packet_bytes;") == -1
+    sought = re.findall(r"grep -qF '([^']+)'", after)
+    assert len(sought) == 2
+    for text in sought:
+        assert added.count(text) == 1, f"шаг ищет строку, которой правка не пишет: {text}"
+        assert text not in removed
+
+
+def test_ray_patch_reaches_the_build_as_written():
+    """Контекст сборки закрыт ``*`` в .dockerignore; git apply не наложит на драйвер с LF правку с CRLF."""
+    ignore = (ROOT / "docker" / "main" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert ignore.index("*") < ignore.index("!lslidar/scan_rays.patch")
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "docker/main/lslidar/*.patch text eol=lf" in attributes
+    assert b"\r" not in RAY_PATCH.read_bytes()
+
+
+def test_rays_get_older_from_the_stamp():
+    """Штамп — конец оборота, луч 0 — последний измеренный: дальше по индексу время идёт назад, и у шага времени минус.
+    С плюсом icp_odometry (deskewing) на повороте сдвигал лучи не в ту сторону: перекос скана удваивался."""
+    increments = [line for line in _ray_patch_lines(" ", "+") if line.startswith("scan->time_increment =")]
+    assert increments == ["scan->time_increment = -scan_time / (last + 1);"]
+
+
+def test_revolution_time_is_known_before_the_publisher_wakes():
+    """``time_`` до ``notify_one`` — иначе издатель читал scan_time = 0; первый, неполный, оборот не публикуется."""
+    text = _ray_patch_lines(" ", "+")
+    keeps_start = text.index("pre_time_ = time_;")
+    keeps_end = text.index("time_ = get_clock()->now();")
+    wakes = text.index("pubscan_cond_.notify_one();")
+    assert keeps_start < keeps_end < wakes
+    assert text[wakes - 1] == "if (pre_time_.nanoseconds() > 0)"
+    assert text.count("time_ = get_clock()->now();") == text.count("pubscan_cond_.notify_one();") == 1
+
+
 def test_driver_patches_go_before_the_build_on_the_pinned_commit():
     pinned = _index(lambda line: line.startswith("ARG LSLIDAR_DRIVER_COMMIT="))
     cmake = _index(lambda line: "ament_target_dependencies" in line and "rev-parse HEAD" in line)
     sigint = _index(lambda line: DRIVER_SOURCE in line and "_exit(0);" in line)
+    rays = _index(lambda line: DRIVER_SOURCE in line and "/tmp/scan_rays.patch" in line)
     build = _index(lambda line: "colcon build" in line)
-    assert pinned < cmake < sigint < build
+    assert pinned < cmake < sigint < rays < build

@@ -103,6 +103,8 @@ RTABMAP_PARAMS = {
 #   times. With deskewing true and guess_frame_id set (compose odom_guess_frame_id:=odom),
 #   callbackScan projects the LaserScan through TF over scan.time_increment. slerp and
 #   IMU deskew stay off: no new algorithm, and RTABMAP_IMU_TOPIC is empty on the robot.
+#   The flag is only right with the patched lidar driver (docker/main/lslidar/scan_rays.patch, #7044): the
+#   vendor one published time_increment with the opposite sign, so a turn was not removed but doubled.
 ICP_ODOMETRY_PARAMS = {
     "Odom/ResetCountdown": "1",
     "deskewing": True,

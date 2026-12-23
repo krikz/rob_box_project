@@ -9,6 +9,8 @@
 # Файл запуска лидара — только для сторожа старта в lslidar/Dockerfile (RUN --mount=type=bind): в образ не копируется,
 # на плате его монтирует compose.
 !config/lslidar/
+# Правка драйвера лидара (#7044) — её берёт lslidar/Dockerfile (COPY).
+!lslidar/scan_rays.patch
 
 # Исключаем ненужные файлы внутри директорий
 **/__pycache__

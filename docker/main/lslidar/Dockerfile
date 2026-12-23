@@ -105,6 +105,18 @@ RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
     test "$(grep -c '_exit(0);' "$f")" = 1 && \
     ! grep -q 'abort()' "$f"
 
+# Время и углы лучей (#7044): драйвер писал время лучей задом наперёд, ставил их мимо измеренных углов (до 1,2°) и
+# падал от пакета без единой точки. Что именно и с какими числами — в шапке scan_rays.patch. git apply накладывает
+# правку целиком или никак, под текст того же закреплённого коммита; итог проверяется по трём строкам, на которых она
+# держится: знак времени луча, сетка из самих лучей, один владелец у памяти пакета (было пять delete, стало четыре).
+COPY lslidar/scan_rays.patch /tmp/scan_rays.patch
+RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
+    test "$(grep -c 'delete packet_bytes;' "$f")" = 5 && \
+    git -C lslidar_ros2_driver apply --verbose /tmp/scan_rays.patch && \
+    grep -qF 'scan->time_increment = -scan_time / (last + 1);' "$f" && \
+    grep -qF 'const double step = (points[last].degree + 360 - points[first].degree) / (last - first);' "$f" && \
+    test "$(grep -c 'delete packet_bytes;' "$f")" = 4
+
 # Собираем все пакеты из репозитория
 # ВАЖНО: конфиги и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:
