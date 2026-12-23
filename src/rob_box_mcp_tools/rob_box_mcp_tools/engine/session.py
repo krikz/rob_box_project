@@ -140,10 +140,11 @@ def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
     живая форма одной темы (#6949 Ж2, ``compose(live_s=…)`` ядра ≥ 0.7.229): трек и его вариации звучат около
     ``live_s`` секунд; 0 — клубная форма как есть."""
     rows: Dict[int, Dict[str, Any]] = {}
+    made: Dict[int, Tuple[SetPlan, Optional[Mapping[str, str]]]] = {}  # номер → план и мелодии, по которым трек собран
     past = memory.begin() if memory is not None else ()
 
     def next_track(track_no: int, deck: str) -> Track:
-        plan, melodies = current()
+        made[track_no] = plan, melodies = current()
         history = tuple(rows[no] for no in sorted(rows, reverse=True) if no < track_no) + past
         track = compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials,
                         live_s=live_s)
@@ -162,8 +163,10 @@ def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
 
     def variant(track_no: int, deck: str, variation: int) -> Track:
         """Вариация уже скомпонованного трека ``track_no`` для живого сета (rob_box_project#6949 Ж3): тот же план,
-        мелодии, история и материалы, что у самого трека; строка истории не пишется — в памяти остаётся трек."""
-        plan, melodies = current()
+        мелодии, история и материалы, что у самого трека; строка истории не пишется — в памяти остаётся трек. План —
+        тот, по которому трек собран, а не нынешний: поправка LLM (``SetPlanBox.apply``) приходит через ~5 с после
+        старта трека 1, и вариация по ней сменила бы ему лад и хук посреди формы."""
+        plan, melodies = made.get(track_no) or current()
         history = tuple(rows[no] for no in sorted(rows, reverse=True) if no < track_no) + past
         return compose(plan, track_no, melodies=melodies, history=history, deck=deck, materials=materials,
                        variation=variation, live_s=live_s)
