@@ -74,6 +74,7 @@ from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
 from .core.observe_feed import ObserveRelay  # noqa: E402
+from .core.music_code_feed import MusicCodeRelay  # noqa: E402
 from .core.hil_state import HilStateRelay  # noqa: E402
 from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
@@ -2003,6 +2004,20 @@ class QuestNode(Node):
             CompressedImage, "/perception/observe/mosaic", self._observe.on_mosaic, 2
         )
         self._observe_timer = self.create_timer(1.0, self._observe.on_timer)
+        # issue #6949 (Ж4) — панель «КОД»: карточка кода играющего трека («защёлкнутая», на старте и на каждой смене
+        # вариации) и снимок плеера сводятся в событие music_code (core/music_code_feed.py). Музыки нет — событий нет.
+        self._music_code = MusicCodeRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda: tuple(self.ws_server._sessions),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._music_code_sub = self.create_subscription(
+            String, "/voice/music/code", self._music_code.on_code, _tars_latched
+        )
+        self._music_code_state_sub = self.create_subscription(
+            String, "/voice/music/state", self._music_code.on_state, _tars_latched
+        )
+        self._music_code_timer = self.create_timer(1.0, self._music_code.on_timer)
         # ADR-0178 §4 (Э2) — «замок HIL»: робот на стенде, колёса стоят, руль и цели идут в симулятор. Узел сима шлёт
         # /hil/state раз в 2 с, пока стенд включён — клиентам событием hil_state (core/hil_state.py).
         self._hil_state = HilStateRelay(

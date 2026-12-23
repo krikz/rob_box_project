@@ -7,6 +7,7 @@ const paths = {
   mind: "M9 18H6a3 3 0 0 1-3-3v-4a9 9 0 0 1 18 0v4h-4v6H9z M7 11h2l2-4 2 7 2-3h2",
   faces: "M3 8V3h5 M16 3h5v5 M3 16v5h5 M16 21h5v-5 M9 9v1 M15 9v1 M8 14q4 5 8 0",
   observe: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  code: "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18",
   metrics: "M3 3v17h18 M6 15l4-6 4 3 6-7",
   voice: "M3 10v4 M7.5 6v12 M12 3v18 M16.5 7v10 M21 10v4",
   streams: "M3 5h6m4 0h8M3 12h11m4 0h3M3 19h4m4 0h10 M9 3h4v4H9z M14 10h4v4h-4z M7 17h4v4H7z",
@@ -35,8 +36,8 @@ export function icon(name: keyof typeof paths) {
 }
 
 export const sections = {
-  tars: "ТАРС", task: "Задание", mind: "Голова", faces: "Лица", observe: "Наблюдение", metrics: "Графики",
-  voice: "Голос", streams: "Потоки"
+  tars: "ТАРС", task: "Задание", mind: "Голова", faces: "Лица", observe: "Наблюдение", code: "Код",
+  metrics: "Графики", voice: "Голос", streams: "Потоки"
 };
 export type Section = keyof typeof sections;
 

@@ -85,6 +85,8 @@ from_robot:
 from_robot_latched:
   - /avatar/state
   - /voice/music/state
+  # Код играющего трека (#6949, Ж4): до десятка строк, на старте трека и раз в 16 тактов; сотни байт.
+  - /voice/music/code
   - /voice/llm_status
   - /voice/wake_words
   - /voice/tts/voices

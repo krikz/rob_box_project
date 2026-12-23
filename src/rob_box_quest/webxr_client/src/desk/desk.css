@@ -214,6 +214,21 @@ body.desk[data-desk-theme="light"] {
 .d-observe-answer.tone-unclear { color: var(--warn); }
 .d-observe-answer.tone-refused { color: var(--danger); }
 .d-mosaic { display: block; width: 100%; height: auto; border-radius: 8px; margin: 8px 0 4px; background: #000; }
+/* «Код» (#6949, Ж4): живой код — тёмный экран в обеих темах; переписанные на последней смене строки — жёлтой полосой. */
+.d-listing {
+  margin: 8px 0; padding: 8px 0 8px 40px; border-radius: 8px; background: #04140d; color: #7a8a8a;
+  font: 13px/1.6 ui-monospace, Consolas, monospace; overflow-x: auto;
+}
+.d-listing li { width: max-content; min-width: 100%; padding: 0 10px 0 6px; color: #e6f2f2; white-space: pre; }
+.d-listing li::marker { color: #7a8a8a; }
+.d-listing li.changed { background: #33290a; box-shadow: inset 3px 0 #ffc94d; }
+.d-listing li.changed::marker { color: #ffc94d; }
+.d-listing .tone-player { color: #33e0ff; }
+.d-listing .tone-sign { color: #ff9ad5; }
+.d-listing .tone-call { color: #39ff88; }
+.d-listing .tone-text { color: #ffd98a; }
+.d-listing .tone-number { color: #b9a6ff; }
+.d-listing .tone-note { color: #7a8a8a; }
 /* Карточка «кто перед роботом» (#5767): левый нижний угол видео, цвет рамки лица. */
 #d-front {
   position: absolute; left: 12px; bottom: 12px; display: flex; gap: 12px; align-items: center;
