@@ -311,7 +311,8 @@ describe("экран-стена: цели луча", () => {
   it("«ОТМЕНА» при живой цели останавливает робота; при булавке — только снимает её", () => {
     const { plan, cancels } = setup();
     plan.select(PLAN_OPEN_TARGET_ID);
-    plan.panel.setPlan({ robot: ROBOT, path: [], waypoints: [CANTEEN], goal: { x: 20, y: 0, yaw: 0 }, nav: null });
+    const nav = { text: "ЕДЕТ 14.4 м", live: true };
+    plan.panel.setPlan({ robot: ROBOT, path: [], waypoints: [CANTEEN], goal: { x: 20, y: 0, yaw: 0 }, nav });
     clickMap(plan, { x: 30, y: 1 });
     plan.select(mapButtonTargetId("cancel"));
     expect(cancels()).toBe(0);

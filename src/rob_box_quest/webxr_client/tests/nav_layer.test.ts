@@ -11,6 +11,7 @@ import {
 } from "../src/nav/nav_layer";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "../src/dev/sim_encoders";
 import type { Pose2D, SceneXz } from "../src/nav/nav_frames";
+import { NAV_ACTIVITY_STALE_MS } from "../src/state/nav_activity";
 
 // jsdom без npm-пакета canvas: getContext не реализован и шумит в stderr.
 // nav_overlay без 2D-контекста рисует кнопку отмены однотонной — этого
@@ -555,5 +556,106 @@ describe("nav_layer: план этажа и цель с него (issue #5766)",
     const nav = createNavLayer({ send: () => true });
     nav.setPose({ x: 0, y: 0, yaw: 0 });
     expect(() => nav.sendGoalMap({ x: 1, y: 1, yaw: 0 })).not.toThrow();
+  });
+});
+
+// ── «СТОП» общий: поездка, которую начал не пульт ────────────────────────
+
+describe("nav_layer: чужая поездка — «ОТМЕНА» стоит и при ней", () => {
+  const RIDE = { type: "nav_activity", active: true, target: "холл", x: 0, y: 0, distance_m: 4.24, recoveries: 0, age_s: 3 };
+
+  function setupRide() {
+    let t = 1000;
+    const sent: Record<string, unknown>[] = [];
+    const notes: string[] = [];
+    const plans: NavPlan[] = [];
+    const pointer = new PointerSystem();
+    const nav = createNavLayer({
+      send: (cmd) => {
+        sent.push(cmd as unknown as Record<string, unknown>);
+        return true;
+      },
+      notify: (text) => notes.push(text),
+      onPlan: (plan) => plans.push(plan),
+      pointer,
+      now: () => t
+    });
+    nav.setPose({ x: 10, y: 5, yaw: 0 });
+    const cancelShown = (): boolean => pointer.getTarget("nav:cancel") !== null;
+    return { nav, sent, notes, plans, cancelShown, advance: (ms: number) => (t += ms) };
+  }
+
+  it("голос повёз робота: кнопка есть, на плане — куда едет; событие дальше читает «ГОЛОВА»", () => {
+    const { nav, sent, plans, cancelShown } = setupRide();
+    expect(cancelShown()).toBe(false);
+    expect(nav.handleEvent(RIDE)).toBe(false);
+    expect(cancelShown()).toBe(true);
+    expect(plans.at(-1)!.nav).toEqual({ text: "ЕДЕТ → холл · 4,2 м", live: true });
+    // Цель чужая: точки цели у пульта нет, на плане её не рисуем.
+    expect(plans.at(-1)!.goal).toBeNull();
+    nav.handleSelect("nav:cancel");
+    expect(sent.at(-1)?.cmd).toBe("nav_cancel");
+  });
+
+  it("поездка кончилась — кнопки и строки нет", () => {
+    const { nav, plans, cancelShown } = setupRide();
+    nav.handleEvent(RIDE);
+    nav.handleEvent({ type: "nav_activity", active: false });
+    expect(cancelShown()).toBe(false);
+    expect(plans.at(-1)!.nav).toBeNull();
+  });
+
+  it("консоль замолчала — кнопка гаснет по сроку, а каждая весть срок продлевает", () => {
+    const { nav, plans, cancelShown, advance } = setupRide();
+    nav.handleEvent(RIDE);
+    advance(NAV_ACTIVITY_STALE_MS - 100);
+    nav.handleEvent({ ...RIDE, distance_m: 2 });
+    advance(NAV_ACTIVITY_STALE_MS);
+    nav.updatePointer(null, false);
+    expect(cancelShown()).toBe(true);
+    advance(1);
+    nav.updatePointer(null, false);
+    expect(cancelShown()).toBe(false);
+    expect(plans.at(-1)!.nav).toBeNull();
+    // Погасла — кадры указателя план больше не дёргают.
+    const before = plans.length;
+    nav.updatePointer(null, false);
+    expect(plans.length).toBe(before);
+  });
+
+  it("обрыв связи: чужая поездка больше не факт", () => {
+    const { nav, cancelShown } = setupRide();
+    nav.handleEvent(RIDE);
+    nav.onDisconnected();
+    expect(cancelShown()).toBe(false);
+  });
+
+  it("цель консоли («с пульта») — не чужая: о ней говорит nav_status", () => {
+    const { nav, plans, cancelShown } = setupRide();
+    nav.handleEvent({ ...RIDE, source: "console" });
+    expect(cancelShown()).toBe(false);
+    expect(plans.at(-1)!.nav).toBeNull();
+  });
+
+  it("своя живая цель главнее вести о чужой: на плане её строка и точка", () => {
+    const { nav, sent, plans, cancelShown } = setupRide();
+    nav.handleEvent(RIDE);
+    nav.sendGoalMap({ x: 10, y: 7, yaw: 0 });
+    const seq = sent[0].seq as number;
+    nav.handleEvent({ type: "nav_goal_ack", seq, ts_ms: 1 });
+    nav.handleEvent({ type: "nav_status", state: "active", seq, x: 10, y: 7, yaw: 0, distance_remaining: 1.96, ts_ms: 2 });
+    expect(plans.at(-1)!.nav).toEqual({ text: "ЕДЕТ 2.0 м", live: true });
+    expect(plans.at(-1)!.goal).toEqual({ x: 10, y: 7, yaw: 0 });
+    expect(cancelShown()).toBe(true);
+  });
+
+  it("ответ на «ОТМЕНУ»: своей цели не было — сказать, что «стой» роботу ушло; своя снята — молчать", () => {
+    const { nav, notes } = setupRide();
+    nav.handleEvent({ type: "nav_cancel_ack", had_goal: false, stop_sent: true, ts_ms: 1 });
+    expect(notes.at(-1)).toBe("Своей цели нет — роботу отправлено «стой»");
+    nav.handleEvent({ type: "nav_cancel_ack", had_goal: false, stop_sent: false, ts_ms: 2 });
+    expect(notes.at(-1)).toBe("Отменять нечего: активной цели нет");
+    nav.handleEvent({ type: "nav_cancel_ack", had_goal: true, stop_sent: true, ts_ms: 3 });
+    expect(notes).toHaveLength(2);
   });
 });

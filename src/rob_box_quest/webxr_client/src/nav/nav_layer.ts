@@ -19,8 +19,11 @@
 //
 // Чей путь. Сервер шлёт каждый план Nav2, чьей бы ни была цель: оператора,
 // голосовой команды, маршрута. Путь своей цели живёт, пока жива цель.
-// Чужой — пока свежий: планировщик пересчитывает путь раз в секунду, а
-// сигнала «чужая цель завершилась» у клиента нет.
+// Чужой — пока свежий: планировщик пересчитывает путь раз в секунду.
+//
+// Чья поездка. «ОТМЕНА» останавливает робота, кто бы его ни вёл
+// (robot_halt.py), поэтому она стоит и при чужой поездке: о ней говорит
+// `nav_activity` — голос, ТАРС, поиск предмета своих `nav_status` не шлют.
 
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
 import type { StatusLine } from "../scene/status_hud";
@@ -53,6 +56,7 @@ import {
   type NavState
 } from "./nav_state";
 import { OdomTrail } from "./odom_trail";
+import { NAV_ACTIVITY_STALE_MS, parseNavActivity, rideText, type NavActivity } from "../state/nav_activity";
 import { MAX_WAYPOINT_MARKS, parseWaypointsEvent, type Waypoint } from "./waypoints";
 import { parseCeilingTagsEvent, type CeilingTagsFrame } from "./ceiling_tags";
 
@@ -77,7 +81,7 @@ export interface NavPlan {
   ceilingTags: CeilingTagsFrame | null;
   /** Живая цель оператора. */
   goal: (Xy & { yaw: number }) | null;
-  /** Строка навигации со статуса мостика и жива ли цель; `null` — показывать нечего. */
+  /** Что с поездкой — своей целью (строка статуса мостика) или чужой — и едет ли робот; `null` — сказать нечего. */
   nav: { text: string; live: boolean } | null;
 }
 
@@ -143,9 +147,12 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   let localPose: { frame: string; pose: Pose2D; atMs: number } | null = null;
   let localPath: { frame: string; points: Xy[]; atMs: number } | null = null;
   let localCostmap: { frame: string; atMs: number } | null = null;
-  /** Сроки, когда погаснут слои, живущие по свежести кадров: путь чужой цели и местные. */
+  /** Последняя весть о поездке Nav2 от любого источника (`nav_activity`). */
+  let ride: { activity: NavActivity; atMs: number } | null = null;
+  /** Сроки, когда погаснет то, что живёт по свежести кадров: путь чужой цели, местные слои, чужая поездка. */
   let pathExpiryMs = Infinity;
   let localExpiryMs = Infinity;
+  let rideExpiryMs = Infinity;
   let state: NavState = INITIAL_NAV_STATE;
   let terminalAtMs: number | null = null;
   let aiming = false;
@@ -195,6 +202,12 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     return isGoalLive(state) || state.phase === "unknown";
   }
 
+  /** Поездка, которую начал не пульт; своя цель — впереди, весть без продолжения — уже не факт. */
+  function foreignRide(t: number): NavActivity | null {
+    if (!ride?.activity.active || ride.activity.fromConsole || goalLive()) return null;
+    return t - ride.atMs <= NAV_ACTIVITY_STALE_MS ? ride.activity : null;
+  }
+
   /** Путь на карте показывается: своей цели — пока она жива, чужой — пока свежий (см. шапку модуля). */
   function pathShown(t: number): boolean {
     return pose !== null && pathMap.length > 0 && (goalLive() || t - pathAtMs <= PATH_MAX_AGE_MS);
@@ -205,6 +218,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     if (!opts.onPlan) return;
     const t = now();
     const live = goalLive();
+    const foreign = foreignRide(t);
     const line = navStatusLine(state, false);
     // Итог цели («ПРИЕХАЛ», «НЕ ПРИНЯТО…») держится столько же, сколько на статусе мостика.
     const lineShown = line !== null && (live || (terminalAtMs !== null && t - terminalAtMs <= TERMINAL_LINE_MS));
@@ -214,7 +228,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       waypoints,
       ceilingTags,
       goal: live && state.goal ? { x: state.goal.x, y: state.goal.y, yaw: state.goal.yaw } : null,
-      nav: lineShown && line ? { text: line.value, live } : null
+      nav: foreign ? { text: rideText(foreign), live: true } : lineShown && line ? { text: line.value, live } : null
     });
   }
 
@@ -266,7 +280,9 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     }
     pathExpiryMs = showPath && !live ? pathAtMs + PATH_MAX_AGE_MS : Infinity;
     refreshLocal(t);
-    syncCancelTarget(live && state.goal !== null);
+    const foreign = foreignRide(t) !== null;
+    rideExpiryMs = foreign ? ride!.atMs + NAV_ACTIVITY_STALE_MS : Infinity;
+    syncCancelTarget((live && state.goal !== null) || foreign);
     pushStatusLine();
     pushPlan();
   }
@@ -337,7 +353,9 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
         reason: typeof ev.reason === "string" ? ev.reason : null
       });
     } else if (type === "nav_cancel_ack") {
-      if (ev.had_goal === false) opts.notify?.("Отменять нечего: активной цели нет", "info");
+      // Своей цели нет, но «стой» роботу сервер шлёт всегда: его мог вести кто-то другой.
+      const stopped = ev.stop_sent === true ? "Своей цели нет — роботу отправлено «стой»" : "Отменять нечего: активной цели нет";
+      if (ev.had_goal === false) opts.notify?.(stopped, "info");
     } else if (type === "nav_waypoints") {
       // Битое событие прежних точек не стирает; пустой список — стирает (источника нет).
       const frame = parseWaypointsEvent(ev);
@@ -352,6 +370,13 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
         ceilingTags = frame.tags.length > 0 || frame.seen.length > 0 ? frame : null;
         refresh();
       }
+    } else if (type === "nav_activity") {
+      const activity = parseNavActivity(ev);
+      if (activity) {
+        ride = { activity, atMs: now() };
+        refresh();
+      }
+      return false; // его же читает «ГОЛОВА» (main.ts)
     } else {
       return false;
     }
@@ -409,7 +434,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       // Итог цели гаснет по таймеру — проверяем в кадре указателя; на плане он гаснет вместе со статусом.
       if (terminalAtMs !== null && pushStatusLine()) pushPlan();
       // Слои, живущие по свежести кадров, гаснут здесь же.
-      if (now() > Math.min(pathExpiryMs, localExpiryMs)) refresh();
+      if (now() > Math.min(pathExpiryMs, localExpiryMs, rideExpiryMs)) refresh();
     },
     handleSelect(id) {
       if (id === NAV_CANCEL_TARGET_ID) cancel();
@@ -431,6 +456,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       localPath = null;
       localCostmap = null;
       localPose = null;
+      ride = null;
       pathAtMs = -Infinity;
       dispatch({ kind: "disconnected" });
       refresh();

@@ -563,11 +563,13 @@ def test_source_hash_spec_keeps_group_order_for_multi_group_services():
         "src/rob_box_quest/webxr_client\t*.ts *.js *.mjs *.json *.jsonl *.html *.css *.svg *.glb *.hdr *.wasm",
         # ядра нет (#4932): в образе оно — пакет пина, не копия src/rob_box_core
         "src/rob_box_supervisor/rob_box_supervisor\t*.py",  # #5559: кодек /avatar/state
+        "src/rob_box_nav_common/rob_box_nav_common\t*.py",  # «СТОП» мостика: motion_halt
         # #6302: отпечаток входов образа площадки — всё, что Dockerfile копирует, сам Dockerfile, msgs и база
         "src/rob_box_quest/package.xml src/rob_box_quest/setup.py src/rob_box_quest/setup.cfg "
         "src/rob_box_quest/resource src/rob_box_supervisor/package.xml src/rob_box_supervisor/setup.py "
-        "src/rob_box_supervisor/setup.cfg src/rob_box_supervisor/resource docker/site/quest/Dockerfile "
-        "docker/site/quest/Caddyfile docker/site/quest/scripts/start_quest.sh\t*",
+        "src/rob_box_supervisor/setup.cfg src/rob_box_supervisor/resource src/rob_box_nav_common/package.xml "
+        "src/rob_box_nav_common/setup.py src/rob_box_nav_common/setup.cfg src/rob_box_nav_common/resource "
+        "docker/site/quest/Dockerfile docker/site/quest/Caddyfile docker/site/quest/scripts/start_quest.sh\t*",
         "docker/msgs/Dockerfile src/rob_box_dialog_msgs src/rob_box_perception_msgs src/rob_box_supervisor_msgs\t*",
         "docker/base/Dockerfile.ros2-zenoh docker/base/rmw_zenoh/default-configs.sha256\t*",
     ]

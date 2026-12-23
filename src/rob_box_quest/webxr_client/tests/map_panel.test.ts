@@ -504,6 +504,15 @@ describe("панель «КАРТА»: луч и кнопки", () => {
     expect(panel.controller.snapshot().candidate).toBeNull();
     panel.dispose();
   });
+
+  it("робота ведёт не пульт: цели на плане нет, а «ОТМЕНА» его останавливает; поездка кончилась — нечего", () => {
+    const panel = make();
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, nav: { text: "ЕДЕТ → холл · 4,2 м", live: true } });
+    expect(panel.press("cancel")).toEqual({ kind: "cancel_goal" });
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, nav: { text: "ПРИЕХАЛ", live: false } });
+    expect(panel.press("cancel")).toBeNull();
+    panel.dispose();
+  });
 });
 
 describe("панель «КАРТА»: скрытая панель", () => {

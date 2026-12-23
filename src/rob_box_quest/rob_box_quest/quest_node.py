@@ -99,6 +99,7 @@ from .type_watcher import TypeWatcher
 from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
 from .dock_bridge import create_dock_bridge  # noqa: E402
+from .robot_halt import create_robot_halt  # noqa: E402
 from .drive_goals import DriveGoals, report_dock_service  # noqa: E402
 from .core.dock import DEFAULT_DOCK_ID, DEFAULT_DOCK_TYPE  # noqa: E402
 from .streams.nav_path import (  # noqa: E402
@@ -584,9 +585,9 @@ class QuestBridge:
     def publish_emergency(self) -> None:
         """Edge-triggered: ОДИН Twist в cmd_vel_emergency + ОДИН WARNING.
 
-        twist_mux видит timeout 0.1 с на cmd_vel_emergency (priority 255)
-        → effective cmd_vel = 0, держится до нового feed() или reset().
-        Повторные вызовы до reset() — no-op (анти-спам в логах и по сети).
+        Один ноль держит twist_mux 0.1 с (timeout cmd_vel_emergency, priority 255) — это рывок тормоза, а не
+        остановка: свои цели снимает emergency_stop(), чужую поездку — robot_halt (зовёт сервер).
+        Повторные вызовы до feed_client_alive() — no-op (анти-спам в логах и по сети).
         """
         if self._emergency_published:
             return
@@ -2348,6 +2349,8 @@ class QuestNode(Node):
             dock_id=str(self.get_parameter("dock_id").value),
             dock_type=str(self.get_parameter("dock_type").value),
         )
+        # «СТОП» и «ОТМЕНА» мостика останавливают и чужую поездку; зовёт их сервер (robot_halt.halt_robot).
+        self.bridge.robot_halt = create_robot_halt(self)
         # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
         # целей нет.
         self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)

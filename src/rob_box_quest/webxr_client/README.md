@@ -203,7 +203,9 @@ npm run dev:sim            # vite + открыть http://127.0.0.1:5173/?sim=1
 accepted → active (`distance_remaining`, ≤ 2 Гц) → succeeded / canceled /
 aborted (`sim_no_path` — цель в препятствии или отрезана; `sim_stuck` — 10 с
 без прогресса). Новая цель вытесняет старую молча, `nav_cancel` →
-`nav_cancel_ack{had_goal}` + canceled, **E** (аварийный стоп) отменяет цель.
+`nav_cancel_ack{had_goal, stop_sent}` + canceled, **E** (аварийный стоп)
+отменяет цель. Обе команды снимают и чужую поездку — `nav_status` о ней не
+приходит.
 Телеоп цель **не** отменяет, а перебивает (twist_mux: quest 90 > nav 10):
 пока держишь Space+стрелки — едешь сам, отпустил — навигация продолжает.
 
