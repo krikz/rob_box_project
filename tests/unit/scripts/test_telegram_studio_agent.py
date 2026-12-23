@@ -99,6 +99,7 @@ def test_the_task_reaches_the_agent_with_his_words_files_and_the_sandbox_paths(e
     assert "/jobs/a20261221-162656/in/352-cloud.ply" in prompt and "подпись: «Сокол: облако»" in prompt
     assert "«Сделай пролёт изнутри кабинета»" in prompt and "Шифу: где пост?" in prompt
     assert "{JOB}" not in prompt and "/jobs/a20261221-162656/out/answer.txt" in prompt
+    assert (root / "work").is_dir() and (root / "out").is_dir(), "оба каталога бриф обещает готовыми"
     assert "не проси его нажимать кнопки" in prompt, "бриф агента — из репозитория"
 
 

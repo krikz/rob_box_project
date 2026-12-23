@@ -151,10 +151,13 @@ def open_drafts(state: dict, targets: list = ()) -> list:
 
 
 def prepare(job: str, notes: list, files: list, history: list, drafts: list = ()) -> Path:
-    """Каталог задачи: in/ — файлы Шифу и медиа черновиков, out/ — итог агента, prompt.md — бриф и задача."""
+    """Каталог задачи: in/ — файлы Шифу и медиа черновиков, work/ — черновые файлы агента, out/ — его итог.
+
+    Все три каталога бриф обещает готовыми, prompt.md — бриф и задача."""
     root = JOBS / job
     (root / "in").mkdir(parents=True, exist_ok=True)
-    (root / "out").mkdir(exist_ok=True)
+    for name in ("work", "out"):
+        (root / name).mkdir(exist_ok=True)
     listed = []
     for item in files:
         source = Path(item["path"])
